@@ -5,6 +5,7 @@
  */
 package org.antlr.v4.runtime.dfa;
 
+import java.util.AbstractMap;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
@@ -72,10 +73,7 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 		if (key == this.key || this.value == null) {
 			return new SingletonEdgeMap<>(minIndex, maxIndex, key, value);
 		} else if (value != null) {
-			AbstractEdgeMap<T> result = new HashEdgeMap<>(minIndex, maxIndex);
-			result = result.put(this.key, this.value);
-			result = result.put(key, value);
-			return result;
+			return HashEdgeMap.ofTwo(minIndex, maxIndex, this.key, this.value, key, value);
 		} else {
 			return this;
 		}
@@ -135,25 +133,7 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 			}
 
 			current++;
-			return new Map.Entry<Integer, T>() {
-				private final int key = SingletonEdgeMap.this.key;
-				private final T value = SingletonEdgeMap.this.value;
-
-				@Override
-				public Integer getKey() {
-					return key;
-				}
-
-				@Override
-				public T getValue() {
-					return value;
-				}
-
-				@Override
-				public T setValue(T value) {
-					throw new UnsupportedOperationException("Not supported yet.");
-				}
-			};
+			return new AbstractMap.SimpleImmutableEntry<>(key, value);
 		}
 
 		@Override

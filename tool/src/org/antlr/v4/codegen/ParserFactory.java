@@ -132,33 +132,7 @@ public class ParserFactory extends DefaultOutputModelFactory {
 
 	@Override
 	public List<SrcOp> tokenRef(GrammarAST ID, GrammarAST labelAST, GrammarAST args) {
-		MatchToken matchOp = new MatchToken(this, (TerminalAST) ID);
-		if ( labelAST!=null ) {
-			String label = labelAST.getText();
-			RuleFunction rf = getCurrentRuleFunction();
-			if ( labelAST.parent.getType() == ANTLRParser.PLUS_ASSIGN ) {
-				// add Token _X and List<Token> X decls
-				defineImplicitLabel(ID, matchOp); // adds _X
-				TokenListDecl l = getTokenListLabelDecl(label);
-				rf.addContextDecl(ID.getAltLabel(), l);
-			}
-			else {
-				Decl d = getTokenLabelDecl(label);
-				matchOp.labels.add(d);
-				rf.addContextDecl(ID.getAltLabel(), d);
-			}
-
-//			Decl d = getTokenLabelDecl(label);
-//			((MatchToken)matchOp).labels.add(d);
-//			getCurrentRuleFunction().addContextDecl(ID.getAltLabel(), d);
-//			if ( labelAST.parent.getType() == ANTLRParser.PLUS_ASSIGN ) {
-//				TokenListDecl l = getTokenListLabelDecl(label);
-//				getCurrentRuleFunction().addContextDecl(ID.getAltLabel(), l);
-//			}
-		}
-		if ( controller.needsImplicitLabel(ID, matchOp) ) defineImplicitLabel(ID, matchOp);
-		AddToLabelList listLabelOp = getAddToListOpIfListLabelPresent(matchOp, labelAST);
-		return list(matchOp, listLabelOp);
+		return attachTokenLabels(ID, labelAST, new MatchToken(this, (TerminalAST) ID));
 	}
 
 	public Decl getTokenLabelDecl(String label) {
@@ -171,52 +145,34 @@ public class ParserFactory extends DefaultOutputModelFactory {
 
 	@Override
 	public List<SrcOp> set(GrammarAST setAST, GrammarAST labelAST, boolean invert) {
-		MatchSet matchOp;
-		if ( invert ) matchOp = new MatchNotSet(this, setAST);
-		else matchOp = new MatchSet(this, setAST);
-		if ( labelAST!=null ) {
-			String label = labelAST.getText();
-			RuleFunction rf = getCurrentRuleFunction();
-			if ( labelAST.parent.getType() == ANTLRParser.PLUS_ASSIGN ) {
-				defineImplicitLabel(setAST, matchOp);
-				TokenListDecl l = getTokenListLabelDecl(label);
-				rf.addContextDecl(setAST.getAltLabel(), l);
-			}
-			else {
-				Decl d = getTokenLabelDecl(label);
-				matchOp.labels.add(d);
-				rf.addContextDecl(setAST.getAltLabel(), d);
-			}
-		}
-		if ( controller.needsImplicitLabel(setAST, matchOp) ) defineImplicitLabel(setAST, matchOp);
-		AddToLabelList listLabelOp = getAddToListOpIfListLabelPresent(matchOp, labelAST);
-		return list(matchOp, listLabelOp);
+		MatchSet matchOp = invert ? new MatchNotSet(this, setAST) : new MatchSet(this, setAST);
+		return attachTokenLabels(setAST, labelAST, matchOp);
 	}
 
 	@Override
 	public List<SrcOp> wildcard(GrammarAST ast, GrammarAST labelAST) {
-		Wildcard wild = new Wildcard(this, ast);
-		// TODO: dup with tokenRef
+		return attachTokenLabels(ast, labelAST, new Wildcard(this, ast));
+	}
+
+	private List<SrcOp> attachTokenLabels(GrammarAST ast, GrammarAST labelAST, MatchToken matchOp) {
 		if ( labelAST!=null ) {
 			String label = labelAST.getText();
 			RuleFunction rf = getCurrentRuleFunction();
-			// += . must not declare both a Token and a List<Token> under the
-			// same name. Decl.equals collapses them and the template then
-			// calls add on the Token.
+			// += must not declare both a Token and a List<Token> under the same
+			// name; Decl.equals collapses them and templates call add on Token.
 			if ( labelAST.parent.getType() == ANTLRParser.PLUS_ASSIGN ) {
-				defineImplicitLabel(ast, wild);
-				TokenListDecl l = getTokenListLabelDecl(label);
-				rf.addContextDecl(ast.getAltLabel(), l);
+				defineImplicitLabel(ast, matchOp);
+				rf.addContextDecl(ast.getAltLabel(), getTokenListLabelDecl(label));
 			}
 			else {
 				Decl d = getTokenLabelDecl(label);
-				wild.labels.add(d);
+				matchOp.labels.add(d);
 				rf.addContextDecl(ast.getAltLabel(), d);
 			}
 		}
-		if ( controller.needsImplicitLabel(ast, wild) ) defineImplicitLabel(ast, wild);
-		AddToLabelList listLabelOp = getAddToListOpIfListLabelPresent(wild, labelAST);
-		return list(wild, listLabelOp);
+		if ( controller.needsImplicitLabel(ast, matchOp) ) defineImplicitLabel(ast, matchOp);
+		AddToLabelList listLabelOp = getAddToListOpIfListLabelPresent(matchOp, labelAST);
+		return list(matchOp, listLabelOp);
 	}
 
 	@Override

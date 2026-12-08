@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import com.carrotsearch.hppc.ObjectHashSet;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.misc.MurmurHash;
@@ -15,11 +16,7 @@ import org.antlr.v4.runtime.misc.Utils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
 
 /** A tree structure used to record the semantic context in which
  *  an ATN configuration is valid.  It's either a single predicate,
@@ -33,7 +30,7 @@ public abstract class SemanticContext {
 	 * The default {@link SemanticContext}, which is semantically equivalent to
 	 * a predicate of the form {@code {true}?}.
 	 */
-    public static final SemanticContext NONE = new Predicate();
+	public static final SemanticContext NONE = new Predicate();
 
 	/**
 	 * For context independent predicates, we evaluate them without a local
@@ -48,7 +45,7 @@ public abstract class SemanticContext {
 	 * prediction, so we passed in the outer context here in case of context
 	 * dependent predicate evaluation.</p>
 	 */
-    public abstract <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack);
+	public abstract <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack);
 
 	/**
 	 * Evaluate the precedence predicates for the context and reduce the result.
@@ -68,48 +65,47 @@ public abstract class SemanticContext {
 	 * semantic context after precedence predicates are evaluated.</li>
 	 * </ul>
 	 */
-	public SemanticContext evalPrecedence(Recognizer<?,?> parser, RuleContext parserCallStack) {
+	public SemanticContext evalPrecedence(Recognizer<?, ?> parser, RuleContext parserCallStack) {
 		return this;
 	}
 
-    public static class Predicate extends SemanticContext {
-        public final int ruleIndex;
-       	public final int predIndex;
-       	public final boolean isCtxDependent;  // e.g., $i ref in pred
+	public static class Predicate extends SemanticContext {
+		public final int ruleIndex;
+		public final int predIndex;
+		public final boolean isCtxDependent;  // e.g., $i ref in pred
+		private final int cachedHashCode;
 
-        protected Predicate() {
-            this.ruleIndex = -1;
-            this.predIndex = -1;
-            this.isCtxDependent = false;
-        }
+		protected Predicate() {
+			this(-1, -1, false);
+		}
 
-        public Predicate(int ruleIndex, int predIndex, boolean isCtxDependent) {
-            this.ruleIndex = ruleIndex;
-            this.predIndex = predIndex;
-            this.isCtxDependent = isCtxDependent;
-        }
-
-        @Override
-        public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
-            RuleContext localctx = isCtxDependent ? parserCallStack : null;
-            return parser.sempred(localctx, ruleIndex, predIndex);
-        }
-
-		@Override
-		public int hashCode() {
+		public Predicate(int ruleIndex, int predIndex, boolean isCtxDependent) {
+			this.ruleIndex = ruleIndex;
+			this.predIndex = predIndex;
+			this.isCtxDependent = isCtxDependent;
 			int hashCode = MurmurHash.initialize();
 			hashCode = MurmurHash.update(hashCode, ruleIndex);
 			hashCode = MurmurHash.update(hashCode, predIndex);
 			hashCode = MurmurHash.update(hashCode, isCtxDependent ? 1 : 0);
-			hashCode = MurmurHash.finish(hashCode, 3);
-			return hashCode;
+			this.cachedHashCode = MurmurHash.finish(hashCode, 3);
+		}
+
+		@Override
+		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
+			RuleContext localctx = isCtxDependent ? parserCallStack : null;
+			return parser.sempred(localctx, ruleIndex, predIndex);
+		}
+
+		@Override
+		public int hashCode() {
+			return cachedHashCode;
 		}
 
 		@Override
 		public boolean equals(Object obj) {
-			if ( !(obj instanceof Predicate) ) return false;
-			if ( this == obj ) return true;
-			Predicate p = (Predicate)obj;
+			if (this == obj) return true;
+			if (!(obj instanceof Predicate)) return false;
+			Predicate p = (Predicate) obj;
 			return this.ruleIndex == p.ruleIndex &&
 				   this.predIndex == p.predIndex &&
 				   this.isCtxDependent == p.isCtxDependent;
@@ -117,11 +113,18 @@ public abstract class SemanticContext {
 
 		@Override
 		public String toString() {
-            return "{"+ruleIndex+":"+predIndex+"}?";
-        }
-    }
+			return "{" + ruleIndex + ":" + predIndex + "}?";
+		}
+	}
 
 	public static class PrecedencePredicate extends SemanticContext implements Comparable<PrecedencePredicate> {
+		private static final PrecedencePredicate[] CACHE = new PrecedencePredicate[64];
+		static {
+			for (int i = 0; i < CACHE.length; i++) {
+				CACHE[i] = new PrecedencePredicate(i);
+			}
+		}
+
 		public final int precedence;
 
 		protected PrecedencePredicate() {
@@ -130,6 +133,12 @@ public abstract class SemanticContext {
 
 		public PrecedencePredicate(int precedence) {
 			this.precedence = precedence;
+		}
+
+		static PrecedencePredicate of(int precedence) {
+			return (precedence >= 0 && precedence < CACHE.length)
+				? CACHE[precedence]
+				: new PrecedencePredicate(precedence);
 		}
 
 		@Override
@@ -149,34 +158,26 @@ public abstract class SemanticContext {
 
 		@Override
 		public int compareTo(PrecedencePredicate o) {
-			return precedence - o.precedence;
+			return Integer.compare(precedence, o.precedence);
 		}
 
 		@Override
 		public int hashCode() {
-			int hashCode = 1;
-			hashCode = 31 * hashCode + precedence;
-			return hashCode;
+			return 31 + precedence;
 		}
 
 		@Override
 		public boolean equals(Object obj) {
-			if (!(obj instanceof PrecedencePredicate)) {
-				return false;
-			}
-
-			if (this == obj) {
-				return true;
-			}
-
-			PrecedencePredicate other = (PrecedencePredicate)obj;
+			if (this == obj) return true;
+			if (!(obj instanceof PrecedencePredicate)) return false;
+			PrecedencePredicate other = (PrecedencePredicate) obj;
 			return this.precedence == other.precedence;
 		}
 
 		@Override
 		// precedence >= _precedenceStack.peek()
 		public String toString() {
-			return "{"+precedence+">=prec}?";
+			return "{" + precedence + ">=prec}?";
 		}
 	}
 
@@ -203,25 +204,20 @@ public abstract class SemanticContext {
 	 * A semantic context which is true whenever none of the contained contexts
 	 * is false.
 	 */
-    public static class AND extends Operator {
+	public static class AND extends Operator {
+		private static final int HASH_SEED = AND.class.hashCode();
+
 		@NotNull public final SemanticContext[] opnds;
+		private final int cachedHashCode;
 
 		public AND(@NotNull SemanticContext a, @NotNull SemanticContext b) {
-			Set<SemanticContext> operands = new HashSet<>();
-			if ( a instanceof AND ) operands.addAll(Arrays.asList(((AND)a).opnds));
-			else operands.add(a);
-			if ( b instanceof AND ) operands.addAll(Arrays.asList(((AND)b).opnds));
-			else operands.add(b);
+			this(mergeOperands(a, b, true));
+		}
 
-			List<PrecedencePredicate> precedencePredicates = filterPrecedencePredicates(operands);
-			if (!precedencePredicates.isEmpty()) {
-				// interested in the transition with the lowest precedence
-				PrecedencePredicate reduced = Collections.min(precedencePredicates);
-				operands.add(reduced);
-			}
-
-			opnds = operands.toArray(new SemanticContext[0]);
-        }
+		private AND(@NotNull SemanticContext[] opnds) {
+			this.opnds = opnds;
+			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
+		}
 
 		@Override
 		public Collection<SemanticContext> getOperands() {
@@ -230,15 +226,15 @@ public abstract class SemanticContext {
 
 		@Override
 		public boolean equals(Object obj) {
-			if ( this==obj ) return true;
-			if ( !(obj instanceof AND) ) return false;
-			AND other = (AND)obj;
-			return Arrays.equals(this.opnds, other.opnds);
+			if (this == obj) return true;
+			if (!(obj instanceof AND)) return false;
+			AND other = (AND) obj;
+			return this.cachedHashCode == other.cachedHashCode && Arrays.equals(this.opnds, other.opnds);
 		}
 
 		@Override
 		public int hashCode() {
-			return MurmurHash.hashCode(opnds, AND.class.hashCode());
+			return cachedHashCode;
 		}
 
 		/**
@@ -251,74 +247,40 @@ public abstract class SemanticContext {
 		@Override
 		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
 			for (SemanticContext opnd : opnds) {
-				if ( !opnd.eval(parser, parserCallStack) ) return false;
+				if (!opnd.eval(parser, parserCallStack)) return false;
 			}
 			return true;
-        }
+		}
 
 		@Override
 		public SemanticContext evalPrecedence(Recognizer<?, ?> parser, RuleContext parserCallStack) {
-			boolean differs = false;
-			List<SemanticContext> operands = new ArrayList<>();
-			for (SemanticContext context : opnds) {
-				SemanticContext evaluated = context.evalPrecedence(parser, parserCallStack);
-				differs |= (evaluated != context);
-				if (evaluated == null) {
-					// The AND context is false if any element is false
-					return null;
-				}
-				else if (evaluated != NONE) {
-					// Reduce the result by skipping true elements
-					operands.add(evaluated);
-				}
-			}
-
-			if (!differs) {
-				return this;
-			}
-
-			if (operands.isEmpty()) {
-				// all elements were true, so the AND context is true
-				return NONE;
-			}
-
-			SemanticContext result = operands.get(0);
-			for (int i = 1; i < operands.size(); i++) {
-				result = SemanticContext.and(result, operands.get(i));
-			}
-
-			return result;
+			return evalPrecedenceOp(this, this.opnds, parser, parserCallStack, true);
 		}
 
 		@Override
 		public String toString() {
 			return Utils.join(opnds, "&&");
-        }
-    }
+		}
+	}
 
 	/**
 	 * A semantic context which is true whenever at least one of the contained
 	 * contexts is true.
 	 */
-    public static class OR extends Operator {
+	public static class OR extends Operator {
+		private static final int HASH_SEED = OR.class.hashCode();
+
 		@NotNull public final SemanticContext[] opnds;
+		private final int cachedHashCode;
 
 		public OR(@NotNull SemanticContext a, @NotNull SemanticContext b) {
-			Set<SemanticContext> operands = new HashSet<>();
-			if ( a instanceof OR ) operands.addAll(Arrays.asList(((OR)a).opnds));
-			else operands.add(a);
-			if ( b instanceof OR ) operands.addAll(Arrays.asList(((OR)b).opnds));
-			else operands.add(b);
+			this(mergeOperands(a, b, false));
+		}
 
-			List<PrecedencePredicate> precedencePredicates = filterPrecedencePredicates(operands);
-			if (!precedencePredicates.isEmpty()) {
-				// interested in the transition with the highest precedence
-				PrecedencePredicate reduced = Collections.max(precedencePredicates);
-				operands.add(reduced);
-			}
-
-			this.opnds = operands.toArray(new SemanticContext[0]);
-        }
+		private OR(@NotNull SemanticContext[] opnds) {
+			this.opnds = opnds;
+			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
+		}
 
 		@Override
 		public Collection<SemanticContext> getOperands() {
@@ -327,15 +289,15 @@ public abstract class SemanticContext {
 
 		@Override
 		public boolean equals(Object obj) {
-			if ( this==obj ) return true;
-			if ( !(obj instanceof OR) ) return false;
-			OR other = (OR)obj;
-			return Arrays.equals(this.opnds, other.opnds);
+			if (this == obj) return true;
+			if (!(obj instanceof OR)) return false;
+			OR other = (OR) obj;
+			return this.cachedHashCode == other.cachedHashCode && Arrays.equals(this.opnds, other.opnds);
 		}
 
 		@Override
 		public int hashCode() {
-			return MurmurHash.hashCode(opnds, OR.class.hashCode());
+			return cachedHashCode;
 		}
 
 		/**
@@ -346,98 +308,272 @@ public abstract class SemanticContext {
 		 * unordered.</p>
 		 */
 		@Override
-        public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
+		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
 			for (SemanticContext opnd : opnds) {
-				if ( opnd.eval(parser, parserCallStack) ) return true;
+				if (opnd.eval(parser, parserCallStack)) return true;
 			}
 			return false;
-        }
+		}
 
 		@Override
 		public SemanticContext evalPrecedence(Recognizer<?, ?> parser, RuleContext parserCallStack) {
-			boolean differs = false;
-			List<SemanticContext> operands = new ArrayList<>();
-			for (SemanticContext context : opnds) {
-				SemanticContext evaluated = context.evalPrecedence(parser, parserCallStack);
-				differs |= (evaluated != context);
-				if (evaluated == NONE) {
-					// The OR context is true if any element is true
-					return NONE;
-				}
-				else if (evaluated != null) {
-					// Reduce the result by skipping false elements
-					operands.add(evaluated);
-				}
-			}
-
-			if (!differs) {
-				return this;
-			}
-
-			if (operands.isEmpty()) {
-				// all elements were false, so the OR context is false
-				return null;
-			}
-
-			SemanticContext result = operands.get(0);
-			for (int i = 1; i < operands.size(); i++) {
-				result = SemanticContext.or(result, operands.get(i));
-			}
-
-			return result;
+			return evalPrecedenceOp(this, this.opnds, parser, parserCallStack, false);
 		}
 
-        @Override
-        public String toString() {
+		@Override
+		public String toString() {
 			return Utils.join(opnds, "||");
-        }
-    }
+		}
+	}
+
+	private static SemanticContext evalPrecedenceOp(SemanticContext self,
+													SemanticContext[] arr,
+													Recognizer<?, ?> parser,
+													RuleContext parserCallStack,
+													boolean isAnd)
+	{
+		final SemanticContext shortCircuit = isAnd ? null : NONE;
+		final SemanticContext identity = isAnd ? NONE : null;
+		boolean differs = false;
+		List<SemanticContext> operands = null;
+		for (int i = 0; i < arr.length; i++) {
+			SemanticContext context = arr[i];
+			SemanticContext evaluated = context.evalPrecedence(parser, parserCallStack);
+			if (evaluated == shortCircuit) {
+				return shortCircuit;
+			}
+			if (evaluated != context && !differs) {
+				differs = true;
+				operands = new ArrayList<>(arr.length);
+				for (int j = 0; j < i; j++) {
+					operands.add(arr[j]);
+				}
+			}
+			if (differs && evaluated != identity) {
+				operands.add(evaluated);
+			}
+		}
+
+		if (!differs) {
+			return self;
+		}
+		if (operands.isEmpty()) {
+			return identity;
+		}
+
+		SemanticContext result = operands.get(0);
+		for (int i = 1, n = operands.size(); i < n; i++) {
+			result = isAnd ? SemanticContext.and(result, operands.get(i)) : SemanticContext.or(result, operands.get(i));
+		}
+		return result;
+	}
 
 	public static SemanticContext and(SemanticContext a, SemanticContext b) {
-		if ( a == null || a == NONE ) return b;
-		if ( b == null || b == NONE ) return a;
-		AND result = new AND(a, b);
-		if (result.opnds.length == 1) {
-			return result.opnds[0];
+		if (a == null || a == NONE) return b;
+		if (b == null || b == NONE) return a;
+		if (a == b || a.equals(b)) return a;
+		if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
+			return ((PrecedencePredicate) a).precedence <= ((PrecedencePredicate) b).precedence ? a : b;
 		}
-
-		return result;
+		if (a instanceof AND && !(b instanceof AND) && containsOperand(((AND) a).opnds, b, true)) {
+			return a;
+		}
+		if (b instanceof AND && !(a instanceof AND) && containsOperand(((AND) b).opnds, a, true)) {
+			return b;
+		}
+		SemanticContext[] merged = mergeOperands(a, b, true);
+		return merged.length == 1 ? merged[0] : new AND(merged);
 	}
 
 	/**
-	 *
-	 *  @see ParserATNSimulator#getPredsForAmbigAlts
+	 * @see ParserATNSimulator#getPredsForAmbigAlts
 	 */
 	public static SemanticContext or(SemanticContext a, SemanticContext b) {
-		if ( a == null ) return b;
-		if ( b == null ) return a;
-		if ( a == NONE || b == NONE ) return NONE;
-		OR result = new OR(a, b);
-		if (result.opnds.length == 1) {
-			return result.opnds[0];
+		if (a == null) return b;
+		if (b == null) return a;
+		if (a == NONE || b == NONE) return NONE;
+		if (a == b || a.equals(b)) return a;
+		if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
+			return ((PrecedencePredicate) a).precedence >= ((PrecedencePredicate) b).precedence ? a : b;
 		}
-
-		return result;
+		if (a instanceof OR && !(b instanceof OR) && containsOperand(((OR) a).opnds, b, false)) {
+			return a;
+		}
+		if (b instanceof OR && !(a instanceof OR) && containsOperand(((OR) b).opnds, a, false)) {
+			return b;
+		}
+		SemanticContext[] merged = mergeOperands(a, b, false);
+		return merged.length == 1 ? merged[0] : new OR(merged);
 	}
 
-	private static List<PrecedencePredicate> filterPrecedencePredicates(Collection<? extends SemanticContext> collection) {
-		ArrayList<PrecedencePredicate> result = null;
-		for (Iterator<? extends SemanticContext> iterator = collection.iterator(); iterator.hasNext(); ) {
-			SemanticContext context = iterator.next();
-			if (context instanceof PrecedencePredicate) {
-				if (result == null) {
-					result = new ArrayList<>();
+	private static boolean containsOperand(SemanticContext[] opnds, SemanticContext target, boolean isAnd) {
+		if (target instanceof PrecedencePredicate) {
+			int tp = ((PrecedencePredicate) target).precedence;
+			for (int i = 0; i < opnds.length; i++) {
+				SemanticContext c = opnds[i];
+				if (c instanceof PrecedencePredicate) {
+					int cp = ((PrecedencePredicate) c).precedence;
+					return isAnd ? cp <= tp : cp >= tp;
 				}
+			}
+			return false;
+		}
+		int th = target.hashCode();
+		for (int i = 0; i < opnds.length; i++) {
+			SemanticContext c = opnds[i];
+			if (c == target || (c.hashCode() == th && c.equals(target))) {
+				return true;
+			}
+		}
+		return false;
+	}
 
-				result.add((PrecedencePredicate)context);
-				iterator.remove();
+	/**
+	 * Deduplicates and flattens operands of {@link AND} ({@code isAnd == true})
+	 * or {@link OR} ({@code isAnd == false}), folding all
+	 * {@link PrecedencePredicate} operands into their min (AND) or max (OR)
+	 * without allocating {@link java.util.HashSet} or iterators.
+	 */
+	private static SemanticContext[] mergeOperands(@NotNull SemanticContext a, @NotNull SemanticContext b, boolean isAnd) {
+		final SemanticContext[] aArr = isAnd
+			? (a instanceof AND ? ((AND) a).opnds : null)
+			: (a instanceof OR ? ((OR) a).opnds : null);
+		final SemanticContext[] bArr = isAnd
+			? (b instanceof AND ? ((AND) b).opnds : null)
+			: (b instanceof OR ? ((OR) b).opnds : null);
+
+		// Common 2-operand leaf fast path: avoids scratch array allocation when distinct.
+		if (aArr == null && bArr == null) {
+			if (a == b || a.equals(b)) {
+				return new SemanticContext[] { a };
+			}
+			if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
+				PrecedencePredicate pa = (PrecedencePredicate) a;
+				PrecedencePredicate pb = (PrecedencePredicate) b;
+				return new SemanticContext[] { (isAnd ? pa.precedence <= pb.precedence : pa.precedence >= pb.precedence) ? pa : pb };
+			}
+			return compareCanonical(a, b) <= 0
+				? new SemanticContext[] { a, b }
+				: new SemanticContext[] { b, a };
+		}
+
+		final int maxLen = (aArr != null ? aArr.length : 1) + (bArr != null ? bArr.length : 1);
+		final SemanticContext[] buf = new SemanticContext[maxLen];
+		final ObjectHashSet<SemanticContext> seen = maxLen > 16 ? new ObjectHashSet<>(maxLen) : null;
+		int count = 0;
+		PrecedencePredicate bestPrec = null;
+
+		for (int side = 0; side < 2; side++) {
+			SemanticContext[] arr = side == 0 ? aArr : bArr;
+			int len = arr != null ? arr.length : 1;
+			for (int i = 0; i < len; i++) {
+				SemanticContext c = arr != null ? arr[i] : (side == 0 ? a : b);
+				if (c instanceof PrecedencePredicate) {
+					bestPrec = foldPrecedence(bestPrec, (PrecedencePredicate) c, isAnd);
+				}
+				else if (seen != null ? seen.add(c) : !containsLinear(buf, count, c)) {
+					buf[count++] = c;
+				}
 			}
 		}
 
-		if (result == null) {
-			return Collections.emptyList();
+		if (bestPrec != null) {
+			buf[count++] = bestPrec;
 		}
 
+		SemanticContext[] result = count == maxLen ? buf : Arrays.copyOf(buf, count);
+		sortCanonical(result);
 		return result;
+	}
+
+	private static PrecedencePredicate foldPrecedence(PrecedencePredicate cur, PrecedencePredicate next, boolean isAnd) {
+		if (cur == null) {
+			return next;
+		}
+		return (isAnd ? next.precedence < cur.precedence : next.precedence > cur.precedence) ? next : cur;
+	}
+
+	private static boolean containsLinear(SemanticContext[] buf, int count, SemanticContext c) {
+		int h = c.hashCode();
+		for (int i = 0; i < count; i++) {
+			SemanticContext existing = buf[i];
+			if (existing == c || (existing.hashCode() == h && existing.equals(c))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void sortCanonical(SemanticContext[] arr) {
+		final int n = arr.length;
+		if (n <= 1) {
+			return;
+		}
+		if (n == 2) {
+			if (compareCanonical(arr[0], arr[1]) > 0) {
+				SemanticContext tmp = arr[0];
+				arr[0] = arr[1];
+				arr[1] = tmp;
+			}
+			return;
+		}
+		if (n <= 16) {
+			for (int i = 1; i < n; i++) {
+				SemanticContext key = arr[i];
+				int j = i - 1;
+				while (j >= 0 && compareCanonical(arr[j], key) > 0) {
+					arr[j + 1] = arr[j];
+					j--;
+				}
+				arr[j + 1] = key;
+			}
+			return;
+		}
+		Arrays.sort(arr, SemanticContext::compareCanonical);
+	}
+
+	private static int compareCanonical(SemanticContext x, SemanticContext y) {
+		if (x == y) return 0;
+		int cmp = Integer.compare(x.hashCode(), y.hashCode());
+		if (cmp != 0) return cmp;
+		int rx = kindRank(x);
+		int ry = kindRank(y);
+		if (rx != ry) return Integer.compare(rx, ry);
+		if (x instanceof Predicate) {
+			Predicate px = (Predicate) x;
+			Predicate py = (Predicate) y;
+			cmp = Integer.compare(px.ruleIndex, py.ruleIndex);
+			if (cmp != 0) return cmp;
+			cmp = Integer.compare(px.predIndex, py.predIndex);
+			if (cmp != 0) return cmp;
+			return Boolean.compare(px.isCtxDependent, py.isCtxDependent);
+		}
+		if (x instanceof PrecedencePredicate) {
+			return Integer.compare(((PrecedencePredicate) x).precedence, ((PrecedencePredicate) y).precedence);
+		}
+		if (x instanceof AND) {
+			return compareArrays(((AND) x).opnds, ((AND) y).opnds);
+		}
+		if (x instanceof OR) {
+			return compareArrays(((OR) x).opnds, ((OR) y).opnds);
+		}
+		return x.getClass().getName().compareTo(y.getClass().getName());
+	}
+
+	private static int compareArrays(SemanticContext[] a, SemanticContext[] b) {
+		int len = Math.min(a.length, b.length);
+		for (int i = 0; i < len; i++) {
+			int cmp = compareCanonical(a[i], b[i]);
+			if (cmp != 0) return cmp;
+		}
+		return Integer.compare(a.length, b.length);
+	}
+
+	private static int kindRank(SemanticContext c) {
+		if (c instanceof Predicate) return 0;
+		if (c instanceof PrecedencePredicate) return 1;
+		if (c instanceof AND) return 2;
+		if (c instanceof OR) return 3;
+		return 4;
 	}
 }

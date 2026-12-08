@@ -5,6 +5,7 @@
  */
 package org.antlr.v4.runtime.dfa;
 
+import java.util.AbstractMap;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -12,7 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -20,25 +21,69 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * @author Sam Harwell
  */
 public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
+	@SuppressWarnings("rawtypes")
+	private static final AtomicIntegerFieldUpdater<ArrayEdgeMap> SIZE_UPDATER =
+		AtomicIntegerFieldUpdater.newUpdater(ArrayEdgeMap.class, "size");
 
 	private final AtomicReferenceArray<T> arrayData;
-	private final AtomicInteger size;
+	private volatile int size;
 
-	@SuppressWarnings("unchecked")
 	public ArrayEdgeMap(int minIndex, int maxIndex) {
 		super(minIndex, maxIndex);
-		arrayData = new AtomicReferenceArray<>(maxIndex - minIndex + 1);
-		size = new AtomicInteger();
+		long len = (long) maxIndex - (long) minIndex + 1L;
+		if (len < 0L || len > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Edge map range out of bounds: [" + minIndex + ", " + maxIndex + "]");
+		}
+		arrayData = new AtomicReferenceArray<>((int) len);
+	}
+
+	/**
+	 * Package-private bulk promotion from an already-locked {@link HashEdgeMap}
+	 * plus one additional entry. Because the new {@link ArrayEdgeMap} is not yet
+	 * published, slots are initialized with {@link AtomicReferenceArray#lazySet}
+	 * and {@link #size} is written once, avoiding per-entry atomic RMW barriers.
+	 */
+	static <T> ArrayEdgeMap<T> fromHash(HashEdgeMap<T> src, int extraKey, T extraValue) {
+		ArrayEdgeMap<T> map = new ArrayEdgeMap<>(src.minIndex, src.maxIndex);
+		final AtomicReferenceArray<T> dst = map.arrayData;
+		final int min = map.minIndex;
+		final int max = map.maxIndex;
+		final int[] keys = src.getKeys();
+		int count = 0;
+		for (int i = 0, len = src.tableLength(); i < len; i++) {
+			T value = src.slotValue(i);
+			if (value != null) {
+				int k = keys[i];
+				if (k >= min && k <= max) {
+					dst.lazySet(k - min, value);
+					count++;
+				}
+			}
+		}
+		if (extraValue != null && extraKey >= min && extraKey <= max) {
+			int idx = extraKey - min;
+			if (dst.get(idx) == null) {
+				count++;
+			}
+			dst.lazySet(idx, extraValue);
+		}
+		map.size = count;
+		return map;
+	}
+
+	/** Package-private direct table accessor for {@link DFAState#setTarget}. */
+	AtomicReferenceArray<T> arrayData() {
+		return arrayData;
 	}
 
 	@Override
 	public int size() {
-		return size.get();
+		return size;
 	}
 
 	@Override
 	public boolean isEmpty() {
-		return size() == 0;
+		return size == 0;
 	}
 
 	@Override
@@ -58,11 +103,15 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 	@Override
 	public ArrayEdgeMap<T> put(int key, T value) {
 		if (key >= minIndex && key <= maxIndex) {
-			T existing = arrayData.getAndSet(key - minIndex, value);
+			int idx = key - minIndex;
+			if (arrayData.get(idx) == value) {
+				return this;
+			}
+			T existing = arrayData.getAndSet(idx, value);
 			if (existing == null && value != null) {
-				size.incrementAndGet();
+				SIZE_UPDATER.incrementAndGet(this);
 			} else if (existing != null && value == null) {
-				size.decrementAndGet();
+				SIZE_UPDATER.decrementAndGet(this);
 			}
 		}
 
@@ -84,31 +133,35 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		if (m instanceof HashEdgeMap<?>) {
 			HashEdgeMap<? extends T> other = (HashEdgeMap<? extends T>)m;
 			int[] keys = other.getKeys();
-			AtomicReferenceArray<? extends T> values = other.getValues();
-			ArrayEdgeMap<T> result = this;
-			for (int i = 0, len = values.length(); i < len; i++) {
-				T value = values.get(i);
+			for (int i = 0, len = other.tableLength(); i < len; i++) {
+				T value = other.slotValue(i);
 				if (value != null) {
-					result.put(keys[i], value);
+					put(keys[i], value);
 				}
 			}
 
-			return result;
+			return this;
 		} else if (m instanceof ArrayEdgeMap<?>) {
 			ArrayEdgeMap<? extends T> other = (ArrayEdgeMap<? extends T>)m;
 			int minOverlap = Math.max(minIndex, other.minIndex);
 			int maxOverlap = Math.min(maxIndex, other.maxIndex);
-			ArrayEdgeMap<T> result = this;
-			for (int i = minOverlap; i <= maxOverlap; i++) {
-				T value = m.get(i);
-				// put(key, null) clears the slot. Holes in the source must not
-				// delete keys the destination already holds.
-				if (value != null) {
-					result.put(i, value);
+			if (minOverlap <= maxOverlap) {
+				final AtomicReferenceArray<? extends T> otherData = other.arrayData;
+				final int otherMin = other.minIndex;
+				for (int i = minOverlap; ; i++) {
+					T value = otherData.get(i - otherMin);
+					// put(key, null) clears the slot. Holes in the source must not
+					// delete keys the destination already holds.
+					if (value != null) {
+						put(i, value);
+					}
+					if (i == maxOverlap) {
+						break;
+					}
 				}
 			}
 
-			return result;
+			return this;
 		} else if (m instanceof SingletonEdgeMap<?>) {
 			SingletonEdgeMap<? extends T> other = (SingletonEdgeMap<? extends T>)m;
 			assert !other.isEmpty();
@@ -118,11 +171,10 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			synchronized (other) {
 				int[] keys = other.getKeys();
 				List<? extends T> values = other.getValues();
-				ArrayEdgeMap<T> result = this;
-				for (int i = 0; i < values.size(); i++) {
-					result.put(keys[i], values.get(i));
+				for (int i = 0, n = values.size(); i < n; i++) {
+					put(keys[i], values.get(i));
 				}
-				return result;
+				return this;
 			}
 		} else {
 			throw new UnsupportedOperationException(String.format("EdgeMap of type %s is not supported.", m.getClass().getName()));
@@ -141,13 +193,11 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 
 		Map<Integer, T> result = new LinkedHashMap<>();
-		for (int i = 0; i < arrayData.length(); i++) {
+		for (int i = 0, len = arrayData.length(); i < len; i++) {
 			T element = arrayData.get(i);
-			if (element == null) {
-				continue;
+			if (element != null) {
+				result.put(i + minIndex, element);
 			}
-
-			result.put(i + minIndex, element);
 		}
 
 		return result;
@@ -197,25 +247,7 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			final int index = nextIndex;
 			final T currentElement = arrayData.get(index);
 			nextIndex = advance(index + 1);
-			return new Map.Entry<Integer, T>() {
-				private final int key = minIndex + index;
-				private final T value = currentElement;
-
-				@Override
-				public Integer getKey() {
-					return key;
-				}
-
-				@Override
-				public T getValue() {
-					return value;
-				}
-
-				@Override
-				public T setValue(T value) {
-					throw new UnsupportedOperationException("Not supported yet.");
-				}
-			};
+			return new AbstractMap.SimpleImmutableEntry<>(minIndex + index, currentElement);
 		}
 
 		@Override

@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import com.carrotsearch.hppc.ObjectByteHashMap;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CodePointCharStream;
 import org.antlr.v4.runtime.IntStream;
@@ -22,9 +23,7 @@ import org.antlr.v4.runtime.misc.Nullable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * ATN interpreter for lexers. Builds and consults a per-mode DFA cache while
@@ -87,11 +86,13 @@ public class LexerATNSimulator extends ATNSimulator {
 	private RetainedConfigSet retainedReach;
 
 	/**
-	 * Closure busy set for the current outermost {@link #closure} call,
+	 * Closure busy map for the current outermost {@link #closure} call,
 	 * allocated lazily only when closure depth exceeds {@link #CLOSURE_BUSY_DEPTH}.
+	 * Encodes absent={@code 0}, {@code false}={@code 1}, {@code true}={@code 2}
+	 * using private HPPC primitive storage (never exposed in public/protected API).
 	 */
 	@Nullable
-	private Map<ATNConfig, Boolean> closureBusy;
+	private ObjectByteHashMap<ATNConfig> closureBusy;
 
 	/** Nesting depth of {@link #closure}. Zero outside a closure root. */
 	private int closureDepth;
@@ -109,6 +110,28 @@ public class LexerATNSimulator extends ATNSimulator {
 	 * predicate-edge cache.
 	 */
 	private final boolean useFastExec;
+
+	private static final class ClassFlag {
+		final Class<?> type;
+		final boolean value;
+
+		ClassFlag(Class<?> type, boolean value) {
+			this.type = type;
+			this.value = value;
+		}
+	}
+
+	private static volatile ClassFlag lastHookCheck;
+
+	private static boolean hasNoHookOverrides(Class<?> actual) {
+		ClassFlag cached = lastHookCheck;
+		if (cached != null && cached.type == actual) {
+			return cached.value;
+		}
+		boolean result = NO_HOOK_OVERRIDES.get(actual);
+		lastHookCheck = new ClassFlag(actual, result);
+		return result;
+	}
 
 	/**
 	 * All non-private, non-final, non-static methods declared on
@@ -183,22 +206,6 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	/**
-	 * Single-entry lock-free cache of the most recently verified helper-only
-	 * {@link LexerATNSimulator} subclass that overrides no hooks. Avoids
-	 * per-file {@link ClassValue#get} lookups when constructing subclasses such
-	 * as Groovy's {@code PositionAdjustingLexerATNSimulator}.
-	 */
-	private static volatile Class<?> lastFastEligibleClass;
-
-	private static boolean checkNoHookOverrides(Class<? extends LexerATNSimulator> actual) {
-		if (NO_HOOK_OVERRIDES.get(actual)) {
-			lastFastEligibleClass = actual;
-			return true;
-		}
-		return false;
-	}
-
-	/**
 	 * Closure frames before {@link #closureBusy} is consulted. Shallow
 	 * decisions pay no map probe. Deep enough that a same-config cycle stops
 	 * well short of the thread stack, including when the ATN itself is large.
@@ -219,8 +226,7 @@ public class LexerATNSimulator extends ATNSimulator {
 		Class<? extends LexerATNSimulator> actual = getClass();
 		Class<? extends LexerATNSimulator> eligible = fastDfaEligibleClass();
 		this.useFastExec = (actual == eligible)
-			|| (eligible == LexerATNSimulator.class
-				&& (actual == lastFastEligibleClass || checkNoHookOverrides(actual)));
+			|| (eligible == LexerATNSimulator.class && hasNoHookOverrides(actual));
 	}
 
 	/**
@@ -283,6 +289,19 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	/**
+	 * Resolves the start {@link DFAState} for lexer {@code mode} when
+	 * {@code dfa.s0.get()} is {@code null}, caching predicated start-state
+	 * decision trees in {@code LexerPredEdgeTable} so predicated lexer modes
+	 * avoid repeated ATN closure and stay on the fast DFA runner.
+	 *
+	 * @since 4.13.2.20
+	 */
+	@Nullable
+	public final DFAState resolveFastStartState(@NotNull CharStream input, int mode) {
+		return LexerPredEdgeTable.resolveFastStartState(this, input, mode);
+	}
+
+	/**
 	 * Handles EOF or throws {@link LexerNoViableAltException} when a fast DFA
 	 * loop terminates without reaching an accept state.
 	 *
@@ -330,6 +349,9 @@ public class LexerATNSimulator extends ATNSimulator {
 			this.startIndex = input.index();
 			this.prevAccept.reset();
 			DFAState s0 = atn.modeToDFA[mode].s0.get();
+			if ( s0==null && useFastExec ) {
+				s0 = resolveFastStartState(input, mode);
+			}
 			if ( s0==null ) {
 				return matchATN(input);
 			}
@@ -377,8 +399,12 @@ public class LexerATNSimulator extends ATNSimulator {
 
 		DFAState next = addDFAState(s0_closure);
 		if (!suppressEdge) {
+			next.markStaticLexerStart();
 			if (!atn.modeToDFA[mode].s0.compareAndSet(null, next)) {
-				next = atn.modeToDFA[mode].s0.get();
+				DFAState existing = atn.modeToDFA[mode].s0.get();
+				if (existing != null) {
+					next = existing;
+				}
 			}
 		}
 
@@ -411,14 +437,19 @@ public class LexerATNSimulator extends ATNSimulator {
 			// position accurately reflect the state of the interpreter at the
 			// end of the token.
 			if (t != IntStream.EOF) {
-				consume(input, t);
+				if (useFastExec) {
+					consume(input, t);
+				}
+				else {
+					consume(input);
+				}
 			}
 
 			if (target.isAcceptState()) {
 				captureSimState(prevAccept, input, target);
-				if (t == IntStream.EOF) {
-					break;
-				}
+			}
+			if (t == IntStream.EOF) {
+				break;
 			}
 
 			t = input.LA(1);
@@ -558,6 +589,20 @@ public class LexerATNSimulator extends ATNSimulator {
 			}
 
 			final ATNState state = c.getState();
+			if (useFastExec) {
+				if (state.noNonEpsilonOptimizedTransitions) {
+					continue;
+				}
+				Transition single = state.singleNonEpsilonTransition;
+				if (single != null) {
+					if (single.matches(t, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+						if (closeReachTarget(input, c, single.target, reach, currentAltReachedAcceptState, t)) {
+							skipAlt = c.getAlt();
+						}
+					}
+					continue;
+				}
+			}
 			final Transition[] frozen = state.frozenOptimizedTransitions();
 			final int n = frozen != null ? frozen.length : state.getNumberOfOptimizedTransitions();
 			for (int ti = 0; ti < n; ti++) {               // for each optimized transition
@@ -567,19 +612,7 @@ public class LexerATNSimulator extends ATNSimulator {
 				}
 				ATNState target = getReachableTarget(trans, t);
 				if ( target!=null ) {
-					LexerActionExecutor lexerActionExecutor = c.getLexerActionExecutor();
-					if (lexerActionExecutor != null) {
-						LexerActionExecutor fixed = lexerActionExecutor.fixOffsetBeforeMatch(input.index() - startIndex);
-						if (fixed != lexerActionExecutor) {
-							if (predTrace != null) {
-								predTrace.recordAbort = true;
-							}
-							lexerActionExecutor = fixed;
-						}
-					}
-
-					boolean treatEofAsEpsilon = t == CharStream.EOF;
-					if (closure(input, c.transform(target, lexerActionExecutor, true), reach, currentAltReachedAcceptState, true, treatEofAsEpsilon)) {
+					if (closeReachTarget(input, c, target, reach, currentAltReachedAcceptState, t)) {
 						// any remaining configs for this alt have a lower priority than
 						// the one that just reached an accept state.
 						skipAlt = c.getAlt();
@@ -588,6 +621,26 @@ public class LexerATNSimulator extends ATNSimulator {
 				}
 			}
 		}
+	}
+
+	private boolean closeReachTarget(@NotNull CharStream input,
+									 @NotNull ATNConfig c,
+									 @NotNull ATNState target,
+									 @NotNull ATNConfigSet reach,
+									 boolean currentAltReachedAcceptState,
+									 int t)
+	{
+		LexerActionExecutor lexerActionExecutor = c.getLexerActionExecutor();
+		if (lexerActionExecutor != null) {
+			LexerActionExecutor fixed = lexerActionExecutor.fixOffsetBeforeMatch(input.index() - startIndex);
+			if (fixed != lexerActionExecutor) {
+				if (predTrace != null) {
+					predTrace.recordAbort = true;
+				}
+				lexerActionExecutor = fixed;
+			}
+		}
+		return closure(input, c.transform(target, lexerActionExecutor, true), reach, currentAltReachedAcceptState, true, t == CharStream.EOF);
 	}
 
 	protected void accept(@NotNull CharStream input, LexerActionExecutor lexerActionExecutor,
@@ -713,19 +766,22 @@ public class LexerATNSimulator extends ATNSimulator {
 	 * equally or more permissive accept flag
 	 */
 	private boolean reuseClosure(@NotNull ATNConfig config, boolean currentAltReachedAcceptState) {
-		if (closureBusy == null) {
-			closureBusy = new HashMap<ATNConfig, Boolean>();
+		ObjectByteHashMap<ATNConfig> busy = closureBusy;
+		if (busy == null) {
+			busy = new ObjectByteHashMap<ATNConfig>();
+			closureBusy = busy;
 		}
-		Boolean previous = closureBusy.get(config);
-		if (previous == null) {
-			closureBusy.put(config, Boolean.valueOf(currentAltReachedAcceptState));
+		int idx = busy.indexOf(config);
+		if (idx < 0) {
+			busy.indexInsert(idx, config, (byte) (currentAltReachedAcceptState ? 2 : 1));
 			return false;
 		}
-		if (!previous.booleanValue()) {
+		byte prev = busy.indexGet(idx);
+		if (prev == 1) {
 			return true;
 		}
 		if (!currentAltReachedAcceptState) {
-			closureBusy.put(config, Boolean.FALSE);
+			busy.indexReplace(idx, (byte) 1);
 			return false;
 		}
 		return true;
@@ -841,6 +897,20 @@ public class LexerATNSimulator extends ATNSimulator {
 
 		int savedCharPositionInLine = charPositionInLine;
 		int savedLine = line;
+		if (useFastExec && input instanceof CodePointCharStream) {
+			CodePointCharStream cs = (CodePointCharStream) input;
+			int index = cs.index();
+			try {
+				consume(cs, cs.LA(1));
+				return recog.sempred(null, ruleIndex, predIndex);
+			}
+			finally {
+				charPositionInLine = savedCharPositionInLine;
+				line = savedLine;
+				cs.seek(index);
+			}
+		}
+
 		int index = input.index();
 		int marker = input.mark();
 		try {
@@ -886,6 +956,10 @@ public class LexerATNSimulator extends ATNSimulator {
 			q.clearExplicitSemanticContext();
 		}
 
+		if (!q.isReadOnly()) {
+			q.pruneShadowedLexerStops();
+		}
+
 		@NotNull
 		DFAState to = addDFAState(q);
 
@@ -915,17 +989,20 @@ public class LexerATNSimulator extends ATNSimulator {
 		 */
 		assert !configs.hasSemanticContext();
 
-		DFAState proposed = new DFAState(atn.modeToDFA[mode], configs);
-		DFAState existing = atn.modeToDFA[mode].states.get(proposed);
-		if ( existing!=null ) return existing;
+		final DFA dfa = atn.modeToDFA[mode];
+		if (!dfa.states.isEmpty()) {
+			DFAState proposed = new DFAState(dfa, configs);
+			DFAState existing = dfa.states.get(proposed);
+			if ( existing!=null ) return existing;
+		}
 
 		configs.optimizeConfigs(this);
-		DFAState newState = new DFAState(atn.modeToDFA[mode], configs.clone(true));
+		DFAState newState = new DFAState(dfa, configs.clone(true));
 
 		ATNConfig firstConfigWithRuleStopState = null;
 		for (int i = 0, n = configs.size(); i < n; i++) {
 			ATNConfig c = configs.get(i);
-			if ( c.getState().getStateType() == ATNState.RULE_STOP )	{
+			if ( c.getState().stateType == ATNState.RULE_STOP )	{
 				firstConfigWithRuleStopState = c;
 				break;
 			}
@@ -937,7 +1014,7 @@ public class LexerATNSimulator extends ATNSimulator {
 			newState.setAcceptState(new AcceptStateInfo(prediction, lexerActionExecutor));
 		}
 
-		return atn.modeToDFA[mode].addState(newState);
+		return dfa.addState(newState);
 	}
 
 	@NotNull

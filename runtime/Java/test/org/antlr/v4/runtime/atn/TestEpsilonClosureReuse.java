@@ -46,11 +46,10 @@ public class TestEpsilonClosureReuse {
 		assertTrue(configs.size() >= 1);
 		assertTrue(closure.hasIntermediateBuffers());
 
-		ATNConfigSet bufferA = closure.retainedBufferA();
-		ATNConfigSet bufferB = closure.retainedBufferB();
+		Object bufferA = closure.retainedBufferA();
 		Set<ATNConfig> busy = closure.retainedBusy();
 		assertNotNull(bufferA);
-		assertNotNull(bufferB);
+		assertNull(closure.retainedBufferB());
 		assertNotNull(busy);
 		assertTrue(busy instanceof OpenAddressedHashSet);
 
@@ -61,12 +60,11 @@ public class TestEpsilonClosureReuse {
 		closure.close(source2, configs2, false, false, PredictionContextCache.UNCACHED, false);
 
 		assertSame(bufferA, closure.retainedBufferA());
-		assertSame(bufferB, closure.retainedBufferB());
+		assertNull(closure.retainedBufferB());
 		assertSame(busy, closure.retainedBusy());
 		// End-of-close finally drops config-graph refs while retaining capacity.
 		assertTrue(busy.isEmpty());
-		assertTrue(bufferA.isEmpty());
-		assertTrue(bufferB.isEmpty());
+		assertTrue(closure.isRetainedBufferAEmpty());
 	}
 
 	@Test

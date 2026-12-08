@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.CharStream;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -15,39 +16,33 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
- * Per-mode cache of predicate-guarded ASCII lexer DFA edges.
+ * Per-mode cache of predicate-guarded lexer DFA transitions and predicated
+ * mode start states.
  *
- * <p>When {@link LexerATNSimulator#computeTargetState} traverses a
- * {@link PredicateTransition}, standard ANTLR suppresses the static DFA edge
- * so the predicate continues to be evaluated dynamically on every future
- * occurrence of {@code (state, char)}. In grammars such as Groovy where hot
- * ASCII characters ({@code '/'}, {@code '\''}, {@code 'l'}) traverse a semantic
- * predicate from a state with many active ATN configurations, recomputing full
- * ATN reach and closure on every occurrence dominates lexing CPU.</p>
- *
- * <p>Because {@code s.configs} and transition ordering are immutable, the
- * target {@link DFAState} (or {@link ATNSimulator#ERROR}) for a given
- * {@code (state, t)} with no offset-dependent {@link LexerActionExecutor}
- * mutation is a deterministic function of the sequence of
- * {@code (ruleIndex, predIndex)} boolean outcomes evaluated during
- * {@link LexerATNSimulator#getReachableConfigSet}. This table stores that
- * deterministic binary decision tree per {@code (stateNumber, asciiChar)} so
- * warm lookups evaluate the exact same predicates in the exact same order
- * without scanning ATN configurations or running epsilon closure.</p>
+ * <p>When {@link LexerATNSimulator#computeTargetState} or
+ * {@link LexerATNSimulator#matchATN} traverses a {@link PredicateTransition},
+ * standard ANTLR suppresses the static DFA edge or {@code dfa.s0} so the
+ * predicate continues to be evaluated dynamically on every occurrence. Because
+ * state configurations and ATN transition ordering are immutable, the resulting
+ * {@link DFAState} (or {@link ATNSimulator#ERROR}) is a deterministic function
+ * of the sequence of {@code (ruleIndex, predIndex)} boolean outcomes evaluated
+ * in order. This table stores those binary decision trees lock-free so warm
+ * lookups evaluate the exact same predicates in the exact same order without
+ * running ATN reach or epsilon closure.</p>
  *
  * <p>Package-private: never exposed in any {@code public} or {@code protected}
- * API. Bound to the mode's {@link #dfaS0} identity so even a direct
- * {@link org.antlr.v4.runtime.dfa.DFA#clear()} invalidates stale entries.</p>
+ * API. Bound to both {@link #dfaS0} identity and {@link #clearEpoch} so direct
+ * {@link DFA#clear()} calls invalidate stale entries immediately.</p>
  */
 final class LexerPredEdgeTable {
-	/** Maximum predicate decision depth cached for a single (state, char) edge. */
+	/** Maximum predicate decision depth cached for a single (state, char) edge or start state. */
 	static final int MAX_PRED_DEPTH = 8;
 
 	/** ASCII slot count (0..127). */
 	private static final int ASCII_SLOTS = 128;
 
 	/**
-	 * Decision tree node representing one speculative predicate evaluation.
+	 * Decision tree node representing one predicate evaluation.
 	 * Each branch points to either the next {@link PredNode}, a leaf
 	 * {@link DFAState} (including {@link ATNSimulator#ERROR}), or {@code null}
 	 * if that outcome branch has not been observed yet.
@@ -116,7 +111,6 @@ final class LexerPredEdgeTable {
 			}
 			return predResult;
 		}
-
 	}
 
 	/**
@@ -124,12 +118,11 @@ final class LexerPredEdgeTable {
 	 * ATN reach/closure, recording deterministic predicate trees for warm
 	 * lock-free reuse.
 	 *
-	 * <p>Warm single-predicate hits (dominant in Groovy/Java lexers) complete
-	 * with zero {@link PredTrace} or trace-array allocations. Keeping the cold
-	 * multi-predicate / ATN-capture path in the same method keeps its bytecode
-	 * size strictly above HotSpot C2's {@code FreqInlineSize} (325 B), ensuring
-	 * it never inlines into and pollutes register allocation of
-	 * {@link org.antlr.v4.runtime.CodePointLexerRunner}'s hot scanning loops.</p>
+	 * <p>Warm depth-1 and depth-2 predicate hits complete with zero
+	 * {@link PredTrace} allocation or trace-array writes. Keeping the cold
+	 * capture path in the same method keeps its bytecode size above HotSpot
+	 * C2's {@code FreqInlineSize} (325 B) so it never pollutes register
+	 * allocation in {@code CodePointLexerRunner}'s scanning loops.</p>
 	 */
 	@NotNull
 	static DFAState resolveFast(@NotNull LexerATNSimulator sim,
@@ -143,32 +136,65 @@ final class LexerPredEdgeTable {
 			return sim.computeTargetState(input, s, t);
 		}
 
-		LexerPredEdgeTable table = sim.atn.getLexerPredEdgeTable(sim.mode, ds0);
+		final DFA dfa = sim.atn.modeToDFA[sim.mode];
+		final DFAState anchor = dfa.s0.get();
+		final int epoch = dfa.getClearEpoch();
+		LexerPredEdgeTable table = sim.atn.getLexerPredEdgeTable(sim.mode, anchor, epoch);
 		PredTrace pt = null;
 		int replayed = 0;
 		if (table != null) {
-			Object cur = table.getRoot(s.stateNumber, t);
-			while (cur instanceof PredNode) {
-				PredNode pn = (PredNode) cur;
-				boolean res = sim.evaluatePredicate(input, pn.ruleIndex, pn.predIndex, true);
-				Object next = res ? pn.onTrue : pn.onFalse;
+			PredNode pn = table.getRoot(s.stateNumber, t);
+			if (pn != null) {
+				int r0 = pn.ruleIndex;
+				int p0 = pn.predIndex;
+				boolean res0 = sim.evaluatePredicate(input, r0, p0, true);
+				Object next = res0 ? pn.onTrue : pn.onFalse;
 				if (next instanceof DFAState) {
 					return (DFAState) next;
 				}
-				if (pt == null) {
+				if (next instanceof PredNode) {
+					PredNode pn1 = (PredNode) next;
+					int r1 = pn1.ruleIndex;
+					int p1 = pn1.predIndex;
+					boolean res1 = sim.evaluatePredicate(input, r1, p1, true);
+					Object next1 = res1 ? pn1.onTrue : pn1.onFalse;
+					if (next1 instanceof DFAState) {
+						return (DFAState) next1;
+					}
 					pt = sim.predTrace();
 					pt.ensureBuffers();
+					pt.ruleTrace[0] = r0;
+					pt.indexTrace[0] = p0;
+					pt.resultTrace[0] = res0;
+					pt.ruleTrace[1] = r1;
+					pt.indexTrace[1] = p1;
+					pt.resultTrace[1] = res1;
+					replayed = 2;
+					Object cur = next1;
+					while (cur instanceof PredNode) {
+						PredNode pnk = (PredNode) cur;
+						boolean resk = sim.evaluatePredicate(input, pnk.ruleIndex, pnk.predIndex, true);
+						Object nextk = resk ? pnk.onTrue : pnk.onFalse;
+						if (nextk instanceof DFAState) {
+							return (DFAState) nextk;
+						}
+						if (replayed < MAX_PRED_DEPTH) {
+							pt.ruleTrace[replayed] = pnk.ruleIndex;
+							pt.indexTrace[replayed] = pnk.predIndex;
+							pt.resultTrace[replayed] = resk;
+							replayed++;
+						}
+						cur = nextk;
+					}
 				}
-				if (replayed < MAX_PRED_DEPTH) {
-					pt.ruleTrace[replayed] = pn.ruleIndex;
-					pt.indexTrace[replayed] = pn.predIndex;
-					pt.resultTrace[replayed] = res;
-					replayed++;
+				else {
+					pt = sim.predTrace();
+					pt.ensureBuffers();
+					pt.ruleTrace[0] = r0;
+					pt.indexTrace[0] = p0;
+					pt.resultTrace[0] = res0;
+					replayed = 1;
 				}
-				cur = next;
-			}
-			if (cur != null) {
-				return (DFAState) cur;
 			}
 		}
 
@@ -197,7 +223,7 @@ final class LexerPredEdgeTable {
 			}
 
 			if (suppressEdge && !pt.recordAbort && pt.step > 0) {
-				sim.atn.getOrCreateLexerPredEdgeTable(sim.mode, ds0)
+				sim.atn.getOrCreateLexerPredEdgeTable(sim.mode, anchor, epoch)
 					.put(s.stateNumber, t, pt.ruleTrace, pt.indexTrace, pt.resultTrace, pt.step, target);
 			}
 			return target;
@@ -209,8 +235,110 @@ final class LexerPredEdgeTable {
 		}
 	}
 
-	/** Start-state identity of the owning mode DFA when this table was created. */
+	/**
+	 * Resolves the start {@link DFAState} for lexer {@code mode} when
+	 * {@code dfa.s0} is {@code null} (either cold first call or a mode with a
+	 * leading semantic predicate whose start state cannot be stored statically
+	 * in {@code dfa.s0}). Warm predicated-start hits avoid ATN closure and
+	 * allow the caller to run directly in the fast {@code CodePointLexerRunner}
+	 * scanning loops.
+	 */
+	@Nullable
+	static DFAState resolveFastStartState(@NotNull LexerATNSimulator sim,
+										  @NotNull CharStream input,
+										  int mode)
+	{
+		if (sim.recog == null || !sim.optimize_tail_calls) {
+			return null;
+		}
+		sim.mode = mode;
+		sim.startIndex = input.index();
+		final DFA dfa = sim.atn.modeToDFA[mode];
+		final int epoch = dfa.getClearEpoch();
+		LexerPredEdgeTable table = sim.atn.getLexerPredEdgeTable(mode, null, epoch);
+		PredTrace pt = null;
+		int replayed = 0;
+		if (table != null) {
+			PredNode pn = table.predStartRoot;
+			if (pn != null) {
+				int r0 = pn.ruleIndex;
+				int p0 = pn.predIndex;
+				boolean res0 = sim.evaluatePredicate(input, r0, p0, false);
+				Object next = res0 ? pn.onTrue : pn.onFalse;
+				if (next instanceof DFAState) {
+					return (DFAState) next;
+				}
+				pt = sim.predTrace();
+				pt.ensureBuffers();
+				pt.ruleTrace[0] = r0;
+				pt.indexTrace[0] = p0;
+				pt.resultTrace[0] = res0;
+				replayed = 1;
+				Object cur = next;
+				while (cur instanceof PredNode) {
+					PredNode pnk = (PredNode) cur;
+					boolean resk = sim.evaluatePredicate(input, pnk.ruleIndex, pnk.predIndex, false);
+					Object nextk = resk ? pnk.onTrue : pnk.onFalse;
+					if (nextk instanceof DFAState) {
+						return (DFAState) nextk;
+					}
+					if (replayed < MAX_PRED_DEPTH) {
+						pt.ruleTrace[replayed] = pnk.ruleIndex;
+						pt.indexTrace[replayed] = pnk.predIndex;
+						pt.resultTrace[replayed] = resk;
+						replayed++;
+					}
+					cur = nextk;
+				}
+			}
+		}
+
+		if (pt == null) {
+			pt = sim.predTrace();
+			pt.ensureBuffers();
+		}
+		pt.captureActive = true;
+		pt.replayLen = replayed;
+		pt.step = 0;
+		pt.recordAbort = false;
+		try {
+			ATNState startState = sim.atn.modeToStartState.get(mode);
+			ATNConfigSet s0Closure = sim.computeStartState(input, startState);
+			boolean suppressEdge = s0Closure.hasSemanticContext();
+			if (suppressEdge) {
+				s0Closure.clearExplicitSemanticContext();
+			}
+			DFAState target = sim.addDFAState(s0Closure);
+			if (!suppressEdge) {
+				target.markStaticLexerStart();
+				if (!dfa.s0.compareAndSet(null, target)) {
+					DFAState existing = dfa.s0.get();
+					if (existing != null) {
+						target = existing;
+					}
+				}
+			}
+			else if (!pt.recordAbort && pt.step > 0) {
+				sim.atn.getOrCreateLexerPredEdgeTable(mode, null, epoch)
+					.putStart(pt.ruleTrace, pt.indexTrace, pt.resultTrace, pt.step, target);
+			}
+			return target;
+		}
+		finally {
+			pt.captureActive = false;
+			pt.replayLen = 0;
+		}
+	}
+
+	/** Start-state identity of the owning mode DFA when this table was created (or {@code null} for predicated-start modes). */
+	@Nullable
 	final DFAState dfaS0;
+
+	/** {@link DFA#getClearEpoch()} observed when this table was created. */
+	final int clearEpoch;
+
+	/** Root predicate tree for predicated mode start states, or {@code null}. */
+	volatile PredNode predStartRoot;
 
 	/**
 	 * Indexed by {@link DFAState#stateNumber}; each non-null row is an
@@ -224,8 +352,13 @@ final class LexerPredEdgeTable {
 	private volatile AtomicReferenceArray<PredNode>[] byState =
 		(AtomicReferenceArray<PredNode>[]) new AtomicReferenceArray<?>[16];
 
-	LexerPredEdgeTable(@NotNull DFAState dfaS0) {
+	LexerPredEdgeTable(@Nullable DFAState dfaS0) {
+		this(dfaS0, 0);
+	}
+
+	LexerPredEdgeTable(@Nullable DFAState dfaS0, int clearEpoch) {
 		this.dfaS0 = dfaS0;
+		this.clearEpoch = clearEpoch;
 	}
 
 	/**
@@ -246,6 +379,27 @@ final class LexerPredEdgeTable {
 			return null;
 		}
 		return row.get(asciiChar);
+	}
+
+	/**
+	 * Installs a predicate decision path for a predicated mode start state.
+	 */
+	synchronized void putStart(int[] ruleIndices,
+							   int[] predIndices,
+							   boolean[] results,
+							   int length,
+							   @NotNull DFAState target) {
+		if (length <= 0 || length > MAX_PRED_DEPTH) {
+			return;
+		}
+		PredNode root = predStartRoot;
+		if (root == null) {
+			root = new PredNode(ruleIndices[0], predIndices[0]);
+			installChain(root, ruleIndices, predIndices, results, 0, length, target);
+			predStartRoot = root;
+			return;
+		}
+		mergePath(root, ruleIndices, predIndices, results, length, target);
 	}
 
 	/**
@@ -288,7 +442,15 @@ final class LexerPredEdgeTable {
 			return;
 		}
 
-		// Walk existing prefix and attach the new branch.
+		mergePath(cur, ruleIndices, predIndices, results, length, target);
+	}
+
+	private static void mergePath(PredNode cur,
+								  int[] ruleIndices,
+								  int[] predIndices,
+								  boolean[] results,
+								  int length,
+								  DFAState target) {
 		for (int i = 0; i < length; i++) {
 			if (cur.ruleIndex != ruleIndices[i] || cur.predIndex != predIndices[i]) {
 				// Defensive: non-matching predicate order; do not corrupt tree.

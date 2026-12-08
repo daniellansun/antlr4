@@ -358,10 +358,66 @@ public class LexerActionExecutor {
 	 */
 	public void execute(@NotNull Lexer lexer, CharStream input, int startIndex) {
 		final byte mode = fastMode;
+		if (mode == MODE_SLOW) {
+			boolean requiresSeek = false;
+			int stopIndex = input.index();
+			try {
+				for (LexerAction lexerAction : lexerActions) {
+					if (lexerAction instanceof LexerIndexedCustomAction) {
+						int offset = ((LexerIndexedCustomAction) lexerAction).getOffset();
+						input.seek(startIndex + offset);
+						lexerAction = ((LexerIndexedCustomAction) lexerAction).getAction();
+						requiresSeek = (startIndex + offset) != stopIndex;
+					}
+					else if (lexerAction.isPositionDependent()) {
+						input.seek(stopIndex);
+						requiresSeek = false;
+					}
+					lexerAction.execute(lexer);
+				}
+			}
+			finally {
+				if (requiresSeek) {
+					input.seek(stopIndex);
+				}
+			}
+			return;
+		}
+		if (mode == MODE_MULTI) {
+			final byte[] kinds = this.actionKinds;
+			final int[] a1 = this.actionArg1;
+			for (int i = 0, len = kinds.length; i < len; i++) {
+				switch (kinds[i]) {
+				case KIND_SKIP:
+					lexer.skip();
+					break;
+				case KIND_MORE:
+					lexer.more();
+					break;
+				case KIND_TYPE:
+					lexer.setType(a1[i]);
+					break;
+				case KIND_CHANNEL:
+					lexer.setChannel(a1[i]);
+					break;
+				case KIND_MODE:
+					lexer.mode(a1[i]);
+					break;
+				case KIND_PUSH_MODE:
+					lexer.pushMode(a1[i]);
+					break;
+				case KIND_POP_MODE:
+					lexer.popMode();
+					break;
+				default:
+					break;
+				}
+			}
+			return;
+		}
 		byte kind;
 		int arg;
 		if (mode == MODE_CUSTOM_OPT_BUILTIN) {
-			// Literally the only lexer.action(...) call site in this class.
 			lexer.action(null, singleArg1, singleArg2);
 			kind = tailKind;
 			if (kind == KIND_NONE) {
@@ -369,7 +425,7 @@ public class LexerActionExecutor {
 			}
 			arg = tailArg;
 		}
-		else if (mode == MODE_SINGLE) {
+		else {
 			kind = singleKind;
 			if (kind == KIND_SKIP) {
 				lexer.skip();
@@ -377,18 +433,6 @@ public class LexerActionExecutor {
 			}
 			arg = singleArg1;
 		}
-		else if (mode == MODE_MULTI) {
-			executeMultiBuiltIn(lexer);
-			return;
-		}
-		else {
-			executeSlow(lexer, input, startIndex);
-			return;
-		}
-		executeBuiltIn(lexer, kind, arg);
-	}
-
-	private static void executeBuiltIn(@NotNull Lexer lexer, byte kind, int arg1) {
 		switch (kind) {
 		case KIND_SKIP:
 			lexer.skip();
@@ -397,56 +441,22 @@ public class LexerActionExecutor {
 			lexer.more();
 			break;
 		case KIND_TYPE:
-			lexer.setType(arg1);
+			lexer.setType(arg);
 			break;
 		case KIND_CHANNEL:
-			lexer.setChannel(arg1);
+			lexer.setChannel(arg);
 			break;
 		case KIND_MODE:
-			lexer.mode(arg1);
+			lexer.mode(arg);
 			break;
 		case KIND_PUSH_MODE:
-			lexer.pushMode(arg1);
+			lexer.pushMode(arg);
 			break;
 		case KIND_POP_MODE:
 			lexer.popMode();
 			break;
 		default:
 			break;
-		}
-	}
-
-	private void executeMultiBuiltIn(@NotNull Lexer lexer) {
-		final byte[] kinds = this.actionKinds;
-		final int[] a1 = this.actionArg1;
-		for (int i = 0, len = kinds.length; i < len; i++) {
-			executeBuiltIn(lexer, kinds[i], a1[i]);
-		}
-	}
-
-	private void executeSlow(@NotNull Lexer lexer, CharStream input, int startIndex) {
-		boolean requiresSeek = false;
-		int stopIndex = input.index();
-		try {
-			for (LexerAction lexerAction : lexerActions) {
-				if (lexerAction instanceof LexerIndexedCustomAction) {
-					int offset = ((LexerIndexedCustomAction)lexerAction).getOffset();
-					input.seek(startIndex + offset);
-					lexerAction = ((LexerIndexedCustomAction)lexerAction).getAction();
-					requiresSeek = (startIndex + offset) != stopIndex;
-				}
-				else if (lexerAction.isPositionDependent()) {
-					input.seek(stopIndex);
-					requiresSeek = false;
-				}
-
-				lexerAction.execute(lexer);
-			}
-		}
-		finally {
-			if (requiresSeek) {
-				input.seek(stopIndex);
-			}
 		}
 	}
 

@@ -162,6 +162,11 @@ public class CodePointBuffer {
 		}
 
 		public CodePointBuffer build() {
+			if (prevHighSurrogate != -1 && type == Type.INT) {
+				ensureRemaining(1);
+				intBuffer.put(prevHighSurrogate & 0xFFFF);
+				prevHighSurrogate = -1;
+			}
 			switch (type) {
 				case BYTE:
 					byteBuffer.flip();
@@ -187,12 +192,22 @@ public class CodePointBuffer {
 			return 1 << bits;
 		}
 
+		private static int computeNewCapacity(int currentCapacity, int remainingNeeded) {
+			long needed = (long) currentCapacity + (long) remainingNeeded;
+			if (needed > Integer.MAX_VALUE) {
+				throw new OutOfMemoryError("CodePointBuffer capacity overflow: " + needed);
+			}
+			return roundUpToNextPowerOfTwo((int) needed);
+		}
+
 		public void ensureRemaining(int remainingNeeded) {
+			if (remainingNeeded <= 0) {
+				return;
+			}
 			switch (type) {
 				case BYTE:
 					if (byteBuffer.remaining() < remainingNeeded) {
-						int newCapacity = roundUpToNextPowerOfTwo(byteBuffer.capacity() + remainingNeeded);
-						ByteBuffer newBuffer = ByteBuffer.allocate(newCapacity);
+						ByteBuffer newBuffer = ByteBuffer.allocate(computeNewCapacity(byteBuffer.capacity(), remainingNeeded));
 						byteBuffer.flip();
 						newBuffer.put(byteBuffer);
 						byteBuffer = newBuffer;
@@ -200,8 +215,7 @@ public class CodePointBuffer {
 					break;
 				case CHAR:
 					if (charBuffer.remaining() < remainingNeeded) {
-						int newCapacity = roundUpToNextPowerOfTwo(charBuffer.capacity() + remainingNeeded);
-						CharBuffer newBuffer = CharBuffer.allocate(newCapacity);
+						CharBuffer newBuffer = CharBuffer.allocate(computeNewCapacity(charBuffer.capacity(), remainingNeeded));
 						charBuffer.flip();
 						newBuffer.put(charBuffer);
 						charBuffer = newBuffer;
@@ -209,8 +223,7 @@ public class CodePointBuffer {
 					break;
 				case INT:
 					if (intBuffer.remaining() < remainingNeeded) {
-						int newCapacity = roundUpToNextPowerOfTwo(intBuffer.capacity() + remainingNeeded);
-						IntBuffer newBuffer = IntBuffer.allocate(newCapacity);
+						IntBuffer newBuffer = IntBuffer.allocate(computeNewCapacity(intBuffer.capacity(), remainingNeeded));
 						intBuffer.flip();
 						newBuffer.put(intBuffer);
 						intBuffer = newBuffer;
@@ -234,67 +247,49 @@ public class CodePointBuffer {
 		 * @param utf16In input buffer containing UTF-16 code units to append
 		 */
 		public void append(CharBuffer utf16In) {
-			ensureRemaining(utf16In.remaining());
+			int remaining = utf16In.remaining();
+			ensureRemaining(remaining);
 			if (utf16In.hasArray()) {
 				char[] in = utf16In.array();
 				int inOffset = utf16In.arrayOffset() + utf16In.position();
 				int inLimit = utf16In.arrayOffset() + utf16In.limit();
 				utf16In.position(utf16In.limit());
-
-				switch (type) {
-					case BYTE:
-						appendArrayByte(in, inOffset, inLimit);
-						break;
-					case CHAR:
-						appendArrayChar(in, inOffset, inLimit);
-						break;
-					case INT:
-						appendArrayInt(in, inOffset, inLimit);
-						break;
-				}
+				appendArray(in, inOffset, inLimit, true);
 			}
-			else {
-				int len = utf16In.length();
-				switch (type) {
-					case BYTE:
-						appendCharSequenceByte(utf16In, 0, len);
-						break;
-					case CHAR:
-						appendCharSequenceChar(utf16In, 0, len);
-						break;
-					case INT:
-						appendCharSequenceInt(utf16In, 0, len);
-						break;
+			else if (remaining > 0) {
+				char[] tmp = new char[Math.min(remaining, 256)];
+				int left = remaining;
+				while (left > 0) {
+					ensureRemaining(left + (prevHighSurrogate != -1 ? 1 : 0));
+					int n = Math.min(left, tmp.length);
+					utf16In.get(tmp, 0, n);
+					left -= n;
+					appendArray(tmp, 0, n, left == 0);
 				}
-				utf16In.position(utf16In.limit());
 			}
 		}
 
 		/**
-		 * Appends UTF-16 code units directly from a {@link String} without allocating a
-		 * temporary {@link CharBuffer} or intermediate char array.
+		 * Appends UTF-16 code units directly from a {@link String}.
 		 *
-		 * <p>Uses a highly optimized monomorphic {@link String} conversion path, allowing
-		 * HotSpot C2 to inline {@link String#charAt(int)} directly down to raw memory reads
-		 * on the hot {@link CharStreams#fromString(String)} path.</p>
-
 		 * <p>Package-private because the runtime's public string factory is
 		 * {@link CharStreams#fromString(String)}.</p>
 		 *
 		 * @param utf16In input string containing UTF-16 code units to append
 		 */
 		void append(String utf16In) {
-			ensureRemaining(utf16In.length());
-			switch (type) {
-				case BYTE:
-					appendStringByte(utf16In, 0);
-					break;
-				case CHAR:
-					appendStringChar(utf16In, 0);
-					break;
-				case INT:
-					appendStringInt(utf16In, 0);
-					break;
+			int len = utf16In.length();
+			ensureRemaining(len);
+			if (len == 0) {
+				return;
+			}
+			char[] tmp = new char[Math.min(len, 256)];
+			for (int off = 0; off < len; ) {
+				ensureRemaining((len - off) + (prevHighSurrogate != -1 ? 1 : 0));
+				int n = Math.min(len - off, tmp.length);
+				utf16In.getChars(off, off + n, tmp, 0);
+				off += n;
+				appendArray(tmp, 0, n, off == len);
 			}
 		}
 
@@ -305,116 +300,26 @@ public class CodePointBuffer {
 		 */
 		void append(char[] in, int offset, int length) {
 			ensureRemaining(length);
-			int limit = offset + length;
+			appendArray(in, offset, offset + length, true);
+		}
+
+		private void appendArray(char[] in, int offset, int limit, boolean flushTrailing) {
 			switch (type) {
 				case BYTE:
-					appendArrayByte(in, offset, limit);
+					appendArrayByte(in, offset, limit, flushTrailing);
 					break;
 				case CHAR:
-					appendArrayChar(in, offset, limit);
+					appendArrayChar(in, offset, limit, flushTrailing);
 					break;
 				case INT:
-					appendArrayInt(in, offset, limit);
+					appendArrayInt(in, offset, limit, flushTrailing);
 					break;
 			}
-		}
-
-		// --- Monomorphic String Conversion Paths ---
-
-		private void appendStringByte(String utf16In, int start) {
-			assert prevHighSurrogate == -1;
-
-			byte[] outByte = byteBuffer.array();
-			int outOffset = byteBuffer.arrayOffset() + byteBuffer.position();
-			final int length = utf16In.length();
-
-			for (int i = start; i < length; i++) {
-				char c = utf16In.charAt(i);
-				if (c <= 0xFF) {
-					outByte[outOffset++] = (byte) (c & 0xFF);
-				}
-				else {
-					byteBuffer.position(outOffset - byteBuffer.arrayOffset());
-					if (!Character.isHighSurrogate(c)) {
-						byteToCharBuffer(length - i);
-						appendStringChar(utf16In, i);
-					}
-					else {
-						byteToIntBuffer(length - i);
-						appendStringInt(utf16In, i);
-					}
-					return;
-				}
-			}
-
-			byteBuffer.position(outOffset - byteBuffer.arrayOffset());
-		}
-
-		private void appendStringChar(String utf16In, int start) {
-			assert prevHighSurrogate == -1;
-
-			char[] outChar = charBuffer.array();
-			int outOffset = charBuffer.arrayOffset() + charBuffer.position();
-			final int length = utf16In.length();
-
-			for (int i = start; i < length; i++) {
-				char c = utf16In.charAt(i);
-				if (!Character.isHighSurrogate(c)) {
-					outChar[outOffset++] = c;
-				}
-				else {
-					charBuffer.position(outOffset - charBuffer.arrayOffset());
-					charToIntBuffer(length - i);
-					appendStringInt(utf16In, i);
-					return;
-				}
-			}
-
-			charBuffer.position(outOffset - charBuffer.arrayOffset());
-		}
-
-		private void appendStringInt(String utf16In, int start) {
-			int[] outInt = intBuffer.array();
-			int outOffset = intBuffer.arrayOffset() + intBuffer.position();
-			final int length = utf16In.length();
-
-			for (int i = start; i < length; i++) {
-				char c = utf16In.charAt(i);
-				if (prevHighSurrogate != -1) {
-					if (Character.isLowSurrogate(c)) {
-						outInt[outOffset++] = Character.toCodePoint((char) prevHighSurrogate, c);
-						prevHighSurrogate = -1;
-					}
-					else {
-						outInt[outOffset++] = prevHighSurrogate;
-						if (Character.isHighSurrogate(c)) {
-							prevHighSurrogate = c & 0xFFFF;
-						}
-						else {
-							outInt[outOffset++] = c & 0xFFFF;
-							prevHighSurrogate = -1;
-						}
-					}
-				}
-				else if (Character.isHighSurrogate(c)) {
-					prevHighSurrogate = c & 0xFFFF;
-				}
-				else {
-					outInt[outOffset++] = c & 0xFFFF;
-				}
-			}
-
-			if (prevHighSurrogate != -1) {
-				outInt[outOffset++] = prevHighSurrogate & 0xFFFF;
-				prevHighSurrogate = -1;
-			}
-
-			intBuffer.position(outOffset - intBuffer.arrayOffset());
 		}
 
 		// --- Monomorphic Direct char[] Array Conversion Paths ---
 
-		private void appendArrayByte(char[] in, int start, int limit) {
+		private void appendArrayByte(char[] in, int start, int limit, boolean flushTrailing) {
 			assert prevHighSurrogate == -1;
 
 			byte[] outByte = byteBuffer.array();
@@ -430,11 +335,11 @@ public class CodePointBuffer {
 					byteBuffer.position(outOffset - byteBuffer.arrayOffset());
 					if (!Character.isHighSurrogate(c)) {
 						byteToCharBuffer(limit - inOffset);
-						appendArrayChar(in, inOffset, limit);
+						appendArrayChar(in, inOffset, limit, flushTrailing);
 					}
 					else {
 						byteToIntBuffer(limit - inOffset);
-						appendArrayInt(in, inOffset, limit);
+						appendArrayInt(in, inOffset, limit, flushTrailing);
 					}
 					return;
 				}
@@ -444,7 +349,7 @@ public class CodePointBuffer {
 			byteBuffer.position(outOffset - byteBuffer.arrayOffset());
 		}
 
-		private void appendArrayChar(char[] in, int start, int limit) {
+		private void appendArrayChar(char[] in, int start, int limit, boolean flushTrailing) {
 			assert prevHighSurrogate == -1;
 
 			char[] outChar = charBuffer.array();
@@ -459,7 +364,7 @@ public class CodePointBuffer {
 				else {
 					charBuffer.position(outOffset - charBuffer.arrayOffset());
 					charToIntBuffer(limit - inOffset);
-					appendArrayInt(in, inOffset, limit);
+					appendArrayInt(in, inOffset, limit, flushTrailing);
 					return;
 				}
 				inOffset++;
@@ -468,7 +373,7 @@ public class CodePointBuffer {
 			charBuffer.position(outOffset - charBuffer.arrayOffset());
 		}
 
-		private void appendArrayInt(char[] in, int start, int limit) {
+		private void appendArrayInt(char[] in, int start, int limit, boolean flushTrailing) {
 			int[] outInt = intBuffer.array();
 			int outOffset = intBuffer.arrayOffset() + intBuffer.position();
 
@@ -499,97 +404,7 @@ public class CodePointBuffer {
 				}
 			}
 
-			if (prevHighSurrogate != -1) {
-				outInt[outOffset++] = prevHighSurrogate & 0xFFFF;
-				prevHighSurrogate = -1;
-			}
-
-			intBuffer.position(outOffset - intBuffer.arrayOffset());
-		}
-
-		// --- Fallback CharSequence Conversion Paths (Read-Only / Non-Array Buffers) ---
-
-		private void appendCharSequenceByte(CharSequence utf16In, int start, int end) {
-			assert prevHighSurrogate == -1;
-
-			byte[] outByte = byteBuffer.array();
-			int outOffset = byteBuffer.arrayOffset() + byteBuffer.position();
-
-			for (int i = start; i < end; i++) {
-				char c = utf16In.charAt(i);
-				if (c <= 0xFF) {
-					outByte[outOffset++] = (byte) (c & 0xFF);
-				}
-				else {
-					byteBuffer.position(outOffset - byteBuffer.arrayOffset());
-					if (!Character.isHighSurrogate(c)) {
-						byteToCharBuffer(end - i);
-						appendCharSequenceChar(utf16In, i, end);
-					}
-					else {
-						byteToIntBuffer(end - i);
-						appendCharSequenceInt(utf16In, i, end);
-					}
-					return;
-				}
-			}
-
-			byteBuffer.position(outOffset - byteBuffer.arrayOffset());
-		}
-
-		private void appendCharSequenceChar(CharSequence utf16In, int start, int end) {
-			assert prevHighSurrogate == -1;
-
-			char[] outChar = charBuffer.array();
-			int outOffset = charBuffer.arrayOffset() + charBuffer.position();
-
-			for (int i = start; i < end; i++) {
-				char c = utf16In.charAt(i);
-				if (!Character.isHighSurrogate(c)) {
-					outChar[outOffset++] = c;
-				}
-				else {
-					charBuffer.position(outOffset - charBuffer.arrayOffset());
-					charToIntBuffer(end - i);
-					appendCharSequenceInt(utf16In, i, end);
-					return;
-				}
-			}
-
-			charBuffer.position(outOffset - charBuffer.arrayOffset());
-		}
-
-		private void appendCharSequenceInt(CharSequence utf16In, int start, int end) {
-			int[] outInt = intBuffer.array();
-			int outOffset = intBuffer.arrayOffset() + intBuffer.position();
-
-			for (int i = start; i < end; i++) {
-				char c = utf16In.charAt(i);
-				if (prevHighSurrogate != -1) {
-					if (Character.isLowSurrogate(c)) {
-						outInt[outOffset++] = Character.toCodePoint((char) prevHighSurrogate, c);
-						prevHighSurrogate = -1;
-					}
-					else {
-						outInt[outOffset++] = prevHighSurrogate;
-						if (Character.isHighSurrogate(c)) {
-							prevHighSurrogate = c & 0xFFFF;
-						}
-						else {
-							outInt[outOffset++] = c & 0xFFFF;
-							prevHighSurrogate = -1;
-						}
-					}
-				}
-				else if (Character.isHighSurrogate(c)) {
-					prevHighSurrogate = c & 0xFFFF;
-				}
-				else {
-					outInt[outOffset++] = c & 0xFFFF;
-				}
-			}
-
-			if (prevHighSurrogate != -1) {
+			if (flushTrailing && prevHighSurrogate != -1) {
 				outInt[outOffset++] = prevHighSurrogate & 0xFFFF;
 				prevHighSurrogate = -1;
 			}

@@ -21,7 +21,7 @@ import static org.junit.Assert.assertTrue;
 public class TestCommit8de703eRound3 {
 
 	@Test
-	public void syncLl1DenseGuardsNullStrideAndNegativeIndex() {
+	public void denseIndexAndLl1TableGuardStrideAndOverflow() {
 		ATN atn = new ATN(ATNType.PARSER, 4);
 		atn.ensureLl1Dense(2);
 		assertNotNull(atn.ll1Dense);
@@ -29,16 +29,18 @@ public class TestCommit8de703eRound3 {
 		atn.ll1Dense[1] = 9;
 
 		atn.ll1Stride = 0;
-		atn.syncLl1Dense((0 << 16) + 1, 3);
+		assertEquals(-1, ATN.denseIndexForPacked((0 << 16) + 1, atn.ll1Dense, atn.ll1Stride));
+		atn.LL1Table.put((0 << 16) + 1, 3);
 		assertEquals(9, atn.ll1Dense[1]);
 
-		atn.ll1Stride = stride;
 		atn.ll1Stride = Integer.MAX_VALUE;
-		atn.syncLl1Dense(2 << 16, 4);
+		assertEquals(-1, ATN.denseIndexForPacked(2 << 16, atn.ll1Dense, atn.ll1Stride));
 		atn.ll1Stride = stride;
-		atn.syncLl1Dense((0 << 16) + 1, 2);
+		atn.LL1Table.put((0 << 16) + 1, 2);
 		assertEquals(2, atn.ll1Dense[1]);
-		atn.syncLl1Dense((20 << 16) + 1, 8);
+		assertEquals(-1, ATN.denseIndexForPacked((20 << 16) + 1, atn.ll1Dense, atn.ll1Stride));
+		atn.LL1Table.put((20 << 16) + 1, 8);
+		assertEquals(Integer.valueOf(8), atn.LL1Table.get((20 << 16) + 1));
 	}
 
 	@Test
@@ -107,7 +109,7 @@ public class TestCommit8de703eRound3 {
 		assertNotNull(p.parse(0));
 
 		p.getInputStream().seek(0);
-		atn.ll1Dense = new short[4];
+		atn.ll1Dense = new byte[4];
 		atn.ll1Stride = Integer.MAX_VALUE;
 		java.lang.reflect.Method tryLl1 = ParserATNSimulator.class
 			.getDeclaredMethod("tryLL1Prediction", int.class, int.class);
@@ -140,14 +142,14 @@ public class TestCommit8de703eRound3 {
 		assertNotNull(p.parse(0));
 
 		sim.clearDFA();
-		atn.ll1Cache.clear();
+		atn.LL1Table.clear();
 		atn.ll1Dense = null;
 		p.getInputStream().seek(0);
 		p.reset();
 		assertNotNull(p.parse(0));
 
 		sim.clearDFA();
-		atn.ll1Dense = new short[1];
+		atn.ll1Dense = new byte[1];
 		atn.ll1Stride = Integer.MAX_VALUE;
 		p.getInputStream().seek(0);
 		p.reset();

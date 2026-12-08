@@ -18,7 +18,6 @@ import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
 
 import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Package-private reach / target-state engine for adaptive LL(*) prediction.
@@ -61,6 +60,10 @@ final class ReachComputation {
 	 */
 	private final ReachConfigSource retainedReachConfigs = new ReachConfigSource();
 
+	/** Retained scratch buffers for full-context stop states and return-state sequences; cleared in {@code finally}. */
+	private final ArrayList<ATNConfig> retainedSkippedStopStates = new ArrayList<>(4);
+	private final IntegerList retainedContextElements = new IntegerList(4);
+
 	ReachComputation(@NotNull ParserATNSimulator simulator) {
 		this.simulator = simulator;
 	}
@@ -75,12 +78,8 @@ final class ReachComputation {
 	}
 
 	/**
-	 * Compute a target state for an edge in the DFA, and attempt to add the
-	 * computed state and corresponding edge to the DFA.
-	 *
-	 * @return The computed target DFA state for the given input symbol
-	 * {@code t}. If {@code t} does not lead to a valid DFA state, this method
-	 * returns {@link ATNSimulator#ERROR}.
+	 * Compute a target state for an edge in the DFA, returning the target state
+	 * and updated remaining global context.
 	 */
 	@NotNull
 	Tuple2<DFAState, ParserRuleContext> computeTargetState(
@@ -92,22 +91,17 @@ final class ReachComputation {
 			PredictionContextCache contextCache)
 	{
 		final int sourceConfigCount = s.configs.size();
-		// Monomorphic config access: retained zero-copy view over s.configs;
-		// materializes a list only when full-context prediction appends return
-		// states (rewrite list capacity is preserved across edges).
 		final ReachConfigSource configs = retainedReachConfigs;
 		IntegerList contextElements = null;
 
-		// Bind retained scratch inside try so finally always release()s even if
-		// obtain/reset fails mid-setup (e.g. OOM on first buffer allocation).
 		ATNConfigSet reach = null;
 		ATNConfigSet intermediate = null;
+		final boolean directClosure = simulator.isBaseSimulator;
 		try {
 			configs.reset(s.configs);
-			// obtain() always empty; release() in finally after DFA clones.
-			// Locals may rebind (EOF filter) like the pre-retention algorithm.
 			reach = retainedReach.obtain(sourceConfigCount);
 			intermediate = retainedIntermediate.obtain(sourceConfigCount);
+			final ArrayList<ATNConfig> skippedStopStates = retainedSkippedStopStates;
 			boolean stepIntoGlobal;
 			do {
 				boolean hasMoreContext = !useContext || remainingGlobalContext != null;
@@ -116,34 +110,19 @@ final class ReachComputation {
 				}
 
 				intermediate.clear();
-
-				/* Configurations already in a rule stop state indicate reaching the end
-				 * of the decision rule (local context) or end of the start rule (full
-				 * context). Once reached, these configurations are never updated by a
-				 * closure operation, so they are handled separately for the performance
-				 * advantage of having a smaller intermediate set when calling closure.
-				 *
-				 * For full-context reach operations, separate handling is required to
-				 * ensure that the alternative matching the longest overall sequence is
-				 * chosen when multiple such configurations can match the input.
-				 */
-				List<ATNConfig> skippedStopStates = null;
+				if (!skippedStopStates.isEmpty()) {
+					skippedStopStates.clear();
+				}
 
 				final int configCount = configs.size();
-				final boolean directClosure = simulator.isBaseSimulator;
 				final int maxTokenType = simulator.atn.maxTokenType;
 				for (int ci = 0; ci < configCount; ci++) {
 					ATNConfig c = configs.get(ci);
-					/*if ( debug ) System.out.println("testing "+getTokenName(t)+" at "+c.toString());*/
 
 					ATNState cState = c.getState();
 					if (cState.stateType == ATNState.RULE_STOP) {
 						assert c.getContext().isEmpty();
 						if (useContext && !c.getReachesIntoOuterContext() || t == IntStream.EOF) {
-							if (skippedStopStates == null) {
-								skippedStopStates = new ArrayList<>(2);
-							}
-
 							skippedStopStates.add(c);
 						}
 
@@ -189,7 +168,6 @@ final class ReachComputation {
 					}
 				}
 
-
 				/* This block optimizes the reach operation for intermediate sets which
 				 * trivially indicate a termination state for the overall
 				 * adaptivePredict operation.
@@ -199,10 +177,11 @@ final class ReachComputation {
 				 * condition is not true when one or more configurations have been
 				 * withheld in skippedStopStates, or when the current symbol is EOF.
 				 */
-				if (simulator.optimize_unique_closure && skippedStopStates == null && t != Token.EOF && intermediate.getUniqueAlt() != ATN.INVALID_ALT_NUMBER) {
-					// intermediate is the edge result; release() after clone.
-					intermediate.setOutermostConfigSet(reach.isOutermostConfigSet());
-					return finishTargetEdge(dfa, s, t, contextElements, intermediate, remainingGlobalContext, contextCache);
+				if (simulator.optimize_unique_closure && skippedStopStates.isEmpty() && t != Token.EOF) {
+					if (intermediate.getUniqueAlt() != ATN.INVALID_ALT_NUMBER) {
+						intermediate.setOutermostConfigSet(reach.isOutermostConfigSet());
+						return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext), remainingGlobalContext);
+					}
 				}
 
 				/* If the reach set could not be trivially determined, perform a closure
@@ -210,13 +189,7 @@ final class ReachComputation {
 				 */
 				final boolean collectPredicates = false;
 				boolean treatEofAsEpsilon = t == Token.EOF;
-				if (directClosure) {
-					simulator.epsilonClosure().close(intermediate, reach, collectPredicates, hasMoreContext,
-						contextCache != null ? contextCache : PredictionContextCache.UNCACHED, treatEofAsEpsilon);
-				}
-				else {
-					simulator.closure(intermediate, reach, collectPredicates, hasMoreContext, contextCache, treatEofAsEpsilon);
-				}
+				simulator.closure(intermediate, reach, collectPredicates, hasMoreContext, contextCache, treatEofAsEpsilon);
 				stepIntoGlobal = reach.getDipsIntoOuterContext();
 
 				if (t == IntStream.EOF) {
@@ -232,11 +205,10 @@ final class ReachComputation {
 					 * already guaranteed to meet this condition whether or not it's
 					 * required.
 					 */
-					// May rebind to a fresh filtered set (not scratch-owned).
 					reach = simulator.removeAllConfigsNotInRuleStopState(reach, contextCache);
 				}
 
-				/* If skippedStopStates is not null, then it contains at least one
+				/* If skippedStopStates is not empty, then it contains at least one
 				 * configuration. For full-context reach operations, these
 				 * configurations reached the end of the start rule, in which case we
 				 * only add them back to reach if no configuration during the current
@@ -244,8 +216,7 @@ final class ReachComputation {
 				 * chooses an alternative matching the longest overall sequence when
 				 * multiple alternatives are viable.
 				 */
-				if (skippedStopStates != null && (!useContext || !PredictionMode.hasConfigInRuleStopState(reach))) {
-					assert !skippedStopStates.isEmpty();
+				if (!skippedStopStates.isEmpty() && (!useContext || !PredictionMode.hasConfigInRuleStopState(reach))) {
 					for (int i = 0, n = skippedStopStates.size(); i < n; i++) {
 						reach.add(skippedStopStates.get(i), contextCache);
 					}
@@ -257,7 +228,8 @@ final class ReachComputation {
 					remainingGlobalContext = simulator.skipTailCalls(remainingGlobalContext);
 					int nextContextElement = simulator.getReturnState(remainingGlobalContext);
 					if (contextElements == null) {
-						contextElements = new IntegerList();
+						contextElements = retainedContextElements;
+						contextElements.clear();
 					}
 
 					if (remainingGlobalContext.isEmpty()) {
@@ -273,9 +245,15 @@ final class ReachComputation {
 				}
 			} while (useContext && stepIntoGlobal);
 
-			return finishTargetEdge(dfa, s, t, contextElements, reach, remainingGlobalContext, contextCache);
+			return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, reach, contextCache, useContext), remainingGlobalContext);
 		}
 		finally {
+			if (!retainedSkippedStopStates.isEmpty()) {
+				retainedSkippedStopStates.clear();
+			}
+			if (!retainedContextElements.isEmpty()) {
+				retainedContextElements.clear();
+			}
 			retainedReachConfigs.release();
 			retainedReach.release();
 			retainedIntermediate.release();
@@ -284,35 +262,55 @@ final class ReachComputation {
 
 	@Nullable
 	private static ATNState matchDirectTransition(@NotNull Transition trans, int t, int maxTokenType) {
-		int stype = trans.serializationType;
-		if (stype == Transition.ATOM) {
+		switch (trans.serializationType) {
+		case Transition.ATOM:
 			return ((AtomTransition) trans).label == t ? trans.target : null;
-		}
-		if (stype == Transition.SET) {
+		case Transition.SET:
 			return ((SetTransition) trans).set.contains(t) ? trans.target : null;
+		case Transition.NOT_SET:
+			return (t >= 0 && t <= maxTokenType && !((SetTransition) trans).set.contains(t)) ? trans.target : null;
+		case Transition.RANGE: {
+			RangeTransition rt = (RangeTransition) trans;
+			return (t >= rt.from && t <= rt.to) ? trans.target : null;
 		}
-		return trans.matches(t, 0, maxTokenType) ? trans.target : null;
+		case Transition.WILDCARD:
+			return (t >= 0 && t <= maxTokenType) ? trans.target : null;
+		default:
+			return trans.matches(t, 0, maxTokenType) ? trans.target : null;
+		}
 	}
 
 	/**
 	 * Install a DFA edge for the computed config set, or {@link ATNSimulator#ERROR} if empty.
+	 * Skips synchronization and edge-map allocation on transient full-context states
+	 * ({@code stateNumber < 0} when {@code !enable_global_context_dfa}) that are never
+	 * stored in the DFA.
 	 */
 	@NotNull
-	private Tuple2<DFAState, ParserRuleContext> finishTargetEdge(
+	private DFAState finishTargetEdge(
 			@NotNull DFA dfa,
 			@NotNull DFAState s,
 			int t,
 			@Nullable IntegerList contextElements,
 			@NotNull ATNConfigSet edgeConfigs,
-			ParserRuleContext remainingGlobalContext,
-			PredictionContextCache contextCache)
+			PredictionContextCache contextCache,
+			boolean useContext)
 	{
+		final boolean transientFullContext = useContext
+			&& !simulator.enable_global_context_dfa
+			&& simulator.isBaseSimulator
+			&& s.stateNumber < 0
+			&& contextElements == null;
 		if (edgeConfigs.isEmpty()) {
-			simulator.addDFAEdge(s, t, ATNSimulator.ERROR);
-			return Tuple.create(ATNSimulator.ERROR, remainingGlobalContext);
+			if (!transientFullContext) {
+				simulator.addDFAEdge(s, t, ATNSimulator.ERROR);
+			}
+			return ATNSimulator.ERROR;
 		}
 
-		DFAState result = simulator.addDFAEdge(dfa, s, t, contextElements, edgeConfigs, contextCache);
-		return Tuple.create(result, remainingGlobalContext);
+		if (transientFullContext) {
+			return simulator.addDFAState(dfa, edgeConfigs, contextCache);
+		}
+		return simulator.addDFAEdge(dfa, s, t, contextElements, edgeConfigs, contextCache);
 	}
 }

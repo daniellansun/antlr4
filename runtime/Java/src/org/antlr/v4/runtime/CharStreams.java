@@ -159,9 +159,11 @@ public enum CharStreams {
 	public static CharStream fromChannel(ReadableByteChannel channel, Charset charset) throws IOException {
 		return fromChannel(
 			channel,
+			charset,
 			DEFAULT_BUFFER_SIZE,
 			CodingErrorAction.REPLACE,
-			IntStream.UNKNOWN_SOURCE_NAME);
+			IntStream.UNKNOWN_SOURCE_NAME,
+			-1);
 	}
 
 	/**
@@ -270,26 +272,30 @@ public enum CharStreams {
 				int bytesRead = channel.read(utf8BytesIn);
 				endOfInput = (bytesRead == -1);
 				utf8BytesIn.flip();
-				CoderResult result = decoder.decode(
-					utf8BytesIn,
-					utf16CodeUnitsOut,
-					endOfInput);
-				if (result.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
-					result.throwException();
-				}
-				utf16CodeUnitsOut.flip();
-				codePointBufferBuilder.append(utf16CodeUnitsOut);
+				CoderResult result;
+				do {
+					result = decoder.decode(utf8BytesIn, utf16CodeUnitsOut, endOfInput);
+					if (result.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
+						result.throwException();
+					}
+					utf16CodeUnitsOut.flip();
+					codePointBufferBuilder.append(utf16CodeUnitsOut);
+					utf16CodeUnitsOut.clear();
+				} while (result.isOverflow());
 				utf8BytesIn.compact();
-				utf16CodeUnitsOut.compact();
 			}
 			// Handle any bytes at the end of the file which need to
 			// be represented as errors or substitution characters.
-			CoderResult flushResult = decoder.flush(utf16CodeUnitsOut);
-			if (flushResult.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
-				flushResult.throwException();
-			}
-			utf16CodeUnitsOut.flip();
-			codePointBufferBuilder.append(utf16CodeUnitsOut);
+			CoderResult flushResult;
+			do {
+				flushResult = decoder.flush(utf16CodeUnitsOut);
+				if (flushResult.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
+					flushResult.throwException();
+				}
+				utf16CodeUnitsOut.flip();
+				codePointBufferBuilder.append(utf16CodeUnitsOut);
+				utf16CodeUnitsOut.clear();
+			} while (flushResult.isOverflow());
 
 			return codePointBufferBuilder.build();
 		}

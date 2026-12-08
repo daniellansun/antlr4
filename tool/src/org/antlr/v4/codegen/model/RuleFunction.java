@@ -86,6 +86,29 @@ public class RuleFunction extends OutputModelObject {
 	 */
 	public LL1AltBlock deferredLL1Block;
 
+	/**
+	 * Tier 2b: non-null when an LL(*) {@link AltBlock} multi-alternative
+	 * labeled rule defers context allocation via {@code _syncPredictDeferred}.
+	 */
+	public AltBlock deferredAltBlock;
+
+	/**
+	 * Tier 2b: {@code true} when a left-recursive rule defers base-context
+	 * allocation across its primary {@link AltBlock} decision.
+	 */
+	public boolean deferredLeftRec;
+
+	/**
+	 * {@code true} when this rule uses compact {@code _enter(...)} entry.
+	 */
+	public boolean compactRuleEntry;
+
+	/**
+	 * {@code true} when this rule merges {@code enterRule} and
+	 * {@code enterOuterAlt(_localctx, 1)} into {@code _enter1(...)}.
+	 */
+	public boolean compactSingleAltEntry;
+
 	@ModelElement public List<SrcOp> code;
 	@ModelElement public OrderedHashSet<Decl> locals; // TODO: move into ctx?
 	@ModelElement public Collection<AttributeDecl> args = null;

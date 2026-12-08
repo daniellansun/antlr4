@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import com.carrotsearch.hppc.ObjectIntHashMap;
 import org.antlr.v4.runtime.misc.AbstractEqualityComparator;
 import org.antlr.v4.runtime.misc.FlexibleHashMap;
 import org.antlr.v4.runtime.misc.MurmurHash;
@@ -507,9 +508,23 @@ public enum PredictionMode {
 	 * @param altsets a collection of alternative subsets
 	 */
 	public static int getUniqueAlt(@NotNull Collection<BitSet> altsets) {
-		BitSet all = getAlts(altsets);
-		if ( all.cardinality()==1 ) return all.nextSetBit(0);
-		return ATN.INVALID_ALT_NUMBER;
+		int unique = -1;
+		for (BitSet alts : altsets) {
+			int first = alts.nextSetBit(0);
+			if (first < 0) {
+				continue;
+			}
+			if (alts.nextSetBit(first + 1) >= 0) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			if (unique < 0) {
+				unique = first;
+			}
+			else if (unique != first) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+		}
+		return unique < 0 ? ATN.INVALID_ALT_NUMBER : unique;
 	}
 
 	/**
@@ -579,24 +594,53 @@ public enum PredictionMode {
 		return m;
 	}
 
+	private static final int MULTIPLE_ALTS = Integer.MIN_VALUE;
+
 	public static boolean hasStateAssociatedWithOneAlt(@NotNull ATNConfigSet configs) {
-		Map<ATNState, BitSet> x = getStateToAltMap(configs);
-		for (BitSet alts : x.values()) {
-			if ( alts.cardinality()==1 ) return true;
+		final int n = configs.size();
+		if (n == 0) {
+			return false;
 		}
-		return false;
+		if (n == 1) {
+			return true;
+		}
+		ObjectIntHashMap<ATNState> stateAlt = new ObjectIntHashMap<>(n);
+		int singleCount = 0;
+		for (int i = 0; i < n; i++) {
+			ATNConfig c = configs.get(i);
+			ATNState state = c.getState();
+			int alt = c.getAlt();
+			int slot = stateAlt.indexOf(state);
+			if (slot < 0) {
+				stateAlt.indexInsert(slot, state, alt);
+				singleCount++;
+			}
+			else {
+				int prev = stateAlt.indexGet(slot);
+				if (prev != alt && prev != MULTIPLE_ALTS) {
+					stateAlt.indexReplace(slot, MULTIPLE_ALTS);
+					singleCount--;
+				}
+			}
+		}
+		return singleCount > 0;
 	}
 
 	public static int getSingleViableAlt(@NotNull Collection<BitSet> altsets) {
-		BitSet viableAlts = new BitSet();
+		int viableAlt = -1;
 		for (BitSet alts : altsets) {
 			int minAlt = alts.nextSetBit(0);
-			viableAlts.set(minAlt);
-			if ( viableAlts.cardinality()>1 ) { // more than 1 viable alt
+			if (minAlt < 0) {
+				throw new IndexOutOfBoundsException("bitIndex < 0: " + minAlt);
+			}
+			if (viableAlt < 0) {
+				viableAlt = minAlt;
+			}
+			else if (viableAlt != minAlt) {
 				return ATN.INVALID_ALT_NUMBER;
 			}
 		}
-		return viableAlts.nextSetBit(0);
+		return viableAlt;
 	}
 
 }

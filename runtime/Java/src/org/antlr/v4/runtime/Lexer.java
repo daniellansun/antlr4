@@ -53,25 +53,54 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		}
 	};
 
-	/**
-	 * Single-entry lock-free cache of the most recently verified concrete
-	 * {@link Lexer} subclass whose {@link #skip()} is inherited unmodified from
-	 * {@link Lexer}. Avoids per-instance {@link ClassValue#get} lookups when
-	 * callers construct a fresh lexer per file (both serial and parallel).
-	 */
-	private static volatile Class<?> lastDefaultSkipClass;
+	private static final class ClassFlag {
+		final Class<?> type;
+		final boolean value;
 
-	final boolean isDefaultSkipEligible() {
-		Class<?> cls = getClass();
-		if (cls == lastDefaultSkipClass) {
-			return true;
+		ClassFlag(Class<?> type, boolean value) {
+			this.type = type;
+			this.value = value;
 		}
-		return isDefaultSkipEligibleSlow(cls);
 	}
 
-	private static boolean isDefaultSkipEligibleSlow(Class<?> cls) {
-		if (DEFAULT_SKIP_ELIGIBLE.get(cls)) {
-			lastDefaultSkipClass = cls;
+	private static volatile ClassFlag lastDefaultSkipCheck;
+
+	private static boolean checkDefaultSkipEligible(Class<?> cls) {
+		ClassFlag cached = lastDefaultSkipCheck;
+		if (cached != null && cached.type == cls) {
+			return cached.value;
+		}
+		boolean result = DEFAULT_SKIP_ELIGIBLE.get(cls);
+		lastDefaultSkipCheck = new ClassFlag(cls, result);
+		return result;
+	}
+
+	/**
+	 * Per-instance cache of whether this concrete {@link Lexer} subclass
+	 * inherits {@link #skip()} unmodified from {@link Lexer}.
+	 */
+	private final boolean defaultSkipEligible = checkDefaultSkipEligible(getClass());
+
+	final boolean isDefaultSkipEligible() {
+		return defaultSkipEligible;
+	}
+
+	/**
+	 * Compact guard and token-start advance for in-place {@code -> skip} fusion
+	 * in {@link CodePointLexerRunner}.
+	 */
+	final boolean tryFastSkipAdvance(org.antlr.v4.runtime.dfa.DFAState ds0,
+									 int startIndex, int acceptIndex, int limit,
+									 int acceptLine, int acceptCharPos)
+	{
+		if (defaultSkipEligible && ds0.isStaticLexerStart()
+			&& acceptIndex > startIndex && acceptIndex < limit
+			&& !_hitEOF && _type == Token.INVALID_TYPE && _token == null
+			&& _channel == Token.DEFAULT_CHANNEL && _text == null
+			&& _tokenStartCharIndex == startIndex) {
+			_tokenStartCharIndex = acceptIndex;
+			_tokenStartLine = acceptLine;
+			_tokenStartCharPositionInLine = acceptCharPos;
 			return true;
 		}
 		return false;
@@ -158,7 +187,12 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	public Token nextToken() {
 		final CharStream input = _input;
 		if (input instanceof CodePointCharStream) {
-			return nextTokenCodePoint((CodePointCharStream) input);
+			int res = CodePointLexerRunner.matchAndPrepare(this, (CodePointCharStream) input);
+			if (res == CodePointLexerRunner.NEEDS_EMIT) {
+				emit();
+				return _token;
+			}
+			return finishCodePointSlow((CodePointCharStream) input, res);
 		}
 		return nextTokenSlow(input);
 	}
@@ -171,64 +205,109 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	}
 
 	/**
-	 * Fast token loop for {@link CodePointCharStream}: avoids no-op
-	 * {@code mark}/{@code release} and their {@code try/finally} handler and
-	 * detects EOF via {@code input.position >= input.size} instead of an extra
-	 * virtual {@code LA(1)} call after every token.
+	 * Cold continuation when {@link CodePointLexerRunner#matchAndPrepare}
+	 * hits EOF, requires fallback matching, unfused {@link #SKIP}/{@link #MORE},
+	 * error recovery, mid-token {@link #_input} swap, or custom {@link #_token}.
+	 *
+	 * <p>PERF: Kept as a single method above HotSpot's {@code FreqInlineSize}
+	 * (325 bytes) so C2 never inlines cold EOF/recovery IR into
+	 * {@link #nextToken()}, keeping {@link #nextToken()} under
+	 * {@code InlineSmallCode} so subclasses such as {@code GroovyLangLexer}
+	 * inline it directly.</p>
 	 */
-	private Token nextTokenCodePoint(final CodePointCharStream initialInput) {
-		CodePointCharStream input = initialInput;
-		final LexerATNSimulator interp = _interp;
+	private Token finishCodePointSlow(CodePointCharStream input, int res) {
+		if (res == CodePointLexerRunner.HIT_EOF) {
+			emitEOF();
+			return _token;
+		}
+		boolean continueMore = false;
+		boolean skipFast = false;
+		if (res == CodePointLexerRunner.FALLBACK_MATCH) {
+			skipFast = true;
+		}
+		else {
+			CharStream currentInput = _input;
+			if (currentInput != input) {
+				Token swapped = handleSwappedInput(currentInput, res);
+				if (swapped != null) {
+					return swapped;
+				}
+				input = (CodePointCharStream) currentInput;
+				continueMore = _type != SKIP;
+			}
+			else {
+				if (input.position >= input.size) {
+					_hitEOF = true;
+				}
+				if (_type == Token.INVALID_TYPE) {
+					_type = res;
+				}
+				if (_type != SKIP && _type != MORE) {
+					if (_token == null) {
+						emit();
+					}
+					return _token;
+				}
+				continueMore = _type == MORE;
+			}
+		}
+
 		outer:
 		while (true) {
-			if (_hitEOF) {
-				emitEOF();
-				return _token;
-			}
-
-			_token = null;
-			_channel = Token.DEFAULT_CHANNEL;
-			_tokenStartCharIndex = input.position;
-			_tokenStartCharPositionInLine = interp.getCharPositionInLine();
-			_tokenStartLine = interp.getLine();
-			_text = null;
-			do {
-				_type = Token.INVALID_TYPE;
-				int ttype;
-				try {
-					ttype = CodePointLexerRunner.match(this, input, interp, _mode);
+			boolean useFallback = continueMore || skipFast;
+			if (!continueMore) {
+				if (_hitEOF) {
+					emitEOF();
+					return _token;
 				}
-				catch (LexerNoViableAltException e) {
-					ttype = handleNoViableAlt(e);
+				if (skipFast) {
+					initFallbackTokenState(input);
+				}
+			}
+			continueMore = false;
+			skipFast = false;
+			do {
+				int ttype = Token.INVALID_TYPE;
+				if (!useFallback) {
+					try {
+						ttype = CodePointLexerRunner.matchAndPrepare(this, input);
+					}
+					catch (LexerNoViableAltException e) {
+						ttype = handleNoViableAlt(e);
+					}
+					if (ttype == CodePointLexerRunner.NEEDS_EMIT) {
+						emit();
+						return _token;
+					}
+					if (ttype == CodePointLexerRunner.FALLBACK_MATCH) {
+						useFallback = true;
+						initFallbackTokenState(input);
+					}
+				}
+				if (useFallback) {
+					_type = Token.INVALID_TYPE;
+					try {
+						ttype = _interp.match(input, _mode);
+					}
+					catch (LexerNoViableAltException e) {
+						ttype = handleNoViableAlt(e);
+					}
 				}
 				CharStream currentInput = _input;
-				if (currentInput == input) {
-					if (input.position >= input.size) {
-						_hitEOF = true;
+				if (currentInput != input) {
+					Token swapped = handleSwappedInput(currentInput, ttype);
+					if (swapped != null) {
+						return swapped;
 					}
-				}
-				else {
-					if (currentInput.LA(1) == IntStream.EOF) {
-						_hitEOF = true;
-					}
-					if (_type == Token.INVALID_TYPE) {
-						_type = ttype;
-					}
+					input = (CodePointCharStream) currentInput;
 					if (_type == SKIP) {
-						if (currentInput instanceof CodePointCharStream) {
-							input = (CodePointCharStream) currentInput;
-							continue outer;
-						}
-						return nextTokenGeneric(currentInput);
+						continue outer;
 					}
-					if (_type == MORE) {
-						if (currentInput instanceof CodePointCharStream) {
-							input = (CodePointCharStream) currentInput;
-							continue;
-						}
-						return finishMoreGeneric(currentInput, interp);
-					}
-					break;
+					useFallback = true;
+					continue;
+				}
+				if (input.position >= input.size) {
+					_hitEOF = true;
 				}
 				if (_type == Token.INVALID_TYPE) {
 					_type = ttype;
@@ -236,12 +315,49 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 				if (_type == SKIP) {
 					continue outer;
 				}
+				useFallback = true;
 			} while (_type == MORE);
 			if (_token == null) {
 				emit();
 			}
 			return _token;
 		}
+	}
+
+	private void initFallbackTokenState(CodePointCharStream input) {
+		final LexerATNSimulator interp = _interp;
+		_token = null;
+		_channel = Token.DEFAULT_CHANNEL;
+		_tokenStartCharIndex = input.position;
+		_tokenStartCharPositionInLine = interp.getCharPositionInLine();
+		_tokenStartLine = interp.getLine();
+		if (_text != null) {
+			_text = null;
+		}
+	}
+
+	/**
+	 * Cold handler when a lexer action replaced {@link #_input} mid-token.
+	 * Returns the finished token, or {@code null} to keep looping on the new
+	 * {@link CodePointCharStream}.
+	 */
+	private Token handleSwappedInput(CharStream currentInput, int ttype) {
+		if (currentInput.LA(1) == IntStream.EOF) {
+			_hitEOF = true;
+		}
+		if (_type == Token.INVALID_TYPE) {
+			_type = ttype;
+		}
+		if (_type == SKIP) {
+			return currentInput instanceof CodePointCharStream ? null : nextTokenGeneric(currentInput);
+		}
+		if (_type == MORE) {
+			return currentInput instanceof CodePointCharStream ? null : finishMoreGeneric(currentInput, _interp);
+		}
+		if (_token == null) {
+			emit();
+		}
+		return _token;
 	}
 
 	private Token finishMoreGeneric(final CharStream markedInput, final LexerATNSimulator interp) {
@@ -327,7 +443,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		}
 	}
 
-	private int handleNoViableAlt(LexerNoViableAltException e) {
+	int handleNoViableAlt(LexerNoViableAltException e) {
 		notifyListeners(e); // report error
 		recover(e);
 		return SKIP;
@@ -483,7 +599,10 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 
 	/** What is the index of the current character of lookahead? */
 	public int getCharIndex() {
-		return _input.index();
+		CharStream input = _input;
+		return input instanceof CodePointCharStream
+			? ((CodePointCharStream) input).position
+			: input.index();
 	}
 
 	/** Return the text matched so far for the current token or any

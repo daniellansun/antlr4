@@ -44,12 +44,82 @@ import java.util.Set;
 final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 
 	/**
-	 * Open-addressed storage. Empty-fast {@link #clear()} is implemented on
-	 * this adapter (not a HPPC subclass) so stock {@link ObjectHashSet}
-	 * remains monomorphic and retained busy sets skip bulk
-	 * {@code Arrays.fill} when already empty.
+	 * Private HPPC subclass adding O(k) slot-tracked sparse {@link #clear()}
+	 * while keeping {@link OpenAddressedHashSet} a composition-only JDK
+	 * {@link Set} adapter (not assignable from {@link ObjectHashSet}).
 	 */
-	private final ObjectHashSet<E> storage;
+	private static final class TrackedObjectHashSet<E> extends ObjectHashSet<E> {
+		private static final int MAX_SPARSE_TRACK = 64;
+		private static final int MIN_TRACK_TABLE_LEN = 64;
+
+		private int[] touchedSlots;
+		private int trackedCount;
+
+		TrackedObjectHashSet(int expectedElements) {
+			super(expectedElements);
+		}
+
+		@Override
+		protected void allocateBuffers(int arraySize) {
+			super.allocateBuffers(arraySize);
+			trackedCount = isEmpty() ? 0 : -1;
+			if (arraySize >= MIN_TRACK_TABLE_LEN && touchedSlots == null) {
+				touchedSlots = new int[MAX_SPARSE_TRACK];
+			}
+		}
+
+		@Override
+		public boolean add(E e) {
+			int idx = indexOf(e);
+			if (idx >= 0) {
+				return false;
+			}
+			int tc = trackedCount;
+			int[] slots = touchedSlots;
+			if (tc >= 0 && slots != null && e != null) {
+				if (tc < slots.length && assigned != resizeAt) {
+					slots[tc] = ~idx;
+					trackedCount = tc + 1;
+				}
+				else {
+					trackedCount = -1;
+				}
+			}
+			indexInsert(idx, e);
+			return true;
+		}
+
+		@Override
+		public boolean remove(E e) {
+			trackedCount = -1;
+			return super.remove(e);
+		}
+
+		@Override
+		public void clear() {
+			if (isEmpty()) {
+				trackedCount = 0;
+				return;
+			}
+			int tc = trackedCount;
+			int[] slots = touchedSlots;
+			if (tc >= 0 && slots != null
+				&& (long) tc * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < keys.length) {
+				final Object[] k = this.keys;
+				for (int i = 0; i < tc; i++) {
+					k[slots[i]] = null;
+				}
+				hasEmptyKey = false;
+				assigned = 0;
+				trackedCount = 0;
+				return;
+			}
+			super.clear();
+			trackedCount = 0;
+		}
+	}
+
+	private final TrackedObjectHashSet<E> storage;
 
 	/**
 	 * @param expectedElements expected element count used as a capacity hint
@@ -57,7 +127,7 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 	 * {@link ObjectHashSet#ObjectHashSet(int)})
 	 */
 	OpenAddressedHashSet(int expectedElements) {
-		this.storage = new ObjectHashSet<>(expectedElements);
+		this.storage = new TrackedObjectHashSet<>(expectedElements);
 	}
 
 	@Override
@@ -79,15 +149,11 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 	}
 
 	/**
-	 * Clears all elements. Already-empty sets return immediately without
-	 * touching HPPC's open-addressed table (stock {@link ObjectHashSet#clear()}
-	 * always bulk-fills).
+	 * Clears all elements. Already-empty sets return immediately; sparse large
+	 * tables clear only the tracked slots in O(k).
 	 */
 	@Override
 	public void clear() {
-		if (storage.isEmpty()) {
-			return;
-		}
 		storage.clear();
 	}
 

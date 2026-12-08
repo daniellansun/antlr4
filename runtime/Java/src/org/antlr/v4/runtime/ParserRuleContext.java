@@ -108,17 +108,7 @@ public class ParserRuleContext extends RuleContext {
 		// copy any error nodes to alt label node
 		List<ParseTree> srcChildren = ctx.children;
 		if ( srcChildren!=null ) {
-			int n = srcChildren.size();
-			this.children = new ArrayList<>(Math.max(CHILDREN_INITIAL_CAPACITY, n));
-			// reset parent pointer for any error nodes
-			for (int i = 0; i < n; i++) {
-				ParseTree child = srcChildren.get(i);
-				if (child instanceof ErrorNodeImpl) {
-					((ErrorNodeImpl)child).setParent(this);
-				}
-
-				addAnyChild(child);
-			}
+			this.children = SmallChildList.copyForCopyFrom(srcChildren, this);
 		}
 	}
 
@@ -132,9 +122,8 @@ public class ParserRuleContext extends RuleContext {
 	public void exitRule(ParseTreeListener listener) { }
 
 	/**
-	 * Initial {@link #children} capacity. Most rule contexts hold a handful
-	 * of children; the JDK default of 10 wastes the unused tail on every
-	 * internal node when parse trees are built.
+	 * Initial list capacity for filtered query results ({@link #getTokens},
+	 * {@link #getRuleContexts}).
 	 */
 	private static final int CHILDREN_INITIAL_CAPACITY = 4;
 
@@ -152,12 +141,20 @@ public class ParserRuleContext extends RuleContext {
 	public <T extends ParseTree> T addAnyChild(T t) {
 		assert checkParentInvariant(t);
 
-		if ( children==null ) children = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
-		children.add(t);
+		List<ParseTree> c = children;
+		if ( c==null ) {
+			children = new SmallChildList(t);
+		}
+		else if ( c.getClass() == SmallChildList.class ) {
+			((SmallChildList) c).addFast(t);
+		}
+		else {
+			c.add(t);
+		}
 		return t;
 	}
 
-	private boolean checkParentInvariant(ParseTree t) {
+	boolean checkParentInvariant(ParseTree t) {
 		return t.getParent() == null || t.getParent() == this;
 	}
 
@@ -214,24 +211,41 @@ public class ParserRuleContext extends RuleContext {
 	 *  generic ruleContext object.
 	 */
 	public void removeLastChild() {
-		if ( children!=null ) {
-			children.remove(children.size()-1);
+		List<ParseTree> c = children;
+		if ( c!=null ) {
+			if ( c.getClass() == SmallChildList.class ) {
+				((SmallChildList) c).removeLast();
+			}
+			else {
+				c.remove(c.size()-1);
+			}
 		}
 	}
 
 	/**
 	 * Replaces the most recently added child in place. Used by
 	 * {@link Parser#enterOuterAlt} when swapping a base rule context for a
-	 * labeled-alternative subclass, avoiding an {@link ArrayList#remove}
-	 * followed by {@link ArrayList#add}.
+	 * labeled-alternative subclass, avoiding a remove followed by an add.
 	 */
 	void replaceLastChild(ParseTree t) {
 		assert checkParentInvariant(t);
-		if ( children!=null && !children.isEmpty() ) {
-			children.set(children.size()-1, t);
+		List<ParseTree> c = children;
+		if ( c != null && c.getClass() == SmallChildList.class ) {
+			((SmallChildList) c).replaceLast(t);
+			return;
+		}
+		replaceLastChildSlow(c, t);
+	}
+
+	private void replaceLastChildSlow(List<ParseTree> c, ParseTree t) {
+		if ( c == null ) {
+			children = new SmallChildList(t);
+		}
+		else if ( !c.isEmpty() ) {
+			c.set(c.size() - 1, t);
 		}
 		else {
-			addAnyChild(t);
+			c.add(t);
 		}
 	}
 
@@ -243,7 +257,14 @@ public class ParserRuleContext extends RuleContext {
 
 	@Override
 	public ParseTree getChild(int i) {
-		return children!=null && i>=0 && i<children.size() ? children.get(i) : null;
+		List<ParseTree> c = children;
+		if ( c == null ) {
+			return null;
+		}
+		if ( c.getClass() == SmallChildList.class ) {
+			return ((SmallChildList) c).getOrNull(i);
+		}
+		return i>=0 && i<c.size() ? c.get(i) : null;
 	}
 
 	public <T extends ParseTree> T getChild(Class<? extends T> ctxType, int i) {

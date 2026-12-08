@@ -680,8 +680,14 @@ public class TestDFA {
 		DFAState state = new DFAState(dfa, new ATNConfigSet());
 		DFAState at128 = new DFAState(dfa, new ATNConfigSet());
 		DFAState at384 = new DFAState(dfa, new ATNConfigSet());
+		DFAState filler = new DFAState(dfa, new ATNConfigSet());
 		state.setTarget(128, at128);
 		state.setTarget(384, at384);
+		for (int c = 129; c <= 385; c++) {
+			if (c != 200 && c != 384) {
+				state.setTarget(c, filler);
+			}
+		}
 		Field direct = DFAState.class.getDeclaredField("directValues");
 		direct.setAccessible(true);
 		java.util.concurrent.atomic.AtomicReferenceArray<?> table =
@@ -689,6 +695,7 @@ public class TestDFA {
 		assertNotNull(table);
 		assertTrue(table.length() > 200);
 		assertSame(at128, state.getLexerTarget(128));
+		assertSame(at384, state.getLexerTarget(384));
 		assertNull(state.getLexerTarget(200));
 	}
 

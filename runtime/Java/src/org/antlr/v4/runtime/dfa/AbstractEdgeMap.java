@@ -20,7 +20,7 @@ public abstract class AbstractEdgeMap<T> implements EdgeMap<T> {
 
 	public AbstractEdgeMap(int minIndex, int maxIndex) {
 		// the allowed range (with minIndex and maxIndex inclusive) should be less than 2^32
-		assert maxIndex - minIndex + 1 >= 0;
+		assert (long) maxIndex - (long) minIndex + 1L >= 0L;
 		this.minIndex = minIndex;
 		this.maxIndex = maxIndex;
 	}

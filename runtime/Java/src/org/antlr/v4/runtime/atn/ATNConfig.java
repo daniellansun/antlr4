@@ -90,63 +90,21 @@ public class ATNConfig {
 	@NotNull
 	private PredictionContext context;
 
-	/**
-	 * Lazily cached {@link #hashCode} result. Zero means "not yet computed"
-	 * (or invalidated after a mutable field change). The hash algorithm is
-	 * biased away from zero when the raw MurmurHash finishes at zero so a
-	 * legitimate hash of zero cannot thrash the cache sentinel.
-	 *
-	 * <p>PERF: Lexer {@link OrderedATNConfigSet} keys configs by
-	 * {@code hashCode()}, parser epsilon-closure busy sets hash configs on
-	 * every right-recursion / EOF* guard, and DFA state lookup hashes entire
-	 * config sets. Caching avoids repeating MurmurHash over the same
-	 * immutable-after-first-use field set on these hot paths.</p>
-	 */
-	private int cachedHashCode;
-
-	/**
-	 * Whether this configuration has passed through a non-greedy decision
-	 * (lexer first-match-wins). Stored in the base class alignment padding
-	 * (keeping 64-bit CompressedOops object size at 32 bytes) so parser
-	 * configurations never need to allocate {@link ActionATNConfig} and
-	 * {@link #hasPassedThroughNonGreedyDecision()} stays monomorphic.
-	 */
-	private final boolean passedThroughNonGreedyDecision;
-
 	protected ATNConfig(@NotNull ATNState state,
 						int alt,
 						@NotNull PredictionContext context)
-	{
-		this(state, alt, context, false);
-	}
-
-	ATNConfig(@NotNull ATNState state,
-			  int alt,
-			  @NotNull PredictionContext context,
-			  boolean passedThroughNonGreedyDecision)
 	{
 		assert (alt & 0xFFFFFF) == alt;
 		this.state = state;
 		this.altAndOuterContextDepth = alt;
 		this.context = context;
-		this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 	}
 
 	protected ATNConfig(@NotNull ATNConfig c, @NotNull ATNState state, @NotNull PredictionContext context)
     {
-		this(c, state, context, false);
-	}
-
-	ATNConfig(@NotNull ATNConfig c,
-			  @NotNull ATNState state,
-			  @NotNull PredictionContext context,
-			  boolean passedThroughNonGreedyDecision)
-	{
 		this.state = state;
 		this.altAndOuterContextDepth = c.altAndOuterContextDepth;
 		this.context = context;
-		this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
-		// state/context usually differ from {@code c}; do not copy its hash.
 	}
 
 	public static ATNConfig create(@NotNull ATNState state, int alt, @Nullable PredictionContext context) {
@@ -191,11 +149,16 @@ public class ATNConfig {
 	}
 
 	public void setContext(@NotNull PredictionContext context) {
-		if (this.context != context) {
-			this.context = context;
-			// Context is part of {@link #hashCode}; drop the cache.
-			cachedHashCode = 0;
-		}
+		this.context = context;
+	}
+
+	/**
+	 * Replaces {@link #context} with a structurally equal canonical instance
+	 * from {@link ATN#getCachedContext}.
+	 */
+	final void setCanonicalContext(@NotNull PredictionContext canonical) {
+		assert canonical.hashCode() == this.context.hashCode();
+		this.context = canonical;
 	}
 
 	public final boolean getReachesIntoOuterContext() {
@@ -220,14 +183,14 @@ public class ATNConfig {
 
 	public void setOuterContextDepth(int outerContextDepth) {
 		assert outerContextDepth >= 0;
-		// saturate at 0x7F - everything but zero/positive is only used for debug information anyway
-		outerContextDepth = Math.min(outerContextDepth, 0x7F);
-		// hashCode only samples reaches-into-outer (depth != 0), not the full depth.
-		boolean wasReaching = getReachesIntoOuterContext();
-		this.altAndOuterContextDepth = (outerContextDepth << 24) | (altAndOuterContextDepth & ~0x7F000000);
-		if (wasReaching != getReachesIntoOuterContext()) {
-			cachedHashCode = 0;
+		// clamp negative values and saturate at 0x7F so bit 31 (SUPPRESS_PRECEDENCE_FILTER) is never corrupted
+		if (outerContextDepth < 0) {
+			outerContextDepth = 0;
 		}
+		else if (outerContextDepth > 0x7F) {
+			outerContextDepth = 0x7F;
+		}
+		this.altAndOuterContextDepth = (outerContextDepth << 24) | (altAndOuterContextDepth & ~0x7F000000);
 	}
 
 	@Nullable
@@ -241,7 +204,7 @@ public class ATNConfig {
 	}
 
 	public boolean hasPassedThroughNonGreedyDecision() {
-		return passedThroughNonGreedyDecision;
+		return false;
 	}
 
 	@Override
@@ -270,44 +233,48 @@ public class ATNConfig {
 	 * {@link EpsilonClosure} and {@link ReachComputation}. Parser configs never
 	 * carry a {@link LexerActionExecutor} or pass through non-greedy lexer
 	 * decisions; keeping these helpers small and lexer-free ensures HotSpot C2
-	 * inlines them cleanly into {@code closeOneDirect} without dragging in
+	 * inlines them cleanly into {@code walk} without dragging in
 	 * {@link ActionATNConfig}.
 	 */
 	final ATNConfig transformParser(@NotNull ATNState state) {
 		SemanticContext sem = getSemanticContext();
 		return sem == SemanticContext.NONE
-			? new ATNConfig(this, state, context, false)
-			: new SemanticContextATNConfig(sem, this, state, context, false);
+			? new ATNConfig(this, state, context)
+			: new SemanticContextATNConfig(sem, this, state, context);
 	}
 
 	final ATNConfig transformParser(@NotNull ATNState state, @Nullable PredictionContext context) {
 		SemanticContext sem = getSemanticContext();
 		return sem == SemanticContext.NONE
-			? new ATNConfig(this, state, context, false)
-			: new SemanticContextATNConfig(sem, this, state, context, false);
+			? new ATNConfig(this, state, context)
+			: new SemanticContextATNConfig(sem, this, state, context);
 	}
 
 	final ATNConfig transformParser(@NotNull ATNState state, @NotNull SemanticContext semanticContext) {
+		return transformParser(state, context, semanticContext);
+	}
+
+	final ATNConfig transformParser(@NotNull ATNState state, @Nullable PredictionContext context, @NotNull SemanticContext semanticContext) {
 		return semanticContext == SemanticContext.NONE
-			? new ATNConfig(this, state, context, false)
-			: new SemanticContextATNConfig(semanticContext, this, state, context, false);
+			? new ATNConfig(this, state, context)
+			: new SemanticContextATNConfig(semanticContext, this, state, context);
 	}
 
 	private ATNConfig transform(@NotNull ATNState state, @Nullable PredictionContext context, @NotNull SemanticContext semanticContext, boolean checkNonGreedy, LexerActionExecutor lexerActionExecutor) {
 		boolean passedThroughNonGreedy = checkNonGreedy && checkNonGreedyDecision(this, state);
 		if (semanticContext != SemanticContext.NONE) {
-			if (lexerActionExecutor != null) {
+			if (lexerActionExecutor != null || passedThroughNonGreedy) {
 				return new ActionSemanticContextATNConfig(lexerActionExecutor, semanticContext, this, state, context, passedThroughNonGreedy);
 			}
 			else {
-				return new SemanticContextATNConfig(semanticContext, this, state, context, passedThroughNonGreedy);
+				return new SemanticContextATNConfig(semanticContext, this, state, context);
 			}
 		}
-		else if (lexerActionExecutor != null) {
+		else if (lexerActionExecutor != null || passedThroughNonGreedy) {
 			return new ActionATNConfig(lexerActionExecutor, this, state, context, passedThroughNonGreedy);
 		}
 		else {
-			return new ATNConfig(this, state, context, passedThroughNonGreedy);
+			return new ATNConfig(this, state, context);
 		}
 	}
 
@@ -383,7 +350,7 @@ public class ATNConfig {
 			PredictionContext right = rightWorkList.pop();
 
 			if (left == right) {
-				return true;
+				continue;
 			}
 
 			if (left.size() < right.size()) {
@@ -391,7 +358,9 @@ public class ATNConfig {
 			}
 
 			if (right.isEmpty()) {
-				return left.hasEmpty();
+				if (!left.hasEmpty()) {
+					return false;
+				}
 			} else {
 				for (int i = 0; i < right.size(); i++) {
 					int index = left.findReturnState(right.getReturnState(i));
@@ -406,7 +375,7 @@ public class ATNConfig {
 			}
 		}
 
-		return false;
+		return true;
 	}
 
 	public final boolean isPrecedenceFilterSuppressed() {
@@ -450,14 +419,9 @@ public class ATNConfig {
 			|| this.hasPassedThroughNonGreedyDecision() != other.hasPassedThroughNonGreedyDecision()) {
 			return false;
 		}
-		int h1 = this.cachedHashCode;
-		int h2 = other.cachedHashCode;
-		if (h1 != 0 && h2 != 0 && h1 != h2) {
-			return false;
-		}
 		PredictionContext c1 = this.context;
 		PredictionContext c2 = other.context;
-		if (c1 != c2 && !c1.equals(c2)) {
+		if (c1 != c2 && (c1.hashCode() != c2.hashCode() || !c1.equals(c2))) {
 			return false;
 		}
 		SemanticContext s1 = this.getSemanticContext();
@@ -466,15 +430,6 @@ public class ATNConfig {
 			return false;
 		}
 		return ObjectEqualityComparator.INSTANCE.equals(this.getLexerActionExecutor(), other.getLexerActionExecutor());
-	}
-
-	@Override
-	public int hashCode() {
-		int h = cachedHashCode;
-		if (h != 0) {
-			return h;
-		}
-		return computeHashCode();
 	}
 
 	private static final int MURMUR_C1 = 0xCC9E2D51;
@@ -489,7 +444,8 @@ public class ATNConfig {
 		return Integer.rotateLeft(h ^ k, 13) * 5 + MURMUR_N;
 	}
 
-	private int computeHashCode() {
+	@Override
+	public int hashCode() {
 		// Bit-exact MurmurHash3 matching the 7-word sequence:
 		// (stateNumber, alt, reachesIntoOuterContext?1:0, context, semanticContext,
 		//  passedThroughNonGreedyDecision?1:0, lexerActionExecutor) with seed 7.
@@ -502,36 +458,37 @@ public class ATNConfig {
 		PredictionContext ctx = this.context;
 		h = ctx != null ? murmurStep(h, ctx.hashCode()) : Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
 
-		if (getClass() == ATNConfig.class && !passedThroughNonGreedyDecision) {
-			// Dominant parser config path: SemanticContext.NONE, nonGreedy=false, exec=null.
-			h = Integer.rotateLeft(h ^ MURMUR_K_SEMANTIC_NONE, 13) * 5 + MURMUR_N;
-			h = Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
-			h = Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
+		if (getClass() != ATNConfig.class) {
+			return hashCodeSlow(h);
 		}
-		else {
-			SemanticContext sem = getSemanticContext();
-			h = sem == SemanticContext.NONE
-				? Integer.rotateLeft(h ^ MURMUR_K_SEMANTIC_NONE, 13) * 5 + MURMUR_N
-				: (sem != null ? murmurStep(h, sem.hashCode()) : Integer.rotateLeft(h, 13) * 5 + MURMUR_N);
-			h = hasPassedThroughNonGreedyDecision()
-				? Integer.rotateLeft(h ^ MURMUR_K_ONE, 13) * 5 + MURMUR_N
-				: Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
-			LexerActionExecutor exec = getLexerActionExecutor();
-			h = exec != null ? murmurStep(h, exec.hashCode()) : Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
-		}
+		// Dominant parser config path: SemanticContext.NONE, nonGreedy=false, exec=null.
+		h = Integer.rotateLeft(h ^ MURMUR_K_SEMANTIC_NONE, 13) * 5 + MURMUR_N;
+		h = Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
+		h = Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
+		return finishHash(h);
+	}
 
+	private int hashCodeSlow(int h) {
+		SemanticContext sem = getSemanticContext();
+		h = sem == SemanticContext.NONE
+			? Integer.rotateLeft(h ^ MURMUR_K_SEMANTIC_NONE, 13) * 5 + MURMUR_N
+			: (sem != null ? murmurStep(h, sem.hashCode()) : Integer.rotateLeft(h, 13) * 5 + MURMUR_N);
+		h = hasPassedThroughNonGreedyDecision()
+			? Integer.rotateLeft(h ^ MURMUR_K_ONE, 13) * 5 + MURMUR_N
+			: Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
+		LexerActionExecutor exec = getLexerActionExecutor();
+		h = exec != null ? murmurStep(h, exec.hashCode()) : Integer.rotateLeft(h, 13) * 5 + MURMUR_N;
+		return finishHash(h);
+	}
+
+	private static int finishHash(int h) {
 		h ^= 28; // 7 * 4
 		h ^= h >>> 16;
 		h *= 0x85EBCA6B;
 		h ^= h >>> 13;
 		h *= 0xC2B2AE35;
 		h ^= h >>> 16;
-		// Preserve zero as the "uncomputed" sentinel: map a raw zero hash to 1.
-		if (h == 0) {
-			h = 1;
-		}
-		cachedHashCode = h;
-		return h;
+		return h == 0 ? 1 : h;
 	}
 
 	/**
@@ -636,16 +593,12 @@ public class ATNConfig {
 		private final SemanticContext semanticContext;
 
 		public SemanticContextATNConfig(SemanticContext semanticContext, @NotNull ATNState state, int alt, @Nullable PredictionContext context) {
-			this(semanticContext, state, alt, context, false);
-		}
-
-		public SemanticContextATNConfig(SemanticContext semanticContext, @NotNull ATNState state, int alt, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
-			super(state, alt, context, passedThroughNonGreedyDecision);
+			super(state, alt, context);
 			this.semanticContext = semanticContext;
 		}
 
-		public SemanticContextATNConfig(SemanticContext semanticContext, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
-			super(c, state, context, passedThroughNonGreedyDecision);
+		public SemanticContextATNConfig(SemanticContext semanticContext, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context) {
+			super(c, state, context);
 			this.semanticContext = semanticContext;
 		}
 
@@ -659,7 +612,7 @@ public class ATNConfig {
 	/**
 	 * This class was derived from {@link ATNConfig} purely as a memory
 	 * optimization. It allows for the creation of an {@link ATNConfig} with a
-	 * lexer action.
+	 * lexer action or non-greedy decision flag.
 	 *
 	 * <p>See the {@link ATNConfig} documentation for more information about
 	 * conserving memory through the use of several concrete types.</p>
@@ -667,31 +620,39 @@ public class ATNConfig {
 	private static class ActionATNConfig extends ATNConfig {
 
 		private final LexerActionExecutor lexerActionExecutor;
+		private final boolean passedThroughNonGreedyDecision;
 
 		public ActionATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull ATNState state, int alt, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
-			super(state, alt, context, passedThroughNonGreedyDecision);
+			super(state, alt, context);
 			this.lexerActionExecutor = lexerActionExecutor;
+			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
 		protected ActionATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
-			super(c, state, context, passedThroughNonGreedyDecision);
+			super(c, state, context);
 			if (c.getSemanticContext() != SemanticContext.NONE) {
 				throw new UnsupportedOperationException();
 			}
 
 			this.lexerActionExecutor = lexerActionExecutor;
+			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
 		@Override
 		public LexerActionExecutor getLexerActionExecutor() {
 			return lexerActionExecutor;
 		}
+
+		@Override
+		public boolean hasPassedThroughNonGreedyDecision() {
+			return passedThroughNonGreedyDecision;
+		}
 	}
 
 	/**
 	 * This class was derived from {@link SemanticContextATNConfig} purely as a memory
 	 * optimization. It allows for the creation of an {@link ATNConfig} with
-	 * both a lexer action and a non-default semantic context.
+	 * both a lexer action (or non-greedy flag) and a non-default semantic context.
 	 *
 	 * <p>See the {@link ATNConfig} documentation for more information about
 	 * conserving memory through the use of several concrete types.</p>
@@ -699,20 +660,28 @@ public class ATNConfig {
 	private static class ActionSemanticContextATNConfig extends SemanticContextATNConfig {
 
 		private final LexerActionExecutor lexerActionExecutor;
+		private final boolean passedThroughNonGreedyDecision;
 
 		public ActionSemanticContextATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull SemanticContext semanticContext, @NotNull ATNState state, int alt, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
-			super(semanticContext, state, alt, context, passedThroughNonGreedyDecision);
+			super(semanticContext, state, alt, context);
 			this.lexerActionExecutor = lexerActionExecutor;
+			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
 		public ActionSemanticContextATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull SemanticContext semanticContext, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
-			super(semanticContext, c, state, context, passedThroughNonGreedyDecision);
+			super(semanticContext, c, state, context);
 			this.lexerActionExecutor = lexerActionExecutor;
+			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
 		@Override
 		public LexerActionExecutor getLexerActionExecutor() {
 			return lexerActionExecutor;
+		}
+
+		@Override
+		public boolean hasPassedThroughNonGreedyDecision() {
+			return passedThroughNonGreedyDecision;
 		}
 	}
 

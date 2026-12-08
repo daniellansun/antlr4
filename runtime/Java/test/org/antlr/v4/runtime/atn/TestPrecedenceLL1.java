@@ -40,7 +40,7 @@ public class TestPrecedenceLL1 {
 			if (table == null) {
 				continue;
 			}
-			short[] data = table.data;
+			byte[] data = table.data;
 			for (int j = 0; j < data.length; j++) {
 				if (data[j] != 0) {
 					n++;
@@ -56,6 +56,8 @@ public class TestPrecedenceLL1 {
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 2));
 		atn.cachePrecedenceAlt(0, 1, 2, 3);
 		assertEquals(3, atn.cachedPrecedenceAlt(0, 1, 2));
+		atn.cachePrecedenceAlt(0, 1, 3, 255);
+		assertEquals(255, atn.cachedPrecedenceAlt(0, 1, 3));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 1));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 2, 2));
 		assertEquals(0, atn.cachedPrecedenceAlt(1, 1, 2));
@@ -64,9 +66,9 @@ public class TestPrecedenceLL1 {
 		assertEquals(0, atn.cachedPrecedenceAlt(0, ATN.MAX_PRECEDENCE_LL1 + 1, 2));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, -1));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 4));
-		assertEquals(1, nonzero(atn));
+		assertEquals(2, nonzero(atn));
 
-		atn.precedenceLL1 = new ATN.PrecedenceTable[] { null, new ATN.PrecedenceTable(new short[0], 0) };
+		atn.precedenceLL1 = new ATN.PrecedenceTable[] { null, new ATN.PrecedenceTable(new byte[0], 0, 0) };
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 0, 0));
 		assertEquals(0, atn.cachedPrecedenceAlt(1, 0, 0));
 	}
@@ -91,7 +93,7 @@ public class TestPrecedenceLL1 {
 		ATN atn = fresh();
 		atn.cachePrecedenceAlt(0, 1, 2, 0);
 		atn.cachePrecedenceAlt(0, 1, 2, -1);
-		atn.cachePrecedenceAlt(0, 1, 2, Short.MAX_VALUE + 1);
+		atn.cachePrecedenceAlt(0, 1, 2, ATN.MAX_LL1_DENSE_ALT + 1);
 		atn.cachePrecedenceAlt(-1, 1, 2, 4);
 		atn.cachePrecedenceAlt(0, -1, 2, 4);
 		atn.cachePrecedenceAlt(0, ATN.MAX_PRECEDENCE_LL1 + 1, 2, 4);

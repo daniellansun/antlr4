@@ -21,8 +21,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** */
 public class TokenVocabParser {
@@ -42,7 +40,6 @@ public class TokenVocabParser {
 		Tool tool = g.tool;
 		String vocabName = g.getOptionString("tokenVocab");
 		try {
-			Pattern tokenDefPattern = Pattern.compile("([^\n]+?)[ \\t]*?=[ \\t]*?([0-9]+)");
 			fis = new FileInputStream(fullFile);
 			InputStreamReader isr;
 			if (tool.grammarEncoding != null) {
@@ -56,10 +53,34 @@ public class TokenVocabParser {
 			String tokenDef = br.readLine();
 			int lineNum = 1;
 			while ( tokenDef!=null ) {
-				Matcher matcher = tokenDefPattern.matcher(tokenDef);
-				if ( matcher.find() ) {
-					String tokenID = matcher.group(1);
-					String tokenTypeS = matcher.group(2);
+				int eq = tokenDef.lastIndexOf('=');
+				int idEnd = 0;
+				int valStart = 0;
+				int valEnd = 0;
+				boolean validLine = false;
+				if (eq > 0) {
+					idEnd = eq;
+					while (idEnd > 0 && (tokenDef.charAt(idEnd - 1) == ' ' || tokenDef.charAt(idEnd - 1) == '\t')) {
+						idEnd--;
+					}
+					valStart = eq + 1;
+					int len = tokenDef.length();
+					while (valStart < len && (tokenDef.charAt(valStart) == ' ' || tokenDef.charAt(valStart) == '\t')) {
+						valStart++;
+					}
+					valEnd = valStart;
+					while (valEnd < len && tokenDef.charAt(valEnd) >= '0' && tokenDef.charAt(valEnd) <= '9') {
+						valEnd++;
+					}
+					int tail = valEnd;
+					while (tail < len && (tokenDef.charAt(tail) == ' ' || tokenDef.charAt(tail) == '\t')) {
+						tail++;
+					}
+					validLine = idEnd > 0 && valEnd > valStart && tail == len;
+				}
+				if ( validLine ) {
+					String tokenID = tokenDef.substring(0, idEnd);
+					String tokenTypeS = tokenDef.substring(valStart, valEnd);
 					int tokenType;
 					try {
 						tokenType = Integer.parseInt(tokenTypeS);

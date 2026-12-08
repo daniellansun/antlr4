@@ -236,4 +236,39 @@ public class Utils {
 		}
 		return s;
 	}
+
+	/**
+	 * Unpacks a NUL-delimited ({@code '\0'}) recognizer metadata string into a
+	 * {@code String[]} where empty segments represent {@code null} entries.
+	 * Used by generated Java recognizers to compact {@code ruleNames},
+	 * {@code _LITERAL_NAMES}, and {@code _SYMBOLIC_NAMES} bytecode.
+	 *
+	 * @param packed NUL-delimited name table, or empty string for an empty array
+	 * @return unpacked array preserving exact {@code null} slots
+	 * @since 4.13.2.20
+	 */
+	@NotNull
+	public static String[] unpackNames(@NotNull String packed) {
+		final int len = packed.length();
+		if (len == 0) {
+			return new String[0];
+		}
+		int count = 1;
+		for (int i = 0; i < len; i++) {
+			if (packed.charAt(i) == '\0') {
+				count++;
+			}
+		}
+		String[] result = new String[count];
+		int start = 0;
+		int idx = 0;
+		for (int i = 0; i < len; i++) {
+			if (packed.charAt(i) == '\0') {
+				result[idx++] = i > start ? packed.substring(start, i) : null;
+				start = i + 1;
+			}
+		}
+		result[idx] = len > start ? packed.substring(start, len) : null;
+		return result;
+	}
 }

@@ -16,17 +16,72 @@ import java.util.List;
 
 public class SerializedATN extends OutputModelObject {
 	private static final String[] EMPTY_STRING_ARRAY = new String[0];
+	/** JVM classfile CONSTANT_Utf8 byte limit. */
+	private static final int MAX_MODIFIED_UTF8_BYTES = 65535;
+	/** Target source character width per concatenated string literal line in compact ATN output. */
+	private static final int COMPACT_LINE_CHARS = 120;
+
 	// TODO: make this into a kind of decl or multiple?
 	public List<String> serialized;
+	private final List<String[]> compactSegments;
+
 	public SerializedATN(OutputModelFactory factory, ATN atn, List<String> ruleNames) {
 		super(factory);
 		IntegerList data = ATNSerializer.getSerialized(atn, ruleNames);
-		serialized = new ArrayList<String>(data.size());
-		for (int c : data.toArray()) {
+		int[] raw = data.toArray();
+		serialized = new ArrayList<String>(raw.length);
+		for (int c : raw) {
 			String encoded = factory.getTarget().encodeIntAsCharEscape(c == -1 ? Character.MAX_VALUE : c);
 			serialized.add(encoded);
 		}
-//		System.out.println(ATNSerializer.getDecoded(factory.getGrammar(), atn));
+		if (factory.getTarget().supportsExactUtf8ATNSegments()) {
+			compactSegments = buildExactUtf8Segments(raw, serialized);
+		}
+		else {
+			compactSegments = null;
+		}
+	}
+
+	private static List<String[]> buildExactUtf8Segments(int[] raw, List<String> encoded) {
+		List<String[]> segments = new ArrayList<String[]>();
+		List<String> lines = new ArrayList<String>();
+		StringBuilder line = new StringBuilder(COMPACT_LINE_CHARS + 16);
+		int utf8Bytes = 0;
+
+		for (int i = 0; i < raw.length; i++) {
+			int v = raw[i] == -1 ? Character.MAX_VALUE : raw[i];
+			int charBytes = v == 0 ? 2 : (v <= 0x7F ? 1 : (v <= 0x7FF ? 2 : 3));
+			if (utf8Bytes + charBytes > MAX_MODIFIED_UTF8_BYTES) {
+				if (line.length() > 0) {
+					lines.add(line.toString());
+					line.setLength(0);
+				}
+				segments.add(lines.toArray(EMPTY_STRING_ARRAY));
+				lines.clear();
+				utf8Bytes = 0;
+			}
+			String esc = encoded.get(i);
+			if (line.length() > 0 && line.length() + esc.length() > COMPACT_LINE_CHARS) {
+				lines.add(line.toString());
+				line.setLength(0);
+			}
+			line.append(esc);
+			utf8Bytes += charBytes;
+		}
+		if (line.length() > 0 || lines.isEmpty()) {
+			lines.add(line.toString());
+		}
+		segments.add(lines.toArray(EMPTY_STRING_ARRAY));
+		return segments;
+	}
+
+	/**
+	 * Returns exact Modified-UTF-8 segmented ATN string literal lines when
+	 * {@link org.antlr.v4.codegen.Target#supportsExactUtf8ATNSegments()} is
+	 * enabled, or {@code null} otherwise.
+	 */
+	public List<String[]> getCompactSegments() {
+		return compactSegments;
 	}
 
 	public String[][] getSegments() {

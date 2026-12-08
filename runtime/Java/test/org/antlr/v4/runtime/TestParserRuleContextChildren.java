@@ -10,27 +10,43 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.junit.Test;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Coverage for compact {@link ParserRuleContext#children} allocation.
+ * Coverage for compact {@link ParserRuleContext#children} allocation via
+ * {@link SmallChildList}.
  */
 public class TestParserRuleContextChildren {
 
 	@Test
-	public void firstChildUsesCapacityFour() throws Exception {
+	public void firstTwoChildrenAvoidBackingArray() {
 		ParserRuleContext ctx = new ParserRuleContext();
-		TerminalNodeImpl leaf = new TerminalNodeImpl(new CommonToken(1, "a"));
-		leaf.setParent(ctx);
-		ctx.addChild(leaf);
+		TerminalNodeImpl leaf0 = new TerminalNodeImpl(new CommonToken(1, "a"));
+		leaf0.setParent(ctx);
+		ctx.addChild(leaf0);
 		assertEquals(1, ctx.getChildCount());
-		assertTrue(ctx.children instanceof ArrayList);
-		assertEquals(4, arrayListCapacity(ctx.children));
+		assertTrue(ctx.children instanceof SmallChildList);
+		assertEquals(0, ((SmallChildList) ctx.children).tailArrayCapacity());
+
+		TerminalNodeImpl leaf1 = new TerminalNodeImpl(new CommonToken(1, "b"));
+		leaf1.setParent(ctx);
+		ctx.addChild(leaf1);
+		assertEquals(2, ctx.getChildCount());
+		assertEquals(0, ((SmallChildList) ctx.children).tailArrayCapacity());
+		assertSame(leaf0, ctx.getChild(0));
+		assertSame(leaf1, ctx.getChild(1));
+
+		TerminalNodeImpl leaf2 = new TerminalNodeImpl(new CommonToken(1, "c"));
+		leaf2.setParent(ctx);
+		ctx.addChild(leaf2);
+		assertEquals(3, ctx.getChildCount());
+		assertEquals(4, ((SmallChildList) ctx.children).tailArrayCapacity());
+		assertSame(leaf2, ctx.getChild(2));
 	}
 
 	@Test
@@ -43,10 +59,15 @@ public class TestParserRuleContextChildren {
 		}
 		assertEquals(10, ctx.getChildCount());
 		assertEquals("t9", ctx.getChild(9).getText());
+		Parser.TrimToSizeListener.INSTANCE.exitEveryRule(ctx);
+		assertEquals(9, ((SmallChildList) ctx.children).tailArrayCapacity());
+		List<ParseTree> copy = new ArrayList<>(ctx.children);
+		assertEquals(copy, ctx.children);
+		assertEquals(copy.hashCode(), ctx.children.hashCode());
 	}
 
 	@Test
-	public void copyFromPreservesErrorChildrenAndCapacity() throws Exception {
+	public void copyFromPreservesErrorChildrenAndInlineStorage() {
 		ParserRuleContext src = new ParserRuleContext();
 		ErrorNodeImpl err = new ErrorNodeImpl(new CommonToken(1, "x"));
 		err.setParent(src);
@@ -55,14 +76,8 @@ public class TestParserRuleContextChildren {
 		dest.copyFrom(src);
 		assertEquals(1, dest.getChildCount());
 		assertSame(err, dest.getChild(0));
-		assertTrue(dest.children instanceof ArrayList);
-		assertTrue(arrayListCapacity(dest.children) >= 4);
-	}
-
-	@SuppressWarnings("rawtypes")
-	private static int arrayListCapacity(java.util.List<ParseTree> list) throws Exception {
-		Field f = ArrayList.class.getDeclaredField("elementData");
-		f.setAccessible(true);
-		return ((Object[]) f.get(list)).length;
+		assertSame(dest, err.getParent());
+		assertTrue(dest.children instanceof SmallChildList);
+		assertEquals(0, ((SmallChildList) dest.children).tailArrayCapacity());
 	}
 }

@@ -15,7 +15,8 @@ import java.util.List;
 
 /** */
 public class LL1StarBlockSingleAlt extends LL1Loop {
-	private final MatchToken singleTokenCandidate;
+	private final IntervalSet enterLook;
+	private MatchToken singleTokenCandidate;
 
 	public LL1StarBlockSingleAlt(OutputModelFactory factory, GrammarAST starRoot, List<CodeBlockForAlt> alts) {
 		super(factory, starRoot, alts);
@@ -26,6 +27,7 @@ public class LL1StarBlockSingleAlt extends LL1Loop {
 		IntervalSet[] altLookSets = factory.getGrammar().decisionLOOK.get(decision);
 		assert altLookSets.length == 2;
 		IntervalSet enterLook = altLookSets[0];
+		this.enterLook = enterLook;
 		@SuppressWarnings("unused")
 		IntervalSet exitLook = altLookSets[1];
 		MatchToken candidate = factory.getGenerator().getTarget().supportsCompactSingleTokenStarLoop()
@@ -40,13 +42,42 @@ public class LL1StarBlockSingleAlt extends LL1Loop {
 		}
 	}
 
+	@Override
+	public void addPreambleOp(SrcOp op) {
+		super.addPreambleOp(op);
+		ensureStandardLoopExprIfNeeded();
+	}
+
+	@Override
+	public void addIterationOp(SrcOp op) {
+		super.addIterationOp(op);
+		ensureStandardLoopExprIfNeeded();
+	}
+
+	/**
+	 * Restores the standard loop lookahead expression if a
+	 * {@link org.antlr.v4.codegen.CodeGeneratorExtension} attaches a label,
+	 * preamble op, or iteration op after construction.
+	 */
+	public void ensureStandardLoopExprIfNeeded() {
+		if (singleTokenCandidate != null
+				&& (label != null
+					|| (preamble != null && !preamble.isEmpty())
+					|| (iteration != null && !iteration.isEmpty()))) {
+			singleTokenCandidate = null;
+			if (loopExpr == null) {
+				loopExpr = addCodeForLoopLookaheadTempVar(enterLook);
+			}
+		}
+	}
+
 	/**
 	 * Non-null when this star loop matches solely a single unlabeled non-EOF
 	 * token whose type equals the sole entry lookahead symbol (e.g. {@code NL*}),
-	 * and no extension has added preamble/iteration operations.
+	 * and no extension has added a label or preamble/iteration operations.
 	 */
 	public MatchToken getSingleTokenMatch() {
-		if (singleTokenCandidate == null) {
+		if (singleTokenCandidate == null || label != null) {
 			return null;
 		}
 		if ((preamble != null && !preamble.isEmpty()) || (iteration != null && !iteration.isEmpty())) {

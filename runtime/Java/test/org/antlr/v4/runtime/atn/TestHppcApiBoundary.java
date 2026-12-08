@@ -121,8 +121,7 @@ public class TestHppcApiBoundary {
 		// Busy set is a JDK Set adapter (composition), not an HPPC subtype.
 		assertTrue(java.util.Set.class.isAssignableFrom(OpenAddressedHashSet.class));
 		assertTrue(!ObjectHashSetClass.isAssignableFrom(OpenAddressedHashSet.class));
-		// LL(1) primitive store is package-private; protected surface is ConcurrentMap.
-		assertTrue(!Modifier.isPublic(ConcurrentIntIntMap.class.getModifiers()));
+		// LL(1) map view is package-private; protected surface is ConcurrentMap.
 		assertTrue(!Modifier.isPublic(ConcurrentIntIntMapView.class.getModifiers()));
 	}
 

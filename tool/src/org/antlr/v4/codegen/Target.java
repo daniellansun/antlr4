@@ -472,4 +472,92 @@ public abstract class Target {
 	public boolean supportsFlatActionAndSempredDispatch() {
 		return false;
 	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact packed
+	 * metadata string tables ({@code packedRuleNames}, {@code packedLiteralNames},
+	 * {@code packedSymbolicNames}) and helper-built {@code tokenNames}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsCompactMetadataTables() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact
+	 * single-line context class getters, constructors, and dispatch methods.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsCompactContextClasses() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support deferred context
+	 * allocation for LL(*) {@code AltBlock} and left-recursive rules via
+	 * {@code _syncPredictDeferred}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsDeferredAltBlockContext() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support fused
+	 * {@code setState} + match helpers ({@code _match(state, ttype)},
+	 * {@code _matchEOF(state)}, {@code _matchWildcard(state)},
+	 * {@code _matchSet2}, {@code _matchSetMask}, and {@code _lt1(state)}).
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsFusedStateMatch() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact
+	 * single-token optional matching via {@code _matchOpt(...)} and
+	 * {@code _matchOptPredict(...)}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsCompactSingleTokenOpt() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support exact
+	 * Modified-UTF-8 65535-byte {@link org.antlr.v4.codegen.model.SerializedATN}
+	 * segmentation and wider literal line wrapping.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsExactUtf8ATNSegments() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact
+	 * alternative block emission (omitting redundant nested braces inside
+	 * already-braced blocks, blank template slots, and verbose switch-case
+	 * formatting).
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsCompactAltBlocks() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact rule
+	 * entry via {@code _enter} / {@code _enter1}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public boolean supportsCompactRuleEntry() {
+		return false;
+	}
 }

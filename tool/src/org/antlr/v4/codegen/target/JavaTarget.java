@@ -96,8 +96,13 @@ public class JavaTarget extends Target {
 				// is what the default implementation is dealing with and remove
 				// the escape. The C target does this for instance.
 				//
+				if (i + toAdvance >= is.length() - 1) {
+					sb.append("\\\\");
+					i += toAdvance;
+					continue;
+				}
 				int escapedCodePoint = is.codePointAt(i+toAdvance);
-				toAdvance++;
+				toAdvance += Character.charCount(escapedCodePoint);
 				switch (escapedCodePoint) {
 					// Pass through any escapes that Java also needs
 					//
@@ -106,6 +111,7 @@ public class JavaTarget extends Target {
 					case    't':
 					case    'b':
 					case    'f':
+					case    '"':
 					case    '\\':
 						// Pass the escape through
 						sb.append('\\');
@@ -147,23 +153,11 @@ public class JavaTarget extends Target {
 						}
 						break;
 					default:
-						if (shouldUseUnicodeEscapeForCodePointInDoubleQuotedString(escapedCodePoint)) {
-							appendUnicodeEscapedCodePoint(escapedCodePoint, sb);
-						} else {
-							sb.appendCodePoint(escapedCodePoint);
-						}
+						appendJavaStringCodePoint(escapedCodePoint, sb);
 						break;
 				}
 			} else {
-				if (codePoint == 0x22) {
-					// ANTLR doesn't escape " in literal strings,
-					// but every other language needs to do so.
-					sb.append("\\\"");
-				} else if (shouldUseUnicodeEscapeForCodePointInDoubleQuotedString(codePoint)) {
-					appendUnicodeEscapedCodePoint(codePoint, sb);
-				} else {
-					sb.appendCodePoint(codePoint);
-				}
+				appendJavaStringCodePoint(codePoint, sb);
 			}
 			i += toAdvance;
 		}
@@ -306,6 +300,46 @@ public class JavaTarget extends Target {
 
 	@Override
 	public boolean supportsFlatActionAndSempredDispatch() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactMetadataTables() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactContextClasses() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsDeferredAltBlockContext() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsFusedStateMatch() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactSingleTokenOpt() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsExactUtf8ATNSegments() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactAltBlocks() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactRuleEntry() {
 		return true;
 	}
 }

@@ -330,6 +330,29 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	}
 
 	/**
+	 * Package-private non-mutating check equivalent to {@link #sync(Parser)}
+	 * returning {@code true} only when {@code sync} is guaranteed to be a
+	 * context-free no-op (already in error recovery, or {@code LA(1)} is in
+	 * {@code nextTokens(decState)} without needing {@code nextTokensContext}).
+	 */
+	boolean tryFastSync(Parser recognizer, int decState) {
+		if (errorRecoveryMode) {
+			return true;
+		}
+		ATN atn = recognizer.getATN();
+		ATNState s = atn.states.get(decState);
+		IntervalSet nextTokens = atn.nextTokens(s);
+		if (nextTokens.contains(recognizer._input.LA(1))) {
+			if (nextTokensContext != null) {
+				nextTokensContext = null;
+				nextTokensState = ATNState.INVALID_STATE_NUMBER;
+			}
+			return true;
+		}
+		return nextTokensContext != null && nextTokens.contains(Token.EPSILON);
+	}
+
+	/**
 	 * This is called by {@link #reportError} when the exception is a
 	 * {@link NoViableAltException}.
 	 *

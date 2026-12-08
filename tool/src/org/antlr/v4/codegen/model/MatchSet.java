@@ -24,14 +24,42 @@ public class MatchSet extends MatchToken {
 	 */
 	public final boolean setContainsEOF;
 
+	/** Compact 2-token non-EOF set operands for {@code _matchSet2(state, t1, t2)}. */
+	public final String compactSetT1;
+	public final String compactSetT2;
+
+	/** Compact single-word bitmask non-EOF set for {@code _matchSetMask(state, shift, mask)}. */
+	public final TestSetInline.Bitset compactSetBitset;
+
 	public MatchSet(OutputModelFactory factory, GrammarAST ast) {
 		super(factory, ast);
 		SetTransition st = (SetTransition)ast.atnState.transition(0);
 		int wordSize = factory.getGenerator().getTarget().getInlineTestSetWordSize();
 		expr = new TestSetInline(factory, null, st.set, wordSize);
-		Decl d = new TokenTypeDecl(factory, expr.varName);
-		factory.getCurrentRuleFunction().addLocalDecl(d);
-		capture = new CaptureNextTokenType(factory,expr.varName);
 		setContainsEOF = st.set.contains(Token.EOF);
+		String t1 = null;
+		String t2 = null;
+		TestSetInline.Bitset maskBitset = null;
+		if (factory.getGenerator().getTarget().supportsFusedStateMatch()
+				&& !setContainsEOF
+				&& !(this instanceof MatchNotSet)
+				&& expr.bitsets != null && expr.bitsets.length == 1) {
+			TestSetInline.Bitset b = expr.bitsets[0];
+			if (b.ttypes.size() == 2) {
+				t1 = b.ttypes.get(0);
+				t2 = b.ttypes.get(1);
+			}
+			else if (b.ttypes.size() >= 3) {
+				maskBitset = b;
+			}
+		}
+		compactSetT1 = t1;
+		compactSetT2 = t2;
+		compactSetBitset = maskBitset;
+		if (t1 == null && maskBitset == null) {
+			Decl d = new TokenTypeDecl(factory, expr.varName);
+			factory.getCurrentRuleFunction().addLocalDecl(d);
+		}
+		capture = new CaptureNextTokenType(factory,expr.varName);
 	}
 }

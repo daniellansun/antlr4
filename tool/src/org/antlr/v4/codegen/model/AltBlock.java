@@ -15,6 +15,12 @@ import java.util.List;
 public class AltBlock extends Choice {
 //	@ModelElement public ThrowNoViableAlt error;
 
+	/** Tier 2b: non-null when this AltBlock belongs to a deferred labeled-alt rule. */
+	public RuleFunction deferredRule;
+
+	/** Tier 2b: non-null when this AltBlock is the primary choice of a deferred left-recursive rule. */
+	public RuleFunction deferredLeftRecRule;
+
 	public AltBlock(OutputModelFactory factory,
 					GrammarAST blkOrEbnfRootAST,
 					List<CodeBlockForAlt> alts)

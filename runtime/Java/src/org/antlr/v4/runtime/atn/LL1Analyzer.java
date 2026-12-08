@@ -58,9 +58,35 @@ public class LL1Analyzer {
 					&& ((t instanceof PrecedencePredicateTransition)
 						|| (t instanceof PredicateTransition && ((PredicateTransition) t).isCtxDependent));
 			}
+
+			@Override
+			boolean isDepthSensitive() {
+				return true;
+			}
+		},
+		/**
+		 * Keeps depth-0 predicates opaque ({@link #HIT_PRED}) while seeing
+		 * through all semantic and precedence predicates at non-zero call depth
+		 * ({@code callDepth != 0}) to compute a sound over-approximation of
+		 * callee/caller lookahead without masking direct depth-0 predicates.
+		 */
+		SEE_THROUGH_NONZERO_DEPTH_PREDS {
+			@Override
+			boolean shouldSeeThrough(@NotNull AbstractPredicateTransition t, boolean inDroppedDepth) {
+				return inDroppedDepth;
+			}
+
+			@Override
+			boolean isDepthSensitive() {
+				return true;
+			}
 		};
 
 		abstract boolean shouldSeeThrough(@NotNull AbstractPredicateTransition t, boolean inDroppedDepth);
+
+		boolean isDepthSensitive() {
+			return false;
+		}
 	}
 
 	@NotNull
@@ -85,13 +111,17 @@ public class LL1Analyzer {
 			return null;
 		}
 
-		IntervalSet[] look = new IntervalSet[s.getNumberOfTransitions()];
-		for (int alt = 0; alt < s.getNumberOfTransitions(); alt++) {
+		int nAlts = s.getNumberOfTransitions();
+		IntervalSet[] look = new IntervalSet[nAlts];
+		OpenAddressedHashSet<ATNConfig> lookBusy = new OpenAddressedHashSet<>(16);
+		BitSet calledRuleStack = new BitSet();
+		for (int alt = 0; alt < nAlts; alt++) {
 			look[alt] = new IntervalSet();
-			Set<ATNConfig> lookBusy = new HashSet<>();
+			lookBusy.clear();
+			calledRuleStack.clear();
 			boolean seeThruPreds = false; // fail to get lookahead upon pred
 			_LOOK(s.transition(alt).target, null, PredictionContext.EMPTY_LOCAL,
-				  look[alt], lookBusy, new BitSet(), seeThruPreds, false);
+				  look[alt], lookBusy, calledRuleStack, seeThruPreds, false);
 			// Wipe out lookahead for this alternative if we found nothing
 			// or we had a predicate when we !seeThruPreds
 			if ( look[alt].size()==0 || look[alt].contains(HIT_PRED) ) {
@@ -145,7 +175,7 @@ public class LL1Analyzer {
    		IntervalSet r = new IntervalSet();
 		final boolean seeThruPreds = true; // ignore preds; get all lookahead
 		final boolean addEOF = true;
-   		_LOOK(s, stopState, ctx, r, new HashSet<>(), new BitSet(), seeThruPreds, addEOF);
+		_LOOK(s, stopState, ctx, r, new OpenAddressedHashSet<>(16), new BitSet(), seeThruPreds, addEOF);
    		return r;
    	}
 
@@ -180,14 +210,14 @@ public class LL1Analyzer {
 	{
 		Objects.requireNonNull(predicatePolicy, "predicatePolicy");
 		IntervalSet r = new IntervalSet();
-		if (predicatePolicy != PredicatePolicy.SEE_THROUGH_DROPPED_CALLEE_PREDS) {
+		if (!predicatePolicy.isDepthSensitive()) {
 			// Dispatch root call through legacy 8-arg _LOOK so overriding subclasses
 			// observe both root and recursive frames.
-			_LOOK(s, stopState, ctx, r, new HashSet<>(), new BitSet(),
+			_LOOK(s, stopState, ctx, r, new OpenAddressedHashSet<>(16), new BitSet(),
 				predicatePolicy == PredicatePolicy.SEE_THROUGH_ALL, addEOF);
 		}
 		else {
-			_LOOK(s, stopState, ctx, r, new HashSet<>(), new BitSet(), predicatePolicy, addEOF);
+			_LOOK(s, stopState, ctx, r, new OpenAddressedHashSet<>(16), new BitSet(), predicatePolicy, addEOF);
 		}
 		return r;
 	}
@@ -251,7 +281,7 @@ public class LL1Analyzer {
 						 boolean addEOF)
 	{
 		Objects.requireNonNull(predicatePolicy, "predicatePolicy");
-		if (getClass() != LL1Analyzer.class && predicatePolicy != PredicatePolicy.SEE_THROUGH_DROPPED_CALLEE_PREDS) {
+		if (getClass() != LL1Analyzer.class && !predicatePolicy.isDepthSensitive()) {
 			_LOOK(s, stopState, ctx, look, lookBusy, calledRuleStack,
 				predicatePolicy == PredicatePolicy.SEE_THROUGH_ALL, addEOF);
 			return;
@@ -269,7 +299,7 @@ public class LL1Analyzer {
 							   boolean addEOF,
 							   int callDepth)
 	{
-		final boolean dropMode = predicatePolicy == PredicatePolicy.SEE_THROUGH_DROPPED_CALLEE_PREDS;
+		final boolean dropMode = predicatePolicy.isDepthSensitive();
 		final boolean inDroppedDepth = callDepth != 0;
 		// When dropMode is active, separate all three depth regimes in lookBusy
 		// via the alt slot (0: depth == 0, 1: depth > 0, 2: latched depth < 0).
@@ -362,7 +392,14 @@ public class LL1Analyzer {
 				recurseLook(t.target, stopState, ctx, look, lookBusy, calledRuleStack, predicatePolicy, addEOF, edgeDepth);
 			}
 			else if ( t.getClass() == WildcardTransition.class ) {
-				look.addAll( IntervalSet.of(Token.MIN_USER_TOKEN_TYPE, atn.maxTokenType) );
+				look.add(Token.MIN_USER_TOKEN_TYPE, atn.maxTokenType);
+			}
+			else if ( t.getClass() == AtomTransition.class ) {
+				look.add(((AtomTransition) t).label);
+			}
+			else if ( t.getClass() == RangeTransition.class ) {
+				RangeTransition rt = (RangeTransition) t;
+				look.add(rt.from, rt.to);
 			}
 			else {
 				IntervalSet set = t.label();
@@ -386,7 +423,7 @@ public class LL1Analyzer {
 							 boolean addEOF,
 							 int nextDepth)
 	{
-		if (getClass() != LL1Analyzer.class && predicatePolicy != PredicatePolicy.SEE_THROUGH_DROPPED_CALLEE_PREDS) {
+		if (getClass() != LL1Analyzer.class && !predicatePolicy.isDepthSensitive()) {
 			_LOOK(target, stopState, ctx, look, lookBusy, calledRuleStack,
 				predicatePolicy == PredicatePolicy.SEE_THROUGH_ALL, addEOF);
 		}

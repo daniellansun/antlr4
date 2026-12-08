@@ -13,10 +13,30 @@ import java.util.List;
 
 /** */
 public class OptionalBlock extends AltBlock {
+	private final MatchToken singleTokenCandidate;
+
 	public OptionalBlock(OutputModelFactory factory,
 						 GrammarAST questionAST,
 						 List<CodeBlockForAlt> alts)
 	{
 		super(factory, questionAST, alts);
+		singleTokenCandidate = !factory.getGrammar().tool.force_atn
+				&& factory.getGenerator().getTarget().supportsCompactSingleTokenOpt()
+			? extractSingleTokenMatch(alts)
+			: null;
+	}
+
+	/**
+	 * Non-null when this optional block matches solely a single unlabeled
+	 * non-EOF token and has no label or preamble ops, so Java codegen can emit
+	 * a compact {@code _matchOptPredict(...)} call.
+	 */
+	public MatchToken getSingleTokenMatch() {
+		if (singleTokenCandidate == null
+				|| label != null
+				|| (preamble != null && !preamble.isEmpty())) {
+			return null;
+		}
+		return singleTokenCandidate;
 	}
 }

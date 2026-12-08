@@ -587,7 +587,8 @@ public class BufferedTokenStream implements TokenStream {
         List<Token> filteredTokens = new ArrayList<>();
         for (int i=start; i<=stop; i++) {
             Token t = tokens.get(i);
-            if ( types==null || types.get(t.getType()) ) {
+            int type = t.getType();
+            if ( types==null || (type >= 0 && types.get(type)) ) {
                 filteredTokens.add(t);
             }
         }

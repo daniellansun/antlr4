@@ -50,6 +50,10 @@ final class ReachConfigSource {
 	@Nullable
 	private ArrayList<ATNConfig> rewriteScratch;
 
+	/** Retained DAG memoization map for {@link #appendContext}; cleared after each rewrite and on {@link #release()}. */
+	@Nullable
+	private ContextIdentityMap appendVisited;
+
 	/**
 	 * Bind this source to {@code set} for a new edge computation. Always
 	 * starts as a zero-copy view (no materialization).
@@ -72,6 +76,9 @@ final class ReachConfigSource {
 		this.list = null;
 		if (rewriteScratch != null) {
 			rewriteScratch.clear();
+		}
+		if (appendVisited != null) {
+			appendVisited.clear();
 		}
 	}
 
@@ -99,7 +106,8 @@ final class ReachConfigSource {
 	/**
 	 * Appends {@code returnState} to every configuration's prediction context.
 	 * Materializes a mutable copy of the source set on first call, reusing the
-	 * retained rewrite scratch list when available.
+	 * retained rewrite scratch list and sharing one suffix and DAG visited map
+	 * across all configurations.
 	 */
 	void appendContext(int returnState, @NotNull PredictionContextCache contextCache) {
 		if (list == null) {
@@ -118,8 +126,41 @@ final class ReachConfigSource {
 			}
 			list = scratch;
 		}
-		for (int i = 0, n = list.size(); i < n; i++) {
-			list.set(i, list.get(i).appendContext(returnState, contextCache));
+		final int n = list.size();
+		if (n == 0) {
+			return;
+		}
+		final PredictionContext fullSuffix = PredictionContext.EMPTY_FULL.getChild(returnState);
+		PredictionContext localSuffix = null;
+		ContextIdentityMap visited = appendVisited;
+		try {
+			for (int i = 0; i < n; i++) {
+				ATNConfig cfg = list.get(i);
+				PredictionContext ctx = cfg.getContext();
+				PredictionContext appended;
+				if (ctx == PredictionContext.EMPTY_FULL) {
+					appended = fullSuffix;
+				}
+				else if (ctx == PredictionContext.EMPTY_LOCAL) {
+					if (localSuffix == null) {
+						localSuffix = PredictionContext.EMPTY_LOCAL.getChild(returnState);
+					}
+					appended = localSuffix;
+				}
+				else {
+					if (visited == null) {
+						visited = new ContextIdentityMap(16);
+						appendVisited = visited;
+					}
+					appended = ArrayPredictionContext.appendContext(ctx, fullSuffix, visited, contextCache);
+				}
+				list.set(i, cfg.transform(cfg.getState(), appended, false));
+			}
+		}
+		finally {
+			if (visited != null) {
+				visited.clear();
+			}
 		}
 	}
 

@@ -93,7 +93,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 			Token current = cachedLT1;
 			if (current != null) {
 				if (current.getType() == EOF) {
-					throw new IllegalStateException("cannot consume EOF");
+					rejectConsumeEof();
 				}
 				final TokenList list = fastTokens;
 				final int next = p + 1;
@@ -106,8 +106,10 @@ public class CommonTokenStream extends BufferedTokenStream {
 						cachedLT1 = t;
 						return;
 					}
+					consumeBufferedOffChannel(current, list, next + 1, sz);
+					return;
 				}
-				else if (next == sz && !fetchedEOF) {
+				if (next == sz && !fetchedEOF) {
 					Token t = fetchNextOnChannel(p, list, sz);
 					p = list.size - 1;
 					cachedLTMinus1 = current;
@@ -117,6 +119,58 @@ public class CommonTokenStream extends BufferedTokenStream {
 			}
 		}
 		super.consume();
+	}
+
+	private static void rejectConsumeEof() {
+		throw new IllegalStateException("cannot consume EOF");
+	}
+
+	/**
+	 * Scans past already-buffered off-channel tokens starting at {@code j} with
+	 * chunk-hoisted reads, falling into {@link #fetchNextOnChannel} if the
+	 * buffered prefix ends before an on-channel/EOF token is found. Avoids
+	 * falling back to {@code super.consume()} and preserves {@link #cachedLT1}.
+	 */
+	private void consumeBufferedOffChannel(@NotNull Token current, @NotNull TokenList list, int j, int sz) {
+		int found = scanBufferedOnChannelIndex(list, j, sz);
+		if (found >= 0) {
+			p = found;
+			cachedLTMinus1 = current;
+			cachedLT1 = list.getFast(found);
+			return;
+		}
+		if (!fetchedEOF) {
+			Token t = fetchNextOnChannel(sz - 1, list, sz);
+			p = list.size - 1;
+			cachedLTMinus1 = current;
+			cachedLT1 = t;
+			return;
+		}
+		p = sz - 1;
+		cachedLTMinus1 = current;
+		cachedLT1 = list.getFast(p);
+	}
+
+	private int scanBufferedOnChannelIndex(@NotNull TokenList list, int j, int sz) {
+		if (j >= sz) {
+			return -1;
+		}
+		final int ch = this.channel;
+		int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
+		Token[] chunk = list.chunkAt(chunkIdx);
+		int off = j & TokenList.CHUNK_MASK;
+		while (j < sz) {
+			if (off == TokenList.CHUNK_SIZE) {
+				chunk = list.chunkAt(++chunkIdx);
+				off = 0;
+			}
+			Token t = chunk[off++];
+			if (t.getChannel() == ch || t.getType() == EOF) {
+				return j;
+			}
+			j++;
+		}
+		return -1;
 	}
 
 	@Override
@@ -176,6 +230,9 @@ public class CommonTokenStream extends BufferedTokenStream {
             // skip off-channel tokens, but make sure to not look past EOF
 			if (sync(i + 1)) {
 				i = nextTokenOnChannel(i + 1, channel);
+			}
+			else {
+				break;
 			}
             n++;
         }
@@ -265,22 +322,24 @@ public class CommonTokenStream extends BufferedTokenStream {
 		if (afterIndex == Integer.MAX_VALUE) {
 			while (!fetchedEOF && fetch(1000) > 0) {
 			}
-			return tokenAt(tokenCount() - 1);
+			int count = tokenCount();
+			if (count == 0) {
+				throw new IllegalStateException("empty token stream");
+			}
+			return tokenAt(count - 1);
 		}
 		final int next = afterIndex + 1;
 		if (getClass() == CommonTokenStream.class && tokens == fastTokens) {
 			final TokenList list = fastTokens;
 			final int sz = list.size;
-			final int ch = this.channel;
-			int j = next;
-			while (j < sz) {
-				Token t = list.getFast(j);
-				if (t.getChannel() == ch || t.getType() == EOF) {
-					return t;
-				}
-				j++;
+			int found = scanBufferedOnChannelIndex(list, next, sz);
+			if (found >= 0) {
+				return list.getFast(found);
 			}
 			if (fetchedEOF) {
+				if (sz == 0) {
+					throw new IllegalStateException("empty token stream");
+				}
 				return list.getFast(sz - 1);
 			}
 			return fetchNextOnChannel(afterIndex, list, sz);
@@ -304,57 +363,51 @@ public class CommonTokenStream extends BufferedTokenStream {
 		int i = p;
 		int n = 1;
 		while (n < k) {
-			int j = i + 1;
-			while (j < sz) {
-				Token t = list.getFast(j);
-				int type = t.getType();
-				if (type == EOF) {
+			int found = scanBufferedOnChannelIndex(list, i + 1, sz);
+			if (found >= 0) {
+				Token t = list.getFast(found);
+				if (t.getType() == EOF) {
 					return t;
 				}
-				if (t.getChannel() == ch) {
-					i = j;
+				i = found;
+				n++;
+				if (n == k) {
+					return t;
+				}
+				continue;
+			}
+			if (fetchedEOF) {
+				return list.getFast(i);
+			}
+			final TokenSource src = tokenSource;
+			while (n < k) {
+				Token t = src.nextToken();
+				int type;
+				int tokCh;
+				if (t.getClass() == CommonToken.class) {
+					CommonToken ct = (CommonToken) t;
+					ct.index = sz;
+					type = ct.type;
+					tokCh = ct.channel;
+				}
+				else {
+					if (t instanceof WritableToken) {
+						((WritableToken) t).setTokenIndex(sz);
+					}
+					type = t.getType();
+					tokCh = t.getChannel();
+				}
+				list.appendFast(t);
+				sz++;
+				if (type == EOF) {
+					fetchedEOF = true;
+					return t;
+				}
+				if (tokCh == ch) {
+					i = sz - 1;
 					n++;
 					if (n == k) {
 						return t;
-					}
-					break;
-				}
-				j++;
-			}
-			if (j >= sz) {
-				if (fetchedEOF) {
-					return list.getFast(i);
-				}
-				final TokenSource src = tokenSource;
-				while (n < k) {
-					Token t = src.nextToken();
-					int type;
-					int tokCh;
-					if (t.getClass() == CommonToken.class) {
-						CommonToken ct = (CommonToken) t;
-						ct.index = sz;
-						type = ct.type;
-						tokCh = ct.channel;
-					}
-					else {
-						if (t instanceof WritableToken) {
-							((WritableToken) t).setTokenIndex(sz);
-						}
-						type = t.getType();
-						tokCh = t.getChannel();
-					}
-					list.appendFast(t);
-					sz++;
-					if (type == EOF) {
-						fetchedEOF = true;
-						return t;
-					}
-					if (tokCh == ch) {
-						i = sz - 1;
-						n++;
-						if (n == k) {
-							return t;
-						}
 					}
 				}
 			}

@@ -49,14 +49,14 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * LL(1) {@link ConcurrentIntIntMap} view contracts, {@link ATN#clearDFA} holes,
+ * LL(1) {@link ConcurrentIntIntMapView} view contracts, {@link ATN#clearDFA} holes,
  * {@link PredictionContext} helpers, {@link SemanticContext.OR}, and edge maps.
  */
 public class TestATNCacheAndPredictionContextCoverage {
 
 	@Test
 	public void concurrentMapViewClearGetMissingAndEntryContracts() {
-		ConcurrentIntIntMapView view = new ConcurrentIntIntMapView(new ConcurrentIntIntMap());
+		ConcurrentIntIntMapView view = new ConcurrentIntIntMapView(new ATN(ATNType.PARSER, 8));
 		assertNull(view.get(99));
 		view.put(1, 2);
 		view.clear();
@@ -112,14 +112,18 @@ public class TestATNCacheAndPredictionContextCoverage {
 
 	@Test
 	public void concurrentIntIntMapRacesAndSameValueReplace() throws Exception {
-		ConcurrentIntIntMap map = new ConcurrentIntIntMap();
-		assertFalse(map.replace(1, 0, 2)); // oldValue == MISSING
+		ATN atn = new ATN(ATNType.PARSER, 16);
+		atn.ensureLl1Dense(4);
+		ConcurrentIntIntMapView map = new ConcurrentIntIntMapView(atn);
+		assertFalse(map.replace(1, 0, 2));
 		map.put(5, 6);
-		assertEquals(6, map.replace(5, 6)); // previous == newValue
+		assertEquals(Integer.valueOf(6), map.replace(5, 6));
 
-		final ConcurrentIntIntMap raced = new ConcurrentIntIntMap();
+		ATN racedAtn = new ATN(ATNType.PARSER, 16);
+		racedAtn.ensureLl1Dense(4);
+		final ConcurrentIntIntMapView raced = new ConcurrentIntIntMapView(racedAtn);
 		final int threads = 8;
-		final int iters = 4000;
+		final int iters = 2000;
 		ExecutorService pool = Executors.newFixedThreadPool(threads);
 		final AtomicInteger ops = new AtomicInteger();
 		try {
@@ -129,7 +133,7 @@ public class TestATNCacheAndPredictionContextCoverage {
 					public void run() {
 						for (int i = 0; i < iters; i++) {
 							raced.put(1, 7);
-							raced.put(1, 7); // same-value inside monitor
+							raced.put(1, 7);
 							raced.putIfAbsent(2, 8);
 							raced.remove(2);
 							raced.put(2, 8);

@@ -75,17 +75,29 @@ public class SingletonPredictionContext extends PredictionContext {
 		if (o == this) {
 			return true;
 		}
-		else if (!(o instanceof SingletonPredictionContext)) {
+		if (!(o instanceof SingletonPredictionContext)) {
 			return false;
 		}
-
-		SingletonPredictionContext other = (SingletonPredictionContext)o;
-		if (this.hashCode() != other.hashCode()) {
-			return false;
+		PredictionContext a = this;
+		PredictionContext b = (PredictionContext) o;
+		while (true) {
+			if (a.hashCode() != b.hashCode()) {
+				return false;
+			}
+			SingletonPredictionContext sa = (SingletonPredictionContext) a;
+			SingletonPredictionContext sb = (SingletonPredictionContext) b;
+			if (sa.returnState != sb.returnState) {
+				return false;
+			}
+			a = sa.parent;
+			b = sb.parent;
+			if (a == b) {
+				return true;
+			}
+			if (!(a instanceof SingletonPredictionContext) || !(b instanceof SingletonPredictionContext)) {
+				return a.equals(b);
+			}
 		}
-
-		return returnState == other.returnState
-			&& (parent == other.parent || parent.equals(other.parent));
 	}
 
 }

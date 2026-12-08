@@ -32,6 +32,25 @@ import com.carrotsearch.hppc.LongObjectHashMap;
  */
 final class ClearableLongObjectHashMap<VType> extends LongObjectHashMap<VType> {
 
+	/** Maximum slots tracked for O(k) sparse clear before falling back to bulk fill. */
+	private static final int MAX_SPARSE_TRACK = 64;
+
+	/** Minimum table length at which sparse slot tracking beats bulk Arrays.fill. */
+	private static final int MIN_TRACK_TABLE_LEN = 64;
+
+	/** Recorded non-empty-key slots written since the last clear, or {@code null} for small tables. */
+	private int[] touchedSlots;
+
+	/**
+	 * Number of valid entries in {@link #touchedSlots}, or {@code -1} when
+	 * tracking is disabled (small table, overflowed, or invalidated by clone/put/remove).
+	 * Initialized by {@link #allocateBuffers(int)} invoked from {@code super(...)};
+	 * must NOT have a field initializer here or it would overwrite the value set
+	 * during superclass construction.
+	 * Invariant: {@code trackedCount >= 0} implies {@code touchedSlots != null}.
+	 */
+	private int trackedCount;
+
 	ClearableLongObjectHashMap() {
 		super();
 	}
@@ -43,21 +62,116 @@ final class ClearableLongObjectHashMap<VType> extends LongObjectHashMap<VType> {
 		super(expectedElements);
 	}
 
+	@SuppressWarnings("unchecked")
+	ClearableLongObjectHashMap<VType> copy() {
+		ClearableLongObjectHashMap<VType> cloned = (ClearableLongObjectHashMap<VType>) super.clone();
+		cloned.touchedSlots = null;
+		cloned.trackedCount = -1;
+		return cloned;
+	}
+
+	@Override
+	protected void allocateBuffers(int arraySize) {
+		super.allocateBuffers(arraySize);
+		if (arraySize >= MIN_TRACK_TABLE_LEN) {
+			if (touchedSlots == null) {
+				touchedSlots = new int[MAX_SPARSE_TRACK];
+			}
+			trackedCount = isEmpty() ? 0 : -1;
+		}
+		else {
+			trackedCount = -1;
+		}
+	}
+
+	@Override
+	protected int hashKey(long key) {
+		int h = ((int) (key >>> 24)) * 0x9E3779B9 ^ (int) key ^ (int) (key >>> 48);
+		return h ^ (h >>> 16);
+	}
+
+	@Override
+	public void indexInsert(int index, long key, VType value) {
+		if (key != 0L && assigned != resizeAt) {
+			final int slot = ~index;
+			this.keys[slot] = key;
+			this.values[slot] = value;
+			assigned++;
+			int tc = trackedCount;
+			if (tc >= 0) {
+				if (tc < MAX_SPARSE_TRACK) {
+					touchedSlots[tc] = slot;
+					trackedCount = tc + 1;
+				}
+				else {
+					trackedCount = -1;
+				}
+			}
+			return;
+		}
+		trackedCount = -1;
+		super.indexInsert(index, key, value);
+	}
+
+	@Override
+	public VType put(long key, VType value) {
+		trackedCount = -1;
+		return super.put(key, value);
+	}
+
+	@Override
+	public VType remove(long key) {
+		trackedCount = -1;
+		return super.remove(key);
+	}
+
+	@Override
+	public VType indexRemove(int index) {
+		trackedCount = -1;
+		return super.indexRemove(index);
+	}
+
 	/**
 	 * Clears all entries. Already-empty maps return without touching backing
-	 * arrays.
+	 * arrays. Sparse large tables zero only the tracked slots in O(k) without
+	 * Knuth backward-shift probing.
 	 */
 	@Override
 	public void clear() {
 		if (isEmpty()) {
+			if (touchedSlots != null) {
+				trackedCount = 0;
+			}
+			return;
+		}
+		int tc = trackedCount;
+		if (tc >= 0 && (long) tc * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < keys.length) {
+			final long[] k = this.keys;
+			final Object[] v = this.values;
+			final int[] slots = touchedSlots;
+			for (int i = 0; i < tc; i++) {
+				int s = slots[i];
+				k[s] = 0L;
+				v[s] = null;
+			}
+			assigned = 0;
+			trackedCount = 0;
 			return;
 		}
 		super.clear();
+		if (keys.length >= MIN_TRACK_TABLE_LEN) {
+			if (touchedSlots == null) {
+				touchedSlots = new int[MAX_SPARSE_TRACK];
+			}
+			trackedCount = 0;
+		}
+		else {
+			trackedCount = -1;
+		}
 	}
 
 	/**
 	 * Open-addressed table length (including the dedicated empty-key slot).
-	 * Used by {@link ATNConfigSet#clear()} to choose sparse vs bulk clear.
 	 */
 	int tableLength() {
 		return keys.length;

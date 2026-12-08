@@ -56,13 +56,28 @@ public class IntervalSet implements IntSet {
     private static final int FAST_BITS_MAX_ELEMENT = 511;
     private long[] fastBits;
 
+    /**
+     * Inline 128-bit ASCII bitmask ({@code 0..127}) materialized when
+     * {@link #setReadonly(boolean) setReadonly(true)} is called on a large
+     * multi-interval set (such as Unicode lexer character classes whose
+     * {@code max > 511} skips {@link #fastBits}). Eliminates binary search over
+     * dozens of Unicode intervals on ASCII code points with zero heap allocation.
+     */
+    private boolean hasAsciiMask;
+    private long asciiLo;
+    private long asciiHi;
+
 	public IntervalSet(List<Interval> intervals) {
 		this.intervals = intervals;
 	}
 
 	public IntervalSet(IntervalSet set) {
-		this();
-		addAll(set);
+		if (set == null || set.isNil()) {
+			this.intervals = new ArrayList<>(2);
+		}
+		else {
+			this.intervals = new ArrayList<>(set.intervals);
+		}
 	}
 
 	public IntervalSet(int... els) {
@@ -120,46 +135,69 @@ public class IntervalSet implements IntSet {
 		if (addition.b < addition.a) {
 			return;
 		}
-		// find position in list
-		// Use iterators as we modify list in place
-		for (ListIterator<Interval> iter = intervals.listIterator(); iter.hasNext();) {
-			final Interval r = iter.next();
-			if (addition.equals(r)) {
-				return;
-			}
-			if (addition.adjacent(r) || !addition.disjoint(r)) {
-				mergeIntervals(addition, r, iter);
-				return;
-			}
-			if (addition.startsBeforeDisjoint(r)) {
-				// insert before r
-				iter.previous();
-				iter.add(addition);
-				return;
-			}
-			// if disjoint and after r, a future iteration will handle it
+		final List<Interval> ivals = intervals;
+		final int n = ivals.size();
+		if (n == 0) {
+			ivals.add(addition);
+			return;
 		}
-		// ok, must be after last interval (and disjoint from last interval)
-		// just add it
-		intervals.add(addition);
-	}
+		// O(1) tail fast path for sorted appends (ATNDeserializer, LL1Analyzer, set unions).
+		final Interval last = ivals.get(n - 1);
+		if ((long) last.b + 1L < (long) addition.a) {
+			ivals.add(addition);
+			return;
+		}
+		if (last.b >= addition.b && last.a <= addition.a) {
+			return;
+		}
+		if (addition.a >= last.a && (long) addition.a <= (long) last.b + 1L) {
+			if (addition.b > last.b) {
+				ivals.set(n - 1, Interval.of(last.a, addition.b));
+			}
+			return;
+		}
 
-	private static void mergeIntervals(final Interval addition, final Interval r, final ListIterator<Interval> iter) {
-		// next to each other, make a single larger interval
-		final Interval bigger = addition.union(r);
-		iter.set(bigger);
-		// make sure we didn't just create an interval that
-		// should be merged with next interval in list
-		while (iter.hasNext()) {
-			final Interval next = iter.next();
-			if ( !bigger.adjacent(next) && bigger.disjoint(next) ) {
+		// Binary search for the first interval whose right edge + 1 >= addition.a
+		int lo = 0;
+		int hi = n;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			if ((long) ivals.get(mid).b + 1L < (long) addition.a) {
+				lo = mid + 1;
+			}
+			else {
+				hi = mid;
+			}
+		}
+
+		if (lo == n) {
+			ivals.add(addition);
+			return;
+		}
+		final Interval r = ivals.get(lo);
+		if ((long) addition.b + 1L < (long) r.a) {
+			ivals.add(lo, addition);
+			return;
+		}
+		if (addition.a >= r.a && addition.b <= r.b) {
+			return;
+		}
+		int mergedA = Math.min(addition.a, r.a);
+		int mergedB = Math.max(addition.b, r.b);
+		int end = lo + 1;
+		while (end < n) {
+			Interval next = ivals.get(end);
+			if ((long) mergedB + 1L < (long) next.a) {
 				break;
 			}
-			// if we bump up against or overlap next, merge
-			iter.remove();   // remove this one
-			iter.previous(); // move backwards to what we just set
-			iter.set(bigger.union(next)); // set to 3 merged ones
-			iter.next(); // first call to next after previous duplicates the result
+			if (next.b > mergedB) {
+				mergedB = next.b;
+			}
+			end++;
+		}
+		ivals.set(lo, Interval.of(mergedA, mergedB));
+		if (end > lo + 1) {
+			ivals.subList(lo + 1, end).clear();
 		}
 	}
 
@@ -179,8 +217,10 @@ public class IntervalSet implements IntSet {
 		if (set instanceof IntervalSet) {
 			IntervalSet other = (IntervalSet) set;
 			// walk set and add each interval
-			for (Interval interval : other.intervals) {
-				add(interval.a, interval.b);
+			final List<Interval> otherIntervals = other.intervals;
+			for (int i = 0, n = otherIntervals.size(); i < n; i++) {
+				Interval interval = otherIntervals.get(i);
+				add(interval);
 			}
 		} else {
 			for (int value : set.toList()) {
@@ -239,82 +279,76 @@ public class IntervalSet implements IntSet {
 		if (left == null || left.isNil()) {
 			return new IntervalSet();
 		}
-
-		IntervalSet result = new IntervalSet(left);
 		if (right == null || right.isNil()) {
 			// right set has no elements; just return the copy of the current set
-			return result;
+			return new IntervalSet(left);
 		}
 
-		int resultI = 0;
-		int rightI = 0;
-		while (resultI < result.intervals.size() && rightI < right.intervals.size()) {
-			Interval resultInterval = result.intervals.get(resultI);
-			Interval rightInterval = right.intervals.get(rightI);
+		final List<Interval> leftList = left.intervals;
+		final List<Interval> rightList = right.intervals;
+		final int leftSize = leftList.size();
+		final int rightSize = rightList.size();
+		final List<Interval> out = new ArrayList<>(leftSize);
 
-			// operation: (resultInterval - rightInterval) and update indexes
+		int li = 0;
+		int ri = 0;
+		int curA = leftList.get(0).a;
+		int curB = leftList.get(0).b;
+		boolean hasCur = true;
 
-			if (rightInterval.b < resultInterval.a) {
-				rightI++;
+		while (hasCur && ri < rightSize) {
+			Interval rightInterval = rightList.get(ri);
+			if (rightInterval.b < curA) {
+				ri++;
 				continue;
 			}
-
-			if (rightInterval.a > resultInterval.b) {
-				resultI++;
-				continue;
-			}
-
-			Interval beforeCurrent = null;
-			Interval afterCurrent = null;
-			if (rightInterval.a > resultInterval.a) {
-				beforeCurrent = new Interval(resultInterval.a, rightInterval.a - 1);
-			}
-
-			if (rightInterval.b < resultInterval.b) {
-				afterCurrent = new Interval(rightInterval.b + 1, resultInterval.b);
-			}
-
-			if (beforeCurrent != null) {
-				if (afterCurrent != null) {
-					// split the current interval into two
-					result.intervals.set(resultI, beforeCurrent);
-					result.intervals.add(resultI + 1, afterCurrent);
-					resultI++;
-					rightI++;
-					continue;
+			if (rightInterval.a > curB) {
+				out.add(Interval.of(curA, curB));
+				li++;
+				if (li < leftSize) {
+					Interval nextLeft = leftList.get(li);
+					curA = nextLeft.a;
+					curB = nextLeft.b;
 				}
 				else {
-					// replace the current interval
-					result.intervals.set(resultI, beforeCurrent);
-					resultI++;
-					continue;
+					hasCur = false;
 				}
+				continue;
+			}
+
+			if (rightInterval.a > curA) {
+				out.add(Interval.of(curA, rightInterval.a - 1));
+			}
+			if (rightInterval.b < curB) {
+				curA = rightInterval.b + 1;
+				ri++;
 			}
 			else {
-				if (afterCurrent != null) {
-					// replace the current interval
-					result.intervals.set(resultI, afterCurrent);
-					rightI++;
-					continue;
+				li++;
+				if (li < leftSize) {
+					Interval nextLeft = leftList.get(li);
+					curA = nextLeft.a;
+					curB = nextLeft.b;
 				}
 				else {
-					// remove the current interval (thus no need to increment resultI)
-					result.intervals.remove(resultI);
-					continue;
+					hasCur = false;
 				}
 			}
 		}
 
-		// If rightI reached right.intervals.size(), no more intervals to subtract from result.
-		// If resultI reached result.intervals.size(), we would be subtracting from an empty set.
-		// Either way, we are done.
-		return result;
+		if (hasCur) {
+			out.add(Interval.of(curA, curB));
+			for (int i = li + 1; i < leftSize; i++) {
+				out.add(leftList.get(i));
+			}
+		}
+
+		return new IntervalSet(out);
 	}
 
 	@Override
 	public IntervalSet or(IntSet a) {
-		IntervalSet o = new IntervalSet();
-		o.addAll(this);
+		IntervalSet o = new IntervalSet(this);
 		o.addAll(a);
 		return o;
 	}
@@ -397,6 +431,9 @@ public class IntervalSet implements IntSet {
 			int bit = el + FAST_BITS_OFFSET;
 			int word = bit >>> 6;
 			return bit >= 0 && word < bits.length && (bits[word] & (1L << bit)) != 0L;
+		}
+		if (hasAsciiMask && (el & ~0x7F) == 0) {
+			return (((el < 64 ? asciiLo : asciiHi) >>> el) & 1L) != 0L;
 		}
 		return containsSlow(el);
     }
@@ -536,16 +573,16 @@ public class IntervalSet implements IntSet {
 	public String toString() { return toString(false); }
 
 	public String toString(boolean elemAreChar) {
-		StringBuilder buf = new StringBuilder();
 		if ( this.intervals==null || this.intervals.isEmpty() ) {
 			return "{}";
 		}
-		if ( this.size()>1 ) {
+		final boolean multi = this.size() > 1;
+		StringBuilder buf = new StringBuilder();
+		if ( multi ) {
 			buf.append("{");
 		}
-		Iterator<Interval> iter = this.intervals.iterator();
-		while (iter.hasNext()) {
-			Interval I = iter.next();
+		for (int i = 0, n = this.intervals.size(); i < n; i++) {
+			Interval I = this.intervals.get(i);
 			int a = I.a;
 			int b = I.b;
 			if ( a==b ) {
@@ -557,11 +594,11 @@ public class IntervalSet implements IntSet {
 				if ( elemAreChar ) buf.append("'").appendCodePoint(a).append("'..'").appendCodePoint(b).append("'");
 				else buf.append(a).append("..").append(b);
 			}
-			if ( iter.hasNext() ) {
+			if ( i + 1 < n ) {
 				buf.append(", ");
 			}
 		}
-		if ( this.size()>1 ) {
+		if ( multi ) {
 			buf.append("}");
 		}
 		return buf.toString();
@@ -576,32 +613,33 @@ public class IntervalSet implements IntSet {
 	}
 
 	public String toString(@NotNull Vocabulary vocabulary) {
-		StringBuilder buf = new StringBuilder();
 		if ( this.intervals==null || this.intervals.isEmpty() ) {
 			return "{}";
 		}
-		if ( this.size()>1 ) {
+		final boolean multi = this.size() > 1;
+		StringBuilder buf = new StringBuilder();
+		if ( multi ) {
 			buf.append("{");
 		}
-		Iterator<Interval> iter = this.intervals.iterator();
-		while (iter.hasNext()) {
-			Interval I = iter.next();
+		for (int idx = 0, n = this.intervals.size(); idx < n; idx++) {
+			Interval I = this.intervals.get(idx);
 			int a = I.a;
 			int b = I.b;
 			if ( a==b ) {
 				buf.append(elementName(vocabulary, a));
 			}
 			else {
-				for (int i=a; i<=b; i++) {
+				for (int i = a; ; i++) {
 					if ( i>a ) buf.append(", ");
                     buf.append(elementName(vocabulary, i));
+					if ( i == b ) break;
 				}
 			}
-			if ( iter.hasNext() ) {
+			if ( idx + 1 < n ) {
 				buf.append(", ");
 			}
 		}
-		if ( this.size()>1 ) {
+		if ( multi ) {
 			buf.append("}");
 		}
         return buf.toString();
@@ -636,7 +674,8 @@ public class IntervalSet implements IntSet {
 			return firstInterval.b - firstInterval.a + 1;
 		}
 		int n = 0;
-		for (Interval interval : intervals) {
+		for (int i = 0; i < numIntervals; i++) {
+			Interval interval = intervals.get(i);
 			n += (interval.b - interval.a + 1);
 		}
 		return n;
@@ -644,11 +683,13 @@ public class IntervalSet implements IntSet {
 
 	public IntegerList toIntegerList() {
 		IntegerList values = new IntegerList(size());
-		for (Interval interval : intervals) {
+		for (int i = 0, n = intervals.size(); i < n; i++) {
+			Interval interval = intervals.get(i);
 			int a = interval.a;
 			int b = interval.b;
-			for (int v = a; v <= b; v++) {
+			for (int v = a; ; v++) {
 				values.add(v);
+				if (v == b) break;
 			}
 		}
 		return values;
@@ -657,11 +698,13 @@ public class IntervalSet implements IntSet {
     @Override
     public List<Integer> toList() {
 		List<Integer> values = new ArrayList<>(size());
-        for (Interval interval : intervals) {
+        for (int i = 0, n = intervals.size(); i < n; i++) {
+            Interval interval = intervals.get(i);
             int a = interval.a;
             int b = interval.b;
-            for (int v = a; v <= b; v++) {
+            for (int v = a; ; v++) {
                 values.add(v);
+                if (v == b) break;
             }
         }
 		return values;
@@ -669,18 +712,31 @@ public class IntervalSet implements IntSet {
 
 	public Set<Integer> toSet() {
 		Set<Integer> s = new HashSet<>(size());
-		for (Interval I : intervals) {
+		for (int i = 0, n = intervals.size(); i < n; i++) {
+			Interval I = intervals.get(i);
 			int a = I.a;
 			int b = I.b;
-			for (int v = a; v <= b; v++) {
+			for (int v = a; ; v++) {
 				s.add(v);
+				if (v == b) break;
 			}
 		}
 		return s;
 	}
 
 	public int[] toArray() {
-		return toIntegerList().toArray();
+		int[] result = new int[size()];
+		int pos = 0;
+		for (int i = 0, n = intervals.size(); i < n; i++) {
+			Interval interval = intervals.get(i);
+			int a = interval.a;
+			int b = interval.b;
+			for (int v = a; ; v++) {
+				result[pos++] = v;
+				if (v == b) break;
+			}
+		}
+		return result;
 	}
 
 	@Override
@@ -700,19 +756,19 @@ public class IntervalSet implements IntSet {
 			}
 			// if on left edge x..b, adjust left
 			if (el == a) {
-				intervals.set(i, Interval.of(interval.a + 1, interval.b));
+				intervals.set(i, Interval.of(a + 1, b));
 				break;
 			}
 			// if on right edge a..x, adjust right
 			if (el == b) {
-				intervals.set(i, Interval.of(interval.a, interval.b - 1));
+				intervals.set(i, Interval.of(a, b - 1));
 				break;
 			}
-			// if in middle a..x..b, split interval
-			if (el > a && el < b) { // found in this interval
-				int oldb = interval.b;
-				intervals.set(i, Interval.of(interval.a, el - 1)); // [a..x-1]
-				add(el + 1, oldb); // add [x+1..b]
+			// if in middle a..x..b, split interval in place
+			if (el > a && el < b) {
+				intervals.set(i, Interval.of(a, el - 1));
+				intervals.add(i + 1, Interval.of(el + 1, b));
+				break;
 			}
 		}
 	}
@@ -736,21 +792,49 @@ public class IntervalSet implements IntSet {
         }
         int min = ivals.get(0).a;
         int max = ivals.get(ivals.size() - 1).b;
-        if (min < -FAST_BITS_OFFSET || max < min || max > FAST_BITS_MAX_ELEMENT) {
+        if (min >= -FAST_BITS_OFFSET && max >= min && max <= FAST_BITS_MAX_ELEMENT) {
+            int maxBit = max + FAST_BITS_OFFSET;
+            long[] bits = new long[(maxBit >>> 6) + 1];
+            for (int i = 0, n = ivals.size(); i < n; i++) {
+                Interval iv = ivals.get(i);
+                if (iv.a < -FAST_BITS_OFFSET || iv.b > max) {
+                    return;
+                }
+                for (int el = iv.a; ; el++) {
+                    int bit = el + FAST_BITS_OFFSET;
+                    bits[bit >>> 6] |= (1L << bit);
+                    if (el == iv.b) {
+                        break;
+                    }
+                }
+            }
+            this.fastBits = bits;
             return;
         }
-        int maxBit = max + FAST_BITS_OFFSET;
-        long[] bits = new long[(maxBit >>> 6) + 1];
+        // Populate zero-allocation inline 128-bit ASCII mask for large Unicode/character sets.
+        long lo = 0L;
+        long hi = 0L;
         for (int i = 0, n = ivals.size(); i < n; i++) {
             Interval iv = ivals.get(i);
-            if (iv.a < -FAST_BITS_OFFSET || iv.b > max) {
-                return;
+            if (iv.a > 127) {
+                break;
             }
-            for (int el = iv.a; el <= iv.b; el++) {
-                int bit = el + FAST_BITS_OFFSET;
-                bits[bit >>> 6] |= (1L << bit);
+            if (iv.b < 0) {
+                continue;
+            }
+            int from = Math.max(0, iv.a);
+            int to = Math.min(127, iv.b);
+            for (int el = from; el <= to; el++) {
+                if (el < 64) {
+                    lo |= (1L << el);
+                }
+                else {
+                    hi |= (1L << el);
+                }
             }
         }
-        this.fastBits = bits;
+        this.asciiLo = lo;
+        this.asciiHi = hi;
+        this.hasAsciiMask = true;
     }
 }

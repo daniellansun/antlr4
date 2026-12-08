@@ -11,53 +11,70 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Sparse open-addressed edge map used while a DFA state has only a few outgoing
- * edges. Grows by doubling and promotes to {@link ArrayEdgeMap} when density
- * approaches half of the allowed symbol range.
+ * edges. Uses bounded 4-slot linear probing to absorb hash collisions without
+ * premature resizing or {@link ArrayEdgeMap} promotion, while keeping primary
+ * slot lookups branch-free and identity-indexed lexer maps ({@code isDirectIndex()})
+ * free of displacement.
  *
- * <p>PERF: {@link #isEmpty()} / {@link #size()} are O(1) via a retained
- * occupancy counter (updated only under the same monitor as structural
- * mutations). {@link #toMap()} remains a cold diagnostic path (sorted
- * {@link TreeMap} for stable {@link DFASerializer} output); hot emptiness
- * checks must use {@link #isEmpty()} directly rather than
- * {@code toMap().isEmpty()}.</p>
+ * <p>PERF: {@link #isEmpty()} / {@link #size()} are O(1) via a {@code volatile}
+ * occupancy counter updated solely under {@code synchronized (this)} (avoiding
+ * an extra {@code AtomicInteger} heap object per state). {@link #toMap()}
+ * remains a cold diagnostic path (sorted {@link TreeMap} for stable
+ * {@link DFASerializer} output); hot emptiness checks must use {@link #isEmpty()}
+ * directly.</p>
  *
- * <p>Thread safety / JMM: {@link #put} writes {@code keys[bucket]} before
- * release-publishing the target via {@link AtomicReferenceArray#lazySet} on
- * {@link #values}. Lock-free readers ({@link #get}, {@link #getDirect},
- * {@link DFAState#getLexerTarget}) acquire-load from {@link #values} first,
- * establishing release/acquire happens-before for both {@code keys[bucket]} and
- * the published target object.</p>
- *
- * <p>Lexer maps whose keys all lie in {@code [0, tableLength)} may be stored
- * identity-indexed ({@link #isDirectIndex()}). {@link #get} does not branch
- * on that layout — parser maps stay on the hashed probe. {@link DFAState}
- * publishes {@link #directArray()} for the lexer hot path.</p>
+ * <p>Thread safety / JMM: entries are never deleted in place ({@link #remove}
+ * publishes a fresh map). In hashed mode ({@code !directIndex}), {@link #put}
+ * writes {@code keys[slot]} and publishes a copy-on-write {@code volatile}
+ * {@code Object[] fastValues} snapshot so lock-free {@link #get} readers
+ * acquire-load {@code fastValues} first and observe full happens-before ordering
+ * for both {@code keys[slot]} and the target on all architectures (including
+ * ARM64/POWER). In identity-indexed mode ({@code directIndex}), {@link #put}
+ * publishes targets via {@link AtomicReferenceArray#lazySet} and readers
+ * acquire-load through {@link AtomicReferenceArray#get}.</p>
  *
  * @author Sam Harwell
  */
 public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
-	/**
-	 * Initial open-addressed table length (power of two). Raised from 2 to 8 so
-	 * the common "handful of outgoing edges" case (parser token edges, short
-	 * lexer loops) avoids collision-driven resize churn on the first few
-	 * {@link #put} calls. Tables still promote to {@link ArrayEdgeMap} once
-	 * density approaches half of the allowed symbol range.
-	 */
+	/** Initial open-addressed table length (power of two). */
 	private static final int DEFAULT_MAX_SIZE = 8;
 
+	/** Maximum linear-probe window before doubling table capacity. */
+	private static final int MAX_PROBE = 4;
+
+	/**
+	 * Symbol-range threshold above which {@link ArrayEdgeMap} promotion requires
+	 * {@code size >= range / 4} (or table length reaching {@code range}),
+	 * preventing a pair of colliding wide Unicode code points from allocating a
+	 * multi-megabyte dense array.
+	 */
+	private static final long SMALL_RANGE_PROMOTION_LIMIT = 4096L;
+
 	private final int[] keys;
+	/**
+	 * Copy-on-write value array for hashed maps ({@code !directIndex}), or
+	 * {@code null} when {@link #directIndex} is {@code true}. Published via
+	 * volatile write under {@code synchronized (this)} after writing
+	 * {@code keys[slot]}, giving lock-free readers a single volatile reference
+	 * load plus a plain array load with full JMM happens-before on all CPUs
+	 * and zero {@link AtomicReferenceArray} indirection.
+	 */
+	private volatile Object[] fastValues;
+	/**
+	 * Identity-indexed value array when {@link #directIndex} is {@code true}
+	 * (exposed package-privately via {@link #directArray()}), or {@code null}
+	 * for hashed maps.
+	 */
 	private final AtomicReferenceArray<T> values;
 	/**
-	 * Number of non-null slots. Updated only inside {@code synchronized (this)}
-	 * mutation paths; read without the monitor for O(1) {@link #size()} /
-	 * {@link #isEmpty()} (same visibility model as {@link ArrayEdgeMap}).
+	 * Number of non-null slots. Written only inside {@code synchronized (this)}
+	 * or during unpublished construction; read lock-free via {@code volatile}.
 	 */
-	private final AtomicInteger size;
+	private volatile int size;
 
 	/**
 	 * When {@code true}, slot {@code i} holds key {@code i} and {@link #getDirect}
@@ -74,40 +91,174 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 
 	public HashEdgeMap(int minIndex, int maxIndex, int maxSparseSize) {
 		super(minIndex, maxIndex);
-		this.keys = new int[maxSparseSize];
-		this.values = new AtomicReferenceArray<>(maxSparseSize);
-		this.size = new AtomicInteger();
+		int cap = normalizePowerOfTwo(maxSparseSize);
+		this.keys = new int[cap];
+		this.fastValues = new Object[cap];
+		this.values = null;
 		this.directIndex = false;
 	}
 
-	private HashEdgeMap(@NotNull HashEdgeMap<T> map, int maxSparseSize) {
-		this(map, maxSparseSize, true);
+	private HashEdgeMap(int minIndex, int maxIndex, int[] keys, Object[] fastValues, int size) {
+		super(minIndex, maxIndex);
+		this.keys = keys;
+		this.fastValues = fastValues;
+		this.values = null;
+		this.size = size;
+		this.directIndex = false;
 	}
 
-	private HashEdgeMap(@NotNull HashEdgeMap<T> map, int maxSparseSize, boolean allowDirect) {
-		super(map.minIndex, map.maxIndex);
-		synchronized (map) {
-			final int srcLen = map.values.length();
-			if (maxSparseSize < srcLen) {
-				throw new IllegalArgumentException();
-			}
+	private HashEdgeMap(int minIndex, int maxIndex, int[] keys, AtomicReferenceArray<T> values, int size, boolean directIndex) {
+		super(minIndex, maxIndex);
+		this.keys = keys;
+		this.fastValues = null;
+		this.values = values;
+		this.size = size;
+		this.directIndex = directIndex;
+	}
 
-			keys = new int[maxSparseSize];
-			values = new AtomicReferenceArray<>(maxSparseSize);
-			int occupied = 0;
-			for (int i = 0; i < srcLen; i++) {
-				T value = map.values.get(i);
-				if (value != null) {
-					int key = map.keys[i];
-					int bucket = bucket(key);
-					keys[bucket] = key;
-					values.lazySet(bucket, value);
-					occupied++;
+	/**
+	 * Fast unpublished 2-entry promotion from {@link SingletonEdgeMap#put},
+	 * avoiding intermediate lock acquisition and array cloning on the common
+	 * non-colliding case.
+	 */
+	static <T> AbstractEdgeMap<T> ofTwo(int minIndex, int maxIndex, int k1, T v1, int k2, T v2) {
+		final int mask = DEFAULT_MAX_SIZE - 1;
+		int s1 = k1 & mask;
+		int s2 = k2 & mask;
+		if (s1 != s2) {
+			int[] ks = new int[DEFAULT_MAX_SIZE];
+			Object[] vs = new Object[DEFAULT_MAX_SIZE];
+			ks[s1] = k1;
+			vs[s1] = v1;
+			ks[s2] = k2;
+			vs[s2] = v2;
+			return new HashEdgeMap<>(minIndex, maxIndex, ks, vs, 2);
+		}
+		AbstractEdgeMap<T> result = new HashEdgeMap<>(minIndex, maxIndex);
+		result = result.put(k1, v1);
+		return result.put(k2, v2);
+	}
+
+	private static int normalizePowerOfTwo(int n) {
+		if (n <= 1) {
+			return 1;
+		}
+		if ((n & (n - 1)) == 0) {
+			return n;
+		}
+		int highest = Integer.highestOneBit(n);
+		return highest < (1 << 30) ? (highest << 1) : (1 << 30);
+	}
+
+	private static boolean isSmallRange(int minIndex, int maxIndex) {
+		return ((long) maxIndex - (long) minIndex + 1L) <= SMALL_RANGE_PROMOTION_LIMIT;
+	}
+
+	private static int probeLimitFor(int minIndex, int maxIndex, int capacity) {
+		return isSmallRange(minIndex, maxIndex) ? 1 : Math.min(MAX_PROBE, capacity);
+	}
+
+	/**
+	 * Attempts to build a fresh table of {@code capacity} containing every entry
+	 * from {@code src} (optionally excluding {@code excludeKey} and optionally
+	 * inserting {@code extraKey -> extraValue}). Caller must hold {@code src}'s
+	 * monitor. Returns {@code null} if the bounded probe window overflows at
+	 * {@code capacity}.
+	 */
+	@SuppressWarnings("unchecked")
+	private static <T> HashEdgeMap<T> tryBuildCopy(@NotNull HashEdgeMap<T> src,
+												   int capacity,
+												   boolean allowDirect,
+												   boolean hasExclude,
+												   int excludeKey,
+												   boolean hasExtra,
+												   int extraKey,
+												   T extraValue) {
+		final int[] dstKeys = new int[capacity];
+		final Object[] dstVals = new Object[capacity];
+		final int mask = capacity - 1;
+		final int probeLimit = probeLimitFor(src.minIndex, src.maxIndex, capacity);
+		boolean allFit = allowDirect && src.minIndex >= 0;
+		int occupied = 0;
+
+		final Object[] srcFast = src.fastValues;
+		final AtomicReferenceArray<T> srcAtomic = src.values;
+		final int len = srcFast != null ? srcFast.length : srcAtomic.length();
+		final int[] srcKeys = src.keys;
+		for (int i = 0; i < len; i++) {
+			T value = srcFast != null ? (T) srcFast[i] : srcAtomic.get(i);
+			if (value == null) {
+				continue;
+			}
+			int key = srcKeys[i];
+			if (hasExclude && key == excludeKey) {
+				continue;
+			}
+			if (allFit && (key < 0 || key >= capacity)) {
+				allFit = false;
+			}
+			if (!insertUnpublished(dstKeys, dstVals, mask, probeLimit, key, value)) {
+				return null;
+			}
+			occupied++;
+		}
+
+		if (hasExtra) {
+			if (allFit && (extraKey < 0 || extraKey >= capacity)) {
+				allFit = false;
+			}
+			int inserted = insertOrReplaceUnpublished(dstKeys, dstVals, mask, probeLimit, extraKey, extraValue);
+			if (inserted < 0) {
+				return null;
+			}
+			occupied += inserted;
+		}
+
+		if (allFit) {
+			AtomicReferenceArray<T> atomicVals = new AtomicReferenceArray<>(capacity);
+			for (int i = 0; i < capacity; i++) {
+				T v = (T) dstVals[i];
+				if (v != null) {
+					atomicVals.lazySet(i, v);
 				}
 			}
-			this.size = new AtomicInteger(occupied);
-			this.directIndex = allowDirect && minIndex >= 0 && keysFit(map, maxSparseSize);
+			return new HashEdgeMap<>(src.minIndex, src.maxIndex, dstKeys, atomicVals, occupied, true);
 		}
+		return new HashEdgeMap<>(src.minIndex, src.maxIndex, dstKeys, dstVals, occupied);
+	}
+
+	private static boolean insertUnpublished(int[] dstKeys, Object[] dstVals,
+											 int mask, int probeLimit, int key, Object value) {
+		int base = key & mask;
+		for (int step = 0; step < probeLimit; step++) {
+			int slot = (base + step) & mask;
+			if (dstVals[slot] == null) {
+				dstKeys[slot] = key;
+				dstVals[slot] = value;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Returns 1 if newly inserted, 0 if replaced, or -1 on probe overflow. */
+	private static int insertOrReplaceUnpublished(int[] dstKeys, Object[] dstVals,
+												  int mask, int probeLimit, int key, Object value) {
+		int base = key & mask;
+		for (int step = 0; step < probeLimit; step++) {
+			int slot = (base + step) & mask;
+			Object cur = dstVals[slot];
+			if (cur == null) {
+				dstKeys[slot] = key;
+				dstVals[slot] = value;
+				return 1;
+			}
+			if (dstKeys[slot] == key) {
+				dstVals[slot] = value;
+				return 0;
+			}
+		}
+		return -1;
 	}
 
 	/** Identity-indexed lexer layout. Package-private; not part of the public API. */
@@ -115,9 +266,17 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return directIndex;
 	}
 
-	/** Table length. Package-private; used by tests and {@link #getDirect}. */
+	/** Table length. Package-private; used by tests and {@link ArrayEdgeMap}. */
 	int tableLength() {
-		return values.length();
+		Object[] fv = fastValues;
+		return fv != null ? fv.length : values.length();
+	}
+
+	/** Package-private slot reader for {@link ArrayEdgeMap#fromHash} and {@link ArrayEdgeMap#putAll}. */
+	@SuppressWarnings("unchecked")
+	T slotValue(int i) {
+		Object[] fv = fastValues;
+		return fv != null ? (T) fv[i] : values.get(i);
 	}
 
 	/**
@@ -141,51 +300,19 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return null;
 	}
 
-	private static boolean keysFit(HashEdgeMap<?> src, int length) {
-		AtomicReferenceArray<?> vals = src.values;
-		int[] srcKeys = src.keys;
-		for (int i = 0, len = vals.length(); i < len; i++) {
-			if (vals.get(i) == null) {
-				continue;
-			}
-			int key = srcKeys[i];
-			if (key < 0 || key >= length) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private static int bucket(int length, int key) {
-		// Note: this returns a valid array index even if key is outside the
-		// allowed range or the minIndex is negative.
-		return key & (length - 1);
-	}
-
-	private int bucket(int key) {
-		// Note: this returns a valid array index even if key is outside the
-		// allowed range or the minIndex is negative.
-		return key & (values.length() - 1);
-	}
-
 	@NotNull
 	/*package*/ int[] getKeys() {
 		return keys;
 	}
 
-	@NotNull
-	/*package*/ AtomicReferenceArray<T> getValues() {
-		return values;
-	}
-
 	@Override
 	public int size() {
-		return size.get();
+		return size;
 	}
 
 	@Override
 	public boolean isEmpty() {
-		return size.get() == 0;
+		return size == 0;
 	}
 
 	@Override
@@ -194,17 +321,44 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	}
 
 	@Override
+	@SuppressWarnings("unchecked")
 	public T get(int key) {
-		// Hot path: DFA edge walk during adaptivePredict / lexer match.
-		// Acquire-load from AtomicReferenceArray first so a non-null value
-		// establishes happens-before for keys[bucket] and the target state.
-		final AtomicReferenceArray<T> vals = values;
-		final int bucket = key & (vals.length() - 1);
-		final T value = vals.get(bucket);
-		if (value == null) {
+		// Hot path: single volatile reference load + plain array load (zero
+		// AtomicReferenceArray/checkedByteOffset overhead). Acquiring fastValues
+		// establishes happens-before for keys[bucket] and the target DFAState.
+		final Object[] vals = fastValues;
+		if (vals != null) {
+			final int bucket = key & (vals.length - 1);
+			final T value = (T) vals[bucket];
+			if (value == null) {
+				return null;
+			}
+			return keys[bucket] == key ? value : getProbe(vals, key);
+		}
+		return getDirect(key);
+	}
+
+	@SuppressWarnings("unchecked")
+	private T getProbe(Object[] vals, int key) {
+		if (isSmallRange(minIndex, maxIndex)) {
 			return null;
 		}
-		return keys[bucket] == key ? value : null;
+		final int[] ks = keys;
+		final int len = vals.length;
+		final int mask = len - 1;
+		final int bucket = key & mask;
+		final int limit = Math.min(MAX_PROBE, len);
+		for (int step = 1; step < limit; step++) {
+			int slot = (bucket + step) & mask;
+			T v = (T) vals[slot];
+			if (v == null) {
+				return null;
+			}
+			if (ks[slot] == key) {
+				return v;
+			}
+		}
+		return null;
 	}
 
 	@Override
@@ -218,55 +372,86 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 
 		synchronized (this) {
-			final int len = values.length();
-			// Identity layout cannot hold this key. Publish a hashed map of the
-			// same length and insert there (that insert may resize further).
-			if (directIndex && (key < 0 || key >= len)) {
-				HashEdgeMap<T> hashed = new HashEdgeMap<T>(this, len, false);
-				return hashed.put(key, value);
-			}
-
-			int bucket = bucket(key);
-			T currentValue = values.get(bucket);
-			int currentKey = keys[bucket];
-			// Empty slots keep key word 0. A live replace requires a stored value,
-			// otherwise put(0) into an empty slot would skip the size update.
-			if (currentValue != null && currentKey == key) {
-				values.lazySet(bucket, value);
+			if (directIndex) {
+				final AtomicReferenceArray<T> atomicVals = values;
+				final int len = atomicVals.length();
+				if (key < 0 || key >= len) {
+					HashEdgeMap<T> demoted = tryBuildCopy(this, len, false, false, 0, true, key, value);
+					if (demoted != null) {
+						return demoted;
+					}
+					return resizeAndPut(len, false, key, value);
+				}
+				T currentValue = atomicVals.get(key);
+				if (currentValue == null) {
+					keys[key] = key;
+					atomicVals.lazySet(key, value);
+					size = size + 1;
+				}
+				else if (currentValue != value) {
+					atomicVals.lazySet(key, value);
+				}
 				return this;
 			}
 
-			if (currentValue == null) {
-				// Write the key before release-publishing the value.
-				// lazySet provides release ordering (StoreStore/LoadStore)
-				// without a per-write x86 StoreLoad fence; size.incrementAndGet()
-				// and monitor exit also provide full visibility.
-				keys[bucket] = key;
-				values.lazySet(bucket, value);
-				size.incrementAndGet();
-				return this;
+			final Object[] vals = fastValues;
+			final int len = vals.length;
+			final int mask = len - 1;
+			final int base = key & mask;
+			final int limit = probeLimitFor(minIndex, maxIndex, len);
+			for (int step = 0; step < limit; step++) {
+				int slot = (base + step) & mask;
+				Object currentValue = vals[slot];
+				if (currentValue == null) {
+					// Write key before COW volatile publication of fastValues.
+					keys[slot] = key;
+					Object[] next = vals.clone();
+					next[slot] = value;
+					fastValues = next;
+					size = size + 1;
+					return this;
+				}
+				if (keys[slot] == key) {
+					if (currentValue != value) {
+						Object[] next = vals.clone();
+						next[slot] = value;
+						fastValues = next;
+					}
+					return this;
+				}
 			}
 
-			// Resize on collision
-			int newSize = len;
-			while (true) {
-				newSize *= 2;
-				if (newSize >= (maxIndex - minIndex + 1) / 2) {
-					ArrayEdgeMap<T> arrayMap = new ArrayEdgeMap<>(minIndex, maxIndex);
-					arrayMap = arrayMap.putAll(this);
-					arrayMap.put(key, value);
-					return arrayMap;
-				}
-
-				// Check for another collision
-				if (bucket(newSize, currentKey) != bucket(newSize, key)) {
-					break;
-				}
-			}
-
-			HashEdgeMap<T> resized = new HashEdgeMap<T>(this, newSize);
-			return resized.put(key, value);
+			return resizeAndPut(len, true, key, value);
 		}
+	}
+
+	private AbstractEdgeMap<T> resizeAndPut(int currentLen, boolean allowDirect, int key, T value) {
+		final long range = (long) maxIndex - (long) minIndex + 1L;
+		final int curSize = size;
+		long nextCap = (long) currentLen << 1;
+		while (true) {
+			if (shouldPromoteToArray(range, nextCap, curSize)) {
+				return ArrayEdgeMap.fromHash(this, key, value);
+			}
+			if (nextCap > (1L << 30)) {
+				throw new OutOfMemoryError("HashEdgeMap capacity overflow");
+			}
+			HashEdgeMap<T> resized = tryBuildCopy(this, (int) nextCap, allowDirect, false, 0, true, key, value);
+			if (resized != null) {
+				return resized;
+			}
+			nextCap <<= 1;
+		}
+	}
+
+	private static boolean shouldPromoteToArray(long range, long nextCap, int currentSize) {
+		if (nextCap > (1L << 30)) {
+			return range <= Integer.MAX_VALUE;
+		}
+		if (range <= SMALL_RANGE_PROMOTION_LIMIT) {
+			return nextCap >= (range >>> 1);
+		}
+		return nextCap >= range || currentSize >= (range >>> 2);
 	}
 
 	@Override
@@ -275,14 +460,16 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			return this;
 		}
 
-		HashEdgeMap<T> result = new HashEdgeMap<>(this, values.length());
-		int bucket = result.bucket(key);
-		if (result.values.get(bucket) != null) {
-			result.values.lazySet(bucket, null);
-			result.keys[bucket] = 0;
-			result.size.decrementAndGet();
+		synchronized (this) {
+			int cap = tableLength();
+			while (true) {
+				HashEdgeMap<T> result = tryBuildCopy(this, cap, true, true, key, false, 0, null);
+				if (result != null) {
+					return result;
+				}
+				cap <<= 1;
+			}
 		}
-		return result;
 	}
 
 	@Override
@@ -305,8 +492,8 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		// (use isEmpty()/size() instead; see DFA.isEmpty).
 		synchronized (this) {
 			Map<Integer, T> result = new TreeMap<>();
-			for (int i = 0, len = values.length(); i < len; i++) {
-				T value = values.get(i);
+			for (int i = 0, len = tableLength(); i < len; i++) {
+				T value = slotValue(i);
 				if (value != null) {
 					result.put(keys[i], value);
 				}

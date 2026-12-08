@@ -8,6 +8,8 @@ package org.antlr.v4.runtime.dfa;
 
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.atn.ATNSimulator;
+import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.antlr.v4.runtime.atn.PredictionContext;
@@ -17,9 +19,9 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -48,6 +50,35 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  *  meaning that state was reached via a different set of rule invocations.</p>
  */
 public class DFAState {
+	/** Shared empty sentinel marking a context-sensitive state before any context symbol bit is set. */
+	private static final long[] EMPTY_CONTEXT_BITS = new long[0];
+
+	/** Shared zero-length sentinel for {@code fastEdges} so {@link #getTarget} omits null checks ({@code <= 35 B}). */
+	private static final DFAState[] EMPTY_FAST_EDGES = new DFAState[0];
+
+	/**
+	 * Accept kind: state is not an accept state.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public static final byte ACCEPT_NONE = 0;
+
+	/**
+	 * Accept kind: accept state that may still have outgoing non-ERROR transitions.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public static final byte ACCEPT_CONTINUE = 1;
+
+	/**
+	 * Accept kind: lexer accept state whose every configuration is a terminal
+	 * {@link ATNState#RULE_STOP} with zero outgoing transitions, guaranteeing
+	 * every subsequent symbol transitions to {@link ATNSimulator#ERROR}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public static final byte ACCEPT_TERMINAL = 2;
+
 	public int stateNumber = -1;
 
 	@NotNull
@@ -59,24 +90,48 @@ public class DFAState {
 	private volatile AbstractEdgeMap<DFAState> edges;
 
 	/**
-	 * ASCII lexer edges ({@code 0..127}), or {@code null} until the first such
-	 * edge is installed. Lexer source is overwhelmingly in this range
-	 * (identifiers, whitespace, operators). Published copy-on-write via this
-	 * volatile reference so concurrent readers observe a fully initialized
-	 * snapshot with proper JMM happens-before on all CPU architectures while
-	 * keeping warm lookups to one volatile read plus one array load.
+	 * Dense plain-array edge cache published copy-on-write via this volatile
+	 * reference so concurrent readers observe a fully initialized snapshot with
+	 * full JMM happens-before on all CPU architectures while keeping warm
+	 * lookups to one volatile load plus one plain array load (zero
+	 * {@link AtomicReferenceArray} indirection or {@code checkedByteOffset}
+	 * calls).
 	 *
-	 * <p>Only lexer maps ({@code maxIndex > 0xFFFF}) publish this. Parser maps
-	 * and precedence-start maps stay {@code null}, so {@link #getTarget} is
-	 * unchanged.</p>
+	 * <p>For lexer maps ({@code minEdgeIndex == 0 && maxIndex > 0xFFFF}), holds
+	 * the 128-slot ASCII table ({@code 0..127}). For parser {@link ArrayEdgeMap}
+	 * states ({@code minEdgeIndex} in {@code [-1, 0]} and
+	 * {@code maxIndex <= 0xFFFF}), holds the full {@code [minEdgeIndex..maxIndex]}
+	 * transition array indexed by {@code symbol - minEdgeIndex}. Sparse states
+	 * leave this at {@link #EMPTY_FAST_EDGES}.</p>
+	 */
+	@NotNull
+	private volatile DFAState[] fastEdges = EMPTY_FAST_EDGES;
+
+	/**
+	 * Dedicated 128-slot ASCII lexer edge table ({@code 0..127}), non-null
+	 * solely for lexer states with {@code minEdgeIndex == 0 && maxIndex > 0xFFFF}.
+	 * Shares the underlying {@code DFAState[128]} array with {@link #fastEdges}
+	 * (zero extra array allocation) and occupies the existing 4-byte alignment
+	 * padding of {@code DFAState} (+0 bytes instance size on 64-bit CompressedOops
+	 * JVMs), allowing {@link #getLexerTarget(int)} to stay at 26 bytes with a
+	 * single field load and no {@code minEdgeIndex}/{@code arraylength} check.
 	 */
 	@Nullable
 	private volatile DFAState[] asciiEdges;
 
 	/**
+	 * 128-bit bitmask of ASCII code points {@code c} ({@code 0..127}, excluding
+	 * {@code '\n'} and {@code '\r'}) whose lexer DFA edge targets {@code this}
+	 * (self-loop). Loaded into two registers by the fast lexer runner so tight
+	 * identifier/whitespace/comment/string self-loops scan characters with zero
+	 * DFA memory reads.
+	 */
+	private volatile long asciiSelfLo;
+	private volatile long asciiSelfHi;
+
+	/**
 	 * Identity-indexed lexer edges for code points outside the ASCII table, or
-	 * {@code null} when {@link #edges} is not that layout. Parser states leave
-	 * it {@code null} and {@link #getTarget} never reads it.
+	 * {@code null} when {@link #edges} is not a direct-indexed {@link HashEdgeMap}.
 	 */
 	@Nullable
 	private volatile AtomicReferenceArray<DFAState> directValues;
@@ -85,6 +140,40 @@ public class DFAState {
 	private final int minEdgeIndex;
 
 	private AcceptStateInfo acceptStateInfo;
+
+	/** Inlined {@link AcceptStateInfo#getPrediction()} avoiding pointer chase on accept completion. */
+	private int acceptPrediction = ATN.INVALID_ALT_NUMBER;
+
+	/** Inlined {@link AcceptStateInfo#getLexerActionExecutor()} avoiding pointer chase on accept completion. */
+	@Nullable
+	private LexerActionExecutor acceptExecutor;
+
+	/**
+	 * {@link #ACCEPT_NONE}, {@link #ACCEPT_CONTINUE}, or {@link #ACCEPT_TERMINAL}.
+	 * Written exclusively in {@link #setAcceptState} prior to safe DFA publication
+	 * (never mutated in {@link #setTarget}), so plain reads in {@link #isAcceptState()}
+	 * and non-terminal {@link #getAcceptKind()} checks are JMM race-free with zero
+	 * {@code MemBarAcquire} overhead in hot lex/parse loops.
+	 */
+	private byte acceptKind;
+
+	/**
+	 * Volatile demotion flag set in {@link #setTarget} if a non-ERROR outgoing
+	 * edge is ever added to an {@link #ACCEPT_TERMINAL} state post-publication.
+	 * Read only when {@link #acceptKind} is {@link #ACCEPT_TERMINAL}, giving
+	 * full ARM64/POWER visibility without penalizing continuing loop iterations.
+	 */
+	private volatile boolean terminalDemoted;
+
+	/** {@code true} iff {@link #acceptExecutor} is a single built-in {@code -> skip} action. */
+	private boolean singleSkipAccept;
+
+	/**
+	 * {@code true} iff this state was published as a static non-predicated lexer
+	 * mode start state ({@link DFA#s0}). Volatile for safe lock-free publication
+	 * after {@code addDFAState}.
+	 */
+	private volatile boolean staticLexerStart;
 
 	/**
 	 * Cached prediction alternative when this state is an unconflicted accept
@@ -103,14 +192,16 @@ public class DFAState {
 	private volatile AbstractEdgeMap<DFAState> contextEdges;
 
 	/**
-	 * Symbols that require a global context transition before the symbol edge.
-	 * Published copy-on-write via this volatile reference so concurrent LL
-	 * readers always observe a fully initialized {@link BitSet} snapshot with
-	 * proper JMM happens-before. {@code null} means the state is not context
-	 * sensitive. SLL does not read this field.
+	 * Bit-vector of symbols requiring a global context transition before the
+	 * symbol edge, indexed by {@code symbol - minEdgeIndex}. Published
+	 * copy-on-write via this volatile reference so concurrent LL readers
+	 * observe a fully initialized snapshot without {@code BitSet} wrapper
+	 * overhead. {@code null} means the state is not context sensitive;
+	 * {@link #EMPTY_CONTEXT_BITS} means context sensitive with no symbols set
+	 * yet. SLL does not read this field.
 	 */
 	@Nullable
-	private volatile BitSet contextSymbols;
+	private volatile long[] contextSymbolBits;
 
 	/**
 	 * This list is computed by {@link ParserATNSimulator#predicateDFAState}.
@@ -179,16 +270,20 @@ public class DFAState {
 	}
 
 	public final boolean isContextSensitive() {
-		return contextSymbols != null;
+		return contextSymbolBits != null;
 	}
 
 	public final boolean isContextSymbol(int symbol) {
-		BitSet bits = contextSymbols;
-		if (bits == null || symbol < minEdgeIndex) {
+		long[] bits = contextSymbolBits;
+		if (bits == null) {
 			return false;
 		}
-
-		return bits.get(symbol - minEdgeIndex);
+		long bit = (long) symbol - (long) minEdgeIndex;
+		if (bit < 0L) {
+			return false;
+		}
+		int word = (int) (bit >>> 6);
+		return word < bits.length && (bits[word] & (1L << (int) bit)) != 0L;
 	}
 
 	/**
@@ -196,40 +291,39 @@ public class DFAState {
 	 * {@link #minEdgeIndex} so warm LL loops avoid reloading {@link #edges}.
 	 */
 	public final boolean contextSymbolAfterEdge(int symbol) {
-		BitSet bits = contextSymbols;
-		if (bits == null || symbol < minEdgeIndex) {
-			return false;
-		}
-		return bits.get(symbol - minEdgeIndex);
+		return isContextSymbol(symbol);
 	}
 
 	public final void setContextSymbol(int symbol) {
 		assert isContextSensitive();
-		if (symbol < minEdgeIndex) {
+		long bit = (long) symbol - (long) minEdgeIndex;
+		if (bit < 0L) {
 			return;
 		}
 
-		int bit = symbol - minEdgeIndex;
+		int word = (int) (bit >>> 6);
+		long mask = 1L << (int) bit;
 		synchronized (this) {
-			BitSet bits = contextSymbols;
-			if (bits != null && bits.get(bit)) {
+			long[] bits = contextSymbolBits;
+			if (bits != null && word < bits.length && (bits[word] & mask) != 0L) {
 				return;
 			}
-			BitSet copy = bits == null ? new BitSet() : (BitSet) bits.clone();
-			copy.set(bit);
-			contextSymbols = copy;
+			int newLen = bits == null ? word + 1 : Math.max(bits.length, word + 1);
+			long[] copy = bits == null ? new long[newLen] : Arrays.copyOf(bits, newLen);
+			copy[word] |= mask;
+			contextSymbolBits = copy;
 		}
 	}
 
 	public void setContextSensitive(ATN atn) {
 		assert !configs.isOutermostConfigSet();
-		if (contextSymbols != null) {
+		if (contextSymbolBits != null) {
 			return;
 		}
 
 		synchronized (this) {
-			if (contextSymbols == null) {
-				contextSymbols = new BitSet();
+			if (contextSymbolBits == null) {
+				contextSymbolBits = EMPTY_CONTEXT_BITS;
 			}
 		}
 	}
@@ -240,12 +334,43 @@ public class DFAState {
 
 	public final void setAcceptState(AcceptStateInfo acceptStateInfo) {
 		this.acceptStateInfo = acceptStateInfo;
-		this.unconflictedPrediction = (acceptStateInfo != null
-			&& configs != null
-			&& configs.isReadOnly()
-			&& configs.getConflictInfo() == null)
-			? acceptStateInfo.getPrediction()
-			: ATN.INVALID_ALT_NUMBER;
+		if (acceptStateInfo != null) {
+			int pred = acceptStateInfo.getPrediction();
+			LexerActionExecutor exec = acceptStateInfo.getLexerActionExecutor();
+			this.acceptPrediction = pred;
+			this.acceptExecutor = exec;
+			this.singleSkipAccept = exec != null && exec.isSingleSkip();
+			byte kind = ACCEPT_CONTINUE;
+			if (edges.minIndex == 0 && edges.maxIndex > 0xFFFF && edges.isEmpty()
+				&& configs != null && configs.isReadOnly() && configs.size() > 0) {
+				boolean allTerminal = true;
+				for (int i = 0, n = configs.size(); i < n; i++) {
+					ATNState st = configs.get(i).getState();
+					if (st.getStateType() != ATNState.RULE_STOP || st.getNumberOfOptimizedTransitions() != 0) {
+						allTerminal = false;
+						break;
+					}
+				}
+				if (allTerminal) {
+					kind = ACCEPT_TERMINAL;
+				}
+			}
+			this.acceptKind = kind;
+			this.terminalDemoted = false;
+			this.unconflictedPrediction = (configs != null
+				&& configs.isReadOnly()
+				&& configs.getConflictInfo() == null)
+				? pred
+				: ATN.INVALID_ALT_NUMBER;
+		}
+		else {
+			this.acceptPrediction = ATN.INVALID_ALT_NUMBER;
+			this.acceptExecutor = null;
+			this.singleSkipAccept = false;
+			this.acceptKind = ACCEPT_NONE;
+			this.terminalDemoted = false;
+			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
+		}
 	}
 
 	/**
@@ -261,110 +386,270 @@ public class DFAState {
 	}
 
 	public final boolean isAcceptState() {
-		return acceptStateInfo != null;
-	}
-
-	public final int getPrediction() {
-		if (acceptStateInfo == null) {
-			return ATN.INVALID_ALT_NUMBER;
-		}
-
-		return acceptStateInfo.getPrediction();
-	}
-
-	public final LexerActionExecutor getLexerActionExecutor() {
-		if (acceptStateInfo == null) {
-			return null;
-		}
-
-		return acceptStateInfo.getLexerActionExecutor();
+		return acceptKind != ACCEPT_NONE;
 	}
 
 	/**
-	 * PERF: Exact-class dispatch over the final {@link AbstractEdgeMap}
-	 * implementations eliminates the megamorphic {@code vtable stub} in warm
-	 * parser DFA walks, allowing HotSpot C2 to inline {@link HashEdgeMap#get},
-	 * {@link ArrayEdgeMap#get}, and {@link SingletonEdgeMap#get} directly into
-	 * the prediction loop.
+	 * Returns {@link #ACCEPT_NONE}, {@link #ACCEPT_CONTINUE}, or
+	 * {@link #ACCEPT_TERMINAL} for single-load accept classification in the
+	 * fast lexer runner.
+	 *
+	 * @since 4.13.2.20
 	 */
-	@SuppressWarnings("unchecked")
+	public final byte getAcceptKind() {
+		byte k = acceptKind;
+		return (k == ACCEPT_TERMINAL && terminalDemoted) ? ACCEPT_CONTINUE : k;
+	}
+
+	/**
+	 * Returns {@code true} if this accept state carries a single built-in
+	 * {@code -> skip} lexer action.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final boolean isSingleSkipAccept() {
+		return singleSkipAccept;
+	}
+
+	/**
+	 * Returns {@code true} if this state was published as a non-predicated
+	 * lexer mode start state ({@link DFA#s0}).
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final boolean isStaticLexerStart() {
+		return staticLexerStart;
+	}
+
+	/**
+	 * Marks this state as a static non-predicated lexer mode start state prior
+	 * to publishing it to {@link DFA#s0}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final void markStaticLexerStart() {
+		if (!staticLexerStart) {
+			staticLexerStart = true;
+		}
+	}
+
+	public final int getPrediction() {
+		return acceptPrediction;
+	}
+
+	public final LexerActionExecutor getLexerActionExecutor() {
+		return acceptExecutor;
+	}
+
+	/**
+	 * Symbol edge lookup. Dense states (parser {@link ArrayEdgeMap} with
+	 * {@code minEdgeIndex} in {@code [-1, 0]} and lexer ASCII states with
+	 * {@code minEdgeIndex == 0}) hit {@code fastEdges} with one volatile load
+	 * plus one plain array load, keeping bytecode under HotSpot's
+	 * {@code MaxInlineSize} (35 bytes) with zero {@link AtomicReferenceArray}
+	 * indirection.
+	 */
 	public final DFAState getTarget(int symbol) {
-		AbstractEdgeMap<DFAState> map = edges;
+		DFAState[] fast = fastEdges;
+		int idx = symbol - minEdgeIndex;
+		if (idx >= 0 && idx < fast.length) {
+			return fast[idx];
+		}
+		return lookupSymbolEdge(symbol);
+	}
+
+	private DFAState lookupSymbolEdge(int symbol) {
+		return lookupEdge(edges, symbol);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static DFAState lookupEdge(AbstractEdgeMap<DFAState> map, int symbol) {
 		Class<?> cls = map.getClass();
+		if (cls == SingletonEdgeMap.class) {
+			SingletonEdgeMap<DFAState> sm = (SingletonEdgeMap<DFAState>) map;
+			return sm.getKey() == symbol ? sm.getValue() : null;
+		}
 		if (cls == HashEdgeMap.class) {
 			return ((HashEdgeMap<DFAState>) map).get(symbol);
 		}
-		if (cls == ArrayEdgeMap.class) {
-			return ((ArrayEdgeMap<DFAState>) map).get(symbol);
-		}
-		if (cls == SingletonEdgeMap.class) {
-			return ((SingletonEdgeMap<DFAState>) map).get(symbol);
-		}
+		return lookupEdgeSlow(map, symbol);
+	}
+
+	private static DFAState lookupEdgeSlow(AbstractEdgeMap<DFAState> map, int symbol) {
 		return map.get(symbol);
 	}
 
 	/**
-	 * Lexer edge lookup. ASCII symbols hit {@link #asciiEdges} (one volatile
-	 * read and an array load). Wider code points delegate to
-	 * {@link #getLexerTargetNonAscii(int)} so this method stays under HotSpot's
-	 * {@code MaxInlineSize} (35 bytes) for unconditional inlining into tight
-	 * lexer loops.
+	 * Lexer edge lookup. Lexer states ({@code minEdgeIndex == 0 && maxIndex > 0xFFFF})
+	 * hit the dedicated 128-slot {@code asciiEdges} table with one volatile load
+	 * and zero {@code minEdgeIndex}/{@code arraylength} checks (26 bytes, strictly
+	 * under HotSpot's {@code MaxInlineSize} = 35 bytes). Shifted wide ranges and
+	 * parser states leave {@code asciiEdges == null} and fall through to
+	 * {@link #getLexerTargetNonAscii(int)}.
 	 */
 	public final DFAState getLexerTarget(int symbol) {
 		DFAState[] ascii = asciiEdges;
-		// Unsigned compare: symbol is a code point, so values above 127 and
-		// negatives (EOF) both fail this test.
 		if (ascii != null && (symbol & ~0x7F) == 0) {
 			return ascii[symbol];
 		}
 		return getLexerTargetNonAscii(symbol);
 	}
 
+	/**
+	 * Returns the low 64-bit bitmask of ASCII code points {@code 0..63}
+	 * (excluding {@code '\n'} and {@code '\r'}) whose outgoing lexer edge
+	 * loops back to {@code this}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final long getAsciiSelfLoopLo() {
+		return asciiSelfLo;
+	}
+
+	/**
+	 * Returns the high 64-bit bitmask of ASCII code points {@code 64..127} whose
+	 * outgoing lexer edge loops back to {@code this}.
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final long getAsciiSelfLoopHi() {
+		return asciiSelfHi;
+	}
+
 	private DFAState getLexerTargetNonAscii(int symbol) {
 		AtomicReferenceArray<DFAState> direct = directValues;
 		if (direct != null) {
-			if (symbol >= 0 && symbol < direct.length()) {
-				return direct.get(symbol);
+			if (symbol >= minEdgeIndex) {
+				int idx = symbol - minEdgeIndex;
+				if (idx >= 0 && idx < direct.length()) {
+					return direct.get(idx);
+				}
 			}
 			return null;
 		}
-		return getTarget(symbol);
+		return lookupEdge(edges, symbol);
 	}
 
 	public final void setTarget(int symbol, DFAState target) {
-		// Serialize structural edge map replacements and auxiliary lexer caches
-		// on this state so concurrent builders cannot drop an edge when an
-		// edge map promotes or resizes (Empty -> Singleton -> Hash -> Array).
+		if (target != null) {
+			AbstractEdgeMap<DFAState> cur = edges;
+			if (cur.get(symbol) == target) {
+				if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF) {
+					if ((symbol & ~0x7F) != 0) {
+						return;
+					}
+					DFAState[] curAscii = asciiEdges;
+					if (curAscii != null && curAscii[symbol] == target
+						&& (target != this || symbol == '\n' || symbol == '\r'
+							|| ((((symbol < 64 ? asciiSelfLo : asciiSelfHi) >>> symbol) & 1L) != 0L))) {
+						return;
+					}
+				}
+				else if (!(cur instanceof ArrayEdgeMap) || cur.minIndex < -1 || cur.minIndex > 0) {
+					return;
+				}
+				else {
+					DFAState[] curFast = fastEdges;
+					int idx = symbol - cur.minIndex;
+					if (idx >= 0 && idx < curFast.length && curFast[idx] == target) {
+						return;
+					}
+				}
+			}
+		}
+		// Serialize structural edge map replacements and auxiliary caches on
+		// this state so concurrent builders cannot drop an edge when an edge
+		// map promotes or resizes (Empty -> Singleton -> Hash -> Array).
 		synchronized (this) {
+			if (acceptKind == ACCEPT_TERMINAL && target != null && target != ATNSimulator.ERROR && !terminalDemoted) {
+				terminalDemoted = true;
+			}
 			AbstractEdgeMap<DFAState> next = edges.put(symbol, target);
-			// Lexer vocabulary reaches U+10FFFF. Parser token maps and the
-			// precedence-start map (0..200) must not allocate an ASCII table or
-			// touch directValues.
-			if (next.minIndex >= 0 && next.maxIndex > 0xFFFF) {
+			if (next.minIndex == 0 && next.maxIndex > 0xFFFF) {
 				if ((symbol & ~0x7F) == 0) {
+					boolean noLineBreak = symbol != '\n' && symbol != '\r';
+					boolean self = (target == this) && noLineBreak;
+					if (!self && noLineBreak) {
+						updateAsciiSelfBit(symbol, false);
+					}
 					DFAState[] prev = asciiEdges;
 					if (prev == null || prev[symbol] != target) {
 						DFAState[] nextAscii = prev != null ? prev.clone() : new DFAState[128];
 						nextAscii[symbol] = target;
 						// Copy-on-write volatile publication guarantees happens-before
 						// for target's fields on all architectures (including ARM64/POWER).
+						fastEdges = nextAscii;
 						asciiEdges = nextAscii;
 					}
+					if (self) {
+						updateAsciiSelfBit(symbol, true);
+					}
 				}
-				AtomicReferenceArray<DFAState> nextDirect = directValuesOf(next);
-				if (directValues != nextDirect) {
-					directValues = nextDirect;
+			}
+			else if (next instanceof ArrayEdgeMap && next.minIndex >= -1 && next.minIndex <= 0) {
+				if (asciiEdges != null) {
+					asciiEdges = null;
 				}
+				updateParserFastEdges((ArrayEdgeMap<DFAState>) next, symbol, target);
+			}
+			else {
+				if (asciiEdges != null) {
+					asciiEdges = null;
+				}
+				if (fastEdges.length != 0) {
+					fastEdges = EMPTY_FAST_EDGES;
+				}
+			}
+			AtomicReferenceArray<DFAState> nextDirect = directValuesOf(next);
+			if (directValues != nextDirect) {
+				directValues = nextDirect;
 			}
 			edges = next;
 		}
 	}
 
+	private void updateParserFastEdges(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
+		DFAState[] prev = fastEdges;
+		if (prev.length == 0) {
+			AtomicReferenceArray<DFAState> src = map.arrayData();
+			int len = src.length();
+			DFAState[] snapshot = new DFAState[len];
+			for (int i = 0; i < len; i++) {
+				snapshot[i] = src.get(i);
+			}
+			fastEdges = snapshot;
+			return;
+		}
+		int idx = symbol - map.minIndex;
+		if (idx >= 0 && idx < prev.length && prev[idx] != target) {
+			DFAState[] nextFast = prev.clone();
+			nextFast[idx] = target;
+			fastEdges = nextFast;
+		}
+	}
+
+	private void updateAsciiSelfBit(int symbol, boolean set) {
+		long bit = 1L << symbol;
+		if (symbol < 64) {
+			long cur = asciiSelfLo;
+			long updated = set ? (cur | bit) : (cur & ~bit);
+			if (updated != cur) {
+				asciiSelfLo = updated;
+			}
+		}
+		else {
+			long cur = asciiSelfHi;
+			long updated = set ? (cur | bit) : (cur & ~bit);
+			if (updated != cur) {
+				asciiSelfHi = updated;
+			}
+		}
+	}
+
+	@SuppressWarnings("unchecked")
 	private static AtomicReferenceArray<DFAState> directValuesOf(AbstractEdgeMap<DFAState> edgeMap) {
-		if (edgeMap.getClass() == HashEdgeMap.class) {
-			@SuppressWarnings("unchecked")
-			HashEdgeMap<DFAState> hash = (HashEdgeMap<DFAState>) edgeMap;
-			return hash.directArray();
+		if (edgeMap.getClass() == HashEdgeMap.class && edgeMap.minIndex == 0) {
+			return ((HashEdgeMap<DFAState>) edgeMap).directArray();
 		}
 		return null;
 	}
@@ -405,10 +690,10 @@ public class DFAState {
 			invokingState = -1;
 		}
 
-		return contextEdges.get(invokingState);
+		return lookupEdge(contextEdges, invokingState);
 	}
 
-	public synchronized void setContextTarget(int invokingState, DFAState target) {
+	public void setContextTarget(int invokingState, DFAState target) {
 		if (!isContextSensitive()) {
 			throw new IllegalStateException("The state is not context sensitive.");
 		}
@@ -417,7 +702,13 @@ public class DFAState {
 			invokingState = -1;
 		}
 
-		contextEdges = contextEdges.put(invokingState, target);
+		if (target != null && contextEdges.get(invokingState) == target) {
+			return;
+		}
+
+		synchronized (this) {
+			contextEdges = contextEdges.put(invokingState, target);
+		}
 	}
 
 	public Map<Integer, DFAState> getContextEdgeMap() {

@@ -11,11 +11,11 @@ import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Utils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Set;
 
@@ -33,13 +33,19 @@ import java.util.Set;
  * predicates and non-greedy operators in a form to support ANTLR's prediction
  * algorithm.</p>
  *
- * <p>Writable sets use a primitive {@code long}-keyed map for the
- * {@code (state, alt)} merge index so hot add/merge paths avoid
- * {@link Long} boxing on every lookup.</p>
+ * <p>PERF: Backed directly by a flat {@code ATNConfig[]} array + {@code int size}
+ * (no {@link ArrayList} wrapper allocation per DFA state or transient scratch
+ * set), a lazily allocated {@code unmerged} overflow list (allocated only on
+ * semantic-context key collisions), and a private primitive {@code long}-keyed
+ * merge map ({@code ClearableLongObjectHashMap}) for writable sets so hot
+ * add/merge paths avoid {@link Long} boxing and {@link ArrayList} dispatch.</p>
  *
  * @author Sam Harwell
  */
 public class ATNConfigSet implements Set<ATNConfig> {
+
+	private static final int DEFAULT_ELEMENT_CAPACITY = 10;
+	private static final ATNConfig[] EMPTY_ELEMENTS = new ATNConfig[0];
 
 	/**
 	 * Minimum expected-element hint passed to the primitive {@code long}-keyed
@@ -84,40 +90,25 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	}
 
 	/**
-	 * This maps (state, alt) -> merged {@link ATNConfig}. The key does not account for
-	 * the {@link ATNConfig#getSemanticContext} of the value, which is only a problem if a single
-	 * {@code ATNConfigSet} contains two configs with the same state and alternative
-	 * but different semantic contexts. When this case arises, the first config
-	 * added to this map stays, and the remaining configs are placed in {@link #unmerged}.
-	 * <p>
-	 * This map is only used for optimizing the process of adding configs to the set,
-	 * and is {@code null} for read-only sets stored in the DFA.
-	 * <p>
-	 * Implemented as a private primitive {@code long}-keyed open-addressed map
-	 * (package-private storage; not part of any public or protected API) so
-	 * {@link #getKey} values are stored and looked up without {@link Long}
-	 * boxing on the prediction hot path. Hot {@link #add} / {@link #contains}
-	 * hash each key once per operation. {@link #clear()} uses an empty-fast
-	 * path and may sparse-remove known keys when occupancy is low relative to
-	 * table capacity (see {@link #SPARSE_CLEAR_CAPACITY_FACTOR}). External
-	 * callers interact only with the {@link Set}{@code <ATNConfig>} surface
-	 * of this class.
+	 * Maps packed {@code (state, alt)} to merged {@link ATNConfig}. {@code null}
+	 * for read-only sets stored in the DFA.
 	 */
 	private final ClearableLongObjectHashMap<ATNConfig> mergedConfigs;
+
 	/**
-	 * This is an "overflow" list holding configs which cannot be merged with one
-	 * of the configs in {@link #mergedConfigs} but have a colliding key. This
-	 * occurs when two configs in the set have the same state and alternative but
-	 * different semantic contexts.
-	 * <p>
-	 * This list is only used for optimizing the process of adding configs to the set,
-	 * and is {@code null} for read-only sets stored in the DFA.
+	 * Lazily allocated overflow list holding configs that collide in
+	 * {@link #mergedConfigs} (same state and alternative, different semantic
+	 * contexts). Remains {@code null} for read-only sets and for all writable
+	 * sets without semantic-context collisions.
 	 */
-	private final ArrayList<ATNConfig> unmerged;
-	/**
-	 * This is a list of all configs in this set.
-	 */
-	private final ArrayList<ATNConfig> configs;
+	@Nullable
+	private ArrayList<ATNConfig> unmerged;
+
+	/** Flat backing array for all configs in this set. */
+	private ATNConfig[] elements;
+
+	/** Number of valid configs in {@link #elements}. */
+	private int size;
 
 	private int uniqueAlt;
 	private ConflictInfo conflictInfo;
@@ -155,65 +146,45 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	 * when seeding a set from another configuration set during closure or
 	 * reach operations).
 	 *
-	 * <p>
-	 * The hint is treated as an <em>expected element count</em> for both the
-	 * configuration list and the primitive {@code (state, alt)} merge map. The
-	 * merge-map expected size is floored at {@link #MIN_MERGED_CONFIG_CAPACITY}
-	 * so that small expected sizes which later expand during closure do not
-	 * rehash more aggressively than an unhinted set.</p>
-	 *
 	 * @param expectedSize expected number of configurations, or {@code <= 0}
-	 * for the default map/list capacities
+	 * for the default map/array capacities
 	 */
 	public ATNConfigSet(int expectedSize) {
 		if (expectedSize > 0) {
 			this.mergedConfigs = new ClearableLongObjectHashMap<>(mergedMapExpectedElements(expectedSize));
-			this.unmerged = new ArrayList<>();
-			this.configs = new ArrayList<>(expectedSize);
+			this.elements = new ATNConfig[expectedSize];
 		}
 		else {
 			this.mergedConfigs = new ClearableLongObjectHashMap<>();
-			this.unmerged = new ArrayList<>();
-			this.configs = new ArrayList<>();
+			this.elements = new ATNConfig[DEFAULT_ELEMENT_CAPACITY];
 		}
 
 		this.uniqueAlt = ATN.INVALID_ALT_NUMBER;
 	}
 
-	/**
-	 * Converts an expected configuration count into an expected-element hint for
-	 * the private primitive merge map. The result is never smaller than
-	 * {@link #MIN_MERGED_CONFIG_CAPACITY} so undersized hints cannot regress
-	 * expansion cost relative to an unhinted map when the set grows beyond the
-	 * estimate.
-	 */
 	private static int mergedMapExpectedElements(int expectedSize) {
-		if (expectedSize < MIN_MERGED_CONFIG_CAPACITY) {
-			return MIN_MERGED_CONFIG_CAPACITY;
-		}
-		return expectedSize;
+		return expectedSize < MIN_MERGED_CONFIG_CAPACITY ? MIN_MERGED_CONFIG_CAPACITY : expectedSize;
 	}
 
 	@SuppressWarnings("unchecked")
 	protected ATNConfigSet(ATNConfigSet set, boolean readonly) {
+		final int n = set.size;
 		if (readonly) {
 			this.mergedConfigs = null;
-			this.unmerged = null;
-			// Single exact-sized array copy instead of clone() + trimToSize().
-			this.configs = new ArrayList<>(set.configs);
+			this.elements = n == 0 ? EMPTY_ELEMENTS : Arrays.copyOf(set.elements, n);
+			this.size = n;
 		} else if (!set.isReadOnly()) {
 			// Object.clone preserves ClearableLongObjectHashMap (package-private
 			// HPPC subclass); HPPC never appears on public/protected signatures.
-			this.mergedConfigs = (ClearableLongObjectHashMap<ATNConfig>)set.mergedConfigs.clone();
-			this.unmerged = (ArrayList<ATNConfig>)set.unmerged.clone();
-			this.configs = (ArrayList<ATNConfig>)set.configs.clone();
+			this.mergedConfigs = set.mergedConfigs.copy();
+			this.unmerged = set.unmerged != null ? (ArrayList<ATNConfig>) set.unmerged.clone() : null;
+			this.elements = set.elements.clone();
+			this.size = n;
 		} else {
-			// Writable clone of a read-only set: clone(false) populates configs
-			// and mergedConfigs via addAll(), so start with an empty list to avoid
-			// duplicating every element.
-			this.mergedConfigs = new ClearableLongObjectHashMap<>(mergedMapExpectedElements(set.configs.size()));
-			this.unmerged = new ArrayList<>();
-			this.configs = new ArrayList<>(set.configs.size());
+			// Writable clone of a read-only set: clone(false) populates elements
+			// and mergedConfigs via add().
+			this.mergedConfigs = new ClearableLongObjectHashMap<>(mergedMapExpectedElements(n));
+			this.elements = new ATNConfig[n > 0 ? n : DEFAULT_ELEMENT_CAPACITY];
 		}
 
 		this.dipsIntoOuterContext = set.dipsIntoOuterContext;
@@ -230,8 +201,6 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			// is false, transient full-context states are never hashed into dfa.states.
 			this.cachedHashCode = set.cachedHashCode;
 		}
-
-		// if (!readonly && set.isReadOnly()) -> addAll is called from clone()
 	}
 
 	/**
@@ -241,12 +210,13 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	@NotNull
 	public BitSet getRepresentedAlternatives() {
 		if (conflictInfo != null) {
-			return (BitSet)conflictInfo.getConflictedAlts().clone();
+			return (BitSet) conflictInfo.getConflictedAlts().clone();
 		}
 
 		BitSet alts = new BitSet();
-		for (ATNConfig config : this) {
-			alts.set(config.getAlt());
+		final ATNConfig[] arr = this.elements;
+		for (int i = 0, n = this.size; i < n; i++) {
+			alts.set(arr[i].getAlt());
 		}
 
 		return alts;
@@ -280,60 +250,75 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	public Set<ATNState> getStates() {
 		Set<ATNState> states = new HashSet<>();
-		for (ATNConfig c : this.configs) {
-			states.add(c.getState());
+		final ATNConfig[] arr = this.elements;
+		for (int i = 0, n = this.size; i < n; i++) {
+			states.add(arr[i].getState());
 		}
 
 		return states;
 	}
 
 	public void optimizeConfigs(ATNSimulator interpreter) {
-		final int n = configs.size();
+		final int n = this.size;
 		if (n == 0) {
 			return;
 		}
 
-		boolean changed = false;
 		final ATN atn = interpreter.atn;
-		// 2-slot register cache eliminates redundant ConcurrentHashMap.get
-		// probes when adjacent configs share the same PredictionContext.
+		final ATNConfig[] arr = this.elements;
+		final ParserATNSimulator parserSim = interpreter instanceof ParserATNSimulator
+			? (ParserATNSimulator) interpreter : null;
+		// 2-slot register cache eliminates redundant interner probes when
+		// adjacent configs share the same PredictionContext.
 		PredictionContext lastRaw1 = null;
 		PredictionContext lastCached1 = null;
 		PredictionContext lastRaw2 = null;
 		PredictionContext lastCached2 = null;
-		for (int i = 0; i < n; i++) {
-			ATNConfig config = configs.get(i);
-			PredictionContext ctx = config.getContext();
-			if (!ctx.isEmpty()) {
-				PredictionContext cached;
-				if (ctx == lastRaw1) {
-					cached = lastCached1;
-				}
-				else if (ctx == lastRaw2) {
-					cached = lastCached2;
-				}
-				else {
-					cached = atn.getCachedContext(ctx);
-					lastRaw2 = lastRaw1;
-					lastCached2 = lastCached1;
-					lastRaw1 = ctx;
-					lastCached1 = cached;
-				}
-				if (cached != ctx) {
-					config.setContext(cached);
-					changed = true;
+		ContextIdentityMap sharedVisited = null;
+		try {
+			for (int i = 0; i < n; i++) {
+				ATNConfig config = arr[i];
+				PredictionContext ctx = config.getContext();
+				if (!ctx.isEmpty()) {
+					PredictionContext cached;
+					if (ctx == lastRaw1) {
+						cached = lastCached1;
+					}
+					else if (ctx == lastRaw2) {
+						cached = lastCached2;
+					}
+					else {
+						if (sharedVisited == null && n > 2 && !(ctx instanceof SingletonPredictionContext)) {
+							sharedVisited = parserSim != null
+								? parserSim.borrowOptimizeVisited()
+								: new ContextIdentityMap(16);
+						}
+						cached = atn.getCachedContext(ctx, sharedVisited);
+						lastRaw2 = lastRaw1;
+						lastCached2 = lastCached1;
+						lastRaw1 = ctx;
+						lastCached1 = cached;
+					}
+					if (cached != ctx) {
+						config.setCanonicalContext(cached);
+					}
 				}
 			}
 		}
-		if (changed) {
-			invalidateHash();
+		finally {
+			if (sharedVisited != null && parserSim != null) {
+				parserSim.returnOptimizeVisited(sharedVisited);
+			}
 		}
 	}
 
 	public ATNConfigSet clone(boolean readonly) {
 		ATNConfigSet copy = new ATNConfigSet(this, readonly);
 		if (!readonly && this.isReadOnly()) {
-			copy.addAll(this.configs);
+			final ATNConfig[] arr = this.elements;
+			for (int i = 0, n = this.size; i < n; i++) {
+				copy.add(arr[i], null);
+			}
 		}
 
 		return copy;
@@ -341,12 +326,12 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	@Override
 	public int size() {
-		return configs.size();
+		return size;
 	}
 
 	@Override
 	public boolean isEmpty() {
-		return configs.isEmpty();
+		return size == 0;
 	}
 
 	@Override
@@ -357,15 +342,16 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 		// Read-only DFA sets drop the merge index; fall back to linear scan.
 		if (mergedConfigs == null) {
-			for (int i = 0, n = configs.size(); i < n; i++) {
-				if (configs.get(i).contains((ATNConfig)o)) {
+			final ATNConfig[] arr = this.elements;
+			for (int i = 0, n = this.size; i < n; i++) {
+				if (arr[i].contains((ATNConfig) o)) {
 					return true;
 				}
 			}
 			return false;
 		}
 
-		ATNConfig config = (ATNConfig)o;
+		ATNConfig config = (ATNConfig) o;
 		long configKey = getKey(config);
 		int mapIndex = mergedConfigs.indexOf(configKey);
 		if (mapIndex >= 0) {
@@ -373,11 +359,13 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			if (canMerge(config, configKey, mergedConfig)) {
 				return mergedConfig.contains(config);
 			}
-		}
-
-		for (int i = 0, n = unmerged.size(); i < n; i++) {
-			if (unmerged.get(i).contains(config)) {
-				return true;
+			final ArrayList<ATNConfig> overflow = this.unmerged;
+			if (overflow != null) {
+				for (int i = 0, n = overflow.size(); i < n; i++) {
+					if (overflow.get(i).contains(config)) {
+						return true;
+					}
+				}
 			}
 		}
 
@@ -391,12 +379,21 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	@Override
 	public Object[] toArray() {
-		return configs.toArray();
+		return Arrays.copyOf(elements, size, Object[].class);
 	}
 
 	@Override
+	@SuppressWarnings("unchecked")
 	public <T> T[] toArray(T[] a) {
-		return configs.toArray(a);
+		final int n = this.size;
+		if (a.length < n) {
+			return (T[]) Arrays.copyOf(elements, n, a.getClass());
+		}
+		System.arraycopy(elements, 0, a, 0, n);
+		if (a.length > n) {
+			a[n] = null;
+		}
+		return a;
 	}
 
 	@Override
@@ -414,39 +411,82 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 		// PERF: Single probe via indexOf — avoids hashing the packed (state, alt)
 		// key twice on the common get-then-put path. indexInsert reuses the slot
-		// computed when the key was absent.
+		// computed when the key was absent. Because remove(int) promotes any
+		// same-key overflow entry back into mergedConfigs, an absent key
+		// guarantees no matching entry exists in unmerged.
 		final long key = getKey(e);
 		final int mapIndex = mergedConfigs.indexOf(key);
 		final boolean addKey = mapIndex < 0;
 		if (!addKey) {
 			ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
-			if (canMerge(e, key, mergedConfig)) {
+			if (getClass() == ATNConfigSet.class ? sameSemanticContext(e, mergedConfig) : canMerge(e, key, mergedConfig)) {
 				return !mergeConfigContext(e, e.getContext(), contextCache, mergedConfig);
 			}
-		}
-
-		for (int i = 0, n = unmerged.size(); i < n; i++) {
-			ATNConfig unmergedConfig = unmerged.get(i);
-			if (canMerge(e, key, unmergedConfig)) {
-				if (mergeConfigContext(e, e.getContext(), contextCache, unmergedConfig)) return false;
-				if (addKey) {
-					mergedConfigs.indexInsert(mapIndex, key, unmergedConfig);
-					unmerged.remove(i);
+			if (this.unmerged != null) {
+				int res = mergeIntoUnmerged(e, key, contextCache);
+				if (res >= 0) {
+					return res != 0;
 				}
-				return true;
 			}
 		}
 
-		configs.add(e);
+		appendElement(e);
 		if (addKey) {
 			mergedConfigs.indexInsert(mapIndex, key, e);
 		} else {
-			unmerged.add(e);
+			addUnmerged(e);
 		}
 
 		updatePropertiesForAddedConfig(e);
 		invalidateHash();
 		return true;
+	}
+
+	private int mergeIntoUnmerged(ATNConfig e, long key, PredictionContextCache contextCache) {
+		final ArrayList<ATNConfig> overflow = this.unmerged;
+		for (int i = 0, n = overflow.size(); i < n; i++) {
+			ATNConfig unmergedConfig = overflow.get(i);
+			if (canMerge(e, key, unmergedConfig)) {
+				return mergeConfigContext(e, e.getContext(), contextCache, unmergedConfig) ? 0 : 1;
+			}
+		}
+		return -1;
+	}
+
+	private static boolean sameSemanticContext(ATNConfig left, ATNConfig right) {
+		SemanticContext ls = left.getSemanticContext();
+		SemanticContext rs = right.getSemanticContext();
+		return ls == rs || (ls != null && ls.equals(rs));
+	}
+
+	private void appendElement(ATNConfig e) {
+		final int s = this.size;
+		ATNConfig[] arr = this.elements;
+		if (s == arr.length) {
+			arr = growElements(s);
+		}
+		arr[s] = e;
+		this.size = s + 1;
+	}
+
+	private ATNConfig[] growElements(int minSize) {
+		int oldCap = elements.length;
+		int newCap = oldCap == 0 ? DEFAULT_ELEMENT_CAPACITY : oldCap + (oldCap >> 1) + 1;
+		if (newCap <= minSize) {
+			newCap = minSize + 1;
+		}
+		ATNConfig[] grown = Arrays.copyOf(elements, newCap);
+		this.elements = grown;
+		return grown;
+	}
+
+	private void addUnmerged(ATNConfig e) {
+		ArrayList<ATNConfig> overflow = this.unmerged;
+		if (overflow == null) {
+			overflow = new ArrayList<>(4);
+			this.unmerged = overflow;
+		}
+		overflow.add(e);
 	}
 
 	/**
@@ -466,6 +506,11 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	/**
 	 * Zero-allocation merge-on-hit variant with an explicit {@code incomingContext}
 	 * (used for BFS rule transitions in {@link EpsilonClosure}).
+	 *
+	 * <p>PERF: Kept as a single self-contained method above HotSpot C2's
+	 * 325-byte {@code FreqInlineSize} threshold so it compiles as its own C2
+	 * root instead of inlining into recursive {@link EpsilonClosure#walk} and
+	 * stalling the C2 compiler queue.</p>
 	 */
 	boolean addTransformed(@NotNull ATNState targetState,
 						   @NotNull ATNConfig template,
@@ -486,7 +531,8 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			contextCache = PredictionContextCache.UNCACHED;
 		}
 
-		final long key = keyOf(targetState.stateNumber, template.getAlt());
+		final int alt = template.getAlt();
+		final long key = keyOf(targetState.stateNumber, alt);
 		final int mapIndex = mergedConfigs.indexOf(key);
 		final boolean addKey = mapIndex < 0;
 		final SemanticContext ls = template.getSemanticContext();
@@ -496,38 +542,55 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			if (ls == rs || (ls != null && ls.equals(rs))) {
 				return !mergeConfigContext(template, incomingContext, contextCache, mergedConfig);
 			}
-		}
-
-		for (int i = 0, n = unmerged.size(); i < n; i++) {
-			ATNConfig unmergedConfig = unmerged.get(i);
-			if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
-				SemanticContext rs = unmergedConfig.getSemanticContext();
-				if (ls == rs || (ls != null && ls.equals(rs))) {
-					if (mergeConfigContext(template, incomingContext, contextCache, unmergedConfig)) return false;
-					if (addKey) {
-						mergedConfigs.indexInsert(mapIndex, key, unmergedConfig);
-						unmerged.remove(i);
-					}
-					return true;
+			if (this.unmerged != null) {
+				int res = mergeTransformedUnmerged(template, incomingContext, contextCache, key, ls);
+				if (res >= 0) {
+					return res != 0;
 				}
 			}
 		}
 
 		// On miss, ALWAYS materialize a new ATNConfig so template is never
 		// mutated in place by later merges into this set.
-		ATNConfig e = incomingContext == template.getContext()
-			? template.transformParser(targetState)
-			: template.transformParser(targetState, incomingContext);
-		configs.add(e);
+		ATNConfig e = template.transformParser(targetState, incomingContext, ls);
+		appendElement(e);
 		if (addKey) {
 			mergedConfigs.indexInsert(mapIndex, key, e);
 		} else {
-			unmerged.add(e);
+			addUnmerged(e);
 		}
 
-		updatePropertiesForAddedConfig(e);
+		if (this.size == 1) {
+			uniqueAlt = alt;
+		} else if (uniqueAlt != alt) {
+			uniqueAlt = ATN.INVALID_ALT_NUMBER;
+		}
+		if (ls != SemanticContext.NONE && !hasSemanticContext && !SemanticContext.NONE.equals(ls)) {
+			hasSemanticContext = true;
+		}
+		dipsIntoOuterContext |= template.getReachesIntoOuterContext();
+		assert !outermostConfigSet || !dipsIntoOuterContext;
 		invalidateHash();
 		return true;
+	}
+
+	private int mergeTransformedUnmerged(ATNConfig template,
+										 PredictionContext incomingContext,
+										 PredictionContextCache contextCache,
+										 long key,
+										 SemanticContext ls)
+	{
+		final ArrayList<ATNConfig> overflow = this.unmerged;
+		for (int i = 0, n = overflow.size(); i < n; i++) {
+			ATNConfig unmergedConfig = overflow.get(i);
+			if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
+				SemanticContext urs = unmergedConfig.getSemanticContext();
+				if (ls == urs || (ls != null && ls.equals(urs))) {
+					return mergeConfigContext(template, incomingContext, contextCache, unmergedConfig) ? 0 : 1;
+				}
+			}
+		}
+		return -1;
 	}
 
 	private boolean mergeConfigContext(ATNConfig e,
@@ -556,7 +619,11 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		final PredictionContext joined = contextCache != null
 			? contextCache.join(existingCtx, incomingCtx)
 			: PredictionContext.join(existingCtx, incomingCtx, PredictionContextCache.UNCACHED);
-		if (existingCtx == joined || existingCtx.equals(joined)) {
+		if (existingCtx == joined) {
+			return true;
+		}
+		if (existingCtx.equals(joined)) {
+			unmergedConfig.setCanonicalContext(joined);
 			return true;
 		}
 
@@ -567,20 +634,28 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	private void updatePropertiesForMergedConfig(ATNConfig config) {
 		// merged configs can't change the alt or semantic context
-		dipsIntoOuterContext |= config.getReachesIntoOuterContext();
+		if (!dipsIntoOuterContext && config.getReachesIntoOuterContext()) {
+			dipsIntoOuterContext = true;
+		}
 		assert !outermostConfigSet || !dipsIntoOuterContext;
 	}
 
 	private void updatePropertiesForAddedConfig(ATNConfig config) {
-		if (configs.size() == 1) {
+		if (this.size == 1) {
 			uniqueAlt = config.getAlt();
 		} else if (uniqueAlt != config.getAlt()) {
 			uniqueAlt = ATN.INVALID_ALT_NUMBER;
 		}
 
-		SemanticContext sem = config.getSemanticContext();
-		hasSemanticContext |= sem != SemanticContext.NONE && !SemanticContext.NONE.equals(sem);
-		dipsIntoOuterContext |= config.getReachesIntoOuterContext();
+		if (!hasSemanticContext) {
+			SemanticContext sem = config.getSemanticContext();
+			if (sem != SemanticContext.NONE && !SemanticContext.NONE.equals(sem)) {
+				hasSemanticContext = true;
+			}
+		}
+		if (!dipsIntoOuterContext && config.getReachesIntoOuterContext()) {
+			dipsIntoOuterContext = true;
+		}
 		assert !outermostConfigSet || !dipsIntoOuterContext;
 	}
 
@@ -597,9 +672,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			return false;
 		}
 
-		SemanticContext ls = left.getSemanticContext();
-		SemanticContext rs = right.getSemanticContext();
-		return ls == rs || (ls != null && ls.equals(rs));
+		return sameSemanticContext(left, right);
 	}
 
 	private static long keyOf(int stateNumber, int alt) {
@@ -646,6 +719,14 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		ensureWritable();
 
 		boolean changed = false;
+		if (c instanceof ATNConfigSet) {
+			ATNConfigSet other = (ATNConfigSet) c;
+			final ATNConfig[] arr = other.elements;
+			for (int i = 0, n = other.size; i < n; i++) {
+				changed |= add(arr[i], contextCache);
+			}
+			return changed;
+		}
 		for (ATNConfig group : c) {
 			changed |= add(group, contextCache);
 		}
@@ -667,68 +748,117 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	/**
 	 * Removes all configurations and resets working-set flags so the instance
-	 * can be reused as hot-path scratch (see {@link RetainedConfigSet}).
+	 * can be reused as hot-path scratch (see {@code RetainedConfigSet}).
 	 *
-	 * <p>In particular {@link #outermostConfigSet} is cleared: retention across
-	 * predictions would otherwise leave a sticky outermost flag and trip
-	 * {@link #add} / {@link #setOutermostConfigSet} asserts on later edges.</p>
-	 *
-	 * <p><strong>PERF:</strong> Empty clear is O(1) for the merge map (no bulk
-	 * {@code Arrays.fill}) and O(1) for empty {@link ArrayList}s. When the set
-	 * holds few configs relative to the grown open-addressed table
-	 * ({@code size * }{@link #SPARSE_CLEAR_CAPACITY_FACTOR}{@code < tableLength}),
-	 * known merge keys are removed individually (O(n)) instead of filling the
-	 * entire table (O(capacity)). Dense sets still use bulk clear. List clear
-	 * only nulls the used prefix (JDK {@link ArrayList#clear}), never the full
-	 * capacity. Together these policies remove the double full-table zeroing
-	 * that dominated lexer {@code computeTargetState} pool obtain/release on
-	 * many-core workloads.</p>
+	 * <p><strong>PERF:</strong> Empty clear is O(1). Non-empty clear nulls only
+	 * the used prefix {@code [0, size)} of {@code elements} and uses
+	 * occupancy-aware sparse clear on {@code mergedConfigs}.</p>
 	 */
 	@Override
 	public void clear() {
 		ensureWritable();
 
-		final int n = configs.size();
-		if (n == 0 && unmerged.isEmpty() && mergedConfigs.isEmpty()) {
-			// Already empty storage: still reset flags (e.g. outermost set on an
-			// empty scratch after setOutermostConfigSet) without touching tables.
+		final int n = this.size;
+		if (n == 0 && (unmerged == null || unmerged.isEmpty()) && mergedConfigs.isEmpty()) {
 			resetWorkingFlags();
 			return;
 		}
 
-		// Prefer sparse key removal when occupancy is low vs table capacity.
-		// All merge-map keys are exactly getKey(c) for some c in configs (map
-		// holds one representative per key; unmerged siblings share that key).
-		// Removing every configs key therefore empties the map; duplicate keys
-		// among unmerged configs make remove a cheap no-op the second time.
-		// Use long arithmetic so n * factor cannot overflow int for huge sets.
-		if (n > 0
-			&& (long)n * SPARSE_CLEAR_CAPACITY_FACTOR < mergedConfigs.tableLength()) {
-			for (int i = 0; i < n; i++) {
-				mergedConfigs.remove(getKey(configs.get(i)));
-			}
-			// Hardening: if a key ever diverged from getKey(c) after insert
-			// (e.g. OrderedATNConfigSet keyed by hashCode while a future
-			// mutator changed a hash-participating field without re-indexing),
-			// fall back to bulk clear so scratch reuse cannot leak entries.
-			if (!mergedConfigs.isEmpty()) {
-				mergedConfigs.clear();
-			}
+		mergedConfigs.clear();
+		if (unmerged != null) {
+			unmerged.clear();
 		}
-		else {
-			mergedConfigs.clear();
+		final ATNConfig[] arr = this.elements;
+		for (int i = 0; i < n; i++) {
+			arr[i] = null;
 		}
-
-		// ArrayList.clear nulls only [0, size) — used prefix, not full capacity.
-		unmerged.clear();
-		configs.clear();
+		this.size = 0;
 		resetWorkingFlags();
 	}
 
 	/**
-	 * Resets conflict / context flags used while a writable set is being built.
-	 * Invoked by {@link #clear()} after storage is empty (or was already empty).
+	 * Removes shadowed top-level {@link ATNState#RULE_STOP} configurations
+	 * (empty context, zero optimized transitions) appearing strictly after an
+	 * earlier higher-priority top-level {@link ATNState#RULE_STOP}. Because
+	 * {@link LexerATNSimulator#addDFAState} accepts only the first
+	 * {@code RULE_STOP} and zero-transition stop states emit no outgoing edges,
+	 * dropping shadowed stops merges duplicate char-1 lexer DFA states (e.g.
+	 * from trailing catch-all rules like {@code ANY : . ;}) directly into
+	 * their steady-state self-loop DFA states.
 	 */
+	final void pruneShadowedLexerStops() {
+		ensureWritable();
+		final int n = this.size;
+		if (n < 2) {
+			return;
+		}
+		final ATNConfig[] arr = this.elements;
+		int firstStop = -1;
+		int dropIdx = -1;
+		for (int i = 0; i < n; i++) {
+			ATNConfig c = arr[i];
+			ATNState st = c.getState();
+			if (st.stateType == ATNState.RULE_STOP
+				&& c.getContext().isEmpty()
+				&& st.noNonEpsilonOptimizedTransitions
+				&& st.getNumberOfOptimizedTransitions() == 0) {
+				if (firstStop < 0) {
+					firstStop = i;
+				}
+				else {
+					dropIdx = i;
+					break;
+				}
+			}
+		}
+		if (dropIdx < 0) {
+			return;
+		}
+		int write = dropIdx;
+		for (int i = dropIdx + 1; i < n; i++) {
+			ATNConfig c = arr[i];
+			ATNState st = c.getState();
+			if (st.stateType == ATNState.RULE_STOP
+				&& c.getContext().isEmpty()
+				&& st.noNonEpsilonOptimizedTransitions
+				&& st.getNumberOfOptimizedTransitions() == 0) {
+				continue;
+			}
+			arr[write++] = c;
+		}
+		for (int i = write; i < n; i++) {
+			arr[i] = null;
+		}
+		this.size = write;
+		mergedConfigs.clear();
+		if (unmerged != null) {
+			unmerged.clear();
+		}
+		int rebuiltUniqueAlt = ATN.INVALID_ALT_NUMBER;
+		for (int i = 0; i < write; i++) {
+			ATNConfig c = arr[i];
+			int alt = c.getAlt();
+			if (i == 0) {
+				rebuiltUniqueAlt = alt;
+			}
+			else if (rebuiltUniqueAlt != alt) {
+				rebuiltUniqueAlt = ATN.INVALID_ALT_NUMBER;
+			}
+			long key = getKey(c);
+			if (!mergedConfigs.containsKey(key)) {
+				mergedConfigs.put(key, c);
+			}
+			else {
+				if (unmerged == null) {
+					unmerged = new ArrayList<ATNConfig>();
+				}
+				unmerged.add(c);
+			}
+		}
+		this.uniqueAlt = rebuiltUniqueAlt;
+		invalidateHash();
+	}
+
 	private void resetWorkingFlags() {
 		dipsIntoOuterContext = false;
 		hasSemanticContext = false;
@@ -752,8 +882,12 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			return false;
 		}
 
-		ATNConfigSet other = (ATNConfigSet)obj;
+		ATNConfigSet other = (ATNConfigSet) obj;
 		if (this.outermostConfigSet != other.outermostConfigSet) {
+			return false;
+		}
+		final int n = this.size;
+		if (n != other.size) {
 			return false;
 		}
 		int h1 = this.cachedHashCode;
@@ -764,16 +898,11 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		if (!Utils.equals(conflictInfo, other.conflictInfo)) {
 			return false;
 		}
-		final ArrayList<ATNConfig> left = this.configs;
-		final ArrayList<ATNConfig> right = other.configs;
-		final int n = left.size();
-		if (n != right.size()) {
-			return false;
-		}
-		// Indexed loop avoids allocating two ArrayList$Itr objects on JDK 8.
+		final ATNConfig[] left = this.elements;
+		final ATNConfig[] right = other.elements;
 		for (int i = 0; i < n; i++) {
-			ATNConfig a = left.get(i);
-			ATNConfig b = right.get(i);
+			ATNConfig a = left[i];
+			ATNConfig b = right[i];
 			if (a != b && (a == null || !a.equals(b))) {
 				return false;
 			}
@@ -791,20 +920,11 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	}
 
 	private int computeHashCode() {
-		// Indexed loop matches ArrayList/AbstractList.hashCode() exactly without
-		// allocating an ArrayList$Itr on JDK 8. Guarded on exact ArrayList class
-		// so subclass overrides (e.g. tests) still run their custom hashCode().
-		final ArrayList<ATNConfig> list = this.configs;
-		int listHash;
-		if (list.getClass() == ArrayList.class) {
-			listHash = 1;
-			for (int i = 0, n = list.size(); i < n; i++) {
-				ATNConfig c = list.get(i);
-				listHash = 31 * listHash + (c == null ? 0 : c.hashCode());
-			}
-		}
-		else {
-			listHash = list.hashCode();
+		int listHash = 1;
+		final ATNConfig[] arr = this.elements;
+		for (int i = 0, n = this.size; i < n; i++) {
+			ATNConfig c = arr[i];
+			listHash = 31 * listHash + (c == null ? 0 : c.hashCode());
 		}
 
 		int hashCode = 1;
@@ -824,8 +944,8 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	public String toString(boolean showContext) {
 		StringBuilder buf = new StringBuilder();
-		List<ATNConfig> sortedConfigs = new ArrayList<>(configs);
-		sortedConfigs.sort((o1, o2) -> {
+		ATNConfig[] sortedConfigs = Arrays.copyOf(elements, size);
+		Arrays.sort(sortedConfigs, (o1, o2) -> {
 			if (o1.getAlt() != o2.getAlt()) {
 				return o1.getAlt() - o2.getAlt();
 			} else if (o1.getState().stateNumber != o2.getState().stateNumber) {
@@ -836,11 +956,11 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		});
 
 		buf.append("[");
-		for (int i = 0; i < sortedConfigs.size(); i++) {
+		for (int i = 0; i < sortedConfigs.length; i++) {
 			if (i > 0) {
 				buf.append(", ");
 			}
-			buf.append(sortedConfigs.get(i).toString(null, true, showContext));
+			buf.append(sortedConfigs[i].toString(null, true, showContext));
 		}
 		buf.append("]");
 
@@ -904,18 +1024,40 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	}
 
 	public ATNConfig get(int index) {
-		return configs.get(index);
+		if (index < 0 || index >= size) {
+			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
+		}
+		return elements[index];
 	}
 
 	public void remove(int index) {
 		ensureWritable();
-		final ATNConfig config = configs.remove(index);
+		if (index < 0 || index >= size) {
+			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
+		}
+		final ATNConfig[] arr = this.elements;
+		final ATNConfig config = arr[index];
+		int numMoved = this.size - index - 1;
+		if (numMoved > 0) {
+			System.arraycopy(arr, index + 1, arr, index, numMoved);
+		}
+		arr[--this.size] = null;
 		invalidateHash();
 		long key = getKey(config);
 		int mapIndex = mergedConfigs.indexOf(key);
 		if (mapIndex >= 0 && mergedConfigs.indexGet(mapIndex) == config) {
+			if (unmerged != null) {
+				for (int i = 0, n = unmerged.size(); i < n; i++) {
+					ATNConfig candidate = unmerged.get(i);
+					if (getKey(candidate) == key) {
+						mergedConfigs.indexReplace(mapIndex, candidate);
+						unmerged.remove(i);
+						return;
+					}
+				}
+			}
 			mergedConfigs.indexRemove(mapIndex);
-		} else {
+		} else if (unmerged != null) {
 			for (int i = 0, n = unmerged.size(); i < n; i++) {
 				if (unmerged.get(i) == config) {
 					unmerged.remove(i);
@@ -938,7 +1080,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 		@Override
 		public boolean hasNext() {
-			return index + 1 < configs.size();
+			return index + 1 < size;
 		}
 
 		@Override
@@ -949,16 +1091,17 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 			index++;
 			removed = false;
-			return configs.get(index);
+			return elements[index];
 		}
 
 		@Override
 		public void remove() {
-			if (removed || index < 0 || index >= configs.size()) {
+			if (removed || index < 0 || index >= size) {
 				throw new IllegalStateException();
 			}
 
 			ATNConfigSet.this.remove(index);
+			index--;
 			removed = true;
 		}
 

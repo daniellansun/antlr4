@@ -18,12 +18,15 @@ public final class PredicateTransition extends AbstractPredicateTransition {
 	public final int ruleIndex;
 	public final int predIndex;
 	public final boolean isCtxDependent;  // e.g., $i ref in pred
+	@NotNull
+	private final SemanticContext.Predicate predicate;
 
 	public PredicateTransition(@NotNull ATNState target, int ruleIndex, int predIndex, boolean isCtxDependent) {
 		super(target);
 		this.ruleIndex = ruleIndex;
 		this.predIndex = predIndex;
 		this.isCtxDependent = isCtxDependent;
+		this.predicate = new SemanticContext.Predicate(ruleIndex, predIndex, isCtxDependent);
 	}
 
 	@Override
@@ -39,9 +42,9 @@ public final class PredicateTransition extends AbstractPredicateTransition {
 		return false;
 	}
 
-    public SemanticContext.Predicate getPredicate() {
-   		return new SemanticContext.Predicate(ruleIndex, predIndex, isCtxDependent);
-   	}
+	public SemanticContext.Predicate getPredicate() {
+		return predicate;
+	}
 
 	@Override
 	@NotNull

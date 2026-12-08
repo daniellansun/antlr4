@@ -90,6 +90,11 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK];
 	}
 
+	/** Unchecked chunk array lookup for sequential scans inside {@link CommonTokenStream}. */
+	Token[] chunkAt(int chunkIndex) {
+		return chunks[chunkIndex];
+	}
+
 	@Override
 	public int size() {
 		return size;

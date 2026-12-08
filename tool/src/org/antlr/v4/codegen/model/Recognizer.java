@@ -37,6 +37,13 @@ public abstract class Recognizer extends OutputModelObject {
 	public List<String> literalNames;
 	public List<String> symbolicNames;
 	public Set<String> ruleNames;
+	public String packedRuleNames;
+	public String packedLiteralNames;
+	public String packedSymbolicNames;
+	public boolean compactMetadataTables;
+	public boolean compactContextClasses;
+	public boolean compactAltBlocks;
+	public boolean fusedStateMatch;
 	public Collection<Rule> rules;
 	@ModelElement public ActionChunk superClass;
 	public boolean abstractRecognizer;
@@ -88,6 +95,118 @@ public abstract class Recognizer extends OutputModelObject {
 		literalNames = translateTokenStringsToTarget(g.getTokenLiteralNames(), factory);
 		symbolicNames = translateTokenStringsToTarget(g.getTokenSymbolicNames(), factory);
 		abstractRecognizer = g.isAbstract();
+		compactContextClasses = factory.getTarget().supportsCompactContextClasses();
+		compactAltBlocks = factory.getTarget().supportsCompactAltBlocks();
+		fusedStateMatch = factory.getTarget().supportsFusedStateMatch();
+		if (factory.getTarget().supportsCompactMetadataTables()) {
+			compactMetadataTables = true;
+			packedRuleNames = packRawNames(ruleNames, factory);
+			packedLiteralNames = packTargetStringLiterals(literalNames);
+			packedSymbolicNames = packTargetStringLiterals(symbolicNames);
+		}
+	}
+
+	private static String packRawNames(Collection<String> names, OutputModelFactory factory) {
+		String[] raw = new String[names.size()];
+		int idx = 0;
+		for (String name : names) {
+			raw[idx++] = name != null ? factory.getTarget().getTargetStringLiteralFromString(name, true) : null;
+		}
+		return packTargetStringLiterals(Arrays.asList(raw));
+	}
+
+	private static final int PACKED_LINE_LIMIT = 100;
+
+	/**
+	 * Joins already target-quoted Java string literals (or {@code null} slots)
+	 * into a {@code \u0000}-delimited compile-time constant Java string
+	 * expression (wrapped across lines for readability) when safe and within
+	 * JVM constant-pool UTF-8 limits; otherwise returns {@code null} to fall
+	 * back to an array initializer.
+	 */
+	private static String packTargetStringLiterals(List<String> targetLiterals) {
+		if (targetLiterals == null || targetLiterals.isEmpty()) {
+			return "\"\"";
+		}
+		// A single null element cannot be distinguished from an empty array by Utils.unpackNames("").
+		if (targetLiterals.size() == 1 && targetLiterals.get(0) == null) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder();
+		sb.append('"');
+		int utf8Bytes = 0;
+		int lineChars = 1;
+		for (int i = 0, n = targetLiterals.size(); i < n; i++) {
+			String lit = targetLiterals.get(i);
+			String inner = null;
+			if (lit != null) {
+				if (lit.length() < 2 || lit.charAt(0) != '"' || lit.charAt(lit.length() - 1) != '"') {
+					return null;
+				}
+				inner = lit.substring(1, lit.length() - 1);
+				if (inner.isEmpty() || containsNulEscape(inner)) {
+					return null;
+				}
+			}
+			int sepChars = i > 0 ? 6 : 0; // "\u0000"
+			int addChars = sepChars + (inner != null ? inner.length() : 0);
+			if (i > 0) {
+				utf8Bytes += 2;
+				if (utf8Bytes > 60000) {
+					return null;
+				}
+			}
+			if (inner != null) {
+				// Conservative upper bound: each char is <= 3 UTF-8 bytes.
+				// Guard inner.length() first to prevent int multiplication overflow.
+				if (inner.length() > 20000 || utf8Bytes > 60000 - inner.length() * 3) {
+					return null;
+				}
+				utf8Bytes += inner.length() * 3;
+			}
+			if (lineChars > 1 && lineChars + addChars > PACKED_LINE_LIMIT) {
+				sb.append("\" +\n\t\"");
+				lineChars = 1;
+			}
+			if (i > 0) {
+				sb.append("\\u0000");
+				lineChars += 6;
+			}
+			if (inner != null) {
+				sb.append(inner);
+				lineChars += inner.length();
+			}
+		}
+		sb.append('"');
+		return sb.toString();
+	}
+
+	private static boolean containsNulEscape(String inner) {
+		for (int i = 0, len = inner.length(); i < len; i++) {
+			char c = inner.charAt(i);
+			if (c == '\0') {
+				return true;
+			}
+			if (c == '\\' && i + 1 < len) {
+				char next = inner.charAt(i + 1);
+				if (next == '0') {
+					return true;
+				}
+				if (next == 'u') {
+					int j = i + 2;
+					while (j < len && inner.charAt(j) == 'u') {
+						j++;
+					}
+					if (j + 3 < len
+						&& inner.charAt(j) == '0' && inner.charAt(j + 1) == '0'
+						&& inner.charAt(j + 2) == '0' && inner.charAt(j + 3) == '0') {
+						return true;
+					}
+				}
+				i++;
+			}
+		}
+		return false;
 	}
 
 	protected static List<String> translateTokenStringsToTarget(String[] tokenStrings, OutputModelFactory factory) {

@@ -26,9 +26,10 @@ public class StarBlock extends Loop {
 		loopBackStateNumber = star.loopBackState.stateNumber;
 		decision = star.decision;
 		// Keep raw adaptivePredict loop when force_atn is active for diagnostics/tests.
-		candidateSingleTokenMatch = factory.getGrammar().tool.force_atn
-			? null
-			: extractSingleTokenMatch(alts);
+		candidateSingleTokenMatch = !factory.getGrammar().tool.force_atn
+				&& factory.getGenerator().getTarget().supportsCompactSingleTokenStarLoop()
+			? extractSingleTokenMatch(alts)
+			: null;
 	}
 
 	/**

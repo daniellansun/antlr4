@@ -357,7 +357,6 @@ public class Array2DHashSet<T> implements Set<T> {
 				}
 
 				j++;
-				newsize++;
 			}
 
 			newsize += j;

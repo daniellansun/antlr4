@@ -11,6 +11,12 @@ import org.antlr.v4.codegen.model.decl.CodeBlock;
 
 /** Contains Rewrite block (usually as last op) */
 public class CodeBlockForAlt extends CodeBlock {
+	/**
+	 * {@code true} when Java codegen can safely omit the redundant outer
+	 * {@code { ... }} braces around this alternative block (already enclosed
+	 * by a braced construct or provably local-variable-free inside a switch).
+	 */
+	public boolean omitBraces;
 
 	public CodeBlockForAlt(OutputModelFactory factory) {
 		super(factory);

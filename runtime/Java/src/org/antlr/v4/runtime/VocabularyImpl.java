@@ -180,4 +180,27 @@ public class VocabularyImpl implements Vocabulary {
 
 		return Integer.toString(tokenType);
 	}
+
+	/**
+	 * Builds the deprecated {@code tokenNames} array from {@code vocabulary}
+	 * using the historical precedence: literal name, else symbolic name, else
+	 * {@code "<INVALID>"}.
+	 *
+	 * @param vocabulary the recognizer vocabulary
+	 * @param length number of token-name slots (typically {@code _SYMBOLIC_NAMES.length})
+	 * @return populated token-name array
+	 * @since 4.13.2.20
+	 */
+	@NotNull
+	public static String[] buildTokenNames(@NotNull Vocabulary vocabulary, int length) {
+		String[] names = new String[length];
+		for (int i = 0; i < length; i++) {
+			String name = vocabulary.getLiteralName(i);
+			if (name == null) {
+				name = vocabulary.getSymbolicName(i);
+			}
+			names[i] = name != null ? name : "<INVALID>";
+		}
+		return names;
+	}
 }

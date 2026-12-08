@@ -6,13 +6,13 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.ObjectObjectIdentityHashMap;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.misc.AbstractEqualityComparator;
 import org.antlr.v4.runtime.misc.FlexibleHashMap;
 import org.antlr.v4.runtime.misc.MurmurHash;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,18 +72,30 @@ public abstract class PredictionContext {
 	}
 
 	protected static int calculateHashCode(PredictionContext[] parents, int[] returnStates) {
+		return calculateHashCode(parents, returnStates, parents.length);
+	}
+
+	static int calculateHashCodePair(PredictionContext p0, int r0, PredictionContext p1, int r1) {
+		int hash = MurmurHash.initialize(INITIAL_HASH);
+		hash = MurmurHash.update(hash, p0);
+		hash = MurmurHash.update(hash, p1);
+		hash = MurmurHash.update(hash, r0);
+		hash = MurmurHash.update(hash, r1);
+		return MurmurHash.finish(hash, 4);
+	}
+
+	static int calculateHashCode(PredictionContext[] parents, int[] returnStates, int count) {
 		int hash = MurmurHash.initialize(INITIAL_HASH);
 
-		for (PredictionContext parent : parents) {
-			hash = MurmurHash.update(hash, parent);
+		for (int i = 0; i < count; i++) {
+			hash = MurmurHash.update(hash, parents[i]);
 		}
 
-		for (int returnState : returnStates) {
-			hash = MurmurHash.update(hash, returnState);
+		for (int i = 0; i < count; i++) {
+			hash = MurmurHash.update(hash, returnStates[i]);
 		}
 
-		hash = MurmurHash.finish(hash, 2 * parents.length);
-		return hash;
+		return MurmurHash.finish(hash, 2 * count);
 	}
 
 	public abstract int size();
@@ -145,15 +157,35 @@ public abstract class PredictionContext {
 
 		final int context0size = context0.size();
 		final int context1size = context1.size();
-		if (context0size == 1 && context1size == 1 && context0.getReturnState(0) == context1.getReturnState(0)) {
-			PredictionContext merged = contextCache.join(context0.getParent(0), context1.getParent(0));
-			if (merged == context0.getParent(0)) {
-				return context0;
-			} else if (merged == context1.getParent(0)) {
-				return context1;
-			} else {
-				return merged.getChild(context0.getReturnState(0));
+		if (context0size == 1 && context1size == 1) {
+			final int r0 = context0.getReturnState(0);
+			final int r1 = context1.getReturnState(0);
+			if (r0 == r1) {
+				PredictionContext merged = contextCache.join(context0.getParent(0), context1.getParent(0));
+				if (merged == context0.getParent(0)) {
+					return context0;
+				}
+				if (merged == context1.getParent(0)) {
+					return context1;
+				}
+				return contextCache.getAsCachedSingleton(merged, r0);
 			}
+			if (r0 < r1) {
+				return contextCache.getAsCachedPair(context0.getParent(0), r0, context1.getParent(0), r1);
+			}
+			return contextCache.getAsCachedPair(context1.getParent(0), r1, context0.getParent(0), r0);
+		}
+
+		// Fast path for Array + Singleton (or Singleton + Array): avoids
+		// allocating temporary merge arrays when the singleton is absorbed
+		// by the array, and shares immutable returnStates when updating in place.
+		if (context1size == 1 && context0.getClass() == ArrayPredictionContext.class
+			&& context1.getClass() == SingletonPredictionContext.class) {
+			return joinArrayAndSingleton((ArrayPredictionContext) context0, (SingletonPredictionContext) context1, contextCache);
+		}
+		if (context0size == 1 && context1.getClass() == ArrayPredictionContext.class
+			&& context0.getClass() == SingletonPredictionContext.class) {
+			return joinArrayAndSingleton((ArrayPredictionContext) context1, (SingletonPredictionContext) context0, contextCache);
 		}
 
 		int count = 0;
@@ -167,10 +199,13 @@ public abstract class PredictionContext {
 			final int context0ReturnState = context0.getReturnState(leftIndex);
 			final int context1ReturnState = context1.getReturnState(rightIndex);
 			if (context0ReturnState == context1ReturnState) {
-				parentsList[count] = contextCache.join(context0.getParent(leftIndex), context1.getParent(rightIndex));
+				PredictionContext lp = context0.getParent(leftIndex);
+				PredictionContext rp = context1.getParent(rightIndex);
+				PredictionContext merged = (lp == rp) ? lp : contextCache.join(lp, rp);
+				parentsList[count] = merged;
 				returnStatesList[count] = context0ReturnState;
-				canReturnLeft = canReturnLeft && parentsList[count] == context0.getParent(leftIndex);
-				canReturnRight = canReturnRight && parentsList[count] == context1.getParent(rightIndex);
+				canReturnLeft = canReturnLeft && merged == lp;
+				canReturnRight = canReturnRight && merged == rp;
 				leftIndex++;
 				rightIndex++;
 			}
@@ -181,16 +216,13 @@ public abstract class PredictionContext {
 				leftIndex++;
 			}
 			else {
-				assert context1ReturnState < context0ReturnState;
 				parentsList[count] = context1.getParent(rightIndex);
 				returnStatesList[count] = context1ReturnState;
 				canReturnLeft = false;
 				rightIndex++;
 			}
-
 			count++;
 		}
-
 		while (leftIndex < context0size) {
 			parentsList[count] = context0.getParent(leftIndex);
 			returnStatesList[count] = context0.getReturnState(leftIndex);
@@ -198,7 +230,6 @@ public abstract class PredictionContext {
 			canReturnRight = false;
 			count++;
 		}
-
 		while (rightIndex < context1size) {
 			parentsList[count] = context1.getParent(rightIndex);
 			returnStatesList[count] = context1.getReturnState(rightIndex);
@@ -206,29 +237,53 @@ public abstract class PredictionContext {
 			canReturnLeft = false;
 			count++;
 		}
-
 		if (canReturnLeft) {
 			return context0;
 		}
-		else if (canReturnRight) {
+		if (canReturnRight) {
 			return context1;
 		}
-
-		if (count < parentsList.length) {
-			parentsList = Arrays.copyOf(parentsList, count);
-			returnStatesList = Arrays.copyOf(returnStatesList, count);
-		}
-
-		if (parentsList.length == 0) {
-			// if one of them was EMPTY_LOCAL, it would be empty and handled at the beginning of the method
+		if (count == 0) {
 			return EMPTY_FULL;
 		}
-		else if (parentsList.length == 1) {
-			return new SingletonPredictionContext(parentsList[0], returnStatesList[0]);
+		return count == 1
+			? contextCache.getAsCachedSingleton(parentsList[0], returnStatesList[0])
+			: contextCache.getAsCachedArray(parentsList, returnStatesList, count);
+	}
+
+	private static PredictionContext joinArrayAndSingleton(@NotNull ArrayPredictionContext arr,
+														   @NotNull SingletonPredictionContext single,
+														   @NotNull PredictionContextCache contextCache)
+	{
+		final int r = single.returnState;
+		final PredictionContext sp = single.parent;
+		final int[] rs = arr.returnStates;
+		final int idx = ArrayPredictionContext.findReturnState(rs, r);
+		if (idx >= 0) {
+			PredictionContext ap = arr.parents[idx];
+			PredictionContext merged = (ap == sp) ? ap : contextCache.join(ap, sp);
+			if (merged == ap) {
+				return arr;
+			}
+			PredictionContext[] nextParents = arr.parents.clone();
+			nextParents[idx] = merged;
+			return contextCache.getAsCachedArray(nextParents, rs, nextParents.length);
 		}
-		else {
-			return new ArrayPredictionContext(parentsList, returnStatesList);
+		final int ins = -(idx + 1);
+		final int len = rs.length;
+		final PredictionContext[] nextParents = new PredictionContext[len + 1];
+		final int[] nextStates = new int[len + 1];
+		if (ins > 0) {
+			System.arraycopy(arr.parents, 0, nextParents, 0, ins);
+			System.arraycopy(rs, 0, nextStates, 0, ins);
 		}
+		nextParents[ins] = sp;
+		nextStates[ins] = r;
+		if (ins < len) {
+			System.arraycopy(arr.parents, ins, nextParents, ins + 1, len - ins);
+			System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
+		}
+		return contextCache.getAsCachedArray(nextParents, nextStates, len + 1);
 	}
 
 	public static boolean isEmptyLocal(PredictionContext context) {
@@ -303,28 +358,65 @@ public abstract class PredictionContext {
 	 * Package-private fast path for {@link ATN#getCachedContext(PredictionContext)}
 	 * after an initial {@code isEmpty()} and {@code contextCache.get(context)}
 	 * check has missed. Walks pure {@link SingletonPredictionContext} chains
-	 * iteratively without allocating a visited map, and allocates an internal
-	 * HPPC {@link ObjectObjectIdentityHashMap} (never exposed on any public or
-	 * protected signature) only if an {@link ArrayPredictionContext} is reached.
+	 * iteratively without allocating a visited map, and uses an internal
+	 * {@link ContextIdentityMap} only if an {@link ArrayPredictionContext} is reached.
 	 */
 	static PredictionContext getCachedContextInternal(
 		@NotNull PredictionContext context,
+		@NotNull ConcurrentContextInterner contextCache)
+	{
+		return getCachedContextInternal(context, contextCache, null);
+	}
+
+	static PredictionContext getCachedContextInternal(
+		@NotNull PredictionContext context,
 		@NotNull ConcurrentMap<PredictionContext, PredictionContext> contextCache)
+	{
+		if (context.isEmpty()) {
+			return context;
+		}
+		PredictionContext existing = contextCache.get(context);
+		if (existing != null) {
+			return existing;
+		}
+		return getCachedContext(context, contextCache, new IdentityHashMap());
+	}
+
+	/**
+	 * Variant accepting an optional caller-owned {@link ContextIdentityMap} so
+	 * {@link ATNConfigSet#optimizeConfigs} shares memoization across sibling configs.
+	 */
+	static PredictionContext getCachedContextInternal(
+		@NotNull PredictionContext context,
+		@NotNull ConcurrentContextInterner contextCache,
+		@Nullable ContextIdentityMap sharedVisited)
 	{
 		if (context instanceof SingletonPredictionContext) {
 			SingletonPredictionContext head = (SingletonPredictionContext) context;
 			PredictionContext parent = head.parent;
 			if (parent.isEmpty()) {
-				PredictionContext existing = contextCache.putIfAbsent(head, head);
-				return existing != null ? existing : head;
+				PredictionContext canonical = contextCache.internAfterMiss(head);
+				if (sharedVisited != null) {
+					sharedVisited.put(head, canonical);
+				}
+				return canonical;
 			}
-			PredictionContext hit = contextCache.get(parent);
+			PredictionContext hit = sharedVisited != null ? sharedVisited.get(parent) : null;
+			if (hit == null) {
+				hit = contextCache.get(parent);
+				if (hit != null && sharedVisited != null) {
+					sharedVisited.put(parent, hit);
+				}
+			}
 			if (hit != null) {
 				PredictionContext candidate = hit == parent
 					? head
 					: new SingletonPredictionContext(hit, head.returnState);
-				PredictionContext existing = contextCache.putIfAbsent(candidate, candidate);
-				return existing != null ? existing : candidate;
+				PredictionContext canonical = contextCache.internAfterMiss(candidate);
+				if (sharedVisited != null) {
+					sharedVisited.put(head, canonical);
+				}
+				return canonical;
 			}
 			// Walk pure singleton chain iteratively without allocating a visited map.
 			SingletonPredictionContext[] chain = new SingletonPredictionContext[8];
@@ -338,8 +430,8 @@ public abstract class PredictionContext {
 					break;
 				}
 				if (!(cur instanceof SingletonPredictionContext)) {
-					canonicalParent = getCachedContextHppc(cur, contextCache,
-						new ObjectObjectIdentityHashMap<PredictionContext, PredictionContext>(8));
+					ContextIdentityMap visited = sharedVisited != null ? sharedVisited : new ContextIdentityMap(8);
+					canonicalParent = getCachedContextHppcMissed(cur, contextCache, visited);
 					break;
 				}
 				SingletonPredictionContext sc = (SingletonPredictionContext) cur;
@@ -352,8 +444,16 @@ public abstract class PredictionContext {
 					canonicalParent = next;
 					break;
 				}
-				PredictionContext cachedNext = contextCache.get(next);
+				PredictionContext cachedNext = sharedVisited != null ? sharedVisited.get(next) : null;
 				if (cachedNext != null) {
+					canonicalParent = cachedNext;
+					break;
+				}
+				cachedNext = contextCache.get(next);
+				if (cachedNext != null) {
+					if (sharedVisited != null) {
+						sharedVisited.put(next, cachedNext);
+					}
 					canonicalParent = cachedNext;
 					break;
 				}
@@ -365,19 +465,21 @@ public abstract class PredictionContext {
 				PredictionContext candidate = canonicalParent == node.parent
 					? node
 					: new SingletonPredictionContext(canonicalParent, node.returnState);
-				PredictionContext existing = contextCache.putIfAbsent(candidate, candidate);
-				canonicalParent = existing != null ? existing : candidate;
+				canonicalParent = contextCache.internAfterMiss(candidate);
+				if (sharedVisited != null) {
+					sharedVisited.put(node, canonicalParent);
+				}
 			}
 			return canonicalParent;
 		}
-		return getCachedContextHppc(context, contextCache,
-			new ObjectObjectIdentityHashMap<PredictionContext, PredictionContext>(8));
+		ContextIdentityMap visited = sharedVisited != null ? sharedVisited : new ContextIdentityMap(8);
+		return getCachedContextHppcMissed(context, contextCache, visited);
 	}
 
 	private static PredictionContext getCachedContextHppc(
 		@NotNull PredictionContext context,
-		@NotNull ConcurrentMap<PredictionContext, PredictionContext> contextCache,
-		@NotNull ObjectObjectIdentityHashMap<PredictionContext, PredictionContext> visited)
+		@NotNull ConcurrentContextInterner contextCache,
+		@NotNull ContextIdentityMap visited)
 	{
 		if (context.isEmpty()) {
 			return context;
@@ -394,27 +496,66 @@ public abstract class PredictionContext {
 			return existing;
 		}
 
+		return getCachedContextHppcMissed(context, contextCache, visited);
+	}
+
+	private static PredictionContext getCachedContextHppcMissed(
+		@NotNull PredictionContext context,
+		@NotNull ConcurrentContextInterner contextCache,
+		@NotNull ContextIdentityMap visited)
+	{
+		if (context instanceof SingletonPredictionContext) {
+			SingletonPredictionContext sc = (SingletonPredictionContext) context;
+			PredictionContext origParent = sc.parent;
+			PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
+			PredictionContext candidate = (parent == origParent)
+				? sc
+				: new SingletonPredictionContext(parent, sc.returnState);
+			PredictionContext canonical = contextCache.internAfterMiss(candidate);
+			visited.put(context, canonical);
+			if (candidate != context) {
+				visited.put(candidate, canonical);
+			}
+			return canonical;
+		}
+
 		boolean changed = false;
 		final int size = context.size();
 		PredictionContext[] parents = null;
-		for (int i = 0; i < size; i++) {
-			PredictionContext origParent = context.getParent(i);
-			PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
-			if (changed || parent != origParent) {
-				if (!changed) {
-					parents = new PredictionContext[size];
-					for (int j = 0; j < size; j++) {
-						parents[j] = context.getParent(j);
+		if (context instanceof ArrayPredictionContext) {
+			ArrayPredictionContext apc = (ArrayPredictionContext) context;
+			PredictionContext[] origParents = apc.parents;
+			for (int i = 0; i < size; i++) {
+				PredictionContext origParent = origParents[i];
+				PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
+				if (changed || parent != origParent) {
+					if (!changed) {
+						parents = origParents.clone();
+						changed = true;
 					}
-					changed = true;
+					parents[i] = parent;
 				}
-				parents[i] = parent;
+			}
+		}
+		else {
+			for (int i = 0; i < size; i++) {
+				PredictionContext origParent = context.getParent(i);
+				PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
+				if (changed || parent != origParent) {
+					if (!changed) {
+						parents = new PredictionContext[size];
+						for (int j = 0; j < size; j++) {
+							parents[j] = context.getParent(j);
+						}
+						changed = true;
+					}
+					parents[i] = parent;
+				}
 			}
 		}
 
 		if (!changed) {
-			existing = contextCache.putIfAbsent(context, context);
-			PredictionContext canonical = existing != null ? existing : context;
+			PredictionContext canonical = contextCache.internAfterMiss(context);
 			visited.put(context, canonical);
 			return canonical;
 		}
@@ -428,8 +569,7 @@ public abstract class PredictionContext {
 			updated = new ArrayPredictionContext(parents, arrayPredictionContext.returnStates, context.cachedHashCode);
 		}
 
-		existing = contextCache.putIfAbsent(updated, updated);
-		PredictionContext canonical = existing != null ? existing : updated;
+		PredictionContext canonical = contextCache.internAfterMiss(updated);
 		visited.put(updated, canonical);
 		visited.put(context, canonical);
 		return canonical;
@@ -470,7 +610,7 @@ public abstract class PredictionContext {
 		List<String> result = new ArrayList<>();
 
 		outer:
-		for (int perm = 0; ; perm++) {
+		for (long perm = 0L; ; perm++) {
 			int offset = 0;
 			boolean last = true;
 			PredictionContext p = this;
@@ -479,14 +619,18 @@ public abstract class PredictionContext {
 			localBuffer.append("[");
 			while ( !p.isEmpty() && p != stop ) {
 				int index = 0;
-				if (p.size() > 0) {
+				if (p.size() > 1) {
 					int bits = 1;
 					while ((1 << bits) < p.size()) {
 						bits++;
 					}
-
-					int mask = (1 << bits) - 1;
-					index = (perm >> offset) & mask;
+					if (offset + bits > 63) {
+						// Exceeds permutation bit width; stop enumeration safely instead of wrapping.
+						last = true;
+						break;
+					}
+					long mask = (1L << bits) - 1L;
+					index = (int) ((perm >>> offset) & mask);
 					last &= index >= p.size() - 1;
 					if (index >= p.size()) {
 						continue outer;

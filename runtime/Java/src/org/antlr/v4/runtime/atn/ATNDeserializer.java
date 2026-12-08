@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import com.carrotsearch.hppc.LongHashSet;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.Interval;
@@ -14,19 +15,14 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
-import org.antlr.v4.runtime.misc.Tuple3;
 
 import java.io.InvalidClassException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Deque;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -84,6 +80,9 @@ public class ATNDeserializer {
 		SERIALIZED_UUID = ADDED_UNICODE_SMP;
 	}
 
+	private static final ATNType[] ATN_TYPES = ATNType.values();
+	private static final LexerActionType[] LEXER_ACTION_TYPES = LexerActionType.values();
+
 	interface UnicodeDeserializer {
 		// Wrapper for readInt() or readInt32()
 		int readUnicode(char[] data, int p);
@@ -98,33 +97,32 @@ public class ATNDeserializer {
 		UNICODE_SMP
 	}
 
+	private static final UnicodeDeserializer BMP_DESERIALIZER = new UnicodeDeserializer() {
+		@Override
+		public int readUnicode(char[] data, int p) {
+			return toInt(data[p]);
+		}
+
+		@Override
+		public int size() {
+			return 1;
+		}
+	};
+
+	private static final UnicodeDeserializer SMP_DESERIALIZER = new UnicodeDeserializer() {
+		@Override
+		public int readUnicode(char[] data, int p) {
+			return toInt32(data, p);
+		}
+
+		@Override
+		public int size() {
+			return 2;
+		}
+	};
+
 	static UnicodeDeserializer getUnicodeDeserializer(UnicodeDeserializingMode mode) {
-		if (mode == UnicodeDeserializingMode.UNICODE_BMP) {
-			return new UnicodeDeserializer() {
-				@Override
-				public int readUnicode(char[] data, int p) {
-					return toInt(data[p]);
-				}
-
-				@Override
-				public int size() {
-					return 1;
-				}
-			};
-		}
-		else {
-			return new UnicodeDeserializer() {
-				@Override
-				public int readUnicode(char[] data, int p) {
-					return toInt32(data, p);
-				}
-
-				@Override
-				public int size() {
-					return 2;
-				}
-			};
-		}
+		return mode == UnicodeDeserializingMode.UNICODE_BMP ? BMP_DESERIALIZER : SMP_DESERIALIZER;
 	}
 
 	@NotNull
@@ -219,6 +217,9 @@ public class ATNDeserializer {
 		// adjusted because it contains the major version number of the
 		// serialized ATN, which was fixed at 3 at the time the value shifting
 		// was implemented.
+		if (data.length == 0) {
+			throw new IllegalArgumentException("Serialized ATN data is empty.");
+		}
 		for (int i = 1; i < data.length; i++) {
 			data[i] = (char)(data[i] - 2);
 		}
@@ -230,6 +231,9 @@ public class ATNDeserializer {
 			throw new UnsupportedOperationException(new InvalidClassException(ATN.class.getName(), reason));
 		}
 
+		if (data.length < 12) {
+			throw new IllegalArgumentException("Serialized ATN data is truncated (length " + data.length + ").");
+		}
 		UUID uuid = toUUID(data, p);
 		p += 8;
 		if (!SUPPORTED_UUIDS.contains(uuid)) {
@@ -239,7 +243,11 @@ public class ATNDeserializer {
 
 		boolean supportsLexerActions = isFeatureSupported(ADDED_LEXER_ACTIONS, uuid);
 
-		ATNType grammarType = ATNType.values()[toInt(data[p++])];
+		int grammarTypeOrdinal = toInt(data[p++]);
+		if (grammarTypeOrdinal >= ATN_TYPES.length) {
+			throw new IllegalArgumentException("Invalid ATN grammar type ordinal: " + grammarTypeOrdinal);
+		}
+		ATNType grammarType = ATN_TYPES[grammarTypeOrdinal];
 		int maxTokenType = toInt(data[p++]);
 		ATN atn = new ATN(grammarType, maxTokenType);
 
@@ -249,6 +257,9 @@ public class ATNDeserializer {
 		List<Tuple2<LoopEndState, Integer>> loopBackStateNumbers = new ArrayList<>();
 		List<Tuple2<BlockStartState, Integer>> endStateNumbers = new ArrayList<>();
 		int nstates = toInt(data[p++]);
+		if (atn.states instanceof ArrayList) {
+			((ArrayList<ATNState>) atn.states).ensureCapacity(nstates);
+		}
 		for (int i=0; i<nstates; i++) {
 			int stype = toInt(data[p++]);
 			// ignore bad type of states
@@ -387,19 +398,19 @@ public class ATNDeserializer {
 			int arg2 = toInt(data[p+4]);
 			int arg3 = toInt(data[p+5]);
 			Transition trans = edgeFactory(atn, ttype, src, trg, arg1, arg2, arg3, sets);
-//			System.out.println("EDGE "+trans.getClass().getSimpleName()+" "+
-//							   src+"->"+trg+
-//					   " "+Transition.serializationNames[ttype]+
-//					   " "+arg1+","+arg2+","+arg3);
 			ATNState srcState = atn.states.get(src);
 			srcState.addTransition(trans);
 			p += 6;
 		}
 
 		// edges for rule stop states can be derived, so they aren't serialized
-		// Map rule stop state -> return state -> outermost precedence return
-		Set<Tuple3<Integer, Integer, Integer>> returnTransitions = new LinkedHashSet<>();
+		// Deduplicate (targetRuleIndex, followStateNumber, outermostPrecedenceReturnFlag)
+		// using private primitive HPPC LongHashSet while preserving discovery order.
+		LongHashSet seenReturnTransitions = new LongHashSet();
 		for (ATNState state : atn.states) {
+			if (state == null) {
+				continue;
+			}
 			boolean returningToLeftFactored = state.ruleIndex >= 0 && atn.ruleToStartState[state.ruleIndex].leftFactored;
 			for (int i = 0; i < state.getNumberOfTransitions(); i++) {
 				Transition t = state.transition(i);
@@ -408,29 +419,32 @@ public class ATNDeserializer {
 				}
 
 				RuleTransition ruleTransition = (RuleTransition)t;
-				boolean returningFromLeftFactored = atn.ruleToStartState[ruleTransition.target.ruleIndex].leftFactored;
+				int targetRuleIndex = ruleTransition.target.ruleIndex;
+				boolean returningFromLeftFactored = atn.ruleToStartState[targetRuleIndex].leftFactored;
 				if (!returningFromLeftFactored && returningToLeftFactored) {
 					continue;
 				}
 
 				int outermostPrecedenceReturn = -1;
-				if (atn.ruleToStartState[ruleTransition.target.ruleIndex].isPrecedenceRule) {
-					if (ruleTransition.precedence == 0) {
-						outermostPrecedenceReturn = ruleTransition.target.ruleIndex;
-					}
+				if (atn.ruleToStartState[targetRuleIndex].isPrecedenceRule && ruleTransition.precedence == 0) {
+					outermostPrecedenceReturn = targetRuleIndex;
 				}
 
-				returnTransitions.add(Tuple.create(ruleTransition.target.ruleIndex, ruleTransition.followState.stateNumber, outermostPrecedenceReturn));
+				int followStateNumber = ruleTransition.followState.stateNumber;
+				long key = (((long) targetRuleIndex) << 33)
+					| (((long) followStateNumber & 0xFFFFFFFFL) << 1)
+					| (outermostPrecedenceReturn >= 0 ? 1L : 0L);
+				if (seenReturnTransitions.add(key)) {
+					EpsilonTransition transition = new EpsilonTransition(ruleTransition.followState, outermostPrecedenceReturn);
+					atn.ruleToStopState[targetRuleIndex].addTransition(transition);
+				}
 			}
 		}
 
-		// Add all elements from returnTransitions to the ATN
-		for (Tuple3<Integer, Integer, Integer> returnTransition : returnTransitions) {
-			EpsilonTransition transition = new EpsilonTransition(atn.states.get(returnTransition.getItem2()), returnTransition.getItem3());
-			atn.ruleToStopState[returnTransition.getItem1()].addTransition(transition);
-		}
-
 		for (ATNState state : atn.states) {
+			if (state == null) {
+				continue;
+			}
 			if (state instanceof BlockStartState) {
 				// we need to know the end state to set its start state
 				if (((BlockStartState)state).endState == null) {
@@ -483,7 +497,11 @@ public class ATNDeserializer {
 			if (supportsLexerActions) {
 				atn.lexerActions = new LexerAction[toInt(data[p++])];
 				for (int i = 0; i < atn.lexerActions.length; i++) {
-					LexerActionType actionType = LexerActionType.values()[toInt(data[p++])];
+					int actionOrdinal = toInt(data[p++]);
+					if (actionOrdinal >= LEXER_ACTION_TYPES.length) {
+						throw new IllegalArgumentException("Invalid LexerActionType ordinal: " + actionOrdinal);
+					}
+					LexerActionType actionType = LEXER_ACTION_TYPES[actionOrdinal];
 					int data1 = toInt(data[p++]);
 					if (data1 == 0xFFFF) {
 						data1 = -1;
@@ -505,6 +523,9 @@ public class ATNDeserializer {
 				// form, which is the index of a LexerCustomAction
 				List<LexerAction> legacyLexerActions = new ArrayList<>();
 				for (ATNState state : atn.states) {
+					if (state == null) {
+						continue;
+					}
 					for (int i = 0; i < state.getNumberOfTransitions(); i++) {
 						Transition transition = state.transition(i);
 						if (!(transition instanceof ActionTransition)) {
@@ -623,6 +644,7 @@ public class ATNDeserializer {
 				// reverify after modification
 				verifyATN(atn);
 			}
+			atn.ensureLl1Dense(atn.decisionToState.size());
 		}
 
 		if (deserializationOptions.isOptimize()) {
@@ -699,11 +721,7 @@ public class ATNDeserializer {
 	 * @param atn The ATN.
 	 */
 	protected void markPrecedenceDecisions(@NotNull ATN atn) {
-		// Map rule index -> precedence decision for that rule (cold path: ATN
-		// deserialization). Keep JDK collections here; primitive maps are
-		// reserved for prediction hot paths.
-		Map<Integer, StarLoopEntryState> rulePrecedenceDecisions =
-			new HashMap<>();
+		StarLoopEntryState[] rulePrecedenceDecisions = new StarLoopEntryState[atn.ruleToStartState.length];
 
 		for (ATNState state : atn.states) {
 			if (!(state instanceof StarLoopEntryState)) {
@@ -718,9 +736,10 @@ public class ATNDeserializer {
 				ATNState maybeLoopEndState = state.transition(state.getNumberOfTransitions() - 1).target;
 				if (maybeLoopEndState instanceof LoopEndState) {
 					if (maybeLoopEndState.epsilonOnlyTransitions && maybeLoopEndState.transition(0).target instanceof RuleStopState) {
-						rulePrecedenceDecisions.put(state.ruleIndex, (StarLoopEntryState)state);
-						((StarLoopEntryState)state).precedenceRuleDecision = true;
-						((StarLoopEntryState)state).precedenceLoopbackStates = new BitSet(atn.states.size());
+						StarLoopEntryState loopEntry = (StarLoopEntryState) state;
+						rulePrecedenceDecisions[state.ruleIndex] = loopEntry;
+						loopEntry.precedenceRuleDecision = true;
+						loopEntry.precedenceLoopbackStates = new BitSet(atn.states.size());
 					}
 				}
 			}
@@ -728,8 +747,12 @@ public class ATNDeserializer {
 
 		// After marking precedence decisions, we go back through and fill in
 		// StarLoopEntryState.precedenceLoopbackStates.
-		for (Map.Entry<Integer, StarLoopEntryState> precedenceDecision : rulePrecedenceDecisions.entrySet()) {
-			for (Transition transition : atn.ruleToStopState[precedenceDecision.getKey()].transitions) {
+		for (int ruleIndex = 0; ruleIndex < rulePrecedenceDecisions.length; ruleIndex++) {
+			StarLoopEntryState loopEntry = rulePrecedenceDecisions[ruleIndex];
+			if (loopEntry == null) {
+				continue;
+			}
+			for (Transition transition : atn.ruleToStopState[ruleIndex].transitions) {
 				if (transition.getSerializationType() != Transition.EPSILON) {
 					continue;
 				}
@@ -739,7 +762,7 @@ public class ATNDeserializer {
 					continue;
 				}
 
-				precedenceDecision.getValue().precedenceLoopbackStates.set(transition.target.stateNumber);
+				loopEntry.precedenceLoopbackStates.set(transition.target.stateNumber);
 			}
 		}
 	}
@@ -816,21 +839,36 @@ public class ATNDeserializer {
 		}
 	}
 
+	private static void replaceOptimizedTransitions(ATNState state, List<Transition> optimizedTransitions) {
+		if (state.isOptimized()) {
+			while (state.getNumberOfOptimizedTransitions() > 0) {
+				state.removeOptimizedTransition(state.getNumberOfOptimizedTransitions() - 1);
+			}
+		}
+		for (int i = 0, n = optimizedTransitions.size(); i < n; i++) {
+			state.addOptimizedTransition(optimizedTransitions.get(i));
+		}
+	}
+
 	private static int inlineSetRules(ATN atn) {
 		int inlinedCalls = 0;
+		final int maxSteps = atn.states.size();
 
 		Transition[] ruleToInlineTransition = new Transition[atn.ruleToStartState.length];
 		for (int i = 0; i < atn.ruleToStartState.length; i++) {
 			RuleStartState startState = atn.ruleToStartState[i];
 			ATNState middleState = startState;
-			while (middleState.onlyHasEpsilonTransitions()
+			int steps = 0;
+			while (middleState != null
+				&& middleState.onlyHasEpsilonTransitions()
 				&& middleState.getNumberOfOptimizedTransitions() == 1
-				&& middleState.getOptimizedTransition(0).getSerializationType() == Transition.EPSILON)
+				&& middleState.getOptimizedTransition(0).getSerializationType() == Transition.EPSILON
+				&& ++steps <= maxSteps)
 			{
 				middleState = middleState.getOptimizedTransition(0).target;
 			}
 
-			if (middleState.getNumberOfOptimizedTransitions() != 1) {
+			if (middleState == null || steps > maxSteps || middleState.getNumberOfOptimizedTransitions() != 1) {
 				continue;
 			}
 
@@ -863,7 +901,7 @@ public class ATNDeserializer {
 
 		for (int stateNumber = 0; stateNumber < atn.states.size(); stateNumber++) {
 			ATNState state = atn.states.get(stateNumber);
-			if (state.ruleIndex < 0) {
+			if (state == null || state.ruleIndex < 0) {
 				continue;
 			}
 
@@ -921,15 +959,7 @@ public class ATNDeserializer {
 			}
 
 			if (optimizedTransitions != null) {
-				if (state.isOptimized()) {
-					while (state.getNumberOfOptimizedTransitions() > 0) {
-						state.removeOptimizedTransition(state.getNumberOfOptimizedTransitions() - 1);
-					}
-				}
-
-				for (Transition transition : optimizedTransitions) {
-					state.addOptimizedTransition(transition);
-				}
+				replaceOptimizedTransitions(state, optimizedTransitions);
 			}
 		}
 
@@ -945,7 +975,7 @@ public class ATNDeserializer {
 
 		nextState:
 		for (ATNState state : atn.states) {
-			if (!state.onlyHasEpsilonTransitions() || state instanceof RuleStopState) {
+			if (state == null || !state.onlyHasEpsilonTransitions() || state instanceof RuleStopState) {
 				continue;
 			}
 
@@ -956,6 +986,7 @@ public class ATNDeserializer {
 				ATNState intermediate = transition.target;
 				if (transition.getSerializationType() != Transition.EPSILON
 					|| ((EpsilonTransition)transition).outermostPrecedenceReturn() != -1
+					|| intermediate == state
 					|| intermediate.getStateType() != ATNState.BASIC
 					|| !intermediate.onlyHasEpsilonTransitions())
 				{
@@ -967,8 +998,11 @@ public class ATNDeserializer {
 				}
 
 				for (int j = 0; j < intermediate.getNumberOfOptimizedTransitions(); j++) {
-					if (intermediate.getOptimizedTransition(j).getSerializationType() != Transition.EPSILON
-						|| ((EpsilonTransition)intermediate.getOptimizedTransition(j)).outermostPrecedenceReturn() != -1)
+					Transition nextTrans = intermediate.getOptimizedTransition(j);
+					if (nextTrans.getSerializationType() != Transition.EPSILON
+						|| ((EpsilonTransition)nextTrans).outermostPrecedenceReturn() != -1
+						|| nextTrans.target == intermediate
+						|| nextTrans.target == state)
 					{
 						if (optimizedTransitions != null) {
 							optimizedTransitions.add(transition);
@@ -993,15 +1027,7 @@ public class ATNDeserializer {
 			}
 
 			if (optimizedTransitions != null) {
-				if (state.isOptimized()) {
-					while (state.getNumberOfOptimizedTransitions() > 0) {
-						state.removeOptimizedTransition(state.getNumberOfOptimizedTransitions() - 1);
-					}
-				}
-
-				for (Transition transition : optimizedTransitions) {
-					state.addOptimizedTransition(transition);
-				}
+				replaceOptimizedTransitions(state, optimizedTransitions);
 			}
 		}
 
@@ -1096,16 +1122,7 @@ public class ATNDeserializer {
 			optimizedTransitions.add(new EpsilonTransition(setOptimizedState));
 
 			removedPaths += decision.getNumberOfOptimizedTransitions() - optimizedTransitions.size();
-
-			if (decision.isOptimized()) {
-				while (decision.getNumberOfOptimizedTransitions() > 0) {
-					decision.removeOptimizedTransition(decision.getNumberOfOptimizedTransitions() - 1);
-				}
-			}
-
-			for (Transition transition : optimizedTransitions) {
-				decision.addOptimizedTransition(transition);
-			}
+			replaceOptimizedTransitions(decision, optimizedTransitions);
 		}
 
 		if (ParserATNSimulator.debug) {
@@ -1116,15 +1133,20 @@ public class ATNDeserializer {
 	}
 
 	private static void identifyTailCalls(ATN atn) {
+		BitSet reachable = new BitSet(atn.states.size());
+		Deque<ATNState> worklist = new ArrayDeque<>();
 		for (ATNState state : atn.states) {
+			if (state == null) {
+				continue;
+			}
 			for (Transition transition : state.transitions) {
 				if (!(transition instanceof RuleTransition)) {
 					continue;
 				}
 
 				RuleTransition ruleTransition = (RuleTransition)transition;
-				ruleTransition.tailCall = testTailCall(atn, ruleTransition, false);
-				ruleTransition.optimizedTailCall = testTailCall(atn, ruleTransition, true);
+				ruleTransition.tailCall = testTailCall(ruleTransition, false, reachable, worklist);
+				ruleTransition.optimizedTailCall = testTailCall(ruleTransition, true, reachable, worklist);
 			}
 
 			if (!state.isOptimized()) {
@@ -1137,13 +1159,15 @@ public class ATNDeserializer {
 				}
 
 				RuleTransition ruleTransition = (RuleTransition)transition;
-				ruleTransition.tailCall = testTailCall(atn, ruleTransition, false);
-				ruleTransition.optimizedTailCall = testTailCall(atn, ruleTransition, true);
+				ruleTransition.tailCall = testTailCall(ruleTransition, false, reachable, worklist);
+				ruleTransition.optimizedTailCall = testTailCall(ruleTransition, true, reachable, worklist);
 			}
 		}
 	}
 
-	private static boolean testTailCall(ATN atn, RuleTransition transition, boolean optimizedPath) {
+	private static boolean testTailCall(RuleTransition transition, boolean optimizedPath,
+										BitSet reachable, Deque<ATNState> worklist)
+	{
 		if (!optimizedPath && transition.tailCall) {
 			return true;
 		}
@@ -1151,8 +1175,8 @@ public class ATNDeserializer {
 			return true;
 		}
 
-		BitSet reachable = new BitSet(atn.states.size());
-		Deque<ATNState> worklist = new ArrayDeque<>();
+		reachable.clear();
+		worklist.clear();
 		worklist.add(transition.followState);
 		while (!worklist.isEmpty()) {
 			ATNState state = worklist.pop();

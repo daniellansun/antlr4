@@ -139,14 +139,15 @@ public class TestCodeGeneration extends BaseTest {
 	@Test public void generatedSetMatchReusesLookaheadToken() throws Exception {
 		String g =
 			"grammar T;\n" +
-			"s : (A | B) ;\n" +
+			"s : (A | B) (A | B | C) ;\n" +
 			"A : 'a' ;\n" +
-			"B : 'b' ;\n";
+			"B : 'b' ;\n" +
+			"C : 'c' ;\n";
 		String source = generateParserSource(g, false);
-		assertTrue("set match must fetch LT(1) once and delegate to inherited _matchSet",
-			source.contains("Token _st = _input.LT(1)"));
-		assertTrue("non-EOF set match must call _matchSet(_st, ...)",
-			source.contains("_matchSet(_st,"));
+		assertTrue("2-token non-EOF set match must delegate to inherited _matchSet2",
+			source.contains("_matchSet2("));
+		assertTrue("3-token non-EOF set match must delegate to inherited _matchSetMask",
+			source.contains("_matchSetMask("));
 		assertFalse("non-EOF set match must not call _matchSetEOF",
 			source.contains("_matchSetEOF("));
 		assertFalse("must not consume() without the looked-up token",
@@ -235,12 +236,15 @@ public class TestCodeGeneration extends BaseTest {
 	@Test public void generatedLabeledSetMatchAssignsLookaheadToken() throws Exception {
 		String g =
 			"grammar T;\n" +
-			"s : t=(A | B) ;\n" +
+			"s : t=(A | B) u=(A | B | C) v=~A ;\n" +
 			"A : 'a' ;\n" +
-			"B : 'b' ;\n";
+			"B : 'b' ;\n" +
+			"C : 'c' ;\n";
 		String source = generateParserSource(g, false);
-		assertTrue(source.contains("t = _matchSet(_st,"));
-		assertTrue(source.contains("Token _st = _input.LT(1)"));
+		assertTrue(source.contains("t = _matchSet2("));
+		assertTrue(source.contains("u = _matchSetMask("));
+		assertTrue(source.contains("v = _matchSet(_st,"));
+		assertTrue(source.contains("Token _st = _lt1("));
 	}
 
 	@Test public void generatedLabeledRecAltDeclaresParentStateCtor() throws Exception {

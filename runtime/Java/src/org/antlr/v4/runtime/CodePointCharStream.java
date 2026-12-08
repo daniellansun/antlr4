@@ -47,6 +47,13 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	}
 
 	/**
+	 * Package-private polymorphic entry into {@link CodePointLexerRunner} so
+	 * switching between BMP and supplementary inputs never triggers repeated
+	 * C2 class-check uncommon-trap deoptimizations in {@code match()}.
+	 */
+	abstract int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0);
+
+	/**
 	 * Returns the UTF-16 encoded text spanning the inclusive code-point range
 	 * {@code [start..stop]}, avoiding an intermediate {@link Interval}
 	 * allocation on hot token and lexer paths.
@@ -72,67 +79,42 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	}
 
 	/**
-	 * Direct {@link String} factory avoiding intermediate
-	 * {@link CodePointBuffer.Builder} / {@link java.nio.ByteBuffer} wrappers
-	 * on the dominant Latin-1 path while preserving exact Unicode widening
-	 * semantics when code points above {@code U+00FF} are encountered.
+	 * Direct {@link String} factory that wraps BMP strings (no high surrogates)
+	 * directly without copying into a {@code byte[]} or {@code char[]} buffer,
+	 * eliminating per-file buffer allocation on both Latin-1 and BMP inputs while
+	 * falling back directly to a single 32-bit {@code int[]} pass when a
+	 * supplementary code point (high surrogate) is present.
 	 */
 	static CodePointCharStream fromString(String s, String sourceName) {
 		final int len = s.length();
-		final byte[] out = new byte[len];
 		int i = 0;
 		final int limit = len - 3;
 		for (; i < limit; i += 4) {
-			char c0 = s.charAt(i);
-			char c1 = s.charAt(i + 1);
-			char c2 = s.charAt(i + 2);
-			char c3 = s.charAt(i + 3);
-			if (((c0 | c1 | c2 | c3) & 0xFF00) != 0) {
-				break;
+			if (((s.charAt(i) | s.charAt(i + 1) | s.charAt(i + 2) | s.charAt(i + 3)) & 0x8000) != 0) {
+				return fromStringNonAscii(s, sourceName, i, len);
 			}
-			out[i] = (byte) c0;
-			out[i + 1] = (byte) c1;
-			out[i + 2] = (byte) c2;
-			out[i + 3] = (byte) c3;
 		}
 		for (; i < len; i++) {
-			char c = s.charAt(i);
-			if ((c & 0xFF00) != 0) {
-				return fromStringNonLatin1(s, sourceName, out, i, len);
+			if ((s.charAt(i) & 0xFC00) == 0xD800) {
+				return fromStringSurrogates(s, sourceName, i, len);
 			}
-			out[i] = (byte) c;
 		}
-		return new CodePoint8BitCharStream(0, len, sourceName, out, 0);
+		return new CodePointStringCharStream(0, len, sourceName, s);
 	}
 
-	private static CodePointCharStream fromStringNonLatin1(String s, String sourceName, byte[] latinPrefix, int splitIndex, int len) {
-		char firstWide = s.charAt(splitIndex);
-		if (!Character.isHighSurrogate(firstWide)) {
-			final char[] out = new char[len];
-			s.getChars(0, len, out, 0);
-			for (int i = splitIndex + 1; i < len; i++) {
-				if (Character.isHighSurrogate(out[i])) {
-					return fromStringSurrogates(s, sourceName, out, i, len);
-				}
+	private static CodePointCharStream fromStringNonAscii(String s, String sourceName, int start, int len) {
+		for (int i = start; i < len; i++) {
+			if ((s.charAt(i) & 0xFC00) == 0xD800) {
+				return fromStringSurrogates(s, sourceName, i, len);
 			}
-			return new CodePoint16BitCharStream(0, len, sourceName, out, 0);
 		}
-		return fromStringSurrogatesFromBytes(s, sourceName, latinPrefix, splitIndex, len);
+		return new CodePointStringCharStream(0, len, sourceName, s);
 	}
 
-	private static CodePointCharStream fromStringSurrogates(String s, String sourceName, char[] bmpPrefix, int splitIndex, int len) {
+	private static CodePointCharStream fromStringSurrogates(String s, String sourceName, int splitIndex, int len) {
 		final int[] out = new int[len];
 		for (int i = 0; i < splitIndex; i++) {
-			out[i] = bmpPrefix[i];
-		}
-		int outIdx = appendCodePoints(s, splitIndex, len, out, splitIndex);
-		return new CodePoint32BitCharStream(0, outIdx, sourceName, out, 0);
-	}
-
-	private static CodePointCharStream fromStringSurrogatesFromBytes(String s, String sourceName, byte[] latinPrefix, int splitIndex, int len) {
-		final int[] out = new int[len];
-		for (int i = 0; i < splitIndex; i++) {
-			out[i] = latinPrefix[i] & 0xFF;
+			out[i] = s.charAt(i);
 		}
 		int outIdx = appendCodePoints(s, splitIndex, len, out, splitIndex);
 		return new CodePoint32BitCharStream(0, outIdx, sourceName, out, 0);
@@ -288,21 +270,99 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		return true;
 	}
 
+	/** Return the UTF-16 encoded string for the given interval. */
+	@Override
+	public final String getText(Interval interval) {
+		return getText(interval.a, interval.b);
+	}
+
+	/** Package-private random-access code point load for cold {@link #laSlow}. */
+	abstract int codePointAt(int index);
+
+	final int laSlow(int i) {
+		if (i < 0) {
+			long offset = (long) position + i;
+			return offset < 0L ? IntStream.EOF : codePointAt((int) offset);
+		}
+		if (i == 0) {
+			return 0;
+		}
+		long offset = (long) position + i - 1L;
+		return offset >= size ? IntStream.EOF : codePointAt((int) offset);
+	}
+
+	// Zero-copy BMP String-backed storage (no high surrogates).
+	static final class CodePointStringCharStream extends CodePointCharStream {
+		final String str;
+
+		private CodePointStringCharStream(int position, int remaining, String name, String str) {
+			super(position, remaining, name);
+			this.str = str;
+		}
+
+		@Override
+		public String getText(int start, int stop) {
+			int startIdx = Math.min(start, size);
+			int len = computeTextLength(start, stop, startIdx, size);
+			if (startIdx < 0 || len < 0 || startIdx > size - len) {
+				throw new StringIndexOutOfBoundsException("start=" + startIdx + ", len=" + len);
+			}
+			if (len == 0) {
+				return "";
+			}
+			if (len == 1) {
+				char c = str.charAt(startIdx);
+				return c < 128 ? ASCII_STRINGS[c] : str.substring(startIdx, startIdx + 1);
+			}
+			if (len == 2 && str.charAt(startIdx) == '\r' && str.charAt(startIdx + 1) == '\n') {
+				return CRLF;
+			}
+			return str.substring(startIdx, startIdx + len);
+		}
+
+		@Override
+		public int LA(int i) {
+			if (i == 1) {
+				int p = position;
+				return p < size ? str.charAt(p) : IntStream.EOF;
+			}
+			return laSlow(i);
+		}
+
+		@Override
+		int codePointAt(int index) {
+			return str.charAt(index);
+		}
+
+		@Override
+		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
+			return CodePointLexerRunner.execString(recog, this, str, interp, mode, ds0);
+		}
+
+		@Override
+		Object getInternalStorage() {
+			final int len = size;
+			for (int i = 0; i < len; i++) {
+				if ((str.charAt(i) & 0xFF00) != 0) {
+					return str.toCharArray();
+				}
+			}
+			byte[] bytes = new byte[len];
+			for (int i = 0; i < len; i++) {
+				bytes[i] = (byte) str.charAt(i);
+			}
+			return bytes;
+		}
+	}
+
 	// 8-bit storage for code points <= U+00FF.
 	static final class CodePoint8BitCharStream extends CodePointCharStream {
 		final byte[] byteArray;
 
 		private CodePoint8BitCharStream(int position, int remaining, String name, byte[] byteArray, int arrayOffset) {
 			super(position, remaining, name);
-			// TODO
 			assert arrayOffset == 0;
 			this.byteArray = byteArray;
-		}
-
-		/** Return the UTF-16 encoded string for the given interval */
-		@Override
-		public String getText(Interval interval) {
-			return getText(interval.a, interval.b);
 		}
 
 		@Override
@@ -341,26 +401,14 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 			return laSlow(i);
 		}
 
-		private int laSlow(int i) {
-			int offset;
-			switch (Integer.signum(i)) {
-				case -1:
-					offset = position + i;
-					if (offset < 0) {
-						return IntStream.EOF;
-					}
-					return byteArray[offset] & 0xFF;
-				case 0:
-					// Undefined
-					return 0;
-				case 1:
-					offset = position + i - 1;
-					if (offset >= size) {
-						return IntStream.EOF;
-					}
-					return byteArray[offset] & 0xFF;
-			}
-			throw new UnsupportedOperationException("Not reached");
+		@Override
+		int codePointAt(int index) {
+			return byteArray[index] & 0xFF;
+		}
+
+		@Override
+		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
+			return CodePointLexerRunner.exec8Bit(recog, this, byteArray, interp, mode, ds0);
 		}
 
 		@Override
@@ -376,14 +424,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		private CodePoint16BitCharStream(int position, int remaining, String name, char[] charArray, int arrayOffset) {
 			super(position, remaining, name);
 			this.charArray = charArray;
-			// TODO
 			assert arrayOffset == 0;
-		}
-
-		/** Return the UTF-16 encoded string for the given interval */
-		@Override
-		public String getText(Interval interval) {
-			return getText(interval.a, interval.b);
 		}
 
 		@Override
@@ -405,12 +446,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 				}
 			}
 
-			// We know there are no surrogates in this
-			// array, since otherwise we would be given a
-			// 32-bit int[] array.
-			//
-			// So, it's safe to treat this as if it were
-			// UTF-16.
+			// No surrogates exist in this array (supplementary code points use 32-bit storage).
 			return new String(charArray, startIdx, len);
 		}
 
@@ -418,31 +454,19 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		public int LA(int i) {
 			if (i == 1) {
 				int p = position;
-				return p < size ? charArray[p] & 0xFFFF : IntStream.EOF;
+				return p < size ? charArray[p] : IntStream.EOF;
 			}
 			return laSlow(i);
 		}
 
-		private int laSlow(int i) {
-			int offset;
-			switch (Integer.signum(i)) {
-				case -1:
-					offset = position + i;
-					if (offset < 0) {
-						return IntStream.EOF;
-					}
-					return charArray[offset] & 0xFFFF;
-				case 0:
-					// Undefined
-					return 0;
-				case 1:
-					offset = position + i - 1;
-					if (offset >= size) {
-						return IntStream.EOF;
-					}
-					return charArray[offset] & 0xFFFF;
-			}
-			throw new UnsupportedOperationException("Not reached");
+		@Override
+		int codePointAt(int index) {
+			return charArray[index];
+		}
+
+		@Override
+		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
+			return CodePointLexerRunner.exec16Bit(recog, this, charArray, interp, mode, ds0);
 		}
 
 		@Override
@@ -458,14 +482,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		private CodePoint32BitCharStream(int position, int remaining, String name, int[] intArray, int arrayOffset) {
 			super(position, remaining, name);
 			this.intArray = intArray;
-			// TODO
 			assert arrayOffset == 0;
-		}
-
-		/** Return the UTF-16 encoded string for the given interval */
-		@Override
-		public String getText(Interval interval) {
-			return getText(interval.a, interval.b);
 		}
 
 		@Override
@@ -486,26 +503,14 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 			return laSlow(i);
 		}
 
-		private int laSlow(int i) {
-			int offset;
-			switch (Integer.signum(i)) {
-				case -1:
-					offset = position + i;
-					if (offset < 0) {
-						return IntStream.EOF;
-					}
-					return intArray[offset];
-				case 0:
-					// Undefined
-					return 0;
-				case 1:
-					offset = position + i - 1;
-					if (offset >= size) {
-						return IntStream.EOF;
-					}
-					return intArray[offset];
-			}
-			throw new UnsupportedOperationException("Not reached");
+		@Override
+		int codePointAt(int index) {
+			return intArray[index];
+		}
+
+		@Override
+		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
+			return CodePointLexerRunner.exec32Bit(recog, this, intArray, interp, mode, ds0);
 		}
 
 		@Override

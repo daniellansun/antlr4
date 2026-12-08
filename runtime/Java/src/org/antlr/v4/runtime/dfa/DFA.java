@@ -13,6 +13,7 @@ import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNType;
+import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.TokensStartState;
@@ -64,6 +65,9 @@ public class DFA {
 	public final ATNState atnStartState;
 
 	private final AtomicInteger nextStateNumber = new AtomicInteger();
+
+	/** Monotonic counter incremented on {@link #clear()} to invalidate auxiliary caches. */
+	private final AtomicInteger clearEpoch = new AtomicInteger();
 
 	/**
 	 * This is the backing field for {@link #getMinDfaEdge()}.
@@ -124,6 +128,10 @@ public class DFA {
 		this(atnStartState, 0);
 	}
 
+	private static final ATNConfigSet EMPTY_READONLY_CONFIGS = new ATNConfigSet().clone(true);
+	private static final EmptyEdgeMap<DFAState> EMPTY_LEXER_EDGES =
+		new EmptyEdgeMap<>(LexerATNSimulator.MIN_DFA_EDGE, LexerATNSimulator.MAX_DFA_EDGE);
+
 	/**
 	 * Constructs a {@link DFA} instance associated with a decision.
 	 *
@@ -137,13 +145,14 @@ public class DFA {
 		if (this.atnStartState.atn.grammarType == ATNType.LEXER) {
 			minDfaEdge = LexerATNSimulator.MIN_DFA_EDGE;
 			maxDfaEdge = LexerATNSimulator.MAX_DFA_EDGE;
+			this.emptyEdgeMap = EMPTY_LEXER_EDGES;
 		}
 		else {
 			minDfaEdge = Token.EOF;
 			maxDfaEdge = atnStartState.atn.maxTokenType;
+			this.emptyEdgeMap = new EmptyEdgeMap<>(minDfaEdge, maxDfaEdge);
 		}
 
-		this.emptyEdgeMap = new EmptyEdgeMap<>(minDfaEdge, maxDfaEdge);
 		this.emptyContextEdgeMap = new EmptyEdgeMap<>(-1, atnStartState.atn.states.size() - 1);
 
 		// Precedence DFAs are associated with the special precedence decision
@@ -157,8 +166,8 @@ public class DFA {
 		if (atnStartState instanceof StarLoopEntryState) {
 			if (((StarLoopEntryState)atnStartState).precedenceRuleDecision) {
 				isPrecedenceDfa = true;
-				this.s0.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), new ATNConfigSet()));
-				this.s0full.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), new ATNConfigSet()));
+				this.s0.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
+				this.s0full.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
 			}
 		}
 
@@ -175,16 +184,27 @@ public class DFA {
 	 * reset {@link #s0}/{@link #s0full} to {@code null}.</p>
 	 */
 	public final void clear() {
+		clearEpoch.incrementAndGet();
 		states.clear();
 		nextStateNumber.set(0);
 		if (precedenceDfa) {
-			s0.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), new ATNConfigSet()));
-			s0full.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), new ATNConfigSet()));
+			s0.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
+			s0full.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
 		}
 		else {
 			s0.set(null);
 			s0full.set(null);
 		}
+	}
+
+	/**
+	 * Returns the monotonic clear generation of this DFA (incremented by every
+	 * {@link #clear()} call).
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final int getClearEpoch() {
+		return clearEpoch.get();
 	}
 
 	/**
@@ -272,6 +292,16 @@ public class DFA {
 	 */
 	public final boolean isPrecedenceDfa() {
 		return precedenceDfa;
+	}
+
+	/**
+	 * Returns {@code true} if {@link #atnStartState} is a {@link DecisionState}
+	 * restricted to SLL prediction ({@link DecisionState#sll}).
+	 *
+	 * @since 4.13.2.20
+	 */
+	public final boolean isSllDecision() {
+		return atnStartState instanceof DecisionState && ((DecisionState) atnStartState).sll;
 	}
 
 	/**
@@ -387,12 +417,15 @@ public class DFA {
 	 * {@link #s0full} instead of materializing {@link DFAState#getEdgeMap()}.</p>
 	 */
 	public boolean isContextSensitive() {
-		if (isPrecedenceDfa()) {
-			DFAState full = s0full.get();
-			return full != null && !full.isEdgesEmpty();
+		if (precedenceDfa) {
+			return isPrecedenceContextSensitive();
 		}
-
 		return s0full.get() != null;
+	}
+
+	private boolean isPrecedenceContextSensitive() {
+		DFAState full = s0full.get();
+		return full != null && !full.isEdgesEmpty();
 	}
 
 	public DFAState addState(DFAState state) {

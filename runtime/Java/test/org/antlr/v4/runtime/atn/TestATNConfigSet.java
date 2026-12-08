@@ -448,23 +448,14 @@ public class TestATNConfigSet {
 		ATNConfigSet set = new ATNConfigSet(1);
 		BasicState state = new BasicState();
 		state.stateNumber = 0;
-		set.add(ATNConfig.create(state, 1, PredictionContext.EMPTY_LOCAL));
-
-		java.lang.reflect.Field configs = ATNConfigSet.class.getDeclaredField("configs");
-		configs.setAccessible(true);
-		@SuppressWarnings("unchecked")
-		final java.util.ArrayList<ATNConfig> original =
-			(java.util.ArrayList<ATNConfig>) configs.get(set);
-		java.util.ArrayList<ATNConfig> forced = new java.util.ArrayList<ATNConfig>(original) {
+		// Force listHash = 31 * 1 + (-6) = 25 so raw ATNConfigSet hash = (5 * 5) ^ 25 = 0 -> stored as 1.
+		ATNConfig forcedHash = new ATNConfig(state, 1, PredictionContext.EMPTY_LOCAL) {
 			@Override
 			public int hashCode() {
-				return 25;
+				return -6;
 			}
 		};
-		configs.set(set, forced);
-		java.lang.reflect.Field cached = ATNConfigSet.class.getDeclaredField("cachedHashCode");
-		cached.setAccessible(true);
-		cached.setInt(set, 0);
+		set.add(forcedHash);
 		assertEquals(1, set.hashCode());
 		assertEquals(1, set.hashCode());
 	}

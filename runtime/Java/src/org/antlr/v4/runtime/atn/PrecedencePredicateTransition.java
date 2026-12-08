@@ -14,10 +14,13 @@ import org.antlr.v4.runtime.misc.NotNull;
  */
 public final class PrecedencePredicateTransition extends AbstractPredicateTransition {
 	public final int precedence;
+	@NotNull
+	private final SemanticContext.PrecedencePredicate predicate;
 
 	public PrecedencePredicateTransition(@NotNull ATNState target, int precedence) {
 		super(target);
 		this.precedence = precedence;
+		this.predicate = SemanticContext.PrecedencePredicate.of(precedence);
 	}
 
 	@Override
@@ -36,7 +39,7 @@ public final class PrecedencePredicateTransition extends AbstractPredicateTransi
 	}
 
 	public SemanticContext.PrecedencePredicate getPredicate() {
-		return new SemanticContext.PrecedencePredicate(precedence);
+		return predicate;
 	}
 
 	@Override

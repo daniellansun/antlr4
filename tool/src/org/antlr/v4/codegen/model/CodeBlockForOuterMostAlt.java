@@ -41,6 +41,23 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 	 * under Tier 2b.
 	 */
 	public int deferredStateNumber;
+	/**
+	 * Tier 2b: {@code true} when this arm belongs to a deferred LL(*)
+	 * {@link AltBlock} rule using {@code _enterDeferredAlt}/{@code _swapOuterAlt}.
+	 */
+	public boolean deferredAltBlock;
+	/**
+	 * Tier 2b: {@code true} when this outermost block wraps a deferred
+	 * left-recursive rule so {@code enterOuterAlt} runs only when
+	 * {@code _localctx != null}.
+	 */
+	public boolean deferredLeftRec;
+
+	/**
+	 * {@code true} when {@code enterOuterAlt(_localctx, 1)} was merged into
+	 * {@code _enter1(...)} in the enclosing rule preamble.
+	 */
+	public boolean mergedOuterAlt1;
 
 	public CodeBlockForOuterMostAlt(OutputModelFactory factory, Alternative alt) {
 		super(factory);

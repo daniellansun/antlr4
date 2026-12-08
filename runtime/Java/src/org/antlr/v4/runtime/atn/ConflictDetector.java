@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import com.carrotsearch.hppc.cursors.LongObjectCursor;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -111,6 +112,7 @@ final class ConflictDetector {
 		final long minAltBit = minAltInMask ? (1L << minAlt) : 0L;
 
 		int stateCount = 0;
+		int firstOtherIdx = -1;
 		boolean sawStopState = false;
 		boolean overflowAlt = !minAltInMask;
 
@@ -120,6 +122,9 @@ final class ConflictDetector {
 			for (int i = 0; i < configCnt; i++) {
 				ATNConfig c = configset.get(i);
 				if (c.getAlt() != minAlt) {
+					if (firstOtherIdx < 0) {
+						firstOtherIdx = i;
+					}
 					continue;
 				}
 				int stateKey = c.getState().getNonStopStateNumber();
@@ -147,7 +152,7 @@ final class ConflictDetector {
 				}
 			}
 
-			if (stateCount == 0) {
+			if (stateCount == 0 || firstOtherIdx < 0) {
 				return null;
 			}
 
@@ -160,17 +165,15 @@ final class ConflictDetector {
 				|| sawStopState;
 			boolean exact = !configset.getDipsIntoOuterContext();
 			boolean needsExactVerify = false;
-			boolean sawOtherAlt = false;
 
 			// Pass 2: check all alt != minAlt configs for missing minAlt states,
 			// context subsumption, per-state alt bitmasks, and exactness.
-			for (int i = 0; i < configCnt; i++) {
+			for (int i = firstOtherIdx; i < configCnt; i++) {
 				ATNConfig c = configset.get(i);
 				int alt = c.getAlt();
 				if (alt == minAlt) {
 					continue;
 				}
-				sawOtherAlt = true;
 				int stateKey = c.getState().getNonStopStateNumber();
 				int slot = mix(stateKey) & mask;
 				PredictionContext minCtx;
@@ -196,9 +199,29 @@ final class ConflictDetector {
 				PredictionContext cCtx = c.getContext();
 				if (cCtx != minCtx) {
 					if (minCtx != PredictionContext.EMPTY_LOCAL) {
-						PredictionContext joined = contextCache.join(minCtx, cCtx);
-						if (joined != minCtx && !minCtx.equals(joined)) {
+						// O(1) non-subsumption pre-checks derived from the
+						// PredictionContext join-semilattice before invoking join().
+						if (cCtx == PredictionContext.EMPTY_LOCAL || minCtx == PredictionContext.EMPTY_FULL) {
 							return null;
+						}
+						if (cCtx == PredictionContext.EMPTY_FULL) {
+							if (!minCtx.hasEmpty()) {
+								return null;
+							}
+						}
+						else {
+							int minSize = minCtx.size();
+							int cSize = cCtx.size();
+							if (minSize < cSize) {
+								return null;
+							}
+							if (minSize == 1 && minCtx.getReturnState(0) != cCtx.getReturnState(0)) {
+								return null;
+							}
+							PredictionContext joined = contextCache.join(minCtx, cCtx);
+							if (joined != minCtx && !minCtx.equals(joined)) {
+								return null;
+							}
 						}
 					}
 					if (exact) {
@@ -212,10 +235,6 @@ final class ConflictDetector {
 						}
 					}
 				}
-			}
-
-			if (!sawOtherAlt) {
-				return null;
 			}
 
 			// Check represented-alternatives equality across ALL states (including
@@ -250,7 +269,7 @@ final class ConflictDetector {
 			}
 
 			if (exact && (overflowAlt || needsExactVerify)) {
-				exact = verifyExactSlow(configset, contextCache, minAlt, stateCount, mask);
+				exact = verifyExactSlow(configset, contextCache, minAlt, firstOtherIdx, stateCount, mask, overflowAlt);
 			}
 
 			return new ConflictInfo(alts, exact);
@@ -266,14 +285,17 @@ final class ConflictDetector {
 	 * Cold exactness verifier used only when {@code alt >= 64}
 	 * or when multiple configs share a {@code (nonStopState, alt)} pair (stop
 	 * states, custom subclasses, or unmerged semantic-context configs). Joins all contexts per
-	 * {@code (slotIndex, alt)} and verifies both identical represented alt sets
-	 * across every state and exact joined-context equality with {@code minAlt}.
+	 * {@code (slot, alt)} and verifies both identical represented alt sets
+	 * across every state (when {@code overflowAlt}) and exact joined-context
+	 * equality with {@code minAlt}.
 	 */
 	private boolean verifyExactSlow(@NotNull ATNConfigSet configset,
 									@NotNull PredictionContextCache contextCache,
 									int minAlt,
+									int firstOtherIdx,
 									int stateCount,
-									int mask)
+									int mask,
+									boolean overflowAlt)
 	{
 		final int[] keys = stateKeys;
 		final PredictionContext[] minCtxs = minAltCtx;
@@ -281,17 +303,20 @@ final class ConflictDetector {
 		final int configCnt = configset.size();
 
 		ClearableLongObjectHashMap<PredictionContext> joinedBySlotAlt = new ClearableLongObjectHashMap<>(configCnt);
-		BitSet[] stateAlts = stateCount > 1 ? new BitSet[stateCount] : null;
-		int[] slotToIdx = new int[keys.length];
-		for (int k = 0; k < stateCount; k++) {
-			slotToIdx[slots[k]] = k;
-			if (stateAlts != null) {
-				stateAlts[k] = new BitSet();
-				stateAlts[k].set(minAlt);
+		BitSet[] stateAlts = null;
+		ClearableIntObjectHashMap<BitSet> slotToAlts = null;
+		if (overflowAlt && stateCount > 1) {
+			stateAlts = new BitSet[stateCount];
+			slotToAlts = new ClearableIntObjectHashMap<>(stateCount);
+			for (int k = 0; k < stateCount; k++) {
+				BitSet bs = new BitSet();
+				bs.set(minAlt);
+				stateAlts[k] = bs;
+				slotToAlts.put(slots[k], bs);
 			}
 		}
 
-		for (int i = 0; i < configCnt; i++) {
+		for (int i = firstOtherIdx; i < configCnt; i++) {
 			ATNConfig c = configset.get(i);
 			int alt = c.getAlt();
 			if (alt == minAlt) {
@@ -302,11 +327,10 @@ final class ConflictDetector {
 			while (keys[slot] != stateKey) {
 				slot = (slot + 1) & mask;
 			}
-			int idx = slotToIdx[slot];
-			if (stateAlts != null && alt >= 0) {
-				stateAlts[idx].set(alt);
+			if (slotToAlts != null && alt >= 0) {
+				slotToAlts.get(slot).set(alt);
 			}
-			long pairKey = (((long) idx) << 32) | (alt & 0xFFFFFFFFL);
+			long pairKey = (((long) slot) << 32) | (alt & 0xFFFFFFFFL);
 			int mapIdx = joinedBySlotAlt.indexOf(pairKey);
 			PredictionContext cCtx = c.getContext();
 			if (mapIdx < 0) {
@@ -329,21 +353,9 @@ final class ConflictDetector {
 			}
 		}
 
-		for (int i = 0; i < configCnt; i++) {
-			ATNConfig c = configset.get(i);
-			int alt = c.getAlt();
-			if (alt == minAlt) {
-				continue;
-			}
-			int stateKey = c.getState().getNonStopStateNumber();
-			int slot = mix(stateKey) & mask;
-			while (keys[slot] != stateKey) {
-				slot = (slot + 1) & mask;
-			}
-			int idx = slotToIdx[slot];
-			long pairKey = (((long) idx) << 32) | (alt & 0xFFFFFFFFL);
-			int mapIdx = joinedBySlotAlt.indexOf(pairKey);
-			PredictionContext joinedAltCtx = joinedBySlotAlt.indexGet(mapIdx);
+		for (LongObjectCursor<PredictionContext> cur : joinedBySlotAlt) {
+			int slot = (int) (cur.key >>> 32);
+			PredictionContext joinedAltCtx = cur.value;
 			PredictionContext minCtx = minCtxs[slot];
 			if (minCtx != joinedAltCtx && !minCtx.equals(joinedAltCtx)) {
 				return false;

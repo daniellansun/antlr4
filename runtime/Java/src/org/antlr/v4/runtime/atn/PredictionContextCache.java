@@ -7,6 +7,8 @@
 package org.antlr.v4.runtime.atn;
 
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -21,15 +23,13 @@ import java.util.Objects;
  * safe because caching is disabled and no mutable state is retained).</p>
  *
  * <p>
- * PERF: Backed by three monomorphic open-addressed tables
- * ({@code ContextInternSet}, {@code ChildContextMap}, {@code JoinContextMap})
- * at 0.5 load factor with sparse O(size) {@link #clear()}. This eliminates
- * {@code HashMap.Node}, {@link PredictionContextAndInt}, and
- * {@link IdentityCommutativePredictionContextOperands} wrapper allocations on
- * misses, avoids megamorphic key {@code equals}/{@code hashCode} dispatch,
- * checks pointer identity and cached hash codes before structural comparison,
- * and avoids clearing oversized backing arrays after a single large full-context
- * decision.</p>
+ * PERF: Backed by two monomorphic open-addressed tables
+ * ({@code ContextInternSet} and {@code JoinContextMap}) at 0.5 load factor with
+ * sparse O(size) {@link #clear()}. Built-in {@link PredictionContext}
+ * implementations resolve {@link #getChild}, pair joins, and array joins
+ * directly inside {@code ContextInternSet} with zero wrapper or candidate
+ * allocations on hit, halving hash probes and eliminating a duplicate child
+ * table.</p>
  *
  * <p>
  * {@link #join} may re-enter itself recursively via
@@ -54,8 +54,9 @@ public class PredictionContextCache {
 	private static final int MAX_RETAINED_CAPACITY = 16384;
 
 	private final ContextInternSet contexts;
-	private final ChildContextMap childContexts;
 	private final JoinContextMap joinContexts;
+	/** Lazily allocated fallback for custom user {@link PredictionContext} subclasses overriding {@code getChild}. */
+	private Map<PredictionContextAndInt, PredictionContext> customChildContexts;
 
 	private final boolean enableCache;
 
@@ -67,13 +68,11 @@ public class PredictionContextCache {
 		this.enableCache = enableCache;
 		if (enableCache) {
 			this.contexts = new ContextInternSet();
-			this.childContexts = new ChildContextMap();
 			this.joinContexts = new JoinContextMap();
 		}
 		else {
 			// UNCACHED: no tables — methods return before touching them.
 			this.contexts = null;
-			this.childContexts = null;
 			this.joinContexts = null;
 		}
 	}
@@ -91,11 +90,47 @@ public class PredictionContextCache {
 	}
 
 	public PredictionContext getAsCached(PredictionContext context) {
-		if (!enableCache || context == null) {
+		if (!enableCache || context == null || context.isEmpty()) {
 			return context;
 		}
 
 		return contexts.getOrAdd(context);
+	}
+
+	/**
+	 * Zero-allocation intern probe for a {@link SingletonPredictionContext}
+	 * produced by {@link PredictionContext#join}.
+	 */
+	final PredictionContext getAsCachedSingleton(PredictionContext parent, int returnState) {
+		if (!enableCache) {
+			return parent.getChild(returnState);
+		}
+		return contexts.getOrAddChild(parent, returnState);
+	}
+
+	/**
+	 * Zero-allocation intern probe for a 2-element {@link ArrayPredictionContext}
+	 * produced by {@link PredictionContext#join} (callers must ensure {@code r0 < r1}).
+	 */
+	final PredictionContext getAsCachedPair(PredictionContext p0, int r0, PredictionContext p1, int r1) {
+		if (!enableCache) {
+			return new ArrayPredictionContext(new PredictionContext[] { p0, p1 }, new int[] { r0, r1 });
+		}
+		return contexts.getOrAddPair(p0, r0, p1, r1);
+	}
+
+	/**
+	 * Zero-allocation intern probe for an {@link ArrayPredictionContext} prefix
+	 * {@code [0..count)} produced by {@link PredictionContext#join}, avoiding
+	 * {@code Arrays.copyOf} and object allocation on cache hits.
+	 */
+	final PredictionContext getAsCachedArray(PredictionContext[] parents, int[] returnStates, int count) {
+		if (!enableCache) {
+			PredictionContext[] p = count < parents.length ? Arrays.copyOf(parents, count) : parents;
+			int[] r = count < returnStates.length ? Arrays.copyOf(returnStates, count) : returnStates;
+			return new ArrayPredictionContext(p, r);
+		}
+		return contexts.getOrAddArray(parents, returnStates, count);
 	}
 
 	/**
@@ -109,8 +144,10 @@ public class PredictionContextCache {
 			return;
 		}
 		contexts.clear();
-		childContexts.clear();
 		joinContexts.clear();
+		if (customChildContexts != null) {
+			customChildContexts.clear();
+		}
 	}
 
 	public PredictionContext getChild(PredictionContext context, int invokingState) {
@@ -118,7 +155,25 @@ public class PredictionContextCache {
 			return context.getChild(invokingState);
 		}
 
-		return childContexts.getOrCompute(context, invokingState, contexts);
+		if (context instanceof SingletonPredictionContext
+			|| context instanceof ArrayPredictionContext
+			|| context instanceof EmptyPredictionContext) {
+			return contexts.getOrAddChild(context, invokingState);
+		}
+		return getCustomChild(context, invokingState);
+	}
+
+	private PredictionContext getCustomChild(PredictionContext context, int invokingState) {
+		if (customChildContexts == null) {
+			customChildContexts = new HashMap<>();
+		}
+		PredictionContextAndInt key = new PredictionContextAndInt(context, invokingState);
+		PredictionContext result = customChildContexts.get(key);
+		if (result == null) {
+			result = getAsCached(context.getChild(invokingState));
+			customChildContexts.put(key, result);
+		}
+		return result;
 	}
 
 	public PredictionContext join(PredictionContext x, PredictionContext y) {
@@ -143,14 +198,15 @@ public class PredictionContextCache {
 			return getAsCached(x);
 		}
 
-		PredictionContext result = joinContexts.get(x, y);
+		int hash = JoinContextMap.pairHash(x, y);
+		PredictionContext result = joinContexts.get(x, y, hash);
 		if (result != null) {
 			return result;
 		}
 
 		result = PredictionContext.join(x, y, this);
 		result = getAsCached(result);
-		joinContexts.put(x, y, result);
+		joinContexts.put(x, y, hash, result);
 		return result;
 	}
 
@@ -166,7 +222,7 @@ public class PredictionContextCache {
 
 	/**
 	 * Shared capacity, sparse-clear tracking, and shrink-on-clear bookkeeping
-	 * for the three open-addressed tables. All helper methods are {@code final}
+	 * for the open-addressed tables. All helper methods are {@code final}
 	 * so HotSpot C2 inlines them with zero virtual dispatch.
 	 */
 	private abstract static class OpenTableBase {
@@ -222,6 +278,15 @@ public class PredictionContextCache {
 	private static final class ContextInternSet extends OpenTableBase {
 		private PredictionContext[] table = new PredictionContext[INITIAL_CAPACITY];
 
+		private PredictionContext insertAt(PredictionContext[] t, int slot, PredictionContext created) {
+			t[slot] = created;
+			recordUsedSlot(slot);
+			if (++size >= resizeAt) {
+				rehash();
+			}
+			return created;
+		}
+
 		PredictionContext getOrAdd(PredictionContext ctx) {
 			final PredictionContext[] t = table;
 			final int mask = t.length - 1;
@@ -230,14 +295,93 @@ public class PredictionContextCache {
 			while (true) {
 				PredictionContext existing = t[slot];
 				if (existing == null) {
-					t[slot] = ctx;
-					recordUsedSlot(slot);
-					if (++size >= resizeAt) {
-						rehash();
-					}
-					return ctx;
+					return insertAt(t, slot, ctx);
 				}
 				if (existing == ctx || (existing.hashCode() == h && existing.equals(ctx))) {
+					return existing;
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+
+		/**
+		 * Zero-allocation intern probe for {@code (parent, returnState)} when
+		 * {@code parent} is a built-in {@link PredictionContext} implementation
+		 * (whose {@code getChild} always allocates {@link SingletonPredictionContext}).
+		 */
+		PredictionContext getOrAddChild(PredictionContext parent, int returnState) {
+			if (!(parent instanceof SingletonPredictionContext
+				|| parent instanceof ArrayPredictionContext
+				|| parent instanceof EmptyPredictionContext)) {
+				return getOrAdd(parent.getChild(returnState));
+			}
+			final PredictionContext[] t = table;
+			final int mask = t.length - 1;
+			final int h = PredictionContext.calculateHashCode(parent, returnState);
+			int slot = mix(h) & mask;
+			while (true) {
+				PredictionContext existing = t[slot];
+				if (existing == null) {
+					return insertAt(t, slot, new SingletonPredictionContext(parent, returnState));
+				}
+				if (existing.hashCode() == h && existing instanceof SingletonPredictionContext) {
+					SingletonPredictionContext spc = (SingletonPredictionContext) existing;
+					if (spc.returnState == returnState
+						&& (spc.parent == parent || spc.parent.equals(parent))) {
+						return existing;
+					}
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+
+		/**
+		 * Zero-allocation intern probe for a 2-element {@link ArrayPredictionContext}.
+		 */
+		PredictionContext getOrAddPair(PredictionContext p0, int r0, PredictionContext p1, int r1) {
+			final PredictionContext[] t = table;
+			final int mask = t.length - 1;
+			final int h = PredictionContext.calculateHashCodePair(p0, r0, p1, r1);
+			int slot = mix(h) & mask;
+			while (true) {
+				PredictionContext existing = t[slot];
+				if (existing == null) {
+					return insertAt(t, slot, new ArrayPredictionContext(
+						new PredictionContext[] { p0, p1 }, new int[] { r0, r1 }, h));
+				}
+				if (existing.hashCode() == h && existing instanceof ArrayPredictionContext) {
+					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
+					int[] rs = apc.returnStates;
+					if (rs.length == 2 && rs[0] == r0 && rs[1] == r1) {
+						PredictionContext[] ps = apc.parents;
+						if ((ps[0] == p0 || (ps[0].hashCode() == p0.hashCode() && ps[0].equals(p0)))
+							&& (ps[1] == p1 || (ps[1].hashCode() == p1.hashCode() && ps[1].equals(p1)))) {
+							return existing;
+						}
+					}
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+
+		/**
+		 * Zero-allocation intern probe for an {@link ArrayPredictionContext} prefix
+		 * {@code (parents[0..count), returnStates[0..count))}.
+		 */
+		PredictionContext getOrAddArray(PredictionContext[] parents, int[] returnStates, int count) {
+			final PredictionContext[] t = table;
+			final int mask = t.length - 1;
+			final int h = PredictionContext.calculateHashCode(parents, returnStates, count);
+			int slot = mix(h) & mask;
+			while (true) {
+				PredictionContext existing = t[slot];
+				if (existing == null) {
+					PredictionContext[] p = count < parents.length ? Arrays.copyOf(parents, count) : parents;
+					int[] r = count < returnStates.length ? Arrays.copyOf(returnStates, count) : returnStates;
+					return insertAt(t, slot, new ArrayPredictionContext(p, r, h));
+				}
+				if (existing.hashCode() == h && existing instanceof ArrayPredictionContext
+					&& ((ArrayPredictionContext) existing).matchesParts(parents, returnStates, count)) {
 					return existing;
 				}
 				slot = (slot + 1) & mask;
@@ -288,105 +432,6 @@ public class PredictionContextCache {
 	}
 
 	/**
-	 * Monomorphic zero-wrapper map for {@code (PredictionContext, int) -> PredictionContext}.
-	 * Key context and value are stride-2 interleaved in {@link #entries} so
-	 * probing a hit touches one L1 cache line.
-	 */
-	private static final class ChildContextMap extends OpenTableBase {
-		private PredictionContext[] entries = new PredictionContext[INITIAL_CAPACITY << 1];
-		private int[] keyState = new int[INITIAL_CAPACITY];
-
-		private static int childHash(int ctxHash, int invokingState) {
-			int h = (ctxHash * 31 + invokingState) * 0x9E3779B9;
-			return h ^ (h >>> 16);
-		}
-
-		PredictionContext getOrCompute(PredictionContext context, int invokingState, ContextInternSet internSet) {
-			final PredictionContext[] kv = entries;
-			final int[] kState = keyState;
-			final int mask = kState.length - 1;
-			final int ctxHash = context.hashCode();
-			int slot = childHash(ctxHash, invokingState) & mask;
-			while (true) {
-				int base = slot << 1;
-				PredictionContext k = kv[base];
-				if (k == null) {
-					PredictionContext result = context.getChild(invokingState);
-					result = internSet.getOrAdd(result);
-					// Neither getChild nor internSet mutates this map, so slot is still empty.
-					kv[base] = context;
-					kv[base + 1] = result;
-					kState[slot] = invokingState;
-					recordUsedSlot(slot);
-					if (++size >= resizeAt) {
-						rehash();
-					}
-					return result;
-				}
-				if (kState[slot] == invokingState
-					&& (k == context || (k.hashCode() == ctxHash && k.equals(context)))) {
-					return kv[base + 1];
-				}
-				slot = (slot + 1) & mask;
-			}
-		}
-
-		private void rehash() {
-			final PredictionContext[] oldKv = entries;
-			final int[] oldState = keyState;
-			final int oldCap = oldState.length;
-			final int newCap = oldCap << 1;
-			final int mask = newCap - 1;
-			final PredictionContext[] nextKv = new PredictionContext[newCap << 1];
-			final int[] nextState = new int[newCap];
-			for (int i = 0; i < oldCap; i++) {
-				int oldBase = i << 1;
-				PredictionContext k = oldKv[oldBase];
-				if (k != null) {
-					int st = oldState[i];
-					int slot = childHash(k.hashCode(), st) & mask;
-					while (nextKv[slot << 1] != null) {
-						slot = (slot + 1) & mask;
-					}
-					int nextBase = slot << 1;
-					nextKv[nextBase] = k;
-					nextKv[nextBase + 1] = oldKv[oldBase + 1];
-					nextState[slot] = st;
-				}
-			}
-			entries = nextKv;
-			keyState = nextState;
-			finishRehash(newCap);
-		}
-
-		void clear() {
-			if (size == 0) {
-				return;
-			}
-			final PredictionContext[] kv = entries;
-			final int cap = keyState.length;
-			boolean shrunk = false;
-			if (shouldShrink(cap)) {
-				entries = new PredictionContext[INITIAL_CAPACITY << 1];
-				keyState = new int[INITIAL_CAPACITY];
-				shrunk = true;
-			}
-			else if (canSparseClear(cap)) {
-				final int[] slots = usedSlots;
-				for (int i = 0, n = usedCount; i < n; i++) {
-					int base = slots[i] << 1;
-					kv[base] = null;
-					kv[base + 1] = null;
-				}
-			}
-			else {
-				Arrays.fill(kv, null);
-			}
-			resetClearState(shrunk);
-		}
-	}
-
-	/**
 	 * Monomorphic zero-wrapper commutative identity map for
 	 * {@code (PredictionContext x, PredictionContext y) -> PredictionContext}.
 	 * Uses pointer identity exclusively (zero {@code equals()} dispatch) with
@@ -396,16 +441,16 @@ public class PredictionContextCache {
 		private PredictionContext[] entries = new PredictionContext[INITIAL_CAPACITY * 3];
 		private int capacity = INITIAL_CAPACITY;
 
-		private static int pairHash(PredictionContext x, PredictionContext y) {
+		static int pairHash(PredictionContext x, PredictionContext y) {
 			int hx = x != null ? x.hashCode() : 0;
 			int hy = y != null ? y.hashCode() : 0;
 			return mix((hx ^ hy) + ((hx + hy) * 0x9E3779B9));
 		}
 
-		PredictionContext get(PredictionContext x, PredictionContext y) {
+		PredictionContext get(PredictionContext x, PredictionContext y, int hash) {
 			final PredictionContext[] e = entries;
 			final int mask = capacity - 1;
-			int slot = pairHash(x, y) & mask;
+			int slot = hash & mask;
 			while (true) {
 				int base = (slot << 1) + slot;
 				PredictionContext val = e[base + 2];
@@ -421,10 +466,10 @@ public class PredictionContextCache {
 			}
 		}
 
-		void put(PredictionContext x, PredictionContext y, PredictionContext result) {
+		void put(PredictionContext x, PredictionContext y, int hash, PredictionContext result) {
 			final PredictionContext[] e = entries;
 			final int mask = capacity - 1;
-			int slot = pairHash(x, y) & mask;
+			int slot = hash & mask;
 			while (true) {
 				int base = (slot << 1) + slot;
 				PredictionContext val = e[base + 2];
@@ -508,39 +553,10 @@ public class PredictionContextCache {
 	// -------------------------------------------------------------------------
 
 	/**
-	 * Shared equality/hash contract for ({@link PredictionContext}, {@code int})
-	 * keys.
-	 */
-	abstract static class ChildKey {
-		abstract PredictionContext context();
-		abstract int invokingState();
-
-		@Override
-		public final boolean equals(Object o) {
-			if (o == this) {
-				return true;
-			}
-			if (!(o instanceof ChildKey)) {
-				return false;
-			}
-			ChildKey other = (ChildKey)o;
-			return invokingState() == other.invokingState()
-				&& Objects.equals(context(), other.context());
-		}
-
-		@Override
-		public final int hashCode() {
-			PredictionContext ctx = context();
-			int ctxHash = ctx != null ? ctx.hashCode() : 0;
-			return (ctxHash * 0x9E3779B9) ^ invokingState();
-		}
-	}
-
-	/**
 	 * Immutable map key for ({@link PredictionContext}, {@code int}).
 	 * Preserved as a {@code protected} API type for subclasses and tests.
 	 */
-	protected static final class PredictionContextAndInt extends ChildKey {
+	protected static final class PredictionContextAndInt {
 		private final PredictionContext obj;
 		private final int value;
 
@@ -550,58 +566,29 @@ public class PredictionContextCache {
 		}
 
 		@Override
-		PredictionContext context() {
-			return obj;
-		}
-
-		@Override
-		int invokingState() {
-			return value;
-		}
-	}
-
-	/**
-	 * Shared equality/hash contract for identity-based commutative pairs of
-	 * {@link PredictionContext} used by {@link ArrayPredictionContext} equality.
-	 */
-	abstract static class JoinKey {
-		abstract PredictionContext left();
-		abstract PredictionContext right();
-
-		@Override
-		public final boolean equals(Object o) {
+		public boolean equals(Object o) {
 			if (o == this) {
 				return true;
 			}
-			if (!(o instanceof JoinKey)) {
+			if (!(o instanceof PredictionContextAndInt)) {
 				return false;
 			}
-			JoinKey other = (JoinKey)o;
-			PredictionContext x = left();
-			PredictionContext y = right();
-			PredictionContext ox = other.left();
-			PredictionContext oy = other.right();
-			return (x == ox && y == oy) || (x == oy && y == ox);
+			PredictionContextAndInt other = (PredictionContextAndInt) o;
+			return value == other.value && Objects.equals(obj, other.obj);
 		}
 
 		@Override
-		public final int hashCode() {
-			PredictionContext x = left();
-			PredictionContext y = right();
-			int hx = x != null ? x.hashCode() : 0;
-			int hy = y != null ? y.hashCode() : 0;
-			// Commutative in (hx, hy) and non-zero when hx == hy != 0,
-			// avoiding bucket-0 clustering on equal-hash operand pairs.
-			return (hx ^ hy) + ((hx + hy) * 0x9E3779B9);
+		public int hashCode() {
+			int ctxHash = obj != null ? obj.hashCode() : 0;
+			return (ctxHash * 0x9E3779B9) ^ value;
 		}
 	}
 
 	/**
 	 * Immutable identity-based commutative key for a pair of
-	 * {@link PredictionContext} instances. Used as visited-set elements in
-	 * {@link ArrayPredictionContext} and preserved for backward compatibility.
+	 * {@link PredictionContext} instances. Preserved for backward compatibility.
 	 */
-	protected static final class IdentityCommutativePredictionContextOperands extends JoinKey {
+	protected static final class IdentityCommutativePredictionContextOperands {
 		private final PredictionContext x;
 		private final PredictionContext y;
 
@@ -619,13 +606,24 @@ public class PredictionContextCache {
 		}
 
 		@Override
-		PredictionContext left() {
-			return x;
+		public boolean equals(Object o) {
+			if (o == this) {
+				return true;
+			}
+			if (!(o instanceof IdentityCommutativePredictionContextOperands)) {
+				return false;
+			}
+			IdentityCommutativePredictionContextOperands other = (IdentityCommutativePredictionContextOperands) o;
+			return (x == other.x && y == other.y) || (x == other.y && y == other.x);
 		}
 
 		@Override
-		PredictionContext right() {
-			return y;
+		public int hashCode() {
+			int hx = x != null ? x.hashCode() : 0;
+			int hy = y != null ? y.hashCode() : 0;
+			// Commutative in (hx, hy) and non-zero when hx == hy != 0,
+			// avoiding bucket-0 clustering on equal-hash operand pairs.
+			return (hx ^ hy) + ((hx + hy) * 0x9E3779B9);
 		}
 	}
 }
