@@ -17,12 +17,14 @@ import org.antlr.v4.runtime.dfa.AcceptStateInfo;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -103,6 +105,15 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	@Nullable
 	private LexerPredEdgeTable.PredTrace predTrace;
+
+	/**
+	 * Lazily allocated Verbatim++ 64-entry dead-horizon table preventing O(n^2)
+	 * maximal-munch rollback on unclosed comments/strings/literals. Remains
+	 * {@code null} on normal inputs so {@link LexerATNSimulator} adds zero
+	 * per-file allocation overhead.
+	 */
+	@Nullable
+	private DeadHorizon deadHorizon;
 
 	/**
 	 * Whether this concrete simulator class is eligible for the fast
@@ -216,6 +227,13 @@ public class LexerATNSimulator extends ATNSimulator {
 	@Deprecated
 	public static int match_calls = 0;
 
+	/**
+	 * Cached fast-string eligibility ({@code useFastExec && deadHorizon == null}),
+	 * allowing {@code CodePointLexerRunner} to gate zero-overhead BMP execution
+	 * and Verbatim++ dead-horizon fallback with a single boolean read.
+	 */
+	private boolean fastStringReady;
+
 	public LexerATNSimulator(@NotNull ATN atn) {
 		this(null, atn);
 	}
@@ -225,8 +243,10 @@ public class LexerATNSimulator extends ATNSimulator {
 		this.recog = recog;
 		Class<? extends LexerATNSimulator> actual = getClass();
 		Class<? extends LexerATNSimulator> eligible = fastDfaEligibleClass();
-		this.useFastExec = (actual == eligible)
+		boolean fast = (actual == eligible)
 			|| (eligible == LexerATNSimulator.class && hasNoHookOverrides(actual));
+		this.useFastExec = fast;
+		this.fastStringReady = fast;
 	}
 
 	/**
@@ -255,6 +275,16 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	public final boolean isFastDFAEligible() {
 		return useFastExec;
+	}
+
+	/**
+	 * Returns {@code true} iff this simulator is eligible for the zero-overhead
+	 * BMP {@code String} fast path without an active Verbatim++ dead-horizon table.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean isFastStringReady() {
+		return fastStringReady;
 	}
 
 	/**
@@ -387,6 +417,96 @@ public class LexerATNSimulator extends ATNSimulator {
 			closureBusy.clear();
 		}
 		closureDepth = 0;
+		deadHorizon = null;
+		fastStringReady = useFastExec;
+	}
+
+	/** Lazily allocated 64-entry Verbatim++ dead-horizon cache (0 bytes on normal inputs). */
+	private static final class DeadHorizon {
+		static final int SIZE = 64;
+		static final int MASK = SIZE - 1;
+		CharStream input;
+		final int[] keys = new int[SIZE];
+		final int[] starts = new int[SIZE];
+		final int[] ends = new int[SIZE];
+		int maxEnd;
+
+		void record(CharStream in, int mode, int stateNumber, int loopStart, int loopEnd) {
+			if (stateNumber < 0 || loopEnd - loopStart < SIZE) {
+				return;
+			}
+			if (input != in) {
+				input = in;
+				maxEnd = 0;
+				Arrays.fill(keys, 0);
+			}
+			int key = ((mode << 20) ^ stateNumber) + 1;
+			if (key == 0) {
+				key = 1;
+			}
+			int slot = ((key * 0x9E3779B9) >>> 26) & MASK;
+			keys[slot] = key;
+			starts[slot] = loopStart;
+			ends[slot] = loopEnd;
+			if (loopEnd > maxEnd) {
+				maxEnd = loopEnd;
+			}
+		}
+
+		boolean contains(CharStream in, int mode, int stateNumber, int pos) {
+			if (input != in || stateNumber < 0 || pos >= maxEnd) {
+				return false;
+			}
+			int key = ((mode << 20) ^ stateNumber) + 1;
+			if (key == 0) {
+				key = 1;
+			}
+			int slot = ((key * 0x9E3779B9) >>> 26) & MASK;
+			return keys[slot] == key && pos >= starts[slot] && pos < ends[slot];
+		}
+	}
+
+	/** Returns {@code true} iff any Verbatim++ dead-horizon state has been allocated on this simulator. */
+	public final boolean hasDeadHorizonState() {
+		return deadHorizon != null;
+	}
+
+	/** Returns the maximum recorded dead-horizon end offset ({@code 0} when none). */
+	public final int getDeadHorizonMaxEnd() {
+		DeadHorizon dh = deadHorizon;
+		return dh != null ? dh.maxEnd : 0;
+	}
+
+	/**
+	 * Records a verified dead non-accept self-loop span {@code [loopStart, loopEnd)}
+	 * in mode {@code mode} for state {@code stateNumber} (Verbatim++ guard
+	 * against O(n^2) maximal-munch rollback on unclosed literals/comments).
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final void recordDeadHorizon(@NotNull CharStream input, int mode, int stateNumber, int loopStart, int loopEnd) {
+		if (stateNumber < 0 || loopEnd - loopStart < DeadHorizon.SIZE) {
+			return;
+		}
+		DeadHorizon dh = deadHorizon;
+		if (dh == null) {
+			dh = new DeadHorizon();
+			deadHorizon = dh;
+			fastStringReady = false;
+		}
+		dh.record(input, mode, stateNumber, loopStart, loopEnd);
+	}
+
+	/**
+	 * Returns {@code true} iff {@code (mode, stateNumber)} is known to have
+	 * executed a predicate-free non-accept self-loop covering {@code pos} that
+	 * reached dead-end without accepting any subsequent token.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean isDeadHorizon(@NotNull CharStream input, int mode, int stateNumber, int pos) {
+		DeadHorizon dh = deadHorizon;
+		return dh != null && dh.contains(input, mode, stateNumber, pos);
 	}
 
 	protected int matchATN(@NotNull CharStream input) {
@@ -397,9 +517,17 @@ public class LexerATNSimulator extends ATNSimulator {
 			s0_closure.clearExplicitSemanticContext();
 		}
 
-		DFAState next = addDFAState(s0_closure);
+		DFAState next;
+		if (!suppressEdge && useFastExec) {
+			next = addStaticStartDFAState(s0_closure);
+		}
+		else {
+			next = addDFAState(s0_closure);
+			if (!suppressEdge) {
+				next.markStaticLexerStart();
+			}
+		}
 		if (!suppressEdge) {
-			next.markStaticLexerStart();
 			if (!atn.modeToDFA[mode].s0.compareAndSet(null, next)) {
 				DFAState existing = atn.modeToDFA[mode].s0.get();
 				if (existing != null) {
@@ -1014,7 +1142,509 @@ public class LexerATNSimulator extends ATNSimulator {
 			newState.setAcceptState(new AcceptStateInfo(prediction, lexerActionExecutor));
 		}
 
+		newState.initStaticAsciiSelfLoop(0L, 0L, false);
+		if (useFastExec) {
+			computeStaticAsciiSelfLoop(newState);
+		}
+
 		return dfa.addState(newState);
+	}
+
+	DFAState addStaticStartDFAState(@NotNull ATNConfigSet configs) {
+		assert !configs.hasSemanticContext();
+
+		final DFA dfa = atn.modeToDFA[mode];
+		if (!dfa.states.isEmpty()) {
+			DFAState proposed = new DFAState(dfa, configs);
+			DFAState existing = dfa.states.get(proposed);
+			if (existing != null) {
+				return existing;
+			}
+		}
+
+		configs.optimizeConfigs(this);
+		DFAState newState = new DFAState(dfa, configs.clone(true));
+		ATNConfig firstStop = null;
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig c = configs.get(i);
+			if (c.getState().stateType == ATNState.RULE_STOP) {
+				firstStop = c;
+				break;
+			}
+		}
+		if (firstStop != null) {
+			int prediction = atn.ruleToTokenType[firstStop.getState().ruleIndex];
+			newState.setAcceptState(new AcceptStateInfo(prediction, firstStop.getLexerActionExecutor()));
+		}
+		newState.markStaticLexerStart();
+		newState.initStaticAsciiSelfLoop(0L, 0L, false);
+		computeStaticAsciiSelfLoop(newState);
+		computeStaticFastSkipLo(dfa, newState);
+		return dfa.addState(newState);
+	}
+
+	/**
+	 * Statically discovers a sealed single-{@code -> skip} ASCII ({@code 0..63},
+	 * excluding newlines) whitespace self-loop reachable from static start state
+	 * {@code ds0} prior to safe publication in {@link DFA#s0}.
+	 */
+	private void computeStaticFastSkipLo(@NotNull DFA dfa, @NotNull DFAState ds0) {
+		final ATNConfigSet src = ds0.configs;
+		if (ds0.isAcceptState() || src == null || src.isEmpty() || src.hasSemanticContext()) {
+			return;
+		}
+		for (int i = 0, n = src.size(); i < n; i++) {
+			ATNConfig c = src.get(i);
+			if (c.getSemanticContext() != SemanticContext.NONE) {
+				return;
+			}
+			if (c.getState().stateType != ATNState.RULE_STOP) {
+				LexerActionExecutor exec = c.getLexerActionExecutor();
+				if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
+					return;
+				}
+			}
+		}
+		final int[] probeChars = { ' ', '\t', '\f' };
+		OrderedATNConfigSet reach = new OrderedATNConfigSet(8);
+		OrderedATNConfigSet verify = null;
+		for (int pi = 0; pi < probeChars.length; pi++) {
+			int ch = probeChars[pi];
+			reach.clear();
+			if (!computeStaticReachNoPred(src, ch, reach) || reach.isEmpty() || reach.hasSemanticContext()) {
+				continue;
+			}
+			ATNConfig winner = null;
+			for (int i = 0, n = reach.size(); i < n; i++) {
+				ATNConfig c = reach.get(i);
+				if (c.getState().stateType == ATNState.RULE_STOP) {
+					winner = c;
+					break;
+				}
+			}
+			if (winner == null) {
+				continue;
+			}
+			LexerActionExecutor exec = winner.getLexerActionExecutor();
+			if (exec == null || !exec.isSingleSkip()) {
+				continue;
+			}
+			DFAState probe = new DFAState(dfa, reach);
+			probe.setAcceptState(new AcceptStateInfo(atn.ruleToTokenType[winner.getState().ruleIndex], exec));
+			probe.initStaticAsciiSelfLoop(0L, 0L, false);
+			long[] proven = computeStaticAsciiSelfLoop(probe);
+			if (proven == null || !probe.isAsciiSelfComplete() || proven[1] != 0L) {
+				continue;
+			}
+			long skipLo = proven[0];
+			if (skipLo == 0L || ((skipLo >>> ch) & 1L) == 0L) {
+				continue;
+			}
+			boolean allMatch = true;
+			long rem = skipLo;
+			while (rem != 0L) {
+				int bit = Long.numberOfTrailingZeros(rem);
+				rem &= rem - 1L;
+				if (bit == ch) {
+					continue;
+				}
+				if (verify == null) {
+					verify = new OrderedATNConfigSet(Math.max(8, reach.size()));
+				}
+				else {
+					verify.clear();
+				}
+				if (!computeStaticReachNoPred(src, bit, verify) || !verify.equals(reach)) {
+					allMatch = false;
+					break;
+				}
+			}
+			if (allMatch) {
+				dfa.initStaticFastSkipLo(skipLo);
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Statically computes exact ASCII ({@code 0..127}, excluding {@code '\n'}
+	 * and {@code '\r'}) self-loop bitmasks and whether this accept state is
+	 * sealed (every non-self ASCII/EOF transition is guaranteed {@code ERROR}),
+	 * partitioning ASCII into transition-signature equivalence classes so each
+	 * newly created DFA state runs at most a handful of pure-ATN reach checks
+	 * once prior to publication (never invoking user semantic predicates).
+	 *
+	 * @return the proven {@code {lo, hi}} self-loop masks recorded on
+	 * {@code state}, or {@code null} if no self-loop was proven
+	 */
+	@Nullable
+	private long[] computeStaticAsciiSelfLoop(@NotNull DFAState state) {
+		final ATNConfigSet src = state.configs;
+		final int nConfigs = src.size();
+		if (nConfigs == 0 || src.hasSemanticContext()) {
+			return null;
+		}
+
+		// Zero-allocation pre-pass: reject predicated/offset-dependent/stop-only/high-fanout
+		// states and provably acyclic keyword-prefix states before allocating signature arrays.
+		int totalTrans = 0;
+		boolean anyLoopCandidate = false;
+		for (int ci = 0; ci < nConfigs; ci++) {
+			ATNConfig c = src.get(ci);
+			if (c.getSemanticContext() != SemanticContext.NONE) {
+				return null;
+			}
+			ATNState st = c.getState();
+			if (st.stateType == ATNState.RULE_STOP) {
+				continue;
+			}
+			LexerActionExecutor exec = c.getLexerActionExecutor();
+			if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
+				return null;
+			}
+			Transition[] frozen = st.frozenOptimizedTransitions();
+			int tn = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
+			for (int ti = 0; ti < tn; ti++) {
+				Transition tr = frozen != null ? frozen[ti] : st.getOptimizedTransition(ti);
+				if (tr.epsilon) {
+					continue;
+				}
+				if (++totalTrans > 64) {
+					return null;
+				}
+				if (!anyLoopCandidate) {
+					ATNState target = tr.target;
+					if (target.stateType == ATNState.RULE_STOP || !target.pureLeaf || nConfigs > 8) {
+						anyLoopCandidate = true;
+					}
+					else {
+						for (int k = 0; k < nConfigs; k++) {
+							if (src.get(k).getState() == target) {
+								anyLoopCandidate = true;
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (totalTrans == 0 || !anyLoopCandidate) {
+			return null;
+		}
+
+		final long[] sig = new long[128];
+		int transIdx = 0;
+		boolean sealedCandidate = state.isAcceptState();
+
+		for (int ci = 0; ci < nConfigs; ci++) {
+			ATNConfig c = src.get(ci);
+			ATNState st = c.getState();
+			if (st.stateType == ATNState.RULE_STOP) {
+				continue;
+			}
+			Transition[] frozen = st.frozenOptimizedTransitions();
+			int tn = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
+			for (int ti = 0; ti < tn; ti++) {
+				Transition tr = frozen != null ? frozen[ti] : st.getOptimizedTransition(ti);
+				if (tr.epsilon) {
+					continue;
+				}
+				if (sealedCandidate && tr.matches(IntStream.EOF, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+					sealedCandidate = false;
+				}
+				long bit = 1L << transIdx++;
+				markAsciiTransitionSignature(tr, bit, sig);
+			}
+		}
+
+		if (sig['\n'] != 0L || sig['\r'] != 0L) {
+			sealedCandidate = false;
+		}
+
+		final long[] uniqSigs = new long[128];
+		final int[] uniqRep = new int[128];
+		int uniqCount = 0;
+		for (int ch = 0; ch < 128; ch++) {
+			if (ch == '\n' || ch == '\r') {
+				continue;
+			}
+			long s = sig[ch];
+			if (s == 0L) {
+				continue;
+			}
+			boolean found = false;
+			for (int u = 0; u < uniqCount; u++) {
+				if (uniqSigs[u] == s) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				uniqSigs[uniqCount] = s;
+				uniqRep[uniqCount] = ch;
+				uniqCount++;
+			}
+		}
+		if (uniqCount == 0) {
+			return null;
+		}
+
+		long selfLo = 0L;
+		long selfHi = 0L;
+		OrderedATNConfigSet reach = new OrderedATNConfigSet(Math.max(4, nConfigs));
+		for (int u = 0; u < uniqCount; u++) {
+			reach.clear();
+			boolean ok = computeStaticReachNoPred(src, uniqRep[u], reach);
+			if (ok && reach.equals(src)) {
+				long matchSig = uniqSigs[u];
+				for (int ch = 0; ch < 64; ch++) {
+					if (ch != '\n' && ch != '\r' && sig[ch] == matchSig) {
+						selfLo |= (1L << ch);
+					}
+				}
+				for (int ch = 64; ch < 128; ch++) {
+					if (sig[ch] == matchSig) {
+						selfHi |= (1L << (ch - 64));
+					}
+				}
+			}
+			else {
+				sealedCandidate = false;
+			}
+		}
+
+		if ((selfLo | selfHi) == 0L) {
+			return null;
+		}
+		state.initStaticAsciiSelfLoop(selfLo, selfHi, sealedCandidate);
+		return new long[] { selfLo, selfHi };
+	}
+
+	private static void markAsciiTransitionSignature(@NotNull Transition tr, long bit, @NotNull long[] sig) {
+		switch (tr.serializationType) {
+		case Transition.ATOM: {
+			int a = ((AtomTransition) tr).label;
+			if ((a & ~0x7F) == 0) {
+				sig[a] |= bit;
+			}
+			break;
+		}
+		case Transition.RANGE: {
+			RangeTransition rt = (RangeTransition) tr;
+			int lo = rt.from < 0 ? 0 : rt.from;
+			int hi = rt.to > 127 ? 127 : rt.to;
+			for (int ch = lo; ch <= hi; ch++) {
+				sig[ch] |= bit;
+			}
+			break;
+		}
+		case Transition.SET: {
+			IntervalSet label = ((SetTransition) tr).set;
+			if (label != null && !label.isNil()) {
+				List<Interval> ivs = label.getIntervals();
+				for (int i = 0, n = ivs.size(); i < n; i++) {
+					Interval iv = ivs.get(i);
+					if (iv.a > 127) {
+						break;
+					}
+					int lo = iv.a < 0 ? 0 : iv.a;
+					int hi = iv.b > 127 ? 127 : iv.b;
+					for (int ch = lo; ch <= hi; ch++) {
+						sig[ch] |= bit;
+					}
+				}
+			}
+			break;
+		}
+		case Transition.NOT_SET: {
+			long excLo = 0L;
+			long excHi = 0L;
+			IntervalSet label = ((SetTransition) tr).set;
+			if (label != null && !label.isNil()) {
+				List<Interval> ivs = label.getIntervals();
+				for (int i = 0, n = ivs.size(); i < n; i++) {
+					Interval iv = ivs.get(i);
+					if (iv.a > 127) {
+						break;
+					}
+					int lo = iv.a < 0 ? 0 : iv.a;
+					int hi = iv.b > 127 ? 127 : iv.b;
+					for (int ch = lo; ch <= hi; ch++) {
+						if (ch < 64) {
+							excLo |= (1L << ch);
+						}
+						else {
+							excHi |= (1L << (ch - 64));
+						}
+					}
+				}
+			}
+			for (int ch = 0; ch < 64; ch++) {
+				if (((excLo >>> ch) & 1L) == 0L) {
+					sig[ch] |= bit;
+				}
+			}
+			for (int ch = 64; ch < 128; ch++) {
+				if (((excHi >>> (ch - 64)) & 1L) == 0L) {
+					sig[ch] |= bit;
+				}
+			}
+			break;
+		}
+		case Transition.WILDCARD:
+			for (int ch = 0; ch < 128; ch++) {
+				sig[ch] |= bit;
+			}
+			break;
+		default:
+			for (int ch = 0; ch < 128; ch++) {
+				if (tr.matches(ch, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+					sig[ch] |= bit;
+				}
+			}
+			break;
+		}
+	}
+
+	private boolean computeStaticReachNoPred(@NotNull ATNConfigSet source, int ch, @NotNull OrderedATNConfigSet reach) {
+		int skipAlt = ATN.INVALID_ALT_NUMBER;
+		for (int ci = 0, cn = source.size(); ci < cn; ci++) {
+			ATNConfig c = source.get(ci);
+			boolean currentAltReachedAcceptState = c.getAlt() == skipAlt;
+			if (currentAltReachedAcceptState && c.hasPassedThroughNonGreedyDecision()) {
+				continue;
+			}
+			ATNState state = c.getState();
+			if (state.noNonEpsilonOptimizedTransitions) {
+				continue;
+			}
+			Transition single = state.singleNonEpsilonTransition;
+			if (single != null) {
+				if (single.matches(ch, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+					int res = staticClosureNoPred(c.transform(single.target, c.getLexerActionExecutor(), true), reach, currentAltReachedAcceptState, 0);
+					if (res < 0) {
+						return false;
+					}
+					if (res == 1) {
+						skipAlt = c.getAlt();
+					}
+				}
+				continue;
+			}
+			Transition[] frozen = state.frozenOptimizedTransitions();
+			int tn = frozen != null ? frozen.length : state.getNumberOfOptimizedTransitions();
+			for (int ti = 0; ti < tn; ti++) {
+				Transition trans = frozen != null ? frozen[ti] : state.getOptimizedTransition(ti);
+				if (trans.epsilon) {
+					continue;
+				}
+				if (trans.matches(ch, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+					int res = staticClosureNoPred(c.transform(trans.target, c.getLexerActionExecutor(), true), reach, currentAltReachedAcceptState, 0);
+					if (res < 0) {
+						return false;
+					}
+					if (res == 1) {
+						skipAlt = c.getAlt();
+						break;
+					}
+				}
+			}
+		}
+		reach.pruneShadowedLexerStops();
+		return true;
+	}
+
+	/**
+	 * Pure-ATN epsilon closure for static self-loop discovery: returns
+	 * {@code 1} if an accept state was reached, {@code 0} if not, or {@code -1}
+	 * if aborted on a predicate, position-dependent action, or cycle depth cap.
+	 */
+	private int staticClosureNoPred(@NotNull ATNConfig config,
+									@NotNull OrderedATNConfigSet configs,
+									boolean currentAltReachedAcceptState,
+									int depth)
+	{
+		if (depth > CLOSURE_BUSY_DEPTH) {
+			return -1;
+		}
+		final ATNState configState = config.getState();
+		if (configState.stateType == ATNState.RULE_STOP) {
+			PredictionContext context = config.getContext();
+			if (context.isEmpty()) {
+				configs.add(config);
+				return 1;
+			}
+			else if (context.hasEmpty()) {
+				configs.add(config.transform(configState, PredictionContext.EMPTY_FULL, true));
+				currentAltReachedAcceptState = true;
+			}
+			for (int i = 0, n = context.size(); i < n; i++) {
+				int returnStateNumber = context.getReturnState(i);
+				if (returnStateNumber == PredictionContext.EMPTY_FULL_STATE_KEY) {
+					continue;
+				}
+				PredictionContext newContext = context.getParent(i);
+				ATNState returnState = atn.getCachedState(returnStateNumber);
+				int sub = staticClosureNoPred(config.transform(returnState, newContext, false), configs, currentAltReachedAcceptState, depth + 1);
+				if (sub < 0) {
+					return -1;
+				}
+				currentAltReachedAcceptState = sub == 1;
+			}
+			return currentAltReachedAcceptState ? 1 : 0;
+		}
+
+		if (!configState.onlyHasEpsilonTransitions()) {
+			if (!currentAltReachedAcceptState || !config.hasPassedThroughNonGreedyDecision()) {
+				configs.add(config);
+			}
+		}
+
+		Transition[] frozen = configState.frozenOptimizedTransitions();
+		int n = frozen != null ? frozen.length : configState.getNumberOfOptimizedTransitions();
+		for (int i = 0; i < n; i++) {
+			Transition t = frozen != null ? frozen[i] : configState.getOptimizedTransition(i);
+			if (!t.epsilon) {
+				continue;
+			}
+			ATNConfig next;
+			switch (t.serializationType) {
+			case Transition.EPSILON:
+				next = config.transform(t.target, true);
+				break;
+			case Transition.RULE: {
+				RuleTransition rt = (RuleTransition) t;
+				if (optimize_tail_calls && rt.optimizedTailCall && !config.getContext().hasEmpty()) {
+					next = config.transform(t.target, true);
+				}
+				else {
+					next = config.transform(t.target, config.getContext().getChild(rt.followState.stateNumber), true);
+				}
+				break;
+			}
+			case Transition.ACTION:
+				if (config.getContext().hasEmpty()) {
+					LexerAction action = atn.lexerActions[((ActionTransition) t).actionIndex];
+					LexerActionExecutor exec = LexerActionExecutor.append(config.getLexerActionExecutor(), action);
+					next = config.transform(t.target, exec, true);
+				}
+				else {
+					next = config.transform(t.target, true);
+				}
+				break;
+			case Transition.PREDICATE:
+			case Transition.PRECEDENCE:
+				return -1;
+			default:
+				continue;
+			}
+			int sub = staticClosureNoPred(next, configs, currentAltReachedAcceptState, depth + 1);
+			if (sub < 0) {
+				return -1;
+			}
+			currentAltReachedAcceptState = sub == 1;
+		}
+		return currentAltReachedAcceptState ? 1 : 0;
 	}
 
 	@NotNull

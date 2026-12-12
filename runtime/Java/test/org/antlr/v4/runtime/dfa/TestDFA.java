@@ -690,10 +690,9 @@ public class TestDFA {
 		}
 		Field direct = DFAState.class.getDeclaredField("directValues");
 		direct.setAccessible(true);
-		java.util.concurrent.atomic.AtomicReferenceArray<?> table =
-			(java.util.concurrent.atomic.AtomicReferenceArray<?>) direct.get(state);
+		DFAState[] table = (DFAState[]) direct.get(state);
 		assertNotNull(table);
-		assertTrue(table.length() > 200);
+		assertTrue(table.length > 200);
 		assertSame(at128, state.getLexerTarget(128));
 		assertSame(at384, state.getLexerTarget(384));
 		assertNull(state.getLexerTarget(200));

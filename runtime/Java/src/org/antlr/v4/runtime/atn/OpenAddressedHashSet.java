@@ -6,191 +6,255 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.ObjectHashSet;
-
 import java.util.AbstractSet;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Set;
 
 /**
- * Package-private JDK {@link Set} over an open-addressed HPPC table with
- * O(1) empty {@link #clear()}.
+ * Package-private monomorphic JDK {@link Set} backed directly by a pure-Java
+ * 0.75-load-factor open-addressed table sharing {@link OpenTableBase} mixing,
+ * O(1) empty {@link #clear()}, O(k) sparse clear, and dense-clear shrinking.
  *
- * <p>
- * Used on the epsilon-closure busy-set hot path so production code keeps the
- * open-addressed storage (no per-element entry objects) while every
- * {@code public}/{@code protected} API surface speaks only JDK collection
- * interfaces. Subclasses of {@link ParserATNSimulator} therefore override
- * {@link ParserATNSimulator#closure(ATNConfig, ATNConfigSet, ATNConfigSet, Set, boolean, boolean, PredictionContextCache, int, boolean)}
- * with a standard {@link Set} parameter and never depend on HPPC types.</p>
- *
- * <p>
- * PERF: {@link #add}, {@link #contains}, {@link #remove}, {@link #clear},
- * {@link #size}, and {@link #isEmpty} are thin delegates. {@link #clear()} is
- * O(1) when the set is already empty (stock HPPC always
- * {@link java.util.Arrays#fill fills} the table); only a non-empty table pays
- * bulk zero. The set object is allocated once per {@link EpsilonClosure} and
- * retained across predictions; only the underlying open-addressed table
- * grows.</p>
- *
- * <p>
- * Not part of the published API. Same-package tests exercise this type via
- * {@link EpsilonClosure#retainedBusy()} and direct construction.</p>
+ * <p>Every {@code public} / {@code protected} API surface speaks only JDK
+ * {@link Set}.</p>
  *
  * @param <E> element type (value equality via {@link Object#equals} /
- * {@link Object#hashCode}, matching HPPC's default strategy)
+ * {@link Object#hashCode})
  */
 final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 
-	/**
-	 * Private HPPC subclass adding O(k) slot-tracked sparse {@link #clear()}
-	 * while keeping {@link OpenAddressedHashSet} a composition-only JDK
-	 * {@link Set} adapter (not assignable from {@link ObjectHashSet}).
-	 */
-	private static final class TrackedObjectHashSet<E> extends ObjectHashSet<E> {
-		private static final int MAX_SPARSE_TRACK = 64;
-		private static final int MIN_TRACK_TABLE_LEN = 64;
+	private Object[] keys;
+	private int mask;
+	private int resizeAt;
+	private int assigned;
+	private boolean hasNull;
+	private int[] usedSlots;
+	private int usedCount = -1;
 
-		private int[] touchedSlots;
-		private int trackedCount;
-
-		TrackedObjectHashSet(int expectedElements) {
-			super(expectedElements);
-		}
-
-		@Override
-		protected void allocateBuffers(int arraySize) {
-			super.allocateBuffers(arraySize);
-			trackedCount = isEmpty() ? 0 : -1;
-			if (arraySize >= MIN_TRACK_TABLE_LEN && touchedSlots == null) {
-				touchedSlots = new int[MAX_SPARSE_TRACK];
-			}
-		}
-
-		@Override
-		public boolean add(E e) {
-			int idx = indexOf(e);
-			if (idx >= 0) {
-				return false;
-			}
-			int tc = trackedCount;
-			int[] slots = touchedSlots;
-			if (tc >= 0 && slots != null && e != null) {
-				if (tc < slots.length && assigned != resizeAt) {
-					slots[tc] = ~idx;
-					trackedCount = tc + 1;
-				}
-				else {
-					trackedCount = -1;
-				}
-			}
-			indexInsert(idx, e);
-			return true;
-		}
-
-		@Override
-		public boolean remove(E e) {
-			trackedCount = -1;
-			return super.remove(e);
-		}
-
-		@Override
-		public void clear() {
-			if (isEmpty()) {
-				trackedCount = 0;
-				return;
-			}
-			int tc = trackedCount;
-			int[] slots = touchedSlots;
-			if (tc >= 0 && slots != null
-				&& (long) tc * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < keys.length) {
-				final Object[] k = this.keys;
-				for (int i = 0; i < tc; i++) {
-					k[slots[i]] = null;
-				}
-				hasEmptyKey = false;
-				assigned = 0;
-				trackedCount = 0;
-				return;
-			}
-			super.clear();
-			trackedCount = 0;
-		}
+	OpenAddressedHashSet(int expectedElements) {
+		int cap = OpenTableBase.capacityFor(expectedElements, false, OpenTableBase.MAX_CAPACITY);
+		this.keys = new Object[cap];
+		this.mask = cap - 1;
+		this.resizeAt = OpenTableBase.resizeThreshold(cap, false);
 	}
 
-	private final TrackedObjectHashSet<E> storage;
-
-	/**
-	 * @param expectedElements expected element count used as a capacity hint
-	 * for the underlying open-addressed table (same contract as
-	 * {@link ObjectHashSet#ObjectHashSet(int)})
-	 */
-	OpenAddressedHashSet(int expectedElements) {
-		this.storage = new TrackedObjectHashSet<>(expectedElements);
+	int capacity() {
+		return keys.length;
 	}
 
 	@Override
 	public boolean add(E e) {
-		return storage.add(e);
+		if (e == null) {
+			if (hasNull) {
+				return false;
+			}
+			hasNull = true;
+			return true;
+		}
+		final Object[] k = this.keys;
+		final int m = this.mask;
+		int slot = OpenTableBase.mix32(e.hashCode()) & m;
+		Object existing;
+		while ((existing = k[slot]) != null) {
+			if (existing == e || existing.equals(e)) {
+				return false;
+			}
+			slot = (slot + 1) & m;
+		}
+		if (assigned >= resizeAt) {
+			usedCount = -1;
+			insertAndRehash(slot, e);
+			return true;
+		}
+		k[slot] = e;
+		assigned++;
+		int uc = usedCount;
+		int[] slots = usedSlots;
+		if (uc >= 0 && slots != null) {
+			if (uc < slots.length) {
+				slots[uc] = slot;
+				usedCount = uc + 1;
+			}
+			else {
+				usedCount = -1;
+			}
+		}
+		return true;
+	}
+
+	private void insertAndRehash(int slot, E e) {
+		final Object[] oldKeys = this.keys;
+		final int oldCap = oldKeys.length;
+		final int newCap = OpenTableBase.growCapacityOrThrow(
+			oldCap, assigned, OpenTableBase.MAX_CAPACITY, "OpenAddressedHashSet");
+		if (newCap == oldCap) {
+			oldKeys[slot] = e;
+			assigned++;
+			return;
+		}
+		final int newMask = newCap - 1;
+		final Object[] newKeys = new Object[newCap];
+		for (int i = 0; i < oldCap; i++) {
+			Object existing = oldKeys[i];
+			if (existing != null) {
+				int ns = OpenTableBase.mix32(existing.hashCode()) & newMask;
+				while (newKeys[ns] != null) {
+					ns = (ns + 1) & newMask;
+				}
+				newKeys[ns] = existing;
+			}
+		}
+		int ns = OpenTableBase.mix32(e.hashCode()) & newMask;
+		while (newKeys[ns] != null) {
+			ns = (ns + 1) & newMask;
+		}
+		newKeys[ns] = e;
+		assigned++;
+		this.keys = newKeys;
+		this.mask = newMask;
+		this.resizeAt = OpenTableBase.resizeThreshold(newCap, false);
+		this.usedCount = -1;
 	}
 
 	@Override
-	@SuppressWarnings("unchecked")
 	public boolean contains(Object o) {
-		// HPPC erases KType to Object; the cast is the standard Set pattern.
-		return storage.contains((E)o);
+		if (o == null) {
+			return hasNull;
+		}
+		final Object[] k = this.keys;
+		final int m = this.mask;
+		int slot = OpenTableBase.mix32(o.hashCode()) & m;
+		Object existing;
+		while ((existing = k[slot]) != null) {
+			if (existing == o || existing.equals(o)) {
+				return true;
+			}
+			slot = (slot + 1) & m;
+		}
+		return false;
 	}
 
 	@Override
-	@SuppressWarnings("unchecked")
 	public boolean remove(Object o) {
-		return storage.remove((E)o);
+		if (o == null) {
+			if (!hasNull) {
+				return false;
+			}
+			hasNull = false;
+			return true;
+		}
+		final Object[] k = this.keys;
+		final int m = this.mask;
+		int slot = OpenTableBase.mix32(o.hashCode()) & m;
+		Object existing;
+		while ((existing = k[slot]) != null) {
+			if (existing == o || existing.equals(o)) {
+				usedCount = -1;
+				int gap = slot;
+				while (true) {
+					slot = (slot + 1) & m;
+					Object next = k[slot];
+					if (next == null) {
+						break;
+					}
+					int ideal = OpenTableBase.mix32(next.hashCode()) & m;
+					if (((slot - ideal) & m) >= ((slot - gap) & m)) {
+						k[gap] = next;
+						gap = slot;
+					}
+				}
+				k[gap] = null;
+				assigned--;
+				return true;
+			}
+			slot = (slot + 1) & m;
+		}
+		return false;
 	}
 
-	/**
-	 * Clears all elements. Already-empty sets return immediately; sparse large
-	 * tables clear only the tracked slots in O(k).
-	 */
 	@Override
 	public void clear() {
-		storage.clear();
+		if (assigned == 0 && !hasNull) {
+			if (usedSlots != null) {
+				usedCount = 0;
+			}
+			return;
+		}
+		hasNull = false;
+		final Object[] k = this.keys;
+		final int cap = k.length;
+		if (usedCount >= 0 && usedSlots != null
+			&& (long) usedCount * OpenTableBase.SPARSE_CLEAR_CAPACITY_FACTOR < cap) {
+			final int[] slots = usedSlots;
+			for (int i = 0, n = usedCount; i < n; i++) {
+				k[slots[i]] = null;
+			}
+			assigned = 0;
+			usedCount = 0;
+			return;
+		}
+		if (cap > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY) {
+			int minCap = OpenTableBase.MIN_CAPACITY;
+			this.keys = new Object[minCap];
+			this.mask = minCap - 1;
+			this.resizeAt = OpenTableBase.resizeThreshold(minCap, false);
+			this.usedSlots = null;
+			this.usedCount = -1;
+			this.assigned = 0;
+			return;
+		}
+		Arrays.fill(k, null);
+		assigned = 0;
+		if (cap >= OpenTableBase.MIN_TRACK_TABLE_LEN) {
+			if (usedSlots == null) {
+				usedSlots = new int[OpenTableBase.DEFAULT_SPARSE_TRACK];
+			}
+			usedCount = 0;
+		}
+		else {
+			usedCount = -1;
+		}
 	}
 
 	@Override
 	public int size() {
-		return storage.size();
+		return assigned + (hasNull ? 1 : 0);
 	}
 
 	@Override
 	public boolean isEmpty() {
-		return storage.isEmpty();
-	}
-
-	@Override
-	public Object[] toArray() {
-		return storage.toArray();
+		return assigned == 0 && !hasNull;
 	}
 
 	/**
-	 * Iterator over a snapshot of current members. {@link Iterator#remove()} is
-	 * supported by delegating to {@link #remove(Object)}. A snapshot avoids
-	 * concurrent-modification hazards against HPPC's open-addressed table
-	 * (whose native cursor iterator does not support removal).
-	 *
-	 * <p>Iteration order is unspecified and may change after structural
-	 * modification, matching typical hash-set contracts. Snapshot iterators do
-	 * not reflect elements added after the iterator was created.</p>
+	 * Returns a snapshot iterator: structural changes made after this call
+	 * (including {@link Iterator#remove()}, whose open-addressing deletion
+	 * shifts later slots backwards) are never observed, so bulk
+	 * {@link java.util.Collection} operations inherited from
+	 * {@link AbstractSet} remain correct.
 	 */
 	@Override
 	public Iterator<E> iterator() {
-		return new SnapshotIterator(storage.toArray());
+		return new SnapshotIterator(snapshot());
 	}
 
-	/**
-	 * Snapshot iterator over elements present when {@link #iterator()} was
-	 * called. Removal mutates the live set, not the snapshot array.
-	 */
+	private Object[] snapshot() {
+		Object[] out = new Object[size()];
+		int n = 0;
+		if (hasNull) {
+			out[n++] = null;
+		}
+		final Object[] k = keys;
+		for (int i = 0; i < k.length && n < out.length; i++) {
+			if (k[i] != null) {
+				out[n++] = k[i];
+			}
+		}
+		return out;
+	}
+
 	private final class SnapshotIterator implements Iterator<E> {
 
 		private final Object[] elements;
@@ -213,7 +277,7 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 			if (!hasNext()) {
 				throw new NoSuchElementException();
 			}
-			lastReturned = (E)elements[index++];
+			lastReturned = (E) elements[index++];
 			canRemove = true;
 			return lastReturned;
 		}

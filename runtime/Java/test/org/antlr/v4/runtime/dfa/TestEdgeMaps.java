@@ -429,7 +429,7 @@ public class TestEdgeMaps {
 	public void hashEdgeMapDirectIndexForLexerKeysOnly() {
 		HashEdgeMap<String> lexer = new HashEdgeMap<String>(0, 100000);
 		assertFalse(lexer.isDirectIndex());
-		assertNull(lexer.directArray());
+		assertNull(lexer.directTable());
 		AbstractEdgeMap<String> current = lexer;
 		for (int i = 1; i <= 40; i++) {
 			current = current.put(i, "v" + i);
@@ -438,8 +438,8 @@ public class TestEdgeMaps {
 		HashEdgeMap<String> direct = (HashEdgeMap<String>) current;
 		assertTrue(direct.isDirectIndex());
 		assertTrue(direct.tableLength() > 40);
-		assertSame(direct.directArray(), direct.directArray());
-		assertEquals(direct.tableLength(), direct.directArray().length());
+		assertSame(direct.directTable(), direct.directTable());
+		assertEquals(direct.tableLength(), direct.directTable().length);
 		for (int i = 1; i <= 40; i++) {
 			assertEquals("v" + i, direct.get(i));
 			assertEquals(direct.get(i), direct.getDirect(i));
@@ -460,7 +460,7 @@ public class TestEdgeMaps {
 		}
 		assertTrue(p instanceof HashEdgeMap);
 		assertFalse(((HashEdgeMap<String>) p).isDirectIndex());
-		assertNull(((HashEdgeMap<String>) p).directArray());
+		assertNull(((HashEdgeMap<String>) p).directTable());
 		assertEquals("eof", p.get(-1));
 		assertEquals("t0", p.get(0));
 	}
@@ -490,7 +490,7 @@ public class TestEdgeMaps {
 		assertTrue(demoted != direct);
 		assertTrue(direct.isDirectIndex());
 		assertFalse(((HashEdgeMap<String>) demoted).isDirectIndex());
-		assertNull(((HashEdgeMap<String>) demoted).directArray());
+		assertNull(((HashEdgeMap<String>) demoted).directTable());
 		assertEquals("wide", demoted.get(length));
 		assertEquals("replaced", demoted.get(3));
 		assertEquals("v1", demoted.get(1));

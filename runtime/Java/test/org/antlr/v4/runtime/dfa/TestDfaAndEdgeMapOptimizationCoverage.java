@@ -210,7 +210,7 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 		assertTrue(lexMap instanceof HashEdgeMap);
 		HashEdgeMap<String> hm = (HashEdgeMap<String>) lexMap;
 		assertTrue("Expected direct-index promotion for dense ASCII lexer keys", hm.isDirectIndex());
-		assertNotNull(hm.directArray());
+		assertNotNull(hm.directTable());
 		// Overwrite existing key in directIndex mode (same & different value)
 		hm.put(0, "v0");
 		hm.put(0, "v0-updated");
@@ -263,7 +263,7 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 		assertEquals(2, promoted.size());
 		assertEquals("a2", promoted.get(1));
 		assertEquals("b", promoted.get(2));
-		assertNotNull(promoted.arrayData());
+		assertNotNull(promoted.tableSnapshot());
 
 		// Disjoint ArrayEdgeMap putAll (minOverlap > maxOverlap)
 		ArrayEdgeMap<String> other = new ArrayEdgeMap<String>(20, 30);

@@ -44,6 +44,8 @@ public abstract class Recognizer extends OutputModelObject {
 	public boolean compactContextClasses;
 	public boolean compactAltBlocks;
 	public boolean fusedStateMatch;
+	public boolean compactSyncLa;
+	public boolean fusedDeferredAltEntry;
 	public Collection<Rule> rules;
 	@ModelElement public ActionChunk superClass;
 	public boolean abstractRecognizer;
@@ -98,6 +100,8 @@ public abstract class Recognizer extends OutputModelObject {
 		compactContextClasses = factory.getTarget().supportsCompactContextClasses();
 		compactAltBlocks = factory.getTarget().supportsCompactAltBlocks();
 		fusedStateMatch = factory.getTarget().supportsFusedStateMatch();
+		compactSyncLa = factory.getTarget().supportsCompactSyncLa();
+		fusedDeferredAltEntry = factory.getTarget().supportsFusedDeferredAltEntry();
 		if (factory.getTarget().supportsCompactMetadataTables()) {
 			compactMetadataTables = true;
 			packedRuleNames = packRawNames(ruleNames, factory);

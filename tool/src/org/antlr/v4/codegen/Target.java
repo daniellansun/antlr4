@@ -560,4 +560,70 @@ public abstract class Target {
 	public boolean supportsCompactRuleEntry() {
 		return false;
 	}
+
+	/**
+	 * Returns {@code true} if this target's templates support unconditional
+	 * {@code _consume(state)} emission at statically verified LL(1) non-EOF
+	 * token/set match sites.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public boolean supportsVerifiedLL1Consume() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support fused
+	 * {@code _syncLa(state)} lookahead capture on LL(1) choices and loops.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public boolean supportsCompactSyncLa() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact
+	 * {@code _inMask(...)} bitmask helpers and inline-equality-first ordering
+	 * in {@link org.antlr.v4.codegen.model.TestSetInline}.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public boolean supportsCompactBitmaskTests() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support emitting 2-arm
+	 * {@link org.antlr.v4.codegen.model.AltBlock} choices as compact
+	 * {@code if / else if} branches instead of a {@code switch}.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public boolean supportsCompactTwoAltSwitch() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support fused
+	 * {@code _enterDeferredAlt} / {@code _enterDeferredSyncAlt} /
+	 * {@code _enterRecAlt} / {@code _enterDeferredError} /
+	 * {@code _enterRecDeferredError} helpers.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public boolean supportsFusedDeferredAltEntry() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support DGNF-style
+	 * deferred choice sync ({@code _laAt(state)} / {@code _syncChoiceMiss()})
+	 * on non-nullable {@link org.antlr.v4.codegen.model.LL1AltBlock} choices.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public boolean supportsDeferredChoiceSync() {
+		return false;
+	}
 }

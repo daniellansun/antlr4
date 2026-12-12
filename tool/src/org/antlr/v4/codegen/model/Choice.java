@@ -117,4 +117,20 @@ public abstract class Choice extends RuleElement {
 		}
 		return null;
 	}
+
+	/**
+	 * Returns the lookahead variable name when {@link #preamble} consists solely
+	 * of a single {@link CaptureNextTokenType} operation and the target supports
+	 * compact {@code _syncLa(state)} fusion.
+	 */
+	public String getFusedSyncLaVar() {
+		if (factory == null || !factory.getGenerator().getTarget().supportsCompactSyncLa()) {
+			return null;
+		}
+		if (preamble != null && preamble.size() == 1
+				&& preamble.get(0) instanceof CaptureNextTokenType) {
+			return ((CaptureNextTokenType) preamble.get(0)).varName;
+		}
+		return null;
+	}
 }

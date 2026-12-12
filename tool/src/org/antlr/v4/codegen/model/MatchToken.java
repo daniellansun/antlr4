@@ -21,6 +21,12 @@ public class MatchToken extends RuleElement implements LabeledOp {
 	public String name;
 	public int ttype;
 	public boolean isEOF;
+	/**
+	 * {@code true} when an immediately enclosing LL(1) choice or loop already
+	 * proved {@code LA(1)} matches this non-EOF token/set with no intervening
+	 * input consumption, allowing {@code _consume(state)} emission.
+	 */
+	public boolean verifiedLL1;
 	public List<Decl> labels = new ArrayList<Decl>();
 
 	public MatchToken(OutputModelFactory factory, TerminalAST ast) {

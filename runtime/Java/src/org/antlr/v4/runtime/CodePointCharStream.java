@@ -51,7 +51,9 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 * switching between BMP and supplementary inputs never triggers repeated
 	 * C2 class-check uncommon-trap deoptimizations in {@code match()}.
 	 */
-	abstract int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0);
+	int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
+		return CodePointLexerRunner.execBuffered(recog, this, interp, mode, ds0);
+	}
 
 	/**
 	 * Returns the UTF-16 encoded text spanning the inclusive code-point range
@@ -87,23 +89,25 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 */
 	static CodePointCharStream fromString(String s, String sourceName) {
 		final int len = s.length();
+		int or = 0;
 		int i = 0;
-		final int limit = len - 3;
-		for (; i < limit; i += 4) {
-			if (((s.charAt(i) | s.charAt(i + 1) | s.charAt(i + 2) | s.charAt(i + 3)) & 0x8000) != 0) {
-				return fromStringNonAscii(s, sourceName, i, len);
-			}
+		final int limit = len & ~7;
+		for (; i < limit; i += 8) {
+			int a = (s.charAt(i) | s.charAt(i + 1)) | (s.charAt(i + 2) | s.charAt(i + 3));
+			int b = (s.charAt(i + 4) | s.charAt(i + 5)) | (s.charAt(i + 6) | s.charAt(i + 7));
+			or |= a | b;
 		}
 		for (; i < len; i++) {
-			if ((s.charAt(i) & 0xFC00) == 0xD800) {
-				return fromStringSurrogates(s, sourceName, i, len);
-			}
+			or |= s.charAt(i);
+		}
+		if ((or & 0x8000) != 0) {
+			return fromStringNonAscii(s, sourceName, len);
 		}
 		return new CodePointStringCharStream(0, len, sourceName, s);
 	}
 
-	private static CodePointCharStream fromStringNonAscii(String s, String sourceName, int start, int len) {
-		for (int i = start; i < len; i++) {
+	private static CodePointCharStream fromStringNonAscii(String s, String sourceName, int len) {
+		for (int i = 0; i < len; i++) {
 			if ((s.charAt(i) & 0xFC00) == 0xD800) {
 				return fromStringSurrogates(s, sourceName, i, len);
 			}
@@ -276,8 +280,14 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		return getText(interval.a, interval.b);
 	}
 
-	/** Package-private random-access code point load for cold {@link #laSlow}. */
+	/** Package-private random-access code point load for cold {@link #laSlow} and {@link CodePointLexerRunner}. */
 	abstract int codePointAt(int index);
+
+	/**
+	 * Advances {@code pos} while {@code pos < limit} and the code point at
+	 * {@code pos} is an ASCII character whose bit is set in {@code (lo, hi)}.
+	 */
+	abstract int scanAsciiSelfLoop(int pos, int limit, long lo, long hi);
 
 	final int laSlow(int i) {
 		if (i < 0) {
@@ -332,6 +342,19 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		@Override
 		int codePointAt(int index) {
 			return str.charAt(index);
+		}
+
+		@Override
+		int scanAsciiSelfLoop(int pos, int limit, long lo, long hi) {
+			final String s = this.str;
+			while (pos < limit) {
+				int c = s.charAt(pos);
+				if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
+					break;
+				}
+				pos++;
+			}
+			return pos;
 		}
 
 		@Override
@@ -407,8 +430,16 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
-		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
-			return CodePointLexerRunner.exec8Bit(recog, this, byteArray, interp, mode, ds0);
+		int scanAsciiSelfLoop(int pos, int limit, long lo, long hi) {
+			final byte[] arr = this.byteArray;
+			while (pos < limit) {
+				int c = arr[pos] & 0xFF;
+				if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
+					break;
+				}
+				pos++;
+			}
+			return pos;
 		}
 
 		@Override
@@ -465,8 +496,16 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
-		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
-			return CodePointLexerRunner.exec16Bit(recog, this, charArray, interp, mode, ds0);
+		int scanAsciiSelfLoop(int pos, int limit, long lo, long hi) {
+			final char[] arr = this.charArray;
+			while (pos < limit) {
+				int c = arr[pos];
+				if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
+					break;
+				}
+				pos++;
+			}
+			return pos;
 		}
 
 		@Override
@@ -509,8 +548,16 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
-		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
-			return CodePointLexerRunner.exec32Bit(recog, this, intArray, interp, mode, ds0);
+		int scanAsciiSelfLoop(int pos, int limit, long lo, long hi) {
+			final int[] arr = this.intArray;
+			while (pos < limit) {
+				int c = arr[pos];
+				if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
+					break;
+				}
+				pos++;
+			}
+			return pos;
 		}
 
 		@Override

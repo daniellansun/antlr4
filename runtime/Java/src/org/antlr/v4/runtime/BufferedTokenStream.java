@@ -286,6 +286,15 @@ public class BufferedTokenStream implements TokenStream {
 		return true;
     }
 
+    /** Hook overridden by {@link CommonTokenStream} when opt-in off-channel elision is enabled. */
+    boolean isDiscardOffChannelActive() {
+        return false;
+    }
+
+    int offChannelKeepChannel() {
+        return Token.DEFAULT_CHANNEL;
+    }
+
     /** Add {@code n} elements to buffer.
 	 *
 	 * @return The actual number of elements added to the buffer.
@@ -297,32 +306,58 @@ public class BufferedTokenStream implements TokenStream {
 		if (tokens == fastTokens) {
 			final TokenList list = fastTokens;
 			final TokenSource src = tokenSource;
+			final boolean discardOff = isDiscardOffChannelActive();
+			final int keepCh = offChannelKeepChannel();
+			if ((n > 1 || list.packedMode) && src instanceof Lexer && ((Lexer) src).isDirectPackedTokenEligible()) {
+				return fetchPacked(n, (Lexer) src, list, discardOff, keepCh);
+			}
 			int nextIdx = list.size;
-			for (int i = 0; i < n; i++) {
+			int added = 0;
+			while (added < n) {
 				Token t = src.nextToken();
 				int type;
+				int tokCh;
 				if (t.getClass() == CommonToken.class) {
 					CommonToken ct = (CommonToken) t;
-					ct.index = nextIdx++;
 					type = ct.type;
+					tokCh = ct.channel;
+					if (discardOff && type != Token.EOF && tokCh != keepCh) {
+						continue;
+					}
+					ct.index = nextIdx++;
 				}
 				else {
+					type = t.getType();
+					if (discardOff && type != Token.EOF && t.getChannel() != keepCh) {
+						continue;
+					}
 					if (t instanceof WritableToken) {
 						((WritableToken) t).setTokenIndex(nextIdx);
 					}
 					nextIdx++;
-					type = t.getType();
 				}
 				list.appendFast(t);
+				added++;
 				if (type == Token.EOF) {
 					fetchedEOF = true;
-					return i + 1;
+					return added;
 				}
 			}
-			return n;
+			return added;
 		}
 		return fetchSlow(n);
     }
+
+	private int fetchPacked(int n, @NotNull Lexer lex, @NotNull TokenList list, boolean discardOff, int keepCh) {
+		for (int i = 0; i < n; i++) {
+			int type = CodePointLexerRunner.appendPackedNextToken(lex, list, discardOff, keepCh);
+			if (type == Token.EOF) {
+				fetchedEOF = true;
+				return i + 1;
+			}
+		}
+		return n;
+	}
 
 	private int fetchSlow(int n) {
         for (int i = 0; i < n; i++) {
@@ -635,7 +670,24 @@ public class BufferedTokenStream implements TokenStream {
 	 */
 	protected int nextTokenOnChannel(int i, int channel) {
 		// PERF: When the cursor is already inside the filled buffer (common on
-		// warm LT(k>1) and adjustSeekIndex), avoid a sync call per step.
+		// warm LT(k>1) and adjustSeekIndex), avoid a sync call per step, and in
+		// packed SoA mode read channel/type directly without allocating Tokens.
+		if (tokens == fastTokens && fastTokens.packedMode && i >= 0) {
+			final TokenList list = fastTokens;
+			if (i >= list.size && !sync(i)) {
+				return list.size - 1;
+			}
+			while (list.channelAtFast(i) != channel) {
+				if (list.typeAtFast(i) == Token.EOF) {
+					return i;
+				}
+				i++;
+				if (i >= list.size && !sync(i)) {
+					return list.size - 1;
+				}
+			}
+			return i;
+		}
 		if (i >= 0 && i < tokenCount()) {
 			Token token = tokenAt(i);
 			while (token.getChannel() != channel) {

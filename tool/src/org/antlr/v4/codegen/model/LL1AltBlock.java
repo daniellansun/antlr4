@@ -31,6 +31,12 @@ public class LL1AltBlock extends LL1Choice {
 	 */
 	public RuleFunction deferredRule;
 
+	/**
+	 * {@code true} when this non-nullable, non-deferred LL(1) choice uses
+	 * DGNF deferred choice sync ({@code _laAt(state)} / {@code _syncChoiceMiss()}).
+	 */
+	public boolean deferredSync;
+
 	public LL1AltBlock(OutputModelFactory factory, GrammarAST blkAST, List<CodeBlockForAlt> alts) {
 		super(factory, blkAST, alts);
 		this.decision = ((DecisionState)blkAST.atnState).decision;

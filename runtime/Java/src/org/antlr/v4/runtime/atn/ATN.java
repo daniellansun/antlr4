@@ -90,7 +90,7 @@ public class ATN {
 	@NotNull
 	public final List<TokensStartState> modeToStartState = new ArrayList<>();
 
-	private final ConcurrentContextInterner contextCache;
+	private volatile ConcurrentContextInterner contextCache;
 
 	@NotNull
 	public DFA[] decisionToDFA = new DFA[0];
@@ -103,17 +103,29 @@ public class ATN {
 	 */
 	static final int MAX_LL1_DENSE_SLOTS = 4 * 1024 * 1024;
 
-	/** Maximum alternative index stored directly in unsigned-byte dense LL(1) tables. */
-	static final int MAX_LL1_DENSE_ALT = 0xFF;
+	/**
+	 * Maximum alternative index stored directly in unsigned-byte dense LL(1)
+	 * tables ({@code 1..254}); {@code 0xFF} is reserved for
+	 * {@link #LL1_NO_VIABLE_ALT}.
+	 */
+	static final int MAX_LL1_DENSE_ALT = 0xFE;
 
 	/**
-	 * Dense LL(1) table: {@code decision * ll1Stride + token → unsigned byte alt}.
-	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); alternatives {@code 1..255}
-	 * fit in one byte (doubling L1/L2 cache density vs {@code short[]}) while
-	 * larger alternatives overflow to {@link #ll1Overflow}. Initialized during
-	 * ATN deserialization before safe publication of the {@link ATN} singleton
-	 * so hot {@link ParserATNSimulator#adaptivePredict} reads without volatile
-	 * barriers, hashing, or boxing.
+	 * Proven Vermillion negative-certificate sentinel stored in {@link #ll1Dense}
+	 * when static over-approximation proves no alternative of a non-nullable,
+	 * non-precedence decision can accept the lookahead token.
+	 */
+	static final int LL1_NO_VIABLE_ALT = 0xFF;
+
+	/**
+	 * Dense LL(1) table: {@code decision * ll1Stride + token -> unsigned byte}.
+	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..254} are proven
+	 * unique alternatives; {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a static
+	 * reject certificate; larger alternatives overflow to {@link #ll1Overflow}.
+	 * Static seeds from {@link #staticSummary} are merged in by
+	 * {@link #ensureStaticLl1Seeded()} after the first slow-path prediction
+	 * of each {@link #clearDFA()} cycle; hot prediction reads without
+	 * volatile barriers, hashing, or boxing.
 	 */
 	byte[] ll1Dense;
 
@@ -123,7 +135,7 @@ public class ATN {
 	/** Row count of {@link #ll1Dense}; {@code ll1NumDecisions * ll1Stride == ll1Dense.length <= MAX_LL1_DENSE_SLOTS}. */
 	int ll1NumDecisions;
 
-	/** Guard for cold {@link #LL1Table} structural updates and {@link #ll1Overflow}. */
+	/** Guard for cold {@link #LL1Table} structural updates, {@link #ll1Overflow}, and {@link #staticSummary}. */
 	final Object ll1Lock = new Object();
 
 	/**
@@ -134,21 +146,20 @@ public class ATN {
 	volatile ConcurrentHashMap<Integer, Integer> ll1Overflow;
 
 	/**
-	 * Whether {@link StaticLL1Analyzer} has seeded provably unambiguous static
-	 * partial-LL(1) entries into {@link #ll1Dense} since construction or the
-	 * last {@link #clearDFA()} / structural ATN mutation.
+	 * Unified immutable static analysis summary (monotone {@code FIRST}/{@code FOLLOW},
+	 * per-state next-token bitsets, bi-directional LL(1) + precedence-LL(1)
+	 * seed templates, and mode-typed {@link ATNStaticSummary.NoPredEpsilonSummary}
+	 * tables). Eagerly built during parser ATN deserialization and persisted
+	 * across {@link #clearDFA()}; invalidated only on structural ATN mutation.
 	 */
-	volatile boolean staticLl1Seeded;
+	volatile ATNStaticSummary staticSummary;
 
 	/**
-	 * Cached static partial-LL(1) seed template computed from the immutable ATN
-	 * graph so repeated {@link #clearDFA()} cycles re-seed {@link #ll1Dense}
-	 * via array copy instead of re-running fixed-point analysis. Invalidated
-	 * only on structural ATN mutation ({@link #addState}, {@link #removeState},
-	 * {@link #defineDecisionState}). Guarded by {@link #ll1Lock}.
+	 * Whether the static LL(1) seeds of {@link #staticSummary} have been
+	 * merged into {@link #ll1Dense} since construction or the last
+	 * {@link #clearDFA()}. Written under {@link #ll1Lock}.
 	 */
-	private byte[] staticLl1Template;
-	private int staticLl1TemplateStride;
+	volatile boolean staticLl1Seeded;
 
 	/**
 	 * Highest precedence stored in {@link #precedenceLL1}. The precedence
@@ -157,14 +168,14 @@ public class ATN {
 	static final int MAX_PRECEDENCE_LL1 = 200;
 
 	/** Initial precedence row count before growing lazily up to {@code MAX_PRECEDENCE_LL1 + 1}. */
-	private static final int INITIAL_PRECEDENCE_ROWS = 24;
+	static final int INITIAL_PRECEDENCE_ROWS = 24;
 
 	/**
 	 * Skip precedence tables wider than this many token types. {@code 201}
 	 * rows times this stride is about 800KB of bytes; real Java and Groovy
 	 * vocabularies sit far under it.
 	 */
-	private static final int MAX_PRECEDENCE_LL1_STRIDE = 4096;
+	static final int MAX_PRECEDENCE_LL1_STRIDE = 4096;
 
 	/**
 	 * Per-decision precedence LL(1) table holding the flat unsigned {@code byte[]}
@@ -188,13 +199,11 @@ public class ATN {
 	 * {@code precedenceLL1[d].data[precedence * stride + token] & 0xFF} is the
 	 * alternative, and zero is a miss.
 	 *
-	 * <p>Filled only when a precedence decision accepts without consuming
-	 * input and without semantic context, which is the steady state of
-	 * left-recursive expression loops (the operator-or-stop decision).
-	 * Shared by every parser that uses this ATN, including parallel
-	 * file-granularity parses. Element stores are plain bytes (atomic on
-	 * the JVM); a racing reader may still observe zero and take the DFA.
-	 * Cleared by {@link #clearDFA()}.</p>
+	 * <p>Seeded eagerly from {@link ATNStaticSummary#precedenceSeedTemplates}
+	 * and refined dynamically when a precedence decision accepts without
+	 * consuming input and without semantic context. Element stores are plain
+	 * bytes (atomic on the JVM); a racing reader may still observe zero and
+	 * take the DFA. Reset to static seeds by {@link #clearDFA()}.</p>
 	 */
 	volatile PrecedenceTable[] precedenceLL1;
 
@@ -221,17 +230,105 @@ public class ATN {
 	protected final ConcurrentMap<Integer, Integer> LL1Table =
 		new ConcurrentIntIntMapView(this);
 
+	final void invalidateClosureTables() {
+		if (staticSummary != null) {
+			staticSummary = null;
+			for (int i = 0, n = states.size(); i < n; i++) {
+				ATNState s = states.get(i);
+				if (s != null) {
+					s.noPredClosure = null;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns the unified immutable {@link ATNStaticSummary} for this parser
+	 * ATN, computing and caching it on demand if structural mutation occurred
+	 * after deserialization. Returns {@code null} for lexer or empty ATNs.
+	 */
+	@Nullable
+	public final ATNStaticSummary getStaticSummary() {
+		ATNStaticSummary summary = staticSummary;
+		if (summary != null || grammarType != ATNType.PARSER) {
+			return summary;
+		}
+		synchronized (ll1Lock) {
+			summary = staticSummary;
+			if (summary != null) {
+				return summary;
+			}
+			summary = StaticLL1Analyzer.buildSummary(this);
+			staticSummary = summary;
+			return summary;
+		}
+	}
+
+	/**
+	 * Eagerly builds {@link #staticSummary} and copies its precedence-LL(1)
+	 * seed templates into {@link #precedenceLL1} before publication from
+	 * {@link ATNDeserializer}. Static LL(1) seeds are published lazily by
+	 * {@link #ensureStaticLl1Seeded()}.
+	 */
+	final void buildAndPublishStaticSummary() {
+		if (grammarType != ATNType.PARSER) {
+			return;
+		}
+		ATNStaticSummary summary = getStaticSummary();
+		if (summary != null) {
+			seedPrecedenceFromSummary(summary);
+		}
+	}
+
+	private void seedPrecedenceFromSummary(@NotNull ATNStaticSummary summary) {
+		PrecedenceTable[] precCopy = summary.copyPrecedenceTemplates();
+		if (precCopy != null) {
+			synchronized (precedenceLL1Lock) {
+				precedenceLL1 = precCopy;
+			}
+		}
+	}
+
+	/**
+	 * Merges the static LL(1) seed template of {@link #staticSummary} into
+	 * {@link #ll1Dense} once per ATN or {@link #clearDFA()} cycle.
+	 *
+	 * <p>Called after the first slow-path prediction rather than at
+	 * deserialization, so the first prediction of every decision still
+	 * records its DFA edge exactly as the reference runtime does
+	 * ({@link org.antlr.v4.runtime.Parser#getDFAStrings()} and
+	 * {@link org.antlr.v4.runtime.Parser#dumpDFA()} stay unchanged). Merging
+	 * fills only empty slots, so dynamically learned entries survive.</p>
+	 */
+	final void ensureStaticLl1Seeded() {
+		if (staticLl1Seeded) {
+			return;
+		}
+		synchronized (ll1Lock) {
+			if (staticLl1Seeded) {
+				return;
+			}
+			ATNStaticSummary summary = !states.isEmpty() && ruleToStartState != null ? getStaticSummary() : null;
+			byte[] dense = ll1Dense;
+			if (summary != null && dense != null) {
+				summary.copyLl1TemplateInto(dense, ll1Stride);
+			}
+			staticLl1Seeded = true;
+		}
+	}
+
 	/** Used for runtime deserialization of ATNs from strings */
 	public ATN(@NotNull ATNType grammarType, int maxTokenType) {
 		this.grammarType = grammarType;
 		this.maxTokenType = maxTokenType;
-		this.contextCache = grammarType == ATNType.PARSER
-			? new ConcurrentContextInterner(7, 256)
-			: new ConcurrentContextInterner(4, 16);
+		this.contextCache = ConcurrentContextInterner.forATN(grammarType, 0);
 	}
 
 	/**
-	 * Clears every decision/mode DFA and the LL(1) / context caches.
+	 * Clears every decision/mode DFA and the LL(1) / context caches,
+	 * immediately re-seeding precedence-LL(1) templates from
+	 * {@code staticSummary} when present; static LL(1) seeds are merged
+	 * again lazily by {@link #ensureStaticLl1Seeded()}.
 	 *
 	 * <p>When the DFA arrays already match the decision/mode counts, existing
 	 * {@link DFA} instances are cleared in place via {@link DFA#clear()} to
@@ -286,6 +383,15 @@ public class ATN {
 			modeToPredEdges = null;
 		}
 		ensureLl1Dense(decisionCount);
+		if (grammarType == ATNType.PARSER) {
+			ATNStaticSummary summary = staticSummary;
+			if (summary == null && !states.isEmpty() && ruleToStartState != null) {
+				summary = getStaticSummary();
+			}
+			if (summary != null) {
+				seedPrecedenceFromSummary(summary);
+			}
+		}
 	}
 
 	/**
@@ -446,8 +552,10 @@ public class ATN {
 	}
 
 	/**
-	 * Rebuilds {@link #statesSnapshot} from {@link #states}. Called after ATN
-	 * deserialization so prediction can index states without {@link List#get}.
+	 * Rebuilds {@link #statesSnapshot} from {@link #states} and sizes
+	 * {@link #contextCache} proportionally to the grammar's state count. Called
+	 * after ATN deserialization so prediction can index states without
+	 * {@link List#get}.
 	 */
 	final void freezeStatesSnapshot() {
 		int n = states.size();
@@ -456,6 +564,13 @@ public class ATN {
 			snap[i] = states.get(i);
 		}
 		statesSnapshot = snap;
+		staticSummary = null;
+		ConcurrentContextInterner cur = contextCache;
+		if (cur.size() == 0) {
+			cur = ConcurrentContextInterner.forATN(grammarType, n);
+			contextCache = cur;
+		}
+		cur.hintMaxState(n);
 	}
 
 	/**
@@ -541,43 +656,6 @@ public class ATN {
 		}
 	}
 
-	/**
-	 * Lazily seeds provably unambiguous static partial-LL(1) entries into
-	 * {@link #ll1Dense} once per ATN or {@link #clearDFA()} cycle. The computed
-	 * template is cached across {@link #clearDFA()} cycles and invalidated only
-	 * on structural ATN mutations.
-	 */
-	final void ensureStaticLl1Seeded() {
-		if (staticLl1Seeded) {
-			return;
-		}
-		synchronized (ll1Lock) {
-			if (staticLl1Seeded) {
-				return;
-			}
-			byte[] dense = ll1Dense;
-			int stride = ll1Stride;
-			int decisionCount = decisionToState.size();
-			if (dense != null && stride == maxTokenType + 1 && decisionCount > 0
-				&& (long) decisionCount * (long) stride == dense.length) {
-				byte[] tmpl = staticLl1Template;
-				if (tmpl == null || tmpl.length != dense.length || staticLl1TemplateStride != stride) {
-					tmpl = new byte[dense.length];
-					StaticLL1Analyzer.seed(this, tmpl, stride);
-					staticLl1Template = tmpl;
-					staticLl1TemplateStride = stride;
-				}
-				for (int i = 0, len = dense.length; i < len; i++) {
-					byte v = tmpl[i];
-					if (v != 0 && dense[i] == 0) {
-						dense[i] = v;
-					}
-				}
-			}
-			staticLl1Seeded = true;
-		}
-	}
-
 	public int getContextCacheSize() {
 		return contextCache.size();
 	}
@@ -586,11 +664,12 @@ public class ATN {
 		if (context.isEmpty()) {
 			return context;
 		}
-		PredictionContext existing = contextCache.get(context);
+		ConcurrentContextInterner cc = contextCache;
+		PredictionContext existing = cc.get(context);
 		if (existing != null) {
 			return existing;
 		}
-		return PredictionContext.getCachedContextInternal(context, contextCache);
+		return PredictionContext.getCachedContextInternal(context, cc);
 	}
 
 	/**
@@ -601,20 +680,25 @@ public class ATN {
 		if (context.isEmpty()) {
 			return context;
 		}
+		ConcurrentContextInterner cc = contextCache;
+		PredictionContext fast = cc.getEmptyChildFast(context);
+		if (fast != null) {
+			return fast;
+		}
 		if (sharedVisited != null) {
 			PredictionContext hit = sharedVisited.get(context);
 			if (hit != null) {
 				return hit;
 			}
 		}
-		PredictionContext existing = contextCache.get(context);
+		PredictionContext existing = cc.getFromShard(context);
 		if (existing != null) {
 			if (sharedVisited != null) {
 				sharedVisited.put(context, existing);
 			}
 			return existing;
 		}
-		return PredictionContext.getCachedContextInternal(context, contextCache, sharedVisited);
+		return PredictionContext.getCachedContextInternal(context, cc, sharedVisited);
 	}
 
 	public final DFA[] getDecisionToDFA() {
@@ -658,10 +742,7 @@ public class ATN {
 
 		states.add(state);
 		statesSnapshot = null;
-		staticLl1Seeded = false;
-		synchronized (ll1Lock) {
-			staticLl1Template = null;
-		}
+		staticSummary = null;
 	}
 
 	public void removeState(@NotNull ATNState state) {
@@ -670,10 +751,7 @@ public class ATN {
 		if (snap != null && state.stateNumber >= 0 && state.stateNumber < snap.length) {
 			snap[state.stateNumber] = null;
 		}
-		staticLl1Seeded = false;
-		synchronized (ll1Lock) {
-			staticLl1Template = null;
-		}
+		staticSummary = null;
 	}
 
 	public void defineMode(@NotNull String name, @NotNull TokensStartState s) {
@@ -689,10 +767,7 @@ public class ATN {
 		s.decision = decisionToState.size()-1;
 		decisionToDFA = Arrays.copyOf(decisionToDFA, decisionToState.size());
 		decisionToDFA[decisionToDFA.length - 1] = new DFA(s, s.decision);
-		staticLl1Seeded = false;
-		synchronized (ll1Lock) {
-			staticLl1Template = null;
-		}
+		staticSummary = null;
 		return s.decision;
 	}
 
@@ -750,7 +825,10 @@ public class ATN {
 		}
 
 		RuleContext ctx = context;
-		ATNState s = states.get(stateNumber);
+		ATNState s = getCachedState(stateNumber);
+		if (s == null) {
+			throw new IllegalArgumentException("Invalid state number.");
+		}
 		IntervalSet following = nextTokens(s);
 		if (!following.contains(Token.EPSILON)) {
 			return following;
@@ -758,16 +836,21 @@ public class ATN {
 
 		IntervalSet expected = new IntervalSet();
 		expected.addAll(following);
-		expected.remove(Token.EPSILON);
 		while (ctx != null && ctx.invokingState >= 0 && following.contains(Token.EPSILON)) {
-			ATNState invokingState = states.get(ctx.invokingState);
+			if (ctx.invokingState >= states.size()) {
+				break;
+			}
+			ATNState invokingState = getCachedState(ctx.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
 			RuleTransition rt = (RuleTransition)invokingState.transition(0);
 			following = nextTokens(rt.followState);
 			expected.addAll(following);
-			expected.remove(Token.EPSILON);
 			ctx = ctx.parent;
 		}
 
+		expected.remove(Token.EPSILON);
 		if (following.contains(Token.EPSILON)) {
 			expected.add(Token.EOF);
 		}

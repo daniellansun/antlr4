@@ -9,61 +9,29 @@ package org.antlr.v4.codegen;
 import org.antlr.runtime.tree.CommonTreeNodeStream;
 import org.antlr.v4.analysis.LeftRecursiveRuleAltInfo;
 import org.antlr.v4.codegen.model.Action;
-import org.antlr.v4.codegen.model.AddToLabelList;
 import org.antlr.v4.codegen.model.AltBlock;
 import org.antlr.v4.codegen.model.BaseListenerFile;
 import org.antlr.v4.codegen.model.BaseVisitorFile;
-import org.antlr.v4.codegen.model.CaptureNextToken;
-import org.antlr.v4.codegen.model.CaptureNextTokenType;
 import org.antlr.v4.codegen.model.Choice;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
 import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
-import org.antlr.v4.codegen.model.FlatActionCase;
-import org.antlr.v4.codegen.model.FlatSempredCase;
-import org.antlr.v4.codegen.model.FlatSempredHelper;
-import org.antlr.v4.codegen.model.InvokeRule;
-import org.antlr.v4.codegen.model.LL1AltBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
-import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
 import org.antlr.v4.codegen.model.LabeledOp;
 import org.antlr.v4.codegen.model.LeftRecursiveRuleFunction;
 import org.antlr.v4.codegen.model.Lexer;
 import org.antlr.v4.codegen.model.LexerFile;
 import org.antlr.v4.codegen.model.ListenerFile;
-import org.antlr.v4.codegen.model.MatchSet;
-import org.antlr.v4.codegen.model.MatchToken;
-import org.antlr.v4.codegen.model.OptionalBlock;
 import org.antlr.v4.codegen.model.OutputModelObject;
 import org.antlr.v4.codegen.model.Parser;
 import org.antlr.v4.codegen.model.ParserFile;
-import org.antlr.v4.codegen.model.PlusBlock;
-import org.antlr.v4.codegen.model.Recognizer;
 import org.antlr.v4.codegen.model.RuleActionFunction;
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.RuleSempredFunction;
-import org.antlr.v4.codegen.model.SemPred;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
-import org.antlr.v4.codegen.model.Sync;
-import org.antlr.v4.codegen.model.ThrowNoViableAlt;
 import org.antlr.v4.codegen.model.VisitorFile;
-import org.antlr.v4.codegen.model.Wildcard;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
-import org.antlr.v4.codegen.model.chunk.ActionTemplate;
-import org.antlr.v4.codegen.model.chunk.ActionText;
-import org.antlr.v4.codegen.model.chunk.ArgRef;
-import org.antlr.v4.codegen.model.chunk.LabelRef;
-import org.antlr.v4.codegen.model.chunk.LocalRef;
-import org.antlr.v4.codegen.model.chunk.NonLocalAttrRef;
-import org.antlr.v4.codegen.model.chunk.RetValueRef;
-import org.antlr.v4.codegen.model.chunk.RulePropertyRef;
-import org.antlr.v4.codegen.model.chunk.RulePropertyRef_parser;
-import org.antlr.v4.codegen.model.chunk.SetAttr;
-import org.antlr.v4.codegen.model.chunk.SetNonLocalAttr;
-import org.antlr.v4.codegen.model.chunk.ThisRulePropertyRef_parser;
-import org.antlr.v4.codegen.model.chunk.TokenPropertyRef;
-import org.antlr.v4.codegen.model.chunk.TokenRef;
 import org.antlr.v4.codegen.model.decl.AltLabelStructDecl;
 import org.antlr.v4.codegen.model.decl.CodeBlock;
 import org.antlr.v4.codegen.model.decl.StructDecl;
@@ -86,7 +54,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Stack;
-import java.util.TreeMap;
 
 /** This receives events from SourceGenTriggers.g and asks factory to do work.
  *  Then runs extensions in order on resulting SrcOps to get final list.
@@ -111,7 +78,7 @@ public class OutputModelController {
 	public Alternative currentOuterMostAlt;
 	public CodeBlock currentBlock;
 	public CodeBlockForOuterMostAlt currentOuterMostAlternativeBlock;
-	private Boolean grammarHasRawCtxPredicates;
+	private final JavaOutputModelOptimizer optimizer = new JavaOutputModelOptimizer(this);
 
 	public OutputModelController(OutputModelFactory factory) {
 		this.delegate = factory;
@@ -133,7 +100,7 @@ public class OutputModelController {
 		for (Rule r : g.rules.values()) {
 			buildRuleFunction(file.parser, r);
 		}
-		populateFlatSempreds(file.parser, false);
+		optimizer.populateFlatSempreds(file.parser, false);
 
 		return file;
 	}
@@ -148,8 +115,8 @@ public class OutputModelController {
 		for (Rule r : g.rules.values()) {
 			buildLexerRuleActions(file.lexer, r);
 		}
-		populateFlatActions(file.lexer);
-		populateFlatSempreds(file.lexer, true);
+		optimizer.populateFlatActions(file.lexer);
+		optimizer.populateFlatSempreds(file.lexer, true);
 
 		return file;
 	}
@@ -209,32 +176,9 @@ public class OutputModelController {
 		}
 		else {
 			buildNormalRuleFunction(r, function);
-			optimizeLabeledAltRule(r, function);
-			if (delegate.getTarget().supportsCompactRuleEntry()
-					&& function.getClass() == RuleFunction.class
-					&& function.deferredLL1Block == null
-					&& function.deferredAltBlock == null
-					&& function.directAltLabel == null) {
-				function.compactRuleEntry = true;
-				if ((function.namedActions == null || !function.namedActions.containsKey("init"))
-						&& function.code != null && function.code.size() == 1
-						&& function.code.get(0) instanceof CodeBlockForOuterMostAlt) {
-					CodeBlockForOuterMostAlt outer = (CodeBlockForOuterMostAlt) function.code.get(0);
-					if (outer.altLabel == null
-							&& outer.alt != null && outer.alt.altNum == 1
-							&& outer.deferredRule == null
-							&& !outer.deferredAltBlock
-							&& !outer.deferredLeftRec
-							&& !outer.directInit) {
-						function.compactSingleAltEntry = true;
-						outer.mergedOuterAlt1 = true;
-					}
-				}
-			}
+			optimizer.optimizeNormalRuleEntry(r, function);
 		}
-		if (delegate.getTarget().supportsCompactAltBlocks()) {
-			markCompactAltBlocks(function);
-		}
+		optimizer.optimizeRuleBody(function);
 
 		Grammar g = getGrammar();
 		for (ActionAST a : r.actions) {
@@ -290,7 +234,7 @@ public class OutputModelController {
 		// Insert code in front of each primary alt to create specialized ctx if there was a label
 		boolean deferLeftRec = target.supportsDeferredAltBlockContext()
 			&& !getGrammar().tool.force_atn
-			&& !hasGrammarRawCtxPredicates()
+			&& !optimizer.hasGrammarRawCtxPredicates()
 			&& r.args == null && r.locals == null && r.retvals == null
 			&& r.namedActions.get("init") == null
 			&& (r.exceptions == null || r.exceptions.isEmpty()) && r.finallyAction == null
@@ -321,6 +265,7 @@ public class OutputModelController {
 			function.deferredLeftRec = true;
 			outerAlt.deferredLeftRec = true;
 			primaryAltBlock.deferredLeftRecRule = function;
+			boolean useFusedRecAlt = optimizer.canFuseDeferredSwap(ruleCtx);
 			for (int i = 0; i < primaryAltsCode.size(); i++) {
 				LeftRecursiveRuleAltInfo altInfo = r.recPrimaryAlts.get(i);
 				boolean hasLabel = altInfo.altLabel != null;
@@ -328,6 +273,10 @@ public class OutputModelController {
 				altActionST.add("ctxName", hasLabel ? Utils.capitalize(altInfo.altLabel) + "Context" : function.ctxType);
 				altActionST.add("decState", primaryAltBlock.stateNumber);
 				altActionST.add("hasLabel", hasLabel);
+				if (altActionST.impl.formalArguments != null
+						&& altActionST.impl.formalArguments.containsKey("useFusedRecAlt")) {
+					altActionST.add("useFusedRecAlt", useFusedRecAlt);
+				}
 				Action altAction =
 					new Action(delegate, hasLabel ? altLabelCtxs.get(altInfo.altLabel) : ruleCtx, altActionST);
 				primaryAltsCode.get(i).insertOp(0, altAction);
@@ -443,331 +392,6 @@ public class OutputModelController {
 		}
 	}
 
-	private void optimizeLabeledAltRule(Rule r, RuleFunction function) {
-		Grammar g = getGrammar();
-		if (g.tool.force_atn
-				|| function.getClass() != RuleFunction.class
-				|| r.args != null || r.locals != null || r.retvals != null
-				|| r.namedActions.get("init") != null
-				|| function.code == null || function.code.size() != 1) {
-			return;
-		}
-		String baseName = r.getBaseContext();
-		Rule baseRule = r.name.equals(baseName) ? r : g.getRule(baseName);
-		if (baseRule == null
-				|| !baseRule.name.equals(baseRule.getBaseContext())
-				|| baseRule.args != null || baseRule.locals != null || baseRule.retvals != null) {
-			return;
-		}
-		Map<String, AltLabelStructDecl> altLabelCtxs = function.getEffectiveAltLabelContexts(this);
-		if (altLabelCtxs == null || altLabelCtxs.isEmpty()) {
-			return;
-		}
-		boolean hasListener = g.tool.gen_listener;
-		SrcOp rootOp = function.code.get(0);
-		if (rootOp instanceof CodeBlockForOuterMostAlt) {
-			CodeBlockForOuterMostAlt alt = (CodeBlockForOuterMostAlt) rootOp;
-			if (alt.altLabel != null && altLabelCtxs.containsKey(alt.altLabel)) {
-				function.directAltLabel = alt.altLabel;
-				function.directAltHasListener = hasListener;
-				alt.directInit = true;
-				alt.directInitHasListener = hasListener;
-			}
-		}
-		else if (rootOp.getClass() == LL1AltBlock.class
-				&& (r.exceptions == null || r.exceptions.isEmpty()) && r.finallyAction == null) {
-			LL1AltBlock blk = (LL1AltBlock) rootOp;
-			if (blk.label == null
-					&& (blk.preamble == null || blk.preamble.isEmpty())
-					&& blk.alts != null && !blk.alts.isEmpty()) {
-				boolean anyLabeled = false;
-				for (CodeBlockForAlt a : blk.alts) {
-					if (!(a instanceof CodeBlockForOuterMostAlt)) {
-						return;
-					}
-					String lbl = ((CodeBlockForOuterMostAlt) a).altLabel;
-					if (lbl != null) {
-						if (!altLabelCtxs.containsKey(lbl)) {
-							return;
-						}
-						anyLabeled = true;
-					}
-				}
-				if (anyLabeled) {
-					function.deferredLL1Block = blk;
-					function.directAltHasListener = hasListener;
-					blk.deferredRule = function;
-					for (CodeBlockForAlt a : blk.alts) {
-						CodeBlockForOuterMostAlt oa = (CodeBlockForOuterMostAlt) a;
-						oa.deferredRule = function;
-						oa.deferredStateNumber = blk.stateNumber;
-					}
-				}
-			}
-		}
-		else if (delegate.getTarget().supportsDeferredAltBlockContext()
-				&& !hasGrammarRawCtxPredicates()
-				&& rootOp.getClass() == AltBlock.class
-				&& (r.exceptions == null || r.exceptions.isEmpty()) && r.finallyAction == null) {
-			AltBlock blk = (AltBlock) rootOp;
-			if (blk.label == null
-					&& (blk.preamble == null || blk.preamble.isEmpty())
-					&& blk.alts != null && !blk.alts.isEmpty()) {
-				boolean anyLabeled = false;
-				for (CodeBlockForAlt a : blk.alts) {
-					if (!(a instanceof CodeBlockForOuterMostAlt)) {
-						return;
-					}
-					String lbl = ((CodeBlockForOuterMostAlt) a).altLabel;
-					if (lbl != null) {
-						if (!altLabelCtxs.containsKey(lbl)) {
-							return;
-						}
-						anyLabeled = true;
-					}
-				}
-				if (anyLabeled) {
-					function.deferredAltBlock = blk;
-					blk.deferredRule = function;
-					for (CodeBlockForAlt a : blk.alts) {
-						CodeBlockForOuterMostAlt oa = (CodeBlockForOuterMostAlt) a;
-						oa.deferredRule = function;
-						oa.deferredAltBlock = true;
-						oa.deferredStateNumber = blk.stateNumber;
-					}
-				}
-			}
-		}
-	}
-
-	/**
-	 * Returns {@code true} if any semantic predicate in the grammar directly
-	 * references raw parser context identifiers ({@code _ctx}, {@code _localctx},
-	 * {@code getContext}, {@code getRuleContext}, {@code getInvokingContext})
-	 * without ANTLR {@code $}-attribute translation (which sets
-	 * {@code SemanticContext.Predicate.isCtxDependent}). When present, deferred
-	 * {@link AltBlock} prediction is disabled so {@code enterRule} always
-	 * installs the authentic rule context before any predicate executes.
-	 */
-	private boolean hasGrammarRawCtxPredicates() {
-		if (grammarHasRawCtxPredicates != null) {
-			return grammarHasRawCtxPredicates;
-		}
-		Grammar g = getGrammar();
-		boolean found = false;
-		if (g != null && g.sempreds != null && !g.sempreds.isEmpty()) {
-			for (PredAST pred : g.sempreds.keySet()) {
-				String text = pred != null ? pred.getText() : null;
-				if (text != null && (JavaIdentifierScanner.containsIdentifier(text, "_ctx")
-						|| JavaIdentifierScanner.containsIdentifier(text, "_localctx")
-						|| JavaIdentifierScanner.containsIdentifier(text, "getContext")
-						|| JavaIdentifierScanner.containsIdentifier(text, "getRuleContext")
-						|| JavaIdentifierScanner.containsIdentifier(text, "getInvokingContext"))) {
-					found = true;
-					break;
-				}
-			}
-		}
-		grammarHasRawCtxPredicates = found;
-		return found;
-	}
-
-	/**
-	 * Marks {@link CodeBlockForAlt} nodes whose outer {@code { ... }} braces
-	 * are redundant because either the enclosing Java construct already
-	 * provides a dedicated block scope or the block is provably free of local
-	 * variable declarations.
-	 */
-	private void markCompactAltBlocks(RuleFunction function) {
-		if (function.code == null || function.code.isEmpty()) {
-			return;
-		}
-		boolean hasAfter = function.namedActions != null && function.namedActions.containsKey("after");
-		boolean hasPostamble = function.postamble != null && !function.postamble.isEmpty();
-		if (function.code.size() == 1) {
-			SrcOp root = function.code.get(0);
-			if (root instanceof CodeBlockForAlt) {
-				markCompactCodeBlock((CodeBlockForAlt) root, !hasAfter && !hasPostamble);
-			}
-			else if (root instanceof Choice) {
-				markCompactChoice((Choice) root);
-			}
-			return;
-		}
-		for (SrcOp op : function.code) {
-			if (op instanceof Choice) {
-				markCompactChoice((Choice) op);
-			}
-			else if (op instanceof CodeBlockForAlt) {
-				markCompactCodeBlock((CodeBlockForAlt) op, false);
-			}
-		}
-	}
-
-	private void markCompactChoice(Choice choice) {
-		if (choice.alts == null || choice.alts.isEmpty()) {
-			return;
-		}
-		boolean altsBraced;
-		if (choice instanceof LL1OptionalBlockSingleAlt
-				|| choice instanceof LL1StarBlockSingleAlt
-				|| choice instanceof LL1PlusBlockSingleAlt
-				|| choice instanceof StarBlock) {
-			altsBraced = true;
-		}
-		else if (choice instanceof OptionalBlock || choice instanceof PlusBlock) {
-			altsBraced = choice.alts.size() == 1;
-		}
-		else if (choice instanceof LL1AltBlock) {
-			LL1AltBlock ll1 = (LL1AltBlock) choice;
-			altsBraced = ll1.altTests != null && !ll1.altTests.isEmpty();
-		}
-		else {
-			altsBraced = false;
-		}
-		for (CodeBlockForAlt alt : choice.alts) {
-			if (alt != null) {
-				markCompactCodeBlock(alt, altsBraced);
-			}
-		}
-	}
-
-	private void markCompactCodeBlock(CodeBlockForAlt blk, boolean alreadyBraced) {
-		boolean noLocals = blk.locals == null || blk.locals.isEmpty();
-		boolean noPreamble = blk.preamble == null || blk.preamble.isEmpty();
-		if (noLocals && (alreadyBraced || (noPreamble && isLocalDeclFree(blk)))) {
-			blk.omitBraces = true;
-		}
-		if (blk.ops == null || blk.ops.isEmpty()) {
-			return;
-		}
-		if (noLocals && noPreamble) {
-			SrcOp sole = null;
-			int nonNullCount = 0;
-			for (int i = 0, n = blk.ops.size(); i < n; i++) {
-				SrcOp op = blk.ops.get(i);
-				if (op != null) {
-					sole = op;
-					nonNullCount++;
-					if (nonNullCount > 1) {
-						break;
-					}
-				}
-			}
-			if (nonNullCount == 1 && sole instanceof CodeBlockForAlt) {
-				markCompactCodeBlock((CodeBlockForAlt) sole, alreadyBraced || !blk.omitBraces);
-				return;
-			}
-		}
-		for (int i = 0, n = blk.ops.size(); i < n; i++) {
-			SrcOp op = blk.ops.get(i);
-			if (op instanceof Choice) {
-				markCompactChoice((Choice) op);
-			}
-			else if (op instanceof CodeBlockForAlt) {
-				markCompactCodeBlock((CodeBlockForAlt) op, false);
-			}
-		}
-	}
-
-	private static boolean isLocalDeclFree(CodeBlockForAlt blk) {
-		if (blk.ops == null || blk.ops.isEmpty()) {
-			return true;
-		}
-		for (int i = 0, n = blk.ops.size(); i < n; i++) {
-			SrcOp op = blk.ops.get(i);
-			if (op == null) {
-				continue;
-			}
-			if (op instanceof CodeBlockForAlt) {
-				CodeBlockForAlt nested = (CodeBlockForAlt) op;
-				if ((nested.locals != null && !nested.locals.isEmpty())
-						|| (nested.preamble != null && !nested.preamble.isEmpty())
-						|| !isLocalDeclFree(nested)) {
-					return false;
-				}
-			}
-			else if (op instanceof AltBlock) {
-				AltBlock ab = (AltBlock) op;
-				if (ab.deferredRule != null || ab.deferredLeftRecRule != null) {
-					return false;
-				}
-			}
-			else if (!(op instanceof Choice
-					|| op instanceof InvokeRule
-					|| op instanceof MatchToken
-					|| op instanceof MatchSet
-					|| op instanceof Wildcard
-					|| op instanceof SemPred
-					|| op instanceof AddToLabelList
-					|| op instanceof CaptureNextToken
-					|| op instanceof CaptureNextTokenType
-					|| op instanceof Sync
-					|| op instanceof ThrowNoViableAlt)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private void populateFlatActions(Lexer lexer) {
-		if (!delegate.getTarget().supportsFlatActionAndSempredDispatch()
-				|| lexer.actionFuncs == null || lexer.actionFuncs.isEmpty()) {
-			return;
-		}
-		TreeMap<Integer, FlatActionCase> byIndex = new TreeMap<Integer, FlatActionCase>();
-		for (RuleActionFunction raf : lexer.actionFuncs.values()) {
-			for (Map.Entry<Integer, Action> entry : raf.actions.entrySet()) {
-				Integer idx = entry.getKey();
-				if (idx == null || byIndex.containsKey(idx)) {
-					return;
-				}
-				byIndex.put(idx, new FlatActionCase(delegate, idx, entry.getValue()));
-			}
-		}
-		if (!byIndex.isEmpty()) {
-			lexer.flatActions = new ArrayList<FlatActionCase>(byIndex.values());
-		}
-	}
-
-	private void populateFlatSempreds(Recognizer recog, boolean isLexer) {
-		if (!delegate.getTarget().supportsFlatActionAndSempredDispatch()
-				|| recog.sempredFuncs == null || recog.sempredFuncs.isEmpty()) {
-			return;
-		}
-		TreeMap<Integer, FlatSempredCase> byIndex = new TreeMap<Integer, FlatSempredCase>();
-		TreeMap<Integer, FlatSempredHelper> helpersByIndex = new TreeMap<Integer, FlatSempredHelper>();
-		ActionRefs refs = new ActionRefs();
-		for (RuleSempredFunction rsf : recog.sempredFuncs.values()) {
-			for (Map.Entry<Integer, Action> entry : rsf.actions.entrySet()) {
-				Integer idx = entry.getKey();
-				if (idx == null || byIndex.containsKey(idx)) {
-					return;
-				}
-				Action act = entry.getValue();
-				refs.reset();
-				if (!isLexer && act != null) {
-					analyzeActionChunks(act.chunks, refs);
-				}
-				boolean needsTypedCtx = refs.referencesLocalCtx;
-				if (needsTypedCtx && refs.referencesPredIndex) {
-					return;
-				}
-				String helperCtxType = needsTypedCtx ? rsf.ctxType : "RuleContext";
-				byIndex.put(idx, new FlatSempredCase(delegate, idx, helperCtxType, needsTypedCtx, needsTypedCtx, needsTypedCtx ? null : act));
-				if (needsTypedCtx) {
-					helpersByIndex.put(idx, new FlatSempredHelper(delegate, idx, helperCtxType, act));
-				}
-			}
-		}
-		if (!byIndex.isEmpty()) {
-			recog.flatSempreds = new ArrayList<FlatSempredCase>(byIndex.values());
-			if (!helpersByIndex.isEmpty()) {
-				recog.flatSempredHelpers = new ArrayList<FlatSempredHelper>(helpersByIndex.values());
-			}
-		}
-	}
-
 	static final class ActionRefs {
 		boolean referencesLocalCtx;
 		boolean referencesPredIndex;
@@ -778,66 +402,8 @@ public class OutputModelController {
 		}
 	}
 
-	/**
-	 * Exhaustively classifies all 31 {@link ActionChunk} subclasses to
-	 * determine whether a semantic predicate references {@code _localctx}
-	 * (requiring a typed context helper) or {@code predIndex} (prohibiting
-	 * outlining without a {@code predIndex} parameter).
-	 */
 	static void analyzeActionChunks(List<ActionChunk> chunks, ActionRefs refs) {
-		if (chunks == null) {
-			return;
-		}
-		for (ActionChunk chunk : chunks) {
-			if (chunk == null) {
-				continue;
-			}
-			if (chunk instanceof ActionText) {
-				String text = ((ActionText) chunk).text;
-				if (!refs.referencesLocalCtx && JavaIdentifierScanner.containsIdentifier(text, "_localctx")) {
-					refs.referencesLocalCtx = true;
-				}
-				if (!refs.referencesPredIndex && JavaIdentifierScanner.containsIdentifier(text, "predIndex")) {
-					refs.referencesPredIndex = true;
-				}
-			}
-			else if (chunk instanceof ThisRulePropertyRef_parser
-					|| chunk instanceof RulePropertyRef_parser
-					|| chunk instanceof NonLocalAttrRef) {
-				// Generates `this` or `getInvokingContext(...)`: never touches _localctx or predIndex.
-			}
-			else if (chunk instanceof SetNonLocalAttr) {
-				// Must be checked BEFORE SetAttr (SetNonLocalAttr extends SetAttr).
-				// LHS uses getInvokingContext(...); only RHS chunks may reference _localctx or predIndex.
-				analyzeActionChunks(((SetNonLocalAttr) chunk).rhsChunks, refs);
-			}
-			else if (chunk instanceof SetAttr) {
-				// LHS writes `<ctx(s)>.name = ...` (requires _localctx); RHS may also reference predIndex.
-				refs.referencesLocalCtx = true;
-				analyzeActionChunks(((SetAttr) chunk).rhsChunks, refs);
-			}
-			else if (chunk instanceof ArgRef
-					|| chunk instanceof LocalRef
-					|| chunk instanceof RetValueRef
-					|| chunk instanceof TokenRef
-					|| chunk instanceof LabelRef
-					|| chunk instanceof TokenPropertyRef
-					|| chunk instanceof RulePropertyRef) {
-				// Covers QRetValueRef (extends RetValueRef), ListLabelRef (extends LabelRef),
-				// all TokenPropertyRef_* subclasses, and all RulePropertyRef_* /
-				// ThisRulePropertyRef_{ctx,start,stop,text} subclasses (extend RulePropertyRef).
-				refs.referencesLocalCtx = true;
-			}
-			else if (chunk instanceof ActionTemplate) {
-				refs.referencesLocalCtx = true;
-				refs.referencesPredIndex = true;
-			}
-			else {
-				// Conservative fallback for any unknown future ActionChunk subclass.
-				refs.referencesLocalCtx = true;
-				refs.referencesPredIndex = true;
-			}
-		}
+		JavaOutputModelOptimizer.analyzeActionChunks(chunks, refs);
 	}
 
 	public RuleFunction rule(Rule r) {

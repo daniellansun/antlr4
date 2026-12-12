@@ -8,12 +8,14 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
-import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.atn.ATNStaticSummary;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Tuple;
+
+import java.util.Arrays;
 
 /**
  * This is the default implementation of {@link ANTLRErrorStrategy} used for
@@ -53,6 +55,19 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * @see #nextTokensContext
 	 */
 	protected int nextTokensState;
+
+	/**
+	 * {@code true} iff this instance is an exact {@link DefaultErrorStrategy}
+	 * (not a subclass that may override recovery hooks).
+	 */
+	private final boolean isBaseStrategy = getClass() == DefaultErrorStrategy.class;
+
+	/**
+	 * Reusable per-strategy follow-set bitmask used during {@link #recover} and
+	 * loop-back synchronization to avoid allocating fresh {@link IntervalSet}
+	 * unions on every syntax error.
+	 */
+	private long[] reusableFollowBits;
 
 	/**
 	 * {@inheritDoc}
@@ -191,26 +206,23 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 */
 	@Override
 	public void recover(Parser recognizer, RecognitionException e) {
-//		System.out.println("recover in "+recognizer.getRuleInvocationStack()+
-//						   " index="+recognizer.getInputStream().index()+
-//						   ", lastErrorIndex="+
-//						   lastErrorIndex+
-//						   ", states="+lastErrorStates);
-		if ( lastErrorIndex==recognizer.getInputStream().index() &&
+		TokenStream input = recognizer.getInputStream();
+		int state = recognizer.getState();
+		if ( lastErrorIndex == input.index() &&
 			lastErrorStates != null &&
-			lastErrorStates.contains(recognizer.getState()) ) {
+			lastErrorStates.contains(state) ) {
 			// uh oh, another error at same token index and previously-visited
 			// state in ATN; must be a case where LT(1) is in the recovery
 			// token set so nothing got consumed. Consume a single token
 			// at least to prevent an infinite loop; this is a failsafe.
-//			System.err.println("seen error condition before index="+
-//							   lastErrorIndex+", states="+lastErrorStates);
-//			System.err.println("FAILSAFE consumes "+recognizer.getTokenNames()[recognizer.getInputStream().LA(1)]);
 			recognizer.consume();
 		}
-		lastErrorIndex = recognizer.getInputStream().index();
+		lastErrorIndex = input.index();
 		if ( lastErrorStates==null ) lastErrorStates = new IntervalSet();
-		lastErrorStates.add(recognizer.getState());
+		lastErrorStates.add(state);
+		if (isBaseStrategy && consumeUntilRecoveryBits(recognizer, input, recognizer.getInterpreter().atn, recognizer._ctx, ATNState.INVALID_STATE_NUMBER)) {
+			return;
+		}
 		IntervalSet followSet = getErrorRecoverySet(recognizer);
 		consumeUntil(recognizer, followSet);
 	}
@@ -263,44 +275,72 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 */
 	@Override
 	public void sync(Parser recognizer) throws RecognitionException {
-		// Early exit before any ATN / lookahead work. Generated parsers invoke
-		// sync before nearly every decision and loop iteration.
-		// Use the overridable inErrorRecoveryMode() so subclasses that redefine
-		// recovery state without only flipping the field still short-circuit.
 		if (inErrorRecoveryMode(recognizer)) {
 			return;
 		}
+		syncCore(recognizer, recognizer._input);
+	}
 
-		ATN atn = recognizer.getATN();
-		ATNState s = atn.states.get(recognizer.getState());
-//		System.err.println("sync @ "+s.stateNumber+"="+s.getClass().getSimpleName());
-
+	/**
+	 * Package-private monomorphic fast path invoked by {@link Parser#_syncSlow}
+	 * and {@link Parser#_syncLaSlow} when an exact {@link DefaultErrorStrategy}
+	 * is installed. Performs a single {@code LA(1)} lookup and returns the
+	 * post-sync {@code LA(1)} symbol so callers like {@link Parser#_syncLa}
+	 * avoid probing the token stream twice.
+	 */
+	int syncFast(Parser recognizer) throws RecognitionException {
 		TokenStream tokens = recognizer._input;
-		int la = tokens.LA(1);
+		if (errorRecoveryMode) {
+			return tokens.LA(1);
+		}
+		return syncCore(recognizer, tokens);
+	}
 
-		// try cheaper subset first; might get lucky. seems to shave a wee bit off
-		// Reuse the ATN reference from above (avoids a second getInterpreter/getATN).
+	private int syncCore(Parser recognizer, TokenStream tokens) throws RecognitionException {
+		int la = tokens.LA(1);
+		ATN atn = recognizer.getATN();
+		int state = recognizer.getState();
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary != null) {
+			if (summary.stateAcceptsToken(state, la)) {
+				if (nextTokensContext != null) {
+					nextTokensContext = null;
+					nextTokensState = ATNState.INVALID_STATE_NUMBER;
+				}
+				return la;
+			}
+			if (summary.stateReachesEpsilon(state)) {
+				if (nextTokensContext == null) {
+					nextTokensContext = recognizer.getContext();
+					nextTokensState = state;
+				}
+				return la;
+			}
+			syncRecover(recognizer, atn.states.get(state));
+			return tokens.LA(1);
+		}
+
+		ATNState s = atn.states.get(state);
 		IntervalSet nextTokens = atn.nextTokens(s);
 		if (nextTokens.contains(la)) {
-			// We are sure the token matches. Skip the store if already clear
-			// (the common non-recovery path hits this on every generated sync).
 			if (nextTokensContext != null) {
 				nextTokensContext = null;
 				nextTokensState = ATNState.INVALID_STATE_NUMBER;
 			}
-			return;
+			return la;
 		}
-
 		if (nextTokens.contains(Token.EPSILON)) {
 			if (nextTokensContext == null) {
-				// It's possible the next token won't match; information tracked
-				// by sync is restricted for performance.
 				nextTokensContext = recognizer.getContext();
-				nextTokensState = recognizer.getState();
+				nextTokensState = state;
 			}
-			return;
+			return la;
 		}
+		syncRecover(recognizer, s);
+		return tokens.LA(1);
+	}
 
+	private void syncRecover(Parser recognizer, ATNState s) throws RecognitionException {
 		switch (s.getStateType()) {
 		case ATNState.BLOCK_START:
 		case ATNState.STAR_BLOCK_START:
@@ -315,8 +355,17 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 
 		case ATNState.PLUS_LOOP_BACK:
 		case ATNState.STAR_LOOP_BACK:
-//			System.err.println("at loop back: "+s.getClass().getSimpleName());
 			reportUnwantedToken(recognizer);
+			if (isBaseStrategy && recognizer.isDefaultExpectedTokens()) {
+				ATN atn = recognizer.getInterpreter().atn;
+				int curState = recognizer.getState();
+				if (curState < 0 || curState >= atn.states.size() || atn.states.get(curState) == null) {
+					curState = s.stateNumber;
+				}
+				if (consumeUntilRecoveryBits(recognizer, recognizer._input, atn, recognizer._ctx, curState)) {
+					break;
+				}
+			}
 			IntervalSet expecting = recognizer.getExpectedTokens();
 			IntervalSet whatFollowsLoopIterationOrRule =
 				expecting.or(getErrorRecoverySet(recognizer));
@@ -340,9 +389,21 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 			return true;
 		}
 		ATN atn = recognizer.getATN();
+		int la = recognizer._input.LA(1);
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary != null) {
+			if (summary.stateAcceptsToken(decState, la)) {
+				if (nextTokensContext != null) {
+					nextTokensContext = null;
+					nextTokensState = ATNState.INVALID_STATE_NUMBER;
+				}
+				return true;
+			}
+			return nextTokensContext != null && summary.stateReachesEpsilon(decState);
+		}
 		ATNState s = atn.states.get(decState);
 		IntervalSet nextTokens = atn.nextTokens(s);
-		if (nextTokens.contains(recognizer._input.LA(1))) {
+		if (nextTokens.contains(la)) {
 			if (nextTokensContext != null) {
 				nextTokensContext = null;
 				nextTokensState = ATNState.INVALID_STATE_NUMBER;
@@ -577,12 +638,17 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		// if current token is consistent with what could come after current
 		// ATN state, then we know we're missing a token; error recovery
 		// is free to conjure up and insert the missing token
-		ATNState currentState = recognizer.getInterpreter().atn.states.get(recognizer.getState());
-		ATNState next = currentState.transition(0).target;
 		ATN atn = recognizer.getInterpreter().atn;
-		IntervalSet expectingAtLL2 = atn.nextTokens(next, PredictionContext.fromRuleContext(atn, recognizer._ctx));
-//		System.out.println("LT(2) set="+expectingAtLL2.toString(recognizer.getTokenNames()));
-		if ( expectingAtLL2.contains(currentSymbolType) ) {
+		int state = recognizer.getState();
+		if (state < 0 || state >= atn.states.size()) {
+			return false;
+		}
+		ATNState currentState = atn.states.get(state);
+		if (currentState == null || currentState.getNumberOfTransitions() == 0) {
+			return false;
+		}
+		ATNState next = currentState.transition(0).target;
+		if (next != null && ParserDiagnostics.isExpectedToken(atn, next, recognizer._ctx, currentSymbolType)) {
 			reportMissingToken(recognizer);
 			return true;
 		}
@@ -611,15 +677,22 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	@Nullable
 	protected Token singleTokenDeletion(@NotNull Parser recognizer) {
 		int nextTokenType = recognizer.getInputStream().LA(2);
-		IntervalSet expecting = getExpectedTokens(recognizer);
-		if ( expecting.contains(nextTokenType) ) {
+		boolean expected;
+		if (isBaseStrategy && recognizer.isDefaultExpectedTokens()) {
+			ATN atn = recognizer.getATN();
+			int state = recognizer.getState();
+			if (state >= 0 && state < atn.states.size() && atn.states.get(state) != null) {
+				expected = ParserDiagnostics.isExpectedToken(atn, state, recognizer.getContext(), nextTokenType);
+			}
+			else {
+				expected = getExpectedTokens(recognizer).contains(nextTokenType);
+			}
+		}
+		else {
+			expected = getExpectedTokens(recognizer).contains(nextTokenType);
+		}
+		if ( expected ) {
 			reportUnwantedToken(recognizer);
-			/*
-			System.err.println("recoverFromMismatchedToken deleting "+
-							   ((TokenStream)recognizer.getInputStream()).LT(1)+
-							   " since "+((TokenStream)recognizer.getInputStream()).LT(2)+
-							   " is what we want");
-			*/
 			recognizer.consume(); // simply delete extra token
 			// we want to return the token we're actually matching
 			Token matchedSymbol = recognizer.getCurrentToken();
@@ -669,12 +742,29 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	}
 
 	protected Token constructToken(TokenSource tokenSource, int expectedTokenType, String tokenText, Token current) {
-		TokenFactory factory = tokenSource.getTokenFactory();
+		TokenFactory factory = tokenSource != null ? tokenSource.getTokenFactory() : CommonTokenFactory.DEFAULT;
+		CharStream inputStream = null;
+		int line = 0;
+		int charPositionInLine = -1;
+		if (current != null) {
+			TokenSource currentSource = current.getTokenSource();
+			if (currentSource != null) {
+				inputStream = currentSource.getInputStream();
+			}
+			else if (tokenSource != null) {
+				inputStream = tokenSource.getInputStream();
+			}
+			line = current.getLine();
+			charPositionInLine = current.getCharPositionInLine();
+		}
+		else if (tokenSource != null) {
+			inputStream = tokenSource.getInputStream();
+		}
 		return
-			factory.create(Tuple.create(tokenSource, current.getTokenSource().getInputStream()), expectedTokenType, tokenText,
+			factory.create(Tuple.create(tokenSource, inputStream), expectedTokenType, tokenText,
 							Token.DEFAULT_CHANNEL,
 							-1, -1,
-							current.getLine(), current.getCharPositionInLine());
+							line, charPositionInLine);
 	}
 
 	@NotNull
@@ -818,17 +908,79 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		ATN atn = recognizer.getInterpreter().atn;
 		RuleContext ctx = recognizer._ctx;
 		IntervalSet recoverSet = new IntervalSet();
+		int numStates = atn.states.size();
 		while ( ctx!=null && ctx.invokingState>=0 ) {
+			if (ctx.invokingState >= numStates) {
+				break;
+			}
 			// compute what follows who invoked us
 			ATNState invokingState = atn.states.get(ctx.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
 			RuleTransition rt = (RuleTransition)invokingState.transition(0);
-			IntervalSet follow = atn.nextTokens(rt.followState);
-			recoverSet.addAll(follow);
+			if (rt.followState != null) {
+				IntervalSet follow = atn.nextTokens(rt.followState);
+				recoverSet.addAll(follow);
+			}
 			ctx = ctx.parent;
 		}
         recoverSet.remove(Token.EPSILON);
 //		System.out.println("recover set "+recoverSet.toString(recognizer.getTokenNames()));
 		return recoverSet;
+	}
+
+	private boolean consumeUntilRecoveryBits(@NotNull Parser recognizer,
+											 @NotNull TokenStream input,
+											 @NotNull ATN atn,
+											 @Nullable RuleContext ctx,
+											 int extraStateNum)
+	{
+		int la = input.LA(1);
+		if (la == Token.EOF) {
+			return true;
+		}
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary == null) {
+			return false;
+		}
+		if (extraStateNum >= 0 && summary.stateAcceptsToken(extraStateNum, la)) {
+			return true;
+		}
+		int numWords = summary.getWordStride();
+		long[] bits = reusableFollowBits;
+		if (bits == null || bits.length < numWords) {
+			bits = new long[numWords];
+			reusableFollowBits = bits;
+		}
+		else {
+			Arrays.fill(bits, 0, numWords, 0L);
+		}
+		if (extraStateNum >= 0 && !summary.orStateNextInto(extraStateNum, bits)) {
+			return false;
+		}
+		int numStates = atn.states.size();
+		RuleContext cur = ctx;
+		while (cur != null && cur.invokingState >= 0) {
+			if (cur.invokingState >= numStates) {
+				break;
+			}
+			ATNState invokingState = atn.states.get(cur.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
+			RuleTransition rt = (RuleTransition) invokingState.transition(0);
+			if (rt.followState != null && !summary.orStateNextInto(rt.followState.stateNumber, bits)) {
+				return false;
+			}
+			cur = cur.parent;
+		}
+		int ttype = la;
+		while (ttype != Token.EOF && !summary.testBit(bits, ttype)) {
+			recognizer.consume();
+			ttype = input.LA(1);
+		}
+		return true;
 	}
 
 	/** Consume tokens until one matches the given token set. */

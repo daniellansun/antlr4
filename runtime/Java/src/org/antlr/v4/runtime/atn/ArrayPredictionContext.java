@@ -155,9 +155,50 @@ public class ArrayPredictionContext extends PredictionContext {
 		}
 
 		if (context instanceof SingletonPredictionContext) {
-			SingletonPredictionContext sc = (SingletonPredictionContext) context;
-			PredictionContext updatedParent = appendContext(sc.parent, suffix, visited, contextCache);
-			result = updatedParent == sc.parent ? sc : new SingletonPredictionContext(updatedParent, sc.returnState);
+			SingletonPredictionContext head = (SingletonPredictionContext) context;
+			PredictionContext parent = head.parent;
+			if (!(parent instanceof SingletonPredictionContext)) {
+				PredictionContext updatedParent = appendContext(parent, suffix, visited, contextCache);
+				result = updatedParent == parent ? head : contextCache.getAsCachedSingleton(updatedParent, head.returnState);
+				visited.put(head, result);
+				return result;
+			}
+			// Iteratively unwind deep singleton chains to prevent StackOverflowError (S3).
+			SingletonPredictionContext[] chain = new SingletonPredictionContext[8];
+			int depth = 0;
+			chain[depth++] = head;
+			PredictionContext cur = parent;
+			PredictionContext updatedParent;
+			while (true) {
+				if (cur.isEmpty()) {
+					updatedParent = suffix;
+					break;
+				}
+				PredictionContext memo = visited.get(cur);
+				if (memo != null) {
+					updatedParent = memo;
+					break;
+				}
+				if (!(cur instanceof SingletonPredictionContext)) {
+					updatedParent = appendContext(cur, suffix, visited, contextCache);
+					break;
+				}
+				SingletonPredictionContext sc = (SingletonPredictionContext) cur;
+				if (depth == chain.length) {
+					chain = Arrays.copyOf(chain, depth << 1);
+				}
+				chain[depth++] = sc;
+				cur = sc.parent;
+			}
+			for (int i = depth - 1; i >= 0; i--) {
+				SingletonPredictionContext node = chain[i];
+				PredictionContext nextRes = updatedParent == node.parent
+					? node
+					: contextCache.getAsCachedSingleton(updatedParent, node.returnState);
+				visited.put(node, nextRes);
+				updatedParent = nextRes;
+			}
+			return updatedParent;
 		}
 		else if (context instanceof ArrayPredictionContext) {
 			ArrayPredictionContext ac = (ArrayPredictionContext) context;
@@ -165,9 +206,9 @@ public class ArrayPredictionContext extends PredictionContext {
 			int parentCount = hasEmpty ? ac.returnStates.length - 1 : ac.returnStates.length;
 			if (parentCount == 1) {
 				PredictionContext updatedParent = appendContext(ac.parents[0], suffix, visited, contextCache);
-				result = new SingletonPredictionContext(updatedParent, ac.returnStates[0]);
+				result = contextCache.getAsCachedSingleton(updatedParent, ac.returnStates[0]);
 				if (hasEmpty) {
-					result = PredictionContext.join(result, suffix, contextCache);
+					result = contextCache.join(result, suffix);
 				}
 			}
 			else {
@@ -182,11 +223,12 @@ public class ArrayPredictionContext extends PredictionContext {
 					}
 				}
 				if (!hasEmpty) {
-					result = changed ? new ArrayPredictionContext(updatedParents, ac.returnStates) : ac;
+					result = changed ? contextCache.getAsCachedArray(updatedParents, ac.returnStates, parentCount) : ac;
 				}
 				else {
 					int[] updatedReturnStates = Arrays.copyOf(ac.returnStates, parentCount);
-					result = PredictionContext.join(new ArrayPredictionContext(updatedParents, updatedReturnStates), suffix, contextCache);
+					PredictionContext baseArr = contextCache.getAsCachedArray(updatedParents, updatedReturnStates, parentCount);
+					result = contextCache.join(baseArr, suffix);
 				}
 			}
 		}
@@ -203,10 +245,10 @@ public class ArrayPredictionContext extends PredictionContext {
 				updatedParents[i] = appendContext(context.getParent(i), suffix, visited, contextCache);
 			}
 			result = parentCount == 1
-				? new SingletonPredictionContext(updatedParents[0], updatedReturnStates[0])
-				: new ArrayPredictionContext(updatedParents, updatedReturnStates);
+				? contextCache.getAsCachedSingleton(updatedParents[0], updatedReturnStates[0])
+				: contextCache.getAsCachedArray(updatedParents, updatedReturnStates, parentCount);
 			if (hasEmpty) {
-				result = PredictionContext.join(result, suffix, contextCache);
+				result = contextCache.join(result, suffix);
 			}
 		}
 
@@ -397,6 +439,31 @@ public class ArrayPredictionContext extends PredictionContext {
 			PredictionContext a = p1[i];
 			PredictionContext b = candParents[i];
 			if (a != b && (a.hashCode() != b.hashCode() || !a.equals(b))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Identity-only variant of {@link #matchesParts} valid when every parent in
+	 * the active {@link PredictionContextCache} session is canonical.
+	 */
+	boolean matchesPartsIdentity(PredictionContext[] candParents, int[] candStates, int count) {
+		int[] r1 = this.returnStates;
+		if (r1.length != count) {
+			return false;
+		}
+		if (r1 != candStates) {
+			for (int i = 0; i < count; i++) {
+				if (r1[i] != candStates[i]) {
+					return false;
+				}
+			}
+		}
+		PredictionContext[] p1 = this.parents;
+		for (int i = 0; i < count; i++) {
+			if (p1[i] != candParents[i]) {
 				return false;
 			}
 		}

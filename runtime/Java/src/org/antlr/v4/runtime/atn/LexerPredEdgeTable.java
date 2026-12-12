@@ -308,9 +308,17 @@ final class LexerPredEdgeTable {
 			if (suppressEdge) {
 				s0Closure.clearExplicitSemanticContext();
 			}
-			DFAState target = sim.addDFAState(s0Closure);
+			DFAState target;
+			if (!suppressEdge && sim.isFastDFAEligible()) {
+				target = sim.addStaticStartDFAState(s0Closure);
+			}
+			else {
+				target = sim.addDFAState(s0Closure);
+				if (!suppressEdge) {
+					target.markStaticLexerStart();
+				}
+			}
 			if (!suppressEdge) {
-				target.markStaticLexerStart();
 				if (!dfa.s0.compareAndSet(null, target)) {
 					DFAState existing = dfa.s0.get();
 					if (existing != null) {

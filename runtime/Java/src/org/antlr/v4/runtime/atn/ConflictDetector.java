@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import com.carrotsearch.hppc.LongObjectHashMap;
 import com.carrotsearch.hppc.cursors.LongObjectCursor;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -26,10 +27,18 @@ import java.util.BitSet;
  * {@code M join (A join B) = M <=> M join A = M && M join B = M}).</p>
  *
  * <p>
- * <strong>Ownership:</strong> One instance per {@link ParserATNSimulator}.
- * Scratch arrays are lazily allocated and sparsely cleared in {@code finally}
- * so no {@link PredictionContext} references are retained across calls. Not
- * shared across threads.</p>
+ * <strong>PERF:</strong> Fast-paths 2-config sets with zero table touches,
+ * reads {@link ATNConfigSet#elementsArray()} directly, tests context
+ * subsumption via zero-allocation read-only {@link PredictionContext#subsumes}
+ * before ever allocating joins, and skips exactness verification when
+ * {@code computeExact} is {@code false} (transient full-context LL without
+ * ambiguity reporting or {@link PredictionMode#LL_EXACT_AMBIG_DETECTION}).</p>
+ *
+ * <p>
+ * <strong>Ownership:</strong> Owned per {@link ParserATNSimulator} or rented
+ * from a bounded thread-local pool for a single prediction. Scratch arrays are
+ * lazily allocated and sparsely cleared in {@code finally} so no
+ * {@link PredictionContext} references are retained across calls.</p>
  *
  * <p>Not part of any {@code public} or {@code protected} API.</p>
  */
@@ -50,7 +59,11 @@ final class ConflictDetector {
 	static ConflictInfo detectOnce(@NotNull ATNConfigSet configset,
 								   @Nullable PredictionContextCache contextCache)
 	{
-		return new ConflictDetector().detect(configset, contextCache);
+		return new ConflictDetector().detect(configset, contextCache, true);
+	}
+
+	boolean isOversized() {
+		return stateKeys != null && stateKeys.length > 4096;
 	}
 
 	private void ensureTable(int requiredSlots) {
@@ -66,20 +79,34 @@ final class ConflictDetector {
 		}
 	}
 
+	@Nullable
+	ConflictInfo detect(@NotNull ATNConfigSet configset,
+						@Nullable PredictionContextCache contextCache)
+	{
+		return detect(configset, contextCache, true);
+	}
+
 	/**
 	 * Detects whether {@code configset} represents an ATN conflict.
 	 *
 	 * @param configset the configuration set to inspect
 	 * @param contextCache prediction-context cache (or {@code null} for uncached)
+	 * @param computeExact whether {@link ConflictInfo#isExact()} must be computed
 	 * @return a {@link ConflictInfo} if conflicted, or {@code null} otherwise
 	 */
 	@Nullable
 	ConflictInfo detect(@NotNull ATNConfigSet configset,
-						@Nullable PredictionContextCache contextCache)
+						@Nullable PredictionContextCache contextCache,
+						boolean computeExact)
 	{
 		final int configCnt = configset.size();
 		if (configset.getUniqueAlt() != ATN.INVALID_ALT_NUMBER || configCnt <= 1) {
 			return null;
+		}
+
+		final ATNConfig[] arr = configset.elementsArray();
+		if (configCnt == 2) {
+			return detectTwo(arr[0], arr[1], configset, contextCache, computeExact);
 		}
 
 		if (contextCache == null) {
@@ -89,7 +116,7 @@ final class ConflictDetector {
 		// Pass 0: find global minimum alternative across all configs.
 		int minAlt = Integer.MAX_VALUE;
 		for (int i = 0; i < configCnt; i++) {
-			int alt = configset.get(i).getAlt();
+			int alt = arr[i].getAlt();
 			if (alt < minAlt) {
 				minAlt = alt;
 				if (minAlt == 1) {
@@ -120,7 +147,7 @@ final class ConflictDetector {
 			// Pass 1: insert ONLY alt == minAlt configs so every occupied slot
 			// strictly satisfies minCtxs[slot] != null (empty-slot sentinel).
 			for (int i = 0; i < configCnt; i++) {
-				ATNConfig c = configset.get(i);
+				ATNConfig c = arr[i];
 				if (c.getAlt() != minAlt) {
 					if (firstOtherIdx < 0) {
 						firstOtherIdx = i;
@@ -159,17 +186,17 @@ final class ConflictDetector {
 			// Production addDFAState always passes a writable base ATNConfigSet;
 			// read-only sets and custom subclasses (e.g. OrderedATNConfigSet) may
 			// retain duplicate (nonStopState, alt) entries outside unmerged.
-			final boolean hasDuplicates = configset.isReadOnly()
+			final boolean hasDuplicates = computeExact && (configset.isReadOnly()
 				|| configset.getClass() != ATNConfigSet.class
 				|| configset.hasUnmerged()
-				|| sawStopState;
-			boolean exact = !configset.getDipsIntoOuterContext();
+				|| sawStopState);
+			boolean exact = computeExact && !configset.getDipsIntoOuterContext();
 			boolean needsExactVerify = false;
 
 			// Pass 2: check all alt != minAlt configs for missing minAlt states,
 			// context subsumption, per-state alt bitmasks, and exactness.
 			for (int i = firstOtherIdx; i < configCnt; i++) {
-				ATNConfig c = configset.get(i);
+				ATNConfig c = arr[i];
 				int alt = c.getAlt();
 				if (alt == minAlt) {
 					continue;
@@ -199,34 +226,21 @@ final class ConflictDetector {
 				PredictionContext cCtx = c.getContext();
 				if (cCtx != minCtx) {
 					if (minCtx != PredictionContext.EMPTY_LOCAL) {
-						// O(1) non-subsumption pre-checks derived from the
-						// PredictionContext join-semilattice before invoking join().
-						if (cCtx == PredictionContext.EMPTY_LOCAL || minCtx == PredictionContext.EMPTY_FULL) {
+						int sub = PredictionContext.subsumes(minCtx, cCtx);
+						if (sub == 0) {
 							return null;
 						}
-						if (cCtx == PredictionContext.EMPTY_FULL) {
-							if (!minCtx.hasEmpty()) {
-								return null;
-							}
-						}
-						else {
-							int minSize = minCtx.size();
-							int cSize = cCtx.size();
-							if (minSize < cSize) {
-								return null;
-							}
-							if (minSize == 1 && minCtx.getReturnState(0) != cCtx.getReturnState(0)) {
-								return null;
-							}
+						if (sub < 0) {
 							PredictionContext joined = contextCache.join(minCtx, cCtx);
-							if (joined != minCtx && !minCtx.equals(joined)) {
+							if (joined != minCtx
+								&& (joined.hashCode() != minCtx.hashCode() || !minCtx.equals(joined))) {
 								return null;
 							}
 						}
 					}
 					if (exact) {
 						if (!hasDuplicates) {
-							if (!minCtx.equals(cCtx)) {
+							if (minCtx.hashCode() != cCtx.hashCode() || !minCtx.equals(cCtx)) {
 								exact = false;
 							}
 						}
@@ -264,12 +278,12 @@ final class ConflictDetector {
 			}
 			else {
 				for (int i = 0; i < configCnt; i++) {
-					alts.set(configset.get(i).getAlt());
+					alts.set(arr[i].getAlt());
 				}
 			}
 
 			if (exact && (overflowAlt || needsExactVerify)) {
-				exact = verifyExactSlow(configset, contextCache, minAlt, firstOtherIdx, stateCount, mask, overflowAlt);
+				exact = verifyExactSlow(arr, configCnt, contextCache, minAlt, firstOtherIdx, stateCount, mask, overflowAlt);
 			}
 
 			return new ConflictInfo(alts, exact);
@@ -282,6 +296,62 @@ final class ConflictDetector {
 	}
 
 	/**
+	 * Zero-table fast path for 2-config sets: exits in a few instructions when
+	 * the two configs reside in distinct non-stop states or fail zero-alloc
+	 * {@link PredictionContext#subsumes}.
+	 */
+	@Nullable
+	private static ConflictInfo detectTwo(@NotNull ATNConfig c0,
+										  @NotNull ATNConfig c1,
+										  @NotNull ATNConfigSet configset,
+										  @Nullable PredictionContextCache contextCache,
+										  boolean computeExact)
+	{
+		final int a0 = c0.getAlt();
+		final int a1 = c1.getAlt();
+		if (a0 == a1) {
+			return null;
+		}
+		if (c0.getState().getNonStopStateNumber() != c1.getState().getNonStopStateNumber()) {
+			return null;
+		}
+		final PredictionContext minCtx;
+		final PredictionContext otherCtx;
+		if (a0 < a1) {
+			minCtx = c0.getContext();
+			otherCtx = c1.getContext();
+		}
+		else {
+			minCtx = c1.getContext();
+			otherCtx = c0.getContext();
+		}
+		boolean exact = computeExact && !configset.getDipsIntoOuterContext();
+		if (minCtx != otherCtx) {
+			if (minCtx != PredictionContext.EMPTY_LOCAL) {
+				int sub = PredictionContext.subsumes(minCtx, otherCtx);
+				if (sub == 0) {
+					return null;
+				}
+				if (sub < 0) {
+					PredictionContextCache cache = contextCache != null ? contextCache : PredictionContextCache.UNCACHED;
+					PredictionContext joined = cache.join(minCtx, otherCtx);
+					if (joined != minCtx
+						&& (joined.hashCode() != minCtx.hashCode() || !minCtx.equals(joined))) {
+						return null;
+					}
+				}
+			}
+			if (exact && (minCtx.hashCode() != otherCtx.hashCode() || !minCtx.equals(otherCtx))) {
+				exact = false;
+			}
+		}
+		BitSet alts = new BitSet();
+		alts.set(a0);
+		alts.set(a1);
+		return new ConflictInfo(alts, exact);
+	}
+
+	/**
 	 * Cold exactness verifier used only when {@code alt >= 64}
 	 * or when multiple configs share a {@code (nonStopState, alt)} pair (stop
 	 * states, custom subclasses, or unmerged semantic-context configs). Joins all contexts per
@@ -289,7 +359,8 @@ final class ConflictDetector {
 	 * across every state (when {@code overflowAlt}) and exact joined-context
 	 * equality with {@code minAlt}.
 	 */
-	private boolean verifyExactSlow(@NotNull ATNConfigSet configset,
+	private boolean verifyExactSlow(@NotNull ATNConfig[] arr,
+									int configCnt,
 									@NotNull PredictionContextCache contextCache,
 									int minAlt,
 									int firstOtherIdx,
@@ -300,9 +371,8 @@ final class ConflictDetector {
 		final int[] keys = stateKeys;
 		final PredictionContext[] minCtxs = minAltCtx;
 		final int[] slots = usedSlots;
-		final int configCnt = configset.size();
 
-		ClearableLongObjectHashMap<PredictionContext> joinedBySlotAlt = new ClearableLongObjectHashMap<>(configCnt);
+		LongObjectHashMap<PredictionContext> joinedBySlotAlt = new LongObjectHashMap<>(configCnt);
 		BitSet[] stateAlts = null;
 		ClearableIntObjectHashMap<BitSet> slotToAlts = null;
 		if (overflowAlt && stateCount > 1) {
@@ -317,7 +387,7 @@ final class ConflictDetector {
 		}
 
 		for (int i = firstOtherIdx; i < configCnt; i++) {
-			ATNConfig c = configset.get(i);
+			ATNConfig c = arr[i];
 			int alt = c.getAlt();
 			if (alt == minAlt) {
 				continue;
@@ -357,7 +427,8 @@ final class ConflictDetector {
 			int slot = (int) (cur.key >>> 32);
 			PredictionContext joinedAltCtx = cur.value;
 			PredictionContext minCtx = minCtxs[slot];
-			if (minCtx != joinedAltCtx && !minCtx.equals(joinedAltCtx)) {
+			if (minCtx != joinedAltCtx
+				&& (minCtx.hashCode() != joinedAltCtx.hashCode() || !minCtx.equals(joinedAltCtx))) {
 				return false;
 			}
 		}

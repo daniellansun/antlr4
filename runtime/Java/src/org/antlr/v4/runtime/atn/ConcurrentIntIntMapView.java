@@ -65,7 +65,7 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		int idx = ATN.denseIndexForPacked(k, dense, atn.ll1Stride);
 		if (idx >= 0) {
 			int v = dense[idx] & 0xFF;
-			if (v != 0) {
+			if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 				return Integer.valueOf(v);
 			}
 		}
@@ -113,7 +113,7 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		int idx = ATN.denseIndexForPacked(k, dense, atn.ll1Stride);
 		if (idx >= 0) {
 			int v = dense[idx] & 0xFF;
-			if (v != 0) {
+			if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 				return Integer.valueOf(v);
 			}
 		}
@@ -151,7 +151,6 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 	@Override
 	public void clear() {
 		synchronized (atn.ll1Lock) {
-			atn.staticLl1Seeded = false;
 			byte[] dense = atn.ll1Dense;
 			if (dense != null && dense.length > 0) {
 				Arrays.fill(dense, (byte) 0);
@@ -169,7 +168,8 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		byte[] dense = atn.ll1Dense;
 		if (dense != null) {
 			for (int i = 0; i < dense.length; i++) {
-				if (dense[i] != 0) {
+				int v = dense[i] & 0xFF;
+				if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 					count++;
 				}
 			}
@@ -190,7 +190,8 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		byte[] dense = atn.ll1Dense;
 		if (dense != null) {
 			for (int i = 0; i < dense.length; i++) {
-				if (dense[i] != 0) {
+				int v = dense[i] & 0xFF;
+				if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 					return false;
 				}
 			}
@@ -301,7 +302,7 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		if (dense != null && stride > 0) {
 			for (int i = 0; i < dense.length; i++) {
 				int v = dense[i] & 0xFF;
-				if (v != 0) {
+				if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 					int decision = i / stride;
 					int token = i - decision * stride;
 					list.add(new LiveEntry((decision << 16) + token, v));

@@ -15,8 +15,8 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Unit tests for package-private clear-optimized HPPC wrappers used on ATN
- * hot paths: {@link ClearableLongObjectHashMap} (merge index) and empty-fast
+ * Unit tests for package-private clear-optimized containers used on ATN
+ * hot paths: {@link ConfigMergeTable} (merge index) and empty-fast
  * clear on the busy set via {@link OpenAddressedHashSet}. Empty clear must be
  * a pure no-op; non-empty clear must fully drop entries while retaining
  * capacity for reuse.
@@ -24,68 +24,71 @@ import static org.junit.Assert.assertTrue;
 public class TestClearableHppcContainers {
 
 	@Test
-	public void longMapEmptyClearIsIdempotent() {
-		ClearableLongObjectHashMap<String> map = new ClearableLongObjectHashMap<String>(8);
-		assertTrue(map.isEmpty());
-		int tableLen = map.tableLength();
+	public void configMergeTableEmptyClearIsIdempotent() {
+		ConfigMergeTable table = new ConfigMergeTable(8);
+		assertTrue(table.isEmpty());
+		int tableLen = table.capacity();
 		assertTrue(tableLen > 0);
 
 		// Empty clear must not shrink or reallocate; repeated calls are free.
-		map.clear();
-		map.clear();
-		assertTrue(map.isEmpty());
-		assertEquals(0, map.size());
-		assertEquals(tableLen, map.tableLength());
+		table.clear();
+		table.clear();
+		assertTrue(table.isEmpty());
+		assertEquals(0, table.size());
+		assertEquals(tableLen, table.capacity());
 	}
 
 	@Test
-	public void longMapClearDropsEntriesAndAllowsReuse() {
-		ClearableLongObjectHashMap<String> map = new ClearableLongObjectHashMap<String>(4);
-		map.put(1L, "a");
-		map.put(2L, "b");
-		map.put(0L, "zero-key"); // exercises HPPC empty-key slot
-		assertEquals(3, map.size());
-		assertEquals("a", map.get(1L));
-		assertEquals("zero-key", map.get(0L));
+	public void configMergeTableClearDropsEntriesAndAllowsReuse() {
+		ConfigMergeTable table = new ConfigMergeTable(4);
+		BasicState s0 = new BasicState(); s0.stateNumber = 0;
+		BasicState s1 = new BasicState(); s1.stateNumber = 1;
+		BasicState s2 = new BasicState(); s2.stateNumber = 2;
+		BasicState s9 = new BasicState(); s9.stateNumber = 9;
+		ATNConfig c0 = ATNConfig.create(s0, 0, PredictionContext.EMPTY_LOCAL);
+		ATNConfig c1 = ATNConfig.create(s1, 1, PredictionContext.EMPTY_LOCAL);
+		ATNConfig c2 = ATNConfig.create(s2, 2, PredictionContext.EMPTY_LOCAL);
+		table.indexInsert(table.indexOfStateAlt(1, 1), c1, null);
+		table.indexInsert(table.indexOfStateAlt(2, 2), c2, null);
+		table.indexInsert(table.indexOfStateAlt(0, 0), c0, null);
+		assertEquals(3, table.size());
+		assertSame(c1, table.indexGet(table.indexOfStateAlt(1, 1)));
+		assertSame(c0, table.indexGet(table.indexOfStateAlt(0, 0)));
 
-		map.clear();
-		assertTrue(map.isEmpty());
-		assertNull(map.get(1L));
-		assertNull(map.get(0L));
-		assertFalse(map.containsKey(2L));
+		table.clear();
+		assertTrue(table.isEmpty());
+		assertTrue(table.indexOfStateAlt(1, 1) < 0);
+		assertTrue(table.indexOfStateAlt(0, 0) < 0);
+		assertTrue(table.indexOfStateAlt(2, 2) < 0);
 
-		// Capacity preserved: table length unchanged; reuse without rehash cost.
-		int tableLen = map.tableLength();
-		map.put(9L, "c");
-		assertEquals(1, map.size());
-		assertEquals("c", map.get(9L));
-		assertEquals(tableLen, map.tableLength());
+		int tableLen = table.capacity();
+		ATNConfig c9 = ATNConfig.create(s9, 1, PredictionContext.EMPTY_LOCAL);
+		table.indexInsert(table.indexOfStateAlt(9, 1), c9, null);
+		assertEquals(1, table.size());
+		assertSame(c9, table.indexGet(table.indexOfStateAlt(9, 1)));
+		assertEquals(tableLen, table.capacity());
 
-		// Second clear after use, then empty clear again.
-		map.clear();
-		assertTrue(map.isEmpty());
-		map.clear();
-		assertTrue(map.isEmpty());
+		table.clear();
+		assertTrue(table.isEmpty());
+		table.clear();
+		assertTrue(table.isEmpty());
 	}
 
 	@Test
-	public void longMapDefaultConstructorAndClonePreserveClearableType() {
-		ClearableLongObjectHashMap<ATNConfig> map = new ClearableLongObjectHashMap<ATNConfig>();
+	public void configMergeTableDefaultConstructorAndCopyPreserveIsolation() {
+		ConfigMergeTable table = new ConfigMergeTable();
 		BasicState state = new BasicState();
 		state.stateNumber = 3;
 		ATNConfig config = ATNConfig.create(state, 1, PredictionContext.EMPTY_LOCAL);
-		map.put(42L, config);
+		table.indexInsert(table.indexOfStateAlt(3, 1), config, null);
 
-		@SuppressWarnings("unchecked")
-		ClearableLongObjectHashMap<ATNConfig> copy =
-			(ClearableLongObjectHashMap<ATNConfig>) map.clone();
+		ConfigMergeTable copy = table.copy();
 		assertEquals(1, copy.size());
-		assertSame(config, copy.get(42L));
+		assertSame(config, copy.indexGet(copy.indexOfStateAlt(3, 1)));
 		copy.clear();
 		assertTrue(copy.isEmpty());
-		// Original unaffected.
-		assertEquals(1, map.size());
-		copy.clear(); // empty clear on clone
+		assertEquals(1, table.size());
+		copy.clear();
 		assertTrue(copy.isEmpty());
 	}
 

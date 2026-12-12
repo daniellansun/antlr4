@@ -1205,6 +1205,17 @@ public enum ErrorType {
 	 * ANTLR 3 to ANTLR 4.</p>
 	 */
 	V3_SYNPRED(205, "(...)=> syntactic predicates are not supported in ANTLR 4", ErrorSeverity.ERROR),
+	/**
+	 * Compiler Warning 206.
+	 *
+	 * <p>semantic predicate in rule '<em>rule</em>' appears after a token or
+	 * action in a multi-alternative decision and will not be evaluated during
+	 * ALL(*) prediction</p>
+	 */
+	PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION(
+		206,
+		"semantic predicate in rule '<arg>' appears after a token or action in decision <arg2> and is not evaluated during ALL(*) lookahead prediction",
+		ErrorSeverity.WARNING),
 
     // Dependency sorting errors
 

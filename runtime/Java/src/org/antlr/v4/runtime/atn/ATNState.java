@@ -164,6 +164,23 @@ public abstract class ATNState {
 	boolean noNonEpsilonOptimizedTransitions;
 
 	/**
+	 * {@code true} after {@link #freezeOptimizedTransitions()} when this state
+	 * is not a {@link RuleStopState}, has {@code !epsilonOnlyTransitions}, and
+	 * has zero epsilon optimized transitions. Occupies existing boolean padding
+	 * (+0 bytes instance size) so {@link EpsilonClosure} exits in O(1) when
+	 * {@code !treatEofAsEpsilon}.
+	 */
+	boolean pureLeaf;
+
+	/**
+	 * Lazily populated mode-typed intra-rule {@link ATNStaticSummary.NoPredEpsilonSummary}
+	 * (or {@link ATNStaticSummary.NoPredEpsilonSummary#UNCACHEABLE} sentinel) cached
+	 * directly on the state so {@link EpsilonClosure} avoids array indexing and
+	 * bounds checks on every state visit. Cleared on any transition mutation.
+	 */
+	ATNStaticSummary.NoPredEpsilonSummary noPredClosure;
+
+	/**
 	 * Frozen optimized-transition array after {@link #freezeOptimizedTransitions()},
 	 * else {@code null}. Package-private so reach/closure can hoist the
 	 * snapshot once per state.
@@ -319,6 +336,12 @@ public abstract class ATNState {
 		optimizedTransitionsArray = null;
 		singleNonEpsilonTransition = null;
 		noNonEpsilonOptimizedTransitions = false;
+		pureLeaf = false;
+		noPredClosure = null;
+		ATN owner = atn;
+		if (owner != null) {
+			owner.invalidateClosureTables();
+		}
 	}
 
 	/**
@@ -339,11 +362,13 @@ public abstract class ATNState {
 			optimizedTransitionsArray = Transition.EMPTY_ARRAY;
 			singleNonEpsilonTransition = null;
 			noNonEpsilonOptimizedTransitions = true;
+			pureLeaf = (stateType != RULE_STOP && !epsilonOnlyTransitions);
 			return;
 		}
 		Transition[] arr = list.toArray(new Transition[n]);
 		Transition onlyNonEps = null;
 		int nonEpsCount = 0;
+		boolean hasEps = false;
 		for (int i = 0; i < n; i++) {
 			Transition t = arr[i];
 			if (!t.epsilon) {
@@ -355,10 +380,14 @@ public abstract class ATNState {
 					onlyNonEps = null;
 				}
 			}
+			else {
+				hasEps = true;
+			}
 		}
 		optimizedTransitionsArray = arr;
 		singleNonEpsilonTransition = onlyNonEps;
 		noNonEpsilonOptimizedTransitions = (nonEpsCount == 0);
+		pureLeaf = (stateType != RULE_STOP && !epsilonOnlyTransitions && !hasEps);
 	}
 
 }

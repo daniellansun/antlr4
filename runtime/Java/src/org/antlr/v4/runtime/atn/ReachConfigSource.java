@@ -103,6 +103,12 @@ final class ReachConfigSource {
 		return set.get(index);
 	}
 
+	/** Returns the backing config array when viewing {@code set} directly, or {@code null} after rewrite. */
+	@Nullable
+	ATNConfig[] directArray() {
+		return list == null && set != null ? set.elementsArray() : null;
+	}
+
 	/**
 	 * Appends {@code returnState} to every configuration's prediction context.
 	 * Materializes a mutable copy of the source set on first call, reusing the

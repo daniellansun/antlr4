@@ -114,9 +114,11 @@ public class TestHppcApiBoundary {
 	public void packagePrivateHotMapsStayNonPublicAndJdkFacadesHideHppc() {
 		// Hot-path primitive maps may extend HPPC monomorphically, but must
 		// remain package-private so HPPC never enters the published type graph.
-		assertTrue(!Modifier.isPublic(ClearableLongObjectHashMap.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(OpenTableBase.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ConfigMergeTable.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ClosureVisitedSet.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ClearableIntObjectHashMap.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(ClearableLongObjectHashMap.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(ConfigMergeTable.class.getModifiers()));
 		assertTrue(!Modifier.isProtected(ClearableIntObjectHashMap.class.getModifiers()));
 		// Busy set is a JDK Set adapter (composition), not an HPPC subtype.
 		assertTrue(java.util.Set.class.isAssignableFrom(OpenAddressedHashSet.class));

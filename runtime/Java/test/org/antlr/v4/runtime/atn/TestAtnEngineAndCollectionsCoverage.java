@@ -36,7 +36,7 @@ import static org.junit.Assert.assertTrue;
  * Unit tests covering ATN engine and internal collection optimizations:
  * {@link SemanticContext}, {@link PredicateTransition},
  * {@link PrecedencePredicateTransition}, {@link ClearableIntObjectHashMap},
- * {@link ClearableLongObjectHashMap}, {@link OpenAddressedHashSet},
+ * {@link ConfigMergeTable}, {@link OpenAddressedHashSet},
  * {@link EpsilonClosure}, {@link ATNConfig}, {@link ATNConfigSet},
  * {@link ATN}, {@link StaticLL1Analyzer}, and {@link ParserATNSimulator}.
  */
@@ -158,31 +158,39 @@ public class TestAtnEngineAndCollectionsCoverage {
 		// Clear when already empty
 		imap.clear();
 
-		// ClearableLongObjectHashMap: first-lifecycle sparse clear (>= MIN_TRACK_TABLE_LEN), key 0L, copy isolation, dense clear
-		ClearableLongObjectHashMap<String> lBig = new ClearableLongObjectHashMap<String>(200);
-		lBig.put(0L, "z");
-		lBig.put(10L, "ten");
-		ClearableLongObjectHashMap<String> lClone = lBig.copy();
-		lClone.put(20L, "twenty");
-		lClone.clear();
-		assertTrue(lClone.isEmpty());
-		assertEquals("ten", lBig.get(10L));
-		lBig.clear(); // first-lifecycle sparse clear must work cleanly
-		assertTrue(lBig.isEmpty());
-		assertNull(lBig.get(0L));
-		assertNull(lBig.get(10L));
+		// ConfigMergeTable: sparse clear, (0,0) key, copy isolation, dense clear
+		ConfigMergeTable cBig = new ConfigMergeTable(200);
+		BasicState bs0 = new BasicState(); bs0.stateNumber = 0;
+		BasicState bs10 = new BasicState(); bs10.stateNumber = 10;
+		BasicState bs20 = new BasicState(); bs20.stateNumber = 20;
+		ATNConfig cfg0 = ATNConfig.create(bs0, 0, PredictionContext.EMPTY_LOCAL);
+		ATNConfig cfg10 = ATNConfig.create(bs10, 1, PredictionContext.EMPTY_LOCAL);
+		ATNConfig cfg20 = ATNConfig.create(bs20, 1, PredictionContext.EMPTY_LOCAL);
+		cBig.indexInsert(cBig.indexOfStateAlt(0, 0), cfg0, null);
+		cBig.indexInsert(cBig.indexOfStateAlt(10, 1), cfg10, null);
+		ConfigMergeTable cClone = cBig.copy();
+		cClone.indexInsert(cClone.indexOfStateAlt(20, 1), cfg20, null);
+		cClone.clear();
+		assertTrue(cClone.isEmpty());
+		assertSame(cfg10, cBig.indexGet(cBig.indexOfStateAlt(10, 1)));
+		cBig.clear();
+		assertTrue(cBig.isEmpty());
+		assertTrue(cBig.indexOfStateAlt(0, 0) < 0);
+		assertTrue(cBig.indexOfStateAlt(10, 1) < 0);
 
-		ClearableLongObjectHashMap<String> lmap = new ClearableLongObjectHashMap<String>(64);
-		lmap.put(0L, "z");
-		lmap.put(10L, "ten");
-		lmap.clear();
-		assertTrue(lmap.isEmpty());
+		ConfigMergeTable cmap = new ConfigMergeTable(64);
+		cmap.indexInsert(cmap.indexOfStateAlt(0, 0), cfg0, null);
+		cmap.indexInsert(cmap.indexOfStateAlt(10, 1), cfg10, null);
+		cmap.clear();
+		assertTrue(cmap.isEmpty());
 		for (int i = 0; i < 200; i++) {
-			lmap.put((long) i * 31L, "v" + i);
+			BasicState bs = new BasicState();
+			bs.stateNumber = i + 1;
+			cmap.indexInsert(cmap.indexOfStateAlt(i + 1, 1), ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL), null);
 		}
-		assertEquals(200, lmap.size());
-		lmap.clear();
-		assertTrue(lmap.isEmpty());
+		assertEquals(200, cmap.size());
+		cmap.clear();
+		assertTrue(cmap.isEmpty());
 
 		// OpenAddressedHashSet: sparse clear, >64 overflow, shrink-on-clear (> 1024 table), collisions
 		OpenAddressedHashSet<Integer> oset = new OpenAddressedHashSet<Integer>(64);
@@ -627,33 +635,8 @@ public class TestAtnEngineAndCollectionsCoverage {
 	}
 
 	@Test
-	public void epsilonClosureTrackedLongHashSetAndRuleStopSlowPaths() throws Exception {
-		// 1. Exercise private EpsilonClosure.TrackedLongHashSet (0L twice, collisions, overflow > 64, resize, sparse & dense clear)
-		Class<?> tlsCls = Class.forName("org.antlr.v4.runtime.atn.EpsilonClosure$TrackedLongHashSet");
-		java.lang.reflect.Constructor<?> ctor = tlsCls.getDeclaredConstructor(int.class);
-		ctor.setAccessible(true);
-		Object set = ctor.newInstance(200);
-		java.lang.reflect.Method addM = tlsCls.getMethod("add", long.class);
-		java.lang.reflect.Method clearM = tlsCls.getMethod("clear");
-		java.lang.reflect.Method isEmptyM = tlsCls.getMethod("isEmpty");
-		clearM.invoke(set); // empty fast path
-		assertEquals(Boolean.TRUE, addM.invoke(set, 0L));
-		assertEquals(Boolean.FALSE, addM.invoke(set, 0L));
-		for (int i = 1; i <= 10; i++) {
-			assertEquals(Boolean.TRUE, addM.invoke(set, i * 1000003L));
-		}
-		assertEquals(Boolean.FALSE, addM.invoke(set, 1000003L));
-		clearM.invoke(set); // sparse clear
-		assertEquals(Boolean.TRUE, isEmptyM.invoke(set));
-
-		// Overflow MAX_SPARSE_TRACK (64) and trigger resize (assigned == resizeAt)
-		for (int i = 1; i <= 300; i++) {
-			assertEquals(Boolean.TRUE, addM.invoke(set, (long) i));
-		}
-		clearM.invoke(set); // dense clear
-		assertEquals(Boolean.TRUE, isEmptyM.invoke(set));
-
-		// 2. Exercise walkRuleStopTransitionSlow (Epsilon, RuleTransition tailCall/non-tailCall, Action/Pred)
+	public void epsilonClosureRuleStopSlowPaths() throws Exception {
+		// Exercise walkRuleStopTransitionSlow (Epsilon, RuleTransition tailCall/non-tailCall, Action/Pred)
 		//    and closeRuleStop with ArrayPredictionContext (statesSnapshot non-null vs null)
 		ATN atn = new ATN(ATNType.PARSER, 10);
 		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;

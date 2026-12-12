@@ -56,8 +56,11 @@ public class TestPrecedenceLL1 {
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 2));
 		atn.cachePrecedenceAlt(0, 1, 2, 3);
 		assertEquals(3, atn.cachedPrecedenceAlt(0, 1, 2));
-		atn.cachePrecedenceAlt(0, 1, 3, 255);
-		assertEquals(255, atn.cachedPrecedenceAlt(0, 1, 3));
+		atn.cachePrecedenceAlt(0, 1, 3, ATN.MAX_LL1_DENSE_ALT);
+		assertEquals(ATN.MAX_LL1_DENSE_ALT, atn.cachedPrecedenceAlt(0, 1, 3));
+		// 0xFF is the reserved no-viable-alt sentinel and is never stored as an alternative.
+		atn.cachePrecedenceAlt(0, 1, 4, ATN.LL1_NO_VIABLE_ALT);
+		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 4));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 1));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 2, 2));
 		assertEquals(0, atn.cachedPrecedenceAlt(1, 1, 2));

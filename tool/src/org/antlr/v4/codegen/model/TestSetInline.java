@@ -18,14 +18,59 @@ public class TestSetInline extends SrcOp {
 	public int bitsetWordSize;
 	public String varName;
 	public Bitset[] bitsets;
+	public final boolean compactBitmaskTests;
 
 	public TestSetInline(OutputModelFactory factory, GrammarAST ast, IntervalSet set, int wordSize) {
 		super(factory, ast);
 		bitsetWordSize = wordSize;
+		compactBitmaskTests = factory.getGenerator().getTarget().supportsCompactBitmaskTests();
 		Bitset[] withZeroOffset = createBitsets(factory, set, wordSize, true);
 		Bitset[] withoutZeroOffset = createBitsets(factory, set, wordSize, false);
-		this.bitsets = withZeroOffset.length <= withoutZeroOffset.length ? withZeroOffset : withoutZeroOffset;
+		Bitset[] chosen = withZeroOffset.length <= withoutZeroOffset.length ? withZeroOffset : withoutZeroOffset;
+		this.bitsets = compactBitmaskTests ? orderSmallInlineFirst(chosen) : chosen;
 		this.varName = "_la";
+	}
+
+	/**
+	 * Stably partitions {@code bitsets} so small inline equality comparisons
+	 * ({@code <= 2} tokens, e.g. {@code CapitalizedIdentifier || Identifier} in
+	 * Groovy's {@code identifier} rule) short-circuit before wider 64-bit
+	 * bitmask checks.
+	 */
+	private static Bitset[] orderSmallInlineFirst(Bitset[] bitsets) {
+		if (bitsets.length <= 1) {
+			return bitsets;
+		}
+		int smallCount = 0;
+		boolean needsReorder = false;
+		boolean sawBitmask = false;
+		for (int i = 0; i < bitsets.length; i++) {
+			if (bitsets[i].ttypes.size() <= 2) {
+				smallCount++;
+				if (sawBitmask) {
+					needsReorder = true;
+				}
+			}
+			else {
+				sawBitmask = true;
+			}
+		}
+		if (!needsReorder) {
+			return bitsets;
+		}
+		Bitset[] ordered = new Bitset[bitsets.length];
+		int smallIdx = 0;
+		int maskIdx = smallCount;
+		for (int i = 0; i < bitsets.length; i++) {
+			Bitset b = bitsets[i];
+			if (b.ttypes.size() <= 2) {
+				ordered[smallIdx++] = b;
+			}
+			else {
+				ordered[maskIdx++] = b;
+			}
+		}
+		return ordered;
 	}
 
 	private static Bitset[] createBitsets(OutputModelFactory factory,

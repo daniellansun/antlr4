@@ -81,7 +81,8 @@ public class TestToolCodegenOptimizations extends BaseTest {
 		assertTrue(normCode.contains("_matchSet("));
 		assertTrue(normCode.contains("_matchSetEOF("));
 		assertTrue(normCode.contains("_recover(_localctx, re);"));
-		assertTrue(normCode.contains("_sync("));
+		assertTrue(normCode.contains("_syncLa("));
+		assertTrue(normCode.contains("_consume("));
 		assertTrue(normCode.contains("_syncPredict("));
 
 		// force_atn disables _matchStar / _matchStarPredict
@@ -263,5 +264,214 @@ public class TestToolCodegenOptimizations extends BaseTest {
 		String g3Code = new CodeGenerator(g3Model).generateParser().render();
 		assertTrue("Positive baseContext rule without locals should use _enterDeferred",
 			g3Code.contains("derivedClean()") && g3Code.contains("_enterDeferred("));
+	}
+
+	@Test
+	public void testVerifiedLL1AndCompactSwitchAndMaskEdgeCases() throws Exception {
+		// Exercises:
+		//  - LL1AltBlock verifiedLL1 consume for both MatchToken and MatchSet
+		//  - LL1OptionalBlockSingleAlt & LL1StarBlockSingleAlt with multi-token body
+		//  - 2-alt AltBlock compact if/else-if (both LL(*) and LL(1))
+		//  - zero-offset and shifted-offset (> 63) bitmask tests
+		//  - Rule with empty body
+		StringBuilder sb = new StringBuilder("grammar VerLL1;\n");
+		sb.append("s : optMulti starMulti altSet twoAlt emptyRule hiMask EOF ;\n");
+		sb.append("optMulti : (T1 T2)? ;\n");
+		sb.append("starMulti : (T3 T4)* ;\n");
+		sb.append("altSet : (T1 | T2) T3 | T4 T5 ;\n");
+		sb.append("twoAlt : T1 T2 T3 | T1 T2 T4 ;\n");
+		sb.append("emptyRule : ;\n");
+		sb.append("hiMask : ((T65 | T66 | T67 | T68 | T69) T1)? ;\n");
+		for (int i = 1; i <= 70; i++) {
+			sb.append("T").append(i).append(" : 'k").append(i).append("x' ;\n");
+		}
+		sb.append("WS : [ \\t]+ -> skip ;\n");
+
+		// End-to-end execution of generated parser verifying identical runtime behavior
+		String result = execParser("VerLL1.g4", sb.toString(), "VerLL1Parser", "VerLL1Lexer", "s",
+			"k1x k2x k3x k4x k3x k4x k2x k3x k1x k2x k4x k66x k1x", false);
+		assertEquals("", result);
+	}
+
+	@Test
+	public void testNonJavaTargetOptOutProtectsSyncLaAndVerifiedLL1() throws Exception {
+		String grammar =
+			"grammar NonJavaOptOut;\n" +
+			"s : (A B)? (C D)* (A | B) twoAlt defLl1 defRec EOF ;\n" +
+			"twoAlt : A B C | A B D ;\n" +
+			"defLl1 : A # DefA | B # DefB ;\n" +
+			"defRec : A # RecA | B # RecB | defRec C defRec # RecOp ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ;\n";
+		Grammar g = new Grammar(grammar);
+		g.tool.process(g, false);
+		final CodeGenerator gen = new CodeGenerator(g) {
+			private Target custom;
+			@Override
+			public Target getTarget() {
+				if (custom == null) {
+					custom = new org.antlr.v4.codegen.target.JavaTarget(this) {
+						@Override public boolean supportsCompactSyncLa() { return false; }
+						@Override public boolean supportsVerifiedLL1Consume() { return false; }
+						@Override public boolean supportsCompactBitmaskTests() { return false; }
+						@Override public boolean supportsCompactTwoAltSwitch() { return false; }
+						@Override public boolean supportsFusedDeferredAltEntry() { return false; }
+						@Override public boolean supportsDeferredChoiceSync() { return false; }
+					};
+				}
+				return custom;
+			}
+		};
+		// Verify base Target defaults are strictly false (opt-in only for JavaTarget)
+		Target baseDefault = new Target(gen, "Java") {
+			@Override
+			protected void appendUnicodeEscapedCodePoint(int codePoint, StringBuilder sb) { }
+			@Override
+			public String getTargetStringLiteralFromANTLRStringLiteral(CodeGenerator g2, String literal, boolean addQuotes) {
+				return literal;
+			}
+			@Override
+			public String encodeIntAsCharEscape(int v) {
+				return "";
+			}
+			@Override
+			protected boolean visibleGrammarSymbolCausesIssueInGeneratedCode(org.antlr.v4.tool.ast.GrammarAST idNode) {
+				return false;
+			}
+		};
+		assertFalse("Base Target must default supportsCompactSyncLa=false", baseDefault.supportsCompactSyncLa());
+		assertFalse("Base Target must default supportsVerifiedLL1Consume=false", baseDefault.supportsVerifiedLL1Consume());
+		assertFalse("Base Target must default supportsCompactBitmaskTests=false", baseDefault.supportsCompactBitmaskTests());
+		assertFalse("Base Target must default supportsCompactTwoAltSwitch=false", baseDefault.supportsCompactTwoAltSwitch());
+		assertFalse("Base Target must default supportsFusedDeferredAltEntry=false", baseDefault.supportsFusedDeferredAltEntry());
+		assertFalse("Base Target must default supportsDeferredChoiceSync=false", baseDefault.supportsDeferredChoiceSync());
+
+		// Opted-out target still generates valid standard switch-based code
+		String code = gen.generateParser().render();
+		assertNotNull(code);
+		assertTrue("Opted-out 2-alt AltBlock must use switch", code.contains("switch ("));
+	}
+
+	@Test
+	public void testDgnfDeferredChoiceSyncRecoveryAndControlFlowExclusion() throws Exception {
+		// Non-nullable LL1AltBlock emits _laAt/_syncChoiceMiss and recovers identically
+		// on extraneous tokens (single-token deletion retry) and unexpected tokens (InputMismatchException),
+		// while an alt with a return/throw/break/continue action is excluded from the for(;;) wrapper.
+		String grammar =
+			"grammar DgnfSync;\n" +
+			"s : (A {System.out.println(\"A\");} | B {System.out.println(\"B\");}) " +
+			"    (C | D | E | F) EOF ;\n" +
+			"withAction returns [int v] : A { if (true) { $v = 1; return _localctx; } } | B { $v = 2; } ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ; E : 'e' ; F : 'f' ; X : 'x' ;\n" +
+			"WS : [ \\t]+ -> skip ;\n";
+
+		Grammar g = new Grammar(grammar);
+		g.tool.process(g, false);
+		String code = new CodeGenerator(g).generateParser().render();
+		assertTrue("Expected DGNF _laAt on non-nullable LL1AltBlock", code.contains("_laAt("));
+		assertTrue("Expected DGNF _syncChoiceMiss fallback", code.contains("_syncChoiceMiss()"));
+
+		// Valid input
+		assertEquals("A\n", execParser("DgnfSync.g4", grammar, "DgnfSyncParser", "DgnfSyncLexer", "s", "a c", false));
+		// Extraneous 'x' before B exercises _syncChoiceMiss() single-token deletion retry
+		assertEquals("B\n", execParser("DgnfSync.g4", grammar, "DgnfSyncParser", "DgnfSyncLexer", "s", "x b d", false));
+		// Control-flow action rule compiles and executes cleanly
+		assertEquals("", execParser("DgnfSync.g4", grammar, "DgnfSyncParser", "DgnfSyncLexer", "withAction", "a", false));
+	}
+
+	@Test
+	public void testContextSuperClassDisablesFusedDeferredSwap() throws Exception {
+		// options { contextSuperClass = ...; } with custom copyFrom(CustomCtx) must preserve
+		// CustomCtx.copyFrom(CustomCtx) on listener-driven swap across LL(1), LL(*), and left-rec rules.
+		String grammar =
+			"grammar CtxSuper;\n" +
+			"options { contextSuperClass = CustomBaseCtx; }\n" +
+			"@parser::members {\n" +
+			"  public static class CustomBaseCtx extends ParserRuleContext {\n" +
+			"    public int tag = 0;\n" +
+			"    public CustomBaseCtx() { super(); }\n" +
+			"    public CustomBaseCtx(ParserRuleContext parent, int invokingState) {\n" +
+			"      super(parent, invokingState);\n" +
+			"      if (parent instanceof CustomBaseCtx && parent.getRuleIndex() == getRuleIndex() && getRuleIndex() >= 0) {\n" +
+			"        throw new IllegalStateException(\"Wrong parent passed during swap\");\n" +
+			"      }\n" +
+			"    }\n" +
+			"    public void copyFrom(CustomBaseCtx ctx) {\n" +
+			"      super.copyFrom(ctx);\n" +
+			"      this.tag = ctx.tag + 100;\n" +
+			"    }\n" +
+			"  }\n" +
+			"}\n" +
+			"s : { addParseListener(new CtxSuperBaseListener() {\n" +
+			"        @Override public void enterEveryRule(ParserRuleContext ctx) {\n" +
+			"          if (ctx instanceof CustomBaseCtx) ((CustomBaseCtx) ctx).tag = 7;\n" +
+			"        }\n" +
+			"      }); } ll1Alt llAlt recAlt EOF ;\n" +
+			"ll1Alt : A { System.out.println(\"L1:\" + _localctx.tag); } # L1A\n" +
+			"       | B { System.out.println(\"L1:\" + _localctx.tag); } # L1B\n" +
+			"       ;\n" +
+			"llAlt  : A B { System.out.println(\"LL:\" + _localctx.tag); } # LLA\n" +
+			"       | A C { System.out.println(\"LL:\" + _localctx.tag); } # LLB\n" +
+			"       ;\n" +
+			"recAlt : A { System.out.println(\"REC:\" + _localctx.tag); } # RecA\n" +
+			"       | B { System.out.println(\"REC:\" + _localctx.tag); } # RecB\n" +
+			"       | recAlt C recAlt # RecOp\n" +
+			"       ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ;\n" +
+			"WS : [ \\t]+ -> skip ;\n";
+
+		String out = execParser("CtxSuper.g4", grammar, "CtxSuperParser", "CtxSuperLexer", "s", "a a b a", false);
+		assertEquals("L1:107\nLL:107\nREC:107\n", out);
+	}
+
+	@Test
+	public void testDeferredLL1SyncThrowPreservesContextStack() throws Exception {
+		// Regression test for Expert #4 Round-2 M1:
+		// If a custom ANTLRErrorStrategy.sync(Parser) throws RecognitionException or
+		// ParseCancellationException inside _enterOrSwapDeferredSyncAlt (normal) or
+		// _enterDeferredSyncAlt (contextSuperClass), _ctx and parent.children must not leak altCtx.
+		for (boolean useSuper : new boolean[] { false, true }) {
+			String name = useSuper ? "SyncThrowSuper" : "SyncThrowNorm";
+			String optLine = useSuper ? "options { contextSuperClass = CustomCtx; }\n" : "";
+			String ctxDecl = useSuper
+				? "  public static class CustomCtx extends ParserRuleContext {\n" +
+				  "    public CustomCtx() { super(); }\n" +
+				  "    public CustomCtx(ParserRuleContext p, int s) { super(p, s); }\n" +
+				  "    public void copyFrom(CustomCtx ctx) { super.copyFrom(ctx); }\n" +
+				  "  }\n"
+				: "";
+			String grammar =
+				"grammar " + name + ";\n" +
+				optLine +
+				"@parser::members {\n" +
+				ctxDecl +
+				"  int syncHits = 0;\n" +
+				"  boolean throwCancel = false;\n" +
+				"}\n" +
+				"s : {\n" +
+				"      setErrorHandler(new DefaultErrorStrategy() {\n" +
+				"        @Override public void sync(Parser r) throws RecognitionException {\n" +
+				"          if (r.getContext() != null && r.getContext().getRuleIndex() == RULE_ll1 && ++syncHits == 1) {\n" +
+				"            if (throwCancel) throw new org.antlr.v4.runtime.misc.ParseCancellationException(\"boom\");\n" +
+				"            throw new InputMismatchException(r);\n" +
+				"          }\n" +
+				"          super.sync(r);\n" +
+				"        }\n" +
+				"      });\n" +
+				"    }\n" +
+				"    ll1 B {\n" +
+				"      System.out.println(\"RECOG_OK:\" + (_ctx instanceof SContext) + \":\" + _ctx.getChildCount());\n" +
+				"      syncHits = 0; throwCancel = true;\n" +
+				"      try { ll1(); System.out.println(\"UNEXPECTED\"); }\n" +
+				"      catch (org.antlr.v4.runtime.misc.ParseCancellationException ex) {\n" +
+				"        System.out.println(\"CANCEL_OK:\" + (_ctx instanceof SContext) + \":\" + _ctx.getChildCount());\n" +
+				"      }\n" +
+				"    } A EOF ;\n" +
+				"ll1 : A # AltA | B # AltB ;\n" +
+				"A : 'a' ; B : 'b' ;\n" +
+				"WS : [ \\t]+ -> skip ;\n";
+
+			String out = execParser(name + ".g4", grammar, name + "Parser", name + "Lexer", "s", "a b a", false);
+			assertEquals("RECOG_OK:true:2\nCANCEL_OK:true:2\n", out);
+		}
 	}
 }
