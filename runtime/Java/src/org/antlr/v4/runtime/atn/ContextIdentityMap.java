@@ -6,37 +6,140 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.BitMixer;
-import com.carrotsearch.hppc.ObjectObjectIdentityHashMap;
+import java.util.Arrays;
 
 /**
- * Package-private identity map for {@link PredictionContext} DAG traversals
- * ({@link ArrayPredictionContext#appendContext}, {@link PredictionContext#getCachedContextInternal},
- * {@link ATNConfigSet#optimizeConfigs}).
+ * Package-private monomorphic identity map for {@link PredictionContext} DAG
+ * traversals ({@link ArrayPredictionContext#appendContext},
+ * {@link PredictionContext#getCachedContextInternal},
+ * {@link ATNConfigSet#optimizeConfigs}) sharing {@link OpenTableBase}.
  *
- * <p>PERF: Overrides {@link #hashKey} to mix the precomputed immutable
- * {@link PredictionContext#hashCode()} instead of calling
- * {@link System#identityHashCode}, avoiding identity-hash header-word
- * computation and lock-word inflation on freshly allocated contexts. Keeps
- * {@link #clear()} O(1) when empty. Never exposed in any public or protected
- * API.</p>
+ * <p>Flat stride-2 interleaved {@code PredictionContext[]} table at 0.5 load
+ * factor using the precomputed immutable {@link PredictionContext#hashCode()}
+ * with O(k) sparse {@link #clear()} and dense-clear shrinking. Never exposed
+ * in any {@code public} or {@code protected} API.</p>
  */
-final class ContextIdentityMap extends ObjectObjectIdentityHashMap<PredictionContext, PredictionContext> {
+final class ContextIdentityMap extends OpenTableBase {
+	private static final int MAX_MAP_CAPACITY = 1 << 29;
+
+	/** Interleaved {@code [key0, val0, key1, val1, ...]} array of length {@code 2 * capacity}. */
+	private PredictionContext[] entries;
 
 	ContextIdentityMap(int expectedElements) {
-		super(expectedElements);
+		int cap = capacityFor(expectedElements, true, MAX_MAP_CAPACITY);
+		this.entries = new PredictionContext[cap << 1];
+		initMeta(cap, true);
 	}
 
-	@Override
-	public int hashKey(PredictionContext key) {
-		return BitMixer.mixPhi(key.hashCode());
+	int capacity() {
+		return mask + 1;
 	}
 
-	@Override
-	public void clear() {
-		if (isEmpty()) {
+	int size() {
+		return assigned;
+	}
+
+	boolean isEmpty() {
+		return assigned == 0;
+	}
+
+	PredictionContext get(PredictionContext key) {
+		final PredictionContext[] e = entries;
+		final int m = mask;
+		int slot = mix32(key.hashCode()) & m;
+		while (true) {
+			int base = slot << 1;
+			PredictionContext k = e[base];
+			if (k == key) {
+				return e[base | 1];
+			}
+			if (k == null) {
+				return null;
+			}
+			slot = (slot + 1) & m;
+		}
+	}
+
+	PredictionContext put(PredictionContext key, PredictionContext value) {
+		final PredictionContext[] e = entries;
+		final int m = mask;
+		int slot = mix32(key.hashCode()) & m;
+		while (true) {
+			int base = slot << 1;
+			PredictionContext k = e[base];
+			if (k == null) {
+				e[base] = key;
+				e[base | 1] = value;
+				recordUsedSlot(base);
+				if (++assigned >= resizeAt) {
+					rehash();
+				}
+				return null;
+			}
+			if (k == key) {
+				PredictionContext prev = e[base | 1];
+				e[base | 1] = value;
+				return prev;
+			}
+			slot = (slot + 1) & m;
+		}
+	}
+
+	private void rehash() {
+		final PredictionContext[] old = entries;
+		final int oldCap = mask + 1;
+		final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_MAP_CAPACITY, "ContextIdentityMap");
+		if (newCap == oldCap) {
+			resizeAt = oldCap - 1;
 			return;
 		}
-		super.clear();
+		final int newMask = newCap - 1;
+		final PredictionContext[] next = new PredictionContext[newCap << 1];
+		for (int i = 0; i < oldCap; i++) {
+			int oldBase = i << 1;
+			PredictionContext k = old[oldBase];
+			if (k != null) {
+				int slot = mix32(k.hashCode()) & newMask;
+				while (next[slot << 1] != null) {
+					slot = (slot + 1) & newMask;
+				}
+				int newBase = slot << 1;
+				next[newBase] = k;
+				next[newBase | 1] = old[oldBase | 1];
+			}
+		}
+		entries = next;
+		initMeta(newCap, true);
+	}
+
+	void clear() {
+		if (assigned == 0) {
+			if (usedSlots != null) {
+				usedCount = 0;
+			}
+			return;
+		}
+		final PredictionContext[] e = entries;
+		final int cap = mask + 1;
+		if (canSparseClear(cap)) {
+			final int[] slots = usedSlots;
+			for (int i = 0, n = usedCount; i < n; i++) {
+				int base = slots[i];
+				e[base] = null;
+				e[base | 1] = null;
+			}
+			assigned = 0;
+			usedCount = 0;
+			return;
+		}
+		if (shouldShrinkOnDenseClear(cap, DEFAULT_MAX_RETAINED_CAPACITY)) {
+			entries = new PredictionContext[MIN_CAPACITY << 1];
+			usedSlots = null;
+			initMeta(MIN_CAPACITY, true);
+			assigned = 0;
+			return;
+		}
+		Arrays.fill(e, null);
+		finishDenseClear(cap, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
 	}
 }

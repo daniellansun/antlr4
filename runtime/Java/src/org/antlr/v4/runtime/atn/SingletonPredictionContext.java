@@ -15,7 +15,11 @@ public class SingletonPredictionContext extends PredictionContext {
 	public final int returnState;
 
 	/*package*/ SingletonPredictionContext(@NotNull PredictionContext parent, int returnState) {
-		super(calculateHashCode(parent, returnState));
+		this(parent, returnState, calculateHashCode(parent, returnState));
+	}
+
+	/*package*/ SingletonPredictionContext(@NotNull PredictionContext parent, int returnState, int hashCode) {
+		super(hashCode);
 		assert returnState != EMPTY_FULL_STATE_KEY && returnState != EMPTY_LOCAL_STATE_KEY;
 		this.parent = parent;
 		this.returnState = returnState;

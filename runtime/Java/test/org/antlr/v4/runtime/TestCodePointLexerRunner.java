@@ -17,11 +17,13 @@ import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerAction;
 import org.antlr.v4.runtime.atn.LexerSkipAction;
 import org.antlr.v4.runtime.atn.PredicateTransition;
+import org.antlr.v4.runtime.atn.RangeTransition;
 import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.atn.TokensStartState;
 import org.antlr.v4.runtime.dfa.AcceptStateInfo;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
@@ -409,5 +411,208 @@ public class TestCodePointLexerRunner {
 			new SubOfOptInSim(null, atn).isFastDFAEligible());
 		assertFalse("Explicit opt-out via returning null is excluded",
 			new ExplicitOptOutSim(null, atn).isFastDFAEligible());
+	}
+
+	@Test
+	public void testSelfLoopCompleteAndSkipReloadsAcrossAllStreams() {
+		// Grammar:
+		//   WS       : [ \t]+ -> skip ;      (asciiSelfComplete self-loop skip)
+		//   BANGSKIP : '!' -> skip ;         (ACCEPT_TERMINAL single-char skip -> pos=-1 reload)
+		//   LONGHASH : '#' 'x' 'y' -> skip ; (backtracking skip when input is "#xz")
+		//   HASH     : '#' -> skip ;
+		//   ID       : [a-z]+ | [a-z]+ '\u00E9' ; (asciiSelfComplete + non-ASCII >=128 fallthrough)
+		//   SEMI     : ';' ;                 (ACCEPT_TERMINAL non-skip)
+		ATN atn = new ATN(ATNType.LEXER, 6);
+		atn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		TokensStartState modeStart = new TokensStartState();
+		atn.addState(modeStart);
+		atn.modeToStartState.add(modeStart);
+
+		// Rule 0 (type 1): WS : [ \t]+ -> skip
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0; atn.addState(r0);
+		RuleStopState s0 = new RuleStopState(); s0.ruleIndex = 0; atn.addState(s0); r0.stopState = s0;
+		BasicState wsLoop = new BasicState(); wsLoop.ruleIndex = 0; atn.addState(wsLoop);
+		BasicState wsAct = new BasicState(); wsAct.ruleIndex = 0; atn.addState(wsAct);
+		IntervalSet wsSet = IntervalSet.of(' ', ' '); wsSet.add('\t');
+		r0.addTransition(new SetTransition(wsLoop, wsSet));
+		wsLoop.addTransition(new SetTransition(wsLoop, wsSet));
+		wsLoop.addTransition(new ActionTransition(wsAct, 0, 0, false));
+		wsAct.addTransition(new EpsilonTransition(s0));
+		modeStart.addTransition(new EpsilonTransition(r0));
+
+		// Rule 1 (type 2): BANGSKIP : '!' -> skip (ACCEPT_TERMINAL)
+		RuleStartState r1 = new RuleStartState(); r1.ruleIndex = 1; atn.addState(r1);
+		RuleStopState s1 = new RuleStopState(); s1.ruleIndex = 1; atn.addState(s1); r1.stopState = s1;
+		BasicState bAct = new BasicState(); bAct.ruleIndex = 1; atn.addState(bAct);
+		r1.addTransition(new AtomTransition(bAct, '!'));
+		bAct.addTransition(new ActionTransition(s1, 1, 0, false));
+		modeStart.addTransition(new EpsilonTransition(r1));
+
+		// Rule 2 (type 3): LONGHASH : '#' 'x' 'y' -> skip
+		RuleStartState r2 = new RuleStartState(); r2.ruleIndex = 2; atn.addState(r2);
+		RuleStopState s2 = new RuleStopState(); s2.ruleIndex = 2; atn.addState(s2); r2.stopState = s2;
+		BasicState lh1 = new BasicState(); lh1.ruleIndex = 2; atn.addState(lh1);
+		BasicState lh2 = new BasicState(); lh2.ruleIndex = 2; atn.addState(lh2);
+		BasicState lh3 = new BasicState(); lh3.ruleIndex = 2; atn.addState(lh3);
+		r2.addTransition(new AtomTransition(lh1, '#'));
+		lh1.addTransition(new AtomTransition(lh2, 'x'));
+		lh2.addTransition(new AtomTransition(lh3, 'y'));
+		lh3.addTransition(new ActionTransition(s2, 2, 0, false));
+		modeStart.addTransition(new EpsilonTransition(r2));
+
+		// Rule 3 (type 4): HASH : '#' -> skip (matched by backtrack on "#xz")
+		RuleStartState r3 = new RuleStartState(); r3.ruleIndex = 3; atn.addState(r3);
+		RuleStopState s3 = new RuleStopState(); s3.ruleIndex = 3; atn.addState(s3); r3.stopState = s3;
+		BasicState h1 = new BasicState(); h1.ruleIndex = 3; atn.addState(h1);
+		r3.addTransition(new AtomTransition(h1, '#'));
+		h1.addTransition(new ActionTransition(s3, 3, 0, false));
+		modeStart.addTransition(new EpsilonTransition(r3));
+
+		// Rule 4 (type 5): ID : [a-c]+ ('\u00E9')?
+		RuleStartState r4 = new RuleStartState(); r4.ruleIndex = 4; atn.addState(r4);
+		RuleStopState s4 = new RuleStopState(); s4.ruleIndex = 4; atn.addState(s4); r4.stopState = s4;
+		BasicState idLoop = new BasicState(); idLoop.ruleIndex = 4; atn.addState(idLoop);
+		BasicState idUni = new BasicState(); idUni.ruleIndex = 4; atn.addState(idUni);
+		r4.addTransition(new RangeTransition(idLoop, 'a', 'c'));
+		idLoop.addTransition(new RangeTransition(idLoop, 'a', 'c'));
+		idLoop.addTransition(new AtomTransition(idUni, 0x00E9));
+		idLoop.addTransition(new EpsilonTransition(s4));
+		idUni.addTransition(new EpsilonTransition(s4));
+		modeStart.addTransition(new EpsilonTransition(r4));
+
+		// Rule 5 (type 6): SEMI : ';'
+		RuleStartState r5 = new RuleStartState(); r5.ruleIndex = 5; atn.addState(r5);
+		RuleStopState s5 = new RuleStopState(); s5.ruleIndex = 5; atn.addState(s5); r5.stopState = s5;
+		r5.addTransition(new AtomTransition(s5, ';'));
+		modeStart.addTransition(new EpsilonTransition(r5));
+
+		atn.ruleToStartState = new RuleStartState[] { r0, r1, r2, r3, r4, r5 };
+		atn.ruleToStopState = new RuleStopState[] { s0, s1, s2, s3, s4, s5 };
+		atn.ruleToTokenType = new int[] { 1, 2, 3, 4, 5, 6 };
+		atn.modeToDFA = new DFA[] { new DFA(modeStart, 0) };
+
+		// Warm DFA so ID ([a-c]+) self-loops all 3 ASCII chars and activates asciiSelfComplete
+		String warm = "  \t\t ! #xa aabbcc; ";
+		String bmpSample = " \t!#xa cab\u00E9;  \t abc \t ";
+		String latinSample = " \t!#xa abc; \t bca  ";
+
+		CodePointCharStream[] streams = new CodePointCharStream[] {
+			CharStreams.fromString(warm),
+			CharStreams.fromString(bmpSample),
+			CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(java.nio.ByteBuffer.wrap(latinSample.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)))),
+			CodePointCharStream.fromBuffer(CodePointBuffer.withChars(java.nio.CharBuffer.wrap(bmpSample.toCharArray()))),
+			CodePointCharStream.fromBuffer(CodePointBuffer.withInts(java.nio.IntBuffer.wrap(bmpSample.codePoints().toArray())))
+		};
+
+		for (int i = 0; i < streams.length; i++) {
+			final CodePointCharStream cs = streams[i];
+			Lexer lx = new Lexer(cs) {
+				{ _interp = new LexerATNSimulator(this, atn); }
+				@Override public String[] getRuleNames() { return new String[] { "WS", "BANGSKIP", "LONGHASH", "HASH", "ID", "SEMI" }; }
+				@Override public String getGrammarFileName() { return "SelfComplete.g4"; }
+				@Override public ATN getATN() { return atn; }
+			};
+			lx.removeErrorListeners();
+			java.util.List<String> texts = new java.util.ArrayList<String>();
+			java.util.List<Integer> types = new java.util.ArrayList<Integer>();
+			Token tok;
+			while ((tok = lx.nextToken()).getType() != Token.EOF) {
+				types.add(tok.getType());
+				texts.add(tok.getText());
+			}
+			if (i == 0) {
+				// "#xa": '#' matches HASH (skip), 'x' hits syntax error (recovered/skipped), 'a' matches ID
+				assertEquals(java.util.Arrays.asList(5, 5, 6), types);
+				assertEquals(java.util.Arrays.asList("a", "aabbcc", ";"), texts);
+				DFAState idState = atn.modeToDFA[0].s0.get().getLexerTarget('a');
+				assertNotNull(idState);
+				assertTrue("ID state should achieve asciiSelfComplete after seeing all [a-c]", idState.isAsciiSelfComplete());
+			}
+			else if (i == 2) {
+				assertEquals(java.util.Arrays.asList(5, 5, 6, 5), types);
+				assertEquals(java.util.Arrays.asList("a", "abc", ";", "bca"), texts);
+			}
+			else {
+				assertEquals(java.util.Arrays.asList(5, 5, 6, 5), types);
+				assertEquals(java.util.Arrays.asList("a", "cab\u00E9", ";", "abc"), texts);
+			}
+		}
+	}
+
+	@Test
+	public void testAsciiSelfCompleteSurvivesErrorEdgeAndTabFollowup() {
+		// WS : [ \t]+ -> skip ; SEMI : ';' ; ID : [a-b]+ ;
+		// Tests Expert #2/#3 Major #1: '\t' <= '\r' exits via non-self-loop branch and installs
+		// an ERROR edge on ';', which MUST NOT wipe asciiSelfComplete on WS or ID.
+		ATN atn = new ATN(ATNType.LEXER, 3);
+		TokensStartState modeStart = new TokensStartState();
+		atn.addState(modeStart);
+		atn.modeToStartState.add(modeStart);
+
+		RuleStartState wsStart = new RuleStartState(); wsStart.ruleIndex = 0;
+		RuleStopState wsStop = new RuleStopState(); wsStop.ruleIndex = 0;
+		wsStart.stopState = wsStop;
+		BasicState wsLoop = new BasicState(); wsLoop.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { wsStart, wsLoop, wsStop }) {
+			atn.addState(st);
+		}
+		modeStart.addTransition(new EpsilonTransition(wsStart));
+		IntervalSet wsChars = new IntervalSet();
+		wsChars.add(' ');
+		wsChars.add('\t');
+		wsStart.addTransition(new SetTransition(wsLoop, wsChars));
+		wsLoop.addTransition(new SetTransition(wsLoop, wsChars));
+		wsLoop.addTransition(new EpsilonTransition(wsStop));
+
+		RuleStartState semiStart = new RuleStartState(); semiStart.ruleIndex = 1;
+		RuleStopState semiStop = new RuleStopState(); semiStop.ruleIndex = 1;
+		semiStart.stopState = semiStop;
+		atn.addState(semiStart);
+		atn.addState(semiStop);
+		modeStart.addTransition(new EpsilonTransition(semiStart));
+		semiStart.addTransition(new AtomTransition(semiStop, ';'));
+
+		RuleStartState idStart = new RuleStartState(); idStart.ruleIndex = 2;
+		RuleStopState idStop = new RuleStopState(); idStop.ruleIndex = 2;
+		idStart.stopState = idStop;
+		BasicState idLoop = new BasicState(); idLoop.ruleIndex = 2;
+		for (ATNState st : new ATNState[] { idStart, idLoop, idStop }) {
+			atn.addState(st);
+		}
+		modeStart.addTransition(new EpsilonTransition(idStart));
+		idStart.addTransition(new RangeTransition(idLoop, 'a', 'b'));
+		idLoop.addTransition(new RangeTransition(idLoop, 'a', 'b'));
+		idLoop.addTransition(new EpsilonTransition(idStop));
+
+		atn.ruleToStartState = new RuleStartState[] { wsStart, semiStart, idStart };
+		atn.ruleToStopState = new RuleStopState[] { wsStop, semiStop, idStop };
+		atn.ruleToTokenType = new int[] { 1, 2, 3 };
+		atn.lexerActions = new LexerAction[0];
+		atn.modeToDFA = new DFA[] { new DFA(modeStart) };
+
+		// Warm WS (' ' and '\t') and ID ('a' and 'b'), then feed "\t;" so WS caches ERROR on ';'
+		CodePointCharStream cs = CharStreams.fromString(" \t ab \t;ba;");
+		Lexer lx = new Lexer(cs) {
+			{ _interp = new LexerATNSimulator(this, atn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "SEMI", "ID" }; }
+			@Override public String getGrammarFileName() { return "WsError.g4"; }
+			@Override public ATN getATN() { return atn; }
+		};
+		lx.removeErrorListeners();
+		java.util.List<String> texts = new java.util.ArrayList<String>();
+		Token tok;
+		while ((tok = lx.nextToken()).getType() != Token.EOF) {
+			texts.add(tok.getText());
+		}
+		assertEquals(java.util.Arrays.asList(" \t ", "ab", " \t", ";", "ba", ";"), texts);
+
+		DFAState wsState = atn.modeToDFA[0].s0.get().getLexerTarget(' ');
+		DFAState idState = atn.modeToDFA[0].s0.get().getLexerTarget('a');
+		assertNotNull(wsState);
+		assertNotNull(idState);
+		assertTrue("WS state must keep asciiSelfComplete=true after '\\t;'", wsState.isAsciiSelfComplete());
+		assertTrue("ID state must be asciiSelfComplete=true", idState.isAsciiSelfComplete());
+		idState.setTarget('[', org.antlr.v4.runtime.atn.ATNSimulator.ERROR);
+		assertTrue("ID state must keep asciiSelfComplete=true after installing ERROR edge", idState.isAsciiSelfComplete());
 	}
 }

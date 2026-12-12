@@ -26,7 +26,7 @@ import org.antlr.v4.runtime.misc.Nullable;
  * call {@link ATNConfigSet#clear()}. That clear is intentionally cheap when the
  * buffer is already empty (no full-table {@code Arrays.fill} on the merge map)
  * and only nulls the used list prefix when non-empty — see
- * {@link ATNConfigSet#clear()} and {@link ClearableLongObjectHashMap}. The
+ * {@link ATNConfigSet#clear()} and {@link ConfigMergeTable}. The
  * obtain/release pair therefore does not pay double bulk-zero of the open-
  * addressed tables on the common path (release empties; obtain is a free
  * empty clear). Skipping clear on obtain entirely would leave flags/storage

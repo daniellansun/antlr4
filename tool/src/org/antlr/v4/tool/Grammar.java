@@ -1440,6 +1440,22 @@ public class Grammar implements AttributeResolver {
 		return new ParserInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), deserialized, tokenStream);
 	}
 
+	/**
+	 * Creates an arena-backed multi-stack {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter}
+	 * for interactive grammar debugging without offline code generation.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public org.antlr.v4.runtime.msll.MSLLParserInterpreter createMSLLParserInterpreter(TokenStream tokenStream) {
+		if (this.isLexer()) {
+			throw new IllegalStateException("An MSLL parser interpreter can only be created for a parser or combined grammar.");
+		}
+
+		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
+		ATN deserialized = new ATNDeserializer().deserialize(serializedAtn);
+		return new org.antlr.v4.runtime.msll.MSLLParserInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), deserialized, tokenStream);
+	}
+
 	protected static class AltLabelVisitor extends GrammarTreeVisitor {
 		private final Map<String, List<Tuple2<Integer, AltAST>>> labeledAlternatives =
 			new LinkedHashMap<String, List<Tuple2<Integer, AltAST>>>();

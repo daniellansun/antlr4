@@ -92,6 +92,10 @@ public class LL1Analyzer {
 	@NotNull
 	public final ATN atn;
 
+	/** Lazily cached {@code [Token.MIN_USER_TOKEN_TYPE..atn.maxTokenType]} set for {@link NotSetTransition} complements. */
+	@Nullable
+	private IntervalSet allTokens;
+
 	public LL1Analyzer(@NotNull ATN atn) { this.atn = atn; }
 
 	/**
@@ -149,7 +153,11 @@ public class LL1Analyzer {
 	 */
     @NotNull
    	public IntervalSet LOOK(@NotNull ATNState s, @NotNull PredictionContext ctx) {
-		return LOOK(s, s.atn.ruleToStopState[s.ruleIndex], ctx);
+		ATN owner = s.atn != null ? s.atn : atn;
+		ATNState stopState = (owner.ruleToStopState != null && s.ruleIndex >= 0 && s.ruleIndex < owner.ruleToStopState.length)
+			? owner.ruleToStopState[s.ruleIndex]
+			: null;
+		return LOOK(s, stopState, ctx);
    	}
 
 	/**
@@ -335,15 +343,18 @@ public class LL1Analyzer {
 			}
 
 			int poppedDepth = callDepth > 0 ? callDepth - 1 : -1;
-			boolean removed = calledRuleStack.get(s.ruleIndex);
+			boolean validRule = s.ruleIndex >= 0;
+			boolean removed = validRule && calledRuleStack.get(s.ruleIndex);
 			try {
-				calledRuleStack.clear(s.ruleIndex);
+				if (validRule) {
+					calledRuleStack.clear(s.ruleIndex);
+				}
 				for (int i = 0; i < ctx.size(); i++) {
 					if (ctx.getReturnState(i) == PredictionContext.EMPTY_FULL_STATE_KEY) {
 						continue;
 					}
 
-					ATNState returnState = atn.states.get(ctx.getReturnState(i));
+					ATNState returnState = atn.getCachedState(ctx.getReturnState(i));
 					recurseLook(returnState, stopState, ctx.getParent(i), look, lookBusy, calledRuleStack, predicatePolicy, addEOF, poppedDepth);
 				}
 			}
@@ -365,7 +376,8 @@ public class LL1Analyzer {
 			Transition t = s.transition(i);
 			if ( t instanceof RuleTransition ) {
 				RuleTransition ruleTransition = (RuleTransition)t;
-				if (calledRuleStack.get(ruleTransition.ruleIndex)) {
+				int ruleIdx = ruleTransition.ruleIndex;
+				if (ruleIdx >= 0 && calledRuleStack.get(ruleIdx)) {
 					continue;
 				}
 
@@ -373,11 +385,15 @@ public class LL1Analyzer {
 				int pushedDepth = edgeDepth >= 0 ? edgeDepth + 1 : edgeDepth;
 
 				try {
-					calledRuleStack.set(ruleTransition.ruleIndex);
+					if (ruleIdx >= 0) {
+						calledRuleStack.set(ruleIdx);
+					}
 					recurseLook(t.target, stopState, newContext, look, lookBusy, calledRuleStack, predicatePolicy, addEOF, pushedDepth);
 				}
 				finally {
-					calledRuleStack.clear(ruleTransition.ruleIndex);
+					if (ruleIdx >= 0) {
+						calledRuleStack.clear(ruleIdx);
+					}
 				}
 			}
 			else if ( t instanceof AbstractPredicateTransition ) {
@@ -405,7 +421,13 @@ public class LL1Analyzer {
 				IntervalSet set = t.label();
 				if (set != null) {
 					if (t instanceof NotSetTransition) {
-						set = set.complement(IntervalSet.of(Token.MIN_USER_TOKEN_TYPE, atn.maxTokenType));
+						IntervalSet universe = this.allTokens;
+						if (universe == null) {
+							universe = IntervalSet.of(Token.MIN_USER_TOKEN_TYPE, atn.maxTokenType);
+							universe.setReadonly(true);
+							this.allTokens = universe;
+						}
+						set = set.complement(universe);
 					}
 					look.addAll(set);
 				}

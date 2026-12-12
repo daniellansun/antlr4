@@ -421,7 +421,7 @@ public class TestATNConfigAndConfigSet {
 		orphan.add(only);
 		java.lang.reflect.Field merged = ATNConfigSet.class.getDeclaredField("mergedConfigs");
 		merged.setAccessible(true);
-		merged.get(orphan).getClass().getMethod("clear").invoke(merged.get(orphan));
+		((ConfigMergeTable) merged.get(orphan)).clear();
 		orphan.remove(0);
 		assertEquals(0, orphan.size());
 

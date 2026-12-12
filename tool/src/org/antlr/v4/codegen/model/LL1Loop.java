@@ -44,4 +44,20 @@ public abstract class LL1Loop extends Choice {
 		}
 		return expr;
 	}
+
+	/**
+	 * Returns the lookahead variable name when {@link #iteration} consists solely
+	 * of a single {@link CaptureNextTokenType} operation and the target supports
+	 * compact {@code _syncLa(state)} fusion.
+	 */
+	public String getFusedIterSyncLaVar() {
+		if (factory == null || !factory.getGenerator().getTarget().supportsCompactSyncLa()) {
+			return null;
+		}
+		if (iteration != null && iteration.size() == 1
+				&& iteration.get(0) instanceof CaptureNextTokenType) {
+			return ((CaptureNextTokenType) iteration.get(0)).varName;
+		}
+		return null;
+	}
 }

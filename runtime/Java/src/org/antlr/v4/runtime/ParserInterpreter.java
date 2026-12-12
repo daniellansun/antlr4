@@ -20,13 +20,21 @@ import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
+import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.PureSemanticSpec;
+import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.List;
 
 /** A parser simulator that mimics what ANTLR's generated
  *  parser code does. A ParserATNSimulator is used to make
@@ -42,6 +50,61 @@ import java.util.Deque;
  *  See TestParserInterpreter for examples.
  */
 public class ParserInterpreter extends Parser {
+	private static final int HOOK_VISIT_STATE = 1;
+	private static final int HOOK_VISIT_DECISION = 2;
+	private static final int HOOK_VISIT_STOP = 4;
+	private static final int HOOK_CREATE_CTX = 8;
+	private static final int HOOK_ENTER_REC = 16;
+
+	private static final ClassValue<Integer> INTERP_HOOK_FLAGS = new ClassValue<Integer>() {
+		@Override
+		protected Integer computeValue(Class<?> type) {
+			if (type == ParserInterpreter.class) {
+				return Integer.valueOf(0);
+			}
+			int flags = 0;
+			if (overridesProtected(type, "visitState", ATNState.class)) {
+				flags |= HOOK_VISIT_STATE;
+			}
+			if (overridesProtected(type, "visitDecisionState", DecisionState.class)) {
+				flags |= HOOK_VISIT_DECISION;
+			}
+			if (overridesProtected(type, "visitRuleStopState", ATNState.class)) {
+				flags |= HOOK_VISIT_STOP;
+			}
+			if (overridesProtected(type, "createInterpreterRuleContext", ParserRuleContext.class, int.class, int.class)) {
+				flags |= HOOK_CREATE_CTX;
+			}
+			if (overridesPublic(type, "enterRecursionRule", ParserRuleContext.class, int.class, int.class, int.class)) {
+				flags |= HOOK_ENTER_REC;
+			}
+			return Integer.valueOf(flags);
+		}
+	};
+
+	private static boolean overridesProtected(Class<?> type, String name, Class<?>... params) {
+		Class<?> c = type;
+		while (c != null && c != ParserInterpreter.class) {
+			try {
+				c.getDeclaredMethod(name, params);
+				return true;
+			}
+			catch (NoSuchMethodException ignored) {
+				c = c.getSuperclass();
+			}
+		}
+		return false;
+	}
+
+	private static boolean overridesPublic(Class<?> type, String name, Class<?>... params) {
+		try {
+			return type.getMethod(name, params).getDeclaringClass() != ParserInterpreter.class;
+		}
+		catch (NoSuchMethodException ignored) {
+			return true;
+		}
+	}
+
 	protected final String grammarFileName;
 	protected final ATN atn;
 	/** This identifies StarLoopEntryState's that begin the (...)*
@@ -85,8 +148,15 @@ public class ParserInterpreter extends Parser {
 	 */
 	protected InterpreterRuleContext overrideDecisionRoot = null;
 
-
 	protected InterpreterRuleContext rootContext;
+
+	/** Fine-grained virtual hook override bitmask cached via {@link #INTERP_HOOK_FLAGS}. */
+	private final int hookFlags = INTERP_HOOK_FLAGS.get(getClass()).intValue();
+
+	/** Parallel primitive/reference parent stack avoiding {@link Tuple2} and {@link Integer} boxing on left-recursive rules. */
+	private ParserRuleContext[] fastParentCtxs;
+	private int[] fastParentStates;
+	private int fastParentTop;
 
 	/** A copy constructor that creates a new parser interpreter by reusing
 	 *  the fields of a previous interpreter.
@@ -150,6 +220,37 @@ public class ParserInterpreter extends Parser {
 		super.reset();
 		overrideDecisionReached = false;
 		overrideDecisionRoot = null;
+		rootContext = null;
+		if (_parentContextStack != null) {
+			_parentContextStack.clear();
+		}
+		clearFastParents();
+	}
+
+	private void pushFastParent(ParserRuleContext ctx, int invokingState) {
+		ParserRuleContext[] ctxs = fastParentCtxs;
+		int top = fastParentTop;
+		if (ctxs == null) {
+			ctxs = new ParserRuleContext[8];
+			fastParentCtxs = ctxs;
+			fastParentStates = new int[8];
+		}
+		else if (top == ctxs.length) {
+			int newCap = top << 1;
+			ctxs = Arrays.copyOf(ctxs, newCap);
+			fastParentCtxs = ctxs;
+			fastParentStates = Arrays.copyOf(fastParentStates, newCap);
+		}
+		ctxs[top] = ctx;
+		fastParentStates[top] = invokingState;
+		fastParentTop = top + 1;
+	}
+
+	private void clearFastParents() {
+		if (fastParentTop > 0) {
+			Arrays.fill(fastParentCtxs, 0, fastParentTop, null);
+			fastParentTop = 0;
+		}
 	}
 
 	@Override
@@ -178,51 +279,385 @@ public class ParserInterpreter extends Parser {
 		return grammarFileName;
 	}
 
-	/** Begin parsing at startRuleIndex */
+	/**
+	 * Begin parsing at {@code startRuleIndex}.
+	 *
+	 * <p>Uses a single unified ATN execution loop that preserves all
+	 * subclass overrides (via fine-grained {@link ClassValue} hook probing,
+	 * including {@code GrammarParserInterpreter}), eliminates per-entry
+	 * {@link Tuple2} boxing on left-recursive rules, fast-forwards single-edge
+	 * epsilon chains, and enforces a CoStar active-spine cycle guard against
+	 * zero-consumption indirect left-recursion cycles.</p>
+	 */
 	public ParserRuleContext parse(int startRuleIndex) {
-		RuleStartState startRuleStartState = atn.ruleToStartState[startRuleIndex];
+		final ATN atn = this.atn;
+		final RuleStartState startRuleStartState = atn.ruleToStartState[startRuleIndex];
+		final int maxSym = atn.maxTokenType > 0 ? atn.maxTokenType : 65535;
+		final int flags = this.hookFlags;
+		final boolean directLoop = (flags & (HOOK_VISIT_STATE | HOOK_VISIT_STOP | HOOK_ENTER_REC)) == 0;
+		final boolean customCreateCtx = (flags & HOOK_CREATE_CTX) != 0;
+		final boolean customVisitDecision = (flags & HOOK_VISIT_DECISION) != 0;
 
-		rootContext = createInterpreterRuleContext(null, ATNState.INVALID_STATE_NUMBER, startRuleIndex);
+		clearFastParents();
+		rootContext = newInterpreterContext(null, ATNState.INVALID_STATE_NUMBER, startRuleIndex, customCreateCtx);
+		ATNState p = startRuleStartState;
 		if (startRuleStartState.isPrecedenceRule) {
-			enterRecursionRule(rootContext, startRuleStartState.stateNumber, startRuleIndex, 0);
+			if (directLoop) {
+				pushFastParent(_ctx, rootContext.invokingState);
+				super.enterRecursionRule(rootContext, p.stateNumber, startRuleIndex, 0);
+			}
+			else {
+				enterRecursionRule(rootContext, p.stateNumber, startRuleIndex, 0);
+			}
 		}
 		else {
-			enterRule(rootContext, startRuleStartState.stateNumber, startRuleIndex);
+			enterRule(rootContext, p.stateNumber, startRuleIndex);
 		}
 
-		while ( true ) {
-			ATNState p = getATNState();
-			switch ( p.getStateType() ) {
-			case ATNState.RULE_STOP :
-				// pop; return from rule
-				if ( _ctx.isEmpty() ) {
-					if (startRuleStartState.isPrecedenceRule) {
-						ParserRuleContext result = _ctx;
-						Tuple2<ParserRuleContext, Integer> parentContext = _parentContextStack.pop();
-						unrollRecursionContexts(parentContext.getItem1());
-						return result;
-					}
-					else {
-						exitRule();
-						return rootContext;
+		// CoStar active-spine guard for zero-consumption indirect left-recursion cycles.
+		long activeSpineLow = startRuleIndex < 64 ? (1L << startRuleIndex) : 0L;
+		BitSet activeSpineHigh = null;
+		if (startRuleIndex >= 64) {
+			activeSpineHigh = new BitSet();
+			activeSpineHigh.set(startRuleIndex);
+		}
+		int spineTokenIndex = _input != null ? _input.index() : -1;
+
+		try {
+			while (true) {
+				if (directLoop) {
+					while (p.getStateType() != ATNState.RULE_STOP && p.getNumberOfTransitions() == 1) {
+						Transition t = p.transition(0);
+						if (t.getSerializationType() != Transition.EPSILON) {
+							break;
+						}
+						if (pushRecursionContextStates.get(p.stateNumber) && !(t.target instanceof LoopEndState)) {
+							setState(p.stateNumber);
+							pushLeftRecursionContextDirect(p, customCreateCtx);
+						}
+						p = t.target;
 					}
 				}
+				else {
+					p = getATNState();
+				}
 
-				visitRuleStopState(p);
-				break;
+				if (p.getStateType() == ATNState.RULE_STOP) {
+					if (directLoop) {
+						setState(p.stateNumber);
+					}
+					if (_ctx.isEmpty()) {
+						if (startRuleStartState.isPrecedenceRule) {
+							ParserRuleContext result = _ctx;
+							ParserRuleContext parentCtx;
+							if (directLoop) {
+								int idx = --fastParentTop;
+								parentCtx = fastParentCtxs[idx];
+								fastParentCtxs[idx] = null;
+							}
+							else {
+								parentCtx = _parentContextStack.pop().getItem1();
+							}
+							unrollRecursionContexts(parentCtx);
+							return result;
+						}
+						else {
+							exitRule();
+							return rootContext;
+						}
+					}
 
-			default :
+					int exitedRule = p.ruleIndex;
+					if (exitedRule >= 0 && exitedRule < 64) {
+						activeSpineLow &= ~(1L << exitedRule);
+					}
+					else if (exitedRule >= 64 && activeSpineHigh != null) {
+						activeSpineHigh.clear(exitedRule);
+					}
+
+					if (directLoop) {
+						RuleStartState rss = atn.ruleToStartState[exitedRule];
+						int invokingState;
+						if (rss.isPrecedenceRule) {
+							int idx = --fastParentTop;
+							ParserRuleContext parentCtx = fastParentCtxs[idx];
+							fastParentCtxs[idx] = null;
+							invokingState = fastParentStates[idx];
+							unrollRecursionContexts(parentCtx);
+							setState(invokingState);
+						}
+						else {
+							exitRule();
+							invokingState = getState();
+						}
+						RuleTransition rt = (RuleTransition) atn.states.get(invokingState).transition(0);
+						p = rt.followState;
+						setState(p.stateNumber);
+					}
+					else {
+						visitRuleStopState(p);
+					}
+					continue;
+				}
+
 				try {
-					visitState(p);
+					if (!directLoop) {
+						visitState(p);
+						continue;
+					}
+					setState(p.stateNumber);
+					int predictedAlt = 1;
+					if (p.getNumberOfTransitions() > 1) {
+						if (customVisitDecision) {
+							predictedAlt = visitDecisionState((DecisionState) p);
+						}
+						else {
+							predictedAlt = predictDecisionDirect((DecisionState) p);
+						}
+					}
+
+					Transition transition = p.transition(predictedAlt - 1);
+					switch (transition.getSerializationType()) {
+						case Transition.EPSILON:
+							if (pushRecursionContextStates.get(p.stateNumber) && !(transition.target instanceof LoopEndState)) {
+								pushLeftRecursionContextDirect(p, customCreateCtx);
+							}
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+
+						case Transition.ATOM: {
+							int label = ((AtomTransition) transition).label;
+							if (label == Token.EOF) {
+								_matchEOF();
+							}
+							else {
+								_match(label);
+							}
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+						}
+
+						case Transition.RULE: {
+							RuleStartState ruleStartState = (RuleStartState) transition.target;
+							int ruleIndex = ruleStartState.ruleIndex;
+							int curTokIdx = _input.index();
+							if (curTokIdx != spineTokenIndex) {
+								spineTokenIndex = curTokIdx;
+								activeSpineLow = 0L;
+								if (activeSpineHigh != null) {
+									activeSpineHigh.clear();
+								}
+							}
+							else if (isRuleInSpine(ruleIndex, activeSpineLow, activeSpineHigh)) {
+								String rname = (ruleIndex >= 0 && ruleIndex < ruleNames.length)
+									? ruleNames[ruleIndex] : ("rule#" + ruleIndex);
+								throw new IllegalStateException("Zero-consumption left-recursive cycle detected at rule '" + rname + "'");
+							}
+							if (ruleIndex >= 0 && ruleIndex < 64) {
+								activeSpineLow |= (1L << ruleIndex);
+							}
+							else if (ruleIndex >= 64) {
+								if (activeSpineHigh == null) {
+									activeSpineHigh = new BitSet();
+								}
+								activeSpineHigh.set(ruleIndex);
+							}
+
+							InterpreterRuleContext newctx = newInterpreterContext(_ctx, p.stateNumber, ruleIndex, customCreateCtx);
+							if (ruleStartState.isPrecedenceRule) {
+								pushFastParent(_ctx, newctx.invokingState);
+								super.enterRecursionRule(newctx, ruleStartState.stateNumber, ruleIndex, ((RuleTransition) transition).precedence);
+							}
+							else {
+								enterRule(newctx, ruleStartState.stateNumber, ruleIndex);
+							}
+							p = ruleStartState;
+							break;
+						}
+
+						case Transition.RANGE:
+						case Transition.SET:
+						case Transition.NOT_SET:
+							matchSetTransition(transition, maxSym);
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+
+						case Transition.WILDCARD:
+							matchWildcard();
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+
+						case Transition.PREDICATE: {
+							PredicateTransition predicateTransition = (PredicateTransition) transition;
+							if (!sempred(_ctx, predicateTransition.ruleIndex, predicateTransition.predIndex)) {
+								throw new FailedPredicateException(this);
+							}
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+						}
+
+						case Transition.ACTION: {
+							ActionTransition actionTransition = (ActionTransition) transition;
+							action(_ctx, actionTransition.ruleIndex, actionTransition.actionIndex);
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+						}
+
+						case Transition.PRECEDENCE: {
+							int prec = ((PrecedencePredicateTransition) transition).precedence;
+							if (!precpred(_ctx, prec)) {
+								throw new FailedPredicateException(this, String.format("precpred(_ctx, %d)", prec));
+							}
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
+						}
+
+						default:
+							throw new UnsupportedOperationException("Unrecognized ATN transition type.");
+					}
 				}
 				catch (RecognitionException e) {
 					setState(atn.ruleToStopState[p.ruleIndex].stateNumber);
 					getContext().exception = e;
 					getErrorHandler().reportError(this, e);
 					recover(e);
+					activeSpineLow = 0L;
+					if (activeSpineHigh != null) {
+						activeSpineHigh.clear();
+					}
+					spineTokenIndex = -1;
+					if (directLoop) {
+						p = atn.states.get(getState());
+					}
 				}
+			}
+		}
+		finally {
+			clearFastParents();
+		}
+	}
 
-				break;
+	/**
+	 * Parses starting at {@code startRuleIndex} and evaluates the resulting
+	 * parse tree bottom-up using a CoStar++ pure functional
+	 * {@link PureSemanticSpec}, throwing {@link IllegalStateException} if
+	 * {@link PureSemanticSpec#validateAlt} rejects any rule node.
+	 *
+	 * @param startRuleIndex start rule index
+	 * @param spec pure semantic evaluation and dynamic input-validation spec
+	 * @param <V> semantic value type
+	 * @return the reduced semantic value of the start rule
+	 * @since 4.13.2.21
+	 */
+	@Nullable
+	public <V> V parseAndEvaluate(int startRuleIndex, @NotNull PureSemanticSpec<V> spec) {
+		boolean prevBuild = getBuildParseTree();
+		setBuildParseTree(true);
+		try {
+			ParserRuleContext root = parse(startRuleIndex);
+			return evaluatePureTree(root, spec);
+		}
+		finally {
+			setBuildParseTree(prevBuild);
+		}
+	}
+
+	@Nullable
+	private static <V> V evaluatePureTree(@NotNull ParseTree node, @NotNull PureSemanticSpec<V> spec) {
+		if (node instanceof TerminalNode) {
+			return spec.onTerminal(((TerminalNode) node).getSymbol());
+		}
+		ParserRuleContext ctx = (ParserRuleContext) node;
+		int count = ctx.getChildCount();
+		List<V> childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
+		List<Token> tokens = null;
+		for (int i = 0; i < count; i++) {
+			ParseTree child = ctx.getChild(i);
+			if (child instanceof TerminalNode) {
+				Token tok = ((TerminalNode) child).getSymbol();
+				if (tokens == null) {
+					tokens = new ArrayList<Token>(count);
+				}
+				tokens.add(tok);
+				childValues.add(spec.onTerminal(tok));
+			}
+			else {
+				childValues.add(evaluatePureTree(child, spec));
+			}
+		}
+		List<Token> tokenList = tokens != null ? tokens : Collections.<Token>emptyList();
+		int ruleIndex = ctx.getRuleIndex();
+		int altNum = ctx.getAltNumber();
+		if (!spec.validateAlt(ruleIndex, altNum, childValues, tokenList)) {
+			throw new IllegalStateException("PureSemanticSpec rejected rule " + ruleIndex + " alt " + altNum);
+		}
+		return spec.reduceAlt(ruleIndex, altNum, childValues, tokenList);
+	}
+
+	private static boolean isRuleInSpine(int ruleIndex, long activeSpineLow, @Nullable BitSet activeSpineHigh) {
+		if (ruleIndex < 0) {
+			return false;
+		}
+		if (ruleIndex < 64) {
+			return (activeSpineLow & (1L << ruleIndex)) != 0L;
+		}
+		return activeSpineHigh != null && activeSpineHigh.get(ruleIndex);
+	}
+
+	private InterpreterRuleContext newInterpreterContext(ParserRuleContext parent, int invokingState,
+														 int ruleIndex, boolean customCreateCtx) {
+		return customCreateCtx
+			? createInterpreterRuleContext(parent, invokingState, ruleIndex)
+			: new InterpreterRuleContext(parent, invokingState, ruleIndex);
+	}
+
+	private int predictDecisionDirect(DecisionState ds) {
+		_sync();
+		int decision = ds.decision;
+		if (decision == overrideDecision && _input.index() == overrideDecisionInputIndex && !overrideDecisionReached) {
+			overrideDecisionReached = true;
+			return overrideDecisionAlt;
+		}
+		ParserATNSimulator interp = getInterpreter();
+		int predictedAlt = interp.tryFastLl1(_input, decision);
+		return predictedAlt != 0 ? predictedAlt : interp.adaptivePredict(_input, decision, _ctx);
+	}
+
+	private void pushLeftRecursionContextDirect(ATNState p, boolean customCreateCtx) {
+		int top = fastParentTop - 1;
+		InterpreterRuleContext localctx = newInterpreterContext(
+			fastParentCtxs[top], fastParentStates[top], _ctx.getRuleIndex(), customCreateCtx);
+		pushNewRecursionContext(localctx,
+								atn.ruleToStartState[p.ruleIndex].stateNumber,
+								_ctx.getRuleIndex());
+	}
+
+	private void matchSetTransition(Transition transition, int maxSym) {
+		Token t = _input.LT(1);
+		int ttype = t.getType();
+		if (transition.matches(ttype, Token.MIN_USER_TOKEN_TYPE, maxSym)) {
+			if (ttype == Token.EOF) {
+				matchedEOF = true;
+				if (reportMatchRequired || errorRecoveryMode) {
+					_errHandler.reportMatch(this);
+				}
+				consume(t);
+			}
+			else {
+				_matchSet(t, true);
+			}
+		}
+		else {
+			Token recovered = recoverInline();
+			if (_buildParseTrees && recovered != null && recovered.getTokenIndex() == -1) {
+				_ctx.addErrorNode(createErrorNode(_ctx, recovered));
 			}
 		}
 	}
@@ -258,10 +693,7 @@ public class ParserInterpreter extends Parser {
 			case Transition.RANGE:
 			case Transition.SET:
 			case Transition.NOT_SET:
-				if (!transition.matches(_input.LA(1), Token.MIN_USER_TOKEN_TYPE, 65535)) {
-					recoverInline();
-				}
-				matchWildcard();
+				matchSetTransition(transition, atn.maxTokenType > 0 ? atn.maxTokenType : 65535);
 				break;
 
 			case Transition.WILDCARD:
@@ -335,7 +767,11 @@ public class ParserInterpreter extends Parser {
 			overrideDecisionReached = true;
 		}
 		else {
-			predictedAlt = getInterpreter().adaptivePredict(_input, decision, _ctx);
+			ParserATNSimulator interp = getInterpreter();
+			predictedAlt = interp.tryFastLl1(_input, decision);
+			if (predictedAlt == 0) {
+				predictedAlt = interp.adaptivePredict(_input, decision, _ctx);
+			}
 		}
 		return predictedAlt;
 	}
@@ -425,31 +861,26 @@ public class ParserInterpreter extends Parser {
 		getErrorHandler().recover(this, e);
 		if ( _input.index()==i ) {
 			// no input consumed, better add an error node
+			Token tok = e.getOffendingToken();
+			int expectedTokenType = Token.INVALID_TYPE;
 			if ( e instanceof InputMismatchException ) {
 				InputMismatchException ime = (InputMismatchException)e;
-				Token tok = e.getOffendingToken();
-				int expectedTokenType = Token.INVALID_TYPE;
 				if ( !ime.getExpectedTokens().isNil() ) {
 					expectedTokenType = ime.getExpectedTokens().getMinElement(); // get any element
 				}
-				Token errToken =
-					getTokenFactory().create(Tuple.create(tok.getTokenSource(), tok.getTokenSource().getInputStream()),
-				                             expectedTokenType, tok.getText(),
-				                             Token.DEFAULT_CHANNEL,
-				                            -1, -1, // invalid start/stop
-				                             tok.getLine(), tok.getCharPositionInLine());
-				_ctx.addErrorNode(createErrorNode(_ctx,errToken));
 			}
-			else { // NoViableAlt
-				Token tok = e.getOffendingToken();
-				Token errToken =
-					getTokenFactory().create(Tuple.create(tok.getTokenSource(), tok.getTokenSource().getInputStream()),
-				                             Token.INVALID_TYPE, tok.getText(),
-				                             Token.DEFAULT_CHANNEL,
-				                            -1, -1, // invalid start/stop
-				                             tok.getLine(), tok.getCharPositionInLine());
-				_ctx.addErrorNode(createErrorNode(_ctx,errToken));
-			}
+			TokenSource tokenSource = tok != null ? tok.getTokenSource() : null;
+			CharStream inputStream = tokenSource != null ? tokenSource.getInputStream() : null;
+			String text = tok != null ? tok.getText() : null;
+			int line = tok != null ? tok.getLine() : 0;
+			int charPositionInLine = tok != null ? tok.getCharPositionInLine() : -1;
+			Token errToken =
+				getTokenFactory().create(Tuple.create(tokenSource, inputStream),
+			                             expectedTokenType, text,
+			                             Token.DEFAULT_CHANNEL,
+			                            -1, -1, // invalid start/stop
+			                             line, charPositionInLine);
+			_ctx.addErrorNode(createErrorNode(_ctx, errToken));
 		}
 	}
 
@@ -469,4 +900,3 @@ public class ParserInterpreter extends Parser {
 		return rootContext;
 	}
 }
-

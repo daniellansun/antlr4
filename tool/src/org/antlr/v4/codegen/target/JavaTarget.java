@@ -342,4 +342,34 @@ public class JavaTarget extends Target {
 	public boolean supportsCompactRuleEntry() {
 		return true;
 	}
+
+	@Override
+	public boolean supportsVerifiedLL1Consume() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactSyncLa() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactBitmaskTests() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactTwoAltSwitch() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsFusedDeferredAltEntry() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsDeferredChoiceSync() {
+		return true;
+	}
 }

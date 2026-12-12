@@ -59,9 +59,55 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 	 */
 	public boolean mergedOuterAlt1;
 
+	/**
+	 * Classification of outermost-alternative entry codegen strategy computed
+	 * once by {@code JavaOutputModelOptimizer}, replacing nested conditional
+	 * chains in target templates with direct sub-template dispatch.
+	 */
+	public enum OuterAltEntryKind {
+		MERGED_ALT1("outerAltMerged1"),
+		DEFERRED_ALT_FUSED("outerAltDeferredAltFused"),
+		DEFERRED_ALT_LABELED_TERNARY("outerAltDeferredAltLabeledTernary"),
+		DEFERRED_ALT_LABELED("outerAltDeferredAltLabeled"),
+		DEFERRED_ALT_BASE("outerAltDeferredAltBase"),
+		DEFERRED_LEFT_REC("outerAltDeferredLeftRec"),
+		DEFERRED_SYNC_FUSED("outerAltDeferredSyncFused"),
+		DEFERRED_SYNC_LABELED_FUSED("outerAltDeferredSyncLabeledFused"),
+		DEFERRED_SYNC_BASE_FUSED("outerAltDeferredSyncBaseFused"),
+		DEFERRED_SYNC_LEGACY("outerAltDeferredSyncLegacy"),
+		DIRECT_INIT("outerAltDirectInit"),
+		STANDARD("outerAltStandard");
+
+		private final String templateName;
+
+		OuterAltEntryKind(String templateName) {
+			this.templateName = templateName;
+		}
+
+		public String getTemplateName() {
+			return templateName;
+		}
+	}
+
+	/**
+	 * {@code true} when this labeled arm of a deferred rule can fuse its
+	 * {@code _localctx == null} direct-entry and non-null swap branches into
+	 * unified {@code _enterDeferredAlt} / {@code _enterDeferredSyncAlt}
+	 * because the base rule context declares no custom fields.
+	 */
+	public boolean fusedDeferredSwap;
+
+	/** Entry codegen strategy for this outermost alternative. */
+	public OuterAltEntryKind entryKind = OuterAltEntryKind.STANDARD;
+
 	public CodeBlockForOuterMostAlt(OutputModelFactory factory, Alternative alt) {
 		super(factory);
 		this.alt = alt;
 		altLabel = alt.ast.altLabel!=null ? alt.ast.altLabel.getText() : null;
+	}
+
+	/** Returns the target sub-template name corresponding to {@link #entryKind}. */
+	public String getEntryTemplate() {
+		return (entryKind != null ? entryKind : OuterAltEntryKind.STANDARD).getTemplateName();
 	}
 }

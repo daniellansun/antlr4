@@ -232,6 +232,15 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 		return "'"+s+"'";
 	}
 
+	/** Package-private hook invoked whenever {@link #_listeners} changes. */
+	void onErrorListenersChanged() {
+	}
+
+	/** Package-private lock-free snapshot of the current error listener array. */
+	final ANTLRErrorListener<?>[] getErrorListenersSnapshot() {
+		return _listeners;
+	}
+
 	/**
 	 * @exception NullPointerException if {@code listener} is {@code null}.
 	 */
@@ -242,6 +251,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 			ANTLRErrorListener<?>[] next = Arrays.copyOf(current, current.length + 1);
 			next[current.length] = listener;
 			if (LISTENERS_UPDATER.compareAndSet(this, current, next)) {
+				onErrorListenersChanged();
 				return;
 			}
 		}
@@ -276,6 +286,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 				}
 			}
 			if (LISTENERS_UPDATER.compareAndSet(this, current, next)) {
+				onErrorListenersChanged();
 				return;
 			}
 		}
@@ -283,7 +294,8 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 
 	public void removeErrorListeners() {
 		if (_listeners != EMPTY_LISTENERS) {
-			LISTENERS_UPDATER.set(this, EMPTY_LISTENERS);
+			_listeners = EMPTY_LISTENERS;
+			onErrorListenersChanged();
 		}
 	}
 

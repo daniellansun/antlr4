@@ -20,65 +20,61 @@ import org.antlr.v4.runtime.misc.Tuple2;
 import java.util.ArrayList;
 
 /**
- * Package-private reach / target-state engine for adaptive LL(*) prediction.
+ * Unified reach / target-state engine for adaptive LL(*) prediction.
  *
- * <p>
- * Owns the retained reach and intermediate {@link ATNConfigSet}s plus the
- * {@link ReachConfigSource} view used by a single
- * {@link ParserATNSimulator#computeTargetState} invocation. Extracted so
- * {@link ParserATNSimulator} stays focused on adaptivePredict / DFA
- * orchestration while allocation and release policy for edge computation live
- * in one place.</p>
+ * <p>Owns the retained reach and intermediate {@link ATNConfigSet}s plus the
+ * {@link ReachConfigSource} view used by both DFA edge creation
+ * ({@link #computeTargetState}) and transient full-context LL stepping
+ * ({@link #stepTransientFullContext}) through one shared
+ * {@link #matchAndClose} core so transition matching, unique-closure shortcuts,
+ * EOF rule-stop filtering, and skipped stop-state re-insertion can never
+ * diverge.</p>
  *
- * <p>
- * <strong>Ownership:</strong> one instance per {@link ParserATNSimulator}. A
- * simulator is used by one parser thread at a time during prediction, so
- * retained scratch is not shared across threads. Each
- * {@link #computeTargetState} binds scratch inside {@code try}/{@code finally}
- * and always {@link RetainedConfigSet#release() release}s after the edge is
- * cloned into the DFA.</p>
+ * <p><strong>Rebindable pooled ownership:</strong> {@link #rebind}/{@link #unbind}
+ * allow {@link ParserATNSimulator}'s per-thread scratch pool to reuse one warm
+ * instance across files without retaining any reference to {@link ParserATNSimulator}
+ * or {@link ATN} after the prediction finishes.</p>
  *
- * <p>Not part of any {@code public} or {@code protected} API.</p>
+ * <p>Package-private: not part of any {@code public} or {@code protected} API.</p>
  */
 final class ReachComputation {
 
-	@NotNull
-	private final ParserATNSimulator simulator;
+	@Nullable
+	private ParserATNSimulator simulator;
 
-	/**
-	 * Retained reach / intermediate sets.
-	 * {@link RetainedConfigSet#obtain(int)} always returns empty;
-	 * {@link RetainedConfigSet#release()} runs in {@code finally} after each edge.
-	 */
 	private final RetainedConfigSet retainedReach = new RetainedConfigSet(false);
 	private final RetainedConfigSet retainedIntermediate = new RetainedConfigSet(false);
-
-	/**
-	 * Retained config view. {@link ReachConfigSource#reset} binds the source
-	 * set; {@link ReachConfigSource#release()} runs in {@code finally} so the
-	 * full-context rewrite list keeps capacity across predictions.
-	 */
 	private final ReachConfigSource retainedReachConfigs = new ReachConfigSource();
-
-	/** Retained scratch buffers for full-context stop states and return-state sequences; cleared in {@code finally}. */
 	private final ArrayList<ATNConfig> retainedSkippedStopStates = new ArrayList<>(4);
 	private final IntegerList retainedContextElements = new IntegerList(4);
 
-	ReachComputation(@NotNull ParserATNSimulator simulator) {
+	ReachComputation(@Nullable ParserATNSimulator simulator) {
 		this.simulator = simulator;
 	}
 
-	/**
-	 * Retained config source after construction. Same-package tests may
-	 * observe rewrite-list identity across full-context edges.
-	 */
+	/** Binds this pooled engine to {@code sim} for a single cold prediction session. */
+	void rebind(@NotNull ParserATNSimulator sim) {
+		this.simulator = sim;
+	}
+
+	/** Drops the {@link ParserATNSimulator} reference on pool return (scratch sets are released by computeTargetState/stepTransientFullContext). */
+	void unbind() {
+		this.simulator = null;
+		if (!retainedSkippedStopStates.isEmpty()) {
+			retainedSkippedStopStates.clear();
+		}
+		if (!retainedContextElements.isEmpty()) {
+			retainedContextElements.clear();
+		}
+	}
+
 	@NotNull
 	ReachConfigSource retainedReachConfigs() {
 		return retainedReachConfigs;
 	}
 
 	/**
-	 * Compute a target state for an edge in the DFA, returning the target state
+	 * Computes a target state for an edge in the DFA, returning the target state
 	 * and updated remaining global context.
 	 */
 	@NotNull
@@ -90,18 +86,17 @@ final class ReachComputation {
 			boolean useContext,
 			PredictionContextCache contextCache)
 	{
+		final ParserATNSimulator sim = this.simulator;
 		final int sourceConfigCount = s.configs.size();
 		final ReachConfigSource configs = retainedReachConfigs;
 		IntegerList contextElements = null;
 
-		ATNConfigSet reach = null;
-		ATNConfigSet intermediate = null;
-		final boolean directClosure = simulator.isBaseSimulator;
+		final boolean directClosure = sim.isBaseSimulator;
+		final EpsilonClosure ec = directClosure ? sim.epsilonClosure() : null;
 		try {
 			configs.reset(s.configs);
-			reach = retainedReach.obtain(sourceConfigCount);
-			intermediate = retainedIntermediate.obtain(sourceConfigCount);
-			final ArrayList<ATNConfig> skippedStopStates = retainedSkippedStopStates;
+			ATNConfigSet reach = retainedReach.obtain(sourceConfigCount);
+			ATNConfigSet intermediate = retainedIntermediate.obtain(sourceConfigCount);
 			boolean stepIntoGlobal;
 			do {
 				boolean hasMoreContext = !useContext || remainingGlobalContext != null;
@@ -109,124 +104,21 @@ final class ReachComputation {
 					reach.setOutermostConfigSet(true);
 				}
 
-				intermediate.clear();
-				if (!skippedStopStates.isEmpty()) {
-					skippedStopStates.clear();
+				ATNConfig[] arr = configs.directArray();
+				ATNConfigSet result = matchAndClose(
+					arr, configs, configs.size(), t, useContext, hasMoreContext, directClosure,
+					intermediate, reach, contextCache, ec);
+				if (result == intermediate) {
+					return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext), remainingGlobalContext);
 				}
-
-				final int configCount = configs.size();
-				final int maxTokenType = simulator.atn.maxTokenType;
-				for (int ci = 0; ci < configCount; ci++) {
-					ATNConfig c = configs.get(ci);
-
-					ATNState cState = c.getState();
-					if (cState.stateType == ATNState.RULE_STOP) {
-						assert c.getContext().isEmpty();
-						if (useContext && !c.getReachesIntoOuterContext() || t == IntStream.EOF) {
-							skippedStopStates.add(c);
-						}
-
-						continue;
-					}
-
-					if (directClosure) {
-						Transition single = cState.singleNonEpsilonTransition;
-						if (single != null) {
-							ATNState target = matchDirectTransition(single, t, maxTokenType);
-							if (target != null) {
-								intermediate.addTransformed(target, c, contextCache);
-							}
-							continue;
-						}
-						if (cState.noNonEpsilonOptimizedTransitions) {
-							continue;
-						}
-					}
-
-					Transition[] frozen = cState.frozenOptimizedTransitions();
-					int n = frozen != null ? frozen.length : cState.getNumberOfOptimizedTransitions();
-					for (int ti = 0; ti < n; ti++) {               // for each optimized transition
-						Transition trans = frozen != null ? frozen[ti] : cState.getOptimizedTransition(ti);
-						ATNState target;
-						if (directClosure) {
-							if (trans.epsilon) {
-								continue;
-							}
-							target = matchDirectTransition(trans, t, maxTokenType);
-						}
-						else {
-							target = simulator.getReachableTarget(c, trans, t);
-						}
-						if (target != null) {
-							if (directClosure) {
-								intermediate.addTransformed(target, c, contextCache);
-							}
-							else {
-								intermediate.add(c.transform(target, false), contextCache);
-							}
-						}
-					}
-				}
-
-				/* This block optimizes the reach operation for intermediate sets which
-				 * trivially indicate a termination state for the overall
-				 * adaptivePredict operation.
-				 *
-				 * The conditions assume that intermediate
-				 * contains all configurations relevant to the reach set, but this
-				 * condition is not true when one or more configurations have been
-				 * withheld in skippedStopStates, or when the current symbol is EOF.
-				 */
-				if (simulator.optimize_unique_closure && skippedStopStates.isEmpty() && t != Token.EOF) {
-					if (intermediate.getUniqueAlt() != ATN.INVALID_ALT_NUMBER) {
-						intermediate.setOutermostConfigSet(reach.isOutermostConfigSet());
-						return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext), remainingGlobalContext);
-					}
-				}
-
-				/* If the reach set could not be trivially determined, perform a closure
-				 * operation on the intermediate set to compute its initial value.
-				 */
-				final boolean collectPredicates = false;
-				boolean treatEofAsEpsilon = t == Token.EOF;
-				simulator.closure(intermediate, reach, collectPredicates, hasMoreContext, contextCache, treatEofAsEpsilon);
+				reach = result;
 				stepIntoGlobal = reach.getDipsIntoOuterContext();
-
-				if (t == IntStream.EOF) {
-					/* After consuming EOF no additional input is possible, so we are
-					 * only interested in configurations which reached the end of the
-					 * decision rule (local context) or end of the start rule (full
-					 * context). Update reach to contain only these configurations. This
-					 * handles both explicit EOF transitions in the grammar and implicit
-					 * EOF transitions following the end of the decision or start rule.
-					 *
-					 * This is handled before the configurations in skippedStopStates,
-					 * because any configurations potentially added from that list are
-					 * already guaranteed to meet this condition whether or not it's
-					 * required.
-					 */
-					reach = simulator.removeAllConfigsNotInRuleStopState(reach, contextCache);
-				}
-
-				/* If skippedStopStates is not empty, then it contains at least one
-				 * configuration. For full-context reach operations, these
-				 * configurations reached the end of the start rule, in which case we
-				 * only add them back to reach if no configuration during the current
-				 * closure operation reached such a state. This ensures adaptivePredict
-				 * chooses an alternative matching the longest overall sequence when
-				 * multiple alternatives are viable.
-				 */
-				if (!skippedStopStates.isEmpty() && (!useContext || !PredictionMode.hasConfigInRuleStopState(reach))) {
-					for (int i = 0, n = skippedStopStates.size(); i < n; i++) {
-						reach.add(skippedStopStates.get(i), contextCache);
-					}
-				}
 
 				if (useContext && stepIntoGlobal) {
 					reach.clear();
 
-					remainingGlobalContext = simulator.skipTailCalls(remainingGlobalContext);
-					int nextContextElement = simulator.getReturnState(remainingGlobalContext);
+					remainingGlobalContext = sim.skipTailCalls(remainingGlobalContext);
+					int nextContextElement = sim.getReturnState(remainingGlobalContext);
 					if (contextElements == null) {
 						contextElements = retainedContextElements;
 						contextElements.clear();
@@ -234,7 +126,8 @@ final class ReachComputation {
 
 					if (remainingGlobalContext.isEmpty()) {
 						remainingGlobalContext = null;
-					} else {
+					}
+					else {
 						remainingGlobalContext = remainingGlobalContext.getParent();
 					}
 
@@ -260,15 +153,259 @@ final class ReachComputation {
 		}
 	}
 
+	/**
+	 * Single-token reach + epsilon-closure step for transient full-context LL
+	 * prediction ({@code useContext && !enable_global_context_dfa && isBaseSimulator}).
+	 */
+	@Nullable
+	ATNConfigSet stepTransientFullContext(
+			@NotNull ATNConfigSet source,
+			@NotNull ATNConfigSet dest,
+			@NotNull ATNConfigSet intermediate,
+			int t,
+			@NotNull PredictionContextCache contextCache,
+			@NotNull EpsilonClosure ec)
+	{
+		dest.clear();
+		dest.setOutermostConfigSet(true);
+		ATNConfigSet result = matchAndClose(
+			source.elementsArray(), null, source.size(), t, true, false, true,
+			intermediate, dest, contextCache, ec);
+		return result.isEmpty() ? null : result;
+	}
+
+	/**
+	 * Shared transition-matching, unique-closure shortcut, epsilon-closure, EOF
+	 * rule-stop filtering, and skipped stop-state re-insertion core used by both
+	 * {@link #computeTargetState} and {@link #stepTransientFullContext}.
+	 * Kept under HotSpot's 325-byte {@code FreqInlineSize} so C2 inlines it
+	 * monomorphically into both callers with full constant folding.
+	 */
+	@NotNull
+	private ATNConfigSet matchAndClose(
+			@Nullable ATNConfig[] sourceArr,
+			@Nullable ReachConfigSource sourceView,
+			int configCount,
+			int t,
+			boolean useContext,
+			boolean hasMoreContext,
+			boolean directClosure,
+			@NotNull ATNConfigSet intermediate,
+			@NotNull ATNConfigSet reach,
+			@NotNull PredictionContextCache contextCache,
+			@Nullable EpsilonClosure ec)
+	{
+		final ParserATNSimulator sim = this.simulator;
+		final ArrayList<ATNConfig> skippedStopStates = this.retainedSkippedStopStates;
+		intermediate.clear();
+		if (!skippedStopStates.isEmpty()) {
+			skippedStopStates.clear();
+		}
+
+		final int maxTokenType = sim.atn.maxTokenType;
+		if (directClosure && sourceArr != null) {
+			matchDirectLoop(sim, sourceArr, configCount, t, maxTokenType, useContext, intermediate, skippedStopStates, contextCache);
+		}
+		else {
+			matchSlowLoop(sim, sourceArr, sourceView, configCount, t, maxTokenType, useContext, directClosure, intermediate, skippedStopStates, contextCache);
+		}
+
+		if (sim.optimize_unique_closure && skippedStopStates.isEmpty() && t != Token.EOF
+			&& intermediate.getUniqueAlt() != ATN.INVALID_ALT_NUMBER) {
+			intermediate.setOutermostConfigSet(reach.isOutermostConfigSet());
+			return intermediate;
+		}
+
+		final boolean treatEofAsEpsilon = t == Token.EOF;
+		if (directClosure) {
+			ec.close(intermediate, reach, false, hasMoreContext, contextCache, treatEofAsEpsilon);
+		}
+		else {
+			sim.closure(intermediate, reach, false, hasMoreContext, contextCache, treatEofAsEpsilon);
+		}
+
+		if (t == IntStream.EOF || !skippedStopStates.isEmpty()) {
+			return finishMatchPostClose(sim, reach, intermediate, skippedStopStates, t, useContext, !directClosure, contextCache);
+		}
+		return reach;
+	}
+
+	private static void matchDirectLoop(@NotNull ParserATNSimulator sim,
+										@NotNull ATNConfig[] sourceArr,
+										int configCount,
+										int t,
+										int maxTokenType,
+										boolean useContext,
+										@NotNull ATNConfigSet intermediate,
+										@NotNull ArrayList<ATNConfig> skippedStopStates,
+										@NotNull PredictionContextCache contextCache)
+	{
+		for (int ci = 0; ci < configCount; ci++) {
+			ATNConfig c = sourceArr[ci];
+			ATNState cState = c.getState();
+			if (cState.stateType == ATNState.RULE_STOP) {
+				if ((useContext && !c.getReachesIntoOuterContext()) || t == IntStream.EOF) {
+					skippedStopStates.add(c);
+				}
+				continue;
+			}
+			Transition single = cState.singleNonEpsilonTransition;
+			if (single != null) {
+				ATNState target = single.serializationType == Transition.ATOM
+					? (((AtomTransition) single).label == t ? single.target : null)
+					: matchDirectTransition(single, t, maxTokenType);
+				if (target != null) {
+					intermediate.addTransformed(target, c, contextCache);
+				}
+			}
+			else if (!cState.noNonEpsilonOptimizedTransitions) {
+				matchMultiTransitions(sim, c, cState, t, maxTokenType, true, intermediate, contextCache);
+			}
+		}
+	}
+
+	private static void matchSlowLoop(@NotNull ParserATNSimulator sim,
+									  @Nullable ATNConfig[] sourceArr,
+									  @Nullable ReachConfigSource sourceView,
+									  int configCount,
+									  int t,
+									  int maxTokenType,
+									  boolean useContext,
+									  boolean directClosure,
+									  @NotNull ATNConfigSet intermediate,
+									  @NotNull ArrayList<ATNConfig> skippedStopStates,
+									  @NotNull PredictionContextCache contextCache)
+	{
+		for (int ci = 0; ci < configCount; ci++) {
+			ATNConfig c = sourceArr != null ? sourceArr[ci] : sourceView.get(ci);
+			ATNState cState = c.getState();
+			if (cState.stateType == ATNState.RULE_STOP) {
+				assert c.getContext().isEmpty();
+				if ((useContext && !c.getReachesIntoOuterContext()) || t == IntStream.EOF) {
+					skippedStopStates.add(c);
+				}
+				continue;
+			}
+			if (directClosure) {
+				Transition single = cState.singleNonEpsilonTransition;
+				if (single != null) {
+					ATNState target = matchDirectTransition(single, t, maxTokenType);
+					if (target != null) {
+						intermediate.addTransformed(target, c, contextCache);
+					}
+					continue;
+				}
+				if (cState.noNonEpsilonOptimizedTransitions) {
+					continue;
+				}
+			}
+			matchMultiTransitions(sim, c, cState, t, maxTokenType, directClosure, intermediate, contextCache);
+		}
+	}
+
+	@NotNull
+	private static ATNConfigSet finishMatchPostClose(@NotNull ParserATNSimulator sim,
+													 @NotNull ATNConfigSet reach,
+													 @NotNull ATNConfigSet intermediate,
+													 @NotNull ArrayList<ATNConfig> skippedStopStates,
+													 int t,
+													 boolean useContext,
+													 boolean useVirtualClosure,
+													 @NotNull PredictionContextCache contextCache)
+	{
+		ATNConfigSet result = t == IntStream.EOF
+			? filterEofStopStates(sim, reach, intermediate, contextCache, useVirtualClosure)
+			: reach;
+		if (!skippedStopStates.isEmpty()) {
+			reinsertSkippedStops(result, skippedStopStates, useContext, contextCache);
+			skippedStopStates.clear();
+		}
+		return result;
+	}
+
+	private static void matchMultiTransitions(@NotNull ParserATNSimulator sim,
+											  @NotNull ATNConfig c,
+											  @NotNull ATNState cState,
+											  int t,
+											  int maxTokenType,
+											  boolean directClosure,
+											  @NotNull ATNConfigSet intermediate,
+											  @NotNull PredictionContextCache contextCache)
+	{
+		Transition[] frozen = cState.frozenOptimizedTransitions();
+		int n = frozen != null ? frozen.length : cState.getNumberOfOptimizedTransitions();
+		for (int ti = 0; ti < n; ti++) {
+			Transition trans = frozen != null ? frozen[ti] : cState.getOptimizedTransition(ti);
+			if (directClosure) {
+				if (trans.epsilon) {
+					continue;
+				}
+				ATNState target = matchDirectTransition(trans, t, maxTokenType);
+				if (target != null) {
+					intermediate.addTransformed(target, c, contextCache);
+				}
+			}
+			else {
+				ATNState target = sim.getReachableTarget(c, trans, t);
+				if (target != null) {
+					intermediate.add(c.transform(target, false), contextCache);
+				}
+			}
+		}
+	}
+
+	private static ATNConfigSet filterEofStopStates(@NotNull ParserATNSimulator sim,
+													@NotNull ATNConfigSet reach,
+													@NotNull ATNConfigSet intermediate,
+													@NotNull PredictionContextCache contextCache,
+													boolean useVirtualClosure)
+	{
+		if (useVirtualClosure) {
+			return sim.removeAllConfigsNotInRuleStopState(reach, contextCache);
+		}
+		if (PredictionMode.allConfigsInRuleStopStates(reach)) {
+			return reach;
+		}
+		intermediate.clear();
+		// Same contract as removeAllConfigsNotInRuleStopState: the filtered set is a
+		// fresh non-outermost set, so stop configs that reached into the outer
+		// context remain admissible.
+		intermediate.setOutermostConfigSet(false);
+		ATNConfig[] rArr = reach.elementsArray();
+		for (int i = 0, n = reach.size(); i < n; i++) {
+			ATNConfig cfg = rArr[i];
+			if (cfg.getState().stateType == ATNState.RULE_STOP) {
+				intermediate.add(cfg, contextCache);
+			}
+		}
+		return intermediate;
+	}
+
+	private static void reinsertSkippedStops(@NotNull ATNConfigSet result,
+											 @NotNull ArrayList<ATNConfig> skippedStopStates,
+											 boolean useContext,
+											 @NotNull PredictionContextCache contextCache)
+	{
+		if (!useContext || !PredictionMode.hasConfigInRuleStopState(result)) {
+			for (int i = 0, n = skippedStopStates.size(); i < n; i++) {
+				result.add(skippedStopStates.get(i), contextCache);
+			}
+		}
+	}
+
 	@Nullable
 	private static ATNState matchDirectTransition(@NotNull Transition trans, int t, int maxTokenType) {
 		switch (trans.serializationType) {
 		case Transition.ATOM:
 			return ((AtomTransition) trans).label == t ? trans.target : null;
 		case Transition.SET:
-			return ((SetTransition) trans).set.contains(t) ? trans.target : null;
-		case Transition.NOT_SET:
-			return (t >= 0 && t <= maxTokenType && !((SetTransition) trans).set.contains(t)) ? trans.target : null;
+		case Transition.NOT_SET: {
+			boolean inSet = ((SetTransition) trans).set.contains(t);
+			boolean ok = trans.serializationType == Transition.SET
+				? inSet
+				: (t >= 0 && t <= maxTokenType && !inSet);
+			return ok ? trans.target : null;
+		}
 		case Transition.RANGE: {
 			RangeTransition rt = (RangeTransition) trans;
 			return (t >= rt.from && t <= rt.to) ? trans.target : null;
@@ -280,12 +417,6 @@ final class ReachComputation {
 		}
 	}
 
-	/**
-	 * Install a DFA edge for the computed config set, or {@link ATNSimulator#ERROR} if empty.
-	 * Skips synchronization and edge-map allocation on transient full-context states
-	 * ({@code stateNumber < 0} when {@code !enable_global_context_dfa}) that are never
-	 * stored in the DFA.
-	 */
 	@NotNull
 	private DFAState finishTargetEdge(
 			@NotNull DFA dfa,
@@ -296,21 +427,22 @@ final class ReachComputation {
 			PredictionContextCache contextCache,
 			boolean useContext)
 	{
+		final ParserATNSimulator sim = this.simulator;
 		final boolean transientFullContext = useContext
-			&& !simulator.enable_global_context_dfa
-			&& simulator.isBaseSimulator
+			&& !sim.enable_global_context_dfa
+			&& sim.isBaseSimulator
 			&& s.stateNumber < 0
 			&& contextElements == null;
 		if (edgeConfigs.isEmpty()) {
 			if (!transientFullContext) {
-				simulator.addDFAEdge(s, t, ATNSimulator.ERROR);
+				sim.addDFAEdge(s, t, ATNSimulator.ERROR);
 			}
 			return ATNSimulator.ERROR;
 		}
 
 		if (transientFullContext) {
-			return simulator.addDFAState(dfa, edgeConfigs, contextCache);
+			return sim.addDFAState(dfa, edgeConfigs, contextCache);
 		}
-		return simulator.addDFAEdge(dfa, s, t, contextElements, edgeConfigs, contextCache);
+		return sim.addDFAEdge(dfa, s, t, contextElements, edgeConfigs, contextCache);
 	}
 }

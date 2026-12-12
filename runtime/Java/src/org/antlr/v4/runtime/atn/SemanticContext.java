@@ -219,6 +219,14 @@ public abstract class SemanticContext {
 			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
 		}
 
+		private AND(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
+			this.opnds = new SemanticContext[] { first, second };
+			int h = MurmurHash.initialize(HASH_SEED);
+			h = MurmurHash.update(h, h1);
+			h = MurmurHash.update(h, h2);
+			this.cachedHashCode = MurmurHash.finish(h, 2);
+		}
+
 		@Override
 		public Collection<SemanticContext> getOperands() {
 			return Arrays.asList(opnds);
@@ -280,6 +288,14 @@ public abstract class SemanticContext {
 		private OR(@NotNull SemanticContext[] opnds) {
 			this.opnds = opnds;
 			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
+		}
+
+		private OR(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
+			this.opnds = new SemanticContext[] { first, second };
+			int h = MurmurHash.initialize(HASH_SEED);
+			h = MurmurHash.update(h, h1);
+			h = MurmurHash.update(h, h2);
+			this.cachedHashCode = MurmurHash.finish(h, 2);
 		}
 
 		@Override
@@ -371,14 +387,24 @@ public abstract class SemanticContext {
 	public static SemanticContext and(SemanticContext a, SemanticContext b) {
 		if (a == null || a == NONE) return b;
 		if (b == null || b == NONE) return a;
-		if (a == b || a.equals(b)) return a;
+		if (a == b) return a;
 		if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
 			return ((PrecedencePredicate) a).precedence <= ((PrecedencePredicate) b).precedence ? a : b;
 		}
-		if (a instanceof AND && !(b instanceof AND) && containsOperand(((AND) a).opnds, b, true)) {
+		int ha = a.hashCode();
+		int hb = b.hashCode();
+		if (ha == hb && a.equals(b)) return a;
+		boolean aAnd = a instanceof AND;
+		boolean bAnd = b instanceof AND;
+		if (!aAnd && !bAnd) {
+			return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
+				? new AND(a, b, ha, hb)
+				: new AND(b, a, hb, ha);
+		}
+		if (aAnd && !bAnd && containsOperand(((AND) a).opnds, b, true)) {
 			return a;
 		}
-		if (b instanceof AND && !(a instanceof AND) && containsOperand(((AND) b).opnds, a, true)) {
+		if (bAnd && !aAnd && containsOperand(((AND) b).opnds, a, true)) {
 			return b;
 		}
 		SemanticContext[] merged = mergeOperands(a, b, true);
@@ -392,14 +418,24 @@ public abstract class SemanticContext {
 		if (a == null) return b;
 		if (b == null) return a;
 		if (a == NONE || b == NONE) return NONE;
-		if (a == b || a.equals(b)) return a;
+		if (a == b) return a;
 		if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
 			return ((PrecedencePredicate) a).precedence >= ((PrecedencePredicate) b).precedence ? a : b;
 		}
-		if (a instanceof OR && !(b instanceof OR) && containsOperand(((OR) a).opnds, b, false)) {
+		int ha = a.hashCode();
+		int hb = b.hashCode();
+		if (ha == hb && a.equals(b)) return a;
+		boolean aOr = a instanceof OR;
+		boolean bOr = b instanceof OR;
+		if (!aOr && !bOr) {
+			return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
+				? new OR(a, b, ha, hb)
+				: new OR(b, a, hb, ha);
+		}
+		if (aOr && !bOr && containsOperand(((OR) a).opnds, b, false)) {
 			return a;
 		}
-		if (b instanceof OR && !(a instanceof OR) && containsOperand(((OR) b).opnds, a, false)) {
+		if (bOr && !aOr && containsOperand(((OR) b).opnds, a, false)) {
 			return b;
 		}
 		SemanticContext[] merged = mergeOperands(a, b, false);

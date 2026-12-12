@@ -115,6 +115,16 @@ public class DFA {
 	private final boolean precedenceDfa;
 
 	/**
+	 * Statically precomputed bitmask of ASCII code points {@code 0..63}
+	 * (excluding {@code '\n'} and {@code '\r'}) for a lexer mode whose start
+	 * state ({@link #s0}) deterministically transitions to a single statically
+	 * sealed {@code -> skip} ASCII self-loop state. Stored per lexer-mode
+	 * {@link DFA} rather than per {@link DFAState} so {@link DFAState}'s hot
+	 * edge fields stay compact in cache line 0.
+	 */
+	private volatile long fastSkipLo;
+
+	/**
 	 * Constructs a {@link DFA} instance associated with a lexer mode.
 	 *
 	 * <p>The start state for a {@link DFA} constructed with this method should
@@ -185,6 +195,7 @@ public class DFA {
 	 */
 	public final void clear() {
 		clearEpoch.incrementAndGet();
+		fastSkipLo = 0L;
 		states.clear();
 		nextStateNumber.set(0);
 		if (precedenceDfa) {
@@ -195,6 +206,26 @@ public class DFA {
 			s0.set(null);
 			s0full.set(null);
 		}
+	}
+
+	/**
+	 * Returns the statically precomputed low-ASCII ({@code 0..63}) fast-skip
+	 * bitmask for this lexer mode, or {@code 0L} if none applies.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final long getFastSkipLo() {
+		return fastSkipLo;
+	}
+
+	/**
+	 * Publishes the statically precomputed low-ASCII fast-skip bitmask for this
+	 * lexer mode prior to publishing {@link #s0}.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final void initStaticFastSkipLo(long lo) {
+		this.fastSkipLo = lo & ~((1L << '\n') | (1L << '\r'));
 	}
 
 	/**

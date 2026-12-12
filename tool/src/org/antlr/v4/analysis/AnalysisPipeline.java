@@ -110,7 +110,12 @@ public class AnalysisPipeline {
 	 * <p>Because {@code stopState = ruleStop} rejects any nullable path
 	 * ({@link Token#EPSILON}) and {@code SEE_THROUGH_DROPPED_CALLEE_PREDS} keeps
 	 * depth-0 and context-independent predicates opaque ({@link LL1Analyzer#HIT_PRED}),
-	 * the recovered set equals the exact first-token set explored by ALL(*).</p>
+	 * the recovered set equals the exact first-token set explored by ALL(*). When
+	 * a non-dropped callee predicate records {@link LL1Analyzer#HIT_PRED}, also
+	 * recovers the alternative if there are no depth-0 predicates and every
+	 * reachable token already has a parallel unpredicated path on the same
+	 * alternative ({@code NONE || pred == NONE}), matching
+	 * {@link #computeSafeExitLookahead}.</p>
 	 */
 	private void recoverDroppedCalleePredLookahead(LL1Analyzer anal, DecisionState s, IntervalSet[] look) {
 		ATNState ruleStop = g.atn.ruleToStopState[s.ruleIndex];
@@ -129,15 +134,8 @@ public class AnalysisPipeline {
 			if (look[alt] != null) {
 				continue;
 			}
-			IntervalSet recovered = anal.LOOK(
-				s.transition(alt).target,
-				ruleStop,
-				PredictionContext.EMPTY_LOCAL,
-				LL1Analyzer.PredicatePolicy.SEE_THROUGH_DROPPED_CALLEE_PREDS,
-				false);
-			if (!recovered.isNil()
-					&& !recovered.contains(LL1Analyzer.HIT_PRED)
-					&& !recovered.contains(Token.EPSILON)) {
+			IntervalSet recovered = computeSafeLookahead(anal, s.transition(alt).target, ruleStop, ruleStop, false);
+			if (recovered != null) {
 				look[alt] = recovered;
 			}
 		}
@@ -150,14 +148,6 @@ public class AnalysisPipeline {
 	 * {@code look[1]} failed solely because a callee or caller on the exit path
 	 * contains a dropped predicate ({@link PrecedencePredicateTransition} or
 	 * context-dependent {@link PredicateTransition}).
-	 *
-	 * <p>Passing {@code stopState = null} follows {@link org.antlr.v4.runtime.atn.RuleStopState}
-	 * follow edges across all callers in the grammar, producing a sound
-	 * over-approximation of every token that can follow the EBNF decision in any
-	 * calling context. Depth-0 and context-independent predicates remain opaque.
-	 * If the over-approximation has no {@link LL1Analyzer#HIT_PRED} and is
-	 * disjoint from {@code look[0]}, entering on {@code LA(1) in look[0]} and
-	 * exiting otherwise is provably equivalent to ALL(*).</p>
 	 */
 	private void recoverSingleAltEbnfExitLookahead(LL1Analyzer anal, DecisionState s, IntervalSet[] look) {
 		if (look[0].contains(Token.EOF)) {
@@ -244,50 +234,57 @@ public class AnalysisPipeline {
 	 * Computes an ALL(*)-sound exit lookahead over-approximation for an EBNF
 	 * decision's exit target, or {@code null} if an unshadowed predicate or
 	 * epsilon path prevents static LL(1) lowering.
-	 *
-	 * <p>First computes lookahead under
-	 * {@link LL1Analyzer.PredicatePolicy#SEE_THROUGH_DROPPED_CALLEE_PREDS}. If
-	 * a non-dropped callee predicate records {@link LL1Analyzer#HIT_PRED}, checks
-	 * whether the exit path stays strictly inside the enclosing rule (no caller
-	 * context dependence), has no depth-0 predicates under
-	 * {@link LL1Analyzer.PredicatePolicy#SEE_THROUGH_NONZERO_DEPTH_PREDS}, and
-	 * every reachable exit token already has a parallel unpredicated path on the
-	 * same exit alternative (so {@code NONE || pred == NONE} yields
-	 * {@code D.predicates == null} for every token in both SLL and full LL).</p>
 	 */
 	private IntervalSet computeSafeExitLookahead(LL1Analyzer anal, DecisionState s, ATNState exitTarget) {
-		IntervalSet exitDrop = anal.LOOK(
-			exitTarget,
-			null,
+		return computeSafeLookahead(anal, exitTarget, null, g.atn.ruleToStopState[s.ruleIndex], true);
+	}
+
+	/**
+	 * Shared ALL(*)-sound lookahead recovery helper used by both body
+	 * alternatives ({@code initialStopState == ruleStop, allowEmpty == false})
+	 * and EBNF exits ({@code initialStopState == null, allowEmpty == true}).
+	 *
+	 * <p>When a non-dropped callee predicate records {@link LL1Analyzer#HIT_PRED},
+	 * verifies that {@code target} stays strictly inside {@code ruleStop}
+	 * (no {@link Token#EPSILON}, no depth-0 {@link LL1Analyzer#HIT_PRED}) and
+	 * that every reachable token has a parallel unpredicated path
+	 * ({@code NONE || pred == NONE}).</p>
+	 */
+	private IntervalSet computeSafeLookahead(LL1Analyzer anal,
+											 ATNState target,
+											 ATNState initialStopState,
+											 ATNState ruleStop,
+											 boolean allowEmpty)
+	{
+		IntervalSet drop = anal.LOOK(
+			target,
+			initialStopState,
 			PredictionContext.EMPTY_LOCAL,
 			LL1Analyzer.PredicatePolicy.SEE_THROUGH_DROPPED_CALLEE_PREDS,
 			false);
-		if (exitDrop.contains(Token.EPSILON)) {
+		if (drop.contains(Token.EPSILON) || (!allowEmpty && drop.isNil())) {
 			return null;
 		}
-		if (!exitDrop.contains(LL1Analyzer.HIT_PRED)) {
-			return exitDrop;
+		if (!drop.contains(LL1Analyzer.HIT_PRED)) {
+			return drop;
 		}
 
-		ATNState ruleStop = g.atn.ruleToStopState[s.ruleIndex];
-		IntervalSet localExitAll = anal.LOOK(
-			exitTarget,
+		IntervalSet localAll = anal.LOOK(
+			target,
 			ruleStop,
 			PredictionContext.EMPTY_LOCAL,
 			LL1Analyzer.PredicatePolicy.SEE_THROUGH_NONZERO_DEPTH_PREDS,
 			false);
-		if (localExitAll.contains(LL1Analyzer.HIT_PRED) || localExitAll.contains(Token.EPSILON)) {
+		if (localAll.contains(LL1Analyzer.HIT_PRED) || localAll.contains(Token.EPSILON) || (!allowEmpty && localAll.isNil())) {
 			return null;
 		}
 
-		// Local exit never crosses ruleStop, so every token in localExitAll is
-		// context-independent. Verify every token has a parallel unpredicated path.
-		IntervalSet exitUnpred = new IntervalSet(exitDrop);
-		exitUnpred.remove(LL1Analyzer.HIT_PRED);
-		if (!localExitAll.subtract(exitUnpred).isNil()) {
+		IntervalSet unpred = new IntervalSet(drop);
+		unpred.remove(LL1Analyzer.HIT_PRED);
+		if (!localAll.subtract(unpred).isNil()) {
 			return null;
 		}
-		return localExitAll;
+		return localAll;
 	}
 
 	/** Return whether lookahead sets are disjoint; no lookahead ⇒ not disjoint */

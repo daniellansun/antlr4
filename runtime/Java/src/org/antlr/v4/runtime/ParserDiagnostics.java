@@ -10,11 +10,13 @@ import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNDeserializationOptions;
 import org.antlr.v4.runtime.atn.ATNDeserializer;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.ATNStaticSummary;
 import org.antlr.v4.runtime.atn.ParseInfo;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.antlr.v4.runtime.atn.ProfilingATNSimulator;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -103,6 +105,7 @@ final class ParserDiagnostics {
 									 @NotNull Token o,
 									 @Nullable List<ParseTreeListener> listeners)
 	{
+		parser.ensureErrorHandlerSynced();
 		boolean recovering = parser.reportMatchRequired
 			? parser._errHandler.inErrorRecoveryMode(parser)
 			: parser.errorRecoveryMode;
@@ -161,7 +164,7 @@ final class ParserDiagnostics {
 			parser.triggerExitRuleEvent();
 		}
 		parser.setState(parser._ctx.invokingState);
-		parser._ctx = (ParserRuleContext) parser._ctx.parent;
+		parser._restoreContext((ParserRuleContext) parser._ctx.parent);
 	}
 
 	static ParserRuleContext getInvokingContext(@NotNull Parser parser, int ruleIndex) {
@@ -176,9 +179,64 @@ final class ParserDiagnostics {
 	}
 
 	static boolean isExpectedToken(@NotNull Parser parser, int symbol) {
-		ATN atn = parser.getInterpreter().atn;
-		ParserRuleContext ctx = parser._ctx;
-		ATNState s = atn.states.get(parser.getState());
+		return isExpectedToken(parser.getInterpreter().atn, parser.getState(), parser._ctx, symbol);
+	}
+
+	/**
+	 * Zero-allocation membership test equivalent to
+	 * {@code atn.getExpectedTokens(stateNumber, ctx).contains(symbol)} (and
+	 * {@code atn.nextTokens(state, PredictionContext.fromRuleContext(atn, ctx)).contains(symbol)}),
+	 * walking cached per-state {@link ATN#nextTokens(ATNState)} sets up {@code ctx}.
+	 */
+	static boolean isExpectedToken(@NotNull ATN atn, int stateNumber, @Nullable RuleContext ctx, int symbol) {
+		if (symbol == Token.EPSILON || stateNumber < 0 || stateNumber >= atn.states.size()) {
+			return false;
+		}
+		ATNState s = atn.states.get(stateNumber);
+		return s != null && isExpectedToken(atn, s, ctx, symbol);
+	}
+
+	/**
+	 * Zero-allocation membership test starting directly at {@code s}, avoiding
+	 * redundant {@link ATN#states} indexing when the caller already holds the state.
+	 */
+	static boolean isExpectedToken(@NotNull ATN atn, @NotNull ATNState s, @Nullable RuleContext ctx, int symbol) {
+		if (symbol == Token.EPSILON) {
+			return false;
+		}
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary != null && s.stateNumber >= 0 && s.stateNumber < summary.getStateCount()) {
+			int curState = s.stateNumber;
+			if (summary.stateAcceptsToken(curState, symbol)) {
+				return true;
+			}
+			boolean reachesEps = summary.stateReachesEpsilon(curState);
+			if (!reachesEps) {
+				return false;
+			}
+			int numStates = atn.states.size();
+			while (ctx != null && ctx.invokingState >= 0 && reachesEps) {
+				if (ctx.invokingState >= numStates) {
+					break;
+				}
+				ATNState invokingState = atn.states.get(ctx.invokingState);
+				if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+					break;
+				}
+				RuleTransition rt = (RuleTransition) invokingState.transition(0);
+				if (rt.followState == null) {
+					break;
+				}
+				int followNum = rt.followState.stateNumber;
+				if (summary.stateAcceptsToken(followNum, symbol)) {
+					return true;
+				}
+				reachesEps = summary.stateReachesEpsilon(followNum);
+				ctx = ctx.parent;
+			}
+			return reachesEps && symbol == Token.EOF;
+		}
+
 		IntervalSet following = atn.nextTokens(s);
 		if (following.contains(symbol)) {
 			return true;
@@ -188,17 +246,93 @@ final class ParserDiagnostics {
 		}
 
 		while (ctx != null && ctx.invokingState >= 0 && following.contains(Token.EPSILON)) {
+			if (ctx.invokingState >= atn.states.size()) {
+				break;
+			}
 			ATNState invokingState = atn.states.get(ctx.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
 			RuleTransition rt = (RuleTransition) invokingState.transition(0);
+			if (rt.followState == null) {
+				break;
+			}
 			following = atn.nextTokens(rt.followState);
 			if (following.contains(symbol)) {
 				return true;
 			}
 
-			ctx = (ParserRuleContext) ctx.parent;
+			ctx = ctx.parent;
 		}
 
 		return following.contains(Token.EPSILON) && symbol == Token.EOF;
+	}
+
+	/**
+	 * Formats an expected token set by greedily condensing rule {@code FIRST}
+	 * subsets (of at least 4 tokens) into rule names when an
+	 * {@link ATNStaticSummary} is available, falling back to standard
+	 * {@link IntervalSet#toString(Vocabulary)} formatting otherwise.
+	 */
+	@NotNull
+	static String formatExpectedSummary(@NotNull Parser parser, @NotNull IntervalSet expecting) {
+		Vocabulary vocab = parser.getVocabulary();
+		ATN atn = parser.getATN();
+		ATNStaticSummary summary = atn != null ? atn.getStaticSummary() : null;
+		String[] ruleNames = parser.getRuleNames();
+		if (summary == null || ruleNames == null || expecting.isNil() || expecting.size() < 4) {
+			return expecting.toString(vocab);
+		}
+		long[] remaining = new long[summary.getWordStride()];
+		List<Interval> ivs = expecting.getIntervals();
+		for (int i = 0, n = ivs.size(); i < n; i++) {
+			Interval iv = ivs.get(i);
+			for (int t = iv.a; t <= iv.b; t++) {
+				summary.setBit(remaining, t);
+			}
+		}
+		int ruleCount = Math.min(summary.getRuleCount(), ruleNames.length);
+		List<String> condensed = new ArrayList<String>();
+		while (true) {
+			int bestRule = -1;
+			int bestSize = 3;
+			for (int r = 0; r < ruleCount; r++) {
+				int sz = summary.ruleFirstSize(r);
+				if (sz > bestSize && summary.isRuleFirstSubsetOf(r, remaining)) {
+					bestSize = sz;
+					bestRule = r;
+				}
+			}
+			if (bestRule < 0) {
+				break;
+			}
+			condensed.add(ruleNames[bestRule]);
+			summary.clearRuleFirstFrom(bestRule, remaining);
+		}
+		if (condensed.isEmpty()) {
+			return expecting.toString(vocab);
+		}
+		for (int i = 0, n = ivs.size(); i < n; i++) {
+			Interval iv = ivs.get(i);
+			for (int t = iv.a; t <= iv.b; t++) {
+				if (summary.testBit(remaining, t)) {
+					condensed.add(t == Token.EOF ? "<EOF>" : vocab.getDisplayName(t));
+				}
+			}
+		}
+		if (condensed.size() == 1) {
+			return condensed.get(0);
+		}
+		StringBuilder sb = new StringBuilder();
+		sb.append('{');
+		for (int i = 0, n = condensed.size(); i < n; i++) {
+			if (i > 0) {
+				sb.append(", ");
+			}
+			sb.append(condensed.get(i));
+		}
+		sb.append('}');
+		return sb.toString();
 	}
 
 	@NotNull

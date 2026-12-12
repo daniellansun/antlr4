@@ -15,38 +15,38 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * Package-private sharded flat open-addressed concurrent interner for
  * {@link PredictionContext} instances stored in {@link ATN}.
  *
- * <p><strong>PERF:</strong> Replaces {@link java.util.concurrent.ConcurrentHashMap}
- * for {@link ATN}'s private context cache:</p>
+ * <p><strong>PERF &amp; JMM:</strong></p>
  * <ul>
- *   <li>Eliminates ~500K {@code ConcurrentHashMap$Node} wrapper allocations
- *       (~16-25 MiB of live Old-Gen heap during cold DFA builds), substantially
- *       reducing G1GC evacuation pause time and allocation rate.</li>
- *   <li>Uses 128 cache-line-aligned shards for parser ATNs (16 for lexers),
- *       keeping every shard's backing {@link AtomicReferenceArray} small
- *       (&lt;= 256 KiB even at 2M entries, avoiding G1GC humongous allocations)
- *       while preserving G1GC card-table locality and cutting multi-thread
- *       shard contention and resize hold time.</li>
- *   <li>Provides lock-free {@link #get} with single-array linear probing,
- *       non-volatile shard occupancy counts (avoiding per-insert {@code StoreLoad}
- *       fences on x86-64), and O(shards) {@link #clear()}.</li>
+ *   <li>Direct O(1) depth-1 cache backed by a single volatile-published
+ *       {@link AtomicReferenceArray} (local children in {@code [0, N)}, full
+ *       children in {@code [N, 2N)}), matching the shards' exact atomic
+ *       publication protocol with zero locks, zero plain-store data races, and
+ *       O(1) array swap on {@link #clear()}.</li>
+ *   <li>Grammar-adaptive power-of-two cache-line-aligned shards ({@code 4..128}
+ *       for parser ATNs based on state count; {@code 16} for lexers) at 0.5
+ *       load factor, balancing L2 cache density on small grammars with
+ *       low-contention scalability on large compilers.</li>
  * </ul>
- *
- * <p>Thread safety: each shard's {@link AtomicReferenceArray} is append-only
- * until replaced on resize or {@link #clear()}. Writers hold the shard monitor,
- * publish entries via {@link AtomicReferenceArray#lazySet} (StoreStore release),
- * and publish resized tables via a {@code volatile} field write after copying.
- * Readers perform volatile {@link AtomicReferenceArray#get} loads and always
- * terminate because load factor is strictly bounded below 0.5.</p>
  *
  * <p>Never exposed on any {@code public} or {@code protected} API.</p>
  */
 final class ConcurrentContextInterner {
-	private static final int DEFAULT_SHARD_BITS = 8;
+	private static final int DEFAULT_SHARD_BITS = 7;
 	private static final int MAX_SHARD_CAPACITY = 1 << 30;
+	private static final int MAX_EMPTY_CHILDREN_CACHE = 65536;
 
 	private final int shardMask;
 	private final int shardShift;
 	private final Shard[] shards;
+
+	/**
+	 * Direct-indexed depth-1 cache for {@code SingletonPredictionContext(EMPTY_*, rs)}.
+	 * Slots {@code [0, halfLen)} hold {@link PredictionContext#EMPTY_LOCAL} children;
+	 * slots {@code [halfLen, 2*halfLen)} hold {@link PredictionContext#EMPTY_FULL} children.
+	 * Published exclusively through {@link AtomicReferenceArray} volatile semantics.
+	 */
+	private volatile AtomicReferenceArray<SingletonPredictionContext> emptyChildren;
+	private volatile int emptyHalfLen;
 
 	ConcurrentContextInterner(int initialShardCapacity) {
 		this(DEFAULT_SHARD_BITS, initialShardCapacity);
@@ -68,8 +68,78 @@ final class ConcurrentContextInterner {
 		this.shards = s;
 	}
 
+	/**
+	 * Creates a grammar-adaptive interner sized for an ATN's state count
+	 * (small DSLs avoid 128-shard cold memory overhead; large grammars retain
+	 * 128-way parallel scalability).
+	 */
+	static ConcurrentContextInterner forATN(@NotNull ATNType grammarType, int stateCount) {
+		if (grammarType != ATNType.PARSER) {
+			return new ConcurrentContextInterner(4, 16);
+		}
+		if (stateCount <= 0 || stateCount >= 1500) {
+			return new ConcurrentContextInterner(7, 256); // 128 shards
+		}
+		if (stateCount >= 512) {
+			return new ConcurrentContextInterner(6, 128); // 64 shards
+		}
+		if (stateCount >= 128) {
+			return new ConcurrentContextInterner(4, 64);  // 16 shards
+		}
+		return new ConcurrentContextInterner(2, 32);      // 4 shards
+	}
+
+	/**
+	 * Sizes the fixed-length {@link AtomicReferenceArray} depth-1 cache once the
+	 * ATN's final state count is known (e.g., at the end of deserialization).
+	 */
+	void hintMaxState(int stateCount) {
+		if (stateCount <= 0) {
+			return;
+		}
+		int half = Math.min(stateCount, MAX_EMPTY_CHILDREN_CACHE);
+		this.emptyHalfLen = half;
+		this.emptyChildren = new AtomicReferenceArray<>(half << 1);
+	}
+
+	/**
+	 * O(1) direct-indexed fast lookup for canonical depth-1
+	 * {@code SingletonPredictionContext(EMPTY_LOCAL/EMPTY_FULL, returnState)},
+	 * returning {@code null} on miss or for deeper/array/custom contexts.
+	 */
+	@Nullable
+	PredictionContext getEmptyChildFast(@NotNull PredictionContext ctx) {
+		if (ctx.getClass() == SingletonPredictionContext.class) {
+			AtomicReferenceArray<SingletonPredictionContext> arr = emptyChildren;
+			if (arr != null) {
+				SingletonPredictionContext sc = (SingletonPredictionContext) ctx;
+				int rs = sc.returnState;
+				int half = arr.length() >>> 1;
+				if (rs >= 0 && rs < half) {
+					PredictionContext p = sc.parent;
+					if (p == PredictionContext.EMPTY_LOCAL) {
+						return arr.get(rs);
+					}
+					if (p == PredictionContext.EMPTY_FULL) {
+						return arr.get(half + rs);
+					}
+				}
+			}
+		}
+		return null;
+	}
+
 	@Nullable
 	PredictionContext get(@NotNull PredictionContext ctx) {
+		PredictionContext fast = getEmptyChildFast(ctx);
+		if (fast != null) {
+			return fast;
+		}
+		return getFromShard(ctx);
+	}
+
+	@Nullable
+	PredictionContext getFromShard(@NotNull PredictionContext ctx) {
 		final int h = ctx.hashCode();
 		final AtomicReferenceArray<PredictionContext> t = shards[(h >>> shardShift) & shardMask].table;
 		if (t == null) {
@@ -91,6 +161,11 @@ final class ConcurrentContextInterner {
 
 	@NotNull
 	PredictionContext intern(@NotNull PredictionContext ctx) {
+		PredictionContext fast = getEmptyChildFast(ctx);
+		if (fast != null) {
+			return fast;
+		}
+		final AtomicReferenceArray<SingletonPredictionContext> snap = emptyChildren;
 		final int h = ctx.hashCode();
 		final Shard s = shards[(h >>> shardShift) & shardMask];
 		final AtomicReferenceArray<PredictionContext> t = s.table;
@@ -103,12 +178,15 @@ final class ConcurrentContextInterner {
 					break;
 				}
 				if (e == ctx || (e.hashCode() == h && e.equals(ctx))) {
+					recordIfEmptyChild(e, snap);
 					return e;
 				}
 				slot = (slot + 1) & mask;
 			}
 		}
-		return s.internSlow(ctx, h);
+		PredictionContext canonical = s.internSlow(ctx, h);
+		recordIfEmptyChild(canonical, snap);
+		return canonical;
 	}
 
 	/**
@@ -117,8 +195,37 @@ final class ConcurrentContextInterner {
 	 */
 	@NotNull
 	PredictionContext internAfterMiss(@NotNull PredictionContext ctx) {
+		final AtomicReferenceArray<SingletonPredictionContext> snap = emptyChildren;
 		final int h = ctx.hashCode();
-		return shards[(h >>> shardShift) & shardMask].internSlow(ctx, h);
+		PredictionContext canonical = shards[(h >>> shardShift) & shardMask].internSlow(ctx, h);
+		recordIfEmptyChild(canonical, snap);
+		return canonical;
+	}
+
+	private void recordIfEmptyChild(PredictionContext canonical,
+									@Nullable AtomicReferenceArray<SingletonPredictionContext> snap) {
+		if (snap == null || snap != emptyChildren || canonical.getClass() != SingletonPredictionContext.class) {
+			return;
+		}
+		SingletonPredictionContext sc = (SingletonPredictionContext) canonical;
+		int rs = sc.returnState;
+		int half = snap.length() >>> 1;
+		if (rs < 0 || rs >= half) {
+			return;
+		}
+		int slot;
+		if (sc.parent == PredictionContext.EMPTY_LOCAL) {
+			slot = rs;
+		}
+		else if (sc.parent == PredictionContext.EMPTY_FULL) {
+			slot = half + rs;
+		}
+		else {
+			return;
+		}
+		if (snap.get(slot) == null) {
+			snap.compareAndSet(slot, null, sc);
+		}
 	}
 
 	int size() {
@@ -133,13 +240,14 @@ final class ConcurrentContextInterner {
 		for (int i = 0, n = shards.length; i < n; i++) {
 			shards[i].clear();
 		}
+		int half = emptyHalfLen;
+		emptyChildren = half > 0 ? new AtomicReferenceArray<>(half << 1) : null;
 	}
 
 	/**
-	 * 64-byte cache-line-aligned shard (12 B header + 4 B initialCapacity +
-	 * 4 B size + 4 B table ref + 40 B trailing padding = 64 B under compressed
-	 * OOPs), preventing false sharing of monitor headers and occupancy counts
-	 * across adjacent shards during parallel DFA construction.
+	 * 64-byte cache-line-aligned shard preventing false sharing of monitor
+	 * headers and occupancy counts across adjacent shards during parallel DFA
+	 * construction.
 	 */
 	private static final class Shard {
 		private final int initialCapacity;

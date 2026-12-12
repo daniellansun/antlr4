@@ -67,6 +67,15 @@ public class IntervalSet implements IntSet {
     private long asciiLo;
     private long asciiHi;
 
+    /**
+     * Flattened {@code [a0, b0, a1, b1, ...]} bounds array materialized when
+     * {@link #setReadonly(boolean) setReadonly(true)} is called on a valid
+     * sorted-disjoint set that falls outside the {@link #fastBits} range.
+     * Eliminates {@link List} and {@link Interval} object dereferences during
+     * non-ASCII binary search in {@link #containsSlow(int)}.
+     */
+    private int[] flatBounds;
+
 	public IntervalSet(List<Interval> intervals) {
 		this.intervals = intervals;
 	}
@@ -439,6 +448,25 @@ public class IntervalSet implements IntSet {
     }
 
 	private boolean containsSlow(int el) {
+		final int[] fb = flatBounds;
+		if (fb != null) {
+			int l = 0;
+			int r = (fb.length >>> 1) - 1;
+			while (l <= r) {
+				int m = (l + r) >>> 1;
+				int idx = m << 1;
+				if (fb[idx + 1] < el) {
+					l = m + 1;
+				}
+				else if (fb[idx] > el) {
+					r = m - 1;
+				}
+				else {
+					return true;
+				}
+			}
+			return false;
+		}
 		final List<Interval> ivals = intervals;
 		final int n = ivals.size();
 		// PERF: FIRST/FOLLOW sets used by DefaultErrorStrategy.sync and
@@ -787,18 +815,42 @@ public class IntervalSet implements IntSet {
 
     private void buildFastBits() {
         List<Interval> ivals = intervals;
-        if (ivals == null || ivals.size() <= 2) {
+        if (ivals == null || ivals.isEmpty()) {
             return;
         }
-        int min = ivals.get(0).a;
-        int max = ivals.get(ivals.size() - 1).b;
-        if (min >= -FAST_BITS_OFFSET && max >= min && max <= FAST_BITS_MAX_ELEMENT) {
+        final int n = ivals.size();
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        int prevB = Integer.MIN_VALUE;
+        int validCount = 0;
+        boolean sortedDisjoint = true;
+        for (int i = 0; i < n; i++) {
+            Interval iv = ivals.get(i);
+            if (iv == null || iv.a > iv.b) {
+                continue;
+            }
+            if (validCount > 0 && iv.a <= prevB) {
+                sortedDisjoint = false;
+            }
+            if (iv.a < min) {
+                min = iv.a;
+            }
+            if (iv.b > max) {
+                max = iv.b;
+            }
+            prevB = iv.b;
+            validCount++;
+        }
+        if (validCount == 0) {
+            return;
+        }
+        if (min >= -FAST_BITS_OFFSET && max <= FAST_BITS_MAX_ELEMENT) {
             int maxBit = max + FAST_BITS_OFFSET;
             long[] bits = new long[(maxBit >>> 6) + 1];
-            for (int i = 0, n = ivals.size(); i < n; i++) {
+            for (int i = 0; i < n; i++) {
                 Interval iv = ivals.get(i);
-                if (iv.a < -FAST_BITS_OFFSET || iv.b > max) {
-                    return;
+                if (iv == null || iv.a > iv.b) {
+                    continue;
                 }
                 for (int el = iv.a; ; el++) {
                     int bit = el + FAST_BITS_OFFSET;
@@ -811,15 +863,34 @@ public class IntervalSet implements IntSet {
             this.fastBits = bits;
             return;
         }
-        // Populate zero-allocation inline 128-bit ASCII mask for large Unicode/character sets.
+        // Populate zero-allocation inline 128-bit ASCII mask and flat bounds array
+        // for large Unicode/character sets outside the fastBits range. Pure-ASCII
+        // intervals [0..127] are answered in O(1) by asciiLo/asciiHi before
+        // containsSlow is ever reached, so flatBounds omits them to halve memory
+        // footprint and binary-search depth on Unicode probes.
         long lo = 0L;
         long hi = 0L;
-        for (int i = 0, n = ivals.size(); i < n; i++) {
-            Interval iv = ivals.get(i);
-            if (iv.a > 127) {
-                break;
+        int nonAsciiCount = 0;
+        if (sortedDisjoint) {
+            for (int i = 0; i < n; i++) {
+                Interval iv = ivals.get(i);
+                if (iv != null && iv.a <= iv.b && (iv.a < 0 || iv.b > 127)) {
+                    nonAsciiCount++;
+                }
             }
-            if (iv.b < 0) {
+        }
+        int[] fb = sortedDisjoint ? new int[nonAsciiCount << 1] : null;
+        int fbPos = 0;
+        for (int i = 0; i < n; i++) {
+            Interval iv = ivals.get(i);
+            if (iv == null || iv.a > iv.b) {
+                continue;
+            }
+            if (fb != null && (iv.a < 0 || iv.b > 127)) {
+                fb[fbPos++] = iv.a;
+                fb[fbPos++] = iv.b;
+            }
+            if (iv.a > 127 || iv.b < 0) {
                 continue;
             }
             int from = Math.max(0, iv.a);
@@ -836,5 +907,6 @@ public class IntervalSet implements IntSet {
         this.asciiLo = lo;
         this.asciiHi = hi;
         this.hasAsciiMask = true;
+        this.flatBounds = fb;
     }
 }

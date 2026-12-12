@@ -23,6 +23,7 @@ import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.antlr.v4.runtime.tree.pattern.ParseTreePattern;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -80,6 +81,41 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		}
 	}
 
+	private static final int FLAG_DEFAULT_EXPECTED_TOKENS = 1;
+	private static final int FLAG_DEFAULT_TERMINAL_FACTORY = 2;
+
+	private static final ClassValue<Integer> PARSER_FAST_FLAGS = new ClassValue<Integer>() {
+		@Override
+		protected Integer computeValue(Class<?> type) {
+			int flags = 0;
+			try {
+				if (type.getMethod("getExpectedTokens").getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_EXPECTED_TOKENS;
+				}
+				if (type.getMethod("createTerminalNode", ParserRuleContext.class, Token.class).getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_TERMINAL_FACTORY;
+				}
+			}
+			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
+				return 0;
+			}
+			return flags;
+		}
+	};
+
+	private final int parserFastFlags = PARSER_FAST_FLAGS.get(getClass());
+
+	/**
+	 * {@code true} iff {@link #createTerminalNode(ParserRuleContext, Token)} is
+	 * inherited unmodified from {@link Parser}, allowing {@link #consume(Token)}
+	 * to store matched terminal leaves lazily in {@link LazyTerminalChildList}.
+	 */
+	private final boolean defaultTerminalFactory = (parserFastFlags & FLAG_DEFAULT_TERMINAL_FACTORY) != 0;
+
+	final boolean isDefaultExpectedTokens() {
+		return (parserFastFlags & FLAG_DEFAULT_EXPECTED_TOKENS) != 0;
+	}
+
 	/**
 	 * The error handling strategy for the parser. The default value is a new
 	 * instance of {@link DefaultErrorStrategy}.
@@ -90,12 +126,56 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	@NotNull
 	protected ANTLRErrorStrategy _errHandler = new DefaultErrorStrategy();
 
+	/** Sentinel indicating that {@link #_errHandler} requires the slow sync or reportMatch path. */
+	private static final Object HANDLER_SLOW_SENTINEL = new Object();
+
+	/**
+	 * Last handler synchronized into {@link #errorSyncEnabled},
+	 * {@link #reportMatchRequired}, and {@link #fastErrorHandler}.
+	 */
+	@NotNull
+	private ANTLRErrorStrategy cachedErrorHandler = _errHandler;
+
+	/**
+	 * Equals {@link #_errHandler} iff {@code !errorSyncEnabled} and
+	 * {@code _errHandler} has not been reassigned directly, collapsing both
+	 * checks into one reference compare so {@link #_syncLa} and {@link #_laAt}
+	 * stay strictly within HotSpot C2's 35-byte {@code MaxInlineSize}.
+	 */
+	private Object fastNoSyncHandler = HANDLER_SLOW_SENTINEL;
+
+	/**
+	 * Equals {@link #_errHandler} iff {@code !reportMatchRequired} and
+	 * {@code _errHandler} has not been reassigned directly.
+	 */
+	private Object fastNoReportMatchHandler = _errHandler;
+
+	/**
+	 * Equals {@link #_errHandler} iff {@code !reportMatchRequired},
+	 * {@link #defaultTerminalFactory} is {@code true}, and {@code _errHandler}
+	 * has not been reassigned directly.
+	 */
+	private Object fastRawLeafHandler = defaultTerminalFactory ? _errHandler : HANDLER_SLOW_SENTINEL;
+
+	/** Sentinel indicating that {@link #_errHandler} is not an exact {@link DefaultErrorStrategy}. */
+	private static final DefaultErrorStrategy NO_FAST_DES = new DefaultErrorStrategy();
+
+	/**
+	 * Exact {@link DefaultErrorStrategy} reference cached for identity-guarded
+	 * fast sync dispatch ({@code fastErrorHandler == _errHandler}), or
+	 * {@link #NO_FAST_DES} when another strategy is installed so fast guards
+	 * never need a separate null check.
+	 */
+	@NotNull
+	private DefaultErrorStrategy fastErrorHandler = (DefaultErrorStrategy) _errHandler;
+
 	/**
 	 * Cached {@link ANTLRErrorStrategy#isSyncRequired()} for the installed
 	 * handler. {@link #_sync()} and {@link #_sync(int)} read this flag so the
 	 * two-stage SLL path does not pay a virtual call when
-	 * {@link BailErrorStrategy} is installed. Updated only by
-	 * {@link #setErrorHandler}; do not assign {@code _errHandler} directly.
+	 * {@link BailErrorStrategy} is installed. Updated by
+	 * {@link #setErrorHandler} and lazily re-synced if {@link #_errHandler} is
+	 * reassigned directly.
 	 */
 	protected boolean errorSyncEnabled = true;
 
@@ -133,6 +213,16 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @see #setInputStream
 	 */
 	protected TokenStream _input;
+
+	/**
+	 * Cached exact {@link CommonTokenStream} reference set in
+	 * {@link #setInputStream(TokenStream)}. Checked by identity
+	 * ({@code cts == _input}) so {@link #consume(Token)} avoids a
+	 * per-token {@code getClass()} mirror load and {@code checkcast} while
+	 * remaining immune to subclasses reassigning {@link #_input} directly.
+	 */
+	@Nullable
+	private CommonTokenStream fastCommonInput;
 
 	protected final IntegerStack _precedenceStack;
 	{
@@ -242,36 +332,52 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	@NotNull
 	public Token matchWildcard() throws RecognitionException {
 		Token t = _input.LT(1);
-		if (t.getType() > 0) {
-			if (reportMatchRequired || errorRecoveryMode) {
-				_errHandler.reportMatch(this);
-			}
-			consume(t);
-			return t;
-		}
-		return _matchRecover();
+		if (t.getType() <= 0) return _matchRecover();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
-	 * Internal generated-parser hook: monomorphic non-EOF token match ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: monomorphic non-EOF token match.
 	 *
 	 * @since 4.13.2.20
 	 */
 	@NotNull
 	protected final Token _match(int ttype) throws RecognitionException {
 		Token t = _input.LT(1);
-		return t.getType() == ttype ? _consumeMatched(t) : _matchRecover();
+		if (t.getType() != ttype) return _matchRecover();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
-	 * Internal generated-parser hook: fused {@link #setState} + non-EOF token match ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: fused {@link #setState} + non-EOF token match.
 	 *
 	 * @since 4.13.2.20
 	 */
 	@NotNull
 	protected final Token _match(int state, int ttype) throws RecognitionException {
 		setState(state);
-		return _match(ttype);
+		Token t = _input.LT(1);
+		if (t.getType() != ttype) return _matchRecover();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
+	}
+
+	/**
+	 * Internal generated-parser hook: fused {@link #setState} + unconditional
+	 * non-EOF token consumption at a statically verified LL(1) match site where
+	 * {@code LA(1)} was already checked against the expected non-EOF token(s)
+	 * with no intervening consumption.
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final Token _consume(int state) {
+		setState(state);
+		Token t = _input.LT(1);
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
@@ -321,17 +427,20 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	@NotNull
 	private Token _consumeEOF(@NotNull Token t) {
 		matchedEOF = true;
-		return _consumeMatched(t);
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
-	 * Internal generated-parser hook: completes a non-EOF set or inverted-set match ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: completes a non-EOF set or inverted-set match.
 	 *
 	 * @since 4.13.2.20
 	 */
 	@NotNull
 	protected final Token _matchSet(@NotNull Token t, boolean matched) throws RecognitionException {
-		return matched ? _consumeMatched(t) : _recoverInline();
+		if (!matched) return _recoverInline();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
@@ -344,7 +453,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		setState(state);
 		Token t = _input.LT(1);
 		int la = t.getType();
-		return _matchSet(t, la == t1 || la == t2);
+		if (la != t1 && la != t2) return _recoverInline();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
@@ -357,11 +468,13 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		setState(state);
 		Token t = _input.LT(1);
 		int d = t.getType() - shift;
-		return _matchSet(t, (d & ~0x3f) == 0 && ((1L << d) & mask) != 0L);
+		if ((d & ~0x3f) != 0 || ((1L << d) & mask) == 0L) return _recoverInline();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		return consume(t);
 	}
 
 	/**
-	 * Internal generated-parser hook: completes a set match whose token set includes EOF ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: completes a set match whose token set includes EOF.
 	 *
 	 * @since 4.13.2.20
 	 */
@@ -369,17 +482,28 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	protected final Token _matchSetEOF(@NotNull Token t, boolean matched) throws RecognitionException {
 		if (!matched) return _recoverInline();
 		if (t.getType() == EOF) matchedEOF = true;
-		return _consumeMatched(t);
-	}
-
-	@NotNull
-	private Token _consumeMatched(@NotNull Token t) {
-		if (reportMatchRequired || errorRecoveryMode) _reportMatchSlow();
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
 		return consume(t);
 	}
 
+	private void _consumeMatchedAt(int state, @NotNull Token t) {
+		setState(state);
+		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
+		consume(t);
+	}
+
 	private void _reportMatchSlow() {
-		_errHandler.reportMatch(this);
+		ensureErrorHandlerSynced();
+		if (reportMatchRequired || errorRecoveryMode) {
+			_errHandler.reportMatch(this);
+		}
+	}
+
+	final void ensureErrorHandlerSynced() {
+		ANTLRErrorStrategy h = _errHandler;
+		if (cachedErrorHandler != h && h != null) {
+			setErrorHandler(h);
+		}
 	}
 
 	@NotNull
@@ -411,7 +535,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @since 4.13.2.20
 	 */
 	protected final void _sync() {
-		if (errorSyncEnabled) _syncSlow();
+		if (_errHandler != fastNoSyncHandler) _syncSlow();
 	}
 
 	/**
@@ -421,7 +545,79 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 */
 	protected final void _sync(int state) {
 		setState(state);
-		if (errorSyncEnabled) _syncSlow();
+		if (_errHandler != fastNoSyncHandler) _syncSlow();
+	}
+
+	/**
+	 * Internal generated-parser hook: combined {@link #_sync(int)} and
+	 * {@code _input.LA(1)} ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	protected final int _syncLa(int state) {
+		setState(state);
+		return _errHandler == fastNoSyncHandler ? _input.LA(1) : _syncLaSlow();
+	}
+
+	/**
+	 * Internal generated-parser hook (DGNF deferred choice sync, BP-5): sets
+	 * {@code state} and returns {@code _input.LA(1)} directly without invoking
+	 * {@link DefaultErrorStrategy#sync} whenever sync is disabled or an exact
+	 * {@link DefaultErrorStrategy} has no pending {@code nextTokensContext}
+	 * ({@code <= 35 B MaxInlineSize}). Paired with {@link #_syncChoiceMiss()}
+	 * in the {@code default:} arm of non-nullable {@code LL1AltBlock} choices.
+	 *
+	 * @since 4.13.2.21
+	 */
+	protected final int _laAt(int state) {
+		setState(state);
+		return _errHandler == fastNoSyncHandler ? _input.LA(1) : _laAtSync();
+	}
+
+	private int _laAtSync() {
+		DefaultErrorStrategy des = fastErrorHandler;
+		return (des == _errHandler && des.nextTokensContext == null) ? _input.LA(1) : _syncLaSlow();
+	}
+
+	/**
+	 * Cold fallback invoked in the {@code default:} arm of a DGNF deferred-sync
+	 * non-nullable {@code LL1AltBlock}. Runs {@link DefaultErrorStrategy#sync}
+	 * at the current decision state if {@link #_laAt} deferred it; returns
+	 * {@code true} iff single-token deletion advanced the input stream so the
+	 * caller should re-dispatch the choice once.
+	 *
+	 * @since 4.13.2.21
+	 */
+	protected final boolean _syncChoiceMiss() {
+		ensureErrorHandlerSynced();
+		DefaultErrorStrategy des = fastErrorHandler;
+		if (!errorSyncEnabled || errorRecoveryMode || des != _errHandler || des.nextTokensContext != null) {
+			return false;
+		}
+		int idx = _input.index();
+		des.sync(this);
+		return _input.index() != idx;
+	}
+
+	/**
+	 * Internal generated-parser hook: compact zero-offset 64-bit lookahead
+	 * bitmask test ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	protected static boolean _inMask(int la, long mask) {
+		return (la & ~0x3f) == 0 && ((1L << la) & mask) != 0L;
+	}
+
+	/**
+	 * Internal generated-parser hook: compact shifted 64-bit lookahead bitmask
+	 * test ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	protected static boolean _inMask(int la, int shift, long mask) {
+		int d = la - shift;
+		return (d & ~0x3f) == 0 && ((1L << d) & mask) != 0L;
 	}
 
 	/**
@@ -431,7 +627,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 */
 	protected final int _syncPredict(int state, int decision) {
 		setState(state);
-		if (errorSyncEnabled) _syncSlow();
+		if (_errHandler != fastNoSyncHandler) _syncSlow();
 		return _adaptivePredict(decision);
 	}
 
@@ -445,19 +641,50 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @since 4.13.2.20
 	 */
 	protected final int _syncPredictDeferred(int decState, int decision) {
-		if (errorSyncEnabled && !_tryFastSync(decState)) {
+		if (_errHandler != fastNoSyncHandler && !_tryFastSync(decState)) {
 			return 0;
 		}
 		return _interp.tryFastSll(_input, decision);
 	}
 
 	private boolean _tryFastSync(int decState) {
-		return _errHandler.getClass() == DefaultErrorStrategy.class
-			&& ((DefaultErrorStrategy) _errHandler).tryFastSync(this, decState);
+		ensureErrorHandlerSynced();
+		if (!errorSyncEnabled) {
+			return true;
+		}
+		DefaultErrorStrategy des = fastErrorHandler;
+		return des == _errHandler && des.tryFastSync(this, decState);
 	}
 
 	private void _syncSlow() {
+		ensureErrorHandlerSynced();
+		if (!errorSyncEnabled) {
+			return;
+		}
+		DefaultErrorStrategy des = fastErrorHandler;
+		if (des == _errHandler) {
+			if (!errorRecoveryMode) {
+				des.syncFast(this);
+			}
+		}
+		else {
+			_errHandler.sync(this);
+		}
+	}
+
+	private int _syncLaSlow() {
+		ensureErrorHandlerSynced();
+		if (!errorSyncEnabled) {
+			return _input.LA(1);
+		}
+		DefaultErrorStrategy des = fastErrorHandler;
+		if (des == _errHandler) {
+			return errorRecoveryMode
+				? _input.LA(1)
+				: des.syncFast(this);
+		}
 		_errHandler.sync(this);
+		return _input.LA(1);
 	}
 
 	/**
@@ -481,22 +708,24 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
-	 * Internal generated-parser hook: compact LL(1) zero-or-more single-token loop ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: compact LL(1) zero-or-more single-token loop.
 	 *
 	 * @since 4.13.2.20
 	 */
 	protected final void _matchStar(int startState, int matchState, int loopBackState, int ttype) throws RecognitionException {
 		_sync(startState);
-		if (_input.LA(1) == ttype) {
-			_matchStarLoop(matchState, loopBackState, ttype);
+		Token t;
+		if ((t = _input.LT(1)).getType() == ttype) {
+			_matchStarLoop(matchState, loopBackState, ttype, t);
 		}
 	}
 
-	private void _matchStarLoop(int matchState, int loopBackState, int ttype) throws RecognitionException {
+	private void _matchStarLoop(int matchState, int loopBackState, int ttype, @NotNull Token t) throws RecognitionException {
 		do {
-			_match(matchState, ttype);
+			_consumeMatchedAt(matchState, t);
 			_sync(loopBackState);
-		} while (_input.LA(1) == ttype);
+			t = _input.LT(1);
+		} while (t.getType() == ttype);
 	}
 
 	/**
@@ -523,8 +752,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 */
 	protected final void _matchOpt(int decState, int matchState, int ttype) throws RecognitionException {
 		_sync(decState);
-		if (_input.LA(1) == ttype) {
-			_match(matchState, ttype);
+		Token t;
+		if ((t = _input.LT(1)).getType() == ttype) {
+			_consumeMatchedAt(matchState, t);
 		}
 	}
 
@@ -587,6 +817,123 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
+	 * Internal generated-parser hook: enters (when {@code current == null}) or
+	 * swaps into a freshly constructed labeled-alt context for a deferred
+	 * {@code AltBlock} rule ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final <T extends ParserRuleContext> T _enterDeferredAlt(
+			@Nullable ParserRuleContext current,
+			@NotNull T altCtx,
+			int startState,
+			int ruleIndex,
+			int decState,
+			int altNum) {
+		if (current == null) {
+			return _enterDeferredAlt(altCtx, startState, ruleIndex, decState, altNum);
+		}
+		return _swapDeferredAltSlow(current, altCtx, altNum);
+	}
+
+	/**
+	 * Internal generated-parser hook: enters (with {@link #_sync()} when
+	 * {@code current == null}) or swaps into a freshly constructed labeled-alt
+	 * context for a deferred {@code LL1AltBlock} rule.
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final <T extends ParserRuleContext> T _enterDeferredSyncAlt(
+			@Nullable ParserRuleContext current,
+			@NotNull T altCtx,
+			int startState,
+			int ruleIndex,
+			int decState,
+			int altNum) {
+		if (current == null) {
+			enterRule(altCtx, startState, ruleIndex);
+			setState(decState);
+			if (_errHandler != fastNoSyncHandler) _syncDeferredEntered(altCtx);
+			altCtx.setAltNumber(altNum);
+			return altCtx;
+		}
+		return _swapDeferredAltSlow(current, altCtx, altNum);
+	}
+
+	@NotNull
+	private <T extends ParserRuleContext> T _swapDeferredAltSlow(
+			@NotNull ParserRuleContext current,
+			@NotNull T altCtx,
+			int altNum) {
+		altCtx.copyFrom(current);
+		enterOuterAlt(altCtx, altNum);
+		return altCtx;
+	}
+
+	/**
+	 * Internal generated-parser hook: initializes a fallback base context on
+	 * {@code RecognitionException} in a deferred rule while preserving the
+	 * failing ATN state number.
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final <T extends ParserRuleContext> T _enterDeferredError(
+			@NotNull T localctx, int startState, int ruleIndex) {
+		int errState = getState();
+		enterRule(localctx, startState, ruleIndex);
+		setState(errState);
+		return localctx;
+	}
+
+	private void _syncDeferredEntered(@NotNull ParserRuleContext entered) {
+		try {
+			_syncSlow();
+		}
+		catch (RuntimeException | Error t) {
+			_rollbackDeferredEnter(entered, !(t instanceof RecognitionException));
+			throw t;
+		}
+	}
+
+	private void _rollbackDeferredEnter(@NotNull ParserRuleContext entered, boolean restoreState) {
+		if (_parseListeners != null && _ctx == entered) {
+			triggerExitRuleEvent();
+		}
+		ParserRuleContext parent = (ParserRuleContext) entered.parent;
+		if (_buildParseTrees && parent != null && parent.children != null
+				&& !parent.children.isEmpty()
+				&& parent.children.get(parent.children.size() - 1) == entered) {
+			parent.removeLastChild();
+		}
+		if (restoreState) {
+			setState(entered.invokingState);
+		}
+		_restoreContext(parent);
+	}
+
+	/** Restores {@link #_ctx} to {@code parent}, clearing {@link #lastConsumed} on root exit. */
+	final void _restoreContext(@Nullable ParserRuleContext parent) {
+		_ctx = parent;
+		if (parent == null) {
+			lastConsumed = null;
+		}
+	}
+
+	/** Initializes a deferred/fallback left-recursive rule context with root-hygiene cleanup. */
+	private void _initRecContext(@NotNull ParserRuleContext ctx, int state) {
+		if (ctx.parent == null && lastConsumed != null) {
+			lastConsumed = null;
+		}
+		setState(state);
+		ctx.start = _input.LT(1);
+		ctx.setAltNumber(1);
+		_ctx = ctx;
+	}
+
+	/**
 	 * Internal generated-parser hook: swaps to a labeled-alt context and returns it.
 	 *
 	 * @since 4.13.2.20
@@ -604,10 +951,36 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 */
 	@NotNull
 	protected final <T extends ParserRuleContext> T _enterRecAlt(@NotNull T localctx, int decState) {
-		setState(decState);
-		localctx.start = _input.LT(1);
-		localctx.setAltNumber(1);
+		_initRecContext(localctx, decState);
 		return localctx;
+	}
+
+	/**
+	 * Internal generated-parser hook: enters (when {@code current == null}) or
+	 * swaps into a freshly constructed primary-alt context for a deferred
+	 * left-recursive rule ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final <T extends ParserRuleContext> T _enterRecAlt(
+			@Nullable ParserRuleContext current,
+			@NotNull T altCtx,
+			int decState) {
+		if (current == null) {
+			_initRecContext(altCtx, decState);
+			return altCtx;
+		}
+		return _swapRecAltSlow(current, altCtx);
+	}
+
+	@NotNull
+	private <T extends ParserRuleContext> T _swapRecAltSlow(
+			@NotNull ParserRuleContext current,
+			@NotNull T altCtx) {
+		altCtx.copyFrom(current);
+		_ctx = altCtx;
+		return altCtx;
 	}
 
 	/**
@@ -616,10 +989,23 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @since 4.13.2.20
 	 */
 	protected final void _enterRecDeferred(@NotNull ParserRuleContext localctx, int startState, int ruleIndex) {
-		setState(startState);
-		localctx.start = _input.LT(1);
-		localctx.setAltNumber(1);
-		_ctx = localctx;
+		_initRecContext(localctx, startState);
+	}
+
+	/**
+	 * Internal generated-parser hook: initializes a fallback base context on
+	 * {@code RecognitionException} in a deferred left-recursive rule while
+	 * preserving the failing ATN state number.
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final <T extends ParserRuleContext> T _enterRecDeferredError(
+			@NotNull T localctx, int startState, int ruleIndex) {
+		int errState = getState();
+		_initRecContext(localctx, startState);
+		setState(errState);
+		return localctx;
 	}
 
 	/**
@@ -629,7 +1015,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 */
 	protected final void _unrollDeferredRec(@Nullable ParserRuleContext _parentctx) {
 		_precedenceStack.pop();
-		_ctx = _parentctx;
+		_restoreContext(_parentctx);
 	}
 
 	/**
@@ -853,9 +1239,17 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	public void setErrorHandler(@NotNull ANTLRErrorStrategy handler) {
 		this._errHandler = handler;
+		this.cachedErrorHandler = handler;
 		this.errorSyncEnabled = handler.isSyncRequired();
 		this.reportMatchRequired = handler.isReportMatchRequired();
+		this.fastNoSyncHandler = this.errorSyncEnabled ? HANDLER_SLOW_SENTINEL : handler;
+		this.fastNoReportMatchHandler = this.reportMatchRequired ? HANDLER_SLOW_SENTINEL : handler;
+		this.fastRawLeafHandler = (!this.reportMatchRequired && this.defaultTerminalFactory)
+			? handler : HANDLER_SLOW_SENTINEL;
 		this.errorRecoveryMode = !this.reportMatchRequired && handler.inErrorRecoveryMode(this);
+		this.fastErrorHandler = handler.getClass() == DefaultErrorStrategy.class
+			? (DefaultErrorStrategy) handler
+			: NO_FAST_DES;
 	}
 
 	/**
@@ -875,8 +1269,12 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	/** Set the token stream and reset the parser. */
 	public void setInputStream(TokenStream input) {
 		this._input = null;
+		this.fastCommonInput = null;
 		reset();
 		this._input = input;
+		this.fastCommonInput = (input != null && input.getClass() == CommonTokenStream.class)
+			? (CommonTokenStream) input
+			: null;
 	}
 
     /** Match needs to return the current input symbol, which gets put
@@ -924,20 +1322,28 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	/**
 	 * Consume {@code current}, which must be the current {@code LT(1)} symbol.
-	 * Used by {@link #match} and generated set-match so the success path does
-	 * not look up the same token twice. Not a new public API: generated
-	 * parsers (subclasses) call this from the same compilation unit family.
+	 * Single unified consumption path shared by {@link #match}, generated
+	 * matchers, and {@link #consume()}. Uses identity-guarded
+	 * {@link CommonTokenStream#consumeNonEOF(Token)} and lazy parse-tree leaf
+	 * storage ({@link LazyTerminalChildList}) when {@link #createTerminalNode}
+	 * is unoverridden and no listeners or recovery hooks are active.
 	 */
 	protected Token consume(@NotNull Token current) {
 		if (current.getType() != EOF) {
-			_input.consume();
+			CommonTokenStream cts = fastCommonInput;
+			if (cts == _input) {
+				cts.consumeNonEOF(current);
+			}
+			else {
+				_input.consume();
+			}
 			lastConsumed = current;
 		}
-		// Common path: build parse trees with no listeners and not in error recovery.
-		// Cold error-recovery and listener notification paths are outlined so this
-		// hot method stays compact for inlining into match() and generated matchers.
-		if (_buildParseTrees && !reportMatchRequired && !errorRecoveryMode && _parseListeners == null) {
-			_ctx.addChild(createTerminalNode(_ctx, current));
+		// Common path: build parse trees with default terminal factory, no listeners,
+		// and not in error recovery. Outlined slow path keeps consume() compact for C2.
+		if (_buildParseTrees && !errorRecoveryMode && _parseListeners == null
+				&& _errHandler == fastRawLeafHandler) {
+			_ctx.addRawTokenChild(current);
 		}
 		else {
 			consumeSlow(current);
@@ -978,6 +1384,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		if ( parent!=null )	{
 			parent.addChild(_ctx);
 		}
+		else if (lastConsumed != null) {
+			lastConsumed = null;
+		}
 	}
 
 	/**
@@ -993,7 +1402,14 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	private void enterRuleAttach() {
 		if (_buildParseTrees) addContextToParseTree();
+		else clearRootLastConsumed();
 		if (_parseListeners != null) triggerEnterRuleEvent();
+	}
+
+	private void clearRootLastConsumed() {
+		if (_ctx.parent == null && lastConsumed != null) {
+			lastConsumed = null;
+		}
 	}
 
 	public void enterLeftFactoredRule(ParserRuleContext localctx, int state, int ruleIndex) {
@@ -1003,14 +1419,16 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	public void exitRule() {
 		Token stop = lastConsumed;
 		if (!matchedEOF && _parseListeners == null && stop != null) {
-			finishFastExit(stop);
-			return;
+			ParserRuleContext ctx = _ctx;
+			if (ctx.parent != null) {
+				finishFastExit(ctx, stop);
+				return;
+			}
 		}
 		ParserDiagnostics.exitRuleSlow(this);
 	}
 
-	private void finishFastExit(@NotNull Token stop) {
-		ParserRuleContext ctx = _ctx;
+	private void finishFastExit(@NotNull ParserRuleContext ctx, @NotNull Token stop) {
 		ctx.stop = stop;
 		setState(ctx.invokingState);
 		_ctx = (ParserRuleContext) ctx.parent;
@@ -1059,6 +1477,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	public void enterRecursionRule(ParserRuleContext localctx, int state, int ruleIndex, int precedence) {
+		if (localctx.parent == null && lastConsumed != null) {
+			lastConsumed = null;
+		}
 		setState(state);
 		_precedenceStack.push(precedence);
 		localctx.start = _input.LT(1);
@@ -1102,16 +1523,17 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 				_ctx = (ParserRuleContext)_ctx.parent;
 			}
 		}
-		else {
-			_ctx = _parentctx;
-		}
 
 		// hook into tree
 		retctx.parent = _parentctx;
 
 		if (_buildParseTrees && _parentctx != null) {
+			_ctx = _parentctx;
 			// add return ctx into invoking rule's tree
 			_parentctx.addChild(retctx);
+		}
+		else {
+			_restoreContext(_parentctx);
 		}
 	}
 
@@ -1134,12 +1556,44 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	private static final ParserErrorListener EMPTY_PARSER_ERROR_LISTENER = new BaseErrorListener();
 
+	private static final class ErrorDispatchCache {
+		final ANTLRErrorListener<?>[] snapshot;
+		final ParserErrorListener dispatch;
+
+		ErrorDispatchCache(ANTLRErrorListener<?>[] snapshot, ParserErrorListener dispatch) {
+			this.snapshot = snapshot;
+			this.dispatch = dispatch;
+		}
+	}
+
+	private volatile ErrorDispatchCache cachedErrorDispatch;
+
 	@Override
+	void onErrorListenersChanged() {
+		cachedErrorDispatch = null;
+	}
+
+	@Override
+	@SuppressWarnings("unchecked")
 	public ParserErrorListener getErrorListenerDispatch() {
-		if (hasNoErrorListeners()) {
+		ANTLRErrorListener<?>[] snap = getErrorListenersSnapshot();
+		if (snap.length == 0) {
 			return EMPTY_PARSER_ERROR_LISTENER;
 		}
-		return new ProxyParserErrorListener(getErrorListeners());
+		ErrorDispatchCache cached = cachedErrorDispatch;
+		if (cached != null && cached.snapshot == snap) {
+			return cached.dispatch;
+		}
+		ParserErrorListener dispatch;
+		if (snap.length == 1 && snap[0] instanceof ParserErrorListener) {
+			dispatch = (ParserErrorListener) snap[0];
+		}
+		else {
+			dispatch = new ProxyParserErrorListener(
+				Collections.unmodifiableList(Arrays.asList((ANTLRErrorListener<? super Token>[]) snap)));
+		}
+		cachedErrorDispatch = new ErrorDispatchCache(snap, dispatch);
+		return dispatch;
 	}
 
 	public boolean inContext(String context) {

@@ -34,55 +34,85 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	public static final int MIN_CHAR_VALUE = 0x0000;
 	public static final int MAX_CHAR_VALUE = 0x10FFFF;
 
+	private static final int FLAG_DEFAULT_SKIP = 1;
+	private static final int FLAG_DEFAULT_PACKED = 2;
+
 	/**
-	 * Cached per-{@link Lexer} subclass check of whether {@link #skip()} is
-	 * inherited unmodified from {@link Lexer}. When {@code true},
-	 * {@link CodePointLexerRunner} can fuse built-in single-action
-	 * {@code -> skip} rules entirely in registers without heap flushes or
-	 * post-skip re-validation.
+	 * Cached per-{@link Lexer} subclass capability bitmask:
+	 * <ul>
+	 *   <li>{@link #FLAG_DEFAULT_SKIP}: {@link #skip()} is inherited unmodified
+	 *       from {@link Lexer}, allowing register-resident {@code -> skip} fusion.</li>
+	 *   <li>{@link #FLAG_DEFAULT_PACKED}: {@link #nextToken()}, {@link #emit()},
+	 *       {@link #emit(Token)}, {@link #emitEOF()}, and {@link #getCharIndex()}
+	 *       are inherited unmodified from {@link Lexer}, allowing
+	 *       {@link BufferedTokenStream} / {@link CommonTokenStream} to emit
+	 *       16-byte packed SoA token metadata directly into {@link TokenList}.</li>
+	 * </ul>
 	 */
-	private static final ClassValue<Boolean> DEFAULT_SKIP_ELIGIBLE = new ClassValue<Boolean>() {
+	private static final ClassValue<Integer> LEXER_FAST_FLAGS = new ClassValue<Integer>() {
 		@Override
-		protected Boolean computeValue(Class<?> type) {
+		protected Integer computeValue(Class<?> type) {
+			int flags = 0;
 			try {
-				return type.getMethod("skip").getDeclaringClass() == Lexer.class;
+				if (type.getMethod("skip").getDeclaringClass() == Lexer.class) {
+					flags |= FLAG_DEFAULT_SKIP;
+				}
+				if (type.getMethod("nextToken").getDeclaringClass() == Lexer.class
+					&& type.getMethod("emit").getDeclaringClass() == Lexer.class
+					&& type.getMethod("emit", Token.class).getDeclaringClass() == Lexer.class
+					&& type.getMethod("emitEOF").getDeclaringClass() == Lexer.class
+					&& type.getMethod("getCharIndex").getDeclaringClass() == Lexer.class) {
+					flags |= FLAG_DEFAULT_PACKED;
+				}
 			}
-			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
-				return Boolean.FALSE;
+			catch (NoSuchMethodException | SecurityException | LinkageError ignored) {
+				// Conservatively leave bits unset.
 			}
+			return Integer.valueOf(flags);
 		}
 	};
 
-	private static final class ClassFlag {
+	private static final class ClassFlags {
 		final Class<?> type;
-		final boolean value;
+		final int flags;
 
-		ClassFlag(Class<?> type, boolean value) {
+		ClassFlags(Class<?> type, int flags) {
 			this.type = type;
-			this.value = value;
+			this.flags = flags;
 		}
 	}
 
-	private static volatile ClassFlag lastDefaultSkipCheck;
+	private static volatile ClassFlags lastLexerFastFlags;
 
-	private static boolean checkDefaultSkipEligible(Class<?> cls) {
-		ClassFlag cached = lastDefaultSkipCheck;
+	private static int resolveLexerFastFlags(Class<?> cls) {
+		ClassFlags cached = lastLexerFastFlags;
 		if (cached != null && cached.type == cls) {
-			return cached.value;
+			return cached.flags;
 		}
-		boolean result = DEFAULT_SKIP_ELIGIBLE.get(cls);
-		lastDefaultSkipCheck = new ClassFlag(cls, result);
+		int result = LEXER_FAST_FLAGS.get(cls).intValue();
+		lastLexerFastFlags = new ClassFlags(cls, result);
 		return result;
 	}
 
-	/**
-	 * Per-instance cache of whether this concrete {@link Lexer} subclass
-	 * inherits {@link #skip()} unmodified from {@link Lexer}.
-	 */
-	private final boolean defaultSkipEligible = checkDefaultSkipEligible(getClass());
+	/** Per-instance cached fast-path bitmask for this concrete {@link Lexer} subclass. */
+	private final int lexerFastFlags = resolveLexerFastFlags(getClass());
 
 	final boolean isDefaultSkipEligible() {
-		return defaultSkipEligible;
+		return (lexerFastFlags & FLAG_DEFAULT_SKIP) != 0;
+	}
+
+	/**
+	 * Returns {@code true} when this lexer can safely emit 16-byte packed SoA
+	 * token records directly into {@link TokenList} (unoverridden standard
+	 * token lifecycle, {@link CommonTokenFactory#DEFAULT}, fast DFA eligible).
+	 */
+	final boolean isDirectPackedTokenEligible() {
+		return (lexerFastFlags & FLAG_DEFAULT_PACKED) != 0
+			&& _factory == CommonTokenFactory.DEFAULT
+			&& _input instanceof CodePointCharStream
+			&& _interp != null
+			&& _interp.isFastDFAEligible()
+			&& !LexerATNSimulator.debug;
 	}
 
 	/**
@@ -93,7 +123,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 									 int startIndex, int acceptIndex, int limit,
 									 int acceptLine, int acceptCharPos)
 	{
-		if (defaultSkipEligible && ds0.isStaticLexerStart()
+		if ((lexerFastFlags & FLAG_DEFAULT_SKIP) != 0 && ds0.isStaticLexerStart()
 			&& acceptIndex > startIndex && acceptIndex < limit
 			&& !_hitEOF && _type == Token.INVALID_TYPE && _token == null
 			&& _channel == Token.DEFAULT_CHANNEL && _text == null
@@ -205,16 +235,18 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	}
 
 	/**
-	 * Cold continuation when {@link CodePointLexerRunner#matchAndPrepare}
-	 * hits EOF, requires fallback matching, unfused {@link #SKIP}/{@link #MORE},
-	 * error recovery, mid-token {@link #_input} swap, or custom {@link #_token}.
+	 * Cold continuation when {@link #nextToken()} hits EOF, requires fallback
+	 * matching, unfused {@link #SKIP}/{@link #MORE}, error recovery, mid-token
+	 * {@link #_input} swap, or custom {@link #_token}.
 	 *
 	 * <p>PERF: Kept as a single method above HotSpot's {@code FreqInlineSize}
 	 * (325 bytes) so C2 never inlines cold EOF/recovery IR into
-	 * {@link #nextToken()}, keeping {@link #nextToken()} under
-	 * {@code InlineSmallCode} so subclasses such as {@code GroovyLangLexer}
-	 * inline it directly.</p>
+	 * {@link #nextToken()}.</p>
 	 */
+	final Token finishCodePointSlowForPacked(CodePointCharStream input, int res) {
+		return finishCodePointSlow(input, res);
+	}
+
 	private Token finishCodePointSlow(CodePointCharStream input, int res) {
 		if (res == CodePointLexerRunner.HIT_EOF) {
 			emitEOF();
@@ -287,7 +319,9 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 				if (useFallback) {
 					_type = Token.INVALID_TYPE;
 					try {
-						ttype = _interp.match(input, _mode);
+						ttype = (_interp.isFastDFAEligible() && !LexerATNSimulator.debug && _interp.hasDeadHorizonState())
+							? CodePointLexerRunner.matchBuffered(this, input, _interp, _mode)
+							: _interp.match(input, _mode);
 					}
 					catch (LexerNoViableAltException e) {
 						ttype = handleNoViableAlt(e);

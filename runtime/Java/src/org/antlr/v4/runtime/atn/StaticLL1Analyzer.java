@@ -16,34 +16,20 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Bitset fixed-point static partial-LL(1) analyzer that seeds provably
- * unambiguous, predicate-free {@code (decision, token) -> alt} entries into
- * {@link ATN#ll1Dense}.
- *
- * <p>For every greedy parser decision {@code d} and alternative {@code a}, the
- * analyzer computes two bit-vector lookahead sets using shared per-rule
- * {@code FIRST}/{@code FOLLOW} fixed points:</p>
+ * Single-pass monotone bitset fixed-point analyzer (Vermillion-style) that
+ * builds {@link ATNStaticSummary} for a parser {@link ATN}:
  * <ul>
- *   <li>{@code U[a]} (over-approximation): all tokens reachable along
- *       alternative {@code a} assuming every semantic and precedence predicate
- *       evaluates to {@code true} and walking all global caller {@code FOLLOW}
- *       edges (including {@link Token#EOF}).</li>
- *   <li>{@code S[a]} (under-approximation): tokens reachable along a guaranteed
- *       predicate-free path in alternative {@code a}, mirroring ALL(*)
- *       {@link EpsilonClosure} predicate dropping (all predicates at depth 0
- *       skipped; context-independent predicates skipped at all depths;
- *       precedence predicates traversed only at callee depth &gt; 0 and skipped
- *       at depth &lt;= 0).</li>
+ *   <li>Per-rule {@code FIRST}/{@code FOLLOW} and nullability (both
+ *       over-approximation {@code U} and predicate-free under-approximation
+ *       {@code S});</li>
+ *   <li>Flat zero-volatile per-state intra-rule next-token bitsets
+ *       ({@link ATNStaticSummary#stateNextBits});</li>
+ *   <li>Bi-directional {@code ll1Dense} seed template ({@code 1..254} proven
+ *       unique alternative, {@code 0xFF} proven {@link ATN#LL1_NO_VIABLE_ALT}
+ *       reject certificate on non-nullable non-precedence decisions);</li>
+ *   <li>Static {@code precedenceLL1} seed templates across precedence levels
+ *       {@code 0..maxPrec} for left-recursive expression loops.</li>
  * </ul>
- *
- * <p>Whenever a token {@code t} appears in {@code S[a]} and in no other
- * {@code U[b]} ({@code b != a}), alternative {@code a} is the unique viable
- * prediction for {@code t} under every predicate valuation and every outer
- * context—including for precedence decisions such as left-recursive operator
- * loops on non-operator exit tokens. Seeding these entries once into
- * {@link ATN#ll1Dense} allows {@link org.antlr.v4.runtime.Parser} to resolve
- * them in a single array load without DFA traversal and avoids constructing
- * cold DFA states for trivially LL(1) tokens.</p>
  */
 final class StaticLL1Analyzer {
 	private static final int DEPTH_ZERO = 0;
@@ -72,8 +58,34 @@ final class StaticLL1Analyzer {
 	}
 
 	/**
-	 * Computes static partial-LL(1) entries for {@code atn} and writes any
-	 * empty ({@code 0}) slots in {@code dense}.
+	 * Builds the complete immutable {@link ATNStaticSummary} for a parser
+	 * {@link ATN}, or returns {@code null} for lexer/empty/invalid ATNs.
+	 */
+	@Nullable
+	static ATNStaticSummary buildSummary(@NotNull ATN atn) {
+		if (atn.grammarType != ATNType.PARSER) {
+			return null;
+		}
+		final RuleStartState[] ruleStarts = atn.ruleToStartState;
+		final RuleStopState[] ruleStops = atn.ruleToStopState;
+		if (ruleStarts == null || ruleStops == null
+			|| ruleStarts.length == 0 || ruleStops.length != ruleStarts.length) {
+			return null;
+		}
+		final int maxTok = atn.maxTokenType;
+		if (maxTok < 0) {
+			return null;
+		}
+		final ATNState[] states = snapshotStates(atn);
+		if (states.length == 0) {
+			return null;
+		}
+		return new StaticLL1Analyzer(states, maxTok).build(atn, ruleStarts, ruleStops);
+	}
+
+	/**
+	 * Legacy package-private entry point seeding only positive static LL(1)
+	 * entries into a caller-supplied {@code dense} buffer (used by unit tests).
 	 */
 	static void seed(@NotNull ATN atn, @NotNull byte[] dense, int stride) {
 		if (atn.grammarType != ATNType.PARSER) {
@@ -94,12 +106,13 @@ final class StaticLL1Analyzer {
 		if (states.length == 0) {
 			return;
 		}
-		new StaticLL1Analyzer(states, maxTok).run(atn, ruleStarts, ruleStops, dense, stride);
+		new StaticLL1Analyzer(states, maxTok).runSeedOnly(atn, ruleStarts, ruleStops, dense, stride);
 	}
 
-	private void run(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops, byte[] dense, int stride) {
+	private ATNStaticSummary build(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops) {
 		final int nRules = ruleStarts.length;
 		final int nDecs = atn.decisionToState.size();
+		final int nStates = states.length;
 
 		final long[][] firstOver = new long[nRules][words];
 		final boolean[] nullOver = new boolean[nRules];
@@ -108,22 +121,95 @@ final class StaticLL1Analyzer {
 		final long[][] followOver = new long[nRules][words];
 		final long[][] followUnder = new long[nRules][words];
 
-		// Phases 1 & 2: Per-rule FIRST / nullable (over-approx and callee under-approx).
 		computeFirst(ruleStarts, true, firstOver, nullOver);
 		computeFirst(ruleStarts, false, firstUnder, nullUnder);
 
-		// Phase 3: Per-rule FOLLOW_over (any rule may be entered as start rule, so EOF is possible).
+		final int eofWord = eofBit >>> 6;
+		final long eofMask = 1L << eofBit;
+		int nullableCount = 0;
+		for (int r = 0; r < nRules; r++) {
+			followOver[r][eofWord] |= eofMask;
+			if (nullOver[r]) {
+				nullableCount++;
+			}
+		}
+		computeFollow(ruleStops, true, firstOver, nullOver, followOver);
+		computeFollow(ruleStops, false, firstUnder, nullUnder, followUnder);
+
+		// Per-state intra-rule next-token matrix (zero-volatile sync & recovery).
+		final long[] stateNextBits = computeStateNextBits(nStates, firstOver, nullOver);
+
+		// Bi-directional LL(1) dense template (1..254 unique alt, 0xFF proven reject).
+		final int stride = maxTok + 1;
+		final long needL = nDecs > 0 ? (long) nDecs * (long) stride : 0L;
+		final byte[] ll1Template = (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS)
+			? new byte[(int) needL]
+			: null;
+		final int ll1Rows = ll1Template != null ? nDecs : 0;
+
+		if (ll1Template != null) {
+			seedDecisions(atn, nRules, nDecs, firstOver, nullOver, firstUnder, nullUnder,
+				followOver, followUnder, ll1Template, stride, true);
+		}
+
+		// Static precedence-LL(1) seed templates for left-recursive expression loops.
+		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE)
+			? computeStaticPrecedenceTables(atn, nRules, nDecs, stride, firstOver, nullOver, firstUnder, nullUnder,
+				followOver, followUnder)
+			: null;
+
+		return new ATNStaticSummary(
+			maxTok, eofBit, words, nStates, nRules, nullableCount,
+			stride, ll1Rows, stateNextBits, firstOver, followOver, nullOver,
+			ll1Template, precTemplates);
+	}
+
+	private void runSeedOnly(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops, byte[] dense, int stride) {
+		final int nRules = ruleStarts.length;
+		final int nDecs = atn.decisionToState.size();
+		final long[][] firstOver = new long[nRules][words];
+		final boolean[] nullOver = new boolean[nRules];
+		final long[][] firstUnder = new long[nRules][words];
+		final boolean[] nullUnder = new boolean[nRules];
+		final long[][] followOver = new long[nRules][words];
+		final long[][] followUnder = new long[nRules][words];
+
+		computeFirst(ruleStarts, true, firstOver, nullOver);
+		computeFirst(ruleStarts, false, firstUnder, nullUnder);
 		final int eofWord = eofBit >>> 6;
 		final long eofMask = 1L << eofBit;
 		for (int r = 0; r < nRules; r++) {
 			followOver[r][eofWord] |= eofMask;
 		}
 		computeFollow(ruleStops, true, firstOver, nullOver, followOver);
-
-		// Phase 4: Per-rule FOLLOW_under (predicate-free caller FOLLOW at depth < 0; no synthetic EOF).
 		computeFollow(ruleStops, false, firstUnder, nullUnder, followUnder);
+		seedDecisions(atn, nRules, nDecs, firstOver, nullOver, firstUnder, nullUnder,
+			followOver, followUnder, dense, stride, false);
+	}
 
-		// Phase 5: Per-decision bitwise uniqueness check and seeding into dense[].
+	private long[] computeStateNextBits(int nStates, long[][] firstOver, boolean[] nullOver) {
+		final long[] flat = new long[nStates * words];
+		for (int sn = 0; sn < nStates; sn++) {
+			ATNState s = states[sn];
+			if (s == null) {
+				continue;
+			}
+			Arrays.fill(tmpBits, 0L);
+			boolean reachesStop = walkFresh(s, true, DEPTH_CALLEE, firstOver, nullOver, null, tmpBits, -1);
+			if (reachesStop) {
+				tmpBits[0] |= 1L; // BIT_EPSILON = 0
+			}
+			System.arraycopy(tmpBits, 0, flat, sn * words, words);
+		}
+		return flat;
+	}
+
+	private void seedDecisions(ATN atn, int nRules, int nDecs,
+							   long[][] firstOver, boolean[] nullOver,
+							   long[][] firstUnder, boolean[] nullUnder,
+							   long[][] followOver, long[][] followUnder,
+							   byte[] dense, int stride, boolean emitNegativeCertificates)
+	{
 		long[][] uBuf = new long[0][];
 		long[][] sBuf = new long[0][];
 		for (int d = 0; d < nDecs; d++) {
@@ -140,6 +226,7 @@ final class StaticLL1Analyzer {
 				uBuf = new long[nAlts][words];
 				sBuf = new long[nAlts][words];
 			}
+			boolean anyNullable = false;
 			for (int a = 0; a < nAlts; a++) {
 				Transition tr = ds.transition(a);
 				long[] ua = uBuf[a];
@@ -148,9 +235,7 @@ final class StaticLL1Analyzer {
 				Arrays.fill(sa, 0L);
 				if (tr.isEpsilon()) {
 					if (tr instanceof AbstractPredicateTransition) {
-						// Depth-0 predicate on decision edge itself:
-						// included in U[a] (over-approx), skipped in S[a] (under-approx).
-						walkFresh(tr.target, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], ua);
+						anyNullable |= walkFresh(tr.target, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], ua, -1);
 					}
 					else if (tr instanceof RuleTransition) {
 						RuleTransition rt = (RuleTransition) tr;
@@ -158,17 +243,17 @@ final class StaticLL1Analyzer {
 						if (callee >= 0 && callee < nRules) {
 							orInto(ua, firstOver[callee]);
 							if (nullOver[callee] && rt.followState != null) {
-								walkFresh(rt.followState, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], ua);
+								anyNullable |= walkFresh(rt.followState, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], ua, -1);
 							}
 							orInto(sa, firstUnder[callee]);
 							if (nullUnder[callee] && rt.followState != null) {
-								walkFresh(rt.followState, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], sa);
+								walkFresh(rt.followState, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], sa, -1);
 							}
 						}
 					}
 					else if (tr.target != null) {
-						walkFresh(tr.target, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], ua);
-						walkFresh(tr.target, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], sa);
+						anyNullable |= walkFresh(tr.target, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], ua, -1);
+						walkFresh(tr.target, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], sa, -1);
 					}
 				}
 				else {
@@ -177,8 +262,9 @@ final class StaticLL1Analyzer {
 				}
 			}
 
-			final boolean isPrecDfa = atn.decisionToDFA != null && d < atn.decisionToDFA.length
-				&& atn.decisionToDFA[d] != null && atn.decisionToDFA[d].isPrecedenceDfa();
+			final boolean isPrecDfa = (ds instanceof StarLoopEntryState && ((StarLoopEntryState) ds).precedenceRuleDecision)
+				|| (atn.decisionToDFA != null && d < atn.decisionToDFA.length
+					&& atn.decisionToDFA[d] != null && atn.decisionToDFA[d].isPrecedenceDfa());
 			int base = d * stride;
 			for (int w = 0; w < words; w++) {
 				long once = 0L;
@@ -189,26 +275,142 @@ final class StaticLL1Analyzer {
 					once |= u;
 				}
 				long unique = once & ~multi;
-				if (unique == 0L) {
-					continue;
-				}
-				for (int a = isPrecDfa ? 1 : 0; a < nAlts; a++) {
-					long decided = unique & uBuf[a][w] & sBuf[a][w];
-					if (decided == 0L) {
-						continue;
+				if (unique != 0L) {
+					for (int a = isPrecDfa ? 1 : 0; a < nAlts; a++) {
+						long decided = unique & uBuf[a][w] & sBuf[a][w];
+						if (decided == 0L) {
+							continue;
+						}
+						byte altVal = (byte) (a + 1);
+						while (decided != 0L) {
+							int bit = Long.numberOfTrailingZeros(decided);
+							decided &= decided - 1L;
+							int tok = (w << 6) + bit;
+							if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok && dense[base + tok] == 0) {
+								dense[base + tok] = altVal;
+							}
+						}
 					}
-					byte altVal = (byte) (a + 1);
-					while (decided != 0L) {
-						int bit = Long.numberOfTrailingZeros(decided);
-						decided &= decided - 1L;
+				}
+				// Vermillion negative Reject certificate (0xFF): when no alternative can
+				// reach RuleStopState (non-nullable decision) and no alternative accepts tok.
+				if (emitNegativeCertificates && !isPrecDfa && !anyNullable) {
+					long impossible = ~once;
+					if (w == 0) {
+						impossible &= ~1L; // skip bit 0 (INVALID_TYPE / EPSILON)
+					}
+					while (impossible != 0L) {
+						int bit = Long.numberOfTrailingZeros(impossible);
+						impossible &= impossible - 1L;
 						int tok = (w << 6) + bit;
 						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok && dense[base + tok] == 0) {
-							dense[base + tok] = altVal;
+							dense[base + tok] = (byte) ATN.LL1_NO_VIABLE_ALT;
 						}
 					}
 				}
 			}
 		}
+	}
+
+	@Nullable
+	private ATN.PrecedenceTable[] computeStaticPrecedenceTables(
+			ATN atn, int nRules, int nDecs, int stride,
+			long[][] firstOver, boolean[] nullOver,
+			long[][] firstUnder, boolean[] nullUnder,
+			long[][] followOver, long[][] followUnder)
+	{
+		ATN.PrecedenceTable[] tables = null;
+		long[] u0 = new long[words];
+		long[] s0 = new long[words];
+		for (int d = 0; d < nDecs; d++) {
+			DecisionState ds = atn.decisionToState.get(d);
+			if (!(ds instanceof StarLoopEntryState) || !((StarLoopEntryState) ds).precedenceRuleDecision || ds.nonGreedy) {
+				continue;
+			}
+			int ruleIdx = ds.ruleIndex;
+			if (ruleIdx < 0 || ruleIdx >= nRules || ds.getNumberOfTransitions() != 2) {
+				continue;
+			}
+			int maxPrec = findMaxPrecedenceInRule(ruleIdx);
+			if (maxPrec < 0) {
+				continue;
+			}
+			if (maxPrec > ATN.MAX_PRECEDENCE_LL1) {
+				maxPrec = ATN.MAX_PRECEDENCE_LL1;
+			}
+			int rows = Math.max(ATN.INITIAL_PRECEDENCE_ROWS, maxPrec + 2);
+			if (rows > ATN.MAX_PRECEDENCE_LL1 + 1) {
+				rows = ATN.MAX_PRECEDENCE_LL1 + 1;
+			}
+			byte[] data = new byte[rows * stride];
+			boolean anySeeded = false;
+			ATNState enterTarget = ds.transition(0).target;
+			ATNState exitTarget = ds.transition(1).target;
+			long[] u1 = new long[words];
+			long[] s1 = new long[words];
+			walkFresh(exitTarget, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], u1, -1);
+			walkFresh(exitTarget, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], s1, -1);
+
+			for (int p = 0; p < rows; p++) {
+				Arrays.fill(u0, 0L);
+				Arrays.fill(s0, 0L);
+				walkFresh(enterTarget, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], u0, p);
+				walkFresh(enterTarget, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], s0, p);
+				int rowBase = p * stride;
+				for (int w = 0; w < words; w++) {
+					// Exit (alt 2) proven unique when token cannot enter loop at precedence p.
+					long exitDecided = (~u0[w]) & s1[w];
+					while (exitDecided != 0L) {
+						int bit = Long.numberOfTrailingZeros(exitDecided);
+						exitDecided &= exitDecided - 1L;
+						int tok = (w << 6) + bit;
+						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
+							data[rowBase + tok] = 2;
+							anySeeded = true;
+						}
+					}
+					// Enter (alt 1) proven unique when token is guaranteed predicate-free in loop and disjoint from FOLLOW.
+					long enterDecided = s0[w] & (~u1[w]);
+					while (enterDecided != 0L) {
+						int bit = Long.numberOfTrailingZeros(enterDecided);
+						enterDecided &= enterDecided - 1L;
+						int tok = (w << 6) + bit;
+						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
+							data[rowBase + tok] = 1;
+							anySeeded = true;
+						}
+					}
+				}
+			}
+			if (anySeeded) {
+				if (tables == null) {
+					tables = new ATN.PrecedenceTable[nDecs];
+				}
+				tables[d] = new ATN.PrecedenceTable(data, stride, rows);
+			}
+		}
+		return tables;
+	}
+
+	private int findMaxPrecedenceInRule(int ruleIdx) {
+		int maxPrec = -1;
+		for (int i = 0, n = states.length; i < n; i++) {
+			ATNState st = states[i];
+			if (st == null || st.ruleIndex != ruleIdx) {
+				continue;
+			}
+			int nt = st.getNumberOfTransitions();
+			for (int j = 0; j < nt; j++) {
+				Transition t = st.transition(j);
+				if (t instanceof PrecedencePredicateTransition) {
+					int prec = ((PrecedencePredicateTransition) t).precedence;
+					if (prec > maxPrec) {
+						maxPrec = prec;
+					}
+				}
+			}
+		}
+		return maxPrec;
 	}
 
 	private void computeFirst(RuleStartState[] ruleStarts, boolean seeAll, long[][] firstOut, boolean[] nullOut) {
@@ -222,7 +424,7 @@ final class StaticLL1Analyzer {
 					continue;
 				}
 				Arrays.fill(tmpBits, 0L);
-				boolean nul = walkFresh(start, seeAll, DEPTH_CALLEE, firstOut, nullOut, null, tmpBits);
+				boolean nul = walkFresh(start, seeAll, DEPTH_CALLEE, firstOut, nullOut, null, tmpBits, -1);
 				if (nul && !nullOut[r]) {
 					nullOut[r] = true;
 					changed = true;
@@ -263,7 +465,7 @@ final class StaticLL1Analyzer {
 					continue;
 				}
 				Arrays.fill(tmpBits, 0L);
-				boolean reachesStop = walkFresh(callerFollow, seeAll, DEPTH_CALLER, firstRef, nullRef, null, tmpBits);
+				boolean reachesStop = walkFresh(callerFollow, seeAll, DEPTH_CALLER, firstRef, nullRef, null, tmpBits, -1);
 				orInto(dst, tmpBits);
 				if (reachesStop && callerRule != r) {
 					if (depCount == depCallee.length) {
@@ -297,13 +499,21 @@ final class StaticLL1Analyzer {
 		return atn.states.toArray(new ATNState[atn.states.size()]);
 	}
 
+	/**
+	 * Walks intra-rule epsilon closure from {@code start}. When
+	 * {@code minPrecedence >= 0} (static precedence-level analysis at depth 0),
+	 * {@link PrecedencePredicateTransition}s with {@code prec < minPrecedence}
+	 * are pruned and those with {@code prec >= minPrecedence} are traversed as
+	 * satisfied.
+	 */
 	private boolean walkFresh(@Nullable ATNState start,
 							  boolean seeAll,
 							  int depthKind,
 							  long[][] firstRef,
 							  boolean[] nullRef,
 							  @Nullable long[] followOnStop,
-							  long[] outBits)
+							  long[] outBits,
+							  int minPrecedence)
 	{
 		if (start == null) {
 			return false;
@@ -351,16 +561,16 @@ final class StaticLL1Analyzer {
 						}
 					}
 				}
+				else if (t instanceof PrecedencePredicateTransition && minPrecedence >= 0 && depthKind == DEPTH_ZERO) {
+					if (((PrecedencePredicateTransition) t).precedence >= minPrecedence) {
+						sp = pushTarget(t.target, curStamp, sp);
+					}
+				}
 				else if (t instanceof AbstractPredicateTransition) {
 					boolean traverse = seeAll;
-					if (!traverse) {
-						if (depthKind == DEPTH_CALLEE) {
-							traverse = (t instanceof PrecedencePredicateTransition)
-								|| (t instanceof PredicateTransition && ((PredicateTransition) t).isCtxDependent);
-						}
-						else if (depthKind == DEPTH_CALLER) {
-							traverse = (t instanceof PredicateTransition && ((PredicateTransition) t).isCtxDependent);
-						}
+					if (!traverse && depthKind != DEPTH_ZERO) {
+						traverse = (t instanceof PrecedencePredicateTransition)
+							|| (t instanceof PredicateTransition && ((PredicateTransition) t).isCtxDependent);
 					}
 					if (traverse) {
 						sp = pushTarget(t.target, curStamp, sp);

@@ -77,17 +77,18 @@ public class TestATNConfigSetClearPerf {
 	public void sparseClearPathAfterCapacityGrowth() {
 		// Mirror the capacity growth ATNConfigSet experiences, then prove the
 		// sparse-clear predicate holds and that clear leaves a correct empty set.
-		ClearableLongObjectHashMap<ATNConfig> probe = new ClearableLongObjectHashMap<ATNConfig>(4);
+		ConfigMergeTable probe = new ConfigMergeTable(4);
 		final int fill = 48;
 		for (int i = 0; i < fill; i++) {
-			probe.put(((long)(i + 1) << 12) | 1L, config(i + 1, 1));
+			ATNConfig c = config(i + 1, 1);
+			probe.indexInsert(probe.indexOfStateAlt(i + 1, 1), c, null);
 		}
 		probe.clear();
-		probe.put((100L << 12) | 1L, config(100, 1));
-		probe.put((101L << 12) | 2L, config(101, 2));
+		probe.indexInsert(probe.indexOfStateAlt(100, 1), config(100, 1), null);
+		probe.indexInsert(probe.indexOfStateAlt(101, 2), config(101, 2), null);
 		assertEquals(2, probe.size());
-		assertTrue("sparse path requires size*factor < tableLength",
-			2 * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < probe.tableLength());
+		assertTrue("sparse path requires size*factor < capacity",
+			2 * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < probe.capacity());
 
 		ATNConfigSet set = new ATNConfigSet(4);
 		for (int i = 0; i < fill; i++) {
@@ -152,21 +153,19 @@ public class TestATNConfigSetClearPerf {
 	}
 
 	/**
-	 * Packed key {@code 0} (state 0, alt 0) hits HPPC's empty-key slot; sparse
-	 * remove must clear that slot via {@code remove(0)}.
+	 * Key (state 0, alt 0) must clear cleanly via sparse clear after growth.
 	 */
 	@Test
 	public void sparseClearRemovesPackedKeyZero() {
-		ClearableLongObjectHashMap<ATNConfig> probe = new ClearableLongObjectHashMap<ATNConfig>(4);
+		ConfigMergeTable probe = new ConfigMergeTable(4);
 		for (int i = 0; i < 48; i++) {
-			probe.put(((long)(i + 1) << 12) | 1L, config(i + 1, 1));
+			probe.indexInsert(probe.indexOfStateAlt(i + 1, 1), config(i + 1, 1), null);
 		}
 		probe.clear();
-		// Key 0 after growth: sparse predicate for a single entry holds.
-		probe.put(0L, config(0, 0));
+		probe.indexInsert(probe.indexOfStateAlt(0, 0), config(0, 0), null);
 		assertEquals(1, probe.size());
-		assertTrue(1 * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < probe.tableLength());
-		probe.remove(0L);
+		assertTrue(1 * ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < probe.capacity());
+		probe.clear();
 		assertTrue(probe.isEmpty());
 
 		ATNConfigSet set = new ATNConfigSet(4);

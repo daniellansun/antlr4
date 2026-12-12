@@ -1,4 +1,4 @@
-unicodedata(propertyCodePointRanges, propertyAliases) ::= <<
+unicodedata(propertyCodePointRanges, propertyAliases, propertyAliasChunks) ::= <<
 package org.antlr.v4.unicode;
 
 import java.util.Arrays;
@@ -32,15 +32,18 @@ static private void addProperty<i>() {
 	propertyCodePointRanges.put("<k; format="lower">".toLowerCase(Locale.US), codePointRanges);
 \}}; separator="\n\n">
 
-	// Property aliases
-	static private void addPropertyAliases() {
-		<propertyAliases.keys:{ k | propertyAliases.put("<k>".toLowerCase(Locale.US), "<propertyAliases.(k)>".toLowerCase(Locale.US)); }; separator="\n">
-	}
+	// Property aliases. Split so each method stays under the JVM 64KB limit
+	// after JaCoCo inserts a probe per line. Chunks are consecutive slices of
+	// propertyAliases, so the put sequence is unchanged.
+	<propertyAliasChunks:{ chunk |
+	static private void addPropertyAliases<i>() {
+		<chunk.keys:{ k | propertyAliases.put("<k>".toLowerCase(Locale.US), "<chunk.(k)>".toLowerCase(Locale.US)); }; separator="\n">
+	\}}; separator="\n\n">
 
 	// Put it all together
 	static {
 		<propertyCodePointRanges.keys:{ k | addProperty<i>(); }; separator="\n">
-		addPropertyAliases();
+		<propertyAliasChunks:{ chunk | addPropertyAliases<i>(); }; separator="\n">
 	}
 
 	private static String normalize(String propertyCodeOrAlias) {

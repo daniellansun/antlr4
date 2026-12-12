@@ -21,6 +21,12 @@ public class AltBlock extends Choice {
 	/** Tier 2b: non-null when this AltBlock is the primary choice of a deferred left-recursive rule. */
 	public RuleFunction deferredLeftRecRule;
 
+	/**
+	 * {@code true} when this 2-alternative {@link AltBlock} can be emitted as
+	 * a compact {@code if / else if} instead of a 2-arm {@code switch}.
+	 */
+	public boolean compactTwoAlt;
+
 	public AltBlock(OutputModelFactory factory,
 					GrammarAST blkOrEbnfRootAST,
 					List<CodeBlockForAlt> alts)

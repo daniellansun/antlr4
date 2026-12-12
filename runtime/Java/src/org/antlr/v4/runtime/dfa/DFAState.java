@@ -23,7 +23,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /** A DFA state represents a set of possible ATN configurations.
  *  As Aho, Sethi, Ullman p. 117 says "The DFA uses its state
@@ -53,7 +52,7 @@ public class DFAState {
 	/** Shared empty sentinel marking a context-sensitive state before any context symbol bit is set. */
 	private static final long[] EMPTY_CONTEXT_BITS = new long[0];
 
-	/** Shared zero-length sentinel for {@code fastEdges} so {@link #getTarget} omits null checks ({@code <= 35 B}). */
+	/** Shared zero-length sentinel for {@code fastEdges} so {@link #getTarget} omits null checks ({@code 32 B <= 35 B}). */
 	private static final DFAState[] EMPTY_FAST_EDGES = new DFAState[0];
 
 	/**
@@ -94,15 +93,16 @@ public class DFAState {
 	 * reference so concurrent readers observe a fully initialized snapshot with
 	 * full JMM happens-before on all CPU architectures while keeping warm
 	 * lookups to one volatile load plus one plain array load (zero
-	 * {@link AtomicReferenceArray} indirection or {@code checkedByteOffset}
+	 * {@code AtomicReferenceArray} indirection or {@code checkedByteOffset}
 	 * calls).
 	 *
 	 * <p>For lexer maps ({@code minEdgeIndex == 0 && maxIndex > 0xFFFF}), holds
 	 * the 128-slot ASCII table ({@code 0..127}). For parser {@link ArrayEdgeMap}
 	 * states ({@code minEdgeIndex} in {@code [-1, 0]} and
-	 * {@code maxIndex <= 0xFFFF}), holds the full {@code [minEdgeIndex..maxIndex]}
-	 * transition array indexed by {@code symbol - minEdgeIndex}. Sparse states
-	 * leave this at {@link #EMPTY_FAST_EDGES}.</p>
+	 * {@code maxIndex <= 0xFFFF}) and direct-indexed parser {@link HashEdgeMap}
+	 * states ({@code minEdgeIndex == 0 && maxIndex <= 0xFFFF}, e.g. precedence
+	 * {@link DFA#s0}), aliases the backing {@code DFAState[]} table directly with
+	 * zero duplication. Sparse states leave this at {@link #EMPTY_FAST_EDGES}.</p>
 	 */
 	@NotNull
 	private volatile DFAState[] fastEdges = EMPTY_FAST_EDGES;
@@ -111,30 +111,34 @@ public class DFAState {
 	 * Dedicated 128-slot ASCII lexer edge table ({@code 0..127}), non-null
 	 * solely for lexer states with {@code minEdgeIndex == 0 && maxIndex > 0xFFFF}.
 	 * Shares the underlying {@code DFAState[128]} array with {@link #fastEdges}
-	 * (zero extra array allocation) and occupies the existing 4-byte alignment
-	 * padding of {@code DFAState} (+0 bytes instance size on 64-bit CompressedOops
-	 * JVMs), allowing {@link #getLexerTarget(int)} to stay at 26 bytes with a
-	 * single field load and no {@code minEdgeIndex}/{@code arraylength} check.
+	 * (zero extra array allocation), allowing {@link #getLexerTarget(int)} to
+	 * stay at 26 bytes with a single field load and no
+	 * {@code minEdgeIndex}/{@code arraylength} check.
 	 */
 	@Nullable
 	private volatile DFAState[] asciiEdges;
 
 	/**
 	 * 128-bit bitmask of ASCII code points {@code c} ({@code 0..127}, excluding
-	 * {@code '\n'} and {@code '\r'}) whose lexer DFA edge targets {@code this}
-	 * (self-loop). Loaded into two registers by the fast lexer runner so tight
-	 * identifier/whitespace/comment/string self-loops scan characters with zero
-	 * DFA memory reads.
+	 * {@code '\n'} and {@code '\r'}) whose <em>materialized</em> lexer DFA
+	 * edge targets {@code this} (self-loop). Updated under {@code this} lock
+	 * in {@link #setTarget}; a racing reader may observe a stale subset, which
+	 * is always safe because a scan simply stops earlier and falls back to the
+	 * volatile edge table. Lets warm lexing scan identifier, whitespace,
+	 * comment, and string self-loops with zero DFA edge reads.
 	 */
-	private volatile long asciiSelfLo;
-	private volatile long asciiSelfHi;
+	private long asciiSelfLo;
+	private long asciiSelfHi;
 
 	/**
 	 * Identity-indexed lexer edges for code points outside the ASCII table, or
 	 * {@code null} when {@link #edges} is not a direct-indexed {@link HashEdgeMap}.
+	 * Shares the underlying copy-on-write {@code DFAState[]} published by
+	 * {@link HashEdgeMap#directDfaTable()} with zero duplication and full JMM
+	 * happens-before on all CPU architectures.
 	 */
 	@Nullable
-	private volatile AtomicReferenceArray<DFAState> directValues;
+	private volatile DFAState[] directValues;
 
 	/** Immutable lower bound of {@link #edges}, cached to avoid volatile loads. */
 	private final int minEdgeIndex;
@@ -167,6 +171,21 @@ public class DFAState {
 
 	/** {@code true} iff {@link #acceptExecutor} is a single built-in {@code -> skip} action. */
 	private boolean singleSkipAccept;
+
+	/** {@code true} iff at least one bit is set in {@link #asciiSelfLo}/{@link #asciiSelfHi}. */
+	private boolean hasAsciiSelfLoop;
+	/** {@code true} iff this accept state is statically sealed (all non-self ASCII/EOF edges are ERROR). */
+	private boolean asciiSelfSealed;
+	/**
+	 * Statically proven ASCII self-loop masks frozen by
+	 * {@link #initStaticAsciiSelfLoop} before publication. Unlike
+	 * {@link #asciiSelfLo}/{@link #asciiSelfHi}, which track only
+	 * materialized self edges (so the DFA cache stays identical to the
+	 * reference runtime), these never change after publication and are safe
+	 * to consult from any thread without synchronization.
+	 */
+	private long staticSelfLo;
+	private long staticSelfHi;
 
 	/**
 	 * {@code true} iff this state was published as a static non-predicated lexer
@@ -208,6 +227,25 @@ public class DFAState {
 	 */
 	@Nullable
 	public PredPrediction[] predicates;
+
+	/**
+	 * Compiled binary decision tree for {@link #predicates} when all operands
+	 * are context-independent atomic predicates (zero-allocation, at-most-once
+	 * evaluation per distinct predicate).
+	 */
+	@Nullable
+	private volatile PredDecisionTree predTree;
+
+	/** Returns the compiled predicate decision tree, or {@code null} if not compiled. */
+	@Nullable
+	public final PredDecisionTree getPredTree() {
+		return predTree;
+	}
+
+	/** Installs a compiled predicate decision tree (called from {@link ParserATNSimulator#predicateDFAState}). */
+	public final void setPredTree(@Nullable PredDecisionTree tree) {
+		this.predTree = tree;
+	}
 
 	/** Map a predicate to a predicted alternative. */
 	public static class PredPrediction {
@@ -369,6 +407,7 @@ public class DFAState {
 			this.singleSkipAccept = false;
 			this.acceptKind = ACCEPT_NONE;
 			this.terminalDemoted = false;
+			this.asciiSelfSealed = false;
 			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
 		}
 	}
@@ -442,40 +481,44 @@ public class DFAState {
 	}
 
 	/**
-	 * Symbol edge lookup. Dense states (parser {@link ArrayEdgeMap} with
-	 * {@code minEdgeIndex} in {@code [-1, 0]} and lexer ASCII states with
-	 * {@code minEdgeIndex == 0}) hit {@code fastEdges} with one volatile load
-	 * plus one plain array load, keeping bytecode under HotSpot's
-	 * {@code MaxInlineSize} (35 bytes) with zero {@link AtomicReferenceArray}
-	 * indirection.
+	 * Symbol edge lookup. Dense parser states ({@link ArrayEdgeMap} with
+	 * {@code minIndex == -1}) and 1-shifted {@code minIndex == 0} dense/direct
+	 * states hit {@code fastEdges[symbol + 1]} with one volatile load, zero
+	 * {@code minEdgeIndex} field load, and zero {@code AtomicReferenceArray}
+	 * indirection (28 bytes, strictly under HotSpot's 35-byte
+	 * {@code MaxInlineSize}).
 	 */
 	public final DFAState getTarget(int symbol) {
 		DFAState[] fast = fastEdges;
-		int idx = symbol - minEdgeIndex;
+		int idx = symbol + 1;
 		if (idx >= 0 && idx < fast.length) {
 			return fast[idx];
 		}
-		return lookupSymbolEdge(symbol);
+		return lookupEdge(symbol);
 	}
 
-	private DFAState lookupSymbolEdge(int symbol) {
-		return lookupEdge(edges, symbol);
+	@SuppressWarnings("unchecked")
+	private DFAState lookupEdge(int symbol) {
+		AbstractEdgeMap<DFAState> map = edges;
+		if (map instanceof SingletonEdgeMap) {
+			return ((SingletonEdgeMap<DFAState>) map).get(symbol);
+		}
+		return lookupEdgeHashOrSlow(map, symbol);
 	}
 
 	@SuppressWarnings("unchecked")
 	private static DFAState lookupEdge(AbstractEdgeMap<DFAState> map, int symbol) {
-		Class<?> cls = map.getClass();
-		if (cls == SingletonEdgeMap.class) {
-			SingletonEdgeMap<DFAState> sm = (SingletonEdgeMap<DFAState>) map;
-			return sm.getKey() == symbol ? sm.getValue() : null;
+		if (map instanceof SingletonEdgeMap) {
+			return ((SingletonEdgeMap<DFAState>) map).get(symbol);
 		}
-		if (cls == HashEdgeMap.class) {
-			return ((HashEdgeMap<DFAState>) map).get(symbol);
-		}
-		return lookupEdgeSlow(map, symbol);
+		return lookupEdgeHashOrSlow(map, symbol);
 	}
 
-	private static DFAState lookupEdgeSlow(AbstractEdgeMap<DFAState> map, int symbol) {
+	@SuppressWarnings("unchecked")
+	private static DFAState lookupEdgeHashOrSlow(AbstractEdgeMap<DFAState> map, int symbol) {
+		if (map instanceof HashEdgeMap) {
+			return ((HashEdgeMap<DFAState>) map).get(symbol);
+		}
 		return map.get(symbol);
 	}
 
@@ -516,14 +559,70 @@ public class DFAState {
 		return asciiSelfHi;
 	}
 
+	/**
+	 * Returns {@code true} when at least one ASCII self-loop bit is set in
+	 * {@code asciiSelfLo}/{@code asciiSelfHi}. Plain field read with zero
+	 * barrier overhead.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean hasAsciiSelfLoop() {
+		return hasAsciiSelfLoop;
+	}
+
+	/**
+	 * Returns {@code true} iff this accept state was statically verified prior
+	 * to publication so that every outgoing non-epsilon ASCII ({@code 0..127})
+	 * transition is a proven self-loop and every other ASCII or {@code EOF}
+	 * input transitions to {@code ERROR}.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean isAsciiSelfComplete() {
+		return asciiSelfSealed;
+	}
+
+	/**
+	 * Returns {@code true} iff {@code c} is {@code EOF} or an ASCII code point
+	 * on which this statically sealed accept state is proven to reach
+	 * {@code ERROR}, so a longest-match scan may stop here without consulting
+	 * the DFA. Decided solely from masks frozen before publication, so it
+	 * never depends on which self edges other threads have materialized.
+	 *
+	 * @param c the code point (or {@code EOF}) that ended a self-loop scan
+	 * @since 4.13.2.21
+	 */
+	public final boolean isSealedAsciiExit(int c) {
+		if (!asciiSelfSealed || c >= 128) {
+			return false;
+		}
+		return c < 0 || (((c < 64 ? staticSelfLo : staticSelfHi) >>> c) & 1L) == 0L;
+	}
+
+	/**
+	 * Records statically precomputed ASCII self-loop masks and the sealed-state
+	 * flag prior to safe publication in {@link DFA#addState(DFAState)}.
+	 *
+	 * <p>Must be called exclusively before publishing {@code this} to other
+	 * threads. The proof does not materialize any DFA edge: self edges are
+	 * still added on first use, so {@link #getAsciiSelfLoopLo()},
+	 * {@link #getAsciiSelfLoopHi()} and every DFA dump stay identical to the
+	 * reference runtime.</p>
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final void initStaticAsciiSelfLoop(long lo, long hi, boolean sealed) {
+		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
+		this.staticSelfLo = cleanLo;
+		this.staticSelfHi = hi;
+		this.asciiSelfSealed = (cleanLo | hi) != 0L && sealed && isAcceptState();
+	}
+
 	private DFAState getLexerTargetNonAscii(int symbol) {
-		AtomicReferenceArray<DFAState> direct = directValues;
+		DFAState[] direct = directValues;
 		if (direct != null) {
-			if (symbol >= minEdgeIndex) {
-				int idx = symbol - minEdgeIndex;
-				if (idx >= 0 && idx < direct.length()) {
-					return direct.get(idx);
-				}
+			if (symbol >= 0 && symbol < direct.length) {
+				return direct[symbol];
 			}
 			return null;
 		}
@@ -536,24 +635,34 @@ public class DFAState {
 			if (cur.get(symbol) == target) {
 				if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF) {
 					if ((symbol & ~0x7F) != 0) {
-						return;
+						if (cur.getClass() == HashEdgeMap.class && ((HashEdgeMap<?>) cur).isDirectIndex()) {
+							DFAState[] curDirect = directValues;
+							if (curDirect != null && symbol >= 0 && symbol < curDirect.length && curDirect[symbol] == target) {
+								return;
+							}
+						}
+						else {
+							return;
+						}
 					}
-					DFAState[] curAscii = asciiEdges;
-					if (curAscii != null && curAscii[symbol] == target
-						&& (target != this || symbol == '\n' || symbol == '\r'
-							|| ((((symbol < 64 ? asciiSelfLo : asciiSelfHi) >>> symbol) & 1L) != 0L))) {
-						return;
+					else {
+						DFAState[] curAscii = asciiEdges;
+						if (curAscii != null && curAscii[symbol] == target) {
+							return;
+						}
 					}
 				}
-				else if (!(cur instanceof ArrayEdgeMap) || cur.minIndex < -1 || cur.minIndex > 0) {
-					return;
-				}
-				else {
+				else if ((cur instanceof ArrayEdgeMap && cur.minIndex >= -1 && cur.minIndex <= 0)
+					|| (cur.getClass() == HashEdgeMap.class && cur.minIndex == 0 && cur.maxIndex <= 0xFFFF
+						&& ((HashEdgeMap<?>) cur).isDirectIndex())) {
 					DFAState[] curFast = fastEdges;
-					int idx = symbol - cur.minIndex;
+					int idx = symbol + 1;
 					if (idx >= 0 && idx < curFast.length && curFast[idx] == target) {
 						return;
 					}
+				}
+				else {
+					return;
 				}
 			}
 		}
@@ -567,30 +676,77 @@ public class DFAState {
 			AbstractEdgeMap<DFAState> next = edges.put(symbol, target);
 			if (next.minIndex == 0 && next.maxIndex > 0xFFFF) {
 				if ((symbol & ~0x7F) == 0) {
-					boolean noLineBreak = symbol != '\n' && symbol != '\r';
-					boolean self = (target == this) && noLineBreak;
-					if (!self && noLineBreak) {
-						updateAsciiSelfBit(symbol, false);
+					// Track materialized self edges for the scan masks, and defend sealed
+					// states if a caller manually installs a conflicting non-ERROR edge.
+					if (symbol != '\n' && symbol != '\r') {
+						long bit = 1L << symbol;
+						if (target == this) {
+							if (symbol < 64) {
+								asciiSelfLo |= bit;
+							}
+							else {
+								asciiSelfHi |= bit;
+							}
+						}
+						else {
+							if (symbol < 64) {
+								asciiSelfLo &= ~bit;
+							}
+							else {
+								asciiSelfHi &= ~bit;
+							}
+						}
+						hasAsciiSelfLoop = (asciiSelfLo | asciiSelfHi) != 0L;
+					}
+					if (asciiSelfSealed && target != ATNSimulator.ERROR
+						&& (target != this || (((symbol < 64 ? staticSelfLo : staticSelfHi) >>> symbol) & 1L) == 0L)) {
+						asciiSelfSealed = false;
 					}
 					DFAState[] prev = asciiEdges;
-					if (prev == null || prev[symbol] != target) {
+					if (prev != null ? prev[symbol] != target : target != null) {
 						DFAState[] nextAscii = prev != null ? prev.clone() : new DFAState[128];
 						nextAscii[symbol] = target;
 						// Copy-on-write volatile publication guarantees happens-before
 						// for target's fields on all architectures (including ARM64/POWER).
-						fastEdges = nextAscii;
 						asciiEdges = nextAscii;
-					}
-					if (self) {
-						updateAsciiSelfBit(symbol, true);
 					}
 				}
 			}
-			else if (next instanceof ArrayEdgeMap && next.minIndex >= -1 && next.minIndex <= 0) {
+			else if (next instanceof ArrayEdgeMap && next.minIndex == -1) {
 				if (asciiEdges != null) {
 					asciiEdges = null;
 				}
-				updateParserFastEdges((ArrayEdgeMap<DFAState>) next, symbol, target);
+				ArrayEdgeMap<DFAState> arrayNext = (ArrayEdgeMap<DFAState>) next;
+				DFAState[] backing = arrayNext.dfaTable();
+				if (backing != null) {
+					if (fastEdges != backing) {
+						fastEdges = backing;
+					}
+				}
+				else {
+					updateParserFastEdgesSlow(arrayNext, symbol, target);
+				}
+			}
+			else if (next instanceof ArrayEdgeMap && next.minIndex == 0) {
+				if (asciiEdges != null) {
+					asciiEdges = null;
+				}
+				updateShiftedFastEdges((ArrayEdgeMap<DFAState>) next, symbol, target);
+			}
+			else if (next.getClass() == HashEdgeMap.class && next.minIndex == 0 && next.maxIndex <= 0xFFFF
+				&& ((HashEdgeMap<?>) next).isDirectIndex()) {
+				if (asciiEdges != null) {
+					asciiEdges = null;
+				}
+				DFAState[] direct = ((HashEdgeMap<DFAState>) next).directDfaTable();
+				if (direct != null) {
+					DFAState[] shifted = new DFAState[direct.length + 1];
+					System.arraycopy(direct, 0, shifted, 1, direct.length);
+					fastEdges = shifted;
+				}
+				else if (fastEdges.length != 0) {
+					fastEdges = EMPTY_FAST_EDGES;
+				}
 			}
 			else {
 				if (asciiEdges != null) {
@@ -600,7 +756,7 @@ public class DFAState {
 					fastEdges = EMPTY_FAST_EDGES;
 				}
 			}
-			AtomicReferenceArray<DFAState> nextDirect = directValuesOf(next);
+			DFAState[] nextDirect = directDfaTableOf(next);
 			if (directValues != nextDirect) {
 				directValues = nextDirect;
 			}
@@ -608,19 +764,19 @@ public class DFAState {
 		}
 	}
 
-	private void updateParserFastEdges(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
+	private void updateParserFastEdgesSlow(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
 		DFAState[] prev = fastEdges;
-		if (prev.length == 0) {
-			AtomicReferenceArray<DFAState> src = map.arrayData();
-			int len = src.length();
+		Object[] src = map.tableSnapshot();
+		if (prev.length != src.length) {
+			int len = src.length;
 			DFAState[] snapshot = new DFAState[len];
 			for (int i = 0; i < len; i++) {
-				snapshot[i] = src.get(i);
+				snapshot[i] = (DFAState) src[i];
 			}
 			fastEdges = snapshot;
 			return;
 		}
-		int idx = symbol - map.minIndex;
+		int idx = symbol + 1;
 		if (idx >= 0 && idx < prev.length && prev[idx] != target) {
 			DFAState[] nextFast = prev.clone();
 			nextFast[idx] = target;
@@ -628,28 +784,30 @@ public class DFAState {
 		}
 	}
 
-	private void updateAsciiSelfBit(int symbol, boolean set) {
-		long bit = 1L << symbol;
-		if (symbol < 64) {
-			long cur = asciiSelfLo;
-			long updated = set ? (cur | bit) : (cur & ~bit);
-			if (updated != cur) {
-				asciiSelfLo = updated;
+	private void updateShiftedFastEdges(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
+		DFAState[] prev = fastEdges;
+		Object[] src = map.tableSnapshot();
+		int targetLen = src.length + 1;
+		if (prev.length != targetLen) {
+			DFAState[] snapshot = new DFAState[targetLen];
+			for (int i = 0, n = src.length; i < n; i++) {
+				snapshot[i + 1] = (DFAState) src[i];
 			}
+			fastEdges = snapshot;
+			return;
 		}
-		else {
-			long cur = asciiSelfHi;
-			long updated = set ? (cur | bit) : (cur & ~bit);
-			if (updated != cur) {
-				asciiSelfHi = updated;
-			}
+		int idx = symbol + 1;
+		if (idx > 0 && idx < prev.length && prev[idx] != target) {
+			DFAState[] nextFast = prev.clone();
+			nextFast[idx] = target;
+			fastEdges = nextFast;
 		}
 	}
 
 	@SuppressWarnings("unchecked")
-	private static AtomicReferenceArray<DFAState> directValuesOf(AbstractEdgeMap<DFAState> edgeMap) {
+	private static DFAState[] directDfaTableOf(AbstractEdgeMap<DFAState> edgeMap) {
 		if (edgeMap.getClass() == HashEdgeMap.class && edgeMap.minIndex == 0) {
-			return ((HashEdgeMap<DFAState>) edgeMap).directArray();
+			return ((HashEdgeMap<DFAState>) edgeMap).directDfaTable();
 		}
 		return null;
 	}

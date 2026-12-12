@@ -12,7 +12,9 @@ import com.ibm.icu.text.UnicodeSet;
 import com.ibm.icu.util.RangeValueIterator;
 import org.antlr.v4.runtime.misc.IntervalSet;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,6 +29,34 @@ import java.util.Map;
  * dependency from the tool onto the (large) ICU runtime.
  */
 public abstract class UnicodeDataTemplateController {
+	/**
+	 * Alias {@code Map.put} calls emitted into one generated initializer.
+	 *
+	 * <p>A single {@code addPropertyAliases} method is about 60KB of bytecode.
+	 * JaCoCo inserts a probe on every line, and the instrumented method then
+	 * exceeds the JVM 64KB limit, so the agent refuses the whole class and
+	 * every generated line is reported uncovered. Property ranges are already
+	 * split one method per property for the same limit. Alias chunks are
+	 * consecutive slices of {@code propertyAliases}, so the sequence of
+	 * {@code put}s — and therefore every lookup — stays the same.</p>
+	 */
+	public static final int ALIAS_INITIALIZER_CHUNK = 400;
+
+	private static List<Map<String, String>> chunkPropertyAliases(Map<String, String> propertyAliases) {
+		List<Map<String, String>> chunks = new ArrayList<Map<String, String>>();
+		Map<String, String> current = new LinkedHashMap<String, String>();
+		for (Map.Entry<String, String> entry : propertyAliases.entrySet()) {
+			if (current.size() == ALIAS_INITIALIZER_CHUNK) {
+				chunks.add(current);
+				current = new LinkedHashMap<String, String>();
+			}
+			current.put(entry.getKey(), entry.getValue());
+		}
+		if (!current.isEmpty()) {
+			chunks.add(current);
+		}
+		return chunks;
+	}
 	private static void addIntervalForCategory(
 			Map<String, IntervalSet> categoryMap,
 			String categoryName,
@@ -85,6 +115,7 @@ public abstract class UnicodeDataTemplateController {
 		Map<String, Object> properties = new LinkedHashMap<String, Object>();
 		properties.put("propertyCodePointRanges", propertyCodePointRanges);
 		properties.put("propertyAliases", propertyAliases);
+		properties.put("propertyAliasChunks", chunkPropertyAliases(propertyAliases));
 		return properties;
 	}
 
