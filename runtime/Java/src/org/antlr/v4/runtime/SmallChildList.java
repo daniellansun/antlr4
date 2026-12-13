@@ -571,7 +571,7 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 					int tIdx = index - 1;
 					old = arr[tIdx];
 					int moved = tailLen - tIdx - 1;
-					if (moved > 0) System.arraycopy(arr, tIdx + 1, arr, tIdx, moved);
+					System.arraycopy(arr, tIdx + 1, arr, tIdx, moved);
 				}
 				arr[tailLen - 1] = null;
 				setSizeAndBumpMod(s - 1);

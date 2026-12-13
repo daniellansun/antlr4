@@ -9,7 +9,6 @@ package org.antlr.v4.runtime.msll;
 import org.antlr.v4.runtime.InterpreterRuleContext;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
-import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 
@@ -255,32 +254,31 @@ final class MsllEventArena {
 			}
 
 			case EVT_PUSH_REC_RULE: {
-				ParserRuleContext parent = cur != null ? (ParserRuleContext) cur.parent : null;
-				InterpreterRuleContext rec = new InterpreterRuleContext(parent, w2, payload);
 				if (cur != null) {
+					ParserRuleContext parent = (ParserRuleContext) cur.parent;
+					InterpreterRuleContext rec = new InterpreterRuleContext(parent, w2, payload);
 					rec.start = cur.start;
 					cur.stop = lastConsumed != null ? lastConsumed : cur.start;
-					if (parent != null && parent.children != null && !parent.children.isEmpty()
-						&& parent.children.get(parent.children.size() - 1) == cur) {
-						parent.removeLastChild();
-					}
-					cur.parent = rec;
-					rec.addChild(cur);
 					if (parent != null) {
+						parent.removeLastChild();
 						parent.addChild(rec);
 					}
 					else {
 						root = rec;
 					}
+					cur.parent = rec;
+					rec.addChild(cur);
+					cur = rec;
 				}
-				cur = rec;
+				else {
+					cur = new InterpreterRuleContext(null, w2, payload);
+				}
 				break;
 			}
 
 			case EVT_SET_ALT:
-				if (cur != null && cur.getAltNumber() == ATN.INVALID_ALT_NUMBER) {
-					cur.setAltNumber(payload);
-				}
+				// Recorded in the event chain to distinguish competing decision branches;
+				// InterpreterRuleContext inherits RuleContext's no-op setAltNumber.
 				break;
 
 			case EVT_CONSUME_TOKEN: {

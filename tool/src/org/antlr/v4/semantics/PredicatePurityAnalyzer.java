@@ -179,9 +179,7 @@ public final class PredicatePurityAnalyzer {
 		int ruleIndex = bss.ruleIndex;
 		BitSet visited = new BitSet();
 		Deque<ATNState> queue = new ArrayDeque<ATNState>();
-		if (bss.stateNumber >= 0) {
-			visited.set(bss.stateNumber);
-		}
+		visited.set(bss.stateNumber);
 		queue.add(bss);
 		while (!queue.isEmpty()) {
 			ATNState u = queue.poll();
@@ -239,9 +237,6 @@ public final class PredicatePurityAnalyzer {
 		// token, action, or non-nullable rule call (depth-0 collectible zone).
 		while (!qBefore.isEmpty()) {
 			ATNState u = qBefore.poll();
-			if (isBoundary(u, ruleIndex, stopBoundary)) {
-				continue;
-			}
 			for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
 				Transition t = u.transition(i);
 				if (t instanceof RuleTransition) {
@@ -275,9 +270,6 @@ public final class PredicatePurityAnalyzer {
 		// non-nullable rule/block, reporting predicates not collected at depth 0.
 		while (!qAfter.isEmpty()) {
 			ATNState u = qAfter.poll();
-			if (isBoundary(u, ruleIndex, stopBoundary)) {
-				continue;
-			}
 			for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
 				Transition t = u.transition(i);
 				if (t instanceof RuleTransition) {

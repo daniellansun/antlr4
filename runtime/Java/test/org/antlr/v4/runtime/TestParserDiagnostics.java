@@ -395,4 +395,214 @@ public class TestParserDiagnostics {
 		starP._recover(sCtx, re);
 		assertSame(re, sCtx.exception);
 	}
+
+	@Test
+	public void testIsExpectedTokenEdgeCasesAndFormatExpectedSummaryBranches() {
+		// 1. isExpectedToken with ATNStaticSummary: invalid inputs, removed/detached states,
+		//    and all malformed-invoking-context guard branches in the summary loop
+		ATN atn = buildTwoRuleATN();
+		org.antlr.v4.runtime.atn.ATNState removed = new BasicState();
+		removed.ruleIndex = 0;
+		atn.addState(removed);
+		int removedNum = removed.stateNumber;
+		atn.removeState(removed);
+
+		BasicState epsCaller = new BasicState(); epsCaller.ruleIndex = 0;
+		atn.addState(epsCaller);
+		epsCaller.addTransition(new RuleTransition(atn.ruleToStartState[1], 1, 0, atn.ruleToStopState[0]));
+
+		BasicState nullFollowCaller = new BasicState(); nullFollowCaller.ruleIndex = 0;
+		atn.addState(nullFollowCaller);
+		RuleTransition nullFollowRt = new RuleTransition(atn.ruleToStartState[1], 1, 0, atn.ruleToStopState[0]);
+		nullFollowRt.followState = null;
+		nullFollowCaller.addTransition(nullFollowRt);
+		assertNotNull(atn.getStaticSummary());
+
+		RuleContext rootCtx = new RuleContext(null, -1);
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, 0, rootCtx, Token.EPSILON));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, -1, rootCtx, 1));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, 999, rootCtx, 1));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, removedNum, rootCtx, 1));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, atn.ruleToStartState[0], rootCtx, Token.EPSILON));
+
+		// State with stateNumber < 0 and stateNumber >= summary.getStateCount() fall through to LL1 fallback
+		BasicState negState = new BasicState();
+		negState.atn = atn;
+		negState.addTransition(new AtomTransition(atn.ruleToStopState[0], 1));
+		assertTrue(ParserDiagnostics.isExpectedToken(atn, negState, rootCtx, 1));
+
+		BasicState highState = new BasicState();
+		highState.atn = atn;
+		highState.stateNumber = 999;
+		highState.addTransition(new AtomTransition(atn.ruleToStopState[0], 2));
+		assertTrue(ParserDiagnostics.isExpectedToken(atn, highState, rootCtx, 2));
+
+		// Summary epsilon-walk exit arms: non-null parent with !reachesEps and invokingState < 0,
+		// natural ctx == null exit with EOF, invokingState >= numStates, null state, 0-trans state, null followState
+		org.antlr.v4.runtime.atn.ATNState r1Stop = atn.ruleToStopState[1];
+		RuleContext validParent = new RuleContext(null, atn.ruleToStartState[0].stateNumber);
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(validParent, atn.ruleToStartState[0].stateNumber), 1));
+		assertTrue(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(rootCtx, epsCaller.stateNumber), Token.EOF));
+		assertTrue(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(null, epsCaller.stateNumber), Token.EOF));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(null, 999), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(null, removedNum), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(null, atn.ruleToStopState[0].stateNumber), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(atn, r1Stop, new RuleContext(null, nullFollowCaller.stateNumber), 2));
+
+		// 2. isExpectedToken fallback path when ATNStaticSummary == null (maxTokenType < 0)
+		ATN noSum = new ATN(ATNType.PARSER, -1);
+		RuleStartState nsR0 = new RuleStartState(); nsR0.ruleIndex = 0;
+		BasicState nsFollow = new BasicState(); nsFollow.ruleIndex = 0;
+		RuleStopState nsR0Stop = new RuleStopState(); nsR0Stop.ruleIndex = 0; nsR0.stopState = nsR0Stop;
+		RuleStartState nsR1 = new RuleStartState(); nsR1.ruleIndex = 1;
+		RuleStopState nsR1Stop = new RuleStopState(); nsR1Stop.ruleIndex = 1; nsR1.stopState = nsR1Stop;
+		BasicState nsRemoved = new BasicState(); nsRemoved.ruleIndex = 0;
+		BasicState nsNullFollow = new BasicState(); nsNullFollow.ruleIndex = 0;
+		BasicState nsEpsCaller = new BasicState(); nsEpsCaller.ruleIndex = 0;
+		for (org.antlr.v4.runtime.atn.ATNState st : new org.antlr.v4.runtime.atn.ATNState[] {
+			nsR0, nsFollow, nsR0Stop, nsR1, nsR1Stop, nsRemoved, nsNullFollow, nsEpsCaller
+		}) {
+			noSum.addState(st);
+		}
+		int nsRemovedNum = nsRemoved.stateNumber;
+		noSum.removeState(nsRemoved);
+		noSum.ruleToStartState = new RuleStartState[] { nsR0, nsR1 };
+		noSum.ruleToStopState = new RuleStopState[] { nsR0Stop, nsR1Stop };
+		nsR0.addTransition(new RuleTransition(nsR1, 1, 0, nsFollow));
+		nsFollow.addTransition(new AtomTransition(nsR0Stop, 2));
+		nsR1.addTransition(new AtomTransition(nsR1Stop, 1));
+		RuleTransition nsNullRt = new RuleTransition(nsR1, 1, 0, nsR0Stop);
+		nsNullRt.followState = null;
+		nsNullFollow.addTransition(nsNullRt);
+		nsEpsCaller.addTransition(new RuleTransition(nsR1, 1, 0, nsR0Stop));
+		assertNull(noSum.getStaticSummary());
+
+		RuleContext nsValidParent = new RuleContext(null, nsR0.stateNumber);
+		assertTrue(ParserDiagnostics.isExpectedToken(noSum, nsR1, rootCtx, 1));
+		assertFalse(ParserDiagnostics.isExpectedToken(noSum, nsR1, rootCtx, 2));
+		assertTrue(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(null, nsR0.stateNumber), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(nsValidParent, nsR0.stateNumber), 1));
+		assertTrue(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(rootCtx, nsEpsCaller.stateNumber), Token.EOF));
+		assertTrue(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(null, nsEpsCaller.stateNumber), Token.EOF));
+		assertFalse(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(null, 999), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(null, nsRemovedNum), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(null, nsR0Stop.stateNumber), 2));
+		assertFalse(ParserDiagnostics.isExpectedToken(noSum, nsR1Stop, new RuleContext(null, nsNullFollow.stateNumber), 2));
+
+		// exitRuleSlow with non-null EOF lastConsumed falls back to _input.LT(-1),
+		// and dumpDFA prints blank-line separator across multiple populated decisions
+		TestParser diagP = new TestParser(streamOf(1, 2), atn, false);
+		ParserRuleContext diagRoot = new ParserRuleContext(null, -1);
+		diagP.enterRule(diagRoot, 0, 0);
+		diagP.lastConsumed = new CommonToken(Token.EOF, "<EOF>");
+		diagP.exitRule();
+		assertNull(diagRoot.stop);
+
+		ATN twoDecAtn = buildTwoRuleATN();
+		BasicBlockStartState d2 = new BasicBlockStartState(); d2.ruleIndex = 0;
+		BlockEndState d2End = new BlockEndState(); d2End.ruleIndex = 0; d2.endState = d2End;
+		BasicState d2a1 = new BasicState(); d2a1.ruleIndex = 0;
+		BasicState d2a1b = new BasicState(); d2a1b.ruleIndex = 0;
+		BasicState d2a2 = new BasicState(); d2a2.ruleIndex = 0;
+		BasicState d2a2a = new BasicState(); d2a2a.ruleIndex = 0;
+		for (org.antlr.v4.runtime.atn.ATNState st : new org.antlr.v4.runtime.atn.ATNState[] {
+			d2, d2End, d2a1, d2a1b, d2a2, d2a2a
+		}) {
+			twoDecAtn.addState(st);
+		}
+		d2.addTransition(new EpsilonTransition(d2a1));
+		d2.addTransition(new EpsilonTransition(d2a2));
+		d2a1.addTransition(new AtomTransition(d2a1b, 1));
+		d2a1b.addTransition(new AtomTransition(d2End, 2));
+		d2a2.addTransition(new AtomTransition(d2a2a, 1));
+		d2a2a.addTransition(new AtomTransition(d2End, 1));
+		d2End.addTransition(new EpsilonTransition(twoDecAtn.ruleToStopState[0]));
+		twoDecAtn.defineDecisionState(d2);
+		twoDecAtn.clearDFA();
+		TestParser multiDfaP = new TestParser(streamOf(1, 2), twoDecAtn, false);
+		multiDfaP.getInterpreter().adaptivePredict(multiDfaP.getInputStream(), 0, ParserRuleContext.emptyContext());
+		multiDfaP.getInterpreter().adaptivePredict(multiDfaP.getInputStream(), 1, ParserRuleContext.emptyContext());
+		PrintStream origOut = System.out;
+		ByteArrayOutputStream multiOut = new ByteArrayOutputStream();
+		try {
+			System.setOut(new PrintStream(multiOut));
+			multiDfaP.dumpDFA();
+		}
+		finally {
+			System.setOut(origOut);
+		}
+		assertTrue(multiOut.toString().contains("Decision 1:"));
+
+		// 3. formatExpectedSummary: null ATN, null summary, null ruleNames, empty/small set,
+		//    uncondensable set >= 4, single condensed rule, and condensed rule + leftover EOF & normal tokens
+		ATN sumAtn = new ATN(ATNType.PARSER, 6);
+		RuleStartState f0 = new RuleStartState(); f0.ruleIndex = 0;
+		RuleStopState f0Stop = new RuleStopState(); f0Stop.ruleIndex = 0; f0.stopState = f0Stop;
+		RuleStartState f1 = new RuleStartState(); f1.ruleIndex = 1;
+		RuleStopState f1Stop = new RuleStopState(); f1Stop.ruleIndex = 1; f1.stopState = f1Stop;
+		BasicBlockStartState f1Dec = new BasicBlockStartState(); f1Dec.ruleIndex = 1;
+		BlockEndState f1End = new BlockEndState(); f1End.ruleIndex = 1; f1Dec.endState = f1End;
+		BasicState t3 = new BasicState(); t3.ruleIndex = 1;
+		BasicState t4 = new BasicState(); t4.ruleIndex = 1;
+		BasicState t5 = new BasicState(); t5.ruleIndex = 1;
+		BasicState t6 = new BasicState(); t6.ruleIndex = 1;
+		for (org.antlr.v4.runtime.atn.ATNState st : new org.antlr.v4.runtime.atn.ATNState[] {
+			f0, f0Stop, f1, f1Stop, f1Dec, f1End, t3, t4, t5, t6
+		}) {
+			sumAtn.addState(st);
+		}
+		sumAtn.ruleToStartState = new RuleStartState[] { f0, f1 };
+		sumAtn.ruleToStopState = new RuleStopState[] { f0Stop, f1Stop };
+		sumAtn.defineDecisionState(f1Dec);
+		f0.addTransition(new AtomTransition(f0Stop, 1));
+		f1.addTransition(new EpsilonTransition(f1Dec));
+		f1Dec.addTransition(new EpsilonTransition(t3));
+		f1Dec.addTransition(new EpsilonTransition(t4));
+		f1Dec.addTransition(new EpsilonTransition(t5));
+		f1Dec.addTransition(new EpsilonTransition(t6));
+		t3.addTransition(new AtomTransition(f1End, 3));
+		t4.addTransition(new AtomTransition(f1End, 4));
+		t5.addTransition(new AtomTransition(f1End, 5));
+		t6.addTransition(new AtomTransition(f1End, 6));
+		f1End.addTransition(new EpsilonTransition(f1Stop));
+		assertNotNull(sumAtn.getStaticSummary());
+
+		final Vocabulary sumVocab = new VocabularyImpl(
+			new String[] { null, "'a'", "'b'", "'c'", "'d'", "'e'", "'f'" },
+			new String[] { null, "A", "B", "C", "D", "E", "F" });
+		final ATN[] activeAtn = new ATN[] { null };
+		final String[][] activeRules = new String[][] { new String[] { "stmt", "expr" } };
+		Parser fmtParser = new Parser(streamOf(1)) {
+			@Override @Deprecated public String[] getTokenNames() { return new String[0]; }
+			@Override public String[] getRuleNames() { return activeRules[0]; }
+			@Override public Vocabulary getVocabulary() { return sumVocab; }
+			@Override public String getGrammarFileName() { return "Fmt.g4"; }
+			@Override public ATN getATN() { return activeAtn[0]; }
+		};
+
+		IntervalSet fourTokens = IntervalSet.of(3, 6);
+		// atn == null
+		assertEquals("{'c', 'd', 'e', 'f'}", ParserDiagnostics.formatExpectedSummary(fmtParser, fourTokens));
+		// summary == null
+		activeAtn[0] = noSum;
+		assertEquals("{'c', 'd', 'e', 'f'}", ParserDiagnostics.formatExpectedSummary(fmtParser, fourTokens));
+		// ruleNames == null
+		activeAtn[0] = sumAtn;
+		activeRules[0] = null;
+		assertEquals("{'c', 'd', 'e', 'f'}", ParserDiagnostics.formatExpectedSummary(fmtParser, fourTokens));
+		// expecting.isNil() and expecting.size() < 4
+		activeRules[0] = new String[] { "stmt", "expr" };
+		assertEquals("{}", ParserDiagnostics.formatExpectedSummary(fmtParser, IntervalSet.EMPTY_SET));
+		assertEquals("{'a', 'b', 'c'}", ParserDiagnostics.formatExpectedSummary(fmtParser, IntervalSet.of(1, 3)));
+		// expecting.size() >= 4 but no rule FIRST(>=4) is a subset -> condensed.isEmpty()
+		assertEquals("{'a', 'b', 'c', 'd'}", ParserDiagnostics.formatExpectedSummary(fmtParser, IntervalSet.of(1, 4)));
+		// exact match of single rule FIRST(expr) -> condensed.size() == 1
+		assertEquals("expr", ParserDiagnostics.formatExpectedSummary(fmtParser, fourTokens));
+		// rule FIRST(expr) plus leftover EOF and non-EOF token -> multi-element "{expr, <EOF>, 'a'}"
+		IntervalSet mixed = new IntervalSet();
+		mixed.add(Token.EOF);
+		mixed.add(1);
+		mixed.addAll(fourTokens);
+		assertEquals("{expr, <EOF>, 'a'}", ParserDiagnostics.formatExpectedSummary(fmtParser, mixed));
+	}
 }

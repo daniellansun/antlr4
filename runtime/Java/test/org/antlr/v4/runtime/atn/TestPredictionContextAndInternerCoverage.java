@@ -570,4 +570,245 @@ public class TestPredictionContextAndInternerCoverage {
 		assertEquals(c3, canon3);
 		assertSame(canon1, visited3.get(c1Copy2));
 	}
+
+	@Test
+	public void predictionContextSubsumesLargeArrayJoinDeepInternAndAppendContextBranches() {
+		// 1. PredictionContext.subsumes() full decision matrix (L171-247)
+		PredictionContext s1 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 1);
+		PredictionContext s2 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 2);
+		PredictionContext s1Full = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 1);
+		PredictionContext arr12 = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_LOCAL },
+			new int[] { 1, 2 });
+		PredictionContext arr123 = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_FULL },
+			new int[] { 1, 2, PredictionContext.EMPTY_FULL_STATE_KEY });
+		PredictionContext arr13 = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_LOCAL },
+			new int[] { 1, 3 });
+		PredictionContext arrDiffParent = new ArrayPredictionContext(
+			new PredictionContext[] { s1Full, PredictionContext.EMPTY_LOCAL },
+			new int[] { 1, 2 });
+		PredictionContext arrSubParent = new ArrayPredictionContext(
+			new PredictionContext[] { new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 9), PredictionContext.EMPTY_LOCAL },
+			new int[] { 1, 2 });
+		PredictionContext customCtx = new PredictionContext(777) {
+			@Override public int size() { return 1; }
+			@Override public int getReturnState(int index) { return 1; }
+			@Override public int findReturnState(int rs) { return rs == 1 ? 0 : -1; }
+			@Override public PredictionContext getParent(int index) { return PredictionContext.EMPTY_LOCAL; }
+			@Override protected PredictionContext addEmptyContext() { return this; }
+			@Override protected PredictionContext removeEmptyContext() { return this; }
+			@Override public PredictionContext appendContext(PredictionContext suffix, PredictionContextCache cache) { return this; }
+			@Override public boolean isEmpty() { return false; }
+			@Override public boolean hasEmpty() { return false; }
+			@Override public boolean equals(Object o) { return this == o; }
+		};
+
+		// sub == EMPTY_FULL with sup.hasEmpty() true vs false (L177-178)
+		assertTrue(PredictionContext.subsumes(arr123, PredictionContext.EMPTY_FULL) > 0);
+		assertEquals(0, PredictionContext.subsumes(arr12, PredictionContext.EMPTY_FULL));
+		assertEquals(0, PredictionContext.subsumes(s1, PredictionContext.EMPTY_FULL));
+		// sup == Singleton vs sub == Array / Custom (L191, L194)
+		assertEquals(0, PredictionContext.subsumes(s1, arr12));
+		assertEquals(-1, PredictionContext.subsumes(s1, customCtx));
+		// sup == Array vs sub == Singleton (found / missing -> L205)
+		assertTrue(PredictionContext.subsumes(arr12, s1) > 0);
+		assertEquals(0, PredictionContext.subsumes(arr12, new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 9)));
+		// sup == Array vs sub == Array (nSup < nSub, rSup < target advance, missing target, ps==pb, ps!=pb fail/pass, custom)
+		assertEquals(0, PredictionContext.subsumes(s1, PredictionContext.EMPTY_LOCAL)); // L174 sub == EMPTY_LOCAL
+		assertEquals(0, PredictionContext.subsumes(PredictionContext.EMPTY_FULL, s1));  // L174 sup == EMPTY_FULL
+		assertEquals(0, PredictionContext.subsumes(arr12, arr123)); // nSup < nSub (L218)
+		assertEquals(0, PredictionContext.subsumes(arr12, arr13));  // i >= nSup (L229)
+		assertEquals(0, PredictionContext.subsumes(arr13, arr12));  // i < nSup && rSup[i] != target (L229!)
+		assertTrue(PredictionContext.subsumes(arr123, arr12) > 0);  // ps == pb (L234)
+		assertEquals(0, PredictionContext.subsumes(arrDiffParent, arrSubParent)); // ps != pb -> returns 0 (L236)
+		assertTrue(PredictionContext.subsumes(arr12, arrDiffParent) > 0); // EMPTY_LOCAL subsumes s1Full (L236 > 0)
+		assertEquals(-1, PredictionContext.subsumes(arr12, customCtx)); // L244
+		assertEquals(-1, PredictionContext.subsumes(customCtx, s1));    // L246
+		// Budget exhaustion (> 65 nested ArrayPredictionContexts -> L197 budget <= 1 returns -1!)
+		PredictionContext deepSup = PredictionContext.EMPTY_LOCAL;
+		PredictionContext deepSub = PredictionContext.EMPTY_FULL;
+		for (int i = 0; i < 70; i++) {
+			deepSup = new ArrayPredictionContext(new PredictionContext[] { deepSup, PredictionContext.EMPTY_LOCAL }, new int[] { 1, 2 });
+			deepSub = new ArrayPredictionContext(new PredictionContext[] { deepSub, PredictionContext.EMPTY_FULL }, new int[] { 1, 2 });
+		}
+		assertEquals(-1, PredictionContext.subsumes(deepSup, deepSub));
+
+		// 2. joinArrayAndSingleton with len > 4 (L411 false, L424 ins==0 & ins>0, L430 ins<len & ins==len)
+		PredictionContextCache cache = new PredictionContextCache();
+		PredictionContext arr5 = new ArrayPredictionContext(
+			new PredictionContext[] { s1, s1, s1, s1, s1 },
+			new int[] { 10, 20, 30, 40, 50 });
+		assertEquals(6, PredictionContext.join(arr5, new SingletonPredictionContext(s1, 5), cache).size());  // ins == 0
+		assertEquals(6, PredictionContext.join(arr5, new SingletonPredictionContext(s1, 25), cache).size()); // 0 < ins < len
+		assertEquals(6, PredictionContext.join(arr5, new SingletonPredictionContext(s1, 60), cache).size()); // ins == len
+
+		// 3. getCachedContextHppcMissed deep singleton chain > 8 (L659-715) via ArrayPredictionContext parents!
+		ConcurrentContextInterner interner = new ConcurrentContextInterner(16);
+		ContextIdentityMap visited = new ContextIdentityMap(16);
+		PredictionContext chainEmpty = PredictionContext.EMPTY_LOCAL;
+		for (int i = 0; i < 12; i++) {
+			chainEmpty = new SingletonPredictionContext(chainEmpty, 10 + i);
+		}
+		PredictionContext uninternedArr = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_FULL },
+			new int[] { 201, 202 });
+		PredictionContext chainOverArr = uninternedArr;
+		for (int i = 0; i < 10; i++) {
+			chainOverArr = new SingletonPredictionContext(chainOverArr, 300 + i);
+		}
+		// Single-level Singleton over Array (L659 true, L661 parent!=origParent, L666 candidate!=head)
+		PredictionContext dupArr = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_FULL },
+			new int[] { 201, 202 });
+		PredictionContext singleOverDupArr = new SingletonPredictionContext(dupArr, 400);
+		// Deep chain ending in visited hit (L683)
+		PredictionContext midNode = ((SingletonPredictionContext) chainEmpty).parent;
+		PredictionContext overVisited = new SingletonPredictionContext(new SingletonPredictionContext(midNode, 80), 81);
+		// Wrap all inside ArrayPredictionContext so getCachedContextInternal enters getCachedContextHppcMissed -> getCachedContextHppc on each parent!
+		PredictionContext wrapper1 = new ArrayPredictionContext(
+			new PredictionContext[] { chainEmpty, overVisited, chainOverArr, singleOverDupArr },
+			new int[] { 1, 2, 3, 4 });
+		assertEquals(wrapper1, PredictionContext.getCachedContextInternal(wrapper1, interner, visited));
+
+		// Ending in interner hit with fresh visited map (L688 + L706 canonicalParent!=node.parent + L711 candidate!=node!)
+		PredictionContext dupTail = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 10);
+		PredictionContext overInterned = new SingletonPredictionContext(new SingletonPredictionContext(dupTail, 90), 91);
+		PredictionContext wrapper2 = new ArrayPredictionContext(
+			new PredictionContext[] { overInterned, PredictionContext.EMPTY_LOCAL },
+			new int[] { 5, 6 });
+		ContextIdentityMap visitedFresh = new ContextIdentityMap(16);
+		assertEquals(wrapper2, PredictionContext.getCachedContextInternal(wrapper2, interner, visitedFresh));
+
+		// 4. PredictionContext.fromRuleContext with depth > 16 (L142 stack grow)
+		ATN chainAtn = ATNTestHelpers.buildParserAB();
+		BasicState callerSt = new BasicState();
+		BasicState followSt = new BasicState();
+		chainAtn.addState(callerSt);
+		chainAtn.addState(followSt);
+		callerSt.addTransition(new RuleTransition(chainAtn.ruleToStartState[0], 0, 0, followSt));
+		org.antlr.v4.runtime.ParserRuleContext deepRc = org.antlr.v4.runtime.ParserRuleContext.emptyContext();
+		for (int i = 0; i < 20; i++) {
+			deepRc = new org.antlr.v4.runtime.ParserRuleContext(deepRc, callerSt.stateNumber);
+		}
+		PredictionContext fromDeep = PredictionContext.fromRuleContext(chainAtn, deepRc);
+		assertFalse(fromDeep.isEmpty());
+
+		// 5. ArrayPredictionContext.appendContext deep singleton chain (>8) ending in Array & visited hit & unchanged (L162, L178, L182, L187, L195, L226)
+		PredictionContext deepOverArr = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
+			new int[] { 40, 41 });
+		PredictionContext sharedMid = deepOverArr;
+		for (int i = 0; i < 10; i++) {
+			sharedMid = new SingletonPredictionContext(sharedMid, 50 + i);
+		}
+		PredictionContext rootApp = new ArrayPredictionContext(
+			new PredictionContext[] { sharedMid, new SingletonPredictionContext(sharedMid, 99) },
+			new int[] { 70, 71 });
+		PredictionContext unchanged = rootApp.appendContext(PredictionContext.EMPTY_FULL, cache);
+		assertEquals(rootApp, unchanged);
+		PredictionContext changed = rootApp.appendContext(s1, cache);
+		assertFalse(rootApp.equals(changed));
+
+		// 6. PredictionContextCache dense clear (> cap/4 entries -> L393, L522) and oversized check (L161)
+		PredictionContextCache denseCache = new PredictionContextCache();
+		for (int i = 0; i < 120; i++) {
+			PredictionContext a = denseCache.getChild(PredictionContext.EMPTY_LOCAL, 1 + i);
+			PredictionContext b = denseCache.getChild(PredictionContext.EMPTY_FULL, 1 + i);
+			denseCache.join(a, b);
+		}
+		assertTrue(denseCache.isOversized(16));
+		assertFalse(denseCache.isOversized(1 << 20));
+		denseCache.clear();
+		assertFalse(PredictionContextCache.UNCACHED.isOversized(1));
+
+		// 7. ArrayPredictionContext.appendContext unchanged paths (L162, L195, L226):
+		//    EMPTY_LOCAL leaves are NOT replaced by suffix -> updatedParent == parent / changed == false!
+		PredictionContext localArr = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_LOCAL },
+			new int[] { 40, 41 });
+		PredictionContext localSingle = new SingletonPredictionContext(localArr, 42);
+		PredictionContext localDeep = localArr;
+		for (int i = 0; i < 4; i++) {
+			localDeep = new SingletonPredictionContext(localDeep, 50 + i);
+		}
+		ContextIdentityMap appVisited = new ContextIdentityMap(16);
+		assertSame(localArr, ArrayPredictionContext.appendContext(localArr, PredictionContext.EMPTY_LOCAL, appVisited, cache));     // L226 changed == false!
+		appVisited.clear();
+		assertSame(localSingle, ArrayPredictionContext.appendContext(localSingle, PredictionContext.EMPTY_LOCAL, appVisited, cache)); // L162 updatedParent == parent!
+		appVisited.clear();
+		assertSame(localDeep, ArrayPredictionContext.appendContext(localDeep, PredictionContext.EMPTY_LOCAL, appVisited, cache));     // L195 updatedParent == node.parent!
+
+		// 8. PredictionContextCache remaining branches (L161, L296, L349, L351, L522):
+		//    (a) L161: contexts.table.length <= maxCap && joinContexts.capacity > maxCap
+		PredictionContextCache joinHeavy = new PredictionContextCache();
+		PredictionContext[] baseSingletons = new PredictionContext[10];
+		for (int i = 0; i < baseSingletons.length; i++) {
+			baseSingletons[i] = joinHeavy.getChild(PredictionContext.EMPTY_LOCAL, 10 + i);
+		}
+		// 45 distinct join pairs grow joinContexts to 128 while contexts stays at 32!
+		for (int i = 0; i < baseSingletons.length; i++) {
+			for (int j = i + 1; j < baseSingletons.length; j++) {
+				joinHeavy.join(baseSingletons[i], baseSingletons[j]);
+			}
+		}
+		// Find contexts capacity where contexts<=cap but joinContexts>cap
+		assertTrue(joinHeavy.isOversized(64));
+		joinHeavy.clear(); // dense clear -> arms usedSlots on joinContexts (cap=128)
+		// Insert > cap/4 (33+) entries into joinContexts so L522 usedCount >= 0 && usedCount <= cap>>>2 is FALSE!
+		for (int i = 0; i < baseSingletons.length; i++) {
+			for (int j = i + 1; j < baseSingletons.length; j++) {
+				joinHeavy.join(baseSingletons[i], baseSingletons[j]);
+			}
+		}
+		joinHeavy.clear();
+
+		//    (b) L296: getChild with equal-but-non-identical parent AND unequal same-hashCode parent!
+		PredictionContextCache colCache = new PredictionContextCache();
+		PredictionContext origParent = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 77);
+		PredictionContext copyParent = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 77);
+		final int pHash = origParent.hashCode();
+		PredictionContext fakeSameHashParent = new PredictionContext(pHash) {
+			@Override public int size() { return 1; }
+			@Override public int getReturnState(int index) { return 77; }
+			@Override public int findReturnState(int rs) { return rs == 77 ? 0 : -1; }
+			@Override public PredictionContext getParent(int index) { return PredictionContext.EMPTY_FULL; }
+			@Override protected PredictionContext addEmptyContext() { return this; }
+			@Override protected PredictionContext removeEmptyContext() { return this; }
+			@Override public PredictionContext appendContext(PredictionContext suffix, PredictionContextCache c) { return this; }
+			@Override public boolean isEmpty() { return false; }
+			@Override public boolean hasEmpty() { return false; }
+			@Override public boolean equals(Object o) { return this == o; }
+		};
+		PredictionContext child1 = colCache.getChild(origParent, 88);
+		assertSame(child1, colCache.getChild(copyParent, 88)); // spc.parent != parent && spc.parent.equals(parent) -> L296 true!
+		PredictionContext childFake = colCache.getChild(fakeSameHashParent, 88); // same hashCode, !equals -> L296 false!
+		assertFalse(child1 == childFake);
+
+		//    (c) L349 & L351: getAsCachedArray hash collision with Singleton AND unequal Array!
+		PredictionContext[] pArrA = new PredictionContext[] { origParent, s1 };
+		int[] rsArrA = new int[] { 10, 20 };
+		PredictionContext cachedArrA = colCache.getAsCachedArray(pArrA, rsArrA, 2);
+		// Same hashCode as cachedArrA via fakeSameHashParent (which has same hashCode as origParent -> identical MurmurHash!) -> L351 matchesParts == false!
+		PredictionContext[] pArrSameHash = new PredictionContext[] { fakeSameHashParent, s1 };
+		PredictionContext cachedArrFake = colCache.getAsCachedArray(pArrSameHash, rsArrA, 2);
+		assertFalse(cachedArrA == cachedArrFake);
+		// Singleton with identical hashCode to an ArrayPredictionContext -> L349 existing.hashCode()==h && !(existing instanceof ArrayPredictionContext)!
+		PredictionContext[] pArrB = new PredictionContext[] { s1, s2 };
+		int[] rsArrB = new int[] { 31, 32 };
+		int arrBHash = PredictionContext.calculateHashCode(pArrB, rsArrB);
+		// Insert a Singleton with exact hashCode arrBHash into colCache first!
+		PredictionContext collidingSing = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 999, arrBHash);
+		colCache.getAsCachedSingleton(PredictionContext.EMPTY_LOCAL, 999); // warm
+		// Use a custom parent whose calculateHashCode(parent, 55) == arrBHash? Even simpler: pass collidingSing via getChild? No, getAsCachedArray hashes directly:
+		// Find a returnState rs whose SingletonPredictionContext(EMPTY_LOCAL, rs).hashCode() has the same slot (not exact hashCode) -> exercises hash mismatch,
+		// and construct a SingletonPredictionContext with exact hashCode == arrBHash via a custom parent whose hashCode forces exact match?
+		// Better: ArrayPredictionContext hash of (fakeParentWithTargetHash, 10) vs Singleton(EMPTY_LOCAL, 10):
+		int sing10Hash = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 10).hashCode();
+		colCache.getAsCachedSingleton(PredictionContext.EMPTY_LOCAL, 10); // inserts Singleton with hash sing10Hash!
+		// Find a 2-element ArrayPredictionContext whose calculateHashCode equals sing10Hash? Too rare; instead verify matching & non-matching Array parts!
+		assertSame(cachedArrA, colCache.getAsCachedArray(new PredictionContext[] { copyParent, s1 }, new int[] { 10, 20 }, 2));
+		org.junit.Assert.assertNotNull(collidingSing);
+	}
 }

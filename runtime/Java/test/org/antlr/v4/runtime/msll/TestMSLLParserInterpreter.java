@@ -25,14 +25,20 @@ import org.antlr.v4.runtime.atn.BlockEndState;
 import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.LoopEndState;
+import org.antlr.v4.runtime.atn.NotSetTransition;
 import org.antlr.v4.runtime.atn.PrecedencePredicateTransition;
 import org.antlr.v4.runtime.atn.PredicateTransition;
+import org.antlr.v4.runtime.atn.RangeTransition;
 import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.atn.StarBlockStartState;
 import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.StarLoopbackState;
+import org.antlr.v4.runtime.atn.Transition;
+import org.antlr.v4.runtime.atn.WildcardTransition;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.tree.PureSemanticSpec;
 import org.junit.Test;
 
@@ -1266,5 +1272,373 @@ public class TestMSLLParserInterpreter {
 		MSLLResult<Void> capRes = capInterp.parse(0);
 		assertTrue(capRes.isTruncated());
 		assertFalse(capRes.isSuccess());
+	}
+
+	@Test
+	public void testMsllEventArenaCompleteSpineCollisionsAndMaterializeEdgeCases() {
+		MsllEventArena arena = new MsllEventArena();
+		arena.reset();
+
+		// Empty spine hashes and precedence
+		assertEquals(0, arena.callSpineHash(-1));
+		assertEquals(0, arena.precSpineHash(-1));
+		assertEquals(0, arena.currentPrecedence(-1));
+
+		// callSpinesEqual hash-collision tests differentiating each of the 3 frame fields:
+		// spineHash = ((parentHash * 31 + returnState) * 31 + meta) * 31 + invokingState
+		// 1. Different returnState (off+1), identical hash (961):
+		int retDiffA = arena.pushCallFrame(-1, 1, 0, false, 0);
+		int retDiffB = arena.pushCallFrame(-1, 0, 31, false, 0);
+		assertEquals(arena.callSpineHash(retDiffA), arena.callSpineHash(retDiffB));
+		assertFalse(arena.callSpinesEqual(retDiffA, retDiffB));
+
+		// 2. Identical returnState & meta, different invokingState (off+3), identical hash:
+		//    pA hash = 0, pB hash = 1 -> delta in parentHash*31^3 = 29791
+		int pA = arena.pushCallFrame(-1, 0, 0, false, 0);
+		int pB = arena.pushCallFrame(-1, 0, 0, false, 1);
+		int invDiffA = arena.pushCallFrame(pA, 5, 2, false, 29791);
+		int invDiffB = arena.pushCallFrame(pB, 5, 2, false, 0);
+		assertEquals(arena.callSpineHash(invDiffA), arena.callSpineHash(invDiffB));
+		assertFalse(arena.callSpinesEqual(invDiffA, invDiffB));
+
+		// precSpinesEqual hash-collision with matching top precedence and different spine lengths
+		// so the while(a != b) loop advances until one head hits -1 (covers both a < 0 and b < 0):
+		int precZero = arena.pushPrecFrame(-1, 0);       // hash = 0
+		int precLen2 = arena.pushPrecFrame(precZero, 5); // hash = 0*31 + 5 = 5, top = 5
+		int precLen1 = arena.pushPrecFrame(-1, 5);       // hash = 5, top = 5
+		assertEquals(arena.precSpineHash(precLen2), arena.precSpineHash(precLen1));
+		assertFalse(arena.precSpinesEqual(precLen2, precLen1));
+		assertFalse(arena.precSpinesEqual(precLen1, precLen2));
+
+		// materializeTree defensive cur == null / unknown event kind / duplicate SET_ALT / null lastConsumed paths
+		List<Token> toks = Collections.<Token>singletonList(new CommonToken(T_A, "a"));
+		int evt = -1;
+		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_CONSUME_TOKEN, 0, T_A); // cur == null
+		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_SET_ALT, 1, 0);         // cur == null
+		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_EXIT_RULE, 0, 0);       // cur == null
+		evt = arena.appendTreeEvent(evt, 7, 0, 0);                                  // unknown kind -> default
+		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_PUSH_REC_RULE, 0, -1);  // cur == null -> creates cur
+		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_EXIT_RULE, 0, 0);       // exits rec -> sets root
+		ParserRuleContext orphanRoot = arena.materializeTree(evt, toks);
+		assertNotNull(orphanRoot);
+		assertEquals(0, orphanRoot.getRuleIndex());
+
+		// EVT_SET_ALT does not overwrite an already-set alt number, and EVT_PUSH_REC_RULE with
+		// lastConsumed == null works for both root (parent == null) and nested child (parent != null)
+		int evt2 = -1;
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_ENTER_RULE, 0, -1);
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_SET_ALT, 2, 0);
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_SET_ALT, 5, 0); // already set -> ignored
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_ENTER_RULE, 1, 3);
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_PUSH_REC_RULE, 1, 3); // parent != null, lastConsumed == null
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_UNROLL_REC, 1, 0);
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_PUSH_REC_RULE, 0, -1); // parent == null, lastConsumed == null
+		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_UNROLL_REC, 0, 0);
+		ParserRuleContext recRoot = arena.materializeTree(evt2, Collections.<Token>emptyList());
+		assertNotNull(recRoot);
+		assertEquals(0, recRoot.getRuleIndex());
+		assertEquals(1, recRoot.getChildCount());
+		ParserRuleContext innerOriginal = (ParserRuleContext) recRoot.getChild(0);
+		assertEquals(0, innerOriginal.getRuleIndex());
+		assertEquals(1, innerOriginal.getChildCount());
+		assertEquals(1, ((ParserRuleContext) innerOriginal.getChild(0)).getRuleIndex());
+	}
+
+	@Test
+	public void testMsllFullBranchCoverageStarLoopEmptySpineCyclesSetsAndEdgeCases() {
+		// 1. maxTokenType <= 0 (null static summary) + multi-alt fork fallback
+		ATN noSummaryAtn = new ATN(ATNType.PARSER, -1);
+		RuleStartState nsStart = new RuleStartState(); nsStart.ruleIndex = 0;
+		RuleStopState nsStop = new RuleStopState(); nsStop.ruleIndex = 0; nsStart.stopState = nsStop;
+		BasicBlockStartState nsDec = new BasicBlockStartState(); nsDec.ruleIndex = 0;
+		BlockEndState nsEnd = new BlockEndState(); nsEnd.ruleIndex = 0; nsDec.endState = nsEnd;
+		BasicState nsA1 = new BasicState(); nsA1.ruleIndex = 0;
+		BasicState nsA2 = new BasicState(); nsA2.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { nsStart, nsStop, nsDec, nsEnd, nsA1, nsA2 }) {
+			noSummaryAtn.addState(st);
+		}
+		noSummaryAtn.ruleToStartState = new RuleStartState[] { nsStart };
+		noSummaryAtn.ruleToStopState = new RuleStopState[] { nsStop };
+		noSummaryAtn.defineDecisionState(nsDec);
+		nsStart.addTransition(new EpsilonTransition(nsDec));
+		nsDec.addTransition(new EpsilonTransition(nsA1));
+		nsDec.addTransition(new EpsilonTransition(nsA2));
+		nsA1.addTransition(new AtomTransition(nsEnd, T_A));
+		nsA2.addTransition(new AtomTransition(nsEnd, T_B));
+		nsEnd.addTransition(new EpsilonTransition(nsStop));
+		assertNull(noSummaryAtn.getStaticSummary());
+
+		CommonTokenStream nsIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_B, "b"))));
+		MSLLResult<Void> nsRes = new MSLLParserInterpreter("NoSum.g4", VOCAB,
+			Collections.singletonList("s"), noSummaryAtn, nsIn).parse(0);
+		assertTrue(nsRes.isSuccess());
+		assertEquals("(s b)", nsRes.getTrees().get(0).toStringTree(Collections.singletonList("s")));
+
+		// 2. Non-precedence StarLoopEntryState (s : A* ;) exercises precedenceRuleDecision == false
+		ATN starAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState slStart = new RuleStartState(); slStart.ruleIndex = 0;
+		RuleStopState slStop = new RuleStopState(); slStop.ruleIndex = 0; slStart.stopState = slStop;
+		StarLoopEntryState slEntry = new StarLoopEntryState(); slEntry.ruleIndex = 0; slEntry.precedenceRuleDecision = false;
+		StarBlockStartState slBlk = new StarBlockStartState(); slBlk.ruleIndex = 0;
+		BlockEndState slBlkEnd = new BlockEndState(); slBlkEnd.ruleIndex = 0; slBlk.endState = slBlkEnd;
+		StarLoopbackState slBack = new StarLoopbackState(); slBack.ruleIndex = 0;
+		LoopEndState slLoopEnd = new LoopEndState(); slLoopEnd.ruleIndex = 0; slLoopEnd.loopBackState = slBack;
+		slEntry.loopBackState = slBack;
+		for (ATNState st : new ATNState[] { slStart, slStop, slEntry, slBlk, slBlkEnd, slBack, slLoopEnd }) {
+			starAtn.addState(st);
+		}
+		starAtn.ruleToStartState = new RuleStartState[] { slStart };
+		starAtn.ruleToStopState = new RuleStopState[] { slStop };
+		starAtn.defineDecisionState(slEntry);
+		slStart.addTransition(new EpsilonTransition(slEntry));
+		slEntry.addTransition(new EpsilonTransition(slBlk));
+		slEntry.addTransition(new EpsilonTransition(slLoopEnd));
+		slBlk.addTransition(new AtomTransition(slBlkEnd, T_A));
+		slBlkEnd.addTransition(new EpsilonTransition(slBack));
+		slBack.addTransition(new EpsilonTransition(slEntry));
+		slLoopEnd.addTransition(new EpsilonTransition(slStop));
+		finalizeAtn(starAtn);
+
+		CommonTokenStream slIn = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(T_A, "a"))));
+		MSLLResult<Void> slRes = new MSLLParserInterpreter("Star.g4", VOCAB,
+			Collections.singletonList("s"), starAtn, slIn).parse(0);
+		assertTrue(slRes.isSuccess());
+		assertEquals("(s a a)", slRes.getTrees().get(0).toStringTree(Collections.singletonList("s")));
+
+		// 3. cloneSpine with null spine AND with non-null empty spine:
+		//    r0 : A emptyRule (B C | B A) ; emptyRule : ;
+		ATN spineAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState sp0 = new RuleStartState(); sp0.ruleIndex = 0;
+		RuleStopState sp0Stop = new RuleStopState(); sp0Stop.ruleIndex = 0; sp0.stopState = sp0Stop;
+		RuleStartState sp1 = new RuleStartState(); sp1.ruleIndex = 1;
+		RuleStopState sp1Stop = new RuleStopState(); sp1Stop.ruleIndex = 1; sp1.stopState = sp1Stop;
+		BasicState afterA = new BasicState(); afterA.ruleIndex = 0;
+		BasicBlockStartState spDec = new BasicBlockStartState(); spDec.ruleIndex = 0;
+		BlockEndState spEnd = new BlockEndState(); spEnd.ruleIndex = 0; spDec.endState = spEnd;
+		BasicState spB1 = new BasicState(); spB1.ruleIndex = 0;
+		BasicState spC1 = new BasicState(); spC1.ruleIndex = 0;
+		BasicState spB2 = new BasicState(); spB2.ruleIndex = 0;
+		BasicState spA2 = new BasicState(); spA2.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { sp0, sp0Stop, sp1, sp1Stop, afterA, spDec, spEnd, spB1, spC1, spB2, spA2 }) {
+			spineAtn.addState(st);
+		}
+		spineAtn.ruleToStartState = new RuleStartState[] { sp0, sp1 };
+		spineAtn.ruleToStopState = new RuleStopState[] { sp0Stop, sp1Stop };
+		spineAtn.defineDecisionState(spDec);
+		sp0.addTransition(new AtomTransition(afterA, T_A));
+		afterA.addTransition(new RuleTransition(sp1, 1, 0, spDec));
+		sp1.addTransition(new EpsilonTransition(sp1Stop));
+		spDec.addTransition(new EpsilonTransition(spB1));
+		spDec.addTransition(new EpsilonTransition(spB2));
+		spB1.addTransition(new AtomTransition(spC1, T_B));
+		spC1.addTransition(new AtomTransition(spEnd, T_C));
+		spB2.addTransition(new AtomTransition(spA2, T_B));
+		spA2.addTransition(new AtomTransition(spEnd, T_A));
+		spEnd.addTransition(new EpsilonTransition(sp0Stop));
+		finalizeAtn(spineAtn);
+
+		CommonTokenStream spIn = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(T_B, "b"), new CommonToken(T_C, "c"))));
+		MSLLResult<Void> spRes = new MSLLParserInterpreter("EmptySpine.g4", VOCAB,
+			Arrays.asList("r0", "empty"), spineAtn, spIn).parse(0);
+		assertTrue(spRes.isSuccess());
+		assertEquals("(r0 a empty b c)", spRes.getTrees().get(0).toStringTree(Arrays.asList("r0", "empty")));
+
+		// 4. Epsilon self-loop hits ffHops cap (L353) AND main-loop stepMerge duplicate prune (L362);
+		//    dead-end state with 0 transitions hits nTrans == 0 (L373)
+		ATN cycAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState cStart = new RuleStartState(); cStart.ruleIndex = 0;
+		RuleStopState cStop = new RuleStopState(); cStop.ruleIndex = 0; cStart.stopState = cStop;
+		BasicBlockStartState cDec = new BasicBlockStartState(); cDec.ruleIndex = 0;
+		BlockEndState cEnd = new BlockEndState(); cEnd.ruleIndex = 0; cDec.endState = cEnd;
+		BasicState epsLoop = new BasicState(); epsLoop.ruleIndex = 0;
+		BasicState deadEnd = new BasicState(); deadEnd.ruleIndex = 0;
+		BasicState goodA = new BasicState(); goodA.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { cStart, cStop, cDec, cEnd, epsLoop, deadEnd, goodA }) {
+			cycAtn.addState(st);
+		}
+		cycAtn.ruleToStartState = new RuleStartState[] { cStart };
+		cycAtn.ruleToStopState = new RuleStopState[] { cStop };
+		cycAtn.defineDecisionState(cDec);
+		cStart.addTransition(new EpsilonTransition(cDec));
+		cDec.addTransition(new EpsilonTransition(epsLoop));
+		cDec.addTransition(new EpsilonTransition(deadEnd));
+		cDec.addTransition(new EpsilonTransition(goodA));
+		epsLoop.addTransition(new EpsilonTransition(epsLoop)); // pure self-loop
+		// deadEnd intentionally has 0 transitions
+		goodA.addTransition(new AtomTransition(cEnd, T_A));
+		cEnd.addTransition(new EpsilonTransition(cStop));
+		// Build with no summary so cDec forks all 3 alternatives directly
+		ATN cycNoSum = new ATN(ATNType.PARSER, -1);
+		for (ATNState st : new ATNState[] { cStart, cStop, cDec, cEnd, epsLoop, deadEnd, goodA }) {
+			st.stateNumber = ATNState.INVALID_STATE_NUMBER;
+			cycNoSum.addState(st);
+		}
+		cycNoSum.ruleToStartState = new RuleStartState[] { cStart };
+		cycNoSum.ruleToStopState = new RuleStopState[] { cStop };
+		cDec.decision = -1;
+		cycNoSum.defineDecisionState(cDec);
+
+		CommonTokenStream cycIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<Void> cycRes = new MSLLParserInterpreter("CycDead.g4", VOCAB,
+			Collections.singletonList("s"), cycNoSum, cycIn).parse(0);
+		assertTrue("Epsilon cycle and dead-end branches must terminate cleanly while valid alt succeeds", cycRes.isSuccess());
+		assertEquals("(s a)", cycRes.getTrees().get(0).toStringTree(Collections.singletonList("s")));
+
+		// 5. Direct PrecedencePredicateTransition on a decision state that PASSES during fork (reqPrec >= curPrec)
+		ATN precForkAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState pfStart = new RuleStartState(); pfStart.ruleIndex = 0; pfStart.isPrecedenceRule = true;
+		RuleStopState pfStop = new RuleStopState(); pfStop.ruleIndex = 0; pfStart.stopState = pfStop;
+		BasicBlockStartState pfDec = new BasicBlockStartState(); pfDec.ruleIndex = 0;
+		BlockEndState pfEnd = new BlockEndState(); pfEnd.ruleIndex = 0; pfDec.endState = pfEnd;
+		BasicState pfAlt1 = new BasicState(); pfAlt1.ruleIndex = 0;
+		BasicState pfAlt2 = new BasicState(); pfAlt2.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { pfStart, pfStop, pfDec, pfEnd, pfAlt1, pfAlt2 }) {
+			precForkAtn.addState(st);
+		}
+		precForkAtn.ruleToStartState = new RuleStartState[] { pfStart };
+		precForkAtn.ruleToStopState = new RuleStopState[] { pfStop };
+		precForkAtn.defineDecisionState(pfDec);
+		pfStart.addTransition(new EpsilonTransition(pfDec));
+		pfDec.addTransition(new PrecedencePredicateTransition(pfAlt1, 2)); // 2 >= 0 -> passes during fork!
+		pfDec.addTransition(new EpsilonTransition(pfAlt2));
+		pfAlt1.addTransition(new AtomTransition(pfEnd, T_A));
+		pfAlt2.addTransition(new AtomTransition(pfEnd, T_A));
+		pfEnd.addTransition(new EpsilonTransition(pfStop));
+		finalizeAtn(precForkAtn);
+
+		CommonTokenStream pfIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<Void> pfRes = new MSLLParserInterpreter("PrecPassFork.g4", VOCAB,
+			Collections.singletonList("e"), precForkAtn, pfIn).parse(0);
+		assertTrue(pfRes.isSuccess());
+		assertTrue(pfRes.isAmbiguous());
+		assertEquals(2, pfRes.getTrees().size());
+
+		// 6. edgeMayPassPrecedence: null target, empty StarBlockStartState (n == 0), nested StarBlock (inspectStarBlock == false)
+		BasicState dummy = new BasicState();
+		EpsilonTransition nullTargetTr = new EpsilonTransition(dummy);
+		nullTargetTr.target = null;
+		assertTrue(MSLLParserInterpreter.edgeMayPassPrecedence(nullTargetTr, 5, 10, true));
+
+		StarBlockStartState emptyStar = new StarBlockStartState();
+		assertTrue(MSLLParserInterpreter.edgeMayPassPrecedence(new EpsilonTransition(emptyStar), 5, 10, true));
+
+		StarBlockStartState outerStar = new StarBlockStartState();
+		StarBlockStartState innerStar = new StarBlockStartState();
+		innerStar.addTransition(new PrecedencePredicateTransition(dummy, 1));
+		innerStar.addTransition(new PrecedencePredicateTransition(dummy, 2));
+		outerStar.addTransition(new EpsilonTransition(innerStar));
+		outerStar.addTransition(new PrecedencePredicateTransition(dummy, 1));
+		assertTrue("Nested StarBlock with inspectStarBlock=false conservatively returns true",
+			MSLLParserInterpreter.edgeMayPassPrecedence(new EpsilonTransition(outerStar), 5, 10, true));
+
+		// 7. expandEofCompletions ignores non-epsilon/non-rule/non-pred/non-prec AtomTransition after EOF
+		ATN eofAtomAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState eaStart = new RuleStartState(); eaStart.ruleIndex = 0;
+		RuleStopState eaStop = new RuleStopState(); eaStop.ruleIndex = 0; eaStart.stopState = eaStop;
+		BasicState eaAfterA = new BasicState(); eaAfterA.ruleIndex = 0;
+		BasicState eaAfterEof = new BasicState(); eaAfterEof.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { eaStart, eaStop, eaAfterA, eaAfterEof }) {
+			eofAtomAtn.addState(st);
+		}
+		eofAtomAtn.ruleToStartState = new RuleStartState[] { eaStart };
+		eofAtomAtn.ruleToStopState = new RuleStopState[] { eaStop };
+		eaStart.addTransition(new AtomTransition(eaAfterA, T_A));
+		eaAfterA.addTransition(new AtomTransition(eaAfterEof, Token.EOF));
+		eaAfterEof.addTransition(new AtomTransition(eaStop, T_B)); // neither RULE/EPS/ACT/PRED/PREC -> ignored
+		eaAfterEof.addTransition(new EpsilonTransition(eaStop));
+		finalizeAtn(eofAtomAtn);
+
+		CommonTokenStream eaIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<Void> eaRes = new MSLLParserInterpreter("EofAtom.g4", VOCAB,
+			Collections.singletonList("s"), eofAtomAtn, eaIn).parse(0);
+		assertTrue(eaRes.isSuccess());
+
+		// 8. dispatchTransition: SET, RANGE, NOT_SET, WILDCARD (match, non-EOF mismatch, EOF mismatch) + unknown default
+		ATN setAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState stStart = new RuleStartState(); stStart.ruleIndex = 0;
+		RuleStopState stStop = new RuleStopState(); stStop.ruleIndex = 0; stStart.stopState = stStop;
+		BasicState st1 = new BasicState(); st1.ruleIndex = 0;
+		BasicState st2 = new BasicState(); st2.ruleIndex = 0;
+		BasicState st3 = new BasicState(); st3.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { stStart, stStop, st1, st2, st3 }) {
+			setAtn.addState(st);
+		}
+		setAtn.ruleToStartState = new RuleStartState[] { stStart };
+		setAtn.ruleToStopState = new RuleStopState[] { stStop };
+		stStart.addTransition(new SetTransition(st1, IntervalSet.of(T_A, T_B)));
+		st1.addTransition(new RangeTransition(st2, T_B, T_C));
+		st2.addTransition(new NotSetTransition(st3, IntervalSet.of(T_A)));
+		st3.addTransition(new WildcardTransition(stStop));
+		finalizeAtn(setAtn);
+
+		// Matching all 4 set/range/not-set/wildcard transitions
+		CommonTokenStream setOkIn = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(T_B, "b"),
+			new CommonToken(T_C, "c"), new CommonToken(T_INT, "9"))));
+		MSLLResult<Void> setOk = new MSLLParserInterpreter("Set.g4", VOCAB,
+			Collections.singletonList("s"), setAtn, setOkIn).parse(0);
+		assertTrue(setOk.isSuccess());
+		assertEquals("(s a b c 9)", setOk.getTrees().get(0).toStringTree(Collections.singletonList("s")));
+
+		// Non-EOF mismatch on SetTransition (T_PLUS not in {T_A, T_B})
+		CommonTokenStream setMisIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_PLUS, "+"))));
+		MSLLResult<Void> setMis = new MSLLParserInterpreter("Set.g4", VOCAB,
+			Collections.singletonList("s"), setAtn, setMisIn).parse(0);
+		assertFalse(setMis.isSuccess());
+		assertTrue(setMis.getFarthestDeathTrace().getReason().contains("set/wildcard"));
+
+		// EOF mismatch on SetTransition (empty stream)
+		CommonTokenStream setEofIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		MSLLResult<Void> setEof = new MSLLParserInterpreter("Set.g4", VOCAB,
+			Collections.singletonList("s"), setAtn, setEofIn).parse(0);
+		assertFalse(setEof.isSuccess());
+
+		// Unknown transition serialization type hits dispatchTransition default branch cleanly
+		ATN unkAtn = new ATN(ATNType.PARSER, -1);
+		RuleStartState uStart = new RuleStartState(); uStart.ruleIndex = 0;
+		RuleStopState uStop = new RuleStopState(); uStop.ruleIndex = 0; uStart.stopState = uStop;
+		unkAtn.addState(uStart);
+		unkAtn.addState(uStop);
+		unkAtn.ruleToStartState = new RuleStartState[] { uStart };
+		unkAtn.ruleToStopState = new RuleStopState[] { uStop };
+		uStart.addTransition(new Transition(uStop) {
+			@Override public int getSerializationType() { return 99; }
+			@Override public boolean matches(int symbol, int minVocabSymbol, int maxVocabSymbol) { return false; }
+		});
+		CommonTokenStream unkIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		MSLLResult<Void> unkRes = new MSLLParserInterpreter("Unk.g4", VOCAB,
+			Collections.singletonList("s"), unkAtn, unkIn).parse(0);
+		assertFalse(unkRes.isSuccess());
+
+		// 9. parseAndEvaluate on empty rule (0 children -> Collections.emptyList() branch in evaluatePureTree)
+		ATN emptyEvalAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState eeStart = new RuleStartState(); eeStart.ruleIndex = 0;
+		RuleStopState eeStop = new RuleStopState(); eeStop.ruleIndex = 0; eeStart.stopState = eeStop;
+		emptyEvalAtn.addState(eeStart);
+		emptyEvalAtn.addState(eeStop);
+		emptyEvalAtn.ruleToStartState = new RuleStartState[] { eeStart };
+		emptyEvalAtn.ruleToStopState = new RuleStopState[] { eeStop };
+		eeStart.addTransition(new EpsilonTransition(eeStop));
+		finalizeAtn(emptyEvalAtn);
+
+		CommonTokenStream eeIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		MSLLResult<String> eeRes = new MSLLParserInterpreter("EmptyEval.g4", VOCAB,
+			Collections.singletonList("s"), emptyEvalAtn, eeIn).parseAndEvaluate(0, new PureSemanticSpec<String>() {
+				@Override public String onTerminal(Token token) { return token.getText(); }
+				@Override public String reduceAlt(int r, int alt, List<String> vals, List<Token> toks) {
+					assertTrue(vals.isEmpty());
+					assertTrue(toks.isEmpty());
+					return "EMPTY";
+				}
+			});
+		assertTrue(eeRes.isSuccess());
+		assertEquals(Collections.singletonList("EMPTY"), eeRes.getValues());
 	}
 }

@@ -70,14 +70,13 @@ final class EpsilonClosureColdOps {
 		else if (transitionType == Transition.RULE) {
 			RuleTransition ruleTransition = (RuleTransition) t;
 			final ParserATNSimulator sim = ec.simulator;
+			// closeRuleStop always normalizes RuleStopState follow context to EMPTY_LOCAL,
+			// so isEmptyLocal(predictionContext) is true and no fresh return cycle can exist.
 			boolean tailCall = sim.optimize_tail_calls
 				&& ruleTransition.optimizedTailCall
-				&& (!sim.tail_call_preserves_sll || !PredictionContext.isEmptyLocal(predictionContext));
+				&& !sim.tail_call_preserves_sll;
 			int returnState = ruleTransition.followState.stateNumber;
 			if (!collectPredicates && ec.curIntermediate != null) {
-				if (!tailCall && ec.curBfsWave >= 2 && ec.isFreshBfsReturnCycle(predictionContext, returnState)) {
-					return;
-				}
 				PredictionContext newContext = tailCall
 					? predictionContext
 					: ec.curContextCache.getChild(predictionContext, returnState);

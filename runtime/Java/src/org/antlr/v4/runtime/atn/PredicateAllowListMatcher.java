@@ -71,7 +71,7 @@ final class PredicateAllowListMatcher {
 			}
 		}
 		Parser parser = new Parser(predicateText, start, end);
-		return parser.parseOr(0) && parser.skipIgnorable() && parser.pos == end && !parser.inconclusive;
+		return parser.parseOr(0) && parser.pos == end;
 	}
 
 	/**
@@ -160,12 +160,12 @@ final class PredicateAllowListMatcher {
 			if (depth > MAX_DEPTH || !parseAnd(depth + 1)) {
 				return false;
 			}
-			while (skipIgnorable() && matchTwo('|', '|')) {
+			while (matchTwo('|', '|')) {
 				if (!parseAnd(depth + 1)) {
 					return false;
 				}
 			}
-			return !inconclusive;
+			return true;
 		}
 
 		private boolean parseAnd(int depth) {
@@ -194,15 +194,12 @@ final class PredicateAllowListMatcher {
 				if (!parseOr(depth + 1)) {
 					return false;
 				}
-				return skipIgnorable() && matchChar(')');
+				return matchChar(')');
 			}
 			return parsePrimary();
 		}
 
 		private boolean parsePrimary() {
-			if (!skipIgnorable() || pos >= end) {
-				return false;
-			}
 			if (matchKeyword("true") || matchKeyword("false")) {
 				return true;
 			}

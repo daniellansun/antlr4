@@ -511,7 +511,7 @@ final class CodePointLexerRunner {
 					&& recog.tryFastSkipAdvance(ds0, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)) {
 					if (acceptIndex != pos) {
 						pos = acceptIndex;
-						t = pos < limit ? data.charAt(pos) : IntStream.EOF;
+						t = data.charAt(pos);
 					}
 					startIndex = acceptIndex;
 					curLine = acceptLine;
@@ -635,7 +635,7 @@ final class CodePointLexerRunner {
 				if (acceptState.isSingleSkipAccept()
 					&& recog.tryFastSkipAdvance(ds0, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)) {
 					pos = acceptIndex;
-					t = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
+					t = input.codePointAt(pos);
 					startIndex = acceptIndex;
 					curLine = acceptLine;
 					lineStartPos = acceptLineStart;

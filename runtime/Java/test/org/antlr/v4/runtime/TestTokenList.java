@@ -217,4 +217,108 @@ public class TestTokenList {
 		purePackedBig.appendFast(tok(7, "reused"));
 		assertEquals("reused", purePackedBig.get(0).getText());
 	}
+
+	@Test
+	public void testPackedOverflowBoundariesDirectoryDoublingAndRemove() {
+		CharStream cs1 = CharStreams.fromString("alpha beta");
+		CharStream cs2 = CharStreams.fromString("gamma delta");
+		org.antlr.v4.runtime.misc.Tuple2<TokenSource, CharStream> src1 =
+			org.antlr.v4.runtime.misc.Tuple.<TokenSource, CharStream>create(null, cs1);
+		org.antlr.v4.runtime.misc.Tuple2<TokenSource, CharStream> src2 =
+			org.antlr.v4.runtime.misc.Tuple.<TokenSource, CharStream>create(null, cs2);
+
+		// 1. All canPack overflow/mismatch conditions fall back to CommonToken (with & without textOverride)
+		TokenList list = new TokenList();
+		assertFalse(list.hasPackedChunkMetadata(0)); // packedDeltaChunks == null
+		// Valid max/min packed boundaries
+		list.appendPacked(src1, -1, 0, 0, 0, 0, 0, null);
+		list.appendPacked(src1, 65533, 0xFFFF, 0, 4, 0xFFFFF, 0xFFF, null);
+		assertTrue(list.packedMode);
+		assertEquals(-1, list.typeAtFast(0));
+		assertEquals(65533, list.typeAtFast(1));
+		assertEquals(0xFFFF, list.channelAtFast(1));
+		assertEquals(0xFFFFF, list.get(1).getLine());
+		assertEquals(0xFFF, list.get(1).getCharPositionInLine());
+
+		// Each individual canPack failure branch while packedMode == true:
+		list.appendPacked(src2, 1, 0, 0, 4, 1, 0, null);            // sourcePair != packedSource, textOverride == null
+		list.appendPacked(src1, -2, 0, 0, 4, 1, 0, null);           // type < -1
+		list.appendPacked(src1, 65534, 0, 0, 4, 1, 0, null);        // type > 65533
+		list.appendPacked(src1, 1, -1, 0, 4, 1, 0, null);           // channel < 0
+		list.appendPacked(src1, 1, 0x10000, 0, 4, 1, 0, null);      // channel > 0xFFFF
+		list.appendPacked(src1, 1, 0, 0, 4, -1, 0, null);           // line < 0
+		list.appendPacked(src1, 1, 0, 0, 4, 0x100000, 0, null);     // line > 0xFFFFF
+		list.appendPacked(src1, 1, 0, 0, 4, 1, -1, null);           // charPos < 0
+		list.appendPacked(src1, 1, 0, 0, 4, 1, 0x1000, null);       // charPos > 0xFFF
+		list.appendPacked(src1, 1, 0, 0, 4, 1, 0, "override");      // textOverride != null while packedMode == true
+		assertEquals(12, list.size());
+		assertEquals("gamma", list.get(2).getText());
+		assertEquals(-2, list.get(3).getType());
+		assertEquals(65534, list.get(4).getType());
+		assertEquals(-1, list.get(5).getChannel());
+		assertEquals(0x10000, list.get(6).getChannel());
+		assertEquals(-1, list.get(7).getLine());
+		assertEquals(0x100000, list.get(8).getLine());
+		assertEquals(-1, list.get(9).getCharPositionInLine());
+		assertEquals(0x1000, list.get(10).getCharPositionInLine());
+		assertEquals("override", list.get(11).getText());
+
+		// hasPackedChunkMetadata boundary guards
+		assertFalse(list.hasPackedChunkMetadata(-1));
+		assertFalse(list.hasPackedChunkMetadata(999));
+		assertTrue(list.hasPackedChunkMetadata(0));
+		assertFalse(list.hasPackedChunkMetadata(1));
+
+		// 2. Exact INITIAL_CHUNK_DIR * CHUNK_SIZE (1024) object tokens followed by first packed token -> ensureDeltaChunk while loop doubles dirLen
+		TokenList objThenPacked = new TokenList();
+		for (int i = 0; i < TokenList.CHUNK_SIZE * 4; i++) {
+			objThenPacked.appendFast(tok(1, "o" + i));
+		}
+		objThenPacked.appendPacked(src1, 2, 0, 0, 4, 1, 0, null);
+		assertTrue(objThenPacked.packedMode);
+		assertTrue(objThenPacked.hasPackedChunkMetadata(4));
+		assertEquals("alpha", objThenPacked.get(TokenList.CHUNK_SIZE * 4).getText());
+
+		// 3. Exact INITIAL_CHUNK_DIR * CHUNK_SIZE (1024) packed tokens followed by first object token -> growTokenChunks while loop doubles dirLen
+		TokenList packedThenObj = new TokenList();
+		for (int i = 0; i < TokenList.CHUNK_SIZE * 4; i++) {
+			packedThenObj.appendPacked(src1, 1, 0, 0, 4, 1, 0, null);
+		}
+		CommonToken tailObj = tok(9, "tailObj");
+		packedThenObj.appendFast(tailObj);
+		org.junit.Assert.assertSame(tailObj, packedThenObj.get(TokenList.CHUNK_SIZE * 4));
+
+		// 4. getExistingObject when chunks.length < chunkIndex (c >= dir.length) returns null without throwing
+		TokenList sparseDir = new TokenList();
+		for (int i = 0; i < TokenList.CHUNK_SIZE; i++) {
+			sparseDir.appendPacked(src1, 1, 0, 0, 4, 1, 0, null);
+		}
+		assertEquals("alpha", sparseDir.get(0).getText()); // initializes chunks with INITIAL_CHUNK_DIR == 4
+		for (int i = 0; i < TokenList.CHUNK_SIZE * 4; i++) {
+			sparseDir.appendPacked(src1, 1, 0, 0, 4, 1, 0, null);
+		}
+		// Chunk 4 is packed, chunks directory still has length 4
+		org.junit.Assert.assertNull(sparseDir.getExistingObject(TokenList.CHUNK_SIZE * 4));
+
+		// 5. add(null) & add(size, null) in object mode (!packedMode), plus add(nonNull) & remove(0) in packed mode
+		TokenList objNulls = new TokenList();
+		assertTrue(objNulls.add(null));
+		objNulls.add(objNulls.size(), null);
+		assertFalse(objNulls.packedMode);
+		assertEquals(2, objNulls.size());
+		org.junit.Assert.assertNull(objNulls.get(0));
+		org.junit.Assert.assertNull(objNulls.get(1));
+
+		TokenList packedOps = new TokenList();
+		packedOps.appendPacked(src1, 1, 0, 0, 4, 1, 0, null);
+		assertTrue(packedOps.add(tok(2, "keepPacked1")));
+		packedOps.add(packedOps.size(), tok(3, "keepPacked2"));
+		assertTrue("Non-null add at tail must preserve packedMode", packedOps.packedMode);
+		Token removed = packedOps.remove(0);
+		assertEquals("alpha", removed.getText());
+		assertFalse("remove() in packed mode must demote to object mode", packedOps.packedMode);
+		assertEquals(2, packedOps.size());
+		assertEquals("keepPacked1", packedOps.get(0).getText());
+		assertEquals("keepPacked2", packedOps.get(1).getText());
+	}
 }

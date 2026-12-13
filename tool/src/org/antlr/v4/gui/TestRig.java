@@ -6,6 +6,7 @@
 
 package org.antlr.v4.gui;
 
+import org.antlr.v4.Tool;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonToken;
@@ -23,6 +24,7 @@ import org.antlr.v4.runtime.msll.MSLLParserInterpreter;
 import org.antlr.v4.runtime.msll.MSLLResult;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
+import org.antlr.v4.tool.ast.GrammarRootAST;
 
 import javax.print.PrintException;
 
@@ -190,11 +192,15 @@ public class TestRig {
 	}
 
 	private void processMsllGrammarFile() throws IOException {
-		Grammar g = Grammar.load(grammarName);
-		if (g == null) {
+		Tool antlr = new Tool();
+		GrammarRootAST ast = antlr.parseGrammar(grammarName);
+		if (ast == null) {
 			System.err.println("Can't load grammar " + grammarName);
 			return;
 		}
+		Grammar g = antlr.createGrammar(ast);
+		g.fileName = grammarName;
+		antlr.process(g, false);
 		Rule startRule = g.getRule(startRuleName);
 		if (startRule == null && !startRuleName.equals(LEXER_START_RULE_NAME)) {
 			System.err.println("No rule " + startRuleName + " in grammar " + g.name);
@@ -219,7 +225,7 @@ public class TestRig {
 		tokens.fill();
 		if (showTokens) {
 			for (Token tok : tokens.getTokens()) {
-				System.out.println(tok instanceof CommonToken ? ((CommonToken) tok).toString(lexer) : tok.toString());
+				System.out.println(((CommonToken) tok).toString(lexer));
 			}
 		}
 		if (startRuleName.equals(LEXER_START_RULE_NAME)) {

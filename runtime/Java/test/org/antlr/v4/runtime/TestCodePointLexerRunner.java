@@ -836,4 +836,353 @@ public class TestCodePointLexerRunner {
 		st.initStaticAsciiSelfLoop(0L, 0L, false);
 		assertFalse(st.isAsciiSelfComplete());
 	}
+
+	private static final class NonWritableToken implements Token {
+		final int type;
+		final int channel;
+		final String text;
+		NonWritableToken(int type, int channel, String text) {
+			this.type = type;
+			this.channel = channel;
+			this.text = text;
+		}
+		@Override public String getText() { return text; }
+		@Override public int getType() { return type; }
+		@Override public int getLine() { return 1; }
+		@Override public int getCharPositionInLine() { return 0; }
+		@Override public int getChannel() { return channel; }
+		@Override public int getTokenIndex() { return -1; }
+		@Override public int getStartIndex() { return 0; }
+		@Override public int getStopIndex() { return 0; }
+		@Override public TokenSource getTokenSource() { return null; }
+		@Override public CharStream getInputStream() { return null; }
+	}
+
+	private static final TokenFactory NON_WRITABLE_FACTORY = new TokenFactory() {
+		@Override
+		public Token create(org.antlr.v4.runtime.misc.Tuple2<? extends TokenSource, CharStream> source,
+							int type, String text, int channel, int start, int stop, int line, int charPositionInLine) {
+			String resolved = text != null ? text
+				: (type == Token.EOF ? "<EOF>" : source.getItem2().getText(org.antlr.v4.runtime.misc.Interval.of(start, stop)));
+			return new NonWritableToken(type, channel, resolved);
+		}
+		@Override
+		public Token create(int type, String text) {
+			return new NonWritableToken(type, Token.DEFAULT_CHANNEL, text);
+		}
+	};
+
+	private static ATN buildRunnerCoverageAtn(boolean predicatedStart) {
+		// Rules:
+		//   0: ID   : 'a' -> type 1
+		//   1: WS   : ' ' -> channel(HIDDEN), type 2
+		//   2: EEOF : '!' -> channel(HIDDEN), type(EOF)
+		//   3: TXT  : '@' -> custom action setting _text = "override", type 4
+		ATN atn = new ATN(ATNType.LEXER, 4);
+		TokensStartState modeStart = new TokensStartState(); modeStart.ruleIndex = -1;
+		atn.addState(modeStart);
+
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0; RuleStopState e0 = new RuleStopState(); e0.ruleIndex = 0; r0.stopState = e0;
+		atn.addState(r0); atn.addState(e0);
+		r0.addTransition(new AtomTransition(e0, 'a'));
+
+		RuleStartState r1 = new RuleStartState(); r1.ruleIndex = 1; RuleStopState e1 = new RuleStopState(); e1.ruleIndex = 1; r1.stopState = e1;
+		BasicState m1 = new BasicState(); m1.ruleIndex = 1;
+		atn.addState(r1); atn.addState(m1); atn.addState(e1);
+		if (predicatedStart) {
+			BasicState p1 = new BasicState(); p1.ruleIndex = 1;
+			atn.addState(p1);
+			r1.addTransition(new PredicateTransition(p1, 1, 0, false));
+			p1.addTransition(new AtomTransition(m1, ' '));
+		}
+		else {
+			r1.addTransition(new AtomTransition(m1, ' '));
+		}
+		m1.addTransition(new ActionTransition(e1, 1, 0, false));
+
+		RuleStartState r2 = new RuleStartState(); r2.ruleIndex = 2; RuleStopState e2 = new RuleStopState(); e2.ruleIndex = 2; r2.stopState = e2;
+		BasicState m2a = new BasicState(); m2a.ruleIndex = 2;
+		BasicState m2b = new BasicState(); m2b.ruleIndex = 2;
+		atn.addState(r2); atn.addState(m2a); atn.addState(m2b); atn.addState(e2);
+		r2.addTransition(new AtomTransition(m2a, '!'));
+		m2a.addTransition(new ActionTransition(m2b, 2, 0, false)); // channel(HIDDEN)
+		m2b.addTransition(new ActionTransition(e2, 2, 1, false));  // type(EOF)
+
+		RuleStartState r3 = new RuleStartState(); r3.ruleIndex = 3; RuleStopState e3 = new RuleStopState(); e3.ruleIndex = 3; r3.stopState = e3;
+		BasicState m3 = new BasicState(); m3.ruleIndex = 3;
+		atn.addState(r3); atn.addState(m3); atn.addState(e3);
+		r3.addTransition(new AtomTransition(m3, '@'));
+		m3.addTransition(new ActionTransition(e3, 3, 2, false)); // custom action sets _text
+
+		modeStart.addTransition(new EpsilonTransition(r0));
+		modeStart.addTransition(new EpsilonTransition(r1));
+		modeStart.addTransition(new EpsilonTransition(r2));
+		modeStart.addTransition(new EpsilonTransition(r3));
+
+		atn.ruleToStartState = new RuleStartState[] { r0, r1, r2, r3 };
+		atn.ruleToStopState = new RuleStopState[] { e0, e1, e2, e3 };
+		atn.ruleToTokenType = new int[] { 1, 2, 3, 4 };
+		atn.lexerActions = new LexerAction[] {
+			new org.antlr.v4.runtime.atn.LexerChannelAction(Token.HIDDEN_CHANNEL),
+			new org.antlr.v4.runtime.atn.LexerTypeAction(Token.EOF),
+			new org.antlr.v4.runtime.atn.LexerCustomAction(3, 0)
+		};
+		atn.defineMode("DEFAULT_MODE", modeStart);
+		atn.clearDFA();
+		return atn;
+	}
+
+	private static Lexer newRunnerCoverageLexer(final ATN atn, CharStream input) {
+		return new Lexer(input) {
+			{ _interp = new LexerATNSimulator(this, atn); }
+			@Override public String[] getRuleNames() { return new String[] { "ID", "WS", "EEOF", "TXT" }; }
+			@Override public String getGrammarFileName() { return "RunnerCov.g4"; }
+			@Override public ATN getATN() { return atn; }
+			@Override public boolean sempred(RuleContext ctx, int ruleIndex, int predIndex) { return true; }
+			@Override public void action(RuleContext ctx, int ruleIndex, int actionIndex) {
+				if (ruleIndex == 3 && actionIndex == 0) {
+					setText("override");
+				}
+			}
+		};
+	}
+
+	@SuppressWarnings("deprecation")
+	@Test
+	public void testCodePointLexerRunnerPackedFrontierSlowAndObjectFallbacks() {
+		ATN fastAtn = buildRunnerCoverageAtn(false);
+		ATN predAtn = buildRunnerCoverageAtn(true);
+
+		// 1. appendPackedNextToken on CodePointCharStream (NEEDS_EMIT discardOff=false/true, on-ch, hidden, explicit EOF-on-hidden, natural EOF)
+		TokenList sink = new TokenList();
+		Lexer fastLex = newRunnerCoverageLexer(fastAtn, CharStreams.fromString(" a !"));
+		assertEquals(2, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, false, Token.DEFAULT_CHANNEL)); // hidden kept
+		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL));  // on-channel kept
+		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL)); // skips ' ', returns explicit EOF on HIDDEN!
+		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL)); // HIT_EOF
+
+		// 2. appendPackedNextToken on CodePointCharStream with non-fast sim -> matchAndPrepare returns FALLBACK_MATCH -> finishCodePointSlowForPacked (L213, L221, L224)
+		TokenList predSink = new TokenList();
+		Lexer predLex1 = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a !"));
+		predLex1._interp = new ExplicitOptOutSim(predLex1, predAtn);
+		assertEquals(2, CodePointLexerRunner.appendPackedNextToken(predLex1, predSink, false, Token.DEFAULT_CHANNEL));
+		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(predLex1, predSink, true, Token.DEFAULT_CHANNEL));
+		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(predLex1, predSink, true, Token.DEFAULT_CHANNEL));
+		// Same slow path with non-WritableToken factory
+		Lexer predLexRo = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a"));
+		predLexRo._interp = new ExplicitOptOutSim(predLexRo, predAtn);
+		predLexRo.setTokenFactory(NON_WRITABLE_FACTORY);
+		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(predLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
+
+		// 3. appendPackedNextToken on non-CodePointCharStream (ANTLRInputStream -> appendObjectFallback L195, L343, L346)
+		Lexer antlrLex = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream(" a !"));
+		TokenList antlrSink = new TokenList();
+		assertEquals(2, CodePointLexerRunner.appendPackedNextToken(antlrLex, antlrSink, false, Token.DEFAULT_CHANNEL));
+		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(antlrLex, antlrSink, true, Token.DEFAULT_CHANNEL));
+		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(antlrLex, antlrSink, true, Token.DEFAULT_CHANNEL));
+		Lexer antlrLexRo = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream("a"));
+		antlrLexRo.setTokenFactory(NON_WRITABLE_FACTORY);
+		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(antlrLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
+
+		// 4. nextOnChannelFrontier on CodePointCharStream: _text != null (L261), explicit EOF on HIDDEN (L257), and slow path (L277, L302, L305, L309)
+		Lexer frontFast = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("@!"));
+		TokenList frontSink = new TokenList();
+		Token txtTok = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
+		assertEquals("override", txtTok.getText());
+		Token hiddenEof = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
+		assertEquals(Token.EOF, hiddenEof.getType());
+		assertEquals(Token.HIDDEN_CHANNEL, hiddenEof.getChannel());
+
+		// Slow path: discardOff=false retains hidden + returns null -> loops to 'a'; discardOff=true discards hidden + keeps 'a' + returns explicit EOF on HIDDEN; plus non-WritableToken
+		Lexer frontPred1 = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a a !"));
+		frontPred1._interp = new ExplicitOptOutSim(frontPred1, predAtn);
+		TokenList fpSink1 = new TokenList();
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals(2, fpSink1.size()); // retained ' ' + 'a'
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, true).getText()); // discardOff==true keeps on-channel 'a' (L302)!
+		Token fpEof = CodePointLexerRunner.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, true);
+		assertEquals(Token.EOF, fpEof.getType()); // skipped ' ', returned explicit EOF on HIDDEN!
+		Lexer frontPredRo = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a"));
+		frontPredRo._interp = new ExplicitOptOutSim(frontPredRo, predAtn);
+		frontPredRo.setTokenFactory(NON_WRITABLE_FACTORY);
+		Token roTok = CodePointLexerRunner.nextOnChannelFrontier(frontPredRo, new TokenList(), Token.DEFAULT_CHANNEL, false);
+		assertEquals("a", roTok.getText());
+		assertFalse(roTok instanceof WritableToken);
+
+		// 5. nextOnChannelFrontier on ANTLRInputStream -> nextOnChannelObjectFallback (L248, L322, L325, L329)
+		Lexer fb1 = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream(" a a !"));
+		TokenList fbSink = new TokenList();
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals(2, fbSink.size());
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, true).getText()); // discardOff==true keeps on-channel 'a' (L322)!
+		assertEquals(Token.EOF, CodePointLexerRunner.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, true).getType());
+		Lexer fbRo = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream(" a"));
+		fbRo.setTokenFactory(NON_WRITABLE_FACTORY);
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(fbRo, new TokenList(), Token.DEFAULT_CHANNEL, false).getText());
+
+		// 6. execString fastSkipLo with '\t', non-default-skip subclass, and non-ASCII follow char (L403, L410)
+		ATN skipAtn = new ATN(ATNType.LEXER, 2);
+		TokensStartState sms = new TokensStartState(); sms.ruleIndex = -1; skipAtn.addState(sms);
+		RuleStartState wsS = new RuleStartState(); wsS.ruleIndex = 0; RuleStopState wsE = new RuleStopState(); wsE.ruleIndex = 0; wsS.stopState = wsE;
+		BasicState wsL = new BasicState(); wsL.ruleIndex = 0;
+		RuleStartState chS = new RuleStartState(); chS.ruleIndex = 1; RuleStopState chE = new RuleStopState(); chE.ruleIndex = 1; chS.stopState = chE;
+		skipAtn.addState(wsS); skipAtn.addState(wsL); skipAtn.addState(wsE);
+		skipAtn.addState(chS); skipAtn.addState(chE);
+		IntervalSet wsChars = IntervalSet.of(' '); wsChars.add('\t');
+		wsS.addTransition(new SetTransition(wsL, wsChars));
+		wsL.addTransition(new SetTransition(wsL, wsChars));
+		wsL.addTransition(new ActionTransition(wsE, 0, 0, false));
+		IntervalSet idChars = IntervalSet.of('a'); idChars.add('\u4e2d');
+		chS.addTransition(new SetTransition(chE, idChars));
+		sms.addTransition(new EpsilonTransition(wsS));
+		sms.addTransition(new EpsilonTransition(chS));
+		skipAtn.ruleToStartState = new RuleStartState[] { wsS, chS };
+		skipAtn.ruleToStopState = new RuleStopState[] { wsE, chE };
+		skipAtn.ruleToTokenType = new int[] { 1, 2 };
+		skipAtn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		skipAtn.defineMode("DEFAULT_MODE", sms);
+		skipAtn.clearDFA();
+
+		Lexer skipLex = new Lexer(CharStreams.fromString("\ta \u4e2d")) {
+			{ _interp = new LexerATNSimulator(this, skipAtn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "CH" }; }
+			@Override public String getGrammarFileName() { return "SkipEdge.g4"; }
+			@Override public ATN getATN() { return skipAtn; }
+		};
+		assertEquals("a", skipLex.nextToken().getText());     // '\t' hits fastSkipLo
+		assertEquals("\u4e2d", skipLex.nextToken().getText()); // ' ' followed by '\u4e2d' (>= 128) hits c < 128 false!
+		assertEquals(Token.EOF, skipLex.nextToken().getType());
+
+		// Lexer overriding skip() hits !recog.isDefaultSkipEligible() on L403
+		Lexer customSkipLex = new Lexer(CharStreams.fromString(" \ta")) {
+			{ _interp = new LexerATNSimulator(this, skipAtn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "CH" }; }
+			@Override public String getGrammarFileName() { return "CustomSkipEdge.g4"; }
+			@Override public ATN getATN() { return skipAtn; }
+			@Override public void skip() { super.skip(); }
+		};
+		assertFalse(customSkipLex.isDefaultSkipEligible());
+		assertEquals("a", customSkipLex.nextToken().getText());
+
+		// 7. execBuffered (8-bit byte[] CodePointCharStream, NOT String) with trailing bare '\r' at EOF (L599 pos >= limit)
+		ATN richAtn = buildRichLexerATN();
+		byte[] crBytes = "\r\n\ra\n\r".getBytes();
+		CodePointCharStream buf8 = CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(java.nio.ByteBuffer.wrap(crBytes)));
+		Lexer bufLex = newLexer(richAtn, buf8);
+		assertEquals(13, bufLex.nextToken().getType()); // \r
+		assertEquals(13, bufLex.nextToken().getType()); // \n
+		assertEquals(13, bufLex.nextToken().getType()); // \r (followed by 'a')
+		assertEquals(14, bufLex.nextToken().getType()); // a
+		assertEquals(13, bufLex.nextToken().getType()); // \n
+		assertEquals(13, bufLex.nextToken().getType()); // trailing \r at pos == limit!
+		assertEquals(Token.EOF, bufLex.nextToken().getType());
+	}
+
+	@SuppressWarnings("deprecation")
+	@Test
+	public void testCodePointCharStreamAndLexerFastEligibilityCompleteBranches() {
+		// 1. CodePointCharStream.fromStringNonAscii finishing loop without surrogate (char >= 0x8000, non-surrogate)
+		CodePointCharStream hiBmp = CharStreams.fromString("ab\u8000\uFFFDcd");
+		assertEquals(6, hiBmp.size());
+		assertEquals(0x8000, hiBmp.LA(3));
+
+		// 2. CodePointStringCharStream.scanAsciiSelfLoop (L350, L352) and CodePoint8BitCharStream.scanAsciiSelfLoop (L437)
+		long loMask = (1L << '0') | (1L << '1');
+		long hiMask = (1L << ('a' - 64)) | (1L << ('b' - 64));
+		CodePointCharStream strStream = CharStreams.fromString("01ab\u00E9z");
+		assertEquals(0, strStream.scanAsciiSelfLoop(0, 0, loMask, hiMask)); // pos >= limit
+		assertEquals(4, strStream.scanAsciiSelfLoop(0, strStream.size(), loMask, hiMask)); // matches <64 & >=64, stops at \u00E9 (>= 128)
+		assertEquals(4, strStream.scanAsciiSelfLoop(0, 4, loMask, hiMask)); // reaches limit
+		CodePointCharStream strMiss = CharStreams.fromString("0!az");
+		assertEquals(1, strMiss.scanAsciiSelfLoop(0, strMiss.size(), loMask, hiMask)); // stops at '!' (<64 miss)
+		assertEquals(3, strMiss.scanAsciiSelfLoop(2, strMiss.size(), loMask, hiMask)); // stops at 'z' (>=64 miss)
+
+		byte[] latin1 = new byte[] { '0', 'a', (byte) 0xE9, '!', 'z' };
+		CodePointCharStream eightBit = CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(java.nio.ByteBuffer.wrap(latin1)));
+		assertEquals(2, eightBit.scanAsciiSelfLoop(0, eightBit.size(), loMask, hiMask)); // stops at 0xE9 ((c & ~0x7F) != 0)
+		assertEquals(3, eightBit.scanAsciiSelfLoop(3, eightBit.size(), loMask, hiMask)); // stops at '!'
+		assertEquals(4, eightBit.scanAsciiSelfLoop(4, eightBit.size(), loMask, hiMask)); // stops at 'z'
+
+		// 3. Lexer.LEXER_FAST_FLAGS (L60, L63) and isDirectPackedTokenEligible (L110, L114)
+		final ATN atn = buildRichLexerATN();
+		Lexer ovNextToken = new Lexer(CharStreams.fromString("a")) {
+			{ _interp = new LexerATNSimulator(this, atn); }
+			@Override public String[] getRuleNames() { return new String[] { "R" }; }
+			@Override public String getGrammarFileName() { return "O1.g4"; }
+			@Override public ATN getATN() { return atn; }
+			@Override public Token nextToken() { return super.nextToken(); }
+		};
+		assertFalse(ovNextToken.isDirectPackedTokenEligible());
+
+		Lexer ovEmitEof = new Lexer(CharStreams.fromString("a")) {
+			{ _interp = new LexerATNSimulator(this, atn); }
+			@Override public String[] getRuleNames() { return new String[] { "R" }; }
+			@Override public String getGrammarFileName() { return "O2.g4"; }
+			@Override public ATN getATN() { return atn; }
+			@Override public Token emitEOF() { return super.emitEOF(); }
+		};
+		assertFalse(ovEmitEof.isDirectPackedTokenEligible());
+
+		Lexer baseLex = newLexer(atn, CharStreams.fromString("a"));
+		assertTrue(baseLex.isDirectPackedTokenEligible());
+		baseLex.setTokenFactory(new CommonTokenFactory(true));
+		assertFalse(baseLex.isDirectPackedTokenEligible());
+		baseLex.setTokenFactory(CommonTokenFactory.DEFAULT);
+		baseLex._input = new ANTLRInputStream("a");
+		assertFalse(baseLex.isDirectPackedTokenEligible());
+		baseLex._input = CharStreams.fromString("a");
+		baseLex._interp = new ExplicitOptOutSim(baseLex, atn);
+		assertFalse(baseLex.isDirectPackedTokenEligible());
+		baseLex._interp = null;
+		assertFalse(baseLex.isDirectPackedTokenEligible());
+
+		// 4. Lexer.tryFastSkipAdvance: exercise all 10 guard conditions false + all true (L126)
+		DFAState staticDs0 = new DFAState(new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(0, Character.MAX_CODE_POINT),
+			new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(-1, 1), new org.antlr.v4.runtime.atn.ATNConfigSet());
+		DFAState nonStaticDs0 = new DFAState(new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(0, Character.MAX_CODE_POINT),
+			new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(-1, 1), new org.antlr.v4.runtime.atn.ATNConfigSet());
+		staticDs0.markStaticLexerStart();
+
+		Lexer noSkipFlag = new Lexer(CharStreams.fromString("  a")) {
+			{ _interp = new LexerATNSimulator(this, atn); }
+			@Override public String[] getRuleNames() { return new String[] { "R" }; }
+			@Override public String getGrammarFileName() { return "NS.g4"; }
+			@Override public ATN getATN() { return atn; }
+			@Override public void skip() { super.skip(); }
+		};
+		assertFalse(noSkipFlag.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1)); // !(FLAG_DEFAULT_SKIP)
+
+		Lexer tfs = newLexer(atn, CharStreams.fromString("  a"));
+		tfs._tokenStartCharIndex = 0;
+		tfs._type = Token.INVALID_TYPE;
+		tfs._token = null;
+		tfs._channel = Token.DEFAULT_CHANNEL;
+		tfs._text = null;
+		tfs._hitEOF = false;
+		assertFalse(tfs.tryFastSkipAdvance(nonStaticDs0, 0, 1, 3, 1, 1)); // !ds0.isStaticLexerStart()
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 1, 1, 3, 1, 1));    // !(acceptIndex > startIndex)
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 3, 3, 1, 3));    // !(acceptIndex < limit)
+		tfs._hitEOF = true;
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1));    // _hitEOF
+		tfs._hitEOF = false;
+		tfs._type = 5;
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1));    // _type != INVALID_TYPE
+		tfs._type = Token.INVALID_TYPE;
+		tfs._token = new CommonToken(1, "x");
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1));    // _token != null
+		tfs._token = null;
+		tfs._channel = Token.HIDDEN_CHANNEL;
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1));    // _channel != DEFAULT_CHANNEL
+		tfs._channel = Token.DEFAULT_CHANNEL;
+		tfs._text = "x";
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1));    // _text != null
+		tfs._text = null;
+		tfs._tokenStartCharIndex = 99;
+		assertFalse(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 1, 1));    // _tokenStartCharIndex != startIndex
+		tfs._tokenStartCharIndex = 0;
+		assertTrue(tfs.tryFastSkipAdvance(staticDs0, 0, 1, 3, 2, 5));     // all true!
+		assertEquals(1, tfs._tokenStartCharIndex);
+		assertEquals(2, tfs._tokenStartLine);
+		assertEquals(5, tfs._tokenStartCharPositionInLine);
+	}
 }

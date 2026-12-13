@@ -271,7 +271,7 @@ public final class JavaIdentifierScanner {
 			}
 		}
 		AllowListParser parser = new AllowListParser(predicateText, start, end);
-		return parser.parseOrExpr(0) && parser.skipIgnorable() && parser.pos == parser.end && !parser.inconclusive;
+		return parser.parseOrExpr(0) && parser.pos == parser.end;
 	}
 
 	private static boolean isAsciiSpace(char c) {
@@ -350,12 +350,12 @@ public final class JavaIdentifierScanner {
 			if (depth > MAX_DEPTH || !parseAndExpr(depth + 1)) {
 				return false;
 			}
-			while (skipIgnorable() && matchTwo('|', '|')) {
+			while (matchTwo('|', '|')) {
 				if (!parseAndExpr(depth + 1)) {
 					return false;
 				}
 			}
-			return !inconclusive;
+			return true;
 		}
 
 		boolean parseAndExpr(int depth) {
@@ -384,15 +384,12 @@ public final class JavaIdentifierScanner {
 				if (!parseOrExpr(depth + 1)) {
 					return false;
 				}
-				return skipIgnorable() && matchChar(')');
+				return matchChar(')');
 			}
 			return parsePrimary();
 		}
 
 		boolean parsePrimary() {
-			if (!skipIgnorable() || pos >= end) {
-				return false;
-			}
 			if (matchKeyword("true") || matchKeyword("false")) {
 				return true;
 			}

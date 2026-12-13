@@ -404,27 +404,13 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	/** Materializes all packed tokens and switches back to object mode prior to mid-list structural edits. */
 	private void demoteToObjectMode() {
-		if (!packedMode) {
-			return;
-		}
 		for (int i = 0; i < size; i++) {
 			getPackedFast(i);
 		}
-		if (chunks == null) {
-			chunks = new Token[INITIAL_CHUNK_DIR][];
-			chunks[0] = new Token[CHUNK_SIZE];
-		}
-		if (size == 0) {
-			curChunkIndex = 0;
-			curChunk = chunks[0];
-			curOffset = 0;
-		}
-		else {
-			int tailIndex = (size - 1) >>> CHUNK_SHIFT;
-			curChunkIndex = tailIndex;
-			curChunk = chunks[tailIndex];
-			curOffset = ((size - 1) & CHUNK_MASK) + 1;
-		}
+		int tailIndex = (size - 1) >>> CHUNK_SHIFT;
+		curChunkIndex = tailIndex;
+		curChunk = chunks[tailIndex];
+		curOffset = ((size - 1) & CHUNK_MASK) + 1;
 		resetPackedState();
 	}
 

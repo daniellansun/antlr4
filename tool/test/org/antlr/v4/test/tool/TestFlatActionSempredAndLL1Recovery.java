@@ -142,7 +142,11 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"  { true }?  ",
 			"{false}?",
 			"true",
+			"\f true \f",
 			"// leading comment\ntrue",
+			"// cr comment\rtrue",
+			"true // trailing comment at eof",
+			"/* ** */ true",
 			"{ !false && (true || _input.LA(1) == 7) }?",
 			"{ _input.LA(-1) != Token.EOF }?",
 			"{ _input.LA( - 1 ) == - /* ok */ 1 }?",
@@ -152,7 +156,9 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"{ -0 == _input.LA(0) }?",
 			"{ _input.LA(2147483647) == -2147483648 }?",
 			"{ /* comment */ _input . LA ( 2 ) == /* ok */ 42 // line\n }?",
-			"{ !(!(_input.LA(1) != 3)) }"
+			"{ !(!(_input.LA(1) != 3)) }",
+			"_input.LA(1) == 0",
+			"_input.LA(1) == 42"
 		};
 
 		// P0.5 closed allow-list predicate matcher: rejected forms (covering every error/inconclusive branch)
@@ -162,19 +168,24 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"   \t\r\n  ",
 			"{",
 			"{}",
+			"{true}!",
 			"{true}? extra",
 			"{ {true} }?",
 			"{ true /* unterminated }?",
+			"/* *",
 			"{ true /* \\u002a/ */ }?",
 			"{ true // \\u000a\n }?",
 			"{ \\u0074rue }?",
 			"{ true \\ false }?",
 			"{ true / false }?",
+			"/",
+			"true /",
 			"{ true || /* unclosed }?",
 			"{ true || bad }?",
 			"{ true && /* unclosed }?",
 			"{ true && bad }?",
 			"{ ! }?",
+			"!",
 			"{ != true }?",
 			"{ (true }?",
 			"{ (bad) }?",
@@ -199,6 +210,26 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"{ _input.LA(+) == 1 }?",
 			"{ _input.LA(-x) == 1 }?",
 			"{ _input.LA(1 == 1 }?",
+			"_input.LA(1) \\ == 1",
+			"1 \\ == _input.LA(1)",
+			"1 < _input.LA(1)",
+			"1 == 2",
+			"1 == \\ _input.LA(1)",
+			"1 == foo.LA(1)",
+			"_input \\ .LA(1) == 1",
+			"_input LA(1) == 1",
+			"_input. \\ LA(1) == 1",
+			"_input.LA \\ (1) == 1",
+			"_input.LA 1) == 1",
+			"_input.LA(1 \\ ) == 1",
+			"_input.LA(1) == \\ 1",
+			"_input.LA(1) == Token \\ .EOF",
+			"_input.LA(1) == Token EOF",
+			"_input.LA(1) == Token. \\ EOF",
+			"_input.LA(\\ 1) == 1",
+			"_input.LA(",
+			"_input.LA(- \\ 1) == 1",
+			"_input.LA(1) == -",
 			"{ true & false }?",
 			"{ true | false }?",
 			"{ _input.LA(1) == _input.LA(2) }?",
@@ -208,7 +239,10 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"{ this._input.LA(1) == 1 }?",
 			"{ true true }?",
 			"{ _input.LA(1) == Token.EOFx }?",
-			"{ (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((true))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }?"
+			// Depth > MAX_DEPTH (64) hitting parseUnaryExpr, parseAndExpr, and parseOrExpr
+			"{ (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((true))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }?",
+			"{ !((((((((((((((((((((((true)))))))))))))))))))))) }?",
+			"{ !!((((((((((((((((((((((true)))))))))))))))))))))) }?"
 		};
 
 		// Cross-module 1-to-1 parity check: verify JavaIdentifierScanner.isAllowListedPurePredicate
@@ -332,14 +366,14 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 		};
 		assertFalse("Non-Java Target must not emit getSempredText", nonJavaGen.generateParser().render().contains("getSempredText("));
 
-		// 2. Context-dependent parser predicate referencing `predIndex` (including via SetAttr RHS)
+		// 2. Context-dependent parser predicate referencing `predIndex` (including via multiple chunks / SetAttr RHS)
 		//    falls back cleanly to classic switch (ruleIndex) rather than outlining without predIndex.
 		String predIdxFallbackGrammar =
 			"grammar T;\n" +
 			"@parser::members { int predIndex = 5; }\n" +
 			"s : r[true] ;\n" +
 			"r[boolean ok] locals [int v = 0]\n" +
-			"  : {$ok && predIndex >= 0}? A {$v = predIndex;} {System.out.println(\"R:\" + $v);} ;\n" +
+			"  : {$ok && predIndex >= 0 && $ok && predIndex < 100}? A {$v = predIndex;} {System.out.println(\"R:\" + $v);} ;\n" +
 			"A : 'a' ;\n";
 		assertEquals("R:5\n",
 			execParser("T.g4", predIdxFallbackGrammar, "TParser", "TLexer", "s", "a", false));
@@ -389,13 +423,19 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 		IntervalSet[] dec0 = gs.decisionLOOK.get(0);
 		assertNull("Context-independent callee predicate must remain opaque", dec0[1]);
 
-		// 3. Rejection cases: non-greedy (*?), depth-0 predicate, overlapping lookahead, RuleStopState
+		// 3. Rejection cases: non-greedy (*?), depth-0 predicate, overlapping lookahead, RuleStopState,
+		//    plus callee predicate guarding epsilon (localAll contains EPSILON) and empty set (localAll.isNil())
 		String rejectGrammar =
 			"grammar T;\n" +
 			"s : A*? b1 | A* {true}? B | A* overlap | tail ;\n" +
 			"b1 : B ;\n" +
 			"overlap : A | B ;\n" +
 			"tail : A* ;\n" +
+			"epsViaPred : A* nullablePred ;\n" +
+			"nullablePred : {false}? | B ;\n" +
+			"emptyBodyPred : A | deadPred ;\n" +
+			"emptyExitPred : A* deadPred ;\n" +
+			"deadPred : {false}? ~(A | B) ;\n" +
 			"A : 'a' ; B : 'b' ;\n";
 		Grammar gr = new Grammar(rejectGrammar);
 		gr.tool.process(gr, false);

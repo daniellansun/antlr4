@@ -1124,7 +1124,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	private void computeStaticFastSkipLo(@NotNull DFA dfa, @NotNull DFAState ds0) {
 		final ATNConfigSet src = ds0.configs;
-		if (ds0.isAcceptState() || src == null || src.isEmpty() || src.hasSemanticContext()) {
+		if (ds0.isAcceptState() || src.isEmpty()) {
 			return;
 		}
 		for (int i = 0, n = src.size(); i < n; i++) {
@@ -1132,11 +1132,9 @@ public class LexerATNSimulator extends ATNSimulator {
 			if (c.getSemanticContext() != SemanticContext.NONE) {
 				return;
 			}
-			if (c.getState().stateType != ATNState.RULE_STOP) {
-				LexerActionExecutor exec = c.getLexerActionExecutor();
-				if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
-					return;
-				}
+			LexerActionExecutor exec = c.getLexerActionExecutor();
+			if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
+				return;
 			}
 		}
 		final int[] probeChars = { ' ', '\t', '\f' };
@@ -1145,7 +1143,7 @@ public class LexerATNSimulator extends ATNSimulator {
 		for (int pi = 0; pi < probeChars.length; pi++) {
 			int ch = probeChars[pi];
 			reach.clear();
-			if (!computeStaticReachNoPred(src, ch, reach) || reach.isEmpty() || reach.hasSemanticContext()) {
+			if (!computeStaticReachNoPred(src, ch, reach) || reach.isEmpty()) {
 				continue;
 			}
 			ATNConfig winner = null;
@@ -1171,7 +1169,7 @@ public class LexerATNSimulator extends ATNSimulator {
 				continue;
 			}
 			long skipLo = proven[0];
-			if (skipLo == 0L || ((skipLo >>> ch) & 1L) == 0L) {
+			if (((skipLo >>> ch) & 1L) == 0L) {
 				continue;
 			}
 			boolean allMatch = true;
@@ -1215,7 +1213,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	private long[] computeStaticAsciiSelfLoop(@NotNull DFAState state) {
 		final ATNConfigSet src = state.configs;
 		final int nConfigs = src.size();
-		if (nConfigs == 0 || src.hasSemanticContext()) {
+		if (nConfigs == 0) {
 			return null;
 		}
 
@@ -1374,7 +1372,7 @@ public class LexerATNSimulator extends ATNSimulator {
 		}
 		case Transition.SET: {
 			IntervalSet label = ((SetTransition) tr).set;
-			if (label != null && !label.isNil()) {
+			if (!label.isNil()) {
 				List<Interval> ivs = label.getIntervals();
 				for (int i = 0, n = ivs.size(); i < n; i++) {
 					Interval iv = ivs.get(i);
@@ -1394,7 +1392,7 @@ public class LexerATNSimulator extends ATNSimulator {
 			long excLo = 0L;
 			long excHi = 0L;
 			IntervalSet label = ((SetTransition) tr).set;
-			if (label != null && !label.isNil()) {
+			if (!label.isNil()) {
 				List<Interval> ivs = label.getIntervals();
 				for (int i = 0, n = ivs.size(); i < n; i++) {
 					Interval iv = ivs.get(i);

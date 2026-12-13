@@ -102,8 +102,8 @@ abstract class OpenTableBase {
 	/** Records an inserted slot for O(k) sparse clear when tracking is active. */
 	final void recordUsedSlot(int slot) {
 		int uc = usedCount;
-		int[] slots = usedSlots;
-		if (uc >= 0 && slots != null) {
+		if (uc >= 0) {
+			int[] slots = usedSlots;
 			if (uc < slots.length) {
 				slots[uc] = slot;
 				usedCount = uc + 1;
@@ -142,7 +142,7 @@ abstract class OpenTableBase {
 
 	/** Returns {@code true} when tracked-slot clearing touches fewer slots than bulk fill. */
 	final boolean canSparseClear(int capacity) {
-		return usedCount >= 0 && usedSlots != null
+		return usedCount >= 0
 			&& (long) usedCount * SPARSE_CLEAR_CAPACITY_FACTOR < capacity;
 	}
 

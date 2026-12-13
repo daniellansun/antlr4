@@ -1145,4 +1145,526 @@ public class TestATNStaticSummaryAndLL1 {
 				customNoViableCalled[0]);
 		}
 	}
+
+	@Test
+	public void testATNStaticSummaryAll3a0AndHighImpact6acBranches() {
+		// 1. High-token grammar (maxTokenType = 70 -> wordStride == 2) with empty-accepting state,
+		//    high-only state, empty rule FIRST, and valid rule FIRST -> hits L408, L413, L436, L499, L507, L513, L517, L526, L531!
+		ATN hi = new ATN(ATNType.PARSER, 70);
+		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
+		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0Start.stopState = r0Stop;
+		BasicState hiOnly = new BasicState(); hiOnly.ruleIndex = 0;
+		RuleStartState r1Start = new RuleStartState(); r1Start.ruleIndex = 1; // epsilon-only rule (empty FIRST)
+		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1; r1Start.stopState = r1Stop;
+		for (ATNState st : new ATNState[] { r0Start, r0Stop, hiOnly, r1Start, r1Stop }) {
+			hi.addState(st);
+		}
+		hi.ruleToStartState = new RuleStartState[] { r0Start, r1Start };
+		hi.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop };
+		r0Start.addTransition(new EpsilonTransition(hiOnly));
+		hiOnly.addTransition(new AtomTransition(r0Stop, 68));
+		r1Start.addTransition(new EpsilonTransition(r1Stop));
+		finalizeAtn(hi);
+
+		ATNStaticSummary hiSum = hi.getStaticSummary();
+		assertNotNull(hiSum);
+		assertEquals(2, hiSum.getWordStride());
+		assertTrue(hiSum.getStateNextTokens(hiOnly.stateNumber).contains(68)); // word 0 == 0, word 1 != 0 -> L436 true!
+		assertTrue(hiSum.getStateNextTokens(r1Start.stateNumber).isNil());      // word 0 == 0, word 1 == 0 -> L436 false!
+		long[] shortBits = new long[1];
+		long[] fullBits = new long[2];
+		assertFalse(hiSum.orStateNextInto(-1, fullBits));
+		assertFalse(hiSum.orStateNextInto(999, fullBits));
+		assertFalse(hiSum.orStateNextInto(hiOnly.stateNumber, shortBits));
+		assertTrue(hiSum.orStateNextInto(hiOnly.stateNumber, fullBits));
+		assertEquals(1, hiSum.ruleFirstSize(0));
+		assertEquals(0, hiSum.ruleFirstSize(1));
+		assertFalse(hiSum.isRuleFirstSubsetOf(-1, fullBits));
+		assertFalse(hiSum.isRuleFirstSubsetOf(99, fullBits));
+		assertFalse(hiSum.isRuleFirstSubsetOf(0, shortBits));
+		assertTrue(hiSum.isRuleFirstSubsetOf(0, fullBits));
+		assertFalse(hiSum.isRuleFirstSubsetOf(1, fullBits)); // empty FIRST -> any == false
+		hiSum.clearRuleFirstFrom(-1, fullBits);
+		hiSum.clearRuleFirstFrom(99, fullBits);
+		hiSum.clearRuleFirstFrom(0, shortBits);
+		hiSum.clearRuleFirstFrom(0, fullBits);
+		assertFalse(hiSum.hasAnyBit(fullBits));
+
+		// 2. matchesLl1Dimensions & mergeLl1TemplateCopy: tmpl == null, stride mismatch, length mismatch, match (L581, L593)
+		//    hi has 0 decisions so ll1SeedTemplate == null!
+		assertFalse(hiSum.matchesLl1Dimensions(new byte[4], 4));
+		assertEquals(0, hiSum.getStaticLl1Alt(0, 1));
+		assertEquals(0, hiSum.getStaticPrecedenceLl1Alt(0, 0, 1));
+		byte[] orig = new byte[] { 1, 2 };
+		byte[] copyNullTmpl = hiSum.mergeLl1TemplateCopy(orig, 2);
+		assertEquals(2, copyNullTmpl.length);
+
+		ATN twoAlt = buildTwoAltLl1Atn(false);
+		ATNStaticSummary twoSum = twoAlt.getStaticSummary();
+		assertNotNull(twoSum);
+		assertFalse(twoSum.matchesLl1Dimensions(new byte[1], twoSum.ll1Stride + 1)); // stride mismatch
+		assertFalse(twoSum.matchesLl1Dimensions(new byte[1], twoSum.ll1Stride));     // length mismatch
+		assertTrue(twoSum.matchesLl1Dimensions(new byte[twoSum.ll1SeedTemplate.length], twoSum.ll1Stride));
+		assertEquals(1, twoSum.mergeLl1TemplateCopy(new byte[1], twoSum.ll1Stride).length); // length mismatch
+		assertEquals(0, twoSum.getStaticLl1Alt(-1, 1));
+		assertEquals(0, twoSum.getStaticLl1Alt(99, 1));
+		assertEquals(0, twoSum.getStaticLl1Alt(0, 0));
+		assertEquals(0, twoSum.getStaticLl1Alt(0, 999));
+
+		// 3. StructuralTokens: all anchor keywords, duplicate delimiters, unpaired delimiters, malformed literals, out-of-range queries (L264, L269, L948-1004)
+		String[] lits = new String[] {
+			null, "", "'", "''", "abc", "'a", "a'",
+			"'('", "')'", "'('", "')'", "'{'", "'}'", "'{'", "'}'", "'['", "']'", "'['", "']'",
+			"';'", "'x'", "'then'", "'else'", "'elif'", "'elsif'", "'elseif'",
+			"'end'", "'catch'", "'finally'", "'do'", "'fi'", "'done'", "'while'"
+		};
+		Vocabulary vocab = new VocabularyImpl(lits, new String[lits.length]);
+		ATNStaticSummary.StructuralTokens st = ATNStaticSummary.fromVocabulary(vocab, lits.length - 1);
+		assertFalse(st.isOpener(0));
+		assertFalse(st.isOpener(999));
+		assertFalse(st.isCloser(0));
+		assertFalse(st.isCloser(999));
+		assertTrue(st.isOpener(7));
+		assertTrue(st.isCloser(8));
+		for (int tok = 21; tok <= 31; tok++) {
+			assertTrue("Anchor token " + lits[tok], st.isAnchor(tok));
+		}
+		assertFalse(st.isAnchor(32)); // 'while'
+		// Unpaired delimiters ('(' without ')')
+		Vocabulary unpairedVocab = new VocabularyImpl(new String[] { null, "'('", "'}'" }, new String[3]);
+		ATNStaticSummary.StructuralTokens unpaired = ATNStaticSummary.fromVocabulary(unpairedVocab, 2);
+		assertFalse(unpaired.isOpener(1));
+		assertFalse(unpaired.isCloser(2));
+
+		// 4. resolveDirectSingleLeaf (L168-233), computeIntraRuleNoPredClosure (L663-776), computeSllEmptyReturn (L649-904)!
+		ATN complex = new ATN(ATNType.PARSER, 4);
+		RuleStartState c0 = new RuleStartState(); c0.ruleIndex = 0;
+		RuleStopState c0Stop = new RuleStopState(); c0Stop.ruleIndex = 0; c0.stopState = c0Stop;
+		// Callee 1: pureLeaf RuleStartState (L171!)
+		RuleStartState cPure = new RuleStartState(); cPure.ruleIndex = 1;
+		RuleStopState cPureStop = new RuleStopState(); cPureStop.ruleIndex = 1; cPure.stopState = cPureStop;
+		// Callee 2: cached uncacheable (RuleStopState/precLoop -> L176 cached.uncacheable == true!)
+		RuleStartState cUncache = new RuleStartState(); cUncache.ruleIndex = 2;
+		RuleStopState cUncacheStop = new RuleStopState(); cUncacheStop.ruleIndex = 2; cUncache.stopState = cUncacheStop;
+		// Callee 3: cached singleAdd (L176 cached.uncacheable == false!)
+		RuleStartState cSingle = new RuleStartState(); cSingle.ruleIndex = 3;
+		RuleStopState cSingleStop = new RuleStopState(); cSingleStop.ruleIndex = 3; cSingle.stopState = cSingleStop;
+		BasicState cSingleLeaf = new BasicState(); cSingleLeaf.ruleIndex = 3;
+		// Callee 4: diamond + >8 stack fanout + two leaves (L194, L203, L222!)
+		RuleStartState cDiamond = new RuleStartState(); cDiamond.ruleIndex = 4;
+		RuleStopState cDiamondStop = new RuleStopState(); cDiamondStop.ruleIndex = 4; cDiamond.stopState = cDiamondStop;
+		BasicState[] fan = new BasicState[10];
+		for (int i = 0; i < fan.length; i++) {
+			fan[i] = new BasicState(); fan[i].ruleIndex = 4;
+		}
+		BasicState cDiamLeaf1 = new BasicState(); cDiamLeaf1.ruleIndex = 4;
+		BasicState cDiamLeaf2 = new BasicState(); cDiamLeaf2.ruleIndex = 4;
+		// Callee 5: reaches precLoop inside callee (L198!) & non-epsilon precLoop (L702!)
+		RuleStartState cPrec = new RuleStartState(); cPrec.ruleIndex = 5;
+		RuleStopState cPrecStop = new RuleStopState(); cPrecStop.ruleIndex = 5; cPrec.stopState = cPrecStop;
+		StarLoopEntryState cPrecLoop = new StarLoopEntryState(); cPrecLoop.ruleIndex = 5; cPrecLoop.precedenceRuleDecision = true;
+		StarLoopEntryState cMixedPrecLoop = new StarLoopEntryState(); cMixedPrecLoop.ruleIndex = 5; cMixedPrecLoop.precedenceRuleDecision = true;
+		// Callee 6: unfrozen state inside callee (L180, L209, L718!)
+		RuleStartState cUnfrozen = new RuleStartState(); cUnfrozen.ruleIndex = 6;
+		RuleStopState cUnfrozenStop = new RuleStopState(); cUnfrozenStop.ruleIndex = 6; cUnfrozen.stopState = cUnfrozenStop;
+		BasicState cUnfrozenInner = new BasicState(); cUnfrozenInner.ruleIndex = 6;
+
+		for (ATNState s : new ATNState[] {
+			c0, c0Stop, cPure, cPureStop, cUncache, cUncacheStop,
+			cSingle, cSingleStop, cSingleLeaf, cDiamond, cDiamondStop,
+			cDiamLeaf1, cDiamLeaf2, cPrec, cPrecStop, cPrecLoop, cMixedPrecLoop,
+			cUnfrozen, cUnfrozenStop, cUnfrozenInner
+		}) {
+			complex.addState(s);
+		}
+		for (BasicState fs : fan) {
+			complex.addState(fs);
+		}
+		complex.ruleToStartState = new RuleStartState[] { c0, cPure, cUncache, cSingle, cDiamond, cPrec, cUnfrozen };
+		complex.ruleToStopState = new RuleStopState[] { c0Stop, cPureStop, cUncacheStop, cSingleStop, cDiamondStop, cPrecStop, cUnfrozenStop };
+
+		cPure.addTransition(new AtomTransition(cPureStop, 1));
+		cSingle.addTransition(new EpsilonTransition(cSingleLeaf));
+		cSingleLeaf.addTransition(new AtomTransition(cSingleStop, 1));
+		for (int i = 0; i < fan.length; i++) {
+			cDiamond.addTransition(new EpsilonTransition(fan[i]));
+			fan[i].addTransition(new EpsilonTransition(i < 5 ? cDiamLeaf1 : cDiamLeaf2));
+		}
+		cDiamLeaf1.addTransition(new AtomTransition(cDiamondStop, 1));
+		cDiamLeaf2.addTransition(new AtomTransition(cDiamondStop, 2));
+		cPrec.addTransition(new EpsilonTransition(cPrecLoop));
+		cPrecLoop.addTransition(new EpsilonTransition(cPrecStop));
+		cMixedPrecLoop.addTransition(new EpsilonTransition(cPrecStop));
+		cMixedPrecLoop.addTransition(new AtomTransition(cPrecStop, 1)); // !epsilonOnlyTransitions on precLoop!
+		cUncache.addTransition(new EpsilonTransition(cMixedPrecLoop));
+		cUnfrozen.addTransition(new EpsilonTransition(cUnfrozenInner));
+		cUnfrozenInner.addTransition(new AtomTransition(cUnfrozenStop, 1));
+
+		// c0 calls all callees + duplicate RuleTransitions (same ref / diff follow / diff tail -> L769!)
+		RuleTransition rtPure = new RuleTransition(cPure, 1, 0, c0Stop);
+		RuleTransition rtPureDiffTail = new RuleTransition(cPure, 1, 0, c0Stop);
+		rtPureDiffTail.optimizedTailCall = true;
+		c0.addTransition(rtPure);
+		c0.addTransition(rtPure); // ex == rt
+		c0.addTransition(new RuleTransition(cPure, 1, 0, c0Stop)); // same target/follow/tail
+		c0.addTransition(rtPureDiffTail); // diff tail
+		c0.addTransition(new RuleTransition(cPure, 1, 0, cSingleLeaf)); // diff follow
+		c0.addTransition(new RuleTransition(cUncache, 2, 0, c0Stop));
+		c0.addTransition(new RuleTransition(cSingle, 3, 0, c0Stop));
+		c0.addTransition(new RuleTransition(cDiamond, 4, 0, c0Stop));
+		c0.addTransition(new RuleTransition(cPrec, 5, 0, c0Stop));
+		RuleTransition rtPrecLoop = new RuleTransition(cPrec, 5, 0, c0Stop);
+		rtPrecLoop.target = cPrecLoop;
+		c0.addTransition(rtPrecLoop); // target is precLoop (L178)!
+		c0.addTransition(new RuleTransition(cUnfrozen, 6, 0, c0Stop)); // inner unfrozen (L209)!
+		RuleTransition rtUnfrozen = new RuleTransition(cUnfrozen, 6, 0, c0Stop);
+		rtUnfrozen.target = cUnfrozenInner;
+		c0.addTransition(rtUnfrozen); // target unfrozen (L180)!
+
+		// Also populate cPureStop follow transitions for computeSllEmptyReturn (L804-904):
+		// include non-epsilon, EPSILON to diamond + nested RuleStopState + precLoop + RuleTransition + PredicateTransition!
+		cPureStop.addTransition(new AtomTransition(c0Stop, 1)); // !t.epsilon (L804)
+		cPureStop.addTransition(new EpsilonTransition(cSingle));
+		cPureStop.addTransition(new EpsilonTransition(cSingle)); // duplicate -> visited.get(usn) (L836)!
+		cPureStop.addTransition(new EpsilonTransition(cPrec));   // reaches precLoop (L848-852)!
+		cPureStop.addTransition(new EpsilonTransition(c0Stop));  // nested RuleStop (L841-842)!
+		cPureStop.addTransition(new RuleTransition(cSingle, 3, 0, c0Stop)); // RULE on stopStart (L814)!
+		// cSingleStop has PredicateTransition directly on stopStart -> uncacheable (L818)!
+		cSingleStop.addTransition(new PredicateTransition(c0Stop, 0, 0, false));
+		// cDiamondStop has > 32 EPSILON transitions -> exercises stack growth in computeSllEmptyReturn (L809)!
+		for (int i = 0; i < 34; i++) {
+			cDiamondStop.addTransition(new EpsilonTransition(c0Stop));
+		}
+		// cUncacheStop has EPSILON -> cMixedPrecLoop (!epsilonOnlyTransitions precLoop -> L849!)
+		cUncacheStop.addTransition(new EpsilonTransition(cMixedPrecLoop));
+		// cUnfrozenStop has EPSILON -> cUnfrozenInner (frozen == null -> L865!)
+		cUnfrozenStop.addTransition(new EpsilonTransition(cUnfrozenInner));
+
+		for (ATNState s : complex.states) {
+			if (s != cUnfrozenInner) {
+				s.freezeOptimizedTransitions();
+			}
+		}
+		complex.freezeStatesSnapshot();
+		ATNStaticSummary cSum = complex.getStaticSummary();
+		assertNotNull(cSum);
+
+		// Pre-populate cUncache (uncacheable) and cSingle (cacheable singleAdd) BEFORE c0 calls resolveDirectSingleLeaf (L176)!
+		assertNull(cSum.getNoPredClosure(cUncache));
+		assertNotNull(cSum.getNoPredClosure(cSingle));
+		assertNull(cSum.getNoPredClosure(c0Stop));   // L663 RULE_STOP
+		assertNull(cSum.getNoPredClosure(cPrecLoop)); // L666 precLoop
+		assertNotNull(cSum.getNoPredClosure(c0));    // invokes resolveDirectSingleLeaf on all callees!
+		assertNull(cSum.getNoPredClosure(cUnfrozen)); // inner unfrozen -> L718
+
+		// Test getSllEmptyReturn cached & uncacheable & out-of-range ruleIndex (L649, L654)
+		RuleStopState badStop = new RuleStopState();
+		badStop.ruleIndex = -1;
+		assertNull(cSum.getSllEmptyReturn(badStop));
+		badStop.ruleIndex = 999;
+		assertNull(cSum.getSllEmptyReturn(badStop));
+		assertNotNull(cSum.getSllEmptyReturn(cPureStop));
+		assertNotNull(cSum.getSllEmptyReturn(cPureStop)); // cached hit -> L654 false!
+		assertNull(cSum.getSllEmptyReturn(cSingleStop));
+		assertNull(cSum.getSllEmptyReturn(cSingleStop));  // cached uncacheable hit -> L654 true!
+		assertNotNull(cSum.getSllEmptyReturn(cDiamondStop));
+		assertNull(cSum.getSllEmptyReturn(cUncacheStop));
+		assertNull(cSum.getSllEmptyReturn(cUnfrozenStop));
+
+		// 5. StaticLL1Analyzer edge guards (L66, L71, L76, L81, L146, L157, L341-400)
+		assertNull(StaticLL1Analyzer.buildSummary(ATNTestHelpers.buildLexerMatchA()));
+		ATN negTokAtn = new ATN(ATNType.PARSER, -1);
+		negTokAtn.ruleToStartState = new RuleStartState[] { r0Start };
+		negTokAtn.ruleToStopState = new RuleStopState[] { r0Stop };
+		assertNull(StaticLL1Analyzer.buildSummary(negTokAtn));
+		ATN emptyStatesAtn = new ATN(ATNType.PARSER, 2);
+		emptyStatesAtn.ruleToStartState = new RuleStartState[] { r0Start };
+		emptyStatesAtn.ruleToStopState = new RuleStopState[] { r0Stop };
+		assertNull(StaticLL1Analyzer.buildSummary(emptyStatesAtn));
+		ATN noStopsAtn = new ATN(ATNType.PARSER, 2);
+		noStopsAtn.ruleToStartState = new RuleStartState[] { r0Start };
+		assertNull(StaticLL1Analyzer.buildSummary(noStopsAtn));
+		// Huge maxTokenType > MAX_PRECEDENCE_LL1_STRIDE -> precTemplates == null (L157)
+		ATN wideTokAtn = new ATN(ATNType.PARSER, ATN.MAX_PRECEDENCE_LL1_STRIDE + 5);
+		RuleStartState ws = new RuleStartState(); ws.ruleIndex = 0;
+		RuleStopState we = new RuleStopState(); we.ruleIndex = 0; ws.stopState = we;
+		BasicBlockStartState wd = new BasicBlockStartState(); wd.ruleIndex = 0;
+		BlockEndState wbe = new BlockEndState(); wbe.ruleIndex = 0; wd.endState = wbe;
+		wideTokAtn.addState(ws); wideTokAtn.addState(we); wideTokAtn.addState(wd); wideTokAtn.addState(wbe);
+		wideTokAtn.ruleToStartState = new RuleStartState[] { ws };
+		wideTokAtn.ruleToStopState = new RuleStopState[] { we };
+		wideTokAtn.defineDecisionState(wd);
+		ws.addTransition(new EpsilonTransition(wd));
+		wd.addTransition(new AtomTransition(wbe, 1));
+		wd.addTransition(new AtomTransition(wbe, 2));
+		wbe.addTransition(new EpsilonTransition(we));
+		ATNStaticSummary wideSum = StaticLL1Analyzer.buildSummary(wideTokAtn);
+		assertNotNull(wideSum);
+		assertNull(wideSum.precedenceSeedTemplates);
+		// Precedence decision with nonGreedy / bad ruleIdx / > MAX_PRECEDENCE_LL1
+		ATN weirdPrec = new ATN(ATNType.PARSER, 3);
+		RuleStartState wps = new RuleStartState(); wps.ruleIndex = 0; wps.isPrecedenceRule = true;
+		RuleStopState wpe = new RuleStopState(); wpe.ruleIndex = 0; wps.stopState = wpe;
+		StarLoopEntryState pNonGreedy = new StarLoopEntryState(); pNonGreedy.ruleIndex = 0; pNonGreedy.precedenceRuleDecision = true; pNonGreedy.nonGreedy = true;
+		StarLoopEntryState pBadRule = new StarLoopEntryState(); pBadRule.ruleIndex = -1; pBadRule.precedenceRuleDecision = true;
+		StarLoopEntryState pHighPrec = new StarLoopEntryState(); pHighPrec.ruleIndex = 0; pHighPrec.precedenceRuleDecision = true;
+		BasicState pHighBody = new BasicState(); pHighBody.ruleIndex = 0;
+		BasicState pHighAfter = new BasicState(); pHighAfter.ruleIndex = 0;
+		for (ATNState s : new ATNState[] { wps, wpe, pNonGreedy, pBadRule, pHighPrec, pHighBody, pHighAfter }) weirdPrec.addState(s);
+		weirdPrec.ruleToStartState = new RuleStartState[] { wps };
+		weirdPrec.ruleToStopState = new RuleStopState[] { wpe };
+		weirdPrec.defineDecisionState(pNonGreedy);
+		weirdPrec.defineDecisionState(pBadRule);
+		weirdPrec.defineDecisionState(pHighPrec);
+		pHighPrec.addTransition(new EpsilonTransition(pHighBody));
+		pHighPrec.addTransition(new EpsilonTransition(wpe));
+		pHighBody.addTransition(new PrecedencePredicateTransition(pHighAfter, ATN.MAX_PRECEDENCE_LL1 + 5));
+		pHighAfter.addTransition(new AtomTransition(wpe, 1));
+		ATNStaticSummary wpSum = StaticLL1Analyzer.buildSummary(weirdPrec);
+		assertNotNull(wpSum);
+	}
+
+	@Test
+	public void testRound2ATNStaticSummaryAndStaticLL1AnalyzerRemainingBranches() {
+		// 1. StructuralTokens L948: length >= 3, starts with '\'', does NOT end with '\'' -> e.g. "'ab"
+		Vocabulary badEndQuote = new VocabularyImpl(new String[] { null, "'ab" }, new String[2]);
+		assertFalse(ATNStaticSummary.fromVocabulary(badEndQuote, 1).isAnchor(1));
+
+		// 2. ATNStaticSummary resolveDirectSingleLeaf (L168, L178, L191, L198),
+		//    computeIntraRuleNoPredClosure (L666, L686, L689, L701, L705, L727, L732),
+		//    computeSllEmptyReturn (L826, L833, L842, L848, L852, L874, L879, L891),
+		//    and singleAdd with ruleStopStates > 0 (L154)!
+		ATN edge = new ATN(ATNType.PARSER, 4);
+		RuleStartState e0 = new RuleStartState(); e0.ruleIndex = 0;
+		RuleStopState e0Stop = new RuleStopState(); e0Stop.ruleIndex = 0; e0.stopState = e0Stop;
+		RuleStartState eCalleeStop = new RuleStartState(); eCalleeStop.ruleIndex = 1; // reaches RuleStop inside callee (L198)
+		RuleStopState e1Stop = new RuleStopState(); e1Stop.ruleIndex = 1; eCalleeStop.stopState = e1Stop;
+		RuleStartState eNonPrecStar = new RuleStartState(); eNonPrecStar.ruleIndex = 2; // non-prec StarLoopEntryState (L178, L666, L701, L848)
+		RuleStopState e2Stop = new RuleStopState(); e2Stop.ruleIndex = 2; eNonPrecStar.stopState = e2Stop;
+		StarLoopEntryState nonPrecLoop = new StarLoopEntryState(); nonPrecLoop.ruleIndex = 2; nonPrecLoop.precedenceRuleDecision = false;
+		StarLoopEntryState precLoop1 = new StarLoopEntryState(); precLoop1.ruleIndex = 0; precLoop1.precedenceRuleDecision = true;
+		StarLoopEntryState precLoop2 = new StarLoopEntryState(); precLoop2.ruleIndex = 0; precLoop2.precedenceRuleDecision = true;
+		BasicState leaf = new BasicState(); leaf.ruleIndex = 0;
+		BasicState actState = new BasicState(); actState.ruleIndex = 0; // ACTION transition (switch default L727 & L874!)
+		BasicState fan18 = new BasicState(); fan18.ruleIndex = 0; // >16 epsilon fanout -> stack grow L732!
+		BasicState fan36 = new BasicState(); fan36.ruleIndex = 0; // >32 epsilon fanout inside sllEmptyReturn -> stack grow L879 & reverse L891!
+		BasicState negInner = new BasicState(); negInner.ruleIndex = 0; // will set stateNumber = -1 (L191, L686, L833)!
+		BasicState singleWithStop = new BasicState(); singleWithStop.ruleIndex = 0; // 1 addState + 1 ruleStopState -> L154!
+		RuleStartState eNegCallee = new RuleStartState(); eNegCallee.ruleIndex = 3;
+		RuleStopState e3Stop = new RuleStopState(); e3Stop.ruleIndex = 3; eNegCallee.stopState = e3Stop;
+
+		for (ATNState st : new ATNState[] {
+			e0, e0Stop, eCalleeStop, e1Stop, eNonPrecStar, e2Stop,
+			nonPrecLoop, precLoop1, precLoop2, leaf, actState, fan18, fan36, singleWithStop, eNegCallee, e3Stop
+		}) {
+			edge.addState(st);
+		}
+		// Keep negInner detached (stateNumber == -1)!
+		edge.ruleToStartState = new RuleStartState[] { e0, eCalleeStop, eNonPrecStar, eNegCallee };
+		edge.ruleToStopState = new RuleStopState[] { e0Stop, e1Stop, e2Stop, e3Stop };
+
+		leaf.addTransition(new AtomTransition(e0Stop, 1));
+		eCalleeStop.addTransition(new EpsilonTransition(e1Stop));
+		eNonPrecStar.addTransition(new EpsilonTransition(nonPrecLoop));
+		nonPrecLoop.addTransition(new EpsilonTransition(leaf));
+		precLoop1.addTransition(new EpsilonTransition(leaf));
+		precLoop2.addTransition(new EpsilonTransition(leaf));
+		eNegCallee.addTransition(new EpsilonTransition(negInner));
+		actState.addTransition(new Transition(leaf) {
+			@Override public int getSerializationType() { return 99; }
+			@Override public boolean isEpsilon() { return true; }
+			@Override public boolean matches(int symbol, int minVocabSymbol, int maxVocabSymbol) { return false; }
+		});
+		// singleWithStop: 1 leaf + 1 ruleStop -> L154 addStates.length==1 && ruleStopStates.length!=0!
+		singleWithStop.addTransition(new EpsilonTransition(leaf));
+		singleWithStop.addTransition(new EpsilonTransition(e0Stop));
+		// fan18: 18 epsilon edges + diamond + 2 precLoops (L705 precLoops!=null!) + nonPrecLoop (L701)
+		for (int i = 0; i < 18; i++) {
+			BasicState b = new BasicState(); b.ruleIndex = 0;
+			edge.addState(b);
+			b.addTransition(new EpsilonTransition(leaf));
+			b.freezeOptimizedTransitions();
+			fan18.addTransition(new EpsilonTransition(b));
+		}
+		fan18.addTransition(new EpsilonTransition(precLoop1));
+		fan18.addTransition(new EpsilonTransition(precLoop2)); // 2nd precLoop -> L705 precLoops != null!
+		fan18.addTransition(new EpsilonTransition(nonPrecLoop));
+		// fan36: 36 epsilon edges + 2 nested stops + 2 precLoops + nonPrecLoop!
+		for (int i = 0; i < 36; i++) {
+			BasicState b = new BasicState(); b.ruleIndex = 0;
+			edge.addState(b);
+			b.addTransition(new EpsilonTransition(leaf));
+			b.freezeOptimizedTransitions();
+			fan36.addTransition(new EpsilonTransition(b));
+		}
+		fan36.addTransition(new EpsilonTransition(e0Stop));
+		fan36.addTransition(new EpsilonTransition(e1Stop));    // 2nd stop -> L842 stops != null!
+		fan36.addTransition(new EpsilonTransition(precLoop1));
+		fan36.addTransition(new EpsilonTransition(precLoop2)); // 2nd precLoop -> L852 precLoops != null!
+		fan36.addTransition(new EpsilonTransition(nonPrecLoop));
+
+		// e0 RuleTransitions hitting resolveDirectSingleLeaf L168 (null & stateNumber<0), L178 (RuleStop & nonPrecLoop), L191 (inner usn<0), L198 (inner RuleStop)
+		RuleTransition rtNull = new RuleTransition(eCalleeStop, 1, 0, e0Stop);
+		rtNull.target = null;
+		RuleTransition rtNeg = new RuleTransition(eCalleeStop, 1, 0, e0Stop);
+		rtNeg.target = negInner;
+		RuleTransition rtStop = new RuleTransition(eCalleeStop, 1, 0, e0Stop);
+		rtStop.target = e1Stop;
+		RuleTransition rtNonPrec = new RuleTransition(eCalleeStop, 1, 0, e0Stop);
+		rtNonPrec.target = nonPrecLoop;
+		e0.addTransition(rtNull);
+		e0.addTransition(rtNeg);
+		e0.addTransition(rtStop);
+		e0.addTransition(rtNonPrec);
+		e0.addTransition(new RuleTransition(eCalleeStop, 1, 0, e0Stop));
+		e0.addTransition(new RuleTransition(eNegCallee, 3, 0, e0Stop));
+
+		// RuleStopStates for computeSllEmptyReturn:
+		e1Stop.addTransition(new EpsilonTransition(fan36));     // hits L842, L848, L852, L879, L891!
+		e2Stop.addTransition(new EpsilonTransition(actState));  // hits L874 switch default (ACTION)!
+		e3Stop.addTransition(new EpsilonTransition(negInner));  // hits L833 usn < 0!
+
+		for (ATNState st : edge.states) {
+			st.freezeOptimizedTransitions();
+		}
+		negInner.freezeOptimizedTransitions();
+		edge.freezeStatesSnapshot();
+		ATNStaticSummary eSum = edge.getStaticSummary();
+		assertNotNull(eSum);
+
+		assertNotNull(eSum.getNoPredClosure(e0));
+		assertNotNull(eSum.getNoPredClosure(nonPrecLoop));     // L666 non-prec StarLoopEntryState!
+		assertNotNull(eSum.getNoPredClosure(fan18));           // L689 visited, L701, L705, L732!
+		assertNotNull(eSum.getNoPredClosure(singleWithStop));  // L154 singleAdd with ruleStop!
+		assertNull(eSum.getNoPredClosure(actState));           // L727 switch default!
+		eSum.getNoPredClosure(eNegCallee);                     // L686 usn < 0 skipped cleanly!
+		assertNotNull(eSum.getSllEmptyReturn(e1Stop));         // L842, L848, L852, L879, L891!
+		assertNull(eSum.getSllEmptyReturn(e2Stop));            // L874 switch default!
+		eSum.getSllEmptyReturn(e3Stop);                        // L833 usn < 0 skipped cleanly!
+		// Detached RuleStopState with stateNumber == -1, valid ruleIndex == 0 -> L826 stopStart.stateNumber < 0!
+		RuleStopState negStopStart = new RuleStopState();
+		negStopStart.ruleIndex = 0;
+		negStopStart.addTransition(new EpsilonTransition(leaf));
+		negStopStart.freezeOptimizedTransitions();
+		eSum.getSllEmptyReturn(negStopStart);
+
+		// 4. StaticLL1Analyzer remaining branches (L71, L146, L266, L268, L290, L345, L381, L392, L400, L578):
+		//    (a) L71: ruleStarts == null, empty ruleStarts, empty ruleStops
+		ATN nullStarts = new ATN(ATNType.PARSER, 2);
+		assertNull(StaticLL1Analyzer.buildSummary(nullStarts));
+		ATN emptyStarts = new ATN(ATNType.PARSER, 2);
+		emptyStarts.ruleToStartState = new RuleStartState[0];
+		emptyStarts.ruleToStopState = new RuleStopState[0];
+		assertNull(StaticLL1Analyzer.buildSummary(emptyStarts));
+		ATN emptyStops = new ATN(ATNType.PARSER, 2);
+		emptyStops.ruleToStartState = new RuleStartState[] { e0 };
+		emptyStops.ruleToStopState = new RuleStopState[0];
+		assertNull(StaticLL1Analyzer.buildSummary(emptyStops));
+
+		//    (b) L146: needL > ATN.MAX_LL1_DENSE_SLOTS (510 decisions * 10001 stride > MAX_LL1_DENSE_SLOTS!)
+		ATN hugeDense = new ATN(ATNType.PARSER, 10000);
+		RuleStartState hs = new RuleStartState(); hs.ruleIndex = 0;
+		RuleStopState he = new RuleStopState(); he.ruleIndex = 0; hs.stopState = he;
+		hugeDense.addState(hs); hugeDense.addState(he);
+		hugeDense.ruleToStartState = new RuleStartState[] { hs };
+		hugeDense.ruleToStopState = new RuleStopState[] { he };
+		for (int i = 0; i < 510; i++) {
+			BasicBlockStartState bd = new BasicBlockStartState(); bd.ruleIndex = 0;
+			BlockEndState be = new BlockEndState(); be.ruleIndex = 0; bd.endState = be;
+			hugeDense.addState(bd); hugeDense.addState(be);
+			hugeDense.defineDecisionState(bd);
+			bd.addTransition(new AtomTransition(be, 1));
+			be.addTransition(new EpsilonTransition(he));
+		}
+		ATNStaticSummary hugeSum = StaticLL1Analyzer.buildSummary(hugeDense);
+		assertNotNull(hugeSum);
+		assertNull(hugeSum.ll1SeedTemplate);
+
+		//    (c) L266/268 (decisionToDFA == null vs non-null with precDfa & null entry), L290 (EOF & >maxTok),
+		//        L345 (ruleIdx >= nRules & transitions != 2), L381/392 (EOF & >maxTok in prec alts), L400 (2 prec decisions), L578 (precPred at depth != 0)!
+		ATN multiPrec = new ATN(ATNType.PARSER, 3);
+		RuleStartState p0 = new RuleStartState(); p0.ruleIndex = 0; p0.isPrecedenceRule = true;
+		RuleStopState p0Stop = new RuleStopState(); p0Stop.ruleIndex = 0; p0.stopState = p0Stop;
+		RuleStartState p1 = new RuleStartState(); p1.ruleIndex = 1; p1.isPrecedenceRule = true;
+		RuleStopState p1Stop = new RuleStopState(); p1Stop.ruleIndex = 1; p1.stopState = p1Stop;
+		// Decision 0: valid prec decision 1 (with EOF & >maxTok transitions + depth!=0 PrecPred -> L381, L392, L578!)
+		StarLoopEntryState pd0 = new StarLoopEntryState(); pd0.ruleIndex = 0; pd0.precedenceRuleDecision = true;
+		BasicState pd0Body = new BasicState(); pd0Body.ruleIndex = 0;
+		BasicState pd0After = new BasicState(); pd0After.ruleIndex = 0;
+		// Decision 1: 2nd valid prec decision (hits L400 tables != null!)
+		StarLoopEntryState pd1 = new StarLoopEntryState(); pd1.ruleIndex = 1; pd1.precedenceRuleDecision = true;
+		BasicState pd1Body = new BasicState(); pd1Body.ruleIndex = 1;
+		BasicState pd1After = new BasicState(); pd1After.ruleIndex = 1;
+		// Decision 2: ruleIdx >= nRules (L345!)
+		StarLoopEntryState pdOob = new StarLoopEntryState(); pdOob.ruleIndex = 9; pdOob.precedenceRuleDecision = true;
+		// Decision 3: 3 transitions != 2 (L345!)
+		StarLoopEntryState pdThree = new StarLoopEntryState(); pdThree.ruleIndex = 0; pdThree.precedenceRuleDecision = true;
+		// Decision 4: non-prec decision with EOF & >maxTok token 99 (L290!) + rule call to p1 (depth > 0 PrecPred -> L578!)
+		BasicBlockStartState dNorm = new BasicBlockStartState(); dNorm.ruleIndex = 0;
+		BlockEndState dNormEnd = new BlockEndState(); dNormEnd.ruleIndex = 0; dNorm.endState = dNormEnd;
+		BasicState dNormA1 = new BasicState(); dNormA1.ruleIndex = 0;
+		BasicState dNormA2 = new BasicState(); dNormA2.ruleIndex = 0;
+		for (ATNState st : new ATNState[] {
+			p0, p0Stop, p1, p1Stop, pd0, pd0Body, pd0After, pd1, pd1Body, pd1After,
+			pdOob, pdThree, dNorm, dNormEnd, dNormA1, dNormA2
+		}) {
+			multiPrec.addState(st);
+		}
+		multiPrec.ruleToStartState = new RuleStartState[] { p0, p1 };
+		multiPrec.ruleToStopState = new RuleStopState[] { p0Stop, p1Stop };
+		multiPrec.defineDecisionState(pd0);
+		multiPrec.defineDecisionState(pd1);
+		multiPrec.defineDecisionState(pdOob);
+		multiPrec.defineDecisionState(pdThree);
+		multiPrec.defineDecisionState(dNorm);
+
+		pd0.addTransition(new EpsilonTransition(pd0Body));
+		pd0.addTransition(new EpsilonTransition(p0Stop));
+		pd0Body.addTransition(new PrecedencePredicateTransition(pd0After, 1));
+		pd0After.addTransition(new AtomTransition(p0Stop, 1));
+		pd0After.addTransition(new AtomTransition(p0Stop, Token.EOF)); // tok < 1 in alt1 (L381)
+		pd0After.addTransition(new AtomTransition(p0Stop, 99));        // tok > maxTok in alt1 (L381)
+		p0Stop.addTransition(new AtomTransition(p0Stop, 2));
+		p0Stop.addTransition(new AtomTransition(p0Stop, Token.EOF));   // tok < 1 in alt2 (L392)
+		p0Stop.addTransition(new AtomTransition(p0Stop, 99));          // tok > maxTok in alt2 (L392)
+
+		pd1.addTransition(new EpsilonTransition(pd1Body));
+		pd1.addTransition(new EpsilonTransition(p1Stop));
+		pd1Body.addTransition(new PrecedencePredicateTransition(pd1After, 1));
+		pd1After.addTransition(new AtomTransition(p1Stop, 1));
+		p1.addTransition(new EpsilonTransition(pd1));
+
+		pdThree.addTransition(new EpsilonTransition(p0Stop));
+		pdThree.addTransition(new EpsilonTransition(p0Stop));
+		pdThree.addTransition(new EpsilonTransition(p0Stop));
+
+		dNorm.addTransition(new EpsilonTransition(dNormA1));
+		dNorm.addTransition(new EpsilonTransition(dNormA2));
+		dNormA1.addTransition(new AtomTransition(dNormEnd, 1));
+		dNormA1.addTransition(new AtomTransition(dNormEnd, Token.EOF)); // L290 tok < 1
+		dNormA1.addTransition(new AtomTransition(dNormEnd, 99));        // L290 tok > maxTok
+		dNormA2.addTransition(new RuleTransition(p1, 1, 0, dNormEnd));  // enters pd1 at depth > 0 -> L578!
+		dNormEnd.addTransition(new EpsilonTransition(p0Stop));
+
+		// Run once with decisionToDFA == null (L266), then with decisionToDFA having null & prec entries (L266, L268)!
+		multiPrec.decisionToDFA = null;
+		assertNotNull(StaticLL1Analyzer.buildSummary(multiPrec));
+		multiPrec.clearDFA();
+		multiPrec.decisionToDFA[4] = null; // null entry on non-prec decision (L268)
+		ATNStaticSummary mpSum = StaticLL1Analyzer.buildSummary(multiPrec);
+		assertNotNull(mpSum);
+		// Probe getStaticPrecedenceLl1Alt all guards (L563, L567, L572)
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(-1, 0, 1));   // decision < 0
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(99, 0, 1));   // decision >= tables.length
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(0, -1, 1));   // precedence < 0
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(4, 0, 1));    // pt == null (non-prec decision 4)
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(0, 99, 1));   // precedence >= pt.rows
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(0, 0, 0));    // tokenType < 1
+		assertEquals(0, mpSum.getStaticPrecedenceLl1Alt(0, 0, 99));   // tokenType >= pt.stride
+		// Force a 0xFF cell in pd0's precedence template to hit L572 (v == ATN.LL1_NO_VIABLE_ALT)
+		if (mpSum.precedenceSeedTemplates != null && mpSum.precedenceSeedTemplates[0] != null) {
+			mpSum.precedenceSeedTemplates[0].data[3] = (byte) ATN.LL1_NO_VIABLE_ALT;
+			assertEquals(ATNStaticSummary.LL1_NO_VIABLE_ALT, mpSum.getStaticPrecedenceLl1Alt(0, 0, 3));
+		}
+	}
 }

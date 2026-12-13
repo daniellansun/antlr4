@@ -130,6 +130,13 @@ public class TestRound1ToolBehaviorCoverage extends BaseTest {
 
 		LexerGrammar lexer = new LexerGrammar("lexer grammar L;\nA : 'a' ;\n");
 		assertEquals("lexer", lexer.getDefaultActionScope());
+		try {
+			lexer.createMSLLParserInterpreter(null);
+			fail("lexer grammar cannot create MSLL parser interpreter");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("MSLL"));
+		}
 		lexer.atn = null;
 		try {
 			lexer.createLexerInterpreter(CharStreams.fromString("a"));

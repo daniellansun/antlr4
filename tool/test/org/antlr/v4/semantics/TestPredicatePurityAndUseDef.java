@@ -23,7 +23,19 @@ import org.antlr.v4.gui.TestRig;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.ATNType;
+import org.antlr.v4.runtime.atn.AtomTransition;
+import org.antlr.v4.runtime.atn.BasicBlockStartState;
+import org.antlr.v4.runtime.atn.BasicState;
+import org.antlr.v4.runtime.atn.BlockEndState;
+import org.antlr.v4.runtime.atn.DecisionState;
+import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.PredicateTransition;
+import org.antlr.v4.runtime.atn.RuleStartState;
+import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
+import org.antlr.v4.runtime.atn.TokensStartState;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.tool.ANTLRMessage;
 import org.antlr.v4.tool.DefaultToolListener;
@@ -233,11 +245,35 @@ public class TestPredicatePurityAndUseDef {
 		assertTrue("Non-Java -Dlanguage=Cpp must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
 			warningsOfType(cppWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).isEmpty());
 
-		// 7. Edge guards: non-PredAST ActionAST, detached PredAST (g == null), and lexer grammar
+		// 6b. Explicit options { language = Java; } and cmdLineOptions language=null BOTH default to Java and emit warning
+		List<ANTLRMessage> explicitJavaWarnings = new ArrayList<ANTLRMessage>();
+		Grammar explicitJavaG = processGrammarWithCapture(
+			"parser grammar ExplicitJavaG;\n" +
+			"options { language = Java; }\n" +
+			"tokens { A, B }\n" +
+			"r : {_ctx != null}? A | B ;\n",
+			explicitJavaWarnings, null, null, false);
+		assertFalse(findFirstPredCtxDependent(explicitJavaG.atn));
+		assertEquals("Explicit options{language=Java} must emit RAW_JAVA_CONTEXT_IN_PREDICATE",
+			1, warningsOfType(explicitJavaWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).size());
+
+		explicitJavaG.ast.cmdLineOptions = Collections.singletonMap("language", (String) null);
+		PredAST nullLangPred = new PredAST(new CommonToken(ANTLRParser.SEMPRED, "{_ctx != null}?"));
+		nullLangPred.g = explicitJavaG;
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(nullLangPred));
+
+		// 7. Edge guards: non-PredAST ActionAST, detached PredAST (g == null), null tool / null errMgr, and lexer grammar
 		ActionAST plainAction = new ActionAST(new CommonToken(ANTLRParser.ACTION, "{_localctx != null}"));
 		assertFalse(UseDefAnalyzer.actionIsContextDependent(plainAction));
 		PredAST detachedPred = new PredAST(new CommonToken(ANTLRParser.SEMPRED, "{_localctx != null}?"));
 		assertFalse(UseDefAnalyzer.actionIsContextDependent(detachedPred));
+		Grammar noToolG = new Grammar("grammar NoTool;\nr : A ;\nA : 'a' ;\n");
+		PredAST noErrMgrPred = new PredAST(new CommonToken(ANTLRParser.SEMPRED, "{_ctx != null}?"));
+		noErrMgrPred.g = noToolG;
+		noToolG.tool.errMgr = null;
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(noErrMgrPred));
+		noErrMgrPred.g = new Grammar((Tool) null, noToolG.ast);
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(noErrMgrPred));
 		List<ANTLRMessage> lexWarnings = new ArrayList<ANTLRMessage>();
 		processGrammarWithCapture("lexer grammar LexRaw;\nA : {_ctx != null}? 'a' ;\n", lexWarnings, null, null, false);
 		assertTrue("Lexer predicates must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
@@ -276,8 +312,10 @@ public class TestPredicatePurityAndUseDef {
 		assertEquals("Expected 1 warning on A r {true}? B | A C", 1, p2.size());
 		assertEquals(2, p2.get(0).line);
 
-		// 3. Predicate directly after a non-nullable rule call, after an action, after a nested multi-token non-nullable block (including RuleTransition to non-nullable rule), and after a plus loop
+		// 3. Predicate directly after a non-nullable rule call, after an action, after a nested multi-token non-nullable block
+		//    (including RuleTransition, ActionTransition, and internal loop), and after a plus loop
 		List<ANTLRMessage> w3 = new ArrayList<ANTLRMessage>();
+		List<ANTLRMessage> e3 = new ArrayList<ANTLRMessage>();
 		processGrammarWithCapture(
 			"grammar PostMulti;\n" +
 			"s1 : r {true}? B | A C ;\n" +
@@ -286,11 +324,14 @@ public class TestPredicatePurityAndUseDef {
 			"s4 : A+ {true}? B | A C ;\n" +
 			"s5 : A (A B | C D) {true}? B | A D ;\n" +
 			"s6 : (r | A B) {true}? B | A D ;\n" +
+			"s7 : ({int y = 0;} | A B) {true}? B | A D ;\n" +
+			"s8 : (A* B | C D) {true}? B | A D ;\n" +
 			"r : A ;\n" +
 			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ;\n",
-			w3, null, null, false);
+			w3, e3, null, false);
+		assertTrue("Unexpected errors in PostMulti: " + e3, e3.isEmpty());
 		List<ANTLRMessage> p3 = warningsOfType(w3, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION);
-		assertEquals("Expected 6 warnings across s1..s6", 6, p3.size());
+		assertEquals("Expected 8 warnings across s1..s8", 8, p3.size());
 
 		// 4. Callee's own left-edge predicate MUST NOT warn against the caller
 		List<ANTLRMessage> wCallee = new ArrayList<ANTLRMessage>();
@@ -306,6 +347,7 @@ public class TestPredicatePurityAndUseDef {
 
 		// 5. Predicates still collected by closure at depth 0 MUST NOT warn
 		List<ANTLRMessage> wDepth0 = new ArrayList<ANTLRMessage>();
+		List<ANTLRMessage> eDepth0 = new ArrayList<ANTLRMessage>();
 		processGrammarWithCapture(
 			"grammar DepthZero;\n" +
 			"s1 : {true}? A | B ;\n" +
@@ -316,10 +358,12 @@ public class TestPredicatePurityAndUseDef {
 			"s6 : A* X {true}? B ;\n" +
 			"s7 : emptyChain {true}? B | A C ;\n" +
 			"s8 : (emptyR | A B) {true}? B | A C ;\n" +
+			"s9 : ({true}? A)* ;\n" +
 			"emptyR : ;\n" +
 			"emptyChain : emptyR ;\n" +
 			"A : 'a' ; B : 'b' ; C : 'c' ; X : 'x' ;\n",
-			wDepth0, null, null, false);
+			wDepth0, eDepth0, null, false);
+		assertTrue("Unexpected errors in DepthZero: " + eDepth0, eDepth0.isEmpty());
 		assertTrue("Depth-0 closure-collectible and single-alt post-loop predicates must not warn, got: " + wDepth0,
 			warningsOfType(wDepth0, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION).isEmpty());
 
@@ -339,8 +383,215 @@ public class TestPredicatePurityAndUseDef {
 		assertEquals(0, PredicatePurityAnalyzer.check(null));
 		Grammar clean = new Grammar("grammar CleanNoPred;\ns : A | B ;\nA : 'a' ; B : 'b' ;\n");
 		assertEquals(0, PredicatePurityAnalyzer.check(clean));
+		clean.atn = null;
+		assertEquals(0, PredicatePurityAnalyzer.check(clean));
+		Grammar nullSempreds = new Grammar("grammar NullSem;\ns : A | B ;\nA : 'a' ; B : 'b' ;\n");
+		nullSempreds.sempreds = null;
+		assertEquals(0, PredicatePurityAnalyzer.check(nullSempreds));
 		LexerGrammar lex = new LexerGrammar("lexer grammar L; A : 'a' ;");
 		assertEquals(0, PredicatePurityAnalyzer.check(lex));
+	}
+
+	@Test
+	public void testPredicatePurityAnalyzerDefensiveAtnEdgeCases() throws Exception {
+		// Synthetic parser ATN exercising every defensive null/bounds/boundary/dedup guard
+		// in PredicatePurityAnalyzer without altering production behavior.
+		Grammar g = new Grammar("grammar SynthPred;\ns : {true}? A | B ;\nA : 'a' ; B : 'b' ;\n");
+		ATN atn = new ATN(ATNType.PARSER, 2);
+
+		// Rule 0: valid rule with decisions; Rule 1: null start; Rule 2: null stop;
+		// Rule 3: start.stateNumber < 0; Rule 4: pure-epsilon nullable helper rule.
+		RuleStartState r0Start = new RuleStartState();
+		r0Start.ruleIndex = 0;
+		RuleStopState r0Stop = new RuleStopState();
+		r0Stop.ruleIndex = 0;
+		r0Start.stopState = r0Stop;
+		atn.addState(r0Start);
+		atn.addState(r0Stop);
+
+		RuleStartState r2Start = new RuleStartState();
+		r2Start.ruleIndex = 2;
+		atn.addState(r2Start);
+
+		RuleStartState r3Start = new RuleStartState();
+		r3Start.ruleIndex = 3;
+		r3Start.stateNumber = -1; // intentionally not added to atn.states
+		RuleStopState r3Stop = new RuleStopState();
+		r3Stop.ruleIndex = 3;
+		atn.addState(r3Stop);
+		r3Start.stopState = r3Stop;
+		r3Start.addTransition(new EpsilonTransition(r3Stop));
+
+		RuleStartState r4Start = new RuleStartState();
+		r4Start.ruleIndex = 4;
+		RuleStopState r4Stop = new RuleStopState();
+		r4Stop.ruleIndex = 4;
+		atn.addState(r4Start);
+		atn.addState(r4Stop);
+		r4Start.stopState = r4Stop;
+		r4Start.addTransition(new EpsilonTransition(r4Stop));
+
+		// In r0Start: transitions testing computePureEpsilonNullableRules guards:
+		// ruleIndex < 0, ruleIndex >= numRules, followState == null, wrong ruleIndex, stateNumber < 0, and visited cycle
+		BasicState foreignState = new BasicState();
+		foreignState.ruleIndex = 99;
+		atn.addState(foreignState);
+		BasicState unnumbered = new BasicState();
+		unnumbered.ruleIndex = 0;
+		unnumbered.stateNumber = -1;
+		BasicState r0Loop = new BasicState();
+		r0Loop.ruleIndex = 0;
+		atn.addState(r0Loop);
+		r0Loop.addTransition(new EpsilonTransition(r0Start)); // visited.get(r0Start) == true
+		r0Start.addTransition(new RuleTransition(r4Start, -1, 0, r0Stop));
+		r0Start.addTransition(new RuleTransition(r4Start, 99, 0, r0Stop));
+		r0Start.addTransition(new RuleTransition(r4Start, 4, 0, null));
+		r0Start.addTransition(new EpsilonTransition(foreignState));
+		r0Start.addTransition(new EpsilonTransition(unnumbered));
+		r0Start.addTransition(new EpsilonTransition(r0Loop));
+
+		atn.ruleToStartState = new RuleStartState[] { r0Start, null, r2Start, r3Start, r4Start };
+		atn.ruleToStopState = new RuleStopState[] { r0Stop, null, null, r3Stop, r4Stop };
+
+		// Decision 0: null entry in decisionToState
+		atn.decisionToState.add(null);
+
+		// Decision 1: < 2 transitions (skipped)
+		BasicBlockStartState d1 = new BasicBlockStartState();
+		d1.ruleIndex = 0;
+		d1.decision = 1;
+		BlockEndState d1End = new BlockEndState();
+		d1End.ruleIndex = 0;
+		d1.endState = d1End;
+		atn.addState(d1);
+		atn.addState(d1End);
+		d1.addTransition(new EpsilonTransition(d1End));
+		atn.decisionToState.add(d1);
+
+		// Decision 2: non-BlockStart, non-loop DecisionState (TokensStartState) with unmapped ruleIndex (r == null)
+		TokensStartState d2 = new TokensStartState();
+		d2.ruleIndex = 4;
+		d2.decision = 2;
+		atn.addState(d2);
+		d2.addTransition(new EpsilonTransition(r4Stop));
+		d2.addTransition(new AtomTransition(r4Stop, 1));
+		atn.decisionToState.add(d2);
+
+		// Decision 3: StarLoopEntryState with NO LoopEndState target -> findLoopEndState returns null,
+		// and d3a loops back to d3 so enqueueBeforeTarget sees v instanceof StarLoopEntryState && v == ds.
+		StarLoopEntryState d3 = new StarLoopEntryState();
+		d3.ruleIndex = 0;
+		d3.decision = 3;
+		BasicState d3a = new BasicState();
+		d3a.ruleIndex = 0;
+		BasicState d3b = new BasicState();
+		d3b.ruleIndex = 0;
+		atn.addState(d3);
+		atn.addState(d3a);
+		atn.addState(d3b);
+		d3a.addTransition(new EpsilonTransition(d3));
+		d3.addTransition(new EpsilonTransition(d3a));
+		d3.addTransition(new EpsilonTransition(d3b));
+		atn.decisionToState.add(d3);
+
+		// Decision 4: BlockStartState exercising nested block guards (end == null, rt.ruleIndex < 0 / >= len,
+		// next == null / wrong ruleIndex / stateNumber < 0 / visited cycle), Phase 1 rt.ruleIndex < 0 / >= len,
+		// self-edges back to ds in Phase 1 & Phase 2, RuleStopState boundary (stopBoundary != r0Stop),
+		// nested.endState == stopBoundary, shared PredicateTransition dedup, and predAST == null.
+		BasicBlockStartState d4 = new BasicBlockStartState();
+		d4.ruleIndex = 0;
+		d4.decision = 4;
+		BlockEndState d4End = new BlockEndState();
+		d4End.ruleIndex = 0;
+		d4.endState = d4End;
+		atn.addState(d4);
+		atn.addState(d4End);
+
+		// Nested block A: endState == null
+		BasicBlockStartState nbNullEnd = new BasicBlockStartState();
+		nbNullEnd.ruleIndex = 0;
+		nbNullEnd.endState = null;
+		atn.addState(nbNullEnd);
+		nbNullEnd.addTransition(new AtomTransition(d4End, 1));
+		nbNullEnd.addTransition(new AtomTransition(d4End, 2));
+
+		// Nested block B: exercises blockCanDerivePureEpsilon ruleIndex<0, ruleIndex>=len, next==null, wrong rule,
+		// stateNumber<0, visited cycle, and endState == d4End (stopBoundary -> triggers isBoundary inside enqueueIfInScope)
+		BasicBlockStartState nbGuards = new BasicBlockStartState();
+		nbGuards.ruleIndex = 0;
+		nbGuards.endState = d4End;
+		BasicState nbLoop = new BasicState();
+		nbLoop.ruleIndex = 0;
+		atn.addState(nbGuards);
+		atn.addState(nbLoop);
+		nbLoop.addTransition(new EpsilonTransition(nbGuards)); // visited.get(nbGuards) == true
+		nbGuards.addTransition(new RuleTransition(r4Start, -1, 0, d4End));
+		nbGuards.addTransition(new RuleTransition(r4Start, 99, 0, d4End));
+		nbGuards.addTransition(new RuleTransition(r4Start, 4, 0, null));
+		nbGuards.addTransition(new EpsilonTransition(foreignState));
+		nbGuards.addTransition(new EpsilonTransition(unnumbered));
+		nbGuards.addTransition(new EpsilonTransition(nbLoop));
+
+		// Phase 1 state with out-of-range RuleTransitions, self-edge to d4, RuleStopState, unnumbered, foreign, and token -> Phase 2
+		BasicState p1 = new BasicState();
+		p1.ruleIndex = 0;
+		BasicState p2a = new BasicState();
+		p2a.ruleIndex = 0;
+		BasicState p2b = new BasicState();
+		p2b.ruleIndex = 0;
+		BasicState p2Done = new BasicState();
+		p2Done.ruleIndex = 0;
+		atn.addState(p1);
+		atn.addState(p2a);
+		atn.addState(p2b);
+		atn.addState(p2Done);
+
+		p1.addTransition(new RuleTransition(r4Start, -1, 0, p2a));
+		p1.addTransition(new RuleTransition(r4Start, 99, 0, p2b));
+		p1.addTransition(new EpsilonTransition(d4));          // v == ds in Phase 1 (BlockStartState)
+		p1.addTransition(new EpsilonTransition(r0Stop));      // RuleStopState != stopBoundary (d4End)
+		p1.addTransition(new EpsilonTransition(foreignState));// ruleIndex != 0
+		p1.addTransition(new EpsilonTransition(unnumbered));  // stateNumber < 0
+		p1.addTransition(new AtomTransition(p2a, 1));
+
+		// Shared PredicateTransition with unmapped predIndex (999 -> predAST == null) on two Phase 2 states
+		// plus self-edge back to d4 in Phase 2 and merge into p2Done (visitedAfter already set)
+		PredicateTransition sharedPt = new PredicateTransition(p2Done, 0, 999, false);
+		p2a.addTransition(sharedPt);
+		p2a.addTransition(new EpsilonTransition(d4));         // v == ds in Phase 2 (BlockStartState)
+		p2b.addTransition(sharedPt);                          // reportedPreds.add(sharedPt) == false
+
+		// Nested StarLoopEntryState with no LoopEndState reached from Phase 1 (findLoopEndState == null -> state == null in isBoundary)
+		d4.addTransition(new EpsilonTransition(nbNullEnd));
+		d4.addTransition(new EpsilonTransition(nbGuards));
+		d4.addTransition(new EpsilonTransition(d3));
+		d4.addTransition(new EpsilonTransition(p1));
+		atn.decisionToState.add(d4);
+
+		g.atn = atn;
+		while (g.indexToRule.size() <= 4) {
+			g.indexToRule.add(null);
+		}
+		// 1. With valid tool + errMgr -> reports sharedPt once (predAST == null -> tok == null)
+		assertEquals(1, PredicatePurityAnalyzer.check(g));
+
+		// 2. With g.tool.errMgr == null -> still counts 1 without NPE
+		g.tool.errMgr = null;
+		assertEquals(1, PredicatePurityAnalyzer.check(g));
+
+		// 3. With g.tool == null -> still counts 1 without NPE
+		Grammar nullToolG = new Grammar((Tool) null, g.ast);
+		nullToolG.atn = atn;
+		nullToolG.sempreds.putAll(g.sempreds);
+		nullToolG.indexToRule.addAll(g.indexToRule);
+		assertEquals(1, PredicatePurityAnalyzer.check(nullToolG));
+
+		// 4. With atn.ruleToStartState == null -> computePureEpsilonNullableRules handles null safely
+		ATN emptyRulesAtn = new ATN(ATNType.PARSER, 1);
+		emptyRulesAtn.ruleToStartState = null;
+		emptyRulesAtn.ruleToStopState = null;
+		nullToolG.atn = emptyRulesAtn;
+		assertEquals(0, PredicatePurityAnalyzer.check(nullToolG));
 	}
 
 	@Test

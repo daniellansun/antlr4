@@ -310,4 +310,235 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 			pool.shutdownNow();
 		}
 	}
+
+	@SuppressWarnings({"rawtypes", "unchecked"})
+	@Test
+	public void dfaStateAndEdgeMapCompleteBranchCoverage() {
+		// 1. DFAState.initStaticAsciiSelfLoop all guard arms (L667, L672)
+		DFAState s = newLexerState();
+		DFAState other = newLexerState();
+		long zeroBit = 1L << '0';
+		long aBit = 1L << ('a' - 64);
+		long bBit = 1L << ('b' - 64);
+
+		// Not accept state + sealed=true -> nextSealed=false
+		s.initStaticAsciiSelfLoop(zeroBit, 0L, true);
+		assertFalse(s.isAsciiSelfComplete());
+		// Reset back to EMPTY (cur.lo==0 && cur.hi==0 && !nextSealed && cleanLo==0 && hi==0)
+		s.initStaticAsciiSelfLoop(0L, 0L, false);
+		assertFalse(s.isAsciiSelfComplete());
+
+		// Accept state + only newline bits (cleanLo | hi == 0) + sealed=true -> nextSealed=false
+		s.setAcceptState(new AcceptStateInfo(1, null));
+		s.initStaticAsciiSelfLoop((1L << '\n') | (1L << '\r'), 0L, true);
+		assertFalse(s.isAsciiSelfComplete());
+
+		// Materialize hi self-loop on 'a', then initStaticAsciiSelfLoop with disjoint mask 'b' -> ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) != 0 -> nextSealed=false
+		s.setTarget('a', s);
+		s.initStaticAsciiSelfLoop(0L, bBit, true);
+		assertFalse(s.isAsciiSelfComplete());
+		// Reset static masks while cur.hi != 0 (L672: cur.lo==0 && cur.hi!=0)
+		s.initStaticAsciiSelfLoop(0L, 0L, false);
+		// Materialize lo self-loop on '0', clear 'a', reset static masks while cur.lo != 0 (L672: cur.lo!=0)
+		s.setTarget('0', s);
+		s.setTarget('a', other);
+		s.initStaticAsciiSelfLoop(zeroBit, 0L, false);
+		s.initStaticAsciiSelfLoop(0L, 0L, false);
+		// Clear '0', set staticHi only with sealed=false (L672: cur.lo==0 && cur.hi==0 && !nextSealed && cleanLo==0 && hi!=0)
+		s.setTarget('0', other);
+		s.initStaticAsciiSelfLoop(0L, aBit, false);
+		s.initStaticAsciiSelfLoop(0L, 0L, false);
+
+		// 2. isAsciiSelfSnapshotConsistent + setTarget fast-path + unseal + pendingSelfSnap (L691, L697, L723, L783, L789)
+		DFAState sealTest = newLexerState();
+		sealTest.setAcceptState(new AcceptStateInfo(1, null));
+		// prev == null && target == null on L789
+		sealTest.setTarget('a', null);
+		// Repeat setTarget('\r', sealTest) covers symbol == '\r' on L691
+		sealTest.setTarget('\r', sealTest);
+		sealTest.setTarget('\r', sealTest);
+
+		// Install non-ERROR non-self edge 'x' -> other BEFORE sealing; sealing succeeds because cur.lo==0 && cur.hi==0
+		sealTest.setTarget('x', other);
+		sealTest.initStaticAsciiSelfLoop(zeroBit, 0L, true);
+		assertTrue(sealTest.isAsciiSelfComplete());
+		// Repeat setTarget('x', other): hits isAsciiSelfSnapshotConsistent returning false (target != this on sealed),
+		// enters synchronized, unseals with staticLo != 0 (L783), and sees prev['x'] == other (L789 false)!
+		sealTest.setTarget('x', other);
+		assertFalse(sealTest.isAsciiSelfComplete());
+
+		// Repeat with staticHi != 0 and '\n' -> sealTest (self edge NOT in static masks!)
+		DFAState sealTest2 = newLexerState();
+		sealTest2.setAcceptState(new AcceptStateInfo(1, null));
+		sealTest2.setTarget('\n', sealTest2);
+		sealTest2.initStaticAsciiSelfLoop(0L, aBit, true);
+		assertTrue(sealTest2.isAsciiSelfComplete());
+		// Repeat setTarget('\n', sealTest2): hits L697 target == this && staticBit == 0 -> returns false -> unseals with staticHi != 0!
+		sealTest2.setTarget('\n', sealTest2);
+		assertFalse(sealTest2.isAsciiSelfComplete());
+
+		// Sealed state with ERROR edge repeated (L697 target == ERROR) and self-edge removed via ERROR (L783 newLo==0 && newHi==0 && newSealed==true!)
+		DFAState sealTest3 = newLexerState();
+		sealTest3.setAcceptState(new AcceptStateInfo(1, null));
+		sealTest3.initStaticAsciiSelfLoop(zeroBit, 0L, true);
+		sealTest3.setTarget('z', org.antlr.v4.runtime.atn.ATNSimulator.ERROR);
+		sealTest3.setTarget('z', org.antlr.v4.runtime.atn.ATNSimulator.ERROR);
+		assertTrue(sealTest3.isAsciiSelfComplete());
+		sealTest3.setTarget('0', sealTest3);
+		sealTest3.setTarget('0', sealTest3); // L697: target == this && staticBit == 1 -> consistent!
+		sealTest3.setTarget('0', org.antlr.v4.runtime.atn.ATNSimulator.ERROR); // L783: newLo==0, newHi==0, newSealed==true!
+		assertTrue(sealTest3.isAsciiSelfComplete());
+		assertEquals(0L, sealTest3.getAsciiSelfLoopLo());
+
+		// 3. Lexer DFAState promoted to direct-index HashEdgeMap of capacity >= 256 -> repeat setTarget(128, other) (L710-712)
+		DFAState wideLex = newLexerState();
+		for (int k = 0; k <= 140; k++) {
+			wideLex.setTarget(k, other);
+		}
+		assertSame(other, wideLex.getLexerTarget(128));
+		wideLex.setTarget(128, other); // idempotent hit on non-ASCII direct-indexed HashEdgeMap (L710-712)!
+
+		// 4. Parser DFAState with minIndex == 0, maxIndex <= 0xFFFF -> direct-index HashEdgeMap (L729-730, L819-820) -> ArrayEdgeMap (L813, L877, L886)
+		DFAState zeroMin = new DFAState(new EmptyEdgeMap<DFAState>(0, 64), new EmptyEdgeMap<DFAState>(-1, 8), new ATNConfigSet());
+		// Insert keys 0..3 -> HashEdgeMap(cap=8, hashed); trigger collision on bucket 0 (0, 8) to resize to cap=16 (directIndex=true!)
+		zeroMin.setTarget(0, other);
+		zeroMin.setTarget(1, other);
+		zeroMin.setTarget(8, other); // collides with 0 in small range (probeLimit=1) -> resizes to cap=16 directIndex=true!
+		assertSame(other, zeroMin.getTarget(8));
+		zeroMin.setTarget(8, other); // idempotent fast-return on minIndex==0 directIndex HashEdgeMap (L729-730)!
+		// Insert more keys to promote to ArrayEdgeMap(minIndex=0, maxIndex=64) -> updateShiftedFastEdges (L813, L877, L886)
+		for (int k = 2; k <= 20; k++) {
+			zeroMin.setTarget(k, other);
+		}
+		assertSame(other, zeroMin.getTarget(10));
+		zeroMin.setTarget(10, s);      // overwrite existing slot in updateShiftedFastEdges (prev.length == targetLen, prev[idx] != target)
+		assertSame(s, zeroMin.getTarget(10));
+		zeroMin.setTarget(50, null);   // slot 50 already null -> prev[idx] == target (L886 false)
+		zeroMin.setTarget(-1, other);  // out-of-range symbol -> idx == 0 (idx > 0 false on L886)
+		zeroMin.setTarget(100, other); // out-of-range symbol -> idx >= prev.length (L886 false)
+
+		// Parser ArrayEdgeMap(minIndex=-1): out-of-range / no-op null setTarget hits fastEdges == backing (L805 false)
+		DFAState parserArr = newParserState(32);
+		for (int k = -1; k <= 20; k++) {
+			parserArr.setTarget(k, other);
+		}
+		parserArr.setTarget(30, null);  // already null -> backing == fastEdges
+		parserArr.setTarget(99, other); // out of range -> backing == fastEdges
+
+		// Lexer SingletonEdgeMap non-ASCII repeat (L710 cur.getClass() != HashEdgeMap.class)
+		DFAState singleLex = newLexerState();
+		singleLex.setTarget(0x4E2D, other);
+		singleLex.setTarget(0x4E2D, other);
+		assertSame(other, singleLex.getLexerTarget(0x4E2D));
+
+		// Parser ArrayEdgeMap with minIndex < -1 repeat (L728 cur.minIndex >= -1 false)
+		DFAState negMin = new DFAState(new EmptyEdgeMap<DFAState>(-5, 10), new EmptyEdgeMap<DFAState>(-1, 8), new ATNConfigSet());
+		for (int k = -5; k <= 8; k++) {
+			negMin.setTarget(k, other);
+		}
+		negMin.setTarget(0, other);
+		assertSame(other, negMin.getTarget(0));
+
+		// Parser minIndex == 0 hashed HashEdgeMap repeat (L730 !isDirectIndex()) AND directIndex -> hashed demotion resetting fastEdges (L814 fastEdges.length != 0 true!)
+		DFAState demoteZeroMin = new DFAState(new EmptyEdgeMap<DFAState>(0, 64), new EmptyEdgeMap<DFAState>(-1, 8), new ATNConfigSet());
+		demoteZeroMin.setTarget(0, other);
+		demoteZeroMin.setTarget(1, other); // HashEdgeMap(cap=8, directIndex=false)
+		demoteZeroMin.setTarget(0, other); // L730: cur.getClass()==HashEdgeMap && minIndex==0 && !isDirectIndex()!
+		demoteZeroMin.setTarget(8, other); // resizes to cap=16 directIndex=true -> fastEdges.length == 17!
+		demoteZeroMin.setTarget(50, s);    // key 50 >= 16 demotes directIndex -> hashed -> L814 else if (fastEdges.length != 0) resets EMPTY_FAST_EDGES!
+		assertSame(s, demoteZeroMin.getTarget(50));
+		assertSame(other, demoteZeroMin.getTarget(0));
+
+		// Parser minIndex == -1 HashEdgeMap repeat (L729: cur.getClass()==HashEdgeMap && cur.minIndex != 0)
+		DFAState parserHash = newParserState(64);
+		parserHash.setTarget(1, other);
+		parserHash.setTarget(2, s);
+		parserHash.setTarget(1, other);
+		assertSame(other, parserHash.getTarget(1));
+
+		// 5. ArrayEdgeMap complete branch coverage (L49, L65, L74-77, L90, L123, L203-209, L235)
+		// fromHash overflow range: lenLong > Integer.MAX_VALUE
+		try {
+			ArrayEdgeMap.fromHash(new HashEdgeMap<String>(-1, Integer.MAX_VALUE), 0, "x");
+			fail("Expected IllegalArgumentException for lenLong > Integer.MAX_VALUE");
+		} catch (IllegalArgumentException expected) {}
+
+		// fromHash with extraValue == null on empty, DFAState-bearing, and String-bearing HashEdgeMaps (L74-77)
+		ArrayEdgeMap<DFAState> fromEmpty = ArrayEdgeMap.fromHash(new HashEdgeMap<DFAState>(0, 10), 0, null);
+		assertNull(fromEmpty.dfaTable()); // Object[]-backed
+		HashEdgeMap<DFAState> hDfa = new HashEdgeMap<DFAState>(0, 10);
+		hDfa.put(1, other);
+		ArrayEdgeMap<DFAState> fromDfaNull = ArrayEdgeMap.fromHash(hDfa, 2, null);
+		assertNotNull(fromDfaNull.dfaTable()); // DFAState[]-backed
+		HashEdgeMap<String> hStr = new HashEdgeMap<String>(0, 10);
+		hStr.put(1, "str");
+		ArrayEdgeMap<String> fromStrNull = ArrayEdgeMap.fromHash(hStr, 2, null);
+		assertNull(fromStrNull.dfaTable());
+
+		// fromHash L90: raw HashEdgeMap with String + DFAState extraValue widens DFAState[] -> Object[]
+		ArrayEdgeMap rawPromoted = ArrayEdgeMap.fromHash((HashEdgeMap) hStr, 2, other);
+		assertEquals("str", rawPromoted.get(1));
+		assertSame(other, rawPromoted.get(2));
+		assertNull(rawPromoted.dfaTable());
+
+		// ArrayEdgeMap.cloneForValue (L49): null put keeps DFAState[], raw non-DFAState put widens to Object[]
+		fromDfaNull.put(1, null);
+		assertNotNull(fromDfaNull.dfaTable());
+		((ArrayEdgeMap) fromDfaNull).put(1, "notDfa");
+		assertNull(fromDfaNull.dfaTable());
+		assertEquals("notDfa", fromDfaNull.get(1));
+
+		// ArrayEdgeMap.putAll(HashEdgeMap) (L203, L204, L209): out-of-range keys (< min, > max), existing key, new key, and DFAState[] widening
+		ArrayEdgeMap<DFAState> dstHashPutAll = ArrayEdgeMap.fromHash(hDfa, 2, s);
+		assertNotNull(dstHashPutAll.dfaTable());
+		HashEdgeMap rawSrcHash = new HashEdgeMap(-5, 20);
+		rawSrcHash.put(-2, other);  // < minIndex (0)
+		rawSrcHash.put(15, other);  // > maxIndex (10)
+		rawSrcHash.put(1, s);       // existing key (next[idx] != null)
+		rawSrcHash.put(3, other);   // new DFAState key (next[idx] == null)
+		rawSrcHash.put(4, "widen"); // non-DFAState widens DFAState[] -> Object[]!
+		((ArrayEdgeMap) dstHashPutAll).putAll(rawSrcHash);
+		assertNull(dstHashPutAll.dfaTable());
+		assertEquals(4, dstHashPutAll.size());
+		assertEquals("widen", ((ArrayEdgeMap) dstHashPutAll).get(4));
+
+		// ArrayEdgeMap.putAll(ArrayEdgeMap) (L235): DFAState[] target receiving both DFAState and non-DFAState widens to Object[]
+		ArrayEdgeMap<DFAState> dstArrPutAll = ArrayEdgeMap.fromHash(hDfa, 2, s);
+		assertNotNull(dstArrPutAll.dfaTable());
+		ArrayEdgeMap rawSrcArr = new ArrayEdgeMap(0, 10);
+		rawSrcArr.put(3, other);
+		rawSrcArr.put(4, "widenArr");
+		((ArrayEdgeMap) dstArrPutAll).putAll(rawSrcArr);
+		assertNull(dstArrPutAll.dfaTable());
+		assertEquals("widenArr", ((ArrayEdgeMap) dstArrPutAll).get(4));
+
+		// 6. HashEdgeMap complete branch coverage (L209, L303, L381, L409)
+		// Direct-indexed HashEdgeMap<String> -> directDfaTable() returns null (L303)
+		AbstractEdgeMap<String> directStr = new HashEdgeMap<String>(0, 100, 8);
+		directStr = directStr.put(0, "s0");
+		directStr = directStr.put(8, "s8"); // collision forces resize to cap=16 directIndex=true without ArrayEdgeMap promotion!
+		assertTrue(((HashEdgeMap<String>) directStr).isDirectIndex());
+		assertNull(((HashEdgeMap<String>) directStr).directDfaTable());
+		// Idempotent direct-index put with identical reference (L409: currentValue == value)
+		String sameRef = "s0";
+		directStr = directStr.put(0, sameRef);
+		directStr = directStr.put(0, sameRef);
+		assertSame(sameRef, directStr.get(0));
+
+		// Direct-indexed HashEdgeMap<DFAState> -> directDfaTable() non-null, then raw non-DFAState put widens via cloneForValue (L381)
+		AbstractEdgeMap<DFAState> directDfa = new HashEdgeMap<DFAState>(0, 100, 8);
+		directDfa = directDfa.put(0, other);
+		directDfa = directDfa.put(8, s); // collision forces resize to cap=16 directIndex=true with DFAState[]!
+		assertTrue(((HashEdgeMap<DFAState>) directDfa).isDirectIndex());
+		assertNotNull(((HashEdgeMap<DFAState>) directDfa).directDfaTable());
+		((HashEdgeMap) directDfa).put(2, "widenDirect");
+		assertNull(((HashEdgeMap<DFAState>) directDfa).directDfaTable());
+
+		// tryBuildCopy L209: raw HashEdgeMap with String + colliding DFAState triggers resize with dfaBacked=true -> widens on String copy!
+		AbstractEdgeMap rawMix = new HashEdgeMap(0, 100, 8);
+		rawMix = rawMix.put(0, "existingStr");
+		rawMix = rawMix.put(8, other); // collision in small range -> tryBuildCopy(cap=16, allowDirect=true, extraValue=other) -> widens on "existingStr"!
+		assertEquals("existingStr", rawMix.get(0));
+		assertSame(other, rawMix.get(8));
+	}
 }

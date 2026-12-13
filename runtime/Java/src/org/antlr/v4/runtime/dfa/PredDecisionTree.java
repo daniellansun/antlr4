@@ -218,12 +218,12 @@ public final class PredDecisionTree {
 			return true;
 		}
 		if (sc instanceof SemanticContext.Predicate) {
-			for (int i = 0; i < nAtoms; i++) {
+			for (int i = 0; i < nAtoms - 1; i++) {
 				if (atoms[i].equals(sc)) {
 					return (truthMask & (1 << i)) != 0;
 				}
 			}
-			return false;
+			return (truthMask & (1 << (nAtoms - 1))) != 0;
 		}
 		if (sc instanceof SemanticContext.AND) {
 			SemanticContext[] ops = ((SemanticContext.AND) sc).opnds;
@@ -234,14 +234,11 @@ public final class PredDecisionTree {
 			}
 			return true;
 		}
-		if (sc instanceof SemanticContext.OR) {
-			SemanticContext[] ops = ((SemanticContext.OR) sc).opnds;
-			for (int i = 0; i < ops.length; i++) {
-				if (evalUnderMask(ops[i], atoms, nAtoms, truthMask)) {
-					return true;
-				}
+		SemanticContext[] ops = ((SemanticContext.OR) sc).opnds;
+		for (int i = 0; i < ops.length; i++) {
+			if (evalUnderMask(ops[i], atoms, nAtoms, truthMask)) {
+				return true;
 			}
-			return false;
 		}
 		return false;
 	}

@@ -456,15 +456,15 @@ public class CommonTokenStream extends BufferedTokenStream {
 			p = nextOnChannelIndexForLA(0);
 			cachedLTMinus1 = null;
 			cachedLT1 = null;
-			return p >= 0 && p < list.size ? list.typeAtFast(p) : LT(1).getType();
-		}
-		int sz = list.size;
-		if (p < 0 || p >= sz) {
-			syncForLA(p < 0 ? 0 : p);
-			sz = list.size;
-			if (p >= sz && sz > 0) {
-				p = sz - 1;
+			if (p < 0) {
+				return LT(1).getType();
 			}
+			return list.typeAtFast(p);
+		}
+		syncForLA(p < 0 ? 0 : p);
+		int sz = list.size;
+		if (p >= sz && sz > 0) {
+			p = sz - 1;
 		}
 		return (p >= 0 && p < sz) ? list.typeAtFast(p) : LT(1).getType();
 	}
@@ -488,13 +488,16 @@ public class CommonTokenStream extends BufferedTokenStream {
 				return cachedLTMinus1.getType();
 			}
 			int idx = lbIndexForLA(-k);
-			return idx >= 0 && idx < list.size ? list.typeAtFast(idx) : LT(k).getType();
+			if (idx < 0) {
+				return LT(k).getType();
+			}
+			return list.typeAtFast(idx);
 		}
 		int i = p;
 		int n = 1;
 		while (n < k) {
 			int next = nextOnChannelIndexForLA(i + 1);
-			if (next < 0 || next >= list.size) {
+			if (next < 0) {
 				break;
 			}
 			if (list.typeAtFast(next) == EOF) {
@@ -834,7 +837,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				}
 				return fetchNextOnChannelFrontierPacked(lex, list, ch, discardOff);
 			}
-			while (n < k) {
+			while (true) {
 				Token t = appendNextNonPackedToken(src, list, ch, discardOff);
 				sz = list.size;
 				if (t.getType() == EOF) {

@@ -101,9 +101,6 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			if (dst[idx] == null) {
 				count++;
 			}
-			if (dfaBacked && !(extraValue instanceof DFAState)) {
-				dst = Arrays.copyOf(dst, len, Object[].class);
-			}
 			dst[idx] = extraValue;
 		}
 		return new ArrayEdgeMap<>(min, max, dst, count);

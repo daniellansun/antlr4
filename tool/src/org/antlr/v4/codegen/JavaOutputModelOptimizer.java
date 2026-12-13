@@ -37,7 +37,6 @@ import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.Sync;
 import org.antlr.v4.codegen.model.ThrowNoViableAlt;
-import org.antlr.v4.codegen.model.Wildcard;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
 import org.antlr.v4.codegen.model.chunk.ActionTemplate;
 import org.antlr.v4.codegen.model.chunk.ActionText;
@@ -442,11 +441,11 @@ final class JavaOutputModelOptimizer {
 		}
 		BlockStartState bss = (BlockStartState) state;
 		IntervalSet blockLook = new LL1Analyzer(g.atn).LOOK(bss, bss.endState, PredictionContext.EMPTY_LOCAL);
-		if (blockLook == null || blockLook.contains(Token.EPSILON)) {
+		if (blockLook.contains(Token.EPSILON)) {
 			return false;
 		}
 		IntervalSet nextTokens = g.atn.nextTokens(state);
-		if (nextTokens == null || nextTokens.isNil() || nextTokens.contains(Token.EPSILON)) {
+		if (nextTokens.isNil() || nextTokens.contains(Token.EPSILON)) {
 			return false;
 		}
 		int numAlts = ll1.alts.size();
@@ -577,7 +576,7 @@ final class JavaOutputModelOptimizer {
 					&& ms.ast.atnState.getNumberOfTransitions() > 0
 					&& ms.ast.atnState.transition(0) instanceof SetTransition) {
 				IntervalSet matchSet = ((SetTransition) ms.ast.atnState.transition(0)).set;
-				if (matchSet != null && verifiedLook.subtract(matchSet).isNil()) {
+				if (verifiedLook.subtract(matchSet).isNil()) {
 					ms.verifiedLL1 = true;
 				}
 			}
@@ -701,9 +700,7 @@ final class JavaOutputModelOptimizer {
 			}
 			else if (!(op instanceof Choice
 					|| op instanceof InvokeRule
-					|| op instanceof MatchToken
-					|| op instanceof MatchSet
-					|| op instanceof Wildcard
+					|| op instanceof MatchToken // includes MatchSet and Wildcard
 					|| op instanceof SemPred
 					|| op instanceof AddToLabelList
 					|| op instanceof CaptureNextToken

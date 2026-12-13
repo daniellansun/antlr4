@@ -170,7 +170,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		final int[] srcKeys = src.keys;
 		boolean dfaBacked = false;
 		if (allowDirect && src.minIndex >= 0) {
-			if (hasExtra && extraValue != null) {
+			if (hasExtra) {
 				dfaBacked = extraValue instanceof DFAState;
 			}
 			else if (srcFast instanceof DFAState[]) {
@@ -219,9 +219,6 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		if (hasExtra) {
 			if (allFit && (extraKey < 0 || extraKey >= capacity)) {
 				allFit = false;
-			}
-			if (dfaBacked && extraValue != null && !(extraValue instanceof DFAState)) {
-				dstVals = Arrays.copyOf(dstVals, capacity, Object[].class);
 			}
 			int inserted = insertOrReplaceUnpublished(dstKeys, dstVals, mask, probeLimit, extraKey, extraValue);
 			if (inserted < 0) {
@@ -378,7 +375,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	}
 
 	private static Object[] cloneForValue(Object[] cur, Object value) {
-		if (value != null && !(value instanceof DFAState) && cur instanceof DFAState[]) {
+		if (!(value instanceof DFAState) && cur instanceof DFAState[]) {
 			return Arrays.copyOf(cur, cur.length, Object[].class);
 		}
 		return cur.clone();

@@ -811,4 +811,286 @@ public class TestConflictDetectorAndWarmSll {
 		assertTrue(((SetTransition) rtTrans).set.contains(5));
 		assertFalse(((SetTransition) rtTrans).set.contains(4));
 	}
+
+	@Test
+	public void testConflictDetectorAndReachComputationRemainingBranches() {
+		ConflictDetector cd = new ConflictDetector();
+		PredictionContextCache cache = new PredictionContextCache();
+		BasicState st1 = new BasicState(); st1.stateNumber = 1;
+		BasicState st2 = new BasicState(); st2.stateNumber = 2;
+
+		// Custom PredictionContext returning subsumes() == -1 -> triggers join fallback in BOTH detectTwo (L335-339) and detect (L233-236)!
+		final PredictionContext baseS1 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+		final PredictionContext baseS1Copy = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+		final PredictionContext baseS2 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 6);
+		PredictionContext customEqS1 = new PredictionContext(baseS1.hashCode()) {
+			@Override public int size() { return 1; }
+			@Override public int getReturnState(int i) { return 5; }
+			@Override public int findReturnState(int rs) { return rs == 5 ? 0 : -1; }
+			@Override public PredictionContext getParent(int i) { return PredictionContext.EMPTY_LOCAL; }
+			@Override protected PredictionContext addEmptyContext() { return this; }
+			@Override protected PredictionContext removeEmptyContext() { return this; }
+			@Override public PredictionContext appendContext(PredictionContext s, PredictionContextCache c) { return this; }
+			@Override public boolean isEmpty() { return false; }
+			@Override public boolean hasEmpty() { return false; }
+			@Override public boolean equals(Object o) { return o == this || baseS1.equals(o); }
+		};
+		// 1. detectTwo: a0 > a1 (L320), minCtx == EMPTY_LOCAL (L330), equal-but-non-identical (L344), sub < 0 with null & non-null cache (L335-339)
+		ATNConfigSet twoRev = new ATNConfigSet();
+		twoRev.add(ATNConfig.create(st1, 2, baseS1));
+		twoRev.add(ATNConfig.create(st1, 1, PredictionContext.EMPTY_LOCAL)); // a0 > a1, minCtx == EMPTY_LOCAL
+		ConflictInfo ciRev = cd.detect(twoRev, cache, true);
+		assertNotNull(ciRev);
+		assertFalse(ciRev.isExact());
+
+		ATNConfigSet twoEqDiff = new ATNConfigSet();
+		twoEqDiff.add(ATNConfig.create(st1, 1, baseS1));
+		twoEqDiff.add(ATNConfig.create(st1, 2, baseS1Copy)); // minCtx != otherCtx && minCtx.equals(otherCtx) -> exact == true (L344!)
+		ConflictInfo ciEq = cd.detect(twoEqDiff, cache, true);
+		assertNotNull(ciEq);
+		assertTrue(ciEq.isExact());
+
+		// sub < 0 in detectTwo where join returns unequal context -> returns null (with cache == null -> UNCACHED!)
+		ATNConfigSet twoSubFail = new ATNConfigSet();
+		twoSubFail.add(ATNConfig.create(st1, 1, customEqS1));
+		twoSubFail.add(ATNConfig.create(st1, 2, baseS2));
+		assertNull(cd.detect(twoSubFail, null, true));
+
+		// sub < 0 in detectTwo where join equals minCtx (via deep >65 nested Array where sup subsumes sub!)
+		PredictionContext deepSup = PredictionContext.EMPTY_LOCAL;
+		PredictionContext deepSub = PredictionContext.EMPTY_FULL;
+		for (int i = 0; i < 68; i++) {
+			deepSup = new ArrayPredictionContext(new PredictionContext[] { deepSup, PredictionContext.EMPTY_LOCAL }, new int[] { 1, 2 });
+			deepSub = new ArrayPredictionContext(new PredictionContext[] { deepSub, PredictionContext.EMPTY_FULL }, new int[] { 1, 2 });
+		}
+		ATNConfigSet twoSubPass = new ATNConfigSet();
+		twoSubPass.add(ATNConfig.create(st1, 1, deepSup));
+		twoSubPass.add(ATNConfig.create(st1, 2, deepSub));
+		assertNotNull(cd.detect(twoSubPass, cache, true));
+
+		// 2. detect (3+ configs): sub < 0 (pass & fail -> L233-236), equal-but-distinct ctx (L243 & L431), hasDuplicates variants (L189), isOversized (>4096 states -> L66)
+		ATNConfigSet threeSubFail = new ATNConfigSet();
+		threeSubFail.add(ATNConfig.create(st1, 1, customEqS1));
+		threeSubFail.add(ATNConfig.create(st1, 2, baseS2));
+		threeSubFail.add(ATNConfig.create(st2, 1, baseS1));
+		assertNull(cd.detect(threeSubFail, cache, true));
+
+		ATNConfigSet threeSubPass = new ATNConfigSet();
+		threeSubPass.add(ATNConfig.create(st1, 1, deepSup));
+		threeSubPass.add(ATNConfig.create(st1, 2, deepSub));
+		threeSubPass.add(ATNConfig.create(st2, 1, baseS1));
+		threeSubPass.add(ATNConfig.create(st2, 2, baseS1Copy)); // minCtx != cCtx && minCtx.equals(cCtx) (L243)!
+		assertNotNull(cd.detect(threeSubPass, cache, true));
+
+		// OrderedATNConfigSet / readOnly with equal-but-distinct contexts -> hits verifyExactSlow L431!
+		OrderedATNConfigSet ordered = new OrderedATNConfigSet();
+		ordered.add(ATNConfig.create(st1, 1, baseS1));
+		ordered.add(ATNConfig.create(st1, 2, baseS1Copy));
+		ordered.add(ATNConfig.create(st2, 1, baseS1));
+		ordered.add(ATNConfig.create(st2, 2, baseS1Copy));
+		ConflictInfo ciOrd = cd.detect(ordered, cache, true);
+		assertNotNull(ciOrd);
+		assertTrue(ciOrd.isExact());
+
+		// Read-only set hitting configset.isReadOnly() in L189
+		ATNConfigSet ro = threeSubPass.clone(true);
+		assertNotNull(cd.detect(ro, cache, true));
+
+		// Oversized ConflictDetector (> 4096 stateKeys -> L66)
+		assertFalse(cd.isOversized());
+		ATNConfigSet huge = new ATNConfigSet();
+		for (int i = 0; i < 2200; i++) {
+			BasicState bs = new BasicState();
+			bs.stateNumber = 10 + i;
+			huge.add(ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL));
+		}
+		huge.add(ATNConfig.create(huge.get(0).getState(), 2, PredictionContext.EMPTY_LOCAL));
+		cd.detect(huge, cache, false);
+		assertTrue(cd.isOversized());
+
+		// 3. ReachComputation & ReachConfigSource remaining branches:
+		//    matchSlowLoop with directClosure=true & sourceArr=null (List source!), NOT_SET bounds,
+		//    filterEofStopStates mixed (stop + non-stop), unbind with non-empty retainedSkippedStopStates!
+		ATN rcAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState rCaller = new RuleStartState(); rCaller.ruleIndex = 0;
+		RuleStopState rCallerStop = new RuleStopState(); rCallerStop.ruleIndex = 0; rCaller.stopState = rCallerStop;
+		BasicState rCallerFollow = new BasicState(); rCallerFollow.ruleIndex = 0;
+		RuleStartState rStart = new RuleStartState(); rStart.ruleIndex = 1;
+		RuleStopState rStop = new RuleStopState(); rStop.ruleIndex = 1; rStart.stopState = rStop;
+		BasicBlockStartState decState = new BasicBlockStartState(); decState.ruleIndex = 1;
+		BlockEndState decEnd = new BlockEndState(); decEnd.ruleIndex = 1; decState.endState = decEnd;
+		BasicState singleState = new BasicState(); singleState.ruleIndex = 1;
+		BasicState noNonEpsState = new BasicState(); noNonEpsState.ruleIndex = 1;
+		BasicState multiState = new BasicState(); multiState.ruleIndex = 1;
+		BasicState notSetState = new BasicState(); notSetState.ruleIndex = 1;
+		BasicState leafState = new BasicState(); leafState.ruleIndex = 1;
+		for (ATNState s : new ATNState[] {
+			rCaller, rCallerStop, rCallerFollow,
+			rStart, rStop, decState, decEnd, singleState, noNonEpsState, multiState, notSetState, leafState
+		}) {
+			rcAtn.addState(s);
+		}
+		rcAtn.ruleToStartState = new RuleStartState[] { rCaller, rStart };
+		rcAtn.ruleToStopState = new RuleStopState[] { rCallerStop, rStop };
+		rcAtn.defineDecisionState(decState);
+		rCaller.addTransition(new RuleTransition(rStart, 1, 0, rCallerFollow));
+		rCallerFollow.addTransition(new AtomTransition(rCallerStop, 4));
+		rStart.addTransition(new EpsilonTransition(decState));
+		decState.addTransition(new EpsilonTransition(singleState));
+		decState.addTransition(new EpsilonTransition(multiState));
+		singleState.addTransition(new AtomTransition(rStop, 1));
+		noNonEpsState.addTransition(new EpsilonTransition(rStop));
+		multiState.addTransition(new EpsilonTransition(rStop));
+		multiState.addTransition(new AtomTransition(leafState, 1));
+		multiState.addTransition(new RangeTransition(leafState, 2, 3));
+		notSetState.addTransition(new NotSetTransition(rStop, IntervalSet.of(2)));
+		leafState.addTransition(new AtomTransition(rStop, 4));
+		rStop.addTransition(new EpsilonTransition(rCallerFollow));
+		for (ATNState s : rcAtn.states) {
+			s.freezeOptimizedTransitions();
+		}
+		rcAtn.freezeStatesSnapshot();
+		rcAtn.clearDFA();
+
+		ParserATNSimulator sim = new ParserATNSimulator(rcAtn);
+		sim.optimize_unique_closure = false;
+		ReachComputation rc = new ReachComputation(sim);
+		EpsilonClosure ec = new EpsilonClosure(sim);
+		DFA rcDfa = rcAtn.decisionToDFA[0];
+
+		// Source DFAState containing singleState, noNonEpsState, multiState, notSetState ->
+		// on token 1 with useContext=true and remainingGlobalContext pointing to rCaller, reach dips into outer context,
+		// triggering configs.appendContext(...) -> 2nd iteration hits matchSlowLoop with directClosure==true & sourceArr==null!
+		ATNConfigSet srcSet = new ATNConfigSet();
+		srcSet.add(ATNConfig.create(singleState, 1, PredictionContext.EMPTY_LOCAL));
+		srcSet.add(ATNConfig.create(noNonEpsState, 2, PredictionContext.EMPTY_LOCAL));
+		srcSet.add(ATNConfig.create(multiState, 1, PredictionContext.EMPTY_LOCAL));
+		srcSet.add(ATNConfig.create(notSetState, 2, PredictionContext.EMPTY_LOCAL));
+		DFAState srcDfaState = new DFAState(rcDfa, srcSet);
+		rcDfa.s0full.set(srcDfaState);
+		ParserRuleContext remCtx = new ParserRuleContext(ParserRuleContext.emptyContext(), rCaller.stateNumber);
+		rc.computeTargetState(rcDfa, srcDfaState, remCtx, 1, true, cache);
+		rc.computeTargetState(rcDfa, srcDfaState, remCtx, 2, true, cache);
+		rc.computeTargetState(rcDfa, srcDfaState, remCtx, 99, false, cache);
+
+		// Match Token.EOF (t < 0 -> NOT_SET t < 0, plus filterEofStopStates with MIXED stop + non-stop configs in reach!)
+		ATNConfigSet eofSrc = new ATNConfigSet();
+		eofSrc.add(ATNConfig.create(rStop, 1, PredictionContext.EMPTY_LOCAL));
+		BasicState eofCaller = new BasicState(); eofCaller.ruleIndex = 1;
+		rcAtn.addState(eofCaller);
+		eofCaller.addTransition(new AtomTransition(leafState, Token.EOF)); // transitions to non-stop leafState on EOF!
+		eofCaller.addTransition(new AtomTransition(rStop, Token.EOF));     // transitions to rStop on EOF!
+		eofSrc.add(ATNConfig.create(eofCaller, 2, PredictionContext.EMPTY_LOCAL));
+		eofSrc.add(ATNConfig.create(notSetState, 3, PredictionContext.EMPTY_LOCAL));
+		ATNConfigSet eofRes = rc.stepTransientFullContext(eofSrc, new ATNConfigSet(), new ATNConfigSet(), Token.EOF, cache, ec);
+		assertNotNull(eofRes);
+		// Test ReachConfigSource.directArray() when unbound (list == null && set == null -> L109)
+		ReachConfigSource emptySrc = new ReachConfigSource();
+		assertNull(emptySrc.directArray());
+
+		// 4. ConflictDetector L236, L243, L339, L344: same-hashCode distinct contexts (both equal and unequal!) on join & direct comparison
+		final PredictionContext baseS1Eq = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+		final PredictionContext customSameHashNotEq = new PredictionContext(baseS1.hashCode()) {
+			@Override public int size() { return 1; }
+			@Override public int getReturnState(int i) { return 5; }
+			@Override public int findReturnState(int rs) { return rs == 5 ? 0 : -1; }
+			@Override public PredictionContext getParent(int i) { return PredictionContext.EMPTY_FULL; }
+			@Override protected PredictionContext addEmptyContext() { return this; }
+			@Override protected PredictionContext removeEmptyContext() { return this; }
+			@Override public PredictionContext appendContext(PredictionContext s, PredictionContextCache c) { return this; }
+			@Override public boolean isEmpty() { return false; }
+			@Override public boolean hasEmpty() { return false; }
+			@Override public boolean equals(Object o) { return this == o; }
+		};
+		// Custom cache returning fresh equal copy of baseS1 -> joined != minCtx, same hash, minCtx.equals(joined) == true!
+		PredictionContextCache cacheReturnsEq = new PredictionContextCache() {
+			@Override public PredictionContext join(PredictionContext a, PredictionContext b) {
+				return new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+			}
+		};
+		// Custom cache returning customSameHashNotEq -> joined != minCtx, same hash, !minCtx.equals(joined) == true!
+		PredictionContextCache cacheReturnsNotEqSameHash = new PredictionContextCache() {
+			@Override public PredictionContext join(PredictionContext a, PredictionContext b) {
+				return customSameHashNotEq;
+			}
+		};
+		// detectTwo L339 & L344:
+		ATNConfigSet twoCustomJoin = new ATNConfigSet();
+		twoCustomJoin.add(ATNConfig.create(st1, 1, baseS1Eq));
+		twoCustomJoin.add(ATNConfig.create(st1, 2, customSameHashNotEq)); // subsumes(baseS1Eq, custom) == -1!
+		assertNotNull(cd.detect(twoCustomJoin, cacheReturnsEq, true));          // L339 equals==true, L344 same hash !equals!
+		assertNull(cd.detect(twoCustomJoin, cacheReturnsNotEqSameHash, true));  // L339 same hash !equals -> null!
+
+		// detect (3+ configs) L236 & L243:
+		ATNConfigSet threeCustomJoin = new ATNConfigSet();
+		threeCustomJoin.add(ATNConfig.create(st1, 1, baseS1Eq));
+		threeCustomJoin.add(ATNConfig.create(st1, 2, customSameHashNotEq));
+		threeCustomJoin.add(ATNConfig.create(st2, 1, baseS1Eq));
+		threeCustomJoin.add(ATNConfig.create(st2, 2, customSameHashNotEq));
+		assertNotNull(cd.detect(threeCustomJoin, cacheReturnsEq, true));        // L236 equals==true, L243 same hash !equals!
+		assertNull(cd.detect(threeCustomJoin, cacheReturnsNotEqSameHash, true)); // L236 same hash !equals -> null!
+
+		// 5. ReachComputation L201, L247, L284, L293:
+		//    (a) Subclass simulator (directClosure == false) enters matchSlowLoop directly with rStop configs (reachesOuter true/false, useContext true/false, EOF/non-EOF -> L284)!
+		ParserATNSimulator subSim = new ParserATNSimulator(rcAtn) {
+			@Override
+			protected ATNState getReachableTarget(ATNConfig source, Transition trans, int ttype) {
+				return super.getReachableTarget(source, trans, ttype);
+			}
+		};
+		subSim.optimize_unique_closure = false;
+		ReachComputation subRc = new ReachComputation(subSim);
+		ATNConfigSet stopSrcSet = new ATNConfigSet();
+		stopSrcSet.add(ATNConfig.create(rStop, 1, PredictionContext.EMPTY_LOCAL));
+		ATNConfig outerStopCfg = ATNConfig.create(rStop, 2, PredictionContext.EMPTY_LOCAL);
+		outerStopCfg.setOuterContextDepth(1);
+		stopSrcSet.add(outerStopCfg);
+		stopSrcSet.add(ATNConfig.create(singleState, 1, PredictionContext.EMPTY_LOCAL));
+		DFAState stopDfaState = new DFAState(rcDfa, stopSrcSet);
+		subRc.computeTargetState(rcDfa, stopDfaState, null, 1, true, cache);      // useContext=true, reachesOuter=false & true, t!=EOF (L284)
+		subRc.computeTargetState(rcDfa, stopDfaState, null, 1, false, cache);     // useContext=false, t!=EOF (L284)
+		subRc.computeTargetState(rcDfa, stopDfaState, null, Token.EOF, false, cache); // useContext=false, t==EOF (L284)
+
+		//    (b) Base simulator matchDirectLoop L247 (useContext=true && reachesOuter=true && t!=EOF) + L201 (!skippedStopStates.isEmpty() on loop iteration 2) + L293 (singleState target==null in matchSlowLoop with directClosure=true)!
+		rc.computeTargetState(rcDfa, stopDfaState, null, 1, true, cache); // hits L247 with reachesOuter=true & false!
+		rc.unbind();
+		// On token 2, notSetState fails (excludes 2), multiState matches Range(2,3) -> leafState -> no dip;
+		// add an atom(2)->rStop on multiState so token 2 dips into outer context while singleState (atom 1) has target==null in iteration 2 (L293!)
+		ATN rc2 = new ATN(ATNType.PARSER, 4);
+		RuleStartState c0 = new RuleStartState(); c0.ruleIndex = 0;
+		RuleStopState c0Stop = new RuleStopState(); c0Stop.ruleIndex = 0; c0.stopState = c0Stop;
+		BasicState c0Follow = new BasicState(); c0Follow.ruleIndex = 0;
+		RuleStartState c1 = new RuleStartState(); c1.ruleIndex = 1;
+		RuleStopState c1Stop = new RuleStopState(); c1Stop.ruleIndex = 1; c1.stopState = c1Stop;
+		BasicBlockStartState c1Dec = new BasicBlockStartState(); c1Dec.ruleIndex = 1;
+		BlockEndState c1End = new BlockEndState(); c1End.ruleIndex = 1; c1Dec.endState = c1End;
+		BasicState sAtom1 = new BasicState(); sAtom1.ruleIndex = 1;
+		BasicState sAtom2 = new BasicState(); sAtom2.ruleIndex = 1;
+		for (ATNState st : new ATNState[] { c0, c0Stop, c0Follow, c1, c1Stop, c1Dec, c1End, sAtom1, sAtom2 }) rc2.addState(st);
+		rc2.ruleToStartState = new RuleStartState[] { c0, c1 };
+		rc2.ruleToStopState = new RuleStopState[] { c0Stop, c1Stop };
+		rc2.defineDecisionState(c1Dec);
+		c0.addTransition(new RuleTransition(c1, 1, 0, c0Follow));
+		c0Follow.addTransition(new AtomTransition(c0Stop, 4));
+		c1.addTransition(new EpsilonTransition(c1Dec));
+		c1Dec.addTransition(new EpsilonTransition(sAtom1));
+		c1Dec.addTransition(new EpsilonTransition(sAtom2));
+		sAtom1.addTransition(new AtomTransition(c1Stop, 1));
+		sAtom2.addTransition(new AtomTransition(c1Stop, 2));
+		c1Stop.addTransition(new EpsilonTransition(c0Follow));
+		for (ATNState st : rc2.states) st.freezeOptimizedTransitions();
+		rc2.freezeStatesSnapshot();
+		rc2.clearDFA();
+		ParserATNSimulator sim2 = new ParserATNSimulator(rc2);
+		sim2.optimize_unique_closure = false;
+		ReachComputation rcComp2 = new ReachComputation(sim2);
+		DFA dfa2 = rc2.decisionToDFA[0];
+		ATNConfigSet s2Set = new ATNConfigSet();
+		s2Set.add(ATNConfig.create(sAtom1, 1, PredictionContext.EMPTY_LOCAL)); // singleNonEpsilonTransition(1) -> target==null on token 2!
+		s2Set.add(ATNConfig.create(sAtom2, 2, PredictionContext.EMPTY_LOCAL)); // transitions to c1Stop -> dips into outer context!
+		DFAState dfa2State = new DFAState(dfa2, s2Set);
+		dfa2.s0full.set(dfa2State);
+		ParserRuleContext rem2 = new ParserRuleContext(ParserRuleContext.emptyContext(), c0.stateNumber);
+		rcComp2.computeTargetState(dfa2, dfa2State, rem2, 2, true, cache); // iteration 2 hits L293 target==null on sAtom1!
+	}
 }

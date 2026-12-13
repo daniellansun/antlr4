@@ -90,9 +90,7 @@ final class BfsClosureWorklist {
 			threshold = cap >>> 1;
 			usedCount = 0;
 			trackedCount = 0;
-			if (stamp == 0) {
-				stamp = 1;
-			}
+			stamp = 1;
 		}
 
 		void advanceStamp() {
@@ -228,7 +226,7 @@ final class BfsClosureWorklist {
 				stamp = 0;
 			}
 			else {
-				if (trackedCount >= 0 && usedSlots != null) {
+				if (trackedCount >= 0) {
 					final PredictionContext[] kArr = keys;
 					final int[] slots = usedSlots;
 					for (int i = 0, tc = trackedCount; i < tc; i++) {
@@ -260,9 +258,7 @@ final class BfsClosureWorklist {
 		rsMask = cap - 1;
 		rsThreshold = cap >>> 1;
 		rsUsed = 0;
-		if (rsStamp == 0) {
-			rsStamp = 1;
-		}
+		rsStamp = 1;
 	}
 
 	private void advanceRsStamp() {
@@ -563,7 +559,7 @@ final class BfsClosureWorklist {
 			prefixLen++;
 			cur = ((SingletonPredictionContext) cur).parent;
 		}
-		if (cur == null || cur.isEmpty()) {
+		if (cur.isEmpty()) {
 			int fresh = prefixLen - maxSrc;
 			if (fresh < 2) {
 				return false;
@@ -615,7 +611,7 @@ final class BfsClosureWorklist {
 		ATNConfig[] arr = source.elementsArray();
 		for (int i = 0, n = source.size(); i < n; i++) {
 			PredictionContext c = arr[i].getContext();
-			if (c == null || c == prev || c.isEmpty()) {
+			if (c == prev || c.isEmpty()) {
 				continue;
 			}
 			prev = c;
@@ -625,7 +621,7 @@ final class BfsClosureWorklist {
 				d++;
 				scan = ((SingletonPredictionContext) scan).parent;
 			}
-			if (scan != null && !scan.isEmpty()) {
+			if (!scan.isEmpty()) {
 				d += computeNodeDepth(scan);
 			}
 			if (d > max) {
@@ -635,8 +631,8 @@ final class BfsClosureWorklist {
 		return max;
 	}
 
-	private int computeNodeDepth(@Nullable PredictionContext ctx) {
-		if (ctx == null || ctx.isEmpty()) {
+	private int computeNodeDepth(@NotNull PredictionContext ctx) {
+		if (ctx.isEmpty()) {
 			return 0;
 		}
 		int cached = depthTable.get(ctx);
@@ -685,8 +681,8 @@ final class BfsClosureWorklist {
 		return total;
 	}
 
-	private int computeMaxFreshHits(@Nullable PredictionContext ctx, int returnState, int maxSrc) {
-		if (ctx == null || ctx.isEmpty()) {
+	private int computeMaxFreshHits(@NotNull PredictionContext ctx, int returnState, int maxSrc) {
+		if (ctx.isEmpty()) {
 			return 0;
 		}
 		int d = computeNodeDepth(ctx);
@@ -706,9 +702,6 @@ final class BfsClosureWorklist {
 			int curCached = hitsTable.get(cur);
 			if (curCached != ContextIntTable.NOT_FOUND) {
 				int res = hits + curCached;
-				if (res > 2) {
-					res = 2;
-				}
 				hitsTable.put(ctx, res);
 				return res;
 			}

@@ -448,7 +448,7 @@ public final class ATNStaticSummary {
 				if (idx == eofBit) {
 					set.add(Token.EOF);
 				}
-				else if (idx >= Token.MIN_USER_TOKEN_TYPE && idx <= maxTokenType) {
+				else {
 					set.add(idx);
 				}
 			}

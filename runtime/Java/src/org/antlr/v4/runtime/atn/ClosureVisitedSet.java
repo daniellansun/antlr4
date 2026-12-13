@@ -185,8 +185,12 @@ final class ClosureVisitedSet extends OpenTableBase {
 		}
 		if (ctxSize >= ctxResizeAt) {
 			ctxUsedCount = -1;
-			insertCtxAndRehash(slot, tag, ctx, sem, isNoneSem);
-			return true;
+			final int oldCap = tags.length;
+			final int newCap = growCapacityOrThrow(oldCap, ctxSize, MAX_CAPACITY, "ClosureVisitedSet");
+			if (newCap != oldCap) {
+				rehashCtx(newCap, tag, ctx, sem, isNoneSem);
+				return true;
+			}
 		}
 		tags[slot] = tag;
 		ps[slot] = ctx;
@@ -228,27 +232,11 @@ final class ClosureVisitedSet extends OpenTableBase {
 		return h ^ (h >>> 16);
 	}
 
-	private void insertCtxAndRehash(int slot, long tag, PredictionContext ctx, SemanticContext sem, boolean isNoneSem) {
+	private void rehashCtx(int newCap, long tag, PredictionContext ctx, SemanticContext sem, boolean isNoneSem) {
 		final long[] oldTags = this.ctxTags;
 		final PredictionContext[] oldPs = this.ctxParents;
 		final SemanticContext[] oldSs = this.ctxSems;
 		final int oldCap = oldTags.length;
-		final int newCap = growCapacityOrThrow(oldCap, ctxSize, MAX_CAPACITY, "ClosureVisitedSet");
-		if (newCap == oldCap) {
-			oldTags[slot] = tag;
-			oldPs[slot] = ctx;
-			if (!isNoneSem) {
-				SemanticContext[] ss = oldSs;
-				if (ss == null) {
-					ss = new SemanticContext[oldCap];
-					this.ctxSems = ss;
-				}
-				ss[slot] = sem;
-				this.ctxHasNonNoneSem = true;
-			}
-			ctxSize++;
-			return;
-		}
 		final int newMask = newCap - 1;
 		final long[] newTags = new long[newCap];
 		final PredictionContext[] newPs = new PredictionContext[newCap];
@@ -322,11 +310,11 @@ final class ClosureVisitedSet extends OpenTableBase {
 		if (ctxSize > 0) {
 			final int cap = ctxTags.length;
 			final int sparseLimit = cap >= 64 ? (cap >>> 1) : (cap >>> 2);
-			if (ctxUsedCount >= 0 && ctxUsedSlots != null && ctxUsedCount <= sparseLimit) {
+			if (ctxUsedCount >= 0 && ctxUsedCount <= sparseLimit) {
 				final long[] tags = this.ctxTags;
 				final PredictionContext[] ps = this.ctxParents;
 				final int[] slots = this.ctxUsedSlots;
-				if (ctxHasNonNoneSem && ctxSems != null) {
+				if (ctxHasNonNoneSem) {
 					final SemanticContext[] ss = this.ctxSems;
 					for (int i = 0, uc = this.ctxUsedCount; i < uc; i++) {
 						int s = slots[i];
@@ -358,7 +346,7 @@ final class ClosureVisitedSet extends OpenTableBase {
 			else {
 				Arrays.fill(ctxTags, 0L);
 				Arrays.fill(ctxParents, null);
-				if (ctxHasNonNoneSem && ctxSems != null) {
+				if (ctxHasNonNoneSem) {
 					Arrays.fill(ctxSems, null);
 					ctxHasNonNoneSem = false;
 				}

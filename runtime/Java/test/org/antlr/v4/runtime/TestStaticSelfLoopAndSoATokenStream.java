@@ -899,4 +899,162 @@ public class TestStaticSelfLoopAndSoATokenStream {
 		// Only 'a', 'b', and EOF were retained; predicated off-channel spaces were discarded
 		assertEquals(3, cts.size());
 	}
+
+	@Test
+	public void testPackedCommonAndBufferedTokenStreamAllBranches() {
+		ATN hiddenAtn = buildDirectEligibleAtn(false);
+
+		// 1. Packed consumeBufferedSlow (on-channel, EOF-on-other-channel, off-channel) + consumeBufferedOffChannel (packed loop hit, EOF, & exhaust)
+		// Build a 3-rule direct-packed ATN: A:'a' (ch 0), B:'b' (ch 0), WS:' ' -> channel(HIDDEN)
+		ATN abWsAtn = new ATN(ATNType.LEXER, 3);
+		TokensStartState ms = new TokensStartState(); ms.ruleIndex = -1; abWsAtn.addState(ms);
+		RuleStartState aS = new RuleStartState(); aS.ruleIndex = 0; RuleStopState aE = new RuleStopState(); aE.ruleIndex = 0; aS.stopState = aE;
+		RuleStartState bS = new RuleStartState(); bS.ruleIndex = 1; RuleStopState bE = new RuleStopState(); bE.ruleIndex = 1; bS.stopState = bE;
+		RuleStartState wS = new RuleStartState(); wS.ruleIndex = 2; RuleStopState wE = new RuleStopState(); wE.ruleIndex = 2; wS.stopState = wE;
+		BasicState wAct = new BasicState(); wAct.ruleIndex = 2;
+		abWsAtn.addState(aS); abWsAtn.addState(aE);
+		abWsAtn.addState(bS); abWsAtn.addState(bE);
+		abWsAtn.addState(wS); abWsAtn.addState(wAct); abWsAtn.addState(wE);
+		aS.addTransition(new AtomTransition(aE, 'a'));
+		bS.addTransition(new AtomTransition(bE, 'b'));
+		wS.addTransition(new AtomTransition(wAct, ' '));
+		wAct.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(wE, 2, 0, false));
+		ms.addTransition(new EpsilonTransition(aS));
+		ms.addTransition(new EpsilonTransition(bS));
+		ms.addTransition(new EpsilonTransition(wS));
+		abWsAtn.ruleToStartState = new RuleStartState[] { aS, bS, wS };
+		abWsAtn.ruleToStopState = new RuleStopState[] { aE, bE, wE };
+		abWsAtn.ruleToTokenType = new int[] { 1, 2, 3 };
+		abWsAtn.lexerActions = new LexerAction[] { new org.antlr.v4.runtime.atn.LexerChannelAction(Token.HIDDEN_CHANNEL) };
+		abWsAtn.defineMode("DEFAULT_MODE", ms);
+		abWsAtn.clearDFA();
+
+		// 1a. Packed adjacent on-channel at next (consumeBufferedSlow L287: packedMode && channelAtFast == channel)
+		CommonTokenStream packedAdj = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab")));
+		assertEquals(2, packedAdj.LA(2)); // buffers a, b in packed mode without materializing
+		assertEquals("a", packedAdj.LT(1).getText()); // materializes slot 0 only; slot 1 remains packed!
+		packedAdj.consume(); // hits consumeBufferedSlow packed on-channel hit
+		assertEquals("b", packedAdj.LT(1).getText());
+
+		// 1b. Packed adjacent EOF on non-target channel (CommonTokenStream on HIDDEN channel: [WS(H), EOF(0)])
+		CommonTokenStream packedEofAdj = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString(" ")), Token.HIDDEN_CHANNEL);
+		assertEquals(Token.EOF, packedEofAdj.LA(2)); // buffers WS(H), EOF(0) in packed mode
+		assertEquals(" ", packedEofAdj.LT(1).getText());
+		packedEofAdj.consume(); // hits consumeBufferedSlow L287: packedMode && channelAtFast != HIDDEN && typeAtFast == EOF!
+		assertEquals(Token.EOF, packedEofAdj.LT(1).getType());
+
+		// 1c. Packed off-channel at next followed by packed off-channel + packed on-channel (consumeBufferedOffChannel L330-331)
+		CommonTokenStream packedOffHit = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a  b")));
+		assertEquals(2, packedOffHit.LA(2)); // buffers [a0, ws1, ws2, b3] in packed mode
+		assertEquals("a", packedOffHit.LT(1).getText());
+		packedOffHit.consume(); // skips ws1 (next), loops j=2 (ws2), hits j=3 (b3) in packed loop!
+		assertEquals("b", packedOffHit.LT(1).getText());
+
+		// 1d. Packed off-channel at next followed by packed EOF on non-target channel (L331 typeAtFast == EOF)
+		CommonTokenStream packedOffEof = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString(" a")), Token.HIDDEN_CHANNEL);
+		assertEquals(Token.EOF, packedOffEof.LA(2)); // buffers [WS0(H), A1(0), EOF2(0)]
+		assertEquals(" ", packedOffEof.LT(1).getText());
+		packedOffEof.consume(); // next=1 (A1 off-channel), j=2 (EOF on channel 0 != HIDDEN)!
+		assertEquals(Token.EOF, packedOffEof.LT(1).getType());
+
+		// 1e. Packed off-channel at next followed by packed off-channel exhausting buffer before EOF -> frontier fetch (L330 exit + L341)
+		CommonTokenStream packedOffExhaust = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString(" ab ")), Token.HIDDEN_CHANNEL);
+		packedOffExhaust.fetchForLA(3); // buffers [WS0(H), A1(0), B2(0)], !fetchedEOF
+		packedOffExhaust.seek(0);
+		assertEquals(" ", packedOffExhaust.LT(1).getText());
+		packedOffExhaust.consume(); // next=1 (A1), j=2 (B2), exits while (j < sz) -> frontier fetches WS3(H)!
+		assertEquals(" ", packedOffExhaust.LT(1).getText());
+		assertEquals(3, packedOffExhaust.index());
+
+		// 2. scanBufferedOnChannelIndex in packed mode: exhaust buffer (L375) AND hit EOF on non-target channel (L376)
+		CommonTokenStream packedScanExhaust = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab ")), Token.HIDDEN_CHANNEL);
+		packedScanExhaust.fetchForLA(2); // buffers [A0(0), B1(0)], !fetchedEOF
+		assertEquals(3, packedScanExhaust.LA(1)); // scans packed [0, 1], exits while (j < sz) -> -1, fetches WS2(H)!
+
+		CommonTokenStream packedScanEof = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a")), Token.HIDDEN_CHANNEL);
+		packedScanEof.fetchForLA(2); // buffers [A0(0), EOF1(0)]
+		assertEquals(Token.EOF, packedScanEof.LA(1)); // scans packed [0, 1], hits channelAtFast != HIDDEN && typeAtFast == EOF!
+
+		// 3. nextOnChannelPacked (L657, L675): on-channel hit, EOF on non-target channel hit, off-channel slow fallback
+		CommonTokenStream packedNext = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab b")));
+		packedNext.fetchForLA(5); // buffers [a0, b1, ws2, b3, EOF4] in packed mode
+		assertEquals("b", packedNext.nextOnChannel(0).getText()); // next=1 on-channel packed hit
+		assertEquals("b", packedNext.nextOnChannel(1).getText()); // next=2 ws2 off-channel -> nextOnChannelSlow
+
+		CommonTokenStream packedNextEof = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString(" ")), Token.HIDDEN_CHANNEL);
+		packedNextEof.fetchForLA(2); // [WS0(H), EOF1(0)]
+		assertEquals(Token.EOF, packedNextEof.nextOnChannel(0).getType()); // next=1 EOF on channel 0 != HIDDEN!
+
+		// 4. fetchNextOnChannelIndexForLA packed (L548): lastIdx < startIdx (seek on uninitialized), discardOff == true, and off-channel
+		CommonTokenStream seekPacked = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b a")));
+		seekPacked.seek(3); // syncForLA(3) + nextOnChannelIndexForLA
+		assertEquals(4, seekPacked.index());
+		CommonTokenStream discardLaPacked = new CommonTokenStream(newDirectEligibleLexer(hiddenAtn, CharStreams.fromString("  alpha beta")));
+		discardLaPacked.setDiscardOffChannelTokens(true);
+		assertEquals(1, discardLaPacked.LA(1)); // fetchNextOnChannelIndexForLA with discardOff == true
+		assertEquals(1, discardLaPacked.LA(2));
+
+		// 5. fetchNextOnChannelFrontier (L691): fastPackedLexer cached at construction, then invalidated via setTokenFactory!
+		Lexer flipLex = newDirectEligibleLexer(hiddenAtn, CharStreams.fromString("alpha beta"));
+		CommonTokenStream flipCts = new CommonTokenStream(flipLex);
+		flipLex.setTokenFactory(new CommonTokenFactory(true)); // now isDirectPackedTokenEligible() == false while fastPackedLexer != null!
+		assertEquals("alpha", flipCts.LT(1).getText());
+		flipCts.consume();
+		assertEquals("beta", flipCts.LT(1).getText());
+
+		// 6. fetchNextOnChannel (L717, L733, L735, L737): direct-packed (non-EOF, EOF after loop, EOF inside loop) + non-eligible Lexer
+		CommonTokenStream fncNonEof = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab ab")));
+		assertEquals("a", fncNonEof.nextOnChannel(2).getText()); // loops size <= 2, exits to fetchNextOnChannelFrontierPacked returning 'a' (non-EOF)
+		CommonTokenStream fncEofAfter = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab")));
+		assertEquals(Token.EOF, fncEofAfter.nextOnChannel(1).getType()); // loops size <= 1, exits to fetchNextOnChannelFrontierPacked returning EOF!
+		CommonTokenStream fncEofInside = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a")));
+		assertEquals(Token.EOF, fncEofInside.nextOnChannel(5).getType()); // hits type == EOF inside while (list.size <= afterIndex)!
+		Lexer nonEligLex = newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab"));
+		nonEligLex.setTokenFactory(new CommonTokenFactory(true));
+		CommonTokenStream fncNonElig = new CommonTokenStream(nonEligLex);
+		assertEquals(Token.EOF, fncNonElig.nextOnChannel(3).getType()); // src instanceof Lexer && !isDirectPackedTokenEligible()
+
+		// 7. ltForwardFast (L820, L822, L826, L830): direct-packed LT(4) with discardOff=false/true, early EOF, LT(2), and non-eligible Lexer
+		CommonTokenStream ltfPacked = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b a b")));
+		assertEquals("a", ltfPacked.LT(1).getText());
+		assertEquals("b", ltfPacked.LT(4).getText()); // while (n < k - 1), discardOff=false, skips hidden spaces, counts on-channel!
+
+		CommonTokenStream ltfDiscard = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b a b")));
+		ltfDiscard.setDiscardOffChannelTokens(true);
+		assertEquals("a", ltfDiscard.LT(1).getText());
+		assertEquals("b", ltfDiscard.LT(4).getText()); // discardOff == true in while (n < k - 1)!
+
+		CommonTokenStream ltfEarlyEof = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b")));
+		assertEquals("a", ltfEarlyEof.LT(1).getText());
+		assertEquals(Token.EOF, ltfEarlyEof.LT(5).getType()); // type == EOF inside while (n < k - 1)!
+
+		CommonTokenStream ltfSkipLoop = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b")));
+		assertEquals("a", ltfSkipLoop.LT(1).getText());
+		assertEquals("b", ltfSkipLoop.LT(2).getText()); // n == 1, k - 1 == 1 -> skips while (n < k - 1)!
+
+		Lexer nonEligLtf = newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b a"));
+		nonEligLtf.setTokenFactory(new CommonTokenFactory(true));
+		CommonTokenStream ltfNonElig = new CommonTokenStream(nonEligLtf);
+		assertEquals("a", ltfNonElig.LT(1).getText());
+		assertEquals("a", ltfNonElig.LT(3).getText()); // src instanceof Lexer && !isDirectPackedTokenEligible()!
+
+		// 8. BufferedTokenStream.fetchForLA (L352) & fetch (L381) with eligible/non-eligible Lexer and n==1 in packed vs object mode
+		Lexer nonEligBtsLex = newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ab"));
+		nonEligBtsLex.setTokenFactory(new CommonTokenFactory(true));
+		BufferedTokenStream btsNonElig = new BufferedTokenStream(nonEligBtsLex);
+		assertEquals(1, btsNonElig.fetchForLA(1)); // src instanceof Lexer && !isDirectPackedTokenEligible()
+		assertEquals(2, btsNonElig.fetch(2));      // n > 1 && src instanceof Lexer && !isDirectPackedTokenEligible()
+
+		BufferedTokenStream btsFetchOne = new BufferedTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("aba")));
+		assertEquals(1, btsFetchOne.fetch(1)); // n == 1 && !list.packedMode -> object mode
+		assertFalse(btsFetchOne.fastTokens.packedMode);
+		assertEquals(1, btsFetchOne.fetchForLA(1)); // promotes to packedMode!
+		assertTrue(btsFetchOne.fastTokens.packedMode);
+		assertEquals(1, btsFetchOne.fetch(1)); // n == 1 && list.packedMode -> fetchPacked!
+
+		// 9. fetchNextOnChannelIndexForLA packed with lastIdx < startIdx (L545)
+		CommonTokenStream packedStartIdx = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ababa")));
+		packedStartIdx.p = 2; // list.size == 0 -> laSlow(2) calls fetchNextOnChannelIndexForLA(list, 3): tokens 0..2 hit lastIdx < 3!
+		assertEquals(2, packedStartIdx.LA(2));
+	}
 }

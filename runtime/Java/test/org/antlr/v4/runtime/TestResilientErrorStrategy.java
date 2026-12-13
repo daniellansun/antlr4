@@ -96,11 +96,13 @@ public class TestResilientErrorStrategy {
 		BasicState eInt = new BasicState(); eInt.ruleIndex = 1;
 		BasicState eStr = new BasicState(); eStr.ruleIndex = 1;
 		BasicState eBool = new BasicState(); eBool.ruleIndex = 1;
+		BasicState altIfStart = new BasicState(); altIfStart.ruleIndex = 0;
+		BasicState altBraceStart = new BasicState(); altBraceStart.ruleIndex = 0;
 
 		for (ATNState s : new ATNState[] {
 			r0Start, r0Stop, r1Start, r1Stop,
 			s0Dec, s0End, afterIf, afterCond, afterThen, afterBody, afterLBrace, afterInnerStmt,
-			eDec, eEnd, eId, eInt, eStr, eBool
+			eDec, eEnd, eId, eInt, eStr, eBool, altIfStart, altBraceStart
 		}) {
 			atn.addState(s);
 		}
@@ -110,8 +112,10 @@ public class TestResilientErrorStrategy {
 		atn.defineDecisionState(eDec);
 
 		r0Start.addTransition(new EpsilonTransition(s0Dec));
-		s0Dec.addTransition(new AtomTransition(afterIf, T_IF));
-		s0Dec.addTransition(new AtomTransition(afterLBrace, T_LBRACE));
+		s0Dec.addTransition(new EpsilonTransition(altIfStart));
+		s0Dec.addTransition(new EpsilonTransition(altBraceStart));
+		altIfStart.addTransition(new AtomTransition(afterIf, T_IF));
+		altBraceStart.addTransition(new AtomTransition(afterLBrace, T_LBRACE));
 		afterIf.addTransition(new RuleTransition(r1Start, 1, 0, afterCond));
 		afterCond.addTransition(new AtomTransition(afterThen, T_THEN));
 		afterThen.addTransition(new RuleTransition(r1Start, 1, 0, afterBody));
@@ -657,5 +661,145 @@ public class TestResilientErrorStrategy {
 		directAssignParser.consume();
 		assertEquals("Direct _errHandler assignment must invoke sync()", 1, syncCalls[0]);
 		assertTrue("Direct _errHandler assignment must invoke reportMatch() on consume", reportMatchCalls[0] >= 1);
+	}
+
+	@Test
+	public void testFallbackVocabCacheEdgeContextsRecoverySuppressionAndPairScan() {
+		ATN atn = buildLangAtn();
+
+		// 1. structuralTokens fallback path when atn == null and when atn.getStaticSummary() == null,
+		//    including cache miss (null vocab), cache miss (non-null vocab), cache hit, and vocab swap
+		ResilientErrorStrategy fbStrat = new ResilientErrorStrategy();
+		Parser nullAtnNullVocab = new Parser(new CommonTokenStream(new ListTokenSource(
+			Collections.<Token>singletonList(new CommonToken(T_SEMI, ";"))))) {
+			@Override public String[] getTokenNames() { return SYMBOLICS; }
+			@Override public String[] getRuleNames() { return new String[] { "r" }; }
+			@Override public Vocabulary getVocabulary() { return null; }
+			@Override public String getGrammarFileName() { return "Null.g4"; }
+			@Override public ATN getATN() { return null; }
+		};
+		nullAtnNullVocab._ctx = new ParserRuleContext();
+		fbStrat.consumeUntil(nullAtnNullVocab, IntervalSet.of(T_SEMI));
+		assertEquals(T_SEMI, nullAtnNullVocab.getInputStream().LA(1));
+
+		final ATN noSumAtn = new ATN(ATNType.LEXER, T_BAD);
+		assertNull(noSumAtn.getStaticSummary());
+		final Vocabulary[] activeVocab = new Vocabulary[] { VOCAB };
+		Parser noSumParser = new Parser(new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_LPAREN, "("),
+			new CommonToken(T_SEMI, ";"),
+			new CommonToken(T_RPAREN, ")"),
+			new CommonToken(T_SEMI, ";"))))) {
+			@Override public String[] getTokenNames() { return SYMBOLICS; }
+			@Override public String[] getRuleNames() { return new String[] { "r" }; }
+			@Override public Vocabulary getVocabulary() { return activeVocab[0]; }
+			@Override public String getGrammarFileName() { return "NoSum.g4"; }
+			@Override public ATN getATN() { return noSumAtn; }
+		};
+		noSumParser._ctx = new ParserRuleContext();
+		fbStrat.consumeUntil(noSumParser, IntervalSet.of(T_SEMI)); // builds & caches VOCAB
+		assertEquals(T_SEMI, noSumParser.getInputStream().LA(1));
+		// Second call with identical vocab instance hits fallback cache
+		fbStrat.consumeUntil(noSumParser, IntervalSet.of(T_SEMI));
+		// Swap to distinct Vocabulary instance -> misses fallback cache & rebuilds, then scans to EOF
+		activeVocab[0] = new VocabularyImpl(LITERALS, SYMBOLICS);
+		fbStrat.consumeUntil(noSumParser, IntervalSet.of(T_END));
+		assertEquals(Token.EOF, noSumParser.getInputStream().LA(1));
+
+		// 2. getErrorRecoverySet defensive branches: natural ctx == null loop exit, non-ParserRuleContext,
+		//    invokingState >= numStates, null invokingState slot, 0-transition invokingState, null followState
+		ATN edgeAtn = buildLangAtn();
+		BasicState removed = new BasicState(); removed.ruleIndex = 0;
+		edgeAtn.addState(removed);
+		int removedNum = removed.stateNumber;
+		edgeAtn.removeState(removed);
+		BasicState nullFollowCaller = new BasicState(); nullFollowCaller.ruleIndex = 0;
+		edgeAtn.addState(nullFollowCaller);
+		RuleTransition rtNullFollow = new RuleTransition(edgeAtn.ruleToStartState[1], 1, 0, edgeAtn.ruleToStopState[0]);
+		rtNullFollow.followState = null;
+		nullFollowCaller.addTransition(rtNullFollow);
+		edgeAtn.getStaticSummary();
+
+		ResilientErrorStrategy edgeStrat = new ResilientErrorStrategy();
+		Parser edgeP = newLangParser(edgeAtn, Collections.<Token>singletonList(new CommonToken(T_BAD, "?")),
+			new ArrayList<String>());
+
+		// Natural loop exit (ctx becomes null after processing valid invokingState with null parent)
+		edgeP._ctx = new ParserRuleContext(null, 6); // 6 == afterIf -> followState == afterCond (expects THEN)
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).contains(T_THEN));
+
+		// Non-ParserRuleContext parent (plain RuleContext)
+		RuleContext plainRoot = new RuleContext(null, -1);
+		ParserRuleContext withPlainParent = new ParserRuleContext(null, 6);
+		withPlainParent.parent = plainRoot;
+		edgeP._ctx = withPlainParent;
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).contains(T_THEN));
+
+		// Out-of-range invokingState (>= numStates)
+		edgeP._ctx = new ParserRuleContext(null, 999);
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).isNil());
+
+		// Removed (null) invokingState slot
+		edgeP._ctx = new ParserRuleContext(null, removedNum);
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).isNil());
+
+		// 0-transition invokingState (RuleStopState)
+		edgeP._ctx = new ParserRuleContext(null, edgeAtn.ruleToStopState[0].stateNumber);
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).isNil());
+
+		// RuleTransition with null followState
+		edgeP._ctx = new ParserRuleContext(null, nullFollowCaller.stateNumber);
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).isNil());
+
+		// 3. findUnclosedCloserInFrame: non-null empty children list, null TerminalNode symbol,
+		//    non-terminal child, non-opener at depth 0, non-closer at depth > 0, mismatched closer at depth > 0
+		ParserRuleContext emptyChildrenFrame = new ParserRuleContext(null, -1);
+		emptyChildrenFrame.addChild(new TerminalNodeImpl(new CommonToken(T_ID, "x"), emptyChildrenFrame));
+		emptyChildrenFrame.removeLastChild();
+		edgeP._ctx = emptyChildrenFrame;
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).isNil());
+
+		ParserRuleContext mixedFrame = new ParserRuleContext(null, -1);
+		mixedFrame.addChild(new TerminalNodeImpl(null, mixedFrame));                      // sym == null
+		mixedFrame.addChild(new ParserRuleContext(mixedFrame, -1));                       // non-TerminalNode
+		mixedFrame.addChild(new TerminalNodeImpl(new CommonToken(T_ID, "id"), mixedFrame)); // depth 0, non-opener
+		mixedFrame.addChild(new TerminalNodeImpl(new CommonToken(T_RPAREN, ")"), mixedFrame)); // depth 0, closer
+		mixedFrame.addChild(new TerminalNodeImpl(new CommonToken(T_LBRACE, "{"), mixedFrame)); // opens '{'
+		mixedFrame.addChild(new TerminalNodeImpl(new CommonToken(T_ID, "x"), mixedFrame));     // depth 1, non-closer
+		mixedFrame.addChild(new TerminalNodeImpl(new CommonToken(T_RPAREN, ")"), mixedFrame)); // depth 1, mismatched closer
+		mixedFrame.addChild(new TerminalNodeImpl(new CommonToken(T_RBRACE, "}"), mixedFrame)); // closes '{'
+		edgeP._ctx = mixedFrame;
+		assertTrue(edgeStrat.getErrorRecoverySet(edgeP).isNil());
+
+		// 4. hasUnclosedOpenerOnStack & hasUnclosedTokenPair:
+		//    plain RuleContext parent, closer at balance == 0, balanced opener+closer, non-matching token
+		Parser balPairParser = newLangParser(atn, Arrays.<Token>asList(
+			new CommonToken(T_RPAREN, ")"),
+			new CommonToken(T_ID, "x")), new ArrayList<String>());
+		balPairParser.setState(atn.getDecisionState(1).stateNumber);
+		RuleContext plainGrandparent = new RuleContext(null, -1);
+		ParserRuleContext balParent = new ParserRuleContext(null, -1);
+		balParent.parent = plainGrandparent;
+		balParent.addChild(new TerminalNodeImpl(new CommonToken(T_RPAREN, ")"), balParent)); // closer while balance == 0
+		balParent.addChild(new TerminalNodeImpl(new CommonToken(T_ID, "x"), balParent));     // unrelated token
+		balParent.addChild(new TerminalNodeImpl(new CommonToken(T_LPAREN, "("), balParent)); // balance -> 1
+		balParent.addChild(new TerminalNodeImpl(new CommonToken(T_RPAREN, ")"), balParent)); // balance -> 0
+		balPairParser._ctx = balParent;
+		Token deletedBalanced = edgeStrat.singleTokenDeletion(balPairParser);
+		assertNotNull("Balanced '()' with leading stray ')' must not protect extra ')'", deletedBalanced);
+		assertEquals(T_ID, deletedBalanced.getType());
+
+		// 5. Condensed reportUnwantedToken / reportMissingToken suppress duplicates while in error recovery mode
+		List<String> supErrors = new ArrayList<String>();
+		Parser supParser = newLangParser(atn, Collections.<Token>singletonList(new CommonToken(T_BAD, "?")), supErrors);
+		supParser.setState(atn.getDecisionState(1).stateNumber);
+		supParser._ctx = new ParserRuleContext();
+		ResilientErrorStrategy supStrat = new ResilientErrorStrategy(true);
+		supParser.setErrorHandler(supStrat);
+		supStrat.beginErrorCondition(supParser);
+		supStrat.reportUnwantedToken(supParser);
+		supStrat.reportMissingToken(supParser);
+		assertTrue("Condensed error reports must be suppressed while already in error recovery mode",
+			supErrors.isEmpty());
 	}
 }

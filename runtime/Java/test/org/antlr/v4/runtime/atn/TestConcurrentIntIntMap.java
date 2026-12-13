@@ -552,4 +552,134 @@ public class TestConcurrentIntIntMap {
 		parser.setInterpreter(new ParserATNSimulator(parser, atn));
 		return parser;
 	}
+
+	@Test
+	public void concurrentMapViewHandlesNullAndEmptyTableAndNoViableAltSentinel() {
+		// 1. Fresh ATN with ll1Table == null
+		ATN nullTableAtn = new ATN(ATNType.PARSER, 4);
+		ConcurrentMap<Integer, Integer> nullView = nullTableAtn.LL1Table;
+		assertEquals(0, nullView.size());
+		assertTrue(nullView.isEmpty());
+		assertFalse(nullView.containsValue(1));
+		assertFalse(nullView.entrySet().iterator().hasNext());
+		nullView.clear();
+		assertEquals(0, nullView.size());
+
+		// 2. Empty dense table (length == 0) and zero-stride table
+		ATN emptyDenseAtn = new ATN(ATNType.PARSER, 4);
+		emptyDenseAtn.ensureLl1Dense(0);
+		emptyDenseAtn.LL1Table.clear();
+		emptyDenseAtn.ll1Table = new ATN.Ll1Table(ATN.EMPTY_LL1_DENSE, 0, 0);
+		assertFalse(emptyDenseAtn.LL1Table.entrySet().iterator().hasNext());
+		assertEquals(0, emptyDenseAtn.LL1Table.size());
+
+		// 3. Dense table containing ATN.LL1_NO_VIABLE_ALT (0xFF) sentinel
+		ATN sentinelAtn = denseAtn(4, 2);
+		int k0 = (0 << 16) + 1;
+		int k1 = (0 << 16) + 2;
+		sentinelAtn.ll1Table.dense[1] = (byte) ATN.LL1_NO_VIABLE_ALT;
+		ConcurrentMap<Integer, Integer> view = sentinelAtn.LL1Table;
+		assertNull(view.get(k0));
+		assertEquals(0, view.size());
+		assertTrue(view.isEmpty());
+		assertFalse(view.entrySet().iterator().hasNext());
+		// readLocked via putIfAbsent / replace / remove sees LL1_NO_VIABLE_ALT as absent
+		assertNull(view.replace(k0, 2));
+		assertNull(view.remove(k0));
+		assertNull(view.putIfAbsent(k0, 3));
+		assertEquals(Integer.valueOf(3), view.get(k0));
+		// Mix valid alt + sentinel in same dense array
+		sentinelAtn.ll1Table.dense[2] = (byte) ATN.LL1_NO_VIABLE_ALT;
+		assertEquals(1, view.size());
+		assertFalse(view.isEmpty());
+		assertEquals(1, view.entrySet().size());
+		Iterator<Map.Entry<Integer, Integer>> it = view.entrySet().iterator();
+		assertTrue(it.hasNext());
+		assertEquals(Integer.valueOf(k0), it.next().getKey());
+		assertFalse(it.hasNext());
+		assertNull(view.get(k1));
+	}
+
+	@Test
+	public void atnLearnLl1EnsureSeededCachePrecAndExpectedTokensEdgeCases() {
+		// 1. learnLl1Alt & cachePrecedenceAlt when ll1Table == null
+		ATN fresh = new ATN(ATNType.PARSER, 4);
+		fresh.cachePrecedenceAlt(0, 0, 1, 1);
+		assertEquals(ATN.INVALID_ALT_NUMBER, fresh.cachedPrecedenceAlt(0, 0, 1));
+		fresh.learnLl1Alt(0, 1, 2);
+		assertEquals(2, fresh.getLl1Overflow(0, 1));
+		assertFalse(fresh.LL1Table.isEmpty());
+		assertFalse(fresh.LL1Table.containsValue(999));
+
+		// 2. learnLl1Alt overflow (idx < 0), out-of-bounds (idx >= dense.length), and token >= stride
+		ATN dense2 = denseAtn(4, 2);
+		dense2.learnLl1Alt(0, 100, 1); // token >= stride
+		assertEquals(1, dense2.getLl1Overflow(0, 100));
+		ATN malformed = new ATN(ATNType.PARSER, 4);
+		malformed.ll1Table = new ATN.Ll1Table(new byte[4], Integer.MAX_VALUE, 2);
+		malformed.learnLl1Alt(1, 2, 1); // 1 * Integer.MAX_VALUE + 2 overflows negative
+		assertEquals(1, malformed.getLl1Overflow(1, 2));
+		malformed.ll1Table = new ATN.Ll1Table(new byte[1], 10, 1);
+		malformed.learnLl1Alt(0, 5, 2); // idx = 5 >= dense.length (1)
+		assertEquals(2, malformed.getLl1Overflow(0, 5));
+
+		// 3. ensureStaticLl1Seeded when already seeded, lexer ATN, empty states, null cur, mismatched dims
+		ATN lexer = ATNTestHelpers.buildLexerMatchA();
+		lexer.buildAndPublishStaticSummary();
+		lexer.ensureStaticLl1Seeded();
+		assertTrue(lexer.staticLl1Seeded);
+		lexer.ensureStaticLl1Seeded();
+
+		ATN emptyParser = new ATN(ATNType.PARSER, 2);
+		emptyParser.buildAndPublishStaticSummary();
+		emptyParser.ensureStaticLl1Seeded();
+		assertTrue(emptyParser.staticLl1Seeded);
+
+		ATN noRules = new ATN(ATNType.PARSER, 2);
+		noRules.addState(new BasicState());
+		noRules.ensureStaticLl1Seeded();
+		assertTrue(noRules.staticLl1Seeded);
+		noRules.clearDFA();
+
+		ATN parserAtn = ATNTestHelpers.buildParserAorB();
+		parserAtn.ll1Table = null;
+		parserAtn.staticLl1Seeded = false;
+		parserAtn.ensureStaticLl1Seeded();
+		assertTrue(parserAtn.staticLl1Seeded);
+
+		parserAtn.ll1Table = new ATN.Ll1Table(new byte[1], 1, 1);
+		parserAtn.staticLl1Seeded = false;
+		parserAtn.ensureStaticLl1Seeded();
+		assertTrue(parserAtn.staticLl1Seeded);
+
+		// 4. freezeStatesSnapshot when contextCache is already non-empty
+		parserAtn.getCachedContext(new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 1));
+		assertTrue(parserAtn.getContextCacheSize() > 0);
+		parserAtn.freezeStatesSnapshot();
+
+		// 5. getExpectedTokens edge cases: null state slot, invokingState >= states.size(), null/0-transition invokingState
+		ATN expAtn = ATNTestHelpers.buildParserAB();
+		expAtn.states.set(1, null);
+		try {
+			expAtn.getExpectedTokens(1, ParserRuleContext.emptyContext());
+			fail("Expected IllegalArgumentException for null ATNState slot");
+		}
+		catch (IllegalArgumentException expected) {
+			// expected
+		}
+		ATN expAtn2 = ATNTestHelpers.buildParserAB();
+		ParserRuleContext oobCtx = new ParserRuleContext(ParserRuleContext.emptyContext(), 999);
+		assertTrue(expAtn2.getExpectedTokens(2, oobCtx).contains(Token.EOF));
+
+		ATN expAtn3 = ATNTestHelpers.buildParserAB();
+		BasicState deadInvoke = new BasicState();
+		expAtn3.addState(deadInvoke);
+		ParserRuleContext deadCtx = new ParserRuleContext(ParserRuleContext.emptyContext(), deadInvoke.stateNumber);
+		assertTrue(expAtn3.getExpectedTokens(2, deadCtx).contains(Token.EOF));
+
+		ATN expAtn4 = ATNTestHelpers.buildParserAB();
+		expAtn4.states.add(null);
+		ParserRuleContext nullInvokeCtx = new ParserRuleContext(ParserRuleContext.emptyContext(), expAtn4.states.size() - 1);
+		assertTrue(expAtn4.getExpectedTokens(2, nullInvokeCtx).contains(Token.EOF));
+	}
 }

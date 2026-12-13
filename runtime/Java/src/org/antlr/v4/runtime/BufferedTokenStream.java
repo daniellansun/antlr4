@@ -538,22 +538,35 @@ public class BufferedTokenStream implements TokenStream {
 			if (idx < 0) {
 				return LT(i).getType();
 			}
-			return idx < list.size ? list.typeAtFast(idx) : list.get(idx).getType();
+			if (idx >= list.size) {
+				return list.get(idx).getType();
+			}
+			return list.typeAtFast(idx);
 		}
 		long target = (long) p + (long) i - 1L;
 		if (target >= Integer.MAX_VALUE) {
-			while (!fetchedEOF && fetchForLA(OVERFLOW_FETCH_BATCH) > 0) {
+			while (!fetchedEOF) {
+				fetchForLA(OVERFLOW_FETCH_BATCH);
 			}
 			int sz = list.size;
-			return sz > 0 ? list.typeAtFast(sz - 1) : tokens.get(sz - 1).getType();
+			if (sz <= 0) {
+				return tokens.get(sz - 1).getType();
+			}
+			return list.typeAtFast(sz - 1);
 		}
 		int idx = (int) target;
+		if (idx < 0) {
+			return tokens.get(idx).getType();
+		}
 		syncForLA(idx);
 		int sz = list.size;
 		if (idx >= sz) {
-			return sz > 0 ? list.typeAtFast(sz - 1) : tokens.get(sz - 1).getType();
+			if (sz <= 0) {
+				return tokens.get(sz - 1).getType();
+			}
+			return list.typeAtFast(sz - 1);
 		}
-		return idx >= 0 ? list.typeAtFast(idx) : tokens.get(idx).getType();
+		return list.typeAtFast(idx);
 	}
 
     protected Token LB(int k) {

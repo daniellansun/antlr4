@@ -456,13 +456,14 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		@NotNull
 		EpsilonClosure epsilonClosure(@NotNull ParserATNSimulator sim) {
-			dirtyMask |= DIRTY_EC;
 			EpsilonClosure ec = epsilonClosure;
 			if (ec == null) {
 				ec = new EpsilonClosure(sim);
 				epsilonClosure = ec;
+				dirtyMask |= DIRTY_EC;
 			}
 			else {
+				dirtyMask |= DIRTY_EC;
 				ec.rebind(sim);
 			}
 			return ec;
@@ -470,13 +471,14 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		@NotNull
 		ReachComputation reachComputation(@NotNull ParserATNSimulator sim) {
-			dirtyMask |= DIRTY_RC;
 			ReachComputation rc = reachComputation;
 			if (rc == null) {
 				rc = new ReachComputation(sim);
 				reachComputation = rc;
+				dirtyMask |= DIRTY_RC;
 			}
 			else {
+				dirtyMask |= DIRTY_RC;
 				rc.rebind(sim);
 			}
 			return rc;
@@ -484,12 +486,12 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		@NotNull
 		PredictionContextCache contextCache() {
-			dirtyMask |= DIRTY_CTX;
 			PredictionContextCache c = contextCache;
 			if (c == null) {
 				c = new PredictionContextCache();
 				contextCache = c;
 			}
+			dirtyMask |= DIRTY_CTX;
 			return c;
 		}
 
@@ -506,7 +508,6 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		@NotNull
 		PurePredicateMemo pushPredMemoFrame(int startIndex) {
-			dirtyMask |= DIRTY_PRED_MEMO;
 			PurePredicateMemo cur = activePredMemo;
 			PurePredicateMemo frame;
 			if (cur == null) {
@@ -515,6 +516,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					frame = new PurePredicateMemo();
 					predMemoRoot = frame;
 				}
+				dirtyMask |= DIRTY_PRED_MEMO;
 				frame.parent = null;
 			}
 			else {
@@ -523,6 +525,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					frame = new PurePredicateMemo();
 					cur.child = frame;
 				}
+				dirtyMask |= DIRTY_PRED_MEMO;
 				frame.parent = cur;
 			}
 			frame.resetForFrame(startIndex);
@@ -549,16 +552,16 @@ public class ParserATNSimulator extends ATNSimulator {
 				return;
 			}
 			dirtyMask = 0;
-			if ((mask & DIRTY_EC) != 0 && epsilonClosure != null) {
+			if ((mask & DIRTY_EC) != 0) {
 				epsilonClosure.unbind();
 				if (epsilonClosure.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
 					epsilonClosure = null;
 				}
 			}
-			if ((mask & DIRTY_RC) != 0 && reachComputation != null) {
+			if ((mask & DIRTY_RC) != 0) {
 				reachComputation.unbind();
 			}
-			if ((mask & DIRTY_CTX) != 0 && contextCache != null) {
+			if ((mask & DIRTY_CTX) != 0) {
 				contextCache.clear();
 				if (contextCache.isOversized(MAX_POOLED_CONTEXT_CACHE_CAPACITY)) {
 					contextCache = null;
@@ -575,21 +578,19 @@ public class ParserATNSimulator extends ATNSimulator {
 			if ((mask & DIRTY_CD) != 0 && conflictDetector != null && conflictDetector.isOversized()) {
 				conflictDetector = null;
 			}
-			if ((mask & DIRTY_START) != 0 && startConfigs != null) {
+			if ((mask & DIRTY_START) != 0) {
 				startConfigs.release();
 			}
-			if ((mask & DIRTY_PREC) != 0 && precedenceConfigs != null) {
+			if ((mask & DIRTY_PREC) != 0) {
 				precedenceConfigs.release();
 			}
-			if ((mask & DIRTY_PREC_ALT1) != 0 && precedenceAlt1 != null) {
+			if ((mask & DIRTY_PREC_ALT1) != 0) {
 				precedenceAlt1.clear();
 			}
 			if ((mask & DIRTY_PRED_MEMO) != 0) {
-				if (predMemoRoot != null) {
-					predMemoRoot.clear();
-					predMemoRoot.parent = null;
-					predMemoRoot.child = null;
-				}
+				predMemoRoot.clear();
+				predMemoRoot.parent = null;
+				predMemoRoot.child = null;
 				activePredMemo = null;
 			}
 			if ((mask & DIRTY_START_RET) != 0 && startReturnStates != null && startReturnStates.length > MAX_POOLED_SCRATCH_CAPACITY) {
@@ -691,14 +692,10 @@ public class ParserATNSimulator extends ATNSimulator {
 			return;
 		}
 		SimulatorScratch sc = scratch;
-		if (sc != null) {
-			ThreadScratch ts = sc.activePool;
-			if (ts != null) {
-				sc.activePool = null;
-				ts.clearAndTrim();
-				THREAD_SCRATCH.set(ts.selfRef);
-			}
-		}
+		ThreadScratch ts = sc.activePool;
+		sc.activePool = null;
+		ts.clearAndTrim();
+		THREAD_SCRATCH.set(ts.selfRef);
 	}
 
 	/**
@@ -862,7 +859,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	@NotNull
 	private IntervalSet computeStaticRejectExpectedTokens(int decision) {
 		ATNStaticSummary summary = atn.staticSummary;
-		if (summary == null || decision < 0 || decision >= atn.decisionToState.size()) {
+		if (summary == null || decision >= atn.decisionToState.size()) {
 			return IntervalSet.EMPTY_SET;
 		}
 		DecisionState ds = atn.decisionToState.get(decision);
@@ -1339,7 +1336,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		ATN.Ll1Table table = atn.ll1Table;
 		if (table != null) {
 			int stride = table.stride;
-			if (decision >= 0 && decision < table.decisionCount && ll_1 < stride) {
+			if (decision < table.decisionCount && ll_1 < stride) {
 				byte[] dense = table.dense;
 				int idx = decision * stride + ll_1;
 				if (idx < dense.length) {
@@ -1477,9 +1474,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			final int idx = input.index();
 			final DFA prevDfa = this.dfa;
 			this.dfa = dfa;
-			final PurePredicateMemo pushedMemo = (isBaseSimulator && !debug && !dfa_debug && parser != null)
-				? pushPredMemoFrame(idx)
-				: null;
+			final PurePredicateMemo pushedMemo = parser != null ? pushPredMemoFrame(idx) : null;
 			try {
 				return execDFA(dfa, input, idx, outerContext, s, false, outerContext);
 			}
@@ -1499,9 +1494,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		final int m = input.mark();
 		final DFA prevDfa = this.dfa;
 		this.dfa = dfa;
-		final PurePredicateMemo pushedMemo = (isBaseSimulator && !debug && !dfa_debug && parser != null)
-			? pushPredMemoFrame(startIndex)
-			: null;
+		final PurePredicateMemo pushedMemo = parser != null ? pushPredMemoFrame(startIndex) : null;
 		try {
 			if (bufIdx != startIndex) {
 				input.seek(bufIdx);
@@ -1645,20 +1638,13 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 	}
 
-	@Nullable
+	@NotNull
 	private PurePredicateMemo pushPredMemoFrame(int startIndex) {
-		SimulatorScratch sc = scratch;
-		if (sc != null && sc.activePool != null) {
-			return sc.activePool.pushPredMemoFrame(startIndex);
-		}
-		return null;
+		return scratch.activePool.pushPredMemoFrame(startIndex);
 	}
 
 	private void popPredMemoFrame(@NotNull PurePredicateMemo frame) {
-		SimulatorScratch sc = scratch;
-		if (sc != null && sc.activePool != null) {
-			sc.activePool.popPredMemoFrame(frame);
-		}
+		scratch.activePool.popPredMemoFrame(frame);
 	}
 
 	@Nullable
@@ -2850,10 +2836,10 @@ public class ParserATNSimulator extends ATNSimulator {
 		final ThreadScratch pool = sc.activePool;
 		final RetainedConfigSet startHolder;
 		if (pool != null) {
-			pool.dirtyMask |= ThreadScratch.DIRTY_START;
 			if (pool.startConfigs == null) {
 				pool.startConfigs = new RetainedConfigSet(false);
 			}
+			pool.dirtyMask |= ThreadScratch.DIRTY_START;
 			startHolder = pool.startConfigs;
 		}
 		else {
@@ -3038,10 +3024,10 @@ public class ParserATNSimulator extends ATNSimulator {
 		ThreadScratch pool = sc.activePool;
 		RetainedConfigSet precHolder;
 		if (pool != null) {
-			pool.dirtyMask |= ThreadScratch.DIRTY_PREC;
 			if (pool.precedenceConfigs == null) {
 				pool.precedenceConfigs = new RetainedConfigSet(false);
 			}
+			pool.dirtyMask |= ThreadScratch.DIRTY_PREC;
 			precHolder = pool.precedenceConfigs;
 		}
 		else {
@@ -3136,13 +3122,14 @@ public class ParserATNSimulator extends ATNSimulator {
 		ThreadScratch pool = sc.activePool;
 		ClearableIntObjectHashMap<PredictionContext> statesFromAlt1;
 		if (pool != null) {
-			pool.dirtyMask |= ThreadScratch.DIRTY_PREC_ALT1;
 			statesFromAlt1 = pool.precedenceAlt1;
 			if (statesFromAlt1 == null) {
 				statesFromAlt1 = new ClearableIntObjectHashMap<>();
 				pool.precedenceAlt1 = statesFromAlt1;
+				pool.dirtyMask |= ThreadScratch.DIRTY_PREC_ALT1;
 			}
 			else {
+				pool.dirtyMask |= ThreadScratch.DIRTY_PREC_ALT1;
 				statesFromAlt1.clear();
 			}
 		}

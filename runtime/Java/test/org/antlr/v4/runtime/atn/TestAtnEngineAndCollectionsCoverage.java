@@ -973,4 +973,434 @@ public class TestAtnEngineAndCollectionsCoverage {
 		pred0[0] = true; pred1[0] = true;
 		assertEquals(0, sim.tryFastSll(toks, 0));
 	}
+
+	@Test
+	public void testCollectionsAtnConfigSetLl1AnalyzerIntervalSetAndSemanticContextBranches() {
+		// 1. ATNConfigSet: isOversized (elements vs mergedConfigs vs readOnly), OrderedATNConfigSet (isBase == false!)
+		//    contains/add/addTransformed/remove, and mergeConfigContext equal-but-distinct joined context!
+		BasicState s1 = new BasicState(); s1.stateNumber = 1;
+		BasicState s2 = new BasicState(); s2.stateNumber = 2;
+		PredictionContext cA = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+		PredictionContext cACopy = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+		PredictionContextCache cache = new PredictionContextCache();
+
+		ATNConfigSet baseSet = new ATNConfigSet(16);
+		for (int i = 0; i < 20; i++) {
+			baseSet.add(ATNConfig.create(s1, 1 + i, PredictionContext.EMPTY_LOCAL), cache);
+		}
+		assertTrue(baseSet.isOversized(8));   // elements.length > 8
+		assertTrue(baseSet.isOversized(24));  // elements.length <= 24? or mergedConfigs.capacity() > 24!
+		assertFalse(baseSet.isOversized(1024));
+		ATNConfigSet roSet = baseSet.clone(true); // mergedConfigs == null
+		assertTrue(roSet.isOversized(8));
+		assertFalse(roSet.isOversized(1024));
+
+		// OrderedATNConfigSet exercises ALL isBase == false paths (contains, add, unmerged, addTransformed, remove!)
+		OrderedATNConfigSet ord = new OrderedATNConfigSet();
+		SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 1, false);
+		SemanticContext.Predicate p2 = new SemanticContext.Predicate(0, 2, false);
+		ATNConfig cfg1 = ATNConfig.create(s1, 1, cA, p1);
+		ATNConfig cfg2 = ATNConfig.create(s1, 1, cACopy, p2);
+		ATNConfig cfg1Dup = ATNConfig.create(s1, 1, cACopy, p1);
+		assertTrue(ord.add(cfg1, cache));
+		assertTrue(ord.add(cfg2, cache)); // different semCtx -> goes to unmerged with isBase == false!
+		assertTrue(ord.contains(cfg1Dup));
+		assertTrue(ord.contains(cfg2));
+		assertFalse(ord.contains(ATNConfig.create(s2, 1, cA)));
+		ord.addTransformed(s1, cfg1, cACopy, cache); // isBase == false in addTransformed!
+		ord.addTransformed(s2, cfg1, cA, cache);
+		java.util.Iterator<ATNConfig> ordIt = ord.iterator();
+		assertTrue(ordIt.hasNext());
+		ordIt.next();
+		ordIt.remove(); // exercises ATNConfigSetIterator.remove() with isBase == false (L1098-1101)!
+
+		// 2. OpenAddressedHashSet: remove(null) when !hasNull, clear() with assigned==0 && hasNull, sparse clear, double clear, isEmpty()
+		OpenAddressedHashSet<Integer> oset = new OpenAddressedHashSet<>(64);
+		assertTrue(oset.isEmpty());
+		assertFalse(oset.remove(null));
+		assertTrue(oset.add(null));
+		assertFalse(oset.isEmpty()); // assigned == 0 && hasNull == true!
+		oset.clear(); // assigned == 0 && hasNull == true -> clears hasNull & arms usedSlots!
+		assertTrue(oset.isEmpty());
+		oset.clear(); // assigned == 0 && !hasNull && usedSlots != null
+		assertTrue(oset.add(1));
+		assertTrue(oset.add(2));
+		oset.clear(); // sparse clear (usedCount == 2 < cap/4)!
+		assertTrue(oset.isEmpty());
+		// Dense clear when usedSlots already allocated (L211 usedSlots != null!)
+		for (int i = 0; i < 40; i++) {
+			oset.add(100 + i);
+		}
+		oset.clear(); // dense clear with usedSlots != null
+		// Trigger rehash with collision
+		OpenAddressedHashSet<Integer> smallOset = new OpenAddressedHashSet<>(16);
+		for (int i = 0; i < 30; i++) {
+			smallOset.add(i * 17);
+		}
+		assertEquals(30, smallOset.size());
+
+		// 3. ContextIdentityMap: isEmpty, overwrite (k == key), clear(assigned==0 with usedSlots null & non-null), sparse clear
+		ContextIdentityMap cmap = new ContextIdentityMap(64);
+		assertTrue(cmap.isEmpty());
+		cmap.clear(); // assigned == 0 && usedSlots == null
+		assertNull(cmap.put(cA, cA));
+		assertFalse(cmap.isEmpty());
+		assertSame(cA, cmap.put(cA, cACopy)); // overwrite k == key!
+		cmap.clear(); // dense clear -> allocates usedSlots
+		cmap.clear(); // assigned == 0 && usedSlots != null
+		cmap.put(cA, cA);
+		cmap.clear(); // sparse clear!
+		assertTrue(cmap.isEmpty());
+
+		// 4. ClearableIntObjectHashMap & ConfigMergeTable: isEmpty, backward-shift deletion with both shift and non-shift, clear()
+		ClearableIntObjectHashMap<String> imap64 = new ClearableIntObjectHashMap<>(64);
+		imap64.put(1, "a");
+		imap64.clear(); // dense clear arms usedSlots with usedCount = 0 (cap = 128)
+		for (int k = 1; k <= 40; k++) {
+			imap64.put(k, "v" + k); // usedCount == 40 >= 0, 40 * 4 == 160 >= 128 -> canSparseClear false arm (OpenTableBase L145)!
+		}
+		imap64.clear();
+		assertTrue(imap64.isEmpty());
+
+		ClearableIntObjectHashMap<String> imap = new ClearableIntObjectHashMap<>(16);
+		assertTrue(imap.isEmpty());
+		imap.put(0, "zero");
+		assertFalse(imap.isEmpty()); // assigned == 0 && hasEmptyKey == true!
+		imap.clear();
+		assertTrue(imap.isEmpty());
+		// Force hash collision cluster in cap=16 (mask=15) so remove exercises BOTH shift and non-shift in backward-shift loop!
+		int[] coll = new int[4];
+		int found = 0;
+		for (int k = 1; k < 500 && found < 3; k++) {
+			if ((OpenTableBase.mix32(k) & 15) == 3) {
+				coll[found++] = k;
+			}
+		}
+		int nextSlotKey = 0;
+		for (int k = 1; k < 500; k++) {
+			if ((OpenTableBase.mix32(k) & 15) == 4) {
+				nextSlotKey = k;
+				break;
+			}
+		}
+		// Insert coll[0] at slot 3, nextSlotKey at slot 4 (ideal=4), coll[1] displaced to slot 5 (ideal=3)!
+		imap.put(coll[0], "c0");
+		imap.put(nextSlotKey, "n4");
+		imap.put(coll[1], "c1");
+		// Removing coll[0] (slot 3): slot 4 (ideal 4) does NOT shift (false arm!), slot 5 (ideal 3) DOES shift (true arm!)
+		assertEquals("c0", imap.remove(coll[0]));
+		assertEquals("n4", imap.get(nextSlotKey));
+		assertEquals("c1", imap.get(coll[1]));
+
+		// Same backward-shift test + indexOfStateAlt collision + clear(assigned==0 && usedSlots!=null) on ConfigMergeTable!
+		ConfigMergeTable cmt = new ConfigMergeTable(64);
+		assertTrue(cmt.isEmpty());
+		ATNConfig cmtCfg = ATNConfig.create(s1, 1, PredictionContext.EMPTY_LOCAL);
+		int neg = cmt.indexOfDirect(s1, 1, 1);
+		cmt.indexInsert(neg, cmtCfg, null);
+		assertFalse(cmt.isEmpty());
+		cmt.clear(); // dense clear -> allocates usedSlots
+		cmt.clear(); // assigned == 0 && usedSlots != null!
+		ConfigMergeTable cmt16 = new ConfigMergeTable(16);
+		int[] stColl = new int[2];
+		int stFound = 0;
+		int stNextSlot = -1;
+		for (int sn = 1; sn < 500 && (stFound < 2 || stNextSlot < 0); sn++) {
+			int sl = OpenTableBase.mixStateAlt(sn, 1) & 15;
+			if (sl == 2 && stFound < 2) {
+				stColl[stFound++] = sn;
+			}
+			else if (sl == 3 && stNextSlot < 0) {
+				stNextSlot = sn;
+			}
+		}
+		BasicState bs0 = new BasicState(); bs0.stateNumber = stColl[0];
+		BasicState bsNext = new BasicState(); bsNext.stateNumber = stNextSlot;
+		BasicState bs1 = new BasicState(); bs1.stateNumber = stColl[1];
+		ATNConfig cc0 = ATNConfig.create(bs0, 1, PredictionContext.EMPTY_LOCAL);
+		ATNConfig ccNext = ATNConfig.create(bsNext, 1, PredictionContext.EMPTY_LOCAL);
+		ATNConfig cc1 = ATNConfig.create(bs1, 1, PredictionContext.EMPTY_LOCAL);
+		cmt16.indexInsert(cmt16.indexOfStateAlt(stColl[0], 1), cc0, null);
+		cmt16.indexInsert(cmt16.indexOfStateAlt(stNextSlot, 1), ccNext, null);
+		cmt16.indexInsert(cmt16.indexOfStateAlt(stColl[1], 1), cc1, null); // probes past bs0 & bsNext with same alt=1 (L100)!
+		int rmIdx = cmt16.indexOfStateAlt(stColl[0], 1);
+		cmt16.indexRemove(rmIdx, null); // hits both non-shift (bsNext) and shift (bs1) in L162!
+		assertTrue(cmt16.indexOfStateAlt(stColl[1], 1) >= 0);
+		assertTrue(cmt16.indexOfStateAlt(stNextSlot, 1) >= 0);
+		// Trigger rehash with probe collisions in ConfigMergeTable (L199)
+		for (int i = 0; i < 20; i++) {
+			BasicState bs = new BasicState(); bs.stateNumber = 100 + i;
+			int idx = cmt16.indexOfStateAlt(100 + i, 1);
+			cmt16.indexInsert(idx, ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL), null);
+		}
+
+		// 5. LL1Analyzer: detached state (s.atn == null), negative ruleIndex on state & RuleTransition, cached allTokens universe (L156-425)
+		ATN llAtn = new ATN(ATNType.PARSER, 5);
+		RuleStartState lr0 = new RuleStartState(); lr0.ruleIndex = 0;
+		RuleStopState lr0Stop = new RuleStopState(); lr0Stop.ruleIndex = -1; // negative ruleIndex on RuleStopState (L346-349)!
+		lr0.stopState = lr0Stop;
+		BasicState ns1 = new BasicState(); ns1.ruleIndex = 0;
+		BasicState ns2 = new BasicState(); ns2.ruleIndex = 0;
+		RuleStartState negRuleTarget = new RuleStartState(); negRuleTarget.ruleIndex = -1;
+		RuleStopState negRuleStop = new RuleStopState(); negRuleStop.ruleIndex = -1;
+		negRuleTarget.stopState = negRuleStop;
+		for (ATNState st : new ATNState[] { lr0, lr0Stop, ns1, ns2, negRuleTarget, negRuleStop }) {
+			llAtn.addState(st);
+		}
+		llAtn.ruleToStartState = new RuleStartState[] { lr0 };
+		llAtn.ruleToStopState = new RuleStopState[] { lr0Stop };
+		lr0.addTransition(new EpsilonTransition(ns1));
+		lr0.addTransition(new EpsilonTransition(ns2));
+		lr0.addTransition(new RuleTransition(negRuleTarget, -1, 0, lr0Stop)); // ruleIndex < 0 (L380, L388, L394)!
+		negRuleTarget.addTransition(new EpsilonTransition(negRuleStop));
+		ns1.addTransition(new NotSetTransition(lr0Stop, IntervalSet.of(1)));
+		ns2.addTransition(new NotSetTransition(lr0Stop, IntervalSet.of(2))); // reuses cached universe (L425)!
+		LL1Analyzer ll = new LL1Analyzer(llAtn);
+		IntervalSet look1 = ll.LOOK(lr0, lr0Stop, PredictionContext.EMPTY_LOCAL);
+		assertTrue(look1.contains(3));
+		BasicState detachedState = new BasicState(); // detachedState.atn == null (L156), ruleIndex == -1 (L157)!
+		detachedState.addTransition(new AtomTransition(lr0Stop, 4));
+		assertTrue(ll.LOOK(detachedState, null).contains(4));
+
+		// 6. IntervalSet: empty readonly, invalid intervals (a > b & null) in fastBits and Unicode flatBounds, binary search bounds (L455-461, L818-886)
+		IntervalSet emptyRo = new IntervalSet();
+		emptyRo.setReadonly(true);
+		assertFalse(emptyRo.contains(1));
+
+		IntervalSet onlyInvalid = new IntervalSet();
+		onlyInvalid.getIntervals().add(null);
+		onlyInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(10, 5)); // a > b
+		onlyInvalid.setReadonly(true); // validCount == 0 (L844!)
+
+		IntervalSet fastWithInvalid = new IntervalSet();
+		fastWithInvalid.getIntervals().add(null);
+		fastWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(10, 5));
+		fastWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(2, 4));
+		fastWithInvalid.setReadonly(true); // L852 skips null & a > b in fastBits loop!
+		assertTrue(fastWithInvalid.contains(3));
+
+		IntervalSet unicodeWithInvalid = new IntervalSet();
+		unicodeWithInvalid.getIntervals().add(null);
+		unicodeWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(10, 5));
+		unicodeWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(10, 20));    // pure ASCII (skipped in flatBounds!)
+		unicodeWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(200, 210));
+		unicodeWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(300, 310));
+		unicodeWithInvalid.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(400, 410));
+		unicodeWithInvalid.setReadonly(true); // L877, L886 + flatBounds binary search!
+		assertTrue(unicodeWithInvalid.contains(15));
+		assertFalse(unicodeWithInvalid.contains(150)); // < first interval (fb[idx] > el -> r = mid - 1, exits while l > r!)
+		assertTrue(unicodeWithInvalid.contains(205));
+		assertFalse(unicodeWithInvalid.contains(250)); // between intervals (fb[idx+1] < el & fb[idx] > el!)
+		assertTrue(unicodeWithInvalid.contains(305));
+		assertFalse(unicodeWithInvalid.contains(500)); // > last interval
+
+		// 7. SemanticContext remaining branches (L396, L407, L431) & ATNState.pureLeaf on RuleStopState with non-epsilon (L374)
+		SemanticContext.Predicate p1Copy = new SemanticContext.Predicate(0, 1, false);
+		assertSame(p1, SemanticContext.and(p1, p1Copy)); // ha == hb && a.equals(b) (L396!)
+		SemanticContext and12 = SemanticContext.and(p1, p2);
+		assertSame(and12, SemanticContext.and(p1, and12)); // bAnd && !aAnd && containsOperand (L407!)
+		// Two distinct SemanticContexts with identical hashCode -> hits compareCanonical in SemanticContext.or (L431!)
+		SemanticContext sameHashA = new SemanticContext.Predicate(1, 0, false);
+		int targetH = sameHashA.hashCode();
+		SemanticContext sameHashB = new SemanticContext() {
+			@Override public <T> boolean eval(org.antlr.v4.runtime.Recognizer<T, ?> parser, RuleContext ctx) { return true; }
+			@Override public int hashCode() { return targetH; }
+			@Override public boolean equals(Object o) { return this == o; }
+		};
+		assertNotNull(SemanticContext.or(sameHashA, sameHashB));
+		assertNotNull(SemanticContext.or(sameHashB, sameHashA));
+
+		// ATNState.pureLeaf: RuleStopState with non-epsilon transition -> epsilonOnlyTransitions == false, stateType == RULE_STOP!
+		RuleStopState stopNonEps = new RuleStopState();
+		stopNonEps.addTransition(new AtomTransition(s1, 1));
+		stopNonEps.freezeOptimizedTransitions();
+		assertFalse(stopNonEps.pureLeaf);
+	}
+
+	@Test
+	public void testRound2RemainingBranchesInTablesConfigSetLl1IntervalSetAndSemanticContext() {
+		// 1. ATNState.java L374: 0-transition non-RuleStopState with epsilonOnlyTransitions==false -> pureLeaf==true!
+		BasicState emptyBasic = new BasicState();
+		emptyBasic.freezeOptimizedTransitions();
+		assertTrue(emptyBasic.pureLeaf);
+
+		// 2. SemanticContext.java L407: bAnd && !aAnd && containsOperand == FALSE!
+		SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 1, false);
+		SemanticContext.Predicate p2 = new SemanticContext.Predicate(0, 2, false);
+		SemanticContext.Predicate p3 = new SemanticContext.Predicate(0, 3, false);
+		SemanticContext and12 = SemanticContext.and(p1, p2);
+		SemanticContext and312 = SemanticContext.and(p3, and12);
+		assertTrue(and312 instanceof SemanticContext.AND);
+
+		// 3. LL1Analyzer.java L157: owner.ruleToStopState == null, s.ruleIndex < 0, s.ruleIndex >= length
+		ATN noStopsAtn = new ATN(ATNType.PARSER, 4);
+		BasicState nsState = new BasicState(); nsState.ruleIndex = 0;
+		noStopsAtn.addState(nsState);
+		nsState.addTransition(new AtomTransition(nsState, 1));
+		LL1Analyzer llNoStops = new LL1Analyzer(noStopsAtn);
+		assertTrue(llNoStops.LOOK(nsState, null).contains(1));
+
+		ATN shortStopsAtn = new ATN(ATNType.PARSER, 4);
+		BasicState oobRuleState = new BasicState(); oobRuleState.ruleIndex = 5;
+		BasicState negRuleState = new BasicState(); negRuleState.ruleIndex = -1;
+		RuleStopState onlyStop0 = new RuleStopState(); onlyStop0.ruleIndex = 0;
+		shortStopsAtn.addState(oobRuleState); shortStopsAtn.addState(negRuleState); shortStopsAtn.addState(onlyStop0);
+		shortStopsAtn.ruleToStopState = new RuleStopState[] { onlyStop0 };
+		oobRuleState.addTransition(new AtomTransition(onlyStop0, 2));
+		negRuleState.addTransition(new AtomTransition(onlyStop0, 3));
+		LL1Analyzer llShortStops = new LL1Analyzer(shortStopsAtn);
+		assertTrue(llShortStops.LOOK(oobRuleState, null).contains(2));
+		assertTrue(llShortStops.LOOK(negRuleState, null).contains(3)); // L157 ruleToStopState!=null && s.ruleIndex<0!
+
+		// 4. ATNConfigSet.java L397, L467, L471, L671, L885, L886, L896:
+		//    Custom ATNConfigSet subclass with canMerge==true AND canMerge==false, 3-arg addTransformed, and equal-but-distinct joined ctx!
+		BasicState st1 = new BasicState(); st1.stateNumber = 1;
+		BasicState st2 = new BasicState(); st2.stateNumber = 2;
+		final PredictionContext c1 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+		final PredictionContext c2 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 6);
+		PredictionContextCache distinctJoinCache = new PredictionContextCache() {
+			@Override
+			public PredictionContext join(PredictionContext a, PredictionContext b) {
+				if (a == c1 && b == c2) {
+					// Return a fresh equal-but-non-identical instance to exercise existingCtx != joined && existingCtx.equals(joined) (L671)!
+					return new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 5);
+				}
+				return super.join(a, b);
+			}
+		};
+		ATNConfigSet eqJoinSet = new ATNConfigSet();
+		eqJoinSet.add(ATNConfig.create(st1, 1, c1), distinctJoinCache);
+		assertFalse(eqJoinSet.add(ATNConfig.create(st1, 1, c2), distinctJoinCache)); // merged -> unchanged via equals!
+
+		// Custom ATNConfigSet subclass where canMerge returns true when semCtx equals and false otherwise!
+		ATNConfigSet customMergeSet = new ATNConfigSet() {
+			@Override
+			protected long getKey(ATNConfig e) {
+				return (((long) e.getState().stateNumber) << 32) | (e.getAlt() & 0xFFFFFFFFL);
+			}
+			@Override
+			protected boolean canMerge(ATNConfig left, long leftKey, ATNConfig right) {
+				return left.getSemanticContext().equals(right.getSemanticContext());
+			}
+		};
+		ATNConfig cfgP1 = ATNConfig.create(st1, 1, c1, p1);
+		ATNConfig cfgP1b = ATNConfig.create(st1, 1, c2, p1);
+		ATNConfig cfgP2 = ATNConfig.create(st1, 1, c1, p2);
+		assertTrue(customMergeSet.add(cfgP1, distinctJoinCache));
+		assertTrue(customMergeSet.contains(cfgP1)); // L397 isBase==false, canMerge==true!
+		assertFalse(customMergeSet.contains(cfgP2)); // L397 isBase==false, canMerge==false!
+		assertTrue(customMergeSet.add(cfgP2, distinctJoinCache)); // L467 canMerge==false -> unmerged!
+		assertTrue(customMergeSet.contains(cfgP2)); // L397 isBase==false, canMerge==false -> found in unmerged!
+		assertFalse(customMergeSet.add(cfgP2, distinctJoinCache)); // L471 isBase==false with unmerged!=null!
+		assertFalse(customMergeSet.add(cfgP1b, distinctJoinCache)); // L467 isBase==false, canMerge==true!
+		// 3-arg addTransformed + pruneShadowedLexerStops on custom subclass (L885, L886, L896!)
+		customMergeSet.addTransformed(st2, cfgP1, distinctJoinCache);
+		customMergeSet.addTransformed(st2, cfgP1b, distinctJoinCache);
+		customMergeSet.addTransformed(st2, cfgP2, distinctJoinCache);
+		RuleStopState termStop = new RuleStopState(); termStop.stateNumber = 99;
+		termStop.freezeOptimizedTransitions();
+		customMergeSet.add(ATNConfig.create(termStop, 1, PredictionContext.EMPTY_LOCAL));
+		customMergeSet.add(ATNConfig.create(termStop, 2, PredictionContext.EMPTY_LOCAL));
+		customMergeSet.pruneShadowedLexerStops();
+
+		// 5. ClearableIntObjectHashMap L61 & L162 + ConfigMergeTable L100 & L162 + OpenAddressedHashSet L110:
+		ClearableIntObjectHashMap<String> imap = new ClearableIntObjectHashMap<>(16);
+		imap.put(1, "one");
+		assertFalse(imap.isEmpty()); // L61 assigned > 0!
+		// Backward shift in cap=16 (mask=15) where slot 4 has ideal 4 (does NOT shift) and slot 5 has ideal 3 (DOES shift),
+		// PLUS a key at slot 4 with ideal 3 wrapping around 15 -> 0!
+		ClearableIntObjectHashMap<String> imapShift = new ClearableIntObjectHashMap<>(8); // cap=16, mask=15
+		int kSlot15a = -1, kSlot15b = -1, kSlot0 = -1;
+		for (int k = 1; k < 2000; k++) {
+			int sl = OpenTableBase.mix32(k) & 15;
+			if (sl == 15) {
+				if (kSlot15a < 0) kSlot15a = k;
+				else if (kSlot15b < 0) kSlot15b = k;
+			}
+			else if (sl == 0 && kSlot0 < 0) {
+				kSlot0 = k;
+			}
+		}
+		assertTrue(kSlot15a > 0 && kSlot15b > 0 && kSlot0 > 0);
+		imapShift.put(kSlot15a, "15a"); // slot 15 (ideal 15)
+		imapShift.put(kSlot0, "0");     // slot 0 (ideal 0)
+		imapShift.put(kSlot15b, "15b"); // slot 1 (ideal 15, displaced past slot 0!)
+		assertEquals("15a", imapShift.remove(kSlot15a)); // gap=15: slot 0 (ideal 0) does NOT shift; slot 1 (ideal 15) DOES shift to 15!
+		assertEquals("0", imapShift.get(kSlot0));
+		assertEquals("15b", imapShift.get(kSlot15b));
+
+		// ConfigMergeTable L100 (existing.getAlt() != alt collision) & L162 (wrap-around backward shift both arms!)
+		ConfigMergeTable cmt = new ConfigMergeTable(4); // cap=16, mask=15
+		int snA = -1, snB = -1, snNext = -1, snDiffAlt = -1;
+		for (int sn = 1; sn < 2000; sn++) {
+			int sl1 = OpenTableBase.mixStateAlt(sn, 1) & 15;
+			if (sl1 == 15) {
+				if (snA < 0) snA = sn;
+				else if (snB < 0) snB = sn;
+			}
+			else if (sl1 == 0 && snNext < 0) {
+				snNext = sn;
+			}
+			if (snDiffAlt < 0 && (OpenTableBase.mixStateAlt(sn, 2) & 15) == 15) {
+				snDiffAlt = sn;
+			}
+		}
+		assertTrue(snA > 0 && snB > 0 && snNext > 0 && snDiffAlt > 0);
+		BasicState bA = new BasicState(); bA.stateNumber = snA;
+		BasicState bNext = new BasicState(); bNext.stateNumber = snNext;
+		BasicState bB = new BasicState(); bB.stateNumber = snB;
+		BasicState bDiff = new BasicState(); bDiff.stateNumber = snDiffAlt;
+		cmt.indexInsert(cmt.indexOfStateAlt(snDiffAlt, 2), ATNConfig.create(bDiff, 2, PredictionContext.EMPTY_LOCAL), null);
+		cmt.indexInsert(cmt.indexOfStateAlt(snA, 1), ATNConfig.create(bA, 1, PredictionContext.EMPTY_LOCAL), null); // probes past alt=2 (L100 existing.alt != alt!)
+		cmt.indexInsert(cmt.indexOfStateAlt(snNext, 1), ATNConfig.create(bNext, 1, PredictionContext.EMPTY_LOCAL), null);
+		cmt.indexInsert(cmt.indexOfStateAlt(snB, 1), ATNConfig.create(bB, 1, PredictionContext.EMPTY_LOCAL), null);
+		int idxDiff = cmt.indexOfStateAlt(snDiffAlt, 2);
+		cmt.indexRemove(idxDiff, null); // exercises both shift & non-shift in L162!
+		assertTrue(cmt.indexOfStateAlt(snB, 1) >= 0);
+
+		// OpenAddressedHashSet L110 (newKeys[ns] != null on triggering element during rehash 16 -> 32!)
+		OpenAddressedHashSet<Integer> rehashSet = new OpenAddressedHashSet<>(8); // cap=16, resizeAt=12
+		int colA = -1, colB = -1;
+		for (int v = 1; v < 5000; v++) {
+			if ((OpenTableBase.mix32(Integer.valueOf(v).hashCode()) & 31) == 7) {
+				if (colA < 0) colA = v;
+				else { colB = v; break; }
+			}
+		}
+		assertTrue(colA > 0 && colB > 0);
+		rehashSet.add(colA);
+		int added = 1;
+		for (int v = 10000; added < 12; v++) {
+			if (v != colA && v != colB) {
+				rehashSet.add(v);
+				added++;
+			}
+		}
+		// 13th add triggers rehash 16 -> 32 where colB hashes to slot 7 ALREADY occupied by colA -> hits L110!
+		assertTrue(rehashSet.add(colB));
+		assertTrue(rehashSet.contains(colA) && rehashSet.contains(colB));
+
+		// 6. IntervalSet.java L455, L458, L461, L818, L877, L886:
+		//    (a) null intervals list (L818 ivals == null!)
+		IntervalSet nullIvals = new IntervalSet((java.util.List<org.antlr.v4.runtime.misc.Interval>) null);
+		nullIvals.setReadonly(true);
+		//    (b) Unicode set with max > 1023 (FAST_BITS_MAX_ELEMENT=1023!) -> populates flatBounds & exercises containsSlow binary search!
+		IntervalSet bigUni = new IntervalSet();
+		bigUni.getIntervals().add(null);
+		bigUni.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(10, 5));     // invalid a > b
+		bigUni.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(-10, -5));   // iv.a < 0 (non-ASCII negative!)
+		bigUni.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(10, 20));    // pure ASCII (omitted from flatBounds!)
+		bigUni.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(2000, 2010));
+		bigUni.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(3000, 3010));
+		bigUni.getIntervals().add(org.antlr.v4.runtime.misc.Interval.of(4000, 4010));
+		bigUni.setReadonly(true);
+		assertTrue(bigUni.contains(-7));
+		assertTrue(bigUni.contains(15));
+		assertFalse(bigUni.contains(1500)); // < 2000 -> fb[idx] > el, exits while (l <= r)!
+		assertTrue(bigUni.contains(2005));
+		assertFalse(bigUni.contains(2500)); // between 2010 and 3000 -> hits both fb[idx+1] < el & fb[idx] > el!
+		assertTrue(bigUni.contains(3005));
+		assertTrue(bigUni.contains(4005));
+		assertFalse(bigUni.contains(5000)); // > 4010 -> fb[idx+1] < el, exits while (l <= r)!
+	}
 }

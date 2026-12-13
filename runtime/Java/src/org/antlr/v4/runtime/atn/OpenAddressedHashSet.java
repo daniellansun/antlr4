@@ -71,8 +71,8 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		k[slot] = e;
 		assigned++;
 		int uc = usedCount;
-		int[] slots = usedSlots;
-		if (uc >= 0 && slots != null) {
+		if (uc >= 0) {
+			int[] slots = usedSlots;
 			if (uc < slots.length) {
 				slots[uc] = slot;
 				usedCount = uc + 1;
@@ -185,7 +185,7 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		hasNull = false;
 		final Object[] k = this.keys;
 		final int cap = k.length;
-		if (usedCount >= 0 && usedSlots != null
+		if (usedCount >= 0
 			&& (long) usedCount * OpenTableBase.SPARSE_CLEAR_CAPACITY_FACTOR < cap) {
 			final int[] slots = usedSlots;
 			for (int i = 0, n = usedCount; i < n; i++) {

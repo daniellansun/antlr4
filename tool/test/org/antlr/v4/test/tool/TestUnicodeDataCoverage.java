@@ -54,4 +54,25 @@ public class TestUnicodeDataCoverage {
 		assertEquals(new ArrayList<Map.Entry<String, String>>(aliases.entrySet()),
 			new ArrayList<Map.Entry<String, String>>(rebuilt.entrySet()));
 	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void aliasChunkBoundaryOmitsEmptyTrailingChunk() throws Exception {
+		java.lang.reflect.Method chunkMethod = UnicodeDataTemplateController.class.getDeclaredMethod(
+			"chunkPropertyAliases", Map.class);
+		chunkMethod.setAccessible(true);
+
+		List<Map<String, String>> emptyChunks =
+			(List<Map<String, String>>) chunkMethod.invoke(null, new LinkedHashMap<String, String>());
+		assertTrue("Empty alias map must yield no chunks", emptyChunks.isEmpty());
+
+		Map<String, String> exact = new LinkedHashMap<String, String>();
+		for (int i = 0; i < UnicodeDataTemplateController.ALIAS_INITIALIZER_CHUNK; i++) {
+			exact.put("k" + i, "v" + i);
+		}
+		List<Map<String, String>> exactChunks =
+			(List<Map<String, String>>) chunkMethod.invoke(null, exact);
+		assertEquals(1, exactChunks.size());
+		assertEquals(UnicodeDataTemplateController.ALIAS_INITIALIZER_CHUNK, exactChunks.get(0).size());
+	}
 }

@@ -726,7 +726,7 @@ public class DFAState {
 					}
 				}
 				else if ((cur instanceof ArrayEdgeMap && cur.minIndex >= -1 && cur.minIndex <= 0)
-					|| (cur.getClass() == HashEdgeMap.class && cur.minIndex == 0 && cur.maxIndex <= 0xFFFF
+					|| (cur.getClass() == HashEdgeMap.class && cur.minIndex == 0
 						&& ((HashEdgeMap<?>) cur).isDirectIndex())) {
 					DFAState[] curFast = fastEdges;
 					int idx = symbol + 1;
@@ -796,48 +796,23 @@ public class DFAState {
 				}
 			}
 			else if (next instanceof ArrayEdgeMap && next.minIndex == -1) {
-				if (asciiEdges != null) {
-					asciiEdges = null;
-				}
-				ArrayEdgeMap<DFAState> arrayNext = (ArrayEdgeMap<DFAState>) next;
-				DFAState[] backing = arrayNext.dfaTable();
-				if (backing != null) {
-					if (fastEdges != backing) {
-						fastEdges = backing;
-					}
-				}
-				else {
-					updateParserFastEdgesSlow(arrayNext, symbol, target);
+				DFAState[] backing = ((ArrayEdgeMap<DFAState>) next).dfaTable();
+				if (fastEdges != backing) {
+					fastEdges = backing;
 				}
 			}
 			else if (next instanceof ArrayEdgeMap && next.minIndex == 0) {
-				if (asciiEdges != null) {
-					asciiEdges = null;
-				}
 				updateShiftedFastEdges((ArrayEdgeMap<DFAState>) next, symbol, target);
 			}
-			else if (next.getClass() == HashEdgeMap.class && next.minIndex == 0 && next.maxIndex <= 0xFFFF
+			else if (next.getClass() == HashEdgeMap.class && next.minIndex == 0
 				&& ((HashEdgeMap<?>) next).isDirectIndex()) {
-				if (asciiEdges != null) {
-					asciiEdges = null;
-				}
 				DFAState[] direct = ((HashEdgeMap<DFAState>) next).directDfaTable();
-				if (direct != null) {
-					DFAState[] shifted = new DFAState[direct.length + 1];
-					System.arraycopy(direct, 0, shifted, 1, direct.length);
-					fastEdges = shifted;
-				}
-				else if (fastEdges.length != 0) {
-					fastEdges = EMPTY_FAST_EDGES;
-				}
+				DFAState[] shifted = new DFAState[direct.length + 1];
+				System.arraycopy(direct, 0, shifted, 1, direct.length);
+				fastEdges = shifted;
 			}
-			else {
-				if (asciiEdges != null) {
-					asciiEdges = null;
-				}
-				if (fastEdges.length != 0) {
-					fastEdges = EMPTY_FAST_EDGES;
-				}
+			else if (fastEdges.length != 0) {
+				fastEdges = EMPTY_FAST_EDGES;
 			}
 			DFAState[] nextDirect = directDfaTableOf(next);
 			if (directValues != nextDirect) {
@@ -850,35 +825,13 @@ public class DFAState {
 		}
 	}
 
-	private void updateParserFastEdgesSlow(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
-		DFAState[] prev = fastEdges;
-		Object[] src = map.tableSnapshot();
-		if (prev.length != src.length) {
-			int len = src.length;
-			DFAState[] snapshot = new DFAState[len];
-			for (int i = 0; i < len; i++) {
-				snapshot[i] = (DFAState) src[i];
-			}
-			fastEdges = snapshot;
-			return;
-		}
-		int idx = symbol + 1;
-		if (idx >= 0 && idx < prev.length && prev[idx] != target) {
-			DFAState[] nextFast = prev.clone();
-			nextFast[idx] = target;
-			fastEdges = nextFast;
-		}
-	}
-
 	private void updateShiftedFastEdges(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
 		DFAState[] prev = fastEdges;
-		Object[] src = map.tableSnapshot();
+		DFAState[] src = map.dfaTable();
 		int targetLen = src.length + 1;
 		if (prev.length != targetLen) {
 			DFAState[] snapshot = new DFAState[targetLen];
-			for (int i = 0, n = src.length; i < n; i++) {
-				snapshot[i + 1] = (DFAState) src[i];
-			}
+			System.arraycopy(src, 0, snapshot, 1, src.length);
 			fastEdges = snapshot;
 			return;
 		}

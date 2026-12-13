@@ -446,31 +446,6 @@ public class ArrayPredictionContext extends PredictionContext {
 	}
 
 	/**
-	 * Identity-only variant of {@link #matchesParts} valid when every parent in
-	 * the active {@link PredictionContextCache} session is canonical.
-	 */
-	boolean matchesPartsIdentity(PredictionContext[] candParents, int[] candStates, int count) {
-		int[] r1 = this.returnStates;
-		if (r1.length != count) {
-			return false;
-		}
-		if (r1 != candStates) {
-			for (int i = 0; i < count; i++) {
-				if (r1[i] != candStates[i]) {
-					return false;
-				}
-			}
-		}
-		PredictionContext[] p1 = this.parents;
-		for (int i = 0; i < count; i++) {
-			if (p1[i] != candParents[i]) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/**
 	 * Iterative DAG equality using a flat stride-2 stack and flat stride-2
 	 * commutative open-addressed identity pair set (zero {@link java.util.HashSet},
 	 * {@link java.util.ArrayDeque}, or pair-wrapper allocations).

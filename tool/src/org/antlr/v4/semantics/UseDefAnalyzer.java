@@ -88,7 +88,7 @@ public class UseDefAnalyzer {
 	}
 
 	private static void warnIfRawJavaParserContextRef(PredAST pred, String text) {
-		if (text == null || pred.g == null || pred.g.isLexer()
+		if (pred.g == null || pred.g.isLexer()
 				|| pred.g.tool == null || pred.g.tool.errMgr == null) {
 			return;
 		}

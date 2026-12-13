@@ -24,8 +24,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
@@ -762,6 +764,375 @@ public class TestPredDecisionTreeAndMemo {
 		}
 		finally {
 			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	public void predicateAllowListMatcherExercisesAllGrammarWhitespaceCommentDepthAndErrorBranches() {
+		// Wrapper stripping edge cases (L61)
+		assertTrue(PredicateAllowListMatcher.isAllowListed("{true}?"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("{true}"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("{a?"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("{?"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("{}"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("{"));
+
+		// All ASCII whitespace chars: space, tab, LF, CR, FF (L89)
+		assertTrue(PredicateAllowListMatcher.isAllowListed(" \t\n\r\ftrue \t\n\r\f"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("true\t||\nfalse\r&&\ftrue"));
+
+		// Comments & trailing slash / star edge cases (L115, L125, L140)
+		assertFalse(PredicateAllowListMatcher.isAllowListed("true/"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("/"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("// cr comment\rtrue"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("// lf comment\ntrue"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("true // eof comment"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("/* *star* not-close */ true"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("/* *"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("/* unclosed"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("true /* unclosed"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("true \\"));
+
+		// Depth guards in parseOr(65), parseAnd(65), parseUnary(65) (L160, L172, L184)
+		StringBuilder bangs61 = new StringBuilder();
+		for (int i = 0; i < 61; i++) {
+			bangs61.append('!');
+		}
+		assertFalse(PredicateAllowListMatcher.isAllowListed(bangs61 + "(true)"));   // hits parseAnd depth > 64
+		assertFalse(PredicateAllowListMatcher.isAllowListed(bangs61 + "!(true)"));  // hits parseOr depth > 64
+		assertFalse(PredicateAllowListMatcher.isAllowListed(bangs61 + "!!true"));   // hits parseUnary depth > 64
+		assertTrue(PredicateAllowListMatcher.isAllowListed("!!(true || false)"));
+
+		// Primary & LA call failure arms (L211, L216, L217, L222-232, L295)
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) \\ == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("1 \\ == _input.LA(1)"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("1 + _input.LA(1)"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("1 == \\"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("1 == /* unclosed"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input \\ .LA(1) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input LA(1) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input. \\ LA(1) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA \\ (1) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA 1 == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1 \\ ) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1 == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("(true"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("1 == _input.LA(1)"));
+
+		// parseIntOrEof & Token.EOF failure arms (L236, L240)
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == \\"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == "));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == Token \\ .EOF"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == Token EOF"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == Token. \\ EOF"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == Token.FOO"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == Token.EOF"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("Token.EOF != _input.LA(-1)"));
+
+		// parseSignedDecimalInt failure & zero-suffix arms (L246, L254, L265, L267)
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(\\"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA("));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(+\\"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(-"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == 0"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("_input.LA(0) == 1"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("0==_input.LA(1)"));
+		assertTrue(PredicateAllowListMatcher.isAllowListed("0 == _input.LA(1)"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(00) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(0.5) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(0x1) == 1"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(0L) == 1"));
+	}
+
+	@Test
+	public void predDecisionTreeCoversEarlyCommonFirstAndCompoundAtomRejectionAndDuplicateAlt() {
+		final SemanticContext.Predicate p0 = new SemanticContext.Predicate(0, 0, false);
+		final SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 1, false);
+		final SemanticContext.Predicate ctxDep = new SemanticContext.Predicate(0, 2, true);
+
+		// 1. Compound AND / OR containing ctx-dependent atom rejects compilation (L160, L169)
+		assertNull(PredDecisionTree.compile(new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(SemanticContext.and(p0, ctxDep), 1),
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		}));
+		assertNull(PredDecisionTree.compile(new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(SemanticContext.or(p0, ctxDep), 1),
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		}));
+
+		// 2. Duplicate alt entries matching simultaneously (L194 unique == alt) + commonFirst >= 0 early stop (L121)
+		PredDecisionTree tree = PredDecisionTree.compile(new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(p0, 1),
+			new DFAState.PredPrediction(SemanticContext.NONE, 1),
+			new DFAState.PredPrediction(p1, 2)
+		});
+		assertNotNull(tree);
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		Parser parser = newCountingPredParser(atn, new boolean[] { true, false }, new int[2]);
+		final AtomicInteger evalCalls = new AtomicInteger();
+		BiPredicate<org.antlr.v4.runtime.Recognizer<?, ?>, SemanticContext.Predicate> evalFn =
+			new BiPredicate<org.antlr.v4.runtime.Recognizer<?, ?>, SemanticContext.Predicate>() {
+				@Override
+				public boolean test(org.antlr.v4.runtime.Recognizer<?, ?> r, SemanticContext.Predicate p) {
+					evalCalls.incrementAndGet();
+					return p.predIndex == 0;
+				}
+			};
+		// needUnique == false exits immediately because root has commonFirst == 1 >= 0!
+		assertEquals(1, tree.eval(parser, null, false));
+		assertEquals(1, tree.eval(parser, false, evalFn));
+		assertEquals(0, evalCalls.get());
+		// needUnique == true walks to leaf to distinguish unique=1 vs ambiguous=-1
+		assertEquals(1, tree.eval(parser, true, evalFn));
+		assertTrue(evalCalls.get() > 0);
+		assertEquals(-1, tree.eval(parser, true,
+			new BiPredicate<org.antlr.v4.runtime.Recognizer<?, ?>, SemanticContext.Predicate>() {
+				@Override
+				public boolean test(org.antlr.v4.runtime.Recognizer<?, ?> r, SemanticContext.Predicate p) {
+					return true;
+				}
+			}));
+
+		// Also exercise needUnique == false walking to a leaf (node.test == null) with atomEvaluator
+		PredDecisionTree leafWalkTree = PredDecisionTree.compile(new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(SemanticContext.or(p0, p1), 1),
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		});
+		assertNotNull(leafWalkTree);
+		assertEquals(1, leafWalkTree.eval(parser, false, evalFn));
+		assertEquals(2, leafWalkTree.eval(parser, false,
+			new BiPredicate<org.antlr.v4.runtime.Recognizer<?, ?>, SemanticContext.Predicate>() {
+				@Override
+				public boolean test(org.antlr.v4.runtime.Recognizer<?, ?> r, SemanticContext.Predicate p) {
+					return false;
+				}
+			}));
+	}
+
+	@Test
+	public void concurrentContextInternerCoversNegativeReturnStateArrayAndDuplicateEmptyChildSlot() {
+		ConcurrentContextInterner interner = ConcurrentContextInterner.forATN(ATNType.PARSER, 32);
+		// Intern before hintMaxState (snap == null)
+		SingletonPredictionContext beforeHint = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 3);
+		assertSame(beforeHint, interner.intern(beforeHint));
+
+		interner.hintMaxState(32);
+		// Negative returnState hits rs < 0 in both getEmptyChildFast and recordIfEmptyChild
+		SingletonPredictionContext negRs = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, -5);
+		assertSame(negRs, interner.intern(negRs));
+		assertSame(negRs, interner.get(new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, -5)));
+
+		// ArrayPredictionContext hits canonical.getClass() != SingletonPredictionContext.class
+		ArrayPredictionContext apc = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_FULL },
+			new int[] { 2, 4 });
+		assertSame(apc, interner.intern(apc));
+
+		// Duplicate internAfterMiss on already-populated emptyChildren slot hits snap.get(slot) != null
+		SingletonPredictionContext first = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 9);
+		assertSame(first, interner.internAfterMiss(first));
+		SingletonPredictionContext dup = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 9);
+		assertSame(first, interner.internAfterMiss(dup));
+	}
+
+	@Test
+	public void failoverPredicateMemoCoversMultiKeyOverflowAndOrCtxDepAndSubclassAndNullParser() {
+		// Build a 2-alt SLL->LL failover ATN with decision 1 (r1 : {p0}? A | A) inside r0 : r1 A | r1 B.
+		// Replace r1's warm SLL conflict DFA state predicates with a compound tree containing:
+		// 18 distinct allow-listed predicates (exceeding CAPACITY=16), ctx-dependent predicate,
+		// AND, OR, and PrecedencePredicate -> forces tree == null and exercises every evalWithMemo branch!
+		ATN atn = buildSllToLlFailoverPredAtn();
+		final int r1Dec = 1;
+		final int r0Call1State = atn.states.get(6).stateNumber;
+		final ParserRuleContext outer = new ParserRuleContext(ParserRuleContext.emptyContext(), r0Call1State);
+		final int[] calls = new int[20];
+		final boolean[] vals = new boolean[20];
+		final String[] texts = new String[20];
+		for (int i = 0; i < 18; i++) {
+			vals[i] = (i % 2 == 0);
+			texts[i] = "_input.LA(1) == " + (i + 1);
+		}
+		vals[18] = true; // ctx-dependent
+		texts[18] = "true";
+
+		Parser parser = newCountingPredParser(atn, vals, texts, calls);
+		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
+		sim.setPredictionMode(PredictionMode.LL);
+		parser.setInterpreter(sim);
+
+		// 1. Prime SLL failover state on decision 1 (r1Dec)
+		CommonTokenStream input = (CommonTokenStream) parser.getInputStream();
+		assertEquals(1, sim.adaptivePredict(input, r1Dec, outer));
+
+		// Build compound context with 18 allow-listed predicates (triggers CAPACITY=16 overflow + key-mismatch loop + cached false/true hits)
+		SemanticContext andChain = SemanticContext.NONE;
+		for (int i = 0; i < 18; i++) {
+			if (vals[i]) {
+				andChain = SemanticContext.and(andChain, new SemanticContext.Predicate(1, i, false));
+			}
+		}
+		SemanticContext orFalseTrue = SemanticContext.or(
+			new SemanticContext.Predicate(1, 1, false), // false
+			new SemanticContext.Predicate(1, 0, false)); // true (cached hit!)
+		SemanticContext orAllFalse = SemanticContext.or(
+			new SemanticContext.Predicate(1, 1, false), // false (cached false hit!)
+			new SemanticContext.Predicate(1, 3, false)); // false
+		SemanticContext ctxDepPred = new SemanticContext.Predicate(1, 18, true);
+		SemanticContext precPred = new SemanticContext.PrecedencePredicate(0);
+		SemanticContext fullCompound = SemanticContext.and(
+			SemanticContext.and(andChain, orFalseTrue),
+			SemanticContext.and(ctxDepPred, precPred));
+		SemanticContext manyFalseOr = SemanticContext.NONE;
+		for (int i = 1; i < 18; i += 2) {
+			manyFalseOr = (manyFalseOr == SemanticContext.NONE)
+				? new SemanticContext.Predicate(1, i, false)
+				: SemanticContext.or(manyFalseOr, new SemanticContext.Predicate(1, i, false));
+		}
+		SemanticContext andFailing = SemanticContext.and(manyFalseOr, new SemanticContext.Predicate(1, 0, false));
+
+		// Locate the warm SLL predicated conflict accept state on decision 1 (r1Dec)
+		org.antlr.v4.runtime.dfa.DFA dfa1 = atn.decisionToDFA[r1Dec];
+		DFAState s0 = dfa1.s0.get();
+		assertNotNull(s0);
+		DFAState targetA = s0.getTarget(1);
+		assertNotNull(targetA);
+		assertTrue(targetA.isAcceptState());
+		assertNotNull(targetA.predicates);
+		DFAState.PredPrediction[] savedPreds = targetA.predicates;
+		try {
+			// Replace predicates (nulling predTree via setPredicates or using a fresh accept state without tree)
+			// Attach custom compound predicates on a cloned accept state bound at s0 -> target(1) with tree == null!
+			DFAState compoundAccept = new DFAState(dfa1.getEmptyEdgeMap(), dfa1.getEmptyContextEdgeMap(), targetA.configs);
+			compoundAccept.setAcceptState(new org.antlr.v4.runtime.dfa.AcceptStateInfo(targetA.getPrediction()));
+			compoundAccept.predicates = new DFAState.PredPrediction[] {
+				new DFAState.PredPrediction(orAllFalse, 2),
+				new DFAState.PredPrediction(andFailing, 2),
+				new DFAState.PredPrediction(fullCompound, 1),
+				new DFAState.PredPrediction(SemanticContext.NONE, 2)
+			};
+			assertNull(compoundAccept.getPredTree()); // compound has >4 atoms + ctxDep + precPred -> tree == null!
+			s0.setTarget(1, compoundAccept);
+
+			// Both alt 1 (fullCompound=true) and alt 2 (NONE=true) hold -> triggers SLL->LL failover with active PurePredicateMemo!
+			input.seek(0);
+			assertEquals(1, sim.adaptivePredict(input, r1Dec, outer));
+			assertTrue(calls[0] >= 1);
+
+			// Subclass simulator (fastPreds == false) hitting completeAccept failover (L1544 fastPreds == false!)
+			ParserATNSimulator subSim = new ParserATNSimulator(parser, atn) {
+				@Override
+				protected boolean evalSemanticContext(SemanticContext pred, ParserRuleContext parserCallStack, int alt) {
+					return super.evalSemanticContext(pred, parserCallStack, alt);
+				}
+			};
+			subSim.setPredictionMode(PredictionMode.LL);
+			input.seek(0);
+			assertEquals(1, subSim.adaptivePredict(input, r1Dec, outer));
+
+			// Restore targetA (which HAS a compiled PredDecisionTree != null!) and test parser == null
+			// on completeAccept failover -> hits L1544 parser==null AND L1670 tree!=null && parser==null!
+			DFAState treeNullParserAccept = new DFAState(dfa1.getEmptyEdgeMap(), dfa1.getEmptyContextEdgeMap(), targetA.configs);
+			treeNullParserAccept.setAcceptState(new org.antlr.v4.runtime.dfa.AcceptStateInfo(targetA.getPrediction()));
+			treeNullParserAccept.predicates = new DFAState.PredPrediction[] {
+				new DFAState.PredPrediction(SemanticContext.NONE, 1),
+				new DFAState.PredPrediction(SemanticContext.NONE, 2)
+			};
+			// First with NONE predicates (hits L1544 parser==null without calling sempred on null parser)
+			s0.setTarget(1, treeNullParserAccept);
+			ParserATNSimulator nullParserSim = new ParserATNSimulator(atn);
+			nullParserSim.setPredictionMode(PredictionMode.LL);
+			// Also test evalPredicatesFast with tree != null && parser == null via SLL mode (no failover, NONE first)!
+			DFAState treeAccept = new DFAState(dfa1.getEmptyEdgeMap(), dfa1.getEmptyContextEdgeMap(), targetA.configs);
+			treeAccept.setAcceptState(new org.antlr.v4.runtime.dfa.AcceptStateInfo(targetA.getPrediction()));
+			treeAccept.predicates = new DFAState.PredPrediction[] {
+				new DFAState.PredPrediction(SemanticContext.NONE, 1),
+				new DFAState.PredPrediction(new SemanticContext.Predicate(1, 0, false), 2)
+			};
+			treeAccept.setPredTree(PredDecisionTree.compile(treeAccept.predicates));
+			assertNotNull(treeAccept.getPredTree());
+			s0.setTarget(1, treeAccept);
+			nullParserSim.setPredictionMode(PredictionMode.SLL);
+			input.seek(0);
+			assertEquals(1, nullParserSim.adaptivePredict(input, r1Dec, outer)); // tree != null && parser == null -> falls through to NONE alt 1!
+			// Now LL mode with NONE predicates on both alts (hits L1544 parser == null!)
+			s0.setTarget(1, treeNullParserAccept);
+			nullParserSim.setPredictionMode(PredictionMode.LL);
+			input.seek(0);
+			try {
+				nullParserSim.adaptivePredict(input, r1Dec, outer);
+			}
+			catch (NullPointerException ignored) {
+				// Expected only if full-context LL evaluates original ATN predicate on null parser
+			}
+
+			// Hit ThreadScratch.currentPredMemo with cur.startIndex != startIndex AND cur == null (L543)!
+			s0.setTarget(1, targetA);
+			final Parser[] holder = new Parser[1];
+			final ATN nestedAtn = buildSllToLlFailoverPredAtn();
+			final int nestedCall1 = nestedAtn.states.get(6).stateNumber;
+			final ParserRuleContext nestedOuter = new ParserRuleContext(ParserRuleContext.emptyContext(), nestedCall1);
+			CommonTokenStream nestedStream = new CommonTokenStream(new ListTokenSource(
+				Arrays.<Token>asList(new CommonToken(1, "a"), new CommonToken(1, "a"), new CommonToken(2, "b"))));
+			final ParserATNSimulator[] nestedSimRef = new ParserATNSimulator[1];
+			final DFAState[] fullS0Ref = new DFAState[1];
+			Parser nestedParser = new Parser(nestedStream) {
+				@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+				@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
+				@Override public String getGrammarFileName() { return "NestedPred.g4"; }
+				@Override public ATN getATN() { return nestedAtn; }
+				private boolean reentered;
+				@Override
+				public boolean sempred(RuleContext localctx, int ruleIndex, int predIndex) {
+					if (!reentered) {
+						reentered = true;
+						int saved = _input.index();
+						_input.seek(saved + 1);
+						try {
+							if (fullS0Ref[0] != null) {
+								// Re-enter execDFA directly at startIndex=1 while activePredMemo has startIndex=0 -> hits cur.startIndex != startIndex!
+								nestedSimRef[0].execDFA(nestedAtn.decisionToDFA[r1Dec], _input, saved + 1,
+									new SimulatorState(nestedOuter, fullS0Ref[0], true, nestedOuter));
+							}
+							else {
+								holder[0].getInterpreter().adaptivePredict(_input, r1Dec, nestedOuter, true);
+							}
+						}
+						finally {
+							_input.seek(saved);
+							reentered = false;
+						}
+					}
+					return true;
+				}
+				@Override
+				public String getSempredText(int ruleIndex, int predIndex) {
+					return "true";
+				}
+			};
+			holder[0] = nestedParser;
+			ParserATNSimulator nestedSim = new ParserATNSimulator(nestedParser, nestedAtn);
+			nestedSimRef[0] = nestedSim;
+			nestedSim.setPredictionMode(PredictionMode.LL);
+			nestedParser.setInterpreter(nestedSim);
+			assertEquals(1, nestedSim.adaptivePredict(nestedStream, r1Dec, nestedOuter));
+			nestedSim.enable_global_context_dfa = true;
+			nestedStream.seek(0);
+			assertEquals(1, nestedSim.adaptivePredict(nestedStream, r1Dec, nestedOuter, true));
+			fullS0Ref[0] = nestedAtn.decisionToDFA[r1Dec].s0full.get();
+			assertNotNull(fullS0Ref[0]);
+			// Trigger sempred during active memo session (startIndex=0) which calls execDFA at startIndex=1!
+			nestedStream.seek(0);
+			assertEquals(1, nestedSim.adaptivePredict(nestedStream, r1Dec, nestedOuter));
+			// Also invoke execDFA outside any pool session -> activePredMemo returns null via sc.activePool == null!
+			nestedStream.seek(0);
+			assertEquals(1, nestedSim.execDFA(nestedAtn.decisionToDFA[r1Dec], nestedStream, 0,
+				new SimulatorState(nestedOuter, fullS0Ref[0], true, nestedOuter)));
+		}
+		finally {
+			s0.setTarget(1, targetA);
+			targetA.predicates = savedPreds;
 		}
 	}
 }

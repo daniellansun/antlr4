@@ -311,9 +311,7 @@ public class MSLLParserInterpreter {
 		int rootPrec = startState.isPrecedenceRule ? arena.pushPrecFrame(-1, 0) : -1;
 		int rootEvt = arena.appendTreeEvent(-1, MsllEventArena.EVT_ENTER_RULE, startRuleIndex, ATNState.INVALID_STATE_NUMBER);
 		BitSet initSpine = new BitSet();
-		if (startRuleIndex >= 0) {
-			initSpine.set(startRuleIndex);
-		}
+		initSpine.set(startRuleIndex);
 
 		List<StackState> active = new ArrayList<StackState>(8);
 		active.add(new StackState(startState.stateNumber, rootCall, rootPrec, rootEvt,
@@ -329,7 +327,7 @@ public class MSLLParserInterpreter {
 		ArrayList<ReadyTransition> ready = new ArrayList<ReadyTransition>(16);
 		MsllStepMergeTable stepMerge = new MsllStepMergeTable(128);
 
-		while (!active.isEmpty()) {
+		while (true) {
 			Token tok = input.LT(1);
 			int ttype = tok.getType();
 			seenTokens.add(tok);
@@ -520,7 +518,7 @@ public class MSLLParserInterpreter {
 			st.treeEventHead = arena.appendTreeEvent(
 				st.treeEventHead, MsllEventArena.EVT_EXIT_RULE, exitedRule, stepIdx);
 		}
-		if (exitedRule >= 0 && st.activeSpine != null) {
+		if (st.activeSpine != null) {
 			st.activeSpine.clear(exitedRule);
 		}
 		if (retState < 0) {
@@ -554,18 +552,16 @@ public class MSLLParserInterpreter {
 	{
 		RuleStartState targetRule = (RuleStartState) rt.target;
 		int ruleIdx = targetRule.ruleIndex;
-		if (ruleIdx >= 0 && st.activeSpine != null && st.activeSpine.get(ruleIdx)) {
+		if (st.activeSpine != null && st.activeSpine.get(ruleIdx)) {
 			deathTraces.add(new ConflictDeathTrace(
 				st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
 				st.forkAlt, stepIdx, tok, "zero-consumption left-recursive cycle"));
 			return;
 		}
-		if (ruleIdx >= 0) {
-			if (st.activeSpine == null) {
-				st.activeSpine = new BitSet();
-			}
-			st.activeSpine.set(ruleIdx);
+		if (st.activeSpine == null) {
+			st.activeSpine = new BitSet();
 		}
+		st.activeSpine.set(ruleIdx);
 		int newCall = arena.pushCallFrame(
 			st.callHead, rt.followState.stateNumber, ruleIdx, targetRule.isPrecedenceRule, p.stateNumber);
 		int newPrec = targetRule.isPrecedenceRule ? arena.pushPrecFrame(st.precHead, rt.precedence) : st.precHead;
@@ -813,15 +809,10 @@ public class MSLLParserInterpreter {
 		V value;
 	}
 
-	private static <V> boolean evaluatePureTree(@NotNull ParseTree node,
+	private static <V> boolean evaluatePureTree(@NotNull ParserRuleContext ctx,
 												@NotNull PureSemanticSpec<V> spec,
 												@NotNull ValidationBox<V> out)
 	{
-		if (node instanceof TerminalNode) {
-			out.value = spec.onTerminal(((TerminalNode) node).getSymbol());
-			return true;
-		}
-		ParserRuleContext ctx = (ParserRuleContext) node;
 		int count = ctx.getChildCount();
 		List<V> childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
 		List<Token> tokens = null;
@@ -837,7 +828,7 @@ public class MSLLParserInterpreter {
 				childValues.add(spec.onTerminal(tok));
 			}
 			else {
-				if (!evaluatePureTree(child, spec, childBox)) {
+				if (!evaluatePureTree((ParserRuleContext) child, spec, childBox)) {
 					return false;
 				}
 				childValues.add(childBox.value);

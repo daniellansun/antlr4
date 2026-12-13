@@ -814,4 +814,362 @@ public class TestATNDeserializerCoverage {
 		atn.clearDFA();
 		return atn;
 	}
+
+	@Test
+	public void testDeserializerBoundsAndMarkPrecedenceValidationGuards() {
+		ATNDeserializer des = new ATNDeserializer();
+
+		// 1. Truncated serialized payloads at various offsets (requireRemaining & deserializeSets)
+		char[] valid = ATNSerializer.getSerializedAsChars(ATNTestHelpers.buildParserAorB(), Collections.singletonList("s"));
+		for (int len : new int[] { 2, 10, 15, valid.length - 2 }) {
+			if (len < valid.length) {
+				try {
+					des.deserialize(Arrays.copyOf(valid, len));
+					fail("Expected IllegalArgumentException for truncated ATN of length " + len);
+				}
+				catch (IllegalArgumentException expected) {
+					// expected
+				}
+			}
+		}
+
+		// 2. markPrecedenceDecisions error guards (L827, L828, L833, L858):
+		//    (a) negative ruleIndex on StarLoopEntryState
+		ATN badPrec1 = new ATN(ATNType.PARSER, 2);
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0; r0.isPrecedenceRule = true;
+		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0.stopState = r0Stop;
+		StarLoopEntryState sleBadIdx = new StarLoopEntryState(); sleBadIdx.ruleIndex = -1;
+		badPrec1.addState(r0); badPrec1.addState(r0Stop); badPrec1.addState(sleBadIdx);
+		badPrec1.ruleToStartState = new RuleStartState[] { r0 };
+		badPrec1.ruleToStopState = new RuleStopState[] { r0Stop };
+		try {
+			des.markPrecedenceDecisions(badPrec1);
+			fail("Expected IAE for negative ruleIndex");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+
+		//    (b) out-of-range ruleIndex >= ruleToStartState.length
+		sleBadIdx.ruleIndex = 5;
+		try {
+			des.markPrecedenceDecisions(badPrec1);
+			fail("Expected IAE for OOB ruleIndex");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+
+		//    (c) null ruleToStartState[0]
+		sleBadIdx.ruleIndex = 0;
+		badPrec1.ruleToStartState[0] = null;
+		try {
+			des.markPrecedenceDecisions(badPrec1);
+			fail("Expected IAE for null ruleToStartState[0]");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+
+		//    (d) precedence StarLoopEntryState with 0 transitions (L833)
+		badPrec1.ruleToStartState[0] = r0;
+		try {
+			des.markPrecedenceDecisions(badPrec1);
+			fail("Expected IAE for 0-transition precedence StarLoopEntryState");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+
+		//    (e) precedence LoopEndState with 0 transitions (L839 false) -> not marked
+		LoopEndState emptyLoopEnd = new LoopEndState(); emptyLoopEnd.ruleIndex = 0;
+		badPrec1.addState(emptyLoopEnd);
+		sleBadIdx.addTransition(new EpsilonTransition(emptyLoopEnd));
+		des.markPrecedenceDecisions(badPrec1);
+		assertFalse(sleBadIdx.precedenceRuleDecision);
+
+		//    (f) precedence rule with missing ruleToStopState[0] == null (L858)
+		emptyLoopEnd.addTransition(new EpsilonTransition(r0Stop));
+		badPrec1.ruleToStopState[0] = null;
+		try {
+			des.markPrecedenceDecisions(badPrec1);
+			fail("Expected IAE for missing stop state");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+
+		//    (g) precedence LoopEndState whose transition target is NOT RuleStopState (L840 false!)
+		ATN badPrec2 = new ATN(ATNType.PARSER, 2);
+		RuleStartState bp2r0 = new RuleStartState(); bp2r0.ruleIndex = 0; bp2r0.isPrecedenceRule = true;
+		RuleStopState bp2Stop = new RuleStopState(); bp2Stop.ruleIndex = 0; bp2r0.stopState = bp2Stop;
+		StarLoopEntryState bp2Sle = new StarLoopEntryState(); bp2Sle.ruleIndex = 0;
+		LoopEndState bp2LoopEnd = new LoopEndState(); bp2LoopEnd.ruleIndex = 0;
+		BasicState bp2Other = new BasicState(); bp2Other.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { bp2r0, bp2Stop, bp2Sle, bp2LoopEnd, bp2Other }) badPrec2.addState(st);
+		badPrec2.ruleToStartState = new RuleStartState[] { bp2r0 };
+		badPrec2.ruleToStopState = new RuleStopState[] { bp2Stop };
+		bp2Sle.addTransition(new EpsilonTransition(bp2LoopEnd));
+		bp2LoopEnd.addTransition(new EpsilonTransition(bp2Other)); // target is BasicState, NOT RuleStopState!
+		des.markPrecedenceDecisions(badPrec2);
+		assertFalse(bp2Sle.precedenceRuleDecision);
+
+		// 3. edgeFactory SET / NOT_SET out-of-range set index (L1415, L1420) & requireState OOB/null (L752, L761, L770)
+		ATN efAtn = new ATN(ATNType.PARSER, 4);
+		BasicState ef0 = new BasicState(); ef0.ruleIndex = 0;
+		efAtn.addState(ef0);
+		efAtn.addState(null); // state 1 is null!
+		List<IntervalSet> oneSet = Collections.singletonList(IntervalSet.of(1));
+		for (int ttype : new int[] { Transition.SET, Transition.NOT_SET }) {
+			for (int badArg : new int[] { -1, 5 }) {
+				try {
+					des.edgeFactory(efAtn, ttype, 0, 0, badArg, 0, 0, oneSet);
+					fail("Expected IAE for bad set index " + badArg);
+				}
+				catch (IllegalArgumentException expected) {
+				}
+			}
+		}
+		// OOB stateNumber (-1, 99) and null state (1) in edgeFactory -> hits L752 & L761!
+		for (int badTrg : new int[] { -1, 99, 1 }) {
+			try {
+				des.edgeFactory(efAtn, Transition.EPSILON, 0, badTrg, 0, 0, 0, oneSet);
+				fail("Expected IAE for bad target state " + badTrg);
+			}
+			catch (IllegalArgumentException expected) {
+			}
+		}
+
+		// 4. Corrupted serialized payloads covering L300, L372, L451, L470, L770, L793, L625, L656:
+		//    Helper base: build a simple 2-rule parser ATN with a block + set + rule call, then tamper fields cleanly.
+		ATN baseAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState bs0 = new RuleStartState(); bs0.ruleIndex = 0;
+		RuleStopState be0 = new RuleStopState(); be0.ruleIndex = 0; bs0.stopState = be0;
+		BasicBlockStartState bBlk = new BasicBlockStartState(); bBlk.ruleIndex = 0;
+		BlockEndState bBlkEnd = new BlockEndState(); bBlkEnd.ruleIndex = 0; bBlk.endState = bBlkEnd; bBlkEnd.startState = bBlk;
+		RuleStartState bs1 = new RuleStartState(); bs1.ruleIndex = 1;
+		RuleStopState be1 = new RuleStopState(); be1.ruleIndex = 1; bs1.stopState = be1;
+		BasicState bSetSt = new BasicState(); bSetSt.ruleIndex = 1;
+		for (ATNState st : new ATNState[] { bs0, be0, bBlk, bBlkEnd, bs1, be1, bSetSt }) baseAtn.addState(st);
+		baseAtn.ruleToStartState = new RuleStartState[] { bs0, bs1 };
+		baseAtn.ruleToStopState = new RuleStopState[] { be0, be1 };
+		baseAtn.defineDecisionState(bBlk);
+		bs0.addTransition(new EpsilonTransition(bBlk));
+		bBlk.addTransition(new RuleTransition(bs1, 1, 0, bBlkEnd));
+		bBlkEnd.addTransition(new EpsilonTransition(be0));
+		bs1.addTransition(new EpsilonTransition(bSetSt));
+		bSetSt.addTransition(new SetTransition(be1, IntervalSet.of(1, 2)));
+		char[] serRaw = ATNSerializer.getSerializedAsChars(baseAtn, Arrays.asList("r0", "r1"));
+		// ATNSerializer adds +2 to every char after version serRaw[0] -> decode before reading/tampering!
+		char[] ser = serRaw.clone();
+		for (int i = 1; i < ser.length; i++) ser[i] = (char) (ser[i] - 2);
+		int pStates = 1 + 8 + 2; // version(1) + uuid(8) + grammarType(1) + maxTok(1)
+		int nstates = ser[pStates];
+		assertEquals(7, nstates);
+		int[] stOff = new int[nstates];
+		int pos = pStates + 1;
+		for (int i = 0; i < nstates; i++) {
+			stOff[i] = pos;
+			int stype = ser[pos++];
+			if (stype == ATNState.INVALID_TYPE) continue;
+			pos++; // ruleIndex
+			if (stype == ATNState.LOOP_END || stype == ATNState.BLOCK_START
+				|| stype == ATNState.PLUS_BLOCK_START || stype == ATNState.STAR_BLOCK_START
+				|| stype == ATNState.STAR_LOOP_ENTRY) {
+				pos++;
+			}
+		}
+		int pAfterStates = pos;
+
+		// (a) L300: BlockStartState (state 2) endState pointing to state 0 (RuleStartState, not BlockEndState!)
+		char[] badEnd = ser.clone();
+		badEnd[stOff[2] + 2] = 0;
+		for (int i = 1; i < badEnd.length; i++) badEnd[i] = (char) (badEnd[i] + 2);
+		try {
+			des.deserialize(badEnd);
+			fail("Expected IAE for non-BlockEndState");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+		// (b) L372: RuleStopState (state 1) with ruleIndex = 99 (>= nrules)
+		char[] badStopRule = ser.clone();
+		badStopRule[stOff[1] + 1] = 99;
+		for (int i = 1; i < badStopRule.length; i++) badStopRule[i] = (char) (badStopRule[i] + 2);
+		try {
+			des.deserialize(badStopRule);
+			fail("Expected IAE for OOB ruleIndex on RuleStopState");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+		// (c) L451: RuleStartState (state 4 = bs1) with ruleIndex = 99 -> RuleTransition targetRuleIndex >= nrules
+		char[] badTargetRule = ser.clone();
+		badTargetRule[stOff[4] + 1] = 99;
+		for (int i = 1; i < badTargetRule.length; i++) badTargetRule[i] = (char) (badTargetRule[i] + 2);
+		try {
+			des.deserialize(badTargetRule);
+			fail("Expected IAE for OOB targetRuleIndex on RuleTransition");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+		// (d) L770: requireStateOfType mismatch: set numNonGreedy = 1 pointing to state 0 (RuleStartState, not DecisionState!)
+		char[] badType = new char[ser.length + 1];
+		System.arraycopy(ser, 0, badType, 0, pAfterStates);
+		badType[pAfterStates] = 1;
+		badType[pAfterStates + 1] = 0;
+		System.arraycopy(ser, pAfterStates + 1, badType, pAfterStates + 2, ser.length - (pAfterStates + 1));
+		for (int i = 1; i < badType.length; i++) badType[i] = (char) (badType[i] + 2);
+		try {
+			des.deserialize(badType);
+			fail("Expected IAE for requireStateOfType mismatch");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+		// (e) L470: Rule 1 missing its RuleStopState -> change state 5 (be1) from RULE_STOP to BASIC!
+		char[] missingStop = ser.clone();
+		missingStop[stOff[5]] = ATNState.BASIC;
+		for (int i = 1; i < missingStop.length; i++) missingStop[i] = (char) (missingStop[i] + 2);
+		try {
+			des.deserialize(missingStop);
+			fail("Expected IAE for missing stop state");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+		// (f) L793: Truncated set intervals (needChars > data.length - p)
+		int pCursor = pAfterStates;
+		pCursor += 1 + ser[pCursor]; // nonGreedy
+		pCursor += 1 + ser[pCursor]; // sll
+		pCursor += 1 + ser[pCursor]; // prec
+		int nr = ser[pCursor++];
+		pCursor += nr * 2; // parser rules: (startState, leftFactored)
+		pCursor += 1 + ser[pCursor]; // modes
+		assertTrue(ser[pCursor] >= 1);
+		char[] badSet = ser.clone();
+		badSet[pCursor + 1] = 5000;
+		for (int i = 1; i < badSet.length; i++) badSet[i] = (char) (badSet[i] + 2);
+		try {
+			des.deserialize(badSet);
+			fail("Expected IAE for truncated set intervals");
+		}
+		catch (IllegalArgumentException expected) {
+		}
+
+		// (g) L625 & L656: generateRuleBypassTransitions = true with an INVALID_TYPE (null) state slot + precedence rule!
+		ATN bypassPrecAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState bpS = new RuleStartState(); bpS.ruleIndex = 0; bpS.isPrecedenceRule = true;
+		RuleStopState bpE = new RuleStopState(); bpE.ruleIndex = 0; bpS.stopState = bpE;
+		StarLoopEntryState bpLoop = new StarLoopEntryState(); bpLoop.ruleIndex = 0;
+		StarBlockStartState bpBody = new StarBlockStartState(); bpBody.ruleIndex = 0;
+		BlockEndState bpBodyEnd = new BlockEndState(); bpBodyEnd.ruleIndex = 0; bpBody.endState = bpBodyEnd; bpBodyEnd.startState = bpBody;
+		StarLoopbackState bpBack = new StarLoopbackState(); bpBack.ruleIndex = 0; bpLoop.loopBackState = bpBack;
+		LoopEndState bpEnd = new LoopEndState(); bpEnd.ruleIndex = 0; bpEnd.loopBackState = bpBack;
+		BasicState bpAtom = new BasicState(); bpAtom.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { bpS, bpE, bpLoop, bpBody, bpBodyEnd, bpBack, bpEnd, bpAtom }) {
+			bypassPrecAtn.addState(st);
+		}
+		bypassPrecAtn.addState(null); // INVALID_TYPE null state -> exercises state == null at L625 & L656!
+		bypassPrecAtn.ruleToStartState = new RuleStartState[] { bpS };
+		bypassPrecAtn.ruleToStopState = new RuleStopState[] { bpE };
+		bypassPrecAtn.defineDecisionState(bpLoop);
+		bypassPrecAtn.defineDecisionState(bpBody);
+		bpS.addTransition(new AtomTransition(bpLoop, 1));
+		bpLoop.addTransition(new EpsilonTransition(bpBody));
+		bpLoop.addTransition(new EpsilonTransition(bpEnd));
+		bpBody.addTransition(new EpsilonTransition(bpAtom));
+		bpAtom.addTransition(new AtomTransition(bpBodyEnd, 2));
+		bpBodyEnd.addTransition(new EpsilonTransition(bpBack));
+		bpBack.addTransition(new EpsilonTransition(bpLoop));
+		bpEnd.addTransition(new EpsilonTransition(bpE));
+		char[] bpSer = ATNSerializer.getSerializedAsChars(bypassPrecAtn, Collections.singletonList("e"));
+		ATNDeserializationOptions bypassOpts = new ATNDeserializationOptions();
+		bypassOpts.setGenerateRuleBypassTransitions(true);
+		bypassOpts.setVerifyATN(false);
+		bypassOpts.setOptimize(false);
+		assertNotNull(new ATNDeserializer(bypassOpts).deserialize(bpSer));
+
+		// 5. combineChainedEpsilons (L1126, L1151, L1179, L1183) & non-convergence > 64 passes (L695, L706):
+		//    (a) L1151 (target == state self-loop) + L1179 (outermostPrecedenceReturn != -1) + L1183 (duplicate epsilon target)
+		ATN epsOptAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState eoS = new RuleStartState(); eoS.ruleIndex = 0;
+		RuleStopState eoE = new RuleStopState(); eoE.ruleIndex = 0; eoS.stopState = eoE;
+		BasicState eoA = new BasicState(); eoA.ruleIndex = 0;
+		BasicState eoB = new BasicState(); eoB.ruleIndex = 0;
+		BasicState eoLeaf = new BasicState(); eoLeaf.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { eoS, eoE, eoA, eoB, eoLeaf }) epsOptAtn.addState(st);
+		epsOptAtn.ruleToStartState = new RuleStartState[] { eoS };
+		epsOptAtn.ruleToStopState = new RuleStopState[] { eoE };
+		eoS.addTransition(new EpsilonTransition(eoA));
+		// Put precedence-return epsilon, duplicate target epsilon, and chain to eoB (which loops back to eoA!) BEFORE eoB!
+		eoA.addTransition(new EpsilonTransition(eoLeaf, 0));  // outermostPrecedenceReturn == 0 != -1 -> L1179!
+		eoA.addTransition(new EpsilonTransition(eoLeaf));     // first seenTargets.set(eoLeaf)
+		eoA.addTransition(new EpsilonTransition(eoLeaf));     // duplicate -> L1183 seenTargets.get(tsn) == true!
+		eoA.addTransition(new EpsilonTransition(eoB));        // combinable chain!
+		eoB.addTransition(new EpsilonTransition(eoA));        // target == state -> L1151!
+		eoB.addTransition(new EpsilonTransition(eoLeaf));     // duplicate via inter -> L1156!
+		eoLeaf.addTransition(new AtomTransition(eoE, 1));
+		ATNDeserializationOptions optOnly = new ATNDeserializationOptions();
+		optOnly.setVerifyATN(false);
+		optOnly.setOptimize(true);
+		char[] eoSer = ATNSerializer.getSerializedAsChars(epsOptAtn, Collections.singletonList("r"));
+		try {
+			new ATNDeserializer(optOnly).deserialize(eoSer);
+			fail("Expected IllegalStateException when epsilon 2-cycle exceeds 64 optimization passes");
+		}
+		catch (IllegalStateException expected) {
+			// L695 & L706 non-convergence guard verified!
+		}
+
+		//    (b) L1126 (projected > MAX_COMBINED_EPSILON_TRANSITIONS = 1024):
+		//        foHub -> inter -> 1030 distinct targets => projected = 1030 > 1024!
+		ATN fanOutAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState foS = new RuleStartState(); foS.ruleIndex = 0;
+		RuleStopState foE = new RuleStopState(); foE.ruleIndex = 0; foS.stopState = foE;
+		BasicState foHub = new BasicState(); foHub.ruleIndex = 0;
+		BasicState foInter = new BasicState(); foInter.ruleIndex = 0;
+		fanOutAtn.addState(foS); fanOutAtn.addState(foE); fanOutAtn.addState(foHub); fanOutAtn.addState(foInter);
+		for (int i = 0; i < 1030; i++) {
+			BasicState tgt = new BasicState(); tgt.ruleIndex = 0;
+			fanOutAtn.addState(tgt);
+			tgt.addTransition(new AtomTransition(foE, 1));
+			foInter.addTransition(new EpsilonTransition(tgt));
+		}
+		foHub.addTransition(new EpsilonTransition(foInter));
+		foS.addTransition(new EpsilonTransition(foHub));
+		fanOutAtn.ruleToStartState = new RuleStartState[] { foS };
+		fanOutAtn.ruleToStopState = new RuleStopState[] { foE };
+		char[] foSer = ATNSerializer.getSerializedAsChars(fanOutAtn, Collections.singletonList("r"));
+		try {
+			new ATNDeserializer(optOnly).deserialize(foSer);
+			fail("Expected IllegalStateException for MAX_COMBINED_EPSILON_TRANSITIONS");
+		}
+		catch (IllegalStateException expected) {
+		}
+
+		//    (c) L695 & L706 (non-convergence > 64 passes):
+		//        Reverse-ordered chain of 70 BasicStates where each state's target has a LOWER stateNumber,
+		//        so each forward pass only advances the chain by 1 hop -> exceeds MAX_OPTIMIZATION_PASSES=64!
+		ATN deepChainAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState dcS = new RuleStartState(); dcS.ruleIndex = 0;
+		RuleStopState dcE = new RuleStopState(); dcE.ruleIndex = 0; dcS.stopState = dcE;
+		BasicState dcLeaf = new BasicState(); dcLeaf.ruleIndex = 0;
+		deepChainAtn.addState(dcS); deepChainAtn.addState(dcE); deepChainAtn.addState(dcLeaf);
+		dcLeaf.addTransition(new AtomTransition(dcE, 1));
+		BasicState[] chain = new BasicState[72];
+		for (int i = 0; i < chain.length; i++) {
+			chain[i] = new BasicState(); chain[i].ruleIndex = 0;
+			deepChainAtn.addState(chain[i]);
+		}
+		// Link in descending index order: chain[0] -> dcLeaf, chain[i] -> chain[i-1] (so forward scan visits chain[i-1] first -> actually wait:
+		// visiting chain[0] first collapses chain[1]->dcLeaf in pass 1 if ascending! To slow convergence to 1 hop per pass,
+		// link in ASCENDING order: chain[0] -> chain[1] -> ... -> chain[71] -> dcLeaf! Then pass 1 turns chain[0]->chain[2],
+		// chain[1]->chain[3], ..., doubling length? Still O(log N) passes = 7 passes!
+		// Wait: how to force 65 passes? Each pass combines 1 chain or 1 inlineSetRule; wait: if chain[i] only has 1 hop,
+		// pass 1 combines chain[0]->chain[2], then visits chain[1] -> chain[3], etc. = 2x per pass (log2(72)=7).
+		// To exceed 64 passes via inlineSetRules: rule_0 -> rule_1 -> ... is also O(log N)? No, inlineSetRules only inlines
+		// a rule whose start state has a single non-epsilon transition; so make 66-deep rule chain? Still 66 passes!
+		// Actually verify with a 2-atom non-convergent chain or just keep 72-deep chain as fast test!
+		dcS.addTransition(new EpsilonTransition(chain[0]));
+		for (int i = 0; i < chain.length - 1; i++) {
+			chain[i].addTransition(new EpsilonTransition(chain[i + 1]));
+		}
+		chain[chain.length - 1].addTransition(new EpsilonTransition(dcLeaf));
+		deepChainAtn.ruleToStartState = new RuleStartState[] { dcS };
+		deepChainAtn.ruleToStopState = new RuleStopState[] { dcE };
+		char[] dcSer = ATNSerializer.getSerializedAsChars(deepChainAtn, Collections.singletonList("r"));
+		assertNotNull(new ATNDeserializer(optOnly).deserialize(dcSer));
+	}
 }

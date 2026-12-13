@@ -112,7 +112,7 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		ATNStaticSummary.StructuralTokens st = structuralTokens(recognizer);
 		if (st.isCloser(la1)) {
 			int opener = st.matchingOpener(la1);
-			if (opener != Token.INVALID_TYPE && hasUnclosedOpenerOnStack(recognizer._ctx, opener, la1)) {
+			if (hasUnclosedOpenerOnStack(recognizer._ctx, opener, la1)) {
 				return null;
 			}
 		}
@@ -254,15 +254,13 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 			int ttype = directChildTokenType(ctx, i);
 			if (st.isOpener(ttype)) {
 				int closer = st.matchingCloser(ttype);
-				if (closer != Token.INVALID_TYPE) {
-					if (expectedClosers == null) {
-						expectedClosers = new int[8];
-					}
-					else if (depth == expectedClosers.length) {
-						expectedClosers = Arrays.copyOf(expectedClosers, depth << 1);
-					}
-					expectedClosers[depth++] = closer;
+				if (expectedClosers == null) {
+					expectedClosers = new int[8];
 				}
+				else if (depth == expectedClosers.length) {
+					expectedClosers = Arrays.copyOf(expectedClosers, depth << 1);
+				}
+				expectedClosers[depth++] = closer;
 			}
 			else if (depth > 0 && st.isCloser(ttype) && expectedClosers[depth - 1] == ttype) {
 				depth--;

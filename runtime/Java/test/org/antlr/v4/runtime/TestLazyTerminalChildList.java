@@ -412,4 +412,165 @@ public class TestLazyTerminalChildList {
 		assertSame(dst, err0.getParent());
 		assertSame(dst, err2.getParent());
 	}
+
+	private static final class HybridTokenParseTree extends CommonToken implements ParseTree {
+		HybridTokenParseTree(int type, String text) {
+			super(type, text);
+		}
+		@Override public ParseTree getParent() { return null; }
+		@Override public Object getPayload() { return this; }
+		@Override public ParseTree getChild(int i) { return null; }
+		@Override public int getChildCount() { return 0; }
+		@Override public String toStringTree() { return getText(); }
+		@Override public String toStringTree(Parser parser) { return getText(); }
+		@Override public org.antlr.v4.runtime.misc.Interval getSourceInterval() { return org.antlr.v4.runtime.misc.Interval.INVALID; }
+		@Override public <T> T accept(org.antlr.v4.runtime.tree.ParseTreeVisitor<? extends T> visitor) { return null; }
+	}
+
+	@Test
+	public void testParserRuleContextAndChildListCompleteBranches() {
+		// 1. addRawTokenChildNonEmpty with null token (L193) and Token implementing ParseTree (L207)
+		ParserRuleContext ctx = new ParserRuleContext();
+		ctx.addRawTokenChild(new CommonToken(1, "a"));
+		assertEquals(LazyTerminalChildList.class, ctx.children.getClass());
+		ctx.addRawTokenChild(null); // non-empty + null -> wraps in TerminalNodeImpl(null, ctx)
+		assertEquals(2, ctx.getChildCount());
+		assertNull(((TerminalNode) ctx.getChild(1)).getSymbol());
+
+		HybridTokenParseTree hybrid = new HybridTokenParseTree(2, "hyb");
+		ctx.addRawTokenChild(hybrid); // t != null && t instanceof ParseTree -> wraps in TerminalNodeImpl
+		assertEquals(3, ctx.getChildCount());
+		assertSame(hybrid, ((TerminalNode) ctx.getChild(2)).getSymbol());
+
+		// 2. addRawTokenChildSlow with custom non-CommonToken on existing LazyTerminalChildList (L214)
+		CustomToken customTok = new CustomToken(3, "cust");
+		ctx.addRawTokenChild(customTok);
+		assertEquals(4, ctx.getChildCount());
+		assertEquals(LazyTerminalChildList.class, ctx.children.getClass());
+		assertSame(customTok, ((SmallChildList) ctx.children).rawGet(3, 4));
+		assertEquals("cust", ctx.getChild(3).getText());
+
+		// 3. Typed accessors on LazyTerminalChildList/SmallChildList: negative/oob indices, non-matching ctxType on raw token, multiple matches
+		ParserRuleContext lazy = new ParserRuleContext();
+		lazy.addRawTokenChild(new CommonToken(5, "x0"));
+		lazy.addRawTokenChild(new CommonToken(5, "x1"));
+		TerminalNodeImpl mat0 = new TerminalNodeImpl(new CommonToken(6, "y0"), lazy);
+		TerminalNodeImpl mat1 = new TerminalNodeImpl(new CommonToken(6, "y1"), lazy);
+		lazy.addAnyChild(mat0);
+		lazy.addAnyChild(mat1);
+		CustomChildCtx r0 = new CustomChildCtx(lazy, 0);
+		CustomChildCtx r1 = new CustomChildCtx(lazy, 1);
+		lazy.addAnyChild(r0);
+		lazy.addAnyChild(r1);
+
+		assertNull(lazy.getChild(TerminalNode.class, -1));
+		assertNull(lazy.getChild(TerminalNode.class, 99));
+		assertSame(r0, lazy.getChild(CustomChildCtx.class, 0)); // skips raw tokens (canMatchTerminal == false)
+		assertSame(r1, lazy.getChild(CustomChildCtx.class, 1));
+		assertEquals("x1", lazy.getChild(TerminalNode.class, 1).getText());
+
+		assertNull(lazy.getToken(5, -1));
+		assertNull(lazy.getToken(5, 99));
+		assertSame(mat1, lazy.getToken(6, 1)); // materialized TerminalNode multiple matches (L402)
+		assertEquals(2, lazy.getTokens(5).size());
+		assertEquals(2, lazy.getTokens(6).size());
+
+		// Fresh unmaterialized raw tokens: getTokens(5) hits tokens == null true on 1st raw token AND false on 2nd raw token (L443)
+		ParserRuleContext twoRaw = new ParserRuleContext();
+		twoRaw.addRawTokenChild(new CommonToken(5, "r0"));
+		twoRaw.addRawTokenChild(new CommonToken(5, "r1"));
+		assertEquals(2, twoRaw.getTokens(5).size());
+
+		// 4. Typed accessors on non-SmallChildList (plain ArrayList children)
+		ParserRuleContext plain = new ParserRuleContext();
+		List<ParseTree> arr = new ArrayList<ParseTree>();
+		TerminalNodeImpl pTokOther = new TerminalNodeImpl(new CommonToken(9, "other"), plain);
+		TerminalNodeImpl pTokA = new TerminalNodeImpl(new CommonToken(7, "a"), plain);
+		TerminalNodeImpl pTokB = new TerminalNodeImpl(new CommonToken(7, "b"), plain);
+		CustomChildCtx pRuleA = new CustomChildCtx(plain, 0);
+		CustomChildCtx pRuleB = new CustomChildCtx(plain, 1);
+		arr.add(pTokOther);
+		arr.add(pRuleA);
+		arr.add(pTokA);
+		arr.add(pTokB);
+		arr.add(pRuleB);
+		plain.children = arr;
+
+		assertSame(pRuleA, plain.getChild(CustomChildCtx.class, 0));
+		assertSame(pRuleB, plain.getChild(CustomChildCtx.class, 1));
+		assertNull(plain.getChild(CustomChildCtx.class, 2));
+		assertSame(pTokA, plain.getToken(7, 0));
+		assertSame(pTokB, plain.getToken(7, 1));
+		assertNull(plain.getToken(7, 2));
+		assertEquals(2, plain.getTokens(7).size());
+		assertTrue(plain.getTokens(999).isEmpty());
+		assertEquals(2, plain.getRuleContexts(CustomChildCtx.class).size());
+		assertTrue(plain.getRuleContexts(ParserRuleContext.class).size() == 2);
+
+		ParserRuleContext emptyPlain = new ParserRuleContext();
+		emptyPlain.children = new ArrayList<ParseTree>();
+		assertNull(emptyPlain.getChild(CustomChildCtx.class, 0));
+		assertNull(emptyPlain.getToken(7, 0));
+		assertTrue(emptyPlain.getTokens(7).isEmpty());
+		assertTrue(emptyPlain.getRuleContexts(CustomChildCtx.class).isEmpty());
+
+		// 5. copyFrom on empty LazyTerminalChildList (n == 0)
+		ParserRuleContext emptyLazySrc = new ParserRuleContext();
+		emptyLazySrc.addRawTokenChild(new CommonToken(1, "tmp"));
+		emptyLazySrc.removeLastChild();
+		assertEquals(LazyTerminalChildList.class, emptyLazySrc.children.getClass());
+		assertEquals(0, emptyLazySrc.getChildCount());
+		ParserRuleContext emptyLazyDst = new ParserRuleContext();
+		emptyLazyDst.copyFrom(emptyLazySrc);
+		assertEquals(LazyTerminalChildList.class, emptyLazyDst.children.getClass());
+		assertEquals(0, emptyLazyDst.getChildCount());
+
+		// 6. Parent-invariant assertions on addAnyChild and LazyTerminalChildList copyFrom (slots 0, 1, 2)
+		if (ParserRuleContext.class.desiredAssertionStatus()) {
+			ParserRuleContext foreign = new ParserRuleContext();
+			TerminalNodeImpl foreignNode = new TerminalNodeImpl(new CommonToken(1, "f"), foreign);
+			try {
+				new ParserRuleContext().addAnyChild(foreignNode);
+				fail("Expected AssertionError for foreign parent in addAnyChild");
+			}
+			catch (AssertionError expected) {
+			}
+
+			// Slot 0 foreign parent in copyRawForCopyFrom
+			ParserRuleContext src0 = new ParserRuleContext();
+			src0.addRawTokenChild(new CommonToken(1, "a"));
+			src0.children.set(0, foreignNode);
+			try {
+				new ParserRuleContext().copyFrom(src0);
+				fail("Expected AssertionError at slot 0 in copyRawForCopyFrom");
+			}
+			catch (AssertionError expected) {
+			}
+
+			// Slot 1 foreign parent in copyRawForCopyFrom
+			ParserRuleContext src1 = new ParserRuleContext();
+			src1.addRawTokenChild(new CommonToken(1, "a"));
+			src1.addRawTokenChild(new CommonToken(1, "b"));
+			src1.children.set(1, foreignNode);
+			try {
+				new ParserRuleContext().copyFrom(src1);
+				fail("Expected AssertionError at slot 1 in copyRawForCopyFrom");
+			}
+			catch (AssertionError expected) {
+			}
+
+			// Slot 2 foreign parent in copyRawForCopyFrom
+			ParserRuleContext src2 = new ParserRuleContext();
+			src2.addRawTokenChild(new CommonToken(1, "a"));
+			src2.addRawTokenChild(new CommonToken(1, "b"));
+			src2.addRawTokenChild(new CommonToken(1, "c"));
+			src2.children.set(2, foreignNode);
+			try {
+				new ParserRuleContext().copyFrom(src2);
+				fail("Expected AssertionError at slot 2 in copyRawForCopyFrom");
+			}
+			catch (AssertionError expected) {
+			}
+		}
+	}
 }

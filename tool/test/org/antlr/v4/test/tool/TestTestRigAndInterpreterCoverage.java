@@ -50,8 +50,10 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.antlr.v4.tool.ast.RuleAST;
 import org.junit.Test;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -366,6 +368,78 @@ public class TestTestRigAndInterpreterCoverage extends BaseTest {
 		org.antlr.v4.tool.GrammarInterpreterRuleContext rhsLeaf =
 			(org.antlr.v4.tool.GrammarInterpreterRuleContext) rightCtx.getChild(2);
 		assertEquals("Primary ID alt must be 4", 4, rhsLeaf.getOuterAltNum());
+	}
+
+	@Test
+	public void testTestRigMsllAllCliBranchesAndEdgeCases() throws Exception {
+		mkdir(tmpdir);
+		writeFile(tmpdir, "MsllCli.g4",
+			"grammar MsllCli;\n" +
+			"s : p1 | p2 ;\n" +
+			"p1 : ID ;\n" +
+			"p2 : ID ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n");
+		String g4Path = new File(tmpdir, "MsllCli.g4").getAbsolutePath();
+		writeFile(tmpdir, "f1.txt", "alpha");
+		writeFile(tmpdir, "f2.txt", "beta");
+		String f1Path = new File(tmpdir, "f1.txt").getAbsolutePath();
+		String f2Path = new File(tmpdir, "f2.txt").getAbsolutePath();
+
+		PrintStream oldOut = System.out;
+		PrintStream oldErr = System.err;
+		InputStream oldIn = System.in;
+		ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+		ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+		try {
+			System.setOut(new PrintStream(outBuf));
+			System.setErr(new PrintStream(errBuf));
+
+			// 1. grammarName == null with -msll -> usage error (L139)
+			new TestRig(new String[] { null, "s", "-msll" }).process();
+			assertTrue(errBuf.toString().contains("Usage error"));
+
+			// 2. Non-existent .g4 file -> Grammar.load returns null (L194)
+			errBuf.reset();
+			new TestRig(new String[] {
+				new File(tmpdir, "NonExistentMsll.g4").getAbsolutePath(), "s", "-msll", f1Path
+			}).process();
+			assertTrue(errBuf.toString().contains("Can't load grammar"));
+
+			// 3. Unknown startRuleName -> startRule == null && !equals("tokens") (L199)
+			errBuf.reset();
+			new TestRig(new String[] { g4Path, "noSuchRule", "-msll", f1Path }).process();
+			assertTrue(errBuf.toString().contains("No rule noSuchRule"));
+
+			// 4. startRuleName == "tokens" with -tokens, -encoding UTF-8, and stdin (L199, L203, L204, L220-226)
+			outBuf.reset();
+			errBuf.reset();
+			System.setIn(new ByteArrayInputStream("gamma".getBytes(StandardCharsets.UTF_8)));
+			new TestRig(new String[] { g4Path, "tokens", "-msll", "-tokens", "-encoding", "UTF-8" }).process();
+			assertTrue("Expected token dump for stdin in tokens mode: " + outBuf.toString(),
+				outBuf.toString().contains("gamma"));
+
+			// 5. Multiple input files (> 1), NO -tree, NO -diagnostics (L209, L231 false, L240 false)
+			outBuf.reset();
+			errBuf.reset();
+			new TestRig(new String[] { g4Path, "s", "-msll", f1Path, f2Path }).process();
+			assertTrue("Expected input file paths printed to stderr when > 1 files",
+				errBuf.toString().contains("f1.txt") && errBuf.toString().contains("f2.txt"));
+			assertTrue("Expected empty stdout without -tree or -tokens", outBuf.toString().isEmpty());
+
+			// 6. Ambiguous grammar with -tree and -tokens prints all ambiguous parses
+			outBuf.reset();
+			errBuf.reset();
+			new TestRig(new String[] { g4Path, "s", "-msll", "-tree", "-tokens", f1Path }).process();
+			String ambOut = outBuf.toString();
+			assertTrue("Expected ambiguous parse headers: " + ambOut,
+				ambOut.contains("Ambiguous parse #1:") && ambOut.contains("Ambiguous parse #2:"));
+		}
+		finally {
+			System.setOut(oldOut);
+			System.setErr(oldErr);
+			System.setIn(oldIn);
+		}
 	}
 
 }
