@@ -24,7 +24,9 @@ public class MatchToken extends RuleElement implements LabeledOp {
 	/**
 	 * {@code true} when an immediately enclosing LL(1) choice or loop already
 	 * proved {@code LA(1)} matches this non-EOF token/set with no intervening
-	 * input consumption, allowing {@code _consume(state)} emission.
+	 * input consumption, allowing {@code _consumeVerified(state, ttype)} for
+	 * {@link MatchToken} or {@code _consume(state)} for inner {@link MatchSet}
+	 * sites where no {@code enterOuterAlt} call intervenes.
 	 */
 	public boolean verifiedLL1;
 	public List<Decl> labels = new ArrayList<Decl>();

@@ -565,7 +565,12 @@ public class TestReachableToolCoverage extends BaseTest {
 		assertNotNull(lexerController.buildLexerOutputModel(false));
 	}
 
-	private static void runPipeline(Grammar g) {
+	private void runPipeline(Grammar g) {
+		mkdir(tmpdir);
+		if (g.fileName == null || g.fileName.indexOf(File.separatorChar) < 0) {
+			g.fileName = new File(tmpdir, "T.g4").getAbsolutePath();
+		}
+		g.tool.outputDirectory = tmpdir;
 		try {
 			new CodeGenPipeline(g).process();
 		}

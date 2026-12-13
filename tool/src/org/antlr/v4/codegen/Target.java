@@ -562,9 +562,10 @@ public abstract class Target {
 	}
 
 	/**
-	 * Returns {@code true} if this target's templates support unconditional
-	 * {@code _consume(state)} emission at statically verified LL(1) non-EOF
-	 * token/set match sites.
+	 * Returns {@code true} if this target's templates support verified LL(1)
+	 * consumption ({@code _consumeVerified(state, ttype)} for verified non-EOF
+	 * token matches and {@code _consume(state)} for verified inner non-EOF set
+	 * matches where no {@code enterOuterAlt} call intervenes).
 	 *
 	 * @since 4.13.2.21
 	 */
@@ -617,9 +618,11 @@ public abstract class Target {
 	}
 
 	/**
-	 * Returns {@code true} if this target's templates support DGNF-style
-	 * deferred choice sync ({@code _laAt(state)} / {@code _syncChoiceMiss()})
-	 * on non-nullable {@link org.antlr.v4.codegen.model.LL1AltBlock} choices.
+	 * Returns {@code true} if this target's templates support deferred choice
+	 * sync ({@code _laAt(state)} / {@code _syncChoiceMiss()}) on non-nullable
+	 * {@link org.antlr.v4.codegen.model.LL1AltBlock} choices (locked in P1.5
+	 * to exact non-nullable {@code LL1AltBlock}s; never extended to loops,
+	 * optionals, or epsilon blocks).
 	 *
 	 * @since 4.13.2.21
 	 */

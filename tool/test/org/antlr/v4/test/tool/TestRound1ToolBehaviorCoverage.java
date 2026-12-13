@@ -184,6 +184,7 @@ public class TestRound1ToolBehaviorCoverage extends BaseTest {
 		ErrorQueue missing = new ErrorQueue();
 		Grammar bad = new Grammar("M.g4",
 			"grammar M;\noptions { language=NoSuchLang; }\na : 'x' ;\n", missing);
+		forceOutput(bad.tool, tmpdir);
 		int before = bad.tool.errMgr.getNumErrors();
 		new CodeGenPipeline(bad).process();
 		assertTrue(bad.tool.errMgr.getNumErrors() >= before);

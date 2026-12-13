@@ -19,16 +19,18 @@ import org.antlr.v4.runtime.tree.TerminalNodeImpl;
  * hold exclusively {@link ParserRuleContext} children, while
  * {@link LazyTerminalChildList} (32 bytes under CompressedOops) replaces a
  * 24-byte {@link SmallChildList} plus one or more 24-byte
- * {@link TerminalNodeImpl} objects whenever a rule context receives a raw
- * terminal child first (saving 16 bytes on a single-token leaf and 24 bytes
- * per additional terminal child).</p>
+ * {@link TerminalNodeImpl} objects whenever a rule context receives its first
+ * raw terminal child (either as the first child or by converting an existing
+ * plain {@link SmallChildList} after earlier rule children).</p>
  *
  * <p><strong>Observable identity invariant:</strong> On first observation via
  * {@link #get(int)}, {@link #getOrNull(int)}, {@link #toArray()}, or typed
  * {@link ParserRuleContext} accessors, a raw {@link Token} slot is replaced in
- * place by {@code new TerminalNodeImpl(token, owner)} so repeated accesses
- * always return the identical {@link TerminalNodeImpl} instance with
- * {@code node.getParent() == owner}.</p>
+ * place by {@code new TerminalNodeImpl(token, owner)} (without bumping
+ * {@code modCount}) so repeated accesses always return the identical
+ * {@link TerminalNodeImpl} instance with {@code node.getParent() == owner}.
+ * Detached nodes returned from {@link #set(int, ParseTree)} or
+ * {@link #remove(int)} are materialized with a {@code null} parent.</p>
  */
 final class LazyTerminalChildList extends SmallChildList {
 	private final ParserRuleContext owner;
@@ -42,6 +44,19 @@ final class LazyTerminalChildList extends SmallChildList {
 		this.owner = owner;
 	}
 
+	LazyTerminalChildList(ParserRuleContext owner, SmallChildList existing, Token token) {
+		super(existing, token);
+		this.owner = owner;
+	}
+
+	static LazyTerminalChildList of(ParserRuleContext owner, Token firstToken) {
+		return new LazyTerminalChildList(owner, firstToken);
+	}
+
+	static LazyTerminalChildList fromSmall(ParserRuleContext owner, SmallChildList existing, Token token) {
+		return new LazyTerminalChildList(owner, existing, token);
+	}
+
 	@Override
 	ParseTree materializeAt(int index, int size, Token raw) {
 		TerminalNodeImpl node = new TerminalNodeImpl(raw, owner);
@@ -51,6 +66,6 @@ final class LazyTerminalChildList extends SmallChildList {
 
 	@Override
 	ParseTree materializeRaw(Token raw) {
-		return new TerminalNodeImpl(raw, owner);
+		return new TerminalNodeImpl(raw);
 	}
 }

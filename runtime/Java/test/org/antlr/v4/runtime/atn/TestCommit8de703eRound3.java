@@ -24,21 +24,22 @@ public class TestCommit8de703eRound3 {
 	public void denseIndexAndLl1TableGuardStrideAndOverflow() {
 		ATN atn = new ATN(ATNType.PARSER, 4);
 		atn.ensureLl1Dense(2);
-		assertNotNull(atn.ll1Dense);
-		int stride = atn.ll1Stride;
-		atn.ll1Dense[1] = 9;
+		assertNotNull(atn.ll1Table);
+		int stride = atn.ll1Table.stride;
+		byte[] seeded = atn.ll1Table.dense.clone();
+		seeded[1] = 9;
+		atn.ll1Table = new ATN.Ll1Table(seeded, 0, 2);
 
-		atn.ll1Stride = 0;
-		assertEquals(-1, ATN.denseIndexForPacked((0 << 16) + 1, atn.ll1Dense, atn.ll1Stride));
+		assertEquals(-1, ATN.denseIndexForPacked((0 << 16) + 1, atn.ll1Table));
 		atn.LL1Table.put((0 << 16) + 1, 3);
-		assertEquals(9, atn.ll1Dense[1]);
+		assertEquals(9, atn.ll1Table.dense[1]);
 
-		atn.ll1Stride = Integer.MAX_VALUE;
-		assertEquals(-1, ATN.denseIndexForPacked(2 << 16, atn.ll1Dense, atn.ll1Stride));
-		atn.ll1Stride = stride;
+		atn.ll1Table = new ATN.Ll1Table(seeded, Integer.MAX_VALUE, 2);
+		assertEquals(-1, ATN.denseIndexForPacked(2 << 16, atn.ll1Table));
+		atn.ll1Table = new ATN.Ll1Table(seeded, stride, 2);
 		atn.LL1Table.put((0 << 16) + 1, 2);
-		assertEquals(2, atn.ll1Dense[1]);
-		assertEquals(-1, ATN.denseIndexForPacked((20 << 16) + 1, atn.ll1Dense, atn.ll1Stride));
+		assertEquals(2, atn.ll1Table.dense[1]);
+		assertEquals(-1, ATN.denseIndexForPacked((20 << 16) + 1, atn.ll1Table));
 		atn.LL1Table.put((20 << 16) + 1, 8);
 		assertEquals(Integer.valueOf(8), atn.LL1Table.get((20 << 16) + 1));
 	}
@@ -47,22 +48,23 @@ public class TestCommit8de703eRound3 {
 	public void ensureLl1DenseReallocatesWhenStrideFieldIsStale() {
 		ATN atn = new ATN(ATNType.PARSER, 2);
 		atn.ensureLl1Dense(1);
-		int need = atn.ll1Dense.length;
-		atn.ll1Dense[0] = 6;
-		atn.ll1Stride = atn.ll1Stride + 7;
+		int need = atn.ll1Table.dense.length;
+		byte[] dirty = atn.ll1Table.dense.clone();
+		dirty[0] = 6;
+		atn.ll1Table = new ATN.Ll1Table(dirty, atn.ll1Table.stride + 7, 1);
 		atn.ensureLl1Dense(1);
-		assertEquals(need, atn.ll1Dense.length);
-		assertEquals(0, atn.ll1Dense[0]);
+		assertEquals(need, atn.ll1Table.dense.length);
+		assertEquals(0, atn.ll1Table.dense[0]);
 	}
 
 	@Test
 	public void viewClearWithAtnButNoDenseIsNoOp() {
 		ATN atn = new ATN(ATNType.PARSER, 2);
-		assertNull(atn.ll1Dense);
+		assertNull(atn.ll1Table);
 		atn.LL1Table.put(1, 2);
 		atn.LL1Table.clear();
 		assertTrue(atn.LL1Table.isEmpty());
-		assertNull(atn.ll1Dense);
+		assertNull(atn.ll1Table);
 	}
 
 	@Test
@@ -109,8 +111,7 @@ public class TestCommit8de703eRound3 {
 		assertNotNull(p.parse(0));
 
 		p.getInputStream().seek(0);
-		atn.ll1Dense = new byte[4];
-		atn.ll1Stride = Integer.MAX_VALUE;
+		atn.ll1Table = new ATN.Ll1Table(new byte[4], Integer.MAX_VALUE, 1);
 		java.lang.reflect.Method tryLl1 = ParserATNSimulator.class
 			.getDeclaredMethod("tryLL1Prediction", int.class, int.class);
 		tryLl1.setAccessible(true);
@@ -143,14 +144,13 @@ public class TestCommit8de703eRound3 {
 
 		sim.clearDFA();
 		atn.LL1Table.clear();
-		atn.ll1Dense = null;
+		atn.ll1Table = null;
 		p.getInputStream().seek(0);
 		p.reset();
 		assertNotNull(p.parse(0));
 
 		sim.clearDFA();
-		atn.ll1Dense = new byte[1];
-		atn.ll1Stride = Integer.MAX_VALUE;
+		atn.ll1Table = new ATN.Ll1Table(new byte[1], Integer.MAX_VALUE, 1);
 		p.getInputStream().seek(0);
 		p.reset();
 		assertNotNull(p.parse(0));

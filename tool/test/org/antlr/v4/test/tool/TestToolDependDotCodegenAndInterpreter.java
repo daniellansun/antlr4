@@ -84,6 +84,7 @@ public class TestToolDependDotCodegenAndInterpreter extends BaseTest {
 
 	@Test
 	public void codeGenPipelineAndGrammarTokenMetadata() throws Exception {
+		mkdir(tmpdir);
 		Grammar g = new Grammar(
 			"grammar P;\n" +
 			"@header { package p; }\n" +
@@ -93,6 +94,8 @@ public class TestToolDependDotCodegenAndInterpreter extends BaseTest {
 			"ID : [a-z]+ ;\n" +
 			"INT : [0-9]+ ;\n" +
 			"WS : [ \\t\\n]+ -> skip ;\n");
+		g.fileName = new File(tmpdir, "P.g4").getAbsolutePath();
+		g.tool.outputDirectory = tmpdir;
 		try {
 			if (g.atn == null) {
 				g.atn = new ParserATNFactory(g).createATN();

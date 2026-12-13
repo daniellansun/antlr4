@@ -24,7 +24,6 @@ import org.antlr.v4.runtime.misc.Nullable;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -105,15 +104,6 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	@Nullable
 	private LexerPredEdgeTable.PredTrace predTrace;
-
-	/**
-	 * Lazily allocated Verbatim++ 64-entry dead-horizon table preventing O(n^2)
-	 * maximal-munch rollback on unclosed comments/strings/literals. Remains
-	 * {@code null} on normal inputs so {@link LexerATNSimulator} adds zero
-	 * per-file allocation overhead.
-	 */
-	@Nullable
-	private DeadHorizon deadHorizon;
 
 	/**
 	 * Whether this concrete simulator class is eligible for the fast
@@ -227,13 +217,6 @@ public class LexerATNSimulator extends ATNSimulator {
 	@Deprecated
 	public static int match_calls = 0;
 
-	/**
-	 * Cached fast-string eligibility ({@code useFastExec && deadHorizon == null}),
-	 * allowing {@code CodePointLexerRunner} to gate zero-overhead BMP execution
-	 * and Verbatim++ dead-horizon fallback with a single boolean read.
-	 */
-	private boolean fastStringReady;
-
 	public LexerATNSimulator(@NotNull ATN atn) {
 		this(null, atn);
 	}
@@ -243,10 +226,8 @@ public class LexerATNSimulator extends ATNSimulator {
 		this.recog = recog;
 		Class<? extends LexerATNSimulator> actual = getClass();
 		Class<? extends LexerATNSimulator> eligible = fastDfaEligibleClass();
-		boolean fast = (actual == eligible)
+		this.useFastExec = (actual == eligible)
 			|| (eligible == LexerATNSimulator.class && hasNoHookOverrides(actual));
-		this.useFastExec = fast;
-		this.fastStringReady = fast;
 	}
 
 	/**
@@ -278,13 +259,14 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	/**
-	 * Returns {@code true} iff this simulator is eligible for the zero-overhead
-	 * BMP {@code String} fast path without an active Verbatim++ dead-horizon table.
+	 * Returns {@code true} iff this simulator is eligible for the BMP
+	 * {@code String} fast path ({@link #isFastDFAEligible()}). Never cleared by
+	 * long maximal-munch rollbacks.
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final boolean isFastStringReady() {
-		return fastStringReady;
+		return useFastExec;
 	}
 
 	/**
@@ -417,96 +399,48 @@ public class LexerATNSimulator extends ATNSimulator {
 			closureBusy.clear();
 		}
 		closureDepth = 0;
-		deadHorizon = null;
-		fastStringReady = useFastExec;
-	}
-
-	/** Lazily allocated 64-entry Verbatim++ dead-horizon cache (0 bytes on normal inputs). */
-	private static final class DeadHorizon {
-		static final int SIZE = 64;
-		static final int MASK = SIZE - 1;
-		CharStream input;
-		final int[] keys = new int[SIZE];
-		final int[] starts = new int[SIZE];
-		final int[] ends = new int[SIZE];
-		int maxEnd;
-
-		void record(CharStream in, int mode, int stateNumber, int loopStart, int loopEnd) {
-			if (stateNumber < 0 || loopEnd - loopStart < SIZE) {
-				return;
-			}
-			if (input != in) {
-				input = in;
-				maxEnd = 0;
-				Arrays.fill(keys, 0);
-			}
-			int key = ((mode << 20) ^ stateNumber) + 1;
-			if (key == 0) {
-				key = 1;
-			}
-			int slot = ((key * 0x9E3779B9) >>> 26) & MASK;
-			keys[slot] = key;
-			starts[slot] = loopStart;
-			ends[slot] = loopEnd;
-			if (loopEnd > maxEnd) {
-				maxEnd = loopEnd;
-			}
-		}
-
-		boolean contains(CharStream in, int mode, int stateNumber, int pos) {
-			if (input != in || stateNumber < 0 || pos >= maxEnd) {
-				return false;
-			}
-			int key = ((mode << 20) ^ stateNumber) + 1;
-			if (key == 0) {
-				key = 1;
-			}
-			int slot = ((key * 0x9E3779B9) >>> 26) & MASK;
-			return keys[slot] == key && pos >= starts[slot] && pos < ends[slot];
-		}
-	}
-
-	/** Returns {@code true} iff any Verbatim++ dead-horizon state has been allocated on this simulator. */
-	public final boolean hasDeadHorizonState() {
-		return deadHorizon != null;
-	}
-
-	/** Returns the maximum recorded dead-horizon end offset ({@code 0} when none). */
-	public final int getDeadHorizonMaxEnd() {
-		DeadHorizon dh = deadHorizon;
-		return dh != null ? dh.maxEnd : 0;
 	}
 
 	/**
-	 * Records a verified dead non-accept self-loop span {@code [loopStart, loopEnd)}
-	 * in mode {@code mode} for state {@code stateNumber} (Verbatim++ guard
-	 * against O(n^2) maximal-munch rollback on unclosed literals/comments).
+	 * Returns {@code false}; dead-horizon early break and table allocation are
+	 * disabled.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean hasDeadHorizonState() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code 0}; dead-horizon early break and table allocation are
+	 * disabled.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final int getDeadHorizonMaxEnd() {
+		return 0;
+	}
+
+	/**
+	 * No-op compatibility hook retained from an experimental rollback table;
+	 * dead-horizon early break is disabled because tracking non-accept
+	 * self-loops does not bound accepting-self-loop maximal-munch rollbacks and
+	 * can alter {@link Lexer#recover} offsets. Allocates no table and never
+	 * clears {@link #isFastStringReady()}.
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final void recordDeadHorizon(@NotNull CharStream input, int mode, int stateNumber, int loopStart, int loopEnd) {
-		if (stateNumber < 0 || loopEnd - loopStart < DeadHorizon.SIZE) {
-			return;
-		}
-		DeadHorizon dh = deadHorizon;
-		if (dh == null) {
-			dh = new DeadHorizon();
-			deadHorizon = dh;
-			fastStringReady = false;
-		}
-		dh.record(input, mode, stateNumber, loopStart, loopEnd);
+		// Intentionally disabled (P0.7): no table allocation, no early break, no fastStringReady clear.
 	}
 
 	/**
-	 * Returns {@code true} iff {@code (mode, stateNumber)} is known to have
-	 * executed a predicate-free non-accept self-loop covering {@code pos} that
-	 * reached dead-end without accepting any subsequent token.
+	 * Returns {@code false}; dead-horizon early break is disabled.
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final boolean isDeadHorizon(@NotNull CharStream input, int mode, int stateNumber, int pos) {
-		DeadHorizon dh = deadHorizon;
-		return dh != null && dh.contains(input, mode, stateNumber, pos);
+		return false;
 	}
 
 	protected int matchATN(@NotNull CharStream input) {

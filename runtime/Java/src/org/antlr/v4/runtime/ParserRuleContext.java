@@ -139,40 +139,64 @@ public class ParserRuleContext extends RuleContext {
 	 *  @since 4.7
 	 */
 	public <T extends ParseTree> T addAnyChild(T t) {
-		assert checkParentInvariant(t);
-
+		assertParentInvariant(t);
 		List<ParseTree> c = children;
-		if ( c==null ) {
-			children = new SmallChildList(t);
+		if (c == null) {
+			children = SmallChildList.of(t);
 		}
-		else if ( c instanceof SmallChildList ) {
+		else {
+			addAnyChildNonEmpty(c, t);
+		}
+		return t;
+	}
+
+	private void assertParentInvariant(ParseTree t) {
+		assert checkParentInvariant(t);
+	}
+
+	private void addAnyChildNonEmpty(List<ParseTree> c, ParseTree t) {
+		if (c instanceof SmallChildList) {
 			((SmallChildList) c).addFast(t);
 		}
 		else {
 			c.add(t);
 		}
-		return t;
 	}
 
 	/**
 	 * Package-private fast path used by {@link Parser#consume(Token)} when
 	 * {@link Parser#createTerminalNode} is not overridden: stores raw
 	 * {@link Token} leaves directly in {@link LazyTerminalChildList} without
-	 * eagerly allocating a {@link TerminalNodeImpl} wrapper.
+	 * eagerly allocating a {@link TerminalNodeImpl} wrapper. Kept within
+	 * HotSpot C2's 35-byte {@code MaxInlineSize} with exact-class
+	 * {@link CommonToken} guards (avoiding {@code instanceof ParseTree}
+	 * secondary-supers checks on the hot path).
 	 */
 	void addRawTokenChild(Token t) {
 		List<ParseTree> c = children;
+		if (c == null) {
+			addFirstRawTokenChild(t);
+			return;
+		}
+		addRawTokenChildNonEmpty(t, c);
+	}
+
+	private void addFirstRawTokenChild(Token t) {
 		if (t != null && t.getClass() == CommonToken.class) {
-			if (c == null) {
-				children = new LazyTerminalChildList(this, t);
-				return;
-			}
+			children = LazyTerminalChildList.of(this, t);
+			return;
+		}
+		addRawTokenChildSlow(t, null);
+	}
+
+	private void addRawTokenChildNonEmpty(Token t, List<ParseTree> c) {
+		if (t != null && t.getClass() == CommonToken.class) {
 			if (c.getClass() == LazyTerminalChildList.class) {
 				((LazyTerminalChildList) c).addFast(t);
 				return;
 			}
 			if (c.getClass() == SmallChildList.class) {
-				((SmallChildList) c).addFast(new TerminalNodeImpl(t, this));
+				children = LazyTerminalChildList.fromSmall(this, (SmallChildList) c, t);
 				return;
 			}
 		}
@@ -180,18 +204,18 @@ public class ParserRuleContext extends RuleContext {
 	}
 
 	private void addRawTokenChildSlow(Token t, List<ParseTree> c) {
-		if (t != null && t instanceof ParseTree) {
+		if (t == null || t instanceof ParseTree) {
 			addAnyChild(new TerminalNodeImpl(t, this));
 			return;
 		}
 		if (c == null) {
-			children = new LazyTerminalChildList(this, t);
+			children = LazyTerminalChildList.of(this, t);
 		}
 		else if (c.getClass() == LazyTerminalChildList.class) {
 			((LazyTerminalChildList) c).addFast(t);
 		}
 		else if (c.getClass() == SmallChildList.class) {
-			((SmallChildList) c).addFast(new TerminalNodeImpl(t, this));
+			children = LazyTerminalChildList.fromSmall(this, (SmallChildList) c, t);
 		}
 		else {
 			c.add(new TerminalNodeImpl(t, this));

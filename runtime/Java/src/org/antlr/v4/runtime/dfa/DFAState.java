@@ -119,16 +119,65 @@ public class DFAState {
 	private volatile DFAState[] asciiEdges;
 
 	/**
-	 * 128-bit bitmask of ASCII code points {@code c} ({@code 0..127}, excluding
-	 * {@code '\n'} and {@code '\r'}) whose <em>materialized</em> lexer DFA
-	 * edge targets {@code this} (self-loop). Updated under {@code this} lock
-	 * in {@link #setTarget}; a racing reader may observe a stale subset, which
-	 * is always safe because a scan simply stops earlier and falls back to the
-	 * volatile edge table. Lets warm lexing scan identifier, whitespace,
-	 * comment, and string self-loops with zero DFA edge reads.
+	 * Immutable snapshot of a lexer {@link DFAState}'s ASCII self-loop masks and
+	 * sealed-exit state, published atomically through a single {@code volatile}
+	 * reference under JLS &sect;17.5 final-field freeze semantics.
+	 *
+	 * @since 4.13.2.21
 	 */
-	private long asciiSelfLo;
-	private long asciiSelfHi;
+	public static final class AsciiSelfLoopSnapshot {
+		static final AsciiSelfLoopSnapshot EMPTY = new AsciiSelfLoopSnapshot(0L, 0L, false, 0L, 0L);
+
+		/** Low 64-bit mask of materialized ASCII self-loop edges ({@code 0..63}, excluding CR/LF). */
+		public final long lo;
+		/** High 64-bit mask of materialized ASCII self-loop edges ({@code 64..127}). */
+		public final long hi;
+		/** {@code true} iff this accept state is statically sealed against all non-self ASCII/EOF edges. */
+		public final boolean sealed;
+		/** Statically proven low ASCII self-loop mask frozen by {@link #initStaticAsciiSelfLoop}. */
+		final long staticLo;
+		/** Statically proven high ASCII self-loop mask frozen by {@link #initStaticAsciiSelfLoop}. */
+		final long staticHi;
+
+		AsciiSelfLoopSnapshot(long lo, long hi, boolean sealed, long staticLo, long staticHi) {
+			this.lo = lo;
+			this.hi = hi;
+			this.sealed = sealed;
+			this.staticLo = staticLo;
+			this.staticHi = staticHi;
+		}
+
+		/** Returns {@code true} iff at least one materialized ASCII self-loop bit is set. */
+		public boolean isActive() {
+			return (lo | hi) != 0L;
+		}
+
+		/**
+		 * Returns {@code true} iff {@code c} is {@code EOF} or an ASCII code point
+		 * on which this statically sealed accept state is proven to reach
+		 * {@code ERROR}.
+		 *
+		 * @param c the code point (or {@code EOF}) that ended a self-loop scan
+		 * @return {@code true} if the scan may stop immediately without a DFA lookup
+		 */
+		public boolean isSealedExit(int c) {
+			if (!sealed || c >= 128) {
+				return false;
+			}
+			return c < 0 || (((c < 64 ? staticLo : staticHi) >>> c) & 1L) == 0L;
+		}
+	}
+
+	/**
+	 * Atomically published snapshot of materialized ASCII self-loop masks
+	 * ({@code 0..127}, excluding {@code '\n'} and {@code '\r'}), static proof
+	 * masks, and sealed-exit flag. Written as the final store inside
+	 * {@code synchronized (this)} in {@link #setTarget} and
+	 * {@link #initStaticAsciiSelfLoop}, eliminating 32-bit long tearing and
+	 * stale-superset demotion races.
+	 */
+	@NotNull
+	private volatile AsciiSelfLoopSnapshot asciiSelfSnapshot = AsciiSelfLoopSnapshot.EMPTY;
 
 	/**
 	 * Identity-indexed lexer edges for code points outside the ASCII table, or
@@ -171,21 +220,6 @@ public class DFAState {
 
 	/** {@code true} iff {@link #acceptExecutor} is a single built-in {@code -> skip} action. */
 	private boolean singleSkipAccept;
-
-	/** {@code true} iff at least one bit is set in {@link #asciiSelfLo}/{@link #asciiSelfHi}. */
-	private boolean hasAsciiSelfLoop;
-	/** {@code true} iff this accept state is statically sealed (all non-self ASCII/EOF edges are ERROR). */
-	private boolean asciiSelfSealed;
-	/**
-	 * Statically proven ASCII self-loop masks frozen by
-	 * {@link #initStaticAsciiSelfLoop} before publication. Unlike
-	 * {@link #asciiSelfLo}/{@link #asciiSelfHi}, which track only
-	 * materialized self edges (so the DFA cache stays identical to the
-	 * reference runtime), these never change after publication and are safe
-	 * to consult from any thread without synchronization.
-	 */
-	private long staticSelfLo;
-	private long staticSelfHi;
 
 	/**
 	 * {@code true} iff this state was published as a static non-predicated lexer
@@ -407,7 +441,12 @@ public class DFAState {
 			this.singleSkipAccept = false;
 			this.acceptKind = ACCEPT_NONE;
 			this.terminalDemoted = false;
-			this.asciiSelfSealed = false;
+			synchronized (this) {
+				AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
+				if (cur.sealed) {
+					asciiSelfSnapshot = new AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.staticLo, cur.staticHi);
+				}
+			}
 			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
 		}
 	}
@@ -539,6 +578,19 @@ public class DFAState {
 	}
 
 	/**
+	 * Returns the current immutable ASCII self-loop snapshot via a single
+	 * volatile reference load. Callers scanning a self-loop load this once on
+	 * state entry and copy {@code lo}/{@code hi} into locals so zero volatile
+	 * reads occur inside the character loop.
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	public final AsciiSelfLoopSnapshot getAsciiSelfLoopSnapshot() {
+		return asciiSelfSnapshot;
+	}
+
+	/**
 	 * Returns the low 64-bit bitmask of ASCII code points {@code 0..63}
 	 * (excluding {@code '\n'} and {@code '\r'}) whose outgoing lexer edge
 	 * loops back to {@code this}.
@@ -546,7 +598,7 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final long getAsciiSelfLoopLo() {
-		return asciiSelfLo;
+		return asciiSelfSnapshot.lo;
 	}
 
 	/**
@@ -556,18 +608,17 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final long getAsciiSelfLoopHi() {
-		return asciiSelfHi;
+		return asciiSelfSnapshot.hi;
 	}
 
 	/**
-	 * Returns {@code true} when at least one ASCII self-loop bit is set in
-	 * {@code asciiSelfLo}/{@code asciiSelfHi}. Plain field read with zero
-	 * barrier overhead.
+	 * Returns {@code true} when at least one ASCII self-loop bit is set in the
+	 * current {@link AsciiSelfLoopSnapshot}.
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final boolean hasAsciiSelfLoop() {
-		return hasAsciiSelfLoop;
+		return asciiSelfSnapshot.isActive();
 	}
 
 	/**
@@ -579,24 +630,22 @@ public class DFAState {
 	 * @since 4.13.2.21
 	 */
 	public final boolean isAsciiSelfComplete() {
-		return asciiSelfSealed;
+		return asciiSelfSnapshot.sealed;
 	}
 
 	/**
 	 * Returns {@code true} iff {@code c} is {@code EOF} or an ASCII code point
 	 * on which this statically sealed accept state is proven to reach
 	 * {@code ERROR}, so a longest-match scan may stop here without consulting
-	 * the DFA. Decided solely from masks frozen before publication, so it
-	 * never depends on which self edges other threads have materialized.
+	 * the DFA. Decided solely from masks frozen in the current
+	 * {@link AsciiSelfLoopSnapshot}, so it never depends on which self edges
+	 * other threads have materialized.
 	 *
 	 * @param c the code point (or {@code EOF}) that ended a self-loop scan
 	 * @since 4.13.2.21
 	 */
 	public final boolean isSealedAsciiExit(int c) {
-		if (!asciiSelfSealed || c >= 128) {
-			return false;
-		}
-		return c < 0 || (((c < 64 ? staticSelfLo : staticSelfHi) >>> c) & 1L) == 0L;
+		return asciiSelfSnapshot.isSealedExit(c);
 	}
 
 	/**
@@ -613,9 +662,17 @@ public class DFAState {
 	 */
 	public final void initStaticAsciiSelfLoop(long lo, long hi, boolean sealed) {
 		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
-		this.staticSelfLo = cleanLo;
-		this.staticSelfHi = hi;
-		this.asciiSelfSealed = (cleanLo | hi) != 0L && sealed && isAcceptState();
+		synchronized (this) {
+			AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
+			boolean nextSealed = (cleanLo | hi) != 0L && sealed && isAcceptState()
+				&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
+			if (cur.staticLo == cleanLo && cur.staticHi == hi && cur.sealed == nextSealed) {
+				return;
+			}
+			asciiSelfSnapshot = (cur.lo == 0L && cur.hi == 0L && !nextSealed && cleanLo == 0L && hi == 0L)
+				? AsciiSelfLoopSnapshot.EMPTY
+				: new AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cleanLo, hi);
+		}
 	}
 
 	private DFAState getLexerTargetNonAscii(int symbol) {
@@ -627,6 +684,21 @@ public class DFAState {
 			return null;
 		}
 		return lookupEdge(edges, symbol);
+	}
+
+	private boolean isAsciiSelfSnapshotConsistent(int symbol, DFAState target) {
+		AsciiSelfLoopSnapshot snap = asciiSelfSnapshot;
+		if (symbol != '\n' && symbol != '\r') {
+			boolean hasBit = (((symbol < 64 ? snap.lo : snap.hi) >>> symbol) & 1L) != 0L;
+			if (hasBit != (target == this)) {
+				return false;
+			}
+		}
+		if (snap.sealed && target != ATNSimulator.ERROR
+			&& (target != this || (((symbol < 64 ? snap.staticLo : snap.staticHi) >>> symbol) & 1L) == 0L)) {
+			return false;
+		}
+		return true;
 	}
 
 	public final void setTarget(int symbol, DFAState target) {
@@ -647,7 +719,8 @@ public class DFAState {
 					}
 					else {
 						DFAState[] curAscii = asciiEdges;
-						if (curAscii != null && curAscii[symbol] == target) {
+						if (curAscii != null && curAscii[symbol] == target
+							&& isAsciiSelfSnapshotConsistent(symbol, target)) {
 							return;
 						}
 					}
@@ -674,33 +747,43 @@ public class DFAState {
 				terminalDemoted = true;
 			}
 			AbstractEdgeMap<DFAState> next = edges.put(symbol, target);
+			AsciiSelfLoopSnapshot pendingSelfSnap = null;
 			if (next.minIndex == 0 && next.maxIndex > 0xFFFF) {
 				if ((symbol & ~0x7F) == 0) {
 					// Track materialized self edges for the scan masks, and defend sealed
 					// states if a caller manually installs a conflicting non-ERROR edge.
+					AsciiSelfLoopSnapshot curSnap = asciiSelfSnapshot;
+					long newLo = curSnap.lo;
+					long newHi = curSnap.hi;
 					if (symbol != '\n' && symbol != '\r') {
 						long bit = 1L << symbol;
 						if (target == this) {
 							if (symbol < 64) {
-								asciiSelfLo |= bit;
+								newLo |= bit;
 							}
 							else {
-								asciiSelfHi |= bit;
+								newHi |= bit;
 							}
 						}
 						else {
 							if (symbol < 64) {
-								asciiSelfLo &= ~bit;
+								newLo &= ~bit;
 							}
 							else {
-								asciiSelfHi &= ~bit;
+								newHi &= ~bit;
 							}
 						}
-						hasAsciiSelfLoop = (asciiSelfLo | asciiSelfHi) != 0L;
 					}
-					if (asciiSelfSealed && target != ATNSimulator.ERROR
-						&& (target != this || (((symbol < 64 ? staticSelfLo : staticSelfHi) >>> symbol) & 1L) == 0L)) {
-						asciiSelfSealed = false;
+					boolean newSealed = curSnap.sealed;
+					if (newSealed && target != ATNSimulator.ERROR
+						&& (target != this || (((symbol < 64 ? curSnap.staticLo : curSnap.staticHi) >>> symbol) & 1L) == 0L)) {
+						newSealed = false;
+					}
+					if (newLo != curSnap.lo || newHi != curSnap.hi || newSealed != curSnap.sealed) {
+						pendingSelfSnap = (newLo == 0L && newHi == 0L && !newSealed
+							&& curSnap.staticLo == 0L && curSnap.staticHi == 0L)
+							? AsciiSelfLoopSnapshot.EMPTY
+							: new AsciiSelfLoopSnapshot(newLo, newHi, newSealed, curSnap.staticLo, curSnap.staticHi);
 					}
 					DFAState[] prev = asciiEdges;
 					if (prev != null ? prev[symbol] != target : target != null) {
@@ -761,6 +844,9 @@ public class DFAState {
 				directValues = nextDirect;
 			}
 			edges = next;
+			if (pendingSelfSnap != null) {
+				asciiSelfSnapshot = pendingSelfSnap;
+			}
 		}
 	}
 

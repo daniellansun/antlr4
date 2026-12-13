@@ -226,13 +226,14 @@ public class TestResilientErrorStrategy {
 		IntervalSet recSet = strat.getErrorRecoverySet(p1);
 		assertTrue("Unclosed '{' on root frame must add '}' to recovery set", recSet.contains(T_RBRACE));
 
-		// 2. Balanced consumeUntil skips inner '{ ; }' and deeply nested '((((((((((;))))))))))' before stopping at outer ';'
+		// 2. Balanced consumeUntil skips inner '{ ; ( ) }' and deeply nested '((((((((((;))))))))))' before stopping at outer ';'
 		List<Token> nestedTokens = new ArrayList<Token>();
 		nestedTokens.add(new CommonToken(T_BAD, "junk"));
 		nestedTokens.add(new CommonToken(T_LBRACE, "{"));
 		nestedTokens.add(new CommonToken(T_SEMI, ";")); // inner semicolon: must be skipped!
 		nestedTokens.add(new CommonToken(T_LPAREN, "("));
-		nestedTokens.add(new CommonToken(T_RBRACE, "}")); // mismatched closer unwinds to outer '{'
+		nestedTokens.add(new CommonToken(T_RPAREN, ")"));
+		nestedTokens.add(new CommonToken(T_RBRACE, "}"));
 		for (int i = 0; i < 10; i++) {
 			nestedTokens.add(new CommonToken(T_LPAREN, "(")); // grows openStack > 8
 		}
@@ -249,6 +250,343 @@ public class TestResilientErrorStrategy {
 		assertEquals(T_SEMI, p2.getInputStream().LA(1));
 		assertEquals("Must stop at the outer ';' right before 'after'",
 			T_ID, p2.getInputStream().LA(2));
+
+		// 3. P0.9: Mismatched closer '}' must NOT unwind an open '(' (top-frame-only pop; no outward search)
+		List<Token> mismatchedUnwind = Arrays.<Token>asList(
+			new CommonToken(T_LBRACE, "{"),
+			new CommonToken(T_LPAREN, "("),
+			new CommonToken(T_RBRACE, "}"), // mismatched with top '(' -> depth must remain 2!
+			new CommonToken(T_SEMI, ";"),   // still inside depth 2 -> must NOT stop here!
+			new CommonToken(T_RPAREN, ")"), // pops '(' -> depth 1
+			new CommonToken(T_RBRACE, "}"), // pops '{' -> depth 0
+			new CommonToken(T_SEMI, ";"),   // outer stop target at depth 0!
+			new CommonToken(T_ID, "done"));
+		Parser p3 = newLangParser(atn, mismatchedUnwind, new ArrayList<String>());
+		p3._ctx = new ParserRuleContext();
+		strat.consumeUntil(p3, IntervalSet.of(T_SEMI));
+		assertEquals(T_SEMI, p3.getInputStream().LA(1));
+		assertEquals("Mismatched '}' must not pop '('; must stop only at depth-0 ';' before 'done'",
+			T_ID, p3.getInputStream().LA(2));
+	}
+
+	@Test
+	public void testFindUnclosedCloserInFrameInterleavedDelimitersAndDeepNesting() {
+		ATN atn = buildLangAtn();
+		ResilientErrorStrategy strat = new ResilientErrorStrategy();
+
+		// 1. MAJOR-8: Interleaved '{' '(' ')' '(' '{' '}' has innermost unclosed opener '(' (NOT '{')
+		Parser pInterleaved = newLangParser(atn, Collections.<Token>singletonList(new CommonToken(T_BAD, "?")), new ArrayList<String>());
+		ParserRuleContext frame = new ParserRuleContext(null, -1);
+		int[] seq = new int[] { T_LBRACE, T_LPAREN, T_RPAREN, T_LPAREN, T_LBRACE, T_RBRACE };
+		String[] texts = new String[] { "{", "(", ")", "(", "{", "}" };
+		for (int i = 0; i < seq.length; i++) {
+			frame.addChild(new TerminalNodeImpl(new CommonToken(seq[i], texts[i]), frame));
+		}
+		pInterleaved._ctx = new ParserRuleContext(frame, 6);
+		IntervalSet recInterleaved = strat.getErrorRecoverySet(pInterleaved);
+		assertTrue("Interleaved '{ ( ) ( { }' must scope to innermost unclosed ')'", recInterleaved.contains(T_RPAREN));
+		assertFalse("Outer '{' must not shadow innermost unclosed ')'", recInterleaved.contains(T_RBRACE));
+
+		// 2. Deep nesting (> 8 openers) grows the local O(n) opener stack cleanly
+		Parser pDeep = newLangParser(atn, Collections.<Token>singletonList(new CommonToken(T_BAD, "?")), new ArrayList<String>());
+		ParserRuleContext deepFrame = new ParserRuleContext(null, -1);
+		for (int i = 0; i < 10; i++) {
+			deepFrame.addChild(new TerminalNodeImpl(new CommonToken(T_LPAREN, "("), deepFrame));
+		}
+		pDeep._ctx = new ParserRuleContext(deepFrame, 6);
+		IntervalSet recDeep = strat.getErrorRecoverySet(pDeep);
+		assertTrue("Deeply nested '(' frame (>8) must return ')'", recDeep.contains(T_RPAREN));
+
+		// 3. Fully balanced frame '{ ( ) }' has no unclosed closer
+		Parser pBalanced = newLangParser(atn, Collections.<Token>singletonList(new CommonToken(T_BAD, "?")), new ArrayList<String>());
+		ParserRuleContext balFrame = new ParserRuleContext(null, -1);
+		balFrame.addChild(new TerminalNodeImpl(new CommonToken(T_LBRACE, "{"), balFrame));
+		balFrame.addChild(new TerminalNodeImpl(new CommonToken(T_LPAREN, "("), balFrame));
+		balFrame.addChild(new TerminalNodeImpl(new CommonToken(T_RPAREN, ")"), balFrame));
+		balFrame.addChild(new TerminalNodeImpl(new CommonToken(T_RBRACE, "}"), balFrame));
+		pBalanced._ctx = new ParserRuleContext(balFrame, -1);
+		IntervalSet recBal = strat.getErrorRecoverySet(pBalanced);
+		assertFalse(recBal.contains(T_RBRACE));
+		assertFalse(recBal.contains(T_RPAREN));
+	}
+
+	/**
+	 * Builds the Medeiros &amp; Mascarenhas (ACM SAC 2018) grammar shape:
+	 * <pre>
+	 *   r0 (stmt): 'if' expr 'then' (expr? | expr) 'end'
+	 *   r1 (expr): ID '(' STR ')' | INT
+	 * </pre>
+	 * where {@code expr} can start with the body token ({@code ID}) and cannot
+	 * start with {@code 'then'}.
+	 */
+	private static ATN buildSacIfThenAtn(boolean nullableBody) {
+		ATN atn = new ATN(ATNType.PARSER, T_BAD);
+		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
+		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0;
+		r0Start.stopState = r0Stop;
+
+		RuleStartState r1Start = new RuleStartState(); r1Start.ruleIndex = 1;
+		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1;
+		r1Start.stopState = r1Stop;
+
+		BasicState afterIf = new BasicState(); afterIf.ruleIndex = 0;
+		BasicState afterCond = new BasicState(); afterCond.ruleIndex = 0;
+		BasicState afterThen = new BasicState(); afterThen.ruleIndex = 0;
+		BasicState afterBody = new BasicState(); afterBody.ruleIndex = 0;
+		BasicBlockStartState bodyOpt = nullableBody ? new BasicBlockStartState() : null;
+		BlockEndState bodyOptEnd = nullableBody ? new BlockEndState() : null;
+		BasicState bodyCall = nullableBody ? new BasicState() : null;
+		if (nullableBody) {
+			bodyOpt.ruleIndex = 0;
+			bodyOptEnd.ruleIndex = 0;
+			bodyOpt.endState = bodyOptEnd;
+			bodyCall.ruleIndex = 0;
+		}
+
+		BasicBlockStartState eDec = new BasicBlockStartState(); eDec.ruleIndex = 1;
+		BlockEndState eEnd = new BlockEndState(); eEnd.ruleIndex = 1; eDec.endState = eEnd;
+		BasicState eCallStart = new BasicState(); eCallStart.ruleIndex = 1;
+		BasicState eAfterId = new BasicState(); eAfterId.ruleIndex = 1;
+		BasicState eAfterLParen = new BasicState(); eAfterLParen.ruleIndex = 1;
+		BasicState eAfterStr = new BasicState(); eAfterStr.ruleIndex = 1;
+		BasicState eIntStart = new BasicState(); eIntStart.ruleIndex = 1;
+
+		List<ATNState> all = new ArrayList<ATNState>(Arrays.<ATNState>asList(
+			r0Start, r0Stop, r1Start, r1Stop,
+			afterIf, afterCond, afterThen, afterBody,
+			eDec, eEnd, eCallStart, eAfterId, eAfterLParen, eAfterStr, eIntStart));
+		if (nullableBody) {
+			all.add(bodyOpt);
+			all.add(bodyOptEnd);
+			all.add(bodyCall);
+		}
+		for (ATNState s : all) {
+			atn.addState(s);
+		}
+		atn.ruleToStartState = new RuleStartState[] { r0Start, r1Start };
+		atn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop };
+		atn.defineDecisionState(eDec);
+		if (nullableBody) {
+			atn.defineDecisionState(bodyOpt);
+		}
+
+		r0Start.addTransition(new AtomTransition(afterIf, T_IF));
+		afterIf.addTransition(new RuleTransition(r1Start, 1, 0, afterCond));
+		afterCond.addTransition(new AtomTransition(afterThen, T_THEN));
+		if (nullableBody) {
+			afterThen.addTransition(new EpsilonTransition(bodyOpt));
+			bodyOpt.addTransition(new EpsilonTransition(bodyCall));
+			bodyOpt.addTransition(new EpsilonTransition(bodyOptEnd));
+			bodyCall.addTransition(new RuleTransition(r1Start, 1, 0, bodyOptEnd));
+			bodyOptEnd.addTransition(new EpsilonTransition(afterBody));
+		}
+		else {
+			afterThen.addTransition(new RuleTransition(r1Start, 1, 0, afterBody));
+		}
+		afterBody.addTransition(new AtomTransition(r0Stop, T_END));
+
+		r1Start.addTransition(new EpsilonTransition(eDec));
+		eDec.addTransition(new EpsilonTransition(eCallStart));
+		eDec.addTransition(new EpsilonTransition(eIntStart));
+		eCallStart.addTransition(new AtomTransition(eAfterId, T_ID));
+		eAfterId.addTransition(new AtomTransition(eAfterLParen, T_LPAREN));
+		eAfterLParen.addTransition(new AtomTransition(eAfterStr, T_STR));
+		eAfterStr.addTransition(new AtomTransition(eEnd, T_RPAREN));
+		eIntStart.addTransition(new AtomTransition(eEnd, T_INT));
+		eEnd.addTransition(new EpsilonTransition(r1Stop));
+
+		atn.clearDFA();
+		atn.getStaticSummary();
+		return atn;
+	}
+
+	private static ParserRuleContext runSacParse(ATN atn, ANTLRErrorStrategy strategy, List<String> errors) {
+		List<Token> inputTokens = Arrays.<Token>asList(
+			new CommonToken(T_IF, "if"),
+			new CommonToken(T_THEN, "then"),
+			new CommonToken(T_ID, "print"),
+			new CommonToken(T_LPAREN, "("),
+			new CommonToken(T_STR, "\"that\""),
+			new CommonToken(T_RPAREN, ")"),
+			new CommonToken(T_END, "end"));
+		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(inputTokens));
+		ParserInterpreter interp = new ParserInterpreter(
+			"SacIfThen.g4", VOCAB, Arrays.asList("stmt", "expr"), atn, stream);
+		interp.setErrorHandler(strategy);
+		interp.setBuildParseTree(true);
+		interp.removeErrorListeners();
+		interp.addErrorListener(new BaseErrorListener() {
+			@Override
+			public <T extends Token> void syntaxError(Recognizer<T, ?> r, T sym, int line, int pos, String msg, RecognitionException e) {
+				errors.add(msg);
+			}
+		});
+		return interp.parse(0);
+	}
+
+	@Test
+	public void testSac2018IfThenEndRealParseOracle() {
+		List<String> rules = Arrays.asList("stmt", "expr");
+
+		// 1. Lua-exact nullable-body shape: DefaultErrorStrategy reports 2 errors
+		//    (extraneous 'then' + missing 'then' at 'end'); ResilientErrorStrategy reports 1 error.
+		ATN luaShapeAtn = buildSacIfThenAtn(true);
+		List<String> defErrors = new ArrayList<String>();
+		runSacParse(luaShapeAtn, new DefaultErrorStrategy(), defErrors);
+		assertEquals("DefaultErrorStrategy must keep reporting 2 errors: " + defErrors, 2, defErrors.size());
+		assertTrue("Expected extraneous 'then' error, got: " + defErrors.get(0),
+			defErrors.get(0).contains("extraneous input 'then'"));
+		assertTrue("Expected missing 'then' at 'end' error, got: " + defErrors.get(1),
+			defErrors.get(1).contains("missing 'then' at 'end'"));
+
+		List<String> resErrors = new ArrayList<String>();
+		ParserRuleContext resTree = runSacParse(luaShapeAtn, new ResilientErrorStrategy(), resErrors);
+		assertEquals("ResilientErrorStrategy must report exactly 1 error: " + resErrors, 1, resErrors.size());
+		for (String msg : resErrors) {
+			assertFalse("Must not report missing 'then' at 'end': " + msg,
+				msg.contains("missing 'then' at 'end'"));
+		}
+		assertEquals("Expected 5 children on stmt (if, failed cond expr, 'then', body expr, 'end'): "
+			+ resTree.toStringTree(rules), 5, resTree.getChildCount());
+		assertEquals("if", resTree.getChild(0).getText());
+		assertFalse("Body 'print' must not be parsed as the condition",
+			org.antlr.v4.runtime.tree.Trees.toStringTree(resTree.getChild(1), rules).contains("print"));
+		assertEquals("Terminal 'then' must remain between 'if' and the body", "then", resTree.getChild(2).getText());
+		String bodySubtree = org.antlr.v4.runtime.tree.Trees.toStringTree(resTree.getChild(3), rules);
+		assertTrue("Body token 'print(\"that\")' must sit on the 'then' branch: " + bodySubtree,
+			bodySubtree.contains("print") && bodySubtree.contains("\"that\""));
+		assertEquals("end", resTree.getChild(4).getText());
+
+		// 2. Strict non-nullable body shape ('if' expr 'then' expr 'end'):
+		//    ResilientErrorStrategy still reports 1 error and retains 'then' + body on the 'then' branch;
+		//    DefaultErrorStrategy still reports 2 errors.
+		ATN strictShapeAtn = buildSacIfThenAtn(false);
+		List<String> defStrictErrors = new ArrayList<String>();
+		runSacParse(strictShapeAtn, new DefaultErrorStrategy(), defStrictErrors);
+		assertEquals("DefaultErrorStrategy must report 2 errors on non-nullable shape: " + defStrictErrors,
+			2, defStrictErrors.size());
+		assertTrue(defStrictErrors.get(0).contains("extraneous input 'then'"));
+
+		List<String> resStrictErrors = new ArrayList<String>();
+		ParserRuleContext resStrictTree = runSacParse(strictShapeAtn, new ResilientErrorStrategy(), resStrictErrors);
+		assertEquals("ResilientErrorStrategy must report 1 error on non-nullable shape: " + resStrictErrors,
+			1, resStrictErrors.size());
+		assertEquals("then", resStrictTree.getChild(2).getText());
+		assertTrue(org.antlr.v4.runtime.tree.Trees.toStringTree(resStrictTree.getChild(3), rules).contains("print"));
+		assertFalse(org.antlr.v4.runtime.tree.Trees.toStringTree(resStrictTree.getChild(1), rules).contains("print"));
+	}
+
+	@Test
+	public void testNonAnchorKeywordsWhileAndReturnAreStillDeleted() {
+		final int tWhile = 1;
+		final int tReturn = 2;
+		final int tId = 3;
+		Vocabulary kwVocab = new VocabularyImpl(
+			new String[] { null, "'while'", "'return'", null },
+			new String[] { null, "WHILE", "RETURN", "ID" });
+		ATN atn = new ATN(ATNType.PARSER, tId);
+		RuleStartState start = new RuleStartState(); start.ruleIndex = 0;
+		RuleStopState stop = new RuleStopState(); stop.ruleIndex = 0;
+		start.stopState = stop;
+		BasicState matchId = new BasicState(); matchId.ruleIndex = 0;
+		atn.addState(start);
+		atn.addState(stop);
+		atn.addState(matchId);
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+		start.addTransition(new EpsilonTransition(matchId));
+		matchId.addTransition(new AtomTransition(stop, tId));
+		atn.clearDFA();
+		atn.getStaticSummary();
+
+		ResilientErrorStrategy strat = new ResilientErrorStrategy();
+		for (int kwType : new int[] { tWhile, tReturn }) {
+			String kwText = kwType == tWhile ? "while" : "return";
+			CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+				new CommonToken(kwType, kwText),
+				new CommonToken(tId, "x"))));
+			Parser p = new Parser(stream) {
+				@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "WHILE", "RETURN", "ID" }; }
+				@Override public String[] getRuleNames() { return new String[] { "r" }; }
+				@Override public Vocabulary getVocabulary() { return kwVocab; }
+				@Override public String getGrammarFileName() { return "Kw.g4"; }
+				@Override public ATN getATN() { return atn; }
+			};
+			p.setInterpreter(new ParserATNSimulator(p, atn));
+			p.removeErrorListeners();
+			p.setState(matchId.stateNumber);
+			p._ctx = new ParserRuleContext();
+			Token recovered = strat.singleTokenDeletion(p);
+			assertNotNull("Non-anchor keyword '" + kwText + "' should be deleted when LA(2) is expected", recovered);
+			assertEquals(tId, recovered.getType());
+		}
+	}
+
+	@Test
+	public void testUnmatchedCloserDeletedOnceMatchingDefaultAndMatchedCloserProtected() {
+		// P0.9: An extra unmatched ')' or '}' with no open opener on the stack is deleted once
+		// (1 error), consuming the same tokens as DefaultErrorStrategy.
+		ATN atn = buildLangAtn();
+		List<String> rules = Arrays.asList("stmt", "expr");
+		for (int closerType : new int[] { T_RPAREN, T_RBRACE }) {
+			String closerText = closerType == T_RPAREN ? ")" : "}";
+			List<Token> input = Arrays.<Token>asList(
+				new CommonToken(T_IF, "if"),
+				new CommonToken(closerType, closerText), // unmatched extra closer before condition expr
+				new CommonToken(T_ID, "cond"),
+				new CommonToken(T_THEN, "then"),
+				new CommonToken(T_INT, "1"),
+				new CommonToken(T_END, "end"));
+
+			List<String> defErrors = new ArrayList<String>();
+			CommonTokenStream defStream = new CommonTokenStream(new ListTokenSource(input));
+			ParserInterpreter defParser = new ParserInterpreter("UnmatchedCloser.g4", VOCAB, rules, atn, defStream);
+			defParser.setErrorHandler(new DefaultErrorStrategy());
+			defParser.setBuildParseTree(true);
+			defParser.removeErrorListeners();
+			defParser.addErrorListener(new BaseErrorListener() {
+				@Override
+				public <T extends Token> void syntaxError(Recognizer<T, ?> r, T sym, int line, int pos, String msg, RecognitionException e) {
+					defErrors.add(msg);
+				}
+			});
+			ParserRuleContext defTree = defParser.parse(0);
+
+			List<String> resErrors = new ArrayList<String>();
+			CommonTokenStream resStream = new CommonTokenStream(new ListTokenSource(input));
+			ParserInterpreter resParser = new ParserInterpreter("UnmatchedCloser.g4", VOCAB, rules, atn, resStream);
+			resParser.setErrorHandler(new ResilientErrorStrategy());
+			resParser.setBuildParseTree(true);
+			resParser.removeErrorListeners();
+			resParser.addErrorListener(new BaseErrorListener() {
+				@Override
+				public <T extends Token> void syntaxError(Recognizer<T, ?> r, T sym, int line, int pos, String msg, RecognitionException e) {
+					resErrors.add(msg);
+				}
+			});
+			ParserRuleContext resTree = resParser.parse(0);
+
+			assertEquals("Unmatched '" + closerText + "' must produce 1 error under DefaultErrorStrategy",
+				1, defErrors.size());
+			assertEquals("Unmatched '" + closerText + "' must produce 1 error under ResilientErrorStrategy",
+				1, resErrors.size());
+			assertEquals("Token consumption index must match DefaultErrorStrategy for unmatched '" + closerText + "'",
+				defStream.index(), resStream.index());
+			assertEquals("Parse tree must match DefaultErrorStrategy for unmatched '" + closerText + "'",
+				defTree.toStringTree(rules), resTree.toStringTree(rules));
+		}
+
+		// A closer WITH a matching unclosed opener on the active frame is still NOT deleted.
+		ResilientErrorStrategy strat = new ResilientErrorStrategy();
+		Parser matchedParen = newLangParser(atn, Arrays.<Token>asList(
+			new CommonToken(T_RPAREN, ")"),
+			new CommonToken(T_ID, "x")), new ArrayList<String>());
+		matchedParen.setState(atn.getDecisionState(1).stateNumber);
+		ParserRuleContext openParenFrame = new ParserRuleContext();
+		openParenFrame.addChild(new TerminalNodeImpl(new CommonToken(T_LPAREN, "("), openParenFrame));
+		matchedParen._ctx = new ParserRuleContext(openParenFrame, 6);
+		assertNull("Matching closer ')' with open '(' on stack must not be deleted",
+			strat.singleTokenDeletion(matchedParen));
 	}
 
 	@Test

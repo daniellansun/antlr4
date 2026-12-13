@@ -286,8 +286,8 @@ public class ParserInterpreter extends Parser {
 	 * subclass overrides (via fine-grained {@link ClassValue} hook probing,
 	 * including {@code GrammarParserInterpreter}), eliminates per-entry
 	 * {@link Tuple2} boxing on left-recursive rules, fast-forwards single-edge
-	 * epsilon chains, and enforces a CoStar active-spine cycle guard against
-	 * zero-consumption indirect left-recursion cycles.</p>
+	 * epsilon chains, and enforces a visited-rule active-spine cycle guard
+	 * against zero-consumption indirect left-recursion cycles.</p>
 	 */
 	public ParserRuleContext parse(int startRuleIndex) {
 		final ATN atn = this.atn;
@@ -314,7 +314,7 @@ public class ParserInterpreter extends Parser {
 			enterRule(rootContext, p.stateNumber, startRuleIndex);
 		}
 
-		// CoStar active-spine guard for zero-consumption indirect left-recursion cycles.
+		// Visited-rule active-spine guard for zero-consumption indirect left-recursion cycles.
 		long activeSpineLow = startRuleIndex < 64 ? (1L << startRuleIndex) : 0L;
 		BitSet activeSpineHigh = null;
 		if (startRuleIndex >= 64) {
@@ -546,12 +546,13 @@ public class ParserInterpreter extends Parser {
 
 	/**
 	 * Parses starting at {@code startRuleIndex} and evaluates the resulting
-	 * parse tree bottom-up using a CoStar++ pure functional
+	 * materialized parse tree bottom-up post-parse using
 	 * {@link PureSemanticSpec}, throwing {@link IllegalStateException} if
-	 * {@link PureSemanticSpec#validateAlt} rejects any rule node.
+	 * {@link PureSemanticSpec#validateAlt} rejects any rule node (no
+	 * speculative rollback).
 	 *
 	 * @param startRuleIndex start rule index
-	 * @param spec pure semantic evaluation and dynamic input-validation spec
+	 * @param spec post-parse semantic evaluation and validation callback
 	 * @param <V> semantic value type
 	 * @return the reduced semantic value of the start rule
 	 * @since 4.13.2.21

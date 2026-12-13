@@ -142,6 +142,9 @@ final class ParserDiagnostics {
 		if (parser._buildParseTrees) {
 			parser.addContextToParseTree();
 		}
+		else {
+			parser.clearRootLastConsumed();
+		}
 
 		if (parser._parseListeners != null) {
 			parser.triggerEnterRuleEvent();

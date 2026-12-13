@@ -256,6 +256,8 @@ public class TestGrammarHelpersAndCodegenCoverage extends BaseTest {
 		ErrorQueue eq = antlr("T.g4", false);
 		assertNotNull(eq);
 		Grammar g = new Grammar("grammar T;\n a : ID ;\n ID : [a-z]+ ;\n");
+		g.fileName = new File(tmpdir, "T.g4").getAbsolutePath();
+		g.tool.outputDirectory = tmpdir;
 		g.tool.process(g, false);
 		if (g.atn == null) {
 			return;

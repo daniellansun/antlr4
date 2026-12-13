@@ -157,12 +157,12 @@ public class TestLazyTerminalChildList {
 		owner.addRawTokenChild(t2);
 		owner.addRawTokenChild(t3);
 
-		// set() returns previously unmaterialized leaf as TerminalNodeImpl
+		// set() returns previously unmaterialized leaf as a detached (parentless) TerminalNodeImpl
 		TerminalNodeImpl replacement = new TerminalNodeImpl(new CommonToken(9, "rep"), owner);
 		ParseTree old1 = owner.children.set(1, replacement);
 		assertTrue(old1 instanceof TerminalNodeImpl);
 		assertSame(t1, ((TerminalNode) old1).getSymbol());
-		assertSame(owner, old1.getParent());
+		assertNull("set() of unmaterialized raw token must return parentless node", old1.getParent());
 		assertSame(replacement, owner.children.get(1));
 
 		// toArray() and typed toArray(T[]) materialize cleanly
@@ -174,14 +174,20 @@ public class TestLazyTerminalChildList {
 		assertEquals(4, typedArr.length);
 		assertSame(objArr[0], typedArr[0]);
 
-		// remove(index) materializes and returns removed leaf
+		// remove(index) and remove(last) return detached (parentless) TerminalNodeImpl
 		ParserRuleContext owner2 = new ParserRuleContext();
 		owner2.addRawTokenChild(t0);
 		owner2.addRawTokenChild(t1);
 		owner2.addRawTokenChild(t2);
 		ParseTree removed = owner2.children.remove(1);
 		assertSame(t1, ((TerminalNode) removed).getSymbol());
+		assertNull("remove(mid) of unmaterialized raw token must return parentless node", removed.getParent());
 		assertEquals(2, owner2.getChildCount());
+		ParseTree removedLast = owner2.children.remove(1);
+		assertSame(t2, ((TerminalNode) removedLast).getSymbol());
+		assertNull("remove(last) of unmaterialized raw token must return parentless node", removedLast.getParent());
+		assertEquals(1, owner2.getChildCount());
+		owner2.addRawTokenChild(t1);
 
 		// removeLastChild across sizes 3 -> 2 -> 1 -> 0
 		owner2.addRawTokenChild(t3);
@@ -213,10 +219,13 @@ public class TestLazyTerminalChildList {
 			// expected
 		}
 
-		// Custom token subclass + SmallChildList + ArrayList fallback paths in addRawTokenChildSlow
+		// Custom token subclass + SmallChildList conversion + ArrayList fallback paths
 		ParserRuleContext slowRuleFirst = new ParserRuleContext();
 		slowRuleFirst.addAnyChild(new CustomChildCtx(slowRuleFirst, 1));
-		slowRuleFirst.addRawTokenChild(new CustomToken(5, "ct"));
+		CustomToken customTok = new CustomToken(5, "ct");
+		slowRuleFirst.addRawTokenChild(customTok);
+		assertEquals(LazyTerminalChildList.class, slowRuleFirst.children.getClass());
+		assertSame(customTok, ((SmallChildList) slowRuleFirst.children).rawGet(1, 2));
 		assertEquals(2, slowRuleFirst.getChildCount());
 		assertEquals("ct", slowRuleFirst.getChild(1).getText());
 
@@ -225,6 +234,13 @@ public class TestLazyTerminalChildList {
 		customListOwner.addRawTokenChild(t0);
 		assertEquals(1, customListOwner.getChildCount());
 		assertSame(t0, ((TerminalNode) customListOwner.getChild(0)).getSymbol());
+
+		// Null token falls back eagerly without storing a raw null slot
+		ParserRuleContext nullTokOwner = new ParserRuleContext();
+		nullTokOwner.addRawTokenChild(null);
+		assertEquals(1, nullTokOwner.getChildCount());
+		assertTrue(nullTokOwner.getChild(0) instanceof TerminalNodeImpl);
+		assertNull(((TerminalNode) nullTokOwner.getChild(0)).getSymbol());
 	}
 
 	@Test
@@ -268,5 +284,132 @@ public class TestLazyTerminalChildList {
 		assertEquals(1, factoryCalls[0]);
 		assertEquals(1, customCtx.getChildCount());
 		assertSame(t1, ((TerminalNode) customCtx.getChild(0)).getSymbol());
+	}
+
+	@Test
+	public void testRuleChildFollowedByTerminalConvertsToLazyWithoutEagerMaterialization() {
+		// 1. expr '+' expr: rule child first locks SmallChildList, '+' converts to LazyTerminalChildList
+		ParserRuleContext expr = new ParserRuleContext();
+		CustomChildCtx lhs = new CustomChildCtx(expr, 1);
+		CustomChildCtx rhs = new CustomChildCtx(expr, 2);
+		CommonToken plus = new CommonToken(1, "+");
+
+		expr.addAnyChild(lhs);
+		assertEquals("Rule-only context must stay 24-byte SmallChildList", SmallChildList.class, expr.children.getClass());
+		expr.addRawTokenChild(plus);
+		assertEquals("First terminal after rule child must convert to LazyTerminalChildList",
+			LazyTerminalChildList.class, expr.children.getClass());
+		expr.addAnyChild(rhs);
+		assertEquals(3, expr.getChildCount());
+
+		// Slot 1 must still hold raw CommonToken without allocating TerminalNodeImpl
+		assertSame(lhs, ((SmallChildList) expr.children).rawGet(0, 3));
+		assertSame(plus, ((SmallChildList) expr.children).rawGet(1, 3));
+		assertSame(rhs, ((SmallChildList) expr.children).rawGet(2, 3));
+		assertSame(expr, lhs.getParent());
+		assertSame(expr, rhs.getParent());
+
+		// Rule-context queries must NOT materialize the raw terminal slot
+		assertEquals(Arrays.<CustomChildCtx>asList(lhs, rhs), expr.getRuleContexts(CustomChildCtx.class));
+		assertSame(plus, ((SmallChildList) expr.children).rawGet(1, 3));
+
+		// Materialization must NOT bump modCount on an active iterator
+		Iterator<ParseTree> it = expr.children.iterator();
+		assertSame(lhs, it.next());
+		ParseTree plusNode = expr.getChild(1);
+		assertTrue(plusNode instanceof TerminalNodeImpl);
+		assertSame(plus, ((TerminalNode) plusNode).getSymbol());
+		assertSame(expr, plusNode.getParent());
+		assertSame(plusNode, expr.children.get(1));
+		assertSame(plusNode, it.next());
+		assertSame(rhs, it.next());
+		assertFalse(it.hasNext());
+
+		// 2. Conversion across all prior SmallChildList sizes: s=0, s=2, s=3, and s=5 (tail growth)
+		int[] priorSizes = new int[] { 0, 2, 3, 5 };
+		for (int prior : priorSizes) {
+			ParserRuleContext parent = new ParserRuleContext();
+			if (prior == 0) {
+				parent.addAnyChild(new CustomChildCtx(parent, 1));
+				parent.removeLastChild();
+				assertEquals(SmallChildList.class, parent.children.getClass());
+			}
+			List<CustomChildCtx> rules = new ArrayList<CustomChildCtx>(prior);
+			for (int i = 0; i < prior; i++) {
+				CustomChildCtx rc = new CustomChildCtx(parent, i);
+				rules.add(rc);
+				parent.addAnyChild(rc);
+			}
+			CommonToken tok = new CommonToken(7, "op" + prior);
+			parent.addRawTokenChild(tok);
+			assertEquals(LazyTerminalChildList.class, parent.children.getClass());
+			assertEquals(prior + 1, parent.getChildCount());
+			assertSame(tok, ((SmallChildList) parent.children).rawGet(prior, prior + 1));
+			for (int i = 0; i < prior; i++) {
+				assertSame(rules.get(i), parent.getChild(i));
+			}
+			ParseTree leaf = parent.getChild(prior);
+			assertTrue(leaf instanceof TerminalNodeImpl);
+			assertSame(tok, ((TerminalNode) leaf).getSymbol());
+			assertSame(parent, leaf.getParent());
+			assertSame(leaf, parent.children.get(prior));
+		}
+
+		// 3. Listeners, error recovery, and overridden createTerminalNode stay eager after a rule child
+		final ATN atn = new ATN(ATNType.PARSER, 2);
+		CommonToken tokPlus = new CommonToken(1, "+");
+		final int[] listenerTerminals = new int[1];
+		Parser listenerParser = new Parser(new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(tokPlus)))) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "PLUS" }; }
+			@Override public String[] getRuleNames() { return new String[] { "expr" }; }
+			@Override public String getGrammarFileName() { return "Eager.g4"; }
+			@Override public ATN getATN() { return atn; }
+		};
+		listenerParser.addParseListener(new org.antlr.v4.runtime.tree.ParseTreeListener() {
+			@Override public void visitTerminal(TerminalNode node) { listenerTerminals[0]++; }
+			@Override public void visitErrorNode(org.antlr.v4.runtime.tree.ErrorNode node) { }
+			@Override public void enterEveryRule(ParserRuleContext ctx) { }
+			@Override public void exitEveryRule(ParserRuleContext ctx) { }
+		});
+		ParserRuleContext listenCtx = new ParserRuleContext();
+		listenCtx.addAnyChild(new CustomChildCtx(listenCtx, 0));
+		listenerParser._ctx = listenCtx;
+		listenerParser.consume();
+		assertEquals(1, listenerTerminals[0]);
+		assertEquals(SmallChildList.class, listenCtx.children.getClass());
+		assertTrue(((SmallChildList) listenCtx.children).rawGet(1, 2) instanceof TerminalNodeImpl);
+
+		Parser errParser = new Parser(new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(tokPlus)))) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "PLUS" }; }
+			@Override public String[] getRuleNames() { return new String[] { "expr" }; }
+			@Override public String getGrammarFileName() { return "EagerErr.g4"; }
+			@Override public ATN getATN() { return atn; }
+		};
+		ParserRuleContext errCtx = new ParserRuleContext();
+		errCtx.addAnyChild(new CustomChildCtx(errCtx, 0));
+		errParser._ctx = errCtx;
+		errParser.errorRecoveryMode = true;
+		errParser.consume();
+		assertEquals(SmallChildList.class, errCtx.children.getClass());
+		assertTrue(((SmallChildList) errCtx.children).rawGet(1, 2) instanceof ErrorNodeImpl);
+
+		// 4. copyFrom on converted LazyTerminalChildList preserves raw token and reparents error nodes
+		ParserRuleContext src = new ParserRuleContext();
+		ErrorNodeImpl err0 = new ErrorNodeImpl(new CommonToken(2, "bad0"));
+		err0.setParent(src);
+		ErrorNodeImpl err2 = new ErrorNodeImpl(new CommonToken(3, "bad2"));
+		err2.setParent(src);
+		src.addAnyChild(err0);
+		assertEquals(SmallChildList.class, src.children.getClass());
+		src.addRawTokenChild(plus);
+		assertEquals(LazyTerminalChildList.class, src.children.getClass());
+		src.addAnyChild(err2);
+		ParserRuleContext dst = new ParserRuleContext();
+		dst.copyFrom(src);
+		assertEquals(LazyTerminalChildList.class, dst.children.getClass());
+		assertSame(plus, ((SmallChildList) dst.children).rawGet(1, 3));
+		assertSame(dst, dst.getChild(1).getParent());
+		assertSame(dst, err0.getParent());
+		assertSame(dst, err2.getParent());
 	}
 }

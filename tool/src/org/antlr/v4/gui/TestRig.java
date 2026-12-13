@@ -135,7 +135,11 @@ public class TestRig {
 	}
 
 	public void process() throws Exception {
-		if (msll && grammarName != null && grammarName.endsWith(".g4")) {
+		if (msll) {
+			if (grammarName == null || !grammarName.endsWith(".g4")) {
+				System.err.println("Usage error: -msll requires a .g4 grammar file (got '" + grammarName + "').");
+				return;
+			}
 			processMsllGrammarFile();
 			return;
 		}
@@ -237,7 +241,9 @@ public class TestRig {
 			System.err.println("MSLL: trees=" + result.getTrees().size()
 				+ ", forks=" + result.getTotalForks()
 				+ ", peakStacks=" + result.getMaxActiveStacks()
-				+ ", arenaEvents=" + result.getArenaEventCount());
+				+ ", arenaEvents=" + result.getArenaEventCount()
+				+ ", success=" + result.isSuccess()
+				+ ", truncated=" + result.isTruncated());
 			for (ConflictDeathTrace trace : result.getConflictDeathTraces()) {
 				System.err.println("  " + trace);
 			}

@@ -232,4 +232,140 @@ public class TestTestRigAndInterpreterCoverage extends BaseTest {
 		}
 	}
 
+	@Test
+	public void testTestRigMsllRequiresG4ExtensionAndBypassesCompiledClassLoading() throws Exception {
+		mkdir(tmpdir);
+		writeFile(tmpdir, "MsllOk.g4",
+			"grammar MsllOk;\n" +
+			"s : ID+ ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n");
+		ErrorQueue eq = antlr("MsllOk.g4", false);
+		assertTrue("errors: " + eq.errors, eq.errors.isEmpty());
+		assertTrue(compile("MsllOkLexer.java", "MsllOkParser.java"));
+		writeFile(tmpdir, "msll-in.txt", "hello world");
+
+		// 1. Even when compiled MsllOkLexer/MsllOkParser exist on the classloader,
+		//    TestRig -msll with a non-.g4 grammar name must print a usage error and NOT load compiled classes.
+		URLClassLoader cl = new URLClassLoader(new URL[] { new File(tmpdir).toURI().toURL() },
+			Thread.currentThread().getContextClassLoader());
+		ClassLoader prev = Thread.currentThread().getContextClassLoader();
+		Thread.currentThread().setContextClassLoader(cl);
+		PrintStream oldErr = System.err;
+		PrintStream oldOut = System.out;
+		ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+		ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+		try {
+			System.setOut(new PrintStream(outBuf));
+			System.setErr(new PrintStream(errBuf));
+			TestRig badRig = new TestRig(new String[] {
+				"MsllOk", "s", "-msll", "-tree",
+				new File(tmpdir, "msll-in.txt").getAbsolutePath()
+			});
+			badRig.process();
+		}
+		finally {
+			Thread.currentThread().setContextClassLoader(prev);
+			System.setOut(oldOut);
+			System.setErr(oldErr);
+			cl.close();
+		}
+		String badOut = outBuf.toString();
+		String badErr = errBuf.toString();
+		assertTrue("Expected empty stdout when -msll rejects non-.g4 arg, got: " + badOut, badOut.isEmpty());
+		assertTrue("Expected usage error mentioning .g4 on stderr, got: " + badErr,
+			badErr.contains("Usage error") && badErr.contains(".g4"));
+		assertFalse("Must not attempt to load compiled classes: " + badErr, badErr.contains("Can't load"));
+
+		// 2. TestRig -msll on a valid .g4 file executes MSLLParserInterpreter directly and prints success/truncated.
+		outBuf.reset();
+		errBuf.reset();
+		try {
+			System.setOut(new PrintStream(outBuf));
+			System.setErr(new PrintStream(errBuf));
+			TestRig okRig = new TestRig(new String[] {
+				new File(tmpdir, "MsllOk.g4").getAbsolutePath(), "s",
+				"-msll", "-tree", "-diagnostics",
+				new File(tmpdir, "msll-in.txt").getAbsolutePath()
+			});
+			okRig.process();
+		}
+		finally {
+			System.setOut(oldOut);
+			System.setErr(oldErr);
+		}
+		String okOut = outBuf.toString();
+		String okErr = errBuf.toString();
+		assertTrue("Expected parsed tree in stdout: " + okOut, okOut.contains("(s hello world)"));
+		assertTrue("Expected MSLL diagnostics with success=true, truncated=false: " + okErr,
+			okErr.contains("MSLL: trees=1") && okErr.contains("success=true") && okErr.contains("truncated=false"));
+
+		// 3. TestRig -msll on a .g4 with a semantic predicate refuses to start and reports the reason.
+		writeFile(tmpdir, "MsllPred.g4",
+			"grammar MsllPred;\n" +
+			"s : {true}? ID | ID ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n");
+		writeFile(tmpdir, "pred-in.txt", "hello");
+		outBuf.reset();
+		errBuf.reset();
+		try {
+			System.setOut(new PrintStream(outBuf));
+			System.setErr(new PrintStream(errBuf));
+			TestRig predRig = new TestRig(new String[] {
+				new File(tmpdir, "MsllPred.g4").getAbsolutePath(), "s",
+				"-msll", "-tree", "-diagnostics",
+				new File(tmpdir, "pred-in.txt").getAbsolutePath()
+			});
+			predRig.process();
+		}
+		finally {
+			System.setOut(oldOut);
+			System.setErr(oldErr);
+		}
+		String predErr = errBuf.toString();
+		assertTrue("Expected predicate refusal diagnostics: " + predErr,
+			predErr.contains("MSLL: trees=0")
+			&& predErr.contains("success=false")
+			&& predErr.contains("semantic predicate not supported"));
+	}
+
+	@Test
+	public void testGrammarParserInterpreterPreservesOuterAltNumOnLeftRecursion() throws Exception {
+		LexerGrammar lg = new LexerGrammar(
+			"lexer grammar LRAltLex;\n" +
+			"MULT : '*' ;\n" +
+			"PLUS : '+' ;\n" +
+			"INT : [0-9]+ ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n");
+		Grammar g = new Grammar(
+			"parser grammar LRAlt;\n" +
+			"e : e MULT e\n" +
+			"  | e PLUS e\n" +
+			"  | INT\n" +
+			"  | ID\n" +
+			"  ;\n",
+			lg);
+		LexerInterpreter lex = lg.createLexerInterpreter(CharStreams.fromString("1 + 2 * a"));
+		CommonTokenStream tokens = new CommonTokenStream(lex);
+		GrammarParserInterpreter gpi = g.createGrammarParserInterpreter(tokens);
+		gpi.setBuildParseTree(true);
+		org.antlr.v4.runtime.ParserRuleContext root = gpi.parse(g.getRule("e").index);
+		assertEquals("(e:2 (e:3 1) + (e:1 (e:3 2) * (e:4 a)))", root.toStringTree(Arrays.asList(g.getRuleNames())));
+		assertTrue(root instanceof org.antlr.v4.tool.GrammarInterpreterRuleContext);
+		org.antlr.v4.tool.GrammarInterpreterRuleContext rootCtx =
+			(org.antlr.v4.tool.GrammarInterpreterRuleContext) root;
+		assertEquals("Outer '+' alt must be 2", 2, rootCtx.getOuterAltNum());
+		org.antlr.v4.tool.GrammarInterpreterRuleContext leftCtx =
+			(org.antlr.v4.tool.GrammarInterpreterRuleContext) rootCtx.getChild(0);
+		assertEquals("Primary INT alt must be 3", 3, leftCtx.getOuterAltNum());
+		org.antlr.v4.tool.GrammarInterpreterRuleContext rightCtx =
+			(org.antlr.v4.tool.GrammarInterpreterRuleContext) rootCtx.getChild(2);
+		assertEquals("Recursive '*' alt must be 1", 1, rightCtx.getOuterAltNum());
+		org.antlr.v4.tool.GrammarInterpreterRuleContext rhsLeaf =
+			(org.antlr.v4.tool.GrammarInterpreterRuleContext) rightCtx.getChild(2);
+		assertEquals("Primary ID alt must be 4", 4, rhsLeaf.getOuterAltNum());
+	}
+
 }

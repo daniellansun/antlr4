@@ -1442,7 +1442,7 @@ public class Grammar implements AttributeResolver {
 
 	/**
 	 * Creates an arena-backed multi-stack {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter}
-	 * for interactive grammar debugging without offline code generation.
+	 * for opt-in interactive grammar debugging without offline code generation.
 	 *
 	 * @since 4.13.2.21
 	 */

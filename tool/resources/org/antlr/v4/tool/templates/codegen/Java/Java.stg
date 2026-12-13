@@ -283,6 +283,16 @@ case <f.ruleIndex>:
 	}
 	<sempredFuncs.values; separator="\n">
 <endif>
+<if(parser.allowListedSempredTexts)>
+
+	@Override
+	public String getSempredText(int ruleIndex, int predIndex) {
+		switch (predIndex) {
+		<parser.allowListedSempredTexts:{e | case <e.predIndex>: return ruleIndex == <e.ruleIndex> ? <e.textLiteral> : null;}; separator="\n">
+		}
+		return null;
+	}
+<endif>
 
 	<atn>
 }
@@ -1062,7 +1072,7 @@ InvokeRule(r, argExprsChunks) ::= <<
 >>
 
 MatchToken(m) ::= <<
-<if(m.verifiedLL1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_consume(<m.stateNumber>);<elseif(parser.fusedStateMatch)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(m.isEOF)>_matchEOF(<m.stateNumber>)<else>_match(<m.stateNumber>, <m.name>)<endif>;<else>setState(<m.stateNumber>);
+<if(m.verifiedLL1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_consumeVerified(<m.stateNumber>, <m.name>);<elseif(parser.fusedStateMatch)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(m.isEOF)>_matchEOF(<m.stateNumber>)<else>_match(<m.stateNumber>, <m.name>)<endif>;<else>setState(<m.stateNumber>);
 <if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(m.isEOF)>_matchEOF()<else>_match(<m.name>)<endif>;<endif>
 >>
 

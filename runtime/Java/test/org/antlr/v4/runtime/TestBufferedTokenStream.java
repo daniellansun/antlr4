@@ -81,8 +81,10 @@ public class TestBufferedTokenStream {
 		BufferedTokenStream tokens = stream(tok(1, "x"), tok(2, "y"), tok(3, "z"));
 		tokens.LT(1);
 		tokens.seek(1);
+		assertNull(tokens.cachedLT1());
 		tokens.seek(0);
-		assertEquals("x", tokens.cachedLT1().getText());
+		assertNull("seek to a different index must clear cachedLT1 without materializing", tokens.cachedLT1());
+		assertEquals("x", tokens.LT(1).getText());
 		tokens.clearCachedLT1();
 		assertNull(tokens.cachedLT1());
 		tokens.consume();

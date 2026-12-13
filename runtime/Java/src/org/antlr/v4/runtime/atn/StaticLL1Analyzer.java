@@ -76,11 +76,12 @@ final class StaticLL1Analyzer {
 		if (maxTok < 0) {
 			return null;
 		}
+		final int epoch = atn.structuralEpoch();
 		final ATNState[] states = snapshotStates(atn);
 		if (states.length == 0) {
 			return null;
 		}
-		return new StaticLL1Analyzer(states, maxTok).build(atn, ruleStarts, ruleStops);
+		return new StaticLL1Analyzer(states, maxTok).build(atn, ruleStarts, ruleStops, epoch);
 	}
 
 	/**
@@ -109,7 +110,7 @@ final class StaticLL1Analyzer {
 		new StaticLL1Analyzer(states, maxTok).runSeedOnly(atn, ruleStarts, ruleStops, dense, stride);
 	}
 
-	private ATNStaticSummary build(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops) {
+	private ATNStaticSummary build(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops, int structuralEpoch) {
 		final int nRules = ruleStarts.length;
 		final int nDecs = atn.decisionToState.size();
 		final int nStates = states.length;
@@ -159,7 +160,7 @@ final class StaticLL1Analyzer {
 			: null;
 
 		return new ATNStaticSummary(
-			maxTok, eofBit, words, nStates, nRules, nullableCount,
+			structuralEpoch, maxTok, eofBit, words, nStates, nRules, nullableCount,
 			stride, ll1Rows, stateNextBits, firstOver, followOver, nullOver,
 			ll1Template, precTemplates);
 	}
@@ -292,9 +293,22 @@ final class StaticLL1Analyzer {
 						}
 					}
 				}
-				// Vermillion negative Reject certificate (0xFF): when no alternative can
-				// reach RuleStopState (non-nullable decision) and no alternative accepts tok.
-				if (emitNegativeCertificates && !isPrecDfa && !anyNullable) {
+				// Vermillion negative Reject certificate (0xFF), strictly from the
+				// over-approximation (uBuf / once, seeAll == true with predicates
+				// traversed as epsilon):
+				// - !isPrecDfa: never emit on precedence decisions;
+				// - nAlts > 1: a 1-alt decision accepts unconditionally in s0
+				//   without throwing NoViableAltException;
+				// - !anyNullable: when any alternative reaches RuleStopState,
+				//   ParserATNSimulator.handleNoViableAlt sees outerCount > 0 and
+				//   returns minAlt instead of throwing NoViableAltException, so
+				//   0xFF disagrees with full adaptivePredict (intra-rule nullable
+				//   subrules like `(A | ) B`, `A? B`, `A* B` do not reach
+				//   RuleStopState, so they have anyNullable == false and validly
+				//   emit 0xFF here);
+				// - Token.EOF is never written (tok >= MIN_USER_TOKEN_TYPE);
+				//   ll1Stride remains maxTokenType + 1.
+				if (emitNegativeCertificates && !isPrecDfa && !anyNullable && nAlts > 1) {
 					long impossible = ~once;
 					if (w == 0) {
 						impossible &= ~1L; // skip bit 0 (INVALID_TYPE / EPSILON)
@@ -567,12 +581,13 @@ final class StaticLL1Analyzer {
 					}
 				}
 				else if (t instanceof AbstractPredicateTransition) {
-					boolean traverse = seeAll;
-					if (!traverse && depthKind != DEPTH_ZERO) {
-						traverse = (t instanceof PrecedencePredicateTransition)
-							|| (t instanceof PredicateTransition && ((PredicateTransition) t).isCtxDependent);
-					}
-					if (traverse) {
+					// P0.1: under-approximation (seeAll == false) never traverses any
+					// semantic or precedence predicate at DEPTH_ZERO, DEPTH_CALLEE, or
+					// DEPTH_CALLER (the sole exception is the depth-0 precedence-table
+					// arm above). Over-approximation (seeAll == true) keeps assuming
+					// predicates true so stateNextBits / syncCore / isExpectedToken
+					// remain unchanged.
+					if (seeAll) {
 						sp = pushTarget(t.target, curStamp, sp);
 					}
 				}

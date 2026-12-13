@@ -615,4 +615,225 @@ public class TestCodePointLexerRunner {
 		idState.setTarget('[', org.antlr.v4.runtime.atn.ATNSimulator.ERROR);
 		assertTrue("ID state must keep asciiSelfComplete=true after installing ERROR edge", idState.isAsciiSelfComplete());
 	}
+
+	@Test
+	public void testAsciiSelfLoopSnapshotConcurrentDemotionMatchesSingleThreaded() throws Exception {
+		// ID : [a-z0-9]+ (self-loops in both lo [0-9] and hi [a-z]) ; ALT : '!' ;
+		final ATN atn = new ATN(ATNType.LEXER, 2);
+		TokensStartState modeStart = new TokensStartState();
+		atn.addState(modeStart);
+		atn.modeToStartState.add(modeStart);
+
+		RuleStartState idStart = new RuleStartState(); idStart.ruleIndex = 0;
+		RuleStopState idStop = new RuleStopState(); idStop.ruleIndex = 0;
+		idStart.stopState = idStop;
+		BasicState idLoop = new BasicState(); idLoop.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { idStart, idLoop, idStop }) {
+			atn.addState(st);
+		}
+		IntervalSet idChars = new IntervalSet();
+		idChars.add('a', 'z');
+		idChars.add('0', '9');
+		modeStart.addTransition(new EpsilonTransition(idStart));
+		idStart.addTransition(new SetTransition(idLoop, idChars));
+		idLoop.addTransition(new SetTransition(idLoop, idChars));
+		idLoop.addTransition(new EpsilonTransition(idStop));
+
+		RuleStartState altStart = new RuleStartState(); altStart.ruleIndex = 1;
+		RuleStopState altStop = new RuleStopState(); altStop.ruleIndex = 1;
+		altStart.stopState = altStop;
+		atn.addState(altStart);
+		atn.addState(altStop);
+		modeStart.addTransition(new EpsilonTransition(altStart));
+		altStart.addTransition(new AtomTransition(altStop, '!'));
+
+		atn.ruleToStartState = new RuleStartState[] { idStart, altStart };
+		atn.ruleToStopState = new RuleStopState[] { idStop, altStop };
+		atn.ruleToTokenType = new int[] { 1, 2 };
+		atn.lexerActions = new LexerAction[0];
+		atn.modeToDFA = new DFA[] { new DFA(modeStart) };
+
+		// Warm DFA so idState has materialized self-loops on both 'a' (hi) and '0' (lo)
+		Lexer warm = new Lexer(CharStreams.fromString("aa00!")) {
+			{ _interp = new LexerATNSimulator(this, atn); }
+			@Override public String[] getRuleNames() { return new String[] { "ID", "ALT" }; }
+			@Override public String getGrammarFileName() { return "Demote.g4"; }
+			@Override public ATN getATN() { return atn; }
+		};
+		while (warm.nextToken().getType() != Token.EOF) { }
+
+		final DFAState ds0 = atn.modeToDFA[0].s0.get();
+		final DFAState idState = ds0.getLexerTarget('a');
+		final DFAState altState = ds0.getLexerTarget('!');
+		assertNotNull(idState);
+		assertNotNull(altState);
+		assertTrue(idState.hasAsciiSelfLoop());
+		assertTrue(idState.getAsciiSelfLoopSnapshot().isActive());
+		assertTrue(idState.isAsciiSelfComplete());
+
+		// Part A: Two-thread demotion oracle across execString and execBuffered for both hi ('a') and lo ('0').
+		// After writer finishes setTarget(demoted, altState), reader must never skip demoted via stale self-loop mask.
+		final int cycles = 120;
+		for (int c = 0; c < cycles; c++) {
+			final char demoted = (c & 1) == 0 ? 'a' : '0';
+			final String sample = demoted == 'a' ? "aaaa" : "0000";
+			final boolean useBuffered = (c & 2) != 0;
+
+			// Restore self-loop before this cycle's demotion; on every 3rd cycle clear the
+			// opposite half first so demoting `demoted` drops (lo | hi) all the way to 0L.
+			if (c % 3 == 2) {
+				idState.setTarget(demoted == 'a' ? '0' : 'a', altState);
+				idState.setTarget(demoted, idState);
+			}
+			else {
+				idState.setTarget('a', idState);
+				idState.setTarget('0', idState);
+			}
+
+			final java.util.concurrent.CountDownLatch demotedLatch = new java.util.concurrent.CountDownLatch(1);
+			final java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+
+			Thread writer = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					idState.setTarget(demoted, altState);
+					demotedLatch.countDown();
+				}
+			});
+			Thread reader = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						demotedLatch.await();
+						CodePointCharStream cs = useBuffered
+							? CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(
+								java.nio.ByteBuffer.wrap(sample.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1))))
+							: CharStreams.fromString(sample);
+						Lexer rx = new Lexer(cs) {
+							{ _interp = new LexerATNSimulator(this, atn); }
+							@Override public String[] getRuleNames() { return new String[] { "ID", "ALT" }; }
+							@Override public String getGrammarFileName() { return "Demote.g4"; }
+							@Override public ATN getATN() { return atn; }
+						};
+						Token t1 = rx.nextToken();
+						Token t2 = rx.nextToken();
+						Token t3 = rx.nextToken();
+						// First char enters idState; second char takes demoted edge -> altState (type 2, ACCEPT_TERMINAL).
+						assertEquals("Reader must observe demoted edge on first token", 2, t1.getType());
+						assertEquals(sample.substring(0, 2), t1.getText());
+						assertEquals("Reader must observe demoted edge on second token", 2, t2.getType());
+						assertEquals(sample.substring(2, 4), t2.getText());
+						assertEquals(Token.EOF, t3.getType());
+					}
+					catch (Throwable t) {
+						failure.set(t);
+					}
+				}
+			});
+			reader.start();
+			writer.start();
+			writer.join(5000);
+			reader.join(5000);
+			if (failure.get() != null) {
+				throw new AssertionError("Concurrent demotion failed on cycle " + c, failure.get());
+			}
+		}
+
+		// Part B: Unsynchronized concurrent writer/reader hammer checking atomic snapshot invariants
+		final java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
+		final java.util.concurrent.atomic.AtomicReference<Throwable> hammerErr = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+		Thread hammerWriter = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				for (int i = 0; i < 2000; i++) {
+					idState.setTarget('a', idState);
+					idState.setTarget('0', idState);
+					idState.setTarget('a', altState);
+					idState.setTarget('0', altState);
+					idState.setTarget('a', null);
+				}
+				running.set(false);
+			}
+		});
+		Thread hammerReader = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					while (running.get()) {
+						DFAState.AsciiSelfLoopSnapshot snap = idState.getAsciiSelfLoopSnapshot();
+						assertEquals(snap.isActive(), (snap.lo | snap.hi) != 0L);
+						assertEquals(0L, snap.lo & ((1L << '\n') | (1L << '\r')));
+						if (snap.sealed) {
+							assertTrue(snap.isSealedExit(' '));
+							assertTrue(snap.isSealedExit(IntStream.EOF));
+						}
+					}
+				}
+				catch (Throwable t) {
+					hammerErr.set(t);
+				}
+			}
+		});
+		hammerReader.start();
+		hammerWriter.start();
+		hammerWriter.join(5000);
+		hammerReader.join(5000);
+		if (hammerErr.get() != null) {
+			throw new AssertionError("Snapshot invariant violated under concurrent mutation", hammerErr.get());
+		}
+	}
+
+	@Test
+	public void testAsciiSelfLoopSnapshotLifecycleAndUnsealEdges() {
+		org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState> emptyLex =
+			new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(0, Character.MAX_CODE_POINT);
+		org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState> emptyCtx =
+			new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(-1, 8);
+		DFAState st = new DFAState(emptyLex, emptyCtx, new org.antlr.v4.runtime.atn.ATNConfigSet());
+		DFAState other = new DFAState(emptyLex, emptyCtx, new org.antlr.v4.runtime.atn.ATNConfigSet());
+
+		st.setAcceptState(new AcceptStateInfo(1, null));
+		long aBit = 1L << ('a' - 64);
+		long zeroBit = 1L << '0';
+		st.initStaticAsciiSelfLoop(zeroBit | (1L << '\n') | (1L << '\r'), aBit, true);
+		assertTrue(st.isAsciiSelfComplete());
+		assertTrue(st.isSealedAsciiExit(' '));
+		assertFalse(st.isSealedAsciiExit('0'));
+		assertFalse(st.isSealedAsciiExit('a'));
+		assertFalse(st.hasAsciiSelfLoop());
+
+		// Materialize both lo and hi self-loops, then hit fast-path idempotent setTarget
+		st.setTarget('0', st);
+		st.setTarget('a', st);
+		st.setTarget('0', st);
+		st.setTarget('a', st);
+		assertEquals(zeroBit, st.getAsciiSelfLoopLo());
+		assertEquals(aBit, st.getAsciiSelfLoopHi());
+		assertTrue(st.hasAsciiSelfLoop());
+		assertTrue(st.isAsciiSelfComplete());
+
+		// Clearing acceptState unseals snapshot while keeping materialized masks intact
+		st.setAcceptState(null);
+		assertFalse(st.isAsciiSelfComplete());
+		assertFalse(st.isSealedAsciiExit(' '));
+		assertEquals(zeroBit, st.getAsciiSelfLoopLo());
+		assertEquals(aBit, st.getAsciiSelfLoopHi());
+
+		// Re-accept and re-init static masks (idempotent repeat + newline non-ERROR edge unseals)
+		st.setAcceptState(new AcceptStateInfo(1, null));
+		st.initStaticAsciiSelfLoop(zeroBit, aBit, true);
+		st.initStaticAsciiSelfLoop(zeroBit, aBit, true);
+		assertTrue(st.isAsciiSelfComplete());
+		st.setTarget('\n', other);
+		assertFalse("Non-ERROR edge on '\\n' must unseal snapshot", st.isAsciiSelfComplete());
+
+		// Clearing all self-loops and static masks reverts cleanly to inactive snapshot
+		st.setTarget('0', null);
+		st.setTarget('a', other);
+		assertFalse(st.hasAsciiSelfLoop());
+		assertEquals(0L, st.getAsciiSelfLoopLo());
+		assertEquals(0L, st.getAsciiSelfLoopHi());
+		st.initStaticAsciiSelfLoop(0L, 0L, false);
+		assertFalse(st.isAsciiSelfComplete());
+	}
 }

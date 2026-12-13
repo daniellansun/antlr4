@@ -544,6 +544,8 @@ public class TestToolModuleApiAndGuiCoverage extends BaseTest {
 		antlr("CG.g4", false, "-listener", "-visitor");
 
 		Grammar g = new Grammar("grammar T;\n a : 'x' | . | ID+ | ID* | ID? ;\n ID:[a-z]+;\n");
+		g.fileName = new java.io.File(tmpdir, "T.g4").getAbsolutePath();
+		g.tool.outputDirectory = tmpdir;
 		g.tool.process(g, false);
 		try {
 			CodeGenPipeline pipe = new CodeGenPipeline(g);

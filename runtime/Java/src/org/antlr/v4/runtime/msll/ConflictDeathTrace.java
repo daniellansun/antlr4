@@ -11,8 +11,10 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 /**
- * Immutable diagnostic record describing why a forked candidate stack died
- * during {@link MSLLParserInterpreter} multi-stack execution.
+ * Immutable diagnostic record describing why a candidate stack died (or why
+ * parsing was refused) during {@link MSLLParserInterpreter} execution,
+ * including both forked decision branches and unforked root failures
+ * ({@code decision == -1}).
  *
  * @since 4.13.2.21
  */
@@ -44,22 +46,22 @@ public final class ConflictDeathTrace {
 		this.reason = reason;
 	}
 
-	/** Decision number where the pruned branch forked. */
+	/** Decision number where the pruned branch forked, or {@code -1} for an unforked root failure or upfront refusal. */
 	public int getDecision() {
 		return decision;
 	}
 
-	/** Enclosing rule index of the decision where the branch forked. */
+	/** Enclosing rule index of the decision where the branch forked (or start rule index on unforked root failure). */
 	public int getRuleIndex() {
 		return ruleIndex;
 	}
 
-	/** 0-based on-channel token step index where the branch forked. */
+	/** 0-based on-channel token step index where the branch forked (or {@code -1} for an unforked root failure). */
 	public int getForkTokenIndex() {
 		return forkTokenIndex;
 	}
 
-	/** 1-based alternative chosen when this branch forked. */
+	/** 1-based alternative chosen when this branch forked (or {@code 0} for an unforked root failure). */
 	public int getAlt() {
 		return alt;
 	}

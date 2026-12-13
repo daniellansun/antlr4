@@ -411,6 +411,10 @@ public class Tool {
 		AnalysisPipeline anal = new AnalysisPipeline(g);
 		anal.process();
 
+		if ( !g.isLexer() && g.tool.getNumErrors()==prevErrors ) {
+			org.antlr.v4.semantics.PredicatePurityAnalyzer.check(g);
+		}
+
 		//if ( generate_DFA_dot ) generateDFAs(g);
 
 		if ( g.tool.getNumErrors()>prevErrors ) return;

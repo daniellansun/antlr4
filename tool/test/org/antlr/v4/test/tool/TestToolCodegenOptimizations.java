@@ -6,6 +6,8 @@
 
 package org.antlr.v4.test.tool;
 
+import org.antlr.runtime.ANTLRStringStream;
+import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.OutputModelController;
 import org.antlr.v4.codegen.ParserFactory;
@@ -14,10 +16,27 @@ import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
 import org.antlr.v4.codegen.model.ParserFile;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.decl.CodeBlock;
+import org.antlr.v4.codegen.target.JavaTarget;
+import org.antlr.v4.runtime.BaseErrorListener;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.DefaultErrorStrategy;
+import org.antlr.v4.runtime.InputMismatchException;
+import org.antlr.v4.runtime.Lexer;
+import org.antlr.v4.runtime.Parser;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RecognitionException;
+import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.ast.GrammarAST;
+import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.junit.Test;
 
+import java.lang.reflect.Constructor;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -82,7 +101,7 @@ public class TestToolCodegenOptimizations extends BaseTest {
 		assertTrue(normCode.contains("_matchSetEOF("));
 		assertTrue(normCode.contains("_recover(_localctx, re);"));
 		assertTrue(normCode.contains("_syncLa("));
-		assertTrue(normCode.contains("_consume("));
+		assertTrue(normCode.contains("_consumeVerified("));
 		assertTrue(normCode.contains("_syncPredict("));
 
 		// force_atn disables _matchStar / _matchStarPredict
@@ -473,5 +492,326 @@ public class TestToolCodegenOptimizations extends BaseTest {
 			String out = execParser(name + ".g4", grammar, name + "Parser", name + "Lexer", "s", "a b a", false);
 			assertEquals("RECOG_OK:true:2\nCANCEL_OK:true:2\n", out);
 		}
+	}
+
+	private static final class ParseOutcome {
+		final int errorCount;
+		final List<String> exceptionClasses;
+		final String ctxExceptionClass;
+		final List<String> messages;
+		final int startIndex;
+		final int startType;
+		final int stopIndex;
+		final int stopType;
+
+		ParseOutcome(int errorCount,
+					 List<String> exceptionClasses,
+					 String ctxExceptionClass,
+					 List<String> messages,
+					 int startIndex,
+					 int startType,
+					 int stopIndex,
+					 int stopType) {
+			this.errorCount = errorCount;
+			this.exceptionClasses = exceptionClasses;
+			this.ctxExceptionClass = ctxExceptionClass;
+			this.messages = messages;
+			this.startIndex = startIndex;
+			this.startType = startType;
+			this.stopIndex = stopIndex;
+			this.stopType = stopType;
+		}
+
+		void assertMatches(String label, ParseOutcome expected) {
+			assertEquals(label + " errorCount", expected.errorCount, errorCount);
+			assertEquals(label + " exceptionClasses", expected.exceptionClasses, exceptionClasses);
+			assertEquals(label + " ctxExceptionClass", expected.ctxExceptionClass, ctxExceptionClass);
+			assertEquals(label + " messages", expected.messages, messages);
+			assertEquals(label + " startIndex", expected.startIndex, startIndex);
+			assertEquals(label + " startType", expected.startType, startType);
+			assertEquals(label + " stopIndex", expected.stopIndex, stopIndex);
+			assertEquals(label + " stopType", expected.stopType, stopType);
+		}
+	}
+
+	private String compileCustomParser(String grammarName,
+									   String grammarText,
+									   boolean forceAtn,
+									   final boolean verifiedLl1,
+									   final boolean deferredSync) throws Exception {
+		mkdir(tmpdir);
+		Tool tool = new Tool();
+		tool.force_atn = forceAtn;
+		tool.gen_listener = false;
+		tool.gen_visitor = false;
+		GrammarRootAST root = tool.parse(grammarName + ".g4", new ANTLRStringStream(grammarText));
+		assertNotNull("Grammar failed to parse: " + grammarName, root);
+		Grammar g = tool.createGrammar(root);
+		g.fileName = grammarName + ".g4";
+		tool.process(g, false);
+		assertEquals("Unexpected tool errors for " + grammarName, 0, tool.getNumErrors());
+
+		String lexerCode = new CodeGenerator(g.getImplicitLexer()).generateLexer().render();
+		CodeGenerator parserGen = new CodeGenerator(g) {
+			private Target custom;
+			@Override
+			public Target getTarget() {
+				if (custom == null) {
+					custom = new JavaTarget(this) {
+						@Override public boolean supportsVerifiedLL1Consume() { return verifiedLl1; }
+						@Override public boolean supportsDeferredChoiceSync() { return deferredSync; }
+					};
+				}
+				return custom;
+			}
+		};
+		String parserCode = parserGen.generateParser().render();
+		writeFile(tmpdir, grammarName + "Lexer.java", lexerCode);
+		writeFile(tmpdir, grammarName + "Parser.java", parserCode);
+		assertTrue("Compilation failed for " + grammarName,
+			compile(grammarName + "Lexer.java", grammarName + "Parser.java"));
+		return parserCode;
+	}
+
+	private ParseOutcome runCompiledRule(String grammarName,
+										 String startRule,
+										 String input,
+										 org.antlr.v4.runtime.ANTLRErrorStrategy customStrategy) throws Exception {
+		Class<? extends Lexer> lexCls = loadLexerClassFromTempDir(grammarName + "Lexer");
+		Class<? extends Parser> parCls = loadParserClassFromTempDir(grammarName + "Parser");
+		Lexer lexer = lexCls.getConstructor(org.antlr.v4.runtime.CharStream.class).newInstance(CharStreams.fromString(input));
+		CommonTokenStream tokens = new CommonTokenStream(lexer);
+		Parser parser = parCls.getConstructor(TokenStream.class).newInstance(tokens);
+		if (customStrategy != null) {
+			parser.setErrorHandler(customStrategy);
+		}
+		final List<String> exClasses = new ArrayList<String>();
+		final List<String> messages = new ArrayList<String>();
+		parser.removeErrorListeners();
+		parser.addErrorListener(new BaseErrorListener() {
+			@Override
+			public <T extends Token> void syntaxError(Recognizer<T, ?> recognizer, T offendingSymbol, int line,
+													  int charPositionInLine, String msg, RecognitionException e) {
+				exClasses.add(e == null ? "null" : e.getClass().getName());
+				messages.add(line + ":" + charPositionInLine + ":" + msg);
+			}
+		});
+		ParserRuleContext ctx = (ParserRuleContext) parCls.getMethod(startRule).invoke(parser);
+		int startIdx = ctx.start != null ? ctx.start.getTokenIndex() : -2;
+		int startType = ctx.start != null ? ctx.start.getType() : -2;
+		int stopIdx = ctx.stop != null ? ctx.stop.getTokenIndex() : -2;
+		int stopType = ctx.stop != null ? ctx.stop.getType() : -2;
+		String ctxEx = ctx.exception == null ? "null" : ctx.exception.getClass().getName();
+		return new ParseOutcome(parser.getNumberOfSyntaxErrors(), exClasses, ctxEx, messages, startIdx, startType, stopIdx, stopType);
+	}
+
+	@Test
+	public void testConsumeVerifiedGuardsOverriddenEnterOuterAltAndPreservesDefaultFastPath() throws Exception {
+		// 1. Codegen checks: MatchToken uses _consumeVerified, outer-alt MatchSet avoids unchecked _consume,
+		//    inner MatchSet still uses _consume, and opt-out emits neither.
+		String tokGrammarBody =
+			"s : A {} | B {} ;\n" +
+			"A : 'a' ; B : 'b' ; WS : [ \\t]+ -> skip ;\n";
+		String setGrammarBody =
+			"s : (A | B) C | D ;\n" +
+			"innerSet : (A | B)* C ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ; WS : [ \\t]+ -> skip ;\n";
+		String enterOuterAltOverride =
+			"@parser::members {\n" +
+			"  @Override public void enterOuterAlt(ParserRuleContext localctx, int altNum) {\n" +
+			"    super.enterOuterAlt(localctx, altNum);\n" +
+			"    if (altNum == 1) consume();\n" +
+			"  }\n" +
+			"}\n";
+
+		String verOnCode = compileCustomParser("VerOn", "grammar VerOn;\n" + enterOuterAltOverride + tokGrammarBody, false, true, true);
+		compileCustomParser("VerForce", "grammar VerForce;\n" + enterOuterAltOverride + tokGrammarBody, true, true, true);
+		String verOffCode = compileCustomParser("VerOff", "grammar VerOff;\n" + enterOuterAltOverride + tokGrammarBody, false, false, true);
+
+		assertTrue("Verified MatchToken must emit _consumeVerified", verOnCode.contains("_consumeVerified("));
+		assertFalse("Outer-alt MatchToken must not emit raw _consume(", verOnCode.contains("_consume("));
+		assertFalse("Opted-out target must not emit _consumeVerified", verOffCode.contains("_consumeVerified("));
+		assertFalse("Opted-out target must not emit _consume(", verOffCode.contains("_consume("));
+
+		// Oracle A: overridden enterOuterAlt consuming 1 extra token on s : A | B ;
+		// - "a b": after enterOuterAlt consumes A, LT(1) is B (!= A) -> must reject & recover identically to -Xforce-atn / opt-out
+		// - "a a": legal for A only after enterOuterAlt consumes first A -> 0 errors, identical span [0..1]
+		// - "a": after enterOuterAlt consumes A, LT(1) is EOF -> must reject & recover identically
+		for (String input : new String[] { "a b", "a a", "a", "b" }) {
+			ParseOutcome on = runCompiledRule("VerOn", "s", input, null);
+			ParseOutcome force = runCompiledRule("VerForce", "s", input, null);
+			ParseOutcome off = runCompiledRule("VerOff", "s", input, null);
+			on.assertMatches("MatchToken VerOn vs VerForce (" + input + ")", force);
+			on.assertMatches("MatchToken VerOn vs VerOff (" + input + ")", off);
+			if ("a b".equals(input) || "a".equals(input)) {
+				assertEquals("Overridden enterOuterAlt must catch mismatched token on '" + input + "'", 1, on.errorCount);
+			}
+			else {
+				assertEquals("Expected clean parse on '" + input + "'", 0, on.errorCount);
+			}
+		}
+
+		// Oracle B: MatchSet immediately after overridden enterOuterAlt (s : (A | B) C | D ;)
+		String setOnCode = compileCustomParser("SetOn", "grammar SetOn;\n" + enterOuterAltOverride + setGrammarBody, false, true, true);
+		compileCustomParser("SetForce", "grammar SetForce;\n" + enterOuterAltOverride + setGrammarBody, true, true, true);
+		compileCustomParser("SetOff", "grammar SetOff;\n" + enterOuterAltOverride + setGrammarBody, false, false, true);
+		int innerIdx = setOnCode.indexOf("InnerSetContext innerSet()");
+		assertTrue("Expected innerSet rule in SetOn", innerIdx > 0);
+		String sMethodCode = setOnCode.substring(setOnCode.indexOf("SContext s()"), innerIdx);
+		String innerMethodCode = setOnCode.substring(innerIdx);
+		assertFalse("Outer-alt MatchSet in s() must NOT emit unchecked _consume(", sMethodCode.contains("_consume("));
+		assertTrue("Outer-alt MatchSet in s() should use fused _matchSet2", sMethodCode.contains("_matchSet2("));
+		assertTrue("Outer-alt MatchToken arm D in s() still emits _consumeVerified", sMethodCode.contains("_consumeVerified("));
+		assertTrue("Inner MatchSet in innerSet() without intervening enterOuterAlt still emits _consume(", innerMethodCode.contains("_consume("));
+
+		for (String input : new String[] { "a d c", "a b c", "d" }) {
+			ParseOutcome on = runCompiledRule("SetOn", "s", input, null);
+			ParseOutcome force = runCompiledRule("SetForce", "s", input, null);
+			ParseOutcome off = runCompiledRule("SetOff", "s", input, null);
+			on.assertMatches("MatchSet SetOn vs SetForce (" + input + ")", force);
+			on.assertMatches("MatchSet SetOn vs SetOff (" + input + ")", off);
+			if ("a d c".equals(input)) {
+				assertEquals("Overridden enterOuterAlt must catch mismatched set token", 1, on.errorCount);
+				assertTrue("Expected InputMismatchException on mismatched set token",
+					on.exceptionClasses.contains(InputMismatchException.class.getName()));
+			}
+			else {
+				assertEquals(0, on.errorCount);
+			}
+		}
+
+		// Oracle C: Unoverridden enterOuterAlt executes type-check-free _consume(state),
+		// whereas even a no-op override of enterOuterAlt routes _consumeVerified to _match(state, ttype).
+		compileCustomParser("PlainVer", "grammar PlainVer;\n" + tokGrammarBody, false, true, true);
+		String noopOverride =
+			"@parser::members {\n" +
+			"  @Override public void enterOuterAlt(ParserRuleContext localctx, int altNum) {\n" +
+			"    super.enterOuterAlt(localctx, altNum);\n" +
+			"  }\n" +
+			"}\n";
+		compileCustomParser("NoopOvVer", "grammar NoopOvVer;\n" + noopOverride + tokGrammarBody, false, true, true);
+
+		for (boolean overridden : new boolean[] { false, true }) {
+			String name = overridden ? "NoopOvVer" : "PlainVer";
+			Class<? extends Lexer> lexCls = loadLexerClassFromTempDir(name + "Lexer");
+			Class<? extends Parser> parCls = loadParserClassFromTempDir(name + "Parser");
+			Lexer lexer = lexCls.getConstructor(org.antlr.v4.runtime.CharStream.class).newInstance(CharStreams.fromString("a"));
+			// Synthetic stream: LA(1) reports A (1) so LL(1) dispatch picks alt 1, while LT(1) returns type B (2).
+			// Unoverridden parser executes type-check-free _consume (0 errors); overridden enterOuterAlt runs _match (1 error).
+			CommonTokenStream divergingStream = new CommonTokenStream(lexer) {
+				private boolean consumed;
+				@Override
+				public int LA(int i) {
+					return (!consumed && i == 1) ? 1 : Token.EOF;
+				}
+				@Override
+				public Token LT(int k) {
+					if (!consumed && k == 1) {
+						CommonToken tok = new CommonToken(2, "b");
+						tok.setTokenIndex(0);
+						return tok;
+					}
+					CommonToken eof = new CommonToken(Token.EOF, "<EOF>");
+					eof.setTokenIndex(1);
+					return eof;
+				}
+				@Override
+				public void consume() {
+					consumed = true;
+				}
+			};
+			Constructor<? extends Parser> pctor = parCls.getConstructor(TokenStream.class);
+			Parser parser = pctor.newInstance(divergingStream);
+			parser.removeErrorListeners();
+			parCls.getMethod("s").invoke(parser);
+			if (!overridden) {
+				assertEquals("Unoverridden enterOuterAlt must execute type-check-free _consume", 0, parser.getNumberOfSyntaxErrors());
+			}
+			else {
+				assertEquals("Overridden enterOuterAlt must route _consumeVerified through _match", 1, parser.getNumberOfSyntaxErrors());
+			}
+		}
+	}
+
+	@Test
+	public void testDeferredChoiceSyncThrowPathAndThreeWayParity() throws Exception {
+		// 1. Negative lock check (P1.5): star, plus, optional, and nullable blocks MUST NOT emit _laAt or _syncChoiceMiss
+		String lockedOutGrammar =
+			"grammar LockOut;\n" +
+			"star : A* EOF ;\n" +
+			"plus : A+ EOF ;\n" +
+			"opt  : (A | B)? X EOF ;\n" +
+			"nul  : (A | ) X EOF ;\n" +
+			"A : 'a' ; B : 'b' ; X : 'x' ;\n";
+		String lockOutCode = compileCustomParser("LockOut", lockedOutGrammar, false, true, true);
+		assertFalse("Star/plus/optional/nullable blocks must never emit _laAt", lockOutCode.contains("_laAt("));
+		assertFalse("Star/plus/optional/nullable blocks must never emit _syncChoiceMiss", lockOutCode.contains("_syncChoiceMiss("));
+
+		// 2. Three-way parity on both if/else-if (altTests != null) and switch (altTests == null) LL1AltBlocks,
+		//    plus nextTokensContext != null (preceded by optional G?):
+		//    (a) deferred sync ON + exact DefaultErrorStrategy
+		//    (b) deferred sync ON + DefaultErrorStrategy subclass overriding sync(Parser)
+		//    (c) deferred sync OFF + exact DefaultErrorStrategy
+		String parityBody =
+			"s   : (A {} | B {}) (C {} | D {} | E {} | F {}) EOF ;\n" +
+			"opt : G? (A {} | B {}) EOF ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ; E : 'e' ; F : 'f' ; G : 'g' ; X : 'x' ;\n" +
+			"WS : [ \\t]+ -> skip ;\n";
+		String onCode = compileCustomParser("DefSyncOn", "grammar DefSyncOn;\n" + parityBody, false, true, true);
+		String offCode = compileCustomParser("DefSyncOff", "grammar DefSyncOff;\n" + parityBody, false, true, false);
+		assertTrue("Expected _laAt in DefSyncOn", onCode.contains("_laAt("));
+		assertTrue("Expected _syncChoiceMiss in DefSyncOn", onCode.contains("_syncChoiceMiss()"));
+		assertTrue("Expected switch(_laAt(...)) in DefSyncOn", onCode.contains("switch (_laAt("));
+		assertFalse("Expected no _laAt in DefSyncOff", offCode.contains("_laAt("));
+		assertFalse("Expected no _syncChoiceMiss in DefSyncOff", offCode.contains("_syncChoiceMiss()"));
+
+		String[][] cases = {
+			{ "s",   "a c",   "0", "" },
+			{ "s",   "x b d", "1", "null" },                                      // single-token deletion retry
+			{ "s",   "x x d", "1", InputMismatchException.class.getName() },      // undeletable on altTests if/else-if -> InputMismatchException
+			{ "s",   "a x x", "1", InputMismatchException.class.getName() },      // undeletable on switch -> InputMismatchException
+			{ "opt", "x x",   "1", InputMismatchException.class.getName() }       // nextTokensContext != null before LL1AltBlock -> InputMismatchException
+		};
+		for (String[] tc : cases) {
+			String rule = tc[0];
+			String input = tc[1];
+			int expectedErrs = Integer.parseInt(tc[2]);
+			String expectedEx = tc[3];
+
+			final int[] syncCalls = new int[1];
+			DefaultErrorStrategy subStrategy = new DefaultErrorStrategy() {
+				@Override
+				public void sync(Parser recognizer) throws RecognitionException {
+					syncCalls[0]++;
+					super.sync(recognizer);
+				}
+			};
+
+			ParseOutcome onExact = runCompiledRule("DefSyncOn", rule, input, null);
+			ParseOutcome onSubclass = runCompiledRule("DefSyncOn", rule, input, subStrategy);
+			ParseOutcome offExact = runCompiledRule("DefSyncOff", rule, input, null);
+
+			onExact.assertMatches("DefSyncOn(exact) vs DefSyncOff [" + rule + ":" + input + "]", offExact);
+			onSubclass.assertMatches("DefSyncOn(subclass) vs DefSyncOff [" + rule + ":" + input + "]", offExact);
+			assertEquals("Expected error count for [" + rule + ":" + input + "]", expectedErrs, onExact.errorCount);
+			assertTrue("Subclass sync() must be invoked", syncCalls[0] > 0);
+			if (!expectedEx.isEmpty()) {
+				assertEquals("Expected exception class for [" + rule + ":" + input + "]",
+					expectedEx, onExact.exceptionClasses.get(0));
+			}
+		}
+	}
+
+	@Test
+	public void testStrictRawCtxGuardMovesEnterRuleObservableByPredicate() throws Exception {
+		// P0.2 runtime oracle: strict _ctx reference disables deferred AltBlock so enterRule installs
+		// SContext into Parser._ctx before the predicate executes, even though isCtxDependent stays false.
+		String grammar =
+			"grammar RawCtxObs;\n" +
+			"s : {_ctx != null && _ctx.getRuleIndex() == RULE_s}? A B {System.out.println(\"OBS_ALT1\");} # Alt1\n" +
+			"  | A C {System.out.println(\"OBS_ALT2\");} # Alt2\n" +
+			"  ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; WS : [ \\t]+ -> skip ;\n";
+		assertEquals("OBS_ALT1\n", execParser("RawCtxObs.g4", grammar, "RawCtxObsParser", "RawCtxObsLexer", "s", "a b", false));
 	}
 }

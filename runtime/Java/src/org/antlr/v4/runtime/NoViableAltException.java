@@ -6,6 +6,7 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -20,6 +21,13 @@ public class NoViableAltException extends RecognitionException {
 	/** Which configurations did we try at input.index() that couldn't match input.LT(1)? */
 	@Nullable
 	private final ATNConfigSet deadEndConfigs;
+
+	/**
+	 * Over-approximate expected-token set attached to a static {@code 0xFF}
+	 * LL(1) reject certificate, or {@code null} for dynamic exceptions.
+	 */
+	@Nullable
+	private final IntervalSet staticExpectedTokens;
 
 	/** The token object at the start index; the input stream might
 	 * 	not be buffering tokens so get a reference to it. (At the
@@ -45,8 +53,25 @@ public class NoViableAltException extends RecognitionException {
 								@Nullable ATNConfigSet deadEndConfigs,
 								@NotNull ParserRuleContext ctx)
 	{
+		this(recognizer, input, startToken, offendingToken, deadEndConfigs, ctx, null);
+	}
+
+	/**
+	 * Constructs a {@link NoViableAltException} with an optional static
+	 * over-approximate expected-token set from a {@code 0xFF} LL(1) reject
+	 * certificate.
+	 */
+	public NoViableAltException(@Nullable Recognizer<Token, ?> recognizer,
+								@NotNull TokenStream input,
+								@NotNull Token startToken,
+								@NotNull Token offendingToken,
+								@Nullable ATNConfigSet deadEndConfigs,
+								@NotNull ParserRuleContext ctx,
+								@Nullable IntervalSet staticExpectedTokens)
+	{
 		super(recognizer, input, ctx);
 		this.deadEndConfigs = deadEndConfigs;
+		this.staticExpectedTokens = staticExpectedTokens;
 		this.startToken = startToken;
 		this.setOffendingToken(recognizer, offendingToken);
 	}
@@ -58,6 +83,23 @@ public class NoViableAltException extends RecognitionException {
 	@Nullable
 	public ATNConfigSet getDeadEndConfigs() {
 		return deadEndConfigs;
+	}
+
+	/**
+	 * Returns the over-approximate expected-token set for a static
+	 * {@code 0xFF} LL(1) reject certificate (or an empty read-only
+	 * {@link IntervalSet} if the static summary was unavailable), or
+	 * {@code null} when this exception was not raised by a static {@code 0xFF}
+	 * reject.
+	 *
+	 * <p>This set reflects the static certificate's over-approximation
+	 * (assuming predicates true), not
+	 * {@link org.antlr.v4.runtime.atn.LL1Analyzer} and not
+	 * {@link DefaultErrorStrategy#reportNoViableAlternative}'s listener text.</p>
+	 */
+	@Nullable
+	public IntervalSet getStaticExpectedTokens() {
+		return staticExpectedTokens;
 	}
 
 }

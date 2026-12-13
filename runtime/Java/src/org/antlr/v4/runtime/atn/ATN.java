@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** */
 public class ATN {
@@ -98,10 +99,13 @@ public class ATN {
 	public DFA[] modeToDFA = new DFA[0];
 
 	/**
-	 * Maximum slot count for {@link #ll1Dense} (4M bytes = 4 MiB) to guard
+	 * Maximum slot count for {@link #ll1Table} (4M bytes = 4 MiB) to guard
 	 * against quadratic OOM on pathological or untrusted serialized ATNs.
 	 */
 	static final int MAX_LL1_DENSE_SLOTS = 4 * 1024 * 1024;
+
+	/** Shared zero-length dense buffer for empty or capped LL(1) tables. */
+	static final byte[] EMPTY_LL1_DENSE = new byte[0];
 
 	/**
 	 * Maximum alternative index stored directly in unsigned-byte dense LL(1)
@@ -111,36 +115,51 @@ public class ATN {
 	static final int MAX_LL1_DENSE_ALT = 0xFE;
 
 	/**
-	 * Proven Vermillion negative-certificate sentinel stored in {@link #ll1Dense}
+	 * Proven Vermillion negative-certificate sentinel stored in {@link #ll1Table}
 	 * when static over-approximation proves no alternative of a non-nullable,
 	 * non-precedence decision can accept the lookahead token.
 	 */
 	static final int LL1_NO_VIABLE_ALT = 0xFF;
 
 	/**
-	 * Dense LL(1) table: {@code decision * ll1Stride + token -> unsigned byte}.
-	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..254} are proven
-	 * unique alternatives; {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a static
-	 * reject certificate; larger alternatives overflow to {@link #ll1Overflow}.
-	 * Static seeds from {@link #staticSummary} are merged in by
-	 * {@link #ensureStaticLl1Seeded()} after the first slow-path prediction
-	 * of each {@link #clearDFA()} cycle; hot prediction reads without
-	 * volatile barriers, hashing, or boxing.
+	 * Immutable snapshot of the dense LL(1) table published atomically via
+	 * {@link #ll1Table}. Structural replacements ({@link #clearDFA()},
+	 * {@link #ensureStaticLl1Seeded()}, stride changes, and {@link #LL1Table}
+	 * mutations) always publish a fresh {@code byte[]} in a new record without
+	 * mutating a published non-zero slot or calling {@link Arrays#fill} on an
+	 * array readers may hold. Slow-path SLL learning ({@link #learnLl1Alt}) is
+	 * the sole in-place write, strictly transitioning a {@code 0} slot under
+	 * {@link #ll1Lock}.
 	 */
-	byte[] ll1Dense;
+	static final class Ll1Table {
+		final byte[] dense;
+		final int stride;
+		final int decisionCount;
 
-	/** Column count of {@link #ll1Dense} ({@code maxTokenType + 1}). */
-	int ll1Stride;
+		Ll1Table(@NotNull byte[] dense, int stride, int decisionCount) {
+			this.dense = dense;
+			this.stride = stride;
+			this.decisionCount = decisionCount;
+		}
+	}
 
-	/** Row count of {@link #ll1Dense}; {@code ll1NumDecisions * ll1Stride == ll1Dense.length <= MAX_LL1_DENSE_SLOTS}. */
-	int ll1NumDecisions;
+	/**
+	 * Dense LL(1) table snapshot: {@code decision * stride + token -> unsigned byte}.
+	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..254} are unique
+	 * alternatives; {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a static reject
+	 * certificate; larger alternatives overflow to {@link #ll1Overflow}.
+	 * Static seeds from {@link #staticSummary} are merged once per
+	 * {@link #clearDFA()} cycle by {@link #ensureStaticLl1Seeded()}; hot
+	 * prediction performs one volatile load with zero locks or boxing.
+	 */
+	volatile Ll1Table ll1Table;
 
-	/** Guard for cold {@link #LL1Table} structural updates, {@link #ll1Overflow}, and {@link #staticSummary}. */
+	/** Guard for cold {@link #LL1Table} structural updates, {@link #learnLl1Alt}, {@link #ll1Overflow}, and {@link #staticSummary}. */
 	final Object ll1Lock = new Object();
 
 	/**
 	 * Lazily created overflow map for LL(1) entries that cannot be stored in
-	 * {@link #ll1Dense} (e.g., before dense allocation, out-of-range keys,
+	 * {@link #ll1Table} (e.g., before dense allocation, out-of-range keys,
 	 * {@code alt <= 0}, or {@code alt > MAX_LL1_DENSE_ALT}).
 	 */
 	volatile ConcurrentHashMap<Integer, Integer> ll1Overflow;
@@ -155,9 +174,28 @@ public class ATN {
 	volatile ATNStaticSummary staticSummary;
 
 	/**
+	 * Monotonic structural-edit epoch incremented in O(1) on every structural
+	 * mutation ({@link #addState}, {@link #removeState},
+	 * {@link #defineDecisionState}, {@link #invalidateClosureTables}, and
+	 * {@link #freezeStatesSnapshot}). Validated against
+	 * {@code ATNStaticSummary.structuralEpoch} and
+	 * {@code ATNStaticSummary.NoPredEpsilonSummary.epoch} so stale closure
+	 * memos are never applied after an edit without scanning {@link #states}.
+	 */
+	private final AtomicInteger structuralEpoch = new AtomicInteger(1);
+
+	final int structuralEpoch() {
+		return structuralEpoch.get();
+	}
+
+	final void bumpStructuralEpoch() {
+		structuralEpoch.incrementAndGet();
+	}
+
+	/**
 	 * Whether the static LL(1) seeds of {@link #staticSummary} have been
-	 * merged into {@link #ll1Dense} since construction or the last
-	 * {@link #clearDFA()}. Written under {@link #ll1Lock}.
+	 * merged into {@code ll1Table} since construction or the last
+	 * {@link #clearDFA()}. Written under {@code ll1Lock}.
 	 */
 	volatile boolean staticLl1Seeded;
 
@@ -223,7 +261,7 @@ public class ATN {
 	/**
 	 * LL(1) prediction cache exposed as a JDK {@link ConcurrentMap} so
 	 * subclasses and tests keep a stable {@code protected} surface. Backed
-	 * directly by {@code ll1Dense} with a lazily allocated {@code ll1Overflow}
+	 * directly by {@code ll1Table} with a lazily allocated {@code ll1Overflow}
 	 * fallback for out-of-range keys/values; hot prediction never allocates or
 	 * locks.
 	 */
@@ -231,15 +269,8 @@ public class ATN {
 		new ConcurrentIntIntMapView(this);
 
 	final void invalidateClosureTables() {
-		if (staticSummary != null) {
-			staticSummary = null;
-			for (int i = 0, n = states.size(); i < n; i++) {
-				ATNState s = states.get(i);
-				if (s != null) {
-					s.noPredClosure = null;
-				}
-			}
-		}
+		staticSummary = null;
+		bumpStructuralEpoch();
 	}
 
 	/**
@@ -290,15 +321,15 @@ public class ATN {
 	}
 
 	/**
-	 * Merges the static LL(1) seed template of {@link #staticSummary} into
-	 * {@link #ll1Dense} once per ATN or {@link #clearDFA()} cycle.
+	 * Merges the static LL(1) seed template of {@link #staticSummary} into a
+	 * fresh {@link Ll1Table} snapshot once per ATN or {@link #clearDFA()} cycle.
 	 *
-	 * <p>Called after the first slow-path prediction rather than at
-	 * deserialization, so the first prediction of every decision still
-	 * records its DFA edge exactly as the reference runtime does
-	 * ({@link org.antlr.v4.runtime.Parser#getDFAStrings()} and
-	 * {@link org.antlr.v4.runtime.Parser#dumpDFA()} stay unchanged). Merging
-	 * fills only empty slots, so dynamically learned entries survive.</p>
+	 * <p>Called globally after the first slow-path prediction rather than at
+	 * deserialization; this merges the whole template at once and does not
+	 * preserve each decision's first DFA edge. Merging fills only {@code 0}
+	 * slots in the cloned copy, so dynamically learned entries survive and
+	 * readers holding the prior {@link Ll1Table} never observe in-place
+	 * overwrites.</p>
 	 */
 	final void ensureStaticLl1Seeded() {
 		if (staticLl1Seeded) {
@@ -309,9 +340,10 @@ public class ATN {
 				return;
 			}
 			ATNStaticSummary summary = !states.isEmpty() && ruleToStartState != null ? getStaticSummary() : null;
-			byte[] dense = ll1Dense;
-			if (summary != null && dense != null) {
-				summary.copyLl1TemplateInto(dense, ll1Stride);
+			Ll1Table cur = ll1Table;
+			if (summary != null && cur != null && summary.matchesLl1Dimensions(cur.dense, cur.stride)) {
+				byte[] merged = summary.mergeLl1TemplateCopy(cur.dense, cur.stride);
+				ll1Table = new Ll1Table(merged, cur.stride, cur.decisionCount);
 			}
 			staticLl1Seeded = true;
 		}
@@ -492,7 +524,8 @@ public class ATN {
 		if (alt <= 0 || alt > MAX_LL1_DENSE_ALT) {
 			return;
 		}
-		int stride = ll1Stride;
+		Ll1Table ll1 = ll1Table;
+		int stride = ll1 != null ? ll1.stride : 0;
 		if (stride <= 0 || stride > MAX_PRECEDENCE_LL1_STRIDE || token >= stride) {
 			return;
 		}
@@ -565,6 +598,7 @@ public class ATN {
 		}
 		statesSnapshot = snap;
 		staticSummary = null;
+		bumpStructuralEpoch();
 		ConcurrentContextInterner cur = contextCache;
 		if (cur.size() == 0) {
 			cur = ConcurrentContextInterner.forATN(grammarType, n);
@@ -585,6 +619,14 @@ public class ATN {
 			return snap[stateNumber];
 		}
 		return states.get(stateNumber);
+	}
+
+	/**
+	 * Computes the dense slot index for a packed {@code (decision << 16) | token}
+	 * key against {@code table}, or {@code -1} if out of range.
+	 */
+	static int denseIndexForPacked(int packedKey, @Nullable Ll1Table table) {
+		return table != null ? denseIndexForPacked(packedKey, table.dense, table.stride) : -1;
 	}
 
 	/**
@@ -614,7 +656,7 @@ public class ATN {
 		return v != null ? v.intValue() : INVALID_ALT_NUMBER;
 	}
 
-	/** Cold fallback write to {@link #ll1Overflow} when a key/alt does not fit in {@link #ll1Dense}. */
+	/** Cold fallback write to {@link #ll1Overflow} when a key/alt does not fit in {@link #ll1Table}. */
 	final void putLl1Overflow(int decision, int token, int alt) {
 		if (alt <= 0) {
 			return;
@@ -626,6 +668,58 @@ public class ATN {
 				ll1Overflow = overflow;
 			}
 			overflow.put((decision << 16) + token, Integer.valueOf(alt));
+		}
+	}
+
+	private void putLl1OverflowIfAbsentLocked(int decision, int token, int alt) {
+		ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
+		if (overflow == null) {
+			overflow = new ConcurrentHashMap<>();
+			ll1Overflow = overflow;
+		}
+		overflow.putIfAbsent((decision << 16) + token, Integer.valueOf(alt));
+	}
+
+	/**
+	 * Slow-path check-and-set learning for an SLL LL(1) alternative.
+	 * This is the sole in-place write to a published {@link Ll1Table#dense}
+	 * array, strictly transitioning a {@code 0} slot under {@link #ll1Lock}
+	 * when no existing {@link #ll1Overflow} entry exists for the same key
+	 * (never overwriting a non-zero slot, including {@link #LL1_NO_VIABLE_ALT}).
+	 */
+	final void learnLl1Alt(int decision, int token, int alt) {
+		if (decision < 0 || token < 0 || alt <= 0) {
+			return;
+		}
+		if (alt <= MAX_LL1_DENSE_ALT) {
+			Ll1Table cur = ll1Table;
+			if (cur != null && decision < cur.decisionCount && token < cur.stride) {
+				int idx = decision * cur.stride + token;
+				if (idx >= 0 && idx < cur.dense.length && cur.dense[idx] != 0) {
+					return;
+				}
+			}
+			synchronized (ll1Lock) {
+				Ll1Table table = ll1Table;
+				if (table != null && decision < table.decisionCount && token < table.stride) {
+					int idx = decision * table.stride + token;
+					if (idx >= 0 && idx < table.dense.length) {
+						if (table.dense[idx] == 0) {
+							ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
+							if (overflow == null || !overflow.containsKey((decision << 16) + token)) {
+								table.dense[idx] = (byte) alt;
+							}
+						}
+						return;
+					}
+				}
+				putLl1OverflowIfAbsentLocked(decision, token, alt);
+			}
+		}
+		else {
+			synchronized (ll1Lock) {
+				putLl1OverflowIfAbsentLocked(decision, token, alt);
+			}
 		}
 	}
 
@@ -642,17 +736,9 @@ public class ATN {
 			if (overflow != null) {
 				overflow.clear();
 			}
-			byte[] cur = ll1Dense;
 			int rows = need > 0 ? decisionCount : 0;
-			if (cur == null || cur.length != need || ll1Stride != stride || ll1NumDecisions != rows) {
-				ll1Stride = stride;
-				ll1NumDecisions = rows;
-				ll1Dense = need == 0 ? new byte[0] : new byte[need];
-			}
-			else {
-				Arrays.fill(cur, (byte) 0);
-				ll1Dense = cur;
-			}
+			byte[] nextDense = need == 0 ? EMPTY_LL1_DENSE : new byte[need];
+			ll1Table = new Ll1Table(nextDense, stride, rows);
 		}
 	}
 
@@ -743,6 +829,7 @@ public class ATN {
 		states.add(state);
 		statesSnapshot = null;
 		staticSummary = null;
+		bumpStructuralEpoch();
 	}
 
 	public void removeState(@NotNull ATNState state) {
@@ -752,6 +839,7 @@ public class ATN {
 			snap[state.stateNumber] = null;
 		}
 		staticSummary = null;
+		bumpStructuralEpoch();
 	}
 
 	public void defineMode(@NotNull String name, @NotNull TokensStartState s) {
@@ -768,6 +856,7 @@ public class ATN {
 		decisionToDFA = Arrays.copyOf(decisionToDFA, decisionToState.size());
 		decisionToDFA[decisionToDFA.length - 1] = new DFA(s, s.decision);
 		staticSummary = null;
+		bumpStructuralEpoch();
 		return s.decision;
 	}
 

@@ -8,6 +8,7 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.Vocabulary;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -20,8 +21,8 @@ import java.util.BitSet;
  * {@link ATN}, unifying Vermillion-style monotone {@code FIRST}/{@code FOLLOW}
  * fixed points, bi-directional static LL(1) + precedence-LL(1) seed templates,
  * zero-volatile per-state next-token bitsets, mode-typed intra-rule
- * {@code NoPredEpsilonSummary} tables, CoStar §3.5 inter-rule SLL
- * {@code EMPTY_LOCAL} stable-return summaries, and structural delimiter/anchor
+ * {@code NoPredEpsilonSummary} tables, one-hop predicate-blind SLL
+ * {@code EMPTY_LOCAL} rule-stop return memos, and structural delimiter/anchor
  * metadata for resilient error recovery.
  *
  * <p><strong>Canonical bitset encoding (INV-1):</strong> Every bitset row has
@@ -43,20 +44,21 @@ public final class ATNStaticSummary {
 	/**
 	 * Statically precomputed epsilon closure summary valid <em>exclusively</em>
 	 * under the {@code !collectPredicates && !treatEofAsEpsilon} closure regime
-	 * (both intra-rule non-stop states and CoStar §3.5 inter-rule SLL
+	 * (both intra-rule non-stop states and one-hop predicate-blind SLL
 	 * {@code EMPTY_LOCAL} rule-stop continuations).
 	 *
-	 * <p>All fields are {@code final} and arrays are fully populated before
-	 * construction so lock-free publication into {@link ATNStaticSummary}
-	 * arrays is race-free under JLS §17.5.</p>
+	 * <p>All fields are {@code final} (including {@link #epoch} and
+	 * {@link #uncacheable}) and arrays are fully populated before construction
+	 * so lock-free publication into {@link ATNState#noPredClosure} and
+	 * {@link ATNStaticSummary} arrays is race-free under JLS &sect;17.5.</p>
 	 */
 	static final class NoPredEpsilonSummary {
 		static final ATNState[] EMPTY_STATES = new ATNState[0];
 		static final RuleTransition[] EMPTY_RULES = new RuleTransition[0];
 		static final int[] EMPTY_INTS = new int[0];
-		static final NoPredEpsilonSummary UNCACHEABLE =
-			new NoPredEpsilonSummary(EMPTY_STATES, EMPTY_RULES, EMPTY_STATES, EMPTY_STATES, 0);
 
+		final int epoch;
+		final boolean uncacheable;
 		@Nullable
 		final ATNState singleAdd;
 		final ATNState[] addStates;
@@ -75,12 +77,30 @@ public final class ATNStaticSummary {
 		final ATNState[] precLoopStates;
 		final ATNState[] ruleStopStates;
 
-		NoPredEpsilonSummary(ATNState[] addStates,
+		/** Sentinel marking a state or rule stop uncacheable for {@code epoch}. */
+		NoPredEpsilonSummary(int epoch) {
+			this.epoch = epoch;
+			this.uncacheable = true;
+			this.singleAdd = null;
+			this.addStates = EMPTY_STATES;
+			this.ruleTransitions = EMPTY_RULES;
+			this.ruleTargets = EMPTY_STATES;
+			this.ruleFollowStates = EMPTY_INTS;
+			this.directRuleCount = 0;
+			this.hasOptimizedTailCall = false;
+			this.precLoopStates = EMPTY_STATES;
+			this.ruleStopStates = EMPTY_STATES;
+		}
+
+		NoPredEpsilonSummary(int epoch,
+							 ATNState[] addStates,
 							 RuleTransition[] ruleTransitions,
 							 ATNState[] precLoopStates,
 							 ATNState[] ruleStopStates,
 							 int stateCount)
 		{
+			this.epoch = epoch;
+			this.uncacheable = false;
 			this.addStates = addStates;
 			this.ruleTransitions = ruleTransitions;
 			final int rn = ruleTransitions.length;
@@ -95,7 +115,7 @@ public final class ATNStaticSummary {
 				int directCount = 0;
 				if (stateCount > 0) {
 					for (int i = 0; i < rn; i++) {
-						ATNState leaf = resolveDirectSingleLeaf(ruleTransitions[i].target, stateCount);
+						ATNState leaf = resolveDirectSingleLeaf(ruleTransitions[i].target, stateCount, epoch);
 						if (leaf != null) {
 							if (resolvedLeaves == null) {
 								resolvedLeaves = new ATNState[rn];
@@ -144,7 +164,7 @@ public final class ATNStaticSummary {
 		 * and zero precedence loop entries.
 		 */
 		@Nullable
-		private static ATNState resolveDirectSingleLeaf(@Nullable ATNState target, int stateCount) {
+		private static ATNState resolveDirectSingleLeaf(@Nullable ATNState target, int stateCount, int expectedEpoch) {
 			if (target == null || target.stateNumber < 0) {
 				return null;
 			}
@@ -152,8 +172,8 @@ public final class ATNStaticSummary {
 				return target;
 			}
 			NoPredEpsilonSummary cached = target.noPredClosure;
-			if (cached != null) {
-				return cached == UNCACHEABLE ? null : cached.singleAdd;
+			if (cached != null && cached.epoch == expectedEpoch) {
+				return cached.uncacheable ? null : cached.singleAdd;
 			}
 			if (target.stateType == ATNState.RULE_STOP
 				|| (target.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) target).precedenceRuleDecision)
@@ -259,6 +279,7 @@ public final class ATNStaticSummary {
 		}
 	}
 
+	final int structuralEpoch;
 	final int maxTokenType;
 	final int eofBit;
 	final int wordStride;
@@ -282,17 +303,27 @@ public final class ATNStaticSummary {
 	@Nullable
 	final ATN.PrecedenceTable[] precedenceSeedTemplates;
 
-	/** Lazily populated intra-rule {@link NoPredEpsilonSummary} cache indexed by {@code ATNState.stateNumber}. */
-	private final NoPredEpsilonSummary[] noPredClosures;
+	/** Epoch-bound uncacheable sentinel shared across states for this summary. */
+	final NoPredEpsilonSummary uncacheableSentinel;
 
-	/** Lazily populated CoStar §3.5 inter-rule SLL {@code EMPTY_LOCAL} return summaries indexed by {@code ruleIndex}. */
+	/** Lazily populated one-hop predicate-blind SLL {@code EMPTY_LOCAL} return memos indexed by {@code ruleIndex}. */
 	private final NoPredEpsilonSummary[] sllEmptyReturns;
 
-	/** Lazily cached structural token classification for resilient recovery. */
-	private volatile Vocabulary cachedStructVocab;
-	private volatile StructuralTokens cachedStructTokens;
+	private static final class StructuralTokensEntry {
+		final Vocabulary vocab;
+		final StructuralTokens tokens;
 
-	ATNStaticSummary(int maxTokenType,
+		StructuralTokensEntry(@NotNull Vocabulary vocab, @NotNull StructuralTokens tokens) {
+			this.vocab = vocab;
+			this.tokens = tokens;
+		}
+	}
+
+	/** Lazily cached structural token classification published atomically with its Vocabulary. */
+	private volatile StructuralTokensEntry cachedStructEntry;
+
+	ATNStaticSummary(int structuralEpoch,
+					 int maxTokenType,
 					 int eofBit,
 					 int wordStride,
 					 int stateCount,
@@ -307,6 +338,7 @@ public final class ATNStaticSummary {
 					 @Nullable byte[] ll1SeedTemplate,
 					 @Nullable ATN.PrecedenceTable[] precedenceSeedTemplates)
 	{
+		this.structuralEpoch = structuralEpoch;
 		this.maxTokenType = maxTokenType;
 		this.eofBit = eofBit;
 		this.wordStride = wordStride;
@@ -321,7 +353,7 @@ public final class ATNStaticSummary {
 		this.nullableRules = nullableRules;
 		this.ll1SeedTemplate = ll1SeedTemplate;
 		this.precedenceSeedTemplates = precedenceSeedTemplates;
-		this.noPredClosures = new NoPredEpsilonSummary[stateCount];
+		this.uncacheableSentinel = new NoPredEpsilonSummary(structuralEpoch);
 		this.sllEmptyReturns = new NoPredEpsilonSummary[ruleCount];
 	}
 
@@ -382,6 +414,47 @@ public final class ATNStaticSummary {
 			dstBits[w] |= stateNextBits[base + w];
 		}
 		return true;
+	}
+
+	/**
+	 * Materializes a read-only {@link IntervalSet} containing the over-approximate
+	 * non-epsilon next tokens recorded in {@code stateNextBits} for
+	 * {@code stateNumber} (including {@link Token#EOF} if reachable).
+	 *
+	 * <p>Returns {@link IntervalSet#EMPTY_SET} when {@code stateNumber} is out
+	 * of range or accepts no non-epsilon tokens. This reflects the static
+	 * over-approximation (predicates assumed true), not {@link LL1Analyzer}.</p>
+	 */
+	@NotNull
+	public IntervalSet getStateNextTokens(int stateNumber) {
+		if (stateNumber < 0 || stateNumber >= stateCount) {
+			return IntervalSet.EMPTY_SET;
+		}
+		int base = stateNumber * wordStride;
+		boolean any = (stateNextBits[base] & ~1L) != 0L;
+		for (int w = 1; !any && w < wordStride; w++) {
+			any = stateNextBits[base + w] != 0L;
+		}
+		if (!any) {
+			return IntervalSet.EMPTY_SET;
+		}
+		IntervalSet set = new IntervalSet();
+		for (int w = 0; w < wordStride; w++) {
+			long bits = (w == 0) ? (stateNextBits[base] & ~1L) : stateNextBits[base + w];
+			while (bits != 0L) {
+				int bit = Long.numberOfTrailingZeros(bits);
+				bits &= bits - 1L;
+				int idx = (w << 6) + bit;
+				if (idx == eofBit) {
+					set.add(Token.EOF);
+				}
+				else if (idx >= Token.MIN_USER_TOKEN_TYPE && idx <= maxTokenType) {
+					set.add(idx);
+				}
+			}
+		}
+		set.setReadonly(true);
+		return set;
 	}
 
 	/** Sentinel returned by {@link #getStaticLl1Alt} when a token is statically proven to have no viable alternative. */
@@ -502,22 +575,31 @@ public final class ATNStaticSummary {
 		return v;
 	}
 
-	/**
-	 * Merges the precomputed static LL(1) template into {@code dense} if
-	 * dimensions match. Only empty slots are filled, so entries the runtime
-	 * already learned dynamically are never overwritten.
-	 */
-	void copyLl1TemplateInto(@NotNull byte[] dense, int stride) {
+	/** Returns {@code true} iff {@code dense} and {@code stride} match the static LL(1) template dimensions. */
+	boolean matchesLl1Dimensions(@NotNull byte[] dense, int stride) {
 		byte[] tmpl = ll1SeedTemplate;
-		if (tmpl == null || stride != ll1Stride || dense.length != tmpl.length) {
-			return;
+		return tmpl != null && stride == ll1Stride && dense.length == tmpl.length;
+	}
+
+	/**
+	 * Clones {@code curDense} and merges the precomputed static LL(1) template
+	 * into empty ({@code 0}) slots of the fresh copy so dynamically learned
+	 * entries survive and no reader-visible array is mutated in place.
+	 */
+	@NotNull
+	byte[] mergeLl1TemplateCopy(@NotNull byte[] curDense, int stride) {
+		byte[] next = curDense.clone();
+		byte[] tmpl = ll1SeedTemplate;
+		if (tmpl == null || stride != ll1Stride || next.length != tmpl.length) {
+			return next;
 		}
 		for (int i = 0, n = tmpl.length; i < n; i++) {
 			byte v = tmpl[i];
-			if (v != 0 && dense[i] == 0) {
-				dense[i] = v;
+			if (v != 0 && next[i] == 0) {
+				next[i] = v;
 			}
 		}
+		return next;
 	}
 
 	/** Creates a fresh mutable copy of the static precedence-LL(1) tables for {@link ATN#precedenceLL1}. */
@@ -539,30 +621,27 @@ public final class ATNStaticSummary {
 
 	/**
 	 * Returns (lazily computing and caching) the mode-typed intra-rule
-	 * {@link NoPredEpsilonSummary} for {@code state}, or {@code null} if the
-	 * state is a leaf, {@link RuleStopState}, precedence loop, or uncacheable.
+	 * {@link NoPredEpsilonSummary} for {@code state} at {@link #structuralEpoch},
+	 * or {@code null} if the state is a leaf, {@link RuleStopState}, precedence
+	 * loop, or uncacheable.
 	 */
 	@Nullable
 	NoPredEpsilonSummary getNoPredClosure(@NotNull ATNState state) {
 		NoPredEpsilonSummary cached = state.noPredClosure;
-		if (cached != null) {
-			return cached == NoPredEpsilonSummary.UNCACHEABLE ? null : cached;
+		if (cached != null && cached.epoch == structuralEpoch) {
+			return cached.uncacheable ? null : cached;
 		}
-		NoPredEpsilonSummary computed = computeIntraRuleNoPredClosure(state, stateCount);
-		NoPredEpsilonSummary stored = computed != null ? computed : NoPredEpsilonSummary.UNCACHEABLE;
-		state.noPredClosure = stored;
-		int sn = state.stateNumber;
-		if (sn >= 0 && sn < noPredClosures.length) {
-			noPredClosures[sn] = stored;
-		}
+		NoPredEpsilonSummary computed = computeIntraRuleNoPredClosure(state, stateCount, structuralEpoch);
+		state.noPredClosure = computed != null ? computed : uncacheableSentinel;
 		return computed;
 	}
 
 	/**
-	 * CoStar §3.5 inter-rule SLL {@code EMPTY_LOCAL} stable-return summary for
-	 * {@code stopState}: collapses transitive caller-continuation epsilon walks
-	 * across enclosing {@link RuleStopState}s into one flat summary for
-	 * non-precedence {@code !collectPredicates && !treatEofAsEpsilon} closure.
+	 * One-hop predicate-blind SLL {@code EMPTY_LOCAL} rule-stop return memo for
+	 * {@code stopState}: collapses direct caller-continuation epsilon walks up
+	 * to enclosing {@link RuleStopState}s for non-precedence
+	 * {@code !collectPredicates && !treatEofAsEpsilon} closure. Enclosing
+	 * {@link RuleStopState}s are handed back to the dynamic rule-stop walker.
 	 */
 	@Nullable
 	NoPredEpsilonSummary getSllEmptyReturn(@NotNull RuleStopState stopState) {
@@ -572,15 +651,15 @@ public final class ATNStaticSummary {
 		}
 		NoPredEpsilonSummary cached = sllEmptyReturns[r];
 		if (cached != null) {
-			return cached == NoPredEpsilonSummary.UNCACHEABLE ? null : cached;
+			return cached.uncacheable ? null : cached;
 		}
-		NoPredEpsilonSummary computed = computeSllEmptyReturn(stopState, stateCount);
-		sllEmptyReturns[r] = computed != null ? computed : NoPredEpsilonSummary.UNCACHEABLE;
+		NoPredEpsilonSummary computed = computeSllEmptyReturn(stopState, stateCount, structuralEpoch);
+		sllEmptyReturns[r] = computed != null ? computed : uncacheableSentinel;
 		return computed;
 	}
 
 	@Nullable
-	private static NoPredEpsilonSummary computeIntraRuleNoPredClosure(@NotNull ATNState start, int stateCount) {
+	private static NoPredEpsilonSummary computeIntraRuleNoPredClosure(@NotNull ATNState start, int stateCount, int epoch) {
 		if (start.stateType == ATNState.RULE_STOP || start.pureLeaf) {
 			return null;
 		}
@@ -670,6 +749,7 @@ public final class ATNStaticSummary {
 		}
 
 		return new NoPredEpsilonSummary(
+			epoch,
 			adds != null ? adds.toArray(new ATNState[adds.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
 			rules != null ? rules.toArray(new RuleTransition[rules.size()]) : NoPredEpsilonSummary.EMPTY_RULES,
 			precLoops != null ? precLoops.toArray(new ATNState[precLoops.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
@@ -697,13 +777,14 @@ public final class ATNStaticSummary {
 	}
 
 	/**
-	 * Computes the CoStar §3.5 transitive inter-rule return summary starting from
-	 * the outgoing caller-FOLLOW transitions of {@code stopStart} under
-	 * {@code EMPTY_LOCAL}, {@code !collectPredicates}, {@code !treatEofAsEpsilon},
-	 * and non-precedence (or already precedence-suppressed) decision mode.
+	 * Computes the one-hop predicate-blind SLL {@code EMPTY_LOCAL} return memo
+	 * starting from the outgoing caller-FOLLOW transitions of {@code stopStart}
+	 * under {@code EMPTY_LOCAL}, {@code !collectPredicates},
+	 * {@code !treatEofAsEpsilon}, and non-precedence (or already
+	 * precedence-suppressed) decision mode.
 	 */
 	@Nullable
-	private static NoPredEpsilonSummary computeSllEmptyReturn(@NotNull RuleStopState stopStart, int stateCount) {
+	private static NoPredEpsilonSummary computeSllEmptyReturn(@NotNull RuleStopState stopStart, int stateCount, int epoch) {
 		Transition[] rootFrozen = stopStart.frozenOptimizedTransitions();
 		if (rootFrozen == null || rootFrozen.length == 0) {
 			return null;
@@ -815,6 +896,7 @@ public final class ATNStaticSummary {
 		}
 
 		return new NoPredEpsilonSummary(
+			epoch,
 			adds != null ? adds.toArray(new ATNState[adds.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
 			rules != null ? rules.toArray(new RuleTransition[rules.size()]) : NoPredEpsilonSummary.EMPTY_RULES,
 			precLoops != null ? precLoops.toArray(new ATNState[precLoops.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
@@ -824,16 +906,17 @@ public final class ATNStaticSummary {
 
 	/**
 	 * Lazily derives and caches structural delimiter pairs and keyword anchor
-	 * masks from {@code vocab} for {@link org.antlr.v4.runtime.ResilientErrorStrategy}.
+	 * masks from {@code vocab} for {@link org.antlr.v4.runtime.ResilientErrorStrategy},
+	 * publishing {@code (vocab, tokens)} atomically via one volatile reference.
 	 */
 	@NotNull
 	public StructuralTokens getStructuralTokens(@NotNull Vocabulary vocab) {
-		if (cachedStructVocab == vocab && cachedStructTokens != null) {
-			return cachedStructTokens;
+		StructuralTokensEntry entry = cachedStructEntry;
+		if (entry != null && entry.vocab == vocab) {
+			return entry.tokens;
 		}
 		StructuralTokens built = buildStructuralTokens(vocab, maxTokenType, wordStride);
-		cachedStructTokens = built;
-		cachedStructVocab = vocab;
+		cachedStructEntry = new StructuralTokensEntry(vocab, built);
 		return built;
 	}
 
@@ -898,18 +981,17 @@ public final class ATNStaticSummary {
 				anchors[t >>> 6] |= 1L << t;
 			}
 		}
-		pairDelimiters(lParen, rParen, openers, closers, anchors, closerFor, openerFor);
-		pairDelimiters(lBrace, rBrace, openers, closers, anchors, closerFor, openerFor);
-		pairDelimiters(lBrack, rBrack, openers, closers, anchors, closerFor, openerFor);
+		pairDelimiters(lParen, rParen, openers, closers, closerFor, openerFor);
+		pairDelimiters(lBrace, rBrace, openers, closers, closerFor, openerFor);
+		pairDelimiters(lBrack, rBrack, openers, closers, closerFor, openerFor);
 		return new StructuralTokens(anchors, openers, closers, closerFor, openerFor, maxTok);
 	}
 
 	private static void pairDelimiters(int open, int close, long[] openers, long[] closers,
-									   long[] anchors, int[] closerFor, int[] openerFor) {
+									   int[] closerFor, int[] openerFor) {
 		if (open > 0 && close > 0) {
 			openers[open >>> 6] |= 1L << open;
 			closers[close >>> 6] |= 1L << close;
-			anchors[close >>> 6] |= 1L << close;
 			closerFor[open] = close;
 			openerFor[close] = open;
 		}

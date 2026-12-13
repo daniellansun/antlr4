@@ -174,9 +174,10 @@ public abstract class ATNState {
 
 	/**
 	 * Lazily populated mode-typed intra-rule {@link ATNStaticSummary.NoPredEpsilonSummary}
-	 * (or {@link ATNStaticSummary.NoPredEpsilonSummary#UNCACHEABLE} sentinel) cached
-	 * directly on the state so {@link EpsilonClosure} avoids array indexing and
-	 * bounds checks on every state visit. Cleared on any transition mutation.
+	 * (including epoch-bound uncacheable sentinels) cached directly on the state
+	 * so {@link EpsilonClosure} avoids array indexing and bounds checks on every
+	 * state visit. Validated against {@link ATN#structuralEpoch} and cleared on
+	 * local transition mutations.
 	 */
 	ATNStaticSummary.NoPredEpsilonSummary noPredClosure;
 
@@ -251,12 +252,8 @@ public abstract class ATNState {
 			epsilonOnlyTransitions = false;
 		}
 
-		// When optimizedTransitions still aliases transitions, invalidate any
-		// freeze snapshot so hot-path array views cannot miss the new edge.
-		if (optimizedTransitions == transitions) {
-			invalidateOptimizedSnapshot();
-		}
 		transitions.add(index, e);
+		invalidateAfterTransitionMutation();
 	}
 
 	public Transition transition(int i) {
@@ -264,17 +261,29 @@ public abstract class ATNState {
 	}
 
 	public void setTransition(int i, Transition e) {
-		if (optimizedTransitions == transitions) {
-			invalidateOptimizedSnapshot();
-		}
 		transitions.set(i, e);
+		invalidateAfterTransitionMutation();
 	}
 
 	public Transition removeTransition(int index) {
+		Transition removed = transitions.remove(index);
+		invalidateAfterTransitionMutation();
+		return removed;
+	}
+
+	private void invalidateAfterTransitionMutation() {
+		// When optimizedTransitions still aliases transitions, invalidate any
+		// freeze snapshot so hot-path array views cannot miss the edit; otherwise
+		// still advance the ATN's structural epoch in O(1).
 		if (optimizedTransitions == transitions) {
 			invalidateOptimizedSnapshot();
 		}
-		return transitions.remove(index);
+		else {
+			ATN owner = atn;
+			if (owner != null) {
+				owner.invalidateClosureTables();
+			}
+		}
 	}
 
 	public abstract int getStateType();

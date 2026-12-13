@@ -67,6 +67,29 @@ public abstract class Recognizer extends OutputModelObject {
 	 */
 	@ModelElement public List<FlatSempredHelper> flatSempredHelpers;
 
+	/**
+	 * Source text mapping entry for a single allow-listed pure parser semantic
+	 * predicate, rendered into {@code getSempredText(int, int)} on Java parsers
+	 * so runtime cross-stage deduplication can verify the predicate allow-list.
+	 */
+	public static final class SempredTextEntry {
+		public final int ruleIndex;
+		public final int predIndex;
+		public final String textLiteral;
+
+		public SempredTextEntry(int ruleIndex, int predIndex, String textLiteral) {
+			this.ruleIndex = ruleIndex;
+			this.predIndex = predIndex;
+			this.textLiteral = textLiteral;
+		}
+	}
+
+	/**
+	 * Non-null only for Java parser grammars that contain at least one semantic
+	 * predicate matching the closed runtime deduplication allow-list.
+	 */
+	public List<SempredTextEntry> allowListedSempredTexts;
+
 	public Recognizer(OutputModelFactory factory) {
 		super(factory);
 

@@ -6,6 +6,8 @@
 
 package org.antlr.v4.semantics;
 
+import org.antlr.runtime.ANTLRStringStream;
+import org.antlr.runtime.CommonToken;
 import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.OutputModelController;
@@ -18,6 +20,7 @@ import org.antlr.v4.codegen.model.ParserFile;
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.gui.TestRig;
+import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.PredicateTransition;
@@ -27,6 +30,9 @@ import org.antlr.v4.tool.DefaultToolListener;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LexerGrammar;
+import org.antlr.v4.tool.ast.ActionAST;
+import org.antlr.v4.tool.ast.GrammarRootAST;
+import org.antlr.v4.tool.ast.PredAST;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -34,6 +40,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -44,10 +51,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Behavioral tests for CoStar++ tool static analyses:
- * {@link UseDefAnalyzer#actionIsContextDependent} raw-Java context identifier
- * detection, {@link PredicatePurityAnalyzer} post-action/post-token decision
- * warnings, {@link org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt.OuterAltEntryKind}
+ * Behavioral tests for tool static analyses:
+ * {@link UseDefAnalyzer#actionIsContextDependent} ({@link org.antlr.v4.parse.ActionSplitter}
+ * as sole writer of {@code isCtxDependent} + Java-only raw parser-context
+ * warning), {@link PredicatePurityAnalyzer} wired through {@link Tool#process},
+ * {@link org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt.OuterAltEntryKind}
  * classification, and {@link TestRig} interactive {@code -msll} execution.
  */
 public class TestPredicatePurityAndUseDef {
@@ -67,83 +75,271 @@ public class TestPredicatePurityAndUseDef {
 		throw new AssertionError("No PredicateTransition found in ATN");
 	}
 
+	private static List<ANTLRMessage> warningsOfType(List<ANTLRMessage> msgs, ErrorType type) {
+		List<ANTLRMessage> out = new ArrayList<ANTLRMessage>();
+		for (ANTLRMessage m : msgs) {
+			if (m.getErrorType() == type) {
+				out.add(m);
+			}
+		}
+		return out;
+	}
+
+	private static Grammar processGrammarWithCapture(String grammarText,
+													 final List<ANTLRMessage> warnings,
+													 final List<ANTLRMessage> errors,
+													 String languageOverride,
+													 boolean warningsAsErrors)
+	{
+		Tool tool = new Tool();
+		tool.warnings_are_errors = warningsAsErrors;
+		if (languageOverride != null) {
+			tool.grammarOptions = Collections.singletonMap("language", languageOverride);
+		}
+		tool.addListener(new DefaultToolListener(tool) {
+			@Override
+			public void warning(ANTLRMessage msg) {
+				if (warnings != null) {
+					warnings.add(msg);
+				}
+			}
+
+			@Override
+			public void error(ANTLRMessage msg) {
+				if (errors != null) {
+					errors.add(msg);
+				}
+			}
+		});
+		GrammarRootAST root = tool.parse("Test.g4", new ANTLRStringStream(grammarText));
+		assertNotNull("Grammar failed to parse", root);
+		if (languageOverride != null) {
+			root.cmdLineOptions = tool.grammarOptions;
+		}
+		Grammar g = tool.createGrammar(root);
+		g.fileName = "Test.g4";
+		tool.process(g, false);
+		return g;
+	}
+
 	@Test
-	public void testRawJavaContextRefsMarkPredicateContextDependentWhileIgnoringCommentsAndStrings() throws Exception {
+	public void testRawJavaContextRefsWarnWithoutFlippingIsCtxDependent() throws Exception {
+		// 1. Raw Java context references + foo.getContext() MUST keep isCtxDependent=false
+		//    (ActionSplitter is sole writer) and emit distinct Java-only WARNING 207 with source location.
 		String[] ctxRefPreds = {
 			"{_localctx != null}?",
 			"{_ctx != null}?",
 			"{getContext() != null}?",
 			"{getRuleContext() != null}?",
-			"{getInvokingContext(0) != null}?"
+			"{getInvokingContext(0) != null}?",
+			"{foo.getContext() != null}?"
 		};
 		for (String pred : ctxRefPreds) {
+			List<ANTLRMessage> warnings = new ArrayList<ANTLRMessage>();
 			String gText =
 				"grammar G;\n" +
 				"r : " + pred + " A | B ;\n" +
 				"A : 'a' ; B : 'b' ;\n";
-			Grammar g = new Grammar(gText);
-			g.tool.process(g, false);
-			assertTrue("Raw Java predicate " + pred + " must set isCtxDependent=true",
+			Grammar g = processGrammarWithCapture(gText, warnings, null, null, false);
+			assertFalse("Raw Java predicate " + pred + " must NOT flip isCtxDependent",
 				findFirstPredCtxDependent(g.atn));
+			List<ANTLRMessage> rawWarns = warningsOfType(warnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE);
+			assertEquals("Expected 1 RAW_JAVA_CONTEXT_IN_PREDICATE warning for " + pred, 1, rawWarns.size());
+			assertNotNull("Warning must carry offending token", rawWarns.get(0).offendingToken);
+			assertEquals("Warning must report predicate line", 2, rawWarns.get(0).line);
 		}
 
-		// Identifiers only inside string literals or comments must NOT falsely flag isCtxDependent
-		String pureText =
+		// 2. Identifiers inside string literals or comments: isCtxDependent=false and ZERO warnings
+		List<ANTLRMessage> pureWarnings = new ArrayList<ANTLRMessage>();
+		Grammar pure = processGrammarWithCapture(
 			"grammar PureG;\n" +
 			"r : { \"_localctx\".length() > 0 /* _ctx getContext */ // getRuleContext\n }? A | B ;\n" +
-			"A : 'a' ; B : 'b' ;\n";
-		Grammar pure = new Grammar(pureText);
-		pure.tool.process(pure, false);
-		assertFalse("Strings and comments must not mark predicate as context-dependent",
-			findFirstPredCtxDependent(pure.atn));
+			"A : 'a' ; B : 'b' ;\n",
+			pureWarnings, null, null, false);
+		assertFalse("Strings and comments must keep isCtxDependent=false", findFirstPredCtxDependent(pure.atn));
+		assertTrue("Strings and comments must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
+			warningsOfType(pureWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).isEmpty());
+
+		// 3. $ctx and rule parameter predicates stay isCtxDependent=true with ZERO raw-ctx warnings
+		for (String depRule : new String[] {
+			"r : {$ctx != null}? A | B ;",
+			"r[boolean ok] : {$ok}? A | B ;"
+		}) {
+			List<ANTLRMessage> depWarnings = new ArrayList<ANTLRMessage>();
+			Grammar depG = processGrammarWithCapture(
+				"grammar DepG;\n" + depRule + "\nA : 'a' ; B : 'b' ;\n",
+				depWarnings, null, null, false);
+			assertTrue("$ attribute predicate must keep isCtxDependent=true: " + depRule,
+				findFirstPredCtxDependent(depG.atn));
+			assertTrue("ActionSplitter-marked predicate must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
+				warningsOfType(depWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).isEmpty());
+		}
+
+		// 4. Inconclusive scans warn (207), keep isCtxDependent=false, and do NOT disable deferred AltBlock
+		String[] inconclusivePreds = {
+			"{ \"\"\"\nhi\n\"\"\" != null }?",
+			"{ // \\u000a\n true }?",
+			"{ a \\ b }?"
+		};
+		for (String pred : inconclusivePreds) {
+			List<ANTLRMessage> incWarnings = new ArrayList<ANTLRMessage>();
+			String gText =
+				"grammar IncDef;\n" +
+				"s : " + pred + " A B # Alt1\n" +
+				"  | A C # Alt2\n" +
+				"  ;\n" +
+				"A : 'a' ; B : 'b' ; C : 'c' ;\n";
+			Grammar incG = processGrammarWithCapture(gText, incWarnings, null, null, false);
+			assertFalse("Inconclusive scan must NOT flip isCtxDependent: " + pred,
+				findFirstPredCtxDependent(incG.atn));
+			assertEquals("Inconclusive scan must emit RAW_JAVA_CONTEXT_IN_PREDICATE: " + pred,
+				1, warningsOfType(incWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).size());
+			String code = new CodeGenerator(incG).generateParser().render();
+			assertTrue("Inconclusive scan must NOT disable deferred AltBlock (_syncPredictDeferred): " + pred,
+				code.contains("_syncPredictDeferred("));
+		}
+
+		// 5. Strict match STILL disables deferred AltBlock (so enterRule moves before predicate) while isCtxDependent stays false
+		Grammar strictCtxG = processGrammarWithCapture(
+			"grammar StrictDef;\n" +
+			"s : {_ctx != null}? A B # Alt1\n" +
+			"  | A C # Alt2\n" +
+			"  ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ;\n",
+			new ArrayList<ANTLRMessage>(), null, null, false);
+		assertFalse("Strict raw _ctx must still keep isCtxDependent=false", findFirstPredCtxDependent(strictCtxG.atn));
+		assertFalse("Strict raw _ctx match must still disable _syncPredictDeferred",
+			new CodeGenerator(strictCtxG).generateParser().render().contains("_syncPredictDeferred("));
+
+		// 6. Non-Java targets (grammar option AND -Dlanguage) MUST NOT run the Java scan or warn
+		List<ANTLRMessage> pyWarnings = new ArrayList<ANTLRMessage>();
+		Grammar pyG = processGrammarWithCapture(
+			"parser grammar PyG;\n" +
+			"options { language = Python3; }\n" +
+			"tokens { A, B }\n" +
+			"r : {_localctx != null}? A | { a \\ b }? B ;\n",
+			pyWarnings, null, null, false);
+		assertFalse(findFirstPredCtxDependent(pyG.atn));
+		assertTrue("Non-Java options{language=Python3} must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
+			warningsOfType(pyWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).isEmpty());
+
+		List<ANTLRMessage> cppWarnings = new ArrayList<ANTLRMessage>();
+		Grammar cppG = processGrammarWithCapture(
+			"parser grammar CppG;\n" +
+			"tokens { A, B }\n" +
+			"r : {_ctx != null}? A | B ;\n",
+			cppWarnings, null, "Cpp", false);
+		assertFalse(findFirstPredCtxDependent(cppG.atn));
+		assertTrue("Non-Java -Dlanguage=Cpp must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
+			warningsOfType(cppWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).isEmpty());
+
+		// 7. Edge guards: non-PredAST ActionAST, detached PredAST (g == null), and lexer grammar
+		ActionAST plainAction = new ActionAST(new CommonToken(ANTLRParser.ACTION, "{_localctx != null}"));
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(plainAction));
+		PredAST detachedPred = new PredAST(new CommonToken(ANTLRParser.SEMPRED, "{_localctx != null}?"));
+		assertFalse(UseDefAnalyzer.actionIsContextDependent(detachedPred));
+		List<ANTLRMessage> lexWarnings = new ArrayList<ANTLRMessage>();
+		processGrammarWithCapture("lexer grammar LexRaw;\nA : {_ctx != null}? 'a' ;\n", lexWarnings, null, null, false);
+		assertTrue("Lexer predicates must not emit RAW_JAVA_CONTEXT_IN_PREDICATE",
+			warningsOfType(lexWarnings, ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE).isEmpty());
 	}
 
 	@Test
-	public void testPredicatePurityAnalyzerReportsPostActionAndPostTokenDecisionPredicates() throws Exception {
-		final List<ANTLRMessage> warnings = new ArrayList<ANTLRMessage>();
-		Tool tool = new Tool();
-		tool.addListener(new DefaultToolListener(tool) {
-			@Override
-			public void warning(ANTLRMessage msg) {
-				warnings.add(msg);
-			}
-		});
-
-		// Post-action and post-token predicates inside multi-alt decisions trigger warning
-		String impureGrammar =
-			"grammar ImpurePred;\n" +
+	public void testPredicatePurityAnalyzerWiredThroughToolProcess() throws Exception {
+		// 1. Direct post-token predicate via Tool.process (no direct PredicatePurityAnalyzer.check call)
+		List<ANTLRMessage> w1 = new ArrayList<ANTLRMessage>();
+		Grammar g1 = processGrammarWithCapture(
+			"grammar PostTok;\n" +
 			"s : A {true}? B | A C ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ;\n",
+			w1, null, null, false);
+		List<ANTLRMessage> p1 = warningsOfType(w1, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION);
+		assertEquals("Expected 1 warning on s : A {true}? B | A C ;", 1, p1.size());
+		assertNotNull("Warning must attach PredAST token", p1.get(0).offendingToken);
+		assertEquals("Warning must point to line 2", 2, p1.get(0).line);
+		assertTrue("Warning must point to predicate column", p1.get(0).charPosition > 0);
+		String rendered1 = g1.tool.errMgr.getMessageTemplate(p1.get(0)).render();
+		assertTrue("Message must state prediction does not use it: " + rendered1,
+			rendered1.contains("not used while predicting"));
+		assertTrue("Message must state committed alternative still evaluates it: " + rendered1,
+			rendered1.contains("committed alternative still evaluates it"));
+
+		// 2. Predicate after a rule call in the same alternative: A r {p}? B | A C
+		List<ANTLRMessage> w2 = new ArrayList<ANTLRMessage>();
+		processGrammarWithCapture(
+			"grammar PostRule;\n" +
+			"s : A r {true}? B | A C ;\n" +
+			"r : X ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; X : 'x' ;\n",
+			w2, null, null, false);
+		List<ANTLRMessage> p2 = warningsOfType(w2, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION);
+		assertEquals("Expected 1 warning on A r {true}? B | A C", 1, p2.size());
+		assertEquals(2, p2.get(0).line);
+
+		// 3. Predicate directly after a non-nullable rule call, after an action, after a nested multi-token non-nullable block (including RuleTransition to non-nullable rule), and after a plus loop
+		List<ANTLRMessage> w3 = new ArrayList<ANTLRMessage>();
+		processGrammarWithCapture(
+			"grammar PostMulti;\n" +
+			"s1 : r {true}? B | A C ;\n" +
 			"s2 : {int x = 1;} {x > 0}? A | B ;\n" +
-			"A : 'a' ; B : 'b' ; C : 'c' ;\n";
-		Grammar g = new Grammar(impureGrammar, new DefaultToolListener(tool) {
-			@Override
-			public void warning(ANTLRMessage msg) {
-				warnings.add(msg);
-			}
-		});
-		g.tool.process(g, false);
-		int count = PredicatePurityAnalyzer.check(g);
-		assertTrue("Expected at least 2 post-token/post-action decision predicates", count >= 2);
-		boolean sawWarning = false;
-		for (ANTLRMessage m : warnings) {
-			if (m.getErrorType() == ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION) {
-				sawWarning = true;
-				break;
-			}
-		}
-		assertTrue("Expected PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION warning", sawWarning);
+			"s3 : (A B | C D) {true}? B | A D ;\n" +
+			"s4 : A+ {true}? B | A C ;\n" +
+			"s5 : A (A B | C D) {true}? B | A D ;\n" +
+			"s6 : (r | A B) {true}? B | A D ;\n" +
+			"r : A ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; D : 'd' ;\n",
+			w3, null, null, false);
+		List<ANTLRMessage> p3 = warningsOfType(w3, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION);
+		assertEquals("Expected 6 warnings across s1..s6", 6, p3.size());
 
-		// Leading predicates (before any action/token), lexer grammars, and null grammar report 0
-		Grammar clean = new Grammar(
-			"grammar CleanPred;\n" +
-			"s : {true}? A | B ;\n" +
-			"A : 'a' ; B : 'b' ;\n");
-		clean.tool.process(clean, false);
-		assertEquals(0, PredicatePurityAnalyzer.check(clean));
+		// 4. Callee's own left-edge predicate MUST NOT warn against the caller
+		List<ANTLRMessage> wCallee = new ArrayList<ANTLRMessage>();
+		processGrammarWithCapture(
+			"grammar CalleeLeft;\n" +
+			"s : A r | A C ;\n" +
+			"s2 : r | C ;\n" +
+			"r : {true}? B ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ;\n",
+			wCallee, null, null, false);
+		assertTrue("Callee left-edge predicate must not warn as if belonging to caller",
+			warningsOfType(wCallee, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION).isEmpty());
+
+		// 5. Predicates still collected by closure at depth 0 MUST NOT warn
+		List<ANTLRMessage> wDepth0 = new ArrayList<ANTLRMessage>();
+		processGrammarWithCapture(
+			"grammar DepthZero;\n" +
+			"s1 : {true}? A | B ;\n" +
+			"s2 : emptyR {true}? B | A C ;\n" +
+			"s3 : (A B | ) {true}? B | A C ;\n" +
+			"s4 : A* {true}? B | A C ;\n" +
+			"s5 : ({true}? A | B) | C ;\n" +
+			"s6 : A* X {true}? B ;\n" +
+			"s7 : emptyChain {true}? B | A C ;\n" +
+			"s8 : (emptyR | A B) {true}? B | A C ;\n" +
+			"emptyR : ;\n" +
+			"emptyChain : emptyR ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ; X : 'x' ;\n",
+			wDepth0, null, null, false);
+		assertTrue("Depth-0 closure-collectible and single-alt post-loop predicates must not warn, got: " + wDepth0,
+			warningsOfType(wDepth0, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION).isEmpty());
+
+		// 6. -Werror escalates PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION warning into an error
+		List<ANTLRMessage> wErr = new ArrayList<ANTLRMessage>();
+		List<ANTLRMessage> eErr = new ArrayList<ANTLRMessage>();
+		processGrammarWithCapture(
+			"grammar WerrPred;\n" +
+			"s : A {true}? B | A C ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ;\n",
+			wErr, eErr, null, true);
+		assertEquals(1, warningsOfType(wErr, ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION).size());
+		assertFalse("-Werror must report WARNING_TREATED_AS_ERROR",
+			warningsOfType(eErr, ErrorType.WARNING_TREATED_AS_ERROR).isEmpty());
+
+		// 7. Defensive null / lexer / no-predicate guards on PredicatePurityAnalyzer.check
 		assertEquals(0, PredicatePurityAnalyzer.check(null));
-
+		Grammar clean = new Grammar("grammar CleanNoPred;\ns : A | B ;\nA : 'a' ; B : 'b' ;\n");
+		assertEquals(0, PredicatePurityAnalyzer.check(clean));
 		LexerGrammar lex = new LexerGrammar("lexer grammar L; A : 'a' ;");
-		lex.tool.process(lex, false);
 		assertEquals(0, PredicatePurityAnalyzer.check(lex));
 	}
 

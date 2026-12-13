@@ -326,10 +326,14 @@ public class TestToolModuleDfaAndDialogCoverage extends BaseTest {
 		antlr("PipeP.g4", false, "-listener", "-visitor");
 
 		LexerGrammar lg = new LexerGrammar("lexer grammar L;\nA : 'if' | 'a' ;\n");
+		lg.fileName = new java.io.File(tmpdir, "L.g4").getAbsolutePath();
+		lg.tool.outputDirectory = tmpdir;
 		lg.tool.process(lg, false);
 		new CodeGenPipeline(lg).process();
 
 		Grammar g = new Grammar("grammar T;\nclass : 'x' ;\nvoid : 'y' ;\n");
+		g.fileName = new java.io.File(tmpdir, "T.g4").getAbsolutePath();
+		g.tool.outputDirectory = tmpdir;
 		g.tool.process(g, false);
 		try {
 			new CodeGenPipeline(g).process();

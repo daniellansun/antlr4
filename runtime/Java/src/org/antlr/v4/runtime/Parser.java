@@ -83,6 +83,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	private static final int FLAG_DEFAULT_EXPECTED_TOKENS = 1;
 	private static final int FLAG_DEFAULT_TERMINAL_FACTORY = 2;
+	private static final int FLAG_DEFAULT_ENTER_OUTER_ALT = 4;
 
 	private static final ClassValue<Integer> PARSER_FAST_FLAGS = new ClassValue<Integer>() {
 		@Override
@@ -94,6 +95,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 				}
 				if (type.getMethod("createTerminalNode", ParserRuleContext.class, Token.class).getDeclaringClass() == Parser.class) {
 					flags |= FLAG_DEFAULT_TERMINAL_FACTORY;
+				}
+				if (type.getMethod("enterOuterAlt", ParserRuleContext.class, int.class).getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_ENTER_OUTER_ALT;
 				}
 			}
 			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
@@ -111,6 +115,13 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * to store matched terminal leaves lazily in {@link LazyTerminalChildList}.
 	 */
 	private final boolean defaultTerminalFactory = (parserFastFlags & FLAG_DEFAULT_TERMINAL_FACTORY) != 0;
+
+	/**
+	 * {@code true} iff {@link #enterOuterAlt(ParserRuleContext, int)} is
+	 * inherited unmodified from {@link Parser}, allowing {@link #_consumeVerified}
+	 * to delegate to type-check-free {@link #_consume(int)}.
+	 */
+	private final boolean defaultEnterOuterAlt = (parserFastFlags & FLAG_DEFAULT_ENTER_OUTER_ALT) != 0;
 
 	final boolean isDefaultExpectedTokens() {
 		return (parserFastFlags & FLAG_DEFAULT_EXPECTED_TOKENS) != 0;
@@ -381,6 +392,22 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
+	 * Internal generated-parser hook: delegates to type-check-free
+	 * {@link #_consume(int)} when {@link #enterOuterAlt(ParserRuleContext, int)}
+	 * is inherited unmodified from {@link Parser}, and falls back to
+	 * {@link #_match(int, int)} otherwise ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	@NotNull
+	protected final Token _consumeVerified(int state, int ttype) throws RecognitionException {
+		if (defaultEnterOuterAlt) {
+			return _consume(state);
+		}
+		return _match(state, ttype);
+	}
+
+	/**
 	 * Internal generated-parser hook: dedicated EOF token match ({@code <= 35 B MaxInlineSize}).
 	 *
 	 * @since 4.13.2.20
@@ -560,12 +587,15 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
-	 * Internal generated-parser hook (DGNF deferred choice sync, BP-5): sets
-	 * {@code state} and returns {@code _input.LA(1)} directly without invoking
-	 * {@link DefaultErrorStrategy#sync} whenever sync is disabled or an exact
-	 * {@link DefaultErrorStrategy} has no pending {@code nextTokensContext}
-	 * ({@code <= 35 B MaxInlineSize}). Paired with {@link #_syncChoiceMiss()}
-	 * in the {@code default:} arm of non-nullable {@code LL1AltBlock} choices.
+	 * Internal generated-parser hook (deferred choice sync, locked in P1.5):
+	 * sets {@code state} and returns {@code _input.LA(1)} directly without
+	 * invoking {@link DefaultErrorStrategy#sync} whenever sync is disabled or
+	 * an exact {@link DefaultErrorStrategy} has no pending
+	 * {@code nextTokensContext} ({@code <= 35 B MaxInlineSize}). Paired with
+	 * {@link #_syncChoiceMiss()} exclusively in the {@code default:} /
+	 * {@code else} arm of non-nullable {@code LL1AltBlock} choices whose case
+	 * labels equal {@code atn.nextTokens(state)}; never extended to star, plus,
+	 * optional, or epsilon blocks.
 	 *
 	 * @since 4.13.2.21
 	 */
@@ -580,11 +610,14 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
-	 * Cold fallback invoked in the {@code default:} arm of a DGNF deferred-sync
-	 * non-nullable {@code LL1AltBlock}. Runs {@link DefaultErrorStrategy#sync}
-	 * at the current decision state if {@link #_laAt} deferred it; returns
-	 * {@code true} iff single-token deletion advanced the input stream so the
-	 * caller should re-dispatch the choice once.
+	 * Cold fallback invoked in the {@code default:} / {@code else} arm of a
+	 * deferred-sync non-nullable {@code LL1AltBlock} (locked in P1.5; never
+	 * used for loops, optionals, or epsilon blocks). Runs
+	 * {@link DefaultErrorStrategy#sync} at the current decision state if
+	 * {@link #_laAt} deferred it; returns {@code true} iff single-token
+	 * deletion advanced the input stream so the caller should re-dispatch the
+	 * choice once (or throws {@link InputMismatchException} when deletion
+	 * fails).
 	 *
 	 * @since 4.13.2.21
 	 */
@@ -924,13 +957,11 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	/** Initializes a deferred/fallback left-recursive rule context with root-hygiene cleanup. */
 	private void _initRecContext(@NotNull ParserRuleContext ctx, int state) {
-		if (ctx.parent == null && lastConsumed != null) {
-			lastConsumed = null;
-		}
 		setState(state);
 		ctx.start = _input.LT(1);
 		ctx.setAltNumber(1);
 		_ctx = ctx;
+		clearRootLastConsumed();
 	}
 
 	/**
@@ -1384,8 +1415,8 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		if ( parent!=null )	{
 			parent.addChild(_ctx);
 		}
-		else if (lastConsumed != null) {
-			lastConsumed = null;
+		else {
+			clearRootLastConsumed();
 		}
 	}
 
@@ -1406,7 +1437,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		if (_parseListeners != null) triggerEnterRuleEvent();
 	}
 
-	private void clearRootLastConsumed() {
+	final void clearRootLastConsumed() {
 		if (_ctx.parent == null && lastConsumed != null) {
 			lastConsumed = null;
 		}
@@ -1477,13 +1508,11 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	public void enterRecursionRule(ParserRuleContext localctx, int state, int ruleIndex, int precedence) {
-		if (localctx.parent == null && lastConsumed != null) {
-			lastConsumed = null;
-		}
 		setState(state);
 		_precedenceStack.push(precedence);
 		localctx.start = _input.LT(1);
 		_ctx = localctx;
+		clearRootLastConsumed();
 		if (_parseListeners != null) {
 			triggerEnterRuleEvent(); // simulates rule entry for left-recursive rules
 		}

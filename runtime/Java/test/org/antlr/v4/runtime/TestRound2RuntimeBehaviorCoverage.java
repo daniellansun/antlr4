@@ -17,6 +17,8 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -200,5 +202,199 @@ public class TestRound2RuntimeBehaviorCoverage {
 		stream.cachedLT1 = null;
 		stream.p = stream.tokenCount() + 3;
 		assertEquals(Token.EOF, stream.LT(1).getType());
+	}
+
+	@Test
+	public void emptyRootRuleDoesNotInheritPriorParseLastConsumed() {
+		List<Token> tokens = new ArrayList<Token>();
+		CommonToken tokA = new CommonToken(1, "a");
+		tokA.setTokenIndex(0);
+		CommonToken tokB = new CommonToken(2, "b");
+		tokB.setTokenIndex(1);
+		CommonToken eof = new CommonToken(Token.EOF, "<EOF>");
+		eof.setTokenIndex(2);
+		tokens.add(tokA);
+		tokens.add(tokB);
+		tokens.add(eof);
+
+		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(tokens));
+		final Parser parser = new Parser(stream) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@Override public String[] getRuleNames() { return new String[] { "nonEmpty", "emptyRoot", "recRoot" }; }
+			@Override public String getGrammarFileName() { return "RootHygiene.g4"; }
+		};
+
+		// 1. Normal non-empty root parse followed by empty root parse on the same parser (buildParseTrees=true)
+		ParserRuleContext first = new ParserRuleContext(null, -1);
+		parser.enterRule(first, 0, 0);
+		Token consumed = parser.consume();
+		assertSame(tokA, consumed);
+		parser.exitRule();
+		assertSame(tokA, first.stop);
+		assertNull(parser.lastConsumed);
+
+		// Simulate prior parse leaving lastConsumed populated (e.g. aborted before exitRule) and rewinding stream
+		ParserRuleContext aborted = new ParserRuleContext(null, -1);
+		parser.enterRule(aborted, 0, 0);
+		parser.consume();
+		assertSame(tokB, parser.lastConsumed);
+		stream.seek(0);
+
+		ParserRuleContext emptyTreeOn = new ParserRuleContext(null, -1);
+		parser.enterRule(emptyTreeOn, 0, 1);
+		assertSame(emptyTreeOn, parser.getContext());
+		assertNull("enterRule root entry (buildParseTrees=true) must clear lastConsumed", parser.lastConsumed);
+		parser.exitRule();
+		assertNull("empty root stop must not inherit previous parse's lastConsumed", emptyTreeOn.stop);
+
+		// 2. enterRule root entry with buildParseTrees=false
+		parser.setBuildParseTree(false);
+		ParserRuleContext nonEmptyNoTree = new ParserRuleContext(null, -1);
+		parser.enterRule(nonEmptyNoTree, 0, 0);
+		parser.consume();
+		assertSame(tokA, parser.lastConsumed);
+		stream.seek(0);
+
+		ParserRuleContext emptyTreeOff = new ParserRuleContext(null, -1);
+		parser.enterRule(emptyTreeOff, 0, 1);
+		assertSame(emptyTreeOff, parser.getContext());
+		assertNull("enterRule root entry (buildParseTrees=false) must clear lastConsumed", parser.lastConsumed);
+		parser.exitRule();
+		assertNull(emptyTreeOff.stop);
+
+		// 3. enterRecursionRule empty root: listener must observe _ctx installed and lastConsumed already cleared
+		parser.setBuildParseTree(true);
+		parser.enterRule(new ParserRuleContext(null, -1), 0, 0);
+		parser.consume();
+		assertSame(tokA, parser.lastConsumed);
+		stream.seek(0);
+
+		final ParserRuleContext recRoot = new ParserRuleContext(null, -1);
+		final boolean[] listenerRan = new boolean[1];
+		org.antlr.v4.runtime.tree.ParseTreeListener probe = new org.antlr.v4.runtime.tree.ParseTreeListener() {
+			@Override public void visitTerminal(org.antlr.v4.runtime.tree.TerminalNode node) { }
+			@Override public void visitErrorNode(org.antlr.v4.runtime.tree.ErrorNode node) { }
+			@Override
+			public void enterEveryRule(ParserRuleContext ctx) {
+				listenerRan[0] = true;
+				assertSame(recRoot, parser.getContext());
+				assertNull("enterRecursionRule must clear lastConsumed after _ctx is installed", parser.lastConsumed);
+			}
+			@Override public void exitEveryRule(ParserRuleContext ctx) { }
+		};
+		parser.addParseListener(probe);
+		parser.enterRecursionRule(recRoot, 0, 2, 0);
+		assertTrue(listenerRan[0]);
+		parser.removeParseListener(probe);
+		parser.unrollRecursionContexts(null);
+		assertNull("empty recursion root stop must not inherit previous parse's lastConsumed", recRoot.stop);
+
+		// 4. _enterRecAlt / _initRecContext on empty root vs non-root child
+		parser.enterRule(new ParserRuleContext(null, -1), 0, 0);
+		parser.consume();
+		assertSame(tokA, parser.lastConsumed);
+		stream.seek(0);
+
+		ParserRuleContext recAltRoot = new ParserRuleContext(null, -1);
+		parser._precedenceStack.push(0);
+		parser._enterRecAlt(recAltRoot, 0);
+		assertSame(recAltRoot, parser.getContext());
+		assertNull("_initRecContext must clear lastConsumed on root", parser.lastConsumed);
+		parser.unrollRecursionContexts(null);
+		assertNull(recAltRoot.stop);
+
+		// Non-root _initRecContext must NOT clear open parent's lastConsumed
+		ParserRuleContext openRoot = new ParserRuleContext(null, -1);
+		parser.enterRule(openRoot, 0, 0);
+		parser.consume();
+		assertSame(tokA, parser.lastConsumed);
+		ParserRuleContext recChild = new ParserRuleContext(openRoot, 0);
+		parser._enterRecDeferred(recChild, 0, 2);
+		assertSame("non-root _initRecContext must preserve open root's lastConsumed", tokA, parser.lastConsumed);
+		parser._restoreContext(openRoot);
+		assertSame("_restoreContext to non-null open root must preserve lastConsumed", tokA, parser.lastConsumed);
+		parser.exitRule();
+		assertSame(tokA, openRoot.stop);
+		assertNull(parser.lastConsumed);
+
+		// 5. enterLeftFactoredRule with buildParseTrees=false on root clears lastConsumed
+		parser.setBuildParseTree(false);
+		parser.enterRule(new ParserRuleContext(null, -1), 0, 0);
+		parser.consume();
+		assertSame(tokB, parser.lastConsumed);
+		stream.seek(0);
+		ParserRuleContext lfRoot = new ParserRuleContext(null, -1);
+		parser.enterLeftFactoredRule(lfRoot, 0, 1);
+		assertSame(lfRoot, parser.getContext());
+		assertNull("enterLeftFactoredRule root entry (buildParseTrees=false) must clear lastConsumed", parser.lastConsumed);
+		parser.exitRule();
+		assertNull(lfRoot.stop);
+
+		// 6. reset() when _ctx == null safely clears lastConsumed without throwing
+		parser._ctx = null;
+		parser.lastConsumed = tokA;
+		parser.reset();
+		assertNull(parser._ctx);
+		assertNull(parser.lastConsumed);
+	}
+
+	@Test
+	public void consumeVerifiedUsesFastConsumeByDefaultAndFallsBackToMatchWhenEnterOuterAltOverridden() {
+		List<Token> tokens1 = new ArrayList<Token>();
+		CommonToken tokB1 = new CommonToken(2, "b");
+		tokB1.setTokenIndex(0);
+		CommonToken eof1 = new CommonToken(Token.EOF, "<EOF>");
+		eof1.setTokenIndex(1);
+		tokens1.add(tokB1);
+		tokens1.add(eof1);
+
+		// 1. Default Parser subclass (inherits Parser.enterOuterAlt): _consumeVerified delegates to
+		//    type-check-free _consume(state), so consuming a type-2 token when ttype=1 does not fail.
+		Parser defaultParser = new Parser(new CommonTokenStream(new ListTokenSource(tokens1))) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@Override public String[] getRuleNames() { return new String[] { "s" }; }
+			@Override public String getGrammarFileName() { return "DefaultVer.g4"; }
+		};
+		defaultParser.setErrorHandler(new BailErrorStrategy());
+		defaultParser.enterRule(new ParserRuleContext(null, -1), 0, 0);
+		Token fastConsumed = defaultParser._consumeVerified(0, 1);
+		assertSame("Default enterOuterAlt must delegate _consumeVerified to _consume", tokB1, fastConsumed);
+		assertEquals(Token.EOF, defaultParser.getInputStream().LA(1));
+
+		// 2. Parser subclass overriding enterOuterAlt: _consumeVerified falls back to _match(state, ttype),
+		//    accepting matching token type 1 and rejecting mismatching token type 2.
+		List<Token> tokens2 = new ArrayList<Token>();
+		CommonToken tokA2 = new CommonToken(1, "a");
+		tokA2.setTokenIndex(0);
+		CommonToken tokB2 = new CommonToken(2, "b");
+		tokB2.setTokenIndex(1);
+		CommonToken eof2 = new CommonToken(Token.EOF, "<EOF>");
+		eof2.setTokenIndex(2);
+		tokens2.add(tokA2);
+		tokens2.add(tokB2);
+		tokens2.add(eof2);
+
+		Parser overriddenParser = new Parser(new CommonTokenStream(new ListTokenSource(tokens2))) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@Override public String[] getRuleNames() { return new String[] { "s" }; }
+			@Override public String getGrammarFileName() { return "OverriddenVer.g4"; }
+			@Override
+			public void enterOuterAlt(ParserRuleContext localctx, int altNum) {
+				super.enterOuterAlt(localctx, altNum);
+			}
+		};
+		overriddenParser.setErrorHandler(new BailErrorStrategy());
+		overriddenParser.enterRule(new ParserRuleContext(null, -1), 0, 0);
+		Token matchedA = overriddenParser._consumeVerified(0, 1);
+		assertSame("Overridden enterOuterAlt must accept matching token via _match", tokA2, matchedA);
+
+		boolean threwCancel = false;
+		try {
+			overriddenParser._consumeVerified(0, 1);
+		}
+		catch (org.antlr.v4.runtime.misc.ParseCancellationException ex) {
+			threwCancel = ex.getCause() instanceof InputMismatchException;
+		}
+		assertTrue("Overridden enterOuterAlt must reject mismatched token via _match", threwCancel);
 	}
 }

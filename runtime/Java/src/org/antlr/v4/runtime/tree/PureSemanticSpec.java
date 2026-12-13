@@ -13,15 +13,15 @@ import org.antlr.v4.runtime.misc.Nullable;
 import java.util.List;
 
 /**
- * Pure, side-effect-free semantic evaluation and dynamic input-validation
- * specification modeled on CoStar++ (Lasser et al., NFM 2023).
+ * Post-parse bottom-up evaluation and validation callback for parse trees
+ * materialized by {@link org.antlr.v4.runtime.ParserInterpreter#parseAndEvaluate}
+ * and {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter#parseAndEvaluate}.
  *
- * <p>Because all callbacks are pure functions of the matched tokens and child
- * semantic values, interpreters such as
- * {@link org.antlr.v4.runtime.ParserInterpreter#parseAndEvaluate} and
- * {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter#parseAndEvaluate} can
- * safely validate and reduce speculative parse alternatives without corrupting
- * external parser state.</p>
+ * <p>Callbacks run strictly after parsing and tree materialization (on each
+ * surviving tree in {@code MSLLParserInterpreter} or on the single tree in
+ * {@code ParserInterpreter}). Neither interpreter runs these callbacks during
+ * speculative lookahead, snapshots parser state, or performs speculative
+ * rollback.</p>
  *
  * @param <V> the semantic value type produced for each parse-tree node
  * @since 4.13.2.21

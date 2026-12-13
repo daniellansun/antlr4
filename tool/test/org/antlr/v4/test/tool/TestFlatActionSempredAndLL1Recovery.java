@@ -8,10 +8,29 @@ package org.antlr.v4.test.tool;
 
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.JavaIdentifierScanner;
+import org.antlr.v4.codegen.JavaIdentifierScanner.ContextRefScanResult;
+import org.antlr.v4.codegen.Target;
+import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ListTokenSource;
+import org.antlr.v4.runtime.Parser;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RuleContext;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.LL1Analyzer;
+import org.antlr.v4.runtime.atn.ParserATNSimulator;
+import org.antlr.v4.runtime.atn.PredictionMode;
+import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.ast.GrammarAST;
 import org.junit.Test;
+
+import java.util.Arrays;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -76,6 +95,191 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 	}
 
 	@Test
+	public void testJavaIdentifierScannerParserContextAndAllowListAllBranches() throws Exception {
+		// Null / empty / clean non-matching inputs
+		assertEquals(ContextRefScanResult.NONE, JavaIdentifierScanner.scanParserContextReference(null));
+		assertEquals(ContextRefScanResult.NONE, JavaIdentifierScanner.scanParserContextReference(""));
+		assertFalse(JavaIdentifierScanner.referencesParserContext(null));
+		assertFalse(JavaIdentifierScanner.referencesParserContext("", true));
+		assertEquals(ContextRefScanResult.NONE, JavaIdentifierScanner.scanParserContextReference("my_ctx + _localctx2 + getContext2() + xgetRuleContext() + getInvokingContext2(0)"));
+		assertEquals(ContextRefScanResult.NONE, JavaIdentifierScanner.scanParserContextReference("\"_localctx\" + /* _ctx getContext */ // getRuleContext\n 'a'"));
+
+		// Strict MATCH for all five parser-context names
+		String[] ctxNames = { "_ctx", "_localctx", "getContext", "getRuleContext", "getInvokingContext" };
+		for (String name : ctxNames) {
+			String expr = "flag && " + name + " != null";
+			assertEquals("Expected MATCH for " + name, ContextRefScanResult.MATCH, JavaIdentifierScanner.scanParserContextReference(expr));
+			assertTrue(JavaIdentifierScanner.referencesParserContext(expr));
+			assertTrue(JavaIdentifierScanner.referencesParserContext(expr, false));
+			assertTrue(JavaIdentifierScanner.referencesParserContext(expr, true));
+		}
+
+		// Match appearing BEFORE an inconclusive construct still yields definite MATCH
+		assertEquals(ContextRefScanResult.MATCH, JavaIdentifierScanner.scanParserContextReference("_ctx != null && \"\"\"\nhi\n\"\"\" != null"));
+		assertTrue(JavaIdentifierScanner.referencesParserContext("_ctx != null && \"\"\"\nhi\n\"\"\" != null"));
+
+		// Inconclusive constructs: strict referencesParserContext(s) MUST return false; (s, true) MUST return true
+		String[] inconclusive = {
+			"// \\u000a true",
+			"/* \\u002a/ true */",
+			"\"\"\"\ntext\n\"\"\" != null",
+			"\"\\u0022\" != null",
+			"\"\\u00\" != null",
+			"\"\\uZZZZ\" != null",
+			"a \\ b",
+			"\\u005flocalctx != null"
+		};
+		for (String expr : inconclusive) {
+			assertEquals("Expected INCONCLUSIVE for: " + expr, ContextRefScanResult.INCONCLUSIVE, JavaIdentifierScanner.scanParserContextReference(expr));
+			assertFalse("Strict check must be false on INCONCLUSIVE: " + expr, JavaIdentifierScanner.referencesParserContext(expr));
+			assertFalse(JavaIdentifierScanner.referencesParserContext(expr, false));
+			assertTrue("Conservative check must be true on INCONCLUSIVE: " + expr, JavaIdentifierScanner.referencesParserContext(expr, true));
+		}
+
+		// P0.5 closed allow-list predicate matcher: accepted forms (including whitespace/comments after unary +/- matching PredicateAllowListMatcher)
+		String[] allowed = {
+			"{true}?",
+			"  { true }?  ",
+			"{false}?",
+			"true",
+			"// leading comment\ntrue",
+			"{ !false && (true || _input.LA(1) == 7) }?",
+			"{ _input.LA(-1) != Token.EOF }?",
+			"{ _input.LA( - 1 ) == - /* ok */ 1 }?",
+			"{ _input.LA(+ 1) != Token . /* c */ EOF }?",
+			"{ Token.EOF == _input.LA(1) }?",
+			"{ 0 != _input.LA(+0) }?",
+			"{ -0 == _input.LA(0) }?",
+			"{ _input.LA(2147483647) == -2147483648 }?",
+			"{ /* comment */ _input . LA ( 2 ) == /* ok */ 42 // line\n }?",
+			"{ !(!(_input.LA(1) != 3)) }"
+		};
+
+		// P0.5 closed allow-list predicate matcher: rejected forms (covering every error/inconclusive branch)
+		String[] rejected = {
+			null,
+			"",
+			"   \t\r\n  ",
+			"{",
+			"{}",
+			"{true}? extra",
+			"{ {true} }?",
+			"{ true /* unterminated }?",
+			"{ true /* \\u002a/ */ }?",
+			"{ true // \\u000a\n }?",
+			"{ \\u0074rue }?",
+			"{ true \\ false }?",
+			"{ true / false }?",
+			"{ true || /* unclosed }?",
+			"{ true || bad }?",
+			"{ true && /* unclosed }?",
+			"{ true && bad }?",
+			"{ ! }?",
+			"{ != true }?",
+			"{ (true }?",
+			"{ (bad) }?",
+			"{ \"true\" != null }?",
+			"{ _input.LT(1).getType() == 1 }?",
+			"{ _input.LA(1) == ID }?",
+			"{ _input.LA(07) == 1 }?",
+			"{ _input.LA(0.5) == 1 }?",
+			"{ _input.LA(1.5) == 1 }?",
+			"{ _input.LA(1_0) == 1 }?",
+			"{ _input.LA(0x1) == 1 }?",
+			"{ _input.LA(1L) == 1 }?",
+			"{ _input.LA(2147483648) == 1 }?",
+			"{ _input.LA(-2147483649) == 1 }?",
+			"{ _input.LA(12345678901) == 1 }?",
+			"{ _input.LA(1) = 1 }?",
+			"{ _input.LA(1) = }?",
+			"{ _input.LA(1) == }?",
+			"{ _input.LA(1) < 2 }?",
+			"{ _input.LA() == 1 }?",
+			"{ _input.LA(-) == 1 }?",
+			"{ _input.LA(+) == 1 }?",
+			"{ _input.LA(-x) == 1 }?",
+			"{ _input.LA(1 == 1 }?",
+			"{ true & false }?",
+			"{ true | false }?",
+			"{ _input.LA(1) == _input.LA(2) }?",
+			"{ n++ > 0 }?",
+			"{ flag }?",
+			"{ _ctx != null }?",
+			"{ this._input.LA(1) == 1 }?",
+			"{ true true }?",
+			"{ _input.LA(1) == Token.EOFx }?",
+			"{ (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((true))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }?"
+		};
+
+		// Cross-module 1-to-1 parity check: verify JavaIdentifierScanner.isAllowListedPurePredicate
+		// agrees verbatim with runtime PredicateAllowListMatcher (observed via SLL->LL failover
+		// deduplication in ParserATNSimulator: 1 sempred eval iff allow-listed, 2 evals otherwise).
+		Grammar parityG = new Grammar(
+			"grammar ParityG;\n" +
+			"r0 : r1 A | r1 B ;\n" +
+			"r1 : {true}? A | A ;\n" +
+			"A : 'a' ; B : 'b' ;\n");
+		final ATN parityAtn = parityG.atn;
+		int r1Decision = -1;
+		for (DecisionState ds : parityAtn.decisionToState) {
+			if (ds != null && ds.ruleIndex == 1 && ds.getNumberOfTransitions() >= 2) {
+				r1Decision = ds.decision;
+				break;
+			}
+		}
+		int r1CallState = -1;
+		for (ATNState st : parityAtn.states) {
+			if (st != null && st.ruleIndex == 0) {
+				for (int i = 0; i < st.getNumberOfTransitions(); i++) {
+					Transition tr = st.transition(i);
+					if (tr instanceof RuleTransition && ((RuleTransition) tr).ruleIndex == 1) {
+						r1CallState = st.stateNumber;
+					}
+				}
+			}
+		}
+		assertTrue("Expected r1 decision", r1Decision >= 0);
+		assertTrue("Expected r1 call state", r1CallState >= 0);
+		ParserRuleContext outer = new ParserRuleContext(ParserRuleContext.emptyContext(), r1CallState);
+
+		for (int group = 0; group < 2; group++) {
+			boolean expectedAllow = (group == 0);
+			String[] cases = expectedAllow ? allowed : rejected;
+			for (final String pred : cases) {
+				assertEquals("Tool allow-list mismatch for: " + pred,
+					expectedAllow, JavaIdentifierScanner.isAllowListedPurePredicate(pred));
+
+				final int[] calls = new int[1];
+				CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(
+					Arrays.<Token>asList(new CommonToken(1, "a"), new CommonToken(2, "b"))));
+				stream.LA(1);
+				Parser stub = new Parser(stream) {
+					@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+					@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
+					@Override public String getGrammarFileName() { return "ParityG.g4"; }
+					@Override public ATN getATN() { return parityAtn; }
+					@Override
+					public boolean sempred(RuleContext localctx, int ruleIndex, int predIndex) {
+						calls[0]++;
+						return true;
+					}
+					@Override
+					public String getSempredText(int ruleIndex, int predIndex) {
+						return pred;
+					}
+				};
+				ParserATNSimulator sim = new ParserATNSimulator(stub, parityAtn);
+				sim.setPredictionMode(PredictionMode.LL);
+				sim.clearDFA();
+				stub.setInterpreter(sim);
+				assertEquals(1, sim.adaptivePredict(stream, r1Decision, outer));
+				assertEquals("Cross-module runtime PredicateAllowListMatcher parity mismatch for: " + pred,
+					expectedAllow ? 1 : 2, calls[0]);
+			}
+		}
+	}
+
+	@Test
 	public void testFlatActionAndSempredDispatchAndPredIndexFallback() throws Exception {
 		// 1. Flat-eligible parser & lexer sempreds/actions emit flat switch(predIndex) & _sempred_ helper
 		String flatGrammar =
@@ -96,9 +300,37 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 		String parserCode = new CodeGenerator(gFlat).generateParser().render();
 		assertTrue("Flat parser sempred must switch directly on predIndex", parserCode.contains("switch (predIndex)"));
 		assertTrue("Typed _localctx parser pred must outline _sempred_ helper", parserCode.contains("private boolean _sempred_"));
+		assertFalse("Grammars without allow-listed predicates must NOT emit getSempredText", parserCode.contains("getSempredText("));
 		String lexCode = new CodeGenerator(gFlat.getImplicitLexer()).generateLexer().render();
 		assertTrue("Flat lexer action must switch directly on actionIndex", lexCode.contains("switch (actionIndex)"));
 		assertTrue("Flat lexer sempred must switch directly on predIndex", lexCode.contains("switch (predIndex)"));
+		assertFalse("Lexers must NOT emit getSempredText", lexCode.contains("getSempredText("));
+
+		// 1b. Java parser grammar with allow-listed predicates (including whitespace/comment after unary +/-)
+		//     emits getSempredText and compiles/executes cleanly; non-Java Target does not emit getSempredText.
+		String allowListedGrammar =
+			"grammar AllowP;\n" +
+			"s : A r ;\n" +
+			"r : { _input.LA( + 1 ) == 2 && _input.LA( - /* ok */ 1 ) == 1 }? B {System.out.println(\"ALLOW_OK\");} | C ;\n" +
+			"A : 'a' ; B : 'b' ; C : 'c' ;\n";
+		Grammar gAllow = new Grammar(allowListedGrammar);
+		String allowCode = new CodeGenerator(gAllow).generateParser().render();
+		assertTrue("Expected getSempredText override for allow-listed predicate", allowCode.contains("public String getSempredText(int ruleIndex, int predIndex)"));
+		assertTrue("Expected allow-listed predicate text literal", allowCode.contains("_input.LA( + 1 ) == 2"));
+		assertEquals("ALLOW_OK\n",
+			execParser("AllowP.g4", allowListedGrammar, "AllowPParser", "AllowPLexer", "s", "ab", false));
+		CodeGenerator nonJavaGen = new CodeGenerator(gAllow) {
+			@Override
+			public Target getTarget() {
+				return new Target(this, "Java") {
+					@Override protected boolean visibleGrammarSymbolCausesIssueInGeneratedCode(GrammarAST idNode) { return false; }
+					@Override public String encodeIntAsCharEscape(int v) { return String.valueOf(v); }
+					@Override protected void appendUnicodeEscapedCodePoint(int codePoint, StringBuilder sb) { sb.append(codePoint); }
+					@Override public String getTargetStringLiteralFromANTLRStringLiteral(CodeGenerator g2, String lit, boolean q) { return lit; }
+				};
+			}
+		};
+		assertFalse("Non-Java Target must not emit getSempredText", nonJavaGen.generateParser().render().contains("getSempredText("));
 
 		// 2. Context-dependent parser predicate referencing `predIndex` (including via SetAttr RHS)
 		//    falls back cleanly to classic switch (ruleIndex) rather than outlining without predIndex.

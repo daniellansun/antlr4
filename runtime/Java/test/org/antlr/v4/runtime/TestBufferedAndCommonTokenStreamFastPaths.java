@@ -9,6 +9,7 @@ package org.antlr.v4.runtime;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
@@ -340,5 +341,170 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 		assertEquals(Token.EOF, uninitSub.nextOnChannel(Integer.MAX_VALUE).getType());
 		assertEquals(-1, uninitSub.index());
 		assertNull(uninitSub.cachedLT1);
+	}
+
+	@Test
+	public void testLaSubclassOverrideGuardAndBoundaryEdgeCases() {
+		// 1. CommonTokenStream subclass overriding LT(int) must NOT be bypassed by laOneSlow/laSlow
+		final int[] subCtsLtCalls = new int[1];
+		CommonTokenStream subCts = new CommonTokenStream(sourceOf(
+			tok(1, 1, "h"), tok(2, 0, "a"), tok(3, 0, "b"), tok(Token.EOF, 0, "<EOF>")
+		)) {
+			@Override
+			public Token LT(int k) {
+				subCtsLtCalls[0]++;
+				return super.LT(k);
+			}
+		};
+		assertEquals(2, subCts.LA(1));
+		assertEquals(3, subCts.LA(2));
+		assertTrue("CommonTokenStream subclass LT override must be invoked by LA", subCtsLtCalls[0] >= 2);
+
+		// 2. BufferedTokenStream subclass overriding LT(int) must NOT be bypassed by laOneSlow/laSlow
+		final int[] subBtsLtCalls = new int[1];
+		BufferedTokenStream subBts = new BufferedTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, 0, "b"), tok(Token.EOF, 0, "<EOF>")
+		)) {
+			@Override
+			public Token LT(int k) {
+				subBtsLtCalls[0]++;
+				return super.LT(k);
+			}
+		};
+		assertEquals(1, subBts.LA(1));
+		assertEquals(2, subBts.LA(2));
+		assertTrue("BufferedTokenStream subclass LT override must be invoked by LA", subBtsLtCalls[0] >= 2);
+
+		// 3. LA(0) and LA(Integer.MIN_VALUE) preserve NullPointerException parity on both streams
+		CommonTokenStream cts = new CommonTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, 1, "h"), tok(3, 0, "b"), tok(Token.EOF, 0, "<EOF>")
+		));
+		try { cts.LA(0); fail("Expected NPE on CommonTokenStream.LA(0)"); } catch (NullPointerException expected) {}
+		try { cts.LA(Integer.MIN_VALUE); fail("Expected NPE on CommonTokenStream.LA(MIN_VALUE)"); } catch (NullPointerException expected) {}
+		try { cts.LA(-5); fail("Expected NPE on CommonTokenStream.LA(-5)"); } catch (NullPointerException expected) {}
+
+		BufferedTokenStream bts = new BufferedTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, 0, "b"), tok(Token.EOF, 0, "<EOF>")
+		));
+		try { bts.LA(0); fail("Expected NPE on BufferedTokenStream.LA(0)"); } catch (NullPointerException expected) {}
+		try { bts.LA(-1); fail("Expected NPE on BufferedTokenStream.LA(-1) at index 0"); } catch (NullPointerException expected) {}
+
+		// 4. Unfilled-cachedLT1 consumeNonEOF over already-buffered off-channel tokens
+		cts.fill();
+		cts.seek(0);
+		assertNull(cts.cachedLT1);
+		Token first = cts.get(0);
+		cts.consumeNonEOF(first);
+		assertEquals("b", cts.cachedLT1.getText());
+		assertSame(first, cts.LT(-1));
+		assertEquals(1, cts.LA(-1));
+
+		// 5. Uninitialized base CommonTokenStream 0-arg consume() on EOF throws IllegalStateException
+		CommonTokenStream eofOnly = new CommonTokenStream(sourceOf(tok(Token.EOF, 0, "<EOF>")));
+		try {
+			eofOnly.consume();
+			fail("Expected IllegalStateException consuming EOF");
+		}
+		catch (IllegalStateException expected) {
+		}
+
+		// 6. Uncached consume() after seek to EOF throws IllegalStateException
+		cts.seek(3);
+		assertNull(cts.cachedLT1);
+		try {
+			cts.consume();
+			fail("Expected IllegalStateException consuming uncached EOF");
+		}
+		catch (IllegalStateException expected) {
+		}
+
+		// 7. consumeNonEOF fallback when caller passes a mismatched token while cachedLT1 == null
+		cts.seek(0);
+		assertNull(cts.cachedLT1);
+		cts.consumeNonEOF(tok(99, 0, "wrong"));
+		assertEquals("b", cts.cachedLT1.getText());
+
+		// 8. MAJOR-5 consistency: LA(1) == LT(1).getType() before & after LT(1) when p is mutated to HIDDEN
+		CommonTokenStream mutCts = new CommonTokenStream(sourceOf(
+			tok(10, 0, "first"), tok(20, 1, "hid"), tok(30, 0, "second"), tok(Token.EOF, 0, "<EOF>")
+		));
+		mutCts.fill();
+		mutCts.seek(0);
+		assertNull(mutCts.cachedLT1);
+		((WritableToken) mutCts.get(0)).setChannel(Token.HIDDEN_CHANNEL);
+		assertEquals(10, mutCts.LA(1));
+		assertEquals(10, mutCts.LT(1).getType());
+		assertEquals(10, mutCts.LA(1));
+		mutCts.clearCachedLT1();
+		assertEquals(10, mutCts.LA(1));
+		mutCts.seek(0); // seek re-aligns p past hidden slot 0 & 1 to slot 2
+		assertEquals(2, mutCts.index());
+		assertEquals(30, mutCts.LA(1));
+		assertEquals(30, mutCts.LT(1).getType());
+
+		// 9. laOneCommonCold & laOneCold direct out-of-range p clamping
+		CommonTokenStream clampCts = new CommonTokenStream(sourceOf(tok(1, 0, "a"), tok(Token.EOF, 0, "<EOF>")));
+		clampCts.p = 99;
+		assertEquals(Token.EOF, clampCts.LA(1));
+
+		BufferedTokenStream clampBts = new BufferedTokenStream(sourceOf(tok(1, 0, "a"), tok(2, 0, "b"), tok(Token.EOF, 0, "<EOF>")));
+		clampBts.p = 99;
+		assertEquals(Token.EOF, clampBts.LA(1));
+
+		// 10. BufferedTokenStream: LA(Integer.MAX_VALUE) on fresh stream, cachedLTMinus1 LA(-1), syncForLA buffered, empty seek
+		BufferedTokenStream freshBts = new BufferedTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, 0, "b"), tok(Token.EOF, 0, "<EOF>")
+		));
+		assertEquals(Token.EOF, freshBts.LA(Integer.MAX_VALUE));
+		assertTrue(freshBts.syncForLA(1));
+		freshBts.seek(0);
+		freshBts.consume();
+		assertEquals(1, freshBts.LA(-1)); // hits cachedLTMinus1 fast path
+		try { freshBts.LA(-5); fail("Expected NPE on BufferedTokenStream.LA(-5)"); } catch (NullPointerException expected) {}
+
+		BufferedTokenStream emptyBts = new BufferedTokenStream(sourceOf(tok(Token.EOF, 0, "<EOF>")));
+		emptyBts.fill();
+		emptyBts.tokens.clear();
+		try {
+			emptyBts.seek(0);
+			fail("Expected IllegalStateException on empty BufferedTokenStream seek");
+		}
+		catch (IllegalStateException expected) {
+		}
+
+		// 11. BufferedTokenStream custom tokens list filterForChannel (channel == -1 and explicit channel)
+		BufferedTokenStream customListBts = new BufferedTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, 1, "h1"), tok(3, 2, "h2"), tok(4, 0, "b"), tok(Token.EOF, 0, "<EOF>")
+		)) {
+			{ this.tokens = new ArrayList<Token>(); }
+		};
+		customListBts.fill();
+		List<Token> allHidden = customListBts.getHiddenTokensToRight(0);
+		assertEquals(2, allHidden.size());
+		List<Token> ch2Hidden = customListBts.getHiddenTokensToRight(0, 2);
+		assertEquals(1, ch2Hidden.size());
+		assertEquals("h2", ch2Hidden.get(0).getText());
+
+		// 12. CommonTokenStream appendNextNonPackedToken with non-CommonToken WritableToken & discardOffChannelTokens=true
+		class CustomWritableToken extends CommonToken {
+			CustomWritableToken(int type, int channel, String text) {
+				super(type, text);
+				setChannel(channel);
+			}
+		}
+		List<Token> customToks = new ArrayList<Token>();
+		customToks.add(new CustomWritableToken(1, Token.HIDDEN_CHANNEL, "skip1"));
+		customToks.add(new CustomWritableToken(2, Token.DEFAULT_CHANNEL, "keep1"));
+		customToks.add(new CustomWritableToken(3, Token.HIDDEN_CHANNEL, "skip2"));
+		customToks.add(new CustomWritableToken(4, Token.DEFAULT_CHANNEL, "keep2"));
+		customToks.add(new CustomWritableToken(Token.EOF, Token.DEFAULT_CHANNEL, "<EOF>"));
+		CommonTokenStream discardCustom = new CommonTokenStream(new ListTokenSource(customToks));
+		discardCustom.setDiscardOffChannelTokens(true);
+		assertEquals(2, discardCustom.LA(1));
+		assertEquals(4, discardCustom.LA(2));
+		assertEquals(Token.EOF, discardCustom.LA(3));
+		assertEquals(3, discardCustom.size());
+		assertEquals(0, discardCustom.get(0).getTokenIndex());
+		assertEquals(1, discardCustom.get(1).getTokenIndex());
 	}
 }

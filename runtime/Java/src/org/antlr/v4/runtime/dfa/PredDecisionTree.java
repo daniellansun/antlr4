@@ -13,19 +13,19 @@ import org.antlr.v4.runtime.atn.SemanticContext;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.function.BiPredicate;
+
 /**
- * Compiled binary decision tree over atomic {@link SemanticContext.Predicate}
- * operands for predicated parser {@link DFAState} accept states.
+ * Compiled binary decision tree over atomic
+ * {@link org.antlr.v4.runtime.atn.SemanticContext.Predicate} operands for
+ * predicated parser {@link DFAState} accept states.
  *
- * <p>Eliminates repeated re-evaluation of shared predicates across multiple
- * alternatives (evaluating each distinct atomic predicate at most once per
- * decision), prunes redundant branches statically, and answers both first-match
- * ({@code needUnique == false}) and unique-match ({@code needUnique == true},
- * returning {@code -1} on ambiguity) with zero allocation.</p>
- *
- * <p>Built only when every operand in {@link DFAState#predicates} is a pure
- * {@link SemanticContext.Predicate} (with {@code !isCtxDependent}) or boolean
- * combination thereof over at most 4 distinct atoms.</p>
+ * <p>Re-evaluates up to four context-independent ({@code !isCtxDependent})
+ * atomic predicates at most once per decision, prunes redundant branches
+ * statically, and answers both first-match ({@code needUnique == false}) and
+ * unique-match ({@code needUnique == true}, returning {@code -1} on ambiguity)
+ * with zero allocation. Stores no predicate booleans on the shared
+ * {@link DFAState} and does not claim that those atoms are pure.</p>
  */
 public final class PredDecisionTree {
 	private static final int MAX_ATOMS = 4;
@@ -97,6 +97,34 @@ public final class PredDecisionTree {
 		}
 		while (node.test != null) {
 			node = node.test.eval(parser, ctx) ? node.onTrue : node.onFalse;
+		}
+		return node.uniqueAlt;
+	}
+
+	/**
+	 * Evaluates this compiled predicate decision tree using {@code atomEvaluator}
+	 * to test each distinct atomic
+	 * {@link org.antlr.v4.runtime.atn.SemanticContext.Predicate} against
+	 * {@code parser}.
+	 *
+	 * <p>Allows {@link org.antlr.v4.runtime.atn.ParserATNSimulator} to consult
+	 * its thread-local allow-list deduplication frame for allow-listed atoms
+	 * without bypassing the compiled decision tree or storing mutable parser
+	 * references on the frame.</p>
+	 */
+	public int eval(@NotNull Recognizer<?, ?> parser,
+					boolean needUnique,
+					@NotNull BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate> atomEvaluator)
+	{
+		PredDecisionTree node = this;
+		if (!needUnique) {
+			while (node.test != null && node.firstAlt < 0) {
+				node = atomEvaluator.test(parser, node.test) ? node.onTrue : node.onFalse;
+			}
+			return node.firstAlt;
+		}
+		while (node.test != null) {
+			node = atomEvaluator.test(parser, node.test) ? node.onTrue : node.onFalse;
 		}
 		return node.uniqueAlt;
 	}

@@ -11,6 +11,7 @@ import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 /**
  * Package-private fast DFA runner for {@link CodePointCharStream} invoked from
@@ -18,11 +19,11 @@ import org.antlr.v4.runtime.misc.NotNull;
  *
  * <p>Uses a compact monomorphic zero-copy {@link #execString} loop for BMP
  * {@link String} streams and a unified {@link #execBuffered} loop for all
- * array-backed {@link CodePointCharStream} subclasses, with zero volatile loads
- * during static precomputed ASCII self-loops, immediate
- * {@link DFAState#ACCEPT_TERMINAL} and statically sealed self-loop exit, fused
- * {@code -> skip} advancement, and a cold-outlined Verbatim++ dead-horizon
- * rollback guard checked strictly on {@link ATNSimulator#ERROR} rollbacks.</p>
+ * array-backed {@link CodePointCharStream} subclasses, loading each state's
+ * immutable {@link DFAState.AsciiSelfLoopSnapshot} once on state entry (zero
+ * volatile reads inside character loops), with immediate
+ * {@link DFAState#ACCEPT_TERMINAL} and statically sealed self-loop exit and
+ * fused {@code -> skip} advancement.</p>
  */
 final class CodePointLexerRunner {
 
@@ -46,8 +47,6 @@ final class CodePointLexerRunner {
 	 * HotSpot {@code InlineSmallCode} budget.
 	 */
 	static final int HIT_EOF = -6;
-
-	private static final int DEAD_HORIZON_THRESHOLD = 64;
 
 	private CodePointLexerRunner() {
 	}
@@ -141,7 +140,6 @@ final class CodePointLexerRunner {
 											 @NotNull CodePointCharStream input,
 											 @NotNull LexerATNSimulator interp,
 											 int mode,
-											 @NotNull DFAState ds0,
 											 int startIndex,
 											 @NotNull DFAState s,
 											 int t,
@@ -149,9 +147,6 @@ final class CodePointLexerRunner {
 											 int curLine,
 											 int charPos)
 	{
-		if (pos - startIndex >= DEAD_HORIZON_THRESHOLD) {
-			recordDeadRollback(input, interp, mode, ds0, startIndex, pos);
-		}
 		input.position = pos;
 		try {
 			return interp.handleFastNoViableAlt(input, mode, startIndex, s, t, curLine, charPos);
@@ -178,25 +173,6 @@ final class CodePointLexerRunner {
 			if (ds0 != null) {
 				return execBuffered(recog, input, interp, mode, ds0);
 			}
-		}
-		return interp.match(input, mode);
-	}
-
-	/**
-	 * Dead-horizon-aware fast path invoked from {@link Lexer} fallback once
-	 * a Verbatim++ rollback horizon has been recorded on the current stream.
-	 */
-	static int matchBuffered(@NotNull Lexer recog,
-							 @NotNull CodePointCharStream input,
-							 @NotNull LexerATNSimulator interp,
-							 int mode)
-	{
-		DFAState ds0 = interp.atn.modeToDFA[mode].s0.get();
-		if (ds0 == null) {
-			ds0 = interp.resolveFastStartState(input, mode);
-		}
-		if (ds0 != null) {
-			return execBuffered(recog, input, interp, mode, ds0);
 		}
 		return interp.match(input, mode);
 	}
@@ -289,37 +265,48 @@ final class CodePointLexerRunner {
 					sink.appendFast(ct);
 					return ct;
 				}
-				if (discardOffChannel) {
-					continue;
+				if (!discardOffChannel) {
+					sink.appendPacked(recog._tokenFactorySourcePair, type, ch,
+						recog._tokenStartCharIndex, input.position - 1,
+						recog._tokenStartLine, recog._tokenStartCharPositionInLine,
+						recog._text);
 				}
-				sink.appendPacked(recog._tokenFactorySourcePair, type, ch,
-					recog._tokenStartCharIndex, input.position - 1,
-					recog._tokenStartLine, recog._tokenStartCharPositionInLine,
-					recog._text);
 				continue;
 			}
-			if (res == HIT_EOF) {
-				int pos = input.position;
-				CommonToken eof = new CommonToken(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL,
-					pos, pos - 1, recog.getLine(), recog.getCharPositionInLine());
-				eof.index = sink.size;
-				sink.appendFast(eof);
-				return eof;
-			}
-			Token t = recog.finishCodePointSlowForPacked(input, res);
-			int type = t.getType();
-			int ch = t.getChannel();
-			if (discardOffChannel && type != Token.EOF && ch != targetChannel) {
-				continue;
-			}
-			if (t instanceof WritableToken) {
-				((WritableToken) t).setTokenIndex(sink.size);
-			}
-			sink.appendFast(t);
-			if (ch == targetChannel || type == Token.EOF) {
-				return t;
+			Token slow = nextOnChannelFrontierSlow(recog, input, sink, targetChannel, discardOffChannel, res);
+			if (slow != null) {
+				return slow;
 			}
 		}
+	}
+
+	@Nullable
+	private static Token nextOnChannelFrontierSlow(@NotNull Lexer recog,
+												   @NotNull CodePointCharStream input,
+												   @NotNull TokenList sink,
+												   int targetChannel,
+												   boolean discardOffChannel,
+												   int res)
+	{
+		if (res == HIT_EOF) {
+			int pos = input.position;
+			CommonToken eof = new CommonToken(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL,
+				pos, pos - 1, recog.getLine(), recog.getCharPositionInLine());
+			eof.index = sink.size;
+			sink.appendFast(eof);
+			return eof;
+		}
+		Token t = recog.finishCodePointSlowForPacked(input, res);
+		int type = t.getType();
+		int ch = t.getChannel();
+		if (discardOffChannel && type != Token.EOF && ch != targetChannel) {
+			return null;
+		}
+		if (t instanceof WritableToken) {
+			((WritableToken) t).setTokenIndex(sink.size);
+		}
+		sink.appendFast(t);
+		return (ch == targetChannel || type == Token.EOF) ? t : null;
 	}
 
 	@NotNull
@@ -381,64 +368,23 @@ final class CodePointLexerRunner {
 	}
 
 	/**
-	 * Cold Verbatim++ rollback recorder invoked strictly after an actual
-	 * {@code >= 64}-character maximal-munch rollback (zero cost on valid source
-	 * files). Walks cached deterministic, predicate-free DFA edges from
-	 * {@code startIndex} to {@code failPos} and records the dead non-accept
-	 * self-loop horizon.
+	 * Single shared snapshot loader used by both {@link #execString} and
+	 * {@link #execBuffered}: performs one volatile load on state entry and
+	 * returns the immutable {@link DFAState.AsciiSelfLoopSnapshot} iff at least
+	 * one materialized ASCII self-loop bit is set, or {@code null} otherwise.
 	 */
-	private static void recordDeadRollback(@NotNull CodePointCharStream input,
-										   @NotNull LexerATNSimulator interp,
-										   int mode,
-										   @NotNull DFAState ds0,
-										   int startIndex,
-										   int failPos)
-	{
-		final int limit = Math.min(failPos, input.size);
-		DFAState s = ds0;
-		DFAState deadState = null;
-		int deadStart = -1;
-		int p = startIndex;
-		while (p < limit) {
-			if (s.configs != null && s.configs.hasSemanticContext()) {
-				return;
-			}
-			int c = input.codePointAt(p);
-			DFAState target = s.getLexerTarget(c);
-			if (target == null) {
-				return;
-			}
-			if (target == ATNSimulator.ERROR) {
-				break;
-			}
-			p++;
-			if (target.isAcceptState()) {
-				deadState = null;
-				deadStart = -1;
-			}
-			else if (target.hasAsciiSelfLoop()) {
-				if (target.configs != null && target.configs.hasSemanticContext()) {
-					return;
-				}
-				if (deadState == null && limit - p >= DEAD_HORIZON_THRESHOLD) {
-					deadState = target;
-					deadStart = p;
-				}
-				p = input.scanAsciiSelfLoop(p, limit, target.getAsciiSelfLoopLo(), target.getAsciiSelfLoopHi());
-			}
-			s = target;
-		}
-		if (deadState != null && p - deadStart >= DEAD_HORIZON_THRESHOLD) {
-			interp.recordDeadHorizon(input, mode, deadState.stateNumber, deadStart, p);
-		}
+	@Nullable
+	private static DFAState.AsciiSelfLoopSnapshot loadActiveAsciiSelfLoop(@NotNull DFAState state) {
+		DFAState.AsciiSelfLoopSnapshot snap = state.getAsciiSelfLoopSnapshot();
+		return (snap.lo | snap.hi) != 0L ? snap : null;
 	}
 
 	/**
 	 * Compact single-loop zero-copy BMP {@link String} fast matcher with
 	 * statically precomputed {@link org.antlr.v4.runtime.dfa.DFA#getFastSkipLo()}
-	 * whitespace pre-scanning, zero volatile reads on statically precomputed ASCII
-	 * self-loops, immediate {@link DFAState#ACCEPT_TERMINAL} and sealed
-	 * self-loop exit, and cold-outlined Verbatim++ rollback guarding.
+	 * whitespace pre-scanning, single-snapshot ASCII self-loop scanning (zero
+	 * volatile reads inside the character loop), and immediate
+	 * {@link DFAState#ACCEPT_TERMINAL} / sealed self-loop exit.
 	 */
 	static int execString(@NotNull Lexer recog,
 						  @NotNull CodePointCharStream input,
@@ -491,16 +437,14 @@ final class CodePointLexerRunner {
 					lineStartPos = pos - interp.getCharPositionInLine();
 				}
 				if (target == ATNSimulator.ERROR) {
-					if (acceptState != null && pos - acceptIndex >= DEAD_HORIZON_THRESHOLD) {
-						recordDeadRollback(input, interp, mode, ds0, startIndex, pos);
-					}
 					break;
 				}
 				if (t > '\r') {
 					pos++;
-					if (target.hasAsciiSelfLoop()) {
-						long lo = target.getAsciiSelfLoopLo();
-						long hi = target.getAsciiSelfLoopHi();
+					DFAState.AsciiSelfLoopSnapshot selfSnap = loadActiveAsciiSelfLoop(target);
+					if (selfSnap != null) {
+						long lo = selfSnap.lo;
+						long hi = selfSnap.hi;
 						int nextT = IntStream.EOF;
 						while (pos < limit) {
 							int c = data.charAt(pos);
@@ -517,7 +461,7 @@ final class CodePointLexerRunner {
 							acceptLine = curLine;
 							acceptLineStart = lineStartPos;
 							acceptState = target;
-							if (target.isSealedAsciiExit(nextT)) {
+							if (selfSnap.isSealedExit(nextT)) {
 								break;
 							}
 						}
@@ -537,9 +481,6 @@ final class CodePointLexerRunner {
 						acceptLine = curLine;
 						acceptLineStart = lineStartPos;
 						acceptState = target;
-					}
-					else if (acceptState != null && pos - acceptIndex >= DEAD_HORIZON_THRESHOLD) {
-						recordDeadRollback(input, interp, mode, ds0, startIndex, pos);
 					}
 					break;
 				}
@@ -581,7 +522,7 @@ final class CodePointLexerRunner {
 					acceptIndex, acceptLine, acceptCharPos, acceptState, exec);
 			}
 
-			return handleNoViableAltFast(recog, input, interp, mode, ds0, startIndex, s, t, pos, curLine, pos - lineStartPos);
+			return handleNoViableAltFast(recog, input, interp, mode, startIndex, s, t, pos, curLine, pos - lineStartPos);
 		}
 	}
 
@@ -601,7 +542,6 @@ final class CodePointLexerRunner {
 	{
 		final int limit = input.size;
 		final boolean ds0Accept = ds0.isAcceptState();
-		boolean hasDead = interp.hasDeadHorizonState();
 		int pos = input.position;
 		int startIndex = pos;
 		int curLine = interp.getLine();
@@ -636,12 +576,9 @@ final class CodePointLexerRunner {
 				}
 				if (t > '\r') {
 					pos++;
-					if (target.hasAsciiSelfLoop()) {
-						if (hasDead && !target.isAcceptState()
-							&& interp.isDeadHorizon(input, mode, target.stateNumber, pos)) {
-							break;
-						}
-						pos = input.scanAsciiSelfLoop(pos, limit, target.getAsciiSelfLoopLo(), target.getAsciiSelfLoopHi());
+					DFAState.AsciiSelfLoopSnapshot selfSnap = loadActiveAsciiSelfLoop(target);
+					if (selfSnap != null) {
+						pos = input.scanAsciiSelfLoop(pos, limit, selfSnap.lo, selfSnap.hi);
 						int nextT = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
 						s = target;
 						t = nextT;
@@ -650,7 +587,7 @@ final class CodePointLexerRunner {
 							acceptLine = curLine;
 							acceptLineStart = lineStartPos;
 							acceptState = target;
-							if (target.isSealedAsciiExit(nextT)) {
+							if (selfSnap.isSealedExit(nextT)) {
 								break;
 							}
 						}
@@ -688,10 +625,6 @@ final class CodePointLexerRunner {
 			}
 
 			if (acceptState != null) {
-				if (pos - acceptIndex >= DEAD_HORIZON_THRESHOLD) {
-					recordDeadRollback(input, interp, mode, ds0, startIndex, pos);
-					hasDead = interp.hasDeadHorizonState();
-				}
 				int acceptCharPos = acceptIndex - acceptLineStart;
 				LexerActionExecutor exec = acceptState.getLexerActionExecutor();
 				if (exec == null) {
@@ -712,7 +645,7 @@ final class CodePointLexerRunner {
 					acceptIndex, acceptLine, acceptCharPos, acceptState, exec);
 			}
 
-			return handleNoViableAltFast(recog, input, interp, mode, ds0, startIndex, s, t, pos, curLine, pos - lineStartPos);
+			return handleNoViableAltFast(recog, input, interp, mode, startIndex, s, t, pos, curLine, pos - lineStartPos);
 		}
 	}
 

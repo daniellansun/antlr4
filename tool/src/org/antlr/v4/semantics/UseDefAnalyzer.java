@@ -8,16 +8,19 @@ package org.antlr.v4.semantics;
 
 import org.antlr.runtime.ANTLRStringStream;
 import org.antlr.runtime.Token;
+import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.JavaIdentifierScanner;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.ActionSplitter;
 import org.antlr.v4.parse.ActionSplitterListener;
 import org.antlr.v4.tool.Alternative;
+import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.GrammarAST;
+import org.antlr.v4.tool.ast.PredAST;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -41,6 +44,20 @@ public class UseDefAnalyzer {
 		}
 	}
 
+	/**
+	 * Determines whether {@code actionAST} references rule attributes via ANTLR
+	 * {@code $}-attribute syntax ({@link ActionSplitter} is the sole writer of
+	 * {@code PredicateTransition.isCtxDependent}).
+	 *
+	 * <p>For Java-target parser semantic predicates where {@code isCtxDependent}
+	 * remains {@code false}, emits {@link ErrorType#RAW_JAVA_CONTEXT_IN_PREDICATE}
+	 * when {@link JavaIdentifierScanner#referencesParserContext(String, boolean)}
+	 * finds a raw context identifier or an inconclusive lexical construct,
+	 * without changing the returned boolean. With {@code isCtxDependent == false},
+	 * {@code sempred} still receives a {@code null} local context during
+	 * prediction; use {@code $ctx} or a label to mark the predicate
+	 * context-dependent.</p>
+	 */
 	public static boolean actionIsContextDependent(ActionAST actionAST) {
 		String text = actionAST.token.getText();
 		ANTLRStringStream in = new ANTLRStringStream(text);
@@ -64,15 +81,28 @@ public class UseDefAnalyzer {
 		ActionSplitter splitter = new ActionSplitter(in, listener);
 		// forces eval, triggers listener methods
 		splitter.getActionTokens();
-		if (dependent[0]) {
-			return true;
+		if (!dependent[0] && actionAST instanceof PredAST) {
+			warnIfRawJavaParserContextRef((PredAST) actionAST, text);
 		}
-		// CoStar++ soundness fix: raw target-language context references bypass ActionSplitter's $attr syntax.
-		return text != null && (JavaIdentifierScanner.containsIdentifier(text, "_ctx")
-			|| JavaIdentifierScanner.containsIdentifier(text, "_localctx")
-			|| JavaIdentifierScanner.containsIdentifier(text, "getContext")
-			|| JavaIdentifierScanner.containsIdentifier(text, "getRuleContext")
-			|| JavaIdentifierScanner.containsIdentifier(text, "getInvokingContext"));
+		return dependent[0];
+	}
+
+	private static void warnIfRawJavaParserContextRef(PredAST pred, String text) {
+		if (text == null || pred.g == null || pred.g.isLexer()
+				|| pred.g.tool == null || pred.g.tool.errMgr == null) {
+			return;
+		}
+		String language = pred.g.getOptionString("language");
+		if (language != null && !CodeGenerator.DEFAULT_LANGUAGE.equals(language)) {
+			return;
+		}
+		if (JavaIdentifierScanner.referencesParserContext(text, true)) {
+			pred.g.tool.errMgr.grammarError(
+				ErrorType.RAW_JAVA_CONTEXT_IN_PREDICATE,
+				pred.g.fileName,
+				pred.token,
+				text);
+		}
 	}
 
 	/** Find all rules reachable from r directly or indirectly for all r in g */

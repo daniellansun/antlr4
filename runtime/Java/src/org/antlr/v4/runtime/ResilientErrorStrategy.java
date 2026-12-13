@@ -16,34 +16,48 @@ import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
+import java.util.Arrays;
+
 /**
- * Opt-in cascade-suppressing error recovery strategy extending
- * {@link DefaultErrorStrategy}, grounded in Medeiros &amp; Mascarenhas
- * (ACM SAC 2018) error-recovery findings for top-down parsers.
+ * Opt-in error recovery strategy extending {@link DefaultErrorStrategy}.
+ * {@link Parser} still constructs {@link DefaultErrorStrategy} by default, and
+ * observable {@link DefaultErrorStrategy} recovery is unchanged.
  *
- * <p>Four targeted overrides eliminate the primary causes of cascading syntax
- * errors while preserving full {@link DefaultErrorStrategy} compatibility:</p>
+ * <p>Four targeted overrides address common recovery cascades:</p>
  * <ol>
- *   <li><strong>Structural-anchor &amp; matching-closer protection in
+ *   <li><strong>Structural-anchor and unclosed-closer protection in
  *       {@link #singleTokenDeletion}:</strong> refuses to delete {@code LA(1)}
- *       when it is a closing delimiter matching an unclosed opener on the
- *       active {@link RuleContext} stack or a structural keyword separator/terminator
- *       ({@code ;}, {@code then}, {@code else}, {@code end}, {@code catch},
- *       {@code finally}, etc.)—preventing deleted-keyword cascades such as
- *       {@code if then print("that") end}.</li>
- *   <li><strong>Delimiter-scoped {@link #getErrorRecoverySet}:</strong> bounds
- *       panic-mode follow-set unioning at the innermost enclosing frame owning
- *       an unclosed structural opener ({@code { }, ( ), [ ]}) so an inner
- *       expression error does not escape the enclosing block.</li>
- *   <li><strong>Balanced-nesting {@link #consumeUntil} ({@code SkipToRCUR}):</strong>
- *       tracks nested {@code ()}, {@code {}}, and {@code []} depths during
- *       panic resynchronization so inner delimiters/semicolons inside nested
- *       blocks are skipped as balanced units.</li>
+ *       when it is a closing delimiter (<code>')'</code>, <code>'}'</code>,
+ *       <code>']'</code>) with an unclosed matching opener directly on an active
+ *       {@link ParserRuleContext} frame, or when it is in the fixed literal
+ *       anchor set ({@code ;}, {@code then}, {@code else}, {@code elif},
+ *       {@code elsif}, {@code elseif}, {@code end}, {@code catch},
+ *       {@code finally}, {@code do}, {@code fi}, {@code done}). Unmatched
+ *       closing delimiters with no open opener on the stack are not
+ *       unconditional anchors and may still be deleted once.</li>
+ *   <li><strong>Delimiter-scoped {@link #getErrorRecoverySet}:</strong> stops
+ *       unioning outer {@code FOLLOW} sets at the innermost enclosing frame
+ *       whose direct terminal children contain an unclosed structural opener
+ *       (<code>'('</code>, <code>'{'</code>, <code>'['</code>).</li>
+ *   <li><strong>Top-frame-only balanced {@link #consumeUntil}:</strong> tracks
+ *       nested {@code ()}, {@code {}}, and {@code []} depths during panic
+ *       resynchronization and pops depth only when a closer matches the top
+ *       expected closer (never searching outward or altering depth on a
+ *       mismatched closer).</li>
  *   <li><strong>Optional rule-condensed diagnostics:</strong> when constructed
- *       with {@code condenseExpectedRules = true}, collapses large expected
- *       token sets whose subsets cover a rule's {@code FIRST} set into concise
- *       rule names via {@code ParserDiagnostics.formatExpectedSummary}.</li>
+ *       with {@code condenseExpectedRules = true}, collapses expected token sets
+ *       that cover a rule's {@code FIRST} set into rule names via
+ *       {@code ParserDiagnostics.formatExpectedSummary}.</li>
  * </ol>
+ *
+ * <p><strong>Residual limitations:</strong> This strategy is not a port of the
+ * labeled-PEG recovery algorithm of Medeiros &amp; Mascarenhas (ACM SAC 2018);
+ * it uses a fixed literal anchor list and does not implement {@code stmtb}
+ * loop-stay rules, labeled failures, or PEG recovery expressions. An opener
+ * that exists only as a child of a subrule (rather than a direct terminal child
+ * of the enclosing rule frame) is invisible to the frame scan, and a recovery
+ * set that stops at an inner frame can still omit an outer {@code FOLLOW}
+ * token.</p>
  *
  * @since 4.13.2.21
  */
@@ -167,15 +181,6 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 				if (openStack[depth - 1] == ttype) {
 					depth--;
 				}
-				else {
-					// Unwind to a matching enclosing opener if one exists on our local skip stack.
-					for (int k = depth - 2; k >= 0; k--) {
-						if (openStack[k] == ttype) {
-							depth = k;
-							break;
-						}
-					}
-				}
 			}
 			recognizer.consume();
 			ttype = input.LA(1);
@@ -243,17 +248,27 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		if (ctx.children == null || ctx.children.isEmpty()) {
 			return Token.INVALID_TYPE;
 		}
-		int resultCloser = Token.INVALID_TYPE;
+		int[] expectedClosers = null;
+		int depth = 0;
 		for (int i = 0, n = ctx.getChildCount(); i < n; i++) {
 			int ttype = directChildTokenType(ctx, i);
 			if (st.isOpener(ttype)) {
 				int closer = st.matchingCloser(ttype);
-				if (closer != Token.INVALID_TYPE && hasUnclosedTokenPair(ctx, ttype, closer)) {
-					resultCloser = closer;
+				if (closer != Token.INVALID_TYPE) {
+					if (expectedClosers == null) {
+						expectedClosers = new int[8];
+					}
+					else if (depth == expectedClosers.length) {
+						expectedClosers = Arrays.copyOf(expectedClosers, depth << 1);
+					}
+					expectedClosers[depth++] = closer;
 				}
 			}
+			else if (depth > 0 && st.isCloser(ttype) && expectedClosers[depth - 1] == ttype) {
+				depth--;
+			}
 		}
-		return resultCloser;
+		return depth > 0 ? expectedClosers[depth - 1] : Token.INVALID_TYPE;
 	}
 
 	private static boolean hasUnclosedTokenPair(@NotNull ParserRuleContext ctx, int openerType, int closerType) {

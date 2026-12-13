@@ -25,7 +25,7 @@ public class TestPrecedenceLL1 {
 
 	private static ATN fresh() {
 		ATN atn = new ATN(ATNType.PARSER, 7);
-		atn.ll1Stride = 4;
+		atn.ll1Table = new ATN.Ll1Table(ATN.EMPTY_LL1_DENSE, 4, 0);
 		return atn;
 	}
 
@@ -109,9 +109,9 @@ public class TestPrecedenceLL1 {
 		atn.cachePrecedenceAlt(0, ATN.MAX_PRECEDENCE_LL1, 3, 9);
 		assertEquals(6, atn.cachedPrecedenceAlt(0, ATN.MAX_PRECEDENCE_LL1, 3));
 
-		atn.ll1Stride = 0;
+		atn.ll1Table = new ATN.Ll1Table(ATN.EMPTY_LL1_DENSE, 0, 0);
 		atn.cachePrecedenceAlt(0, 0, 0, 2);
-		atn.ll1Stride = 4097;
+		atn.ll1Table = new ATN.Ll1Table(ATN.EMPTY_LL1_DENSE, 4097, 0);
 		atn.cachePrecedenceAlt(1, 0, 0, 2);
 		assertEquals(0, atn.cachedPrecedenceAlt(1, 0, 0));
 		assertEquals(6, atn.cachedPrecedenceAlt(0, ATN.MAX_PRECEDENCE_LL1, 3));
@@ -131,7 +131,7 @@ public class TestPrecedenceLL1 {
 	public void strideChangeAllocatesAFreshTable() {
 		ATN atn = fresh();
 		atn.cachePrecedenceAlt(0, 1, 2, 3);
-		atn.ll1Stride = 5;
+		atn.ll1Table = new ATN.Ll1Table(ATN.EMPTY_LL1_DENSE, 5, 0);
 		atn.cachePrecedenceAlt(0, 1, 2, 4);
 		assertEquals(4, atn.cachedPrecedenceAlt(0, 1, 2));
 		assertEquals(0, atn.cachedPrecedenceAlt(0, 1, 4));

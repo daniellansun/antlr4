@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Historical Baseline Notice:** This document audits commit `1004a03`, the predecessor of commit `34f440ee`. It is preserved solely as historical architectural analysis; [`comprehensive-optimization-plan-and-architectural-blueprint.pdf`](comprehensive-optimization-plan-and-architectural-blueprint.pdf) and [`optimization-plan-34f440ee.md`](optimization-plan-34f440ee.md) supersede it as the authoritative specification for all work after `34f440ee`.
+
 # Architectural Synthesis & Fidelity Analysis of Commit `1004a03` Against the 8 Core ALL(*) Research Papers
 
 **Target Branch:** `tweak-20261210` (analyzing commit `1004a03af7fb7275878f431a65575bf8dbb9e781` on top of the `opt` fork architecture)  

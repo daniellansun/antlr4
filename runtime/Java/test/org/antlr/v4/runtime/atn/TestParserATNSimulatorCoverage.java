@@ -230,9 +230,9 @@ public class TestParserATNSimulatorCoverage {
 		// decision 0, LA=1 => alt 1; LA=2 => alt 2
 		atn.LL1Table.put((0 << 16) + 1, 1);
 		atn.LL1Table.put((0 << 16) + 2, 2);
-		assertTrue(atn.ll1Dense != null);
-		assertEquals(1, atn.ll1Dense[0 * atn.ll1Stride + 1]);
-		assertEquals(2, atn.ll1Dense[0 * atn.ll1Stride + 2]);
+		assertTrue(atn.ll1Table != null);
+		assertEquals(1, atn.ll1Table.dense[0 * atn.ll1Table.stride + 1]);
+		assertEquals(2, atn.ll1Table.dense[0 * atn.ll1Table.stride + 2]);
 
 		ParserInterpreter p = parser(atn, Collections.singletonList("s"), 1);
 		ParserATNSimulator sim = (ParserATNSimulator) p.getInterpreter();
@@ -259,7 +259,7 @@ public class TestParserATNSimulatorCoverage {
 		assertNotNull(p.parse(0));
 
 		atn.LL1Table.clear();
-		atn.ll1Dense = null;
+		atn.ll1Table = null;
 		p.getInputStream().seek(0);
 		p.reset();
 		assertNotNull(p.parse(0));
@@ -277,8 +277,7 @@ public class TestParserATNSimulatorCoverage {
 		sim.optimize_ll1 = true;
 		assertNotNull(p.parse(0));
 
-		atn.ll1Dense = new byte[1];
-		atn.ll1Stride = 1000;
+		atn.ll1Table = new ATN.Ll1Table(new byte[1], 1000, 1);
 		p.getInputStream().seek(0);
 		p.reset();
 		assertNotNull(p.parse(0));
@@ -292,8 +291,7 @@ public class TestParserATNSimulatorCoverage {
 		ParserATNSimulator sim = (ParserATNSimulator) p.getInterpreter();
 		sim.optimize_ll1 = true;
 		sim.clearDFA();
-		atn.ll1Dense = new byte[1];
-		atn.ll1Stride = 1000;
+		atn.ll1Table = new ATN.Ll1Table(new byte[1], 1000, 1);
 		assertNotNull(p.parse(0));
 	}
 

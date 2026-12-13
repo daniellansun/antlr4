@@ -1209,12 +1209,25 @@ public enum ErrorType {
 	 * Compiler Warning 206.
 	 *
 	 * <p>semantic predicate in rule '<em>rule</em>' appears after a token or
-	 * action in a multi-alternative decision and will not be evaluated during
-	 * ALL(*) prediction</p>
+	 * action in a multi-alternative decision and is not used while predicting
+	 * that decision (the committed alternative still evaluates it)</p>
 	 */
 	PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION(
 		206,
-		"semantic predicate in rule '<arg>' appears after a token or action in decision <arg2> and is not evaluated during ALL(*) lookahead prediction",
+		"semantic predicate in rule '<arg>' appears after a token or action in decision <arg2> and is not used while predicting that decision (the committed alternative still evaluates it)",
+		ErrorSeverity.WARNING),
+	/**
+	 * Compiler Warning 207.
+	 *
+	 * <p>semantic predicate references a raw Java parser context identifier
+	 * (or could not be lexically verified) while {@code isCtxDependent} is
+	 * {@code false}; during prediction {@code sempred} receives a {@code null}
+	 * local context so a dereference can throw; use {@code $ctx} or a label to
+	 * set {@code isCtxDependent}</p>
+	 */
+	RAW_JAVA_CONTEXT_IN_PREDICATE(
+		207,
+		"semantic predicate '<arg>' references a raw Java parser context identifier (or could not be lexically verified) while isCtxDependent is false; local context is null during prediction so a dereference can throw (use $ctx or a label)",
 		ErrorSeverity.WARNING),
 
     // Dependency sorting errors

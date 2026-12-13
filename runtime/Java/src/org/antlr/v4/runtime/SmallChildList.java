@@ -68,6 +68,43 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		this.sizeAndMod = 1;
 	}
 
+	/**
+	 * Copies existing child references in order from {@code src} and appends
+	 * {@code appended} without materializing or rewriting child parents (used
+	 * when converting a plain {@link SmallChildList} to
+	 * {@link LazyTerminalChildList} on the first raw terminal child).
+	 */
+	SmallChildList(SmallChildList src, Object appended) {
+		int s = src.sizeAndMod & SIZE_MASK;
+		if (s == 0) {
+			this.first = appended;
+			this.sizeAndMod = 1;
+		}
+		else if (s == 1) {
+			this.first = src.first;
+			this.tail = appended;
+			this.sizeAndMod = 2;
+		}
+		else if (s == 2) {
+			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
+			arr[0] = src.tail;
+			arr[1] = appended;
+			this.first = src.first;
+			this.tail = arr;
+			this.sizeAndMod = 3;
+		}
+		else {
+			Object[] srcArr = (Object[]) src.tail;
+			int tailLen = s - 1;
+			int cap = tailLen < srcArr.length ? srcArr.length : nextTailCapacity(srcArr.length, tailLen + 1);
+			Object[] arr = Arrays.copyOf(srcArr, cap);
+			arr[tailLen] = appended;
+			this.first = src.first;
+			this.tail = arr;
+			this.sizeAndMod = s + 1;
+		}
+	}
+
 	private int modCount() {
 		return sizeAndMod >>> 24;
 	}
@@ -203,13 +240,16 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		return child;
 	}
 
+	static SmallChildList of(Object first) {
+		return new SmallChildList(first);
+	}
+
 	/**
 	 * Compact append fast path for {@link ParserRuleContext#addAnyChild} and
 	 * {@link ParserRuleContext#addRawTokenChild}. Handles the hot {@code 1->2}
-	 * inline store and 3+ in-capacity {@code Object[]} store inline (zero
-	 * covariant {@code aastore} interface check); outlines {@code 0->1},
-	 * {@code 2->3} tail allocation, and growth so the fast path stays small
-	 * for C2 inlining.
+	 * inline store and 3+ in-capacity {@code Object[]} store directly in one
+	 * method (eliminating an extra call frame on 3rd+ children) while outlining
+	 * {@code 0->1}, {@code 2->3} tail allocation, and growth to {@link #addSlow}.
 	 */
 	final void addFast(Object e) {
 		int sm = sizeAndMod;

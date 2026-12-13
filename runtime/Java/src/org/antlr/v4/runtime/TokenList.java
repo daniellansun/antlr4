@@ -20,15 +20,22 @@ import java.util.RandomAccess;
  * {@link java.util.List}{@code <Token>} contract:</p>
  * <ul>
  *   <li><b>Object mode</b> (default for custom/overriding {@link TokenSource}
- *       implementations): stores {@link Token} references in fixed 256-slot
- *       {@code Token[]} chunks (1 KB per chunk on 64-bit CompressedOops),
- *       eliminating {@link java.util.ArrayList} resize copies.</li>
- *   <li><b>Packed Struct-of-Arrays (SoA) mode</b> ({@code flap}-inspired token
- *       deforestation for standard {@link Lexer} + {@link CommonTokenFactory#DEFAULT}
- *       pipelines): stores each token as 16 bytes across chunked
- *       {@code long[256]} {@code metaA}/{@code metaB} pages ({@code startIndex},
- *       {@code type}, {@code channel}, {@code stopIndex}, {@code line},
- *       {@code charPositionInLine}). {@link #typeAtFast} and
+ *       implementations and {@code -> skip} streams where every fetched token
+ *       is returned immediately as an object): stores {@link Token} references
+ *       in fixed 256-slot {@code Token[]} chunks (1 KB per chunk on 64-bit
+ *       CompressedOops), eliminating {@link java.util.ArrayList} resize copies
+ *       with zero packed-metadata allocation.</li>
+ *   <li><b>Packed Struct-of-Arrays (SoA) mode</b> (for standard {@link Lexer} +
+ *       {@link CommonTokenFactory#DEFAULT} pipelines when hidden tokens or
+ *       {@code LA}-only tokens are retained without allocating
+ *       {@link CommonToken}s): stores packed token records compactly in fixed
+ *       128-slot {@code long[128]} {@code packedMetaA}/{@code packedMetaB} pages
+ *       (16 bytes per packed token: {@code startIndex}, {@code type},
+ *       {@code channel}, {@code stopIndex}, {@code line},
+ *       {@code charPositionInLine}), indexed from each 256-slot chunk via a
+ *       lazily allocated 1-byte-per-slot delta array ({@code byte[256]}) plus a
+ *       per-chunk base index. Object-only chunks allocate zero packed metadata
+ *       and object appends never touch packed arrays. {@link #typeAtFast} and
  *       {@link #channelAtFast} read metadata directly without allocating a
  *       {@link CommonToken}; {@link #getFast}/{@link #get} lazily materialize
  *       and cache the exact {@link CommonToken} instance on first observation
@@ -42,9 +49,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	static final int CHUNK_MASK = CHUNK_SIZE - 1;
 	private static final int INITIAL_CHUNK_DIR = 4;
 
-	/** Sentinel stored in bits 31..16 of {@code metaA} when the slot holds a pre-materialized {@link Token}. */
-	private static final int PACKED_OBJECT_TYPE_CODE = 0xFFFF;
-	private static final long PACKED_OBJECT_SENTINEL = ((long) PACKED_OBJECT_TYPE_CODE) << 16;
+	private static final int PACKED_SHIFT = 7;
+	private static final int PACKED_SIZE = 1 << PACKED_SHIFT; // 128
+	private static final int PACKED_MASK = PACKED_SIZE - 1;
 
 	private Token[][] chunks;
 	private Token[] curChunk;
@@ -52,32 +59,55 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	private int curOffset = CHUNK_SIZE;
 	int size;
 
-	// Dual-mode SoA fields (null / false in object mode -> zero allocation cost).
+	// Dual-mode SoA fields (false / null / 0 in object mode -> zero allocation cost).
 	boolean packedMode;
 	private Tuple2<? extends TokenSource, CharStream> packedSource;
-	private long[][] metaAChunks;
-	private long[][] metaBChunks;
-	private long[] curMetaA;
-	private long[] curMetaB;
+	private byte[][] packedDeltaChunks;
+	private int[] chunkPackedBase;
+	private byte[] curDeltaChunk;
+	private int curChunkPackedBase;
+	private long[][] packedMetaA;
+	private long[][] packedMetaB;
+	private long[] curPackedA;
+	private long[] curPackedB;
+	private int packedSize;
 
 	TokenList() {
 	}
 
 	/**
-	 * Monomorphic object-mode append fast path for {@link BufferedTokenStream} /
-	 * {@link CommonTokenStream}. Never copies prior token arrays.
+	 * Monomorphic append fast path shared by both object mode and packed mode
+	 * whenever {@code curChunk} is ready and not full (255/256 tokens): zero
+	 * {@code packedMode} branch and zero packed-metadata writes.
 	 */
 	void appendFast(Token t) {
-		if (packedMode) {
-			appendObjectInPackedMode(t);
-			return;
-		}
-		modCount++;
 		int off = curOffset;
 		Token[] chunk = curChunk;
+		if (off < CHUNK_SIZE && chunk != null) {
+			chunk[off] = t;
+			curOffset = off + 1;
+			size++;
+			modCount++;
+			return;
+		}
+		appendFastSlow(t);
+	}
+
+	private void appendFastSlow(Token t) {
+		modCount++;
+		int off = curOffset;
+		Token[] chunk;
 		if (off == CHUNK_SIZE) {
-			chunk = advanceObjectChunk();
+			int nextIdx = (size == 0) ? 0 : curChunkIndex + 1;
+			curChunkIndex = nextIdx;
+			curDeltaChunk = null;
+			chunk = ensureTokenChunk(nextIdx);
+			curChunk = chunk;
 			off = 0;
+		}
+		else {
+			chunk = ensureTokenChunk(curChunkIndex);
+			curChunk = chunk;
 		}
 		chunk[off] = t;
 		curOffset = off + 1;
@@ -86,8 +116,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	/**
 	 * Zero-object packed append for standard {@link Lexer} +
-	 * {@link CommonTokenFactory#DEFAULT} pipelines. Falls back transparently to
-	 * eager {@link CommonToken} storage for overflow coordinates or custom
+	 * {@link CommonTokenFactory#DEFAULT} pipelines. Checks packability before
+	 * promoting to packed mode and falls back transparently to eager
+	 * {@link CommonToken} storage for overflow coordinates or custom
 	 * {@code textOverride}.
 	 */
 	void appendPacked(Tuple2<? extends TokenSource, CharStream> sourcePair,
@@ -99,153 +130,164 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 					  int charPos,
 					  String textOverride)
 	{
-		if (!packedMode) {
-			promoteToPackedMode(sourcePair);
-		}
-		modCount++;
-		int off = curOffset;
-		long[] mA = curMetaA;
-		if (off == CHUNK_SIZE) {
-			advancePackedChunk();
-			mA = curMetaA;
-			off = 0;
-		}
-		if (textOverride == null
-			&& sourcePair == packedSource
+		boolean canPack = textOverride == null
+			&& (!packedMode || sourcePair == packedSource)
 			&& type >= -1 && type <= 65533
 			&& (channel & ~0xFFFF) == 0
 			&& (line & ~0xFFFFF) == 0
-			&& (charPos & ~0xFFF) == 0) {
-			mA[off] = (((long) start) << 32) | (((long) (type + 1)) << 16) | (channel & 0xFFFFL);
-			curMetaB[off] = (((long) stop) << 32) | (((long) line) << 12) | (charPos & 0xFFFL);
-		}
-		else {
-			mA[off] = PACKED_OBJECT_SENTINEL;
-			curMetaB[off] = 0L;
+			&& (charPos & ~0xFFF) == 0;
+		if (!canPack) {
 			CommonToken ct = new CommonToken(sourcePair, type, channel, start, stop, line, charPos);
 			ct.index = size;
 			if (textOverride != null) {
 				ct.text = textOverride;
 			}
-			ensureTokenChunk(curChunkIndex)[off] = ct;
-		}
-		curOffset = off + 1;
-		size++;
-	}
-
-	private void promoteToPackedMode(Tuple2<? extends TokenSource, CharStream> sourcePair) {
-		packedMode = true;
-		packedSource = sourcePair;
-		if (size == 0) {
+			appendFast(ct);
 			return;
 		}
-		int dirLen = Math.max(INITIAL_CHUNK_DIR, chunks.length);
-		metaAChunks = new long[dirLen][];
-		metaBChunks = new long[dirLen][];
-		if (curOffset < CHUNK_SIZE) {
-			long[] curA = new long[CHUNK_SIZE];
-			long[] curB = new long[CHUNK_SIZE];
-			Arrays.fill(curA, 0, curOffset, PACKED_OBJECT_SENTINEL);
-			metaAChunks[curChunkIndex] = curA;
-			metaBChunks[curChunkIndex] = curB;
-			curMetaA = curA;
-			curMetaB = curB;
+		if (!packedMode) {
+			packedMode = true;
+			packedSource = sourcePair;
 		}
-	}
-
-	private void appendObjectInPackedMode(Token t) {
 		modCount++;
 		int off = curOffset;
 		if (off == CHUNK_SIZE) {
-			advancePackedChunk();
+			curChunkIndex = (size == 0) ? 0 : curChunkIndex + 1;
+			curChunk = null;
+			curDeltaChunk = null;
 			off = 0;
 		}
-		if (curMetaA != null) {
-			curMetaA[off] = PACKED_OBJECT_SENTINEL;
-			curMetaB[off] = 0L;
+		int pIdx = packedSize;
+		byte[] deltaChunk = curDeltaChunk;
+		int base;
+		if (deltaChunk == null) {
+			deltaChunk = ensureDeltaChunk(curChunkIndex, pIdx);
+			base = pIdx;
 		}
-		ensureTokenChunk(curChunkIndex)[off] = t;
+		else {
+			base = curChunkPackedBase;
+		}
+		int pOff = pIdx & PACKED_MASK;
+		long[] mA = curPackedA;
+		if (pOff == 0) {
+			mA = advancePackedPage(pIdx >>> PACKED_SHIFT);
+		}
+		deltaChunk[off] = (byte) (pIdx - base);
+		mA[pOff] = (((long) start) << 32) | (((long) (type + 1)) << 16) | (channel & 0xFFFFL);
+		curPackedB[pOff] = (((long) stop) << 32) | (((long) line) << 12) | (charPos & 0xFFFL);
+		packedSize = pIdx + 1;
 		curOffset = off + 1;
 		size++;
 	}
 
-	private Token[] advanceObjectChunk() {
-		if (chunks == null) {
-			chunks = new Token[INITIAL_CHUNK_DIR][];
-			Token[] first = new Token[CHUNK_SIZE];
-			chunks[0] = first;
-			curChunk = first;
-			curChunkIndex = 0;
-			curOffset = 0;
-			return first;
+	private byte[] ensureDeltaChunk(int chunkIdx, int basePackedIdx) {
+		if (packedDeltaChunks == null) {
+			int dirLen = Math.max(INITIAL_CHUNK_DIR, chunks != null ? chunks.length : INITIAL_CHUNK_DIR);
+			while (dirLen <= chunkIdx) {
+				dirLen <<= 1;
+			}
+			packedDeltaChunks = new byte[dirLen][];
+			chunkPackedBase = new int[dirLen];
 		}
-		int nextIdx = curChunkIndex + 1;
-		if (nextIdx >= chunks.length) {
-			chunks = Arrays.copyOf(chunks, chunks.length * 2);
-		}
-		Token[] next = chunks[nextIdx];
-		if (next == null) {
-			next = new Token[CHUNK_SIZE];
-			chunks[nextIdx] = next;
-		}
-		curChunk = next;
-		curChunkIndex = nextIdx;
-		curOffset = 0;
-		return next;
-	}
-
-	private void advancePackedChunk() {
-		if (metaAChunks == null) {
-			metaAChunks = new long[INITIAL_CHUNK_DIR][];
-			metaBChunks = new long[INITIAL_CHUNK_DIR][];
-			long[] firstA = new long[CHUNK_SIZE];
-			long[] firstB = new long[CHUNK_SIZE];
-			metaAChunks[0] = firstA;
-			metaBChunks[0] = firstB;
-			curMetaA = firstA;
-			curMetaB = firstB;
-			curChunkIndex = 0;
-			curOffset = 0;
-			return;
-		}
-		int nextIdx = curChunkIndex + 1;
-		if (nextIdx >= metaAChunks.length) {
-			int newLen = metaAChunks.length * 2;
-			metaAChunks = Arrays.copyOf(metaAChunks, newLen);
-			metaBChunks = Arrays.copyOf(metaBChunks, newLen);
-		}
-		long[] nextA = metaAChunks[nextIdx];
-		long[] nextB = metaBChunks[nextIdx];
-		if (nextA == null) {
-			nextA = new long[CHUNK_SIZE];
-			nextB = new long[CHUNK_SIZE];
-			metaAChunks[nextIdx] = nextA;
-			metaBChunks[nextIdx] = nextB;
-		}
-		curMetaA = nextA;
-		curMetaB = nextB;
-		curChunkIndex = nextIdx;
-		curOffset = 0;
-	}
-
-	private Token[] ensureTokenChunk(int chunkIdx) {
-		if (chunks == null) {
-			int dirLen = Math.max(INITIAL_CHUNK_DIR, metaAChunks != null ? metaAChunks.length : INITIAL_CHUNK_DIR);
-			chunks = new Token[dirLen][];
-		}
-		if (chunkIdx >= chunks.length) {
-			int newLen = chunks.length;
+		else if (chunkIdx >= packedDeltaChunks.length) {
+			int newLen = packedDeltaChunks.length;
 			while (newLen <= chunkIdx) {
 				newLen <<= 1;
 			}
-			chunks = Arrays.copyOf(chunks, newLen);
+			packedDeltaChunks = Arrays.copyOf(packedDeltaChunks, newLen);
+			chunkPackedBase = Arrays.copyOf(chunkPackedBase, newLen);
 		}
-		Token[] chunk = chunks[chunkIdx];
+		byte[] delta = new byte[CHUNK_SIZE];
+		packedDeltaChunks[chunkIdx] = delta;
+		chunkPackedBase[chunkIdx] = basePackedIdx;
+		curDeltaChunk = delta;
+		curChunkPackedBase = basePackedIdx;
+		return delta;
+	}
+
+	private long[] advancePackedPage(int pageIdx) {
+		if (packedMetaA == null) {
+			packedMetaA = new long[INITIAL_CHUNK_DIR][];
+			packedMetaB = new long[INITIAL_CHUNK_DIR][];
+		}
+		else if (pageIdx >= packedMetaA.length) {
+			int newLen = packedMetaA.length;
+			while (newLen <= pageIdx) {
+				newLen <<= 1;
+			}
+			packedMetaA = Arrays.copyOf(packedMetaA, newLen);
+			packedMetaB = Arrays.copyOf(packedMetaB, newLen);
+		}
+		long[] pageA = new long[PACKED_SIZE];
+		long[] pageB = new long[PACKED_SIZE];
+		packedMetaA[pageIdx] = pageA;
+		packedMetaB[pageIdx] = pageB;
+		curPackedA = pageA;
+		curPackedB = pageB;
+		return pageA;
+	}
+
+	private Token[] ensureTokenChunk(int chunkIdx) {
+		Token[][] dir = chunks;
+		if (dir == null || chunkIdx >= dir.length) {
+			dir = growTokenChunks(chunkIdx);
+		}
+		Token[] chunk = dir[chunkIdx];
 		if (chunk == null) {
 			chunk = new Token[CHUNK_SIZE];
-			chunks[chunkIdx] = chunk;
+			dir[chunkIdx] = chunk;
 		}
 		return chunk;
+	}
+
+	private Token[][] growTokenChunks(int chunkIdx) {
+		Token[][] dir = chunks;
+		if (dir == null) {
+			int dirLen = Math.max(INITIAL_CHUNK_DIR, packedDeltaChunks != null ? packedDeltaChunks.length : INITIAL_CHUNK_DIR);
+			while (dirLen <= chunkIdx) {
+				dirLen <<= 1;
+			}
+			dir = new Token[dirLen][];
+		}
+		else {
+			int newLen = dir.length;
+			while (newLen <= chunkIdx) {
+				newLen <<= 1;
+			}
+			dir = Arrays.copyOf(dir, newLen);
+		}
+		chunks = dir;
+		return dir;
+	}
+
+	/**
+	 * Returns the already-materialized {@link Token} at {@code index}, or
+	 * {@code null} if the slot is still stored in packed SoA form. Never
+	 * allocates. Split into a 16-byte wrapper plus 28-byte static helper so
+	 * both stay within HotSpot C2's 35-byte {@code MaxInlineSize}.
+	 */
+	Token getExistingObject(int index) {
+		Token[][] dir = chunks;
+		return dir != null ? getExistingInDir(dir, index) : null;
+	}
+
+	private static Token getExistingInDir(Token[][] dir, int index) {
+		int c = index >>> CHUNK_SHIFT;
+		if (c < dir.length) {
+			Token[] tc = dir[c];
+			if (tc != null) {
+				return tc[index & CHUNK_MASK];
+			}
+		}
+		return null;
+	}
+
+	/** Visible for same-package tests verifying per-chunk lazy packed-metadata allocation. */
+	boolean hasPackedChunkMetadata(int chunkIndex) {
+		return packedDeltaChunks != null
+			&& chunkIndex >= 0
+			&& chunkIndex < packedDeltaChunks.length
+			&& packedDeltaChunks[chunkIndex] != null;
 	}
 
 	/**
@@ -269,24 +311,18 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	}
 
 	private Token getPackedFast(int index) {
-		int c = index >>> CHUNK_SHIFT;
-		int off = index & CHUNK_MASK;
-		Token[][] dir = chunks;
-		if (dir != null && c < dir.length) {
-			Token[] tc = dir[c];
-			if (tc != null) {
-				Token existing = tc[off];
-				if (existing != null) {
-					return existing;
-				}
-			}
-		}
-		return materializeAt(index, c, off);
+		Token existing = getExistingObject(index);
+		return existing != null ? existing : materializeAt(index);
 	}
 
-	private Token materializeAt(int index, int c, int off) {
-		long mA = metaAChunks[c][off];
-		long mB = metaBChunks[c][off];
+	private Token materializeAt(int index) {
+		int c = index >>> CHUNK_SHIFT;
+		int off = index & CHUNK_MASK;
+		int pIdx = chunkPackedBase[c] + (packedDeltaChunks[c][off] & 0xFF);
+		int page = pIdx >>> PACKED_SHIFT;
+		int pOff = pIdx & PACKED_MASK;
+		long mA = packedMetaA[page][pOff];
+		long mB = packedMetaB[page][pOff];
 		int start = (int) (mA >>> 32);
 		int type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
 		int channel = (int) (mA & 0xFFFFL);
@@ -295,7 +331,11 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		int charPos = (int) (mB & 0xFFFL);
 		CommonToken ct = new CommonToken(packedSource, type, channel, start, stop, line, charPos);
 		ct.index = index;
-		ensureTokenChunk(c)[off] = ct;
+		Token[] tc = ensureTokenChunk(c);
+		tc[off] = ct;
+		if (c == curChunkIndex && curChunk == null) {
+			curChunk = tc;
+		}
 		return ct;
 	}
 
@@ -305,19 +345,20 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * {@link WritableToken#setType} mutation if already materialized).
 	 */
 	int typeAtFast(int index) {
-		int c = index >>> CHUNK_SHIFT;
-		int off = index & CHUNK_MASK;
 		if (!packedMode) {
-			return chunks[c][off].getType();
+			return chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK].getType();
 		}
-		Token[][] dir = chunks;
-		if (dir != null && c < dir.length) {
-			Token[] tc = dir[c];
-			if (tc != null && tc[off] != null) {
-				return tc[off].getType();
-			}
+		return typeAtPacked(index);
+	}
+
+	private int typeAtPacked(int index) {
+		Token existing = getExistingObject(index);
+		if (existing != null) {
+			return existing.getType();
 		}
-		return ((int) ((metaAChunks[c][off] >>> 16) & 0xFFFFL)) - 1;
+		int c = index >>> CHUNK_SHIFT;
+		int pIdx = chunkPackedBase[c] + (packedDeltaChunks[c][index & CHUNK_MASK] & 0xFF);
+		return ((int) ((packedMetaA[pIdx >>> PACKED_SHIFT][pIdx & PACKED_MASK] >>> 16) & 0xFFFFL)) - 1;
 	}
 
 	/**
@@ -326,24 +367,39 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * {@link WritableToken#setChannel} mutation if already materialized).
 	 */
 	int channelAtFast(int index) {
-		int c = index >>> CHUNK_SHIFT;
-		int off = index & CHUNK_MASK;
 		if (!packedMode) {
-			return chunks[c][off].getChannel();
+			return chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK].getChannel();
 		}
-		Token[][] dir = chunks;
-		if (dir != null && c < dir.length) {
-			Token[] tc = dir[c];
-			if (tc != null && tc[off] != null) {
-				return tc[off].getChannel();
-			}
+		return channelAtPacked(index);
+	}
+
+	private int channelAtPacked(int index) {
+		Token existing = getExistingObject(index);
+		if (existing != null) {
+			return existing.getChannel();
 		}
-		return (int) (metaAChunks[c][off] & 0xFFFFL);
+		int c = index >>> CHUNK_SHIFT;
+		int pIdx = chunkPackedBase[c] + (packedDeltaChunks[c][index & CHUNK_MASK] & 0xFF);
+		return (int) (packedMetaA[pIdx >>> PACKED_SHIFT][pIdx & PACKED_MASK] & 0xFFFFL);
 	}
 
 	/** Unchecked chunk array lookup for object-mode sequential scans inside {@link CommonTokenStream}. */
 	Token[] chunkAt(int chunkIndex) {
 		return chunks[chunkIndex];
+	}
+
+	private void resetPackedState() {
+		packedMode = false;
+		packedSource = null;
+		packedDeltaChunks = null;
+		chunkPackedBase = null;
+		curDeltaChunk = null;
+		curChunkPackedBase = 0;
+		packedMetaA = null;
+		packedMetaB = null;
+		curPackedA = null;
+		curPackedB = null;
+		packedSize = 0;
 	}
 
 	/** Materializes all packed tokens and switches back to object mode prior to mid-list structural edits. */
@@ -369,12 +425,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			curChunk = chunks[tailIndex];
 			curOffset = ((size - 1) & CHUNK_MASK) + 1;
 		}
-		packedMode = false;
-		packedSource = null;
-		metaAChunks = null;
-		metaBChunks = null;
-		curMetaA = null;
-		curMetaB = null;
+		resetPackedState();
 	}
 
 	@Override
@@ -408,17 +459,23 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			chunk[slot] = element;
 			return old;
 		}
-		Token old = getPackedFast(index);
-		if (metaAChunks != null && c < metaAChunks.length && metaAChunks[c] != null) {
-			metaAChunks[c][slot] = PACKED_OBJECT_SENTINEL;
-			metaBChunks[c][slot] = 0L;
+		if (element == null) {
+			demoteToObjectMode();
+			Token[] chunk = chunks[c];
+			Token old = chunk[slot];
+			chunk[slot] = null;
+			return old;
 		}
-		ensureTokenChunk(c)[slot] = element;
+		Token old = getPackedFast(index);
+		chunks[c][slot] = element;
 		return old;
 	}
 
 	@Override
 	public boolean add(Token element) {
+		if (element == null && packedMode) {
+			demoteToObjectMode();
+		}
 		appendFast(element);
 		return true;
 	}
@@ -429,14 +486,16 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
 		}
 		if (index == size) {
+			if (element == null && packedMode) {
+				demoteToObjectMode();
+			}
 			appendFast(element);
 			return;
 		}
 		if (packedMode) {
 			demoteToObjectMode();
 		}
-		modCount++;
-		// Append dummy slot at end, then shift right from index..size-2
+		// Append dummy slot at end (which bumps modCount), then shift right from index..size-2
 		appendFast(null);
 		for (int i = size - 1; i > index; i--) {
 			chunks[i >>> CHUNK_SHIFT][i & CHUNK_MASK] =
@@ -480,12 +539,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	public void clear() {
 		modCount++;
 		if (packedMode) {
-			packedMode = false;
-			packedSource = null;
-			metaAChunks = null;
-			metaBChunks = null;
-			curMetaA = null;
-			curMetaB = null;
+			resetPackedState();
 			chunks = null;
 			curChunk = null;
 			curChunkIndex = 0;

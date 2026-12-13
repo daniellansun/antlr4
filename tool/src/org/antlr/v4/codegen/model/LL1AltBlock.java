@@ -32,8 +32,10 @@ public class LL1AltBlock extends LL1Choice {
 	public RuleFunction deferredRule;
 
 	/**
-	 * {@code true} when this non-nullable, non-deferred LL(1) choice uses
-	 * DGNF deferred choice sync ({@code _laAt(state)} / {@code _syncChoiceMiss()}).
+	 * {@code true} when this non-nullable, non-deferred {@link LL1AltBlock}
+	 * uses deferred choice sync ({@code _laAt(state)} /
+	 * {@code _syncChoiceMiss()}; locked in P1.5 to exact non-nullable
+	 * {@code LL1AltBlock} choices).
 	 */
 	public boolean deferredSync;
 

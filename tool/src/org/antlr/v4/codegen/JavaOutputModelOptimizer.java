@@ -55,12 +55,17 @@ import org.antlr.v4.codegen.model.chunk.TokenPropertyRef;
 import org.antlr.v4.codegen.model.chunk.TokenRef;
 import org.antlr.v4.codegen.model.decl.AltLabelStructDecl;
 import org.antlr.v4.codegen.model.decl.StructDecl;
+import org.antlr.v4.codegen.target.JavaTarget;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.BlockStartState;
+import org.antlr.v4.runtime.atn.LL1Analyzer;
+import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
+import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.PredAST;
 
 import java.util.ArrayList;
@@ -75,10 +80,12 @@ import java.util.TreeMap;
  * <p>All optimizations respect {@link Target} opt-in capability gates (defaulting
  * to {@code false} for non-Java targets) and run in cohesive, single-pass walks
  * per rule: labeled-alt context deferral (Tier 2a/2b), compact rule entry,
- * verified LL(1) {@code _consume(state)} marking, DGNF deferred choice sync
+ * verified LL(1) {@code _consumeVerified(state, ttype)} / inner-set
+ * {@code _consume(state)} marking, locked deferred choice sync
  * ({@code _laAt} / {@code _syncChoiceMiss}), 2-alt {@code if / else if}
  * lowering, redundant brace elision, {@link OuterAltEntryKind} classification,
- * and flat action/sempred dispatch generation.</p>
+ * flat action/sempred dispatch generation, and allow-listed predicate text
+ * emission.</p>
  */
 final class JavaOutputModelOptimizer {
 	private final OutputModelController controller;
@@ -108,12 +115,13 @@ final class JavaOutputModelOptimizer {
 	}
 
 	/**
-	 * Returns {@code true} if any semantic predicate in the grammar directly
-	 * references raw parser context identifiers ({@code _ctx}, {@code _localctx},
-	 * {@code getContext}, {@code getRuleContext}, {@code getInvokingContext})
-	 * without ANTLR {@code $}-attribute translation. When present, deferred
-	 * {@link AltBlock} prediction is disabled so {@code enterRule} always
-	 * installs the authentic rule context before any predicate executes.
+	 * Returns {@code true} if any semantic predicate in the grammar contains a
+	 * strict lexical match for one of the raw Java parser context identifiers
+	 * via {@link JavaIdentifierScanner#referencesParserContext(String)}. When
+	 * present, deferred {@link AltBlock} and left-recursive prediction are
+	 * disabled so {@code enterRule} installs {@code Parser._ctx} before the
+	 * predicate executes. An inconclusive scan does not disable deferral for
+	 * the whole grammar.
 	 */
 	boolean hasGrammarRawCtxPredicates() {
 		if (grammarHasRawCtxPredicates != null) {
@@ -124,11 +132,7 @@ final class JavaOutputModelOptimizer {
 		if (g != null && g.sempreds != null && !g.sempreds.isEmpty()) {
 			for (PredAST pred : g.sempreds.keySet()) {
 				String text = pred != null ? pred.getText() : null;
-				if (text != null && (JavaIdentifierScanner.containsIdentifier(text, "_ctx")
-						|| JavaIdentifierScanner.containsIdentifier(text, "_localctx")
-						|| JavaIdentifierScanner.containsIdentifier(text, "getContext")
-						|| JavaIdentifierScanner.containsIdentifier(text, "getRuleContext")
-						|| JavaIdentifierScanner.containsIdentifier(text, "getInvokingContext"))) {
+				if (JavaIdentifierScanner.referencesParserContext(text)) {
 					found = true;
 					break;
 				}
@@ -266,7 +270,7 @@ final class JavaOutputModelOptimizer {
 
 	/**
 	 * Applies all rule-body target optimizations in a unified pass: verified
-	 * LL(1) consumes, DGNF deferred choice sync, 2-alt {@code if / else if}
+	 * LL(1) consumes, locked deferred choice sync, 2-alt {@code if / else if}
 	 * lowering, compact brace elision, and {@link OuterAltEntryKind} tagging.
 	 */
 	void optimizeRuleBody(RuleFunction function) {
@@ -415,20 +419,30 @@ final class JavaOutputModelOptimizer {
 	}
 
 	/**
-	 * Verifies that a non-deferred {@link LL1AltBlock} is a strictly
+	 * Verifies that a non-deferred exact {@link LL1AltBlock} is a strictly
 	 * non-nullable {@link ATNState#BLOCK_START} whose case lookahead union
 	 * equals {@code atn.nextTokens(state)} exactly (guaranteeing that any
 	 * {@code switch}/{@code if} hit belongs to {@code nextTokens(state)} and
 	 * any miss triggers {@code syncRecover}) and contains no abrupt
 	 * control-flow operations that could interact with the {@code for (;;)}
 	 * retry wrapper.
+	 *
+	 * <p>Locked in P1.5: deferred choice sync is strictly limited to exact
+	 * non-nullable {@link LL1AltBlock} choices and must never be extended to
+	 * star, plus, optional ({@code LL1OptionalBlock}), or epsilon blocks.</p>
 	 */
 	private static boolean isEligibleForDeferredChoiceSync(LL1AltBlock ll1, IntervalSet[] altLookSets, Grammar g) {
-		if (ll1.stateNumber < 0 || ll1.stateNumber >= g.atn.states.size()) {
+		if (ll1.getClass() != LL1AltBlock.class
+				|| ll1.stateNumber < 0 || ll1.stateNumber >= g.atn.states.size()) {
 			return false;
 		}
 		ATNState state = g.atn.states.get(ll1.stateNumber);
-		if (state == null || state.getStateType() != ATNState.BLOCK_START) {
+		if (!(state instanceof BlockStartState) || state.getStateType() != ATNState.BLOCK_START) {
+			return false;
+		}
+		BlockStartState bss = (BlockStartState) state;
+		IntervalSet blockLook = new LL1Analyzer(g.atn).LOOK(bss, bss.endState, PredictionContext.EMPTY_LOCAL);
+		if (blockLook == null || blockLook.contains(Token.EPSILON)) {
 			return false;
 		}
 		IntervalSet nextTokens = g.atn.nextTokens(state);
@@ -519,6 +533,7 @@ final class JavaOutputModelOptimizer {
 		if (alt == null || verifiedLook == null || verifiedLook.isNil() || verifiedLook.getMinElement() <= 0) {
 			return;
 		}
+		boolean crossedOuterAlt = false;
 		SrcOp cur = alt;
 		while (cur instanceof CodeBlockForAlt) {
 			if (cur instanceof CodeBlockForOuterMostAlt) {
@@ -526,6 +541,7 @@ final class JavaOutputModelOptimizer {
 				if (oa.deferredRule != null || oa.deferredAltBlock || oa.deferredLeftRec) {
 					return;
 				}
+				crossedOuterAlt = true;
 			}
 			CodeBlockForAlt blk = (CodeBlockForAlt) cur;
 			if ((blk.preamble != null && !blk.preamble.isEmpty()) || blk.ops == null) {
@@ -552,7 +568,9 @@ final class JavaOutputModelOptimizer {
 				mt.verifiedLL1 = true;
 			}
 		}
-		else if (cur.getClass() == MatchSet.class) {
+		else if (!crossedOuterAlt && cur.getClass() == MatchSet.class) {
+			// MatchSet emits unchecked _consume(state); only allow when no
+			// enterOuterAlt() call intervened between LL(1) dispatch and match.
 			MatchSet ms = (MatchSet) cur;
 			if (!ms.setContainsEOF
 					&& ms.ast != null && ms.ast.atnState != null
@@ -719,6 +737,9 @@ final class JavaOutputModelOptimizer {
 	}
 
 	void populateFlatSempreds(Recognizer recog, boolean isLexer) {
+		if (!isLexer) {
+			populateAllowListedSempredTexts(recog);
+		}
 		if (!target().supportsFlatActionAndSempredDispatch()
 				|| recog.sempredFuncs == null || recog.sempredFuncs.isEmpty()) {
 			return;
@@ -757,10 +778,50 @@ final class JavaOutputModelOptimizer {
 	}
 
 	/**
+	 * Populates {@link Recognizer#allowListedSempredTexts} strictly for Java
+	 * parser grammars containing at least one semantic predicate matching the
+	 * runtime's closed P0.5 allow-list, avoiding any generated code overhead
+	 * for grammars without allow-listed predicates.
+	 */
+	private void populateAllowListedSempredTexts(Recognizer recog) {
+		// C3 target isolation: non-Java targets never emit getSempredText and
+		// inherit Recognizer.getSempredText(...) == null, keeping cross-stage
+		// predicate deduplication disabled for non-Java recognizers.
+		if (!(target() instanceof JavaTarget)) {
+			return;
+		}
+		Grammar g = grammar();
+		if (g == null || g.sempreds == null || g.sempreds.isEmpty()) {
+			return;
+		}
+		TreeMap<Integer, Recognizer.SempredTextEntry> entries = new TreeMap<Integer, Recognizer.SempredTextEntry>();
+		for (Rule r : g.rules.values()) {
+			if (r == null || r.actions == null) {
+				continue;
+			}
+			for (ActionAST a : r.actions) {
+				if (a instanceof PredAST) {
+					PredAST p = (PredAST) a;
+					Integer predIndex = g.sempreds.get(p);
+					String text = p.getText();
+					if (predIndex != null && text != null
+							&& JavaIdentifierScanner.isAllowListedPurePredicate(text)) {
+						String lit = target().getTargetStringLiteralFromString(text, true);
+						entries.put(predIndex, new Recognizer.SempredTextEntry(r.index, predIndex, lit));
+					}
+				}
+			}
+		}
+		if (!entries.isEmpty()) {
+			recog.allowListedSempredTexts = new ArrayList<Recognizer.SempredTextEntry>(entries.values());
+		}
+	}
+
+	/**
 	 * Exhaustively classifies all 31 {@link ActionChunk} subclasses to
-	 * determine whether a semantic predicate references {@code _localctx}
-	 * (requiring a typed context helper) or {@code predIndex} (prohibiting
-	 * outlining without a {@code predIndex} parameter).
+	 * determine whether a semantic predicate references raw parser context
+	 * identifiers (requiring a typed context helper) or {@code predIndex}
+	 * (prohibiting outlining without a {@code predIndex} parameter).
 	 */
 	static void analyzeActionChunks(List<ActionChunk> chunks, OutputModelController.ActionRefs refs) {
 		if (chunks == null) {
@@ -772,7 +833,7 @@ final class JavaOutputModelOptimizer {
 			}
 			if (chunk instanceof ActionText) {
 				String text = ((ActionText) chunk).text;
-				if (!refs.referencesLocalCtx && JavaIdentifierScanner.containsIdentifier(text, "_localctx")) {
+				if (!refs.referencesLocalCtx && JavaIdentifierScanner.referencesParserContext(text, true)) {
 					refs.referencesLocalCtx = true;
 				}
 				if (!refs.referencesPredIndex && JavaIdentifierScanner.containsIdentifier(text, "predIndex")) {

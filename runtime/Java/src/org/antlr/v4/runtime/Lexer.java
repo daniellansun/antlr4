@@ -319,9 +319,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 				if (useFallback) {
 					_type = Token.INVALID_TYPE;
 					try {
-						ttype = (_interp.isFastDFAEligible() && !LexerATNSimulator.debug && _interp.hasDeadHorizonState())
-							? CodePointLexerRunner.matchBuffered(this, input, _interp, _mode)
-							: _interp.match(input, _mode);
+						ttype = _interp.match(input, _mode);
 					}
 					catch (LexerNoViableAltException e) {
 						ttype = handleNoViableAlt(e);

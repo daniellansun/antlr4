@@ -14,11 +14,11 @@ This repository (`daniellansun/antlr4`, default branch `opt`, Maven group `me.su
 
 Key additions beyond the [reference ANTLR 4 release](https://github.com/antlr/antlr4) include:
 
-* **Grammar and runtime features:** shared rule `baseContext`, parse-tree-preserving `@leftfactor` transformation, indirect left-recursion elimination, rule versioning (`@version` / `@RuleVersion`), compile-time `@NotNull`/`@Nullable` validation (`NullUsageProcessor`), bare carriage-return (`\r`) line-ending support, and strong backwards compatibility across runtime upgrades.
-* **Runtime performance optimizations:** optional full-context DFA caching, tail-call elimination, adaptive DFA edge maps with lock-free ASCII/wide lexer tables, dense LL(1) and precedence LL(1) tables, cursorless warm SLL prediction, unified `EpsilonClosure` / `ReachComputation` / O(n) zero-sort `ConflictDetector` engines, `CodePointLexerRunner` with in-place `-> skip` fusion, predicate-guarded ASCII lexer edge caching (`LexerPredEdgeTable`), 256-slot chunked `TokenList`, monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections (zero HPPC types exposed on any `public` or `protected` API).
-* **Java static analysis and code generation:** compact `Parser` hooks tuned to HotSpot C2 inlining thresholds, ALL(\*)-sound EBNF exit LL(1) recovery, compact 1–3 alternative LL(1) bitmask tests, deferred labeled-alternative context allocation, flat `tableswitch` `action()`/`sempred()` dispatch, and single-buffer ATN deserialization.
+* **Grammar and runtime features:** shared rule `baseContext`, parse-tree-preserving `@leftfactor` transformation, indirect left-recursion elimination, rule versioning (`@version` / `@RuleVersion`), compile-time `@NotNull`/`@Nullable` validation (`NullUsageProcessor`), bare carriage-return (`\r`) line-ending support, opt-in interactive multi-stack debugging (`MSLLParserInterpreter` / `TestRig -msll`), opt-in cascade-reducing recovery (`ResilientErrorStrategy`, leaving `DefaultErrorStrategy` unchanged as the default), and strong backwards compatibility across runtime upgrades.
+* **Runtime performance optimizations:** optional full-context DFA caching, tail-call elimination, adaptive DFA edge maps with lock-free parser/lexer tables and atomic `DFAState.AsciiSelfLoopSnapshot` self-loop scanning, volatile-snapshot `ATN.Ll1Table` dense LL(1) and precedence LL(1) tables, cursorless warm SLL prediction, unified `EpsilonClosure` / `BfsClosureWorklist` / `ReachComputation` / O(n) zero-sort `ConflictDetector` engines, `CodePointLexerRunner` with in-place `-> skip` fusion, predicate-guarded ASCII lexer edge caching (`LexerPredEdgeTable`), dual-mode 256-slot chunked `TokenList` (with lazy 128-slot packed SoA off-channel pages and opt-in `CommonTokenStream.setDiscardOffChannelTokens`), 24-byte `SmallChildList` + `LazyTerminalChildList` deferred leaf materialization, grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections (zero HPPC types exposed on any `public` or `protected` API).
+* **Java static analysis and code generation:** compact `Parser` hooks tuned to HotSpot C2 inlining thresholds (including verified `_consumeVerified` and deferred choice sync `_laAt`/`_syncChoiceMiss` for non-nullable `LL1AltBlock`s), ALL(\*)-sound EBNF exit LL(1) recovery, static predicate diagnostics (`PredicatePurityAnalyzer` warning `206` and raw Java context warning `207`), compact 1–3 alternative LL(1) bitmask tests, deferred labeled-alternative context allocation (`JavaOutputModelOptimizer`), flat `tableswitch` `action()`/`sempred()` dispatch, and single-buffer ATN deserialization.
 
-For the complete technical reference, see [doc/optimized-fork.md](doc/optimized-fork.md). Detailed release notes and empirical benchmark reports are available under [doc/release-notes/](doc/release-notes/) and [doc/perf-reports/](doc/perf-reports/).
+For the complete technical reference, see [doc/optimized-fork.md](doc/optimized-fork.md). Detailed release notes, optimization plans, research papers, and empirical benchmark reports are available under [doc/release-notes/](doc/release-notes/), [doc/opt-plans/](doc/opt-plans/), [doc/papers/](doc/papers/), and [doc/perf-reports/](doc/perf-reports/).
 
 ## Maven Artifacts and Quick Start
 
@@ -127,6 +127,8 @@ Add `-DENABLE_JACOCO=true` to generate JaCoCo coverage reports for `runtime/Java
 
 * [Optimized fork technical reference](doc/optimized-fork.md)
 * [Release notes (GitHub)](https://github.com/daniellansun/antlr4/releases) & [local release notes](doc/release-notes/)
+* [Optimization plans and architectural blueprint](doc/opt-plans/)
+* [Reference ALL(\*) research papers](doc/papers/)
 * [Performance verification reports](doc/perf-reports/)
 * [Getting started with ANTLR 4](doc/getting-started.md)
 * [Documentation index](doc/index.md)

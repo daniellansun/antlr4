@@ -6,10 +6,11 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.misc.NotNull;
+
 import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -21,17 +22,20 @@ import java.util.concurrent.ConcurrentMap;
 
 /**
  * JDK {@link ConcurrentMap} view backing {@link ATN#LL1Table} directly over
- * {@link ATN#ll1Dense} plus the lazily allocated {@link ATN#ll1Overflow} map.
+ * {@link ATN#ll1Table} plus the lazily allocated {@link ATN#ll1Overflow} map.
  *
  * <p>Entries whose packed key {@code (decision << 16) | token} fits inside
- * {@code ll1Dense} and whose alternative lies in {@code 1..ATN.MAX_LL1_DENSE_ALT}
+ * {@code ll1Table} and whose alternative lies in {@code 1..ATN.MAX_LL1_DENSE_ALT}
  * are stored directly in the dense primitive array (zero boxing, zero locks on
  * the parser hot path). Entries outside the dense table (before allocation,
  * out-of-range keys, {@code value <= 0}, or {@code value > ATN.MAX_LL1_DENSE_ALT})
  * are stored in {@code ll1Overflow}. All view mutations synchronize on
- * {@link ATN#ll1Lock} so compound {@link ConcurrentMap} operations
- * ({@code putIfAbsent}, {@code replace}, conditional {@code remove}) are atomic
- * and {@code ll1Dense} never drifts from {@code ll1Overflow}.</p>
+ * {@link ATN#ll1Lock} and publish a new {@link ATN.Ll1Table} copy whenever a
+ * dense slot changes, so compound {@link ConcurrentMap} operations
+ * ({@code putIfAbsent}, {@code replace}, conditional {@code remove}) are atomic,
+ * readers never see a live non-zero slot mutated or zeroed by
+ * {@code Arrays.fill}, and {@code ll1Table} never drifts from
+ * {@code ll1Overflow}.</p>
  *
  * <p>Package-private; not part of any {@code public} or {@code protected} API.</p>
  */
@@ -61,10 +65,10 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 	}
 
 	private Integer readLocked(int k) {
-		byte[] dense = atn.ll1Dense;
-		int idx = ATN.denseIndexForPacked(k, dense, atn.ll1Stride);
+		ATN.Ll1Table table = atn.ll1Table;
+		int idx = ATN.denseIndexForPacked(k, table);
 		if (idx >= 0) {
-			int v = dense[idx] & 0xFF;
+			int v = table.dense[idx] & 0xFF;
 			if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 				return Integer.valueOf(v);
 			}
@@ -73,11 +77,20 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		return overflow != null ? overflow.get(Integer.valueOf(k)) : null;
 	}
 
+	private void publishDenseUpdateLocked(@NotNull ATN.Ll1Table table, int idx, byte newVal) {
+		if (table.dense[idx] == newVal) {
+			return;
+		}
+		byte[] next = table.dense.clone();
+		next[idx] = newVal;
+		atn.ll1Table = new ATN.Ll1Table(next, table.stride, table.decisionCount);
+	}
+
 	private void writeLocked(int k, int v) {
-		byte[] dense = atn.ll1Dense;
-		int idx = ATN.denseIndexForPacked(k, dense, atn.ll1Stride);
+		ATN.Ll1Table table = atn.ll1Table;
+		int idx = ATN.denseIndexForPacked(k, table);
 		if (idx >= 0 && v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
-			dense[idx] = (byte) v;
+			publishDenseUpdateLocked(table, idx, (byte) v);
 			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
 			if (overflow != null) {
 				overflow.remove(Integer.valueOf(k));
@@ -86,16 +99,16 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		else {
 			ensureOverflow().put(Integer.valueOf(k), Integer.valueOf(v));
 			if (idx >= 0) {
-				dense[idx] = 0;
+				publishDenseUpdateLocked(table, idx, (byte) 0);
 			}
 		}
 	}
 
 	private void removeLocked(int k) {
-		byte[] dense = atn.ll1Dense;
-		int idx = ATN.denseIndexForPacked(k, dense, atn.ll1Stride);
+		ATN.Ll1Table table = atn.ll1Table;
+		int idx = ATN.denseIndexForPacked(k, table);
 		if (idx >= 0) {
-			dense[idx] = 0;
+			publishDenseUpdateLocked(table, idx, (byte) 0);
 		}
 		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
 		if (overflow != null) {
@@ -109,10 +122,10 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 			return null;
 		}
 		int k = ((Integer) key).intValue();
-		byte[] dense = atn.ll1Dense;
-		int idx = ATN.denseIndexForPacked(k, dense, atn.ll1Stride);
+		ATN.Ll1Table table = atn.ll1Table;
+		int idx = ATN.denseIndexForPacked(k, table);
 		if (idx >= 0) {
-			int v = dense[idx] & 0xFF;
+			int v = table.dense[idx] & 0xFF;
 			if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
 				return Integer.valueOf(v);
 			}
@@ -151,9 +164,9 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 	@Override
 	public void clear() {
 		synchronized (atn.ll1Lock) {
-			byte[] dense = atn.ll1Dense;
-			if (dense != null && dense.length > 0) {
-				Arrays.fill(dense, (byte) 0);
+			ATN.Ll1Table table = atn.ll1Table;
+			if (table != null && table.dense.length > 0) {
+				atn.ll1Table = new ATN.Ll1Table(new byte[table.dense.length], table.stride, table.decisionCount);
 			}
 			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
 			if (overflow != null) {
@@ -165,8 +178,9 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 	@Override
 	public int size() {
 		int count = 0;
-		byte[] dense = atn.ll1Dense;
-		if (dense != null) {
+		ATN.Ll1Table table = atn.ll1Table;
+		if (table != null) {
+			byte[] dense = table.dense;
 			for (int i = 0; i < dense.length; i++) {
 				int v = dense[i] & 0xFF;
 				if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
@@ -187,8 +201,9 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		if (overflow != null && !overflow.isEmpty()) {
 			return false;
 		}
-		byte[] dense = atn.ll1Dense;
-		if (dense != null) {
+		ATN.Ll1Table table = atn.ll1Table;
+		if (table != null) {
+			byte[] dense = table.dense;
 			for (int i = 0; i < dense.length; i++) {
 				int v = dense[i] & 0xFF;
 				if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {
@@ -211,8 +226,9 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		}
 		int target = ((Integer) value).intValue();
 		if (target > 0 && target <= ATN.MAX_LL1_DENSE_ALT) {
-			byte[] dense = atn.ll1Dense;
-			if (dense != null) {
+			ATN.Ll1Table table = atn.ll1Table;
+			if (table != null) {
+				byte[] dense = table.dense;
 				byte targetByte = (byte) target;
 				for (int i = 0; i < dense.length; i++) {
 					if (dense[i] == targetByte) {
@@ -297,9 +313,10 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 
 	private List<Entry<Integer, Integer>> snapshotEntries() {
 		List<Entry<Integer, Integer>> list = new ArrayList<>();
-		byte[] dense = atn.ll1Dense;
-		int stride = atn.ll1Stride;
-		if (dense != null && stride > 0) {
+		ATN.Ll1Table table = atn.ll1Table;
+		if (table != null && table.stride > 0) {
+			byte[] dense = table.dense;
+			int stride = table.stride;
 			for (int i = 0; i < dense.length; i++) {
 				int v = dense[i] & 0xFF;
 				if (v != 0 && v != ATN.LL1_NO_VIABLE_ALT) {

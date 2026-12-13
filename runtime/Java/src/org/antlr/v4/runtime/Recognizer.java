@@ -334,6 +334,22 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 		return true;
 	}
 
+	/**
+	 * Returns the source text of the semantic predicate identified by
+	 * {@code (ruleIndex, predIndex)}, or {@code null} when predicate text is
+	 * unavailable (such as legacy generated recognizers or manual subclasses)
+	 * or when the predicate is excluded from runtime cross-stage deduplication
+	 * (for example, generated Java recognizers only emit text for predicates
+	 * accepted by the closed deduplication allow-list).
+	 *
+	 * <p>When {@code null}, cross-stage predicate deduplication stays disabled
+	 * for that predicate and it is re-evaluated normally.</p>
+	 */
+	@Nullable
+	public String getSempredText(int ruleIndex, int predIndex) {
+		return null;
+	}
+
 	public boolean precpred(@Nullable RuleContext localctx, int precedence) {
 		return true;
 	}
