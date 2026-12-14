@@ -10,6 +10,10 @@ import org.antlr.v4.runtime.misc.NotNull;
 
 import java.util.Arrays;
 
+/**
+ * Immutable merged parser call-stack node pairing parallel arrays of parent
+ * {@link PredictionContext} links and follow/return ATN states.
+ */
 public class ArrayPredictionContext extends PredictionContext {
 
 	@NotNull

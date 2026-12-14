@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing the {@code stop} token of the current enclosing rule. */
 public class ThisRulePropertyRef_stop extends RulePropertyRef {
 	public ThisRulePropertyRef_stop(StructDecl ctx, String label) {
 		super(ctx, label);

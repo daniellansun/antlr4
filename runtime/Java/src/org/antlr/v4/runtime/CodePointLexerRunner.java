@@ -219,6 +219,9 @@ final class CodePointLexerRunner {
 			Token t = recog.finishCodePointSlowForPacked(input, res);
 			int type = t.getType();
 			if (discardOffChannel && type != Token.EOF && t.getChannel() != targetChannel) {
+				if (recog._input != input) {
+					return appendObjectFallback(recog, sink, true, targetChannel);
+				}
 				continue;
 			}
 			if (t instanceof WritableToken) {
@@ -231,12 +234,12 @@ final class CodePointLexerRunner {
 
 	/**
 	 * Direct frontier token production for {@link CommonTokenStream} when the
-	 * source is a standard {@link Lexer}: constructs immediately-observed
-	 * on-channel (or {@link Token#EOF}) {@link CommonToken}s directly without
-	 * intermediate {@code metaA}/{@code metaB} packing or {@link Lexer#emit()}
-	 * virtual dispatch, while off-channel tokens are either discarded in-register
-	 * ({@code discardOffChannel == true}) or packed as 16-byte SoA metadata
-	 * without allocating a {@link CommonToken} object.
+	 * source is a standard {@link Lexer}: handles the common first-token
+	 * on-channel (or {@link Token#EOF}) hit without loop backedges or
+	 * {@link TokenList#appendPacked} calls so HotSpot C2 inlines the single-hop
+	 * fast path directly into {@code CommonTokenStream.advanceNonEOF}, while
+	 * delegating off-channel runs, {@link #HIT_EOF}, and slow actions to
+	 * {@link #nextOnChannelFrontierLoop}.
 	 */
 	@NotNull
 	static Token nextOnChannelFrontier(@NotNull Lexer recog,
@@ -249,8 +252,40 @@ final class CodePointLexerRunner {
 			return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
 		}
 		final CodePointCharStream input = (CodePointCharStream) rawInput;
+		int res = matchAndPrepare(recog, input);
+		if (res == NEEDS_EMIT) {
+			int type = recog._type;
+			int ch = recog._channel;
+			if (ch == targetChannel || type == Token.EOF) {
+				CommonToken ct = new CommonToken(recog._tokenFactorySourcePair, type, ch,
+					recog._tokenStartCharIndex, input.position - 1,
+					recog._tokenStartLine, recog._tokenStartCharPositionInLine);
+				if (recog._text != null) {
+					ct.text = recog._text;
+				}
+				ct.index = sink.size;
+				sink.appendFast(ct);
+				return ct;
+			}
+		}
+		return nextOnChannelFrontierLoop(recog, input, sink, targetChannel, discardOffChannel, res);
+	}
+
+	/**
+	 * Outlined off-channel packing loop and cold fallback tail ({@code > 325 B}
+	 * HotSpot {@code FreqInlineSize}) so {@link TokenList#appendPacked} compiles
+	 * inline inside a dedicated Tier-4 loop without bloating
+	 * {@code CommonTokenStream.advanceNonEOF}.
+	 */
+	@NotNull
+	private static Token nextOnChannelFrontierLoop(@NotNull Lexer recog,
+												   @NotNull CodePointCharStream input,
+												   @NotNull TokenList sink,
+												   int targetChannel,
+												   boolean discardOffChannel,
+												   int res)
+	{
 		while (true) {
-			int res = matchAndPrepare(recog, input);
 			if (res == NEEDS_EMIT) {
 				int type = recog._type;
 				int ch = recog._channel;
@@ -271,42 +306,37 @@ final class CodePointLexerRunner {
 						recog._tokenStartLine, recog._tokenStartCharPositionInLine,
 						recog._text);
 				}
-				continue;
 			}
-			Token slow = nextOnChannelFrontierSlow(recog, input, sink, targetChannel, discardOffChannel, res);
-			if (slow != null) {
-				return slow;
+			else if (res == HIT_EOF) {
+				int pos = input.position;
+				CommonToken eof = new CommonToken(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL,
+					pos, pos - 1, recog.getLine(), recog.getCharPositionInLine());
+				eof.index = sink.size;
+				sink.appendFast(eof);
+				return eof;
 			}
+			else {
+				Token t = recog.finishCodePointSlowForPacked(input, res);
+				int type = t.getType();
+				int ch = t.getChannel();
+				if (!discardOffChannel || type == Token.EOF || ch == targetChannel) {
+					if (t instanceof WritableToken) {
+						((WritableToken) t).setTokenIndex(sink.size);
+					}
+					sink.appendFast(t);
+					if (ch == targetChannel || type == Token.EOF) {
+						return t;
+					}
+					if (recog._input != input) {
+						return nextOnChannelObjectFallback(recog, sink, targetChannel, false);
+					}
+				}
+				else if (recog._input != input) {
+					return nextOnChannelObjectFallback(recog, sink, targetChannel, true);
+				}
+			}
+			res = matchAndPrepare(recog, input);
 		}
-	}
-
-	@Nullable
-	private static Token nextOnChannelFrontierSlow(@NotNull Lexer recog,
-												   @NotNull CodePointCharStream input,
-												   @NotNull TokenList sink,
-												   int targetChannel,
-												   boolean discardOffChannel,
-												   int res)
-	{
-		if (res == HIT_EOF) {
-			int pos = input.position;
-			CommonToken eof = new CommonToken(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL,
-				pos, pos - 1, recog.getLine(), recog.getCharPositionInLine());
-			eof.index = sink.size;
-			sink.appendFast(eof);
-			return eof;
-		}
-		Token t = recog.finishCodePointSlowForPacked(input, res);
-		int type = t.getType();
-		int ch = t.getChannel();
-		if (discardOffChannel && type != Token.EOF && ch != targetChannel) {
-			return null;
-		}
-		if (t instanceof WritableToken) {
-			((WritableToken) t).setTokenIndex(sink.size);
-		}
-		sink.appendFast(t);
-		return (ch == targetChannel || type == Token.EOF) ? t : null;
 	}
 
 	@NotNull
@@ -375,13 +405,58 @@ final class CodePointLexerRunner {
 	 */
 	@Nullable
 	private static DFAState.AsciiSelfLoopSnapshot loadActiveAsciiSelfLoop(@NotNull DFAState state) {
-		DFAState.AsciiSelfLoopSnapshot snap = state.getAsciiSelfLoopSnapshot();
-		return (snap.lo | snap.hi) != 0L ? snap : null;
+		return state.getActiveAsciiSelfLoopSnapshot();
+	}
+
+	private static boolean skipLeadingWhitespace(@NotNull Lexer recog,
+												 @NotNull CodePointCharStream input,
+												 @NotNull LexerATNSimulator interp,
+												 int mode,
+												 @NotNull String data,
+												 int limit,
+												 int pos,
+												 int t,
+												 int curLine,
+												 int lineStartPos)
+	{
+		if (t < 0 || t >= 64 || !recog.isDefaultSkipEligible()) {
+			return false;
+		}
+		long skipLo = interp.atn.modeToDFA[mode].getFastSkipLoWithLf();
+		if (((skipLo >>> t) & 1L) == 0L) {
+			return false;
+		}
+		int scanLine = curLine;
+		int scanLineStart = lineStartPos;
+		if (t == '\n') {
+			scanLine++;
+			scanLineStart = pos + 1;
+		}
+		int p = pos + 1;
+		while (p < limit) {
+			int c = data.charAt(p);
+			if (c >= 64 || ((skipLo >>> c) & 1L) == 0L) {
+				if (c < 128 && c != '\r') {
+					input.position = p;
+					recog._tokenStartCharIndex = p;
+					recog._tokenStartLine = scanLine;
+					recog._tokenStartCharPositionInLine = p - scanLineStart;
+					return true;
+				}
+				break;
+			}
+			if (c == '\n') {
+				scanLine++;
+				scanLineStart = p + 1;
+			}
+			p++;
+		}
+		return false;
 	}
 
 	/**
 	 * Compact single-loop zero-copy BMP {@link String} fast matcher with
-	 * statically precomputed {@link org.antlr.v4.runtime.dfa.DFA#getFastSkipLo()}
+	 * {@link DFAState#hasFastSkipSpaceTabOnly()} / {@link DFAState#hasFastSkipAny()}
 	 * whitespace pre-scanning, single-snapshot ASCII self-loop scanning (zero
 	 * volatile reads inside the character loop), and immediate
 	 * {@link DFAState#ACCEPT_TERMINAL} / sealed self-loop exit.
@@ -400,13 +475,12 @@ final class CodePointLexerRunner {
 		int lineStartPos = pos - interp.getCharPositionInLine();
 		int t = pos < limit ? data.charAt(pos) : IntStream.EOF;
 
-		if ((t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
-			long skipLo = interp.atn.modeToDFA[mode].getFastSkipLo();
-			if (((skipLo >>> t) & 1L) != 0L) {
+		if (ds0.hasFastSkipSpaceTabOnly()) {
+			if ((t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
 				int p = pos + 1;
 				while (p < limit) {
 					int c = data.charAt(p);
-					if (c >= 64 || ((skipLo >>> c) & 1L) == 0L) {
+					if (c != ' ' && c != '\t') {
 						if (c < 128) {
 							recog._tokenStartCharIndex = p;
 							recog._tokenStartCharPositionInLine = p - lineStartPos;
@@ -419,6 +493,14 @@ final class CodePointLexerRunner {
 					p++;
 				}
 			}
+		}
+		else if (ds0.hasFastSkipAny()
+			&& skipLeadingWhitespace(recog, input, interp, mode, data, limit, pos, t, curLine, lineStartPos)) {
+			pos = input.position;
+			startIndex = pos;
+			curLine = recog._tokenStartLine;
+			lineStartPos = pos - recog._tokenStartCharPositionInLine;
+			t = data.charAt(pos);
 		}
 
 		while (true) {

@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing the {@code parser} instance of the current enclosing rule. */
 public class ThisRulePropertyRef_parser extends RulePropertyRef {
 	public ThisRulePropertyRef_parser(StructDecl ctx, String label) {
 		super(ctx, label);

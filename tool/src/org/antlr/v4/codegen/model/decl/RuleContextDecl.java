@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.decl;
 
 import org.antlr.v4.codegen.OutputModelFactory;
 
-/** */
+/** Declaration model for a local or context field holding a child {@code RuleContext}. */
 public class RuleContextDecl extends Decl {
 	public String ctxName;
 	public boolean isImplicit;

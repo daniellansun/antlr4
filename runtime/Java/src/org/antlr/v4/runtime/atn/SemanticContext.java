@@ -51,7 +51,7 @@ public abstract class SemanticContext {
 	 * Evaluate the precedence predicates for the context and reduce the result.
 	 *
 	 * @param parser The parser instance.
-	 * @param parserCallStack
+	 * @param parserCallStack The outer rule invocation context used to resolve precedence.
 	 * @return The simplified semantic context after precedence predicates are
 	 * evaluated, which will be one of the following values.
 	 * <ul>
@@ -73,7 +73,7 @@ public abstract class SemanticContext {
 		public final int ruleIndex;
 		public final int predIndex;
 		public final boolean isCtxDependent;  // e.g., $i ref in pred
-		private final int cachedHashCode;
+		final int cachedHashCode;
 
 		protected Predicate() {
 			this(-1, -1, false);
@@ -221,10 +221,7 @@ public abstract class SemanticContext {
 
 		private AND(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
 			this.opnds = new SemanticContext[] { first, second };
-			int h = MurmurHash.initialize(HASH_SEED);
-			h = MurmurHash.update(h, h1);
-			h = MurmurHash.update(h, h2);
-			this.cachedHashCode = MurmurHash.finish(h, 2);
+			this.cachedHashCode = pairHashCode(HASH_SEED, h1, h2);
 		}
 
 		@Override
@@ -292,10 +289,7 @@ public abstract class SemanticContext {
 
 		private OR(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
 			this.opnds = new SemanticContext[] { first, second };
-			int h = MurmurHash.initialize(HASH_SEED);
-			h = MurmurHash.update(h, h1);
-			h = MurmurHash.update(h, h2);
-			this.cachedHashCode = MurmurHash.finish(h, 2);
+			this.cachedHashCode = pairHashCode(HASH_SEED, h1, h2);
 		}
 
 		@Override
@@ -342,6 +336,24 @@ public abstract class SemanticContext {
 		}
 	}
 
+	static int pairHashCode(int seed, int h1, int h2) {
+		int k1 = h1 * 0xCC9E2D51;
+		k1 = Integer.rotateLeft(k1, 15) * 0x1B873593;
+		int h = Integer.rotateLeft(seed ^ k1, 13) * 5 + 0xE6546B64;
+
+		int k2 = h2 * 0xCC9E2D51;
+		k2 = Integer.rotateLeft(k2, 15) * 0x1B873593;
+		h = Integer.rotateLeft(h ^ k2, 13) * 5 + 0xE6546B64;
+
+		h ^= 8;
+		h ^= (h >>> 16);
+		h *= 0x85EBCA6B;
+		h ^= (h >>> 13);
+		h *= 0xC2B2AE35;
+		h ^= (h >>> 16);
+		return h;
+	}
+
 	private static SemanticContext evalPrecedenceOp(SemanticContext self,
 													SemanticContext[] arr,
 													Recognizer<?, ?> parser,
@@ -384,6 +396,32 @@ public abstract class SemanticContext {
 		return result;
 	}
 
+	private static int fastHash(SemanticContext c) {
+		return c instanceof Predicate ? ((Predicate) c).cachedHashCode : c.hashCode();
+	}
+
+	private static SemanticContext andMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
+		if (a instanceof AND && !(b instanceof AND) && containsOperand(((AND) a).opnds, b, true)) {
+			return a;
+		}
+		if (b instanceof AND && !(a instanceof AND) && containsOperand(((AND) b).opnds, a, true)) {
+			return b;
+		}
+		SemanticContext[] merged = mergeOperands(a, b, true);
+		return merged.length == 1 ? merged[0] : new AND(merged);
+	}
+
+	private static SemanticContext orMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
+		if (a instanceof OR && !(b instanceof OR) && containsOperand(((OR) a).opnds, b, false)) {
+			return a;
+		}
+		if (b instanceof OR && !(a instanceof OR) && containsOperand(((OR) b).opnds, a, false)) {
+			return b;
+		}
+		SemanticContext[] merged = mergeOperands(a, b, false);
+		return merged.length == 1 ? merged[0] : new OR(merged);
+	}
+
 	public static SemanticContext and(SemanticContext a, SemanticContext b) {
 		if (a == null || a == NONE) return b;
 		if (b == null || b == NONE) return a;
@@ -391,24 +429,15 @@ public abstract class SemanticContext {
 		if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
 			return ((PrecedencePredicate) a).precedence <= ((PrecedencePredicate) b).precedence ? a : b;
 		}
-		int ha = a.hashCode();
-		int hb = b.hashCode();
+		if (a instanceof AND || b instanceof AND) {
+			return andMergeSlow(a, b);
+		}
+		int ha = fastHash(a);
+		int hb = fastHash(b);
 		if (ha == hb && a.equals(b)) return a;
-		boolean aAnd = a instanceof AND;
-		boolean bAnd = b instanceof AND;
-		if (!aAnd && !bAnd) {
-			return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
-				? new AND(a, b, ha, hb)
-				: new AND(b, a, hb, ha);
-		}
-		if (aAnd && !bAnd && containsOperand(((AND) a).opnds, b, true)) {
-			return a;
-		}
-		if (bAnd && !aAnd && containsOperand(((AND) b).opnds, a, true)) {
-			return b;
-		}
-		SemanticContext[] merged = mergeOperands(a, b, true);
-		return merged.length == 1 ? merged[0] : new AND(merged);
+		return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
+			? new AND(a, b, ha, hb)
+			: new AND(b, a, hb, ha);
 	}
 
 	/**
@@ -422,24 +451,15 @@ public abstract class SemanticContext {
 		if (a instanceof PrecedencePredicate && b instanceof PrecedencePredicate) {
 			return ((PrecedencePredicate) a).precedence >= ((PrecedencePredicate) b).precedence ? a : b;
 		}
-		int ha = a.hashCode();
-		int hb = b.hashCode();
+		if (a instanceof OR || b instanceof OR) {
+			return orMergeSlow(a, b);
+		}
+		int ha = fastHash(a);
+		int hb = fastHash(b);
 		if (ha == hb && a.equals(b)) return a;
-		boolean aOr = a instanceof OR;
-		boolean bOr = b instanceof OR;
-		if (!aOr && !bOr) {
-			return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
-				? new OR(a, b, ha, hb)
-				: new OR(b, a, hb, ha);
-		}
-		if (aOr && !bOr && containsOperand(((OR) a).opnds, b, false)) {
-			return a;
-		}
-		if (bOr && !aOr && containsOperand(((OR) b).opnds, a, false)) {
-			return b;
-		}
-		SemanticContext[] merged = mergeOperands(a, b, false);
-		return merged.length == 1 ? merged[0] : new OR(merged);
+		return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
+			? new OR(a, b, ha, hb)
+			: new OR(b, a, hb, ha);
 	}
 
 	private static boolean containsOperand(SemanticContext[] opnds, SemanticContext target, boolean isAnd) {

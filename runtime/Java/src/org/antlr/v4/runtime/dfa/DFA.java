@@ -27,6 +27,10 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+/**
+ * Deterministic finite automaton cache attached to an ANTLR ATN decision or
+ * lexer mode, mapping lookahead token sequences to target {@link DFAState}s.
+ */
 public class DFA {
 	/** A set of all DFA states. Use {@link Map} so we can get old state back
 	 *  ({@link Set} only allows you to see if it's there).
@@ -94,7 +98,7 @@ public class DFA {
 	 */
 	@NotNull
 	private static final EmptyEdgeMap<DFAState> EMPTY_PRECEDENCE_EDGES =
-		new EmptyEdgeMap<>(0, 200);
+		EmptyEdgeMap.forDfa(0, 200);
 
 	/**
 	 * This is the backing field for {@link #getEmptyEdgeMap()}.
@@ -124,6 +128,9 @@ public class DFA {
 	 */
 	private volatile long fastSkipLo;
 
+	/** {@code true} iff static fast-skip discovery proved zero CR/LF transitions exist on the skip state. */
+	private volatile boolean fastSkipCrFree;
+
 	/**
 	 * Constructs a {@link DFA} instance associated with a lexer mode.
 	 *
@@ -140,7 +147,7 @@ public class DFA {
 
 	private static final ATNConfigSet EMPTY_READONLY_CONFIGS = new ATNConfigSet().clone(true);
 	private static final EmptyEdgeMap<DFAState> EMPTY_LEXER_EDGES =
-		new EmptyEdgeMap<>(LexerATNSimulator.MIN_DFA_EDGE, LexerATNSimulator.MAX_DFA_EDGE);
+		EmptyEdgeMap.forDfa(LexerATNSimulator.MIN_DFA_EDGE, LexerATNSimulator.MAX_DFA_EDGE);
 
 	/**
 	 * Constructs a {@link DFA} instance associated with a decision.
@@ -160,10 +167,10 @@ public class DFA {
 		else {
 			minDfaEdge = Token.EOF;
 			maxDfaEdge = atnStartState.atn.maxTokenType;
-			this.emptyEdgeMap = new EmptyEdgeMap<>(minDfaEdge, maxDfaEdge);
+			this.emptyEdgeMap = EmptyEdgeMap.forDfa(minDfaEdge, maxDfaEdge);
 		}
 
-		this.emptyContextEdgeMap = new EmptyEdgeMap<>(-1, atnStartState.atn.states.size() - 1);
+		this.emptyContextEdgeMap = EmptyEdgeMap.forDfa(-1, atnStartState.atn.states.size() - 1);
 
 		// Precedence DFAs are associated with the special precedence decision
 		// created for left-recursive rules which evaluate their alternatives
@@ -196,6 +203,7 @@ public class DFA {
 	public final void clear() {
 		clearEpoch.incrementAndGet();
 		fastSkipLo = 0L;
+		fastSkipCrFree = false;
 		states.clear();
 		nextStateNumber.set(0);
 		if (precedenceDfa) {
@@ -209,23 +217,45 @@ public class DFA {
 	}
 
 	/**
-	 * Returns the statically precomputed low-ASCII ({@code 0..63}) fast-skip
-	 * bitmask for this lexer mode, or {@code 0L} if none applies.
+	 * Returns the statically precomputed low-ASCII ({@code 0..63}, excluding
+	 * {@code '\n'} and {@code '\r'}) fast-skip bitmask for this lexer mode, or
+	 * {@code 0L} if none applies.
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final long getFastSkipLo() {
+		return fastSkipLo & ~(1L << '\n');
+	}
+
+	/**
+	 * Returns the statically precomputed low-ASCII ({@code 0..63}) fast-skip
+	 * bitmask for this lexer mode, retaining {@code '\n'} when statically proven
+	 * so line-aware fast scanners can skip blank/indented lines safely.
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final long getFastSkipLoWithLf() {
 		return fastSkipLo;
 	}
 
 	/**
 	 * Publishes the statically precomputed low-ASCII fast-skip bitmask for this
-	 * lexer mode prior to publishing {@link #s0}.
+	 * lexer mode prior to publishing {@link #s0} (excluding {@code '\r'};
+	 * setting bit {@code '\r'} in {@code lo} marks the skip rule as
+	 * non-CR/LF-free so horizontal-only whitespace skipping falls back to
+	 * {@link #fastSkipCrFree}{@code == false}).
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final void initStaticFastSkipLo(long lo) {
-		this.fastSkipLo = lo & ~((1L << '\n') | (1L << '\r'));
+		boolean crFree = (lo & (1L << '\r')) == 0L;
+		long masked = lo & ~(1L << '\r');
+		this.fastSkipCrFree = crFree;
+		this.fastSkipLo = masked;
+		DFAState start = s0.get();
+		if (start != null) {
+			start.syncFastSkipFlags(masked, crFree);
+		}
 	}
 
 	/**
@@ -460,9 +490,18 @@ public class DFA {
 	}
 
 	public DFAState addState(DFAState state) {
+		long skip = fastSkipLo;
+		boolean crFree = fastSkipCrFree;
+		if (state.isStaticLexerStart() && skip != 0L) {
+			state.syncFastSkipFlags(skip, crFree);
+		}
 		state.stateNumber = nextStateNumber.getAndIncrement();
 		DFAState existing = states.putIfAbsent(state, state);
 		if (existing != null) {
+			if (state.isStaticLexerStart() && skip != 0L) {
+				existing.markStaticLexerStart();
+				existing.syncFastSkipFlags(skip, crFree);
+			}
 			return existing;
 		}
 

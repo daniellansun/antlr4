@@ -312,8 +312,10 @@ public class TestStaticSelfLoopAndSoATokenStream {
 		dfa.initStaticFastSkipLo((1L << ' ') | (1L << '\t') | (1L << '\n'));
 		assertTrue((dfa.getFastSkipLo() & (1L << ' ')) != 0L);
 		assertEquals("Newlines must be masked out of fastSkipLo", 0L, dfa.getFastSkipLo() & (1L << '\n'));
+		assertEquals((1L << ' ') | (1L << '\t') | (1L << '\n'), dfa.getFastSkipLoWithLf());
 		dfa.clear();
 		assertEquals(0L, dfa.getFastSkipLo());
+		assertEquals(0L, dfa.getFastSkipLoWithLf());
 
 		EmptyEdgeMap<DFAState> empty = new EmptyEdgeMap<DFAState>(-1, 64);
 		DFAState targetA = new DFAState(empty, empty, new ATNConfigSet());
@@ -980,6 +982,18 @@ public class TestStaticSelfLoopAndSoATokenStream {
 		packedNext.fetchForLA(5); // buffers [a0, b1, ws2, b3, EOF4] in packed mode
 		assertEquals("b", packedNext.nextOnChannel(0).getText()); // next=1 on-channel packed hit
 		assertEquals("b", packedNext.nextOnChannel(1).getText()); // next=2 ws2 off-channel -> nextOnChannelSlow
+		CommonTokenStream packedNextFrontier = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a b")));
+		packedNextFrontier.fetchForLA(2); // buffers [a0, ws1] in packed mode, !fetchedEOF
+		assertEquals("b", packedNextFrontier.nextOnChannel(0).getText()); // exits j < sz -> nextOnChannelSlow!
+
+		CommonTokenStream partialNoc = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a   b")));
+		partialNoc.fetchForLA(3); // buffers [a0, ws1, ws2] in packed mode, !fetchedEOF
+		assertEquals("b", partialNoc.nextOnChannel(0).getText()); // scans [1..3) -> j == sz -> nextOnChannelSlow!
+		CommonTokenStream partialCon = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("a   b")));
+		assertEquals("a", partialCon.LT(1).getText());
+		partialCon.fetchForLA(2); // buffers [a0, ws1, ws2] in packed mode, !fetchedEOF
+		partialCon.consume(); // consumeBufferedSlow scans [1..3) -> consumeBufferedOffChannel(sz, sz) -> frontier 'b'!
+		assertEquals("b", partialCon.LT(1).getText());
 
 		CommonTokenStream packedNextEof = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString(" ")), Token.HIDDEN_CHANNEL);
 		packedNextEof.fetchForLA(2); // [WS0(H), EOF1(0)]
@@ -1056,5 +1070,78 @@ public class TestStaticSelfLoopAndSoATokenStream {
 		CommonTokenStream packedStartIdx = new CommonTokenStream(newDirectEligibleLexer(abWsAtn, CharStreams.fromString("ababa")));
 		packedStartIdx.p = 2; // list.size == 0 -> laSlow(2) calls fetchNextOnChannelIndexForLA(list, 3): tokens 0..2 hit lastIdx < 3!
 		assertEquals(2, packedStartIdx.LA(2));
+	}
+
+	@Test
+	public void testLfInclusiveSkipPreScanAndExactLineColumnTracking() {
+		ATN lfSkipAtn = new ATN(ATNType.LEXER, 3);
+		TokensStartState modeStart = new TokensStartState();
+		modeStart.ruleIndex = -1;
+		lfSkipAtn.addState(modeStart);
+
+		RuleStartState idStart = new RuleStartState(); idStart.ruleIndex = 0;
+		RuleStopState idStop = new RuleStopState(); idStop.ruleIndex = 0;
+		idStart.stopState = idStop;
+		BasicState idLoop = new BasicState(); idLoop.ruleIndex = 0;
+		lfSkipAtn.addState(idStart); lfSkipAtn.addState(idLoop); lfSkipAtn.addState(idStop);
+		idStart.addTransition(new RangeTransition(idLoop, 'a', 'z'));
+		idLoop.addTransition(new RangeTransition(idLoop, 'a', 'z'));
+		idLoop.addTransition(new EpsilonTransition(idStop));
+
+		RuleStartState wsStart = new RuleStartState(); wsStart.ruleIndex = 1;
+		RuleStopState wsStop = new RuleStopState(); wsStop.ruleIndex = 1;
+		wsStart.stopState = wsStop;
+		BasicState wsLoop = new BasicState(); wsLoop.ruleIndex = 1;
+		lfSkipAtn.addState(wsStart); lfSkipAtn.addState(wsLoop); lfSkipAtn.addState(wsStop);
+		wsStart.addTransition(new AtomTransition(wsLoop, ' '));
+		wsStart.addTransition(new AtomTransition(wsLoop, '\t'));
+		wsStart.addTransition(new AtomTransition(wsLoop, '\n'));
+		wsLoop.addTransition(new AtomTransition(wsLoop, ' '));
+		wsLoop.addTransition(new AtomTransition(wsLoop, '\t'));
+		wsLoop.addTransition(new AtomTransition(wsLoop, '\n'));
+		wsLoop.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(wsStop, 1, 0, false));
+
+		RuleStartState otherStart = new RuleStartState(); otherStart.ruleIndex = 2;
+		RuleStopState otherStop = new RuleStopState(); otherStop.ruleIndex = 2;
+		otherStart.stopState = otherStop;
+		lfSkipAtn.addState(otherStart); lfSkipAtn.addState(otherStop);
+		otherStart.addTransition(new AtomTransition(otherStop, '\r'));
+		otherStart.addTransition(new AtomTransition(otherStop, '\u00E9'));
+		otherStart.addTransition(new AtomTransition(otherStop, ';'));
+
+		modeStart.addTransition(new EpsilonTransition(idStart));
+		modeStart.addTransition(new EpsilonTransition(wsStart));
+		modeStart.addTransition(new EpsilonTransition(otherStart));
+
+		lfSkipAtn.ruleToStartState = new RuleStartState[] { idStart, wsStart, otherStart };
+		lfSkipAtn.ruleToStopState = new RuleStopState[] { idStop, wsStop, otherStop };
+		lfSkipAtn.ruleToTokenType = new int[] { 1, 2, 3 };
+		lfSkipAtn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		lfSkipAtn.defineMode("DEFAULT_MODE", modeStart);
+		lfSkipAtn.clearDFA();
+
+		String sample = "\n   ab\n\t cd  ;ef\n  \r\ngh\n  \u00E9 \n   ";
+		Lexer refLex = newDirectEligibleLexer(lfSkipAtn,
+			CodePointCharStream.fromBuffer(CodePointBuffer.withChars(CharBuffer.wrap(sample.toCharArray()))));
+		List<String> expected = new ArrayList<String>();
+		for (Token t = refLex.nextToken(); t.getType() != Token.EOF; t = refLex.nextToken()) {
+			expected.add(t.getType() + ":" + t.getText() + "@" + t.getLine() + ":" + t.getCharPositionInLine());
+		}
+
+		// Warm DFA static proofs, then verify fastSkipLoWithLf retains '\n' while getFastSkipLo masks it out.
+		long expectedMaskWithLf = (1L << ' ') | (1L << '\t') | (1L << '\n');
+		assertEquals(expectedMaskWithLf, lfSkipAtn.modeToDFA[0].getFastSkipLoWithLf());
+		assertEquals(0L, lfSkipAtn.modeToDFA[0].getFastSkipLo() & (1L << '\n'));
+
+		Lexer strLex = newDirectEligibleLexer(lfSkipAtn, CharStreams.fromString(sample));
+		List<String> actual = new ArrayList<String>();
+		for (Token t = strLex.nextToken(); t.getType() != Token.EOF; t = strLex.nextToken()) {
+			actual.add(t.getType() + ":" + t.getText() + "@" + t.getLine() + ":" + t.getCharPositionInLine());
+		}
+		assertEquals(expected, actual);
+		Token eofTok = strLex.nextToken();
+		assertEquals(Token.EOF, eofTok.getType());
+		assertEquals(7, eofTok.getLine());
+		assertEquals(3, eofTok.getCharPositionInLine());
 	}
 }

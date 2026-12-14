@@ -9,7 +9,7 @@ package org.antlr.v4.codegen.model;
 import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.tool.ast.GrammarAST;
 
-/** */
+/** Base class for all code-generation output model objects rendered via StringTemplate. */
 public abstract class OutputModelObject {
 	public OutputModelFactory factory;
 	public GrammarAST ast;

@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing the matched {@code text} of a labeled rule invocation. */
 public class RulePropertyRef_text extends RulePropertyRef {
 	public RulePropertyRef_text(StructDecl ctx, String label) {
 		super(ctx, label);

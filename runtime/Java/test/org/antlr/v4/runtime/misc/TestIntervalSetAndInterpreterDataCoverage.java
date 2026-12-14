@@ -258,4 +258,19 @@ public class TestIntervalSetAndInterpreterDataCoverage {
 			return els.toString();
 		}
 	}
+
+	@Test
+	public void testContainsSlowAsciiMaskWords() {
+		// Upper element 100000 keeps fastBits null on setReadonly(true) so containsSlow uses asciiLo/asciiHi
+		IntervalSet set = IntervalSet.of(5, 10);
+		set.add(70);
+		set.add(100000);
+		set.setReadonly(true);
+		assertTrue(set.contains(5));
+		assertFalse(set.contains(4));
+		assertTrue(set.contains(70));
+		assertFalse(set.contains(71));
+		assertTrue(set.contains(100000));
+		assertFalse(set.contains(99999));
+	}
 }

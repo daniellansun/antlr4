@@ -10,7 +10,7 @@ import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ast.GrammarAST;
 
-/** */
+/** Base output model statement for throwing parser recognition exceptions. */
 public class ThrowRecognitionException extends SrcOp {
 	public int decision;
 	public String grammarFile;

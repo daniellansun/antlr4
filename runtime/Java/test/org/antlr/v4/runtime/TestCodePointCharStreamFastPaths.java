@@ -92,5 +92,21 @@ public class TestCodePointCharStreamFastPaths {
 			catch (IllegalStateException expected) {
 			}
 		}
+
+		// Explicit CompactStrings dispatch path (JDK 9+ codePointCount O(1) guard + unpaired surrogate storage parity)
+		CodePointCharStream compactAscii = CodePointCharStream.fromString("hello world", "compact-ascii", true);
+		assertEquals("hello world", compactAscii.getText(0, Integer.MAX_VALUE));
+		assertEquals(byte[].class, compactAscii.getInternalStorage().getClass());
+
+		CodePointCharStream compactBmp = CodePointCharStream.fromString("a\u4e2db", "compact-bmp", true);
+		assertEquals(char[].class, compactBmp.getInternalStorage().getClass());
+
+		CodePointCharStream compactSmp = CodePointCharStream.fromString("x\uD83D\uDE00y", "compact-smp", true);
+		assertEquals(3, compactSmp.size());
+		assertEquals(int[].class, compactSmp.getInternalStorage().getClass());
+
+		CodePointCharStream compactLoneHigh = CodePointCharStream.fromString("a\uD800b", "compact-lone", true);
+		assertEquals(int[].class, compactLoneHigh.getInternalStorage().getClass());
+		assertEquals(0xD800, ((int[]) compactLoneHigh.getInternalStorage())[1]);
 	}
 }

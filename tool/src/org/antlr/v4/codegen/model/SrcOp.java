@@ -10,7 +10,7 @@ import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.codegen.model.decl.CodeBlock;
 import org.antlr.v4.tool.ast.GrammarAST;
 
-/** */
+/** Base output model node for target-language statements and expressions inside rules. */
 public abstract class SrcOp extends OutputModelObject {
 	/** Used to create unique var names etc... */
 	public int uniqueID; // TODO: do we need?

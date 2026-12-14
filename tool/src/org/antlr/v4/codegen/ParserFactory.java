@@ -58,7 +58,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** */
+/** Code-generation output model factory for ANTLR 4 parser rule and block templates. */
 public class ParserFactory extends DefaultOutputModelFactory {
 	private final Map<Rule, RuleFunction> ruleFunctions = new HashMap<Rule, RuleFunction>();
 

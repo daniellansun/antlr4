@@ -13,7 +13,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import java.util.ArrayList;
 import java.util.List;
 
-/** */
+/** Output model base node for LL(1)-dispatched star and plus closure loops. */
 public abstract class LL1Loop extends Choice {
 	/** The state associated wih the (A|B|...) block not loopback, which
 	 *  is super.stateNumber

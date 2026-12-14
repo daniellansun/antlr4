@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing a qualified rule return attribute value. */
 public class QRetValueRef extends RetValueRef {
 	public String dict;
 	public QRetValueRef(StructDecl ctx, String dict, String name) {

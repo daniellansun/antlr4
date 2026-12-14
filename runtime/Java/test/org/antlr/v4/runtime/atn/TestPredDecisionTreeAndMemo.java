@@ -1135,4 +1135,24 @@ public class TestPredDecisionTreeAndMemo {
 			targetA.predicates = savedPreds;
 		}
 	}
+
+	@Test
+	public void testCompileRejectsUnsupportedSemanticContextShapes() {
+		DFAState.PredPrediction[] withPrec = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(new SemanticContext.PrecedencePredicate(2), 1),
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		};
+		assertNull(PredDecisionTree.compile(withPrec));
+
+		DFAState.PredPrediction[] customPred = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(new SemanticContext() {
+				@Override
+				public <T> boolean eval(org.antlr.v4.runtime.Recognizer<T, ?> parser, RuleContext parserCallStack) {
+					return true;
+				}
+			}, 1),
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		};
+		assertNull(PredDecisionTree.compile(customPred));
+	}
 }

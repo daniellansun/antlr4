@@ -9,7 +9,7 @@ package org.antlr.v4.parse;
 import org.antlr.runtime.IntStream;
 import org.antlr.runtime.RecognitionException;
 
-/** */
+/** Parse exception raised while parsing an ANTLR 4 {@code .g4} grammar specification. */
 public class v4ParserException extends RecognitionException {
 	private static final long serialVersionUID = -7954962343881278338L;
 

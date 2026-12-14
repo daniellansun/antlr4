@@ -16,7 +16,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
-/** */
+/** Output model node representing a semantic predicate guard inside a rule or decision. */
 public class SemPred extends Action {
 	/**
 	 * The user-specified terminal option {@code fail}, if it was used and the

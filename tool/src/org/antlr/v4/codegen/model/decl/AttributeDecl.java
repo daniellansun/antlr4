@@ -9,7 +9,7 @@ package org.antlr.v4.codegen.model.decl;
 import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.tool.Attribute;
 
-/** */
+/** Declaration model for a rule argument, return value, or local attribute field. */
 public class AttributeDecl extends Decl {
 	public String type;
 	public String initValue;

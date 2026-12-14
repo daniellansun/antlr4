@@ -18,7 +18,20 @@ import java.util.Set;
 public final class EmptyEdgeMap<T> extends AbstractEdgeMap<T> {
 
 	public EmptyEdgeMap(int minIndex, int maxIndex) {
-		super(minIndex, maxIndex);
+		this(minIndex, maxIndex, false);
+	}
+
+	EmptyEdgeMap(int minIndex, int maxIndex, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
+	}
+
+	static EmptyEdgeMap<DFAState> forDfa(int minIndex, int maxIndex) {
+		return new EmptyEdgeMap<>(minIndex, maxIndex, true);
+	}
+
+	@SuppressWarnings("unchecked")
+	EmptyEdgeMap<DFAState> asDfaBacked() {
+		return dfaBacked ? (EmptyEdgeMap<DFAState>) this : forDfa(minIndex, maxIndex);
 	}
 
 	@Override
@@ -28,7 +41,7 @@ public final class EmptyEdgeMap<T> extends AbstractEdgeMap<T> {
 			return this;
 		}
 
-		return new SingletonEdgeMap<>(minIndex, maxIndex, key, value);
+		return new SingletonEdgeMap<>(minIndex, maxIndex, key, value, dfaBacked);
 	}
 
 	@Override

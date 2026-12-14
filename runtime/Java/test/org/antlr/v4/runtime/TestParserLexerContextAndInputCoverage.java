@@ -15,6 +15,7 @@ import org.antlr.v4.runtime.atn.BasicState;
 import org.antlr.v4.runtime.atn.BlockEndState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.atn.LoopEndState;
 import org.antlr.v4.runtime.atn.NotSetTransition;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.antlr.v4.runtime.atn.PlusLoopbackState;
@@ -24,14 +25,20 @@ import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.atn.SetTransition;
+import org.antlr.v4.runtime.atn.StarBlockStartState;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.StarLoopbackState;
 import org.antlr.v4.runtime.atn.TokensStartState;
+import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.misc.Utils;
+import org.antlr.v4.runtime.tree.ErrorNode;
 import org.antlr.v4.runtime.tree.ErrorNodeImpl;
 import org.antlr.v4.runtime.tree.ParseTreeListener;
 import org.antlr.v4.runtime.tree.ParseTreeWalker;
+import org.antlr.v4.runtime.tree.PureSemanticSpec;
 import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.antlr.v4.runtime.tree.Trees;
@@ -967,5 +974,511 @@ public class TestParserLexerContextAndInputCoverage {
 		@Override public String[] getRuleNames() { return new String[] { "A" }; }
 		@Override public String getGrammarFileName() { return "Bare"; }
 		@Override public ATN getATN() { return getInterpreter().atn; }
+	}
+
+	private static CommonTokenStream tokensOf(int... types) {
+		List<Token> list = new ArrayList<Token>(types.length + 1);
+		for (int i = 0; i < types.length; i++) {
+			CommonToken t = new CommonToken(types[i], "t" + types[i]);
+			t.setTokenIndex(i);
+			list.add(t);
+		}
+		CommonToken eof = new CommonToken(Token.EOF, "<EOF>");
+		eof.setTokenIndex(types.length);
+		list.add(eof);
+		return new CommonTokenStream(new ListTokenSource(list));
+	}
+
+	private static ATN buildSimpleChoiceAtn() {
+		ATN atn = new ATN(ATNType.PARSER, 4);
+		RuleStartState start = new RuleStartState(); start.ruleIndex = 0;
+		RuleStopState stop = new RuleStopState(); stop.ruleIndex = 0; start.stopState = stop;
+		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 0;
+		BlockEndState end = new BlockEndState(); end.ruleIndex = 0; dec.endState = end;
+		BasicState a1 = new BasicState(); a1.ruleIndex = 0;
+		BasicState a2 = new BasicState(); a2.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { start, stop, dec, end, a1, a2 }) {
+			atn.addState(st);
+		}
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+		atn.defineDecisionState(dec);
+		start.addTransition(new EpsilonTransition(dec));
+		dec.addTransition(new EpsilonTransition(a1));
+		dec.addTransition(new EpsilonTransition(a2));
+		a1.addTransition(new AtomTransition(end, 1));
+		a2.addTransition(new AtomTransition(end, 2));
+		end.addTransition(new EpsilonTransition(stop));
+		atn.clearDFA();
+		atn.getStaticSummary();
+		return atn;
+	}
+
+	private static class EmptyInterpSubA extends ParserInterpreter {
+		EmptyInterpSubA(String g, Vocabulary v, List<String> rules, ATN atn, TokenStream in) {
+			super(g, v, rules, atn, in);
+		}
+	}
+
+	private static class EmptyInterpSubB extends EmptyInterpSubA {
+		EmptyInterpSubB(String g, Vocabulary v, List<String> rules, ATN atn, TokenStream in) {
+			super(g, v, rules, atn, in);
+		}
+	}
+
+	@Test
+	public void parserInterpreterHooksHighRuleSpineSetsOverridesAndRecoveryCoverage() {
+		final Vocabulary vocab = new VocabularyImpl(
+			new String[] { null, "'a'", "'b'", "'c'", "'+'", "'^'" },
+			new String[] { null, "A", "B", "C", "PLUS", "POW" });
+
+		// 1. Left-recursive right-associative precedence ATN: e[p] : A ( {2 >= p}? '^' e[2] )* ;
+		//    Used for: >8 nested fastParentCtxs growth, clearFastParents on abort,
+		//    and all 4 INTERP_HOOK_FLAGS overrides + 2-level non-overriding subclass
+		ATN precAtn = new ATN(ATNType.PARSER, 5);
+		RuleStartState pStart = new RuleStartState(); pStart.ruleIndex = 0; pStart.isPrecedenceRule = true;
+		RuleStopState pStop = new RuleStopState(); pStop.ruleIndex = 0; pStart.stopState = pStop;
+		BasicState pAfterA = new BasicState(); pAfterA.ruleIndex = 0;
+		StarLoopEntryState pEntry = new StarLoopEntryState(); pEntry.ruleIndex = 0; pEntry.precedenceRuleDecision = true;
+		StarBlockStartState pBlk = new StarBlockStartState(); pBlk.ruleIndex = 0;
+		BlockEndState pBlkEnd = new BlockEndState(); pBlkEnd.ruleIndex = 0; pBlk.endState = pBlkEnd;
+		StarLoopbackState pBack = new StarLoopbackState(); pBack.ruleIndex = 0;
+		LoopEndState pLoopEnd = new LoopEndState(); pLoopEnd.ruleIndex = 0; pLoopEnd.loopBackState = pBack;
+		pEntry.loopBackState = pBack;
+		BasicState pPred = new BasicState(); pPred.ruleIndex = 0;
+		BasicState pRhs = new BasicState(); pRhs.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { pStart, pStop, pAfterA, pEntry, pBlk, pBlkEnd, pBack, pLoopEnd, pPred, pRhs }) {
+			precAtn.addState(st);
+		}
+		precAtn.ruleToStartState = new RuleStartState[] { pStart };
+		precAtn.ruleToStopState = new RuleStopState[] { pStop };
+		precAtn.defineDecisionState(pEntry);
+		pStart.addTransition(new AtomTransition(pAfterA, 1));
+		pAfterA.addTransition(new EpsilonTransition(pEntry));
+		pEntry.addTransition(new EpsilonTransition(pBlk));
+		pEntry.addTransition(new EpsilonTransition(pLoopEnd));
+		pBlk.addTransition(new PrecedencePredicateTransition(pPred, 2));
+		pPred.addTransition(new AtomTransition(pRhs, 5));
+		pRhs.addTransition(new RuleTransition(pStart, 0, 2, pBlkEnd)); // right-assoc -> nests deeply!
+		pBlkEnd.addTransition(new EpsilonTransition(pBack));
+		pBack.addTransition(new EpsilonTransition(pEntry));
+		pLoopEnd.addTransition(new EpsilonTransition(pStop));
+		precAtn.clearDFA();
+		precAtn.getStaticSummary();
+
+		// 10 right-recursive levels: a ^ a ^ ... ^ a -> grows fastParentCtxs from 8 to 16
+		int[] deepToks = new int[21];
+		for (int i = 0; i < 21; i++) {
+			deepToks[i] = (i % 2 == 0) ? 1 : 5;
+		}
+		ParserInterpreter deepPi = new ParserInterpreter("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(deepToks));
+		assertNotNull(deepPi.parse(0));
+
+		// Multi-level non-overriding subclass walks superclass chain cleanly
+		EmptyInterpSubB subB = new EmptyInterpSubB("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(1, 5, 1));
+		assertNotNull(subB.parse(0));
+
+		// Uncaught ParseCancellationException inside precedence rule runs finally { clearFastParents(); } with fastParentTop > 0
+		ParserInterpreter bailPi = new ParserInterpreter("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(1, 5, 2));
+		bailPi.setErrorHandler(new BailErrorStrategy());
+		try {
+			bailPi.parse(0);
+			fail();
+		}
+		catch (ParseCancellationException expected) {
+			// expected
+		}
+
+		// Subclasses overriding visitState, visitRuleStopState, createInterpreterRuleContext, enterRecursionRule
+		final int[] hookCounts = new int[4];
+		ParserInterpreter visitStateSub = new ParserInterpreter("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(1, 5, 1)) {
+			@Override protected void visitState(ATNState p) { hookCounts[0]++; super.visitState(p); }
+		};
+		assertNotNull(visitStateSub.parse(0));
+		assertTrue(hookCounts[0] > 0);
+
+		ParserInterpreter visitStopSub = new ParserInterpreter("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(1, 5, 1)) {
+			@Override protected void visitRuleStopState(ATNState p) { hookCounts[1]++; super.visitRuleStopState(p); }
+		};
+		assertNotNull(visitStopSub.parse(0));
+		assertTrue(hookCounts[1] > 0);
+
+		ParserInterpreter createCtxSub = new ParserInterpreter("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(1, 5, 1)) {
+			@Override protected InterpreterRuleContext createInterpreterRuleContext(ParserRuleContext parent, int inv, int r) {
+				hookCounts[2]++;
+				return super.createInterpreterRuleContext(parent, inv, r);
+			}
+		};
+		assertNotNull(createCtxSub.parse(0));
+		assertTrue(hookCounts[2] > 0);
+
+		ParserInterpreter enterRecSub = new ParserInterpreter("Prec.g4", vocab, Collections.singletonList("e"), precAtn, tokensOf(1, 5, 1)) {
+			@Override public void enterRecursionRule(ParserRuleContext l, int s, int r, int p) {
+				hookCounts[3]++;
+				super.enterRecursionRule(l, s, r, p);
+			}
+		};
+		assertNotNull(enterRecSub.parse(0));
+		assertTrue(hookCounts[3] > 0);
+
+		// directLoop == false recovery + visitDecisionState tryFastLl1 == 0 + visitState SetTransition on maxTokenType == 0 & > 0
+		ATN setAndConflictAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState scStart = new RuleStartState(); scStart.ruleIndex = 0;
+		RuleStopState scStop = new RuleStopState(); scStop.ruleIndex = 0; scStart.stopState = scStop;
+		BasicBlockStartState scDec = new BasicBlockStartState(); scDec.ruleIndex = 0;
+		BlockEndState scEnd = new BlockEndState(); scEnd.ruleIndex = 0; scDec.endState = scEnd;
+		BasicState scA1 = new BasicState(); scA1.ruleIndex = 0;
+		BasicState scA1b = new BasicState(); scA1b.ruleIndex = 0;
+		BasicState scA2 = new BasicState(); scA2.ruleIndex = 0;
+		BasicState scA2c = new BasicState(); scA2c.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { scStart, scStop, scDec, scEnd, scA1, scA1b, scA2, scA2c }) {
+			setAndConflictAtn.addState(st);
+		}
+		setAndConflictAtn.ruleToStartState = new RuleStartState[] { scStart };
+		setAndConflictAtn.ruleToStopState = new RuleStopState[] { scStop };
+		setAndConflictAtn.defineDecisionState(scDec);
+		scStart.addTransition(new EpsilonTransition(scDec));
+		scDec.addTransition(new EpsilonTransition(scA1));
+		scDec.addTransition(new EpsilonTransition(scA2));
+		scA1.addTransition(new SetTransition(scA1b, IntervalSet.of(1)));
+		scA1b.addTransition(new AtomTransition(scEnd, 2));
+		scA2.addTransition(new AtomTransition(scA2c, 1));
+		scA2c.addTransition(new AtomTransition(scEnd, 3));
+		scEnd.addTransition(new EpsilonTransition(scStop));
+		setAndConflictAtn.clearDFA();
+		setAndConflictAtn.getStaticSummary();
+
+		ParserInterpreter slowSetOk = new ParserInterpreter("SC.g4", vocab, Collections.singletonList("s"), setAndConflictAtn, tokensOf(1, 2)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		slowSetOk.removeErrorListeners();
+		assertNotNull(slowSetOk.parse(0));
+
+		ParserInterpreter slowRecover = new ParserInterpreter("SC.g4", vocab, Collections.singletonList("s"), setAndConflictAtn, tokensOf(4, 4)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		slowRecover.removeErrorListeners();
+		assertNotNull(slowRecover.parse(0));
+
+		// maxTokenType == 0 ATN with SetTransition (maxTokenType <= 0 fallback to 65535)
+		ATN zeroMaxAtn = new ATN(ATNType.PARSER, 0);
+		RuleStartState zmStart = new RuleStartState(); zmStart.ruleIndex = 0;
+		RuleStopState zmStop = new RuleStopState(); zmStop.ruleIndex = 0; zmStart.stopState = zmStop;
+		zeroMaxAtn.addState(zmStart);
+		zeroMaxAtn.addState(zmStop);
+		zeroMaxAtn.ruleToStartState = new RuleStartState[] { zmStart };
+		zeroMaxAtn.ruleToStopState = new RuleStopState[] { zmStop };
+		zmStart.addTransition(new SetTransition(zmStop, IntervalSet.of(1)));
+		zeroMaxAtn.clearDFA();
+		assertNotNull(new ParserInterpreter("ZM.g4", vocab, Collections.singletonList("s"), zeroMaxAtn, tokensOf(1)).parse(0));
+		ParserInterpreter slowZm = new ParserInterpreter("ZM.g4", vocab, Collections.singletonList("s"), zeroMaxAtn, tokensOf(1)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		assertNotNull(slowZm.parse(0));
+
+		// 2. Fast-forward single-edge StarLoopEntryState (precedenceRuleDecision == true) to BasicState and to LoopEndState
+		ATN singlePrecLoopAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState splStart = new RuleStartState(); splStart.ruleIndex = 0; splStart.isPrecedenceRule = true;
+		RuleStopState splStop = new RuleStopState(); splStop.ruleIndex = 0; splStart.stopState = splStop;
+		BasicState splAfter1 = new BasicState(); splAfter1.ruleIndex = 0;
+		StarLoopEntryState splEntryBody = new StarLoopEntryState(); splEntryBody.ruleIndex = 0; splEntryBody.precedenceRuleDecision = true;
+		BasicState splBody = new BasicState(); splBody.ruleIndex = 0;
+		StarLoopEntryState splEntryExit = new StarLoopEntryState(); splEntryExit.ruleIndex = 0; splEntryExit.precedenceRuleDecision = true;
+		LoopEndState splEnd = new LoopEndState(); splEnd.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { splStart, splStop, splAfter1, splEntryBody, splBody, splEntryExit, splEnd }) {
+			singlePrecLoopAtn.addState(st);
+		}
+		singlePrecLoopAtn.ruleToStartState = new RuleStartState[] { splStart };
+		singlePrecLoopAtn.ruleToStopState = new RuleStopState[] { splStop };
+		splStart.addTransition(new AtomTransition(splAfter1, 1));
+		splAfter1.addTransition(new EpsilonTransition(splEntryBody));
+		splEntryBody.addTransition(new EpsilonTransition(splBody));
+		splBody.addTransition(new AtomTransition(splEntryExit, 2));
+		splEntryExit.addTransition(new EpsilonTransition(splEnd));
+		splEnd.addTransition(new EpsilonTransition(splStop));
+		singlePrecLoopAtn.clearDFA();
+		assertNotNull(new ParserInterpreter("SPL.g4", vocab, Collections.singletonList("e"), singlePrecLoopAtn, tokensOf(1, 2)).parse(0));
+
+		// 3. Direct-loop unknown transition type & failing PrecedencePredicateTransition
+		ATN unkAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState uStart = new RuleStartState(); uStart.ruleIndex = 0;
+		RuleStopState uStop = new RuleStopState(); uStop.ruleIndex = 0; uStart.stopState = uStop;
+		unkAtn.addState(uStart);
+		unkAtn.addState(uStop);
+		unkAtn.ruleToStartState = new RuleStartState[] { uStart };
+		unkAtn.ruleToStopState = new RuleStopState[] { uStop };
+		uStart.addTransition(new Transition(uStop) {
+			@Override public int getSerializationType() { return 99; }
+			@Override public boolean matches(int s, int min, int max) { return false; }
+		});
+		unkAtn.clearDFA();
+		try {
+			new ParserInterpreter("Unk.g4", vocab, Collections.singletonList("s"), unkAtn, tokensOf(1)).parse(0);
+			fail("Expected UnsupportedOperationException for unknown ATN transition type");
+		}
+		catch (UnsupportedOperationException expected) {
+			// expected
+		}
+
+		ATN failPrecAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState fpStart = new RuleStartState(); fpStart.ruleIndex = 0; fpStart.isPrecedenceRule = true;
+		RuleStopState fpStop = new RuleStopState(); fpStop.ruleIndex = 0; fpStart.stopState = fpStop;
+		failPrecAtn.addState(fpStart);
+		failPrecAtn.addState(fpStop);
+		failPrecAtn.ruleToStartState = new RuleStartState[] { fpStart };
+		failPrecAtn.ruleToStopState = new RuleStopState[] { fpStop };
+		fpStart.addTransition(new PrecedencePredicateTransition(fpStop, -1));
+		failPrecAtn.clearDFA();
+		ParserInterpreter fpPi = new ParserInterpreter("FP.g4", vocab, Collections.singletonList("e"), failPrecAtn, tokensOf(1));
+		fpPi.removeErrorListeners();
+		assertNotNull(fpPi.parse(0));
+
+		// 4. 70-rule ATN exercising activeSpineLow + activeSpineHigh (>= 64), clear on consume & catch,
+		//    direct cycles <64 and >=64, short ruleNames fallback ("rule#N"), and negative ruleIndex (-1)
+		final int numRules = 70;
+		ATN highAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState[] hStarts = new RuleStartState[numRules];
+		RuleStopState[] hStops = new RuleStopState[numRules];
+		List<String> hNames = new ArrayList<String>(numRules);
+		for (int i = 0; i < numRules; i++) {
+			hStarts[i] = new RuleStartState(); hStarts[i].ruleIndex = i;
+			hStops[i] = new RuleStopState(); hStops[i].ruleIndex = i;
+			hStarts[i].stopState = hStops[i];
+			highAtn.addState(hStarts[i]);
+			highAtn.addState(hStops[i]);
+			hNames.add("r" + i);
+		}
+		highAtn.ruleToStartState = hStarts;
+		highAtn.ruleToStopState = hStops;
+		for (int i = 0; i < numRules; i++) {
+			if (i == 0 || i == 1 || i == 2 || i == 64 || i == 65 || i == 66 || i == 67 || i == 68 || i == 69) continue;
+			hStarts[i].addTransition(new EpsilonTransition(hStops[i]));
+		}
+		BasicState after66A = new BasicState(); after66A.ruleIndex = 66;
+		highAtn.addState(after66A);
+		hStarts[0].addTransition(new RuleTransition(hStarts[65], 65, 0, hStops[0]));
+		hStarts[65].addTransition(new RuleTransition(hStarts[66], 66, 0, hStops[65]));
+		hStarts[66].addTransition(new AtomTransition(after66A, 1));
+		after66A.addTransition(new RuleTransition(hStarts[64], 64, 0, hStops[66]));
+		hStarts[64].addTransition(new AtomTransition(hStops[64], 2));
+		hStarts[1].addTransition(new RuleTransition(hStarts[1], 1, 0, hStops[1]));
+		hStarts[67].addTransition(new RuleTransition(hStarts[67], 67, 0, hStops[67]));
+		hStarts[68].addTransition(new AtomTransition(hStops[68], 3));
+		hStarts[69].addTransition(new RuleTransition(hStarts[68], 68, 0, hStops[69]));
+		RuleStartState negRuleStart = new RuleStartState(); negRuleStart.ruleIndex = -1;
+		RuleStopState negRuleStop = new RuleStopState(); negRuleStop.ruleIndex = -1;
+		negRuleStart.stopState = negRuleStop;
+		highAtn.addState(negRuleStart);
+		highAtn.addState(negRuleStop);
+		hStarts[2].addTransition(new RuleTransition(negRuleStart, -1, 0, hStops[2]));
+		negRuleStart.addTransition(new AtomTransition(negRuleStop, 3));
+		highAtn.clearDFA();
+		highAtn.getStaticSummary();
+
+		assertNotNull(new ParserInterpreter("High.g4", vocab, hNames, highAtn, tokensOf(1, 2)).parse(0));
+		assertNotNull(new ParserInterpreter("High.g4", vocab, hNames, highAtn, tokensOf(2)).parse(64));
+		try {
+			new ParserInterpreter("High.g4", vocab, hNames, highAtn, tokensOf(1)).parse(1);
+			fail("Expected left-recursive cycle on r1");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("r1"));
+		}
+		try {
+			new ParserInterpreter("High.g4", vocab, Collections.singletonList("r0"), highAtn, tokensOf(1)).parse(67);
+			fail("Expected left-recursive cycle on rule#67");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("rule#67"));
+		}
+		ParserInterpreter highErr = new ParserInterpreter("High.g4", vocab, hNames, highAtn, tokensOf(4, 4));
+		highErr.removeErrorListeners();
+		assertNotNull(highErr.parse(69));
+		ParserInterpreter negRulePi = new ParserInterpreter("High.g4", vocab, hNames, highAtn, tokensOf(1));
+		negRulePi.setErrorHandler(new BailErrorStrategy());
+		try {
+			negRulePi.parse(2);
+			fail();
+		}
+		catch (ParseCancellationException expected) {
+			// expected after crossing RuleTransition with ruleIndex == -1
+		}
+
+		// 5. parseAndEvaluate: empty rule, 2-token rule, validateAlt == false
+		ATN evalAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState e0 = new RuleStartState(); e0.ruleIndex = 0;
+		RuleStopState e0Stop = new RuleStopState(); e0Stop.ruleIndex = 0; e0.stopState = e0Stop;
+		RuleStartState e1 = new RuleStartState(); e1.ruleIndex = 1;
+		RuleStopState e1Stop = new RuleStopState(); e1Stop.ruleIndex = 1; e1.stopState = e1Stop;
+		BasicState e1Mid = new BasicState(); e1Mid.ruleIndex = 1;
+		for (ATNState st : new ATNState[] { e0, e0Stop, e1, e1Stop, e1Mid }) {
+			evalAtn.addState(st);
+		}
+		evalAtn.ruleToStartState = new RuleStartState[] { e0, e1 };
+		evalAtn.ruleToStopState = new RuleStopState[] { e0Stop, e1Stop };
+		e0.addTransition(new EpsilonTransition(e0Stop));
+		e1.addTransition(new AtomTransition(e1Mid, 1));
+		e1Mid.addTransition(new AtomTransition(e1Stop, 2));
+		evalAtn.clearDFA();
+
+		ParserInterpreter evalPi = new ParserInterpreter("Eval.g4", vocab, Arrays.asList("empty", "pair"), evalAtn, tokensOf());
+		String emptyVal = evalPi.parseAndEvaluate(0, new PureSemanticSpec<String>() {
+			@Override public String onTerminal(Token token) { return token.getText(); }
+			@Override public String reduceAlt(int r, int alt, List<String> vals, List<Token> toks) {
+				assertTrue(vals.isEmpty());
+				assertTrue(toks.isEmpty());
+				return "E";
+			}
+		});
+		assertEquals("E", emptyVal);
+
+		ParserInterpreter pairPi = new ParserInterpreter("Eval.g4", vocab, Arrays.asList("empty", "pair"), evalAtn, tokensOf(1, 2));
+		String pairVal = pairPi.parseAndEvaluate(1, new PureSemanticSpec<String>() {
+			@Override public String onTerminal(Token token) { return token.getText(); }
+			@Override public String reduceAlt(int r, int alt, List<String> vals, List<Token> toks) {
+				assertEquals(2, toks.size());
+				return vals.get(0) + "+" + vals.get(1);
+			}
+		});
+		assertEquals("t1+t2", pairVal);
+
+		ParserInterpreter rejPi = new ParserInterpreter("Eval.g4", vocab, Arrays.asList("empty", "pair"), evalAtn, tokensOf(1, 2));
+		try {
+			rejPi.parseAndEvaluate(1, new PureSemanticSpec<String>() {
+				@Override public String onTerminal(Token token) { return token.getText(); }
+				@Override public boolean validateAlt(int r, int alt, List<String> vals, List<Token> toks) { return false; }
+				@Override public String reduceAlt(int r, int alt, List<String> vals, List<Token> toks) { return ""; }
+			});
+			fail("Expected IllegalStateException when validateAlt rejects");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("PureSemanticSpec rejected"));
+		}
+
+		// 6. predictDecisionDirect addDecisionOverride
+		ATN ovAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState ovStart = new RuleStartState(); ovStart.ruleIndex = 0;
+		RuleStopState ovStop = new RuleStopState(); ovStop.ruleIndex = 0; ovStart.stopState = ovStop;
+		StarLoopEntryState ovEntry = new StarLoopEntryState(); ovEntry.ruleIndex = 0;
+		StarBlockStartState ovBlk = new StarBlockStartState(); ovBlk.ruleIndex = 0;
+		BlockEndState ovBlkEnd = new BlockEndState(); ovBlkEnd.ruleIndex = 0; ovBlk.endState = ovBlkEnd;
+		StarLoopbackState ovBack = new StarLoopbackState(); ovBack.ruleIndex = 0;
+		LoopEndState ovLoopEnd = new LoopEndState(); ovLoopEnd.ruleIndex = 0; ovLoopEnd.loopBackState = ovBack;
+		ovEntry.loopBackState = ovBack;
+		for (ATNState st : new ATNState[] { ovStart, ovStop, ovEntry, ovBlk, ovBlkEnd, ovBack, ovLoopEnd }) {
+			ovAtn.addState(st);
+		}
+		ovAtn.ruleToStartState = new RuleStartState[] { ovStart };
+		ovAtn.ruleToStopState = new RuleStopState[] { ovStop };
+		ovAtn.defineDecisionState(ovEntry);
+		ovStart.addTransition(new EpsilonTransition(ovEntry));
+		ovEntry.addTransition(new EpsilonTransition(ovBlk));
+		ovEntry.addTransition(new EpsilonTransition(ovLoopEnd));
+		ovBlk.addTransition(new AtomTransition(ovBlkEnd, 1));
+		ovBlkEnd.addTransition(new EpsilonTransition(ovBack));
+		ovBack.addTransition(new EpsilonTransition(ovEntry));
+		ovLoopEnd.addTransition(new EpsilonTransition(ovStop));
+		ovAtn.clearDFA();
+		ParserInterpreter ovPi = new ParserInterpreter("Ov.g4", vocab, Collections.singletonList("s"), ovAtn, tokensOf(1));
+		ovPi.removeErrorListeners();
+		ovPi.addDecisionOverride(0, 1, 1);
+		assertNotNull(ovPi.parse(0));
+
+		// 7. matchSetTransition EOF match and mismatch
+		ATN eofSetAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState esStart = new RuleStartState(); esStart.ruleIndex = 0;
+		RuleStopState esStop = new RuleStopState(); esStop.ruleIndex = 0; esStart.stopState = esStop;
+		eofSetAtn.addState(esStart);
+		eofSetAtn.addState(esStop);
+		eofSetAtn.ruleToStartState = new RuleStartState[] { esStart };
+		eofSetAtn.ruleToStopState = new RuleStopState[] { esStop };
+		esStart.addTransition(new SetTransition(esStop, IntervalSet.of(Token.EOF)));
+		eofSetAtn.clearDFA();
+
+		for (int mode = 0; mode < 3; mode++) {
+			ParserInterpreter esPi = new ParserInterpreter("EofSet.g4", vocab, Collections.singletonList("s"), eofSetAtn, tokensOf());
+			DefaultErrorStrategy h = mode == 1
+				? new DefaultErrorStrategy() { @Override public boolean isReportMatchRequired() { return true; } }
+				: new DefaultErrorStrategy();
+			esPi.setErrorHandler(h);
+			if (mode == 2) {
+				h.beginErrorCondition(esPi);
+			}
+			assertNotNull(esPi.parse(0));
+			assertTrue(esPi.isMatchedEOF());
+		}
+
+		ATN setOnlyAtn = new ATN(ATNType.PARSER, 4);
+		RuleStartState soStart = new RuleStartState(); soStart.ruleIndex = 0;
+		RuleStopState soStop = new RuleStopState(); soStop.ruleIndex = 0; soStart.stopState = soStop;
+		setOnlyAtn.addState(soStart);
+		setOnlyAtn.addState(soStop);
+		setOnlyAtn.ruleToStartState = new RuleStartState[] { soStart };
+		setOnlyAtn.ruleToStopState = new RuleStopState[] { soStop };
+		soStart.addTransition(new SetTransition(soStop, IntervalSet.of(1)));
+		setOnlyAtn.clearDFA();
+
+		ParserInterpreter setNoTree = new ParserInterpreter("SO.g4", vocab, Collections.singletonList("s"), setOnlyAtn, tokensOf(2));
+		setNoTree.setBuildParseTree(false);
+		setNoTree.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser r) { return new CommonToken(1, "syn"); }
+		});
+		assertNotNull(setNoTree.parse(0));
+
+		ParserInterpreter setNullRec = new ParserInterpreter("SO.g4", vocab, Collections.singletonList("s"), setOnlyAtn, tokensOf(2));
+		setNullRec.setBuildParseTree(true);
+		setNullRec.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser r) { return null; }
+		});
+		assertEquals(0, setNullRec.parse(0).getChildCount());
+
+		ParserInterpreter setRealRec = new ParserInterpreter("SO.g4", vocab, Collections.singletonList("s"), setOnlyAtn, tokensOf(2, 1));
+		setRealRec.setBuildParseTree(true);
+		setRealRec.removeErrorListeners();
+		assertNotNull(setRealRec.parse(0));
+
+		ParserInterpreter setSynthRec = new ParserInterpreter("SO.g4", vocab, Collections.singletonList("s"), setOnlyAtn, tokensOf(2));
+		setSynthRec.setBuildParseTree(true);
+		setSynthRec.setErrorHandler(new DefaultErrorStrategy() {
+			@Override public Token recoverInline(Parser r) {
+				CommonToken syn = new CommonToken(1, "<missing A>");
+				syn.setTokenIndex(-1);
+				return syn;
+			}
+		});
+		ParserRuleContext synTree = setSynthRec.parse(0);
+		assertEquals(1, synTree.getChildCount());
+		assertTrue(synTree.getChild(0) instanceof ErrorNode);
+
+		// 8. recover(RecognitionException) with null offendingToken and 0 tokens consumed
+		ParserInterpreter nullTokRecPi = new ParserInterpreter("NullTok.g4", vocab, Collections.singletonList("s"), setOnlyAtn, tokensOf());
+		nullTokRecPi.removeErrorListeners();
+		nullTokRecPi.getInputStream().LA(1);
+		ParserRuleContext recCtx = new InterpreterRuleContext(null, -1, 0);
+		nullTokRecPi.setContext(recCtx);
+		nullTokRecPi.recover(new RecognitionException(nullTokRecPi, nullTokRecPi.getInputStream(), recCtx) {});
+		assertEquals(1, recCtx.getChildCount());
+		assertTrue(recCtx.getChild(0) instanceof ErrorNode);
+
+		// 9. directLoop == false on LL(1) choice + warm tryFastLl1 + high-rule non-precedence call
+		ATN simpleChoice = buildSimpleChoiceAtn();
+		ParserInterpreter slowLl1 = new ParserInterpreter("LL1.g4", vocab, Collections.singletonList("s"), simpleChoice, tokensOf(1)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		assertNotNull(slowLl1.parse(0));
+		slowLl1.setInputStream(tokensOf(1));
+		assertNotNull(slowLl1.parse(0));
+
+		ParserInterpreter slowOv = new ParserInterpreter("SlowOv.g4", vocab, Collections.singletonList("s"), ovAtn, tokensOf(1)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		slowOv.removeErrorListeners();
+		slowOv.addDecisionOverride(0, 1, 1);
+		assertNotNull(slowOv.parse(0));
+
+		ParserInterpreter slowHigh = new ParserInterpreter("SlowHigh.g4", vocab, hNames, highAtn, tokensOf(1, 2)) {
+			@Override protected void visitState(ATNState p) { super.visitState(p); }
+		};
+		assertNotNull(slowHigh.parse(0));
 	}
 }

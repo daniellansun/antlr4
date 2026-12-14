@@ -15,6 +15,7 @@ import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.LexerSkipAction;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.SemanticContext;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -456,89 +457,168 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 		parserHash.setTarget(1, other);
 		assertSame(other, parserHash.getTarget(1));
 
-		// 5. ArrayEdgeMap complete branch coverage (L49, L65, L74-77, L90, L123, L203-209, L235)
-		// fromHash overflow range: lenLong > Integer.MAX_VALUE
+		// 5. ArrayEdgeMap & HashEdgeMap strict dfaBacked invariant tests
 		try {
 			ArrayEdgeMap.fromHash(new HashEdgeMap<String>(-1, Integer.MAX_VALUE), 0, "x");
 			fail("Expected IllegalArgumentException for lenLong > Integer.MAX_VALUE");
 		} catch (IllegalArgumentException expected) {}
 
-		// fromHash with extraValue == null on empty, DFAState-bearing, and String-bearing HashEdgeMaps (L74-77)
-		ArrayEdgeMap<DFAState> fromEmpty = ArrayEdgeMap.fromHash(new HashEdgeMap<DFAState>(0, 10), 0, null);
-		assertNull(fromEmpty.dfaTable()); // Object[]-backed
-		HashEdgeMap<DFAState> hDfa = new HashEdgeMap<DFAState>(0, 10);
-		hDfa.put(1, other);
-		ArrayEdgeMap<DFAState> fromDfaNull = ArrayEdgeMap.fromHash(hDfa, 2, null);
-		assertNotNull(fromDfaNull.dfaTable()); // DFAState[]-backed
-		HashEdgeMap<String> hStr = new HashEdgeMap<String>(0, 10);
-		hStr.put(1, "str");
-		ArrayEdgeMap<String> fromStrNull = ArrayEdgeMap.fromHash(hStr, 2, null);
-		assertNull(fromStrNull.dfaTable());
+		// Non-dfaBacked generic maps allocate Object[] and reject dfaTable() / directDfaTable()
+		final ArrayEdgeMap<DFAState> genericArr = ArrayEdgeMap.fromHash(new HashEdgeMap<DFAState>(0, 10), 0, null);
+		try {
+			genericArr.dfaTable();
+			fail("Expected IllegalStateException on non-dfaBacked ArrayEdgeMap");
+		} catch (IllegalStateException expected) {}
 
-		// fromHash L90: raw HashEdgeMap with String + DFAState extraValue widens DFAState[] -> Object[]
-		ArrayEdgeMap rawPromoted = ArrayEdgeMap.fromHash((HashEdgeMap) hStr, 2, other);
-		assertEquals("str", rawPromoted.get(1));
-		assertSame(other, rawPromoted.get(2));
-		assertNull(rawPromoted.dfaTable());
-
-		// ArrayEdgeMap.cloneForValue (L49): null put keeps DFAState[], raw non-DFAState put widens to Object[]
-		fromDfaNull.put(1, null);
-		assertNotNull(fromDfaNull.dfaTable());
-		((ArrayEdgeMap) fromDfaNull).put(1, "notDfa");
-		assertNull(fromDfaNull.dfaTable());
-		assertEquals("notDfa", fromDfaNull.get(1));
-
-		// ArrayEdgeMap.putAll(HashEdgeMap) (L203, L204, L209): out-of-range keys (< min, > max), existing key, new key, and DFAState[] widening
-		ArrayEdgeMap<DFAState> dstHashPutAll = ArrayEdgeMap.fromHash(hDfa, 2, s);
-		assertNotNull(dstHashPutAll.dfaTable());
-		HashEdgeMap rawSrcHash = new HashEdgeMap(-5, 20);
-		rawSrcHash.put(-2, other);  // < minIndex (0)
-		rawSrcHash.put(15, other);  // > maxIndex (10)
-		rawSrcHash.put(1, s);       // existing key (next[idx] != null)
-		rawSrcHash.put(3, other);   // new DFAState key (next[idx] == null)
-		rawSrcHash.put(4, "widen"); // non-DFAState widens DFAState[] -> Object[]!
-		((ArrayEdgeMap) dstHashPutAll).putAll(rawSrcHash);
-		assertNull(dstHashPutAll.dfaTable());
-		assertEquals(4, dstHashPutAll.size());
-		assertEquals("widen", ((ArrayEdgeMap) dstHashPutAll).get(4));
-
-		// ArrayEdgeMap.putAll(ArrayEdgeMap) (L235): DFAState[] target receiving both DFAState and non-DFAState widens to Object[]
-		ArrayEdgeMap<DFAState> dstArrPutAll = ArrayEdgeMap.fromHash(hDfa, 2, s);
-		assertNotNull(dstArrPutAll.dfaTable());
-		ArrayEdgeMap rawSrcArr = new ArrayEdgeMap(0, 10);
-		rawSrcArr.put(3, other);
-		rawSrcArr.put(4, "widenArr");
-		((ArrayEdgeMap) dstArrPutAll).putAll(rawSrcArr);
-		assertNull(dstArrPutAll.dfaTable());
-		assertEquals("widenArr", ((ArrayEdgeMap) dstArrPutAll).get(4));
-
-		// 6. HashEdgeMap complete branch coverage (L209, L303, L381, L409)
-		// Direct-indexed HashEdgeMap<String> -> directDfaTable() returns null (L303)
 		AbstractEdgeMap<String> directStr = new HashEdgeMap<String>(0, 100, 8);
 		directStr = directStr.put(0, "s0");
-		directStr = directStr.put(8, "s8"); // collision forces resize to cap=16 directIndex=true without ArrayEdgeMap promotion!
+		directStr = directStr.put(8, "s8");
 		assertTrue(((HashEdgeMap<String>) directStr).isDirectIndex());
-		assertNull(((HashEdgeMap<String>) directStr).directDfaTable());
-		// Idempotent direct-index put with identical reference (L409: currentValue == value)
+		try {
+			((HashEdgeMap<String>) directStr).directDfaTable();
+			fail("Expected IllegalStateException on non-dfaBacked HashEdgeMap");
+		} catch (IllegalStateException expected) {}
 		String sameRef = "s0";
 		directStr = directStr.put(0, sameRef);
 		directStr = directStr.put(0, sameRef);
 		assertSame(sameRef, directStr.get(0));
 
-		// Direct-indexed HashEdgeMap<DFAState> -> directDfaTable() non-null, then raw non-DFAState put widens via cloneForValue (L381)
-		AbstractEdgeMap<DFAState> directDfa = new HashEdgeMap<DFAState>(0, 100, 8);
-		directDfa = directDfa.put(0, other);
-		directDfa = directDfa.put(8, s); // collision forces resize to cap=16 directIndex=true with DFAState[]!
-		assertTrue(((HashEdgeMap<DFAState>) directDfa).isDirectIndex());
-		assertNotNull(((HashEdgeMap<DFAState>) directDfa).directDfaTable());
-		((HashEdgeMap) directDfa).put(2, "widenDirect");
-		assertNull(((HashEdgeMap<DFAState>) directDfa).directDfaTable());
+		// DFA-backed map chain: EmptyEdgeMap.forDfa -> SingletonEdgeMap -> HashEdgeMap(direct) -> ArrayEdgeMap
+		AbstractEdgeMap<DFAState> dfaMap = EmptyEdgeMap.forDfa(0, 100);
+		assertTrue(dfaMap.dfaBacked);
+		dfaMap = dfaMap.put(0, other);
+		assertTrue(dfaMap instanceof SingletonEdgeMap && dfaMap.dfaBacked);
+		// SingletonEdgeMap enforces DFAState on dfaBacked maps
+		try {
+			((AbstractEdgeMap) dfaMap).put(1, "notDfa");
+			fail("Expected ClassCastException for non-DFAState in SingletonEdgeMap");
+		} catch (ClassCastException expected) {}
+		try {
+			((AbstractEdgeMap) dfaMap).put(0, "notDfa");
+			fail("Expected ClassCastException for overwrite non-DFAState in SingletonEdgeMap");
+		} catch (ClassCastException expected) {}
 
-		// tryBuildCopy L209: raw HashEdgeMap with String + colliding DFAState triggers resize with dfaBacked=true -> widens on String copy!
-		AbstractEdgeMap rawMix = new HashEdgeMap(0, 100, 8);
-		rawMix = rawMix.put(0, "existingStr");
-		rawMix = rawMix.put(8, other); // collision in small range -> tryBuildCopy(cap=16, allowDirect=true, extraValue=other) -> widens on "existingStr"!
-		assertEquals("existingStr", rawMix.get(0));
-		assertSame(other, rawMix.get(8));
+		dfaMap = dfaMap.put(8, s); // collides with 0 in small range (probeLimit=1) -> HashEdgeMap(cap=16, directIndex=true)
+		assertTrue(dfaMap instanceof HashEdgeMap && dfaMap.dfaBacked);
+		HashEdgeMap<DFAState> dfaHash = (HashEdgeMap<DFAState>) dfaMap;
+		assertTrue(dfaHash.isDirectIndex());
+		assertNotNull(dfaHash.directDfaTable());
+		try {
+			((HashEdgeMap) dfaHash).put(2, "notDfa");
+			fail("Expected ArrayStoreException without Object[] demotion");
+		} catch (ArrayStoreException expected) {}
+		assertNotNull(dfaHash.directDfaTable());
+
+		// Promote HashEdgeMap -> ArrayEdgeMap preserving dfaBacked and non-null dfaTable()
+		for (int k = 1; k <= 6; k++) {
+			dfaMap = dfaMap.put(k, other);
+		}
+		dfaMap = dfaMap.put(16, other); // key 16 collides with 0 in cap=16 -> nextCap=32 -> ArrayEdgeMap.fromHash
+		assertTrue(dfaMap instanceof ArrayEdgeMap && dfaMap.dfaBacked);
+		ArrayEdgeMap<DFAState> dfaArr = (ArrayEdgeMap<DFAState>) dfaMap;
+		assertNotNull(dfaArr.dfaTable());
+		dfaArr.put(1, null);
+		assertNotNull(dfaArr.dfaTable());
+		try {
+			((ArrayEdgeMap) dfaArr).put(4, "notDfa");
+			fail("Expected ArrayStoreException without Object[] demotion in ArrayEdgeMap");
+		} catch (ArrayStoreException expected) {}
+		assertNotNull(dfaArr.dfaTable());
+
+		// Clear propagates dfaBacked cleanly back to EmptyEdgeMap
+		AbstractEdgeMap<DFAState> clearedDfa = dfaArr.clear();
+		assertTrue(clearedDfa instanceof EmptyEdgeMap && clearedDfa.dfaBacked);
+
+		// Hashed HashEdgeMap throws IllegalStateException if directDfaTable() is called directly
+		final HashEdgeMap<DFAState> nonDirectHash = new HashEdgeMap<DFAState>(-1, 100, 8, true);
+		try {
+			nonDirectHash.directDfaTable();
+			fail("Expected IllegalStateException on non-direct-indexed HashEdgeMap");
+		} catch (IllegalStateException expected) {}
+	}
+
+	@Test
+	public void predDecisionTreeEvalUnderMaskChecksAllAtomsAndOrTypes() {
+		SemanticContext.Predicate a0 = new SemanticContext.Predicate(1, 0, false);
+		SemanticContext.Predicate a1 = new SemanticContext.Predicate(1, 1, false);
+		SemanticContext.Predicate unknown = new SemanticContext.Predicate(1, 99, false);
+		SemanticContext.Predicate[] atoms = new SemanticContext.Predicate[] { a0, a1 };
+
+		assertTrue(PredDecisionTree.evalUnderMask(SemanticContext.NONE, atoms, 2, 0));
+		assertTrue(PredDecisionTree.evalUnderMask(a0, atoms, 2, 0b01));
+		assertTrue(PredDecisionTree.evalUnderMask(a1, atoms, 2, 0b10));
+		assertFalse(PredDecisionTree.evalUnderMask(a1, atoms, 2, 0b01));
+		// Unknown atom must return false even when bit (nAtoms - 1) is set!
+		assertFalse(PredDecisionTree.evalUnderMask(unknown, atoms, 2, 0b11));
+
+		assertTrue(PredDecisionTree.evalUnderMask(SemanticContext.and(a0, a1), atoms, 2, 0b11));
+		assertFalse(PredDecisionTree.evalUnderMask(SemanticContext.and(a0, unknown), atoms, 2, 0b11));
+
+		assertTrue(PredDecisionTree.evalUnderMask(SemanticContext.or(a0, a1), atoms, 2, 0b10));
+		assertFalse(PredDecisionTree.evalUnderMask(SemanticContext.or(a0, unknown), atoms, 2, 0b10));
+
+		// Unsupported SemanticContext subtype must safely return false rather than throwing ClassCastException
+		assertFalse(PredDecisionTree.evalUnderMask(new SemanticContext.PrecedencePredicate(1), atoms, 2, 0b11));
+	}
+
+	@Test
+	public void testDfaBackedConstructorGuardsAndAsciiSelfSnapshotMismatch() {
+		// ArrayEdgeMap direct package-private constructor for both dfaBacked == true and false
+		ArrayEdgeMap<DFAState> dfaBackedArray = new ArrayEdgeMap<DFAState>(0, 4, true);
+		ArrayEdgeMap<Object> objectBackedArray = new ArrayEdgeMap<Object>(0, 4, false);
+		assertTrue(dfaBackedArray.dfaBacked && dfaBackedArray.dfaTable() != null);
+		assertFalse(objectBackedArray.dfaBacked);
+		assertNotNull(objectBackedArray.put(1, "ok").get(1));
+
+		// SingletonEdgeMap dfaBacked null and non-DFAState guards
+		SingletonEdgeMap<DFAState> nullSingleton = new SingletonEdgeMap<DFAState>(0, 4, 1, null, true);
+		assertTrue(nullSingleton.dfaBacked);
+		assertNull(nullSingleton.get(1));
+		assertNull(nullSingleton.get(2));
+		SingletonEdgeMap<Object> objSingleton = new SingletonEdgeMap<Object>(0, 4, 1, "str");
+		assertEquals("str", objSingleton.get(1));
+		DFAState singletonTarget = newParserState(4);
+		SingletonEdgeMap<DFAState> dfaSingleton = new SingletonEdgeMap<DFAState>(0, 4, 1, singletonTarget, true);
+		assertSame(singletonTarget, dfaSingleton.get(1));
+		assertNull(dfaSingleton.get(2));
+		DFAState singletonCarrier = new DFAState(EmptyEdgeMap.forDfa(-1, 8), EmptyEdgeMap.forDfa(-1, 8), new ATNConfigSet());
+		singletonCarrier.setTarget(5, singletonTarget);
+		assertSame(singletonTarget, singletonCarrier.getTarget(5));
+		assertNull(singletonCarrier.getTarget(6));
+		try {
+			new SingletonEdgeMap<Object>(0, 4, 1, "bad", true);
+			fail("Expected ClassCastException for non-DFAState in dfaBacked SingletonEdgeMap");
+		}
+		catch (ClassCastException expected) {}
+
+		// HashEdgeMap.ofTwo null and non-DFAState checks on v1 and v2
+		AbstractEdgeMap<DFAState> twoNulls = HashEdgeMap.ofTwo(0, 10, 1, null, 2, null, true);
+		assertTrue(twoNulls.dfaBacked);
+		try {
+			HashEdgeMap.ofTwo(0, 10, 1, "bad", 2, null, true);
+			fail("Expected ClassCastException on bad v1");
+		}
+		catch (ClassCastException expected) {}
+		try {
+			HashEdgeMap.ofTwo(0, 10, 1, null, 2, "bad", true);
+			fail("Expected ClassCastException on bad v2");
+		}
+		catch (ClassCastException expected) {}
+
+		// DFAState isAsciiSelfSnapshotConsistent: sealed lexer accept state with static self-loop vs non-self target
+		DFAState state = newLexerState();
+		state.setAcceptState(new AcceptStateInfo(1));
+		DFAState other = newLexerState();
+		state.setTarget('a', state);
+		state.setTarget('z', other);
+		// Re-seal over 'a' only while 'z' already points to non-self target; sealed static exit rejects fast no-op on 'z'
+		state.initStaticAsciiSelfLoop(1L << 'a', 0L, true);
+		state.setTarget('a', state); // consistent fast no-op (bit 'a' in lo & staticLo)
+		state.setTarget('z', other); // sealed=true & non-ERROR non-self target -> hits L683-685 consistency check
+		// Overwrite static mask with self-loop bit for 'a' only (while 'z' stays non-self, unsealed)
+		state.initStaticAsciiSelfLoop(1L << 'a', 1L << ('b' - 64), false);
+		state.setTarget('z', other); // non-sealed non-self -> fast no-op
+		assertSame(state, state.getTarget('a'));
+		assertSame(other, state.getTarget('z'));
 	}
 }

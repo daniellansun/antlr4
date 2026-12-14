@@ -9,7 +9,7 @@ package org.antlr.v4.codegen.model.chunk;
 import org.antlr.v4.codegen.model.OutputModelObject;
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Base node representing a translated slice of a grammar action or predicate. */
 public class ActionChunk extends OutputModelObject {
 	/** Where is the ctx that defines attrs,labels etc... for this action? */
 	public StructDecl ctx;

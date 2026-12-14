@@ -218,4 +218,51 @@ public class TestPredictionContextCacheTables {
 		assertSame(suffix, j1.getY());
 		assertFalse(j1.equals("x"));
 	}
+
+	private static final class StubPredictionContext extends PredictionContext {
+		StubPredictionContext(int hash) { super(hash); }
+		@Override public int size() { return 1; }
+		@Override public int getReturnState(int index) { return 0; }
+		@Override public int findReturnState(int returnState) { return -1; }
+		@Override public PredictionContext getParent(int index) { return EMPTY_FULL; }
+		@Override protected PredictionContext addEmptyContext() { return this; }
+		@Override protected PredictionContext removeEmptyContext() { return this; }
+		@Override public PredictionContext appendContext(PredictionContext suffix, PredictionContextCache contextCache) { return this; }
+		@Override public boolean isEmpty() { return false; }
+		@Override public boolean hasEmpty() { return false; }
+		@Override public boolean equals(Object o) { return this == o; }
+	}
+
+	@Test
+	public void testContextInternSetCollisionAndPairEqualityBranches() {
+		PredictionContextCache c = new PredictionContextCache();
+		PredictionContext pA = c.getChild(PredictionContext.EMPTY_FULL, 10);
+		PredictionContext pB = c.getChild(PredictionContext.EMPTY_FULL, 20);
+		PredictionContext dupA = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 10);
+		PredictionContext dupB = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 20);
+
+		int hChild = PredictionContext.calculateHashCode(pA, 3);
+		c.getAsCached(new StubPredictionContext(hChild));
+		assertNotNull(c.getAsCachedSingleton(pA, 3));
+
+		int hArr = PredictionContext.calculateHashCode(new PredictionContext[] { pA, pB, pB }, new int[] { 1, 2, 3 }, 3);
+		c.getAsCached(new StubPredictionContext(hArr));
+		assertNotNull(c.getAsCachedArray(new PredictionContext[] { pA, pB, pB }, new int[] { 1, 2, 3 }, 3));
+
+		int hPair = PredictionContext.calculateHashCodePair(pA, 1, pB, 2);
+		c.getAsCached(new StubPredictionContext(hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { pA, pB, pB }, new int[] { 1, 2, 3 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { pA, pB }, new int[] { 9, 2 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { pA, pB }, new int[] { 1, 9 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { new StubPredictionContext(pA.cachedHashCode ^ 1), pB }, new int[] { 1, 2 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { new StubPredictionContext(pA.cachedHashCode), pB }, new int[] { 1, 2 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { pA, new StubPredictionContext(pB.cachedHashCode ^ 1) }, new int[] { 1, 2 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { pA, new StubPredictionContext(pB.cachedHashCode) }, new int[] { 1, 2 }, hPair));
+		c.getAsCached(new ArrayPredictionContext(new PredictionContext[] { dupA, new StubPredictionContext(pB.cachedHashCode) }, new int[] { 1, 2 }, hPair));
+
+		PredictionContext firstPair = c.getAsCachedPair(dupA, 1, dupB, 2);
+		assertSame(firstPair, c.getAsCachedPair(pA, 1, pB, 2));
+		assertSame(firstPair, c.getAsCachedPair(pA, 1, dupB, 2));
+		assertSame(firstPair, c.getAsCachedPair(dupA, 1, pB, 2));
+	}
 }

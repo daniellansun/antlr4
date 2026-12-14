@@ -8,7 +8,9 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.misc.NotNull;
 
-/** */
+/**
+ * Transition in an {@link ATN} representing a rule invocation and its follow state.
+ */
 public final class RuleTransition extends Transition {
 	/** Ptr to the rule definition object for this rule ref */
 	public final int ruleIndex;     // no Rule object at runtime

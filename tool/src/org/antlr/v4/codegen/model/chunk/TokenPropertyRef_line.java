@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing the {@code line} number of a labeled token. */
 public class TokenPropertyRef_line extends TokenPropertyRef {
 	public TokenPropertyRef_line(StructDecl ctx, String label) {
 		super(ctx, label);

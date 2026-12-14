@@ -84,6 +84,7 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 			this.templateName = templateName;
 		}
 
+		/** Returns the StringTemplate name selected for this alternative entry strategy. */
 		public String getTemplateName() {
 			return templateName;
 		}

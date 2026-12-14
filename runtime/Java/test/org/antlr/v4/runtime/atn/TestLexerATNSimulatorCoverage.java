@@ -305,6 +305,122 @@ public class TestLexerATNSimulatorCoverage {
 		s6.add(ATNConfig.create(u1, 2, PredictionContext.EMPTY_FULL));
 		sim6.addStaticStartDFAState(s6);
 		assertEquals(0L, atn6.modeToDFA[0].getFastSkipLo());
+
+		// 2f. Single-char ' '+ -> skip (verify == null before '\n' check & verify.isEmpty()),
+		//     '\n' predicate/non-self/divergence rejections, and [ \t\r\n]+ -> skip certification
+		ATN atn7 = newBaseLexerAtn(1);
+		RuleStartState sp0 = new RuleStartState(); RuleStopState spe0 = new RuleStopState();
+		BasicState spLoop = new BasicState(); spLoop.ruleIndex = 0; atn7.addState(spLoop);
+		wireRule(atn7, 0, 1, sp0, spe0);
+		sp0.addTransition(new AtomTransition(spLoop, ' '));
+		spLoop.addTransition(new AtomTransition(spLoop, ' '));
+		spLoop.addTransition(new ActionTransition(spe0, 0, 0, false));
+		atn7.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		freezeAll(atn7);
+		LexerATNSimulator sim7 = new LexerATNSimulator(atn7);
+		OrderedATNConfigSet s7 = new OrderedATNConfigSet();
+		s7.add(ATNConfig.create(sp0, 1, PredictionContext.EMPTY_FULL));
+		sim7.addStaticStartDFAState(s7);
+		assertEquals(1L << ' ', atn7.modeToDFA[0].getFastSkipLo());
+		assertEquals(1L << ' ', atn7.modeToDFA[0].getFastSkipLoWithLf());
+
+		ATN atn8 = newBaseLexerAtn(1);
+		RuleStartState np0 = new RuleStartState(); RuleStopState npe0 = new RuleStopState();
+		BasicState npLoop = new BasicState(); npLoop.ruleIndex = 0; atn8.addState(npLoop);
+		BasicState npPred = new BasicState(); npPred.ruleIndex = 0; atn8.addState(npPred);
+		wireRule(atn8, 0, 1, np0, npe0);
+		np0.addTransition(new AtomTransition(npLoop, ' '));
+		npLoop.addTransition(new AtomTransition(npLoop, ' '));
+		npLoop.addTransition(new AtomTransition(npPred, '\n'));
+		npPred.addTransition(new PredicateTransition(npLoop, 0, 0, false));
+		npLoop.addTransition(new ActionTransition(npe0, 0, 0, false));
+		atn8.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		freezeAll(atn8);
+		LexerATNSimulator sim8 = new LexerATNSimulator(atn8);
+		OrderedATNConfigSet s8 = new OrderedATNConfigSet();
+		s8.add(ATNConfig.create(np0, 1, PredictionContext.EMPTY_FULL));
+		sim8.addStaticStartDFAState(s8);
+		assertEquals(0L, atn8.modeToDFA[0].getFastSkipLo());
+
+		ATN atn9 = newBaseLexerAtn(2);
+		RuleStartState nr0 = new RuleStartState(); RuleStopState nre0 = new RuleStopState();
+		BasicState nrLoop = new BasicState(); nrLoop.ruleIndex = 0; atn9.addState(nrLoop);
+		wireRule(atn9, 0, 1, nr0, nre0);
+		nr0.addTransition(new AtomTransition(nrLoop, ' '));
+		nrLoop.addTransition(new AtomTransition(nrLoop, ' '));
+		nrLoop.addTransition(new ActionTransition(nre0, 0, 0, false));
+		RuleStartState nr1 = new RuleStartState(); RuleStopState nre1 = new RuleStopState();
+		BasicState nr1Loop = new BasicState(); nr1Loop.ruleIndex = 1; atn9.addState(nr1Loop);
+		wireRule(atn9, 1, 2, nr1, nre1);
+		nr1.addTransition(new AtomTransition(nr1Loop, ' '));
+		nr1Loop.addTransition(new AtomTransition(nr1Loop, ' '));
+		nr1Loop.addTransition(new AtomTransition(nre1, '\n'));
+		atn9.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		freezeAll(atn9);
+		LexerATNSimulator sim9 = new LexerATNSimulator(atn9);
+		OrderedATNConfigSet s9 = new OrderedATNConfigSet();
+		s9.add(ATNConfig.create(nr0, 1, PredictionContext.EMPTY_FULL));
+		s9.add(ATNConfig.create(nr1, 2, PredictionContext.EMPTY_FULL));
+		sim9.addStaticStartDFAState(s9);
+		assertEquals(0L, atn9.modeToDFA[0].getFastSkipLo());
+
+		ATN atn10 = newBaseLexerAtn(2);
+		RuleStartState ps0 = new RuleStartState(); RuleStopState pse0 = new RuleStopState();
+		BasicState psLoop = new BasicState(); psLoop.ruleIndex = 0; atn10.addState(psLoop);
+		wireRule(atn10, 0, 1, ps0, pse0);
+		IntervalSet spLf = IntervalSet.of(' '); spLf.add('\n');
+		ps0.addTransition(new AtomTransition(psLoop, ' '));
+		psLoop.addTransition(new SetTransition(psLoop, spLf));
+		psLoop.addTransition(new ActionTransition(pse0, 0, 0, false));
+		RuleStartState ps1 = new RuleStartState(); RuleStopState pse1 = new RuleStopState();
+		BasicState ps1Pred = new BasicState(); ps1Pred.ruleIndex = 1; atn10.addState(ps1Pred);
+		wireRule(atn10, 1, 2, ps1, pse1);
+		ps1.addTransition(new AtomTransition(ps1Pred, '\n'));
+		ps1Pred.addTransition(new PredicateTransition(pse1, 1, 0, false));
+		atn10.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		freezeAll(atn10);
+		LexerATNSimulator sim10 = new LexerATNSimulator(atn10);
+		OrderedATNConfigSet s10 = new OrderedATNConfigSet();
+		s10.add(ATNConfig.create(ps0, 1, PredictionContext.EMPTY_FULL));
+		s10.add(ATNConfig.create(ps1, 2, PredictionContext.EMPTY_FULL));
+		sim10.addStaticStartDFAState(s10);
+		assertEquals(0L, atn10.modeToDFA[0].getFastSkipLo());
+
+		ATN atn11 = newBaseLexerAtn(2);
+		RuleStartState dv0 = new RuleStartState(); RuleStopState dve0 = new RuleStopState();
+		BasicState dvLoop = new BasicState(); dvLoop.ruleIndex = 0; atn11.addState(dvLoop);
+		wireRule(atn11, 0, 1, dv0, dve0);
+		dv0.addTransition(new AtomTransition(dvLoop, ' '));
+		dvLoop.addTransition(new SetTransition(dvLoop, spLf));
+		dvLoop.addTransition(new ActionTransition(dve0, 0, 0, false));
+		RuleStartState dv1 = new RuleStartState(); RuleStopState dve1 = new RuleStopState();
+		wireRule(atn11, 1, 2, dv1, dve1);
+		dv1.addTransition(new AtomTransition(dve1, '\n'));
+		atn11.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		freezeAll(atn11);
+		LexerATNSimulator sim11 = new LexerATNSimulator(atn11);
+		OrderedATNConfigSet s11 = new OrderedATNConfigSet();
+		s11.add(ATNConfig.create(dv0, 1, PredictionContext.EMPTY_FULL));
+		s11.add(ATNConfig.create(dv1, 2, PredictionContext.EMPTY_FULL));
+		sim11.addStaticStartDFAState(s11);
+		assertEquals(0L, atn11.modeToDFA[0].getFastSkipLo());
+
+		ATN atn12 = newBaseLexerAtn(1);
+		RuleStartState crlf0 = new RuleStartState(); RuleStopState crlfe0 = new RuleStopState();
+		BasicState crlfLoop = new BasicState(); crlfLoop.ruleIndex = 0; atn12.addState(crlfLoop);
+		wireRule(atn12, 0, 1, crlf0, crlfe0);
+		IntervalSet crlfWs = IntervalSet.of(' '); crlfWs.add('\t'); crlfWs.add('\r'); crlfWs.add('\n');
+		crlf0.addTransition(new SetTransition(crlfLoop, crlfWs));
+		crlfLoop.addTransition(new SetTransition(crlfLoop, crlfWs));
+		crlfLoop.addTransition(new ActionTransition(crlfe0, 0, 0, false));
+		atn12.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		freezeAll(atn12);
+		LexerATNSimulator sim12 = new LexerATNSimulator(atn12);
+		OrderedATNConfigSet s12 = new OrderedATNConfigSet();
+		s12.add(ATNConfig.create(crlf0, 1, PredictionContext.EMPTY_FULL));
+		sim12.addStaticStartDFAState(s12);
+		assertEquals((1L << ' ') | (1L << '\t'), atn12.modeToDFA[0].getFastSkipLo());
+		assertEquals((1L << ' ') | (1L << '\t') | (1L << '\n'), atn12.modeToDFA[0].getFastSkipLoWithLf());
 	}
 
 	@Test

@@ -29,6 +29,11 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import java.util.ArrayList;
 import java.util.Arrays;
 
+/**
+ * Runs static grammar analyses on a processed {@link Grammar}, including left
+ * recursion detection, LL(1)/lookahead reachability, and predicate purity
+ * verification.
+ */
 public class AnalysisPipeline {
 	public Grammar g;
 

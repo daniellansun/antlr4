@@ -5,8 +5,9 @@
  */
 package org.antlr.v4.runtime.dfa;
 
+import org.antlr.v4.runtime.misc.NotNull;
+
 import java.util.AbstractMap;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -22,43 +23,38 @@ import java.util.Set;
 public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 	/**
 	 * Copy-on-write dense transition table indexed by {@code key - minIndex}.
-	 * When promoted from {@link HashEdgeMap} for {@link DFAState} targets, the
-	 * concrete array type is {@code DFAState[]}, enabling {@link DFAState#fastEdges}
-	 * to alias the exact same array with zero duplicate allocation and full JMM
-	 * happens-before publication on all CPU architectures.
+	 * When {@link #dfaBacked} is {@code true}, the concrete array type is
+	 * {@code DFAState[]}, enabling {@link DFAState#fastEdges} to alias the exact
+	 * same array with zero duplicate allocation and full JMM happens-before
+	 * publication on all CPU architectures.
 	 */
 	private volatile Object[] table;
 	private volatile int size;
 
 	public ArrayEdgeMap(int minIndex, int maxIndex) {
-		super(minIndex, maxIndex);
+		this(minIndex, maxIndex, false);
+	}
+
+	ArrayEdgeMap(int minIndex, int maxIndex, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
 		long len = (long) maxIndex - (long) minIndex + 1L;
 		if (len < 0L || len > Integer.MAX_VALUE) {
 			throw new IllegalArgumentException("Edge map range out of bounds: [" + minIndex + ", " + maxIndex + "]");
 		}
-		table = new Object[(int) len];
+		table = dfaBacked ? new DFAState[(int) len] : new Object[(int) len];
 	}
 
-	private ArrayEdgeMap(int minIndex, int maxIndex, Object[] table, int size) {
-		super(minIndex, maxIndex);
+	private ArrayEdgeMap(int minIndex, int maxIndex, Object[] table, int size, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
 		this.table = table;
 		this.size = size;
-	}
-
-	private static Object[] cloneForValue(Object[] cur, Object value) {
-		if (value != null && !(value instanceof DFAState) && cur instanceof DFAState[]) {
-			return Arrays.copyOf(cur, cur.length, Object[].class);
-		}
-		return cur.clone();
 	}
 
 	/**
 	 * Package-private bulk promotion from an already-locked {@link HashEdgeMap}
 	 * plus one additional entry. Because the new {@link ArrayEdgeMap} is not yet
 	 * published, slots are initialized with plain stores and {@link #size} is
-	 * written once, avoiding per-entry atomic RMW barriers. When values are
-	 * {@link DFAState} instances, backs the map with a {@code DFAState[]} so
-	 * {@link DFAState#fastEdges} can share it directly with zero duplication.
+	 * written once, avoiding per-entry atomic RMW barriers.
 	 */
 	static <T> ArrayEdgeMap<T> fromHash(HashEdgeMap<T> src, int extraKey, T extraValue) {
 		long lenLong = (long) src.maxIndex - (long) src.minIndex + 1L;
@@ -70,27 +66,14 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		final int max = src.maxIndex;
 		final int[] keys = src.getKeys();
 		final int srcLen = src.tableLength();
-		boolean dfaBacked = extraValue instanceof DFAState;
-		if (!dfaBacked && extraValue == null) {
-			for (int i = 0; i < srcLen; i++) {
-				T value = src.slotValue(i);
-				if (value != null) {
-					dfaBacked = value instanceof DFAState;
-					break;
-				}
-			}
-		}
-		Object[] dst = dfaBacked ? new DFAState[len] : new Object[len];
+		final boolean dfaBacked = src.dfaBacked;
+		final Object[] dst = dfaBacked ? new DFAState[len] : new Object[len];
 		int count = 0;
 		for (int i = 0; i < srcLen; i++) {
 			T value = src.slotValue(i);
 			if (value != null) {
 				int k = keys[i];
 				if (k >= min && k <= max) {
-					if (dfaBacked && !(value instanceof DFAState)) {
-						dst = Arrays.copyOf(dst, len, Object[].class);
-						dfaBacked = false;
-					}
 					dst[k - min] = value;
 					count++;
 				}
@@ -103,7 +86,7 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			}
 			dst[idx] = extraValue;
 		}
-		return new ArrayEdgeMap<>(min, max, dst, count);
+		return new ArrayEdgeMap<>(min, max, dst, count, dfaBacked);
 	}
 
 	/** Package-private snapshot accessor for tests and diagnostics. */
@@ -113,11 +96,15 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 
 	/**
 	 * Package-private zero-copy {@code DFAState[]} backing accessor for
-	 * {@link DFAState#setTarget}, or {@code null} when backed by {@code Object[]}.
+	 * {@link DFAState#setTarget}. Throws {@link IllegalStateException} when this
+	 * map is not DFA-backed.
 	 */
+	@NotNull
 	DFAState[] dfaTable() {
-		Object[] cur = table;
-		return cur instanceof DFAState[] ? (DFAState[]) cur : null;
+		if (!dfaBacked) {
+			throw new IllegalStateException("ArrayEdgeMap is not DFA-backed");
+		}
+		return (DFAState[]) table;
 	}
 
 	@Override
@@ -160,9 +147,7 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			if (existing == value) {
 				return this;
 			}
-			// Object[].clone() preserves DFAState[] runtime component type;
-			// widen to Object[] if a heterogeneous non-DFAState value is stored.
-			Object[] next = cloneForValue(cur, value);
+			Object[] next = cur.clone();
 			next[idx] = value;
 			if (existing == null && value != null) {
 				size = size + 1;
@@ -190,7 +175,6 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			HashEdgeMap<? extends T> other = (HashEdgeMap<? extends T>)m;
 			synchronized (this) {
 				Object[] next = table.clone();
-				boolean dfaBacked = next instanceof DFAState[];
 				int count = size;
 				int[] keys = other.getKeys();
 				for (int i = 0, len = other.tableLength(); i < len; i++) {
@@ -198,10 +182,6 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 					if (value != null) {
 						int key = keys[i];
 						if (key >= minIndex && key <= maxIndex) {
-							if (dfaBacked && !(value instanceof DFAState)) {
-								next = Arrays.copyOf(next, next.length, Object[].class);
-								dfaBacked = false;
-							}
 							int idx = key - minIndex;
 							if (next[idx] == null) {
 								count++;
@@ -223,16 +203,11 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 				final int otherMin = other.minIndex;
 				synchronized (this) {
 					Object[] next = table.clone();
-					boolean dfaBacked = next instanceof DFAState[];
 					int count = size;
 					for (int i = minOverlap; ; i++) {
 						Object value = otherData[i - otherMin];
 						// Holes in the source must not delete keys the destination already holds.
 						if (value != null) {
-							if (dfaBacked && !(value instanceof DFAState)) {
-								next = Arrays.copyOf(next, next.length, Object[].class);
-								dfaBacked = false;
-							}
 							int idx = i - minIndex;
 							if (next[idx] == null) {
 								count++;
@@ -270,7 +245,7 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 
 	@Override
 	public EmptyEdgeMap<T> clear() {
-		return new EmptyEdgeMap<>(minIndex, maxIndex);
+		return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 	}
 
 	@Override

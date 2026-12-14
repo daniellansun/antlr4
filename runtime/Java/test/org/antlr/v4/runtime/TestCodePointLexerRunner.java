@@ -984,14 +984,37 @@ public class TestCodePointLexerRunner {
 		antlrLexRo.setTokenFactory(NON_WRITABLE_FACTORY);
 		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(antlrLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
 
-		// 4. nextOnChannelFrontier on CodePointCharStream: _text != null (L261), explicit EOF on HIDDEN (L257), and slow path (L277, L302, L305, L309)
-		Lexer frontFast = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("@!"));
+		// 4. nextOnChannelFrontier + nextOnChannelFrontierLoop on CodePointCharStream:
+		//    1-token fast hit (_text != null, _text == null, explicit HIDDEN EOF),
+		//    HIT_EOF delegation, and loop NEEDS_EMIT off-channel packed/discard + _text + HIDDEN EOF
+		Lexer frontFast = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("@a!"));
 		TokenList frontSink = new TokenList();
 		Token txtTok = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
 		assertEquals("override", txtTok.getText());
+		Token idTok = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
+		assertEquals("a", idTok.getText());
 		Token hiddenEof = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
 		assertEquals(Token.EOF, hiddenEof.getType());
 		assertEquals(Token.HIDDEN_CHANNEL, hiddenEof.getChannel());
+		// Already past EOF -> matchAndPrepare returns HIT_EOF directly into nextOnChannelFrontierLoop
+		Lexer frontEofTail = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("a"));
+		TokenList eofTailSink = new TokenList();
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontEofTail, eofTailSink, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals(Token.EOF, CodePointLexerRunner.nextOnChannelFrontier(frontEofTail, eofTailSink, Token.DEFAULT_CHANNEL, false).getType());
+
+		// Loop off-channel fast NEEDS_EMIT paths: " @ !" (discardOff=false retains ' ', loop returns _text, then '!') & "  a" (discardOff=true drops ' ', loop returns 'a')
+		Lexer frontLoopFalse = newRunnerCoverageLexer(fastAtn, CharStreams.fromString(" @ !"));
+		TokenList loopSinkFalse = new TokenList();
+		assertEquals("override", CodePointLexerRunner.nextOnChannelFrontier(frontLoopFalse, loopSinkFalse, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals(2, loopSinkFalse.size());
+		Token loopEof = CodePointLexerRunner.nextOnChannelFrontier(frontLoopFalse, loopSinkFalse, Token.DEFAULT_CHANNEL, false);
+		assertEquals(Token.EOF, loopEof.getType());
+		assertEquals(Token.HIDDEN_CHANNEL, loopEof.getChannel());
+
+		Lexer frontLoopTrue = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("  a"));
+		TokenList loopSinkTrue = new TokenList();
+		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontLoopTrue, loopSinkTrue, Token.DEFAULT_CHANNEL, true).getText());
+		assertEquals(1, loopSinkTrue.size());
 
 		// Slow path: discardOff=false retains hidden + returns null -> loops to 'a'; discardOff=true discards hidden + keeps 'a' + returns explicit EOF on HIDDEN; plus non-WritableToken
 		Lexer frontPred1 = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a a !"));
@@ -1184,5 +1207,247 @@ public class TestCodePointLexerRunner {
 		assertEquals(1, tfs._tokenStartCharIndex);
 		assertEquals(2, tfs._tokenStartLine);
 		assertEquals(5, tfs._tokenStartCharPositionInLine);
+	}
+
+	@Test
+	public void testFastSkipStartFlagsAndForwardJdk8ScanBranches() {
+		// 1. CodePointCharStream.isCompactStringsSpecVersion, fromString(..., boolean), and forward len-7 fromStringJdk8Scan
+		assertFalse(CodePointCharStream.isCompactStringsSpecVersion("1.8"));
+		assertTrue(CodePointCharStream.isCompactStringsSpecVersion("25"));
+
+		CodePointCharStream compactAscii = CodePointCharStream.fromString("abcdefghij", "compact-ascii", true);
+		assertEquals(10, compactAscii.size());
+		assertEquals('a', compactAscii.LA(1));
+		CodePointCharStream compactSupp = CodePointCharStream.fromString("ab\uD83D\uDE00cd", "compact-supp", true);
+		assertEquals(5, compactSupp.size());
+		assertEquals(0x1F600, compactSupp.LA(3));
+
+		String[] bmpSamples = new String[] {
+			"",
+			"abc",
+			"abcdefgh",
+			"abcdefghijk",
+			"abcdefgh\u00E9\u4E2D\uD7FF",
+			"\u5800\u8000abcdef" // high bits trigger (or & 0xD800) == 0xD800 false-positive fallback cleanly
+		};
+		for (int i = 0; i < bmpSamples.length; i++) {
+			String sample = bmpSamples[i];
+			CodePointCharStream cs = CodePointCharStream.fromString(sample, "bmp-" + i, false);
+			assertEquals(sample.length(), cs.size());
+			assertEquals(sample, cs.getText(org.antlr.v4.runtime.misc.Interval.of(0, sample.length() - 1)));
+		}
+		CodePointCharStream jdk8Supp = CodePointCharStream.fromString("abcdefgh\uD83D\uDE00z", "jdk8-supp", false);
+		assertEquals(10, jdk8Supp.size());
+		assertEquals(0x1F600, jdk8Supp.LA(9));
+
+		// 2. DFAState fast-skip flags, idempotent markStaticLexerStart, and @NotNull asciiEdges boundaries
+		final org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState> wideEmpty =
+			new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(0, Character.MAX_CODE_POINT);
+		final org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState> ctxEmpty =
+			new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(-1, 1);
+
+		ATN dfaAtn = buildRichLexerATN();
+		org.antlr.v4.runtime.atn.ATNConfigSet cfgA = new org.antlr.v4.runtime.atn.ATNConfigSet();
+		cfgA.add(org.antlr.v4.runtime.atn.ATNConfig.create(dfaAtn.ruleToStartState[0], 1, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL));
+		DFAState stateA = new DFAState(wideEmpty, ctxEmpty, cfgA);
+		assertFalse(stateA.isStaticLexerStart());
+		stateA.markStaticLexerStart();
+		assertTrue(stateA.isStaticLexerStart());
+		stateA.markStaticLexerStart(); // idempotent second call
+		assertTrue(stateA.isStaticLexerStart());
+
+		// Unpopulated lexer state holds EMPTY_FAST_EDGES (length 0); null target on unset slot is a no-op
+		assertEquals(null, stateA.getLexerTarget(IntStream.EOF));
+		assertEquals(null, stateA.getLexerTarget('a'));
+		assertEquals(null, stateA.getLexerTarget(200));
+		stateA.setTarget('a', null);
+		assertEquals(null, stateA.getLexerTarget('a'));
+
+		org.antlr.v4.runtime.atn.ATNConfigSet cfgB = new org.antlr.v4.runtime.atn.ATNConfigSet();
+		cfgB.add(org.antlr.v4.runtime.atn.ATNConfig.create(dfaAtn.ruleToStartState[1], 2, org.antlr.v4.runtime.atn.PredictionContext.EMPTY_FULL));
+		DFAState stateB = new DFAState(wideEmpty, ctxEmpty, cfgB);
+		stateA.setTarget('a', stateB);
+		assertEquals(stateB, stateA.getLexerTarget('a'));
+		assertEquals(null, stateA.getLexerTarget('b'));
+		stateA.setTarget('a', stateB); // fast-path repeat hit
+		stateA.setTarget('b', null);   // populated asciiEdges (prev.length != 0) with prev[symbol] == target == null
+
+		// 3. DFA.initStaticFastSkipLo + addState flag propagation (null s0, non-null s0, and putIfAbsent collisions)
+		DFA testDfa = new DFA(dfaAtn.modeToStartState.get(0), 0);
+		testDfa.initStaticFastSkipLo((1L << ' ') | (1L << '\t')); // s0 == null
+		assertEquals((1L << ' ') | (1L << '\t'), testDfa.getFastSkipLo());
+		DFAState dupNonStatic = new DFAState(wideEmpty, ctxEmpty, cfgB);
+		assertEquals(stateB, testDfa.addState(stateB));        // non-static + skip != 0
+		assertEquals(stateB, testDfa.addState(dupNonStatic));  // existing != null, incoming !isStaticLexerStart
+
+		DFA zeroSkipDfa = new DFA(dfaAtn.modeToStartState.get(0), 0);
+		zeroSkipDfa.initStaticFastSkipLo(0L);
+		DFAState zState = new DFAState(wideEmpty, ctxEmpty, cfgA);
+		zState.markStaticLexerStart();
+		DFAState zDup = new DFAState(wideEmpty, ctxEmpty, cfgA);
+		zDup.markStaticLexerStart();
+		assertEquals(zState, zeroSkipDfa.addState(zState));    // static + skip == 0
+		assertEquals(zState, zeroSkipDfa.addState(zDup));      // existing != null + skip == 0
+
+		testDfa.s0.set(stateA);
+		testDfa.initStaticFastSkipLo((1L << ' ') | (1L << '\t'));
+		assertTrue(stateA.hasFastSkipSpaceTabOnly());
+		assertFalse(stateA.hasFastSkipAny());
+		assertEquals(stateA, testDfa.addState(stateA));
+
+		DFAState dupStatic = new DFAState(wideEmpty, ctxEmpty, cfgA);
+		dupStatic.markStaticLexerStart();
+		assertEquals(stateA, testDfa.addState(dupStatic));     // existing != null, static + skip != 0
+		assertTrue(stateA.hasFastSkipSpaceTabOnly());
+
+		testDfa.initStaticFastSkipLo(((1L << ' ') | (1L << '\t')) | (1L << '\r'));
+		assertFalse(stateA.hasFastSkipSpaceTabOnly());
+		assertTrue(stateA.hasFastSkipAny());
+
+		testDfa.initStaticFastSkipLo(1L << ' ');
+		assertFalse(stateA.hasFastSkipSpaceTabOnly());
+		assertTrue(stateA.hasFastSkipAny());
+
+		testDfa.initStaticFastSkipLo(0L);
+		assertFalse(stateA.hasFastSkipSpaceTabOnly());
+		assertFalse(stateA.hasFastSkipAny());
+
+		// Cover non-lexer EMPTY_FAST_EDGES getLexerTarget fallthrough and getActiveAsciiSelfLoopSnapshot states
+		DFAState nonLexerState = new DFAState(new org.antlr.v4.runtime.dfa.EmptyEdgeMap<DFAState>(-1, 10), ctxEmpty, cfgA);
+		assertEquals(null, nonLexerState.getLexerTarget('a'));
+		assertEquals(null, stateA.getActiveAsciiSelfLoopSnapshot());
+		stateA.initStaticAsciiSelfLoop(1L << 'a', 0L, false);
+		assertEquals(null, stateA.getActiveAsciiSelfLoopSnapshot());
+		stateA.setTarget('a', stateA);
+		assertNotNull(stateA.getActiveAsciiSelfLoopSnapshot());
+
+		// 4. execString Grammar 1: WS : [ \t]+ -> skip ; NL : '\r'? '\n' ; ID : [a-z\u4e00-\u9fff]+ ;
+		// Exercises hasFastSkipSpaceTabOnly() with ' ', '\t', non-ws ASCII, '\r', '\u4e2d', EOF, and !isDefaultSkipEligible()
+		final ATN spaceTabAtn = new ATN(ATNType.LEXER, 3);
+		TokensStartState stStart = new TokensStartState(); stStart.ruleIndex = -1; spaceTabAtn.addState(stStart);
+		RuleStartState stWsS = new RuleStartState(); stWsS.ruleIndex = 0; RuleStopState stWsE = new RuleStopState(); stWsE.ruleIndex = 0; stWsS.stopState = stWsE;
+		BasicState stWsL = new BasicState(); stWsL.ruleIndex = 0;
+		RuleStartState stNlS = new RuleStartState(); stNlS.ruleIndex = 1; RuleStopState stNlE = new RuleStopState(); stNlE.ruleIndex = 1; stNlS.stopState = stNlE;
+		BasicState stNlOpt = new BasicState(); stNlOpt.ruleIndex = 1;
+		RuleStartState stIdS = new RuleStartState(); stIdS.ruleIndex = 2; RuleStopState stIdE = new RuleStopState(); stIdE.ruleIndex = 2; stIdS.stopState = stIdE;
+		BasicState stIdL = new BasicState(); stIdL.ruleIndex = 2;
+		spaceTabAtn.addState(stWsS); spaceTabAtn.addState(stWsL); spaceTabAtn.addState(stWsE);
+		spaceTabAtn.addState(stNlS); spaceTabAtn.addState(stNlOpt); spaceTabAtn.addState(stNlE);
+		spaceTabAtn.addState(stIdS); spaceTabAtn.addState(stIdL); spaceTabAtn.addState(stIdE);
+		IntervalSet stWsSet = IntervalSet.of(' '); stWsSet.add('\t');
+		stWsS.addTransition(new SetTransition(stWsL, stWsSet));
+		stWsL.addTransition(new SetTransition(stWsL, stWsSet));
+		stWsL.addTransition(new ActionTransition(stWsE, 0, 0, false));
+		stNlS.addTransition(new AtomTransition(stNlOpt, '\r'));
+		stNlS.addTransition(new EpsilonTransition(stNlOpt));
+		stNlOpt.addTransition(new AtomTransition(stNlE, '\n'));
+		IntervalSet stIdSet = IntervalSet.of('a', 'z'); stIdSet.add('\u4e00', '\u9fff');
+		stIdS.addTransition(new SetTransition(stIdL, stIdSet));
+		stIdL.addTransition(new SetTransition(stIdL, stIdSet));
+		stIdL.addTransition(new EpsilonTransition(stIdE));
+		stStart.addTransition(new EpsilonTransition(stWsS));
+		stStart.addTransition(new EpsilonTransition(stNlS));
+		stStart.addTransition(new EpsilonTransition(stIdS));
+		spaceTabAtn.ruleToStartState = new RuleStartState[] { stWsS, stNlS, stIdS };
+		spaceTabAtn.ruleToStopState = new RuleStopState[] { stWsE, stNlE, stIdE };
+		spaceTabAtn.ruleToTokenType = new int[] { 1, 2, 3 };
+		spaceTabAtn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		spaceTabAtn.defineMode("DEFAULT_MODE", stStart);
+		spaceTabAtn.clearDFA();
+
+		Lexer spaceTabLex = new Lexer(CharStreams.fromString("  \ta \t  b \t\r\n  \t\u4e2d\t c  \t")) {
+			{ _interp = new LexerATNSimulator(this, spaceTabAtn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "NL", "ID" }; }
+			@Override public String getGrammarFileName() { return "SpaceTab.g4"; }
+			@Override public ATN getATN() { return spaceTabAtn; }
+		};
+		assertEquals("a", spaceTabLex.nextToken().getText());
+		DFAState spaceTabDs0 = spaceTabAtn.modeToDFA[0].s0.get();
+		assertNotNull(spaceTabDs0);
+		assertTrue(spaceTabDs0.hasFastSkipSpaceTabOnly());
+		assertFalse(spaceTabDs0.hasFastSkipAny());
+		assertEquals("b", spaceTabLex.nextToken().getText());
+		assertEquals("\r\n", spaceTabLex.nextToken().getText());
+		assertEquals("\u4e2d", spaceTabLex.nextToken().getText());
+		assertEquals("c", spaceTabLex.nextToken().getText());
+		assertEquals(Token.EOF, spaceTabLex.nextToken().getType());
+		assertEquals(Token.EOF, spaceTabLex.nextToken().getType());
+
+		Lexer spaceTabNoSkip = new Lexer(CharStreams.fromString("\t  a")) {
+			{ _interp = new LexerATNSimulator(this, spaceTabAtn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "NL", "ID" }; }
+			@Override public String getGrammarFileName() { return "SpaceTabNoSkip.g4"; }
+			@Override public ATN getATN() { return spaceTabAtn; }
+			@Override public void skip() { super.skip(); }
+		};
+		assertEquals("a", spaceTabNoSkip.nextToken().getText());
+
+		// 5. execString Grammar 2: WS : [ \t\r\n]+ -> skip ; BANG : '!' ; ID : [a-z\u4e00-\u9fff]+ ;
+		// Exercises hasFastSkipAny() + skipLeadingWhitespace() with EOF, '>= 64', '< 64 non-skip !', '\n', '\r', '\u4e2d', trailing WS, and !isDefaultSkipEligible()
+		final ATN anySkipAtn = new ATN(ATNType.LEXER, 3);
+		TokensStartState anyStart = new TokensStartState(); anyStart.ruleIndex = -1; anySkipAtn.addState(anyStart);
+		RuleStartState anyWsS = new RuleStartState(); anyWsS.ruleIndex = 0; RuleStopState anyWsE = new RuleStopState(); anyWsE.ruleIndex = 0; anyWsS.stopState = anyWsE;
+		BasicState anyWsL = new BasicState(); anyWsL.ruleIndex = 0;
+		RuleStartState anyBangS = new RuleStartState(); anyBangS.ruleIndex = 1; RuleStopState anyBangE = new RuleStopState(); anyBangE.ruleIndex = 1; anyBangS.stopState = anyBangE;
+		RuleStartState anyIdS = new RuleStartState(); anyIdS.ruleIndex = 2; RuleStopState anyIdE = new RuleStopState(); anyIdE.ruleIndex = 2; anyIdS.stopState = anyIdE;
+		BasicState anyIdL = new BasicState(); anyIdL.ruleIndex = 2;
+		anySkipAtn.addState(anyWsS); anySkipAtn.addState(anyWsL); anySkipAtn.addState(anyWsE);
+		anySkipAtn.addState(anyBangS); anySkipAtn.addState(anyBangE);
+		anySkipAtn.addState(anyIdS); anySkipAtn.addState(anyIdL); anySkipAtn.addState(anyIdE);
+		IntervalSet anyWsSet = IntervalSet.of(' '); anyWsSet.add('\t'); anyWsSet.add('\r'); anyWsSet.add('\n');
+		anyWsS.addTransition(new SetTransition(anyWsL, anyWsSet));
+		anyWsL.addTransition(new SetTransition(anyWsL, anyWsSet));
+		anyWsL.addTransition(new ActionTransition(anyWsE, 0, 0, false));
+		anyBangS.addTransition(new AtomTransition(anyBangE, '!'));
+		anyIdS.addTransition(new SetTransition(anyIdL, stIdSet));
+		anyIdL.addTransition(new SetTransition(anyIdL, stIdSet));
+		anyIdL.addTransition(new EpsilonTransition(anyIdE));
+		anyStart.addTransition(new EpsilonTransition(anyWsS));
+		anyStart.addTransition(new EpsilonTransition(anyBangS));
+		anyStart.addTransition(new EpsilonTransition(anyIdS));
+		anySkipAtn.ruleToStartState = new RuleStartState[] { anyWsS, anyBangS, anyIdS };
+		anySkipAtn.ruleToStopState = new RuleStopState[] { anyWsE, anyBangE, anyIdE };
+		anySkipAtn.ruleToTokenType = new int[] { 1, 2, 3 };
+		anySkipAtn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+		anySkipAtn.defineMode("DEFAULT_MODE", anyStart);
+		anySkipAtn.clearDFA();
+
+		Lexer anyLex = new Lexer(CharStreams.fromString("!\n  a \n!b\n\r\nc\n\u4e2d\n ")) {
+			{ _interp = new LexerATNSimulator(this, anySkipAtn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "BANG", "ID" }; }
+			@Override public String getGrammarFileName() { return "AnySkip.g4"; }
+			@Override public ATN getATN() { return anySkipAtn; }
+		};
+		assertEquals("!", anyLex.nextToken().getText());
+		DFAState anyDs0 = anySkipAtn.modeToDFA[0].s0.get();
+		assertNotNull(anyDs0);
+		assertFalse(anyDs0.hasFastSkipSpaceTabOnly());
+		assertTrue(anyDs0.hasFastSkipAny());
+		Token aTok = anyLex.nextToken();
+		assertEquals("a", aTok.getText());
+		assertEquals(2, aTok.getLine());
+		assertEquals(2, aTok.getCharPositionInLine());
+		Token bangTok = anyLex.nextToken();
+		assertEquals("!", bangTok.getText());
+		assertEquals(3, bangTok.getLine());
+		assertEquals(0, bangTok.getCharPositionInLine());
+		assertEquals("b", anyLex.nextToken().getText());
+		Token cTok = anyLex.nextToken();
+		assertEquals("c", cTok.getText());
+		assertEquals(5, cTok.getLine());
+		assertEquals("\u4e2d", anyLex.nextToken().getText());
+		assertEquals(Token.EOF, anyLex.nextToken().getType());
+		assertEquals(Token.EOF, anyLex.nextToken().getType());
+		anyLex.setInputStream(CharStreams.fromString(""));
+		assertEquals(Token.EOF, anyLex.nextToken().getType());
+
+		Lexer anyNoSkip = new Lexer(CharStreams.fromString(" a")) {
+			{ _interp = new LexerATNSimulator(this, anySkipAtn); }
+			@Override public String[] getRuleNames() { return new String[] { "WS", "BANG", "ID" }; }
+			@Override public String getGrammarFileName() { return "AnyNoSkip.g4"; }
+			@Override public ATN getATN() { return anySkipAtn; }
+			@Override public void skip() { super.skip(); }
+		};
+		assertEquals("a", anyNoSkip.nextToken().getText());
 	}
 }

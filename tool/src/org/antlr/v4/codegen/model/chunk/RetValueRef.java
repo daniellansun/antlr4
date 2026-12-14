@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing a rule return value attribute. */
 public class RetValueRef extends ActionChunk {
 	public String name;
 

@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing a rule parameter argument in target code. */
 public class ArgRef extends LocalRef {
 	public ArgRef(StructDecl ctx, String name) {
 		super(ctx, name);

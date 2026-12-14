@@ -9,7 +9,7 @@ package org.antlr.v4.tool;
 import org.antlr.v4.Tool;
 import org.stringtemplate.v4.ST;
 
-/** */
+/** Default {@link ANTLRToolListener} reporting tool messages to stdout/stderr. */
 public class DefaultToolListener implements ANTLRToolListener {
 	public Tool tool;
 

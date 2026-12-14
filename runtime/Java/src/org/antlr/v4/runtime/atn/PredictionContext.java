@@ -19,6 +19,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentMap;
 
+/**
+ * Immutable structural DAG node representing a parser invocation call stack
+ * (or set of merged call stacks) for SLL and LL ATN prediction.
+ */
 public abstract class PredictionContext {
 	@NotNull
 	public static final PredictionContext EMPTY_LOCAL = EmptyPredictionContext.LOCAL_CONTEXT;
@@ -51,21 +55,25 @@ public abstract class PredictionContext {
 	 *  }
 	 * </pre>
 	 */
-	private final int cachedHashCode;
+	final int cachedHashCode;
 
 	protected PredictionContext(int cachedHashCode) {
 		this.cachedHashCode = cachedHashCode;
 	}
 
 	protected static int calculateEmptyHashCode() {
-		int hash = MurmurHash.initialize(INITIAL_HASH);
-		hash = MurmurHash.finish(hash, 0);
+		int hash = INITIAL_HASH;
+		hash ^= (hash >>> 16);
+		hash *= 0x85EBCA6B;
+		hash ^= (hash >>> 13);
+		hash *= 0xC2B2AE35;
+		hash ^= (hash >>> 16);
 		return hash;
 	}
 
 	protected static int calculateHashCode(PredictionContext parent, int returnState) {
 		// Bit-identical inlined 2-word MurmurHash3 matching MurmurHash.initialize(1) -> update(parent) -> update(returnState) -> finish(2).
-		int k1 = (parent != null ? parent.hashCode() : 0) * 0xCC9E2D51;
+		int k1 = (parent != null ? parent.cachedHashCode : 0) * 0xCC9E2D51;
 		k1 = Integer.rotateLeft(k1, 15) * 0x1B873593;
 		int hash = Integer.rotateLeft(INITIAL_HASH ^ k1, 13) * 5 + 0xE6546B64;
 
@@ -88,8 +96,8 @@ public abstract class PredictionContext {
 
 	static int calculateHashCodePair(PredictionContext p0, int r0, PredictionContext p1, int r1) {
 		int hash = MurmurHash.initialize(INITIAL_HASH);
-		hash = MurmurHash.update(hash, p0 != null ? p0.hashCode() : 0);
-		hash = MurmurHash.update(hash, p1 != null ? p1.hashCode() : 0);
+		hash = MurmurHash.update(hash, p0 != null ? p0.cachedHashCode : 0);
+		hash = MurmurHash.update(hash, p1 != null ? p1.cachedHashCode : 0);
 		hash = MurmurHash.update(hash, r0);
 		hash = MurmurHash.update(hash, r1);
 		return MurmurHash.finish(hash, 4);
@@ -100,7 +108,7 @@ public abstract class PredictionContext {
 
 		for (int i = 0; i < count; i++) {
 			PredictionContext p = parents[i];
-			hash = MurmurHash.update(hash, p != null ? p.hashCode() : 0);
+			hash = MurmurHash.update(hash, p != null ? p.cachedHashCode : 0);
 		}
 
 		for (int i = 0; i < count; i++) {
@@ -393,6 +401,7 @@ public abstract class PredictionContext {
 		final PredictionContext sp = single.parent;
 		final int[] rs = arr.returnStates;
 		final PredictionContext[] aps = arr.parents;
+		final int len = rs.length;
 		final int idx = ArrayPredictionContext.findReturnState(rs, r);
 		if (idx >= 0) {
 			PredictionContext ap = aps[idx];
@@ -402,10 +411,9 @@ public abstract class PredictionContext {
 			}
 			PredictionContext[] nextParents = aps.clone();
 			nextParents[idx] = merged;
-			return contextCache.getAsCachedArray(nextParents, rs, nextParents.length);
+			return contextCache.getAsCachedArray(nextParents, rs, len);
 		}
-		final int ins = -(idx + 1);
-		final int len = rs.length;
+		final int ins = ~idx;
 		final PredictionContext[] nextParents = new PredictionContext[len + 1];
 		final int[] nextStates = new int[len + 1];
 		if (len <= 4) {
@@ -421,16 +429,12 @@ public abstract class PredictionContext {
 			}
 		}
 		else {
-			if (ins > 0) {
-				System.arraycopy(aps, 0, nextParents, 0, ins);
-				System.arraycopy(rs, 0, nextStates, 0, ins);
-			}
+			System.arraycopy(aps, 0, nextParents, 0, ins);
+			System.arraycopy(rs, 0, nextStates, 0, ins);
 			nextParents[ins] = sp;
 			nextStates[ins] = r;
-			if (ins < len) {
-				System.arraycopy(aps, ins, nextParents, ins + 1, len - ins);
-				System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
-			}
+			System.arraycopy(aps, ins, nextParents, ins + 1, len - ins);
+			System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
 		}
 		return contextCache.getAsCachedArray(nextParents, nextStates, len + 1);
 	}

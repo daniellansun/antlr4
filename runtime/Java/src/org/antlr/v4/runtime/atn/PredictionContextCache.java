@@ -255,14 +255,14 @@ public class PredictionContextCache {
 		PredictionContext getOrAdd(PredictionContext ctx) {
 			final PredictionContext[] t = table;
 			final int mask = t.length - 1;
-			final int h = ctx.hashCode();
+			final int h = ctx.cachedHashCode;
 			int slot = mix(h) & mask;
 			while (true) {
 				PredictionContext existing = t[slot];
 				if (existing == null) {
 					return insertAt(t, slot, ctx);
 				}
-				if (existing == ctx || (existing.hashCode() == h && existing.equals(ctx))) {
+				if (existing == ctx || (existing.cachedHashCode == h && existing.equals(ctx))) {
 					return existing;
 				}
 				slot = (slot + 1) & mask;
@@ -289,11 +289,11 @@ public class PredictionContextCache {
 				if (existing == null) {
 					return insertAt(t, slot, new SingletonPredictionContext(parent, returnState, h));
 				}
-				if (existing.hashCode() == h && existing instanceof SingletonPredictionContext) {
+				if (existing.cachedHashCode == h && existing instanceof SingletonPredictionContext) {
 					SingletonPredictionContext spc = (SingletonPredictionContext) existing;
 					if (spc.returnState == returnState
 						&& (spc.parent == parent
-							|| (spc.parent.hashCode() == parent.hashCode() && spc.parent.equals(parent)))) {
+							|| (spc.parent.cachedHashCode == parent.cachedHashCode && spc.parent.equals(parent)))) {
 						return existing;
 					}
 				}
@@ -315,13 +315,13 @@ public class PredictionContextCache {
 					return insertAt(t, slot, new ArrayPredictionContext(
 						new PredictionContext[] { p0, p1 }, new int[] { r0, r1 }, h));
 				}
-				if (existing.hashCode() == h && existing instanceof ArrayPredictionContext) {
+				if (existing.cachedHashCode == h && existing instanceof ArrayPredictionContext) {
 					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
 					int[] rs = apc.returnStates;
 					if (rs.length == 2 && rs[0] == r0 && rs[1] == r1) {
 						PredictionContext[] ps = apc.parents;
-						if ((ps[0] == p0 || (ps[0].hashCode() == p0.hashCode() && ps[0].equals(p0)))
-							&& (ps[1] == p1 || (ps[1].hashCode() == p1.hashCode() && ps[1].equals(p1)))) {
+						if ((ps[0] == p0 || (ps[0].cachedHashCode == p0.cachedHashCode && ps[0].equals(p0)))
+							&& (ps[1] == p1 || (ps[1].cachedHashCode == p1.cachedHashCode && ps[1].equals(p1)))) {
 							return existing;
 						}
 					}
@@ -346,7 +346,7 @@ public class PredictionContextCache {
 					int[] r = count < returnStates.length ? Arrays.copyOf(returnStates, count) : returnStates;
 					return insertAt(t, slot, new ArrayPredictionContext(p, r, h));
 				}
-				if (existing.hashCode() == h && existing instanceof ArrayPredictionContext) {
+				if (existing.cachedHashCode == h && existing instanceof ArrayPredictionContext) {
 					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
 					if (apc.matchesParts(parents, returnStates, count)) {
 						return existing;
@@ -368,7 +368,7 @@ public class PredictionContextCache {
 			for (int i = 0; i < old.length; i++) {
 				PredictionContext ctx = old[i];
 				if (ctx != null) {
-					int slot = mix(ctx.hashCode()) & newMask;
+					int slot = mix(ctx.cachedHashCode) & newMask;
 					while (next[slot] != null) {
 						slot = (slot + 1) & newMask;
 					}
@@ -425,8 +425,8 @@ public class PredictionContextCache {
 		}
 
 		static int pairHash(PredictionContext x, PredictionContext y) {
-			int hx = x != null ? x.hashCode() : 0;
-			int hy = y != null ? y.hashCode() : 0;
+			int hx = x.cachedHashCode;
+			int hy = y.cachedHashCode;
 			return mix((hx ^ hy) + ((hx + hy) * 0x9E3779B9));
 		}
 

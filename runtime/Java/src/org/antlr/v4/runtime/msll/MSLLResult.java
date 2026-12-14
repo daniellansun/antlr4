@@ -35,7 +35,9 @@ public final class MSLLResult<V> {
 	private final int totalForks;
 	private final int arenaEventCount;
 	private final boolean truncated;
+	private final boolean inputExhausted;
 
+	/** Creates a non-truncated {@link MSLLResult} deriving {@code inputExhausted} from whether trees completed. */
 	public MSLLResult(@NotNull List<ParserRuleContext> trees,
 					  @NotNull List<V> values,
 					  @NotNull List<ConflictDeathTrace> conflictDeathTraces,
@@ -46,6 +48,7 @@ public final class MSLLResult<V> {
 		this(trees, values, conflictDeathTraces, maxActiveStacks, totalForks, arenaEventCount, false);
 	}
 
+	/** Creates an {@link MSLLResult} deriving {@code inputExhausted} from {@code !trees.isEmpty()}. */
 	public MSLLResult(@NotNull List<ParserRuleContext> trees,
 					  @NotNull List<V> values,
 					  @NotNull List<ConflictDeathTrace> conflictDeathTraces,
@@ -54,6 +57,20 @@ public final class MSLLResult<V> {
 					  int arenaEventCount,
 					  boolean truncated)
 	{
+		this(trees, values, conflictDeathTraces, maxActiveStacks, totalForks, arenaEventCount,
+			 truncated, !trees.isEmpty());
+	}
+
+	/** Creates an {@link MSLLResult} capturing parse trees, values, death traces, telemetry, and completion flags. */
+	public MSLLResult(@NotNull List<ParserRuleContext> trees,
+					  @NotNull List<V> values,
+					  @NotNull List<ConflictDeathTrace> conflictDeathTraces,
+					  int maxActiveStacks,
+					  int totalForks,
+					  int arenaEventCount,
+					  boolean truncated,
+					  boolean inputExhausted)
+	{
 		this.trees = Collections.unmodifiableList(trees);
 		this.values = Collections.unmodifiableList(values);
 		this.conflictDeathTraces = Collections.unmodifiableList(conflictDeathTraces);
@@ -61,6 +78,7 @@ public final class MSLLResult<V> {
 		this.totalForks = totalForks;
 		this.arenaEventCount = arenaEventCount;
 		this.truncated = truncated;
+		this.inputExhausted = inputExhausted;
 	}
 
 	/**
@@ -73,7 +91,15 @@ public final class MSLLResult<V> {
 	 * the grammar to contain an explicit {@code EOF} alternative.</p>
 	 */
 	public boolean isSuccess() {
-		return !truncated && !trees.isEmpty();
+		return !truncated && inputExhausted && !trees.isEmpty();
+	}
+
+	/**
+	 * Returns {@code true} iff parsing reached {@link org.antlr.v4.runtime.Token#EOF}
+	 * at the completion of the start rule.
+	 */
+	public boolean isInputExhausted() {
+		return inputExhausted;
 	}
 
 	/**

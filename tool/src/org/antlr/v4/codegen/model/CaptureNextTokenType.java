@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
 
-/** */
+/** Output model operation capturing {@code LA(1)} into a local prediction variable. */
 public class CaptureNextTokenType extends SrcOp {
 	public String varName;
 	public CaptureNextTokenType(OutputModelFactory factory, String varName) {

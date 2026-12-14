@@ -28,10 +28,15 @@ import org.antlr.v4.runtime.misc.Nullable;
  * <p>Everything else ({@code LT}, {@code getType}, {@code getText}, arbitrary
  * calls, assignments, increments, field reads, symbolic token names,
  * string/char literals, JLS &sect;3.3 backslashes, unterminated comments, or
- * deep nesting) returns {@code false}. Package-private; never exposed on any
- * {@code public} or {@code protected} API.</p>
+ * deep nesting) returns {@code false}.</p>
+ *
+ * <p>Exposes only {@link #isAllowListed(String)} publicly so the ANTLR4 Java
+ * code generator shares the exact same matcher without duplicating logic;
+ * exposes zero HPPC types on any {@code public} or {@code protected} API.</p>
+ *
+ * @since 4.13.2.21
  */
-final class PredicateAllowListMatcher {
+public final class PredicateAllowListMatcher {
 	private static final int MAX_DEPTH = 64;
 
 	private PredicateAllowListMatcher() {
@@ -40,8 +45,12 @@ final class PredicateAllowListMatcher {
 	/**
 	 * Returns {@code true} iff {@code predicateText} matches the closed
 	 * deduplication allow-list and nothing else.
+	 *
+	 * @param predicateText Java semantic predicate source fragment (with or
+	 *                      without enclosing {@code {...}?} / {@code {...}})
+	 * @return {@code true} if safe for cross-stage deduplication
 	 */
-	static boolean isAllowListed(@Nullable String predicateText) {
+	public static boolean isAllowListed(@Nullable String predicateText) {
 		if (predicateText == null) {
 			return false;
 		}

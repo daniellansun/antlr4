@@ -12,7 +12,7 @@ import org.antlr.v4.runtime.misc.IntervalSet;
 
 import java.util.Iterator;
 
-/** */
+/** Character and literal unescaping utilities for ANTLR grammar processing. */
 public class CharSupport {
 	/** When converting ANTLR char and string literals, here is the
 	 *  value set of escape chars.

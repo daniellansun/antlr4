@@ -247,4 +247,150 @@ public class TestEpsilonClosureReuse {
 		atn.addState(stop);
 		return stop;
 	}
+
+	@Test
+	public void testReturnTrackerLifecycleOverflowAndEpochOptimizeIdempotence() {
+		// 1. Two-wave repeated BFS return state triggers returnTracker != null, plus dirty unbind() and isOversized()
+		ATN atn = new ATN(ATNType.PARSER, 4);
+		RuleStartState outerStart = ruleStart(atn, 0);
+		RuleStopState outerStop = outerStart.stopState;
+		atn.addState(outerStop);
+		RuleStartState innerStart = ruleStart(atn, 1);
+		RuleStopState innerStop = innerStart.stopState;
+		atn.addState(innerStop);
+
+		BasicState afterCallA = new BasicState();
+		afterCallA.ruleIndex = 0;
+		BasicState afterCallB = new BasicState();
+		afterCallB.ruleIndex = 0;
+		BasicState midA = new BasicState();
+		midA.ruleIndex = 0;
+		BasicState midB = new BasicState();
+		midB.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { afterCallA, afterCallB, midA, midB }) {
+			atn.addState(st);
+		}
+		outerStart.addTransition(new EpsilonTransition(midA));
+		midA.addTransition(new RuleTransition(innerStart, 1, afterCallA));
+		afterCallA.addTransition(new AtomTransition(outerStop, 1));
+		midB.addTransition(new RuleTransition(innerStart, 1, afterCallB));
+		afterCallB.addTransition(new AtomTransition(outerStop, 2));
+		// Recursive return: innerStop -> outer rule -> inner rule again with shared returnState afterCallA/B
+		innerStart.addTransition(new EpsilonTransition(innerStop));
+		outerStart.addTransition(new RuleTransition(outerStart, 1, afterCallA));
+		atn.ruleToStartState = new RuleStartState[] { outerStart, innerStart };
+		atn.ruleToStopState = new RuleStopState[] { outerStop, innerStop };
+
+		ParserATNSimulator sim = new ParserATNSimulator(atn);
+		EpsilonClosure ec = sim.epsilonClosure();
+
+		// Force FreshReturnTracker path directly across waves via repeated return state, then exercise reset/clearAndTrim/isOversized/unbind
+		ATNConfigSet src = new ATNConfigSet();
+		PredictionContext p1 = PredictionContextCache.UNCACHED.getChild(PredictionContext.EMPTY_FULL, afterCallA.stateNumber);
+		PredictionContext p2 = PredictionContextCache.UNCACHED.getChild(p1, afterCallB.stateNumber);
+		src.add(ATNConfig.create(innerStop, 1, p2));
+		src.add(ATNConfig.create(innerStop, 2, p1));
+		ATNConfigSet out = new ATNConfigSet();
+		ec.close(src, out, false, true, PredictionContextCache.UNCACHED, false);
+
+		// Directly exercise FreshReturnTracker + returnTracker hooks across dirty unbind & closeStartTransitions
+		EpsilonClosureColdOps.FreshReturnTracker tracker = new EpsilonClosureColdOps.FreshReturnTracker();
+		ec.returnTracker = tracker;
+		assertFalse(ec.isOversized(4096));
+		tracker.depthTable.put(p1, 1);
+		tracker.depthTable.stamp = -1; // next stamp == 0 triggers rollover Arrays.fill(stamps, 0) + next = 1
+		tracker.depthTable.put(p1, 2);
+		tracker.depthTable.clearAndTrim();
+		assertEquals(1, tracker.depthTable.stamp);
+		// Populate > DEFAULT_SPARSE_TRACK (16) entries so canSparseClear == false, then set stamp = -1 to hit dense clearAndTrim rollover (L522-524)
+		for (int k = 0; k < 24; k++) {
+			PredictionContext c = PredictionContextCache.UNCACHED.getChild(PredictionContext.EMPTY_FULL, 100 + k);
+			tracker.depthTable.put(c, k);
+		}
+		tracker.depthTable.stamp = -1;
+		assertTrue(ec.isOversized(8));
+		tracker.depthTable.clearAndTrim();
+		assertEquals(1, tracker.depthTable.stamp);
+
+		// Trigger BfsClosureWorklist bufferB isOversized while bufferA is small
+		BfsClosureWorklist wl = new BfsClosureWorklist();
+		ATNConfigSet cur = wl.prepareFirstNext(4);
+		cur.add(ATNConfig.create(afterCallA, 1, PredictionContext.EMPTY_LOCAL));
+		ATNConfigSet next = wl.swapNext(true, 4);
+		for (int i = 0; i < 20; i++) {
+			next.add(ATNConfig.create(afterCallA, i + 1, PredictionContext.EMPTY_LOCAL));
+		}
+		assertTrue(wl.isOversized(4));
+		wl.clearBuffers();
+
+		// Exercise unbind() when inClose == true and returnTracker != null
+		ec.inClose = true;
+		ec.unbind();
+		assertFalse(ec.inClose);
+		ec.rebind(sim);
+
+		// Exercise closeStartTransitions reset & cleanup when returnTracker != null
+		BasicBlockStartState dec = new BasicBlockStartState();
+		dec.ruleIndex = 0;
+		atn.addState(dec);
+		dec.addTransition(new AtomTransition(outerStop, 1));
+		atn.defineDecisionState(dec);
+		ec.closeStartTransitions(dec, PredictionContext.EMPTY_FULL, out, false, PredictionContextCache.UNCACHED, false, null);
+		assertFalse(out.isEmpty());
+
+		// 2. ATNConfigSet.optimizeConfigs idempotence
+		int countBeforeOpt = out.size();
+		out.optimizeConfigs(sim);
+		out.optimizeConfigs(sim);
+		assertEquals(countBeforeOpt, out.size());
+
+		// 3. applyNoPredPrecLoops hitting epsilon cycle guard threshold with a repeating loop state
+		ATN loopAtn = new ATN(ATNType.PARSER, 2);
+		RuleStartState ls = ruleStart(loopAtn, 0);
+		RuleStopState lstop = ls.stopState;
+		loopAtn.addState(lstop);
+		BasicState pl = new BasicState();
+		pl.ruleIndex = 0;
+		loopAtn.addState(pl);
+		pl.addTransition(new AtomTransition(lstop, 1));
+		loopAtn.ruleToStartState = new RuleStartState[] { ls };
+		loopAtn.ruleToStopState = new RuleStopState[] { lstop };
+		ParserATNSimulator lSim = new ParserATNSimulator(loopAtn);
+		EpsilonClosure lEc = lSim.epsilonClosure();
+		ATNConfigSet lOut = new ATNConfigSet();
+		lEc.curConfigs = lOut;
+		lEc.curBusy = lEc.retainedBusy();
+		lEc.curContextCache = PredictionContextCache.UNCACHED;
+		lEc.simulator = lSim;
+		lEc.curDirect = true;
+		lEc.inClose = true;
+		ATNConfig seed = ATNConfig.create(pl, 1, PredictionContext.EMPTY_LOCAL);
+		// Pre-populate visited intra-rule key so high epsHops triggers cycle skip branch in applyNoPredPrecLoops
+		assertTrue(lEc.addIntraRuleVisited(pl, PredictionContext.EMPTY_LOCAL, seed, 0, false));
+		EpsilonClosureColdOps.applyNoPredPrecLoops(
+			lEc, new ATNState[] { pl }, PredictionContext.EMPTY_LOCAL, seed, 0, EpsilonClosure.EPSILON_CYCLE_GUARD_THRESHOLD);
+		assertEquals(0, lOut.size());
+
+		// Exercise closeRareTransitionDirect default switch and duplicate non-epsilon EOF transition addDirectBusy false
+		Transition unknownTr = new Transition(lstop) {
+			@Override public int getSerializationType() { return 99; }
+			@Override public boolean isEpsilon() { return true; }
+			@Override public boolean matches(int sym, int min, int max) { return false; }
+		};
+		EpsilonClosureColdOps.closeRareTransitionDirect(
+			lEc, PredictionContext.EMPTY_LOCAL, seed, unknownTr, 99, false, 0, false);
+		assertEquals(0, lOut.size());
+
+		AtomTransition eofAtom = new AtomTransition(lstop, org.antlr.v4.runtime.Token.EOF);
+		lEc.curTreatEofAsEpsilon = true;
+		EpsilonClosureColdOps.closeRareTransitionDirect(
+			lEc, PredictionContext.EMPTY_LOCAL, seed, eofAtom, Transition.ATOM, false, 0, false);
+		assertEquals(1, lOut.size());
+		EpsilonClosureColdOps.closeRareTransitionDirect(
+			lEc, PredictionContext.EMPTY_LOCAL, seed, eofAtom, Transition.ATOM, false, 0, false);
+		assertEquals(1, lOut.size());
+		lEc.curTreatEofAsEpsilon = false;
+		lEc.inClose = false;
+		lEc.unbind();
+	}
 }

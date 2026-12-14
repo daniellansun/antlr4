@@ -22,7 +22,7 @@ import java.io.InputStreamReader;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** */
+/** Parses {@code .tokens} vocabulary files imported via {@code tokenVocab}. */
 public class TokenVocabParser {
 	protected final Grammar g;
 

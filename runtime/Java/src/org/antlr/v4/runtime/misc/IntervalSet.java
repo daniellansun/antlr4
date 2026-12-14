@@ -12,9 +12,7 @@ import org.antlr.v4.runtime.VocabularyImpl;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Set;
 
 /**
@@ -467,6 +465,10 @@ public class IntervalSet implements IntSet {
 			}
 			return false;
 		}
+		return containsIntervals(el);
+	}
+
+	private boolean containsIntervals(int el) {
 		final List<Interval> ivals = intervals;
 		final int n = ivals.size();
 		// PERF: FIRST/FOLLOW sets used by DefaultErrorStrategy.sync and

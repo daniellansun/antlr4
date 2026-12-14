@@ -137,14 +137,40 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			&& (line & ~0xFFFFF) == 0
 			&& (charPos & ~0xFFF) == 0;
 		if (!canPack) {
-			CommonToken ct = new CommonToken(sourcePair, type, channel, start, stop, line, charPos);
-			ct.index = size;
-			if (textOverride != null) {
-				ct.text = textOverride;
-			}
-			appendFast(ct);
+			appendUnpackable(sourcePair, type, channel, start, stop, line, charPos, textOverride);
 			return;
 		}
+		int off = curOffset;
+		byte[] deltaChunk = curDeltaChunk;
+		int pIdx = packedSize;
+		int pOff = pIdx & PACKED_MASK;
+		if (off < CHUNK_SIZE && deltaChunk != null && pOff != 0) {
+			modCount++;
+			deltaChunk[off] = (byte) (pIdx - curChunkPackedBase);
+			curPackedA[pOff] = (((long) start) << 32) | (((long) (type + 1)) << 16) | (channel & 0xFFFFL);
+			curPackedB[pOff] = (((long) stop) << 32) | (((long) line) << 12) | (charPos & 0xFFFL);
+			packedSize = pIdx + 1;
+			curOffset = off + 1;
+			size++;
+			return;
+		}
+		appendPackedBoundary(sourcePair, type, channel, start, stop, line, charPos);
+	}
+
+	private void appendUnpackable(Tuple2<? extends TokenSource, CharStream> sourcePair,
+								  int type, int channel, int start, int stop,
+								  int line, int charPos, String textOverride) {
+		CommonToken ct = new CommonToken(sourcePair, type, channel, start, stop, line, charPos);
+		ct.index = size;
+		if (textOverride != null) {
+			ct.text = textOverride;
+		}
+		appendFast(ct);
+	}
+
+	private void appendPackedBoundary(Tuple2<? extends TokenSource, CharStream> sourcePair,
+									  int type, int channel, int start, int stop,
+									  int line, int charPos) {
 		if (!packedMode) {
 			packedMode = true;
 			packedSource = sourcePair;
@@ -168,10 +194,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			base = curChunkPackedBase;
 		}
 		int pOff = pIdx & PACKED_MASK;
-		long[] mA = curPackedA;
-		if (pOff == 0) {
-			mA = advancePackedPage(pIdx >>> PACKED_SHIFT);
-		}
+		long[] mA = (pOff == 0) ? advancePackedPage(pIdx >>> PACKED_SHIFT) : curPackedA;
 		deltaChunk[off] = (byte) (pIdx - base);
 		mA[pOff] = (((long) start) << 32) | (((long) (type + 1)) << 16) | (channel & 0xFFFFL);
 		curPackedB[pOff] = (((long) stop) << 32) | (((long) line) << 12) | (charPos & 0xFFFL);

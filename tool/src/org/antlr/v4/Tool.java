@@ -64,6 +64,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+/**
+ * Command-line entry point and compilation pipeline orchestrator for ANTLR 4
+ * grammar parsing, semantic/static analysis, ATN generation, and target code
+ * generation.
+ */
 public class Tool {
 	public static final String VERSION;
 	static {
@@ -626,7 +631,7 @@ public class Tool {
 
 	/**
 	 * Try current dir then dir of g then lib dir
-	 * @param g
+	 * @param g The parent grammar requesting the import.
 	 * @param nameNode The node associated with the imported grammar name.
 	 */
 	public Grammar loadImportedGrammar(Grammar g, GrammarAST nameNode) throws IOException {

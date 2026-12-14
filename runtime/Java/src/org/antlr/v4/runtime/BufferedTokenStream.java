@@ -105,8 +105,8 @@ public class BufferedTokenStream implements TokenStream {
 	/** Batch size used when draining to EOF on overflow lookahead or {@link #fill()}. */
 	static final int OVERFLOW_FETCH_BATCH = 1000;
 
-	/** Exact base-class gate so subclasses overriding LT/LB/adjustSeekIndex stay on object paths. */
-	private final boolean isBaseBufferedStream = getClass() == BufferedTokenStream.class;
+	/** Subclass compatibility policy resolved once per instance via {@link TokenStreamCursor}. */
+	final byte cursorMode = TokenStreamCursor.resolveMode(this);
 
 	/** Visible for same-package tests. */
 	final Token cachedLT1() {
@@ -197,59 +197,11 @@ public class BufferedTokenStream implements TokenStream {
 		if (index < 0) {
 			throw new IllegalArgumentException("cannot seek to negative index " + index);
 		}
-		if (isBaseBufferedStream && tokens == fastTokens) {
-			final TokenList list = fastTokens;
-			if (p == -1) {
-				syncForLA(0);
-				p = 0;
-				cachedLTMinus1 = null;
-				cachedLT1 = null;
-			}
-			int target = index;
-			int sz = list.size;
-			if (target >= sz) {
-				syncForLA(target);
-				sz = list.size;
-				if (sz == 0) {
-					throw new IllegalStateException("seek on an empty token stream");
-				}
-				if (target >= sz) {
-					target = sz - 1;
-				}
-			}
-			if (p == target) {
-				return;
-			}
-			p = target;
-			cachedLTMinus1 = null;
-			cachedLT1 = null;
+		if (cursorMode == TokenStreamCursor.MODE_BUFFERED_BASE && tokens == fastTokens) {
+			TokenStreamCursor.seekBufferedBase(this, index);
 			return;
 		}
-        lazyInit();
-		// Inside the fetched buffer this is one compare plus adjustSeekIndex.
-		// adaptivePredict rewinds stay on that path. Past the buffer, sync
-		// until EOF and clamp so index() lands on EOF and LA(1) is EOF.
-		int target = index;
-		final int sz = tokenCount();
-		if (target >= sz) {
-			sync(target);
-			int newSz = tokenCount();
-			if (newSz == 0) {
-				throw new IllegalStateException("seek on an empty token stream");
-			}
-			if (target >= newSz) {
-				target = newSz - 1;
-			}
-		}
-		int adjusted = adjustSeekIndex(target);
-		if (p == adjusted) {
-			// Already at the target: preserve an existing cachedLT1 on no-consume
-			// adaptivePredict rewinds without materializing if cachedLT1 is null.
-			return;
-		}
-        p = adjusted;
-		cachedLTMinus1 = null;
-		cachedLT1 = null;
+		TokenStreamCursor.seekLegacy(this, index);
     }
 
     @Override
@@ -264,48 +216,9 @@ public class BufferedTokenStream implements TokenStream {
 			}
 		}
 		else {
-			boolean skipEofCheck;
-			if (p >= 0) {
-				int sz = tokenCount();
-				if (fetchedEOF) {
-					// the last token in tokens is EOF. skip check if p indexes any
-					// fetched token except the last.
-					skipEofCheck = p < sz - 1;
-				}
-				else {
-					// no EOF token in tokens. skip check if p indexes a fetched token.
-					skipEofCheck = p < sz;
-				}
-			}
-			else {
-				// not yet initialized
-				skipEofCheck = false;
-			}
-
-			if (!skipEofCheck && LA(1) == EOF) {
-				throw new IllegalStateException("cannot consume EOF");
-			}
-			if (p >= 0 && p < tokenCount()) {
-				current = tokenAt(p);
-			}
+			current = TokenStreamCursor.prepareConsumeUncached(this);
 		}
-
-		if (sync(p + 1)) {
-			p = adjustSeekIndex(p + 1);
-			// Refresh LT(1) and LT(-1) caches for the new cursor.
-			if (p >= 0 && p < tokenCount()) {
-				cachedLTMinus1 = current;
-				cachedLT1 = tokenAt(p);
-			}
-			else {
-				cachedLTMinus1 = null;
-				cachedLT1 = null;
-			}
-		}
-		else {
-			cachedLTMinus1 = null;
-			cachedLT1 = null;
-		}
+		TokenStreamCursor.advanceAfterConsume(this, current);
     }
 
     /** Make sure index {@code i} in tokens has a token.
@@ -344,16 +257,7 @@ public class BufferedTokenStream implements TokenStream {
 	}
 
 	final int fetchForLA(int n) {
-		if (fetchedEOF) {
-			return 0;
-		}
-		if (tokens == fastTokens) {
-			final TokenSource src = tokenSource;
-			if (src instanceof Lexer && ((Lexer) src).isDirectPackedTokenEligible()) {
-				return fetchPacked(n, (Lexer) src, fastTokens, isDiscardOffChannelActive(), offChannelKeepChannel());
-			}
-		}
-		return fetch(n);
+		return TokenStreamCursor.fetchBatch(this, n, true);
 	}
 
     /** Hook overridden by {@link CommonTokenStream} when opt-in off-channel elision is enabled. */
@@ -370,80 +274,8 @@ public class BufferedTokenStream implements TokenStream {
 	 * @return The actual number of elements added to the buffer.
 	 */
     protected int fetch(int n) {
-		if (fetchedEOF) {
-			return 0;
-		}
-		if (tokens == fastTokens) {
-			final TokenList list = fastTokens;
-			final TokenSource src = tokenSource;
-			final boolean discardOff = isDiscardOffChannelActive();
-			final int keepCh = offChannelKeepChannel();
-			if ((n > 1 || list.packedMode) && src instanceof Lexer && ((Lexer) src).isDirectPackedTokenEligible()) {
-				return fetchPacked(n, (Lexer) src, list, discardOff, keepCh);
-			}
-			int nextIdx = list.size;
-			int added = 0;
-			while (added < n) {
-				Token t = src.nextToken();
-				int type;
-				int tokCh;
-				if (t.getClass() == CommonToken.class) {
-					CommonToken ct = (CommonToken) t;
-					type = ct.type;
-					tokCh = ct.channel;
-					if (discardOff && type != Token.EOF && tokCh != keepCh) {
-						continue;
-					}
-					ct.index = nextIdx++;
-				}
-				else {
-					type = t.getType();
-					if (discardOff && type != Token.EOF && t.getChannel() != keepCh) {
-						continue;
-					}
-					if (t instanceof WritableToken) {
-						((WritableToken) t).setTokenIndex(nextIdx);
-					}
-					nextIdx++;
-				}
-				list.appendFast(t);
-				added++;
-				if (type == Token.EOF) {
-					fetchedEOF = true;
-					return added;
-				}
-			}
-			return added;
-		}
-		return fetchSlow(n);
+		return TokenStreamCursor.fetchBatch(this, n, false);
     }
-
-	private int fetchPacked(int n, @NotNull Lexer lex, @NotNull TokenList list, boolean discardOff, int keepCh) {
-		for (int i = 0; i < n; i++) {
-			int type = CodePointLexerRunner.appendPackedNextToken(lex, list, discardOff, keepCh);
-			if (type == Token.EOF) {
-				fetchedEOF = true;
-				return i + 1;
-			}
-		}
-		return n;
-	}
-
-	private int fetchSlow(int n) {
-        for (int i = 0; i < n; i++) {
-            Token t = tokenSource.nextToken();
-            if ( t instanceof WritableToken ) {
-                ((WritableToken)t).setTokenIndex(tokens.size());
-            }
-            tokens.add(t);
-            if ( t.getType()==Token.EOF ) {
-				fetchedEOF = true;
-				return i + 1;
-			}
-        }
-
-		return n;
-	}
 
     @Override
     public Token get(int i) {
@@ -470,10 +302,9 @@ public class BufferedTokenStream implements TokenStream {
 
 	@Override
 	public int LA(int i) {
-		// PERF: Keep LA(1) fast path <= 35B (HotSpot MaxInlineSize) and split
-		// the rare i==1 cache miss (laOneSlow) from i!=1 (laSlow) so C2
-		// dead-code-eliminates laSlow at constant LA(1) sites and never
-		// pollutes LA(1) call sites with k!=1 lookahead / lazyInit IR.
+		// PERF: Keep LA(1) fast path <= 35B (HotSpot MaxInlineSize), routing
+		// k==1 cache misses to monomorphic laOneSlow() and i!=1 lookahead to
+		// TokenStreamCursor.laSlow (> 325B FreqInlineSize).
 		if (i == 1) {
 			Token t = cachedLT1;
 			if (t != null) {
@@ -481,92 +312,16 @@ public class BufferedTokenStream implements TokenStream {
 			}
 			return laOneSlow();
 		}
-		return laSlow(i);
+		return TokenStreamCursor.laSlow(this, i);
 	}
 
-	int laOneSlow() {
-		if (p >= 0 && isBaseBufferedStream && tokens == fastTokens && p < fastTokens.size) {
-			return fastTokens.typeAtFast(p);
-		}
-		return laOneCold();
-	}
-
-	private int laOneCold() {
-		if (!isBaseBufferedStream || tokens != fastTokens) {
-			return LT(1).getType();
-		}
-		final TokenList list = fastTokens;
-		if (p == -1) {
-			syncForLA(0);
-			p = 0;
-			cachedLTMinus1 = null;
-			cachedLT1 = null;
-		}
-		int sz = list.size;
-		if (p < 0 || p >= sz) {
-			syncForLA(p < 0 ? 0 : p);
-			sz = list.size;
-			if (p >= sz && sz > 0) {
-				p = sz - 1;
-			}
-		}
-		if (p >= 0 && p < sz) {
-			return list.typeAtFast(p);
-		}
-		return LT(1).getType();
-	}
-
-	int laSlow(int i) {
-		if (!isBaseBufferedStream || tokens != fastTokens) {
-			return LT(i).getType();
-		}
-		final TokenList list = fastTokens;
-		if (p == -1) {
-			syncForLA(0);
-			p = 0;
-			cachedLTMinus1 = null;
-			cachedLT1 = null;
-		}
-		if (i == 0) {
-			return LT(0).getType();
-		}
-		if (i < 0) {
-			if (i == -1 && cachedLTMinus1 != null) {
-				return cachedLTMinus1.getType();
-			}
-			int idx = p + i;
-			if (idx < 0) {
-				return LT(i).getType();
-			}
-			if (idx >= list.size) {
-				return list.get(idx).getType();
-			}
+	final int laOneSlow() {
+		int idx = p;
+		TokenList list = fastTokens;
+		if (idx >= 0 && idx < list.size && cursorMode != TokenStreamCursor.MODE_LEGACY && tokens == list) {
 			return list.typeAtFast(idx);
 		}
-		long target = (long) p + (long) i - 1L;
-		if (target >= Integer.MAX_VALUE) {
-			while (!fetchedEOF) {
-				fetchForLA(OVERFLOW_FETCH_BATCH);
-			}
-			int sz = list.size;
-			if (sz <= 0) {
-				return tokens.get(sz - 1).getType();
-			}
-			return list.typeAtFast(sz - 1);
-		}
-		int idx = (int) target;
-		if (idx < 0) {
-			return tokens.get(idx).getType();
-		}
-		syncForLA(idx);
-		int sz = list.size;
-		if (idx >= sz) {
-			if (sz <= 0) {
-				return tokens.get(sz - 1).getType();
-			}
-			return list.typeAtFast(sz - 1);
-		}
-		return list.typeAtFast(idx);
+		return TokenStreamCursor.laOneCold(this);
 	}
 
     protected Token LB(int k) {
@@ -579,8 +334,8 @@ public class BufferedTokenStream implements TokenStream {
     @Override
     public Token LT(int k) {
 		// PERF: Keep LT(1) fast path <= 35B (HotSpot MaxInlineSize) and split
-		// k==1 cache misses (ltOneSlow) from k!=1 (ltSlow) to prevent MDO
-		// profile pollution from inlining k!=1 lookahead IR into LT(1) sites.
+		// k==1 cache misses (ltOneSlow) from k!=1 (TokenStreamCursor.ltSlowBuffered)
+		// to prevent MDO profile pollution from inlining k!=1 lookahead IR into LT(1) sites.
 		if (k == 1) {
 			Token t = cachedLT1;
 			if (t != null) {
@@ -588,76 +343,22 @@ public class BufferedTokenStream implements TokenStream {
 			}
 			return ltOneSlow();
 		}
-		return ltSlow(k);
+		return TokenStreamCursor.ltSlowBuffered(this, k);
 	}
 
 	/**
 	 * Compact warm-index miss path for {@code LT(1)} when {@link #cachedLT1}
 	 * is {@code null} (e.g., immediately after {@link #seek}). Stays within
 	 * HotSpot's {@code MaxInlineSize} (35B) while outlining initial stream
-	 * setup and past-end clamping to {@link #ltOneCold()}.
+	 * setup and past-end clamping to {@link TokenStreamCursor#ltOneBufferedCold}.
 	 */
 	Token ltOneSlow() {
 		int idx = p;
 		if (idx >= 0 && idx < tokenCount()) {
 			return cachedLT1 = tokenAt(idx);
 		}
-		return ltOneCold();
+		return TokenStreamCursor.ltOneBufferedCold(this);
 	}
-
-	private Token ltOneCold() {
-		lazyInit();
-		// Miss path: p was outside the fetched buffer. sync/clamp instead
-		// of indexing blindly (seek past the buffer used to throw
-		// IndexOutOfBoundsException here while LT(k>1) returned EOF).
-		int sz = tokenCount();
-		if (p < 0 || p >= sz) {
-			sync(p < 0 ? 0 : p);
-			sz = tokenCount();
-			if (p >= sz && sz > 0) {
-				p = sz - 1;
-			}
-		}
-		if (p >= 0 && p < sz) {
-			Token t = tokenAt(p);
-			cachedLT1 = t;
-			return t;
-		}
-		int i = p;
-		sync(i);
-		sz = tokenCount();
-		if ( i >= sz ) {
-			return tokens.get(sz - 1);
-		}
-		return tokens.get(i);
-	}
-
-	private Token ltSlow(int k) {
-        lazyInit();
-        if ( k==0 ) return null;
-        if ( k < 0 ) {
-			if (k == -1 && cachedLTMinus1 != null && isBaseBufferedStream) {
-				return cachedLTMinus1;
-			}
-			return LB(-k);
-		}
-
-		long target = (long) p + (long) k - 1L;
-		if (target >= Integer.MAX_VALUE) {
-			// Overflow guard: advance to EOF without passing a negative index to sync/getFast.
-			fill();
-			return tokens.get(tokenCount() - 1);
-		}
-		int i = (int) target;
-		sync(i);
-		int sz = tokenCount();
-        if ( i >= sz ) { // return EOF token
-            // EOF must be last token
-            return sz > 0 ? tokenAt(sz - 1) : tokens.get(sz - 1);
-        }
-//		if ( i>range ) range = i;
-        return i >= 0 ? tokenAt(i) : tokens.get(i);
-    }
 
 	/**
 	 * Allowed derived classes to modify the behavior of operations which change

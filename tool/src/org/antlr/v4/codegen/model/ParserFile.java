@@ -13,7 +13,7 @@ import org.antlr.v4.tool.Grammar;
 
 import java.util.Map;
 
-/** */
+/** Top-level output model representing a generated parser source file. */
 public class ParserFile extends OutputFile {
 	public String genPackage; // from -package cmd-line
 	public String exportMacro; // from -DexportMacro cmd-line

@@ -6,6 +6,19 @@
 
 package org.antlr.v4.runtime;
 
+import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNType;
+import org.antlr.v4.runtime.atn.ActionTransition;
+import org.antlr.v4.runtime.atn.AtomTransition;
+import org.antlr.v4.runtime.atn.EpsilonTransition;
+import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.atn.LexerAction;
+import org.antlr.v4.runtime.atn.LexerChannelAction;
+import org.antlr.v4.runtime.atn.LexerCustomAction;
+import org.antlr.v4.runtime.atn.RangeTransition;
+import org.antlr.v4.runtime.atn.RuleStartState;
+import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.TokensStartState;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -570,7 +583,9 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 
 		CommonTokenStream emptyEofSetup = new CommonTokenStream(sourceOf(tok(Token.EOF, 0, "<EOF>")));
 		emptyEofSetup.fetchedEOF = true;
-		try { emptyEofSetup.setup(); } catch (IndexOutOfBoundsException expected) {}
+		emptyEofSetup.setup();
+		assertEquals(-1, emptyEofSetup.index());
+		assertEquals(0, emptyEofSetup.size());
 
 		// 4. EOF token on HIDDEN channel: seek(), consumeUncached(), advanceNonEOFBuffered(), consumeBufferedOffChannel(), scanBufferedOnChannelIndex()
 		CommonTokenStream hiddenEofSeek = new CommonTokenStream(sourceOf(
@@ -608,7 +623,19 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 		// 5. consumeUncached() fallback arms: p < 0, p >= list.size, and p at off-channel non-EOF
 		CommonTokenStream uncEmpty = new CommonTokenStream(sourceOf(tok(Token.EOF, 0, "<EOF>")));
 		uncEmpty.fetchedEOF = true; // p == -1 -> nextOnChannelIndexForLA(0) returns -1 -> p < 0
-		try { uncEmpty.consume(); fail("Expected exception"); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
+		boolean uncEmptyThrew = false;
+		try {
+			uncEmpty.consume();
+		}
+		catch (AssertionError expected) {
+			uncEmptyThrew = true;
+		}
+		catch (RuntimeException expected) {
+			uncEmptyThrew = true;
+		}
+		if (!uncEmptyThrew) {
+			fail("Expected exception");
+		}
 
 		CommonTokenStream uncOob = new CommonTokenStream(sourceOf(tok(1, 0, "a"), tok(Token.EOF, 0, "<EOF>")));
 		uncOob.fill();
@@ -712,16 +739,28 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 
 		CommonTokenStream emptyFetched = new CommonTokenStream(sourceOf(tok(Token.EOF, 0, "<EOF>")));
 		emptyFetched.fetchedEOF = true;
-		try { emptyFetched.LT(1); fail(); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
-		try { emptyFetched.LA(1); fail(); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
-		try { emptyFetched.LA(2); fail(); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
+		boolean emptyThrew1 = false;
+		try { emptyFetched.LT(1); } catch (AssertionError expected) { emptyThrew1 = true; } catch (RuntimeException expected) { emptyThrew1 = true; }
+		assertTrue("Expected exception on emptyFetched.LT(1)", emptyThrew1);
+		boolean emptyThrew2 = false;
+		try { emptyFetched.LA(1); } catch (AssertionError expected) { emptyThrew2 = true; } catch (RuntimeException expected) { emptyThrew2 = true; }
+		assertTrue("Expected exception on emptyFetched.LA(1)", emptyThrew2);
+		boolean emptyThrew3 = false;
+		try { emptyFetched.LA(2); } catch (AssertionError expected) { emptyThrew3 = true; } catch (RuntimeException expected) { emptyThrew3 = true; }
+		assertTrue("Expected exception on emptyFetched.LA(2)", emptyThrew3);
 		emptyFetched.p = 5;
-		try { emptyFetched.LA(1); fail(); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
-		try { emptyFetched.LA(2); fail(); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
+		boolean emptyThrew4 = false;
+		try { emptyFetched.LA(1); } catch (AssertionError expected) { emptyThrew4 = true; } catch (RuntimeException expected) { emptyThrew4 = true; }
+		assertTrue("Expected exception on emptyFetched.LA(1) with p=5", emptyThrew4);
+		boolean emptyThrew5 = false;
+		try { emptyFetched.LA(2); } catch (AssertionError expected) { emptyThrew5 = true; } catch (RuntimeException expected) { emptyThrew5 = true; }
+		assertTrue("Expected exception on emptyFetched.LA(2) with p=5", emptyThrew5);
 
 		CommonTokenStream negPLa1 = new CommonTokenStream(sourceOf(tok(1, 0, "a"), tok(Token.EOF, 0, "<EOF>")));
 		negPLa1.p = -2;
-		try { negPLa1.LA(1); fail(); } catch (AssertionError expected) {} catch (IndexOutOfBoundsException expected) {}
+		boolean negPLa1Threw = false;
+		try { negPLa1.LA(1); } catch (AssertionError expected) { negPLa1Threw = true; } catch (IndexOutOfBoundsException expected) { negPLa1Threw = true; }
+		assertTrue("Expected AssertionError or IndexOutOfBoundsException on negPLa1.LA(1)", negPLa1Threw);
 
 		// lbIndexForLA exiting while (n <= k && i > 0) because i <= 0 while n <= k
 		CommonTokenStream lbExit = new CommonTokenStream(sourceOf(
@@ -822,7 +861,9 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 
 		BufferedTokenStream negPBts = new BufferedTokenStream(sourceOf(tok(1, 0, "a"), tok(2, 0, "b"), tok(Token.EOF, 0, "<EOF>")));
 		negPBts.p = -2;
-		try { negPBts.LA(1); fail(); } catch (AssertionError expected) {} catch (IndexOutOfBoundsException expected) {}
+		boolean negPBtsThrew = false;
+		try { negPBts.LA(1); } catch (AssertionError expected) { negPBtsThrew = true; } catch (IndexOutOfBoundsException expected) { negPBtsThrew = true; }
+		assertTrue("Expected AssertionError or IndexOutOfBoundsException on negPBts.LA(1)", negPBtsThrew);
 		negPBts.p = -5;
 		try { negPBts.LA(2); fail(); } catch (IndexOutOfBoundsException expected) {}
 
@@ -907,7 +948,9 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 
 		CommonTokenStream freshEmptyEof = new CommonTokenStream(sourceOf(tok(Token.EOF, 0, "<EOF>")));
 		freshEmptyEof.fetchedEOF = true; // p == -1 -> L459 p < 0!
-		try { freshEmptyEof.LA(1); fail(); } catch (AssertionError expected) {} catch (RuntimeException expected) {}
+		boolean freshEmptyThrew = false;
+		try { freshEmptyEof.LA(1); } catch (AssertionError expected) { freshEmptyThrew = true; } catch (RuntimeException expected) { freshEmptyThrew = true; }
+		assertTrue("Expected AssertionError or RuntimeException on freshEmptyEof.LA(1)", freshEmptyThrew);
 
 		CommonTokenStream validLb = new CommonTokenStream(sourceOf(
 			tok(10, 0, "a0"), tok(20, 0, "a1"), tok(30, 0, "a2"), tok(Token.EOF, 0, "<EOF>")
@@ -927,5 +970,454 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 		));
 		hiddenAfterIdx.fetch(1);
 		assertEquals("a4", hiddenAfterIdx.nextOnChannel(2).getText()); // L743: h3 has list.size-1 (3) > afterIndex (2) && channel != ch!
+	}
+
+	@Test
+	public void testNegativeChannelCommonTokenStreamRouting() {
+		// 1. Unpacked TokenSource with negative custom channel (-2): ensure MODE_ON_CHANNEL_BASE handles channel < 0
+		CommonTokenStream negativeUnpacked = new CommonTokenStream(sourceOf(
+			tok(10, 0, "skip0"),
+			tok(20, -2, "neg1"),
+			tok(30, -3, "skipNeg3"),
+			tok(40, -2, "neg2"),
+			tok(Token.EOF, 0, "<EOF>")
+		), -2);
+		assertEquals(20, negativeUnpacked.LA(1));
+		assertEquals("neg1", negativeUnpacked.LT(1).getText());
+		assertEquals(40, negativeUnpacked.LA(2));
+		assertEquals("neg2", negativeUnpacked.LT(2).getText());
+		assertEquals(Token.EOF, negativeUnpacked.LA(3));
+		negativeUnpacked.consume();
+		assertEquals(40, negativeUnpacked.LA(1));
+		assertEquals(20, negativeUnpacked.LA(-1));
+		assertEquals("neg1", negativeUnpacked.LB(1).getText());
+		negativeUnpacked.seek(1);
+		assertEquals(20, negativeUnpacked.LA(1));
+		assertEquals("neg1", negativeUnpacked.LT(1).getText());
+
+		// 2. Packed CodePointCharStream Lexer with negative custom channel (-2)
+		CommonTokenStream negativePacked = new CommonTokenStream(newChannelTestLexer("aa  bb", -2, null), -2);
+		assertEquals(2, negativePacked.LA(1));
+		assertEquals(Token.EOF, negativePacked.LA(2));
+		assertEquals("  ", negativePacked.LT(1).getText());
+		negativePacked.consume();
+		assertEquals(Token.EOF, negativePacked.LA(1));
+		assertEquals(2, negativePacked.LA(-1));
+		negativePacked.seek(1);
+		assertEquals(2, negativePacked.LA(1));
+	}
+
+	@Test
+	public void testCodePointRunnerMidTokenInputSwapOnOffChannel() {
+		// 1. CommonTokenStream pullNextMatchIndex / appendPackedNextToken input swap on off-channel WS
+		CommonTokenStream swappedFrontier = new CommonTokenStream(
+			newChannelTestLexer(" aa", Token.HIDDEN_CHANNEL, "bb"), Token.DEFAULT_CHANNEL);
+		assertEquals(1, swappedFrontier.LA(1));
+		assertEquals("bb", swappedFrontier.LT(1).getText());
+		assertEquals(Token.EOF, swappedFrontier.LA(2));
+
+		// 2. appendPackedNextToken with discardOffChannelTokens=true re-dispatch after mid-token _input swap
+		CommonTokenStream swappedDiscard = new CommonTokenStream(
+			newChannelTestLexer(" aa", Token.HIDDEN_CHANNEL, "cc"), Token.DEFAULT_CHANNEL);
+		swappedDiscard.discardOffChannelTokens = true;
+		assertEquals(1, swappedDiscard.LA(1));
+		assertEquals("cc", swappedDiscard.LT(1).getText());
+		assertEquals(Token.EOF, swappedDiscard.LA(2));
+
+		// 3. Direct nextOnChannelFrontierSlow mid-token _input swap on off-channel WS (discardOff=false and true)
+		CommonTokenStream directFrontier = new CommonTokenStream(
+			newChannelTestLexer(" aa", Token.HIDDEN_CHANNEL, "dd"), Token.DEFAULT_CHANNEL);
+		assertEquals("dd", directFrontier.LT(1).getText());
+		assertEquals(Token.EOF, directFrontier.LA(2));
+
+		CommonTokenStream directFrontierDiscard = new CommonTokenStream(
+			newChannelTestLexer(" aa", Token.HIDDEN_CHANNEL, "ee"), Token.DEFAULT_CHANNEL);
+		directFrontierDiscard.discardOffChannelTokens = true;
+		assertEquals("ee", directFrontierDiscard.LT(1).getText());
+		assertEquals(Token.EOF, directFrontierDiscard.LA(2));
+	}
+
+	private static Lexer newChannelTestLexer(String text, final int wsChannel, final String swapInputOnFirstWs) {
+		final ATN atn = new ATN(ATNType.LEXER, 2);
+		TokensStartState modeStart = new TokensStartState();
+		modeStart.ruleIndex = -1;
+		atn.addState(modeStart);
+
+		RuleStartState idStart = new RuleStartState();
+		idStart.ruleIndex = 0;
+		RuleStopState idStop = new RuleStopState();
+		idStop.ruleIndex = 0;
+		idStart.stopState = idStop;
+		org.antlr.v4.runtime.atn.BasicState idLoop = new org.antlr.v4.runtime.atn.BasicState();
+		idLoop.ruleIndex = 0;
+		atn.addState(idStart);
+		atn.addState(idLoop);
+		atn.addState(idStop);
+		idStart.addTransition(new RangeTransition(idLoop, 'a', 'z'));
+		idLoop.addTransition(new RangeTransition(idLoop, 'a', 'z'));
+		idLoop.addTransition(new EpsilonTransition(idStop));
+
+		RuleStartState wsStart = new RuleStartState();
+		wsStart.ruleIndex = 1;
+		RuleStopState wsStop = new RuleStopState();
+		wsStop.ruleIndex = 1;
+		wsStart.stopState = wsStop;
+		org.antlr.v4.runtime.atn.BasicState wsBody = new org.antlr.v4.runtime.atn.BasicState();
+		wsBody.ruleIndex = 1;
+		atn.addState(wsStart);
+		atn.addState(wsBody);
+		atn.addState(wsStop);
+		wsStart.addTransition(new AtomTransition(wsBody, ' '));
+		wsBody.addTransition(new AtomTransition(wsBody, ' '));
+		wsBody.addTransition(new ActionTransition(wsStop, 1, 0, false));
+
+		modeStart.addTransition(new EpsilonTransition(idStart));
+		modeStart.addTransition(new EpsilonTransition(wsStart));
+
+		atn.ruleToStartState = new RuleStartState[] { idStart, wsStart };
+		atn.ruleToStopState = new RuleStopState[] { idStop, wsStop };
+		atn.ruleToTokenType = new int[] { 1, 2 };
+		atn.lexerActions = new LexerAction[] {
+			swapInputOnFirstWs == null ? new LexerChannelAction(wsChannel) : new LexerCustomAction(1, 0)
+		};
+		atn.defineMode("DEFAULT_MODE", modeStart);
+		atn.clearDFA();
+
+		Lexer lex = new Lexer(CharStreams.fromString(text)) {
+			boolean swappedOnce;
+			@Override public String[] getRuleNames() { return new String[] { "ID", "WS" }; }
+			@Override public String getGrammarFileName() { return "ChannelTest.g4"; }
+			@Override public ATN getATN() { return atn; }
+			@Override
+			public void action(RuleContext _localctx, int ruleIndex, int actionIndex) {
+				setChannel(wsChannel);
+				if (swapInputOnFirstWs != null && !swappedOnce) {
+					swappedOnce = true;
+					setType(2);
+					Token preEmitted = emit();
+					setInputStream(CharStreams.fromString(swapInputOnFirstWs));
+					setType(2);
+					setChannel(wsChannel);
+					setToken(preEmitted);
+				}
+			}
+		};
+		lex.setInterpreter(new LexerATNSimulator(lex, atn));
+		return lex;
+	}
+
+	private static Lexer newDirectPackedTestLexer(String text) {
+		final ATN atn = new ATN(ATNType.LEXER, 2);
+		TokensStartState modeStart = new TokensStartState();
+		modeStart.ruleIndex = -1;
+		atn.addState(modeStart);
+
+		RuleStartState idStart = new RuleStartState();
+		idStart.ruleIndex = 0;
+		RuleStopState idStop = new RuleStopState();
+		idStop.ruleIndex = 0;
+		idStart.stopState = idStop;
+		org.antlr.v4.runtime.atn.BasicState idLoop = new org.antlr.v4.runtime.atn.BasicState();
+		idLoop.ruleIndex = 0;
+		atn.addState(idStart);
+		atn.addState(idLoop);
+		atn.addState(idStop);
+		idStart.addTransition(new RangeTransition(idLoop, 'a', 'z'));
+		idLoop.addTransition(new RangeTransition(idLoop, 'a', 'z'));
+		idLoop.addTransition(new EpsilonTransition(idStop));
+
+		RuleStartState wsStart = new RuleStartState();
+		wsStart.ruleIndex = 1;
+		RuleStopState wsStop = new RuleStopState();
+		wsStop.ruleIndex = 1;
+		wsStart.stopState = wsStop;
+		org.antlr.v4.runtime.atn.BasicState wsBody = new org.antlr.v4.runtime.atn.BasicState();
+		wsBody.ruleIndex = 1;
+		atn.addState(wsStart);
+		atn.addState(wsBody);
+		atn.addState(wsStop);
+		wsStart.addTransition(new AtomTransition(wsBody, ' '));
+		wsBody.addTransition(new AtomTransition(wsBody, ' '));
+		wsBody.addTransition(new ActionTransition(wsStop, 1, 0, false));
+
+		modeStart.addTransition(new EpsilonTransition(idStart));
+		modeStart.addTransition(new EpsilonTransition(wsStart));
+
+		atn.ruleToStartState = new RuleStartState[] { idStart, wsStart };
+		atn.ruleToStopState = new RuleStopState[] { idStop, wsStop };
+		atn.ruleToTokenType = new int[] { 1, 2 };
+		atn.lexerActions = new LexerAction[] { new LexerChannelAction(Token.HIDDEN_CHANNEL) };
+		atn.defineMode("DEFAULT_MODE", modeStart);
+		atn.clearDFA();
+
+		Lexer lex = new Lexer(CharStreams.fromString(text)) {
+			@Override public String[] getRuleNames() { return new String[] { "ID", "WS" }; }
+			@Override public String getGrammarFileName() { return "PackedLaTest.g4"; }
+			@Override public ATN getATN() { return atn; }
+		};
+		lex.setInterpreter(new LexerATNSimulator(lex, atn));
+		return lex;
+	}
+
+	@Test
+	public void testPackedStreamsKeepColdLAZeroAllocation() {
+		// 1. Packed BufferedTokenStream: LA(1), LA(2), LA(5), LA(-1), LA(Integer.MAX_VALUE) never allocate CommonTokens
+		BufferedTokenStream bts = new BufferedTokenStream(newDirectPackedTestLexer("aa bb cc"));
+		assertEquals(1, bts.LA(1));
+		assertEquals(2, bts.LA(2)); // hidden WS at index 1
+		assertEquals(1, bts.LA(3)); // "bb"
+		assertEquals(1, bts.LA(5)); // "cc"
+		assertEquals(Token.EOF, bts.LA(Integer.MAX_VALUE));
+		assertNull(bts.cachedLT1());
+		bts.seek(2); // "bb"
+		assertEquals(2, bts.LA(-1));
+		assertNull(bts.cachedLT1());
+		assertTrue(bts.fastTokens.packedMode);
+		for (int i = 0; i < bts.fastTokens.size; i++) {
+			assertNull("BufferedTokenStream cold LA must not materialize token slot " + i, bts.fastTokens.getExistingObject(i));
+		}
+
+		// 2. Packed CommonTokenStream: cold LA(1), LA(2), LA(5), LA(-1), LA(Integer.MAX_VALUE) never allocate CommonTokens
+		CommonTokenStream cts = new CommonTokenStream(newDirectPackedTestLexer("aa bb cc"));
+		assertEquals(1, cts.LA(1));
+		assertEquals(1, cts.LA(2));
+		assertEquals(1, cts.LA(3));
+		assertEquals(Token.EOF, cts.LA(5));
+		assertEquals(Token.EOF, cts.LA(Integer.MAX_VALUE));
+		assertNull(cts.cachedLT1());
+		cts.seek(2); // "bb"
+		assertEquals(1, cts.LA(-1));
+		assertNull(cts.cachedLT1());
+		assertTrue(cts.fastTokens.packedMode);
+		for (int i = 0; i < cts.fastTokens.size; i++) {
+			assertNull("CommonTokenStream cold LA must not materialize token slot " + i, cts.fastTokens.getExistingObject(i));
+		}
+	}
+
+	@Test
+	public void testCursorColdEofSeekAndLegacyFallbacks() {
+		final Token nonWritableId = new Token() {
+			@Override public String getText() { return "x"; }
+			@Override public int getType() { return 1; }
+			@Override public int getLine() { return 1; }
+			@Override public int getCharPositionInLine() { return 0; }
+			@Override public int getChannel() { return DEFAULT_CHANNEL; }
+			@Override public int getTokenIndex() { return 0; }
+			@Override public int getStartIndex() { return 0; }
+			@Override public int getStopIndex() { return 0; }
+			@Override public TokenSource getTokenSource() { return null; }
+			@Override public CharStream getInputStream() { return null; }
+		};
+		final Token eofTok = new CommonToken(Token.EOF, "<EOF>");
+
+		// Non-WritableToken source + uncached/cached consume-at-EOF on BufferedTokenStream & CommonTokenStream
+		BufferedTokenStream bts = new BufferedTokenStream(new ListTokenSource(java.util.Arrays.asList(nonWritableId, eofTok)));
+		assertEquals(1, bts.LA(1));
+		bts.consume();
+		assertEquals(Token.EOF, bts.LA(1));
+		try {
+			bts.consume();
+			fail("Expected IllegalStateException when cachedLT1 is EOF");
+		}
+		catch (IllegalStateException expected) {}
+
+		bts.seek(1); // clears cachedLT1, p == 1 with fetchedEOF == true -> skipEofCheck false
+		try {
+			bts.consume();
+			fail("Expected IllegalStateException via prepareConsumeUncached at EOF");
+		}
+		catch (IllegalStateException expected) {}
+
+		// Empty BufferedTokenStream subclass: seek(0) + empty LT(1)/LT(5)
+		BufferedTokenStream emptySub = new BufferedTokenStream(new ListTokenSource(java.util.Collections.<Token>emptyList())) {
+			@Override
+			protected int fetch(int n) {
+				fetchedEOF = true;
+				return 0;
+			}
+		};
+		try {
+			emptySub.seek(0);
+			fail("Expected IllegalStateException seeking empty stream");
+		}
+		catch (IllegalStateException expected) {}
+		try {
+			emptySub.LT(1);
+			fail("Expected IndexOutOfBoundsException on empty BufferedTokenStream LT(1)");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+		try {
+			emptySub.LT(5);
+			fail("Expected IndexOutOfBoundsException on empty BufferedTokenStream LT(5)");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+
+		// Base BufferedTokenStream with zero fetched tokens covers laForwardBuffered sz == 0 branches
+		BufferedTokenStream emptyFast = new BufferedTokenStream(new ListTokenSource(java.util.Collections.<Token>emptyList()));
+		emptyFast.tokens = emptyFast.fastTokens;
+		emptyFast.fetchedEOF = true;
+		emptyFast.p = 0;
+		try {
+			emptyFast.LA(5);
+			fail("Expected IndexOutOfBoundsException on empty laForwardBuffered");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+		try {
+			emptyFast.LA(Integer.MAX_VALUE);
+			fail("Expected IndexOutOfBoundsException on empty overflow laForwardBuffered");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+		try {
+			emptyFast.LT(1);
+			fail("Expected IndexOutOfBoundsException on empty ltOneColdBuffered");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+
+		// Negative adjusted index from adjustSeekIndex covers idx < 0 in laForwardBuffered and i < 0 in ltSlowBuffered
+		BufferedTokenStream negPSub = new BufferedTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(2, "b"), new CommonToken(Token.EOF, "<EOF>")))) {
+			@Override protected int adjustSeekIndex(int i) { return -1; }
+		};
+		try {
+			negPSub.LT(1);
+			fail("Expected IndexOutOfBoundsException when p == -1 in ltSlowBuffered");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+		try {
+			TokenStreamCursor.laSlow(negPSub, 1);
+			fail("Expected IndexOutOfBoundsException when p == -1 in laForwardBuffered");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+
+		// Subclass exercises same-index seek, LT(-1) with cachedLTMinus1, and adjustSeekIndex out-of-range
+		BufferedTokenStream legacySub = new BufferedTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(2, "b"), new CommonToken(Token.EOF, "<EOF>")))) {
+			@Override
+			protected int adjustSeekIndex(int i) {
+				return i == 1 ? -1 : super.adjustSeekIndex(i);
+			}
+		};
+		legacySub.seek(0);
+		legacySub.seek(0); // s.p == adjusted branch
+		legacySub.consume(); // adjustSeekIndex(1) returns -1 -> advanceAfterConsume clears caches
+		assertEquals(1, legacySub.LT(1).getType());
+
+		BufferedTokenStream legacyMinus1Sub = new BufferedTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(2, "b"), new CommonToken(Token.EOF, "<EOF>")))) {
+		};
+		legacyMinus1Sub.consume();
+		assertEquals(1, legacyMinus1Sub.LT(-1).getType());
+
+		// CommonTokenStream: consume at EOF uncached/cached/subclass + ltForwardFast fetchedEOF + ltCommonSlow(0, -1, 10)
+		CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(2, "b"), new CommonToken(Token.EOF, "<EOF>"))));
+		cts.fill();
+		assertEquals(1, cts.LT(1).getType());
+		assertEquals(Token.EOF, cts.LT(5).getType()); // ltForwardFast fetchedEOF path
+		cts.consume(); // a -> b
+		cts.consume(); // b -> EOF (cachedLT1 == EOF)
+		try {
+			cts.consume();
+			fail("Expected IllegalStateException on CommonTokenStream cached EOF consume");
+		}
+		catch (IllegalStateException expected) {}
+		cts.seek(2); // clear cachedLT1 at EOF -> consumeOnChannelUncached EOF
+		try {
+			cts.consume();
+			fail("Expected IllegalStateException on CommonTokenStream uncached EOF consume");
+		}
+		catch (IllegalStateException expected) {}
+
+		assertNull(TokenStreamCursor.ltCommonSlow(cts, 0));
+		cts.seek(0);
+		assertEquals(Token.EOF, TokenStreamCursor.ltCommonSlow(cts, 10).getType());
+
+		CommonTokenStream ctsSub = new CommonTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), new CommonToken(Token.EOF, "<EOF>")))) {
+		};
+		assertEquals(Token.EOF, ctsSub.LT(5).getType());
+		assertEquals(1, TokenStreamCursor.ltCommonSlow(ctsSub, 1).getType());
+		assertEquals(Token.EOF, TokenStreamCursor.ltCommonSlow(ctsSub, 10).getType());
+		ctsSub.consume();
+		assertEquals(1, TokenStreamCursor.ltCommonSlow(ctsSub, -1).getType());
+		try {
+			ctsSub.consume();
+			fail("Expected IllegalStateException on CommonTokenStream subclass at EOF");
+		}
+		catch (IllegalStateException expected) {}
+
+		// Truncated CommonTokenStream with fetchedEOF == true and trailing off-channel token covers consumeBufferedOffChannel fetchedEOF branch
+		CommonToken offTail = new CommonToken(2, "ws");
+		offTail.setChannel(Token.HIDDEN_CHANNEL);
+		CommonTokenStream truncCts = new CommonTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
+			new CommonToken(1, "a"), offTail)));
+		truncCts.fastTokens.add(new CommonToken(1, "a"));
+		truncCts.fastTokens.add(offTail);
+		truncCts.p = 0;
+		truncCts.fetchedEOF = true;
+		truncCts.cachedLT1 = truncCts.fastTokens.get(0);
+		truncCts.consume();
+		assertEquals(1, truncCts.index());
+
+		// prepareConsumeUncached when stream overrides LA(1) != EOF while p < 0
+		BufferedTokenStream nonEofEmpty = new BufferedTokenStream(new ListTokenSource(java.util.Collections.<Token>emptyList())) {
+			@Override public int LA(int i) { return 1; }
+		};
+		assertNull(TokenStreamCursor.prepareConsumeUncached(nonEofEmpty));
+
+		// Non-packed frontier CommonToken + custom Token paths (retained and discarded off-channel)
+		CommonTokenStream hiddenImmediateEof = new CommonTokenStream(
+			sourceOf(tok(Token.EOF, Token.DEFAULT_CHANNEL, "<EOF>")), Token.HIDDEN_CHANNEL);
+		assertEquals(Token.EOF, hiddenImmediateEof.LT(1).getType());
+
+		CommonTokenStream frontierCommonRetain = new CommonTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, Token.HIDDEN_CHANNEL, "ws"), tok(3, 0, "b"),
+			tok(Token.EOF, Token.HIDDEN_CHANNEL, "<EOF>")));
+		assertEquals(1, frontierCommonRetain.LT(1).getType());
+		frontierCommonRetain.consume(); // hits off-channel CommonToken then on-channel CommonToken in slow loop
+		assertEquals(3, frontierCommonRetain.LT(1).getType());
+		frontierCommonRetain.consume(); // reaches off-channel-tagged EOF in fast path
+		assertEquals(Token.EOF, frontierCommonRetain.LT(1).getType());
+
+		CommonTokenStream frontierCommonSlowEof = new CommonTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, Token.HIDDEN_CHANNEL, "ws"), tok(Token.EOF, Token.HIDDEN_CHANNEL, "<EOF>")));
+		frontierCommonSlowEof.setDiscardOffChannelTokens(true);
+		assertEquals(1, frontierCommonSlowEof.LT(1).getType());
+		frontierCommonSlowEof.consume(); // discards off-channel CommonToken then returns EOF in slow loop
+		assertEquals(Token.EOF, frontierCommonSlowEof.LT(1).getType());
+		assertEquals(2, frontierCommonSlowEof.size());
+
+		CommonTokenStream frontierCommonDiscardMatch = new CommonTokenStream(sourceOf(
+			tok(1, 0, "a"), tok(2, Token.HIDDEN_CHANNEL, "ws"), tok(3, 0, "b"),
+			tok(Token.EOF, 0, "<EOF>")));
+		frontierCommonDiscardMatch.setDiscardOffChannelTokens(true);
+		assertEquals(1, frontierCommonDiscardMatch.LT(1).getType());
+		frontierCommonDiscardMatch.consume(); // discards off-channel CommonToken then returns on-channel CommonToken in slow loop
+		assertEquals(3, frontierCommonDiscardMatch.LT(1).getType());
+
+		CommonTokenStream frontierCustomRetain = new CommonTokenStream(sourceOf(
+			tok(1, 0, "a"),
+			new ReadOnlyToken(2, Token.HIDDEN_CHANNEL, "rws"),
+			new CustomWritableToken(3, 0, "wb"),
+			new ReadOnlyToken(Token.EOF, Token.HIDDEN_CHANNEL, "<EOF>")));
+		assertEquals(1, frontierCustomRetain.LT(1).getType());
+		frontierCustomRetain.consume(); // retains ReadOnlyToken(HIDDEN) then CustomWritableToken(DEFAULT)
+		assertEquals(3, frontierCustomRetain.LT(1).getType());
+		assertEquals(2, frontierCustomRetain.LT(1).getTokenIndex());
+		frontierCustomRetain.consume(); // first-token custom ReadOnlyToken(EOF, HIDDEN)
+		assertEquals(Token.EOF, frontierCustomRetain.LT(1).getType());
+
+		CommonTokenStream frontierCustomDiscard = new CommonTokenStream(sourceOf(
+			tok(1, 0, "a"),
+			new CustomWritableToken(2, Token.HIDDEN_CHANNEL, "wws"),
+			new CustomWritableToken(3, 0, "wb"),
+			new ReadOnlyToken(4, Token.HIDDEN_CHANNEL, "rws2"),
+			new ReadOnlyToken(Token.EOF, 0, "<EOF>")));
+		frontierCustomDiscard.setDiscardOffChannelTokens(true);
+		assertEquals(1, frontierCustomDiscard.LT(1).getType());
+		frontierCustomDiscard.consume(); // discards CustomWritableToken(HIDDEN) then appends CustomWritableToken(DEFAULT)
+		assertEquals(3, frontierCustomDiscard.LT(1).getType());
+		frontierCustomDiscard.consume(); // discards ReadOnlyToken(HIDDEN) then returns ReadOnlyToken(EOF)
+		assertEquals(Token.EOF, frontierCustomDiscard.LT(1).getType());
 	}
 }

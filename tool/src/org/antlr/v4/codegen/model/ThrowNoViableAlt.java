@@ -10,7 +10,7 @@ import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ast.GrammarAST;
 
-/** */
+/** Output model statement throwing a {@link org.antlr.v4.runtime.NoViableAltException} for a failed decision. */
 public class ThrowNoViableAlt extends ThrowRecognitionException {
 	public ThrowNoViableAlt(OutputModelFactory factory, GrammarAST blkOrEbnfRootAST,
 							IntervalSet expecting)

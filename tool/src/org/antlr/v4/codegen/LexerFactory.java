@@ -6,7 +6,7 @@
 
 package org.antlr.v4.codegen;
 
-/** */
+/** Code-generation output model factory for ANTLR 4 lexer templates. */
 public class LexerFactory extends DefaultOutputModelFactory {
 	public LexerFactory(CodeGenerator gen) { super(gen); }
 }

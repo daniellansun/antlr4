@@ -54,7 +54,7 @@ import static org.antlr.v4.parse.ANTLRParser.RULE_REF;
 import static org.antlr.v4.parse.ANTLRParser.STRING_LITERAL;
 import static org.antlr.v4.parse.ANTLRParser.TOKEN_REF;
 
-/** */
+/** Output model representing a generated parser rule method and its local declarations. */
 public class RuleFunction extends OutputModelObject {
 	public String name;
 	public List<String> modifiers;

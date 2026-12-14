@@ -7,7 +7,6 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.Token;
-import org.antlr.v4.runtime.Vocabulary;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -21,9 +20,8 @@ import java.util.BitSet;
  * {@link ATN}, unifying Vermillion-style monotone {@code FIRST}/{@code FOLLOW}
  * fixed points, bi-directional static LL(1) + precedence-LL(1) seed templates,
  * zero-volatile per-state next-token bitsets, mode-typed intra-rule
- * {@code NoPredEpsilonSummary} tables, one-hop predicate-blind SLL
- * {@code EMPTY_LOCAL} rule-stop return memos, and structural delimiter/anchor
- * metadata for resilient error recovery.
+ * {@code NoPredEpsilonSummary} tables, and one-hop predicate-blind SLL
+ * {@code EMPTY_LOCAL} rule-stop return memos.
  *
  * <p><strong>Canonical bitset encoding (INV-1):</strong> Every bitset row has
  * length {@code wordStride} {@code long} words where bit {@code 0} is
@@ -33,7 +31,6 @@ import java.util.BitSet;
  *
  * <p>Exposed as {@code public final} solely so {@code org.antlr.v4.runtime}
  * components ({@link org.antlr.v4.runtime.DefaultErrorStrategy},
- * {@link org.antlr.v4.runtime.ResilientErrorStrategy},
  * {@link org.antlr.v4.runtime.ParserInterpreter}, and MSLL) can query the
  * summary without reflection; exposes zero HPPC types on any {@code public} or
  * {@code protected} signature.</p>
@@ -175,9 +172,7 @@ public final class ATNStaticSummary {
 			if (cached != null && cached.epoch == expectedEpoch) {
 				return cached.uncacheable ? null : cached.singleAdd;
 			}
-			if (target.stateType == ATNState.RULE_STOP
-				|| (target.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) target).precedenceRuleDecision)
-				|| target.frozenOptimizedTransitions() == null) {
+			if (target.frozenOptimizedTransitions() == null) {
 				return null;
 			}
 			BitSet visited = new BitSet(Math.min(stateCount, 128));
@@ -233,52 +228,6 @@ public final class ATNStaticSummary {
 		}
 	}
 
-	/**
-	 * Structural token classification derived from {@link Vocabulary} + ATN
-	 * for {@link org.antlr.v4.runtime.ResilientErrorStrategy}.
-	 */
-	public static final class StructuralTokens {
-		private final long[] anchorBits;
-		private final long[] openerBits;
-		private final long[] closerBits;
-		private final int[] closerForOpener;
-		private final int[] openerForCloser;
-		private final int maxTok;
-
-		StructuralTokens(long[] anchorBits, long[] openerBits, long[] closerBits,
-						 int[] closerForOpener, int[] openerForCloser, int maxTok) {
-			this.anchorBits = anchorBits;
-			this.openerBits = openerBits;
-			this.closerBits = closerBits;
-			this.closerForOpener = closerForOpener;
-			this.openerForCloser = openerForCloser;
-			this.maxTok = maxTok;
-		}
-
-		public boolean isAnchor(int tokenType) {
-			return tokenType >= 1 && tokenType <= maxTok
-				&& (anchorBits[tokenType >>> 6] & (1L << tokenType)) != 0L;
-		}
-
-		public boolean isOpener(int tokenType) {
-			return tokenType >= 1 && tokenType <= maxTok
-				&& (openerBits[tokenType >>> 6] & (1L << tokenType)) != 0L;
-		}
-
-		public boolean isCloser(int tokenType) {
-			return tokenType >= 1 && tokenType <= maxTok
-				&& (closerBits[tokenType >>> 6] & (1L << tokenType)) != 0L;
-		}
-
-		public int matchingCloser(int openerType) {
-			return (openerType >= 1 && openerType <= maxTok) ? closerForOpener[openerType] : Token.INVALID_TYPE;
-		}
-
-		public int matchingOpener(int closerType) {
-			return (closerType >= 1 && closerType <= maxTok) ? openerForCloser[closerType] : Token.INVALID_TYPE;
-		}
-	}
-
 	final int structuralEpoch;
 	final int maxTokenType;
 	final int eofBit;
@@ -308,19 +257,6 @@ public final class ATNStaticSummary {
 
 	/** Lazily populated one-hop predicate-blind SLL {@code EMPTY_LOCAL} return memos indexed by {@code ruleIndex}. */
 	private final NoPredEpsilonSummary[] sllEmptyReturns;
-
-	private static final class StructuralTokensEntry {
-		final Vocabulary vocab;
-		final StructuralTokens tokens;
-
-		StructuralTokensEntry(@NotNull Vocabulary vocab, @NotNull StructuralTokens tokens) {
-			this.vocab = vocab;
-			this.tokens = tokens;
-		}
-	}
-
-	/** Lazily cached structural token classification published atomically with its Vocabulary. */
-	private volatile StructuralTokensEntry cachedStructEntry;
 
 	ATNStaticSummary(int structuralEpoch,
 					 int maxTokenType,
@@ -904,103 +840,4 @@ public final class ATNStaticSummary {
 			stateCount);
 	}
 
-	/**
-	 * Lazily derives and caches structural delimiter pairs and keyword anchor
-	 * masks from {@code vocab} for {@link org.antlr.v4.runtime.ResilientErrorStrategy},
-	 * publishing {@code (vocab, tokens)} atomically via one volatile reference.
-	 */
-	@NotNull
-	public StructuralTokens getStructuralTokens(@NotNull Vocabulary vocab) {
-		StructuralTokensEntry entry = cachedStructEntry;
-		if (entry != null && entry.vocab == vocab) {
-			return entry.tokens;
-		}
-		StructuralTokens built = buildStructuralTokens(vocab, maxTokenType, wordStride);
-		cachedStructEntry = new StructuralTokensEntry(vocab, built);
-		return built;
-	}
-
-	/**
-	 * Builds structural delimiter and anchor masks directly from {@code vocab}
-	 * (fallback when an ATN was constructed manually without deserialization).
-	 */
-	@NotNull
-	public static StructuralTokens fromVocabulary(@NotNull Vocabulary vocab, int maxTokenType) {
-		int maxTok = Math.max(0, maxTokenType);
-		int words = ((maxTok + 1) >>> 6) + 1;
-		return buildStructuralTokens(vocab, maxTok, words);
-	}
-
-	private static StructuralTokens buildStructuralTokens(Vocabulary vocab, int maxTok, int words) {
-		long[] anchors = new long[words];
-		long[] openers = new long[words];
-		long[] closers = new long[words];
-		int[] closerFor = new int[maxTok + 1];
-		int[] openerFor = new int[maxTok + 1];
-		int lParen = Token.INVALID_TYPE;
-		int rParen = Token.INVALID_TYPE;
-		int lBrace = Token.INVALID_TYPE;
-		int rBrace = Token.INVALID_TYPE;
-		int lBrack = Token.INVALID_TYPE;
-		int rBrack = Token.INVALID_TYPE;
-		for (int t = Token.MIN_USER_TOKEN_TYPE; t <= maxTok; t++) {
-			String lit = vocab.getLiteralName(t);
-			if (lit == null || lit.length() < 3 || lit.charAt(0) != '\'' || lit.charAt(lit.length() - 1) != '\'') {
-				continue;
-			}
-			int len = lit.length();
-			if (len == 3) {
-				char ch = lit.charAt(1);
-				switch (ch) {
-				case '(':
-					if (lParen == Token.INVALID_TYPE) lParen = t;
-					break;
-				case ')':
-					if (rParen == Token.INVALID_TYPE) rParen = t;
-					break;
-				case '{':
-					if (lBrace == Token.INVALID_TYPE) lBrace = t;
-					break;
-				case '}':
-					if (rBrace == Token.INVALID_TYPE) rBrace = t;
-					break;
-				case '[':
-					if (lBrack == Token.INVALID_TYPE) lBrack = t;
-					break;
-				case ']':
-					if (rBrack == Token.INVALID_TYPE) rBrack = t;
-					break;
-				case ';':
-					anchors[t >>> 6] |= 1L << t;
-					break;
-				default:
-					break;
-				}
-			}
-			else if (isStructuralAnchorLiteral(lit.substring(1, len - 1))) {
-				anchors[t >>> 6] |= 1L << t;
-			}
-		}
-		pairDelimiters(lParen, rParen, openers, closers, closerFor, openerFor);
-		pairDelimiters(lBrace, rBrace, openers, closers, closerFor, openerFor);
-		pairDelimiters(lBrack, rBrack, openers, closers, closerFor, openerFor);
-		return new StructuralTokens(anchors, openers, closers, closerFor, openerFor, maxTok);
-	}
-
-	private static void pairDelimiters(int open, int close, long[] openers, long[] closers,
-									   int[] closerFor, int[] openerFor) {
-		if (open > 0 && close > 0) {
-			openers[open >>> 6] |= 1L << open;
-			closers[close >>> 6] |= 1L << close;
-			closerFor[open] = close;
-			openerFor[close] = open;
-		}
-	}
-
-	private static boolean isStructuralAnchorLiteral(String raw) {
-		return "then".equals(raw) || "else".equals(raw)
-			|| "elif".equals(raw) || "elsif".equals(raw) || "elseif".equals(raw)
-			|| "end".equals(raw) || "catch".equals(raw) || "finally".equals(raw)
-			|| "do".equals(raw) || "fi".equals(raw) || "done".equals(raw);
-	}
 }

@@ -16,7 +16,7 @@ import org.antlr.v4.tool.ast.TerminalAST;
 import java.util.ArrayList;
 import java.util.List;
 
-/** */
+/** Output model operation matching a single terminal token. */
 public class MatchToken extends RuleElement implements LabeledOp {
 	public String name;
 	public int ttype;

@@ -28,17 +28,21 @@ public final class SparseEdgeMap<T> extends AbstractEdgeMap<T> {
 	private final List<T> values;
 
 	public SparseEdgeMap(int minIndex, int maxIndex) {
-		this(minIndex, maxIndex, DEFAULT_MAX_SIZE);
+		this(minIndex, maxIndex, DEFAULT_MAX_SIZE, false);
 	}
 
 	public SparseEdgeMap(int minIndex, int maxIndex, int maxSparseSize) {
-		super(minIndex, maxIndex);
+		this(minIndex, maxIndex, maxSparseSize, false);
+	}
+
+	SparseEdgeMap(int minIndex, int maxIndex, int maxSparseSize, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
 		this.keys = new int[maxSparseSize];
 		this.values = new ArrayList<>(maxSparseSize);
 	}
 
 	private SparseEdgeMap(@NotNull SparseEdgeMap<T> map, int maxSparseSize) {
-		super(map.minIndex, map.maxIndex);
+		super(map.minIndex, map.maxIndex, map.dfaBacked);
 		synchronized (map) {
 			if (maxSparseSize < map.values.size()) {
 				throw new IllegalArgumentException();
@@ -121,7 +125,7 @@ public final class SparseEdgeMap<T> extends AbstractEdgeMap<T> {
 			int space = maxIndex - minIndex + 1;
 			// SparseEdgeMap only uses less memory than ArrayEdgeMap up to half the size of the symbol space
 			if (desiredSize >= space / 2) {
-				ArrayEdgeMap<T> arrayMap = new ArrayEdgeMap<>(minIndex, maxIndex);
+				ArrayEdgeMap<T> arrayMap = new ArrayEdgeMap<>(minIndex, maxIndex, dfaBacked);
 				arrayMap = arrayMap.putAll(this);
 				arrayMap.put(key, value);
 				return arrayMap;
@@ -157,7 +161,7 @@ public final class SparseEdgeMap<T> extends AbstractEdgeMap<T> {
 			return this;
 		}
 
-		return new EmptyEdgeMap<>(minIndex, maxIndex);
+		return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 	}
 
 	@Override

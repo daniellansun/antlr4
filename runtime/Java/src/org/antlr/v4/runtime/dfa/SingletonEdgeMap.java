@@ -20,15 +20,25 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 
 	private final int key;
 	private final T value;
+	private final DFAState dfaValue;
 
 	public SingletonEdgeMap(int minIndex, int maxIndex, int key, T value) {
-		super(minIndex, maxIndex);
+		this(minIndex, maxIndex, key, value, false);
+	}
+
+	SingletonEdgeMap(int minIndex, int maxIndex, int key, T value, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
+		if (dfaBacked && value != null && !(value instanceof DFAState)) {
+			throw new ClassCastException(value.getClass().getName() + " cannot be cast to " + DFAState.class.getName());
+		}
 		if (key >= minIndex && key <= maxIndex) {
 			this.key = key;
 			this.value = value;
+			this.dfaValue = value instanceof DFAState ? (DFAState) value : null;
 		} else {
 			this.key = 0;
 			this.value = null;
+			this.dfaValue = null;
 		}
 	}
 
@@ -64,6 +74,10 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 		return null;
 	}
 
+	DFAState getDfa(int key) {
+		return key == this.key ? dfaValue : null;
+	}
+
 	@Override
 	public AbstractEdgeMap<T> put(int key, T value) {
 		if (key < minIndex || key > maxIndex) {
@@ -71,9 +85,9 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 
 		if (key == this.key || this.value == null) {
-			return new SingletonEdgeMap<>(minIndex, maxIndex, key, value);
+			return new SingletonEdgeMap<>(minIndex, maxIndex, key, value, dfaBacked);
 		} else if (value != null) {
-			return HashEdgeMap.ofTwo(minIndex, maxIndex, this.key, this.value, key, value);
+			return HashEdgeMap.ofTwo(minIndex, maxIndex, this.key, this.value, key, value, dfaBacked);
 		} else {
 			return this;
 		}
@@ -82,7 +96,7 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 	@Override
 	public AbstractEdgeMap<T> remove(int key) {
 		if (key == this.key && this.value != null) {
-			return new EmptyEdgeMap<>(minIndex, maxIndex);
+			return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 		}
 
 		return this;
@@ -91,7 +105,7 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 	@Override
 	public AbstractEdgeMap<T> clear() {
 		if (this.value != null) {
-			return new EmptyEdgeMap<>(minIndex, maxIndex);
+			return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 		}
 
 		return this;

@@ -709,8 +709,8 @@ public class TestEpsilonClosureAndLeftRecursion {
 	}
 
 	@Test
-	public void testBfsClosureWorklistStampedTablesWraparoundRehashShortCircuitsAndGcHygiene() {
-		BfsClosureWorklist wl = new BfsClosureWorklist();
+	public void testFreshReturnTrackerStampedTablesWraparoundRehashShortCircuitsAndGcHygiene() {
+		EpsilonClosureColdOps.FreshReturnTracker wl = new EpsilonClosureColdOps.FreshReturnTracker();
 		ATNConfigSet emptySrc = new ATNConfigSet();
 
 		// 1. Short-circuit depth - maxSrc < 2: hitsTable must NOT even be allocated!
@@ -731,14 +731,14 @@ public class TestEpsilonClosureAndLeftRecursion {
 		BasicState dummyState = new BasicState(); dummyState.stateNumber = 1;
 		ATNConfigSet srcWithArr = new ATNConfigSet();
 		srcWithArr.add(ATNConfig.create(dummyState, 1, depth1Arr)); // maxSrc = 1
-		wl.resetCallState();
+		wl.reset();
 		PredictionContext twoAboveSrc = new SingletonPredictionContext(
 			new SingletonPredictionContext(depth1Arr, 55), 66);
 		assertFalse(wl.isFreshReturnCycle(srcWithArr, twoAboveSrc, 10));
 		assertNull("tailDepth <= maxSrc with <2 prefix hits must short-circuit without touching hitsTable", wl.hitsTable.keys);
 
 		// 4. Genuine 2-hit ArrayPredictionContext DAG populates hitsTable and caches depth across queries
-		wl.resetCallState();
+		wl.reset();
 		ArrayPredictionContext depth2Arr = new ArrayPredictionContext(
 			new PredictionContext[] { depth1Arr, PredictionContext.EMPTY_FULL },
 			new int[] { 10, PredictionContext.EMPTY_FULL_STATE_KEY });
@@ -746,20 +746,20 @@ public class TestEpsilonClosureAndLeftRecursion {
 		assertNotNull(wl.hitsTable.keys);
 		assertFalse(wl.isFreshReturnCycle(emptySrc, depth2Arr, 99));
 
-		// 5. Retained clearBuffers() nulls ALL PredictionContext[] key references while keeping <= 1024 array
+		// 5. Retained clearAndTrim() nulls ALL PredictionContext[] key references while keeping <= 1024 array
 		PredictionContext[] retainedDepthKeys = wl.depthTable.keys;
 		PredictionContext[] retainedHitsKeys = wl.hitsTable.keys;
-		wl.clearBuffers();
+		wl.clearAndTrim();
 		assertTrue(wl.depthTable.keys == retainedDepthKeys);
 		assertTrue(wl.hitsTable.keys == retainedHitsKeys);
 		for (int i = 0; i < retainedDepthKeys.length; i++) {
-			assertNull("clearBuffers must null depthTable key[" + i + "]", retainedDepthKeys[i]);
+			assertNull("clearAndTrim must null depthTable key[" + i + "]", retainedDepthKeys[i]);
 		}
 		for (int i = 0; i < retainedHitsKeys.length; i++) {
-			assertNull("clearBuffers must null hitsTable key[" + i + "]", retainedHitsKeys[i]);
+			assertNull("clearAndTrim must null hitsTable key[" + i + "]", retainedHitsKeys[i]);
 		}
-		assertEquals(BfsClosureWorklist.ContextIntTable.NOT_FOUND, wl.depthTable.get(depth2Arr));
-		assertEquals(BfsClosureWorklist.ContextIntTable.NOT_FOUND, wl.hitsTable.get(depth2Arr));
+		assertEquals(EpsilonClosureColdOps.StampedContextTable.NOT_FOUND, wl.depthTable.get(depth2Arr));
+		assertEquals(EpsilonClosureColdOps.StampedContextTable.NOT_FOUND, wl.hitsTable.get(depth2Arr));
 
 		// 6. Stamp wraparound (-1 -> 0 -> reset stamps[] and set stamp = 1) never returns stale values
 		wl.depthTable.put(depth1Arr, 42);
@@ -769,25 +769,25 @@ public class TestEpsilonClosureAndLeftRecursion {
 		wl.depthTable.stamp = -1;
 		wl.depthTable.advanceStamp();
 		assertEquals(1, wl.depthTable.stamp);
-		assertEquals(BfsClosureWorklist.ContextIntTable.NOT_FOUND, wl.depthTable.get(depth1Arr));
+		assertEquals(EpsilonClosureColdOps.StampedContextTable.NOT_FOUND, wl.depthTable.get(depth1Arr));
 
 		// 7. Large DAG (> 600 distinct nodes -> grows past MAX_RETAINED_CAP=1024 to 2048) rehashes cleanly
-		//    and clearBuffers() drops oversized table arrays completely (isOversized == true before trim, null after)
+		//    and clearAndTrim() drops oversized table arrays completely (isOversized == true before trim, null after)
 		PredictionContext chain = depth1Arr;
 		for (int i = 0; i < 600; i++) {
 			chain = new ArrayPredictionContext(
 				new PredictionContext[] { chain, PredictionContext.EMPTY_FULL },
 				new int[] { 100 + i, PredictionContext.EMPTY_FULL_STATE_KEY });
 		}
-		wl.resetCallState();
+		wl.reset();
 		assertFalse(wl.isFreshReturnCycle(emptySrc, chain, 99999));
 		assertTrue("600+ distinct ArrayPredictionContext nodes must grow table past MAX_RETAINED_CAP",
-			wl.depthTable.keys.length > BfsClosureWorklist.ContextIntTable.MAX_RETAINED_CAP);
-		assertTrue(wl.isOversized(BfsClosureWorklist.ContextIntTable.MAX_RETAINED_CAP));
-		wl.clearBuffers();
-		assertNull("Oversized depthTable must be dropped on clearBuffers()", wl.depthTable.keys);
-		assertNull("Oversized hitsTable must be dropped on clearBuffers()", wl.hitsTable.keys);
-		assertFalse(wl.isOversized(BfsClosureWorklist.ContextIntTable.MAX_RETAINED_CAP));
+			wl.depthTable.keys.length > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY);
+		assertTrue(wl.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
+		wl.clearAndTrim();
+		assertNull("Oversized depthTable must be dropped on clearAndTrim()", wl.depthTable.keys);
+		assertNull("Oversized hitsTable must be dropped on clearAndTrim()", wl.hitsTable.keys);
+		assertFalse(wl.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
 	}
 
 	@Test
@@ -802,23 +802,40 @@ public class TestEpsilonClosureAndLeftRecursion {
 			assertTrue(visited.addWithContext(tag, ctx1, SemanticContext.NONE));
 			assertFalse(visited.addWithContext(tag, ctx1, SemanticContext.NONE));
 		}
-		assertNull("SemanticContext.NONE entries must never allocate ctxSems", visited.ctxSems);
-		assertEquals(-1, visited.ctxUsedCount); // dense path after rehash
+		assertNull("SemanticContext.NONE entries must never allocate ctxSems", visited.ctxTable.sems);
+		assertEquals(-1, visited.ctxTable.usedCount); // dense path after rehash
 		visited.clear();
-		assertEquals(0, visited.ctxSize);
-		assertEquals(0, visited.ctxUsedCount);
+		assertEquals(0, visited.ctxTable.assigned);
+		assertEquals(0, visited.ctxTable.usedCount);
+
+		// Fast-key single-array sparse clear (usedCount < cap/4) and dense clear (usedCount >= cap/4)
+		ClosureVisitedSet fastSparse = new ClosureVisitedSet(64);
+		for (int i = 0; i < 5; i++) {
+			assertTrue(fastSparse.addFast(ClosureVisitedSet.packKey(i + 1, 1, 0, ClosureVisitedSet.KIND_INTRA_RULE)));
+		}
+		assertEquals(5, fastSparse.usedCount);
+		fastSparse.clear();
+		assertEquals(0, fastSparse.usedCount);
+		fastSparse.clear();
+		assertEquals(0, fastSparse.usedCount);
+		for (int i = 0; i < 70; i++) {
+			assertTrue(fastSparse.addFast(ClosureVisitedSet.packKey(i + 10, 1, 0, ClosureVisitedSet.KIND_INTRA_RULE)));
+		}
+		assertEquals(-1, fastSparse.usedCount);
+		fastSparse.clear();
+		assertEquals(0, fastSparse.usedCount);
 
 		// Medium insertion (70 entries <= cap >>> 1 with CTX_SPARSE_TRACK=256) takes sparse clear path!
 		for (int i = 0; i < 70; i++) {
 			long tag = ClosureVisitedSet.packKey(i + 500, 1, 0, ClosureVisitedSet.KIND_RULE_PUSH);
 			assertTrue(visited.addWithContext(tag, ctx2, SemanticContext.NONE));
 		}
-		assertEquals(70, visited.ctxUsedCount);
+		assertEquals(70, visited.ctxTable.usedCount);
 		visited.clear();
-		assertEquals(0, visited.ctxSize);
-		for (int i = 0; i < visited.ctxTags.length; i++) {
-			assertEquals(0L, visited.ctxTags[i]);
-			assertNull(visited.ctxParents[i]);
+		assertEquals(0, visited.ctxTable.assigned);
+		for (int i = 0; i < visited.ctxTable.tags.length; i++) {
+			assertEquals(0L, visited.ctxTable.tags[i]);
+			assertNull(visited.ctxTable.parents[i]);
 		}
 
 		// Non-NONE SemanticContext lazily allocates ctxSems and handles equal/distinct predicates on same (tag, ctx)
@@ -832,12 +849,12 @@ public class TestEpsilonClosureAndLeftRecursion {
 		assertFalse(visited.addWithContext(tagP, ctx1, predA2));
 		assertTrue(visited.addWithContext(tagP, ctx1, predB));
 		assertFalse(visited.addWithContext(tagP, ctx1, SemanticContext.NONE));
-		assertNotNull(visited.ctxSems);
-		assertTrue(visited.ctxHasNonNoneSem);
+		assertNotNull(visited.ctxTable.sems);
+		assertTrue(visited.ctxTable.hasNonNoneSem);
 		visited.clear();
-		assertFalse(visited.ctxHasNonNoneSem);
-		for (int i = 0; i < visited.ctxSems.length; i++) {
-			assertNull(visited.ctxSems[i]);
+		assertFalse(visited.ctxTable.hasNonNoneSem);
+		for (int i = 0; i < visited.ctxTable.sems.length; i++) {
+			assertNull(visited.ctxTable.sems[i]);
 		}
 
 		// Dense clear on retained <= 1024 table with non-NONE sem & rehash, plus oversized > 1024 drop
@@ -846,19 +863,18 @@ public class TestEpsilonClosureAndLeftRecursion {
 			assertTrue(visited.addWithContext(tag, ctx1, (i == 0) ? predA1 : SemanticContext.NONE));
 		}
 		visited.clear();
-		assertFalse(visited.ctxHasNonNoneSem);
+		assertFalse(visited.ctxTable.hasNonNoneSem);
 		for (int i = 0; i < 900; i++) {
 			long tag = ClosureVisitedSet.packKey(i, 1, 0, ClosureVisitedSet.KIND_RULE_PUSH);
 			assertTrue(visited.addWithContext(tag, ctx1, (i == 0) ? predA1 : SemanticContext.NONE));
 		}
-		assertTrue(visited.ctxTags.length > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY);
+		assertTrue(visited.ctxTable.tags.length > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY);
 		assertTrue(visited.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
 		visited.clear();
-		assertNull("Oversized ctxTags (>1024) must be dropped on clear()", visited.ctxTags);
-		assertNull(visited.ctxSems);
+		assertNull("Oversized ctxTable (>1024) must be dropped on clear()", visited.ctxTable);
 
-		// 2. BfsClosureWorklist O(1) multi-wave return-state gate + stamp wraparound + table growth/trim + edge coverage
-		BfsClosureWorklist wl = new BfsClosureWorklist();
+		// 2. ClosureVisitedSet + FreshReturnTracker O(1) multi-wave return-state gate + stamp wraparound + trim
+		EpsilonClosureColdOps.FreshReturnTracker wl = new EpsilonClosureColdOps.FreshReturnTracker();
 		ATNConfigSet emptySrc = new ATNConfigSet();
 		ArrayPredictionContext depth1Arr = new ArrayPredictionContext(
 			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
@@ -870,48 +886,45 @@ public class TestEpsilonClosureAndLeftRecursion {
 		// Empty context, null sourceConfigs, pure singleton with fresh < 2, and unallocated rsStamps guard
 		assertFalse(wl.isFreshReturnCycle(null, PredictionContext.EMPTY_LOCAL, 10));
 		assertFalse(wl.isFreshReturnCycle(null, ctx1, 10));
-		wl.anyRepeatedReturnState = true;
-		assertFalse(wl.isFreshReturnCycleGated(emptySrc, depth2Arr, 10)); // rsStamps == null guard
-		wl.anyRepeatedReturnState = false;
+		visited.anyRepeatedReturnState = true;
+		assertFalse(visited.wasReturnStateRepeated(10)); // rsStamps == null guard
+		visited.anyRepeatedReturnState = false;
 
 		// Single-wave push (even multiple pushes in the same wave 0) must NOT set anyRepeatedReturnState
-		wl.recordQueuedReturnState(10, 0);
-		wl.recordQueuedReturnState(10, 0);
-		assertFalse(wl.anyRepeatedReturnState);
-		assertFalse("Gate must short-circuit in O(1) without allocating depthTable when no state repeated across waves",
-			wl.isFreshReturnCycleGated(emptySrc, depth2Arr, 10));
-		assertNull("O(1) gate must not even allocate depthTable on non-repeated closures", wl.depthTable.keys);
+		visited.recordQueuedReturnState(10, 0);
+		visited.recordQueuedReturnState(10, 0);
+		assertFalse(visited.anyRepeatedReturnState);
+		assertFalse(visited.wasReturnStateRepeated(10));
 
 		// Recording a second distinct wave (wave 1) flips anyRepeatedReturnState=true for state 10 ONLY
-		wl.recordQueuedReturnState(10, 1);
-		assertTrue(wl.anyRepeatedReturnState);
+		visited.recordQueuedReturnState(10, 1);
+		assertTrue(visited.anyRepeatedReturnState);
 		assertFalse("Non-repeated returnState 20 stays gated out in O(1)",
-			wl.isFreshReturnCycleGated(emptySrc, depth2Arr, 20));
-		// Also probe across hash collisions in rsKeys (add 12 keys into 32-slot table)
+			visited.wasReturnStateRepeated(20));
 		for (int k = 100; k < 112; k++) {
-			wl.recordQueuedReturnState(k, 0);
+			visited.recordQueuedReturnState(k, 0);
 		}
-		assertFalse(wl.isFreshReturnCycleGated(emptySrc, depth2Arr, 99999));
-		assertNull(wl.depthTable.keys);
+		assertFalse(visited.wasReturnStateRepeated(99999));
 		assertTrue("Repeated returnState 10 runs exact DAG check and detects 2 fresh occurrences",
-			wl.isFreshReturnCycleGated(emptySrc, depth2Arr, 10));
+			visited.wasReturnStateRepeated(10) && wl.isFreshReturnCycle(emptySrc, depth2Arr, 10));
 		assertNotNull(wl.depthTable.keys);
-		assertTrue("Small DAG populates sparse trackedCount (<64)", wl.depthTable.trackedCount > 0);
-		wl.clearBuffers();
-		assertEquals(0, wl.depthTable.trackedCount);
-		assertFalse(wl.anyRepeatedReturnState);
+		assertTrue("Small DAG populates sparse usedCount (<64)", wl.depthTable.usedCount > 0);
+		visited.clear();
+		wl.clearAndTrim();
+		assertEquals(0, wl.depthTable.usedCount);
+		assertFalse(visited.anyRepeatedReturnState);
 
-		// ContextIntTable > 64 entries on a retained 256-slot table trips trackedCount=-1 and dense Arrays.fill clear
+		// StampedContextTable > 64 entries on a retained 256-slot table trips usedCount=-1 and dense Arrays.fill clear
 		for (int i = 0; i < 100; i++) {
 			wl.depthTable.put(new SingletonPredictionContext(PredictionContext.EMPTY_FULL, i), i);
 		}
-		wl.clearBuffers(); // table now 256 slots, trackedCount = 0
+		wl.clearAndTrim(); // table now 256 slots, usedCount = 0
 		for (int i = 0; i < 70; i++) {
 			wl.depthTable.put(new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 1000 + i), i);
 		}
-		assertEquals(-1, wl.depthTable.trackedCount);
-		wl.clearBuffers();
-		assertEquals(0, wl.depthTable.trackedCount);
+		assertEquals(-1, wl.depthTable.usedCount);
+		wl.clearAndTrim();
+		assertEquals(0, wl.depthTable.usedCount);
 
 		// Diamond DAG sharing SingletonPredictionContext & ArrayPredictionContext nodes + sourceConfigs singleton/dup
 		BasicState bs = new BasicState(); bs.stateNumber = 1;
@@ -919,39 +932,42 @@ public class TestEpsilonClosureAndLeftRecursion {
 		PredictionContext srcS = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 5);
 		srcWithSingleton.add(ATNConfig.create(bs, 1, srcS));
 		srcWithSingleton.add(ATNConfig.create(bs, 2, srcS)); // exercises c == prev skip
-		// Shared intermediate singleton & array nodes above maxSrc=1:
-		// sharedArr (depth 2) -> sharedSingle (depth 3, rs=44) -> topArr (depth 4, two branches to sharedSingle!)
 		ArrayPredictionContext baseLow = new ArrayPredictionContext(
 			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
-			new int[] { 7, 8 }); // depth 1 (<= maxSrc=1 -> branchDepth <= maxSrc branch!)
+			new int[] { 7, 8 });
 		ArrayPredictionContext sharedArr = new ArrayPredictionContext(
 			new PredictionContext[] { baseLow, PredictionContext.EMPTY_FULL },
-			new int[] { 44, PredictionContext.EMPTY_FULL_STATE_KEY }); // depth 2, 1 hit of 44
-		PredictionContext sharedSingle = new SingletonPredictionContext(sharedArr, 44); // depth 3, 2 hits of 44
-		PredictionContext aboveShared = new SingletonPredictionContext(sharedSingle, 44); // hits curCached + hits > 2 clamp!
+			new int[] { 44, PredictionContext.EMPTY_FULL_STATE_KEY });
+		PredictionContext sharedSingle = new SingletonPredictionContext(sharedArr, 44);
+		PredictionContext aboveShared = new SingletonPredictionContext(sharedSingle, 44);
 		ArrayPredictionContext diamondTop = new ArrayPredictionContext(
 			new PredictionContext[] { baseLow, sharedSingle, aboveShared },
 			new int[] { 9, 55, 56 });
-		wl.resetCallState();
+		wl.reset();
 		assertTrue(wl.isFreshReturnCycle(srcWithSingleton, diamondTop, 44));
-		assertFalse(wl.isFreshReturnCycle(srcWithSingleton, diamondTop, 777)); // exercises shared cache hits on 2nd query
-		wl.clearBuffers();
+		assertFalse(wl.isFreshReturnCycle(srcWithSingleton, diamondTop, 777));
+		wl.clearAndTrim();
+
+		// Idempotent clear() when ctxTable != null and assigned == 0
+		assertTrue(visited.addWithContext(tagP, ctx1, SemanticContext.NONE));
+		visited.clear();
+		visited.clear();
 
 		// Return-state tracker stamp wraparound (-1 -> 0 -> 1) and oversized (>1024) drop
-		wl.recordQueuedReturnState(5, 0);
-		wl.recordQueuedReturnState(5, 1);
-		assertTrue(wl.anyRepeatedReturnState);
-		wl.rsStamp = -1;
-		wl.resetCallState();
-		assertEquals(1, wl.rsStamp);
-		assertFalse(wl.anyRepeatedReturnState);
+		visited.recordQueuedReturnState(5, 0);
+		visited.recordQueuedReturnState(5, 1);
+		assertTrue(visited.anyRepeatedReturnState);
+		visited.rsTable.stamp = -1;
+		visited.resetReturnStates();
+		assertEquals(1, visited.rsTable.stamp);
+		assertFalse(visited.anyRepeatedReturnState);
 		for (int i = 0; i < 600; i++) {
-			wl.recordQueuedReturnState(i, 0);
+			visited.recordQueuedReturnState(i, 0);
 		}
-		assertTrue(wl.rsKeys.length > 1024);
-		assertTrue(wl.isOversized(1024));
-		wl.clearBuffers();
-		assertNull("Oversized rsKeys (>1024) must be dropped on clearBuffers()", wl.rsKeys);
+		assertTrue(visited.rsTable.keys.length > 1024);
+		assertTrue(visited.isOversized(1024));
+		visited.clear();
+		assertNull("Oversized rsTable (>1024) must be dropped on clear()", visited.rsTable);
 	}
 
 	@Test(timeout = 2000)
@@ -1251,11 +1267,17 @@ public class TestEpsilonClosureAndLeftRecursion {
 		}
 		r1.clear();
 
-		// Rehash starting with pred then NONE triggering rehash + double clear on fast table (L318)
+		// Rehash starting with pred then NONE triggering rehash + double clear and >1024 shrink on fast table
 		ClosureVisitedSet r2 = new ClosureVisitedSet(64);
 		assertTrue(r2.addFast(tag));
-		r2.clear(); // allocates usedSlots (cap >= 64)
-		r2.clear(); // assigned == 0 && usedSlots != null (L318)
+		r2.clear();
+		r2.clear();
+		for (int i = 0; i < 800; i++) {
+			assertTrue(r2.addFast(ClosureVisitedSet.packKey(i, 1, 0, ClosureVisitedSet.KIND_INTRA_RULE)));
+		}
+		assertTrue(r2.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
+		r2.clear(); // shrinks fastKeys back to DEFAULT_MAX_RETAINED_CAPACITY
+		assertFalse(r2.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
 		assertTrue(r2.addWithContext(tag, ctx2, pA));
 		for (int i = 0; i < 15; i++) {
 			r2.addWithContext(tag, new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 400 + i), SemanticContext.NONE);
@@ -1269,27 +1291,19 @@ public class TestEpsilonClosureAndLeftRecursion {
 		// 1. Fresh worklist: all buffers null -> isOversized false, isRetainedBufferAEmpty true
 		assertFalse(wl.isOversized(8));
 		assertTrue(wl.isRetainedBufferAEmpty());
-		assertFalse(wl.depthTable.isOversized(8));
-		assertFalse(wl.hitsTable.isOversized(8));
 
-		// Populate hitsTable only -> hits L515 hitsTable.isOversized true & L247 true/false
+		EpsilonClosureColdOps.FreshReturnTracker trackerCheck = new EpsilonClosureColdOps.FreshReturnTracker();
+		assertFalse(trackerCheck.isOversized(8));
 		PredictionContext s1 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 1);
-		wl.hitsTable.put(s1, 1);
-		assertTrue(wl.hitsTable.isOversized(16));
-		assertFalse(wl.hitsTable.isOversized(64));
-		assertTrue(wl.isOversized(16));
-		assertFalse(wl.isOversized(64));
-
-		// Populate depthTable -> depthTable.isOversized
-		wl.depthTable.put(s1, 1);
-		assertTrue(wl.depthTable.isOversized(16));
-		assertTrue(wl.isOversized(16));
-
-		// Populate rsKeys -> rsKeys.length > maxCap
-		wl.recordQueuedReturnState(7, 0);
-		assertTrue(wl.isOversized(16));
-		assertFalse(wl.isOversized(64));
-		wl.clearBuffers();
+		trackerCheck.hitsTable.put(s1, 1);
+		assertTrue(trackerCheck.hitsTable.isOversized(16));
+		assertFalse(trackerCheck.hitsTable.isOversized(64));
+		assertTrue(trackerCheck.isOversized(16));
+		assertFalse(trackerCheck.isOversized(64));
+		trackerCheck.depthTable.put(s1, 1);
+		assertTrue(trackerCheck.depthTable.isOversized(16));
+		assertTrue(trackerCheck.isOversized(16));
+		trackerCheck.clearAndTrim();
 
 		// Exercise bufferA and bufferB oversized & non-empty bufferA via 3-wave BFS
 		ATN chainAtn = new ATN(ATNType.PARSER, 2);
@@ -1322,7 +1336,7 @@ public class TestEpsilonClosureAndLeftRecursion {
 		EpsilonClosure ec = new EpsilonClosure(sim);
 		PredictionContextCache cache = new PredictionContextCache();
 
-		// Run waves directly on wl so bufferA and bufferB are allocated and retained!
+		// Run waves directly on ec so bufferA and bufferB are allocated and retained!
 		ATNConfigSet src = new ATNConfigSet();
 		src.add(ATNConfig.create(r0, 1, PredictionContext.EMPTY_LOCAL));
 		ATNConfigSet dst = new ATNConfigSet();
@@ -1334,63 +1348,67 @@ public class TestEpsilonClosureAndLeftRecursion {
 		ec.curSummary = summary;
 		ec.curSummaryEpoch = summary.structuralEpoch;
 		ec.curDirect = true;
-		wl.runWaves(ec, sim, src, dst, summary, false, cache, false, true);
-		assertNotNull(wl.retainedBufferA());
-		assertNotNull(wl.retainedBufferB());
-		assertTrue(wl.isRetainedBufferAEmpty());
+		ec.runWaves(sim, src, dst, summary, false, cache, false, true);
+		assertNotNull(ec.retainedBufferA());
+		assertNotNull(ec.retainedBufferB());
+		assertTrue(ec.isRetainedBufferAEmpty());
 		// Add a config into bufferA to exercise isRetainedBufferAEmpty() == false
-		wl.retainedBufferA().add(ATNConfig.create(leaf, 1, PredictionContext.EMPTY_LOCAL));
-		assertFalse(wl.isRetainedBufferAEmpty());
+		ec.retainedBufferA().add(ATNConfig.create(leaf, 1, PredictionContext.EMPTY_LOCAL));
+		assertFalse(ec.isRetainedBufferAEmpty());
 		// Grow bufferB larger than bufferA's capacity so bufferA.isOversized(capA)==false while bufferB.isOversized(capA)==true!
 		int capA = 16;
-		while (wl.retainedBufferA().isOversized(capA)) {
+		while (ec.retainedBufferA().isOversized(capA)) {
 			capA <<= 1;
 		}
 		for (int i = 0; i < capA * 2; i++) {
-			wl.retainedBufferB().add(ATNConfig.create(leaf, 1 + i, PredictionContext.EMPTY_LOCAL));
+			ec.retainedBufferB().add(ATNConfig.create(leaf, 1 + i, PredictionContext.EMPTY_LOCAL));
 		}
-		assertTrue(wl.isOversized(4)); // bufferA oversized
-		assertFalse(wl.retainedBufferA().isOversized(capA));
-		assertTrue(wl.retainedBufferB().isOversized(capA));
-		assertTrue(wl.isOversized(capA)); // bufferA NOT oversized, bufferB IS oversized (L508)!
-		assertFalse(wl.isOversized(1 << 20)); // none oversized
-		wl.clearBuffers();
+		assertTrue(ec.isOversized(4)); // bufferA oversized
+		assertFalse(ec.retainedBufferA().isOversized(capA));
+		assertTrue(ec.retainedBufferB().isOversized(capA));
+		assertTrue(ec.isOversized(capA)); // bufferA NOT oversized, bufferB IS oversized!
+		assertFalse(ec.isOversized(1 << 20)); // none oversized
+		ec.bfsWorklist.clearBuffers();
 
-		// Stale epoch guard in runWaves (L431): bump structuralEpoch after summary was built!
+		// Stale epoch guard in runWaves: bump structuralEpoch after summary was built!
 		chainAtn.bumpStructuralEpoch();
 		ec.visited.clear();
 		ATNConfigSet dstStale = new ATNConfigSet();
 		ec.curConfigs = dstStale;
 		ec.curSummaryEpoch = summary.structuralEpoch;
-		wl.runWaves(ec, sim, src, dstStale, summary, false, cache, false, true);
+		ec.runWaves(sim, src, dstStale, summary, false, cache, false, true);
 		assertTrue(dstStale.getStates().contains(leaf));
+		// Check EpsilonClosure.isOversized when returnTracker is allocated and oversized
+		ec.returnTracker = trackerCheck;
+		trackerCheck.depthTable.put(s1, 1);
+		assertTrue(ec.isOversized(16));
+		assertFalse(ec.isOversized(1 << 20));
 		ec.unbind();
 
 		// 2. DAG edge branches in isFreshReturnCycle / computeMaxSourceContextDepth / computeNodeDepth / computeMaxFreshHits / computeArrayFreshHits:
-		BfsClosureWorklist dag = new BfsClosureWorklist();
-		// Source configs with deeper context BEFORE shallower context -> covers L631 (d <= max)
+		EpsilonClosureColdOps.FreshReturnTracker dag = new EpsilonClosureColdOps.FreshReturnTracker();
+		// Source configs with deeper context BEFORE shallower context -> covers (d <= max)
 		PredictionContext d1 = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 50);
 		PredictionContext d2 = new SingletonPredictionContext(d1, 51);
 		PredictionContext d3 = new SingletonPredictionContext(d2, 52);
 		ATNConfigSet srcDepths = new ATNConfigSet();
 		srcDepths.add(ATNConfig.create(leaf, 1, d3)); // depth 3 first -> max=3
-		srcDepths.add(ATNConfig.create(leaf, 2, d1)); // depth 1 second -> d <= max (L631 false!)
+		srcDepths.add(ATNConfig.create(leaf, 2, d1)); // depth 1 second -> d <= max
 		assertFalse(dag.isFreshReturnCycle(srcDepths, d3, 10));
 
 		// maxSrc = 1 via source config of depth 1
 		ATNConfigSet srcDepth1 = new ATNConfigSet();
 		srcDepth1.add(ATNConfig.create(leaf, 1, d1)); // maxSrc = 1
 
-		// L662: computeNodeDepth hitting arrCached != NOT_FOUND via singleton over already-cached ArrayPredictionContext
-		dag.resetCallState();
+		// computeNodeDepth hitting arrCached != NOT_FOUND via singleton over already-cached ArrayPredictionContext
+		dag.reset();
 		ArrayPredictionContext cachedArr = new ArrayPredictionContext(
 			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, d1 },
 			new int[] { 20, 21 }); // depth = 2
 		PredictionContext wrapArr = new SingletonPredictionContext(cachedArr, 99);
 		ATNConfigSet srcCacheArr = new ATNConfigSet();
 		srcCacheArr.add(ATNConfig.create(leaf, 1, cachedArr)); // caches cachedArr in depthTable
-		srcCacheArr.add(ATNConfig.create(leaf, 2, wrapArr));   // peels wrapArr -> hits arrCached != NOT_FOUND (L662)!
-		// Also L750 (branchDepth <= maxSrc): branch 0 depth 1 <= maxSrc(3), branch 1 parent depth 5 (> maxSrc=3 by 2 frames of 10)!
+		srcCacheArr.add(ATNConfig.create(leaf, 2, wrapArr));   // peels wrapArr -> hits arrCached != NOT_FOUND!
 		PredictionContext ten4 = new SingletonPredictionContext(
 			new SingletonPredictionContext(new SingletonPredictionContext(new SingletonPredictionContext(d1, 10), 10), 10), 10);
 		ArrayPredictionContext mixedDepthArr = new ArrayPredictionContext(
@@ -1398,64 +1416,41 @@ public class TestEpsilonClosureAndLeftRecursion {
 			new int[] { 30, 31 });
 		assertTrue(dag.isFreshReturnCycle(srcCacheArr, new SingletonPredictionContext(mixedDepthArr, 99), 10));
 
-		// L705 & L724: singleton chain stopping at curDepth == maxSrc while still Singleton, AND stopping at ArrayPredictionContext at curDepth == maxSrc!
-		dag.resetCallState();
+		// singleton chain stopping at curDepth == maxSrc while still Singleton, AND stopping at ArrayPredictionContext at curDepth == maxSrc!
+		dag.reset();
 		PredictionContext chainToSingletonAtMaxSrc = new SingletonPredictionContext(
-			new SingletonPredictionContext(d1, 88), 89); // depth 3, maxSrc=1, rs!=10 -> stops at d1 (Singleton, curDepth==1)
+			new SingletonPredictionContext(d1, 88), 89);
 		ArrayPredictionContext arrDepth1 = new ArrayPredictionContext(
 			new PredictionContext[] { PredictionContext.EMPTY_LOCAL, PredictionContext.EMPTY_LOCAL },
-			new int[] { 60, 61 }); // depth 1 == maxSrc
+			new int[] { 60, 61 });
 		PredictionContext singOverArrAtMaxSrc = new SingletonPredictionContext(
-			new SingletonPredictionContext(arrDepth1, 88), 89); // depth 3 -> stops at arrDepth1 (Array, curDepth==1 <= maxSrc!)
+			new SingletonPredictionContext(arrDepth1, 88), 89);
 		ArrayPredictionContext topL705 = new ArrayPredictionContext(
 			new PredictionContext[] { chainToSingletonAtMaxSrc, singOverArrAtMaxSrc },
 			new int[] { 70, 71 });
 		assertFalse(dag.isFreshReturnCycle(srcDepth1, topL705, 10));
 
-		// L709 (res > 2), L716 (++hits >= 2), L729 (total > 2), L738 (arrCached != NOT_FOUND):
 		// Construct with maxSrc = 0 (sourceConfigs == null):
-		dag.resetCallState();
-		// (a) s2 hits 2 occurrences of rs=10 in singleton peel (L716) -> caches hitsTable[s2] = 2
+		dag.reset();
 		PredictionContext s10a = new SingletonPredictionContext(PredictionContext.EMPTY_LOCAL, 10);
-		PredictionContext s10b = new SingletonPredictionContext(s10a, 10); // 2 hits -> cached as 2
-		PredictionContext s10c = new SingletonPredictionContext(s10b, 10); // peel 1 hit + curCached(s10b)=2 -> res=3 > 2 (L709!)
-		// Note: order branches so branch 0 visits s10b (with rs!=10 so branch 0 total is 1? No, if branch 0 returns 2, loop breaks!
-		// To prevent break on branch 0, use an inner Array where branch 0 has 1 hit and branch 1 triggers cached hit, OR put s10b in a separate query?
-		// hitsTable advances stamp per isFreshReturnCycle, so within ONE query:
-		// Wait: if branch 0 has rs=99 and parent=s10b, branch 0 gets 0 + 2 = 2 and breaks BEFORE branch 1!
-		// To get hitsTable[s10b]=1? No, to get res=3 > 2, curCached MUST be 2 AND hits >= 1!
-		// Wait: how can hitsTable have a node with value 2 without already breaking the outer loop?
-		// Easy! Suppose inner Array `innerArr` has parent=s10b (so innerArr returns 2 and caches s10b=2), AND innerArr itself is under outerArr where innerArr was reached with hits=0 -> wait if innerArr returns 2, outerArr breaks.
-		// UNLESS `s10b` is populated when `computeMaxFreshHits` evaluates a node inside `outerArr`? No, if ANY child of `outerArr` returns 2, `computeArrayFreshHits` breaks because `best >= 2`!
-		// Wait: what if `computeMaxFreshHits` evaluates `s10a` (cached = 1), and above it are TWO 10s? Wait: `++hits >= 2` returns immediately on the 2nd 10 before reaching `s10a`!
-		// What if `s10b` has `hits == 2` from a DIFFERENT branch? Only if `best` didn't break! Let's check L757: `if (best >= 2) { best = 2; break; }`!
-		// Wait: inside `computeArrayFreshHits(outer)`:
-		// Branch 0 has `rss[0] = 99`, `parent = innerArr0` where `innerArr0` returns 1 (say `s10a` cached=1), NO that's 1.
-		// What if `innerArr` has `rss[0] = 10` (so `1 + computeMaxFreshHits(p) == 1 + 1 == 2`, breaking `innerArr`, so `innerArr` caches `best = 2`!)? Still `innerArr` returned 2 to `outer`, breaking `outer`!
-		// Wait: what about L729 (`total > 2`)?
-		// `total = hits + tailHits`!
-		// If `ctx` is `Singleton(innerArr, 10)` (where `innerArr` returns `tailHits = 2`) -> `hits = 1`, `tailHits = 2`, `total = 3 > 2`!! That DOES NOT need `hitsTable` to already have 2!
+		PredictionContext s10b = new SingletonPredictionContext(s10a, 10);
 		ArrayPredictionContext innerTwoHits = new ArrayPredictionContext(
 			new PredictionContext[] { s10b, PredictionContext.EMPTY_LOCAL },
 			new int[] { 77, 78 });
-		PredictionContext wrapInnerTwo = new SingletonPredictionContext(innerTwoHits, 10); // hits=1 + tailHits=2 -> total=3 > 2 (L729!)
+		PredictionContext wrapInnerTwo = new SingletonPredictionContext(innerTwoHits, 10);
 		ArrayPredictionContext outerForL729 = new ArrayPredictionContext(
 			new PredictionContext[] { wrapInnerTwo, PredictionContext.EMPTY_LOCAL },
 			new int[] { 80, 81 });
 		assertTrue(dag.isFreshReturnCycle(null, outerForL729, 10));
 
-		// L738 (arrCached != NOT_FOUND in computeArrayFreshHits):
-		// Shared `sharedOneHit` returns 1 (does NOT break outer loop!), reached on branch 0 AND branch 1 (wrapped in non-matching singleton)!
-		dag.resetCallState();
+		dag.reset();
 		ArrayPredictionContext sharedOneHit = new ArrayPredictionContext(
 			new PredictionContext[] { s10a, PredictionContext.EMPTY_LOCAL },
-			new int[] { 77, 78 }); // returns 1 and caches hitsTable[sharedOneHit] = 1
+			new int[] { 77, 78 });
 		PredictionContext wrapShared = new SingletonPredictionContext(sharedOneHit, 99);
 		ArrayPredictionContext outerForL738 = new ArrayPredictionContext(
 			new PredictionContext[] { sharedOneHit, wrapShared },
 			new int[] { 80, 81 });
-		// Branch 0 evaluates sharedOneHit -> returns 1 (best=1, no break);
-		// Branch 1 evaluates wrapShared -> peels 99 (hits=0) -> calls computeArrayFreshHits(sharedOneHit) -> HITS arrCached != NOT_FOUND (L738)!
 		assertFalse(dag.isFreshReturnCycle(null, outerForL738, 10));
 	}
 

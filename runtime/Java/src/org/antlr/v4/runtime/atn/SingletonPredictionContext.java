@@ -8,6 +8,10 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.misc.NotNull;
 
+/**
+ * Single-edge parser call-stack node linking a {@link #parent} context with
+ * its single follow {@link #returnState}.
+ */
 public class SingletonPredictionContext extends PredictionContext {
 
 	@NotNull

@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.decl;
 
 import org.antlr.v4.codegen.OutputModelFactory;
 
-/** */
+/** Declaration model for a field storing a matched token type integer. */
 public class TokenTypeDecl extends Decl {
 	public TokenTypeDecl(OutputModelFactory factory, String name) {
 		super(factory, name);

@@ -140,7 +140,7 @@ final class ConcurrentContextInterner {
 
 	@Nullable
 	PredictionContext getFromShard(@NotNull PredictionContext ctx) {
-		final int h = ctx.hashCode();
+		final int h = ctx.cachedHashCode;
 		final AtomicReferenceArray<PredictionContext> t = shards[(h >>> shardShift) & shardMask].table;
 		if (t == null) {
 			return null;
@@ -152,7 +152,7 @@ final class ConcurrentContextInterner {
 			if (e == null) {
 				return null;
 			}
-			if (e == ctx || (e.hashCode() == h && e.equals(ctx))) {
+			if (e == ctx || (e.cachedHashCode == h && e.equals(ctx))) {
 				return e;
 			}
 			slot = (slot + 1) & mask;
@@ -166,7 +166,7 @@ final class ConcurrentContextInterner {
 			return fast;
 		}
 		final AtomicReferenceArray<SingletonPredictionContext> snap = emptyChildren;
-		final int h = ctx.hashCode();
+		final int h = ctx.cachedHashCode;
 		final Shard s = shards[(h >>> shardShift) & shardMask];
 		final AtomicReferenceArray<PredictionContext> t = s.table;
 		if (t != null) {
@@ -177,7 +177,7 @@ final class ConcurrentContextInterner {
 				if (e == null) {
 					break;
 				}
-				if (e == ctx || (e.hashCode() == h && e.equals(ctx))) {
+				if (e == ctx || (e.cachedHashCode == h && e.equals(ctx))) {
 					recordIfEmptyChild(e, snap);
 					return e;
 				}
@@ -196,7 +196,7 @@ final class ConcurrentContextInterner {
 	@NotNull
 	PredictionContext internAfterMiss(@NotNull PredictionContext ctx) {
 		final AtomicReferenceArray<SingletonPredictionContext> snap = emptyChildren;
-		final int h = ctx.hashCode();
+		final int h = ctx.cachedHashCode;
 		PredictionContext canonical = shards[(h >>> shardShift) & shardMask].internSlow(ctx, h);
 		recordIfEmptyChild(canonical, snap);
 		return canonical;

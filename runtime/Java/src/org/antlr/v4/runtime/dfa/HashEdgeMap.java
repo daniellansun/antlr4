@@ -7,7 +7,6 @@ package org.antlr.v4.runtime.dfa;
 
 import org.antlr.v4.runtime.misc.NotNull;
 
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
@@ -87,24 +86,39 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 */
 	private final boolean directIndex;
 
+	/**
+	 * When {@code true}, {@code !directIndex && isSmallRange(minIndex, maxIndex)},
+	 * meaning {@code probeLimit == 1} and all entries reside strictly at
+	 * {@code key & (vals.length - 1)} with zero secondary linear probing.
+	 * Packed into the alignment padding beside {@link #directIndex}.
+	 */
+	private final boolean singleProbe;
+
 	public HashEdgeMap(int minIndex, int maxIndex) {
-		this(minIndex, maxIndex, DEFAULT_MAX_SIZE);
+		this(minIndex, maxIndex, DEFAULT_MAX_SIZE, false);
 	}
 
 	public HashEdgeMap(int minIndex, int maxIndex, int maxSparseSize) {
-		super(minIndex, maxIndex);
-		int cap = normalizePowerOfTwo(maxSparseSize);
-		this.keys = new int[cap];
-		this.fastValues = new Object[cap];
-		this.directIndex = false;
+		this(minIndex, maxIndex, maxSparseSize, false);
 	}
 
-	private HashEdgeMap(int minIndex, int maxIndex, int[] keys, Object[] fastValues, int size, boolean directIndex) {
-		super(minIndex, maxIndex);
+	HashEdgeMap(int minIndex, int maxIndex, int maxSparseSize, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
+		int cap = normalizePowerOfTwo(maxSparseSize);
+		this.keys = new int[cap];
+		this.fastValues = dfaBacked ? new DFAState[cap] : new Object[cap];
+		this.directIndex = false;
+		this.singleProbe = isSmallRange(minIndex, maxIndex);
+	}
+
+	private HashEdgeMap(int minIndex, int maxIndex, int[] keys, Object[] fastValues,
+						int size, boolean directIndex, boolean dfaBacked) {
+		super(minIndex, maxIndex, dfaBacked);
 		this.keys = keys;
 		this.fastValues = fastValues;
 		this.size = size;
 		this.directIndex = directIndex;
+		this.singleProbe = !directIndex && isSmallRange(minIndex, maxIndex);
 	}
 
 	/**
@@ -113,19 +127,26 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * non-colliding case.
 	 */
 	static <T> AbstractEdgeMap<T> ofTwo(int minIndex, int maxIndex, int k1, T v1, int k2, T v2) {
+		return ofTwo(minIndex, maxIndex, k1, v1, k2, v2, false);
+	}
+
+	static <T> AbstractEdgeMap<T> ofTwo(int minIndex, int maxIndex, int k1, T v1, int k2, T v2, boolean dfaBacked) {
+		if (dfaBacked && ((v1 != null && !(v1 instanceof DFAState)) || (v2 != null && !(v2 instanceof DFAState)))) {
+			throw new ClassCastException("Non-DFAState value in dfaBacked edge map");
+		}
 		final int mask = DEFAULT_MAX_SIZE - 1;
 		int s1 = k1 & mask;
 		int s2 = k2 & mask;
 		if (s1 != s2) {
 			int[] ks = new int[DEFAULT_MAX_SIZE];
-			Object[] vs = new Object[DEFAULT_MAX_SIZE];
+			Object[] vs = dfaBacked ? new DFAState[DEFAULT_MAX_SIZE] : new Object[DEFAULT_MAX_SIZE];
 			ks[s1] = k1;
 			vs[s1] = v1;
 			ks[s2] = k2;
 			vs[s2] = v2;
-			return new HashEdgeMap<>(minIndex, maxIndex, ks, vs, 2, false);
+			return new HashEdgeMap<>(minIndex, maxIndex, ks, vs, 2, false, dfaBacked);
 		}
-		AbstractEdgeMap<T> result = new HashEdgeMap<>(minIndex, maxIndex);
+		AbstractEdgeMap<T> result = new HashEdgeMap<>(minIndex, maxIndex, DEFAULT_MAX_SIZE, dfaBacked);
 		result = result.put(k1, v1);
 		return result.put(k2, v2);
 	}
@@ -168,27 +189,9 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		final Object[] srcFast = src.fastValues;
 		final int len = srcFast.length;
 		final int[] srcKeys = src.keys;
-		boolean dfaBacked = false;
-		if (allowDirect && src.minIndex >= 0) {
-			if (hasExtra) {
-				dfaBacked = extraValue instanceof DFAState;
-			}
-			else if (srcFast instanceof DFAState[]) {
-				dfaBacked = true;
-			}
-			else {
-				for (int i = 0; i < len; i++) {
-					Object v = srcFast[i];
-					if (v != null) {
-						dfaBacked = v instanceof DFAState;
-						break;
-					}
-				}
-			}
-		}
-
+		final boolean dfaBacked = src.dfaBacked;
 		final int[] dstKeys = new int[capacity];
-		Object[] dstVals = dfaBacked ? new DFAState[capacity] : new Object[capacity];
+		final Object[] dstVals = dfaBacked ? new DFAState[capacity] : new Object[capacity];
 		final int mask = capacity - 1;
 		final int probeLimit = probeLimitFor(src.minIndex, src.maxIndex, capacity);
 		boolean allFit = allowDirect && src.minIndex >= 0;
@@ -205,10 +208,6 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			}
 			if (allFit && (key < 0 || key >= capacity)) {
 				allFit = false;
-			}
-			if (dfaBacked && !(value instanceof DFAState)) {
-				dstVals = Arrays.copyOf(dstVals, capacity, Object[].class);
-				dfaBacked = false;
 			}
 			if (!insertUnpublished(dstKeys, dstVals, mask, probeLimit, key, value)) {
 				return null;
@@ -227,7 +226,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			occupied += inserted;
 		}
 
-		return new HashEdgeMap<>(src.minIndex, src.maxIndex, dstKeys, dstVals, occupied, allFit);
+		return new HashEdgeMap<>(src.minIndex, src.maxIndex, dstKeys, dstVals, occupied, allFit, dfaBacked);
 	}
 
 	private static boolean insertUnpublished(int[] dstKeys, Object[] dstVals,
@@ -290,14 +289,15 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 
 	/**
 	 * Zero-copy {@code DFAState[]} backing array for an identity-indexed
-	 * {@link DFAState} map, or {@code null} otherwise. Package-private.
+	 * {@link DFAState} map. Throws {@link IllegalStateException} when this map
+	 * is not both DFA-backed and identity-indexed. Package-private.
 	 */
+	@NotNull
 	DFAState[] directDfaTable() {
-		if (!directIndex) {
-			return null;
+		if (!dfaBacked || !directIndex) {
+			throw new IllegalStateException("HashEdgeMap is not a direct-indexed DFA edge map");
 		}
-		Object[] cur = fastValues;
-		return cur instanceof DFAState[] ? (DFAState[]) cur : null;
+		return (DFAState[]) fastValues;
 	}
 
 	/**
@@ -335,27 +335,36 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	}
 
 	@Override
-	@SuppressWarnings("unchecked")
 	public T get(int key) {
-		// Hot path: single volatile reference load + plain array load. Acquiring
-		// fastValues establishes happens-before for keys[bucket] and target fields.
+		// Keep both get(int) (23 B) and getSingleProbe(int) (28 B) strictly
+		// within HotSpot's 35-byte MaxInlineSize so parser DFA lookups
+		// (singleProbe == true) inline unconditionally into SLL loops even when
+		// intermediate lookup helpers lack a standalone Tier-3 MDO.
+		return singleProbe ? getSingleProbe(key) : getGeneral(fastValues, key);
+	}
+
+	@SuppressWarnings("unchecked")
+	private T getSingleProbe(int key) {
 		final Object[] vals = fastValues;
-		if (!directIndex) {
-			final int bucket = key & (vals.length - 1);
-			final T value = (T) vals[bucket];
-			if (value == null) {
-				return null;
-			}
-			return keys[bucket] == key ? value : getProbe(vals, key);
+		final int slot = key & (vals.length - 1);
+		return keys[slot] == key ? (T) vals[slot] : null;
+	}
+
+	@SuppressWarnings("unchecked")
+	private T getGeneral(Object[] vals, int key) {
+		if (directIndex) {
+			return (key >= 0 && key < vals.length) ? (T) vals[key] : null;
 		}
-		return (key >= 0 && key < vals.length) ? (T) vals[key] : null;
+		final int bucket = key & (vals.length - 1);
+		final T value = (T) vals[bucket];
+		if (value == null) {
+			return null;
+		}
+		return keys[bucket] == key ? value : getProbe(vals, key);
 	}
 
 	@SuppressWarnings("unchecked")
 	private T getProbe(Object[] vals, int key) {
-		if (isSmallRange(minIndex, maxIndex)) {
-			return null;
-		}
 		final int[] ks = keys;
 		final int len = vals.length;
 		final int mask = len - 1;
@@ -372,13 +381,6 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			}
 		}
 		return null;
-	}
-
-	private static Object[] cloneForValue(Object[] cur, Object value) {
-		if (!(value instanceof DFAState) && cur instanceof DFAState[]) {
-			return Arrays.copyOf(cur, cur.length, Object[].class);
-		}
-		return cur.clone();
 	}
 
 	@Override
@@ -407,7 +409,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 					if (currentValue == null) {
 						keys[key] = key;
 					}
-					Object[] next = cloneForValue(vals, value);
+					Object[] next = vals.clone();
 					next[key] = value;
 					if (currentValue == null) {
 						size = size + 1;
@@ -426,7 +428,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 				if (currentValue == null) {
 					// Write key before COW volatile publication of fastValues.
 					keys[slot] = key;
-					Object[] next = cloneForValue(vals, value);
+					Object[] next = vals.clone();
 					next[slot] = value;
 					size = size + 1;
 					fastValues = next;
@@ -434,7 +436,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 				}
 				if (keys[slot] == key) {
 					if (currentValue != value) {
-						Object[] next = cloneForValue(vals, value);
+						Object[] next = vals.clone();
 						next[slot] = value;
 						fastValues = next;
 					}
@@ -505,7 +507,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			return this;
 		}
 
-		return new EmptyEdgeMap<>(minIndex, maxIndex);
+		return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 	}
 
 	@Override

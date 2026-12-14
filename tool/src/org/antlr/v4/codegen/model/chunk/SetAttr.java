@@ -11,7 +11,7 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 import java.util.List;
 
-/** */
+/** Action chunk assigning a value to a rule attribute. */
 public class SetAttr extends ActionChunk {
 	public String name;
 	@ModelElement public List<ActionChunk> rhsChunks;

@@ -1057,29 +1057,29 @@ public class TestMSLLParserInterpreter {
 		assertFalse(arena.precSpinesEqual(precChildA1, precChildDiff));
 		assertFalse(arena.precSpinesEqual(precChildA1, precDeeper));
 
-		MsllStepMergeTable table = new MsllStepMergeTable(16);
+		MsllStepMergeTable table = new MsllStepMergeTable(arena, 16);
 		assertEquals(0, table.size());
 
 		// Baseline entry
-		assertTrue(table.addIfAbsent(arena, 7, childCallA1, precChildA1, 2, 100));
+		assertTrue(table.addIfAbsent(7, childCallA1, precChildA1, 2, 100));
 		assertEquals(1, table.size());
 		// Exact duplicate with identical heads -> merged (false)
-		assertFalse(table.addIfAbsent(arena, 7, childCallA1, precChildA1, 2, 100));
+		assertFalse(table.addIfAbsent(7, childCallA1, precChildA1, 2, 100));
 		// Structurally equal callSpine + precSpine in DIFFERENT arena slots -> merged (false)
-		assertFalse(table.addIfAbsent(arena, 7, childCallA2, precChildA2, 2, 100));
+		assertFalse(table.addIfAbsent(7, childCallA2, precChildA2, 2, 100));
 		assertEquals(1, table.size());
 
 		// Varying ANY SINGLE component of the 5-tuple MUST NOT merge (returns true):
 		assertTrue("Different atnState must stay separate",
-			table.addIfAbsent(arena, 8, childCallA1, precChildA1, 2, 100));
+			table.addIfAbsent(8, childCallA1, precChildA1, 2, 100));
 		assertTrue("Different callSpine must stay separate",
-			table.addIfAbsent(arena, 7, childCallDiffRet, precChildA1, 2, 100));
+			table.addIfAbsent(7, childCallDiffRet, precChildA1, 2, 100));
 		assertTrue("Different precSpine must stay separate",
-			table.addIfAbsent(arena, 7, childCallA1, precChildDiff, 2, 100));
+			table.addIfAbsent(7, childCallA1, precChildDiff, 2, 100));
 		assertTrue("Different inputIndex must stay separate",
-			table.addIfAbsent(arena, 7, childCallA1, precChildA1, 3, 100));
+			table.addIfAbsent(7, childCallA1, precChildA1, 3, 100));
 		assertTrue("Different treeEventHead must stay separate",
-			table.addIfAbsent(arena, 7, childCallA1, precChildA1, 2, 101));
+			table.addIfAbsent(7, childCallA1, precChildA1, 2, 101));
 		assertEquals(6, table.size());
 
 		// Forced 100% hash collision resistance across all 5 components + table rehash (> 8 entries)
@@ -1087,28 +1087,28 @@ public class TestMSLLParserInterpreter {
 		assertEquals(0, table.size());
 		table.clear(); // idempotent empty clear
 		final int fixedHash = 0x5A5A5A5A;
-		assertTrue(table.addIfAbsentWithHash(arena, fixedHash, 7, childCallA1, precChildA1, 2, 100));
+		assertTrue(table.addIfAbsentWithHash(fixedHash, 7, childCallA1, precChildA1, 2, 100));
 		assertFalse("Equal 5-tuple under colliding hash still merges",
-			table.addIfAbsentWithHash(arena, fixedHash, 7, childCallA2, precChildA2, 2, 100));
+			table.addIfAbsentWithHash(fixedHash, 7, childCallA2, precChildA2, 2, 100));
 		assertTrue("Colliding hash with different atnState must NOT merge",
-			table.addIfAbsentWithHash(arena, fixedHash, 9, childCallA1, precChildA1, 2, 100));
+			table.addIfAbsentWithHash(fixedHash, 9, childCallA1, precChildA1, 2, 100));
 		assertTrue("Colliding hash with different callSpine must NOT merge",
-			table.addIfAbsentWithHash(arena, fixedHash, 7, childCallDiffRule, precChildA1, 2, 100));
+			table.addIfAbsentWithHash(fixedHash, 7, childCallDiffRule, precChildA1, 2, 100));
 		assertTrue("Colliding hash with different precSpine must NOT merge",
-			table.addIfAbsentWithHash(arena, fixedHash, 7, childCallA1, precChildDiff, 2, 100));
+			table.addIfAbsentWithHash(fixedHash, 7, childCallA1, precChildDiff, 2, 100));
 		assertTrue("Colliding hash with different inputIndex must NOT merge",
-			table.addIfAbsentWithHash(arena, fixedHash, 7, childCallA1, precChildA1, 4, 100));
+			table.addIfAbsentWithHash(fixedHash, 7, childCallA1, precChildA1, 4, 100));
 		assertTrue("Colliding hash with different treeEventHead must NOT merge",
-			table.addIfAbsentWithHash(arena, fixedHash, 7, childCallA1, precChildA1, 2, 200));
+			table.addIfAbsentWithHash(fixedHash, 7, childCallA1, precChildA1, 2, 200));
 
 		// Trigger rehash beyond initial capacity (16 -> 32 -> 64) and verify prior entries remain deduplicated
 		for (int i = 0; i < 25; i++) {
-			assertTrue(table.addIfAbsent(arena, 100 + i, childCallA1, precChildA1, i, 300 + i));
+			assertTrue(table.addIfAbsent(100 + i, childCallA1, precChildA1, i, 300 + i));
 		}
 		assertFalse("Pre-rehash entry must still deduplicate after rehash",
-			table.addIfAbsentWithHash(arena, fixedHash, 7, childCallA2, precChildA2, 2, 100));
+			table.addIfAbsentWithHash(fixedHash, 7, childCallA2, precChildA2, 2, 100));
 		assertFalse("Post-rehash entry must deduplicate",
-			table.addIfAbsent(arena, 110, childCallA2, precChildA2, 10, 310));
+			table.addIfAbsent(110, childCallA2, precChildA2, 10, 310));
 	}
 
 	@Test
@@ -1118,7 +1118,7 @@ public class TestMSLLParserInterpreter {
 		arena.reset();
 		int evt = -1;
 		for (int i = 0; i < 270; i++) {
-			evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_SET_ALT, 1, i);
+			evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_CONSUME_TOKEN, i, i);
 		}
 		assertEquals(270, arena.getTreeEventCount());
 		int call = -1;
@@ -1314,7 +1314,6 @@ public class TestMSLLParserInterpreter {
 		List<Token> toks = Collections.<Token>singletonList(new CommonToken(T_A, "a"));
 		int evt = -1;
 		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_CONSUME_TOKEN, 0, T_A); // cur == null
-		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_SET_ALT, 1, 0);         // cur == null
 		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_EXIT_RULE, 0, 0);       // cur == null
 		evt = arena.appendTreeEvent(evt, 7, 0, 0);                                  // unknown kind -> default
 		evt = arena.appendTreeEvent(evt, MsllEventArena.EVT_PUSH_REC_RULE, 0, -1);  // cur == null -> creates cur
@@ -1323,12 +1322,9 @@ public class TestMSLLParserInterpreter {
 		assertNotNull(orphanRoot);
 		assertEquals(0, orphanRoot.getRuleIndex());
 
-		// EVT_SET_ALT does not overwrite an already-set alt number, and EVT_PUSH_REC_RULE with
-		// lastConsumed == null works for both root (parent == null) and nested child (parent != null)
+		// EVT_PUSH_REC_RULE with lastConsumed == null works for both root (parent == null) and nested child (parent != null)
 		int evt2 = -1;
 		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_ENTER_RULE, 0, -1);
-		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_SET_ALT, 2, 0);
-		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_SET_ALT, 5, 0); // already set -> ignored
 		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_ENTER_RULE, 1, 3);
 		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_PUSH_REC_RULE, 1, 3); // parent != null, lastConsumed == null
 		evt2 = arena.appendTreeEvent(evt2, MsllEventArena.EVT_UNROLL_REC, 1, 0);
@@ -1639,6 +1635,167 @@ public class TestMSLLParserInterpreter {
 				}
 			});
 		assertTrue(eeRes.isSuccess());
+		assertTrue(eeRes.isInputExhausted());
 		assertEquals(Collections.singletonList("EMPTY"), eeRes.getValues());
+	}
+
+	@Test
+	public void testInputExhaustedFlagAndPostEofTokenTransitions() {
+		// 1. Direct 8-arg MSLLResult distinguishes non-empty partial trees (inputExhausted=false) from true EOF exhaustion
+		ParserRuleContext dummyTree = new ParserRuleContext();
+		MSLLResult<Void> partial = new MSLLResult<Void>(
+			Collections.singletonList(dummyTree),
+			Collections.<Void>emptyList(),
+			Collections.<ConflictDeathTrace>emptyList(),
+			1, 0, 1, false, false);
+		assertFalse(partial.isInputExhausted());
+		assertFalse(partial.isSuccess());
+		assertFalse(partial.isTruncated());
+
+		// 2. Interpreter returns inputExhausted=true even when PureSemanticSpec rejects every tree,
+		//    and inputExhausted=false when trailing tokens stop parse before EOF.
+		ATN aEofAndDeadTokens = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState start = new RuleStartState(); start.ruleIndex = 0;
+		RuleStopState stop = new RuleStopState(); stop.ruleIndex = 0; start.stopState = stop;
+		BasicState afterA = new BasicState(); afterA.ruleIndex = 0;
+		BasicState postEofBranch = new BasicState(); postEofBranch.ruleIndex = 0;
+		BasicState deadAtom = new BasicState(); deadAtom.ruleIndex = 0;
+		BasicState deadSet = new BasicState(); deadSet.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { start, stop, afterA, postEofBranch, deadAtom, deadSet }) {
+			aEofAndDeadTokens.addState(st);
+		}
+		aEofAndDeadTokens.ruleToStartState = new RuleStartState[] { start };
+		aEofAndDeadTokens.ruleToStopState = new RuleStopState[] { stop };
+		start.addTransition(new AtomTransition(afterA, T_A));
+		afterA.addTransition(new AtomTransition(postEofBranch, Token.EOF));
+		// Multi-edge BasicState after explicit EOF: ATOM branch (ignored), SET branch (ignored), EPSILON branch (survives).
+		postEofBranch.addTransition(new AtomTransition(deadAtom, T_B));
+		postEofBranch.addTransition(new SetTransition(deadSet, IntervalSet.of(T_C, T_INT)));
+		postEofBranch.addTransition(new EpsilonTransition(stop));
+		deadAtom.addTransition(new EpsilonTransition(stop));
+		deadSet.addTransition(new EpsilonTransition(stop));
+		finalizeAtn(aEofAndDeadTokens);
+
+		CommonTokenStream okIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<Void> postEofOk = new MSLLParserInterpreter("PostEofOk.g4", VOCAB,
+			Collections.singletonList("s"), aEofAndDeadTokens, okIn).parse(0);
+		assertTrue(postEofOk.isInputExhausted());
+		assertTrue(postEofOk.isSuccess());
+		assertEquals("(s a EOF)", postEofOk.getTrees().get(0).toStringTree(Collections.singletonList("s")));
+
+		CommonTokenStream specIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<String> specRejected = new MSLLParserInterpreter("PostEofSpec.g4", VOCAB,
+			Collections.singletonList("s"), aEofAndDeadTokens, specIn).parseAndEvaluate(0, new PureSemanticSpec<String>() {
+				@Override public String onTerminal(Token token) { return token.getText(); }
+				@Override public boolean validateAlt(int r, int a, List<String> v, List<Token> t) { return false; }
+				@Override public String reduceAlt(int r, int a, List<String> v, List<Token> t) { return ""; }
+			});
+		assertTrue("Start rule completed at EOF before PureSemanticSpec rejected", specRejected.isInputExhausted());
+		assertFalse(specRejected.isSuccess());
+
+		CommonTokenStream prefixIn = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
+			new CommonToken(T_A, "a"), new CommonToken(T_B, "b"))));
+		MSLLResult<Void> prefixFail = new MSLLParserInterpreter("Prefix.g4", VOCAB,
+			Collections.singletonList("s"), aEofAndDeadTokens, prefixIn).parse(0);
+		assertFalse(prefixFail.isInputExhausted());
+		assertFalse(prefixFail.isSuccess());
+
+		// Single-edge unreachable ATOM after explicit EOF is silently dropped in postEofDrain mode.
+		ATN deadSingleAtomAtn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState dsStart = new RuleStartState(); dsStart.ruleIndex = 0;
+		RuleStopState dsStop = new RuleStopState(); dsStop.ruleIndex = 0; dsStart.stopState = dsStop;
+		BasicState dsAfterA = new BasicState(); dsAfterA.ruleIndex = 0;
+		BasicState dsAfterEof = new BasicState(); dsAfterEof.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { dsStart, dsStop, dsAfterA, dsAfterEof }) {
+			deadSingleAtomAtn.addState(st);
+		}
+		deadSingleAtomAtn.ruleToStartState = new RuleStartState[] { dsStart };
+		deadSingleAtomAtn.ruleToStopState = new RuleStopState[] { dsStop };
+		dsStart.addTransition(new AtomTransition(dsAfterA, T_A));
+		dsAfterA.addTransition(new AtomTransition(dsAfterEof, Token.EOF));
+		dsAfterEof.addTransition(new AtomTransition(dsStop, T_B));
+		finalizeAtn(deadSingleAtomAtn);
+		CommonTokenStream dsIn = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<Void> dsRes = new MSLLParserInterpreter("DeadSingleAtom.g4", VOCAB,
+			Collections.singletonList("s"), deadSingleAtomAtn, dsIn).parse(0);
+		assertFalse(dsRes.isInputExhausted());
+		assertFalse(dsRes.isSuccess());
+	}
+
+	@Test
+	public void testMsllPostEofDrainDecisionAndResultTruncatedFlags() {
+		MSLLResult<String> emptyTrunc = new MSLLResult<String>(
+			Collections.<ParserRuleContext>emptyList(),
+			Collections.<String>emptyList(),
+			Collections.<ConflictDeathTrace>emptyList(),
+			1, 0, 0, true);
+		assertTrue(emptyTrunc.isTruncated());
+		assertFalse(emptyTrunc.isInputExhausted());
+
+		MSLLResult<String> nonEmptyTrunc = new MSLLResult<String>(
+			Collections.singletonList(new ParserRuleContext()),
+			Collections.<String>emptyList(),
+			Collections.<ConflictDeathTrace>emptyList(),
+			1, 0, 0, false);
+		assertFalse(nonEmptyTrunc.isTruncated());
+		assertTrue(nonEmptyTrunc.isInputExhausted());
+
+		// ATN with a DecisionState after explicit Token.EOF exercises postEofDrain with nTrans > 1 (lines 572, 596)
+		// and a precedence push-recursion state with single transition stops fast-forward (line 544).
+		ATN atn = new ATN(ATNType.PARSER, T_STAR);
+		RuleStartState sStart = new RuleStartState();
+		sStart.ruleIndex = 0;
+		sStart.isPrecedenceRule = true;
+		RuleStopState sStop = new RuleStopState();
+		sStop.ruleIndex = 0;
+		sStart.stopState = sStop;
+		StarLoopEntryState loopDec = new StarLoopEntryState();
+		loopDec.ruleIndex = 0;
+		loopDec.precedenceRuleDecision = true;
+		BasicState afterA = new BasicState();
+		afterA.ruleIndex = 0;
+		BasicState afterEof = new BasicState();
+		afterEof.ruleIndex = 0;
+		BasicBlockStartState postDec = new BasicBlockStartState();
+		postDec.ruleIndex = 0;
+		BasicState precSelf = new BasicState();
+		precSelf.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { sStart, sStop, loopDec, afterA, afterEof, postDec, precSelf }) {
+			atn.addState(st);
+		}
+		atn.defineDecisionState(loopDec);
+		atn.defineDecisionState(postDec);
+		atn.ruleToStartState = new RuleStartState[] { sStart };
+		atn.ruleToStopState = new RuleStopState[] { sStop };
+
+		// Alt 1: A EOF postDec (with post-EOF choice); Alt 2: Precedence-guarded RuleTransition to self
+		BasicBlockStartState entryDec = new BasicBlockStartState();
+		entryDec.ruleIndex = 0;
+		atn.addState(entryDec);
+		atn.defineDecisionState(entryDec);
+		sStart.addTransition(new EpsilonTransition(entryDec));
+		entryDec.addTransition(new EpsilonTransition(afterA));
+		entryDec.addTransition(new EpsilonTransition(precSelf));
+		precSelf.addTransition(new RuleTransition(sStart, 99, afterA)); // single-edge push state -> stops ff at L544
+		afterA.addTransition(new AtomTransition(loopDec, T_A));
+		loopDec.addTransition(new PrecedencePredicateTransition(afterEof, 10)); // alt 1 fails prec guard if curPrec=0? wait: prec >= 0 passes; fail at high prec
+		loopDec.addTransition(new EpsilonTransition(afterEof));
+		afterEof.addTransition(new AtomTransition(postDec, Token.EOF));
+		postDec.addTransition(new AtomTransition(sStop, T_B));
+		postDec.addTransition(new EpsilonTransition(sStop));
+		finalizeAtn(atn);
+
+		CommonTokenStream in = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_A, "a"))));
+		MSLLResult<Void> res = new MSLLParserInterpreter("PostEofDec.g4", VOCAB,
+			Collections.singletonList("s"), atn, in).parse(0);
+		assertTrue(res.isSuccess());
+		assertTrue(res.isInputExhausted());
+		assertFalse(res.isTruncated());
+		assertEquals(2, res.getTrees().size());
+		assertTrue(res.getConflictDeathTraces().isEmpty());
 	}
 }

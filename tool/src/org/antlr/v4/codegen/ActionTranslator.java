@@ -55,7 +55,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** */
+/** Translates raw grammar action code into structured output model {@link ActionChunk} trees. */
 public class ActionTranslator implements ActionSplitterListener {
 	public static final Map<String, Class<? extends RulePropertyRef>> thisRulePropToModelMap =
 		new HashMap<String, Class<? extends RulePropertyRef>>();

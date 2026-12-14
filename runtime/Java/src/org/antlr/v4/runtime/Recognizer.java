@@ -23,6 +23,14 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
+/**
+ * Base class for ANTLR generated lexers, parsers, and tree/ATN interpreters,
+ * managing vocabularies, ATN execution state, error listeners, and optional
+ * allow-listed semantic-predicate introspection.
+ *
+ * @param <Symbol> the input element type consumed by this recognizer
+ * @param <ATNInterpreter> the {@link ATNSimulator} backing this recognizer
+ */
 public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 	public static final int EOF=-1;
 

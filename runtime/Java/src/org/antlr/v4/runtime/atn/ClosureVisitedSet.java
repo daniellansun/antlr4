@@ -36,22 +36,17 @@ final class ClosureVisitedSet extends OpenTableBase {
 
 	private long[] fastKeys;
 
-	// Lazily allocated secondary table for non-(EMPTY_LOCAL, NONE) keys.
-	@Nullable long[] ctxTags;
-	@Nullable PredictionContext[] ctxParents;
-	/** Lazily allocated only when a non-NONE SemanticContext is stored; null slots encode SemanticContext.NONE. */
-	@Nullable SemanticContext[] ctxSems;
-	@Nullable int[] ctxUsedSlots;
-	int ctxMask;
-	int ctxResizeAt;
-	int ctxSize;
-	int ctxUsedCount;
-	boolean ctxHasNonNoneSem;
+	// Lazily allocated secondary OpenTableBase tables for non-(EMPTY_LOCAL, NONE) keys
+	// and non-tail BFS return-state wave tracking.
+	@Nullable CtxVisitedTable ctxTable;
+	@Nullable ReturnStateTable rsTable;
+	boolean anyRepeatedReturnState;
 
 	ClosureVisitedSet(int expectedElements) {
 		int cap = capacityFor(expectedElements, false, MAX_CAPACITY);
 		this.fastKeys = new long[cap];
 		initMeta(cap, false);
+		finishDenseClear(cap, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
 	}
 
 	/**
@@ -149,210 +144,334 @@ final class ClosureVisitedSet extends OpenTableBase {
 		if (ctx == PredictionContext.EMPTY_LOCAL && isNoneSem) {
 			return addFast(tag);
 		}
-		long[] tags = this.ctxTags;
-		if (tags == null) {
-			int cap = MIN_CAPACITY;
-			tags = new long[cap];
-			this.ctxTags = tags;
-			this.ctxParents = new PredictionContext[cap];
-			this.ctxSems = null;
-			this.ctxMask = cap - 1;
-			this.ctxResizeAt = resizeThreshold(cap, false);
-			this.ctxSize = 0;
-			this.ctxUsedCount = 0;
-			this.ctxHasNonNoneSem = false;
+		CtxVisitedTable ct = this.ctxTable;
+		if (ct == null) {
+			ct = new CtxVisitedTable();
+			this.ctxTable = ct;
 		}
-		final int m = this.ctxMask;
-		final PredictionContext[] ps = this.ctxParents;
-		SemanticContext[] ss = this.ctxSems;
-		int slot = mixWithContext(tag, ctx, isNoneSem ? 1 : sem.hashCode()) & m;
-		long existing;
-		while ((existing = tags[slot]) != 0L) {
-			if (existing == tag && (ps[slot] == ctx || ps[slot].equals(ctx))) {
-				if (isNoneSem) {
-					if (ss == null || ss[slot] == null) {
-						return false;
-					}
-				}
-				else if (ss != null) {
-					SemanticContext es = ss[slot];
-					if (es == sem || (es != null && es.equals(sem))) {
-						return false;
-					}
-				}
-			}
-			slot = (slot + 1) & m;
-		}
-		if (ctxSize >= ctxResizeAt) {
-			ctxUsedCount = -1;
-			final int oldCap = tags.length;
-			final int newCap = growCapacityOrThrow(oldCap, ctxSize, MAX_CAPACITY, "ClosureVisitedSet");
-			if (newCap != oldCap) {
-				rehashCtx(newCap, tag, ctx, sem, isNoneSem);
-				return true;
-			}
-		}
-		tags[slot] = tag;
-		ps[slot] = ctx;
-		if (!isNoneSem) {
-			if (ss == null) {
-				ss = new SemanticContext[tags.length];
-				this.ctxSems = ss;
-			}
-			ss[slot] = sem;
-			this.ctxHasNonNoneSem = true;
-		}
-		ctxSize++;
-		recordCtxUsedSlot(slot);
-		return true;
-	}
-
-	private static final int CTX_SPARSE_TRACK = 256;
-
-	private void recordCtxUsedSlot(int slot) {
-		int uc = this.ctxUsedCount;
-		if (uc >= 0) {
-			if (uc < CTX_SPARSE_TRACK) {
-				int[] slots = this.ctxUsedSlots;
-				if (slots == null) {
-					slots = new int[CTX_SPARSE_TRACK];
-					this.ctxUsedSlots = slots;
-				}
-				slots[uc] = slot;
-				this.ctxUsedCount = uc + 1;
-			}
-			else {
-				this.ctxUsedCount = -1;
-			}
-		}
+		return ct.add(tag, ctx, sem, isNoneSem);
 	}
 
 	private static int mixWithContext(long tag, @NotNull PredictionContext ctx, int semHash) {
-		int h = mix64(tag) ^ (ctx.hashCode() * 0x9E3779B9) ^ semHash;
+		int h = mix64(tag) ^ (ctx.cachedHashCode * 0x9E3779B9) ^ semHash;
 		return h ^ (h >>> 16);
 	}
 
-	private void rehashCtx(int newCap, long tag, PredictionContext ctx, SemanticContext sem, boolean isNoneSem) {
-		final long[] oldTags = this.ctxTags;
-		final PredictionContext[] oldPs = this.ctxParents;
-		final SemanticContext[] oldSs = this.ctxSems;
-		final int oldCap = oldTags.length;
-		final int newMask = newCap - 1;
-		final long[] newTags = new long[newCap];
-		final PredictionContext[] newPs = new PredictionContext[newCap];
-		final boolean needSems = this.ctxHasNonNoneSem || !isNoneSem;
-		final SemanticContext[] newSs = needSems ? new SemanticContext[newCap] : null;
-		for (int i = 0; i < oldCap; i++) {
-			long t = oldTags[i];
-			if (t != 0L) {
-				PredictionContext p = oldPs[i];
-				SemanticContext s = oldSs != null ? oldSs[i] : null;
-				int sh = s == null ? 1 : s.hashCode();
-				int ns = mixWithContext(t, p, sh) & newMask;
-				while (newTags[ns] != 0L) {
-					ns = (ns + 1) & newMask;
-				}
-				newTags[ns] = t;
-				newPs[ns] = p;
-				if (s != null) {
-					newSs[ns] = s;
-				}
-			}
+	void resetReturnStates() {
+		anyRepeatedReturnState = false;
+		if (rsTable != null) {
+			rsTable.reset();
 		}
-		int ns = mixWithContext(tag, ctx, isNoneSem ? 1 : sem.hashCode()) & newMask;
-		while (newTags[ns] != 0L) {
-			ns = (ns + 1) & newMask;
+	}
+
+	/**
+	 * Records that a non-tail rule push with {@code returnState} was queued into
+	 * the next BFS wave during {@code wave}. Sets {@link #anyRepeatedReturnState}
+	 * as soon as any {@code returnState} is queued across two distinct waves.
+	 */
+	void recordQueuedReturnState(int returnState, int wave) {
+		ReturnStateTable rt = rsTable;
+		if (rt == null) {
+			rt = new ReturnStateTable();
+			rsTable = rt;
 		}
-		newTags[ns] = tag;
-		newPs[ns] = ctx;
-		if (!isNoneSem) {
-			newSs[ns] = sem;
-			this.ctxHasNonNoneSem = true;
+		if (rt.record(returnState, wave)) {
+			anyRepeatedReturnState = true;
 		}
-		ctxSize++;
-		this.ctxTags = newTags;
-		this.ctxParents = newPs;
-		this.ctxSems = newSs;
-		this.ctxMask = newMask;
-		this.ctxResizeAt = resizeThreshold(newCap, false);
+	}
+
+	boolean wasReturnStateRepeated(int returnState) {
+		ReturnStateTable rt = rsTable;
+		return rt != null && rt.wasRepeated(returnState);
 	}
 
 	boolean isOversized(int maxCap) {
-		return fastKeys.length > maxCap || (ctxTags != null && ctxTags.length > maxCap);
+		return fastKeys.length > maxCap
+			|| (ctxTable != null && ctxTable.tags.length > maxCap)
+			|| (rsTable != null && rsTable.keys.length > maxCap);
 	}
 
 	void clear() {
-		if (assigned > 0) {
-			final int cap = fastKeys.length;
-			if (canSparseClear(cap)) {
+		if (shouldShrinkOnDenseClear(fastKeys.length, DEFAULT_MAX_RETAINED_CAPACITY)) {
+			this.fastKeys = new long[DEFAULT_MAX_RETAINED_CAPACITY];
+			initMeta(DEFAULT_MAX_RETAINED_CAPACITY, false);
+			finishDenseClear(DEFAULT_MAX_RETAINED_CAPACITY, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
+		}
+		else if (this.assigned > 0) {
+			if (canSparseClear(fastKeys.length)) {
 				final long[] k = this.fastKeys;
 				final int[] slots = this.usedSlots;
-				for (int i = 0, uc = this.usedCount; i < uc; i++) {
+				for (int i = 0, n = this.usedCount; i < n; i++) {
 					k[slots[i]] = 0L;
 				}
-				assigned = 0;
-				usedCount = 0;
-			}
-			else if (shouldShrinkOnDenseClear(cap, DEFAULT_MAX_RETAINED_CAPACITY)) {
-				this.fastKeys = new long[DEFAULT_MAX_RETAINED_CAPACITY];
-				initMeta(DEFAULT_MAX_RETAINED_CAPACITY, false);
-				finishDenseClear(DEFAULT_MAX_RETAINED_CAPACITY, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
+				this.assigned = 0;
+				this.usedCount = 0;
 			}
 			else {
 				Arrays.fill(fastKeys, 0L);
-				finishDenseClear(cap, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
+				finishDenseClear(fastKeys.length, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
 			}
 		}
-		else if (usedSlots != null) {
-			usedCount = 0;
+		anyRepeatedReturnState = false;
+		if (rsTable != null) {
+			if (shouldShrinkOnDenseClear(rsTable.keys.length, DEFAULT_MAX_RETAINED_CAPACITY)) {
+				rsTable = null;
+			}
+			else {
+				rsTable.reset();
+			}
+		}
+		if (ctxTable != null && ctxTable.clearAndShouldDrop()) {
+			ctxTable = null;
+		}
+	}
+
+	/** Secondary {@link OpenTableBase} table storing {@code (tag, ctx, sem)} keys. */
+	static final class CtxVisitedTable extends OpenTableBase {
+		private static final int CTX_SPARSE_TRACK = 256;
+		long[] tags;
+		PredictionContext[] parents;
+		@Nullable SemanticContext[] sems;
+		boolean hasNonNoneSem;
+
+		CtxVisitedTable() {
+			this.tags = new long[MIN_CAPACITY];
+			this.parents = new PredictionContext[MIN_CAPACITY];
+			initMeta(MIN_CAPACITY, false);
+			finishDenseClear(MIN_CAPACITY, MIN_CAPACITY, 32);
 		}
 
-		if (ctxSize > 0) {
-			final int cap = ctxTags.length;
-			final int sparseLimit = cap >= 64 ? (cap >>> 1) : (cap >>> 2);
-			if (ctxUsedCount >= 0 && ctxUsedCount <= sparseLimit) {
-				final long[] tags = this.ctxTags;
-				final PredictionContext[] ps = this.ctxParents;
-				final int[] slots = this.ctxUsedSlots;
-				if (ctxHasNonNoneSem) {
-					final SemanticContext[] ss = this.ctxSems;
-					for (int i = 0, uc = this.ctxUsedCount; i < uc; i++) {
+		boolean add(long tag, @NotNull PredictionContext ctx, @NotNull SemanticContext sem, boolean isNoneSem) {
+			final int m = this.mask;
+			final long[] tags = this.tags;
+			final PredictionContext[] ps = this.parents;
+			SemanticContext[] ss = this.sems;
+			int slot = mixWithContext(tag, ctx, isNoneSem ? 1 : sem.hashCode()) & m;
+			long existing;
+			while ((existing = tags[slot]) != 0L) {
+				if (existing == tag) {
+					PredictionContext ec = ps[slot];
+					if (ec == ctx || (ec.cachedHashCode == ctx.cachedHashCode && ec.equals(ctx))) {
+						if (isNoneSem) {
+							if (ss == null || ss[slot] == null) {
+								return false;
+							}
+						}
+						else if (ss != null) {
+							SemanticContext es = ss[slot];
+							if (es == sem || (es != null && es.equals(sem))) {
+								return false;
+							}
+						}
+					}
+				}
+				slot = (slot + 1) & m;
+			}
+			if (assigned >= resizeAt) {
+				rehash(tag, ctx, sem, isNoneSem);
+				return true;
+			}
+			tags[slot] = tag;
+			ps[slot] = ctx;
+			if (!isNoneSem) {
+				if (ss == null) {
+					ss = new SemanticContext[tags.length];
+					this.sems = ss;
+				}
+				ss[slot] = sem;
+				this.hasNonNoneSem = true;
+			}
+			assigned++;
+			recordUsedSlotGrowable(slot, CTX_SPARSE_TRACK);
+			return true;
+		}
+
+		private void rehash(long tag, @NotNull PredictionContext ctx, @NotNull SemanticContext sem, boolean isNoneSem) {
+			disableTracking();
+			final long[] oldTags = this.tags;
+			final PredictionContext[] oldPs = this.parents;
+			final SemanticContext[] oldSs = this.sems;
+			final int oldCap = oldTags.length;
+			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "ClosureVisitedSet.CtxVisitedTable");
+			final int newMask = newCap - 1;
+			final long[] newTags = new long[newCap];
+			final PredictionContext[] newPs = new PredictionContext[newCap];
+			final boolean needSems = this.hasNonNoneSem || !isNoneSem;
+			final SemanticContext[] newSs = needSems ? new SemanticContext[newCap] : null;
+			for (int i = 0; i < oldCap; i++) {
+				long t = oldTags[i];
+				if (t != 0L) {
+					PredictionContext p = oldPs[i];
+					SemanticContext s = oldSs != null ? oldSs[i] : null;
+					int sh = s == null ? 1 : s.hashCode();
+					int ns = mixWithContext(t, p, sh) & newMask;
+					while (newTags[ns] != 0L) {
+						ns = (ns + 1) & newMask;
+					}
+					newTags[ns] = t;
+					newPs[ns] = p;
+					if (s != null) {
+						newSs[ns] = s;
+					}
+				}
+			}
+			int ns = mixWithContext(tag, ctx, isNoneSem ? 1 : sem.hashCode()) & newMask;
+			while (newTags[ns] != 0L) {
+				ns = (ns + 1) & newMask;
+			}
+			newTags[ns] = tag;
+			newPs[ns] = ctx;
+			if (!isNoneSem) {
+				newSs[ns] = sem;
+				this.hasNonNoneSem = true;
+			}
+			this.tags = newTags;
+			this.parents = newPs;
+			this.sems = newSs;
+			initMeta(newCap, false);
+			assigned++;
+		}
+
+		boolean clearAndShouldDrop() {
+			if (assigned == 0) {
+				return false;
+			}
+			final int cap = tags.length;
+			if (canSparseClearFactor(cap, cap >= MIN_TRACK_TABLE_LEN ? 2 : SPARSE_CLEAR_CAPACITY_FACTOR)) {
+				final long[] ts = this.tags;
+				final PredictionContext[] ps = this.parents;
+				final int[] slots = this.usedSlots;
+				if (hasNonNoneSem) {
+					final SemanticContext[] ss = this.sems;
+					for (int i = 0, uc = this.usedCount; i < uc; i++) {
 						int s = slots[i];
-						tags[s] = 0L;
+						ts[s] = 0L;
 						ps[s] = null;
 						ss[s] = null;
 					}
-					ctxHasNonNoneSem = false;
+					hasNonNoneSem = false;
 				}
 				else {
-					for (int i = 0, uc = this.ctxUsedCount; i < uc; i++) {
+					for (int i = 0, uc = this.usedCount; i < uc; i++) {
 						int s = slots[i];
-						tags[s] = 0L;
+						ts[s] = 0L;
 						ps[s] = null;
 					}
 				}
-				ctxUsedCount = 0;
+				usedCount = 0;
+				assigned = 0;
+				return false;
 			}
-			else if (cap > DEFAULT_MAX_RETAINED_CAPACITY) {
-				ctxTags = null;
-				ctxParents = null;
-				ctxSems = null;
-				ctxUsedSlots = null;
-				ctxMask = 0;
-				ctxResizeAt = 0;
-				ctxUsedCount = 0;
-				ctxHasNonNoneSem = false;
+			if (shouldShrinkOnDenseClear(cap, DEFAULT_MAX_RETAINED_CAPACITY)) {
+				return true;
 			}
-			else {
-				Arrays.fill(ctxTags, 0L);
-				Arrays.fill(ctxParents, null);
-				if (ctxHasNonNoneSem) {
-					Arrays.fill(ctxSems, null);
-					ctxHasNonNoneSem = false;
+			Arrays.fill(tags, 0L);
+			Arrays.fill(parents, null);
+			if (hasNonNoneSem) {
+				Arrays.fill(sems, null);
+				hasNonNoneSem = false;
+			}
+			finishDenseClear(cap, MIN_CAPACITY, 32);
+			return false;
+		}
+	}
+
+	/** Stamped {@link OpenTableBase} table tracking non-tail return states across BFS waves. */
+	static final class ReturnStateTable extends OpenTableBase {
+		private static final int INITIAL_CAP = 32;
+		int[] keys;
+		int[] info;
+		int[] stamps;
+		int stamp;
+
+		ReturnStateTable() {
+			this.keys = new int[INITIAL_CAP];
+			this.info = new int[INITIAL_CAP];
+			this.stamps = new int[INITIAL_CAP];
+			initMeta(INITIAL_CAP, true);
+			this.stamp = 1;
+		}
+
+		void reset() {
+			if (assigned > 0) {
+				assigned = 0;
+				stamp = nextStamp(stamp, stamps);
+			}
+		}
+
+		private void rehash() {
+			final int[] oldKeys = keys;
+			final int oldCap = oldKeys.length;
+			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "ClosureVisitedSet.ReturnStateTable");
+			final int[] oldInfo = info;
+			final int[] oldStamps = stamps;
+			final int curStamp = stamp;
+			final int[] newKeys = new int[newCap];
+			final int[] newInfo = new int[newCap];
+			final int[] newStamps = new int[newCap];
+			final int newMask = newCap - 1;
+			int copied = 0;
+			for (int i = 0; i < oldCap; i++) {
+				if (oldStamps[i] == curStamp) {
+					int k = oldKeys[i];
+					int slot = mix32(k) & newMask;
+					while (newStamps[slot] == 1) {
+						slot = (slot + 1) & newMask;
+					}
+					newKeys[slot] = k;
+					newInfo[slot] = oldInfo[i];
+					newStamps[slot] = 1;
+					copied++;
 				}
-				ctxUsedCount = 0;
 			}
-			ctxSize = 0;
+			keys = newKeys;
+			info = newInfo;
+			stamps = newStamps;
+			initMeta(newCap, true);
+			assigned = copied;
+			stamp = 1;
+		}
+
+		boolean record(int returnState, int wave) {
+			if (assigned >= resizeAt) {
+				rehash();
+			}
+			final int curStamp = stamp;
+			final int m = mask;
+			final int[] ks = keys;
+			final int[] sts = stamps;
+			int slot = mix32(returnState) & m;
+			while (sts[slot] == curStamp) {
+				if (ks[slot] == returnState) {
+					int curInfo = info[slot];
+					if ((curInfo & 1) == 0 && (curInfo >>> 1) != wave) {
+						info[slot] = (wave << 1) | 1;
+						return true;
+					}
+					return false;
+				}
+				slot = (slot + 1) & m;
+			}
+			ks[slot] = returnState;
+			info[slot] = wave << 1;
+			sts[slot] = curStamp;
+			assigned++;
+			return false;
+		}
+
+		boolean wasRepeated(int returnState) {
+			final int curStamp = stamp;
+			final int m = mask;
+			final int[] ks = keys;
+			final int[] sts = stamps;
+			int slot = mix32(returnState) & m;
+			while (sts[slot] == curStamp) {
+				if (ks[slot] == returnState) {
+					return (info[slot] & 1) != 0;
+				}
+				slot = (slot + 1) & m;
+			}
+			return false;
 		}
 	}
 }

@@ -222,7 +222,9 @@ public class TestSemanticContext {
 		SemanticContext.AND a1 = new SemanticContext.AND(p0, p1);
 		SemanticContext.AND a2 = new SemanticContext.AND(p0, p1);
 		assertEquals(a1, a2);
-		assertEquals(a1.hashCode(), a2.hashCode());
+		int aHash = a1.hashCode();
+		assertEquals(aHash, a1.hashCode());
+		assertEquals(aHash, a2.hashCode());
 		assertEquals(a1, a1);
 		assertNotEquals(a1, null);
 		assertNotEquals(a1, p0);
@@ -232,7 +234,9 @@ public class TestSemanticContext {
 		SemanticContext.OR o1 = new SemanticContext.OR(p0, p1);
 		SemanticContext.OR o2 = new SemanticContext.OR(p0, p1);
 		assertEquals(o1, o2);
-		assertEquals(o1.hashCode(), o2.hashCode());
+		int oHash = o1.hashCode();
+		assertEquals(oHash, o1.hashCode());
+		assertEquals(oHash, o2.hashCode());
 		assertEquals(o1, o1);
 		assertNotEquals(o1, null);
 		assertNotEquals(o1, p0);
@@ -293,5 +297,19 @@ public class TestSemanticContext {
 		public int hashCode() {
 			return n;
 		}
+	}
+
+	@Test
+	public void testAndOrMergeSinglePrecedenceOperandCollapse() {
+		SemanticContext.PrecedencePredicate p1 = SemanticContext.PrecedencePredicate.of(1);
+		SemanticContext.PrecedencePredicate p2 = SemanticContext.PrecedencePredicate.of(2);
+		SemanticContext.PrecedencePredicate p5 = SemanticContext.PrecedencePredicate.of(5);
+		SemanticContext.PrecedencePredicate p6 = SemanticContext.PrecedencePredicate.of(6);
+
+		SemanticContext.AND twoPrecAnd = new SemanticContext.AND(p5, p2);
+		assertEquals(p1, SemanticContext.and(twoPrecAnd, p1));
+
+		SemanticContext.OR twoPrecOr = new SemanticContext.OR(p2, p5);
+		assertEquals(p6, SemanticContext.or(twoPrecOr, p6));
 	}
 }

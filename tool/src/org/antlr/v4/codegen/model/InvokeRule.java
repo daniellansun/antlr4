@@ -21,7 +21,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
-/** */
+/** Output model operation emitting a call to another parser rule method. */
 public class InvokeRule extends RuleElement implements LabeledOp {
 	public String name;
 	public OrderedHashSet<Decl> labels = new OrderedHashSet<Decl>(); // TODO: should need just 1

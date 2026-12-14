@@ -6,6 +6,6 @@
 
 package org.antlr.v4.codegen.model;
 
-/** */
+/** Marker output model node emitted when debug code generation is enabled. */
 public class dbg extends OutputModelObject {
 }

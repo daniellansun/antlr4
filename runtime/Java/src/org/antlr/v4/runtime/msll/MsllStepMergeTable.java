@@ -22,6 +22,7 @@ import java.util.Arrays;
  * hash collisions never conflate distinct stacks.</p>
  */
 final class MsllStepMergeTable {
+	private final MsllEventArena arena;
 	private boolean[] occupied;
 	private int[] hashes;
 	private int[] atnStates;
@@ -31,7 +32,8 @@ final class MsllStepMergeTable {
 	private int[] eventHeads;
 	private int size;
 
-	MsllStepMergeTable(int initialCapacity) {
+	MsllStepMergeTable(@NotNull MsllEventArena arena, int initialCapacity) {
+		this.arena = arena;
 		int cap = 16;
 		while (cap < initialCapacity) {
 			cap <<= 1;
@@ -80,8 +82,7 @@ final class MsllStepMergeTable {
 	 * @return {@code true} if the key was inserted (distinct derivation);
 	 *         {@code false} if an equal 5-component key was already present (duplicate merged)
 	 */
-	boolean addIfAbsent(@NotNull MsllEventArena arena,
-						int atnState,
+	boolean addIfAbsent(int atnState,
 						int callHead,
 						int precHead,
 						int inputIndex,
@@ -89,15 +90,14 @@ final class MsllStepMergeTable {
 	{
 		int hash = mixKeyHash(
 			atnState, arena.callSpineHash(callHead), arena.precSpineHash(precHead), inputIndex, treeEventHead);
-		return addIfAbsentWithHash(arena, hash, atnState, callHead, precHead, inputIndex, treeEventHead);
+		return addIfAbsentWithHash(hash, atnState, callHead, precHead, inputIndex, treeEventHead);
 	}
 
 	/**
 	 * Package-private entry accepting an explicit hash (used by {@link #addIfAbsent}
 	 * and by unit tests verifying collision resistance).
 	 */
-	boolean addIfAbsentWithHash(@NotNull MsllEventArena arena,
-								int hash,
+	boolean addIfAbsentWithHash(int hash,
 								int atnState,
 								int callHead,
 								int precHead,

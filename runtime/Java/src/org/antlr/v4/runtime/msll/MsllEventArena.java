@@ -30,7 +30,6 @@ final class MsllEventArena {
 	static final int EVT_CONSUME_TOKEN = 3;
 	static final int EVT_EXIT_RULE = 4;
 	static final int EVT_UNROLL_REC = 5;
-	static final int EVT_SET_ALT = 6;
 
 	private static final int EVENT_STRIDE = 3;
 	private static final int CALL_STRIDE = 5;
@@ -275,11 +274,6 @@ final class MsllEventArena {
 				}
 				break;
 			}
-
-			case EVT_SET_ALT:
-				// Recorded in the event chain to distinguish competing decision branches;
-				// InterpreterRuleContext inherits RuleContext's no-op setAltNumber.
-				break;
 
 			case EVT_CONSUME_TOKEN: {
 				Token tok = seenTokens.get(payload);

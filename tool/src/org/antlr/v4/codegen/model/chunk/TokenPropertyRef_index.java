@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing the buffer {@code index} of a labeled token. */
 public class TokenPropertyRef_index extends TokenPropertyRef {
 	public TokenPropertyRef_index(StructDecl ctx, String label) {
 		super(ctx, label);

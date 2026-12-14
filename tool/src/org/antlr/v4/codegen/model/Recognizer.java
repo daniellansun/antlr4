@@ -19,6 +19,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Output-model base node carrying shared metadata for generated lexer and
+ * parser files.
+ */
 public abstract class Recognizer extends OutputModelObject {
 	public String name;
 	public String grammarName;
@@ -44,7 +48,9 @@ public abstract class Recognizer extends OutputModelObject {
 	public boolean compactContextClasses;
 	public boolean compactAltBlocks;
 	public boolean fusedStateMatch;
+	/** Whether compact synchronized lookahead helpers are enabled in the generated recognizer. */
 	public boolean compactSyncLa;
+	/** Whether deferred alternative entry points fuse direct-entry and context-swap templates. */
 	public boolean fusedDeferredAltEntry;
 	public Collection<Rule> rules;
 	@ModelElement public ActionChunk superClass;
@@ -73,10 +79,14 @@ public abstract class Recognizer extends OutputModelObject {
 	 * so runtime cross-stage deduplication can verify the predicate allow-list.
 	 */
 	public static final class SempredTextEntry {
+		/** Grammar rule index owning this semantic predicate. */
 		public final int ruleIndex;
+		/** Global or rule-local semantic predicate index. */
 		public final int predIndex;
+		/** Quoted Java string literal containing the canonical semantic predicate expression. */
 		public final String textLiteral;
 
+		/** Creates an allow-listed predicate text mapping entry. */
 		public SempredTextEntry(int ruleIndex, int predIndex, String textLiteral) {
 			this.ruleIndex = ruleIndex;
 			this.predIndex = predIndex;

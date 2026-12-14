@@ -17,12 +17,18 @@ public abstract class AbstractEdgeMap<T> implements EdgeMap<T> {
 
 	protected final int minIndex;
 	protected final int maxIndex;
+	final boolean dfaBacked;
 
 	public AbstractEdgeMap(int minIndex, int maxIndex) {
+		this(minIndex, maxIndex, false);
+	}
+
+	AbstractEdgeMap(int minIndex, int maxIndex, boolean dfaBacked) {
 		// the allowed range (with minIndex and maxIndex inclusive) should be less than 2^32
 		assert (long) maxIndex - (long) minIndex + 1L >= 0L;
 		this.minIndex = minIndex;
 		this.maxIndex = maxIndex;
+		this.dfaBacked = dfaBacked;
 	}
 
 	@Override

@@ -11,6 +11,8 @@ import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.Arrays;
+
 /**
  * Outlined cold-path helper operations for {@link EpsilonClosure}, handling
  * precedence-loop summary tails, non-fast rule-stop transitions, rare
@@ -64,7 +66,6 @@ final class EpsilonClosureColdOps {
 			if (!ec.addClosureBusy(c)) {
 				return;
 			}
-			assert depth > Integer.MIN_VALUE;
 			ec.walk(t.target, predictionContext, c, depth - 1, collectPredicates);
 		}
 		else if (transitionType == Transition.RULE) {
@@ -101,7 +102,6 @@ final class EpsilonClosureColdOps {
 					return;
 				}
 				ATNConfig stepped = EpsilonClosure.createSteppedRuleStopTemplate(ruleTransition.target, newContext, template, false);
-				assert depth > Integer.MIN_VALUE;
 				ec.walk(ruleTransition.target, newContext, stepped, depth - 1, collectPredicates);
 				return;
 			}
@@ -109,7 +109,6 @@ final class EpsilonClosureColdOps {
 			if (!ec.addClosureBusy(c)) {
 				return;
 			}
-			assert depth > Integer.MIN_VALUE;
 			ec.walk(ruleTransition.target, newContext, c, depth - 1, collectPredicates);
 		}
 		else {
@@ -133,7 +132,6 @@ final class EpsilonClosureColdOps {
 			PredictionContext newContext = predictionContext.getParent(i);
 			int rs = predictionContext.getReturnState(i);
 			ATNState returnState = atn.getCachedState(rs);
-			assert depth > Integer.MIN_VALUE;
 			boolean popped = !direct && ec.popIfActiveReturnTop(rs);
 			try {
 				if (direct) {
@@ -222,14 +220,11 @@ final class EpsilonClosureColdOps {
 			if (!ec.addDirectBusy(c)) {
 				return;
 			}
-			assert newDepth > Integer.MIN_VALUE;
 			newDepth--;
 			nextTemplate = c;
 		}
 		else if (!t.epsilon) {
-			ATNConfig c = nextTemplate == template
-				? template.transformParser(t.target, predictionContext)
-				: nextTemplate;
+			ATNConfig c = template.transformParser(t.target, predictionContext);
 			if (!ec.addDirectBusy(c)) {
 				return;
 			}
@@ -322,7 +317,6 @@ final class EpsilonClosureColdOps {
 					if (!ec.curBusy.add(c)) {
 						continue;
 					}
-					assert newDepth > Integer.MIN_VALUE;
 					newDepth--;
 				}
 				else if (transitionType == Transition.RULE) {
@@ -330,7 +324,6 @@ final class EpsilonClosureColdOps {
 					boolean tailCall = optimizeTailCalls && ruleTransition.optimizedTailCall
 						&& (!tailCallPreservesSll || !PredictionContext.isEmptyLocal(predictionContext));
 					if (tailCall) {
-						assert c.getContext() == predictionContext;
 						if (newDepth == 0) {
 							newDepth--;
 							if (!tailCallPreservesSll && PredictionContext.isEmptyLocal(predictionContext)) {
@@ -371,6 +364,403 @@ final class EpsilonClosureColdOps {
 						ec.curHasMoreContexts, ec.curContextCache, newDepth, treatEof);
 				}
 			}
+		}
+	}
+
+	/**
+	 * Reusable stamped open-addressed identity map {@code PredictionContext -> int}
+	 * extending {@link OpenTableBase} (power-of-two capacity, 0.5 load factor,
+	 * O(1) epoch reset, and O(k) sparse key clearing on {@link #clearAndTrim()}).
+	 */
+	static final class StampedContextTable extends OpenTableBase {
+		static final int INITIAL_CAP = 32;
+		static final int NOT_FOUND = -1;
+
+		@Nullable PredictionContext[] keys;
+		@Nullable int[] vals;
+		@Nullable int[] stamps;
+		int stamp;
+		boolean dirty;
+
+		private void alloc(int cap) {
+			keys = new PredictionContext[cap];
+			vals = new int[cap];
+			stamps = new int[cap];
+			initMeta(cap, true);
+			assigned = 0;
+			usedSlots = new int[DEFAULT_SPARSE_TRACK];
+			usedCount = 0;
+			stamp = 1;
+		}
+
+		void advanceStamp() {
+			if (!dirty) {
+				return;
+			}
+			assigned = 0;
+			stamp = nextStamp(stamp, stamps);
+		}
+
+		int get(@NotNull PredictionContext key) {
+			final PredictionContext[] kArr = keys;
+			if (kArr == null) {
+				return NOT_FOUND;
+			}
+			final int curStamp = stamp;
+			final int[] sArr = stamps;
+			final int m = mask;
+			int slot = mix32(System.identityHashCode(key)) & m;
+			while (sArr[slot] == curStamp) {
+				if (kArr[slot] == key) {
+					return vals[slot];
+				}
+				slot = (slot + 1) & m;
+			}
+			return NOT_FOUND;
+		}
+
+		void put(@NotNull PredictionContext key, int val) {
+			int[] sArr = stamps;
+			if (sArr == null) {
+				alloc(INITIAL_CAP);
+				sArr = stamps;
+			}
+			else if (assigned >= resizeAt) {
+				rehash();
+				sArr = stamps;
+			}
+			final int curStamp = stamp;
+			final int m = mask;
+			final PredictionContext[] kArr = keys;
+			int slot = mix32(System.identityHashCode(key)) & m;
+			while (sArr[slot] == curStamp) {
+				if (kArr[slot] == key) {
+					vals[slot] = val;
+					return;
+				}
+				slot = (slot + 1) & m;
+			}
+			if (kArr[slot] == null) {
+				recordUsedSlotGrowable(slot, DEFAULT_SPARSE_TRACK);
+			}
+			kArr[slot] = key;
+			vals[slot] = val;
+			sArr[slot] = curStamp;
+			assigned++;
+			dirty = true;
+		}
+
+		private void rehash() {
+			disableTracking();
+			final PredictionContext[] oldKeys = keys;
+			final int oldCap = oldKeys.length;
+			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "StampedContextTable");
+			final int[] oldVals = vals;
+			final int[] oldStamps = stamps;
+			final int curStamp = stamp;
+			final PredictionContext[] newKeys = new PredictionContext[newCap];
+			final int[] newVals = new int[newCap];
+			final int[] newStamps = new int[newCap];
+			final int newMask = newCap - 1;
+			int copied = 0;
+			for (int i = 0; i < oldCap; i++) {
+				if (oldStamps[i] == curStamp) {
+					PredictionContext k = oldKeys[i];
+					int slot = mix32(System.identityHashCode(k)) & newMask;
+					while (newStamps[slot] == 1) {
+						slot = (slot + 1) & newMask;
+					}
+					newKeys[slot] = k;
+					newVals[slot] = oldVals[i];
+					newStamps[slot] = 1;
+					copied++;
+				}
+			}
+			keys = newKeys;
+			vals = newVals;
+			stamps = newStamps;
+			initMeta(newCap, true);
+			assigned = copied;
+			stamp = 1;
+		}
+
+		void clearAndTrim() {
+			if (!dirty) {
+				return;
+			}
+			final int cap = keys.length;
+			if (shouldShrinkOnDenseClear(cap, DEFAULT_MAX_RETAINED_CAPACITY)) {
+				keys = null;
+				vals = null;
+				stamps = null;
+				usedSlots = null;
+				usedCount = -1;
+				mask = 0;
+				resizeAt = 0;
+				assigned = 0;
+				stamp = 0;
+				dirty = false;
+				return;
+			}
+			if (canSparseClear(cap)) {
+				final PredictionContext[] kArr = keys;
+				final int[] slots = usedSlots;
+				for (int i = 0, uc = usedCount; i < uc; i++) {
+					kArr[slots[i]] = null;
+				}
+				usedCount = 0;
+				assigned = 0;
+				stamp = nextStamp(stamp, stamps);
+				dirty = false;
+				return;
+			}
+			Arrays.fill(keys, null);
+			finishDenseClear(cap, MIN_CAPACITY, DEFAULT_SPARSE_TRACK);
+			stamp = nextStamp(stamp, stamps);
+			dirty = false;
+		}
+
+		boolean isOversized(int maxCap) {
+			return keys != null && keys.length > maxCap;
+		}
+	}
+
+	/**
+	 * Lazy DAG-aware fresh-return cycle tracker allocated only on closures whose
+	 * BFS return states repeat across two distinct waves.
+	 */
+	static final class FreshReturnTracker {
+		private int maxSourceCtxDepth = -1;
+		final StampedContextTable depthTable = new StampedContextTable();
+		final StampedContextTable hitsTable = new StampedContextTable();
+
+		void reset() {
+			if (maxSourceCtxDepth >= 0) {
+				maxSourceCtxDepth = -1;
+			}
+			depthTable.advanceStamp();
+		}
+
+		void clearAndTrim() {
+			if (maxSourceCtxDepth >= 0) {
+				maxSourceCtxDepth = -1;
+			}
+			depthTable.clearAndTrim();
+			hitsTable.clearAndTrim();
+		}
+
+		boolean isOversized(int maxCap) {
+			return depthTable.isOversized(maxCap) || hitsTable.isOversized(maxCap);
+		}
+
+		boolean isFreshReturnCycle(@Nullable ATNConfigSet sourceConfigs,
+								   @NotNull PredictionContext ctx,
+								   int returnState)
+		{
+			if (ctx.isEmpty()) {
+				return false;
+			}
+			int maxSrc = maxSourceCtxDepth;
+			if (maxSrc < 0) {
+				maxSrc = computeMaxSourceContextDepth(sourceConfigs);
+				maxSourceCtxDepth = maxSrc;
+			}
+
+			int prefixLen = 0;
+			PredictionContext cur = ctx;
+			while (cur instanceof SingletonPredictionContext) {
+				prefixLen++;
+				cur = ((SingletonPredictionContext) cur).parent;
+			}
+			if (cur.isEmpty()) {
+				int fresh = prefixLen - maxSrc;
+				if (fresh < 2) {
+					return false;
+				}
+				int hits = 0;
+				PredictionContext scan = ctx;
+				for (int i = 0; i < fresh; i++) {
+					SingletonPredictionContext spc = (SingletonPredictionContext) scan;
+					if (spc.returnState == returnState && ++hits >= 2) {
+						return true;
+					}
+					scan = spc.parent;
+				}
+				return false;
+			}
+
+			int tailDepth = computeNodeDepth(cur);
+			int fresh = prefixLen + tailDepth - maxSrc;
+			if (fresh < 2) {
+				return false;
+			}
+			int prefixFresh = prefixLen < fresh ? prefixLen : fresh;
+			int prefixHits = 0;
+			if (prefixFresh > 0) {
+				PredictionContext scan = ctx;
+				for (int i = 0; i < prefixFresh; i++) {
+					SingletonPredictionContext spc = (SingletonPredictionContext) scan;
+					if (spc.returnState == returnState && ++prefixHits >= 2) {
+						return true;
+					}
+					scan = spc.parent;
+				}
+			}
+			if (tailDepth <= maxSrc) {
+				return false;
+			}
+			hitsTable.advanceStamp();
+			return prefixHits + computeMaxFreshHits(cur, returnState, maxSrc) >= 2;
+		}
+
+		private int computeMaxSourceContextDepth(@Nullable ATNConfigSet source) {
+			if (source == null) {
+				return 0;
+			}
+			int max = 0;
+			PredictionContext prev = null;
+			ATNConfig[] arr = source.elementsArray();
+			for (int i = 0, n = source.size(); i < n; i++) {
+				PredictionContext c = arr[i].getContext();
+				if (c == prev || c.isEmpty()) {
+					continue;
+				}
+				prev = c;
+				int d = 0;
+				PredictionContext scan = c;
+				while (scan instanceof SingletonPredictionContext) {
+					d++;
+					scan = ((SingletonPredictionContext) scan).parent;
+				}
+				if (!scan.isEmpty()) {
+					d += computeNodeDepth(scan);
+				}
+				if (d > max) {
+					max = d;
+				}
+			}
+			return max;
+		}
+
+		private int computeNodeDepth(@NotNull PredictionContext ctx) {
+			if (ctx.isEmpty()) {
+				return 0;
+			}
+			int cached = depthTable.get(ctx);
+			if (cached != StampedContextTable.NOT_FOUND) {
+				return cached;
+			}
+			int prefix = 0;
+			PredictionContext tail = ctx;
+			while (tail instanceof SingletonPredictionContext) {
+				int tailCached = depthTable.get(tail);
+				if (tailCached != StampedContextTable.NOT_FOUND) {
+					int res = prefix + tailCached;
+					depthTable.put(ctx, res);
+					return res;
+				}
+				prefix++;
+				tail = ((SingletonPredictionContext) tail).parent;
+			}
+			int tailDepth = 0;
+			if (tail instanceof ArrayPredictionContext) {
+				int arrCached = depthTable.get(tail);
+				if (arrCached != StampedContextTable.NOT_FOUND) {
+					tailDepth = arrCached;
+				}
+				else {
+					ArrayPredictionContext apc = (ArrayPredictionContext) tail;
+					int maxChild = 0;
+					int[] rss = apc.returnStates;
+					PredictionContext[] parents = apc.parents;
+					for (int i = 0; i < rss.length; i++) {
+						if (rss[i] == PredictionContext.EMPTY_FULL_STATE_KEY) {
+							continue;
+						}
+						int cd = 1 + computeNodeDepth(parents[i]);
+						if (cd > maxChild) {
+							maxChild = cd;
+						}
+					}
+					tailDepth = maxChild;
+					depthTable.put(tail, tailDepth);
+				}
+			}
+			int total = prefix + tailDepth;
+			depthTable.put(ctx, total);
+			return total;
+		}
+
+		private int computeMaxFreshHits(@NotNull PredictionContext ctx, int returnState, int maxSrc) {
+			if (ctx.isEmpty()) {
+				return 0;
+			}
+			int d = computeNodeDepth(ctx);
+			if (d <= maxSrc) {
+				return 0;
+			}
+			int cached = hitsTable.get(ctx);
+			if (cached != StampedContextTable.NOT_FOUND) {
+				return cached;
+			}
+			int hits = 0;
+			PredictionContext cur = ctx;
+			int curDepth = d;
+			while (cur instanceof SingletonPredictionContext && curDepth > maxSrc) {
+				int curCached = hitsTable.get(cur);
+				if (curCached != StampedContextTable.NOT_FOUND) {
+					int res = hits + curCached;
+					hitsTable.put(ctx, res);
+					return res;
+				}
+				SingletonPredictionContext spc = (SingletonPredictionContext) cur;
+				if (spc.returnState == returnState && ++hits >= 2) {
+					hitsTable.put(ctx, 2);
+					return 2;
+				}
+				cur = spc.parent;
+				curDepth--;
+			}
+			int tailHits = (cur instanceof ArrayPredictionContext && curDepth > maxSrc)
+				? computeArrayFreshHits((ArrayPredictionContext) cur, returnState, maxSrc)
+				: 0;
+			int total = hits + tailHits;
+			if (total > 2) {
+				total = 2;
+			}
+			hitsTable.put(ctx, total);
+			return total;
+		}
+
+		private int computeArrayFreshHits(@NotNull ArrayPredictionContext apc, int returnState, int maxSrc) {
+			int arrCached = hitsTable.get(apc);
+			if (arrCached != StampedContextTable.NOT_FOUND) {
+				return arrCached;
+			}
+			int[] rss = apc.returnStates;
+			PredictionContext[] parents = apc.parents;
+			int best = 0;
+			for (int i = 0; i < rss.length; i++) {
+				if (rss[i] == PredictionContext.EMPTY_FULL_STATE_KEY) {
+					continue;
+				}
+				PredictionContext parent = parents[i];
+				int branchDepth = 1 + computeNodeDepth(parent);
+				if (branchDepth <= maxSrc) {
+					continue;
+				}
+				int h = (rss[i] == returnState ? 1 : 0)
+					+ computeMaxFreshHits(parent, returnState, maxSrc);
+				if (h > best) {
+					best = h;
+					if (best >= 2) {
+						best = 2;
+						break;
+					}
+				}
+			}
+			hitsTable.put(apc, best);
+			return best;
 		}
 	}
 }

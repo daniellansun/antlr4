@@ -56,6 +56,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Processed ANTLR 4 grammar representation holding rules, vocabularies, options,
+ * imported grammars, actions, and the compiled {@link ATN}.
+ */
 public class Grammar implements AttributeResolver {
 	public static final String GRAMMAR_FROM_STRING_NAME = "<string>";
 	/**
@@ -486,7 +490,7 @@ public class Grammar implements AttributeResolver {
 	 * the instance {@code r} at index {@code r.index} in {@link #indexToRule}.
 	 * </p>
 	 *
-	 * @param r
+	 * @param r The rule to undefine.
 	 * @return {@code true} if the rule was removed from the {@link Grammar}
 	 * instance; otherwise, {@code false} if the specified rule was not defined
 	 * in the grammar.

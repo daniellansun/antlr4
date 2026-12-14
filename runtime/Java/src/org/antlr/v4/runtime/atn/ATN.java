@@ -23,9 +23,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
-/** */
+/**
+ * Augmented Transition Network (ATN) representation shared by generated
+ * lexers and parsers, runtime interpreters, and static analyzers.
+ *
+ * <p>Stores states, grammar rules, decision states, precedence metadata,
+ * {@link #decisionToDFA}/{@link #modeToDFA} prediction DFAs, atomic
+ * LL(1)/precedence-LL(1) lookup snapshots ({@link ATN.Ll1Table}), immutable
+ * {@link ATNStaticSummary} analyses, canonical {@link PredictionContext}
+ * interning state, and monotonic {@code structuralEpoch} invalidation counters.</p>
+ */
 public class ATN {
 	public static final int INVALID_ALT_NUMBER = 0;
 
@@ -135,11 +144,24 @@ public class ATN {
 		final byte[] dense;
 		final int stride;
 		final int decisionCount;
+		final int safeRows;
 
 		Ll1Table(@NotNull byte[] dense, int stride, int decisionCount) {
 			this.dense = dense;
 			this.stride = stride;
 			this.decisionCount = decisionCount;
+			this.safeRows = (stride > 0 && decisionCount > 0)
+				? Math.min(decisionCount, dense.length / stride)
+				: 0;
+		}
+
+		int probe(int decision, int la) {
+			return ((decision | la) >= 0 && decision < safeRows) ? probeRow(decision, la) : 0;
+		}
+
+		private int probeRow(int decision, int la) {
+			int s = stride;
+			return la < s ? (dense[decision * s + la] & 0xFF) : 0;
 		}
 	}
 
@@ -182,14 +204,17 @@ public class ATN {
 	 * {@code ATNStaticSummary.NoPredEpsilonSummary.epoch} so stale closure
 	 * memos are never applied after an edit without scanning {@link #states}.
 	 */
-	private final AtomicInteger structuralEpoch = new AtomicInteger(1);
+	private static final AtomicIntegerFieldUpdater<ATN> STRUCTURAL_EPOCH_UPDATER =
+		AtomicIntegerFieldUpdater.newUpdater(ATN.class, "structuralEpoch");
+
+	private volatile int structuralEpoch = 1;
 
 	final int structuralEpoch() {
-		return structuralEpoch.get();
+		return structuralEpoch;
 	}
 
 	final void bumpStructuralEpoch() {
-		structuralEpoch.incrementAndGet();
+		STRUCTURAL_EPOCH_UPDATER.incrementAndGet(this);
 	}
 
 	/**
@@ -597,8 +622,7 @@ public class ATN {
 			snap[i] = states.get(i);
 		}
 		statesSnapshot = snap;
-		staticSummary = null;
-		bumpStructuralEpoch();
+		invalidateClosureTables();
 		ConcurrentContextInterner cur = contextCache;
 		if (cur.size() == 0) {
 			cur = ConcurrentContextInterner.forATN(grammarType, n);
@@ -653,7 +677,8 @@ public class ATN {
 			return INVALID_ALT_NUMBER;
 		}
 		Integer v = overflow.get((decision << 16) + token);
-		return v != null ? v.intValue() : INVALID_ALT_NUMBER;
+		int alt;
+		return (v != null && (alt = v.intValue()) > 0) ? alt : INVALID_ALT_NUMBER;
 	}
 
 	/** Cold fallback write to {@link #ll1Overflow} when a key/alt does not fit in {@link #ll1Table}. */
@@ -828,8 +853,7 @@ public class ATN {
 
 		states.add(state);
 		statesSnapshot = null;
-		staticSummary = null;
-		bumpStructuralEpoch();
+		invalidateClosureTables();
 	}
 
 	public void removeState(@NotNull ATNState state) {
@@ -838,8 +862,7 @@ public class ATN {
 		if (snap != null && state.stateNumber >= 0 && state.stateNumber < snap.length) {
 			snap[state.stateNumber] = null;
 		}
-		staticSummary = null;
-		bumpStructuralEpoch();
+		invalidateClosureTables();
 	}
 
 	public void defineMode(@NotNull String name, @NotNull TokensStartState s) {
@@ -855,8 +878,7 @@ public class ATN {
 		s.decision = decisionToState.size()-1;
 		decisionToDFA = Arrays.copyOf(decisionToDFA, decisionToState.size());
 		decisionToDFA[decisionToDFA.length - 1] = new DFA(s, s.decision);
-		staticSummary = null;
-		bumpStructuralEpoch();
+		invalidateClosureTables();
 		return s.decision;
 	}
 

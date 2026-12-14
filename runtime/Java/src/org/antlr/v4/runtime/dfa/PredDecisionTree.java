@@ -209,21 +209,21 @@ public final class PredDecisionTree {
 		return new PredDecisionTree(atoms[idx], tBranch, fBranch, commonFirst, ATN.INVALID_ALT_NUMBER);
 	}
 
-	private static boolean evalUnderMask(SemanticContext sc,
-										 SemanticContext.Predicate[] atoms,
-										 int nAtoms,
-										 int truthMask)
+	static boolean evalUnderMask(SemanticContext sc,
+								 SemanticContext.Predicate[] atoms,
+								 int nAtoms,
+								 int truthMask)
 	{
 		if (sc == SemanticContext.NONE) {
 			return true;
 		}
 		if (sc instanceof SemanticContext.Predicate) {
-			for (int i = 0; i < nAtoms - 1; i++) {
+			for (int i = 0; i < nAtoms; i++) {
 				if (atoms[i].equals(sc)) {
 					return (truthMask & (1 << i)) != 0;
 				}
 			}
-			return (truthMask & (1 << (nAtoms - 1))) != 0;
+			return false;
 		}
 		if (sc instanceof SemanticContext.AND) {
 			SemanticContext[] ops = ((SemanticContext.AND) sc).opnds;
@@ -234,11 +234,14 @@ public final class PredDecisionTree {
 			}
 			return true;
 		}
-		SemanticContext[] ops = ((SemanticContext.OR) sc).opnds;
-		for (int i = 0; i < ops.length; i++) {
-			if (evalUnderMask(ops[i], atoms, nAtoms, truthMask)) {
-				return true;
+		if (sc instanceof SemanticContext.OR) {
+			SemanticContext[] ops = ((SemanticContext.OR) sc).opnds;
+			for (int i = 0; i < ops.length; i++) {
+				if (evalUnderMask(ops[i], atoms, nAtoms, truthMask)) {
+					return true;
+				}
 			}
+			return false;
 		}
 		return false;
 	}

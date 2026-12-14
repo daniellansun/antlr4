@@ -11,7 +11,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
-/** */
+/** Output model node representing an optional {@code (...)?} grammar subrule. */
 public class OptionalBlock extends AltBlock {
 	private final MatchToken singleTokenCandidate;
 

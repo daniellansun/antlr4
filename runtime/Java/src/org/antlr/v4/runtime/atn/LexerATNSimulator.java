@@ -1118,9 +1118,10 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	/**
-	 * Statically discovers a sealed single-{@code -> skip} ASCII ({@code 0..63},
-	 * excluding newlines) whitespace self-loop reachable from static start state
-	 * {@code ds0} prior to safe publication in {@link DFA#s0}.
+	 * Statically discovers a sealed single-{@code -> skip} low-ASCII
+	 * ({@code 0..63}, excluding {@code '\r'} and optionally including {@code '\n'})
+	 * whitespace self-loop reachable from static start state {@code ds0} prior
+	 * to safe publication in {@link DFA#s0}.
 	 */
 	private void computeStaticFastSkipLo(@NotNull DFA dfa, @NotNull DFAState ds0) {
 		final ATNConfigSet src = ds0.configs;
@@ -1164,7 +1165,13 @@ public class LexerATNSimulator extends ATNSimulator {
 			DFAState probe = new DFAState(dfa, reach);
 			probe.setAcceptState(new AcceptStateInfo(atn.ruleToTokenType[winner.getState().ruleIndex], exec));
 			probe.initStaticAsciiSelfLoop(0L, 0L, false);
-			long[] proven = computeStaticAsciiSelfLoop(probe);
+			boolean crLfSealed = true;
+			long[] proven = computeStaticAsciiSelfLoop(probe, false);
+			if (proven == null || !probe.isAsciiSelfComplete()) {
+				crLfSealed = false;
+				probe.initStaticAsciiSelfLoop(0L, 0L, false);
+				proven = computeStaticAsciiSelfLoop(probe, true);
+			}
 			if (proven == null || !probe.isAsciiSelfComplete() || proven[1] != 0L) {
 				continue;
 			}
@@ -1192,7 +1199,26 @@ public class LexerATNSimulator extends ATNSimulator {
 				}
 			}
 			if (allMatch) {
-				dfa.initStaticFastSkipLo(skipLo);
+				if (verify == null) {
+					verify = new OrderedATNConfigSet(Math.max(8, reach.size()));
+				}
+				else {
+					verify.clear();
+				}
+				if (!computeStaticReachNoPred(reach, '\n', verify)) {
+					continue;
+				}
+				if (!verify.isEmpty()) {
+					if (!verify.equals(reach)) {
+						continue;
+					}
+					verify.clear();
+					if (!computeStaticReachNoPred(src, '\n', verify) || !verify.equals(reach)) {
+						continue;
+					}
+					skipLo |= (1L << '\n');
+				}
+				dfa.initStaticFastSkipLo(crLfSealed ? skipLo : (skipLo | (1L << '\r')));
 				return;
 			}
 		}
@@ -1211,6 +1237,11 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	@Nullable
 	private long[] computeStaticAsciiSelfLoop(@NotNull DFAState state) {
+		return computeStaticAsciiSelfLoop(state, false);
+	}
+
+	@Nullable
+	private long[] computeStaticAsciiSelfLoop(@NotNull DFAState state, boolean ignoreCrLfForSeal) {
 		final ATNConfigSet src = state.configs;
 		final int nConfigs = src.size();
 		if (nConfigs == 0) {
@@ -1289,7 +1320,7 @@ public class LexerATNSimulator extends ATNSimulator {
 			}
 		}
 
-		if (sig['\n'] != 0L || sig['\r'] != 0L) {
+		if (!ignoreCrLfForSeal && (sig['\n'] != 0L || sig['\r'] != 0L)) {
 			sealedCandidate = false;
 		}
 

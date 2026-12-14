@@ -850,6 +850,7 @@ public class TestParserATNSimulatorCoverage {
 		ParserInterpreter pHigh = parser(atn, Collections.singletonList("s"), 99);
 		assertEquals(0, sim.tryFastLl1(pHigh.getInputStream(), 0));
 		assertEquals(0, sim.tryFastSll(pHigh.getInputStream(), 0));
+		assertEquals(1, sim.adaptivePredict(pHigh.getInputStream(), 0, ParserRuleContext.emptyContext()));
 		// EOF token (la == -1 < 0)
 		ParserInterpreter pEof = parser(atn, Collections.singletonList("s"));
 		assertEquals(0, sim.tryFastLl1(pEof.getInputStream(), 0));
@@ -1670,5 +1671,414 @@ public class TestParserATNSimulatorCoverage {
 		ParserATNSimulator sBigCd = (ParserATNSimulator) pBigCd.getInterpreter();
 		sBigCd.optimize_ll1 = false;
 		assertEquals(1, sBigCd.adaptivePredict(pBigCd.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+	}
+
+	@Test
+	public void testTransientLlEdgePathsStaticNvaAndNullParentHashes() {
+		// 1. PredictionContext null-parent hash helpers
+		assertEquals(PredictionContext.calculateHashCode(new PredictionContext[] { PredictionContext.EMPTY_FULL }, new int[] { 7 }, 1),
+			PredictionContext.calculateHashCode(PredictionContext.EMPTY_FULL, 7));
+		assertEquals(PredictionContext.calculateHashCode(new PredictionContext[] { null }, new int[] { 7 }, 1),
+			PredictionContext.calculateHashCode((PredictionContext) null, 7));
+		assertEquals(false,
+			PredictionContext.calculateHashCode(PredictionContext.EMPTY_FULL, 7)
+				== PredictionContext.calculateHashCode((PredictionContext) null, 7));
+		assertEquals(PredictionContext.calculateHashCodePair(null, 1, null, 2),
+			PredictionContext.calculateHashCode(new PredictionContext[] { null, null }, new int[] { 1, 2 }, 2));
+		assertEquals(PredictionContext.calculateHashCodePair(PredictionContext.EMPTY_FULL, 1, null, 2),
+			PredictionContext.calculateHashCode(new PredictionContext[] { PredictionContext.EMPTY_FULL, null }, new int[] { 1, 2 }, 2));
+
+		// 2. ParserATNSimulator: 3-arg adaptivePredict hitting static LL1_NO_VIABLE_ALT & truncated Ll1Table dense length
+		ATN nvaAtn = ATNTestHelpers.buildParserAorB();
+		nvaAtn.clearDFA();
+		ParserInterpreter pNva = parser(nvaAtn, Collections.singletonList("s"), 3); // token C not in A|B
+		pNva.getInputStream().LA(1);
+		ParserATNSimulator sNva = (ParserATNSimulator) pNva.getInterpreter();
+		nvaAtn.ll1Table = new ATN.Ll1Table(new byte[] { 0, 1, 2, (byte) ATN.LL1_NO_VIABLE_ALT }, 4, 1);
+		try {
+			sNva.adaptivePredict(pNva.getInputStream(), 0, ParserRuleContext.emptyContext());
+			fail("Expected NoViableAltException for static LL1_NO_VIABLE_ALT");
+		}
+		catch (NoViableAltException expected) {}
+
+		// decision < 0 and ll_1 > maxTokenType in tryLL1Prediction + truncated dense length
+		nvaAtn.ll1Table = new ATN.Ll1Table(new byte[4], 4, 2);
+		ParserInterpreter pOut = parser(nvaAtn, Collections.singletonList("s"), 1);
+		pOut.getInputStream().LA(1);
+		ParserATNSimulator sOut = (ParserATNSimulator) pOut.getInterpreter();
+		assertEquals(1, sOut.adaptivePredict(pOut.getInputStream(), 0, ParserRuleContext.emptyContext()));
+		try {
+			sOut.adaptivePredict(pOut.getInputStream(), -1, ParserRuleContext.emptyContext(), false);
+			fail("Expected IndexOutOfBoundsException for negative decision");
+		}
+		catch (IndexOutOfBoundsException expected) {}
+
+		// 3. Transient full-context LL: mid-step NoViableAlt (ReachComputation L543, L616) & WILDCARD matchDirectTransition (L438)
+		ATN transNvaAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState tStart = start(transNvaAtn, 0);
+		BasicBlockStartState tDec = block(transNvaAtn, 0);
+		BlockEndState tEnd = blockEnd(transNvaAtn, 0, tDec);
+		RuleStopState tStop = stop(transNvaAtn, 0, tStart);
+		BasicState tAlt1 = basic(transNvaAtn, 0);
+		BasicState tAlt2 = basic(transNvaAtn, 0);
+		BasicState t1 = basic(transNvaAtn, 0);
+		BasicState t2 = basic(transNvaAtn, 0);
+		tStart.addTransition(new EpsilonTransition(tDec));
+		tDec.addTransition(new EpsilonTransition(tAlt1));
+		tDec.addTransition(new EpsilonTransition(tAlt2));
+		tAlt1.addTransition(new WildcardTransition(t1)); // alt 1: . 'A'
+		tAlt2.addTransition(new WildcardTransition(t2)); // alt 2: . 'B'
+		t1.addTransition(new AtomTransition(tEnd, 1));
+		t2.addTransition(new AtomTransition(tEnd, 2));
+		tEnd.addTransition(new EpsilonTransition(tStop));
+		transNvaAtn.defineDecisionState(tDec);
+		transNvaAtn.ruleToStartState = new RuleStartState[] { tStart };
+		transNvaAtn.ruleToStopState = new RuleStopState[] { tStop };
+		transNvaAtn.clearDFA();
+
+		// Input [1 (A), 3 (C)]: SLL fails at C, retries transient full-context LL -> step 1 matches WILDCARD -> step 2 fails with NoViableAlt
+		ParserInterpreter pWcNva = parser(transNvaAtn, Collections.singletonList("s"), 1, 3);
+		pWcNva.getInputStream().LA(1);
+		pWcNva.removeErrorListeners();
+		ParserATNSimulator sWcNva = (ParserATNSimulator) pWcNva.getInterpreter();
+		sWcNva.optimize_ll1 = false;
+		sWcNva.enable_global_context_dfa = false;
+		try {
+			sWcNva.adaptivePredict(pWcNva.getInputStream(), 0, ParserRuleContext.emptyContext(), false);
+			fail("Expected NoViableAltException in transient full-context LL");
+		}
+		catch (NoViableAltException expected) {}
+
+		// Valid WILDCARD SLL & transient LL resolution: input [3 (C), 2 (B)] -> alt 2 via WILDCARD matchDirectTransition
+		ParserInterpreter pWcOk = parser(transNvaAtn, Collections.singletonList("s"), 3, 2);
+		pWcOk.getInputStream().LA(1);
+		ParserATNSimulator sWcOk = (ParserATNSimulator) pWcOk.getInterpreter();
+		sWcOk.optimize_ll1 = false;
+		assertEquals(2, sWcOk.adaptivePredict(pWcOk.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		// 4. Predicated multi-token ambiguity in transient full-context LL with reportAmbiguities = true (case 0, 1, default seek stopIndex)
+		ATN predAmb = new ATN(ATNType.PARSER, 3);
+		RuleStartState paS = start(predAmb, 0);
+		BasicBlockStartState paDec = block(predAmb, 0);
+		BlockEndState paEnd = blockEnd(predAmb, 0, paDec);
+		RuleStopState paStop = stop(predAmb, 0, paS);
+		BasicState pa1 = basic(predAmb, 0);
+		BasicState pa2 = basic(predAmb, 0);
+		BasicState paP1 = basic(predAmb, 0);
+		BasicState paP2 = basic(predAmb, 0);
+		BasicState paB1 = basic(predAmb, 0);
+		BasicState paB2 = basic(predAmb, 0);
+		paS.addTransition(new EpsilonTransition(paDec));
+		paDec.addTransition(new EpsilonTransition(pa1));
+		paDec.addTransition(new EpsilonTransition(pa2));
+		pa1.addTransition(new PredicateTransition(paP1, 0, 0, false));
+		pa2.addTransition(new PredicateTransition(paP2, 0, 1, false));
+		paP1.addTransition(new AtomTransition(paB1, 1));
+		paP2.addTransition(new AtomTransition(paB2, 1));
+		paB1.addTransition(new AtomTransition(paEnd, 2));
+		paB2.addTransition(new AtomTransition(paEnd, 2));
+		paEnd.addTransition(new EpsilonTransition(paStop));
+		predAmb.defineDecisionState(paDec);
+		predAmb.ruleToStartState = new RuleStartState[] { paS };
+		predAmb.ruleToStopState = new RuleStopState[] { paStop };
+		predAmb.clearDFA();
+
+		final boolean[] predVals = new boolean[] { true, true };
+		final int[] modeHolder = new int[] { 0 };
+		org.antlr.v4.runtime.CommonTokenStream paIn = new org.antlr.v4.runtime.CommonTokenStream(
+			new ListTokenSource(Arrays.<Token>asList(
+				new org.antlr.v4.runtime.CommonToken(1, "A"),
+				new org.antlr.v4.runtime.CommonToken(2, "B"),
+				new org.antlr.v4.runtime.CommonToken(1, "A"),
+				new org.antlr.v4.runtime.CommonToken(2, "B"))));
+		paIn.LA(1);
+		Parser predParser = new Parser(paIn) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C" }; }
+			@Override public String[] getRuleNames() { return new String[] { "s" }; }
+			@Override public String getGrammarFileName() { return "PredAmb.g4"; }
+			@Override public ATN getATN() { return predAmb; }
+			@Override public boolean sempred(org.antlr.v4.runtime.RuleContext localctx, int r, int p) {
+				if (modeHolder[0] == 1) {
+					modeHolder[0] = 0;
+					int saved = getInputStream().index();
+					getInputStream().seek(2);
+					((ParserATNSimulator) getInterpreter()).adaptivePredict(getInputStream(), 0, ParserRuleContext.emptyContext(), false);
+					getInputStream().seek(saved);
+				}
+				return predVals[p];
+			}
+		};
+		ParserATNSimulator paSim = new ParserATNSimulator(predParser, predAmb);
+		predParser.setInterpreter(paSim);
+		paSim.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		paSim.enable_global_context_dfa = false;
+		paSim.optimize_ll1 = false;
+		paSim.reportAmbiguities = true;
+		predParser.removeErrorListeners();
+		predParser.addErrorListener(new DiagnosticErrorListener());
+
+		assertEquals(1, paSim.adaptivePredict(paIn, 0, ParserRuleContext.emptyContext(), false));
+		predVals[0] = false; predVals[1] = true;
+		predAmb.clearDFA();
+		paIn.seek(0);
+		assertEquals(2, paSim.adaptivePredict(paIn, 0, ParserRuleContext.emptyContext(), false));
+		predVals[0] = false; predVals[1] = false;
+		predAmb.clearDFA();
+		paIn.seek(0);
+		try {
+			paSim.adaptivePredict(paIn, 0, ParserRuleContext.emptyContext(), false);
+			fail("Expected NoViableAltException when both predicates evaluate false");
+		}
+		catch (NoViableAltException expected) {}
+
+		predParser.removeErrorListeners();
+		predParser.addErrorListener(org.antlr.v4.runtime.ConsoleErrorListener.INSTANCE);
+		predVals[0] = true; predVals[1] = false;
+		modeHolder[0] = 1;
+		predAmb.clearDFA();
+		paIn.seek(0);
+		assertEquals(1, paSim.adaptivePredict(paIn, 0, ParserRuleContext.emptyContext(), false));
+
+		// Without pool session (parser != null, sc == null) triggering popPredMemoFrame(null)
+		predVals[0] = true; predVals[1] = true;
+		predAmb.clearDFA();
+		paIn.seek(0);
+		ParserATNSimulator directNoPoolSim = new ParserATNSimulator(predParser, predAmb);
+		DFA paDfa = predAmb.decisionToDFA[0];
+		SimulatorState startSimState = directNoPoolSim.computeStartState(paDfa, ParserRuleContext.emptyContext(), false);
+		assertEquals(1, directNoPoolSim.execATN(paDfa, paIn, 0, startSimState));
+
+		// 5. enable_global_context_dfa = true dipping into EMPTY remainingGlobalContext (ReachComputation L151-152)
+		ATN dipAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState dOuterS = start(dipAtn, 0);
+		RuleStopState dOuterStop = stop(dipAtn, 0, dOuterS);
+		RuleStartState dInnerS = start(dipAtn, 1);
+		BasicBlockStartState dDec = block(dipAtn, 1);
+		BlockEndState dEnd = blockEnd(dipAtn, 1, dDec);
+		RuleStopState dInnerStop = stop(dipAtn, 1, dInnerS);
+		BasicState afterCall = basic(dipAtn, 0);
+		BasicState dA1 = basic(dipAtn, 1);
+		BasicState dA2 = basic(dipAtn, 1);
+		dOuterS.addTransition(new RuleTransition(dInnerS, 1, afterCall));
+		afterCall.addTransition(new AtomTransition(dOuterStop, 1));
+		dInnerS.addTransition(new EpsilonTransition(dDec));
+		dDec.addTransition(new EpsilonTransition(dA1));
+		dDec.addTransition(new EpsilonTransition(dA2));
+		dA1.addTransition(new EpsilonTransition(dInnerStop));
+		dA2.addTransition(new AtomTransition(dEnd, 1));
+		dEnd.addTransition(new EpsilonTransition(dInnerStop));
+		dipAtn.defineDecisionState(dDec);
+		dipAtn.ruleToStartState = new RuleStartState[] { dOuterS, dInnerS };
+		dipAtn.ruleToStopState = new RuleStopState[] { dOuterStop, dInnerStop };
+		dipAtn.clearDFA();
+
+		ParserInterpreter pDip = parser(dipAtn, Arrays.asList("s", "r"), 1, 2);
+		pDip.getInputStream().LA(1);
+		ParserATNSimulator sDip = (ParserATNSimulator) pDip.getInterpreter();
+		sDip.enable_global_context_dfa = true;
+		sDip.optimize_ll1 = false;
+		assertEquals(2, sDip.adaptivePredict(pDip.getInputStream(), 0, new ParserRuleContext(ParserRuleContext.emptyContext(), -1), false));
+
+		// 6. Oversized llBufA (> 4096 states) in transient full-context LL + EOF stepTransientFullContext
+		ATN bigLlAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState blS = start(bigLlAtn, 0);
+		BasicBlockStartState blDec = block(bigLlAtn, 0);
+		BlockEndState blEnd = blockEnd(bigLlAtn, 0, blDec);
+		RuleStopState blStop = stop(bigLlAtn, 0, blS);
+		blS.addTransition(new EpsilonTransition(blDec));
+		BasicState blAlt1 = basic(bigLlAtn, 0);
+		BasicState blAlt2 = basic(bigLlAtn, 0);
+		blDec.addTransition(new EpsilonTransition(blAlt1));
+		blDec.addTransition(new EpsilonTransition(blAlt2));
+		for (int i = 0; i < 4200; i++) {
+			BasicState fan = basic(bigLlAtn, 0);
+			fan.addTransition(new AtomTransition(blEnd, 1));
+			blAlt1.addTransition(new EpsilonTransition(fan));
+		}
+		blAlt2.addTransition(new AtomTransition(blEnd, 2));
+		blEnd.addTransition(new EpsilonTransition(blStop));
+		bigLlAtn.defineDecisionState(blDec);
+		bigLlAtn.ruleToStartState = new RuleStartState[] { blS };
+		bigLlAtn.ruleToStopState = new RuleStopState[] { blStop };
+		bigLlAtn.clearDFA();
+		ParserInterpreter pBigLl = parser(bigLlAtn, Collections.singletonList("s"), 1);
+		pBigLl.getInputStream().LA(1);
+		ParserATNSimulator sBigLl = (ParserATNSimulator) pBigLl.getInterpreter();
+		sBigLl.optimize_ll1 = false;
+		sBigLl.enable_global_context_dfa = false;
+		sBigLl.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		assertEquals(1, sBigLl.adaptivePredict(pBigLl.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		ATN eofLoopAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState elS = start(eofLoopAtn, 0);
+		BasicBlockStartState elDec = block(eofLoopAtn, 0);
+		RuleStopState elStop = stop(eofLoopAtn, 0, elS);
+		BasicState el1 = basic(eofLoopAtn, 0);
+		BasicState el2 = basic(eofLoopAtn, 0);
+		BasicState elNonStop = basic(eofLoopAtn, 0);
+		elS.addTransition(new EpsilonTransition(elDec));
+		elDec.addTransition(new EpsilonTransition(el1));
+		elDec.addTransition(new EpsilonTransition(el2));
+		el1.addTransition(new AtomTransition(elNonStop, org.antlr.v4.runtime.Token.EOF));
+		elNonStop.addTransition(new AtomTransition(elStop, 1));
+		el2.addTransition(new EpsilonTransition(elStop));
+		elStop.addTransition(new EpsilonTransition(el1));
+		eofLoopAtn.defineDecisionState(elDec);
+		eofLoopAtn.ruleToStartState = new RuleStartState[] { elS };
+		eofLoopAtn.ruleToStopState = new RuleStopState[] { elStop };
+		eofLoopAtn.clearDFA();
+		ParserInterpreter pEofLoop = parser(eofLoopAtn, Collections.singletonList("s"));
+		ParserATNSimulator sEofLoop = (ParserATNSimulator) pEofLoop.getInterpreter();
+		sEofLoop.enable_global_context_dfa = false;
+		sEofLoop.optimize_ll1 = false;
+		sEofLoop.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		ATNConfigSet eofSrc = new ATNConfigSet();
+		eofSrc.add(ATNConfig.create(el1, 1, PredictionContext.EMPTY_FULL));
+		eofSrc.add(ATNConfig.create(elStop, 1, PredictionContext.EMPTY_FULL));
+		ATNConfigSet dst = new ATNConfigSet();
+		ATNConfigSet inter = new ATNConfigSet();
+		ReachComputation rcEof = sEofLoop.reachComputation();
+		rcEof.rebind(sEofLoop);
+		ATNConfigSet stepped = rcEof.stepTransientFullContext(eofSrc, dst, inter, org.antlr.v4.runtime.IntStream.EOF, PredictionContextCache.UNCACHED, sEofLoop.epsilonClosure());
+		assertSame(inter, stepped);
+		rcEof.unbind();
+
+		// Direct useContext=true transient full-context LL invocations hitting ReachComputation mid-step NVA (L542/615) & stopIndex!=startIndex ambiguity (L667)
+		transNvaAtn.clearDFA();
+		pWcNva.getInputStream().seek(0);
+		try {
+			sWcNva.adaptivePredict(pWcNva.getInputStream(), 0, ParserRuleContext.emptyContext(), true);
+			fail("Expected NoViableAltException via execTransientFullContextLL");
+		}
+		catch (NoViableAltException expected) {}
+
+		predAmb.clearDFA();
+		paIn.seek(0);
+		predVals[0] = true; predVals[1] = true;
+		paSim.reportAmbiguities = true;
+		paSim.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		predParser.removeErrorListeners();
+		predParser.addErrorListener(new DiagnosticErrorListener());
+		assertEquals(1, paSim.adaptivePredict(paIn, 0, ParserRuleContext.emptyContext(), true));
+		predVals[0] = false; predVals[1] = false;
+		paIn.seek(0);
+		try {
+			paSim.adaptivePredict(paIn, 0, ParserRuleContext.emptyContext(), true);
+			fail("Expected NoViableAltException when transient LL preds all false");
+		}
+		catch (NoViableAltException expected) {}
+
+		// Non-predicated multi-token ambiguity via useContext=true hitting L680
+		ATN plainAmb = new ATN(ATNType.PARSER, 3);
+		RuleStartState pS = start(plainAmb, 0);
+		BasicBlockStartState pDec = block(plainAmb, 0);
+		BlockEndState pEnd = blockEnd(plainAmb, 0, pDec);
+		RuleStopState pStop = stop(plainAmb, 0, pS);
+		BasicState p1 = basic(plainAmb, 0);
+		BasicState p2 = basic(plainAmb, 0);
+		BasicState pB1 = basic(plainAmb, 0);
+		BasicState pB2 = basic(plainAmb, 0);
+		pS.addTransition(new EpsilonTransition(pDec));
+		pDec.addTransition(new EpsilonTransition(p1));
+		pDec.addTransition(new EpsilonTransition(p2));
+		p1.addTransition(new AtomTransition(pB1, 1));
+		p2.addTransition(new AtomTransition(pB2, 1));
+		pB1.addTransition(new AtomTransition(pEnd, 2));
+		pB2.addTransition(new AtomTransition(pEnd, 2));
+		pEnd.addTransition(new EpsilonTransition(pStop));
+		plainAmb.defineDecisionState(pDec);
+		plainAmb.ruleToStartState = new RuleStartState[] { pS };
+		plainAmb.ruleToStopState = new RuleStopState[] { pStop };
+		plainAmb.clearDFA();
+		ParserInterpreter pPlain = parser(plainAmb, Collections.singletonList("s"), 1, 2);
+		pPlain.getInputStream().LA(1);
+		pPlain.removeErrorListeners();
+		pPlain.addErrorListener(new DiagnosticErrorListener());
+		ParserATNSimulator sPlain = (ParserATNSimulator) pPlain.getInterpreter();
+		sPlain.enable_global_context_dfa = false;
+		sPlain.optimize_ll1 = false;
+		sPlain.reportAmbiguities = true;
+		assertEquals(1, sPlain.adaptivePredict(pPlain.getInputStream(), 0, ParserRuleContext.emptyContext(), true));
+
+		// Custom non-epsilon Transition subclass exercises matchDirectTransition default branch
+		ATN customTrAtn = new ATN(ATNType.PARSER, 3);
+		RuleStartState cS = start(customTrAtn, 0);
+		BasicBlockStartState cDec = block(customTrAtn, 0);
+		BlockEndState cEnd = blockEnd(customTrAtn, 0, cDec);
+		RuleStopState cStop = stop(customTrAtn, 0, cS);
+		BasicState c1 = basic(customTrAtn, 0);
+		cS.addTransition(new EpsilonTransition(cDec));
+		cDec.addTransition(new EpsilonTransition(c1));
+		cDec.addTransition(new EpsilonTransition(cEnd));
+		c1.addTransition(new Transition(cEnd) {
+			@Override public int getSerializationType() { return 99; }
+			@Override public boolean isEpsilon() { return false; }
+			@Override public boolean matches(int symbol, int minVocabSymbol, int maxVocabSymbol) { return symbol == 1; }
+		});
+		cEnd.addTransition(new EpsilonTransition(cStop));
+		customTrAtn.defineDecisionState(cDec);
+		customTrAtn.ruleToStartState = new RuleStartState[] { cS };
+		customTrAtn.ruleToStopState = new RuleStopState[] { cStop };
+		customTrAtn.clearDFA();
+		ParserInterpreter pCust = parser(customTrAtn, Collections.singletonList("s"), 1);
+		pCust.getInputStream().LA(1);
+		assertEquals(1, ((ParserATNSimulator) pCust.getInterpreter()).adaptivePredict(
+			pCust.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+	}
+
+	@Test
+	public void testLl1TableProbeBounds() {
+		ATN.Ll1Table normal = new ATN.Ll1Table(new byte[] { 0, 2, 0, 0, 3, 0 }, 3, 2);
+		assertEquals(2, normal.probe(0, 1));
+		assertEquals(3, normal.probe(1, 1));
+		assertEquals(0, normal.probe(-1, 1));
+		assertEquals(0, normal.probe(0, -1));
+		assertEquals(0, normal.probe(2, 1));
+		assertEquals(0, normal.probe(0, 3));
+
+		ATN.Ll1Table badStride = new ATN.Ll1Table(new byte[4], 0, 1);
+		assertEquals(0, badStride.probe(0, 0));
+		ATN.Ll1Table noRows = new ATN.Ll1Table(new byte[4], 2, 0);
+		assertEquals(0, noRows.probe(0, 0));
+		ATN.Ll1Table overflowRows = new ATN.Ll1Table(new byte[4], Integer.MAX_VALUE, 2);
+		assertEquals(0, overflowRows.probe(0, 0));
+	}
+
+	@Test
+	public void testTransientFullContextNoViableAlt() {
+		ATN plainAmb = new ATN(ATNType.PARSER, 3);
+		RuleStartState pS = start(plainAmb, 0);
+		BasicBlockStartState pDec = block(plainAmb, 0);
+		BlockEndState pEnd = blockEnd(plainAmb, 0, pDec);
+		RuleStopState pStop = stop(plainAmb, 0, pS);
+		BasicState p1 = basic(plainAmb, 0);
+		BasicState p2 = basic(plainAmb, 0);
+		BasicState pB1 = basic(plainAmb, 0);
+		BasicState pB2 = basic(plainAmb, 0);
+		pS.addTransition(new EpsilonTransition(pDec));
+		pDec.addTransition(new EpsilonTransition(p1));
+		pDec.addTransition(new EpsilonTransition(p2));
+		p1.addTransition(new AtomTransition(pB1, 1));
+		p2.addTransition(new AtomTransition(pB2, 1));
+		pB1.addTransition(new AtomTransition(pEnd, 2));
+		pB2.addTransition(new AtomTransition(pEnd, 2));
+		pEnd.addTransition(new EpsilonTransition(pStop));
+		plainAmb.defineDecisionState(pDec);
+		plainAmb.ruleToStartState = new RuleStartState[] { pS };
+		plainAmb.ruleToStopState = new RuleStopState[] { pStop };
+		plainAmb.clearDFA();
+
+		ParserInterpreter p = parser(plainAmb, Collections.singletonList("s"), 1, 3);
+		p.getInputStream().LA(1);
+		ParserATNSimulator sim = (ParserATNSimulator) p.getInterpreter();
+		sim.enable_global_context_dfa = false;
+		sim.optimize_ll1 = false;
+		try {
+			sim.adaptivePredict(p.getInputStream(), 0, ParserRuleContext.emptyContext(), true);
+			fail("Expected NoViableAltException from transient full-context LL step");
+		}
+		catch (NoViableAltException expected) {
+			assertEquals(1, expected.getOffendingToken().getTokenIndex());
+		}
 	}
 }

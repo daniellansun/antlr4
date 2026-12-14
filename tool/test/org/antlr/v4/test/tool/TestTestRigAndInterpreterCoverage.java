@@ -442,4 +442,79 @@ public class TestTestRigAndInterpreterCoverage extends BaseTest {
 		}
 	}
 
+	@Test
+	public void testPrintTokensHandlesCommonAndNonCommonTokens() throws Exception {
+		mkdir(tmpdir);
+		writeFile(tmpdir, "TokFmt.g4",
+			"grammar TokFmt;\n" +
+			"s : A ;\n" +
+			"A : 'a' ;\n");
+		String g4Path = new File(tmpdir, "TokFmt.g4").getAbsolutePath();
+		LexerGrammar lg = new LexerGrammar(
+			"lexer grammar TokFmtLex;\n" +
+			"A : 'a' ;\n");
+		lg.tool.process(lg, false);
+		LexerInterpreter lexer = lg.createLexerInterpreter(CharStreams.fromString("a"));
+		lexer.setTokenFactory(new org.antlr.v4.runtime.TokenFactory() {
+			@Override
+			public org.antlr.v4.runtime.Token create(
+					org.antlr.v4.runtime.misc.Tuple2<? extends org.antlr.v4.runtime.TokenSource, org.antlr.v4.runtime.CharStream> source,
+					int type, String text, int channel, int start, int stop, int line, int charPositionInLine) {
+				final int tokType = type;
+				final String tokText = text != null ? text : "<custom>";
+				return new org.antlr.v4.runtime.Token() {
+					@Override public String getText() { return tokText; }
+					@Override public int getType() { return tokType; }
+					@Override public int getLine() { return 1; }
+					@Override public int getCharPositionInLine() { return 0; }
+					@Override public int getChannel() { return 0; }
+					@Override public int getTokenIndex() { return 0; }
+					@Override public int getStartIndex() { return 0; }
+					@Override public int getStopIndex() { return 0; }
+					@Override public org.antlr.v4.runtime.TokenSource getTokenSource() { return null; }
+					@Override public org.antlr.v4.runtime.CharStream getInputStream() { return null; }
+					@Override public String toString() { return "CUSTOM:" + tokText + ":" + tokType; }
+				};
+			}
+
+			@Override
+			public org.antlr.v4.runtime.Token create(int type, String text) {
+				return create(null, type, text, 0, -1, -1, 0, 0);
+			}
+		});
+		CommonTokenStream tokens = new CommonTokenStream(lexer);
+		tokens.fill();
+
+		PrintStream oldOut = System.out;
+		ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+		try {
+			System.setOut(new PrintStream(outBuf));
+			TestRig rigNoTok = new TestRig(new String[] { g4Path, "tokens", "-msll" });
+			Method printM = TestRig.class.getDeclaredMethod("printTokens", org.antlr.v4.runtime.Lexer.class, CommonTokenStream.class);
+			printM.setAccessible(true);
+			printM.invoke(rigNoTok, lexer, tokens);
+			assertEquals("", outBuf.toString());
+
+			TestRig rigWithTok = new TestRig(new String[] { g4Path, "tokens", "-msll", "-tokens" });
+			printM.invoke(rigWithTok, lexer, tokens);
+			String out = outBuf.toString();
+			assertTrue("Expected custom non-CommonToken toString in output: " + out, out.contains("CUSTOM:"));
+		}
+		finally {
+			System.setOut(oldOut);
+		}
+	}
+
+	@Test
+	public void testLexerGrammarRejectsMsllParserInterpreter() throws Exception {
+		LexerGrammar lexer = new LexerGrammar("lexer grammar L;\nA : 'a' ;\n");
+		try {
+			lexer.createMSLLParserInterpreter(null);
+			fail("lexer grammar cannot create MSLL parser interpreter");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("MSLL"));
+		}
+	}
+
 }

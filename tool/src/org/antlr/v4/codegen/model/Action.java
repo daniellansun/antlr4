@@ -20,7 +20,7 @@ import org.stringtemplate.v4.ST;
 import java.util.ArrayList;
 import java.util.List;
 
-/** */
+/** Output model node representing an embedded grammar action block. */
 public class Action extends RuleElement {
 	@ModelElement public List<ActionChunk> chunks;
 

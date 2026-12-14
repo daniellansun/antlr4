@@ -59,6 +59,7 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.BlockStartState;
 import org.antlr.v4.runtime.atn.LL1Analyzer;
+import org.antlr.v4.runtime.atn.PredicateAllowListMatcher;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
@@ -802,7 +803,7 @@ final class JavaOutputModelOptimizer {
 					Integer predIndex = g.sempreds.get(p);
 					String text = p.getText();
 					if (predIndex != null && text != null
-							&& JavaIdentifierScanner.isAllowListedPurePredicate(text)) {
+							&& PredicateAllowListMatcher.isAllowListed(text)) {
 						String lit = target().getTargetStringLiteralFromString(text, true);
 						entries.put(predIndex, new Recognizer.SempredTextEntry(r.index, predIndex, lit));
 					}

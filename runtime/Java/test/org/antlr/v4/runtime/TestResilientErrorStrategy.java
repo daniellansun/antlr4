@@ -30,7 +30,9 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -801,5 +803,231 @@ public class TestResilientErrorStrategy {
 		supStrat.reportMissingToken(supParser);
 		assertTrue("Condensed error reports must be suppressed while already in error recovery mode",
 			supErrors.isEmpty());
+	}
+
+	@Test
+	public void testStructuralTokensClassificationCachingAndConcurrency() throws Exception {
+		String[] literals = new String[] {
+			null, "'('", "')'", "'{'", "'}'", "'['", "']'", "';'",
+			"'then'", "'else'", "'elif'", "'elsif'", "'elseif'",
+			"'end'", "'catch'", "'finally'", "'do'", "'fi'", "'done'", "'if'", "'id'"
+		};
+		Vocabulary vocab = new VocabularyImpl(literals, new String[literals.length]);
+		StructuralTokens st = StructuralTokens.fromVocabulary(vocab, literals.length - 1);
+
+		assertTrue(st.isOpener(1));
+		assertTrue(st.isCloser(2));
+		assertEquals(2, st.matchingCloser(1));
+		assertEquals(1, st.matchingOpener(2));
+
+		assertTrue(st.isOpener(3));
+		assertTrue(st.isCloser(4));
+		assertEquals(4, st.matchingCloser(3));
+		assertEquals(3, st.matchingOpener(4));
+
+		assertTrue(st.isOpener(5));
+		assertTrue(st.isCloser(6));
+		assertEquals(6, st.matchingCloser(5));
+		assertEquals(5, st.matchingOpener(6));
+
+		assertFalse(st.isAnchor(2));
+		assertFalse(st.isAnchor(4));
+		assertFalse(st.isAnchor(6));
+		for (int tok = 7; tok <= 18; tok++) {
+			assertTrue("Anchor token " + literals[tok], st.isAnchor(tok));
+		}
+		assertFalse(st.isAnchor(19));
+		assertFalse(st.isAnchor(20));
+
+		// Out-of-bounds and malformed-literal guards
+		assertFalse(st.isOpener(0));
+		assertFalse(st.isOpener(999));
+		assertFalse(st.isCloser(0));
+		assertFalse(st.isCloser(999));
+		assertFalse(st.isAnchor(0));
+		assertFalse(st.isAnchor(999));
+		assertEquals(Token.INVALID_TYPE, st.matchingCloser(0));
+		assertEquals(Token.INVALID_TYPE, st.matchingCloser(999));
+		assertEquals(Token.INVALID_TYPE, st.matchingOpener(0));
+		assertEquals(Token.INVALID_TYPE, st.matchingOpener(999));
+
+		String[] edgeLits = new String[] {
+			null, "", "'", "''", "abc", "'ab", "a'",
+			"'('", "')'", "'('", "')'", "'{'", "'}'", "'{'", "'}'", "'['", "']'", "'['", "']'",
+			"';'", "'x'", "'while'"
+		};
+		Vocabulary edgeVocab = new VocabularyImpl(edgeLits, new String[edgeLits.length]);
+		StructuralTokens edgeSt = StructuralTokens.fromVocabulary(edgeVocab, edgeLits.length - 1);
+		assertTrue(edgeSt.isOpener(7));
+		assertTrue(edgeSt.isCloser(8));
+		assertFalse(edgeSt.isAnchor(5));
+		assertFalse(edgeSt.isAnchor(21));
+
+		Vocabulary unpairedVocab = new VocabularyImpl(new String[] { null, "'('", "'}'" }, new String[3]);
+		StructuralTokens unpaired = StructuralTokens.fromVocabulary(unpairedVocab, 2);
+		assertFalse(unpaired.isOpener(1));
+		assertFalse(unpaired.isCloser(2));
+
+		// Cache hit/miss on (vocab, maxTok) and concurrent multi-vocabulary atomicity
+		final Vocabulary vocabA = new VocabularyImpl(
+			new String[] { null, "'('", "')'", "'then'", "'id1'", "'id2'", "'id3'" },
+			new String[] { null, "LP", "RP", "THEN", "ID1", "ID2", "ID3" });
+		final Vocabulary vocabB = new VocabularyImpl(
+			new String[] { null, "'id1'", "'id2'", "'id3'", "'{'", "'}'", "'end'" },
+			new String[] { null, "ID1", "ID2", "ID3", "LB", "RB", "END" });
+		assertSame(StructuralTokens.getCached(vocabA, 6), StructuralTokens.getCached(vocabA, 6));
+		assertNotSame(StructuralTokens.getCached(vocabA, 6), StructuralTokens.getCached(vocabA, 3));
+
+		final int iterations = 40_000;
+		final java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
+		final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
+
+		Thread tA = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					start.await();
+					for (int i = 0; i < iterations && failure.get() == null; i++) {
+						StructuralTokens cur = StructuralTokens.getCached(vocabA, 6);
+						if (!cur.isOpener(1) || !cur.isCloser(2) || !cur.isAnchor(3)
+							|| cur.isAnchor(2) || cur.isOpener(4) || cur.isCloser(5) || cur.isAnchor(6)) {
+							failure.compareAndSet(null, new AssertionError(
+								"vocabA received mismatched StructuralTokens at iteration " + i));
+							return;
+						}
+					}
+				}
+				catch (Throwable t) {
+					failure.compareAndSet(null, t);
+				}
+			}
+		}, "struct-tok-vocabA");
+
+		Thread tB = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					start.await();
+					for (int i = 0; i < iterations && failure.get() == null; i++) {
+						StructuralTokens cur = StructuralTokens.getCached(vocabB, 6);
+						if (cur.isOpener(1) || cur.isCloser(2) || cur.isAnchor(3)
+							|| !cur.isOpener(4) || !cur.isCloser(5) || cur.isAnchor(5) || !cur.isAnchor(6)) {
+							failure.compareAndSet(null, new AssertionError(
+								"vocabB received mismatched StructuralTokens at iteration " + i));
+							return;
+						}
+					}
+				}
+				catch (Throwable t) {
+					failure.compareAndSet(null, t);
+				}
+			}
+		}, "struct-tok-vocabB");
+
+		tA.start();
+		tB.start();
+		tA.join(30_000L);
+		tB.join(30_000L);
+		assertFalse("Thread A timed out", tA.isAlive());
+		assertFalse("Thread B timed out", tB.isAlive());
+		if (failure.get() != null) {
+			throw new AssertionError("Concurrent StructuralTokens.getCached race detected", failure.get());
+		}
+
+		// ResilientErrorStrategy with getATN() returning null hits fallback maxTok = 0 cleanly
+		CommonTokenStream nullAtnStream = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(T_SEMI, ";"))));
+		Parser nullAtnParser = new Parser(nullAtnStream) {
+			@Override public String[] getTokenNames() { return new String[0]; }
+			@Override public String[] getRuleNames() { return new String[] { "s" }; }
+			@Override public String getGrammarFileName() { return "NullAtn.g4"; }
+			@Override public ATN getATN() { return null; }
+		};
+		ResilientErrorStrategy strat = new ResilientErrorStrategy();
+		nullAtnParser.setErrorHandler(strat);
+		nullAtnParser._ctx = new ParserRuleContext();
+		// singleTokenDeletion populates StructuralTokens first when atn == null and then hits getATN() in getExpectedTokens
+		boolean nullAtnThrewNpe = false;
+		try {
+			strat.singleTokenDeletion(nullAtnParser);
+		}
+		catch (NullPointerException expected) {
+			nullAtnThrewNpe = true;
+		}
+		assertTrue("Expected getExpectedTokens() to hit null getATN() after StructuralTokens init", nullAtnThrewNpe);
+	}
+
+	@Test
+	public void testStructuralTokensSlotCollisionAndStrategyCacheMiss() {
+		final int maxTok = 4;
+		Vocabulary v0 = new VocabularyImpl(
+			new String[] { null, "'('", "')'", "'a'", "';'" },
+			new String[] { null, "LP", "RP", "A", "SEMI" });
+		int slot0 = structuralSlot(v0, maxTok);
+		Vocabulary colliding = null;
+		for (int attempt = 0; attempt < 2048; attempt++) {
+			Vocabulary cand = new VocabularyImpl(
+				new String[] { null, "'{'", "'}'", "'b'", "'end'" },
+				new String[] { null, "LB", "RB", "B", "END" });
+			if (structuralSlot(cand, maxTok) == slot0) {
+				colliding = cand;
+				break;
+			}
+		}
+		assertNotNull("Expected slot collision within 2048 attempts for 64-slot table", colliding);
+		StructuralTokens s0 = StructuralTokens.getCached(v0, maxTok);
+		assertTrue(s0.isOpener(1));
+		assertEquals(')', vocabCloseChar(v0));
+		StructuralTokens s1 = StructuralTokens.getCached(colliding, maxTok);
+		assertNotSame(s0, s1);
+		assertTrue(s1.isOpener(1));
+		assertEquals("'}'", colliding.getLiteralName(2));
+		// Re-lookup v0 verifies overwritten cache slot rebuilds cleanly on vocabRef mismatch
+		assertTrue(StructuralTokens.getCached(v0, maxTok).isCloser(2));
+
+		// Exercise ResilientErrorStrategy cache miss across (same vocab, diff maxTok) and (diff vocab, same maxTok)
+		ATN atnSmall = new ATN(ATNType.PARSER, 4);
+		ATN atnLarge = new ATN(ATNType.PARSER, 6);
+		ResilientErrorStrategy strategy = new ResilientErrorStrategy();
+		Parser pSameVocabA = stubNullParser(v0, atnSmall, 99);
+		Parser pSameVocabB = stubNullParser(v0, atnLarge, 99);
+		Parser pDiffVocab = stubNullParser(colliding, atnLarge, 99);
+		for (Parser p : new Parser[] { pSameVocabA, pSameVocabB, pDiffVocab }) {
+			p.setErrorHandler(strategy);
+			p._ctx = new ParserRuleContext();
+			boolean threwExpected = false;
+			try {
+				strategy.singleTokenDeletion(p);
+			}
+			catch (IllegalArgumentException expected) {
+				threwExpected = true;
+			}
+			assertTrue("Expected empty-ATN Invalid state number exception after StructuralTokens refresh", threwExpected);
+		}
+		assertNull(strategy.singleTokenDeletion(stubNullParser(colliding, atnLarge, 4)));
+	}
+
+	private static char vocabCloseChar(Vocabulary v) {
+		String s = v.getLiteralName(2);
+		return s.charAt(1);
+	}
+
+	private static int structuralSlot(Vocabulary vocab, int maxTok) {
+		int h = System.identityHashCode(vocab) ^ (maxTok * 0x9E3779B9);
+		h ^= (h >>> 16);
+		return h & 63;
+	}
+
+	private static Parser stubNullParser(final Vocabulary vocab, final ATN atn, int tokType) {
+		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Collections.<Token>singletonList(
+			new CommonToken(tokType, "t"))));
+		return new Parser(ts) {
+			@Override public String[] getTokenNames() { return new String[0]; }
+			@Override public String[] getRuleNames() { return new String[] { "s" }; }
+			@Override public String getGrammarFileName() { return "Stub.g4"; }
+			@Override public Vocabulary getVocabulary() { return vocab; }
+			@Override public ATN getATN() { return atn; }
+		};
 	}
 }

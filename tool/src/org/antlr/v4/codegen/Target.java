@@ -24,7 +24,7 @@ import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.StringRenderer;
 import org.stringtemplate.v4.misc.STMessage;
 
-/** */
+/** Abstract target language backend defining codegen escaping, typing, and opt-in runtime capability flags. */
 public abstract class Target {
 	/** For pure strings of Java 16-bit Unicode char, how can we display
 	 *  it in the target language as a literal.  Useful for dumping

@@ -7,15 +7,12 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.BailErrorStrategy;
-import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.CommonToken;
 import org.antlr.v4.runtime.CommonTokenStream;
-import org.antlr.v4.runtime.ConsoleErrorListener;
 import org.antlr.v4.runtime.FailedPredicateException;
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.NoViableAltException;
 import org.antlr.v4.runtime.Parser;
-import org.antlr.v4.runtime.ParserErrorListener;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
@@ -278,7 +275,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	public static final boolean retry_debug = false;
 
 	@NotNull
-	private PredictionMode predictionMode = PredictionMode.LL;
+	PredictionMode predictionMode = PredictionMode.LL;
 	public boolean force_global_context = false;
 	public boolean always_try_local_context = true;
 
@@ -342,7 +339,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	private DFA dfa;
 
 	/** Maximum backing-table capacity retained in the per-thread scratch pool. */
-	private static final int MAX_POOLED_SCRATCH_CAPACITY = 4096;
+	static final int MAX_POOLED_SCRATCH_CAPACITY = 4096;
 
 	/**
 	 * Maximum retained {@link PredictionContextCache} table capacity in
@@ -378,7 +375,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * {@link #reportAmbiguities} is {@code true}, or on non-base simulator
 	 * subclasses, {@link Parser#sempred} may be re-evaluated.</p>
 	 */
-	private static final class PurePredicateMemo implements BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate> {
+	static final class PurePredicateMemo implements BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate> {
 		private static final int CAPACITY = 16;
 		private final long[] keys = new long[CAPACITY];
 		private final byte[] vals = new byte[CAPACITY];
@@ -434,7 +431,6 @@ public class ParserATNSimulator extends ATNSimulator {
 		static final int DIRTY_PREC_ALT1 = 1 << 7;
 		static final int DIRTY_PRED_MEMO = 1 << 8;
 		static final int DIRTY_START_RET = 1 << 9;
-		static final int DIRTY_LL = 1 << 10;
 
 		final SoftReference<ThreadScratch> selfRef = new SoftReference<>(this);
 		int dirtyMask;
@@ -449,10 +445,6 @@ public class ParserATNSimulator extends ATNSimulator {
 		@Nullable PurePredicateMemo predMemoRoot;
 		@Nullable PurePredicateMemo activePredMemo;
 		@Nullable int[] startReturnStates;
-		@Nullable ATNConfigSet llBufA;
-		@Nullable ATNConfigSet llBufB;
-		@Nullable ATNConfigSet llBufInter;
-		boolean llBuffersInUse;
 
 		@NotNull
 		EpsilonClosure epsilonClosure(@NotNull ParserATNSimulator sim) {
@@ -596,27 +588,6 @@ public class ParserATNSimulator extends ATNSimulator {
 			if ((mask & DIRTY_START_RET) != 0 && startReturnStates != null && startReturnStates.length > MAX_POOLED_SCRATCH_CAPACITY) {
 				startReturnStates = null;
 			}
-			if ((mask & DIRTY_LL) != 0) {
-				if (llBufA != null) {
-					llBufA.clear();
-					if (llBufA.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
-						llBufA = null;
-					}
-				}
-				if (llBufB != null) {
-					llBufB.clear();
-					if (llBufB.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
-						llBufB = null;
-					}
-				}
-				if (llBufInter != null) {
-					llBufInter.clear();
-					if (llBufInter.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
-						llBufInter = null;
-					}
-				}
-				llBuffersInUse = false;
-			}
 		}
 	}
 
@@ -640,10 +611,6 @@ public class ParserATNSimulator extends ATNSimulator {
 		@Nullable RetainedConfigSet retainedPrecedenceConfigs;
 		@Nullable RetainedConfigSet retainedContextConfigs;
 		@Nullable ClearableIntObjectHashMap<PredictionContext> retainedPrecedenceAlt1;
-		@Nullable ATNConfigSet llBufA;
-		@Nullable ATNConfigSet llBufB;
-		@Nullable ATNConfigSet llBufInter;
-		boolean llBuffersInUse;
 		@Nullable ThreadScratch activePool;
 	}
 
@@ -688,9 +655,12 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	private void exitPoolSession(boolean owned) {
-		if (!owned) {
-			return;
+		if (owned) {
+			releasePoolSession();
 		}
+	}
+
+	private void releasePoolSession() {
 		SimulatorScratch sc = scratch;
 		ThreadScratch ts = sc.activePool;
 		sc.activePool = null;
@@ -727,7 +697,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	@NotNull
-	private ReachComputation reachComputation() {
+	final ReachComputation reachComputation() {
 		SimulatorScratch sc = scratch();
 		if (sc.activePool != null) {
 			return sc.activePool.reachComputation(this);
@@ -741,7 +711,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	@NotNull
-	private ConflictDetector conflictDetector() {
+	final ConflictDetector conflictDetector() {
 		SimulatorScratch sc = scratch();
 		if (sc.activePool != null) {
 			return sc.activePool.conflictDetector();
@@ -818,29 +788,21 @@ public class ParserATNSimulator extends ATNSimulator {
 			if (table != null) {
 				int la = input.LA(1);
 				int stride = table.stride;
-				if (decision >= 0 && decision < table.decisionCount && la >= 0 && la < stride) {
-					byte[] dense = table.dense;
-					int idx = decision * stride + la;
-					if (idx < dense.length) {
-						byte b = dense[idx];
-						if (b > 0) {
-							return b;
-						}
-						if (b < 0) {
-							return resolveNegativeLl1Dense(b, input, decision, outerContext);
-						}
+				byte b = 0;
+				if ((decision | la) >= 0 && decision < table.safeRows && la < stride) {
+					b = table.dense[decision * stride + la];
+					if (b > 0) {
+						return b;
 					}
 				}
-				return adaptivePredictAfterLl1(input, decision, outerContext, la);
+				return adaptivePredictAfterLl1(b, input, decision, outerContext, la);
 			}
 		}
 		return adaptivePredict(input, decision, outerContext, false);
 	}
 
-	/** Outlined handler for unsigned dense LL(1) entries {@code 128..254} and {@link ATN#LL1_NO_VIABLE_ALT}. */
-	private int resolveNegativeLl1Dense(byte b, @NotNull TokenStream input, int decision, @Nullable ParserRuleContext outerContext) {
-		int alt = b & 0xFF;
-		return alt <= ATN.MAX_LL1_DENSE_ALT ? alt : throwStaticNoViableAlt(input, decision, outerContext);
+	private boolean canUseFastLl1() {
+		return optimize_ll1 && !force_global_context && !debug && !dfa_debug;
 	}
 
 	/** Outlined O(1) error path for Vermillion {@link ATN#LL1_NO_VIABLE_ALT} negative certificates. */
@@ -878,25 +840,14 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * @since 4.13.2.20
 	 */
 	public final int tryFastLl1(@NotNull TokenStream input, int decision) {
-		if (!isBaseSimulator || !optimize_ll1 || !always_try_local_context || force_global_context || debug || dfa_debug) {
+		if (!isBaseSimulator || !always_try_local_context || !canUseFastLl1()) {
 			return 0;
 		}
 		ATN.Ll1Table table = atn.ll1Table;
 		if (table != null) {
-			int la = input.LA(1);
-			int stride = table.stride;
-			if (decision >= 0 && decision < table.decisionCount && la >= 0 && la < stride) {
-				byte[] dense = table.dense;
-				int idx = decision * stride + la;
-				if (idx < dense.length) {
-					byte b = dense[idx];
-					if (b > 0) {
-						return b;
-					}
-					if (b < 0 && b != (byte) ATN.LL1_NO_VIABLE_ALT) {
-						return b & 0xFF;
-					}
-				}
+			int entry = table.probe(decision, input.LA(1));
+			if (entry > 0 && entry <= ATN.MAX_LL1_DENSE_ALT) {
+				return entry;
 			}
 		}
 		return 0;
@@ -928,19 +879,9 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (optimize_ll1) {
 			ATN.Ll1Table table = atn.ll1Table;
 			if (table != null) {
-				int stride = table.stride;
-				if (decision >= 0 && decision < table.decisionCount && la >= 0 && la < stride) {
-					byte[] dense = table.dense;
-					int idx = decision * stride + la;
-					if (idx < dense.length) {
-						byte b = dense[idx];
-						if (b > 0) {
-							return b;
-						}
-						if (b < 0 && b != (byte) ATN.LL1_NO_VIABLE_ALT) {
-							return b & 0xFF;
-						}
-					}
+				int entry = table.probe(decision, la);
+				if (entry > 0 && entry <= ATN.MAX_LL1_DENSE_ALT) {
+					return entry;
 				}
 			}
 		}
@@ -962,7 +903,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			if (!precedence) {
 				if (la >= 0 && la <= atn.maxTokenType) {
 					int ll1Alt = atn.getLl1Overflow(decision, la);
-					if (ll1Alt != ATN.INVALID_ALT_NUMBER) {
+					if (ll1Alt > 0) {
 						return ll1Alt;
 					}
 				}
@@ -1003,14 +944,17 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	private int acceptFastSll(@NotNull DFAState s, boolean ctxSensitive) {
-		DFAState.PredPrediction[] preds = s.predicates;
-		if (preds == null) {
-			int fastAlt = s.getUnconflictedPrediction();
-			if (fastAlt > 0) {
-				return fastAlt;
-			}
-			return ctxSensitive ? 0 : s.getPrediction();
-		}
+		return s.predicates == null
+			? acceptFastSllUnpredicated(s, ctxSensitive)
+			: acceptFastSllPredicated(s, ctxSensitive);
+	}
+
+	private static int acceptFastSllUnpredicated(@NotNull DFAState s, boolean ctxSensitive) {
+		int fastAlt = s.getUnconflictedPrediction();
+		return fastAlt > 0 ? fastAlt : (ctxSensitive ? 0 : s.getPrediction());
+	}
+
+	private int acceptFastSllPredicated(@NotNull DFAState s, boolean ctxSensitive) {
 		if (parser == null) {
 			return 0;
 		}
@@ -1019,6 +963,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			int res = tree.eval(parser, ParserRuleContext.emptyContext(), ctxSensitive);
 			return res > 0 ? res : 0;
 		}
+		DFAState.PredPrediction[] preds = s.predicates;
 		for (int i = 0; i < preds.length; i++) {
 			if (!isContextIndependent(preds[i].pred)) {
 				return 0;
@@ -1101,32 +1046,42 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	/**
-	 * Continuation of 3-arg {@link #adaptivePredict} after {@link ATN#ll1Table}
-	 * missed, reusing the already-fetched {@code la} without a second
-	 * {@link TokenStream#LA(int)} call or dense table probe.
+	 * Continuation of 3-arg {@link #adaptivePredict} when dense
+	 * {@link ATN#ll1Table} did not yield a positive {@code 1..127} hit
+	 * (high-alt/reject dense entries, {@link ATN#ll1Overflow}, precedence LL(1),
+	 * or warm SLL / slow dispatch). Kept below HotSpot C2's {@code FreqInlineSize}
+	 * (325 bytes) so LL(1)/precedence hits inline cleanly into
+	 * {@link #adaptivePredict} while {@link #execDFASllWarm} stays out-of-line.
 	 */
-	private int adaptivePredictAfterLl1(@NotNull TokenStream input,
+	private int adaptivePredictAfterLl1(byte b,
+										@NotNull TokenStream input,
 										int decision,
 										@Nullable ParserRuleContext outerContext,
 										int la)
 	{
+		if (b < 0) {
+			int alt = b & 0xFF;
+			return alt <= ATN.MAX_LL1_DENSE_ALT ? alt : throwStaticNoViableAlt(input, decision, outerContext);
+		}
 		DFA dfa = atn.decisionToDFA[decision];
 		final boolean precedence = dfa.isPrecedenceDfa();
 		int prec = Integer.MIN_VALUE;
-		if (!precedence) {
-			if (atn.ll1Overflow != null && la >= 0 && la <= atn.maxTokenType) {
-				int ll1Alt = atn.getLl1Overflow(decision, la);
-				if (ll1Alt != ATN.INVALID_ALT_NUMBER) {
-					return ll1Alt;
+		if (optimize_ll1) {
+			if (!precedence) {
+				if (atn.ll1Overflow != null && la >= 0 && la <= atn.maxTokenType) {
+					int ll1Alt = atn.getLl1Overflow(decision, la);
+					if (ll1Alt > 0) {
+						return ll1Alt;
+					}
 				}
 			}
-		}
-		else if (parser != null && la >= 0) {
-			prec = parser.getPrecedence();
-			if (prec >= 0) {
-				int precAlt = atn.cachedPrecedenceAlt(decision, prec, la);
-				if (precAlt != ATN.INVALID_ALT_NUMBER) {
-					return precAlt;
+			else if (parser != null && la >= 0) {
+				prec = parser.getPrecedence();
+				if (prec >= 0) {
+					int precAlt = atn.cachedPrecedenceAlt(decision, prec, la);
+					if (precAlt != ATN.INVALID_ALT_NUMBER) {
+						return precAlt;
+					}
 				}
 			}
 		}
@@ -1138,13 +1093,92 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		DFAState warmS0 = precedence ? getWarmPrecedenceStartState(dfa, prec) : dfa.s0.get();
 		if (warmS0 != null) {
-			if (outerContext == null) {
-				outerContext = ParserRuleContext.emptyContext();
-			}
-			return execDFASllWarm(dfa, input, outerContext, warmS0, la, ctxSensitive);
+			return execDFASllWarm(dfa, input, outerContext != null ? outerContext : ParserRuleContext.emptyContext(), warmS0, la, ctxSensitive);
 		}
 
 		return adaptivePredictSlow(dfa, input, outerContext, false, precedence, false);
+	}
+
+	/**
+	 * Cursorless warm SLL DFA walk for the base {@link ParserATNSimulator}.
+	 * Intentionally kept above HotSpot C2's {@code FreqInlineSize} (325 bytes)
+	 * so C2 compiles it as its own root with full inline budget for
+	 * {@link DFAState#getTarget} and {@link CommonTokenStream#nextOnChannel}
+	 * without inflating 3-arg {@link #adaptivePredict} past {@code InlineSmallCode}.
+	 */
+	private int execDFASllWarm(@NotNull DFA dfa,
+							   @NotNull TokenStream input,
+							   @NotNull ParserRuleContext outerContext,
+							   @NotNull DFAState warmS0,
+							   int la,
+							   boolean ctxSensitive)
+	{
+		if (warmS0.isAcceptState()) {
+			return execDFASllWarmSlow(dfa, input, outerContext, warmS0, warmS0, -1, -1, ctxSensitive, 0);
+		}
+		DFAState target = warmS0.getTarget(la);
+		if (target != null && target != ERROR) {
+			if (target.isAcceptState()) {
+				if (target.predicates == null) {
+					int fastAlt = target.getUnconflictedPrediction();
+					if (fastAlt > 0) {
+						return fastAlt;
+					}
+					if (!ctxSensitive) {
+						return target.getPrediction();
+					}
+				}
+				int idx = input.index();
+				return completeAccept(dfa, input, outerContext, outerContext, target, idx, idx, false, ctxSensitive, true);
+			}
+			if (input.getClass() == CommonTokenStream.class) {
+				final CommonTokenStream cts = (CommonTokenStream) input;
+				final int startIndex = cts.index();
+				int bufIdx = startIndex;
+				int t = la;
+				DFAState s = target;
+				ArrayList<DFAState> eofStates = null;
+				while (true) {
+					if (t != IntStream.EOF) {
+						Token tok = cts.nextOnChannel(bufIdx);
+						int nextIdx;
+						if (tok.getClass() != CommonToken.class
+							|| (nextIdx = tok.getTokenIndex()) <= bufIdx
+							|| (nextIdx != bufIdx + 1 && !matchesBufferSlot(cts, tok, nextIdx))) {
+							return execDFASllWarmSlow(dfa, input, outerContext, warmS0, null, -1, -1, ctxSensitive, 1);
+						}
+						bufIdx = nextIdx;
+						t = tok.getType();
+					}
+					else if (repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
+							null, s, outerContext, false)) {
+						return execDFASllWarmSlow(dfa, cts, outerContext, s, ERROR, startIndex, bufIdx, ctxSensitive, 2);
+					}
+
+					target = s.getTarget(t);
+					if (target == null || target == ERROR) {
+						return execDFASllWarmSlow(dfa, cts, outerContext, s, target, startIndex, bufIdx, ctxSensitive, 2);
+					}
+					s = target;
+					if (s.isAcceptState()) {
+						int fastAlt = s.getUnconflictedPrediction();
+						if (fastAlt > 0 && s.predicates == null) {
+							return fastAlt;
+						}
+						if (!ctxSensitive && s.predicates == null) {
+							return s.getPrediction();
+						}
+						return completeAccept(dfa, cts, outerContext, outerContext, s, startIndex, bufIdx, false, ctxSensitive, true);
+					}
+				}
+			}
+			return execDFASllWarmSlow(dfa, input, outerContext, warmS0, null, -1, -1, ctxSensitive, 1);
+		}
+		if (input.getClass() == CommonTokenStream.class) {
+			int startIndex = input.index();
+			return execDFASllWarmSlow(dfa, input, outerContext, warmS0, target, startIndex, startIndex, ctxSensitive, 2);
+		}
+		return execDFASllWarmSlow(dfa, input, outerContext, warmS0, null, -1, -1, ctxSensitive, 1);
 	}
 
 	public int adaptivePredict(@NotNull TokenStream input,
@@ -1172,12 +1206,12 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		int la = Integer.MIN_VALUE;
 		int prec = Integer.MIN_VALUE;
-		if (optimize_ll1 && !useContext && !debug && !dfa_debug) {
+		if (!useContext && canUseFastLl1()) {
 			if (!precedence) {
 				la = input.LA(1);
 				int ll1Alt = tryLL1Prediction(la, decision);
 				if (ll1Alt != ATN.INVALID_ALT_NUMBER) {
-					return ll1Alt <= ATN.MAX_LL1_DENSE_ALT ? ll1Alt : throwStaticNoViableAlt(input, decision, outerContext);
+					return ll1Alt > 0 ? ll1Alt : throwStaticNoViableAlt(input, decision, outerContext);
 				}
 			}
 			else if (parser != null) {
@@ -1200,13 +1234,10 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (!useContext && isBaseSimulator && !debug && !dfa_debug) {
 			DFAState warmS0 = precedence ? getWarmPrecedenceStartState(dfa, prec) : dfa.s0.get();
 			if (warmS0 != null) {
-				if (outerContext == null) {
-					outerContext = ParserRuleContext.emptyContext();
-				}
 				if (la == Integer.MIN_VALUE) {
 					la = input.LA(1);
 				}
-				return execDFASllWarm(dfa, input, outerContext, warmS0, la, ctxSensitive);
+				return execDFASllWarm(dfa, input, outerContext != null ? outerContext : ParserRuleContext.emptyContext(), warmS0, la, ctxSensitive);
 			}
 		}
 
@@ -1215,7 +1246,7 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	private int tryPrecedenceLL1Prediction(int la, int decision, int prec) {
 		int ll1Alt = tryLL1Prediction(la, decision);
-		if (ll1Alt != ATN.INVALID_ALT_NUMBER && ll1Alt <= ATN.MAX_LL1_DENSE_ALT) {
+		if (ll1Alt > 0) {
 			return ll1Alt;
 		}
 		return prec >= 0 ? atn.cachedPrecedenceAlt(decision, prec, la) : ATN.INVALID_ALT_NUMBER;
@@ -1260,7 +1291,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					? (parser != null && dfa.getPrecedenceStartState(parser.getPrecedence(), true) != null)
 					: (dfa.s0full.get() != null);
 				if (!hasExistingFullS0) {
-					int alt = execTransientFullContextLL(dfa, input, index, outerContext, precedence);
+					int alt = reachComputation().execTransientFullContextLL(dfa, input, index, outerContext, precedence);
 					publishStaticLl1Seeds();
 					return alt;
 				}
@@ -1314,8 +1345,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * globally and does not preserve each decision's first DFA edge.
 	 */
 	private void publishStaticLl1Seeds() {
-		if (!atn.staticLl1Seeded && optimize_ll1 && !force_global_context
-			&& predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION && !debug && !dfa_debug) {
+		if (!atn.staticLl1Seeded && canUseFastLl1() && predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION) {
 			atn.ensureStaticLl1Seeded();
 		}
 	}
@@ -1323,119 +1353,24 @@ public class ParserATNSimulator extends ATNSimulator {
 	/**
 	 * Single-token LL(1) cache probe against the dense {@link ATN#ll1Table}
 	 * snapshot (one volatile load, no hash, no boxing), falling back to
-	 * {@link ATN#ll1Overflow} only when the dense table is absent or out of range.
+	 * {@link ATN#ll1Overflow} only when the dense table missed or is out of range.
 	 *
-	 * @return predicted alternative ({@code 1..254}), {@link ATN#LL1_NO_VIABLE_ALT}
-	 * ({@code 255}) for a proven static reject, or {@link ATN#INVALID_ALT_NUMBER}
+	 * @return predicted alternative ({@code >= 1}), {@link ATNStaticSummary#LL1_NO_VIABLE_ALT}
+	 * ({@code -1}) for a proven static reject, or {@link ATN#INVALID_ALT_NUMBER}
 	 * ({@code 0}) on miss
 	 */
 	private int tryLL1Prediction(int ll_1, int decision) {
-		if (ll_1 < 0 || ll_1 > atn.maxTokenType) {
+		if (decision < 0 || ll_1 < 0 || ll_1 > atn.maxTokenType) {
 			return ATN.INVALID_ALT_NUMBER;
 		}
 		ATN.Ll1Table table = atn.ll1Table;
 		if (table != null) {
-			int stride = table.stride;
-			if (decision < table.decisionCount && ll_1 < stride) {
-				byte[] dense = table.dense;
-				int idx = decision * stride + ll_1;
-				if (idx < dense.length) {
-					return dense[idx] & 0xFF;
-				}
+			int entry = table.probe(decision, ll_1);
+			if (entry > 0) {
+				return entry <= ATN.MAX_LL1_DENSE_ALT ? entry : ATNStaticSummary.LL1_NO_VIABLE_ALT;
 			}
 		}
 		return atn.getLl1Overflow(decision, ll_1);
-	}
-
-	/**
-	 * Cursorless warm SLL DFA walk for the base {@link ParserATNSimulator}.
-	 * Handles both 1-token and multi-token warm SLL hits in a single C2 root
-	 * without {@code mark}/{@code consume}/{@code seek}/{@code release},
-	 * {@code try/finally}, or {@code this.dfa} write barriers, reading
-	 * multi-token lookahead via {@link CommonTokenStream#nextOnChannel(int)}
-	 * so {@code cachedLTMinus1} stays intact. Intentionally stays just above
-	 * HotSpot C2's {@code FreqInlineSize} (325 bytes) so it compiles as its
-	 * own C2 root with full inline budget for {@link DFAState#getTarget} and
-	 * {@link CommonTokenStream#nextOnChannel}, while all cold paths
-	 * ({@link #execDFASllWarmSlow} and {@link #completeAccept}) stay strictly
-	 * out-of-line ({@code > 325 B}).
-	 */
-	private int execDFASllWarm(@NotNull DFA dfa,
-							   @NotNull TokenStream input,
-							   @NotNull ParserRuleContext outerContext,
-							   @NotNull DFAState s0,
-							   int t,
-							   boolean ctxSensitive)
-	{
-		if (s0.isAcceptState()) {
-			int fastAlt = s0.getUnconflictedPrediction();
-			if (fastAlt > 0 && s0.predicates == null) {
-				return fastAlt;
-			}
-			return execDFASllWarmSlow(dfa, input, outerContext, s0, s0, -1, -1, ctxSensitive, 0);
-		}
-
-		DFAState target = s0.getTarget(t);
-		if (target != null && target != ERROR) {
-			if (target.isAcceptState()) {
-				int fastAlt = target.getUnconflictedPrediction();
-				if (fastAlt > 0 && target.predicates == null) {
-					return fastAlt;
-				}
-				if (!ctxSensitive && target.predicates == null) {
-					return target.getPrediction();
-				}
-				int idx = input.index();
-				return completeAccept(dfa, input, outerContext, outerContext, target, idx, idx, false, ctxSensitive, true);
-			}
-			if (input.getClass() == CommonTokenStream.class) {
-				final CommonTokenStream cts = (CommonTokenStream) input;
-				final int startIndex = cts.index();
-				int bufIdx = startIndex;
-				DFAState s = target;
-				ArrayList<DFAState> eofStates = null;
-				while (true) {
-					if (t != IntStream.EOF) {
-						Token tok = cts.nextOnChannel(bufIdx);
-						int nextIdx;
-						if (tok.getClass() != CommonToken.class
-							|| (nextIdx = tok.getTokenIndex()) <= bufIdx
-							|| (nextIdx != bufIdx + 1 && !matchesBufferSlot(cts, tok, nextIdx))) {
-							return execDFASllWarmSlow(dfa, input, outerContext, s0, null, -1, -1, ctxSensitive, 1);
-						}
-						bufIdx = nextIdx;
-						t = tok.getType();
-					}
-					else if (repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
-							null, s, outerContext, false)) {
-						return execDFASllWarmSlow(dfa, cts, outerContext, s, ERROR, startIndex, bufIdx, ctxSensitive, 2);
-					}
-
-					target = s.getTarget(t);
-					if (target == null || target == ERROR) {
-						return execDFASllWarmSlow(dfa, cts, outerContext, s, target, startIndex, bufIdx, ctxSensitive, 2);
-					}
-					s = target;
-					if (s.isAcceptState()) {
-						int fastAlt = s.getUnconflictedPrediction();
-						if (fastAlt > 0 && s.predicates == null) {
-							return fastAlt;
-						}
-						if (!ctxSensitive && s.predicates == null) {
-							return s.getPrediction();
-						}
-						return completeAccept(dfa, cts, outerContext, outerContext, s, startIndex, bufIdx, false, ctxSensitive, true);
-					}
-				}
-			}
-			return execDFASllWarmSlow(dfa, input, outerContext, s0, null, -1, -1, ctxSensitive, 1);
-		}
-
-		if (input.getClass() == CommonTokenStream.class) {
-			int startIndex = input.index();
-			return execDFASllWarmSlow(dfa, input, outerContext, s0, target, startIndex, startIndex, ctxSensitive, 2);
-		}
-		return execDFASllWarmSlow(dfa, input, outerContext, s0, null, -1, -1, ctxSensitive, 1);
 	}
 
 	private static boolean matchesBufferSlot(@NotNull CommonTokenStream cts, @NotNull Token tok, int nextIdx) {
@@ -1443,12 +1378,12 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	/**
-	 * Unified out-of-line slow handler for {@link #execDFASllWarm}: handles
-	 * {@code s0} accept ({@code kind == 0}), non-{@link CommonTokenStream} /
+	 * Unified out-of-line slow handler for {@link #adaptivePredictAfterLl1}:
+	 * handles {@code s0} accept ({@code kind == 0}), non-{@link CommonTokenStream} /
 	 * non-{@link CommonToken} fallback reusing {@link #execDFA} ({@code kind == 1}),
-	 * and cold DFA misses / errors / repeated EOF ({@code kind == 2}).
-	 * Keeping all three cold paths together keeps this method above HotSpot
-	 * C2's {@code FreqInlineSize} (325 bytes) so {@code try/finally} and
+	 * and cold DFA misses / errors / repeated EOF ({@code kind == 2}). Keeping all
+	 * three cold paths together keeps this method above HotSpot C2's
+	 * {@code FreqInlineSize} (325 bytes) so {@code try/finally} and
 	 * {@link SimulatorState} allocation are never inlined into the warm loop.
 	 */
 	private int execDFASllWarmSlow(@NotNull DFA dfa,
@@ -1462,6 +1397,10 @@ public class ParserATNSimulator extends ATNSimulator {
 								   int kind)
 	{
 		if (kind == 0) {
+			int fastAlt = s.getUnconflictedPrediction();
+			if (fastAlt > 0 && s.predicates == null) {
+				return fastAlt;
+			}
 			if (!ctxSensitive && s.predicates == null) {
 				return s.getPrediction();
 			}
@@ -1519,12 +1458,12 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	/**
-	 * Unified accept-state completion shared by {@link #execDFASllWarm} and
+	 * Unified accept-state completion shared by {@link #adaptivePredictAfterLl1} and
 	 * {@link #execDFA}. Handles SLL conflict full-context failover, semantic
 	 * predicate evaluation (zero-allocation on base simulator when not debugging),
 	 * and ambiguity reporting. Intentionally kept above HotSpot C2's
 	 * {@code FreqInlineSize} (325 bytes) so cold conflict/predicate IR does not
-	 * inline into {@link #execDFASllWarm}.
+	 * inline into {@link #adaptivePredictAfterLl1}.
 	 */
 	private int completeAccept(@NotNull DFA dfa,
 							   @NotNull TokenStream input,
@@ -1648,7 +1587,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	@Nullable
-	private PurePredicateMemo activePredMemo(int startIndex) {
+	final PurePredicateMemo activePredMemo(int startIndex) {
 		SimulatorScratch sc = scratch;
 		if (sc != null && sc.activePool != null && parser != null) {
 			return sc.activePool.currentPredMemo(startIndex);
@@ -1664,11 +1603,11 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * and consults {@code memo} strictly for predicates matching
 	 * {@link PredicateAllowListMatcher}'s closed allow-list.
 	 */
-	private int evalPredicatesFast(@NotNull DFAState.PredPrediction[] predPredictions,
-								   @Nullable PredDecisionTree tree,
-								   @Nullable ParserRuleContext outerContext,
-								   boolean needUnique,
-								   @Nullable PurePredicateMemo memo)
+	final int evalPredicatesFast(@NotNull DFAState.PredPrediction[] predPredictions,
+								 @Nullable PredDecisionTree tree,
+								 @Nullable ParserRuleContext outerContext,
+								 boolean needUnique,
+								 @Nullable PurePredicateMemo memo)
 	{
 		if (tree != null && parser != null) {
 			return memo == null
@@ -2159,7 +2098,7 @@ public class ParserATNSimulator extends ATNSimulator {
 								reportAttemptingFullContext(dfa, conflictingAlts, nextState, startIndex, input.index());
 							}
 							input.seek(startIndex);
-							return execTransientFullContextLL(dfa, input, startIndex, outerContext, dfa.isPrecedenceDfa());
+							return reachComputation().execTransientFullContextLL(dfa, input, startIndex, outerContext, dfa.isPrecedenceDfa());
 						}
 					}
 
@@ -2187,273 +2126,6 @@ public class ParserATNSimulator extends ATNSimulator {
 				return handleNoViableAlt(input, startIndex, source);
 			}
 		}
-	}
-
-	/**
-	 * Zero-allocation transient full-context LL(*) ATN interpreter for the base
-	 * simulator when {@code !enable_global_context_dfa} and no full-context DFA
-	 * start state exists. Operates directly on three reusable ping-pong
-	 * {@link ATNConfigSet} buffers, eliminating per-token {@link DFAState},
-	 * {@link ATNConfigSet#clone(boolean)}, {@link Tuple2}, and
-	 * {@link SimulatorState} allocations and skipping accept-state
-	 * materialization when {@link #reportContextSensitivity} is a provable no-op.
-	 */
-	private int execTransientFullContextLL(@NotNull DFA dfa,
-										   @NotNull TokenStream input,
-										   int startIndex,
-										   @NotNull ParserRuleContext outerContext,
-										   boolean precedence)
-	{
-		final SimulatorScratch sc = scratch();
-		final ThreadScratch pool = sc.activePool;
-		ATNConfigSet cur;
-		ATNConfigSet next;
-		ATNConfigSet inter;
-		boolean borrowedFromPool = false;
-		boolean borrowedFromSim = false;
-		if (pool != null && !pool.llBuffersInUse) {
-			pool.dirtyMask |= ThreadScratch.DIRTY_LL;
-			pool.llBuffersInUse = true;
-			borrowedFromPool = true;
-			cur = pool.llBufA;
-			if (cur == null) {
-				cur = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-				pool.llBufA = cur;
-			}
-			next = pool.llBufB;
-			if (next == null) {
-				next = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-				pool.llBufB = next;
-			}
-			inter = pool.llBufInter;
-			if (inter == null) {
-				inter = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-				pool.llBufInter = inter;
-			}
-		}
-		else if (!sc.llBuffersInUse) {
-			sc.llBuffersInUse = true;
-			borrowedFromSim = true;
-			cur = sc.llBufA;
-			if (cur == null) {
-				cur = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-				sc.llBufA = cur;
-			}
-			next = sc.llBufB;
-			if (next == null) {
-				next = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-				sc.llBufB = next;
-			}
-			inter = sc.llBufInter;
-			if (inter == null) {
-				inter = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-				sc.llBufInter = inter;
-			}
-		}
-		else {
-			cur = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-			next = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-			inter = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
-		}
-
-		final ATNConfigSet bufA = cur;
-		final ATNConfigSet bufB = next;
-		final ATNConfigSet bufInter = inter;
-		try {
-			PredictionContextCache contextCache = obtainContextCache();
-			PredictionContext initialContext = buildFullContextInitial(outerContext, contextCache);
-
-			final EpsilonClosure ec = epsilonClosure();
-			final ConflictDetector cd = conflictDetector();
-			cur.clear();
-			cur.setOutermostConfigSet(true);
-			final boolean filterPrec = precedence && parser != null;
-			ec.closeStartTransitions(dfa.atnStartState, initialContext, cur, false, contextCache, filterPrec, outerContext);
-			if (filterPrec) {
-				next.clear();
-				next.setOutermostConfigSet(true);
-				applyPrecedenceFilterInto(cur, outerContext, contextCache, next);
-				ATNConfigSet tmp = cur;
-				cur = next;
-				next = tmp;
-			}
-
-			final boolean computeExact = reportAmbiguities || predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION;
-			int startUniqueAlt = cur.getUniqueAlt();
-			ConflictInfo startConflict = null;
-			if (startUniqueAlt == ATN.INVALID_ALT_NUMBER && cur.size() > 1) {
-				startConflict = cd.detect(cur, contextCache, computeExact);
-				if (startConflict != null) {
-					cur.setConflictInfo(startConflict);
-				}
-			}
-			if (startUniqueAlt != ATN.INVALID_ALT_NUMBER
-				|| (startConflict != null && (predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION || startConflict.isExact()))) {
-				return finishTransientFullContextAccept(dfa, input, outerContext, cur, startIndex, startIndex, false);
-			}
-
-			int t = input.LA(1);
-			ArrayList<ATNConfigSet> eofSeen = null;
-			final ReachComputation rc = reachComputation();
-			while (true) {
-				ATNConfigSet reached = rc.stepTransientFullContext(cur, next, inter, t, contextCache, ec);
-				if (reached == null) {
-					return handleTransientNoViableAlt(dfa, input, startIndex, outerContext, cur);
-				}
-
-				int uniqueAlt = reached.getUniqueAlt();
-				ConflictInfo conflictInfo = null;
-				if (uniqueAlt == ATN.INVALID_ALT_NUMBER && reached.size() > 1) {
-					conflictInfo = cd.detect(reached, contextCache, computeExact);
-					if (conflictInfo != null) {
-						reached.setConflictInfo(conflictInfo);
-					}
-				}
-
-				if (uniqueAlt != ATN.INVALID_ALT_NUMBER
-					|| (conflictInfo != null && (predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION || conflictInfo.isExact()))) {
-					return finishTransientFullContextAccept(dfa, input, outerContext, reached, startIndex, input.index(), true);
-				}
-
-				ATNConfigSet prev = cur;
-				if (reached == next) {
-					cur = next;
-					next = prev;
-				}
-				else {
-					cur = inter;
-					inter = prev;
-				}
-
-				if (t != IntStream.EOF) {
-					input.consume();
-					t = input.LA(1);
-				}
-				else {
-					if (eofSeen == null) {
-						eofSeen = new ArrayList<>(4);
-					}
-					else {
-						for (int i = 0, n = eofSeen.size(); i < n; i++) {
-							if (eofSeen.get(i).equals(cur)) {
-								return handleTransientNoViableAlt(dfa, input, startIndex, outerContext, prev);
-							}
-						}
-					}
-					eofSeen.add(cur.clone(true));
-				}
-			}
-		}
-		finally {
-			bufA.clear();
-			bufB.clear();
-			bufInter.clear();
-			if (borrowedFromPool) {
-				pool.llBuffersInUse = false;
-			}
-			else if (borrowedFromSim) {
-				sc.llBuffersInUse = false;
-			}
-		}
-	}
-
-	private boolean needsContextSensitivityReport() {
-		if (debug || retry_debug) {
-			return true;
-		}
-		if (parser == null) {
-			return false;
-		}
-		ParserErrorListener dispatch = parser.getErrorListenerDispatch();
-		Class<?> cls = dispatch.getClass();
-		return cls != BaseErrorListener.class && cls != ConsoleErrorListener.class;
-	}
-
-	private int handleTransientNoViableAlt(@NotNull DFA dfa,
-										   @NotNull TokenStream input,
-										   int startIndex,
-										   @NotNull ParserRuleContext outerContext,
-										   @NotNull ATNConfigSet prevConfigs)
-	{
-		DFAState prevState = createDFAState(dfa, prevConfigs.clone(true));
-		return handleNoViableAlt(input, startIndex, new SimulatorState(outerContext, prevState, true, null));
-	}
-
-	private int finishTransientFullContextAccept(@NotNull DFA dfa,
-												 @NotNull TokenStream input,
-												 @NotNull ParserRuleContext outerContext,
-												 @NotNull ATNConfigSet reached,
-												 int startIndex,
-												 int stopIndex,
-												 boolean fromStep)
-	{
-		BitSet conflictingAlts = reached.getConflictingAlts();
-		int predictedAlt = conflictingAlts == null ? reached.getUniqueAlt() : ATN.INVALID_ALT_NUMBER;
-		if (fromStep && predictedAlt != ATN.INVALID_ALT_NUMBER && always_try_local_context
-			&& needsContextSensitivityReport()) {
-			DFAState d = createDFAState(dfa, reached.clone(true));
-			d.setAcceptState(acceptInfoForAlt(predictedAlt));
-			if (reached.hasSemanticContext()) {
-				predicateDFAState(d, reached, atn.getDecisionState(dfa.decision).getNumberOfTransitions());
-			}
-			reportContextSensitivity(dfa, predictedAlt, new SimulatorState(outerContext, d, true, null), startIndex, stopIndex);
-		}
-
-		if (predictedAlt == ATN.INVALID_ALT_NUMBER) {
-			predictedAlt = conflictingAlts.nextSetBit(0);
-		}
-
-		if (reached.hasSemanticContext()) {
-			DecisionState decisionState = atn.getDecisionState(dfa.decision);
-			int nalts = decisionState.getNumberOfTransitions();
-			BitSet predAlts = getConflictingAltsFromConfigSet(reached);
-			SemanticContext[] altToPred = getPredsForAmbigAlts(predAlts, reached, nalts);
-			DFAState.PredPrediction[] predPredictions = altToPred != null
-				? getPredicatePredictions(predAlts, altToPred) : null;
-			if (predPredictions != null) {
-				if (stopIndex != startIndex) {
-					input.seek(startIndex);
-				}
-				boolean complete = reportAmbiguities
-					&& (fromStep || predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION);
-				if (!complete) {
-					int fastAlt = evalPredicatesFast(predPredictions, null, outerContext, false, activePredMemo(startIndex));
-					if (fastAlt == ATN.INVALID_ALT_NUMBER) {
-						throw noViableAlt(input, outerContext, reached.clone(true), startIndex);
-					}
-					return fastAlt;
-				}
-				BitSet alts = evalSemanticContext(predPredictions, outerContext, true);
-				switch (alts.cardinality()) {
-				case 0:
-					throw noViableAlt(input, outerContext, reached.clone(true), startIndex);
-				case 1:
-					return alts.nextSetBit(0);
-				default:
-					if (stopIndex != startIndex) {
-						input.seek(stopIndex);
-					}
-					ATNConfigSet snapshot = reached.clone(true);
-					DFAState d = createDFAState(dfa, snapshot);
-					d.predicates = predPredictions;
-					d.setAcceptState(acceptInfoForAlt(alts.nextSetBit(0)));
-					reportAmbiguity(dfa, d, startIndex, stopIndex, snapshot.isExactConflict(), alts, snapshot);
-					return alts.nextSetBit(0);
-				}
-			}
-		}
-
-		if (fromStep && conflictingAlts != null) {
-			if (reportAmbiguities && conflictingAlts.cardinality() > 1) {
-				ATNConfigSet snapshot = reached.clone(true);
-				DFAState d = createDFAState(dfa, snapshot);
-				d.setAcceptState(acceptInfoForAlt(conflictingAlts.nextSetBit(0)));
-				reportAmbiguity(dfa, d, startIndex, stopIndex, snapshot.isExactConflict(), conflictingAlts, snapshot);
-			}
-			return conflictingAlts.nextSetBit(0);
-		}
-
-		return predictedAlt;
 	}
 
 	/**
@@ -2968,8 +2640,8 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * {@link SingletonPredictionContext#appendContext} chain copies.
 	 */
 	@NotNull
-	private PredictionContext buildFullContextInitial(@Nullable ParserRuleContext remainingGlobalContext,
-													  @NotNull PredictionContextCache contextCache)
+	final PredictionContext buildFullContextInitial(@Nullable ParserRuleContext remainingGlobalContext,
+													@NotNull PredictionContextCache contextCache)
 	{
 		PredictionContext initialContext = PredictionContext.EMPTY_FULL;
 		if (remainingGlobalContext == null || remainingGlobalContext.isEmpty()) {
@@ -3114,7 +2786,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		return configSet;
 	}
 
-	private void applyPrecedenceFilterInto(@NotNull ATNConfigSet configs, ParserRuleContext globalContext, PredictionContextCache contextCache, @NotNull ATNConfigSet configSet) {
+	final void applyPrecedenceFilterInto(@NotNull ATNConfigSet configs, ParserRuleContext globalContext, PredictionContextCache contextCache, @NotNull ATNConfigSet configSet) {
 		// Retained primitive map: stateNumber -> alt-1 prediction context.
 		// Empty clear is O(1); no third-party type in this method's signature.
 		final int configCount = configs.size();
@@ -3199,7 +2871,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * One simulator owns the cache for the duration of a single ATN simulation.
 	 */
 	@NotNull
-	private PredictionContextCache obtainContextCache() {
+	final PredictionContextCache obtainContextCache() {
 		SimulatorScratch sc = scratch();
 		ThreadScratch pool = sc.activePool;
 		if (pool != null) {
@@ -3839,7 +3511,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		return table;
 	}
 
-	private static AcceptStateInfo acceptInfoForAlt(int alt) {
+	static AcceptStateInfo acceptInfoForAlt(int alt) {
 		return (alt > 0 && alt < CACHED_ALT_ACCEPT.length) ? CACHED_ALT_ACCEPT[alt] : new AcceptStateInfo(alt);
 	}
 

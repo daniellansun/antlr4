@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Base action chunk referencing a built-in property of a labeled token. */
 public class TokenPropertyRef extends ActionChunk {
 	public String label;
 

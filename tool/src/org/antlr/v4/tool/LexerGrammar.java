@@ -11,7 +11,7 @@ import org.antlr.v4.Tool;
 import org.antlr.v4.runtime.misc.MultiMap;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 
-/** */
+/** Grammar representation specialized for ANTLR 4 lexical specifications and modes. */
 public class LexerGrammar extends Grammar {
 	public static final String DEFAULT_MODE_NAME = "DEFAULT_MODE";
 

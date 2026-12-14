@@ -29,6 +29,7 @@ public final class ConflictDeathTrace {
 	@NotNull
 	private final String reason;
 
+	/** Creates an immutable death-trace record for a pruned MSLL derivation branch. */
 	public ConflictDeathTrace(int decision,
 							  int ruleIndex,
 							  int forkTokenIndex,

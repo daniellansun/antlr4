@@ -86,5 +86,14 @@ public class TestSmallChildListEdges {
 		}
 		assertEquals(20, large.getChildCount());
 		assertEquals("k19", large.getChild(19).getText());
+
+		ParserRuleContext shrunk = new ParserRuleContext();
+		for (int i = 0; i < 6; i++) {
+			shrunk.addChild(new TerminalNodeImpl(new CommonToken(1, "s" + i)));
+		}
+		shrunk.removeLastChild();
+		assertEquals(5, shrunk.getChildCount());
+		shrunk.addChild(new TerminalNodeImpl(new CommonToken(1, "s5b")));
+		assertEquals(6, shrunk.getChildCount());
 	}
 }

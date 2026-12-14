@@ -8,7 +8,7 @@ package org.antlr.v4.parse;
 
 import org.antlr.runtime.Token;
 
-/** */
+/** Listener interface invoked by {@code ActionSplitter} when parsing embedded grammar actions. */
 public interface ActionSplitterListener {
     void qualifiedAttr(String expr, Token x, Token y);
 	void setAttr(String expr, Token x, Token rhs);

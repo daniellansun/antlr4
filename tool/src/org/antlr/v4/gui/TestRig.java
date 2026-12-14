@@ -64,6 +64,7 @@ public class TestRig {
 	protected boolean diagnostics = false;
 	protected String encoding = null;
 	protected boolean SLL = false;
+	/** Whether {@code -msll} structural GLL/GLR interpretation without {@code javac} was requested. */
 	protected boolean msll = false;
 
 	public TestRig(String[] args) throws Exception {
@@ -223,11 +224,7 @@ public class TestRig {
 		LexerInterpreter lexer = g.createLexerInterpreter(input);
 		CommonTokenStream tokens = new CommonTokenStream(lexer);
 		tokens.fill();
-		if (showTokens) {
-			for (Token tok : tokens.getTokens()) {
-				System.out.println(((CommonToken) tok).toString(lexer));
-			}
-		}
+		printTokens(lexer, tokens);
 		if (startRuleName.equals(LEXER_START_RULE_NAME)) {
 			return;
 		}
@@ -256,22 +253,26 @@ public class TestRig {
 		}
 	}
 
+	private void printTokens(Lexer lexer, CommonTokenStream tokens) {
+		if (showTokens) {
+			for (Token tok : tokens.getTokens()) {
+				if (tok instanceof CommonToken) {
+					System.out.println(((CommonToken) tok).toString(lexer));
+				}
+				else {
+					System.out.println(tok.toString());
+				}
+			}
+		}
+	}
+
 	protected void process(Lexer lexer, Class<? extends Parser> parserClass, Parser parser, CharStream input) throws IOException, IllegalAccessException, InvocationTargetException, PrintException {
 			lexer.setInputStream(input);
 			CommonTokenStream tokens = new CommonTokenStream(lexer);
 
 			tokens.fill();
 
-			if ( showTokens ) {
-				for (Token tok : tokens.getTokens()) {
-					if ( tok instanceof CommonToken ) {
-						System.out.println(((CommonToken)tok).toString(lexer));
-					}
-					else {
-						System.out.println(tok.toString());
-					}
-				}
-			}
+			printTokens(lexer, tokens);
 
 			if ( startRuleName.equals(LEXER_START_RULE_NAME) ) return;
 

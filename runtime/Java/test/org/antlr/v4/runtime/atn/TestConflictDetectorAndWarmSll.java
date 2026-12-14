@@ -637,6 +637,7 @@ public class TestConflictDetectorAndWarmSll {
 		errS0.setAcceptState(new AcceptStateInfo(3));
 		ts.seek(0);
 		assertEquals(3, sim.adaptivePredict(ts, 0, ParserRuleContext.emptyContext()));
+		assertEquals(3, sim.adaptivePredict(ts, 0, ParserRuleContext.emptyContext(), false));
 
 		// Predicated conflict + non-conflict states with reportAmbiguities
 		DFAState freshS0 = new DFAState(dfa, new ATNConfigSet());
@@ -767,6 +768,71 @@ public class TestConflictDetectorAndWarmSll {
 		}
 		catch (RuntimeException expected) {
 		}
+
+		// Warm multi-token SLL branch coverage in adaptivePredictAfterLl1 (with optimize_ll1 = false)
+		sim.optimize_ll1 = false;
+		atn.clearDFA();
+		preds[0] = true; preds[1] = false;
+		ts.seek(0);
+		assertEquals(1, sim.adaptivePredict(ts, 0, ParserRuleContext.emptyContext()));
+		org.antlr.v4.runtime.BufferedTokenStream btsValid = new org.antlr.v4.runtime.BufferedTokenStream(
+			new ListTokenSource(Arrays.<Token>asList(new CommonToken(2, "B"), new CommonToken(3, "C"), new CommonToken(Token.EOF, "<EOF>"))));
+		assertEquals(3, sim.adaptivePredict(btsValid, 0, ParserRuleContext.emptyContext()));
+
+		DFAState s0H = new DFAState(dfa, new ATNConfigSet().clone(true));
+		s0H.stateNumber = 0;
+		DFAState sMidH = new DFAState(dfa, new ATNConfigSet().clone(true));
+		sMidH.stateNumber = 601;
+		sMidH.setTarget(3, roTarget);
+		s0H.setTarget(2, sMidH);
+		dfa.s0.set(s0H);
+		hiddenTs.seek(0);
+		assertEquals(3, sim.adaptivePredict(hiddenTs, 0, ParserRuleContext.emptyContext()));
+		((CommonToken) hiddenTs.get(2)).setTokenIndex(99);
+		hiddenTs.seek(0);
+		assertEquals(3, sim.adaptivePredict(hiddenTs, 0, ParserRuleContext.emptyContext()));
+		((CommonToken) hiddenTs.get(2)).setTokenIndex(0);
+		hiddenTs.seek(0);
+		assertEquals(3, sim.adaptivePredict(hiddenTs, 0, ParserRuleContext.emptyContext()));
+		((CommonToken) hiddenTs.get(2)).setTokenIndex(2);
+		sMidH.setTarget(3, ATNSimulator.ERROR);
+		hiddenTs.seek(0);
+		try {
+			sim.adaptivePredict(hiddenTs, 0, ParserRuleContext.emptyContext());
+			fail("Expected NoViableAltException on 2nd-step ERROR edge");
+		}
+		catch (RuntimeException expected) {
+		}
+
+		DFAState s0Multi = new DFAState(dfa, new ATNConfigSet().clone(true));
+		s0Multi.stateNumber = 0;
+		DFAState sMidAcc = new DFAState(dfa, new ATNConfigSet().clone(true));
+		sMidAcc.stateNumber = 602;
+		DFAState sConf2 = new DFAState(dfa, new ATNConfigSet());
+		sConf2.stateNumber = 603;
+		sConf2.setAcceptState(new AcceptStateInfo(2));
+		sMidAcc.setTarget(2, sConf2);
+		s0Multi.setTarget(1, sMidAcc);
+		dfa.s0.set(s0Multi);
+		sim.setPredictionMode(PredictionMode.SLL);
+		ts.seek(0);
+		assertEquals(2, sim.adaptivePredict(ts, 0, ParserRuleContext.emptyContext()));
+		sConf2.predicates = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		};
+		ts.seek(0);
+		assertEquals(2, sim.adaptivePredict(ts, 0, ParserRuleContext.emptyContext()));
+		DFAState roPred2 = new DFAState(dfa, new ATNConfigSet().clone(true));
+		roPred2.stateNumber = 604;
+		roPred2.setAcceptState(new AcceptStateInfo(2));
+		roPred2.predicates = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(SemanticContext.NONE, 2)
+		};
+		sMidAcc.setTarget(2, roPred2);
+		ts.seek(0);
+		assertEquals(2, sim.adaptivePredict(ts, 0, ParserRuleContext.emptyContext()));
+		sim.setPredictionMode(PredictionMode.LL);
+		sim.optimize_ll1 = true;
 	}
 
 	@Test

@@ -13,7 +13,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
-/** */
+/** Output model node for single-alternative zero-or-more ({@code *}) LL(1) loops. */
 public class LL1StarBlockSingleAlt extends LL1Loop {
 	private final IntervalSet enterLook;
 	private MatchToken singleTokenCandidate;

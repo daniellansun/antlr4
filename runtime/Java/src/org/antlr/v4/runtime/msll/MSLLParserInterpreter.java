@@ -176,6 +176,7 @@ public class MSLLParserInterpreter {
 		}
 	}
 
+	/** Creates an MSLL interpreter bound to {@code atn} and token stream {@code input}. */
 	public MSLLParserInterpreter(@NotNull String grammarFileName,
 								 @NotNull Vocabulary vocabulary,
 								 @NotNull Collection<String> ruleNames,
@@ -196,22 +197,27 @@ public class MSLLParserInterpreter {
 		}
 	}
 
+	/** Returns the grammar source file name. */
 	public String getGrammarFileName() {
 		return grammarFileName;
 	}
 
+	/** Returns the token {@link Vocabulary} used during interpretation. */
 	public Vocabulary getVocabulary() {
 		return vocabulary;
 	}
 
+	/** Returns the ordered grammar rule names indexed by rule number. */
 	public String[] getRuleNames() {
 		return ruleNames;
 	}
 
+	/** Returns the interpreted parser {@link ATN}. */
 	public ATN getATN() {
 		return atn;
 	}
 
+	/** Returns the per-token-step cap on concurrently live MSLL stacks. */
 	public int getMaxActiveStacks() {
 		return maxActiveStacks;
 	}
@@ -288,7 +294,7 @@ public class MSLLParserInterpreter {
 											@Nullable PredicateEvaluator predicateEvaluator)
 	{
 		// Upfront predicate gate: refuse semantic-predicate grammars before dispatchTransition
-		// or expandEofCompletions runs unless an explicit evaluator was supplied.
+		// or stack reduction runs unless an explicit evaluator was supplied.
 		if (predicateEvaluator == null && hasSemanticPredicate(atn)) {
 			Token tok = input.LT(1);
 			List<ConflictDeathTrace> refusal = Collections.singletonList(
@@ -296,7 +302,7 @@ public class MSLLParserInterpreter {
 			return new MSLLResult<V>(
 				Collections.<ParserRuleContext>emptyList(),
 				Collections.<V>emptyList(),
-				refusal, 0, 0, 0, false);
+				refusal, 0, 0, 0, false, false);
 		}
 
 		arena.reset();
@@ -318,121 +324,23 @@ public class MSLLParserInterpreter {
 			-1, startRuleIndex, 0, -1, initSpine));
 
 		int peakActive = 1;
-		int totalForks = 0;
+		int[] totalForksBox = new int[1];
 		int stepIdx = 0;
 		boolean truncated = false;
 
 		// Reusable per-step worklist and exact 5-component duplicate-stack merge table.
 		ArrayList<StackState> worklist = new ArrayList<StackState>(16);
 		ArrayList<ReadyTransition> ready = new ArrayList<ReadyTransition>(16);
-		MsllStepMergeTable stepMerge = new MsllStepMergeTable(128);
+		MsllStepMergeTable stepMerge = new MsllStepMergeTable(arena, 128);
 
 		while (true) {
 			Token tok = input.LT(1);
 			int ttype = tok.getType();
 			seenTokens.add(tok);
 
-			ready.clear();
-			worklist.clear();
-			stepMerge.clear();
-
-			// Push in reverse so LIFO preserves greedy-first grammar declaration order.
-			for (int i = active.size() - 1; i >= 0; i--) {
-				worklist.add(active.get(i));
-			}
-
-			while (!worklist.isEmpty()) {
-				StackState st = worklist.remove(worklist.size() - 1);
-
-				// Fast-forward single-edge non-branching epsilon transitions without touching dedup.
-				// (StarLoopEntryState always has 2 transitions and is handled in dispatchTransition.)
-				ATNState p = atn.states.get(st.atnState);
-				int ffHops = 0;
-				while (p.getStateType() != ATNState.RULE_STOP && p.getNumberOfTransitions() == 1 && ffHops++ < maxFfHops) {
-					Transition t0 = p.transition(0);
-					if (t0.getSerializationType() != Transition.EPSILON) {
-						break;
-					}
-					p = t0.target;
-					st.atnState = p.stateNumber;
-				}
-
-				if (!stepMerge.addIfAbsent(arena, st.atnState, st.callHead, st.precHead, stepIdx, st.treeEventHead)) {
-					// Identical 5-component derivation already explored at this input index: merge duplicate stack.
-					continue;
-				}
-
-				if (p.getStateType() == ATNState.RULE_STOP) {
-					handleRuleStop(st, stepIdx, ttype == Token.EOF, tok, worklist, completed, deathTraces);
-					continue;
-				}
-
-				int nTrans = p.getNumberOfTransitions();
-				if (nTrans == 0) {
-					continue;
-				}
-
-				if (nTrans > 1) {
-					DecisionState ds = (DecisionState) p;
-					int curPrec = arena.currentPrecedence(st.precHead);
-					int chosenAlt = 0;
-					if (summary != null) {
-						if (p instanceof StarLoopEntryState && ((StarLoopEntryState) p).precedenceRuleDecision) {
-							chosenAlt = summary.getStaticPrecedenceLl1Alt(ds.decision, curPrec, ttype);
-						}
-						else {
-							chosenAlt = summary.getStaticLl1Alt(ds.decision, ttype);
-						}
-					}
-					if (chosenAlt == ATNStaticSummary.LL1_NO_VIABLE_ALT) {
-						deathTraces.add(new ConflictDeathTrace(
-							st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-							st.forkAlt, stepIdx, tok, "static LL(1) no viable alternative"));
-						continue;
-					}
-					if (chosenAlt > 0 && chosenAlt <= nTrans) {
-						Transition chosenTr = p.transition(chosenAlt - 1);
-						if (chosenEdgePassesPrecedenceGuard(chosenTr, curPrec)) {
-							st.treeEventHead = arena.appendTreeEvent(
-								st.treeEventHead, MsllEventArena.EVT_SET_ALT, chosenAlt, p.stateNumber);
-							dispatchTransition(st, p, chosenTr, ttype, stepIdx, tok,
-								predicateEvaluator, worklist, ready, deathTraces);
-							continue;
-						}
-					}
-					// True local conflict / multi-token lookahead / failed static precedence guard:
-					// fork siblings in declaration order (push reverse for LIFO).
-					totalForks += (nTrans - 1);
-					for (int altIdx = nTrans - 1; altIdx >= 0; altIdx--) {
-						Transition altTr = p.transition(altIdx);
-						if (altTr.getSerializationType() == Transition.PRECEDENCE) {
-							int reqPrec = ((PrecedencePredicateTransition) altTr).precedence;
-							if (reqPrec < curPrec) {
-								deathTraces.add(new ConflictDeathTrace(
-									ds.decision, p.ruleIndex, stepIdx, altIdx + 1, stepIdx, tok,
-									"precedence " + reqPrec + " < " + curPrec));
-								continue;
-							}
-						}
-						if (worklist.size() + ready.size() >= maxActiveStacks) {
-							truncated = true;
-							deathTraces.add(new ConflictDeathTrace(
-								ds.decision, p.ruleIndex, stepIdx, altIdx + 1, stepIdx, tok, "maxActiveStacks cap reached"));
-							continue;
-						}
-						int altEvt = arena.appendTreeEvent(
-							st.treeEventHead, MsllEventArena.EVT_SET_ALT, altIdx + 1, p.stateNumber);
-						StackState forked = new StackState(
-							st.atnState, st.callHead, st.precHead, altEvt,
-							ds.decision, p.ruleIndex, altIdx + 1, stepIdx, cloneSpine(st.activeSpine));
-						dispatchTransition(forked, p, altTr, ttype, stepIdx, tok,
-							predicateEvaluator, worklist, ready, deathTraces);
-					}
-					continue;
-				}
-
-				dispatchTransition(st, p, p.transition(0), ttype, stepIdx, tok,
-					predicateEvaluator, worklist, ready, deathTraces);
+			if (runClosureStep(active, worklist, ready, stepMerge, summary, maxFfHops,
+				ttype, stepIdx, tok, predicateEvaluator, completed, deathTraces, totalForksBox, false)) {
+				truncated = true;
 			}
 
 			if (ready.isEmpty()) {
@@ -456,8 +364,8 @@ public class MSLLParserInterpreter {
 			if (ttype == Token.EOF) {
 				// Allow stacks that matched an explicit EOF atom to reach RULE_STOP without advancing past EOF.
 				stepIdx++;
-				if (expandEofCompletions(active, completed, deathTraces,
-					seenTokens.get(seenTokens.size() - 1), stepIdx, stepMerge, predicateEvaluator)) {
+				if (runClosureStep(active, worklist, ready, stepMerge, null, maxFfHops,
+					ttype, stepIdx, tok, predicateEvaluator, completed, deathTraces, totalForksBox, true)) {
 					truncated = true;
 				}
 				break;
@@ -467,6 +375,7 @@ public class MSLLParserInterpreter {
 		}
 
 		// Materialize trees strictly for EOF-exhausted completions (greedy-first order).
+		boolean inputExhausted = !completed.isEmpty();
 		List<ParserRuleContext> trees = new ArrayList<ParserRuleContext>();
 		List<V> values = spec != null ? new ArrayList<V>() : Collections.<V>emptyList();
 		for (int i = 0, n = completed.size(); i < n; i++) {
@@ -488,19 +397,16 @@ public class MSLLParserInterpreter {
 			}
 		}
 
-		return new MSLLResult<V>(trees, values, deathTraces, peakActive, totalForks, arena.getTreeEventCount(), truncated);
+		return new MSLLResult<V>(
+			trees, values, deathTraces, peakActive, totalForksBox[0], arena.getTreeEventCount(),
+			truncated, inputExhausted);
 	}
 
 	/**
-	 * Shared {@link ATNState#RULE_STOP} completion logic for both
-	 * {@link #parseInternal} and {@link #expandEofCompletions}.
+	 * Shared {@link ATNState#RULE_STOP} completion logic for {@link #runClosureStep}.
 	 */
-	private void handleRuleStop(StackState st,
-								int stepIdx,
-								boolean atEof,
-								Token tok,
-								ArrayList<StackState> worklist,
-								List<CompletedStack> completed,
+	private void handleRuleStop(StackState st, int stepIdx, boolean atEof, Token tok,
+								ArrayList<StackState> worklist, List<CompletedStack> completed,
 								List<ConflictDeathTrace> deathTraces)
 	{
 		int parentCall = arena.callParent(st.callHead);
@@ -542,13 +448,8 @@ public class MSLLParserInterpreter {
 	 * Shared {@link Transition#RULE} invocation with arbitrary-size {@link BitSet}
 	 * zero-consumption left-recursion cycle guard.
 	 */
-	private void pushRuleTransition(StackState st,
-									ATNState p,
-									RuleTransition rt,
-									int stepIdx,
-									Token tok,
-									ArrayList<StackState> worklist,
-									List<ConflictDeathTrace> deathTraces)
+	private void pushRuleTransition(StackState st, ATNState p, RuleTransition rt, int stepIdx, Token tok,
+									ArrayList<StackState> worklist, List<ConflictDeathTrace> deathTraces)
 	{
 		RuleStartState targetRule = (RuleStartState) rt.target;
 		int ruleIdx = targetRule.ruleIndex;
@@ -621,188 +522,209 @@ public class MSLLParserInterpreter {
 		return true;
 	}
 
-	private boolean expandEofCompletions(List<StackState> active,
-										 List<CompletedStack> completed,
-										 List<ConflictDeathTrace> deathTraces,
-										 Token eofTok,
-										 int stepIdx,
-										 MsllStepMergeTable stepMerge,
-										 @Nullable PredicateEvaluator predicateEvaluator)
+	private boolean runClosureStep(List<StackState> active, ArrayList<StackState> worklist,
+								   ArrayList<ReadyTransition> ready, MsllStepMergeTable stepMerge,
+								   @Nullable ATNStaticSummary summary, int maxFfHops, int ttype,
+								   int stepIdx, Token tok, @Nullable PredicateEvaluator predicateEvaluator,
+								   List<CompletedStack> completed, List<ConflictDeathTrace> deathTraces,
+								   int[] totalForksBox, boolean postEofDrain)
 	{
-		boolean eofTruncated = false;
-		ArrayList<StackState> worklist = new ArrayList<StackState>(active.size());
+		boolean stepTruncated = false;
+		ready.clear();
+		worklist.clear();
+		stepMerge.clear();
+
+		// Push in reverse so LIFO preserves greedy-first grammar declaration order.
 		for (int i = active.size() - 1; i >= 0; i--) {
 			worklist.add(active.get(i));
 		}
-		stepMerge.clear();
+
 		while (!worklist.isEmpty()) {
 			StackState st = worklist.remove(worklist.size() - 1);
-			if (!stepMerge.addIfAbsent(arena, st.atnState, st.callHead, st.precHead, stepIdx, st.treeEventHead)) {
-				continue;
-			}
+
+			// Fast-forward single-edge non-branching epsilon transitions without touching dedup.
 			ATNState p = atn.states.get(st.atnState);
-			if (p.getStateType() == ATNState.RULE_STOP) {
-				handleRuleStop(st, stepIdx, true, eofTok, worklist, completed, deathTraces);
+			int ffHops = 0;
+			while (p.getStateType() != ATNState.RULE_STOP
+				&& p.getNumberOfTransitions() == 1
+				&& !pushRecursionContextStates.get(p.stateNumber)
+				&& ffHops++ < maxFfHops) {
+				Transition t0 = p.transition(0);
+				if (t0.getSerializationType() != Transition.EPSILON) {
+					break;
+				}
+				p = t0.target;
+				st.atnState = p.stateNumber;
+			}
+
+			if (!stepMerge.addIfAbsent(st.atnState, st.callHead, st.precHead, stepIdx, st.treeEventHead)) {
+				// Identical 5-component derivation already explored at this input index: merge duplicate stack.
 				continue;
 			}
-			int n = p.getNumberOfTransitions();
-			for (int i = n - 1; i >= 0; i--) {
-				Transition tr = p.transition(i);
-				int type = tr.getSerializationType();
-				if (type == Transition.RULE) {
-					if (i > 0 && worklist.size() >= maxActiveStacks) {
-						eofTruncated = true;
-						deathTraces.add(new ConflictDeathTrace(
-							st.forkDecision, p.ruleIndex, stepIdx, i + 1, stepIdx, eofTok, "maxActiveStacks cap reached"));
-						continue;
-					}
-					StackState next = i == 0 ? st : new StackState(
-						st.atnState, st.callHead, st.precHead, st.treeEventHead,
-						st.forkDecision, st.forkRuleIndex, st.forkAlt, st.forkTokenIndex,
-						cloneSpine(st.activeSpine));
-					pushRuleTransition(next, p, (RuleTransition) tr, stepIdx, eofTok, worklist, deathTraces);
-					continue;
-				}
-				boolean pass = false;
-				if (type == Transition.EPSILON || type == Transition.ACTION) {
-					pass = true;
-				}
-				else if (type == Transition.PREDICATE) {
-					// Upfront hasSemanticPredicate(atn) gate guarantees predicateEvaluator != null here.
-					PredicateTransition pt = (PredicateTransition) tr;
-					if (predicateEvaluator.eval(pt.ruleIndex, pt.predIndex, pt.isCtxDependent, eofTok)) {
-						pass = true;
-					}
-					else {
-						deathTraces.add(new ConflictDeathTrace(
-							st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-							st.forkAlt, stepIdx, eofTok, "semantic predicate rejected at EOF"));
-					}
-				}
-				else if (type == Transition.PRECEDENCE) {
-					int req = ((PrecedencePredicateTransition) tr).precedence;
-					if (req >= arena.currentPrecedence(st.precHead)) {
-						pass = true;
-					}
-					else {
-						deathTraces.add(new ConflictDeathTrace(
-							st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-							st.forkAlt, stepIdx, eofTok, "precedence predicate rejected at EOF"));
-					}
-				}
-				if (pass) {
-					if (i > 0 && worklist.size() >= maxActiveStacks) {
-						eofTruncated = true;
-						deathTraces.add(new ConflictDeathTrace(
-							st.forkDecision, p.ruleIndex, stepIdx, i + 1, stepIdx, eofTok, "maxActiveStacks cap reached"));
-						continue;
-					}
-					StackState next = i == 0 ? st : new StackState(
-						st.atnState, st.callHead, st.precHead, st.treeEventHead,
-						st.forkDecision, st.forkRuleIndex, st.forkAlt, st.forkTokenIndex,
-						cloneSpine(st.activeSpine));
-					next.atnState = tr.target.stateNumber;
-					worklist.add(next);
-				}
+
+			if (p.getStateType() == ATNState.RULE_STOP) {
+				handleRuleStop(st, stepIdx, postEofDrain || ttype == Token.EOF, tok, worklist, completed, deathTraces);
+				continue;
 			}
+
+			int nTrans = p.getNumberOfTransitions();
+			if (nTrans == 0) {
+				continue;
+			}
+
+			if (nTrans > 1) {
+				DecisionState ds = (p instanceof DecisionState) ? (DecisionState) p : null;
+				int curPrec = arena.currentPrecedence(st.precHead);
+				if (ds != null && !postEofDrain && summary != null) {
+					int chosenAlt = (p instanceof StarLoopEntryState && ((StarLoopEntryState) p).precedenceRuleDecision)
+						? summary.getStaticPrecedenceLl1Alt(ds.decision, curPrec, ttype)
+						: summary.getStaticLl1Alt(ds.decision, ttype);
+					if (chosenAlt == ATNStaticSummary.LL1_NO_VIABLE_ALT) {
+						deathTraces.add(new ConflictDeathTrace(
+							st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
+							st.forkAlt, stepIdx, tok, "static LL(1) no viable alternative"));
+						continue;
+					}
+					if (chosenAlt > 0 && chosenAlt <= nTrans) {
+						Transition chosenTr = p.transition(chosenAlt - 1);
+						if (chosenEdgePassesPrecedenceGuard(chosenTr, curPrec)) {
+							dispatchTransition(st, p, chosenTr,
+								st.forkDecision, st.forkRuleIndex, st.forkAlt, st.forkTokenIndex,
+								chosenAlt, false, false, ttype, stepIdx, tok,
+								predicateEvaluator, worklist, ready, deathTraces, false);
+							continue;
+						}
+					}
+				}
+				if (!postEofDrain) {
+					totalForksBox[0] += (nTrans - 1);
+				}
+				int fDec = (!postEofDrain && ds != null) ? ds.decision : st.forkDecision;
+				int fRule = postEofDrain ? st.forkRuleIndex : p.ruleIndex;
+				int fTok = postEofDrain ? st.forkTokenIndex : stepIdx;
+				for (int altIdx = nTrans - 1; altIdx >= 0; altIdx--) {
+					int fAlt = postEofDrain ? st.forkAlt : (altIdx + 1);
+					if (dispatchTransition(st, p, p.transition(altIdx),
+						fDec, fRule, fAlt, fTok, altIdx + 1, altIdx > 0, !postEofDrain || altIdx > 0,
+						ttype, stepIdx, tok, predicateEvaluator, worklist, ready, deathTraces, postEofDrain)) {
+						stepTruncated = true;
+					}
+				}
+				continue;
+			}
+
+			dispatchTransition(st, p, p.transition(0),
+				st.forkDecision, st.forkRuleIndex, st.forkAlt, st.forkTokenIndex,
+				st.forkAlt, false, false, ttype, stepIdx, tok,
+				predicateEvaluator, worklist, ready, deathTraces, postEofDrain);
 		}
-		return eofTruncated;
+		return stepTruncated;
 	}
 
-	private void dispatchTransition(StackState st,
-									ATNState p,
-									Transition tr,
-									int ttype,
-									int stepIdx,
-									Token tok,
-									@Nullable PredicateEvaluator predicateEvaluator,
-									ArrayList<StackState> worklist,
-									ArrayList<ReadyTransition> ready,
-									List<ConflictDeathTrace> deathTraces)
+	private boolean dispatchTransition(StackState st, ATNState p, Transition tr,
+									   int forkDecision, int forkRuleIndex, int forkAlt, int forkTokenIndex,
+									   int capAlt, boolean forkOnPass, boolean checkCap,
+									   int ttype, int stepIdx, Token tok, @Nullable PredicateEvaluator predicateEvaluator,
+									   ArrayList<StackState> worklist, ArrayList<ReadyTransition> ready,
+									   List<ConflictDeathTrace> deathTraces, boolean postEofDrain)
 	{
-		switch (tr.getSerializationType()) {
+		int type = tr.getSerializationType();
+		switch (type) {
 		case Transition.EPSILON:
-			if (pushRecursionContextStates.get(p.stateNumber) && !(tr.target instanceof LoopEndState)) {
-				int recRule = arena.callRuleIndex(st.callHead);
-				int recInv = arena.callInvokingState(st.callHead);
-				st.treeEventHead = arena.appendTreeEvent(
-					st.treeEventHead, MsllEventArena.EVT_PUSH_REC_RULE, recRule, recInv);
-			}
-			st.atnState = tr.target.stateNumber;
-			worklist.add(st);
-			return;
-
 		case Transition.RULE:
-			pushRuleTransition(st, p, (RuleTransition) tr, stepIdx, tok, worklist, deathTraces);
-			return;
-
+		case Transition.ACTION:
+			break;
 		case Transition.PRECEDENCE: {
 			int reqPrec = ((PrecedencePredicateTransition) tr).precedence;
 			int curPrec = arena.currentPrecedence(st.precHead);
-			if (reqPrec >= curPrec) {
-				st.atnState = tr.target.stateNumber;
-				worklist.add(st);
-			}
-			else {
+			if (reqPrec < curPrec) {
+				String reason = postEofDrain ? "precedence predicate rejected at EOF" : ("precedence " + reqPrec + " < " + curPrec);
 				deathTraces.add(new ConflictDeathTrace(
-					st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-					st.forkAlt, stepIdx, tok, "precedence " + reqPrec + " < " + curPrec));
+					forkDecision, forkRuleIndex, forkTokenIndex, forkAlt, stepIdx, tok, reason));
+				return false;
 			}
-			return;
+			break;
 		}
-
 		case Transition.PREDICATE: {
 			// Upfront hasSemanticPredicate(atn) gate guarantees predicateEvaluator != null here.
 			PredicateTransition pt = (PredicateTransition) tr;
-			if (predicateEvaluator.eval(pt.ruleIndex, pt.predIndex, pt.isCtxDependent, tok)) {
-				st.atnState = tr.target.stateNumber;
-				worklist.add(st);
-			}
-			else {
+			if (!predicateEvaluator.eval(pt.ruleIndex, pt.predIndex, pt.isCtxDependent, tok)) {
+				String reason = postEofDrain ? "semantic predicate rejected at EOF" : "semantic predicate rejected";
 				deathTraces.add(new ConflictDeathTrace(
-					st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-					st.forkAlt, stepIdx, tok, "semantic predicate rejected"));
+					forkDecision, forkRuleIndex, forkTokenIndex, forkAlt, stepIdx, tok, reason));
+				return false;
 			}
-			return;
+			break;
 		}
-
-		case Transition.ACTION:
-			// Action edges are skipped without executing user code and do not refuse the grammar.
-			st.atnState = tr.target.stateNumber;
-			worklist.add(st);
-			return;
-
-		case Transition.ATOM: {
-			int label = ((AtomTransition) tr).label;
-			if (ttype == label) {
-				ready.add(new ReadyTransition(st, tr));
+		case Transition.ATOM:
+			if (postEofDrain) {
+				return false;
 			}
-			else {
+			if (ttype != ((AtomTransition) tr).label) {
 				deathTraces.add(new ConflictDeathTrace(
-					st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-					st.forkAlt, stepIdx, tok, "expected " + vocabulary.getDisplayName(label)));
+					forkDecision, forkRuleIndex, forkTokenIndex, forkAlt, stepIdx, tok,
+					"expected " + vocabulary.getDisplayName(((AtomTransition) tr).label)));
+				return false;
 			}
-			return;
-		}
-
+			break;
 		case Transition.RANGE:
 		case Transition.SET:
 		case Transition.NOT_SET:
-		case Transition.WILDCARD: {
-			if (ttype != IntStream.EOF && tr.matches(ttype, Token.MIN_USER_TOKEN_TYPE, maxSym)) {
-				ready.add(new ReadyTransition(st, tr));
+		case Transition.WILDCARD:
+			if (postEofDrain) {
+				return false;
 			}
-			else {
+			if (ttype == IntStream.EOF || !tr.matches(ttype, Token.MIN_USER_TOKEN_TYPE, maxSym)) {
 				deathTraces.add(new ConflictDeathTrace(
-					st.forkDecision, st.forkRuleIndex, st.forkTokenIndex,
-					st.forkAlt, stepIdx, tok, "token mismatch at set/wildcard"));
+					forkDecision, forkRuleIndex, forkTokenIndex, forkAlt, stepIdx, tok,
+					"token mismatch at set/wildcard"));
+				return false;
 			}
-			return;
+			break;
+		default:
+			return false;
 		}
 
-		default:
-			return;
+		if (checkCap && worklist.size() + ready.size() >= maxActiveStacks) {
+			deathTraces.add(new ConflictDeathTrace(
+				forkDecision, p.ruleIndex, stepIdx, capAlt, stepIdx, tok, "maxActiveStacks cap reached"));
+			return true;
 		}
+
+		StackState next;
+		if (forkOnPass) {
+			next = new StackState(
+				st.atnState, st.callHead, st.precHead, st.treeEventHead,
+				forkDecision, forkRuleIndex, forkAlt, forkTokenIndex, cloneSpine(st.activeSpine));
+		}
+		else {
+			next = st;
+			next.forkDecision = forkDecision;
+			next.forkRuleIndex = forkRuleIndex;
+			next.forkAlt = forkAlt;
+			next.forkTokenIndex = forkTokenIndex;
+		}
+
+		if (type == Transition.ATOM || type == Transition.RANGE
+			|| type == Transition.SET || type == Transition.NOT_SET || type == Transition.WILDCARD) {
+			ready.add(new ReadyTransition(next, tr));
+		}
+		else if (type == Transition.RULE) {
+			pushRuleTransition(next, p, (RuleTransition) tr, stepIdx, tok, worklist, deathTraces);
+		}
+		else {
+			if (type == Transition.EPSILON
+				&& pushRecursionContextStates.get(p.stateNumber)
+				&& !(tr.target instanceof LoopEndState)) {
+				int recRule = arena.callRuleIndex(next.callHead);
+				int recInv = arena.callInvokingState(next.callHead);
+				next.treeEventHead = arena.appendTreeEvent(
+					next.treeEventHead, MsllEventArena.EVT_PUSH_REC_RULE, recRule, recInv);
+			}
+			next.atnState = tr.target.stateNumber;
+			worklist.add(next);
+		}
+		return false;
 	}
 
 	private static final class ValidationBox<V> {

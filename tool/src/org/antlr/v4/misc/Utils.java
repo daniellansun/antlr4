@@ -14,7 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** */
+/** General collection, file, string, and reflection utility helpers for the ANTLR tool. */
 public class Utils {
 	public static final int INTEGER_POOL_MAX_VALUE = 1000;
 

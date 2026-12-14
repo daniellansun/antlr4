@@ -13,11 +13,12 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import java.util.ArrayList;
 import java.util.List;
 
-/** */
+/** Output model expression testing the current lookahead token against an inlined lookahead set. */
 public class TestSetInline extends SrcOp {
 	public int bitsetWordSize;
 	public String varName;
 	public Bitset[] bitsets;
+	/** Whether the active target supports compact multi-bit mask comparisons instead of single-value tests. */
 	public final boolean compactBitmaskTests;
 
 	public TestSetInline(OutputModelFactory factory, GrammarAST ast, IntervalSet set, int wordSize) {

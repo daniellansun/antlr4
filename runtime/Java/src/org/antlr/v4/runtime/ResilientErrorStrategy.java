@@ -8,7 +8,6 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
-import org.antlr.v4.runtime.atn.ATNStaticSummary;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -63,8 +62,9 @@ import java.util.Arrays;
  */
 public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	private final boolean condenseExpectedRules;
-	private ATNStaticSummary.StructuralTokens fallbackStructTokens;
-	private Vocabulary fallbackVocab;
+	private StructuralTokens cachedStructTokens;
+	private Vocabulary cachedVocab;
+	private int cachedMaxTok = -1;
 
 	/** Creates a {@code ResilientErrorStrategy} with standard token-level expected formatting. */
 	public ResilientErrorStrategy() {
@@ -88,28 +88,25 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	@NotNull
-	private ATNStaticSummary.StructuralTokens structuralTokens(@NotNull Parser recognizer) {
+	private StructuralTokens structuralTokens(@NotNull Parser recognizer) {
 		ATN atn = recognizer.getATN();
 		Vocabulary vocab = recognizer.getVocabulary();
-		ATNStaticSummary summary = atn != null ? atn.getStaticSummary() : null;
-		if (summary != null) {
-			return summary.getStructuralTokens(vocab);
+		int maxTok = atn != null ? Math.max(0, atn.maxTokenType) : 0;
+		if (cachedVocab == vocab && cachedMaxTok == maxTok && cachedStructTokens != null) {
+			return cachedStructTokens;
 		}
-		if (fallbackVocab == vocab && fallbackStructTokens != null) {
-			return fallbackStructTokens;
-		}
-		int maxTok = atn != null ? atn.maxTokenType : 0;
-		ATNStaticSummary.StructuralTokens built = ATNStaticSummary.fromVocabulary(vocab, maxTok);
-		fallbackStructTokens = built;
-		fallbackVocab = vocab;
-		return built;
+		StructuralTokens tokens = StructuralTokens.getCached(vocab, maxTok);
+		cachedStructTokens = tokens;
+		cachedVocab = vocab;
+		cachedMaxTok = maxTok;
+		return tokens;
 	}
 
 	@Nullable
 	@Override
 	protected Token singleTokenDeletion(@NotNull Parser recognizer) {
 		int la1 = recognizer.getInputStream().LA(1);
-		ATNStaticSummary.StructuralTokens st = structuralTokens(recognizer);
+		StructuralTokens st = structuralTokens(recognizer);
 		if (st.isCloser(la1)) {
 			int opener = st.matchingOpener(la1);
 			if (hasUnclosedOpenerOnStack(recognizer._ctx, opener, la1)) {
@@ -126,7 +123,7 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	@Override
 	protected IntervalSet getErrorRecoverySet(@NotNull Parser recognizer) {
 		ATN atn = recognizer.getInterpreter().atn;
-		ATNStaticSummary.StructuralTokens st = structuralTokens(recognizer);
+		StructuralTokens st = structuralTokens(recognizer);
 		RuleContext ctx = recognizer._ctx;
 		IntervalSet recoverSet = new IntervalSet();
 		int numStates = atn.states.size();
@@ -157,7 +154,7 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 
 	@Override
 	protected void consumeUntil(@NotNull Parser recognizer, @NotNull IntervalSet set) {
-		ATNStaticSummary.StructuralTokens st = structuralTokens(recognizer);
+		StructuralTokens st = structuralTokens(recognizer);
 		TokenStream input = recognizer.getInputStream();
 		int ttype = input.LA(1);
 		int depth = 0;
@@ -243,7 +240,7 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	private static int findUnclosedCloserInFrame(@NotNull ParserRuleContext ctx,
-												 @NotNull ATNStaticSummary.StructuralTokens st)
+												 @NotNull StructuralTokens st)
 	{
 		if (ctx.children == null || ctx.children.isEmpty()) {
 			return Token.INVALID_TYPE;

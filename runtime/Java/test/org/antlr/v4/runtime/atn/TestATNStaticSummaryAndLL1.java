@@ -13,8 +13,6 @@ import org.antlr.v4.runtime.NoViableAltException;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
-import org.antlr.v4.runtime.Vocabulary;
-import org.antlr.v4.runtime.VocabularyImpl;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
@@ -367,54 +365,6 @@ public class TestATNStaticSummaryAndLL1 {
 	}
 
 	@Test
-	public void testStructuralDelimiterAndAnchorClassification() {
-		String[] literals = new String[] {
-			null, "'('", "')'", "'{'", "'}'", "'['", "']'", "';'",
-			"'then'", "'else'", "'end'", "'catch'", "'finally'", "'if'", "'id'"
-		};
-		Vocabulary vocab = new VocabularyImpl(literals, new String[literals.length]);
-		ATNStaticSummary.StructuralTokens st = ATNStaticSummary.fromVocabulary(vocab, literals.length - 1);
-
-		assertTrue(st.isOpener(1));  // '('
-		assertTrue(st.isCloser(2));  // ')'
-		assertEquals(2, st.matchingCloser(1));
-		assertEquals(1, st.matchingOpener(2));
-
-		assertTrue(st.isOpener(3));  // '{'
-		assertTrue(st.isCloser(4));  // '}'
-		assertEquals(4, st.matchingCloser(3));
-		assertEquals(3, st.matchingOpener(4));
-
-		assertTrue(st.isOpener(5));  // '['
-		assertTrue(st.isCloser(6));  // ']'
-		assertEquals(6, st.matchingCloser(5));
-		assertEquals(5, st.matchingOpener(6));
-
-		// Closers are NOT structural anchors (protected only via unclosed-opener check in ResilientErrorStrategy)
-		assertFalse(st.isAnchor(2));
-		assertFalse(st.isAnchor(4));
-		assertFalse(st.isAnchor(6));
-		assertTrue(st.isAnchor(7));  // ';'
-		assertTrue(st.isAnchor(8));  // 'then'
-		assertTrue(st.isAnchor(9));  // 'else'
-		assertTrue(st.isAnchor(10)); // 'end'
-		assertTrue(st.isAnchor(11)); // 'catch'
-		assertTrue(st.isAnchor(12)); // 'finally'
-		assertFalse(st.isAnchor(13)); // 'if'
-		assertFalse(st.isAnchor(14)); // 'id'
-
-		// Out-of-bounds guards
-		assertFalse(st.isOpener(0));
-		assertFalse(st.isCloser(0));
-		assertFalse(st.isAnchor(0));
-		assertFalse(st.isAnchor(999));
-		assertEquals(Token.INVALID_TYPE, st.matchingCloser(0));
-		assertEquals(Token.INVALID_TYPE, st.matchingCloser(999));
-		assertEquals(Token.INVALID_TYPE, st.matchingOpener(0));
-		assertEquals(Token.INVALID_TYPE, st.matchingOpener(999));
-	}
-
-	@Test
 	public void testLl1OverflowForLargeAlternativeNumbersAndOutOfRangeKeys() {
 		ATN atn = buildTwoAltLl1Atn(false);
 		// Store and read back an alternative > MAX_LL1_DENSE_ALT (254) via LL1Table view
@@ -601,85 +551,6 @@ public class TestATNStaticSummaryAndLL1 {
 		assertTrue(savedSummary.getStateNextTokens(-1).isNil());
 		assertTrue(savedSummary.getStateNextTokens(9999).isNil());
 		assertTrue(savedSummary.getStateNextTokens(atn.ruleToStopState[0].stateNumber).isNil());
-	}
-
-	@Test
-	public void testGetStructuralTokensConcurrentMultiVocabularyAtomicity() throws Exception {
-		// P0.13: Two threads concurrently querying one shared ATNStaticSummary with two
-		// Vocabularies that assign disjoint token types to delimiters/anchors must ALWAYS
-		// receive StructuralTokens matching the Vocabulary they requested.
-		ATN atn = buildTwoAltLl1Atn(false);
-		final ATNStaticSummary summary = atn.getStaticSummary();
-		assertNotNull(summary);
-
-		final Vocabulary vocabA = new VocabularyImpl(
-			new String[] { null, "'('", "')'", "'then'", "'id1'", "'id2'", "'id3'" },
-			new String[] { null, "LP", "RP", "THEN", "ID1", "ID2", "ID3" });
-		final Vocabulary vocabB = new VocabularyImpl(
-			new String[] { null, "'id1'", "'id2'", "'id3'", "'{'", "'}'", "'end'" },
-			new String[] { null, "ID1", "ID2", "ID3", "LB", "RB", "END" });
-
-		// Single-threaded cache hit sanity
-		ATNStaticSummary.StructuralTokens cachedA1 = summary.getStructuralTokens(vocabA);
-		ATNStaticSummary.StructuralTokens cachedA2 = summary.getStructuralTokens(vocabA);
-		assertSame(cachedA1, cachedA2);
-
-		final int iterations = 40_000;
-		final java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
-		final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
-			new java.util.concurrent.atomic.AtomicReference<Throwable>();
-
-		Thread tA = new Thread(new Runnable() {
-			@Override
-			public void run() {
-				try {
-					start.await();
-					for (int i = 0; i < iterations && failure.get() == null; i++) {
-						ATNStaticSummary.StructuralTokens st = summary.getStructuralTokens(vocabA);
-						if (!st.isOpener(1) || !st.isCloser(2) || !st.isAnchor(3)
-							|| st.isAnchor(2) || st.isOpener(4) || st.isCloser(5) || st.isAnchor(6)) {
-							failure.compareAndSet(null, new AssertionError(
-								"vocabA received mismatched StructuralTokens at iteration " + i));
-							return;
-						}
-					}
-				}
-				catch (Throwable t) {
-					failure.compareAndSet(null, t);
-				}
-			}
-		}, "p013-vocabA");
-
-		Thread tB = new Thread(new Runnable() {
-			@Override
-			public void run() {
-				try {
-					start.await();
-					for (int i = 0; i < iterations && failure.get() == null; i++) {
-						ATNStaticSummary.StructuralTokens st = summary.getStructuralTokens(vocabB);
-						if (st.isOpener(1) || st.isCloser(2) || st.isAnchor(3)
-							|| !st.isOpener(4) || !st.isCloser(5) || st.isAnchor(5) || !st.isAnchor(6)) {
-							failure.compareAndSet(null, new AssertionError(
-								"vocabB received mismatched StructuralTokens at iteration " + i));
-							return;
-						}
-					}
-				}
-				catch (Throwable t) {
-					failure.compareAndSet(null, t);
-				}
-			}
-		}, "p013-vocabB");
-
-		tA.start();
-		tB.start();
-		tA.join(30_000L);
-		tB.join(30_000L);
-		assertFalse("Thread A timed out", tA.isAlive());
-		assertFalse("Thread B timed out", tB.isAlive());
-		if (failure.get() != null) {
-			throw new AssertionError("Concurrent getStructuralTokens race detected", failure.get());
-		}
 	}
 
 	/**
@@ -1211,31 +1082,6 @@ public class TestATNStaticSummaryAndLL1 {
 		assertEquals(0, twoSum.getStaticLl1Alt(0, 0));
 		assertEquals(0, twoSum.getStaticLl1Alt(0, 999));
 
-		// 3. StructuralTokens: all anchor keywords, duplicate delimiters, unpaired delimiters, malformed literals, out-of-range queries (L264, L269, L948-1004)
-		String[] lits = new String[] {
-			null, "", "'", "''", "abc", "'a", "a'",
-			"'('", "')'", "'('", "')'", "'{'", "'}'", "'{'", "'}'", "'['", "']'", "'['", "']'",
-			"';'", "'x'", "'then'", "'else'", "'elif'", "'elsif'", "'elseif'",
-			"'end'", "'catch'", "'finally'", "'do'", "'fi'", "'done'", "'while'"
-		};
-		Vocabulary vocab = new VocabularyImpl(lits, new String[lits.length]);
-		ATNStaticSummary.StructuralTokens st = ATNStaticSummary.fromVocabulary(vocab, lits.length - 1);
-		assertFalse(st.isOpener(0));
-		assertFalse(st.isOpener(999));
-		assertFalse(st.isCloser(0));
-		assertFalse(st.isCloser(999));
-		assertTrue(st.isOpener(7));
-		assertTrue(st.isCloser(8));
-		for (int tok = 21; tok <= 31; tok++) {
-			assertTrue("Anchor token " + lits[tok], st.isAnchor(tok));
-		}
-		assertFalse(st.isAnchor(32)); // 'while'
-		// Unpaired delimiters ('(' without ')')
-		Vocabulary unpairedVocab = new VocabularyImpl(new String[] { null, "'('", "'}'" }, new String[3]);
-		ATNStaticSummary.StructuralTokens unpaired = ATNStaticSummary.fromVocabulary(unpairedVocab, 2);
-		assertFalse(unpaired.isOpener(1));
-		assertFalse(unpaired.isCloser(2));
-
 		// 4. resolveDirectSingleLeaf (L168-233), computeIntraRuleNoPredClosure (L663-776), computeSllEmptyReturn (L649-904)!
 		ATN complex = new ATN(ATNType.PARSER, 4);
 		RuleStartState c0 = new RuleStartState(); c0.ruleIndex = 0;
@@ -1426,11 +1272,7 @@ public class TestATNStaticSummaryAndLL1 {
 
 	@Test
 	public void testRound2ATNStaticSummaryAndStaticLL1AnalyzerRemainingBranches() {
-		// 1. StructuralTokens L948: length >= 3, starts with '\'', does NOT end with '\'' -> e.g. "'ab"
-		Vocabulary badEndQuote = new VocabularyImpl(new String[] { null, "'ab" }, new String[2]);
-		assertFalse(ATNStaticSummary.fromVocabulary(badEndQuote, 1).isAnchor(1));
-
-		// 2. ATNStaticSummary resolveDirectSingleLeaf (L168, L178, L191, L198),
+		// ATNStaticSummary resolveDirectSingleLeaf (L168, L178, L191, L198),
 		//    computeIntraRuleNoPredClosure (L666, L686, L689, L701, L705, L727, L732),
 		//    computeSllEmptyReturn (L826, L833, L842, L848, L852, L874, L879, L891),
 		//    and singleAdd with ruleStopStates > 0 (L154)!
@@ -1666,5 +1508,137 @@ public class TestATNStaticSummaryAndLL1 {
 			mpSum.precedenceSeedTemplates[0].data[3] = (byte) ATN.LL1_NO_VIABLE_ALT;
 			assertEquals(ATNStaticSummary.LL1_NO_VIABLE_ALT, mpSum.getStaticPrecedenceLl1Alt(0, 0, 3));
 		}
+	}
+
+	@Test
+	public void testOverflowLl1Alt255AndNonPositiveEntriesDoNotCollideWithStaticReject() {
+		// 1. Valid overflow alternatives >= 255 (including exact numeric 255 == LL1_NO_VIABLE_ALT)
+		//    alongside a true 0xFF dense static-reject cell on TOK_C
+		ATN denseWithOverflow = buildTwoAltLl1Atn(false);
+		denseWithOverflow.ensureStaticLl1Seeded();
+		// Clear TOK_A and TOK_B dense cells back to 0 so overflow lookup serves 255 / 300 while TOK_C stays 0xFF
+		denseWithOverflow.ll1Table.dense[TOK_A] = 0;
+		denseWithOverflow.ll1Table.dense[TOK_B] = 0;
+		assertEquals(ATN.LL1_NO_VIABLE_ALT, denseWithOverflow.ll1Table.dense[TOK_C] & 0xFF);
+		denseWithOverflow.learnLl1Alt(0, TOK_A, 255);
+		denseWithOverflow.learnLl1Alt(0, TOK_B, 300);
+		assertEquals(255, denseWithOverflow.getLl1Overflow(0, TOK_A));
+		assertEquals(300, denseWithOverflow.getLl1Overflow(0, TOK_B));
+
+		Parser pA = newStubParser(denseWithOverflow, Collections.<Token>singletonList(new CommonToken(TOK_A, "a")));
+		ParserATNSimulator simA = pA.getInterpreter();
+		assertEquals(255, simA.tryFastSll(pA.getInputStream(), 0));
+		assertEquals(255, simA.adaptivePredict(pA.getInputStream(), 0, ParserRuleContext.emptyContext()));
+		assertEquals(255, simA.adaptivePredict(pA.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		Parser pB = newStubParser(denseWithOverflow, Collections.<Token>singletonList(new CommonToken(TOK_B, "b")));
+		ParserATNSimulator simB = pB.getInterpreter();
+		assertEquals(300, simB.tryFastSll(pB.getInputStream(), 0));
+		assertEquals(300, simB.adaptivePredict(pB.getInputStream(), 0, ParserRuleContext.emptyContext()));
+		assertEquals(300, simB.adaptivePredict(pB.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		Parser pC = newStubParser(denseWithOverflow, Collections.<Token>singletonList(new CommonToken(TOK_C, "c")));
+		ParserATNSimulator simC = pC.getInterpreter();
+		assertEquals(0, simC.tryFastSll(pC.getInputStream(), 0));
+		try {
+			simC.adaptivePredict(pC.getInputStream(), 0, ParserRuleContext.emptyContext());
+			fail("Expected NoViableAltException for 3-arg adaptivePredict on dense 0xFF reject");
+		}
+		catch (NoViableAltException expected) {}
+		try {
+			simC.adaptivePredict(pC.getInputStream(), 0, ParserRuleContext.emptyContext(), false);
+			fail("Expected NoViableAltException for 4-arg adaptivePredict on dense 0xFF reject");
+		}
+		catch (NoViableAltException expected) {}
+
+		// 2. Null dense ll1Table + overflow 255 + precedence decision with overflow 255
+		ATN nullDenseAtn = buildTwoAltLl1Atn(false);
+		nullDenseAtn.ll1Table = null;
+		nullDenseAtn.learnLl1Alt(0, TOK_A, 255);
+		Parser pNullDense = newStubParser(nullDenseAtn, Collections.<Token>singletonList(new CommonToken(TOK_A, "a")));
+		assertEquals(255, pNullDense.getInterpreter().tryFastSll(pNullDense.getInputStream(), 0));
+		assertEquals(255, pNullDense.getInterpreter().adaptivePredict(
+			pNullDense.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		ATN prec255 = buildPrecOneAltAtn();
+		prec255.ll1Table = null;
+		prec255.learnLl1Alt(0, TOK_A, 255);
+		assertTrue(prec255.decisionToDFA[0].isPrecedenceDfa());
+		Parser pPrec255 = newStubParser(prec255, Collections.<Token>singletonList(new CommonToken(TOK_A, "a")));
+		assertEquals(255, pPrec255.getInterpreter().adaptivePredict(
+			pPrec255.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		// 3. Non-positive entries (0, -5) in LL1Table stay visible in ConcurrentMap view
+		//    but return INVALID_ALT_NUMBER from getLl1Overflow and fall back cleanly to valid ATN alts.
+		ATN nonPosAtn = buildTwoAltLl1Atn(false);
+		nonPosAtn.LL1Table.put((0 << 16) + TOK_A, Integer.valueOf(0));
+		nonPosAtn.LL1Table.put((0 << 16) + TOK_B, Integer.valueOf(-5));
+		assertEquals(Integer.valueOf(0), nonPosAtn.LL1Table.get((0 << 16) + TOK_A));
+		assertEquals(Integer.valueOf(-5), nonPosAtn.LL1Table.get((0 << 16) + TOK_B));
+		assertEquals(ATN.INVALID_ALT_NUMBER, nonPosAtn.getLl1Overflow(0, TOK_A));
+		assertEquals(ATN.INVALID_ALT_NUMBER, nonPosAtn.getLl1Overflow(0, TOK_B));
+
+		Parser pZero = newStubParser(nonPosAtn, Collections.<Token>singletonList(new CommonToken(TOK_A, "a")));
+		assertEquals(0, pZero.getInterpreter().tryFastSll(pZero.getInputStream(), 0));
+		assertEquals(1, pZero.getInterpreter().adaptivePredict(
+			pZero.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+
+		Parser pNeg = newStubParser(nonPosAtn, Collections.<Token>singletonList(new CommonToken(TOK_B, "b")));
+		assertEquals(2, pNeg.getInterpreter().adaptivePredict(
+			pNeg.getInputStream(), 0, ParserRuleContext.emptyContext()));
+
+		// Precedence DFA with non-positive overflow entry also falls back instead of returning negative alt
+		ATN precNonPos = buildPrecOneAltAtn();
+		assertTrue(precNonPos.decisionToDFA[0].isPrecedenceDfa());
+		precNonPos.LL1Table.put((0 << 16) + TOK_A, Integer.valueOf(-5));
+		Parser pPrecNeg = newStubParser(precNonPos, Collections.<Token>singletonList(new CommonToken(TOK_A, "a")));
+		assertEquals(0, pPrecNeg.getInterpreter().tryFastSll(pPrecNeg.getInputStream(), 0));
+		assertEquals(1, pPrecNeg.getInterpreter().adaptivePredict(
+			pPrecNeg.getInputStream(), 0, ParserRuleContext.emptyContext(), false));
+	}
+
+	private static ATN buildPrecOneAltAtn() {
+		ATN atn = new ATN(ATNType.PARSER, TOK_ID);
+		RuleStartState start = new RuleStartState();
+		start.ruleIndex = 0;
+		start.isPrecedenceRule = true;
+		RuleStopState stop = new RuleStopState();
+		stop.ruleIndex = 0;
+		start.stopState = stop;
+
+		StarLoopEntryState dec = new StarLoopEntryState();
+		dec.ruleIndex = 0;
+		dec.precedenceRuleDecision = true;
+		StarLoopbackState back = new StarLoopbackState();
+		back.ruleIndex = 0;
+		dec.loopBackState = back;
+		LoopEndState loopEnd = new LoopEndState();
+		loopEnd.ruleIndex = 0;
+		loopEnd.loopBackState = back;
+
+		BasicState alt1 = new BasicState();
+		alt1.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { start, stop, dec, back, loopEnd, alt1 }) {
+			atn.addState(st);
+		}
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+		atn.defineDecisionState(dec);
+
+		start.addTransition(new EpsilonTransition(dec));
+		dec.addTransition(new EpsilonTransition(alt1));
+		dec.addTransition(new EpsilonTransition(loopEnd));
+		alt1.addTransition(new AtomTransition(back, TOK_A));
+		back.addTransition(new EpsilonTransition(dec));
+		loopEnd.addTransition(new EpsilonTransition(stop));
+
+		for (ATNState s : atn.states) {
+			if (s != null) {
+				s.freezeOptimizedTransitions();
+			}
+		}
+		atn.freezeStatesSnapshot();
+		atn.ensureLl1Dense(atn.getNumberOfDecisions());
+		return atn;
 	}
 }

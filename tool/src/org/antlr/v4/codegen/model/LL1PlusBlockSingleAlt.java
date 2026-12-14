@@ -14,7 +14,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
-/** */
+/** Output model node for single-alternative one-or-more ({@code +}) LL(1) loops. */
 public class LL1PlusBlockSingleAlt extends LL1Loop {
 	public LL1PlusBlockSingleAlt(OutputModelFactory factory, GrammarAST plusRoot, List<CodeBlockForAlt> alts) {
 		super(factory, plusRoot, alts);

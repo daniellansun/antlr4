@@ -80,6 +80,13 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		return (int) clamped;
 	}
 
+	static boolean isCompactStringsSpecVersion(String specVersion) {
+		return !"1.8".equals(specVersion);
+	}
+
+	private static final boolean COMPACT_STRINGS_JVM =
+		isCompactStringsSpecVersion(System.getProperty("java.specification.version"));
+
 	/**
 	 * Direct {@link String} factory that wraps BMP strings (no high surrogates)
 	 * directly without copying into a {@code byte[]} or {@code char[]} buffer,
@@ -88,6 +95,38 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 * supplementary code point (high surrogate) is present.
 	 */
 	static CodePointCharStream fromString(String s, String sourceName) {
+		return COMPACT_STRINGS_JVM
+			? fromStringCompact(s, sourceName)
+			: fromStringJdk8Scan(s, sourceName);
+	}
+
+	/**
+	 * Package-private {@link String} factory ({@code <= 35 B} HotSpot
+	 * {@code MaxInlineSize}) dispatching between JDK 9+ C2 intrinsic
+	 * {@link String#codePointCount(int, int)} on Compact Strings and JDK 8
+	 * forward-strided scan.
+	 */
+	static CodePointCharStream fromString(String s, String sourceName, boolean useCompactStringFastPath) {
+		return useCompactStringFastPath
+			? fromStringCompact(s, sourceName)
+			: fromStringJdk8Scan(s, sourceName);
+	}
+
+	private static CodePointCharStream fromStringCompact(String s, String sourceName) {
+		final int len = s.length();
+		return s.codePointCount(0, len) == len
+			? new CodePointStringCharStream(0, len, sourceName, s)
+			: fromStringNonAscii(s, sourceName, len);
+	}
+
+	/**
+	 * JDK 8 BMP-string scan reading {@link String#length()} locally and using
+	 * forward 8-char affine striding ({@code 0} up to {@code len & ~7}) for
+	 * monotonic hardware prefetching while checking both high-surrogate prefix
+	 * bits ({@code (or & 0xD800) == 0xD800}) to skip secondary scans on BMP
+	 * non-ASCII inputs.
+	 */
+	static CodePointCharStream fromStringJdk8Scan(String s, String sourceName) {
 		final int len = s.length();
 		int or = 0;
 		int i = 0;
@@ -100,7 +139,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		for (; i < len; i++) {
 			or |= s.charAt(i);
 		}
-		if ((or & 0x8000) != 0) {
+		if ((or & 0xD800) == 0xD800) {
 			return fromStringNonAscii(s, sourceName, len);
 		}
 		return new CodePointStringCharStream(0, len, sourceName, s);
@@ -365,10 +404,22 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		@Override
 		Object getInternalStorage() {
 			final int len = size;
+			boolean nonLatin1 = false;
 			for (int i = 0; i < len; i++) {
-				if ((str.charAt(i) & 0xFF00) != 0) {
-					return str.toCharArray();
+				char c = str.charAt(i);
+				if ((c & 0xFC00) == 0xD800) {
+					int[] cp = new int[len];
+					for (int j = 0; j < len; j++) {
+						cp[j] = str.charAt(j);
+					}
+					return cp;
 				}
+				if ((c & 0xFF00) != 0) {
+					nonLatin1 = true;
+				}
+			}
+			if (nonLatin1) {
+				return str.toCharArray();
 			}
 			byte[] bytes = new byte[len];
 			for (int i = 0; i < len; i++) {

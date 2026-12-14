@@ -22,6 +22,7 @@ import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.LL1Analyzer;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
+import org.antlr.v4.runtime.atn.PredicateAllowListMatcher;
 import org.antlr.v4.runtime.atn.PredictionMode;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.atn.Transition;
@@ -245,9 +246,8 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"{ !!((((((((((((((((((((((true)))))))))))))))))))))) }?"
 		};
 
-		// Cross-module 1-to-1 parity check: verify JavaIdentifierScanner.isAllowListedPurePredicate
-		// agrees verbatim with runtime PredicateAllowListMatcher (observed via SLL->LL failover
-		// deduplication in ParserATNSimulator: 1 sempred eval iff allow-listed, 2 evals otherwise).
+		// Cross-module check: verify runtime PredicateAllowListMatcher agrees directly
+		// with SLL->LL failover deduplication in ParserATNSimulator (1 sempred eval iff allow-listed, 2 otherwise).
 		Grammar parityG = new Grammar(
 			"grammar ParityG;\n" +
 			"r0 : r1 A | r1 B ;\n" +
@@ -281,7 +281,7 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			String[] cases = expectedAllow ? allowed : rejected;
 			for (final String pred : cases) {
 				assertEquals("Tool allow-list mismatch for: " + pred,
-					expectedAllow, JavaIdentifierScanner.isAllowListedPurePredicate(pred));
+					expectedAllow, PredicateAllowListMatcher.isAllowListed(pred));
 
 				final int[] calls = new int[1];
 				CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(

@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing a labeled terminal token object. */
 public class TokenRef extends ActionChunk {
 	public String name;
 

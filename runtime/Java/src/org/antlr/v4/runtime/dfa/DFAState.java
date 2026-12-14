@@ -21,7 +21,6 @@ import org.antlr.v4.runtime.misc.Nullable;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /** A DFA state represents a set of possible ATN configurations.
@@ -52,8 +51,16 @@ public class DFAState {
 	/** Shared empty sentinel marking a context-sensitive state before any context symbol bit is set. */
 	private static final long[] EMPTY_CONTEXT_BITS = new long[0];
 
-	/** Shared zero-length sentinel for {@code fastEdges} so {@link #getTarget} omits null checks ({@code 32 B <= 35 B}). */
+	/** Shared zero-length sentinel for {@code fastEdges} and non-lexer {@code asciiEdges} so {@link #getTarget} and {@link #getLexerTarget} omit null checks ({@code <= 35 B}). */
 	private static final DFAState[] EMPTY_FAST_EDGES = new DFAState[0];
+
+	/** Shared 128-slot all-null sentinel for unpopulated lexer states ({@code minIndex == 0 && maxIndex > 0xFFFF}); never mutated. */
+	private static final DFAState[] EMPTY_ASCII_EDGES = new DFAState[128];
+
+	private static final byte FLAG_STATIC_LEXER_START = 1;
+	private static final byte FLAG_FAST_SKIP_ANY = 2;
+	private static final byte FLAG_FAST_SKIP_SPACE_TAB_ONLY = 4;
+	private static final long SPACE_TAB_MASK = (1L << ' ') | (1L << '\t');
 
 	/**
 	 * Accept kind: state is not an accept state.
@@ -96,26 +103,27 @@ public class DFAState {
 	 * {@code AtomicReferenceArray} indirection or {@code checkedByteOffset}
 	 * calls).
 	 *
-	 * <p>For lexer maps ({@code minEdgeIndex == 0 && maxIndex > 0xFFFF}), holds
-	 * the 128-slot ASCII table ({@code 0..127}). For parser {@link ArrayEdgeMap}
-	 * states ({@code minEdgeIndex} in {@code [-1, 0]} and
-	 * {@code maxIndex <= 0xFFFF}) and direct-indexed parser {@link HashEdgeMap}
-	 * states ({@code minEdgeIndex == 0 && maxIndex <= 0xFFFF}, e.g. precedence
-	 * {@link DFA#s0}), aliases the backing {@code DFAState[]} table directly with
-	 * zero duplication. Sparse states leave this at {@link #EMPTY_FAST_EDGES}.</p>
+	 * <p>For parser {@link ArrayEdgeMap} states ({@code minEdgeIndex} in
+	 * {@code [-1, 0]} and {@code maxIndex <= 0xFFFF}) and direct-indexed parser
+	 * {@link HashEdgeMap} states ({@code minEdgeIndex == 0 && maxIndex <= 0xFFFF},
+	 * e.g. precedence {@link DFA#s0}), aliases or mirrors the backing
+	 * {@code DFAState[]} table directly. Sparse states leave this at
+	 * {@link #EMPTY_FAST_EDGES}.</p>
 	 */
 	@NotNull
 	private volatile DFAState[] fastEdges = EMPTY_FAST_EDGES;
 
 	/**
-	 * Dedicated 128-slot ASCII lexer edge table ({@code 0..127}), non-null
-	 * solely for lexer states with {@code minEdgeIndex == 0 && maxIndex > 0xFFFF}.
-	 * Shares the underlying {@code DFAState[128]} array with {@link #fastEdges}
-	 * (zero extra array allocation), allowing {@link #getLexerTarget(int)} to
-	 * stay at 26 bytes with a single field load and no
-	 * {@code minEdgeIndex}/{@code arraylength} check.
+	 * Dedicated 128-slot ASCII lexer edge table ({@code 0..127}) for lexer
+	 * states with {@code minEdgeIndex == 0 && maxIndex > 0xFFFF} (initialized
+	 * to {@link #EMPTY_ASCII_EDGES} of length 128 until the first ASCII edge
+	 * allocates a per-state copy-on-write array), or {@link #EMPTY_FAST_EDGES}
+	 * (length 0) on non-lexer / shifted states. Initializing lexer states to a
+	 * 128-slot array keeps 100% of ASCII lookups inside {@link #getLexerTarget}
+	 * ({@code 25 B <= 35 B}) without ever falling out to
+	 * {@link #getLexerTargetNonAscii(int)} on an unpopulated ASCII slot.
 	 */
-	@Nullable
+	@NotNull
 	private volatile DFAState[] asciiEdges;
 
 	/**
@@ -222,11 +230,13 @@ public class DFAState {
 	private boolean singleSkipAccept;
 
 	/**
-	 * {@code true} iff this state was published as a static non-predicated lexer
-	 * mode start state ({@link DFA#s0}). Volatile for safe lock-free publication
-	 * after {@code addDFAState}.
+	 * Bit-packed flags for static non-predicated lexer mode start states
+	 * ({@link DFA#s0}): {@link #FLAG_STATIC_LEXER_START},
+	 * {@link #FLAG_FAST_SKIP_ANY}, and {@link #FLAG_FAST_SKIP_SPACE_TAB_ONLY}.
+	 * Volatile for safe lock-free publication in a single 1-byte field slot
+	 * (zero JOL footprint change).
 	 */
-	private volatile boolean staticLexerStart;
+	private volatile byte staticLexerStartFlags;
 
 	/**
 	 * Cached prediction alternative when this state is an unconflicted accept
@@ -336,9 +346,12 @@ public class DFAState {
 	 */
 	public DFAState(@NotNull EmptyEdgeMap<DFAState> emptyEdges, @NotNull EmptyEdgeMap<DFAState> emptyContextEdges, @NotNull ATNConfigSet configs) {
 		this.configs = configs;
-		this.edges = emptyEdges;
+		this.edges = emptyEdges.asDfaBacked();
 		this.minEdgeIndex = emptyEdges.minIndex;
-		this.contextEdges = emptyContextEdges;
+		this.contextEdges = emptyContextEdges.asDfaBacked();
+		this.asciiEdges = (emptyEdges.minIndex == 0 && emptyEdges.maxIndex > 0xFFFF)
+			? EMPTY_ASCII_EDGES
+			: EMPTY_FAST_EDGES;
 	}
 
 	public final boolean isContextSensitive() {
@@ -496,7 +509,7 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final boolean isStaticLexerStart() {
-		return staticLexerStart;
+		return (staticLexerStartFlags & FLAG_STATIC_LEXER_START) != 0;
 	}
 
 	/**
@@ -506,9 +519,43 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final void markStaticLexerStart() {
-		if (!staticLexerStart) {
-			staticLexerStart = true;
+		byte cur = staticLexerStartFlags;
+		if ((cur & FLAG_STATIC_LEXER_START) == 0) {
+			staticLexerStartFlags = (byte) (cur | FLAG_STATIC_LEXER_START);
 		}
+	}
+
+	/**
+	 * Returns {@code true} if this lexer mode start state has statically proven
+	 * single-skip fast-skip eligibility exclusively for horizontal ASCII space
+	 * and tab ({@code ' '} and {@code '\t'}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean hasFastSkipSpaceTabOnly() {
+		return (staticLexerStartFlags & FLAG_FAST_SKIP_SPACE_TAB_ONLY) != 0;
+	}
+
+	/**
+	 * Returns {@code true} if this lexer mode start state has statically proven
+	 * single-skip fast-skip eligibility for a non-empty low-ASCII bitmask
+	 * other than {@code {' ', '\t'}} (such as multi-line {@code '\n'} skipping).
+	 *
+	 * @since 4.13.2.21
+	 */
+	public final boolean hasFastSkipAny() {
+		return (staticLexerStartFlags & FLAG_FAST_SKIP_ANY) != 0;
+	}
+
+	void syncFastSkipFlags(long fastSkipLo, boolean crFree) {
+		int flags = staticLexerStartFlags & FLAG_STATIC_LEXER_START;
+		if (crFree && fastSkipLo == SPACE_TAB_MASK) {
+			flags |= FLAG_FAST_SKIP_SPACE_TAB_ONLY;
+		}
+		else if (fastSkipLo != 0L) {
+			flags |= FLAG_FAST_SKIP_ANY;
+		}
+		staticLexerStartFlags = (byte) flags;
 	}
 
 	public final int getPrediction() {
@@ -540,7 +587,7 @@ public class DFAState {
 	private DFAState lookupEdge(int symbol) {
 		AbstractEdgeMap<DFAState> map = edges;
 		if (map instanceof SingletonEdgeMap) {
-			return ((SingletonEdgeMap<DFAState>) map).get(symbol);
+			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
 		}
 		return lookupEdgeHashOrSlow(map, symbol);
 	}
@@ -548,7 +595,7 @@ public class DFAState {
 	@SuppressWarnings("unchecked")
 	private static DFAState lookupEdge(AbstractEdgeMap<DFAState> map, int symbol) {
 		if (map instanceof SingletonEdgeMap) {
-			return ((SingletonEdgeMap<DFAState>) map).get(symbol);
+			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
 		}
 		return lookupEdgeHashOrSlow(map, symbol);
 	}
@@ -563,15 +610,16 @@ public class DFAState {
 
 	/**
 	 * Lexer edge lookup. Lexer states ({@code minEdgeIndex == 0 && maxIndex > 0xFFFF})
-	 * hit the dedicated 128-slot {@code asciiEdges} table with one volatile load
-	 * and zero {@code minEdgeIndex}/{@code arraylength} checks (26 bytes, strictly
-	 * under HotSpot's {@code MaxInlineSize} = 35 bytes). Shifted wide ranges and
-	 * parser states leave {@code asciiEdges == null} and fall through to
-	 * {@link #getLexerTargetNonAscii(int)}.
+	 * hit the dedicated 128-slot {@code asciiEdges} table ({@link #EMPTY_ASCII_EDGES}
+	 * when unpopulated, or per-state {@code DFAState[128]}) with one volatile
+	 * load and a single fused unsigned bounds check (25 bytes, strictly under
+	 * HotSpot's {@code MaxInlineSize} = 35 bytes). Shifted wide ranges and
+	 * parser states hold {@link #EMPTY_FAST_EDGES} (length 0) and fall through
+	 * to {@link #getLexerTargetNonAscii(int)}.
 	 */
 	public final DFAState getLexerTarget(int symbol) {
 		DFAState[] ascii = asciiEdges;
-		if (ascii != null && (symbol & ~0x7F) == 0) {
+		if (symbol >= 0 && symbol < ascii.length) {
 			return ascii[symbol];
 		}
 		return getLexerTargetNonAscii(symbol);
@@ -588,6 +636,19 @@ public class DFAState {
 	@NotNull
 	public final AsciiSelfLoopSnapshot getAsciiSelfLoopSnapshot() {
 		return asciiSelfSnapshot;
+	}
+
+	/**
+	 * Returns the current {@link AsciiSelfLoopSnapshot} iff at least one
+	 * materialized ASCII self-loop bit is set, or {@code null} otherwise
+	 * (pointer-short-circuiting {@link AsciiSelfLoopSnapshot#EMPTY}).
+	 *
+	 * @since 4.13.2.21
+	 */
+	@Nullable
+	public final AsciiSelfLoopSnapshot getActiveAsciiSelfLoopSnapshot() {
+		AsciiSelfLoopSnapshot snap = asciiSelfSnapshot;
+		return (snap != AsciiSelfLoopSnapshot.EMPTY && (snap.lo | snap.hi) != 0L) ? snap : null;
 	}
 
 	/**
@@ -718,9 +779,7 @@ public class DFAState {
 						}
 					}
 					else {
-						DFAState[] curAscii = asciiEdges;
-						if (curAscii != null && curAscii[symbol] == target
-							&& isAsciiSelfSnapshotConsistent(symbol, target)) {
+						if (asciiEdges[symbol] == target && isAsciiSelfSnapshotConsistent(symbol, target)) {
 							return;
 						}
 					}
@@ -786,8 +845,8 @@ public class DFAState {
 							: new AsciiSelfLoopSnapshot(newLo, newHi, newSealed, curSnap.staticLo, curSnap.staticHi);
 					}
 					DFAState[] prev = asciiEdges;
-					if (prev != null ? prev[symbol] != target : target != null) {
-						DFAState[] nextAscii = prev != null ? prev.clone() : new DFAState[128];
+					if (prev[symbol] != target) {
+						DFAState[] nextAscii = prev == EMPTY_ASCII_EDGES ? new DFAState[128] : prev.clone();
 						nextAscii[symbol] = target;
 						// Copy-on-write volatile publication guarantees happens-before
 						// for target's fields on all architectures (including ARM64/POWER).
@@ -845,8 +904,11 @@ public class DFAState {
 
 	@SuppressWarnings("unchecked")
 	private static DFAState[] directDfaTableOf(AbstractEdgeMap<DFAState> edgeMap) {
-		if (edgeMap.getClass() == HashEdgeMap.class && edgeMap.minIndex == 0) {
-			return ((HashEdgeMap<DFAState>) edgeMap).directDfaTable();
+		if (edgeMap instanceof HashEdgeMap && edgeMap.minIndex == 0) {
+			HashEdgeMap<DFAState> hm = (HashEdgeMap<DFAState>) edgeMap;
+			if (hm.isDirectIndex()) {
+				return hm.directDfaTable();
+			}
 		}
 		return null;
 	}

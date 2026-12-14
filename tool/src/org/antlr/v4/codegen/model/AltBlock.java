@@ -12,6 +12,10 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
+/**
+ * Code-generation output model node representing an alternative choice block
+ * {@code (alt1 | alt2 | ...)}.
+ */
 public class AltBlock extends Choice {
 //	@ModelElement public ThrowNoViableAlt error;
 

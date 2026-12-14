@@ -9,7 +9,7 @@ package org.antlr.v4.codegen.model;
 import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.codegen.model.decl.Decl;
 
-/** */
+/** Output model operation appending a matched token or rule context to a list label. */
 public class AddToLabelList extends SrcOp {
 	public Decl label;
 	public String listName;

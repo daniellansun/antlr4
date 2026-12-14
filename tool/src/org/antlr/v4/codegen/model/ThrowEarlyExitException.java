@@ -10,7 +10,7 @@ import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ast.GrammarAST;
 
-/** */
+/** Output model statement throwing an {@link org.antlr.v4.runtime.FailedPredicateException} or early-exit error for zero iterations. */
 public class ThrowEarlyExitException extends ThrowRecognitionException {
 	public ThrowEarlyExitException(OutputModelFactory factory, GrammarAST ast, IntervalSet expecting) {
 		super(factory, ast, expecting);

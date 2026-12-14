@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Action chunk referencing the column position ({@code pos}) of a labeled token. */
 public class TokenPropertyRef_pos extends TokenPropertyRef {
 	public TokenPropertyRef_pos(StructDecl ctx, String label) {
 		super(ctx, label);

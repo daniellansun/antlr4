@@ -8,7 +8,7 @@ package org.antlr.v4.codegen.model.chunk;
 
 import org.antlr.v4.codegen.model.decl.StructDecl;
 
-/** */
+/** Output action chunk holding literal untranslated source text. */
 public class ActionText extends ActionChunk {
 	public String text;
 

@@ -16,6 +16,10 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
+/**
+ * Computes LL(1) lookahead token sets over ANTLR ATNs, supporting selectable
+ * predicate handling policies ({@link PredicatePolicy}).
+ */
 public class LL1Analyzer {
 	/** Special value added to the lookahead sets to indicate that we hit
 	 *  a predicate during analysis if {@code seeThruPreds==false}.

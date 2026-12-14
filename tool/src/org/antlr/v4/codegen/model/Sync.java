@@ -10,7 +10,7 @@ import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ast.GrammarAST;
 
-/** */
+/** Output model operation emitting an error-recovery {@code sync} check at a loop or decision boundary. */
 public class Sync extends SrcOp {
 	public int decision;
 //	public BitSetDecl expecting;

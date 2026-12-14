@@ -146,6 +146,27 @@ abstract class OpenTableBase {
 			&& (long) usedCount * SPARSE_CLEAR_CAPACITY_FACTOR < capacity;
 	}
 
+	/**
+	 * Returns {@code true} when tracked-slot count satisfies
+	 * {@code usedCount * factor <= capacity} for custom sparse-clear density ratios.
+	 */
+	final boolean canSparseClearFactor(int capacity, int factor) {
+		return usedCount >= 0 && (long) usedCount * factor <= capacity;
+	}
+
+	/**
+	 * Advances a 32-bit generation stamp for stamped open-addressed tables,
+	 * bulk-zeroing {@code stamps} and wrapping to {@code 1} on 32-bit overflow.
+	 */
+	static int nextStamp(int currentStamp, int[] stamps) {
+		int next = currentStamp + 1;
+		if (next == 0) {
+			Arrays.fill(stamps, 0);
+			return 1;
+		}
+		return next;
+	}
+
 	/** Returns {@code true} when a dense clear should shrink an oversized backing array. */
 	final boolean shouldShrinkOnDenseClear(int capacity, int maxRetained) {
 		return capacity > maxRetained;

@@ -103,7 +103,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * This method is called to leave error recovery mode after recovering from
 	 * a recognition exception.
 	 *
-	 * @param recognizer
+	 * @param recognizer the parser instance
 	 */
 	protected void endErrorCondition(@NotNull Parser recognizer) {
 		errorRecoveryMode = false;
