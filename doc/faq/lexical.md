@@ -2,9 +2,9 @@
 
 ## How can I parse non-ASCII text and use characters in token rules?
 
-ANTLR 4 supports the full Unicode code-point range (`U+0000..U+10FFFF`), `\uXXXX` / `\u{XXXXXX}` escapes, and `\p{...}` / `\P{...}` Unicode properties (generated from ICU4J `58.3` / Unicode 9.0 in this fork). See [Lexers and Unicode Text](../unicode.md), [Lexer Rules](../lexer-rules.md#lexer-rule-elements), and [this Stack Overflow discussion](https://stackoverflow.com/questions/28126507/antlr4-using-non-ascii-characters-in-token-rules/28129510#28129510).
+ANTLR 4 supports the full Unicode code-point range (`U+0000..U+10FFFF`), `\uXXXX` / `\u{XXXXXX}` escapes, and `\p{...}` / `\P{...}` Unicode properties (generated at build time from **Unicode 9.0** via ICU4J `58.3` in this fork and ICU4J `58.2` in `com.tunnelvisionlabs:4.9.0`, vs. **Unicode 15.0** via ICU4J `72.1` in `org.antlr:4.13.2`). See [Lexers and Unicode Text](../unicode.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Lexer Rules](../lexer-rules.md#lexer-rule-elements), and [this Stack Overflow discussion](https://stackoverflow.com/questions/28126507/antlr4-using-non-ascii-characters-in-token-rules/28129510#28129510).
 
-Always construct input streams using `CharStreams` (`fromString`, `fromFileName`, `fromFile`, `fromStream`, `fromReader`, `fromChannel`) rather than `@Deprecated` `ANTLRInputStream` / `ANTLRFileStream` (which are limited to 16-bit BMP characters). In this fork, `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (using a JDK 9+ Compact Strings fast path where HotSpot C2 inlines `String.codePointCount(0, len)` to an O(1) `LATIN1` coder check) and upgrades to 32-bit storage only when supplementary code points are present; see [optimized-fork.md](../optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
+Always construct input streams using `CharStreams` (`fromString`, `fromFileName`, `fromFile`, `fromStream`, `fromReader`, `fromChannel`) rather than `@Deprecated` `ANTLRInputStream` / `ANTLRFileStream` (which are limited to 16-bit BMP characters). In this fork, `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—O(1) for Latin-1 strings, O(N) for non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic—or an 8-char strided scan on JDK 8) and upgrades to 32-bit storage only when supplementary code points are present; see [optimized-fork.md](../optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
 
 ---
 
@@ -12,37 +12,59 @@ Always construct input streams using `CharStreams` (`fromString`, `fromFileName`
 
 In most applications it is cleaner, faster, and target-independent to keep the raw literal token text in the lexer and unescape it later in a listener, visitor, or AST builder.
 
-If you do need to unescape inside the lexer, accumulate into a lexer member `StringBuilder` using `@lexer::members` (in a combined grammar, bare `@members` is copied into both the parser and the implicit lexer; in a standalone `lexer grammar`, bare `@members` is equivalent) and `appendCodePoint` (to avoid truncating supplementary code points `> U+FFFF`):
+If you do need to unescape inside the lexer, perform the unescaping in a **single end-of-rule action** using `setText(unescape(getText()))` (in a combined grammar, use `@lexer::members`; in a standalone `lexer grammar`, bare `@members` is equivalent):
 
 ```antlr
 lexer grammar FooLexer;
 
 @lexer::members { // or bare @members in a standalone lexer grammar
-    private final StringBuilder buf = new StringBuilder();
+    private static String unescape(String raw) {
+        StringBuilder buf = new StringBuilder(raw.length());
+        for (int i = 1, end = raw.length() - 1; i < end; i++) {
+            char c = raw.charAt(i);
+            if (c == '\\' && i + 1 < end) {
+                char next = raw.charAt(++i);
+                switch (next) {
+                    case 'r':  buf.append('\r'); break;
+                    case 'n':  buf.append('\n'); break;
+                    case 't':  buf.append('\t'); break;
+                    case '\\': buf.append('\\'); break;
+                    case '"':  buf.append('"');  break;
+                    default:   buf.append(next); break;
+                }
+            } else {
+                buf.append(c);
+            }
+        }
+        return buf.toString();
+    }
 }
 
-STR : '"'
-      ( '\\'
-        ( 'r'  { buf.append('\r'); }
-        | 'n'  { buf.append('\n'); }
-        | 't'  { buf.append('\t'); }
-        | '\\' { buf.append('\\'); }
-        | '"'  { buf.append('"'); }
-        )
-      | ~('\\' | '"') { buf.appendCodePoint(_input.LA(-1)); }
-      )*
-      '"'
-      { setText(buf.toString()); buf.setLength(0); }
+STR : '"' ( '\\' [rnt\\"] | ~[\\"] )* '"'
+      { setText(unescape(getText())); }
     ;
 ```
 
+> **Performance warning — never place custom `{ ... }` actions inside a lexer `(...)*` / `(...)+` loop:** Placing `{ buf.append(...); }` inside a repeated lexer subrule creates a position-indexed `LexerIndexedCustomAction` at every matched character offset. That prevents static lexer DFA cycle closure—causing **O(L²) lexer DFA state explosion** on long string literals, forcing `LexerActionExecutor.MODE_SLOW`, and disabling `AsciiSelfLoopSnapshot` fast scanning. Always keep custom `{ ... }` lexer actions at the end of the rule.
+>
 > **Note on interpreters:** Custom `{ ... }` lexer actions do **not** run in `LexerInterpreter` (though built-in lexer commands such as `-> skip`, `-> channel(...)`, `-> mode(...)`, and `-> type(...)` do run). By contrast, `XPath` uses its own internal `XPathLexer` and `ParseTreePatternMatcher` uses the compiled `Lexer` you pass to it. See [interpreters.md](../interpreters.md) and [antlr/antlr4#483](https://github.com/antlr/antlr4/issues/483#issuecomment-37326067).
+
+---
+
+## How do I do case-insensitive lexing (and why did `options { caseInsensitive=true; }` emit Warning 83)?
+
+`org.antlr:4.13.2` (since upstream ANTLR 4.10) supports `options { caseInsensitive = true; }` at the grammar and lexer-rule levels, but that option is **not** implemented in `me.sunlan:4.13.2.22` or `com.tunnelvisionlabs:4.9.0` (using it emits `warning(83): unsupported option 'caseInsensitive'`).
+
+Instead, use one of the two supported strategies in [Case-Insensitive Lexing](../case-insensitive-lexing.md):
+
+1. **Recommended (full speed):** Define reusable ASCII character-set fragments (`fragment A : [aA] ; ...`) and spell keywords with them (`K_UPDATE : U P D A T E ;`). This keeps lexing 100% on `CodePointLexerRunner`, `AsciiSelfLoopSnapshot`, and direct packed `TokenList` emission.
+2. **Custom `UnicodeCharStream` wrapper:** Wrap your input stream with [`doc/resources/CaseChangingCharStream.java`](../resources/CaseChangingCharStream.java) (note that custom stream wrappers bypass `CodePointLexerRunner` and direct packed `TokenList` emission).
 
 ---
 
 ## Why are my keywords treated as identifiers?
 
-Keywords such as `def` or `int` also match a generic `ID` rule. ANTLR resolves equal-length lexical ambiguities in favor of the rule defined **first** in the grammar, so place keyword rules (and string literals) **before** `ID`:
+Keywords such as `def` or `int` also match a generic `ID` rule. ANTLR resolves equal-length lexical ambiguities in favor of the rule defined **first** in the grammar, so place explicit keyword rules **before** `ID` (implicit string literals written directly inside parser rules, such as `'int'` below, are automatically synthesized *ahead* of explicit lexer rules and therefore also take precedence over `ID`):
 
 ```antlr
 grammar T;
@@ -70,7 +92,7 @@ the lexer discards matched whitespace completely, so neither `CommonTokenStream`
 WS : [ \t\r\n\u000C]+ -> channel(HIDDEN) ;
 ```
 
-> **Fork performance note:** With `-> channel(HIDDEN)`, this fork's dual-mode chunked `TokenList` stores uninspected hidden tokens in compact 16 B/token metadata pairs (plus a lazily allocated `byte[256]` delta index per 256-slot chunk) and materializes `CommonToken` objects lazily on demand—substantially lowering allocation on both JDK 8 and JDK 25 (though dense hidden-token runs can show a minor throughput trade-off across HotSpot versions such as JDK 8 vs. JDK 25). Callers that parse a `channel(HIDDEN)` grammar without ever inspecting hidden tokens can call `tokens.setDiscardOffChannelTokens(true)` on `CommonTokenStream` to discard off-channel tokens at the lexer frontier with zero retention overhead; see [optimized-fork.md](../optimized-fork.md#dual-mode-chunked-tokenlist-unified-tokenstreamcursor-and-opt-in-off-channel-discarding).
+> **Fork performance note:** With `-> channel(HIDDEN)`, this fork's dual-mode chunked `TokenList` stores uninspected hidden tokens in compact 16 B/token metadata pairs (plus a lazily allocated `byte[256]` delta index per 256-slot chunk) and materializes 48 B `CommonToken` objects lazily on demand—delivering **1.49× faster** lexing and **1.58× faster** full parsing than `org.antlr:4.13.2` (**1.83×** and **2.62×** vs. `com.tunnelvisionlabs:4.9.0`) with **−78.0%** and **−45.2%** lower heap allocation on the full 17,689-file JDK 8 `src.zip` corpus (OpenJDK 8). Callers that parse a `channel(HIDDEN)` grammar without ever inspecting hidden tokens can additionally call `tokens.setDiscardOffChannelTokens(true)` on `CommonTokenStream` (before lexing/pre-fetching starts) to discard off-channel tokens at the lexer frontier (reaching **1.75×** vs. `org.antlr:4.13.2`, **2.91×** vs. `com.tunnelvisionlabs:4.9.0`, and **−49.5%** allocation on full JDK 8 parsing); see [antlr4-three-way-comparison.md](../antlr4-three-way-comparison.md) and [optimized-fork.md](../optimized-fork.md#dual-mode-chunked-tokenlist-unified-tokenstreamcursor-and-opt-in-off-channel-discarding).
 
 ---
 

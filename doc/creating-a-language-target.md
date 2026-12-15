@@ -19,7 +19,7 @@ When invoked with `-Dlanguage=<X>` (or `options { language=<X>; }`), `org.antlr.
 
 ### 1. Subclass `org.antlr.v4.codegen.Target`
 
-Create `org.antlr.v4.codegen.target.<X>Target extends Target` implementing the **4 required abstract methods** in [`Target.java`](../tool/src/org/antlr/v4/codegen/Target.java):
+Create `org.antlr.v4.codegen.target.<X>Target extends Target` (invoking `super(gen, "<X>")` from `public <X>Target(CodeGenerator gen)`) and implement the **4 required abstract methods** in [`Target.java`](../tool/src/org/antlr/v4/codegen/Target.java):
 
 * `appendUnicodeEscapedCodePoint(int codePoint, StringBuilder sb)`
 * `getTargetStringLiteralFromANTLRStringLiteral(CodeGenerator generator, String literal, boolean addQuotes)`
@@ -29,7 +29,7 @@ Create `org.antlr.v4.codegen.target.<X>Target extends Target` implementing the *
 Override standard target hooks as appropriate for language *X*:
 * `getSerializedATNSegmentLimit()` — maximum literal length per serialized ATN chunk
 * `getInlineTestSetWordSize()` — bit-width for inline token-set bitmask tests (e.g., `64` for `long`)
-* `wantsBaseListener()`, `wantsBaseVisitor()`, `supportsOverloadedMethods()`, and `needsHeader()` (when `true`, `CodeGenPipeline` also renders `*Header` templates such as `ParserFileHeader` / `LexerFileHeader`)
+* `wantsBaseListener()`, `wantsBaseVisitor()`, `supportsOverloadedMethods()`, and `needsHeader()` — when `needsHeader()` returns `true`, `CodeGenPipeline` also renders `*Header` templates (`ParserFileHeader`, `LexerFileHeader`, `ListenerFileHeader`, `VisitorFileHeader`, and `BaseListenerFileHeader`/`BaseVisitorFileHeader`). **Important:** the default `Target.get*FileName(boolean header)` methods ignore the `header` flag, so any target enabling `needsHeader()` **must** override all five `get*FileName(boolean)` methods (`getRecognizerFileName`, `getListenerFileName`, `getBaseListenerFileName`, `getVisitorFileName`, `getBaseVisitorFileName`) to return distinct header vs. implementation filenames (otherwise generated sources silently overwrite the headers).
 
 #### Opt-In Java Codegen Flags (Safe by Default for New Targets)
 
@@ -52,7 +52,7 @@ Provide a runtime library implementing the ANTLR 4 ATN/DFA simulation, streams, 
 
 Rather than writing runtime tests from scratch, reuse the language-agnostic `.stg` test definitions published by this repository:
 
-1. Depend on `me.sunlan:runtime-testsuite` and configure `me.sunlan:antlr4-testgen-maven-plugin` (`antlr4.testgen` goal, bound to `generate-test-sources`) in your target's build, pointing `<runtimeTemplates>` at your target's `<X>.test.stg`.
+1. Configure `me.sunlan:antlr4-testgen-maven-plugin` (`antlr4.testgen` goal, bound to `generate-test-sources`; the plugin already declares `me.sunlan:runtime-testsuite` as a dependency) in your target's build, pointing `<runtimeTemplates>` at your target's `<X>.test.stg`.
 2. Author `<X>.test.stg` (modeled on [`tool/test/org/antlr/v4/test/runtime/java/Java.test.stg`](../tool/test/org/antlr/v4/test/runtime/java/Java.test.stg)) mapping language-neutral test primitives (such as `writeln`, `write`, `InitIntMember`, `TestFile`, and `IgnoredTests`) to language *X*.
 3. Provide the JUnit base runner class referenced by `<X>.test.stg` to compile and execute each generated grammar test against your runtime.
 

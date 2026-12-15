@@ -14,16 +14,24 @@
 
 This repository (`daniellansun/antlr4`, default branch `opt`, Maven group `me.sunlan`) is an actively maintained continuation and extension of the **optimized fork of ANTLR 4** originally created by Sam Harwell at Tunnel Vision Laboratories, LLC. Publishing **Java 8+** bytecode (classfile major `52`, verified on OpenJDK 8 and OpenJDK 25), it is engineered for high-throughput, low-allocation, production-scale JVM recognizers—most notably Apache Groovy's Parrot parser.
 
-### Why This Fork? (Highlights & Verified Impact)
+### Why This Fork? (Three-Way Comparison vs. `org.antlr:4.13.2` & `com.tunnelvisionlabs:4.9.0`)
 
-| Dimension | Measured Result (`4.13.2.22`) | Engineering Foundation |
-| --- | --- | --- |
-| **End-to-End Throughput** | **~3.36×–3.43×** estimated cumulative speedup over `4.13.2.19` across Apache Groovy corpora (`2.257×` in `4.13.2.20` on 70 files / 6 vCPUs 4T; `1.3004×` in `4.13.2.21` and two-wave `1.1083×` + `1.0322×` = `~1.144×` mean / `~1.166×` median in `4.13.2.22` on **13,793** files / 2 vCPUs 2T); **459.87×** median (`454.08×` mean) faster `CharStreams.fromString` on OpenJDK 25 for LATIN1/ASCII JMH (`1.8914×` all-10 / `1.0287×` 9 non-`charStreams` JMH geomean) | Lock-free LL(1) & cursorless warm SLL prediction, atomic ASCII lexer self-loops, HotSpot C2-inlined `String.codePointCount` `LATIN1` fast path on JDK 9+ Compact Strings, HotSpot C2 `<= 35 B` inlining discipline |
-| **Heap Allocation & GC** | Cold DFA build down **−40.79%** (`4.13.2.21`) plus **−15.54%** (`4.13.2.22`); full-context LL(\*) down **−38.60%** + **−24.23%**; error recovery down **−38.36%** + **−24.12%**; heavy `channel(HIDDEN)` Java corpora down **−9.44% – −12.82%** | 24 B `ATNConfig`, 24 B inline `SmallChildList` + `LazyTerminalChildList`, dual-mode 256-slot chunked `TokenList` + `TokenStreamCursor`, zero-copy BMP `CodePointStringCharStream`, `OpenTableBase` sparse clearing |
-| **Leaner Generated Java** | `GroovyParser.java` shrank **41.62%** across `4.13.2.21`–`4.13.2.22` (`16,861 → 9,843` lines); oversized methods `> 325 B` fell from **22 → 15** on the same `apache/groovy` grammar (after `48 → 21` in `4.13.2.20` on an earlier grammar) | **17** Java-only opt-in `Target.supports*` flags factored into `JavaOutputModelOptimizer` (pluggable non-Java targets untouched) |
-| **Research-Grounded ALL(\*)** | Grounded in the OOPSLA 2014 ALL(\*) paper plus 7 post-2014 parsing papers (8 archived in [doc/papers/](doc/papers/)) | Sound static LL(1) under-/over-approximation, CoStar-style closure cycle termination, allow-listed predicate memoization, opt-in `MSLLParserInterpreter` (`TestRig -msll`), `ResilientErrorStrategy`, `PureSemanticSpec<V>` |
-| **Drop-In Compatibility** | **218/218** runtime + **400/400** tool public/protected ABI parity vs. `4.13.2.21`; **0** HPPC API leaks | Java 8+ bytecode; minimized HPPC `0.9.1` relocated internally (`org.antlr.v4.runtime.shaded.*`) with zero transitive HPPC dependency |
-| **Verification & Coverage** | **3,086** ANTLR 4 reactor tests (`15` pre-existing headless/env skips); **10,516/10,516** `daniellansun/groovy-parser` (OpenJDK 8); **29,781** `apache/groovy` tests across **2,546** suites (OpenJDK 25: `29,391` passed, `390` env skipped, **0 failures, 0 errors**) | **98.14%** `runtime/Java` and **96.44%** `tool` line coverage (**99.15%** lines / **97.79%** branches on the `4.13.2.22` diff), 100% SHA-256 bit-identical parse trees on 13,793 Groovy files |
+Across 9 isolated-JVM, Latin-square OpenJDK 8 benchmarks parsing the unmodified JDK 8 `src.zip` corpus (17,689 `.java` files, 181.37 MiB) with identical unmodified upstream Java 8 grammars (`Java8LR` and JLS SE 8 `Java8Spec`, verified 100% SHA-256 bit-identical on token streams and parse trees), `me.sunlan:4.13.2.22` outperforms both `org.antlr:4.13.2` (official upstream) and `com.tunnelvisionlabs:4.9.0` (`tvl`, the original optimized fork):
+
+| Dimension | `org.antlr:4.13.2` | `com.tunnelvisionlabs:4.9.0` (`tvl`) | **`me.sunlan:4.13.2.22`** |
+| --- | --- | --- | --- |
+| **9-Scenario Geomean Speed / Heap Alloc** | `1.00×` / `1.00×` (baseline) | `0.91×` / `1.31×` (+31.2%) | **`1.97×` / −70.1%** vs. `org.antlr` · **`2.17×` / −77.2%** vs. `tvl` (`28/29` & `29/29` round wins; per-JVM `1.92×` / `2.09×`) |
+| **Full JDK 8 Lexing (17,689 files, Warm)** | `3,779.9 ms` (`47.98 MiB/s`) / `2,015.5 MiB` | `4,645.2 ms` (`0.81×`) / `2,012.8 MiB` | **`2,536.6 ms` (`1.49×`, `71.50 MiB/s`) / `443.3 MiB` (−78.0%)**, `0.0 ms` median GC |
+| **Full JDK 8 Two-Stage Parse (17,689 files, Warm)** | `10,778.6 ms` / `4,912.2 MiB` · DFA `213.56 MiB` | `17,913.1 ms` (`0.60×`) / `8,622.9 MiB` · DFA `119.13 MiB` | **`6,826.4 ms` (`1.58×`) / `2,691.3 MiB` (−45.2%) · DFA `108.51 MiB` (−49.2%)** *(opt-in `discardOffChannel`: `1.75×`)* |
+| **Default `PredictionMode.LL` (`java/`, Warm)** | `10,935.6 ms` / `5,214.1 MiB` | `16,795.8 ms` (`0.65×`) / `10,030.9 MiB` | **`4,709.5 ms` (`2.32×` pooled / `1.78×` steady-state pass vs. `org.antlr`, `3.57×` vs. `tvl`) / `843.3 MiB` (−83.8%)** |
+| **Parse + 100% `ParseTreeWalker` (`java/`, Warm)** | `2,261.7 ms` / `627.7 MiB` (recursive walker) | `3,319.2 ms` (`0.68×`) / `1,084.7 MiB` (iterative) | **`2,047.1 ms` (`1.10×`, `1.62×` vs. `tvl`) / `377.2 MiB` (−39.9%)**, stack-safe iterative |
+| **Cold-Start Parse (`java/`, 0 Warmup)** | `5,988.1 ms` / `1,740.3 MiB` | `5,575.4 ms` (`1.07×`) / `1,847.6 MiB` | **`3,037.9 ms` (`1.97×`) / `430.3 MiB` (−75.3%)** |
+| **Heavy-LL JLS `Java8Spec` (Warm / Cold)** | `5,075.9 ms` / `50,352.7 ms` | `1,347.5 ms` (`3.77×`) / `6,506.0 ms` (`7.74×`) | **`611.0 ms` (`8.31×`, −96.2% alloc) / `3,735.7 ms` (`13.48×`, −98.1% alloc)** |
+| **Generated `JavaParser` Bytecode / `> 325 B` Methods** | `36,992 B` / `36` methods | `36,869 B` / `36` methods | **`20,749 B` (−43.9%) / `5` methods (−86.1%)** (`Java8Parser`: **−36.8%**, `56 → 21`, `0` ATN split segments) |
+| **Min JVM (Tool / Runtime) & Tool Classpath** | **Java 11** (`55`) / Java 8 (`52`) · `15.75 MiB` (compile-scope `icu4j:72.1`) | Java 6 (`50`) / Java 6 (`50`) · `1.91 MiB` (unmaintained since 2020) | **Java 8 (`52`) / Java 8 (`52`) · `2.54 MiB`** (`icu4j:58.3` `provided`; runtime `827.8 KiB` with `0` HPPC API leaks) |
+| **Targets, Unicode, ATN & Ecosystem** | **10 bundled targets**, Unicode 15.0, ATN v4, `caseInsensitive`, JPMS `Automatic-Module-Name`, `:complete` JAR | 1 bundled target (Java + pluggable `Target`), Unicode 9.0, ATN v3, `:complete` JAR | 1 bundled target (Java + pluggable `Target`), Unicode 9.0, ATN v3, modular JARs only |
+
+> **Full Evidence & Trade-Offs:** See [doc/antlr4-three-way-comparison.md](doc/antlr4-three-way-comparison.md) for all 9 benchmark scenarios, root-cause analysis of `tvl:4.9.0`'s warm-path regressions, API migration checklist, and an objective decision guide. For vertical release-to-release history and Groovy ecosystem verification (3,086 ANTLR 4 reactor tests, 10,516/10,516 `groovy-parser` JDK 8 tests, 29,781 `apache/groovy` JDK 25 tests, `0` failures), see [doc/release-notes/](doc/release-notes/).
 
 ---
 
@@ -37,29 +45,31 @@ This repository (`daniellansun/antlr4`, default branch `opt`, Maven group `me.su
 * **Compile-time nullability validation (`me.sunlan:antlr4-annotations`):** `@NotNull` / `@Nullable` annotations validated during `javac` compilation by `NullUsageProcessor`.
 * **Bare carriage-return (`\r`) line endings:** Standalone `\r` characters (including `\r` at EOF and `\r\r`) increment line numbers consistently while keeping `\r\n` as a single line break.
 * **Opt-in interactive debugging, resilient recovery, and pure post-parse evaluation:**
-  * `MSLLParserInterpreter` & `TestRig <Grammar.g4> <rule> -msll` — copy-free arena-backed multi-stack interpreter for exploring ambiguities and `ConflictDeathTrace` diagnostics directly on `.g4` grammars without running `javac`.
+  * `MSLLParserInterpreter` & `TestRig <CombinedGrammar.g4> <rule> -msll` — copy-free arena-backed multi-stack interpreter for exploring ambiguities and `ConflictDeathTrace` diagnostics directly on combined `.g4` grammars without running `javac`.
   * `ResilientErrorStrategy` (backed by `StructuralTokens`) — opt-in cascade-reducing recovery with opener-stack delimiter scoping, leaving `DefaultErrorStrategy` unchanged as the default.
   * `PureSemanticSpec<V>` — opt-in bottom-up post-parse semantic evaluation for `ParserInterpreter.parseAndEvaluate` and `MSLLParserInterpreter.parseAndEvaluate`.
 
 ### Runtime Performance & Memory Architecture
 
-* **Zero-copy strings & register-resident lexing:** `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (using an O(1) HotSpot C2-inlined `isLatin1()` check via `String.codePointCount` on JDK 9+ Compact Strings JVMs and an 8-char strided scan on JDK 8), paired with `CodePointLexerRunner`, atomic `DFAState.AsciiSelfLoopSnapshot` tight loops, in-place `-> skip` fusion, and lock-free `LexerPredEdgeTable` caching for predicated ASCII transitions.
-* **Compact chunked token streams:** Dual-mode 256-slot `TokenList` with lazy 128-slot packed Struct-of-Arrays (SoA) metadata pages (zero packed metadata on `-> skip` streams), unified non-allocating `TokenStreamCursor`, and opt-in `CommonTokenStream.setDiscardOffChannelTokens(true)`.
+* **Zero-copy strings & register-resident lexing:** `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings in O(N)—and using an 8-char strided scan on JDK 8), paired with `CodePointLexerRunner`, atomic `DFAState.AsciiSelfLoopSnapshot` tight loops, in-place `-> skip` fusion, and lock-free `LexerPredEdgeTable` caching for predicated ASCII transitions.
+* **Compact chunked token streams:** Dual-mode 256-slot `TokenList` with lazy 128-slot packed Structure-of-Arrays (SoA) metadata pages (zero packed metadata on `-> skip` streams), unified non-allocating `TokenStreamCursor`, and opt-in `CommonTokenStream.setDiscardOffChannelTokens(true)`.
 * **Low-overhead inline & lazy parse trees:** 24-byte `SmallChildList` (storing 1–2 children inline with zero backing array) plus `LazyTerminalChildList` (converting on the first terminal child and deferring `TerminalNodeImpl` materialization until first access while preserving `List<ParseTree>` semantics).
-* **Lock-free prediction & verified closure engines:** Volatile-snapshot `ATN.Ll1Table` and `ATN.precedenceLL1` tables, cursorless warm SLL prediction (`execDFASllWarm`), optional full-context DFA caching (`enable_global_context_dfa`), tail-call elimination, 24-byte `ATNConfig` subclass factoring, unified `EpsilonClosure` / 82-line `BfsClosureWorklist` / `ReachComputation` / 3-pass O(n) zero-sort `ConflictDetector`, grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections.
+* **Lock-free prediction & verified closure engines:** Volatile-snapshot `ATN.Ll1Table` and `ATN.precedenceLL1` tables, cursorless warm SLL prediction (`execDFASllWarm`), optional full-context DFA caching (`enable_global_context_dfa`), tail-call elimination, 24-byte `ATNConfig` subclass factoring, unified `EpsilonClosure` / `BfsClosureWorklist` / `ReachComputation` / 3-pass O(n) zero-sort `ConflictDetector`, grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections.
 
 ### Static Analysis & Java Code Generation
 
-* **HotSpot C2-tuned Java code generation (`JavaOutputModelOptimizer`):** 17 opt-in `Target.supports*` switches (all defaulting to `false`, enabled exclusively in `JavaTarget`) emit compact `<= 35 B` `Parser` hooks (such as `_enter`, `_enter1`, `_syncPredict`, `_consumeVerified`, `_syncLa`, `_laAt`, `_inMask`, `_matchOpt`, and `_matchStarPredict`), deferred labeled-alternative context allocation, compact metadata tables, exact 65,535-byte Modified-UTF-8 ATN segments, and flat `tableswitch` `action()`/`sempred()` dispatch.
+* **HotSpot C2-tuned Java code generation (`JavaOutputModelOptimizer`):** 17 opt-in `Target.supports*` switches (all defaulting to `false`, enabled exclusively in `JavaTarget`) emit compact `<= 35 B` `Parser` hooks (such as `_enter`, `_enter1`, `_syncPredict`, `_consumeVerified`, `_syncLa`, `_laAt`, `_inMask`, `_matchOpt`, and `_matchStarPredict`), deferred labeled-alternative context allocation, compact metadata tables, exact 65,535-byte Modified-UTF-8 ATN segments, and flat `switch` (compiling to `tableswitch`) `action()`/`sempred()` dispatch.
 * **ALL(\*)-sound lookahead & predicate diagnostics:** EBNF exit LL(1) recovery and exact unpredicated shadowing in `AnalysisPipeline`, intra-rule `PredicatePurityAnalyzer` **Warning `206`** (`PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`), Java-only **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`), and a single shared runtime+tool `PredicateAllowListMatcher` gating safe cross-stage predicate memoization (`PurePredicateMemo`) and cached-state `PredDecisionTree` evaluation.
 
-For the full technical deep dive, see [doc/optimized-fork.md](doc/optimized-fork.md). Release notes, architectural blueprints, archived research papers, code reviews, and empirical benchmark reports live under [doc/release-notes/](doc/release-notes/), [doc/opt-plans/](doc/opt-plans/), [doc/papers/](doc/papers/), [doc/code-reviews/](doc/code-reviews/), and [doc/perf-reports/](doc/perf-reports/).
+For the full technical deep dive, see [doc/optimized-fork.md](doc/optimized-fork.md) and the [Three-Way Distribution Comparison (`me.sunlan` vs. `com.tunnelvisionlabs` vs. `org.antlr`)](doc/antlr4-three-way-comparison.md). Vertical release notes, architectural blueprints, archived research papers, code reviews, and empirical benchmark reports live under [doc/release-notes/](doc/release-notes/), [doc/opt-plans/](doc/opt-plans/), [doc/papers/](doc/papers/), [doc/code-reviews/](doc/code-reviews/), and [doc/perf-reports/](doc/perf-reports/).
 
 ---
 
 ## Maven Artifacts and Quick Start
 
-> **Drop-in migration:** Existing Java ANTLR 4 projects migrate simply by changing `groupId` from `org.antlr` to `me.sunlan` (version **`4.13.2.22`**, Java 8+). Standard ANTLR 4 grammars and public runtime APIs work out of the box.
+> **Migration guide:**
+> * **From `com.tunnelvisionlabs:4.9.0` (on Java 8+):** Near drop-in upgrade—`me.sunlan:4.13.2.22` is a **100% strict public-type superset** (`193 → 201` public runtime types, `0` removed). Switch `groupId` to `me.sunlan` and regenerate parsers to unlock the 17 Java codegen passes.
+> * **From `org.antlr:4.13.2`:** Straightforward Java migration with compile-time-checked API differences inherited from the `tunnelvisionlabs` lineage where referenced—such as generic `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` context getters, `Parser.getInputStream()` / `setInputStream(TokenStream)`, non-generic `TokenFactory`, `RecognitionException.getContext()`, `CharStreams.fromFile` / `fromFileName` instead of `fromPath`, already-iterative `ParseTreeWalker.DEFAULT`, and no `caseInsensitive` option or bundled non-Java targets. See the complete [Migration Friction Matrix](doc/antlr4-three-way-comparison.md#52-migration-friction-matrix).
 
 Published releases are available on Maven Central under group ID `me.sunlan` (Java 8+ bytecode; current release **`4.13.2.22`**):
 
@@ -122,15 +132,15 @@ dependencies {
     implementation "me.sunlan:antlr4-runtime:4.13.2.22"
 }
 
-// Optional: prevent Gradle's `antlr` configuration from adding the tool JAR to your runtime classpath
-configurations.implementation {
+// Recommended: prevent Gradle's `antlr` plugin from adding the tool JAR to your compile/runtime classpath
+configurations.matching { it.name in ['api', 'implementation'] }.configureEach {
     extendsFrom = extendsFrom.findAll { it.name != 'antlr' }
 }
 ```
 
 ### Quick Interactive Grammar Testing (`TestRig -msll`)
 
-Test a `.g4` grammar directly—without running `antlr4` codegen or `javac`—using the opt-in MSLL interpreter mode (with `me.sunlan:antlr4:4.13.2.22` and its Maven dependencies on your classpath; see [doc/getting-started.md](doc/getting-started.md)):
+Test a combined `.g4` grammar directly (or a standalone lexer `.g4` grammar with start rule `tokens`)—without running `antlr4` codegen or `javac`—using the opt-in MSLL interpreter mode (with `me.sunlan:antlr4:4.13.2.22` and its Maven dependencies on your classpath; see [doc/getting-started.md](doc/getting-started.md) and [doc/interpreters.md](doc/interpreters.md#msllparserinterpreter-and-testrig--msll)):
 
 ```bash
 java -cp "$ANTLR4_CP" \
@@ -155,7 +165,7 @@ This repository ships the optimized **Java** runtime and code-generation target 
 
 ## Building and Testing from Source
 
-**Prerequisites:** **JDK 8** and Maven 3.x to build and run this repository's Maven reactor (legacy `maven-javadoc-plugin` / `jacoco-maven-plugin` bindings target JDK 8; published JARs run on **Java 8+**, verified on OpenJDK 8 and OpenJDK 25). Setting `MAVEN_OPTS="-Xmx1g"` is recommended, and `bash` is required for `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin` gate during `verify`/`install`.
+**Prerequisites:** **JDK 8** and Maven 3.x to build and run this repository's Maven reactor (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+ and `BaseTest` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects; published JARs run on **Java 8+**, verified on OpenJDK 8 and OpenJDK 25). Setting `MAVEN_OPTS="-Xmx1g"` is recommended, and `bash` is required for `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin` gate during `verify`/`install`.
 
 ### Install to Local Maven Repository
 
@@ -200,6 +210,7 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
 ## Documentation and Resources
 
 * **Optimized Fork Reference & Reports**
+  * [Three-Way Distribution Comparison (`me.sunlan` vs. `com.tunnelvisionlabs` vs. `org.antlr`)](doc/antlr4-three-way-comparison.md)
   * [Optimized fork technical reference](doc/optimized-fork.md)
   * [Release notes (GitHub)](https://github.com/daniellansun/antlr4/releases) & [local release notes](doc/release-notes/) (latest: [4.13.2.22](doc/release-notes/4.13.2.22.md))
   * [Optimization plans and architectural blueprint](doc/opt-plans/)
@@ -214,7 +225,8 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
   * [FAQ](doc/faq/index.md) & [ANTLR 3 to 4 migration guide](doc/faq/general.md#what-is-the-difference-between-antlr-3-and-4)
   * [Building ANTLR](doc/building-antlr.md), [Project testing](doc/antlr-project-testing.md), and [Releasing ANTLR](doc/releasing-antlr.md)
 * **External Ecosystem**
-  * [Official ANTLR website](https://www.antlr.org/) & [Java API documentation](https://www.antlr.org/api/Java/index.html)
+  * [Official ANTLR website](https://www.antlr.org/)
+  * [Fork Runtime Javadoc (`me.sunlan:antlr4-runtime` on javadoc.io)](https://javadoc.io/doc/me.sunlan/antlr4-runtime) & [Reference Upstream (`org.antlr`) Java API documentation](https://www.antlr.org/api/Java/index.html) *(note: upstream signatures differ from `me.sunlan`; see [Migration Friction Matrix](doc/antlr4-three-way-comparison.md#52-migration-friction-matrix))*
   * [Reference (upstream) ANTLR 4 repository](https://github.com/antlr/antlr4)
   * [Grammar collection (`antlr/grammars-v4`)](https://github.com/antlr/grammars-v4)
   * [ANTLR 3](https://www.antlr3.org/)

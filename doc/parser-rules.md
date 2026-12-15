@@ -43,14 +43,18 @@ e    : e '*' e        # Mult
      ;
 ```
 
-ANTLR generates a context subclass per label and corresponding methods on `AListener`:
+ANTLR generates a context subclass per label and corresponding methods on `AListener`. *(Fork note: unlike upstream `org.antlr:4.13.2`, both `me.sunlan:4.13.2.22` and `com.tunnelvisionlabs:4.9.0` also declare base-rule `enter`/`exit` methods such as `enterStat`/`enterE` alongside alt-specific methods on generated listeners and visitors—prefer subclassing `ABaseListener` rather than implementing `AListener` directly.)*
 
 ```java
 public interface AListener extends ParseTreeListener {
+    void enterStat(@NotNull AParser.StatContext ctx);
+    void exitStat(@NotNull AParser.StatContext ctx);
     void enterReturn(@NotNull AParser.ReturnContext ctx);
     void exitReturn(@NotNull AParser.ReturnContext ctx);
     void enterBreak(@NotNull AParser.BreakContext ctx);
     void exitBreak(@NotNull AParser.BreakContext ctx);
+    void enterE(@NotNull AParser.EContext ctx);
+    void exitE(@NotNull AParser.EContext ctx);
     void enterMult(@NotNull AParser.MultContext ctx);
     void exitMult(@NotNull AParser.MultContext ctx);
     void enterAdd(@NotNull AParser.AddContext ctx);
@@ -70,19 +74,21 @@ e : e '*' e # BinaryOp
 ```
 
 ```java
+void enterE(@NotNull AParser.EContext ctx);
+void exitE(@NotNull AParser.EContext ctx);
 void enterBinaryOp(@NotNull AParser.BinaryOpContext ctx);
 void exitBinaryOp(@NotNull AParser.BinaryOpContext ctx);
 void enterInt(@NotNull AParser.IntContext ctx);
 void exitInt(@NotNull AParser.IntContext ctx);
 ```
 
-Alternative labels cannot collide with any rule name after decapitalizing the label's first character (`Utils.decapitalize`, e.g., `Stat` → `stat`); collisions report `error(124)`:
+Alternative labels cannot collide with any rule name after decapitalizing the label's first character (`Utils.decapitalize`, e.g., `Stat` → `stat`); collisions report `error(124)` (and reusing the same alt label across two *different* rules reports `error(123)` `ALT_LABEL_REDEF` unless the rules share a `baseContext`). For example, changing `# Add` to `# e` and `# Int` to `# Stat` in `A.g4` above produces:
 
 ```text
 $ antlr4 A.g4
-error(124): A.g4:5:23: rule alt label 'e' conflicts with rule 'e'
-error(124): A.g4:6:23: rule alt label 'Stat' conflicts with rule 'stat'
-warning(125): A.g4:2:13: implicit definition of token 'INT' in parser
+error(124): A.g4:6:17: rule alt label 'e' conflicts with rule 'e'
+error(124): A.g4:7:17: rule alt label 'Stat' conflicts with rule 'stat'
+warning(125): A.g4:7:9: implicit definition of token 'INT' in parser
 ```
 
 ---
@@ -101,7 +107,7 @@ public static class IncContext extends ParserRuleContext {
 }
 ```
 
-Multiple references to the same rule yield both an indexed getter and a list getter. Note that in this optimized fork, generated list getters return **covariant wildcard lists** (`List<? extends EContext>` and `List<? extends TerminalNode>`):
+Multiple references to the same rule yield both an indexed getter and a list getter. Note that in this optimized fork (and `com.tunnelvisionlabs:4.9.0`, unlike `org.antlr:4.13.2`'s invariant `List<EContext>`), generated list getters return **covariant wildcard lists** (`List<? extends EContext>` and `List<? extends TerminalNode>`):
 
 ```antlr
 field : e '.' e ;
@@ -125,7 +131,7 @@ s : field
   ;
 ```
 
-> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` transparently uses package-private **24-byte `SmallChildList`** (storing 1–2 children inline with zero backing array allocation) and **32-byte `LazyTerminalChildList`** (storing matched terminal leaves as raw `Token` references and lazily materializing `TerminalNodeImpl` wrappers on first access; eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden).
+> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` transparently uses package-private **24-byte `SmallChildList`** (storing 1–2 children inline with zero backing array allocation, vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`) and **32-byte `LazyTerminalChildList`** (storing matched terminal leaves as raw `Token` references and lazily materializing `TerminalNodeImpl` wrappers on first access; eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for full-tree-walk measurements.
 
 ---
 
@@ -144,6 +150,7 @@ Here `value` holds the `EContext` parse-tree node for rule `e` (including any `r
 ```java
 public static class ReturnContext extends StatContext {
     public EContext value;
+    // ...
 }
 ```
 
@@ -157,9 +164,11 @@ elist : exprs+=e (',' exprs+=e)* ;
 ```java
 public static class ArrayContext extends ParserRuleContext {
     public List<Token> el = new ArrayList<Token>();
+    // ... plus temporary INT field and List<? extends TerminalNode> INT() getter
 }
 public static class ElistContext extends ParserRuleContext {
     public List<EContext> exprs = new ArrayList<EContext>();
+    // ... plus temporary e field and List<? extends EContext> e() getter
 }
 ```
 
@@ -171,7 +180,7 @@ public static class ElistContext extends ParserRuleContext {
 | --- | --- |
 | `T` | Match token `T` at the current input position. Token names begin with an uppercase letter. |
 | `'literal'` | Match the fixed string-literal token at the current input position. |
-| `r` | Invoke parser rule `r` at the current input position. Parser rule names begin with a lowercase letter. |
+| `r` | Invoke parser rule `r` at the current input position. Parser rule names begin with a non-uppercase `NameStartChar` (typically a lowercase letter or caseless Unicode letter; see [lexicon.md](lexicon.md#identifiers)). |
 | `r[args]` | Invoke parser rule `r` with target-language arguments. |
 | `{action}` | Execute an embedded target-language action at this point in the alternative, translating ANTLR attribute references such as `$x` and `$x.y`. |
 | `{p}?` | Evaluate semantic predicate `p`. During prediction, `false` disables the surrounding alternative; during parsing, `false` throws `FailedPredicateException`. |
@@ -275,6 +284,8 @@ Rules accept the following named actions after `args` / `returns` / `locals`:
 * **`options { baseContext=otherRule; }`** *(fork feature)* — Shares `otherRule`'s `ParserRuleContext` class across syntactic rule variants (see [options.md](options.md#rule-options)).
 
 ```antlr
+@header { import java.util.*; } // JavaParser imports List/ArrayList by default, not Map/HashMap
+
 row[String[] columns]
     returns [Map<String, String> values]
     locals [int col=0]
@@ -290,12 +301,12 @@ row[String[] columns]
     ;
 ```
 
-In generated Java code, rule arguments are passed as method parameters and copied into the context object, which is entered via `enterRule(_localctx, state, RULE_row)` (or via compact `_enter` / `_enter1` / `_enterDeferred` hooks on `Parser`):
+In generated Java code, rule arguments are passed as method parameters and copied into the context object, which is entered via compact `_enter` / `_enter1` / `_enterDeferred` hooks on `Parser` (delegating to `enterRule`):
 
 ```java
+@RuleVersion(0)
 public final RowContext row(String[] columns) throws RecognitionException {
-    RowContext _localctx = new RowContext(_ctx, getState(), columns);
-    enterRule(_localctx, 2, RULE_row);
+    RowContext _localctx = _enter(new RowContext(_ctx, getState(), columns), 2, RULE_row);
     ...
 }
 ```

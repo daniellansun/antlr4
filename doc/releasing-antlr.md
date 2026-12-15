@@ -1,6 +1,6 @@
 # Cutting an ANTLR Release
 
-This runbook documents the release process for **`daniellansun/antlr4`** (branch `opt`, Maven group **`me.sunlan`**, **Java 8+**). Published artifacts live on Maven Central under [`me.sunlan`](https://central.sonatype.com/artifact/me.sunlan/antlr4) (`https://repo1.maven.org/maven2/me/sunlan/`).
+This runbook documents the release process for **`daniellansun/antlr4`** (branch `opt`, Maven group **`me.sunlan`**, **Java 8+**). Published artifacts live on Maven Central under [`me.sunlan`](https://central.sonatype.com/artifact/me.sunlan/antlr4) ([repo1.maven.org/maven2/me/sunlan/](https://repo1.maven.org/maven2/me/sunlan/)).
 
 > **Note on OSSRH retirement:** Legacy `oss.sonatype.org` was shut down on 2025-06-30. Root `pom.xml` deploys via `nexus-staging-maven-plugin:1.6.13` to the Central Publisher Portal OSSRH Staging API (`https://ossrh-staging-api.central.sonatype.com`) with `<autoReleaseAfterClose>true</autoReleaseAfterClose>`.
 
@@ -23,7 +23,7 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
 mvn clean install -DskipTests -Dgpg.skip=true
 # Note: root pom.xml configures maven-javadoc-plugin:2.10.4 with failOnError=false and -Xdoclint:none;
 # pass -Dmaven.javadoc.failOnError=true to fail the build on Javadoc errors.
-mvn -pl runtime/Java,tool javadoc:javadoc -Dmaven.javadoc.failOnError=true
+mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:javadoc -Dmaven.javadoc.failOnError=true
 ```
 
 Confirm:
@@ -49,7 +49,7 @@ This repository stores the project version exclusively in its **8 Maven `pom.xml
 
 Update `<version>` in the root `pom.xml` and `<parent><version>` in all 7 submodules, add `doc/release-notes/<version>.md`, and synchronize version references in `README.md` and `doc/`.
 
-Bootstrap-install the bumped version locally once to confirm clean self-resolution, then commit the release preparation on `opt` before deploying:
+**Mandatory bootstrap install:** Install the bumped version locally *before* running `release.sh` / `release.bat`, because `tool`'s `antlr4-testgen-maven-plugin` (`Antlr4TestGeneratorMojo`) runs during `generate-test-sources` even when `-Dmaven.test.skip=true` is passed and `perf-testsuite` invokes `me.sunlan:antlr4-maven-plugin:${project.version}`—so Maven must resolve both internal plugins for the new version from `~/.m2/repository`. Once verified, commit the release preparation on `opt` before deploying:
 
 ```bash
 export MAVEN_OPTS="-Xmx1g"
@@ -94,11 +94,7 @@ Ensure `~/.m2/settings.xml` (mode `0600`) has Central Publisher Portal user-toke
 </settings>
 ```
 
-On Linux/macOS terminals, export `GPG_TTY` before deploying:
-
-```bash
-export GPG_TTY=$(tty)
-```
+Because root `pom.xml` configures `maven-gpg-plugin` with `--pinentry-mode loopback`, an interactive TTY pinentry dialog is bypassed (`export GPG_TTY=$(tty)` alone is not sufficient unless your passphrase is supplied). Ensure `allow-loopback-pinentry` is enabled in `~/.gnupg/gpg-agent.conf` (reload with `gpgconf --reload gpg-agent`), and either supply `-Dgpg.passphrase=...` (or `<gpg.passphrase>` in `~/.m2/settings.xml`, mode `0600`) or pre-seed the key in `gpg-agent` via `gpg-preset-passphrase`.
 
 ---
 
@@ -107,7 +103,7 @@ export GPG_TTY=$(tty)
 Run the repository release script from the root directory on JDK 8:
 
 * **Linux / macOS:** `./release.sh`
-* **Windows:** `release.bat`
+* **Windows:** `release.bat` *(requires `bash` and `grep` on `PATH`—e.g., from Git for Windows / MSYS2—so `runtime/Java`'s `verify-shaded-hppc` build gate succeeds)*
 
 Both scripts execute:
 
@@ -115,6 +111,7 @@ Both scripts execute:
 mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.enabled=false
 ```
 
+* **Reactor scope:** This deploys all **8** Maven reactor modules (`antlr4-master`, `antlr4-annotations`, `antlr4-runtime`, `antlr4`, `antlr4-maven-plugin`, `runtime-testsuite`, `antlr4-testgen-maven-plugin`, and `antlr4-perf-testsuite`), not only the 4 core Java artifacts.
 * `-Dmaven.build.cache.enabled=false` guarantees freshly built, cleanly signed release artifacts.
 * `-Dmaven.test.skip=true` skips test compilation and `-tests.jar` creation; standard `.jar`, `-sources.jar`, `-javadoc.jar`, and `.pom` artifacts (plus `.asc` signatures) are published.
 * Because `release.sh` / `release.bat` do **not** activate `-Psonatype-oss-release`, no `:complete` classifier uber-JARs are built or uploaded to Maven Central.
@@ -130,7 +127,7 @@ mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.e
    git tag -a 4.13.2.22 -m "Release 4.13.2.22"
    git push origin opt 4.13.2.22
    ```
-2. Verify the published artifacts on [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4) and `https://repo1.maven.org/maven2/me/sunlan/`.
+2. Verify the published artifacts on [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4) and [repo1.maven.org/maven2/me/sunlan/](https://repo1.maven.org/maven2/me/sunlan/).
 3. Publish the corresponding GitHub Release at [`daniellansun/antlr4/releases`](https://github.com/daniellansun/antlr4/releases) using the contents of `doc/release-notes/<version>.md`.
 
 *(For independent non-Java optimized targets such as C# or TypeScript, follow each target repository's own release process; see [targets.md](targets.md).)*

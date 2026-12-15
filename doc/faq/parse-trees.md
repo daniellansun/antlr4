@@ -8,13 +8,32 @@
 String compact = mySubTree.getText();
 ```
 
-To recover the original text including hidden-channel whitespace and comments, call `TokenStream.getText(RuleContext)`:
+To recover the original text including hidden-channel whitespace and comments, call `TokenStream.getText(RuleContext)` (where `ctx` is a `ParserRuleContext` / `RuleContext`):
 
 ```java
-String fullText = mytokens.getText(mySubTree);
+String fullText = mytokens.getText(ctx);
 ```
 
-> **Caveat:** `mytokens.getText(mySubTree)` includes whitespace and comments only when the lexer preserves them via `-> channel(HIDDEN)` **and** `CommonTokenStream.setDiscardOffChannelTokens(true)` is **not** enabled. If your lexer uses `-> skip` or discards off-channel tokens, slice the underlying `CharStream` directly using `mySubTree.getStart().getStartIndex()` and `mySubTree.getStop().getStopIndex()` (in this fork, `CodePointCharStream.getText(int start, int stop)` avoids allocating an `Interval`).
+> **Caveat:** `mytokens.getText(ctx)` includes whitespace and comments only when the lexer preserves them via `-> channel(HIDDEN)` **and** `CommonTokenStream.setDiscardOffChannelTokens(true)` is **not** enabled. If your lexer uses `-> skip` or discards off-channel tokens, slice the underlying `CharStream` directly from `ParserRuleContext`'s `start`/`stop` tokens—guarding against empty or error-recovered rules where `start`/`stop` may be `null` or `stopIndex < startIndex` (in this fork, `CodePointCharStream.getText(int start, int stop)` avoids allocating an `Interval`):
+>
+> ```java
+> Token start = ctx.getStart();
+> Token stop = ctx.getStop();
+> String exactText = "";
+> if (start != null && stop != null) {
+>     int a = start.getStartIndex();
+>     int b = stop.getStopIndex();
+>     if (a >= 0 && b >= a) {
+>         CharStream input = start.getInputStream();
+>         if (input instanceof CodePointCharStream) {
+>             exactText = ((CodePointCharStream) input).getText(a, b);
+>         }
+>         else if (input != null) {
+>             exactText = input.getText(Interval.of(a, b));
+>         }
+>     }
+> }
+> ```
 
 ---
 
@@ -28,7 +47,7 @@ Build your compiler's AST or [LLVM-style SSA IR](https://llvm.org/docs/LangRef.h
 
 This optimized fork substantially reduces parse-tree memory footprint without changing the standard `ParserRuleContext` API:
 
-* **24-byte `SmallChildList` & 32-byte `LazyTerminalChildList`:** `ParserRuleContext.children` stores 1–2 children inline with zero backing array (vs. 56 B minimum for `ArrayList`: a 24 B `ArrayList` instance plus a 32 B `Object[4]` for `CHILDREN_INITIAL_CAPACITY = 4`) and stores matched terminal leaves as raw `Token` references, lazily materializing `TerminalNodeImpl` wrappers only upon first access (preserving `List<ParseTree>` semantics, object identity, and `getParent()`).
+* **24-byte `SmallChildList` & 32-byte `LazyTerminalChildList`:** `ParserRuleContext.children` stores 1–2 children inline with zero backing array (vs. **80 B** minimum for `new ArrayList<>()`—a 24 B `ArrayList` instance plus a 56 B default `Object[10]` backing array—in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`) and stores matched terminal leaves as raw `Token` references, lazily materializing `TerminalNodeImpl` wrappers only upon first access (preserving `List<ParseTree>` semantics, object identity, and `getParent()`). Even when a workload immediately visits 100% of terminal nodes via `ParseTreeWalker.DEFAULT.walk(...)` (Scenario 6 in [antlr4-three-way-comparison.md](../antlr4-three-way-comparison.md)), `me.sunlan:4.13.2.22` remains **1.10× faster** than `org.antlr:4.13.2` and **1.62× faster** than `com.tunnelvisionlabs:4.9.0` while cutting heap allocation by **−39.9%** / **−65.2%**.
 * **Shared contexts (`baseContext`):** Use `options { baseContext=otherRule; }` on syntactic rule variants so they emit a single `ParserRuleContext` class for cleaner AST lowering (see [optimized-fork.md](../optimized-fork.md#base-context)).
 * **Interpreter bottom-up reduction (`PureSemanticSpec<V>`):** When using `ParserInterpreter` or `MSLLParserInterpreter`, `parseAndEvaluate(startRuleIndex, spec)` evaluates `onTerminal` / `validateAlt` / `reduceAlt` strictly post-parse bottom-up after tree materialization (see [interpreters.md](../interpreters.md#post-parse-evaluation-with-puresemanticspecv)).
 

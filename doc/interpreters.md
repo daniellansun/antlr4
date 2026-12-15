@@ -17,7 +17,7 @@ Because interpreters execute the grammar's ATN rather than compiled target-langu
 
 * **`LexerInterpreter`:** Executes built-in lexer commands (`-> skip`, `-> channel(...)`, `-> mode(...)`, `-> pushMode(...)`, `-> popMode`, `-> type(...)`, `-> more`), but does **not** execute custom embedded `{ ... }` lexer actions or custom predicates unless overridden in a subclass.
 * **`ParserInterpreter`:** Evaluates precedence predicates (`PrecedencePredicateTransition`) normally for left-recursive rules; dispatches `PredicateTransition` to `sempred(...)` (which returns `true` by default unless overridden) and `ActionTransition` to `action(...)` (a no-op unless overridden).
-* **`MSLLParserInterpreter`:** Evaluates precedence predicates on each stack's precedence spine and skips `ActionTransition` edges without executing them. Unlike `ParserInterpreter`, it **refuses** any ATN containing a `PredicateTransition` before parsing starts unless the caller provides an explicit `MSLLParserInterpreter.PredicateEvaluator`—preventing silent mis-parses on predicate-dependent grammars.
+* **`MSLLParserInterpreter`:** Evaluates precedence predicates on each stack's precedence spine and skips `ActionTransition` edges without executing them. Unlike `ParserInterpreter`, it **refuses** any ATN containing a `PredicateTransition` before parsing starts—returning a failed `MSLLResult` (`isSuccess() == false`, `isInputExhausted() == false`) containing a `ConflictDeathTrace` rather than throwing—unless the caller passes an explicit `MSLLParserInterpreter.PredicateEvaluator` per call via `parse(startRuleIndex, predicateEvaluator)` or `parseAndEvaluate(startRuleIndex, spec, predicateEvaluator)`.
 * **Post-parse semantic evaluation:** For both `ParserInterpreter` and `MSLLParserInterpreter`, you can attach a pure bottom-up evaluator/validator via `parseAndEvaluate(int startRuleIndex, PureSemanticSpec<V> spec)` instead of embedding target actions in the grammar.
 
 ---
@@ -48,6 +48,8 @@ System.out.println(t.toStringTree(parser));
 
 ### From a Combined Grammar File
 
+*(Note: `Grammar.load(fileName)` reports a tool error rather than throwing `IOException` if the grammar file is missing, which leads to a `NullPointerException` when constructing the grammar; ensure the path exists before calling `Grammar.load`.)*
+
 ```java
 public static ParseTree parseCombined(String inputFileName,
                                       String combinedGrammarFileName,
@@ -65,27 +67,29 @@ public static ParseTree parseCombined(String inputFileName,
 
 ### From Separate Lexer and Parser Grammar Files
 
-`Grammar.load(String)` accepts a single file path. For separate lexer and parser `.g4` files, read the parser grammar text and pass the loaded `LexerGrammar` to `new Grammar(String grammarText, LexerGrammar tokenVocabSource)`:
+`Grammar.load(String)` accepts a single file path. For separate lexer and parser `.g4` files, choose based on whether the parser grammar declares `options { tokenVocab = ...; }`:
 
-```java
-public static ParseTree parseSplit(String inputFileName,
-                                   String lexerGrammarFileName,
-                                   String parserGrammarFileName,
-                                   String startRule) throws Exception {
-    LexerGrammar lg = (LexerGrammar) Grammar.load(lexerGrammarFileName);
-    String parserText = new String(
-        Files.readAllBytes(Paths.get(parserGrammarFileName)), StandardCharsets.UTF_8);
-    Grammar pg = new Grammar(parserText, lg);
+* **Parser grammar *without* `options { tokenVocab = ...; }`:** Load the `LexerGrammar` first, read the parser grammar text, and pass both to `new Grammar(parserGrammarFileName, parserText, lg, null)` (passing `parserGrammarFileName` preserves relative `import` resolution):
+  ```java
+  public static ParseTree parseSplitWithoutTokenVocab(String inputFileName,
+                                                      String lexerGrammarFileName,
+                                                      String parserGrammarFileName,
+                                                      String startRule) throws Exception {
+      LexerGrammar lg = (LexerGrammar) Grammar.load(lexerGrammarFileName);
+      String parserText = new String(
+          Files.readAllBytes(Paths.get(parserGrammarFileName)), StandardCharsets.UTF_8);
+      Grammar pg = new Grammar(parserGrammarFileName, parserText, lg, null);
 
-    CharStream input = CharStreams.fromFileName(inputFileName);
-    LexerInterpreter lexEngine = lg.createLexerInterpreter(input);
-    CommonTokenStream tokens = new CommonTokenStream(lexEngine);
-    ParserInterpreter parser = pg.createParserInterpreter(tokens);
-    ParseTree t = parser.parse(pg.getRule(startRule).index);
-    System.out.println("parse tree: " + t.toStringTree(parser));
-    return t;
-}
-```
+      CharStream input = CharStreams.fromFileName(inputFileName);
+      LexerInterpreter lexEngine = lg.createLexerInterpreter(input);
+      CommonTokenStream tokens = new CommonTokenStream(lexEngine);
+      ParserInterpreter parser = pg.createParserInterpreter(tokens);
+      ParseTree t = parser.parse(pg.getRule(startRule).index);
+      System.out.println("parse tree: " + t.toStringTree(parser));
+      return t;
+  }
+  ```
+* **Parser grammar *with* `options { tokenVocab = MyLexer; }`:** During `new Grammar(...)`, `SemanticPipeline` unconditionally invokes `TokenVocabParser.load()` to read `MyLexer.tokens` from disk; if no `.tokens` file exists yet, ANTLR reports `error(160)` and aborts before constructing `pg.atn` (causing `createParserInterpreter` to throw `NullPointerException`). Either generate `MyLexer.tokens` first (so `Grammar.load(parserGrammarFileName)` resolves it directly from the working or `-lib` directory) or omit/strip the `tokenVocab` option before passing `lg` in memory.
 
 > **Runtime enhancements in this fork:** `ParserInterpreter.parse(int)` uses a unified iterative ATN loop with `ClassValue` hook probing, a parallel reference/primitive parent stack (`ParserRuleContext[]` + `int[]`, avoiding `Tuple2` boxing on left-recursive rules), single-edge epsilon fast-forwarding, `tryFastLl1` fast paths, and an active-spine cycle guard that throws `IllegalStateException` on zero-consumption left-recursion cycles. For full-tool ambiguity analysis with outer alternative tracking, call `g.createGrammarParserInterpreter(tokens)` (`org.antlr.v4.tool.GrammarParserInterpreter`).
 
@@ -99,16 +103,15 @@ public static ParseTree parseSplit(String inputFileName,
 
 ### Interactive CLI Usage (`TestRig -msll`)
 
-Pass `-msll` together with a `.g4` grammar file to `org.antlr.v4.gui.TestRig` (`grun`) to parse input directly without generating or compiling Java sources (using `$ANTLR4_CP` containing `me.sunlan:antlr4:4.13.2.22` and its Maven dependencies; see [getting-started.md](getting-started.md#command-line-setup-organtlrv4tool-and-testrig)):
+Pass `-msll` together with a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`) to `org.antlr.v4.gui.TestRig` (`grun`) to parse input directly without generating or compiling Java sources (using `$ANTLR4_CP` containing `me.sunlan:antlr4:4.13.2.22` and its Maven dependencies; see [getting-started.md](getting-started.md#command-line-setup-organtlrv4tool-and-testrig)):
 
 ```bash
 java -cp "$ANTLR4_CP" \
   org.antlr.v4.gui.TestRig AmbigExpr.g4 expr -msll -tree -diagnostics input.txt
 ```
 
-* With `-tree`, `TestRig` prints every distinct parse tree returned by `MSLLResult.getTrees()` (numbering them when `result.isAmbiguous()` is `true`).
-* With `-diagnostics`, `TestRig` prints summary telemetry (`trees`, `forks`, `peakStacks`, `arenaEvents`, `success`, `truncated`) followed by each `ConflictDeathTrace`.
-* `-msll` requires a grammar filename ending in `.g4` (otherwise it prints a usage error and exits without loading compiled classes).
+* **Grammar scope:** `-msll` requires a grammar filename ending in `.g4` (otherwise it prints a usage error and exits without loading compiled classes) and calls `g.createLexerInterpreter(input)` directly, so it works on **combined `.g4` grammars** (or pure lexer `.g4` grammars with start rule `tokens`) and throws `IllegalStateException` on separate `parser grammar` `.g4` files (for split grammars, wire `LexerInterpreter` + `pg.createMSLLParserInterpreter(tokens)` programmatically).
+* **Supported vs. ignored flags:** In `-msll` mode, `TestRig` honors `-tokens`, `-tree` (printing every distinct parse tree in `MSLLResult.getTrees()`, numbered when `result.isAmbiguous()` is `true`), `-diagnostics` (printing summary telemetry `trees`, `forks`, `peakStacks`, `arenaEvents`, `success`, `truncated` followed by each `ConflictDeathTrace`), and `-encoding`. Flags `-gui`, `-ps`, `-trace`, and `-SLL` are ignored in `-msll` mode.
 
 ### Programmatic API
 
@@ -124,6 +127,7 @@ msll.setMaxActiveStacks(4096); // configurable safety cap (default: 4096)
 MSLLResult<Void> result = msll.parse(g.getRule("expr").index);
 if (result.isSuccess()) {
     for (ParserRuleContext tree : result.getTrees()) {
+        // MSLLParserInterpreter does not extend Parser, so pass rule names explicitly:
         System.out.println(tree.toStringTree(Arrays.asList(g.getRuleNames())));
     }
 }
@@ -136,8 +140,8 @@ else {
 
 Key design guarantees of `MSLLParserInterpreter`:
 * **Exact 5-component stack merge:** Duplicate stacks are merged in `MsllStepMergeTable` only when all five components `(atnState, callSpine, precSpine, inputIndex, treeEventHead)` match—preventing false diamond ambiguities while never collapsing distinct parse trees.
-* **Explicit EOF/exhaustion check:** `MSLLResult.isSuccess()` requires `!isTruncated() && isInputExhausted() && !getTrees().isEmpty()`.
-* **Predicate safety gate:** Grammars containing `PredicateTransition` are rejected up front unless a `MSLLParserInterpreter.PredicateEvaluator` is registered.
+* **Automatic EOF/exhaustion check:** Unlike `ParserInterpreter` (which succeeds on prefixes unless the start rule references `EOF`), `MSLLParserInterpreter` automatically requires full-input EOF exhaustion without needing an explicit `EOF` token in the start rule, and `MSLLResult.isSuccess()` requires `!isTruncated() && isInputExhausted() && !getTrees().isEmpty()`.
+* **Per-call predicate safety gate:** Grammars containing `PredicateTransition` are refused up front—returning a failed `MSLLResult` (`isSuccess() == false`, `isInputExhausted() == false`) with a `ConflictDeathTrace` (`"semantic predicate not supported"`) rather than throwing—unless you pass an explicit `MSLLParserInterpreter.PredicateEvaluator` via `msll.parse(startRuleIndex, predicateEvaluator)` or `msll.parseAndEvaluate(startRuleIndex, spec, predicateEvaluator)`.
 * **Compact tree event arena:** Tree events are recorded in a 3-int (`12 B`) `MsllEventArena` and materialized into standard `ParserRuleContext` trees only for surviving parses.
 
 ---
@@ -147,6 +151,8 @@ Key design guarantees of `MSLLParserInterpreter`:
 Both `ParserInterpreter` and `MSLLParserInterpreter` provide `parseAndEvaluate(int startRuleIndex, PureSemanticSpec<V> spec)` for bottom-up semantic evaluation and dynamic validation strictly **after** parse-tree materialization (no speculative rollback):
 
 ```java
+final int INT = g.getTokenType("INT");
+
 PureSemanticSpec<Integer> evaluator = new PureSemanticSpec<Integer>() {
     @Override
     public Integer onTerminal(Token token) {
@@ -155,7 +161,8 @@ PureSemanticSpec<Integer> evaluator = new PureSemanticSpec<Integer>() {
 
     @Override
     public Integer reduceAlt(int ruleIndex, int altNum, List<Integer> childValues, List<Token> tokens) {
-        // Combine child semantic values and direct terminal tokens into a result for this rule node
+        // childValues has one entry per direct child in order (both child rules and onTerminal(tok));
+        // tokens contains only the direct terminal tokens of this rule node.
         return childValues.isEmpty() ? 0 : childValues.get(0);
     }
 };
@@ -166,7 +173,11 @@ MSLLResult<Integer> msllResult = msll.parseAndEvaluate(startRuleIndex, evaluator
 List<Integer> values = msllResult.getValues();
 ```
 
-Override `PureSemanticSpec.validateAlt(int ruleIndex, int altNum, List<V> childValues, List<Token> tokens)` to reject semantically invalid alternatives during post-parse reduction.
+Override `PureSemanticSpec.validateAlt(int ruleIndex, int altNum, List<V> childValues, List<Token> tokens)` to reject semantically invalid alternatives during post-parse reduction. Note three important runtime semantics:
+
+* **`altNum` is `0` (`ATN.INVALID_ALT_NUMBER`) on plain interpreters:** Both `ParserInterpreter` and `MSLLParserInterpreter` build plain `InterpreterRuleContext` nodes whose `getAltNumber()` returns `0`. Only `GrammarParserInterpreter` (which creates `GrammarInterpreterRuleContext` recording `outerAltNum`) or a custom `ParserInterpreter` subclass overriding `createInterpreterRuleContext` populates a non-zero `altNum`. Dispatch on `ruleIndex`, `childValues`, and `tokens` when targeting `ParserInterpreter` or `MSLLParserInterpreter`.
+* **Different `validateAlt(...) == false` behaviors:** `ParserInterpreter.parseAndEvaluate` **throws `IllegalStateException`**, whereas `MSLLParserInterpreter.parseAndEvaluate` **filters out** the rejected tree from `getTrees()` / `getValues()` and records a `ConflictDeathTrace` (`"PureSemanticSpec.validateAlt rejected"`)—leaving `isSuccess() == false` (while `isInputExhausted()` stays `true`) if every candidate tree is rejected.
+* **Traversal order:** `evaluatePureTree` walks the materialized tree recursively (unlike iterative `ParseTreeWalker.DEFAULT`).
 
 ---
 

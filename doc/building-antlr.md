@@ -6,9 +6,9 @@ Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.
 
 ## Prerequisites
 
-* **JDK 8** to build and test this repository from source (the Maven plugins `maven-javadoc-plugin:2.10.4` and `jacoco-maven-plugin:0.8.8`/`0.8.11` require JDK 8, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
+* **JDK 8** to build and test this repository from source (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+, `BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6` which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
 * **Apache Maven 3.x** (`MAVEN_OPTS="-Xmx1g"` is recommended).
-* **`bash`** on `PATH` (required by `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin:3.1.0` gate during `verify`/`install`).
+* **`bash`** (and `grep`) on `PATH` (required by `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin:3.1.0` gate during `verify`/`install`).
 
 ---
 
@@ -89,4 +89,4 @@ ANTLR 4 uses earlier tools to compile its own internal grammars during the build
 ## Running Tests & IDE Import
 
 * **Unit tests & JaCoCo coverage:** See [ANTLR Project Unit Tests](antlr-project-testing.md) (or run `./test.sh`).
-* **IntelliJ IDEA:** Open the root `pom.xml` via *File → Open* (import as Maven project). Run the bootstrap `mvn install ... -Dgpg.skip=true` once from the terminal so generated sources (`tool/target/generated-sources/antlr3`, `tool/target/generated-sources/tool/src`, `tool/target/generated-test-sources/antlr4-tests`, `runtime/Java/target/generated-sources/antlr4`) are populated for IDE indexing.
+* **IntelliJ IDEA:** Open the root `pom.xml` via *File → Open* (import as Maven project). Run the bootstrap `mvn install ... -Dgpg.skip=true` once from the terminal so generated sources (`tool/target/generated-sources/antlr3`, `tool/target/generated-sources/tool/src`, `tool/target/generated-test-sources/antlr4-tests`, `runtime/Java/target/generated-sources/antlr4`, `perf-testsuite/target/generated-sources/antlr4`) are populated for IDE indexing.

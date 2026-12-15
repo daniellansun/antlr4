@@ -14,14 +14,15 @@ Option values may be identifiers, qualified identifiers (such as `org.example.My
 
 Grammar options can be set inside the grammar file via `options { ... }` or overridden on the command line via `-D<option>=<value>` (see [ANTLR Tool Command-Line Options](tool-options.md#-doptionvalue)).
 
-In a **combined grammar**, `superClass`, `TokenLabelType`, `abstract`, and `tokenVocab` apply only to the generated parser (not copied to the implicit lexer), whereas `language`, `contextSuperClass`, `accessLevel`, and `exportMacro` are forwarded to the implicit lexer as well.
+In a **combined grammar**, `options { ... }` declarations for `superClass`, `TokenLabelType`, `abstract`, and `tokenVocab` apply only to the generated parser (filtered by `Grammar.doNotCopyOptionsToLexer`), whereas `language`, `contextSuperClass`, `accessLevel`, and `exportMacro` are forwarded to the implicit lexer as well. **Important:** Command-line `-D<option>=<value>` overrides bypass `doNotCopyOptionsToLexer` and apply to **both** the parser and the implicit lexer in combined grammars.
 
-* **`superClass`** — Sets the superclass of the generated parser or lexer (parser only in combined grammars).
-  ```bash
+* **`superClass`** — Sets the superclass of the generated parser or lexer (parser only when declared inside `options { ... }` of a combined grammar; both parser and implicit lexer if passed via `-DsuperClass=...`):
+  ```text
   $ cat Hi.g4
   grammar Hi;
+  options { superClass=XX; }
   a : 'hi' ;
-  $ antlr4 -DsuperClass=XX Hi.g4
+  $ antlr4 Hi.g4
   $ grep 'public class' HiParser.java
   public class HiParser extends XX {
   $ grep 'public class' HiLexer.java
@@ -45,17 +46,12 @@ In a **combined grammar**, `superClass`, `TokenLabelType`, `abstract`, and `toke
   tokens { A, B, C } // assigned types 2, 3, 4 after ID=1
   a : ID ;
   ```
-* **`TokenLabelType`** — Specifies a custom token type (default: `Token`) for generated token fields and accessors when using a custom `TokenFactory`:
-  ```antlr
-  grammar T2;
-  options { TokenLabelType=MyToken; }
-  a : x=ID ; // generates `public MyToken x;`
-  ```
+* **`TokenLabelType`** — Changes the declared field type of single-token labels (`x=ID`) from `Token` to a custom type (list labels remain `List<Token>` and context token accessors remain `TerminalNode` / `List<? extends TerminalNode>`). **Java target limitation:** in `me.sunlan:4.13.2.22`, `Java.stg` assigns the `protected final Token` return value of `Parser._match*` directly to the labeled field without a cast, so compiling a Java grammar with a non-`Token` `TokenLabelType` fails `javac` unless the target template is customized. For custom `Token` subclasses in Java, prefer keeping default `Token` labels and casting in your listener, visitor, or action helper.
 * **`contextSuperClass`** — Sets the superclass of generated parse-tree context classes (default: `ParserRuleContext`; must ultimately derive from `RuleContext`). For Java, `contextSuperClass=org.antlr.v4.runtime.RuleContextWithAltNum` adds an `altNumber` field recording the matched outer alternative. *(Note: in this optimized fork, setting a custom `contextSuperClass` automatically disables fused deferred-swap optimization in `JavaOutputModelOptimizer` so custom `copyFrom` contracts remain intact.)*
-* **`abstract`** *(boolean, default `false`)* — When `true`, generates an `abstract` recognizer class (`public abstract class ...`), useful when abstract helper methods are declared inside `@members`. Not copied to the implicit lexer in combined grammars.
+* **`abstract`** *(boolean, default `false`)* — When `true`, generates an `abstract` recognizer class **prefixed with `Abstract`** (e.g., `grammar Foo; options { abstract=true; }` emits `AbstractFooParser.java` declaring `public abstract class AbstractFooParser`, with listeners/visitors referencing `AbstractFooParser`), useful when abstract helper methods are declared inside `@members`. Not copied to the implicit lexer when declared in a combined grammar's `options { ... }` block (though `-Dabstract=true` on the CLI applies to both `AbstractFooParser` and `AbstractFooLexer`).
 * **`accessLevel` / `exportMacro`** — Accepted grammar options exposed to pluggable external code-generation targets (e.g., C#/C++ visibility or DLL export macros); unused by `JavaTarget`.
 
-> **Note on `caseInsensitive`:** Upstream ANTLR 4.10's `caseInsensitive` lexer/rule option is **not** implemented in this fork (using it emits warning `83`). See [Case-Insensitive Lexing](case-insensitive-lexing.md) for the supported techniques and performance trade-offs.
+> **Note on `caseInsensitive`:** `org.antlr:4.13.2` (since upstream ANTLR 4.10) supports a `caseInsensitive` grammar and lexer-rule option. That option is **not** implemented in `me.sunlan:4.13.2.22` or `com.tunnelvisionlabs:4.9.0` (using it emits warning `83`). See [Case-Insensitive Lexing](case-insensitive-lexing.md) for the supported techniques and [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for the full feature matrix.
 
 ---
 
@@ -76,7 +72,7 @@ options { baseContext=primitiveType; }
     ;
 ```
 
-* **`baseContext`** *(fork feature)* — Instructs a parser rule to reuse another rule's `ParserRuleContext` class rather than generating a distinct context subclass, avoiding duplicated visitor/listener logic across syntactic rule variants (validated by semantic errors `165`–`168`). See [optimized-fork.md](optimized-fork.md#base-context).
+* **`baseContext`** *(fork feature)* — Instructs a parser rule to reuse another rule's `ParserRuleContext` class rather than generating a distinct context subclass, avoiding duplicated visitor/listener logic across syntactic rule variants (validated by semantic errors `165`–`168`, including `error(165)` requiring all-or-none alternative labeling across the entire `baseContext` group). Rules specifying `baseContext` pointing to another rule cannot declare `args`, `returns`, or `locals` (doing so throws `UnsupportedOperationException` during code generation). See [optimized-fork.md](optimized-fork.md#base-context).
 
 ---
 
@@ -117,7 +113,7 @@ WS  : [ \t\r\n]+ -> skip ;
 
 ### Semantic Predicate Failure Message (`<fail=...>`)
 
-Semantic predicates accept a **`fail`** element option supplying either a **single-quoted** ANTLR string literal (`{...}?<fail='custom message'>`) or a target-language action expression (`{...}?<fail={...}>`) that evaluates to a `String` message for `FailedPredicateException`:
+Parser semantic predicates accept a **`fail`** element option (silently ignored on lexer semantic predicates) supplying either a **single-quoted** ANTLR string literal (`{...}?<fail='custom message'>`) or a target-language action expression (`{...}?<fail={...}>`) that evaluates to a `String` message for `FailedPredicateException`:
 
 ```antlr
 ints[int max]

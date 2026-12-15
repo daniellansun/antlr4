@@ -22,7 +22,7 @@ The file containing grammar `X` must be named `X.g4`. Prequel sections (`options
 ruleName : alternative1 | ... | alternativeN ;
 ```
 
-Parser rule names must begin with a **lowercase** letter; lexer rule names must begin with an **uppercase** letter.
+Parser rule names begin with a non-uppercase `NameStartChar` (typically a **lowercase** letter, or a caseless Unicode letter such as CJK; see [lexicon.md](lexicon.md#identifiers)); lexer rule names must begin with an **uppercase** letter.
 
 A `grammar Name;` declaration without a prefix creates a **combined grammar** containing both parser and lexer rules. Use `parser grammar` or `lexer grammar` for split grammars:
 
@@ -79,7 +79,7 @@ Import merging rules:
 
 * **Modes:** Lexical modes in the main or imported lexer grammars are merged; if every rule in an imported mode is overridden outside that mode, the empty mode is discarded.
 * **Tokens, channels, and actions:** `tokens`, `channels`, and named actions such as `@members` are merged (avoid embedded actions in imported grammars to keep them reusable).
-* **Options in imported grammars:** If an imported grammar specifies an option that is not identically declared in the root grammar's `options { ... }` block, ANTLR ignores the imported option and emits `warning(109)` (`OPTIONS_IN_DELEGATE`).
+* **Options in imported grammars:** If an imported grammar specifies an option whose value differs from the root grammar's effective option value (including built-in defaults and CLI `-D` overrides), ANTLR ignores the imported option and emits `warning(109)` (`OPTIONS_IN_DELEGATE`).
 * **Nested imports:** Imports are resolved depth-first; if multiple imported grammars define rule `r`, the first definition encountered wins. Below, `Nested` visits `G1`, `G3`, then `G2`, selecting `r` from `G3`:
 
 <img src="images/nested.png" width="350" alt="Nested grammar import precedence">
@@ -101,10 +101,12 @@ The `tokens` block defines symbolic token types that have no dedicated lexer rul
 ```antlr
 tokens { BEGIN, END, IF, THEN, WHILE }
 
+@lexer::header { import java.util.*; }
+
 @lexer::members {
     Map<String, Integer> keywords = new HashMap<String, Integer>() {{
-        put("begin", KeywordsParser.BEGIN);
-        put("end", KeywordsParser.END);
+        put("begin", BEGIN);
+        put("end", END);
     }};
 }
 ```
@@ -181,5 +183,5 @@ In addition to standard ANTLR 4 grammar syntax, this optimized fork supports:
 
 * **`options { baseContext=otherRule; }`** on parser rules to share one `ParserRuleContext` class across syntactic variants ([options.md](options.md#rule-options), [optimized-fork.md](optimized-fork.md#base-context)).
 * **`@leftfactor{ruleName}`** on parser rules for parse-tree-preserving automated left factoring ([optimized-fork.md](optimized-fork.md#automated-left-factoring)).
-* **`@version{N}`** on rules to emit `@RuleVersion(N)` for compile-time and runtime rule-dependency verification ([optimized-fork.md](optimized-fork.md#rule-versioning)).
+* **`@version{N}`** on parser rules to emit `@RuleVersion(N)` for compile-time and runtime rule-dependency verification ([optimized-fork.md](optimized-fork.md#rule-versioning)).
 * **`options { sll=true; }`** on plain parenthesized parser choice blocks and the inner multi-alternative body of `(...)*`/`(...)+` loops to force SLL-only prediction ([options.md](options.md#block-options)).

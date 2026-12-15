@@ -34,6 +34,8 @@ which executes:
 mvn clean test -Dantlr.testinprocess=true -DJDK_SOURCE_ROOT=../runtime/Java/src -Dperformance.package=
 ```
 
+*(On headless Linux environments, prefer the CI command below with `-Djava.awt.headless=true` and `MAVEN_OPTS="-Xmx1g"`; on a brand-new version not yet in `~/.m2/repository`, run the bootstrap install in [building-antlr.md](building-antlr.md#first-build-of-a-brand-new-version-bootstrap-order) first so `antlr4-testgen-maven-plugin` and `antlr4-maven-plugin` resolve locally.)*
+
 ### Full CI Command (Headless + JaCoCo Coverage)
 
 Matches [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) and generates JaCoCo XML/HTML coverage reports at `runtime/Java/target/site/jacoco/` and `tool/target/site/jacoco/`:
@@ -50,11 +52,11 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
 ### Important System Properties
 
 * `-Dantlr.testinprocess=true` — runs generated test recognizers in-process inside the Surefire JVM rather than spawning a separate `java` process per test. Because Surefire 2.x does **not** automatically forward POM `<properties>` into the forked test JVM, pass `-Dantlr.testinprocess=true` explicitly on the command line (including for `-pl tool` subset runs).
-* `-DJDK_SOURCE_ROOT=../runtime/Java/src` — enables `TestPerformance.compileJdk` (skipped via `Assume.assumeTrue` when unset). Note that a `JDK_SOURCE_ROOT` environment variable takes precedence over `-DJDK_SOURCE_ROOT` if set.
+* `-DJDK_SOURCE_ROOT=../runtime/Java/src` — enables `org.antlr.v4.test.tool.TestPerformance.compileJdk` (skipped via `Assume.assumeTrue` when unset). Note that a `JDK_SOURCE_ROOT` environment variable takes precedence over `-DJDK_SOURCE_ROOT` if set.
 * `-Dperformance.package=` — overrides `TestPerformance`'s default `"java.lang"` subpackage filter so it parses the specified `JDK_SOURCE_ROOT` tree directly.
 * `-Djava.awt.headless=true` — prevents AWT GUI crashes on headless CI runners (non-headless AWT tests skip cleanly).
 * `-DENABLE_JACOCO=true` — activates the Maven JaCoCo profile for `runtime/Java` and `tool` (and enables JVM `-ea` assertions in the forked test JVM).
-* `BaseTest` debugging flags: `-Dantlr.strictcompile=true`, `-Dantlr.preserve-test-dir=true`, `-Dantlr.java-test-dir=/path/to/dir`.
+* `BaseTest` debugging flags: `-Dantlr.strictcompile=true`, `-Dantlr.preserve-test-dir=true`, `-Dantlr.java-test-dir=/path/to/existing/dir` *(the target directory must already exist)*.
 
 ---
 
@@ -97,7 +99,7 @@ For JMH microbenchmarks, see [building-antlr.md](building-antlr.md#optional-buil
 ### Adding a Runtime Template Test (`.stg`)
 
 1. Choose one of the 16 categories listed in [`runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/Index.stg`](../runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/Index.stg) (for example, `ParserExec/`, `LexerExec/`, `LeftRecursion/`, `BaseContext/`).
-2. Create `<TestName>.stg` in that category directory defining `TestType`, `Grammar`, `Rule`, `Input`, `Output`, `Errors`, and optional `Options` (use language-neutral templates such as `<writeln("$text")>` mapped per target in `Java.test.stg`).
+2. Create `<TestName>.stg` in that category directory defining `TestType`, `Grammar`, `Rule` (omitted for `Lexer` tests), `Input`, `Output`, `Errors`, and optional `Options` (use language-neutral templates such as `<writeln("$text")>` mapped per target in `Java.test.stg`).
 3. Register the new `<TestName>` entry in `<Category>/Index.stg` (**mandatory**—`TestGenerator` discovers tests exclusively through each category's `Index.stg`), then reinstall `runtime-testsuite` before running `tool` tests (because `tool` resolves `runtime-testsuite` as a plugin dependency of `antlr4-testgen-maven-plugin` from `~/.m2/repository`):
    ```bash
    mvn install -pl runtime-testsuite -Dgpg.skip=true

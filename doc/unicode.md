@@ -8,14 +8,14 @@ In this fork's bundled Java runtime (`me.sunlan`, **Java 8+**; see [targets.md](
 
 ## Creating Unicode Character Streams (`CharStreams`)
 
-`org.antlr.v4.runtime.CharStreams` provides the following factory methods (defaulting to **UTF-8** for byte-based sources; note that `CharStreams.fromPath` does **not** exist in this fork):
+`org.antlr.v4.runtime.CharStreams` provides the following factory methods (defaulting to **UTF-8** and `CodingErrorAction.REPLACE` for byte-based sources; note that `CharStreams.fromPath` does **not** exist in this fork):
 
-* `CharStreams.fromString(String s[, String sourceName])`
-* `CharStreams.fromFileName(String fileName[, Charset charset])`
-* `CharStreams.fromFile(File file[, Charset charset])`
-* `CharStreams.fromStream(InputStream is[, Charset charset[, String sourceName, long estimatedSize]])`
-* `CharStreams.fromChannel(ReadableByteChannel channel, ...)`
-* `CharStreams.fromReader(Reader r[, String sourceName])`
+* `CharStreams.fromString(String s[, String sourceName])` *(returns `CodePointCharStream`)*
+* `CharStreams.fromFileName(String fileName[, Charset charset])` *(returns `CharStream`)*
+* `CharStreams.fromFile(File file[, Charset charset])` *(returns `CharStream`)*
+* `CharStreams.fromStream(InputStream is[, Charset charset[, String sourceName, long inputSize]])` *(returns `CharStream`; closes `is`)*
+* `CharStreams.fromChannel(ReadableByteChannel channel, ...)` *(1-/2-arg return `CharStream`, 4-/6-arg return `CodePointCharStream`; closes `channel`)*
+* `CharStreams.fromReader(Reader r[, String sourceName])` *(returns `CodePointCharStream`; closes `r`)*
 
 Example:
 
@@ -65,7 +65,7 @@ CharStream input = CharStreams.fromFileName("inputfile", Charset.forName("window
   NOT_CYRILLIC : [\P{Script=Cyrillic}] ;
   ```
 
-> **Unicode version in this fork:** `tool/pom.xml` code-generates `UnicodeData.java` (via `UnicodeDataTemplateController` and `unicodedata.st`, with chunked alias initializers `ALIAS_INITIALIZER_CHUNK = 400`) from **ICU4J `58.3` (Unicode 9.0)**, plus UTS #35 `Extended_Pictographic` (alias `EP`), `EmojiRK`, `EmojiNRK`, `EmojiPresentation={EmojiDefault,TextDefault,Text}`, general category short/long aliases, and `In<Block>` block shortcuts. See [lexer-rules.md](lexer-rules.md#lexer-rule-elements) for full details.
+> **Unicode version comparison across distributions:** Both `me.sunlan:4.13.2.22` (`icu4j:58.3`, `<scope>provided</scope>`) and `com.tunnelvisionlabs:4.9.0` (`icu4j:58.2`, `<scope>provided</scope>`) code-generate `UnicodeData.java` at ANTLR build time from **Unicode 9.0**—including UTS #35 `Extended_Pictographic` (alias `EP`), `EmojiRK`, `EmojiNRK`, `EmojiPresentation={EmojiDefault,TextDefault,Text}`, general category short/long aliases, and `In<Block>` block shortcuts—without pulling ICU4J onto consumers' tool classpaths. By contrast, `org.antlr:4.13.2` generates **Unicode 15.0** property tables from `icu4j:72.1` (and declares it at `<scope>compile</scope>`, adding `13.72 MiB` to its tool classpath). Choose `org.antlr:4.13.2` if your grammar depends on Unicode 10.0–15.0 character blocks or properties; see [antlr4-three-way-comparison.md](antlr4-three-way-comparison.md) and [lexer-rules.md](lexer-rules.md#lexer-rule-elements).
 
 ---
 
@@ -73,7 +73,7 @@ CharStream input = CharStreams.fromFileName("inputfile", Charset.forName("window
 
 `CodePointCharStream` picks the tightest backing representation for each input:
 
-* **Zero-copy BMP `String` fast path (`CodePointStringCharStream`, fork optimization):** `CharStreams.fromString` inspects the `String`—using `fromStringCompact` on JDK 9+ Compact Strings JVMs (where HotSpot C2 inlines `String.codePointCount(0, len)` and folds `isLatin1()` into an O(1) `LATIN1` coder check, achieving a **459.87× median / 454.08× mean** speedup on OpenJDK 25's synthetic LATIN1/ASCII `charStreams_fromString_ascii` JMH benchmark; non-Latin1 UTF-16 BMP strings such as CJK or Cyrillic still execute an O(N) `StringUTF16.codePointCount` scan) or an 8-character strided scan (`fromStringJdk8Scan`) on JDK 8. If no supplementary code points are present, it wraps the `String` directly with **zero `byte[]`/`char[]` copy** and runs straight-line through `CodePointLexerRunner.execString`.
+* **Zero-copy BMP `String` fast path (`CodePointStringCharStream`, fork optimization):** Whereas both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0` copy input `String`s into newly allocated backing arrays inside `CharStreams.fromString`, `me.sunlan:4.13.2.22` inspects the `String`—using `fromStringCompact` on JDK 9+ Compact Strings JVMs (where HotSpot C2 inlines `String.codePointCount(0, len)` and folds `isLatin1()` into an O(1) `LATIN1` coder check; non-Latin1 UTF-16 BMP strings such as CJK or Cyrillic still execute an O(N) `StringUTF16.codePointCount` scan) or an 8-character strided scan (`fromStringJdk8Scan`) on JDK 8. When no supplementary code points are present, it wraps the `String` directly with **zero `byte[]`/`char[]` copy** and runs straight-line through `CodePointLexerRunner.execString`. Together with `AsciiSelfLoopSnapshot` and dual-mode packed `TokenList`, this delivers **1.49× faster** serial lexing than `org.antlr:4.13.2` and **1.83× faster** than `com.tunnelvisionlabs:4.9.0` with **−78.0% lower heap allocation** and `0.0 ms` median per-pass G1GC across the full 17,689-file JDK 8 `src.zip` corpus on OpenJDK 8 (see [antlr4-three-way-comparison.md](antlr4-three-way-comparison.md)).
 * **Adaptive array backing (`CodePoint{8,16,32}BitCharStream`):** Byte/file/channel inputs use `CodePointBuffer` (`BYTE` for pure Latin-1 `0x00..0xFF`—half the memory of legacy `ANTLRFileStream`—upgrading cleanly to `CHAR` for BMP or `INT` only when supplementary code points `> U+FFFF` occur), executed via `CodePointLexerRunner.execBuffered`.
 
 > **Performance warning:** Do **not** mix deprecated `ANTLRInputStream`/`ANTLRFileStream` streams with `CharStreams` in the same JVM process if lexing throughput matters. Mixing stream implementations turns monomorphic `CodePointCharStream` call sites into bimorphic or megamorphic dispatches and bypasses `CodePointLexerRunner`.
@@ -84,7 +84,7 @@ CharStream input = CharStreams.fromFileName("inputfile", Charset.forName("window
 
 Legacy grammars that matched UTF-16 surrogate code units manually must stay on `ANTLRInputStream` until updated to let `CharStreams` decode code points directly.
 
-Because `CodePointCharStream` indexes by **Unicode code points** rather than UTF-16 `char` code units, applications passing `Token.getStartIndex()` / `Token.getStopIndex()` into Java `String` APIs on inputs containing supplementary characters (`> U+FFFF`) should map code-point indices to UTF-16 offsets:
+Because `CodePointCharStream` indexes by **Unicode code points** rather than UTF-16 `char` code units, applications passing `Token.getStartIndex()` / `Token.getStopIndex()` into Java `String` APIs on inputs containing supplementary characters (`> U+FFFF`) should map code-point indices to UTF-16 offsets (remember that `Token.getStopIndex()` is **inclusive**, so pass `token.getStopIndex() + 1` when computing exclusive end offsets for `String.substring(startUtf16, endUtf16)` so trailing surrogate pairs are not split):
 
 ```java
 public final class CodePointCounter {
@@ -132,6 +132,7 @@ Process tokens via embedded actions as they stream past:
 data : a=INT { int x = Integer.parseInt($a.text); } ;
 ```
 
-> **Caveats for `UnbufferedCharStream`:**
-> * `UnbufferedCharStream` stores `char[]` code units and returns `supportsUnicodeCodePoints() == false` (BMP UTF-16 only, no `> U+FFFF` decoding). Passing an `InputStream` constructs an `InputStreamReader` with the platform default charset; pass an explicit `new InputStreamReader(is, StandardCharsets.UTF_8)` for deterministic UTF-8 decoding.
-> * Passing `true` to `new CommonTokenFactory(true)` copies matched text into each `CommonToken` eagerly because `UnbufferedCharStream.getText(Interval)` cannot serve arbitrary historical ranges once the sliding buffer advances.
+> **Caveats for `UnbufferedCharStream` and `UnbufferedTokenStream`:**
+> * **`UnbufferedCharStream` is BMP-only and rejected on SMP grammars:** It stores `char[]` code units and returns `supportsUnicodeCodePoints() == false`. Passing it to any generated lexer whose grammar contains supplementary Unicode transitions (`> U+FFFF`, `\p{Letter}`, `\p{Emoji}`, `\P{...}`) immediately throws `UnsupportedOperationException` in `Lexer.validateInputStream(...)`. Also, passing an `InputStream` constructs an `InputStreamReader` with the platform default charset—pass an explicit `new InputStreamReader(is, StandardCharsets.UTF_8)` for deterministic UTF-8 decoding.
+> * **`UnbufferedTokenStream` does NOT filter hidden/off-channel tokens:** Unlike `CommonTokenStream`, `UnbufferedTokenStream` delivers every emitted token regardless of channel. Grammars using `-> channel(HIDDEN)` for whitespace or comments will trigger syntax errors unless those rules use `-> skip`.
+> * **Eager token text copy required:** Passing `true` to `new CommonTokenFactory(true)` copies matched text into each `CommonToken` eagerly because `UnbufferedCharStream.getText(Interval)` cannot serve arbitrary historical ranges once the sliding buffer advances.

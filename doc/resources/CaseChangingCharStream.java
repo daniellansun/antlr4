@@ -4,9 +4,12 @@
  * can be found in the LICENSE.txt file in the project root.
  */
 
+// Note: When copying this helper into your own project, place it in your own
+// package rather than org.antlr.v4.runtime to avoid JPMS split packages on JDK 9+.
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.misc.NotNull;
 
 /**
  * This class supports case-insensitive lexing by wrapping an existing
@@ -16,8 +19,14 @@ import org.antlr.v4.runtime.misc.Interval;
  * stream is unaffected. Example: input 'BeGiN' would match lexer rule
  * 'BEGIN' if constructor parameter upper=true but getText() would return
  * 'BeGiN'.
+ *
+ * <p>Implements {@link UnicodeCharStream} so generated lexers with Unicode
+ * supplementary-plane ({@code > U+FFFF}) transitions accept this wrapper via
+ * {@link Lexer#validateInputStream} whenever the wrapped stream supports
+ * Unicode code points. Uses 1:1 simple Unicode case mappings
+ * ({@link Character#toUpperCase(int)} / {@link Character#toLowerCase(int)}).</p>
  */
-public class CaseChangingCharStream implements CharStream {
+public class CaseChangingCharStream implements UnicodeCharStream {
 
 	final CharStream stream;
 	final boolean upper;
@@ -34,7 +43,8 @@ public class CaseChangingCharStream implements CharStream {
 	}
 
 	@Override
-	public String getText(Interval interval) {
+	@NotNull
+	public String getText(@NotNull Interval interval) {
 		return stream.getText(interval);
 	}
 
@@ -81,7 +91,14 @@ public class CaseChangingCharStream implements CharStream {
 	}
 
 	@Override
+	@NotNull
 	public String getSourceName() {
 		return stream.getSourceName();
+	}
+
+	@Override
+	public boolean supportsUnicodeCodePoints() {
+		return stream instanceof UnicodeCharStream
+			&& ((UnicodeCharStream) stream).supportsUnicodeCodePoints();
 	}
 }

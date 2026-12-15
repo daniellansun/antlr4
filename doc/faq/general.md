@@ -4,14 +4,26 @@
 
 This repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, current release **`4.13.2.22`**, **Java 8+**) continues and extends Sam Harwell's optimized fork of ANTLR 4 for high-throughput, low-allocation JVM recognizers such as Apache Groovy's Parrot parser.
 
-Key highlights over reference ANTLR 4 include:
+Key horizontal highlights compared with **`org.antlr:4.13.2`** (official upstream) and **`com.tunnelvisionlabs:4.9.0`** (`tvl`, the original optimized fork) on OpenJDK 8 against the unmodified JDK 8 `src.zip` corpus (17,689 `.java` files, 181.37 MiB):
 
-* **~3.36×–3.43× estimated cumulative real-world speedup** over `4.13.2.19` across Apache Groovy lexing and parsing corpora (compounded across releases and benchmark hosts), plus a **459.87× median (`454.08×` mean)** speedup on OpenJDK 25's synthetic LATIN1/ASCII `CharStreams.fromString` JMH benchmark via JDK 9+ Compact Strings (`String.codePointCount(0, len)` inlined by HotSpot C2 to an O(1) `LATIN1` coder check).
-* **Deep heap-allocation and GC reductions** via 24 B `ATNConfig`, 24 B `SmallChildList` + `LazyTerminalChildList`, dual-mode 256-slot chunked `TokenList` + `TokenStreamCursor`, and zero-copy `CodePointStringCharStream`.
-* **Self-contained runtime:** Internal HPPC (`0.9.1`) collections are minimized and shaded into `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc` with zero transitive HPPC dependency and zero exposure on any `public` or `protected` API.
-* **Leaner generated Java parsers & static analysis:** 17 Java-only opt-in `Target.supports*` passes (`JavaOutputModelOptimizer`), predicate-purity warnings (`206`, `207`), opt-in `MSLLParserInterpreter` (`TestRig -msll`), opt-in `ResilientErrorStrategy`, and opt-in `PureSemanticSpec<V>`.
+* **`1.97×` geometric-mean speedup vs. `org.antlr:4.13.2` and `2.17×` vs. `tvl:4.9.0`** across 9 isolated-JVM Latin-square benchmarks (`28/29` and `29/29` paired round wins; 100% SHA-256 bit-identical token streams and parse trees)—ranging from `1.49×` on full JDK 8 lexing and `1.58×` on full JDK 8 two-stage parsing (`1.75×` with opt-in `setDiscardOffChannelTokens(true)`) up to `2.32×` pooled (`1.78×` `M1`) on default `PredictionMode.LL` and **`8.31×` warm / `13.48×` cold** on heavy-LL JLS SE 8 `Java8Spec`.
+* **Deep heap-allocation and retained-DFA reductions (`−70.1%` geomean alloc vs. `org.antlr`, `−77.2%` vs. `tvl`):** Full JDK 8 parsing cuts retained live DFA heap by **−49.2%** (`108.51 MiB` vs. `213.56 MiB`), backed by 24 B `ATNConfig` / `PredictionContext`, 24 B `SmallChildList` + 32 B `LazyTerminalChildList`, dual-mode 256-slot chunked `TokenList` + `TokenStreamCursor`, and zero-copy BMP `CodePointStringCharStream`.
+* **Native JDK 8 Tool & lean tool classpath:** Both Tool and Runtime target Java 8 (`major 52`) with a `2.54 MiB` tool classpath (`icu4j:58.3` is `provided`), whereas `org.antlr:antlr4:4.13.2`'s Tool requires **Java 11+** (`major 55`) and pulls `icu4j:72.1` (`13.72 MiB`) at compile scope (`15.75 MiB` total). Internal HPPC (`0.9.1`) collections are minimized and shaded into `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc` with zero transitive HPPC dependency and **zero** exposure on any `public` or `protected` API.
+* **Leaner generated Java parsers & opt-in extensions:** 17 Java-only opt-in `Target.supports*` passes cut `JavaParser` bytecode by **−43.9%** (`> 325 B` methods `36 → 5`, **−86.1%**) and `Java8Parser` bytecode by **−36.8%** (`56 → 21`, `0` ATN split segments), alongside predicate-purity warnings (`206`, `207`), opt-in `MSLLParserInterpreter` (`TestRig -msll`), opt-in `ResilientErrorStrategy`, and opt-in `PureSemanticSpec<V>`.
 
-See [README.md](../../README.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.22 Release Notes](../release-notes/4.13.2.22.md).
+See [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [Release Notes](../release-notes/) (for vertical release-to-release history).
+
+---
+
+## How does `me.sunlan:4.13.2.22` compare with `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`?
+
+Choose the distribution that fits your target languages, JVM baseline, and performance requirements (full benchmarks and migration matrix in [antlr4-three-way-comparison.md](../antlr4-three-way-comparison.md)):
+
+* **Choose `me.sunlan:4.13.2.22`** for **Java (JDK 8+)** compilers, DSLs, static analyzers, language servers, and high-throughput or cold-start-sensitive parsers—and as a near drop-in, actively maintained, **100% strict public-type superset** upgrade for any Java 8+ user of `com.tunnelvisionlabs:4.9.0` (which is unmaintained since December 2020 and suffers warm-path `TreeMap`/autoboxing bottlenecks on left-recursive grammars).
+* **Choose `org.antlr:4.13.2`** when you need **multi-language code generation** (10 bundled targets: Java, C++, C#, Go, JavaScript, TypeScript, Python 3, PHP, Dart, Swift), grammar and lexer-rule `options { caseInsensitive = true; }`, **Unicode 15.0** character properties (vs. Unicode 9.0 in `me.sunlan` / `tvl`), ATN Serialization v4 compatibility, JPMS `Automatic-Module-Name`, an official `:complete` uber-JAR, or minimal runtime JAR size (`318.7 KiB` vs. `827.8 KiB`).
+* **Choose `com.tunnelvisionlabs:4.9.0`** only if you are strictly constrained to **Java 6 or Java 7** runtimes (`classfile major 50`).
+
+When migrating from `org.antlr:4.13.2` to `me.sunlan:4.13.2.22`, expect compile-time-checked API adjustments inherited from the `tunnelvisionlabs` lineage where referenced—such as `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` context getters, `Parser.getInputStream()` / `setInputStream(TokenStream)`, non-generic `TokenFactory`, `RecognitionException.getContext()`, `CharStreams.fromFile` / `fromFileName` instead of `fromPath`, and already-iterative `ParseTreeWalker.DEFAULT` (see the full [Migration Friction Matrix](../antlr4-three-way-comparison.md#52-migration-friction-matrix)).
 
 ---
 
@@ -95,7 +107,7 @@ try {
 }
 catch (ParseCancellationException ex) {
     // Stage 2: rewind and re-parse with full LL(*) context and normal error handling
-    tokens.seek(0); // preferred over deprecated tokens.reset()
+    tokens.seek(0); // explicit rewind (parser.reset() also rewinds the underlying token stream)
     parser.reset();
     parser.addErrorListener(ConsoleErrorListener.INSTANCE);
     parser.setErrorHandler(new DefaultErrorStrategy());
@@ -104,9 +116,19 @@ catch (ParseCancellationException ex) {
 }
 ```
 
+> **Two-stage caveat for grammars with side-effecting embedded actions:** Stage 1 executes embedded parser actions as it parses before throwing `ParseCancellationException`. If your grammar has stateful embedded actions (rather than pure parse trees walked afterward by a listener/visitor), reset that application state in the `catch` block before Stage 2—or keep grammar rules free of side effects.
+
 ### Additional Performance Levers in This Fork
 
 * **Automatic fast paths (enabled by default):** `BailErrorStrategy.isSyncRequired()` returns `false` (skipping virtual `sync()` calls on Stage 1), dense `ATN.Ll1Table` and `ATN.precedenceLL1` (`optimize_ll1 = true`), cursorless warm SLL (`execDFASllWarm`), and tail-call elimination (`optimize_tail_calls = true`, `tail_call_preserves_sll = true`).
 * **DFA memory vs. SLL lookahead trade-off:** Setting `parser.getInterpreter().tail_call_preserves_sll = false` can shrink DFA state count on grammars where occasional SLL fallback is acceptable.
 * **Opt-in full-context DFA caching:** For grammars that frequently enter full-context LL(\*) prediction, you can test `parser.getInterpreter().enable_global_context_dfa = true` (default `false`; always profile first because it can significantly increase DFA memory).
-* **Grammar-level left factoring & off-channel discarding:** Consider `@leftfactor{ruleName}` on deep shared-prefix rules and `tokens.setDiscardOffChannelTokens(true)` when hidden tokens are never inspected. See [optimized-fork.md](../optimized-fork.md#prediction-strategy-and-dfa-architecture).
+* **Grammar-level left factoring & off-channel discarding:** Consider `@leftfactor{ruleName}` on deep shared-prefix rules and `tokens.setDiscardOffChannelTokens(true)` (called on `CommonTokenStream` *before* any `fill()`, `LT()`, `LA()`, or parsing starts) when hidden tokens are never inspected. See [optimized-fork.md](../optimized-fork.md#prediction-strategy-and-dfa-architecture).
+
+---
+
+## Are generated parsers and DFAs thread-safe (and when should I call `clearDFA()`)?
+
+* **Per-thread instances:** `Lexer`, `Parser`, `CharStream`, `TokenStream`, `LexerATNSimulator`, and `ParserATNSimulator` instances are **not** thread-safe—create (or pool) one recognizer/stream chain per thread or parse invocation.
+* **Shared static caches (thread-safe):** The generated static `_ATN`, per-decision `DFA[]` tables, `ATNStaticSummary`, `ATN.Ll1Table` / `ATN.precedenceLL1`, `ConcurrentContextInterner`, and `LexerPredEdgeTable` are **safe to share concurrently across threads** with lock-free warm reads (`DFAState.fastEdges` / `asciiEdges` / `AsciiSelfLoopSnapshot`).
+* **Managing DFA memory with `clearDFA()`:** In long-running servers or IDEs that parse millions of diverse inputs, static DFA caches can grow over time. Calling `parser.getInterpreter().clearDFA()` (and/or `lexer.getInterpreter().clearDFA()`) resets the shared DFA tables in place (`ATN.clearDFA()` reuses existing `DFA` objects, increments `DFA.clearEpoch`, republishes a fresh `ATN.Ll1Table`, and re-seeds `precedenceLL1`) to reclaim heap memory without discarding the `ATN`. Note that `clearDFA()` affects all threads sharing that static `_ATN` and requires DFAs to warm up again.

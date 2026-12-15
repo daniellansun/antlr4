@@ -34,13 +34,17 @@ ParseTreePattern p = parser.compileParseTreePattern("<ID> + 0", MyParser.RULE_ex
 ParseTreeMatch m = p.match(t);
 ```
 
-To customize the tag delimiters (for example, when `<` and `>` appear frequently in the target language), instantiate `ParseTreePatternMatcher` with your `lexer` and `parser` and call `setDelimiters`:
+To customize the tag delimiters (for example, when `<` and `>` appear frequently in the target language), instantiate `ParseTreePatternMatcher` with a dedicated `Lexer` instance and your `parser`, then call `setDelimiters`:
 
 ```java
-ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(lexer, parser);
+ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(new MyLexer(null), parser);
 matcher.setDelimiters("<<", ">>", "$"); // '$' escapes literal delimiters
-ParseTreePattern p = matcher.compile("<<ID>> = <<expr>> ;$<< ick $>>", MyParser.RULE_statement);
+ParseTreePattern p = matcher.compile("<<ID>> = <<expr>> $<< 1;", MyParser.RULE_statement);
 ```
+
+> **Important caveats for `ParseTreePatternMatcher`:**
+> * **Do not share a live parser's lexer before parsing completes:** `parser.compileParseTreePattern(pattern, ruleIndex)` borrows `parser.getInputStream().getTokenSource()` and calls `lexer.setInputStream(...)` while tokenizing the pattern. Always compile patterns *after* parsing finishes (or after `tokens.fill()`), or pass a dedicated `new MyLexer(null)` via `parser.compileParseTreePattern(pattern, ruleIndex, new MyLexer(null))` / `new ParseTreePatternMatcher(new MyLexer(null), parser)`.
+> * **Generated parsers only:** `ParseTreePatternMatcher.compile` requires `parser.getSerializedATN()`, which `ParserInterpreter` does not provide (`UnsupportedOperationException`). Use `XPath` when querying trees built by `ParserInterpreter`.
 
 ### Pattern Labels
 
@@ -61,16 +65,16 @@ See [`TestParseTreeMatcher.java`](../tool/test/org/antlr/v4/test/tool/TestParseT
 
 ## Using XPath to Select Parse Tree Nodes
 
-`XPath.findAll(tree, xpath, parser)` selects subtrees matching a path expression (note: whitespace is not permitted inside XPath strings).
+`XPath.findAll(tree, xpath, parser)` selects subtrees matching a path expression (note: whitespace is not permitted inside XPath strings, and root-level `'literal'` or `!X` requires a leading `/` or `//`).
 
 | Syntax | Description |
 | --- | --- |
 | `nodename` | Matches rule or token nodes named `nodename`. |
-| `'literal'` | Matches terminal nodes with the exact literal text (e.g., `'return'`, `';'`). |
+| `'literal'` | Matches terminal nodes whose literal token is registered in the parser's vocabulary (e.g., `'return'`, `';'`). |
 | `*` | Wildcard matching any node (rule or token). |
 | `/` | Child axis / root anchor (`/X` and `X` both match at the root of `tree`). |
 | `//` | Descendant-or-self axis matching any node anywhere below (e.g., `//ID`). |
-| `!` | Negation matching any node *except* the following element (e.g., `/classdef/!field`). |
+| `!` | Same-kind child negation after `/`: `/!TOKEN` or `/!'lit'` matches any **other token (`TerminalNode`) child**; `/!rule` matches any **other rule (`ParserRuleContext`) child**; `/!*` and `//!*` match nothing. *(Note: `//!TOKEN` and `//!rule` do **not** invert—`XPathTokenAnywhereElement` and `XPathRuleAnywhereElement` ignore `!`.)* |
 
 Examples:
 
@@ -83,8 +87,8 @@ Examples:
 //body//ID                -> all ID descendants under any body
 //'return'                -> all 'return' literal nodes in tree
 //stat/';'                -> all ';' literal children of any stat
-//expr/primary/!ID        -> anything except ID under primary under any expr
-//expr/!primary           -> anything except primary under any expr
+//expr/primary/!ID        -> any token child other than ID under primary under any expr
+//expr/!primary           -> any rule child other than primary under any expr
 /!*                       -> empty set (matches nothing at root)
 //!*                      -> empty set (matches nothing anywhere)
 ```

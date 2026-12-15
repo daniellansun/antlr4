@@ -18,49 +18,49 @@ For Maven, Gradle, and IDE setup (IntelliJ IDEA, Eclipse, NetBeans), see [Java T
 Most JVM projects consume ANTLR 4 directly from Maven Central (`me.sunlan`, Java 8+):
 
 * **Maven:** add `me.sunlan:antlr4-runtime:4.13.2.22` as a dependency and `me.sunlan:antlr4-maven-plugin:4.13.2.22` under `<build><plugins>` (see [README.md](../README.md#maven) or [java-target.md](java-target.md#maven)).
-* **Gradle:** apply the `antlr` plugin and declare `antlr "me.sunlan:antlr4:4.13.2.22"` (see [java-target.md](java-target.md#gradle)).
+* **Gradle:** apply the `antlr` plugin and declare both `antlr "me.sunlan:antlr4:4.13.2.22"` and `implementation "me.sunlan:antlr4-runtime:4.13.2.22"` (see [java-target.md](java-target.md#gradle)).
 
 ### Command-Line Setup (`org.antlr.v4.Tool` and `TestRig`)
 
-Maven Central publishes `me.sunlan:antlr4:4.13.2.22` as a standard modular JAR (no `:complete` uber-JAR is published). To run `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig` directly from the shell, place `antlr4-4.13.2.22.jar` and its Maven dependencies (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`) in a local library directory—for example, using Maven's `dependency:copy-dependencies` against a minimal POM declaring `me.sunlan:antlr4:4.13.2.22`—or invoke them via `mvn exec:java`.
+Maven Central publishes `me.sunlan:antlr4:4.13.2.22` as a standard modular JAR (no `:complete` uber-JAR is published). Unlike `org.antlr:antlr4:4.13.2`—whose Tool JAR requires **JDK 11+** (classfile major `55`) and pulls `icu4j-72.1.jar` (`13.72 MiB`) at compile scope (`15.75 MiB` total tool classpath)—`me.sunlan:antlr4:4.13.2.22` runs natively on **Java 8+** with a compact **2.54 MiB** tool classpath (`antlr4-4.13.2.22.jar`, `antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`; `icu4j` is `provided`). To run `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig` directly from the shell, place those JARs in a local library directory—for example, using Maven's `dependency:copy-dependencies -DincludeScope=runtime` against a minimal POM declaring `me.sunlan:antlr4:4.13.2.22`—or invoke them via `mvn exec:java`.
 
 #### Linux / macOS (Unix)
 
 1. Install **Java 8 or higher** (`java -version`).
-2. Populate a library directory (e.g., `/usr/local/lib/antlr4`) with `me.sunlan:antlr4:4.13.2.22` and its transitive JARs (for instance, with `mvn dependency:copy-dependencies -DoutputDirectory=/usr/local/lib/antlr4` from a directory whose `pom.xml` depends on `me.sunlan:antlr4:4.13.2.22`).
+2. Populate a user-writable library directory (e.g., `$HOME/.local/lib/antlr4`) with `me.sunlan:antlr4:4.13.2.22` and its runtime-scope transitive JARs (for instance, with `mvn dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$HOME/.local/lib/antlr4"` from a directory whose `pom.xml` depends on `me.sunlan:antlr4:4.13.2.22`).
 3. Add the library directory wildcard to your `CLASSPATH` (and persist the exports in `~/.bashrc` or `~/.zshrc`):
    ```bash
-   export ANTLR4_CP="/usr/local/lib/antlr4/*"
-   export CLASSPATH=".:$ANTLR4_CP:$CLASSPATH"
+   export ANTLR4_CP="$HOME/.local/lib/antlr4/*"
+   export CLASSPATH=".:$ANTLR4_CP${CLASSPATH:+:$CLASSPATH}"
    ```
 4. Define shell aliases for the ANTLR Tool and `TestRig` (include leading `.:` in `grun`'s `-cp` so compiled grammars in the current directory are always found):
    ```bash
-   alias antlr4='java -Xmx500M -cp "$ANTLR4_CP:$CLASSPATH" org.antlr.v4.Tool'
-   alias grun='java -Xmx500M -cp ".:$ANTLR4_CP:$CLASSPATH" org.antlr.v4.gui.TestRig'
+   alias antlr4='java -Xmx500M -cp "$ANTLR4_CP" org.antlr.v4.Tool'
+   alias grun='java -Xmx500M -cp ".:$ANTLR4_CP" org.antlr.v4.gui.TestRig'
    ```
 
 #### Windows
 
 1. Install **Java 8 or higher** (`java -version`).
-2. Populate a library folder (e.g., `C:\Javalib\antlr4`) with `me.sunlan:antlr4:4.13.2.22` and its transitive JARs (using `mvn dependency:copy-dependencies -DoutputDirectory=C:\Javalib\antlr4`).
-3. Add `C:\Javalib\antlr4\*` to `CLASSPATH` (either via *System Properties → Environment Variables* or per shell session):
+2. Populate a library folder (e.g., `C:\Javalib\antlr4`) with `me.sunlan:antlr4:4.13.2.22` and its runtime-scope transitive JARs (using `mvn dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=C:\Javalib\antlr4`).
+3. Add `C:\Javalib\antlr4\*` to `CLASSPATH` (either via *System Properties → Environment Variables* or per shell session; if `CLASSPATH` is not already set, omit `;%CLASSPATH%`):
    ```bat
    SET ANTLR4_CP=C:\Javalib\antlr4\*
-   SET CLASSPATH=.;%ANTLR4_CP%;%CLASSPATH%
+   IF DEFINED CLASSPATH (SET CLASSPATH=.;%ANTLR4_CP%;%CLASSPATH%) ELSE (SET CLASSPATH=.;%ANTLR4_CP%)
    ```
 4. Create `antlr4.bat` and `grun.bat` in a directory on your `PATH`:
    ```bat
    @ECHO OFF
-   java -Xmx500M -cp "%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.Tool %*
+   java -Xmx500M -cp "%ANTLR4_CP%" org.antlr.v4.Tool %*
    ```
    ```bat
    @ECHO OFF
-   java -Xmx500M -cp ".;%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.gui.TestRig %*
+   java -Xmx500M -cp ".;%ANTLR4_CP%" org.antlr.v4.gui.TestRig %*
    ```
    Or define `doskey` macros:
    ```bat
-   doskey antlr4=java -Xmx500M -cp "%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.Tool $*
-   doskey grun=java -Xmx500M -cp ".;%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.gui.TestRig $*
+   doskey antlr4=java -Xmx500M -cp "%ANTLR4_CP%" org.antlr.v4.Tool $*
+   doskey grun=java -Xmx500M -cp ".;%ANTLR4_CP%" org.antlr.v4.gui.TestRig $*
    ```
 
 ### Verifying the Installation
@@ -117,7 +117,7 @@ hello parrt
 
 ### Instant Zero-Compile Testing (`TestRig -msll`)
 
-This optimized fork also ships an opt-in multi-stack interpreter (`MSLLParserInterpreter`) accessible directly from `TestRig` via `-msll`. Pass the `.g4` file directly to test a grammar and inspect ambiguities or failure traces **without** running `antlr4` or `javac`:
+This optimized fork also ships an opt-in multi-stack interpreter (`MSLLParserInterpreter`) accessible directly from `TestRig` via `-msll`. Pass a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`, without semantic predicates or embedded actions) directly to test input and inspect ambiguities or failure traces **without** running `antlr4` or `javac`:
 
 ```text
 $ grun Hello.g4 r -msll -tree -diagnostics
@@ -127,7 +127,7 @@ hello parrt
 MSLL: trees=1, forks=0, peakStacks=1, arenaEvents=4, success=true, truncated=false
 ```
 
-*(The `MSLL: ...` summary is printed to `stderr` when `-diagnostics` is passed.)* See [Parser and Lexer Interpreters](interpreters.md#msllparserinterpreter-and-testrig--msll) for details.
+*(The `MSLL: ...` summary is printed to `stderr` when `-diagnostics` is passed.)* See [Parser and Lexer Interpreters](interpreters.md#msllparserinterpreter-and-testrig--msll) for supported flags and programmatic split-grammar usage.
 
 ---
 
@@ -135,4 +135,4 @@ MSLL: trees=1, forks=0, peakStacks=1, arenaEvents=4, success=true, truncated=fal
 
 * **Book & source code:** [*The Definitive ANTLR 4 Reference*](https://pragprog.com/titles/tpantlr2/the-definitive-antlr-4-reference/) ([download source code](https://pragprog.com/titles/tpantlr2/source_code))
 * **Community grammars:** Large collection of ANTLR 4 grammars at [`antlr/grammars-v4`](https://github.com/antlr/grammars-v4)
-* **Optimized fork deep dive:** [doc/optimized-fork.md](optimized-fork.md) and [doc/release-notes/4.13.2.22.md](release-notes/4.13.2.22.md)
+* **Optimized fork deep dive & comparison:** [doc/antlr4-three-way-comparison.md](antlr4-three-way-comparison.md), [doc/optimized-fork.md](optimized-fork.md), and [doc/release-notes/4.13.2.22.md](release-notes/4.13.2.22.md)

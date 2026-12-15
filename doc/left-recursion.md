@@ -33,7 +33,7 @@ Alternatives listed earlier in the rule have higher precedence. A recursive sube
 
 ## Formal Rules & Associativity
 
-ANTLR 4's direct left-recursion transformation (described in the [ALL(\*) paper](papers/Adaptive.LL%28∗%29.Parsing：The.Power.of.Dynamic.Analysis%282714064.2660202%29.pdf)) classifies alternatives of a left-recursive rule as follows:
+ANTLR 4's direct left-recursion transformation (described in the [ALL(\*) paper](papers/Adaptive.LL%28%E2%88%97%29.Parsing%EF%BC%9AThe.Power.of.Dynamic.Analysis%282714064.2660202%29.pdf)) classifies alternatives of a left-recursive rule as follows:
 
 * **Binary:** recursive reference to the rule as both the first and last element of the alternative (ternary operators such as `e '?' e ':' e` are handled as binary expressions).
 * **Suffix:** recursive reference as the first element, but not the last.
@@ -59,7 +59,7 @@ e : e '*' e
 
 ## Direct vs. Indirect Left Recursion & Fork Notes
 
-* **Direct left recursion only:** Like reference ANTLR 4, this fork transforms **direct (immediate)** left recursion only (`LeftRecursiveRuleTransformer` / `LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs`). **Mutual (indirect) left recursion** (such as `a : b ; b : a ;`) is **not** automatically eliminated and is rejected by `LeftRecursionDetector` with **`error(119)`** (`LEFT_RECURSION_CYCLES`). Non-conforming directly left-recursive rules (for example, parameterized left-recursive rules or `a : a | b ;`) also fall through to `LeftRecursionDetector` and report `error(119)`.
+* **Direct left recursion only:** Like reference ANTLR 4, this fork transforms **direct (immediate)** left recursion only (`LeftRecursiveRuleTransformer` / `LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs`). **Mutual (indirect) left recursion** (such as `a : b ; b : a ;`) is **not** automatically eliminated and is rejected by `LeftRecursionDetector` with **`error(119)`** (`LEFT_RECURSION_CYCLES`). Non-conforming directly left-recursive rules (for example, parameterized left-recursive rules or `a : a | b ;`) also fall through to `LeftRecursionDetector` and report `error(119)`. Note also that left-recursive rules support `@init`, `@after`, `@version`, and `finally`, but `LeftRecursiveRuleFunction` does not render custom `catch [...]` clauses.
 * **Related fork features:**
   * **`baseContext` compatibility:** Left-recursive rules work with `options { baseContext=...; }` to share a single context class across syntactic variants.
   * **`@leftfactor{ruleName}`:** For rules with shared leading prefixes rather than left recursion, opt-in `@leftfactor{ruleName}` performs parse-tree-preserving left factoring (see [optimized-fork.md](optimized-fork.md#automated-left-factoring)).

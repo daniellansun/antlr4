@@ -55,7 +55,7 @@ Prediction **cannot** consult predicates that appear after an **embedded action*
 * **After an action:** Actions may have arbitrary side effects and cannot run speculatively during prediction, so any predicate following an action cannot be evaluated safely before committing to the alternative:
   ```antlr
   @members { boolean allowgoto = false; }
-  stat : { System.out.println("goto"); allowgoto = true; } {java5}? 'goto' ID ';'
+  stat : { System.out.println("goto"); allowgoto = true; } {allowgoto}? 'goto' ID ';'
        | ...
        ;
   ```
@@ -97,7 +97,7 @@ locals [int i=0]
     ;
 ```
 
-> **Fork diagnostic (Warning `207` — `RAW_JAVA_CONTEXT_IN_PREDICATE`):** `ActionSplitter` is the sole writer of `PredicateTransition.isCtxDependent`, detecting context dependence from ANTLR `$`-attribute references (such as `$ctx`, `$i`, or `$label`). In Java parser grammars, referencing raw Java parser context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, or `getInvokingContext`) without `$` leaves `isCtxDependent == false`, so `sempred(...)` may receive a `null` local context during prediction (while `JavaOutputModelOptimizer` separately disables deferred-context entry on grammars with strict raw-context predicate matches). In this fork, `UseDefAnalyzer` emits Java-only **Warning `207`** whenever a non-context-dependent predicate references raw Java context identifiers (or contains lexical constructs that cannot be verified). Prefer `$ctx` or rule/token labels instead.
+> **Fork diagnostic (Warning `207` — `RAW_JAVA_CONTEXT_IN_PREDICATE`):** `ActionSplitter` is the sole writer of `PredicateTransition.isCtxDependent`, detecting context dependence from ANTLR `$`-attribute references (such as `$ctx`, `$i`, or `$label`). In Java parser grammars, referencing raw Java parser context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, or `getInvokingContext`) without `$` leaves `isCtxDependent == false`, so `sempred(...)` may receive a `null` local context during prediction (while `JavaOutputModelOptimizer` separately disables deferred-context entry on grammars with strict raw-context predicate matches). In this fork, `UseDefAnalyzer` emits Java-only **Warning `207`** whenever a non-context-dependent parser semantic predicate references raw Java context identifiers or returns `INCONCLUSIVE` from `JavaIdentifierScanner` (e.g., raw `\` outside literals/comments, `\u` inside comments, delimiter-decoding or malformed `\u` escapes in literals, or Java 15+ text blocks `"""`). Prefer `$ctx` or rule/token labels instead.
 
 ---
 
@@ -106,8 +106,8 @@ locals [int i=0]
 This fork accelerates predicated decisions without breaking stateful or side-effecting user predicates:
 
 * **Compiled `PredDecisionTree`:** Predicated parser accept states with 2+ alternatives and up to 4 distinct context-independent (`!isCtxDependent`) atomic predicates are compiled into a stateless binary decision tree (`DFAState.getPredTree()`), evaluating each atomic predicate at most once per decision without caching results across calls.
-* **Allow-listed cross-stage memoization (`PredicateAllowListMatcher`, `PurePredicateMemo`, `Recognizer.getSempredText`):** Across SLL→LL failover within a single `adaptivePredict` call, `PurePredicateMemo` (re-entrant stacked frames, capacity 16) deduplicates a `!isCtxDependent` predicate **only** if its source text returned by `Recognizer.getSempredText(int, int)` matches `PredicateAllowListMatcher.isAllowListed(String)`'s closed pure grammar (`true`/`false`, `&&`/`||`/`!`/`()`, `_input.LA(<signed decimal int>) ==|!= <signed decimal int>|Token.EOF`). For Java parser grammars, `JavaOutputModelOptimizer.populateAllowListedSempredTexts` queries the exact same runtime matcher at codegen time and `Java.stg` conditionally emits `getSempredText` only when allow-listed predicates exist (`0 B` overhead otherwise). Impure user predicates are never silently deduplicated.
-* **Flat O(1) `sempred()` dispatch:** `JavaTarget` replaces two-level `(ruleIndex -> predIndex)` dispatch with a flat `tableswitch` on `predIndex`.
+* **Allow-listed cross-stage memoization (`PredicateAllowListMatcher`, `PurePredicateMemo`, `Recognizer.getSempredText`):** Across SLL→LL failover within a single `adaptivePredict` call, `PurePredicateMemo` (re-entrant stacked frames, capacity 16) deduplicates a `!isCtxDependent` predicate **only** if its source text returned by `Recognizer.getSempredText(int, int)` matches `PredicateAllowListMatcher.isAllowListed(String)`'s closed pure grammar (`true`/`false`, `&&`/`||`/`!`/`()`, `_input.LA(<signed decimal int>) ==|!= <signed decimal int>|Token.EOF` in either operand order). For Java parser grammars, `JavaOutputModelOptimizer.populateAllowListedSempredTexts` queries the exact same runtime matcher at codegen time and `Java.stg` conditionally emits `getSempredText` only when allow-listed predicates exist (`0 B` overhead otherwise). Impure user predicates are never silently deduplicated.
+* **Flat O(1) `sempred()` and `action()` dispatch:** `JavaTarget` replaces two-level `(ruleIndex -> predIndex/actionIndex)` dispatch with a flat `switch` (compiling to `tableswitch`) across both parser and lexer `sempred()` (and lexer `action()`).
 
 See [optimized-fork.md](optimized-fork.md#cursorless-warm-sll-fast-path-transient-full-context-simulation-allow-listed-predicate-memoization-and-tryfastsll) for implementation details.
 
@@ -120,7 +120,7 @@ Unlike parser rules (which prefer predicates on the left edge), lexer rules matc
 Because lexer actions are queued in `LexerActionExecutor` and executed only **after** the lexer selects a winning token rule, lexer predicates cannot observe side effects of lexer actions in the same token (place lexer actions after predicates semantically):
 
 ```antlr
-grammar Enum3;
+lexer grammar Enum3;
 
 ENUM : [a-z]+ {getText().equals("enum")}?
        { System.out.println("enum!"); }

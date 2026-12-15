@@ -96,7 +96,7 @@ a : '外' ;
 
 Generated Java recognizers operate over the full Unicode code-point range (`0x0000..0x10FFFF`). Construct input streams using the `CharStreams` factory methods (`fromString`, `fromFileName`, `fromFile`, `fromStream`, `fromChannel`, `fromReader`—defaulting to UTF-8 for byte sources; note that `CharStreams.fromPath` does not exist in this fork and `ANTLRInputStream`/`ANTLRFileStream` are `@Deprecated`).
 
-In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (using a JDK 9+ Compact Strings fast path where HotSpot C2 inlines `String.codePointCount(0, len)` to an O(1) `LATIN1` coder check, or an 8-char strided scan on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
+In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic in O(N)—or an 8-char strided scan on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
 
 ---
 
@@ -107,11 +107,11 @@ Actions are target-language code blocks enclosed in `{ ... }`. Balanced nested `
 Embedded code may appear in:
 
 * Grammar-level named actions (`@header`, `@members`)
-* Rule-level named actions (`@init`, `@after`, plus fork annotations `@version` and `@leftfactor`)
+* Parser-rule-level named actions (`@init`, `@after`, plus fork annotations `@version` and `@leftfactor`; not permitted on lexer rules)
 * Embedded parser and lexer actions and semantic predicates (`{...}`, `{...}?`)
-* Rule parameter, return, and local attribute sections (`[...]`)
-* Rule `catch[...]` and `finally { ... }` blocks
-* Predicate `<fail={...}>` element options
+* Parser rule parameter, return, and local attribute sections (`[...]`)
+* Parser rule `catch[...]` and `finally { ... }` blocks
+* Parser semantic predicate `<fail={...}>` element options
 
 In parser actions, ANTLR translates `$`-prefixed grammar attribute references (see [Actions and Attributes](actions.md)). In lexer actions, referencing `$x` attributes is a compile error (`error(128)` `ATTRIBUTE_IN_LEXER_ACTION`).
 
@@ -132,6 +132,13 @@ Contextual section keywords (recognized as keywords when followed by `{`):
 options, tokens, channels
 ```
 
+Built-in reserved constant names that cannot be redefined as token, channel, or mode names (`error(159)` and `error(171)`–`error(173)`):
+
+```text
+EOF, HIDDEN, DEFAULT_TOKEN_CHANNEL, DEFAULT_MODE, SKIP, MORE,
+MAX_CHAR_VALUE, MIN_CHAR_VALUE
+```
+
 *(Legacy `tree grammar` syntax is also recognized solely to emit `error(200)`.)*
 
-For the **Java target**, `JavaTarget` additionally rejects `rule`, `parserRule`, and all Java language keywords (including `true`, `false`, and `null`) as rule, token, or label names (`error(134)` `USE_OF_BAD_WORD`).
+For the **Java target**, `JavaTarget` additionally rejects `rule`, `parserRule`, and all Java language keywords (including `true`, `false`, and `null`) as grammar, imported-grammar, rule, token, label, alternative-label, channel, or mode names (`error(134)` `USE_OF_BAD_WORD`).

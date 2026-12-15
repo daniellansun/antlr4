@@ -32,7 +32,7 @@ ANTLR Parser Generator  Version 4.13.2.22
 
 By default, ANTLR writes generated files next to the input grammar (or into the current directory). `-o` specifies the base output directory for generated parsers, lexers, listeners, visitors, `.tokens` files, and `.interp` files:
 
-```bash
+```text
 $ antlr4 -o /tmp T.g4
 $ ls /tmp/T*
 /tmp/T.interp          /tmp/T.tokens          /tmp/TBaseListener.java
@@ -64,8 +64,8 @@ ID : [a-z]+ ;
 antlr4 -lib /tmp A.g4
 ```
 
-When resolving an imported grammar (`import`), `Tool.getImportedGrammarFile` searches in the following order:
-1. The `-o` / input directory (`inputDirectory`, if set)
+When resolving an imported grammar (`import`), `Tool.getImportedGrammarFile` searches for `<Name>.g4` before `<Name>.g` in the following order (note that `-o` is **never** searched for imported grammars):
+1. `Tool.inputDirectory` if set programmatically, or the current working directory (`.`) on CLI invocations (where `inputDirectory` is `null`)
 2. The directory containing the importing grammar file
 3. The `-lib` directory (default `.`)
 
@@ -74,7 +74,7 @@ When resolving a `tokenVocab` `.tokens` file, `TokenVocabParser.getImportedVocab
 2. The `-o` output directory
 3. The directory containing the importing grammar file
 
-If no matching `.tokens` file is found, ANTLR reports `error(114): cannot find tokens file ...` when `tokenVocab` is declared in the grammar, or `error(3): cannot find tokens file ... given for <grammar>` when overridden via `-DtokenVocab=...`.
+If no matching `.tokens` file is found, ANTLR reports `error(114): cannot find tokens file '<path>'` when `tokenVocab` is declared in the grammar, or `error(3): cannot find tokens file '<path>' given for <grammar>` when overriding a grammar-declared `tokenVocab` via `-DtokenVocab=...` (note: passing `-DtokenVocab=...` on the CLI for a grammar that has no `tokenVocab` option in its `.g4` file currently triggers `error(4)` due to a null option AST node).
 
 ## `-atn`
 
@@ -88,7 +88,7 @@ b : ID ;
 ID : [a-z]+ ;
 ```
 
-```bash
+```text
 $ antlr4 -atn A.g4
 $ ls *.dot
 A.b.dot  A.s.dot  ALexer.ID.dot
@@ -120,9 +120,9 @@ Specifies the Java package (or target namespace) for generated files. Prefer `-p
 
 ## `-depend`
 
-Prints make-style file dependency rules instead of generating code—useful for integrating ANTLR into custom build systems (here assuming `T.g4` declares `options { tokenVocab=A; }`):
+Prints make-style file dependency rules instead of generating code—useful for integrating ANTLR into custom build systems (here assuming `T.g4` declares `options { tokenVocab=A; }`; note that `-depend` lists `.java` and `.tokens` outputs and omits `.interp` files):
 
-```bash
+```text
 $ antlr4 -depend T.g4
 T.g4: A.tokens
 TParser.java : T.g4
@@ -137,9 +137,9 @@ Paths respect both `-lib` (e.g., `T.g4: libdir/A.tokens`) and `-o` (e.g., `outdi
 
 ## `-D<option>=value`
 
-Sets or overrides a grammar-level option from the command line (see [options.md](options.md)):
+Sets or overrides a grammar-level option from the command line (see [options.md](options.md); note that in combined grammars, CLI `-D` overrides apply to both the parser and the implicit lexer):
 
-```bash
+```text
 $ antlr4 -Dlanguage=Java T.g4   # default
 $ antlr4 -Dlanguage=C T.g4
 error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.22
@@ -151,7 +151,7 @@ Treats all grammar warnings as errors, causing `org.antlr.v4.Tool` to exit with 
 
 > **Fork note:** In this optimized fork, `-Werror` also enforces two static predicate diagnostics:
 > * **Warning `206`** (`PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`, via `PredicatePurityAnalyzer`) — flags semantic predicates that appear after token consumption, a non-nullable rule reference, or an embedded action inside a multi-alternative decision (where ALL(\*) prediction cannot consult them).
-> * **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`, Java-only, via `UseDefAnalyzer`) — flags predicates that reference raw Java context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, `getInvokingContext`) without ANTLR `$`-attribute syntax, or contain lexical constructs (such as unterminated strings/comments or ambiguous Unicode escapes) that cannot be verified free of raw context references.
+> * **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`, Java-only, via `UseDefAnalyzer`) — flags non-context-dependent parser semantic predicates (`isCtxDependent == false`) that reference raw Java context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, `getInvokingContext`) without ANTLR `$`-attribute syntax, or return `INCONCLUSIVE` from `JavaIdentifierScanner` (specifically: a raw backslash `\` outside literals/comments, `\u` inside `//` or `/* */` comments, delimiter-decoding or malformed `\u` escapes inside string/character literals, or Java 15+ text blocks `"""`).
 >
 > See [predicates.md](predicates.md) and [optimized-fork.md](optimized-fork.md#tool-static-analysis-and-java-code-generation) for details.
 
@@ -173,7 +173,7 @@ Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisio
 
 ### `-Xlog`
 
-Writes a detailed timestamped diagnostic log file (`antlr-YYYY-MM-DD-HH.MM.SS.log`) in the current directory—including rewritten left-recursive rules and LL(1) analysis traces.
+Writes a detailed timestamped diagnostic log file (`antlr-yyyy-MM-dd-HH.mm.ss.log`) in the current directory—including rewritten left-recursive rules and LL(1) analysis traces.
 
 ### `-Xexact-output-dir`
 

@@ -5,17 +5,17 @@ In languages with case-insensitive keywords (such as SQL, where `BeGiN`, `begin`
 1. **Case-insensitive lexer rules (recommended for this optimized fork):** Spell keywords using case-insensitive character-set fragments (`fragment A : [aA];`).
    * **Advantages:** Self-contained in the grammar; keeps selective case sensitivity for string literals/identifiers; **stays 100% on this fork's fastest lexing path** (`CodePointStringCharStream` + `CodePointLexerRunner` + `AsciiSelfLoopSnapshot` + direct packed `TokenList` emission).
    * **Disadvantage:** Keyword rules are slightly more verbose (`K_UPDATE : U P D A T E ;`).
-2. **Custom case-normalizing `CharStream` wrapper:** Define lexer rules in all uppercase (or all lowercase) and wrap the input stream in a `CharStream` whose `LA(int)` returns case-folded characters while `getText(Interval)` preserves the original input text.
+2. **Custom case-normalizing `CharStream` wrapper:** Define lexer rules in all uppercase (or all lowercase) and wrap the input stream in a `UnicodeCharStream` whose `LA(int)` returns case-folded characters while `getText(Interval)` preserves the original input text.
    * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate.
-   * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom `CharStream` (which cannot extend `CodePointCharStream` because its constructor is `private`) bypasses `CodePointLexerRunner`'s zero-copy fast path and falls back to generic `LexerATNSimulator.match`.**
+   * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom stream (which cannot extend `CodePointCharStream` because its constructor is `private`) bypasses `CodePointLexerRunner`'s zero-copy fast path and disables direct packed `TokenList` emission (`Lexer.isDirectPackedTokenEligible()`), falling back to generic `LexerATNSimulator.match` and eager `CommonToken` allocation.**
 
-> **Note on `options { caseInsensitive = true; }`:** Upstream ANTLR 4.10 introduced a `caseInsensitive` grammar/rule option. That option is **not** implemented in this fork (using it emits warning `83`). Use one of the two strategies below instead.
+> **Note on `options { caseInsensitive = true; }`:** `org.antlr:4.13.2` (since upstream ANTLR 4.10) supports a `caseInsensitive` grammar and lexer-rule option. That option is **not** implemented in `me.sunlan:4.13.2.22` or `com.tunnelvisionlabs:4.9.0` (using it emits warning `83`). Use one of the two strategies below instead, or see [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for a full feature matrix.
 
 ---
 
 ## Approach 1: Case-Insensitive Grammar Fragments (Recommended)
 
-As demonstrated in the [`antlr/grammars-v4` SQLite grammar](https://github.com/antlr/grammars-v4/blob/master/sqlite/SQLite.g4), define reusable ASCII letter fragments:
+Define reusable ASCII letter fragments and compose case-insensitive keywords from them:
 
 ```antlr
 K_UPDATE : U P D A T E ;
@@ -70,4 +70,6 @@ SomeSQLLexer lexer = new SomeSQLLexer(upper);
 
 Because `CaseChangingCharStream.getText(Interval)` delegates to the underlying `CharStream`, token text retains the original mixed casing while `LA(int)` feeds uppercased (or lowercased) code points to the lexer.
 
-*(For non-Java targets in upstream ANTLR 4, reference implementations live under [`antlr/antlr4/doc/resources/`](https://github.com/antlr/antlr4/tree/master/doc/resources).)*
+* **`UnicodeCharStream` contract:** Any custom `CharStream` wrapper in this fork should implement `org.antlr.v4.runtime.UnicodeCharStream` (delegating `supportsUnicodeCodePoints()` to the wrapped stream) so `Lexer.validateInputStream(...)` accepts it on grammars containing supplementary Unicode transitions (`> U+FFFF`, `\p{Letter}`, `\p{Emoji}`, `\P{...}`). `doc/resources/CaseChangingCharStream.java` already implements `UnicodeCharStream`.
+* **Packaging & Unicode mapping notes:** When copying `CaseChangingCharStream.java` into your project, move it from `package org.antlr.v4.runtime;` into your own application package to avoid split packages on JDK 9+ module paths. Note also that `Character.toUpperCase(int)` / `Character.toLowerCase(int)` perform 1:1 simple Unicode case mapping (not 1-to-many expansions such as `'ß' → "SS"` or locale-specific Turkish dotted/dotless `'i'` rules).
+* *(Upstream ANTLR 4.10+ superseded `CaseChangingCharStream` wrappers with `options { caseInsensitive = true; }`; this fork retains [`doc/resources/CaseChangingCharStream.java`](resources/CaseChangingCharStream.java) for Java 8+ callers who prefer Approach 2.)*

@@ -1,6 +1,6 @@
 # Frequently Asked Questions (FAQ)
 
-Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, release **`4.13.2.22`**, **Java 8+**). For full fork internals, see [README.md](../../README.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.22 Release Notes](../release-notes/4.13.2.22.md).
+Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, release **`4.13.2.22`**, **Java 8+**). For full fork internals and comparisons, see [README.md](../../README.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.22 Release Notes](../release-notes/4.13.2.22.md).
 
 > *To improve this FAQ, fork [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch), update the relevant file(s) under `doc/faq/`, and submit a [pull request](https://docs.github.com/en/pull-requests). Please keep FAQ updates separate from code changes in the same pull request, and sign [`contributors.txt`](../../contributors.txt) (see [CONTRIBUTING.md](../../CONTRIBUTING.md)) if you have not done so before.*
 
@@ -20,18 +20,21 @@ Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`,
 ## General
 
 * [What is the `me.sunlan` / `daniellansun/antlr4` optimized fork?](general.md#what-is-the-mesunlan--daniellansunantlr4-optimized-fork)
+* [How does `me.sunlan:4.13.2.22` compare with `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`?](general.md#how-does-mesunlan413222-compare-with-organtlr4132-and-comtunnelvisionlabs490)
 * [Why do we need ANTLR 4?](general.md#why-do-we-need-antlr-4)
 * [What is the difference between ANTLR 3 and 4?](general.md#what-is-the-difference-between-antlr-3-and-4)
 * [Why is my expression parser slow?](general.md#why-is-my-expression-parser-slow)
+* [Are generated parsers and DFAs thread-safe (and when should I call `clearDFA()`)?](general.md#are-generated-parsers-and-dfas-thread-safe-and-when-should-i-call-cleardfa)
 
 ## Grammar Syntax
 
-* [Grammar Structure](../grammars.md), [Parser Rules](../parser-rules.md), [Left-Recursive Rules](../left-recursion.md), [Options](../options.md), and [Fork Grammar Features (`baseContext`, `@leftfactor`, `@version`)](../optimized-fork.md#grammar-and-runtime-features)
+* [Grammar Structure](../grammars.md), [Parser Rules](../parser-rules.md), [Left-Recursive Rules](../left-recursion.md), [Options](../options.md), and [Fork Grammar Features (`baseContext`, `@leftfactor`, `@version`, `sll=true`)](../optimized-fork.md#grammar-and-runtime-features)
 
 ## Lexical Analysis
 
 * [How can I parse non-ASCII text and use characters in token rules?](lexical.md#how-can-i-parse-non-ascii-text-and-use-characters-in-token-rules)
 * [How do I replace escape characters in string tokens?](lexical.md#how-do-i-replace-escape-characters-in-string-tokens)
+* [How do I do case-insensitive lexing (and why did `options { caseInsensitive=true; }` emit Warning 83)?](lexical.md#how-do-i-do-case-insensitive-lexing-and-why-did-options--caseinsensitivetrue--emit-warning-83)
 * [Why are my keywords treated as identifiers?](lexical.md#why-are-my-keywords-treated-as-identifiers)
 * [Why are there no whitespace tokens in the token stream?](lexical.md#why-are-there-no-whitespace-tokens-in-the-token-stream)
 * [How does this fork handle bare carriage-return (`\r`) line endings?](lexical.md#how-does-this-fork-handle-bare-carriage-return-r-line-endings)
@@ -56,6 +59,7 @@ Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`,
 
 ## Error Handling
 
+* [How do I write a custom error listener for a `Parser` vs. a `Lexer` in this fork?](error-handling.md#how-do-i-write-a-custom-error-listener-for-a-parser-vs-a-lexer-in-this-fork)
 * [How do I perform semantic checking with ANTLR?](error-handling.md#how-do-i-perform-semantic-checking-with-antlr)
 * [How do I reduce error cascades on broken input (`ResilientErrorStrategy`)?](error-handling.md#how-do-i-reduce-error-cascades-on-broken-input-resilienterrorstrategy)
 * [What is `NoViableAltException.getStaticExpectedTokens()`?](error-handling.md#what-is-noviablealtexceptiongetstaticexpectedtokens)

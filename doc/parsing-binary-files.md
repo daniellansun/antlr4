@@ -55,7 +55,7 @@ ParseTreeWalker.DEFAULT.walk(new MyIPListener(), tree);
 
 ### Option 2: Zero-Decode In-Memory `byte[]` (`CodePointBuffer.withBytes`)
 
-If you already hold a `byte[]` in memory, wrap it directly in a `CodePoint8BitCharStream` without charset decoding:
+If you already hold a `byte[]` in memory, wrap it directly in a `CodePoint8BitCharStream` without charset decoding (requires a heap-backed, writable, zero-offset `ByteBuffer` at `position() == 0`, such as `ByteBuffer.wrap(byte[])`):
 
 ```java
 CharStream bytesAsChar = CodePointCharStream.fromBuffer(
@@ -93,20 +93,25 @@ Output:
 
 ## Custom Formatted Binary Stream (Non-Deprecated)
 
-Because `ANTLRFileStream` is `@Deprecated` and `CodePointCharStream`'s constructor is `private` (with `final getText(Interval)`), customize token text formatting by wrapping a `CodePointCharStream` in a delegating `CharStream`:
+Because `ANTLRFileStream` is `@Deprecated` and `CodePointCharStream`'s constructor is `private` (with `final getText(Interval)`), customize token text formatting by wrapping a `CodePointCharStream` in a delegating `UnicodeCharStream`:
 
 ```java
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.UnicodeCharStream;
 import org.antlr.v4.runtime.misc.Interval;
 
-class HexFormattingBinaryStream implements CharStream {
+class HexFormattingBinaryStream implements UnicodeCharStream {
     private final CharStream delegate;
 
+    HexFormattingBinaryStream(CharStream delegate) {
+        this.delegate = delegate;
+    }
+
     HexFormattingBinaryStream(String fileName) throws IOException {
-        this.delegate = CharStreams.fromFileName(fileName, StandardCharsets.ISO_8859_1);
+        this(CharStreams.fromFileName(fileName, StandardCharsets.ISO_8859_1));
     }
 
     @Override
@@ -128,10 +133,14 @@ class HexFormattingBinaryStream implements CharStream {
     @Override public void seek(int index) { delegate.seek(index); }
     @Override public int size() { return delegate.size(); }
     @Override public String getSourceName() { return delegate.getSourceName(); }
+    @Override public boolean supportsUnicodeCodePoints() {
+        return delegate instanceof UnicodeCharStream
+            && ((UnicodeCharStream) delegate).supportsUnicodeCodePoints();
+    }
 }
 ```
 
-*(Note: wrapping a `CodePointCharStream` in a custom `CharStream` trades `CodePointLexerRunner`'s fast path for custom diagnostic formatting—great for debugging and small files; for maximum throughput, use `CodePointCharStream` directly and format bytes in your listener/error listener.)*
+*(Note: wrapping a `CodePointCharStream` in a custom stream trades `CodePointLexerRunner`'s fast path and direct packed `TokenList` emission for custom diagnostic formatting—great for debugging and small files; for maximum throughput, use `CodePointCharStream` directly and format bytes in your listener/error listener.)*
 
 With `HexFormattingBinaryStream`, printing `ctx.BYTE()` yields:
 
@@ -171,3 +180,5 @@ At byte index 3, the parser expects the fourth `BYTE` of `ip`, sees `MARKER` (wh
   [10(0xA), 10(0xA), 10(0xA), 1(0x1)]
   [10(0xA), 10(0xA), 10(0xA), 99(0x63)]
   ```
+
+*(Tip: Because bytes `0x0A` (`\n`) and—in this fork—standalone `0x0D` (`\r`) increment the lexer's line counter and reset `charPositionInLine` to `0`, use `token.getStartIndex()` in custom binary error listeners to report exact 0-based byte offsets.)*

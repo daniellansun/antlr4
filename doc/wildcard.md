@@ -60,10 +60,13 @@ Use nongreedy subrules sparingly because they change how the lexer resolves matc
 Compare three ways to match delimited blocks containing strings:
 
 ```antlr
+lexer grammar Actions;
+
 ACTION1 : '{' ( STRING | . )*? '}' ;      // allows unterminated strings like {"foo}
 ACTION2 : '[' ( STRING | ~'"' )*? ']' ;   // rejects ["foo] using nongreedy *?
 ACTION3 : '<' ( STRING | ~[">] )* '>' ;   // rejects <"foo> with an explicit greedy *
 STRING  : '"' ( '\\"' | . )*? '"' ;
+WS      : [ \r\t\n]+ -> skip ;
 ```
 
 * `ACTION1` accepts `{"foo}` because `.` consumes the unmatched `"` instead of entering `STRING`.

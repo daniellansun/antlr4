@@ -19,8 +19,9 @@ Two free excerpts from *The Definitive ANTLR 4 Reference* are available on the p
 
 ## Optimized Fork Documentation
 
+* [Three-Way Distribution Comparison (`me.sunlan:4.13.2.22` vs. `com.tunnelvisionlabs:4.9.0` vs. `org.antlr:4.13.2`)](antlr4-three-way-comparison.md) — Rigorous horizontal packaging, codegen, architecture, API migration, and 9-scenario JDK 8 benchmark comparison
 * [Optimized Fork Technical Reference](optimized-fork.md) — Architecture, runtime optimizations, 17 Java codegen passes, API contracts, and HPPC encapsulation
-* [Release Notes](release-notes/) — Per-release summaries and verified metrics (latest: [4.13.2.22](release-notes/4.13.2.22.md), [4.13.2.21](release-notes/4.13.2.21.md), [4.13.2.20](release-notes/4.13.2.20.md), [4.13.2.19](release-notes/4.13.2.19.md))
+* [Release Notes](release-notes/) — Per-release vertical summaries and verified metrics (latest: [4.13.2.22](release-notes/4.13.2.22.md))
 * [Performance Verification Reports](perf-reports/) — Isolated-JVM Apache Groovy macro benchmarks, JMH `1.37` sweeps, and `async-profiler` / JFR / Arthas analyses
 * [Optimization Plans & Architectural Blueprint](opt-plans/) — Phase 0 / Phase 1 blueprint and post-OOPSLA-2014 ALL(\*) roadmap
 * [Reference ALL(\*) Research Papers](papers/) — The OOPSLA 2014 ALL(\*) paper plus seven post-2014 parsing papers (8 archived) grounding the fork's algorithms and soundness guarantees

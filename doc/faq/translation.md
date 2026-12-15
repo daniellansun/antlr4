@@ -14,7 +14,7 @@ In this optimized fork:
 
 ## Decoupling input walking from output generation
 
-Rather than emitting target output directly from grammar actions, walk the parse tree with a [listener or visitor](../listeners.md) (optionally attaching node annotations with `ParseTreeProperty<T>`) to construct an intermediate output model, and then render that model with a template engine such as [StringTemplate](https://www.stringtemplate.org/).
+Rather than emitting target output directly from grammar actions, walk the parse tree with a [listener or visitor](../listeners.md) (optionally attaching node annotations with `ParseTreeProperty<V>`) to construct an intermediate output model, and then render that model with a template engine such as [StringTemplate](https://www.stringtemplate.org/).
 
 Decoupling input traversal from output generation is especially valuable when the target format reorders information relative to the input (for example, emitting forward declarations before bodies).
 
