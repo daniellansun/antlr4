@@ -244,6 +244,16 @@ public final class ATNStaticSummary {
 	final long[][] ruleFollowOver;
 	final boolean[] nullableRules;
 
+	/**
+	 * {@code true} iff the ATN's over-approximate zero-token rule-call graph
+	 * (traversing all epsilon/predicate/action/precedence transitions and
+	 * {@link #nullableRules} calls) contains a directed cycle or an unanalyzable
+	 * rule transition. When {@code false}, no BFS closure under
+	 * {@code !treatEofAsEpsilon} can push the same return state twice along a
+	 * single fresh push path.
+	 */
+	final boolean hasZeroTokenRuleCycle;
+
 	/** Precomputed static LL(1) template ({@code 1..254} unique alt, {@code 0xFF} proven reject, {@code 0} dynamic). */
 	@Nullable
 	final byte[] ll1SeedTemplate;
@@ -271,6 +281,7 @@ public final class ATNStaticSummary {
 					 long[][] ruleFirstOver,
 					 long[][] ruleFollowOver,
 					 boolean[] nullableRules,
+					 boolean hasZeroTokenRuleCycle,
 					 @Nullable byte[] ll1SeedTemplate,
 					 @Nullable ATN.PrecedenceTable[] precedenceSeedTemplates)
 	{
@@ -287,6 +298,7 @@ public final class ATNStaticSummary {
 		this.ruleFirstOver = ruleFirstOver;
 		this.ruleFollowOver = ruleFollowOver;
 		this.nullableRules = nullableRules;
+		this.hasZeroTokenRuleCycle = hasZeroTokenRuleCycle;
 		this.ll1SeedTemplate = ll1SeedTemplate;
 		this.precedenceSeedTemplates = precedenceSeedTemplates;
 		this.uncacheableSentinel = new NoPredEpsilonSummary(structuralEpoch);

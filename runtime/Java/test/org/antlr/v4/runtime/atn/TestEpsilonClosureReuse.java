@@ -297,20 +297,21 @@ public class TestEpsilonClosureReuse {
 		EpsilonClosureColdOps.FreshReturnTracker tracker = new EpsilonClosureColdOps.FreshReturnTracker();
 		ec.returnTracker = tracker;
 		assertFalse(ec.isOversized(4096));
-		tracker.depthTable.put(p1, 1);
-		tracker.depthTable.stamp = -1; // next stamp == 0 triggers rollover Arrays.fill(stamps, 0) + next = 1
-		tracker.depthTable.put(p1, 2);
-		tracker.depthTable.clearAndTrim();
-		assertEquals(1, tracker.depthTable.stamp);
-		// Populate > DEFAULT_SPARSE_TRACK (16) entries so canSparseClear == false, then set stamp = -1 to hit dense clearAndTrim rollover (L522-524)
+		ATNConfig cfg1 = ATNConfig.create(afterCallA, 1, p1);
+		tracker.waveA.put(cfg1, 1);
+		tracker.waveA.stamp = -1; // next stamp == 0 triggers rollover Arrays.fill(stamps, 0) + next = 1
+		tracker.waveA.put(cfg1, 2);
+		tracker.waveA.clearAndTrim();
+		assertEquals(1, tracker.waveA.stamp);
+		// Populate > DEFAULT_SPARSE_TRACK (16) entries so canSparseClear == false, then set stamp = -1 to hit dense clearAndTrim rollover
 		for (int k = 0; k < 24; k++) {
-			PredictionContext c = PredictionContextCache.UNCACHED.getChild(PredictionContext.EMPTY_FULL, 100 + k);
-			tracker.depthTable.put(c, k);
+			ATNConfig c = ATNConfig.create(afterCallA, 100 + k, p1);
+			tracker.waveA.put(c, k);
 		}
-		tracker.depthTable.stamp = -1;
+		tracker.waveA.stamp = -1;
 		assertTrue(ec.isOversized(8));
-		tracker.depthTable.clearAndTrim();
-		assertEquals(1, tracker.depthTable.stamp);
+		tracker.waveA.clearAndTrim();
+		assertEquals(1, tracker.waveA.stamp);
 
 		// Trigger BfsClosureWorklist bufferB isOversized while bufferA is small
 		BfsClosureWorklist wl = new BfsClosureWorklist();

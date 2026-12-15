@@ -25,6 +25,21 @@ final class EpsilonClosureColdOps {
 	private EpsilonClosureColdOps() {
 	}
 
+	static void applyNoPredTailsSlow(@NotNull EpsilonClosure ec,
+									 @NotNull ATNStaticSummary.NoPredEpsilonSummary pec,
+									 @NotNull PredictionContext ctx,
+									 @NotNull ATNConfig template,
+									 int depth)
+	{
+		if (pec.precLoopStates.length > 0) {
+			applyNoPredPrecLoops(ec, pec.precLoopStates, ctx, template, depth, 0);
+		}
+		final ATNState[] stops = pec.ruleStopStates;
+		for (int k = 0, m = stops.length; k < m; k++) {
+			ec.walk(stops[k], ctx, template, depth, false);
+		}
+	}
+
 	/**
 	 * Outlined handler for precedence-loop entries surfaced by a
 	 * {@link ATNStaticSummary.NoPredEpsilonSummary}.
@@ -84,10 +99,7 @@ final class EpsilonClosureColdOps {
 				if (!ec.addRulePushVisited(ruleTransition.target, newContext, template, depth, false)) {
 					return;
 				}
-				if (!tailCall) {
-					ec.recordBfsQueuedReturnState(returnState);
-				}
-				ec.curIntermediate.addTransformed(ruleTransition.target, template, newContext, ec.curContextCache);
+				enqueueBfsRuleTarget(ec, ec.curIntermediate, ruleTransition.target, template, newContext, returnState, tailCall, 0);
 				return;
 			}
 			PredictionContext newContext = tailCall
@@ -127,12 +139,14 @@ final class EpsilonClosureColdOps {
 		final ATN atn = sim.atn;
 		final boolean direct = ec.curDirect;
 		final int savedEps = ec.curEpsDepth;
+		final int savedFresh = ec.curFreshId;
 		ec.curEpsDepth = 0;
 		for (int i = 0; i < nonEmptySize; i++) {
 			PredictionContext newContext = predictionContext.getParent(i);
 			int rs = predictionContext.getReturnState(i);
 			ATNState returnState = atn.getCachedState(rs);
 			boolean popped = !direct && ec.popIfActiveReturnTop(rs);
+			ec.curFreshId = savedFresh != 0 ? ec.popFresh(savedFresh, rs) : 0;
 			try {
 				if (direct) {
 					ec.walk(returnState, newContext, template, depth - 1, collectPredicates);
@@ -144,6 +158,7 @@ final class EpsilonClosureColdOps {
 				}
 			}
 			finally {
+				ec.curFreshId = savedFresh;
 				if (popped) {
 					ec.restoreActiveReturn(rs);
 				}
@@ -290,17 +305,14 @@ final class EpsilonClosureColdOps {
 					RuleTransition rt = (RuleTransition) t;
 					boolean tailCall = optimizeTailCalls && rt.optimizedTailCall
 						&& (!tailCallPreservesSll || !PredictionContext.isEmptyLocal(predictionContext));
-					if (!tailCall && ec.curBfsWave >= 2
-						&& ec.isFreshBfsReturnCycle(predictionContext, rt.followState.stateNumber)) {
+					int returnState = rt.followState.stateNumber;
+					if (!tailCall && ec.curBfsWave >= 2 && ec.isFreshBfsReturnCycle(returnState)) {
 						continue;
 					}
 					if (!ec.addRulePushVisited(c.getState(), c.getContext(), c, depth, false)) {
 						continue;
 					}
-					if (!tailCall) {
-						ec.recordBfsQueuedReturnState(rt.followState.stateNumber);
-					}
-					ec.curIntermediate.add(c, ec.curContextCache);
+					enqueueBfsVirtualTarget(ec, ec.curIntermediate, c, returnState, tailCall, ec.curFreshId);
 					continue;
 				}
 
@@ -368,22 +380,96 @@ final class EpsilonClosureColdOps {
 	}
 
 	/**
-	 * Reusable stamped open-addressed identity map {@code PredictionContext -> int}
+	 * Enqueues a direct BFS rule target and records its wave-fresh history
+	 * (called only when {@code ec.curTrackReturnCycles} is {@code true}).
+	 */
+	static void enqueueBfsRuleTarget(@NotNull EpsilonClosure ec,
+									 @NotNull ATNConfigSet next,
+									 @NotNull ATNState target,
+									 @NotNull ATNConfig template,
+									 @NotNull PredictionContext newCtx,
+									 int returnState,
+									 boolean isTail,
+									 int parentFresh)
+	{
+		if (!isTail) {
+			ec.visited.recordQueuedReturnState(returnState, ec.curBfsWave);
+		}
+		int prevSize = next.size();
+		next.addTransformed(target, template, newCtx, ec.curContextCache);
+		recordQueuedFresh(ec, next, prevSize, target, template.getAlt(),
+			template.getSemanticContext(), returnState, isTail, parentFresh);
+	}
+
+	/**
+	 * Enqueues a virtual-path BFS rule target and records its wave-fresh history.
+	 */
+	static void enqueueBfsVirtualTarget(@NotNull EpsilonClosure ec,
+										@NotNull ATNConfigSet next,
+										@NotNull ATNConfig c,
+										int returnState,
+										boolean isTail,
+										int parentFresh)
+	{
+		if (!isTail) {
+			ec.visited.recordQueuedReturnState(returnState, ec.curBfsWave);
+		}
+		int prevSize = next.size();
+		next.add(c, ec.curContextCache);
+		recordQueuedFresh(ec, next, prevSize, c.getState(), c.getAlt(),
+			c.getSemanticContext(), returnState, isTail, parentFresh);
+	}
+
+	/**
+	 * Records the wave-fresh push handle for a config just added or merged into
+	 * the BFS {@code next} worklist. Only invoked when {@code ec.curTrackReturnCycles}
+	 * is {@code true}.
+	 */
+	static void recordQueuedFresh(@NotNull EpsilonClosure ec,
+								  @NotNull ATNConfigSet next,
+								  int prevSize,
+								  @NotNull ATNState target,
+								  int alt,
+								  @Nullable SemanticContext sem,
+								  int returnState,
+								  boolean isTail,
+								  int parentFresh)
+	{
+		if (isTail && parentFresh == FreshReturnTracker.EMPTY_FRESH) {
+			return;
+		}
+		ATNConfig slot = next.size() > prevSize
+			? next.elementsArray()[prevSize]
+			: next.findMatchingConfig(target, alt, sem);
+		if (slot == null) {
+			return;
+		}
+		FreshReturnTracker tracker = ec.returnTracker;
+		if (tracker == null) {
+			tracker = new FreshReturnTracker();
+			ec.returnTracker = tracker;
+		}
+		int pushedFresh = isTail ? parentFresh : tracker.push(parentFresh, returnState);
+		tracker.recordNextWaveFresh(slot, pushedFresh, ec.curNextIsBufferA);
+	}
+
+	/**
+	 * Reusable stamped open-addressed identity map {@code ATNConfig -> int}
 	 * extending {@link OpenTableBase} (power-of-two capacity, 0.5 load factor,
 	 * O(1) epoch reset, and O(k) sparse key clearing on {@link #clearAndTrim()}).
 	 */
-	static final class StampedContextTable extends OpenTableBase {
+	static final class StampedConfigTable extends OpenTableBase {
 		static final int INITIAL_CAP = 32;
 		static final int NOT_FOUND = -1;
 
-		@Nullable PredictionContext[] keys;
+		@Nullable ATNConfig[] keys;
 		@Nullable int[] vals;
 		@Nullable int[] stamps;
 		int stamp;
 		boolean dirty;
 
 		private void alloc(int cap) {
-			keys = new PredictionContext[cap];
+			keys = new ATNConfig[cap];
 			vals = new int[cap];
 			stamps = new int[cap];
 			initMeta(cap, true);
@@ -401,8 +487,8 @@ final class EpsilonClosureColdOps {
 			stamp = nextStamp(stamp, stamps);
 		}
 
-		int get(@NotNull PredictionContext key) {
-			final PredictionContext[] kArr = keys;
+		int get(@NotNull ATNConfig key) {
+			final ATNConfig[] kArr = keys;
 			if (kArr == null) {
 				return NOT_FOUND;
 			}
@@ -419,7 +505,7 @@ final class EpsilonClosureColdOps {
 			return NOT_FOUND;
 		}
 
-		void put(@NotNull PredictionContext key, int val) {
+		void put(@NotNull ATNConfig key, int val) {
 			int[] sArr = stamps;
 			if (sArr == null) {
 				alloc(INITIAL_CAP);
@@ -431,7 +517,7 @@ final class EpsilonClosureColdOps {
 			}
 			final int curStamp = stamp;
 			final int m = mask;
-			final PredictionContext[] kArr = keys;
+			final ATNConfig[] kArr = keys;
 			int slot = mix32(System.identityHashCode(key)) & m;
 			while (sArr[slot] == curStamp) {
 				if (kArr[slot] == key) {
@@ -452,20 +538,20 @@ final class EpsilonClosureColdOps {
 
 		private void rehash() {
 			disableTracking();
-			final PredictionContext[] oldKeys = keys;
+			final ATNConfig[] oldKeys = keys;
 			final int oldCap = oldKeys.length;
-			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "StampedContextTable");
+			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "StampedConfigTable");
 			final int[] oldVals = vals;
 			final int[] oldStamps = stamps;
 			final int curStamp = stamp;
-			final PredictionContext[] newKeys = new PredictionContext[newCap];
+			final ATNConfig[] newKeys = new ATNConfig[newCap];
 			final int[] newVals = new int[newCap];
 			final int[] newStamps = new int[newCap];
 			final int newMask = newCap - 1;
 			int copied = 0;
 			for (int i = 0; i < oldCap; i++) {
 				if (oldStamps[i] == curStamp) {
-					PredictionContext k = oldKeys[i];
+					ATNConfig k = oldKeys[i];
 					int slot = mix32(System.identityHashCode(k)) & newMask;
 					while (newStamps[slot] == 1) {
 						slot = (slot + 1) & newMask;
@@ -503,7 +589,7 @@ final class EpsilonClosureColdOps {
 				return;
 			}
 			if (canSparseClear(cap)) {
-				final PredictionContext[] kArr = keys;
+				final ATNConfig[] kArr = keys;
 				final int[] slots = usedSlots;
 				for (int i = 0, uc = usedCount; i < uc; i++) {
 					kArr[slots[i]] = null;
@@ -526,241 +612,327 @@ final class EpsilonClosureColdOps {
 	}
 
 	/**
-	 * Lazy DAG-aware fresh-return cycle tracker allocated only on closures whose
-	 * BFS return states repeat across two distinct waves.
+	 * Wave-bounded exact fresh-return push tracker for BFS epsilon closures.
+	 *
+	 * <p>Records only the fresh {@link RuleTransition} pushes performed during
+	 * the current {@link EpsilonClosure#close} call in a compact primitive DAG
+	 * arena (handle {@code 0} denotes {@link #EMPTY_FRESH}, i.e. pre-existing
+	 * {@link PredictionContext} frames). Never traverses pre-existing
+	 * {@link PredictionContext} chains, keeping per-closure cycle checks
+	 * strictly independent of input nesting depth {@code D} and fully iterative
+	 * (zero Java recursion).</p>
 	 */
 	static final class FreshReturnTracker {
-		private int maxSourceCtxDepth = -1;
-		final StampedContextTable depthTable = new StampedContextTable();
-		final StampedContextTable hitsTable = new StampedContextTable();
+		static final int EMPTY_FRESH = 0;
+		static final int UNION_TAG = Integer.MIN_VALUE;
+		static final int INITIAL_NODE_CAP = 32;
+
+		@Nullable int[] nodeRs;
+		@Nullable int[] nodeLeft;
+		@Nullable int[] nodeRight;
+		int nodeCount = 1;
+
+		@Nullable int[] memoStamp;
+		@Nullable int[] memoVal;
+		int memoEpoch;
+		@Nullable int[] workStack;
+
+		final StampedConfigTable waveA = new StampedConfigTable();
+		final StampedConfigTable waveB = new StampedConfigTable();
 
 		void reset() {
-			if (maxSourceCtxDepth >= 0) {
-				maxSourceCtxDepth = -1;
-			}
-			depthTable.advanceStamp();
+			nodeCount = 1;
+			waveA.advanceStamp();
+			waveB.advanceStamp();
 		}
 
 		void clearAndTrim() {
-			if (maxSourceCtxDepth >= 0) {
-				maxSourceCtxDepth = -1;
+			nodeCount = 1;
+			if (nodeRs != null && nodeRs.length > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY) {
+				nodeRs = null;
+				nodeLeft = null;
+				nodeRight = null;
+				memoStamp = null;
+				memoVal = null;
+				memoEpoch = 0;
 			}
-			depthTable.clearAndTrim();
-			hitsTable.clearAndTrim();
+			if (workStack != null && workStack.length > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY) {
+				workStack = null;
+			}
+			waveA.clearAndTrim();
+			waveB.clearAndTrim();
 		}
 
 		boolean isOversized(int maxCap) {
-			return depthTable.isOversized(maxCap) || hitsTable.isOversized(maxCap);
+			return (nodeRs != null && nodeRs.length > maxCap)
+				|| (workStack != null && workStack.length > maxCap)
+				|| waveA.isOversized(maxCap)
+				|| waveB.isOversized(maxCap);
 		}
 
-		boolean isFreshReturnCycle(@Nullable ATNConfigSet sourceConfigs,
-								   @NotNull PredictionContext ctx,
-								   int returnState)
-		{
-			if (ctx.isEmpty()) {
-				return false;
+		void advanceWave(boolean nextIsA) {
+			if (nextIsA) {
+				waveA.advanceStamp();
 			}
-			int maxSrc = maxSourceCtxDepth;
-			if (maxSrc < 0) {
-				maxSrc = computeMaxSourceContextDepth(sourceConfigs);
-				maxSourceCtxDepth = maxSrc;
+			else {
+				waveB.advanceStamp();
 			}
-
-			int prefixLen = 0;
-			PredictionContext cur = ctx;
-			while (cur instanceof SingletonPredictionContext) {
-				prefixLen++;
-				cur = ((SingletonPredictionContext) cur).parent;
-			}
-			if (cur.isEmpty()) {
-				int fresh = prefixLen - maxSrc;
-				if (fresh < 2) {
-					return false;
-				}
-				int hits = 0;
-				PredictionContext scan = ctx;
-				for (int i = 0; i < fresh; i++) {
-					SingletonPredictionContext spc = (SingletonPredictionContext) scan;
-					if (spc.returnState == returnState && ++hits >= 2) {
-						return true;
-					}
-					scan = spc.parent;
-				}
-				return false;
-			}
-
-			int tailDepth = computeNodeDepth(cur);
-			int fresh = prefixLen + tailDepth - maxSrc;
-			if (fresh < 2) {
-				return false;
-			}
-			int prefixFresh = prefixLen < fresh ? prefixLen : fresh;
-			int prefixHits = 0;
-			if (prefixFresh > 0) {
-				PredictionContext scan = ctx;
-				for (int i = 0; i < prefixFresh; i++) {
-					SingletonPredictionContext spc = (SingletonPredictionContext) scan;
-					if (spc.returnState == returnState && ++prefixHits >= 2) {
-						return true;
-					}
-					scan = spc.parent;
-				}
-			}
-			if (tailDepth <= maxSrc) {
-				return false;
-			}
-			hitsTable.advanceStamp();
-			return prefixHits + computeMaxFreshHits(cur, returnState, maxSrc) >= 2;
 		}
 
-		private int computeMaxSourceContextDepth(@Nullable ATNConfigSet source) {
-			if (source == null) {
-				return 0;
+		int getCurrentWaveFresh(@NotNull ATNConfig cfg, boolean curIsA) {
+			int id = (curIsA ? waveA : waveB).get(cfg);
+			return id == StampedConfigTable.NOT_FOUND ? EMPTY_FRESH : id;
+		}
+
+		void recordNextWaveFresh(@NotNull ATNConfig slot, int freshId, boolean nextIsA) {
+			StampedConfigTable tbl = nextIsA ? waveA : waveB;
+			int existing = tbl.get(slot);
+			if (existing == StampedConfigTable.NOT_FOUND) {
+				tbl.put(slot, freshId);
 			}
-			int max = 0;
-			PredictionContext prev = null;
-			ATNConfig[] arr = source.elementsArray();
-			for (int i = 0, n = source.size(); i < n; i++) {
-				PredictionContext c = arr[i].getContext();
-				if (c == prev || c.isEmpty()) {
+			else if (existing != freshId) {
+				tbl.put(slot, union(existing, freshId));
+			}
+		}
+
+		private int allocNode() {
+			if (nodeRs == null) {
+				nodeRs = new int[INITIAL_NODE_CAP];
+				nodeLeft = new int[INITIAL_NODE_CAP];
+				nodeRight = new int[INITIAL_NODE_CAP];
+			}
+			else if (nodeCount == nodeRs.length) {
+				int newCap = nodeRs.length << 1;
+				if (newCap <= 0) {
+					throw new OutOfMemoryError("FreshReturnTracker arena capacity overflow");
+				}
+				nodeRs = Arrays.copyOf(nodeRs, newCap);
+				nodeLeft = Arrays.copyOf(nodeLeft, newCap);
+				nodeRight = Arrays.copyOf(nodeRight, newCap);
+			}
+			return nodeCount++;
+		}
+
+		int push(int parentId, int returnState) {
+			int id = allocNode();
+			nodeRs[id] = returnState;
+			nodeLeft[id] = parentId;
+			nodeRight[id] = 0;
+			return id;
+		}
+
+		int union(int a, int b) {
+			if (a == EMPTY_FRESH) {
+				return b;
+			}
+			if (b == EMPTY_FRESH || a == b) {
+				return a;
+			}
+			final int[] rs = nodeRs;
+			if (rs[a] == UNION_TAG && (nodeLeft[a] == b || nodeRight[a] == b)) {
+				return a;
+			}
+			if (rs[b] == UNION_TAG && (nodeLeft[b] == a || nodeRight[b] == a)) {
+				return b;
+			}
+			int id = allocNode();
+			nodeRs[id] = UNION_TAG;
+			nodeLeft[id] = a;
+			nodeRight[id] = b;
+			return id;
+		}
+
+		/**
+		 * Pops one frame matching {@code returnState} from the fresh history
+		 * {@code id}. Pre-existing frames ({@link #EMPTY_FRESH}) remain
+		 * {@link #EMPTY_FRESH}; top-level unions filter branches matching
+		 * {@code returnState} iteratively without descending past PUSH nodes.
+		 */
+		int pop(int id, int returnState) {
+			if (id <= EMPTY_FRESH) {
+				return EMPTY_FRESH;
+			}
+			final int rs = nodeRs[id];
+			if (rs != UNION_TAG) {
+				return rs == returnState ? nodeLeft[id] : EMPTY_FRESH;
+			}
+			return popUnion(id, returnState);
+		}
+
+		private int popUnion(int rootId, int returnState) {
+			final int curStamp = nextMemoStamp(rootId + 1, false);
+			final int[] stamps = memoStamp;
+			int[] stack = ensureStack(16);
+			int sp = 0;
+			stack[sp++] = rootId;
+			int result = EMPTY_FRESH;
+			while (sp > 0) {
+				int u = stack[--sp];
+				if (stamps[u] == curStamp) {
 					continue;
 				}
-				prev = c;
-				int d = 0;
-				PredictionContext scan = c;
-				while (scan instanceof SingletonPredictionContext) {
-					d++;
-					scan = ((SingletonPredictionContext) scan).parent;
+				stamps[u] = curStamp;
+				int urs = nodeRs[u];
+				if (urs == UNION_TAG) {
+					if (sp + 2 > stack.length) {
+						stack = ensureStack(sp + 2);
+					}
+					stack[sp++] = nodeRight[u];
+					stack[sp++] = nodeLeft[u];
 				}
-				if (!scan.isEmpty()) {
-					d += computeNodeDepth(scan);
-				}
-				if (d > max) {
-					max = d;
+				else if (urs == returnState) {
+					result = union(result, nodeLeft[u]);
 				}
 			}
-			return max;
+			return result;
 		}
 
-		private int computeNodeDepth(@NotNull PredictionContext ctx) {
-			if (ctx.isEmpty()) {
-				return 0;
+		/**
+		 * Returns {@code true} iff some path in the fresh arena from
+		 * {@code rootId} down to {@link #EMPTY_FRESH} already contains at least
+		 * two fresh pushes of {@code returnState}.
+		 */
+		boolean hasTwoFresh(int rootId, int returnState) {
+			if (rootId <= EMPTY_FRESH) {
+				return false;
 			}
-			int cached = depthTable.get(ctx);
-			if (cached != StampedContextTable.NOT_FOUND) {
-				return cached;
-			}
-			int prefix = 0;
-			PredictionContext tail = ctx;
-			while (tail instanceof SingletonPredictionContext) {
-				int tailCached = depthTable.get(tail);
-				if (tailCached != StampedContextTable.NOT_FOUND) {
-					int res = prefix + tailCached;
-					depthTable.put(ctx, res);
-					return res;
+			final int[] rsArr = nodeRs;
+			final int[] leftArr = nodeLeft;
+			int hits = 0;
+			int cur = rootId;
+			while (cur > EMPTY_FRESH) {
+				int rs = rsArr[cur];
+				if (rs == UNION_TAG) {
+					return hasTwoFreshDag(cur, returnState, 2 - hits);
 				}
-				prefix++;
-				tail = ((SingletonPredictionContext) tail).parent;
+				if (rs == returnState && ++hits >= 2) {
+					return true;
+				}
+				cur = leftArr[cur];
 			}
-			int tailDepth = 0;
-			if (tail instanceof ArrayPredictionContext) {
-				int arrCached = depthTable.get(tail);
-				if (arrCached != StampedContextTable.NOT_FOUND) {
-					tailDepth = arrCached;
+			return false;
+		}
+
+		private boolean hasTwoFreshDag(int startId, int returnState, int needed) {
+			final int curStamp = nextMemoStamp(startId + 1, true);
+			final int[] stamps = memoStamp;
+			final int[] vals = memoVal;
+			final int[] rsArr = nodeRs;
+			final int[] leftArr = nodeLeft;
+			final int[] rightArr = nodeRight;
+			int[] stack = ensureStack(16);
+			int sp = 0;
+			stack[sp++] = startId;
+			while (sp > 0) {
+				int frame = stack[--sp];
+				if (frame >= 0) {
+					if (stamps[frame] == curStamp) {
+						continue;
+					}
+					int rs = rsArr[frame];
+					if (rs == UNION_TAG) {
+						int a = leftArr[frame];
+						int b = rightArr[frame];
+						boolean aReady = stamps[a] == curStamp;
+						boolean bReady = stamps[b] == curStamp;
+						if (aReady && bReady) {
+							int va = vals[a];
+							int vb = vals[b];
+							vals[frame] = va >= vb ? va : vb;
+							stamps[frame] = curStamp;
+						}
+						else {
+							if (sp + 3 > stack.length) {
+								stack = ensureStack(sp + 3);
+							}
+							stack[sp++] = ~frame;
+							if (!bReady) {
+								stack[sp++] = b;
+							}
+							if (!aReady) {
+								stack[sp++] = a;
+							}
+						}
+					}
+					else {
+						int p = leftArr[frame];
+						if (p == EMPTY_FRESH || stamps[p] == curStamp) {
+							int v = (p == EMPTY_FRESH ? 0 : vals[p]) + (rs == returnState ? 1 : 0);
+							vals[frame] = v > 2 ? 2 : v;
+							stamps[frame] = curStamp;
+						}
+						else {
+							if (sp + 2 > stack.length) {
+								stack = ensureStack(sp + 2);
+							}
+							stack[sp++] = ~frame;
+							stack[sp++] = p;
+						}
+					}
 				}
 				else {
-					ArrayPredictionContext apc = (ArrayPredictionContext) tail;
-					int maxChild = 0;
-					int[] rss = apc.returnStates;
-					PredictionContext[] parents = apc.parents;
-					for (int i = 0; i < rss.length; i++) {
-						if (rss[i] == PredictionContext.EMPTY_FULL_STATE_KEY) {
-							continue;
-						}
-						int cd = 1 + computeNodeDepth(parents[i]);
-						if (cd > maxChild) {
-							maxChild = cd;
+					int u = ~frame;
+					if (stamps[u] == curStamp) {
+						continue;
+					}
+					int rs = rsArr[u];
+					int v;
+					if (rs == UNION_TAG) {
+						int va = vals[leftArr[u]];
+						int vb = vals[rightArr[u]];
+						v = va >= vb ? va : vb;
+					}
+					else {
+						int p = leftArr[u];
+						v = (p == EMPTY_FRESH ? 0 : vals[p]) + (rs == returnState ? 1 : 0);
+						if (v > 2) {
+							v = 2;
 						}
 					}
-					tailDepth = maxChild;
-					depthTable.put(tail, tailDepth);
+					vals[u] = v;
+					stamps[u] = curStamp;
 				}
 			}
-			int total = prefix + tailDepth;
-			depthTable.put(ctx, total);
-			return total;
+			return vals[startId] >= needed;
 		}
 
-		private int computeMaxFreshHits(@NotNull PredictionContext ctx, int returnState, int maxSrc) {
-			if (ctx.isEmpty()) {
-				return 0;
-			}
-			int d = computeNodeDepth(ctx);
-			if (d <= maxSrc) {
-				return 0;
-			}
-			int cached = hitsTable.get(ctx);
-			if (cached != StampedContextTable.NOT_FOUND) {
-				return cached;
-			}
-			int hits = 0;
-			PredictionContext cur = ctx;
-			int curDepth = d;
-			while (cur instanceof SingletonPredictionContext && curDepth > maxSrc) {
-				int curCached = hitsTable.get(cur);
-				if (curCached != StampedContextTable.NOT_FOUND) {
-					int res = hits + curCached;
-					hitsTable.put(ctx, res);
-					return res;
+		private int nextMemoStamp(int minLen, boolean needVals) {
+			if (memoStamp == null || memoStamp.length < minLen) {
+				int cap = nodeRs.length;
+				memoStamp = new int[cap];
+				if (needVals) {
+					memoVal = new int[cap];
 				}
-				SingletonPredictionContext spc = (SingletonPredictionContext) cur;
-				if (spc.returnState == returnState && ++hits >= 2) {
-					hitsTable.put(ctx, 2);
-					return 2;
-				}
-				cur = spc.parent;
-				curDepth--;
+				memoEpoch = 1;
+				return 1;
 			}
-			int tailHits = (cur instanceof ArrayPredictionContext && curDepth > maxSrc)
-				? computeArrayFreshHits((ArrayPredictionContext) cur, returnState, maxSrc)
-				: 0;
-			int total = hits + tailHits;
-			if (total > 2) {
-				total = 2;
+			if (needVals && (memoVal == null || memoVal.length < minLen)) {
+				memoVal = new int[memoStamp.length];
 			}
-			hitsTable.put(ctx, total);
-			return total;
+			int next = memoEpoch + 1;
+			if (next == 0) {
+				Arrays.fill(memoStamp, 0);
+				next = 1;
+			}
+			memoEpoch = next;
+			return next;
 		}
 
-		private int computeArrayFreshHits(@NotNull ArrayPredictionContext apc, int returnState, int maxSrc) {
-			int arrCached = hitsTable.get(apc);
-			if (arrCached != StampedContextTable.NOT_FOUND) {
-				return arrCached;
+		private int[] ensureStack(int needed) {
+			int[] st = workStack;
+			if (st == null) {
+				st = new int[INITIAL_NODE_CAP];
+				workStack = st;
 			}
-			int[] rss = apc.returnStates;
-			PredictionContext[] parents = apc.parents;
-			int best = 0;
-			for (int i = 0; i < rss.length; i++) {
-				if (rss[i] == PredictionContext.EMPTY_FULL_STATE_KEY) {
-					continue;
+			else if (st.length < needed) {
+				int cap = st.length;
+				while (cap < needed) {
+					cap <<= 1;
 				}
-				PredictionContext parent = parents[i];
-				int branchDepth = 1 + computeNodeDepth(parent);
-				if (branchDepth <= maxSrc) {
-					continue;
-				}
-				int h = (rss[i] == returnState ? 1 : 0)
-					+ computeMaxFreshHits(parent, returnState, maxSrc);
-				if (h > best) {
-					best = h;
-					if (best >= 2) {
-						best = 2;
-						break;
-					}
-				}
+				st = Arrays.copyOf(st, cap);
+				workStack = st;
 			}
-			hitsTable.put(apc, best);
-			return best;
+			return st;
 		}
 	}
 }

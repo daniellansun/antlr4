@@ -620,6 +620,42 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		return true;
 	}
 
+	/**
+	 * Package-private lookup returning the existing {@link ATNConfig} slot in a
+	 * writable base {@link ATNConfigSet} matching {@code (targetState, alt, sem)},
+	 * used by {@link EpsilonClosure} to associate wave-fresh histories on merge.
+	 */
+	@Nullable
+	ATNConfig findMatchingConfig(@NotNull ATNState targetState, int alt, @Nullable SemanticContext sem) {
+		if (getClass() != ATNConfigSet.class || mergedConfigs == null) {
+			return null;
+		}
+		final int stateNumber = targetState.stateNumber;
+		final int mapIndex = mergedConfigs.indexOfDirect(targetState, stateNumber, alt);
+		if (mapIndex < 0) {
+			return null;
+		}
+		ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
+		SemanticContext rs = mergedConfig.getSemanticContext();
+		if (sem == rs || (sem != null && sem.equals(rs))) {
+			return mergedConfig;
+		}
+		if (this.unmerged != null) {
+			final long key = keyOf(stateNumber, alt);
+			final ArrayList<ATNConfig> overflow = this.unmerged;
+			for (int i = 0, n = overflow.size(); i < n; i++) {
+				ATNConfig unmergedConfig = overflow.get(i);
+				if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
+					SemanticContext urs = unmergedConfig.getSemanticContext();
+					if (sem == urs || (sem != null && sem.equals(urs))) {
+						return unmergedConfig;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
 	private int mergeTransformedUnmerged(ATNConfig template,
 										 PredictionContext incomingContext,
 										 PredictionContextCache contextCache,

@@ -159,10 +159,12 @@ final class StaticLL1Analyzer {
 				followOver, followUnder)
 			: null;
 
+		final boolean hasZeroTokenRuleCycle = computeHasZeroTokenRuleCycle(ruleStarts, nullOver);
+
 		return new ATNStaticSummary(
 			structuralEpoch, maxTok, eofBit, words, nStates, nRules, nullableCount,
 			stride, ll1Rows, stateNextBits, firstOver, followOver, nullOver,
-			ll1Template, precTemplates);
+			hasZeroTokenRuleCycle, ll1Template, precTemplates);
 	}
 
 	private void runSeedOnly(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops, byte[] dense, int stride) {
@@ -703,5 +705,162 @@ final class StaticLL1Analyzer {
 			}
 		}
 		return changed;
+	}
+
+	/**
+	 * Determines whether the ATN's over-approximate zero-token rule-call graph
+	 * contains a directed cycle (or any unanalyzable rule transition).
+	 *
+	 * <p>Treats every non-rule epsilon transition (including predicates,
+	 * precedence predicates, and actions) as traversable, and skips across any
+	 * {@link RuleTransition} whose callee is over-approximated nullable
+	 * ({@code nullOver[callee]}). Runs Kahn's topological sort in O(V + E):
+	 * if every rule is ordered, no zero-token push cycle can exist under
+	 * {@code !treatEofAsEpsilon}.</p>
+	 */
+	private boolean computeHasZeroTokenRuleCycle(RuleStartState[] ruleStarts,
+												 boolean[] nullOver)
+	{
+		final int nRules = ruleStarts.length;
+		// Synthetic ATNs attaching a RuleTransition directly to any RuleStopState
+		// fall back conservatively to dynamic wave-fresh cycle tracking.
+		for (int i = 0, ns = states.length; i < ns; i++) {
+			ATNState st = states[i];
+			if (st != null && st.stateType == ATNState.RULE_STOP) {
+				for (int j = 0, nt = st.getNumberOfOptimizedTransitions(); j < nt; j++) {
+					if (st.getOptimizedTransition(j).serializationType == Transition.RULE) {
+						return true;
+					}
+				}
+			}
+		}
+
+		final boolean[] optNull = Arrays.copyOf(nullOver, nRules);
+		final int[] head = new int[nRules];
+		final int[] inDegree = new int[nRules];
+		final int[] edgeSeen = new int[nRules];
+		int edgeCap = Math.max(16, nRules * 2);
+		int[] edgeTo = new int[edgeCap];
+		int[] edgeNext = new int[edgeCap];
+		int edgeCount;
+		int edgeTagBase = 0;
+
+		while (true) {
+			Arrays.fill(head, -1);
+			Arrays.fill(inDegree, 0);
+			edgeCount = 0;
+			boolean discoveredNewNull = false;
+
+			for (int r = 0; r < nRules; r++) {
+				RuleStartState start = ruleStarts[r];
+				if (start == null) {
+					continue;
+				}
+				int startNum = start.stateNumber;
+				if (startNum < 0 || startNum >= states.length || states[startNum] != start) {
+					return true;
+				}
+				int nextStamp = stamp + 1;
+				if (nextStamp == 0) {
+					Arrays.fill(visited, 0);
+					nextStamp = 1;
+				}
+				stamp = nextStamp;
+				final int curStamp = nextStamp;
+				final int edgeTag = ++edgeTagBase;
+				int sp = 0;
+				visited[startNum] = curStamp;
+				workStack[sp++] = startNum;
+
+				while (sp > 0) {
+					ATNState s = states[workStack[--sp]];
+					if (s.stateType == ATNState.RULE_STOP) {
+						if (!optNull[r]) {
+							optNull[r] = true;
+							discoveredNewNull = true;
+						}
+						continue;
+					}
+					for (int i = 0, nt = s.getNumberOfOptimizedTransitions(); i < nt; i++) {
+						Transition t = s.getOptimizedTransition(i);
+						if (!t.epsilon) {
+							continue;
+						}
+						if (t.serializationType == Transition.RULE) {
+							RuleTransition rt = (RuleTransition) t;
+							ATNState target = rt.target;
+							int callee = target != null ? target.ruleIndex : -1;
+							if (callee < 0 || callee >= nRules || target != ruleStarts[callee]) {
+								return true;
+							}
+							if (callee == r) {
+								return true;
+							}
+							if (edgeSeen[callee] != edgeTag) {
+								edgeSeen[callee] = edgeTag;
+								if (edgeCount == edgeTo.length) {
+									int newCap = edgeTo.length << 1;
+									edgeTo = Arrays.copyOf(edgeTo, newCap);
+									edgeNext = Arrays.copyOf(edgeNext, newCap);
+								}
+								edgeTo[edgeCount] = callee;
+								edgeNext[edgeCount] = head[r];
+								head[r] = edgeCount++;
+								inDegree[callee]++;
+							}
+							if (optNull[callee]) {
+								ATNState follow = rt.followState;
+								if (follow == null) {
+									return true;
+								}
+								int fsn = follow.stateNumber;
+								if (fsn < 0 || fsn >= states.length || states[fsn] != follow) {
+									return true;
+								}
+								if (visited[fsn] != curStamp) {
+									visited[fsn] = curStamp;
+									workStack[sp++] = fsn;
+								}
+							}
+						}
+						else if (t.target != null) {
+							ATNState tgt = t.target;
+							int tsn = tgt.stateNumber;
+							if (tsn < 0 || tsn >= states.length || states[tsn] != tgt) {
+								return true;
+							}
+							if (visited[tsn] != curStamp) {
+								visited[tsn] = curStamp;
+								workStack[sp++] = tsn;
+							}
+						}
+					}
+				}
+			}
+
+			if (!discoveredNewNull) {
+				break;
+			}
+		}
+
+		// Kahn's topological sort: any remaining rule with inDegree > 0 lies on/after a cycle.
+		final int[] queue = new int[nRules];
+		int qHead = 0;
+		int qTail = 0;
+		for (int r = 0; r < nRules; r++) {
+			if (inDegree[r] == 0) {
+				queue[qTail++] = r;
+			}
+		}
+		while (qHead < qTail) {
+			int u = queue[qHead++];
+			for (int e = head[u]; e >= 0; e = edgeNext[e]) {
+				int v = edgeTo[e];
+				if (--inDegree[v] == 0) {
+					queue[qTail++] = v;
+				}
+			}
+		}
+		return qTail < nRules;
 	}
 }
