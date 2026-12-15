@@ -1,116 +1,137 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Grammar Lexicon
 
-The lexicon of ANTLR is familiar to most programmers because it follows the syntax of C and its derivatives with some extensions for grammatical descriptions.
+ANTLR's grammar syntax follows familiar C/Java conventions with specialized notation for grammatical rules.
+
+---
 
 ## Comments
 
-There are single-line, multiline, and Javadoc-style comments:
+ANTLR supports single-line (`//`), multiline (`/* ... */`), and Javadoc-style (`/** ... */`) comments:
 
-```
-/** This grammar is an example illustrating the three kinds
- * of comments.
- */
+```antlr
+/** Grammar-level Javadoc comment */
 grammar T;
-/* a multi-line
-  comment
-*/
+/* Multi-line
+   comment */
 
-/** This rule matches a declarator for my language */
-decl : ID ; // match a variable name
+/** Rule-level Javadoc comment */
+decl : ID ; // single-line comment
 ```
 
-The Javadoc comments are hidden from the parser and are ignored at the moment.  They are intended to be used only at the start of the grammar and any rule.
+Javadoc comments are intended at the start of a grammar or rule (ignored by the parser itself).
+
+---
 
 ## Identifiers
 
-Token names always start with a capital letter and so do lexer rules as defined by Java’s `Character.isUpperCase` method. Parser rule names always start with a lowercase letter (those that fail `Character.isUpperCase`). The initial character can be followed by uppercase and lowercase letters, digits, and underscores. Here are some sample names:
+Token names and lexer rule names must begin with an **uppercase** letter (`Character.isUpperCase`), whereas parser rule names begin with any non-uppercase `NameStartChar` (`!Character.isUpperCase`, including lowercase Latin letters and caseless Unicode letters such as CJK). Subsequent characters may be letters, digits, or underscores:
 
-```
-ID, LPAREN, RIGHT_CURLY // token names/lexer rules
+```antlr
+ID, LPAREN, RIGHT_CURLY                // token names / lexer rules
 expr, simpleDeclarator, d2, header_file // parser rule names
 ```
 
-Like Java, ANTLR accepts Unicode characters in ANTLR names:
+Like Java, ANTLR accepts Unicode characters in rule and token names:
 
-<img src=images/nonascii.png width=100>
+<img src="images/nonascii.png" width="100" alt="Non-ASCII identifier example">
 
-To support Unicode parser and lexer rule names, ANTLR uses the following rule:
+Internally, `ANTLRLexer.g` (written in ANTLR 3 syntax) recognizes grammar identifiers via `Grammar.isTokenName(...)` (which checks `Character.isUpperCase(id.charAt(0))`) and splits `NameStartChar` around the UTF-8 BOM `\uFEFF` (skipped separately by `UnicodeBOM`):
 
-```
+```antlr
 ID : a=NameStartChar NameChar*
-     {  
-     if ( Character.isUpperCase(getText().charAt(0)) ) setType(TOKEN_REF);
-     else setType(RULE_REF);
-     }  
+     {
+         if (Grammar.isTokenName($a.text)) $type = TOKEN_REF;
+         else $type = RULE_REF;
+     }
    ;
+
+fragment NameChar
+    : NameStartChar
+    | '0'..'9'
+    | '_'
+    | '\u00B7'
+    | '\u0300'..'\u036F'
+    | '\u203F'..'\u2040'
+    ;
+
+fragment NameStartChar
+    : 'A'..'Z' | 'a'..'z'
+    | '\u00C0'..'\u00D6'
+    | '\u00D8'..'\u00F6'
+    | '\u00F8'..'\u02FF'
+    | '\u0370'..'\u037D'
+    | '\u037F'..'\u1FFF'
+    | '\u200C'..'\u200D'
+    | '\u2070'..'\u218F'
+    | '\u2C00'..'\u2FEF'
+    | '\u3001'..'\uD7FF'
+    | '\uF900'..'\uFDCF'
+    | '\uFDF0'..'\uFEFE'
+    | '\uFF00'..'\uFFFD'
+    ;
 ```
 
-Rule `NameChar` identifies the valid identifier characters:
+Pass `-encoding UTF-8` to `org.antlr.v4.Tool` whenever your `.g4` file uses non-ASCII characters (see [tool-options.md](tool-options.md#-encoding-encodingname)).
 
-```
-fragment
-NameChar
-   : NameStartChar
-   | '0'..'9'
-   | '_'
-   | '\u00B7'
-   | '\u0300'..'\u036F'
-   | '\u203F'..'\u2040'
-   ;
-fragment
-NameStartChar
-   : 'A'..'Z' | 'a'..'z'
-   | '\u00C0'..'\u00D6'
-   | '\u00D8'..'\u00F6'
-   | '\u00F8'..'\u02FF'
-   | '\u0370'..'\u037D'
-   | '\u037F'..'\u1FFF'
-   | '\u200C'..'\u200D'
-   | '\u2070'..'\u218F'
-   | '\u2C00'..'\u2FEF'
-   | '\u3001'..'\uD7FF'
-   | '\uF900'..'\uFDCF'
-   | '\uFDF0'..'\uFFFD'
-   ;
-```
-
-Rule `NameStartChar` is the list of characters that can start an identifier (rule, token, or label name):
-These more or less correspond to `isJavaIdentifierPart` and `isJavaIdentifierStart` in Java’s Character class. Make sure to use the `-encoding` option on the ANTLR tool if your grammar file is not in UTF-8 format, so that ANTLR reads characters properly.
+---
 
 ## Literals
 
-ANTLR does not distinguish between character and string literals as most languages do. All literal strings one or more characters in length are enclosed in single quotes such as `’;’`, `’if’`, `’>=’`, and `’\’` (refers to the one-character string containing the single quote character). Literals never contain regular expressions.
+ANTLR does not distinguish between character literals and string literals. All literal tokens (one or more characters) are enclosed in **single quotes**, such as `';'`, `'if'`, `'>='`, and `'\''` (a single-character literal containing a single quote). Literals never contain regular expressions.
 
-Literals can contain Unicode escape sequences of the form `’\uXXXX’` (for Unicode code points up to `’U+FFFF’`) or `’\u{XXXXXX}’` (for all Unicode code points), where `’XXXX’` is the hexadecimal Unicode code point value.
+Supported escape sequences inside literals:
 
-For example, `’\u00E8’` is the French letter with a grave accent: `’è’`, and `’\u{1F4A9}’` is the famous emoji: `’💩’`.
+* Standard escapes: `\n`, `\r`, `\t`, `\b`, `\f`, `\\`, and `\'`
+* Fixed-width Unicode escapes: `\uXXXX` (exactly 4 hexadecimal digits, `U+0000..U+FFFF`), e.g., `'\u00E8'` (`'è'`)
+* Extended Unicode escapes: `\u{XXXXXX}` (1–6 hexadecimal digits, validated within `U+0000..U+10FFFF`), e.g., `'\u{1F4A9}'` (`'💩'`)
 
-ANTLR also understands the usual special escape sequences: `’\n’` (newline), `’\r’` (carriage return), `’\t’` (tab), `’\b’` (backspace), and `’\f’` (form feed). You can use Unicode code points directly within literals or use the Unicode escape sequences:
+Unicode characters may also be written directly inside single quotes:
 
-```
+```antlr
 grammar Foreign;
 a : '外' ;
 ```
 
-The recognizers that ANTLR generates assume a character vocabulary containing all Unicode characters. The input file encoding assumed by the runtime library depends on the target language. For the Java target, the runtime library assumes files are in UTF-8. Using the  factory methods in `CharStreams`, you can specify a different encoding.
+### Runtime Character Streams in This Fork
+
+Generated Java recognizers operate over the full Unicode code-point range (`0x0000..0x10FFFF`). Construct input streams using the `CharStreams` factory methods (`fromString`, `fromFileName`, `fromFile`, `fromStream`, `fromChannel`, `fromReader`—defaulting to UTF-8 for byte sources; note that `CharStreams.fromPath` does not exist in this fork and `ANTLRInputStream`/`ANTLRFileStream` are `@Deprecated`).
+
+In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (using a JDK 9+ Compact Strings fast path where HotSpot C2 inlines `String.codePointCount(0, len)` to an O(1) `LATIN1` coder check, or an 8-char strided scan on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
+
+---
 
 ## Actions
 
-Actions are code blocks written in the target language. You can use actions in a number of places within a grammar, but the syntax is always the same: arbitrary text surrounded by curly braces. You don’t need to escape a closing curly character if it’s in a string or comment: `"}"` or `/*}*/`. If the curlies are balanced, you also don’t need to escape }: `{...}`. Otherwise, escape extra curlies with a backslash: `\{` or `\}`. The action text should conform to the target language as specified with the language option.
+Actions are target-language code blocks enclosed in `{ ... }`. Balanced nested `{ ... }` braces and braces inside string literals, character literals, or comments (`"}"`, `'}'`, `/*}*/`) are handled automatically. Note that `ActionSplitter` only unescapes `\$` (leaving `\{` and `\}` verbatim in generated target code), so avoid unbalanced braces outside literals or comments.
 
-Embedded code can appear in: `@header` and `@members` named actions, parser and lexer rules, exception catching specifications, attribute sections for parser rules (return values, arguments, and locals), and some rule element options (currently predicates).
+Embedded code may appear in:
 
-The only interpretation ANTLR does inside actions relates to grammar attributes; see [Token Attributes](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference) and Chapter 10, [Attributes and Actions](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference). Actions embedded within lexer rules are emitted without any interpretation or translation into generated lexers.
+* Grammar-level named actions (`@header`, `@members`)
+* Rule-level named actions (`@init`, `@after`, plus fork annotations `@version` and `@leftfactor`)
+* Embedded parser and lexer actions and semantic predicates (`{...}`, `{...}?`)
+* Rule parameter, return, and local attribute sections (`[...]`)
+* Rule `catch[...]` and `finally { ... }` blocks
+* Predicate `<fail={...}>` element options
 
-## Keywords
+In parser actions, ANTLR translates `$`-prefixed grammar attribute references (see [Actions and Attributes](actions.md)). In lexer actions, referencing `$x` attributes is a compile error (`error(128)` `ATTRIBUTE_IN_LEXER_ACTION`).
 
-Here’s a list of the reserved words in ANTLR grammars:
+---
 
+## Keywords and Reserved Names
+
+Reserved keywords in ANTLR 4 grammar syntax:
+
+```text
+import, fragment, lexer, parser, grammar, returns, locals, throws,
+catch, finally, mode, protected, public, private
 ```
-import, fragment, lexer, parser, grammar, returns,
-locals, throws, catch, finally, mode, options, tokens
+
+Contextual section keywords (recognized as keywords when followed by `{`):
+
+```text
+options, tokens, channels
 ```
-  
-Also, although it is not a keyword, do not use the word `rule` as a rule name. Further, do not use any keyword of the target language as a token, label, or rule name. For example, rule `if` would result in a generated function called `if`.  That would not compile obviously.
+
+*(Legacy `tree grammar` syntax is also recognized solely to emit `error(200)`.)*
+
+For the **Java target**, `JavaTarget` additionally rejects `rule`, `parserRule`, and all Java language keywords (including `true`, `false`, and `null`) as rule, token, or label names (`error(134)` `USE_OF_BAD_WORD`).

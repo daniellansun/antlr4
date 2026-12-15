@@ -1,11 +1,38 @@
-# Actions and semantic predicates
+# Actions and Semantic Predicates
+
+See also [Actions and Attributes](../actions.md) and [Semantic Predicates](../predicates.md).
 
 ## How do I test if an optional rule was matched?
 
-For optional rule references such as the initialization clause in the following
+For an optional clause such as:
 
-```
+```antlr
 decl : 'var' ID (EQUALS expr)? ;
 ```
 
-testing to see if that clause was matched can be done using `$EQUALS!=null` or `$expr.ctx!=null` where `$expr.ctx` points to the context or parse tree created for that reference to rule expr.
+test `$EQUALS != null` or `$expr.ctx != null` in an embedded action (remember that bare `$expr` without `.ctx` triggers `error(67)`).
+
+---
+
+## Why is my semantic predicate ignored during prediction (Warning 206)?
+
+In ALL(\*), prediction cannot evaluate a semantic predicate that appears **after** a token reference, a non-nullable rule reference, or an embedded action inside a multi-alternative parser decision (because actions cannot run speculatively and tokens advance the input position). The predicate is still evaluated once the committed alternative reaches it, throwing `FailedPredicateException` if `false`.
+
+In this optimized fork, `PredicatePurityAnalyzer` detects these placements at grammar compile time and emits **Warning `206`** (`PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`, compatible with `-Werror`). Move the predicate to the left edge of the alternative if you intend it to guide prediction. See [predicates.md](../predicates.md#finding-visible-predicates-and-fork-warning-206).
+
+---
+
+## Why did I get Warning 207 for `_localctx` or `_ctx` in a predicate?
+
+`ActionSplitter` is the sole writer of `PredicateTransition.isCtxDependent`, setting it `true` only when the predicate uses ANTLR `$`-attribute syntax (such as `$ctx`, `$i`, or `$label`). In Java parser grammars, referencing raw Java parser context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, or `getInvokingContext`) leaves `isCtxDependent == false`, so `sempred(...)` may receive a `null` local context during prediction (risking `NullPointerException` or interfering with deferred context allocation).
+
+In this fork, `UseDefAnalyzer` emits Java-only **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`) whenever a non-context-dependent predicate references raw Java context identifiers (or cannot be lexically verified). Replace raw `_ctx`/`_localctx` references with `$ctx` or rule/token labels. See [predicates.md](../predicates.md#using-context-dependent-predicates-and-fork-warning-207).
+
+---
+
+## How does this fork optimize semantic predicates without breaking side-effecting predicates?
+
+* **Stateless `PredDecisionTree`:** Predicated parser accept states with `>= 2` entries and up to `4` distinct context-independent (`!isCtxDependent`) atomic predicates are compiled into a zero-allocation binary decision tree, evaluating each atom at most once per decision without caching boolean outcomes on shared `DFAState`s.
+* **Allow-listed cross-stage memoization (`PredicateAllowListMatcher` + `PurePredicateMemo`):** Across SLL→LL failover within a single decision, `PurePredicateMemo` (re-entrant stacked frames, capacity 16) deduplicates a predicate **only** if `Recognizer.getSempredText(ruleIndex, predIndex)` matches `PredicateAllowListMatcher.isAllowListed(String)`'s closed pure grammar (`true`/`false`, `&&`/`||`/`!`/`()`, `_input.LA(<dec int>) ==|!= <dec int>|Token.EOF`). For Java parser grammars, `JavaOutputModelOptimizer.populateAllowListedSempredTexts` queries the same runtime matcher at codegen time and `Java.stg` conditionally emits `getSempredText` only when allow-listed predicates exist (`0 B` overhead otherwise). Impure user predicates are never silently deduplicated.
+
+See [optimized-fork.md](../optimized-fork.md#cursorless-warm-sll-fast-path-transient-full-context-simulation-allow-listed-predicate-memoization-and-tryfastsll).

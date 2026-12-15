@@ -1,166 +1,144 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Semantic Predicates
 
-Semantic predicates, `{...}?`, are boolean expressions written in the target language that indicate the validity of continuing the parse along the path "guarded" by the predicate. Predicates can appear anywhere within a parser rule just like actions can, but only those appearing on the left edge of alternatives can affect prediction (choosing between alternatives).  This section provides all of the fine print regarding the use of semantic predicates in parser and lexer rules. Let's start out by digging deeper into how the parser incorporates predicates into parsing decisions.
+Semantic predicates, `{...}?`, are boolean expressions written in the target language that gate whether parsing may proceed along the guarded path. Predicates may appear anywhere in a parser rule, but **only predicates visible on the left edge of alternatives participate in prediction** (deciding which alternative to enter).
+
+---
 
 ## Making Predicated Parsing Decisions
 
-ANTLR's general decision-making strategy is to find all viable alternatives and then ignore the alternatives guarded with predicates that currently evaluate to false. (A viable alternative is one that matches the current input.) If more than one viable alternative remains, the parser chooses the alternative specified first in the decision.
+During prediction, ANTLR determines all syntactically viable alternatives and eliminates any guarded by a predicate that evaluates to `false`. If more than one viable alternative remains, ANTLR picks the first one in grammar order:
 
-Consider a variant of C++ where array references also use parentheses instead of square brackets. If we only predicate one of the alternatives, we still have an ambiguous decision in expr:
-
-```
-expr: ID '(' expr ')' // array reference (ANTLR picks this one)
- 	| {istype()}? ID '(' expr ')' // ctor-style typecast
- 	| ID '(' expr ')' // function call
- 	;
+```antlr
+expr : ID '(' expr ')'            // array reference (picked first if ambiguous)
+     | {istype()}? ID '(' expr ')' // ctor-style typecast
+     | ID '(' expr ')'            // function call
+     ;
 ```
 
-In this case, all three alternatives are viable for input `x(i)`. When `x` is not a type name, the predicate evaluates to false, leaving only the first and third alternatives as possible matches for expr. ANTLR automatically chooses the first alternative matching the array reference to resolve the ambiguity. Leaving ANTLR with more than one viable alternative because of too few predicates is probably not a good idea. It's best to cover n viable alternatives with at least n-1 predicates. In other words, don't build rules like expr with too few predicates.
+In general, guard `n` ambiguous alternatives with at least `n - 1` predicates rather than relying on fallback ordering.
 
-Sometimes, the parser finds multiple visible predicates associated with a single choice. No worries. ANTLR just combines the predicates with appropriate logical operators to conjure up a single meta-predicate on-the-fly.
+When multiple visible predicates affect a decision, ANTLR combines them dynamically with `||` (across alternatives of a called rule) and `&&` (along sequential predicates):
 
-For example, the decision in rule `stat` joins the predicates from both alternatives of expr with the `||` operator to guard the second stat alternative:
-
-```
-stat: decl | expr ;
-decl: ID ID ;
-expr: {istype()}? ID '(' expr ')' // ctor-style typecast
- 	| {isfunc()}? ID '(' expr ')' // function call
- 	;
+```antlr
+stat : decl | {java5}? expr ;
+decl : ID ID ;
+expr : {istype()}? ID '(' expr ')'
+     | {isfunc()}? ID '(' expr ')'
+     ;
 ```
 
-The parser will only predict an expr from stat when `istype()||isfunc()` evaluates to true. This makes sense because the parser should only choose to match an expression if the upcoming `ID` is a type name or function name. It wouldn't make sense to just test one of the predicates in this case. Note that, when the parser gets to `expr` itself, the parsing decision tests the predicates individually, one for each alternative.
+In `stat`, predicting the second alternative evaluates `java5 && (istype() || isfunc())`; once inside `expr`, each alternative tests its own predicate individually.
 
-If multiple predicates occur in a sequence, the parser joins them with the `&&` operator. For example, consider changing `stat` to include a predicate before the call `toexpr`:
+### Validating Predicates & `<fail=...>`
 
-```
-stat: decl | {java5}? expr ;
-```
+When a predicate appears inside a committed alternative (or a single-alternative rule) and evaluates to `false`, the parser throws `FailedPredicateException`:
 
-Now, the parser would only predict the second alternative if `java5&&(istype()||isfunc())` evaluated to true.
-
-Turning to the code inside the predicates themselves now, keep in mind the following guidelines.
-
-Even when the parser isn't making decisions, predicates can deactivate alternatives, causing rules to fail. This happens when a rule only has a single alternative. There is no choice to make, but ANTLR evaluates the predicate as part of the normal parsing process, just like it does for actions. That means that the following rule always fails to match.
-
-```
-prog: {false}? 'return' INT ; // throws FailedPredicateException
+```antlr
+prog : {false}?<fail='always disabled'> 'return' INT ;
 ```
 
-ANTLR converts `{false}?` in the grammar to a conditional in the generated parser:
+In Java, ANTLR generates:
 
-```
-if ( !false ) throw new FailedPredicateException(...);
-```
-
-So far, all of the predicates we've seen have been visible and available to the prediction process, but that's not always the case.
-
-## Finding Visible Predicates
-
-The parser will not evaluate predicates during prediction that occur after an action or token reference. Let's think about the relationship between actions and predicates first.
-
-ANTLR has no idea what's inside the raw code of an action and so it must assume any predicate could depend on side effects of that action. Imagine an action that computed value `x` and a predicate that tested `x`. Evaluating that predicate before the action executed to create `x` would violate the implied order of operations within the grammar.
-
-More importantly, the parser can't execute actions until it has decided which alternative to match. That's because actions have side effects and we can't undo things like print statements. For example, in the following rule, the parser can't execute the action in front of the `{java5}?` predicate before committing to that alternative.
-
-```
-@members {boolean allowgoto=false;}
-stat: {System.out.println("goto"); allowgoto=true;} {java5}? 'goto' ID ';'
- 	| ...
- 	;
+```java
+setState(...);
+if (!(false)) throw createFailedPredicateException("false", "always disabled");
 ```
 
-If we can't execute the action during prediction, we shouldn't evaluate the `{java5}?` predicate because it depends on that action.
+The optional `<fail=...>` element option accepts either a single-quoted ANTLR string literal (`<fail='message'>`) or a target-language expression (`<fail={"exceeded " + $max}>`); see [options.md](options.md#semantic-predicate-failure-message-fail).
 
-The prediction process also can't see through token references. Token references have the side effect of advancing the input one symbol. A predicate that tested the current input symbol would find itself out of sync if the parser shifted it over the token reference. For example, in the following grammar, the predicates expect `getCurrentToken` to return an `ID` token.
+---
 
-```
-stat: '{' decl '}'
- 	| '{' stat '}'
- 	;
-decl: {istype(getCurrentToken().getText())}? ID ID ';' ;
-expr: {isvar(getCurrentToken().getText())}? ID ;
-```
+## Finding Visible Predicates (and Fork Warning `206`)
 
-The decision in stat can't test those predicates because, at the start of stat, the current token is a left curly. To preserve the semantics, ANTLR won't test the predicates in that decision.
+Prediction **cannot** consult predicates that appear after an **embedded action**, a **token reference**, or a **non-nullable rule reference**:
 
-Visible predicates are those that prediction encounters before encountering an action or token. The prediction process ignores nonvisible predicates, treating them as if they don't exist.
+* **After an action:** Actions may have arbitrary side effects and cannot run speculatively during prediction, so any predicate following an action cannot be evaluated safely before committing to the alternative:
+  ```antlr
+  @members { boolean allowgoto = false; }
+  stat : { System.out.println("goto"); allowgoto = true; } {java5}? 'goto' ID ';'
+       | ...
+       ;
+  ```
+* **After a token reference:** Consuming a token advances the input stream, so a predicate inspecting the current token would see the wrong token if hoisted past the preceding terminal:
+  ```antlr
+  stat : '{' decl '}'
+       | '{' expr '}'
+       ;
+  decl : {istype(getCurrentToken().getText())}? ID ID ';' ;
+  expr : {isvar(getCurrentToken().getText())}? ID ;
+  ```
+  At the decision in `stat`, the current token is `'{'`, not `ID`, so prediction ignores both inner predicates.
 
-In rare cases, the parser won't be able to use a predicate, even if it's visible to a particular decision. That brings us to our next fine print topic.
+> **Fork diagnostic (Warning `206` — `PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`):** In this optimized fork, `PredicatePurityAnalyzer` runs automatically during grammar compilation and performs an **intra-rule** check that emits **Warning `206`** whenever a semantic predicate appears after token consumption, a non-nullable rule reference, or an embedded action inside a multi-alternative parser decision within the same rule (note that it does not trace across separate rules such as `stat` → `decl`/`expr` above). Warning `206` reminds you that ALL(\*) prediction ignores the predicate (though it is still evaluated once the committed alternative reaches it) and integrates cleanly with `-Werror`.
 
-## Using Context-Dependent Predicates
+---
 
-A predicate that depends on a parameter or local variable of the surrounding rule, is considered a context-dependent predicate. Clearly, we can only evaluate such predicates within the rules in which they're defined. For example, it makes no sense for the decision in prog below to test context-dependent predicate `{$i<=5}?`. That `$i` local variable is not even defined in `prog`.
+## Using Context-Dependent Predicates (and Fork Warning `207`)
 
-```
-prog: vec5
- 	| ...
- 	;
+A predicate referencing parameters or locals of its enclosing rule (via ANTLR `$`-attribute syntax, such as `{$i <= 5}?`) is **context-dependent** (`PredicateTransition.isCtxDependent == true`):
+
+```antlr
+prog : vec5 | ... ;
+
 vec5
 locals [int i=1]
- 	: ( {$i<=5}? INT {$i++;} )* // match 5 INTs
- 	;
+    : ( {$i<=5}? INT {$i++;} )*
+    ;
 ```
 
-ANTLR ignores context-dependent predicates that it can't evaluate in the proper context. Normally the proper context is simply the rule defining the predicate, but sometimes the parser can't even evaluate a context-dependent predicate from within the same rule! Detecting these cases is done on-the-fly at runtime during adaptive LL(*) prediction.
+Context-dependent predicates can only be evaluated within the exact rule invocation that owns those attributes. During adaptive LL(\*) prediction, ANTLR automatically ignores context-dependent predicates when prediction leaves the originating rule invocation—even if prediction loops back into the same rule recursively:
 
-For example, prediction for the optional branch of the else subrule in stat below "falls off" the end of stat and continues looking for symbols in the invoking prog rule.
-
-```
-prog: stat+ ; // stat can follow stat
+```antlr
+prog : stat+ ;
 stat
 locals [int i=0]
- 	: {$i==0}? 'if' expr 'then' stat {$i=5;} ('else' stat)?
- 	| 'break' ';'
- 	;
+    : {$i==0}? 'if' expr 'then' stat {$i=5;} ('else' stat)?
+    | 'break' ';'
+    ;
 ```
 
-The prediction process is trying to figure out what can follow an if statement other than an else clause. Since the input can have multiple stats in a row, the prediction for the optional branch of the else subrule reenters stat. This time, of course, it gets a new copy of `$i` with a value of 0, not 5. ANTLR ignores context-dependent predicate `{$i==0}?` because it knows that the parser isn't in the original stat call. The predicate would test a different version of `$i` so the parser can't evaluate it.
+> **Fork diagnostic (Warning `207` — `RAW_JAVA_CONTEXT_IN_PREDICATE`):** `ActionSplitter` is the sole writer of `PredicateTransition.isCtxDependent`, detecting context dependence from ANTLR `$`-attribute references (such as `$ctx`, `$i`, or `$label`). In Java parser grammars, referencing raw Java parser context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, or `getInvokingContext`) without `$` leaves `isCtxDependent == false`, so `sempred(...)` may receive a `null` local context during prediction (while `JavaOutputModelOptimizer` separately disables deferred-context entry on grammars with strict raw-context predicate matches). In this fork, `UseDefAnalyzer` emits Java-only **Warning `207`** whenever a non-context-dependent predicate references raw Java context identifiers (or contains lexical constructs that cannot be verified). Prefer `$ctx` or rule/token labels instead.
 
-The fine print for predicates in the lexer more or less follow these same guidelines, except of course lexer rules can't have parameters and local variables. Let's look at all of the lexer-specific guidelines in the next section.
+---
+
+## Runtime Predicate Optimizations in This Fork
+
+This fork accelerates predicated decisions without breaking stateful or side-effecting user predicates:
+
+* **Compiled `PredDecisionTree`:** Predicated parser accept states with 2+ alternatives and up to 4 distinct context-independent (`!isCtxDependent`) atomic predicates are compiled into a stateless binary decision tree (`DFAState.getPredTree()`), evaluating each atomic predicate at most once per decision without caching results across calls.
+* **Allow-listed cross-stage memoization (`PredicateAllowListMatcher`, `PurePredicateMemo`, `Recognizer.getSempredText`):** Across SLL→LL failover within a single `adaptivePredict` call, `PurePredicateMemo` (re-entrant stacked frames, capacity 16) deduplicates a `!isCtxDependent` predicate **only** if its source text returned by `Recognizer.getSempredText(int, int)` matches `PredicateAllowListMatcher.isAllowListed(String)`'s closed pure grammar (`true`/`false`, `&&`/`||`/`!`/`()`, `_input.LA(<signed decimal int>) ==|!= <signed decimal int>|Token.EOF`). For Java parser grammars, `JavaOutputModelOptimizer.populateAllowListedSempredTexts` queries the exact same runtime matcher at codegen time and `Java.stg` conditionally emits `getSempredText` only when allow-listed predicates exist (`0 B` overhead otherwise). Impure user predicates are never silently deduplicated.
+* **Flat O(1) `sempred()` dispatch:** `JavaTarget` replaces two-level `(ruleIndex -> predIndex)` dispatch with a flat `tableswitch` on `predIndex`.
+
+See [optimized-fork.md](optimized-fork.md#cursorless-warm-sll-fast-path-transient-full-context-simulation-allow-listed-predicate-memoization-and-tryfastsll) for implementation details.
+
+---
 
 ## Predicates in Lexer Rules
 
-In parser rules, predicates must appear on the left edge of alternatives to aid in alternative prediction. Lexers, on the other hand, prefer predicates on the right edge of lexer rules because they choose rules after seeing a token's entire text. Predicates in lexer rules can technically be anywhere within the rule. Some positions might be more or less efficient than others; ANTLR makes no guarantees about the optimal spot. A predicate in a lexer rule might be executed multiple times even during a single token match. You can embed multiple predicates per lexer rule and they are evaluated as the lexer reaches them during matching.
+Unlike parser rules (which prefer predicates on the left edge), lexer rules match longest-first across characters and typically place predicates on the **right edge**. A lexer predicate may execute multiple times during a single token match, and returning `false` deactivates that lexer rule.
 
-Loosely speaking, the lexer's goal is to choose the rule that matches the most input characters. At each character, the lexer decides which rules are still viable. Eventually, only a single rule will be still viable. At that point, the lexer creates a token object according the rule's token type and matched text.
+Because lexer actions are queued in `LexerActionExecutor` and executed only **after** the lexer selects a winning token rule, lexer predicates cannot observe side effects of lexer actions in the same token (place lexer actions after predicates semantically):
 
-Sometimes the lexer is faced with more than a single viable matching rule. For example, input enum would match an `ENUM` rule and an `ID` rule. If the next character after enum is a space, neither rule can continue. The lexer resolves the ambiguity by choosing the viable rule specified first in the grammar. That's why we have to place keyword rules before an identifier rule like this:
+```antlr
+grammar Enum3;
 
-```
-ENUM : 'enum' ;
-ID : [a-z]+ ;
-```
-
-If, on the other hand, the next character after input `enum` is a letter, then only `ID` is viable.
-
-Predicates come into play by pruning the set of viable lexer rules. When the lexer encounters a false predicate, it deactivates that rule just like parsers deactivate alternatives with false predicates.
-
-Like parser predicates, lexer predicates can't depend on side effects from lexer actions. That's because actions can only execute after the lexer positively identifies the rule to match. Since predicates are part of the rule selection process, they can't rely on action side effects. Lexer actions must appear after predicates in lexer rules. As an example, here's another way to match enum as a keyword in the lexer:
-
-```
-ENUM: [a-z]+ {getText().equals("enum")}?
-	   {System.out.println("enum!");}
-    ;
-ID  : [a-z]+ {System.out.println("ID "+getText());} ;
+ENUM : [a-z]+ {getText().equals("enum")}?
+       { System.out.println("enum!"); }
+     ;
+ID   : [a-z]+ { System.out.println("ID " + getText()); } ;
+WS   : [ \t\r\n]+ -> skip ;
 ```
 
-The print action in `ENUM` appears last and executes only if the current input matches `[a-z]+` and the predicate is true. Let's build and test `Enum3` to see if it distinguishes between enum and an identifier:
-
-```bash
+```text
 $ antlr4 Enum3.g4
-$ javac Enum3.java
+$ javac Enum3*.java
 $ grun Enum3 tokens
-=> 	enum abc
-=> 	EOF
-<= 	enum!
- 	ID abc
+enum abc
+^D
+enum!
+ID abc
 ```
 
-That works great, but it's really just for instructional purposes. It's easier to understand and more efficient to match enum keywords with a simple rule like this:
+For simple fixed keywords, a literal rule (`ENUM : 'enum' ;`) placed before `ID` is both clearer and faster.
 
-```
-ENUM : 'enum' ;
-```
+> **Fork optimization — `LexerPredEdgeTable`:** Standard ANTLR suppresses static DFA edges whenever lexer reach traverses a `PredicateTransition`, forcing full ATN simulation on every occurrence of that character. This fork's `LexerPredEdgeTable` caches deterministic binary decision trees of `(ruleIndex, predIndex)` outcomes (up to depth 8) per predicated mode start state and ASCII transition, delivering warm single-predicate hits with zero allocation (see [optimized-fork.md](optimized-fork.md#predicate-guarded-ascii-lexer-edge-cache-lexerprededgetable)).

@@ -1,103 +1,92 @@
-:warning: The information on this page has not been updated for this optimized fork.
+# Building ANTLR from Source
 
-# Building ANTLR
+Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.sunlan:antlr4-runtime`, `me.sunlan:antlr4-maven-plugin`, `me.sunlan:antlr4-annotations`). Follow this guide if you are contributing to this repository (`daniellansun/antlr4`, branch `opt`) or testing local runtime/codegen changes.
 
-Most programmers do not need the information on this page because they will simply download the appropriate jar(s) or use ANTLR through maven (via ANTLR's antlr4-maven-plugin). If you would like to fork the project and fix bugs or tweak the runtime code generation, then you will almost certainly need to build ANTLR itself. There are two components:
+---
 
- 1. the tool that compiles grammars down into parsers and lexers in one of the target languages
- 1. the runtime used by those generated parsers and lexers.
+## Prerequisites
 
-I will assume that the root directory is `/tmp` for the purposes of explaining how to build ANTLR in this document.
+* **JDK 8** to build and test this repository from source (the Maven plugins `maven-javadoc-plugin:2.10.4` and `jacoco-maven-plugin:0.8.8`/`0.8.11` require JDK 8, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
+* **Apache Maven 3.x** (`MAVEN_OPTS="-Xmx1g"` is recommended).
+* **`bash`** on `PATH` (required by `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin:3.1.0` gate during `verify`/`install`).
 
-*As of 4.6, ANTLR tool and Java-target runtime requires Java 7.*
+---
 
-# Get the source
-
-The first step is to get the Java source code from the ANTLR 4 repository at github. You can download the repository from github, but the easiest thing to do is simply clone the repository on your local disk:
-
-```bash
-$ cd /tmp
-/tmp $ git clone https://github.com/antlr/antlr4.git
-Cloning into 'antlr4'...
-remote: Counting objects: 61480, done.
-remote: Total 61480 (delta 0), reused 0 (delta 0), pack-reused 61480
-Receiving objects: 100% (61480/61480), 31.24 MiB | 7.18 MiB/s, done.
-Resolving deltas: 100% (32970/32970), done.
-Checking connectivity... done.
-Checking out files: 100% (1427/1427), done.
-```
-
-# Compile
+## Clone the Repository
 
 ```bash
-$ cd /tmp/antlr4
-$ export MAVEN_OPTS="-Xmx1G"   # don't forget this on linux
-$ mvn clean                    # must be separate, not part of install/compile
-$ mvn -DskipTests install
-...
-[INFO] ------------------------------------------------------------------------
-[INFO] Reactor Summary:
-[INFO] 
-[INFO] ANTLR 4 ............................................ SUCCESS [  0.287 s]
-[INFO] ANTLR 4 Runtime .................................... SUCCESS [  4.915 s]
-[INFO] ANTLR 4 Tool ....................................... SUCCESS [  1.315 s]
-[INFO] ANTLR 4 Maven plugin ............................... SUCCESS [  2.393 s]
-[INFO] ANTLR 4 Runtime Test Annotations ................... SUCCESS [  0.078 s]
-[INFO] ANTLR 4 Runtime Test Processors .................... SUCCESS [  0.019 s]
-[INFO] ANTLR 4 Runtime Tests (2nd generation) ............. SUCCESS [  1.986 s]
-[INFO] ANTLR 4 Tool Tests ................................. SUCCESS [  0.513 s]
-[INFO] ------------------------------------------------------------------------
-[INFO] BUILD SUCCESS
-[INFO] ------------------------------------------------------------------------
-[INFO] Total time: 12.005 s
-[INFO] Finished at: 2016-11-21T11:42:42-08:00
-[INFO] Final Memory: 52M/434M
-[INFO] ------------------------------------------------------------------------
+git clone -b opt https://github.com/daniellansun/antlr4.git
+cd antlr4
 ```
 
-**NOTE:** We do `install` not `compile` as tool tests and such refer to modules that must be pulled from the maven install local cache.
+---
 
-# Installing libs to mvn cache locally
+## Reactor Modules
 
-To skip the tests (which require all the target languages be installed) and **install into local repository** `~/.m2/repository/org/antlr`, do this:
+Root `pom.xml` (Maven group `me.sunlan`, version `4.13.2.22`) coordinates **8 Maven projects** (1 parent POM + 7 submodules):
+
+| Module Path | Maven Artifact | Purpose |
+| --- | --- | --- |
+| `.` | `me.sunlan:antlr4-master` | Parent POM |
+| `runtime/JavaAnnotations` | `me.sunlan:antlr4-annotations` | `@NotNull`/`@Nullable` annotations and `NullUsageProcessor` |
+| `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime (shades/minimizes HPPC `0.9.1` into `org.antlr.v4.runtime.shaded.*`, verified by `verify-shaded-hppc`) |
+| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, and `JavaTarget` code generator |
+| `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Maven plugin for user projects |
+| `antlr4-testgen-maven-plugin` | `me.sunlan:antlr4-testgen-maven-plugin` | Generates Java runtime JUnit tests from `.stg` templates |
+| `runtime-testsuite` | `me.sunlan:runtime-testsuite` | Language-agnostic `.stg` runtime test templates & `TestGenerator` |
+| `perf-testsuite` | `me.sunlan:antlr4-perf-testsuite` | Serial/parallel Groovy & Java checks and JMH `1.37` benchmarks |
+
+---
+
+## Installing Locally (`-Dgpg.skip=true`)
+
+Root `pom.xml` binds `maven-gpg-plugin` to the `verify` phase for Maven Central releases, so unsigned local installs **must** pass `-Dgpg.skip=true`.
+
+### First Build of a Brand-New Version (Bootstrap Order)
+
+When building a version not yet present in `~/.m2/repository/me/sunlan/`, install the parent POM and internal plugins first so `tool` (`antlr4-testgen-maven-plugin`) and `perf-testsuite` (`antlr4-maven-plugin`) can resolve them:
 
 ```bash
-$ export MAVEN_OPTS="-Xmx1G"     # don't forget this on linux
-$ mvn install -DskipTests=true   # make sure all artifacts are visible on this machine
+export MAVEN_OPTS="-Xmx1g"
+mvn install -N -Dgpg.skip=true
+mvn clean install -pl runtime-testsuite,antlr4-testgen-maven-plugin -DskipTests -Dgpg.skip=true
+mvn clean install -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin -DskipTests -Dgpg.skip=true
+mvn clean install -pl perf-testsuite -DskipTests -Dgpg.skip=true
 ```
 
-You should see these jars (when building 4.6-SNAPSHOT):
+### Subsequent Builds
+
+Once the version's internal plugins exist in `~/.m2/repository/me/sunlan/`, a single reactor build works directly:
 
 ```bash
-/Users/parrt/.m2/repository/org/antlr $ find antlr4* -name '*.jar'
-antlr4-maven-plugin/4.6-SNAPSHOT/antlr4-maven-plugin-4.6-SNAPSHOT.jar
-antlr4-runtime-test-annotation-processors/4.6-SNAPSHOT/antlr4-runtime-test-annotation-processors-4.6-SNAPSHOT.jar
-antlr4-runtime-test-annotations/4.6-SNAPSHOT/antlr4-runtime-test-annotations-4.6-SNAPSHOT.jar
-antlr4-runtime-testsuite/4.6-SNAPSHOT/antlr4-runtime-testsuite-4.6-SNAPSHOT-tests.jar
-antlr4-runtime-testsuite/4.6-SNAPSHOT/antlr4-runtime-testsuite-4.6-SNAPSHOT.jar
-antlr4-runtime/4.6-SNAPSHOT/antlr4-runtime-4.6-SNAPSHOT.jar
-antlr4-tool-testsuite/4.6-SNAPSHOT/antlr4-tool-testsuite-4.6-SNAPSHOT.jar
-antlr4/4.6-SNAPSHOT/antlr4-4.6-SNAPSHOT-tests.jar
-antlr4/4.6-SNAPSHOT/antlr4-4.6-SNAPSHOT.jar
+mvn clean install -DskipTests -Dgpg.skip=true
 ```
 
-Note that ANTLR is written in itself, which is why maven downloads antlr4-4.5.jar for boostrapping 4.6-SNAPSHOT purposes.
+Local artifacts are installed under `~/.m2/repository/me/sunlan/` (for example, `antlr4-runtime/4.13.2.22/antlr4-runtime-4.13.2.22.jar` and `antlr4/4.13.2.22/antlr4-4.13.2.22.jar`).
 
-# Testing tool and targets
+### Optional: Build the JMH Microbenchmark JAR
 
-See [ANTLR project unit tests](antlr-project-testing.md).
-
-
-# Building without testing
-
-To build without running the tests (saves a lot of time), do this:
+After running the local bootstrap install above (so `me.sunlan:antlr4-maven-plugin:${project.version}` is installed in `~/.m2/repository`), package and run the JMH microbenchmark JAR (the shaded benchmark JAR itself can be executed on JDK 8 or higher, such as OpenJDK 25):
 
 ```bash
-$ mvn -DskipTests install
+mvn -pl perf-testsuite -am package -DskipTests -Pjmh
+java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar RuntimeHotPathJmhBenchmark -prof gc
 ```
 
-## Building ANTLR in Intellij IDE
+---
 
-After download ANTLR source, just "import project from existing sources" and click on the "Maven Projects" tab in right gutter of IDE. It should build stuff in the background automatically and look like:
+## How Bootstrapping Works
 
-<img src=images/intellij-maven.png width=200>
+ANTLR 4 uses earlier tools to compile its own internal grammars during the build:
+
+* `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3` and generates `UnicodeData.java` using `com.webguys:string-template-maven-plugin:1.1` + `com.ibm.icu:icu4j:58.3` (Unicode 9.0).
+* `runtime/Java/pom.xml` compiles `XPathLexer.g4` using `com.tunnelvisionlabs:antlr4-maven-plugin:4.7.2`.
+* `tool/pom.xml` generates its 16 Java runtime JUnit test classes using `me.sunlan:antlr4-testgen-maven-plugin:${project.version}`.
+* `perf-testsuite/pom.xml` compiles benchmark grammars using `me.sunlan:antlr4-maven-plugin:${project.version}`.
+
+---
+
+## Running Tests & IDE Import
+
+* **Unit tests & JaCoCo coverage:** See [ANTLR Project Unit Tests](antlr-project-testing.md) (or run `./test.sh`).
+* **IntelliJ IDEA:** Open the root `pom.xml` via *File → Open* (import as Maven project). Run the bootstrap `mvn install ... -Dgpg.skip=true` once from the terminal so generated sources (`tool/target/generated-sources/antlr3`, `tool/target/generated-sources/tool/src`, `tool/target/generated-test-sources/antlr4-tests`, `runtime/Java/target/generated-sources/antlr4`) are populated for IDE indexing.

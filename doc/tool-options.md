@@ -1,12 +1,10 @@
-:warning: The information on this page has not been updated for this optimized fork.
+# ANTLR Tool Command-Line Options
 
-# ANTLR Tool Command Line Options
+Invoking `org.antlr.v4.Tool` without arguments prints the built-in usage summary:
 
-If you invoke the ANTLR tool without command line arguments, you’ll get a help message:
-
-```bash
+```text
 $ antlr4
-ANTLR Parser Generator  Version 4.7.1
+ANTLR Parser Generator  Version 4.13.2.22
  -o ___              specify output directory where all output is generated
  -lib ___            specify location of grammars, tokens files
  -atn                generate rule augmented transition network diagrams
@@ -28,309 +26,165 @@ ANTLR Parser Generator  Version 4.7.1
  -Xexact-output-dir  all output goes into -o dir regardless of paths/package
 ```
 
-Here are more details on the options:
+---
 
 ## `-o outdir`
 
-ANTLR generates output files in the current directory by default. This option specifies the output directory where ANTLR should generate parsers, listeners, visitors, and tokens files.
- 	
+By default, ANTLR writes generated files next to the input grammar (or into the current directory). `-o` specifies the base output directory for generated parsers, lexers, listeners, visitors, `.tokens` files, and `.interp` files:
+
 ```bash
 $ antlr4 -o /tmp T.g4
 $ ls /tmp/T*
-/tmp/T.tokens /tmp/TListener.java
-/tmp/TBaseListener.java /tmp/TParser.java
+/tmp/T.interp          /tmp/T.tokens          /tmp/TBaseListener.java
+/tmp/TLexer.interp     /tmp/TLexer.java       /tmp/TLexer.tokens
+/tmp/TListener.java    /tmp/TParser.java
 ```
+
+See [`-Xexact-output-dir`](#-xexact-output-dir) below for how relative paths on grammar arguments interact with `-o`.
 
 ## `-lib libdir`
 
-When looking for tokens files and imported grammars, ANTLR normally looks in the current directory. This option specifies which directory to look in instead. It is only used for resolving grammar references for the import statement and the tokenVocab option. The path to the primary grammar must always be fully specified.
- 	
-$ cat /tmp/B.g4
- 	
+Specifies an explicit directory to search for imported grammars (`import`) and `.tokens` files referenced via `options { tokenVocab=...; }`. The path to the primary grammar argument itself must still be specified directly.
+
+```antlr
+// /tmp/B.g4
 parser grammar B;
- 	
 x : ID ;
- 	
-$ cat A.g4
- 	
+```
+
+```antlr
+// A.g4
 grammar A;
- 	
 import B;
- 	
 s : x ;
- 	
 ID : [a-z]+ ;
- 	
-$ antlr4 -lib /tmp A.g4
+```
+
+```bash
+antlr4 -lib /tmp A.g4
+```
+
+When resolving an imported grammar (`import`), `Tool.getImportedGrammarFile` searches in the following order:
+1. The `-o` / input directory (`inputDirectory`, if set)
+2. The directory containing the importing grammar file
+3. The `-lib` directory (default `.`)
+
+When resolving a `tokenVocab` `.tokens` file, `TokenVocabParser.getImportedVocabFile` searches in the following order (note that `libDirectory` defaults to `.`, so the current working directory is checked before `-o` when `-lib` is omitted):
+1. The `-lib` directory (default `.`)
+2. The `-o` output directory
+3. The directory containing the importing grammar file
+
+If no matching `.tokens` file is found, ANTLR reports `error(114): cannot find tokens file ...` when `tokenVocab` is declared in the grammar, or `error(3): cannot find tokens file ... given for <grammar>` when overridden via `-DtokenVocab=...`.
 
 ## `-atn`
 
-Generate DOT graph files that represent the internal ATN (augmented transition network) data structures that ANTLR uses to represent grammars. The files come out as Grammar.rule .dot. If the grammar is a combined grammar, the lexer rules are named Grammar Lexer.rule .dot.
- 	
-$ cat A.g4
- 	
+Generates Graphviz DOT graph files representing the internal ATN (Augmented Transition Network) for each rule. Files are named `Grammar.rule.dot` (and `GrammarLexer.rule.dot` for lexer rules extracted from a combined grammar):
+
+```antlr
+// A.g4
 grammar A;
- 	
 s : b ;
- 	
 b : ID ;
- 	
 ID : [a-z]+ ;
- 	
+```
+
+```bash
 $ antlr4 -atn A.g4
- 	
 $ ls *.dot
- 	
-A.b.dot A.s.dot ALexer.ID.dot
+A.b.dot  A.s.dot  ALexer.ID.dot
+```
 
 ## `-encoding encodingname`
 
-By default ANTLR loads grammar files using the UTF-8 encoding, which is a very common character file encoding that degenerates to ASCII for characters that fit in one byte. There are many character file encodings from around the world. If that grammar file is not the default encoding for your locale, you need this option so that ANTLR can properly interpret grammar files. This does not affect the input to the generated parsers, just the encoding of the grammars themselves.
+Specifies the character encoding used both to **read** grammar / `.tokens` files and to **write** generated source files. When omitted, ANTLR uses the JVM's default charset (`Charset.defaultCharset()`, which is locale-dependent on Java 8–17 and UTF-8 by default on Java 18+). Pass `-encoding UTF-8` explicitly for reproducible cross-platform builds. This option affects only grammar/code-generation I/O, not the input encoding accepted by generated parsers at runtime (see [unicode.md](unicode.md)).
 
 ## `-message-format format`
 
-ANTLR generates warning and error messages using templates from directory tool/resources/org/antlr/v4/tool/templates/messages/formats. By default, ANTLR uses the antlr.stg (StringTemplate group) file. You can change this to gnu or vs2005 to have ANTLR generate messages appropriate for Emacs or Visual Studio. To make your own called X, create resource org/antlr/v4/tool/templates/messages/formats/ X and place it in the CLASSPATH.
+Selects the StringTemplate message-formatting group from `tool/resources/org/antlr/v4/tool/templates/messages/formats/`. Built-in formats are `antlr` (default), `gnu` (Emacs-style), and `vs2005` (Visual Studio-style). To define a custom format `X`, place `org/antlr/v4/tool/templates/messages/formats/X.stg` on the classpath.
 
-## `-listener`
+## `-long-messages`
 
-This option tells ANTLR to generate a parse tree listener and is the default.
+Includes underlying exception details (when available) in formatted error and warning diagnostics.
 
-## `-no-listener`
+## `-listener` / `-no-listener`
 
-This option tells ANTLR not to generate a parse tree listener.
+Controls parse-tree listener generation (`<Grammar>Listener.java` and `<Grammar>BaseListener.java`). `-listener` is enabled by default; pass `-no-listener` to suppress listener generation.
 
-## `-visitor`
+## `-visitor` / `-no-visitor`
 
-ANTLR does not generate parse tree visitors by default. This option turns that feature on. ANTLR can generate both parse tree listeners and visitors; this option and -listener aren’t mutually exclusive.
+Controls parse-tree visitor generation (`<Grammar>Visitor.java` and `<Grammar>BaseVisitor.java`). `-no-visitor` is the default; pass `-visitor` to enable visitor generation. Listeners and visitors are independent and may both be generated.
 
-## `-no-visitor`
+## `-package name`
 
-Tell ANTLR not to generate a parse tree visitor; this is the default.
-
-## `-package`
-
-Use this option to specify a package or namespace for ANTLR-generated files. Alternatively, you can add a @header {...} action but that ties the grammar to a specific language. If you use this option and @header, make sure that the header action does not contain a package specification otherwise the generated code will have two of them.
+Specifies the Java package (or target namespace) for generated files. Prefer `-package` (or Maven's automatic directory-to-package mapping in `antlr4-maven-plugin`) over embedding `package ...;` inside `@header { ... }`. If both `-package` and `@header { package ...; }` are used, the generated file will contain duplicate `package` statements.
 
 ## `-depend`
 
-Instead of generating a parser and/or lexer, generate a list of file dependencies, one per line. The output shows what each grammar depends on and what it generates. This is useful for build tools that need to know ANTLR grammar dependencies. Here’s an example:
- 	
+Prints make-style file dependency rules instead of generating code—useful for integrating ANTLR into custom build systems (here assuming `T.g4` declares `options { tokenVocab=A; }`):
+
 ```bash
-$ antlr4 -depend T.g	
-T.g: A.tokens
-TParser.java : T.g
-T.tokens : T.g
-TLexer.java : T.g
-TListener.java : T.g
-TBaseListener.java : T.g
+$ antlr4 -depend T.g4
+T.g4: A.tokens
+TParser.java : T.g4
+T.tokens : T.g4
+TLexer.java : T.g4
+TLexer.tokens : T.g4
+TListener.java : T.g4
+TBaseListener.java : T.g4
 ```
 
-If you use -lib libdir with -depend and grammar option tokenVocab=A, then the dependencies include the library path as well: T.g: libdir/A.tokens. The output is also sensitive to the -o outdir option: outdir/TParser.java : T.g.
+Paths respect both `-lib` (e.g., `T.g4: libdir/A.tokens`) and `-o` (e.g., `outdir/TParser.java : T.g4`).
 
 ## `-D<option>=value`
 
-Use this option to override or set a grammar-level option in the specified grammar or grammars. This option is useful for generating parsers in different languages without altering the grammar itself. (I expect to have other targets in the near future.)
- 	
+Sets or overrides a grammar-level option from the command line (see [options.md](options.md)):
+
 ```bash
-$ antlr4 -Dlanguage=Java T.g4 # default
+$ antlr4 -Dlanguage=Java T.g4   # default
 $ antlr4 -Dlanguage=C T.g4
-error(31): ANTLR cannot generate C code as of version 4.0b3
+error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.22
 ```
 
 ## `-Werror`
 
-As part of a large build, ANTLR warning messages could go unnoticed. Turn on this option to have warnings treated as errors, causing the ANTLR tool to report failure back to the invoking commandline shell.
-There are also some extended options that are useful mainly for debugging ANTLR itself:
+Treats all grammar warnings as errors, causing `org.antlr.v4.Tool` to exit with a non-zero status code when any warning is emitted.
 
-## `-Xsave-lexer`
+> **Fork note:** In this optimized fork, `-Werror` also enforces two static predicate diagnostics:
+> * **Warning `206`** (`PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`, via `PredicatePurityAnalyzer`) — flags semantic predicates that appear after token consumption, a non-nullable rule reference, or an embedded action inside a multi-alternative decision (where ALL(\*) prediction cannot consult them).
+> * **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`, Java-only, via `UseDefAnalyzer`) — flags predicates that reference raw Java context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, `getInvokingContext`) without ANTLR `$`-attribute syntax, or contain lexical constructs (such as unterminated strings/comments or ambiguous Unicode escapes) that cannot be verified free of raw context references.
+>
+> See [predicates.md](predicates.md) and [optimized-fork.md](optimized-fork.md#tool-static-analysis-and-java-code-generation) for details.
 
-ANTLR generates both a parser and a lexer from a combined grammar. To create the lexer, ANTLR extracts a lexer grammar from the combined grammar. Sometimes it’s useful to see what that looks like if it’s not clear what token rules ANTLR is creating. This does not affect the generated parsers or lexers.
+---
 
-## `-XdbgST`
+## Extended (`-X`) Options
 
-For those building a code generation target, this option brings up a window showing the generated code and the templates used to generate that code. It invokes the StringTemplate inspector window.
+### `-XdbgST`
 
-## `-Xforce-atn`
+Launches the StringTemplate inspector GUI (`STViz`) on generated code so target authors can inspect template bindings and generated output interactively.
 
-ANTLR normally builds traditional “switch on token type” decisions where possible (one token of lookahead is sufficient to distinguish between all alternatives in a decision). To force even these simple decisions into the adaptive LL(*) mechanism, use this option.
+### `-XdbgSTWait`
 
-## `-Xlog`
+Used with `-XdbgST`; blocks the ANTLR tool until the `STViz` inspector window is closed before continuing.
 
-This option creates a log file containing lots of information messages from ANTLR as it processes your grammar. If you would like to see how ANTLR translates your left-recursive rules, turn on this option and look in the resulting log file.
- 	
-```bash
-$ antlr4 -Xlog T.g4 	
-wrote ./antlr-2012-09-06-17.56.19.log
-```
+### `-Xforce-atn`
 
-## `-Xexact-output-dir`
+Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. Useful for debugging ATN simulation.
 
-(*See the [discussion](https://github.com/antlr/antlr4/pull/2065)*).
+### `-Xlog`
 
-All output goes into `-o` dir regardless of paths/package.
+Writes a detailed timestamped diagnostic log file (`antlr-YYYY-MM-DD-HH.MM.SS.log`) in the current directory—including rewritten left-recursive rules and LL(1) analysis traces.
 
-* Output `-o` directory specifier is the exact directory containing the output. Previously it would include the relative path specified on the grammar itself for the purposes of packages.
+### `-Xexact-output-dir`
 
-**new**: `-o /tmp subdir/T.g4` => `/tmp/subdir/T.java`
-**old**: `-o /tmp subdir/T.g4` => `/tmp/T.java`
+Controls how `-o` combines with relative paths on input grammar arguments:
 
-*  Previously we looked for the tokens vocab file in the `-lib` dir or in the output dir. **New**: also look in the directory containing the grammar, particularly if it it is specified with a path.
-
-### Example for the output directory (4.7)
-
-Here is the existing 4.7 functionality.
-
-(For these examples, assume a4.7 and a4.7.1 are aliases to the right version of ANTLR's `org.antlr.v4.Tool`.)
-
-```bash
-$ cd /tmp/parrt
-$ tree
-.
-├── B.g4
-└── src
-    └── pkg
-        └── A.g4
-$ a4.7 -o /tmp/build src/pkg/A.g4
-$ tree /tmp/build
-/tmp/build/
-└── src
-    └── pkg
-        ├── A.tokens
-        ├── ABaseListener.java
-        ├── ALexer.java
-        ├── ALexer.tokens
-        ├── AListener.java
-        └── AParser.java
-```
-
-Now, let's build a grammar that sits in the current directory:
-
-```bash
-$ a4.7 -o /tmp/build B.g4
-$ tree /tmp/build
-/tmp/build
-├── B.tokens
-├── BBaseListener.java
-├── BLexer.java
-├── BLexer.tokens
-├── BListener.java
-├── BParser.java
-└── src
-    └── pkg
-        ├── A.tokens
-        ├── ABaseListener.java
-        ├── ALexer.java
-        ├── ALexer.tokens
-        ├── AListener.java
-        └── AParser.java
-```
-
-Finally, if we don't specify the output directory, it paid attention to the relative path specified on the input grammar:
-
-```bash
-$ a4.7 src/pkg/A.g4
-$ tree
-.
-├── B.g4
-└── src
-    └── pkg
-        ├── A.g4
-        ├── A.tokens
-        ├── ABaseListener.java
-        ├── ALexer.java
-        ├── ALexer.tokens
-        ├── AListener.java
-        └── AParser.java
-```
-
-### Example for the output directory (4.7.1 with -Xexact-output-dir)
-
-Now, the output directory is the exact directory where output is generated regardless of relative paths on the grammar
-
-```bash
-$ cd /tmp/parrt
-$ a4.7.1 -Xexact-output-dir  -o /tmp/build src/pkg/A.g4
-$ tree /tmp/build
-/tmp/build
-├── A.tokens
-├── ABaseListener.java
-├── ALexer.java
-├── ALexer.tokens
-├── AListener.java
-└── AParser.java
-```
-
-If you use the package option, it still does not change where the output is generated if you use `-o`
-
-```bash
-$ a4.7.1 -Xexact-output-dir -package pkg -o /tmp/build src/pkg/A.g4
-$ tree /tmp/build
-/tmp/build
-├── A.tokens
-├── ABaseListener.java
-├── ALexer.java
-├── ALexer.tokens
-├── AListener.java
-└── AParser.java
-```
-
-4.7.1 does however add the package specification into the generated files:
-
-```bash
-$ grep package /tmp/build/A*.java
-/tmp/build/ABaseListener.java:package pkg;
-/tmp/build/ALexer.java:package pkg;
-/tmp/build/AListener.java:package pkg;
-/tmp/build/AParser.java:package pkg;
-```
-
-Compare this to 4.7:
-
-```bash
-$ a4.7 -package pkg -o /tmp/build src/pkg/A.g4
-beast:/tmp/parrt $ tree /tmp/build
-/tmp/build
-└── src
-    └── pkg
-        ├── A.tokens
-        ├── ABaseListener.java
-        ├── ALexer.java
-        ├── ALexer.tokens
-        ├── AListener.java
-        └── AParser.java
-```
-
-### Example of where it looks for tokens vocab
-
-In 4.7, we got an error for an obvious case that should work:
-
-```bash
-$ cd /tmp/parrt
-$ tree
-.
-└── src
-    └── pkg
-        ├── L.g4
-        └── P.g4
-$ a4.7 -o /tmp/build src/pkg/*.g4
-error(160): P.g4:2:21: cannot find tokens file /tmp/build/L.tokens
-warning(125): P.g4:3:4: implicit definition of token A in parser
-```
-
-In 4.7.1 it looks in the directory containing the grammars as well:
-
-```bash
-$ a4.7.1 -o /tmp/build src/pkg/*.g4
-$ tree /tmp/build
-/tmp/build
-├── L.java
-├── L.tokens
-├── P.java
-├── P.tokens
-├── PBaseListener.java
-├── PListener.java
-└── src
-    └── pkg
-        ├── L.java
-        └── L.tokens
-```
+* **Default (without `-Xexact-output-dir`):** ANTLR appends the relative directory of the grammar argument under `-o`:
+  ```text
+  antlr4 -o /tmp/build src/pkg/A.g4  =>  /tmp/build/src/pkg/AParser.java, ...
+  ```
+* **With `-Xexact-output-dir`:** ANTLR writes all generated files directly into the `-o` directory regardless of the input grammar's relative path or `-package`:
+  ```text
+  antlr4 -Xexact-output-dir -package pkg -o /tmp/build src/pkg/A.g4  =>  /tmp/build/AParser.java, ...
+  ```
+  The generated `.java` files still contain `package pkg;` when `-package pkg` is supplied.

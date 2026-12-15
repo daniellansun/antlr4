@@ -1,81 +1,73 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Case-Insensitive Lexing
 
-In some languages, keywords are case insensitive meaning that `BeGiN` means the same thing as `begin` or `BEGIN`. ANTLR has two mechanisms to support building grammars for such languages:
+In languages with case-insensitive keywords (such as SQL, where `BeGiN`, `begin`, and `BEGIN` denote the same keyword), ANTLR 4 supports two clean strategies:
 
-1. Build lexical rules that match either upper or lower case.
-  * **Advantage**: no changes required to ANTLR, makes it clear in the grammar that the language in this case insensitive.
-  * **Disadvantage**: might have a small efficiency cost and grammar is a more verbose and more of a hassle to write.
+1. **Case-insensitive lexer rules (recommended for this optimized fork):** Spell keywords using case-insensitive character-set fragments (`fragment A : [aA];`).
+   * **Advantages:** Self-contained in the grammar; keeps selective case sensitivity for string literals/identifiers; **stays 100% on this fork's fastest lexing path** (`CodePointStringCharStream` + `CodePointLexerRunner` + `AsciiSelfLoopSnapshot` + direct packed `TokenList` emission).
+   * **Disadvantage:** Keyword rules are slightly more verbose (`K_UPDATE : U P D A T E ;`).
+2. **Custom case-normalizing `CharStream` wrapper:** Define lexer rules in all uppercase (or all lowercase) and wrap the input stream in a `CharStream` whose `LA(int)` returns case-folded characters while `getText(Interval)` preserves the original input text.
+   * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate.
+   * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom `CharStream` (which cannot extend `CodePointCharStream` because its constructor is `private`) bypasses `CodePointLexerRunner`'s zero-copy fast path and falls back to generic `LexerATNSimulator.match`.**
 
-2. Build lexical rules that match keywords in all uppercase and then parse with a custom [character stream](https://github.com/antlr/antlr4/blob/master/runtime/Java/src/org/antlr/v4/runtime/CharStream.java) that converts all characters to uppercase before sending them to the lexer (via the `LA()` method). Care must be taken not to convert all characters in the stream to uppercase because characters within strings and comments should be unaffected. All we really want is to trick the lexer into thinking the input is all uppercase.
-  * **Advantage**: Could have a speed advantage depending on implementation, no change required to the grammar.
-  * **Disadvantage**: Requires that the case-insensitive stream and grammar are used in correctly in conjunction with each other, makes all characters appear as uppercase/lowercase to the lexer but some grammars are case sensitive outside of keywords, errors new case insensitive streams and language output targets (java, C#, C++, ...).
+> **Note on `options { caseInsensitive = true; }`:** Upstream ANTLR 4.10 introduced a `caseInsensitive` grammar/rule option. That option is **not** implemented in this fork (using it emits warning `83`). Use one of the two strategies below instead.
 
-For the 4.7.1 release, we discussed both approaches in [detail](https://github.com/antlr/antlr4/pull/2046) and even possibly altering the ANTLR metalanguage to directly support case-insensitive lexing. We discussed including the case insensitive streams into the runtime but not all would be immediately supported. I decided to simply make documentation that clearly states how to handle this and include the appropriate snippets that people can cut-and-paste into their grammars.
+---
 
-## Case-insensitive grammars
+## Approach 1: Case-Insensitive Grammar Fragments (Recommended)
 
-As a prime example of a grammar that specifically describes case insensitive keywords, see the
-[SQLite grammar](https://github.com/antlr/grammars-v4/blob/master/sqlite/SQLite.g4).  To match a case insensitive keyword, there are rules such as
+As demonstrated in the [`antlr/grammars-v4` SQLite grammar](https://github.com/antlr/grammars-v4/blob/master/sqlite/SQLite.g4), define reusable ASCII letter fragments:
 
-```
-K_UPDATE : U P D A T E;
-```
+```antlr
+K_UPDATE : U P D A T E ;
 
-that will match `UpdaTE` and `upDATE` etc... as the `update` keyword. This rule makes use of some generically useful fragment rules that you can cut-and-paste into your grammars:
-
-```
-fragment A : [aA]; // match either an 'a' or 'A'
-fragment B : [bB];
-fragment C : [cC];
-fragment D : [dD];
-fragment E : [eE];
-fragment F : [fF];
-fragment G : [gG];
-fragment H : [hH];
-fragment I : [iI];
-fragment J : [jJ];
-fragment K : [kK];
-fragment L : [lL];
-fragment M : [mM];
-fragment N : [nN];
-fragment O : [oO];
-fragment P : [pP];
-fragment Q : [qQ];
-fragment R : [rR];
-fragment S : [sS];
-fragment T : [tT];
-fragment U : [uU];
-fragment V : [vV];
-fragment W : [wW];
-fragment X : [xX];
-fragment Y : [yY];
-fragment Z : [zZ];
+fragment A : [aA] ;
+fragment B : [bB] ;
+fragment C : [cC] ;
+fragment D : [dD] ;
+fragment E : [eE] ;
+fragment F : [fF] ;
+fragment G : [gG] ;
+fragment H : [hH] ;
+fragment I : [iI] ;
+fragment J : [jJ] ;
+fragment K : [kK] ;
+fragment L : [lL] ;
+fragment M : [mM] ;
+fragment N : [nN] ;
+fragment O : [oO] ;
+fragment P : [pP] ;
+fragment Q : [qQ] ;
+fragment R : [rR] ;
+fragment S : [sS] ;
+fragment T : [tT] ;
+fragment U : [uU] ;
+fragment V : [vV] ;
+fragment W : [wW] ;
+fragment X : [xX] ;
+fragment Y : [yY] ;
+fragment Z : [zZ] ;
 ```
 
-No special streams are required to use this mechanism for case insensitivity.
+No custom stream wrapper is required, and `CharStreams.fromString` / `CharStreams.fromFileName` execute at full speed on `CodePointLexerRunner`.
 
-## Custom character streams approach
+---
 
-The other approach is to use lexical rules that match either all uppercase or all lowercase, such as:
+## Approach 2: Custom `CaseChangingCharStream` Wrapper
 
+Write uppercase (or lowercase) keyword literals in the lexer grammar:
+
+```antlr
+K_UPDATE : 'UPDATE' ;
 ```
-K_UPDATE : 'UPDATE';
-```
 
-Then, when creating the character stream to parse from, we need a custom class that overrides methods used by the lexer. Below you will find custom character streams for a number of the targets that you can copy into your projects, but here is how to use the streams in Java as an example:
+Then wrap your `CharStream` with [`doc/resources/CaseChangingCharStream.java`](resources/CaseChangingCharStream.java) (included in this repository; note that `CharStreams.fromFileName` / `CharStreams.fromFile` / `CharStreams.fromString` are the supported factories in this fork—`CharStreams.fromPath` does not exist):
 
 ```java
-CharStream s = CharStreams.fromPath(Paths.get('test.sql'));
-CaseChangingCharStream upper = new CaseChangingCharStream(s, true);
-Lexer lexer = new SomeSQLLexer(upper);
+CharStream input = CharStreams.fromFileName("test.sql");
+CaseChangingCharStream upper = new CaseChangingCharStream(input, true);
+SomeSQLLexer lexer = new SomeSQLLexer(upper);
 ```
 
-Here are implementations of `CaseChangingCharStream` in various target languages:
+Because `CaseChangingCharStream.getText(Interval)` delegates to the underlying `CharStream`, token text retains the original mixed casing while `LA(int)` feeds uppercased (or lowercased) code points to the lexer.
 
-* [C#](https://github.com/antlr/antlr4/blob/master/doc/resources/CaseChangingCharStream.cs)
-* [Go](https://github.com/antlr/antlr4/blob/master/doc/resources/case_changing_stream.go)
-* [Java](https://github.com/antlr/antlr4/blob/master/doc/resources/CaseChangingCharStream.java)
-* [JavaScript](https://github.com/antlr/antlr4/blob/master/doc/resources/CaseChangingStream.js)
-* [Python2/3](https://github.com/antlr/antlr4/blob/master/doc/resources/CaseChangingStream.py)
+*(For non-Java targets in upstream ANTLR 4, reference implementations live under [`antlr/antlr4/doc/resources/`](https://github.com/antlr/antlr4/tree/master/doc/resources).)*

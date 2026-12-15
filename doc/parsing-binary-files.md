@@ -1,187 +1,173 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Parsing Binary Files
 
-Parsing binary files is no different than parsing character-based files except that the "characters" are actually bytes not 16-bit unsigned short unicode characters.  From a lexer/parser point of view, there is no difference except that the characters are likely not printable.  If you want to match a special 2-byte marker 0xCA then 0xFE, the following rule is sufficient.
+Parsing binary files with ANTLR 4 works the same way as parsing text files, except each input "character" is an unsigned byte (`0x00..0xFF`, mapped to Unicode code points `U+0000..U+00FF`). Lexers operate over `int` code points (`0x0000..0x10FFFF`), so raw byte sequences work naturally once fed through an 8-bit stream.
 
-```
-MARKER : '\u00CA' '\u00FE' ;
-```
+For example, to match a 2-byte marker `0xCA 0xFE` separating 4-byte IPv4 addresses:
 
-The parser of course would refer to that token like any other token.
-
-Here is a sample grammar for use with the code snippets below.
-
-```
+```antlr
 grammar IP;
 
-file : ip+ (MARKER ip)* ;
-
-ip : BYTE BYTE BYTE BYTE ;
+file   : ip+ (MARKER ip)* ;
+ip     : BYTE BYTE BYTE BYTE ;
 
 MARKER : '\u00CA' '\u00FE' ;
-BYTE : '\u0000'..'\u00FF' ;
+BYTE   : '\u0000'..'\u00FF' ;
 ```
 
-Notice that `BYTE` is using a range operator to match anything between 0 and 255. We can't use character classes like `[a-z]` naturally because we are not parsing character codes.  All character specifiers must have `00` as their upper byte. E.g., `\uCAFE` is not a valid character because that 16-bit value will never be created from the input stream (bytes only remember).
+All byte literals in a binary grammar must stay within `\u0000..\u00FF` (a 16-bit literal like `'\uCAFE'` will never match a single-byte stream). Printable ASCII bytes such as `'$'` or `'.'` can still be written as ordinary single-quoted literals when they occur in the binary format.
 
-If there are actual characters like `$` or `!` encoded as bytes in the binary file, you can refer to them via literals like `'$'` as you normally would. See `'.'` in the grammar.
- 
-## Binary streams
+---
 
-There are many targets now so I'm not sure exactly how they process text files but most targets will pull in text per the machine's locale. Much of the time this will mean UTF-8 encoding of text converted to 16-bit Unicode. ANTLR's lexers operate on `int` so we can handle any kind of character you want to send in that fits in `int`.
+## Reading Binary Streams in Java
 
-Once the lexer gets an input stream, it doesn't care whether the characters come from / represent bytes or actual Unicode characters.
-
-Let's get a binary file called `ips` and put it in our resources directory:
+First, write a sample binary file `/tmp/ips`:
 
 ```java
-public class WriteBinaryFile {
-	public static final byte[] bytes = {
-		(byte)172, 0, 0, 1, (byte)0xCA, (byte)0xFE,
-		(byte)10, 10, 10, 1, (byte)0xCA, (byte)0xFE,
-		(byte)10, 10, 10, 99
-	};
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 
-	public static void main(String[] args) throws IOException {
-		Files.write(new File("/tmp/ips").toPath(), bytes);
-	}
+public class WriteBinaryFile {
+    public static final byte[] bytes = {
+        (byte) 172, 0, 0, 1, (byte) 0xCA, (byte) 0xFE,
+        (byte) 10, 10, 10, 1, (byte) 0xCA, (byte) 0xFE,
+        (byte) 10, 10, 10, 99
+    };
+
+    public static void main(String[] args) throws IOException {
+        Files.write(new File("/tmp/ips").toPath(), bytes);
+    }
 }
 ```
 
-Now we need to create a stream of bytes satisfactory to ANTLR, which is as simple as:
+### Option 1: From a File (`StandardCharsets.ISO_8859_1`)
+
+`ISO-8859-1` maps every byte `0x00..0xFF` 1:1 to code points `U+0000..U+00FF`, which `CharStreams` stores compactly in an 8-bit `byte[]`-backed `CodePoint8BitCharStream`:
 
 ```java
-CharStream bytesAsChar = CharStreams.fromFileName("/tmp/ips", StandardCharsets.ISO_8859_1);
-```
-
-The `ISO-8859-1` encoding is just the 8-bit char encoding for LATIN-1, which effectively tells the stream to treat each byte as a character. That's what we want. Then we have the usual test rig:
-
-
-```java
-//ANTLRFileStream bytesAsChar = new ANTLRFileStream("/tmp/ips", "ISO-8859-1"); DEPRECATED in 4.7
 CharStream bytesAsChar = CharStreams.fromFileName("/tmp/ips", StandardCharsets.ISO_8859_1);
 IPLexer lexer = new IPLexer(bytesAsChar);
 CommonTokenStream tokens = new CommonTokenStream(lexer);
 IPParser parser = new IPParser(tokens);
 ParseTree tree = parser.file();
-IPBaseListener listener = new MyIPListener();
-ParseTreeWalker.DEFAULT.walk(listener, tree);
+ParseTreeWalker.DEFAULT.walk(new MyIPListener(), tree);
 ```
 
-Here is the listener:
+### Option 2: Zero-Decode In-Memory `byte[]` (`CodePointBuffer.withBytes`)
+
+If you already hold a `byte[]` in memory, wrap it directly in a `CodePoint8BitCharStream` without charset decoding:
+
+```java
+CharStream bytesAsChar = CodePointCharStream.fromBuffer(
+    CodePointBuffer.withBytes(ByteBuffer.wrap(WriteBinaryFile.bytes)));
+```
+
+Both options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop.
+
+### Extracting Unsigned Octets in a Listener
 
 ```java
 class MyIPListener extends IPBaseListener {
-	@Override
-	public void exitIp(IPParser.IpContext ctx) {
-		List<TerminalNode> octets = ctx.BYTE();
-		short[] ip = new short[4];
-		for (int i = 0; i<octets.size(); i++) {
-			String oneCharStringHoldingOctet = octets.get(i).getText();
-			ip[i] = (short)oneCharStringHoldingOctet.charAt(0);
-		}
-		System.out.println(Arrays.toString(ip));
-	}
+    @Override
+    public void exitIp(IPParser.IpContext ctx) {
+        List<? extends TerminalNode> octets = ctx.BYTE();
+        int[] ip = new int[octets.size()];
+        for (int i = 0; i < octets.size(); i++) {
+            Token tok = octets.get(i).getSymbol();
+            ip[i] = tok.getTokenIndex() >= 0 ? (tok.getText().charAt(0) & 0xFF) : -1;
+        }
+        System.out.println(Arrays.toString(ip));
+    }
 }
 ```
 
-We can't just print out the text because we are not reading in text. We need to emit each byte as a decimal value. The output should be the following when you run the test code:
+Output:
 
-```
+```text
 [172, 0, 0, 1]
 [10, 10, 10, 1]
 [10, 10, 10, 99]
 ```
 
-## Custom stream
+---
 
-(*ANTLRFileStream was deprecated in 4.7*)
+## Custom Formatted Binary Stream (Non-Deprecated)
 
-If you want to play around with the stream, you can. Here's an example that alters how "text" is computed from the byte stream (which changes how tokens print out their text as well):
+Because `ANTLRFileStream` is `@Deprecated` and `CodePointCharStream`'s constructor is `private` (with `final getText(Interval)`), customize token text formatting by wrapping a `CodePointCharStream` in a delegating `CharStream`:
 
 ```java
-/** make a stream treating file as full of single unsigned byte characters */
-class BinaryANTLRFileStream extends ANTLRFileStream {
-	public BinaryANTLRFileStream(String fileName) throws IOException {
-		super(fileName, "ISO-8859-1");
-	}
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import org.antlr.v4.runtime.CharStream;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.misc.Interval;
 
-	/** Print the decimal value rather than treat as char */
-	@Override
-	public String getText(Interval interval) {
-		StringBuilder buf = new StringBuilder();
-		int start = interval.a;
-		int stop = interval.b;
-		if(stop >= this.n) {
-			stop = this.n - 1;
-		}
+class HexFormattingBinaryStream implements CharStream {
+    private final CharStream delegate;
 
-		for (int i = start; i<=stop; i++) {
-			int v = data[i];
-			buf.append(v);
-		}
-		return buf.toString();
-	}
+    HexFormattingBinaryStream(String fileName) throws IOException {
+        this.delegate = CharStreams.fromFileName(fileName, StandardCharsets.ISO_8859_1);
+    }
+
+    @Override
+    public String getText(Interval interval) {
+        String raw = delegate.getText(interval);
+        StringBuilder buf = new StringBuilder(raw.length() * 8);
+        for (int i = 0; i < raw.length(); i++) {
+            int v = raw.charAt(i) & 0xFF;
+            buf.append(v).append("(0x").append(Integer.toHexString(v).toUpperCase()).append(')');
+        }
+        return buf.toString();
+    }
+
+    @Override public void consume() { delegate.consume(); }
+    @Override public int LA(int i) { return delegate.LA(i); }
+    @Override public int mark() { return delegate.mark(); }
+    @Override public void release(int marker) { delegate.release(marker); }
+    @Override public int index() { return delegate.index(); }
+    @Override public void seek(int index) { delegate.seek(index); }
+    @Override public int size() { return delegate.size(); }
+    @Override public String getSourceName() { return delegate.getSourceName(); }
 }
 ```
 
-The new test code starts out like this:
+*(Note: wrapping a `CodePointCharStream` in a custom `CharStream` trades `CodePointLexerRunner`'s fast path for custom diagnostic formatting—great for debugging and small files; for maximum throughput, use `CodePointCharStream` directly and format bytes in your listener/error listener.)*
 
-```java
-ANTLRFileStream bytesAsChar = new BinaryANTLRFileStream("/tmp/ips");
-IPLexer lexer = new IPLexer(bytesAsChar);
-...
-```
+With `HexFormattingBinaryStream`, printing `ctx.BYTE()` yields:
 
-This simplifies our listener then:
-
-```java
-class MyIPListenerCustomStream extends IPBaseListener {
-	@Override
-	public void exitIp(IPParser.IpContext ctx) {
-		List<TerminalNode> octets = ctx.BYTE();
-		System.out.println(octets);
-	}
-}
-```
-
-You should get this enhanced output:
-
-```
+```text
 [172(0xAC), 0(0x0), 0(0x0), 1(0x1)]
 [10(0xA), 10(0xA), 10(0xA), 1(0x1)]
 [10(0xA), 10(0xA), 10(0xA), 99(0x63)]
 ```
 
-## Error handling in binary files
+---
 
-Error handling proceeds exactly like any other parser. For example, let's alter the binary file so that it is missing one of the 0's in the first IP address:
+## Error Handling in Binary Streams
+
+Error recovery works identically to text parsing. Suppose the first IPv4 address is missing a byte before the `0xCA 0xFE` marker:
 
 ```java
-public static final byte[] bytes = {
-	(byte)172, 0, 1, (byte)0xCA, (byte)0xFE, // OOOPS
-	(byte)10, 10, 10, 1, (byte)0xCA, (byte)0xFE,
-	(byte)10, 10, 10, 99
+public static final byte[] truncatedBytes = {
+    (byte) 172, 0, 1, (byte) 0xCA, (byte) 0xFE, // only 3 octets before MARKER
+    (byte) 10, 10, 10, 1, (byte) 0xCA, (byte) 0xFE,
+    (byte) 10, 10, 10, 99
 };
 ```
 
-Running the original test case gives us:
+At byte index 3, the parser expects the fourth `BYTE` of `ip`, sees `MARKER` (which is valid immediately after `ip`), reports the missing `BYTE`, inserts a synthetic `<missing BYTE>` token, and recovers cleanly for the remaining two addresses:
 
-```
-line 1:4 extraneous input '.' expecting BYTE
-line 1:6 mismatched input 'Êþ' expecting '.'
-[172, 0, 1, 0]
-[10, 10, 10, 1]
-[10, 10, 10, 99]
-```
-
-That `'Êþ'` is just to the character representation of two bytes 0xCA and 0xFE. Using the enhanced binary stream, we see:
-
-```
-line 1:4 extraneous input '46(0x2E)' expecting BYTE
-line 1:6 mismatched input '202(0xCA)254(0xFE)' expecting '.'
-[172(0xAC), 0(0x0), 1(0x1)]
-[10(0xA), 10(0xA), 10(0xA), 1(0x1)]
-[10(0xA), 10(0xA), 10(0xA), 99(0x63)]
-```
+* With standard `ISO-8859-1` `CodePointCharStream`:
+  ```text
+  line 1:3 missing BYTE at 'Êþ'
+  [172, 0, 1, -1]
+  [10, 10, 10, 1]
+  [10, 10, 10, 99]
+  ```
+* With `HexFormattingBinaryStream` (`System.out.println(ctx.BYTE())`):
+  ```text
+  line 1:3 missing BYTE at '202(0xCA)254(0xFE)'
+  [172(0xAC), 0(0x0), 1(0x1), <missing BYTE>]
+  [10(0xA), 10(0xA), 10(0xA), 1(0x1)]
+  [10(0xA), 10(0xA), 10(0xA), 99(0x63)]
+  ```

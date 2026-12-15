@@ -1,281 +1,244 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Lexer Rules
 
-A lexer grammar is composed of lexer rules, optionally broken into multiple modes. Lexical modes allow us to split a single lexer grammar into multiple sublexers. The lexer can only return tokens matched by rules from the current mode.
+A lexer grammar consists of lexer rules, optionally organized into multiple lexical **modes**. Lexer rules define tokens and follow syntax similar to parser rules, except that lexer rules cannot have arguments, return values, or local variables. Lexer rule names must begin with an **uppercase** letter:
 
-Lexer rules specify token definitions and more or less follow the syntax of parser rules except that lexer rules cannot have arguments, return values, or local variables. Lexer rule names must begin with an uppercase letter, which distinguishes them from parser rule names:
-
-```
+```antlr
 /** Optional document comment */
 TokenName : alternative1 | ... | alternativeN ;
 ```
 
-You can also define rules that are not tokens but rather aid in the recognition of tokens. These fragment rules do not result in tokens visible to the parser:
+Use `fragment` for reusable helper rules that do not produce tokens on their own:
 
-```
-fragment
-HelperTokenRule : alternative1 | ... | alternativeN ;
+```antlr
+INT : DIGIT+ ;
+fragment DIGIT : [0-9] ;
 ```
 
-For example, `DIGIT` is a pretty common fragment rule:
-
-```
-INT : DIGIT+ ; // references the DIGIT helper rule
-fragment DIGIT : [0-9] ; // not a token by itself
-```
+---
 
 ## Lexical Modes
 
-Modes allow you to group lexical rules by context, such as inside and outside of XML tags. It’s like having multiple sublexers, one for each context. The lexer can only return tokens matched by entering a rule in the current mode. Lexers start out in the so-called default mode. All rules are considered to be within the default mode unless you specify a mode command. Modes are not allowed within combined grammars, just lexer grammars. (See grammar `XMLLexer` from [Tokenizing XML](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference).)
+Modes partition a lexer into context-specific sublexers (for example, inside vs. outside XML tags). The lexer begins in `DEFAULT_MODE` and matches only rules belonging to the active mode. Modes are permitted only in `lexer grammar` files (not combined grammars):
 
-```
-rules in default mode
+```antlr
+// rules in DEFAULT_MODE
 ...
 mode MODE1;
-rules in MODE1
+// rules in MODE1
 ...
 mode MODEN;
-rules in MODEN
+// rules in MODEN
 ...
 ```
+
+---
 
 ## Lexer Rule Elements
 
-Lexer rules allow two constructs that are unavailable to parser rules: the .. range operator and the character set notation enclosed in square brackets, [characters]. Don’t confuse character sets with arguments to parser rules. [characters] only means character set in a lexer. Here’s a summary of all lexer rule elements:
+Lexer rules support two character-level constructs unavailable in parser rules: the `..` range operator and `[...]` character sets. (In parser rules, `[...]` denotes rule arguments/returns/locals, not character sets.)
 
 <table>
 <tr>
 <th>Syntax</th><th>Description</th>
 </tr>
+
 <tr>
-<td>T</td><td>
-Match token T at the current input position. Tokens always begin with a capital letter.</td>
+<td><code>'literal'</code></td><td>
+Match the exact character or sequence of characters (for example, <code>'while'</code> or <code>'='</code>).</td>
 </tr>
 
 <tr>
-<td>’literal’</td><td>
-Match that character or sequence of characters. E.g., ’while’ or ’=’.</td>
-</tr>
+<td><code>[char set]</code></td><td>
+<p>Match any single character in the set. <code>x-y</code> denotes the inclusive range from <code>x</code> to <code>y</code>. Supported escapes inside sets are <code>\n</code>, <code>\r</code>, <code>\b</code>, <code>\t</code>, <code>\f</code>, <code>\\</code>, <code>\]</code>, <code>\-</code>, <code>\uXXXX</code> (exactly 4 hex digits), and <code>\u{XXXXXX}</code> (1–6 hex digits, <code>U+0000..U+10FFFF</code>). Escape <code>]</code> and <code>\</code> with <code>\</code>; escape <code>-</code> unless it is the first or last character in the set.</p>
 
-<tr>
-<td>[char set]</td><td>
-<p>Match one of the characters specified in the character set. Interpret <tt>x-y</tt> as the set of characters between range <tt>x</tt> and <tt>y</tt>, inclusively. The following escaped characters are interpreted as single special characters: <tt>\n</tt>, <tt>\r</tt>, <tt>\b</tt>, <tt>\t</tt>, <tt>\f</tt>, <tt>\uXXXX</tt>, and <tt>\u{XXXXXX}</tt>. To get <tt>]</tt> or <tt>\</tt> you must escape them with <tt>\</tt>. To get <tt>-</tt> you must escape it with <tt>\</tt> too, except for the case when <tt>-</tt> is the first or last character in the set.</p>
-
-<p>You can also include all characters matching Unicode properties (general category, boolean, or enumerated including scripts and blocks) with <tt>\p{PropertyName}</tt> or <tt>\p{EnumProperty=Value}</tt>. (You can invert the test with <tt>\P{PropertyName}</tt> or <tt>\P{EnumProperty=Value}</tt>).</p>
-
-<p>For a list of valid Unicode property names, see <a href="http://unicode.org/reports/tr44/#Properties">Unicode Standard Annex #44</a>. (ANTLR also supports <a href="http://unicode.org/reports/tr44/#General_Category_Values">short and long Unicode general category names and values</a> like <tt>\p{Lu}</tt>, <tt>\p{Z}</tt>, <tt>\p{Symbol}</tt>, <tt>\p{Blk=Latin_1_Sup}</tt>, and <tt>\p{Block=Latin_1_Supplement}</tt>.)</p>
-
-<p>As a shortcut for <tt>\p{Block=Latin_1_Supplement}</tt>, you can refer to blocks using <a href="http://www.unicode.org/Public/UCD/latest/ucd/Blocks.txt">Unicode block names</a> prefixed with <tt>In</tt> and with spaces changed to <tt>_</tt>. For example: <tt>\p{InLatin_1_Supplement}</tt>, <tt>\p{InYijing_Hexagram_Symbols}</tt>, and <tt>\p{InAncient_Greek_Numbers}</tt>.</p>
-
-<p>A few extra properties are supported:</p>
+<p>You can also include characters matching Unicode properties with <code>\p{PropertyName}</code> or <code>\p{EnumProperty=Value}</code> (or invert with <code>\P{...}</code>). Property names are <strong>case-insensitive</strong>, and <code>_</code> and <code>-</code> are interchangeable. In this fork, Unicode property tables are generated from ICU4J <code>58.3</code> (Unicode 9.0; see <a href="unicode.md">unicode.md</a>):</p>
 <ul>
-<li><tt>\p{Extended_Pictographic}</tt> (see <a href="http://unicode.org/reports/tr35/">UTS #35</a>)</li>
-<li><tt>\p{EmojiPresentation=EmojiDefault}</tt> (code points which have colorful emoji-style presentation by default but which can also be displayed text-style)</li>
-<li><tt>\p{EmojiPresentation=TextDefault}</tt> (code points which have black-and-white text-style presentation by default but which can also be displayed emoji-style)</li>
-<li><tt>\p{EmojiPresentation=Text}</tt> (code points which have only black-and-white text-style and lack a colorful emoji-style presentation)</li>
+<li>Standard general categories, boolean properties, scripts, and blocks (e.g., <code>\p{Lu}</code>, <code>\p{Symbol}</code>, <code>\p{Blk=Latin_1_Sup}</code>, <code>\p{InLatin_1_Supplement}</code>).</li>
+<li>Extra properties: <code>\p{Extended_Pictographic}</code> (alias <code>\p{EP}</code>), <code>\p{EmojiRK}</code>, <code>\p{EmojiNRK}</code>, <code>\p{EmojiPresentation=EmojiDefault}</code>, <code>\p{EmojiPresentation=TextDefault}</code>, and <code>\p{EmojiPresentation=Text}</code>.</li>
 </ul>
-
-<p>Property names are <b>case-insensitive</b>, and <tt>_</tt> and <tt>-</tt> are treated identically</p>
-
-<p>Here are a few examples:</p>
+<p>Note: Unicode properties cannot serve as range endpoints (<code>error(182)</code>), empty or inverted ranges are rejected (<code>error(174)</code>), and overlapping characters/ranges emit <code>warning(180)</code>.</p>
 
 <pre>
-WS : [ \n\u000D] -> skip ; // same as [ \n\r]
-
-UNICODE_WS : [\p{White_Space}] -> skip; // match all Unicode whitespace
-
-ID : [a-zA-Z] [a-zA-Z0-9]* ; // match usual identifier spec
-
-UNICODE_ID : [\p{Alpha}\p{General_Category=Other_Letter}] [\p{Alnum}\p{General_Category=Other_Letter}]* ; // match full Unicode alphabetic ids
-
-EMOJI : [\u{1F4A9}\u{1F926}] ; // note Unicode code points > U+FFFF
-
-DASHBRACK : [\-\]]+ ; // match - or ] one or more times
-
-DASH : [---] ; // match a single -, i.e., "any character" between - and - (note first and last - not escaped)
+WS         : [ \n\u000D] -> skip ;           // same as [ \n\r]
+UNICODE_WS : [\p{White_Space}] -> skip ;     // all Unicode whitespace
+ID         : [a-zA-Z] [a-zA-Z0-9]* ;
+UNICODE_ID : [\p{Alpha}\p{General_Category=Other_Letter}]
+             [\p{Alnum}\p{General_Category=Other_Letter}]* ;
+EMOJI      : [\u{1F4A9}\u{1F926}] ;          // supplementary code points > U+FFFF
+DASHBRACK  : [\-\]]+ ;                       // '-' or ']'
+DASH       : [---] ;                         // literal '-'
 </pre>
 </td>
 </tr>
 
 <tr>
-<td>’x’..’y’</td><td>
-Match any single character between range x and y, inclusively. E.g., ’a’..’z’. ’a’..’z’ is identical to [a-z].</td>
+<td><code>'x'..'y'</code></td><td>
+Match any single character inclusively between <code>'x'</code> and <code>'y'</code> (for example, <code>'a'..'z'</code>, equivalent to <code>[a-z]</code>).</td>
 </tr>
 
 <tr>
-<td>T</td><td>
-Invoke lexer rule T; recursion is allowed in general, but not left recursion. T can be a regular token or fragment rule.
- 	
+<td><code>T</code></td><td>
+Invoke lexer rule <code>T</code> (either a token rule or a <code>fragment</code> rule). General recursion is allowed, but left recursion is not.
 <pre>
-ID : LETTER (LETTER|'0'..'9')* ;
- 	
-fragment
-LETTER : [a-zA-Z\u0080-\u00FF_] ;
+ID : LETTER (LETTER | '0'..'9')* ;
+fragment LETTER : [a-zA-Z\u0080-\u00FF_] ;
 </pre>
 </td>
 </tr>
 
 <tr>
-<td>.</td><td>
-The dot is a single-character wildcard that matches any single character. Example:
+<td><code>.</code></td><td>
+Single-character wildcard matching any single Unicode code point (<code>0x0000..0x10FFFF</code>):
 <pre>
-ESC : '\\' . ; // match any escaped \x character
+ESC : '\\' . ; // match any escaped character
 </pre>
 </td>
 </tr>
 
 <tr>
-<td>{«action»}</td><td>
-Lexer actions can appear anywhere as of 4.2, not just at the end of the outermost alternative. The lexer executes the actions at the appropriate input position, according to the placement of the action within the rule. To execute a single action for a rule that has multiple alternatives, you can enclose the alts in parentheses and put the action afterwards:
- 	
+<td><code>{action}</code></td><td>
+Embedded target-language lexer action. Multiple actions may appear anywhere within a lexer rule and are executed in positional order once the outermost token rule matches. To run one action across multiple alternatives, group them in parentheses:
 <pre>
-END : ('endif'|'end') {System.out.println("found an end");} ;
+END : ('endif' | 'end') { System.out.println("found an end"); } ;
 </pre>
-
-<p>The action conforms to the syntax of the target language. ANTLR copies the action’s contents into the generated code verbatim; there is no translation of expressions like $x.y as there is in parser actions.</p>
-<p>
-Only actions within the outermost token rule are executed. In other words, if STRING calls ESC_CHAR and ESC_CHAR has an action, that action is not executed when the lexer starts matching in STRING.</p></td>
+<p>Referencing parser-style <code>$x</code> attributes inside a lexer action is an error (<code>error(128)</code>). Actions or commands inside <code>fragment</code> rules are not executed when invoked from another token rule and emit <code>warning(158)</code>.</p>
+</td>
 </tr>
 
 <tr>
-<td>{«p»}?</td><td>
-Evaluate semantic predicate «p». If «p» evaluates to false at runtime, the surrounding rule becomes “invisible” (nonviable). Expression «p» conforms to the target language syntax. While semantic predicates can appear anywhere within a lexer rule, it is most efficient to have them at the end of the rule. The one caveat is that semantic predicates must precede lexer actions. See Predicates in Lexer Rules.</td>
+<td><code>{p}?</code></td><td>
+Evaluate semantic predicate <code>p</code>. If <code>p</code> returns <code>false</code> at runtime, the surrounding lexer rule becomes nonviable. Predicates are most efficient at the end of a rule. Because lexer actions are queued in <code>LexerActionExecutor</code> and executed only after a token is accepted, predicates cannot observe side effects of lexer actions in the same token. See <a href="predicates.md#predicates-in-lexer-rules">Predicates in Lexer Rules</a>.
+</td>
 </tr>
 
 <tr>
-<td>~x</td><td>
-Match any single character not in the set described by x. Set x can be a single character literal, a range, or a subrule set like ~(’x’|’y’|’z’) or ~[xyz]. Here is a rule that uses ~ to match any character other than characters using ~[\r\n]*:
-<pre> 	
+<td><code>~x</code></td><td>
+Match any single character not in set <code>x</code> (a literal, range, character set, or subrule set such as <code>~('x'|'y'|'z')</code> or <code>~[xyz]</code>):
+<pre>
 COMMENT : '#' ~[\r\n]* '\r'? '\n' -> skip ;
 </pre>
 </td>
 </tr>
 </table>
 
-Just as with parser rules, lexer rules allow subrules in parentheses and EBNF operators: `?`, `*`, `+`. The `COMMENT` rule illustrates the `*` and `?` operators. A common use of `+` is `[0-9]+` to match integers. Lexer subrules can also use the nongreedy `?` suffix on those EBNF operators.
+Like parser rules, lexer rules support parenthesized subrules, greedy quantifiers (`?`, `*`, `+`), and nongreedy quantifiers (`??`, `*?`, `+?`).
+
+---
+
+## Line-Ending Handling (Bare `\r` Support)
+
+> **Fork enhancement (since `4.13.2.19`):** Both `LexerATNSimulator.consume` and `CodePointLexerRunner` (as well as `Lexer.recover`) treat a standalone bare carriage return (`\r` not immediately followed by `\n`, including `\r` at EOF and consecutive `\r\r`) as a line break—incrementing `line` and resetting `charPositionInLine` to `0`. Standard `\r\n` pairs remain a single line break whose increment occurs on `\n`. See [optimized-fork.md](optimized-fork.md#bare-carriage-return-r-line-endings).
+
+---
 
 ## Recursive Lexer Rules
 
-ANTLR lexer rules can be recursive, unlike most lexical grammar tools. This comes in really handy when you want to match nested tokens like nested action blocks: `{...{...}...}`.
+Unlike regular-expression lexers, ANTLR 4 lexer rules can be directly recursive, making nested constructs such as nested `{ ... }` action blocks straightforward:
 
-```
+```antlr
 lexer grammar Recur;
- 
+
 ACTION : '{' ( ACTION | ~[{}] )* '}' ;
- 
-WS : [ \r\t\n]+ -> skip ;
+WS     : [ \r\t\n]+ -> skip ;
 ```
+
+---
 
 ## Redundant String Literals
 
-Be careful that you don’t specify the same string literal on the right-hand side of multiple lexer rules. Such literals are ambiguous and could match multiple token types. ANTLR makes this literal unavailable to the parser. The same is true for rules across modes. For example, the following lexer grammar defines two tokens with the same character sequence:
+Avoid defining the exact same string literal as the sole match of multiple lexer rules (even across modes). Duplicate literal rules in the same mode emit `warning(184)` (`TOKEN_UNREACHABLE`), and across modes the literal becomes unavailable to parser grammars via `tokenVocab`:
 
-```
+```antlr
 lexer grammar L;
 AND : '&' ;
 mode STR;
 MASK : '&' ;
 ```
 
-A parser grammar cannot reference literal ’&’, but it can reference the name of the tokens:
-
-```
+```antlr
 parser grammar P;
 options { tokenVocab=L; }
-a : '&' // results in a tool error: no such token
-    AND // no problem
-    MASK // no problem
+a : '&'   // error(126): cannot create implicit token for string literal in non-combined grammar: '&'
+    AND   // valid
+    MASK  // valid
   ;
 ```
 
-Here’s a build and test sequence:
-
-```bash
-$ antlr4 L.g4 # yields L.tokens file needed by tokenVocab option in P.g4
-$ antlr4 P.g4
-error(126): P.g4:3:4: cannot create implicit token for string literal '&' in non-combined grammar
-```
+---
 
 ## Lexer Rule Actions
 
-An ANTLR lexer creates a Token object after matching a lexical rule. Each request for a token starts in `Lexer.nextToken`, which calls `emit` once it has identified a token. `emit` collects information from the current state of the lexer to build the token. It accesses fields `_type`, `_text`, `_channel`, `_tokenStartCharIndex`, `_tokenStartLine`, and `_tokenStartCharPositionInLine`. You can set the state of these with the various setter methods such as `setType`. For example, the following rule turns `enum` into an identifier if `enumIsKeyword` is false.
+When `Lexer.nextToken()` accepts a token, `emit()` builds the `Token` from `_type`, `_text`, `_channel`, `_tokenStartCharIndex`, `_tokenStartLine`, and `_tokenStartCharPositionInLine`. Embedded actions may update these via setters such as `setType(...)`:
 
+```antlr
+ENUM : 'enum' { if (!enumIsKeyword) setType(Identifier); } ;
 ```
-ENUM : 'enum' {if (!enumIsKeyword) setType(Identifier);} ;
-```
 
-ANTLR does no special `$x` attribute translations in lexer actions (unlike v3).
+* Multiple `{ ... }` actions may appear in any position/alternative of a lexer rule and run at their matched offsets via `LexerActionExecutor`.
+* `$x` / `$x.y` attribute syntax is disallowed in lexer actions (`error(128)`).
+* Actions/commands inside `fragment` rules are ignored when invoked from outer token rules (`warning(158)`).
 
-There can be at most a single action for a lexical rule, regardless of how many alternatives there are in that rule.
+---
 
 ## Lexer Commands
 
-To avoid tying a grammar to a particular target language, ANTLR supports lexer commands. Unlike arbitrary embedded actions, these commands follow specific syntax and are limited to a few common commands. Lexer commands appear at the end of the outermost alternative of a lexer rule definition. Like arbitrary actions, there can only be one per token rule. A lexer command consists of the `->` operator followed by one or more command names that can optionally take parameters:
+Target-independent lexer commands appear at the end of a lexer rule's **single outermost alternative** using `->` (placing `->` on a rule with multiple outermost `|` alternatives triggers `error(133)`—group alternatives in parentheses first, e.g., `('a' | 'b') -> skip`):
 
-```
-TokenName : «alternative» -> command-name
-TokenName : «alternative» -> command-name («identifier or integer»)
-```
-
-An alternative can have more than one command separated by commas. Here are the valid command names:
-
-* skip
-* more
-* popMode
-* mode( x )
-* pushMode( x )
-* type( x )
-* channel( x )
-
-See the book source code for usage, some examples of which are shown here:
-
-### skip
-
-A 'skip' command tells the lexer to get another token and throw out the current text.
-
-```
-ID : [a-zA-Z]+ ; // match identifiers
-INT : [0-9]+ ; // match integers
-NEWLINE:'\r'? '\n' ; // return newlines to parser (is end-statement signal)
-WS : [ \t]+ -> skip ; // toss out whitespace
+```antlr
+TokenName : alternative -> command1, command2(arg) ;
 ```
 
-### mode(), pushMode(), popMode, and more
+Supported commands: `skip`, `more`, `popMode`, `mode(x)`, `pushMode(x)`, `type(x)`, and `channel(x)`.
 
-The mode commands alter the mode stack and hence the mode of the lexer. The 'more' command forces the lexer to get another token but without throwing out the current text. The token type will be that of the "final" rule matched (i.e., the one without a more or skip command).
+* Repeating `skip`, `more`, `type`, `channel`, or `mode` in the same clause emits `warning(178)` (`DUPLICATED_COMMAND`); only `pushMode` and `popMode` may repeat cleanly.
+* Combining mutually incompatible commands (such as `skip` with `more`, `type`, or `channel`) emits `warning(179)` (`INCOMPATIBLE_COMMANDS`).
 
+### `skip`
+
+Discards the matched text and immediately matches the next token:
+
+```antlr
+ID      : [a-zA-Z]+ ;
+INT     : [0-9]+ ;
+NEWLINE : '\r'? '\n' ;
+WS      : [ \t]+ -> skip ;
 ```
-// Default "mode": Everything OUTSIDE of a tag
-COMMENT : '<!--' .*? '-->' ;
-CDATA   : '<![CDATA[' .*? ']]>' ;
-OPEN : '<' -> pushMode(INSIDE) ;
- ...
-XMLDeclOpen : '<?xml' S -> pushMode(INSIDE) ;
-SPECIAL_OPEN: '<?' Name -> more, pushMode(PROC_INSTR) ;
-// ----------------- Everything INSIDE of a tag ---------------------
+
+*(Fork note: `CodePointLexerRunner` fuses single `-> skip` rules in place without returning through `Lexer.nextToken()`.)*
+
+### `mode()`, `pushMode()`, `popMode`, and `more`
+
+Mode commands control the active lexical mode and mode stack: `mode(x)` switches the active `_mode` directly without modifying `_modeStack`; `pushMode(x)` pushes the current mode onto `_modeStack` and switches to `x`; and `popMode` pops `_modeStack` back into `_mode` (throwing `java.util.EmptyStackException` if the stack is empty). `more` retains the matched text and appends the next matched rule's text, adopting the final non-`more` rule's token type:
+
+```antlr
+// Default mode: outside XML tags
+COMMENT      : '<!--' .*? '-->' ;
+CDATA        : '<![CDATA[' .*? ']]>' ;
+OPEN         : '<' -> pushMode(INSIDE) ;
+XMLDeclOpen  : '<?xml' S -> pushMode(INSIDE) ;
+SPECIAL_OPEN : '<?' Name -> more, pushMode(PROC_INSTR) ;
+
 mode INSIDE;
 CLOSE        : '>' -> popMode ;
-SPECIAL_CLOSE: '?>' -> popMode ; // close <?xml...?>
+SPECIAL_CLOSE: '?>' -> popMode ;
 SLASH_CLOSE  : '/>' -> popMode ;
 ```
 
-Also check out:
-
-```
+```antlr
 lexer grammar Strings;
 LQUOTE : '"' -> more, mode(STR) ;
-WS : [ \r\t\n]+ -> skip ;
+WS     : [ \r\t\n]+ -> skip ;
+
 mode STR;
-STRING : '"' -> mode(DEFAULT_MODE) ; // token we want parser to see
-TEXT : . -> more ; // collect more text for string
+STRING : '"' -> mode(DEFAULT_MODE) ;
+TEXT   : . -> more ;
 ```
 
-Popping the bottom layer of a mode stack will result in an exception. Switching modes with `mode` changes the current stack top.  More than one `more` is the same as just one and the position does not matter.
+### `type()`
 
-### type()
+Overrides the emitted token type (if repeated, emits `warning(178)` and the rightmost `type()` wins):
 
-```
+```antlr
 lexer grammar SetType;
 tokens { STRING }
 DOUBLE : '"' .*? '"'   -> type(STRING) ;
@@ -283,30 +246,16 @@ SINGLE : '\'' .*? '\'' -> type(STRING) ;
 WS     : [ \r\t\n]+    -> skip ;
 ```
 
-For multiple 'type()' commands, only the rightmost has an effect.
+### `channel()`
 
-### channel()
+Routes tokens to an off-default channel (such as `HIDDEN` or a custom channel declared via `channels { ... }` in a `lexer grammar`):
 
-```
-BLOCK_COMMENT
-	: '/*' .*? '*/' -> channel(HIDDEN)
-	;
-LINE_COMMENT
-	: '//' ~[\r\n]* -> channel(HIDDEN)
-	;
-... 
-// ----------
-// Whitespace
-//
-// Characters and character constructs that are of no import
-// to the parser and are used to make the grammar easier to read
-// for humans.
-//
-WS : [ \t\r\n\f]+ -> channel(HIDDEN) ;
-```
-
-As of 4.5, you can also define channel names like enumerations with the following construct above the lexer rules:
-
-```
+```antlr
 channels { WSCHANNEL, MYHIDDEN }
+
+BLOCK_COMMENT : '/*' .*? '*/' -> channel(HIDDEN) ;
+LINE_COMMENT  : '//' ~[\r\n]* -> channel(HIDDEN) ;
+WS            : [ \t\r\n\f]+  -> channel(HIDDEN) ;
 ```
+
+> **Performance tip in this fork:** Even with `-> channel(HIDDEN)`, this fork's dual-mode chunked `TokenList` packs uninspected hidden tokens into compact 16 B/token metadata pairs (plus a lazily allocated `byte[256]` delta index per 256-slot chunk) instead of allocating `CommonToken` objects eagerly—greatly lowering allocation on both JDK 8 and JDK 25, though dense hidden-token runs can exhibit a minor throughput trade-off across HotSpot versions (e.g., JDK 8 vs. JDK 25). If a particular caller never inspects hidden tokens, call `tokens.setDiscardOffChannelTokens(true)` on `CommonTokenStream` to discard off-channel tokens directly at the lexer frontier. For fast lexer execution details—including zero-copy `CharStreams.fromString`, `AsciiSelfLoopSnapshot`, and `LexerPredEdgeTable`—see [optimized-fork.md](optimized-fork.md#lexer-simulation-character-streams-and-token-streams).

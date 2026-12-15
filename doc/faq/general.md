@@ -1,100 +1,112 @@
 # General
 
-## Why do we need ANTLR v4?
+## What is the `me.sunlan` / `daniellansun/antlr4` optimized fork?
 
-*Oliver Zeigermann asked me some questions about v4. Here is our conversation.*
+This repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, current release **`4.13.2.22`**, **Java 8+**) continues and extends Sam Harwell's optimized fork of ANTLR 4 for high-throughput, low-allocation JVM recognizers such as Apache Groovy's Parrot parser.
 
-*See the [preface from the book](http://media.pragprog.com/titles/tpantlr2/preface.pdf)*
+Key highlights over reference ANTLR 4 include:
 
-**Q: Why is the new version of ANTLR also called “honey badger”?**
+* **~3.36×–3.43× estimated cumulative real-world speedup** over `4.13.2.19` across Apache Groovy lexing and parsing corpora (compounded across releases and benchmark hosts), plus a **459.87× median (`454.08×` mean)** speedup on OpenJDK 25's synthetic LATIN1/ASCII `CharStreams.fromString` JMH benchmark via JDK 9+ Compact Strings (`String.codePointCount(0, len)` inlined by HotSpot C2 to an O(1) `LATIN1` coder check).
+* **Deep heap-allocation and GC reductions** via 24 B `ATNConfig`, 24 B `SmallChildList` + `LazyTerminalChildList`, dual-mode 256-slot chunked `TokenList` + `TokenStreamCursor`, and zero-copy `CodePointStringCharStream`.
+* **Self-contained runtime:** Internal HPPC (`0.9.1`) collections are minimized and shaded into `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc` with zero transitive HPPC dependency and zero exposure on any `public` or `protected` API.
+* **Leaner generated Java parsers & static analysis:** 17 Java-only opt-in `Target.supports*` passes (`JavaOutputModelOptimizer`), predicate-purity warnings (`206`, `207`), opt-in `MSLLParserInterpreter` (`TestRig -msll`), opt-in `ResilientErrorStrategy`, and opt-in `PureSemanticSpec<V>`.
 
-ANTLR v4 is called the honey badger release after the fearless hero of the YouTube sensation, The Crazy Nastyass Honey Badger.
+See [README.md](../../README.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.22 Release Notes](../release-notes/4.13.2.22.md).
+
+---
+
+<a id="why-do-we-need-antlr-v4"></a>
+
+## Why do we need ANTLR 4?
+
+*Oliver Zeigermann asked Terence Parr about ANTLR 4. See also the [preface of The Definitive ANTLR 4 Reference](https://media.pragprog.com/titles/tpantlr2/preface.pdf).*
+
+**Q: Why is ANTLR 4 also called "honey badger"?**
+
+ANTLR 4 was nicknamed the honey badger release because its adaptive LL(\*) algorithm accepts almost any context-free grammar that avoids indirect (mutual) left recursion without requiring manual grammar contortions.
 
 **Q: Why did you create a new version of ANTLR?**
 
-Well, I start creating a new version because v3 had gotten very messy on the inside and also relied on grammars written in ANTLR v2. Unfortunately, v2's open-source license was unclear and so projects such as Eclipse could not include v3 because of its dependency on v2. In the end, Sam Harwell converted all of the v2 grammars into v3 so that v3 was written in itself. Because v3 has a very clean BSD license, the Eclipse project okayed for inclusion in that project in the summer of 2011.
+ANTLR 3 had grown complex internally and relied on grammars written in ANTLR 2 (which had an unclear license for projects like Eclipse until Sam Harwell converted all ANTLR 2 grammars to BSD-licensed ANTLR 3). While rewriting ANTLR, Terence Parr developed **adaptive LL(\*)** (`ALL(*)`), shifting grammar lookahead analysis to runtime so the parser warms up like a JIT compiler and accepts much richer grammars—including direct left recursion (while still rejecting indirect/mutual left recursion where `x` calls `y` which calls `x`).
 
-As I was rewriting ANTLR, I wanted to experiment with a new variation of the LL(\*) parsing algorithm. As luck would have it, I came up with a cool new version called adaptive LL(\*) that pushes all of the grammar analysis effort to runtime. The parser warms up like Java does with its JIT on-the-fly compiler; the code gets faster and faster the longer it runs. The benefit is that the adaptive algorithm is much stronger than the static LL(\*) grammar analysis algorithm in v3. Honey Badger takes any grammar that you give it; it just doesn't give a damn. (v4 accepts even left recursive grammars, except for indirectly left recursive grammars where x calls y which calls x).
+**Q: What makes you excited about ANTLR 4?**
 
-v4 is the culmination of 25 years of research into parsers and parser generators. I think I finally know what I want to build. :)
+The adaptive parsing strategy lets you write natural, direct left-recursive expression grammars:
 
-**Q: What makes you excited about ANTLR4?**
-
-The biggest thing is the new adaptive parsing strategy, which lets us accept any grammar we care to write. That gives us a huge productivity boost because we can now write much more natural expression rules (which occur in almost every grammar). For example, bottom-up parser generators such as yacc let you write very natural grammars like this:
-
-```
+```antlr
 e : e '*' e
   | e '+' e
   | INT
   ;
 ```
 
-ANTLR v4 will also take that grammar now, translating it secretly to a non-left recursive version.
+In addition, automatic parse-tree construction plus generated listeners and visitors keep target-specific action code out of grammars, making grammars far easier to read, test, and reuse.
 
-Another big thing with v4 is that my goal has shifted from performance to ease-of-use. For example, ANTLR automatically can build parse trees for you and generate listeners and visitors. This is not only a huge productivity win, but also an important step forward in building grammars that don't depend on embedded actions. Those embedded actions (raw Java code or whatever) locked the grammar into use with only one language. If we keep all of the actions out of the grammar and put them into external visitors, we can reuse the same grammar to generate code in any language for which we have an ANTLR target.
+**Q: What were the biggest pain points in ANTLR 3?**
 
-**Q: What do you think are the things people had problems with in ANTLR3?**
+Static grammar analysis in ANTLR 3 often rejected grammars with cryptic lookahead failures. Adaptive LL(\*) eliminates most static-analysis rejections.
 
-The biggest problem was figuring out why ANTLR did not like their grammar. The static analysis often could not figure out how to generate a parser for the grammar. This problem totally goes away with the honey badger because it will take just about anything you give it without a whimper.
+**Q: How does ANTLR 4 compare with other parser generators?**
 
-**Q: And what with other compiler generator tools?**
+Top-down recursive-descent parsers generated by ANTLR 4 are readable code you can step through in a standard debugger (unlike table-driven LR/GLR generators), while providing far stronger lookahead than static LL(k) tools and stronger error recovery than PEG parsers.
 
-The biggest problem for the average practitioner is that most parser generators do not produce code you can load into a debugger and step through. This immediately removes bottom-up parser generators and the really powerful GLR parser generators from consideration by the average programmer. There are a few other tools that generate source code like ANTLR does, but they don't have v4's adaptive LL(\*) parsers. You will be stuck with contorting your grammar to fit the needs of the tool's weaker, say, LL(k) parsing strategy. PEG-based tools have a number of weaknesses, but to mention one, they have essentially no error recovery because they cannot report an error and until they have parsed the entire input.
+**Q: What are the main design decisions in ANTLR 4?**
 
-**Q: What are the main design decisions in ANTLR4?**
+Reference ANTLR 4 prioritized simplicity and ease of use (automatic parse trees and pure-code listeners/visitors instead of manual AST rewrite rules and tree grammars). This optimized fork retains that ease of use while engineering JVM-level runtime and codegen optimizations suitable for production compilers like Apache Groovy.
 
-Ease-of-use over performance. I will worry about performance later. Simplicity over complexity. For example, I have taken out explicit/manual AST construction facilities and the tree grammar facilities. For 20 years I've been trying to get people to go that direction, but I've since decided that it was a mistake. It's much better to give people a parser generator that can automatically build trees and then let them use pure code to do whatever tree walking they want. People are extremely familiar and comfortable with visitors, for example.
+**Q: What kinds of problems do people solve with ANTLR 4?**
 
-**Q: What do you think people will like most on ANTLR4?**
+Everything from configuration formats and DSLs to full commercial IDEs and production compilers (such as Apache Groovy's Parrot parser).
 
-The lack of errors when you run your grammar through ANTLR. The automatic tree construction and listener/visitor generation.
-
-**What do you think are the problems people will try to solve with ANTLR4?**
-
-In my experience, almost no one uses parser generators to build commercial compilers. So, people are using ANTLR for their everyday work, building everything from configuration files to little scripting languages.
-
-In response to a question about this entry from stackoverflow.com: I believe that compiler developers are very concerned with parsing speed, error reporting, and error recovery. For that, they want absolute control over their parser. Also, some languages are so complicated, such as C++, that parser generators might build parsers slower than compiler developers want. The compiler developers also like the control of a recursive-descent parser for predicating the parse to handle context-sensitive constructs such as `T(i)` in C++.
-
-There is also likely a sense that parsing is the easy part of building a compiler so they don't immediately jump automatically to parser generators. I think this is also a function of previous generation parser generators. McPeak's Elkhound GLR-based parser generator is powerful enough and fast enough, in the hands of someone that knows what they're doing, to be suitable for compilers. I can also attest to the fact that ANTLR v4 is now powerful enough and fast enough to compete well with handbuilt parsers. E.g., after warm-up, it's now taking just 1s to parse the entire JDK java/\* library.
+---
 
 ## What is the difference between ANTLR 3 and 4?
 
-The biggest difference between ANTLR 3 and 4 is that ANTLR 4 takes any grammar you give it unless the grammar had indirect left recursion. That means we don't need syntactic predicates or backtracking so ANTLR 4 does not support that syntax; you will get a warning for using it. ANTLR 4 allows direct left recursion so that expressing things like arithmetic expression syntax is very easy and natural:
+* **Adaptive LL(\*) & direct left recursion:** ANTLR 4 accepts almost any grammar except those with mutual/indirect left recursion (which is rejected with `error(119)` `LEFT_RECURSION_CYCLES`; see [left-recursion.md](../left-recursion.md)). Syntactic predicates `(...)=>` and backtracking are no longer needed and are rejected as **`error(205)`** (`V3_SYNPRED`, `ErrorSeverity.ERROR`). Direct left recursion is rewritten automatically:
+  ```antlr
+  expr : expr '*' expr
+       | expr '+' expr
+       | INT
+       ;
+  ```
+  *(In this fork, opt-in `@leftfactor{ruleName}` also supports parse-tree-preserving left factoring; see [optimized-fork.md](../optimized-fork.md#automated-left-factoring).)*
+* **Automatic parse trees instead of manual AST/tree grammars:** ANTLR 4 builds concrete parse trees automatically and generates [listeners and visitors](../listeners.md) along with [Parse Tree Matching and XPath](../tree-matching.md). See [What if I need ASTs instead of parse trees?](parse-trees.md#what-if-i-need-asts-instead-of-parse-trees).
+* **Semantic predicates and actions:** Both remain supported (as are actions in parser and lexer rules). Keep lexer predicates on the right edge of lexer rules; see [predicates.md](../predicates.md) and [actions.md](../actions.md).
 
-```
-expr : expr '*' expr
-     | expr '+' expr
-     | INT
-     ;
-```
-
-ANTLR 4 automatically constructs parse trees for you and abstract syntax tree (AST) construction is no longer an option. See also [What if I need ASTs not parse trees for a compiler, for example?](https://github.com/antlr/antlr4/blob/master/doc/faq/parse-trees.md#what-if-i-need-asts-not-parse-trees-for-a-compiler-for-example).
-
-Another big difference is that we discourage the use of actions directly within the grammar because ANTLR 4 automatically generates [listeners and visitors](https://github.com/antlr/antlr4/blob/master/doc/listeners.md) for you to use that trigger method calls when some phrases of interest are recognized during a tree walk after parsing. See also [Parse Tree Matching and XPath](https://github.com/antlr/antlr4/blob/master/doc/tree-matching.md).
-
-Semantic predicates are still allowed in both the parser and lexer rules as our actions.  For efficiency sake keep semantic predicates to the right edge of lexical rules.
-
-There are no tree grammars because we use listeners and visitors instead.
+---
 
 ## Why is my expression parser slow?
 
-Make sure to use two-stage parsing. See example in [bug report](https://github.com/antlr/antlr4/issues/374).
+Use **two-stage parsing** (`PredictionMode.SLL` with `BailErrorStrategy` first, falling back to `PredictionMode.LL` with `DefaultErrorStrategy` only on `ParseCancellationException`; see [antlr/antlr4#374](https://github.com/antlr/antlr4/issues/374)):
 
-```Java
-
-CharStream input = CharStreams.fromPath(Paths.get(args[0]));
+```java
+CharStream input = CharStreams.fromFileName(args[0]);
 ExprLexer lexer = new ExprLexer(input);
 CommonTokenStream tokens = new CommonTokenStream(lexer);
 ExprParser parser = new ExprParser(tokens);
+
+// Stage 1: fast SLL prediction; bail out immediately on any syntax ambiguity/error
 parser.getInterpreter().setPredictionMode(PredictionMode.SLL);
+parser.removeErrorListeners();
+parser.setErrorHandler(new BailErrorStrategy());
+ParseTree tree;
 try {
-    parser.stat();  // STAGE 1
+    tree = parser.stat();
 }
-catch (Exception ex) {
-    tokens.reset(); // rewind input stream
+catch (ParseCancellationException ex) {
+    // Stage 2: rewind and re-parse with full LL(*) context and normal error handling
+    tokens.seek(0); // preferred over deprecated tokens.reset()
     parser.reset();
+    parser.addErrorListener(ConsoleErrorListener.INSTANCE);
+    parser.setErrorHandler(new DefaultErrorStrategy());
     parser.getInterpreter().setPredictionMode(PredictionMode.LL);
-    parser.stat();  // STAGE 2
-    // if we parse ok, it's LL not SLL
+    tree = parser.stat();
 }
 ```
+
+### Additional Performance Levers in This Fork
+
+* **Automatic fast paths (enabled by default):** `BailErrorStrategy.isSyncRequired()` returns `false` (skipping virtual `sync()` calls on Stage 1), dense `ATN.Ll1Table` and `ATN.precedenceLL1` (`optimize_ll1 = true`), cursorless warm SLL (`execDFASllWarm`), and tail-call elimination (`optimize_tail_calls = true`, `tail_call_preserves_sll = true`).
+* **DFA memory vs. SLL lookahead trade-off:** Setting `parser.getInterpreter().tail_call_preserves_sll = false` can shrink DFA state count on grammars where occasional SLL fallback is acceptable.
+* **Opt-in full-context DFA caching:** For grammars that frequently enter full-context LL(\*) prediction, you can test `parser.getInterpreter().enable_global_context_dfa = true` (default `false`; always profile first because it can significantly increase DFA memory).
+* **Grammar-level left factoring & off-channel discarding:** Consider `@leftfactor{ruleName}` on deep shared-prefix rules and `tokens.setDiscardOffChannelTokens(true)` when hidden tokens are never inspected. See [optimized-fork.md](../optimized-fork.md#prediction-strategy-and-dfa-architecture).

@@ -1,40 +1,52 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Parse Tree Listeners
 
-*Partially taken from publically visible [excerpt from ANTLR 4 book](http://media.pragprog.com/titles/tpantlr2/picture.pdf)*
+*Partially adapted from the publicly visible [excerpt from *The Definitive ANTLR 4 Reference*](https://media.pragprog.com/titles/tpantlr2/picture.pdf).*
 
-By default, ANTLR-generated parsers build a data structure called a parse tree or syntax tree that records how the parser recognized the structure of the input sentence and component phrases.
+By default, ANTLR-generated parsers build a **parse tree** (concrete syntax tree) recording how the parser grouped input tokens into grammar rules (you can disable automatic tree construction with `parser.setBuildParseTree(false)`):
 
-<img src=images/process.png>
+<img src="images/process.png" alt="ANTLR parse tree pipeline">
 
-The interior nodes of the parse tree are phrase names that group and identify their children. The root node is the most abstract phrase name, in this case `stat` (short for statement). The leaves of a parse tree are always the input tokens. Parse trees sit between a language recognizer and an interpreter or translator implementation. They are extremely effective data structures because they contain all of the input and complete knowledge of how the parser grouped the symbols into phrases. Better yet, they are easy to understand and the parser generates them automatically (unless you turn them off with `parser.setBuildParseTree(false)`).
+Interior nodes correspond to parser rule invocations (`ParserRuleContext` subclasses) and leaves correspond to input tokens (`TerminalNode`). Parse trees decouple grammar syntax from application logic, keeping grammars clean and reusable.
 
-Because we specify phrase structure with a set of rules, parse tree subtree roots correspond to grammar rule names. ANTLR has a ParseTreeWalker that knows how to walk these parse trees and trigger events in listener implementation objects that you can create. The ANTLR tool generates listener interfaces for you also, unless you turn that off with a commandline option. You can also have it generate visitors. For example from a Java.g4 grammar, ANTLR generates:
+---
+
+## Generated Listener Interfaces and `ParseTreeWalker`
+
+Unless `-no-listener` is passed to the ANTLR tool, ANTLR generates a listener interface and an empty base class (`<Grammar>BaseListener`) with `enter` and `exit` callbacks for each rule (or labeled alternative). You can also generate visitors with `-visitor`.
+
+For a `Java.g4` grammar, this fork generates `@NotNull`-annotated listener methods:
 
 ```java
-public interface JavaListener extends ParseTreeListener<Token> {
-  void enterClassDeclaration(JavaParser.ClassDeclarationContext ctx);
-  void exitClassDeclaration(JavaParser.ClassDeclarationContext ctx);
-  void enterMethodDeclaration(JavaParser.MethodDeclarationContext ctx);
- ...
+public interface JavaListener extends ParseTreeListener {
+    void enterClassDeclaration(@NotNull JavaParser.ClassDeclarationContext ctx);
+    void exitClassDeclaration(@NotNull JavaParser.ClassDeclarationContext ctx);
+    void enterMethodDeclaration(@NotNull JavaParser.MethodDeclarationContext ctx);
+    void exitMethodDeclaration(@NotNull JavaParser.MethodDeclarationContext ctx);
+    ...
 }
 ```
 
-where there is an enter and exit method for each rule in the parser grammar. ANTLR also generates a base listener with the fall empty implementations of all listener interface methods, in this case called JavaBaseListener. You can build your listener by subclassing this base and overriding the methods of interest.
-
-Assuming you've created a listener object called `MyListener`, here is how to call the Java parser and walk the parse tree:
+Subclass `JavaBaseListener` and override only the callbacks you need, then walk the parse tree with `ParseTreeWalker.DEFAULT`:
 
 ```java
+CharStream input = CharStreams.fromFileName("Example.java");
 JavaLexer lexer = new JavaLexer(input);
 CommonTokenStream tokens = new CommonTokenStream(lexer);
 JavaParser parser = new JavaParser(tokens);
-JavaParser.CompilationUnitContext tree = parser.compilationUnit(); // parse a compilationUnit
+JavaParser.CompilationUnitContext tree = parser.compilationUnit();
 
 MyListener extractor = new MyListener(parser);
-ParseTreeWalker.DEFAULT.walk(extractor, tree); // initiate walk of tree with listener in use of default walker
+ParseTreeWalker.DEFAULT.walk(extractor, tree);
 ```
 
-Listeners and visitors are great because they keep application-specific code out of grammars, making grammars easier to read and preventing them from getting entangled with a particular application.
+* **Listeners vs. visitors:** `ParseTreeWalker` drives listener callbacks automatically (you never forget to walk children). Visitors give you explicit control over traversal order and return values, but require calling `visit(...)` on child nodes explicitly.
+* **Stack-safe iterative walking:** In this fork, `ParseTreeWalker.walk` uses an explicit `ArrayDeque` and `IntegerStack` rather than JVM call-stack recursion, safely handling deeply nested parse trees without `StackOverflowError`.
 
-See the book for more information on listeners and to learn how to use visitors. (The biggest difference between the listener and visitor mechanisms is that listener methods are called independently by an ANTLR-provided walker object, whereas visitor methods must walk their children with explicit visit calls.  Forgetting to invoke visitor methods on a node’s children, means those subtrees don’t get visited.)
+---
+
+## Fork-Specific Features & Performance Notes
+
+* **Lazy terminal materialization (`SmallChildList` & `LazyTerminalChildList`):** When parsing without parse-time listeners (`parser.addParseListener(...)`), this fork stores rule-node children in 24-byte `SmallChildList` / 32-byte `LazyTerminalChildList` instances, deferring `TerminalNodeImpl` wrapper creation until first observation (such as during `ParseTreeWalker.walk(...)`). Attaching any parse-time listener—including calling `parser.setTrimParseTree(true)`, which internally registers `TrimToSizeListener.INSTANCE` via `addParseListener(...)`—makes `_parseListeners != null` and switches terminal creation to eager `TerminalNodeImpl` allocation. Use `setTrimParseTree(true)` only when retaining large parse trees long-term in memory where trimming trailing array slack outweighs eager terminal allocation.
+* **Shared rule contexts (`baseContext`):** Rules sharing a `options { baseContext=otherRule; }` produce a single shared `enter`/`exit` callback pair on the generated listener.
+* **Rule versioning (`@version` / `@RuleDependency`):** Annotate grammar rules with `@version{N}` (emitting `@RuleVersion(N)`) and annotate listener/visitor methods with `@RuleDependency` / `@RuleDependencies` so `RuleDependencyProcessor` (at compile time) and `RuleDependencyChecker` (at runtime) catch grammar/listener version drift automatically. See [optimized-fork.md](optimized-fork.md#rule-versioning).
+* **Interpreter post-parse evaluation (`PureSemanticSpec<V>`):** When running `ParserInterpreter` or `MSLLParserInterpreter`, you can perform pure bottom-up semantic evaluation and validation via `parseAndEvaluate(startRuleIndex, spec)` without generating a listener class. See [interpreters.md](interpreters.md#post-parse-evaluation-with-puresemanticspecv).

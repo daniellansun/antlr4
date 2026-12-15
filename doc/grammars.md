@@ -1,139 +1,123 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Grammar Structure
 
-A grammar is essentially a grammar declaration followed by a list of rules, but has the general form:
+An ANTLR 4 grammar consists of a grammar header followed by optional prequel declarations and one or more rules:
 
-```
-/** Optional javadoc style comment */
-grammar Name; ①
-options {...}
+```antlr
+/** Optional javadoc-style comment */
+grammar Name;        // ① required header
+options { ... }
 import ... ;
- 	
-tokens {...}
-channels {...} // lexer only
-@actionName {...}
- 	 
-rule1 // parser and lexer rules, possibly intermingled
+tokens { ... }
+channels { ... }     // lexer grammars only
+@actionName { ... }
+
+rule1                // parser and lexer rules, possibly intermingled
 ...
 ruleN
 ```
 
-The file name containing grammar `X` must be called `X.g4`. You can specify options, imports, token specifications, and actions in any order. There can be at most one each of options, imports, and token specifications. All of those elements are optional except for the header ① and at least one rule. Rules take the basic form:
+The file containing grammar `X` must be named `X.g4`. Prequel sections (`options`, `import`, `tokens`, `channels`, and named actions) may appear in any order. There can be at most one each of `options`, `import`, and `tokens` (keep `channels` in a single block as well). Everything except the header ① and at least one rule is optional. Rules follow the basic form:
 
-```
+```antlr
 ruleName : alternative1 | ... | alternativeN ;
 ```
 
-Parser rule names must start with a lowercase letter and lexer rules must start with a capital letter.
+Parser rule names must begin with a **lowercase** letter; lexer rule names must begin with an **uppercase** letter.
 
-Grammars defined without a prefix on the `grammar` header are combined grammars that can contain both lexical and parser rules. To make a parser grammar that only allows parser rules, use the following header.
+A `grammar Name;` declaration without a prefix creates a **combined grammar** containing both parser and lexer rules. Use `parser grammar` or `lexer grammar` for split grammars:
 
-```
+```antlr
 parser grammar Name;
 ...
 ```
 
-And, naturally, a pure lexer grammar looks like this:
-
-```
+```antlr
 lexer grammar Name;
 ...
 ```
 
-Only lexer grammars can contain `mode` specifications.
+* Only **lexer grammars** can define lexical `mode` sections.
+* Only **lexer grammars** can declare custom `channels` (using `channels` in parser or combined grammars triggers `error(163)` or `error(164)`):
+  ```antlr
+  channels {
+      WHITESPACE_CHANNEL,
+      COMMENTS_CHANNEL
+  }
+  ```
+  Custom channels can then be referenced in lexer commands:
+  ```antlr
+  WS : [ \r\t\n]+ -> channel(WHITESPACE_CHANNEL) ;
+  ```
+  *(Fork note: callers that use `-> channel(HIDDEN)` in a grammar for formatting/IDE tools can opt into `CommonTokenStream.setDiscardOffChannelTokens(true)` when parsing inputs where hidden tokens are not needed; see [optimized-fork.md](optimized-fork.md#dual-mode-chunked-tokenlist-unified-tokenstreamcursor-and-opt-in-off-channel-discarding).)*
 
-Only lexer grammars can contain custom channels specifications
+For full syntax details, see [Lexer Rules](lexer-rules.md), [Parser Rules](parser-rules.md), [Options](options.md), and [Actions and Attributes](actions.md).
 
-```
-channels {
-  WHITESPACE_CHANNEL,
-  COMMENTS_CHANNEL
-}
-```
-
-Those channels can then be used like enums within lexer rules:
-
-```
-WS : [ \r\t\n]+ -> channel(WHITESPACE_CHANNEL) ;
-```
-
-Sections 15.5, [Lexer Rules](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference) and Section 15.3, [Parser Rules](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference) contain details on rule syntax. Section 15.8, Options describes grammar options and Section 15.4, Actions and Attributes has information on grammar-level actions.
+---
 
 ## Grammar Imports
 
-Grammar `imports` let you break up a grammar into logical and reusable chunks, as we saw in [Importing Grammars](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference). ANTLR treats imported grammars very much like object-oriented programming languages treat superclasses. A grammar inherits all of the rules, tokens specifications, and named actions from the imported grammar. Rules in the “main grammar” override rules from imported grammars to implement inheritance.
+Grammar `import` splits large grammars into reusable modules using inheritance semantics similar to classes in object-oriented languages. A main grammar inherits all rules, token definitions, channel definitions, and named actions from imported grammars, and rules in the main grammar override imported rules of the same name.
 
-Think of `import` as more like a smart include statement (which does not include rules that are already defined). The result of all imports is a single combined grammar; the ANTLR code generator sees a complete grammar and has no idea there were imported grammars.
+Conceptually, `import` merges the imported grammars into a single effective grammar before code generation. In the diagram below, `MyELang` imports `ELang`:
 
-To process a main grammar, the ANTLR tool loads all of the imported grammars into subordinate grammar objects. It then merges the rules, token types, and named actions from the imported grammars into the main grammar. In the diagram below, the grammar on the right illustrates the effect of grammar `MyELang` importing grammar `ELang`.
+<img src="images/combined.png" width="400" alt="Combined grammar import example">
 
-<img src=images/combined.png width=400>
+`MyELang` inherits `stat`, `WS`, and `ID`, overrides `expr`, and adds `INT`:
 
-`MyELang` inherits rules `stat`, `WS`, and `ID`, but overrides rule `expr` and adds `INT`. Here’s a sample build and test run that shows `MyELang` can recognize integer expressions whereas the original `ELang` can’t. The third, erroneous input statement triggers an error message that also demonstrates the parser was looking for `MyELang`’s expr not `ELang`’s.
-
-```
+```text
 $ antlr4 MyELang.g4
 $ javac MyELang*.java
 $ grun MyELang stat
-=> 	34;
-=> 	a;
-=> 	;
-=> 	EOF
-<= 	line 3:0 extraneous input ';' expecting {INT, ID}
+34;
+a;
+;
+^D
+line 3:0 extraneous input ';' expecting {INT, ID}
 ```
 
-If there are modes in the main grammar or any of the imported grammars then the import process will import those modes and merge their rules where they are not overridden. In the event any mode becomes empty as all its
-rules have been overridden by rules outside the mode this mode will be discarded.
+Import merging rules:
 
-If there were any `tokens` specifications, the main grammar would merge the token sets. If there were any `channel` specifications, the main grammar would merge the channel sets. Any named actions such as `@members` would be merged. In general, you should avoid named actions and actions within rules in imported grammars since that limits their reuse. ANTLR also ignores any options in imported grammars.
+* **Modes:** Lexical modes in the main or imported lexer grammars are merged; if every rule in an imported mode is overridden outside that mode, the empty mode is discarded.
+* **Tokens, channels, and actions:** `tokens`, `channels`, and named actions such as `@members` are merged (avoid embedded actions in imported grammars to keep them reusable).
+* **Options in imported grammars:** If an imported grammar specifies an option that is not identically declared in the root grammar's `options { ... }` block, ANTLR ignores the imported option and emits `warning(109)` (`OPTIONS_IN_DELEGATE`).
+* **Nested imports:** Imports are resolved depth-first; if multiple imported grammars define rule `r`, the first definition encountered wins. Below, `Nested` visits `G1`, `G3`, then `G2`, selecting `r` from `G3`:
 
-Imported grammars can also import other grammars. ANTLR pursues all imported grammars in a depth-first fashion. If two or more imported grammars define rule `r`, ANTLR chooses the first version of `r` it finds. In the following diagram, ANTLR examines grammars in the following order `Nested`, `G1`, `G3`, `G2`.
+<img src="images/nested.png" width="350" alt="Nested grammar import precedence">
 
-<img src=images/nested.png width=350>
+Supported import combinations:
 
-`Nested` includes the `r` rule from `G3` because it sees that version before the `r` in `G2`.
+* **Lexer grammars** can import lexer grammars (including lexers with modes).
+* **Parser grammars** can import parser grammars.
+* **Combined grammars** can import combined grammars, parser grammars, or lexer grammars without modes.
 
-Not every kind of grammar can import every other kind of grammar:
+Imported lexer rules are appended after the main grammar's lexer rules so main-grammar rules take precedence. For example, if the main grammar defines `IF : 'if' ;` and an imported grammar defines `ID : [a-z]+ ;`, `IF` still wins for `'if'`.
 
-* Lexer grammars can import lexers, including lexers containing modes.
-* Parsers can import parsers.
-* Combined grammars can import parsers or lexers without modes.
-
-ANTLR adds imported rules to the end of the rule list in a main lexer grammar. That means lexer rules in the main grammar get precedence over imported rules. For example, if a main grammar defines rule `IF : ’if’ ;` and an imported grammar defines rule `ID : [a-z]+ ;` (which also recognizes `if`), the imported `ID` won’t hide the main grammar’s `IF` token definition.
+---
 
 ## Tokens Section
 
-The purpose of the `tokens` section is to define token types needed by a grammar for which there is no associated lexical rule. The basic syntax is:
+The `tokens` block defines symbolic token types that have no dedicated lexer rule (for example, token types assigned dynamically by lexer actions or `-> type(...)`):
 
-```
-tokens { Token1, ..., TokenN }
-```
-
-Most of the time, the tokens section is used to define token types needed by actions in the grammar as shown in Section 10.3, [Recognizing Languages whose Keywords Aren’t Fixed](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference):
-
-```
-// explicitly define keyword token types to avoid implicit definition warnings
+```antlr
 tokens { BEGIN, END, IF, THEN, WHILE }
- 
-@lexer::members { // keywords map used in lexer to assign token types
-Map<String,Integer> keywords = new HashMap<String,Integer>() {{
-	put("begin", KeywordsParser.BEGIN);
-	put("end", KeywordsParser.END);
-	...
-}};
+
+@lexer::members {
+    Map<String, Integer> keywords = new HashMap<String, Integer>() {{
+        put("begin", KeywordsParser.BEGIN);
+        put("end", KeywordsParser.END);
+    }};
 }
 ```
 
-The `tokens` section really just defines a set of tokens to add to the overall set.
+Any token referenced in a parser rule without a prior declaration is added automatically with `warning(125)`:
 
-```
+```text
 $ cat Tok.g4
 grammar Tok;
 tokens { A, B, C }
 a : X ;
 $ antlr4 Tok.g4
-warning(125): Tok.g4:3:4: implicit definition of token X in parser
+warning(125): Tok.g4:3:4: implicit definition of token 'X' in parser
 $ cat Tok.tokens
 A=1
 B=2
@@ -141,49 +125,61 @@ C=3
 X=4
 ```
 
+---
+
 ## Actions at the Grammar Level
 
-Currently there are only two defined named actions (for the Java target) used outside of grammar rules: `header` and `members`. The former injects code into the generated recognizer class file, before the recognizer class definition, and the latter injects code into the recognizer class definition, as fields and methods.
+For the Java target, two grammar-level named actions are defined outside rules:
 
-For combined grammars, ANTLR injects the actions into both the parser and the lexer. To restrict an action to the generated parser or lexer, use `@parser::name` or `@lexer::name`.
+* **`@header { ... }`** — Injected at the top of generated source files before the class/interface declaration. Note: only an **unscoped** `@header` is injected into generated Listener and Visitor files; `@parser::header` and `@lexer::header` apply solely to the parser or lexer class.
+* **`@members { ... }`** — Injected into the generated recognizer class body as fields and methods.
 
-Here’s an example where the grammar specifies a package for the generated code:
+In combined grammars, unscoped `@header` and `@members` apply to **both** the parser and the implicit lexer (and unscoped `@header` also applies to generated listeners and visitors); qualify them with `@parser::name` or `@lexer::name` to target only one recognizer.
 
-```
+```antlr
 grammar Count;
- 
+
 @header {
 package foo;
 }
- 
+
 @members {
 int count = 0;
 }
- 
+
 list
-@after {System.out.println(count+" ints");}
-: INT {count++;} (',' INT {count++;} )*
-;
- 
+@after { System.out.println(count + " ints"); }
+    : INT { count++; } (',' INT { count++; })*
+    ;
+
 INT : [0-9]+ ;
-WS : [ \r\t\n]+ -> skip ;
+WS  : [ \r\t\n]+ -> skip ;
 ```
 
-The grammar itself then should be in directory `foo` so that ANTLR generates code in that same `foo` directory (at least when not using the `-o` ANTLR tool option):
+Place `Count.g4` in directory `foo` (or use `-package foo` with `-o`):
 
-```
+```text
 $ cd foo
-$ antlr4 Count.g4 # generates code in the current directory (foo)
+$ antlr4 Count.g4
 $ ls
-Count.g4		CountLexer.java	CountParser.java
-Count.tokens	CountLexer.tokens
-CountBaseListener.java CountListener.java
+Count.g4                Count.interp            Count.tokens
+CountBaseListener.java  CountLexer.interp       CountLexer.java
+CountLexer.tokens       CountListener.java      CountParser.java
 $ javac *.java
 $ cd ..
 $ grun foo.Count list
-=> 	9, 10, 11
-=> 	EOF
-<= 	3 ints
+9, 10, 11
+^D
+3 ints
 ```
 
-The Java compiler expects classes in package `foo` to be in directory `foo`.
+---
+
+## Fork-Specific Grammar & Rule Constructs
+
+In addition to standard ANTLR 4 grammar syntax, this optimized fork supports:
+
+* **`options { baseContext=otherRule; }`** on parser rules to share one `ParserRuleContext` class across syntactic variants ([options.md](options.md#rule-options), [optimized-fork.md](optimized-fork.md#base-context)).
+* **`@leftfactor{ruleName}`** on parser rules for parse-tree-preserving automated left factoring ([optimized-fork.md](optimized-fork.md#automated-left-factoring)).
+* **`@version{N}`** on rules to emit `@RuleVersion(N)` for compile-time and runtime rule-dependency verification ([optimized-fork.md](optimized-fork.md#rule-versioning)).
+* **`options { sll=true; }`** on plain parenthesized parser choice blocks and the inner multi-alternative body of `(...)*`/`(...)+` loops to force SLL-only prediction ([options.md](options.md#block-options)).

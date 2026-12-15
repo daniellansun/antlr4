@@ -1,140 +1,126 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Wildcard Operator and Nongreedy Subrules
 
-EBNF subrules like `(...)?`, `(...)*` and `(...)+` are greedy—They consume as much input as possible, but sometimes that’s not what’s needed. Constructs like `.*` consume until the end of the input in the lexer and sometimes in the parser. We want that loop to be nongreedy so we need to use different syntax: `.*?` borrowed from regular expression notation. We can make any subrule that has a `?`, `*`, or `+` suffix nongreedy by adding another `?` suffix. Such nongreedy subrules are allowed in both the parser and the lexer, but they are used much more frequently in the lexer.
+Standard EBNF subrules—`(...)?`, `(...)*`, and `(...)+`—are **greedy**: they consume as much input as possible. When a loop contains the wildcard `.` (such as `.*`), greedy matching can consume until the end of the input. Adding a trailing `?` makes any quantifier **nongreedy** (`??`, `*?`, `+?`), matching the shortest sequence that allows the enclosing rule to succeed. Nongreedy subrules are supported in both lexer and parser rules (most commonly in lexers).
+
+---
 
 ## Nongreedy Lexer Subrules
 
-Here’s the very common C-style comment lexer rule that consumes any characters until it sees the trailing `*/`:
+A classic C-style block comment matches characters until the first `*/`:
 
-```
-COMMENT : '/*' .*? '*/' -> skip ; // .*? matches anything until the first */
+```antlr
+COMMENT : '/*' .*? '*/' -> skip ;
 ```
 
-Here’s another example that matches strings that allow \" as an escaped quote character:
+Matching double-quoted strings with `\"` escapes:
 
-```
+```antlr
 grammar Nongreedy;
-s : STRING+ ;
-STRING : '"' ( '\\"' | . )*? '"' ; // match "foo", "\"", "x\"\"y", ...
-WS : [ \r\t\n]+ -> skip ;
+s      : STRING+ ;
+STRING : '"' ( '\\"' | . )*? '"' ;
+WS     : [ \r\t\n]+ -> skip ;
 ```
 
-```bash
+```text
 $ antlr4 Nongreedy.g4
 $ javac Nongreedy*.java
 $ grun Nongreedy s -tokens
-=> 	"quote:\""
-=> 	EOF
-<= 	[@0,0:9='"quote:\""',<1>,1:0]
- 	[@1,11:10='<EOF>',<-1>,2:0]
+"quote:\""
+^D
+[@0,0:9='"quote:\""',<1>,1:0]
+[@1,11:10='<EOF>',<-1>,2:0]
 ```
 
-Nongreedy subrules should be used sparingly because they complicate the recognition problem and sometimes make it tricky to decipher how the lexer will match text. Here is how the lexer chooses token rules:
+### Lexer Matching Rules with Nongreedy Subrules
 
-<ol>
-<li>The primary goal is to match the lexer rule that recognizes the most input characters.
+Use nongreedy subrules sparingly because they change how the lexer resolves matches:
 
-```
-INT : [0-9]+ ;
-DOT : '.' ; // match period
-FLOAT : [0-9]+ '.' ; // match FLOAT upon '34.' not INT then DOT
-```
-</li>
-<li>
-If more than one lexer rule matches the same input sequence, the priority goes to the rule occurring first in the grammar file.
+1. **Longest match first:** The lexer prefers the token rule matching the most input characters:
+   ```antlr
+   INT   : [0-9]+ ;
+   DOT   : '.' ;
+   FLOAT : [0-9]+ '.' ; // input '34.' matches FLOAT, not INT then DOT
+   ```
+2. **First rule wins on ties:** If multiple rules match the same length, the earlier rule in the grammar wins:
+   ```antlr
+   DOC : '/**' .*? '*/' ; // wins over CMT for '/** foo */'
+   CMT : '/*' .*? '*/' ;
+   ```
+3. **Shortest match for nongreedy loops:** A nongreedy subrule matches the fewest characters that still allow the enclosing lexer rule to succeed:
+   ```antlr
+   STRING : '<<' ~'\n'*? '>>' ; // input '<<foo>>>>' matches STRING ('<<foo>>') then END ('>>')
+   END    : '>>' ;
+   ```
+4. **First-match-wins after crossing a nongreedy loop:** Once a lexer rule passes through a nongreedy subrule, subsequent choices inside that rule use first-match-wins rather than longest-match. For example, in `.*? ('a' | 'ab')`, the `'ab'` alternative is unreachable dead code because `'a'` succeeds immediately on `'a'`.
 
-```
-DOC : '/**' .*? '*/' ; // both rules match /** foo */, resolve to DOC
-CMT : '/*' .*? '*/' ;
-```
-</li>
-<li>
-Nongreedy subrules match the fewest number of characters that still allows the surrounding lexical rule to match.
+*(Fork note: remember that this fork's `LexerATNSimulator` and `CodePointLexerRunner` treat standalone bare `\r` as a line break when `.` or negated sets span line endings; see [lexer-rules.md](lexer-rules.md#line-ending-handling-bare-r-support).)*
 
-```
-/** Match anything except \n inside of double angle brackets */
-STRING : '<<' ~'\n'*? '>>' ; // Input '<<foo>>>>' matches STRING then END
-END    : '>>' ;
-```
-</li>
-<li>
-<p>After crossing through a nongreedy subrule within a lexical rule, all decision-making from then on is "first match wins."
-</p>
-<p>
-For example, literal `ab` in rule right-hand side (grammar fragment) `.*? (’a’|’ab’)` is dead code and can never be matched. If the input is ab, the first alternative, ’a’, matches the first character and therefore succeeds. (’a’|’ab’) by itself on the right-hand side of a rule properly matches the second alternative for input ab. This quirk arises from a nongreedy design decision that’s too complicated to go into here.</p>
-<li>
-</ol>
+### Avoiding Accidental Matches Inside Wildcards
 
-To illustrate the different ways to use loops within lexer rules, consider the following grammar, which has three different action-like tokens (using different delimiters so that they all fit within one example grammar).
+Compare three ways to match delimited blocks containing strings:
 
-```
-ACTION1 : '{' ( STRING | . )*? '}' ; // Allows {"foo}
-ACTION2 : '[' ( STRING | ~'"' )*? ']' ; // Doesn't allow ["foo]; nongreedy *?
-ACTION3 : '<' ( STRING | ~[">] )* '>' ; // Doesn't allow <"foo>; greedy *
-STRING : '"' ( '\\"' | . )*? '"' ;
+```antlr
+ACTION1 : '{' ( STRING | . )*? '}' ;      // allows unterminated strings like {"foo}
+ACTION2 : '[' ( STRING | ~'"' )*? ']' ;   // rejects ["foo] using nongreedy *?
+ACTION3 : '<' ( STRING | ~[">] )* '>' ;   // rejects <"foo> with an explicit greedy *
+STRING  : '"' ( '\\"' | . )*? '"' ;
 ```
 
-Rule `ACTION1` allows unterminated strings, such as `"foo`, because input `"foo` matches to the wildcard part of the loop. It doesn’t have to go into rule `STRING` to match a quote. To fix that, rule `ACTION2` uses `~’"’` to match any character but the quote. Expression `~’"’` is still ambiguous with the `’]’` that ends the rule, but the fact that the subrule is nongreedy means that the lexer will exit the loop upon a right square bracket. To avoid a nongreedy subrule, make the alternatives explicit. Expression `~[">]` matches anything but the quote and right angle bracket. Here’s a sample run:
+* `ACTION1` accepts `{"foo}` because `.` consumes the unmatched `"` instead of entering `STRING`.
+* `ACTION2` excludes `"` with `~'"'`, relying on nongreedy `*?` to exit upon `']'`.
+* `ACTION3` excludes both `"` and `>` explicitly (`~[">]`), allowing a fast greedy loop with no nongreedy decision at all.
 
-```bash
+```text
 $ antlr4 Actions.g4
 $ javac Actions*.java
 $ grun Actions tokens -tokens
-=> 	{"foo}
-=> 	EOF
-<= 	[@0,0:5='{"foo}',<1>,1:0]
- 	[@1,7:6='<EOF>',<-1>,2:0]
-=> 	$ grun Actions tokens -tokens
-=> 	["foo]
-=> 	EOF
-<= 	line 1:0 token recognition error at: '["foo]
- 	'
- 	[@0,7:6='<EOF>',<-1>,2:0]
-=> 	$ grun Actions tokens -tokens
-=> 	<"foo>
-=> 	EOF
-<= 	line 1:0 token recognition error at: '<"foo>
- 	'
- 	[@0,7:6='<EOF>',<-1>,2:0]
+{"foo}
+^D
+[@0,0:5='{"foo}',<1>,1:0]
+[@1,7:6='<EOF>',<-1>,2:0]
+
+$ grun Actions tokens -tokens
+["foo]
+^D
+line 1:0 token recognition error at: '["foo]\n'
+[@0,7:6='<EOF>',<-1>,2:0]
+
+$ grun Actions tokens -tokens
+<"foo>
+^D
+line 1:0 token recognition error at: '<"foo>\n'
+[@0,7:6='<EOF>',<-1>,2:0]
 ```
 
-## Nongreedy Parser Subrules
+---
 
-Nongreedy subrules and wildcard are also useful within parsers to do *fuzzy parsing* where the goal is to extract information from an input file without having to specify the full grammar. In contrast to nongreedy lexer decision-making, parsers always make globally correct decisions. A parser never makes a decision that will ultimately cause valid input to fail later on during the parse. Here is the central idea: Nongreedy parser subrules match the shortest sequence of tokens that preserves a successful parse for a valid input sentence.
+## Nongreedy Parser Subrules (Fuzzy Parsing)
 
-For example, here are the key rules that demonstrate how to pull integer constants out of an arbitrary Java file:
+In parser rules, nongreedy subrules and `.` enable **fuzzy parsing**—extracting specific constructs from a source file without specifying the entire language grammar. Unlike lexers, ANTLR parsers always make globally sound decisions: a nongreedy parser subrule consumes the shortest token sequence that still permits the remainder of the valid input to parse. *(Note: nongreedy parser decisions intentionally bypass static LL(1) lookahead in `AnalysisPipeline`.)*
 
-```
+Extracting `public static final int` declarations from a Java file:
+
+```antlr
 grammar FuzzyJava;
- 
-/** Match anything in between constant rule matches */
+
+/** Match anything between constant declarations */
 file : .*? (constant .*?)+ ;
- 
-/** Faster alternate version (Gets an ANTLR tool warning about
- * a subrule like .* in parser that you can ignore.)
- */
-altfile : (constant | .)* ; // match a constant or any token, 0-or-more times
 
-/** Match things like "public static final SIZE" followed by anything */
+/** Faster greedy alternative (emits warning(131): EXPECTED_NON_GREEDY_WILDCARD_BLOCK) */
+altfile : (constant | .)* ;
+
 constant
-    :   'public' 'static' 'final' 'int' Identifier
-        {System.out.println("constant: "+$Identifier.text);}
+    : 'public' 'static' 'final' 'int' Identifier
+      { System.out.println("constant: " + $Identifier.text); }
     ;
- 
-Identifier : [a-zA-Z_$] [a-zA-Z_$0-9]* ; // simplified
+
+Identifier : [a-zA-Z_$] [a-zA-Z_$0-9]* ;
+OTHER      : . -> skip ;
 ```
 
-The grammar contains a greatly simplified set of lexer rules from a real Java lexer; the whole file about 60 lines. The recognizer still needs to handle string and character constants as well as comments so it doesn’t get out of sync, trying to match a constant inside of the string for example. The only unusual lexer rule performs “match any character not matched by another lexer rule” functionality:
+*(A production fuzzy grammar should also match string/char literals and comments in the lexer so keywords inside strings or comments are not mistaken for declarations.)*
 
-```
-OTHER : . -> skip ;
-```
-
-This catchall lexer rule and the `.*?` subrule in the parser are the critical ingredients for fuzzy parsing.
-
-Here’s a sample file that we can run into the fuzzy parser:
+Given `C.java`:
 
 ```java
 import java.util.*;
@@ -146,9 +132,7 @@ public class C {
 }
 ```
 
-And here’s the build and test sequence:
-
-```bash
+```text
 $ antlr4 FuzzyJava.g4
 $ javac FuzzyJava*.java
 $ grun FuzzyJava file C.java
@@ -157,74 +141,67 @@ constant: B
 constant: C
 ```
 
-Notice that it totally ignores everything except for the `public static final int` declarations. This all happens with only two parser rules.
+### Island Grammars & Nested Constructs
 
-Now let's try matching some simple class defs w/o having to build parser rules for the junk inside.  Here want to catch just `A` and `B`:
+Matching top-level class skeletons while skipping unrecognized class-body tokens:
 
-```
+```java
 class A {
-        String name = "parrt";
+    String name = "parrt";
 }
 
 class B {
-        int x;   
-        int getDubX() {
-                return 2*x;
-        }
+    int x;
+    int getDubX() {
+        return 2 * x;
+    }
 }
 ```
 
-This grammar does it.
-
-```
+```antlr
 grammar Island;
-file : clazz* ;
-clazz : 'class' ID '{' ignore '}' ;
-ignore : (method|.)*? ;
+file   : clazz* ;
+clazz  : 'class' ID '{' ignore '}' ;
+ignore : (method | .)*? ;
 method : type ID '()' block ;
-type : 'int' | 'void' ;
-block : '{' (block | .)*? '}' ;
-ID : [a-zA-Z] [a-zA-Z0-9]* ;
-WS : [ \r\t\n]+ -> skip ;
-ANY : . ;
+type   : 'int' | 'void' ;
+block  : '{' (block | .)*? '}' ;
+ID     : [a-zA-Z] [a-zA-Z0-9]* ;
+WS     : [ \r\t\n]+ -> skip ;
+ANY    : . ;
 ```
 
-You get:
+<img src="images/nonnested-fuzzy.png" width="450" alt="Non-nested fuzzy parse tree">
 
-<img src=images/nonnested-fuzzy.png width=450>
+Adding `clazz` to `ignore` handles nested classes automatically, even with arbitrary unrecognized tokens inside:
 
-Now let's try some nested classes
-
-```
+```java
 class A {
-        String name = "parrt";
-        class Nested {
-            any filthy shite we want in here { }}}}}}
-        }
+    String name = "parrt";
+    class Nested {
+        any arbitrary text we want in here { }}}}}}
+    }
 }
 
 class B {
-        int x;   
-        int getDubX() {
-                return 2*x;
-        }
+    int x;
+    int getDubX() {
+        return 2 * x;
+    }
 }
-
 ```
 
-```
+```antlr
 grammar Island;
-file : clazz* ;
-clazz : 'class' ID '{' ignore '}' ;
-ignore : (method|clazz|.)*? ; // <- only change is to add clazz alt here
+file   : clazz* ;
+clazz  : 'class' ID '{' ignore '}' ;
+ignore : (method | clazz | .)*? ; // add clazz alternative for nested classes
 method : type ID '()' block ;
-type : 'int' | 'void' ;
-block : '{' (block | .)*? '}' ;
-ID : [a-zA-Z] [a-zA-Z0-9]* ;
-WS : [ \r\t\n]+ -> skip ;
-ANY : . ;
+type   : 'int' | 'void' ;
+block  : '{' (block | .)*? '}' ;
+ID     : [a-zA-Z] [a-zA-Z0-9]* ;
+WS     : [ \r\t\n]+ -> skip ;
+ANY    : . ;
 ```
 
-You get:
-
-<img src=images/nested-fuzzy.png width=600>
+<img src="images/nested-fuzzy.png" width="600" alt="Nested fuzzy parse tree">

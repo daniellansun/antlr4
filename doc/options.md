@@ -1,103 +1,129 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Options
 
-There are a number of options that you can specify at the grammar and rule element level. (There are currently no rule options.) These change how ANTLR generates code from your grammar. The general syntax is:
+ANTLR supports options at the **grammar**, **rule**, **block**, and **rule-element** levels to control code generation and prediction behavior. General option-block syntax is:
 
-```
-options { name1=value1; ... nameN=valueN; } // ANTLR not target language syntax
+```antlr
+options { name1=value1; ... nameN=valueN; } // ANTLR syntax, not target-language syntax
 ```
 
-where a value can be an identifier, a qualified identifier (for example, a.b.c), a string, a multi-line string in curly braces `{...}`, and an integer.
+Option values may be identifiers, qualified identifiers (such as `org.example.MyToken`), single-quoted strings, multi-line action blocks `{...}`, or integers.
+
+---
 
 ## Grammar Options
 
-All grammars can use the following options. In combined grammars, all options except language pertain only to the generated parser. Options may be set either within the grammar file using the options syntax (described above) or when invoking ANTLR on the command line, using the `-D` option. (see Section 15.9, [ANTLR Tool Command Line Options](tool-options.md).) The following examples demonstrate both mechanisms; note that `-D` overrides options within the grammar.
+Grammar options can be set inside the grammar file via `options { ... }` or overridden on the command line via `-D<option>=<value>` (see [ANTLR Tool Command-Line Options](tool-options.md#-doptionvalue)).
 
-* `superClass`. Set the superclass of the generated parser or lexer. For combined grammars, it sets the superclass of the parser.
-```
-$ cat Hi.g4
-grammar Hi;
-a : 'hi' ;
-$ antlr4 -DsuperClass=XX Hi.g4
-$ grep 'public class' HiParser.java
-public class HiParser extends XX {
-$ grep 'public class' HiLexer.java
-public class HiLexer extends Lexer {
-```
-* `language` Generate code in the indicated language, if ANTLR is able to do so. Otherwise, you will see an error message like this:
-```
-$ antlr4 -Dlanguage=C MyGrammar.g4
-error(31):  ANTLR cannot generate C code as of version 4.0
-```
-* `tokenVocab` ANTLR assigns token type numbers to the tokens as it encounters them in a file. To use different token type values, such as with a separate lexer, use this option to have ANTLR pull in the <fileextension>tokens</fileextension> file. ANTLR generates a <fileextension>tokens</fileextension> file from each grammar.
-```
-$ cat SomeLexer.g4
-lexer grammar SomeLexer;
-ID : [a-z]+ ;
-$ cat R.g4
-parser grammar R;
-options {tokenVocab=SomeLexer;}
-tokens {A,B,C} // normally, these would be token types 1, 2, 3
-a : ID ;
-$ antlr4 SomeLexer.g4
-$ cat SomeLexer.tokens 
-ID=1
-$ antlr4 R.g4
-$ cat R.tokens
-A=2
-B=3
-C=4
-ID=1
-```
-* `TokenLabelType` ANTLR normally uses type <class>Token</class> when it generates variables referencing tokens. If you have passed a <class>TokenFactory</class> to your parser and lexer so that they create custom tokens, you should set this option to your specific type. This ensures that the context objects know your type for fields and method return values.
-```
-$ cat T2.g4
-grammar T2;
-options {TokenLabelType=MyToken;}
-a : x=ID ;
-$ antlr4 T2.g4
-$ grep MyToken T2Parser.java
-    public MyToken x;
-```
-* `contextSuperClass`. Specify the super class of parse tree internal nodes. Default is `ParserRuleContext`. Should derive from ultimately `RuleContext` at minimum.
-Java target can use `contextSuperClass=org.antlr.v4.runtime.RuleContextWithAltNum` for convenience. It adds a backing field for `altNumber`, the alt matched for the associated rule node. 
+In a **combined grammar**, `superClass`, `TokenLabelType`, `abstract`, and `tokenVocab` apply only to the generated parser (not copied to the implicit lexer), whereas `language`, `contextSuperClass`, `accessLevel`, and `exportMacro` are forwarded to the implicit lexer as well.
+
+* **`superClass`** — Sets the superclass of the generated parser or lexer (parser only in combined grammars).
+  ```bash
+  $ cat Hi.g4
+  grammar Hi;
+  a : 'hi' ;
+  $ antlr4 -DsuperClass=XX Hi.g4
+  $ grep 'public class' HiParser.java
+  public class HiParser extends XX {
+  $ grep 'public class' HiLexer.java
+  public class HiLexer extends Lexer {
+  ```
+* **`language`** — Selects the target language (defaults to `Java`). This repository bundles `JavaTarget` (`Java`); other targets can be supplied on the classpath as `org.antlr.v4.codegen.target.<Language>Target` (see [targets.md](targets.md) and [creating-a-language-target.md](creating-a-language-target.md)). Specifying an unavailable target reports `error(31)`:
+  ```text
+  $ antlr4 -Dlanguage=C MyGrammar.g4
+  error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.22
+  ```
+* **`tokenVocab`** — Imports token type definitions from a `.tokens` file generated by a separate lexer grammar (ANTLR writes a `.tokens` file for every grammar):
+  ```antlr
+  // SomeLexer.g4
+  lexer grammar SomeLexer;
+  ID : [a-z]+ ;
+  ```
+  ```antlr
+  // R.g4
+  parser grammar R;
+  options { tokenVocab=SomeLexer; }
+  tokens { A, B, C } // assigned types 2, 3, 4 after ID=1
+  a : ID ;
+  ```
+* **`TokenLabelType`** — Specifies a custom token type (default: `Token`) for generated token fields and accessors when using a custom `TokenFactory`:
+  ```antlr
+  grammar T2;
+  options { TokenLabelType=MyToken; }
+  a : x=ID ; // generates `public MyToken x;`
+  ```
+* **`contextSuperClass`** — Sets the superclass of generated parse-tree context classes (default: `ParserRuleContext`; must ultimately derive from `RuleContext`). For Java, `contextSuperClass=org.antlr.v4.runtime.RuleContextWithAltNum` adds an `altNumber` field recording the matched outer alternative. *(Note: in this optimized fork, setting a custom `contextSuperClass` automatically disables fused deferred-swap optimization in `JavaOutputModelOptimizer` so custom `copyFrom` contracts remain intact.)*
+* **`abstract`** *(boolean, default `false`)* — When `true`, generates an `abstract` recognizer class (`public abstract class ...`), useful when abstract helper methods are declared inside `@members`. Not copied to the implicit lexer in combined grammars.
+* **`accessLevel` / `exportMacro`** — Accepted grammar options exposed to pluggable external code-generation targets (e.g., C#/C++ visibility or DLL export macros); unused by `JavaTarget`.
+
+> **Note on `caseInsensitive`:** Upstream ANTLR 4.10's `caseInsensitive` lexer/rule option is **not** implemented in this fork (using it emits warning `83`). See [Case-Insensitive Lexing](case-insensitive-lexing.md) for the supported techniques and performance trade-offs.
+
+---
 
 ## Rule Options
 
-There are currently no valid rule-level options, but the tool still supports the following syntax for future use:
+In this optimized fork, parser rules support the **`baseContext`** option:
 
+```antlr
+primitiveType
+    : annotation* numericType
+    | annotation* 'boolean'
+    ;
+
+unannPrimitiveType
+options { baseContext=primitiveType; }
+    : numericType
+    | 'boolean'
+    ;
 ```
-rulename
-options {...}
- 	: ...
- 	;
+
+* **`baseContext`** *(fork feature)* — Instructs a parser rule to reuse another rule's `ParserRuleContext` class rather than generating a distinct context subclass, avoiding duplicated visitor/listener logic across syntactic rule variants (validated by semantic errors `165`–`168`). See [optimized-fork.md](optimized-fork.md#base-context).
+
+---
+
+## Block Options
+
+Parser subrule blocks support the **`sll`** option:
+
+```antlr
+expr
+    : ( options { sll=true; } : ID | INT )
+    ;
 ```
 
-## Rule Element Options
+* **`sll`** *(boolean, parser blocks only)* — Forces SLL-only prediction (`DFA.isSllDecision()`) for that block's choice decision even when the parser runs in `PredictionMode.LL`. It applies to plain parenthesized choice blocks `( options { sll=true; } : ... )` and the inner multi-alternative choice body of `(...)*` / `(...)+` loops, not to optional `(...)?` blocks or loop entry/exit decisions. Lexer blocks currently have no block-level options.
 
-Token options have the form `T<name=value>` as we saw in Section 5.4, [Dealing with Precedence, Left Recursion, and Associativity](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference). The only token option is `assoc`, and it accepts values `left` and `right`. Here’s a sample grammar with a left-recursive expression rule that specifies a token option on the `^` exponent operator token:
+---
 
-```
+## Alternative and Rule-Element Options
+
+### Alternative Associativity (`<assoc=...>`)
+
+In left-recursive parser rules, operator associativity (`left` [default] or `right`) is specified as an **alternative option** at the start of the alternative (see [left-recursion.md](left-recursion.md)):
+
+```antlr
 grammar ExprLR;
- 	 
-expr : expr '^'<assoc=right> expr
- 	| expr '*' expr // match subexpressions joined with '*' operator
- 	| expr '+' expr // match subexpressions joined with '+' operator
- 	| INT // matches simple integer atom
- 	;
- 	 
-INT : '0'..'9'+ ;
-WS : [ \n]+ -> skip ;
+
+expr : <assoc=right> expr '^' expr
+     | expr '*' expr
+     | expr '+' expr
+     | INT
+     ;
+
+INT : [0-9]+ ;
+WS  : [ \t\r\n]+ -> skip ;
 ```
 
-Semantic predicates also accept an option, per [Catching failed semantic predicates](http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference). The only valid option is the `fail` option, which takes either a string literal in double-quotes or an action that evaluates to a string. The string literal or string result from the action should be the message to emit upon predicate failure.
+> **Note:** Placing `<assoc=right>` on an operator token (such as `expr '^'<assoc=right> expr`) is obsolete, emits **Warning `157`** (`UNRECOGNIZED_ASSOC_OPTION`), and is ignored.
 
-```
+### Semantic Predicate Failure Message (`<fail=...>`)
+
+Semantic predicates accept a **`fail`** element option supplying either a **single-quoted** ANTLR string literal (`{...}?<fail='custom message'>`) or a target-language action expression (`{...}?<fail={...}>`) that evaluates to a `String` message for `FailedPredicateException`:
+
+```antlr
 ints[int max]
- 	locals [int i=1]
- 	: INT ( ',' {$i++;} {$i<=$max}?<fail={"exceeded max "+$max}> INT )*
- 	;
+locals [int i=1]
+    : INT ( ',' {$i++;} {$i<=$max}?<fail={"exceeded max " + $max}> INT )*
+    ;
 ```
 
-The action can execute a function as well as compute a string when a predicate fails: `{...}?<fail={doSomethingAndReturnAString()}>`
+The action form may call any helper returning a `String`: `{...}?<fail={formatFailureMessage()}>`. See [predicates.md](predicates.md) for full details on semantic predicates and this fork's static predicate diagnostics (warnings `206` and `207`).

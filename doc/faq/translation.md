@@ -1,9 +1,22 @@
 # Translation
 
-## ASTs vs parse trees
+## ASTs vs. parse trees
 
-I used to do specialized AST (**abstract** syntax tree) nodes rather than (concrete) parse trees because I used to think more about compilation and generating bytecode/assembly code. When I started thinking more about translation, I started using parse trees. For v4, I realized that I did mostly translation.  I guess what I'm saying is that maybe parse trees are not as good as ASTs for generating bytecodes. Personally, I would rather see `(+ 3 4)` rather than `(expr 3 + 4)` for generating byte codes, but it's not the end of the world. (*Can someone fill this in?*)
+Specialized abstract syntax trees (ASTs) omit syntactic punctuation (representing `3 + 4` as `(+ 3 4)` rather than `(expr 3 + 4)`), which can be convenient when lowering directly to bytecode or machine code. Concrete parse trees, on the other hand, preserve the full source structure and token intervals automatically—ideal for source-to-source translation, linters, formatters, and IDEs—and make an easy, well-typed starting point for building a dedicated compiler AST or IR in a separate listener/visitor pass. See also [What if I need ASTs instead of parse trees?](parse-trees.md#what-if-i-need-asts-instead-of-parse-trees).
+
+In this optimized fork:
+
+* **`SmallChildList` and `LazyTerminalChildList`** drastically cut the memory cost of building an intermediate parse tree before lowering to a domain AST or IR (see [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling)).
+* **`options { baseContext=otherRule; }`** lets syntactic rule variants share a single `ParserRuleContext` class so translator/lowering logic does not duplicate context types.
+* **`parser.setBuildParseTree(false)`** remains available for streaming, action-driven translation where no tree is needed.
+
+---
 
 ## Decoupling input walking from output generation
 
-I suggest creating an intermediate model that represents your output. You walk the parse tree to collect information and create your model. Then, you could almost certainly automatically walk this internal model to generate output based upon stringtemplates that match the class names of the internal model. In other words, define a special `IFStatement` object that has all of the fields you want and then create them as you walk the parse tree. This decoupling of the input from the output is very powerful. Just because we have a parse tree listener doesn't mean that the parse tree itself is necessarily the best data structure to hold all information necessary to generate code. Imagine a situation where the output is the exact reverse of the input. In that case, you really want to walk the input just to collect data. Generating output should be driven by the internal model not the way it was represented in the input.
+Rather than emitting target output directly from grammar actions, walk the parse tree with a [listener or visitor](../listeners.md) (optionally attaching node annotations with `ParseTreeProperty<T>`) to construct an intermediate output model, and then render that model with a template engine such as [StringTemplate](https://www.stringtemplate.org/).
+
+Decoupling input traversal from output generation is especially valuable when the target format reorders information relative to the input (for example, emitting forward declarations before bodies).
+
+* **Interpreter-based translation:** When using `ParserInterpreter` or `MSLLParserInterpreter`, [`PureSemanticSpec<V>`](../interpreters.md#post-parse-evaluation-with-puresemanticspecv) lets you reduce parse trees bottom-up into your internal model post-parse without generating listener classes.
+* **Source-to-source rewriting (`TokenStreamRewriter`):** Keep whitespace and comments via `-> channel(HIDDEN)` and keep `CommonTokenStream.setDiscardOffChannelTokens(false)` (the default) so formatting tokens remain intact for rewriting.

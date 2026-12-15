@@ -1,488 +1,136 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # Cutting an ANTLR Release
 
-## Github
+This runbook documents the release process for **`daniellansun/antlr4`** (branch `opt`, Maven group **`me.sunlan`**, **Java 8+**). Published artifacts live on Maven Central under [`me.sunlan`](https://central.sonatype.com/artifact/me.sunlan/antlr4) (`https://repo1.maven.org/maven2/me/sunlan/`).
 
-Create a pre-release or full release at github; [Example 4.5-rc-1](https://github.com/antlr/antlr4/releases/tag/4.5-rc-1).
+> **Note on OSSRH retirement:** Legacy `oss.sonatype.org` was shut down on 2025-06-30. Root `pom.xml` deploys via `nexus-staging-maven-plugin:1.6.13` to the Central Publisher Portal OSSRH Staging API (`https://ossrh-staging-api.central.sonatype.com`) with `<autoReleaseAfterClose>true</autoReleaseAfterClose>`.
 
-### Delete existing release tag
+---
 
-Wack any existing tag as mvn will create one and it fails if already there.
+## 1. Pre-Release Verification
 
-```
-$ git tag -d 4.9
-$ git push origin :refs/tags/4.9
-$ git push upstream :refs/tags/4.9
-```
-
-### Create release candidate tag
+Before bumping the version on `opt`, verify every quality gate on **JDK 8** (bytecode classfile major **`52` / `0x34`**):
 
 ```bash
-$ git tag -a 4.9-rc1 -m 'heading towards 4.9'
-$ git push origin 4.9-rc1
-$ git push upstream 4.9-rc1
+# Run full unit test suite with JaCoCo coverage (matching CI)
+MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
+  -DENABLE_JACOCO=true \
+  -Dantlr.testinprocess=true \
+  -Djava.awt.headless=true \
+  -DJDK_SOURCE_ROOT=../runtime/Java/src \
+  -Dperformance.package=
+
+# Verify clean packaging, shaded HPPC gate (verify-shaded-hppc), and Javadoc generation
+mvn clean install -DskipTests -Dgpg.skip=true
+# Note: root pom.xml configures maven-javadoc-plugin:2.10.4 with failOnError=false and -Xdoclint:none;
+# pass -Dmaven.javadoc.failOnError=true to fail the build on Javadoc errors.
+mvn -pl runtime/Java,tool javadoc:javadoc -Dmaven.javadoc.failOnError=true
 ```
 
-## Update submodules
+Confirm:
+* Zero test failures/errors across all modules (`runtime/Java`, `tool`, `antlr4-maven-plugin`, `perf-testsuite`).
+* `TestHppcApiBoundary` and `verify-shaded-hppc` pass with zero HPPC leakage on `public`/`protected` APIs.
+* Compiled `.class` files carry major version `52` (`0x34`, Java 8).
+* Downstream compatibility tests (such as `daniellansun/groovy-parser` on OpenJDK 8 and `apache/groovy` on OpenJDK 25) pass against the locally installed artifacts.
 
-Make sure you tell git to pull in the submodule (for every clone you do of antlr4):
+---
+
+## 2. Bump Version, Prepare Release Notes, and Commit
+
+This repository stores the project version exclusively in its **8 Maven `pom.xml` files** (`Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin`; there are no separate `RuntimeMetaData.java` or non-Java runtime version files in this repository):
+
+1. `pom.xml` (`<version>`)
+2. `runtime/JavaAnnotations/pom.xml` (`<parent><version>`)
+3. `runtime/Java/pom.xml` (`<parent><version>`)
+4. `tool/pom.xml` (`<parent><version>`)
+5. `antlr4-maven-plugin/pom.xml` (`<parent><version>`)
+6. `antlr4-testgen-maven-plugin/pom.xml` (`<parent><version>`)
+7. `runtime-testsuite/pom.xml` (`<parent><version>`)
+8. `perf-testsuite/pom.xml` (`<parent><version>`)
+
+Update `<version>` in the root `pom.xml` and `<parent><version>` in all 7 submodules, add `doc/release-notes/<version>.md`, and synchronize version references in `README.md` and `doc/`.
+
+Bootstrap-install the bumped version locally once to confirm clean self-resolution, then commit the release preparation on `opt` before deploying:
 
 ```bash
-git submodule init
+export MAVEN_OPTS="-Xmx1g"
+mvn install -N -Dgpg.skip=true
+mvn clean install -pl runtime-testsuite,antlr4-testgen-maven-plugin -DskipTests -Dgpg.skip=true
+mvn clean install -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin -DskipTests -Dgpg.skip=true
+mvn clean install -pl perf-testsuite -DskipTests -Dgpg.skip=true
+git commit -m "release <version>"
 ```
 
-Also bump version to 4.9 in `runtime/PHP/src/RuntimeMetaData.php`.
+---
 
-Update the runtime submodules by running the following command:
+## 3. Configure `~/.m2/settings.xml` and GPG
 
-```bash
-git submodule update --recursive
-git submodule update --remote --merge # might only need this last one but do both
-```
-
-Make sure these changes go back to antlr4 repo:
-
-```bash
-git add runtime/PHP
-git commit -m "Update PHP Runtime to latest version"
-```
-
-## Bump version
-
-Edit the repository looking for 4.5 or whatever and update it. Bump version in the following files:
-
- * runtime/Java/src/org/antlr/v4/runtime/RuntimeMetaData.java
- * runtime/Python2/setup.py
- * runtime/Python2/src/antlr4/Recognizer.py
- * runtime/Python3/setup.py
- * runtime/Python3/src/antlr4/Recognizer.py
- * runtime/CSharp/runtime/CSharp/Antlr4.Runtime/Properties/AssemblyInfo.cs
- * runtime/CSharp/runtime/CSharp/Antlr4.Runtime/Antlr4.Runtime.dotnet.csproj
- * runtime/PHP/src/RuntimeMetaData.php
- * runtime/JavaScript/package.json
- * runtime/JavaScript/src/antlr4/Recognizer.js
- * runtime/Cpp/VERSION
- * runtime/Cpp/runtime/src/RuntimeMetaData.cpp
- * runtime/Cpp/cmake/ExternalAntlr4Cpp.cmake
- * runtime/Cpp/demo/generate.cmd
- * runtime/Go/antlr/recognizer.go
- * runtime/Swift/Antlr4/org/antlr/v4/runtime/RuntimeMetaData.swift
- * runtime/Dart/lib/src/runtime_meta_data.dart
- * runtime/Dart/pubspec.yaml
- * tool/src/org/antlr/v4/codegen/target/GoTarget.java
- * tool/src/org/antlr/v4/codegen/target/CppTarget.java
- * tool/src/org/antlr/v4/codegen/target/CSharpTarget.java
- * tool/src/org/antlr/v4/codegen/target/JavaScriptTarget.java
- * tool/src/org/antlr/v4/codegen/target/Python2Target.java
- * tool/src/org/antlr/v4/codegen/target/Python3Target.java
- * tool/src/org/antlr/v4/codegen/target/SwiftTarget.java
- * tool/src/org/antlr/v4/codegen/Target.java
- * tool/resources/org/antlr/v4/tool/templates/codegen/Swift/Swift.stg
- 
-Here is a simple script to display any line from the critical files with, say, `4.5` in it:
-
-```bash
-find tool runtime -type f -exec grep -l '4\.6' {} \;
-```
-
-Commit to repository.
-
-## Building
-
-ugh. apparently you have to `mvn install` and then `mvn compile` or some such or subdir pom.xml's won't see the latest runtime build.
-
-## Maven Repository Settings
-
-First, make sure you have maven set up to communicate with staging servers etc...  Create file `~/.m2/settings.xml` with appropriate username/password for staging server and gpg.keyname/passphrase for signing. Make sure it has strict visibility privileges to just you. On unix, it looks like:
-
-```bash
-beast:~/.m2 $ ls -l settings.xml 
--rw-------  1 parrt  staff  914 Jul 15 14:42 settings.xml
-```
-
-Here is the file template
+Ensure `~/.m2/settings.xml` (mode `0600`) has Central Publisher Portal user-token credentials for `sonatype-nexus-staging` and `sonatype-nexus-snapshots`, plus GPG signing configuration (`maven-gpg-plugin:3.0.1` runs automatically during `verify` with `--pinentry-mode loopback`):
 
 ```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!--
-  User-specific configuration for maven. Includes things that should not
-  be distributed with the pom.xml file, such as developer identity, along with
-  local settings, like proxy information.
--->
 <settings>
-   <servers>
-        <server>
-          <id>sonatype-nexus-staging</id>
-          <username>sonatype-username</username>
-          <password>XXX</password>
-        </server>
-        <server>
-          <id>sonatype-nexus-snapshots</id>
-          <username>sonatype-username</username>
-          <password>XXX</password>
-        </server>
-   </servers>
-    <profiles>
-            <profile>
-              <activation>
-                    <activeByDefault>false</activeByDefault>
-              </activation>
-              <properties>
-                    <gpg.keyname>UUU</gpg.keyname>
-                    <gpg.passphrase>XXX</gpg.passphrase>
-              </properties>
-            </profile>
-    </profiles>
+  <servers>
+    <server>
+      <id>sonatype-nexus-staging</id>
+      <username>CENTRAL_PORTAL_TOKEN_USERNAME</username>
+      <password>CENTRAL_PORTAL_TOKEN_PASSWORD</password>
+    </server>
+    <server>
+      <id>sonatype-nexus-snapshots</id>
+      <username>CENTRAL_PORTAL_TOKEN_USERNAME</username>
+      <password>CENTRAL_PORTAL_TOKEN_PASSWORD</password>
+    </server>
+  </servers>
+  <profiles>
+    <profile>
+      <id>gpg</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
+      <properties>
+        <gpg.keyname>YOUR_KEY_ID</gpg.keyname>
+      </properties>
+    </profile>
+  </profiles>
 </settings>
 ```
 
-## Maven deploy snapshot
-
-The goal is to get a snapshot, such as `4.9-SNAPSHOT`, to the staging server: [antlr4 tool](https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4) and [antlr4 java runtime](https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-runtime).
-
-Do this:
-
-```bash
-$ mvn deploy -DskipTests
-...
-[INFO] --- maven-deploy-plugin:2.7:deploy (default-deploy) @ antlr4-tool-testsuite ---
-Downloading: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/maven-metadata.xml
-Uploading: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/antlr4-tool-testsuite-4.9-20161211.173752-1.jar
-Uploaded: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/antlr4-tool-testsuite-4.9-20161211.173752-1.jar (3 KB at 3.4 KB/sec)
-Uploading: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/antlr4-tool-testsuite-4.9-20161211.173752-1.pom
-Uploaded: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/antlr4-tool-testsuite-4.9-20161211.173752-1.pom (3 KB at 6.5 KB/sec)
-Downloading: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/maven-metadata.xml
-Downloaded: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/maven-metadata.xml (371 B at 1.4 KB/sec)
-Uploading: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/maven-metadata.xml
-Uploaded: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/4.9-SNAPSHOT/maven-metadata.xml (774 B at 1.8 KB/sec)
-Uploading: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/maven-metadata.xml
-Uploaded: https://oss.sonatype.org/content/repositories/snapshots/org/antlr/antlr4-tool-testsuite/maven-metadata.xml (388 B at 0.9 KB/sec)
-[INFO] ------------------------------------------------------------------------
-[INFO] Reactor Summary:
-[INFO] 
-[INFO] ANTLR 4 ............................................ SUCCESS [  4.073 s]
-[INFO] ANTLR 4 Runtime .................................... SUCCESS [ 13.828 s]
-[INFO] ANTLR 4 Tool ....................................... SUCCESS [ 14.032 s]
-[INFO] ANTLR 4 Maven plugin ............................... SUCCESS [  6.547 s]
-[INFO] ANTLR 4 Runtime Test Annotations ................... SUCCESS [  2.519 s]
-[INFO] ANTLR 4 Runtime Test Processors .................... SUCCESS [  2.385 s]
-[INFO] ANTLR 4 Runtime Tests (2nd generation) ............. SUCCESS [ 15.276 s]
-[INFO] ANTLR 4 Tool Tests ................................. SUCCESS [  2.233 s]
-[INFO] ------------------------------------------------------------------------
-[INFO] BUILD SUCCESS
-[INFO] ------------------------------------------------------------------------
-[INFO] Total time: 01:01 min
-[INFO] Finished at: 2016-12-11T09:37:54-08:00
-[INFO] Final Memory: 44M/470M
-[INFO] ------------------------------------------------------------------------
-```
-
-## Maven release
-
-The maven deploy lifecycle phased deploys the artifacts and the poms for the ANTLR project to the [sonatype remote staging server](https://oss.sonatype.org/content/repositories/snapshots/).
-
-```bash
-export JAVA_HOME=`/usr/libexec/java_home -v 1.7`; mvn deploy -DskipTests
-```
-
-With JDK 1.7 (not 6 or 8), do this:
-
-```bash
-export JAVA_HOME=`/usr/libexec/java_home -v 1.7`; mvn release:prepare -Darguments="-DskipTests"
-```
-
-Hm...per https://github.com/keybase/keybase-issues/issues/1712 we need this to make gpg work:
+On Linux/macOS terminals, export `GPG_TTY` before deploying:
 
 ```bash
 export GPG_TTY=$(tty)
 ```
 
-Side note to set jdk 1.7 on os x:
+---
+
+## 4. Deploy to Maven Central (`release.sh` / `release.bat`)
+
+Run the repository release script from the root directory on JDK 8:
+
+* **Linux / macOS:** `./release.sh`
+* **Windows:** `release.bat`
+
+Both scripts execute:
 
 ```bash
-alias java="`/usr/libexec/java_home -v 1.7`/bin/java"
-alias javac="`/usr/libexec/java_home -v 1.7`/bin/javac"
-alias javadoc="`/usr/libexec/java_home -v 1.7`/bin/javadoc"
-alias jar="`/usr/libexec/java_home -v 1.7`/bin/jar"
-export JAVA_HOME=`/usr/libexec/java_home -v 1.7`
+mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.enabled=false
 ```
 
-But I think just this on front of mvn works:
-
-```
-export JAVA_HOME=`/usr/libexec/java_home -v 1.7`; mvn ...
-```
-
-You should see 0x33 in generated .class files after 0xCAFEBABE; see [Java SE 7 = 51 (0x33 hex)](https://en.wikipedia.org/wiki/Java_class_file):
-
-```bash
-beast:/tmp/org/antlr/v4 $ od -h Tool.class |head -1
-0000000      feca    beba    0000    3300    fa04    0207    0ab8    0100
-```
-
-It will start out by asking you the version number:
-
-```
-...
-What is the release version for "ANTLR 4"? (org.antlr:antlr4-master) 4.9: : 4.9
-What is the release version for "ANTLR 4 Runtime"? (org.antlr:antlr4-runtime) 4.9: : 
-What is the release version for "ANTLR 4 Tool"? (org.antlr:antlr4) 4.9: : 
-What is the release version for "ANTLR 4 Maven plugin"? (org.antlr:antlr4-maven-plugin) 4.9: : 
-What is the release version for "ANTLR 4 Runtime Test Generator"? (org.antlr:antlr4-runtime-testsuite) 4.9: : 
-What is the release version for "ANTLR 4 Tool Tests"? (org.antlr:antlr4-tool-testsuite) 4.9: : 
-What is SCM release tag or label for "ANTLR 4"? (org.antlr:antlr4-master) antlr4-master-4.9: : 4.9
-What is the new development version for "ANTLR 4"? (org.antlr:antlr4-master) 4.9.1-SNAPSHOT:
-...
-```
-
-Maven will go through your pom.xml files to update versions from 4.9-SNAPSHOT to 4.9 for release and then to 4.9.1-SNAPSHOT after release, which is done with:
-
-```bash
-mvn release:perform -Darguments="-DskipTests"
-```
-
-Maven will use git to push pom.xml changes.
-
-Now, go here:
-
-&nbsp;&nbsp;&nbsp;&nbsp;[https://oss.sonatype.org/#welcome](https://oss.sonatype.org/#welcome)
-
-and on the left click "Staging Repositories". You click the staging repo and close it, then you refresh, click it and release it. It's done when you see it here:
-
-&nbsp;&nbsp;&nbsp;&nbsp;[https://oss.sonatype.org/service/local/repositories/releases/content/org/antlr/antlr4-runtime/4.9-1/antlr4-runtime-4.9-1.jar](https://oss.sonatype.org/service/local/repositories/releases/content/org/antlr/antlr4-runtime/4.9-1/antlr4-runtime-4.9-1.jar)
-
-All releases should be here: https://repo1.maven.org/maven2/org/antlr/antlr4-runtime/
-
-Copy the jars to antlr.org site and update download/index.html
-
-```bash
-cp ~/.m2/repository/org/antlr/antlr4-runtime/4.9/antlr4-runtime-4.9.jar ~/antlr/sites/website-antlr4/download/antlr-runtime-4.9.jar
-cp ~/.m2/repository/org/antlr/antlr4/4.9/antlr4-4.9-complete.jar ~/antlr/sites/website-antlr4/download/antlr-4.9-complete.jar
-cd ~/antlr/sites/website-antlr4/download
-git add antlr-4.9-complete.jar
-git add antlr-runtime-4.9.jar 
-```
-
-Update on site:
-
-*   download.html
-*   index.html
-*   api/index.html
-*   download/index.html
-*   scripts/topnav.js
-
-```
-git commit -a -m 'add 4.9 jars'
-git push origin gh-pages
-```
-
-## Deploying Targets
-
-### JavaScript
-
-```bash
-cd runtime/JavaScript
-# git add, commit, push
-```
-
-**Push to npm**
-
-```bash
-cd runtime/JavaScript
-npm login
-npm publish antlr4
-```
-
-Move target to website
-
-```bash
-npm run build
-cp /dist/antlr4.js ~/antlr/sites/website-antlr4/download
-```
-
-### CSharp
-
-Now we have [appveyor create artifact](https://ci.appveyor.com/project/parrt/antlr4/build/artifacts). Go to [nuget](https://www.nuget.org/packages/manage/upload) to upload the `.nupkg`.
-
-### Publishing to Nuget from Windows
-
-**Install the pre-requisites**
-
-Of course you need Mono and `nuget` to be installed. On mac:
-
-- .NET build tools - can be loaded from [here](https://www.visualstudio.com/downloads/)
-- nuget - download [nuget.exe](https://www.nuget.org/downloads)
-- dotnet - follow [the instructions here](https://www.microsoft.com/net/core)
-
-Alternatively, you can install Visual Studio 2017 and make sure to check boxes with .NET Core SDK.
-
-You also need to enable .NET Framework 3.5 support in Windows "Programs and Features".
-
-If everything is ok, the following command will restore nuget packages, build Antlr for .NET Standard and .NET 3.5 and create nuget package:
-
-```PS
-msbuild /target:restore /target:rebuild /target:pack /property:Configuration=Release .\Antlr4.dotnet.sln /verbosity:minimal
-```
-
-This should display something like this: 
-
-**Creating and packaging the assembly**
-
-```
-Microsoft (R) Build Engine version 15.4.8.50001 for .NET Framework
-Copyright (C) Microsoft Corporation. All rights reserved.
-
-  Restoring packages for C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\Antlr4.Runtime.dotnet.csproj...
-  Generating MSBuild file C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\obj\Antlr4.Runtime.dotnet.csproj.nuget.g.props.
-  Generating MSBuild file C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\obj\Antlr4.Runtime.dotnet.csproj.nuget.g.targets.
-  Restore completed in 427.62 ms for C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\Antlr4.Runtime.dotnet.csproj.
-  Antlr4.Runtime.dotnet -> C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\lib\Release\netstandard1.3\Antlr4.Runtime.Standard.dll
-  Antlr4.Runtime.dotnet -> C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\lib\Release\net35\Antlr4.Runtime.Standard.dll
-  Successfully created package 'C:\Code\antlr4-fork\runtime\CSharp\runtime\CSharp\Antlr4.Runtime\lib\Release\Antlr4.Runtime.Standard.4.9.2.nupkg'.
-```
-
-**Publishing to NuGet**
-
-You need to be a NuGet owner for "ANTLR 4 Standard Runtime"
-As a registered NuGet user, you can then manually upload the package here: [https://www.nuget.org/packages/manage/upload](https://www.nuget.org/packages/manage/upload)
-
-Alternately, you can publish from the cmd line. You need to get your NuGet key from [https://www.nuget.org/account#](https://www.nuget.org/account#) and then from the cmd line, you can then type:
-
-```cmd
-nuget push Antlr4.Runtime.Standard.<version>.nupkg <your-key> -Source https://www.nuget.org/api/v2/package
-```
-
-Nuget packages are also accessible as artifacts of [AppVeyor builds](https://ci.appveyor.com/project/parrt/antlr4/build/artifacts). 
-
-### Python
-
-The Python targets get deployed with `setup.py`. First, set up `~/.pypirc` with tight privileges:
-
-```bash
-beast:~ $ ls -l ~/.pypirc
--rw-------  1 parrt  staff  267 Jul 15 17:02 /Users/parrt/.pypirc
-```
-
-```
-[distutils] # this tells distutils what package indexes you can push to
-index-servers =
-    pypi
-    pypitest
-
-[pypi]
-username: parrt
-password: xxx
-
-[pypitest]
-username: parrt
-password: xxx
-```
-
-Then run the usual python set up stuff:
-
-```bash
-cd ~/antlr/code/antlr4/runtime/Python2
-# assume you have ~/.pypirc set up
-python2 setup.py sdist upload
-```
-
-and do again for Python 3 target
-
-```bash
-cd ~/antlr/code/antlr4/runtime/Python3
-# assume you have ~/.pypirc set up
-python3 setup.py sdist upload
-```
-
-There are links to the artifacts in [download.html](http://www.antlr.org/download.html) already.
-
-### C++
-
-The C++ target is the most complex one, because it addresses multiple platforms, which require individual handling. We have 4 scenarios to cover:
-
-* **Windows**: static and dynamic libraries for the VC++ runtime 2017 or 2019 (corresponding to Visual Studio 2017 or 2019) + header files. All that in 32 and 64bit, debug + release.
-* **MacOS**: static and dynamic release libraries + header files.
-* **iOS**: no prebuilt binaries, but just a zip of the source, including the XCode project to build everything from source.
-* **Linux**: no prebuilt binaries, but just a zip of the source code, including the cmake file to build everything from source there.
-
-In theory we could also create a library for iOS, but that requires to sign it, which depends on an active iOS developer account. So we leave this up to the ANTLR user to build the iOS lib, like we do for Linux builds.
-
-For each platform there's a deployment script which generates zip archives and copies them to the target folder. The Windows deployment script must be run on a machine with VS 2013 + VS 2015 installed. The Mac script must be run on a machine with XCode 7+ installed. The source script can be executed on any Linux or Mac box.
-
-On a Mac (with XCode 7+ installed):
-
-```bash
-cd runtime/Cpp
-./deploy-macos.sh
-cp antlr4-cpp-runtime-macos.zip ~/antlr/sites/website-antlr4/download/antlr4-cpp-runtime-4.9-macos.zip
-```
-
-On any Mac or Linux machine:
-
-```bash
-cd runtime/Cpp
-./deploy-source.sh
-cp antlr4-cpp-runtime-source.zip ~/antlr/sites/website-antlr4/download/antlr4-cpp-runtime-4.9-source.zip
-```
-
-On a Windows machine the build scripts checks if VS 2017 and/or VS 2019 are installed and builds binaries for each, if found. This script requires 7z to be installed (http://7-zip.org then do `set PATH=%PATH%;C:\Program Files\7-Zip\` from DOS not powershell).
-
-```bash
-cd runtime/Cpp
-deploy-windows.cmd Community
-cp antlr4-cpp-runtime-vs2019.zip ~/antlr/sites/website-antlr4/download/antlr4-cpp-runtime-4.9-vs2019.zip
-```
-
-Move target to website (**_rename to a specific ANTLR version first if needed_**):
-
-```bash
-pushd ~/antlr/sites/website-antlr4/download
-# vi index.html
-git add antlr4cpp-runtime-4.9-macos.zip
-git add antlr4cpp-runtime-4.9-windows.zip
-git add antlr4cpp-runtime-4.9-source.zip
-git commit -a -m 'update C++ runtime'
-git push origin gh-pages
-popd
-```
-
-### Dart
-
-Push to pub.dev
-
-```bash
-cd runtime/Dart
-pub publish
-```
-
-It will warn that no change log found for the new version.
-If there are changes relevant to dart in this release, edit [CHANGELOG.md](https://github.com/antlr/antlr4/blob/master/runtime/Dart/CHANGELOG.md) to describe the changes.
-Otherwise enter `N` to ignore the warning.
-
-## Update javadoc for runtime and tool
-
-First, gen javadoc:
-
-```bash
-$ cd antlr4
-$ mvn -DskipTests javadoc:jar install
-```
-
-Then copy to website:
-
-```bash
-cd ~/antlr/sites/website-antlr4/api
-git checkout gh-pages
-git pull origin gh-pages
-cd Java
-jar xvf ~/.m2/repository/org/antlr/antlr4-runtime/4.9/antlr4-runtime-4.9-javadoc.jar
-cd ../JavaTool
-jar xvf ~/.m2/repository/org/antlr/antlr4/4.9/antlr4-4.9-javadoc.jar
-git commit -a -m 'freshen api doc'
-git push origin gh-pages
-```
-
-## Update Intellij plug-in
-
-Rebuild antlr plugin with new antlr jar.
+* `-Dmaven.build.cache.enabled=false` guarantees freshly built, cleanly signed release artifacts.
+* `-Dmaven.test.skip=true` skips test compilation and `-tests.jar` creation; standard `.jar`, `-sources.jar`, `-javadoc.jar`, and `.pom` artifacts (plus `.asc` signatures) are published.
+* Because `release.sh` / `release.bat` do **not** activate `-Psonatype-oss-release`, no `:complete` classifier uber-JARs are built or uploaded to Maven Central.
+* `nexus-staging-maven-plugin` automatically closes and releases the staging repository (`<autoReleaseAfterClose>true</autoReleaseAfterClose>`).
+* *(Warning: avoid `mvn release:prepare` / `mvn release:perform` or activating `-Psonatype-oss-release` without first auditing that legacy profile in `pom.xml`, `tool/pom.xml`, and `runtime/Java/pom.xml`—it still references `${env.JAVA6_HOME}/lib/rt.jar`, Graphviz `dot`, stale `org.antlr:*` `dependencySourceInclude` filters, and `<tagNameFormat>@{project.version}-opt</tagNameFormat>`.)*
+
+---
+
+## 5. Tag & Publish GitHub Release
+
+1. Create an annotated git tag on the release commit (e.g., `4.13.2.22`) and push both `opt` and the tag:
+   ```bash
+   git tag -a 4.13.2.22 -m "Release 4.13.2.22"
+   git push origin opt 4.13.2.22
+   ```
+2. Verify the published artifacts on [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4) and `https://repo1.maven.org/maven2/me/sunlan/`.
+3. Publish the corresponding GitHub Release at [`daniellansun/antlr4/releases`](https://github.com/daniellansun/antlr4/releases) using the contents of `doc/release-notes/<version>.md`.
+
+*(For independent non-Java optimized targets such as C# or TypeScript, follow each target repository's own release process; see [targets.md](targets.md).)*

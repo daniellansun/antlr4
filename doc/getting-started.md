@@ -1,100 +1,87 @@
-:warning: The information on this page has not been updated for this optimized fork.
+# Getting Started with ANTLR 4
 
-# Getting Started with ANTLR v4
+Welcome to **ANTLR 4 (Optimized Fork)** (`daniellansun/antlr4`, Maven group `me.sunlan`, release **`4.13.2.22`**, **Java 8+**). For background on ANTLR 4's ALL(\*) parsing algorithm and why ANTLR 4 differs from ANTLR 3, see [Why do we need ANTLR 4?](faq/general.md#why-do-we-need-antlr-4), the [preface of *The Definitive ANTLR 4 Reference*](https://media.pragprog.com/titles/tpantlr2/preface.pdf), and [Optimized Fork Technical Reference](optimized-fork.md).
 
-Hi and welcome to the version 4 release of ANTLR! It's named after the fearless hero of the [Crazy Nasty-Ass Honey Badger](http://www.youtube.com/watch?v=4r7wHMg5Yjg) since ANTLR v4 takes whatever you give it--it just doesn't give a crap! See [Why do we need ANTLR v4?](faq/general.md) and the [preface of the ANTLR v4 book](http://media.pragprog.com/titles/tpantlr2/preface.pdf).
+---
 
 ## Installation
 
-ANTLR is really two things: a tool that translates your grammar to a parser/lexer in Java (or other target language) and the runtime needed by the generated parsers/lexers. Even if you are using the ANTLR Intellij plug-in or ANTLRWorks to run the ANTLR tool, the generated code will still need the runtime library. 
+ANTLR consists of two main pieces:
 
-The first thing you should do is probably download and install a development tool plug-in. Even if you only use such tools for editing, they are great. Then, follow the instructions below to get the runtime environment available to your system to run generated parsers/lexers.  In what follows, I talk about antlr-4.9-complete.jar, which has the tool and the runtime and any other support libraries (e.g., ANTLR v4 is written in v3).
+1. **The ANTLR Tool (`me.sunlan:antlr4`):** compiles `.g4` grammars into Java lexer/parser source files and provides `org.antlr.v4.gui.TestRig` (`grun`) for interactive testing.
+2. **The Runtime Library (`me.sunlan:antlr4-runtime`):** required at compile time and runtime by generated recognizers. In this fork, internal HPPC collections are minimized and shaded inside `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc`, so the runtime JAR is self-contained with zero transitive HPPC dependency.
 
-If you are going to integrate ANTLR into your existing build system using mvn, ant, or want to get ANTLR into your IDE such as eclipse or intellij, see [Integrating ANTLR into Development Systems](https://github.com/antlr/antlr4/blob/master/doc/IDEs.md).
+For Maven, Gradle, and IDE setup (IntelliJ IDEA, Eclipse, NetBeans), see [Java Target, Maven, and Gradle Guide](java-target.md) and [Integrating ANTLR into IDEs and Build Systems](IDEs.md).
 
-### UNIX
+### Recommended: Maven or Gradle
 
-0. Install Java (version 1.7 or higher)
-1. Download
-```
-$ cd /usr/local/lib
-$ curl -O https://www.antlr.org/download/antlr-4.9-complete.jar
-```
-Or just download in browser from website:
-    [https://www.antlr.org/download.html](https://www.antlr.org/download.html)
-and put it somewhere rational like `/usr/local/lib`.
+Most JVM projects consume ANTLR 4 directly from Maven Central (`me.sunlan`, Java 8+):
 
-2. Add `antlr-4.9-complete.jar` to your `CLASSPATH`:
-```
-$ export CLASSPATH=".:/usr/local/lib/antlr-4.9-complete.jar:$CLASSPATH"
-```
-It's also a good idea to put this in your `.bash_profile` or whatever your startup script is.
+* **Maven:** add `me.sunlan:antlr4-runtime:4.13.2.22` as a dependency and `me.sunlan:antlr4-maven-plugin:4.13.2.22` under `<build><plugins>` (see [README.md](../README.md#maven) or [java-target.md](java-target.md#maven)).
+* **Gradle:** apply the `antlr` plugin and declare `antlr "me.sunlan:antlr4:4.13.2.22"` (see [java-target.md](java-target.md#gradle)).
 
-3. Create aliases for the ANTLR Tool, and `TestRig`.
-```
-$ alias antlr4='java -Xmx500M -cp "/usr/local/lib/antlr-4.9-complete.jar:$CLASSPATH" org.antlr.v4.Tool'
-$ alias grun='java -Xmx500M -cp "/usr/local/lib/antlr-4.9-complete.jar:$CLASSPATH" org.antlr.v4.gui.TestRig'
-```
+### Command-Line Setup (`org.antlr.v4.Tool` and `TestRig`)
 
-### WINDOWS
+Maven Central publishes `me.sunlan:antlr4:4.13.2.22` as a standard modular JAR (no `:complete` uber-JAR is published). To run `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig` directly from the shell, place `antlr4-4.13.2.22.jar` and its Maven dependencies (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`) in a local library directory—for example, using Maven's `dependency:copy-dependencies` against a minimal POM declaring `me.sunlan:antlr4:4.13.2.22`—or invoke them via `mvn exec:java`.
 
-(*Thanks to Graham Wideman*)
+#### Linux / macOS (Unix)
 
-0. Install Java (version 1.7 or higher)
-1. Download antlr-4.9-complete.jar (or whatever version) from [https://www.antlr.org/download/](https://www.antlr.org/download/)
-Save to your directory for 3rd party Java libraries, say `C:\Javalib`
-2. Add `antlr-4.9-complete.jar` to CLASSPATH, either:
-  * Permanently: Using System Properties dialog > Environment variables > Create or append to `CLASSPATH` variable
-  * Temporarily, at command line:
-```
-SET CLASSPATH=.;C:\Javalib\antlr-4.9-complete.jar;%CLASSPATH%
-```
-3. Create short convenient commands for the ANTLR Tool, and TestRig, using batch files or doskey commands:
-  * Batch files (in directory in system PATH) antlr4.bat and grun.bat
-```
-java org.antlr.v4.Tool %*
-```
-```
-@ECHO OFF
-SET TEST_CURRENT_DIR=%CLASSPATH:.;=%
-if "%TEST_CURRENT_DIR%" == "%CLASSPATH%" ( SET CLASSPATH=.;%CLASSPATH% )
-@ECHO ON
-java org.antlr.v4.gui.TestRig %*
-```
-  * Or, use doskey commands:
-```
-doskey antlr4=java org.antlr.v4.Tool $*
-doskey grun =java org.antlr.v4.gui.TestRig $*
-```
+1. Install **Java 8 or higher** (`java -version`).
+2. Populate a library directory (e.g., `/usr/local/lib/antlr4`) with `me.sunlan:antlr4:4.13.2.22` and its transitive JARs (for instance, with `mvn dependency:copy-dependencies -DoutputDirectory=/usr/local/lib/antlr4` from a directory whose `pom.xml` depends on `me.sunlan:antlr4:4.13.2.22`).
+3. Add the library directory wildcard to your `CLASSPATH` (and persist the exports in `~/.bashrc` or `~/.zshrc`):
+   ```bash
+   export ANTLR4_CP="/usr/local/lib/antlr4/*"
+   export CLASSPATH=".:$ANTLR4_CP:$CLASSPATH"
+   ```
+4. Define shell aliases for the ANTLR Tool and `TestRig` (include leading `.:` in `grun`'s `-cp` so compiled grammars in the current directory are always found):
+   ```bash
+   alias antlr4='java -Xmx500M -cp "$ANTLR4_CP:$CLASSPATH" org.antlr.v4.Tool'
+   alias grun='java -Xmx500M -cp ".:$ANTLR4_CP:$CLASSPATH" org.antlr.v4.gui.TestRig'
+   ```
 
-### Testing the installation
+#### Windows
 
-Either launch org.antlr.v4.Tool directly:
+1. Install **Java 8 or higher** (`java -version`).
+2. Populate a library folder (e.g., `C:\Javalib\antlr4`) with `me.sunlan:antlr4:4.13.2.22` and its transitive JARs (using `mvn dependency:copy-dependencies -DoutputDirectory=C:\Javalib\antlr4`).
+3. Add `C:\Javalib\antlr4\*` to `CLASSPATH` (either via *System Properties → Environment Variables* or per shell session):
+   ```bat
+   SET ANTLR4_CP=C:\Javalib\antlr4\*
+   SET CLASSPATH=.;%ANTLR4_CP%;%CLASSPATH%
+   ```
+4. Create `antlr4.bat` and `grun.bat` in a directory on your `PATH`:
+   ```bat
+   @ECHO OFF
+   java -Xmx500M -cp "%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.Tool %*
+   ```
+   ```bat
+   @ECHO OFF
+   java -Xmx500M -cp ".;%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.gui.TestRig %*
+   ```
+   Or define `doskey` macros:
+   ```bat
+   doskey antlr4=java -Xmx500M -cp "%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.Tool $*
+   doskey grun=java -Xmx500M -cp ".;%ANTLR4_CP%;%CLASSPATH%" org.antlr.v4.gui.TestRig $*
+   ```
 
-```
-$ java org.antlr.v4.Tool
-ANTLR Parser Generator Version 4.9
--o ___ specify output directory where all output is generated
--lib ___ specify location of .tokens files
+### Verifying the Installation
+
+Invoke `org.antlr.v4.Tool` directly:
+
+```text
+$ antlr4
+ANTLR Parser Generator  Version 4.13.2.22
+ -o ___              specify output directory where all output is generated
+ -lib ___            specify location of grammars, tokens files
 ...
 ```
 
-or use -jar option on java:
-
-```
-$ java -jar /usr/local/lib/antlr-4.9-complete.jar
-ANTLR Parser Generator Version 4.9
--o ___ specify output directory where all output is generated
--lib ___ specify location of .tokens files
-...
-```
+---
 
 ## A First Example
 
-In a temporary directory, put the following grammar inside file Hello.g4:
-Hello.g4
+Create `Hello.g4` in a temporary directory:
 
-```
+```antlr
 // Define a grammar called Hello
 grammar Hello;
 r  : 'hello' ID ;         // match keyword hello followed by an identifier
@@ -102,42 +89,50 @@ ID : [a-z]+ ;             // match lower-case identifiers
 WS : [ \t\r\n]+ -> skip ; // skip spaces, tabs, newlines
 ```
 
-Then run ANTLR the tool on it:
+### Generate, Compile, and Run
 
-```
-$ cd /tmp
-$ antlr4 Hello.g4
-$ javac Hello*.java
+```bash
+antlr4 Hello.g4
+javac Hello*.java
 ```
 
-Now test it:
+Run `grun` (`org.antlr.v4.gui.TestRig`) with `-tree` to print the parse tree in LISP notation (press `Ctrl+D` on Linux/macOS, or `Ctrl+Z` followed by `Enter` on Windows, to signal EOF):
 
-```
+```text
 $ grun Hello r -tree
-(Now enter something like the string below)
 hello parrt
-(now,do:)
 ^D
-(The output:)
 (r hello parrt)
-(That ^D means EOF on unix; it's ^Z in Windows.) The -tree option prints the parse tree in LISP notation.
-It's nicer to look at parse trees visually.
+```
+
+Pass `-gui` to inspect the parse tree visually in a Swing dialog:
+
+```text
 $ grun Hello r -gui
 hello parrt
 ^D
 ```
 
-That pops up a dialog box showing that rule `r` matched keyword `hello` followed by identifier `parrt`.
+![Parse tree for hello parrt](images/hello-parrt.png)
 
-![](images/hello-parrt.png)
+### Instant Zero-Compile Testing (`TestRig -msll`)
 
-## Book source code
+This optimized fork also ships an opt-in multi-stack interpreter (`MSLLParserInterpreter`) accessible directly from `TestRig` via `-msll`. Pass the `.g4` file directly to test a grammar and inspect ambiguities or failure traces **without** running `antlr4` or `javac`:
 
-The book has lots and lots of examples that should be useful too. You can download them here for free:
+```text
+$ grun Hello.g4 r -msll -tree -diagnostics
+hello parrt
+^D
+(r hello parrt)
+MSLL: trees=1, forks=0, peakStacks=1, arenaEvents=4, success=true, truncated=false
+```
 
-[http://pragprog.com/titles/tpantlr2/source_code](http://pragprog.com/titles/tpantlr2/source_code)
+*(The `MSLL: ...` summary is printed to `stderr` when `-diagnostics` is passed.)* See [Parser and Lexer Interpreters](interpreters.md#msllparserinterpreter-and-testrig--msll) for details.
 
-Also, there is a large collection of grammars for v4 at github:
+---
 
-[https://github.com/antlr/grammars-v4](https://github.com/antlr/grammars-v4)
-/
+## Companion Resources
+
+* **Book & source code:** [*The Definitive ANTLR 4 Reference*](https://pragprog.com/titles/tpantlr2/the-definitive-antlr-4-reference/) ([download source code](https://pragprog.com/titles/tpantlr2/source_code))
+* **Community grammars:** Large collection of ANTLR 4 grammars at [`antlr/grammars-v4`](https://github.com/antlr/grammars-v4)
+* **Optimized fork deep dive:** [doc/optimized-fork.md](optimized-fork.md) and [doc/release-notes/4.13.2.22.md](release-notes/4.13.2.22.md)

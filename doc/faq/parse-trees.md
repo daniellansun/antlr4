@@ -2,72 +2,52 @@
 
 ## How do I get the input text for a parse-tree subtree?
 
-In ParseTree, you have this method:
+`ParseTree.getText()` concatenates the text of all on-channel leaf nodes (omitting skipped or hidden-channel whitespace and comments):
 
 ```java
-/** Return the combined text of all leaf nodes. Does not get any
- * off-channel tokens (if any) so won't return whitespace and
- * comments if they are sent to parser on hidden channel.
- */
-String getText();
+String compact = mySubTree.getText();
 ```
 
-But, you probably want this method from TokenStream:
+To recover the original text including hidden-channel whitespace and comments, call `TokenStream.getText(RuleContext)`:
 
 ```java
-/**
- * Return the text of all tokens in the source interval of the specified
- * context. This method behaves like the following code, including potential
- * exceptions from the call to {@link #getText(Interval)}, but may be
- * optimized by the specific implementation.
- *
- * <p>If {@code ctx.getSourceInterval()} does not return a valid interval of
- * tokens provided by this stream, the behavior is unspecified.</p>
- *
- * <pre>
- * TokenStream stream = ...;
- * String text = stream.getText(ctx.getSourceInterval());
- * </pre>
- *
- * @param ctx The context providing the source interval of tokens to get
- * text for.
- * @return The text of all tokens within the source interval of {@code ctx}.
- */
-public String getText(RuleContext ctx);
+String fullText = mytokens.getText(mySubTree);
 ```
 
-That is, do this:
+> **Caveat:** `mytokens.getText(mySubTree)` includes whitespace and comments only when the lexer preserves them via `-> channel(HIDDEN)` **and** `CommonTokenStream.setDiscardOffChannelTokens(true)` is **not** enabled. If your lexer uses `-> skip` or discards off-channel tokens, slice the underlying `CharStream` directly using `mySubTree.getStart().getStartIndex()` and `mySubTree.getStop().getStopIndex()` (in this fork, `CodePointCharStream.getText(int start, int stop)` avoids allocating an `Interval`).
 
-```
-mytokens.getText(mySubTree);
-```
+---
 
-## What if I need ASTs not parse trees for a compiler, for example?
+<a id="what-if-i-need-asts-not-parse-trees-for-a-compiler-for-example"></a>
 
-For writing a compiler, either generate [LLVM-type static-single-assignment](http://llvm.org/docs/LangRef.html) form or construct an AST from the parse tree using a listener or visitor. Or, use actions in grammar, turning off auto-parse-tree construction.
+## What if I need ASTs instead of parse trees?
 
-## When do I use listener/visitor vs XPath vs Tree pattern matching?
+Build your compiler's AST or [LLVM-style SSA IR](https://llvm.org/docs/LangRef.html) by walking the ANTLR parse tree with a [listener or visitor](../listeners.md). Alternatively, disable parse-tree construction (`parser.setBuildParseTree(false)`) and build structures from embedded actions. Note that calling `parser.setTrimParseTree(true)` internally registers `TrimToSizeListener.INSTANCE` via `addParseListener(...)`, which makes `_parseListeners != null` and therefore disables `LazyTerminalChildList` (causing eager `TerminalNodeImpl` creation on every token); enable it only when long-term tree retention outweighs eager terminal allocation.
+
+### Low-Overhead Parse Trees in This Fork
+
+This optimized fork substantially reduces parse-tree memory footprint without changing the standard `ParserRuleContext` API:
+
+* **24-byte `SmallChildList` & 32-byte `LazyTerminalChildList`:** `ParserRuleContext.children` stores 1–2 children inline with zero backing array (vs. 56 B minimum for `ArrayList`: a 24 B `ArrayList` instance plus a 32 B `Object[4]` for `CHILDREN_INITIAL_CAPACITY = 4`) and stores matched terminal leaves as raw `Token` references, lazily materializing `TerminalNodeImpl` wrappers only upon first access (preserving `List<ParseTree>` semantics, object identity, and `getParent()`).
+* **Shared contexts (`baseContext`):** Use `options { baseContext=otherRule; }` on syntactic rule variants so they emit a single `ParserRuleContext` class for cleaner AST lowering (see [optimized-fork.md](../optimized-fork.md#base-context)).
+* **Interpreter bottom-up reduction (`PureSemanticSpec<V>`):** When using `ParserInterpreter` or `MSLLParserInterpreter`, `parseAndEvaluate(startRuleIndex, spec)` evaluates `onTerminal` / `validateAlt` / `reduceAlt` strictly post-parse bottom-up after tree materialization (see [interpreters.md](../interpreters.md#post-parse-evaluation-with-puresemanticspecv)).
+
+---
+
+## When should I use listeners/visitors vs. XPath vs. tree pattern matching?
 
 ### XPath
 
-XPath works great when you need to find specific nodes, possibly in certain contexts. The context is limited to the parents on the way to the root of the tree. For example, if you want to find all ID nodes, use path `//ID`. If you want all variable declarations, you might use path `//vardecl`.  If you only want fields declarations, then you can use some context information via path `/classdef/vardecl`, which would only find vardecls that are children of class definitions. You can merge the results of multiple XPath `findAll()`s simulating a set union for XPath. The only caveat is that the order from the original tree is not preserved when you union multiple `findAll()` sets.
+Use [XPath](../tree-matching.md#using-xpath-to-select-parse-tree-nodes) to select nodes matching a path from ancestor rule names (for example, `//ID` for all identifiers or `/classdef/vardecl` for variable declarations directly inside a class definition). You can union results from multiple `XPath.findAll(...)` calls (noting union order is not guaranteed to follow tree order).
 
-### Tree pattern matching
+### Tree Pattern Matching
 
-Use tree pattern matching when you want to find specific subtree structures such as all assignments to 0 using pattern `x = 0;`.  (Recall that these are very convenient because you specify the tree structure in the concrete syntax of the language described by the grammar.) If you want to find all assignments of any kind, you can use pattern `x = <expr>;` where `<expr>` will find any expression. This works great for matching particular substructures and therefore gives you a bit more ability to specify context. I.e., instead of just finding all identifiers, you can find all identifiers on the left hand side of an expression.
+Use [Parse Tree Patterns](../tree-matching.md#parse-tree-patterns) when matching concrete syntax substructures such as `x = 0;` or `x = <expr>;` without writing a dedicated listener class.
 
-### Listeners/Visitors
+### Listeners and Visitors
 
-Using the listener or visitor interfaces give you the most power but require implementing more methods. It might be more challenging to discover the emergent behavior of the listener than a simple tree pattern matcher that says *go find me X under node Y*.
-
-Listeners are great when you want to visit many nodes in a tree.
-
-Listeners allow you to compute and save context information necessary for processing at various nodes. For example, when building a symbol table manager for a compiler or translator, you need to compute symbol scopes such as globals, class, function, and code block. When you enter a class or function, you push a new scope and then pop it when you exit that class or function. When you see a symbol, you need to define it or look it up in the proper scope. By having enter/exit listener functions push and pop scopes, listener functions for defining variables simply say something like:
+Use [listeners and visitors](../listeners.md) for full-tree passes, stateful scope management, type checking, or AST construction. For example, pushing and popping symbol-table scopes in `enterBlock` / `exitBlock` lets inner rule handlers simply record declarations on the current scope:
 
 ```java
-scopeStack.peek().define(new VariableSymbol("foo"))
+scopeStack.peek().define(new VariableSymbol("foo"));
 ```
-
-That way each listener function does not have to compute its appropriate scope.
-
-Examples: [DefScopesAndSymbols.java](https://github.com/mantra/compiler/blob/master/src/java/mantra/semantics/DefScopesAndSymbols.java) and [SetScopeListener.java](https://github.com/mantra/compiler/blob/master/src/java/mantra/semantics/SetScopeListener.java) and [VerifyListener.java](https://github.com/mantra/compiler/blob/master/src/java/mantra/semantics/VerifyListener.java)

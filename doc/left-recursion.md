@@ -1,52 +1,66 @@
-:warning: The information on this page has not been updated for this optimized fork.
+# Left-Recursive Rules
 
-# Left-recursive rules
+Many common language constructs—such as arithmetic expressions and C declarators—are most naturally written with **direct left recursion**. Although left-recursive context-free grammars are ambiguous on their own (for example, `1 + 2 * 3`), ANTLR 4 automatically eliminates direct left recursion and resolves operator precedence and associativity using precedence predicates:
 
-The most natural expression of some common language constructs is left recursive. For example C declarators and arithmetic expressions. Unfortunately, left recursive specifications of arithmetic expressions are typically ambiguous but much easier to write out than the multiple levels required in a typical top-down grammar. Here is a sample ANTLR 4 grammar with a left recursive expression rule:
+```antlr
+stat : expr '=' expr ';' // e.g., x = y; or x = f(x);
+     | expr ';'          // e.g., f(x); or f(g(x));
+     ;
 
+expr : expr '*' expr
+     | expr '+' expr
+     | expr '(' expr ')' // f(x)
+     | ID
+     ;
 ```
-stat: expr '=' expr ';' // e.g., x=y; or x=f(x);
-    | expr ';'          // e.g., f(x); or f(g(x));
+
+Conceptually, ANTLR rewrites `expr` into a non-left-recursive precedence-climbing rule guarded by precedence predicates (`_prec(N)` backed by `Parser._precedenceStack`, passing precedence levels via internal `<p=N>` options and `enterRecursionRule`):
+
+```antlr
+// Conceptual illustration of the precedence-climbing rewrite:
+expr[int pr]
+    : ID
+      ( {4 >= $pr}? '*' expr[5]
+      | {3 >= $pr}? '+' expr[4]
+      | {2 >= $pr}? '(' expr[0] ')'
+      )*
     ;
-expr: expr '*' expr
-    | expr '+' expr
-    | expr '(' expr ')' // f(x)
-    | id
-    ;
 ```
 
-In straight context free grammars, such a rule is ambiguous because `1+2*3` it can interpret either operator as occurring first, but ANTLR rewrites that to be non-left recursive and unambiguous using semantic predicates:
+Alternatives listed earlier in the rule have higher precedence. A recursive subexpression `expr<p=N>` can only continue with operators whose precedence meets or exceeds `N`.
 
-```
-expr[int pr] : id
-               ( {4 >= $pr}? '*' expr[5]
-               | {3 >= $pr}? '+' expr[4]
-               | {2 >= $pr}? '(' expr[0] ')'
-               )*
-             ;
-```
+---
 
-The predicates resolve ambiguities by comparing the precedence of the current operator against the precedence of the previous operator. An expansion of expr[pr] can match only those subexpressions whose precedence meets or exceeds pr.
+## Formal Rules & Associativity
 
-## Formal rules
+ANTLR 4's direct left-recursion transformation (described in the [ALL(\*) paper](papers/Adaptive.LL%28∗%29.Parsing：The.Power.of.Dynamic.Analysis%282714064.2660202%29.pdf)) classifies alternatives of a left-recursive rule as follows:
 
-The formal 4.0, 4.1 ANTLR left-recursion elimination rules were changed (simplified) for 4.2 and are laid out in the [ALL(*) tech report](http://www.antlr.org/papers/allstar-techreport.pdf):
+* **Binary:** recursive reference to the rule as both the first and last element of the alternative (ternary operators such as `e '?' e ':' e` are handled as binary expressions).
+* **Suffix:** recursive reference as the first element, but not the last.
+* **Prefix:** recursive reference as the last element, but not the first.
+* **Primary (other):** recursive reference is neither first nor last (the four categories are mutually exclusive). Every left-recursive rule must include at least one non-left-recursive alternative—either a **prefix** or a **primary** alternative—otherwise ANTLR reports `error(147)` (`NO_NON_LR_ALTS`), and neither a left-recursive operator suffix nor a nullable closure inside a left-recursive rule may match empty input (`error(148)` `EPSILON_LR_FOLLOW`).
 
-* Binary expressions are expressions which contain a recursive invocation of the rule as the first and last element of the alternative.
-* Suffix expressions contain a recursive invocation of the rule as the first element of the alternative, but not as the last element.
-* Prefix expressions contain a recursive invocation of the rule as the last element of the alternative, but not as the first element.
+### Right Associativity (`<assoc=right>`)
 
-There is no such thing as a "ternary" expression--they are just binary expressions in disguise.
+Operators are **left-associative** by default. Specify `<assoc=right>` as an **alternative option** immediately after `|` (or `:`) for right-associative operators such as exponentiation, ternary conditional, or assignment:
 
-The right associativity specifiers used to be on the individual tokens but it's done on alternative basis anyway so the option is now on the individual alternative; e.g.,
-
-```
+```antlr
 e : e '*' e
   | e '+' e
-  |<assoc=right> e '?' e ':' e
-  |<assoc=right> e '=' e
+  | <assoc=right> e '?' e ':' e
+  | <assoc=right> e '=' e
   | INT
   ;
 ```
 
-If your 4.0 or 4.1 grammar uses a right-associative ternary operator, you will need to update your grammar to include `<assoc=right>` on the alternative operator. To smooth the transition, `<assoc=right>` is still allowed on token references but it is ignored.
+> **Note:** Placing `<assoc=right>` on an operator token (e.g., `e '^'<assoc=right> e`) is obsolete, emits **Warning `157`** (`UNRECOGNIZED_ASSOC_OPTION`), and is ignored.
+
+---
+
+## Direct vs. Indirect Left Recursion & Fork Notes
+
+* **Direct left recursion only:** Like reference ANTLR 4, this fork transforms **direct (immediate)** left recursion only (`LeftRecursiveRuleTransformer` / `LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs`). **Mutual (indirect) left recursion** (such as `a : b ; b : a ;`) is **not** automatically eliminated and is rejected by `LeftRecursionDetector` with **`error(119)`** (`LEFT_RECURSION_CYCLES`). Non-conforming directly left-recursive rules (for example, parameterized left-recursive rules or `a : a | b ;`) also fall through to `LeftRecursionDetector` and report `error(119)`.
+* **Related fork features:**
+  * **`baseContext` compatibility:** Left-recursive rules work with `options { baseContext=...; }` to share a single context class across syntactic variants.
+  * **`@leftfactor{ruleName}`:** For rules with shared leading prefixes rather than left recursion, opt-in `@leftfactor{ruleName}` performs parse-tree-preserving left factoring (see [optimized-fork.md](optimized-fork.md#automated-left-factoring)).
+  * **Runtime & codegen speedups:** This fork accelerates left-recursive expression rules with per-decision dense `ATN.precedenceLL1` unsigned-byte lookup tables (seeded statically by `StaticLL1Analyzer`), compact `_prec(int)` / `_enterRecAlt` hooks, and Tier 2c deferred context allocation for left-recursive primaries (see [optimized-fork.md](optimized-fork.md#volatile-snapshot-dense-ll1-atnll1table-and-precedence-ll1-prediction-tables)).

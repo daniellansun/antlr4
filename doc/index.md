@@ -1,78 +1,75 @@
-:warning: The information on this page has not been updated for this optimized fork.
-
 # ANTLR 4 Documentation
 
-Please check [Frequently asked questions (FAQ)](faq/index.md) before asking questions on stackoverflow or antlr-discussion list.
+Welcome to the documentation for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, default branch `opt`, Maven group `me.sunlan`, current release **`4.13.2.22`**, Java 8+).
 
-Notes:
-<ul>
-<li>To add to or improve this documentation, <a href=https://help.github.com/articles/fork-a-repo>fork</a> the <a href=https://github.com/antlr/antlr4>antlr/antlr4 repo</a> then update this `doc/index.md` or file(s) in that directory.  Submit a <a href=https://help.github.com/articles/creating-a-pull-request>pull request</a> to get your changes incorporated into the main repository. Do not mix code and documentation updates in the sample pull request. <b>You must sign the contributors.txt certificate of origin with your pull request if you've not done so before.</b></li>
+Please check the [Frequently Asked Questions (FAQ)](faq/index.md) before asking questions on Stack Overflow or the ANTLR discussion list.
 
-<li>Copyright © 2012, The Pragmatic Bookshelf.  Pragmatic Bookshelf grants a nonexclusive, irrevocable, royalty-free, worldwide license to reproduce, distribute, prepare derivative works, and otherwise use this contribution as part of the ANTLR project and associated documentation.</li>
+> **Contributing to Documentation:** To improve these docs, fork [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch), update the relevant file(s) under `doc/`, and open a [pull request](https://docs.github.com/en/pull-requests). Please keep documentation edits separate from code changes in the same pull request, and sign [`contributors.txt`](../contributors.txt) if you have not done so before.
+>
+> **Copyright & Attribution:** Portions of the core ANTLR 4 reference pages are adapted with permission from [*The Definitive ANTLR 4 Reference*](https://pragprog.com/titles/tpantlr2/the-definitive-antlr-4-reference/) (Copyright © 2012, The Pragmatic Bookshelf, licensed under a nonexclusive, irrevocable, royalty-free, worldwide license for use as part of the ANTLR project and its documentation) and updated continuously to match this optimized fork.
 
-<li>Much of this text was copied with permission from the <a href=http://pragprog.com/book/tpantlr2/the-definitive-antlr-4-reference>The Definitive ANTLR 4 Reference</a>, though it is being morphed over time as the tool changes.</li>
-</ul>
+Two free excerpts from *The Definitive ANTLR 4 Reference* are available on the publisher's site—[Let's Get Meta](https://media.pragprog.com/titles/tpantlr2/picture.pdf) and [Building a Translator with a Listener](https://media.pragprog.com/titles/tpantlr2/listener.pdf)—along with the companion books and introductory videos below:
 
-Links in the documentation refer to various sections of the book but have been redirected to the general book page on the publisher's site. There are two excerpts on the publisher's website that might be useful to you without having to purchase the book: [Let's get Meta](http://media.pragprog.com/titles/tpantlr2/picture.pdf) and [Building a Translator with a Listener](http://media.pragprog.com/titles/tpantlr2/listener.pdf). You should also consider reading the following books (the vid describes the reference book):
+<a href="https://pragprog.com/titles/tpantlr2/the-definitive-antlr-4-reference/"><img src="images/tpantlr2.png" width="120" alt="The Definitive ANTLR 4 Reference"></a>
+<a href="https://pragprog.com/titles/tpdsl/language-implementation-patterns/"><img src="images/tpdsl.png" width="120" alt="Language Implementation Patterns"></a>
+<a href="https://www.youtube.com/watch?v=OAoA3E-cyug"><img src="images/teronbook.png" width="250" alt="Terence Parr on The Definitive ANTLR 4 Reference"></a>
+<a href="https://vimeo.com/59285751"><img src="images/tertalk.png" width="200" alt="ANTLR 4 overview talk"></a>
 
-<a href=""><img src=images/tpantlr2.png width=120></a>
-<a href=""><img src=images/tpdsl.png width=120></a>
-<a href="https://www.youtube.com/watch?v=OAoA3E-cyug"><img src=images/teronbook.png width=250></a>
+---
 
-This documentation is a reference and summarizes grammar syntax and the key semantics of ANTLR grammars. The source code for all examples in the book, not just this chapter, are free at the publisher's website. The following video is a general tour of ANTLR 4 and includes a description of how to use parse tree listeners to process Java files easily:
+## Optimized Fork Documentation
 
-<a href="https://vimeo.com/59285751"><img src=images/tertalk.png width=200></a>
+* [Optimized Fork Technical Reference](optimized-fork.md) — Architecture, runtime optimizations, 17 Java codegen passes, API contracts, and HPPC encapsulation
+* [Release Notes](release-notes/) — Per-release summaries and verified metrics (latest: [4.13.2.22](release-notes/4.13.2.22.md), [4.13.2.21](release-notes/4.13.2.21.md), [4.13.2.20](release-notes/4.13.2.20.md), [4.13.2.19](release-notes/4.13.2.19.md))
+* [Performance Verification Reports](perf-reports/) — Isolated-JVM Apache Groovy macro benchmarks, JMH `1.37` sweeps, and `async-profiler` / JFR / Arthas analyses
+* [Optimization Plans & Architectural Blueprint](opt-plans/) — Phase 0 / Phase 1 blueprint and post-OOPSLA-2014 ALL(\*) roadmap
+* [Reference ALL(\*) Research Papers](papers/) — The OOPSLA 2014 ALL(\*) paper plus seven post-2014 parsing papers (8 archived) grounding the fork's algorithms and soundness guarantees
+* [Structural Code Reviews](code-reviews/) — Architectural review records and remediations
 
-For those using Java, here's a great [set of ANTLR in Intellij notes](https://docs.google.com/document/d/1gQ2lsidvN2cDUUsHEkT05L-wGbX5mROB7d70Aaj3R64/edit#heading=h.xr0jj8vcdsgc) by Andreas Stefik.
+---
 
-## Sections
+## Getting Started & Tooling
 
-* [Getting Started with ANTLR v4](getting-started.md)
-
-* [Grammar Lexicon](lexicon.md)
-
-* [Grammar Structure](grammars.md)
-
-* [Parser Rules](parser-rules.md)
-
-* [Left-recursive rules](left-recursion.md)
-
-* [Actions and Attributes](actions.md)
-
-* [Lexer Rules](lexer-rules.md)
-
-* [Wildcard Operator and Nongreedy Subrules](wildcard.md)
-
-* [Parse Tree Listeners](listeners.md)
-
-* [Parse Tree Matching and XPath](tree-matching.md)
-
-* [Semantic Predicates](predicates.md)
-
-* [Options](options.md)
-
-* [ANTLR Tool Command Line Options](tool-options.md)
-
-* [Runtime Libraries and Code Generation Targets](targets.md)
-
-* [Unicode U+FFFF, U+10FFFF character streams](unicode.md)
-
-* [Parsing binary streams](parsing-binary-files.md)
-
-* [Case-Insensitive Lexing](case-insensitive-lexing.md)
-
-* [Parser and lexer interpreters](interpreters.md)
-
+* [Getting Started with ANTLR 4](getting-started.md)
+* [Java Target, Maven, and Gradle Guide](java-target.md)
+* [Integrating ANTLR into IDEs and Build Systems](IDEs.md)
+* [ANTLR Tool Command-Line Options](tool-options.md)
+* [Runtime Libraries and Code-Generation Targets](targets.md)
+* [Frequently Asked Questions (FAQ)](faq/index.md)
 * [Resources](resources.md)
 
-# Building / releasing ANTLR itself
+---
 
-* [Building ANTLR itself](building-antlr.md)
+## Grammar Language Reference
 
-* [Contributing to ANTLR](/CONTRIBUTING.md)
+* [Grammar Lexicon](lexicon.md)
+* [Grammar Structure](grammars.md)
+* [Parser Rules](parser-rules.md)
+* [Left-Recursive Rules](left-recursion.md)
+* [Lexer Rules](lexer-rules.md)
+* [Wildcard Operator and Nongreedy Subrules](wildcard.md)
+* [Options](options.md)
+* [Actions and Attributes](actions.md)
+* [Semantic Predicates](predicates.md)
 
-* [Cutting an ANTLR Release](releasing-antlr.md)
+---
 
-* [ANTLR project unit tests](antlr-project-testing.md)
+## Parse Trees, Streams, and Interpreters
 
+* [Parse Tree Listeners](listeners.md)
+* [Parse Tree Matching and XPath](tree-matching.md)
+* [Unicode (`U+0000..U+10FFFF`) Character Streams](unicode.md)
+* [Parsing Binary Streams](parsing-binary-files.md)
+* [Case-Insensitive Lexing](case-insensitive-lexing.md)
+* [Parser and Lexer Interpreters (including `MSLLParserInterpreter`)](interpreters.md)
+
+---
+
+## Building, Testing, and Extending ANTLR
+
+* [Building ANTLR from Source](building-antlr.md)
+* [ANTLR Project Unit Tests and Coverage](antlr-project-testing.md)
+* [Runtime Test Generation Overview](runtimetests-overview.md)
 * [Creating an ANTLR Language Target](creating-a-language-target.md)
+* [Cutting an ANTLR Release](releasing-antlr.md)
+* [Contributing to ANTLR](../CONTRIBUTING.md)
