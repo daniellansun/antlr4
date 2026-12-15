@@ -621,35 +621,145 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	}
 
 	/**
-	 * Package-private lookup returning the existing {@link ATNConfig} slot in a
-	 * writable base {@link ATNConfigSet} matching {@code (targetState, alt, sem)},
-	 * used by {@link EpsilonClosure} to associate wave-fresh histories on merge.
+	 * Single-probe cold variant of {@link #addTransformed(ATNState, ATNConfig, PredictionContext, PredictionContextCache)}
+	 * returning the inserted or merged {@link ATNConfig} slot directly so
+	 * {@link EpsilonClosureColdOps} avoids a redundant second hash lookup when
+	 * tracking BFS wave-fresh histories. Subclasses delegate to
+	 * {@link #addReturningSlot(ATNConfig, PredictionContextCache)}.
 	 */
 	@Nullable
-	ATNConfig findMatchingConfig(@NotNull ATNState targetState, int alt, @Nullable SemanticContext sem) {
-		if (getClass() != ATNConfigSet.class || mergedConfigs == null) {
-			return null;
+	ATNConfig addTransformedReturningSlot(@NotNull ATNState targetState,
+										  @NotNull ATNConfig template,
+										  @NotNull PredictionContext incomingContext,
+										  @Nullable PredictionContextCache contextCache)
+	{
+		if (getClass() != ATNConfigSet.class) {
+			ATNConfig transformed = incomingContext == template.getContext()
+				? template.transformParser(targetState)
+				: template.transformParser(targetState, incomingContext);
+			return addReturningSlot(transformed, contextCache);
 		}
+		ensureWritable();
+		assert !outermostConfigSet || !template.getReachesIntoOuterContext();
+		if (contextCache == null) {
+			contextCache = PredictionContextCache.UNCACHED;
+		}
+		final int alt = template.getAlt();
 		final int stateNumber = targetState.stateNumber;
 		final int mapIndex = mergedConfigs.indexOfDirect(targetState, stateNumber, alt);
+		final boolean addKey = mapIndex < 0;
+		final SemanticContext ls = template.getSemanticContext();
+		if (!addKey) {
+			ATNConfig existing = matchSlotAt(mapIndex, stateNumber, alt, ls);
+			if (existing != null) {
+				mergeConfigContext(template, incomingContext, contextCache, existing);
+				return existing;
+			}
+		}
+		ATNConfig e = template.transformParser(targetState, incomingContext, ls);
+		appendElement(e);
+		if (addKey) {
+			mergedConfigs.indexInsert(mapIndex, e, null);
+		} else {
+			addUnmerged(e);
+		}
+		updatePropertiesForAddedConfig(e);
+		invalidateHash();
+		return e;
+	}
+
+	/**
+	 * Single-probe cold variant of {@link #add(ATNConfig, PredictionContextCache)}
+	 * returning the inserted or merged {@link ATNConfig} slot directly (for
+	 * virtual-path BFS enqueue in {@link EpsilonClosureColdOps}, including
+	 * writable {@link ATNConfigSet} subclasses).
+	 */
+	@Nullable
+	ATNConfig addReturningSlot(@NotNull ATNConfig e, @Nullable PredictionContextCache contextCache) {
+		if (getClass() != ATNConfigSet.class) {
+			int prevSize = size();
+			add(e, contextCache);
+			if (size() > prevSize) {
+				return get(prevSize);
+			}
+			return findCustomMatchingSlot(e);
+		}
+		ensureWritable();
+		assert !outermostConfigSet || !e.getReachesIntoOuterContext();
+		if (contextCache == null) {
+			contextCache = PredictionContextCache.UNCACHED;
+		}
+		final ATNState st = e.getState();
+		final int stateNumber = st.stateNumber;
+		final int alt = e.getAlt();
+		final int mapIndex = mergedConfigs.indexOfDirect(st, stateNumber, alt);
+		final boolean addKey = mapIndex < 0;
+		if (!addKey) {
+			ATNConfig existing = matchSlotAt(mapIndex, stateNumber, alt, e.getSemanticContext());
+			if (existing != null) {
+				mergeConfigContext(e, e.getContext(), contextCache, existing);
+				return existing;
+			}
+		}
+		appendElement(e);
+		if (addKey) {
+			mergedConfigs.indexInsert(mapIndex, e, null);
+		} else {
+			addUnmerged(e);
+		}
+		updatePropertiesForAddedConfig(e);
+		invalidateHash();
+		return e;
+	}
+
+	@Nullable
+	private ATNConfig matchSlotAt(int mapIndex, int stateNumber, int alt, @Nullable SemanticContext ls) {
+		ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
+		SemanticContext rs = mergedConfig.getSemanticContext();
+		if (ls == rs || (ls != null && ls.equals(rs))) {
+			return mergedConfig;
+		}
+		if (this.unmerged != null) {
+			return findUnmerged(keyOf(stateNumber, alt), ls);
+		}
+		return null;
+	}
+
+	@Nullable
+	private ATNConfig findUnmerged(long key, @Nullable SemanticContext ls) {
+		final ArrayList<ATNConfig> overflow = this.unmerged;
+		for (int i = 0, n = overflow.size(); i < n; i++) {
+			ATNConfig unmergedConfig = overflow.get(i);
+			if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
+				SemanticContext urs = unmergedConfig.getSemanticContext();
+				if (ls == urs || (ls != null && ls.equals(urs))) {
+					return unmergedConfig;
+				}
+			}
+		}
+		return null;
+	}
+
+	@Nullable
+	private ATNConfig findCustomMatchingSlot(@NotNull ATNConfig e) {
+		if (mergedConfigs == null) {
+			return null;
+		}
+		final long key = getKey(e);
+		final int mapIndex = mergedConfigs.indexOfCustom(key, this);
 		if (mapIndex < 0) {
 			return null;
 		}
 		ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
-		SemanticContext rs = mergedConfig.getSemanticContext();
-		if (sem == rs || (sem != null && sem.equals(rs))) {
+		if (canMerge(e, key, mergedConfig)) {
 			return mergedConfig;
 		}
 		if (this.unmerged != null) {
-			final long key = keyOf(stateNumber, alt);
 			final ArrayList<ATNConfig> overflow = this.unmerged;
 			for (int i = 0, n = overflow.size(); i < n; i++) {
 				ATNConfig unmergedConfig = overflow.get(i);
-				if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
-					SemanticContext urs = unmergedConfig.getSemanticContext();
-					if (sem == urs || (sem != null && sem.equals(urs))) {
-						return unmergedConfig;
-					}
+				if (canMerge(e, key, unmergedConfig)) {
+					return unmergedConfig;
 				}
 			}
 		}
@@ -662,15 +772,9 @@ public class ATNConfigSet implements Set<ATNConfig> {
 										 long key,
 										 SemanticContext ls)
 	{
-		final ArrayList<ATNConfig> overflow = this.unmerged;
-		for (int i = 0, n = overflow.size(); i < n; i++) {
-			ATNConfig unmergedConfig = overflow.get(i);
-			if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
-				SemanticContext urs = unmergedConfig.getSemanticContext();
-				if (ls == urs || (ls != null && ls.equals(urs))) {
-					return mergeConfigContext(template, incomingContext, contextCache, unmergedConfig) ? 0 : 1;
-				}
-			}
+		ATNConfig unmergedConfig = findUnmerged(key, ls);
+		if (unmergedConfig != null) {
+			return mergeConfigContext(template, incomingContext, contextCache, unmergedConfig) ? 0 : 1;
 		}
 		return -1;
 	}

@@ -294,7 +294,7 @@ public class TestEpsilonClosureReuse {
 		ec.close(src, out, false, true, PredictionContextCache.UNCACHED, false);
 
 		// Directly exercise FreshReturnTracker + returnTracker hooks across dirty unbind & closeStartTransitions
-		EpsilonClosureColdOps.FreshReturnTracker tracker = new EpsilonClosureColdOps.FreshReturnTracker();
+		FreshReturnTracker tracker = new FreshReturnTracker();
 		ec.returnTracker = tracker;
 		assertFalse(ec.isOversized(4096));
 		ATNConfig cfg1 = ATNConfig.create(afterCallA, 1, p1);
@@ -303,13 +303,13 @@ public class TestEpsilonClosureReuse {
 		tracker.waveA.put(cfg1, 2);
 		tracker.waveA.clearAndTrim();
 		assertEquals(1, tracker.waveA.stamp);
-		// Populate > DEFAULT_SPARSE_TRACK (16) entries so canSparseClear == false, then set stamp = -1 to hit dense clearAndTrim rollover
+		// Populate 24 entries so waveA grows to 64 (>= MIN_TRACK_TABLE_LEN), then rollover stamp on dense clear
 		for (int k = 0; k < 24; k++) {
 			ATNConfig c = ATNConfig.create(afterCallA, 100 + k, p1);
 			tracker.waveA.put(c, k);
 		}
 		tracker.waveA.stamp = -1;
-		assertTrue(ec.isOversized(8));
+		assertTrue(ec.isOversized(32)); // visited=32, activePushReturns=32, bfsWorklist<=32, waveA=64 > 32!
 		tracker.waveA.clearAndTrim();
 		assertEquals(1, tracker.waveA.stamp);
 

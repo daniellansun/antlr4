@@ -17,7 +17,8 @@ import java.util.Arrays;
  * slot-tracked O(k) sparse {@code clear()}, and oversized-table shrinking on
  * dense clear across {@link ConfigMergeTable}, {@link ClearableIntObjectHashMap},
  * {@link OpenAddressedHashSet}, {@link ContextIdentityMap},
- * {@link ClosureVisitedSet}, and {@link PredictionContextCache}.</p>
+ * {@link ClosureVisitedSet}, {@link FreshReturnTracker.StampedConfigTable},
+ * and {@link PredictionContextCache}.</p>
  *
  * <p>All helper methods are {@code final} or {@code static} so HotSpot C2
  * inlines them with zero virtual dispatch. Never exposed in any {@code public}

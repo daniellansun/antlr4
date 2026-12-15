@@ -305,18 +305,24 @@ public class ATN {
 	 */
 	@Nullable
 	public final ATNStaticSummary getStaticSummary() {
+		if (grammarType != ATNType.PARSER) {
+			return null;
+		}
 		ATNStaticSummary summary = staticSummary;
-		if (summary != null || grammarType != ATNType.PARSER) {
+		if (summary != null && summary.structuralEpoch == structuralEpoch) {
 			return summary;
 		}
 		synchronized (ll1Lock) {
 			summary = staticSummary;
-			if (summary != null) {
+			if (summary != null && summary.structuralEpoch == structuralEpoch) {
 				return summary;
 			}
 			summary = StaticLL1Analyzer.buildSummary(this);
-			staticSummary = summary;
-			return summary;
+			if (summary != null && summary.structuralEpoch == structuralEpoch) {
+				staticSummary = summary;
+				return summary;
+			}
+			return null;
 		}
 	}
 

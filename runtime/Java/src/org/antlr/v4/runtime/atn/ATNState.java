@@ -316,11 +316,14 @@ public abstract class ATNState {
 
 	public void addOptimizedTransition(Transition e) {
 		if (!isOptimized()) {
-			optimizedTransitions = new ArrayList<>();
+			List<Transition> list = new ArrayList<>();
+			list.add(e);
+			optimizedTransitions = list;
 		}
-
+		else {
+			optimizedTransitions.add(e);
+		}
 		invalidateOptimizedSnapshot();
-		optimizedTransitions.add(e);
 	}
 
 	public void setOptimizedTransition(int i, Transition e) {
@@ -328,8 +331,8 @@ public abstract class ATNState {
 			throw new IllegalStateException();
 		}
 
-		invalidateOptimizedSnapshot();
 		optimizedTransitions.set(i, e);
+		invalidateOptimizedSnapshot();
 	}
 
 	public void removeOptimizedTransition(int i) {
@@ -337,8 +340,8 @@ public abstract class ATNState {
 			throw new IllegalStateException();
 		}
 
-		invalidateOptimizedSnapshot();
 		optimizedTransitions.remove(i);
+		invalidateOptimizedSnapshot();
 	}
 
 	private void invalidateOptimizedSnapshot() {

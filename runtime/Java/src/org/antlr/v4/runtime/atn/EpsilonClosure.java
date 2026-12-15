@@ -24,12 +24,12 @@ import java.util.Set;
  *       without leaking {@link ParserATNSimulator} or {@link ATN} references;</li>
  *   <li>Single unified {@link ClosureVisitedSet} extending {@link OpenTableBase}
  *       for zero-allocation rule-stop deduplication, intra-rule cycle guards,
- *       and configuration busy-set checks on every rule push (including BFS
- *       waves {@code 0..16} and tail calls);</li>
+ *       and configuration busy-set checks on every rule push (including all BFS
+ *       waves and tail calls);</li>
  *   <li>A 2-fresh-occurrence return-state cycle bound (active push stack in
  *       recursive closure, static zero-token rule-call acyclicity bypass via
  *       {@link ATNStaticSummary#hasZeroTokenRuleCycle}, and wave-bounded
- *       iterative fresh-push arena in {@link EpsilonClosureColdOps.FreshReturnTracker})
+ *       iterative fresh-push arena in {@link FreshReturnTracker})
  *       preserving second-entry nullable follows while guaranteeing termination
  *       on left-recursive ATNs without traversing pre-existing
  *       {@link PredictionContext} chains;</li>
@@ -63,9 +63,14 @@ final class EpsilonClosure {
 	/** Retained double-buffered BFS wave worklist. */
 	final BfsClosureWorklist bfsWorklist = new BfsClosureWorklist();
 
-	/** Lazily allocated wave-bounded fresh-push tracker (allocated only when cyclic/unverified BFS closures run). */
+	/**
+	 * Lazily allocated wave-bounded fresh-push tracker (allocated on the first
+	 * tracked BFS rule push when {@code !direct}, {@code treatEofAsEpsilon},
+	 * {@code summary == null}, {@code hasZeroTokenRuleCycle}, or standalone
+	 * {@link #closeOne}).
+	 */
 	@Nullable
-	EpsilonClosureColdOps.FreshReturnTracker returnTracker;
+	FreshReturnTracker returnTracker;
 
 	/** True only while executing inside {@link #close} or {@link #closeStartTransitions}. */
 	boolean inClose;
@@ -89,11 +94,17 @@ final class EpsilonClosure {
 	ParserRuleContext curPrecContext;
 	int curEpsDepth;
 	int curBfsWave;
+	/**
+	 * Active config's wave-fresh handle in {@link #returnTracker} ({@code 0} on
+	 * acyclic/wave-0 paths). Callees read it and must preserve its entry value
+	 * on normal return; {@link #walk}, {@link #closeRuleStop}, and
+	 * {@link #closeOne} restore it whenever they pop or rebind it.
+	 */
 	int curFreshId;
 
 	// Recursive non-tail push return-state stack (fresh pushes during this closure only; 0 cost in BFS).
 	private int[] activePushReturns = new int[32];
-	private int activePushTop;
+	int activePushTop;
 
 	EpsilonClosure(@Nullable ParserATNSimulator simulator) { this.simulator = simulator; }
 
@@ -111,11 +122,18 @@ final class EpsilonClosure {
 	private void unbindDirty() {
 		this.inClose = false;
 		clearCallState();
+		shrinkActivePushReturns();
 		closureBusy.clear();
 		visited.clear();
 		bfsWorklist.clearBuffers();
 		if (returnTracker != null) {
 			returnTracker.clearAndTrim();
+		}
+	}
+
+	void shrinkActivePushReturns() {
+		if (activePushReturns.length > OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY) {
+			activePushReturns = new int[32];
 		}
 	}
 
@@ -172,9 +190,11 @@ final class EpsilonClosure {
 		curBfsWave = 0;
 		curFreshId = 0;
 		activePushTop = 0;
-		visited.resetReturnStates();
-		if (returnTracker != null) {
-			returnTracker.reset();
+		if (trackReturnCycles) {
+			visited.resetReturnStates();
+			if (returnTracker != null) {
+				returnTracker.reset();
+			}
 		}
 	}
 
@@ -192,19 +212,13 @@ final class EpsilonClosure {
 		}
 		final ParserATNSimulator sim = this.simulator;
 		final boolean direct = sim.isBaseSimulator;
-		ATNStaticSummary summary = (!collectPredicates && direct && !treatEofAsEpsilon)
+		final ATNStaticSummary summary = (!collectPredicates && direct && !treatEofAsEpsilon)
 			? sim.atn.getStaticSummary()
 			: null;
-		int summaryEpoch = 0;
-		if (summary != null) {
-			summaryEpoch = summary.structuralEpoch;
-			if (summaryEpoch != sim.atn.structuralEpoch()) {
-				summary = null;
-				summaryEpoch = 0;
-			}
-		}
+		final int summaryEpoch = summary != null ? summary.structuralEpoch : 0;
+		final boolean trackCycles = !collectPredicates
+			&& (!direct || treatEofAsEpsilon || summary == null || summary.hasZeroTokenRuleCycle);
 
-		boolean trackCycles = !direct || treatEofAsEpsilon || summary == null || summary.hasZeroTokenRuleCycle;
 		initCloseSession(sim, configs, contextCache, summary, summaryEpoch,
 			hasMoreContext, treatEofAsEpsilon, direct, false, null, trackCycles);
 		try {
@@ -235,10 +249,11 @@ final class EpsilonClosure {
 		finally {
 			inClose = false;
 			clearCallState();
+			shrinkActivePushReturns();
 			visited.clear();
 			closureBusy.clear();
 			bfsWorklist.clearBuffers();
-			if (returnTracker != null) {
+			if (trackCycles && returnTracker != null) {
 				returnTracker.clearAndTrim();
 			}
 		}
@@ -260,15 +275,16 @@ final class EpsilonClosure {
 		while (true) {
 			curIntermediate = next;
 			curBfsWave = wave;
-			curNextIsBufferA = nextIsBufferA;
-			final EpsilonClosureColdOps.FreshReturnTracker tracker = (trackCycles && wave > 0) ? returnTracker : null;
+			if (trackCycles) {
+				curNextIsBufferA = nextIsBufferA;
+			}
+			final FreshReturnTracker tracker = (trackCycles && wave > 0) ? returnTracker : null;
 			if (direct) {
 				final ATNConfig[] arr = current.elementsArray();
 				for (int i = 0, n = current.size(); i < n; i++) {
 					ATNConfig cfg = arr[i];
 					ATNState st = cfg.getState();
 					PredictionContext ctx = cfg.getContext();
-					curFreshId = tracker != null ? tracker.getCurrentWaveFresh(cfg, !nextIsBufferA) : 0;
 					if (!treatEofAsEpsilon) {
 						if (st.pureLeaf) {
 							configs.addTransformed(st, cfg, ctx, contextCache);
@@ -280,16 +296,21 @@ final class EpsilonClosure {
 								ATNState singleAdd = pec.singleAdd;
 								if (singleAdd != null) {
 									configs.addTransformed(singleAdd, cfg, ctx, contextCache);
+									continue;
 								}
-								else {
-									ATNState tailStop = applyNoPredSummary(pec, ctx, cfg, 0);
-									if (tailStop != null) {
-										walk(tailStop, ctx, cfg, 0, false);
-									}
+								if (tracker != null) {
+									curFreshId = tracker.getCurrentWaveFresh(cfg, !nextIsBufferA);
+								}
+								ATNState tailStop = applyNoPredSummary(pec, ctx, cfg, 0);
+								if (tailStop != null) {
+									walk(tailStop, ctx, cfg, 0, false);
 								}
 								continue;
 							}
 						}
+					}
+					if (tracker != null) {
+						curFreshId = tracker.getCurrentWaveFresh(cfg, !nextIsBufferA);
 					}
 					walk(st, ctx, cfg, 0, false);
 				}
@@ -297,7 +318,9 @@ final class EpsilonClosure {
 			else {
 				for (int i = 0, n = current.size(); i < n; i++) {
 					ATNConfig cfg = current.get(i);
-					curFreshId = tracker != null ? tracker.getCurrentWaveFresh(cfg, !nextIsBufferA) : 0;
+					if (tracker != null) {
+						curFreshId = tracker.getCurrentWaveFresh(cfg, !nextIsBufferA);
+					}
 					sim.closure(cfg, configs, next, closureBusy, false, hasMoreContext, contextCache, 0, treatEofAsEpsilon);
 				}
 			}
@@ -313,7 +336,9 @@ final class EpsilonClosure {
 				returnTracker.advanceWave(nextIsBufferA);
 			}
 		}
-		curFreshId = 0;
+		if (trackCycles) {
+			curFreshId = 0;
+		}
 	}
 
 	@Nullable
@@ -327,9 +352,10 @@ final class EpsilonClosure {
 
 	/**
 	 * Hot-path application of a non-singleAdd {@link ATNStaticSummary.NoPredEpsilonSummary}.
-	 * Consults the configuration busy set ({@link #addRulePushVisited}) on every
-	 * rule push across all BFS waves and tail calls, plus the wave-bounded
-	 * 2-fresh-occurrence cycle guard when {@code curTrackReturnCycles && curBfsWave >= 2}.
+	 * Consults {@link #visited} ({@link #addRulePushVisited}) on every rule push
+	 * across all BFS waves and tail calls, plus the wave-bounded
+	 * 2-fresh-occurrence cycle guard on non-tail pushes when
+	 * {@code curTrackReturnCycles && curBfsWave >= 2}.
 	 *
 	 * @return a single {@link RuleStopState} to tail-loop in caller, or {@code null}
 	 */
@@ -348,14 +374,16 @@ final class EpsilonClosure {
 			final int[] follows = pec.ruleFollowStates;
 			final int directCount = pec.directRuleCount;
 			final ATNConfigSet next = curIntermediate;
-			final int entryFresh = curFreshId;
+			final boolean trackCycles = curTrackReturnCycles;
+			final boolean checkCycle = trackCycles && curBfsWave >= 2
+				&& curFreshId != 0 && visited.anyRepeatedReturnState;
 			final boolean applyTail = pec.hasOptimizedTailCall && curOptimizeTailCalls
 				&& (!curTailCallPreservesSll || ctx != PredictionContext.EMPTY_LOCAL);
 			for (int k = 0; k < rn; k++) {
 				int fs = follows[k];
 				boolean isTail = fs < 0 && applyTail;
 				int returnState = fs < 0 ? ~fs : fs;
-				if (!isTail && curBfsWave >= 2 && isFreshBfsReturnCycle(returnState)) {
+				if (!isTail && checkCycle && isFreshBfsReturnCycleSlow(returnState)) {
 					continue;
 				}
 				PredictionContext newCtx = isTail ? ctx : contextCache.getChild(ctx, returnState);
@@ -366,11 +394,11 @@ final class EpsilonClosure {
 				if (k < directCount) {
 					configs.addTransformed(target, template, newCtx, contextCache);
 				}
-				else if (!curTrackReturnCycles) {
+				else if (!trackCycles) {
 					next.addTransformed(target, template, newCtx, contextCache);
 				}
 				else {
-					EpsilonClosureColdOps.enqueueBfsRuleTarget(this, next, target, template, newCtx, returnState, isTail, entryFresh);
+					EpsilonClosureColdOps.enqueueBfsRuleTarget(this, target, template, newCtx, returnState, isTail);
 				}
 			}
 		}
@@ -412,6 +440,7 @@ final class EpsilonClosure {
 		finally {
 			inClose = false;
 			clearCallState();
+			shrinkActivePushReturns();
 			visited.clear();
 			closureBusy.clear();
 		}
@@ -430,88 +459,8 @@ final class EpsilonClosure {
 				  @NotNull Set<ATNConfig> closureBusy, boolean collectPredicates, boolean hasMoreContexts,
 				  @NotNull PredictionContextCache contextCache, int depth, boolean treatEofAsEpsilon)
 	{
-		if (contextCache == null) {
-			contextCache = PredictionContextCache.UNCACHED;
-		}
-		final ParserATNSimulator sim = this.simulator;
-		final ATNConfigSet prevConfigs = curConfigs;
-		final ATNConfigSet prevIntermediate = curIntermediate;
-		final Set<ATNConfig> prevBusy = curBusy;
-		final PredictionContextCache prevCache = curContextCache;
-		final ATNState[] prevStates = curStates;
-		final ATNStaticSummary prevSummary = curSummary;
-		final int prevSummaryEpoch = curSummaryEpoch;
-		final boolean prevHasMore = curHasMoreContexts;
-		final boolean prevTreatEof = curTreatEofAsEpsilon;
-		final boolean prevDirect = curDirect;
-		final boolean prevOptTail = curOptimizeTailCalls;
-		final boolean prevTailPreserves = curTailCallPreservesSll;
-		final boolean prevFilterPrec = curFilterPrecedence;
-		final boolean prevTrackCycles = curTrackReturnCycles;
-		final boolean prevNextIsA = curNextIsBufferA;
-		final ParserRuleContext prevPrecCtx = curPrecContext;
-		final int prevEpsDepth = curEpsDepth;
-		final int prevFreshId = curFreshId;
-		final int prevPushTop = activePushTop;
-
-		final boolean nestedSameSession = (prevConfigs == configs && prevBusy == closureBusy);
-		final int nextEps = nestedSameSession ? prevEpsDepth + 1 : 0;
-		if (nestedSameSession && nextEps >= EPSILON_CYCLE_GUARD_THRESHOLD
-			&& !addIntraRuleVisited(config.getState(), config.getContext(), config, depth, collectPredicates)) {
-			return;
-		}
-
-		curConfigs = configs;
-		curIntermediate = intermediate;
-		curBusy = closureBusy;
-		curContextCache = contextCache;
-		curStates = sim.atn.statesSnapshot;
-		curSummary = null;
-		curSummaryEpoch = 0;
-		curHasMoreContexts = hasMoreContexts;
-		curTreatEofAsEpsilon = treatEofAsEpsilon;
-		curDirect = sim.isBaseSimulator;
-		curOptimizeTailCalls = sim.optimize_tail_calls;
-		curTailCallPreservesSll = sim.tail_call_preserves_sll;
-		curFilterPrecedence = false;
-		curPrecContext = null;
-		curEpsDepth = nextEps;
-		if (!nestedSameSession) {
-			curTrackReturnCycles = true;
-			curNextIsBufferA = false;
-			curFreshId = 0;
-			activePushTop = 0;
-		}
-		try {
-			walk(config.getState(), config.getContext(), config, depth, collectPredicates);
-		}
-		finally {
-			curConfigs = prevConfigs;
-			curIntermediate = prevIntermediate;
-			curBusy = prevBusy;
-			curContextCache = prevCache;
-			curStates = prevStates;
-			curSummary = prevSummary;
-			curSummaryEpoch = prevSummaryEpoch;
-			curHasMoreContexts = prevHasMore;
-			curTreatEofAsEpsilon = prevTreatEof;
-			curDirect = prevDirect;
-			curOptimizeTailCalls = prevOptTail;
-			curTailCallPreservesSll = prevTailPreserves;
-			curFilterPrecedence = prevFilterPrec;
-			curTrackReturnCycles = prevTrackCycles;
-			curNextIsBufferA = prevNextIsA;
-			curPrecContext = prevPrecCtx;
-			curEpsDepth = prevEpsDepth;
-			curFreshId = prevFreshId;
-			activePushTop = prevPushTop;
-			if (!inClose && !nestedSameSession) {
-				visited.clear();
-				if (returnTracker != null) {
-					returnTracker.clearAndTrim();
-				}
-			}
-		}
+		EpsilonClosureColdOps.closeOne(this, config, configs, intermediate, closureBusy,
+			collectPredicates, hasMoreContexts, contextCache, depth, treatEofAsEpsilon);
 	}
 
 	/**
@@ -531,7 +480,7 @@ final class EpsilonClosure {
 			if (direct && !curTreatEofAsEpsilon) {
 				if (p.pureLeaf) {
 					curConfigs.addTransformed(p, template, predictionContext, curContextCache);
-					return;
+					break outer;
 				}
 				if (!collectPredicates && curIntermediate != null && curSummary != null
 					&& p.stateType != ATNState.RULE_STOP) {
@@ -540,17 +489,15 @@ final class EpsilonClosure {
 						ATNState singleAdd = pec.singleAdd;
 						if (singleAdd != null) {
 							curConfigs.addTransformed(singleAdd, template, predictionContext, curContextCache);
-							return;
+							break outer;
 						}
-						curFreshId = freshId;
 						ATNState tailStop = applyNoPredSummary(pec, predictionContext, template, depth);
-						curFreshId = entryFresh;
 						if (tailStop != null) {
 							p = tailStop;
 							epsHops = 0;
 							continue outer;
 						}
-						return;
+						break outer;
 					}
 				}
 			}
@@ -567,7 +514,7 @@ final class EpsilonClosure {
 					if (depth < 0) {
 						if (++epsHops >= EPSILON_CYCLE_GUARD_THRESHOLD
 							&& !addIntraRuleVisited(nextState, nextCtx, template, depth, collectPredicates)) {
-							return;
+							break outer;
 						}
 					}
 					else {
@@ -584,22 +531,24 @@ final class EpsilonClosure {
 							activePushReturns[activePushTop++] = rs;
 							curEpsDepth = savedEps;
 						}
-						return;
+						break outer;
 					}
 					if (freshId != 0) {
 						freshId = popFresh(freshId, rs);
+						curFreshId = freshId;
 					}
 					p = nextState;
 					predictionContext = nextCtx;
 					continue;
 				}
-				curFreshId = freshId;
 				predictionContext = closeRuleStop(p, predictionContext, template, depth, collectPredicates);
-				curFreshId = entryFresh;
 				if (predictionContext == null) {
-					return;
+					break outer;
 				}
-				freshId = 0;
+				if (freshId != 0) {
+					freshId = 0;
+					curFreshId = 0;
+				}
 			}
 
 			if (direct ? !p.epsilonOnlyTransitions : !p.onlyHasEpsilonTransitions()) {
@@ -609,7 +558,7 @@ final class EpsilonClosure {
 			final Transition[] frozen = p.frozenOptimizedTransitions();
 			final int n = frozen != null ? frozen.length : p.getNumberOfOptimizedTransitions();
 			if (n == 0) {
-				return;
+				break outer;
 			}
 
 			final boolean configAtRuleStop = stateType == ATNState.RULE_STOP;
@@ -619,18 +568,14 @@ final class EpsilonClosure {
 				&& !predictionContext.hasEmpty();
 
 			if (!direct) {
-				curFreshId = freshId;
 				EpsilonClosureColdOps.walkVirtual(this, p, predictionContext, template, frozen, n, configAtRuleStop,
 					maybeSuppressPrecedenceEdge, depth, collectPredicates);
-				curFreshId = entryFresh;
-				return;
+				break outer;
 			}
 
 			if (configAtRuleStop) {
-				curFreshId = 0;
 				walkRuleStopTransitions(p, predictionContext, template, frozen, n, depth, collectPredicates);
-				curFreshId = entryFresh;
-				return;
+				break outer;
 			}
 
 			final int start = (maybeSuppressPrecedenceEdge
@@ -647,7 +592,7 @@ final class EpsilonClosure {
 					if (i == n - 1) {
 						if (++epsHops >= EPSILON_CYCLE_GUARD_THRESHOLD
 							&& !addIntraRuleVisited(t.target, predictionContext, template, depth, collectPredicates)) {
-							return;
+							break outer;
 						}
 						p = t.target;
 						continue outer;
@@ -658,33 +603,30 @@ final class EpsilonClosure {
 						continue;
 					}
 					curEpsDepth = nextEps;
-					curFreshId = freshId;
 					walk(t.target, predictionContext, template, depth, collectPredicates);
-					curFreshId = entryFresh;
 					curEpsDepth = epsHops;
 				}
 				else if (transitionType == Transition.RULE) {
-					curFreshId = freshId;
 					pushRuleTransition((RuleTransition) t, predictionContext, template, depth, epsHops, collectPredicates);
-					curFreshId = entryFresh;
 				}
 				else {
 					curEpsDepth = epsHops;
-					curFreshId = freshId;
 					EpsilonClosureColdOps.closeRareTransitionDirect(this, predictionContext, template, t, transitionType, false,
 						depth, collectPredicates);
-					curFreshId = entryFresh;
 				}
 			}
-			return;
+			break outer;
+		}
+		if (freshId != entryFresh) {
+			curFreshId = entryFresh;
 		}
 	}
 
 	/**
 	 * Direct rule-push handler sitting directly on the push in {@link EpsilonClosure}.
-	 * Always consults the configuration busy set ({@link #addRulePushVisited})
-	 * across every BFS wave (including waves {@code 0..16}) and every recursive
-	 * or tail-call push, plus the 2-fresh-occurrence cycle bound.
+	 * Always consults {@link #visited} ({@link #addRulePushVisited}) across all
+	 * BFS waves and every recursive or tail-call push, plus the
+	 * 2-fresh-occurrence cycle bound on non-tail pushes.
 	 */
 	private void pushRuleTransition(@NotNull RuleTransition rt, @NotNull PredictionContext ctx,
 									@NotNull ATNConfig template, int depth, int epsHops, boolean collectPredicates) {
@@ -693,18 +635,19 @@ final class EpsilonClosure {
 		final int returnState = rt.followState.stateNumber;
 
 		if (!collectPredicates && curIntermediate != null) {
-			if (!tailCall && curBfsWave >= 2 && isFreshBfsReturnCycle(returnState)) {
+			final boolean trackCycles = curTrackReturnCycles;
+			if (!tailCall && trackCycles && curBfsWave >= 2 && isFreshBfsReturnCycle(returnState)) {
 				return;
 			}
 			PredictionContext newCtx = tailCall ? ctx : curContextCache.getChild(ctx, returnState);
 			if (!addRulePushVisited(rt.target, newCtx, template, depth, false)) {
 				return;
 			}
-			if (!curTrackReturnCycles) {
+			if (!trackCycles) {
 				curIntermediate.addTransformed(rt.target, template, newCtx, curContextCache);
 			}
 			else {
-				EpsilonClosureColdOps.enqueueBfsRuleTarget(this, curIntermediate, rt.target, template, newCtx, returnState, tailCall, curFreshId);
+				EpsilonClosureColdOps.enqueueBfsRuleTarget(this, rt.target, template, newCtx, returnState, tailCall);
 			}
 			return;
 		}
@@ -780,14 +723,24 @@ final class EpsilonClosure {
 
 	void restoreActiveReturn(int returnState) { activePushReturns[activePushTop++] = returnState; }
 
+	/** Fast inlineable gate ({@code <= 35 B} HotSpot C2 {@code MaxInlineSize}) for BFS cycle checks. */
 	boolean isFreshBfsReturnCycle(int returnState) {
-		return curTrackReturnCycles && curFreshId != 0 && visited.anyRepeatedReturnState
+		if (curFreshId == 0 || !visited.anyRepeatedReturnState) {
+			return false;
+		}
+		return isFreshBfsReturnCycleSlow(returnState);
+	}
+
+	private boolean isFreshBfsReturnCycleSlow(int returnState) {
+		FreshReturnTracker tracker = returnTracker;
+		return curTrackReturnCycles && tracker != null
 			&& visited.wasReturnStateRepeated(returnState)
-			&& returnTracker.hasTwoFresh(curFreshId, returnState);
+			&& tracker.hasTwoFresh(curFreshId, returnState);
 	}
 
 	int popFresh(int freshId, int returnState) {
-		return returnTracker.pop(freshId, returnState);
+		FreshReturnTracker tracker = returnTracker;
+		return tracker != null ? tracker.pop(freshId, returnState) : FreshReturnTracker.EMPTY_FRESH;
 	}
 
 	boolean addRulePushVisited(@NotNull ATNState target, @NotNull PredictionContext newCtx,
@@ -941,13 +894,17 @@ final class EpsilonClosure {
 						continue;
 					}
 					curEpsDepth = childEps;
-					curFreshId = savedFresh != 0 ? popFresh(savedFresh, rs) : 0;
+					if (savedFresh != 0) {
+						curFreshId = popFresh(savedFresh, rs);
+					}
 					walk(returnState, parents[i], template, nextDepth, collectPredicates);
 				}
 			}
 			finally {
 				curEpsDepth = savedEps;
-				curFreshId = savedFresh;
+				if (savedFresh != 0) {
+					curFreshId = savedFresh;
+				}
 			}
 			return (hasEmpty && curHasMoreContexts) ? PredictionContext.EMPTY_LOCAL : null;
 		}

@@ -117,6 +117,8 @@ public class TestHppcApiBoundary {
 		assertTrue(!Modifier.isPublic(OpenTableBase.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ConfigMergeTable.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ClosureVisitedSet.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(FreshReturnTracker.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(FreshReturnTracker.StampedConfigTable.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ClearableIntObjectHashMap.class.getModifiers()));
 		assertTrue(!Modifier.isProtected(ConfigMergeTable.class.getModifiers()));
 		assertTrue(!Modifier.isProtected(ClearableIntObjectHashMap.class.getModifiers()));

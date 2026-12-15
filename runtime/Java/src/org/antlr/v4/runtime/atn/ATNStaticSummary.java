@@ -19,9 +19,10 @@ import java.util.BitSet;
  * Immutable grammar-level static analysis summary attached to a parser
  * {@link ATN}, unifying Vermillion-style monotone {@code FIRST}/{@code FOLLOW}
  * fixed points, bi-directional static LL(1) + precedence-LL(1) seed templates,
- * zero-volatile per-state next-token bitsets, mode-typed intra-rule
- * {@code NoPredEpsilonSummary} tables, and one-hop predicate-blind SLL
- * {@code EMPTY_LOCAL} rule-stop return memos.
+ * zero-volatile per-state next-token bitsets, over-approximate zero-token
+ * rule-call acyclicity classification ({@link #hasZeroTokenRuleCycle}),
+ * mode-typed intra-rule {@code NoPredEpsilonSummary} tables, and one-hop
+ * predicate-blind SLL {@code EMPTY_LOCAL} rule-stop return memos.
  *
  * <p><strong>Canonical bitset encoding (INV-1):</strong> Every bitset row has
  * length {@code wordStride} {@code long} words where bit {@code 0} is
@@ -246,9 +247,12 @@ public final class ATNStaticSummary {
 
 	/**
 	 * {@code true} iff the ATN's over-approximate zero-token rule-call graph
-	 * (traversing all epsilon/predicate/action/precedence transitions and
-	 * {@link #nullableRules} calls) contains a directed cycle or an unanalyzable
-	 * rule transition. When {@code false}, no BFS closure under
+	 * (built over {@code optimizedTransitions} via an over-approximate
+	 * nullability fixed point seeded from {@link #nullableRules}, treating all
+	 * epsilon/predicate/action/precedence transitions as traversable) contains
+	 * a directed cycle, any {@link RuleStopState} carrying a
+	 * {@link RuleTransition}, or any unanalyzable/detached transition target.
+	 * When {@code false}, no direct base-simulator BFS closure under
 	 * {@code !treatEofAsEpsilon} can push the same return state twice along a
 	 * single fresh push path.
 	 */
