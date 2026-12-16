@@ -28,7 +28,8 @@ mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:ja
 
 Confirm:
 * Zero test failures/errors across all modules (`runtime/Java`, `tool`, `antlr4-maven-plugin`, `perf-testsuite`).
-* `TestHppcApiBoundary` and `verify-shaded-hppc` pass with zero HPPC leakage on `public`/`protected` APIs.
+* `TestHppcApiBoundary` and `verify-shaded-hppc` pass with zero HPPC leakage on `public`/`protected` APIs and preserve `Automatic-Module-Name: org.antlr.antlr4.runtime` in the shaded runtime JAR.
+* All 7 JAR-producing reactor modules declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
 * Compiled `.class` files carry major version `52` (`0x34`, Java 8).
 * Downstream compatibility tests (such as `daniellansun/groovy-parser` on OpenJDK 8 and `apache/groovy` on OpenJDK 25) pass against the locally installed artifacts.
 

@@ -206,7 +206,7 @@ Place `.g4` grammars under `src/main/antlr/` and run `./gradlew build`. Unlike `
 * **Maven:** add `me.sunlan:antlr4-annotations:4.13.2.22` as a `provided` dependency (and under `maven-compiler-plugin`'s `<annotationProcessorPaths>` on JDK 21+).
 * **Gradle:** declare `compileOnly "me.sunlan:antlr4-annotations:4.13.2.22"` and `annotationProcessor "me.sunlan:antlr4-annotations:4.13.2.22"`.
 
-`NullUsageProcessor` validates conflicting `@NotNull`/`@Nullable` pairs, annotations on `void` methods, `@Nullable` on primitive types, and incompatible override variance at compile time.
+`NullUsageProcessor` validates conflicting `@NotNull`/`@Nullable` pairs, annotations on `void` methods, `@Nullable` on primitive types, and incompatible override variance at compile time. Because `antlr4-annotations` shares `org.antlr.v4.runtime.misc` with `antlr4-runtime` (where it is an `<optional>true</optional>` dependency), modular JDK 9+ builds should keep `antlr4-annotations` on the annotation-processor path or compile classpath rather than alongside `antlr4-runtime` on `--module-path` (releases after `4.13.2.22` also declare JPMS `Automatic-Module-Name` headers across all published JARs; see [optimized-fork.md](optimized-fork.md#api-compatibility-and-subclass-contracts)).
 
 ---
 

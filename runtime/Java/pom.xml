@@ -172,6 +172,17 @@
                                             <include>me.sunlan:antlr4-annotations</include>
                                         </includes>
                                     </artifactSet>
+                                    <filters>
+                                        <filter>
+                                            <artifact>me.sunlan:antlr4-annotations</artifact>
+                                            <excludes>
+                                                <exclude>META-INF/MANIFEST.MF</exclude>
+                                            </excludes>
+                                        </filter>
+                                    </filters>
+                                    <transformers>
+                                        <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                    </transformers>
                                 </configuration>
                             </execution>
                         </executions>
@@ -294,6 +305,18 @@
                                         </not>
                                     </condition>
                                 </fail>
+                                <loadresource property="runtime.manifest" encoding="UTF-8">
+                                    <zipentry zipfile="${runtime.jar}" name="META-INF/MANIFEST.MF"/>
+                                </loadresource>
+                                <fail message="Shaded runtime jar missing Automatic-Module-Name: org.antlr.antlr4.runtime">
+                                    <condition>
+                                        <not>
+                                            <matches string="${runtime.manifest}"
+                                                     pattern="^Automatic-Module-Name: org\.antlr\.antlr4\.runtime\r?$"
+                                                     multiline="true"/>
+                                        </not>
+                                    </condition>
+                                </fail>
                                 <exec executable="bash" failonerror="true" outputproperty="shade.verify.out">
                                     <arg value="-c"/>
                                     <arg value="set -euo pipefail; JAR='${runtime.jar}'; UNSHADED=$(jar tf &quot;$JAR&quot; | grep -E '^com/carrotsearch/' || true); if [ -n &quot;$UNSHADED&quot; ]; then echo &quot;FAIL: unshaded com.carrotsearch entries:&quot;; echo &quot;$UNSHADED&quot;; exit 1; fi; SHADED=$(jar tf &quot;$JAR&quot; | grep -c 'org/antlr/v4/runtime/shaded/com/carrotsearch/hppc/' || true); if [ &quot;$SHADED&quot; -lt 10 ]; then echo &quot;FAIL: expected shaded HPPC entries, found $SHADED&quot;; exit 1; fi; jar tf &quot;$JAR&quot; | grep -q 'org/antlr/v4/runtime/shaded/com/carrotsearch/hppc/LongObjectHashMap.class'; jar tf &quot;$JAR&quot; | grep -q 'org/antlr/v4/runtime/shaded/com/carrotsearch/hppc/ObjectIntHashMap.class'; jar tf &quot;$JAR&quot; | grep -q 'org/antlr/v4/runtime/shaded/com/carrotsearch/hppc/ObjectHashSet.class'; jar tf &quot;$JAR&quot; | grep -q 'org/antlr/v4/runtime/shaded/com/carrotsearch/hppc/LongHashSet.class'; jar tf &quot;$JAR&quot; | grep -q 'org/antlr/v4/runtime/shaded/com/carrotsearch/hppc/ObjectByteHashMap.class'; echo &quot;PASS: shaded HPPC ok ($SHADED entries)&quot;"/>
@@ -310,6 +333,7 @@
                 <artifactId>maven-bundle-plugin</artifactId>
                 <configuration>
                     <instructions>
+                        <Automatic-Module-Name>org.antlr.antlr4.runtime</Automatic-Module-Name>
                         <!-- HPPC is shaded into the jar; do not wire it externally. -->
                         <Import-Package>
                             !com.carrotsearch.hppc*,
