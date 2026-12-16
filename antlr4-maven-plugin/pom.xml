@@ -75,6 +75,14 @@
             <version>${project.version}</version>
         </dependency>
 
+        <dependency>
+            <groupId>me.sunlan</groupId>
+            <artifactId>antlr4-annotations</artifactId>
+            <version>${project.version}</version>
+            <scope>compile</scope>
+            <optional>true</optional>
+        </dependency>
+
         <!--
           Testing requirements...
           -->
