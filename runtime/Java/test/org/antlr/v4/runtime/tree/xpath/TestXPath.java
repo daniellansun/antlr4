@@ -238,7 +238,7 @@ public class TestXPath {
 		// after first token, LA(-1) may still be available on stream
 		assertTrue(lex2.sempred(null, 5, 0)); // NameChar
 		assertTrue(lex2.sempred(null, 6, 1)); // NameStartChar pred index 1
-		assertTrue(lex2.sempred(null, 0, 0)); // default true for other rules
+		assertTrue(lex2.sempred(null, 0, 0)); // flat sempred dispatch ignores ruleIndex (evaluates pred 0)
 		assertTrue(lex2.sempred(null, 5, 99)); // unknown pred index => true
 		assertTrue(lex2.sempred(null, 6, 99));
 	}

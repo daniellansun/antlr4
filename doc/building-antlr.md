@@ -80,7 +80,7 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
 ANTLR 4 uses earlier tools to compile its own internal grammars during the build:
 
 * `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3` and generates `UnicodeData.java` using `com.webguys:string-template-maven-plugin:1.1` + `com.ibm.icu:icu4j:58.3` (Unicode 9.0).
-* `runtime/Java/pom.xml` compiles `XPathLexer.g4` using `com.tunnelvisionlabs:antlr4-maven-plugin:4.7.2`.
+* `runtime/Java/pom.xml` compiles `XPathLexer.g4` using `me.sunlan:antlr4-maven-plugin:${antlr4.bootstrap.version}` (currently `4.13.2.21`, pinned strictly prior to `${project.version}` to avoid a Maven reactor cycle).
 * `tool/pom.xml` generates its 16 Java runtime JUnit test classes using `me.sunlan:antlr4-testgen-maven-plugin:${project.version}`.
 * `perf-testsuite/pom.xml` compiles benchmark grammars using `me.sunlan:antlr4-maven-plugin:${project.version}`.
 

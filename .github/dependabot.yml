@@ -20,6 +20,10 @@ updates:
     schedule:
       interval: "daily"
     target-branch: "opt"
+    ignore:
+      # runtime/Java pins antlr4.bootstrap.version strictly prior to ${project.version}
+      # to avoid a Maven reactor cycle; bumping it to the current reactor version breaks CI.
+      - dependency-name: "me.sunlan:antlr4-maven-plugin"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

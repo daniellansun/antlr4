@@ -31,6 +31,13 @@
         <!-- Single source of truth for shade relocation (main + complete). -->
         <hppc.package>com.carrotsearch.hppc</hppc.package>
         <hppc.shaded.package>org.antlr.v4.runtime.shaded.com.carrotsearch.hppc</hppc.shaded.package>
+        <!--
+          Previously released me.sunlan:antlr4-maven-plugin used to generate
+          XPathLexer.g4. Must stay strictly prior to ${project.version} so
+          Maven resolves it from the repository rather than introducing a
+          reactor cycle (antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime).
+        -->
+        <antlr4.bootstrap.version>4.13.2.21</antlr4.bootstrap.version>
     </properties>
 
     <dependencies>
@@ -220,9 +227,9 @@
             </plugin>
 
             <plugin>
-                <groupId>com.tunnelvisionlabs</groupId>
+                <groupId>me.sunlan</groupId>
                 <artifactId>antlr4-maven-plugin</artifactId>
-                <version>4.7.2</version>
+                <version>${antlr4.bootstrap.version}</version>
                 <configuration>
                     <sourceDirectory>src</sourceDirectory>
                 </configuration>
