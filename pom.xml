@@ -105,7 +105,18 @@
         <nexus.url>https://ossrh-staging-api.central.sonatype.com</nexus.url>
         <project.repository>daniellansun/antlr4</project.repository>
         <repository.url>git@github.com:${project.repository}.git</repository.url>
+        <junit.version>4.13.2</junit.version>
     </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>junit</groupId>
+                <artifactId>junit</artifactId>
+                <version>${junit.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <mailingLists>
         <mailingList>
