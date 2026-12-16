@@ -99,7 +99,7 @@ line 1:0 token recognition error at: '<"foo>\n'
 
 ## Nongreedy Parser Subrules (Fuzzy Parsing)
 
-In parser rules, nongreedy subrules and `.` enable **fuzzy parsing**—extracting specific constructs from a source file without specifying the entire language grammar. Unlike lexers, ANTLR parsers always make globally sound decisions: a nongreedy parser subrule consumes the shortest token sequence that still permits the remainder of the valid input to parse. *(Note: nongreedy parser decisions intentionally bypass static LL(1) lookahead in `AnalysisPipeline`.)*
+In parser rules, nongreedy subrules and `.` enable **fuzzy parsing**—extracting specific constructs from a source file without specifying the entire language grammar. Unlike lexers, ANTLR parsers always make globally sound decisions: a nongreedy parser subrule consumes the shortest token sequence that still permits the remainder of the valid input to parse. *(Note: nongreedy parser decisions intentionally bypass static LL(1) lookahead in both tool-time `AnalysisPipeline` and runtime `StaticLL1Analyzer`, skipping `ATN.ll1Table` and `ATN.precedenceLL1` seeding.)*
 
 Extracting `public static final int` declarations from a Java file:
 

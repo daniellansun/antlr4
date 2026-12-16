@@ -10,13 +10,13 @@ Unit tests are organized across four Maven modules:
 
 | Module | Test Location | Scope |
 | --- | --- | --- |
-| `runtime/Java` | [`runtime/Java/test/org/antlr/v4/runtime/`](../runtime/Java/test/org/antlr/v4/runtime/) | Direct Java runtime unit tests covering lexing, `CharStreams`, `TokenList` / `TokenStreamCursor`, `SmallChildList` / `LazyTerminalChildList`, `ATNStaticSummary` / `StaticLL1Analyzer`, `EpsilonClosure` / `BfsClosureWorklist`, `DFA` / edge maps, `PredDecisionTree` / `PredicateAllowListMatcher`, `ResilientErrorStrategy`, `MSLLParserInterpreter`, and `TestHppcApiBoundary` (`0` HPPC API leaks). |
+| `runtime/Java` | [`runtime/Java/test/org/antlr/v4/runtime/`](../runtime/Java/test/org/antlr/v4/runtime/) | Direct Java runtime unit tests (`1,403` tests across `131` suites) covering lexing, `CharStreams`, `TokenList` / `TokenStreamCursor`, `SmallChildList` / `LazyTerminalChildList`, `ATNStaticSummary` / `StaticLL1Analyzer`, `EpsilonClosure` / `BfsClosureWorklist` / `FreshReturnTracker`, `DFA` / edge maps, `PredDecisionTree` / `PredicateAllowListMatcher`, `ResilientErrorStrategy`, `MSLLParserInterpreter`, and `TestHppcApiBoundary` (`0` HPPC API leaks). |
 | `tool` (hand-written) | [`tool/test/org/antlr/v4/`](../tool/test/org/antlr/v4/) | Tool static-analysis, grammar-transformation, `JavaTarget` / `JavaOutputModelOptimizer` codegen, `PredicatePurityAnalyzer` / `UseDefAnalyzer`, `TestRig`, and interpreter tests (`test/tool/`, `codegen/`, `misc/`, `semantics/`). |
 | `tool` (generated runtime tests) | `tool/target/generated-test-sources/antlr4-tests/org/antlr/v4/test/runtime/` | 16 JUnit test classes (`Test*.java`, extending `org.antlr.v4.test.tool.BaseTest`) generated automatically during `generate-test-sources` by `me.sunlan:antlr4-testgen-maven-plugin` from language-agnostic `.stg` templates in [`runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/`](../runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/) and [`tool/test/org/antlr/v4/test/runtime/java/Java.test.stg`](../tool/test/org/antlr/v4/test/runtime/java/Java.test.stg). |
 | `antlr4-maven-plugin` | [`antlr4-maven-plugin/src/test/`](../antlr4-maven-plugin/src/test/) | Maven plugin integration tests (`Antlr4MojoTest`). |
 | `perf-testsuite` | [`perf-testsuite/test/`](../perf-testsuite/test/) | Serial & parallel Groovy and Java parse-equivalence tests (`TestGroovySerialParallelParse`, `TestJavaSerialParallelParse`). |
 
-> **Note:** `runtime-testsuite` itself contains **no** JUnit tests—it packages `TestGenerator` and the `.stg` test definitions consumed by `antlr4-testgen-maven-plugin` when `tool` builds. See [Runtime Test Generation Overview](runtimetests-overview.md).
+> **Note:** `runtime-testsuite` itself contains **no** JUnit tests—it packages `TestGenerator` and the `.stg` test definitions consumed by `antlr4-testgen-maven-plugin` when `tool` builds (see [Runtime Test Generation Overview](runtimetests-overview.md)). Across all four test modules, the full reactor executes `3,095` tests across `258` suites (`1,403` in `runtime/Java`, `1,678` in `tool`, `4` in `antlr4-maven-plugin`, and `10` in `perf-testsuite`).
 
 ---
 

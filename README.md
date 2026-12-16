@@ -54,7 +54,7 @@ Across 9 isolated-JVM, Latin-square OpenJDK 8 benchmarks parsing the unmodified 
 * **Zero-copy strings & register-resident lexing:** `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings in O(N)—and using an 8-char strided scan on JDK 8), paired with `CodePointLexerRunner`, atomic `DFAState.AsciiSelfLoopSnapshot` tight loops, in-place `-> skip` fusion, and lock-free `LexerPredEdgeTable` caching for predicated ASCII transitions.
 * **Compact chunked token streams:** Dual-mode 256-slot `TokenList` with lazy 128-slot packed Structure-of-Arrays (SoA) metadata pages (zero packed metadata on `-> skip` streams), unified non-allocating `TokenStreamCursor`, and opt-in `CommonTokenStream.setDiscardOffChannelTokens(true)`.
 * **Low-overhead inline & lazy parse trees:** 24-byte `SmallChildList` (storing 1–2 children inline with zero backing array) plus `LazyTerminalChildList` (converting on the first terminal child and deferring `TerminalNodeImpl` materialization until first access while preserving `List<ParseTree>` semantics).
-* **Lock-free prediction & verified closure engines:** Volatile-snapshot `ATN.Ll1Table` and `ATN.precedenceLL1` tables, cursorless warm SLL prediction (`execDFASllWarm`), optional full-context DFA caching (`enable_global_context_dfa`), tail-call elimination, 24-byte `ATNConfig` subclass factoring, unified `EpsilonClosure` / `BfsClosureWorklist` / `ReachComputation` / 3-pass O(n) zero-sort `ConflictDetector`, grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections.
+* **Lock-free prediction & verified closure engines:** Volatile-snapshot `ATN.Ll1Table` and `ATN.precedenceLL1` tables, cursorless warm SLL prediction (`execDFASllWarm`), optional full-context DFA caching (`enable_global_context_dfa`), tail-call elimination, 24-byte `ATNConfig` subclass factoring, unified `EpsilonClosure` / `BfsClosureWorklist` / `ReachComputation` / 3-pass O(n) zero-sort `ConflictDetector`, linear O(D) deep-nesting closure scaling (static zero-token acyclicity bypass, wave-bounded `FreshReturnTracker`, and O(D) bottom-up `computeStartState`), grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections.
 
 ### Static Analysis & Java Code Generation
 
@@ -215,7 +215,7 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
   * [Release notes (GitHub)](https://github.com/daniellansun/antlr4/releases) & [local release notes](doc/release-notes/) (latest: [4.13.2.22](doc/release-notes/4.13.2.22.md))
   * [Optimization plans and architectural blueprint](doc/opt-plans/)
   * [Reference ALL(\*) research papers](doc/papers/)
-  * [Structural code reviews](doc/code-reviews/) & [Performance verification reports](doc/perf-reports/)
+  * [Structural code reviews](doc/code-reviews/) & [Performance verification reports](doc/perf-reports/) (latest: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](doc/perf-reports/performance-verification-report-vs-58ebfea-20261215.md))
 * **ANTLR 4 User & Contributor Guides**
   * [Documentation index](doc/index.md)
   * [Getting started with ANTLR 4](doc/getting-started.md)

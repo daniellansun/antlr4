@@ -74,7 +74,7 @@ When resolving a `tokenVocab` `.tokens` file, `TokenVocabParser.getImportedVocab
 2. The `-o` output directory
 3. The directory containing the importing grammar file
 
-If no matching `.tokens` file is found, ANTLR reports `error(114): cannot find tokens file '<path>'` when `tokenVocab` is declared in the grammar, or `error(3): cannot find tokens file '<path>' given for <grammar>` when overriding a grammar-declared `tokenVocab` via `-DtokenVocab=...` (note: passing `-DtokenVocab=...` on the CLI for a grammar that has no `tokenVocab` option in its `.g4` file currently triggers `error(4)` due to a null option AST node).
+If no matching `.tokens` file is found, ANTLR reports `error(114): cannot find tokens file '<path>'` when `tokenVocab` is declared in the grammar, or `error(3): cannot find tokens file '<path>' given for '<grammar>'` when overriding a grammar-declared `tokenVocab` via `-DtokenVocab=...` (note: when the `.tokens` file is missing for a grammar that has no `tokenVocab` option in its `.g4` file, passing `-DtokenVocab=...` on the CLI currently throws an uncaught `NullPointerException` in `TokenVocabParser.load()` due to a null option AST node).
 
 ## `-atn`
 
@@ -169,7 +169,11 @@ Used with `-XdbgST`; blocks the ANTLR tool until the `STViz` inspector window is
 
 ### `-Xforce-atn`
 
-Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. Useful for debugging ATN simulation.
+Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. In this optimized fork, `-Xforce-atn` (`Tool.force_atn`) also disables Java LL(1) and deferred-context code-generation rewrites so raw `adaptivePredict` loops and branches remain intact for debugging:
+
+* Tier 2a/2b/2c labeled-alternative and deferred-context allocation (`JavaOutputModelOptimizer`) and left-recursive primary deferral (`OutputModelController`)
+* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, and 2-alt `if / else if` lowering
+* Single-token `*` / `?` helper lowering (`StarBlock` / `OptionalBlock`)
 
 ### `-Xlog`
 

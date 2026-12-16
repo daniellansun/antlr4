@@ -43,6 +43,7 @@ Contributions to this fork must uphold strict compatibility, encapsulation, and 
 * **Performance & correctness verification:**
   * Hot-path runtime and codegen changes should include reproducible benchmark evidence (e.g., `perf-testsuite` JMH `1.37` benchmarks via `mvn -pl perf-testsuite -am package -DskipTests -Pjmh` and corpus benchmarks) and respect HotSpot C2 inlining thresholds (`<= 35 B` `MaxInlineSize` on leaf hot hooks; `<= 325 B` `FreqInlineSize` on hot generated parser rule methods).
   * Keep observable parse semantics and default error recovery (`DefaultErrorStrategy`) unchanged unless an explicit opt-in API is introduced.
+* **Maintainability & structural hygiene:** Follow the review standards codified in [`.agents/skills/grok-code-review/SKILL.md`](.agents/skills/grok-code-review/SKILL.md)—prefer structural simplification and direct, maintainable code over thin wrappers, avoid pushing files past `1,000` LOC without a compelling reason by extracting cohesive components (such as `FreshReturnTracker` and `TokenStreamCursor`), prevent ad-hoc branching sprawl, reuse canonical helpers within clean package and type boundaries, and avoid non-atomic partial state updates.
 
 ---
 

@@ -28,7 +28,7 @@ Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`,
 
 ## Grammar Syntax
 
-* [Grammar Structure](../grammars.md), [Parser Rules](../parser-rules.md), [Left-Recursive Rules](../left-recursion.md), [Options](../options.md), and [Fork Grammar Features (`baseContext`, `@leftfactor`, `@version`, `sll=true`)](../optimized-fork.md#grammar-and-runtime-features)
+* [Grammar Structure](../grammars.md), [Parser Rules](../parser-rules.md), [Left-Recursive Rules](../left-recursion.md), [Options](../options.md) (including [`sll=true`](../options.md#block-options)), and [Fork Grammar Features (`baseContext`, `@leftfactor`, `@version`)](../optimized-fork.md#grammar-and-runtime-features)
 
 ## Lexical Analysis
 

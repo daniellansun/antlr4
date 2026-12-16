@@ -86,9 +86,8 @@ Alternative labels cannot collide with any rule name after decapitalizing the la
 
 ```text
 $ antlr4 A.g4
-error(124): A.g4:6:17: rule alt label 'e' conflicts with rule 'e'
-error(124): A.g4:7:17: rule alt label 'Stat' conflicts with rule 'stat'
-warning(125): A.g4:7:9: implicit definition of token 'INT' in parser
+error(124): A.g4:6:24: rule alt label 'e' conflicts with rule 'e'
+error(124): A.g4:7:24: rule alt label 'Stat' conflicts with rule 'stat'
 ```
 
 ---
@@ -301,7 +300,7 @@ row[String[] columns]
     ;
 ```
 
-In generated Java code, rule arguments are passed as method parameters and copied into the context object, which is entered via compact `_enter` / `_enter1` / `_enterDeferred` hooks on `Parser` (delegating to `enterRule`):
+In generated Java code, rule arguments are passed as method parameters and copied into the context object. Generated rules enter their context via compact `Parser` hooks (delegating to `enterRule`): `_enter` (or `_enter1` for unlabeled single-alternative rules without `@init`); labeled multi-alternative rules without `args`, `locals`, `returns`, or `@init` may use deferred-entry hooks (`_enterDeferred`, `_enterDeferredAlt`, `_enterDeferredSyncAlt`, `_enterDeferredError`):
 
 ```java
 @RuleVersion(0)
