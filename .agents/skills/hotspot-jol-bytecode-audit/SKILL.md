@@ -1,0 +1,40 @@
+---
+name: hotspot-jol-bytecode-audit
+description: Verify HotSpot C2 bytecode inlining budgets, register-argument limits, public/protected ABI parity, and multi-mode JOL object layouts across COOPS and non-COOPS JVMs. Use when designing, auditing, or gating runtime Java hot-path changes or generated recognizer bytecode in runtime/Java or tool/. Do NOT use for full macro throughput benchmarks, functional grammar test suites, or non-Java targets.
+---
+
+# HotSpot C2 Bytecode & Multi-Mode JOL Audit
+
+Use this workflow to gather empirical bytecode and object-layout proof before claiming C2 inlining compliance, zero-JOL impact, or cache-line padding soundness.
+
+## Step 1: Compile With Target Project Bytecode Settings
+1. Compile the module under test with Maven (`mvn -pl runtime/Java test-compile` or `mvn -pl tool test-compile`) so `.class` files reflect the project's Java 8 (`major 52`) target and compiler flags (`-Xlint -Xlint:-serial`).
+2. For quick isolated method-size prototypes, compile with `javac --release 8` (or Java 8 `javac`) in a scratch directory outside tracked source trees; clean up scratch artifacts afterwards.
+
+## Step 2: Audit Bytecode Size, Exception Tables & Inlining Budgets
+1. Run `javap -c -p -v <class>` on every touched or proposed hot class.
+2. Record and verify:
+   - **Hot leaves:** `Code` attribute length `<= 35 B` (`MaxInlineSize`).
+   - **Mid-tier / outlined loops:** `<= 325 B` (`FreqInlineSize`) for inlined mid-tier methods; `exc = 0` exception table entries on hot loops; `<= 6` arguments (including `this` on instance methods) for x86-64 register passing (`j_rarg0..5`) on static hot loops.
+   - **Generated parser/lexer rules:** Safely `< 8,000 B` (`DontCompileHugeMethods`).
+   - **Cold JDK 8 startup paths (Tool / `ATNSerializer`):** Zero unintended `invokedynamic` / `BootstrapMethods` entries.
+3. When validating actual HotSpot JIT behavior (especially JDK 8 `MaxInlineLevel=9` vs. JDK 25 `15`), run a minimal harness with `-XX:+UnlockDiagnosticVMOptions -XX:+PrintInlining` and inspect actual inline decisions instead of assuming from bytecode length alone.
+
+## Step 3: Run Live Multi-Mode JOL Object-Layout Inspection
+1. Resolve a local `jol-core` JAR (e.g., from the local Maven repository or test classpath — **never** add JOL to production `pom.xml` dependencies).
+2. Run `ClassLayout.parseClass(Target.class).toPrintable()` against every modified runtime class under:
+   - **Java 8 COOPS** (default `-XX:+UseCompressedOops`),
+   - **Modern JDK COOPS** (e.g., JDK 21/25),
+   - **Non-COOPS** (`-XX:-UseCompressedOops`), and optionally `-XX:+UseCompactObjectHeaders` when available.
+3. Check exact field offsets, internal/external padding bytes, and superclass-vs.-subclass packing:
+   - Confirm zero unintentional instance-size increases on high-cardinality classes (`DFAState`, `IntervalSet`, `ParserRuleContext`, `CommonToken`, `ATNConfig`, `PredictionContext`).
+   - For padded concurrent structures (e.g., sharded interners), verify `0/8` 64-byte cache-line overlap across all 8-byte base alignments (`base % 64 ∈ {0, 8, ..., 56}`) against the following heap object under BOTH COOPS and non-COOPS.
+
+## Step 4: Verify Public/Protected ABI & Packaging Boundaries
+1. Compare `javap -protected -constants` output against the baseline build/JAR to ensure zero broken or narrowed `public`/`protected` signatures and zero leaked shaded/internal types.
+2. Confirm no new subclasses break `TypeProfileWidth = 2` on hot call sites (`CodePointCharStream`, `EdgeMap`).
+
+## Success Criteria
+- Exact `Code` byte lengths and multi-mode JOL layouts (COOPS + non-COOPS) are recorded and match budget targets.
+- Zero unintentional `> 35 B` hot-leaf regressions, zero unbudgeted object-size growth, and zero `> 0/8` cache-line overlap on padded concurrent structs.
+- Zero production `pom.xml` dependency additions and zero tracked scratch files left in the working tree.
