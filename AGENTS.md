@@ -4,6 +4,7 @@
 - When editing Java sources, target Java 8 bytecode (`-source/-target 1.8`, classfile major `52`) and preserve `-Xlint -Xlint:-serial` cleanliness.
 - When editing `runtime/Java/pom.xml`, keep `<antlr4.bootstrap.version>` strictly older than `${project.version}` to prevent a Maven reactor cycle.
 - When running the test suite, use `./test.sh` (or `mvn test -DENABLE_JACOCO=true` to run with `-ea` assertions and JaCoCo).
+- When running local `mvn install` without a GPG key, pass `-Dgpg.skip=true`; run authoritative full-reactor tests on OpenJDK 8 (on JDK 21+, pass `-Dmaven.compiler.release=8` to avoid `SequencedCollection.removeLast()` clashes, noting `Field.modifiers`, `SecurityManager`, and in-process `-source 1.8` `javac` tests require JDK 8, and `TreeViewer` GUI tests require non-headless AWT).
 - When modifying `doc/opt-plans/` or `doc/perf-reports/`, write in idiomatic technical English and consolidate plans into `doc/opt-plans/unified-comparative-optimization-plan-and-roadmap.md` rather than spawning overlapping roadmap files.
 
 ## Licensing, Dependencies & Clean-Room Hygiene
@@ -27,3 +28,4 @@
 - `.agents/skills/grok-code-review/SKILL.md` — Strict structural maintainability review.
 - `.agents/skills/adjudicate-and-integrate-opt-plan/SKILL.md` — Comparative study / review adjudication and roadmap integration workflow.
 - `.agents/skills/hotspot-jol-bytecode-audit/SKILL.md` — Multi-mode JOL 0.16 and HotSpot C2 bytecode/inlining audit workflow.
+- `.agents/skills/diagnose-and-verify-runtime-regression/SKILL.md` — External-grammar regression reproduction, JFR profiling, shaded-JAR bit-identity check, and diff-coverage gating workflow.
