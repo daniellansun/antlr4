@@ -817,7 +817,7 @@ public class Tool {
 		else {
 			osw = new OutputStreamWriter(fos);
 		}
-		return new BufferedWriter(osw);
+		return new BufferedWriter(osw, 65536);
 	}
 
 	public File getImportedGrammarFile(Grammar g, String fileName) {

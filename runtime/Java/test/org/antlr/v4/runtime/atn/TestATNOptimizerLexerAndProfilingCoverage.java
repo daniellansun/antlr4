@@ -34,24 +34,22 @@ public class TestATNOptimizerLexerAndProfilingCoverage {
 	@Test
 	public void invokePrivateOptimizersDirectly() throws Exception {
 		ATN atn = ATNTestHelpers.buildParserRuleCall();
-		Method inline = ATNDeserializer.class.getDeclaredMethod("inlineSetRules", ATN.class);
+		Method inline = ATNDeserializationOptimizer.class.getDeclaredMethod("inlineSetRules", ATN.class);
 		inline.setAccessible(true);
 		inline.invoke(null, atn);
 
 		ATN chain = chained();
-		Method eps = ATNDeserializer.class.getDeclaredMethod("combineChainedEpsilons", ATN.class);
+		Method eps = ATNDeserializationOptimizer.class.getDeclaredMethod("combineChainedEpsilons", ATN.class);
 		eps.setAccessible(true);
 		eps.invoke(null, chain);
 
 		ATN sets = ATNTestHelpers.buildParserAorB();
-		Method optSets = ATNDeserializer.class.getDeclaredMethod("optimizeSets", ATN.class, boolean.class);
+		Method optSets = ATNDeserializationOptimizer.class.getDeclaredMethod("optimizeSets", ATN.class, boolean.class);
 		optSets.setAccessible(true);
 		optSets.invoke(null, sets, true); // preserveOrder early return
 		optSets.invoke(null, sets, false);
 
-		Method tails = ATNDeserializer.class.getDeclaredMethod("identifyTailCalls", ATN.class);
-		tails.setAccessible(true);
-		tails.invoke(null, ATNTestHelpers.buildParserRuleCall());
+		ATNDeserializationOptimizer.identifyTailCalls(ATNTestHelpers.buildParserRuleCall());
 
 		Method mark = ATNDeserializer.class.getDeclaredMethod("markPrecedenceDecisions", ATN.class);
 		mark.setAccessible(true);

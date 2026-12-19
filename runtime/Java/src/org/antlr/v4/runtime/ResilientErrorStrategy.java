@@ -8,7 +8,6 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
-import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -132,34 +131,33 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	@NotNull
 	@Override
 	protected IntervalSet getErrorRecoverySet(@NotNull Parser recognizer) {
-		ATN atn = recognizer.getInterpreter().atn;
-		StructuralTokens st = structuralTokens(recognizer);
-		RuleContext ctx = recognizer._ctx;
-		IntervalSet recoverSet = new IntervalSet();
-		int numStates = atn.states.size();
-		while (ctx != null) {
-			if (ctx instanceof ParserRuleContext) {
-				int unclosedCloser = findUnclosedCloserInFrame((ParserRuleContext) ctx, st);
-				if (unclosedCloser != Token.INVALID_TYPE) {
-					recoverSet.add(unclosedCloser);
-					break;
-				}
-			}
-			if (ctx.invokingState < 0 || ctx.invokingState >= numStates) {
-				break;
-			}
-			ATNState invokingState = atn.states.get(ctx.invokingState);
-			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
-				break;
-			}
-			RuleTransition rt = (RuleTransition) invokingState.transition(0);
-			if (rt.followState != null) {
-				recoverSet.addAll(atn.nextTokens(rt.followState));
-			}
-			ctx = ctx.parent;
+		return super.getErrorRecoverySet(recognizer);
+	}
+
+	@Override
+	protected void reportUnwantedToken(@NotNull Parser recognizer) {
+		super.reportUnwantedToken(recognizer);
+	}
+
+	@Override
+	protected void reportMissingToken(@NotNull Parser recognizer) {
+		super.reportMissingToken(recognizer);
+	}
+
+	@Override
+	protected int findRecoveryStopToken(@NotNull Parser recognizer, @NotNull RuleContext ctx) {
+		if (ctx instanceof ParserRuleContext) {
+			return findUnclosedCloserInFrame((ParserRuleContext) ctx, structuralTokens(recognizer));
 		}
-		recoverSet.remove(Token.EPSILON);
-		return recoverSet;
+		return Token.INVALID_TYPE;
+	}
+
+	@NotNull
+	@Override
+	protected String formatExpectedTokens(@NotNull Parser recognizer, @NotNull IntervalSet expected) {
+		return condenseExpectedRules
+			? ParserDiagnostics.formatExpectedSummary(recognizer, expected)
+			: super.formatExpectedTokens(recognizer, expected);
 	}
 
 	@Override
@@ -167,28 +165,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		StructuralTokens st = structuralTokens(recognizer);
 		TokenStream input = recognizer.getInputStream();
 		int ttype = input.LA(1);
-		int depth = 0;
-		int[] openStack = null;
+		CloserStack stack = new CloserStack();
 		while (ttype != Token.EOF) {
-			if (depth == 0 && set.contains(ttype)) {
+			if (stack.depth == 0 && set.contains(ttype)) {
 				break;
 			}
-			if (st.isOpener(ttype)) {
-				if (openStack == null) {
-					openStack = new int[8];
-				}
-				else if (depth == openStack.length) {
-					int[] grown = new int[depth << 1];
-					System.arraycopy(openStack, 0, grown, 0, depth);
-					openStack = grown;
-				}
-				openStack[depth++] = st.matchingCloser(ttype);
-			}
-			else if (depth > 0 && st.isCloser(ttype)) {
-				if (openStack[depth - 1] == ttype) {
-					depth--;
-				}
-			}
+			stack.step(ttype, st);
 			recognizer.consume();
 			ttype = input.LA(1);
 		}
@@ -292,14 +274,7 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 			notifyErrorListeners(recognizer, msg, e);
 			return;
 		}
-		if (!condenseExpectedRules) {
-			super.reportInputMismatch(recognizer, e);
-			return;
-		}
-		String expected = ParserDiagnostics.formatExpectedSummary(recognizer, e.getExpectedTokens());
-		String msg = "mismatched input " + getTokenErrorDisplay(e.getOffendingToken(recognizer))
-			+ " expecting " + expected;
-		notifyErrorListeners(recognizer, msg, e);
+		super.reportInputMismatch(recognizer, e);
 	}
 
 	private int detectMissingSeparatorForMismatch(@NotNull Parser recognizer, @NotNull InputMismatchException e) {
@@ -332,38 +307,6 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		return offending != ATNState.INVALID_STATE_NUMBER ? offending : recognizer.getState();
 	}
 
-	@Override
-	protected void reportUnwantedToken(@NotNull Parser recognizer) {
-		if (!condenseExpectedRules) {
-			super.reportUnwantedToken(recognizer);
-			return;
-		}
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
-		beginErrorCondition(recognizer);
-		Token t = recognizer.getCurrentToken();
-		String expected = ParserDiagnostics.formatExpectedSummary(recognizer, getExpectedTokens(recognizer));
-		String msg = "extraneous input " + getTokenErrorDisplay(t) + " expecting " + expected;
-		recognizer.notifyErrorListeners(t, msg, null);
-	}
-
-	@Override
-	protected void reportMissingToken(@NotNull Parser recognizer) {
-		if (!condenseExpectedRules) {
-			super.reportMissingToken(recognizer);
-			return;
-		}
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
-		beginErrorCondition(recognizer);
-		Token t = recognizer.getCurrentToken();
-		String expected = ParserDiagnostics.formatExpectedSummary(recognizer, getExpectedTokens(recognizer));
-		String msg = "missing " + expected + " at " + getTokenErrorDisplay(t);
-		recognizer.notifyErrorListeners(t, msg, null);
-	}
-
 	private static boolean hasUnclosedOpenerOnStack(@Nullable RuleContext ctx, int openerType, int closerType) {
 		RuleContext cur = ctx;
 		while (cur != null) {
@@ -375,31 +318,41 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		return false;
 	}
 
-	private static int findUnclosedCloserInFrame(@NotNull ParserRuleContext ctx,
-												 @NotNull StructuralTokens st)
-	{
-		if (ctx.children == null || ctx.children.isEmpty()) {
-			return Token.INVALID_TYPE;
-		}
-		int[] expectedClosers = null;
-		int depth = 0;
-		for (int i = 0, n = ctx.getChildCount(); i < n; i++) {
-			int ttype = directChildTokenType(ctx, i);
+	private static final class CloserStack {
+		private int[] expectedClosers;
+		int depth;
+
+		void step(int ttype, @NotNull StructuralTokens st) {
 			if (st.isOpener(ttype)) {
-				int closer = st.matchingCloser(ttype);
 				if (expectedClosers == null) {
 					expectedClosers = new int[8];
 				}
 				else if (depth == expectedClosers.length) {
 					expectedClosers = Arrays.copyOf(expectedClosers, depth << 1);
 				}
-				expectedClosers[depth++] = closer;
+				expectedClosers[depth++] = st.matchingCloser(ttype);
 			}
 			else if (depth > 0 && st.isCloser(ttype) && expectedClosers[depth - 1] == ttype) {
 				depth--;
 			}
 		}
-		return depth > 0 ? expectedClosers[depth - 1] : Token.INVALID_TYPE;
+
+		int topOrInvalid() {
+			return depth > 0 ? expectedClosers[depth - 1] : Token.INVALID_TYPE;
+		}
+	}
+
+	private static int findUnclosedCloserInFrame(@NotNull ParserRuleContext ctx,
+												 @NotNull StructuralTokens st)
+	{
+		if (ctx.children == null || ctx.children.isEmpty()) {
+			return Token.INVALID_TYPE;
+		}
+		CloserStack stack = new CloserStack();
+		for (int i = 0, n = ctx.getChildCount(); i < n; i++) {
+			stack.step(directChildTokenType(ctx, i), st);
+		}
+		return stack.topOrInvalid();
 	}
 
 	private static boolean hasUnclosedTokenPair(@NotNull ParserRuleContext ctx, int openerType, int closerType) {

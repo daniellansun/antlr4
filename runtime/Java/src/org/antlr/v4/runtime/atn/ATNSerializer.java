@@ -82,7 +82,7 @@ public class ATNSerializer {
 	 *  Convenient to pack into unsigned shorts to make as Java string.
 	 */
 	public IntegerList serialize() {
-		IntegerList data = new IntegerList();
+		IntegerList data = new IntegerList(Math.max(64, atn.states.size() * 8));
 		data.add(ATNDeserializer.SERIALIZED_VERSION);
 		serializeUUID(data, ATNDeserializer.SERIALIZED_UUID);
 
@@ -146,7 +146,7 @@ public class ATNSerializer {
 
 			for (int i=0; i<s.getNumberOfTransitions(); i++) {
 				Transition t = s.transition(i);
-				int edgeType = Transition.serializationTypes.get(t.getClass());
+				int edgeType = t.getSerializationType();
 				if ( edgeType == Transition.SET || edgeType == Transition.NOT_SET ) {
 					SetTransition st = (SetTransition)t;
 					sets.put(st.set, true);
@@ -247,7 +247,7 @@ public class ATNSerializer {
 
 				int src = s.stateNumber;
 				int trg = t.target.stateNumber;
-				int edgeType = Transition.serializationTypes.get(t.getClass());
+				int edgeType = t.getSerializationType();
 				int arg1 = 0;
 				int arg2 = 0;
 				int arg3 = 0;

@@ -703,17 +703,11 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		_errHandler.recover(this, re);
 	}
 
-	/**
-	 * Internal generated-parser hook: compact LL(1) zero-or-more single-token loop.
-	 *
-	 * @since 4.13.2.20
-	 */
+	/** Internal generated-parser hook: compact LL(1) zero-or-more single-token loop. @since 4.13.2.20 */
 	protected final void _matchStar(int startState, int matchState, int loopBackState, int ttype) throws RecognitionException {
 		_sync(startState);
 		Token t;
-		if ((t = _input.LT(1)).getType() == ttype) {
-			_matchStarLoop(matchState, loopBackState, ttype, t);
-		}
+		if ((t = _input.LT(1)).getType() == ttype) _matchStarLoop(matchState, loopBackState, ttype, t);
 	}
 
 	private void _matchStarLoop(int matchState, int loopBackState, int ttype, @NotNull Token t) throws RecognitionException {
@@ -724,11 +718,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		} while (t.getType() == ttype);
 	}
 
-	/**
-	 * Internal generated-parser hook: compact LL(*) zero-or-more single-token loop ({@code <= 35 B MaxInlineSize}).
-	 *
-	 * @since 4.13.2.20
-	 */
+	/** Internal generated-parser hook: compact LL(*) zero-or-more single-token loop ({@code <= 35 B MaxInlineSize}). @since 4.13.2.20 */
 	protected final void _matchStarPredict(int startState, int matchState, int loopBackState, int decision, int continueAlt, int ttype) throws RecognitionException {
 		if (_syncPredict(startState, decision) == continueAlt) {
 			_matchStarPredictLoop(matchState, loopBackState, decision, continueAlt, ttype);
@@ -741,28 +731,16 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		} while (_syncPredict(loopBackState, decision) == continueAlt);
 	}
 
-	/**
-	 * Internal generated-parser hook: compact LL(1) single-token optional match ({@code <= 35 B MaxInlineSize}).
-	 *
-	 * @since 4.13.2.20
-	 */
+	/** Internal generated-parser hook: compact LL(1) single-token optional match ({@code <= 35 B MaxInlineSize}). @since 4.13.2.20 */
 	protected final void _matchOpt(int decState, int matchState, int ttype) throws RecognitionException {
 		_sync(decState);
 		Token t;
-		if ((t = _input.LT(1)).getType() == ttype) {
-			_consumeMatchedAt(matchState, t);
-		}
+		if ((t = _input.LT(1)).getType() == ttype) _consumeMatchedAt(matchState, t);
 	}
 
-	/**
-	 * Internal generated-parser hook: compact LL(*) single-token optional match ({@code <= 35 B MaxInlineSize}).
-	 *
-	 * @since 4.13.2.20
-	 */
+	/** Internal generated-parser hook: compact LL(*) single-token optional match ({@code <= 35 B MaxInlineSize}). @since 4.13.2.20 */
 	protected final void _matchOptPredict(int decState, int matchState, int decision, int alt, int ttype) throws RecognitionException {
-		if (_syncPredict(decState, decision) == alt) {
-			_match(matchState, ttype);
-		}
+		if (_syncPredict(decState, decision) == alt) _match(matchState, ttype);
 	}
 
 	/**
@@ -889,25 +867,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 			_syncSlow();
 		}
 		catch (RuntimeException | Error t) {
-			_rollbackDeferredEnter(entered, !(t instanceof RecognitionException));
+			ParserDiagnostics.rollbackDeferredEnter(this, entered, !(t instanceof RecognitionException));
 			throw t;
 		}
-	}
-
-	private void _rollbackDeferredEnter(@NotNull ParserRuleContext entered, boolean restoreState) {
-		if (_parseListeners != null && _ctx == entered) {
-			triggerExitRuleEvent();
-		}
-		ParserRuleContext parent = (ParserRuleContext) entered.parent;
-		if (_buildParseTrees && parent != null && parent.children != null
-				&& !parent.children.isEmpty()
-				&& parent.children.get(parent.children.size() - 1) == entered) {
-			parent.removeLastChild();
-		}
-		if (restoreState) {
-			setState(entered.invokingState);
-		}
-		_restoreContext(parent);
 	}
 
 	/** Restores {@link #_ctx} to {@code parent}, clearing {@link #lastConsumed} on root exit. */
@@ -1050,16 +1012,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * list to its size after a rule is parsed.
 	 */
 	public void setTrimParseTree(boolean trimParseTrees) {
-		if (trimParseTrees) {
-			if (getTrimParseTree()) {
-				return;
-			}
-
-			addParseListener(TrimToSizeListener.INSTANCE);
-		}
-		else {
-			removeParseListener(TrimToSizeListener.INSTANCE);
-		}
+		ParserDiagnostics.setTrimParseTree(this, trimParseTrees);
 	}
 
 	/**
@@ -1073,72 +1026,26 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	@NotNull
     public List<ParseTreeListener> getParseListeners() {
 		List<ParseTreeListener> listeners = _parseListeners;
-		if (listeners == null) {
-			return Collections.emptyList();
-		}
-
-		return listeners;
+		return listeners == null ? Collections.<ParseTreeListener>emptyList() : listeners;
 	}
 
 	/**
 	 * Registers {@code listener} to receive events during the parsing process.
 	 *
-	 * <p>To support output-preserving grammar transformations (including but not
-	 * limited to left-recursion removal, automated left-factoring, and
-	 * optimized code generation), calls to listener methods during the parse
-	 * may differ substantially from calls made by
-	 * {@link ParseTreeWalker#DEFAULT} used after the parse is complete. In
-	 * particular, rule entry and exit events may occur in a different order
-	 * during the parse than after the parser. In addition, calls to certain
-	 * rule entry methods may be omitted.</p>
-	 *
-	 * <p>With the following specific exceptions, calls to listener events are
-	 * <em>deterministic</em>, i.e. for identical input the calls to listener
-	 * methods will be the same.</p>
-	 *
-	 * <ul>
-	 * <li>Alterations to the grammar used to generate code may change the
-	 * behavior of the listener calls.</li>
-	 * <li>Alterations to the command line options passed to ANTLR 4 when
-	 * generating the parser may change the behavior of the listener calls.</li>
-	 * <li>Changing the version of the ANTLR Tool used to generate the parser
-	 * may change the behavior of the listener calls.</li>
-	 * </ul>
-	 *
 	 * @param listener the listener to add
-	 *
-	 * @throws NullPointerException if {@code} listener is {@code null}
+	 * @throws NullPointerException if {@code listener} is {@code null}
 	 */
 	public void addParseListener(@NotNull ParseTreeListener listener) {
-		if (listener == null) {
-			throw new NullPointerException("listener");
-		}
-
-		if (_parseListeners == null) {
-			_parseListeners = new ArrayList<>();
-		}
-
-		this._parseListeners.add(listener);
+		ParserDiagnostics.addParseListener(this, listener);
 	}
 
 	/**
 	 * Remove {@code listener} from the list of parse listeners.
 	 *
-	 * <p>If {@code listener} is {@code null} or has not been added as a parse
-	 * listener, this method does nothing.</p>
-	 *
-	 * @see #addParseListener
-	 *
 	 * @param listener the listener to remove
 	 */
 	public void removeParseListener(ParseTreeListener listener) {
-		if (_parseListeners != null) {
-			if (_parseListeners.remove(listener)) {
-				if (_parseListeners.isEmpty()) {
-					_parseListeners = null;
-				}
-			}
-		}
+		ParserDiagnostics.removeParseListener(this, listener);
 	}
 
 	/**
@@ -1339,7 +1246,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * Single unified consumption path shared by {@link #match}, generated
 	 * matchers, and {@link #consume()}. Uses identity-guarded
 	 * {@link CommonTokenStream#consumeNonEOF(Token)} and lazy parse-tree leaf
-	 * storage ({@link LazyTerminalChildList}) when {@link #createTerminalNode}
+	 * storage ({@link SmallChildList}) when {@link #createTerminalNode}
 	 * is unoverridden and no listeners or recovery hooks are active.
 	 */
 	protected Token consume(@NotNull Token current) {
@@ -1496,9 +1403,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		localctx.start = _input.LT(1);
 		_ctx = localctx;
 		clearRootLastConsumed();
-		if (_parseListeners != null) {
-			triggerEnterRuleEvent(); // simulates rule entry for left-recursive rules
-		}
+		if (_parseListeners != null) triggerEnterRuleEvent();
 	}
 
 	/** Like {@link #enterRule} but for recursive rules.
@@ -1509,18 +1414,14 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		previous.parent = localctx;
 		previous.invokingState = state;
 		Token stop = lastConsumed;
-		previous.stop = stop != null ? stop : _input.LT(-1);
-
+		previous.stop = stop != null ? stop : _ltMinus1Slow();
 		_ctx = localctx;
-		_ctx.start = previous.start;
-		if (_buildParseTrees) {
-			_ctx.addChild(previous);
-		}
-
-		if ( _parseListeners != null ) {
-			triggerEnterRuleEvent(); // simulates rule entry for left-recursive rules
-		}
+		localctx.start = previous.start;
+		if (_buildParseTrees) localctx.addChild(previous);
+		if (_parseListeners != null) triggerEnterRuleEvent();
 	}
+
+	private Token _ltMinus1Slow() { return _input.LT(-1); }
 
 	public void unrollRecursionContexts(ParserRuleContext _parentctx) {
 		_precedenceStack.pop();
@@ -1553,16 +1454,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		return ParserDiagnostics.getInvokingContext(this, ruleIndex);
 	}
 
-	public ParserRuleContext getContext() {
-		return _ctx;
-	}
-
-	public void setContext(ParserRuleContext ctx) {
-		_ctx = ctx;
-	}
-
-	@Override
-	public boolean precpred(@Nullable RuleContext localctx, int precedence) {
+	public ParserRuleContext getContext() { return _ctx; }
+	public void setContext(ParserRuleContext ctx) { _ctx = ctx; }
+	@Override public boolean precpred(@Nullable RuleContext localctx, int precedence) {
 		return precedence >= _precedenceStack.peek();
 	}
 

@@ -1081,14 +1081,13 @@ public class TestToolCodegenOptimizations extends BaseTest {
 		markCompactBlkM.setAccessible(true);
 		Method isLocalDeclFreeM = optClass.getDeclaredMethod("isLocalDeclFree", CodeBlockForAlt.class);
 		isLocalDeclFreeM.setAccessible(true);
-		Method popFlatActM = optClass.getDeclaredMethod("populateFlatActions", org.antlr.v4.codegen.model.Lexer.class);
-		popFlatActM.setAccessible(true);
-		Method popFlatSemM = optClass.getDeclaredMethod("populateFlatSempreds", org.antlr.v4.codegen.model.Recognizer.class, boolean.class);
-		popFlatSemM.setAccessible(true);
-		Method popAllowM = optClass.getDeclaredMethod("populateAllowListedSempredTexts", org.antlr.v4.codegen.model.Recognizer.class);
-		popAllowM.setAccessible(true);
+		Class<?> flatOptClass = Class.forName("org.antlr.v4.codegen.JavaFlatDispatchOptimizer");
+		Method popFlatActM = flatOptClass.getDeclaredMethod("populateFlatActions", org.antlr.v4.codegen.OutputModelFactory.class, org.antlr.v4.codegen.model.Lexer.class);
+		Method popFlatSemM = flatOptClass.getDeclaredMethod("populateFlatSempreds", org.antlr.v4.codegen.OutputModelFactory.class, Grammar.class, org.antlr.v4.codegen.model.Recognizer.class, boolean.class);
+		Method popAllowM = flatOptClass.getDeclaredMethod("populateAllowListedSempredTexts", org.antlr.v4.codegen.OutputModelFactory.class, Grammar.class, org.antlr.v4.codegen.model.Recognizer.class);
+		popFlatActM.setAccessible(true); popFlatSemM.setAccessible(true); popAllowM.setAccessible(true);
 		Class<?> actionRefsClass = Class.forName("org.antlr.v4.codegen.OutputModelController$ActionRefs");
-		Method analyzeChunksM = optClass.getDeclaredMethod("analyzeActionChunks", List.class, actionRefsClass);
+		Method analyzeChunksM = flatOptClass.getDeclaredMethod("analyzeActionChunks", List.class, actionRefsClass);
 		analyzeChunksM.setAccessible(true);
 
 		// Collect representative RuleFunctions & ops from pf
@@ -1727,47 +1726,47 @@ public class TestToolCodegenOptimizations extends BaseTest {
 		org.antlr.v4.codegen.model.LexerFile lf = (org.antlr.v4.codegen.model.LexerFile) lexCtrl.buildLexerOutputModel(false);
 		org.antlr.v4.codegen.model.Lexer lexModel = lf.lexer;
 		lexModel.actionFuncs = null;
-		popFlatActM.invoke(optimizer, lexModel);
+		popFlatActM.invoke(null, factory, lexModel);
 		lexModel.actionFuncs = new LinkedHashMap<Rule, RuleActionFunction>();
 		RuleActionFunction raf1 = new RuleActionFunction(factory, sRule, "RuleContext");
 		lexModel.actionFuncs.put(sRule, raf1); // empty raf1.actions -> byIndex.isEmpty()
-		popFlatActM.invoke(optimizer, lexModel);
+		popFlatActM.invoke(null, factory, lexModel);
 		assertNull(lexModel.flatActions);
 		raf1.actions.put(null, tplAct); // idx == null
-		popFlatActM.invoke(optimizer, lexModel);
+		popFlatActM.invoke(null, factory, lexModel);
 		raf1.actions.clear();
 		raf1.actions.put(0, tplAct);
 		RuleActionFunction raf2 = new RuleActionFunction(factory, singleRule, "RuleContext");
 		raf2.actions.put(0, tplAct); // duplicate idx
 		lexModel.actionFuncs.put(singleRule, raf2);
-		popFlatActM.invoke(optimizer, lexModel);
+		popFlatActM.invoke(null, factory, lexModel);
 		assertNull(lexModel.flatActions);
 
 		org.antlr.v4.codegen.model.Recognizer semModel = pf.parser;
 		semModel.flatSempreds = null;
 		semModel.sempredFuncs = null;
-		popFlatSemM.invoke(optimizer, semModel, true);
+		popFlatSemM.invoke(null, factory, g, semModel, true);
 		semModel.sempredFuncs = new LinkedHashMap<Rule, RuleSempredFunction>();
 		RuleSempredFunction rsf1 = new RuleSempredFunction(factory, sRule, "SContext");
 		semModel.sempredFuncs.put(sRule, rsf1); // empty rsf1.actions -> byIndex.isEmpty()
-		popFlatSemM.invoke(optimizer, semModel, false);
+		popFlatSemM.invoke(null, factory, g, semModel, false);
 		assertNull(semModel.flatSempreds);
 		rsf1.actions.put(null, tplAct); // idx == null
-		popFlatSemM.invoke(optimizer, semModel, false);
+		popFlatSemM.invoke(null, factory, g, semModel, false);
 		rsf1.actions.clear();
 		rsf1.actions.put(0, null); // act == null with !isLexer
-		popFlatSemM.invoke(optimizer, semModel, false);
+		popFlatSemM.invoke(null, factory, g, semModel, false);
 		assertNotNull(semModel.flatSempreds);
 		semModel.flatSempreds = null;
 		RuleSempredFunction rsf2 = new RuleSempredFunction(factory, singleRule, "SingleContext");
 		rsf2.actions.put(0, null); // duplicate idx
 		semModel.sempredFuncs.put(singleRule, rsf2);
-		popFlatSemM.invoke(optimizer, semModel, false);
+		popFlatSemM.invoke(null, factory, g, semModel, false);
 		assertNull(semModel.flatSempreds);
 
-		// populateAllowListedSempredTexts (covers all 6 remaining 3a0 branches in JavaOutputModelOptimizer!)
-		popAllowM.invoke(optNullG, semModel); // g == null
-		popAllowM.invoke(optNP, semModel);    // g.sempreds == null
+		// populateAllowListedSempredTexts (covers all 6 remaining 3a0 branches in JavaFlatDispatchOptimizer!)
+		popAllowM.invoke(null, facNP, null, semModel);     // g == null
+		popAllowM.invoke(null, facNP, gNullPred, semModel); // g.sempreds == null
 
 		Grammar gAllowEdge = new Grammar("grammar AllowEdge;\ns : {true}? A | B ;\nA : 'a' ; B : 'b' ;\n");
 		gAllowEdge.tool.process(gAllowEdge, false);
@@ -1785,7 +1784,7 @@ public class TestToolCodegenOptimizations extends BaseTest {
 		ParserFactory facAE = new ParserFactory(genAE);
 		OutputModelController ctrlAE = new OutputModelController(facAE);
 		facAE.setController(ctrlAE);
-		popAllowM.invoke(optField.get(ctrlAE), semModel);
+		popAllowM.invoke(null, facAE, gAllowEdge, semModel);
 		assertNotNull(semModel.allowListedSempredTexts);
 
 		// analyzeActionChunks: exhaustive classification of all ActionChunk families

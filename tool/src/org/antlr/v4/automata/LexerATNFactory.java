@@ -90,13 +90,32 @@ public class LexerATNFactory extends ParserATNFactory {
 	 */
 	protected Map<LexerAction, Integer> actionToIndexMap = new HashMap<LexerAction, Integer>();
 
+	private boolean codegenTemplatesLoaded;
+
 	public LexerATNFactory(LexerGrammar g) {
 		super(g);
-		// use codegen to get correct language templates for lexer commands
 		String language = g.getOptionString("language");
-		CodeGenerator gen = new CodeGenerator(g.tool, null, language);
-		Target target = gen.getTarget();
-		codegenTemplates = target != null ? target.getTemplates() : null;
+		if (getClass() != LexerATNFactory.class || (language != null && !"Java".equals(language))) {
+			// Load eagerly for subclasses reading public codegenTemplates directly and
+			// for non-Java targets so missing-target errors precede lexer command warnings.
+			CodeGenerator gen = new CodeGenerator(g.tool, null, language);
+			Target target = gen.getTarget();
+			codegenTemplates = target != null ? target.getTemplates() : null;
+			codegenTemplatesLoaded = true;
+		}
+	}
+
+	private STGroup getCodegenTemplates() {
+		if (!codegenTemplatesLoaded) {
+			codegenTemplatesLoaded = true;
+			if (codegenTemplates == null) {
+				String language = g.getOptionString("language");
+				CodeGenerator gen = new CodeGenerator(g.tool, null, language);
+				Target target = gen.getTarget();
+				codegenTemplates = target != null ? target.getTemplates() : null;
+			}
+		}
+		return codegenTemplates;
 	}
 
 	public static Set<String> getCommonConstants() {
@@ -215,13 +234,14 @@ public class LexerATNFactory extends ParserATNFactory {
 			return action(ID, lexerAction);
 		}
 
-		if (codegenTemplates == null) {
+		STGroup templates = getCodegenTemplates();
+		if (templates == null) {
 			// suppress reporting a single missing template when the target couldn't be loaded
 			return epsilon(ID);
 		}
 
 		// fall back to standard action generation for the command
-		ST cmdST = codegenTemplates.getInstanceOf("Lexer" +
+		ST cmdST = templates.getInstanceOf("Lexer" +
 												  CharSupport.capitalize(ID.getText())+
 												  "Command");
 		if (cmdST == null) {
@@ -246,13 +266,14 @@ public class LexerATNFactory extends ParserATNFactory {
 			return action(ID, lexerAction);
 		}
 
-		if (codegenTemplates == null) {
+		STGroup templates = getCodegenTemplates();
+		if (templates == null) {
 			// suppress reporting a single missing template when the target couldn't be loaded
 			return epsilon(ID);
 		}
 
 		// fall back to standard action generation for the command
-		ST cmdST = codegenTemplates.getInstanceOf("Lexer" +
+		ST cmdST = templates.getInstanceOf("Lexer" +
 				CharSupport.capitalize(ID.getText()) +
 				"Command");
 		if (cmdST == null) {

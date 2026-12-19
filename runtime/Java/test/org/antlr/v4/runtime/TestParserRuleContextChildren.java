@@ -45,22 +45,29 @@ public class TestParserRuleContextChildren {
 		leaf2.setParent(ctx);
 		ctx.addChild(leaf2);
 		assertEquals(3, ctx.getChildCount());
-		assertEquals(4, ((SmallChildList) ctx.children).tailArrayCapacity());
+		assertEquals(0, ((SmallChildList) ctx.children).tailArrayCapacity());
 		assertSame(leaf2, ctx.getChild(2));
+
+		TerminalNodeImpl leaf3 = new TerminalNodeImpl(new CommonToken(1, "d"));
+		leaf3.setParent(ctx);
+		ctx.addChild(leaf3);
+		assertEquals(4, ctx.getChildCount());
+		assertEquals(8, ((SmallChildList) ctx.children).tailArrayCapacity());
+		assertSame(leaf3, ctx.getChild(3));
 	}
 
 	@Test
 	public void manyChildrenGrowPastInitialCapacity() {
 		ParserRuleContext ctx = new ParserRuleContext();
-		for (int i = 0; i < 10; i++) {
+		for (int i = 0; i < 12; i++) {
 			TerminalNodeImpl leaf = new TerminalNodeImpl(new CommonToken(1, "t" + i));
 			leaf.setParent(ctx);
 			ctx.addChild(leaf);
 		}
-		assertEquals(10, ctx.getChildCount());
-		assertEquals("t9", ctx.getChild(9).getText());
+		assertEquals(12, ctx.getChildCount());
+		assertEquals("t11", ctx.getChild(11).getText());
 		Parser.TrimToSizeListener.INSTANCE.exitEveryRule(ctx);
-		assertEquals(9, ((SmallChildList) ctx.children).tailArrayCapacity());
+		assertEquals(10, ((SmallChildList) ctx.children).tailArrayCapacity());
 		List<ParseTree> copy = new ArrayList<>(ctx.children);
 		assertEquals(copy, ctx.children);
 		assertEquals(copy.hashCode(), ctx.children.hashCode());

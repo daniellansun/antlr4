@@ -449,63 +449,45 @@ public class BufferedTokenStream implements TokenStream {
         return getTokens(start, stop, null);
     }
 
+    private boolean checkTokenRange(int start, int stop) {
+        lazyInit();
+        int sz = tokens.size();
+        if (start < 0 || stop >= sz || stop < 0 || start >= sz) {
+            throw new IndexOutOfBoundsException("start " + start + " or stop " + stop + " not in 0.." + (sz - 1));
+        }
+        return start <= stop;
+    }
+
     /** Given a start and stop index, return a {@code List} of all tokens in
      *  the token type {@code BitSet}.  Return {@code null} if no tokens were found.  This
      *  method looks at both on and off channel tokens.
      */
     public List<Token> getTokens(int start, int stop, BitSet types) {
-        lazyInit();
-		if ( start<0 || stop>=tokens.size() ||
-			 stop<0  || start>=tokens.size() )
-		{
-			throw new IndexOutOfBoundsException("start "+start+" or stop "+stop+
-												" not in 0.."+(tokens.size()-1));
-		}
-
-        if ( start>stop ) return null;
-
-        // list = tokens[start:stop]:{T t, t.getType() in types}
+        if (!checkTokenRange(start, stop)) return null;
         List<Token> filteredTokens = new ArrayList<>();
-        for (int i=start; i<=stop; i++) {
+        for (int i = start; i <= stop; i++) {
             Token t = tokens.get(i);
             int type = t.getType();
-            if ( types==null || (type >= 0 && types.get(type)) ) {
+            if (types == null || (type >= 0 && types.get(type))) {
                 filteredTokens.add(t);
             }
         }
-        if ( filteredTokens.isEmpty() ) {
-            filteredTokens = null;
-        }
-        return filteredTokens;
+        return filteredTokens.isEmpty() ? null : filteredTokens;
     }
 
     public List<Token> getTokens(int start, int stop, int ttype) {
-		// BitSet(int) rejects a negative size, so Token.EOF (-1) cannot be
-		// stored as a bit. Compare the type directly. A positive type also
-		// stays a one-slot check instead of a bit set sized to the type.
-		if (ttype < Token.EOF) {
-			throw new IllegalArgumentException("invalid token type " + ttype);
-		}
-		lazyInit();
-		if ( start<0 || stop>=tokens.size() ||
-			 stop<0  || start>=tokens.size() )
-		{
-			throw new IndexOutOfBoundsException("start "+start+" or stop "+stop+
-												" not in 0.."+(tokens.size()-1));
-		}
-		if ( start>stop ) return null;
-
-		List<Token> filteredTokens = new ArrayList<Token>();
-		for (int i = start; i <= stop; i++) {
-			Token t = tokens.get(i);
-			if ( t.getType()==ttype ) {
-				filteredTokens.add(t);
-			}
-		}
-		if ( filteredTokens.isEmpty() ) {
-			filteredTokens = null;
-		}
-		return filteredTokens;
+        if (ttype < Token.EOF) {
+            throw new IllegalArgumentException("invalid token type " + ttype);
+        }
+        if (!checkTokenRange(start, stop)) return null;
+        List<Token> filteredTokens = new ArrayList<>();
+        for (int i = start; i <= stop; i++) {
+            Token t = tokens.get(i);
+            if (t.getType() == ttype) {
+                filteredTokens.add(t);
+            }
+        }
+        return filteredTokens.isEmpty() ? null : filteredTokens;
     }
 
 	/**
@@ -534,40 +516,31 @@ public class BufferedTokenStream implements TokenStream {
 			}
 			return i;
 		}
-		if (i >= 0 && i < tokenCount()) {
-			Token token = tokenAt(i);
-			while (token.getChannel() != channel) {
-				if (token.getType() == Token.EOF) {
-					return i;
-				}
-				i++;
-				if (i >= tokenCount()) {
-					if (!sync(i)) {
-						return tokenCount() - 1;
-					}
+		boolean startedInRange = i >= 0 && i < tokenCount();
+		if (!startedInRange) {
+			sync(i);
+			int sz = tokenCount();
+			if (i >= sz) {
+				return sz - 1;
+			}
+		}
+		Token token = i >= 0 ? tokenAt(i) : tokens.get(i);
+		while (token.getChannel() != channel) {
+			if (token.getType() == Token.EOF) {
+				return i;
+			}
+			i++;
+			if (startedInRange) {
+				if (i >= tokenCount() && !sync(i)) {
+					return tokenCount() - 1;
 				}
 				token = tokenAt(i);
 			}
-			return i;
-		}
-
-		sync(i);
-		int sz = tokenCount();
-		if (i >= sz) {
-			return sz - 1;
-		}
-
-		Token token = i >= 0 ? tokenAt(i) : tokens.get(i);
-		while ( token.getChannel()!=channel ) {
-			if ( token.getType()==Token.EOF ) {
-				return i;
+			else {
+				sync(i);
+				token = (i >= 0 && i < tokenCount()) ? tokenAt(i) : tokens.get(i);
 			}
-
-			i++;
-			sync(i);
-			token = (i >= 0 && i < tokenCount()) ? tokenAt(i) : tokens.get(i);
 		}
-
 		return i;
 	}
 

@@ -132,10 +132,10 @@ public class TestRuntimeOptimizationCoverage {
 		list.add(0, t0);
 		assertEquals(Arrays.asList(t0, t2), list);
 
-		// add(0, elem) when size == 2 -> size == 3
+		// add(0, elem) when size == 2 -> size == 3 (still inline, 0 backing array!)
 		list.add(0, t1);
 		assertEquals(Arrays.asList(t1, t0, t2), list);
-		assertEquals(4, list.tailArrayCapacity());
+		assertEquals(0, list.tailArrayCapacity());
 
 		// remove(1) when size == 3 -> size == 2
 		assertSame(t0, list.remove(1));
@@ -148,23 +148,23 @@ public class TestRuntimeOptimizationCoverage {
 		assertSame(t1, list.remove(0));
 		assertEquals(Arrays.asList(t0, t2), list);
 
-		// addFast 2 -> 3 -> 4 -> 5 -> 6 (triggers growAndAdd)
+		// addFast 2 -> 3 -> 4 -> 5 -> 6 (allocates initial tail capacity 8 at size == 4)
 		list.add(t3);
 		list.add(t4);
 		list.add(t5);
 		list.add(t1);
 		assertEquals(6, list.size());
-		assertTrue(list.tailArrayCapacity() >= 5);
+		assertTrue(list.tailArrayCapacity() >= 4);
 		assertSame(t1, list.getOrNull(5));
 		list.replaceLast(t5);
 		assertSame(t5, list.get(5));
 		assertSame(t5, list.set(5, t1));
 
-		// trimToSize shrinks excess capacity
+		// trimToSize shrinks excess capacity to size - 2
 		list.add(t0);
 		list.removeLast();
 		list.trimToSize();
-		assertEquals(list.size() - 1, list.tailArrayCapacity());
+		assertEquals(list.size() - 2, list.tailArrayCapacity());
 		// second trimToSize is a no-op
 		list.trimToSize();
 

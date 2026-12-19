@@ -28,10 +28,12 @@ public class ErrorManager {
 	/** All errors that have been generated */
 	public Set<ErrorType> errorTypes = EnumSet.noneOf(ErrorType.class);
 
-    /** The group of templates that represent the current message format. */
-    STGroup format;
+    /** The group of templates that represent the current message format (loaded lazily on first diagnostic). */
+    volatile STGroup format;
 
-    String formatName;
+    volatile String formatName;
+
+    private volatile URL pendingFormatUrl;
 
     ErrorBuffer initSTListener = new ErrorBuffer();
 
@@ -93,20 +95,35 @@ public class ErrorManager {
      * emitting messages.
      */
     public ST getLocationFormat() {
-        return format.getInstanceOf("location");
+        return getLoadedFormat().getInstanceOf("location");
     }
 
     public ST getReportFormat(ErrorSeverity severity) {
-        ST st = format.getInstanceOf("report");
+        ST st = getLoadedFormat().getInstanceOf("report");
         st.add("type", severity.getText());
         return st;
     }
 
     public ST getMessageFormat() {
-        return format.getInstanceOf("message");
+        return getLoadedFormat().getInstanceOf("message");
     }
     public boolean formatWantsSingleLineMessage() {
-        return format.getInstanceOf("wantsSingleLineMessage").render().equals("true");
+        return getLoadedFormat().getInstanceOf("wantsSingleLineMessage").render().equals("true");
+    }
+
+    private STGroup getLoadedFormat() {
+        STGroup f = format;
+        if (f != null) {
+            return f;
+        }
+        synchronized (this) {
+            f = format;
+            if (f == null && pendingFormatUrl != null) {
+                loadFormatGroup(pendingFormatUrl);
+                f = format;
+            }
+            return f;
+        }
     }
 
 	public void info(String msg) { tool.info(msg); }
@@ -214,23 +231,40 @@ public class ErrorManager {
      *  Otherwise we just use the default "antlr".
      */
     public void setFormat(String formatName) {
-        this.formatName = formatName;
-        String fileName = FORMATS_DIR +formatName+STGroup.GROUP_FILE_EXTENSION;
-        ClassLoader cl = Thread.currentThread().getContextClassLoader();
-        URL url = cl.getResource(fileName);
-        if ( url==null ) {
-            cl = ErrorManager.class.getClassLoader();
-            url = cl.getResource(fileName);
+        synchronized (this) {
+            if (formatName != null && formatName.equals(this.formatName) && (format != null || pendingFormatUrl != null)) {
+                return;
+            }
+            this.formatName = formatName;
+            this.format = null;
+            this.pendingFormatUrl = null;
+            String fileName = FORMATS_DIR +formatName+STGroup.GROUP_FILE_EXTENSION;
+            ClassLoader cl = Thread.currentThread().getContextClassLoader();
+            URL url = cl.getResource(fileName);
+            if ( url==null ) {
+                cl = ErrorManager.class.getClassLoader();
+                url = cl.getResource(fileName);
+            }
+            if ( url==null && formatName.equals("antlr") ) {
+                rawError("ANTLR installation corrupted; cannot find ANTLR messages format file "+fileName);
+                panic();
+            }
+            else if ( url==null ) {
+                rawError("no such message format file "+fileName+" retrying with default ANTLR format");
+                setFormat("antlr"); // recurse on this rule, trying the default message format
+                return;
+            }
+            if ("antlr".equals(formatName)) {
+                // Defer parsing the built-in default antlr.stg until a diagnostic is actually formatted.
+                this.pendingFormatUrl = url;
+                return;
+            }
+            loadFormatGroup(url);
         }
-        if ( url==null && formatName.equals("antlr") ) {
-            rawError("ANTLR installation corrupted; cannot find ANTLR messages format file "+fileName);
-            panic();
-        }
-        else if ( url==null ) {
-            rawError("no such message format file "+fileName+" retrying with default ANTLR format");
-            setFormat("antlr"); // recurse on this rule, trying the default message format
-            return;
-        }
+    }
+
+    private void loadFormatGroup(URL url) {
+        this.pendingFormatUrl = null;
         format = new STGroupFile(url, "UTF-8", '<', '>');
         format.load();
 

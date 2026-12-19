@@ -15,23 +15,17 @@ import org.antlr.v4.codegen.model.Choice;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
 import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
 import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt.OuterAltEntryKind;
-import org.antlr.v4.codegen.model.FlatActionCase;
-import org.antlr.v4.codegen.model.FlatSempredCase;
-import org.antlr.v4.codegen.model.FlatSempredHelper;
 import org.antlr.v4.codegen.model.InvokeRule;
 import org.antlr.v4.codegen.model.LL1AltBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
-import org.antlr.v4.codegen.model.Lexer;
+import org.antlr.v4.codegen.model.LeftRecursiveRuleFunction;
 import org.antlr.v4.codegen.model.MatchSet;
 import org.antlr.v4.codegen.model.MatchToken;
 import org.antlr.v4.codegen.model.OptionalBlock;
 import org.antlr.v4.codegen.model.PlusBlock;
-import org.antlr.v4.codegen.model.Recognizer;
-import org.antlr.v4.codegen.model.RuleActionFunction;
 import org.antlr.v4.codegen.model.RuleFunction;
-import org.antlr.v4.codegen.model.RuleSempredFunction;
 import org.antlr.v4.codegen.model.SemPred;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
@@ -40,42 +34,29 @@ import org.antlr.v4.codegen.model.ThrowNoViableAlt;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
 import org.antlr.v4.codegen.model.chunk.ActionTemplate;
 import org.antlr.v4.codegen.model.chunk.ActionText;
-import org.antlr.v4.codegen.model.chunk.ArgRef;
-import org.antlr.v4.codegen.model.chunk.LabelRef;
-import org.antlr.v4.codegen.model.chunk.LocalRef;
-import org.antlr.v4.codegen.model.chunk.NonLocalAttrRef;
-import org.antlr.v4.codegen.model.chunk.RetValueRef;
-import org.antlr.v4.codegen.model.chunk.RulePropertyRef;
-import org.antlr.v4.codegen.model.chunk.RulePropertyRef_parser;
-import org.antlr.v4.codegen.model.chunk.SetAttr;
-import org.antlr.v4.codegen.model.chunk.SetNonLocalAttr;
-import org.antlr.v4.codegen.model.chunk.ThisRulePropertyRef_parser;
-import org.antlr.v4.codegen.model.chunk.TokenPropertyRef;
-import org.antlr.v4.codegen.model.chunk.TokenRef;
 import org.antlr.v4.codegen.model.decl.AltLabelStructDecl;
 import org.antlr.v4.codegen.model.decl.StructDecl;
-import org.antlr.v4.codegen.target.JavaTarget;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.BlockStartState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.LL1Analyzer;
-import org.antlr.v4.runtime.atn.PredicateAllowListMatcher;
+import org.antlr.v4.runtime.atn.PrecedencePredicateTransition;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.ActionAST;
+import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.PredAST;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
 /**
  * Target-gated output-model optimization policy extracted from
@@ -94,6 +75,7 @@ import java.util.TreeMap;
 final class JavaOutputModelOptimizer {
 	private final OutputModelController controller;
 	private Boolean grammarHasRawCtxPredicates;
+	private Boolean grammarAllowsDirectPrecedence;
 	private LL1Analyzer cachedLl1Analyzer;
 	private ATN cachedLl1Atn;
 
@@ -226,34 +208,11 @@ final class JavaOutputModelOptimizer {
 		else if (rootOp.getClass() == LL1AltBlock.class
 				&& (r.exceptions == null || r.exceptions.isEmpty()) && r.finallyAction == null) {
 			LL1AltBlock blk = (LL1AltBlock) rootOp;
-			if (blk.label == null
-					&& (blk.preamble == null || blk.preamble.isEmpty())
-					&& blk.alts != null && !blk.alts.isEmpty()) {
-				boolean anyLabeled = false;
-				for (CodeBlockForAlt a : blk.alts) {
-					if (!(a instanceof CodeBlockForOuterMostAlt)) {
-						return;
-					}
-					String lbl = ((CodeBlockForOuterMostAlt) a).altLabel;
-					if (lbl != null) {
-						if (!altLabelCtxs.containsKey(lbl)) {
-							return;
-						}
-						anyLabeled = true;
-					}
-				}
-				if (anyLabeled) {
-					boolean canFuseSwap = canFuseDeferredSwap(function.getEffectiveRuleContext(controller));
-					function.deferredLL1Block = blk;
-					function.directAltHasListener = hasListener;
-					blk.deferredRule = function;
-					for (CodeBlockForAlt a : blk.alts) {
-						CodeBlockForOuterMostAlt oa = (CodeBlockForOuterMostAlt) a;
-						oa.deferredRule = function;
-						oa.deferredStateNumber = blk.stateNumber;
-						oa.fusedDeferredSwap = canFuseSwap && oa.altLabel != null;
-					}
-				}
+			if (canDeferAltBlock(blk, altLabelCtxs)) {
+				function.deferredLL1Block = blk;
+				function.directAltHasListener = hasListener;
+				blk.deferredRule = function;
+				stampDeferredOuterAlts(blk, function, false);
 			}
 		}
 		else if (target().supportsDeferredAltBlockContext()
@@ -261,35 +220,46 @@ final class JavaOutputModelOptimizer {
 				&& rootOp.getClass() == AltBlock.class
 				&& (r.exceptions == null || r.exceptions.isEmpty()) && r.finallyAction == null) {
 			AltBlock blk = (AltBlock) rootOp;
-			if (blk.label == null
-					&& (blk.preamble == null || blk.preamble.isEmpty())
-					&& blk.alts != null && !blk.alts.isEmpty()) {
-				boolean anyLabeled = false;
-				for (CodeBlockForAlt a : blk.alts) {
-					if (!(a instanceof CodeBlockForOuterMostAlt)) {
-						return;
-					}
-					String lbl = ((CodeBlockForOuterMostAlt) a).altLabel;
-					if (lbl != null) {
-						if (!altLabelCtxs.containsKey(lbl)) {
-							return;
-						}
-						anyLabeled = true;
-					}
-				}
-				if (anyLabeled) {
-					boolean canFuseSwap = canFuseDeferredSwap(function.getEffectiveRuleContext(controller));
-					function.deferredAltBlock = blk;
-					blk.deferredRule = function;
-					for (CodeBlockForAlt a : blk.alts) {
-						CodeBlockForOuterMostAlt oa = (CodeBlockForOuterMostAlt) a;
-						oa.deferredRule = function;
-						oa.deferredAltBlock = true;
-						oa.deferredStateNumber = blk.stateNumber;
-						oa.fusedDeferredSwap = canFuseSwap && oa.altLabel != null;
-					}
-				}
+			if (canDeferAltBlock(blk, altLabelCtxs)) {
+				function.deferredAltBlock = blk;
+				blk.deferredRule = function;
+				stampDeferredOuterAlts(blk, function, true);
 			}
+		}
+	}
+
+	private static boolean canDeferAltBlock(Choice blk, Map<String, AltLabelStructDecl> altLabelCtxs) {
+		if (blk.label != null
+				|| (blk.preamble != null && !blk.preamble.isEmpty())
+				|| blk.alts == null || blk.alts.isEmpty()) {
+			return false;
+		}
+		boolean anyLabeled = false;
+		for (CodeBlockForAlt a : blk.alts) {
+			if (!(a instanceof CodeBlockForOuterMostAlt)) {
+				return false;
+			}
+			String lbl = ((CodeBlockForOuterMostAlt) a).altLabel;
+			if (lbl != null) {
+				if (!altLabelCtxs.containsKey(lbl)) {
+					return false;
+				}
+				anyLabeled = true;
+			}
+		}
+		return anyLabeled;
+	}
+
+	private void stampDeferredOuterAlts(Choice blk, RuleFunction function, boolean isAltBlock) {
+		boolean canFuseSwap = canFuseDeferredSwap(function.getEffectiveRuleContext(controller));
+		for (CodeBlockForAlt a : blk.alts) {
+			CodeBlockForOuterMostAlt oa = (CodeBlockForOuterMostAlt) a;
+			oa.deferredRule = function;
+			if (isAltBlock) {
+				oa.deferredAltBlock = true;
+			}
+			oa.deferredStateNumber = blk.stateNumber;
+			oa.fusedDeferredSwap = canFuseSwap && oa.altLabel != null;
 		}
 	}
 
@@ -309,11 +279,115 @@ final class JavaOutputModelOptimizer {
 		boolean doDeferredSync = allowLl1Opts && t.supportsDeferredChoiceSync() && g.decisionLOOK != null && g.atn != null;
 		boolean doCompactTwoAlt = allowLl1Opts && t.supportsCompactTwoAltSwitch();
 		boolean fusedDeferred = t.supportsFusedDeferredAltEntry();
+		boolean doDirectPrec = function instanceof LeftRecursiveRuleFunction
+			&& canUseDirectPrecedence(function.rule);
 
-		optimizeOps(function.code, function, g, doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred);
+		optimizeOps(function.code, function, g, doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred, doDirectPrec);
 		if (t.supportsCompactAltBlocks()) {
 			markCompactAltBlocks(function);
 		}
+		if (t.supportsCompactControlFlow()) {
+			JavaCompactLayoutOptimizer.optimizeRuleFunction(controller.delegate, function);
+		}
+	}
+
+	/**
+	 * Returns {@code true} when synthetic precedence predicates in {@code r}
+	 * can be safely lowered to direct {@code _p > N} checks and omitted from
+	 * {@code sempred()} without altering observable parser semantics.
+	 */
+	boolean canUseDirectPrecedence(Rule r) {
+		if (!target().supportsDirectPrecedenceCheck() || !(r instanceof LeftRecursiveRule)) {
+			return false;
+		}
+		if (!grammarAllowsDirectPrecedence()) {
+			return false;
+		}
+		return !ruleBlocksDirectPrecedence(r);
+	}
+
+	private boolean grammarAllowsDirectPrecedence() {
+		if (grammarAllowsDirectPrecedence != null) {
+			return grammarAllowsDirectPrecedence;
+		}
+		Grammar g = grammar();
+		boolean allowed = g != null && g.getOptionString("superClass") == null;
+		if (allowed && g.namedActions != null) {
+			for (ActionAST a : g.namedActions.values()) {
+				String text = a != null ? a.getText() : null;
+				if (text != null && (JavaIdentifierScanner.containsIdentifier(text, "precpred")
+						|| JavaIdentifierScanner.containsIdentifier(text, "_precedenceStack"))) {
+					allowed = false;
+					break;
+				}
+			}
+		}
+		grammarAllowsDirectPrecedence = allowed;
+		return allowed;
+	}
+
+	private static boolean actionBlocksDirectPrecedence(String text) {
+		return text != null && (JavaIdentifierScanner.containsIdentifier(text, "_precedenceStack")
+			|| JavaIdentifierScanner.containsIdentifier(text, "precpred")
+			|| JavaIdentifierScanner.containsIdentifier(text, "_p"));
+	}
+
+	private static boolean ruleBlocksDirectPrecedence(Rule r) {
+		if (r.actions != null) {
+			for (ActionAST a : r.actions) {
+				if (a != null && !isSyntheticPrecedencePred(a) && actionBlocksDirectPrecedence(a.getText())) {
+					return true;
+				}
+			}
+		}
+		if (r.namedActions != null) {
+			for (ActionAST a : r.namedActions.values()) {
+				if (a != null && actionBlocksDirectPrecedence(a.getText())) {
+					return true;
+				}
+			}
+		}
+		if (r.finallyAction != null && actionBlocksDirectPrecedence(r.finallyAction.getText())) {
+			return true;
+		}
+		if (r.exceptions != null) {
+			for (GrammarAST ex : r.exceptions) {
+				if (ex != null && ex.getChildCount() >= 2 && actionBlocksDirectPrecedence(ex.getChild(1).getText())) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Verifies that {@code ast} is a synthetic ANTLR-generated left-recursive
+	 * precedence predicate ({@code {_prec(N)}?} or {@code {precpred(_ctx, N)}?})
+	 * backed by a {@link PrecedencePredicateTransition}, never a user-authored
+	 * semantic predicate carrying a {@code <p=N>} option.
+	 */
+	static boolean isSyntheticPrecedencePred(GrammarAST ast) {
+		if (!(ast instanceof PredAST)
+				|| ast.atnState == null
+				|| ast.atnState.getNumberOfTransitions() != 1
+				|| !(ast.atnState.transition(0) instanceof PrecedencePredicateTransition)) {
+			return false;
+		}
+		int prec = ((PrecedencePredicateTransition) ast.atnState.transition(0)).precedence;
+		String text = ast.getText();
+		return text != null && (text.equals("{_prec(" + prec + ")}?")
+			|| text.equals("{precpred(_ctx, " + prec + ")}?"));
+	}
+
+	private static boolean nextOpSetsStateImmediately(List<SrcOp> ops, int idx) {
+		for (int j = idx + 1, n = ops.size(); j < n; j++) {
+			SrcOp next = ops.get(j);
+			if (next == null) {
+				continue;
+			}
+			return next instanceof MatchToken || next instanceof InvokeRule || next instanceof Choice;
+		}
+		return false;
 	}
 
 	private void optimizeOps(List<SrcOp> ops,
@@ -322,19 +396,28 @@ final class JavaOutputModelOptimizer {
 							 boolean doVerifiedLl1,
 							 boolean doDeferredSync,
 							 boolean doCompactTwoAlt,
-							 boolean fusedDeferred)
+							 boolean fusedDeferred,
+							 boolean doDirectPrec)
 	{
 		if (ops == null) {
 			return;
 		}
 		for (int i = 0, n = ops.size(); i < n; i++) {
 			SrcOp op = ops.get(i);
-			if (op instanceof CodeBlockForAlt) {
+			if (doDirectPrec && op instanceof SemPred) {
+				SemPred sp = (SemPred) op;
+				if (isSyntheticPrecedencePred(sp.ast)) {
+					sp.hasDirectPrecedence = true;
+					sp.directPrecedence = ((PrecedencePredicateTransition) sp.ast.atnState.transition(0)).precedence;
+					sp.deferSetState = nextOpSetsStateImmediately(ops, i);
+				}
+			}
+			else if (op instanceof CodeBlockForAlt) {
 				if (op instanceof CodeBlockForOuterMostAlt) {
 					assignOuterAltEntryKind((CodeBlockForOuterMostAlt) op, fusedDeferred);
 				}
 				optimizeOps(((CodeBlockForAlt) op).ops, function, g,
-					doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred);
+					doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred, doDirectPrec);
 			}
 			else if (op instanceof Choice) {
 				Choice choice = (Choice) op;
@@ -394,7 +477,7 @@ final class JavaOutputModelOptimizer {
 								assignOuterAltEntryKind((CodeBlockForOuterMostAlt) alt, fusedDeferred);
 							}
 							optimizeOps(alt.ops, function, g,
-								doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred);
+								doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred, doDirectPrec);
 						}
 					}
 				}
@@ -783,162 +866,5 @@ final class JavaOutputModelOptimizer {
 			}
 		}
 		return true;
-	}
-
-	void populateFlatActions(Lexer lexer) {
-		if (!target().supportsFlatActionAndSempredDispatch()
-				|| lexer.actionFuncs == null || lexer.actionFuncs.isEmpty()) {
-			return;
-		}
-		TreeMap<Integer, FlatActionCase> byIndex = new TreeMap<Integer, FlatActionCase>();
-		for (RuleActionFunction raf : lexer.actionFuncs.values()) {
-			for (Map.Entry<Integer, Action> entry : raf.actions.entrySet()) {
-				Integer idx = entry.getKey();
-				if (idx == null || byIndex.containsKey(idx)) {
-					return;
-				}
-				byIndex.put(idx, new FlatActionCase(factory(), idx, entry.getValue()));
-			}
-		}
-		if (!byIndex.isEmpty()) {
-			lexer.flatActions = new ArrayList<FlatActionCase>(byIndex.values());
-		}
-	}
-
-	void populateFlatSempreds(Recognizer recog, boolean isLexer) {
-		if (!isLexer) {
-			populateAllowListedSempredTexts(recog);
-		}
-		if (!target().supportsFlatActionAndSempredDispatch()
-				|| recog.sempredFuncs == null || recog.sempredFuncs.isEmpty()) {
-			return;
-		}
-		TreeMap<Integer, FlatSempredCase> byIndex = new TreeMap<Integer, FlatSempredCase>();
-		TreeMap<Integer, FlatSempredHelper> helpersByIndex = new TreeMap<Integer, FlatSempredHelper>();
-		OutputModelController.ActionRefs refs = new OutputModelController.ActionRefs();
-		for (RuleSempredFunction rsf : recog.sempredFuncs.values()) {
-			for (Map.Entry<Integer, Action> entry : rsf.actions.entrySet()) {
-				Integer idx = entry.getKey();
-				if (idx == null || byIndex.containsKey(idx)) {
-					return;
-				}
-				Action act = entry.getValue();
-				refs.reset();
-				if (!isLexer && act != null) {
-					analyzeActionChunks(act.chunks, refs);
-				}
-				boolean needsTypedCtx = refs.referencesLocalCtx;
-				if (needsTypedCtx && refs.referencesPredIndex) {
-					return;
-				}
-				String helperCtxType = needsTypedCtx ? rsf.ctxType : "RuleContext";
-				byIndex.put(idx, new FlatSempredCase(factory(), idx, helperCtxType, needsTypedCtx, needsTypedCtx, needsTypedCtx ? null : act));
-				if (needsTypedCtx) {
-					helpersByIndex.put(idx, new FlatSempredHelper(factory(), idx, helperCtxType, act));
-				}
-			}
-		}
-		if (!byIndex.isEmpty()) {
-			recog.flatSempreds = new ArrayList<FlatSempredCase>(byIndex.values());
-			if (!helpersByIndex.isEmpty()) {
-				recog.flatSempredHelpers = new ArrayList<FlatSempredHelper>(helpersByIndex.values());
-			}
-		}
-	}
-
-	/**
-	 * Populates {@link Recognizer#allowListedSempredTexts} strictly for Java
-	 * parser grammars containing at least one semantic predicate matching the
-	 * runtime's closed P0.5 allow-list, avoiding any generated code overhead
-	 * for grammars without allow-listed predicates.
-	 */
-	private void populateAllowListedSempredTexts(Recognizer recog) {
-		// C3 target isolation: non-Java targets never emit getSempredText and
-		// inherit Recognizer.getSempredText(...) == null, keeping cross-stage
-		// predicate deduplication disabled for non-Java recognizers.
-		if (!(target() instanceof JavaTarget)) {
-			return;
-		}
-		Grammar g = grammar();
-		if (g == null || g.sempreds == null || g.sempreds.isEmpty()) {
-			return;
-		}
-		TreeMap<Integer, Recognizer.SempredTextEntry> entries = new TreeMap<Integer, Recognizer.SempredTextEntry>();
-		for (Rule r : g.rules.values()) {
-			if (r == null || r.actions == null) {
-				continue;
-			}
-			for (ActionAST a : r.actions) {
-				if (a instanceof PredAST) {
-					PredAST p = (PredAST) a;
-					Integer predIndex = g.sempreds.get(p);
-					String text = p.getText();
-					if (predIndex != null && text != null
-							&& PredicateAllowListMatcher.isAllowListed(text)) {
-						String lit = target().getTargetStringLiteralFromString(text, true);
-						entries.put(predIndex, new Recognizer.SempredTextEntry(r.index, predIndex, lit));
-					}
-				}
-			}
-		}
-		if (!entries.isEmpty()) {
-			recog.allowListedSempredTexts = new ArrayList<Recognizer.SempredTextEntry>(entries.values());
-		}
-	}
-
-	/**
-	 * Exhaustively classifies all 31 {@link ActionChunk} subclasses to
-	 * determine whether a semantic predicate references raw parser context
-	 * identifiers (requiring a typed context helper) or {@code predIndex}
-	 * (prohibiting outlining without a {@code predIndex} parameter).
-	 */
-	static void analyzeActionChunks(List<ActionChunk> chunks, OutputModelController.ActionRefs refs) {
-		if (chunks == null) {
-			return;
-		}
-		for (ActionChunk chunk : chunks) {
-			if (chunk == null) {
-				continue;
-			}
-			if (chunk instanceof ActionText) {
-				String text = ((ActionText) chunk).text;
-				if (!refs.referencesLocalCtx && JavaIdentifierScanner.referencesParserContext(text, true)) {
-					refs.referencesLocalCtx = true;
-				}
-				if (!refs.referencesPredIndex && JavaIdentifierScanner.containsIdentifier(text, "predIndex")) {
-					refs.referencesPredIndex = true;
-				}
-			}
-			else if (chunk instanceof ThisRulePropertyRef_parser
-					|| chunk instanceof RulePropertyRef_parser
-					|| chunk instanceof NonLocalAttrRef) {
-				// Generates `this` or `getInvokingContext(...)`: never touches _localctx or predIndex.
-			}
-			else if (chunk instanceof SetNonLocalAttr) {
-				// Must be checked BEFORE SetAttr (SetNonLocalAttr extends SetAttr).
-				analyzeActionChunks(((SetNonLocalAttr) chunk).rhsChunks, refs);
-			}
-			else if (chunk instanceof SetAttr) {
-				refs.referencesLocalCtx = true;
-				analyzeActionChunks(((SetAttr) chunk).rhsChunks, refs);
-			}
-			else if (chunk instanceof ArgRef
-					|| chunk instanceof LocalRef
-					|| chunk instanceof RetValueRef
-					|| chunk instanceof TokenRef
-					|| chunk instanceof LabelRef
-					|| chunk instanceof TokenPropertyRef
-					|| chunk instanceof RulePropertyRef) {
-				refs.referencesLocalCtx = true;
-			}
-			else if (chunk instanceof ActionTemplate) {
-				refs.referencesLocalCtx = true;
-				refs.referencesPredIndex = true;
-			}
-			else {
-				refs.referencesLocalCtx = true;
-				refs.referencesPredIndex = true;
-			}
-		}
 	}
 }

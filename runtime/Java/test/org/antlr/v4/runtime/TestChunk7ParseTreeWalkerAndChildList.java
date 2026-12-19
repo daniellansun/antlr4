@@ -387,11 +387,12 @@ public class TestChunk7ParseTreeWalkerAndChildList {
 		assertNull(ctx.getChild(0));
 		assertNull(ctx.getChild(-1));
 
-		// First raw CommonToken -> LazyTerminalChildList (s==1)
+		// First raw CommonToken -> SmallChildList with owner set (s==1)
 		CommonToken t0 = new CommonToken(1, "t0");
 		ctx.addRawTokenChild(t0);
 		assertEquals(1, ctx.getChildCount());
-		assertSame(LazyTerminalChildList.class, ctx.children.getClass());
+		assertSame(SmallChildList.class, ctx.children.getClass());
+		assertSame(ctx, ((SmallChildList) ctx.children).owner);
 		// Second raw CommonToken -> addRawTokenChildNonEmpty fast path (s==2)
 		CommonToken t1 = new CommonToken(2, "t1");
 		ctx.addRawTokenChild(t1);
@@ -443,12 +444,14 @@ public class TestChunk7ParseTreeWalkerAndChildList {
 			// expected
 		}
 
-		// 3. SmallChildList -> LazyTerminalChildList conversion via addRawTokenChildConvertOrSlow
+		// 3. Rule-first SmallChildList switches owner in place when first raw token arrives
 		ParserRuleContext conv = new ParserRuleContext(null, 200);
 		conv.addChild(new ParserRuleContext(conv, 201));
 		assertSame(SmallChildList.class, conv.children.getClass());
+		assertNull(((SmallChildList) conv.children).owner);
 		conv.addRawTokenChild(new CommonToken(5, "afterRule"));
-		assertSame(LazyTerminalChildList.class, conv.children.getClass());
+		assertSame(SmallChildList.class, conv.children.getClass());
+		assertSame(conv, ((SmallChildList) conv.children).owner);
 		assertEquals(2, conv.getChildCount());
 		// Materialize slot 1 (s == 2 branch inside materializeOrResolveSlot!)
 		ParseTree second = conv.getChild(1);
@@ -470,9 +473,11 @@ public class TestChunk7ParseTreeWalkerAndChildList {
 	public void testW2MaterializeAllSubtreeAndConcurrentReadSafety() throws Exception {
 		ParserRuleContext root = new ParserRuleContext(null, 1);
 
-		// Empty LazyTerminalChildList (s == 0)
+		// Empty owned SmallChildList (s == 0)
 		ParserRuleContext emptyLazy = new ParserRuleContext(root, 2);
-		emptyLazy.children = new LazyTerminalChildList(emptyLazy);
+		SmallChildList emptyOwned = new SmallChildList();
+		emptyOwned.owner = emptyLazy;
+		emptyLazy.children = emptyOwned;
 
 		// Size 1 LazyTerminalChildList
 		ParserRuleContext lazy1 = new ParserRuleContext(root, 3);

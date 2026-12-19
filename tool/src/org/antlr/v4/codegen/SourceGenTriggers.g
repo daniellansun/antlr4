@@ -30,6 +30,13 @@ import java.util.HashMap;
     	this(input);
     	this.controller = controller;
     }
+    private boolean isInRuleBlock() {
+    	TreeAdaptor adaptor = input.getTreeAdaptor();
+    	Object p = adaptor.getParent(input.LT(1));
+    	if (p == null || adaptor.getType(p) != BLOCK) return false;
+    	Object gp = adaptor.getParent(p);
+    	return gp != null && adaptor.getType(gp) == RULE;
+    }
 }
 
 dummy : block[null, null] ;
@@ -54,7 +61,7 @@ block[GrammarAST label, GrammarAST ebnfRoot] returns [List<? extends SrcOp> omos
 
 alternative returns [CodeBlockForAlt altCodeBlock, List<SrcOp> ops]
 @init {
-   	boolean outerMost = inContext("RULE BLOCK");
+   	boolean outerMost = isInRuleBlock();
 }
 @after {
    	controller.finishAlternative($altCodeBlock, $ops, outerMost);

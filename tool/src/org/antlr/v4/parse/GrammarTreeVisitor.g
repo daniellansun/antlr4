@@ -46,6 +46,11 @@ public int currentOuterAltNumber = 1; // 1..n
 public int rewriteEBNFLevel = 0;
 
 public GrammarTreeVisitor() { this(null); }
+private boolean hasAncestor(int type) {
+	TreeAdaptor a = input.getTreeAdaptor();
+	for (Object p = a.getParent(input.LT(1)); p != null; p = a.getParent(p)) if (a.getType(p) == type) return true;
+	return false;
+}
 
 // Should be abstract but can't make gen'd parser abstract;
 // subclasses should implement else everything goes to stderr!
@@ -348,8 +353,8 @@ optionsSpec
 option
 @init {
 	enterOption($start);
-	boolean rule = inContext("RULE ...");
-	boolean block = inContext("BLOCK ...");
+	boolean rule = hasAncestor(RULE);
+	boolean block = hasAncestor(BLOCK);
 }
 @after {
 	exitOption($start);

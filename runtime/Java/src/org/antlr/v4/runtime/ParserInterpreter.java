@@ -23,18 +23,13 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
-import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.PureSemanticSpec;
-import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Deque;
-import java.util.List;
 
 /** A parser simulator that mimics what ANTLR's generated
  *  parser code does. A ParserATNSimulator is used to make
@@ -486,50 +481,11 @@ public class ParserInterpreter extends Parser {
 							break;
 						}
 
-						case Transition.RANGE:
-						case Transition.SET:
-						case Transition.NOT_SET:
-							matchSetTransition(transition, maxSym);
-							p = transition.target;
-							setState(p.stateNumber);
-							break;
-
-						case Transition.WILDCARD:
-							matchWildcard();
-							p = transition.target;
-							setState(p.stateNumber);
-							break;
-
-						case Transition.PREDICATE: {
-							PredicateTransition predicateTransition = (PredicateTransition) transition;
-							if (!sempred(_ctx, predicateTransition.ruleIndex, predicateTransition.predIndex)) {
-								throw new FailedPredicateException(this);
-							}
-							p = transition.target;
-							setState(p.stateNumber);
-							break;
-						}
-
-						case Transition.ACTION: {
-							ActionTransition actionTransition = (ActionTransition) transition;
-							action(_ctx, actionTransition.ruleIndex, actionTransition.actionIndex);
-							p = transition.target;
-							setState(p.stateNumber);
-							break;
-						}
-
-						case Transition.PRECEDENCE: {
-							int prec = ((PrecedencePredicateTransition) transition).precedence;
-							if (!precpred(_ctx, prec)) {
-								throw new FailedPredicateException(this, String.format("precpred(_ctx, %d)", prec));
-							}
-							p = transition.target;
-							setState(p.stateNumber);
-							break;
-						}
-
 						default:
-							throw new UnsupportedOperationException("Unrecognized ATN transition type.");
+							applyCommonTransition(transition, maxSym);
+							p = transition.target;
+							setState(p.stateNumber);
+							break;
 					}
 				}
 				catch (RecognitionException e) {
@@ -572,43 +528,45 @@ public class ParserInterpreter extends Parser {
 		setBuildParseTree(true);
 		try {
 			ParserRuleContext root = parse(startRuleIndex);
-			return evaluatePureTree(root, spec);
+			return org.antlr.v4.runtime.tree.Trees.evaluatePureTree(root, spec);
 		}
 		finally {
 			setBuildParseTree(prevBuild);
 		}
 	}
 
-	@Nullable
-	private static <V> V evaluatePureTree(@NotNull ParseTree node, @NotNull PureSemanticSpec<V> spec) {
-		if (node instanceof TerminalNode) {
-			return spec.onTerminal(((TerminalNode) node).getSymbol());
-		}
-		ParserRuleContext ctx = (ParserRuleContext) node;
-		int count = ctx.getChildCount();
-		List<V> childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
-		List<Token> tokens = null;
-		for (int i = 0; i < count; i++) {
-			ParseTree child = ctx.getChild(i);
-			if (child instanceof TerminalNode) {
-				Token tok = ((TerminalNode) child).getSymbol();
-				if (tokens == null) {
-					tokens = new ArrayList<Token>(count);
+	private void applyCommonTransition(Transition transition, int maxSym) {
+		switch (transition.getSerializationType()) {
+			case Transition.RANGE:
+			case Transition.SET:
+			case Transition.NOT_SET:
+				matchSetTransition(transition, maxSym);
+				break;
+			case Transition.WILDCARD:
+				matchWildcard();
+				break;
+			case Transition.PREDICATE: {
+				PredicateTransition pt = (PredicateTransition) transition;
+				if (!sempred(_ctx, pt.ruleIndex, pt.predIndex)) {
+					throw new FailedPredicateException(this);
 				}
-				tokens.add(tok);
-				childValues.add(spec.onTerminal(tok));
+				break;
 			}
-			else {
-				childValues.add(evaluatePureTree(child, spec));
+			case Transition.ACTION: {
+				ActionTransition at = (ActionTransition) transition;
+				action(_ctx, at.ruleIndex, at.actionIndex);
+				break;
 			}
+			case Transition.PRECEDENCE: {
+				int prec = ((PrecedencePredicateTransition) transition).precedence;
+				if (!precpred(_ctx, prec)) {
+					throw new FailedPredicateException(this, String.format("precpred(_ctx, %d)", prec));
+				}
+				break;
+			}
+			default:
+				throw new UnsupportedOperationException("Unrecognized ATN transition type.");
 		}
-		List<Token> tokenList = tokens != null ? tokens : Collections.<Token>emptyList();
-		int ruleIndex = ctx.getRuleIndex();
-		int altNum = ctx.getAltNumber();
-		if (!spec.validateAlt(ruleIndex, altNum, childValues, tokenList)) {
-			throw new IllegalStateException("PureSemanticSpec rejected rule " + ruleIndex + " alt " + altNum);
-		}
-		return spec.reduceAlt(ruleIndex, altNum, childValues, tokenList);
 	}
 
 	private static boolean isRuleInSpine(int ruleIndex, long activeSpineLow, @Nullable BitSet activeSpineHigh) {
@@ -630,7 +588,10 @@ public class ParserInterpreter extends Parser {
 
 	private int predictDecisionDirect(DecisionState ds) {
 		_sync();
-		int decision = ds.decision;
+		return predictDecisionAlt(ds.decision);
+	}
+
+	private int predictDecisionAlt(int decision) {
 		if (decision == overrideDecision && _input.index() == overrideDecisionInputIndex && !overrideDecisionReached) {
 			overrideDecisionReached = true;
 			return overrideDecisionAlt;
@@ -700,41 +661,13 @@ public class ParserInterpreter extends Parser {
 				match(((AtomTransition) transition).label);
 				break;
 
-			case Transition.RANGE:
-			case Transition.SET:
-			case Transition.NOT_SET:
-				matchSetTransition(transition, atn.maxTokenType > 0 ? atn.maxTokenType : 65535);
-				break;
-
-			case Transition.WILDCARD:
-				matchWildcard();
-				break;
-
 			case Transition.RULE:
 				visitRuleTransition(p, transition);
 				break;
 
-			case Transition.PREDICATE:
-				PredicateTransition predicateTransition = (PredicateTransition) transition;
-				if (!sempred(_ctx, predicateTransition.ruleIndex, predicateTransition.predIndex)) {
-					throw new FailedPredicateException(this);
-				}
-
-				break;
-
-			case Transition.ACTION:
-				ActionTransition actionTransition = (ActionTransition) transition;
-				action(_ctx, actionTransition.ruleIndex, actionTransition.actionIndex);
-				break;
-
-			case Transition.PRECEDENCE:
-				if (!precpred(_ctx, ((PrecedencePredicateTransition) transition).precedence)) {
-					throw new FailedPredicateException(this, String.format("precpred(_ctx, %d)", ((PrecedencePredicateTransition) transition).precedence));
-				}
-				break;
-
 			default:
-				throw new UnsupportedOperationException("Unrecognized ATN transition type.");
+				applyCommonTransition(transition, atn.maxTokenType > 0 ? atn.maxTokenType : 65535);
+				break;
 		}
 
 		setState(transition.target.stateNumber);
@@ -769,21 +702,8 @@ public class ParserInterpreter extends Parser {
 	 *  for subclasses to track interesting things.
 	 */
 	protected int visitDecisionState(DecisionState p) {
-		int predictedAlt;
 		getErrorHandler().sync(this);
-		int decision = p.decision;
-		if (decision == overrideDecision && _input.index() == overrideDecisionInputIndex && !overrideDecisionReached) {
-			predictedAlt = overrideDecisionAlt;
-			overrideDecisionReached = true;
-		}
-		else {
-			ParserATNSimulator interp = getInterpreter();
-			predictedAlt = interp.tryFastLl1(_input, decision);
-			if (predictedAlt == 0) {
-				predictedAlt = interp.adaptivePredict(_input, decision, _ctx);
-			}
-		}
-		return predictedAlt;
+		return predictDecisionAlt(p.decision);
 	}
 
 	/** Provide simple "factory" for InterpreterRuleContext's.

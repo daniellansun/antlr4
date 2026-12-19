@@ -1285,41 +1285,7 @@ public class Grammar implements AttributeResolver {
 
 	/** Return list of (TOKEN_NAME node, 'literal' node) pairs */
 	public static List<Tuple2<GrammarAST,GrammarAST>> getStringLiteralAliasesFromLexerRules(GrammarRootAST ast) {
-		String[] patterns = {
-			"(RULE %name:TOKEN_REF (BLOCK (ALT %lit:STRING_LITERAL)))",
-			"(RULE %name:TOKEN_REF (BLOCK (ALT %lit:STRING_LITERAL ACTION)))",
-			"(RULE %name:TOKEN_REF (BLOCK (ALT %lit:STRING_LITERAL SEMPRED)))",
-			"(RULE %name:TOKEN_REF (BLOCK (LEXER_ALT_ACTION (ALT %lit:STRING_LITERAL) .)))",
-			"(RULE %name:TOKEN_REF (BLOCK (LEXER_ALT_ACTION (ALT %lit:STRING_LITERAL) . .)))",
-			"(RULE %name:TOKEN_REF (BLOCK (LEXER_ALT_ACTION (ALT %lit:STRING_LITERAL) (LEXER_ACTION_CALL . .))))",
-			"(RULE %name:TOKEN_REF (BLOCK (LEXER_ALT_ACTION (ALT %lit:STRING_LITERAL) . (LEXER_ACTION_CALL . .))))",
-			"(RULE %name:TOKEN_REF (BLOCK (LEXER_ALT_ACTION (ALT %lit:STRING_LITERAL) (LEXER_ACTION_CALL . .) .)))",
-			// TODO: allow doc comment in there
-		};
-		GrammarASTAdaptor adaptor = new GrammarASTAdaptor(ast.token.getInputStream());
-		org.antlr.runtime.tree.TreeWizard wiz = new org.antlr.runtime.tree.TreeWizard(adaptor,ANTLRParser.tokenNames);
-		List<Tuple2<GrammarAST,GrammarAST>> lexerRuleToStringLiteral =
-			new ArrayList<Tuple2<GrammarAST,GrammarAST>>();
-
-		List<GrammarAST> ruleNodes = ast.getNodesWithType(ANTLRParser.RULE);
-		if ( ruleNodes==null || ruleNodes.isEmpty() ) return null;
-
-		for (GrammarAST r : ruleNodes) {
-			//tool.log("grammar", r.toStringTree());
-//			System.out.println("chk: "+r.toStringTree());
-			org.antlr.runtime.tree.Tree name = r.getChild(0);
-			if ( name.getType()==ANTLRParser.TOKEN_REF ) {
-				// check rule against patterns
-				boolean isLitRule;
-				for (String pattern : patterns) {
-					isLitRule =
-						defAlias(r, pattern, wiz, lexerRuleToStringLiteral);
-					if ( isLitRule ) break;
-				}
-//				if ( !isLitRule ) System.out.println("no pattern matched");
-			}
-		}
-		return lexerRuleToStringLiteral;
+		return GrammarLexerAliasExtractor.extract(ast);
 	}
 
 	protected static boolean defAlias(GrammarAST r, String pattern,

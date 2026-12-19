@@ -13,6 +13,7 @@ import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -287,5 +288,69 @@ final class DFAStateEdgeSupport {
 			}
 		}
 		return map;
+	}
+
+	@NotNull
+	static DFAState.AsciiSelfLoopSnapshot initStaticAsciiSelfLoop(@NotNull DFAState state,
+																  @NotNull DFAState.AsciiSelfLoopSnapshot cur,
+																  long lo,
+																  long hi,
+																  boolean sealed)
+	{
+		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
+		boolean nextSealed = (cleanLo | hi) != 0L && sealed && state.isAcceptState()
+			&& !cur.lfSelfLoop
+			&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
+		if (cur.staticLo == cleanLo && cur.staticHi == hi && cur.sealed == nextSealed) {
+			return cur;
+		}
+		return (cur.lo == 0L && cur.hi == 0L && !nextSealed && !cur.lfSelfLoop && cleanLo == 0L && hi == 0L)
+			? DFAState.AsciiSelfLoopSnapshot.EMPTY
+			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cur.lfSelfLoop, cleanLo, hi);
+	}
+
+	@NotNull
+	static String formatState(@NotNull DFAState state) {
+		StringBuilder buf = new StringBuilder();
+		buf.append(state.stateNumber).append(":").append(state.configs);
+		if (state.isAcceptState()) {
+			buf.append("=>");
+			if (state.predicates != null) {
+				buf.append(Arrays.toString(state.predicates));
+			}
+			else {
+				buf.append(state.getPrediction());
+			}
+		}
+		return buf.toString();
+	}
+
+	static void setTargetLocked(@NotNull DFAState state, int symbol, @Nullable DFAState target) {
+		if (state.acceptKind == DFAState.ACCEPT_TERMINAL && target != null && target != ATNSimulator.ERROR && !state.terminalDemoted) {
+			state.terminalDemoted = true;
+		}
+		AbstractEdgeMap<DFAState> cur = state.edges;
+		if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF && (symbol & ~0x7F) == 0) {
+			DFAState.AsciiSelfLoopSnapshot pendingSelfSnap =
+				computeUpdatedAsciiSelfSnapshot(state, state.asciiSelfSnapshot, symbol, target);
+			DFAState[] prev = state.asciiEdges;
+			if (prev[symbol] != target) {
+				state.asciiEdges = updateAsciiEdgesArray(prev, DFAState.EMPTY_ASCII_EDGES, symbol, target);
+			}
+			if (pendingSelfSnap != null) {
+				state.asciiSelfSnapshot = pendingSelfSnap;
+			}
+			return;
+		}
+		AbstractEdgeMap<DFAState> next = putNonAsciiEdge(cur, symbol, target);
+		DFAState[] nextFast = computeNextFastEdges(next, state.fastEdges, DFAState.EMPTY_FAST_EDGES, symbol, target);
+		if (state.fastEdges != nextFast) {
+			state.fastEdges = nextFast;
+		}
+		DFAState[] nextDirect = directDfaTableOf(next);
+		if (state.directValues != nextDirect) {
+			state.directValues = nextDirect;
+		}
+		state.edges = next;
 	}
 }

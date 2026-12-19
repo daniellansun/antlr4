@@ -18,7 +18,7 @@ public class SerializedATN extends OutputModelObject {
 	/** JVM classfile CONSTANT_Utf8 byte limit. */
 	private static final int MAX_MODIFIED_UTF8_BYTES = 65535;
 	/** Target source character width per concatenated string literal line in compact ATN output. */
-	private static final int COMPACT_LINE_CHARS = 120;
+	private static final int COMPACT_LINE_CHARS = 4096;
 
 	// TODO: make this into a kind of decl or multiple?
 	public List<String> serialized;

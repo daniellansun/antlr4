@@ -40,6 +40,28 @@ public class SemPred extends Action {
 	 */
 	@ModelElement public List<ActionChunk> failChunks;
 
+	/**
+	 * When {@code true}, this synthetic left-recursive precedence predicate is
+	 * lowered directly to an inline {@code _p > directPrecedence} check.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean hasDirectPrecedence;
+	/**
+	 * Precedence level compared directly against {@code _p} when
+	 * {@link #hasDirectPrecedence} is {@code true}.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public int directPrecedence;
+	/**
+	 * When {@code true}, {@code setState(stateNumber)} is emitted only inside
+	 * the failing branch of a lowered precedence check.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean deferSetState;
+
 	public SemPred(OutputModelFactory factory, @NotNull ActionAST ast) {
 		super(factory,ast);
 

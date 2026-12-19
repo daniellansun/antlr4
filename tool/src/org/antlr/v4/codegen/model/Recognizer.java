@@ -52,6 +52,13 @@ public abstract class Recognizer extends OutputModelObject {
 	public boolean compactSyncLa;
 	/** Whether deferred alternative entry points fuse direct-entry and context-swap templates. */
 	public boolean fusedDeferredAltEntry;
+	/**
+	 * {@code true} when target templates emit compact bytecode-equivalent
+	 * control-flow and statement layouts.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean compactControlFlow;
 	public Collection<Rule> rules;
 	@ModelElement public ActionChunk superClass;
 	public boolean abstractRecognizer;
@@ -135,24 +142,27 @@ public abstract class Recognizer extends OutputModelObject {
 		fusedStateMatch = factory.getTarget().supportsFusedStateMatch();
 		compactSyncLa = factory.getTarget().supportsCompactSyncLa();
 		fusedDeferredAltEntry = factory.getTarget().supportsFusedDeferredAltEntry();
+		compactControlFlow = factory.getTarget().supportsCompactControlFlow();
 		if (factory.getTarget().supportsCompactMetadataTables()) {
 			compactMetadataTables = true;
-			packedRuleNames = packRawNames(ruleNames, factory);
-			packedLiteralNames = packTargetStringLiterals(literalNames);
-			packedSymbolicNames = packTargetStringLiterals(symbolicNames);
+			int lineLimit = compactControlFlow ? COMPACT_PACKED_LINE_LIMIT : DEFAULT_PACKED_LINE_LIMIT;
+			packedRuleNames = packRawNames(ruleNames, factory, lineLimit);
+			packedLiteralNames = packTargetStringLiterals(literalNames, lineLimit);
+			packedSymbolicNames = packTargetStringLiterals(symbolicNames, lineLimit);
 		}
 	}
 
-	private static String packRawNames(Collection<String> names, OutputModelFactory factory) {
+	private static String packRawNames(Collection<String> names, OutputModelFactory factory, int lineLimit) {
 		String[] raw = new String[names.size()];
 		int idx = 0;
 		for (String name : names) {
 			raw[idx++] = name != null ? factory.getTarget().getTargetStringLiteralFromString(name, true) : null;
 		}
-		return packTargetStringLiterals(Arrays.asList(raw));
+		return packTargetStringLiterals(Arrays.asList(raw), lineLimit);
 	}
 
-	private static final int PACKED_LINE_LIMIT = 100;
+	private static final int DEFAULT_PACKED_LINE_LIMIT = 100;
+	private static final int COMPACT_PACKED_LINE_LIMIT = 2048;
 
 	/**
 	 * Joins already target-quoted Java string literals (or {@code null} slots)
@@ -162,6 +172,10 @@ public abstract class Recognizer extends OutputModelObject {
 	 * back to an array initializer.
 	 */
 	private static String packTargetStringLiterals(List<String> targetLiterals) {
+		return packTargetStringLiterals(targetLiterals, DEFAULT_PACKED_LINE_LIMIT);
+	}
+
+	private static String packTargetStringLiterals(List<String> targetLiterals, int lineLimit) {
 		if (targetLiterals == null || targetLiterals.isEmpty()) {
 			return "\"\"";
 		}
@@ -201,7 +215,7 @@ public abstract class Recognizer extends OutputModelObject {
 				}
 				utf8Bytes += inner.length() * 3;
 			}
-			if (lineChars > 1 && lineChars + addChars > PACKED_LINE_LIMIT) {
+			if (lineChars > 1 && lineChars + addChars > lineLimit) {
 				sb.append("\" +\n\t\"");
 				lineChars = 1;
 			}

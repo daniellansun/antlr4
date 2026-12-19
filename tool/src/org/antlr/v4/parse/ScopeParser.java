@@ -296,6 +296,42 @@ public class ScopeParser {
 		return p;
 	}
 
+	private static String stripLineComments(String s) {
+		if (s.indexOf("//") < 0) {
+			return s;
+		}
+		int n = s.length();
+		StringBuilder sb = null;
+		int copyFrom = 0;
+		int i = 0;
+		while (i < n) {
+			char c = s.charAt(i);
+			if (c == '\'' || c == '"') {
+				i = scanQuoted(s, i, c);
+				continue;
+			}
+			if (c == '/' && i + 1 < n && s.charAt(i + 1) == '/') {
+				if (sb == null) {
+					sb = new StringBuilder(n);
+				}
+				sb.append(s, copyFrom, i);
+				int nl = s.indexOf('\n', i + 2);
+				if (nl < 0) {
+					return sb.toString();
+				}
+				copyFrom = nl;
+				i = nl + 1;
+				continue;
+			}
+			i++;
+		}
+		if (sb == null) {
+			return s;
+		}
+		sb.append(s, copyFrom, n);
+		return sb.toString();
+	}
+
 	public static int _splitArgumentList(String actionText,
 	                                     int start,
 	                                     int targetChar,
@@ -304,10 +340,15 @@ public class ScopeParser {
 		if (actionText == null) {
 			return -1;
 		}
+		return _splitArgumentListNoComments(stripLineComments(actionText), start, targetChar, separatorChar, args);
+	}
 
-		actionText = actionText.replaceAll("//[^\\n]*", "");
+	private static int _splitArgumentListNoComments(String actionText,
+	                                                int start,
+	                                                int targetChar,
+	                                                int separatorChar,
+	                                                List<Tuple2<String, Integer>> args) {
 		int n = actionText.length();
-		//System.out.println("actionText@"+start+"->"+(char)targetChar+"="+actionText.substring(start,n));
 		int p = start;
 		int last = p;
 		while (p < n && actionText.charAt(p) != targetChar) {
@@ -320,23 +361,23 @@ public class ScopeParser {
 					p = scanQuoted(actionText, p, '"');
 					break;
 				case '(':
-					p = _splitArgumentList(actionText, p + 1, ')', separatorChar, args);
+					p = _splitArgumentListNoComments(actionText, p + 1, ')', separatorChar, args);
 					break;
 				case '{':
-					p = _splitArgumentList(actionText, p + 1, '}', separatorChar, args);
+					p = _splitArgumentListNoComments(actionText, p + 1, '}', separatorChar, args);
 					break;
 				case '<':
 					if (actionText.indexOf('>', p + 1) >= p) {
 						// do we see a matching '>' ahead?  if so, hope it's a generic
 						// and not less followed by expr with greater than
-						p = _splitArgumentList(actionText, p + 1, '>', separatorChar, args);
+						p = _splitArgumentListNoComments(actionText, p + 1, '>', separatorChar, args);
 					}
 					else {
 						p++; // treat as normal char
 					}
 					break;
 				case '[':
-					p = _splitArgumentList(actionText, p + 1, ']', separatorChar, args);
+					p = _splitArgumentListNoComments(actionText, p + 1, ']', separatorChar, args);
 					break;
 				default:
 					if (c == separatorChar && targetChar == -1) {

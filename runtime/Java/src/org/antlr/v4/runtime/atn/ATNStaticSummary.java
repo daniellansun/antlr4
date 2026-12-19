@@ -597,11 +597,7 @@ public final class ATNStaticSummary {
 			|| tokenType < Token.MIN_USER_TOKEN_TYPE || tokenType >= ll1Stride) {
 			return 0;
 		}
-		int v = tmpl[decision * ll1Stride + tokenType] & 0xFF;
-		if (v == ATN.LL1_NO_VIABLE_ALT) {
-			return LL1_NO_VIABLE_ALT;
-		}
-		return v;
+		return ATN.Ll1Table.decode(tmpl[decision * ll1Stride + tokenType] & 0xFF);
 	}
 
 	/**
@@ -620,11 +616,7 @@ public final class ATNStaticSummary {
 			|| tokenType < Token.MIN_USER_TOKEN_TYPE || tokenType >= pt.stride) {
 			return 0;
 		}
-		int v = pt.data[precedence * pt.stride + tokenType] & 0xFF;
-		if (v == ATN.LL1_NO_VIABLE_ALT) {
-			return LL1_NO_VIABLE_ALT;
-		}
-		return v;
+		return ATN.Ll1Table.decode(pt.data[precedence * pt.stride + tokenType] & 0xFF);
 	}
 
 	/** Returns {@code true} iff {@code dense} and {@code stride} match the static LL(1) template dimensions. */

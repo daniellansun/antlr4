@@ -187,6 +187,51 @@ final class ParserDiagnostics {
 		parser._restoreContext((ParserRuleContext) parser._ctx.parent);
 	}
 
+	static void rollbackDeferredEnter(@NotNull Parser parser, @NotNull ParserRuleContext entered, boolean restoreState) {
+		if (parser._parseListeners != null && parser._ctx == entered) {
+			parser.triggerExitRuleEvent();
+		}
+		ParserRuleContext parent = (ParserRuleContext) entered.parent;
+		if (parser._buildParseTrees && parent != null && parent.children != null
+				&& !parent.children.isEmpty()
+				&& parent.children.get(parent.children.size() - 1) == entered) {
+			parent.removeLastChild();
+		}
+		if (restoreState) {
+			parser.setState(entered.invokingState);
+		}
+		parser._restoreContext(parent);
+	}
+
+	static void setTrimParseTree(@NotNull Parser parser, boolean trimParseTrees) {
+		if (trimParseTrees) {
+			if (!parser.getTrimParseTree()) {
+				parser.addParseListener(Parser.TrimToSizeListener.INSTANCE);
+			}
+		}
+		else {
+			parser.removeParseListener(Parser.TrimToSizeListener.INSTANCE);
+		}
+	}
+
+	static void addParseListener(@NotNull Parser parser, @NotNull ParseTreeListener listener) {
+		if (listener == null) {
+			throw new NullPointerException("listener");
+		}
+		if (parser._parseListeners == null) {
+			parser._parseListeners = new ArrayList<>();
+		}
+		parser._parseListeners.add(listener);
+	}
+
+	static void removeParseListener(@NotNull Parser parser, @Nullable ParseTreeListener listener) {
+		if (parser._parseListeners != null
+				&& parser._parseListeners.remove(listener)
+				&& parser._parseListeners.isEmpty()) {
+			parser._parseListeners = null;
+		}
+	}
+
 	static ParserRuleContext getInvokingContext(@NotNull Parser parser, int ruleIndex) {
 		ParserRuleContext p = parser._ctx;
 		while (p != null) {
@@ -752,5 +797,52 @@ final class ParserDiagnostics {
 			cur = t.target;
 		}
 		return null;
+	}
+
+	static boolean consumeUntilRecoveryBits(@NotNull Parser recognizer,
+											@NotNull TokenStream input,
+											@NotNull ATN atn,
+											@Nullable RuleContext ctx,
+											int extraStateNum,
+											@NotNull DefaultErrorStrategy strategy)
+	{
+		int la = input.LA(1);
+		if (la == Token.EOF) {
+			return true;
+		}
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary == null) {
+			return false;
+		}
+		if (extraStateNum >= 0 && summary.stateAcceptsToken(extraStateNum, la)) {
+			return true;
+		}
+		int numWords = summary.getWordStride();
+		long[] bits = strategy.obtainRecoveryBits(numWords);
+		if (extraStateNum >= 0 && !summary.orStateNextInto(extraStateNum, bits)) {
+			return false;
+		}
+		int numStates = atn.states.size();
+		RuleContext cur = ctx;
+		while (cur != null && cur.invokingState >= 0) {
+			if (cur.invokingState >= numStates) {
+				break;
+			}
+			ATNState invokingState = atn.states.get(cur.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
+			RuleTransition rt = (RuleTransition) invokingState.transition(0);
+			if (rt.followState != null && !summary.orStateNextInto(rt.followState.stateNumber, bits)) {
+				return false;
+			}
+			cur = cur.parent;
+		}
+		int ttype = la;
+		while (ttype != Token.EOF && !summary.testBit(bits, ttype)) {
+			recognizer.consume();
+			ttype = input.LA(1);
+		}
+		return true;
 	}
 }

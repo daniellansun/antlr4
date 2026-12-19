@@ -194,6 +194,18 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	public CharStream _input;
 	protected Tuple2<? extends TokenSource, CharStream> _tokenFactorySourcePair;
 
+	/** Reusable per-lexer cursor scratch for {@link org.antlr.v4.runtime.dfa.DFA#scanFlatStringBatch}. */
+	private int[] flatScanCursor;
+
+	final int[] flatScanCursor() {
+		int[] c = flatScanCursor;
+		if (c == null) {
+			c = new int[6];
+			flatScanCursor = c;
+		}
+		return c;
+	}
+
 	/** How to create token objects */
 	protected TokenFactory _factory = CommonTokenFactory.DEFAULT;
 

@@ -100,7 +100,7 @@ public class OutputModelController {
 		for (Rule r : g.rules.values()) {
 			buildRuleFunction(file.parser, r);
 		}
-		optimizer.populateFlatSempreds(file.parser, false);
+		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.parser, false);
 
 		return file;
 	}
@@ -115,8 +115,8 @@ public class OutputModelController {
 		for (Rule r : g.rules.values()) {
 			buildLexerRuleActions(file.lexer, r);
 		}
-		optimizer.populateFlatActions(file.lexer);
-		optimizer.populateFlatSempreds(file.lexer, true);
+		JavaFlatDispatchOptimizer.populateFlatActions(delegate, file.lexer);
+		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.lexer, true);
 
 		return file;
 	}
@@ -181,9 +181,13 @@ public class OutputModelController {
 		optimizer.optimizeRuleBody(function);
 
 		Grammar g = getGrammar();
+		boolean prunePrecPreds = optimizer.canUseDirectPrecedence(r);
 		for (ActionAST a : r.actions) {
 			if ( a instanceof PredAST ) {
 				PredAST p = (PredAST)a;
+				if (prunePrecPreds && JavaOutputModelOptimizer.isSyntheticPrecedencePred(p)) {
+					continue;
+				}
 				RuleSempredFunction rsf = parser.sempredFuncs.get(r);
 				if ( rsf==null ) {
 					rsf = new RuleSempredFunction(delegate, r, function.ctxType);
@@ -403,7 +407,7 @@ public class OutputModelController {
 	}
 
 	static void analyzeActionChunks(List<ActionChunk> chunks, ActionRefs refs) {
-		JavaOutputModelOptimizer.analyzeActionChunks(chunks, refs);
+		JavaFlatDispatchOptimizer.analyzeActionChunks(chunks, refs);
 	}
 
 	public RuleFunction rule(Rule r) {

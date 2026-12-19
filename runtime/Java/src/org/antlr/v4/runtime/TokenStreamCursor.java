@@ -54,6 +54,17 @@ final class TokenStreamCursor {
 		return new IllegalStateException("cannot consume EOF");
 	}
 
+	@Nullable
+	static Lexer directPackedLexer(@Nullable TokenSource src) {
+		if (src instanceof Lexer) {
+			Lexer lex = (Lexer) src;
+			if (lex.isDirectPackedTokenEligible()) {
+				return lex;
+			}
+		}
+		return null;
+	}
+
 	static int fetchBatch(@NotNull BufferedTokenStream s, int n, boolean forLA) {
 		if (s.fetchedEOF) {
 			return 0;
@@ -63,10 +74,9 @@ final class TokenStreamCursor {
 			final TokenSource src = s.tokenSource;
 			final boolean discardOff = s.isDiscardOffChannelActive();
 			final int keepCh = s.offChannelKeepChannel();
-			if ((forLA || n > 1 || list.packedMode)
-					&& src instanceof Lexer
-					&& ((Lexer) src).isDirectPackedTokenEligible()) {
-				return fetchPacked(s, n, (Lexer) src, list, discardOff, keepCh);
+			Lexer lex = (forLA || n > 1 || list.packedMode) ? directPackedLexer(src) : null;
+			if (lex != null) {
+				return fetchPacked(s, n, lex, list, discardOff, keepCh);
 			}
 			int added = 0;
 			while (added < n) {
@@ -468,8 +478,8 @@ final class TokenStreamCursor {
 	{
 		final TokenSource src = s.tokenSource;
 		final boolean discardOff = s.discardOffChannelTokens;
-		if (src instanceof Lexer && ((Lexer) src).isDirectPackedTokenEligible()) {
-			Lexer lex = (Lexer) src;
+		Lexer lex = directPackedLexer(src);
+		if (lex != null) {
 			while (true) {
 				int type = CodePointTokenBatcher.appendPackedNextToken(lex, list, discardOff, ch);
 				int lastIdx = list.size - 1;

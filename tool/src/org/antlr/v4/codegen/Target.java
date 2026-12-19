@@ -631,6 +631,52 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if this target's templates support lowering
+	 * left-recursive precedence predicates directly to inline {@code _p > N}
+	 * checks and pruning synthetic precedence predicates from generated
+	 * {@code sempred()} dispatch tables.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean supportsDirectPrecedenceCheck() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates emit concise listener and
+	 * visitor files (keeping class-level Javadoc while omitting repetitive
+	 * per-method boilerplate Javadoc).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean supportsCompactListenerAndVisitor() {
+		return false;
+	}
+
+	/**
+	 * Returns the preferred target line-wrapping width (in characters) used
+	 * when rendering wrapped token, rule, channel, and mode tables.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public int getCompactLineWidth() {
+		return 72;
+	}
+
+	/**
+	 * Returns {@code true} if this target's templates support compact
+	 * bytecode-equivalent control-flow formatting (cuddled {@code catch/finally}
+	 * and {@code else}, packed {@code case} labels, {@code for}-form LL(1)/LL(*)
+	 * star loops, dead {@code int _alt} pruning, and safe single-line statement
+	 * grouping via {@link org.antlr.v4.codegen.model.InlineOpGroup}).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean supportsCompactControlFlow() {
+		return false;
+	}
+
+	/**
 	 * Normalize and validate the grammar {@code accessLevel} option for this
 	 * target. Subclasses may override this method to normalize target-specific
 	 * visibility modifiers or report invalid values; the default implementation

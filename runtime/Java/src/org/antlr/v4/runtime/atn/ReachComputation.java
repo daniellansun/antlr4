@@ -220,7 +220,7 @@ final class ReachComputation {
 	 * monomorphically into both callers with full constant folding.
 	 */
 	@NotNull
-	private ATNConfigSet matchAndClose(
+	ATNConfigSet matchAndClose(
 			@Nullable ATNConfig[] sourceArr,
 			@Nullable ReachConfigSource sourceView,
 			int configCount,
@@ -594,7 +594,7 @@ final class ReachComputation {
 	/** Bit 0 of {@link Parser#_getErrorListenerReportMask()} ({@code reportContextSensitivity}). */
 	private static final int REPORT_CONTEXT_SENSITIVITY_BIT = 1;
 
-	private static boolean needsContextSensitivityReport(@NotNull ParserATNSimulator sim) {
+	static boolean needsContextSensitivityReport(@NotNull ParserATNSimulator sim) {
 		if (!sim.isBaseSimulator) {
 			return true;
 		}

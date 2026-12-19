@@ -15,7 +15,6 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
-import org.stringtemplate.v4.AutoIndentWriter;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.STWriter;
@@ -353,22 +352,51 @@ public class CodeGenerator {
 
 		// write out the vocab interchange file; used by antlr,
 		// does not change per target
-		ST tokenVocabSerialization = getTokenVocabOutput();
 		String fileName = getVocabFileName();
 		if ( fileName!=null ) {
-			target.genFile(g, tokenVocabSerialization, fileName);
+			if (getClass() == CodeGenerator.class
+					&& target.getClass() == org.antlr.v4.codegen.target.JavaTarget.class) {
+				writeVocabFileDirect(fileName);
+			}
+			else {
+				ST tokenVocabSerialization = getTokenVocabOutput();
+				target.genFile(g, tokenVocabSerialization, fileName);
+			}
+		}
+	}
+
+	private void writeVocabFileDirect(String fileName) {
+		String nl = System.lineSeparator();
+		StringBuilder sb = new StringBuilder(1024);
+		for (Map.Entry<String, Integer> entry : g.tokenNameToTypeMap.entrySet()) {
+			int tokenType = entry.getValue().intValue();
+			if (tokenType >= Token.MIN_USER_TOKEN_TYPE) {
+				sb.append(entry.getKey()).append('=').append(tokenType).append(nl);
+			}
+		}
+		for (Map.Entry<String, Integer> entry : g.stringLiteralToTypeMap.entrySet()) {
+			int tokenType = entry.getValue().intValue();
+			if (tokenType >= Token.MIN_USER_TOKEN_TYPE) {
+				sb.append(entry.getKey()).append('=').append(tokenType).append(nl);
+			}
+		}
+		try (Writer w = tool.getOutputFileWriter(g, fileName)) {
+			w.write(sb.toString());
+		}
+		catch (IOException ioe) {
+			tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe, fileName);
 		}
 	}
 
 	public void write(ST code, String fileName) {
-		try {
+		try (Writer w = tool.getOutputFileWriter(g, fileName)) {
 			@SuppressWarnings("unused")
 			long start = System.currentTimeMillis();
-			Writer w = tool.getOutputFileWriter(g, fileName);
-			STWriter wr = new AutoIndentWriter(w);
-			wr.setLineWidth(lineWidth);
+			STWriter wr = new FastAutoIndentWriter(w);
+			Target target = getTarget();
+			int effectiveWidth = (lineWidth == 72 && target != null) ? target.getCompactLineWidth() : lineWidth;
+			wr.setLineWidth(effectiveWidth);
 			code.write(wr);
-			w.close();
 			@SuppressWarnings("unused")
 			long stop = System.currentTimeMillis();
 		}

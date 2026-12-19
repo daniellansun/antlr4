@@ -175,7 +175,7 @@ public class ParserRuleContext extends RuleContext {
 	/**
 	 * Package-private fast path used by {@link Parser#consume(Token)} when
 	 * {@link Parser#createTerminalNode} is not overridden: stores raw
-	 * {@link Token} leaves directly in {@link LazyTerminalChildList} without
+	 * {@link Token} leaves directly in {@link SmallChildList} without
 	 * eagerly allocating a {@link TerminalNodeImpl} wrapper. Kept within
 	 * HotSpot C2's 35-byte {@code MaxInlineSize} with exact-class
 	 * {@link CommonToken} guards (avoiding {@code instanceof ParseTree}
@@ -196,23 +196,15 @@ public class ParserRuleContext extends RuleContext {
 
 	private void addFirstRawTokenChild(Token t) {
 		if (t.getClass() == CommonToken.class) {
-			children = LazyTerminalChildList.of(this, t);
+			children = SmallChildList.ofRawToken(this, t);
 			return;
 		}
 		addRawTokenChildSlow(t, null);
 	}
 
 	private void addRawTokenChildNonEmpty(Token t, List<ParseTree> c) {
-		if (c instanceof LazyTerminalChildList && t.getClass() == CommonToken.class) {
-			((LazyTerminalChildList) c).addFast(t);
-			return;
-		}
-		addRawTokenChildConvertOrSlow(t, c);
-	}
-
-	private void addRawTokenChildConvertOrSlow(Token t, List<ParseTree> c) {
-		if (t.getClass() == CommonToken.class && c.getClass() == SmallChildList.class) {
-			children = LazyTerminalChildList.fromSmall(this, (SmallChildList) c, t);
+		if (c instanceof SmallChildList && t.getClass() == CommonToken.class) {
+			((SmallChildList) c).addRawTokenFast(this, t);
 			return;
 		}
 		addRawTokenChildSlow(t, c);
@@ -224,13 +216,10 @@ public class ParserRuleContext extends RuleContext {
 			return;
 		}
 		if (c == null) {
-			children = LazyTerminalChildList.of(this, t);
+			children = SmallChildList.ofRawToken(this, t);
 		}
-		else if (c.getClass() == LazyTerminalChildList.class) {
-			((LazyTerminalChildList) c).addFast(t);
-		}
-		else if (c.getClass() == SmallChildList.class) {
-			children = LazyTerminalChildList.fromSmall(this, (SmallChildList) c, t);
+		else if (c instanceof SmallChildList) {
+			((SmallChildList) c).addRawTokenFast(this, t);
 		}
 		else {
 			c.add(new TerminalNodeImpl(t, this));
@@ -351,43 +340,31 @@ public class ParserRuleContext extends RuleContext {
 		return c != null && i >= 0 && i < c.size() ? c.get(i) : null;
 	}
 
+	private static Object rawChild(List<ParseTree> c, SmallChildList scl, int k, int n) {
+		return scl != null ? scl.rawGet(k, n) : c.get(k);
+	}
+
 	public <T extends ParseTree> T getChild(Class<? extends T> ctxType, int i) {
 		List<ParseTree> c = children;
-		if ( c==null || i < 0 ) {
+		if (c == null || i < 0) {
 			return null;
 		}
 		int n = c.size();
-		if ( i >= n ) {
+		if (i >= n) {
 			return null;
 		}
-		if ( c instanceof SmallChildList ) {
-			SmallChildList scl = (SmallChildList) c;
-			boolean canMatchTerminal = ctxType.isAssignableFrom(TerminalNodeImpl.class);
-			int j = -1;
-			for (int k = 0; k < n; k++) {
-				Object raw = scl.rawGet(k, n);
-				if (raw instanceof Token) {
-					if (canMatchTerminal && ++j == i) {
-						return ctxType.cast(scl.materializeAt(k, n, (Token) raw));
-					}
-				}
-				else if (ctxType.isInstance(raw)) {
-					if (++j == i) {
-						return ctxType.cast(raw);
-					}
+		SmallChildList scl = c instanceof SmallChildList ? (SmallChildList) c : null;
+		boolean canMatchTerminal = scl != null && scl.owner != null && ctxType.isAssignableFrom(TerminalNodeImpl.class);
+		int j = -1;
+		for (int k = 0; k < n; k++) {
+			Object raw = rawChild(c, scl, k, n);
+			if (scl != null && scl.isRawToken(raw)) {
+				if (canMatchTerminal && ++j == i) {
+					return ctxType.cast(scl.materializeAt(k, n, (Token) raw));
 				}
 			}
-			return null;
-		}
-
-		int j = -1; // what element have we found with ctxType?
-		for (int k = 0; k < n; k++) {
-			ParseTree o = c.get(k);
-			if ( ctxType.isInstance(o) ) {
-				j++;
-				if ( j == i ) {
-					return ctxType.cast(o);
-				}
+			else if (ctxType.isInstance(raw) && ++j == i) {
+				return ctxType.cast(raw);
 			}
 		}
 		return null;
@@ -395,105 +372,63 @@ public class ParserRuleContext extends RuleContext {
 
 	public TerminalNode getToken(int ttype, int i) {
 		List<ParseTree> c = children;
-		if ( c==null || i < 0 ) {
+		if (c == null || i < 0) {
 			return null;
 		}
 		int n = c.size();
-		if ( i >= n ) {
+		if (i >= n) {
 			return null;
 		}
-		if ( c instanceof SmallChildList ) {
-			SmallChildList scl = (SmallChildList) c;
-			int j = -1;
-			for (int k = 0; k < n; k++) {
-				Object raw = scl.rawGet(k, n);
-				if (raw instanceof Token) {
-					Token tok = (Token) raw;
-					if (tok.getType() == ttype && ++j == i) {
-						return (TerminalNode) scl.materializeAt(k, n, tok);
-					}
-				}
-				else if (raw instanceof TerminalNode) {
-					TerminalNode tnode = (TerminalNode) raw;
-					if (tnode.getSymbol().getType() == ttype && ++j == i) {
-						return tnode;
-					}
-				}
-			}
-			return null;
-		}
-
-		int j = -1; // what token with ttype have we found?
+		SmallChildList scl = c instanceof SmallChildList ? (SmallChildList) c : null;
+		int j = -1;
 		for (int k = 0; k < n; k++) {
-			ParseTree o = c.get(k);
-			if ( o instanceof TerminalNode ) {
-				TerminalNode tnode = (TerminalNode)o;
-				Token symbol = tnode.getSymbol();
-				if ( symbol.getType()==ttype ) {
-					j++;
-					if ( j == i ) {
-						return tnode;
-					}
+			Object raw = rawChild(c, scl, k, n);
+			if (scl != null && scl.isRawToken(raw)) {
+				Token tok = (Token) raw;
+				if (tok.getType() == ttype && ++j == i) {
+					return (TerminalNode) scl.materializeAt(k, n, tok);
+				}
+			}
+			else if (raw instanceof TerminalNode) {
+				TerminalNode tnode = (TerminalNode) raw;
+				if (tnode.getSymbol().getType() == ttype && ++j == i) {
+					return tnode;
 				}
 			}
 		}
-
 		return null;
 	}
 
 	public List<? extends TerminalNode> getTokens(int ttype) {
 		List<ParseTree> c = children;
-		if ( c==null ) {
+		if (c == null) {
 			return Collections.emptyList();
 		}
-
 		int n = c.size();
+		SmallChildList scl = c instanceof SmallChildList ? (SmallChildList) c : null;
 		List<TerminalNode> tokens = null;
-		if ( c instanceof SmallChildList ) {
-			SmallChildList scl = (SmallChildList) c;
-			for (int k = 0; k < n; k++) {
-				Object raw = scl.rawGet(k, n);
-				if (raw instanceof Token) {
-					Token tok = (Token) raw;
-					if (tok.getType() == ttype) {
-						if (tokens == null) {
-							tokens = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
-						}
-						tokens.add((TerminalNode) scl.materializeAt(k, n, tok));
+		for (int k = 0; k < n; k++) {
+			Object raw = rawChild(c, scl, k, n);
+			if (scl != null && scl.isRawToken(raw)) {
+				Token tok = (Token) raw;
+				if (tok.getType() == ttype) {
+					if (tokens == null) {
+						tokens = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
 					}
+					tokens.add((TerminalNode) scl.materializeAt(k, n, tok));
 				}
-				else if (raw instanceof TerminalNode) {
-					TerminalNode tnode = (TerminalNode) raw;
-					if (tnode.getSymbol().getType() == ttype) {
-						if (tokens == null) {
-							tokens = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
-						}
-						tokens.add(tnode);
+			}
+			else if (raw instanceof TerminalNode) {
+				TerminalNode tnode = (TerminalNode) raw;
+				if (tnode.getSymbol().getType() == ttype) {
+					if (tokens == null) {
+						tokens = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
 					}
+					tokens.add(tnode);
 				}
 			}
 		}
-		else {
-			for (int k = 0; k < n; k++) {
-				ParseTree o = c.get(k);
-				if ( o instanceof TerminalNode ) {
-					TerminalNode tnode = (TerminalNode)o;
-					Token symbol = tnode.getSymbol();
-					if ( symbol.getType()==ttype ) {
-						if ( tokens==null ) {
-							tokens = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
-						}
-						tokens.add(tnode);
-					}
-				}
-			}
-		}
-
-		if ( tokens==null ) {
-			return Collections.emptyList();
-		}
-
-		return tokens;
+		return tokens == null ? Collections.emptyList() : tokens;
 	}
 
 	public <T extends ParserRuleContext> T getRuleContext(Class<? extends T> ctxType, int i) {
@@ -502,42 +437,22 @@ public class ParserRuleContext extends RuleContext {
 
 	public <T extends ParserRuleContext> List<? extends T> getRuleContexts(Class<? extends T> ctxType) {
 		List<ParseTree> c = children;
-		if ( c==null ) {
+		if (c == null) {
 			return Collections.emptyList();
 		}
-
 		int n = c.size();
+		SmallChildList scl = c instanceof SmallChildList ? (SmallChildList) c : null;
 		List<T> contexts = null;
-		if ( c instanceof SmallChildList ) {
-			SmallChildList scl = (SmallChildList) c;
-			for (int k = 0; k < n; k++) {
-				Object raw = scl.rawGet(k, n);
-				if (ctxType.isInstance(raw)) {
-					if (contexts == null) {
-						contexts = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
-					}
-					contexts.add(ctxType.cast(raw));
+		for (int k = 0; k < n; k++) {
+			Object raw = rawChild(c, scl, k, n);
+			if (ctxType.isInstance(raw)) {
+				if (contexts == null) {
+					contexts = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
 				}
+				contexts.add(ctxType.cast(raw));
 			}
 		}
-		else {
-			for (int k = 0; k < n; k++) {
-				ParseTree o = c.get(k);
-				if ( ctxType.isInstance(o) ) {
-					if ( contexts==null ) {
-						contexts = new ArrayList<>(CHILDREN_INITIAL_CAPACITY);
-					}
-
-					contexts.add(ctxType.cast(o));
-				}
-			}
-		}
-
-		if ( contexts==null ) {
-			return Collections.emptyList();
-		}
-
-		return contexts;
+		return contexts == null ? Collections.emptyList() : contexts;
 	}
 
 	@Override
@@ -573,8 +488,8 @@ public class ParserRuleContext extends RuleContext {
 			if (c == null) {
 				continue;
 			}
-			if (c instanceof LazyTerminalChildList) {
-				((LazyTerminalChildList) c).materializeAllSlots();
+			if (c instanceof SmallChildList) {
+				((SmallChildList) c).materializeAllSlots();
 			}
 			collectChildRuleNodes(c, worklist);
 		}
@@ -590,21 +505,12 @@ public class ParserRuleContext extends RuleContext {
 	}
 
 	private static void collectChildRuleNodes(List<ParseTree> c, ArrayList<RuleNode> worklist) {
-		if (c instanceof SmallChildList) {
-			SmallChildList scl = (SmallChildList) c;
-			int n = scl.size();
-			for (int i = n - 1; i >= 0; i--) {
-				Object raw = scl.rawGet(i, n);
-				if (raw instanceof RuleNode) {
-					worklist.add((RuleNode) raw);
-				}
-			}
-			return;
-		}
-		for (int i = c.size() - 1; i >= 0; i--) {
-			ParseTree child = c.get(i);
-			if (child instanceof RuleNode) {
-				worklist.add((RuleNode) child);
+		SmallChildList scl = c instanceof SmallChildList ? (SmallChildList) c : null;
+		int n = c.size();
+		for (int i = n - 1; i >= 0; i--) {
+			Object raw = rawChild(c, scl, i, n);
+			if (raw instanceof RuleNode) {
+				worklist.add((RuleNode) raw);
 			}
 		}
 	}

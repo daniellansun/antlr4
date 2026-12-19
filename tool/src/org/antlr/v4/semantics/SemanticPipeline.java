@@ -65,10 +65,12 @@ public class SemanticPipeline {
 		RuleCollector ruleCollector = new RuleCollector(g);
 		ruleCollector.process(g.ast);
 
-		// CLONE RULE ASTs FOR CONTEXT REFERENCE
-		for (Rule rule : ruleCollector.rules.values()) {
-			List<RuleAST> list = org.antlr.v4.misc.Utils.getOrCreateList(g.contextASTs, rule.getBaseContext());
-			list.add((RuleAST)rule.ast.dupTree());
+		// CLONE RULE ASTs FOR CONTEXT REFERENCE (only parser grammars generate rule contexts)
+		if ( !g.isLexer() ) {
+			for (Rule rule : ruleCollector.rules.values()) {
+				List<RuleAST> list = org.antlr.v4.misc.Utils.getOrCreateList(g.contextASTs, rule.getBaseContext());
+				list.add((RuleAST)rule.ast.dupTree());
+			}
 		}
 
 		// DO BASIC / EASY SEMANTIC CHECKS

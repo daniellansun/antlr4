@@ -31,6 +31,13 @@ public class ListenerFile extends OutputFile {
 	public String grammarName;
 	public String parserName;
 	/**
+	 * Whether concise listener emission is enabled via
+	 * {@link org.antlr.v4.codegen.Target#supportsCompactListenerAndVisitor()}.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean compactListenerAndVisitor;
+	/**
 	 * The names of all listener contexts.
 	 */
 	public Set<String> listenerNames = new LinkedHashSet<String>();
@@ -89,5 +96,6 @@ public class ListenerFile extends OutputFile {
 		genPackage = g.tool.genPackage;
 		accessLevel = factory.getTarget().normalizeAccessLevel(g, g.getOptionString("accessLevel"));
 		exportMacro = g.getOptionString("exportMacro");
+		compactListenerAndVisitor = factory.getTarget().supportsCompactListenerAndVisitor();
 	}
 }

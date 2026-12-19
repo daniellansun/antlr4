@@ -55,7 +55,6 @@ public class GrammarTransformPipeline {
 
         integrateImportedGrammars(g);
 		reduceBlocksToSets(root);
-        expandParameterizedLoops(root);
 
 		if (tool.log) tool.log("grammar", "after: "+root.toStringTree());
 	}

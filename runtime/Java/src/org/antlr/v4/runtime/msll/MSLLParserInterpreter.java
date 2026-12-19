@@ -26,9 +26,7 @@ import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
-import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.PureSemanticSpec;
-import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -382,15 +380,13 @@ public class MSLLParserInterpreter {
 			CompletedStack cs = completed.get(i);
 			ParserRuleContext tree = arena.materializeTree(cs.stack.treeEventHead, seenTokens);
 			if (spec != null) {
-				ValidationBox<V> box = new ValidationBox<V>();
-				if (!evaluatePureTree(tree, spec, box)) {
+				if (!org.antlr.v4.runtime.tree.Trees.tryEvaluatePureTree(tree, spec, values)) {
 					deathTraces.add(new ConflictDeathTrace(
 						cs.stack.forkDecision, cs.stack.forkRuleIndex, cs.stack.forkTokenIndex,
 						cs.stack.forkAlt, cs.tokenStep, null, "PureSemanticSpec.validateAlt rejected"));
 					continue;
 				}
 				trees.add(tree);
-				values.add(box.value);
 			}
 			else {
 				trees.add(tree);
@@ -725,44 +721,5 @@ public class MSLLParserInterpreter {
 			worklist.add(next);
 		}
 		return false;
-	}
-
-	private static final class ValidationBox<V> {
-		V value;
-	}
-
-	private static <V> boolean evaluatePureTree(@NotNull ParserRuleContext ctx,
-												@NotNull PureSemanticSpec<V> spec,
-												@NotNull ValidationBox<V> out)
-	{
-		int count = ctx.getChildCount();
-		List<V> childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
-		List<Token> tokens = null;
-		ValidationBox<V> childBox = new ValidationBox<V>();
-		for (int i = 0; i < count; i++) {
-			ParseTree child = ctx.getChild(i);
-			if (child instanceof TerminalNode) {
-				Token tok = ((TerminalNode) child).getSymbol();
-				if (tokens == null) {
-					tokens = new ArrayList<Token>(count);
-				}
-				tokens.add(tok);
-				childValues.add(spec.onTerminal(tok));
-			}
-			else {
-				if (!evaluatePureTree((ParserRuleContext) child, spec, childBox)) {
-					return false;
-				}
-				childValues.add(childBox.value);
-			}
-		}
-		List<Token> tokenList = tokens != null ? tokens : Collections.<Token>emptyList();
-		int ruleIndex = ctx.getRuleIndex();
-		int altNum = ctx.getAltNumber();
-		if (!spec.validateAlt(ruleIndex, altNum, childValues, tokenList)) {
-			return false;
-		}
-		out.value = spec.reduceAlt(ruleIndex, altNum, childValues, tokenList);
-		return true;
 	}
 }

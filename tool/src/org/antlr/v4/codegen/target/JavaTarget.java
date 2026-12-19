@@ -9,9 +9,12 @@ package org.antlr.v4.codegen.target;
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.Target;
 import org.antlr.v4.codegen.UnicodeEscapes;
+import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.misc.CharSupport;
+import org.antlr.v4.misc.Utils;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.StringRenderer;
@@ -409,5 +412,115 @@ public class JavaTarget extends Target {
 	@Override
 	public boolean supportsDeferredChoiceSync() {
 		return true;
+	}
+
+	@Override
+	public boolean supportsDirectPrecedenceCheck() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactListenerAndVisitor() {
+		return true;
+	}
+
+	@Override
+	public int getCompactLineWidth() {
+		return supportsCompactControlFlow() ? 220 : super.getCompactLineWidth();
+	}
+
+	@Override
+	public boolean supportsCompactControlFlow() {
+		return true;
+	}
+
+	@Override
+	public String getListLabel(String label) {
+		return getClass() == JavaTarget.class ? label : super.getListLabel(label);
+	}
+
+	@Override
+	public String getRuleFunctionContextStructName(Rule r) {
+		if (getClass() != JavaTarget.class) {
+			return super.getRuleFunctionContextStructName(r);
+		}
+		return r.g.isLexer() ? "RuleContext" : Utils.capitalize(r.getBaseContext()) + "Context";
+	}
+
+	@Override
+	public String getRuleFunctionContextStructName(RuleFunction function) {
+		if (getClass() != JavaTarget.class) {
+			return super.getRuleFunctionContextStructName(function);
+		}
+		Rule r = function.rule;
+		return r.g.isLexer() ? "RuleContext" : Utils.capitalize(r.getBaseContext()) + "Context";
+	}
+
+	@Override
+	public String getAltLabelContextStructName(String label) {
+		return getClass() == JavaTarget.class ? Utils.capitalize(label) + "Context" : super.getAltLabelContextStructName(label);
+	}
+
+	@Override
+	public String getImplicitTokenLabel(String tokenName) {
+		if (getClass() != JavaTarget.class) {
+			return super.getImplicitTokenLabel(tokenName);
+		}
+		int ttype = getCodeGenerator().g.getTokenType(tokenName);
+		if (tokenName.startsWith("'")) {
+			return "s" + ttype;
+		}
+		return getTokenTypeAsTargetLabel(getCodeGenerator().g, ttype);
+	}
+
+	@Override
+	public String getImplicitSetLabel(String id) {
+		return getClass() == JavaTarget.class ? "_tset" + id : super.getImplicitSetLabel(id);
+	}
+
+	@Override
+	public String getImplicitRuleLabel(String ruleName) {
+		return getClass() == JavaTarget.class ? ruleName : super.getImplicitRuleLabel(ruleName);
+	}
+
+	@Override
+	public String getRecognizerFileName(boolean header) {
+		return getClass() == JavaTarget.class ? gen.g.getRecognizerName() + ".java" : super.getRecognizerFileName(header);
+	}
+
+	@Override
+	public String getListenerFileName(boolean header) {
+		if (getClass() != JavaTarget.class) {
+			return super.getListenerFileName(header);
+		}
+		assert gen.g.name != null;
+		return gen.g.name + "Listener.java";
+	}
+
+	@Override
+	public String getVisitorFileName(boolean header) {
+		if (getClass() != JavaTarget.class) {
+			return super.getVisitorFileName(header);
+		}
+		assert gen.g.name != null;
+		return gen.g.name + "Visitor.java";
+	}
+
+	@Override
+	public String getBaseListenerFileName(boolean header) {
+		if (getClass() != JavaTarget.class) {
+			return super.getBaseListenerFileName(header);
+		}
+		assert gen.g.name != null;
+		return gen.g.name + "BaseListener.java";
+	}
+
+	@Override
+	public String getBaseVisitorFileName(boolean header) {
+		if (getClass() != JavaTarget.class) {
+			return super.getBaseVisitorFileName(header);
+		}
+		assert gen.g.name != null;
+		return gen.g.name + "BaseVisitor.java";
 	}
 }

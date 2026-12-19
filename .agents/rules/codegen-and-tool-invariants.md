@@ -11,6 +11,8 @@ globs:
 
 ## Codegen Gating & Template Soundness
 - Gate every new Java codegen pass behind a `Target.supports*()` flag defaulting to `false` so non-Java targets and default templates remain bit-identical.
+- Gate *every* downstream surface of an opt-in codegen feature—including `Java.stg` formatting rules, line-wrapping widths (`Target.getCompactLineWidth()`), and packed literal limits (`Recognizer`)—and guard target micro-template bypasses with `getClass() == JavaTarget.class` so custom `Target` subclasses stay unaffected.
+- In output-model optimizers (`JavaOutputModelOptimizer`, `JavaCompactLayoutOptimizer`), dispatch on exact class equality (`op.getClass() == MatchToken.class`) rather than `instanceof MatchToken` (which silently matches subclasses `MatchSet`, `MatchNotSet`, and `Wildcard`), and require `!containsAction` before collapsing loop blocks.
 - Never fold the final alternative of `LL1PlusBlock` (`do { ... } while (...)`) into a bare `else` branch: the first iteration does not test entry conditions, so a bare `else` would silently enter a valid arm on invalid input.
 - In recursion-depth guards (`supportsRecursionDepthGuard`), wrap user `<finallyAction>` inside a nested `try/finally` so a throwing `<finallyAction>` cannot skip `_recursionDepth--`, and reset `_recursionDepth = 0` in `Parser.reset()`.
 - Keep generated parser rule methods safely below HotSpot's `8,000 B` `DontCompileHugeMethods` cliff; run post-optimizer bytecode size linting (`RuleBytecodeEstimator`) after `JavaOutputModelOptimizer` (and after any huge-rule outlining pass).
@@ -18,6 +20,7 @@ globs:
 
 ## Cold JDK 8 Tool Startup & Cleanliness
 - Avoid introducing `invokedynamic` lambdas (`LambdaMetafactory`) in non-GUI `tool` code paths and `ATNSerializer` to prevent cold JDK 8 startup regressions.
+- Never add the `synchronized` modifier to an existing `public`/`protected` method signature (changes `ACC_SYNCHRONIZED` in `javap` ABI audits, e.g., `ErrorManager.setFormat`); synchronize inside the method body (`synchronized (this)`). Wrap any cached `STGroup` in `ThreadLocal<SoftReference<STGroup>>` rather than a strong `ThreadLocal` to avoid thread-pool/classloader retention leaks.
 - Do not allocate dead `Tuple3` epsilon-block tracking entries inside `LexerATNFactory` unless explicitly requested by a static lint hook (`trackEpsilonBlocks()`).
 - Preserve ST4 strict Model-View separation and never mutate grammar state during template rendering.
 

@@ -8,6 +8,7 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.tree.ErrorNodeImpl;
 import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 
 import java.util.AbstractList;
 import java.util.Arrays;
@@ -21,44 +22,47 @@ import java.util.Objects;
 import java.util.RandomAccess;
 
 /**
- * Compact, mutable {@link List} of {@link ParseTree} children used internally
- * by {@link ParserRuleContext#children}.
+ * Compact, monomorphic, mutable {@link List} of {@link ParseTree} children used
+ * internally by {@link ParserRuleContext#children}.
  *
- * <p>Most rule contexts in real-world grammars (Java, Groovy, SQL, etc.) hold
- * 1 or 2 children. Storing up to 2 children inline directly in object fields
- * ({@link #first} and {@link #tail}) keeps this object to 24 bytes under
- * CompressedOops with zero backing-array allocation (versus 56 bytes for an
- * {@code ArrayList(4)} plus its {@code Object[4]}). Contexts with 3..5 children
- * allocate a single {@code Object[4]} tail array (holding elements
- * {@code 1..4} alongside {@link #first}, so 5 children fit in 56 bytes).</p>
+ * <p>Holds up to 3 children inline in object fields ({@link #first},
+ * {@link #second}, {@link #thirdOrTail}) inside an exact 32-byte CompressedOops
+ * layout (covering ~93.7% of real Java/Groovy rule nodes with zero
+ * {@code Object[]} allocation) and starts tail arrays at capacity
+ * {@value #INITIAL_TAIL_CAPACITY} (holding up to 10 children = ~99.5% of nodes
+ * without ever resizing).</p>
+ *
+ * <p>Supports lazy {@link TerminalNodeImpl} materialization in place without
+ * class conversion or bimorphic dispatch: rule-only parents keep
+ * {@link #owner} as {@code null} (skipping {@code instanceof Token} checks on
+ * reads), while the first raw {@link Token} leaf simply records {@link #owner}
+ * in place and stores the raw {@link Token} until first observation.</p>
  *
  * <p>Canonical representation invariant (maintained across all mutators,
  * including {@code null} elements):</p>
  * <ul>
- *   <li>{@code size == 0}: {@code first == null && tail == null}</li>
- *   <li>{@code size == 1}: {@code first == elem[0] && tail == null}</li>
- *   <li>{@code size == 2}: {@code first == elem[0] && tail == elem[1]} (a {@link ParseTree}, raw {@link Token} in {@link LazyTerminalChildList}, or {@code null}, never an {@code Object[]})</li>
- *   <li>{@code size >= 3}: {@code first == elem[0]} and {@code tail} is an {@code Object[]} of length {@code >= size - 1} holding {@code elem[1..size-1]} with {@code null} in unused trailing slots.</li>
+ *   <li>{@code size == 0}: {@code first == null && second == null && thirdOrTail == null}</li>
+ *   <li>{@code size == 1}: {@code first == elem[0] && second == null && thirdOrTail == null}</li>
+ *   <li>{@code size == 2}: {@code first == elem[0] && second == elem[1] && thirdOrTail == null}</li>
+ *   <li>{@code size == 3}: {@code first == elem[0] && second == elem[1] && thirdOrTail == elem[2]} (never an {@code Object[]})</li>
+ *   <li>{@code size >= 4}: {@code first == elem[0]}, {@code second == elem[1]}, and {@code thirdOrTail} is an {@code Object[]} of length {@code >= size - 2} holding {@code elem[2..size-1]} with {@code null} in unused trailing slots.</li>
  * </ul>
- * <p>Package-private: exposed to callers strictly through the standard
- * {@link List}{@code <ParseTree>} interface on {@link ParserRuleContext#children}.
- * Packs a 24-bit element count (up to 16,777,215 direct children per rule node)
- * alongside an 8-bit structural modification counter in {@code sizeAndMod} so
- * fail-fast iterators and {@link #subList} views detect concurrent modification
- * without inflating the 24-byte layout.</p>
  */
-class SmallChildList implements List<ParseTree>, RandomAccess {
-	/** Initial tail array length (combined with {@link #first}, holds 5 children). */
-	static final int INITIAL_TAIL_CAPACITY = 4;
+final class SmallChildList implements List<ParseTree>, RandomAccess {
+	/** Initial tail array length (combined with {@link #first} and {@link #second}, holds 10 children). */
+	static final int INITIAL_TAIL_CAPACITY = 8;
 	static final int SIZE_MASK = 0x00FFFFFF;
 	private static final int MOD_INC = 1 << 24;
 	static final int MOD_AND_SIZE_INC = MOD_INC + 1;
-	private static final int MAX_TAIL_ARRAY_SIZE = SIZE_MASK - 1;
+	private static final int MAX_TAIL_ARRAY_SIZE = SIZE_MASK - 2;
 
 	/** Lower 24 bits: list size ({@code 0..SIZE_MASK}); upper 8 bits: structural modCount. */
 	int sizeAndMod;
 	Object first;
-	Object tail;
+	Object second;
+	Object thirdOrTail;
+	/** Owning context once any raw {@link Token} leaf has been stored, or {@code null} for rule-only nodes. */
+	ParserRuleContext owner;
 
 	SmallChildList() {
 	}
@@ -68,41 +72,18 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		this.sizeAndMod = 1;
 	}
 
-	/**
-	 * Copies existing child references in order from {@code src} and appends
-	 * {@code appended} without materializing or rewriting child parents (used
-	 * when converting a plain {@link SmallChildList} to
-	 * {@link LazyTerminalChildList} on the first raw terminal child).
-	 */
-	SmallChildList(SmallChildList src, Object appended) {
-		int s = src.sizeAndMod & SIZE_MASK;
-		if (s == 0) {
-			this.first = appended;
-			this.sizeAndMod = 1;
-		}
-		else if (s == 1) {
-			this.first = src.first;
-			this.tail = appended;
-			this.sizeAndMod = 2;
-		}
-		else if (s == 2) {
-			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
-			arr[0] = src.tail;
-			arr[1] = appended;
-			this.first = src.first;
-			this.tail = arr;
-			this.sizeAndMod = 3;
-		}
-		else {
-			Object[] srcArr = (Object[]) src.tail;
-			int tailLen = s - 1;
-			int cap = tailLen < srcArr.length ? srcArr.length : nextTailCapacity(srcArr.length, tailLen + 1);
-			Object[] arr = Arrays.copyOf(srcArr, cap);
-			arr[tailLen] = appended;
-			this.first = src.first;
-			this.tail = arr;
-			this.sizeAndMod = s + 1;
-		}
+	SmallChildList(ParserRuleContext owner, Object firstToken) {
+		this.owner = owner;
+		this.first = firstToken;
+		this.sizeAndMod = 1;
+	}
+
+	static SmallChildList of(Object first) {
+		return new SmallChildList(first);
+	}
+
+	static SmallChildList ofRawToken(ParserRuleContext owner, Token firstToken) {
+		return new SmallChildList(owner, firstToken);
 	}
 
 	final int modCount() {
@@ -121,203 +102,214 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		if (index == 0) {
 			return first;
 		}
-		Object t = tail;
-		return size == 2 ? t : ((Object[]) t)[index - 1];
+		if (index == 1) {
+			return second;
+		}
+		Object t = thirdOrTail;
+		return size == 3 ? t : ((Object[]) t)[index - 2];
 	}
 
-	/**
-	 * Raw slot write in place (used by {@link LazyTerminalChildList#materializeAt}
-	 * to cache a newly materialized {@link org.antlr.v4.runtime.tree.TerminalNodeImpl}).
-	 */
+	/** Raw slot write in place (also used to cache materialized {@link TerminalNodeImpl} leaves). */
 	final void rawSet(int index, int size, Object value) {
 		if (index == 0) {
 			first = value;
 		}
-		else if (size == 2) {
-			tail = value;
+		else if (index == 1) {
+			second = value;
+		}
+		else if (size == 3) {
+			thirdOrTail = value;
 		}
 		else {
-			((Object[]) tail)[index - 1] = value;
+			((Object[]) thirdOrTail)[index - 2] = value;
 		}
 	}
 
-	/** Materializes a raw {@link Token} at {@code index} and caches it in place. */
-	ParseTree materializeAt(int index, int size, Token raw) {
-		throw new IllegalStateException("Unexpected raw Token in non-lazy SmallChildList");
+	/**
+	 * Returns {@code true} only when {@code raw} is an unmaterialized raw
+	 * {@link Token} leaf owned by this list (never a hybrid {@link ParseTree}
+	 * implementation that also implements {@link Token}).
+	 */
+	final boolean isRawToken(Object raw) {
+		return owner != null && raw instanceof Token && !(raw instanceof ParseTree);
 	}
 
-	/** Materializes a detached raw {@link Token} being returned from {@link #set} or {@link #remove}. */
-	ParseTree materializeRaw(Token raw) {
-		throw new IllegalStateException("Unexpected raw Token in non-lazy SmallChildList");
+	/** Materializes a raw {@link Token} at {@code index} and caches it in place without bumping {@code modCount}. */
+	final ParseTree materializeAt(int index, int size, Token raw) {
+		TerminalNodeImpl node = new TerminalNodeImpl(raw, owner);
+		rawSet(index, size, node);
+		return node;
+	}
+
+	/** Materializes a detached raw {@link Token} returned from {@link #set} or {@link #remove}. */
+	private static ParseTree materializeRaw(Token raw) {
+		return new TerminalNodeImpl(raw);
+	}
+
+	/** Eagerly materializes every raw {@link Token} slot in place without bumping {@code modCount}. */
+	final void materializeAllSlots() {
+		ParserRuleContext o = owner;
+		int s = sizeAndMod & SIZE_MASK;
+		if (o == null || s == 0) {
+			return;
+		}
+		if (isRawToken(first)) {
+			first = new TerminalNodeImpl((Token) first, o);
+		}
+		if (s == 1) {
+			return;
+		}
+		if (isRawToken(second)) {
+			second = new TerminalNodeImpl((Token) second, o);
+		}
+		if (s == 2) {
+			return;
+		}
+		if (s == 3) {
+			if (isRawToken(thirdOrTail)) {
+				thirdOrTail = new TerminalNodeImpl((Token) thirdOrTail, o);
+			}
+			return;
+		}
+		Object[] arr = (Object[]) thirdOrTail;
+		for (int i = 0, n = s - 2; i < n; i++) {
+			Object elem = arr[i];
+			if (isRawToken(elem)) {
+				arr[i] = new TerminalNodeImpl((Token) elem, o);
+			}
+		}
 	}
 
 	/**
 	 * Copies children from {@code src} during {@link ParserRuleContext#copyFrom},
 	 * re-parenting any {@link ErrorNodeImpl} instances to {@code newParent} and
 	 * preserving unmaterialized raw {@link Token} leaves without allocating
-	 * {@link org.antlr.v4.runtime.tree.TerminalNodeImpl} wrappers.
+	 * {@link TerminalNodeImpl} wrappers.
 	 */
 	static SmallChildList copyForCopyFrom(List<ParseTree> src, ParserRuleContext newParent) {
-		if (src instanceof LazyTerminalChildList) {
-			return copyRawForCopyFrom((LazyTerminalChildList) src, newParent);
-		}
+		SmallChildList scl = src instanceof SmallChildList ? (SmallChildList) src : null;
 		int n = src.size();
 		if (n > SIZE_MASK) {
 			throw new OutOfMemoryError();
 		}
 		SmallChildList dest = new SmallChildList();
+		if (scl != null && scl.owner != null) {
+			dest.owner = newParent;
+		}
 		if (n == 0) {
 			return dest;
 		}
-		ParseTree c0 = reparentErrorNode(src.get(0), newParent);
-		assert newParent.checkParentInvariant(c0);
-		dest.first = c0;
+		dest.first = reparentError(readSource(src, scl, 0, n), newParent);
 		if (n == 1) {
 			dest.sizeAndMod = 1;
 			return dest;
 		}
-		ParseTree c1 = reparentErrorNode(src.get(1), newParent);
-		assert newParent.checkParentInvariant(c1);
+		dest.second = reparentError(readSource(src, scl, 1, n), newParent);
 		if (n == 2) {
-			dest.tail = c1;
 			dest.sizeAndMod = 2;
 			return dest;
 		}
-		Object[] arr = new Object[Math.max(INITIAL_TAIL_CAPACITY, n - 1)];
-		arr[0] = c1;
-		for (int i = 2; i < n; i++) {
-			ParseTree ci = reparentErrorNode(src.get(i), newParent);
-			assert newParent.checkParentInvariant(ci);
-			arr[i - 1] = ci;
+		Object c2 = reparentError(readSource(src, scl, 2, n), newParent);
+		if (n == 3) {
+			dest.thirdOrTail = c2;
+			dest.sizeAndMod = 3;
+			return dest;
 		}
-		dest.tail = arr;
+		Object[] arr = new Object[Math.max(INITIAL_TAIL_CAPACITY, n - 2)];
+		arr[0] = c2;
+		for (int i = 3; i < n; i++) {
+			arr[i - 2] = reparentError(readSource(src, scl, i, n), newParent);
+		}
+		dest.thirdOrTail = arr;
 		dest.sizeAndMod = n;
 		return dest;
 	}
 
-	private static SmallChildList copyRawForCopyFrom(LazyTerminalChildList src, ParserRuleContext newParent) {
-		int n = src.size();
-		SmallChildList dest = new LazyTerminalChildList(newParent);
-		if (n == 0) {
-			return dest;
-		}
-		Object c0 = reparentRawErrorNode(src.rawGet(0, n), newParent);
-		assert !(c0 instanceof ParseTree) || newParent.checkParentInvariant((ParseTree) c0);
-		dest.first = c0;
-		if (n == 1) {
-			dest.sizeAndMod = 1;
-			return dest;
-		}
-		Object c1 = reparentRawErrorNode(src.rawGet(1, n), newParent);
-		assert !(c1 instanceof ParseTree) || newParent.checkParentInvariant((ParseTree) c1);
-		if (n == 2) {
-			dest.tail = c1;
-			dest.sizeAndMod = 2;
-			return dest;
-		}
-		Object[] arr = new Object[Math.max(INITIAL_TAIL_CAPACITY, n - 1)];
-		arr[0] = c1;
-		for (int i = 2; i < n; i++) {
-			Object ci = reparentRawErrorNode(src.rawGet(i, n), newParent);
-			assert !(ci instanceof ParseTree) || newParent.checkParentInvariant((ParseTree) ci);
-			arr[i - 1] = ci;
-		}
-		dest.tail = arr;
-		dest.sizeAndMod = n;
-		return dest;
+	private static Object readSource(List<ParseTree> src, SmallChildList scl, int index, int size) {
+		return scl != null ? scl.rawGet(index, size) : src.get(index);
 	}
 
-	private static Object reparentRawErrorNode(Object child, ParserRuleContext newParent) {
+	private static Object reparentError(Object child, ParserRuleContext newParent) {
 		if (child instanceof ErrorNodeImpl) {
 			((ErrorNodeImpl) child).setParent(newParent);
 		}
+		assert !(child instanceof ParseTree) || newParent.checkParentInvariant((ParseTree) child);
 		return child;
-	}
-
-	private static ParseTree reparentErrorNode(ParseTree child, ParserRuleContext newParent) {
-		if (child instanceof ErrorNodeImpl) {
-			((ErrorNodeImpl) child).setParent(newParent);
-		}
-		return child;
-	}
-
-	static SmallChildList of(Object first) {
-		return new SmallChildList(first);
 	}
 
 	/**
-	 * Compact append fast path for {@link ParserRuleContext#addAnyChild} and
-	 * {@link ParserRuleContext#addRawTokenChild}. Handles {@code 1->2},
-	 * {@code 2->3} tail allocation, and 3+ in-capacity {@code Object[]} stores
-	 * inline while outlining {@code 0->1} and growth beyond 5 children to
-	 * {@link #addSlow}.
+	 * Records {@code o} as the lazy-token owner (if not already set) and appends
+	 * a raw {@link Token} leaf in place ({@code <= 35 B MaxInlineSize}).
+	 */
+	final void addRawTokenFast(ParserRuleContext o, Object t) {
+		if (owner == null) {
+			owner = o;
+		}
+		addFast(t);
+	}
+
+	/**
+	 * Hot append path handling {@code 1->2} and {@code 2->3} inline with zero
+	 * allocations and zero array checkcasts, outlining {@code 0->1},
+	 * {@code 3->4} tail allocation, and {@code 4+} stores to {@link #addFastTail}.
 	 */
 	final void addFast(Object e) {
 		int sm = sizeAndMod;
 		int s = sm & SIZE_MASK;
 		if (s == 1) {
-			tail = e;
+			second = e;
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
 			return;
 		}
 		if (s == 2) {
-			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
-			arr[0] = tail;
-			arr[1] = e;
-			tail = arr;
+			thirdOrTail = e;
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
 			return;
 		}
-		if (s >= 3) {
-			Object[] arr = (Object[]) tail;
-			int idx = s - 1;
+		addFastTail(e, sm, s);
+	}
+
+	private void addFastTail(Object e, int sm, int s) {
+		if (s >= 4) {
+			Object[] arr = (Object[]) thirdOrTail;
+			int idx = s - 2;
 			if (idx < arr.length) {
 				arr[idx] = e;
 				sizeAndMod = sm + MOD_AND_SIZE_INC;
 				return;
 			}
+			growAndAdd(e, sm, s);
+			return;
 		}
-		addSlow(e, sm, s);
-	}
-
-	private void addSlow(Object e, int sm, int s) {
-		if (s == 0) {
-			first = e;
+		if (s == 3) {
+			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
+			arr[0] = thirdOrTail;
+			arr[1] = e;
+			thirdOrTail = arr;
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
 			return;
 		}
-		growAndAdd(e, sm, s);
+		first = e;
+		sizeAndMod = sm + MOD_AND_SIZE_INC;
 	}
 
 	private void growAndAdd(Object e, int sm, int s) {
 		if (s >= SIZE_MASK) {
 			throw new OutOfMemoryError();
 		}
-		Object[] arr = (Object[]) tail;
-		int oldCap = arr.length;
-		Object[] grown;
-		if (oldCap == INITIAL_TAIL_CAPACITY) {
-			grown = new Object[INITIAL_TAIL_CAPACITY << 1];
-			grown[0] = arr[0];
-			grown[1] = arr[1];
-			grown[2] = arr[2];
-			grown[3] = arr[3];
-			grown[4] = e;
-		}
-		else {
-			int idx = s - 1;
-			grown = Arrays.copyOf(arr, nextTailCapacity(oldCap, idx + 1));
-			grown[idx] = e;
-		}
-		tail = grown;
+		Object[] arr = (Object[]) thirdOrTail;
+		int idx = s - 2;
+		Object[] grown = Arrays.copyOf(arr, nextTailCapacity(arr.length, idx + 1));
+		grown[idx] = e;
+		thirdOrTail = grown;
 		sizeAndMod = sm + MOD_AND_SIZE_INC;
 	}
 
 	private Object[] ensureTailCapacity(int minTailCap) {
-		Object[] arr = (Object[]) tail;
+		Object[] arr = (Object[]) thirdOrTail;
 		if (minTailCap > arr.length) {
 			arr = Arrays.copyOf(arr, nextTailCapacity(arr.length, minTailCap));
-			tail = arr;
+			thirdOrTail = arr;
 		}
 		return arr;
 	}
@@ -333,60 +325,20 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		return Math.min(newCap, MAX_TAIL_ARRAY_SIZE);
 	}
 
-	/**
-	 * Replaces the most recently added child in place, or appends if empty.
-	 */
+	/** Replaces the most recently added child in place, or appends if empty. */
 	final void replaceLast(ParseTree e) {
 		int sm = sizeAndMod;
 		int s = sm & SIZE_MASK;
-		if (s == 1) {
-			first = e;
-		}
-		else if (s == 2) {
-			tail = e;
-		}
-		else if (s >= 3) {
-			((Object[]) tail)[s - 2] = e;
-		}
-		else {
+		if (s == 0) {
 			first = e;
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
+			return;
 		}
+		rawSet(s - 1, s, e);
 	}
 
-	/**
-	 * Discards the last child without materializing a raw {@link Token}.
-	 */
-	final void discardLast() {
-		int s = sizeAndMod & SIZE_MASK;
-		if (s == 0) {
-			throw oob(-1);
-		}
-		if (s == 1) {
-			first = null;
-			setSizeAndBumpMod(0);
-		}
-		else if (s == 2) {
-			tail = null;
-			setSizeAndBumpMod(1);
-		}
-		else {
-			Object[] arr = (Object[]) tail;
-			if (s == 3) {
-				tail = arr[0];
-				setSizeAndBumpMod(2);
-			}
-			else {
-				arr[s - 2] = null;
-				setSizeAndBumpMod(s - 1);
-			}
-		}
-	}
-
-	/**
-	 * Removes and returns the last child, maintaining the canonical inline layout.
-	 */
-	final ParseTree removeLast() {
+	/** Shared last-element pop maintaining the canonical 3-inline-slot layout. */
+	private Object popLastRaw() {
 		int s = sizeAndMod & SIZE_MASK;
 		if (s == 0) {
 			throw oob(-1);
@@ -395,61 +347,85 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		if (s == 1) {
 			old = first;
 			first = null;
-			setSizeAndBumpMod(0);
 		}
 		else if (s == 2) {
-			old = tail;
-			tail = null;
-			setSizeAndBumpMod(1);
+			old = second;
+			second = null;
+		}
+		else if (s == 3) {
+			old = thirdOrTail;
+			thirdOrTail = null;
 		}
 		else {
-			Object[] arr = (Object[]) tail;
-			if (s == 3) {
+			Object[] arr = (Object[]) thirdOrTail;
+			if (s == 4) {
 				old = arr[1];
-				tail = arr[0];
-				setSizeAndBumpMod(2);
+				thirdOrTail = arr[0];
 			}
 			else {
-				int last = s - 2;
+				int last = s - 3;
 				old = arr[last];
 				arr[last] = null;
-				setSizeAndBumpMod(s - 1);
 			}
 		}
-		return old instanceof Token ? materializeRaw((Token) old) : (ParseTree) old;
+		setSizeAndBumpMod(s - 1);
+		return old;
 	}
 
-	/**
-	 * Bounds-checked lookup returning {@code null} when out of range. Plain
-	 * {@link SmallChildList} never holds raw {@link Token} slots, eliminating
-	 * {@code instanceof Token} scans on rule-only parents; {@link LazyTerminalChildList}
-	 * overrides this method for lazy terminal materialization.
-	 */
-	ParseTree getOrNull(int index) {
+	/** Discards the last child without materializing a raw {@link Token}. */
+	final void discardLast() {
+		popLastRaw();
+	}
+
+	/** Removes and returns the last child, materializing a detached raw {@link Token} if needed. */
+	final ParseTree removeLast() {
+		Object old = popLastRaw();
+		return isRawToken(old) ? materializeRaw((Token) old) : (ParseTree) old;
+	}
+
+	private ParseTree resolveSlot(Object raw, int index, int s) {
+		if (owner == null || raw instanceof ParserRuleContext) {
+			return (ParseTree) raw;
+		}
+		return materializeOrResolveSlot(raw, index, s);
+	}
+
+	private ParseTree materializeOrResolveSlot(Object raw, int index, int s) {
+		if (raw != null && raw.getClass() == CommonToken.class) {
+			TerminalNodeImpl node = new TerminalNodeImpl((CommonToken) raw, owner);
+			rawSet(index, s, node);
+			return node;
+		}
+		if (isRawToken(raw)) {
+			return materializeAt(index, s, (Token) raw);
+		}
+		return (ParseTree) raw;
+	}
+
+	/** Bounds-checked lookup returning {@code null} when out of range. */
+	final ParseTree getOrNull(int index) {
 		int s = sizeAndMod & SIZE_MASK;
 		if (index < 0 || index >= s) {
 			return null;
 		}
-		return (ParseTree) rawGet(index, s);
+		return resolveSlot(rawGet(index, s), index, s);
 	}
 
-	/**
-	 * Trims any excess tail-array capacity to match {@code size - 1}.
-	 */
+	/** Trims any excess tail-array capacity to match {@code size - 2}. */
 	final void trimToSize() {
 		int s = sizeAndMod & SIZE_MASK;
-		if (s >= 3) {
-			Object[] arr = (Object[]) tail;
-			int used = s - 1;
+		if (s >= 4) {
+			Object[] arr = (Object[]) thirdOrTail;
+			int used = s - 2;
 			if (arr.length > used) {
-				tail = Arrays.copyOf(arr, used);
+				thirdOrTail = Arrays.copyOf(arr, used);
 			}
 		}
 	}
 
 	/** Visible for same-package unit tests. */
 	final int tailArrayCapacity() {
-		return (sizeAndMod & SIZE_MASK) >= 3 ? ((Object[]) tail).length : 0;
+		return (sizeAndMod & SIZE_MASK) >= 4 ? ((Object[]) thirdOrTail).length : 0;
 	}
 
 	final IndexOutOfBoundsException oob(int index) {
@@ -463,33 +439,23 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 	public final boolean isEmpty() { return (sizeAndMod & SIZE_MASK) == 0; }
 
 	@Override
-	public ParseTree get(int index) {
-		int s = sizeAndMod & SIZE_MASK;
+	public final ParseTree get(int index) {
+		int s = size();
 		if (index < 0 || index >= s) {
 			throw oob(index);
 		}
-		return (ParseTree) rawGet(index, s);
+		return resolveSlot(rawGet(index, s), index, s);
 	}
 
 	@Override
 	public final ParseTree set(int index, ParseTree element) {
 		int s = sizeAndMod & SIZE_MASK;
-		if (index < 0 || index >= s) throw oob(index);
-		Object old;
-		if (index == 0) {
-			old = first;
-			first = element;
+		if (index < 0 || index >= s) {
+			throw oob(index);
 		}
-		else if (s == 2) {
-			old = tail;
-			tail = element;
-		}
-		else {
-			Object[] arr = (Object[]) tail;
-			old = arr[index - 1];
-			arr[index - 1] = element;
-		}
-		return old instanceof Token ? materializeRaw((Token) old) : (ParseTree) old;
+		Object old = rawGet(index, s);
+		rawSet(index, s, element);
+		return isRawToken(old) ? materializeRaw((Token) old) : (ParseTree) old;
 	}
 
 	@Override
@@ -511,35 +477,55 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 			throw new OutOfMemoryError();
 		}
 		if (s == 1) {
-			tail = first;
+			second = first;
 			first = element;
-			sizeAndMod = sm + MOD_AND_SIZE_INC;
-			return;
 		}
-		if (s == 2) {
-			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
-			arr[1] = tail;
+		else if (s == 2) {
+			thirdOrTail = second;
 			if (index == 0) {
-				arr[0] = first;
+				second = first;
 				first = element;
+			}
+			else {
+				second = element;
+			}
+		}
+		else if (s == 3) {
+			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
+			arr[1] = thirdOrTail;
+			if (index == 0) {
+				arr[0] = second;
+				second = first;
+				first = element;
+			}
+			else if (index == 1) {
+				arr[0] = second;
+				second = element;
 			}
 			else {
 				arr[0] = element;
 			}
-			tail = arr;
-			sizeAndMod = sm + MOD_AND_SIZE_INC;
-			return;
-		}
-		Object[] arr = ensureTailCapacity(s);
-		if (index == 0) {
-			System.arraycopy(arr, 0, arr, 1, s - 1);
-			arr[0] = first;
-			first = element;
+			thirdOrTail = arr;
 		}
 		else {
-			int tIdx = index - 1;
-			System.arraycopy(arr, tIdx, arr, tIdx + 1, (s - 1) - tIdx);
-			arr[tIdx] = element;
+			Object[] arr = ensureTailCapacity(s - 1);
+			int tailLen = s - 2;
+			if (index == 0) {
+				System.arraycopy(arr, 0, arr, 1, tailLen);
+				arr[0] = second;
+				second = first;
+				first = element;
+			}
+			else if (index == 1) {
+				System.arraycopy(arr, 0, arr, 1, tailLen);
+				arr[0] = second;
+				second = element;
+			}
+			else {
+				int tIdx = index - 2;
+				System.arraycopy(arr, tIdx, arr, tIdx + 1, tailLen - tIdx);
+				arr[tIdx] = element;
+			}
 		}
 		sizeAndMod = sm + MOD_AND_SIZE_INC;
 	}
@@ -552,36 +538,59 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		Object old;
 		if (s == 2) {
 			old = first;
-			first = tail;
-			tail = null;
-			setSizeAndBumpMod(1);
+			first = second;
+			second = null;
 		}
-		else {
-			Object[] arr = (Object[]) tail;
-			if (s == 3) {
-				old = index == 0 ? first : arr[0];
-				if (index == 0) first = arr[0];
-				tail = arr[1];
-				setSizeAndBumpMod(2);
+		else if (s == 3) {
+			if (index == 0) {
+				old = first;
+				first = second;
 			}
 			else {
-				int tailLen = s - 1;
-				if (index == 0) {
-					old = first;
-					first = arr[0];
-					System.arraycopy(arr, 1, arr, 0, tailLen - 1);
-				}
-				else {
-					int tIdx = index - 1;
-					old = arr[tIdx];
-					int moved = tailLen - tIdx - 1;
-					System.arraycopy(arr, tIdx + 1, arr, tIdx, moved);
-				}
-				arr[tailLen - 1] = null;
-				setSizeAndBumpMod(s - 1);
+				old = second;
 			}
+			second = thirdOrTail;
+			thirdOrTail = null;
 		}
-		return old instanceof Token ? materializeRaw((Token) old) : (ParseTree) old;
+		else if (s == 4) {
+			Object[] arr = (Object[]) thirdOrTail;
+			if (index == 0) {
+				old = first;
+				first = second;
+				second = arr[0];
+			}
+			else if (index == 1) {
+				old = second;
+				second = arr[0];
+			}
+			else {
+				old = arr[0];
+			}
+			thirdOrTail = arr[1];
+		}
+		else {
+			Object[] arr = (Object[]) thirdOrTail;
+			int tailLen = s - 2;
+			if (index == 0) {
+				old = first;
+				first = second;
+				second = arr[0];
+				System.arraycopy(arr, 1, arr, 0, tailLen - 1);
+			}
+			else if (index == 1) {
+				old = second;
+				second = arr[0];
+				System.arraycopy(arr, 1, arr, 0, tailLen - 1);
+			}
+			else {
+				int tIdx = index - 2;
+				old = arr[tIdx];
+				System.arraycopy(arr, tIdx + 1, arr, tIdx, tailLen - tIdx - 1);
+			}
+			arr[tailLen - 1] = null;
+		}
+		setSizeAndBumpMod(s - 1);
+		return isRawToken(old) ? materializeRaw((Token) old) : (ParseTree) old;
 	}
 
 	@Override
@@ -595,7 +604,8 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 	@Override
 	public void clear() {
 		first = null;
-		tail = null;
+		second = null;
+		thirdOrTail = null;
 		setSizeAndBumpMod(0);
 	}
 
@@ -640,10 +650,11 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 	private void copyInto(Object[] out) {
 		int s = size();
 		if (s == 0) return;
-		if (getClass() == SmallChildList.class) {
+		if (owner == null) {
 			out[0] = first;
-			if (s == 2) out[1] = tail;
-			else if (s >= 3) System.arraycopy(tail, 0, out, 1, s - 1);
+			if (s >= 2) out[1] = second;
+			if (s == 3) out[2] = thirdOrTail;
+			else if (s >= 4) System.arraycopy(thirdOrTail, 0, out, 2, s - 2);
 			return;
 		}
 		for (int i = 0; i < s; i++) {

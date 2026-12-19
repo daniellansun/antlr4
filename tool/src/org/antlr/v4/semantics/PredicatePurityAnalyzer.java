@@ -154,12 +154,32 @@ public final class PredicatePurityAnalyzer {
 		if (g == null || g.atn == null || g.isLexer() || g.sempreds == null || g.sempreds.isEmpty()) {
 			return 0;
 		}
+		int numRules = g.atn.ruleToStartState != null ? g.atn.ruleToStartState.length : 0;
+		boolean[] ruleHasPred = new boolean[numRules];
+		boolean anyPred = false;
+		for (int i = 0, n = g.atn.states.size(); i < n; i++) {
+			ATNState s = g.atn.states.get(i);
+			if (s == null || s.ruleIndex < 0 || s.ruleIndex >= numRules || ruleHasPred[s.ruleIndex]) {
+				continue;
+			}
+			for (int j = 0, m = s.getNumberOfTransitions(); j < m; j++) {
+				if (s.transition(j) instanceof PredicateTransition) {
+					ruleHasPred[s.ruleIndex] = true;
+					anyPred = true;
+					break;
+				}
+			}
+		}
+		if (!anyPred) {
+			return 0;
+		}
 		Map<Integer, PredAST> indexToPred = g.getIndexToPredicateMap();
 		TraversalScratch scratch = new TraversalScratch(g.atn);
 		boolean[] pureEpsilonNullable = computePureEpsilonNullableRules(g.atn, scratch);
 		int count = 0;
 		for (DecisionState ds : g.atn.decisionToState) {
-			if (ds == null || ds.getNumberOfTransitions() < 2) {
+			if (ds == null || ds.getNumberOfTransitions() < 2
+					|| ds.ruleIndex < 0 || ds.ruleIndex >= numRules || !ruleHasPred[ds.ruleIndex]) {
 				continue;
 			}
 			ATNState stopBoundary = findStopBoundary(g.atn, ds);

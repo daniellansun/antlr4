@@ -60,7 +60,11 @@ public class TailEpsilonRemover extends ATNVisitor {
 		visitState(s);
 		int n = s.getNumberOfTransitions();
 		for (int i = 0; i < n; i++) {
-			visitPooled_(s.transition(i).target, stamp);
+			Transition t = s.transition(i);
+			if (t instanceof RuleTransition) {
+				continue;
+			}
+			visitPooled_(t.target, stamp);
 		}
 	}
 

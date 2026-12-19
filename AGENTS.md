@@ -38,3 +38,4 @@
 - `.agents/skills/hotspot-jol-bytecode-audit/SKILL.md` — Multi-mode JOL 0.17 and HotSpot C2 bytecode/inlining audit workflow.
 - `.agents/skills/diagnose-and-verify-runtime-regression/SKILL.md` — External-grammar regression reproduction, JFR profiling, shaded-JAR bit-identity check, and diff-coverage gating workflow.
 - `.agents/skills/diagnose-ci-test-failure/SKILL.md` — GitHub Actions failure triage, flaky-test classification, and 2-CPU CI-like reproduction workflow.
+- `.agents/skills/verify-downstream-groovy/SKILL.md` — Non-intrusive Gradle init-script verification against `daniellansun/groovy-parser` (JDK 8) and `apache/groovy` (JDK 25).

@@ -17,6 +17,15 @@ import java.util.List;
 public class LL1StarBlockSingleAlt extends LL1Loop {
 	private final IntervalSet enterLook;
 	private MatchToken singleTokenCandidate;
+	/**
+	 * When {@code true}, the loop body contains no user actions (so no raw
+	 * {@code continue;} can alter update semantics) and may render in compact
+	 * {@code for (...; cond; _la = _syncLa(...))} form under
+	 * {@link org.antlr.v4.codegen.Target#supportsCompactControlFlow()}.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean compactForLoop;
 
 	public LL1StarBlockSingleAlt(OutputModelFactory factory, GrammarAST starRoot, List<CodeBlockForAlt> alts) {
 		super(factory, starRoot, alts);

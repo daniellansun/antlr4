@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -48,42 +49,203 @@ final class CodePointTokenBatcher {
 		LexerATNSimulator interp = recog._interp;
 		final int keepChannel = discardOffChannel ? targetChannel : -1;
 		int appended = 0;
+		boolean flatEnabled = true;
 		while (appended < n) {
+			if (flatEnabled) {
+				int added = tryAppendFlatStringPages(recog, input, interp, sink, n - appended, keepChannel);
+				if (added < 0) {
+					flatEnabled = false;
+					appended += ~added;
+				}
+				else {
+					appended += added;
+				}
+				if (appended >= n) {
+					return appended;
+				}
+			}
 			int res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
 			if (res == CodePointLexerRunner.NEEDS_EMIT) {
 				int type = recog._type;
 				int ch = recog._channel;
 				if (!discardOffChannel || type == Token.EOF || ch == targetChannel) {
-					sink.appendPacked(recog._tokenFactorySourcePair, type, ch,
-						recog._tokenStartCharIndex, input.position - 1,
-						recog._tokenStartLine, recog._tokenStartCharPositionInLine,
-						recog._text);
+					emitMatchedPacked(recog, input, sink, type, ch);
 					appended++;
 					if (type == Token.EOF) {
 						s.fetchedEOF = true;
 						return appended;
 					}
 				}
-				if (isBatchStateMutated(recog, input, interp)) {
-					if (!recog.isDirectPackedTokenEligible()) {
-						return finishBatchFallback(s, n, appended, recog, sink, discardOffChannel, targetChannel);
-					}
-					input = (CodePointCharStream) recog._input;
-					interp = recog._interp;
+			}
+			else {
+				int next = handleBatchNonEmit(s, n, appended, recog, input, interp, sink, discardOffChannel, targetChannel, res);
+				if (next < 0) {
+					return ~next;
 				}
-				continue;
+				appended = next;
 			}
-			int next = handleBatchNonEmit(s, n, appended, recog, input, interp, sink, discardOffChannel, targetChannel, res);
-			if (next < 0) {
-				return ~next;
-			}
-			appended = next;
 			if (isBatchStateMutated(recog, input, interp)) {
+				if (!recog.isDirectPackedTokenEligible()) {
+					return finishBatchFallback(s, n, appended, recog, sink, discardOffChannel, targetChannel);
+				}
 				input = (CodePointCharStream) recog._input;
 				interp = recog._interp;
 			}
 		}
 		return appended;
+	}
+
+	private static void emitMatchedPacked(@NotNull Lexer recog,
+										  @NotNull CodePointCharStream input,
+										  @NotNull TokenList sink,
+										  int type,
+										  int ch)
+	{
+		sink.appendPacked(recog._tokenFactorySourcePair, type, ch,
+			recog._tokenStartCharIndex, input.position - 1,
+			recog._tokenStartLine, recog._tokenStartCharPositionInLine,
+			recog._text);
+	}
+
+	private static int tryAppendFlatStringPages(@NotNull Lexer recog,
+												@NotNull CodePointCharStream input,
+												@NotNull LexerATNSimulator interp,
+												@NotNull TokenList sink,
+												int remaining,
+												int keepChannel)
+	{
+		if (recog._hitEOF
+				|| recog._token != null
+				|| recog._text != null
+				|| !(input instanceof CodePointCharStream.CodePointStringCharStream)
+				|| !interp.isFastStringReady()
+				|| LexerATNSimulator.debug) {
+			return 0;
+		}
+		return appendFlatStringPages(recog, (CodePointCharStream.CodePointStringCharStream) input,
+			interp, sink, remaining, keepChannel);
+	}
+
+	/**
+	 * Checks flat-scan eligibility and initializes {@code recog.flatScanCursor()[0..2]}.
+	 * Returns {@code 1} when ready, {@code 0} to skip this iteration only, or
+	 * {@code -1} to disable flat scanning for the remainder of the batch.
+	 */
+	private static int prepareFlatScanCursor(@NotNull Lexer recog,
+											 @NotNull CodePointCharStream.CodePointStringCharStream input,
+											 @NotNull LexerATNSimulator interp,
+											 @NotNull TokenList sink,
+											 @NotNull DFA dfa,
+											 int remaining)
+	{
+		int pos = input.position;
+		int curLine = interp.getLine();
+		if (pos >= input.size) {
+			return 0;
+		}
+		if (pos >= (1 << 19) || curLine >= (1 << 14)) {
+			return -1;
+		}
+		if (sink.isCurrentPageWide()) {
+			return 0;
+		}
+		if (!dfa.ensureFlatLexerReady(remaining)) {
+			return -1;
+		}
+		int[] cursor = recog.flatScanCursor();
+		cursor[0] = pos;
+		cursor[1] = curLine;
+		cursor[2] = pos - interp.getCharPositionInLine();
+		return 1;
+	}
+
+	/**
+	 * Fills compact 8-byte {@link TokenList} pages directly from BMP
+	 * {@link String} input using the mode's L1d-resident flat lexer table.
+	 * Returns tokens written ({@code >= 0}), or {@code ~tokensWritten} (negative,
+	 * with {@code -1} for zero written) when flat scanning should be disabled
+	 * for the remainder of this batch.
+	 */
+	private static int appendFlatStringPages(@NotNull Lexer recog,
+											 @NotNull CodePointCharStream.CodePointStringCharStream input,
+											 @NotNull LexerATNSimulator interp,
+											 @NotNull TokenList sink,
+											 int remaining,
+											 int keepChannel)
+	{
+		final int mode = recog._mode;
+		final DFA dfa = interp.atn.modeToDFA[mode];
+		int ready = prepareFlatScanCursor(recog, input, interp, sink, dfa, remaining);
+		if (ready <= 0) {
+			return ready;
+		}
+		final int limit = input.size;
+		final int[] cursor = recog.flatScanCursor();
+		final int flags = (recog.isDefaultSkipEligible() ? 1 : 0) | (recog.isFastHiddenChannelEligible() ? 2 : 0);
+		int totalWritten = 0;
+		long lastRecord = -1L;
+		boolean disableFlat = false;
+
+		while (totalWritten < remaining && cursor[0] < limit) {
+			long[] page = sink.prepareCompactBatchPage(recog._tokenFactorySourcePair, cursor);
+			if (page == null) {
+				break;
+			}
+			int pOff = cursor[5];
+			cursor[3] = keepChannel;
+			cursor[4] = flags;
+			int written = dfa.scanFlatStringBatch(input.str, limit, page,
+				sink.compactBatchLimit(pOff, remaining - totalWritten), cursor);
+			if (written < 0) {
+				disableFlat = true;
+				break;
+			}
+			if (written > 0) {
+				sink.commitCompactBatchPage(written);
+				totalWritten += written;
+				lastRecord = page[pOff + written - 1];
+			}
+			if (cursor[3] != 0) {
+				break;
+			}
+		}
+
+		syncAfterFlatScan(recog, input, interp, mode, cursor[0], limit, cursor[1], cursor[2], totalWritten, lastRecord);
+		return (disableFlat || cursor[0] >= (1 << 19) || cursor[1] >= (1 << 14)) ? ~totalWritten : totalWritten;
+	}
+
+	private static void syncAfterFlatScan(@NotNull Lexer recog,
+										  @NotNull CodePointCharStream.CodePointStringCharStream input,
+										  @NotNull LexerATNSimulator interp,
+										  int mode,
+										  int pos,
+										  int limit,
+										  int curLine,
+										  int lineStartPos,
+										  int totalWritten,
+										  long lastRecord)
+	{
+		if (totalWritten > 0 || pos != input.position) {
+			input.position = pos;
+			int startIndex = lastRecord >= 0L ? (int) (lastRecord >>> TokenList.COMPACT_START_SHIFT) : pos;
+			interp.syncFastState(mode, startIndex, curLine, pos - lineStartPos);
+			if (lastRecord >= 0L) {
+				syncLexerFromCompactRecord(recog, lastRecord);
+				if (pos >= limit) {
+					recog._hitEOF = true;
+				}
+			}
+		}
+	}
+
+	private static void syncLexerFromCompactRecord(@NotNull Lexer recog, long rec) {
+		recog._token = null;
+		recog._text = null;
+		recog._type = TokenList.compactType(rec);
+		recog._channel = TokenList.compactChannel(rec);
+		recog._tokenStartCharIndex = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
+		recog._tokenStartLine = (int) ((rec >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
+		recog._tokenStartCharPositionInLine = (int) (rec & 0x3FFL);
 	}
 
 	private static boolean isBatchStateMutated(@NotNull Lexer recog,

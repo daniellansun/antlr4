@@ -80,9 +80,22 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		loadPrecRuleTemplates();
 	}
 
+	private static final String LEFT_RECURSIVE_RULES_STG = "org/antlr/v4/tool/templates/LeftRecursiveRules.stg";
+	private static final ThreadLocal<java.lang.ref.SoftReference<STGroup>> CACHED_REC_RULE_TEMPLATES =
+		new ThreadLocal<java.lang.ref.SoftReference<STGroup>>();
+
+	private static STGroup getCachedRecRuleTemplates() {
+		java.lang.ref.SoftReference<STGroup> ref = CACHED_REC_RULE_TEMPLATES.get();
+		STGroup group = ref != null ? ref.get() : null;
+		if (group == null) {
+			group = new STGroupFile(LEFT_RECURSIVE_RULES_STG);
+			CACHED_REC_RULE_TEMPLATES.set(new java.lang.ref.SoftReference<STGroup>(group));
+		}
+		return group;
+	}
+
 	public void loadPrecRuleTemplates() {
-		String templateGroupFile = "org/antlr/v4/tool/templates/LeftRecursiveRules.stg";
-		recRuleTemplates = new STGroupFile(templateGroupFile);
+		recRuleTemplates = getCachedRecRuleTemplates();
 		if ( !recRuleTemplates.isDefined("recRule") ) {
 			tool.errMgr.toolError(ErrorType.MISSING_CODE_GEN_TEMPLATES, "LeftRecursiveRules");
 		}

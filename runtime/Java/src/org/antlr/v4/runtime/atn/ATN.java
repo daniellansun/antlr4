@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Augmented Transition Network (ATN) representation shared by generated
@@ -164,6 +165,11 @@ public class ATN {
 			int s = stride;
 			return la < s ? (dense[decision * s + la] & 0xFF) : 0;
 		}
+
+		/** Decodes an unsigned dense byte ({@code 0..255}) into {@code alt >= 1}, {@code 0} (miss), or {@code -1} (static reject). */
+		static int decode(int unsignedSlot) {
+			return unsignedSlot == LL1_NO_VIABLE_ALT ? ATNStaticSummary.LL1_NO_VIABLE_ALT : unsignedSlot;
+		}
 	}
 
 	/**
@@ -177,7 +183,10 @@ public class ATN {
 	 */
 	volatile Ll1Table ll1Table;
 
-	/** Guard for cold {@link #LL1Table} structural updates, {@link #learnLl1Alt}, {@link #ll1Overflow}, and {@link #staticSummary}. */
+	/** Lazily populated bounded shadow full-context DFAs (guarded by {@link #ll1Lock}, cleared on {@link #clearDFA()}). */
+	volatile AtomicReferenceArray<ShadowFullDFA> shadowFullDfas;
+
+	/** Guard for cold {@link #ll1Table} updates, {@link #learnLl1Alt}, {@link #ll1Overflow}, {@link #shadowFullDfas}, and {@link #staticSummary}. */
 	final Object ll1Lock = new Object();
 
 	/**
@@ -445,6 +454,9 @@ public class ATN {
 		}
 		synchronized (modeToPredEdgesLock) {
 			modeToPredEdges = null;
+		}
+		synchronized (ll1Lock) {
+			shadowFullDfas = null;
 		}
 		ensureLl1Dense(decisionCount);
 		if (grammarType == ATNType.PARSER) {
@@ -977,17 +989,9 @@ public class ATN {
 	}
 
 	public boolean hasUnicodeSMPTransitions() { return hasUnicodeSMPTransitions; }
-
 	public void setHasUnicodeSMPTransitions(boolean value) { hasUnicodeSMPTransitions = value; }
-
 	/** Collects a pull-based {@link DfaStats} snapshot. @return DFA stats @since 4.13.2.24 */
 	@NotNull public DfaStats getDfaStats() { return AtnStatsHelper.collect(this, null); }
-
-	/**
-	 * Collects a pull-based {@link DfaStats} snapshot with rule/mode names.
-	 * @param names rule names (parser) or mode names (lexer), or {@code null}
-	 * @return DFA stats
-	 * @since 4.13.2.24
-	 */
+	/** Collects a pull-based {@link DfaStats} snapshot with rule/mode names. @param names rule or mode names, or {@code null} @return DFA stats @since 4.13.2.24 */
 	@NotNull public DfaStats getDfaStats(@Nullable String[] names) { return AtnStatsHelper.collect(this, names); }
 }

@@ -199,7 +199,7 @@ public class DFAState {
 	 * stale-superset demotion races.
 	 */
 	@NotNull
-	private volatile AsciiSelfLoopSnapshot asciiSelfSnapshot = AsciiSelfLoopSnapshot.EMPTY;
+	volatile AsciiSelfLoopSnapshot asciiSelfSnapshot = AsciiSelfLoopSnapshot.EMPTY;
 
 	/**
 	 * Identity-indexed lexer edges for code points outside the ASCII table, or
@@ -209,7 +209,7 @@ public class DFAState {
 	 * happens-before on all CPU architectures.
 	 */
 	@Nullable
-	private volatile DFAState[] directValues;
+	volatile DFAState[] directValues;
 
 	/** Immutable lower bound of {@link #edges}, cached to avoid volatile loads. */
 	private final int minEdgeIndex;
@@ -230,7 +230,7 @@ public class DFAState {
 	 * and non-terminal {@link #getAcceptKind()} checks are JMM race-free with zero
 	 * {@code MemBarAcquire} overhead in hot lex/parse loops.
 	 */
-	private byte acceptKind;
+	byte acceptKind;
 
 	/**
 	 * Volatile demotion flag set in {@link #setTarget} if a non-ERROR outgoing
@@ -238,7 +238,7 @@ public class DFAState {
 	 * Read only when {@link #acceptKind} is {@link #ACCEPT_TERMINAL}, giving
 	 * full ARM64/POWER visibility without penalizing continuing loop iterations.
 	 */
-	private volatile boolean terminalDemoted;
+	volatile boolean terminalDemoted;
 
 	/**
 	 * Plain pre-publication flags written strictly before safe DFA publication
@@ -831,18 +831,11 @@ public class DFAState {
 	 * @since 4.13.2.21
 	 */
 	public final void initStaticAsciiSelfLoop(long lo, long hi, boolean sealed) {
-		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
 		synchronized (this) {
-			AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
-			boolean nextSealed = (cleanLo | hi) != 0L && sealed && isAcceptState()
-				&& !cur.lfSelfLoop
-				&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
-			if (cur.staticLo == cleanLo && cur.staticHi == hi && cur.sealed == nextSealed) {
-				return;
+			AsciiSelfLoopSnapshot next = DFAStateEdgeSupport.initStaticAsciiSelfLoop(this, asciiSelfSnapshot, lo, hi, sealed);
+			if (next != asciiSelfSnapshot) {
+				asciiSelfSnapshot = next;
 			}
-			asciiSelfSnapshot = (cur.lo == 0L && cur.hi == 0L && !nextSealed && !cur.lfSelfLoop && cleanLo == 0L && hi == 0L)
-				? AsciiSelfLoopSnapshot.EMPTY
-				: new AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cur.lfSelfLoop, cleanLo, hi);
 		}
 	}
 
@@ -871,38 +864,8 @@ public class DFAState {
 				return;
 			}
 		}
-		// Serialize structural edge map replacements and auxiliary caches on
-		// this state so concurrent builders cannot drop an edge when an edge
-		// map promotes or resizes (Empty -> Singleton -> Hash -> Array).
 		synchronized (this) {
-			if (acceptKind == ACCEPT_TERMINAL && target != null && target != ATNSimulator.ERROR && !terminalDemoted) {
-				terminalDemoted = true;
-			}
-			AbstractEdgeMap<DFAState> cur = edges;
-			if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF && (symbol & ~0x7F) == 0) {
-				AsciiSelfLoopSnapshot pendingSelfSnap =
-					DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(this, asciiSelfSnapshot, symbol, target);
-				DFAState[] prev = asciiEdges;
-				if (prev[symbol] != target) {
-					// Copy-on-write volatile publication guarantees happens-before
-					// for target's fields on all architectures (including ARM64/POWER).
-					asciiEdges = DFAStateEdgeSupport.updateAsciiEdgesArray(prev, EMPTY_ASCII_EDGES, symbol, target);
-				}
-				if (pendingSelfSnap != null) {
-					asciiSelfSnapshot = pendingSelfSnap;
-				}
-				return;
-			}
-			AbstractEdgeMap<DFAState> next = DFAStateEdgeSupport.putNonAsciiEdge(cur, symbol, target);
-			DFAState[] nextFast = DFAStateEdgeSupport.computeNextFastEdges(next, fastEdges, EMPTY_FAST_EDGES, symbol, target);
-			if (fastEdges != nextFast) {
-				fastEdges = nextFast;
-			}
-			DFAState[] nextDirect = DFAStateEdgeSupport.directDfaTableOf(next);
-			if (directValues != nextDirect) {
-				directValues = nextDirect;
-			}
-			edges = next;
+			DFAStateEdgeSupport.setTargetLocked(this, symbol, target);
 		}
 	}
 
@@ -1010,17 +973,6 @@ public class DFAState {
 
 	@Override
 	public String toString() {
-        StringBuilder buf = new StringBuilder();
-        buf.append(stateNumber).append(":").append(configs);
-        if ( isAcceptState() ) {
-            buf.append("=>");
-            if ( predicates!=null ) {
-                buf.append(Arrays.toString(predicates));
-            }
-            else {
-                buf.append(getPrediction());
-            }
-        }
-		return buf.toString();
+		return DFAStateEdgeSupport.formatState(this);
 	}
 }

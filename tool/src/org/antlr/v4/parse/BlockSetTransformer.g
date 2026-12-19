@@ -34,6 +34,18 @@ public BlockSetTransformer(TreeNodeStream input, Grammar g) {
     this(input, new RecognizerSharedState());
     this.g = g;
 }
+private boolean isInRule() {
+    TreeAdaptor a = input.getTreeAdaptor();
+    Object p = a.getParent(input.LT(1));
+    return p != null && a.getType(p) == RULE;
+}
+private boolean isInRuleBlock() {
+    TreeAdaptor a = input.getTreeAdaptor();
+    Object p = a.getParent(input.LT(1));
+    if (p == null || a.getType(p) != BLOCK) return false;
+    Object gp = a.getParent(p);
+    return gp != null && a.getType(gp) == RULE;
+}
 }
 
 topdown
@@ -44,7 +56,7 @@ topdown
 	;
 
 setAlt
-	:	{inContext("RULE BLOCK")}?
+	:	{isInRuleBlock()}?
 		ALT {currentAlt = $start;}
 	;
 
@@ -70,10 +82,10 @@ boolean inLexer = Grammar.isTokenName(currentRuleName);
 @after {
 	GrammarTransformPipeline.setGrammarPtr(g, $tree);
 }
-	:	{inContext("RULE")}? // top-level: rule block and > 1 alt
+	:	{isInRule()}? // top-level: rule block and > 1 alt
 		^(BLOCK ^(alt=ALT elementOptions? {((AltAST)$alt).altLabel==null}? setElement[inLexer]) ( ^(alt2=ALT elementOptions? {((AltAST)$alt2).altLabel==null}? setElement[inLexer]) )+)
 		-> ^(BLOCK<BlockAST>[$BLOCK.token] ^(ALT<AltAST>[$BLOCK.token,"ALT"] ^(SET[$BLOCK.token, "SET"] setElement+)))
-	|	{!inContext("RULE")}? // if not rule block and > 1 alt
+	|	{!isInRule()}? // if not rule block and > 1 alt
 		^(BLOCK ^(ALT elementOptions? setElement[inLexer]) ( ^(ALT elementOptions? setElement[inLexer]) )+)
 		-> ^(SET[$BLOCK.token, "SET"] setElement+)
 	;

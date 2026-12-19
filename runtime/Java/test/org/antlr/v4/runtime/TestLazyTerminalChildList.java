@@ -224,7 +224,8 @@ public class TestLazyTerminalChildList {
 		slowRuleFirst.addAnyChild(new CustomChildCtx(slowRuleFirst, 1));
 		CustomToken customTok = new CustomToken(5, "ct");
 		slowRuleFirst.addRawTokenChild(customTok);
-		assertEquals(LazyTerminalChildList.class, slowRuleFirst.children.getClass());
+		assertEquals(SmallChildList.class, slowRuleFirst.children.getClass());
+		assertSame(slowRuleFirst, ((SmallChildList) slowRuleFirst.children).owner);
 		assertSame(customTok, ((SmallChildList) slowRuleFirst.children).rawGet(1, 2));
 		assertEquals(2, slowRuleFirst.getChildCount());
 		assertEquals("ct", slowRuleFirst.getChild(1).getText());
@@ -295,10 +296,12 @@ public class TestLazyTerminalChildList {
 		CommonToken plus = new CommonToken(1, "+");
 
 		expr.addAnyChild(lhs);
-		assertEquals("Rule-only context must stay 24-byte SmallChildList", SmallChildList.class, expr.children.getClass());
+		assertEquals("Rule-only context must stay monomorphic SmallChildList with null owner", SmallChildList.class, expr.children.getClass());
+		assertNull(((SmallChildList) expr.children).owner);
 		expr.addRawTokenChild(plus);
-		assertEquals("First terminal after rule child must convert to LazyTerminalChildList",
-			LazyTerminalChildList.class, expr.children.getClass());
+		assertEquals("First terminal after rule child updates SmallChildList owner in place",
+			SmallChildList.class, expr.children.getClass());
+		assertSame(expr, ((SmallChildList) expr.children).owner);
 		expr.addAnyChild(rhs);
 		assertEquals(3, expr.getChildCount());
 
@@ -342,7 +345,8 @@ public class TestLazyTerminalChildList {
 			}
 			CommonToken tok = new CommonToken(7, "op" + prior);
 			parent.addRawTokenChild(tok);
-			assertEquals(LazyTerminalChildList.class, parent.children.getClass());
+			assertEquals(SmallChildList.class, parent.children.getClass());
+			assertSame(parent, ((SmallChildList) parent.children).owner);
 			assertEquals(prior + 1, parent.getChildCount());
 			assertSame(tok, ((SmallChildList) parent.children).rawGet(prior, prior + 1));
 			for (int i = 0; i < prior; i++) {
@@ -402,11 +406,13 @@ public class TestLazyTerminalChildList {
 		src.addAnyChild(err0);
 		assertEquals(SmallChildList.class, src.children.getClass());
 		src.addRawTokenChild(plus);
-		assertEquals(LazyTerminalChildList.class, src.children.getClass());
+		assertEquals(SmallChildList.class, src.children.getClass());
+		assertSame(src, ((SmallChildList) src.children).owner);
 		src.addAnyChild(err2);
 		ParserRuleContext dst = new ParserRuleContext();
 		dst.copyFrom(src);
-		assertEquals(LazyTerminalChildList.class, dst.children.getClass());
+		assertEquals(SmallChildList.class, dst.children.getClass());
+		assertSame(dst, ((SmallChildList) dst.children).owner);
 		assertSame(plus, ((SmallChildList) dst.children).rawGet(1, 3));
 		assertSame(dst, dst.getChild(1).getParent());
 		assertSame(dst, err0.getParent());
@@ -432,7 +438,8 @@ public class TestLazyTerminalChildList {
 		// 1. addRawTokenChildNonEmpty with null token (L193) and Token implementing ParseTree (L207)
 		ParserRuleContext ctx = new ParserRuleContext();
 		ctx.addRawTokenChild(new CommonToken(1, "a"));
-		assertEquals(LazyTerminalChildList.class, ctx.children.getClass());
+		assertEquals(SmallChildList.class, ctx.children.getClass());
+		assertSame(ctx, ((SmallChildList) ctx.children).owner);
 		ctx.addRawTokenChild(null); // non-empty + null -> wraps in TerminalNodeImpl(null, ctx)
 		assertEquals(2, ctx.getChildCount());
 		assertNull(((TerminalNode) ctx.getChild(1)).getSymbol());
@@ -446,7 +453,8 @@ public class TestLazyTerminalChildList {
 		CustomToken customTok = new CustomToken(3, "cust");
 		ctx.addRawTokenChild(customTok);
 		assertEquals(4, ctx.getChildCount());
-		assertEquals(LazyTerminalChildList.class, ctx.children.getClass());
+		assertEquals(SmallChildList.class, ctx.children.getClass());
+		assertSame(ctx, ((SmallChildList) ctx.children).owner);
 		assertSame(customTok, ((SmallChildList) ctx.children).rawGet(3, 4));
 		assertEquals("cust", ctx.getChild(3).getText());
 
@@ -518,11 +526,13 @@ public class TestLazyTerminalChildList {
 		ParserRuleContext emptyLazySrc = new ParserRuleContext();
 		emptyLazySrc.addRawTokenChild(new CommonToken(1, "tmp"));
 		emptyLazySrc.removeLastChild();
-		assertEquals(LazyTerminalChildList.class, emptyLazySrc.children.getClass());
+		assertEquals(SmallChildList.class, emptyLazySrc.children.getClass());
+		assertSame(emptyLazySrc, ((SmallChildList) emptyLazySrc.children).owner);
 		assertEquals(0, emptyLazySrc.getChildCount());
 		ParserRuleContext emptyLazyDst = new ParserRuleContext();
 		emptyLazyDst.copyFrom(emptyLazySrc);
-		assertEquals(LazyTerminalChildList.class, emptyLazyDst.children.getClass());
+		assertEquals(SmallChildList.class, emptyLazyDst.children.getClass());
+		assertSame(emptyLazyDst, ((SmallChildList) emptyLazyDst.children).owner);
 		assertEquals(0, emptyLazyDst.getChildCount());
 
 		// 6. Parent-invariant assertions on addAnyChild and LazyTerminalChildList copyFrom (slots 0, 1, 2)

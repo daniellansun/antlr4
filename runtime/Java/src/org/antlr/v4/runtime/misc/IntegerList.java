@@ -24,6 +24,8 @@ public class IntegerList {
 	private int[] _data;
 
 	private int _size;
+	/** Cached top element ({@code _data[_size - 1]} when {@code _size > 0}); fits in the 4-byte COOPS alignment gap (24 B unchanged). */
+	private int _top;
 
 	public IntegerList() {
 		_data = EMPTY_DATA;
@@ -45,6 +47,7 @@ public class IntegerList {
 	public IntegerList(@NotNull IntegerList list) {
 		_size = list._size;
 		_data = _size == 0 ? EMPTY_DATA : Arrays.copyOf(list._data, _size);
+		_top = list._top;
 	}
 
 	public IntegerList(@NotNull Collection<Integer> list) {
@@ -62,6 +65,7 @@ public class IntegerList {
 		}
 		d[s] = value;
 		_size = s + 1;
+		_top = value;
 	}
 
 	private int[] growOne() {
@@ -73,12 +77,18 @@ public class IntegerList {
 		ensureCapacity(_size + array.length);
 		System.arraycopy(array, 0, _data, _size, array.length);
 		_size += array.length;
+		if (array.length > 0) {
+			_top = array[array.length - 1];
+		}
 	}
 
 	public final void addAll(IntegerList list) {
 		ensureCapacity(_size + list._size);
 		System.arraycopy(list._data, 0, _data, _size, list._size);
 		_size += list._size;
+		if (list._size > 0) {
+			_top = list._top;
+		}
 	}
 
 	public final void addAll(Collection<Integer> list) {
@@ -90,6 +100,9 @@ public class IntegerList {
 		}
 
 		_size += list.size();
+		if (_size > 0) {
+			_top = _data[_size - 1];
+		}
 	}
 
 	public final int get(int index) {
@@ -117,6 +130,9 @@ public class IntegerList {
 
 		int previous = _data[index];
 		_data[index] = value;
+		if (index == _size - 1) {
+			_top = value;
+		}
 		return previous;
 	}
 
@@ -131,6 +147,9 @@ public class IntegerList {
 			System.arraycopy(_data, index + 1, _data, index, tail);
 		}
 		_size--;
+		if (_size > 0) {
+			_top = _data[_size - 1];
+		}
 		return value;
 	}
 
@@ -141,21 +160,26 @@ public class IntegerList {
 	final int removeLast() {
 		int n = _size;
 		if (n == 0) {
-			throw new IndexOutOfBoundsException();
+			throw outOfBounds();
 		}
-		_size = n - 1;
-		return _data[n - 1];
+		int value = _top;
+		int next = n - 1;
+		_size = next;
+		if (next > 0) {
+			_top = _data[next - 1];
+		}
+		return value;
 	}
 
 	/**
-	 * Package-private O(1) stack peek for {@link IntegerStack#peek()}.
+	 * Package-private O(1) stack peek for {@link IntegerStack#peek()} directly
+	 * from {@link #_top} (zero array load, zero bounds check).
 	 */
 	final int getLast() {
-		int n = _size;
-		if (n == 0) {
-			throw new IndexOutOfBoundsException();
+		if (_size == 0) {
+			throw outOfBounds();
 		}
-		return _data[n - 1];
+		return _top;
 	}
 
 	public final void removeRange(int fromIndex, int toIndex) {
@@ -168,6 +192,9 @@ public class IntegerList {
 
 		System.arraycopy(_data, toIndex, _data, fromIndex, _size - toIndex);
 		_size -= (toIndex - fromIndex);
+		if (_size > 0) {
+			_top = _data[_size - 1];
+		}
 	}
 
 	public final boolean isEmpty() {
@@ -229,6 +256,9 @@ public class IntegerList {
 
 	public final void sort() {
 		Arrays.sort(_data, 0, _size);
+		if (_size > 0) {
+			_top = _data[_size - 1];
+		}
 	}
 
 	/**

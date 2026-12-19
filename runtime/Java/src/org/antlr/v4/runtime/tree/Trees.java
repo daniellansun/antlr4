@@ -265,6 +265,92 @@ public class Trees {
 		return null;
 	}
 
+	private static final Object PURE_SEMANTIC_REJECTED = new Object();
+
+	/**
+	 * Evaluates a materialized parse tree bottom-up using {@link PureSemanticSpec},
+	 * throwing {@link IllegalStateException} if {@link PureSemanticSpec#validateAlt}
+	 * rejects any rule node.
+	 *
+	 * @param node root parse-tree node
+	 * @param spec post-parse semantic callback
+	 * @param <V> semantic value type
+	 * @return reduced semantic value for {@code node}
+	 * @since 4.13.2.24
+	 */
+	@Nullable
+	@SuppressWarnings("unchecked")
+	public static <V> V evaluatePureTree(@NotNull ParseTree node, @NotNull PureSemanticSpec<V> spec) {
+		return (V) evaluatePureTreeInternal(node, spec, true);
+	}
+
+	/**
+	 * Evaluates a materialized parse tree bottom-up using {@link PureSemanticSpec}
+	 * without throwing on validation rejection: appends the reduced root value to
+	 * {@code out} and returns {@code true} on success, or leaves {@code out}
+	 * unmodified and returns {@code false} if any node is rejected.
+	 *
+	 * @param node root parse-tree node
+	 * @param spec post-parse semantic callback
+	 * @param out destination list receiving the root value on acceptance
+	 * @param <V> semantic value type
+	 * @return {@code true} if accepted, {@code false} if rejected
+	 * @since 4.13.2.24
+	 */
+	@SuppressWarnings("unchecked")
+	public static <V> boolean tryEvaluatePureTree(@NotNull ParseTree node,
+												  @NotNull PureSemanticSpec<V> spec,
+												  @NotNull List<V> out) {
+		Object value = evaluatePureTreeInternal(node, spec, false);
+		if (value == PURE_SEMANTIC_REJECTED) {
+			return false;
+		}
+		out.add((V) value);
+		return true;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <V> Object evaluatePureTreeInternal(@NotNull ParseTree node,
+													   @NotNull PureSemanticSpec<V> spec,
+													   boolean throwOnReject) {
+		if (node instanceof TerminalNode) {
+			return spec.onTerminal(((TerminalNode) node).getSymbol());
+		}
+		RuleNode ruleNode = (RuleNode) node;
+		RuleContext ctx = ruleNode.getRuleContext();
+		int count = ruleNode.getChildCount();
+		List<V> childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
+		List<Token> tokens = null;
+		for (int i = 0; i < count; i++) {
+			ParseTree child = ruleNode.getChild(i);
+			if (child instanceof TerminalNode) {
+				Token tok = ((TerminalNode) child).getSymbol();
+				if (tokens == null) {
+					tokens = new ArrayList<Token>(count);
+				}
+				tokens.add(tok);
+				childValues.add(spec.onTerminal(tok));
+			}
+			else {
+				Object childVal = evaluatePureTreeInternal(child, spec, throwOnReject);
+				if (childVal == PURE_SEMANTIC_REJECTED) {
+					return PURE_SEMANTIC_REJECTED;
+				}
+				childValues.add((V) childVal);
+			}
+		}
+		List<Token> tokenList = tokens != null ? tokens : Collections.<Token>emptyList();
+		int ruleIndex = ctx.getRuleIndex();
+		int altNum = ctx.getAltNumber();
+		if (!spec.validateAlt(ruleIndex, altNum, childValues, tokenList)) {
+			if (throwOnReject) {
+				throw new IllegalStateException("PureSemanticSpec rejected rule " + ruleIndex + " alt " + altNum);
+			}
+			return PURE_SEMANTIC_REJECTED;
+		}
+		return spec.reduceAlt(ruleIndex, altNum, childValues, tokenList);
+	}
+
 	private Trees() {
 	}
 }

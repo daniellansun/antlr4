@@ -439,6 +439,21 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	}
 
 	/**
+	 * Formats an expected-token set for mismatch, extraneous-token, and
+	 * missing-token diagnostics. Subclasses (such as {@link ResilientErrorStrategy})
+	 * may override this hook to condense expected rules.
+	 *
+	 * @param recognizer the active parser
+	 * @param expected expected token set
+	 * @return formatted display text
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	protected String formatExpectedTokens(@NotNull Parser recognizer, @NotNull IntervalSet expected) {
+		return expected.toString(recognizer.getVocabulary());
+	}
+
+	/**
 	 * This is called by {@link #reportError} when the exception is an
 	 * {@link InputMismatchException}.
 	 *
@@ -450,8 +465,8 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	protected void reportInputMismatch(@NotNull Parser recognizer,
 									   @NotNull InputMismatchException e)
 	{
-		String msg = "mismatched input "+getTokenErrorDisplay(e.getOffendingToken(recognizer))+
-		" expecting "+e.getExpectedTokens().toString(recognizer.getVocabulary());
+		String msg = "mismatched input " + getTokenErrorDisplay(e.getOffendingToken(recognizer))
+			+ " expecting " + formatExpectedTokens(recognizer, e.getExpectedTokens());
 		notifyErrorListeners(recognizer, msg, e);
 	}
 
@@ -500,8 +515,8 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		Token t = recognizer.getCurrentToken();
 		String tokenName = getTokenErrorDisplay(t);
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String msg = "extraneous input "+tokenName+" expecting "+
-			expecting.toString(recognizer.getVocabulary());
+		String msg = "extraneous input " + tokenName + " expecting "
+			+ formatExpectedTokens(recognizer, expecting);
 		recognizer.notifyErrorListeners(t, msg, null);
 	}
 
@@ -531,8 +546,8 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 
 		Token t = recognizer.getCurrentToken();
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String msg = "missing "+expecting.toString(recognizer.getVocabulary())+
-			" at "+getTokenErrorDisplay(t);
+		String msg = "missing " + formatExpectedTokens(recognizer, expecting)
+			+ " at " + getTokenErrorDisplay(t);
 
 		recognizer.notifyErrorListeners(t, msg, null);
 	}
@@ -903,51 +918,50 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 *  Like Grosch I implement context-sensitive FOLLOW sets that are combined
 	 *  at run-time upon error to avoid overhead during parsing.
 	 */
+	/**
+	 * Optional per-frame hook invoked by {@link #getErrorRecoverySet} before
+	 * testing {@code ctx.invokingState >= 0} (so root-rule frames are visible).
+	 * Returning a valid token type adds that token and stops the FOLLOW walk.
+	 *
+	 * @param recognizer the active parser
+	 * @param ctx current rule-context frame on the call stack
+	 * @return stop token type, or {@link Token#INVALID_TYPE} to continue walking
+	 * @since 4.13.2.24
+	 */
+	protected int findRecoveryStopToken(@NotNull Parser recognizer, @NotNull RuleContext ctx) {
+		return Token.INVALID_TYPE;
+	}
+
 	@NotNull
 	protected IntervalSet getErrorRecoverySet(@NotNull Parser recognizer) {
 		ATN atn = recognizer.getInterpreter().atn;
 		RuleContext ctx = recognizer._ctx;
 		IntervalSet recoverSet = new IntervalSet();
 		int numStates = atn.states.size();
-		while ( ctx!=null && ctx.invokingState>=0 ) {
-			if (ctx.invokingState >= numStates) {
+		while (ctx != null) {
+			int stopToken = findRecoveryStopToken(recognizer, ctx);
+			if (stopToken != Token.INVALID_TYPE) {
+				recoverSet.add(stopToken);
 				break;
 			}
-			// compute what follows who invoked us
+			if (ctx.invokingState < 0 || ctx.invokingState >= numStates) {
+				break;
+			}
 			ATNState invokingState = atn.states.get(ctx.invokingState);
 			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
 				break;
 			}
-			RuleTransition rt = (RuleTransition)invokingState.transition(0);
+			RuleTransition rt = (RuleTransition) invokingState.transition(0);
 			if (rt.followState != null) {
-				IntervalSet follow = atn.nextTokens(rt.followState);
-				recoverSet.addAll(follow);
+				recoverSet.addAll(atn.nextTokens(rt.followState));
 			}
 			ctx = ctx.parent;
 		}
-        recoverSet.remove(Token.EPSILON);
-//		System.out.println("recover set "+recoverSet.toString(recognizer.getTokenNames()));
+		recoverSet.remove(Token.EPSILON);
 		return recoverSet;
 	}
 
-	private boolean consumeUntilRecoveryBits(@NotNull Parser recognizer,
-											 @NotNull TokenStream input,
-											 @NotNull ATN atn,
-											 @Nullable RuleContext ctx,
-											 int extraStateNum)
-	{
-		int la = input.LA(1);
-		if (la == Token.EOF) {
-			return true;
-		}
-		ATNStaticSummary summary = atn.getStaticSummary();
-		if (summary == null) {
-			return false;
-		}
-		if (extraStateNum >= 0 && summary.stateAcceptsToken(extraStateNum, la)) {
-			return true;
-		}
-		int numWords = summary.getWordStride();
+	long[] obtainRecoveryBits(int numWords) {
 		long[] bits = reusableFollowBits;
 		if (bits == null || bits.length < numWords) {
 			bits = new long[numWords];
@@ -956,42 +970,24 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		else {
 			Arrays.fill(bits, 0, numWords, 0L);
 		}
-		if (extraStateNum >= 0 && !summary.orStateNextInto(extraStateNum, bits)) {
-			return false;
-		}
-		int numStates = atn.states.size();
-		RuleContext cur = ctx;
-		while (cur != null && cur.invokingState >= 0) {
-			if (cur.invokingState >= numStates) {
-				break;
-			}
-			ATNState invokingState = atn.states.get(cur.invokingState);
-			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
-				break;
-			}
-			RuleTransition rt = (RuleTransition) invokingState.transition(0);
-			if (rt.followState != null && !summary.orStateNextInto(rt.followState.stateNumber, bits)) {
-				return false;
-			}
-			cur = cur.parent;
-		}
-		int ttype = la;
-		while (ttype != Token.EOF && !summary.testBit(bits, ttype)) {
-			recognizer.consume();
-			ttype = input.LA(1);
-		}
-		return true;
+		return bits;
+	}
+
+	private boolean consumeUntilRecoveryBits(@NotNull Parser recognizer,
+											 @NotNull TokenStream input,
+											 @NotNull ATN atn,
+											 @Nullable RuleContext ctx,
+											 int extraStateNum)
+	{
+		return ParserDiagnostics.consumeUntilRecoveryBits(recognizer, input, atn, ctx, extraStateNum, this);
 	}
 
 	/** Consume tokens until one matches the given token set. */
 	protected void consumeUntil(@NotNull Parser recognizer, @NotNull IntervalSet set) {
-//		System.err.println("consumeUntil("+set.toString(recognizer.getTokenNames())+")");
 		int ttype = recognizer.getInputStream().LA(1);
-		while (ttype != Token.EOF && !set.contains(ttype) ) {
-            //System.out.println("consume during recover LA(1)="+getTokenNames()[input.LA(1)]);
-//			recognizer.getInputStream().consume();
-            recognizer.consume();
-            ttype = recognizer.getInputStream().LA(1);
-        }
-    }
+		while (ttype != Token.EOF && !set.contains(ttype)) {
+			recognizer.consume();
+			ttype = recognizer.getInputStream().LA(1);
+		}
+	}
 }

@@ -18,6 +18,15 @@ public class CodeBlockForAlt extends CodeBlock {
 	 */
 	public boolean omitBraces;
 
+	/**
+	 * {@code true} when this alternative ends with a guaranteed single-line,
+	 * comment-free statement so a enclosing {@code switch} arm may cuddle
+	 * {@code break;} on the same line without any risk of being commented out.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean inlineBreak;
+
 	public CodeBlockForAlt(OutputModelFactory factory) {
 		super(factory);
 	}
