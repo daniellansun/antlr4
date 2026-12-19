@@ -629,4 +629,19 @@ public abstract class Target {
 	public boolean supportsDeferredChoiceSync() {
 		return false;
 	}
+
+	/**
+	 * Normalize and validate the grammar {@code accessLevel} option for this
+	 * target. Subclasses may override this method to normalize target-specific
+	 * visibility modifiers or report invalid values; the default implementation
+	 * returns {@code accessLevel} unchanged.
+	 *
+	 * @param g The grammar being generated.
+	 * @param accessLevel The raw {@code accessLevel} option value, or {@code null} if unset.
+	 * @return The normalized access-level modifier text for target templates.
+	 * @since 4.13.2.24
+	 */
+	public String normalizeAccessLevel(Grammar g, String accessLevel) {
+		return accessLevel;
+	}
 }

@@ -118,18 +118,35 @@ public class DFA {
 	 */
 	private final boolean precedenceDfa;
 
+	private static final byte FLAG_CR_FREE = 1;
+	private static final byte FLAG_CR_SELF_LOOPS = 2;
+
 	/**
 	 * Statically precomputed bitmask of ASCII code points {@code 0..63}
-	 * (excluding {@code '\n'} and {@code '\r'}) for a lexer mode whose start
-	 * state ({@link #s0}) deterministically transitions to a single statically
-	 * sealed {@code -> skip} ASCII self-loop state. Stored per lexer-mode
-	 * {@link DFA} rather than per {@link DFAState} so {@link DFAState}'s hot
-	 * edge fields stay compact in cache line 0.
+	 * (excluding {@code '\r'}) for a lexer mode whose start state ({@link #s0})
+	 * deterministically transitions to a single statically sealed
+	 * {@code -> skip} ASCII self-loop state. Stored per lexer-mode {@link DFA}
+	 * rather than per {@link DFAState} so {@link DFAState}'s hot edge fields
+	 * stay compact in cache line 0.
 	 */
 	private volatile long fastSkipLo;
 
-	/** {@code true} iff static fast-skip discovery proved zero CR/LF transitions exist on the skip state. */
-	private volatile boolean fastSkipCrFree;
+	/** Bit-packed CR properties ({@link #FLAG_CR_FREE}, {@link #FLAG_CR_SELF_LOOPS}) for {@link #fastSkipLo}. */
+	private volatile byte fastSkipFlags;
+
+	/**
+	 * Statically precomputed bitmask of ASCII code points {@code 0..63}
+	 * (excluding {@code '\r'}) for a lexer mode whose start state ({@link #s0})
+	 * deterministically transitions to a single statically sealed
+	 * {@code -> channel(c)} ASCII self-loop state.
+	 */
+	private volatile long fastHiddenLo;
+
+	/** Target channel of {@link #fastHiddenLo}, or {@code -1} when inactive. */
+	private volatile int fastHiddenChannel = -1;
+
+	/** Bit-packed CR properties ({@link #FLAG_CR_FREE}, {@link #FLAG_CR_SELF_LOOPS}) for {@link #fastHiddenLo}. */
+	private volatile byte fastHiddenFlags;
 
 	/**
 	 * Constructs a {@link DFA} instance associated with a lexer mode.
@@ -202,10 +219,6 @@ public class DFA {
 	 */
 	public final void clear() {
 		clearEpoch.incrementAndGet();
-		fastSkipLo = 0L;
-		fastSkipCrFree = false;
-		states.clear();
-		nextStateNumber.set(0);
 		if (precedenceDfa) {
 			s0.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
 			s0full.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
@@ -214,6 +227,13 @@ public class DFA {
 			s0.set(null);
 			s0full.set(null);
 		}
+		fastSkipLo = 0L;
+		fastHiddenLo = 0L;
+		fastSkipFlags = 0;
+		fastHiddenFlags = 0;
+		fastHiddenChannel = -1;
+		states.clear();
+		nextStateNumber.set(0);
 	}
 
 	/**
@@ -243,18 +263,125 @@ public class DFA {
 	 * lexer mode prior to publishing {@link #s0} (excluding {@code '\r'};
 	 * setting bit {@code '\r'} in {@code lo} marks the skip rule as
 	 * non-CR/LF-free so horizontal-only whitespace skipping falls back to
-	 * {@link #fastSkipCrFree}{@code == false}).
+	 * line-aware scanning).
 	 *
 	 * @since 4.13.2.21
 	 */
 	public final void initStaticFastSkipLo(long lo) {
-		boolean crFree = (lo & (1L << '\r')) == 0L;
+		initStaticFastSkipLo(lo, false);
+	}
+
+	/**
+	 * Publishes the statically precomputed low-ASCII fast-skip bitmask together
+	 * with whether {@code '\r'} deterministically self-loops on the skip state
+	 * (enabling lossless Windows CRLF and bare-CR pre-scanning).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final void initStaticFastSkipLo(long lo, boolean crSelfLoops) {
 		long masked = lo & ~(1L << '\r');
-		this.fastSkipCrFree = crFree;
+		boolean crFree = masked != 0L && !crSelfLoops && (lo & (1L << '\r')) == 0L;
+		byte flags = masked == 0L ? 0 : (byte) ((crFree ? FLAG_CR_FREE : 0) | (crSelfLoops ? FLAG_CR_SELF_LOOPS : 0));
+		this.fastSkipFlags = flags;
 		this.fastSkipLo = masked;
 		DFAState start = s0.get();
 		if (start != null) {
 			start.syncFastSkipFlags(masked, crFree);
+		}
+	}
+
+	/**
+	 * Returns {@code true} iff static fast-skip is active and was published
+	 * without bit {@code '\r'} and without {@code crSelfLoops} (indicating
+	 * {@code '\r'} does not participate in or compete with the skip state).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean isFastSkipCrFree() {
+		return (fastSkipFlags & FLAG_CR_FREE) != 0;
+	}
+
+	/**
+	 * Returns {@code true} iff {@code '\r'} deterministically self-loops on the
+	 * statically proven {@code -> skip} whitespace state.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean hasFastSkipCrSelfLoops() {
+		return (fastSkipFlags & FLAG_CR_SELF_LOOPS) != 0;
+	}
+
+	/**
+	 * Returns the statically precomputed low-ASCII ({@code 0..63}, excluding
+	 * {@code '\n'} and {@code '\r'}) single-channel hidden fast-skip bitmask
+	 * for this lexer mode, or {@code 0L} if none applies.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final long getFastHiddenLo() {
+		return fastHiddenLo & ~(1L << '\n');
+	}
+
+	/**
+	 * Returns the statically precomputed low-ASCII ({@code 0..63}) single-channel
+	 * hidden fast-skip bitmask, retaining {@code '\n'} when statically proven.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final long getFastHiddenLoWithLf() {
+		return fastHiddenLo;
+	}
+
+	/**
+	 * Returns the non-negative channel associated with {@link #getFastHiddenLo()},
+	 * or {@code -1} when no static hidden fast-skip mask is active.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final int getFastHiddenChannel() {
+		return fastHiddenChannel;
+	}
+
+	/**
+	 * Returns {@code true} iff static hidden fast-skip is active and was
+	 * published without bit {@code '\r'} and without {@code crSelfLoops}
+	 * (indicating {@code '\r'} does not participate in or compete with the
+	 * hidden whitespace state).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean isFastHiddenCrFree() {
+		return (fastHiddenFlags & FLAG_CR_FREE) != 0;
+	}
+
+	/**
+	 * Returns {@code true} iff {@code '\r'} deterministically self-loops on the
+	 * statically proven single-channel hidden whitespace state.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean hasFastHiddenCrSelfLoops() {
+		return (fastHiddenFlags & FLAG_CR_SELF_LOOPS) != 0;
+	}
+
+	/**
+	 * Publishes the statically precomputed low-ASCII single-channel hidden
+	 * fast-skip bitmask, target channel, and CR self-loop flag prior to
+	 * publishing {@link #s0}.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final void initStaticFastHiddenLo(long lo, int channel, boolean crSelfLoops) {
+		long masked = channel >= 0 ? (lo & ~(1L << '\r')) : 0L;
+		int effChannel = masked != 0L ? channel : -1;
+		boolean crFree = masked != 0L && !crSelfLoops && (lo & (1L << '\r')) == 0L;
+		byte flags = masked == 0L ? 0 : (byte) ((crFree ? FLAG_CR_FREE : 0) | (crSelfLoops ? FLAG_CR_SELF_LOOPS : 0));
+		this.fastHiddenChannel = effChannel;
+		this.fastHiddenFlags = flags;
+		this.fastHiddenLo = masked;
+		DFAState start = s0.get();
+		if (start != null) {
+			start.syncFastHiddenFlags(masked, crFree);
 		}
 	}
 
@@ -491,16 +618,28 @@ public class DFA {
 
 	public DFAState addState(DFAState state) {
 		long skip = fastSkipLo;
-		boolean crFree = fastSkipCrFree;
-		if (state.isStaticLexerStart() && skip != 0L) {
-			state.syncFastSkipFlags(skip, crFree);
+		boolean skipCrFree = (fastSkipFlags & FLAG_CR_FREE) != 0;
+		long hidden = fastHiddenLo;
+		boolean hiddenCrFree = (fastHiddenFlags & FLAG_CR_FREE) != 0;
+		if (state.isStaticLexerStart()) {
+			if (skip != 0L) {
+				state.syncFastSkipFlags(skip, skipCrFree);
+			}
+			if (hidden != 0L) {
+				state.syncFastHiddenFlags(hidden, hiddenCrFree);
+			}
 		}
 		state.stateNumber = nextStateNumber.getAndIncrement();
 		DFAState existing = states.putIfAbsent(state, state);
 		if (existing != null) {
-			if (state.isStaticLexerStart() && skip != 0L) {
+			if (state.isStaticLexerStart()) {
 				existing.markStaticLexerStart();
-				existing.syncFastSkipFlags(skip, crFree);
+				if (skip != 0L) {
+					existing.syncFastSkipFlags(skip, skipCrFree);
+				}
+				if (hidden != 0L) {
+					existing.syncFastHiddenFlags(hidden, hiddenCrFree);
+				}
 			}
 			return existing;
 		}

@@ -244,9 +244,11 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 
 		ruleST.add("primaryAlts", prefixAndOtherAlts);
 
-		tool.log("left-recursion", ruleST.render());
-
-		return ruleST.render();
+		String rendered = ruleST.render();
+		if (tool.log) {
+			tool.log("left-recursion", rendered);
+		}
+		return rendered;
 	}
 
 	public AltAST addPrecedenceArgToRules(AltAST t, int prec) {

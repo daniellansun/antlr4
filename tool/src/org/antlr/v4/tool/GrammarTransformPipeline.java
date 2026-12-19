@@ -51,13 +51,13 @@ public class GrammarTransformPipeline {
 	public void process() {
 		GrammarRootAST root = g.ast;
 		if ( root==null ) return;
-        tool.log("grammar", "before: "+root.toStringTree());
+		if (tool.log) tool.log("grammar", "before: "+root.toStringTree());
 
         integrateImportedGrammars(g);
 		reduceBlocksToSets(root);
         expandParameterizedLoops(root);
 
-        tool.log("grammar", "after: "+root.toStringTree());
+		if (tool.log) tool.log("grammar", "after: "+root.toStringTree());
 	}
 
 	public void reduceBlocksToSets(GrammarAST root) {
@@ -184,7 +184,7 @@ public class GrammarTransformPipeline {
 			// COPY CHANNELS
 			GrammarAST imp_channelRoot = (GrammarAST)imp.ast.getFirstChildWithType(ANTLRParser.CHANNELS);
 			if ( imp_channelRoot != null) {
-				rootGrammar.tool.log("grammar", "imported channels: "+imp_channelRoot.getChildren());
+				if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "imported channels: "+imp_channelRoot.getChildren());
 				if (channelsRoot==null) {
 					channelsRoot = imp_channelRoot.dupTree();
 					channelsRoot.g = rootGrammar;
@@ -210,7 +210,7 @@ public class GrammarTransformPipeline {
 			// COPY TOKENS
 			GrammarAST imp_tokensRoot = (GrammarAST)imp.ast.getFirstChildWithType(ANTLRParser.TOKENS_SPEC);
 			if ( imp_tokensRoot!=null ) {
-				rootGrammar.tool.log("grammar", "imported tokens: "+imp_tokensRoot.getChildren());
+				if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "imported tokens: "+imp_tokensRoot.getChildren());
 				if ( tokensRoot==null ) {
 					tokensRoot = adaptor.create(ANTLRParser.TOKENS_SPEC, "TOKENS");
 					tokensRoot.g = rootGrammar;
@@ -229,7 +229,7 @@ public class GrammarTransformPipeline {
 				DoubleKeyMap<String, String, GrammarAST> namedActions =
 					new DoubleKeyMap<String, String, GrammarAST>();
 
-				rootGrammar.tool.log("grammar", "imported actions: "+imp_actionRoots);
+				if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "imported actions: "+imp_actionRoots);
 				for (GrammarAST at : all_actionRoots) {
 					String scopeName = rootGrammar.getDefaultActionScope();
 					GrammarAST scope, name, action;
@@ -268,7 +268,7 @@ public class GrammarTransformPipeline {
 				for (String scopeName : namedActions.keySet()) {
 					for (String name : namedActions.keySet(scopeName)) {
 						GrammarAST action = namedActions.get(scopeName, name);
-						rootGrammar.tool.log("grammar", action.g.name+" "+scopeName+":"+name+"="+action.getText());
+						if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", action.g.name+" "+scopeName+":"+name+"="+action.getText());
 						if ( action.g != rootGrammar ) {
 							root.insertChild(1, action.getParent());
 						}
@@ -286,7 +286,7 @@ public class GrammarTransformPipeline {
             List<GrammarAST> modes = imp.ast.getNodesWithType(ANTLRParser.MODE);
 			if (modes != null) {
 				for (GrammarAST m : modes) {
-					rootGrammar.tool.log("grammar", "imported mode: " + m.toStringTree());
+					if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "imported mode: " + m.toStringTree());
 					String name = m.getChild(0).getText();
 					boolean rootAlreadyHasMode = rootModeNames.contains(name);
 					GrammarAST destinationAST = null;
@@ -305,7 +305,7 @@ public class GrammarTransformPipeline {
 					int addedRules = 0;
 					List<GrammarAST> modeRules = m.getAllChildrenWithType(ANTLRParser.RULE);
 					for (GrammarAST r : modeRules) {
-					    rootGrammar.tool.log("grammar", "imported rule: "+r.toStringTree());
+						if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "imported rule: "+r.toStringTree());
 						String ruleName = r.getChild(0).getText();
 					    boolean rootAlreadyHasRule = rootRuleNames.contains(ruleName);
 					    if (!rootAlreadyHasRule) {
@@ -327,7 +327,7 @@ public class GrammarTransformPipeline {
 			List<GrammarAST> rules = imp.ast.getNodesWithType(ANTLRParser.RULE);
 			if ( rules!=null ) {
 				for (GrammarAST r : rules) {
-					rootGrammar.tool.log("grammar", "imported rule: "+r.toStringTree());
+					if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "imported rule: "+r.toStringTree());
 					String name = r.getChild(0).getText();
 					boolean rootAlreadyHasRule = rootRuleNames.contains(name);
 					if ( !rootAlreadyHasRule ) {
@@ -363,7 +363,7 @@ public class GrammarTransformPipeline {
 				}
 			}
 		}
-		rootGrammar.tool.log("grammar", "Grammar: "+rootGrammar.ast.toStringTree());
+		if (rootGrammar.tool.log) rootGrammar.tool.log("grammar", "Grammar: "+rootGrammar.ast.toStringTree());
 	}
 
 	/** Build lexer grammar from combined grammar that looks like:
@@ -503,8 +503,10 @@ public class GrammarTransformPipeline {
 		combinedAST.sanityCheckParentAndChildIndexes();
 //		tool.log("grammar", combinedAST.toTokenString());
 
-        combinedGrammar.tool.log("grammar", "after extract implicit lexer ="+combinedAST.toStringTree());
-        combinedGrammar.tool.log("grammar", "lexer ="+lexerAST.toStringTree());
+		if (combinedGrammar.tool.log) {
+			combinedGrammar.tool.log("grammar", "after extract implicit lexer ="+combinedAST.toStringTree());
+			combinedGrammar.tool.log("grammar", "lexer ="+lexerAST.toStringTree());
+		}
 
 		if ( lexerRulesRoot.getChildCount()==0 )	return null;
 		return lexerAST;

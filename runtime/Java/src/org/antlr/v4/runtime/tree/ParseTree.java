@@ -21,6 +21,21 @@ public interface ParseTree extends SyntaxTree {
 	// the following methods narrow the return type; they are not additional methods
 	@Override
 	ParseTree getParent();
+
+	/**
+	 * Sets the parent of this parse tree node.
+	 *
+	 * <p>Implemented as a Java 8 {@code default} method throwing
+	 * {@link UnsupportedOperationException} so existing third-party
+	 * {@link ParseTree} implementations remain source- and binary-compatible.</p>
+	 *
+	 * @param parent the new parent {@link RuleContext}, or {@code null}
+	 * @since 4.13.2.24
+	 */
+	default void setParent(RuleContext parent) {
+		throw new UnsupportedOperationException();
+	}
+
 	@Override
 	ParseTree getChild(int i);
 

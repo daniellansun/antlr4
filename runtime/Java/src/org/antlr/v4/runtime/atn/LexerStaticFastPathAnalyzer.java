@@ -1,0 +1,768 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.IntStream;
+import org.antlr.v4.runtime.Lexer;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.dfa.AcceptStateInfo;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.misc.IntervalSet;
+import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
+
+import java.util.List;
+
+/**
+ * Package-private pure-ATN static analyzer for lexer DFA states prior to safe
+ * publication: discovers non-CR/LF ASCII self-loop masks, statically acyclic
+ * states ({@link DFAState#markStaticAcyclic()}), and sealed leading whitespace
+ * {@code -> skip} / {@code -> channel(c)} fast-skip masks (including lossless
+ * Windows CRLF / bare-CR self-loop proofs).
+ */
+final class LexerStaticFastPathAnalyzer {
+
+	private static final int[] FAST_SKIP_PROBE_CHARS = { ' ', '\t', '\f' };
+
+	/** Result codes for {@link #preScanLoopCandidates}. */
+	private static final int PRESCAN_BAILOUT = -1;
+	private static final int PRESCAN_ACYCLIC = 0;
+	private static final int PRESCAN_CANDIDATE = 1;
+
+	/** Bit flags tracking which fast-skip categories have been published in a scan. */
+	private static final int FOUND_SKIP = 1;
+	private static final int FOUND_HIDDEN = 2;
+
+	private LexerStaticFastPathAnalyzer() {
+	}
+
+	/**
+	 * Analyzes a newly constructed lexer {@link DFAState} prior to publication,
+	 * installing static ASCII self-loop masks or marking the state statically
+	 * acyclic with respect to non-CR/LF ASCII self-loops ({@code (lo | hi) == 0L})
+	 * when zero bailouts prove no such self-loop can exist.
+	 */
+	static void analyzeState(@NotNull LexerATNSimulator sim, @NotNull DFAState state) {
+		if (state.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
+			state.markStaticAcyclic();
+			return;
+		}
+		computeStaticAsciiSelfLoop(sim, state, false, true);
+	}
+
+	/**
+	 * Analyzes a non-predicated lexer mode start state ({@link DFA#s0}) prior
+	 * to publication, installing static ASCII self-loop metadata and discovering
+	 * sealed {@code -> skip} / {@code -> channel(c)} leading whitespace masks.
+	 */
+	static void analyzeStaticStartState(@NotNull LexerATNSimulator sim,
+										@NotNull DFA dfa,
+										@NotNull DFAState ds0)
+	{
+		analyzeState(sim, ds0);
+		computeStaticFastSkipAndHidden(sim, dfa, ds0);
+	}
+
+	static void computeStaticFastSkipAndHidden(@NotNull LexerATNSimulator sim,
+											   @NotNull DFA dfa,
+											   @NotNull DFAState ds0)
+	{
+		final ATNConfigSet src = ds0.configs;
+		if (ds0.isAcceptState() || !isPredicateAndOffsetFree(src)) {
+			return;
+		}
+		OrderedATNConfigSet reach = new OrderedATNConfigSet(8);
+		OrderedATNConfigSet verify = new OrderedATNConfigSet(8);
+		int foundMask = 0;
+		long coveredChars = 0L;
+		for (int pi = 0; pi < FAST_SKIP_PROBE_CHARS.length && foundMask != (FOUND_SKIP | FOUND_HIDDEN); pi++) {
+			int ch = FAST_SKIP_PROBE_CHARS[pi];
+			if (((coveredChars >>> ch) & 1L) != 0L) {
+				continue;
+			}
+			long published = probeFastSkipOrHiddenChar(sim, dfa, src, reach, verify, ch, foundMask);
+			if (published != 0L) {
+				coveredChars |= published;
+				foundMask |= (published < 0L ? FOUND_HIDDEN : FOUND_SKIP);
+			}
+		}
+	}
+
+	/**
+	 * Probes {@code ch} for a sealed leading {@code -> skip} or single-channel
+	 * {@code -> channel(c)} whitespace fast-skip mask. Returns {@code 0L} when
+	 * nothing is published; otherwise returns the covered low-ASCII bitmask
+	 * (with sign bit set for {@link #FOUND_HIDDEN} and clear for
+	 * {@link #FOUND_SKIP}; bit 63 is never a valid whitespace probe char).
+	 */
+	private static long probeFastSkipOrHiddenChar(@NotNull LexerATNSimulator sim,
+												  @NotNull DFA dfa,
+												  @NotNull ATNConfigSet src,
+												  @NotNull OrderedATNConfigSet reach,
+												  @NotNull OrderedATNConfigSet verify,
+												  int ch,
+												  int foundMask)
+	{
+		reach.clear();
+		if (!computeStaticReachNoPred(sim, src, ch, reach) || reach.isEmpty()) {
+			return 0L;
+		}
+		ATNConfig winner = findFirstRuleStop(reach);
+		if (winner == null) {
+			return 0L;
+		}
+		LexerActionExecutor exec = winner.getLexerActionExecutor();
+		if (exec == null) {
+			return 0L;
+		}
+		boolean isSkip = exec.isSingleSkip();
+		int singleCh = isSkip ? -1 : exec.getSingleChannel();
+		int categoryBit = isSkip ? FOUND_SKIP : FOUND_HIDDEN;
+		if ((!isSkip && singleCh < 0) || (foundMask & categoryBit) != 0) {
+			return 0L;
+		}
+		int tokenType = sim.atn.ruleToTokenType[winner.getState().ruleIndex];
+		if (!isSkip && tokenType == Token.EOF) {
+			return 0L;
+		}
+		long publishedMask = tryPublishFastSkipOrHidden(sim, dfa, src, reach, verify, ch, tokenType, exec, isSkip, singleCh);
+		if (publishedMask == 0L) {
+			return 0L;
+		}
+		return isSkip ? (publishedMask & ~(1L << 63)) : (publishedMask | (1L << 63));
+	}
+
+	private static long tryPublishFastSkipOrHidden(@NotNull LexerATNSimulator sim,
+												   @NotNull DFA dfa,
+												   @NotNull ATNConfigSet src,
+												   @NotNull OrderedATNConfigSet reach,
+												   @NotNull OrderedATNConfigSet verify,
+												   int ch,
+												   int tokenType,
+												   @NotNull LexerActionExecutor exec,
+												   boolean isSkip,
+												   int singleCh)
+	{
+		DFAState probe = new DFAState(dfa, reach);
+		probe.setAcceptState(new AcceptStateInfo(tokenType, exec));
+		probe.initStaticAsciiSelfLoop(0L, 0L, false);
+		boolean crLfSealed = true;
+		long[] proven = computeStaticAsciiSelfLoop(sim, probe, false, false);
+		if (proven == null || !probe.isAsciiSelfComplete()) {
+			crLfSealed = false;
+			probe.initStaticAsciiSelfLoop(0L, 0L, false);
+			proven = computeStaticAsciiSelfLoop(sim, probe, true, false);
+		}
+		if (proven == null || !probe.isAsciiSelfComplete() || proven[1] != 0L) {
+			return 0L;
+		}
+		long maskLo = proven[0];
+		if (((maskLo >>> ch) & 1L) == 0L || !allMaskBitsReachTarget(sim, src, reach, verify, maskLo, ch)) {
+			return 0L;
+		}
+		long updatedMask = extendMaskWithLf(sim, src, reach, verify, maskLo);
+		if (updatedMask == -1L) {
+			return 0L;
+		}
+		boolean crSelfLoops = !crLfSealed && provesCrSelfLoop(sim, src, reach, verify);
+		long publishLo = crLfSealed ? updatedMask : (updatedMask | (1L << '\r'));
+		if (isSkip) {
+			dfa.initStaticFastSkipLo(publishLo, crSelfLoops);
+		}
+		else {
+			dfa.initStaticFastHiddenLo(publishLo, singleCh, crSelfLoops);
+		}
+		return updatedMask;
+	}
+
+	private static boolean allMaskBitsReachTarget(@NotNull LexerATNSimulator sim,
+												  @NotNull ATNConfigSet src,
+												  @NotNull OrderedATNConfigSet reach,
+												  @NotNull OrderedATNConfigSet verify,
+												  long maskLo,
+												  int alreadyVerifiedChar)
+	{
+		long rem = maskLo;
+		while (rem != 0L) {
+			int bit = Long.numberOfTrailingZeros(rem);
+			rem &= rem - 1L;
+			if (bit == alreadyVerifiedChar) {
+				continue;
+			}
+			verify.clear();
+			if (!computeStaticReachNoPred(sim, src, bit, verify) || !verify.equals(reach)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Verifies {@code '\n'} behavior on {@code reach}: returns {@code maskLo}
+	 * unchanged if {@code '\n'} transitions to ERROR, {@code maskLo | (1L << '\n')}
+	 * if {@code '\n'} deterministically self-loops from both {@code src} and
+	 * {@code reach}, or {@code -1L} if {@code '\n'} transitions elsewhere or aborts.
+	 */
+	private static long extendMaskWithLf(@NotNull LexerATNSimulator sim,
+										 @NotNull ATNConfigSet src,
+										 @NotNull OrderedATNConfigSet reach,
+										 @NotNull OrderedATNConfigSet verify,
+										 long maskLo)
+	{
+		verify.clear();
+		if (!computeStaticReachNoPred(sim, reach, '\n', verify)) {
+			return -1L;
+		}
+		if (verify.isEmpty()) {
+			return maskLo;
+		}
+		if (!verify.equals(reach)) {
+			return -1L;
+		}
+		verify.clear();
+		if (!computeStaticReachNoPred(sim, src, '\n', verify) || !verify.equals(reach)) {
+			return -1L;
+		}
+		return maskLo | (1L << '\n');
+	}
+
+	private static boolean provesCrSelfLoop(@NotNull LexerATNSimulator sim,
+											@NotNull ATNConfigSet src,
+											@NotNull OrderedATNConfigSet reach,
+											@NotNull OrderedATNConfigSet verify)
+	{
+		verify.clear();
+		if (!computeStaticReachNoPred(sim, reach, '\r', verify) || !verify.equals(reach)) {
+			return false;
+		}
+		verify.clear();
+		return computeStaticReachNoPred(sim, src, '\r', verify) && verify.equals(reach);
+	}
+
+	private static boolean isPredicateAndOffsetFree(@NotNull ATNConfigSet src) {
+		if (src.isEmpty()) {
+			return false;
+		}
+		for (int i = 0, n = src.size(); i < n; i++) {
+			ATNConfig c = src.get(i);
+			if (c.getSemanticContext() != SemanticContext.NONE) {
+				return false;
+			}
+			LexerActionExecutor exec = c.getLexerActionExecutor();
+			if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	@Nullable
+	private static ATNConfig findFirstRuleStop(@NotNull ATNConfigSet configs) {
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig c = configs.get(i);
+			if (c.getState().stateType == ATNState.RULE_STOP) {
+				return c;
+			}
+		}
+		return null;
+	}
+
+	@Nullable
+	static long[] computeStaticAsciiSelfLoop(@NotNull LexerATNSimulator sim,
+											 @NotNull DFAState state,
+											 boolean ignoreCrLfForSeal,
+											 boolean markAcyclicIfZeroBailout)
+	{
+		final ATNConfigSet src = state.configs;
+		final int nConfigs = src.size();
+		if (nConfigs == 0) {
+			return null;
+		}
+		int preScan = preScanLoopCandidates(src, nConfigs);
+		if (preScan != PRESCAN_CANDIDATE) {
+			if (preScan == PRESCAN_ACYCLIC && markAcyclicIfZeroBailout) {
+				state.markStaticAcyclic();
+			}
+			return null;
+		}
+
+		final long[] sig = new long[128];
+		boolean sealedCandidate = buildAsciiSignatures(src, nConfigs, state.isAcceptState(), ignoreCrLfForSeal, sig);
+		final long[] uniqSigs = new long[128];
+		final int[] uniqRep = new int[128];
+		int uniqCount = collectUniqueSignatures(sig, uniqSigs, uniqRep);
+		if (uniqCount == 0) {
+			if (markAcyclicIfZeroBailout) {
+				state.markStaticAcyclic();
+			}
+			return null;
+		}
+
+		long[] masks = evaluateSelfLoopClasses(sim, src, nConfigs, sig, uniqSigs, uniqRep, uniqCount);
+		long selfLo = masks[0];
+		long selfHi = masks[1];
+		boolean allMatched = masks[2] == 1L;
+		boolean anyAborted = masks[3] == 1L;
+		if ((selfLo | selfHi) == 0L) {
+			if (markAcyclicIfZeroBailout && !anyAborted) {
+				state.markStaticAcyclic();
+			}
+			return null;
+		}
+		state.initStaticAsciiSelfLoop(selfLo, selfHi, sealedCandidate && allMatched);
+		return new long[] { selfLo, selfHi };
+	}
+
+	/**
+	 * Evaluates each unique ASCII transition signature equivalence class and
+	 * returns {@code {selfLo, selfHi, allMatched (0/1), anyAborted (0/1)}}.
+	 */
+	private static long[] evaluateSelfLoopClasses(@NotNull LexerATNSimulator sim,
+												  @NotNull ATNConfigSet src,
+												  int nConfigs,
+												  @NotNull long[] sig,
+												  @NotNull long[] uniqSigs,
+												  @NotNull int[] uniqRep,
+												  int uniqCount)
+	{
+		long[] result = new long[] { 0L, 0L, 1L, 0L };
+		OrderedATNConfigSet reach = new OrderedATNConfigSet(Math.max(4, nConfigs));
+		for (int u = 0; u < uniqCount; u++) {
+			reach.clear();
+			boolean ok = computeStaticReachNoPred(sim, src, uniqRep[u], reach);
+			if (!ok) {
+				result[2] = 0L;
+				result[3] = 1L;
+			}
+			else if (reach.equals(src)) {
+				accumulateMatchingChars(sig, uniqSigs[u], result);
+			}
+			else {
+				result[2] = 0L;
+			}
+		}
+		return result;
+	}
+
+	private static void accumulateMatchingChars(@NotNull long[] sig, long matchSig, @NotNull long[] masks) {
+		long lo = masks[0];
+		for (int ch = 0; ch < 64; ch++) {
+			if (ch != '\n' && ch != '\r' && sig[ch] == matchSig) {
+				lo |= (1L << ch);
+			}
+		}
+		long hi = masks[1];
+		for (int ch = 64; ch < 128; ch++) {
+			if (sig[ch] == matchSig) {
+				hi |= (1L << (ch - 64));
+			}
+		}
+		masks[0] = lo;
+		masks[1] = hi;
+	}
+
+	private static int preScanLoopCandidates(@NotNull ATNConfigSet src, int nConfigs) {
+		int totalTrans = 0;
+		boolean anyLoopCandidate = false;
+		for (int ci = 0; ci < nConfigs; ci++) {
+			ATNConfig c = src.get(ci);
+			if (c.getSemanticContext() != SemanticContext.NONE) {
+				return PRESCAN_BAILOUT;
+			}
+			ATNState st = c.getState();
+			if (st.stateType == ATNState.RULE_STOP && st.getNumberOfOptimizedTransitions() == 0) {
+				continue;
+			}
+			LexerActionExecutor exec = c.getLexerActionExecutor();
+			if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
+				return PRESCAN_BAILOUT;
+			}
+			int scan = scanStateTransitions(src, nConfigs, st, totalTrans, anyLoopCandidate);
+			if (scan < 0) {
+				return PRESCAN_BAILOUT;
+			}
+			totalTrans = scan & 0xFF;
+			anyLoopCandidate = (scan & 0x100) != 0;
+		}
+		return (totalTrans == 0 || !anyLoopCandidate) ? PRESCAN_ACYCLIC : PRESCAN_CANDIDATE;
+	}
+
+	/**
+	 * Scans non-epsilon transitions of {@code st}, returning
+	 * {@code (anyLoopCandidate ? 0x100 : 0) | totalTrans}, or {@code -1} on >64 bailout.
+	 */
+	private static int scanStateTransitions(@NotNull ATNConfigSet src,
+											int nConfigs,
+											@NotNull ATNState st,
+											int totalTrans,
+											boolean anyLoopCandidate)
+	{
+		Transition[] frozen = st.frozenOptimizedTransitions();
+		int tn = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
+		for (int ti = 0; ti < tn; ti++) {
+			Transition tr = frozen != null ? frozen[ti] : st.getOptimizedTransition(ti);
+			if (tr.epsilon) {
+				continue;
+			}
+			if (++totalTrans > 64) {
+				return -1;
+			}
+			if (!anyLoopCandidate && isPotentialSelfLoopTarget(src, nConfigs, tr.target)) {
+				anyLoopCandidate = true;
+			}
+		}
+		return (anyLoopCandidate ? 0x100 : 0) | totalTrans;
+	}
+
+	private static boolean isPotentialSelfLoopTarget(@NotNull ATNConfigSet src, int nConfigs, @NotNull ATNState target) {
+		if (target.stateType == ATNState.RULE_STOP || !target.pureLeaf || nConfigs > 8) {
+			return true;
+		}
+		for (int k = 0; k < nConfigs; k++) {
+			if (src.get(k).getState() == target) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean buildAsciiSignatures(@NotNull ATNConfigSet src,
+												int nConfigs,
+												boolean sealedCandidate,
+												boolean ignoreCrLfForSeal,
+												@NotNull long[] sig)
+	{
+		int transIdx = 0;
+		for (int ci = 0; ci < nConfigs; ci++) {
+			ATNState st = src.get(ci).getState();
+			if (st.stateType == ATNState.RULE_STOP && st.getNumberOfOptimizedTransitions() == 0) {
+				continue;
+			}
+			int res = markStateAsciiSignatures(st, transIdx, sealedCandidate, sig);
+			transIdx = res & 0xFF;
+			sealedCandidate = (res & 0x100) != 0;
+		}
+		if (!ignoreCrLfForSeal && (sig['\n'] != 0L || sig['\r'] != 0L)) {
+			sealedCandidate = false;
+		}
+		return sealedCandidate;
+	}
+
+	private static int markStateAsciiSignatures(@NotNull ATNState st,
+												int transIdx,
+												boolean sealedCandidate,
+												@NotNull long[] sig)
+	{
+		Transition[] frozen = st.frozenOptimizedTransitions();
+		int tn = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
+		for (int ti = 0; ti < tn; ti++) {
+			Transition tr = frozen != null ? frozen[ti] : st.getOptimizedTransition(ti);
+			if (tr.epsilon) {
+				continue;
+			}
+			if (sealedCandidate && tr.matches(IntStream.EOF, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+				sealedCandidate = false;
+			}
+			markAsciiTransitionSignature(tr, 1L << transIdx++, sig);
+		}
+		return (sealedCandidate ? 0x100 : 0) | transIdx;
+	}
+
+	private static int collectUniqueSignatures(@NotNull long[] sig, @NotNull long[] uniqSigs, @NotNull int[] uniqRep) {
+		int uniqCount = 0;
+		for (int ch = 0; ch < 128; ch++) {
+			if (ch == '\n' || ch == '\r') {
+				continue;
+			}
+			long s = sig[ch];
+			if (s != 0L && !containsSignature(uniqSigs, uniqCount, s)) {
+				uniqSigs[uniqCount] = s;
+				uniqRep[uniqCount] = ch;
+				uniqCount++;
+			}
+		}
+		return uniqCount;
+	}
+
+	private static boolean containsSignature(@NotNull long[] uniqSigs, int uniqCount, long s) {
+		for (int u = 0; u < uniqCount; u++) {
+			if (uniqSigs[u] == s) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void markAsciiTransitionSignature(@NotNull Transition tr, long bit, @NotNull long[] sig) {
+		switch (tr.serializationType) {
+		case Transition.ATOM: {
+			int a = ((AtomTransition) tr).label;
+			if ((a & ~0x7F) == 0) {
+				sig[a] |= bit;
+			}
+			break;
+		}
+		case Transition.RANGE: {
+			RangeTransition rt = (RangeTransition) tr;
+			markCharRange(rt.from, rt.to, bit, sig);
+			break;
+		}
+		case Transition.SET:
+			markSetTransitionSignature(((SetTransition) tr).set, bit, sig);
+			break;
+		case Transition.NOT_SET:
+			markNotSetTransitionSignature(((SetTransition) tr).set, bit, sig);
+			break;
+		case Transition.WILDCARD:
+			markCharRange(0, 127, bit, sig);
+			break;
+		default:
+			for (int ch = 0; ch < 128; ch++) {
+				if (tr.matches(ch, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+					sig[ch] |= bit;
+				}
+			}
+			break;
+		}
+	}
+
+	private static void markCharRange(int from, int to, long bit, @NotNull long[] sig) {
+		int lo = from < 0 ? 0 : from;
+		int hi = to > 127 ? 127 : to;
+		for (int ch = lo; ch <= hi; ch++) {
+			sig[ch] |= bit;
+		}
+	}
+
+	private static void markSetTransitionSignature(@NotNull IntervalSet label, long bit, @NotNull long[] sig) {
+		if (label.isNil()) {
+			return;
+		}
+		List<Interval> ivs = label.getIntervals();
+		for (int i = 0, n = ivs.size(); i < n; i++) {
+			Interval iv = ivs.get(i);
+			if (iv.a > 127) {
+				break;
+			}
+			markCharRange(iv.a, iv.b, bit, sig);
+		}
+	}
+
+	private static void markNotSetTransitionSignature(@NotNull IntervalSet label, long bit, @NotNull long[] sig) {
+		long[] exc = collectAsciiExclusionMasks(label);
+		long excLo = exc[0];
+		long excHi = exc[1];
+		for (int ch = 0; ch < 64; ch++) {
+			if (((excLo >>> ch) & 1L) == 0L) {
+				sig[ch] |= bit;
+			}
+		}
+		for (int ch = 64; ch < 128; ch++) {
+			if (((excHi >>> (ch - 64)) & 1L) == 0L) {
+				sig[ch] |= bit;
+			}
+		}
+	}
+
+	private static long[] collectAsciiExclusionMasks(@NotNull IntervalSet label) {
+		long excLo = 0L;
+		long excHi = 0L;
+		if (!label.isNil()) {
+			List<Interval> ivs = label.getIntervals();
+			for (int i = 0, n = ivs.size(); i < n; i++) {
+				Interval iv = ivs.get(i);
+				if (iv.a > 127) {
+					break;
+				}
+				int lo = iv.a < 0 ? 0 : iv.a;
+				int hi = iv.b > 127 ? 127 : iv.b;
+				for (int ch = lo; ch <= hi; ch++) {
+					if (ch < 64) {
+						excLo |= (1L << ch);
+					}
+					else {
+						excHi |= (1L << (ch - 64));
+					}
+				}
+			}
+		}
+		return new long[] { excLo, excHi };
+	}
+
+	private static boolean computeStaticReachNoPred(@NotNull LexerATNSimulator sim,
+													@NotNull ATNConfigSet source,
+													int ch,
+													@NotNull OrderedATNConfigSet reach)
+	{
+		int skipAlt = ATN.INVALID_ALT_NUMBER;
+		for (int ci = 0, cn = source.size(); ci < cn; ci++) {
+			ATNConfig c = source.get(ci);
+			boolean currentAltReachedAcceptState = c.getAlt() == skipAlt;
+			if (currentAltReachedAcceptState && c.hasPassedThroughNonGreedyDecision()) {
+				continue;
+			}
+			ATNState state = c.getState();
+			if (state.noNonEpsilonOptimizedTransitions) {
+				continue;
+			}
+			int res = stepConfigTransitions(sim, c, state, ch, reach, currentAltReachedAcceptState);
+			if (res < 0) {
+				return false;
+			}
+			if (res == 1) {
+				skipAlt = c.getAlt();
+			}
+		}
+		reach.pruneShadowedLexerStops();
+		return true;
+	}
+
+	private static int stepConfigTransitions(@NotNull LexerATNSimulator sim,
+											 @NotNull ATNConfig c,
+											 @NotNull ATNState state,
+											 int ch,
+											 @NotNull OrderedATNConfigSet reach,
+											 boolean currentAltReachedAcceptState)
+	{
+		Transition single = state.singleNonEpsilonTransition;
+		if (single != null) {
+			if (single.matches(ch, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+				return staticClosureNoPred(sim, c.transform(single.target, c.getLexerActionExecutor(), true), reach, currentAltReachedAcceptState, 0);
+			}
+			return 0;
+		}
+		Transition[] frozen = state.frozenOptimizedTransitions();
+		int tn = frozen != null ? frozen.length : state.getNumberOfOptimizedTransitions();
+		for (int ti = 0; ti < tn; ti++) {
+			Transition trans = frozen != null ? frozen[ti] : state.getOptimizedTransition(ti);
+			if (!trans.epsilon && trans.matches(ch, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+				int res = staticClosureNoPred(sim, c.transform(trans.target, c.getLexerActionExecutor(), true), reach, currentAltReachedAcceptState, 0);
+				if (res != 0) {
+					return res;
+				}
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * Pure-ATN epsilon closure for static self-loop discovery: returns
+	 * {@code 1} if an accept state was reached, {@code 0} if not, or {@code -1}
+	 * if aborted on a predicate, position-dependent action, unknown epsilon
+	 * transition, or cycle depth cap.
+	 */
+	private static int staticClosureNoPred(@NotNull LexerATNSimulator sim,
+										   @NotNull ATNConfig config,
+										   @NotNull OrderedATNConfigSet configs,
+										   boolean currentAltReachedAcceptState,
+										   int depth)
+	{
+		if (depth > LexerATNSimulator.CLOSURE_BUSY_DEPTH) {
+			return -1;
+		}
+		final ATNState configState = config.getState();
+		if (configState.stateType == ATNState.RULE_STOP) {
+			return closeRuleStop(sim, config, configState, configs, currentAltReachedAcceptState, depth);
+		}
+		if (!configState.onlyHasEpsilonTransitions()
+			&& (!currentAltReachedAcceptState || !config.hasPassedThroughNonGreedyDecision())) {
+			configs.add(config);
+		}
+		return closeEpsilonTransitions(sim, config, configState, configs, currentAltReachedAcceptState, depth);
+	}
+
+	private static int closeEpsilonTransitions(@NotNull LexerATNSimulator sim,
+											   @NotNull ATNConfig config,
+											   @NotNull ATNState configState,
+											   @NotNull OrderedATNConfigSet configs,
+											   boolean currentAltReachedAcceptState,
+											   int depth)
+	{
+		Transition[] frozen = configState.frozenOptimizedTransitions();
+		int n = frozen != null ? frozen.length : configState.getNumberOfOptimizedTransitions();
+		for (int i = 0; i < n; i++) {
+			Transition t = frozen != null ? frozen[i] : configState.getOptimizedTransition(i);
+			if (!t.epsilon) {
+				continue;
+			}
+			ATNConfig next = buildEpsilonTarget(sim, config, t);
+			if (next == null) {
+				return -1;
+			}
+			int sub = staticClosureNoPred(sim, next, configs, currentAltReachedAcceptState, depth + 1);
+			if (sub < 0) {
+				return -1;
+			}
+			currentAltReachedAcceptState = sub == 1;
+		}
+		return currentAltReachedAcceptState ? 1 : 0;
+	}
+
+	private static int closeRuleStop(@NotNull LexerATNSimulator sim,
+									 @NotNull ATNConfig config,
+									 @NotNull ATNState configState,
+									 @NotNull OrderedATNConfigSet configs,
+									 boolean currentAltReachedAcceptState,
+									 int depth)
+	{
+		PredictionContext context = config.getContext();
+		if (context.isEmpty()) {
+			configs.add(config);
+			return 1;
+		}
+		if (context.hasEmpty()) {
+			configs.add(config.transform(configState, PredictionContext.EMPTY_FULL, true));
+			currentAltReachedAcceptState = true;
+		}
+		for (int i = 0, n = context.size(); i < n; i++) {
+			int returnStateNumber = context.getReturnState(i);
+			if (returnStateNumber == PredictionContext.EMPTY_FULL_STATE_KEY) {
+				continue;
+			}
+			PredictionContext newContext = context.getParent(i);
+			ATNState returnState = sim.atn.getCachedState(returnStateNumber);
+			int sub = staticClosureNoPred(sim, config.transform(returnState, newContext, false), configs, currentAltReachedAcceptState, depth + 1);
+			if (sub < 0) {
+				return -1;
+			}
+			currentAltReachedAcceptState = sub == 1;
+		}
+		return currentAltReachedAcceptState ? 1 : 0;
+	}
+
+	@Nullable
+	private static ATNConfig buildEpsilonTarget(@NotNull LexerATNSimulator sim,
+												@NotNull ATNConfig config,
+												@NotNull Transition t)
+	{
+		switch (t.serializationType) {
+		case Transition.EPSILON:
+			return config.transform(t.target, true);
+		case Transition.RULE: {
+			RuleTransition rt = (RuleTransition) t;
+			if (sim.optimize_tail_calls && rt.optimizedTailCall && !config.getContext().hasEmpty()) {
+				return config.transform(t.target, true);
+			}
+			return config.transform(t.target, config.getContext().getChild(rt.followState.stateNumber), true);
+		}
+		case Transition.ACTION:
+			if (config.getContext().hasEmpty()) {
+				LexerAction action = sim.atn.lexerActions[((ActionTransition) t).actionIndex];
+				if (action.isPositionDependent()) {
+					return null;
+				}
+				LexerActionExecutor exec = LexerActionExecutor.append(config.getLexerActionExecutor(), action);
+				return config.transform(t.target, exec, true);
+			}
+			return config.transform(t.target, true);
+		default:
+			return null;
+		}
+	}
+}

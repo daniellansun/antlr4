@@ -245,19 +245,33 @@ final class ConcurrentContextInterner {
 	}
 
 	/**
-	 * 64-byte cache-line-aligned shard preventing false sharing of monitor
-	 * headers and occupancy counts across adjacent shards during parallel DFA
-	 * construction.
+	 * Superclass isolating mutable shard fields ahead of {@link Shard}'s
+	 * trailing padding longs so HotSpot field-packing cannot reorder
+	 * {@code size} or {@code table} onto the next shard's 64-byte cache line.
+	 * Fields are package-private (never {@code private}) so Java 8 {@code javac}
+	 * emits zero synthetic {@code access$} bridges.
 	 */
-	private static final class Shard {
-		private final int initialCapacity;
-		private int size;
+	private static class ShardFields {
+		final int initialCapacity;
+		int size;
 		volatile AtomicReferenceArray<PredictionContext> table;
+
+		ShardFields(int initialCapacity) {
+			this.initialCapacity = initialCapacity;
+		}
+	}
+
+	/**
+	 * Cache-line-isolated shard ({@code 80 B} COOPS / {@code 88 B} non-COOPS,
+	 * {@code 0/8} adjacent 64-byte cache-line overlap) preventing false sharing
+	 * of monitor headers and occupancy counts during parallel DFA construction.
+	 */
+	private static final class Shard extends ShardFields {
 		@SuppressWarnings("unused")
-		long p0, p1, p2, p3, p4;
+		long p0, p1, p2, p3, p4, p5, p6;
 
 		Shard(int initialCapacity) {
-			this.initialCapacity = initialCapacity;
+			super(initialCapacity);
 		}
 
 		synchronized PredictionContext internSlow(PredictionContext ctx, int h) {
@@ -279,7 +293,7 @@ final class ConcurrentContextInterner {
 				if (e == null) {
 					break;
 				}
-				if (e == ctx || (e.hashCode() == h && e.equals(ctx))) {
+				if (e == ctx || (e.cachedHashCode == h && e.equals(ctx))) {
 					return e;
 				}
 				slot = (slot + 1) & mask;
@@ -293,7 +307,7 @@ final class ConcurrentContextInterner {
 				for (int i = 0; i < len; i++) {
 					PredictionContext existing = t.get(i);
 					if (existing != null) {
-						int eh = existing.hashCode();
+						int eh = existing.cachedHashCode;
 						int eslot = (eh ^ (eh >>> 16)) & newMask;
 						while (next.get(eslot) != null) {
 							eslot = (eslot + 1) & newMask;

@@ -124,14 +124,18 @@ public class InterpreterDataReader {
 			if (line == null)
 				throw new RuntimeException("Unexpected data entry");
 			String payload = line.trim();
-			if (payload.startsWith("[") && payload.endsWith("]") && payload.length() >= 2) {
+			if (payload.startsWith("[") && payload.endsWith("]")) {
 				payload = payload.substring(1, payload.length() - 1).trim();
 			}
 			String[] elements = payload.isEmpty() ? new String[0] : payload.split(",");
 			char[] serializedATN = new char[elements.length];
 
 			for (int i = 0; i < elements.length; ++i) {
-				serializedATN[i] = (char) Integer.parseInt(elements[i].trim());
+				int val = Integer.parseInt(elements[i].trim());
+				if (val < 0 || val > 0xFFFF) {
+					throw new IllegalArgumentException("ATN data element out of 16-bit char range: " + val);
+				}
+				serializedATN[i] = (char) val;
 			}
 
 			ATNDeserializer deserializer = new ATNDeserializer();

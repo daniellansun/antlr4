@@ -19,6 +19,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** A model object representing a parse tree listener file.
  *  These are the rules specific events triggered by a parse tree visitor.
@@ -43,13 +44,20 @@ public class ListenerFile extends OutputFile {
 	@ModelElement public Action header;
 	@ModelElement public Map<String, Action> namedActions;
 
+	private static final Predicate<ActionAST> UNSCOPED_ACTION_FILTER = new Predicate<ActionAST>() {
+		@Override
+		public boolean test(ActionAST ast) {
+			return ast.getScope() == null;
+		}
+	};
+
 	public ListenerFile(OutputModelFactory factory, String fileName) {
 		super(factory, fileName);
 		Grammar g = factory.getGrammar();
 		parserName = g.getRecognizerName();
 		grammarName = g.name;
 
-		namedActions = buildNamedActions(factory.getGrammar(), ast -> ast.getScope() == null);
+		namedActions = buildNamedActions(factory.getGrammar(), UNSCOPED_ACTION_FILTER);
 
 		for (Map.Entry<String, List<RuleAST>> entry : g.contextASTs.entrySet()) {
 			for (RuleAST ruleAST : entry.getValue()) {
@@ -79,7 +87,7 @@ public class ListenerFile extends OutputFile {
 		// and @lexer::header are for the recognizer, same as VisitorFile.
 		if ( ast!=null && ast.getScope()==null ) header = new Action(factory, ast);
 		genPackage = g.tool.genPackage;
-		accessLevel = g.getOptionString("accessLevel");
+		accessLevel = factory.getTarget().normalizeAccessLevel(g, g.getOptionString("accessLevel"));
 		exportMacro = g.getOptionString("exportMacro");
 	}
 }

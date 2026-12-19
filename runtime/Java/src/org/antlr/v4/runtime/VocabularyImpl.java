@@ -134,6 +134,42 @@ public class VocabularyImpl implements Vocabulary {
 		return maxTokenType;
 	}
 
+	/**
+	 * Returns a defensive copy of the literal token names array (or a shared
+	 * empty array when empty) so callers cannot mutate shared static tables.
+	 *
+	 * @return defensive copy of literal token names
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public String[] getLiteralNames() {
+		return literalNames.length == 0 ? EMPTY_NAMES : literalNames.clone();
+	}
+
+	/**
+	 * Returns a defensive copy of the symbolic token names array (or a shared
+	 * empty array when empty) so callers cannot mutate shared static tables.
+	 *
+	 * @return defensive copy of symbolic token names
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public String[] getSymbolicNames() {
+		return symbolicNames.length == 0 ? EMPTY_NAMES : symbolicNames.clone();
+	}
+
+	/**
+	 * Returns a defensive copy of the display token names array (or a shared
+	 * empty array when empty) so callers cannot mutate shared static tables.
+	 *
+	 * @return defensive copy of display token names
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public String[] getDisplayNames() {
+		return displayNames.length == 0 ? EMPTY_NAMES : displayNames.clone();
+	}
+
 	@Override
 	@Nullable
 	public String getLiteralName(int tokenType) {

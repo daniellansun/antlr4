@@ -24,7 +24,7 @@ import org.antlr.v4.parse.GrammarTreeVisitor;
 import org.antlr.v4.parse.ToolANTLRLexer;
 import org.antlr.v4.parse.ToolANTLRParser;
 import org.antlr.v4.parse.v3TreeGrammarException;
-import org.antlr.v4.runtime.atn.ATNSerializer;
+import org.antlr.v4.tool.ATNSerializationCache;
 import org.antlr.v4.runtime.misc.LogManager;
 import org.antlr.v4.runtime.misc.IntegerList;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -638,7 +638,7 @@ public class Tool {
 		String name = nameNode.getText();
 		Grammar imported = importedGrammars.get(name);
 		if (imported == null) {
-			g.tool.log("grammar", "load " + name + " from " + g.fileName);
+			if (g.tool.log) g.tool.log("grammar", "load " + name + " from " + g.fileName);
 			File importedFile = null;
 			for (String extension : ALL_GRAMMAR_EXTENSIONS) {
 				importedFile = getImportedGrammarFile(g, name + extension);
@@ -766,7 +766,7 @@ public class Tool {
 		}
 		content.append("\n");
 
-		IntegerList serializedATN = ATNSerializer.getSerialized(g.atn, Arrays.asList(g.getRuleNames()));
+		IntegerList serializedATN = ATNSerializationCache.getSerialized(g, g.atn, Arrays.asList(g.getRuleNames()));
 		content.append("atn:\n");
 		content.append(serializedATN.toString());
 

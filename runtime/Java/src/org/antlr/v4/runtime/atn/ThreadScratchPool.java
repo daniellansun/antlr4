@@ -1,0 +1,363 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.ref.SoftReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+
+/**
+ * Dual-tier bounded scratch pool for {@link ParserATNSimulator} ATN-simulation
+ * buffers, supporting both platform threads (zero-regression {@link ThreadLocal}
+ * fast path) and JDK 21+ Project Loom virtual threads (bounded lock-free striped
+ * {@link AtomicReferenceArray} of {@link SoftReference}s).
+ *
+ * <p><strong>Memory &amp; Loom invariants:</strong></p>
+ * <ul>
+ *   <li>On JDK 8–20, {@link #IS_VIRTUAL_MH} resolves to {@code null} and
+ *       HotSpot C2 folds {@link #isCurrentThreadVirtual()} to zero instructions;
+ *       the virtual-thread stripe array in {@link VirtualPoolHolder} is never
+ *       even allocated.</li>
+ *   <li>On JDK 21+ virtual threads, {@link #THREAD_SCRATCH} is never touched,
+ *       preventing {@code 10k–100k} parked virtual threads from pinning
+ *       per-thread scratch buffers while achieving high reuse across
+ *       1-virtual-thread-per-request workloads (at most {@code 128} pooled
+ *       entries globally).</li>
+ *   <li><strong>JMM &amp; ownership contract:</strong> {@link ThreadScratch#clearAndTrim()}
+ *       always executes strictly <em>before</em> CAS-publishing
+ *       {@link ThreadScratch#selfRef} into an empty or GC-cleared slot, and
+ *       checkout captures a strong local reference <em>before</em> claiming
+ *       exclusive ownership via {@code compareAndSet(slot, ref, null)}.</li>
+ * </ul>
+ *
+ * <p>Package-private; never exposed on any {@code public} or {@code protected}
+ * API.</p>
+ */
+final class ThreadScratchPool {
+	static final byte MODE_NONE = 0;
+	static final byte MODE_PLATFORM = 1;
+	static final byte MODE_VIRTUAL = 2;
+
+	private static final int PROBE_LIMIT = 4;
+	private static final int MIN_VIRTUAL_POOL_SIZE = 16;
+	private static final int MAX_VIRTUAL_POOL_SIZE = 128;
+
+	private static final int MAX_POOLED_SCRATCH_CAPACITY = ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY;
+	private static final int MAX_POOLED_CONTEXT_CACHE_CAPACITY = 16384;
+
+	private static final ThreadLocal<SoftReference<ThreadScratch>> THREAD_SCRATCH = new ThreadLocal<>();
+
+	@Nullable
+	private static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
+
+	private ThreadScratchPool() {
+	}
+
+	@Nullable
+	private static MethodHandle resolveIsVirtualHandle() {
+		try {
+			return MethodHandles.publicLookup().findVirtual(
+				Thread.class, "isVirtual", MethodType.methodType(boolean.class));
+		}
+		catch (NoSuchMethodException | IllegalAccessException e) {
+			return null;
+		}
+	}
+
+	static boolean isCurrentThreadVirtual() {
+		if (IS_VIRTUAL_MH == null) {
+			return false;
+		}
+		try {
+			return (boolean) IS_VIRTUAL_MH.invokeExact(Thread.currentThread());
+		}
+		catch (Throwable t) {
+			return false;
+		}
+	}
+
+	static int computeVirtualPoolSize(int processors) {
+		if (processors <= (MIN_VIRTUAL_POOL_SIZE >>> 1)) {
+			return MIN_VIRTUAL_POOL_SIZE;
+		}
+		if (processors >= (MAX_VIRTUAL_POOL_SIZE >>> 1)) {
+			return MAX_VIRTUAL_POOL_SIZE;
+		}
+		int doubled = processors << 1;
+		return 1 << (32 - Integer.numberOfLeadingZeros(doubled - 1));
+	}
+
+	/** Lazy holder avoiding stripe-array allocation on JDK 8–20 and platform-thread-only JVMs. */
+	private static final class VirtualPoolHolder {
+		static final AtomicReferenceArray<SoftReference<ThreadScratch>> SLOTS =
+			new AtomicReferenceArray<>(computeVirtualPoolSize(Runtime.getRuntime().availableProcessors()));
+	}
+
+	@NotNull
+	static ThreadScratch acquirePlatform() {
+		SoftReference<ThreadScratch> ref = THREAD_SCRATCH.get();
+		ThreadScratch ts = ref != null ? ref.get() : null;
+		if (ts != null) {
+			THREAD_SCRATCH.set(null);
+			return ts;
+		}
+		return new ThreadScratch();
+	}
+
+	static void releasePlatform(@NotNull ThreadScratch ts) {
+		ts.clearAndTrim();
+		THREAD_SCRATCH.set(ts.selfRef);
+	}
+
+	@NotNull
+	static ThreadScratch acquireVirtual() {
+		return acquireFromStripes(VirtualPoolHolder.SLOTS);
+	}
+
+	static void releaseVirtual(@NotNull ThreadScratch ts) {
+		releaseToStripes(VirtualPoolHolder.SLOTS, ts);
+	}
+
+	@NotNull
+	static ThreadScratch acquireFromStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool) {
+		final int mask = pool.length() - 1;
+		final int start = OpenTableBase.mix32(System.identityHashCode(Thread.currentThread())) & mask;
+		for (int i = 0; i < PROBE_LIMIT; i++) {
+			int slot = (start + i) & mask;
+			SoftReference<ThreadScratch> ref = pool.get(slot);
+			if (ref == null) {
+				continue;
+			}
+			ThreadScratch ts = ref.get();
+			if (ts == null) {
+				// Evict dead SoftReference so returners never spin on cleared entries.
+				pool.compareAndSet(slot, ref, null);
+				continue;
+			}
+			if (pool.compareAndSet(slot, ref, null)) {
+				return ts;
+			}
+		}
+		return new ThreadScratch();
+	}
+
+	static void releaseToStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
+								 @NotNull ThreadScratch ts) {
+		// clearAndTrim() strictly happens-before volatile CAS publication of selfRef.
+		ts.clearAndTrim();
+		final int mask = pool.length() - 1;
+		final int start = OpenTableBase.mix32(System.identityHashCode(Thread.currentThread())) & mask;
+		final SoftReference<ThreadScratch> selfRef = ts.selfRef;
+		for (int i = 0; i < PROBE_LIMIT; i++) {
+			int slot = (start + i) & mask;
+			SoftReference<ThreadScratch> existing = pool.get(slot);
+			if ((existing == null || existing.get() == null)
+				&& pool.compareAndSet(slot, existing, selfRef)) {
+				return;
+			}
+		}
+		// All probed slots hold live pooled scratches; drop ts for GC.
+	}
+
+	/**
+	 * Stateless ATN-simulation scratch bundle checked out for a single cold
+	 * prediction session and cleared/trimmed before returning to the pool.
+	 */
+	static final class ThreadScratch {
+		static final int DIRTY_EC = 1;
+		static final int DIRTY_RC = 1 << 1;
+		static final int DIRTY_CTX = 1 << 2;
+		static final int DIRTY_OPT = 1 << 3;
+		static final int DIRTY_CD = 1 << 4;
+		static final int DIRTY_START = 1 << 5;
+		static final int DIRTY_PREC = 1 << 6;
+		static final int DIRTY_PREC_ALT1 = 1 << 7;
+		static final int DIRTY_PRED_MEMO = 1 << 8;
+		static final int DIRTY_START_RET = 1 << 9;
+
+		final SoftReference<ThreadScratch> selfRef = new SoftReference<>(this);
+		int dirtyMask;
+		@Nullable EpsilonClosure epsilonClosure;
+		@Nullable ReachComputation reachComputation;
+		@Nullable PredictionContextCache contextCache;
+		@Nullable ContextIdentityMap optimizeVisited;
+		@Nullable ConflictDetector conflictDetector;
+		@Nullable RetainedConfigSet startConfigs;
+		@Nullable RetainedConfigSet precedenceConfigs;
+		@Nullable ClearableIntObjectHashMap<PredictionContext> precedenceAlt1;
+		@Nullable ParserATNSimulator.PurePredicateMemo predMemoRoot;
+		@Nullable ParserATNSimulator.PurePredicateMemo activePredMemo;
+		@Nullable int[] startReturnStates;
+
+		@NotNull
+		EpsilonClosure epsilonClosure(@NotNull ParserATNSimulator sim) {
+			EpsilonClosure ec = epsilonClosure;
+			if (ec == null) {
+				ec = new EpsilonClosure(sim);
+				epsilonClosure = ec;
+			}
+			else {
+				ec.rebind(sim);
+			}
+			dirtyMask |= DIRTY_EC;
+			return ec;
+		}
+
+		@NotNull
+		ReachComputation reachComputation(@NotNull ParserATNSimulator sim) {
+			ReachComputation rc = reachComputation;
+			if (rc == null) {
+				rc = new ReachComputation(sim);
+				reachComputation = rc;
+			}
+			else {
+				rc.rebind(sim);
+			}
+			dirtyMask |= DIRTY_RC;
+			return rc;
+		}
+
+		@NotNull
+		PredictionContextCache contextCache() {
+			PredictionContextCache c = contextCache;
+			if (c == null) {
+				c = new PredictionContextCache();
+				contextCache = c;
+			}
+			dirtyMask |= DIRTY_CTX;
+			return c;
+		}
+
+		@NotNull
+		ConflictDetector conflictDetector() {
+			dirtyMask |= DIRTY_CD;
+			ConflictDetector cd = conflictDetector;
+			if (cd == null) {
+				cd = new ConflictDetector();
+				conflictDetector = cd;
+			}
+			return cd;
+		}
+
+		@NotNull
+		ParserATNSimulator.PurePredicateMemo pushPredMemoFrame(int startIndex) {
+			ParserATNSimulator.PurePredicateMemo cur = activePredMemo;
+			ParserATNSimulator.PurePredicateMemo frame;
+			if (cur == null) {
+				frame = predMemoRoot;
+				if (frame == null) {
+					frame = new ParserATNSimulator.PurePredicateMemo();
+					predMemoRoot = frame;
+				}
+				frame.parent = null;
+			}
+			else {
+				frame = cur.child;
+				if (frame == null) {
+					frame = new ParserATNSimulator.PurePredicateMemo();
+					cur.child = frame;
+				}
+				frame.parent = cur;
+			}
+			dirtyMask |= DIRTY_PRED_MEMO;
+			frame.resetForFrame(startIndex);
+			activePredMemo = frame;
+			return frame;
+		}
+
+		void popPredMemoFrame(@NotNull ParserATNSimulator.PurePredicateMemo frame) {
+			ParserATNSimulator.PurePredicateMemo parent = frame.parent;
+			frame.clear();
+			frame.parent = null;
+			activePredMemo = parent;
+		}
+
+		@Nullable
+		ParserATNSimulator.PurePredicateMemo currentPredMemo(int startIndex) {
+			ParserATNSimulator.PurePredicateMemo cur = activePredMemo;
+			return (cur != null && cur.startIndex == startIndex) ? cur : null;
+		}
+
+		void clearAndTrim() {
+			final int mask = dirtyMask;
+			if (mask == 0) {
+				return;
+			}
+			dirtyMask = 0;
+			trimSimulationEngines(mask);
+			trimCacheAndMaps(mask);
+			trimConfigAndMemoScratch(mask);
+		}
+
+		private void trimSimulationEngines(int mask) {
+			if ((mask & DIRTY_EC) != 0 && epsilonClosure != null) {
+				epsilonClosure.unbind();
+				if (epsilonClosure.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
+					epsilonClosure = null;
+				}
+			}
+			if ((mask & DIRTY_RC) != 0 && reachComputation != null) {
+				reachComputation.unbind();
+			}
+			if ((mask & DIRTY_CD) != 0 && conflictDetector != null && conflictDetector.isOversized()) {
+				conflictDetector = null;
+			}
+		}
+
+		private void trimCacheAndMaps(int mask) {
+			if ((mask & DIRTY_CTX) != 0 && contextCache != null) {
+				contextCache.clear();
+				if (contextCache.isOversized(MAX_POOLED_CONTEXT_CACHE_CAPACITY)) {
+					contextCache = null;
+				}
+			}
+			if ((mask & DIRTY_OPT) != 0 && optimizeVisited != null) {
+				if (optimizeVisited.capacity() > MAX_POOLED_SCRATCH_CAPACITY) {
+					optimizeVisited = null;
+				}
+				else {
+					optimizeVisited.clear();
+				}
+			}
+			if ((mask & DIRTY_PREC_ALT1) != 0 && precedenceAlt1 != null) {
+				if (precedenceAlt1.capacity() > MAX_POOLED_SCRATCH_CAPACITY) {
+					precedenceAlt1 = null;
+				}
+				else {
+					precedenceAlt1.clear();
+				}
+			}
+		}
+
+		private void trimConfigAndMemoScratch(int mask) {
+			if ((mask & DIRTY_START) != 0 && startConfigs != null) {
+				startConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
+			}
+			if ((mask & DIRTY_PREC) != 0 && precedenceConfigs != null) {
+				precedenceConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
+			}
+			if ((mask & DIRTY_PRED_MEMO) != 0) {
+				if (predMemoRoot != null) {
+					predMemoRoot.clear();
+					predMemoRoot.parent = null;
+					predMemoRoot.child = null;
+				}
+				activePredMemo = null;
+			}
+			if ((mask & DIRTY_START_RET) != 0
+				&& startReturnStates != null
+				&& startReturnStates.length > MAX_POOLED_SCRATCH_CAPACITY) {
+				startReturnStates = null;
+			}
+		}
+	}
+}

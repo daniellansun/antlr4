@@ -55,7 +55,7 @@ final class ClosureVisitedSet extends OpenTableBase {
 	 */
 	static long packKey(int stateNumber, int alt, int flags, int kind) {
 		return NON_ZERO_BIT
-			| (((long) stateNumber & 0xFFFFFFFFL) << 31)
+			| (((long) stateNumber) << 31)
 			| (((long) (kind & 3)) << 29)
 			| (((long) (flags & 0x1F)) << 24)
 			| (alt & 0xFFFFFFL);
@@ -108,6 +108,7 @@ final class ClosureVisitedSet extends OpenTableBase {
 		if (newCap == oldCap) {
 			oldKeys[slot] = key;
 			assigned++;
+			resizeAt = oldCap - 1;
 			return;
 		}
 		final int newMask = newCap - 1;
@@ -152,11 +153,6 @@ final class ClosureVisitedSet extends OpenTableBase {
 		return ct.add(tag, ctx, sem, isNoneSem);
 	}
 
-	private static int mixWithContext(long tag, @NotNull PredictionContext ctx, int semHash) {
-		int h = mix64(tag) ^ (ctx.cachedHashCode * 0x9E3779B9) ^ semHash;
-		return h ^ (h >>> 16);
-	}
-
 	void resetReturnStates() {
 		anyRepeatedReturnState = false;
 		if (rsTable != null) {
@@ -172,12 +168,17 @@ final class ClosureVisitedSet extends OpenTableBase {
 	void recordQueuedReturnState(int returnState, int wave) {
 		ReturnStateTable rt = rsTable;
 		if (rt == null) {
-			rt = new ReturnStateTable();
-			rsTable = rt;
+			rt = ensureReturnStateTable();
 		}
 		if (rt.record(returnState, wave)) {
 			anyRepeatedReturnState = true;
 		}
+	}
+
+	private ReturnStateTable ensureReturnStateTable() {
+		ReturnStateTable rt = new ReturnStateTable();
+		rsTable = rt;
+		return rt;
 	}
 
 	boolean wasReturnStateRepeated(int returnState) {
@@ -241,6 +242,39 @@ final class ClosureVisitedSet extends OpenTableBase {
 			finishDenseClear(MIN_CAPACITY, MIN_CAPACITY, 32);
 		}
 
+		private static int mixWithContext(long tag, @NotNull PredictionContext ctx, int semHash) {
+			int h = mix64(tag) ^ (ctx.cachedHashCode * 0x9E3779B9) ^ semHash;
+			return h ^ (h >>> 16);
+		}
+
+		private static boolean matchesEntry(@NotNull PredictionContext ec, @NotNull PredictionContext ctx,
+											@Nullable SemanticContext[] ss, int slot,
+											@NotNull SemanticContext sem, boolean isNoneSem) {
+			if (ec != ctx && (ec.cachedHashCode != ctx.cachedHashCode || !ec.equals(ctx))) {
+				return false;
+			}
+			if (isNoneSem) {
+				return ss == null || ss[slot] == null;
+			}
+			SemanticContext es = ss != null ? ss[slot] : null;
+			return es == sem || (es != null && es.equals(sem));
+		}
+
+		private static void placeEntry(long[] dstTags, PredictionContext[] dstPs, @Nullable SemanticContext[] dstSs,
+									   int dstMask, long tag, @NotNull PredictionContext ctx,
+									   @Nullable SemanticContext sem) {
+			int sh = sem == null ? 1 : sem.hashCode();
+			int ns = mixWithContext(tag, ctx, sh) & dstMask;
+			while (dstTags[ns] != 0L) {
+				ns = (ns + 1) & dstMask;
+			}
+			dstTags[ns] = tag;
+			dstPs[ns] = ctx;
+			if (sem != null) {
+				dstSs[ns] = sem;
+			}
+		}
+
 		boolean add(long tag, @NotNull PredictionContext ctx, @NotNull SemanticContext sem, boolean isNoneSem) {
 			final int m = this.mask;
 			final long[] tags = this.tags;
@@ -249,26 +283,13 @@ final class ClosureVisitedSet extends OpenTableBase {
 			int slot = mixWithContext(tag, ctx, isNoneSem ? 1 : sem.hashCode()) & m;
 			long existing;
 			while ((existing = tags[slot]) != 0L) {
-				if (existing == tag) {
-					PredictionContext ec = ps[slot];
-					if (ec == ctx || (ec.cachedHashCode == ctx.cachedHashCode && ec.equals(ctx))) {
-						if (isNoneSem) {
-							if (ss == null || ss[slot] == null) {
-								return false;
-							}
-						}
-						else if (ss != null) {
-							SemanticContext es = ss[slot];
-							if (es == sem || (es != null && es.equals(sem))) {
-								return false;
-							}
-						}
-					}
+				if (existing == tag && matchesEntry(ps[slot], ctx, ss, slot, sem, isNoneSem)) {
+					return false;
 				}
 				slot = (slot + 1) & m;
 			}
 			if (assigned >= resizeAt) {
-				rehash(tag, ctx, sem, isNoneSem);
+				rehash(slot, tag, ctx, sem, isNoneSem);
 				return true;
 			}
 			tags[slot] = tag;
@@ -286,13 +307,25 @@ final class ClosureVisitedSet extends OpenTableBase {
 			return true;
 		}
 
-		private void rehash(long tag, @NotNull PredictionContext ctx, @NotNull SemanticContext sem, boolean isNoneSem) {
+		private void rehash(int slot, long tag, @NotNull PredictionContext ctx, @NotNull SemanticContext sem, boolean isNoneSem) {
 			disableTracking();
 			final long[] oldTags = this.tags;
 			final PredictionContext[] oldPs = this.parents;
 			final SemanticContext[] oldSs = this.sems;
 			final int oldCap = oldTags.length;
 			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "ClosureVisitedSet.CtxVisitedTable");
+			if (newCap == oldCap) {
+				oldTags[slot] = tag;
+				oldPs[slot] = ctx;
+				if (!isNoneSem) {
+					SemanticContext[] ss = oldSs != null ? oldSs : (this.sems = new SemanticContext[oldCap]);
+					ss[slot] = sem;
+					this.hasNonNoneSem = true;
+				}
+				assigned++;
+				resizeAt = oldCap - 1;
+				return;
+			}
 			final int newMask = newCap - 1;
 			final long[] newTags = new long[newCap];
 			final PredictionContext[] newPs = new PredictionContext[newCap];
@@ -301,28 +334,11 @@ final class ClosureVisitedSet extends OpenTableBase {
 			for (int i = 0; i < oldCap; i++) {
 				long t = oldTags[i];
 				if (t != 0L) {
-					PredictionContext p = oldPs[i];
-					SemanticContext s = oldSs != null ? oldSs[i] : null;
-					int sh = s == null ? 1 : s.hashCode();
-					int ns = mixWithContext(t, p, sh) & newMask;
-					while (newTags[ns] != 0L) {
-						ns = (ns + 1) & newMask;
-					}
-					newTags[ns] = t;
-					newPs[ns] = p;
-					if (s != null) {
-						newSs[ns] = s;
-					}
+					placeEntry(newTags, newPs, newSs, newMask, t, oldPs[i], oldSs != null ? oldSs[i] : null);
 				}
 			}
-			int ns = mixWithContext(tag, ctx, isNoneSem ? 1 : sem.hashCode()) & newMask;
-			while (newTags[ns] != 0L) {
-				ns = (ns + 1) & newMask;
-			}
-			newTags[ns] = tag;
-			newPs[ns] = ctx;
+			placeEntry(newTags, newPs, newSs, newMask, tag, ctx, isNoneSem ? null : sem);
 			if (!isNoneSem) {
-				newSs[ns] = sem;
 				this.hasNonNoneSem = true;
 			}
 			this.tags = newTags;
@@ -376,33 +392,46 @@ final class ClosureVisitedSet extends OpenTableBase {
 		}
 	}
 
-	/** Stamped {@link OpenTableBase} table tracking non-tail return states across BFS waves. */
-	static final class ReturnStateTable extends OpenTableBase {
+	/** Stamped table tracking non-tail return states across BFS waves (40 B JOL; no sparse-slot fields). */
+	static final class ReturnStateTable {
 		private static final int INITIAL_CAP = 32;
 		int[] keys;
 		int[] info;
 		int[] stamps;
+		int assigned;
+		int mask;
+		int resizeAt;
 		int stamp;
 
 		ReturnStateTable() {
 			this.keys = new int[INITIAL_CAP];
 			this.info = new int[INITIAL_CAP];
 			this.stamps = new int[INITIAL_CAP];
-			initMeta(INITIAL_CAP, true);
+			this.mask = INITIAL_CAP - 1;
+			this.resizeAt = OpenTableBase.resizeThreshold(INITIAL_CAP, true);
 			this.stamp = 1;
 		}
 
 		void reset() {
 			if (assigned > 0) {
 				assigned = 0;
-				stamp = nextStamp(stamp, stamps);
+				stamp = OpenTableBase.nextStamp(stamp, stamps);
 			}
 		}
 
-		private void rehash() {
+		private void insertAndRehash(int slot, int returnState, int wave) {
 			final int[] oldKeys = keys;
 			final int oldCap = oldKeys.length;
-			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_CAPACITY, "ClosureVisitedSet.ReturnStateTable");
+			final int newCap = OpenTableBase.growCapacityOrThrow(
+				oldCap, assigned, OpenTableBase.MAX_CAPACITY, "ClosureVisitedSet.ReturnStateTable");
+			if (newCap == oldCap) {
+				oldKeys[slot] = returnState;
+				info[slot] = wave << 1;
+				stamps[slot] = stamp;
+				assigned++;
+				resizeAt = oldCap - 1;
+				return;
+			}
 			final int[] oldInfo = info;
 			final int[] oldStamps = stamps;
 			final int curStamp = stamp;
@@ -414,33 +443,38 @@ final class ClosureVisitedSet extends OpenTableBase {
 			for (int i = 0; i < oldCap; i++) {
 				if (oldStamps[i] == curStamp) {
 					int k = oldKeys[i];
-					int slot = mix32(k) & newMask;
-					while (newStamps[slot] == 1) {
-						slot = (slot + 1) & newMask;
+					int ns = OpenTableBase.mix32(k) & newMask;
+					while (newStamps[ns] == 1) {
+						ns = (ns + 1) & newMask;
 					}
-					newKeys[slot] = k;
-					newInfo[slot] = oldInfo[i];
-					newStamps[slot] = 1;
+					newKeys[ns] = k;
+					newInfo[ns] = oldInfo[i];
+					newStamps[ns] = 1;
 					copied++;
 				}
 			}
+			int ns = OpenTableBase.mix32(returnState) & newMask;
+			while (newStamps[ns] == 1) {
+				ns = (ns + 1) & newMask;
+			}
+			newKeys[ns] = returnState;
+			newInfo[ns] = wave << 1;
+			newStamps[ns] = 1;
 			keys = newKeys;
 			info = newInfo;
 			stamps = newStamps;
-			initMeta(newCap, true);
-			assigned = copied;
+			mask = newMask;
+			resizeAt = OpenTableBase.resizeThreshold(newCap, true);
+			assigned = copied + 1;
 			stamp = 1;
 		}
 
 		boolean record(int returnState, int wave) {
-			if (assigned >= resizeAt) {
-				rehash();
-			}
 			final int curStamp = stamp;
 			final int m = mask;
 			final int[] ks = keys;
 			final int[] sts = stamps;
-			int slot = mix32(returnState) & m;
+			int slot = OpenTableBase.mix32(returnState) & m;
 			while (sts[slot] == curStamp) {
 				if (ks[slot] == returnState) {
 					int curInfo = info[slot];
@@ -451,6 +485,10 @@ final class ClosureVisitedSet extends OpenTableBase {
 					return false;
 				}
 				slot = (slot + 1) & m;
+			}
+			if (assigned >= resizeAt) {
+				insertAndRehash(slot, returnState, wave);
+				return false;
 			}
 			ks[slot] = returnState;
 			info[slot] = wave << 1;
@@ -464,7 +502,7 @@ final class ClosureVisitedSet extends OpenTableBase {
 			final int m = mask;
 			final int[] ks = keys;
 			final int[] sts = stamps;
-			int slot = mix32(returnState) & m;
+			int slot = OpenTableBase.mix32(returnState) & m;
 			while (sts[slot] == curStamp) {
 				if (ks[slot] == returnState) {
 					return (info[slot] & 1) != 0;

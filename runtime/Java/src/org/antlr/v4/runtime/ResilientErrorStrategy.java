@@ -22,7 +22,7 @@ import java.util.Arrays;
  * {@link Parser} still constructs {@link DefaultErrorStrategy} by default, and
  * observable {@link DefaultErrorStrategy} recovery is unchanged.
  *
- * <p>Four targeted overrides address common recovery cascades:</p>
+ * <p>Six targeted overrides address common recovery cascades and diagnostics:</p>
  * <ol>
  *   <li><strong>Structural-anchor and unclosed-closer protection in
  *       {@link #singleTokenDeletion}:</strong> refuses to delete {@code LA(1)}
@@ -47,6 +47,14 @@ import java.util.Arrays;
  *       with {@code condenseExpectedRules = true}, collapses expected token sets
  *       that cover a rule's {@code FIRST} set into rule names via
  *       {@code ParserDiagnostics.formatExpectedSummary}.</li>
+ *   <li><strong>Continuation-token {@link #reportNoViableAlternative}
+ *       diagnostics ({@code @since 4.13.2.24}):</strong> appends expected
+ *       continuations computed from static {@code 0xFF} certificates or
+ *       predicate-filtered dead-end ATN configurations.</li>
+ *   <li><strong>ATN-inferred missing-separator diagnostics in {@link #sync}
+ *       and {@link #reportInputMismatch} ({@code @since 4.13.2.24}):</strong>
+ *       recognizes missing separators in greedy non-precedence {@code (SEP elem)*}
+ *       loops and emits {@code "missing <SEP> before <tok>"}.</li>
  * </ol>
  *
  * <p><strong>Residual limitations:</strong> This strategy is not a port of the
@@ -65,6 +73,8 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	private StructuralTokens cachedStructTokens;
 	private Vocabulary cachedVocab;
 	private int cachedMaxTok = -1;
+	/** Token stream index recorded when {@link #nextTokensContext} latched during {@link #sync}. */
+	private int nextTokensInputIndex = -1;
 
 	/** Creates a {@code ResilientErrorStrategy} with standard token-level expected formatting. */
 	public ResilientErrorStrategy() {
@@ -185,7 +195,103 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	@Override
+	public void reset(Parser recognizer) {
+		super.reset(recognizer);
+		nextTokensInputIndex = -1;
+	}
+
+	@Override
+	protected void endErrorCondition(Parser recognizer) {
+		super.endErrorCondition(recognizer);
+		nextTokensInputIndex = -1;
+	}
+
+	@Override
+	public void sync(Parser recognizer) throws RecognitionException {
+		int missingSep = findMissingSeparatorOnSync(recognizer);
+		if (missingSep != Token.INVALID_TYPE) {
+			reportMissingSeparatorAndSync(recognizer, missingSep);
+			return;
+		}
+		boolean hadNextTokens = nextTokensContext != null;
+		super.sync(recognizer);
+		if (nextTokensContext == null) {
+			nextTokensInputIndex = -1;
+		}
+		else if (!hadNextTokens) {
+			TokenStream in = recognizer.getInputStream();
+			nextTokensInputIndex = in != null ? in.index() : -1;
+		}
+	}
+
+	private int findMissingSeparatorOnSync(@NotNull Parser recognizer) {
+		if (inErrorRecoveryMode(recognizer)) {
+			return Token.INVALID_TYPE;
+		}
+		ATN atn = recognizer.getInterpreter().atn;
+		int state = recognizer.getState();
+		if (state < 0 || state >= atn.states.size()) {
+			return Token.INVALID_TYPE;
+		}
+		ATNState s = atn.states.get(state);
+		if (s == null || s.getStateType() != ATNState.STAR_LOOP_BACK) {
+			return Token.INVALID_TYPE;
+		}
+		int la = recognizer.getInputStream().LA(1);
+		IntervalSet next = atn.nextTokens(s);
+		if (next.contains(la) || next.contains(Token.EPSILON)) {
+			return Token.INVALID_TYPE;
+		}
+		return ParserDiagnostics.detectMissingSeparator(recognizer, s);
+	}
+
+	private void reportMissingSeparatorAndSync(@NotNull Parser recognizer, int sepTokenType) {
+		beginErrorCondition(recognizer);
+		Token t = recognizer.getCurrentToken();
+		String msg = "missing " + recognizer.getVocabulary().getDisplayName(sepTokenType)
+			+ " before " + getTokenErrorDisplay(t);
+		recognizer.notifyErrorListeners(t, msg, null);
+		IntervalSet expecting = recognizer.getExpectedTokens();
+		IntervalSet whatFollowsLoopIterationOrRule = expecting.or(getErrorRecoverySet(recognizer));
+		consumeUntil(recognizer, whatFollowsLoopIterationOrRule);
+	}
+
+	@Override
+	protected void reportNoViableAlternative(@NotNull Parser recognizer, @NotNull NoViableAltException e) {
+		TokenStream tokens = recognizer.getInputStream();
+		String input;
+		if (tokens != null) {
+			if (e.getStartToken().getType() == Token.EOF) {
+				input = "<EOF>";
+			}
+			else {
+				input = tokens.getText(e.getStartToken(), e.getOffendingToken());
+			}
+		}
+		else {
+			input = "<unknown input>";
+		}
+		StringBuilder msg = new StringBuilder();
+		msg.append("no viable alternative at input ").append(escapeWSAndQuote(input));
+		IntervalSet expected = ParserDiagnostics.getExpectedContinuationTokens(e);
+		if (expected != null && !expected.isNil()) {
+			String formatted = condenseExpectedRules
+				? ParserDiagnostics.formatExpectedSummary(recognizer, expected)
+				: expected.toString(recognizer.getVocabulary());
+			msg.append(" expecting ").append(formatted);
+		}
+		notifyErrorListeners(recognizer, msg.toString(), e);
+	}
+
+	@Override
 	protected void reportInputMismatch(@NotNull Parser recognizer, @NotNull InputMismatchException e) {
+		int missingSep = detectMissingSeparatorForMismatch(recognizer, e);
+		if (missingSep != Token.INVALID_TYPE) {
+			String msg = "missing " + recognizer.getVocabulary().getDisplayName(missingSep)
+				+ " before " + getTokenErrorDisplay(e.getOffendingToken(recognizer));
+			notifyErrorListeners(recognizer, msg, e);
+			return;
+		}
 		if (!condenseExpectedRules) {
 			super.reportInputMismatch(recognizer, e);
 			return;
@@ -194,6 +300,36 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		String msg = "mismatched input " + getTokenErrorDisplay(e.getOffendingToken(recognizer))
 			+ " expecting " + expected;
 		notifyErrorListeners(recognizer, msg, e);
+	}
+
+	private int detectMissingSeparatorForMismatch(@NotNull Parser recognizer, @NotNull InputMismatchException e) {
+		ATN atn = recognizer.getATN();
+		if (atn == null) {
+			return Token.INVALID_TYPE;
+		}
+		int stateNum = resolveMismatchState(recognizer, e);
+		if (stateNum < 0 || stateNum >= atn.states.size()) {
+			return Token.INVALID_TYPE;
+		}
+		ATNState s = atn.states.get(stateNum);
+		if (s == null || (s.getStateType() != ATNState.STAR_LOOP_ENTRY && s.getStateType() != ATNState.STAR_LOOP_BACK)) {
+			return Token.INVALID_TYPE;
+		}
+		return ParserDiagnostics.detectMissingSeparator(recognizer, s);
+	}
+
+	private int resolveMismatchState(@NotNull Parser recognizer, @NotNull InputMismatchException e) {
+		TokenStream input = recognizer.getInputStream();
+		if (nextTokensContext != null && nextTokensState != ATNState.INVALID_STATE_NUMBER) {
+			if (input != null && input.index() == nextTokensInputIndex) {
+				return nextTokensState;
+			}
+			// Stale nextTokensState (stream advanced since epsilon-sync): ignore it
+			// even though DefaultErrorStrategy.recoverInline copied it into e.getOffendingState().
+			return recognizer.getState();
+		}
+		int offending = e.getOffendingState();
+		return offending != ATNState.INVALID_STATE_NUMBER ? offending : recognizer.getState();
 	}
 
 	@Override

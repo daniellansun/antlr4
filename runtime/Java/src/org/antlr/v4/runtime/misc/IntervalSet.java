@@ -711,6 +711,38 @@ public class IntervalSet implements IntSet {
 		return n;
 	}
 
+	/**
+	 * Returns the {@code i}-th element in ascending sorted order across all
+	 * intervals in this set in {@code O(numIntervals)} time, or {@code -1} if
+	 * {@code i < 0} or {@code i >= size()}.
+	 *
+	 * <p>Callers that need to distinguish an out-of-range return value
+	 * ({@code -1}) from {@link Token#EOF} ({@code -1}) must bounds-check
+	 * {@code i} against {@link #size()} first.</p>
+	 *
+	 * @param i zero-based element index
+	 * @return the {@code i}-th element, or {@code -1} if out of range
+	 * @since 4.13.2.24
+	 */
+	public int get(int i) {
+		if (i < 0 || intervals == null) {
+			return -1;
+		}
+		long offset = i;
+		for (int idx = 0, n = intervals.size(); idx < n; idx++) {
+			Interval interval = intervals.get(idx);
+			long span = (long) interval.b - (long) interval.a + 1L;
+			if (span <= 0L) {
+				continue;
+			}
+			if (offset < span) {
+				return (int) ((long) interval.a + offset);
+			}
+			offset -= span;
+		}
+		return -1;
+	}
+
 	public IntegerList toIntegerList() {
 		IntegerList values = new IntegerList(size());
 		for (int i = 0, n = intervals.size(); i < n; i++) {

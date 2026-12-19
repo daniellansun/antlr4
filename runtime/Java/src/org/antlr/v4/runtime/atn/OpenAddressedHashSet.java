@@ -92,6 +92,7 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		if (newCap == oldCap) {
 			oldKeys[slot] = e;
 			assigned++;
+			resizeAt = oldCap - 1;
 			return;
 		}
 		final int newMask = newCap - 1;
@@ -176,7 +177,8 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 
 	@Override
 	public void clear() {
-		if (assigned == 0 && !hasNull) {
+		if (assigned == 0) {
+			hasNull = false;
 			if (usedSlots != null) {
 				usedCount = 0;
 			}

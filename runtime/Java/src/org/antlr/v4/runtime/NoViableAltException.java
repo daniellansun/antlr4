@@ -102,4 +102,18 @@ public class NoViableAltException extends RecognitionException {
 		return staticExpectedTokens;
 	}
 
+	/**
+	 * Computes the expected continuation token types at the point where this
+	 * exception was raised, combining static reject certificates, predicate-filtered
+	 * {@link #getDeadEndConfigs()}, and context-aware {@link org.antlr.v4.runtime.atn.LL1Analyzer}
+	 * follow sets.
+	 *
+	 * @return the expected continuation token set, or {@code null} if unavailable
+	 * @since 4.13.2.24
+	 */
+	@Nullable
+	public IntervalSet getExpectedContinuationTokens() {
+		return ParserDiagnostics.getExpectedContinuationTokens(this);
+	}
+
 }

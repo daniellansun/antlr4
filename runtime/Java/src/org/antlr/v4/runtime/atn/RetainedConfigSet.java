@@ -84,6 +84,23 @@ final class RetainedConfigSet {
 	}
 
 	/**
+	 * Drops config-graph references and discards the backing {@link ATNConfigSet}
+	 * when its retained capacity exceeds {@code maxCapacity}, preventing pooled
+	 * scratch buffers from pinning peak allocations indefinitely.
+	 */
+	void releaseAndTrim(int maxCapacity) {
+		ATNConfigSet set = buffer;
+		if (set != null) {
+			if (set.isOversized(maxCapacity)) {
+				buffer = null;
+			}
+			else {
+				set.clear();
+			}
+		}
+	}
+
+	/**
 	 * Underlying buffer after first {@link #obtain(int)}, else {@code null}.
 	 * Same-package tests may observe identity and emptiness.
 	 */

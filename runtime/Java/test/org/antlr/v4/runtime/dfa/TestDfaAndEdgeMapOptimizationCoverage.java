@@ -368,14 +368,14 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 		sealTest.setTarget('x', other);
 		assertFalse(sealTest.isAsciiSelfComplete());
 
-		// Repeat with staticHi != 0 and '\n' -> sealTest (self edge NOT in static masks!)
+		// Repeat with staticHi != 0 and '\r' -> sealTest2 (self edge NOT in static masks!)
 		DFAState sealTest2 = newLexerState();
 		sealTest2.setAcceptState(new AcceptStateInfo(1, null));
-		sealTest2.setTarget('\n', sealTest2);
+		sealTest2.setTarget('\r', sealTest2);
 		sealTest2.initStaticAsciiSelfLoop(0L, aBit, true);
 		assertTrue(sealTest2.isAsciiSelfComplete());
-		// Repeat setTarget('\n', sealTest2): hits L697 target == this && staticBit == 0 -> returns false -> unseals with staticHi != 0!
-		sealTest2.setTarget('\n', sealTest2);
+		// Repeat setTarget('\r', sealTest2): hits target == this && staticBit == 0 -> returns false -> unseals with staticHi != 0!
+		sealTest2.setTarget('\r', sealTest2);
 		assertFalse(sealTest2.isAsciiSelfComplete());
 
 		// Sealed state with ERROR edge repeated (L697 target == ERROR) and self-edge removed via ERROR (L783 newLo==0 && newHi==0 && newSealed==true!)

@@ -92,7 +92,7 @@ public class TokenVocabParser {
 											  lineNum);
 						tokenType = Token.INVALID_TOKEN_TYPE;
 					}
-					tool.log("grammar", "import "+tokenID+"="+tokenType);
+					if (tool.log) tool.log("grammar", "import "+tokenID+"="+tokenType);
 					tokens.put(tokenID, tokenType);
 					maxTokenType = Math.max(maxTokenType,tokenType);
 				}

@@ -8,6 +8,8 @@ package org.antlr.v4.codegen;
 
 import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.model.OutputModelObject;
+import org.antlr.v4.codegen.target.JavaTarget;
+import org.antlr.v4.codegen.target.JavaTargetProvider;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -20,10 +22,16 @@ import org.stringtemplate.v4.STWriter;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.ServiceConfigurationError;
+import java.util.ServiceLoader;
+import java.util.WeakHashMap;
 
 /** General controller for code gen.  Can instantiate sub generator(s).
  */
@@ -75,8 +83,52 @@ public class CodeGenerator {
 		return target.getTemplates();
 	}
 
+	private static final int MAX_CONSECUTIVE_SPI_ERRORS = 64;
+	/**
+	 * Weakly caches discovered {@link TargetProvider} implementation classes
+	 * per {@link ClassLoader}. Values hold {@link WeakReference}s to break the
+	 * strong {@code Entry.value -> TargetProvider -> Class -> ClassLoader}
+	 * cycle that would otherwise pin custom classloaders in Metaspace.
+	 */
+	private static final Map<ClassLoader, Map<String, WeakReference<Class<? extends TargetProvider>>>> TARGET_PROVIDER_CACHE =
+		new WeakHashMap<ClassLoader, Map<String, WeakReference<Class<? extends TargetProvider>>>>();
+
 	protected void loadLanguageTarget(String language) {
-		String targetName = "org.antlr.v4.codegen.target."+language+"Target";
+		String targetName = "org.antlr.v4.codegen.target." + language + "Target";
+		Class<? extends TargetProvider> providerClass = resolveTargetProviderClass(language);
+		if (providerClass != null) {
+			if (providerClass == JavaTargetProvider.class) {
+				target = new JavaTarget(this);
+				return;
+			}
+			if (instantiateTargetFromProvider(providerClass, targetName)) {
+				return;
+			}
+		}
+		else if (DEFAULT_LANGUAGE.equals(language)) {
+			target = new JavaTarget(this);
+			return;
+		}
+		loadLanguageTargetReflectively(targetName);
+	}
+
+	private boolean instantiateTargetFromProvider(Class<? extends TargetProvider> providerClass, String targetName) {
+		try {
+			TargetProvider provider = providerClass.getDeclaredConstructor().newInstance();
+			Target created = provider.createTarget(this);
+			if (created != null) {
+				target = created;
+				return true;
+			}
+			return false;
+		}
+		catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
+			tool.errMgr.toolError(ErrorType.CANNOT_CREATE_TARGET_GENERATOR, ex, targetName);
+			return true;
+		}
+	}
+
+	private void loadLanguageTargetReflectively(String targetName) {
 		try {
 			Class<? extends Target> c = Class.forName(targetName).asSubclass(Target.class);
 			Constructor<? extends Target> ctor = c.getConstructor(CodeGenerator.class);
@@ -87,6 +139,95 @@ public class CodeGenerator {
 			tool.errMgr.toolError(ErrorType.CANNOT_CREATE_TARGET_GENERATOR,
 						 cnfe,
 						 targetName);
+		}
+	}
+
+	@Nullable
+	private static Class<? extends TargetProvider> resolveTargetProviderClass(String language) {
+		ClassLoader cl = Thread.currentThread().getContextClassLoader();
+		if (cl == null) {
+			cl = CodeGenerator.class.getClassLoader();
+		}
+		Map<String, WeakReference<Class<? extends TargetProvider>>> providers = getTargetProviders(cl);
+		WeakReference<Class<? extends TargetProvider>> ref = providers.get(language);
+		if (ref == null) {
+			return null;
+		}
+		Class<? extends TargetProvider> providerClass = ref.get();
+		if (providerClass != null) {
+			return providerClass;
+		}
+		// WeakReference cleared concurrently (unreachable under normal ClassLoader liveness): rediscover once.
+		Map<String, WeakReference<Class<? extends TargetProvider>>> refreshed = discoverTargetProviders(cl);
+		if (cl != null) {
+			synchronized (TARGET_PROVIDER_CACHE) {
+				TARGET_PROVIDER_CACHE.put(cl, refreshed);
+			}
+		}
+		WeakReference<Class<? extends TargetProvider>> refreshedRef = refreshed.get(language);
+		return refreshedRef != null ? refreshedRef.get() : null;
+	}
+
+	private static Map<String, WeakReference<Class<? extends TargetProvider>>> getTargetProviders(@Nullable ClassLoader cl) {
+		if (cl == null) {
+			return discoverTargetProviders(null);
+		}
+		synchronized (TARGET_PROVIDER_CACHE) {
+			Map<String, WeakReference<Class<? extends TargetProvider>>> cached = TARGET_PROVIDER_CACHE.get(cl);
+			if (cached != null) {
+				return cached;
+			}
+		}
+		Map<String, WeakReference<Class<? extends TargetProvider>>> discovered = discoverTargetProviders(cl);
+		synchronized (TARGET_PROVIDER_CACHE) {
+			Map<String, WeakReference<Class<? extends TargetProvider>>> existing = TARGET_PROVIDER_CACHE.get(cl);
+			if (existing != null) {
+				return existing;
+			}
+			TARGET_PROVIDER_CACHE.put(cl, discovered);
+			return discovered;
+		}
+	}
+
+	private static Map<String, WeakReference<Class<? extends TargetProvider>>> discoverTargetProviders(@Nullable ClassLoader cl) {
+		Map<String, WeakReference<Class<? extends TargetProvider>>> providers =
+			new LinkedHashMap<String, WeakReference<Class<? extends TargetProvider>>>();
+		ServiceLoader<TargetProvider> loader = cl != null
+			? ServiceLoader.load(TargetProvider.class, cl)
+			: ServiceLoader.load(TargetProvider.class);
+		Iterator<TargetProvider> it = loader.iterator();
+		int consecutiveErrors = 0;
+		while (consecutiveErrors < MAX_CONSECUTIVE_SPI_ERRORS) {
+			try {
+				if (!it.hasNext()) {
+					break;
+				}
+				TargetProvider provider = it.next();
+				consecutiveErrors = 0;
+				registerProvider(providers, provider);
+			}
+			catch (ServiceConfigurationError | LinkageError | RuntimeException ignored) {
+				consecutiveErrors++;
+			}
+		}
+		return providers.isEmpty()
+			? Collections.<String, WeakReference<Class<? extends TargetProvider>>>emptyMap()
+			: Collections.unmodifiableMap(providers);
+	}
+
+	private static void registerProvider(Map<String, WeakReference<Class<? extends TargetProvider>>> providers,
+										 @Nullable TargetProvider provider) {
+		if (provider == null) {
+			return;
+		}
+		String lang = provider.getLanguage();
+		if (lang == null) {
+			return;
+		}
+		WeakReference<Class<? extends TargetProvider>> existingRef = providers.get(lang);
+		Class<? extends TargetProvider> existing = existingRef != null ? existingRef.get() : null;
+		if (existing == null || existing == JavaTargetProvider.class) {
+			providers.put(lang, new WeakReference<Class<? extends TargetProvider>>(provider.getClass()));
 		}
 	}
 

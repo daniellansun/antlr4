@@ -448,7 +448,7 @@ public class TestATNDeserializerCoverage {
 	}
 
 	@Test
-	public void skipsReturnEdgeFromPlainRuleIntoLeftFactoredCaller() {
+	public void preservesReturnEdgeFromPlainRuleIntoLeftFactoredCaller() {
 		ATN atn = ATNTestHelpers.buildParserRuleCall();
 		List<String> names = Arrays.asList("s" + ATNSimulator.RULE_VARIANT_DELIMITER + "lf", "t");
 		ATNDeserializationOptions opts = new ATNDeserializationOptions();
@@ -457,9 +457,9 @@ public class TestATNDeserializerCoverage {
 		ATN restored = new ATNDeserializer(opts).deserialize(serialize(atn, names));
 		assertTrue(restored.ruleToStartState[0].leftFactored);
 		assertFalse(restored.ruleToStartState[1].leftFactored);
-		// The only call is from the left-factored caller into a plain rule, so the
-		// derived return edge is omitted.
-		assertEquals(0, restored.ruleToStopState[1].getNumberOfTransitions());
+		// E2.4: derived return edges into left-factored callers must be preserved
+		// so FOLLOW/LL closure matches ParserATNFactory.addRuleFollowLinks().
+		assertEquals(1, restored.ruleToStopState[1].getNumberOfTransitions());
 	}
 
 	@Test

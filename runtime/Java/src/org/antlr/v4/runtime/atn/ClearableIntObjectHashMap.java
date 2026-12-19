@@ -6,25 +6,32 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.misc.NotNull;
+
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Package-private pure-Java {@code int -> V} open-addressed map extending
  * {@link OpenTableBase} at 0.75 load factor with O(1) empty {@link #clear()},
  * O(k) sparse clear, and dense-clear shrinking.
  *
+ * <p>Uses {@code values[slot] == null} as the empty-slot sentinel (null values
+ * are rejected via {@link Objects#requireNonNull}), allowing key {@code 0} to
+ * live directly in the table with zero special-case branches, shrinking the
+ * instance to 40 B, keeping {@link #indexReplace} within HotSpot's 35-byte
+ * {@code MaxInlineSize}, and halving dense {@link #clear()} work.</p>
+ *
  * <p>Eliminates HPPC global atomic {@code iterationSeed} contention on parallel
  * precedence-filtering paths while keeping hot {@code get}/{@code put}
  * monomorphic. Never exposed in any {@code public} or {@code protected} API.</p>
  *
- * @param <VType> value type
+ * @param <VType> non-null value type
  */
 final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 
 	private int[] keys;
 	private Object[] values;
-	private boolean hasEmptyKey;
-	private Object emptyValue;
 
 	ClearableIntObjectHashMap() {
 		this(MIN_CAPACITY);
@@ -43,8 +50,6 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 		this.mask = src.mask;
 		this.resizeAt = src.resizeAt;
 		this.assigned = src.assigned;
-		this.hasEmptyKey = src.hasEmptyKey;
-		this.emptyValue = src.emptyValue;
 		this.usedSlots = null;
 		this.usedCount = -1;
 	}
@@ -53,24 +58,25 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 		return new ClearableIntObjectHashMap<>(this);
 	}
 
+	int capacity() {
+		return keys.length;
+	}
+
 	int size() {
-		return assigned + (hasEmptyKey ? 1 : 0);
+		return assigned;
 	}
 
 	boolean isEmpty() {
-		return assigned == 0 && !hasEmptyKey;
+		return assigned == 0;
 	}
 
 	int indexOf(int key) {
 		final int[] k = this.keys;
-		if (key == 0) {
-			return hasEmptyKey ? k.length : ~k.length;
-		}
+		final Object[] v = this.values;
 		final int m = this.mask;
 		int slot = mix32(key) & m;
-		int existing;
-		while ((existing = k[slot]) != 0) {
-			if (existing == key) {
+		while (v[slot] != null) {
+			if (k[slot] == key) {
 				return slot;
 			}
 			slot = (slot + 1) & m;
@@ -80,28 +86,20 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 
 	@SuppressWarnings("unchecked")
 	VType indexGet(int index) {
-		return (VType) (index == keys.length ? emptyValue : values[index]);
+		return (VType) values[index];
 	}
 
 	@SuppressWarnings("unchecked")
-	VType indexReplace(int index, VType newValue) {
-		if (index == keys.length) {
-			VType prev = (VType) emptyValue;
-			emptyValue = newValue;
-			return prev;
-		}
-		VType prev = (VType) values[index];
-		values[index] = newValue;
+	VType indexReplace(int index, @NotNull VType newValue) {
+		Object[] v = this.values;
+		VType prev = (VType) v[index];
+		v[index] = Objects.requireNonNull(newValue);
 		return prev;
 	}
 
-	void indexInsert(int index, int key, VType value) {
+	void indexInsert(int index, int key, @NotNull VType value) {
+		Objects.requireNonNull(value);
 		final int slot = ~index;
-		if (key == 0) {
-			hasEmptyKey = true;
-			emptyValue = value;
-			return;
-		}
 		if (assigned >= resizeAt) {
 			disableTracking();
 			insertAndRehash(slot, key, value);
@@ -113,7 +111,6 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 		recordUsedSlot(slot);
 	}
 
-	@SuppressWarnings("unchecked")
 	VType get(int key) {
 		int idx = indexOf(key);
 		return idx >= 0 ? indexGet(idx) : null;
@@ -123,7 +120,7 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 		return indexOf(key) >= 0;
 	}
 
-	VType put(int key, VType value) {
+	VType put(int key, @NotNull VType value) {
 		int idx = indexOf(key);
 		if (idx >= 0) {
 			return indexReplace(idx, value);
@@ -139,14 +136,8 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 
 	@SuppressWarnings("unchecked")
 	VType indexRemove(int index) {
-		final int[] k = this.keys;
-		if (index == k.length) {
-			VType prev = (VType) emptyValue;
-			hasEmptyKey = false;
-			emptyValue = null;
-			return prev;
-		}
 		disableTracking();
+		final int[] k = this.keys;
 		final Object[] v = this.values;
 		final int m = this.mask;
 		VType prev = (VType) v[index];
@@ -154,18 +145,18 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 		int slot = index;
 		while (true) {
 			slot = (slot + 1) & m;
-			int nextKey = k[slot];
-			if (nextKey == 0) {
+			Object nextVal = v[slot];
+			if (nextVal == null) {
 				break;
 			}
+			int nextKey = k[slot];
 			int ideal = mix32(nextKey) & m;
 			if (((slot - ideal) & m) >= ((slot - gap) & m)) {
 				k[gap] = nextKey;
-				v[gap] = v[slot];
+				v[gap] = nextVal;
 				gap = slot;
 			}
 		}
-		k[gap] = 0;
 		v[gap] = null;
 		assigned--;
 		return prev;
@@ -180,24 +171,26 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 			oldKeys[slot] = key;
 			oldValues[slot] = value;
 			assigned++;
+			resizeAt = oldCap - 1;
 			return;
 		}
 		final int newMask = newCap - 1;
 		final int[] newKeys = new int[newCap];
 		final Object[] newValues = new Object[newCap];
 		for (int i = 0; i < oldCap; i++) {
-			int existing = oldKeys[i];
-			if (existing != 0) {
-				int ns = mix32(existing) & newMask;
-				while (newKeys[ns] != 0) {
+			Object existingVal = oldValues[i];
+			if (existingVal != null) {
+				int existingKey = oldKeys[i];
+				int ns = mix32(existingKey) & newMask;
+				while (newValues[ns] != null) {
 					ns = (ns + 1) & newMask;
 				}
-				newKeys[ns] = existing;
-				newValues[ns] = oldValues[i];
+				newKeys[ns] = existingKey;
+				newValues[ns] = existingVal;
 			}
 		}
 		int ns = mix32(key) & newMask;
-		while (newKeys[ns] != 0) {
+		while (newValues[ns] != null) {
 			ns = (ns + 1) & newMask;
 		}
 		newKeys[ns] = key;
@@ -209,23 +202,18 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 	}
 
 	void clear() {
-		if (assigned == 0 && !hasEmptyKey) {
+		if (assigned == 0) {
 			if (usedSlots != null) {
 				usedCount = 0;
 			}
 			return;
 		}
-		hasEmptyKey = false;
-		emptyValue = null;
-		final int[] k = this.keys;
 		final Object[] v = this.values;
-		final int cap = k.length;
+		final int cap = v.length;
 		if (canSparseClear(cap)) {
 			final int[] slots = usedSlots;
 			for (int i = 0, n = usedCount; i < n; i++) {
-				int s = slots[i];
-				k[s] = 0;
-				v[s] = null;
+				v[slots[i]] = null;
 			}
 			assigned = 0;
 			usedCount = 0;
@@ -239,7 +227,6 @@ final class ClearableIntObjectHashMap<VType> extends OpenTableBase {
 			assigned = 0;
 			return;
 		}
-		Arrays.fill(k, 0);
 		Arrays.fill(v, null);
 		finishDenseClear(cap, MIN_TRACK_TABLE_LEN, DEFAULT_SPARSE_TRACK);
 	}

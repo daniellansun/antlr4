@@ -18,9 +18,9 @@ import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.LinkedList;
+import java.util.Deque;
 import java.util.List;
 
 public class GrammarAST extends CommonTree {
@@ -74,14 +74,18 @@ public class GrammarAST extends CommonTree {
 
 	public List<GrammarAST> getNodesWithType(IntervalSet types) {
 		List<GrammarAST> nodes = new ArrayList<GrammarAST>();
-		List<GrammarAST> work = new LinkedList<GrammarAST>();
+		Deque<GrammarAST> work = new ArrayDeque<GrammarAST>();
 		work.add(this);
-		GrammarAST t;
 		while ( !work.isEmpty() ) {
-			t = work.remove(0);
+			GrammarAST t = work.poll();
 			if ( types==null || types.contains(t.getType()) ) nodes.add(t);
 			if ( t.children!=null ) {
-				work.addAll(Arrays.asList(t.getChildrenAsArray()));
+				for (int i = 0, n = t.children.size(); i < n; i++) {
+					GrammarAST child = (GrammarAST) t.children.get(i);
+					if (child != null) {
+						work.add(child);
+					}
+				}
 			}
 		}
 		return nodes;

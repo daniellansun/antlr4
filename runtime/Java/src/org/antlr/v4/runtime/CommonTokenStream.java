@@ -281,14 +281,12 @@ public class CommonTokenStream extends BufferedTokenStream {
 				}
 			}
 			else {
-				while (j < sz) {
-					if (list.channelAtFast(j) == ch || list.typeAtFast(j) == EOF) {
-						p = j;
-						cachedLTMinus1 = current;
-						cachedLT1 = list.getFast(j);
-						return;
-					}
-					j++;
+				int found = list.scanPackedOnChannel(j, sz, ch);
+				if (found >= 0) {
+					p = found;
+					cachedLTMinus1 = current;
+					cachedLT1 = list.getFast(found);
+					return;
 				}
 			}
 		}
@@ -308,13 +306,49 @@ public class CommonTokenStream extends BufferedTokenStream {
 	Token fetchNextOnChannelFrontier(@NotNull TokenList list) {
 		Lexer lex = fastPackedLexer;
 		if (lex != null && lex.isDirectPackedTokenEligible()) {
-			Token t = CodePointLexerRunner.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
+			Token t = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
 			if (t.getType() == EOF) {
 				fetchedEOF = true;
 			}
 			return t;
 		}
 		return TokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
+	}
+
+	long fetchNextOnChannelFrontierIndexAndType(@NotNull TokenList list, int afterIndex) {
+		Lexer lex = fastPackedLexer;
+		if (list.packedMode && lex != null && lex.isDirectPackedTokenEligible()) {
+			return fetchPackedFrontierIndexAndType(lex, list, afterIndex);
+		}
+		Token t = fetchNextOnChannelFrontier(list);
+		int lastIdx = list.size - 1;
+		if (lastIdx <= afterIndex) {
+			return -1L;
+		}
+		long packed = TokenList.packMaterializedToken(t, lastIdx);
+		return packed >= 0L ? packed : -1L;
+	}
+
+	private long fetchPackedFrontierIndexAndType(@NotNull Lexer lex, @NotNull TokenList list, int afterIndex) {
+		while (true) {
+			if (!lex.isDirectPackedTokenEligible()) {
+				Token t = TokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
+				int lastIdx = list.size - 1;
+				long packed = lastIdx > afterIndex ? TokenList.packMaterializedToken(t, lastIdx) : -2L;
+				return packed >= 0L ? packed : -1L;
+			}
+			int type = CodePointTokenBatcher.appendPackedNextToken(lex, list, discardOffChannelTokens, channel);
+			int lastIdx = list.size - 1;
+			if (type == EOF) {
+				fetchedEOF = true;
+			}
+			if (type == EOF || discardOffChannelTokens || list.channelAtFast(lastIdx) == channel) {
+				if (lastIdx <= afterIndex) {
+					return -1L;
+				}
+				return TokenStreamCursor.packSlotIfValid(list, lastIdx);
+			}
+		}
 	}
 
 	@Override
@@ -414,6 +448,80 @@ public class CommonTokenStream extends BufferedTokenStream {
 			return list.getFast(next);
 		}
 		return TokenStreamCursor.nextOnChannelSlow(this, afterIndex);
+	}
+
+	/**
+	 * Non-allocating lookahead variant of {@link #nextOnChannel(int)} returning
+	 * {@code (((long) nextIdx) << 32) | (type & 0xFFFFFFFFL)} ({@code >= 0L})
+	 * without materializing packed {@link CommonToken} instances or mutating
+	 * {@link #p}, {@link #cachedLT1}, or {@link #cachedLTMinus1}.
+	 *
+	 * <p>Returns {@code -1L} when fallback to standard {@link TokenStream}
+	 * navigation is required (custom subclasses, replaced backing list,
+	 * {@code afterIndex < -1}, {@code afterIndex == Integer.MAX_VALUE},
+	 * non-{@link CommonToken} or index-mismatched materialized tokens, or
+	 * {@code nextIdx <= afterIndex} at EOF). Callers must check
+	 * {@code packed < 0L} before unpacking.</p>
+	 *
+	 * @param afterIndex raw token buffer index ({@code >= -1})
+	 * @return packed {@code (nextIdx, type)} ({@code >= 0L}), or {@code -1L} for fallback
+	 * @since 4.13.2.24
+	 */
+	public long nextOnChannelIndexAndType(int afterIndex) {
+		if (!isBaseStream || tokens != fastTokens || afterIndex < -1 || afterIndex == Integer.MAX_VALUE) {
+			return -1L;
+		}
+		final TokenList list = fastTokens;
+		final int next = afterIndex + 1;
+		final int sz = list.size;
+		if (next < sz) {
+			if (!list.packedMode) {
+				long hit = nextOnChannelObjectSlot(list, next);
+				if (hit >= 0L) {
+					return hit;
+				}
+				if (hit == -2L) {
+					return -1L;
+				}
+				return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, next + 1);
+			}
+			long hit = list.scanPackedOnChannelIndexAndType(next, sz, channel);
+			if (hit >= 0L) {
+				return hit;
+			}
+			if (hit == -2L) {
+				return -1L;
+			}
+			return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, sz);
+		}
+		if (next == sz && !fetchedEOF) {
+			return fetchNextOnChannelFrontierIndexAndType(list, afterIndex);
+		}
+		return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, next);
+	}
+
+	/**
+	 * Inspects a single object-mode slot {@code next}: returns packed
+	 * {@code >= 0L} on an on-channel/EOF {@link CommonToken} match, {@code -2L}
+	 * if fallback is required (null, custom token, or mismatched index), or
+	 * {@code -1L} if the slot is off-channel and scanning should continue at
+	 * {@code next + 1}.
+	 */
+	private long nextOnChannelObjectSlot(@NotNull TokenList list, int next) {
+		Token t = list.getObjectFast(next);
+		if (t == null) {
+			return -2L;
+		}
+		if (t.getClass() == CommonToken.class) {
+			CommonToken ct = (CommonToken) t;
+			if (ct.channel == channel || ct.type == EOF) {
+				return ct.index == next
+					? ((((long) next) << 32) | (ct.type & 0xFFFFFFFFL))
+					: -2L;
+			}
+			return -1L;
+		}
+		return (t.getChannel() == channel || t.getType() == EOF) ? -2L : -1L;
 	}
 
 	/** Count EOF just once. */

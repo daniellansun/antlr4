@@ -7,14 +7,28 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNConfig;
+import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.atn.ATNDeserializationOptions;
 import org.antlr.v4.runtime.atn.ATNDeserializer;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNStaticSummary;
+import org.antlr.v4.runtime.atn.AtomTransition;
+import org.antlr.v4.runtime.atn.BlockEndState;
+import org.antlr.v4.runtime.atn.BlockStartState;
+import org.antlr.v4.runtime.atn.EpsilonTransition;
+import org.antlr.v4.runtime.atn.LL1Analyzer;
 import org.antlr.v4.runtime.atn.ParseInfo;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
+import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.atn.PredictionContextCache;
 import org.antlr.v4.runtime.atn.ProfilingATNSimulator;
+import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.SemanticContext;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
+import org.antlr.v4.runtime.atn.StarLoopbackState;
+import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
@@ -26,7 +40,10 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.pattern.ParseTreePattern;
 import org.antlr.v4.runtime.tree.pattern.ParseTreePatternMatcher;
 
+import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -386,15 +403,19 @@ final class ParserDiagnostics {
 	}
 
 	static void dumpDFA(@NotNull Parser parser) {
+		dumpDFA(parser, System.out);
+	}
+
+	static void dumpDFA(@NotNull Parser parser, @NotNull PrintStream out) {
 		boolean seenOne = false;
 		for (int d = 0; d < parser._interp.atn.decisionToDFA.length; d++) {
 			DFA dfa = parser._interp.atn.decisionToDFA[d];
 			if (!dfa.isEmpty()) {
 				if (seenOne) {
-					System.out.println();
+					out.println();
 				}
-				System.out.println("Decision " + dfa.decision + ":");
-				System.out.print(dfa.toString(parser.getVocabulary(), parser.getRuleNames()));
+				out.println("Decision " + dfa.decision + ":");
+				out.print(dfa.toString(parser.getVocabulary(), parser.getRuleNames()));
 				seenOne = true;
 			}
 		}
@@ -440,5 +461,296 @@ final class ParserDiagnostics {
 
 	static boolean isTrace(@NotNull Parser parser) {
 		return parser._tracer != null;
+	}
+
+	/**
+	 * Computes expected continuation token types for a {@link NoViableAltException}
+	 * without adding any happy-path cost: uses static {@code 0xFF} certificates
+	 * directly when present, else collects predicate-filtered continuations from
+	 * {@code deadEndConfigs} (with caller-context {@link LL1Analyzer#LOOK} on
+	 * epsilon-reaching or {@link RuleStopState} configs), falling back to
+	 * {@link RecognitionException#getExpectedTokens()}.
+	 */
+	@Nullable
+	static IntervalSet getExpectedContinuationTokens(@NotNull NoViableAltException e) {
+		IntervalSet staticExpected = e.getStaticExpectedTokens();
+		if (staticExpected != null && !staticExpected.isNil()) {
+			return staticExpected;
+		}
+		ATNConfigSet deadEnds = e.getDeadEndConfigs();
+		Recognizer<?, ?> recognizer = e.getRecognizer();
+		ATN atn = recognizer != null ? recognizer.getATN() : null;
+		if (deadEnds == null || deadEnds.isEmpty() || atn == null) {
+			return e.getExpectedTokens();
+		}
+		IntervalSet expected = collectDeadEndContinuations(e, deadEnds, recognizer, atn);
+		return expected.isNil() ? e.getExpectedTokens() : expected;
+	}
+
+	@NotNull
+	private static IntervalSet collectDeadEndContinuations(@NotNull NoViableAltException e,
+														   @NotNull ATNConfigSet deadEnds,
+														   @NotNull Recognizer<?, ?> recognizer,
+														   @NotNull ATN atn) {
+		IntervalSet expected = new IntervalSet();
+		ATNStaticSummary summary = atn.getStaticSummary();
+		RuleContext ruleCtx = e.getContext();
+		boolean appendOuter = !deadEnds.isOutermostConfigSet() && ruleCtx != null;
+		PredictionContext outerPredCtx = appendOuter ? PredictionContext.fromRuleContext(atn, ruleCtx) : null;
+		PredictionContextCache cache = appendOuter ? new PredictionContextCache() : null;
+		LL1Analyzer ll1 = null;
+		for (ATNConfig cfg : deadEnds) {
+			SemanticContext sem = cfg.getSemanticContext();
+			if (sem != SemanticContext.NONE && !sem.eval(recognizer, ruleCtx)) {
+				continue;
+			}
+			ATNState s = cfg.getState();
+			if (canUseSummaryNextTokens(summary, s)) {
+				expected.addAll(summary.getStateNextTokens(s.stateNumber));
+				continue;
+			}
+			if (ll1 == null) {
+				ll1 = new LL1Analyzer(atn);
+			}
+			PredictionContext effectiveCtx = resolveContinuationContext(cfg.getContext(), outerPredCtx, cache);
+			IntervalSet look = ll1.LOOK(s, null, effectiveCtx);
+			look.remove(Token.EPSILON);
+			expected.addAll(look);
+		}
+		return expected;
+	}
+
+	@NotNull
+	private static PredictionContext resolveContinuationContext(@NotNull PredictionContext cfgCtx,
+																@Nullable PredictionContext outerPredCtx,
+																@Nullable PredictionContextCache cache) {
+		if (outerPredCtx != null && cache != null && reachesEmptyLocal(cfgCtx)) {
+			return cfgCtx.appendContext(outerPredCtx, cache);
+		}
+		return cfgCtx;
+	}
+
+	/**
+	 * Iterative DAG-safe check returning {@code true} iff {@code root} is
+	 * {@link PredictionContext#EMPTY_LOCAL} or has an ancestor path ending in
+	 * {@link PredictionContext#EMPTY_LOCAL} (strictly excluding {@code EMPTY_FULL}).
+	 */
+	private static boolean reachesEmptyLocal(@NotNull PredictionContext root) {
+		if (root.isEmpty()) {
+			return PredictionContext.isEmptyLocal(root);
+		}
+		ArrayList<PredictionContext> stack = new ArrayList<>(8);
+		IdentityHashMap<PredictionContext, Boolean> seen = new IdentityHashMap<>();
+		stack.add(root);
+		seen.put(root, Boolean.TRUE);
+		while (!stack.isEmpty()) {
+			PredictionContext cur = stack.remove(stack.size() - 1);
+			if (PredictionContext.isEmptyLocal(cur)) {
+				return true;
+			}
+			for (int i = 0, n = cur.size(); i < n; i++) {
+				if (cur.getReturnState(i) == PredictionContext.EMPTY_LOCAL_STATE_KEY) {
+					return true;
+				}
+				PredictionContext parent = cur.getParent(i);
+				if (parent != null && seen.put(parent, Boolean.TRUE) == null) {
+					stack.add(parent);
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean canUseSummaryNextTokens(@Nullable ATNStaticSummary summary, @NotNull ATNState s) {
+		return summary != null
+			&& !(s instanceof RuleStopState)
+			&& s.stateNumber >= 0
+			&& s.stateNumber < summary.getStateCount()
+			&& !summary.stateReachesEpsilon(s.stateNumber);
+	}
+
+	/**
+	 * Extracts the source line containing {@code charIndex} without any
+	 * precomputed line table. Supports {@link CodePointCharStream} and
+	 * {@link ANTLRInputStream}; returns {@code null} on unsupported streams
+	 * (such as {@link UnbufferedCharStream}) or negative {@code charIndex}.
+	 */
+	@Nullable
+	static String getSourceLine(@Nullable CharStream input, int charIndex) {
+		if (input == null || charIndex < 0) {
+			return null;
+		}
+		int size = bufferedStreamSize(input);
+		if (size < 0) {
+			return null;
+		}
+		int lineStart = findLineStart(input, size, charIndex);
+		int lineEnd = findLineEnd(input, size, lineStart);
+		return extractLineText(input, lineStart, lineEnd);
+	}
+
+	/**
+	 * Formats the source line containing {@code charIndex} followed by a
+	 * {@code tabSize}-aware caret line pointing at {@code charIndex}.
+	 */
+	@Nullable
+	static String formatSourceCaret(@Nullable CharStream input, int charIndex, int tabSize) {
+		if (input == null || charIndex < 0) {
+			return null;
+		}
+		int size = bufferedStreamSize(input);
+		if (size < 0) {
+			return null;
+		}
+		int effectiveTab = tabSize > 0 ? tabSize : 4;
+		int lineStart = findLineStart(input, size, charIndex);
+		int lineEnd = findLineEnd(input, size, lineStart);
+		String line = extractLineText(input, lineStart, lineEnd);
+		int caretLimit = Math.min(charIndex, lineEnd);
+		int visualCol = 0;
+		for (int i = lineStart; i < caretLimit; i++) {
+			int cp = bufferedCodePointAt(input, i);
+			visualCol = cp == '\t' ? visualCol + (effectiveTab - (visualCol % effectiveTab)) : visualCol + 1;
+		}
+		StringBuilder sb = new StringBuilder(line.length() + visualCol + 2);
+		sb.append(line).append('\n');
+		for (int i = 0; i < visualCol; i++) {
+			sb.append(' ');
+		}
+		sb.append('^');
+		return sb.toString();
+	}
+
+	@SuppressWarnings("deprecation")
+	private static int bufferedStreamSize(@NotNull CharStream input) {
+		if (input instanceof CodePointCharStream) {
+			return input.size();
+		}
+		if (input instanceof ANTLRInputStream) {
+			return ((ANTLRInputStream) input).n;
+		}
+		return -1;
+	}
+
+	@SuppressWarnings("deprecation")
+	private static int bufferedCodePointAt(@NotNull CharStream input, int index) {
+		if (input instanceof CodePointCharStream) {
+			return ((CodePointCharStream) input).codePointAt(index);
+		}
+		return ((ANTLRInputStream) input).data[index];
+	}
+
+	private static int findLineStart(@NotNull CharStream input, int size, int charIndex) {
+		int startScan = Math.min(charIndex, size) - 1;
+		// When charIndex lands on '\n' of a '\r\n' pair, keep it on the preceding line.
+		if (charIndex < size && bufferedCodePointAt(input, charIndex) == '\n'
+			&& startScan >= 0 && bufferedCodePointAt(input, startScan) == '\r') {
+			startScan--;
+		}
+		int i = startScan;
+		while (i >= 0) {
+			int cp = bufferedCodePointAt(input, i);
+			if (cp == '\n' || cp == '\r') {
+				break;
+			}
+			i--;
+		}
+		return i + 1;
+	}
+
+	private static int findLineEnd(@NotNull CharStream input, int size, int lineStart) {
+		int j = lineStart;
+		while (j < size) {
+			int cp = bufferedCodePointAt(input, j);
+			if (cp == '\n' || cp == '\r') {
+				break;
+			}
+			j++;
+		}
+		return j;
+	}
+
+	@NotNull
+	private static String extractLineText(@NotNull CharStream input, int lineStart, int lineEnd) {
+		StringBuilder sb = new StringBuilder(lineEnd - lineStart);
+		for (int i = lineStart; i < lineEnd; i++) {
+			sb.appendCodePoint(bufferedCodePointAt(input, i));
+		}
+		return sb.toString();
+	}
+
+	/**
+	 * Cold ATN-inferred missing-separator detection for greedy, non-precedence
+	 * {@code (SEP elem)*} loops: inspects {@code state} (a
+	 * {@link StarLoopbackState} or {@link StarLoopEntryState}) to check if the
+	 * loop body starts with a deterministic {@link AtomTransition} separator
+	 * followed by a loop-body {@code FIRST} set containing {@code LA(1)}.
+	 *
+	 * @return the missing separator token type, or {@link Token#INVALID_TYPE}
+	 */
+	static int detectMissingSeparator(@NotNull Parser recognizer, @Nullable ATNState state) {
+		ATN atn = recognizer.getATN();
+		StarLoopEntryState entry = resolveGreedyLoopEntry(state);
+		if (atn == null || entry == null || entry.getNumberOfTransitions() == 0) {
+			return Token.INVALID_TYPE;
+		}
+		ATNState loopBody = entry.transition(0).target;
+		if (!(loopBody instanceof BlockStartState)) {
+			return Token.INVALID_TYPE;
+		}
+		BlockStartState blkStart = (BlockStartState) loopBody;
+		BlockEndState blkEnd = blkStart.endState;
+		if (blkEnd == null || blkStart.getNumberOfTransitions() != 1) {
+			return Token.INVALID_TYPE;
+		}
+		AtomTransition sep = findLeadingAtomSeparator(blkStart, blkEnd);
+		if (sep == null || sep.label == Token.EOF || sep.target == null) {
+			return Token.INVALID_TYPE;
+		}
+		TokenStream input = recognizer.getInputStream();
+		int la1 = input != null ? input.LA(1) : Token.EOF;
+		if (la1 == Token.EOF || la1 == sep.label) {
+			return Token.INVALID_TYPE;
+		}
+		IntervalSet bodyFirst = new LL1Analyzer(atn).LOOK(sep.target, blkEnd, PredictionContext.EMPTY_LOCAL);
+		bodyFirst.remove(Token.EPSILON);
+		return bodyFirst.contains(la1) ? sep.label : Token.INVALID_TYPE;
+	}
+
+	@Nullable
+	private static StarLoopEntryState resolveGreedyLoopEntry(@Nullable ATNState state) {
+		StarLoopEntryState entry = null;
+		if (state instanceof StarLoopbackState && state.getNumberOfTransitions() > 0) {
+			ATNState target = state.transition(0).target;
+			if (target instanceof StarLoopEntryState) {
+				entry = (StarLoopEntryState) target;
+			}
+		}
+		else if (state instanceof StarLoopEntryState) {
+			entry = (StarLoopEntryState) state;
+		}
+		return (entry != null && !entry.nonGreedy && !entry.precedenceRuleDecision) ? entry : null;
+	}
+
+	@Nullable
+	private static AtomTransition findLeadingAtomSeparator(@NotNull ATNState start, @NotNull ATNState blkEnd) {
+		BitSet visited = new BitSet();
+		ATNState cur = start;
+		while (cur != null && cur != blkEnd && cur.stateNumber >= 0 && cur.getNumberOfTransitions() == 1) {
+			if (visited.get(cur.stateNumber)) {
+				return null;
+			}
+			visited.set(cur.stateNumber);
+			Transition t = cur.transition(0);
+			if (t instanceof AtomTransition) {
+				return (AtomTransition) t;
+			}
+			// Advance strictly across pure EpsilonTransition; never cross RuleTransition, predicates, or actions.
+			if (t.getClass() != EpsilonTransition.class) {
+				return null;
+			}
+			cur = t.target;
+		}
+		return null;
 	}
 }

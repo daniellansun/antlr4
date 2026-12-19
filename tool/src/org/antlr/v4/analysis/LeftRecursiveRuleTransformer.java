@@ -73,11 +73,9 @@ public class LeftRecursiveRuleTransformer {
 						leftRecursiveRuleNames.add(r.name);
 					}
 					else {
-						// Suppressed since this build has secondary support for left recursive rules that don't
-						// match the patterns for precedence rules.
-
-						// better given an error that non-conforming left-recursion exists
-						//tool.errMgr.grammarError(ErrorType.NONCONFORMING_LR_RULE, g.fileName, ((GrammarAST)r.ast.getChild(0)).token, r.name);
+						// report an error when non-conforming direct left-recursion exists
+						String fileName = r.ast.g != null ? r.ast.g.fileName : g.fileName;
+						tool.errMgr.grammarError(ErrorType.NONCONFORMING_LR_RULE, fileName, ((GrammarAST)r.ast.getChild(0)).token, r.name);
 					}
 				}
 			}
@@ -130,6 +128,9 @@ public class LeftRecursiveRuleTransformer {
 
 		// reuse the name token from the original AST since it refers to the proper source location in the original grammar
 		((GrammarAST)t.getChild(0)).token = ((GrammarAST)prevRuleAST.getChild(0)).getToken();
+
+		// preserve rule-level catch/finally clauses stripped by the artificial rule template
+		copyExceptionGroup(prevRuleAST, t);
 
 		// update grammar AST and set rule's AST.
 		RULES.setChild(prevRuleAST.getChildIndex(), t);
@@ -186,8 +187,25 @@ public class LeftRecursiveRuleTransformer {
 		// copy to rule from walker
 		r.leftRecursiveRuleRefLabels = leftRecursiveRuleWalker.leftRecursiveRuleRefLabels;
 
-		tool.log("grammar", "added: "+t.toStringTree());
+		if (tool.log) {
+			tool.log("grammar", "added: "+t.toStringTree());
+		}
 		return true;
+	}
+
+	private static void copyExceptionGroup(GrammarAST sourceRuleAST, RuleAST targetRuleAST) {
+		boolean copied = false;
+		for (int i = 0; i < sourceRuleAST.getChildCount(); i++) {
+			GrammarAST child = (GrammarAST)sourceRuleAST.getChild(i);
+			int childType = child.getType();
+			if (childType == ANTLRParser.CATCH || childType == ANTLRParser.FINALLY) {
+				targetRuleAST.addChild(child.dupTree());
+				copied = true;
+			}
+		}
+		if (copied) {
+			targetRuleAST.freshenParentAndChildIndexesDeeply();
+		}
 	}
 
 	public RuleAST parseArtificialRule(final Grammar g, String ruleText) {

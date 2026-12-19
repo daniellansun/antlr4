@@ -13,6 +13,7 @@ import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.tool.Alternative;
+import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
@@ -22,12 +23,14 @@ import org.antlr.v4.tool.ast.BlockAST;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.antlr.v4.tool.ast.PlusBlockAST;
+import org.antlr.v4.tool.ast.QuantifierAST;
 import org.antlr.v4.tool.ast.RuleAST;
 import org.antlr.v4.tool.ast.RuleRefAST;
 import org.antlr.v4.tool.ast.StarBlockAST;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +47,7 @@ public class LeftFactoringRuleTransformer {
 	public static final String SUPPRESS_ACCESSOR = "suppressAccessor";
 
 	private static final Logger LOGGER = Logger.getLogger(LeftFactoringRuleTransformer.class.getName());
+	private static final String[] EMPTY_STRINGS = new String[0];
 
 	public GrammarRootAST _ast;
 	public Map<String, Rule> _rules;
@@ -51,6 +55,10 @@ public class LeftFactoringRuleTransformer {
 	public Tool _tool;
 
 	private final GrammarASTAdaptor adaptor = new GrammarASTAdaptor();
+	private final Map<String, RuleVariants> variantCache = new HashMap<String, RuleVariants>();
+	private final Set<String> inProgressVariants = new HashSet<String>();
+	private String currentRuleName;
+	private boolean sawCycleInVariant;
 
 	public LeftFactoringRuleTransformer(@NotNull GrammarRootAST ast, @NotNull Map<String, Rule> rules, @NotNull Grammar g) {
 		this._ast = ast;
@@ -67,46 +75,96 @@ public class LeftFactoringRuleTransformer {
 			}
 
 			Object leftFactoredRules = r.namedActions.get(LEFTFACTOR);
-			if (leftFactoredRules == null) {
-				continue;
-			}
-
 			if (!(leftFactoredRules instanceof ActionAST)) {
 				continue;
 			}
 
-			String leftFactoredRuleAction = leftFactoredRules.toString();
-			leftFactoredRuleAction = leftFactoredRuleAction.substring(1, leftFactoredRuleAction.length() - 1);
-			String[] rules = leftFactoredRuleAction.split(",\\s*");
-			if (rules.length == 0) {
+			ActionAST leftFactorAction = (ActionAST)leftFactoredRules;
+			String[] factoredRuleNames = parseFactoredRuleNames(leftFactorAction);
+			if (factoredRuleNames.length == 0 || !validateFactoredRuleNames(leftFactorAction, factoredRuleNames)) {
 				continue;
 			}
 
-			LOGGER.log(Level.FINE, "Left factoring {0} out of alts in grammar rule {1}", new Object[] { Arrays.toString(rules), r.name });
+			if (factoredRuleNames.length != 1) {
+				throw new UnsupportedOperationException("Chained left factoring is not yet implemented.");
+			}
 
-			Set<GrammarAST> translatedBlocks = new HashSet<GrammarAST>();
-			List<GrammarAST> blocks = r.ast.getNodesWithType(ANTLRParser.BLOCK);
-			blockLoop:
+			LOGGER.log(Level.FINE, "Left factoring {0} out of alts in grammar rule {1}", new Object[] { Arrays.toString(factoredRuleNames), r.name });
+			translateBlocksInRule(r, factoredRuleNames[0]);
+		}
+	}
+
+	private void translateBlocksInRule(Rule r, String factoredRule) {
+		Set<GrammarAST> translatedBlocks = new HashSet<GrammarAST>();
+		List<GrammarAST> blocks = r.ast.getNodesWithType(ANTLRParser.BLOCK);
+		String prevRuleName = currentRuleName;
+		currentRuleName = r.name;
+		try {
 			for (GrammarAST block : blocks) {
-				for (GrammarAST current = (GrammarAST)block.getParent(); current != null; current = (GrammarAST)current.getAncestor(ANTLRParser.BLOCK)) {
-					if (translatedBlocks.contains(current)) {
-						// an enclosing decision was already factored
-						continue blockLoop;
-					}
-				}
-
-				if (rules.length != 1) {
-					throw new UnsupportedOperationException("Chained left factoring is not yet implemented.");
-				}
-
-				if (!translateLeftFactoredDecision(block, rules[0], false, DecisionFactorMode.COMBINED_FACTOR, true)) {
-					// couldn't translate the decision
+				if (isAncestorTranslated(block, translatedBlocks)) {
+					// an enclosing decision was already factored
 					continue;
 				}
-
-				translatedBlocks.add(block);
+				if (translateLeftFactoredDecision(block, factoredRule, false, DecisionFactorMode.COMBINED_FACTOR, true)) {
+					translatedBlocks.add(block);
+				}
 			}
 		}
+		finally {
+			currentRuleName = prevRuleName;
+		}
+	}
+
+	private String[] parseFactoredRuleNames(ActionAST action) {
+		String text = action.getText();
+		if (text == null) {
+			return EMPTY_STRINGS;
+		}
+		if (text.length() >= 2 && text.charAt(0) == '{' && text.charAt(text.length() - 1) == '}') {
+			text = text.substring(1, text.length() - 1);
+		}
+		text = text.trim();
+		if (text.isEmpty()) {
+			return EMPTY_STRINGS;
+		}
+		String[] rawParts = text.split(",");
+		List<String> names = new ArrayList<String>(rawParts.length);
+		for (String part : rawParts) {
+			String trimmed = part.trim();
+			if (!trimmed.isEmpty()) {
+				names.add(trimmed);
+			}
+		}
+		return names.isEmpty() ? EMPTY_STRINGS : names.toArray(new String[names.size()]);
+	}
+
+	private boolean validateFactoredRuleNames(ActionAST action, String[] factoredRuleNames) {
+		boolean valid = true;
+		for (String factoredRule : factoredRuleNames) {
+			Rule def = lookupRule(factoredRule);
+			if (def == null) {
+				_tool.errMgr.grammarError(ErrorType.UNDEFINED_RULE_REF, _g.fileName, action.getToken(), factoredRule);
+				valid = false;
+			}
+			else if (def.args != null && def.args.size() > 0) {
+				throw new UnsupportedOperationException("Cannot left-factor rules with arguments yet.");
+			}
+		}
+		return valid;
+	}
+
+	private Rule lookupRule(String ruleName) {
+		Rule r = _rules.get(ruleName);
+		return r != null ? r : _g.getRule(ruleName);
+	}
+
+	private static boolean isAncestorTranslated(GrammarAST block, Set<GrammarAST> translatedBlocks) {
+		for (GrammarAST current = (GrammarAST)block.getParent(); current != null; current = (GrammarAST)current.getAncestor(ANTLRParser.BLOCK)) {
+			if (translatedBlocks.contains(current)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	protected boolean expandOptionalQuantifiersForBlock(GrammarAST block, boolean variant) {
@@ -130,11 +188,18 @@ public class LeftFactoringRuleTransformer {
 		newChildren.addChildren(children);
 		block.replaceChildren(0, block.getChildCount() - 1, newChildren);
 		block.freshenParentAndChildIndexesDeeply();
+		syncRuleAltsIfTopLevel(block, variant);
+		return true;
+	}
 
+	private void syncRuleAltsIfTopLevel(GrammarAST block, boolean variant) {
 		if (!variant && block.getParent() instanceof RuleAST) {
 			RuleAST ruleAST = (RuleAST)block.getParent();
 			String ruleName = ruleAST.getChild(0).getText();
 			Rule r = _rules.get(ruleName);
+			if (r == null) {
+				return;
+			}
 			List<GrammarAST> blockAlts = block.getAllChildrenWithType(ANTLRParser.ALT);
 			r.numberOfAlts = blockAlts.size();
 			r.alt = new Alternative[blockAlts.size() + 1];
@@ -143,8 +208,6 @@ public class LeftFactoringRuleTransformer {
 				r.alt[i + 1].ast = (AltAST)blockAlts.get(i);
 			}
 		}
-
-		return true;
 	}
 
 	protected GrammarAST expandOptionalQuantifiersForAlt(GrammarAST alt) {
@@ -216,10 +279,45 @@ public class LeftFactoringRuleTransformer {
 		GrammarAST[] unfactoredAlternatives = new GrammarAST[alternatives.size()];
 		IntervalSet factoredIntervals = new IntervalSet();
 		IntervalSet unfactoredIntervals = new IntervalSet();
+		partitionAlternatives(alternatives, factoredRule, variant, mode, includeFactoredElement,
+			factoredAlternatives, unfactoredAlternatives, factoredIntervals, unfactoredIntervals);
+
+		if (isEmptyDecisionPartition(factoredIntervals, unfactoredIntervals, mode)) {
+			return false;
+		}
+		if (tryReplaceSingleModeDecision(block, alternatives, factoredAlternatives, unfactoredAlternatives,
+				factoredIntervals, unfactoredIntervals, mode, includeFactoredElement)) {
+			return true;
+		}
+		if (mode == DecisionFactorMode.FULL_FACTOR) {
+			return false;
+		}
+
+		rebuildCombinedDecisionBlock(block, alternatives, factoredAlternatives, unfactoredAlternatives,
+			factoredIntervals, unfactoredIntervals, mode, includeFactoredElement);
+		syncRuleAltsIfTopLevel(block, variant);
+		return true;
+	}
+
+	private void partitionAlternatives(
+		List<GrammarAST> alternatives,
+		String factoredRule,
+		boolean variant,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement,
+		GrammarAST[] factoredAlternatives,
+		GrammarAST[] unfactoredAlternatives,
+		IntervalSet factoredIntervals,
+		IntervalSet unfactoredIntervals)
+	{
+		DecisionFactorMode altFactorMode = (mode == DecisionFactorMode.COMBINED_FACTOR)
+			? DecisionFactorMode.PARTIAL_FACTORED
+			: mode;
 		for (int i = 0; i < alternatives.size(); i++) {
 			GrammarAST alternative = alternatives.get(i);
 			if (mode.includeUnfactoredAlts()) {
-				GrammarAST unfactoredAlt = translateLeftFactoredAlternative(alternative.dupTree(), factoredRule, variant, DecisionFactorMode.PARTIAL_UNFACTORED, false);
+				GrammarAST unfactoredAlt = translateLeftFactoredAlternative(
+					alternative.dupTree(), factoredRule, variant, DecisionFactorMode.PARTIAL_UNFACTORED, false);
 				unfactoredAlternatives[i] = unfactoredAlt;
 				if (unfactoredAlt != null) {
 					unfactoredIntervals.add(i);
@@ -227,151 +325,160 @@ public class LeftFactoringRuleTransformer {
 			}
 
 			if (mode.includeFactoredAlts()) {
-				GrammarAST factoredAlt = translateLeftFactoredAlternative(alternative, factoredRule, variant, mode == DecisionFactorMode.COMBINED_FACTOR ? DecisionFactorMode.PARTIAL_FACTORED : DecisionFactorMode.FULL_FACTOR, includeFactoredElement);
+				GrammarAST factoredAlt = translateLeftFactoredAlternative(
+					alternative.dupTree(), factoredRule, variant, altFactorMode, includeFactoredElement);
 				factoredAlternatives[i] = factoredAlt;
 				if (factoredAlt != null) {
 					// Ordinal in the ALT list. getChildIndex() counts a leading
 					// options or action child and then drops the first alt.
 					factoredIntervals.add(i);
 				}
-			}
-		}
-
-		if (factoredIntervals.isNil() && !mode.includeUnfactoredAlts()) {
-			return false;
-		} else if (unfactoredIntervals.isNil() && !mode.includeFactoredAlts()) {
-			return false;
-		}
-
-		if (unfactoredIntervals.isNil() && factoredIntervals.size() == alternatives.size() && mode.includeFactoredAlts() && !includeFactoredElement) {
-			for (int i = 0; i < factoredAlternatives.length; i++) {
-				GrammarAST translatedAlt = factoredAlternatives[i];
-				if (translatedAlt.getChildCount() == 0) {
-					adaptor.addChild(translatedAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
+				else if (mode == DecisionFactorMode.COMBINED_FACTOR) {
+					// No-silent-drop invariant: if factoring could not hoist the
+					// prefix out of this alternative, retain the original untouched.
+					unfactoredAlternatives[i] = alternative.dupTree();
+					unfactoredIntervals.add(i);
 				}
-
-				adaptor.setChild(block, alternatives.get(i).getChildIndex(), translatedAlt);
 			}
+		}
+	}
 
+	private static boolean isEmptyDecisionPartition(
+		IntervalSet factoredIntervals,
+		IntervalSet unfactoredIntervals,
+		DecisionFactorMode mode)
+	{
+		if (factoredIntervals.isNil() && (!mode.includeUnfactoredAlts() || mode == DecisionFactorMode.COMBINED_FACTOR)) {
 			return true;
 		}
-		else if (factoredIntervals.isNil() && unfactoredIntervals.size() == alternatives.size() && mode.includeUnfactoredAlts()) {
-			for (int i = 0; i < unfactoredAlternatives.length; i++) {
-				GrammarAST translatedAlt = unfactoredAlternatives[i];
-				if (translatedAlt.getChildCount() == 0) {
-					adaptor.addChild(translatedAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
-				}
+		return unfactoredIntervals.isNil() && !mode.includeFactoredAlts();
+	}
 
-				adaptor.setChild(block, alternatives.get(i).getChildIndex(), translatedAlt);
-			}
-
+	private boolean tryReplaceSingleModeDecision(
+		GrammarAST block,
+		List<GrammarAST> alternatives,
+		GrammarAST[] factoredAlternatives,
+		GrammarAST[] unfactoredAlternatives,
+		IntervalSet factoredIntervals,
+		IntervalSet unfactoredIntervals,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
+		if (unfactoredIntervals.isNil() && factoredIntervals.size() == alternatives.size()
+				&& mode.includeFactoredAlts() && !includeFactoredElement) {
+			replaceBlockAltsInPlace(block, alternatives, factoredAlternatives);
 			return true;
 		}
-
-		if (mode == DecisionFactorMode.FULL_FACTOR) {
-			return false;
+		if (factoredIntervals.isNil() && unfactoredIntervals.size() == alternatives.size()
+				&& mode.includeUnfactoredAlts()) {
+			replaceBlockAltsInPlace(block, alternatives, unfactoredAlternatives);
+			return true;
 		}
+		return false;
+	}
 
-		/* for a, b, c being arbitrary `element` trees, this block performs
-		 * this transformation:
-		 *
-		 * factoredElement a
-		 * | factoredElement b
-		 * | factoredElement c
-		 * | ...
-		 *
-		 * ==>
-		 *
-		 * factoredElement (a | b | c | ...)
-		 */
+	private void replaceBlockAltsInPlace(GrammarAST block, List<GrammarAST> alternatives, GrammarAST[] replacements) {
+		for (int i = 0; i < replacements.length; i++) {
+			GrammarAST translatedAlt = ensureNonEmptyAlt(replacements[i]);
+			adaptor.setChild(block, alternatives.get(i).getChildIndex(), translatedAlt);
+		}
+		block.freshenParentAndChildIndexesDeeply();
+	}
+
+	/**
+	 * Rebuilds {@code block} from factored and unfactored alternatives, preserving
+	 * leading non-ALT children (such as {@code OPTIONS} / {@code AT}) and safely
+	 * combining factored suffixes only when {@code includeFactoredElement} is true
+	 * and neither alternative carries an outer {@code #altLabel}.
+	 */
+	private void rebuildCombinedDecisionBlock(
+		GrammarAST block,
+		List<GrammarAST> alternatives,
+		GrammarAST[] factoredAlternatives,
+		GrammarAST[] unfactoredAlternatives,
+		IntervalSet factoredIntervals,
+		IntervalSet unfactoredIntervals,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
 		GrammarAST newChildren = adaptor.nil();
+		copyNonAltChildren(block, newChildren);
+
+		AltAST lastFactoredAlt = null;
+		GrammarAST combinedBlock = null;
 		for (int i = 0; i < alternatives.size(); i++) {
 			if (mode.includeFactoredAlts() && factoredIntervals.contains(i)) {
-				boolean combineWithPrevious = i > 0 && factoredIntervals.contains(i - 1) && (!mode.includeUnfactoredAlts() || !unfactoredIntervals.contains(i - 1));
-				if (combineWithPrevious) {
-					GrammarAST translatedAlt = factoredAlternatives[i];
-					if (translatedAlt.getChildCount() == 0) {
-						adaptor.addChild(translatedAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
-					}
-
-					GrammarAST previous = (GrammarAST)newChildren.getChild(newChildren.getChildCount() - 1);
-					if (LOGGER.isLoggable(Level.FINE)) {
-						LOGGER.log(Level.FINE, previous.toStringTree());
-						LOGGER.log(Level.FINE, translatedAlt.toStringTree());
-					}
-					if (previous.getChildCount() == 1 || previous.getChild(1).getType() != ANTLRParser.BLOCK) {
-						GrammarAST newBlock = new BlockAST(adaptor.createToken(ANTLRParser.BLOCK, "BLOCK"));
-						GrammarAST newAlt = new AltAST(adaptor.createToken(ANTLRParser.ALT, "ALT"));
-						adaptor.addChild(newBlock, newAlt);
-						while (previous.getChildCount() > 1) {
-							adaptor.addChild(newAlt, previous.deleteChild(1));
-						}
-
-						if (newAlt.getChildCount() == 0) {
-							adaptor.addChild(newAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
-						}
-
-						adaptor.addChild(previous, newBlock);
-					}
-
-					if (translatedAlt.getChildCount() == 1 || translatedAlt.getChild(1).getType() != ANTLRParser.BLOCK) {
-						GrammarAST newBlock = new BlockAST(adaptor.createToken(ANTLRParser.BLOCK, "BLOCK"));
-						GrammarAST newAlt = new AltAST(adaptor.createToken(ANTLRParser.ALT, "ALT"));
-						adaptor.addChild(newBlock, newAlt);
-						while (translatedAlt.getChildCount() > 1) {
-							adaptor.addChild(newAlt, translatedAlt.deleteChild(1));
-						}
-
-						if (newAlt.getChildCount() == 0) {
-							adaptor.addChild(newAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
-						}
-
-						adaptor.addChild(translatedAlt, newBlock);
-					}
-
-					GrammarAST combinedBlock = (GrammarAST)previous.getChild(1);
-					adaptor.addChild(combinedBlock, translatedAlt.getChild(1).getChild(0));
-
-					if (LOGGER.isLoggable(Level.FINE)) {
-						LOGGER.log(Level.FINE, previous.toStringTree());
-					}
+				AltAST translatedAlt = (AltAST)ensureNonEmptyAlt(factoredAlternatives[i]);
+				if (canCombineFactoredAlts(includeFactoredElement, lastFactoredAlt, translatedAlt)) {
+					combinedBlock = appendCombinedFactoredAlt(lastFactoredAlt, combinedBlock, translatedAlt);
 				}
 				else {
-					GrammarAST translatedAlt = factoredAlternatives[i];
-					if (translatedAlt.getChildCount() == 0) {
-						adaptor.addChild(translatedAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
-					}
-
 					adaptor.addChild(newChildren, translatedAlt);
+					lastFactoredAlt = translatedAlt;
+					combinedBlock = null;
 				}
 			}
 
 			if (mode.includeUnfactoredAlts() && unfactoredIntervals.contains(i)) {
-				GrammarAST translatedAlt = unfactoredAlternatives[i];
-				if (translatedAlt.getChildCount() == 0) {
-					adaptor.addChild(translatedAlt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
-				}
-
-				adaptor.addChild(newChildren, translatedAlt);
+				adaptor.addChild(newChildren, ensureNonEmptyAlt(unfactoredAlternatives[i]));
+				lastFactoredAlt = null;
+				combinedBlock = null;
 			}
 		}
 
 		adaptor.replaceChildren(block, 0, block.getChildCount() - 1, newChildren);
+		block.freshenParentAndChildIndexesDeeply();
+	}
 
-		if (!variant && block.getParent() instanceof RuleAST) {
-			RuleAST ruleAST = (RuleAST)block.getParent();
-			String ruleName = ruleAST.getChild(0).getText();
-			Rule r = _rules.get(ruleName);
-			List<GrammarAST> blockAlts = block.getAllChildrenWithType(ANTLRParser.ALT);
-			r.numberOfAlts = blockAlts.size();
-			r.alt = new Alternative[blockAlts.size() + 1];
-			for (int i = 0; i < blockAlts.size(); i++) {
-				r.alt[i + 1] = new Alternative(r, i + 1);
-				r.alt[i + 1].ast = (AltAST)blockAlts.get(i);
+	private void copyNonAltChildren(GrammarAST block, GrammarAST targetNil) {
+		for (int i = 0; i < block.getChildCount(); i++) {
+			GrammarAST child = (GrammarAST)block.getChild(i);
+			if (child.getType() != ANTLRParser.ALT) {
+				adaptor.addChild(targetNil, child);
 			}
 		}
+	}
 
-		return true;
+	private static boolean canCombineFactoredAlts(boolean includeFactoredElement, AltAST previous, AltAST current) {
+		return includeFactoredElement
+			&& previous != null
+			&& previous.altLabel == null
+			&& current.altLabel == null;
+	}
+
+	private GrammarAST appendCombinedFactoredAlt(AltAST previous, GrammarAST combinedBlock, AltAST current) {
+		if (LOGGER.isLoggable(Level.FINE)) {
+			LOGGER.log(Level.FINE, previous.toStringTree());
+			LOGGER.log(Level.FINE, current.toStringTree());
+		}
+		GrammarAST block = combinedBlock != null ? combinedBlock : wrapTailIntoCombinedBlock(previous);
+		adaptor.addChild(block, extractTailAsAlt(current));
+		if (LOGGER.isLoggable(Level.FINE)) {
+			LOGGER.log(Level.FINE, previous.toStringTree());
+		}
+		return block;
+	}
+
+	private GrammarAST ensureNonEmptyAlt(GrammarAST alt) {
+		if (alt.getChildCount() == 0) {
+			adaptor.addChild(alt, adaptor.create(ANTLRParser.EPSILON, "EPSILON"));
+		}
+		return alt;
+	}
+
+	private GrammarAST wrapTailIntoCombinedBlock(GrammarAST previousFactoredAlt) {
+		GrammarAST newBlock = new BlockAST(adaptor.createToken(ANTLRParser.BLOCK, "BLOCK"));
+		adaptor.addChild(newBlock, extractTailAsAlt(previousFactoredAlt));
+		adaptor.addChild(previousFactoredAlt, newBlock);
+		return newBlock;
+	}
+
+	private GrammarAST extractTailAsAlt(GrammarAST factoredAlt) {
+		GrammarAST tailAlt = new AltAST(adaptor.createToken(ANTLRParser.ALT, "ALT"));
+		while (factoredAlt.getChildCount() > 1) {
+			adaptor.addChild(tailAlt, factoredAlt.deleteChild(1));
+		}
+		return ensureNonEmptyAlt(tailAlt);
 	}
 
 	protected GrammarAST translateLeftFactoredAlternative(GrammarAST alternative, String factoredRule, boolean variant, DecisionFactorMode mode, boolean includeFactoredElement) {
@@ -420,229 +527,243 @@ public class LeftFactoringRuleTransformer {
 		switch (element.getType()) {
 		case ANTLRParser.ASSIGN:
 		case ANTLRParser.PLUS_ASSIGN:
-		{
-			/* label=a
-			 *
-			 * ==>
-			 *
-			 * factoredElement label=a_factored
-			 */
-
-			GrammarAST translatedChildElement = translateLeftFactoredElement((GrammarAST)element.getChild(1), factoredRule, variant, mode, includeFactoredElement);
-			if (translatedChildElement == null) {
-				return null;
-			}
-
-			RuleAST ruleAST = (RuleAST)element.getAncestor(ANTLRParser.RULE);
-			LOGGER.log(Level.WARNING, "Could not left factor ''{0}'' out of decision in rule ''{1}'': labeled rule references are not yet supported.",
-				new Object[] { factoredRule, ruleAST.getChild(0).getText() });
-			return null;
-			//if (!translatedChildElement.isNil()) {
-			//	GrammarAST root = adaptor.nil();
-			//	Object factoredElement = translatedChildElement;
-			//	if (outerRule) {
-			//		adaptor.addChild(root, factoredElement);
-			//	}
-			//
-			//	String action = String.format("_localctx.%s = (ContextType)_localctx.getParent().getChild(_localctx.getParent().getChildCount() - 1);", element.getChild(0).getText());
-			//	adaptor.addChild(root, new ActionAST(adaptor.createToken(ANTLRParser.ACTION, action)));
-			//	return root;
-			//}
-			//else {
-			//	GrammarAST root = adaptor.nil();
-			//	Object factoredElement = adaptor.deleteChild(translatedChildElement, 0);
-			//	if (outerRule) {
-			//		adaptor.addChild(root, factoredElement);
-			//	}
-			//
-			//	adaptor.addChild(root, element);
-			//	adaptor.replaceChildren(element, 1, 1, translatedChildElement);
-			//	return root;
-			//}
-		}
+			return translateLabeledElement(element, factoredRule, variant, mode, includeFactoredElement);
 
 		case ANTLRParser.RULE_REF:
-		{
-			if (factoredRule.equals(element.getToken().getText())) {
-				if (!mode.includeFactoredAlts()) {
-					return null;
-				}
-
-				if (includeFactoredElement) {
-					// this element is already left factored
-					return element;
-				}
-
-				GrammarAST root = adaptor.nil();
-				root.addChild(adaptor.create(Token.EPSILON, "EPSILON"));
-				root.deleteChild(0);
-				return root;
-			}
-
-			Rule targetRule = _rules.get(element.getToken().getText());
-			if (targetRule == null) {
-				return null;
-			}
-
-			RuleVariants ruleVariants = createLeftFactoredRuleVariant(targetRule, factoredRule);
-			switch (ruleVariants) {
-			case NONE:
-				if (!mode.includeUnfactoredAlts()) {
-					return null;
-				}
-
-				// just call the original rule (leave the element unchanged)
-				return element;
-
-			case FULLY_FACTORED:
-				if (!mode.includeFactoredAlts()) {
-					return null;
-				}
-
-				break;
-
-			case PARTIALLY_FACTORED:
-				break;
-
-			default:
-				throw new IllegalStateException();
-			}
-
-			String marker = mode.includeFactoredAlts() ? ATNSimulator.RULE_LF_VARIANT_MARKER : ATNSimulator.RULE_NOLF_VARIANT_MARKER;
-			element.setText(element.getText() + marker + factoredRule);
-
-			GrammarAST root = adaptor.nil();
-
-			if (includeFactoredElement) {
-				assert mode.includeFactoredAlts();
-				RuleRefAST factoredRuleRef = new RuleRefAST(adaptor.createToken(ANTLRParser.RULE_REF, factoredRule));
-				factoredRuleRef.setOption(SUPPRESS_ACCESSOR, adaptor.create(ANTLRParser.ID, "true"));
-				Rule factoredRuleDef = _rules.get(factoredRule);
-				if (factoredRuleDef instanceof LeftRecursiveRule) {
-					factoredRuleRef.setOption(LeftRecursiveRuleTransformer.PRECEDENCE_OPTION_NAME, adaptor.create(ANTLRParser.INT, "0"));
-				}
-
-				if (_rules.get(factoredRule).args != null && _rules.get(factoredRule).args.size() > 0) {
-					throw new UnsupportedOperationException("Cannot left-factor rules with arguments yet.");
-				}
-
-				adaptor.addChild(root, factoredRuleRef);
-			}
-
-			adaptor.addChild(root, element);
-
-			return root;
-		}
+			return translateRuleRefElement(element, factoredRule, mode, includeFactoredElement);
 
 		case ANTLRParser.BLOCK:
-		{
-			GrammarAST cloned = element.dupTree();
-			if (!translateLeftFactoredDecision(cloned, factoredRule, variant, mode, includeFactoredElement)) {
-				return null;
-			}
-
-			if (cloned.getChildCount() != 1) {
-				return null;
-			}
-
-			GrammarAST root = adaptor.nil();
-			for (int i = 0; i < cloned.getChild(0).getChildCount(); i++) {
-				adaptor.addChild(root, cloned.getChild(0).getChild(i));
-			}
-
-			return root;
-		}
+			return translateNestedBlockElement(element, factoredRule, variant, mode, includeFactoredElement);
 
 		case ANTLRParser.POSITIVE_CLOSURE:
-		{
-			/* a+
-			 *
-			 * =>
-			 *
-			 * factoredElement a_factored a*
-			 */
-
-			GrammarAST originalChildElement = (GrammarAST)element.getChild(0);
-			GrammarAST translatedElement = translateLeftFactoredElement(originalChildElement.dupTree(), factoredRule, variant, mode, includeFactoredElement);
-			if (translatedElement == null) {
-				return null;
-			}
-
-			GrammarAST closure = new StarBlockAST(ANTLRParser.CLOSURE, adaptor.createToken(ANTLRParser.CLOSURE, "CLOSURE"), null);
-			adaptor.addChild(closure, originalChildElement);
-
-			GrammarAST root = adaptor.nil();
-			if (mode.includeFactoredAlts()) {
-				if (includeFactoredElement) {
-					Object factoredElement = adaptor.deleteChild(translatedElement, 0);
-					adaptor.addChild(root, factoredElement);
-				}
-			}
-			adaptor.addChild(root, translatedElement);
-			adaptor.addChild(root, closure);
-			return root;
-		}
-
-		case ANTLRParser.CLOSURE:
-		case ANTLRParser.OPTIONAL:
-			// not yet supported
-			if (mode.includeUnfactoredAlts()) {
-				return element;
-			}
-
-			return null;
-
-		case ANTLRParser.DOT:
-			// ref to imported grammar, not yet supported
-			if (mode.includeUnfactoredAlts()) {
-				return element;
-			}
-
-			return null;
-
-		case ANTLRParser.ACTION:
-		case ANTLRParser.SEMPRED:
-			if (mode.includeUnfactoredAlts()) {
-				return element;
-			}
-
-			return null;
-
-		case ANTLRParser.WILDCARD:
-		case ANTLRParser.STRING_LITERAL:
-		case ANTLRParser.TOKEN_REF:
-		case ANTLRParser.NOT:
-			// terminals
-			if (mode.includeUnfactoredAlts()) {
-				return element;
-			}
-
-			return null;
-
-		case ANTLRParser.EPSILON:
-			// empty tree
-			if (mode.includeUnfactoredAlts()) {
-				return element;
-			}
-
-			return null;
+			return translatePositiveClosureElement(element, factoredRule, variant, mode, includeFactoredElement);
 
 		default:
-			// unknown
-			return null;
+			// Terminals, sets, ranges, quantifiers, actions, predicates, element options,
+			// or any other non-factorable element are preserved strictly as unfactored.
+			return mode.includeUnfactoredAlts() ? element : null;
 		}
 	}
 
+	private GrammarAST translateLabeledElement(
+		GrammarAST element,
+		String factoredRule,
+		boolean variant,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
+		if (mode.includeUnfactoredAlts()) {
+			return element;
+		}
+		GrammarAST translatedChildElement = translateLeftFactoredElement(
+			((GrammarAST)element.getChild(1)).dupTree(), factoredRule, variant, mode, includeFactoredElement);
+		if (translatedChildElement != null) {
+			RuleAST ruleAST = (RuleAST)element.getAncestor(ANTLRParser.RULE);
+			String ruleName = ruleAST != null
+				? ruleAST.getChild(0).getText()
+				: (currentRuleName != null ? currentRuleName : "<unknown>");
+			LOGGER.log(Level.WARNING, "Could not left factor ''{0}'' out of decision in rule ''{1}'': labeled rule references are not yet supported.",
+				new Object[] { factoredRule, ruleName });
+		}
+		return null;
+	}
+
+	private GrammarAST translateRuleRefElement(
+		GrammarAST element,
+		String factoredRule,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
+		Rule factoredRuleDef = lookupRule(factoredRule);
+		if (factoredRuleDef != null && factoredRuleDef.args != null && factoredRuleDef.args.size() > 0) {
+			throw new UnsupportedOperationException("Cannot left-factor rules with arguments yet.");
+		}
+		if (factoredRule.equals(element.getToken().getText())) {
+			return translateDirectFactoredRef(element, mode, includeFactoredElement);
+		}
+
+		Rule targetRule = lookupRule(element.getToken().getText());
+		if (targetRule == null) {
+			return mode.includeUnfactoredAlts() ? element : null;
+		}
+
+		RuleVariants ruleVariants = createLeftFactoredRuleVariant(targetRule, factoredRule);
+		if (ruleVariants == RuleVariants.NONE) {
+			return mode.includeUnfactoredAlts() ? element : null;
+		}
+		if (ruleVariants == RuleVariants.FULLY_FACTORED && !mode.includeFactoredAlts()) {
+			return null;
+		}
+		if (ruleVariants == RuleVariants.PARTIALLY_FACTORED && mode == DecisionFactorMode.FULL_FACTOR) {
+			return null;
+		}
+
+		String marker = mode.includeFactoredAlts() ? ATNSimulator.RULE_LF_VARIANT_MARKER : ATNSimulator.RULE_NOLF_VARIANT_MARKER;
+		element.setText(element.getText() + marker + factoredRule);
+
+		GrammarAST root = adaptor.nil();
+		if (includeFactoredElement) {
+			assert mode.includeFactoredAlts();
+			adaptor.addChild(root, createFactoredRuleRef(factoredRule, factoredRuleDef));
+		}
+		adaptor.addChild(root, element);
+		return root;
+	}
+
+	private GrammarAST translateDirectFactoredRef(
+		GrammarAST element,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
+		if (!mode.includeFactoredAlts()) {
+			return null;
+		}
+		return includeFactoredElement ? element : createEmptyNil();
+	}
+
+	private RuleRefAST createFactoredRuleRef(String factoredRule, Rule factoredRuleDef) {
+		RuleRefAST factoredRuleRef = new RuleRefAST(adaptor.createToken(ANTLRParser.RULE_REF, factoredRule));
+		factoredRuleRef.setOption(SUPPRESS_ACCESSOR, adaptor.create(ANTLRParser.ID, "true"));
+		if (factoredRuleDef instanceof LeftRecursiveRule) {
+			factoredRuleRef.setOption(LeftRecursiveRuleTransformer.PRECEDENCE_OPTION_NAME, adaptor.create(ANTLRParser.INT, "0"));
+		}
+		return factoredRuleRef;
+	}
+
+	/**
+	 * Creates an empty nil list whose internal {@code children} list is initialized
+	 * so {@code CommonTree.replaceChildren} deletes the replaced slot cleanly.
+	 */
+	private GrammarAST createEmptyNil() {
+		GrammarAST root = adaptor.nil();
+		root.addChild(adaptor.create(Token.EPSILON, "EPSILON"));
+		root.deleteChild(0);
+		return root;
+	}
+
+	private static boolean hasNonAltChild(GrammarAST block) {
+		for (int i = 0; i < block.getChildCount(); i++) {
+			if (block.getChild(i).getType() != ANTLRParser.ALT) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private GrammarAST translateNestedBlockElement(
+		GrammarAST element,
+		String factoredRule,
+		boolean variant,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
+		if (!variant && hasNonAltChild(element)) {
+			// Cannot hoist a factored prefix past block OPTIONS/AT in a top-level
+			// decision, so both passes must treat this block atomically to preserve
+			// L(factored) U L(unfactored) == L(original) at every nesting depth.
+			return mode.includeUnfactoredAlts() ? element : null;
+		}
+
+		GrammarAST cloned = element.dupTree();
+		if (!translateLeftFactoredDecision(cloned, factoredRule, variant, mode, includeFactoredElement)) {
+			return null;
+		}
+
+		GrammarAST unwrapped = unwrapSingleAltBlock(cloned);
+		if (unwrapped != null) {
+			return unwrapped;
+		}
+		return includeFactoredElement ? null : cloned;
+	}
+
+	private GrammarAST unwrapSingleAltBlock(GrammarAST block) {
+		if (block.getChildCount() != 1 || block.getChild(0).getType() != ANTLRParser.ALT) {
+			return null;
+		}
+		GrammarAST soleAlt = (GrammarAST)block.getChild(0);
+		if (soleAlt.getChildCount() > 0 && soleAlt.getChild(0).getType() == ANTLRParser.ELEMENT_OPTIONS) {
+			return null;
+		}
+		if (soleAlt.getChildCount() == 1 && soleAlt.getChild(0).getType() == ANTLRParser.EPSILON) {
+			return createEmptyNil();
+		}
+		GrammarAST root = adaptor.nil();
+		for (int i = 0; i < soleAlt.getChildCount(); i++) {
+			adaptor.addChild(root, soleAlt.getChild(i));
+		}
+		return root;
+	}
+
+	private GrammarAST translatePositiveClosureElement(
+		GrammarAST element,
+		String factoredRule,
+		boolean variant,
+		DecisionFactorMode mode,
+		boolean includeFactoredElement)
+	{
+		/* a+
+		 *
+		 * =>
+		 *
+		 * factoredElement a_factored a*
+		 */
+		GrammarAST originalChildElement = (GrammarAST)element.getChild(0);
+		GrammarAST translatedElement = translateLeftFactoredElement(
+			originalChildElement.dupTree(), factoredRule, variant, mode, includeFactoredElement);
+		if (translatedElement == null) {
+			return null;
+		}
+
+		org.antlr.runtime.Token nongreedy = (element instanceof QuantifierAST && !((QuantifierAST)element).isGreedy())
+			? adaptor.createToken(ANTLRParser.QUESTION, "?")
+			: null;
+		GrammarAST closure = new StarBlockAST(ANTLRParser.CLOSURE, adaptor.createToken(ANTLRParser.CLOSURE, "CLOSURE"), nongreedy);
+		adaptor.addChild(closure, originalChildElement);
+
+		GrammarAST root = adaptor.nil();
+		if (mode.includeFactoredAlts() && includeFactoredElement && translatedElement.isNil() && translatedElement.getChildCount() > 0) {
+			Object factoredElement = adaptor.deleteChild(translatedElement, 0);
+			adaptor.addChild(root, factoredElement);
+		}
+		adaptor.addChild(root, translatedElement);
+		adaptor.addChild(root, closure);
+		return root;
+	}
+
 	protected RuleVariants createLeftFactoredRuleVariant(Rule rule, String factoredElement) {
+		String cacheKey = rule.name + '\0' + factoredElement;
+		RuleVariants cached = variantCache.get(cacheKey);
+		if (cached != null) {
+			return cached;
+		}
+		if (!inProgressVariants.add(cacheKey)) {
+			// Break left-edge cycles so LeftRecursionDetector can report error(119) cleanly.
+			sawCycleInVariant = true;
+			return RuleVariants.NONE;
+		}
+		boolean prevSawCycle = sawCycleInVariant;
+		sawCycleInVariant = false;
+		try {
+			RuleVariants result = computeAndRegisterRuleVariants(rule, factoredElement);
+			if (!sawCycleInVariant) {
+				variantCache.put(cacheKey, result);
+			}
+			return result;
+		}
+		finally {
+			inProgressVariants.remove(cacheKey);
+			sawCycleInVariant = sawCycleInVariant || prevSawCycle;
+		}
+	}
+
+	private RuleVariants computeAndRegisterRuleVariants(Rule rule, String factoredElement) {
 		RuleAST ast = (RuleAST)rule.ast.dupTree();
 		BlockAST block = (BlockAST)ast.getFirstChildWithType(ANTLRParser.BLOCK);
 
 		RuleAST unfactoredAst = null;
 		BlockAST unfactoredBlock = null;
 
-		if (translateLeftFactoredDecision(block, factoredElement, true, DecisionFactorMode.FULL_FACTOR, false)) {
-			// all alternatives factored
-		} else {
+		if (!translateLeftFactoredDecision(block, factoredElement, true, DecisionFactorMode.FULL_FACTOR, false)) {
 			ast = (RuleAST)rule.ast.dupTree();
 			block = (BlockAST)ast.getFirstChildWithType(ANTLRParser.BLOCK);
 			if (!translateLeftFactoredDecision(block, factoredElement, true, DecisionFactorMode.PARTIAL_FACTORED, false)) {
@@ -657,46 +778,30 @@ public class LeftFactoringRuleTransformer {
 			}
 		}
 
-		/*
-		 * factored elements
-		 */
-		{
-			String variantName = ast.getChild(0).getText() + ATNSimulator.RULE_LF_VARIANT_MARKER + factoredElement;
-			((GrammarAST)ast.getChild(0)).token = adaptor.createToken(ast.getChild(0).getType(), variantName);
-			GrammarAST ruleParent = (GrammarAST)rule.ast.getParent();
-			ruleParent.insertChild(rule.ast.getChildIndex() + 1, ast);
-			ruleParent.freshenParentAndChildIndexes(rule.ast.getChildIndex());
-
-			List<GrammarAST> alts = block.getAllChildrenWithType(ANTLRParser.ALT);
-			Rule variant = new Rule(_g, ast.getChild(0).getText(), ast, alts.size());
-			_g.defineRule(variant);
-			for (int i = 0; i < alts.size(); i++) {
-				variant.alt[i + 1].ast = (AltAST)alts.get(i);
-			}
-		}
-
-		/*
-		 * unfactored elements
-		 */
+		registerRuleVariant(rule, ast, block, ATNSimulator.RULE_LF_VARIANT_MARKER, factoredElement);
 		if (unfactoredAst != null) {
-			String variantName = unfactoredAst.getChild(0).getText() + ATNSimulator.RULE_NOLF_VARIANT_MARKER + factoredElement;
-			((GrammarAST)unfactoredAst.getChild(0)).token = adaptor.createToken(unfactoredAst.getChild(0).getType(), variantName);
-			GrammarAST ruleParent = (GrammarAST)rule.ast.getParent();
-			ruleParent.insertChild(rule.ast.getChildIndex() + 1, unfactoredAst);
-			ruleParent.freshenParentAndChildIndexes(rule.ast.getChildIndex());
-
-			List<GrammarAST> alts = unfactoredBlock.getAllChildrenWithType(ANTLRParser.ALT);
-			Rule variant = new Rule(_g, unfactoredAst.getChild(0).getText(), unfactoredAst, alts.size());
-			_g.defineRule(variant);
-			for (int i = 0; i < alts.size(); i++) {
-				variant.alt[i + 1].ast = (AltAST)alts.get(i);
-			}
+			registerRuleVariant(rule, unfactoredAst, unfactoredBlock, ATNSimulator.RULE_NOLF_VARIANT_MARKER, factoredElement);
+			return RuleVariants.PARTIALLY_FACTORED;
 		}
+		return RuleVariants.FULLY_FACTORED;
+	}
 
-		/*
-		 * result
-		 */
-		return unfactoredAst == null ? RuleVariants.FULLY_FACTORED : RuleVariants.PARTIALLY_FACTORED;
+	private void registerRuleVariant(Rule rule, RuleAST variantAst, BlockAST variantBlock, String marker, String factoredElement) {
+		String variantName = variantAst.getChild(0).getText() + marker + factoredElement;
+		if (_g.getRule(variantName) != null) {
+			return;
+		}
+		((GrammarAST)variantAst.getChild(0)).token = adaptor.createToken(variantAst.getChild(0).getType(), variantName);
+		GrammarAST ruleParent = (GrammarAST)rule.ast.getParent();
+		ruleParent.insertChild(rule.ast.getChildIndex() + 1, variantAst);
+		ruleParent.freshenParentAndChildIndexes(rule.ast.getChildIndex());
+
+		List<GrammarAST> alts = variantBlock.getAllChildrenWithType(ANTLRParser.ALT);
+		Rule variant = new Rule(_g, variantName, variantAst, alts.size());
+		_g.defineRule(variant);
+		for (int i = 0; i < alts.size(); i++) {
+			variant.alt[i + 1].ast = (AltAST)alts.get(i);
+		}
 	}
 
 	protected enum DecisionFactorMode {

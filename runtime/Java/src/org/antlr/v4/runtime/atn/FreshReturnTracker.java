@@ -13,7 +13,7 @@ import java.util.Arrays;
 
 /**
  * Wave-bounded iterative fresh-return push tracker for BFS epsilon closures
- * ({@link EpsilonClosure#close} and standalone {@link EpsilonClosure#closeOne}).
+ * ({@link EpsilonClosure#close}).
  *
  * <p>Records only the fresh {@link RuleTransition} pushes performed during the
  * active closure call in a compact primitive DAG arena (handle {@code 0}
@@ -45,6 +45,7 @@ final class FreshReturnTracker {
 	static final int EMPTY_FRESH = 0;
 	static final int UNION_TAG = Integer.MIN_VALUE;
 	static final int INITIAL_NODE_CAP = 32;
+	static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
 
 	@Nullable int[] nodeRs;
 	@Nullable int[] nodeLeft;
@@ -59,13 +60,13 @@ final class FreshReturnTracker {
 	final StampedConfigTable waveA = new StampedConfigTable();
 	final StampedConfigTable waveB = new StampedConfigTable();
 
-	/** Computes the next doubled arena capacity or throws {@link OutOfMemoryError} on 32-bit overflow. */
+	/** Computes the next 1.5x arena capacity clamped to {@link #MAX_ARRAY_SIZE}, or throws {@link OutOfMemoryError}. */
 	static int nextArenaCapacity(int currentCap) {
-		int newCap = currentCap << 1;
-		if (newCap <= 0) {
+		if (currentCap >= MAX_ARRAY_SIZE) {
 			throw new OutOfMemoryError("FreshReturnTracker arena capacity overflow");
 		}
-		return newCap;
+		long next = (long) currentCap + Math.max(1L, (long) (currentCap >>> 1));
+		return (int) Math.min(next, (long) MAX_ARRAY_SIZE);
 	}
 
 	void reset() {
@@ -112,12 +113,23 @@ final class FreshReturnTracker {
 		return id == StampedConfigTable.NOT_FOUND ? EMPTY_FRESH : id;
 	}
 
-	void recordNextWaveFresh(@NotNull ATNConfig slot, int freshId, boolean nextIsA) {
-		(nextIsA ? waveA : waveB).putOrMergeFresh(slot, freshId, this);
-	}
-
 	void recordNextWavePush(@NotNull ATNConfig slot, int parentFresh, int returnState, boolean isTail, boolean nextIsA) {
-		(nextIsA ? waveA : waveB).putOrMergePush(slot, parentFresh, returnState, isTail, this);
+		final StampedConfigTable tbl = nextIsA ? waveA : waveB;
+		final int idx = tbl.indexOf(slot);
+		if (idx >= 0) {
+			int existing = tbl.indexGet(idx);
+			if (isTail) {
+				if (existing != parentFresh) {
+					tbl.indexSet(idx, union(existing, parentFresh));
+				}
+			}
+			else if (!alreadyContainsPush(existing, parentFresh, returnState)) {
+				tbl.indexSet(idx, union(existing, push(parentFresh, returnState)));
+			}
+			return;
+		}
+		int val = isTail ? parentFresh : push(parentFresh, returnState);
+		tbl.indexInsert(idx, slot, val);
 	}
 
 	private int allocNode() {
@@ -437,7 +449,11 @@ final class FreshReturnTracker {
 			return NOT_FOUND;
 		}
 
-		void put(@NotNull ATNConfig key, int val) {
+		/**
+		 * Single-probe lookup returning {@code slot >= 0} on hit or
+		 * {@code ~slot < 0} on miss (lazily allocating the table if needed).
+		 */
+		int indexOf(@NotNull ATNConfig key) {
 			int[] sArr = stamps;
 			if (sArr == null) {
 				alloc(INITIAL_CAP);
@@ -446,88 +462,38 @@ final class FreshReturnTracker {
 			final int curStamp = stamp;
 			final int m = mask;
 			final ATNConfig[] kArr = keys;
-			final int hash = mix32(System.identityHashCode(key));
-			int slot = hash & m;
+			int slot = mix32(System.identityHashCode(key)) & m;
 			while (sArr[slot] == curStamp) {
 				if (kArr[slot] == key) {
-					vals[slot] = val;
-					return;
+					return slot;
 				}
 				slot = (slot + 1) & m;
 			}
-			insertAtMiss(slot, hash, key, val);
+			return ~slot;
 		}
 
-		void putOrMergeFresh(@NotNull ATNConfig key, int freshId, @NotNull FreshReturnTracker tracker) {
-			int[] sArr = stamps;
-			if (sArr == null) {
-				alloc(INITIAL_CAP);
-				sArr = stamps;
-			}
-			final int curStamp = stamp;
-			final int m = mask;
-			final ATNConfig[] kArr = keys;
-			final int hash = mix32(System.identityHashCode(key));
-			int slot = hash & m;
-			while (sArr[slot] == curStamp) {
-				if (kArr[slot] == key) {
-					int existing = vals[slot];
-					if (existing != freshId) {
-						vals[slot] = tracker.union(existing, freshId);
-					}
-					return;
-				}
-				slot = (slot + 1) & m;
-			}
-			insertAtMiss(slot, hash, key, freshId);
+		int indexGet(int slot) {
+			return vals[slot];
 		}
 
-		void putOrMergePush(@NotNull ATNConfig key, int parentFresh, int returnState, boolean isTail,
-							@NotNull FreshReturnTracker tracker) {
-			int[] sArr = stamps;
-			if (sArr == null) {
-				alloc(INITIAL_CAP);
-				sArr = stamps;
-			}
-			final int curStamp = stamp;
-			final int m = mask;
-			final ATNConfig[] kArr = keys;
-			final int hash = mix32(System.identityHashCode(key));
-			int slot = hash & m;
-			while (sArr[slot] == curStamp) {
-				if (kArr[slot] == key) {
-					int existing = vals[slot];
-					if (isTail) {
-						if (existing != parentFresh) {
-							vals[slot] = tracker.union(existing, parentFresh);
-						}
-					}
-					else if (!tracker.alreadyContainsPush(existing, parentFresh, returnState)) {
-						vals[slot] = tracker.union(existing, tracker.push(parentFresh, returnState));
-					}
-					return;
-				}
-				slot = (slot + 1) & m;
-			}
-			int val = isTail ? parentFresh : tracker.push(parentFresh, returnState);
-			insertAtMiss(slot, hash, key, val);
+		void indexSet(int slot, int val) {
+			vals[slot] = val;
 		}
 
-		private void insertAtMiss(int slot, int hash, @NotNull ATNConfig key, int val) {
-			if (assigned >= resizeAt) {
-				if (rehash()) {
-					final int curStamp = stamp;
-					final int m = mask;
-					final int[] sArr = stamps;
-					slot = hash & m;
-					while (sArr[slot] == curStamp) {
-						slot = (slot + 1) & m;
-					}
+		void indexInsert(int negSlot, @NotNull ATNConfig key, int val) {
+			int slot = ~negSlot;
+			if (assigned >= resizeAt && rehash()) {
+				final int curStamp = stamp;
+				final int m = mask;
+				final int[] sArr = stamps;
+				slot = mix32(System.identityHashCode(key)) & m;
+				while (sArr[slot] == curStamp) {
+					slot = (slot + 1) & m;
 				}
 			}
 			final ATNConfig[] kArr = keys;
 			if (kArr[slot] == null) {
-				recordUsedSlotGrowable(slot, DEFAULT_SPARSE_TRACK);
+				recordUsedSlot(slot);
 			}
 			kArr[slot] = key;
 			vals[slot] = val;

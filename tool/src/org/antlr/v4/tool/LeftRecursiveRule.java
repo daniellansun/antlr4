@@ -122,8 +122,7 @@ public class LeftRecursiveRule extends Rule {
 		if ( recPrimaryAlts!=null ) {
 			for (LeftRecursiveRuleAltInfo altInfo : recPrimaryAlts) {
 				if (altInfo.altLabel != null) {
-					List<Tuple2<Integer, AltAST>> pairs = labels.computeIfAbsent(altInfo.altLabel, k -> new ArrayList<Tuple2<Integer, AltAST>>());
-
+					List<Tuple2<Integer, AltAST>> pairs = org.antlr.v4.misc.Utils.getOrCreateList(labels, altInfo.altLabel);
 					pairs.add(Tuple.create(altInfo.altNum, altInfo.originalAltAST));
 				}
 			}
@@ -132,8 +131,7 @@ public class LeftRecursiveRule extends Rule {
 			for (int i = 0; i < recOpAlts.size(); i++) {
 				LeftRecursiveRuleAltInfo altInfo = recOpAlts.getElement(i);
 				if ( altInfo.altLabel!=null ) {
-					List<Tuple2<Integer, AltAST>> pairs = labels.computeIfAbsent(altInfo.altLabel, k -> new ArrayList<Tuple2<Integer, AltAST>>());
-
+					List<Tuple2<Integer, AltAST>> pairs = org.antlr.v4.misc.Utils.getOrCreateList(labels, altInfo.altLabel);
 					pairs.add(Tuple.create(altInfo.altNum, altInfo.originalAltAST));
 				}
 			}

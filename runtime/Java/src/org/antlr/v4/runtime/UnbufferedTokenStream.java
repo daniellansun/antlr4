@@ -190,7 +190,7 @@ public class UnbufferedTokenStream implements TokenStream {
 
 	protected void add(@NotNull Token t) {
 		if ( n>=tokens.length ) {
-			tokens = Arrays.copyOf(tokens, tokens.length * 2);
+			tokens = Arrays.copyOf(tokens, UnbufferedCharStream.growBufferLength(tokens.length, n + 1));
 		}
 
 		if (t instanceof WritableToken) {

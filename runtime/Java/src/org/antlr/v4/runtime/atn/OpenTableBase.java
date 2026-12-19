@@ -18,7 +18,8 @@ import java.util.Arrays;
  * dense clear across {@link ConfigMergeTable}, {@link ClearableIntObjectHashMap},
  * {@link OpenAddressedHashSet}, {@link ContextIdentityMap},
  * {@link ClosureVisitedSet}, {@link FreshReturnTracker.StampedConfigTable},
- * and {@link PredictionContextCache}.</p>
+ * {@link PredictionContextCache}, {@link OpenLongHashSet},
+ * {@link OpenLongObjectMap}, and {@link LexerClosureBusyMap}.</p>
  *
  * <p>All helper methods are {@code final} or {@code static} so HotSpot C2
  * inlines them with zero virtual dispatch. Never exposed in any {@code public}
@@ -44,10 +45,11 @@ abstract class OpenTableBase {
 		return h ^ (h >>> 16);
 	}
 
-	/** Deterministic 64-bit key mixer matching 24/48-bit packed ATN keys. */
+	/** Deterministic 64-bit golden-ratio avalanche mixer covering all 64 key bits. */
 	static int mix64(long key) {
-		int h = ((int) (key >>> 24)) * 0x9E3779B9 ^ (int) key ^ (int) (key >>> 48);
-		return h ^ (h >>> 16);
+		long h = key * 0x9E3779B97F4A7C15L;
+		h ^= h >>> 32;
+		return (int) (h ^ (h >>> 16));
 	}
 
 	/**
@@ -59,13 +61,15 @@ abstract class OpenTableBase {
 			return MIN_CAPACITY;
 		}
 		long minCap = halfLoad
-			? Math.min((long) expectedElements << 1, maxCap)
-			: (((long) expectedElements * 4L) / 3L + 1L);
-		int cap = MIN_CAPACITY;
-		while (cap < minCap && cap < maxCap) {
-			cap <<= 1;
+			? ((long) expectedElements << 1)
+			: (((long) expectedElements * 4L) + 2L) / 3L;
+		if (minCap <= MIN_CAPACITY) {
+			return MIN_CAPACITY;
 		}
-		return cap;
+		if (minCap >= maxCap) {
+			return maxCap;
+		}
+		return 1 << (32 - Integer.numberOfLeadingZeros((int) minCap - 1));
 	}
 
 	/** Returns the resize threshold for a power-of-two capacity. */
@@ -104,14 +108,18 @@ abstract class OpenTableBase {
 	final void recordUsedSlot(int slot) {
 		int uc = usedCount;
 		if (uc >= 0) {
-			int[] slots = usedSlots;
-			if (uc < slots.length) {
-				slots[uc] = slot;
-				usedCount = uc + 1;
-			}
-			else {
-				usedCount = -1;
-			}
+			recordUsedSlotActive(slot, uc);
+		}
+	}
+
+	private void recordUsedSlotActive(int slot, int uc) {
+		int[] slots = usedSlots;
+		if (uc < slots.length) {
+			slots[uc] = slot;
+			usedCount = uc + 1;
+		}
+		else {
+			usedCount = -1;
 		}
 	}
 

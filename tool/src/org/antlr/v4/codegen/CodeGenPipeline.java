@@ -122,7 +122,9 @@ public class CodeGenPipeline {
 				}
 			}
 		}
-		gen.writeVocabFile();
+		if (g.tool.errMgr.getNumErrors() == errorCount) {
+			gen.writeVocabFile();
+		}
 	}
 
 	protected void writeRecognizer(ST template, CodeGenerator gen, boolean header) {

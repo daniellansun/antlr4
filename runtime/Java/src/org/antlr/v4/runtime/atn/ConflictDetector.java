@@ -6,8 +6,6 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.LongObjectHashMap;
-import com.carrotsearch.hppc.cursors.LongObjectCursor;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -159,7 +157,7 @@ final class ConflictDetector {
 					sawStopState = true;
 				}
 				PredictionContext cCtx = c.getContext();
-				int slot = mix(stateKey) & mask;
+				int slot = OpenTableBase.mix32(stateKey) & mask;
 				while (true) {
 					PredictionContext existing = minCtxs[slot];
 					if (existing == null) {
@@ -202,7 +200,7 @@ final class ConflictDetector {
 					continue;
 				}
 				int stateKey = c.getState().getNonStopStateNumber();
-				int slot = mix(stateKey) & mask;
+				int slot = OpenTableBase.mix32(stateKey) & mask;
 				PredictionContext minCtx;
 				while (true) {
 					minCtx = minCtxs[slot];
@@ -372,7 +370,7 @@ final class ConflictDetector {
 		final PredictionContext[] minCtxs = minAltCtx;
 		final int[] slots = usedSlots;
 
-		LongObjectHashMap<PredictionContext> joinedBySlotAlt = new LongObjectHashMap<>(configCnt);
+		OpenLongObjectMap<PredictionContext> joinedBySlotAlt = new OpenLongObjectMap<>(configCnt);
 		BitSet[] stateAlts = null;
 		ClearableIntObjectHashMap<BitSet> slotToAlts = null;
 		if (overflowAlt && stateCount > 1) {
@@ -392,52 +390,74 @@ final class ConflictDetector {
 			if (alt == minAlt) {
 				continue;
 			}
-			int stateKey = c.getState().getNonStopStateNumber();
-			int slot = mix(stateKey) & mask;
-			while (keys[slot] != stateKey) {
-				slot = (slot + 1) & mask;
-			}
-			if (slotToAlts != null && alt >= 0) {
-				slotToAlts.get(slot).set(alt);
-			}
-			long pairKey = (((long) slot) << 32) | (alt & 0xFFFFFFFFL);
-			int mapIdx = joinedBySlotAlt.indexOf(pairKey);
-			PredictionContext cCtx = c.getContext();
-			if (mapIdx < 0) {
-				joinedBySlotAlt.indexInsert(mapIdx, pairKey, cCtx);
-			}
-			else {
-				PredictionContext prev = joinedBySlotAlt.indexGet(mapIdx);
-				if (prev != cCtx) {
-					joinedBySlotAlt.indexReplace(mapIdx, contextCache.join(prev, cCtx));
-				}
-			}
+			recordNonMinAltConfig(keys, mask, c, alt, slotToAlts, joinedBySlotAlt, contextCache);
 		}
 
-		if (stateAlts != null) {
-			BitSet expected = stateAlts[0];
-			for (int k = 1; k < stateCount; k++) {
-				if (!expected.equals(stateAlts[k])) {
-					return false;
-				}
+		if (stateAlts != null && !allStateAltsEqual(stateAlts, stateCount)) {
+			return false;
+		}
+		return allJoinedEqualMinAlt(joinedBySlotAlt, minCtxs);
+	}
+
+	private static void recordNonMinAltConfig(
+		int[] keys,
+		int mask,
+		ATNConfig c,
+		int alt,
+		ClearableIntObjectHashMap<BitSet> slotToAlts,
+		OpenLongObjectMap<PredictionContext> joinedBySlotAlt,
+		PredictionContextCache contextCache)
+	{
+		int stateKey = c.getState().getNonStopStateNumber();
+		int slot = OpenTableBase.mix32(stateKey) & mask;
+		while (keys[slot] != stateKey) {
+			slot = (slot + 1) & mask;
+		}
+		if (slotToAlts != null && alt >= 0) {
+			slotToAlts.get(slot).set(alt);
+		}
+		long pairKey = (((long) slot) << 32) | (alt & 0xFFFFFFFFL);
+		int mapIdx = joinedBySlotAlt.indexOf(pairKey);
+		PredictionContext cCtx = c.getContext();
+		if (mapIdx < 0) {
+			joinedBySlotAlt.indexInsert(mapIdx, pairKey, cCtx);
+		}
+		else {
+			PredictionContext prev = joinedBySlotAlt.indexGet(mapIdx);
+			if (prev != cCtx) {
+				joinedBySlotAlt.indexReplace(mapIdx, contextCache.join(prev, cCtx));
 			}
 		}
+	}
 
-		for (LongObjectCursor<PredictionContext> cur : joinedBySlotAlt) {
-			int slot = (int) (cur.key >>> 32);
-			PredictionContext joinedAltCtx = cur.value;
+	private static boolean allStateAltsEqual(BitSet[] stateAlts, int stateCount) {
+		BitSet expected = stateAlts[0];
+		for (int k = 1; k < stateCount; k++) {
+			if (!expected.equals(stateAlts[k])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean allJoinedEqualMinAlt(
+		OpenLongObjectMap<PredictionContext> joinedBySlotAlt,
+		PredictionContext[] minCtxs)
+	{
+		final long[] mapKeys = joinedBySlotAlt.keysArray();
+		final Object[] mapValues = joinedBySlotAlt.valuesArray();
+		for (int i = 0, len = mapValues.length; i < len; i++) {
+			PredictionContext joinedAltCtx = (PredictionContext) mapValues[i];
+			if (joinedAltCtx == null) {
+				continue;
+			}
+			int slot = (int) (mapKeys[i] >>> 32);
 			PredictionContext minCtx = minCtxs[slot];
 			if (minCtx != joinedAltCtx
 				&& (minCtx.hashCode() != joinedAltCtx.hashCode() || !minCtx.equals(joinedAltCtx))) {
 				return false;
 			}
 		}
-
 		return true;
-	}
-
-	private static int mix(int h) {
-		h *= 0x9E3779B9;
-		return h ^ (h >>> 16);
 	}
 }

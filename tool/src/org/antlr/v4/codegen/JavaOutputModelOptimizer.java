@@ -56,12 +56,16 @@ import org.antlr.v4.codegen.model.decl.AltLabelStructDecl;
 import org.antlr.v4.codegen.model.decl.StructDecl;
 import org.antlr.v4.codegen.target.JavaTarget;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.BlockStartState;
+import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.LL1Analyzer;
 import org.antlr.v4.runtime.atn.PredicateAllowListMatcher;
 import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.SetTransition;
+import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
@@ -90,9 +94,30 @@ import java.util.TreeMap;
 final class JavaOutputModelOptimizer {
 	private final OutputModelController controller;
 	private Boolean grammarHasRawCtxPredicates;
+	private LL1Analyzer cachedLl1Analyzer;
+	private ATN cachedLl1Atn;
 
 	JavaOutputModelOptimizer(OutputModelController controller) {
 		this.controller = controller;
+	}
+
+	private LL1Analyzer getLl1Analyzer(ATN atn) {
+		if (cachedLl1Analyzer == null || cachedLl1Atn != atn) {
+			cachedLl1Analyzer = LL1Analyzer.createSingleThreaded(atn);
+			cachedLl1Atn = atn;
+		}
+		return cachedLl1Analyzer;
+	}
+
+	private static IntervalSet getNextTokensCached(ATNState state, LL1Analyzer analyzer) {
+		IntervalSet existing = state.nextTokenWithinRule;
+		if (existing != null) {
+			return existing;
+		}
+		IntervalSet next = analyzer.LOOK(state, PredictionContext.EMPTY_LOCAL);
+		next.setReadonly(true);
+		state.nextTokenWithinRule = next;
+		return next;
 	}
 
 	private OutputModelFactory factory() {
@@ -332,7 +357,7 @@ final class JavaOutputModelOptimizer {
 							LL1AltBlock ll1 = (LL1AltBlock) choice;
 							if (ll1.deferredRule == null && ll1.label == null
 									&& (ll1.preamble == null || ll1.preamble.isEmpty())) {
-								if (doDeferredSync && isEligibleForDeferredChoiceSync(ll1, altLookSets, g)) {
+								if (doDeferredSync && isEligibleForDeferredChoiceSync(ll1, altLookSets, g, getLl1Analyzer(g.atn))) {
 									ll1.deferredSync = true;
 								}
 								if (doVerifiedLl1) {
@@ -432,39 +457,85 @@ final class JavaOutputModelOptimizer {
 	 * star, plus, optional ({@code LL1OptionalBlock}), or epsilon blocks.</p>
 	 */
 	private static boolean isEligibleForDeferredChoiceSync(LL1AltBlock ll1, IntervalSet[] altLookSets, Grammar g) {
+		return isEligibleForDeferredChoiceSync(ll1, altLookSets, g, LL1Analyzer.createSingleThreaded(g.atn));
+	}
+
+	private static boolean isEligibleForDeferredChoiceSync(LL1AltBlock ll1,
+														   IntervalSet[] altLookSets,
+														   Grammar g,
+														   LL1Analyzer analyzer) {
 		if (ll1.getClass() != LL1AltBlock.class
 				|| ll1.stateNumber < 0 || ll1.stateNumber >= g.atn.states.size()) {
-			return false;
-		}
-		ATNState state = g.atn.states.get(ll1.stateNumber);
-		if (!(state instanceof BlockStartState) || state.getStateType() != ATNState.BLOCK_START) {
-			return false;
-		}
-		BlockStartState bss = (BlockStartState) state;
-		IntervalSet blockLook = new LL1Analyzer(g.atn).LOOK(bss, bss.endState, PredictionContext.EMPTY_LOCAL);
-		if (blockLook.contains(Token.EPSILON)) {
-			return false;
-		}
-		IntervalSet nextTokens = g.atn.nextTokens(state);
-		if (nextTokens.isNil() || nextTokens.contains(Token.EPSILON)) {
 			return false;
 		}
 		int numAlts = ll1.alts.size();
 		if (numAlts == 0 || altLookSets.length < numAlts) {
 			return false;
 		}
+		ATNState state = g.atn.states.get(ll1.stateNumber);
+		if (!(state instanceof BlockStartState) || state.getStateType() != ATNState.BLOCK_START) {
+			return false;
+		}
+		// Validate lookahead sets and control-flow actions before any ATN traversal.
 		IntervalSet unionLook = new IntervalSet();
 		for (int i = 0; i < numAlts; i++) {
 			IntervalSet look = altLookSets[i];
-			if (look == null || look.isNil() || !look.subtract(nextTokens).isNil()) {
+			if (look == null || look.isNil() || look.contains(Token.EPSILON)
+					|| containsControlFlowAction(ll1.alts.get(i))) {
 				return false;
 			}
 			unionLook.addAll(look);
-			if (containsControlFlowAction(ll1.alts.get(i))) {
+		}
+		BlockStartState bss = (BlockStartState) state;
+		if (!allAltsImmediatelyConsumeTerminal(bss)
+				&& analyzer.LOOK(bss, bss.endState, PredictionContext.EMPTY_LOCAL).contains(Token.EPSILON)) {
+			return false;
+		}
+		IntervalSet nextTokens = getNextTokensCached(state, analyzer);
+		if (nextTokens.isNil() || nextTokens.contains(Token.EPSILON)) {
+			return false;
+		}
+		return unionLook.equals(nextTokens);
+	}
+
+	/**
+	 * Returns {@code true} only when every alternative edge out of {@code bss}
+	 * immediately consumes a non-epsilon terminal transition (proving the block
+	 * cannot derive {@link Token#EPSILON} without walking {@code LOOK(bss, bss.endState)}).
+	 */
+	private static boolean allAltsImmediatelyConsumeTerminal(BlockStartState bss) {
+		int n = bss.getNumberOfTransitions();
+		if (n == 0) {
+			return false;
+		}
+		ATNState endState = bss.endState;
+		for (int i = 0; i < n; i++) {
+			Transition edge = bss.transition(i);
+			if (!edge.isEpsilon()) {
+				continue;
+			}
+			if (edge.getClass() != EpsilonTransition.class
+					|| !isImmediateTerminalStart(edge.target, endState)) {
 				return false;
 			}
 		}
-		return nextTokens.subtract(unionLook).isNil();
+		return true;
+	}
+
+	private static boolean isImmediateTerminalStart(ATNState altStart, ATNState endState) {
+		if (altStart == null || altStart == endState || altStart instanceof RuleStopState) {
+			return false;
+		}
+		int altEdges = altStart.getNumberOfTransitions();
+		if (altEdges == 0) {
+			return false;
+		}
+		for (int j = 0; j < altEdges; j++) {
+			if (altStart.transition(j).isEpsilon()) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static boolean containsControlFlowAction(SrcOp op) {

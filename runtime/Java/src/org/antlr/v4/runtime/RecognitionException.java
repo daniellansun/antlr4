@@ -117,6 +117,18 @@ public class RecognitionException extends RuntimeException {
 	}
 
 	/**
+	 * Alias for {@link #getContext()} providing source/binary compatibility with
+	 * upstream {@code org.antlr:4.13.2}.
+	 *
+	 * @return the {@link RuleContext} at the time this exception was thrown, or {@code null}
+	 * @since 4.13.2.24
+	 */
+	@Nullable
+	public RuleContext getCtx() {
+		return getContext();
+	}
+
+	/**
 	 * Gets the input stream which is the symbol source for the recognizer where
 	 * this exception was thrown.
 	 *

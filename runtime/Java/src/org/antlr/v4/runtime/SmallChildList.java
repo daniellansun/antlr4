@@ -49,16 +49,16 @@ import java.util.RandomAccess;
  */
 class SmallChildList implements List<ParseTree>, RandomAccess {
 	/** Initial tail array length (combined with {@link #first}, holds 5 children). */
-	private static final int INITIAL_TAIL_CAPACITY = 4;
-	private static final int SIZE_MASK = 0x00FFFFFF;
+	static final int INITIAL_TAIL_CAPACITY = 4;
+	static final int SIZE_MASK = 0x00FFFFFF;
 	private static final int MOD_INC = 1 << 24;
-	private static final int MOD_AND_SIZE_INC = MOD_INC + 1;
+	static final int MOD_AND_SIZE_INC = MOD_INC + 1;
 	private static final int MAX_TAIL_ARRAY_SIZE = SIZE_MASK - 1;
 
 	/** Lower 24 bits: list size ({@code 0..SIZE_MASK}); upper 8 bits: structural modCount. */
-	private int sizeAndMod;
-	private Object first;
-	private Object tail;
+	int sizeAndMod;
+	Object first;
+	Object tail;
 
 	SmallChildList() {
 	}
@@ -105,7 +105,7 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		}
 	}
 
-	private int modCount() {
+	final int modCount() {
 		return sizeAndMod >>> 24;
 	}
 
@@ -121,7 +121,8 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		if (index == 0) {
 			return first;
 		}
-		return size == 2 ? tail : ((Object[]) tail)[index - 1];
+		Object t = tail;
+		return size == 2 ? t : ((Object[]) t)[index - 1];
 	}
 
 	/**
@@ -246,16 +247,24 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 
 	/**
 	 * Compact append fast path for {@link ParserRuleContext#addAnyChild} and
-	 * {@link ParserRuleContext#addRawTokenChild}. Handles the hot {@code 1->2}
-	 * inline store and 3+ in-capacity {@code Object[]} store directly in one
-	 * method (eliminating an extra call frame on 3rd+ children) while outlining
-	 * {@code 0->1}, {@code 2->3} tail allocation, and growth to {@link #addSlow}.
+	 * {@link ParserRuleContext#addRawTokenChild}. Handles {@code 1->2},
+	 * {@code 2->3} tail allocation, and 3+ in-capacity {@code Object[]} stores
+	 * inline while outlining {@code 0->1} and growth beyond 5 children to
+	 * {@link #addSlow}.
 	 */
 	final void addFast(Object e) {
 		int sm = sizeAndMod;
 		int s = sm & SIZE_MASK;
 		if (s == 1) {
 			tail = e;
+			sizeAndMod = sm + MOD_AND_SIZE_INC;
+			return;
+		}
+		if (s == 2) {
+			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
+			arr[0] = tail;
+			arr[1] = e;
+			tail = arr;
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
 			return;
 		}
@@ -272,20 +281,12 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 	}
 
 	private void addSlow(Object e, int sm, int s) {
-		if (s == 2) {
-			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
-			arr[0] = tail;
-			arr[1] = e;
-			tail = arr;
-			sizeAndMod = sm + MOD_AND_SIZE_INC;
-		}
-		else if (s == 0) {
+		if (s == 0) {
 			first = e;
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
+			return;
 		}
-		else {
-			growAndAdd(e, sm, s);
-		}
+		growAndAdd(e, sm, s);
 	}
 
 	private void growAndAdd(Object e, int sm, int s) {
@@ -419,15 +420,17 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 	}
 
 	/**
-	 * Bounds-checked lookup returning {@code null} when out of range.
+	 * Bounds-checked lookup returning {@code null} when out of range. Plain
+	 * {@link SmallChildList} never holds raw {@link Token} slots, eliminating
+	 * {@code instanceof Token} scans on rule-only parents; {@link LazyTerminalChildList}
+	 * overrides this method for lazy terminal materialization.
 	 */
-	final ParseTree getOrNull(int index) {
+	ParseTree getOrNull(int index) {
 		int s = sizeAndMod & SIZE_MASK;
 		if (index < 0 || index >= s) {
 			return null;
 		}
-		Object raw = index == 0 ? first : (s == 2 ? tail : ((Object[]) tail)[index - 1]);
-		return raw instanceof Token ? materializeAt(index, s, (Token) raw) : (ParseTree) raw;
+		return (ParseTree) rawGet(index, s);
 	}
 
 	/**
@@ -449,7 +452,7 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 		return (sizeAndMod & SIZE_MASK) >= 3 ? ((Object[]) tail).length : 0;
 	}
 
-	private IndexOutOfBoundsException oob(int index) {
+	final IndexOutOfBoundsException oob(int index) {
 		return new IndexOutOfBoundsException("Index: " + index + ", Size: " + (sizeAndMod & SIZE_MASK));
 	}
 
@@ -460,11 +463,12 @@ class SmallChildList implements List<ParseTree>, RandomAccess {
 	public final boolean isEmpty() { return (sizeAndMod & SIZE_MASK) == 0; }
 
 	@Override
-	public final ParseTree get(int index) {
+	public ParseTree get(int index) {
 		int s = sizeAndMod & SIZE_MASK;
-		if (index < 0 || index >= s) throw oob(index);
-		Object raw = index == 0 ? first : (s == 2 ? tail : ((Object[]) tail)[index - 1]);
-		return raw instanceof Token ? materializeAt(index, s, (Token) raw) : (ParseTree) raw;
+		if (index < 0 || index >= s) {
+			throw oob(index);
+		}
+		return (ParseTree) rawGet(index, s);
 	}
 
 	@Override

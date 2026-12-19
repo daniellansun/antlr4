@@ -390,7 +390,10 @@ public class TestATNConfigAndConfigSet {
 
 	@Test
 	public void scratchCapacityOverflowAndSortByState() {
-		assertEquals(Integer.MAX_VALUE, ATNConfigSet.scratchCapacity(1 << 30));
+		assertEquals(Integer.MAX_VALUE - 8, ATNConfigSet.scratchCapacity(1 << 30));
+		assertEquals(ATNConfigSet.SCRATCH_CAPACITY_FLOOR, ATNConfigSet.scratchCapacity(0));
+		assertEquals(ATNConfigSet.SCRATCH_CAPACITY_FLOOR, ATNConfigSet.scratchCapacity(2));
+		assertEquals(64, ATNConfigSet.scratchCapacity(32));
 
 		ATNConfigSet set = new ATNConfigSet();
 		ATNConfig low = ATNConfig.create(state(2), 1, PredictionContext.EMPTY_FULL);

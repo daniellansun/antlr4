@@ -32,7 +32,6 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Tuple2;
 
-import java.lang.ref.SoftReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -342,25 +341,6 @@ public class ParserATNSimulator extends ATNSimulator {
 	static final int MAX_POOLED_SCRATCH_CAPACITY = 4096;
 
 	/**
-	 * Maximum retained {@link PredictionContextCache} table capacity in
-	 * {@link ThreadScratch}, matching {@code PredictionContextCache.MAX_RETAINED_CAPACITY}
-	 * so large Groovy expression/statement closures do not discard and repeatedly
-	 * rehash from capacity 64 across decisions (still soft-referenced).
-	 */
-	private static final int MAX_POOLED_CONTEXT_CACHE_CAPACITY = 16384;
-
-	/**
-	 * Bounded per-thread pool of stateless ATN-simulation scratch buffers
-	 * (zero references to {@link Parser}, {@link ATN}, {@link DFA}, or
-	 * {@link ParserATNSimulator}), checked out on cold prediction entry and
-	 * cleared + returned in {@code finally} so per-file parser instances reuse
-	 * warm {@link PredictionContextCache} / {@link ConflictDetector} /
-	 * {@link ContextIdentityMap} tables across files without GC churn or
-	 * re-entrancy hazards.
-	 */
-	private static final ThreadLocal<SoftReference<ThreadScratch>> THREAD_SCRATCH = new ThreadLocal<>();
-
-	/**
 	 * Fixed-capacity (16-entry) per-decision deduplication filter for semantic
 	 * predicates whose text matches {@link PredicateAllowListMatcher}'s closed
 	 * allow-list across a single decision's SLL-to-LL failover at
@@ -420,177 +400,6 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 	}
 
-	private static final class ThreadScratch {
-		static final int DIRTY_EC = 1;
-		static final int DIRTY_RC = 1 << 1;
-		static final int DIRTY_CTX = 1 << 2;
-		static final int DIRTY_OPT = 1 << 3;
-		static final int DIRTY_CD = 1 << 4;
-		static final int DIRTY_START = 1 << 5;
-		static final int DIRTY_PREC = 1 << 6;
-		static final int DIRTY_PREC_ALT1 = 1 << 7;
-		static final int DIRTY_PRED_MEMO = 1 << 8;
-		static final int DIRTY_START_RET = 1 << 9;
-
-		final SoftReference<ThreadScratch> selfRef = new SoftReference<>(this);
-		int dirtyMask;
-		@Nullable EpsilonClosure epsilonClosure;
-		@Nullable ReachComputation reachComputation;
-		@Nullable PredictionContextCache contextCache;
-		@Nullable ContextIdentityMap optimizeVisited;
-		@Nullable ConflictDetector conflictDetector;
-		@Nullable RetainedConfigSet startConfigs;
-		@Nullable RetainedConfigSet precedenceConfigs;
-		@Nullable ClearableIntObjectHashMap<PredictionContext> precedenceAlt1;
-		@Nullable PurePredicateMemo predMemoRoot;
-		@Nullable PurePredicateMemo activePredMemo;
-		@Nullable int[] startReturnStates;
-
-		@NotNull
-		EpsilonClosure epsilonClosure(@NotNull ParserATNSimulator sim) {
-			EpsilonClosure ec = epsilonClosure;
-			if (ec == null) {
-				ec = new EpsilonClosure(sim);
-				epsilonClosure = ec;
-				dirtyMask |= DIRTY_EC;
-			}
-			else {
-				dirtyMask |= DIRTY_EC;
-				ec.rebind(sim);
-			}
-			return ec;
-		}
-
-		@NotNull
-		ReachComputation reachComputation(@NotNull ParserATNSimulator sim) {
-			ReachComputation rc = reachComputation;
-			if (rc == null) {
-				rc = new ReachComputation(sim);
-				reachComputation = rc;
-				dirtyMask |= DIRTY_RC;
-			}
-			else {
-				dirtyMask |= DIRTY_RC;
-				rc.rebind(sim);
-			}
-			return rc;
-		}
-
-		@NotNull
-		PredictionContextCache contextCache() {
-			PredictionContextCache c = contextCache;
-			if (c == null) {
-				c = new PredictionContextCache();
-				contextCache = c;
-			}
-			dirtyMask |= DIRTY_CTX;
-			return c;
-		}
-
-		@NotNull
-		ConflictDetector conflictDetector() {
-			dirtyMask |= DIRTY_CD;
-			ConflictDetector cd = conflictDetector;
-			if (cd == null) {
-				cd = new ConflictDetector();
-				conflictDetector = cd;
-			}
-			return cd;
-		}
-
-		@NotNull
-		PurePredicateMemo pushPredMemoFrame(int startIndex) {
-			PurePredicateMemo cur = activePredMemo;
-			PurePredicateMemo frame;
-			if (cur == null) {
-				frame = predMemoRoot;
-				if (frame == null) {
-					frame = new PurePredicateMemo();
-					predMemoRoot = frame;
-				}
-				dirtyMask |= DIRTY_PRED_MEMO;
-				frame.parent = null;
-			}
-			else {
-				frame = cur.child;
-				if (frame == null) {
-					frame = new PurePredicateMemo();
-					cur.child = frame;
-				}
-				dirtyMask |= DIRTY_PRED_MEMO;
-				frame.parent = cur;
-			}
-			frame.resetForFrame(startIndex);
-			activePredMemo = frame;
-			return frame;
-		}
-
-		void popPredMemoFrame(@NotNull PurePredicateMemo frame) {
-			PurePredicateMemo parent = frame.parent;
-			frame.clear();
-			frame.parent = null;
-			activePredMemo = parent;
-		}
-
-		@Nullable
-		PurePredicateMemo currentPredMemo(int startIndex) {
-			PurePredicateMemo cur = activePredMemo;
-			return (cur != null && cur.startIndex == startIndex) ? cur : null;
-		}
-
-		void clearAndTrim() {
-			final int mask = dirtyMask;
-			if (mask == 0) {
-				return;
-			}
-			dirtyMask = 0;
-			if ((mask & DIRTY_EC) != 0) {
-				epsilonClosure.unbind();
-				if (epsilonClosure.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
-					epsilonClosure = null;
-				}
-			}
-			if ((mask & DIRTY_RC) != 0) {
-				reachComputation.unbind();
-			}
-			if ((mask & DIRTY_CTX) != 0) {
-				contextCache.clear();
-				if (contextCache.isOversized(MAX_POOLED_CONTEXT_CACHE_CAPACITY)) {
-					contextCache = null;
-				}
-			}
-			if ((mask & DIRTY_OPT) != 0 && optimizeVisited != null) {
-				if (optimizeVisited.capacity() > MAX_POOLED_SCRATCH_CAPACITY) {
-					optimizeVisited = null;
-				}
-				else {
-					optimizeVisited.clear();
-				}
-			}
-			if ((mask & DIRTY_CD) != 0 && conflictDetector != null && conflictDetector.isOversized()) {
-				conflictDetector = null;
-			}
-			if ((mask & DIRTY_START) != 0) {
-				startConfigs.release();
-			}
-			if ((mask & DIRTY_PREC) != 0) {
-				precedenceConfigs.release();
-			}
-			if ((mask & DIRTY_PREC_ALT1) != 0) {
-				precedenceAlt1.clear();
-			}
-			if ((mask & DIRTY_PRED_MEMO) != 0) {
-				predMemoRoot.clear();
-				predMemoRoot.parent = null;
-				predMemoRoot.child = null;
-				activePredMemo = null;
-			}
-			if ((mask & DIRTY_START_RET) != 0 && startReturnStates != null && startReturnStates.length > MAX_POOLED_SCRATCH_CAPACITY) {
-				startReturnStates = null;
-			}
-		}
-	}
-
 	/**
 	 * Lazily allocated holder for all cold-path / ATN-simulation scratch
 	 * buffers. Kept as a single reference so warm-DFA simulator instances stay
@@ -611,7 +420,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		@Nullable RetainedConfigSet retainedPrecedenceConfigs;
 		@Nullable RetainedConfigSet retainedContextConfigs;
 		@Nullable ClearableIntObjectHashMap<PredictionContext> retainedPrecedenceAlt1;
-		@Nullable ThreadScratch activePool;
+		@Nullable ThreadScratchPool.ThreadScratch activePool;
 	}
 
 	/** Testing only! */
@@ -634,38 +443,38 @@ public class ParserATNSimulator extends ATNSimulator {
 		return sc;
 	}
 
-	private boolean enterPoolSession() {
+	private byte enterPoolSession() {
 		if (!isBaseSimulator) {
-			return false;
+			return ThreadScratchPool.MODE_NONE;
 		}
 		SimulatorScratch sc = scratch();
 		if (sc.activePool != null) {
-			return false;
+			return ThreadScratchPool.MODE_NONE;
 		}
-		SoftReference<ThreadScratch> ref = THREAD_SCRATCH.get();
-		ThreadScratch ts = ref != null ? ref.get() : null;
-		if (ts != null) {
-			THREAD_SCRATCH.set(null);
+		if (ThreadScratchPool.isCurrentThreadVirtual()) {
+			sc.activePool = ThreadScratchPool.acquireVirtual();
+			return ThreadScratchPool.MODE_VIRTUAL;
+		}
+		sc.activePool = ThreadScratchPool.acquirePlatform();
+		return ThreadScratchPool.MODE_PLATFORM;
+	}
+
+	private void exitPoolSession(byte poolMode) {
+		if (poolMode != ThreadScratchPool.MODE_NONE) {
+			releasePoolSession(poolMode);
+		}
+	}
+
+	private void releasePoolSession(byte poolMode) {
+		SimulatorScratch sc = scratch;
+		ThreadScratchPool.ThreadScratch ts = sc.activePool;
+		sc.activePool = null;
+		if (poolMode == ThreadScratchPool.MODE_VIRTUAL) {
+			ThreadScratchPool.releaseVirtual(ts);
 		}
 		else {
-			ts = new ThreadScratch();
+			ThreadScratchPool.releasePlatform(ts);
 		}
-		sc.activePool = ts;
-		return true;
-	}
-
-	private void exitPoolSession(boolean owned) {
-		if (owned) {
-			releasePoolSession();
-		}
-	}
-
-	private void releasePoolSession() {
-		SimulatorScratch sc = scratch;
-		ThreadScratch ts = sc.activePool;
-		sc.activePool = null;
-		ts.clearAndTrim();
-		THREAD_SCRATCH.set(ts.selfRef);
 	}
 
 	/**
@@ -679,7 +488,7 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	/**
 	 * Package-private access to the epsilon-closure engine (same-package tests
-	 * and {@link ReachComputation}). Prefers the active {@link ThreadScratch}
+	 * and {@link ReachComputation}). Prefers the active {@link ThreadScratchPool.ThreadScratch}
 	 * pooled instance so per-file simulators avoid redundant scratch allocation.
 	 */
 	@NotNull
@@ -737,7 +546,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	ContextIdentityMap borrowOptimizeVisited() {
 		SimulatorScratch sc = scratch;
 		if (sc != null) {
-			ThreadScratch pool = sc.activePool;
+			ThreadScratchPool.ThreadScratch pool = sc.activePool;
 			if (pool != null) {
 				ContextIdentityMap pm = pool.optimizeVisited;
 				if (pm != null) {
@@ -758,10 +567,10 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (m.capacity() <= MAX_POOLED_SCRATCH_CAPACITY) {
 			m.clear();
 			SimulatorScratch sc = scratch();
-			ThreadScratch pool = sc.activePool;
+			ThreadScratchPool.ThreadScratch pool = sc.activePool;
 			if (pool != null && pool.optimizeVisited == null) {
 				pool.optimizeVisited = m;
-				pool.dirtyMask |= ThreadScratch.DIRTY_OPT;
+				pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_OPT;
 			}
 			else {
 				sc.retainedOptimizeVisited = m;
@@ -1018,15 +827,12 @@ public class ParserATNSimulator extends ATNSimulator {
 		boolean sawEof = false;
 		while (true) {
 			if (t != IntStream.EOF) {
-				Token tok = cts.nextOnChannel(bufIdx);
-				int nextIdx;
-				if (tok.getClass() != CommonToken.class
-					|| (nextIdx = tok.getTokenIndex()) <= bufIdx
-					|| (nextIdx != bufIdx + 1 && !matchesBufferSlot(cts, tok, nextIdx))) {
+				long packed = cts.nextOnChannelIndexAndType(bufIdx);
+				if (packed < 0L) {
 					return 0;
 				}
-				bufIdx = nextIdx;
-				t = tok.getType();
+				bufIdx = (int) (packed >>> 32);
+				t = (int) packed;
 			}
 			else if (sawEof) {
 				return 0;
@@ -1103,7 +909,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * Cursorless warm SLL DFA walk for the base {@link ParserATNSimulator}.
 	 * Intentionally kept above HotSpot C2's {@code FreqInlineSize} (325 bytes)
 	 * so C2 compiles it as its own root with full inline budget for
-	 * {@link DFAState#getTarget} and {@link CommonTokenStream#nextOnChannel}
+	 * {@link DFAState#getTarget} and {@link CommonTokenStream#nextOnChannelIndexAndType}
 	 * without inflating 3-arg {@link #adaptivePredict} past {@code InlineSmallCode}.
 	 */
 	private int execDFASllWarm(@NotNull DFA dfa,
@@ -1140,15 +946,12 @@ public class ParserATNSimulator extends ATNSimulator {
 				ArrayList<DFAState> eofStates = null;
 				while (true) {
 					if (t != IntStream.EOF) {
-						Token tok = cts.nextOnChannel(bufIdx);
-						int nextIdx;
-						if (tok.getClass() != CommonToken.class
-							|| (nextIdx = tok.getTokenIndex()) <= bufIdx
-							|| (nextIdx != bufIdx + 1 && !matchesBufferSlot(cts, tok, nextIdx))) {
+						long packed = cts.nextOnChannelIndexAndType(bufIdx);
+						if (packed < 0L) {
 							return execDFASllWarmSlow(dfa, input, outerContext, warmS0, null, -1, -1, ctxSensitive, 1);
 						}
-						bufIdx = nextIdx;
-						t = tok.getType();
+						bufIdx = (int) (packed >>> 32);
+						t = (int) packed;
 					}
 					else if (repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
 							null, s, outerContext, false)) {
@@ -1278,13 +1081,14 @@ public class ParserATNSimulator extends ATNSimulator {
 			outerContext = ParserRuleContext.emptyContext();
 		}
 
-		final boolean poolOwned = enterPoolSession();
 		final int m = input.mark();
 		final int index = input.index();
-		final PurePredicateMemo pushedMemo = (!inheritMemoFrame && isBaseSimulator && !debug && !dfa_debug && parser != null)
-			? pushPredMemoFrame(index)
-			: null;
+		final byte poolMode = enterPoolSession();
+		PurePredicateMemo pushedMemo = null;
 		try {
+			if (!inheritMemoFrame && isBaseSimulator && !debug && !dfa_debug && parser != null) {
+				pushedMemo = pushPredMemoFrame(index);
+			}
 			if (useContext && !enable_global_context_dfa && isBaseSimulator
 				&& !debug && !dfa_debug && !snapshotStartState()) {
 				boolean hasExistingFullS0 = precedence
@@ -1329,7 +1133,7 @@ public class ParserATNSimulator extends ATNSimulator {
 				popPredMemoFrame(pushedMemo);
 			}
 			this.dfa = prevDfa;
-			exitPoolSession(poolOwned);
+			exitPoolSession(poolMode);
 			if (input.index() != index) {
 				input.seek(index);
 			}
@@ -1373,10 +1177,6 @@ public class ParserATNSimulator extends ATNSimulator {
 		return atn.getLl1Overflow(decision, ll_1);
 	}
 
-	private static boolean matchesBufferSlot(@NotNull CommonTokenStream cts, @NotNull Token tok, int nextIdx) {
-		return nextIdx < cts.size() && cts.get(nextIdx) == tok;
-	}
-
 	/**
 	 * Unified out-of-line slow handler for {@link #adaptivePredictAfterLl1}:
 	 * handles {@code s0} accept ({@code kind == 0}), non-{@link CommonTokenStream} /
@@ -1408,13 +1208,16 @@ public class ParserATNSimulator extends ATNSimulator {
 			return completeAccept(dfa, input, outerContext, outerContext, s, idx, idx, false, ctxSensitive, true);
 		}
 		if (kind == 1) {
-			final boolean poolOwned = enterPoolSession();
 			final int m = input.mark();
 			final int idx = input.index();
 			final DFA prevDfa = this.dfa;
 			this.dfa = dfa;
-			final PurePredicateMemo pushedMemo = parser != null ? pushPredMemoFrame(idx) : null;
+			final byte poolMode = enterPoolSession();
+			PurePredicateMemo pushedMemo = null;
 			try {
+				if (parser != null) {
+					pushedMemo = pushPredMemoFrame(idx);
+				}
 				return execDFA(dfa, input, idx, outerContext, s, false, outerContext);
 			}
 			finally {
@@ -1422,19 +1225,22 @@ public class ParserATNSimulator extends ATNSimulator {
 					popPredMemoFrame(pushedMemo);
 				}
 				this.dfa = prevDfa;
-				exitPoolSession(poolOwned);
+				exitPoolSession(poolMode);
 				if (input.index() != idx) {
 					input.seek(idx);
 				}
 				input.release(m);
 			}
 		}
-		final boolean poolOwned = enterPoolSession();
 		final int m = input.mark();
 		final DFA prevDfa = this.dfa;
 		this.dfa = dfa;
-		final PurePredicateMemo pushedMemo = parser != null ? pushPredMemoFrame(startIndex) : null;
+		final byte poolMode = enterPoolSession();
+		PurePredicateMemo pushedMemo = null;
 		try {
+			if (parser != null) {
+				pushedMemo = pushPredMemoFrame(startIndex);
+			}
 			if (bufIdx != startIndex) {
 				input.seek(bufIdx);
 			}
@@ -1449,7 +1255,7 @@ public class ParserATNSimulator extends ATNSimulator {
 				popPredMemoFrame(pushedMemo);
 			}
 			this.dfa = prevDfa;
-			exitPoolSession(poolOwned);
+			exitPoolSession(poolMode);
 			if (input.index() != startIndex) {
 				input.seek(startIndex);
 			}
@@ -1484,9 +1290,12 @@ public class ParserATNSimulator extends ATNSimulator {
 					&& (!treat_sllk1_conflict_as_ambiguity || stopIndex != startIndex)) {
 					DFAState.PredPrediction[] predicates = s.predicates;
 					final boolean useFailoverMemo = predicates != null && !reportAmbiguities && fastPreds && parser != null;
-					final boolean predPoolOwned = useFailoverMemo && enterPoolSession();
-					final PurePredicateMemo pushedMemo = useFailoverMemo ? pushPredMemoFrame(startIndex) : null;
+					final byte predPoolMode = useFailoverMemo ? enterPoolSession() : ThreadScratchPool.MODE_NONE;
+					PurePredicateMemo pushedMemo = null;
 					try {
+						if (useFailoverMemo) {
+							pushedMemo = pushPredMemoFrame(startIndex);
+						}
 						BitSet conflictingAlts = null;
 						if (predicates != null) {
 							if (input.index() != startIndex) {
@@ -1529,7 +1338,7 @@ public class ParserATNSimulator extends ATNSimulator {
 						if (pushedMemo != null) {
 							popPredMemoFrame(pushedMemo);
 						}
-						exitPoolSession(predPoolOwned);
+						exitPoolSession(predPoolMode);
 					}
 				}
 			}
@@ -2505,13 +2314,13 @@ public class ParserATNSimulator extends ATNSimulator {
 
 		final int n = p.getNumberOfTransitions();
 		final SimulatorScratch sc = scratch();
-		final ThreadScratch pool = sc.activePool;
+		final ThreadScratchPool.ThreadScratch pool = sc.activePool;
 		final RetainedConfigSet startHolder;
 		if (pool != null) {
 			if (pool.startConfigs == null) {
 				pool.startConfigs = new RetainedConfigSet(false);
 			}
-			pool.dirtyMask |= ThreadScratch.DIRTY_START;
+			pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_START;
 			startHolder = pool.startConfigs;
 		}
 		else {
@@ -2636,55 +2445,58 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	/**
 	 * O(D) bottom-up singleton stack construction for full-context prediction
-	 * when {@code !enable_global_context_dfa}, avoiding the O(D^2) repeated
-	 * {@link SingletonPredictionContext#appendContext} chain copies.
+	 * when {@code !enable_global_context_dfa}, avoiding O(D^2) chain copies.
 	 */
 	@NotNull
 	final PredictionContext buildFullContextInitial(@Nullable ParserRuleContext remainingGlobalContext,
-													@NotNull PredictionContextCache contextCache)
-	{
+													@NotNull PredictionContextCache contextCache) {
 		PredictionContext initialContext = PredictionContext.EMPTY_FULL;
 		if (remainingGlobalContext == null || remainingGlobalContext.isEmpty()) {
 			return initialContext;
 		}
 		SimulatorScratch sc = scratch();
-		ThreadScratch pool = sc.activePool;
-		int[] stack;
-		if (pool != null) {
-			pool.dirtyMask |= ThreadScratch.DIRTY_START_RET;
-			stack = pool.startReturnStates;
-		}
-		else {
-			stack = sc.startReturnStates;
-		}
-		if (stack == null) {
-			stack = new int[32];
-			if (pool != null) {
-				pool.startReturnStates = stack;
-			}
-			else {
-				sc.startReturnStates = stack;
-			}
-		}
+		int[] initialStack = obtainStartReturnStack(sc);
+		int[] stack = initialStack != null ? initialStack : new int[32];
+		final boolean skipOptimizedTailCalls = optimize_tail_calls;
 		int depth = 0;
 		while (remainingGlobalContext != null && !remainingGlobalContext.isEmpty()) {
-			int rs = getReturnState(remainingGlobalContext);
+			RuleTransition transition = (RuleTransition) atn.getCachedState(remainingGlobalContext.invokingState).transition(0);
+			remainingGlobalContext = remainingGlobalContext.getParent();
+			if (skipOptimizedTailCalls && transition.tailCall && transition.optimizedTailCall) {
+				continue;
+			}
 			if (depth == stack.length) {
 				stack = Arrays.copyOf(stack, stack.length << 1);
-				if (pool != null) {
-					pool.startReturnStates = stack;
-				}
-				else {
-					sc.startReturnStates = stack;
-				}
 			}
-			stack[depth++] = rs;
-			remainingGlobalContext = remainingGlobalContext.getParent();
+			stack[depth++] = transition.followState.stateNumber;
+		}
+		if (stack != initialStack) {
+			storeStartReturnStack(sc, stack);
 		}
 		for (int i = depth - 1; i >= 0; i--) {
 			initialContext = contextCache.getChild(initialContext, stack[i]);
 		}
 		return initialContext;
+	}
+
+	@Nullable
+	private static int[] obtainStartReturnStack(@NotNull SimulatorScratch sc) {
+		ThreadScratchPool.ThreadScratch pool = sc.activePool;
+		if (pool == null) {
+			return sc.startReturnStates;
+		}
+		pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_START_RET;
+		return pool.startReturnStates;
+	}
+
+	private static void storeStartReturnStack(@NotNull SimulatorScratch sc, @NotNull int[] stack) {
+		ThreadScratchPool.ThreadScratch pool = sc.activePool;
+		if (pool != null) {
+			pool.startReturnStates = stack;
+		}
+		else {
+			sc.startReturnStates = stack;
+		}
 	}
 
 	@NotNull
@@ -2693,13 +2505,13 @@ public class ParserATNSimulator extends ATNSimulator {
 			return applyPrecedenceFilter(configs, globalContext, contextCache);
 		}
 		SimulatorScratch sc = scratch();
-		ThreadScratch pool = sc.activePool;
+		ThreadScratchPool.ThreadScratch pool = sc.activePool;
 		RetainedConfigSet precHolder;
 		if (pool != null) {
 			if (pool.precedenceConfigs == null) {
 				pool.precedenceConfigs = new RetainedConfigSet(false);
 			}
-			pool.dirtyMask |= ThreadScratch.DIRTY_PREC;
+			pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_PREC;
 			precHolder = pool.precedenceConfigs;
 		}
 		else {
@@ -2791,17 +2603,17 @@ public class ParserATNSimulator extends ATNSimulator {
 		// Empty clear is O(1); no third-party type in this method's signature.
 		final int configCount = configs.size();
 		SimulatorScratch sc = scratch();
-		ThreadScratch pool = sc.activePool;
+		ThreadScratchPool.ThreadScratch pool = sc.activePool;
 		ClearableIntObjectHashMap<PredictionContext> statesFromAlt1;
 		if (pool != null) {
 			statesFromAlt1 = pool.precedenceAlt1;
 			if (statesFromAlt1 == null) {
 				statesFromAlt1 = new ClearableIntObjectHashMap<>();
 				pool.precedenceAlt1 = statesFromAlt1;
-				pool.dirtyMask |= ThreadScratch.DIRTY_PREC_ALT1;
+				pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_PREC_ALT1;
 			}
 			else {
-				pool.dirtyMask |= ThreadScratch.DIRTY_PREC_ALT1;
+				pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_PREC_ALT1;
 				statesFromAlt1.clear();
 			}
 		}
@@ -2873,7 +2685,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	@NotNull
 	final PredictionContextCache obtainContextCache() {
 		SimulatorScratch sc = scratch();
-		ThreadScratch pool = sc.activePool;
+		ThreadScratchPool.ThreadScratch pool = sc.activePool;
 		if (pool != null) {
 			PredictionContextCache cache = pool.contextCache();
 			cache.clear();

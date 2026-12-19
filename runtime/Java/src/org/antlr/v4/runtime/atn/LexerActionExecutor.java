@@ -338,6 +338,17 @@ public class LexerActionExecutor {
 	}
 
 	/**
+	 * Returns the non-negative target channel iff this executor consists of a
+	 * single built-in {@link LexerChannelAction} (no custom, compound, or
+	 * position-dependent actions), or {@code -1} otherwise.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final int getSingleChannel() {
+		return (fastMode == MODE_SINGLE && singleKind == KIND_CHANNEL && singleArg1 >= 0) ? singleArg1 : -1;
+	}
+
+	/**
 	 * Execute the actions encapsulated by this executor within the context of a
 	 * particular {@link Lexer}.
 	 *

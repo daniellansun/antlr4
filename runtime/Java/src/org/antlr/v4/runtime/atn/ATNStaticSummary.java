@@ -13,7 +13,6 @@ import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.BitSet;
 
 /**
  * Immutable grammar-level static analysis summary attached to a parser
@@ -95,7 +94,8 @@ public final class ATNStaticSummary {
 							 RuleTransition[] ruleTransitions,
 							 ATNState[] precLoopStates,
 							 ATNState[] ruleStopStates,
-							 int stateCount)
+							 int stateCount,
+							 @NotNull MemoScratch scratch)
 		{
 			this.epoch = epoch;
 			this.uncacheable = false;
@@ -113,7 +113,7 @@ public final class ATNStaticSummary {
 				int directCount = 0;
 				if (stateCount > 0) {
 					for (int i = 0; i < rn; i++) {
-						ATNState leaf = resolveDirectSingleLeaf(ruleTransitions[i].target, stateCount, epoch);
+						ATNState leaf = resolveDirectSingleLeaf(ruleTransitions[i].target, stateCount, epoch, scratch);
 						if (leaf != null) {
 							if (resolvedLeaves == null) {
 								resolvedLeaves = new ATNState[rn];
@@ -162,7 +162,11 @@ public final class ATNStaticSummary {
 		 * and zero precedence loop entries.
 		 */
 		@Nullable
-		private static ATNState resolveDirectSingleLeaf(@Nullable ATNState target, int stateCount, int expectedEpoch) {
+		private static ATNState resolveDirectSingleLeaf(@Nullable ATNState target,
+														int stateCount,
+														int expectedEpoch,
+														@NotNull MemoScratch scratch)
+		{
 			if (target == null || target.stateNumber < 0) {
 				return null;
 			}
@@ -176,56 +180,152 @@ public final class ATNStaticSummary {
 			if (target.frozenOptimizedTransitions() == null) {
 				return null;
 			}
-			BitSet visited = new BitSet(Math.min(stateCount, 128));
-			ATNState[] stack = new ATNState[8];
-			int top = 0;
-			stack[top++] = target;
+			return walkDirectSingleLeaf(target, stateCount, scratch);
+		}
+
+		@Nullable
+		private static ATNState walkDirectSingleLeaf(@NotNull ATNState target,
+													 int stateCount,
+													 @NotNull MemoScratch scratch)
+		{
+			final int curStamp = scratch.nextVisitedStamp(stateCount);
+			int top = scratch.pushStack(0, target);
 			ATNState uniqueLeaf = null;
-			while (top > 0) {
-				ATNState u = stack[--top];
-				int usn = u.stateNumber;
-				if (usn < 0) {
-					return null;
-				}
-				if (visited.get(usn)) {
-					continue;
-				}
-				visited.set(usn);
-				if (u.stateType == ATNState.RULE_STOP
-					|| (u.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) u).precedenceRuleDecision)) {
-					return null;
-				}
-				if (!u.epsilonOnlyTransitions) {
-					if (uniqueLeaf != null) {
+			try {
+				while (top > 0) {
+					ATNState u = scratch.stack[--top];
+					int usn = u.stateNumber;
+					if (usn < 0 || isSingleLeafDisqualifying(u)) {
 						return null;
 					}
-					uniqueLeaf = u;
-				}
-				Transition[] frozen = u.frozenOptimizedTransitions();
-				if (frozen == null) {
-					return null;
-				}
-				for (int i = 0, n = frozen.length; i < n; i++) {
-					Transition t = frozen[i];
-					if (!t.epsilon) {
+					if (!scratch.markVisited(usn, curStamp)) {
 						continue;
 					}
-					switch (t.serializationType) {
-					case Transition.EPSILON:
-					case Transition.PREDICATE:
-					case Transition.PRECEDENCE:
-					case Transition.ACTION:
-						if (top == stack.length) {
-							stack = Arrays.copyOf(stack, stack.length << 1);
+					if (!u.epsilonOnlyTransitions) {
+						if (uniqueLeaf != null) {
+							return null;
 						}
-						stack[top++] = t.target;
-						break;
-					default:
+						uniqueLeaf = u;
+					}
+					top = advanceSingleLeaf(scratch, u, top);
+					if (top < 0) {
 						return null;
 					}
 				}
+				return uniqueLeaf;
 			}
-			return uniqueLeaf;
+			finally {
+				scratch.clearStack();
+			}
+		}
+
+		private static int advanceSingleLeaf(@NotNull MemoScratch scratch, @NotNull ATNState u, int top) {
+			Transition[] frozen = u.frozenOptimizedTransitions();
+			return frozen != null ? pushSingleLeafTransitions(scratch, frozen, top) : -1;
+		}
+
+		private static boolean isSingleLeafDisqualifying(@NotNull ATNState u) {
+			return u.stateType == ATNState.RULE_STOP
+				|| (u.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) u).precedenceRuleDecision);
+		}
+
+		private static int pushSingleLeafTransitions(@NotNull MemoScratch scratch, @NotNull Transition[] frozen, int top) {
+			for (int i = 0, n = frozen.length; i < n; i++) {
+				Transition t = frozen[i];
+				if (!t.epsilon) {
+					continue;
+				}
+				switch (t.serializationType) {
+				case Transition.EPSILON:
+				case Transition.PREDICATE:
+				case Transition.PRECEDENCE:
+				case Transition.ACTION:
+					top = scratch.pushStack(top, t.target);
+					if (top < 0) {
+						return -1;
+					}
+					break;
+				default:
+					return -1;
+				}
+			}
+			return top;
+		}
+	}
+
+	/**
+	 * Reusable stamped DFS scratch owned by {@link EpsilonClosure} to eliminate
+	 * per-state {@code BitSet}, stack, and {@code ArrayList} allocations when
+	 * lazily populating {@link NoPredEpsilonSummary} memos during cold builds.
+	 * Tracks {@link #stackPeak} internally so {@link #clearStack()} and
+	 * {@link #clearAll()} always zero every written slot in {@code finally}.
+	 */
+	static final class MemoScratch {
+		private int[] visited;
+		private int stamp;
+		private int stackPeak;
+		ATNState[] stack = new ATNState[32];
+		final ArrayList<ATNState> adds = new ArrayList<>(8);
+		final ArrayList<RuleTransition> rules = new ArrayList<>(4);
+		final ArrayList<ATNState> precLoops = new ArrayList<>(2);
+		final ArrayList<ATNState> stops = new ArrayList<>(2);
+
+		int nextVisitedStamp(int minStates) {
+			int need = Math.max(minStates, 64);
+			if (visited == null || visited.length < need) {
+				visited = new int[need];
+				stamp = 1;
+				return 1;
+			}
+			int next = OpenTableBase.nextStamp(stamp, visited);
+			stamp = next;
+			return next;
+		}
+
+		boolean markVisited(int stateNumber, int curStamp) {
+			if (stateNumber >= visited.length) {
+				visited = Arrays.copyOf(visited, Math.max(stateNumber + 1, visited.length << 1));
+			}
+			if (visited[stateNumber] == curStamp) {
+				return false;
+			}
+			visited[stateNumber] = curStamp;
+			return true;
+		}
+
+		int pushStack(int top, @Nullable ATNState state) {
+			if (state == null) {
+				return -1;
+			}
+			if (top == stack.length) {
+				stack = Arrays.copyOf(stack, top << 1);
+			}
+			stack[top] = state;
+			int next = top + 1;
+			if (next > stackPeak) {
+				stackPeak = next;
+			}
+			return next;
+		}
+
+		void clearStack() {
+			int limit = Math.min(stackPeak, stack.length);
+			for (int i = 0; i < limit; i++) {
+				stack[i] = null;
+			}
+			stackPeak = 0;
+		}
+
+		void clearAll() {
+			clearStack();
+			adds.clear();
+			rules.clear();
+			precLoops.clear();
+			stops.clear();
+		}
+
+		boolean isOversized(int maxVisitedCap, int maxStackCap) {
+			return (visited != null && visited.length > maxVisitedCap) || stack.length > maxStackCap;
 		}
 	}
 
@@ -579,11 +679,17 @@ public final class ATNStaticSummary {
 	 */
 	@Nullable
 	NoPredEpsilonSummary getNoPredClosure(@NotNull ATNState state) {
+		return getNoPredClosure(state, null);
+	}
+
+	@Nullable
+	NoPredEpsilonSummary getNoPredClosure(@NotNull ATNState state, @Nullable MemoScratch scratch) {
 		NoPredEpsilonSummary cached = state.noPredClosure;
 		if (cached != null && cached.epoch == structuralEpoch) {
 			return cached.uncacheable ? null : cached;
 		}
-		NoPredEpsilonSummary computed = computeIntraRuleNoPredClosure(state, stateCount, structuralEpoch);
+		MemoScratch active = scratch != null ? scratch : new MemoScratch();
+		NoPredEpsilonSummary computed = computeIntraRuleNoPredClosure(state, stateCount, structuralEpoch, active);
 		state.noPredClosure = computed != null ? computed : uncacheableSentinel;
 		return computed;
 	}
@@ -597,6 +703,11 @@ public final class ATNStaticSummary {
 	 */
 	@Nullable
 	NoPredEpsilonSummary getSllEmptyReturn(@NotNull RuleStopState stopState) {
+		return getSllEmptyReturn(stopState, null);
+	}
+
+	@Nullable
+	NoPredEpsilonSummary getSllEmptyReturn(@NotNull RuleStopState stopState, @Nullable MemoScratch scratch) {
 		int r = stopState.ruleIndex;
 		if (r < 0 || r >= sllEmptyReturns.length) {
 			return null;
@@ -605,13 +716,18 @@ public final class ATNStaticSummary {
 		if (cached != null) {
 			return cached.uncacheable ? null : cached;
 		}
-		NoPredEpsilonSummary computed = computeSllEmptyReturn(stopState, stateCount, structuralEpoch);
+		MemoScratch active = scratch != null ? scratch : new MemoScratch();
+		NoPredEpsilonSummary computed = computeSllEmptyReturn(stopState, stateCount, structuralEpoch, active);
 		sllEmptyReturns[r] = computed != null ? computed : uncacheableSentinel;
 		return computed;
 	}
 
 	@Nullable
-	private static NoPredEpsilonSummary computeIntraRuleNoPredClosure(@NotNull ATNState start, int stateCount, int epoch) {
+	private static NoPredEpsilonSummary computeIntraRuleNoPredClosure(@NotNull ATNState start,
+																	  int stateCount,
+																	  int epoch,
+																	  @NotNull MemoScratch scratch)
+	{
 		if (start.stateType == ATNState.RULE_STOP || start.pureLeaf) {
 			return null;
 		}
@@ -621,136 +737,45 @@ public final class ATNStaticSummary {
 		if (start.frozenOptimizedTransitions() == null) {
 			return null;
 		}
-
-		BitSet visited = new BitSet(Math.min(stateCount, 256));
-		ATNState[] stack = new ATNState[16];
-		int top = 0;
-		stack[top++] = start;
-
-		ArrayList<ATNState> adds = null;
-		ArrayList<RuleTransition> rules = null;
-		ArrayList<ATNState> precLoops = null;
-		ArrayList<ATNState> stops = null;
-
-		while (top > 0) {
-			ATNState u = stack[--top];
-			int usn = u.stateNumber;
-			if (usn < 0) {
-				return null;
-			}
-			if (visited.get(usn)) {
-				continue;
-			}
-			visited.set(usn);
-
-			if (u.stateType == ATNState.RULE_STOP) {
-				if (stops == null) {
-					stops = new ArrayList<>(2);
-				}
-				stops.add(u);
-				continue;
-			}
-			if (u.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) u).precedenceRuleDecision) {
-				if (!u.epsilonOnlyTransitions) {
-					return null;
-				}
-				if (precLoops == null) {
-					precLoops = new ArrayList<>(2);
-				}
-				precLoops.add(u);
-				continue;
-			}
-			if (!u.epsilonOnlyTransitions) {
-				if (adds == null) {
-					adds = new ArrayList<>(4);
-				}
-				adds.add(u);
-			}
-			Transition[] frozen = u.frozenOptimizedTransitions();
-			if (frozen == null) {
-				return null;
-			}
-			int pushStart = top;
-			for (int i = 0, n = frozen.length; i < n; i++) {
-				Transition t = frozen[i];
-				if (!t.epsilon) {
-					continue;
-				}
-				switch (t.serializationType) {
-				case Transition.EPSILON:
-				case Transition.PREDICATE:
-				case Transition.PRECEDENCE:
-				case Transition.ACTION:
-					if (top == stack.length) {
-						stack = Arrays.copyOf(stack, stack.length << 1);
-					}
-					stack[top++] = t.target;
-					break;
-				case Transition.RULE:
-					rules = addUniqueRuleTransition(rules, (RuleTransition) t);
-					break;
-				default:
-					return null;
-				}
-			}
-			for (int lo = pushStart, hi = top - 1; lo < hi; lo++, hi--) {
-				ATNState tmp = stack[lo];
-				stack[lo] = stack[hi];
-				stack[hi] = tmp;
-			}
-		}
-
-		return new NoPredEpsilonSummary(
-			epoch,
-			adds != null ? adds.toArray(new ATNState[adds.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
-			rules != null ? rules.toArray(new RuleTransition[rules.size()]) : NoPredEpsilonSummary.EMPTY_RULES,
-			precLoops != null ? precLoops.toArray(new ATNState[precLoops.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
-			stops != null ? stops.toArray(new ATNState[stops.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
-			stateCount);
+		int curStamp = scratch.nextVisitedStamp(stateCount);
+		int top = scratch.pushStack(0, start);
+		return runMemoDfs(scratch, top, curStamp, stateCount, epoch);
 	}
 
-	private static ArrayList<RuleTransition> addUniqueRuleTransition(@Nullable ArrayList<RuleTransition> rules,
-																	 @NotNull RuleTransition rt) {
-		if (rules == null) {
-			rules = new ArrayList<>(4);
-			rules.add(rt);
-			return rules;
-		}
-		for (int k = 0, rn = rules.size(); k < rn; k++) {
-			RuleTransition ex = rules.get(k);
-			if (ex == rt || (ex.target == rt.target
-				&& ex.followState == rt.followState
-				&& ex.optimizedTailCall == rt.optimizedTailCall)) {
-				return rules;
-			}
-		}
-		rules.add(rt);
-		return rules;
-	}
-
-	/**
-	 * Computes the one-hop predicate-blind SLL {@code EMPTY_LOCAL} return memo
-	 * starting from the outgoing caller-FOLLOW transitions of {@code stopStart}
-	 * under {@code EMPTY_LOCAL}, {@code !collectPredicates},
-	 * {@code !treatEofAsEpsilon}, and non-precedence (or already
-	 * precedence-suppressed) decision mode.
-	 */
 	@Nullable
-	private static NoPredEpsilonSummary computeSllEmptyReturn(@NotNull RuleStopState stopStart, int stateCount, int epoch) {
+	private static NoPredEpsilonSummary computeSllEmptyReturn(@NotNull RuleStopState stopStart,
+															  int stateCount,
+															  int epoch,
+															  @NotNull MemoScratch scratch)
+	{
 		Transition[] rootFrozen = stopStart.frozenOptimizedTransitions();
 		if (rootFrozen == null || rootFrozen.length == 0) {
 			return null;
 		}
-		BitSet visited = new BitSet(Math.min(stateCount, 256));
-		ATNState[] stack = new ATNState[32];
+		int curStamp = scratch.nextVisitedStamp(stateCount);
 		int top = 0;
+		boolean handoff = false;
+		try {
+			top = pushSllReturnRoots(scratch, rootFrozen);
+			if (top < 0) {
+				return null;
+			}
+			reverseRange(scratch.stack, 0, top);
+			if (stopStart.stateNumber >= 0) {
+				scratch.markVisited(stopStart.stateNumber, curStamp);
+			}
+			handoff = true;
+		}
+		finally {
+			if (!handoff) {
+				scratch.clearAll();
+			}
+		}
+		return runMemoDfs(scratch, top, curStamp, stateCount, epoch);
+	}
 
-		ArrayList<ATNState> adds = null;
-		ArrayList<RuleTransition> rules = null;
-		ArrayList<ATNState> precLoops = null;
-		ArrayList<ATNState> stops = null;
-
-		int rootStart = top;
+	private static int pushSllReturnRoots(@NotNull MemoScratch scratch, @NotNull Transition[] rootFrozen) {
+		int top = 0;
 		for (int i = 0; i < rootFrozen.length; i++) {
 			Transition t = rootFrozen[i];
 			if (!t.epsilon) {
@@ -758,102 +783,130 @@ public final class ATNStaticSummary {
 			}
 			int st = t.serializationType;
 			if (st == Transition.EPSILON) {
-				if (top == stack.length) {
-					stack = Arrays.copyOf(stack, stack.length << 1);
+				top = scratch.pushStack(top, t.target);
+				if (top < 0) {
+					return -1;
 				}
-				stack[top++] = t.target;
 			}
 			else if (st == Transition.RULE) {
-				rules = addUniqueRuleTransition(rules, (RuleTransition) t);
+				addUniqueRuleTransition(scratch.rules, (RuleTransition) t);
 			}
 			else {
-				return null;
+				return -1;
 			}
 		}
-		for (int lo = rootStart, hi = top - 1; lo < hi; lo++, hi--) {
+		return top;
+	}
+
+	@Nullable
+	private static NoPredEpsilonSummary runMemoDfs(@NotNull MemoScratch scratch,
+												   int initialTop,
+												   int curStamp,
+												   int stateCount,
+												   int epoch)
+	{
+		int top = initialTop;
+		ATNState[] addArr;
+		RuleTransition[] ruleArr;
+		ATNState[] precArr;
+		ATNState[] stopArr;
+		try {
+			while (top > 0) {
+				ATNState u = scratch.stack[--top];
+				int usn = u.stateNumber;
+				if (usn < 0) {
+					return null;
+				}
+				if (!scratch.markVisited(usn, curStamp)) {
+					continue;
+				}
+				int step = stepMemoState(scratch, u, top);
+				if (step < 0) {
+					return null;
+				}
+				top = step;
+			}
+			addArr = toStateArray(scratch.adds);
+			ruleArr = scratch.rules.isEmpty() ? NoPredEpsilonSummary.EMPTY_RULES
+				: scratch.rules.toArray(new RuleTransition[scratch.rules.size()]);
+			precArr = toStateArray(scratch.precLoops);
+			stopArr = toStateArray(scratch.stops);
+		}
+		finally {
+			scratch.clearAll();
+		}
+		return new NoPredEpsilonSummary(epoch, addArr, ruleArr, precArr, stopArr, stateCount, scratch);
+	}
+
+	private static int stepMemoState(@NotNull MemoScratch scratch, @NotNull ATNState u, int top) {
+		if (u.stateType == ATNState.RULE_STOP) {
+			scratch.stops.add(u);
+			return top;
+		}
+		if (u.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) u).precedenceRuleDecision) {
+			if (!u.epsilonOnlyTransitions) {
+				return -1;
+			}
+			scratch.precLoops.add(u);
+			return top;
+		}
+		if (!u.epsilonOnlyTransitions) {
+			scratch.adds.add(u);
+		}
+		Transition[] frozen = u.frozenOptimizedTransitions();
+		return frozen != null ? pushMemoTransitions(scratch, frozen, top) : -1;
+	}
+
+	@NotNull
+	private static ATNState[] toStateArray(@NotNull ArrayList<ATNState> list) {
+		return list.isEmpty() ? NoPredEpsilonSummary.EMPTY_STATES : list.toArray(new ATNState[list.size()]);
+	}
+
+	private static int pushMemoTransitions(@NotNull MemoScratch scratch, @NotNull Transition[] frozen, int top) {
+		int pushStart = top;
+		for (int i = 0, n = frozen.length; i < n; i++) {
+			Transition t = frozen[i];
+			if (!t.epsilon) {
+				continue;
+			}
+			switch (t.serializationType) {
+			case Transition.EPSILON:
+			case Transition.PREDICATE:
+			case Transition.PRECEDENCE:
+			case Transition.ACTION:
+				top = scratch.pushStack(top, t.target);
+				if (top < 0) {
+					return -1;
+				}
+				break;
+			case Transition.RULE:
+				addUniqueRuleTransition(scratch.rules, (RuleTransition) t);
+				break;
+			default:
+				return -1;
+			}
+		}
+		reverseRange(scratch.stack, pushStart, top);
+		return top;
+	}
+
+	private static void reverseRange(@NotNull ATNState[] stack, int fromInclusive, int toExclusive) {
+		for (int lo = fromInclusive, hi = toExclusive - 1; lo < hi; lo++, hi--) {
 			ATNState tmp = stack[lo];
 			stack[lo] = stack[hi];
 			stack[hi] = tmp;
 		}
-		if (stopStart.stateNumber >= 0) {
-			visited.set(stopStart.stateNumber);
-		}
-
-		while (top > 0) {
-			ATNState u = stack[--top];
-			int usn = u.stateNumber;
-			if (usn < 0) {
-				return null;
-			}
-			if (visited.get(usn)) {
-				continue;
-			}
-			visited.set(usn);
-
-			if (u.stateType == ATNState.RULE_STOP) {
-				if (stops == null) {
-					stops = new ArrayList<>(2);
-				}
-				stops.add(u);
-				continue;
-			}
-			if (u.stateType == ATNState.STAR_LOOP_ENTRY && ((StarLoopEntryState) u).precedenceRuleDecision) {
-				if (!u.epsilonOnlyTransitions) {
-					return null;
-				}
-				if (precLoops == null) {
-					precLoops = new ArrayList<>(2);
-				}
-				precLoops.add(u);
-				continue;
-			}
-			if (!u.epsilonOnlyTransitions) {
-				if (adds == null) {
-					adds = new ArrayList<>(8);
-				}
-				adds.add(u);
-			}
-			Transition[] frozen = u.frozenOptimizedTransitions();
-			if (frozen == null) {
-				return null;
-			}
-			int pushStart = top;
-			for (int i = 0, n = frozen.length; i < n; i++) {
-				Transition t = frozen[i];
-				if (!t.epsilon) {
-					continue;
-				}
-				switch (t.serializationType) {
-				case Transition.EPSILON:
-				case Transition.PREDICATE:
-				case Transition.PRECEDENCE:
-				case Transition.ACTION:
-					if (top == stack.length) {
-						stack = Arrays.copyOf(stack, stack.length << 1);
-					}
-					stack[top++] = t.target;
-					break;
-				case Transition.RULE:
-					rules = addUniqueRuleTransition(rules, (RuleTransition) t);
-					break;
-				default:
-					return null;
-				}
-			}
-			for (int lo = pushStart, hi = top - 1; lo < hi; lo++, hi--) {
-				ATNState tmp = stack[lo];
-				stack[lo] = stack[hi];
-				stack[hi] = tmp;
-			}
-		}
-
-		return new NoPredEpsilonSummary(
-			epoch,
-			adds != null ? adds.toArray(new ATNState[adds.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
-			rules != null ? rules.toArray(new RuleTransition[rules.size()]) : NoPredEpsilonSummary.EMPTY_RULES,
-			precLoops != null ? precLoops.toArray(new ATNState[precLoops.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
-			stops != null ? stops.toArray(new ATNState[stops.size()]) : NoPredEpsilonSummary.EMPTY_STATES,
-			stateCount);
 	}
 
+	private static void addUniqueRuleTransition(@NotNull ArrayList<RuleTransition> rules, @NotNull RuleTransition rt) {
+		for (int k = 0, rn = rules.size(); k < rn; k++) {
+			RuleTransition ex = rules.get(k);
+			if (ex == rt || (ex.target == rt.target
+				&& ex.followState == rt.followState
+				&& ex.optimizedTailCall == rt.optimizedTailCall)) {
+				return;
+			}
+		}
+		rules.add(rt);
+	}
 }

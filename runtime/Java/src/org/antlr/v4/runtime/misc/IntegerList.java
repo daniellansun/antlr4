@@ -43,8 +43,8 @@ public class IntegerList {
 	}
 
 	public IntegerList(@NotNull IntegerList list) {
-		_data = list._data.clone();
 		_size = list._size;
+		_data = _size == 0 ? EMPTY_DATA : Arrays.copyOf(list._data, _size);
 	}
 
 	public IntegerList(@NotNull Collection<Integer> list) {
@@ -55,12 +55,18 @@ public class IntegerList {
 	}
 
 	public final void add(int value) {
-		if (_data.length == _size) {
-			ensureCapacity(_size + 1);
+		int s = _size;
+		int[] d = _data;
+		if (s == d.length) {
+			d = growOne();
 		}
+		d[s] = value;
+		_size = s + 1;
+	}
 
-		_data[_size] = value;
-		_size++;
+	private int[] growOne() {
+		ensureCapacity(_size + 1);
+		return _data;
 	}
 
 	public final void addAll(int[] array) {
@@ -106,12 +112,16 @@ public class IntegerList {
 
 	public final int set(int index, int value) {
 		if (index < 0 || index >= _size) {
-			throw new IndexOutOfBoundsException();
+			throw outOfBounds();
 		}
 
 		int previous = _data[index];
 		_data[index] = value;
 		return previous;
+	}
+
+	private static IndexOutOfBoundsException outOfBounds() {
+		return new IndexOutOfBoundsException();
 	}
 
 	public final int removeAt(int index) {
@@ -157,7 +167,6 @@ public class IntegerList {
 		}
 
 		System.arraycopy(_data, toIndex, _data, fromIndex, _size - toIndex);
-		Arrays.fill(_data, _size - (toIndex - fromIndex), _size, 0);
 		_size -= (toIndex - fromIndex);
 	}
 
@@ -174,7 +183,35 @@ public class IntegerList {
 			return;
 		}
 
-		_data = Arrays.copyOf(_data, _size);
+		_data = _size == 0 ? EMPTY_DATA : Arrays.copyOf(_data, _size);
+	}
+
+	/**
+	 * Shrinks the backing array when its capacity exceeds both
+	 * {@code maxRetained} and the current {@link #size()}, bounding retained
+	 * heap on recycled scratch buffers without discarding live elements.
+	 *
+	 * @param maxRetained maximum backing array capacity to retain ({@code >= 0})
+	 * @throws IllegalArgumentException if {@code maxRetained < 0}
+	 * @since 4.13.2.24
+	 */
+	public final void trim(int maxRetained) {
+		if (maxRetained < 0) {
+			throw new IllegalArgumentException("maxRetained must be >= 0: " + maxRetained);
+		}
+		int target = Math.max(_size, maxRetained);
+		if (_data.length <= target) {
+			return;
+		}
+		if (target == 0) {
+			_data = EMPTY_DATA;
+		}
+		else if (_size == 0) {
+			_data = new int[target];
+		}
+		else {
+			_data = Arrays.copyOf(_data, target);
+		}
 	}
 
 	public final void clear() {
@@ -260,7 +297,17 @@ public class IntegerList {
 	 */
 	@Override
 	public String toString() {
-		return Arrays.toString(toArray());
+		int n = _size;
+		if (n == 0) {
+			return "[]";
+		}
+		int initCap = (int) Math.min((long) n * 4L + 2L, (long) MAX_ARRAY_SIZE);
+		StringBuilder sb = new StringBuilder(initCap);
+		sb.append('[').append(_data[0]);
+		for (int i = 1; i < n; i++) {
+			sb.append(", ").append(_data[i]);
+		}
+		return sb.append(']').toString();
 	}
 
 	public final int binarySearch(int key) {
@@ -276,6 +323,17 @@ public class IntegerList {
 		}
 
 		return Arrays.binarySearch(_data, fromIndex, toIndex, key);
+	}
+
+	static int computeGrownLength(int currentLen, int minCapacity) {
+		long newLength = currentLen == 0 ? INITIAL_SIZE : currentLen;
+		while (newLength < minCapacity) {
+			newLength += Math.max(1L, newLength >>> 1);
+			if (newLength >= MAX_ARRAY_SIZE) {
+				return MAX_ARRAY_SIZE;
+			}
+		}
+		return (int) newLength;
 	}
 
 	/**
@@ -296,22 +354,7 @@ public class IntegerList {
 			return;
 		}
 
-		int newLength;
-		if (_data.length == 0) {
-			newLength = INITIAL_SIZE;
-		}
-		else {
-			newLength = _data.length;
-		}
-
-		while (newLength < minCapacity) {
-			newLength = newLength * 2;
-			if (newLength < 0 || newLength > MAX_ARRAY_SIZE) {
-				newLength = MAX_ARRAY_SIZE;
-			}
-		}
-
-		_data = Arrays.copyOf(_data, newLength);
+		_data = Arrays.copyOf(_data, computeGrownLength(_data.length, minCapacity));
 	}
 
 }

@@ -31,6 +31,20 @@ public class ATNSerializer {
 		void serializeCodePoint(IntegerList data, int cp);
 	}
 
+	private static final CodePointSerializer BMP_SERIALIZER = new CodePointSerializer() {
+		@Override
+		public void serializeCodePoint(IntegerList data, int cp) {
+			data.add(cp);
+		}
+	};
+
+	private static final CodePointSerializer SMP_SERIALIZER = new CodePointSerializer() {
+		@Override
+		public void serializeCodePoint(IntegerList data, int cp) {
+			serializeInt(data, cp);
+		}
+	};
+
 	public ATNSerializer(ATN atn, List<String> ruleNames) {
 		assert atn.grammarType != null;
 		this.atn = atn;
@@ -161,9 +175,13 @@ public class ATNSerializer {
 		int nrules = atn.ruleToStartState.length;
 		data.add(nrules);
 		for (int r=0; r<nrules; r++) {
-			ATNState ruleStartState = atn.ruleToStartState[r];
+			RuleStartState ruleStartState = atn.ruleToStartState[r];
 			data.add(ruleStartState.stateNumber);
-			boolean leftFactored = ruleNames.get(ruleStartState.ruleIndex).indexOf(ATNSimulator.RULE_VARIANT_DELIMITER) >= 0;
+			int ruleIndex = ruleStartState.ruleIndex;
+			String ruleName = (ruleNames != null && ruleIndex >= 0 && ruleIndex < ruleNames.size())
+				? ruleNames.get(ruleIndex) : null;
+			boolean leftFactored = ruleStartState.leftFactored
+				|| (ruleName != null && ruleName.indexOf(ATNSimulator.RULE_VARIANT_DELIMITER) >= 0);
 			data.add(leftFactored ? 1 : 0);
 			if (atn.grammarType == ATNType.LEXER) {
 				if (atn.ruleToTokenType[r] == Token.EOF) {
@@ -195,11 +213,11 @@ public class ATNSerializer {
 		serializeSets(
 			data,
 			bmpSets,
-			IntegerList::add);
+			BMP_SERIALIZER);
 		serializeSets(
 			data,
 			smpSets,
-			this::serializeInt);
+			SMP_SERIALIZER);
 		Map<IntervalSet, Integer> setIndices = new HashMap<>();
 		int setIndex = 0;
 		for (IntervalSet bmpSet : bmpSets) {
@@ -640,7 +658,7 @@ public class ATNSerializer {
 		serializeInt(data, (int)(value >> 32));
 	}
 
-	private void serializeInt(IntegerList data, int value) {
+	static void serializeInt(IntegerList data, int value) {
 		data.add((char)value);
 		data.add((char)(value >> 16));
 	}

@@ -15,11 +15,13 @@ import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.compiler.FormalArgument;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -41,6 +43,49 @@ import java.util.Set;
  *  output model object that says how to create the corresponding template.
  */
 public class OutputModelWalker {
+	static final Field[] EMPTY_FIELDS = new Field[0];
+	static final String[] EMPTY_NAMES = new String[0];
+
+	private static final class ModelElementMeta {
+		final String simpleName;
+		final Field[] fields;
+		final String[] fieldNames;
+
+		ModelElementMeta(String simpleName, Field[] fields, String[] fieldNames) {
+			this.simpleName = simpleName;
+			this.fields = fields;
+			this.fieldNames = fieldNames;
+		}
+	}
+
+	private static final ClassValue<ModelElementMeta> MODEL_ELEMENT_CACHE = new ClassValue<ModelElementMeta>() {
+		@Override
+		protected ModelElementMeta computeValue(Class<?> type) {
+			String simpleName = type.getSimpleName();
+			Field[] declaredPublic = type.getFields();
+			List<Field> resolvedFields = new ArrayList<Field>();
+			List<String> resolvedNames = new ArrayList<String>();
+			Set<String> seenNames = new HashSet<String>();
+			for (Field fi : declaredPublic) {
+				if (fi.getAnnotation(ModelElement.class) == null) {
+					continue;
+				}
+				String fieldName = fi.getName();
+				if (seenNames.add(fieldName)) {
+					resolvedFields.add(fi);
+				}
+				else {
+					// Sentinel null marks a shadowed @ModelElement name to emit INTERNAL_ERROR in order.
+					resolvedFields.add(null);
+				}
+				resolvedNames.add(fieldName);
+			}
+			Field[] fieldArr = resolvedFields.isEmpty() ? EMPTY_FIELDS : resolvedFields.toArray(EMPTY_FIELDS);
+			String[] nameArr = resolvedNames.isEmpty() ? EMPTY_NAMES : resolvedNames.toArray(EMPTY_NAMES);
+			return new ModelElementMeta(simpleName, fieldArr, nameArr);
+		}
+	};
+
 	Tool tool;
 	STGroup templates;
 
@@ -54,9 +99,10 @@ public class OutputModelWalker {
 	public ST walk(OutputModelObject omo, boolean header) {
 		// CREATE TEMPLATE FOR THIS OUTPUT OBJECT
 		Class<? extends OutputModelObject> cl = omo.getClass();
-		String templateName = cl.getSimpleName();
+		ModelElementMeta meta = MODEL_ELEMENT_CACHE.get(cl);
+		String templateName = meta.simpleName;
 		if ( templateName == null ) {
-			tool.errMgr.toolError(ErrorType.NO_MODEL_TO_TEMPLATE_MAPPING, cl.getSimpleName());
+			tool.errMgr.toolError(ErrorType.NO_MODEL_TO_TEMPLATE_MAPPING, meta.simpleName);
 			return new ST("["+templateName+" invalid]");
 		}
 
@@ -81,18 +127,13 @@ public class OutputModelWalker {
 		st.add(modelArgName, omo);
 
 		// COMPUTE STs FOR EACH NESTED MODEL OBJECT MARKED WITH @ModelElement AND MAKE ST ATTRIBUTE
-		Set<String> usedFieldNames = new HashSet<String>();
-		Field fields[] = cl.getFields();
-		for (Field fi : fields) {
-			ModelElement annotation = fi.getAnnotation(ModelElement.class);
-			if (annotation == null) {
-				continue;
-			}
-
-			String fieldName = fi.getName();
-
-			if (!usedFieldNames.add(fieldName)) {
-				tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "Model object " + omo.getClass().getSimpleName() + " has multiple fields named '" + fieldName + "'");
+		Field[] fields = meta.fields;
+		String[] fieldNames = meta.fieldNames;
+		for (int i = 0; i < fields.length; i++) {
+			Field fi = fields[i];
+			String fieldName = fieldNames[i];
+			if (fi == null) {
+				tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "Model object " + meta.simpleName + " has multiple fields named '" + fieldName + "'");
 				continue;
 			}
 

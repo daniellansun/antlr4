@@ -48,6 +48,9 @@ final class StaticLL1Analyzer {
 	private final int[] visited;
 	private final long[] tmpBits;
 	private final long[] negScratch;
+	private int[] callCaller;
+	private int[] callCallee;
+	private int callEdgeCount;
 	private int stamp;
 
 	private StaticLL1Analyzer(ATNState[] states, int maxTok) {
@@ -121,13 +124,12 @@ final class StaticLL1Analyzer {
 
 		final long[][] firstOver = new long[nRules][words];
 		final boolean[] nullOver = new boolean[nRules];
-		final long[][] firstUnder = new long[nRules][words];
+		final long[][] firstUnder = new long[nRules][];
 		final boolean[] nullUnder = new boolean[nRules];
 		final long[][] followOver = new long[nRules][words];
 		final long[][] followUnder = new long[nRules][words];
 
-		computeFirst(ruleStarts, true, firstOver, nullOver);
-		computeFirst(ruleStarts, false, firstUnder, nullUnder);
+		computeFirstOverAndUnder(ruleStarts, firstOver, nullOver, firstUnder, nullUnder);
 
 		final int eofWord = eofBit >>> 6;
 		final long eofMask = 1L << eofBit;
@@ -163,7 +165,9 @@ final class StaticLL1Analyzer {
 				followOver, followUnder)
 			: null;
 
-		final boolean hasZeroTokenRuleCycle = computeHasZeroTokenRuleCycle(ruleStarts, nullOver);
+		// Terminal consumer of visited[]/stamp: must stay after all walkFresh passes.
+		final boolean hasZeroTokenRuleCycle = ZeroTokenCycleAnalyzer.hasZeroTokenRuleCycle(
+			states, ruleStarts, nullOver, visited, workStack, stamp);
 
 		return new ATNStaticSummary(
 			structuralEpoch, maxTok, eofBit, words, nStates, nRules, nullableCount,
@@ -176,13 +180,12 @@ final class StaticLL1Analyzer {
 		final int nDecs = atn.decisionToState.size();
 		final long[][] firstOver = new long[nRules][words];
 		final boolean[] nullOver = new boolean[nRules];
-		final long[][] firstUnder = new long[nRules][words];
+		final long[][] firstUnder = new long[nRules][];
 		final boolean[] nullUnder = new boolean[nRules];
 		final long[][] followOver = new long[nRules][words];
 		final long[][] followUnder = new long[nRules][words];
 
-		computeFirst(ruleStarts, true, firstOver, nullOver);
-		computeFirst(ruleStarts, false, firstUnder, nullUnder);
+		computeFirstOverAndUnder(ruleStarts, firstOver, nullOver, firstUnder, nullUnder);
 		final int eofWord = eofBit >>> 6;
 		final long eofMask = 1L << eofBit;
 		for (int r = 0; r < nRules; r++) {
@@ -200,6 +203,13 @@ final class StaticLL1Analyzer {
 			ATNState s = states[sn];
 			if (s == null) {
 				continue;
+			}
+			if (!(s instanceof RuleStopState) && s.stateNumber == sn && s.getNumberOfTransitions() == 1) {
+				Transition t = s.transition(0);
+				if (!t.isEpsilon()) {
+					addTransitionTokens(t, flat, sn * words);
+					continue;
+				}
 			}
 			Arrays.fill(tmpBits, 0L);
 			boolean reachesStop = walkFresh(s, true, DEPTH_CALLEE, firstOver, nullOver, null, tmpBits, -1);
@@ -433,23 +443,191 @@ final class StaticLL1Analyzer {
 		return maxPrec;
 	}
 
-	private void computeFirst(RuleStartState[] ruleStarts, boolean seeAll, long[][] firstOut, boolean[] nullOut) {
+	private void computeFirstOverAndUnder(RuleStartState[] ruleStarts,
+										  long[][] firstOver, boolean[] nullOver,
+										  long[][] firstUnder, boolean[] nullUnder)
+	{
 		final int nRules = ruleStarts.length;
+		final boolean[] reachesPred = new boolean[nRules];
+		computeFirstOver(ruleStarts, firstOver, nullOver, reachesPred);
+		propagateReachesPred(reachesPred, callCaller, callCallee, callEdgeCount);
+
+		int predRuleCount = 0;
+		for (int r = 0; r < nRules; r++) {
+			if (reachesPred[r]) {
+				firstUnder[r] = new long[words];
+				predRuleCount++;
+			}
+			else {
+				// Transitive AbstractPredicateTransition-free rule: under-approximation is bit-identical to over-approximation.
+				firstUnder[r] = firstOver[r];
+				nullUnder[r] = nullOver[r];
+			}
+		}
+		if (predRuleCount > 0) {
+			computeFirstUnderSubset(ruleStarts, reachesPred, firstUnder, nullUnder);
+		}
+	}
+
+	private void computeFirstOver(RuleStartState[] ruleStarts,
+								  long[][] firstOver,
+								  boolean[] nullOver,
+								  boolean[] reachesPred)
+	{
+		final int nRules = ruleStarts.length;
+		int initCap = Math.max(16, nRules * 2);
+		callCaller = new int[initCap];
+		callCallee = new int[initCap];
+
 		boolean changed = true;
 		while (changed) {
 			changed = false;
+			callEdgeCount = 0;
+			Arrays.fill(reachesPred, false);
 			for (int r = 0; r < nRules; r++) {
 				RuleStartState start = ruleStarts[r];
 				if (start == null) {
 					continue;
 				}
 				Arrays.fill(tmpBits, 0L);
-				boolean nul = walkFresh(start, seeAll, DEPTH_CALLEE, firstOut, nullOut, null, tmpBits, -1);
-				if (nul && !nullOut[r]) {
-					nullOut[r] = true;
+				if (walkFirstOver(start, r, firstOver, nullOver, tmpBits, reachesPred) && !nullOver[r]) {
+					nullOver[r] = true;
 					changed = true;
 				}
-				if (orInto(firstOut[r], tmpBits)) {
+				if (orInto(firstOver[r], tmpBits)) {
+					changed = true;
+				}
+			}
+		}
+	}
+
+	private void recordCallEdge(int caller, int callee) {
+		int idx = callEdgeCount;
+		if (idx == callCaller.length) {
+			int nextCap = idx << 1;
+			callCaller = Arrays.copyOf(callCaller, nextCap);
+			callCallee = Arrays.copyOf(callCallee, nextCap);
+		}
+		callCaller[idx] = caller;
+		callCallee[idx] = callee;
+		callEdgeCount = idx + 1;
+	}
+
+	private boolean walkFirstOver(@NotNull ATNState start,
+								  int ruleIdx,
+								  long[][] firstOver,
+								  boolean[] nullOver,
+								  long[] outBits,
+								  boolean[] hasDirectPred)
+	{
+		final int curStamp = OpenTableBase.nextStamp(stamp, visited);
+		stamp = curStamp;
+		int startNum = start.stateNumber;
+		if (startNum < 0 || startNum >= states.length) {
+			return false;
+		}
+		int sp = 0;
+		visited[startNum] = curStamp;
+		workStack[sp++] = startNum;
+		boolean reachedStop = false;
+
+		while (sp > 0) {
+			ATNState s = states[workStack[--sp]];
+			if (s == null) {
+				continue;
+			}
+			if (s instanceof RuleStopState) {
+				reachedStop = true;
+				continue;
+			}
+			sp = expandFirstOverState(s, ruleIdx, firstOver, nullOver, outBits, hasDirectPred, curStamp, sp);
+		}
+		return reachedStop;
+	}
+
+	private int expandFirstOverState(@NotNull ATNState s,
+									 int ruleIdx,
+									 long[][] firstOver,
+									 boolean[] nullOver,
+									 long[] outBits,
+									 boolean[] hasDirectPred,
+									 int curStamp,
+									 int sp)
+	{
+		final int nRules = firstOver.length;
+		for (int i = 0, nt = s.getNumberOfTransitions(); i < nt; i++) {
+			Transition t = s.transition(i);
+			if (t instanceof RuleTransition) {
+				sp = visitFirstOverRuleTransition((RuleTransition) t, ruleIdx, nRules, firstOver, nullOver, outBits, curStamp, sp);
+			}
+			else if (t instanceof AbstractPredicateTransition) {
+				hasDirectPred[ruleIdx] = true;
+				sp = pushTarget(t.target, curStamp, sp);
+			}
+			else if (t.isEpsilon()) {
+				sp = pushTarget(t.target, curStamp, sp);
+			}
+			else {
+				addTransitionTokens(t, outBits, 0);
+			}
+		}
+		return sp;
+	}
+
+	private int visitFirstOverRuleTransition(@NotNull RuleTransition rt,
+											 int ruleIdx,
+											 int nRules,
+											 long[][] firstOver,
+											 boolean[] nullOver,
+											 long[] outBits,
+											 int curStamp,
+											 int sp)
+	{
+		int callee = rt.ruleIndex;
+		if (callee < 0 || callee >= nRules) {
+			return sp;
+		}
+		if (callee != ruleIdx) {
+			recordCallEdge(ruleIdx, callee);
+		}
+		orInto(outBits, firstOver[callee]);
+		return nullOver[callee] ? pushTarget(rt.followState, curStamp, sp) : sp;
+	}
+
+	private static void propagateReachesPred(boolean[] reachesPred, int[] callCaller, int[] callCallee, int edgeCount) {
+		boolean changed = edgeCount > 0;
+		while (changed) {
+			changed = false;
+			for (int e = 0; e < edgeCount; e++) {
+				int caller = callCaller[e];
+				if (reachesPred[callCallee[e]] && !reachesPred[caller]) {
+					reachesPred[caller] = true;
+					changed = true;
+				}
+			}
+		}
+	}
+
+	private void computeFirstUnderSubset(RuleStartState[] ruleStarts,
+										 boolean[] reachesPred,
+										 long[][] firstUnder,
+										 boolean[] nullUnder)
+	{
+		final int nRules = ruleStarts.length;
+		boolean changed = true;
+		while (changed) {
+			changed = false;
+			for (int r = 0; r < nRules; r++) {
+				RuleStartState start;
+				if (!reachesPred[r] || (start = ruleStarts[r]) == null) {
+					continue;
+				}
+				Arrays.fill(tmpBits, 0L);
+				if (walkFresh(start, false, DEPTH_CALLEE, firstUnder, nullUnder, null, tmpBits, -1) && !nullUnder[r]) {
+					nullUnder[r] = true;
+					changed = true;
+				}
+				if (orInto(firstUnder[r], tmpBits)) {
 					changed = true;
 				}
 			}
@@ -538,13 +716,8 @@ final class StaticLL1Analyzer {
 		if (start == null) {
 			return false;
 		}
-		int next = stamp + 1;
-		if (next == 0) {
-			Arrays.fill(visited, 0);
-			next = 1;
-		}
-		stamp = next;
-		final int curStamp = next;
+		final int curStamp = OpenTableBase.nextStamp(stamp, visited);
+		stamp = curStamp;
 		final int nRules = firstRef.length;
 		int startNum = start.stateNumber;
 		if (startNum < 0 || startNum >= states.length) {
@@ -620,64 +793,77 @@ final class StaticLL1Analyzer {
 	}
 
 	private void addTransitionTokens(Transition t, long[] outBits) {
+		addTransitionTokens(t, outBits, 0);
+	}
+
+	private void addTransitionTokens(Transition t, long[] outBits, int base) {
 		Class<?> cls = t.getClass();
 		if (cls == AtomTransition.class) {
 			int label = ((AtomTransition) t).label;
 			if (label == Token.EOF) {
-				outBits[eofBit >>> 6] |= 1L << eofBit;
+				outBits[base + (eofBit >>> 6)] |= 1L << eofBit;
 			}
 			else if (label >= 0 && label <= maxTok) {
-				outBits[label >>> 6] |= 1L << label;
+				outBits[base + (label >>> 6)] |= 1L << label;
 			}
 		}
 		else if (cls == RangeTransition.class) {
 			RangeTransition rt = (RangeTransition) t;
-			setRange(outBits, rt.from, rt.to);
+			setRange(outBits, base, rt.from, rt.to);
 		}
 		else if (cls == WildcardTransition.class) {
-			setRange(outBits, Token.MIN_USER_TOKEN_TYPE, maxTok);
+			setRange(outBits, base, Token.MIN_USER_TOKEN_TYPE, maxTok);
 		}
 		else {
-			IntervalSet set = t.label();
-			boolean isNotSet = t instanceof NotSetTransition;
-			if (!isNotSet && (set == null || set.isNil())) {
-				return;
-			}
-			long[] targetBits = isNotSet ? negScratch : outBits;
-			if (isNotSet) {
-				Arrays.fill(negScratch, 0L);
-			}
-			if (set != null && !set.isNil()) {
-				List<Interval> intervals = set.getIntervals();
-				for (int i = 0, n = intervals.size(); i < n; i++) {
-					Interval iv = intervals.get(i);
-					setRange(targetBits, iv.a, iv.b);
-				}
-			}
-			if (isNotSet && Token.MIN_USER_TOKEN_TYPE <= maxTok) {
-				int lo = Token.MIN_USER_TOKEN_TYPE;
-				int loWord = lo >>> 6;
-				int hiWord = maxTok >>> 6;
-				for (int w = loWord; w <= hiWord; w++) {
-					long validMask = ~0L;
-					if (w == loWord) {
-						validMask &= (~0L << lo);
-					}
-					if (w == hiWord && (maxTok & 63) != 63) {
-						validMask &= (1L << ((maxTok & 63) + 1)) - 1L;
-					}
-					outBits[w] |= (~negScratch[w]) & validMask;
-				}
-			}
+			addSetTransitionTokens(t, outBits, base);
 		}
 	}
 
-	private void setRange(long[] bits, int from, int to) {
+	private void addSetTransitionTokens(Transition t, long[] outBits, int base) {
+		IntervalSet set = t.label();
+		boolean isNotSet = t instanceof NotSetTransition;
+		if (!isNotSet && (set == null || set.isNil())) {
+			return;
+		}
+		long[] targetBits = isNotSet ? negScratch : outBits;
+		int targetBase = isNotSet ? 0 : base;
+		if (isNotSet) {
+			Arrays.fill(negScratch, 0L);
+		}
+		if (set != null && !set.isNil()) {
+			List<Interval> intervals = set.getIntervals();
+			for (int i = 0, n = intervals.size(); i < n; i++) {
+				Interval iv = intervals.get(i);
+				setRange(targetBits, targetBase, iv.a, iv.b);
+			}
+		}
+		if (isNotSet && Token.MIN_USER_TOKEN_TYPE <= maxTok) {
+			applyNotSetComplement(outBits, base);
+		}
+	}
+
+	private void applyNotSetComplement(long[] outBits, int base) {
+		int lo = Token.MIN_USER_TOKEN_TYPE;
+		int loWord = lo >>> 6;
+		int hiWord = maxTok >>> 6;
+		for (int w = loWord; w <= hiWord; w++) {
+			long validMask = ~0L;
+			if (w == loWord) {
+				validMask &= (~0L << lo);
+			}
+			if (w == hiWord && (maxTok & 63) != 63) {
+				validMask &= (1L << ((maxTok & 63) + 1)) - 1L;
+			}
+			outBits[base + w] |= (~negScratch[w]) & validMask;
+		}
+	}
+
+	private void setRange(long[] bits, int base, int from, int to) {
 		if (from > to) {
 			return;
 		}
 		if (from <= Token.EOF && to >= Token.EOF) {
-			bits[eofBit >>> 6] |= 1L << eofBit;
+			bits[base + (eofBit >>> 6)] |= 1L << eofBit;
 		}
 		int lo = Math.max(0, from);
 		int hi = Math.min(maxTok, to);
@@ -688,14 +874,14 @@ final class StaticLL1Analyzer {
 		int hiWord = hi >>> 6;
 		long hiMask = ((hi & 63) == 63) ? ~0L : ((1L << ((hi & 63) + 1)) - 1L);
 		if (loWord == hiWord) {
-			bits[loWord] |= (~0L << lo) & hiMask;
+			bits[base + loWord] |= (~0L << lo) & hiMask;
 			return;
 		}
-		bits[loWord] |= (~0L << lo);
+		bits[base + loWord] |= (~0L << lo);
 		for (int w = loWord + 1; w < hiWord; w++) {
-			bits[w] = ~0L;
+			bits[base + w] = ~0L;
 		}
-		bits[hiWord] |= hiMask;
+		bits[base + hiWord] |= hiMask;
 	}
 
 	private boolean orInto(long[] dst, long[] src) {
@@ -709,260 +895,5 @@ final class StaticLL1Analyzer {
 			}
 		}
 		return changed;
-	}
-
-	private static final int SCAN_OK = 0;
-	private static final int SCAN_DISCOVERED_NULL = 1;
-	private static final int SCAN_CYCLIC_OR_UNSAFE = 2;
-
-	/**
-	 * Determines whether the ATN's over-approximate zero-token rule-call graph
-	 * over {@code optimizedTransitions} contains a directed cycle, a
-	 * {@link RuleTransition} attached to a {@link RuleStopState}, or any
-	 * unanalyzable/detached transition target.
-	 *
-	 * <p>Validates every {@link RuleTransition} across all states upfront,
-	 * iterates an over-approximate nullability fixed point ({@code optNull},
-	 * copy-on-write seeded from {@code nullOver}, including synthetic
-	 * {@code optimizedTailCall} propagation) treating every non-rule epsilon
-	 * transition (predicates, precedence predicates, and actions) as
-	 * traversable, and runs Kahn's topological sort in O(V + E) on the
-	 * converged rule-call graph (worst-case O(R*(S + T)) across fixed-point
-	 * passes, typically 1 pass on deserialized ATNs). If every rule is ordered,
-	 * no direct base-simulator BFS closure under {@code !treatEofAsEpsilon} can
-	 * push the same return state twice along a single fresh path.</p>
-	 */
-	private boolean computeHasZeroTokenRuleCycle(RuleStartState[] ruleStarts,
-												 boolean[] nullOver)
-	{
-		if (hasUnsafeRuleTransition(ruleStarts)) {
-			return true;
-		}
-		final int nRules = ruleStarts.length;
-		boolean[] optNull = nullOver;
-		final ZeroTokenCallGraph graph = new ZeroTokenCallGraph(nRules);
-
-		while (true) {
-			graph.reset();
-			boolean discoveredNewNull = false;
-			for (int r = 0; r < nRules; r++) {
-				RuleStartState start = ruleStarts[r];
-				if (start == null) {
-					continue;
-				}
-				if (!isValidState(start)) {
-					return true;
-				}
-				if (start.pureLeaf) {
-					continue;
-				}
-				int status = scanRuleZeroToken(r, start, optNull, graph, !discoveredNewNull);
-				if (status == SCAN_CYCLIC_OR_UNSAFE) {
-					return true;
-				}
-				if (status == SCAN_DISCOVERED_NULL) {
-					if (optNull == nullOver) {
-						optNull = Arrays.copyOf(nullOver, nRules);
-					}
-					optNull[r] = true;
-					discoveredNewNull = true;
-				}
-			}
-			if (!discoveredNewNull) {
-				break;
-			}
-		}
-		return graph.hasCycle();
-	}
-
-	private boolean isValidState(@Nullable ATNState st) {
-		if (st == null) {
-			return false;
-		}
-		int sn = st.stateNumber;
-		return sn >= 0 && sn < states.length && states[sn] == st;
-	}
-
-	/**
-	 * Validates every optimized {@link RuleTransition} across all ATN states
-	 * (including mid-rule transitions reachable only after consuming a token),
-	 * failing closed on any rule-stop rule call or detached/mismatched target
-	 * or follow state.
-	 */
-	private boolean hasUnsafeRuleTransition(RuleStartState[] ruleStarts) {
-		final int nRules = ruleStarts.length;
-		for (int i = 0, ns = states.length; i < ns; i++) {
-			ATNState st = states[i];
-			if (st == null) {
-				continue;
-			}
-			Transition[] frozen = st.frozenOptimizedTransitions();
-			int nt = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
-			for (int j = 0; j < nt; j++) {
-				Transition t = frozen != null ? frozen[j] : st.getOptimizedTransition(j);
-				if (t.serializationType == Transition.RULE) {
-					if (st.stateType == ATNState.RULE_STOP) {
-						return true;
-					}
-					RuleTransition rt = (RuleTransition) t;
-					ATNState target = rt.target;
-					int callee = target != null ? target.ruleIndex : -1;
-					if (callee < 0 || callee >= nRules || target != ruleStarts[callee]
-						|| !isValidState(rt.followState)) {
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	}
-
-	private int scanRuleZeroToken(int r, RuleStartState start, boolean[] optNull,
-								  ZeroTokenCallGraph graph, boolean recordEdges)
-	{
-		final int curStamp = OpenTableBase.nextStamp(stamp, visited);
-		stamp = curStamp;
-		final int edgeTag = recordEdges ? graph.nextEdgeTag() : 0;
-		boolean newlyNullable = false;
-		int sp = 0;
-		visited[start.stateNumber] = curStamp;
-		workStack[sp++] = start.stateNumber;
-
-		while (sp > 0) {
-			ATNState s = states[workStack[--sp]];
-			if (s.stateType == ATNState.RULE_STOP) {
-				if (!optNull[r]) {
-					newlyNullable = true;
-				}
-				continue;
-			}
-			Transition[] frozen = s.frozenOptimizedTransitions();
-			int nt = frozen != null ? frozen.length : s.getNumberOfOptimizedTransitions();
-			for (int i = 0; i < nt; i++) {
-				Transition t = frozen != null ? frozen[i] : s.getOptimizedTransition(i);
-				if (!t.epsilon) {
-					continue;
-				}
-				if (t.serializationType == Transition.RULE) {
-					RuleTransition rt = (RuleTransition) t;
-					int callee = rt.target.ruleIndex;
-					if (callee == r) {
-						return SCAN_CYCLIC_OR_UNSAFE;
-					}
-					if (recordEdges && !newlyNullable && !graph.addEdge(r, callee, edgeTag)) {
-						return SCAN_CYCLIC_OR_UNSAFE;
-					}
-					if (optNull[callee]) {
-						if (rt.optimizedTailCall && !optNull[r]) {
-							newlyNullable = true;
-						}
-						int fsn = rt.followState.stateNumber;
-						if (visited[fsn] != curStamp) {
-							visited[fsn] = curStamp;
-							workStack[sp++] = fsn;
-						}
-					}
-				}
-				else {
-					ATNState tgt = t.target;
-					if (!isValidState(tgt)) {
-						return SCAN_CYCLIC_OR_UNSAFE;
-					}
-					int tsn = tgt.stateNumber;
-					if (visited[tsn] != curStamp) {
-						visited[tsn] = curStamp;
-						workStack[sp++] = tsn;
-					}
-				}
-			}
-		}
-		return newlyNullable ? SCAN_DISCOVERED_NULL : SCAN_OK;
-	}
-
-	/** Compact adjacency-list builder and Kahn topological-sort cycle detector. */
-	static final class ZeroTokenCallGraph {
-		final int nRules;
-		final int[] head;
-		final int[] inDegree;
-		final int[] edgeSeen;
-		int[] edgeTo;
-		int[] edgeNext;
-		int edgeCount;
-		int edgeTagBase;
-
-		ZeroTokenCallGraph(int nRules) {
-			this.nRules = nRules;
-			this.head = new int[nRules];
-			this.inDegree = new int[nRules];
-			this.edgeSeen = new int[nRules];
-			int cap = initialEdgeCapacity(nRules);
-			this.edgeTo = new int[cap];
-			this.edgeNext = new int[cap];
-		}
-
-		static int initialEdgeCapacity(int nRules) {
-			return nRules <= (OpenTableBase.MAX_CAPACITY >>> 1)
-				? Math.max(16, nRules << 1)
-				: OpenTableBase.MAX_CAPACITY;
-		}
-
-		static int nextEdgeCapacity(int currentCap) {
-			int next = currentCap << 1;
-			return next > 0 ? next : -1;
-		}
-
-		void reset() {
-			Arrays.fill(head, -1);
-			Arrays.fill(inDegree, 0);
-			edgeCount = 0;
-		}
-
-		int nextEdgeTag() {
-			int next = OpenTableBase.nextStamp(edgeTagBase, edgeSeen);
-			edgeTagBase = next;
-			return next;
-		}
-
-		boolean addEdge(int from, int to, int edgeTag) {
-			if (edgeSeen[to] == edgeTag) {
-				return true;
-			}
-			edgeSeen[to] = edgeTag;
-			if (edgeCount == edgeTo.length) {
-				int newCap = nextEdgeCapacity(edgeTo.length);
-				if (newCap < 0) {
-					return false;
-				}
-				edgeTo = Arrays.copyOf(edgeTo, newCap);
-				edgeNext = Arrays.copyOf(edgeNext, newCap);
-			}
-			edgeTo[edgeCount] = to;
-			edgeNext[edgeCount] = head[from];
-			head[from] = edgeCount++;
-			inDegree[to]++;
-			return true;
-		}
-
-		/** Runs Kahn's topological sort reusing {@link #edgeSeen} as the queue. */
-		boolean hasCycle() {
-			final int[] queue = edgeSeen;
-			int qHead = 0;
-			int qTail = 0;
-			for (int r = 0; r < nRules; r++) {
-				if (inDegree[r] == 0) {
-					queue[qTail++] = r;
-				}
-			}
-			while (qHead < qTail) {
-				int u = queue[qHead++];
-				for (int e = head[u]; e >= 0; e = edgeNext[e]) {
-					int v = edgeTo[e];
-					if (--inDegree[v] == 0) {
-						queue[qTail++] = v;
-					}
-				}
-			}
-			return qTail < nRules;
-		}
 	}
 }

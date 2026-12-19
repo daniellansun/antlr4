@@ -49,6 +49,7 @@ final class ReachConfigSource {
 	 */
 	@Nullable
 	private ArrayList<ATNConfig> rewriteScratch;
+	private boolean rewriteScratchOversized;
 
 	/** Retained DAG memoization map for {@link #appendContext}; cleared after each rewrite and on {@link #release()}. */
 	@Nullable
@@ -75,10 +76,36 @@ final class ReachConfigSource {
 		this.set = null;
 		this.list = null;
 		if (rewriteScratch != null) {
+			if (rewriteScratch.size() > ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY) {
+				rewriteScratchOversized = true;
+			}
 			rewriteScratch.clear();
 		}
 		if (appendVisited != null) {
 			appendVisited.clear();
+		}
+	}
+
+	/** Drops oversized pooled rewrite scratch and DAG memo map on pool return. */
+	void trim(int maxCapacity) {
+		this.set = null;
+		this.list = null;
+		if (rewriteScratch != null) {
+			if (rewriteScratchOversized || rewriteScratch.size() > maxCapacity) {
+				rewriteScratch = null;
+				rewriteScratchOversized = false;
+			}
+			else {
+				rewriteScratch.clear();
+			}
+		}
+		if (appendVisited != null) {
+			if (appendVisited.capacity() > maxCapacity) {
+				appendVisited = null;
+			}
+			else {
+				appendVisited.clear();
+			}
 		}
 	}
 

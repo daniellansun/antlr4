@@ -20,6 +20,22 @@ import java.util.Arrays;
  *  that it doesn't buffer all data, not that's it's on demand loading of char.
  */
 public class UnbufferedCharStream implements UnicodeCharStream, CharStream {
+	private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+
+	/** Computes overflow-safe 1.5x growth clamped to {@link #MAX_ARRAY_SIZE}. */
+	static int growBufferLength(int currentLength, int minRequired) {
+		if (minRequired < 0 || minRequired > MAX_ARRAY_SIZE) {
+			throw new OutOfMemoryError("Buffer capacity overflow");
+		}
+		long grown = (long) currentLength + (long) (currentLength >>> 1);
+		if (grown < minRequired) {
+			grown = minRequired;
+		}
+		if (grown > MAX_ARRAY_SIZE) {
+			grown = MAX_ARRAY_SIZE;
+		}
+		return (int) grown;
+	}
 	/**
 	 * A moving window buffer of the data being scanned. While there's a marker,
 	 * we keep adding to buffer. Otherwise, {@link #consume consume()} resets so
@@ -185,7 +201,7 @@ public class UnbufferedCharStream implements UnicodeCharStream, CharStream {
 
 	protected void add(int c) {
 		if ( n>=data.length ) {
-			data = Arrays.copyOf(data, data.length * 2);
+			data = Arrays.copyOf(data, growBufferLength(data.length, n + 1));
         }
         data[n++] = (char)c;
     }

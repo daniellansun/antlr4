@@ -68,12 +68,15 @@ final class ContextIdentityMap extends OpenTableBase {
 			int base = slot << 1;
 			PredictionContext k = e[base];
 			if (k == null) {
+				if (assigned >= resizeAt) {
+					disableTracking();
+					insertAndRehash(base, key, value);
+					return null;
+				}
 				e[base] = key;
 				e[base | 1] = value;
+				assigned++;
 				recordUsedSlot(base);
-				if (++assigned >= resizeAt) {
-					rehash();
-				}
 				return null;
 			}
 			if (k == key) {
@@ -85,11 +88,14 @@ final class ContextIdentityMap extends OpenTableBase {
 		}
 	}
 
-	private void rehash() {
+	private void insertAndRehash(int base, PredictionContext key, PredictionContext value) {
 		final PredictionContext[] old = entries;
 		final int oldCap = mask + 1;
 		final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_MAP_CAPACITY, "ContextIdentityMap");
 		if (newCap == oldCap) {
+			old[base] = key;
+			old[base | 1] = value;
+			assigned++;
 			resizeAt = oldCap - 1;
 			return;
 		}
@@ -108,6 +114,14 @@ final class ContextIdentityMap extends OpenTableBase {
 				next[newBase | 1] = old[oldBase | 1];
 			}
 		}
+		int slot = mix32(key.hashCode()) & newMask;
+		while (next[slot << 1] != null) {
+			slot = (slot + 1) & newMask;
+		}
+		int newBase = slot << 1;
+		next[newBase] = key;
+		next[newBase | 1] = value;
+		assigned++;
 		entries = next;
 		initMeta(newCap, true);
 	}

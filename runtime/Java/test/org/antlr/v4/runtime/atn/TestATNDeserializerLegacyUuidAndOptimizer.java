@@ -201,8 +201,11 @@ public class TestATNDeserializerLegacyUuidAndOptimizer {
 	}
 
 	@Test
-	public void deserializeOmitsReturnEdgeIntoLeftFactoredCaller() {
-		// returningFromLeftFactored=false && returningToLeftFactored=true → skip (L413)
+	public void deserializePreservesReturnEdgeIntoLeftFactoredCaller() {
+		// Callee t is NOT left-factored, caller s IS left-factored:
+		// ATNSerializer must honor ruleStartState.leftFactored even when ruleNames
+		// lacks RULE_VARIANT_DELIMITER, and ATNDeserializer must preserve the
+		// RuleStopState return edge into the left-factored caller (for FOLLOW/LL).
 		ATN atn = ATNTestHelpers.buildParserRuleCall();
 		atn.ruleToStartState[0].leftFactored = true;  // caller s is left-factored
 		atn.ruleToStartState[1].leftFactored = false; // callee t is not
@@ -211,15 +214,42 @@ public class TestATNDeserializerLegacyUuidAndOptimizer {
 		opts.setOptimize(false);
 		ATN restored = new ATNDeserializer(opts).deserialize(
 			ATNSerializer.getSerializedAsChars(atn, Arrays.asList("s", "t")));
-		assertNotNull(restored.ruleToStopState[1]);
+		assertTrue(restored.ruleToStartState[0].leftFactored);
+		assertFalse(restored.ruleToStartState[1].leftFactored);
+		assertEquals(1, restored.ruleToStopState[1].getNumberOfTransitions());
 
-		// both left-factored → return transition is recorded
+		// Serializer also preserves leftFactored via RULE_VARIANT_DELIMITER in ruleNames
+		ATN byName = ATNTestHelpers.buildParserRuleCall();
+		byName.ruleToStartState[0].leftFactored = false;
+		byName.ruleToStartState[1].leftFactored = false;
+		ATN restoredByName = new ATNDeserializer(opts).deserialize(
+			ATNSerializer.getSerializedAsChars(byName, Arrays.asList("s$lf$a", "t")));
+		assertTrue(restoredByName.ruleToStartState[0].leftFactored);
+		assertFalse(restoredByName.ruleToStartState[1].leftFactored);
+		assertEquals(1, restoredByName.ruleToStopState[1].getNumberOfTransitions());
+
+		// Both left-factored → return transition is recorded
 		ATN both = ATNTestHelpers.buildParserRuleCall();
 		both.ruleToStartState[0].leftFactored = true;
 		both.ruleToStartState[1].leftFactored = true;
 		ATN restoredBoth = new ATNDeserializer(opts).deserialize(
 			ATNSerializer.getSerializedAsChars(both, Arrays.asList("s", "t")));
-		assertTrue(restoredBoth.ruleToStopState[1].getNumberOfTransitions() >= 0);
+		assertTrue(restoredBoth.ruleToStartState[0].leftFactored);
+		assertTrue(restoredBoth.ruleToStartState[1].leftFactored);
+		assertEquals(1, restoredBoth.ruleToStopState[1].getNumberOfTransitions());
+
+		// Null ruleNames, short ruleNames, or null entries still honor RuleStartState.leftFactored without NPE/OOB
+		ATN restoredNullNames = new ATNDeserializer(opts).deserialize(
+			ATNSerializer.getSerializedAsChars(atn, null));
+		assertTrue(restoredNullNames.ruleToStartState[0].leftFactored);
+		assertFalse(restoredNullNames.ruleToStartState[1].leftFactored);
+		assertEquals(1, restoredNullNames.ruleToStopState[1].getNumberOfTransitions());
+
+		ATN restoredShortNames = new ATNDeserializer(opts).deserialize(
+			ATNSerializer.getSerializedAsChars(atn, Collections.<String>singletonList(null)));
+		assertTrue(restoredShortNames.ruleToStartState[0].leftFactored);
+		assertFalse(restoredShortNames.ruleToStartState[1].leftFactored);
+		assertEquals(1, restoredShortNames.ruleToStopState[1].getNumberOfTransitions());
 	}
 
 	@Test

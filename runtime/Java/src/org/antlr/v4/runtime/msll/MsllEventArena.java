@@ -34,6 +34,12 @@ final class MsllEventArena {
 	private static final int EVENT_STRIDE = 3;
 	private static final int CALL_STRIDE = 5;
 	private static final int PREC_STRIDE = 3;
+	private static final int INITIAL_EVENTS = 256;
+	private static final int INITIAL_CALLS = 64;
+	private static final int INITIAL_PRECS = 32;
+	private static final int MAX_RETAINED_EVENTS = 4096;
+	private static final int MAX_RETAINED_CALLS = 1024;
+	private static final int MAX_RETAINED_PRECS = 512;
 	private static final int MAX_ARENA_INTS = 1 << 30;
 
 	private int[] treeEventArena;
@@ -47,20 +53,34 @@ final class MsllEventArena {
 	}
 
 	void reset() {
-		treeEventArena = new int[256 * EVENT_STRIDE];
+		if (treeEventArena == null || treeEventArena.length > MAX_RETAINED_EVENTS * EVENT_STRIDE) {
+			treeEventArena = new int[INITIAL_EVENTS * EVENT_STRIDE];
+		}
 		treeEventCount = 0;
-		callArena = new int[64 * CALL_STRIDE];
+		if (callArena == null || callArena.length > MAX_RETAINED_CALLS * CALL_STRIDE) {
+			callArena = new int[INITIAL_CALLS * CALL_STRIDE];
+		}
 		callCount = 0;
-		precArena = new int[32 * PREC_STRIDE];
+		if (precArena == null || precArena.length > MAX_RETAINED_PRECS * PREC_STRIDE) {
+			precArena = new int[INITIAL_PRECS * PREC_STRIDE];
+		}
 		precCount = 0;
 	}
 
-	private static int[] growArena(int[] arr) {
-		int len = arr.length;
-		if (len > (MAX_ARENA_INTS >>> 1)) {
+	static int[] growArena(int[] arr, int count, int stride) {
+		final int len = arr.length;
+		final int maxAligned = (MAX_ARENA_INTS / stride) * stride;
+		final long off = (long) count * stride;
+		if (off + stride > maxAligned) {
 			throw new OutOfMemoryError("MSLL arena capacity exceeded");
 		}
-		return Arrays.copyOf(arr, len << 1);
+		long nextEntries = (long) count + Math.max(1L, (long) (count >>> 1));
+		long nextInts = nextEntries * stride;
+		int newLen = (int) Math.min(Math.max(nextInts, off + stride), (long) maxAligned);
+		if (newLen <= len) {
+			throw new OutOfMemoryError("MSLL arena capacity exceeded");
+		}
+		return Arrays.copyOf(arr, newLen);
 	}
 
 	int getTreeEventCount() {
@@ -70,8 +90,8 @@ final class MsllEventArena {
 	int appendTreeEvent(int prevEvent, int kind, int payload, int w2) {
 		int idx = treeEventCount;
 		int off = idx * EVENT_STRIDE;
-		if (off + EVENT_STRIDE > treeEventArena.length) {
-			treeEventArena = growArena(treeEventArena);
+		if (off < 0 || off + EVENT_STRIDE > treeEventArena.length) {
+			treeEventArena = growArena(treeEventArena, idx, EVENT_STRIDE);
 		}
 		treeEventArena[off] = prevEvent;
 		treeEventArena[off + 1] = (kind << 28) | (payload & 0x0FFFFFFF);
@@ -83,8 +103,8 @@ final class MsllEventArena {
 	int pushCallFrame(int parentCall, int returnState, int ruleIndex, boolean isPrecRule, int invokingState) {
 		int idx = callCount;
 		int off = idx * CALL_STRIDE;
-		if (off + CALL_STRIDE > callArena.length) {
-			callArena = growArena(callArena);
+		if (off < 0 || off + CALL_STRIDE > callArena.length) {
+			callArena = growArena(callArena, idx, CALL_STRIDE);
 		}
 		int meta = (ruleIndex & 0x7FFFFFFF) | (isPrecRule ? 0x80000000 : 0);
 		int parentHash = parentCall >= 0 ? callArena[parentCall * CALL_STRIDE + 4] : 0;
@@ -101,8 +121,8 @@ final class MsllEventArena {
 	int pushPrecFrame(int parentPrec, int prec) {
 		int idx = precCount;
 		int off = idx * PREC_STRIDE;
-		if (off + PREC_STRIDE > precArena.length) {
-			precArena = growArena(precArena);
+		if (off < 0 || off + PREC_STRIDE > precArena.length) {
+			precArena = growArena(precArena, idx, PREC_STRIDE);
 		}
 		int parentHash = parentPrec >= 0 ? precArena[parentPrec * PREC_STRIDE + 2] : 0;
 		precArena[off] = parentPrec;

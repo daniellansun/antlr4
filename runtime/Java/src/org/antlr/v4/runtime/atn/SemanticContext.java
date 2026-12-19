@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.ObjectHashSet;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.misc.MurmurHash;
@@ -515,7 +514,7 @@ public abstract class SemanticContext {
 
 		final int maxLen = (aArr != null ? aArr.length : 1) + (bArr != null ? bArr.length : 1);
 		final SemanticContext[] buf = new SemanticContext[maxLen];
-		final ObjectHashSet<SemanticContext> seen = maxLen > 16 ? new ObjectHashSet<>(maxLen) : null;
+		final OpenAddressedHashSet<SemanticContext> seen = maxLen > 16 ? new OpenAddressedHashSet<>(maxLen) : null;
 		int count = 0;
 		PrecedencePredicate bestPrec = null;
 

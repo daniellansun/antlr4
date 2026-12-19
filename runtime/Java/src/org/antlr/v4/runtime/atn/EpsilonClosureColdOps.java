@@ -61,10 +61,10 @@ final class EpsilonClosureColdOps {
 		final int prevPushTop = ec.activePushTop;
 
 		// Preserve BFS wave polarity, fresh-push handle, and recursive active-spine
-		// stack even when an overriding subclass substitutes closureBusy (e.g. a
-		// copied HashSet) across close() or standalone recursive closeOne() calls.
-		final boolean nestedSameSession = prevConfigs == configs
-			&& (prevIntermediate == intermediate || prevBusy == closureBusy);
+		// stack across recursive same-session calls (including when an overriding
+		// subclass substitutes closureBusy), while isolating any call with a
+		// different target configs or intermediate worklist.
+		final boolean nestedSameSession = prevConfigs == configs && prevIntermediate == intermediate;
 		final int nextEps = nestedSameSession ? prevEpsDepth + 1 : 0;
 		if (nestedSameSession && nextEps >= EpsilonClosure.EPSILON_CYCLE_GUARD_THRESHOLD
 			&& !ec.addIntraRuleVisited(config.getState(), config.getContext(), config, depth, collectPredicates)) {
@@ -87,9 +87,10 @@ final class EpsilonClosureColdOps {
 		ec.curPrecContext = null;
 		ec.curEpsDepth = nextEps;
 		if (!nestedSameSession) {
-			// Avoid writing into an enclosing runWaves() session's waveA/waveB
-			// tables if an unrelated nested closure runs while inClose is true.
-			ec.curTrackReturnCycles = !ec.inClose;
+			// Standalone closeOne() has no wave loop and never consumes returnTracker,
+			// and subclass-substituted intermediates must not write into runWaves()'s
+			// waveA/waveB tables; hence curTrackReturnCycles is always false here.
+			ec.curTrackReturnCycles = false;
 			ec.curNextIsBufferA = false;
 			ec.curBfsWave = 0;
 			ec.curFreshId = 0;
@@ -119,12 +120,9 @@ final class EpsilonClosureColdOps {
 			ec.curBfsWave = prevBfsWave;
 			ec.curFreshId = prevFreshId;
 			ec.activePushTop = prevPushTop;
-			if (!ec.inClose && !nestedSameSession) {
+			if (!ec.inClose && prevConfigs == null) {
 				ec.shrinkActivePushReturns();
 				ec.visited.clear();
-				if (ec.returnTracker != null) {
-					ec.returnTracker.clearAndTrim();
-				}
 			}
 		}
 	}
@@ -189,34 +187,23 @@ final class EpsilonClosureColdOps {
 		}
 		else if (transitionType == Transition.RULE) {
 			RuleTransition ruleTransition = (RuleTransition) t;
-			final ParserATNSimulator sim = ec.simulator;
 			// walk() already reset curFreshId = 0 on empty-context RuleStopState return,
 			// so this push cannot already carry two prior fresh occurrences (though it may
 			// initiate a cycle on subsequent waves, which BFS still tracks when enabled).
-			boolean tailCall = sim.optimize_tail_calls
-				&& ruleTransition.optimizedTailCall
-				&& !sim.tail_call_preserves_sll;
+			boolean tailCall = ec.isTailCall(ruleTransition, predictionContext);
 			int returnState = ruleTransition.followState.stateNumber;
+			PredictionContext newContext = tailCall
+				? predictionContext
+				: ec.curContextCache.getChild(predictionContext, returnState);
 			if (!collectPredicates && ec.curIntermediate != null) {
-				PredictionContext newContext = tailCall
-					? predictionContext
-					: ec.curContextCache.getChild(predictionContext, returnState);
 				ATNConfig stepped = EpsilonClosure.createSteppedRuleStopTemplate(
 					ruleTransition.target, newContext, template, false);
 				if (!ec.addRulePushVisited(ruleTransition.target, newContext, stepped, depth - 1, false)) {
 					return;
 				}
-				if (!ec.curTrackReturnCycles) {
-					ec.curIntermediate.addTransformed(ruleTransition.target, stepped, newContext, ec.curContextCache);
-				}
-				else {
-					enqueueBfsRuleTarget(ec, ruleTransition.target, stepped, newContext, returnState, tailCall);
-				}
+				enqueueBfsRuleTarget(ec, ruleTransition.target, stepped, newContext, returnState, tailCall);
 				return;
 			}
-			PredictionContext newContext = tailCall
-				? predictionContext
-				: ec.curContextCache.getChild(predictionContext, returnState);
 			if (ec.inClose && ec.isUsingRetainedBusy()
 				&& newContext == PredictionContext.EMPTY_LOCAL
 				&& template.getSemanticContext() == SemanticContext.NONE) {
@@ -401,8 +388,7 @@ final class EpsilonClosureColdOps {
 			? template
 			: template.transformParser(p, predictionContext);
 		final DFA dfa = sim.getDfaForClosure();
-		final boolean optimizeTailCalls = sim.optimize_tail_calls;
-		final boolean tailCallPreservesSll = sim.tail_call_preserves_sll;
+		final boolean tailCallPreservesSll = ec.curTailCallPreservesSll;
 		final boolean inContext = depth == 0;
 		final boolean treatEof = ec.curTreatEofAsEpsilon;
 
@@ -423,8 +409,7 @@ final class EpsilonClosureColdOps {
 			if (c != null) {
 				if (transitionType == Transition.RULE && ec.curIntermediate != null && !collectPredicates) {
 					RuleTransition rt = (RuleTransition) t;
-					boolean tailCall = optimizeTailCalls && rt.optimizedTailCall
-						&& (!tailCallPreservesSll || !PredictionContext.isEmptyLocal(predictionContext));
+					boolean tailCall = ec.isTailCall(rt, predictionContext);
 					int returnState = rt.followState.stateNumber;
 					if (!tailCall && ec.curBfsWave >= 2 && ec.isFreshBfsReturnCycle(returnState)) {
 						continue;
@@ -437,12 +422,7 @@ final class EpsilonClosureColdOps {
 					if (!ec.addRulePushVisited(c.getState(), c.getContext(), c, pushDepth, false)) {
 						continue;
 					}
-					if (!ec.curTrackReturnCycles) {
-						ec.curIntermediate.add(c, ec.curContextCache);
-					}
-					else {
-						enqueueBfsVirtualTarget(ec, c, returnState, tailCall);
-					}
+					enqueueBfsVirtualTarget(ec, c, returnState, tailCall);
 					continue;
 				}
 
@@ -463,8 +443,7 @@ final class EpsilonClosureColdOps {
 				}
 				else if (transitionType == Transition.RULE) {
 					RuleTransition ruleTransition = (RuleTransition) t;
-					boolean tailCall = optimizeTailCalls && ruleTransition.optimizedTailCall
-						&& (!tailCallPreservesSll || !PredictionContext.isEmptyLocal(predictionContext));
+					boolean tailCall = ec.isTailCall(ruleTransition, predictionContext);
 					if (tailCall) {
 						if (newDepth == 0) {
 							newDepth--;
@@ -510,9 +489,9 @@ final class EpsilonClosureColdOps {
 	}
 
 	/**
-	 * Enqueues a direct BFS rule target into {@code ec.curIntermediate} and
-	 * records its wave-fresh history (only invoked when
-	 * {@code ec.curTrackReturnCycles} is {@code true}).
+	 * Enqueues a direct BFS rule target into {@code ec.curIntermediate} and,
+	 * when {@code ec.curTrackReturnCycles} is {@code true}, records its
+	 * wave-fresh history.
 	 */
 	static void enqueueBfsRuleTarget(@NotNull EpsilonClosure ec,
 									 @NotNull ATNState target,
@@ -523,7 +502,7 @@ final class EpsilonClosureColdOps {
 	{
 		final ATNConfigSet next = ec.curIntermediate;
 		final int parentFresh = ec.curFreshId;
-		if (isTail && parentFresh == FreshReturnTracker.EMPTY_FRESH) {
+		if (!ec.curTrackReturnCycles || (isTail && parentFresh == FreshReturnTracker.EMPTY_FRESH)) {
 			next.addTransformed(target, template, newCtx, ec.curContextCache);
 			return;
 		}
@@ -533,8 +512,8 @@ final class EpsilonClosureColdOps {
 
 	/**
 	 * Enqueues a virtual-path BFS rule target into {@code ec.curIntermediate}
-	 * and records its wave-fresh history (only invoked when
-	 * {@code ec.curTrackReturnCycles} is {@code true}).
+	 * and, when {@code ec.curTrackReturnCycles} is {@code true}, records its
+	 * wave-fresh history.
 	 */
 	static void enqueueBfsVirtualTarget(@NotNull EpsilonClosure ec,
 										@NotNull ATNConfig c,
@@ -543,7 +522,7 @@ final class EpsilonClosureColdOps {
 	{
 		final ATNConfigSet next = ec.curIntermediate;
 		final int parentFresh = ec.curFreshId;
-		if (isTail && parentFresh == FreshReturnTracker.EMPTY_FRESH) {
+		if (!ec.curTrackReturnCycles || (isTail && parentFresh == FreshReturnTracker.EMPTY_FRESH)) {
 			next.add(c, ec.curContextCache);
 			return;
 		}
@@ -556,16 +535,13 @@ final class EpsilonClosureColdOps {
 	 * into the BFS {@code next} worklist.
 	 */
 	static void recordQueuedPush(@NotNull EpsilonClosure ec,
-								 @Nullable ATNConfig slot,
+								 @NotNull ATNConfig slot,
 								 int returnState,
 								 boolean isTail,
 								 int parentFresh)
 	{
 		if (!isTail) {
 			ec.visited.recordQueuedReturnState(returnState, ec.curBfsWave);
-		}
-		if (slot == null) {
-			return;
 		}
 		FreshReturnTracker tracker = ec.returnTracker;
 		if (tracker == null) {

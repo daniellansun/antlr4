@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.LongHashSet;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.Interval;
@@ -431,15 +430,12 @@ public class ATNDeserializer {
 
 		// edges for rule stop states can be derived, so they aren't serialized
 		// Deduplicate (targetRuleIndex, followStateNumber, outermostPrecedenceReturnFlag)
-		// using private primitive HPPC LongHashSet while preserving discovery order.
-		LongHashSet seenReturnTransitions = new LongHashSet();
+		// using private primitive OpenLongHashSet while preserving discovery order.
+		OpenLongHashSet seenReturnTransitions = new OpenLongHashSet();
 		for (ATNState state : atn.states) {
 			if (state == null) {
 				continue;
 			}
-			boolean returningToLeftFactored = state.ruleIndex >= 0
-				&& state.ruleIndex < atn.ruleToStartState.length
-				&& atn.ruleToStartState[state.ruleIndex].leftFactored;
 			for (int i = 0; i < state.getNumberOfTransitions(); i++) {
 				Transition t = state.transition(i);
 				if (!(t instanceof RuleTransition)) {
@@ -450,10 +446,6 @@ public class ATNDeserializer {
 				int targetRuleIndex = ruleTransition.target.ruleIndex;
 				if (targetRuleIndex < 0 || targetRuleIndex >= atn.ruleToStartState.length) {
 					throw new IllegalArgumentException("Invalid target rule index: " + targetRuleIndex);
-				}
-				boolean returningFromLeftFactored = atn.ruleToStartState[targetRuleIndex].leftFactored;
-				if (!returningFromLeftFactored && returningToLeftFactored) {
-					continue;
 				}
 
 				int outermostPrecedenceReturn = -1;

@@ -40,7 +40,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 		new WeakHashMap<>();
 
 	private static final ANTLRErrorListener<?>[] EMPTY_LISTENERS = new ANTLRErrorListener<?>[0];
-	private static final ANTLRErrorListener<?>[] DEFAULT_LISTENERS =
+	static final ANTLRErrorListener<?>[] DEFAULT_LISTENERS =
 		new ANTLRErrorListener<?>[] { ConsoleErrorListener.INSTANCE };
 
 	@SuppressWarnings("rawtypes")
@@ -383,4 +383,26 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 	}
 
 	public abstract IntStream getInputStream();
+
+	/**
+	 * Gets the {@link TokenFactory} used by this recognizer.
+	 *
+	 * @return the active {@link TokenFactory}
+	 * @throws UnsupportedOperationException if this recognizer subclass does not support token factories
+	 * @since 4.13.2.24
+	 */
+	public TokenFactory getTokenFactory() {
+		throw new UnsupportedOperationException();
+	}
+
+	/**
+	 * Sets the {@link TokenFactory} used by this recognizer.
+	 *
+	 * @param factory the {@link TokenFactory} to install
+	 * @throws UnsupportedOperationException if this recognizer subclass does not support token factories
+	 * @since 4.13.2.24
+	 */
+	public void setTokenFactory(TokenFactory factory) {
+		throw new UnsupportedOperationException();
+	}
 }

@@ -74,6 +74,7 @@ public class ANTLRMessage {
 			if ( i>0 ) attr += i + 1;
 			messageST.add(attr, args[i]);
 		}
+		if ( args.length<1 ) messageST.add("arg", null); // some messages ref arg
 		if ( args.length<2 ) messageST.add("arg2", null); // some messages ref arg2
 
 		Throwable cause = getCause();

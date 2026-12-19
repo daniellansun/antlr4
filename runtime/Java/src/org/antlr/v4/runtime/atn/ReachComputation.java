@@ -6,10 +6,8 @@
 
 package org.antlr.v4.runtime.atn;
 
-import org.antlr.v4.runtime.BaseErrorListener;
-import org.antlr.v4.runtime.ConsoleErrorListener;
 import org.antlr.v4.runtime.IntStream;
-import org.antlr.v4.runtime.ParserErrorListener;
+import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
@@ -44,13 +42,16 @@ import java.util.BitSet;
  */
 final class ReachComputation {
 
+	static final int MAX_RETAINED_SMALL_LIST = 64;
+
 	@Nullable
 	private ParserATNSimulator simulator;
 
 	private final RetainedConfigSet retainedReach = new RetainedConfigSet(false);
 	private final RetainedConfigSet retainedIntermediate = new RetainedConfigSet(false);
 	private final ReachConfigSource retainedReachConfigs = new ReachConfigSource();
-	private final ArrayList<ATNConfig> retainedSkippedStopStates = new ArrayList<>(4);
+	private ArrayList<ATNConfig> retainedSkippedStopStates = new ArrayList<>(4);
+	private boolean skippedStopStatesOversized;
 	private final IntegerList retainedContextElements = new IntegerList(4);
 	@Nullable private ATNConfigSet llBufA;
 	@Nullable private ATNConfigSet llBufB;
@@ -67,15 +68,32 @@ final class ReachComputation {
 		this.simulator = sim;
 	}
 
+	/** Clears {@link #retainedSkippedStopStates} and latches {@link #skippedStopStatesOversized} if oversized. */
+	private void clearSkippedStopStates() {
+		ArrayList<ATNConfig> skipped = this.retainedSkippedStopStates;
+		if (!skipped.isEmpty()) {
+			if (skipped.size() > MAX_RETAINED_SMALL_LIST) {
+				skippedStopStatesOversized = true;
+			}
+			skipped.clear();
+		}
+	}
+
 	/** Drops the {@link ParserATNSimulator} reference and trims oversized pooled transient buffers on pool return. */
 	void unbind() {
 		this.simulator = null;
-		if (!retainedSkippedStopStates.isEmpty()) {
+		if (skippedStopStatesOversized || retainedSkippedStopStates.size() > MAX_RETAINED_SMALL_LIST) {
+			retainedSkippedStopStates = new ArrayList<>(4);
+			skippedStopStatesOversized = false;
+		}
+		else if (!retainedSkippedStopStates.isEmpty()) {
 			retainedSkippedStopStates.clear();
 		}
-		if (!retainedContextElements.isEmpty()) {
-			retainedContextElements.clear();
-		}
+		retainedContextElements.clear();
+		retainedContextElements.trim(MAX_RETAINED_SMALL_LIST);
+		retainedReachConfigs.trim(ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY);
+		retainedReach.releaseAndTrim(ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY);
+		retainedIntermediate.releaseAndTrim(ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY);
 		if (llBuffersDirty) {
 			llBuffersDirty = false;
 			llBuffersInUse = false;
@@ -163,9 +181,7 @@ final class ReachComputation {
 			return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, reach, contextCache, useContext), remainingGlobalContext);
 		}
 		finally {
-			if (!retainedSkippedStopStates.isEmpty()) {
-				retainedSkippedStopStates.clear();
-			}
+			clearSkippedStopStates();
 			if (!retainedContextElements.isEmpty()) {
 				retainedContextElements.clear();
 			}
@@ -220,9 +236,7 @@ final class ReachComputation {
 		final ParserATNSimulator sim = this.simulator;
 		final ArrayList<ATNConfig> skippedStopStates = this.retainedSkippedStopStates;
 		intermediate.clear();
-		if (!skippedStopStates.isEmpty()) {
-			skippedStopStates.clear();
-		}
+		clearSkippedStopStates();
 
 		final int maxTokenType = sim.atn.maxTokenType;
 		if (directClosure && sourceArr != null) {
@@ -247,6 +261,9 @@ final class ReachComputation {
 		}
 
 		if (t == IntStream.EOF || !skippedStopStates.isEmpty()) {
+			if (skippedStopStates.size() > MAX_RETAINED_SMALL_LIST) {
+				skippedStopStatesOversized = true;
+			}
 			return finishMatchPostClose(sim, reach, intermediate, skippedStopStates, t, useContext, !directClosure, contextCache);
 		}
 		return reach;
@@ -574,16 +591,18 @@ final class ReachComputation {
 		}
 	}
 
+	/** Bit 0 of {@link Parser#_getErrorListenerReportMask()} ({@code reportContextSensitivity}). */
+	private static final int REPORT_CONTEXT_SENSITIVITY_BIT = 1;
+
 	private static boolean needsContextSensitivityReport(@NotNull ParserATNSimulator sim) {
+		if (!sim.isBaseSimulator) {
+			return true;
+		}
 		if (ParserATNSimulator.debug || ParserATNSimulator.retry_debug) {
 			return true;
 		}
-		if (sim.parser == null) {
-			return false;
-		}
-		ParserErrorListener dispatch = sim.parser.getErrorListenerDispatch();
-		Class<?> cls = dispatch.getClass();
-		return cls != BaseErrorListener.class && cls != ConsoleErrorListener.class;
+		Parser p = sim.parser;
+		return p != null && (p._getErrorListenerReportMask() & REPORT_CONTEXT_SENSITIVITY_BIT) != 0;
 	}
 
 	private static int handleTransientNoViableAlt(@NotNull ParserATNSimulator sim, @NotNull DFA dfa,

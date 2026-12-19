@@ -65,9 +65,9 @@ final class EpsilonClosure {
 
 	/**
 	 * Lazily allocated wave-bounded fresh-push tracker (allocated on the first
-	 * tracked BFS rule push when {@code !direct}, {@code treatEofAsEpsilon},
-	 * {@code summary == null}, {@code hasZeroTokenRuleCycle}, or standalone
-	 * {@link #closeOne}).
+	 * tracked BFS rule push inside {@link #close} when {@code !direct},
+	 * {@code treatEofAsEpsilon}, {@code summary == null}, or
+	 * {@code hasZeroTokenRuleCycle}).
 	 */
 	@Nullable
 	FreshReturnTracker returnTracker;
@@ -106,14 +106,34 @@ final class EpsilonClosure {
 	private int[] activePushReturns = new int[32];
 	int activePushTop;
 
+	/** Max pooled {@link ATNStaticSummary.MemoScratch} visited-stamp length (128 KiB inside SoftReference). */
+	private static final int MAX_POOLED_MEMO_VISITED = 32768;
+
+	@Nullable
+	ATNStaticSummary.MemoScratch memoScratch;
+
+	@NotNull
+	ATNStaticSummary.MemoScratch memoScratch() {
+		ATNStaticSummary.MemoScratch sc = memoScratch;
+		if (sc == null) {
+			sc = new ATNStaticSummary.MemoScratch();
+			memoScratch = sc;
+		}
+		return sc;
+	}
+
 	EpsilonClosure(@Nullable ParserATNSimulator simulator) { this.simulator = simulator; }
 
 	/** Binds this pooled engine to {@code sim} for a single cold prediction session. */
 	void rebind(@NotNull ParserATNSimulator sim) { this.simulator = sim; }
 
-	/** Drops the {@link ParserATNSimulator} reference on pool return (buffers already cleared by close/closeStartTransitions finally). */
+	/** Drops the {@link ParserATNSimulator} reference on pool return and trims oversized memo scratch independently. */
 	void unbind() {
 		this.simulator = null;
+		if (memoScratch != null
+			&& memoScratch.isOversized(MAX_POOLED_MEMO_VISITED, ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY)) {
+			memoScratch = null;
+		}
 		if (inClose) {
 			unbindDirty();
 		}
@@ -126,6 +146,7 @@ final class EpsilonClosure {
 		closureBusy.clear();
 		visited.clear();
 		bfsWorklist.clearBuffers();
+		memoScratch = null;
 		if (returnTracker != null) {
 			returnTracker.clearAndTrim();
 		}
@@ -345,7 +366,7 @@ final class EpsilonClosure {
 	ATNStaticSummary.NoPredEpsilonSummary resolveEpochValidSummary(@NotNull ATNStaticSummary summary, @NotNull ATNState state) {
 		ATNStaticSummary.NoPredEpsilonSummary pec = state.noPredClosure;
 		if (pec == null || pec.epoch != curSummaryEpoch) {
-			return summary.getNoPredClosure(state);
+			return summary.getNoPredClosure(state, memoScratch());
 		}
 		return pec.uncacheable ? null : pec;
 	}
@@ -630,8 +651,7 @@ final class EpsilonClosure {
 	 */
 	private void pushRuleTransition(@NotNull RuleTransition rt, @NotNull PredictionContext ctx,
 									@NotNull ATNConfig template, int depth, int epsHops, boolean collectPredicates) {
-		final boolean tailCall = curOptimizeTailCalls && rt.optimizedTailCall
-			&& (!curTailCallPreservesSll || !PredictionContext.isEmptyLocal(ctx));
+		final boolean tailCall = isTailCall(rt, ctx);
 		final int returnState = rt.followState.stateNumber;
 
 		if (!collectPredicates && curIntermediate != null) {
@@ -723,6 +743,11 @@ final class EpsilonClosure {
 
 	void restoreActiveReturn(int returnState) { activePushReturns[activePushTop++] = returnState; }
 
+	boolean isTailCall(@NotNull RuleTransition rt, @NotNull PredictionContext ctx) {
+		return curOptimizeTailCalls && rt.optimizedTailCall
+			&& (!curTailCallPreservesSll || !PredictionContext.isEmptyLocal(ctx));
+	}
+
 	/** Fast inlineable gate ({@code <= 35 B} HotSpot C2 {@code MaxInlineSize}) for BFS cycle checks. */
 	boolean isFreshBfsReturnCycle(int returnState) {
 		if (curFreshId == 0 || !visited.anyRepeatedReturnState) {
@@ -733,8 +758,8 @@ final class EpsilonClosure {
 
 	private boolean isFreshBfsReturnCycleSlow(int returnState) {
 		FreshReturnTracker tracker = returnTracker;
-		return curTrackReturnCycles && tracker != null
-			&& visited.wasReturnStateRepeated(returnState)
+		assert curTrackReturnCycles && tracker != null;
+		return visited.wasReturnStateRepeated(returnState)
 			&& tracker.hasTwoFresh(curFreshId, returnState);
 	}
 
@@ -803,7 +828,7 @@ final class EpsilonClosure {
 		// RuleStopStates back to walk() for O(1) diamond deduplication.
 		if (fastRuleStopBusy && !collectPredicates && !treatEof && curIntermediate != null
 			&& curSummary != null && precRuleIndex < 0 && p instanceof RuleStopState) {
-			ATNStaticSummary.NoPredEpsilonSummary retSummary = curSummary.getSllEmptyReturn((RuleStopState) p);
+			ATNStaticSummary.NoPredEpsilonSummary retSummary = curSummary.getSllEmptyReturn((RuleStopState) p, memoScratch());
 			if (retSummary != null && retSummary.epoch == simulator.atn.structuralEpoch()) {
 				ATNConfig stepped = createSteppedRuleStopTemplate(p, predictionContext, template, false);
 				ATNState singleAdd = retSummary.singleAdd;

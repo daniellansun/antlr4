@@ -120,7 +120,7 @@ public class UseDefAnalyzer {
 		for (Rule r : rules) {
 			List<GrammarAST> tokenRefs = r.ast.getNodesWithType(ANTLRParser.TOKEN_REF);
 			for (GrammarAST tref : tokenRefs) {
-				Set<Rule> calls = dependencies.computeIfAbsent(r, k -> new HashSet<Rule>());
+				Set<Rule> calls = org.antlr.v4.misc.Utils.getOrCreateSet(dependencies, r);
 				calls.add(g.getRule(tref.getText()));
 			}
 		}

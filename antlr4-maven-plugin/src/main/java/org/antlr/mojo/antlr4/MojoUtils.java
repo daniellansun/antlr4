@@ -9,42 +9,85 @@ package org.antlr.mojo.antlr4;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
-
+/**
+ * File-digest and source-path utilities for {@link Antlr4Mojo}.
+ */
 class MojoUtils {
+    private static final String DIGEST_ALGORITHM = "SHA-256";
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+
     /**
-     * Creates the MD5 checksum for the given file.
+     * Creates the SHA-256 digest for the given file.
      *
-     * @param   file  the file.
-     *
-     * @return  the checksum.
+     * @param file the file to hash
+     * @return the raw SHA-256 digest bytes
+     * @throws IOException if reading the file or initializing SHA-256 fails
      */
     public static byte[] checksum(File file) throws IOException {
-        try {
-            InputStream in = Files.newInputStream(file.toPath());
-            byte[] buffer = new byte[2048];
-            MessageDigest complete = MessageDigest.getInstance("MD5");
-
-            try {
-                int n;
-
-                do {
-                    n = in.read(buffer);
-
-                    if (n > 0) {
-                        complete.update(buffer, 0, n);
-                    }
-                } while (n != -1);
-            } finally {
-                in.close();
+        MessageDigest digest = newSha256Digest(file.toString());
+        byte[] buffer = new byte[8192];
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                if (n > 0) {
+                    digest.update(buffer, 0, n);
+                }
             }
+        }
+        return digest.digest();
+    }
 
-            return complete.digest();
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IOException("Could not create checksum " + file, ex);
+    /**
+     * Computes the lowercase hexadecimal SHA-256 digest for the given file.
+     *
+     * @param file the file to hash
+     * @return the 64-character lowercase hex SHA-256 digest
+     * @throws IOException if reading the file or initializing SHA-256 fails
+     */
+    public static String sha256Hex(File file) throws IOException {
+        return toHex(checksum(file));
+    }
+
+    /**
+     * Computes the lowercase hexadecimal SHA-256 digest for a UTF-8 string.
+     *
+     * @param value the string to hash
+     * @return the 64-character lowercase hex SHA-256 digest
+     * @throws IOException if initializing SHA-256 fails
+     */
+    public static String sha256Hex(String value) throws IOException {
+        MessageDigest digest = newSha256Digest("configuration");
+        digest.update(value.getBytes(StandardCharsets.UTF_8));
+        return toHex(digest.digest());
+    }
+
+    /**
+     * Encodes a byte array into a lowercase hexadecimal string.
+     *
+     * @param bytes the raw digest bytes
+     * @return the lowercase hexadecimal representation
+     */
+    public static String toHex(byte[] bytes) {
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            out[i * 2] = HEX_DIGITS[v >>> 4];
+            out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    private static MessageDigest newSha256Digest(String target) throws IOException {
+        try {
+            return MessageDigest.getInstance(DIGEST_ALGORITHM);
+        }
+        catch (NoSuchAlgorithmException ex) {
+            throw new IOException("Could not create SHA-256 checksum for " + target, ex);
         }
     }
 
@@ -54,10 +97,9 @@ class MojoUtils {
      * This will then allow ANTLR to produce output relative to the base of the output
      * directory and reflect the input organization of the grammar files.
      *
-     * @param   sourceDirectory  The source directory {@link File} object
-     * @param   grammarFileName  The full path to the input grammar file
-     *
-     * @return  The path to the grammar file relative to the source directory
+     * @param sourceDirectory the source directory {@link File} object
+     * @param grammarFile the full path to the input grammar file
+     * @return the path to the grammar file relative to the source directory
      */
     public static String findSourceSubdir(File sourceDirectory, File grammarFile) {
         String srcPath = sourceDirectory.getPath() + File.separator;

@@ -1,0 +1,291 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.dfa;
+
+import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.atn.ATNSimulator;
+import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * Package-private cold edge-map and ASCII self-loop snapshot helpers extracted
+ * from {@link DFAState} to keep {@link DFAState} compact and focused.
+ */
+final class DFAStateEdgeSupport {
+
+	private DFAStateEdgeSupport() {
+	}
+
+	/**
+	 * Applies a non-ASCII (or parser) edge update to {@code cur}. Wide lexer
+	 * states ({@code minIndex == 0 && maxIndex > 0xFFFF}) promote a single
+	 * non-ASCII entry directly to {@link HashEdgeMap} rather than
+	 * {@link SingletonEdgeMap} so {@link DFAState#getTarget(int)}'s parser
+	 * {@link SingletonEdgeMap} fast path never needs to load {@code asciiEdges}.
+	 */
+	@SuppressWarnings("unchecked")
+	@NotNull
+	static AbstractEdgeMap<DFAState> putNonAsciiEdge(@NotNull AbstractEdgeMap<DFAState> cur,
+													 int symbol,
+													 @Nullable DFAState target)
+	{
+		AbstractEdgeMap<DFAState> next = cur.put(symbol, target);
+		if (next instanceof SingletonEdgeMap && next.minIndex == 0 && next.maxIndex > 0xFFFF) {
+			SingletonEdgeMap<DFAState> single = (SingletonEdgeMap<DFAState>) next;
+			return new HashEdgeMap<DFAState>(0, next.maxIndex, 8, next.dfaBacked).put(single.getKey(), single.getValue());
+		}
+		return next;
+	}
+
+	/**
+	 * Verifies that {@code snap} is already consistent with a materialized ASCII
+	 * edge {@code (symbol -> target)} on {@code owner}, allowing the pre-lock
+	 * idempotent fast return in {@link DFAState#setTarget(int, DFAState)}.
+	 */
+	static boolean isAsciiSelfSnapshotConsistent(@NotNull DFAState owner,
+												 @NotNull DFAState.AsciiSelfLoopSnapshot snap,
+												 int symbol,
+												 @Nullable DFAState target)
+	{
+		if (symbol == '\n') {
+			if (snap.lfSelfLoop != (target == owner)) {
+				return false;
+			}
+		}
+		else if (symbol != '\r') {
+			boolean hasBit = (((symbol < 64 ? snap.lo : snap.hi) >>> symbol) & 1L) != 0L;
+			if (hasBit != (target == owner)) {
+				return false;
+			}
+		}
+		if (snap.sealed && target != ATNSimulator.ERROR
+			&& (target != owner || (((symbol < 64 ? snap.staticLo : snap.staticHi) >>> symbol) & 1L) == 0L)) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Computes the updated immutable {@link DFAState.AsciiSelfLoopSnapshot} for
+	 * an ASCII edge mutation {@code (symbol -> target)} inside
+	 * {@code synchronized (owner)}, or returns {@code null} if {@code curSnap}
+	 * is already up to date.
+	 */
+	@Nullable
+	static DFAState.AsciiSelfLoopSnapshot computeUpdatedAsciiSelfSnapshot(@NotNull DFAState owner,
+																		  @NotNull DFAState.AsciiSelfLoopSnapshot curSnap,
+																		  int symbol,
+																		  @Nullable DFAState target)
+	{
+		boolean isSelf = (target == owner);
+		long newLo = curSnap.lo;
+		long newHi = curSnap.hi;
+		boolean newLfSelfLoop = curSnap.lfSelfLoop;
+		if (symbol == '\n') {
+			newLfSelfLoop = isSelf;
+		}
+		else if (symbol != '\r') {
+			if (symbol < 64) {
+				newLo = updateMaskBit(newLo, symbol, isSelf);
+			}
+			else {
+				newHi = updateMaskBit(newHi, symbol, isSelf);
+			}
+		}
+		boolean newSealed = nextSealedState(curSnap, symbol, target, isSelf);
+		if (newLo == curSnap.lo && newHi == curSnap.hi && newSealed == curSnap.sealed && newLfSelfLoop == curSnap.lfSelfLoop) {
+			return null;
+		}
+		if (newLo == 0L && newHi == 0L && !newSealed && !newLfSelfLoop
+			&& curSnap.staticLo == 0L && curSnap.staticHi == 0L) {
+			return DFAState.AsciiSelfLoopSnapshot.EMPTY;
+		}
+		return new DFAState.AsciiSelfLoopSnapshot(newLo, newHi, newSealed, newLfSelfLoop, curSnap.staticLo, curSnap.staticHi);
+	}
+
+	private static long updateMaskBit(long mask, int symbol, boolean set) {
+		long bit = 1L << symbol;
+		return set ? (mask | bit) : (mask & ~bit);
+	}
+
+	private static boolean nextSealedState(@NotNull DFAState.AsciiSelfLoopSnapshot curSnap,
+										   int symbol,
+										   @Nullable DFAState target,
+										   boolean isSelf)
+	{
+		if (!curSnap.sealed || target == ATNSimulator.ERROR) {
+			return curSnap.sealed;
+		}
+		long staticWord = symbol < 64 ? curSnap.staticLo : curSnap.staticHi;
+		return isSelf && ((staticWord >>> symbol) & 1L) != 0L;
+	}
+
+	/**
+	 * Copy-on-write update of a lexer state's 128-slot {@code asciiEdges} array.
+	 * When {@code target == null} clears the last remaining non-null slot, resets
+	 * to {@code emptyAsciiSentinel} so {@link DFAState#isEdgesEmpty()} stays exact.
+	 */
+	@NotNull
+	static DFAState[] updateAsciiEdgesArray(@NotNull DFAState[] prev,
+											@NotNull DFAState[] emptyAsciiSentinel,
+											int symbol,
+											@Nullable DFAState target)
+	{
+		if (target == null) {
+			for (int i = 0; i < prev.length; i++) {
+				if (i != symbol && prev[i] != null) {
+					DFAState[] nextAscii = prev.clone();
+					nextAscii[symbol] = null;
+					return nextAscii;
+				}
+			}
+			return emptyAsciiSentinel;
+		}
+		DFAState[] nextAscii = prev == emptyAsciiSentinel ? new DFAState[128] : prev.clone();
+		nextAscii[symbol] = target;
+		return nextAscii;
+	}
+
+	/**
+	 * Materializes a fresh sorted {@link Map} combining lexer ASCII edges from
+	 * {@code ascii} with any non-ASCII edges from {@code edges}.
+	 */
+	@NotNull
+	static Map<Integer, DFAState> buildAsciiEdgeMap(@NotNull DFAState[] ascii,
+													@NotNull AbstractEdgeMap<DFAState> edges)
+	{
+		TreeMap<Integer, DFAState> map = new TreeMap<>();
+		for (int i = 0; i < ascii.length; i++) {
+			DFAState target = ascii[i];
+			if (target != null) {
+				map.put(i, target);
+			}
+		}
+		if (!edges.isEmpty()) {
+			map.putAll(edges.toMap());
+		}
+		return map;
+	}
+
+	@SuppressWarnings("unchecked")
+	@Nullable
+	static DFAState[] directDfaTableOf(@NotNull AbstractEdgeMap<DFAState> edgeMap) {
+		if (edgeMap instanceof HashEdgeMap && edgeMap.minIndex == 0) {
+			HashEdgeMap<DFAState> hm = (HashEdgeMap<DFAState>) edgeMap;
+			if (hm.isDirectIndex()) {
+				return hm.directDfaTable();
+			}
+		}
+		return null;
+	}
+
+	static boolean isAllTerminalRuleStop(@Nullable ATNConfigSet configs) {
+		if (configs == null || !configs.isReadOnly() || configs.size() == 0) {
+			return false;
+		}
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNState st = configs.get(i).getState();
+			if (st.getStateType() != ATNState.RULE_STOP || st.getNumberOfOptimizedTransitions() != 0) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static boolean isNonAsciiEdgeCacheConsistent(@NotNull AbstractEdgeMap<DFAState> cur,
+												 @Nullable DFAState[] directValues,
+												 @NotNull DFAState[] fastEdges,
+												 int symbol,
+												 @NotNull DFAState target)
+	{
+		if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF) {
+			if (cur.getClass() == HashEdgeMap.class && ((HashEdgeMap<?>) cur).isDirectIndex()) {
+				return directValues != null && symbol >= 0 && symbol < directValues.length && directValues[symbol] == target;
+			}
+			return true;
+		}
+		if ((cur instanceof ArrayEdgeMap && cur.minIndex >= -1 && cur.minIndex <= 0)
+			|| (cur.getClass() == HashEdgeMap.class && cur.minIndex == 0
+				&& ((HashEdgeMap<?>) cur).isDirectIndex())) {
+			int idx = symbol + 1;
+			return idx >= 0 && idx < fastEdges.length && fastEdges[idx] == target;
+		}
+		return true;
+	}
+
+	@NotNull
+	static DFAState[] computeNextFastEdges(@NotNull AbstractEdgeMap<DFAState> next,
+										   @NotNull DFAState[] prevFastEdges,
+										   @NotNull DFAState[] emptyFastSentinel,
+										   int symbol,
+										   @Nullable DFAState target)
+	{
+		if (next.minIndex == 0 && next.maxIndex > 0xFFFF) {
+			return prevFastEdges;
+		}
+		if (next instanceof ArrayEdgeMap && next.minIndex == -1) {
+			return ((ArrayEdgeMap<DFAState>) next).dfaTable();
+		}
+		if (next instanceof ArrayEdgeMap && next.minIndex == 0) {
+			return updateShiftedFastEdges(((ArrayEdgeMap<DFAState>) next).dfaTable(), prevFastEdges, symbol, target);
+		}
+		if (next.getClass() == HashEdgeMap.class && next.minIndex == 0
+			&& ((HashEdgeMap<?>) next).isDirectIndex()) {
+			DFAState[] direct = ((HashEdgeMap<DFAState>) next).directDfaTable();
+			DFAState[] shifted = new DFAState[direct.length + 1];
+			System.arraycopy(direct, 0, shifted, 1, direct.length);
+			return shifted;
+		}
+		return prevFastEdges.length != 0 ? emptyFastSentinel : prevFastEdges;
+	}
+
+	@NotNull
+	private static DFAState[] updateShiftedFastEdges(@NotNull DFAState[] src,
+													 @NotNull DFAState[] prev,
+													 int symbol,
+													 @Nullable DFAState target)
+	{
+		int targetLen = src.length + 1;
+		if (prev.length != targetLen) {
+			DFAState[] snapshot = new DFAState[targetLen];
+			System.arraycopy(src, 0, snapshot, 1, src.length);
+			return snapshot;
+		}
+		int idx = symbol + 1;
+		if (idx > 0 && idx < prev.length && prev[idx] != target) {
+			DFAState[] nextFast = prev.clone();
+			nextFast[idx] = target;
+			return nextFast;
+		}
+		return prev;
+	}
+
+	@NotNull
+	static Map<Integer, DFAState> buildContextEdgeMap(@NotNull AbstractEdgeMap<DFAState> contextEdges) {
+		Map<Integer, DFAState> map = contextEdges.toMap();
+		if (map.containsKey(-1)) {
+			if (map.size() == 1) {
+				return Collections.singletonMap(PredictionContext.EMPTY_FULL_STATE_KEY, map.get(-1));
+			}
+			try {
+				map.put(PredictionContext.EMPTY_FULL_STATE_KEY, map.remove(-1));
+			}
+			catch (UnsupportedOperationException ex) {
+				map = new LinkedHashMap<>(map);
+				map.put(PredictionContext.EMPTY_FULL_STATE_KEY, map.remove(-1));
+			}
+		}
+		return map;
+	}
+}

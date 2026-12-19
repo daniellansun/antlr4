@@ -12,6 +12,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.io.Reader;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 public class Utils {
+	private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
 	public static String join(Iterable<?> iter, String separator) {
 		return join(iter.iterator(), separator);
 	}
@@ -116,27 +118,53 @@ public class Utils {
 	@NotNull
 	public static char[] readFile(@NotNull String fileName, @Nullable String encoding) throws IOException {
 		File f = new File(fileName);
-		int size = (int)f.length();
-		InputStreamReader isr;
-		FileInputStream fis = new FileInputStream(fileName);
-		if ( encoding!=null ) {
-			isr = new InputStreamReader(fis, encoding);
+		int initialCap = checkedInitialCapacity(f.length());
+		try (FileInputStream fis = new FileInputStream(f);
+			 InputStreamReader isr = encoding != null
+				 ? new InputStreamReader(fis, encoding)
+				 : new InputStreamReader(fis)) {
+			return readAllChars(isr, initialCap);
 		}
-		else {
-			isr = new InputStreamReader(fis);
+	}
+
+	static int checkedInitialCapacity(long fileLen) throws IOException {
+		if (fileLen > MAX_ARRAY_SIZE) {
+			throw new IOException("File too large: " + fileLen);
 		}
-		char[] data = null;
-		try {
-			data = new char[size];
-			int n = isr.read(data);
-			if (n < data.length) {
-				data = Arrays.copyOf(data, n);
+		return (int) Math.max(fileLen, 0L);
+	}
+
+	@NotNull
+	static char[] readAllChars(@NotNull Reader reader, int initialCap) throws IOException {
+		char[] data = new char[initialCap];
+		int total = 0;
+		while (true) {
+			if (total == data.length) {
+				int ch = reader.read();
+				if (ch == -1) {
+					break;
+				}
+				int nextCap = growCharBuffer(data.length, total);
+				data = Arrays.copyOf(data, nextCap);
+				data[total++] = (char) ch;
+				continue;
 			}
+			int n = reader.read(data, total, data.length - total);
+			if (n == -1) {
+				break;
+			}
+			total += n;
 		}
-		finally {
-			isr.close();
+		return total == data.length ? data : Arrays.copyOf(data, total);
+	}
+
+	static int growCharBuffer(int currentLen, int total) {
+		if (total >= MAX_ARRAY_SIZE) {
+			throw new OutOfMemoryError("File content exceeds maximum char array size");
 		}
-		return data;
+		int extra = currentLen == 0 ? 256 : Math.max(1, currentLen >>> 1);
+		long nextLen = (long) currentLen + extra;
+		return (int) Math.min(nextLen, (long) MAX_ARRAY_SIZE);
 	}
 
 	public static <T> void removeAll(@NotNull List<T> list, @NotNull Predicate<? super T> predicate) {

@@ -53,7 +53,12 @@ public abstract class Choice extends RuleElement {
 		return altLook;
 	}
 
-	public static final ThreadLocal<Boolean> TO_ADD_PREAMBLEOP = ThreadLocal.withInitial(() -> true);
+	public static final ThreadLocal<Boolean> TO_ADD_PREAMBLEOP = new ThreadLocal<Boolean>() {
+		@Override
+		protected Boolean initialValue() {
+			return Boolean.TRUE;
+		}
+	};
 	public TestSetInline addCodeForLookaheadTempVar(IntervalSet look) {
 		List<SrcOp> testOps = factory.getLL1Test(look, ast);
 		TestSetInline expr = Utils.find(testOps, TestSetInline.class);

@@ -51,8 +51,8 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 * switching between BMP and supplementary inputs never triggers repeated
 	 * C2 class-check uncommon-trap deoptimizations in {@code match()}.
 	 */
-	int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
-		return CodePointLexerRunner.execBuffered(recog, this, interp, mode, ds0);
+	int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int keepChannel, org.antlr.v4.runtime.dfa.DFAState ds0) {
+		return CodePointLexerRunner.execBuffered(recog, this, interp, keepChannel, ds0);
 	}
 
 	/**
@@ -397,8 +397,8 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
-		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int mode, org.antlr.v4.runtime.dfa.DFAState ds0) {
-			return CodePointLexerRunner.execString(recog, this, str, interp, mode, ds0);
+		int matchFast(Lexer recog, org.antlr.v4.runtime.atn.LexerATNSimulator interp, int keepChannel, org.antlr.v4.runtime.dfa.DFAState ds0) {
+			return CodePointLexerRunner.execString(recog, this, str, interp, keepChannel, ds0);
 		}
 
 		@Override

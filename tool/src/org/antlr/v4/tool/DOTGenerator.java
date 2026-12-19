@@ -33,10 +33,11 @@ import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.STGroupFile;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Deque;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,8 +49,22 @@ public class DOTGenerator {
 	protected String arrowhead="normal";
 	protected String rankdir="LR";
 
+	private static final String DOT_TEMPLATES_PATH = "org/antlr/v4/tool/templates/dot/graphs.stg";
+	private static final STGroup DEFAULT_STLIB = new STGroupFile(DOT_TEMPLATES_PATH);
+	private static final ThreadLocal<STGroup> THREAD_STLIB = new ThreadLocal<STGroup>() {
+		@Override
+		protected STGroup initialValue() {
+			return new STGroupFile(DOT_TEMPLATES_PATH);
+		}
+	};
+
 	/** Library of output templates; use {@code <attrname>} format. */
-    public static STGroup stlib = new STGroupFile("org/antlr/v4/tool/templates/dot/graphs.stg");
+    public static volatile STGroup stlib = DEFAULT_STLIB;
+
+	private static STGroup templates() {
+		STGroup current = stlib;
+		return current == DEFAULT_STLIB ? THREAD_STLIB.get() : current;
+	}
 
     protected Grammar grammar;
 
@@ -61,7 +76,8 @@ public class DOTGenerator {
 	public String getDOT(DFA dfa, boolean isLexer) {
 		if ( dfa.s0.get()==null )	return null;
 
-		ST dot = stlib.getInstanceOf("dfa");
+		STGroup group = templates();
+		ST dot = group.getInstanceOf("dfa");
 		dot.add("name", "DFA"+dfa.decision);
 		dot.add("startState", dfa.s0.get().stateNumber);
 //		dot.add("useBox", Tool.internalOption_ShowATNConfigsInDFA);
@@ -70,7 +86,7 @@ public class DOTGenerator {
 		// define stop states first; seems to be a bug in DOT where doublecircle
 		for (DFAState d : dfa.states.keySet()) {
 			if ( !d.isAcceptState() ) continue;
-			ST st = stlib.getInstanceOf("stopstate");
+			ST st = group.getInstanceOf("stopstate");
 			st.add("name", "s"+d.stateNumber);
 			st.add("label", getStateLabel(d));
 			dot.add("states", st);
@@ -79,7 +95,7 @@ public class DOTGenerator {
 		for (DFAState d : dfa.states.keySet()) {
 			if ( d.isAcceptState() ) continue;
 			if ( d.stateNumber == Integer.MAX_VALUE ) continue;
-			ST st = stlib.getInstanceOf("state");
+			ST st = group.getInstanceOf("state");
 			st.add("name", "s"+d.stateNumber);
 			st.add("label", getStateLabel(d));
 			dot.add("states", st);
@@ -95,7 +111,7 @@ public class DOTGenerator {
 				String label = String.valueOf(ttype);
 				if ( isLexer ) label = "'"+getEdgeLabel(new StringBuilder().appendCodePoint(entry.getKey()).toString())+"'";
 				else if ( grammar!=null ) label = grammar.getTokenDisplayName(ttype);
-				ST st = stlib.getInstanceOf("edge");
+				ST st = group.getInstanceOf("edge");
 				st.add("label", label);
 				st.add("src", "s"+d.stateNumber);
 				st.add("target", "s"+target.stateNumber);
@@ -172,18 +188,18 @@ public class DOTGenerator {
 		if ( startState==null )	return null;
 
 		// The output DOT graph for visualization
+		STGroup group = templates();
 		Set<ATNState> markedStates = new HashSet<ATNState>();
-		ST dot = stlib.getInstanceOf("atn");
+		ST dot = group.getInstanceOf("atn");
 		dot.add("startState", startState.stateNumber);
 		dot.add("rankdir", rankdir);
 
-		List<ATNState> work = new LinkedList<ATNState>();
+		Deque<ATNState> work = new ArrayDeque<ATNState>();
 
 		work.add(startState);
 		while ( !work.isEmpty() ) {
-			ATNState s = work.get(0);
-			if ( markedStates.contains(s) ) { work.remove(0); continue; }
-			markedStates.add(s);
+			ATNState s = work.poll();
+			if ( !markedStates.add(s) ) continue;
 
 			// don't go past end of rule node to the follow states
 			if ( s instanceof RuleStopState) continue;
@@ -209,7 +225,7 @@ public class DOTGenerator {
 				if ( edge instanceof RuleTransition ) {
 					RuleTransition rr = ((RuleTransition)edge);
 					// don't jump to other rules, but display edge to follow node
-					edgeST = stlib.getInstanceOf("edge");
+					edgeST = group.getInstanceOf("edge");
 
 					String label = "<" + ruleNames[rr.ruleIndex];
 					if (((RuleStartState)rr.target).isPrecedenceRule) {
@@ -226,15 +242,15 @@ public class DOTGenerator {
 					continue;
 				}
 				if ( edge instanceof ActionTransition) {
-					edgeST = stlib.getInstanceOf("action-edge");
+					edgeST = group.getInstanceOf("action-edge");
 					edgeST.add("label", getEdgeLabel(edge.toString()));
 				}
 				else if ( edge instanceof AbstractPredicateTransition ) {
-					edgeST = stlib.getInstanceOf("edge");
+					edgeST = group.getInstanceOf("edge");
 					edgeST.add("label", getEdgeLabel(edge.toString()));
 				}
 				else if ( edge.isEpsilon() ) {
-					edgeST = stlib.getInstanceOf("epsilon-edge");
+					edgeST = group.getInstanceOf("epsilon-edge");
 					edgeST.add("label", getEdgeLabel(edge.toString()));
 					boolean loopback = false;
 					if (edge.target instanceof PlusBlockStartState) {
@@ -246,7 +262,7 @@ public class DOTGenerator {
 					edgeST.add("loopback", loopback);
 				}
 				else if ( edge instanceof AtomTransition ) {
-					edgeST = stlib.getInstanceOf("edge");
+					edgeST = group.getInstanceOf("edge");
 					AtomTransition atom = (AtomTransition)edge;
 					String label = String.valueOf(atom.label);
 					if ( isLexer ) label = "'"+getEdgeLabel(new StringBuilder().appendCodePoint(atom.label).toString())+"'";
@@ -254,7 +270,7 @@ public class DOTGenerator {
 					edgeST.add("label", getEdgeLabel(label));
 				}
 				else if ( edge instanceof SetTransition ) {
-					edgeST = stlib.getInstanceOf("edge");
+					edgeST = group.getInstanceOf("edge");
 					SetTransition set = (SetTransition)edge;
 					String label = set.label().toString();
 					if ( isLexer ) label = set.label().toString(true);
@@ -263,7 +279,7 @@ public class DOTGenerator {
 					edgeST.add("label", getEdgeLabel(label));
 				}
 				else if ( edge instanceof RangeTransition ) {
-					edgeST = stlib.getInstanceOf("edge");
+					edgeST = group.getInstanceOf("edge");
 					RangeTransition range = (RangeTransition)edge;
 					String label = range.label().toString();
 					if ( isLexer ) label = range.toString();
@@ -271,7 +287,7 @@ public class DOTGenerator {
 					edgeST.add("label", getEdgeLabel(label));
 				}
 				else {
-					edgeST = stlib.getInstanceOf("edge");
+					edgeST = group.getInstanceOf("edge");
 					edgeST.add("label", getEdgeLabel(edge.toString()));
 				}
 				edgeST.add("src", "s"+s.stateNumber);
@@ -301,7 +317,7 @@ public class DOTGenerator {
 //		}
 		for (ATNState s : markedStates) {
 			if ( !(s instanceof RuleStopState) ) continue;
-			ST st = stlib.getInstanceOf("stopstate");
+			ST st = group.getInstanceOf("stopstate");
 			st.add("name", "s"+s.stateNumber);
 			st.add("label", getStateLabel(s));
 			dot.add("states", st);
@@ -309,7 +325,7 @@ public class DOTGenerator {
 
 		for (ATNState s : markedStates) {
 			if ( s instanceof RuleStopState ) continue;
-			ST st = stlib.getInstanceOf("state");
+			ST st = group.getInstanceOf("state");
 			st.add("name", "s"+s.stateNumber);
 			st.add("label", getStateLabel(s));
 			st.add("transitions", s.getTransitions());

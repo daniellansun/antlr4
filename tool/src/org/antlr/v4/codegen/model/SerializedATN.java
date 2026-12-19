@@ -8,8 +8,7 @@ package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.runtime.atn.ATN;
-import org.antlr.v4.runtime.atn.ATNSerializer;
-import org.antlr.v4.runtime.misc.IntegerList;
+import org.antlr.v4.tool.ATNSerializationCache;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,8 +26,7 @@ public class SerializedATN extends OutputModelObject {
 
 	public SerializedATN(OutputModelFactory factory, ATN atn, List<String> ruleNames) {
 		super(factory);
-		IntegerList data = ATNSerializer.getSerialized(atn, ruleNames);
-		int[] raw = data.toArray();
+		int[] raw = ATNSerializationCache.getSerializedArray(factory != null ? factory.getGrammar() : null, atn, ruleNames);
 		serialized = new ArrayList<String>(raw.length);
 		for (int c : raw) {
 			String encoded = factory.getTarget().encodeIntAsCharEscape(c == -1 ? Character.MAX_VALUE : c);

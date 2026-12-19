@@ -7,8 +7,10 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.dfa.DfaStats;
 import org.antlr.v4.runtime.misc.IntegerStack;
 import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
@@ -36,6 +38,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 
 	private static final int FLAG_DEFAULT_SKIP = 1;
 	private static final int FLAG_DEFAULT_PACKED = 2;
+	private static final int FLAG_DEFAULT_CHANNEL = 4;
 
 	/**
 	 * Cached per-{@link Lexer} subclass capability bitmask:
@@ -47,6 +50,9 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	 *       are inherited unmodified from {@link Lexer}, allowing
 	 *       {@link BufferedTokenStream} / {@link CommonTokenStream} to emit
 	 *       16-byte packed SoA token metadata directly into {@link TokenList}.</li>
+	 *   <li>{@link #FLAG_DEFAULT_CHANNEL}: {@link #setChannel(int)} is inherited
+	 *       unmodified from {@link Lexer}, allowing discarded off-channel
+	 *       {@code -> channel(c)} fast-skip and in-place advancement.</li>
 	 * </ul>
 	 */
 	private static final ClassValue<Integer> LEXER_FAST_FLAGS = new ClassValue<Integer>() {
@@ -63,6 +69,9 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 					&& type.getMethod("emitEOF").getDeclaringClass() == Lexer.class
 					&& type.getMethod("getCharIndex").getDeclaringClass() == Lexer.class) {
 					flags |= FLAG_DEFAULT_PACKED;
+				}
+				if (type.getMethod("setChannel", int.class).getDeclaringClass() == Lexer.class) {
+					flags |= FLAG_DEFAULT_CHANNEL;
 				}
 			}
 			catch (NoSuchMethodException | SecurityException | LinkageError ignored) {
@@ -101,6 +110,23 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return (lexerFastFlags & FLAG_DEFAULT_SKIP) != 0;
 	}
 
+	final boolean isDefaultChannelEligible() {
+		return (lexerFastFlags & FLAG_DEFAULT_CHANNEL) != 0;
+	}
+
+	/**
+	 * Compact (&lt;= 35 B {@code MaxInlineSize}) guard for in-place leading
+	 * hidden-channel pre-scanning inside {@link CodePointLexerRunner}, where
+	 * {@code _input} and {@code _interp} fast-DFA eligibility are already
+	 * established by the enclosing matcher.
+	 */
+	final boolean isFastHiddenChannelEligible() {
+		return (lexerFastFlags & (FLAG_DEFAULT_CHANNEL | FLAG_DEFAULT_PACKED))
+				== (FLAG_DEFAULT_CHANNEL | FLAG_DEFAULT_PACKED)
+			&& _factory == CommonTokenFactory.DEFAULT
+			&& !LexerATNSimulator.debug;
+	}
+
 	/**
 	 * Returns {@code true} when this lexer can safely emit 16-byte packed SoA
 	 * token records directly into {@link TokenList} (unoverridden standard
@@ -124,6 +150,35 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 									 int acceptLine, int acceptCharPos)
 	{
 		if ((lexerFastFlags & FLAG_DEFAULT_SKIP) != 0 && ds0.isStaticLexerStart()
+			&& acceptIndex > startIndex && acceptIndex < limit
+			&& !_hitEOF && _type == Token.INVALID_TYPE && _token == null
+			&& _channel == Token.DEFAULT_CHANNEL && _text == null
+			&& _tokenStartCharIndex == startIndex) {
+			_tokenStartCharIndex = acceptIndex;
+			_tokenStartLine = acceptLine;
+			_tokenStartCharPositionInLine = acceptCharPos;
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Compact guard and token-start advance for in-place discarded
+	 * {@code -> channel(c)} fusion in {@link CodePointLexerRunner}.
+	 */
+	final boolean tryFastHiddenSkipAdvance(org.antlr.v4.runtime.dfa.DFAState ds0,
+										   org.antlr.v4.runtime.dfa.DFAState acceptState,
+										   org.antlr.v4.runtime.atn.LexerActionExecutor exec,
+										   int keepChannel,
+										   int startIndex, int acceptIndex, int limit,
+										   int acceptLine, int acceptCharPos)
+	{
+		int singleCh = exec.getSingleChannel();
+		if (singleCh < 0 || singleCh == keepChannel || acceptState.getPrediction() == Token.EOF) {
+			return false;
+		}
+		if (isDirectPackedTokenEligible() && isDefaultChannelEligible()
+			&& ds0.isStaticLexerStart()
 			&& acceptIndex > startIndex && acceptIndex < limit
 			&& !_hitEOF && _type == Token.INVALID_TYPE && _token == null
 			&& _channel == Token.DEFAULT_CHANNEL && _text == null
@@ -217,7 +272,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	public Token nextToken() {
 		final CharStream input = _input;
 		if (input instanceof CodePointCharStream) {
-			int res = CodePointLexerRunner.matchAndPrepare(this, (CodePointCharStream) input);
+			int res = CodePointLexerRunner.matchAndPrepare(this, (CodePointCharStream) input, -1);
 			if (res == CodePointLexerRunner.NEEDS_EMIT) {
 				emit();
 				return _token;
@@ -302,7 +357,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 				int ttype = Token.INVALID_TYPE;
 				if (!useFallback) {
 					try {
-						ttype = CodePointLexerRunner.matchAndPrepare(this, input);
+						ttype = CodePointLexerRunner.matchAndPrepare(this, input, -1);
 					}
 					catch (LexerNoViableAltException e) {
 						ttype = handleNoViableAlt(e);
@@ -772,5 +827,18 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		if (_input.LA(1) != IntStream.EOF) {
 			getInterpreter().consume(_input);
 		}
+	}
+
+	/**
+	 * Collects an immutable pull-based {@link DfaStats} telemetry snapshot over
+	 * this lexer's mode DFAs with mode names attached.
+	 *
+	 * @return pull-based lexer DFA statistics snapshot
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public DfaStats getDfaStats() {
+		ATN atn = getATN();
+		return atn != null ? atn.getDfaStats(getModeNames()) : DfaStats.fromDfas(null, true, null, 0, 0L, 0L);
 	}
 }

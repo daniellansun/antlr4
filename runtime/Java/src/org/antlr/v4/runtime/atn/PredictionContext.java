@@ -584,7 +584,7 @@ public abstract class PredictionContext {
 				}
 				if (!(cur instanceof SingletonPredictionContext)) {
 					ContextIdentityMap visited = sharedVisited != null ? sharedVisited : new ContextIdentityMap(8);
-					canonicalParent = getCachedContextHppcMissed(cur, contextCache, visited);
+					canonicalParent = getCachedContextVisitedMissed(cur, contextCache, visited);
 					break;
 				}
 				SingletonPredictionContext sc = (SingletonPredictionContext) cur;
@@ -626,10 +626,10 @@ public abstract class PredictionContext {
 			return canonicalParent;
 		}
 		ContextIdentityMap visited = sharedVisited != null ? sharedVisited : new ContextIdentityMap(8);
-		return getCachedContextHppcMissed(context, contextCache, visited);
+		return getCachedContextVisitedMissed(context, contextCache, visited);
 	}
 
-	private static PredictionContext getCachedContextHppc(
+	private static PredictionContext getCachedContextVisited(
 		@NotNull PredictionContext context,
 		@NotNull ConcurrentContextInterner contextCache,
 		@NotNull ContextIdentityMap visited)
@@ -649,10 +649,10 @@ public abstract class PredictionContext {
 			return existing;
 		}
 
-		return getCachedContextHppcMissed(context, contextCache, visited);
+		return getCachedContextVisitedMissed(context, contextCache, visited);
 	}
 
-	private static PredictionContext getCachedContextHppcMissed(
+	private static PredictionContext getCachedContextVisitedMissed(
 		@NotNull PredictionContext context,
 		@NotNull ConcurrentContextInterner contextCache,
 		@NotNull ContextIdentityMap visited)
@@ -661,7 +661,7 @@ public abstract class PredictionContext {
 			SingletonPredictionContext head = (SingletonPredictionContext) context;
 			PredictionContext origParent = head.parent;
 			if (!(origParent instanceof SingletonPredictionContext)) {
-				PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
+				PredictionContext parent = getCachedContextVisited(origParent, contextCache, visited);
 				PredictionContext candidate = (parent == origParent)
 					? head
 					: new SingletonPredictionContext(parent, head.returnState, head.hashCode());
@@ -695,7 +695,7 @@ public abstract class PredictionContext {
 					break;
 				}
 				if (!(cur instanceof SingletonPredictionContext)) {
-					canonicalParent = getCachedContextHppcMissed(cur, contextCache, visited);
+					canonicalParent = getCachedContextVisitedMissed(cur, contextCache, visited);
 					break;
 				}
 				SingletonPredictionContext sc = (SingletonPredictionContext) cur;
@@ -727,7 +727,7 @@ public abstract class PredictionContext {
 			PredictionContext[] origParents = apc.parents;
 			for (int i = 0; i < size; i++) {
 				PredictionContext origParent = origParents[i];
-				PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
+				PredictionContext parent = getCachedContextVisited(origParent, contextCache, visited);
 				if (changed || parent != origParent) {
 					if (!changed) {
 						parents = origParents.clone();
@@ -740,7 +740,7 @@ public abstract class PredictionContext {
 		else {
 			for (int i = 0; i < size; i++) {
 				PredictionContext origParent = context.getParent(i);
-				PredictionContext parent = getCachedContextHppc(origParent, contextCache, visited);
+				PredictionContext parent = getCachedContextVisited(origParent, contextCache, visited);
 				if (changed || parent != origParent) {
 					if (!changed) {
 						parents = new PredictionContext[size];

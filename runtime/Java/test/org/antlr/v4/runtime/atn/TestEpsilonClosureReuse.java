@@ -298,15 +298,15 @@ public class TestEpsilonClosureReuse {
 		ec.returnTracker = tracker;
 		assertFalse(ec.isOversized(4096));
 		ATNConfig cfg1 = ATNConfig.create(afterCallA, 1, p1);
-		tracker.waveA.put(cfg1, 1);
+		tracker.waveA.indexInsert(tracker.waveA.indexOf(cfg1), cfg1, 1);
 		tracker.waveA.stamp = -1; // next stamp == 0 triggers rollover Arrays.fill(stamps, 0) + next = 1
-		tracker.waveA.put(cfg1, 2);
+		tracker.waveA.indexInsert(tracker.waveA.indexOf(cfg1), cfg1, 2);
 		tracker.waveA.clearAndTrim();
 		assertEquals(1, tracker.waveA.stamp);
 		// Populate 24 entries so waveA grows to 64 (>= MIN_TRACK_TABLE_LEN), then rollover stamp on dense clear
 		for (int k = 0; k < 24; k++) {
 			ATNConfig c = ATNConfig.create(afterCallA, 100 + k, p1);
-			tracker.waveA.put(c, k);
+			tracker.waveA.indexInsert(tracker.waveA.indexOf(c), c, k);
 		}
 		tracker.waveA.stamp = -1;
 		assertTrue(ec.isOversized(32)); // visited=32, activePushReturns=32, bfsWorklist<=32, waveA=64 > 32!

@@ -34,11 +34,17 @@ final class MsllStepMergeTable {
 
 	MsllStepMergeTable(@NotNull MsllEventArena arena, int initialCapacity) {
 		this.arena = arena;
-		int cap = 16;
-		while (cap < initialCapacity) {
-			cap <<= 1;
+		allocate(normalizeCapacity(initialCapacity));
+	}
+
+	static int normalizeCapacity(int initialCapacity) {
+		if (initialCapacity <= 16) {
+			return 16;
 		}
-		allocate(cap);
+		if (initialCapacity >= MAX_CAPACITY) {
+			return MAX_CAPACITY;
+		}
+		return 1 << (32 - Integer.numberOfLeadingZeros(initialCapacity - 1));
 	}
 
 	private void allocate(int cap) {

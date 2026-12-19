@@ -16,6 +16,8 @@ import org.antlr.v4.runtime.atn.StarLoopbackState;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.NotNull;
 
+import java.util.Arrays;
+
 /**
  *
  * @author Terence Parr
@@ -23,9 +25,54 @@ import org.antlr.v4.runtime.misc.NotNull;
 public class TailEpsilonRemover extends ATNVisitor {
 	@NotNull
 	private final ATN _atn;
+	private int[] visitedStamps;
+	private int currentStamp;
 
 	public TailEpsilonRemover(@NotNull ATN atn) {
 		this._atn = atn;
+	}
+
+	/**
+	 * Visits reachable states from {@code s} using a reusable generation-stamped
+	 * primitive array instead of allocating a boxed {@code HashSet<Integer>}.
+	 */
+	void visitPooled(@NotNull ATNState s) {
+		int stamp = ++currentStamp;
+		if (stamp == 0) {
+			if (visitedStamps != null) {
+				Arrays.fill(visitedStamps, 0);
+			}
+			stamp = currentStamp = 1;
+		}
+		visitPooled_(s, stamp);
+	}
+
+	private void visitPooled_(@NotNull ATNState s, int stamp) {
+		int stateNum = s.stateNumber;
+		if (stateNum < 0) {
+			return;
+		}
+		int[] stamps = ensureVisitedCapacity(stateNum);
+		if (stamps[stateNum] == stamp) {
+			return;
+		}
+		stamps[stateNum] = stamp;
+		visitState(s);
+		int n = s.getNumberOfTransitions();
+		for (int i = 0; i < n; i++) {
+			visitPooled_(s.transition(i).target, stamp);
+		}
+	}
+
+	private int[] ensureVisitedCapacity(int stateNum) {
+		int[] stamps = visitedStamps;
+		if (stamps == null || stateNum >= stamps.length) {
+			int targetSize = Math.max(stateNum + 1, _atn.states.size());
+			int newLen = stamps == null ? Math.max(64, targetSize) : Math.max(targetSize, stamps.length << 1);
+			stamps = stamps == null ? new int[newLen] : Arrays.copyOf(stamps, newLen);
+			visitedStamps = stamps;
+		}
+		return stamps;
 	}
 
 	@Override

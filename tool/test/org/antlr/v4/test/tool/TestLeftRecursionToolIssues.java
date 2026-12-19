@@ -708,7 +708,6 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 
 	/** Reproduces https://github.com/antlr/antlr4/issues/855 */
 	@Test
-	@Ignore("https://github.com/sharwell/antlr4/issues/19")
 	public void testLeftRecursiveRuleRefWithArg() throws Exception {
 		String grammar =
 			"grammar T;\n" +
@@ -724,13 +723,12 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 			"    : 'dummy'\n" +
 			"    ;\n";
 		String expected =
-			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:6:0: rule expressionA is left recursive but doesn't conform to a pattern ANTLR can handle\n";
+			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:6:0: rule 'expressionA' is left recursive but doesn't conform to a pattern ANTLR can handle\n";
 		testErrors(new String[]{grammar, expected}, false);
 	}
 
 	/** Reproduces https://github.com/antlr/antlr4/issues/855 */
 	@Test
-	@Ignore("https://github.com/sharwell/antlr4/issues/19")
 	public void testLeftRecursiveRuleRefWithArg2() throws Exception {
 		String grammar =
 			"grammar T;\n" +
@@ -738,13 +736,12 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 			"  | a[3] 'y'\n" +
 			"  ;";
 		String expected =
-			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:2:0: rule a is left recursive but doesn't conform to a pattern ANTLR can handle\n";
+			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:2:0: rule 'a' is left recursive but doesn't conform to a pattern ANTLR can handle\n";
 		testErrors(new String[]{grammar, expected}, false);
 	}
 
 	/** Reproduces https://github.com/antlr/antlr4/issues/855 */
 	@Test
-	@Ignore("https://github.com/sharwell/antlr4/issues/19")
 	public void testLeftRecursiveRuleRefWithArg3() throws Exception {
 		String grammar =
 			"grammar T;\n" +
@@ -752,20 +749,19 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 			"  | a[3] 'y'\n" +
 			"  ;";
 		String expected =
-			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:2:0: rule a is left recursive but doesn't conform to a pattern ANTLR can handle\n";
+			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:2:0: rule 'a' is left recursive but doesn't conform to a pattern ANTLR can handle\n";
 		testErrors(new String[]{grammar, expected}, false);
 	}
 
 	/** Reproduces https://github.com/antlr/antlr4/issues/822 */
 	@Test
-	@Ignore("https://github.com/sharwell/antlr4/issues/19")
 	public void testIsolatedLeftRecursiveRuleRef() throws Exception {
 		String grammar =
 			"grammar T;\n" +
 			"a : a | b ;\n" +
 			"b : 'B' ;\n";
 		String expected =
-			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:2:0: rule a is left recursive but doesn't conform to a pattern ANTLR can handle\n";
+			"error(" + ErrorType.NONCONFORMING_LR_RULE.code + "): T.g4:2:0: rule 'a' is left recursive but doesn't conform to a pattern ANTLR can handle\n";
 		testErrors(new String[]{grammar, expected}, false);
 	}
 }

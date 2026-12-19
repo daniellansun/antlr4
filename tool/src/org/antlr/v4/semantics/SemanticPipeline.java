@@ -67,8 +67,7 @@ public class SemanticPipeline {
 
 		// CLONE RULE ASTs FOR CONTEXT REFERENCE
 		for (Rule rule : ruleCollector.rules.values()) {
-			List<RuleAST> list = g.contextASTs.computeIfAbsent(rule.getBaseContext(), k -> new ArrayList<RuleAST>());
-
+			List<RuleAST> list = org.antlr.v4.misc.Utils.getOrCreateList(g.contextASTs, rule.getBaseContext());
 			list.add((RuleAST)rule.ast.dupTree());
 		}
 
@@ -289,8 +288,10 @@ public class SemanticPipeline {
 			}
 		}
 
-		g.tool.log("semantics", "tokens="+g.tokenNameToTypeMap);
-        g.tool.log("semantics", "strings="+g.stringLiteralToTypeMap);
+		if (g.tool.log) {
+			g.tool.log("semantics", "tokens=" + g.tokenNameToTypeMap);
+			g.tool.log("semantics", "strings=" + g.stringLiteralToTypeMap);
+		}
 	}
 
 	/**

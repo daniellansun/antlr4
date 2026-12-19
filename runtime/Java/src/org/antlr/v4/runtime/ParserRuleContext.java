@@ -6,11 +6,13 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.tree.ErrorNode;
 import org.antlr.v4.runtime.tree.ErrorNodeImpl;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.ParseTreeListener;
+import org.antlr.v4.runtime.tree.RuleNode;
 import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 
@@ -41,7 +43,14 @@ import java.util.List;
  *  satisfy the superclass interface.
  */
 public class ParserRuleContext extends RuleContext {
-	private static final ParserRuleContext EMPTY = new ParserRuleContext();
+	/**
+	 * Shared empty root {@link ParserRuleContext} sentinel (strict upstream
+	 * {@code org.antlr:4.13.2} parity).
+	 *
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public static final ParserRuleContext EMPTY = new ParserRuleContext();
 
 	/** If we are debugging or building a parse tree for a visitor,
 	 *  we need to track all of the tokens and rule invocations associated
@@ -174,6 +183,10 @@ public class ParserRuleContext extends RuleContext {
 	 */
 	void addRawTokenChild(Token t) {
 		List<ParseTree> c = children;
+		if (t == null) {
+			addRawTokenChildSlow(null, c);
+			return;
+		}
 		if (c == null) {
 			addFirstRawTokenChild(t);
 			return;
@@ -182,7 +195,7 @@ public class ParserRuleContext extends RuleContext {
 	}
 
 	private void addFirstRawTokenChild(Token t) {
-		if (t != null && t.getClass() == CommonToken.class) {
+		if (t.getClass() == CommonToken.class) {
 			children = LazyTerminalChildList.of(this, t);
 			return;
 		}
@@ -190,15 +203,17 @@ public class ParserRuleContext extends RuleContext {
 	}
 
 	private void addRawTokenChildNonEmpty(Token t, List<ParseTree> c) {
-		if (t != null && t.getClass() == CommonToken.class) {
-			if (c.getClass() == LazyTerminalChildList.class) {
-				((LazyTerminalChildList) c).addFast(t);
-				return;
-			}
-			if (c.getClass() == SmallChildList.class) {
-				children = LazyTerminalChildList.fromSmall(this, (SmallChildList) c, t);
-				return;
-			}
+		if (c instanceof LazyTerminalChildList && t.getClass() == CommonToken.class) {
+			((LazyTerminalChildList) c).addFast(t);
+			return;
+		}
+		addRawTokenChildConvertOrSlow(t, c);
+	}
+
+	private void addRawTokenChildConvertOrSlow(Token t, List<ParseTree> c) {
+		if (t.getClass() == CommonToken.class && c.getClass() == SmallChildList.class) {
+			children = LazyTerminalChildList.fromSmall(this, (SmallChildList) c, t);
+			return;
 		}
 		addRawTokenChildSlow(t, c);
 	}
@@ -326,13 +341,14 @@ public class ParserRuleContext extends RuleContext {
 	@Override
 	public ParseTree getChild(int i) {
 		List<ParseTree> c = children;
-		if ( c == null ) {
-			return null;
-		}
-		if ( c instanceof SmallChildList ) {
+		if (c instanceof SmallChildList) {
 			return ((SmallChildList) c).getOrNull(i);
 		}
-		return i>=0 && i<c.size() ? c.get(i) : null;
+		return getChildSlow(c, i);
+	}
+
+	private static ParseTree getChildSlow(List<ParseTree> c, int i) {
+		return c != null && i >= 0 && i < c.size() ? c.get(i) : null;
 	}
 
 	public <T extends ParseTree> T getChild(Class<? extends T> ctxType, int i) {
@@ -525,7 +541,73 @@ public class ParserRuleContext extends RuleContext {
 	}
 
 	@Override
-	public int getChildCount() { return children!=null ? children.size() : 0; }
+	public int getChildCount() {
+		List<ParseTree> c = children;
+		if (c instanceof SmallChildList) {
+			return ((SmallChildList) c).size();
+		}
+		return c != null ? c.size() : 0;
+	}
+
+	/**
+	 * Eagerly materializes all lazily stored terminal leaves in this subtree
+	 * in place (iteratively, stack-safe to arbitrary depth) so the parse tree
+	 * can be safely published and read concurrently by multiple threads.
+	 *
+	 * <p>Walking an unmaterialized tree concurrently without first calling
+	 * {@code materializeAll()} (followed by safe publication) is unsafe because
+	 * lazy {@link TerminalNodeImpl} creation writes back into child lists.</p>
+	 *
+	 * @since 4.13.2.24
+	 */
+	public void materializeAll() {
+		ArrayList<RuleNode> worklist = new ArrayList<>(32);
+		worklist.add(this);
+		while (!worklist.isEmpty()) {
+			RuleNode cur = worklist.remove(worklist.size() - 1);
+			if (!(cur instanceof ParserRuleContext)) {
+				collectCustomRuleNodeChildren(cur, worklist);
+				continue;
+			}
+			List<ParseTree> c = ((ParserRuleContext) cur).children;
+			if (c == null) {
+				continue;
+			}
+			if (c instanceof LazyTerminalChildList) {
+				((LazyTerminalChildList) c).materializeAllSlots();
+			}
+			collectChildRuleNodes(c, worklist);
+		}
+	}
+
+	private static void collectCustomRuleNodeChildren(RuleNode cur, ArrayList<RuleNode> worklist) {
+		for (int i = cur.getChildCount() - 1; i >= 0; i--) {
+			ParseTree child = cur.getChild(i);
+			if (child instanceof RuleNode) {
+				worklist.add((RuleNode) child);
+			}
+		}
+	}
+
+	private static void collectChildRuleNodes(List<ParseTree> c, ArrayList<RuleNode> worklist) {
+		if (c instanceof SmallChildList) {
+			SmallChildList scl = (SmallChildList) c;
+			int n = scl.size();
+			for (int i = n - 1; i >= 0; i--) {
+				Object raw = scl.rawGet(i, n);
+				if (raw instanceof RuleNode) {
+					worklist.add((RuleNode) raw);
+				}
+			}
+			return;
+		}
+		for (int i = c.size() - 1; i >= 0; i--) {
+			ParseTree child = c.get(i);
+			if (child instanceof RuleNode) {
+				worklist.add((RuleNode) child);
+			}
+		}
+	}
 
 	@Override
 	public Interval getSourceInterval() {

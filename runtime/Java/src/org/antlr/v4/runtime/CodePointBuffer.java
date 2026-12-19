@@ -131,6 +131,10 @@ public class CodePointBuffer {
 	}
 
 	public static class Builder {
+		static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+		static final int SOFT_DOUBLE_LIMIT = 1 << 20;
+		private static final int MIN_GROWN_CAPACITY = 16;
+
 		private Type type;
 		private ByteBuffer byteBuffer;
 		private CharBuffer charBuffer;
@@ -181,23 +185,28 @@ public class CodePointBuffer {
 			return new CodePointBuffer(type, byteBuffer, charBuffer, intBuffer);
 		}
 
-		private static int roundUpToNextPowerOfTwo(int i) {
-			if (i <= 1) {
-				return 1;
+		static int computeNewCapacity(int currentCapacity, int currentPosition, int remainingNeeded) {
+			long minCapacity = (long) currentPosition + (long) remainingNeeded;
+			if (minCapacity > MAX_ARRAY_SIZE) {
+				throw new OutOfMemoryError("CodePointBuffer capacity overflow: " + minCapacity);
 			}
-			int bits = 32 - Integer.numberOfLeadingZeros(i - 1);
-			if (bits >= 31) {
-				return Integer.MAX_VALUE;
+			long grown = currentCapacity < SOFT_DOUBLE_LIMIT
+				? ((long) currentCapacity << 1)
+				: (long) currentCapacity + (long) (currentCapacity >>> 1);
+			if (grown < MIN_GROWN_CAPACITY) {
+				grown = MIN_GROWN_CAPACITY;
 			}
-			return 1 << bits;
+			long target = Math.max(minCapacity, grown);
+			return (int) Math.min(target, (long) MAX_ARRAY_SIZE);
 		}
 
-		private static int computeNewCapacity(int currentCapacity, int remainingNeeded) {
-			long needed = (long) currentCapacity + (long) remainingNeeded;
-			if (needed > Integer.MAX_VALUE) {
+		static int computeUpgradeCapacity(int remaining, int toAppend, int minCapacity) {
+			long needed = (long) remaining + (long) toAppend;
+			if (needed > MAX_ARRAY_SIZE) {
 				throw new OutOfMemoryError("CodePointBuffer capacity overflow: " + needed);
 			}
-			return roundUpToNextPowerOfTwo((int) needed);
+			long target = Math.max(needed, (long) minCapacity);
+			return (int) Math.min(target, (long) MAX_ARRAY_SIZE);
 		}
 
 		public void ensureRemaining(int remainingNeeded) {
@@ -207,7 +216,8 @@ public class CodePointBuffer {
 			switch (type) {
 				case BYTE:
 					if (byteBuffer.remaining() < remainingNeeded) {
-						ByteBuffer newBuffer = ByteBuffer.allocate(computeNewCapacity(byteBuffer.capacity(), remainingNeeded));
+						ByteBuffer newBuffer = ByteBuffer.allocate(
+							computeNewCapacity(byteBuffer.capacity(), byteBuffer.position(), remainingNeeded));
 						byteBuffer.flip();
 						newBuffer.put(byteBuffer);
 						byteBuffer = newBuffer;
@@ -215,7 +225,8 @@ public class CodePointBuffer {
 					break;
 				case CHAR:
 					if (charBuffer.remaining() < remainingNeeded) {
-						CharBuffer newBuffer = CharBuffer.allocate(computeNewCapacity(charBuffer.capacity(), remainingNeeded));
+						CharBuffer newBuffer = CharBuffer.allocate(
+							computeNewCapacity(charBuffer.capacity(), charBuffer.position(), remainingNeeded));
 						charBuffer.flip();
 						newBuffer.put(charBuffer);
 						charBuffer = newBuffer;
@@ -223,7 +234,8 @@ public class CodePointBuffer {
 					break;
 				case INT:
 					if (intBuffer.remaining() < remainingNeeded) {
-						IntBuffer newBuffer = IntBuffer.allocate(computeNewCapacity(intBuffer.capacity(), remainingNeeded));
+						IntBuffer newBuffer = IntBuffer.allocate(
+							computeNewCapacity(intBuffer.capacity(), intBuffer.position(), remainingNeeded));
 						intBuffer.flip();
 						newBuffer.put(intBuffer);
 						intBuffer = newBuffer;
@@ -416,11 +428,16 @@ public class CodePointBuffer {
 
 		private void byteToCharBuffer(int toAppend) {
 			byteBuffer.flip();
+			int rem = byteBuffer.remaining();
 			// CharBuffers hold twice as much per unit as ByteBuffers, so start with half the capacity.
-			CharBuffer newBuffer = CharBuffer.allocate(Math.max(byteBuffer.remaining() + toAppend, byteBuffer.capacity() / 2));
-			while (byteBuffer.hasRemaining()) {
-				newBuffer.put((char) (byteBuffer.get() & 0xFF));
+			CharBuffer newBuffer = CharBuffer.allocate(computeUpgradeCapacity(rem, toAppend, byteBuffer.capacity() >>> 1));
+			byte[] src = byteBuffer.array();
+			int srcOff = byteBuffer.arrayOffset() + byteBuffer.position();
+			char[] dst = newBuffer.array();
+			for (int i = 0; i < rem; i++) {
+				dst[i] = (char) (src[srcOff + i] & 0xFF);
 			}
+			newBuffer.position(rem);
 			type = Type.CHAR;
 			byteBuffer = null;
 			charBuffer = newBuffer;
@@ -428,11 +445,16 @@ public class CodePointBuffer {
 
 		private void byteToIntBuffer(int toAppend) {
 			byteBuffer.flip();
+			int rem = byteBuffer.remaining();
 			// IntBuffers hold four times as much per unit as ByteBuffers, so start with one quarter the capacity.
-			IntBuffer newBuffer = IntBuffer.allocate(Math.max(byteBuffer.remaining() + toAppend, byteBuffer.capacity() / 4));
-			while (byteBuffer.hasRemaining()) {
-				newBuffer.put(byteBuffer.get() & 0xFF);
+			IntBuffer newBuffer = IntBuffer.allocate(computeUpgradeCapacity(rem, toAppend, byteBuffer.capacity() >>> 2));
+			byte[] src = byteBuffer.array();
+			int srcOff = byteBuffer.arrayOffset() + byteBuffer.position();
+			int[] dst = newBuffer.array();
+			for (int i = 0; i < rem; i++) {
+				dst[i] = src[srcOff + i] & 0xFF;
 			}
+			newBuffer.position(rem);
 			type = Type.INT;
 			byteBuffer = null;
 			intBuffer = newBuffer;
@@ -440,11 +462,16 @@ public class CodePointBuffer {
 
 		private void charToIntBuffer(int toAppend) {
 			charBuffer.flip();
-			// IntBuffers hold two times as much per unit as ByteBuffers, so start with one half the capacity.
-			IntBuffer newBuffer = IntBuffer.allocate(Math.max(charBuffer.remaining() + toAppend, charBuffer.capacity() / 2));
-			while (charBuffer.hasRemaining()) {
-				newBuffer.put(charBuffer.get() & 0xFFFF);
+			int rem = charBuffer.remaining();
+			// IntBuffers hold two times as much per unit as CharBuffers, so start with one half the capacity.
+			IntBuffer newBuffer = IntBuffer.allocate(computeUpgradeCapacity(rem, toAppend, charBuffer.capacity() >>> 1));
+			char[] src = charBuffer.array();
+			int srcOff = charBuffer.arrayOffset() + charBuffer.position();
+			int[] dst = newBuffer.array();
+			for (int i = 0; i < rem; i++) {
+				dst[i] = src[srcOff + i] & 0xFFFF;
 			}
+			newBuffer.position(rem);
 			type = Type.INT;
 			charBuffer = null;
 			intBuffer = newBuffer;

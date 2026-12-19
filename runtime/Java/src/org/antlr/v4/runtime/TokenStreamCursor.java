@@ -101,14 +101,7 @@ final class TokenStreamCursor {
 								   boolean discardOff,
 								   int keepCh)
 	{
-		for (int i = 0; i < n; i++) {
-			int type = CodePointLexerRunner.appendPackedNextToken(lex, list, discardOff, keepCh);
-			if (type == Token.EOF) {
-				s.fetchedEOF = true;
-				return i + 1;
-			}
-		}
-		return n;
+		return CodePointTokenBatcher.appendPackedBatch(s, n, lex, list, discardOff, keepCh);
 	}
 
 	@NotNull
@@ -449,13 +442,7 @@ final class TokenStreamCursor {
 			}
 			return -1;
 		}
-		while (j < sz) {
-			if (list.channelAtFast(j) == ch || list.typeAtFast(j) == Token.EOF) {
-				return j;
-			}
-			j++;
-		}
-		return -1;
+		return list.scanPackedOnChannel(j, sz, ch);
 	}
 
 	static int pullNextMatchIndex(@NotNull CommonTokenStream s,
@@ -484,7 +471,7 @@ final class TokenStreamCursor {
 		if (src instanceof Lexer && ((Lexer) src).isDirectPackedTokenEligible()) {
 			Lexer lex = (Lexer) src;
 			while (true) {
-				int type = CodePointLexerRunner.appendPackedNextToken(lex, list, discardOff, ch);
+				int type = CodePointTokenBatcher.appendPackedNextToken(lex, list, discardOff, ch);
 				int lastIdx = list.size - 1;
 				if (type == Token.EOF) {
 					s.fetchedEOF = true;
@@ -599,6 +586,62 @@ final class TokenStreamCursor {
 		return s.tokens.get(s.p < 0 ? s.p : sz - 1);
 	}
 
+	static long nextOnChannelIndexAndTypeSlow(@NotNull CommonTokenStream s,
+											  @NotNull TokenList list,
+											  int afterIndex,
+											  int scanStart)
+	{
+		final int sz = list.size;
+		if (!list.packedMode && scanStart < sz) {
+			long hit = scanObjectOnChannelIndexAndType(list, scanStart, sz, s.channel);
+			if (hit != -1L) {
+				return hit >= 0L ? hit : -1L;
+			}
+		}
+		if (s.fetchedEOF) {
+			return -1L;
+		}
+		if (sz > afterIndex) {
+			return s.fetchNextOnChannelFrontierIndexAndType(list, afterIndex);
+		}
+		int pulled = pullNextMatchIndex(s, list, afterIndex + 1, s.channel);
+		return pulled > afterIndex ? packSlotIfValid(list, pulled) : -1L;
+	}
+
+	private static long scanObjectOnChannelIndexAndType(@NotNull TokenList list, int j, int sz, int ch) {
+		int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
+		Token[] chunk = list.chunkAt(chunkIdx);
+		int off = j & TokenList.CHUNK_MASK;
+		while (j < sz) {
+			if (off == TokenList.CHUNK_SIZE) {
+				chunk = list.chunkAt(++chunkIdx);
+				off = 0;
+			}
+			Token t = chunk[off++];
+			if (t == null) {
+				return -2L;
+			}
+			if (t.getChannel() == ch || t.getType() == Token.EOF) {
+				return TokenList.packMaterializedToken(t, j);
+			}
+			j++;
+		}
+		return -1L;
+	}
+
+	static long packSlotIfValid(@NotNull TokenList list, int idx) {
+		if (!list.packedMode) {
+			long packed = TokenList.packMaterializedToken(list.getObjectFast(idx), idx);
+			return packed >= 0L ? packed : -1L;
+		}
+		Token existing = list.getExistingObject(idx);
+		if (existing != null) {
+			long packed = TokenList.packMaterializedToken(existing, idx);
+			return packed >= 0L ? packed : -1L;
+		}
+		return (((long) idx) << 32) | (list.typeAtFast(idx) & 0xFFFFFFFFL);
+	}
+
 	@NotNull
 	static Token nextOnChannelSlow(@NotNull CommonTokenStream s, int afterIndex) {
 		if (afterIndex < -1) {
@@ -677,7 +720,7 @@ final class TokenStreamCursor {
 			if (src instanceof Lexer && ((Lexer) src).isDirectPackedTokenEligible()) {
 				Lexer lex = (Lexer) src;
 				while (n < k - 1) {
-					int type = CodePointLexerRunner.appendPackedNextToken(lex, list, discardOff, ch);
+					int type = CodePointTokenBatcher.appendPackedNextToken(lex, list, discardOff, ch);
 					sz = list.size;
 					int lastIdx = sz - 1;
 					if (type == Token.EOF) {

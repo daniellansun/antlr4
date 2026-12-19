@@ -956,92 +956,92 @@ public class TestCodePointLexerRunner {
 		// 1. appendPackedNextToken on CodePointCharStream (NEEDS_EMIT discardOff=false/true, on-ch, hidden, explicit EOF-on-hidden, natural EOF)
 		TokenList sink = new TokenList();
 		Lexer fastLex = newRunnerCoverageLexer(fastAtn, CharStreams.fromString(" a !"));
-		assertEquals(2, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, false, Token.DEFAULT_CHANNEL)); // hidden kept
-		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL));  // on-channel kept
-		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL)); // skips ' ', returns explicit EOF on HIDDEN!
-		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL)); // HIT_EOF
+		assertEquals(2, CodePointTokenBatcher.appendPackedNextToken(fastLex, sink, false, Token.DEFAULT_CHANNEL)); // hidden kept
+		assertEquals(1, CodePointTokenBatcher.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL));  // on-channel kept
+		assertEquals(Token.EOF, CodePointTokenBatcher.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL)); // skips ' ', returns explicit EOF on HIDDEN!
+		assertEquals(Token.EOF, CodePointTokenBatcher.appendPackedNextToken(fastLex, sink, true, Token.DEFAULT_CHANNEL)); // HIT_EOF
 
 		// 2. appendPackedNextToken on CodePointCharStream with non-fast sim -> matchAndPrepare returns FALLBACK_MATCH -> finishCodePointSlowForPacked (L213, L221, L224)
 		TokenList predSink = new TokenList();
 		Lexer predLex1 = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a !"));
 		predLex1._interp = new ExplicitOptOutSim(predLex1, predAtn);
-		assertEquals(2, CodePointLexerRunner.appendPackedNextToken(predLex1, predSink, false, Token.DEFAULT_CHANNEL));
-		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(predLex1, predSink, true, Token.DEFAULT_CHANNEL));
-		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(predLex1, predSink, true, Token.DEFAULT_CHANNEL));
+		assertEquals(2, CodePointTokenBatcher.appendPackedNextToken(predLex1, predSink, false, Token.DEFAULT_CHANNEL));
+		assertEquals(1, CodePointTokenBatcher.appendPackedNextToken(predLex1, predSink, true, Token.DEFAULT_CHANNEL));
+		assertEquals(Token.EOF, CodePointTokenBatcher.appendPackedNextToken(predLex1, predSink, true, Token.DEFAULT_CHANNEL));
 		// Same slow path with non-WritableToken factory
 		Lexer predLexRo = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a"));
 		predLexRo._interp = new ExplicitOptOutSim(predLexRo, predAtn);
 		predLexRo.setTokenFactory(NON_WRITABLE_FACTORY);
-		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(predLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
+		assertEquals(1, CodePointTokenBatcher.appendPackedNextToken(predLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
 
 		// 3. appendPackedNextToken on non-CodePointCharStream (ANTLRInputStream -> appendObjectFallback L195, L343, L346)
 		Lexer antlrLex = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream(" a !"));
 		TokenList antlrSink = new TokenList();
-		assertEquals(2, CodePointLexerRunner.appendPackedNextToken(antlrLex, antlrSink, false, Token.DEFAULT_CHANNEL));
-		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(antlrLex, antlrSink, true, Token.DEFAULT_CHANNEL));
-		assertEquals(Token.EOF, CodePointLexerRunner.appendPackedNextToken(antlrLex, antlrSink, true, Token.DEFAULT_CHANNEL));
+		assertEquals(2, CodePointTokenBatcher.appendPackedNextToken(antlrLex, antlrSink, false, Token.DEFAULT_CHANNEL));
+		assertEquals(1, CodePointTokenBatcher.appendPackedNextToken(antlrLex, antlrSink, true, Token.DEFAULT_CHANNEL));
+		assertEquals(Token.EOF, CodePointTokenBatcher.appendPackedNextToken(antlrLex, antlrSink, true, Token.DEFAULT_CHANNEL));
 		Lexer antlrLexRo = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream("a"));
 		antlrLexRo.setTokenFactory(NON_WRITABLE_FACTORY);
-		assertEquals(1, CodePointLexerRunner.appendPackedNextToken(antlrLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
+		assertEquals(1, CodePointTokenBatcher.appendPackedNextToken(antlrLexRo, new TokenList(), true, Token.DEFAULT_CHANNEL));
 
 		// 4. nextOnChannelFrontier + nextOnChannelFrontierLoop on CodePointCharStream:
 		//    1-token fast hit (_text != null, _text == null, explicit HIDDEN EOF),
 		//    HIT_EOF delegation, and loop NEEDS_EMIT off-channel packed/discard + _text + HIDDEN EOF
 		Lexer frontFast = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("@a!"));
 		TokenList frontSink = new TokenList();
-		Token txtTok = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
+		Token txtTok = CodePointTokenBatcher.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
 		assertEquals("override", txtTok.getText());
-		Token idTok = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
+		Token idTok = CodePointTokenBatcher.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
 		assertEquals("a", idTok.getText());
-		Token hiddenEof = CodePointLexerRunner.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
+		Token hiddenEof = CodePointTokenBatcher.nextOnChannelFrontier(frontFast, frontSink, Token.DEFAULT_CHANNEL, false);
 		assertEquals(Token.EOF, hiddenEof.getType());
 		assertEquals(Token.HIDDEN_CHANNEL, hiddenEof.getChannel());
 		// Already past EOF -> matchAndPrepare returns HIT_EOF directly into nextOnChannelFrontierLoop
 		Lexer frontEofTail = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("a"));
 		TokenList eofTailSink = new TokenList();
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontEofTail, eofTailSink, Token.DEFAULT_CHANNEL, false).getText());
-		assertEquals(Token.EOF, CodePointLexerRunner.nextOnChannelFrontier(frontEofTail, eofTailSink, Token.DEFAULT_CHANNEL, false).getType());
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(frontEofTail, eofTailSink, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals(Token.EOF, CodePointTokenBatcher.nextOnChannelFrontier(frontEofTail, eofTailSink, Token.DEFAULT_CHANNEL, false).getType());
 
 		// Loop off-channel fast NEEDS_EMIT paths: " @ !" (discardOff=false retains ' ', loop returns _text, then '!') & "  a" (discardOff=true drops ' ', loop returns 'a')
 		Lexer frontLoopFalse = newRunnerCoverageLexer(fastAtn, CharStreams.fromString(" @ !"));
 		TokenList loopSinkFalse = new TokenList();
-		assertEquals("override", CodePointLexerRunner.nextOnChannelFrontier(frontLoopFalse, loopSinkFalse, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals("override", CodePointTokenBatcher.nextOnChannelFrontier(frontLoopFalse, loopSinkFalse, Token.DEFAULT_CHANNEL, false).getText());
 		assertEquals(2, loopSinkFalse.size());
-		Token loopEof = CodePointLexerRunner.nextOnChannelFrontier(frontLoopFalse, loopSinkFalse, Token.DEFAULT_CHANNEL, false);
+		Token loopEof = CodePointTokenBatcher.nextOnChannelFrontier(frontLoopFalse, loopSinkFalse, Token.DEFAULT_CHANNEL, false);
 		assertEquals(Token.EOF, loopEof.getType());
 		assertEquals(Token.HIDDEN_CHANNEL, loopEof.getChannel());
 
 		Lexer frontLoopTrue = newRunnerCoverageLexer(fastAtn, CharStreams.fromString("  a"));
 		TokenList loopSinkTrue = new TokenList();
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontLoopTrue, loopSinkTrue, Token.DEFAULT_CHANNEL, true).getText());
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(frontLoopTrue, loopSinkTrue, Token.DEFAULT_CHANNEL, true).getText());
 		assertEquals(1, loopSinkTrue.size());
 
 		// Slow path: discardOff=false retains hidden + returns null -> loops to 'a'; discardOff=true discards hidden + keeps 'a' + returns explicit EOF on HIDDEN; plus non-WritableToken
 		Lexer frontPred1 = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a a !"));
 		frontPred1._interp = new ExplicitOptOutSim(frontPred1, predAtn);
 		TokenList fpSink1 = new TokenList();
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, false).getText());
 		assertEquals(2, fpSink1.size()); // retained ' ' + 'a'
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, true).getText()); // discardOff==true keeps on-channel 'a' (L302)!
-		Token fpEof = CodePointLexerRunner.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, true);
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, true).getText()); // discardOff==true keeps on-channel 'a' (L302)!
+		Token fpEof = CodePointTokenBatcher.nextOnChannelFrontier(frontPred1, fpSink1, Token.DEFAULT_CHANNEL, true);
 		assertEquals(Token.EOF, fpEof.getType()); // skipped ' ', returned explicit EOF on HIDDEN!
 		Lexer frontPredRo = newRunnerCoverageLexer(predAtn, CharStreams.fromString(" a"));
 		frontPredRo._interp = new ExplicitOptOutSim(frontPredRo, predAtn);
 		frontPredRo.setTokenFactory(NON_WRITABLE_FACTORY);
-		Token roTok = CodePointLexerRunner.nextOnChannelFrontier(frontPredRo, new TokenList(), Token.DEFAULT_CHANNEL, false);
+		Token roTok = CodePointTokenBatcher.nextOnChannelFrontier(frontPredRo, new TokenList(), Token.DEFAULT_CHANNEL, false);
 		assertEquals("a", roTok.getText());
 		assertFalse(roTok instanceof WritableToken);
 
 		// 5. nextOnChannelFrontier on ANTLRInputStream -> nextOnChannelObjectFallback (L248, L322, L325, L329)
 		Lexer fb1 = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream(" a a !"));
 		TokenList fbSink = new TokenList();
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, false).getText());
 		assertEquals(2, fbSink.size());
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, true).getText()); // discardOff==true keeps on-channel 'a' (L322)!
-		assertEquals(Token.EOF, CodePointLexerRunner.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, true).getType());
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, true).getText()); // discardOff==true keeps on-channel 'a' (L322)!
+		assertEquals(Token.EOF, CodePointTokenBatcher.nextOnChannelFrontier(fb1, fbSink, Token.DEFAULT_CHANNEL, true).getType());
 		Lexer fbRo = newRunnerCoverageLexer(fastAtn, new ANTLRInputStream(" a"));
 		fbRo.setTokenFactory(NON_WRITABLE_FACTORY);
-		assertEquals("a", CodePointLexerRunner.nextOnChannelFrontier(fbRo, new TokenList(), Token.DEFAULT_CHANNEL, false).getText());
+		assertEquals("a", CodePointTokenBatcher.nextOnChannelFrontier(fbRo, new TokenList(), Token.DEFAULT_CHANNEL, false).getText());
 
 		// 6. execString fastSkipLo with '\t', non-default-skip subclass, and non-ASCII follow char (L403, L410)
 		ATN skipAtn = new ATN(ATNType.LEXER, 2);

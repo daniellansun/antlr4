@@ -10,6 +10,8 @@ import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.Target;
 import org.antlr.v4.codegen.UnicodeEscapes;
 import org.antlr.v4.misc.CharSupport;
+import org.antlr.v4.tool.ErrorType;
+import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.StringRenderer;
@@ -43,6 +45,7 @@ public class JavaTarget extends Target {
 
 	/** Avoid grammar symbols in this set to prevent conflicts in gen'd code. */
 	protected final Set<String> badWords = new HashSet<String>();
+	private boolean reportedInvalidAccessLevel;
 
 	public JavaTarget(CodeGenerator gen) {
 		super(gen, "Java");
@@ -311,6 +314,41 @@ public class JavaTarget extends Target {
 	@Override
 	public boolean supportsCompactContextClasses() {
 		return true;
+	}
+
+	@Override
+	public String normalizeAccessLevel(Grammar g, String accessLevel) {
+		if (accessLevel == null) {
+			return "public ";
+		}
+		String trimmed = accessLevel.trim();
+		if ("public".equals(trimmed)) {
+			return "public ";
+		}
+		if (trimmed.isEmpty() || "package".equals(trimmed) || "package-private".equals(trimmed)) {
+			return "";
+		}
+		reportInvalidAccessLevel(g, accessLevel);
+		return "public ";
+	}
+
+	private void reportInvalidAccessLevel(Grammar g, String accessLevel) {
+		if (reportedInvalidAccessLevel || g == null || g.tool == null) {
+			return;
+		}
+		reportedInvalidAccessLevel = true;
+		GrammarAST optionAST = (g.ast != null) ? g.ast.getOptionAST("accessLevel") : null;
+		boolean fromCmdLine = g.ast != null && g.ast.cmdLineOptions != null
+			&& g.ast.cmdLineOptions.containsKey("accessLevel");
+		if (!fromCmdLine && optionAST != null && optionAST.getToken() != null) {
+			g.tool.errMgr.grammarError(ErrorType.INVALID_TARGET_OPTION_VALUE,
+									   g.fileName, optionAST.getToken(),
+									   "accessLevel", accessLevel, getLanguage());
+		}
+		else {
+			g.tool.errMgr.toolError(ErrorType.INVALID_TARGET_OPTION_VALUE,
+									"accessLevel", accessLevel, getLanguage());
+		}
 	}
 
 	@Override

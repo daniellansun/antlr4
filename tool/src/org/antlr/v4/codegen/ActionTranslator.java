@@ -132,7 +132,9 @@ public class ActionTranslator implements ActionSplitterListener {
 		Token tokenWithinAction = node.token;
 		ActionTranslator translator = new ActionTranslator(factory, node);
 		translator.rf = rf;
-        factory.getGrammar().tool.log("action-translator", "translate " + action);
+		if (factory.getGrammar().tool.log) {
+			factory.getGrammar().tool.log("action-translator", "translate " + action);
+		}
 		String altLabel = node.getAltLabel();
 		if ( rf!=null ) {
 		    translator.nodeContext = rf.getEffectiveRuleContext(factory.getController());
@@ -149,7 +151,7 @@ public class ActionTranslator implements ActionSplitterListener {
 
 	@Override
 	public void attr(String expr, Token x) {
-		gen.g.tool.log("action-translator", "attr "+x);
+		if (gen.g.tool.log) gen.g.tool.log("action-translator", "attr "+x);
 		Attribute a = node.resolver.resolveToAttribute(x.getText(), node);
 		if ( a!=null ) {
 			switch ( a.dict.type ) {
@@ -179,7 +181,7 @@ public class ActionTranslator implements ActionSplitterListener {
 
 	@Override
 	public void qualifiedAttr(String expr, Token x, Token y) {
-		gen.g.tool.log("action-translator", "qattr "+x+"."+y);
+		if (gen.g.tool.log) gen.g.tool.log("action-translator", "qattr "+x+"."+y);
 		if ( node.resolver.resolveToAttribute(x.getText(), node)!=null ) {
 			// must be a member access to a predefined attribute like $ctx.foo
 			attr(expr, x);
@@ -211,7 +213,7 @@ public class ActionTranslator implements ActionSplitterListener {
 
 	@Override
 	public void setAttr(String expr, Token x, Token rhs) {
-		gen.g.tool.log("action-translator", "setAttr "+x+" "+rhs);
+		if (gen.g.tool.log) gen.g.tool.log("action-translator", "setAttr "+x+" "+rhs);
 		List<ActionChunk> rhsChunks = translateActionChunk(factory,rf,rhs.getText(),node);
 		SetAttr s = new SetAttr(nodeContext, x.getText(), rhsChunks);
 		chunks.add(s);
@@ -219,14 +221,14 @@ public class ActionTranslator implements ActionSplitterListener {
 
 	@Override
 	public void nonLocalAttr(String expr, Token x, Token y) {
-		gen.g.tool.log("action-translator", "nonLocalAttr "+x+"::"+y);
+		if (gen.g.tool.log) gen.g.tool.log("action-translator", "nonLocalAttr "+x+"::"+y);
 		Rule r = factory.getGrammar().getRule(x.getText());
 		chunks.add(new NonLocalAttrRef(nodeContext, x.getText(), y.getText(), r.index));
 	}
 
 	@Override
 	public void setNonLocalAttr(String expr, Token x, Token y, Token rhs) {
-		gen.g.tool.log("action-translator", "setNonLocalAttr "+x+"::"+y+"="+rhs);
+		if (gen.g.tool.log) gen.g.tool.log("action-translator", "setNonLocalAttr "+x+"::"+y+"="+rhs);
 		Rule r = factory.getGrammar().getRule(x.getText());
 		List<ActionChunk> rhsChunks = translateActionChunk(factory,rf,rhs.getText(),node);
 		SetNonLocalAttr s = new SetNonLocalAttr(nodeContext, x.getText(), y.getText(), r.index, rhsChunks);

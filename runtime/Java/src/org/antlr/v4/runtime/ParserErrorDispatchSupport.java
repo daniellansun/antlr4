@@ -1,0 +1,174 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime;
+
+import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.atn.SimulatorState;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.misc.NotNull;
+
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Collections;
+
+/**
+ * Package-private singleton dispatch and leaf-listener reporting capability
+ * cache for {@link Parser}.
+ *
+ * <p>Eliminates per-parser {@link ProxyParserErrorListener} allocation on the
+ * default {@link Recognizer#DEFAULT_LISTENERS} snapshot and computes a 2-bit
+ * reporting mask ({@link #REPORT_CONTEXT_SENSITIVITY}, {@link #REPORT_AMBIGUITY})
+ * strictly on leaf {@link ParserErrorListener} runtime classes while treating
+ * any user-supplied {@link ProxyParserErrorListener} (whose backing delegate
+ * collection may be mutated externally) conservatively as {@link #REPORT_ALL}.</p>
+ */
+final class ParserErrorDispatchSupport {
+
+	/** Bit flags for unmodified {@link Parser} fast-path hooks. */
+	static final int FLAG_DEFAULT_EXPECTED_TOKENS = 1;
+	static final int FLAG_DEFAULT_TERMINAL_FACTORY = 2;
+	static final int FLAG_DEFAULT_ENTER_OUTER_ALT = 4;
+	static final int FLAG_DEFAULT_ERROR_DISPATCH = 8;
+
+	static final ClassValue<Integer> PARSER_FAST_FLAGS = new ClassValue<Integer>() {
+		@Override
+		protected Integer computeValue(Class<?> type) {
+			int flags = 0;
+			try {
+				if (type.getMethod("getExpectedTokens").getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_EXPECTED_TOKENS;
+				}
+				if (type.getMethod("createTerminalNode", ParserRuleContext.class, Token.class).getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_TERMINAL_FACTORY;
+				}
+				if (type.getMethod("enterOuterAlt", ParserRuleContext.class, int.class).getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_ENTER_OUTER_ALT;
+				}
+				if (type.getMethod("getErrorListenerDispatch").getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_ERROR_DISPATCH;
+				}
+			}
+			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
+				return 0;
+			}
+			return flags;
+		}
+	};
+
+	/** Bitmask flag indicating at least one listener overrides {@code reportContextSensitivity}. */
+	static final int REPORT_CONTEXT_SENSITIVITY = 1;
+
+	/** Bitmask flag indicating at least one listener overrides {@code reportAmbiguity}. */
+	static final int REPORT_AMBIGUITY = 2;
+
+	/** Conservative mask enabling both context-sensitivity and ambiguity reporting. */
+	static final int REPORT_ALL = REPORT_CONTEXT_SENSITIVITY | REPORT_AMBIGUITY;
+
+	/** Shared no-op dispatch returned when a parser has zero error listeners. */
+	static final ParserErrorListener EMPTY_PARSER_ERROR_LISTENER = new BaseErrorListener();
+
+	/** Shared singleton dispatch for {@link Recognizer#DEFAULT_LISTENERS} ({@link ConsoleErrorListener#INSTANCE}). */
+	@SuppressWarnings("unchecked")
+	static final ParserErrorListener DEFAULT_ERROR_DISPATCH = new ProxyParserErrorListener(
+		Collections.unmodifiableList(Arrays.asList((ANTLRErrorListener<? super Token>[]) Recognizer.DEFAULT_LISTENERS)));
+
+	/**
+	 * Immutable JMM-safe cache entry pairing a listener snapshot with its
+	 * resolved {@link ParserErrorListener} dispatcher and precomputed 2-bit
+	 * reporting mask.
+	 */
+	static final class ErrorDispatchCache {
+		final ANTLRErrorListener<?>[] snapshot;
+		final ParserErrorListener dispatch;
+		final int reportMask;
+
+		ErrorDispatchCache(@NotNull ANTLRErrorListener<?>[] snapshot,
+						   @NotNull ParserErrorListener dispatch,
+						   int reportMask)
+		{
+			this.snapshot = snapshot;
+			this.dispatch = dispatch;
+			this.reportMask = reportMask;
+		}
+	}
+
+	/**
+	 * Per-leaf-class 2-bit mask caching whether a concrete
+	 * {@link ParserErrorListener} class overrides
+	 * {@code reportContextSensitivity} or {@code reportAmbiguity} beyond
+	 * {@link BaseErrorListener}. Never invoked on {@link ProxyParserErrorListener}
+	 * or its subclasses.
+	 */
+	private static final ClassValue<Integer> LEAF_LISTENER_REPORT_MASK = new ClassValue<Integer>() {
+		@Override
+		protected Integer computeValue(Class<?> cls) {
+			int mask = 0;
+			try {
+				if (cls.getMethod("reportContextSensitivity",
+						Parser.class, DFA.class, int.class, int.class, int.class, SimulatorState.class)
+					.getDeclaringClass() != BaseErrorListener.class) {
+					mask |= REPORT_CONTEXT_SENSITIVITY;
+				}
+				if (cls.getMethod("reportAmbiguity",
+						Parser.class, DFA.class, int.class, int.class, boolean.class, BitSet.class, ATNConfigSet.class)
+					.getDeclaringClass() != BaseErrorListener.class) {
+					mask |= REPORT_AMBIGUITY;
+				}
+			}
+			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
+				return REPORT_ALL;
+			}
+			return mask;
+		}
+	};
+
+	private ParserErrorDispatchSupport() {
+	}
+
+	/**
+	 * Builds an immutable {@link ErrorDispatchCache} for a non-empty,
+	 * non-default listener snapshot.
+	 */
+	@NotNull
+	@SuppressWarnings("unchecked")
+	static ErrorDispatchCache buildCache(@NotNull ANTLRErrorListener<?>[] snap) {
+		ParserErrorListener dispatch;
+		if (snap.length == 1 && snap[0] instanceof ParserErrorListener) {
+			dispatch = (ParserErrorListener) snap[0];
+		}
+		else {
+			dispatch = new ProxyParserErrorListener(
+				Collections.unmodifiableList(Arrays.asList((ANTLRErrorListener<? super Token>[]) snap)));
+		}
+		return new ErrorDispatchCache(snap, dispatch, computeReportMask(snap));
+	}
+
+	/**
+	 * Computes the conservative 2-bit reporting mask across all elements of
+	 * {@code snap}. Non-{@link ParserErrorListener} entries (such as
+	 * {@link ConsoleErrorListener#INSTANCE}) contribute {@code 0}; any
+	 * {@link ProxyParserErrorListener} instance conservatively yields
+	 * {@link #REPORT_ALL} because its backing collection is caller-owned.
+	 */
+	static int computeReportMask(@NotNull ANTLRErrorListener<?>[] snap) {
+		int mask = 0;
+		for (int i = 0; i < snap.length; i++) {
+			ANTLRErrorListener<?> listener = snap[i];
+			if (!(listener instanceof ParserErrorListener)) {
+				continue;
+			}
+			if (listener instanceof ProxyParserErrorListener) {
+				return REPORT_ALL;
+			}
+			mask |= LEAF_LISTENER_REPORT_MASK.get(listener.getClass());
+			if (mask == REPORT_ALL) {
+				return REPORT_ALL;
+			}
+		}
+		return mask;
+	}
+}

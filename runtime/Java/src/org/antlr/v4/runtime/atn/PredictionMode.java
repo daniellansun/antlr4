@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime.atn;
 
-import com.carrotsearch.hppc.ObjectIntHashMap;
 import org.antlr.v4.runtime.misc.AbstractEqualityComparator;
 import org.antlr.v4.runtime.misc.FlexibleHashMap;
 import org.antlr.v4.runtime.misc.MurmurHash;
@@ -604,26 +603,90 @@ public enum PredictionMode {
 		if (n == 1) {
 			return true;
 		}
-		ObjectIntHashMap<ATNState> stateAlt = new ObjectIntHashMap<>(n);
+		if (n == 2) {
+			ATNConfig c0 = configs.get(0);
+			ATNConfig c1 = configs.get(1);
+			ATNState s0 = c0.getState();
+			ATNState s1 = c1.getState();
+			return c0.getAlt() == c1.getAlt() || !(s0 == s1 || s0.equals(s1));
+		}
+		if (n <= 8) {
+			return hasStateAssociatedWithOneAltSmall(configs, n);
+		}
+		return hasStateAssociatedWithOneAltTable(configs, n);
+	}
+
+	private static boolean hasStateAssociatedWithOneAltSmall(ATNConfigSet configs, int n) {
+		ATNState[] states = new ATNState[n];
+		int[] alts = new int[n];
+		int unique = 0;
 		int singleCount = 0;
 		for (int i = 0; i < n; i++) {
 			ATNConfig c = configs.get(i);
 			ATNState state = c.getState();
 			int alt = c.getAlt();
-			int slot = stateAlt.indexOf(state);
-			if (slot < 0) {
-				stateAlt.indexInsert(slot, state, alt);
+			int found = findStateIndex(states, unique, state);
+			if (found < 0) {
+				states[unique] = state;
+				alts[unique] = alt;
+				unique++;
 				singleCount++;
 			}
-			else {
-				int prev = stateAlt.indexGet(slot);
-				if (prev != alt && prev != MULTIPLE_ALTS) {
-					stateAlt.indexReplace(slot, MULTIPLE_ALTS);
-					singleCount--;
-				}
+			else if (alts[found] != alt && alts[found] != MULTIPLE_ALTS) {
+				alts[found] = MULTIPLE_ALTS;
+				singleCount--;
 			}
 		}
 		return singleCount > 0;
+	}
+
+	private static int findStateIndex(ATNState[] states, int unique, ATNState state) {
+		for (int j = 0; j < unique; j++) {
+			ATNState existing = states[j];
+			if (existing == state || existing.equals(state)) {
+				return j;
+			}
+		}
+		return -1;
+	}
+
+	private static boolean hasStateAssociatedWithOneAltTable(ATNConfigSet configs, int n) {
+		int cap = OpenTableBase.capacityFor(n, false, OpenTableBase.MAX_CAPACITY);
+		ATNState[] keys = new ATNState[cap];
+		int[] alts = new int[cap];
+		int mask = cap - 1;
+		int singleCount = 0;
+		for (int i = 0; i < n; i++) {
+			ATNConfig c = configs.get(i);
+			ATNState state = c.getState();
+			int alt = c.getAlt();
+			int slot = probeStateSlot(keys, mask, state);
+			if (slot < 0) {
+				int insertSlot = ~slot;
+				keys[insertSlot] = state;
+				alts[insertSlot] = alt;
+				singleCount++;
+			}
+			else if (alts[slot] != alt && alts[slot] != MULTIPLE_ALTS) {
+				alts[slot] = MULTIPLE_ALTS;
+				singleCount--;
+			}
+		}
+		return singleCount > 0;
+	}
+
+	private static int probeStateSlot(ATNState[] keys, int mask, ATNState state) {
+		int slot = OpenTableBase.mix32(state.hashCode()) & mask;
+		while (true) {
+			ATNState existing = keys[slot];
+			if (existing == null) {
+				return ~slot;
+			}
+			if (existing == state || existing.equals(state)) {
+				return slot;
+			}
+			slot = (slot + 1) & mask;
+		}
 	}
 
 	public static int getSingleViableAlt(@NotNull Collection<BitSet> altsets) {

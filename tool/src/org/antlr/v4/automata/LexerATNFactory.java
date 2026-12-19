@@ -104,6 +104,11 @@ public class LexerATNFactory extends ParserATNFactory {
 	}
 
 	@Override
+	protected boolean trackEpsilonBlocks() {
+		return getClass() != LexerATNFactory.class;
+	}
+
+	@Override
 	public ATN createATN() {
 		// BUILD ALL START STATES (ONE PER MODE)
 		Set<String> modes = ((LexerGrammar) g).modes.keySet();

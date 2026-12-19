@@ -74,7 +74,7 @@ public class VisitorFile extends OutputFile {
 		if ( ast!=null && ast.getScope()==null)
 			header = new Action(factory, ast);
 		genPackage = g.tool.genPackage;
-		accessLevel = g.getOptionString("accessLevel");
+		accessLevel = factory.getTarget().normalizeAccessLevel(g, g.getOptionString("accessLevel"));
 		exportMacro = g.getOptionString("exportMacro");
 	}
 }

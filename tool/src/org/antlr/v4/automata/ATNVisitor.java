@@ -24,7 +24,6 @@ public class ATNVisitor {
 
 	public void visit_(@NotNull ATNState s, @NotNull Set<Integer> visited) {
 		if ( !visited.add(s.stateNumber) ) return;
-		visited.add(s.stateNumber);
 
 		visitState(s);
 		int n = s.getNumberOfTransitions();

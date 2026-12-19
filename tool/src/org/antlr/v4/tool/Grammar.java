@@ -998,7 +998,7 @@ public class Grammar implements AttributeResolver {
 		if ( vocab!=null ) {
 			TokenVocabParser vparser = new TokenVocabParser(this);
 			Map<String,Integer> tokens = vparser.load();
-			tool.log("grammar", "tokens=" + tokens);
+			if (tool.log) tool.log("grammar", "tokens=" + tokens);
 			for (String t : tokens.keySet()) {
 				if ( t.charAt(0)=='\'' ) defineStringLiteral(t, tokens.get(t));
 				else defineTokenName(t, tokens.get(t));
@@ -1481,8 +1481,7 @@ public class Grammar implements AttributeResolver {
 		@Override
 		public void discoverOuterAlt(AltAST alt) {
 			if (alt.altLabel != null) {
-				List<Tuple2<Integer, AltAST>> list = labeledAlternatives.computeIfAbsent(alt.altLabel.getText(), k -> new ArrayList<Tuple2<Integer, AltAST>>());
-
+				List<Tuple2<Integer, AltAST>> list = Utils.getOrCreateList(labeledAlternatives, alt.altLabel.getText());
 				list.add(Tuple.create(currentOuterAltNumber, alt));
 			}
 			else {

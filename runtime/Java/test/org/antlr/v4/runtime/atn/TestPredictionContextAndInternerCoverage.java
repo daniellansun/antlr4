@@ -644,7 +644,7 @@ public class TestPredictionContextAndInternerCoverage {
 		assertEquals(6, PredictionContext.join(arr5, new SingletonPredictionContext(s1, 25), cache).size()); // 0 < ins < len
 		assertEquals(6, PredictionContext.join(arr5, new SingletonPredictionContext(s1, 60), cache).size()); // ins == len
 
-		// 3. getCachedContextHppcMissed deep singleton chain > 8 (L659-715) via ArrayPredictionContext parents!
+		// 3. getCachedContextVisitedMissed deep singleton chain > 8 (L659-715) via ArrayPredictionContext parents!
 		ConcurrentContextInterner interner = new ConcurrentContextInterner(16);
 		ContextIdentityMap visited = new ContextIdentityMap(16);
 		PredictionContext chainEmpty = PredictionContext.EMPTY_LOCAL;
@@ -666,7 +666,7 @@ public class TestPredictionContextAndInternerCoverage {
 		// Deep chain ending in visited hit (L683)
 		PredictionContext midNode = ((SingletonPredictionContext) chainEmpty).parent;
 		PredictionContext overVisited = new SingletonPredictionContext(new SingletonPredictionContext(midNode, 80), 81);
-		// Wrap all inside ArrayPredictionContext so getCachedContextInternal enters getCachedContextHppcMissed -> getCachedContextHppc on each parent!
+		// Wrap all inside ArrayPredictionContext so getCachedContextInternal enters getCachedContextVisitedMissed -> getCachedContextVisited on each parent!
 		PredictionContext wrapper1 = new ArrayPredictionContext(
 			new PredictionContext[] { chainEmpty, overVisited, chainOverArr, singleOverDupArr },
 			new int[] { 1, 2, 3, 4 });

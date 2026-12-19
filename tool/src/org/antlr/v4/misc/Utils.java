@@ -12,7 +12,10 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** General collection, file, string, and reflection utility helpers for the ANTLR tool. */
 public class Utils {
@@ -118,6 +121,48 @@ public class Utils {
 				list.add(null);
 			}
 		}
+	}
+
+	/**
+	 * Returns the list mapped to {@code key}, creating and inserting an empty
+	 * {@link ArrayList} if no mapping exists (without triggering
+	 * {@code invokedynamic} lambda bootstrap on cold JDK 8 runs).
+	 *
+	 * @param map the backing map
+	 * @param key the lookup key
+	 * @param <K> the key type
+	 * @param <V> the element type
+	 * @return the existing or newly inserted list
+	 * @since 4.13.2.24
+	 */
+	public static <K, V> List<V> getOrCreateList(Map<K, List<V>> map, K key) {
+		List<V> list = map.get(key);
+		if (list == null) {
+			list = new ArrayList<V>();
+			map.put(key, list);
+		}
+		return list;
+	}
+
+	/**
+	 * Returns the set mapped to {@code key}, creating and inserting an empty
+	 * {@link HashSet} if no mapping exists (without triggering
+	 * {@code invokedynamic} lambda bootstrap on cold JDK 8 runs).
+	 *
+	 * @param map the backing map
+	 * @param key the lookup key
+	 * @param <K> the key type
+	 * @param <V> the element type
+	 * @return the existing or newly inserted set
+	 * @since 4.13.2.24
+	 */
+	public static <K, V> Set<V> getOrCreateSet(Map<K, Set<V>> map, K key) {
+		Set<V> set = map.get(key);
+		if (set == null) {
+			set = new HashSet<V>();
+			map.put(key, set);
+		}
+		return set;
 	}
 
 }

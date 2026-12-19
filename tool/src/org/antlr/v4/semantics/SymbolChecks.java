@@ -94,7 +94,7 @@ public class SymbolChecks {
 				scope = nameNode.getText();
 				name = ampersandAST.getChild(1).getText();
 			}
-			Set<String> scopeActions = actionScopeToActionNames.computeIfAbsent(scope, k -> new HashSet<String>());
+			Set<String> scopeActions = org.antlr.v4.misc.Utils.getOrCreateSet(actionScopeToActionNames, scope);
 			// init scope
 			if (!scopeActions.contains(name)) {
 				scopeActions.add(name);
@@ -474,7 +474,9 @@ public class SymbolChecks {
 		for (GrammarAST dot : qualifiedRuleRefs) {
 			GrammarAST grammar = (GrammarAST)dot.getChild(0);
 			GrammarAST rule = (GrammarAST)dot.getChild(1);
-			g.tool.log("semantics", grammar.getText()+"."+rule.getText());
+			if (g.tool.log) {
+				g.tool.log("semantics", grammar.getText()+"."+rule.getText());
+			}
 			Grammar delegate = g.getImportedGrammar(grammar.getText());
 			if ( delegate==null ) {
 				errMgr.grammarError(ErrorType.NO_SUCH_GRAMMAR_SCOPE,

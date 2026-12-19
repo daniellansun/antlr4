@@ -58,12 +58,12 @@ public class AnalysisPipeline {
 
 	protected void processLexer() {
 		// make sure all non-fragment lexer rules must match at least one symbol
+		LL1Analyzer analyzer = LL1Analyzer.createSingleThreaded(g.atn);
 		for (Rule rule : g.rules.values()) {
 			if (rule.isFragment()) {
 				continue;
 			}
 
-			LL1Analyzer analyzer = new LL1Analyzer(g.atn);
 			IntervalSet look = analyzer.LOOK(g.atn.ruleToStartState[rule.index], PredictionContext.EMPTY_LOCAL);
 			if (look.contains(Token.EPSILON)) {
 				g.tool.errMgr.grammarError(ErrorType.EPSILON_TOKEN, g.fileName, ((GrammarAST)rule.ast.getChild(0)).getToken(), rule.name);
@@ -73,35 +73,44 @@ public class AnalysisPipeline {
 
 	protected void processParser() {
 		g.decisionLOOK = new ArrayList<IntervalSet[]>(g.atn.getNumberOfDecisions()+1);
+		LL1Analyzer anal = LL1Analyzer.createSingleThreaded(g.atn);
+		boolean logEnabled = g.tool.log;
 		for (DecisionState s : g.atn.decisionToState) {
-            g.tool.log("LL1", "\nDECISION "+s.decision+" in rule "+g.getRule(s.ruleIndex).name);
-			IntervalSet[] look;
-			if ( s.nonGreedy ) { // nongreedy decisions can't be LL(1)
-				look = new IntervalSet[s.getNumberOfTransitions()+1];
+			if (logEnabled) {
+				g.tool.log("LL1", "\nDECISION "+s.decision+" in rule "+g.getRule(s.ruleIndex).name);
 			}
-			else {
-				LL1Analyzer anal = new LL1Analyzer(g.atn);
-				look = anal.getDecisionLookahead(s);
-				if (look != null) {
-					recoverDroppedCalleePredLookahead(anal, s, look);
-					if (look.length == 2 && look[0] != null && look[1] == null
-							&& !look[0].contains(Token.EPSILON)) {
-						recoverSingleAltEbnfExitLookahead(anal, s, look);
-					}
-					else if (s instanceof BasicBlockStartState && look.length > 2
-							&& look[look.length - 1] == null
-							&& s.transition(look.length - 1).target == ((BasicBlockStartState) s).endState) {
-						recoverMultiAltOptionalExitLookahead(anal, (BasicBlockStartState) s, look);
-					}
-				}
-				g.tool.log("LL1", "look=" + Arrays.toString(look));
-			}
+			IntervalSet[] look = computeDecisionLookahead(anal, s, logEnabled);
 
 			assert s.decision + 1 >= g.decisionLOOK.size();
 			Utils.setSize(g.decisionLOOK, s.decision+1);
 			g.decisionLOOK.set(s.decision, look);
-			g.tool.log("LL1", "LL(1)? " + disjoint(look));
+			if (logEnabled) {
+				g.tool.log("LL1", "LL(1)? " + disjoint(look));
+			}
 		}
+	}
+
+	private IntervalSet[] computeDecisionLookahead(LL1Analyzer anal, DecisionState s, boolean logEnabled) {
+		if ( s.nonGreedy ) { // nongreedy decisions can't be LL(1)
+			return new IntervalSet[s.getNumberOfTransitions()+1];
+		}
+		IntervalSet[] look = anal.getDecisionLookahead(s);
+		if (look != null) {
+			recoverDroppedCalleePredLookahead(anal, s, look);
+			if (look.length == 2 && look[0] != null && look[1] == null
+					&& !look[0].contains(Token.EPSILON)) {
+				recoverSingleAltEbnfExitLookahead(anal, s, look);
+			}
+			else if (s instanceof BasicBlockStartState && look.length > 2
+					&& look[look.length - 1] == null
+					&& s.transition(look.length - 1).target == ((BasicBlockStartState) s).endState) {
+				recoverMultiAltOptionalExitLookahead(anal, (BasicBlockStartState) s, look);
+			}
+		}
+		if (logEnabled) {
+			g.tool.log("LL1", "look=" + Arrays.toString(look));
+		}
+		return look;
 	}
 
 	/**

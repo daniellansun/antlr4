@@ -411,6 +411,202 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return chunks[chunkIndex];
 	}
 
+	/**
+	 * Chunk-hoisted scan in packed SoA mode returning the first index in
+	 * {@code [j, sz)} matching {@code targetChannel} or {@link Token#EOF}, or
+	 * {@code -1} if none exists in range. Handles object-only, pure-packed, and
+	 * mixed chunks while always checking materialized slots before packed deltas.
+	 */
+	int scanPackedOnChannel(int j, int sz, int targetChannel) {
+		final Token[][] dir = chunks;
+		final int dirLen = dir != null ? dir.length : 0;
+		final byte[][] deltaDir = packedDeltaChunks;
+		final int deltaLen = deltaDir != null ? deltaDir.length : 0;
+		final int[] bases = chunkPackedBase;
+		final long[][] metaA = packedMetaA;
+		while (j < sz) {
+			int c = j >>> CHUNK_SHIFT;
+			int off = j & CHUNK_MASK;
+			int chunkEnd = Math.min(sz - (c << CHUNK_SHIFT), CHUNK_SIZE);
+			Token[] tokChunk = (c < dirLen) ? dir[c] : null;
+			byte[] deltaChunk = (c < deltaLen) ? deltaDir[c] : null;
+			int hit;
+			if (deltaChunk == null) {
+				hit = scanObjectChunkIndex(tokChunk, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
+			}
+			else if (tokChunk == null) {
+				hit = scanPurePackedChunkIndex(deltaChunk, bases[c], metaA, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
+			}
+			else {
+				hit = scanMixedPackedChunkIndex(tokChunk, deltaChunk, bases[c], metaA, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
+			}
+			if (hit >= 0) {
+				return hit;
+			}
+			j = (c + 1) << CHUNK_SHIFT;
+		}
+		return -1;
+	}
+
+	private static int scanObjectChunkIndex(Token[] tokChunk, int baseIdx, int off, int end, int targetChannel) {
+		while (off < end) {
+			Token t = tokChunk[off];
+			if (t.getChannel() == targetChannel || t.getType() == Token.EOF) {
+				return baseIdx | off;
+			}
+			off++;
+		}
+		return -1;
+	}
+
+	private static int scanPurePackedChunkIndex(byte[] deltaChunk, int packedBase, long[][] metaA,
+												int baseIdx, int off, int end, int targetChannel)
+	{
+		long hit = scanPurePackedChunkIndexAndType(deltaChunk, packedBase, metaA, baseIdx, off, end, targetChannel);
+		return hit >= 0L ? (int) (hit >>> 32) : -1;
+	}
+
+	private static int scanMixedPackedChunkIndex(Token[] tokChunk, byte[] deltaChunk, int packedBase, long[][] metaA,
+												 int baseIdx, int off, int end, int targetChannel)
+	{
+		int curPageIdx = -1;
+		long[] pageA = null;
+		while (off < end) {
+			Token t = tokChunk[off];
+			if (t != null) {
+				if (t.getChannel() == targetChannel || t.getType() == Token.EOF) {
+					return baseIdx | off;
+				}
+			}
+			else {
+				int pIdx = packedBase + (deltaChunk[off] & 0xFF);
+				int pageIdx = pIdx >>> PACKED_SHIFT;
+				if (pageIdx != curPageIdx) {
+					curPageIdx = pageIdx;
+					pageA = metaA[pageIdx];
+				}
+				long mA = pageA[pIdx & PACKED_MASK];
+				if (((int) (mA & 0xFFFFL)) == targetChannel || ((mA >>> 16) & 0xFFFFL) == 0L) {
+					return baseIdx | off;
+				}
+			}
+			off++;
+		}
+		return -1;
+	}
+
+	/**
+	 * Non-allocating packed lookahead scan returning
+	 * {@code (((long) idx) << 32) | (type & 0xFFFFFFFFL)} ({@code >= 0L}) for
+	 * the first slot in {@code [j, sz)} matching {@code targetChannel} or
+	 * {@link Token#EOF}, {@code -1L} if none exists in range, or {@code -2L} if
+	 * the matching slot holds a non-{@link CommonToken} or index-mismatched
+	 * materialized token requiring caller fallback.
+	 */
+	long scanPackedOnChannelIndexAndType(int j, int sz, int targetChannel) {
+		final Token[][] dir = chunks;
+		final int dirLen = dir != null ? dir.length : 0;
+		final byte[][] deltaDir = packedDeltaChunks;
+		final int deltaLen = deltaDir != null ? deltaDir.length : 0;
+		final int[] bases = chunkPackedBase;
+		final long[][] metaA = packedMetaA;
+		while (j < sz) {
+			int c = j >>> CHUNK_SHIFT;
+			int off = j & CHUNK_MASK;
+			int chunkEnd = Math.min(sz - (c << CHUNK_SHIFT), CHUNK_SIZE);
+			Token[] tokChunk = (c < dirLen) ? dir[c] : null;
+			byte[] deltaChunk = (c < deltaLen) ? deltaDir[c] : null;
+			long hit;
+			if (deltaChunk == null) {
+				hit = scanObjectChunkIndexAndType(tokChunk, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
+			}
+			else if (tokChunk == null) {
+				hit = scanPurePackedChunkIndexAndType(deltaChunk, bases[c], metaA, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
+			}
+			else {
+				hit = scanMixedPackedChunkIndexAndType(tokChunk, deltaChunk, bases[c], metaA, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
+			}
+			if (hit != -1L) {
+				return hit;
+			}
+			j = (c + 1) << CHUNK_SHIFT;
+		}
+		return -1L;
+	}
+
+	static long packMaterializedToken(Token t, int idx) {
+		if (t != null && t.getClass() == CommonToken.class && ((CommonToken) t).index == idx) {
+			return (((long) idx) << 32) | (((CommonToken) t).type & 0xFFFFFFFFL);
+		}
+		return -2L;
+	}
+
+	private static long scanObjectChunkIndexAndType(Token[] tokChunk, int baseIdx, int off, int end, int targetChannel) {
+		while (off < end) {
+			Token t = tokChunk[off];
+			if (t == null) {
+				return -2L;
+			}
+			if (t.getChannel() == targetChannel || t.getType() == Token.EOF) {
+				return packMaterializedToken(t, baseIdx | off);
+			}
+			off++;
+		}
+		return -1L;
+	}
+
+	private static long scanPurePackedChunkIndexAndType(byte[] deltaChunk, int packedBase, long[][] metaA,
+														int baseIdx, int off, int end, int targetChannel)
+	{
+		int curPageIdx = -1;
+		long[] pageA = null;
+		while (off < end) {
+			int pIdx = packedBase + (deltaChunk[off] & 0xFF);
+			int pageIdx = pIdx >>> PACKED_SHIFT;
+			if (pageIdx != curPageIdx) {
+				curPageIdx = pageIdx;
+				pageA = metaA[pageIdx];
+			}
+			long mA = pageA[pIdx & PACKED_MASK];
+			int type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
+			if (((int) (mA & 0xFFFFL)) == targetChannel || type == Token.EOF) {
+				return (((long) (baseIdx | off)) << 32) | (type & 0xFFFFFFFFL);
+			}
+			off++;
+		}
+		return -1L;
+	}
+
+	private static long scanMixedPackedChunkIndexAndType(Token[] tokChunk, byte[] deltaChunk, int packedBase, long[][] metaA,
+														 int baseIdx, int off, int end, int targetChannel)
+	{
+		int curPageIdx = -1;
+		long[] pageA = null;
+		while (off < end) {
+			Token t = tokChunk[off];
+			if (t != null) {
+				if (t.getChannel() == targetChannel || t.getType() == Token.EOF) {
+					return packMaterializedToken(t, baseIdx | off);
+				}
+			}
+			else {
+				int pIdx = packedBase + (deltaChunk[off] & 0xFF);
+				int pageIdx = pIdx >>> PACKED_SHIFT;
+				if (pageIdx != curPageIdx) {
+					curPageIdx = pageIdx;
+					pageA = metaA[pageIdx];
+				}
+				long mA = pageA[pIdx & PACKED_MASK];
+				int type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
+				if (((int) (mA & 0xFFFFL)) == targetChannel || type == Token.EOF) {
+					return (((long) (baseIdx | off)) << 32) | (type & 0xFFFFFFFFL);
+				}
+			}
+			off++;
+		}
+		return -1L;
+	}
+
 	private void resetPackedState() {
 		packedMode = false;
 		packedSource = null;
@@ -427,10 +623,21 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	/** Materializes all packed tokens and switches back to object mode prior to mid-list structural edits. */
 	private void demoteToObjectMode() {
-		for (int i = 0; i < size; i++) {
-			getPackedFast(i);
+		if (size == 0) {
+			resetPackedState();
+			return;
 		}
 		int tailIndex = (size - 1) >>> CHUNK_SHIFT;
+		for (int c = 0; c <= tailIndex; c++) {
+			int baseIdx = c << CHUNK_SHIFT;
+			int end = Math.min(size - baseIdx, CHUNK_SIZE);
+			Token[] tc = ensureTokenChunk(c);
+			for (int off = 0; off < end; off++) {
+				if (tc[off] == null) {
+					materializeAt(baseIdx | off);
+				}
+			}
+		}
 		curChunkIndex = tailIndex;
 		curChunk = chunks[tailIndex];
 		curOffset = ((size - 1) & CHUNK_MASK) + 1;
@@ -506,11 +713,35 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		}
 		// Append dummy slot at end (which bumps modCount), then shift right from index..size-2
 		appendFast(null);
-		for (int i = size - 1; i > index; i--) {
-			chunks[i >>> CHUNK_SHIFT][i & CHUNK_MASK] =
-				chunks[(i - 1) >>> CHUNK_SHIFT][(i - 1) & CHUNK_MASK];
-		}
+		shiftRightAcrossChunks(index, size - 1);
 		chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK] = element;
+	}
+
+	private void shiftRightAcrossChunks(int firstIndex, int dstLastIndex) {
+		int firstChunkIdx = firstIndex >>> CHUNK_SHIFT;
+		int firstOff = firstIndex & CHUNK_MASK;
+		int dstChunkIdx = dstLastIndex >>> CHUNK_SHIFT;
+		int dstOff = dstLastIndex & CHUNK_MASK;
+		if (firstChunkIdx == dstChunkIdx) {
+			Token[] chunk = chunks[firstChunkIdx];
+			System.arraycopy(chunk, firstOff, chunk, firstOff + 1, dstOff - firstOff);
+			return;
+		}
+		Token[] tail = chunks[dstChunkIdx];
+		if (dstOff > 0) {
+			System.arraycopy(tail, 0, tail, 1, dstOff);
+		}
+		tail[0] = chunks[dstChunkIdx - 1][CHUNK_SIZE - 1];
+		for (int c = dstChunkIdx - 1; c > firstChunkIdx; c--) {
+			Token[] cur = chunks[c];
+			System.arraycopy(cur, 0, cur, 1, CHUNK_SIZE - 1);
+			cur[0] = chunks[c - 1][CHUNK_SIZE - 1];
+		}
+		Token[] first = chunks[firstChunkIdx];
+		int firstLen = CHUNK_SIZE - 1 - firstOff;
+		if (firstLen > 0) {
+			System.arraycopy(first, firstOff, first, firstOff + 1, firstLen);
+		}
 	}
 
 	@Override
@@ -524,10 +755,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		modCount++;
 		Token old = chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK];
 		int last = size - 1;
-		for (int i = index; i < last; i++) {
-			chunks[i >>> CHUNK_SHIFT][i & CHUNK_MASK] =
-				chunks[(i + 1) >>> CHUNK_SHIFT][(i + 1) & CHUNK_MASK];
-		}
+		shiftLeftAcrossChunks(index, last);
 		chunks[last >>> CHUNK_SHIFT][last & CHUNK_MASK] = null;
 		size = last;
 		if (size == 0) {
@@ -542,6 +770,36 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			curOffset = ((size - 1) & CHUNK_MASK) + 1;
 		}
 		return old;
+	}
+
+	private void shiftLeftAcrossChunks(int firstIndex, int lastIndex) {
+		int firstChunkIdx = firstIndex >>> CHUNK_SHIFT;
+		int firstOff = firstIndex & CHUNK_MASK;
+		int lastChunkIdx = lastIndex >>> CHUNK_SHIFT;
+		int lastOff = lastIndex & CHUNK_MASK;
+		if (firstChunkIdx == lastChunkIdx) {
+			int len = lastOff - firstOff;
+			if (len > 0) {
+				Token[] chunk = chunks[firstChunkIdx];
+				System.arraycopy(chunk, firstOff + 1, chunk, firstOff, len);
+			}
+			return;
+		}
+		Token[] first = chunks[firstChunkIdx];
+		int firstLen = CHUNK_SIZE - 1 - firstOff;
+		if (firstLen > 0) {
+			System.arraycopy(first, firstOff + 1, first, firstOff, firstLen);
+		}
+		first[CHUNK_SIZE - 1] = chunks[firstChunkIdx + 1][0];
+		for (int c = firstChunkIdx + 1; c < lastChunkIdx; c++) {
+			Token[] cur = chunks[c];
+			System.arraycopy(cur, 1, cur, 0, CHUNK_SIZE - 1);
+			cur[CHUNK_SIZE - 1] = chunks[c + 1][0];
+		}
+		if (lastOff > 0) {
+			Token[] tail = chunks[lastChunkIdx];
+			System.arraycopy(tail, 1, tail, 0, lastOff);
+		}
 	}
 
 	@Override

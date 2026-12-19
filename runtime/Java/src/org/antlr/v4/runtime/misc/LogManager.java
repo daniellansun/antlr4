@@ -20,8 +20,11 @@ import java.util.List;
 
 public class LogManager {
     protected static class Record {
-        private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss:SSS");
-        private static final ZoneId ZONE = ZoneId.systemDefault();
+        private static final class TimeFormatHolder {
+            static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss:SSS");
+            static final ZoneId ZONE = ZoneId.systemDefault();
+        }
+
         long timestamp;
 		StackTraceElement location;
 		String component;
@@ -33,7 +36,8 @@ public class LogManager {
 
 		@Override
         public String toString() {
-            String result = DATE_TIME_FORMATTER.format(LocalDateTime.ofInstant(Instant.ofEpochMilli(timestamp), ZONE)) +
+            String result = TimeFormatHolder.DATE_TIME_FORMATTER.format(
+                    LocalDateTime.ofInstant(Instant.ofEpochMilli(timestamp), TimeFormatHolder.ZONE)) +
                     " " + component + " " + location.getFileName() + ":" + location.getLineNumber() + " " + msg;
             return result;
         }

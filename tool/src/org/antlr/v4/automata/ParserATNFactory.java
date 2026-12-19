@@ -94,6 +94,9 @@ public class ParserATNFactory implements ATNFactory {
 	protected final List<Tuple3<? extends Rule, ? extends ATNState, ? extends ATNState>> preventEpsilonOptionalBlocks =
 		new ArrayList<Tuple3<? extends Rule, ? extends ATNState, ? extends ATNState>>();
 
+	@NotNull
+	private final TailEpsilonRemover tailEpsilonRemover;
+
 	public ParserATNFactory(@NotNull Grammar g) {
 		if (g == null) {
 			throw new NullPointerException("g");
@@ -104,6 +107,19 @@ public class ParserATNFactory implements ATNFactory {
 		ATNType atnType = g instanceof LexerGrammar ? ATNType.LEXER : ATNType.PARSER;
 		int maxTokenType = g.getMaxTokenType();
 		this.atn = new ATN(atnType, maxTokenType);
+		this.tailEpsilonRemover = new TailEpsilonRemover(this.atn);
+	}
+
+	/**
+	 * Returns whether {@link #optional}, {@link #plus}, and {@link #star}
+	 * record candidate blocks in {@link #preventEpsilonOptionalBlocks} and
+	 * {@link #preventEpsilonClosureBlocks} for post-build epsilon validation.
+	 *
+	 * @return {@code true} to collect epsilon-check blocks, {@code false} to skip
+	 * @since 4.13.2.24
+	 */
+	protected boolean trackEpsilonBlocks() {
+		return true;
 	}
 
 	@NotNull
@@ -115,8 +131,17 @@ public class ParserATNFactory implements ATNFactory {
 		addEOFTransitionToStartRules();
 		ATNOptimizer.optimize(g, atn);
 
+		if (!preventEpsilonClosureBlocks.isEmpty() || !preventEpsilonOptionalBlocks.isEmpty()) {
+			LL1Analyzer analyzer = LL1Analyzer.createSingleThreaded(atn);
+			checkEpsilonClosureBlocks(analyzer);
+			checkEpsilonOptionalBlocks(analyzer);
+		}
+
+		return atn;
+	}
+
+	private void checkEpsilonClosureBlocks(LL1Analyzer analyzer) {
 		for (Tuple3<? extends Rule, ? extends ATNState, ? extends ATNState> pair : preventEpsilonClosureBlocks) {
-			LL1Analyzer analyzer = new LL1Analyzer(atn);
 			ATNState blkStart = pair.getItem2();
 			ATNState blkStop = pair.getItem3();
 			IntervalSet lookahead = analyzer.LOOK(blkStart, blkStop, PredictionContext.EMPTY_LOCAL);
@@ -125,7 +150,9 @@ public class ParserATNFactory implements ATNFactory {
 				g.tool.errMgr.grammarError(errorType, g.fileName, ((GrammarAST)pair.getItem1().ast.getChild(0)).getToken(), pair.getItem1().name);
 			}
 		}
+	}
 
+	private void checkEpsilonOptionalBlocks(LL1Analyzer analyzer) {
 		optionalCheck:
 		for (Tuple3<? extends Rule, ? extends ATNState, ? extends ATNState> pair : preventEpsilonOptionalBlocks) {
 			int bypassCount = 0;
@@ -136,7 +163,6 @@ public class ParserATNFactory implements ATNFactory {
 					continue;
 				}
 
-				LL1Analyzer analyzer = new LL1Analyzer(atn);
 				if (analyzer.LOOK(startState, pair.getItem3(), PredictionContext.EMPTY_LOCAL).contains(org.antlr.v4.runtime.Token.EPSILON)) {
 					g.tool.errMgr.grammarError(ErrorType.EPSILON_OPTIONAL, g.fileName, ((GrammarAST)pair.getItem1().ast.getChild(0)).getToken(), pair.getItem1().name);
 					continue optionalCheck;
@@ -147,8 +173,6 @@ public class ParserATNFactory implements ATNFactory {
 				throw new UnsupportedOperationException("Expected optional block with exactly 1 bypass alternative.");
 			}
 		}
-
-		return atn;
 	}
 
 	protected void _createATN(@NotNull Collection<Rule> rules) {
@@ -444,8 +468,7 @@ public class ParserATNFactory implements ATNFactory {
 			epsilon(alt.right, end);
 			// no back link in ATN so must walk entire alt to see if we can
 			// strip out the epsilon to 'end' state
-			TailEpsilonRemover opt = new TailEpsilonRemover(atn);
-			opt.visit(alt.left);
+			tailEpsilonRemover.visitPooled(alt.left);
 		}
 		Handle h = new Handle(start, end);
 //		FASerializer ser = new FASerializer(g, h.left);
@@ -509,7 +532,9 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle optional(@NotNull GrammarAST optAST, @NotNull Handle blk) {
 		BlockStartState blkStart = (BlockStartState)blk.left;
 		ATNState blkEnd = blk.right;
-		preventEpsilonOptionalBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
+		if (trackEpsilonBlocks()) {
+			preventEpsilonOptionalBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
+		}
 
 		boolean greedy = ((QuantifierAST)optAST).isGreedy();
 		blkStart.sll = false; // no way to express SLL restriction
@@ -537,7 +562,9 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle plus(@NotNull GrammarAST plusAST, @NotNull Handle blk) {
 		PlusBlockStartState blkStart = (PlusBlockStartState)blk.left;
 		BlockEndState blkEnd = (BlockEndState)blk.right;
-		preventEpsilonClosureBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
+		if (trackEpsilonBlocks()) {
+			preventEpsilonClosureBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
+		}
 
 		PlusLoopbackState loop = newState(PlusLoopbackState.class, plusAST);
 		loop.nonGreedy = !((QuantifierAST)plusAST).isGreedy();
@@ -588,7 +615,9 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle star(@NotNull GrammarAST starAST, @NotNull Handle elem) {
 		StarBlockStartState blkStart = (StarBlockStartState)elem.left;
 		BlockEndState blkEnd = (BlockEndState)elem.right;
-		preventEpsilonClosureBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
+		if (trackEpsilonBlocks()) {
+			preventEpsilonClosureBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
+		}
 
 		StarLoopEntryState entry = newState(StarLoopEntryState.class, starAST);
 		entry.nonGreedy = !((QuantifierAST)starAST).isGreedy();

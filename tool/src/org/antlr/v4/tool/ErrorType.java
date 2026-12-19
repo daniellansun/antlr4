@@ -151,6 +151,13 @@ public enum ErrorType {
 	 * no mapping to template name for output model class '<em>class</em>'</p>
 	 */
 	NO_MODEL_TO_TEMPLATE_MAPPING(34, "no mapping to template name for output model class '<arg>'", ErrorSeverity.ERROR),
+	/**
+	 * Compiler Error 35.
+	 *
+	 * <p>
+	 * invalid option value '<em>name</em>=<em>value</em>' for target '<em>target</em>'</p>
+	 */
+	INVALID_TARGET_OPTION_VALUE(35, "invalid option value '<arg>=<arg2>' for target '<arg3>'", ErrorSeverity.ERROR),
 
 	/*
 	 * Grammar errors

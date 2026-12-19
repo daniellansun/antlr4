@@ -19,8 +19,6 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** A DFA state represents a set of possible ATN configurations.
@@ -52,15 +50,22 @@ public class DFAState {
 	private static final long[] EMPTY_CONTEXT_BITS = new long[0];
 
 	/** Shared zero-length sentinel for {@code fastEdges} and non-lexer {@code asciiEdges} so {@link #getTarget} and {@link #getLexerTarget} omit null checks ({@code <= 35 B}). */
-	private static final DFAState[] EMPTY_FAST_EDGES = new DFAState[0];
+	static final DFAState[] EMPTY_FAST_EDGES = new DFAState[0];
 
 	/** Shared 128-slot all-null sentinel for unpopulated lexer states ({@code minIndex == 0 && maxIndex > 0xFFFF}); never mutated. */
-	private static final DFAState[] EMPTY_ASCII_EDGES = new DFAState[128];
+	static final DFAState[] EMPTY_ASCII_EDGES = new DFAState[128];
 
 	private static final byte FLAG_STATIC_LEXER_START = 1;
 	private static final byte FLAG_FAST_SKIP_ANY = 2;
 	private static final byte FLAG_FAST_SKIP_SPACE_TAB_ONLY = 4;
+	private static final byte FLAG_FAST_HIDDEN_SPACE_TAB_ONLY = 8;
+	private static final byte FLAG_FAST_HIDDEN_ANY = 16;
+	private static final byte MASK_FAST_SKIP_FLAGS = FLAG_FAST_SKIP_ANY | FLAG_FAST_SKIP_SPACE_TAB_ONLY;
+	private static final byte MASK_FAST_HIDDEN_FLAGS = FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY;
 	private static final long SPACE_TAB_MASK = (1L << ' ') | (1L << '\t');
+
+	private static final byte FLAG_SINGLE_SKIP_ACCEPT = 1;
+	private static final byte FLAG_STATIC_ACYCLIC = 2;
 
 	/**
 	 * Accept kind: state is not an accept state.
@@ -93,7 +98,7 @@ public class DFAState {
 	/** {@code edges.get(symbol)} points to target of symbol.
 	 */
 	@NotNull
-	private volatile AbstractEdgeMap<DFAState> edges;
+	volatile AbstractEdgeMap<DFAState> edges;
 
 	/**
 	 * Dense plain-array edge cache published copy-on-write via this volatile
@@ -111,7 +116,7 @@ public class DFAState {
 	 * {@link #EMPTY_FAST_EDGES}.</p>
 	 */
 	@NotNull
-	private volatile DFAState[] fastEdges = EMPTY_FAST_EDGES;
+	volatile DFAState[] fastEdges = EMPTY_FAST_EDGES;
 
 	/**
 	 * Dedicated 128-slot ASCII lexer edge table ({@code 0..127}) for lexer
@@ -124,7 +129,7 @@ public class DFAState {
 	 * {@link #getLexerTargetNonAscii(int)} on an unpopulated ASCII slot.
 	 */
 	@NotNull
-	private volatile DFAState[] asciiEdges;
+	volatile DFAState[] asciiEdges;
 
 	/**
 	 * Immutable snapshot of a lexer {@link DFAState}'s ASCII self-loop masks and
@@ -134,7 +139,7 @@ public class DFAState {
 	 * @since 4.13.2.21
 	 */
 	public static final class AsciiSelfLoopSnapshot {
-		static final AsciiSelfLoopSnapshot EMPTY = new AsciiSelfLoopSnapshot(0L, 0L, false, 0L, 0L);
+		static final AsciiSelfLoopSnapshot EMPTY = new AsciiSelfLoopSnapshot(0L, 0L, false, false, 0L, 0L);
 
 		/** Low 64-bit mask of materialized ASCII self-loop edges ({@code 0..63}, excluding CR/LF). */
 		public final long lo;
@@ -142,15 +147,24 @@ public class DFAState {
 		public final long hi;
 		/** {@code true} iff this accept state is statically sealed against all non-self ASCII/EOF edges. */
 		public final boolean sealed;
+		/**
+		 * {@code true} iff a materialized {@code '\n'} edge transitions back to the
+		 * owning state, allowing multi-line self-loop scans (e.g. block comments
+		 * and whitespace) to continue across line feeds without volatile reloads.
+		 *
+		 * @since 4.13.2.24
+		 */
+		public final boolean lfSelfLoop;
 		/** Statically proven low ASCII self-loop mask frozen by {@link #initStaticAsciiSelfLoop}. */
 		final long staticLo;
 		/** Statically proven high ASCII self-loop mask frozen by {@link #initStaticAsciiSelfLoop}. */
 		final long staticHi;
 
-		AsciiSelfLoopSnapshot(long lo, long hi, boolean sealed, long staticLo, long staticHi) {
+		AsciiSelfLoopSnapshot(long lo, long hi, boolean sealed, boolean lfSelfLoop, long staticLo, long staticHi) {
 			this.lo = lo;
 			this.hi = hi;
 			this.sealed = sealed;
+			this.lfSelfLoop = lfSelfLoop;
 			this.staticLo = staticLo;
 			this.staticHi = staticHi;
 		}
@@ -226,13 +240,18 @@ public class DFAState {
 	 */
 	private volatile boolean terminalDemoted;
 
-	/** {@code true} iff {@link #acceptExecutor} is a single built-in {@code -> skip} action. */
-	private boolean singleSkipAccept;
+	/**
+	 * Plain pre-publication flags written strictly before safe DFA publication
+	 * and immutable afterwards (zero JOL growth; replaces {@code singleSkipAccept}):
+	 * {@link #FLAG_SINGLE_SKIP_ACCEPT} and {@link #FLAG_STATIC_ACYCLIC}.
+	 */
+	private byte prePubFlags;
 
 	/**
 	 * Bit-packed flags for static non-predicated lexer mode start states
 	 * ({@link DFA#s0}): {@link #FLAG_STATIC_LEXER_START},
-	 * {@link #FLAG_FAST_SKIP_ANY}, and {@link #FLAG_FAST_SKIP_SPACE_TAB_ONLY}.
+	 * {@link #FLAG_FAST_SKIP_ANY}, {@link #FLAG_FAST_SKIP_SPACE_TAB_ONLY},
+	 * {@link #FLAG_FAST_HIDDEN_SPACE_TAB_ONLY}, and {@link #FLAG_FAST_HIDDEN_ANY}.
 	 * Volatile for safe lock-free publication in a single 1-byte field slot
 	 * (zero JOL footprint change).
 	 */
@@ -252,7 +271,7 @@ public class DFAState {
 
 	/** These keys for these edges are the top level element of the global context. */
 	@NotNull
-	private volatile AbstractEdgeMap<DFAState> contextEdges;
+	volatile AbstractEdgeMap<DFAState> contextEdges;
 
 	/**
 	 * Bit-vector of symbols requiring a global context transition before the
@@ -424,21 +443,19 @@ public class DFAState {
 			LexerActionExecutor exec = acceptStateInfo.getLexerActionExecutor();
 			this.acceptPrediction = pred;
 			this.acceptExecutor = exec;
-			this.singleSkipAccept = exec != null && exec.isSingleSkip();
+			if (exec != null && exec.isSingleSkip()) {
+				this.prePubFlags = (byte) (this.prePubFlags | FLAG_SINGLE_SKIP_ACCEPT);
+			}
+			else {
+				this.prePubFlags = (byte) (this.prePubFlags & ~FLAG_SINGLE_SKIP_ACCEPT);
+			}
 			byte kind = ACCEPT_CONTINUE;
-			if (edges.minIndex == 0 && edges.maxIndex > 0xFFFF && edges.isEmpty()
-				&& configs != null && configs.isReadOnly() && configs.size() > 0) {
-				boolean allTerminal = true;
-				for (int i = 0, n = configs.size(); i < n; i++) {
-					ATNState st = configs.get(i).getState();
-					if (st.getStateType() != ATNState.RULE_STOP || st.getNumberOfOptimizedTransitions() != 0) {
-						allTerminal = false;
-						break;
-					}
-				}
-				if (allTerminal) {
-					kind = ACCEPT_TERMINAL;
-				}
+			DFAState[] ascii = asciiEdges;
+			if (edges.minIndex == 0 && edges.maxIndex > 0xFFFF
+				&& (ascii == EMPTY_FAST_EDGES || ascii == EMPTY_ASCII_EDGES)
+				&& edges.isEmpty()
+				&& DFAStateEdgeSupport.isAllTerminalRuleStop(configs)) {
+				kind = ACCEPT_TERMINAL;
 			}
 			this.acceptKind = kind;
 			this.terminalDemoted = false;
@@ -451,13 +468,16 @@ public class DFAState {
 		else {
 			this.acceptPrediction = ATN.INVALID_ALT_NUMBER;
 			this.acceptExecutor = null;
-			this.singleSkipAccept = false;
+			this.prePubFlags = (byte) (this.prePubFlags & ~FLAG_SINGLE_SKIP_ACCEPT);
 			this.acceptKind = ACCEPT_NONE;
 			this.terminalDemoted = false;
 			synchronized (this) {
 				AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
 				if (cur.sealed) {
-					asciiSelfSnapshot = new AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.staticLo, cur.staticHi);
+					asciiSelfSnapshot = (cur.lo == 0L && cur.hi == 0L && !cur.lfSelfLoop
+						&& cur.staticLo == 0L && cur.staticHi == 0L)
+						? AsciiSelfLoopSnapshot.EMPTY
+						: new AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.lfSelfLoop, cur.staticLo, cur.staticHi);
 				}
 			}
 			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
@@ -499,7 +519,31 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final boolean isSingleSkipAccept() {
-		return singleSkipAccept;
+		return (prePubFlags & FLAG_SINGLE_SKIP_ACCEPT) != 0;
+	}
+
+	/**
+	 * Marks this lexer DFA state as statically proven acyclic with respect to
+	 * non-CR/LF ASCII self-loops ({@code (lo | hi) == 0L}) prior to safe DFA
+	 * publication, allowing {@link #getRunnerAsciiSelfLoopSnapshot()} to bypass
+	 * volatile loads (sound because {@link #getActiveAsciiSelfLoopSnapshot()}
+	 * requires {@code (lo | hi) != 0L}).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final void markStaticAcyclic() {
+		prePubFlags = (byte) (prePubFlags | FLAG_STATIC_ACYCLIC);
+	}
+
+	/**
+	 * Returns {@code true} iff this lexer DFA state was statically proven
+	 * acyclic with respect to non-CR/LF ASCII self-loops prior to publication
+	 * via {@link #markStaticAcyclic()}.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean isStaticAcyclic() {
+		return (prePubFlags & FLAG_STATIC_ACYCLIC) != 0;
 	}
 
 	/**
@@ -519,9 +563,11 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final void markStaticLexerStart() {
-		byte cur = staticLexerStartFlags;
-		if ((cur & FLAG_STATIC_LEXER_START) == 0) {
-			staticLexerStartFlags = (byte) (cur | FLAG_STATIC_LEXER_START);
+		if ((staticLexerStartFlags & FLAG_STATIC_LEXER_START) != 0) {
+			return;
+		}
+		synchronized (this) {
+			staticLexerStartFlags = (byte) (staticLexerStartFlags | FLAG_STATIC_LEXER_START);
 		}
 	}
 
@@ -547,15 +593,52 @@ public class DFAState {
 		return (staticLexerStartFlags & FLAG_FAST_SKIP_ANY) != 0;
 	}
 
+	/**
+	 * Returns {@code true} if this lexer mode start state has statically proven
+	 * single-channel hidden fast-skip eligibility exclusively for horizontal
+	 * ASCII space and tab ({@code ' '} and {@code '\t'}).
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean hasFastHiddenSpaceTabOnly() {
+		return (staticLexerStartFlags & FLAG_FAST_HIDDEN_SPACE_TAB_ONLY) != 0;
+	}
+
+	/**
+	 * Returns {@code true} if this lexer mode start state has statically proven
+	 * single-channel hidden fast-skip eligibility for a non-empty low-ASCII
+	 * bitmask other than {@code {' ', '\t'}}.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final boolean hasFastHiddenAny() {
+		return (staticLexerStartFlags & FLAG_FAST_HIDDEN_ANY) != 0;
+	}
+
 	void syncFastSkipFlags(long fastSkipLo, boolean crFree) {
-		int flags = staticLexerStartFlags & FLAG_STATIC_LEXER_START;
-		if (crFree && fastSkipLo == SPACE_TAB_MASK) {
-			flags |= FLAG_FAST_SKIP_SPACE_TAB_ONLY;
+		synchronized (this) {
+			int flags = staticLexerStartFlags & ~MASK_FAST_SKIP_FLAGS;
+			if (crFree && fastSkipLo == SPACE_TAB_MASK) {
+				flags |= FLAG_FAST_SKIP_SPACE_TAB_ONLY;
+			}
+			else if (fastSkipLo != 0L) {
+				flags |= FLAG_FAST_SKIP_ANY;
+			}
+			staticLexerStartFlags = (byte) flags;
 		}
-		else if (fastSkipLo != 0L) {
-			flags |= FLAG_FAST_SKIP_ANY;
+	}
+
+	void syncFastHiddenFlags(long fastHiddenLo, boolean crFree) {
+		synchronized (this) {
+			int flags = staticLexerStartFlags & ~MASK_FAST_HIDDEN_FLAGS;
+			if (crFree && fastHiddenLo == SPACE_TAB_MASK) {
+				flags |= FLAG_FAST_HIDDEN_SPACE_TAB_ONLY;
+			}
+			else if (fastHiddenLo != 0L) {
+				flags |= FLAG_FAST_HIDDEN_ANY;
+			}
+			staticLexerStartFlags = (byte) flags;
 		}
-		staticLexerStartFlags = (byte) flags;
 	}
 
 	public final int getPrediction() {
@@ -589,7 +672,17 @@ public class DFAState {
 		if (map instanceof SingletonEdgeMap) {
 			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
 		}
-		return lookupEdgeHashOrSlow(map, symbol);
+		return lookupEdgeHashOrAscii(map, symbol);
+	}
+
+	private DFAState lookupEdgeHashOrAscii(AbstractEdgeMap<DFAState> map, int symbol) {
+		DFAState t = lookupEdgeHashOrSlow(map, symbol);
+		return t != null ? t : lookupAsciiFallback(symbol);
+	}
+
+	private DFAState lookupAsciiFallback(int symbol) {
+		DFAState[] ascii = asciiEdges;
+		return (symbol >= 0 && symbol < ascii.length) ? ascii[symbol] : null;
 	}
 
 	@SuppressWarnings("unchecked")
@@ -649,6 +742,22 @@ public class DFAState {
 	public final AsciiSelfLoopSnapshot getActiveAsciiSelfLoopSnapshot() {
 		AsciiSelfLoopSnapshot snap = asciiSelfSnapshot;
 		return (snap != AsciiSelfLoopSnapshot.EMPTY && (snap.lo | snap.hi) != 0L) ? snap : null;
+	}
+
+	/**
+	 * Compact ({@code <= 16 B}) fast-runner wrapper over
+	 * {@link #getActiveAsciiSelfLoopSnapshot()} that short-circuits on the
+	 * plain pre-publication {@link #FLAG_STATIC_ACYCLIC} bit, avoiding a
+	 * volatile load on {@link #ACCEPT_TERMINAL} and statically acyclic states.
+	 *
+	 * @since 4.13.2.24
+	 */
+	@Nullable
+	public final AsciiSelfLoopSnapshot getRunnerAsciiSelfLoopSnapshot() {
+		if ((prePubFlags & FLAG_STATIC_ACYCLIC) != 0) {
+			return null;
+		}
+		return getActiveAsciiSelfLoopSnapshot();
 	}
 
 	/**
@@ -726,13 +835,14 @@ public class DFAState {
 		synchronized (this) {
 			AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
 			boolean nextSealed = (cleanLo | hi) != 0L && sealed && isAcceptState()
+				&& !cur.lfSelfLoop
 				&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
 			if (cur.staticLo == cleanLo && cur.staticHi == hi && cur.sealed == nextSealed) {
 				return;
 			}
-			asciiSelfSnapshot = (cur.lo == 0L && cur.hi == 0L && !nextSealed && cleanLo == 0L && hi == 0L)
+			asciiSelfSnapshot = (cur.lo == 0L && cur.hi == 0L && !nextSealed && !cur.lfSelfLoop && cleanLo == 0L && hi == 0L)
 				? AsciiSelfLoopSnapshot.EMPTY
-				: new AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cleanLo, hi);
+				: new AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cur.lfSelfLoop, cleanLo, hi);
 		}
 	}
 
@@ -747,55 +857,18 @@ public class DFAState {
 		return lookupEdge(edges, symbol);
 	}
 
-	private boolean isAsciiSelfSnapshotConsistent(int symbol, DFAState target) {
-		AsciiSelfLoopSnapshot snap = asciiSelfSnapshot;
-		if (symbol != '\n' && symbol != '\r') {
-			boolean hasBit = (((symbol < 64 ? snap.lo : snap.hi) >>> symbol) & 1L) != 0L;
-			if (hasBit != (target == this)) {
-				return false;
-			}
-		}
-		if (snap.sealed && target != ATNSimulator.ERROR
-			&& (target != this || (((symbol < 64 ? snap.staticLo : snap.staticHi) >>> symbol) & 1L) == 0L)) {
-			return false;
-		}
-		return true;
-	}
-
 	public final void setTarget(int symbol, DFAState target) {
 		if (target != null) {
 			AbstractEdgeMap<DFAState> cur = edges;
-			if (cur.get(symbol) == target) {
-				if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF) {
-					if ((symbol & ~0x7F) != 0) {
-						if (cur.getClass() == HashEdgeMap.class && ((HashEdgeMap<?>) cur).isDirectIndex()) {
-							DFAState[] curDirect = directValues;
-							if (curDirect != null && symbol >= 0 && symbol < curDirect.length && curDirect[symbol] == target) {
-								return;
-							}
-						}
-						else {
-							return;
-						}
-					}
-					else {
-						if (asciiEdges[symbol] == target && isAsciiSelfSnapshotConsistent(symbol, target)) {
-							return;
-						}
-					}
-				}
-				else if ((cur instanceof ArrayEdgeMap && cur.minIndex >= -1 && cur.minIndex <= 0)
-					|| (cur.getClass() == HashEdgeMap.class && cur.minIndex == 0
-						&& ((HashEdgeMap<?>) cur).isDirectIndex())) {
-					DFAState[] curFast = fastEdges;
-					int idx = symbol + 1;
-					if (idx >= 0 && idx < curFast.length && curFast[idx] == target) {
-						return;
-					}
-				}
-				else {
+			if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF && (symbol & ~0x7F) == 0) {
+				if (asciiEdges[symbol] == target
+					&& DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(this, asciiSelfSnapshot, symbol, target)) {
 					return;
 				}
+			}
+			else if (cur.get(symbol) == target
+				&& DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(cur, directValues, fastEdges, symbol, target)) {
+				return;
 			}
 		}
 		// Serialize structural edge map replacements and auxiliary caches on
@@ -805,112 +878,32 @@ public class DFAState {
 			if (acceptKind == ACCEPT_TERMINAL && target != null && target != ATNSimulator.ERROR && !terminalDemoted) {
 				terminalDemoted = true;
 			}
-			AbstractEdgeMap<DFAState> next = edges.put(symbol, target);
-			AsciiSelfLoopSnapshot pendingSelfSnap = null;
-			if (next.minIndex == 0 && next.maxIndex > 0xFFFF) {
-				if ((symbol & ~0x7F) == 0) {
-					// Track materialized self edges for the scan masks, and defend sealed
-					// states if a caller manually installs a conflicting non-ERROR edge.
-					AsciiSelfLoopSnapshot curSnap = asciiSelfSnapshot;
-					long newLo = curSnap.lo;
-					long newHi = curSnap.hi;
-					if (symbol != '\n' && symbol != '\r') {
-						long bit = 1L << symbol;
-						if (target == this) {
-							if (symbol < 64) {
-								newLo |= bit;
-							}
-							else {
-								newHi |= bit;
-							}
-						}
-						else {
-							if (symbol < 64) {
-								newLo &= ~bit;
-							}
-							else {
-								newHi &= ~bit;
-							}
-						}
-					}
-					boolean newSealed = curSnap.sealed;
-					if (newSealed && target != ATNSimulator.ERROR
-						&& (target != this || (((symbol < 64 ? curSnap.staticLo : curSnap.staticHi) >>> symbol) & 1L) == 0L)) {
-						newSealed = false;
-					}
-					if (newLo != curSnap.lo || newHi != curSnap.hi || newSealed != curSnap.sealed) {
-						pendingSelfSnap = (newLo == 0L && newHi == 0L && !newSealed
-							&& curSnap.staticLo == 0L && curSnap.staticHi == 0L)
-							? AsciiSelfLoopSnapshot.EMPTY
-							: new AsciiSelfLoopSnapshot(newLo, newHi, newSealed, curSnap.staticLo, curSnap.staticHi);
-					}
-					DFAState[] prev = asciiEdges;
-					if (prev[symbol] != target) {
-						DFAState[] nextAscii = prev == EMPTY_ASCII_EDGES ? new DFAState[128] : prev.clone();
-						nextAscii[symbol] = target;
-						// Copy-on-write volatile publication guarantees happens-before
-						// for target's fields on all architectures (including ARM64/POWER).
-						asciiEdges = nextAscii;
-					}
+			AbstractEdgeMap<DFAState> cur = edges;
+			if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF && (symbol & ~0x7F) == 0) {
+				AsciiSelfLoopSnapshot pendingSelfSnap =
+					DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(this, asciiSelfSnapshot, symbol, target);
+				DFAState[] prev = asciiEdges;
+				if (prev[symbol] != target) {
+					// Copy-on-write volatile publication guarantees happens-before
+					// for target's fields on all architectures (including ARM64/POWER).
+					asciiEdges = DFAStateEdgeSupport.updateAsciiEdgesArray(prev, EMPTY_ASCII_EDGES, symbol, target);
 				}
-			}
-			else if (next instanceof ArrayEdgeMap && next.minIndex == -1) {
-				DFAState[] backing = ((ArrayEdgeMap<DFAState>) next).dfaTable();
-				if (fastEdges != backing) {
-					fastEdges = backing;
+				if (pendingSelfSnap != null) {
+					asciiSelfSnapshot = pendingSelfSnap;
 				}
+				return;
 			}
-			else if (next instanceof ArrayEdgeMap && next.minIndex == 0) {
-				updateShiftedFastEdges((ArrayEdgeMap<DFAState>) next, symbol, target);
+			AbstractEdgeMap<DFAState> next = DFAStateEdgeSupport.putNonAsciiEdge(cur, symbol, target);
+			DFAState[] nextFast = DFAStateEdgeSupport.computeNextFastEdges(next, fastEdges, EMPTY_FAST_EDGES, symbol, target);
+			if (fastEdges != nextFast) {
+				fastEdges = nextFast;
 			}
-			else if (next.getClass() == HashEdgeMap.class && next.minIndex == 0
-				&& ((HashEdgeMap<?>) next).isDirectIndex()) {
-				DFAState[] direct = ((HashEdgeMap<DFAState>) next).directDfaTable();
-				DFAState[] shifted = new DFAState[direct.length + 1];
-				System.arraycopy(direct, 0, shifted, 1, direct.length);
-				fastEdges = shifted;
-			}
-			else if (fastEdges.length != 0) {
-				fastEdges = EMPTY_FAST_EDGES;
-			}
-			DFAState[] nextDirect = directDfaTableOf(next);
+			DFAState[] nextDirect = DFAStateEdgeSupport.directDfaTableOf(next);
 			if (directValues != nextDirect) {
 				directValues = nextDirect;
 			}
 			edges = next;
-			if (pendingSelfSnap != null) {
-				asciiSelfSnapshot = pendingSelfSnap;
-			}
 		}
-	}
-
-	private void updateShiftedFastEdges(ArrayEdgeMap<DFAState> map, int symbol, DFAState target) {
-		DFAState[] prev = fastEdges;
-		DFAState[] src = map.dfaTable();
-		int targetLen = src.length + 1;
-		if (prev.length != targetLen) {
-			DFAState[] snapshot = new DFAState[targetLen];
-			System.arraycopy(src, 0, snapshot, 1, src.length);
-			fastEdges = snapshot;
-			return;
-		}
-		int idx = symbol + 1;
-		if (idx > 0 && idx < prev.length && prev[idx] != target) {
-			DFAState[] nextFast = prev.clone();
-			nextFast[idx] = target;
-			fastEdges = nextFast;
-		}
-	}
-
-	@SuppressWarnings("unchecked")
-	private static DFAState[] directDfaTableOf(AbstractEdgeMap<DFAState> edgeMap) {
-		if (edgeMap instanceof HashEdgeMap && edgeMap.minIndex == 0) {
-			HashEdgeMap<DFAState> hm = (HashEdgeMap<DFAState>) edgeMap;
-			if (hm.isDirectIndex()) {
-				return hm.directDfaTable();
-			}
-		}
-		return null;
 	}
 
 	/**
@@ -926,7 +919,8 @@ public class DFAState {
 	 * @return {@code true} if there are no symbol edges from this state
 	 */
 	public final boolean isEdgesEmpty() {
-		return edges.isEmpty();
+		DFAState[] ascii = asciiEdges;
+		return (ascii == EMPTY_FAST_EDGES || ascii == EMPTY_ASCII_EDGES) && edges.isEmpty();
 	}
 
 	/**
@@ -941,6 +935,10 @@ public class DFAState {
 	}
 
 	public Map<Integer, DFAState> getEdgeMap() {
+		DFAState[] ascii = asciiEdges;
+		if (ascii != EMPTY_FAST_EDGES && ascii != EMPTY_ASCII_EDGES) {
+			return DFAStateEdgeSupport.buildAsciiEdgeMap(ascii, edges);
+		}
 		return edges.toMap();
 	}
 
@@ -971,23 +969,7 @@ public class DFAState {
 	}
 
 	public Map<Integer, DFAState> getContextEdgeMap() {
-		Map<Integer, DFAState> map = contextEdges.toMap();
-		if (map.containsKey(-1)) {
-			if (map.size() == 1) {
-				return Collections.singletonMap(PredictionContext.EMPTY_FULL_STATE_KEY, map.get(-1));
-			}
-			else {
-				try {
-					map.put(PredictionContext.EMPTY_FULL_STATE_KEY, map.remove(-1));
-				} catch (UnsupportedOperationException ex) {
-					// handles read only, non-singleton maps
-					map = new LinkedHashMap<>(map);
-					map.put(PredictionContext.EMPTY_FULL_STATE_KEY, map.remove(-1));
-				}
-			}
-		}
-
-		return map;
+		return DFAStateEdgeSupport.buildContextEdgeMap(contextEdges);
 	}
 
 	@Override

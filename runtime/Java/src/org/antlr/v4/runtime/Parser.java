@@ -10,6 +10,7 @@ import org.antlr.v4.runtime.atn.ATNDeserializationOptions;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.ParseInfo;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
+import org.antlr.v4.runtime.dfa.DfaStats;
 import org.antlr.v4.runtime.misc.IntegerStack;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -22,8 +23,8 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.antlr.v4.runtime.tree.pattern.ParseTreePattern;
 
+import java.io.PrintStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -81,50 +82,12 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		}
 	}
 
-	private static final int FLAG_DEFAULT_EXPECTED_TOKENS = 1;
-	private static final int FLAG_DEFAULT_TERMINAL_FACTORY = 2;
-	private static final int FLAG_DEFAULT_ENTER_OUTER_ALT = 4;
-
-	private static final ClassValue<Integer> PARSER_FAST_FLAGS = new ClassValue<Integer>() {
-		@Override
-		protected Integer computeValue(Class<?> type) {
-			int flags = 0;
-			try {
-				if (type.getMethod("getExpectedTokens").getDeclaringClass() == Parser.class) {
-					flags |= FLAG_DEFAULT_EXPECTED_TOKENS;
-				}
-				if (type.getMethod("createTerminalNode", ParserRuleContext.class, Token.class).getDeclaringClass() == Parser.class) {
-					flags |= FLAG_DEFAULT_TERMINAL_FACTORY;
-				}
-				if (type.getMethod("enterOuterAlt", ParserRuleContext.class, int.class).getDeclaringClass() == Parser.class) {
-					flags |= FLAG_DEFAULT_ENTER_OUTER_ALT;
-				}
-			}
-			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
-				return 0;
-			}
-			return flags;
-		}
-	};
-
-	private final int parserFastFlags = PARSER_FAST_FLAGS.get(getClass());
-
-	/**
-	 * {@code true} iff {@link #createTerminalNode(ParserRuleContext, Token)} is
-	 * inherited unmodified from {@link Parser}, allowing {@link #consume(Token)}
-	 * to store matched terminal leaves lazily in {@link LazyTerminalChildList}.
-	 */
-	private final boolean defaultTerminalFactory = (parserFastFlags & FLAG_DEFAULT_TERMINAL_FACTORY) != 0;
-
-	/**
-	 * {@code true} iff {@link #enterOuterAlt(ParserRuleContext, int)} is
-	 * inherited unmodified from {@link Parser}, allowing {@link #_consumeVerified}
-	 * to delegate to type-check-free {@link #_consume(int)}.
-	 */
-	private final boolean defaultEnterOuterAlt = (parserFastFlags & FLAG_DEFAULT_ENTER_OUTER_ALT) != 0;
+	private final int parserFastFlags = ParserErrorDispatchSupport.PARSER_FAST_FLAGS.get(getClass());
+	private final boolean defaultTerminalFactory = (parserFastFlags & ParserErrorDispatchSupport.FLAG_DEFAULT_TERMINAL_FACTORY) != 0;
+	private final boolean defaultEnterOuterAlt = (parserFastFlags & ParserErrorDispatchSupport.FLAG_DEFAULT_ENTER_OUTER_ALT) != 0;
 
 	final boolean isDefaultExpectedTokens() {
-		return (parserFastFlags & FLAG_DEFAULT_EXPECTED_TOKENS) != 0;
+		return (parserFastFlags & ParserErrorDispatchSupport.FLAG_DEFAULT_EXPECTED_TOKENS) != 0;
 	}
 
 	/**
@@ -1223,9 +1186,17 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		return _syntaxErrors;
 	}
 
-	public TokenFactory getTokenFactory() {
-		return _input.getTokenSource().getTokenFactory();
-	}
+	@Override
+	public TokenFactory getTokenFactory() { return _input.getTokenSource().getTokenFactory(); }
+
+	/**
+	 * Sets the {@link TokenFactory} on the active token stream's source
+	 * (requires non-null {@code _input}).
+	 * @param factory token factory
+	 * @since 4.13.2.24
+	 */
+	@Override
+	public void setTokenFactory(TokenFactory factory) { _input.getTokenSource().setTokenFactory(factory); }
 
 	/**
 	 * The ATN with bypass alternatives is expensive to create so we create it
@@ -1293,9 +1264,21 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	@Override
-	public TokenStream getInputStream() {
-		return _input;
-	}
+	public TokenStream getInputStream() { return _input; }
+
+	/**
+	 * Alias for {@link #getInputStream()}.
+	 * @return active token stream
+	 * @since 4.13.2.24
+	 */
+	public TokenStream getTokenStream() { return getInputStream(); }
+
+	/**
+	 * Alias for {@link #setInputStream(TokenStream)}.
+	 * @param input token stream
+	 * @since 4.13.2.24
+	 */
+	public void setTokenStream(TokenStream input) { setInputStream(input); }
 
 	/** Set the token stream and reset the parser. */
 	public void setInputStream(TokenStream input) {
@@ -1583,46 +1566,71 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		return precedence >= _precedenceStack.peek();
 	}
 
-	private static final ParserErrorListener EMPTY_PARSER_ERROR_LISTENER = new BaseErrorListener();
-
-	private static final class ErrorDispatchCache {
-		final ANTLRErrorListener<?>[] snapshot;
-		final ParserErrorListener dispatch;
-
-		ErrorDispatchCache(ANTLRErrorListener<?>[] snapshot, ParserErrorListener dispatch) {
-			this.snapshot = snapshot;
-			this.dispatch = dispatch;
-		}
-	}
-
-	private volatile ErrorDispatchCache cachedErrorDispatch;
+	private volatile ParserErrorDispatchSupport.ErrorDispatchCache cachedErrorDispatch;
 
 	@Override
 	void onErrorListenersChanged() {
 		cachedErrorDispatch = null;
 	}
 
+	@NotNull
+	private ParserErrorDispatchSupport.ErrorDispatchCache resolveErrorDispatchCache(@NotNull ANTLRErrorListener<?>[] snap) {
+		ParserErrorDispatchSupport.ErrorDispatchCache cached = cachedErrorDispatch;
+		if (cached != null && cached.snapshot == snap) {
+			return cached;
+		}
+		ParserErrorDispatchSupport.ErrorDispatchCache built = ParserErrorDispatchSupport.buildCache(snap);
+		cachedErrorDispatch = built;
+		return built;
+	}
+
 	@Override
-	@SuppressWarnings("unchecked")
 	public ParserErrorListener getErrorListenerDispatch() {
 		ANTLRErrorListener<?>[] snap = getErrorListenersSnapshot();
 		if (snap.length == 0) {
-			return EMPTY_PARSER_ERROR_LISTENER;
+			return ParserErrorDispatchSupport.EMPTY_PARSER_ERROR_LISTENER;
 		}
-		ErrorDispatchCache cached = cachedErrorDispatch;
-		if (cached != null && cached.snapshot == snap) {
-			return cached.dispatch;
+		if (snap == DEFAULT_LISTENERS) {
+			return ParserErrorDispatchSupport.DEFAULT_ERROR_DISPATCH;
 		}
-		ParserErrorListener dispatch;
-		if (snap.length == 1 && snap[0] instanceof ParserErrorListener) {
-			dispatch = (ParserErrorListener) snap[0];
+		return resolveErrorDispatchCache(snap).dispatch;
+	}
+
+	private int resolveReportMaskSlow(@NotNull ANTLRErrorListener<?>[] snap) {
+		if ((parserFastFlags & ParserErrorDispatchSupport.FLAG_DEFAULT_ERROR_DISPATCH) == 0) {
+			return ParserErrorDispatchSupport.REPORT_ALL;
 		}
-		else {
-			dispatch = new ProxyParserErrorListener(
-				Collections.unmodifiableList(Arrays.asList((ANTLRErrorListener<? super Token>[]) snap)));
+		return snap.length == 0 ? 0 : resolveErrorDispatchCache(snap).reportMask;
+	}
+
+	/**
+	 * Internal runtime hook returning the conservative 2-bit reporting mask for
+	 * active error listeners ({@code 1} = {@code reportContextSensitivity},
+	 * {@code 2} = {@code reportAmbiguity}). Kept {@code <= 35 B} for HotSpot C2
+	 * {@code MaxInlineSize}.
+	 *
+	 * @return 2-bit reporting mask ({@code 0..3})
+	 * @since 4.13.2.24
+	 */
+	public final int _getErrorListenerReportMask() {
+		ANTLRErrorListener<?>[] snap = getErrorListenersSnapshot();
+		if (snap == DEFAULT_LISTENERS
+			&& (parserFastFlags & ParserErrorDispatchSupport.FLAG_DEFAULT_ERROR_DISPATCH) != 0) {
+			return 0;
 		}
-		cachedErrorDispatch = new ErrorDispatchCache(snap, dispatch);
-		return dispatch;
+		return resolveReportMaskSlow(snap);
+	}
+
+	/**
+	 * Collects an immutable pull-based {@link DfaStats} snapshot with rule names attached.
+	 *
+	 * @return pull-based parser DFA statistics snapshot
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public DfaStats getDfaStats() {
+		ATN atn = getATN();
+		return atn != null ? atn.getDfaStats(getRuleNames()) : DfaStats.fromDfas(null, false, null, 0, 0L, 0L);
 	}
 
 	public boolean inContext(String context) {
@@ -1683,36 +1691,25 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/** For debugging and other purposes. */
-	public void dumpDFA() {
-		ParserDiagnostics.dumpDFA(this);
-	}
+	public void dumpDFA() { ParserDiagnostics.dumpDFA(this); }
 
-	public String getSourceName() {
-		return _input.getSourceName();
-	}
-
-	@Override
-	public ParseInfo getParseInfo() {
-		return ParserDiagnostics.getParseInfo(this);
-	}
-
+	/**
+	 * Dumps non-empty decision DFAs to {@code out}.
+	 * @param out target stream
+	 * @since 4.13.2.24
+	 */
+	public void dumpDFA(@NotNull PrintStream out) { ParserDiagnostics.dumpDFA(this, out); }
+	public String getSourceName() { return _input.getSourceName(); }
+	@Override public ParseInfo getParseInfo() { return ParserDiagnostics.getParseInfo(this); }
 	/** @since 4.3 */
-	public void setProfile(boolean profile) {
-		ParserDiagnostics.setProfile(this, profile);
-	}
-
+	public void setProfile(boolean profile) { ParserDiagnostics.setProfile(this, profile); }
 	/** Enable or disable a {@link TraceListener} for rule/token tracing. */
-	public void setTrace(boolean trace) {
-		ParserDiagnostics.setTrace(this, trace);
-	}
-
+	public void setTrace(boolean trace) { ParserDiagnostics.setTrace(this, trace); }
 	/**
 	 * Gets whether a {@link TraceListener} is registered as a parse listener
 	 * for the parser.
 	 *
 	 * @see #setTrace(boolean)
 	 */
-	public boolean isTrace() {
-		return ParserDiagnostics.isTrace(this);
-	}
+	public boolean isTrace() { return ParserDiagnostics.isTrace(this); }
 }

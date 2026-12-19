@@ -11,6 +11,7 @@ import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.dfa.DfaStats;
 import org.antlr.v4.runtime.misc.Args;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -975,11 +976,18 @@ public class ATN {
 		return expected;
 	}
 
-	public boolean hasUnicodeSMPTransitions() {
-		return hasUnicodeSMPTransitions;
-	}
+	public boolean hasUnicodeSMPTransitions() { return hasUnicodeSMPTransitions; }
 
-	public void setHasUnicodeSMPTransitions(boolean value) {
-		hasUnicodeSMPTransitions = value;
-	}
+	public void setHasUnicodeSMPTransitions(boolean value) { hasUnicodeSMPTransitions = value; }
+
+	/** Collects a pull-based {@link DfaStats} snapshot. @return DFA stats @since 4.13.2.24 */
+	@NotNull public DfaStats getDfaStats() { return AtnStatsHelper.collect(this, null); }
+
+	/**
+	 * Collects a pull-based {@link DfaStats} snapshot with rule/mode names.
+	 * @param names rule names (parser) or mode names (lexer), or {@code null}
+	 * @return DFA stats
+	 * @since 4.13.2.24
+	 */
+	@NotNull public DfaStats getDfaStats(@Nullable String[] names) { return AtnStatsHelper.collect(this, names); }
 }

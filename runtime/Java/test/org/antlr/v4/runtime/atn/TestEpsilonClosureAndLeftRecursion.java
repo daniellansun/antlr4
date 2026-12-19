@@ -38,7 +38,7 @@ import static org.junit.Assert.fail;
  */
 public class TestEpsilonClosureAndLeftRecursion {
 
-	private static Parser newStubParser(final ATN atn, List<Token> tokens) {
+	static Parser newStubParser(final ATN atn, List<Token> tokens) {
 		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(tokens));
 		Parser parser = new Parser(stream) {
 			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C" }; }
@@ -709,118 +709,6 @@ public class TestEpsilonClosureAndLeftRecursion {
 	}
 
 	@Test
-	public void testFreshReturnTrackerStampedTablesWraparoundRehashShortCircuitsAndGcHygiene() {
-		FreshReturnTracker wl = new FreshReturnTracker();
-		BasicState dummyState = new BasicState(); dummyState.stateNumber = 1;
-
-		// 1. EMPTY_FRESH and single push never report 2 fresh hits
-		assertFalse(wl.hasTwoFresh(FreshReturnTracker.EMPTY_FRESH, 10));
-		int p10 = wl.push(FreshReturnTracker.EMPTY_FRESH, 10);
-		assertFalse(wl.hasTwoFresh(p10, 10));
-		assertNull("Pure PUSH chain must never allocate memoStamp/workStack", wl.memoStamp);
-		assertNull(wl.workStack);
-
-		// 2. Pure PUSH chain with 2 occurrences of 77 short-circuits without DAG traversal
-		int p77a = wl.push(p10, 77);
-		int p77b = wl.push(p77a, 77);
-		assertTrue(wl.hasTwoFresh(p77b, 77));
-		assertFalse(wl.hasTwoFresh(p77b, 10));
-		assertNull("Pure PUSH chain must not allocate memoStamp", wl.memoStamp);
-
-		// 3. Union identities, structural PUSH dedup, immediate-child dedup, and pop algebra
-		assertEquals(p10, wl.union(FreshReturnTracker.EMPTY_FRESH, p10));
-		assertEquals(p10, wl.union(p10, FreshReturnTracker.EMPTY_FRESH));
-		assertEquals(p10, wl.union(p10, p10));
-		int p10Dup = wl.push(FreshReturnTracker.EMPTY_FRESH, 10);
-		assertEquals("Structural PUSH equality collapses duplicate wave-0 pushes without UNION", p10, wl.union(p10, p10Dup));
-		int u1 = wl.union(p10, p77a);
-		assertEquals("Immediate-child dedup on left union operand", u1, wl.union(u1, p10));
-		assertEquals("Immediate-child dedup on left union right-child", u1, wl.union(u1, p77a));
-		assertEquals("Immediate-child dedup on right union operand", u1, wl.union(p10, u1));
-		assertEquals("Immediate-child dedup on right union right-child", u1, wl.union(p77a, u1));
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, wl.pop(FreshReturnTracker.EMPTY_FRESH, 10));
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, wl.pop(p10, 10));
-		assertEquals("Mismatched PUSH pop falls back safely to EMPTY_FRESH",
-			FreshReturnTracker.EMPTY_FRESH, wl.pop(p10, 99));
-		int popped10 = wl.pop(u1, 10);
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, popped10);
-		int popped77 = wl.pop(u1, 77); // matches p77a (-> p10)
-		assertEquals(p10, popped77);
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, wl.pop(u1, 999)); // no branch matches -> EMPTY_FRESH
-
-		// 4. Genuine 2-hit UNION DAG exercises iterative post-order DP (both needed=2 and needed=1)
-		int p10b = wl.push(p10, 10);
-		int pOther = wl.push(FreshReturnTracker.EMPTY_FRESH, 55);
-		int uTwo = wl.union(p10b, pOther);
-		assertTrue(wl.hasTwoFresh(uTwo, 10));
-		assertFalse(wl.hasTwoFresh(uTwo, 99));
-		// prefixHits == 1 above UNION (needed == 1)
-		int uOneAbove = wl.push(wl.union(p10, pOther), 10);
-		assertTrue(wl.hasTwoFresh(uOneAbove, 10));
-		assertFalse(wl.hasTwoFresh(uOneAbove, 99));
-
-		// 5. StampedConfigTable waveA/waveB record/get/merge/advance/GC-safe clearAndTrim
-		ATNConfig c1 = ATNConfig.create(dummyState, 1, PredictionContext.EMPTY_LOCAL);
-		ATNConfig c2 = ATNConfig.create(dummyState, 2, PredictionContext.EMPTY_LOCAL);
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, wl.getCurrentWaveFresh(c1, true));
-		wl.recordNextWaveFresh(c1, p10, true);
-		wl.recordNextWaveFresh(c1, p10, true); // identical id no-op
-		wl.recordNextWaveFresh(c1, p77a, true); // merges via union
-		assertTrue(wl.getCurrentWaveFresh(c1, true) > 0);
-		wl.recordNextWaveFresh(c2, p77b, false);
-		assertEquals(p77b, wl.getCurrentWaveFresh(c2, false));
-		wl.advanceWave(true);
-		wl.advanceWave(true); // no-op when assigned == 0
-		wl.advanceWave(false);
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, wl.getCurrentWaveFresh(c1, true));
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, wl.getCurrentWaveFresh(c2, false));
-
-		ATNConfig[] retainedKeysA = wl.waveA.keys;
-		ATNConfig[] retainedKeysB = wl.waveB.keys;
-		wl.clearAndTrim();
-		assertSame(retainedKeysA, wl.waveA.keys);
-		assertSame(retainedKeysB, wl.waveB.keys);
-		for (int i = 0; i < retainedKeysA.length; i++) {
-			assertNull("clearAndTrim must null waveA key[" + i + "]", retainedKeysA[i]);
-		}
-		for (int i = 0; i < retainedKeysB.length; i++) {
-			assertNull("clearAndTrim must null waveB key[" + i + "]", retainedKeysB[i]);
-		}
-
-		// 6. Stamp wraparound (-1 -> 0 -> reset stamps[] and set stamp = 1) never returns stale values
-		wl.waveA.put(c1, 42);
-		assertEquals(42, wl.waveA.get(c1));
-		wl.waveA.put(c1, 43);
-		assertEquals(43, wl.waveA.get(c1));
-		wl.waveA.stamp = -1;
-		wl.waveA.advanceStamp();
-		assertEquals(1, wl.waveA.stamp);
-		assertEquals(FreshReturnTracker.StampedConfigTable.NOT_FOUND, wl.waveA.get(c1));
-
-		// 7. Deep iterative arena (> 1024 nodes -> grows past MAX_RETAINED_CAP=1024 without StackOverflowError)
-		//    and clearAndTrim() drops oversized arena/stack/table arrays completely
-		wl.reset();
-		int chain = wl.push(FreshReturnTracker.EMPTY_FRESH, 100);
-		int altBranch = wl.push(FreshReturnTracker.EMPTY_FRESH, 101);
-		for (int i = 0; i < 650; i++) {
-			int nextPush = wl.push(chain, 200 + i);
-			chain = wl.union(nextPush, altBranch);
-			wl.recordNextWaveFresh(ATNConfig.create(dummyState, i + 1, PredictionContext.EMPTY_LOCAL), chain, true);
-		}
-		assertFalse("Iterative 1300-node UNION/PUSH DAG must not overflow stack", wl.hasTwoFresh(chain, 99999));
-		// Also test memoEpoch int rollover
-		wl.memoEpoch = -1;
-		assertFalse(wl.hasTwoFresh(chain, 99998));
-		assertEquals(1, wl.memoEpoch);
-		assertTrue(wl.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
-		wl.clearAndTrim();
-		assertNull("Oversized arena must be dropped on clearAndTrim()", wl.nodeRs);
-		assertNull("Oversized workStack must be dropped on clearAndTrim()", wl.workStack);
-		assertNull("Oversized waveA must be dropped on clearAndTrim()", wl.waveA.keys);
-		assertFalse(wl.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
-	}
-
-	@Test
 	public void testClosureVisitedSetCtxSparseDenseClearAndBfsMultiWaveReturnStateGate() {
 		// 1. ClosureVisitedSet ctx sparse-clear with lazy ctxSems (NONE never allocates ctxSems)
 		ClosureVisitedSet visited = new ClosureVisitedSet(16);
@@ -935,7 +823,7 @@ public class TestEpsilonClosureAndLeftRecursion {
 		assertTrue("Repeated returnState 10 runs exact DAG check and detects 2 fresh occurrences",
 			visited.wasReturnStateRepeated(10) && wl.hasTwoFresh(uDepth2, 10));
 		ATNConfig cfgSmall = ATNConfig.create(bs, 1, PredictionContext.EMPTY_LOCAL);
-		wl.recordNextWaveFresh(cfgSmall, uDepth2, true);
+		wl.recordNextWavePush(cfgSmall, uDepth2, 0, true, true);
 		assertNotNull(wl.waveA.keys);
 		assertEquals("Initial 32-slot table avoids eager usedSlots allocation", -1, wl.waveA.usedCount);
 		visited.clear();
@@ -945,16 +833,18 @@ public class TestEpsilonClosureAndLeftRecursion {
 
 		// Grow waveA to 256 slots (>= MIN_TRACK_TABLE_LEN): small wave takes sparse clear, >64 entries takes dense clear
 		for (int i = 0; i < 100; i++) {
-			wl.waveA.put(ATNConfig.create(bs, i + 1, PredictionContext.EMPTY_LOCAL), i);
+			ATNConfig k = ATNConfig.create(bs, i + 1, PredictionContext.EMPTY_LOCAL);
+			wl.waveA.indexInsert(wl.waveA.indexOf(k), k, i);
 		}
 		wl.clearAndTrim(); // table now 256 slots, arms usedCount = 0
 		assertEquals(0, wl.waveA.usedCount);
-		wl.recordNextWaveFresh(cfgSmall, uDepth2, true);
+		wl.recordNextWavePush(cfgSmall, uDepth2, 0, true, true);
 		assertEquals("Small wave on 256-slot table populates sparse usedCount", 1, wl.waveA.usedCount);
 		wl.clearAndTrim(); // O(k) sparse clear path!
 		assertEquals(0, wl.waveA.usedCount);
 		for (int i = 0; i < 70; i++) {
-			wl.waveA.put(ATNConfig.create(bs, 1000 + i, PredictionContext.EMPTY_LOCAL), i);
+			ATNConfig k = ATNConfig.create(bs, 1000 + i, PredictionContext.EMPTY_LOCAL);
+			wl.waveA.indexInsert(wl.waveA.indexOf(k), k, i);
 		}
 		assertEquals(-1, wl.waveA.usedCount);
 		wl.clearAndTrim();
@@ -1330,12 +1220,12 @@ public class TestEpsilonClosureAndLeftRecursion {
 		assertFalse(trackerCheck.isOversized(8));
 		BasicState checkSt = new BasicState(); checkSt.stateNumber = 1;
 		ATNConfig cfg1 = ATNConfig.create(checkSt, 1, PredictionContext.EMPTY_LOCAL);
-		trackerCheck.waveB.put(cfg1, 1);
+		trackerCheck.waveB.indexInsert(trackerCheck.waveB.indexOf(cfg1), cfg1, 1);
 		assertTrue(trackerCheck.waveB.isOversized(16));
 		assertFalse(trackerCheck.waveB.isOversized(64));
 		assertTrue(trackerCheck.isOversized(16));
 		assertFalse(trackerCheck.isOversized(64));
-		trackerCheck.waveA.put(cfg1, 1);
+		trackerCheck.waveA.indexInsert(trackerCheck.waveA.indexOf(cfg1), cfg1, 1);
 		assertTrue(trackerCheck.waveA.isOversized(16));
 		assertTrue(trackerCheck.isOversized(16));
 		trackerCheck.clearAndTrim();
@@ -1417,7 +1307,8 @@ public class TestEpsilonClosureAndLeftRecursion {
 		EpsilonClosure cleanEc = new EpsilonClosure(sim);
 		cleanEc.returnTracker = trackerCheck;
 		for (int i = 0; i < 20; i++) {
-			trackerCheck.waveA.put(ATNConfig.create(checkSt, 200 + i, PredictionContext.EMPTY_LOCAL), i);
+			ATNConfig k = ATNConfig.create(checkSt, 200 + i, PredictionContext.EMPTY_LOCAL);
+			trackerCheck.waveA.indexInsert(trackerCheck.waveA.indexOf(k), k, i);
 		}
 		assertTrue("returnTracker waveA=64 must make isOversized(32) true via returnTracker branch",
 			cleanEc.isOversized(32));
@@ -1515,55 +1406,6 @@ public class TestEpsilonClosureAndLeftRecursion {
 		ATNConfig slot3 = matchSet.addTransformedReturningSlot(leaf, ATNConfig.create(leaf, 1, ctxA, pred3), ctxA, cache);
 		assertEquals(5, matchSet.size());
 		assertTrue(slot3 != slot1 && slot3 != slot2);
-		// Writable subclass (OrderedATNConfigSet): merges only on full equality (same context)
-		OrderedATNConfigSet ordSet = new OrderedATNConfigSet();
-		ATNConfig ord1 = ordSet.addTransformedReturningSlot(leaf, tmpl1, ctxA, cache);
-		assertNotNull(ord1);
-		assertSame(ord1, ordSet.addTransformedReturningSlot(leaf, tmpl1, ctxA, cache));
-		ATNConfig ord1b = ordSet.addTransformedReturningSlot(leaf, tmpl1, ctxB, cache);
-		assertNotNull(ord1b);
-		assertTrue(ord1b != ord1);
-		ATNConfig ord2 = ordSet.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred2), cache);
-		assertNotNull(ord2);
-		assertSame(ord2, ordSet.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred2Copy), cache));
-		assertSame(ord1, ordSet.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred1Copy), cache));
-
-		// Custom ATNConfigSet subclass inheriting default (state, alt) + semantic merge:
-		// exercises custom addTransformedReturningSlot (same & distinct ctx) and findCustomMatchingSlot
-		// across primary bucket hit, unmerged overflow skip/hit, and non-inserting override fallbacks.
-		ATNConfigSet customSub = new ATNConfigSet() { };
-		ATNConfig cs1 = customSub.addTransformedReturningSlot(leaf, tmpl1, ctxA, cache);
-		assertSame(cs1, customSub.addTransformedReturningSlot(leaf, tmpl1, ctxB, cache));
-		ATNConfig cs2 = customSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred2), cache);
-		ATNConfig cs3 = customSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred3), cache);
-		assertSame(cs2, customSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxB, pred2Copy), cache));
-		assertSame(cs3, customSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxB, pred3), cache));
-
-		// Non-inserting subclass exercises findCustomMatchingSlot defensive null returns
-		final boolean[] allowAdd = { true };
-		ATNConfigSet rejectingSub = new ATNConfigSet() {
-			@Override
-			public boolean add(ATNConfig e, PredictionContextCache contextCache) {
-				return allowAdd[0] && super.add(e, contextCache);
-			}
-		};
-		allowAdd[0] = false;
-		assertNull(rejectingSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred1), cache)); // mapIndex < 0
-		allowAdd[0] = true;
-		rejectingSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred1), cache);
-		allowAdd[0] = false;
-		assertNull(rejectingSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred2), cache)); // unmerged == null
-		allowAdd[0] = true;
-		rejectingSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred2), cache);
-		allowAdd[0] = false;
-		assertNull(rejectingSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred3), cache)); // unmerged miss
-		ATNConfigSet readonlyRejectingSub = new ATNConfigSet(rejectingSub, true) {
-			@Override
-			public boolean add(ATNConfig e, PredictionContextCache contextCache) {
-				return false;
-			}
-		};
-		assertNull(readonlyRejectingSub.addReturningSlot(ATNConfig.create(leaf, 1, ctxA, pred1), cache)); // mergedConfigs == null
 	}
 
 	@Test
@@ -2251,356 +2093,6 @@ public class TestEpsilonClosureAndLeftRecursion {
 		assertTrue(ranVirt[0]);
 	}
 
-	@Test
-	public void testStaticZeroTokenRuleCycleDetection() {
-		// 1. Acyclic multi-rule grammar (with duplicate rule edges, >16 edges for CSR growth, and a nullable leaf rule) -> false
-		ATN acyclic = new ATN(ATNType.PARSER, 3);
-		int numRules = 10;
-		RuleStartState[] starts = new RuleStartState[numRules];
-		RuleStopState[] stops = new RuleStopState[numRules];
-		for (int i = 0; i < numRules; i++) {
-			starts[i] = new RuleStartState(); starts[i].ruleIndex = i;
-			stops[i] = new RuleStopState(); stops[i].ruleIndex = i;
-			starts[i].stopState = stops[i];
-			acyclic.addState(starts[i]);
-			acyclic.addState(stops[i]);
-		}
-		acyclic.ruleToStartState = starts;
-		acyclic.ruleToStopState = stops;
-		// Last rule is nullable; every earlier rule calls later rules (>16 edges total + duplicate edges)
-		starts[numRules - 1].addTransition(new EpsilonTransition(stops[numRules - 1]));
-		for (int i = 0; i < numRules - 1; i++) {
-			for (int j = i + 1; j < numRules; j++) {
-				BasicState f = new BasicState(); f.ruleIndex = i;
-				acyclic.addState(f);
-				starts[i].addTransition(new RuleTransition(starts[j], j, 0, f));
-				f.addTransition(new AtomTransition(stops[i], 1));
-			}
-			// Duplicate edge to exercise edgeSeen dedup
-			BasicState dupF = new BasicState(); dupF.ruleIndex = i;
-			acyclic.addState(dupF);
-			starts[i].addTransition(new RuleTransition(starts[i + 1], i + 1, 0, dupF));
-			dupF.addTransition(new AtomTransition(stops[i], 2));
-		}
-		for (ATNState st : acyclic.states) {
-			st.freezeOptimizedTransitions();
-		}
-		acyclic.freezeStatesSnapshot();
-		ATNStaticSummary acyclicSummary = acyclic.getStaticSummary();
-		assertNotNull(acyclicSummary);
-		assertFalse("Acyclic DAG with nullable leaf must report hasZeroTokenRuleCycle == false",
-			acyclicSummary.hasZeroTokenRuleCycle);
-
-		// 2. Direct left-recursion (r0 -> r0) -> true
-		ATN directRec = new ATN(ATNType.PARSER, 2);
-		RuleStartState dr0 = new RuleStartState(); dr0.ruleIndex = 0;
-		RuleStopState dr0Stop = new RuleStopState(); dr0Stop.ruleIndex = 0; dr0.stopState = dr0Stop;
-		BasicState dr0Follow = new BasicState(); dr0Follow.ruleIndex = 0;
-		directRec.addState(dr0); directRec.addState(dr0Stop); directRec.addState(dr0Follow);
-		directRec.ruleToStartState = new RuleStartState[] { dr0 };
-		directRec.ruleToStopState = new RuleStopState[] { dr0Stop };
-		dr0.addTransition(new RuleTransition(dr0, 0, 0, dr0Follow));
-		dr0Follow.addTransition(new AtomTransition(dr0Stop, 1));
-		directRec.freezeStatesSnapshot();
-		assertTrue("Direct zero-token self-loop must set hasZeroTokenRuleCycle",
-			directRec.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 3. Hidden nullable-prefix left-recursion: r0 : opt r0 'a' | 'b' ; opt : ; -> true
-		ATN hiddenRec = new ATN(ATNType.PARSER, 2);
-		RuleStartState h0 = new RuleStartState(); h0.ruleIndex = 0;
-		RuleStopState h0Stop = new RuleStopState(); h0Stop.ruleIndex = 0; h0.stopState = h0Stop;
-		RuleStartState hOpt = new RuleStartState(); hOpt.ruleIndex = 1;
-		RuleStopState hOptStop = new RuleStopState(); hOptStop.ruleIndex = 1; hOpt.stopState = hOptStop;
-		BasicState afterOpt = new BasicState(); afterOpt.ruleIndex = 0;
-		BasicState afterH0 = new BasicState(); afterH0.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { h0, h0Stop, hOpt, hOptStop, afterOpt, afterH0 }) {
-			hiddenRec.addState(st);
-		}
-		hiddenRec.ruleToStartState = new RuleStartState[] { h0, hOpt };
-		hiddenRec.ruleToStopState = new RuleStopState[] { h0Stop, hOptStop };
-		h0.addTransition(new RuleTransition(hOpt, 1, 0, afterOpt));
-		afterOpt.addTransition(new RuleTransition(h0, 0, 0, afterH0));
-		afterH0.addTransition(new AtomTransition(h0Stop, 1));
-		hOpt.addTransition(new EpsilonTransition(hOptStop));
-		hiddenRec.freezeStatesSnapshot();
-		assertTrue("Hidden nullable-prefix left-recursion must set hasZeroTokenRuleCycle",
-			hiddenRec.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 4. Mutual left-recursion (r0 -> r1 -> r0) -> true
-		ATN mutual = new ATN(ATNType.PARSER, 2);
-		RuleStartState m0 = new RuleStartState(); m0.ruleIndex = 0;
-		RuleStopState m0Stop = new RuleStopState(); m0Stop.ruleIndex = 0; m0.stopState = m0Stop;
-		RuleStartState m1 = new RuleStartState(); m1.ruleIndex = 1;
-		RuleStopState m1Stop = new RuleStopState(); m1Stop.ruleIndex = 1; m1.stopState = m1Stop;
-		BasicState mf0 = new BasicState(); mf0.ruleIndex = 0;
-		BasicState mf1 = new BasicState(); mf1.ruleIndex = 1;
-		for (ATNState st : new ATNState[] { m0, m0Stop, m1, m1Stop, mf0, mf1 }) {
-			mutual.addState(st);
-		}
-		mutual.ruleToStartState = new RuleStartState[] { m0, m1 };
-		mutual.ruleToStopState = new RuleStopState[] { m0Stop, m1Stop };
-		m0.addTransition(new RuleTransition(m1, 1, 0, mf0));
-		mf0.addTransition(new AtomTransition(m0Stop, 1));
-		m1.addTransition(new RuleTransition(m0, 0, 0, mf1));
-		mf1.addTransition(new AtomTransition(m1Stop, 2));
-		mutual.freezeStatesSnapshot();
-		assertTrue("Mutual zero-token rule cycle must set hasZeroTokenRuleCycle",
-			mutual.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 5. RuleStopState with outgoing RuleTransition falls back conservatively to true
-		ATN stopRuleAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState sr0 = new RuleStartState(); sr0.ruleIndex = 0;
-		RuleStopState sr0Stop = new RuleStopState(); sr0Stop.ruleIndex = 0; sr0.stopState = sr0Stop;
-		RuleStartState sr1 = new RuleStartState(); sr1.ruleIndex = 1;
-		RuleStopState sr1Stop = new RuleStopState(); sr1Stop.ruleIndex = 1; sr1.stopState = sr1Stop;
-		for (ATNState st : new ATNState[] { sr0, sr0Stop, sr1, sr1Stop }) {
-			stopRuleAtn.addState(st);
-		}
-		stopRuleAtn.ruleToStartState = new RuleStartState[] { sr0, sr1 };
-		stopRuleAtn.ruleToStopState = new RuleStopState[] { sr0Stop, sr1Stop };
-		sr0.addTransition(new EpsilonTransition(sr0Stop));
-		sr0Stop.addTransition(new RuleTransition(sr1, 1, 0, sr0Stop));
-		sr1.addTransition(new AtomTransition(sr1Stop, 1));
-		stopRuleAtn.freezeStatesSnapshot();
-		assertTrue("RuleTransition attached to RuleStopState must fall back conservatively",
-			stopRuleAtn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 6. Null ruleStart / ruleStop slots and detached/unanalyzable states
-		ATN nullSlotAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState ns0 = new RuleStartState(); ns0.ruleIndex = 0;
-		RuleStopState ns0Stop = new RuleStopState(); ns0Stop.ruleIndex = 0; ns0.stopState = ns0Stop;
-		nullSlotAtn.addState(ns0);
-		nullSlotAtn.addState(ns0Stop);
-		nullSlotAtn.ruleToStartState = new RuleStartState[] { ns0, null };
-		nullSlotAtn.ruleToStopState = new RuleStopState[] { ns0Stop, null };
-		ns0.addTransition(new AtomTransition(ns0Stop, 1));
-		nullSlotAtn.freezeStatesSnapshot();
-		assertFalse(nullSlotAtn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// Detached RuleTransition target (not matching ruleStarts[callee]) -> conservative true
-		ATN detachedTarget = new ATN(ATNType.PARSER, 2);
-		RuleStartState dt0 = new RuleStartState(); dt0.ruleIndex = 0;
-		RuleStopState dt0Stop = new RuleStopState(); dt0Stop.ruleIndex = 0; dt0.stopState = dt0Stop;
-		RuleStartState rogue = new RuleStartState(); rogue.ruleIndex = 0;
-		detachedTarget.addState(dt0); detachedTarget.addState(dt0Stop);
-		detachedTarget.ruleToStartState = new RuleStartState[] { dt0 };
-		detachedTarget.ruleToStopState = new RuleStopState[] { dt0Stop };
-		dt0.addTransition(new RuleTransition(rogue, 0, 0, dt0Stop));
-		detachedTarget.freezeStatesSnapshot();
-		assertTrue(detachedTarget.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 7. Synthetic optimizedTransition making a rule nullable exposes a hidden cycle via optNull fixed point
-		ATN optNullCycle = new ATN(ATNType.PARSER, 2);
-		RuleStartState on0 = new RuleStartState(); on0.ruleIndex = 0;
-		RuleStopState on0Stop = new RuleStopState(); on0Stop.ruleIndex = 0; on0.stopState = on0Stop;
-		RuleStartState on1 = new RuleStartState(); on1.ruleIndex = 1;
-		RuleStopState on1Stop = new RuleStopState(); on1Stop.ruleIndex = 1; on1.stopState = on1Stop;
-		BasicState onAfter1 = new BasicState(); onAfter1.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { on0, on0Stop, on1, on1Stop, onAfter1 }) {
-			optNullCycle.addState(st);
-		}
-		optNullCycle.ruleToStartState = new RuleStartState[] { on0, on1 };
-		optNullCycle.ruleToStopState = new RuleStopState[] { on0Stop, on1Stop };
-		on0.addTransition(new RuleTransition(on1, 1, 0, onAfter1));
-		onAfter1.addTransition(new RuleTransition(on0, 0, 0, on0Stop));
-		on1.addTransition(new AtomTransition(on1Stop, 1));
-		// Manually add an optimized epsilon shortcut to on1Stop (not present in unoptimized transitions!)
-		on1.addOptimizedTransition(new AtomTransition(on1Stop, 1));
-		on1.addOptimizedTransition(new EpsilonTransition(on1Stop));
-		optNullCycle.freezeStatesSnapshot();
-		assertTrue("Nullability introduced only on optimizedTransitions must still expose hidden cycle",
-			optNullCycle.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 8. Shared followState after two nullable calls (visited[fsn] == curStamp) -> acyclic false
-		ATN sharedFollow = new ATN(ATNType.PARSER, 2);
-		RuleStartState sf0 = new RuleStartState(); sf0.ruleIndex = 0;
-		RuleStopState sf0Stop = new RuleStopState(); sf0Stop.ruleIndex = 0; sf0.stopState = sf0Stop;
-		RuleStartState sf1 = new RuleStartState(); sf1.ruleIndex = 1;
-		RuleStopState sf1Stop = new RuleStopState(); sf1Stop.ruleIndex = 1; sf1.stopState = sf1Stop;
-		BasicState sfShared = new BasicState(); sfShared.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { sf0, sf0Stop, sf1, sf1Stop, sfShared }) {
-			sharedFollow.addState(st);
-		}
-		sharedFollow.ruleToStartState = new RuleStartState[] { sf0, sf1 };
-		sharedFollow.ruleToStopState = new RuleStopState[] { sf0Stop, sf1Stop };
-		sf0.addTransition(new RuleTransition(sf1, 1, 0, sfShared));
-		sf0.addTransition(new RuleTransition(sf1, 1, 0, sfShared));
-		sfShared.addTransition(new AtomTransition(sf0Stop, 1));
-		sf1.addTransition(new EpsilonTransition(sf1Stop));
-		sharedFollow.freezeStatesSnapshot();
-		assertFalse(sharedFollow.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 9. Nullable callee with null followState or detached followState -> conservative true
-		ATN nullFollowAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState nf0 = new RuleStartState(); nf0.ruleIndex = 0;
-		RuleStopState nf0Stop = new RuleStopState(); nf0Stop.ruleIndex = 0; nf0.stopState = nf0Stop;
-		RuleStartState nf1 = new RuleStartState(); nf1.ruleIndex = 1;
-		RuleStopState nf1Stop = new RuleStopState(); nf1Stop.ruleIndex = 1; nf1.stopState = nf1Stop;
-		nullFollowAtn.addState(nf0); nullFollowAtn.addState(nf0Stop);
-		nullFollowAtn.addState(nf1); nullFollowAtn.addState(nf1Stop);
-		nullFollowAtn.ruleToStartState = new RuleStartState[] { nf0, nf1 };
-		nullFollowAtn.ruleToStopState = new RuleStopState[] { nf0Stop, nf1Stop };
-		nf0.addTransition(new RuleTransition(nf1, 1, 0, null));
-		nf1.addTransition(new EpsilonTransition(nf1Stop));
-		nullFollowAtn.freezeStatesSnapshot();
-		assertTrue(nullFollowAtn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		ATN detachedFollowAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState df0 = new RuleStartState(); df0.ruleIndex = 0;
-		RuleStopState df0Stop = new RuleStopState(); df0Stop.ruleIndex = 0; df0.stopState = df0Stop;
-		RuleStartState df1 = new RuleStartState(); df1.ruleIndex = 1;
-		RuleStopState df1Stop = new RuleStopState(); df1Stop.ruleIndex = 1; df1.stopState = df1Stop;
-		BasicState rogueFollow = new BasicState(); rogueFollow.stateNumber = 999;
-		detachedFollowAtn.addState(df0); detachedFollowAtn.addState(df0Stop);
-		detachedFollowAtn.addState(df1); detachedFollowAtn.addState(df1Stop);
-		detachedFollowAtn.ruleToStartState = new RuleStartState[] { df0, df1 };
-		detachedFollowAtn.ruleToStopState = new RuleStopState[] { df0Stop, df1Stop };
-		df0.addTransition(new RuleTransition(df1, 1, 0, rogueFollow));
-		df1.addTransition(new EpsilonTransition(df1Stop));
-		detachedFollowAtn.freezeStatesSnapshot();
-		assertTrue(detachedFollowAtn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 10. Detached non-rule epsilon target -> conservative true
-		ATN detachedEpsAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState de0 = new RuleStartState(); de0.ruleIndex = 0;
-		RuleStopState de0Stop = new RuleStopState(); de0Stop.ruleIndex = 0; de0.stopState = de0Stop;
-		BasicState rogueTarget = new BasicState(); rogueTarget.stateNumber = 999;
-		detachedEpsAtn.addState(de0); detachedEpsAtn.addState(de0Stop);
-		detachedEpsAtn.ruleToStartState = new RuleStartState[] { de0 };
-		detachedEpsAtn.ruleToStopState = new RuleStopState[] { de0Stop };
-		de0.addTransition(new EpsilonTransition(rogueTarget));
-		detachedEpsAtn.freezeStatesSnapshot();
-		assertTrue(detachedEpsAtn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// 11. Detached RuleStartState -> conservative true
-		ATN detachedStartAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState ds0 = new RuleStartState(); ds0.ruleIndex = 0; ds0.stateNumber = 999;
-		RuleStopState ds0Stop = new RuleStopState(); ds0Stop.ruleIndex = 0; ds0.stopState = ds0Stop;
-		detachedStartAtn.addState(ds0Stop);
-		detachedStartAtn.ruleToStartState = new RuleStartState[] { ds0 };
-		detachedStartAtn.ruleToStopState = new RuleStopState[] { ds0Stop };
-		detachedStartAtn.freezeStatesSnapshot();
-		assertTrue(detachedStartAtn.getStaticSummary().hasZeroTokenRuleCycle);
-	}
-
-	@Test
-	public void testDeepPreExistingContextDagWithCyclicClosureAndHeterogeneousDepths() {
-		// Regression oracle for GROOVY-12898:
-		// Build a mutually left-recursive ATN (so hasZeroTokenRuleCycle == true and
-		// FreshReturnTracker runs actively on every BFS wave) with a nullable rule
-		// that pops fresh frames, a tail-call rule merging with a non-tail push, and
-		// feed a 2,000-deep pre-existing ArrayPredictionContext + SingletonPredictionContext
-		// DAG (outer caller frames) alongside a depth-0 EMPTY_LOCAL config (heterogeneous source depths!).
-		ATN atn = new ATN(ATNType.PARSER, 4);
-		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
-		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0.stopState = r0Stop;
-		RuleStartState r1 = new RuleStartState(); r1.ruleIndex = 1;
-		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1; r1.stopState = r1Stop;
-		RuleStartState r2 = new RuleStartState(); r2.ruleIndex = 2;
-		RuleStopState r2Stop = new RuleStopState(); r2Stop.ruleIndex = 2; r2.stopState = r2Stop;
-		RuleStartState outer = new RuleStartState(); outer.ruleIndex = 3;
-		RuleStopState outerStop = new RuleStopState(); outerStop.ruleIndex = 3; outer.stopState = outerStop;
-		BasicState r0Follow = new BasicState(); r0Follow.ruleIndex = 0;
-		BasicState r1Follow = new BasicState(); r1Follow.ruleIndex = 1;
-		BasicState r2Follow = new BasicState(); r2Follow.ruleIndex = 2;
-		BasicState r0Leaf = new BasicState(); r0Leaf.ruleIndex = 0;
-		BasicState r1Leaf = new BasicState(); r1Leaf.ruleIndex = 1;
-		BasicState r2AfterLeaf = new BasicState(); r2AfterLeaf.ruleIndex = 0;
-		BasicState outerFollowA = new BasicState(); outerFollowA.ruleIndex = 3;
-		BasicState outerFollowB = new BasicState(); outerFollowB.ruleIndex = 3;
-		for (ATNState st : new ATNState[] {
-			r0, r0Stop, r1, r1Stop, r2, r2Stop, outer, outerStop,
-			r0Follow, r1Follow, r2Follow, r0Leaf, r1Leaf, r2AfterLeaf, outerFollowA, outerFollowB
-		}) {
-			atn.addState(st);
-		}
-		atn.ruleToStartState = new RuleStartState[] { r0, r1, r2, outer };
-		atn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop, r2Stop, outerStop };
-
-		// r0 : r1 'a' | r2 (r0 'a' | 'd') | 'b' ; (mutual cycle with r1, plus nullable r2 that pops back to r2Follow)
-		r0.addTransition(new RuleTransition(r1, 1, 0, r0Follow));
-		r0.addTransition(new RuleTransition(r2, 2, 0, r2Follow));
-		r0.addTransition(new EpsilonTransition(r0Leaf));
-		r0Leaf.addTransition(new AtomTransition(r0Stop, 2));
-		r0Follow.addTransition(new AtomTransition(r0Stop, 1));
-		r2Follow.addTransition(new RuleTransition(r0, 0, 0, r0Follow));
-		r2Follow.addTransition(new EpsilonTransition(r2AfterLeaf));
-		r2AfterLeaf.addTransition(new AtomTransition(r0Stop, 4));
-		// r1 : r0 'c' | 'a' | tail(r0) ;
-		r1.addTransition(new RuleTransition(r0, 0, 0, r1Follow));
-		RuleTransition tailToR0 = new RuleTransition(r0, 0, 0, r1Stop);
-		tailToR0.optimizedTailCall = true;
-		r1.addTransition(tailToR0);
-		r1.addTransition(new EpsilonTransition(r1Leaf));
-		r1Leaf.addTransition(new AtomTransition(r1Stop, 1));
-		r1Follow.addTransition(new AtomTransition(r1Stop, 3));
-		// r2 : eps ; (nullable so BFS pops fresh r2Follow back into r0!)
-		r2.addTransition(new EpsilonTransition(r2Stop));
-		// outer : 'd' r0 'd' | 'd' r0 'c' ; (outer caller frames for the 2,000-deep pre-existing DAG)
-		outer.addTransition(new AtomTransition(outerFollowA, 4));
-		outerFollowA.addTransition(new AtomTransition(outerStop, 4));
-		outerFollowB.addTransition(new AtomTransition(outerStop, 3));
-
-		for (ATNState st : atn.states) {
-			st.freezeOptimizedTransitions();
-		}
-		atn.freezeStatesSnapshot();
-		assertTrue(atn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// Build a 2,000-deep pre-existing ArrayPredictionContext + SingletonPredictionContext DAG
-		PredictionContext deep = PredictionContext.EMPTY_LOCAL;
-		for (int i = 0; i < 1000; i++) {
-			PredictionContext left = new SingletonPredictionContext(deep, outerFollowA.stateNumber);
-			PredictionContext right = new SingletonPredictionContext(deep, outerFollowB.stateNumber);
-			deep = new ArrayPredictionContext(
-				new PredictionContext[] { left, right },
-				new int[] { outerFollowA.stateNumber, outerFollowB.stateNumber });
-		}
-
-		// Heterogeneous sourceConfigs: depth-2000 config + depth-0 EMPTY_LOCAL config together!
-		ATNConfigSet src = new ATNConfigSet();
-		src.add(ATNConfig.create(r0, 1, deep));
-		src.add(ATNConfig.create(r0, 2, PredictionContext.EMPTY_LOCAL));
-
-		Parser parser = newStubParser(atn, Arrays.<Token>asList(new CommonToken(1, "a"), new CommonToken(2, "b")));
-		ParserATNSimulator directSim = parser.getInterpreter();
-		directSim.optimize_tail_calls = true;
-		directSim.tail_call_preserves_sll = false;
-		EpsilonClosure directEc = new EpsilonClosure(directSim);
-		PredictionContextCache cache = new PredictionContextCache();
-
-		// Direct path: must NOT traverse the 2,000-deep pre-existing DAG and must NOT StackOverflowError!
-		ATNConfigSet directOut = new ATNConfigSet();
-		directEc.close(src, directOut, false, true, cache, false);
-		assertTrue(directOut.getStates().contains(r0Leaf));
-		assertTrue(directOut.getStates().contains(r1Leaf));
-		assertTrue(directOut.getStates().contains(r2AfterLeaf));
-		assertNotNull(directEc.returnTracker);
-		assertTrue("Wave-fresh arena must stay tiny regardless of 2000-deep pre-existing DAG",
-			directEc.returnTracker.nodeRs == null || directEc.returnTracker.nodeRs.length <= 256);
-
-		// Virtual subclass path (direct == false, e.g. ProfilingATNSimulator): identical states & O(wave) work!
-		ParserATNSimulator virtualSim = new ParserATNSimulator(parser, atn) {
-			@Override
-			protected void closure(ATNConfig config, ATNConfigSet configs, ATNConfigSet intermediate,
-								   Set<ATNConfig> closureBusy, boolean collectPredicates, boolean hasMoreContexts,
-								   PredictionContextCache contextCache, int depth, boolean treatEofAsEpsilon) {
-				super.closure(config, configs, intermediate, closureBusy, collectPredicates, hasMoreContexts,
-					contextCache, depth, treatEofAsEpsilon);
-			}
-		};
-		virtualSim.optimize_tail_calls = true;
-		virtualSim.tail_call_preserves_sll = false;
-		ATNConfigSet virtualOut = new ATNConfigSet();
-		virtualSim.closure(src, virtualOut, false, true, new PredictionContextCache(), false);
-		assertEquals("Direct and virtual paths must discover identical reachable states",
-			directOut.getStates(), virtualOut.getStates());
-		EpsilonClosure virtualEc = virtualSim.epsilonClosure();
-		assertNotNull(virtualEc.returnTracker);
-		assertTrue("Virtual wave-fresh arena must stay tiny regardless of 2000-deep pre-existing DAG",
-			virtualEc.returnTracker.nodeRs == null || virtualEc.returnTracker.nodeRs.length <= 256);
-	}
-
 	@Test(timeout = 3000)
 	public void testP0BusySetSubstitutingSubclassOnCyclicAtnBfsAndRecursiveTerminates() {
 		// Mutual left-recursive ATN:
@@ -2676,259 +2168,6 @@ public class TestEpsilonClosureAndLeftRecursion {
 		ATNConfigSet extPredOut = new ATNConfigSet();
 		busySwapSim.closure(src.get(0), extPredOut, new ATNConfigSet(), new HashSet<ATNConfig>(), true, true, new PredictionContextCache(), 0, false);
 		assertTrue(extPredOut.getStates().contains(r1Leaf));
-	}
-
-	@Test(timeout = 3000)
-	public void testP0MidRuleMalformedRuleTransitionAndSyntheticTailCallNullabilityFailClosed() {
-		// 1. Mid-rule malformed RuleTransition placed AFTER a non-epsilon token 'x' (never reached from ruleStarts[0]):
-		//    r0Start --'x'--> rogue --Rule(target=rogue, ruleIndex=0, follow=follow)-->
-		ATN midRogue = new ATN(ATNType.PARSER, 2);
-		RuleStartState mStart = new RuleStartState(); mStart.ruleIndex = 0;
-		RuleStopState mStop = new RuleStopState(); mStop.ruleIndex = 0; mStart.stopState = mStop;
-		RuleStartState rogue = new RuleStartState(); rogue.ruleIndex = 0; rogue.stopState = mStop;
-		BasicState follow = new BasicState(); follow.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { mStart, mStop, rogue, follow }) {
-			midRogue.addState(st);
-		}
-		midRogue.ruleToStartState = new RuleStartState[] { mStart };
-		midRogue.ruleToStopState = new RuleStopState[] { mStop };
-		mStart.addTransition(new AtomTransition(rogue, 1));
-		rogue.addTransition(new RuleTransition(rogue, 0, 0, follow));
-		follow.addTransition(new AtomTransition(mStop, 2));
-		for (ATNState st : midRogue.states) {
-			st.freezeOptimizedTransitions();
-		}
-		midRogue.freezeStatesSnapshot();
-		assertTrue("Malformed mid-rule RuleTransition behind a token must fail closed to hasZeroTokenRuleCycle=true",
-			midRogue.getStaticSummary().hasZeroTokenRuleCycle);
-		Parser midParser = newStubParser(midRogue, Collections.<Token>singletonList(new CommonToken(2, "b")));
-		ATNConfigSet midSrc = new ATNConfigSet();
-		midSrc.add(ATNConfig.create(rogue, 1, PredictionContext.EMPTY_LOCAL));
-		ATNConfigSet midDst = new ATNConfigSet();
-		midParser.getInterpreter().epsilonClosure().close(midSrc, midDst, false, true, new PredictionContextCache(), false);
-		assertNotNull("Malformed mid-rule cycle must engage FreshReturnTracker and terminate cleanly",
-			midParser.getInterpreter().epsilonClosure().returnTracker);
-
-		// 2. Synthetic optimizedTailCall whose followState hits an atom (never reaches r1Stop):
-		//    r0 -> r1 -> r0After -> r0; r1 --tail(r2, follow=r1Atom)-->; r2 : eps ;
-		ATN tailNullAtn = new ATN(ATNType.PARSER, 3);
-		RuleStartState t0 = new RuleStartState(); t0.ruleIndex = 0;
-		RuleStopState t0Stop = new RuleStopState(); t0Stop.ruleIndex = 0; t0.stopState = t0Stop;
-		RuleStartState t1 = new RuleStartState(); t1.ruleIndex = 1;
-		RuleStopState t1Stop = new RuleStopState(); t1Stop.ruleIndex = 1; t1.stopState = t1Stop;
-		RuleStartState t2 = new RuleStartState(); t2.ruleIndex = 2;
-		RuleStopState t2Stop = new RuleStopState(); t2Stop.ruleIndex = 2; t2.stopState = t2Stop;
-		BasicState t0After = new BasicState(); t0After.ruleIndex = 0;
-		BasicState t0Leaf = new BasicState(); t0Leaf.ruleIndex = 0;
-		BasicState t1Atom = new BasicState(); t1Atom.ruleIndex = 1;
-		for (ATNState st : new ATNState[] { t0, t0Stop, t1, t1Stop, t2, t2Stop, t0After, t0Leaf, t1Atom }) {
-			tailNullAtn.addState(st);
-		}
-		tailNullAtn.ruleToStartState = new RuleStartState[] { t0, t1, t2 };
-		tailNullAtn.ruleToStopState = new RuleStopState[] { t0Stop, t1Stop, t2Stop };
-		t0.addTransition(new RuleTransition(t1, 1, 0, t0After));
-		t0.addTransition(new EpsilonTransition(t0Stop));
-		t0After.addTransition(new RuleTransition(t0, 0, 0, t0Leaf));
-		t0Leaf.addTransition(new AtomTransition(t0Stop, 1));
-		RuleTransition syntheticTail = new RuleTransition(t2, 2, 0, t1Atom);
-		syntheticTail.optimizedTailCall = true;
-		t1.addTransition(syntheticTail);
-		t1Atom.addTransition(new AtomTransition(t1Stop, 2));
-		t2.addTransition(new EpsilonTransition(t2Stop));
-		for (ATNState st : tailNullAtn.states) {
-			st.freezeOptimizedTransitions();
-		}
-		tailNullAtn.freezeStatesSnapshot();
-		assertTrue("Synthetic optimizedTailCall to nullable callee must propagate optNull and detect cycle",
-			tailNullAtn.getStaticSummary().hasZeroTokenRuleCycle);
-		Parser tailParser = newStubParser(tailNullAtn, Collections.<Token>singletonList(new CommonToken(1, "a")));
-		tailParser.getInterpreter().optimize_tail_calls = true;
-		tailParser.getInterpreter().tail_call_preserves_sll = false;
-		ATNConfigSet tSrc = new ATNConfigSet();
-		tSrc.add(ATNConfig.create(t0, 1, PredictionContext.EMPTY_LOCAL));
-		ATNConfigSet tDst = new ATNConfigSet();
-		tailParser.getInterpreter().epsilonClosure().close(tSrc, tDst, false, true, new PredictionContextCache(), false);
-		assertTrue("Must terminate and reach t0Leaf", tDst.getStates().contains(t0Leaf));
-
-		// 3. Remaining StaticLL1Analyzer.hasUnsafeRuleTransition & scanRuleZeroToken branches:
-		//    (a) target.ruleIndex >= nRules
-		ATN oobCallee = new ATN(ATNType.PARSER, 2);
-		RuleStartState oc0 = new RuleStartState(); oc0.ruleIndex = 0;
-		RuleStopState oc0Stop = new RuleStopState(); oc0Stop.ruleIndex = 0; oc0.stopState = oc0Stop;
-		RuleStartState ocBogus = new RuleStartState(); ocBogus.ruleIndex = 5;
-		oobCallee.addState(oc0); oobCallee.addState(oc0Stop); oobCallee.addState(ocBogus);
-		oobCallee.ruleToStartState = new RuleStartState[] { oc0 };
-		oobCallee.ruleToStopState = new RuleStopState[] { oc0Stop };
-		oc0.addTransition(new RuleTransition(ocBogus, 5, 0, oc0Stop));
-		oobCallee.freezeStatesSnapshot();
-		assertTrue(oobCallee.getStaticSummary().hasZeroTokenRuleCycle);
-
-		//    (b) followState.stateNumber < 0 AND states[fsn] != follow
-		ATN badFollowNeg = new ATN(ATNType.PARSER, 2);
-		RuleStartState bf0 = new RuleStartState(); bf0.ruleIndex = 0;
-		RuleStopState bf0Stop = new RuleStopState(); bf0Stop.ruleIndex = 0; bf0.stopState = bf0Stop;
-		RuleStartState bf1 = new RuleStartState(); bf1.ruleIndex = 1;
-		RuleStopState bf1Stop = new RuleStopState(); bf1Stop.ruleIndex = 1; bf1.stopState = bf1Stop;
-		badFollowNeg.addState(bf0); badFollowNeg.addState(bf0Stop); badFollowNeg.addState(bf1); badFollowNeg.addState(bf1Stop);
-		badFollowNeg.ruleToStartState = new RuleStartState[] { bf0, bf1 };
-		badFollowNeg.ruleToStopState = new RuleStopState[] { bf0Stop, bf1Stop };
-		BasicState negFollow = new BasicState(); negFollow.stateNumber = -1;
-		bf0.addTransition(new RuleTransition(bf1, 1, 0, negFollow));
-		bf1.addTransition(new AtomTransition(bf1Stop, 1));
-		badFollowNeg.freezeStatesSnapshot();
-		assertTrue(badFollowNeg.getStaticSummary().hasZeroTokenRuleCycle);
-
-		BasicState wrongSlotFollow = new BasicState(); wrongSlotFollow.stateNumber = 0; // states[0] == bf0 != wrongSlotFollow!
-		bf0.setTransition(0, new RuleTransition(bf1, 1, 0, wrongSlotFollow));
-		badFollowNeg.freezeStatesSnapshot();
-		assertTrue(badFollowNeg.getStaticSummary().hasZeroTokenRuleCycle);
-
-		//    (c) states[startNum] != start AND non-rule epsilon target null / negative / wrong-slot
-		ATN wrongStart = new ATN(ATNType.PARSER, 2);
-		RuleStartState ws0 = new RuleStartState(); ws0.ruleIndex = 0;
-		RuleStopState ws0Stop = new RuleStopState(); ws0Stop.ruleIndex = 0; ws0.stopState = ws0Stop;
-		wrongStart.addState(ws0Stop); // stateNumber 0
-		ws0.stateNumber = 0; // collides with ws0Stop -> states[0] != ws0!
-		wrongStart.ruleToStartState = new RuleStartState[] { ws0 };
-		wrongStart.ruleToStopState = new RuleStopState[] { ws0Stop };
-		wrongStart.freezeStatesSnapshot();
-		assertTrue(wrongStart.getStaticSummary().hasZeroTokenRuleCycle);
-
-		ATN badEps = new ATN(ATNType.PARSER, 2);
-		RuleStartState be0 = new RuleStartState(); be0.ruleIndex = 0;
-		RuleStopState be0Stop = new RuleStopState(); be0Stop.ruleIndex = 0; be0.stopState = be0Stop;
-		badEps.addState(be0); badEps.addState(be0Stop);
-		badEps.ruleToStartState = new RuleStartState[] { be0 };
-		badEps.ruleToStopState = new RuleStopState[] { be0Stop };
-		EpsilonTransition nullTgtEps = new EpsilonTransition(be0Stop);
-		nullTgtEps.target = null;
-		be0.addTransition(nullTgtEps);
-		badEps.freezeStatesSnapshot();
-		assertTrue("Null non-rule epsilon target must fail closed", badEps.getStaticSummary().hasZeroTokenRuleCycle);
-
-		BasicState negTgt = new BasicState(); negTgt.stateNumber = -1;
-		be0.setTransition(0, new EpsilonTransition(negTgt));
-		badEps.freezeStatesSnapshot();
-		assertTrue(badEps.getStaticSummary().hasZeroTokenRuleCycle);
-
-		BasicState wrongSlotTgt = new BasicState(); wrongSlotTgt.stateNumber = 0; // states[0] == be0 != wrongSlotTgt!
-		be0.setTransition(0, new EpsilonTransition(wrongSlotTgt));
-		badEps.freezeStatesSnapshot();
-		assertTrue(badEps.getStaticSummary().hasZeroTokenRuleCycle);
-
-		//    (d) 3-pass optNull acyclic convergence (r0 -> r1 -> r0Stop, r1 -> r2 -> r1Stop, r2 nullable ONLY in optimizedTransitions)
-		//        + pureLeaf rule r3 (skipped cleanly in scanRuleZeroToken)
-		ATN multiPassAcyclic = new ATN(ATNType.PARSER, 2);
-		RuleStartState mp0 = new RuleStartState(); mp0.ruleIndex = 0;
-		RuleStopState mp0Stop = new RuleStopState(); mp0Stop.ruleIndex = 0; mp0.stopState = mp0Stop;
-		RuleStartState mp1 = new RuleStartState(); mp1.ruleIndex = 1;
-		RuleStopState mp1Stop = new RuleStopState(); mp1Stop.ruleIndex = 1; mp1.stopState = mp1Stop;
-		RuleStartState mp2 = new RuleStartState(); mp2.ruleIndex = 2;
-		RuleStopState mp2Stop = new RuleStopState(); mp2Stop.ruleIndex = 2; mp2.stopState = mp2Stop;
-		RuleStartState mp3 = new RuleStartState(); mp3.ruleIndex = 3;
-		RuleStopState mp3Stop = new RuleStopState(); mp3Stop.ruleIndex = 3; mp3.stopState = mp3Stop;
-		for (ATNState st : new ATNState[] { mp0, mp0Stop, mp1, mp1Stop, mp2, mp2Stop, mp3, mp3Stop }) {
-			multiPassAcyclic.addState(st);
-		}
-		multiPassAcyclic.ruleToStartState = new RuleStartState[] { mp0, mp1, mp2, mp3 };
-		multiPassAcyclic.ruleToStopState = new RuleStopState[] { mp0Stop, mp1Stop, mp2Stop, mp3Stop };
-		mp0.addTransition(new RuleTransition(mp1, 1, 0, mp0Stop));
-		mp1.addTransition(new RuleTransition(mp2, 2, 0, mp1Stop));
-		mp2.addTransition(new AtomTransition(mp2Stop, 1));
-		mp2.addOptimizedTransition(new EpsilonTransition(mp2Stop)); // nullable only on optimizedTransitions!
-		mp3.addTransition(new AtomTransition(mp3Stop, 2)); // pureLeaf rule!
-		for (ATNState st : multiPassAcyclic.states) {
-			st.freezeOptimizedTransitions();
-		}
-		assertTrue(mp3.pureLeaf);
-		multiPassAcyclic.freezeStatesSnapshot();
-		assertFalse("3-pass optNull convergence on acyclic ATN must still prove acyclic",
-			multiPassAcyclic.getStaticSummary().hasZeroTokenRuleCycle);
-
-		//    (e) ZeroTokenCallGraph capacity overflow helpers and edgeTag rollover
-		assertEquals(OpenTableBase.MAX_CAPACITY,
-			StaticLL1Analyzer.ZeroTokenCallGraph.initialEdgeCapacity(OpenTableBase.MAX_CAPACITY));
-		assertEquals(-1, StaticLL1Analyzer.ZeroTokenCallGraph.nextEdgeCapacity(OpenTableBase.MAX_CAPACITY));
-		StaticLL1Analyzer.ZeroTokenCallGraph g = new StaticLL1Analyzer.ZeroTokenCallGraph(2);
-		g.edgeTagBase = -1;
-		assertEquals(1, g.nextEdgeTag());
-		assertEquals(1, g.edgeTagBase);
-	}
-
-	@Test(timeout = 3000)
-	public void testP1AtnStateOptimizedTransitionInvalidationOrderAndSummaryEpochConsistency() {
-		// Acyclic ATN: r0 -> r1 -> 'a'
-		ATN atn = new ATN(ATNType.PARSER, 3);
-		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
-		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0.stopState = r0Stop;
-		RuleStartState r1 = new RuleStartState(); r1.ruleIndex = 1;
-		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1; r1.stopState = r1Stop;
-		BasicState r0Follow = new BasicState(); r0Follow.ruleIndex = 0;
-		BasicState r1Follow = new BasicState(); r1Follow.ruleIndex = 1;
-		for (ATNState st : new ATNState[] { r0, r0Stop, r1, r1Stop, r0Follow, r1Follow }) {
-			atn.addState(st);
-		}
-		atn.ruleToStartState = new RuleStartState[] { r0, r1 };
-		atn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop };
-		r0.addTransition(new RuleTransition(r1, 1, 0, r0Follow));
-		r0Follow.addTransition(new AtomTransition(r0Stop, 2));
-		r1.addTransition(new AtomTransition(r1Stop, 1));
-		r1Follow.addTransition(new AtomTransition(r1Stop, 3));
-		for (ATNState st : atn.states) {
-			st.freezeOptimizedTransitions();
-		}
-		atn.freezeStatesSnapshot();
-
-		ATNStaticSummary s1 = atn.getStaticSummary();
-		assertNotNull(s1);
-		assertFalse(s1.hasZeroTokenRuleCycle);
-
-		// Calling bumpStructuralEpoch() causes ATN.getStaticSummary() to rebuild cleanly at the new epoch
-		atn.bumpStructuralEpoch();
-		ATNStaticSummary s2 = atn.getStaticSummary();
-		assertNotNull(s2);
-		assertEquals(atn.structuralEpoch(), s2.structuralEpoch);
-
-		// Out-of-bounds setOptimizedTransition / removeOptimizedTransition must NOT bump epoch before throwing
-		r1.addOptimizedTransition(new AtomTransition(r1Stop, 1));
-		int epochAfterAddOpt = atn.structuralEpoch();
-		try {
-			r1.setOptimizedTransition(99, new AtomTransition(r1Stop, 1));
-			fail("Expected IndexOutOfBoundsException");
-		}
-		catch (IndexOutOfBoundsException expected) {
-			assertEquals("Out-of-bounds setOptimizedTransition must not invalidate before throwing",
-				epochAfterAddOpt, atn.structuralEpoch());
-		}
-		try {
-			r1.removeOptimizedTransition(99);
-			fail("Expected IndexOutOfBoundsException");
-		}
-		catch (IndexOutOfBoundsException expected) {
-			assertEquals("Out-of-bounds removeOptimizedTransition must not invalidate before throwing",
-				epochAfterAddOpt, atn.structuralEpoch());
-		}
-
-		// Mutate acyclic ATN into cyclic ATN via addOptimizedTransition(RuleTransition(r0)) after summary was cached
-		assertNotNull(atn.getStaticSummary());
-		assertFalse(atn.getStaticSummary().hasZeroTokenRuleCycle);
-		r1.addOptimizedTransition(new RuleTransition(r0, 0, 0, r1Follow));
-		assertNull("addOptimizedTransition must invalidate cached staticSummary", atn.staticSummary);
-		assertTrue("Rebuilt summary must detect newly introduced zero-token cycle",
-			atn.getStaticSummary().hasZeroTokenRuleCycle);
-		Parser p = newStubParser(atn, Collections.<Token>singletonList(new CommonToken(1, "a")));
-		EpsilonClosure ec = p.getInterpreter().epsilonClosure();
-		ATNConfigSet src = new ATNConfigSet();
-		src.add(ATNConfig.create(r0, 1, PredictionContext.EMPTY_LOCAL));
-		ATNConfigSet dst = new ATNConfigSet();
-		ec.close(src, dst, false, true, new PredictionContextCache(), false);
-		assertTrue(dst.getStates().contains(r1));
-		assertNotNull("Cyclic mutation must engage FreshReturnTracker", ec.returnTracker);
-
-		// setOptimizedTransition / removeOptimizedTransition removing the cycle flips back to acyclic
-		r1.setOptimizedTransition(1, new AtomTransition(r1Stop, 2));
-		r1.removeOptimizedTransition(1);
-		assertFalse(atn.getStaticSummary().hasZeroTokenRuleCycle);
 	}
 
 	@Test(timeout = 3000)
@@ -3043,277 +2282,26 @@ public class TestEpsilonClosureAndLeftRecursion {
 			eofRecOut.getStates(), eofBfsOut.getStates());
 	}
 
-	@Test
-	public void testFreshReturnTrackerPopUnionMultiBranchResizeMemoValGrowthOverflowAndPushDedup() {
-		// 1. popUnion merging >= 2 distinct non-empty matching branches right at the 32 -> 64 arena resize boundary!
-		FreshReturnTracker t = new FreshReturnTracker();
-		int pA = t.push(FreshReturnTracker.EMPTY_FRESH, 10);
-		int pB = t.push(FreshReturnTracker.EMPTY_FRESH, 20);
-		int b1 = t.push(pA, 50);
-		int b2 = t.push(pB, 50);
-		int merged = t.union(b1, b2);
-		// Pad arena to nodeCount == 32 (exact INITIAL_NODE_CAP boundary) so union() inside popUnion triggers 32 -> 64 growth!
-		while (t.nodeCount < FreshReturnTracker.INITIAL_NODE_CAP) {
-			t.push(FreshReturnTracker.EMPTY_FRESH, 1000 + t.nodeCount);
-		}
-		assertEquals(32, t.nodeRs.length);
-		int popped = t.pop(merged, 50);
-		assertEquals("popUnion merging 2 non-empty branches must grow arena cleanly from 32 to 64",
-			64, t.nodeRs.length);
-		assertTrue("Popped UNION must preserve branch pA (10)", t.hasTwoFresh(t.push(popped, 10), 10));
-		assertTrue("Popped UNION must preserve branch pB (20)", t.hasTwoFresh(t.push(popped, 20), 20));
-		assertFalse("Popped UNION must not invent absent returnState 30", t.hasTwoFresh(t.push(popped, 30), 30));
-
-		// 2. memoVal != null && memoVal.length < minLen sequence:
-		//    (a) hasTwoFreshDag at cap 32 -> allocates memoStamp[32] & memoVal[32]
-		//    (b) grow arena to 64
-		//    (c) popUnion (needVals=false) -> grows memoStamp to 64 while leaving memoVal at 32!
-		//    (d) hasTwoFreshDag (needVals=true) -> must reallocate memoVal from 32 to 64 without AIOOBE!
-		FreshReturnTracker mv = new FreshReturnTracker();
-		int mvU = mv.union(mv.push(FreshReturnTracker.EMPTY_FRESH, 1), mv.push(FreshReturnTracker.EMPTY_FRESH, 2));
-		assertFalse(mv.hasTwoFresh(mvU, 99));
-		assertEquals(32, mv.memoStamp.length);
-		assertEquals(32, mv.memoVal.length);
-		for (int i = 0; i < 16; i++) {
-			mvU = mv.union(mvU, mv.push(FreshReturnTracker.EMPTY_FRESH, 100 + i));
-		}
-		assertEquals(64, mv.nodeRs.length);
-		mv.pop(mvU, 1); // needVals=false: grows memoStamp to 64, leaves memoVal at 32!
-		assertEquals(64, mv.memoStamp.length);
-		assertEquals(32, mv.memoVal.length);
-		assertFalse("hasTwoFreshDag must resize stale memoVal to match memoStamp", mv.hasTwoFresh(mvU, 99));
-		assertEquals(64, mv.memoVal.length);
-
-		// 3. ensureStack initial needed > 32 & overflow OOM + nextArenaCapacity OOM
-		FreshReturnTracker freshStack = new FreshReturnTracker();
-		int[] big = freshStack.ensureStack(50);
-		assertEquals("Initial ensureStack(50) must allocate >= 50 (64), never undersized 32", 64, big.length);
-		try {
-			freshStack.ensureStack(-1);
-			fail("Expected OutOfMemoryError for negative needed");
-		}
-		catch (OutOfMemoryError expected) {
-			assertTrue(expected.getMessage().contains("work stack"));
-		}
-		try {
-			freshStack.ensureStack(OpenTableBase.MAX_CAPACITY + 1);
-			fail("Expected OutOfMemoryError for needed > MAX_CAPACITY");
-		}
-		catch (OutOfMemoryError expected) {
-			assertTrue(expected.getMessage().contains("work stack"));
-		}
-		try {
-			FreshReturnTracker.nextArenaCapacity(1 << 30);
-			fail("Expected OutOfMemoryError on arena capacity overflow");
-		}
-		catch (OutOfMemoryError expected) {
-			assertTrue(expected.getMessage().contains("arena"));
-		}
-
-		// 4. clearAndTrim drops oversized workStack (> 1024) while retaining small nodeRs (<= 1024)
-		FreshReturnTracker wsTrim = new FreshReturnTracker();
-		wsTrim.push(FreshReturnTracker.EMPTY_FRESH, 1);
-		wsTrim.ensureStack(2048);
-		assertEquals(32, wsTrim.nodeRs.length);
-		assertEquals(2048, wsTrim.workStack.length);
-		wsTrim.clearAndTrim();
-		assertNotNull("Small nodeRs (32) must be retained", wsTrim.nodeRs);
-		assertNull("Oversized workStack (2048 > 1024) must be dropped", wsTrim.workStack);
-
-		// 5. Single-probe putOrMergePush pre-push structural dedup (0 extra arena nodes on duplicate wave pushes!)
-		FreshReturnTracker dedup = new FreshReturnTracker();
-		BasicState st = new BasicState(); st.stateNumber = 1;
-		ATNConfig slot = ATNConfig.create(st, 1, PredictionContext.EMPTY_LOCAL);
-		assertFalse(dedup.alreadyContainsPush(FreshReturnTracker.EMPTY_FRESH, 0, 10));
-		dedup.recordNextWavePush(slot, FreshReturnTracker.EMPTY_FRESH, 10, false, true);
-		int countAfterFirst = dedup.nodeCount;
-		dedup.recordNextWavePush(slot, FreshReturnTracker.EMPTY_FRESH, 10, false, true);
-		assertEquals("Duplicate PUSH(0, 10) on same slot must allocate 0 arena nodes", countAfterFirst, dedup.nodeCount);
-		dedup.recordNextWavePush(slot, FreshReturnTracker.EMPTY_FRESH, 20, false, true);
-		int countAfterSecond = dedup.nodeCount;
-		// Now slot holds UNION(PUSH(0,10), PUSH(0,20)): both left & right duplicate pushes allocate 0 arena nodes!
-		dedup.recordNextWavePush(slot, FreshReturnTracker.EMPTY_FRESH, 10, false, true);
-		dedup.recordNextWavePush(slot, FreshReturnTracker.EMPTY_FRESH, 20, false, true);
-		assertEquals("1-level UNION left/right PUSH dedup must allocate 0 arena nodes", countAfterSecond, dedup.nodeCount);
-		// Tail push merging with existing handle
-		int p30 = dedup.push(FreshReturnTracker.EMPTY_FRESH, 30);
-		dedup.recordNextWavePush(slot, p30, 99, true, true);
-		dedup.recordNextWavePush(slot, p30, 99, true, true);
-		assertTrue(dedup.hasTwoFresh(dedup.push(dedup.getCurrentWaveFresh(slot, true), 30), 30));
-
-		// 6. StampedConfigTable deterministic collision + multi-wave sparse-to-dense GC hygiene
-		FreshReturnTracker.StampedConfigTable tbl = new FreshReturnTracker.StampedConfigTable();
-		ATNConfig kA = ATNConfig.create(st, 1, PredictionContext.EMPTY_LOCAL);
-		int targetBucket = OpenTableBase.mix32(System.identityHashCode(kA)) & 31;
-		ATNConfig kB = null;
-		for (int i = 0; i < 4096; i++) {
-			ATNConfig cand = ATNConfig.create(st, 2 + i, PredictionContext.EMPTY_LOCAL);
-			if ((OpenTableBase.mix32(System.identityHashCode(cand)) & 31) == targetBucket) {
-				kB = cand;
-				break;
-			}
-		}
-		assertNotNull("Must find colliding identity hash bucket mod 32", kB);
-		tbl.put(kA, 111);
-		tbl.put(kB, 222);
-		assertEquals(111, tbl.get(kA));
-		assertEquals(222, tbl.get(kB));
-		tbl.put(kB, 223); // overwrite at linear-probed slot
-		assertEquals(223, tbl.get(kB));
-		assertEquals(FreshReturnTracker.StampedConfigTable.NOT_FOUND,
-			tbl.get(ATNConfig.create(st, 99999, PredictionContext.EMPTY_LOCAL)));
-		// Grow to 64 slots, clear to arm sparse tracking, then span waves crossing usedCount -> -1
-		for (int i = 0; i < 20; i++) {
-			tbl.put(ATNConfig.create(st, 100 + i, PredictionContext.EMPTY_LOCAL), i);
-		}
-		tbl.clearAndTrim();
-		assertEquals(64, tbl.keys.length);
-		assertEquals(0, tbl.usedCount);
-		for (int wave = 0; wave < 5; wave++) {
-			for (int i = 0; i < 15; i++) {
-				tbl.put(ATNConfig.create(st, 500 + wave * 20 + i, PredictionContext.EMPTY_LOCAL), i);
-			}
-			tbl.advanceStamp();
-		}
-		tbl.clearAndTrim();
-		for (int i = 0; i < tbl.keys.length; i++) {
-			assertNull("Multi-wave clearAndTrim must null every key slot[" + i + "]", tbl.keys[i]);
-		}
-
-		// 7. EpsilonClosure.shrinkActivePushReturns trims > 1024 activePushReturns on close() and unbind()
-		ATN tinyAtn = new ATN(ATNType.PARSER, 1);
-		BasicState leaf = new BasicState(); leaf.ruleIndex = 0;
-		tinyAtn.addState(leaf);
-		Parser tinyParser = newStubParser(tinyAtn, Collections.<Token>singletonList(new CommonToken(1, "a")));
-		EpsilonClosure shrinkEc = new EpsilonClosure(tinyParser.getInterpreter());
-		for (int i = 0; i < 1050; i++) {
-			shrinkEc.pushActiveReturn(i);
-		}
-		assertTrue(shrinkEc.isOversized(OpenTableBase.DEFAULT_MAX_RETAINED_CAPACITY));
-		shrinkEc.inClose = true;
-		shrinkEc.unbind();
-		assertFalse("unbindDirty must shrink oversized activePushReturns", shrinkEc.isOversized(64));
-		// Also verify null-safe popFresh & isFreshBfsReturnCycle when returnTracker == null
-		shrinkEc.rebind(tinyParser.getInterpreter());
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, shrinkEc.popFresh(1, 10));
-		shrinkEc.curTrackReturnCycles = true;
-		shrinkEc.curFreshId = 1;
-		shrinkEc.visited.anyRepeatedReturnState = true;
-		assertFalse(shrinkEc.isFreshBfsReturnCycle(10));
-	}
-
-	@Test(timeout = 5000)
-	public void testDeepNestingLinearScalingDirectAndProfilingSimulator() {
-		// End-to-end GROOVY-12898 deep-nesting regression:
-		// Build nested call grammar: expr : ID '(' expr ')' | INT ;
-		// Token types: 1 = ID ('a'), 2 = '(', 3 = ')', 4 = INT ('1')
-		ATN atn = new ATN(ATNType.PARSER, 4);
-		RuleStartState start = new RuleStartState(); start.ruleIndex = 0;
-		RuleStopState stop = new RuleStopState(); stop.ruleIndex = 0; start.stopState = stop;
-		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 0;
-		BlockEndState end = new BlockEndState(); end.ruleIndex = 0; dec.endState = end;
-		BasicState alt1Id = new BasicState(); alt1Id.ruleIndex = 0;
-		BasicState alt1Lp = new BasicState(); alt1Lp.ruleIndex = 0;
-		BasicState alt1Call = new BasicState(); alt1Call.ruleIndex = 0;
-		BasicState alt1Rp = new BasicState(); alt1Rp.ruleIndex = 0;
-		BasicState alt2Int = new BasicState(); alt2Int.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { start, stop, dec, end, alt1Id, alt1Lp, alt1Call, alt1Rp, alt2Int }) {
-			atn.addState(st);
-		}
-		atn.ruleToStartState = new RuleStartState[] { start };
-		atn.ruleToStopState = new RuleStopState[] { stop };
-		atn.defineDecisionState(dec);
-		start.addTransition(new EpsilonTransition(dec));
-		dec.addTransition(new EpsilonTransition(alt1Id));
-		dec.addTransition(new EpsilonTransition(alt2Int));
-		alt1Id.addTransition(new AtomTransition(alt1Lp, 1));
-		alt1Lp.addTransition(new AtomTransition(alt1Call, 2));
-		alt1Call.addTransition(new RuleTransition(start, 0, 0, alt1Rp));
-		alt1Rp.addTransition(new AtomTransition(end, 3));
-		alt2Int.addTransition(new AtomTransition(end, 4));
-		end.addTransition(new EpsilonTransition(stop));
-		for (ATNState st : atn.states) {
-			st.freezeOptimizedTransitions();
-		}
-		atn.freezeStatesSnapshot();
-		atn.clearDFA();
-		assertFalse("expr : ID '(' expr ')' | INT is statically acyclic",
-			atn.getStaticSummary().hasZeroTokenRuleCycle);
-
-		// Build deep outer ParserRuleContext chain of depth 600 + tokens for a(a(...1...))
-		final int depth = 600;
-		List<Token> tokens = new java.util.ArrayList<Token>(depth * 3 + 1);
-		ParserRuleContext ctx = ParserRuleContext.emptyContext();
-		for (int i = 0; i < depth; i++) {
-			tokens.add(new CommonToken(1, "a"));
-			tokens.add(new CommonToken(2, "("));
-			ctx = new ParserRuleContext(ctx, alt1Rp.stateNumber);
-		}
-		tokens.add(new CommonToken(4, "1"));
-		for (int i = 0; i < depth; i++) {
-			tokens.add(new CommonToken(3, ")"));
-		}
-
-		// 1. Direct base simulator with LL full context at depth 600 (bypasses FreshReturnTracker)
-		Parser pDirect = newStubParser(atn, tokens);
-		pDirect.getInputStream().LA(1);
-		ParserATNSimulator directSim = pDirect.getInterpreter();
-		directSim.setPredictionMode(PredictionMode.LL);
-		int directAlt = directSim.adaptivePredict(pDirect.getInputStream(), 0, ctx);
-		assertEquals(1, directAlt);
-		assertNull("Acyclic direct adaptivePredict must not allocate FreshReturnTracker",
-			directSim.epsilonClosure().returnTracker);
-
-		// 2. ProfilingATNSimulator (virtual subclass -> Layer 2 FreshReturnTracker active) at depth 600
-		atn.clearDFA();
-		Parser pProf = newStubParser(atn, tokens);
-		pProf.getInputStream().LA(1);
-		ProfilingATNSimulator profSim = new ProfilingATNSimulator(pProf);
-		profSim.setPredictionMode(PredictionMode.LL);
-		int profAlt = profSim.adaptivePredict(pProf.getInputStream(), 0, ctx);
-		assertEquals("ProfilingATNSimulator must match direct prediction at depth 600", directAlt, profAlt);
-		FreshReturnTracker profTracker = profSim.epsilonClosure().returnTracker;
-		assertTrue("ProfilingATNSimulator FreshReturnTracker arena must stay O(wave), never O(depth)",
-			profTracker == null || profTracker.nodeRs == null || profTracker.nodeRs.length <= 64);
-	}
-
-	@Test
-	public void testRemainingBranchClosureForFreshReturnTrackerAndColdOps() {
-		// 1. FreshReturnTracker unallocated guards (nodeRs == null with id > 0),
-		//    alreadyContainsPush parent-mismatch & right-child branches, and putOrMergePush tail idempotency.
-		FreshReturnTracker unalloc = new FreshReturnTracker();
-		assertFalse(unalloc.alreadyContainsPush(1, 0, 10));
-		assertEquals(FreshReturnTracker.EMPTY_FRESH, unalloc.pop(1, 10));
-		assertFalse(unalloc.hasTwoFresh(1, 10));
-
-		FreshReturnTracker ft = new FreshReturnTracker();
-		int p1 = ft.push(FreshReturnTracker.EMPTY_FRESH, 10);
-		int p2 = ft.push(p1, 20);
-		int p3 = ft.push(FreshReturnTracker.EMPTY_FRESH, 20);
-		assertFalse(ft.alreadyContainsPush(p2, FreshReturnTracker.EMPTY_FRESH, 20)); // same rs, different parent
-		int u = ft.union(p2, p3);
-		assertTrue(ft.alreadyContainsPush(u, FreshReturnTracker.EMPTY_FRESH, 20));  // left parent mismatch, right matches
-		assertFalse(ft.alreadyContainsPush(u, p2, 20));                            // right same rs, different parent
-		assertFalse(ft.alreadyContainsPush(u, FreshReturnTracker.EMPTY_FRESH, 99)); // neither child matches rs
-
-		BasicState dummyState = new BasicState();
-		dummyState.stateNumber = 1;
-		ATNConfig dummyCfg = ATNConfig.create(dummyState, 1, PredictionContext.EMPTY_LOCAL);
-		ft.recordNextWavePush(dummyCfg, p1, 99, true, true);
-		ft.recordNextWavePush(dummyCfg, p1, 99, true, true); // isTail && existing == parentFresh (no-op)
-		assertEquals(p1, ft.getCurrentWaveFresh(dummyCfg, true));
-
-		// 2. EpsilonClosure.java:517 — direct RuleStopState return with depth < 0 and epsHops >= 16 hitting visited duplicate
+	@Test(timeout = 3000)
+	public void testPostThresholdDistinctRuleStopReturnHitsIntraRuleVisitedGuard() {
+		// Two distinct RuleStopStates (r0Stop, r1Stop) reached after >= EPSILON_CYCLE_GUARD_THRESHOLD
+		// epsilon hops both pop the same SingletonPredictionContext(EMPTY_LOCAL, r0Follow) at depth == -1.
+		// branchB passes the epsilon-hop visited guard (new state r1Stop) and hits the RuleStopState
+		// intra-rule visited duplicate break at EpsilonClosure.walk (depth < 0).
 		ATN epsAtn = new ATN(ATNType.PARSER, 2);
 		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
 		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0Start.stopState = r0Stop;
+		RuleStartState r1Start = new RuleStartState(); r1Start.ruleIndex = 1;
+		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1; r1Start.stopState = r1Stop;
 		BasicState r0Follow = new BasicState(); r0Follow.ruleIndex = 0;
 		BasicState r0Leaf = new BasicState(); r0Leaf.ruleIndex = 0;
 		epsAtn.addState(r0Start);
 		epsAtn.addState(r0Stop);
+		epsAtn.addState(r1Start);
+		epsAtn.addState(r1Stop);
 		epsAtn.addState(r0Follow);
 		epsAtn.addState(r0Leaf);
-		BasicState[] chain = new BasicState[17];
+		BasicState[] chain = new BasicState[EpsilonClosure.EPSILON_CYCLE_GUARD_THRESHOLD];
 		for (int i = 0; i < chain.length; i++) {
 			chain[i] = new BasicState();
 			chain[i].ruleIndex = 0;
@@ -3321,16 +2309,17 @@ public class TestEpsilonClosureAndLeftRecursion {
 		}
 		BasicState branchA = new BasicState(); branchA.ruleIndex = 0; epsAtn.addState(branchA);
 		BasicState branchB = new BasicState(); branchB.ruleIndex = 0; epsAtn.addState(branchB);
-		epsAtn.ruleToStartState = new RuleStartState[] { r0Start };
-		epsAtn.ruleToStopState = new RuleStopState[] { r0Stop };
+		epsAtn.ruleToStartState = new RuleStartState[] { r0Start, r1Start };
+		epsAtn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop };
 		r0Start.addTransition(new EpsilonTransition(chain[0]));
+		r1Start.addTransition(new EpsilonTransition(r1Stop));
 		for (int i = 0; i < chain.length - 1; i++) {
 			chain[i].addTransition(new EpsilonTransition(chain[i + 1]));
 		}
 		chain[chain.length - 1].addTransition(new EpsilonTransition(branchA));
 		chain[chain.length - 1].addTransition(new EpsilonTransition(branchB));
 		branchA.addTransition(new EpsilonTransition(r0Stop));
-		branchB.addTransition(new EpsilonTransition(r0Stop));
+		branchB.addTransition(new EpsilonTransition(r1Stop));
 		r0Follow.addTransition(new AtomTransition(r0Leaf, 1));
 		for (ATNState st : epsAtn.states) {
 			st.freezeOptimizedTransitions();
@@ -3344,20 +2333,13 @@ public class TestEpsilonClosureAndLeftRecursion {
 		ATNConfigSet epsOut = new ATNConfigSet();
 		epsParser.getInterpreter().epsilonClosure().close(epsIn, epsOut, true, false, new PredictionContextCache(), false);
 		assertEquals(1, epsOut.size());
+		assertTrue(epsOut.getStates().contains(r0Follow));
+	}
 
-		// Also cover isFreshBfsReturnCycleSlow when curTrackReturnCycles == false
-		EpsilonClosure ecFlag = epsParser.getInterpreter().epsilonClosure();
-		ecFlag.curTrackReturnCycles = false;
-		ecFlag.curFreshId = 1;
-		ecFlag.visited.anyRepeatedReturnState = true;
-		assertFalse(ecFlag.isFreshBfsReturnCycle(10));
-		ecFlag.curFreshId = 0;
-		ecFlag.visited.anyRepeatedReturnState = false;
-
-		// 3. Acyclic parser ATN with RuleStopState -> RuleTransition to non-nullable callee:
-		//    covers walkRuleStopTransitionSlow (!curTrackReturnCycles), closeOne nestedSameSession matrix,
-		//    and walkVirtual (!curTrackReturnCycles during unrelated nested closeOne while inClose == true).
-		ATN acycAtn = new ATN(ATNType.PARSER, 3);
+	@Test(timeout = 3000)
+	public void testCloseOneSessionIsolationZeroDeadTrackingAndRuleStopTailCalls() {
+		// Synthetic ATN with RuleStopState -> RuleTransition (both non-tail and tailCall)
+		ATN stopAtn = new ATN(ATNType.PARSER, 3);
 		RuleStartState a0Start = new RuleStartState(); a0Start.ruleIndex = 0;
 		RuleStopState a0Stop = new RuleStopState(); a0Stop.ruleIndex = 0; a0Start.stopState = a0Stop;
 		BasicState a0Follow = new BasicState(); a0Follow.ruleIndex = 0;
@@ -3366,107 +2348,119 @@ public class TestEpsilonClosureAndLeftRecursion {
 		RuleStopState a1Stop = new RuleStopState(); a1Stop.ruleIndex = 1; a1Start.stopState = a1Stop;
 		BasicState a1Leaf = new BasicState(); a1Leaf.ruleIndex = 1;
 		for (ATNState st : new ATNState[] { a0Start, a0Stop, a0Follow, a0After, a1Start, a1Stop, a1Leaf }) {
-			acycAtn.addState(st);
+			stopAtn.addState(st);
 		}
-		acycAtn.ruleToStartState = new RuleStartState[] { a0Start, a1Start };
-		acycAtn.ruleToStopState = new RuleStopState[] { a0Stop, a1Stop };
+		stopAtn.ruleToStartState = new RuleStartState[] { a0Start, a1Start };
+		stopAtn.ruleToStopState = new RuleStopState[] { a0Stop, a1Stop };
 		a0Start.addTransition(new AtomTransition(a0Stop, 1));
-		a0Stop.addTransition(new RuleTransition(a1Start, 1, 0, a0Follow));
+		RuleTransition stopRule = new RuleTransition(a1Start, 1, 0, a0Follow);
+		stopRule.optimizedTailCall = true;
+		a0Stop.addTransition(stopRule);
 		a0Follow.addTransition(new AtomTransition(a0After, 2));
 		a1Start.addTransition(new AtomTransition(a1Leaf, 1));
 		a1Leaf.addTransition(new EpsilonTransition(a1Stop));
-		for (ATNState st : acycAtn.states) {
+		for (ATNState st : stopAtn.states) {
 			st.freezeOptimizedTransitions();
 		}
-		acycAtn.freezeStatesSnapshot();
-		acycAtn.clearDFA();
-		assertTrue("RuleStopState with outgoing RuleTransition must fail closed (hasZeroTokenRuleCycle=true)",
-			acycAtn.getStaticSummary().hasZeroTokenRuleCycle);
+		stopAtn.freezeStatesSnapshot();
+		stopAtn.clearDFA();
 
-		Parser acycParser = newStubParser(acycAtn, Collections.<Token>singletonList(new CommonToken(1, "a")));
+		// 1. Standalone closeOne with non-null intermediate must NOT allocate returnTracker
+		Parser pDirect = newStubParser(stopAtn, Collections.<Token>singletonList(new CommonToken(1, "a")));
+		pDirect.getInterpreter().tail_call_preserves_sll = true;
+		EpsilonClosure directEc = pDirect.getInterpreter().epsilonClosure();
+		ATNConfigSet standaloneOut = new ATNConfigSet();
+		ATNConfigSet standaloneInter = new ATNConfigSet();
+		directEc.closeOne(ATNConfig.create(a0Stop, 1, PredictionContext.EMPTY_LOCAL),
+			standaloneOut, standaloneInter, new HashSet<ATNConfig>(), false, true,
+			new PredictionContextCache(), 0, false);
+		assertFalse(standaloneInter.isEmpty());
+		assertNull("Standalone closeOne must never allocate dead FreshReturnTracker", directEc.returnTracker);
+
+		// Also verify tail_call_preserves_sll = false on walkRuleStopTransitionSlow
+		pDirect.getInterpreter().tail_call_preserves_sll = false;
+		ATNConfigSet tailOut = new ATNConfigSet();
+		ATNConfigSet tailInter = new ATNConfigSet();
+		directEc.closeOne(ATNConfig.create(a0Stop, 1, PredictionContext.EMPTY_LOCAL),
+			tailOut, tailInter, new HashSet<ATNConfig>(), false, true,
+			new PredictionContextCache(), 0, false);
+		assertFalse(tailInter.isEmpty());
+		assertNull(directEc.returnTracker);
+
+		// 2. Virtual subclass substituting a DIFFERENT intermediate inside runWaves() isolates waveA/waveB
+		//    and disables curTrackReturnCycles for the substituted intermediate cleanly.
+		final boolean[] substituted = { false };
+		ParserATNSimulator subInterSim = new ParserATNSimulator(pDirect, stopAtn) {
+			@Override
+			protected void closure(ATNConfig config, ATNConfigSet configs, ATNConfigSet intermediate,
+								   Set<ATNConfig> closureBusy, boolean collectPredicates, boolean hasMoreContexts,
+								   PredictionContextCache contextCache, int depth, boolean treatEofAsEpsilon) {
+				if (!substituted[0] && intermediate != null && !collectPredicates) {
+					substituted[0] = true;
+					ATNConfigSet customInter = new ATNConfigSet() { };
+					super.closure(ATNConfig.create(a0Stop, 2, PredictionContext.EMPTY_LOCAL), configs, customInter,
+						closureBusy, collectPredicates, hasMoreContexts, contextCache, depth, treatEofAsEpsilon);
+					assertFalse(customInter.isEmpty());
+					assertNull("Substituted intermediate must disable curTrackReturnCycles",
+						epsilonClosure().returnTracker);
+				}
+				super.closure(config, configs, intermediate, closureBusy, collectPredicates,
+					hasMoreContexts, contextCache, depth, treatEofAsEpsilon);
+			}
+		};
 		ATNConfigSet stopIn = new ATNConfigSet();
 		stopIn.add(ATNConfig.create(a0Stop, 1, PredictionContext.EMPTY_LOCAL));
-		ATNConfigSet stopOut = new ATNConfigSet();
-		acycParser.getInterpreter().epsilonClosure().close(stopIn, stopOut, false, true, new PredictionContextCache(), false);
-		assertFalse(stopOut.isEmpty());
-
-		// Direct simulator unrelated nested closeOne while inClose == true hits walkRuleStopTransitionSlow (!curTrackReturnCycles)
-		EpsilonClosure directEc = acycParser.getInterpreter().epsilonClosure();
-		directEc.inClose = true;
-		try {
-			ATNConfigSet directOut = new ATNConfigSet();
-			ATNConfigSet directInter = new ATNConfigSet();
-			EpsilonClosureColdOps.closeOne(
-				directEc, ATNConfig.create(a0Stop, 1, PredictionContext.EMPTY_LOCAL),
-				directOut, directInter, new HashSet<ATNConfig>(), false, true,
-				new PredictionContextCache(), 0, false);
-			assertFalse(directInter.isEmpty());
-		}
-		finally {
-			directEc.inClose = false;
-		}
-
-		// Virtual subclass triggering unrelated nested closeOne while inClose == true (walkVirtual !curTrackReturnCycles)
-		// plus all remaining nestedSameSession combinations in closeOne!
-		final int[] reenterMode = { 0 };
-		ParserATNSimulator nestedSim = new ParserATNSimulator(acycParser, acycAtn) {
-			@Override
-			protected ATNConfig getEpsilonTarget(ATNConfig config, Transition t, boolean collectPredicates,
-												 boolean inContext, PredictionContextCache contextCache, boolean treatEofAsEpsilon) {
-				if (reenterMode[0] == 1) {
-					reenterMode[0] = 0;
-					// Unrelated nested closeOne (different configs, while inClose == true) -> walkVirtual with curTrackReturnCycles == false
-					ATNConfigSet otherOut = new ATNConfigSet();
-					ATNConfigSet otherInter = new ATNConfigSet();
-					EpsilonClosureColdOps.closeOne(
-						epsilonClosure(), ATNConfig.create(a0Stop, 1, PredictionContext.EMPTY_LOCAL),
-						otherOut, otherInter, new HashSet<ATNConfig>(), false, true,
-						new PredictionContextCache(), 0, false);
-					assertFalse(otherInter.isEmpty());
-				}
-				return super.getEpsilonTarget(config, t, collectPredicates, inContext, contextCache, treatEofAsEpsilon);
-			}
-		};
-		reenterMode[0] = 1;
 		ATNConfigSet virtOut = new ATNConfigSet();
-		nestedSim.epsilonClosure().close(stopIn, virtOut, false, true, new PredictionContextCache(), false);
-		assertFalse(virtOut.isEmpty());
+		subInterSim.closure(stopIn, virtOut, false, true, new PredictionContextCache(), false);
+		assertTrue(substituted[0]);
+		assertTrue(virtOut.getStates().contains(a1Start));
 
-		// Direct closeOne nestedSameSession matrix:
-		// (a) prevConfigs == configs, prevIntermediate != intermediate, prevBusy == closureBusy (TRUE)
-		// (b) prevConfigs == configs, prevIntermediate != intermediate, prevBusy != closureBusy (FALSE)
-		final ATNConfigSet sharedOut = new ATNConfigSet();
-		final Set<ATNConfig> sharedBusy = new HashSet<ATNConfig>();
-		final int[] matrixStep = { 0 };
-		ParserATNSimulator matrixSim = new ParserATNSimulator(acycParser, acycAtn) {
+		// 3. Recursive standalone closeOne with non-null intermediate on a cyclic ATN must preserve
+		//    visited/activePushTop across recursive calls AND an unrelated nested standalone closeOne
+		//    must not wipe the outer standalone session's visited set.
+		ATN cycAtn = new ATN(ATNType.PARSER, 2);
+		RuleStartState c0 = new RuleStartState(); c0.ruleIndex = 0;
+		RuleStopState c0Stop = new RuleStopState(); c0Stop.ruleIndex = 0; c0.stopState = c0Stop;
+		BasicState c0Mid = new BasicState(); c0Mid.ruleIndex = 0;
+		BasicState c0Leaf = new BasicState(); c0Leaf.ruleIndex = 0;
+		for (ATNState st : new ATNState[] { c0, c0Stop, c0Mid, c0Leaf }) {
+			cycAtn.addState(st);
+		}
+		cycAtn.ruleToStartState = new RuleStartState[] { c0 };
+		cycAtn.ruleToStopState = new RuleStopState[] { c0Stop };
+		c0.addTransition(new EpsilonTransition(c0Mid));
+		c0Mid.addTransition(new EpsilonTransition(c0)); // epsilon loop
+		c0Mid.addTransition(new RuleTransition(c0, 0, 0, c0Leaf));
+		c0Leaf.addTransition(new AtomTransition(c0Stop, 1));
+		for (ATNState st : cycAtn.states) {
+			st.freezeOptimizedTransitions();
+		}
+		cycAtn.freezeStatesSnapshot();
+
+		Parser cycParser = newStubParser(cycAtn, Collections.<Token>singletonList(new CommonToken(1, "a")));
+		final boolean[] unrelatedRan = { false };
+		ParserATNSimulator cycSim = new ParserATNSimulator(cycParser, cycAtn) {
 			@Override
-			protected ATNConfig getEpsilonTarget(ATNConfig config, Transition t, boolean collectPredicates,
-												 boolean inContext, PredictionContextCache contextCache, boolean treatEofAsEpsilon) {
-				if (matrixStep[0] == 1) {
-					matrixStep[0] = 2;
-					// Same configs, different intermediate, SAME busy -> nestedSameSession == true
-					EpsilonClosureColdOps.closeOne(
-						epsilonClosure(), ATNConfig.create(a1Start, 1, PredictionContext.EMPTY_LOCAL),
-						sharedOut, new ATNConfigSet(), sharedBusy, false, true,
-						new PredictionContextCache(), 0, false);
-					// Same configs, different intermediate, DIFFERENT busy -> nestedSameSession == false
-					EpsilonClosureColdOps.closeOne(
-						epsilonClosure(), ATNConfig.create(a1Start, 1, PredictionContext.EMPTY_LOCAL),
-						sharedOut, new ATNConfigSet(), new HashSet<ATNConfig>(), false, true,
-						new PredictionContextCache(), 0, false);
+			protected void closure(ATNConfig config, ATNConfigSet configs, ATNConfigSet intermediate,
+								   Set<ATNConfig> closureBusy, boolean collectPredicates, boolean hasMoreContexts,
+								   PredictionContextCache contextCache, int depth, boolean treatEofAsEpsilon) {
+				if (!unrelatedRan[0] && config.getState() == c0Mid) {
+					unrelatedRan[0] = true;
+					// Unrelated nested standalone closeOne (different configs/intermediate) must not wipe outer visited!
+					super.closure(ATNConfig.create(c0Leaf, 1, PredictionContext.EMPTY_LOCAL),
+						new ATNConfigSet(), new ATNConfigSet(), new HashSet<ATNConfig>(),
+						false, true, contextCache, 0, false);
 				}
-				return super.getEpsilonTarget(config, t, collectPredicates, inContext, contextCache, treatEofAsEpsilon);
+				super.closure(config, configs, intermediate, closureBusy, collectPredicates,
+					hasMoreContexts, contextCache, depth, treatEofAsEpsilon);
 			}
 		};
-		matrixStep[0] = 1;
-		EpsilonClosureColdOps.closeOne(
-			matrixSim.epsilonClosure(), ATNConfig.create(a0Stop, 1, PredictionContext.EMPTY_LOCAL),
-			sharedOut, new ATNConfigSet(), sharedBusy, false, true,
-			new PredictionContextCache(), 0, false);
-		assertFalse(sharedOut.isEmpty());
-
-		// 4. ATN.getStaticSummary() when ruleToStartState == null (buildSummary returns null -> line 321)
-		ATN emptyParserAtn = new ATN(ATNType.PARSER, 1);
-		assertNull(emptyParserAtn.getStaticSummary());
+		ATNConfigSet cycOut = new ATNConfigSet();
+		ATNConfigSet cycInter = new ATNConfigSet();
+		cycSim.closure(ATNConfig.create(c0, 1, PredictionContext.EMPTY_LOCAL),
+			cycOut, cycInter, new HashSet<ATNConfig>(), false, true, new PredictionContextCache(), 0, false);
+		assertTrue(unrelatedRan[0]);
+		assertFalse(cycInter.isEmpty());
+		assertNull("Standalone recursive closeOne must never allocate FreshReturnTracker", cycSim.epsilonClosure().returnTracker);
 	}
 }

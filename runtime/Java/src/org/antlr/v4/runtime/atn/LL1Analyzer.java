@@ -98,9 +98,60 @@ public class LL1Analyzer {
 
 	/** Lazily cached {@code [Token.MIN_USER_TOKEN_TYPE..atn.maxTokenType]} set for {@link NotSetTransition} complements. */
 	@Nullable
-	private IntervalSet allTokens;
+	private volatile IntervalSet allTokens;
 
-	public LL1Analyzer(@NotNull ATN atn) { this.atn = atn; }
+	/** Non-null only for thread-confined instances created via {@link #createSingleThreaded(ATN)}. */
+	@Nullable
+	private final Thread scratchOwner;
+	@Nullable
+	private OpenAddressedHashSet<ATNConfig> scratchLookBusy;
+	@Nullable
+	private BitSet scratchCalledRuleStack;
+	private boolean scratchInUse;
+
+	public LL1Analyzer(@NotNull ATN atn) {
+		this(atn, null);
+	}
+
+	LL1Analyzer(@NotNull ATN atn, @Nullable Thread scratchOwner) {
+		this.atn = atn;
+		this.scratchOwner = scratchOwner;
+	}
+
+	/**
+	 * Creates an {@link LL1Analyzer} that pools its internal closure scratch
+	 * buffers on the creating thread to eliminate per-call allocations during
+	 * repeated static analyses. Calls made re-entrantly or from another thread
+	 * automatically fall back to fresh local scratch structures.
+	 *
+	 * @param atn the ATN to analyze
+	 * @return a thread-confined scratch-pooling analyzer
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public static LL1Analyzer createSingleThreaded(@NotNull ATN atn) {
+		return new LL1Analyzer(atn, Thread.currentThread());
+	}
+
+	private boolean tryAcquireScratch() {
+		if (scratchOwner != null && scratchOwner == Thread.currentThread() && !scratchInUse) {
+			if (scratchLookBusy == null) {
+				scratchLookBusy = new OpenAddressedHashSet<>(16);
+			}
+			if (scratchCalledRuleStack == null) {
+				scratchCalledRuleStack = new BitSet();
+			}
+			scratchInUse = true;
+			return true;
+		}
+		return false;
+	}
+
+	private void releaseScratch() {
+		scratchLookBusy.clear();
+		scratchCalledRuleStack.clear();
+		scratchInUse = false;
+	}
 
 	/**
 	 * Calculates the SLL(1) expected lookahead set for each outgoing transition
@@ -121,19 +172,27 @@ public class LL1Analyzer {
 
 		int nAlts = s.getNumberOfTransitions();
 		IntervalSet[] look = new IntervalSet[nAlts];
-		OpenAddressedHashSet<ATNConfig> lookBusy = new OpenAddressedHashSet<>(16);
-		BitSet calledRuleStack = new BitSet();
-		for (int alt = 0; alt < nAlts; alt++) {
-			look[alt] = new IntervalSet();
-			lookBusy.clear();
-			calledRuleStack.clear();
-			boolean seeThruPreds = false; // fail to get lookahead upon pred
-			_LOOK(s.transition(alt).target, null, PredictionContext.EMPTY_LOCAL,
-				  look[alt], lookBusy, calledRuleStack, seeThruPreds, false);
-			// Wipe out lookahead for this alternative if we found nothing
-			// or we had a predicate when we !seeThruPreds
-			if ( look[alt].size()==0 || look[alt].contains(HIT_PRED) ) {
-				look[alt] = null;
+		boolean pooled = tryAcquireScratch();
+		OpenAddressedHashSet<ATNConfig> lookBusy = pooled ? scratchLookBusy : new OpenAddressedHashSet<>(16);
+		BitSet calledRuleStack = pooled ? scratchCalledRuleStack : new BitSet();
+		try {
+			for (int alt = 0; alt < nAlts; alt++) {
+				look[alt] = new IntervalSet();
+				lookBusy.clear();
+				calledRuleStack.clear();
+				boolean seeThruPreds = false; // fail to get lookahead upon pred
+				_LOOK(s.transition(alt).target, null, PredictionContext.EMPTY_LOCAL,
+					  look[alt], lookBusy, calledRuleStack, seeThruPreds, false);
+				// Wipe out lookahead for this alternative if we found nothing
+				// or we had a predicate when we !seeThruPreds
+				if ( look[alt].size()==0 || look[alt].contains(HIT_PRED) ) {
+					look[alt] = null;
+				}
+			}
+		}
+		finally {
+			if (pooled) {
+				releaseScratch();
 			}
 		}
 		return look;
@@ -187,7 +246,17 @@ public class LL1Analyzer {
    		IntervalSet r = new IntervalSet();
 		final boolean seeThruPreds = true; // ignore preds; get all lookahead
 		final boolean addEOF = true;
-		_LOOK(s, stopState, ctx, r, new OpenAddressedHashSet<>(16), new BitSet(), seeThruPreds, addEOF);
+		boolean pooled = tryAcquireScratch();
+		OpenAddressedHashSet<ATNConfig> lookBusy = pooled ? scratchLookBusy : new OpenAddressedHashSet<>(16);
+		BitSet calledRuleStack = pooled ? scratchCalledRuleStack : new BitSet();
+		try {
+			_LOOK(s, stopState, ctx, r, lookBusy, calledRuleStack, seeThruPreds, addEOF);
+		}
+		finally {
+			if (pooled) {
+				releaseScratch();
+			}
+		}
    		return r;
    	}
 
@@ -222,14 +291,24 @@ public class LL1Analyzer {
 	{
 		Objects.requireNonNull(predicatePolicy, "predicatePolicy");
 		IntervalSet r = new IntervalSet();
-		if (!predicatePolicy.isDepthSensitive()) {
-			// Dispatch root call through legacy 8-arg _LOOK so overriding subclasses
-			// observe both root and recursive frames.
-			_LOOK(s, stopState, ctx, r, new OpenAddressedHashSet<>(16), new BitSet(),
-				predicatePolicy == PredicatePolicy.SEE_THROUGH_ALL, addEOF);
+		boolean pooled = tryAcquireScratch();
+		OpenAddressedHashSet<ATNConfig> lookBusy = pooled ? scratchLookBusy : new OpenAddressedHashSet<>(16);
+		BitSet calledRuleStack = pooled ? scratchCalledRuleStack : new BitSet();
+		try {
+			if (!predicatePolicy.isDepthSensitive()) {
+				// Dispatch root call through legacy 8-arg _LOOK so overriding subclasses
+				// observe both root and recursive frames.
+				_LOOK(s, stopState, ctx, r, lookBusy, calledRuleStack,
+					predicatePolicy == PredicatePolicy.SEE_THROUGH_ALL, addEOF);
+			}
+			else {
+				_LOOK(s, stopState, ctx, r, lookBusy, calledRuleStack, predicatePolicy, addEOF);
+			}
 		}
-		else {
-			_LOOK(s, stopState, ctx, r, new OpenAddressedHashSet<>(16), new BitSet(), predicatePolicy, addEOF);
+		finally {
+			if (pooled) {
+				releaseScratch();
+			}
 		}
 		return r;
 	}

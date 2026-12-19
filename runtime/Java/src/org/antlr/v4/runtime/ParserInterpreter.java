@@ -55,6 +55,7 @@ public class ParserInterpreter extends Parser {
 	private static final int HOOK_VISIT_STOP = 4;
 	private static final int HOOK_CREATE_CTX = 8;
 	private static final int HOOK_ENTER_REC = 16;
+	private static final int MAX_RETAINED_FAST_PARENTS = 256;
 
 	private static final ClassValue<Integer> INTERP_HOOK_FLAGS = new ClassValue<Integer>() {
 		@Override
@@ -236,10 +237,12 @@ public class ParserInterpreter extends Parser {
 			fastParentStates = new int[8];
 		}
 		else if (top == ctxs.length) {
-			int newCap = top << 1;
-			ctxs = Arrays.copyOf(ctxs, newCap);
-			fastParentCtxs = ctxs;
-			fastParentStates = Arrays.copyOf(fastParentStates, newCap);
+			int newCap = UnbufferedCharStream.growBufferLength(top, top + 1);
+			ParserRuleContext[] newCtxs = Arrays.copyOf(ctxs, newCap);
+			int[] newStates = Arrays.copyOf(fastParentStates, newCap);
+			fastParentCtxs = newCtxs;
+			fastParentStates = newStates;
+			ctxs = newCtxs;
 		}
 		ctxs[top] = ctx;
 		fastParentStates[top] = invokingState;
@@ -247,6 +250,12 @@ public class ParserInterpreter extends Parser {
 	}
 
 	private void clearFastParents() {
+		if (fastParentCtxs != null && fastParentCtxs.length > MAX_RETAINED_FAST_PARENTS) {
+			fastParentCtxs = null;
+			fastParentStates = null;
+			fastParentTop = 0;
+			return;
+		}
 		if (fastParentTop > 0) {
 			Arrays.fill(fastParentCtxs, 0, fastParentTop, null);
 			fastParentTop = 0;

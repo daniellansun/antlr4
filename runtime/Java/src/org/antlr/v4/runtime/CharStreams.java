@@ -19,6 +19,7 @@ import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 
 /** This class represents the primary interface for creating {@link CharStream}s
  *  from a variety of sources as of 4.7.  The motivation was to support
@@ -62,6 +63,43 @@ public enum CharStreams {
 	;
 
 	private static final int DEFAULT_BUFFER_SIZE = 4096;
+	private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+
+	/**
+	 * Creates a {@link CharStream} given a {@link Path} to a UTF-8 encoded file.
+	 *
+	 * @param path the path to read
+	 * @return a {@link CharStream} containing the decoded file contents
+	 * @throws IOException if an I/O error occurs reading {@code path}
+	 * @since 4.13.2.24
+	 */
+	public static CharStream fromPath(Path path) throws IOException {
+		return fromPath(path, StandardCharsets.UTF_8);
+	}
+
+	/**
+	 * Creates a {@link CharStream} given a {@link Path} and the {@link Charset}
+	 * of the bytes contained in the file (works across default and non-default
+	 * NIO {@link java.nio.file.FileSystem}s such as {@code ZipFileSystem}).
+	 *
+	 * @param path the path to read
+	 * @param charset the charset used to decode the file bytes
+	 * @return a {@link CharStream} containing the decoded file contents
+	 * @throws IOException if an I/O error occurs reading {@code path}
+	 * @since 4.13.2.24
+	 */
+	public static CharStream fromPath(Path path, Charset charset) throws IOException {
+		long size = Files.size(path);
+		try (ReadableByteChannel channel = Files.newByteChannel(path)) {
+			return fromChannel(
+				channel,
+				charset,
+				DEFAULT_BUFFER_SIZE,
+				CodingErrorAction.REPLACE,
+				path.toString(),
+				size);
+		}
+	}
 
 	/**
 	 * Creates a {@link CharStream} given a path to a UTF-8
@@ -126,6 +164,22 @@ public enum CharStreams {
 	 */
 	public static CharStream fromStream(InputStream is, Charset charset) throws IOException {
 		return fromStream(is, charset, IntStream.UNKNOWN_SOURCE_NAME, -1);
+	}
+
+	/**
+	 * Creates a {@link CharStream} given an opened {@link InputStream},
+	 * {@link Charset}, and expected input size hint (in bytes, or {@code -1} if
+	 * unknown), using {@link IntStream#UNKNOWN_SOURCE_NAME} as source name.
+	 *
+	 * @param is the input stream to read and close
+	 * @param charset the charset used to decode the bytes
+	 * @param inputSize expected byte count hint, or {@code -1} if unknown
+	 * @return a {@link CharStream} containing the decoded contents
+	 * @throws IOException if an I/O error occurs reading {@code is}
+	 * @since 4.13.2.24
+	 */
+	public static CharStream fromStream(InputStream is, Charset charset, long inputSize) throws IOException {
+		return fromStream(is, charset, IntStream.UNKNOWN_SOURCE_NAME, inputSize);
 	}
 
 	public static CharStream fromStream(InputStream is, Charset charset, String sourceName, long inputSize) throws IOException {
@@ -255,13 +309,8 @@ public enum CharStreams {
 		try {
 			ByteBuffer utf8BytesIn = ByteBuffer.allocate(bufferSize);
 			CharBuffer utf16CodeUnitsOut = CharBuffer.allocate(bufferSize);
-			if (inputSize == -1) {
-				inputSize = bufferSize;
-			} else if (inputSize > Integer.MAX_VALUE) {
-				// ByteBuffer et al don't support long sizes
-				throw new IOException(String.format("inputSize %d larger than max %d", inputSize, Integer.MAX_VALUE));
-			}
-			CodePointBuffer.Builder codePointBufferBuilder = CodePointBuffer.builder((int) inputSize);
+			int initialSize = resolveInitialSize(inputSize, bufferSize);
+			CodePointBuffer.Builder codePointBufferBuilder = CodePointBuffer.builder(initialSize);
 			CharsetDecoder decoder = charset
 					.newDecoder()
 					.onMalformedInput(decodingErrorAction)
@@ -302,5 +351,19 @@ public enum CharStreams {
 		finally {
 			channel.close();
 		}
+	}
+
+	private static int resolveInitialSize(long inputSize, int bufferSize) throws IOException {
+		if (inputSize == -1) {
+			return bufferSize;
+		}
+		if (inputSize < -1) {
+			throw new IllegalArgumentException("inputSize must be >= -1: " + inputSize);
+		}
+		if (inputSize > MAX_ARRAY_SIZE) {
+			// ByteBuffer et al don't support sizes beyond VM array limit
+			throw new IOException(String.format("inputSize %d larger than max %d", inputSize, MAX_ARRAY_SIZE));
+		}
+		return (int) inputSize;
 	}
 }

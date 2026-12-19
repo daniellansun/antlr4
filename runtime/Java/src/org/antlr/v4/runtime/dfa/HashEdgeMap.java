@@ -151,15 +151,14 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return result.put(k2, v2);
 	}
 
-	private static int normalizePowerOfTwo(int n) {
+	static int normalizePowerOfTwo(int n) {
 		if (n <= 1) {
 			return 1;
 		}
-		if ((n & (n - 1)) == 0) {
-			return n;
+		if (n > (1 << 30)) {
+			return 1 << 30;
 		}
-		int highest = Integer.highestOneBit(n);
-		return highest < (1 << 30) ? (highest << 1) : (1 << 30);
+		return 1 << -Integer.numberOfLeadingZeros(n - 1);
 	}
 
 	private static boolean isSmallRange(int minIndex, int maxIndex) {

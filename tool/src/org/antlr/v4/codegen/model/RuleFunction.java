@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -165,14 +166,6 @@ public class RuleFunction extends OutputModelObject {
 
 		ruleLabels = r.getElementLabelNames();
 		tokenLabels = r.getTokenRefs();
-		if ( r.exceptions!=null ) {
-			exceptions = new ArrayList<ExceptionClause>();
-			for (GrammarAST e : r.exceptions) {
-				ActionAST catchArg = (ActionAST)e.getChild(0);
-				ActionAST catchAction = (ActionAST)e.getChild(1);
-				exceptions.add(new ExceptionClause(factory, catchArg, catchAction));
-			}
-		}
 
 		startState = factory.getGrammar().atn.ruleToStartState[r.index];
 	}
@@ -213,8 +206,7 @@ public class RuleFunction extends OutputModelObject {
 			try {
 				unlabeledAlternatives.addAll(rule.g.getUnlabeledAlternatives(ast));
 				for (Map.Entry<String, List<Tuple2<Integer, AltAST>>> entry : rule.g.getLabeledAlternatives(ast).entrySet()) {
-					List<AltAST> list = labeledAlternatives.computeIfAbsent(entry.getKey(), k -> new ArrayList<AltAST>());
-
+					List<AltAST> list = Utils.getOrCreateList(labeledAlternatives, entry.getKey());
 					for (Tuple2<Integer, AltAST> tuple : entry.getValue()) {
 						list.add(tuple.getItem2());
 					}
@@ -249,6 +241,15 @@ public class RuleFunction extends OutputModelObject {
 	}
 
 	public void fillNamedActions(OutputModelFactory factory, Rule r) {
+		if ( r.exceptions!=null ) {
+			exceptions = new ArrayList<ExceptionClause>();
+			for (GrammarAST e : r.exceptions) {
+				ActionAST catchArg = (ActionAST)e.getChild(0);
+				ActionAST catchAction = (ActionAST)e.getChild(1);
+				exceptions.add(new ExceptionClause(factory, catchArg, catchAction));
+			}
+		}
+
 		if ( r.finallyAction!=null ) {
 			finallyAction = new Action(factory, r.finallyAction);
 		}
@@ -294,7 +295,11 @@ public class RuleFunction extends OutputModelObject {
 				}
 			}
 
-			nonOptional.removeIf(ref -> minFreq.count(ref) == 0);
+			for (Iterator<String> it = nonOptional.iterator(); it.hasNext(); ) {
+				if (minFreq.count(it.next()) == 0) {
+					it.remove();
+				}
+			}
 
 			firstAlt = false;
 		}

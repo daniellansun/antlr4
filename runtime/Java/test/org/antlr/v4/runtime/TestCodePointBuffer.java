@@ -49,19 +49,35 @@ public class TestCodePointBuffer {
 	}
 
 	@Test
-	public void roundUpToNextPowerOfTwoCoversSmallAndSaturatingInputs() throws Exception {
-		java.lang.reflect.Method roundUp = CodePointBuffer.Builder.class
-			.getDeclaredMethod("roundUpToNextPowerOfTwo", int.class);
-		roundUp.setAccessible(true);
-		assertEquals(1, ((Integer) roundUp.invoke(null, Integer.valueOf(-3))).intValue());
-		assertEquals(1, ((Integer) roundUp.invoke(null, Integer.valueOf(0))).intValue());
-		assertEquals(1, ((Integer) roundUp.invoke(null, Integer.valueOf(1))).intValue());
-		assertEquals(2, ((Integer) roundUp.invoke(null, Integer.valueOf(2))).intValue());
-		assertEquals(8, ((Integer) roundUp.invoke(null, Integer.valueOf(5))).intValue());
-		assertEquals(Integer.MAX_VALUE,
-			((Integer) roundUp.invoke(null, Integer.valueOf((1 << 30) + 1))).intValue());
-		assertEquals(Integer.MAX_VALUE,
-			((Integer) roundUp.invoke(null, Integer.valueOf(Integer.MAX_VALUE))).intValue());
+	public void computeCapacityCoversSmallGrowthClampingAndOverflow() {
+		assertEquals(16, CodePointBuffer.Builder.computeNewCapacity(0, 0, 1));
+		assertEquals(16, CodePointBuffer.Builder.computeNewCapacity(4, 4, 1));
+		assertEquals(200, CodePointBuffer.Builder.computeNewCapacity(100, 100, 1));
+		assertEquals(250, CodePointBuffer.Builder.computeNewCapacity(100, 80, 170));
+		assertEquals(1_572_864, CodePointBuffer.Builder.computeNewCapacity(1 << 20, 1 << 20, 1));
+		assertEquals(CodePointBuffer.Builder.MAX_ARRAY_SIZE,
+			CodePointBuffer.Builder.computeNewCapacity(1_600_000_000, 1_600_000_000, 100));
+		try {
+			CodePointBuffer.Builder.computeNewCapacity(
+				CodePointBuffer.Builder.MAX_ARRAY_SIZE, CodePointBuffer.Builder.MAX_ARRAY_SIZE, 1);
+			org.junit.Assert.fail("Expected OutOfMemoryError on computeNewCapacity overflow");
+		}
+		catch (OutOfMemoryError expected) {
+			assertTrue(expected.getMessage().contains("overflow"));
+		}
+
+		assertEquals(32, CodePointBuffer.Builder.computeUpgradeCapacity(10, 5, 32));
+		assertEquals(40, CodePointBuffer.Builder.computeUpgradeCapacity(10, 30, 16));
+		assertEquals(CodePointBuffer.Builder.MAX_ARRAY_SIZE,
+			CodePointBuffer.Builder.computeUpgradeCapacity(100, 100, Integer.MAX_VALUE));
+		try {
+			CodePointBuffer.Builder.computeUpgradeCapacity(CodePointBuffer.Builder.MAX_ARRAY_SIZE, 1, 16);
+			org.junit.Assert.fail("Expected OutOfMemoryError on computeUpgradeCapacity overflow");
+		}
+		catch (OutOfMemoryError expected) {
+			assertTrue(expected.getMessage().contains("overflow"));
+		}
+
 		assertNotNull(CodePointBuffer.builder(0));
 		assertNotNull(CodePointBuffer.builder(1));
 	}

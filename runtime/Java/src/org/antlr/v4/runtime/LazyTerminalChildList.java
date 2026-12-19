@@ -58,6 +58,81 @@ final class LazyTerminalChildList extends SmallChildList {
 	}
 
 	@Override
+	ParseTree getOrNull(int index) {
+		int s = sizeAndMod & SIZE_MASK;
+		if (index < 0 || index >= s) {
+			return null;
+		}
+		Object raw = rawGet(index, s);
+		if (raw instanceof ParserRuleContext) {
+			return (ParserRuleContext) raw;
+		}
+		return materializeOrResolveSlot(raw, index, s);
+	}
+
+	@Override
+	public ParseTree get(int index) {
+		int s = sizeAndMod & SIZE_MASK;
+		if (index < 0 || index >= s) {
+			throw oob(index);
+		}
+		Object raw = rawGet(index, s);
+		if (raw instanceof ParserRuleContext) {
+			return (ParserRuleContext) raw;
+		}
+		return materializeOrResolveSlot(raw, index, s);
+	}
+
+	private ParseTree materializeOrResolveSlot(Object raw, int index, int s) {
+		if (raw != null && raw.getClass() == CommonToken.class) {
+			TerminalNodeImpl node = new TerminalNodeImpl((CommonToken) raw, owner);
+			if (index == 0) {
+				first = node;
+			}
+			else if (s == 2) {
+				tail = node;
+			}
+			else {
+				((Object[]) tail)[index - 1] = node;
+			}
+			return node;
+		}
+		if (raw instanceof Token) {
+			return materializeAt(index, s, (Token) raw);
+		}
+		return (ParseTree) raw;
+	}
+
+	/** Eagerly materializes every raw {@link Token} slot in place without bumping {@code modCount}. */
+	void materializeAllSlots() {
+		int s = sizeAndMod & SIZE_MASK;
+		if (s == 0) {
+			return;
+		}
+		Object f = first;
+		if (f instanceof Token) {
+			first = new TerminalNodeImpl((Token) f, owner);
+		}
+		if (s == 1) {
+			return;
+		}
+		if (s == 2) {
+			Object t = tail;
+			if (t instanceof Token) {
+				tail = new TerminalNodeImpl((Token) t, owner);
+			}
+			return;
+		}
+		Object[] arr = (Object[]) tail;
+		for (int i = 0, n = s - 1; i < n; i++) {
+			Object elem = arr[i];
+			if (elem instanceof Token) {
+				arr[i] = new TerminalNodeImpl((Token) elem, owner);
+			}
+		}
+	}
+
+	@Override
 	ParseTree materializeAt(int index, int size, Token raw) {
 		TerminalNodeImpl node = new TerminalNodeImpl(raw, owner);
 		rawSet(index, size, node);

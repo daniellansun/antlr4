@@ -69,12 +69,14 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	 * edges hold only a handful of configs.
 	 */
 	static final int SPARSE_CLEAR_CAPACITY_FACTOR = 4;
+	private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
 
 	/**
 	 * Converts a source config count into a scratch-buffer capacity hint used
 	 * when allocating or sizing retained {@link ATNConfigSet} instances on
 	 * prediction / lexing hot paths. Doubles the source size (with overflow
-	 * guard) and floors at {@link #SCRATCH_CAPACITY_FLOOR}.
+	 * guard clamped to {@link #MAX_ARRAY_SIZE}) and floors at
+	 * {@link #SCRATCH_CAPACITY_FLOOR}.
 	 *
 	 * @param sourceSize number of configs in the source set, or {@code 0}
 	 * @return positive expected-element capacity for a writable config set
@@ -83,10 +85,11 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		if (sourceSize <= 0) {
 			return SCRATCH_CAPACITY_FLOOR;
 		}
-		if (sourceSize < (Integer.MAX_VALUE >> 1)) {
-			return Math.max(SCRATCH_CAPACITY_FLOOR, sourceSize << 1);
+		long doubled = (long) sourceSize << 1;
+		if (doubled > MAX_ARRAY_SIZE) {
+			return MAX_ARRAY_SIZE;
 		}
-		return Integer.MAX_VALUE;
+		return Math.max(SCRATCH_CAPACITY_FLOOR, (int) doubled);
 	}
 
 	/** Shared empty read-only configuration set for O(1) static {@link org.antlr.v4.runtime.NoViableAltException} construction. */
@@ -515,15 +518,19 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		this.size = s + 1;
 	}
 
-	private ATNConfig[] growElements(int minSize) {
-		int oldCap = elements.length;
-		int newCap = oldCap == 0 ? DEFAULT_ELEMENT_CAPACITY : oldCap + (oldCap >> 1) + 1;
-		if (newCap <= minSize) {
-			newCap = minSize + 1;
+	static int nextElementCapacity(int oldCap, int minSize) {
+		if (minSize >= MAX_ARRAY_SIZE) {
+			throw new OutOfMemoryError("ATNConfigSet capacity overflow");
 		}
-		ATNConfig[] grown = Arrays.copyOf(elements, newCap);
-		this.elements = grown;
-		return grown;
+		long grown = oldCap == 0 ? DEFAULT_ELEMENT_CAPACITY : (long) oldCap + (oldCap >>> 1) + 1L;
+		long required = (long) minSize + 1L;
+		return (int) Math.min(Math.max(grown, required), (long) MAX_ARRAY_SIZE);
+	}
+
+	private ATNConfig[] growElements(int minSize) {
+		ATNConfig[] grownArr = Arrays.copyOf(elements, nextElementCapacity(elements.length, minSize));
+		this.elements = grownArr;
+		return grownArr;
 	}
 
 	private void addUnmerged(ATNConfig e) {
@@ -622,23 +629,36 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 	/**
 	 * Single-probe cold variant of {@link #addTransformed(ATNState, ATNConfig, PredictionContext, PredictionContextCache)}
-	 * returning the inserted or merged {@link ATNConfig} slot directly so
-	 * {@link EpsilonClosureColdOps} avoids a redundant second hash lookup when
-	 * tracking BFS wave-fresh histories. Subclasses delegate to
-	 * {@link #addReturningSlot(ATNConfig, PredictionContextCache)}.
+	 * returning the inserted or merged {@link ATNConfig} slot directly for
+	 * internal {@link BfsClosureWorklist} buffers ({@code getClass() == ATNConfigSet.class}).
 	 */
-	@Nullable
+	@NotNull
 	ATNConfig addTransformedReturningSlot(@NotNull ATNState targetState,
 										  @NotNull ATNConfig template,
 										  @NotNull PredictionContext incomingContext,
 										  @Nullable PredictionContextCache contextCache)
 	{
-		if (getClass() != ATNConfigSet.class) {
-			ATNConfig transformed = incomingContext == template.getContext()
-				? template.transformParser(targetState)
-				: template.transformParser(targetState, incomingContext);
-			return addReturningSlot(transformed, contextCache);
-		}
+		return addDirectReturningSlot(targetState, template, incomingContext, contextCache, true);
+	}
+
+	/**
+	 * Single-probe cold variant of {@link #add(ATNConfig, PredictionContextCache)}
+	 * returning the inserted or merged {@link ATNConfig} slot directly for
+	 * internal {@link BfsClosureWorklist} buffers ({@code getClass() == ATNConfigSet.class}).
+	 */
+	@NotNull
+	ATNConfig addReturningSlot(@NotNull ATNConfig e, @Nullable PredictionContextCache contextCache) {
+		return addDirectReturningSlot(e.getState(), e, e.getContext(), contextCache, false);
+	}
+
+	@NotNull
+	private ATNConfig addDirectReturningSlot(@NotNull ATNState targetState,
+											 @NotNull ATNConfig template,
+											 @NotNull PredictionContext incomingContext,
+											 @Nullable PredictionContextCache contextCache,
+											 boolean transformOnMiss)
+	{
+		assert getClass() == ATNConfigSet.class;
 		ensureWritable();
 		assert !outermostConfigSet || !template.getReachesIntoOuterContext();
 		if (contextCache == null) {
@@ -656,51 +676,9 @@ public class ATNConfigSet implements Set<ATNConfig> {
 				return existing;
 			}
 		}
-		ATNConfig e = template.transformParser(targetState, incomingContext, ls);
-		appendElement(e);
-		if (addKey) {
-			mergedConfigs.indexInsert(mapIndex, e, null);
-		} else {
-			addUnmerged(e);
-		}
-		updatePropertiesForAddedConfig(e);
-		invalidateHash();
-		return e;
-	}
-
-	/**
-	 * Single-probe cold variant of {@link #add(ATNConfig, PredictionContextCache)}
-	 * returning the inserted or merged {@link ATNConfig} slot directly (for
-	 * virtual-path BFS enqueue in {@link EpsilonClosureColdOps}, including
-	 * writable {@link ATNConfigSet} subclasses).
-	 */
-	@Nullable
-	ATNConfig addReturningSlot(@NotNull ATNConfig e, @Nullable PredictionContextCache contextCache) {
-		if (getClass() != ATNConfigSet.class) {
-			int prevSize = size();
-			add(e, contextCache);
-			if (size() > prevSize) {
-				return get(prevSize);
-			}
-			return findCustomMatchingSlot(e);
-		}
-		ensureWritable();
-		assert !outermostConfigSet || !e.getReachesIntoOuterContext();
-		if (contextCache == null) {
-			contextCache = PredictionContextCache.UNCACHED;
-		}
-		final ATNState st = e.getState();
-		final int stateNumber = st.stateNumber;
-		final int alt = e.getAlt();
-		final int mapIndex = mergedConfigs.indexOfDirect(st, stateNumber, alt);
-		final boolean addKey = mapIndex < 0;
-		if (!addKey) {
-			ATNConfig existing = matchSlotAt(mapIndex, stateNumber, alt, e.getSemanticContext());
-			if (existing != null) {
-				mergeConfigContext(e, e.getContext(), contextCache, existing);
-				return existing;
-			}
-		}
+		ATNConfig e = transformOnMiss
+			? template.transformParser(targetState, incomingContext, ls)
+			: template;
 		appendElement(e);
 		if (addKey) {
 			mergedConfigs.indexInsert(mapIndex, e, null);
@@ -733,32 +711,6 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
 				SemanticContext urs = unmergedConfig.getSemanticContext();
 				if (ls == urs || (ls != null && ls.equals(urs))) {
-					return unmergedConfig;
-				}
-			}
-		}
-		return null;
-	}
-
-	@Nullable
-	private ATNConfig findCustomMatchingSlot(@NotNull ATNConfig e) {
-		if (mergedConfigs == null) {
-			return null;
-		}
-		final long key = getKey(e);
-		final int mapIndex = mergedConfigs.indexOfCustom(key, this);
-		if (mapIndex < 0) {
-			return null;
-		}
-		ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
-		if (canMerge(e, key, mergedConfig)) {
-			return mergedConfig;
-		}
-		if (this.unmerged != null) {
-			final ArrayList<ATNConfig> overflow = this.unmerged;
-			for (int i = 0, n = overflow.size(); i < n; i++) {
-				ATNConfig unmergedConfig = overflow.get(i);
-				if (canMerge(e, key, unmergedConfig)) {
 					return unmergedConfig;
 				}
 			}

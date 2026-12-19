@@ -49,7 +49,7 @@ import org.antlr.v4.runtime.tree.ParseTreeListener;
  * This interface defines a complete listener for a parse tree produced by
  * {@link <file.parserName>}.
  */
-public interface <file.grammarName>Listener extends ParseTreeListener {
+<file.accessLevel>interface <file.grammarName>Listener extends ParseTreeListener {
 	<file.listenerNames:{lname |
 /**
 <if(file.listenerLabelRuleNames.(lname))>
@@ -92,7 +92,7 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  * which can be extended to create a listener which only needs to handle a subset
  * of the available methods.
  */
-public class <file.grammarName>BaseListener implements <file.grammarName>Listener {
+<file.accessLevel>class <file.grammarName>BaseListener implements <file.grammarName>Listener {
 	<file.listenerNames:{lname |
 /**
  * {@inheritDoc\}
@@ -151,7 +151,7 @@ import org.antlr.v4.runtime.tree.ParseTreeVisitor;
  * @param \<Result> The return type of the visit operation. Use {@link Void} for
  * operations with no return type.
  */
-public interface <file.grammarName>Visitor\<Result> extends ParseTreeVisitor\<Result> {
+<file.accessLevel>interface <file.grammarName>Visitor\<Result> extends ParseTreeVisitor\<Result> {
 	<file.visitorNames:{lname |
 /**
 <if(file.visitorLabelRuleNames.(lname))>
@@ -185,7 +185,7 @@ import org.antlr.v4.runtime.tree.AbstractParseTreeVisitor;
  * @param \<Result> The return type of the visit operation. Use {@link Void} for
  * operations with no return type.
  */
-public class <file.grammarName>BaseVisitor\<Result> extends AbstractParseTreeVisitor\<Result> implements <file.grammarName>Visitor\<Result> {
+<file.accessLevel>class <file.grammarName>BaseVisitor\<Result> extends AbstractParseTreeVisitor\<Result> implements <file.grammarName>Visitor\<Result> {
 	<file.visitorNames:{lname |
 /**
  * {@inheritDoc\}
@@ -206,7 +206,7 @@ Parser(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, super
 >>
 
 Parser_(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, ctor, superClass) ::= <<
-public <if(parser.abstractRecognizer)>abstract <endif>class <parser.name> extends <superClass; null="Parser"> {
+<parser.accessLevel><if(parser.abstractRecognizer)>abstract <endif>class <parser.name> extends <superClass; null="Parser"> {
 	<if(parser.tokens)>
 	public static final int
 		<parser.tokens:{k | <k>=<parser.tokens.(k)>}; separator=", ", wrap, anchor>;
@@ -596,7 +596,7 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 }
 >>
 
-LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,finallyAction,postamble) ::=
+LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::=
 <<
 
 <if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
@@ -612,13 +612,15 @@ LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,finallyAction
 		<postamble; separator="\n">
 		<namedActions.after>
 	}
-<if(parser.compactAltBlocks)>
+	<if(exceptions)>
+	<exceptions; separator="\n">
+	<elseif(parser.compactAltBlocks)>
 	catch (RecognitionException re) { _recover(_localctx, re); }
-<else>
+	<else>
 	catch (RecognitionException re) {
 		_recover(_localctx, re);
 	}
-<endif>
+	<endif>
 <if(!finallyAction && parser.compactAltBlocks)>
 	finally { exitRule(); }
 <else>
@@ -634,7 +636,7 @@ LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,finallyAction
 // This behaves similar to RuleFunction (enterRule is called, and no adjustments
 // are made to the parse tree), but since it's still a variant no context class
 // needs to be generated.
-LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,finallyAction,postamble) ::=
+LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::=
 <<
 
 <if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
@@ -650,13 +652,15 @@ LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,finallyActi
 		<postamble; separator="\n">
 		<namedActions.after>
 	}
-<if(parser.compactAltBlocks)>
+	<if(exceptions)>
+	<exceptions; separator="\n">
+	<elseif(parser.compactAltBlocks)>
 	catch (RecognitionException re) { _recover(_localctx, re); }
-<else>
+	<else>
 	catch (RecognitionException re) {
 		_recover(_localctx, re);
 	}
-<endif>
+	<endif>
 <if(!finallyAction && parser.compactAltBlocks)>
 	finally { exitRule(); }
 <else>
@@ -670,7 +674,7 @@ LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,finallyActi
 >>
 
 LeftRecursiveRuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,
-	namedActions,finallyAction,postamble) ::=
+	namedActions,exceptions,finallyAction,postamble) ::=
 <<
 
 <ruleCtx>
@@ -709,6 +713,9 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 		<postamble; separator="\n">
 		<namedActions.after>
 	}
+	<if(exceptions)>
+	<exceptions; separator="\n">
+	<else>
 	catch (RecognitionException re) {
 <if(currentRule.deferredLeftRec)>
 <if(parser.fusedDeferredAltEntry)>
@@ -726,6 +733,7 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 		_recover(_localctx, re);
 <endif>
 	}
+	<endif>
 	finally {
 		<finallyAction>
 <if(currentRule.deferredLeftRec)>
@@ -1364,7 +1372,7 @@ import org.antlr.v4.runtime.misc.*;
 >>
 
 Lexer(lexer, atn, actionFuncs, sempredFuncs, flatActions, flatSempreds, flatSempredHelpers, superClass) ::= <<
-public <if(lexer.abstractRecognizer)>abstract <endif>class <lexer.name> extends <superClass; null="Lexer"> {
+<lexer.accessLevel><if(lexer.abstractRecognizer)>abstract <endif>class <lexer.name> extends <superClass; null="Lexer"> {
 	<if(lexer.tokens)>
 	public static final int
 		<lexer.tokens:{k | <k>=<lexer.tokens.(k)>}; separator=", ", wrap, anchor>;

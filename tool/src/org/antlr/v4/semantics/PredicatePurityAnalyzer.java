@@ -25,10 +25,9 @@ import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.PredAST;
 
-import java.util.ArrayDeque;
-import java.util.BitSet;
-import java.util.Deque;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -53,11 +52,102 @@ public final class PredicatePurityAnalyzer {
 	}
 
 	/**
+	 * Method-local, thread-confined primitive traversal scratch allocated once
+	 * per {@link #check(Grammar)} invocation. Three independent queues and
+	 * generation-stamped visited arrays keep {@code before}, {@code after}, and
+	 * re-entrant nested-block nullability walks completely disjoint.
+	 */
+	private static final class TraversalScratch {
+		final List<ATNState> states;
+		final int stateCount;
+		final int[] qBefore;
+		final int[] qAfter;
+		final int[] qNested;
+		final int[] visitedBefore;
+		final int[] visitedAfter;
+		final int[] visitedNested;
+		int stampBefore;
+		int stampAfter;
+		int stampNested;
+		int beforeHead;
+		int beforeTail;
+		int afterHead;
+		int afterTail;
+		final Set<PredicateTransition> depthZeroPreds = new HashSet<PredicateTransition>();
+		final Set<PredicateTransition> reportedPreds = new HashSet<PredicateTransition>();
+
+		TraversalScratch(ATN atn) {
+			this.states = atn.states;
+			this.stateCount = states.size();
+			int n = Math.max(16, stateCount);
+			this.qBefore = new int[n];
+			this.qAfter = new int[n];
+			this.qNested = new int[n];
+			this.visitedBefore = new int[n];
+			this.visitedAfter = new int[n];
+			this.visitedNested = new int[n];
+		}
+
+		void beginDecision() {
+			stampBefore = nextStamp(visitedBefore, stampBefore);
+			stampAfter = nextStamp(visitedAfter, stampAfter);
+			beforeHead = 0;
+			beforeTail = 0;
+			afterHead = 0;
+			afterTail = 0;
+			depthZeroPreds.clear();
+			reportedPreds.clear();
+		}
+
+		int nestedHead;
+		int nestedTail;
+
+		void beginNested(int startNum) {
+			stampNested = nextStamp(visitedNested, stampNested);
+			nestedHead = 0;
+			nestedTail = 0;
+			visitedNested[startNum] = stampNested;
+			qNested[nestedTail++] = startNum;
+		}
+
+		void enqueueNested(int stateNum) {
+			if (stateNum >= 0 && stateNum < stateCount && visitedNested[stateNum] != stampNested) {
+				visitedNested[stateNum] = stampNested;
+				qNested[nestedTail++] = stateNum;
+			}
+		}
+
+		private static int nextStamp(int[] visited, int current) {
+			int next = current + 1;
+			if (next == 0) {
+				Arrays.fill(visited, 0);
+				return 1;
+			}
+			return next;
+		}
+
+		void enqueueBefore(int stateNum) {
+			if (visitedBefore[stateNum] != stampBefore) {
+				visitedBefore[stateNum] = stampBefore;
+				qBefore[beforeTail++] = stateNum;
+			}
+		}
+
+		void enqueueAfter(int stateNum) {
+			if (visitedAfter[stateNum] != stampAfter) {
+				visitedAfter[stateNum] = stampAfter;
+				qAfter[afterTail++] = stateNum;
+			}
+		}
+	}
+
+	/**
 	 * Scans every multi-alternative decision in parser grammar {@code g} and
 	 * reports {@link ErrorType#PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION}
 	 * for each semantic predicate reachable only after a token, non-nullable
 	 * rule reference, or action within the decision's own rule.
 	 *
+	 * @param g the compiled parser grammar to analyze
 	 * @return number of prediction-ignored predicates detected
 	 */
 	public static int check(Grammar g) {
@@ -65,7 +155,8 @@ public final class PredicatePurityAnalyzer {
 			return 0;
 		}
 		Map<Integer, PredAST> indexToPred = g.getIndexToPredicateMap();
-		boolean[] pureEpsilonNullable = computePureEpsilonNullableRules(g.atn);
+		TraversalScratch scratch = new TraversalScratch(g.atn);
+		boolean[] pureEpsilonNullable = computePureEpsilonNullableRules(g.atn, scratch);
 		int count = 0;
 		for (DecisionState ds : g.atn.decisionToState) {
 			if (ds == null || ds.getNumberOfTransitions() < 2) {
@@ -74,7 +165,7 @@ public final class PredicatePurityAnalyzer {
 			ATNState stopBoundary = findStopBoundary(g.atn, ds);
 			Rule r = g.getRule(ds.ruleIndex);
 			String ruleName = r != null ? r.name : ("rule_" + ds.ruleIndex);
-			count += scanDecision(g, ds, stopBoundary, ruleName, indexToPred, pureEpsilonNullable);
+			count += scanDecision(g, ds, stopBoundary, ruleName, indexToPred, pureEpsilonNullable, scratch);
 		}
 		return count;
 	}
@@ -109,11 +200,9 @@ public final class PredicatePurityAnalyzer {
 	 * closure can cross a {@link RuleTransition} while still collecting
 	 * predicates).
 	 */
-	private static boolean[] computePureEpsilonNullableRules(ATN atn) {
+	private static boolean[] computePureEpsilonNullableRules(ATN atn, TraversalScratch scratch) {
 		int numRules = atn.ruleToStartState != null ? atn.ruleToStartState.length : 0;
 		boolean[] nullable = new boolean[numRules];
-		BitSet visited = new BitSet();
-		Deque<ATNState> queue = new ArrayDeque<ATNState>();
 		boolean changed = true;
 		while (changed) {
 			changed = false;
@@ -123,43 +212,9 @@ public final class PredicatePurityAnalyzer {
 				}
 				RuleStartState start = atn.ruleToStartState[r];
 				RuleStopState stop = atn.ruleToStopState[r];
-				if (start == null || stop == null) {
-					continue;
-				}
-				visited.clear();
-				queue.clear();
-				if (start.stateNumber >= 0) {
-					visited.set(start.stateNumber);
-				}
-				queue.add(start);
-				while (!queue.isEmpty()) {
-					ATNState u = queue.poll();
-					if (u == stop) {
-						nullable[r] = true;
-						changed = true;
-						break;
-					}
-					for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
-						Transition t = u.transition(i);
-						if (t instanceof ActionTransition || !t.isEpsilon()) {
-							continue;
-						}
-						ATNState next;
-						if (t instanceof RuleTransition) {
-							RuleTransition rt = (RuleTransition) t;
-							if (rt.ruleIndex < 0 || rt.ruleIndex >= numRules || !nullable[rt.ruleIndex]) {
-								continue;
-							}
-							next = rt.followState;
-						}
-						else {
-							next = t.target;
-						}
-						if (next != null && next.ruleIndex == r && next.stateNumber >= 0 && !visited.get(next.stateNumber)) {
-							visited.set(next.stateNumber);
-							queue.add(next);
-						}
-					}
+				if (start != null && stop != null && canReachPureEpsilon(start, stop, r, nullable, scratch)) {
+					nullable[r] = true;
+					changed = true;
 				}
 			}
 		}
@@ -171,45 +226,68 @@ public final class PredicatePurityAnalyzer {
 	 * {@code bss} intra-rule without consuming a token or crossing an
 	 * {@link ActionTransition}.
 	 */
-	private static boolean blockCanDerivePureEpsilon(BlockStartState bss, boolean[] pureEpsilonNullable) {
+	private static boolean blockCanDerivePureEpsilon(BlockStartState bss,
+													 boolean[] pureEpsilonNullable,
+													 TraversalScratch scratch) {
 		ATNState end = bss.endState;
 		if (end == null) {
 			return false;
 		}
-		int ruleIndex = bss.ruleIndex;
-		BitSet visited = new BitSet();
-		Deque<ATNState> queue = new ArrayDeque<ATNState>();
-		visited.set(bss.stateNumber);
-		queue.add(bss);
-		while (!queue.isEmpty()) {
-			ATNState u = queue.poll();
-			if (u == end) {
+		return canReachPureEpsilon(bss, end, bss.ruleIndex, pureEpsilonNullable, scratch);
+	}
+
+	private static boolean canReachPureEpsilon(ATNState start,
+											   ATNState targetEnd,
+											   int ruleIndex,
+											   boolean[] pureEpsilonNullable,
+											   TraversalScratch scratch) {
+		if (start == targetEnd) {
+			return true;
+		}
+		int startNum = start.stateNumber;
+		if (startNum < 0 || startNum >= scratch.stateCount) {
+			return false;
+		}
+		scratch.beginNested(startNum);
+		while (scratch.nestedHead < scratch.nestedTail) {
+			ATNState u = scratch.states.get(scratch.qNested[scratch.nestedHead++]);
+			if (expandNestedPureEpsilon(u, targetEnd, ruleIndex, pureEpsilonNullable, scratch)) {
 				return true;
-			}
-			for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
-				Transition t = u.transition(i);
-				if (t instanceof ActionTransition || !t.isEpsilon()) {
-					continue;
-				}
-				ATNState next;
-				if (t instanceof RuleTransition) {
-					RuleTransition rt = (RuleTransition) t;
-					if (rt.ruleIndex < 0 || rt.ruleIndex >= pureEpsilonNullable.length
-							|| !pureEpsilonNullable[rt.ruleIndex]) {
-						continue;
-					}
-					next = rt.followState;
-				}
-				else {
-					next = t.target;
-				}
-				if (next != null && next.ruleIndex == ruleIndex && next.stateNumber >= 0 && !visited.get(next.stateNumber)) {
-					visited.set(next.stateNumber);
-					queue.add(next);
-				}
 			}
 		}
 		return false;
+	}
+
+	private static boolean expandNestedPureEpsilon(ATNState u,
+												   ATNState targetEnd,
+												   int ruleIndex,
+												   boolean[] pureEpsilonNullable,
+												   TraversalScratch scratch) {
+		for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
+			ATNState next = pureEpsilonStep(u.transition(i), pureEpsilonNullable);
+			if (next == null || next.ruleIndex != ruleIndex) {
+				continue;
+			}
+			if (next == targetEnd) {
+				return true;
+			}
+			scratch.enqueueNested(next.stateNumber);
+		}
+		return false;
+	}
+
+	private static ATNState pureEpsilonStep(Transition t, boolean[] pureEpsilonNullable) {
+		if (t instanceof ActionTransition || !t.isEpsilon()) {
+			return null;
+		}
+		if (t instanceof RuleTransition) {
+			RuleTransition rt = (RuleTransition) t;
+			if (rt.ruleIndex < 0 || rt.ruleIndex >= pureEpsilonNullable.length || !pureEpsilonNullable[rt.ruleIndex]) {
+				return null;
+			}
+			return rt.followState;
+		}
+		return t.target;
 	}
 
 	private static int scanDecision(Grammar g,
@@ -217,86 +295,109 @@ public final class PredicatePurityAnalyzer {
 									ATNState stopBoundary,
 									String ruleName,
 									Map<Integer, PredAST> indexToPred,
-									boolean[] pureEpsilonNullable)
+									boolean[] pureEpsilonNullable,
+									TraversalScratch scratch)
 	{
 		final int ruleIndex = ds.ruleIndex;
-		int reported = 0;
-		BitSet visitedBefore = new BitSet();
-		BitSet visitedAfter = new BitSet();
-		Deque<ATNState> qBefore = new ArrayDeque<ATNState>();
-		Deque<ATNState> qAfter = new ArrayDeque<ATNState>();
-		Set<PredicateTransition> depthZeroPreds = new HashSet<PredicateTransition>();
-		Set<PredicateTransition> reportedPreds = new HashSet<PredicateTransition>();
+		scratch.beginDecision();
 
 		for (int i = 0, n = ds.getNumberOfTransitions(); i < n; i++) {
-			enqueueBeforeTarget(ds.transition(i).target, ds, ruleIndex, stopBoundary,
-				pureEpsilonNullable, visitedBefore, qBefore, visitedAfter, qAfter);
+			enqueueBeforeTarget(ds.transition(i).target, ds, ruleIndex, stopBoundary, pureEpsilonNullable, scratch);
 		}
 
 		// Phase 1: walk strictly intra-rule pure epsilon paths before any
 		// token, action, or non-nullable rule call (depth-0 collectible zone).
-		while (!qBefore.isEmpty()) {
-			ATNState u = qBefore.poll();
-			for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
-				Transition t = u.transition(i);
-				if (t instanceof RuleTransition) {
-					// Stay strictly intra-rule: follow followState, never enter callee target.
-					RuleTransition rt = (RuleTransition) t;
-					ATNState follow = rt.followState;
-					if (rt.ruleIndex >= 0 && rt.ruleIndex < pureEpsilonNullable.length
-							&& pureEpsilonNullable[rt.ruleIndex]) {
-						enqueueBeforeTarget(follow, ds, ruleIndex, stopBoundary,
-							pureEpsilonNullable, visitedBefore, qBefore, visitedAfter, qAfter);
-					}
-					else {
-						enqueueAfterTarget(follow, ds, ruleIndex, stopBoundary, visitedAfter, qAfter);
-					}
-					continue;
-				}
-				ATNState v = t.target;
-				if (t instanceof ActionTransition || !t.isEpsilon()) {
-					enqueueAfterTarget(v, ds, ruleIndex, stopBoundary, visitedAfter, qAfter);
-					continue;
-				}
-				if (t instanceof PredicateTransition) {
-					depthZeroPreds.add((PredicateTransition) t);
-				}
-				enqueueBeforeTarget(v, ds, ruleIndex, stopBoundary,
-					pureEpsilonNullable, visitedBefore, qBefore, visitedAfter, qAfter);
-			}
+		while (scratch.beforeHead < scratch.beforeTail) {
+			ATNState u = scratch.states.get(scratch.qBefore[scratch.beforeHead++]);
+			expandBeforeState(u, ds, ruleIndex, stopBoundary, pureEpsilonNullable, scratch);
 		}
 
 		// Phase 2: walk strictly intra-rule paths after a token, action, or
 		// non-nullable rule/block, reporting predicates not collected at depth 0.
-		while (!qAfter.isEmpty()) {
-			ATNState u = qAfter.poll();
-			for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
-				Transition t = u.transition(i);
-				if (t instanceof RuleTransition) {
-					// Follow caller continuation intra-rule; never descend into callee.
-					enqueueAfterTarget(((RuleTransition) t).followState, ds, ruleIndex, stopBoundary, visitedAfter, qAfter);
-					continue;
-				}
-				if (t instanceof PredicateTransition) {
-					PredicateTransition pt = (PredicateTransition) t;
-					if (!depthZeroPreds.contains(pt) && reportedPreds.add(pt)) {
-						reported++;
-						if (g.tool != null && g.tool.errMgr != null) {
-							PredAST predAST = indexToPred.get(pt.predIndex);
-							Token tok = predAST != null ? predAST.token : null;
-							g.tool.errMgr.grammarError(
-								ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION,
-								g.fileName,
-								tok,
-								ruleName,
-								ds.decision);
-						}
-					}
-				}
-				enqueueAfterTarget(t.target, ds, ruleIndex, stopBoundary, visitedAfter, qAfter);
-			}
+		int reported = 0;
+		while (scratch.afterHead < scratch.afterTail) {
+			ATNState u = scratch.states.get(scratch.qAfter[scratch.afterHead++]);
+			reported += expandAfterState(u, g, ds, ruleIndex, stopBoundary, ruleName, indexToPred, scratch);
 		}
 		return reported;
+	}
+
+	private static void expandBeforeState(ATNState u,
+										  DecisionState ds,
+										  int ruleIndex,
+										  ATNState stopBoundary,
+										  boolean[] pureEpsilonNullable,
+										  TraversalScratch scratch) {
+		for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
+			Transition t = u.transition(i);
+			if (t instanceof RuleTransition) {
+				// Stay strictly intra-rule: follow followState, never enter callee target.
+				RuleTransition rt = (RuleTransition) t;
+				ATNState follow = rt.followState;
+				if (rt.ruleIndex >= 0 && rt.ruleIndex < pureEpsilonNullable.length
+						&& pureEpsilonNullable[rt.ruleIndex]) {
+					enqueueBeforeTarget(follow, ds, ruleIndex, stopBoundary, pureEpsilonNullable, scratch);
+				}
+				else {
+					enqueueAfterTarget(follow, ds, ruleIndex, stopBoundary, scratch);
+				}
+				continue;
+			}
+			ATNState v = t.target;
+			if (t instanceof ActionTransition || !t.isEpsilon()) {
+				enqueueAfterTarget(v, ds, ruleIndex, stopBoundary, scratch);
+				continue;
+			}
+			if (t instanceof PredicateTransition) {
+				scratch.depthZeroPreds.add((PredicateTransition) t);
+			}
+			enqueueBeforeTarget(v, ds, ruleIndex, stopBoundary, pureEpsilonNullable, scratch);
+		}
+	}
+
+	private static int expandAfterState(ATNState u,
+										Grammar g,
+										DecisionState ds,
+										int ruleIndex,
+										ATNState stopBoundary,
+										String ruleName,
+										Map<Integer, PredAST> indexToPred,
+										TraversalScratch scratch) {
+		int reported = 0;
+		for (int i = 0, n = u.getNumberOfTransitions(); i < n; i++) {
+			Transition t = u.transition(i);
+			if (t instanceof RuleTransition) {
+				// Follow caller continuation intra-rule; never descend into callee.
+				enqueueAfterTarget(((RuleTransition) t).followState, ds, ruleIndex, stopBoundary, scratch);
+				continue;
+			}
+			if (t instanceof PredicateTransition) {
+				PredicateTransition pt = (PredicateTransition) t;
+				if (!scratch.depthZeroPreds.contains(pt) && scratch.reportedPreds.add(pt)) {
+					reported++;
+					reportIgnoredPredicate(g, ds, ruleName, indexToPred, pt);
+				}
+			}
+			enqueueAfterTarget(t.target, ds, ruleIndex, stopBoundary, scratch);
+		}
+		return reported;
+	}
+
+	private static void reportIgnoredPredicate(Grammar g,
+											   DecisionState ds,
+											   String ruleName,
+											   Map<Integer, PredAST> indexToPred,
+											   PredicateTransition pt) {
+		if (g.tool != null && g.tool.errMgr != null) {
+			PredAST predAST = indexToPred.get(pt.predIndex);
+			Token tok = predAST != null ? predAST.token : null;
+			g.tool.errMgr.grammarError(
+				ErrorType.PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION,
+				g.fileName,
+				tok,
+				ruleName,
+				ds.decision);
+		}
 	}
 
 	private static void enqueueBeforeTarget(ATNState v,
@@ -304,28 +405,25 @@ public final class PredicatePurityAnalyzer {
 											int ruleIndex,
 											ATNState stopBoundary,
 											boolean[] pureEpsilonNullable,
-											BitSet visitedBefore,
-											Deque<ATNState> qBefore,
-											BitSet visitedAfter,
-											Deque<ATNState> qAfter)
+											TraversalScratch scratch)
 	{
-		if (isBoundary(v, ruleIndex, stopBoundary)) {
+		if (isBoundary(v, ruleIndex, stopBoundary, scratch.stateCount)) {
 			return;
 		}
 		if (v instanceof BlockStartState && v != ds && v.getNumberOfTransitions() >= 2) {
 			BlockStartState nested = (BlockStartState) v;
-			if (blockCanDerivePureEpsilon(nested, pureEpsilonNullable)) {
-				enqueueIfInScope(nested.endState, ruleIndex, stopBoundary, visitedBefore, qBefore);
+			if (blockCanDerivePureEpsilon(nested, pureEpsilonNullable, scratch)) {
+				enqueueBeforeIfInScope(nested.endState, ruleIndex, stopBoundary, scratch);
 			}
 			else {
-				enqueueIfInScope(nested.endState, ruleIndex, stopBoundary, visitedAfter, qAfter);
+				enqueueAfterIfInScope(nested.endState, ruleIndex, stopBoundary, scratch);
 			}
 		}
 		else if (v instanceof StarLoopEntryState && v != ds) {
-			enqueueIfInScope(findLoopEndState(v), ruleIndex, stopBoundary, visitedBefore, qBefore);
+			enqueueBeforeIfInScope(findLoopEndState(v), ruleIndex, stopBoundary, scratch);
 		}
 		else {
-			enqueueIfInScope(v, ruleIndex, stopBoundary, visitedBefore, qBefore);
+			enqueueBeforeIfInScope(v, ruleIndex, stopBoundary, scratch);
 		}
 	}
 
@@ -333,40 +431,46 @@ public final class PredicatePurityAnalyzer {
 										   DecisionState ds,
 										   int ruleIndex,
 										   ATNState stopBoundary,
-										   BitSet visitedAfter,
-										   Deque<ATNState> qAfter)
+										   TraversalScratch scratch)
 	{
-		if (isBoundary(v, ruleIndex, stopBoundary)) {
+		if (isBoundary(v, ruleIndex, stopBoundary, scratch.stateCount)) {
 			return;
 		}
 		if (v instanceof BlockStartState && v != ds && v.getNumberOfTransitions() >= 2) {
-			enqueueIfInScope(((BlockStartState) v).endState, ruleIndex, stopBoundary, visitedAfter, qAfter);
+			enqueueAfterIfInScope(((BlockStartState) v).endState, ruleIndex, stopBoundary, scratch);
 		}
 		else if ((v instanceof StarLoopEntryState || v instanceof PlusLoopbackState) && v != ds) {
-			enqueueIfInScope(findLoopEndState(v), ruleIndex, stopBoundary, visitedAfter, qAfter);
+			enqueueAfterIfInScope(findLoopEndState(v), ruleIndex, stopBoundary, scratch);
 		}
 		else {
-			enqueueIfInScope(v, ruleIndex, stopBoundary, visitedAfter, qAfter);
+			enqueueAfterIfInScope(v, ruleIndex, stopBoundary, scratch);
 		}
 	}
 
-	private static boolean isBoundary(ATNState state, int ruleIndex, ATNState stopBoundary) {
+	private static boolean isBoundary(ATNState state, int ruleIndex, ATNState stopBoundary, int stateCount) {
 		return state == null
 			|| state == stopBoundary
 			|| state instanceof RuleStopState
 			|| state.ruleIndex != ruleIndex
-			|| state.stateNumber < 0;
+			|| state.stateNumber < 0
+			|| state.stateNumber >= stateCount;
 	}
 
-	private static void enqueueIfInScope(ATNState state,
-										 int ruleIndex,
-										 ATNState stopBoundary,
-										 BitSet visited,
-										 Deque<ATNState> queue)
-	{
-		if (!isBoundary(state, ruleIndex, stopBoundary) && !visited.get(state.stateNumber)) {
-			visited.set(state.stateNumber);
-			queue.add(state);
+	private static void enqueueBeforeIfInScope(ATNState state,
+											   int ruleIndex,
+											   ATNState stopBoundary,
+											   TraversalScratch scratch) {
+		if (!isBoundary(state, ruleIndex, stopBoundary, scratch.stateCount)) {
+			scratch.enqueueBefore(state.stateNumber);
+		}
+	}
+
+	private static void enqueueAfterIfInScope(ATNState state,
+											  int ruleIndex,
+											  ATNState stopBoundary,
+											  TraversalScratch scratch) {
+		if (!isBoundary(state, ruleIndex, stopBoundary, scratch.stateCount)) {
+			scratch.enqueueAfter(state.stateNumber);
 		}
 	}
 }

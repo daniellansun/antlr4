@@ -1014,14 +1014,16 @@ public class TestAtnEngineAndCollectionsCoverage {
 		ordIt.next();
 		ordIt.remove(); // exercises ATNConfigSetIterator.remove() with isBase == false (L1098-1101)!
 
-		// 2. OpenAddressedHashSet: remove(null) when !hasNull, clear() with assigned==0 && hasNull, sparse clear, double clear, isEmpty()
+		// 2. OpenAddressedHashSet: remove(null) when !hasNull, O(1) clear() with assigned==0 && hasNull, dense clear arming usedSlots, sparse clear, double clear, isEmpty()
 		OpenAddressedHashSet<Integer> oset = new OpenAddressedHashSet<>(64);
 		assertTrue(oset.isEmpty());
 		assertFalse(oset.remove(null));
 		assertTrue(oset.add(null));
 		assertFalse(oset.isEmpty()); // assigned == 0 && hasNull == true!
-		oset.clear(); // assigned == 0 && hasNull == true -> clears hasNull & arms usedSlots!
+		oset.clear(); // assigned == 0 && hasNull == true -> O(1) clear without Arrays.fill!
 		assertTrue(oset.isEmpty());
+		assertTrue(oset.add(42));
+		oset.clear(); // dense clear -> arms usedSlots
 		oset.clear(); // assigned == 0 && !hasNull && usedSlots != null
 		assertTrue(oset.add(1));
 		assertTrue(oset.add(2));

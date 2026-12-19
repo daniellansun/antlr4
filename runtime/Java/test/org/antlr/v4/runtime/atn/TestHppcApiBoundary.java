@@ -29,16 +29,15 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Architectural guard: HPPC types must never appear on any {@code public} or
- * {@code protected} API surface of the runtime. Production code may use HPPC
- * only as a private implementation detail (typically behind package-private
- * wrappers that expose JDK interfaces such as {@link java.util.Set} or
- * {@link java.util.concurrent.ConcurrentMap}).
+ * Architectural guard: the runtime is strictly pure-Java (zero HPPC or shaded
+ * HPPC dependencies) and must never expose internal open-addressed tables or
+ * third-party collection types on any {@code public} or {@code protected} API
+ * surface.
  *
  * <p>Scans every {@code org.antlr.v4.runtime*} class visible on the test
- * classpath and fails if a public/protected type, method, constructor, or
- * field signature references {@code com.carrotsearch.hppc} or the shaded
- * relocation package.</p>
+ * classpath, asserts zero {@code com.carrotsearch.hppc} or shaded entries on
+ * the classpath or packaged JAR, and verifies JPMS
+ * {@code Automatic-Module-Name: org.antlr.antlr4.runtime}.</p>
  */
 public class TestHppcApiBoundary {
 
@@ -112,21 +111,91 @@ public class TestHppcApiBoundary {
 
 	@Test
 	public void packagePrivateHotMapsStayNonPublicAndJdkFacadesHideHppc() {
-		// Hot-path primitive maps may extend HPPC monomorphically, but must
-		// remain package-private so HPPC never enters the published type graph.
+		// Internal open-addressed containers must remain package-private so
+		// implementation details never enter the published API type graph.
 		assertTrue(!Modifier.isPublic(OpenTableBase.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ConfigMergeTable.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ClosureVisitedSet.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(FreshReturnTracker.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(FreshReturnTracker.StampedConfigTable.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ZeroTokenCycleAnalyzer.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ZeroTokenCycleAnalyzer.CallGraph.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ThreadScratchPool.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ThreadScratchPool.ThreadScratch.class.getModifiers()));
 		assertTrue(!Modifier.isPublic(ClearableIntObjectHashMap.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(OpenLongHashSet.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(OpenLongObjectMap.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(LexerClosureBusyMap.class.getModifiers()));
 		assertTrue(!Modifier.isProtected(ConfigMergeTable.class.getModifiers()));
 		assertTrue(!Modifier.isProtected(ClearableIntObjectHashMap.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(OpenLongHashSet.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(OpenLongObjectMap.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(LexerClosureBusyMap.class.getModifiers()));
 		// Busy set is a JDK Set adapter (composition), not an HPPC subtype.
 		assertTrue(java.util.Set.class.isAssignableFrom(OpenAddressedHashSet.class));
 		assertTrue(!ObjectHashSetClass.isAssignableFrom(OpenAddressedHashSet.class));
 		// LL(1) map view is package-private; protected surface is ConcurrentMap.
 		assertTrue(!Modifier.isPublic(ConcurrentIntIntMapView.class.getModifiers()));
+	}
+
+	@Test
+	public void runtimeClasspathAndJarContainZeroHppcAndExposeAutomaticModuleName() throws Exception {
+		// Runtime must be 100% pure-Java with zero HPPC or shaded HPPC classes on classpath.
+		assertTrue(Void.class.equals(ObjectHashSetClass));
+		for (String forbidden : new String[] {
+			"com.carrotsearch.hppc.ObjectHashSet",
+			"com.carrotsearch.hppc.LongHashSet",
+			"com.carrotsearch.hppc.LongObjectHashMap",
+			"com.carrotsearch.hppc.ObjectIntHashMap",
+			"com.carrotsearch.hppc.ObjectByteHashMap",
+			"org.antlr.v4.runtime.shaded.com.carrotsearch.hppc.ObjectHashSet",
+		}) {
+			try {
+				Class.forName(forbidden, false, TestHppcApiBoundary.class.getClassLoader());
+				fail("Forbidden HPPC class present on runtime classpath: " + forbidden);
+			}
+			catch (ClassNotFoundException expected) {
+				// expected
+			}
+		}
+
+		// When the packaged jar exists in target/, verify manifest Automatic-Module-Name and 0 HPPC/shaded entries.
+		File targetDir = new File("target");
+		File[] jars = targetDir.isDirectory() ? targetDir.listFiles() : null;
+		if (jars != null) {
+			for (File f : jars) {
+				if (isRuntimeArtifactJar(f.getName())) {
+					verifyRuntimeJar(f);
+				}
+			}
+		}
+	}
+
+	private static boolean isRuntimeArtifactJar(String name) {
+		return name.startsWith("antlr4-runtime-") && name.endsWith(".jar")
+			&& !name.endsWith("-sources.jar")
+			&& !name.endsWith("-javadoc.jar")
+			&& !name.endsWith("-tests.jar");
+	}
+
+	private static void verifyRuntimeJar(File jar) throws IOException {
+		String name = jar.getName();
+		try (JarFile jf = new JarFile(jar)) {
+			java.util.jar.Manifest mf = jf.getManifest();
+			assertTrue("Missing manifest in " + name, mf != null);
+			String autoMod = mf.getMainAttributes().getValue("Automatic-Module-Name");
+			assertTrue("Expected Automatic-Module-Name org.antlr.antlr4.runtime in " + name + ", got: " + autoMod,
+				"org.antlr.antlr4.runtime".equals(autoMod));
+			Enumeration<JarEntry> entries = jf.entries();
+			while (entries.hasMoreElements()) {
+				String entryName = entries.nextElement().getName();
+				if (entryName.startsWith("com/carrotsearch/")
+						|| entryName.startsWith("org/antlr/v4/runtime/shaded/")
+						|| entryName.startsWith("it/unimi/dsi/fastutil/")) {
+					fail("Forbidden third-party collection entry in " + name + ": " + entryName);
+				}
+			}
+		}
 	}
 
 	@Test
@@ -287,14 +356,8 @@ public class TestHppcApiBoundary {
 				}
 			}
 			else if (f.getName().endsWith(".class")) {
-				// nested class
-				String simple = f.getName().substring(0, f.getName().length() - 6).replace('$', '.');
-				// Class.forName wants $ for nested
-				String binary = packageName + "." + f.getName().substring(0, f.getName().length() - 6);
-				// Wait - packageName is for outer path; nested file is Outer$Inner.class in same dir
-				String outerPackage = packageName;
-				String binaryName = outerPackage + "." + f.getName().substring(0, f.getName().length() - 6);
-				// binary name uses $ which is already in filename
+				// Nested class: binary name uses $ which is already in filename
+				String binaryName = packageName + "." + f.getName().substring(0, f.getName().length() - 6);
 				try {
 					out.add(Class.forName(binaryName, false, TestHppcApiBoundary.class.getClassLoader()));
 				}
