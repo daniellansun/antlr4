@@ -27,6 +27,7 @@
 - Do not modify unrelated files or run `git commit` / `git push` unless explicitly instructed by the user.
 - When pushing, use the authenticated SSH remote (`GIT_TERMINAL_PROMPT=0 git push git@github.com:daniellansun/antlr4.git <branch>`); the HTTPS `origin` prompts for credentials and hangs non-interactive runs. Run `git fetch origin` afterwards to sync tracking refs.
 - When squashing or rewriting pushed history on request, `git reset --soft HEAD~N`, recommit, confirm `git diff --quiet <old-head> HEAD` (identical tree), and push with `--force-with-lease=<branch>:<old-head-sha>`, never a bare `--force`.
+- After pushing, do not poll or monitor GitHub Actions unless asked; the user reports CI failures with a run/job link.
 
 ## Detailed Rules & Skills
 - `.agents/rules/runtime-hotspot-invariants.md` — C2 budgets, JOL/JMM layouts, and verified ANTLR 4 runtime traps (auto-loaded for `runtime/Java/**`).
@@ -36,3 +37,4 @@
 - `.agents/skills/adjudicate-and-integrate-opt-plan/SKILL.md` — Comparative study / review adjudication and roadmap integration workflow.
 - `.agents/skills/hotspot-jol-bytecode-audit/SKILL.md` — Multi-mode JOL 0.16 and HotSpot C2 bytecode/inlining audit workflow.
 - `.agents/skills/diagnose-and-verify-runtime-regression/SKILL.md` — External-grammar regression reproduction, JFR profiling, shaded-JAR bit-identity check, and diff-coverage gating workflow.
+- `.agents/skills/diagnose-ci-test-failure/SKILL.md` — GitHub Actions failure triage, flaky-test classification, and 2-CPU CI-like reproduction workflow.
