@@ -17,9 +17,15 @@ import org.junit.Rule;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -153,9 +159,17 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
     @Test
     public void testConcurrentMojoExecutionWithAtnDotGeneration() throws Exception {
         final int threads = 4;
+        // TestResources.getBasedir(name) returns the SAME directory on every call within a test
+        // method, so give each thread its own copy: concurrent executions must exercise shared
+        // static Tool/ST state, not race on the same output files (a reader could hash a file
+        // mid-rewrite and observe the empty-file digest).
+        final File template = resources.getBasedir("importsStandard");
         final List<File> dirs = new ArrayList<File>(threads);
         for (int i = 0; i < threads; i++) {
-            dirs.add(resources.getBasedir("importsStandard"));
+            File copy = new File(template.getParentFile(), template.getName() + "_thread" + i);
+            deleteRecursively(copy.toPath());
+            copyRecursively(template.toPath(), copy.toPath());
+            dirs.add(copy);
         }
         final CountDownLatch ready = new CountDownLatch(threads);
         final CountDownLatch start = new CountDownLatch(1);
@@ -197,6 +211,41 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
         finally {
             exec.shutdownNow();
         }
+    }
+
+    private static void copyRecursively(final Path source, final Path target) throws IOException {
+        Files.walkFileTree(source, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                Files.createDirectories(target.resolve(source.relativize(dir).toString()));
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Files.copy(file, target.resolve(source.relativize(file).toString()), StandardCopyOption.REPLACE_EXISTING);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    private static void deleteRecursively(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+                Files.delete(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     @Test
