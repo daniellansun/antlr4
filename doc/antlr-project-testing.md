@@ -1,6 +1,6 @@
 # ANTLR Project Unit Tests
 
-This repository (`daniellansun/antlr4`, branch `opt`) ships and tests the **Java** runtime and tool only (requiring **JDK 8** and **Maven 3.x** to run the source test suite and JaCoCo coverage; no C#, Python, Node.js, Go, Swift, or C++ toolchains are needed).
+This repository (`daniellansun/antlr4`, branch `opt`) ships and tests the **Java** runtime and tool only (requiring **JDK 8** and **Maven 3.9 or newer** to run the source test suite and JaCoCo coverage (`maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older); no C#, Python, Node.js, Go, Swift, or C++ toolchains are needed).
 
 ---
 

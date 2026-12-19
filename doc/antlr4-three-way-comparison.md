@@ -8,7 +8,7 @@
 >
 > Every static, bytecode, object-layout, API, and benchmark figure in this document was directly measured against the exact Maven Central JARs, generated parsers compiled on OpenJDK 8, and the unmodified OpenJDK 8 standard-library source archive (`src.zip`, 17,690 `.java` files, 181.46 MiB). All memory, heap-allocation, and throughput figures consistently use IEC binary units (`KiB` = 2¹⁰ B, `MiB` = 2²⁰ B, `GiB` = 2³⁰ B).
 >
-> **Later trees.** These figures stay attached to `4.13.2.22`. Tag `4.13.2.23` adds JPMS `Automatic-Module-Name` and the `GROOVY-12898` linear deep-nesting closure, and it still shades minimized HPPC ([release notes](release-notes/4.13.2.23.md)). On that tag the tool `complete` classifier lives only inside the inactive `sonatype-oss-release` profile. Branch `opt` is `4.13.2.24-SNAPSHOT`: its runtime JAR contains no HPPC classes, and the tool attaches classifier `complete` on every `package` ([verification report](perf-reports/performance-verification-report-vs-ce8c34f-20261219.md)).
+> **Later trees.** These figures stay attached to `4.13.2.22`. Tag `4.13.2.23` adds JPMS `Automatic-Module-Name` and the `GROOVY-12898` linear deep-nesting closure, and it still shades minimized HPPC ([release notes](release-notes/4.13.2.23.md)). On that tag the tool `complete` classifier lives only inside the inactive `sonatype-oss-release` profile. Branch `opt` is `4.13.2.24-SNAPSHOT`: its runtime JAR contains no HPPC classes, the tool attaches classifier `complete` on every `package`, and its Unicode property tables are generated from `icu4j:77.1` (Unicode 16.0) ([verification report](perf-reports/performance-verification-report-vs-ce8c34f-20261219.md)).
 
 ---
 

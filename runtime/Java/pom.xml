@@ -29,7 +29,7 @@
           Maven resolves it from the repository rather than introducing a
           reactor cycle (antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime).
         -->
-        <antlr4.bootstrap.version>4.13.2.21</antlr4.bootstrap.version>
+        <antlr4.bootstrap.version>4.13.2.23</antlr4.bootstrap.version>
     </properties>
 
     <dependencies>
@@ -62,7 +62,7 @@
                     <plugin>
                         <groupId>org.jacoco</groupId>
                         <artifactId>jacoco-maven-plugin</artifactId>
-                        <version>0.8.11</version>
+                        <version>0.8.16</version>
                         <executions>
                             <execution>
                                 <goals>
@@ -136,7 +136,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-shade-plugin</artifactId>
-                        <version>3.4.1</version>
+                        <version>3.6.2</version>
                         <inherited>false</inherited>
                         <executions>
                             <execution>
@@ -234,7 +234,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-antrun-plugin</artifactId>
-                <version>3.1.0</version>
+                <version>3.2.0</version>
                 <executions>
                     <execution>
                         <id>verify-runtime-jar</id>

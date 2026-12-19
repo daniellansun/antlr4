@@ -11,7 +11,7 @@ Thank you for your interest in contributing to **`daniellansun/antlr4`** (defaul
 1. **[Fork](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/fork-a-repo)** [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) and create a topic branch from **`opt`**.
 2. **Configure [EditorConfig](https://editorconfig.org/)** in your editor or IDE. [`.editorconfig`](.editorconfig) enforces UTF-8 encoding, tab indentation (`tab_width = 4`), trimmed trailing whitespace, and a trailing newline for `*.java` and `*.stg` files.
 3. **Build and install locally on JDK 8** (see [doc/building-antlr.md](doc/building-antlr.md)):
-   * Requires **JDK 8** and **Maven 3.x** (`MAVEN_OPTS="-Xmx1g"` recommended). `runtime/Java`'s `verify-runtime-jar` gate is pure Ant: it requires `Automatic-Module-Name: org.antlr.antlr4.runtime` and fails if the runtime JAR contains any HPPC, shaded, or fastutil entry.
+   * Requires **JDK 8** and **Maven 3.9 or newer** (`MAVEN_OPTS="-Xmx1g"` recommended; `maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older). `runtime/Java`'s `verify-runtime-jar` gate is pure Ant: it requires `Automatic-Module-Name: org.antlr.antlr4.runtime` and fails if the runtime JAR contains any HPPC, shaded, or fastutil entry.
    * Pass `-Dgpg.skip=true` for unsigned local installs (and follow the bootstrap order in [doc/building-antlr.md](doc/building-antlr.md#first-build-of-a-brand-new-version-bootstrap-order) whenever building a version not yet in `~/.m2/repository/me/sunlan/`).
 4. **Run the full test suite and verify coverage** (see [doc/antlr-project-testing.md](doc/antlr-project-testing.md)):
    ```bash

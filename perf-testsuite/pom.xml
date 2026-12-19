@@ -46,15 +46,13 @@
         <dependency>
             <groupId>org.openjdk.jol</groupId>
             <artifactId>jol-core</artifactId>
-            <version>0.16</version>
+            <version>0.17</version>
             <scope>compile</scope>
         </dependency>
         <!--
-          Direct HPPC for ATNHotPathMicroBenchmark only. The runtime shades HPPC
-          into org.antlr.v4.runtime.shaded… at package time, so the shaded
-          package is not available on the reactor compile classpath (which uses
-          runtime target/classes + this dependency). Keep the same Java 8
-          HPPC line as runtime/Java.
+          Direct HPPC for ATNHotPathMicroBenchmark only. 0.9.1 is the last
+          HPPC release whose bytecode loads on Java 8. The runtime JAR no
+          longer packages HPPC.
         -->
         <dependency>
             <groupId>com.carrotsearch</groupId>
@@ -88,7 +86,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-shade-plugin</artifactId>
-                        <version>3.5.1</version>
+                        <version>3.6.2</version>
                         <executions>
                             <execution>
                                 <phase>package</phase>
@@ -175,7 +173,7 @@
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
-                <version>3.1.0</version>
+                <version>3.8.0</version>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

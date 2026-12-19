@@ -6,8 +6,8 @@ Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.
 
 ## Prerequisites
 
-* **JDK 8** to build and test this repository from source (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+, `BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6` which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
-* **Apache Maven 3.x** (`MAVEN_OPTS="-Xmx1g"` is recommended). `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
+* **JDK 8** to build and test this repository from source (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
+* **Apache Maven 3.9 or newer** (`MAVEN_OPTS="-Xmx1g"` is recommended; CI uses 3.9.16). `maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older. `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ---
 
@@ -78,7 +78,7 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
 
 ANTLR 4 uses earlier tools to compile its own internal grammars during the build:
 
-* `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3` and generates `UnicodeData.java` using `com.webguys:string-template-maven-plugin:1.1` + `com.ibm.icu:icu4j:58.3` (Unicode 9.0).
+* `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3` and generates `UnicodeData.java` using `com.webguys:string-template-maven-plugin:1.1` + `com.ibm.icu:icu4j:77.1` (Unicode 16.0, `<scope>provided</scope>`). Tag `4.13.2.23` generated those tables from `icu4j:58.3` (Unicode 9.0).
 * `runtime/Java/pom.xml` compiles `XPathLexer.g4` using `me.sunlan:antlr4-maven-plugin:${antlr4.bootstrap.version}` (currently `4.13.2.21`, pinned strictly prior to `${project.version}` to avoid a Maven reactor cycle).
 * `tool/pom.xml` generates its 16 Java runtime JUnit test classes using `me.sunlan:antlr4-testgen-maven-plugin:${project.version}`.
 * `perf-testsuite/pom.xml` compiles benchmark grammars using `me.sunlan:antlr4-maven-plugin:${project.version}`.

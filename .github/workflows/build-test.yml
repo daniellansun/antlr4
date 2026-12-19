@@ -34,11 +34,13 @@ jobs:
           java-version: ${{ matrix.java }}
           check-latest: true
       - name: Install maven
+        # maven-surefire-plugin 3.7.0 refuses Maven older than 3.9.0.
+        # 3.9.16 is the current 3.9 line and still runs on JDK 8.
         run: |
-          wget https://archive.apache.org/dist/maven/maven-3/3.8.6/binaries/apache-maven-3.8.6-bin.zip
-          unzip -qq apache-maven-3.8.6-bin.zip
+          wget https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip
+          unzip -qq apache-maven-3.9.16-bin.zip
           # Persist across subsequent steps (export in a step does not)
-          echo "$PWD/apache-maven-3.8.6/bin" >> "$GITHUB_PATH"
+          echo "$PWD/apache-maven-3.9.16/bin" >> "$GITHUB_PATH"
       - name: Test with Maven
         env:
           # JVM opts for Maven + surefire forks; headless avoids AWT crashes on CI runners

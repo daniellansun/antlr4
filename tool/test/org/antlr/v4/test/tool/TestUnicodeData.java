@@ -133,21 +133,22 @@ public class TestUnicodeData {
 
 	@Test
 	public void testEnumeratedPropertyEquals() {
+		// Unicode 16 dropped Grapheme_Cluster_Break=E_Base. These values are still defined.
 		assertTrue(
-				"U+1F481 INFORMATION DESK PERSON is an emoji modifier base",
-				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=E_Base").contains(0x1F481));
+				"U+0301 COMBINING ACUTE ACCENT is Grapheme_Cluster_Break=Extend",
+				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=Extend").contains(0x0301));
 
 		assertFalse(
-				"U+1F47E ALIEN MONSTER is not an emoji modifier",
-				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=E_Base").contains(0x1F47E));
+				"U+0041 LATIN CAPITAL LETTER A is not Grapheme_Cluster_Break=Extend",
+				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=Extend").contains(0x0041));
 
 		assertTrue(
-				"U+0E33 THAI CHARACTER SARA AM is a spacing mark",
-				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=E_Base").contains(0x1F481));
+				"U+0E33 THAI CHARACTER SARA AM is Grapheme_Cluster_Break=SpacingMark",
+				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=SpacingMark").contains(0x0E33));
 
 		assertFalse(
-				"U+1038 MYANMAR SIGN VISARGA is not a spacing mark",
-				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=E_Base").contains(0x1038));
+				"U+1038 MYANMAR SIGN VISARGA is not Grapheme_Cluster_Break=SpacingMark",
+				UnicodeData.getPropertyCodePoints("Grapheme_Cluster_Break=SpacingMark").contains(0x1038));
 
 		assertTrue(
 				"U+00A1 INVERTED EXCLAMATION MARK has ambiguous East Asian Width",

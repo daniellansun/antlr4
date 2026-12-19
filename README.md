@@ -167,7 +167,7 @@ This repository ships the optimized **Java** runtime and code-generation target 
 
 ## Building and Testing from Source
 
-**Prerequisites:** **JDK 8** and Maven 3.x to build and run this repository's Maven reactor (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+ and `BaseTest` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects; published JARs run on **Java 8+**, verified on OpenJDK 8 and OpenJDK 25). Setting `MAVEN_OPTS="-Xmx1g"` is recommended. During `verify`/`install`, `runtime/Java`'s `verify-runtime-jar` gate (pure Ant) requires `Automatic-Module-Name: org.antlr.antlr4.runtime` and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
+**Prerequisites:** **JDK 8** and Maven 3.9 or newer (`maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older; CI uses Maven 3.9.16) to build and run this repository's Maven reactor (`BaseTest` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects; published JARs run on **Java 8+**, verified on OpenJDK 8 and OpenJDK 25). Setting `MAVEN_OPTS="-Xmx1g"` is recommended. During `verify`/`install`, `runtime/Java`'s `verify-runtime-jar` gate (pure Ant) requires `Automatic-Module-Name: org.antlr.antlr4.runtime` and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ### Install to Local Maven Repository
 

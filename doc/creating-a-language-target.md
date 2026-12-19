@@ -60,7 +60,7 @@ See [antlr-project-testing.md](antlr-project-testing.md) and [runtimetests-overv
 
 ### 5. Set Up CI
 
-For reference CI configuration on this repository, see [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) (GitHub Actions on Ubuntu with JDK 8 and Maven 3).
+For reference CI configuration on this repository, see [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) (GitHub Actions on Ubuntu with JDK 8 and Maven 3.9.16).
 
 ---
 

@@ -21,7 +21,7 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
 
 # Verify packaging (verify-runtime-jar) and Javadoc generation
 mvn clean install -DskipTests -Dgpg.skip=true
-# Note: root pom.xml configures maven-javadoc-plugin:2.10.4 with failOnError=false and -Xdoclint:none;
+# Note: root pom.xml configures maven-javadoc-plugin:3.12.0 with doclint none;
 # pass -Dmaven.javadoc.failOnError=true to fail the build on Javadoc errors.
 mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:javadoc -Dmaven.javadoc.failOnError=true
 ```
