@@ -7,6 +7,11 @@
 - When running local `mvn install` without a GPG key, pass `-Dgpg.skip=true`; run authoritative full-reactor tests on OpenJDK 8 (on JDK 21+, pass `-Dmaven.compiler.release=8` to avoid `SequencedCollection.removeLast()` clashes, noting `Field.modifiers`, `SecurityManager`, and in-process `-source 1.8` `javac` tests require JDK 8, and `TreeViewer` GUI tests require non-headless AWT).
 - When modifying `doc/opt-plans/` or `doc/perf-reports/`, write in idiomatic technical English and consolidate plans into `doc/opt-plans/unified-comparative-optimization-plan-and-roadmap.md` rather than spawning overlapping roadmap files.
 
+## Versioning & Release Hygiene
+- Before adding `@since` tags, version constants, or version labels in reports, compare the root `pom.xml` `<version>` with `git describe --tags --abbrev=0`; if the POM still equals the latest release tag, the branch is the next development line (`4.13.2.N+1-SNAPSHOT`), so bump the root and all 7 submodule POMs (or ask) before building.
+- Tag new `public`/`protected` APIs `@since <next release>` (e.g., `@since 4.13.2.24`, never `-SNAPSHOT`), keep `RuntimeMetaData.FALLBACK_VERSION` equal to `${project.version}` (unit-test enforced), and label perf-report candidates as the SNAPSHOT measured against the released baseline tag.
+- Never `mvn install` while the POMs carry an already-published version: it overwrites the released artifacts in `~/.m2/repository/me/sunlan/*/<version>` that downstream builds consume via `mavenLocal()` (e.g., `groovy-parser`). If it happens, delete those directories, re-resolve from Maven Central (`mvn dependency:get`), and verify each JAR against Central's `.sha1`.
+
 ## Licensing, Dependencies & Clean-Room Hygiene
 - Never add or shade external runtime dependencies (e.g., `fastutil`, `fastutil-core`) into `runtime/Java`; keep build-time `icu4j` strictly `<scope>provided</scope>`.
 - Never copy code, comments, template text, or external source line references from GPLv2+, Apache-2.0, CERN, or MIT third-party repositories (e.g., Coco/R-Java, `fastutil`, CongoCC) into production code or implementation specifications; implement strictly clean-room under BSD-3-Clause.
@@ -20,6 +25,8 @@
 ## Modularity & Workspace Discipline
 - Do not push any `< 1,000`-LOC file past `1,000` LOC or enlarge already `> 1,000`-LOC files (`ParserATNSimulator`, `Parser`, `LexerATNSimulator`, `ATNDeserializer`, `ATNConfigSet`, `DFAState`); extract focused single-responsibility collaborators first.
 - Do not modify unrelated files or run `git commit` / `git push` unless explicitly instructed by the user.
+- When pushing, use the authenticated SSH remote (`GIT_TERMINAL_PROMPT=0 git push git@github.com:daniellansun/antlr4.git <branch>`); the HTTPS `origin` prompts for credentials and hangs non-interactive runs. Run `git fetch origin` afterwards to sync tracking refs.
+- When squashing or rewriting pushed history on request, `git reset --soft HEAD~N`, recommit, confirm `git diff --quiet <old-head> HEAD` (identical tree), and push with `--force-with-lease=<branch>:<old-head-sha>`, never a bare `--force`.
 
 ## Detailed Rules & Skills
 - `.agents/rules/runtime-hotspot-invariants.md` — C2 budgets, JOL/JMM layouts, and verified ANTLR 4 runtime traps (auto-loaded for `runtime/Java/**`).

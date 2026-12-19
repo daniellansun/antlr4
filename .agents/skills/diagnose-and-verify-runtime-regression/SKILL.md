@@ -35,6 +35,8 @@ Use this workflow whenever a downstream grammar or user report exhibits a runtim
    (Add `-Dmaven.compiler.release=8` when building under JDK 21+.)
 2. Run a deterministic parse-tree digest harness (`toStringTree` → SHA-256) comparing the baseline JAR against the fixed shaded JAR in **both** direct mode and `--profile` virtual mode across a matrix of representative and adversarial inputs; require **100% SHA-256 bit-identity**.
 3. Re-run the isolated-JVM scaling matrix and capture a post-fix JFR recording to confirm the original hotspot has dropped out of the profile and scaling is linear (no hidden secondary bottleneck).
+4. When a regression appears only in cumulative runs, bisect across archived per-chunk JARs (one `scratch/chunks/chunkN/` snapshot per landed chunk) with the cheapest reproducer (e.g., `ColdLexOnly`, `S7WarmJitColdDfaProbe`), then confirm the culprit with `-XX:+PrintCompilation` (`made not entrant`) and `-XX:+PrintInlining` (`too big`, `inlining prohibited by policy`).
+5. When artifacts must be re-locked after metadata-only changes (version bump, Javadoc), compare every `.class` entry between the benchmarked and re-locked JARs and explain each residual delta (e.g., a version string constant) instead of re-running benchmarks; record both checksum sets in the report.
 
 ## Step 5: Run Diff-Targeted JaCoCo Coverage & OpenJDK 8 Gates
 1. Add regression tests covering the exact complexity/edge-case trigger (including deep pre-existing DAGs, heterogeneous depths, virtual subclass paths, and conservative fallback guards).
