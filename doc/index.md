@@ -1,6 +1,6 @@
 # ANTLR 4 Documentation
 
-Welcome to the documentation for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, default branch `opt`, Maven group `me.sunlan`, current release **`4.13.2.22`**, Java 8+).
+Welcome to the documentation for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, default branch `opt`, Maven group `me.sunlan`, latest tag **`4.13.2.23`**, source line **`4.13.2.24-SNAPSHOT`**, Java 8+).
 
 Please check the [Frequently Asked Questions (FAQ)](faq/index.md) before asking questions on Stack Overflow or the ANTLR discussion list.
 
@@ -19,10 +19,10 @@ Two free excerpts from *The Definitive ANTLR 4 Reference* are available on the p
 
 ## Optimized Fork Documentation
 
-* [Three-Way Distribution Comparison (`me.sunlan:4.13.2.22` vs. `com.tunnelvisionlabs:4.9.0` vs. `org.antlr:4.13.2`)](antlr4-three-way-comparison.md) — Rigorous horizontal packaging, codegen, architecture, API migration, and 9-scenario JDK 8 benchmark comparison
-* [Optimized Fork Technical Reference](optimized-fork.md) — Architecture, runtime optimizations, 17 Java codegen passes, API contracts, and HPPC encapsulation
-* [Release Notes](release-notes/) — Per-release vertical summaries and verified metrics (latest: [4.13.2.22](release-notes/4.13.2.22.md))
-* [Performance Verification Reports](perf-reports/) — Isolated-JVM Apache Groovy macro benchmarks, JMH `1.37` sweeps, and `async-profiler` / JFR / Arthas analyses (latest: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](perf-reports/performance-verification-report-vs-58ebfea-20261215.md))
+* [Three-Way Distribution Comparison (`me.sunlan:4.13.2.22` vs. `com.tunnelvisionlabs:4.9.0` vs. `org.antlr:4.13.2`)](antlr4-three-way-comparison.md) — Measured scorecard for `4.13.2.22`, plus the API migration matrix
+* [Optimized Fork Technical Reference](optimized-fork.md) — Architecture, runtime optimizations, 17 Java codegen passes, and API contracts
+* [Release Notes](release-notes/) — Per-release summaries (latest tag: [4.13.2.23](release-notes/4.13.2.23.md))
+* [Performance Verification Reports](perf-reports/) — Isolated-JVM benchmarks (development line: [`4.13.2.24-SNAPSHOT` vs. `4.13.2.23`](perf-reports/performance-verification-report-vs-ce8c34f-20261219.md))
 * [Optimization Plans & Architectural Blueprint](opt-plans/) — Phase 0 / Phase 1 blueprint and post-OOPSLA-2014 ALL(\*) roadmap
 * [Reference ALL(\*) Research Papers](papers/) — The OOPSLA 2014 ALL(\*) paper plus seven post-2014 parsing papers (8 archived) grounding the fork's algorithms and soundness guarantees
 * [Structural Code Reviews](code-reviews/) — Architectural review records and remediations

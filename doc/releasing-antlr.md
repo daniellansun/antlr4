@@ -19,7 +19,7 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
   -DJDK_SOURCE_ROOT=../runtime/Java/src \
   -Dperformance.package=
 
-# Verify clean packaging, shaded HPPC gate (verify-shaded-hppc), and Javadoc generation
+# Verify packaging (verify-runtime-jar) and Javadoc generation
 mvn clean install -DskipTests -Dgpg.skip=true
 # Note: root pom.xml configures maven-javadoc-plugin:2.10.4 with failOnError=false and -Xdoclint:none;
 # pass -Dmaven.javadoc.failOnError=true to fail the build on Javadoc errors.
@@ -28,7 +28,7 @@ mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:ja
 
 Confirm:
 * Zero test failures/errors across all modules (`runtime/Java`, `tool`, `antlr4-maven-plugin`, `perf-testsuite`).
-* `TestHppcApiBoundary` and `verify-shaded-hppc` pass with zero HPPC leakage on `public`/`protected` APIs and preserve `Automatic-Module-Name: org.antlr.antlr4.runtime` in the shaded runtime JAR.
+* `TestHppcApiBoundary` and `verify-runtime-jar` pass. The runtime JAR declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, contains zero `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entries, and exposes no HPPC type on a `public` or `protected` API.
 * All 7 JAR-producing reactor modules declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
 * Compiled `.class` files carry major version `52` (`0x34`, Java 8).
 * Downstream compatibility tests (such as `daniellansun/groovy-parser` on OpenJDK 8 and `apache/groovy` on OpenJDK 25) pass against the locally installed artifacts.
@@ -37,7 +37,7 @@ Confirm:
 
 ## 2. Bump Version, Prepare Release Notes, and Commit
 
-This repository stores the project version exclusively in its **8 Maven `pom.xml` files** (`Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin`; there are no separate `RuntimeMetaData.java` or non-Java runtime version files in this repository):
+This repository stores the project version in its **8 Maven `pom.xml` files** and in `RuntimeMetaData.FALLBACK_VERSION`. `Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin` (a class loaded outside a JAR reports `4.x`):
 
 1. `pom.xml` (`<version>`)
 2. `runtime/JavaAnnotations/pom.xml` (`<parent><version>`)
@@ -104,7 +104,7 @@ Because root `pom.xml` configures `maven-gpg-plugin` with `--pinentry-mode loopb
 Run the repository release script from the root directory on JDK 8:
 
 * **Linux / macOS:** `./release.sh`
-* **Windows:** `release.bat` *(requires `bash` and `grep` on `PATH`—e.g., from Git for Windows / MSYS2—so `runtime/Java`'s `verify-shaded-hppc` build gate succeeds)*
+* **Windows:** `release.bat` (`verify-runtime-jar` is pure Ant and does not need `bash` or `grep`)
 
 Both scripts execute:
 
@@ -115,7 +115,7 @@ mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.e
 * **Reactor scope:** This deploys all **8** Maven reactor modules (`antlr4-master`, `antlr4-annotations`, `antlr4-runtime`, `antlr4`, `antlr4-maven-plugin`, `runtime-testsuite`, `antlr4-testgen-maven-plugin`, and `antlr4-perf-testsuite`), not only the 4 core Java artifacts.
 * `-Dmaven.build.cache.enabled=false` guarantees freshly built, cleanly signed release artifacts.
 * `-Dmaven.test.skip=true` skips test compilation and `-tests.jar` creation; standard `.jar`, `-sources.jar`, `-javadoc.jar`, and `.pom` artifacts (plus `.asc` signatures) are published.
-* Because `release.sh` / `release.bat` do **not** activate `-Psonatype-oss-release`, no `:complete` classifier uber-JARs are built or uploaded to Maven Central.
+* `tool`'s `maven-shade-plugin` execution is bound to the default `package` phase, so `release.sh` / `release.bat` upload `antlr4-<version>-complete.jar` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded) together with the modular tool JAR. The runtime `complete` classifier stays inside the `sonatype-oss-release` profile and is not built by those scripts.
 * `nexus-staging-maven-plugin` automatically closes and releases the staging repository (`<autoReleaseAfterClose>true</autoReleaseAfterClose>`).
 * *(Warning: avoid `mvn release:prepare` / `mvn release:perform` or activating `-Psonatype-oss-release` without first auditing that legacy profile in `pom.xml`, `tool/pom.xml`, and `runtime/Java/pom.xml`—it still references `${env.JAVA6_HOME}/lib/rt.jar`, Graphviz `dot`, stale `org.antlr:*` `dependencySourceInclude` filters, and `<tagNameFormat>@{project.version}-opt</tagNameFormat>`.)*
 
@@ -123,10 +123,10 @@ mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.e
 
 ## 5. Tag & Publish GitHub Release
 
-1. Create an annotated git tag on the release commit (e.g., `4.13.2.22`) and push both `opt` and the tag:
+1. Create an annotated git tag on the release commit. The next release from `4.13.2.24-SNAPSHOT` is `4.13.2.24` (the latest tag on this line is `4.13.2.23`). Push both `opt` and the tag:
    ```bash
-   git tag -a 4.13.2.22 -m "Release 4.13.2.22"
-   git push origin opt 4.13.2.22
+   git tag -a 4.13.2.24 -m "Release 4.13.2.24"
+   git push origin opt 4.13.2.24
    ```
 2. Verify the published artifacts on [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4) and [repo1.maven.org/maven2/me/sunlan/](https://repo1.maven.org/maven2/me/sunlan/).
 3. Publish the corresponding GitHub Release at [`daniellansun/antlr4/releases`](https://github.com/daniellansun/antlr4/releases) using the contents of `doc/release-notes/<version>.md`.

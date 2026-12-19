@@ -1,6 +1,6 @@
 # Frequently Asked Questions (FAQ)
 
-Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, release **`4.13.2.22`**, **Java 8+**). For full fork internals and comparisons, see [README.md](../../README.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.22 Release Notes](../release-notes/4.13.2.22.md).
+Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, release **`4.13.2.23`**, **Java 8+**). For full fork internals and comparisons, see [README.md](../../README.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.23 Release Notes](../release-notes/4.13.2.23.md).
 
 > *To improve this FAQ, fork [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch), update the relevant file(s) under `doc/faq/`, and submit a [pull request](https://docs.github.com/en/pull-requests). Please keep FAQ updates separate from code changes in the same pull request, and sign [`contributors.txt`](../../contributors.txt) (see [CONTRIBUTING.md](../../CONTRIBUTING.md)) if you have not done so before.*
 

@@ -7,8 +7,7 @@ Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.
 ## Prerequisites
 
 * **JDK 8** to build and test this repository from source (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+, `BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6` which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
-* **Apache Maven 3.x** (`MAVEN_OPTS="-Xmx1g"` is recommended).
-* **`bash`** (and `grep`) on `PATH` (required by `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin:3.1.0` gate during `verify`/`install`).
+* **Apache Maven 3.x** (`MAVEN_OPTS="-Xmx1g"` is recommended). `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ---
 
@@ -23,14 +22,14 @@ cd antlr4
 
 ## Reactor Modules
 
-Root `pom.xml` (Maven group `me.sunlan`, version `4.13.2.22`) coordinates **8 Maven projects** (1 parent POM + 7 submodules):
+Root `pom.xml` (Maven group `me.sunlan`, version `4.13.2.24-SNAPSHOT`; latest published tag `4.13.2.23`) coordinates **8 Maven projects** (1 parent POM + 7 submodules):
 
 | Module Path | Maven Artifact | Purpose |
 | --- | --- | --- |
 | `.` | `me.sunlan:antlr4-master` | Parent POM |
 | `runtime/JavaAnnotations` | `me.sunlan:antlr4-annotations` | `@NotNull`/`@Nullable` annotations and `NullUsageProcessor` |
-| `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime (shades/minimizes HPPC `0.9.1` into `org.antlr.v4.runtime.shaded.*`, verified by `verify-shaded-hppc`) |
-| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, and `JavaTarget` code generator |
+| `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime. This source line packages no HPPC classes; `verify-runtime-jar` fails the build if any remain. |
+| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, and `JavaTarget` code generator. The default `package` phase also attaches `antlr4-<version>-complete.jar`. |
 | `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Maven plugin for user projects |
 | `antlr4-testgen-maven-plugin` | `me.sunlan:antlr4-testgen-maven-plugin` | Generates Java runtime JUnit tests from `.stg` templates |
 | `runtime-testsuite` | `me.sunlan:runtime-testsuite` | Language-agnostic `.stg` runtime test templates & `TestGenerator` |
@@ -62,7 +61,7 @@ Once the version's internal plugins exist in `~/.m2/repository/me/sunlan/`, a si
 mvn clean install -DskipTests -Dgpg.skip=true
 ```
 
-Local artifacts are installed under `~/.m2/repository/me/sunlan/` (for example, `antlr4-runtime/4.13.2.22/antlr4-runtime-4.13.2.22.jar` and `antlr4/4.13.2.22/antlr4-4.13.2.22.jar`).
+Local artifacts are installed under `~/.m2/repository/me/sunlan/` (for example, `antlr4-runtime/4.13.2.24-SNAPSHOT/antlr4-runtime-4.13.2.24-SNAPSHOT.jar` and `antlr4/4.13.2.24-SNAPSHOT/antlr4-4.13.2.24-SNAPSHOT.jar`, plus `antlr4-4.13.2.24-SNAPSHOT-complete.jar`). Depend on tag `4.13.2.23` from Maven Central when you are not building this tree.
 
 ### Optional: Build the JMH Microbenchmark JAR
 

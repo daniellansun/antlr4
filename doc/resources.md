@@ -3,11 +3,11 @@
 ## Optimized Fork Documentation & Research
 
 * **[Three-Way Distribution Comparison (`me.sunlan` vs. `com.tunnelvisionlabs` vs. `org.antlr`)](antlr4-three-way-comparison.md)** — Horizontal packaging, bytecode, architecture, API migration, and 9-scenario JDK 8 benchmark comparison
-* **[Optimized Fork Technical Reference](optimized-fork.md)** — Complete engineering guide to this fork's runtime architecture, 17 Java code-generation passes, HPPC encapsulation, and API contracts
-* **[Release Notes](release-notes/)** — Per-release vertical highlights, compatibility notes, and verified benchmarks (latest: [4.13.2.22](release-notes/4.13.2.22.md))
+* **[Optimized Fork Technical Reference](optimized-fork.md)** — Complete engineering guide to this fork's runtime architecture, 17 Java code-generation passes, pure-Java primitive tables, and API contracts
+* **[Release Notes](release-notes/)** — Per-release vertical highlights, compatibility notes, and verified benchmarks (latest: [4.13.2.23](release-notes/4.13.2.23.md))
 * **[Optimization Plans & Architectural Blueprint](opt-plans/)** — Signed Phase 0 / Phase 1 optimization plans and post-OOPSLA-2014 ALL(\*) roadmap
 * **[Archived ALL(\*) Research Papers](papers/)** — Eight academic papers grounding the fork's algorithms and soundness guarantees (*ALL(\*)* OOPSLA 2014, *CoStar* PLDI 2021, *CoStar++* NFM 2023, Lasser PhD Dissertation 2022, *MSLL* arXiv:2609.19063, *flap* PLDI 2023, *Empirical Comparison of General Context-Free Parsers* arXiv:2606.08465, and *PEG Error Recovery* ACM SAC 2018)
-* **[Performance Verification Reports](perf-reports/)** (latest: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](perf-reports/performance-verification-report-vs-58ebfea-20261215.md)) & **[Structural Code Reviews](code-reviews/)**
+* **[Performance Verification Reports](perf-reports/)** (development line: [`4.13.2.24-SNAPSHOT` vs. `4.13.2.23`](perf-reports/performance-verification-report-vs-ce8c34f-20261219.md); deep-nesting closure: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](perf-reports/performance-verification-report-vs-58ebfea-20261215.md)) & **[Structural Code Reviews](code-reviews/)**
 * **Repositories & Artifacts:** [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch), [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4), [Upstream ANTLR 4](https://github.com/antlr/antlr4), and [Community Grammar Collection (`antlr/grammars-v4`)](https://github.com/antlr/grammars-v4)
 
 ---

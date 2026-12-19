@@ -1,10 +1,10 @@
 # ANTLR Tool Command-Line Options
 
-Invoking `org.antlr.v4.Tool` without arguments prints the built-in usage summary:
+Invoking `org.antlr.v4.Tool` without arguments prints the built-in usage summary. A JAR built from this tree prints `4.13.2.24-SNAPSHOT` (manifest `Implementation-Version`). Tag `4.13.2.23` prints `4.13.2.23`. A class loaded without that manifest entry prints `4.x`.
 
 ```text
 $ antlr4
-ANTLR Parser Generator  Version 4.13.2.22
+ANTLR Parser Generator  Version 4.13.2.24-SNAPSHOT
  -o ___              specify output directory where all output is generated
  -lib ___            specify location of grammars, tokens files
  -atn                generate rule augmented transition network diagrams
@@ -142,7 +142,7 @@ Sets or overrides a grammar-level option from the command line (see [options.md]
 ```text
 $ antlr4 -Dlanguage=Java T.g4   # default
 $ antlr4 -Dlanguage=C T.g4
-error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.22
+error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.24-SNAPSHOT
 ```
 
 ## `-Werror`

@@ -16,7 +16,7 @@ This repository (`daniellansun/antlr4`, default branch `opt`, Maven group `me.su
 
 ### Why This Fork? (Three-Way Comparison vs. `org.antlr:4.13.2` & `com.tunnelvisionlabs:4.9.0`)
 
-Across 9 isolated-JVM, Latin-square OpenJDK 8 benchmarks parsing the unmodified JDK 8 `src.zip` corpus (17,689 `.java` files, 181.37 MiB) with identical unmodified upstream Java 8 grammars (`Java8LR` and JLS SE 8 `Java8Spec`, verified 100% SHA-256 bit-identical on token streams and parse trees), `me.sunlan:4.13.2.22` outperforms both `org.antlr:4.13.2` (official upstream) and `com.tunnelvisionlabs:4.9.0` (`tvl`, the original optimized fork):
+The scorecard below is the published `me.sunlan:4.13.2.22` measurement. The latest tag is **`4.13.2.23`**. This `opt` branch builds **`4.13.2.24-SNAPSHOT`**. Across 9 isolated-JVM, Latin-square OpenJDK 8 benchmarks parsing the unmodified JDK 8 `src.zip` corpus (17,689 `.java` files, 181.37 MiB) with identical unmodified upstream Java 8 grammars (`Java8LR` and JLS SE 8 `Java8Spec`, verified 100% SHA-256 bit-identical on token streams and parse trees), `me.sunlan:4.13.2.22` outperforms both `org.antlr:4.13.2` (official upstream) and `com.tunnelvisionlabs:4.9.0` (`tvl`, the original optimized fork):
 
 | Dimension | `org.antlr:4.13.2` | `com.tunnelvisionlabs:4.9.0` (`tvl`) | **`me.sunlan:4.13.2.22`** |
 | --- | --- | --- | --- |
@@ -31,7 +31,9 @@ Across 9 isolated-JVM, Latin-square OpenJDK 8 benchmarks parsing the unmodified 
 | **Min JVM (Tool / Runtime) & Tool Classpath** | **Java 11** (`55`) / Java 8 (`52`) · `15.75 MiB` (compile-scope `icu4j:72.1`) | Java 6 (`50`) / Java 6 (`50`) · `1.91 MiB` (unmaintained since 2020) | **Java 8 (`52`) / Java 8 (`52`) · `2.54 MiB`** (`icu4j:58.3` `provided`; runtime `827.8 KiB` with `0` HPPC API leaks) |
 | **Targets, Unicode, ATN & Ecosystem** | **10 bundled targets**, Unicode 15.0, ATN v4, `caseInsensitive`, JPMS `Automatic-Module-Name`, `:complete` JAR | 1 bundled target (Java + pluggable `Target`), Unicode 9.0, ATN v3, `:complete` JAR | 1 bundled target (Java + pluggable `Target`), Unicode 9.0, ATN v3, modular JARs only |
 
-> **Full Evidence & Trade-Offs:** See [doc/antlr4-three-way-comparison.md](doc/antlr4-three-way-comparison.md) for all 9 benchmark scenarios, root-cause analysis of `tvl:4.9.0`'s warm-path regressions, API migration checklist, and an objective decision guide. For vertical release-to-release history and Groovy ecosystem verification (3,086 ANTLR 4 reactor tests, 10,516/10,516 `groovy-parser` JDK 8 tests, 29,781 `apache/groovy` JDK 25 tests, `0` failures), see [doc/release-notes/](doc/release-notes/).
+That last cell describes **`4.13.2.22`**. Release **`4.13.2.23`** adds JPMS `Automatic-Module-Name` on all seven published JARs and removes the quadratic deep-nesting closure (`GROOVY-12898`). It still shades minimized HPPC inside the runtime JAR. Its tool `complete` classifier is built only when `-Psonatype-oss-release` is active, and `release.sh` does not activate that profile. `4.13.2.24-SNAPSHOT` keeps the JPMS names, ships a runtime JAR with no HPPC classes, and attaches `antlr4-<version>-complete.jar` on every tool `package`.
+
+> **Full Evidence & Trade-Offs:** See [doc/antlr4-three-way-comparison.md](doc/antlr4-three-way-comparison.md) for the `4.13.2.22` scorecard. Release history is in [doc/release-notes/](doc/release-notes/) (latest: [4.13.2.23](doc/release-notes/4.13.2.23.md)). The development-line check against that tag is [doc/perf-reports/performance-verification-report-vs-ce8c34f-20261219.md](doc/perf-reports/performance-verification-report-vs-ce8c34f-20261219.md).
 
 ---
 
@@ -54,7 +56,7 @@ Across 9 isolated-JVM, Latin-square OpenJDK 8 benchmarks parsing the unmodified 
 * **Zero-copy strings & register-resident lexing:** `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings in O(N)—and using an 8-char strided scan on JDK 8), paired with `CodePointLexerRunner`, atomic `DFAState.AsciiSelfLoopSnapshot` tight loops, in-place `-> skip` fusion, and lock-free `LexerPredEdgeTable` caching for predicated ASCII transitions.
 * **Compact chunked token streams:** Dual-mode 256-slot `TokenList` with lazy 128-slot packed Structure-of-Arrays (SoA) metadata pages (zero packed metadata on `-> skip` streams), unified non-allocating `TokenStreamCursor`, and opt-in `CommonTokenStream.setDiscardOffChannelTokens(true)`.
 * **Low-overhead inline & lazy parse trees:** 24-byte `SmallChildList` (storing 1–2 children inline with zero backing array) plus `LazyTerminalChildList` (converting on the first terminal child and deferring `TerminalNodeImpl` materialization until first access while preserving `List<ParseTree>` semantics).
-* **Lock-free prediction & verified closure engines:** Volatile-snapshot `ATN.Ll1Table` and `ATN.precedenceLL1` tables, cursorless warm SLL prediction (`execDFASllWarm`), optional full-context DFA caching (`enable_global_context_dfa`), tail-call elimination, 24-byte `ATNConfig` subclass factoring, unified `EpsilonClosure` / `BfsClosureWorklist` / `ReachComputation` / 3-pass O(n) zero-sort `ConflictDetector`, linear O(D) deep-nesting closure scaling (static zero-token acyclicity bypass, wave-bounded `FreshReturnTracker`, and O(D) bottom-up `computeStartState`), grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), monomorphic `PredictionContextCache`, and internally shaded HPPC primitive collections.
+* **Lock-free prediction & verified closure engines:** Volatile-snapshot `ATN.Ll1Table` and `ATN.precedenceLL1` tables, cursorless warm SLL prediction (`execDFASllWarm`), optional full-context DFA caching (`enable_global_context_dfa`), tail-call elimination, 24-byte `ATNConfig` subclass factoring, unified `EpsilonClosure` / `BfsClosureWorklist` / `ReachComputation` / 3-pass O(n) zero-sort `ConflictDetector`, linear O(D) deep-nesting closure scaling (static zero-token acyclicity bypass, wave-bounded `FreshReturnTracker`, and O(D) bottom-up `computeStartState`), grammar-adaptive `ConcurrentContextInterner` (`4..128` shards), and monomorphic `PredictionContextCache`. Release `4.13.2.23` still shades minimized HPPC inside the runtime JAR. `4.13.2.24-SNAPSHOT` has no `com.carrotsearch` types in source or in the runtime JAR.
 
 ### Static Analysis & Java Code Generation
 
@@ -68,15 +70,15 @@ For the full technical deep dive, see [doc/optimized-fork.md](doc/optimized-fork
 ## Maven Artifacts and Quick Start
 
 > **Migration guide:**
-> * **From `com.tunnelvisionlabs:4.9.0` (on Java 8+):** Near drop-in upgrade—`me.sunlan:4.13.2.22` is a **100% strict public-type superset** (`193 → 201` public runtime types, `0` removed). Switch `groupId` to `me.sunlan` and regenerate parsers to unlock the 17 Java codegen passes.
-> * **From `org.antlr:4.13.2`:** Straightforward Java migration with compile-time-checked API differences inherited from the `tunnelvisionlabs` lineage where referenced—such as generic `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` context getters, `Parser.getInputStream()` / `setInputStream(TokenStream)`, non-generic `TokenFactory`, `RecognitionException.getContext()`, `CharStreams.fromFile` / `fromFileName` instead of `fromPath`, already-iterative `ParseTreeWalker.DEFAULT`, and no `caseInsensitive` option or bundled non-Java targets. See the complete [Migration Friction Matrix](doc/antlr4-three-way-comparison.md#52-migration-friction-matrix).
+> * **From `com.tunnelvisionlabs:4.9.0` (on Java 8+):** Near drop-in upgrade. The `4.13.2.22` audit counted a **100% strict public-type superset** (`193 → 201` public runtime types, `0` removed). `4.13.2.23` keeps that superset. Switch `groupId` to `me.sunlan` and regenerate parsers to unlock the 17 Java codegen passes.
+> * **From `org.antlr:4.13.2`:** Straightforward Java migration with compile-time-checked API differences inherited from the `tunnelvisionlabs` lineage where referenced—such as generic `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` context getters, `Parser.getInputStream()` / `setInputStream(TokenStream)`, non-generic `TokenFactory`, `RecognitionException.getContext()`, `CharStreams.fromFile` / `fromFileName` instead of `fromPath`, and no `caseInsensitive` option or bundled non-Java targets. On `4.13.2.23`, `ParseTreeWalker.DEFAULT` already walks on a heap stack and `IterativeParseTreeWalker` is absent. `4.13.2.24-SNAPSHOT` recurses `ParseTreeWalker.DEFAULT` to depth 64 and then spills, and it adds `IterativeParseTreeWalker` (`@since 4.13.2.24`). See the complete [Migration Friction Matrix](doc/antlr4-three-way-comparison.md#52-migration-friction-matrix) for the `4.13.2.22` audit.
 
-Published releases are available on Maven Central under group ID `me.sunlan` (Java 8+ bytecode; current release **`4.13.2.22`**):
+Published releases are available on Maven Central under group ID `me.sunlan` (Java 8+ bytecode; latest tag **`4.13.2.23`**; this branch is **`4.13.2.24-SNAPSHOT`**):
 
 | Artifact | Purpose |
 | --- | --- |
-| `me.sunlan:antlr4-runtime` | Self-contained runtime library (HPPC `0.9.1` is minimized and relocated internally; zero transitive HPPC dependency) |
-| `me.sunlan:antlr4` | ANTLR 4 tool (grammar compiler, `TestRig`, and Java code generator) |
+| `me.sunlan:antlr4-runtime` | Self-contained runtime library. `4.13.2.23` shades minimized HPPC with no transitive HPPC dependency and no HPPC types on `public` or `protected` APIs. `4.13.2.24-SNAPSHOT` publishes no HPPC classes. |
+| `me.sunlan:antlr4` | ANTLR 4 tool (grammar compiler, `TestRig`, and Java code generator). `4.13.2.24-SNAPSHOT` also attaches classifier `complete` (`Automatic-Module-Name: org.antlr.antlr4.complete`). |
 | `me.sunlan:antlr4-maven-plugin` | Maven plugin for compiling `.g4` grammars during builds |
 | `me.sunlan:antlr4-annotations` | `@NotNull` / `@Nullable` annotations and `NullUsageProcessor` compile-time validator |
 
@@ -86,7 +88,7 @@ Check the Maven Central badge above or [GitHub Releases](https://github.com/dani
 
 ```xml
 <properties>
-    <antlr4.version>4.13.2.22</antlr4.version>
+    <antlr4.version>4.13.2.23</antlr4.version>
 </properties>
 
 <dependencies>
@@ -128,8 +130,8 @@ repositories {
 }
 
 dependencies {
-    antlr "me.sunlan:antlr4:4.13.2.22"
-    implementation "me.sunlan:antlr4-runtime:4.13.2.22"
+    antlr "me.sunlan:antlr4:4.13.2.23"
+    implementation "me.sunlan:antlr4-runtime:4.13.2.23"
 }
 
 // Recommended: prevent Gradle's `antlr` plugin from adding the tool JAR to your compile/runtime classpath
@@ -140,7 +142,7 @@ configurations.matching { it.name in ['api', 'implementation'] }.configureEach {
 
 ### Quick Interactive Grammar Testing (`TestRig -msll`)
 
-Test a combined `.g4` grammar directly (or a standalone lexer `.g4` grammar with start rule `tokens`)—without running `antlr4` codegen or `javac`—using the opt-in MSLL interpreter mode (with `me.sunlan:antlr4:4.13.2.22` and its Maven dependencies on your classpath; see [doc/getting-started.md](doc/getting-started.md) and [doc/interpreters.md](doc/interpreters.md#msllparserinterpreter-and-testrig--msll)):
+Test a combined `.g4` grammar directly (or a standalone lexer `.g4` grammar with start rule `tokens`)—without running `antlr4` codegen or `javac`—using the opt-in MSLL interpreter mode (with `me.sunlan:antlr4:4.13.2.23` and its Maven dependencies on your classpath; see [doc/getting-started.md](doc/getting-started.md) and [doc/interpreters.md](doc/interpreters.md#msllparserinterpreter-and-testrig--msll)):
 
 ```bash
 java -cp "$ANTLR4_CP" \
@@ -153,7 +155,7 @@ java -cp "$ANTLR4_CP" \
 
 This repository ships the optimized **Java** runtime and code-generation target (see [doc/targets.md](doc/targets.md) for separate external C# and TypeScript repositories and pluggable target support):
 
-* `runtime/Java` (`me.sunlan:antlr4-runtime`) — Optimized Java 8 runtime with shaded HPPC internals
+* `runtime/Java` (`me.sunlan:antlr4-runtime`) — Optimized Java 8 runtime. `4.13.2.23` shades minimized HPPC. `4.13.2.24-SNAPSHOT` has no HPPC classes in source or in the runtime JAR.
 * `runtime/JavaAnnotations` (`me.sunlan:antlr4-annotations`) — Nullability annotations and `NullUsageProcessor`
 * `tool` (`me.sunlan:antlr4`) — Grammar analysis pipeline, `TestRig`, and Java target code generator
 * `antlr4-maven-plugin` (`me.sunlan:antlr4-maven-plugin`) — Maven build plugin
@@ -165,7 +167,7 @@ This repository ships the optimized **Java** runtime and code-generation target 
 
 ## Building and Testing from Source
 
-**Prerequisites:** **JDK 8** and Maven 3.x to build and run this repository's Maven reactor (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+ and `BaseTest` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects; published JARs run on **Java 8+**, verified on OpenJDK 8 and OpenJDK 25). Setting `MAVEN_OPTS="-Xmx1g"` is recommended, and `bash` is required for `runtime/Java`'s `verify-shaded-hppc` `maven-antrun-plugin` gate during `verify`/`install`.
+**Prerequisites:** **JDK 8** and Maven 3.x to build and run this repository's Maven reactor (`maven-javadoc-plugin:2.10.4` breaks on JDK 9+ and `BaseTest` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects; published JARs run on **Java 8+**, verified on OpenJDK 8 and OpenJDK 25). Setting `MAVEN_OPTS="-Xmx1g"` is recommended. During `verify`/`install`, `runtime/Java`'s `verify-runtime-jar` gate (pure Ant) requires `Automatic-Module-Name: org.antlr.antlr4.runtime` and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ### Install to Local Maven Repository
 
@@ -212,10 +214,10 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
 * **Optimized Fork Reference & Reports**
   * [Three-Way Distribution Comparison (`me.sunlan` vs. `com.tunnelvisionlabs` vs. `org.antlr`)](doc/antlr4-three-way-comparison.md)
   * [Optimized fork technical reference](doc/optimized-fork.md)
-  * [Release notes (GitHub)](https://github.com/daniellansun/antlr4/releases) & [local release notes](doc/release-notes/) (latest: [4.13.2.22](doc/release-notes/4.13.2.22.md))
+  * [Release notes (GitHub)](https://github.com/daniellansun/antlr4/releases) & [local release notes](doc/release-notes/) (latest tag: [4.13.2.23](doc/release-notes/4.13.2.23.md))
   * [Optimization plans and architectural blueprint](doc/opt-plans/)
   * [Reference ALL(\*) research papers](doc/papers/)
-  * [Structural code reviews](doc/code-reviews/) & [Performance verification reports](doc/perf-reports/) (latest: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](doc/perf-reports/performance-verification-report-vs-58ebfea-20261215.md))
+  * [Structural code reviews](doc/code-reviews/) & [Performance verification reports](doc/perf-reports/) (development line: [`4.13.2.24-SNAPSHOT` vs. `4.13.2.23`](doc/perf-reports/performance-verification-report-vs-ce8c34f-20261219.md))
 * **ANTLR 4 User & Contributor Guides**
   * [Documentation index](doc/index.md)
   * [Getting started with ANTLR 4](doc/getting-started.md)

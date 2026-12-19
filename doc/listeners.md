@@ -40,7 +40,7 @@ ParseTreeWalker.DEFAULT.walk(extractor, tree);
 ```
 
 * **Listeners vs. visitors:** `ParseTreeWalker` drives listener callbacks automatically (you never forget to walk children). Visitors give you explicit control over traversal order and return values, but require calling `visit(...)` on child nodes explicitly.
-* **Stack-safe iterative walking:** Unlike `org.antlr:4.13.2`—where `ParseTreeWalker.DEFAULT` is recursive and deeply nested trees require opting into a separate `IterativeParseTreeWalker` class—`ParseTreeWalker.walk` in this fork (and `com.tunnelvisionlabs:4.9.0`) uses an explicit `ArrayDeque` and `IntegerStack` out of the box, safely handling deeply nested parse trees without `StackOverflowError`. (`org.antlr.v4.runtime.tree.IterativeParseTreeWalker` does not exist in `me.sunlan:4.13.2.22`; when migrating from `org.antlr:4.13.2`, replace `new IterativeParseTreeWalker()` with `ParseTreeWalker.DEFAULT`.)
+* **Stack-safe walking:** `ParseTreeWalker.DEFAULT` on this source line walks recursively until depth 64 (`MAX_RECURSION_DEPTH`) and then continues in `walkIterative` (`RuleNode[]` and `int[]` stacks). `IterativeParseTreeWalker` (`@since 4.13.2.24`) always calls `walkIterative`. Tags `4.13.2.22` and `4.13.2.23` walk `ParseTreeWalker.DEFAULT` entirely on an `ArrayDeque` and `IntegerStack` and do not ship `IterativeParseTreeWalker`. `com.tunnelvisionlabs:4.9.0` is also iterative. Upstream `org.antlr:4.13.2` keeps a recursive `ParseTreeWalker.DEFAULT` and a separate `IterativeParseTreeWalker`. The Scenario 6 timings below stay attached to `4.13.2.22`.
 
 ---
 

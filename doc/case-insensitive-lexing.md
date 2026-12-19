@@ -9,7 +9,7 @@ In languages with case-insensitive keywords (such as SQL, where `BeGiN`, `begin`
    * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate.
    * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom stream (which cannot extend `CodePointCharStream` because its constructor is `private`) bypasses `CodePointLexerRunner`'s zero-copy fast path and disables direct packed `TokenList` emission (`Lexer.isDirectPackedTokenEligible()`), falling back to generic `LexerATNSimulator.match` and eager `CommonToken` allocation.**
 
-> **Note on `options { caseInsensitive = true; }`:** `org.antlr:4.13.2` (since upstream ANTLR 4.10) supports a `caseInsensitive` grammar and lexer-rule option. That option is **not** implemented in `me.sunlan:4.13.2.22` or `com.tunnelvisionlabs:4.9.0` (using it emits warning `83`). Use one of the two strategies below instead, or see [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for a full feature matrix.
+> **Note on `options { caseInsensitive = true; }`:** `org.antlr:4.13.2` (since upstream ANTLR 4.10) supports a `caseInsensitive` grammar and lexer-rule option. That option is **not** implemented in this fork (`4.13.2.23` and `4.13.2.24-SNAPSHOT`) or in `com.tunnelvisionlabs:4.9.0` (using it emits warning `83`). Use one of the two strategies below instead, or see [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for a full feature matrix.
 
 ---
 

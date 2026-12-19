@@ -1,6 +1,6 @@
 # Java Target
 
-The **Java target** is the sole bundled runtime and code-generation target in this repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, current release **`4.13.2.22`**). All published JARs target **Java 8+** (bytecode classfile major `52`), with CI running on OpenJDK 8 and release verification also run on OpenJDK 25 (e.g., against Apache Groovy).
+The **Java target** is the sole bundled runtime and code-generation target in this repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, latest tag **`4.13.2.23`**, source line **`4.13.2.24-SNAPSHOT`**). All published JARs target **Java 8+** (bytecode classfile major `52`), with CI running on OpenJDK 8 and release verification also run on OpenJDK 25 (e.g., against Apache Groovy).
 
 ---
 
@@ -8,22 +8,22 @@ The **Java target** is the sole bundled runtime and code-generation target in th
 
 | Maven Coordinate | Role |
 | --- | --- |
-| `me.sunlan:antlr4-runtime:4.13.2.22` | Self-contained runtime library. Internal HPPC (`0.9.1`) collections are minimized and relocated into `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc` with **zero** transitive HPPC dependency and **zero** HPPC types on any `public` or `protected` API. |
-| `me.sunlan:antlr4:4.13.2.22` | ANTLR 4 tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget` code generator. Runs natively on **Java 8+** (unlike `org.antlr:antlr4:4.13.2`, whose Tool JAR targets **Java 11** / major `55`) with a compact **2.54 MiB** tool classpath (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`; `icu4j` is `provided`, vs. `15.75 MiB` for `org.antlr:4.13.2` due to compile-scope `icu4j:72.1`). No `:complete` uber-JAR is published. |
-| `me.sunlan:antlr4-maven-plugin:4.13.2.22` | Maven plugin for compiling `.g4` grammars during builds. |
-| `me.sunlan:antlr4-annotations:4.13.2.22` | `@NotNull` / `@Nullable` annotations (`org.antlr.v4.runtime.misc`) and `NullUsageProcessor` compile-time nullability validator. |
+| `me.sunlan:antlr4-runtime:4.13.2.23` | Self-contained runtime library. This tag shades minimized HPPC (`0.9.1`) into `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc` with **zero** transitive HPPC dependency and **zero** HPPC types on any `public` or `protected` API. `4.13.2.24-SNAPSHOT` publishes a runtime JAR with no HPPC classes. |
+| `me.sunlan:antlr4:4.13.2.23` | ANTLR 4 tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget` code generator. Runs natively on **Java 8+** (unlike `org.antlr:antlr4:4.13.2`, whose Tool JAR targets **Java 11** / major `55`). `icu4j` stays `provided`. The `4.13.2.22` comparison measured a **2.54 MiB** tool classpath (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`, versus `15.75 MiB` for `org.antlr:4.13.2`). Tag `4.13.2.23` builds classifier `complete` only under the inactive `sonatype-oss-release` profile. `4.13.2.24-SNAPSHOT` attaches `antlr4-<version>-complete.jar` on every `package` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded). |
+| `me.sunlan:antlr4-maven-plugin:4.13.2.23` | Maven plugin for compiling `.g4` grammars during builds. |
+| `me.sunlan:antlr4-annotations:4.13.2.23` | `@NotNull` / `@Nullable` annotations (`org.antlr.v4.runtime.misc`) and `NullUsageProcessor` compile-time nullability validator. |
 
 ---
 
 ## Java Target Highlights in This Fork
 
-Compared horizontally against **`org.antlr:4.13.2`** and **`com.tunnelvisionlabs:4.9.0`**, `me.sunlan:antlr4` and `me.sunlan:antlr4-runtime` deliver:
+The measured figures in the next two bullets are the `4.13.2.22` scorecard. Compared horizontally against **`org.antlr:4.13.2`** and **`com.tunnelvisionlabs:4.9.0`**, `me.sunlan:antlr4` and `me.sunlan:antlr4-runtime` deliver:
 
 * **17 Java-only opt-in codegen passes (`JavaTarget` + `JavaOutputModelOptimizer`):** All 17 fork `Target.supports*` flags default to `false` on `Target` and are enabled exclusively in `JavaTarget`. On unmodified upstream Java 8 grammars compiled with OpenJDK 8 `javac`, they cut `JavaParser` source lines by **−47.7%** (`10,268 → 5,371`), total method bytecode by **−43.9%** (`36,992 B → 20,749 B`), and methods exceeding HotSpot C2's 325-byte `FreqInlineSize` threshold by **−86.1%** (`36 → 5`). On the larger JLS SE 8 `Java8Parser`, bytecode drops **−36.8%** (`66,344 B → 41,960 B`), `> 325 B` methods drop **−62.5%** (`56 → 21`), and exact Modified-UTF-8 segmentation eliminates ATN string splitting (`2 → 0` split segments), while lexer bytecode drops **−93.3% / −93.9%** (`3 → 0` oversized methods).
 * **High-throughput, low-allocation runtime:** Across 9 isolated-JVM OpenJDK 8 benchmarks on JDK 8's `src.zip` (17,689 `.java` files, 181.37 MiB), `me.sunlan:4.13.2.22` achieves a **`1.97×`** geometric-mean speedup / **`−70.1%`** heap-allocation reduction over `org.antlr:4.13.2` and **`2.17×`** / **`−77.2%`** over `com.tunnelvisionlabs:4.9.0` (including **−49.2%** smaller retained live DFA heap on full JDK 8 parsing: `108.51 MiB` vs. `213.56 MiB`), powered by zero-copy `CharStreams.fromString` (`CodePointStringCharStream`), `CodePointLexerRunner` with atomic `DFAState.AsciiSelfLoopSnapshot`, dual-mode chunked `TokenList` + unified `TokenStreamCursor`, 24-byte `SmallChildList` + 32-byte `LazyTerminalChildList`, volatile-snapshot unsigned-`byte[]` `ATN.Ll1Table` / `ATN.precedenceLL1`, cursorless warm SLL (`execDFASllWarm`), and 24-byte `ATNConfig`.
 * **Static predicate diagnostics:** `PredicatePurityAnalyzer` emits **Warning `206`** (`PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`), and Java-only `UseDefAnalyzer` emits **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`) for raw `_ctx`/`_localctx` usage inside semantic predicates.
 * **Opt-in runtime tools:** `MSLLParserInterpreter` (`TestRig -msll`), `ResilientErrorStrategy`, `PureSemanticSpec<V>`, and `CommonTokenStream.setDiscardOffChannelTokens(boolean)`.
-* **Migration & compatibility note:** `me.sunlan:4.13.2.22` is a **100% strict public-type superset** of `com.tunnelvisionlabs:4.9.0` (on Java 8+), while migrating from `org.antlr:4.13.2` involves compile-time-checked differences inherited from the `tunnelvisionlabs` API lineage (such as `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` getters, `Parser.getInputStream()`, non-generic `TokenFactory`, `RecognitionException.getContext()`, and `CharStreams.fromFile` vs. `fromPath`; see the full [Migration Friction Matrix](antlr4-three-way-comparison.md#52-migration-friction-matrix)). Within `me.sunlan:4.13.2.x`, previously compiled parsers remain binary-compatible with newer runtimes, whereas recognizers regenerated with `antlr4:4.13.2.22` require `antlr4-runtime:4.13.2.22` or newer.
+* **Migration & compatibility note:** The `4.13.2.22` audit counted a **100% strict public-type superset** of `com.tunnelvisionlabs:4.9.0` (`193 → 201` public runtime types, `0` removed, on Java 8+). `4.13.2.23` keeps that superset. Migrating from `org.antlr:4.13.2` involves compile-time-checked differences inherited from the `tunnelvisionlabs` API lineage (such as `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` getters, `Parser.getInputStream()`, non-generic `TokenFactory`, `RecognitionException.getContext()`, and `CharStreams.fromFile` vs. `fromPath`; see the full [Migration Friction Matrix](antlr4-three-way-comparison.md#52-migration-friction-matrix)). Within `me.sunlan:4.13.2.x`, previously compiled parsers remain binary-compatible with newer runtimes, whereas recognizers regenerated with `antlr4:4.13.2.23` require `antlr4-runtime:4.13.2.23` or newer.
 
 See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for the complete horizontal evaluation and migration checklist, and [Optimized Fork Technical Reference](optimized-fork.md) for the complete catalog of runtime mechanisms, reserved `Parser` hooks, and compatibility contracts.
 
@@ -93,7 +93,7 @@ By default, `me.sunlan:antlr4-maven-plugin` (`Antlr4Mojo`) scans `src/main/antlr
 
      <properties>
        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-       <antlr4.version>4.13.2.22</antlr4.version>
+       <antlr4.version>4.13.2.23</antlr4.version>
      </properties>
 
      <dependencies>
@@ -192,8 +192,8 @@ configurations.matching { it.name in ['api', 'implementation'] }.configureEach {
 }
 
 dependencies {
-    antlr "me.sunlan:antlr4:4.13.2.22"
-    implementation "me.sunlan:antlr4-runtime:4.13.2.22"
+    antlr "me.sunlan:antlr4:4.13.2.23"
+    implementation "me.sunlan:antlr4-runtime:4.13.2.23"
 }
 ```
 
@@ -201,12 +201,12 @@ Place `.g4` grammars under `src/main/antlr/` and run `./gradlew build`. Unlike `
 
 ### Nullability Validation (`me.sunlan:antlr4-annotations`)
 
-`me.sunlan:antlr4-annotations:4.13.2.22` provides `@NotNull` / `@Nullable` (`org.antlr.v4.runtime.misc`) together with `NullUsageProcessor` (which reports `SourceVersion.RELEASE_8`), registered via `META-INF/services/javax.annotation.processing.Processor` so `javac` discovers it automatically when present on the annotation-processor path (or compile classpath on JDK 8–20). On JDK 21–22 implicit classpath annotation processing emits a deprecation note, and on **JDK 23+** it is disabled by default (JDK-8306819), so pass it explicitly on the annotation-processor path:
+`me.sunlan:antlr4-annotations:4.13.2.23` provides `@NotNull` / `@Nullable` (`org.antlr.v4.runtime.misc`) together with `NullUsageProcessor` (which reports `SourceVersion.RELEASE_8`), registered via `META-INF/services/javax.annotation.processing.Processor` so `javac` discovers it automatically when present on the annotation-processor path (or compile classpath on JDK 8–20). On JDK 21–22 implicit classpath annotation processing emits a deprecation note, and on **JDK 23+** it is disabled by default (JDK-8306819), so pass it explicitly on the annotation-processor path:
 
-* **Maven:** add `me.sunlan:antlr4-annotations:4.13.2.22` as a `provided` dependency (and under `maven-compiler-plugin`'s `<annotationProcessorPaths>` on JDK 21+).
-* **Gradle:** declare `compileOnly "me.sunlan:antlr4-annotations:4.13.2.22"` and `annotationProcessor "me.sunlan:antlr4-annotations:4.13.2.22"`.
+* **Maven:** add `me.sunlan:antlr4-annotations:4.13.2.23` as a `provided` dependency (and under `maven-compiler-plugin`'s `<annotationProcessorPaths>` on JDK 21+).
+* **Gradle:** declare `compileOnly "me.sunlan:antlr4-annotations:4.13.2.23"` and `annotationProcessor "me.sunlan:antlr4-annotations:4.13.2.23"`.
 
-`NullUsageProcessor` validates conflicting `@NotNull`/`@Nullable` pairs, annotations on `void` methods, `@Nullable` on primitive types, and incompatible override variance at compile time. Because `antlr4-annotations` shares `org.antlr.v4.runtime.misc` with `antlr4-runtime` (where it is an `<optional>true</optional>` dependency), modular JDK 9+ builds should keep `antlr4-annotations` on the annotation-processor path or compile classpath rather than alongside `antlr4-runtime` on `--module-path` (releases after `4.13.2.22` also declare JPMS `Automatic-Module-Name` headers across all published JARs; see [optimized-fork.md](optimized-fork.md#api-compatibility-and-subclass-contracts)).
+`NullUsageProcessor` validates conflicting `@NotNull`/`@Nullable` pairs, annotations on `void` methods, `@Nullable` on primitive types, and incompatible override variance at compile time. Because `antlr4-annotations` shares `org.antlr.v4.runtime.misc` with `antlr4-runtime` (where it is an `<optional>true</optional>` dependency), modular JDK 9+ builds should keep `antlr4-annotations` on the annotation-processor path or compile classpath rather than alongside `antlr4-runtime` on `--module-path` (`4.13.2.23` and later also declare JPMS `Automatic-Module-Name` headers across all published JARs; see [optimized-fork.md](optimized-fork.md#api-compatibility-and-subclass-contracts)).
 
 ---
 

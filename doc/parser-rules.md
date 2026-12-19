@@ -43,7 +43,7 @@ e    : e '*' e        # Mult
      ;
 ```
 
-ANTLR generates a context subclass per label and corresponding methods on `AListener`. *(Fork note: unlike upstream `org.antlr:4.13.2`, both `me.sunlan:4.13.2.22` and `com.tunnelvisionlabs:4.9.0` also declare base-rule `enter`/`exit` methods such as `enterStat`/`enterE` alongside alt-specific methods on generated listeners and visitors—prefer subclassing `ABaseListener` rather than implementing `AListener` directly.)*
+ANTLR generates a context subclass per label and corresponding methods on `AListener`. *(Fork note: unlike upstream `org.antlr:4.13.2`, both `me.sunlan:4.13.2.23` and `com.tunnelvisionlabs:4.9.0` also declare base-rule `enter`/`exit` methods such as `enterStat`/`enterE` alongside alt-specific methods on generated listeners and visitors—prefer subclassing `ABaseListener` rather than implementing `AListener` directly.)*
 
 ```java
 public interface AListener extends ParseTreeListener {

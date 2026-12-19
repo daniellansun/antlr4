@@ -7,6 +7,8 @@
 > 3. **`org.antlr`** — `org.antlr:antlr4:4.13.2` / `org.antlr:antlr4-runtime:4.13.2` (official upstream ANTLR 4 reference distribution; built 2024-08-03)
 >
 > Every static, bytecode, object-layout, API, and benchmark figure in this document was directly measured against the exact Maven Central JARs, generated parsers compiled on OpenJDK 8, and the unmodified OpenJDK 8 standard-library source archive (`src.zip`, 17,690 `.java` files, 181.46 MiB). All memory, heap-allocation, and throughput figures consistently use IEC binary units (`KiB` = 2¹⁰ B, `MiB` = 2²⁰ B, `GiB` = 2³⁰ B).
+>
+> **Later trees.** These figures stay attached to `4.13.2.22`. Tag `4.13.2.23` adds JPMS `Automatic-Module-Name` and the `GROOVY-12898` linear deep-nesting closure, and it still shades minimized HPPC ([release notes](release-notes/4.13.2.23.md)). On that tag the tool `complete` classifier lives only inside the inactive `sonatype-oss-release` profile. Branch `opt` is `4.13.2.24-SNAPSHOT`: its runtime JAR contains no HPPC classes, and the tool attaches classifier `complete` on every `package` ([verification report](perf-reports/performance-verification-report-vs-ce8c34f-20261219.md)).
 
 ---
 
@@ -79,7 +81,7 @@ All six published JARs were resolved directly from Maven Central and verified by
 
 4. **JPMS, Uber-JARs, and Non-Java Targets.**
    - `org.antlr:antlr4-runtime:4.13.2` is the only distribution declaring a JPMS `Automatic-Module-Name` (`org.antlr.antlr4.runtime`). Neither `tvl:4.9.0` nor `me.sunlan:4.13.2.22` sets `Automatic-Module-Name` yet (modular JDK 9+ consumers derive an automatic module name from the JAR filename).
-   - Both `org.antlr:4.13.2` and `tvl:4.9.0` publish standalone fat uber-JARs (`antlr4-*-complete.jar`); `me.sunlan:4.13.2.22` publishes modular Maven artifacts (`antlr4`, `antlr4-runtime`, `antlr4-annotations`, `antlr4-maven-plugin`) without a `:complete` fat JAR (because `release.sh` does not activate the legacy `sonatype-oss-release` profile; see [releasing-antlr.md](releasing-antlr.md)).
+   - Both `org.antlr:4.13.2` and `tvl:4.9.0` publish standalone fat uber-JARs (`antlr4-*-complete.jar`); `me.sunlan:4.13.2.22` publishes modular Maven artifacts (`antlr4`, `antlr4-runtime`, `antlr4-annotations`, `antlr4-maven-plugin`) without a `:complete` fat JAR (`release.sh` on that tag did not activate `-Psonatype-oss-release`, and the shade execution lived inside that profile).
    - `org.antlr:4.13.2` bundles 10 code-generation targets (`CSharp`, `Cpp`, `Dart`, `Go`, `Java`, `JavaScript`, `PHP`, `Python3`, `Swift`, `TypeScript`). Both `tvl:4.9.0` and `me.sunlan:4.13.2.22` bundle only `JavaTarget` (while preserving pluggable `Target` loading via reflective `Class.forName("org.antlr.v4.codegen.target." + language + "Target")` lookup in `CodeGenerator.loadLanguageTarget`).
 
 ---

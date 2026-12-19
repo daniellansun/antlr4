@@ -2,7 +2,7 @@
 
 ANTLR 4 can parse input directly from a grammar's ATN without generating or compiling target-language source files. This is ideal for rapid grammar prototyping, dynamic grammars, IDE tooling, and interactive ambiguity diagnosis.
 
-This optimized fork (`4.13.2.22`, `me.sunlan`) provides **four** interpreter capabilities on Java 8+:
+This optimized fork (`4.13.2.23` / `4.13.2.24-SNAPSHOT`, `me.sunlan`) provides **four** interpreter capabilities on Java 8+:
 
 1. **`LexerInterpreter` & `ParserInterpreter`** (`org.antlr.v4.runtime`) — Fast single-stack ATN interpreters using ANTLR's ALL(\*) simulator.
 2. **`GrammarParserInterpreter`** (`org.antlr.v4.tool`) — Tool-side subclass that records outer alternative numbers and supports ambiguous-tree extraction.
@@ -103,7 +103,7 @@ public static ParseTree parseCombined(String inputFileName,
 
 ### Interactive CLI Usage (`TestRig -msll`)
 
-Pass `-msll` together with a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`) to `org.antlr.v4.gui.TestRig` (`grun`) to parse input directly without generating or compiling Java sources (using `$ANTLR4_CP` containing `me.sunlan:antlr4:4.13.2.22` and its Maven dependencies; see [getting-started.md](getting-started.md#command-line-setup-organtlrv4tool-and-testrig)):
+Pass `-msll` together with a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`) to `org.antlr.v4.gui.TestRig` (`grun`) to parse input directly without generating or compiling Java sources (using `$ANTLR4_CP` containing `me.sunlan:antlr4:4.13.2.23` and its Maven dependencies; see [getting-started.md](getting-started.md#command-line-setup-organtlrv4tool-and-testrig)):
 
 ```bash
 java -cp "$ANTLR4_CP" \
@@ -177,7 +177,7 @@ Override `PureSemanticSpec.validateAlt(int ruleIndex, int altNum, List<V> childV
 
 * **`altNum` is `0` (`ATN.INVALID_ALT_NUMBER`) on plain interpreters:** Both `ParserInterpreter` and `MSLLParserInterpreter` build plain `InterpreterRuleContext` nodes whose `getAltNumber()` returns `0`. Only `GrammarParserInterpreter` (which creates `GrammarInterpreterRuleContext` recording `outerAltNum`) or a custom `ParserInterpreter` subclass overriding `createInterpreterRuleContext` populates a non-zero `altNum`. Dispatch on `ruleIndex`, `childValues`, and `tokens` when targeting `ParserInterpreter` or `MSLLParserInterpreter`.
 * **Different `validateAlt(...) == false` behaviors:** `ParserInterpreter.parseAndEvaluate` **throws `IllegalStateException`**, whereas `MSLLParserInterpreter.parseAndEvaluate` **filters out** the rejected tree from `getTrees()` / `getValues()` and records a `ConflictDeathTrace` (`"PureSemanticSpec.validateAlt rejected"`)—leaving `isSuccess() == false` (while `isInputExhausted()` stays `true`) if every candidate tree is rejected.
-* **Traversal order:** `evaluatePureTree` walks the materialized tree recursively (unlike iterative `ParseTreeWalker.DEFAULT`).
+* **Traversal order:** `evaluatePureTree` walks the materialized tree recursively. On this source line, `ParseTreeWalker.DEFAULT` recurses to depth 64 and then spills to `walkIterative`, and `IterativeParseTreeWalker` (`@since 4.13.2.24`) always uses that heap stack. Tag `4.13.2.23` walks `ParseTreeWalker.DEFAULT` entirely on an `ArrayDeque` and does not ship `IterativeParseTreeWalker`.
 
 ---
 

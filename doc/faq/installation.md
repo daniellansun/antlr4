@@ -1,13 +1,13 @@
 # Installation
 
-Please read [Getting Started with ANTLR 4](../getting-started.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), and [Maven Artifacts and Quick Start](../../README.md#maven-artifacts-and-quick-start) first. Both Tool and Runtime in this fork target **Java 8+** (classfile major `52`) under Maven group **`me.sunlan`** (current release **`4.13.2.22`**)—whereas `org.antlr:antlr4:4.13.2`'s Tool requires **Java 11+** (classfile major `55`) and pulls `icu4j-72.1.jar` (`13.72 MiB`) at compile scope (`15.75 MiB` total tool classpath vs. `2.54 MiB` here):
+Please read [Getting Started with ANTLR 4](../getting-started.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), and [Maven Artifacts and Quick Start](../../README.md#maven-artifacts-and-quick-start) first. Both Tool and Runtime in this fork target **Java 8+** (classfile major `52`) under Maven group **`me.sunlan`** (current release **`4.13.2.23`**). `org.antlr:antlr4:4.13.2`'s Tool requires **Java 11+** (classfile major `55`) and pulls `icu4j-72.1.jar` (`13.72 MiB`) at compile scope (`15.75 MiB` total tool classpath). The `4.13.2.22` comparison measured a `2.54 MiB` tool classpath for this fork.
 
 | Artifact | Contains |
 | --- | --- |
-| `me.sunlan:antlr4-runtime:4.13.2.22` | Runtime library only (827.8 KiB self-contained JAR with shaded HPPC and zero HPPC API leaks; does **not** include `Tool` or `TestRig`) |
-| `me.sunlan:antlr4:4.13.2.22` | ANTLR Tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget` (published as a modular Maven artifact with its dependencies; `2.54 MiB` total tool classpath; no `:complete` uber-JAR is published) |
-| `me.sunlan:antlr4-maven-plugin:4.13.2.22` | Maven build plugin |
-| `me.sunlan:antlr4-annotations:4.13.2.22` | `@NotNull` / `@Nullable` annotations and `NullUsageProcessor` |
+| `me.sunlan:antlr4-runtime:4.13.2.23` | Runtime library only (shades minimized HPPC; no HPPC types on `public` or `protected` APIs; does **not** include `Tool` or `TestRig`). The `4.13.2.24-SNAPSHOT` runtime JAR contains no HPPC classes. |
+| `me.sunlan:antlr4:4.13.2.23` | ANTLR Tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget`. Java 8+. `icu4j` stays `provided`. This tag builds classifier `complete` only under `-Psonatype-oss-release`, which `release.sh` does not activate. `4.13.2.24-SNAPSHOT` attaches that classifier on every tool `package` (`Automatic-Module-Name: org.antlr.antlr4.complete`). |
+| `me.sunlan:antlr4-maven-plugin:4.13.2.23` | Maven build plugin |
+| `me.sunlan:antlr4-annotations:4.13.2.23` | `@NotNull` / `@Nullable` annotations and `NullUsageProcessor` |
 
 ---
 
@@ -17,7 +17,7 @@ If `TestRig` prints `Can't load <Grammar> as lexer or parser` (for example, `Can
 
 ```bash
 # Always use org.antlr.v4.gui.TestRig (org.antlr.v4.runtime.misc.TestRig is a @Deprecated proxy)
-# Linux / macOS (assuming $HOME/.local/lib/antlr4 holds antlr4-4.13.2.22.jar and its runtime dependencies):
+# Linux / macOS (assuming $HOME/.local/lib/antlr4 holds antlr4-4.13.2.23.jar and its runtime dependencies):
 export ANTLR4_CP="$HOME/.local/lib/antlr4/*"
 export CLASSPATH=".:$ANTLR4_CP${CLASSPATH:+:$CLASSPATH}"
 alias antlr4='java -Xmx500M -cp "$ANTLR4_CP" org.antlr.v4.Tool'
@@ -46,7 +46,7 @@ Caused by: java.lang.ClassNotFoundException: org.antlr.v4.Tool
     ...
 ```
 
-Either `antlr4-4.13.2.22.jar` and its dependencies (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`) are not on your `CLASSPATH`, or you put only `antlr4-runtime-4.13.2.22.jar` on the classpath (the runtime JAR does not contain `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig`). If you see `UnsupportedClassVersionError` with **`major.minor version 55.0`** on JDK 8, you accidentally placed upstream `org.antlr:antlr4:4.13.2` (compiled for Java 11+) on the classpath instead of `me.sunlan:antlr4:4.13.2.22` (Java 8+); for `major.minor version 52.0`, upgrade your JVM to **Java 8 or higher**.
+Either `antlr4-4.13.2.23.jar` and its dependencies (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`) are not on your `CLASSPATH`, or you put only `antlr4-runtime-4.13.2.23.jar` on the classpath (the runtime JAR does not contain `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig`). If you see `UnsupportedClassVersionError` with **`major.minor version 55.0`** on JDK 8, you accidentally placed upstream `org.antlr:antlr4:4.13.2` (compiled for Java 11+) on the classpath instead of `me.sunlan:antlr4:4.13.2.23` (Java 8+); for `major.minor version 52.0`, upgrade your JVM to **Java 8 or higher**.
 
 ---
 
@@ -57,7 +57,7 @@ Either `antlr4-4.13.2.22.jar` and its dependencies (`antlr4-runtime`, `antlr4-an
    HelloBaseListener.java:3: error: package org.antlr.v4.runtime does not exist
    import org.antlr.v4.runtime.ParserRuleContext;
    ```
-   add `antlr4-runtime-4.13.2.22.jar` (or `$ANTLR4_CP`) to your compile classpath (`javac -cp ...`).
-2. **Migrating code written for upstream `org.antlr:4.13.2`:** Because `me.sunlan` descends from the `com.tunnelvisionlabs` API lineage, upstream tutorials or Stack Overflow snippets can trigger compile-time errors on specific APIs—most commonly attaching `BaseErrorListener` to a `Lexer` (it is parser-only here; see [Custom Parser vs. Lexer Error Listeners](error-handling.md#how-do-i-write-a-custom-error-listener-for-a-parser-vs-a-lexer-in-this-fork)), assigning covariant `List<? extends T>` context getters to invariant `List<T>`, calling `parser.getTokenStream()` instead of `parser.getInputStream()`, calling `CharStreams.fromPath(...)` instead of `fromFile(...)`/`fromFileName(...)`, calling `RecognitionException.getCtx()` instead of `getContext()`, parametrizing non-generic `TokenFactory`/`UnbufferedTokenStream`, or importing `IterativeParseTreeWalker` (use `ParseTreeWalker.DEFAULT`). See the complete [Migration Friction Matrix](../antlr4-three-way-comparison.md#52-migration-friction-matrix).
+   add `antlr4-runtime-4.13.2.23.jar` (or `$ANTLR4_CP`) to your compile classpath (`javac -cp ...`).
+2. **Migrating code written for upstream `org.antlr:4.13.2`:** Because `me.sunlan` descends from the `com.tunnelvisionlabs` API lineage, upstream tutorials or Stack Overflow snippets can trigger compile-time errors on specific APIs—most commonly attaching `BaseErrorListener` to a `Lexer` (it is parser-only here; see [Custom Parser vs. Lexer Error Listeners](error-handling.md#how-do-i-write-a-custom-error-listener-for-a-parser-vs-a-lexer-in-this-fork)), assigning covariant `List<? extends T>` context getters to invariant `List<T>`, calling `parser.getTokenStream()` instead of `parser.getInputStream()`, calling `CharStreams.fromPath(...)` instead of `fromFile(...)`/`fromFileName(...)`, calling `RecognitionException.getCtx()` instead of `getContext()`, parametrizing non-generic `TokenFactory`/`UnbufferedTokenStream`, or importing `IterativeParseTreeWalker` on `4.13.2.23` (that tag has no such class; use `ParseTreeWalker.DEFAULT`, which already walks on a heap stack). `4.13.2.24-SNAPSHOT` adds `org.antlr.v4.runtime.tree.IterativeParseTreeWalker` (`@since 4.13.2.24`). See the complete [Migration Friction Matrix](../antlr4-three-way-comparison.md#52-migration-friction-matrix).
 
-> **Version matching note:** Previously compiled parsers from earlier `4.13.2.x` releases remain binary-compatible with newer `me.sunlan:antlr4-runtime` releases. However, parsers regenerated with `me.sunlan:antlr4:4.13.2.22` call new `protected final` / `protected static` hooks on `Parser` (`_consumeVerified`, `_syncLa`, `_laAt`, `_inMask`, etc.) and therefore require `me.sunlan:antlr4-runtime:4.13.2.22` or newer at compile time and runtime. See [building-antlr.md](../building-antlr.md) if building from source.
+> **Version matching note:** Previously compiled parsers from earlier `4.13.2.x` releases remain binary-compatible with newer `me.sunlan:antlr4-runtime` releases. However, parsers regenerated with `me.sunlan:antlr4:4.13.2.23` call new `protected final` / `protected static` hooks on `Parser` (`_consumeVerified`, `_syncLa`, `_laAt`, `_inMask`, etc.) and therefore require `me.sunlan:antlr4-runtime:4.13.2.23` or newer at compile time and runtime. See [building-antlr.md](../building-antlr.md) if building from source.

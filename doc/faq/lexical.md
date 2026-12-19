@@ -53,7 +53,7 @@ STR : '"' ( '\\' [rnt\\"] | ~[\\"] )* '"'
 
 ## How do I do case-insensitive lexing (and why did `options { caseInsensitive=true; }` emit Warning 83)?
 
-`org.antlr:4.13.2` (since upstream ANTLR 4.10) supports `options { caseInsensitive = true; }` at the grammar and lexer-rule levels, but that option is **not** implemented in `me.sunlan:4.13.2.22` or `com.tunnelvisionlabs:4.9.0` (using it emits `warning(83): unsupported option 'caseInsensitive'`).
+`org.antlr:4.13.2` (since upstream ANTLR 4.10) supports `options { caseInsensitive = true; }` at the grammar and lexer-rule levels, but that option is **not** implemented in `me.sunlan:4.13.2.23` or `com.tunnelvisionlabs:4.9.0` (using it emits `warning(83): unsupported option 'caseInsensitive'`).
 
 Instead, use one of the two supported strategies in [Case-Insensitive Lexing](../case-insensitive-lexing.md):
 
