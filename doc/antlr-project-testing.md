@@ -10,13 +10,13 @@ Unit tests are organized across four Maven modules:
 
 | Module | Test Location | Scope |
 | --- | --- | --- |
-| `runtime/Java` | [`runtime/Java/test/org/antlr/v4/runtime/`](../runtime/Java/test/org/antlr/v4/runtime/) | Direct Java runtime unit tests (`1,403` tests across `131` suites) covering lexing, `CharStreams`, `TokenList` / `TokenStreamCursor`, `SmallChildList` / `LazyTerminalChildList`, `ATNStaticSummary` / `StaticLL1Analyzer`, `EpsilonClosure` / `BfsClosureWorklist` / `FreshReturnTracker`, `DFA` / edge maps, `PredDecisionTree` / `PredicateAllowListMatcher`, `ResilientErrorStrategy`, `MSLLParserInterpreter`, and `TestHppcApiBoundary` (`0` HPPC API leaks). |
+| `runtime/Java` | [`runtime/Java/test/org/antlr/v4/runtime/`](../runtime/Java/test/org/antlr/v4/runtime/) | Direct Java runtime unit tests (`1,482` tests across `146` suites) covering lexing, `CharStreams`, `TokenList` / `TokenStreamCursor`, `SmallChildList` / `LazyTerminalChildList`, `ATNStaticSummary` / `StaticLL1Analyzer`, `EpsilonClosure` / `BfsClosureWorklist` / `FreshReturnTracker`, `DFA` / edge maps, `PredDecisionTree` / `PredicateAllowListMatcher`, `ResilientErrorStrategy`, `MSLLParserInterpreter`, and `TestHppcApiBoundary` (`0` HPPC API leaks). |
 | `tool` (hand-written) | [`tool/test/org/antlr/v4/`](../tool/test/org/antlr/v4/) | Tool static-analysis, grammar-transformation, `JavaTarget` / `JavaOutputModelOptimizer` codegen, `PredicatePurityAnalyzer` / `UseDefAnalyzer`, `TestRig`, and interpreter tests (`test/tool/`, `codegen/`, `misc/`, `semantics/`). |
 | `tool` (generated runtime tests) | `tool/target/generated-test-sources/antlr4-tests/org/antlr/v4/test/runtime/` | 16 JUnit test classes (`Test*.java`, extending `org.antlr.v4.test.tool.BaseTest`) generated automatically during `generate-test-sources` by `me.sunlan:antlr4-testgen-maven-plugin` from language-agnostic `.stg` templates in [`runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/`](../runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/) and [`tool/test/org/antlr/v4/test/runtime/java/Java.test.stg`](../tool/test/org/antlr/v4/test/runtime/java/Java.test.stg). |
-| `antlr4-maven-plugin` | [`antlr4-maven-plugin/src/test/`](../antlr4-maven-plugin/src/test/) | Maven plugin integration tests (`Antlr4MojoTest`). |
+| `antlr4-maven-plugin` | [`antlr4-maven-plugin/src/test/`](../antlr4-maven-plugin/src/test/) | Maven plugin integration tests (`Antlr4MojoTest`, `4` tests with `1` skipped, and `TestChunk8MavenPluginIncrementalAndThreadSafety`, `7` tests). |
 | `perf-testsuite` | [`perf-testsuite/test/`](../perf-testsuite/test/) | Serial & parallel Groovy and Java parse-equivalence tests (`TestGroovySerialParallelParse`, `TestJavaSerialParallelParse`). |
 
-> **Note:** `runtime-testsuite` itself contains **no** JUnit tests—it packages `TestGenerator` and the `.stg` test definitions consumed by `antlr4-testgen-maven-plugin` when `tool` builds (see [Runtime Test Generation Overview](runtimetests-overview.md)). Across all four test modules, the full reactor executes `3,095` tests across `258` suites (`1,403` in `runtime/Java`, `1,678` in `tool`, `4` in `antlr4-maven-plugin`, and `10` in `perf-testsuite`).
+> **Note:** `runtime-testsuite` itself contains **no** JUnit tests—it packages `TestGenerator` and the `.stg` test definitions consumed by `antlr4-testgen-maven-plugin` when `tool` builds (see [Runtime Test Generation Overview](runtimetests-overview.md)). Across all four test modules, the current reactor executes `3,214` tests across `276` suites (`1,482` in `runtime/Java`, `1,711` in `tool` of which `371` are the 16 generated runtime suites and `1,340` are hand-written, `11` in `antlr4-maven-plugin`, and `10` in `perf-testsuite`). Surefire reports `9` skipped tool tests and `1` skipped plugin test.
 
 ---
 
@@ -51,11 +51,11 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
 
 ### Important System Properties
 
-* `-Dantlr.testinprocess=true` — runs generated test recognizers in-process inside the Surefire JVM rather than spawning a separate `java` process per test. Because Surefire 2.x does **not** automatically forward POM `<properties>` into the forked test JVM, pass `-Dantlr.testinprocess=true` explicitly on the command line (including for `-pl tool` subset runs).
+* `-Dantlr.testinprocess=true` — runs generated test recognizers in-process inside the Surefire JVM rather than spawning a separate `java` process per test. Surefire 3.7.0 still does **not** automatically forward POM `<properties>` into the forked test JVM, so pass `-Dantlr.testinprocess=true` explicitly on the command line (including for `-pl tool` subset runs).
 * `-DJDK_SOURCE_ROOT=../runtime/Java/src` — enables `org.antlr.v4.test.tool.TestPerformance.compileJdk` (skipped via `Assume.assumeTrue` when unset). Note that a `JDK_SOURCE_ROOT` environment variable takes precedence over `-DJDK_SOURCE_ROOT` if set.
 * `-Dperformance.package=` — overrides `TestPerformance`'s default `"java.lang"` subpackage filter so it parses the specified `JDK_SOURCE_ROOT` tree directly.
 * `-Djava.awt.headless=true` — prevents AWT GUI crashes on headless CI runners (non-headless AWT tests skip cleanly).
-* `-DENABLE_JACOCO=true` — activates the Maven JaCoCo profile for `runtime/Java` and `tool` (and enables JVM `-ea` assertions in the forked test JVM).
+* `-DENABLE_JACOCO=true` — activates the JaCoCo `0.8.16` profile on `runtime/Java`, `tool`, and `antlr4-maven-plugin`, and enables JVM `-ea` assertions in those forked test JVMs.
 * `BaseTest` debugging flags: `-Dantlr.strictcompile=true`, `-Dantlr.preserve-test-dir=true`, `-Dantlr.java-test-dir=/path/to/existing/dir` *(the target directory must already exist)*.
 
 ---

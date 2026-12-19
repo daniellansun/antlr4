@@ -5,7 +5,7 @@ Please read [Getting Started with ANTLR 4](../getting-started.md), [Three-Way Di
 | Artifact | Contains |
 | --- | --- |
 | `me.sunlan:antlr4-runtime:4.13.2.23` | Runtime library only (shades minimized HPPC; no HPPC types on `public` or `protected` APIs; does **not** include `Tool` or `TestRig`). The `4.13.2.24-SNAPSHOT` runtime JAR contains no HPPC classes. |
-| `me.sunlan:antlr4:4.13.2.23` | ANTLR Tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget`. Java 8+. `icu4j` stays `provided`. This tag builds classifier `complete` only under `-Psonatype-oss-release`, which `release.sh` does not activate. `4.13.2.24-SNAPSHOT` attaches that classifier on every tool `package` (`Automatic-Module-Name: org.antlr.antlr4.complete`). |
+| `me.sunlan:antlr4:4.13.2.23` | ANTLR Tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget`. Java 8+. `icu4j` stays `provided`. This tag builds classifier `complete` only under `-Psonatype-oss-release`, which `release.sh` does not activate. `4.13.2.24-SNAPSHOT` attaches that classifier on every tool `package` (`Automatic-Module-Name: org.antlr.antlr4.complete`) and generates Unicode property tables from `icu4j:77.1` (Unicode 16.0). Tag `4.13.2.23` used `icu4j:58.3` (Unicode 9.0). |
 | `me.sunlan:antlr4-maven-plugin:4.13.2.23` | Maven build plugin |
 | `me.sunlan:antlr4-annotations:4.13.2.23` | `@NotNull` / `@Nullable` annotations and `NullUsageProcessor` |
 

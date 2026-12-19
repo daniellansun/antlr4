@@ -1,6 +1,6 @@
 # Java Target
 
-The **Java target** is the sole bundled runtime and code-generation target in this repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, latest tag **`4.13.2.23`**, source line **`4.13.2.24-SNAPSHOT`**). All published JARs target **Java 8+** (bytecode classfile major `52`), with CI running on OpenJDK 8 and release verification also run on OpenJDK 25 (e.g., against Apache Groovy).
+The **Java target** is the sole bundled runtime and code-generation target in this repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, latest tag **`4.13.2.23`**, source line **`4.13.2.24-SNAPSHOT`**). All published JARs target **Java 8+** (bytecode classfile major `52`). CI runs on Zulu JDK `8.0.232` with Maven `3.9.16`. Release verification also runs on OpenJDK 25 (e.g., against Apache Groovy).
 
 ---
 
@@ -9,7 +9,7 @@ The **Java target** is the sole bundled runtime and code-generation target in th
 | Maven Coordinate | Role |
 | --- | --- |
 | `me.sunlan:antlr4-runtime:4.13.2.23` | Self-contained runtime library. This tag shades minimized HPPC (`0.9.1`) into `org.antlr.v4.runtime.shaded.com.carrotsearch.hppc` with **zero** transitive HPPC dependency and **zero** HPPC types on any `public` or `protected` API. `4.13.2.24-SNAPSHOT` publishes a runtime JAR with no HPPC classes. |
-| `me.sunlan:antlr4:4.13.2.23` | ANTLR 4 tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget` code generator. Runs natively on **Java 8+** (unlike `org.antlr:antlr4:4.13.2`, whose Tool JAR targets **Java 11** / major `55`). `icu4j` stays `provided`. The `4.13.2.22` comparison measured a **2.54 MiB** tool classpath (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`, versus `15.75 MiB` for `org.antlr:4.13.2`). Tag `4.13.2.23` builds classifier `complete` only under the inactive `sonatype-oss-release` profile. `4.13.2.24-SNAPSHOT` attaches `antlr4-<version>-complete.jar` on every `package` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded). |
+| `me.sunlan:antlr4:4.13.2.23` | ANTLR 4 tool (`org.antlr.v4.Tool`), `org.antlr.v4.gui.TestRig`, and `JavaTarget` code generator. Runs natively on **Java 8+** (unlike `org.antlr:antlr4:4.13.2`, whose Tool JAR targets **Java 11** / major `55`). `icu4j` stays `provided`. The `4.13.2.22` comparison measured a **2.54 MiB** tool classpath (`antlr4-runtime`, `antlr4-annotations`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`, versus `15.75 MiB` for `org.antlr:4.13.2`). Tag `4.13.2.23` builds classifier `complete` only under the inactive `sonatype-oss-release` profile. `4.13.2.24-SNAPSHOT` attaches `antlr4-<version>-complete.jar` on every `package` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded) and generates Unicode property tables from `icu4j:77.1` (Unicode 16.0). Tag `4.13.2.23` used `icu4j:58.3` (Unicode 9.0). |
 | `me.sunlan:antlr4-maven-plugin:4.13.2.23` | Maven plugin for compiling `.g4` grammars during builds. |
 | `me.sunlan:antlr4-annotations:4.13.2.23` | `@NotNull` / `@Nullable` annotations (`org.antlr.v4.runtime.misc`) and `NullUsageProcessor` compile-time nullability validator. |
 

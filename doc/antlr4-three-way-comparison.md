@@ -504,7 +504,7 @@ On this classic ALL(\*) stress grammar, the contrast is pronounced:
 
 ## 7. Decision Framework & Engineering Recommendations
 
-Choosing the right ANTLR 4 distribution depends on your project's target languages, JVM baseline, grammar features, and performance envelope:
+Choosing the right ANTLR 4 distribution depends on your project's target languages, JVM baseline, grammar features, and performance envelope. The bullets below describe the published `4.13.2.22` scorecard. Tag `4.13.2.23` already publishes JPMS `Automatic-Module-Name` and still uses Unicode 9.0. This source line generates Unicode 16.0 property tables from `icu4j:77.1` and attaches a tool `complete` classifier on every `package`, so Unicode 10.0–15.0 coverage, a JPMS name, and a `complete` JAR are not, by themselves, reasons to prefer `org.antlr:4.13.2` over the current tree. Grammar `caseInsensitive` and ATN Serialization v4 remain upstream-only.
 
 ### Choose `me.sunlan:4.13.2.22` when:
 - **You target Java (JDK 8+) and performance, latency, or memory footprint matters** — compilers (such as Apache Groovy's Parrot parser), SQL/DSL engines, static analyzers, IDE language servers, high-throughput log/query parsers, or CLI tools sensitive to cold start.

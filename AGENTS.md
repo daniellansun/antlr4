@@ -19,7 +19,7 @@
 ## Compatibility, Performance & Verification
 - Preserve a strict `public`/`protected` API/ABI superset of both `me.sunlan/antlr4` and `com.tunnelvisionlabs:antlr4:4.9.0`, with JPMS `Automatic-Module-Name` parity across published JARs and zero HPPC/shaded or internal-array leakage on `public`/`protected` signatures.
 - Gate every new Java codegen optimization behind an opt-in `Target.supports*()` flag defaulting to `false`; guarantee `0.00%` happy-path overhead when opt-in features are disabled and zero overall regression on default hot paths.
-- Never remove an existing high-performance dependency (such as residual HPPC sites) or accept/reject any optimization or review claim without hard in-repo evidence (exact `file:line`, `javap` bytecode, live JOL 0.16, or paired isolated-JVM throughput + allocation benchmarks).
+- Never remove an existing high-performance dependency (such as residual HPPC sites) or accept/reject any optimization or review claim without hard in-repo evidence (exact `file:line`, `javap` bytecode, live JOL 0.17, or paired isolated-JVM throughput + allocation benchmarks).
 - Explicitly document any intentional behavioral change (e.g., bugfixes, Unicode table upgrades, `dumpDFA()` visibility shifts) in tests and the roadmap Behavioral Change Register.
 
 ## Modularity & Workspace Discipline
@@ -35,6 +35,6 @@
 - `.agents/rules/opt-plans-and-benchmarks.md` — Roadmap formatting, clean-room spec boundaries, and benchmark isolation rules (auto-loaded for `doc/opt-plans/**`, `doc/perf-reports/**`, `perf-testsuite/**`).
 - `.agents/skills/grok-code-review/SKILL.md` — Strict structural maintainability review.
 - `.agents/skills/adjudicate-and-integrate-opt-plan/SKILL.md` — Comparative study / review adjudication and roadmap integration workflow.
-- `.agents/skills/hotspot-jol-bytecode-audit/SKILL.md` — Multi-mode JOL 0.16 and HotSpot C2 bytecode/inlining audit workflow.
+- `.agents/skills/hotspot-jol-bytecode-audit/SKILL.md` — Multi-mode JOL 0.17 and HotSpot C2 bytecode/inlining audit workflow.
 - `.agents/skills/diagnose-and-verify-runtime-regression/SKILL.md` — External-grammar regression reproduction, JFR profiling, shaded-JAR bit-identity check, and diff-coverage gating workflow.
 - `.agents/skills/diagnose-ci-test-failure/SKILL.md` — GitHub Actions failure triage, flaky-test classification, and 2-CPU CI-like reproduction workflow.
