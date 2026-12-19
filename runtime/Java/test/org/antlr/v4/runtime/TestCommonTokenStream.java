@@ -216,4 +216,14 @@ public class TestCommonTokenStream {
 		assertNull(tokens.LT(-1));
 		assertEquals("a", tokens.LT(1).getText());
 	}
+
+	@Test
+	public void setTokenSourceResetsCursor() {
+		CommonTokenStream tokens = new CommonTokenStream(new MockTokenSource(on(1, "a")));
+		assertEquals("a", tokens.LT(1).getText());
+		tokens.setTokenSource(new MockTokenSource(on(2, "b")));
+		assertEquals(-1, tokens.index());
+		assertEquals("b", tokens.LT(1).getText());
+		assertEquals(0, tokens.index());
+	}
 }

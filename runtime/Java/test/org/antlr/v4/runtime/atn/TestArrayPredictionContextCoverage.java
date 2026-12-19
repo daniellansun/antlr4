@@ -203,6 +203,46 @@ public class TestArrayPredictionContextCoverage {
 		assertNotEquals(parentA, parentB);
 	}
 
+	@Test
+	public void equalsSingletonChainRejectsMismatchedReturnAndNestedHash() throws Exception {
+		SingletonPredictionContext left = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 1);
+		SingletonPredictionContext right = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 2);
+		forceSameHash(left, right);
+		ArrayPredictionContext outerLeft = new ArrayPredictionContext(
+			new PredictionContext[] { left }, new int[] { 4 });
+		ArrayPredictionContext outerRight = new ArrayPredictionContext(
+			new PredictionContext[] { right }, new int[] { 4 });
+		forceSameHash(outerLeft, outerRight);
+		assertNotEquals(outerLeft, outerRight);
+
+		ArrayPredictionContext innerA = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
+			new int[] { 1, 2 });
+		ArrayPredictionContext innerB = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
+			new int[] { 8, 9 });
+		ArrayPredictionContext nestA = new ArrayPredictionContext(
+			new PredictionContext[] { innerA }, new int[] { 3 });
+		ArrayPredictionContext nestB = new ArrayPredictionContext(
+			new PredictionContext[] { innerB }, new int[] { 3 });
+		forceSameHash(nestA, nestB);
+		assertNotEquals(nestA, nestB);
+
+		ArrayPredictionContext shortInner = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL },
+			new int[] { 1 });
+		ArrayPredictionContext longInner = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, PredictionContext.EMPTY_FULL },
+			new int[] { 1, 2 });
+		forceSameHash(shortInner, longInner);
+		ArrayPredictionContext lenA = new ArrayPredictionContext(
+			new PredictionContext[] { shortInner }, new int[] { 6 });
+		ArrayPredictionContext lenB = new ArrayPredictionContext(
+			new PredictionContext[] { longInner }, new int[] { 6 });
+		forceSameHash(lenA, lenB);
+		assertNotEquals(lenA, lenB);
+	}
+
 	/** Equalize cached hashes so {@code equals} reaches structural mismatches. */
 	private static void forceSameHash(PredictionContext a, PredictionContext b) throws Exception {
 		Field hash = PredictionContext.class.getDeclaredField("cachedHashCode");

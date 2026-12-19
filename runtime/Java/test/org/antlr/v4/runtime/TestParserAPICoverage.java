@@ -663,4 +663,20 @@ public class TestParserAPICoverage {
 		atn.clearDFA();
 		return atn;
 	}
+
+	@Test
+	public void deferredErrorHooksPreserveFailingState() {
+		ParserInterpreter parser = makeParser(simpleATN(), Collections.singletonList("s"), 1);
+		parser.setState(4);
+		ParserRuleContext ctx = new ParserRuleContext();
+		assertSame(ctx, parser._enterDeferredError(ctx, 1, 0));
+		assertEquals(4, parser.getState());
+		assertNotNull(ctx.start);
+
+		parser.setState(6);
+		ParserRuleContext rec = new ParserRuleContext();
+		assertSame(rec, parser._enterRecDeferredError(rec, 2, 0));
+		assertEquals(6, parser.getState());
+		assertSame(rec, parser.getContext());
+	}
 }

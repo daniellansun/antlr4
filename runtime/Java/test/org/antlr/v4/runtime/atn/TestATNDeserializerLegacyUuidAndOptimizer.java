@@ -811,6 +811,93 @@ public class TestATNDeserializerLegacyUuidAndOptimizer {
 		return Utils.toCharArray(data);
 	}
 
+	@Test
+	public void emptyTruncatedAndIllegalGrammarTypeAreRejected() {
+		try {
+			new ATNDeserializer().deserialize(new char[0]);
+			fail("empty");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("empty"));
+		}
+
+		try {
+			new ATNDeserializer().deserialize(new char[] { (char) ATNDeserializer.SERIALIZED_VERSION });
+			fail("truncated");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("truncated"));
+		}
+
+		IntegerList serialized = ATNSerializer.getSerialized(
+			ATNTestHelpers.buildLexerMatchA(), Collections.singletonList("A"));
+		serialized.set(9, (100 + 2) & 0xFFFF);
+		try {
+			new ATNDeserializer().deserialize(Utils.toCharArray(serialized));
+			fail("grammar type");
+		}
+		catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("grammar type"));
+		}
+	}
+
+	@Test
+	public void blockStartPointingAtNullStateIsRejected() {
+		ATN atn = new ATN(ATNType.PARSER, 1);
+		RuleStartState start = new RuleStartState();
+		BasicBlockStartState block = new BasicBlockStartState();
+		BlockEndState end = new BlockEndState();
+		RuleStopState stop = new RuleStopState();
+		start.ruleIndex = block.ruleIndex = end.ruleIndex = stop.ruleIndex = 0;
+		start.stopState = stop;
+		block.endState = end;
+		atn.addState(start);
+		atn.addState(block);
+		atn.addState(end);
+		atn.addState(stop);
+		start.addTransition(new EpsilonTransition(block));
+		block.addTransition(new AtomTransition(end, 1));
+		end.addTransition(new EpsilonTransition(stop));
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+		atn.defineDecisionState(block);
+		atn.states.add(null);
+		int nullSlot = atn.states.size() - 1;
+
+		IntegerList serialized = ATNSerializer.getSerialized(atn, Collections.singletonList("s"));
+		int[] decoded = new int[serialized.size()];
+		decoded[0] = serialized.get(0);
+		for (int i = 1; i < serialized.size(); i++) {
+			decoded[i] = (serialized.get(i) - 2) & 0xFFFF;
+		}
+		int p = 11;
+		int nstates = decoded[p++];
+		int replaced = 0;
+		for (int i = 0; i < nstates; i++) {
+			int stype = decoded[p++];
+			if (stype == ATNState.INVALID_TYPE) {
+				continue;
+			}
+			p++;
+			if (stype == ATNState.BLOCK_START || stype == ATNState.PLUS_BLOCK_START
+				|| stype == ATNState.STAR_BLOCK_START || stype == ATNState.LOOP_END) {
+				if (stype != ATNState.LOOP_END && decoded[p] == end.stateNumber) {
+					serialized.set(p, (nullSlot + 2) & 0xFFFF);
+					replaced++;
+				}
+				p++;
+			}
+		}
+		assertEquals(1, replaced);
+		try {
+			new ATNDeserializer().deserialize(Utils.toCharArray(serialized));
+			fail("null block end");
+		}
+		catch (IllegalStateException expected) {
+			assertNotNull(expected);
+		}
+	}
+
 	private static UUID uuidField(String name) throws Exception {
 		Field f = ATNDeserializer.class.getDeclaredField(name);
 		f.setAccessible(true);

@@ -371,4 +371,35 @@ public class TestPredictionContext {
 		assertTrue(named.length >= 1);
 		assertTrue(named[0].contains(" "));
 	}
+
+	@Test
+	public void joinSizeOneArraysReusesParentOrBuildsSingleton() {
+		PredictionContext shared = PredictionContext.EMPTY_FULL;
+		ArrayPredictionContext left = new ArrayPredictionContext(
+			new PredictionContext[] { shared }, new int[] { 5 });
+		ArrayPredictionContext right = new ArrayPredictionContext(
+			new PredictionContext[] { shared }, new int[] { 5 });
+		assertSame(left, PredictionContext.join(left, right));
+
+		ArrayPredictionContext otherParent = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL.getChild(1) },
+			new int[] { 5 });
+		PredictionContext merged = PredictionContext.join(left, otherParent);
+		assertTrue(merged instanceof SingletonPredictionContext);
+		assertEquals(5, merged.getReturnState(0));
+	}
+
+	@Test
+	public void atnContextCacheReturnsEmptyAndReusesSharedVisit() {
+		ATN atn = new ATN(ATNType.PARSER, 1);
+		assertSame(PredictionContext.EMPTY_FULL, atn.getCachedContext(PredictionContext.EMPTY_FULL));
+		assertSame(PredictionContext.EMPTY_LOCAL,
+			atn.getCachedContext(PredictionContext.EMPTY_LOCAL, null));
+
+		PredictionContext child = PredictionContext.EMPTY_FULL.getChild(3);
+		ContextIdentityMap shared = new ContextIdentityMap(4);
+		PredictionContext first = atn.getCachedContext(child, shared);
+		PredictionContext again = atn.getCachedContext(child, shared);
+		assertSame(first, again);
+	}
 }

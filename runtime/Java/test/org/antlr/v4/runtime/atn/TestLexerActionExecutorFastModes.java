@@ -126,6 +126,12 @@ public class TestLexerActionExecutorFastModes {
 		assertEquals(Lexer.MORE, lexer.getType());
 		assertEquals(2, lexer.getChannel());
 
+		LexerActionExecutor multiModeStack = new LexerActionExecutor(new LexerAction[] {
+			new LexerPushModeAction(4), new LexerModeAction(8), LexerPopModeAction.INSTANCE
+		});
+		multiModeStack.execute(lexer, input, 0);
+		assertEquals(Lexer.DEFAULT_MODE, lexer._mode);
+
 		// 5. MODE_SLOW: [builtIn, CUSTOM], len >= 3 containing custom, >= 2 custom actions
 		log.clear();
 		input.seek(4);

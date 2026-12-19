@@ -8,6 +8,7 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.misc.Interval;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 
@@ -129,6 +130,28 @@ public class TestBufferedTokenStream {
 		}
 		catch (IllegalArgumentException expected) {
 			assertTrue(expected.getMessage().contains("-2"));
+		}
+	}
+
+	@Test
+	public void legacyTokenListWalksChannelsAndEmptyTypeFilter() {
+		BufferedTokenStream tokens = stream(tok(1, "a"), hidden(" "), tok(2, "b"));
+		tokens.fill();
+		tokens.tokens = new ArrayList<Token>(tokens.getTokens());
+		assertEquals(2, tokens.previousTokenOnChannel(2, Token.DEFAULT_CHANNEL));
+		assertEquals(0, tokens.previousTokenOnChannel(1, Token.DEFAULT_CHANNEL));
+		assertEquals(-1, tokens.previousTokenOnChannel(1, 123));
+		assertEquals(-1, tokens.previousTokenOnChannel(-1, Token.DEFAULT_CHANNEL));
+		int eof = tokens.nextTokenOnChannel(0, 123);
+		assertEquals(Token.EOF, tokens.get(eof).getType());
+		assertNull(tokens.getTokens(0, 0, 50));
+		assertNull(tokens.getTokens(1, 0, 1));
+		try {
+			tokens.getTokens(-1, 0, 1);
+			throw new AssertionError("negative start");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertTrue(expected.getMessage().contains("start"));
 		}
 	}
 

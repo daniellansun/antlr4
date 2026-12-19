@@ -312,4 +312,30 @@ public class TestSemanticContext {
 		SemanticContext.OR twoPrecOr = new SemanticContext.OR(p2, p5);
 		assertEquals(p6, SemanticContext.or(twoPrecOr, p6));
 	}
+
+	@Test
+	public void mergeSortsReversedPairAndUsesFullSortPastSixteen() {
+		SemanticContext.Predicate p1 = new SemanticContext.Predicate(1, 0, false);
+		SemanticContext.Predicate p9 = new SemanticContext.Predicate(9, 0, false);
+		SemanticContext.Predicate bigger = p1.hashCode() >= p9.hashCode() ? p1 : p9;
+		SemanticContext.Predicate smaller = bigger == p1 ? p9 : p1;
+		SemanticContext.AND pair = (SemanticContext.AND) SemanticContext.and(smaller, bigger);
+		SemanticContext.AND reordered = (SemanticContext.AND) SemanticContext.and(bigger, pair);
+		assertEquals(smaller, reordered.opnds[0]);
+		assertEquals(bigger, reordered.opnds[1]);
+
+		SemanticContext.Predicate probe = new SemanticContext.Predicate(4, 1, false);
+		Flip sameHash = new Flip(probe.hashCode());
+		SemanticContext.AND withProbe = (SemanticContext.AND) SemanticContext.and(
+			probe, new SemanticContext.Predicate(8, 0, false));
+		SemanticContext mixed = SemanticContext.or(sameHash, withProbe);
+		assertNotNull(mixed);
+
+		SemanticContext acc = new SemanticContext.Predicate(0, 0, false);
+		for (int i = 1; i <= 16; i++) {
+			acc = SemanticContext.and(acc, new SemanticContext.Predicate(i, 1, i % 2 == 0));
+		}
+		assertTrue(acc instanceof SemanticContext.AND);
+		assertEquals(17, ((SemanticContext.AND) acc).opnds.length);
+	}
 }
