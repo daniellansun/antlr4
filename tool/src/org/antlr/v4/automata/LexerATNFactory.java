@@ -738,41 +738,39 @@ public class LexerATNFactory extends ParserATNFactory {
 				g.tool.errMgr.grammarError(ErrorType.DUPLICATED_COMMAND, g.fileName, commandToken, command);
 			}
 
-			if (!ruleCommands.equals("mode")) {
-				String firstCommand = null;
+			String firstCommand = null;
 
-                switch (command) {
-                    case "skip":
-                        if (ruleCommands.contains("more")) {
-                            firstCommand = "more";
-                        } else if (ruleCommands.contains("type")) {
-                            firstCommand = "type";
-                        } else if (ruleCommands.contains("channel")) {
-                            firstCommand = "channel";
-                        }
-                        break;
-                    case "more":
-                        if (ruleCommands.contains("skip")) {
-                            firstCommand = "skip";
-                        } else if (ruleCommands.contains("type")) {
-                            firstCommand = "type";
-                        } else if (ruleCommands.contains("channel")) {
-                            firstCommand = "channel";
-                        }
-                        break;
-                    case "type":
-                    case "channel":
-                        if (ruleCommands.contains("more")) {
-                            firstCommand = "more";
-                        } else if (ruleCommands.contains("skip")) {
-                            firstCommand = "skip";
-                        }
-                        break;
-                }
+            switch (command) {
+                case "skip":
+                    if (ruleCommands.contains("more")) {
+                        firstCommand = "more";
+                    } else if (ruleCommands.contains("type")) {
+                        firstCommand = "type";
+                    } else if (ruleCommands.contains("channel")) {
+                        firstCommand = "channel";
+                    }
+                    break;
+                case "more":
+                    if (ruleCommands.contains("skip")) {
+                        firstCommand = "skip";
+                    } else if (ruleCommands.contains("type")) {
+                        firstCommand = "type";
+                    } else if (ruleCommands.contains("channel")) {
+                        firstCommand = "channel";
+                    }
+                    break;
+                case "type":
+                case "channel":
+                    if (ruleCommands.contains("more")) {
+                        firstCommand = "more";
+                    } else if (ruleCommands.contains("skip")) {
+                        firstCommand = "skip";
+                    }
+                    break;
+            }
 
-				if (firstCommand != null) {
-					g.tool.errMgr.grammarError(ErrorType.INCOMPATIBLE_COMMANDS, g.fileName, commandToken, firstCommand, command);
-				}
+			if (firstCommand != null) {
+				g.tool.errMgr.grammarError(ErrorType.INCOMPATIBLE_COMMANDS, g.fileName, commandToken, firstCommand, command);
 			}
 		}
 

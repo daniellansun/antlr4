@@ -271,6 +271,31 @@ public class TestSymbolIssues extends BaseTest {
 		testErrors(test, false);
 	}
 
+	/**
+	 * {@code mode} is not part of the incompatibility matrix. Recording it must
+	 * not hide a later {@code skip}/{@code more} pair, and {@code mode} plus
+	 * {@code skip} alone must not warn.
+	 */
+	@Test public void testModeDoesNotSuppressIncompatibleCommands() throws Exception {
+		String[] allowed = {
+			"lexer grammar Lmode;\n" +
+			"T0: 'a' -> mode(M), skip;\n" +
+			"mode M;\n" +
+			"X: 'x';\n",
+			""
+		};
+		testErrors(allowed, false);
+
+		String[] stillIncompatible = {
+			"lexer grammar Lmode2;\n" +
+			"T0: 'a' -> mode(M), skip, more;\n" +
+			"mode M;\n" +
+			"X: 'x';\n",
+			"warning(" + ErrorType.INCOMPATIBLE_COMMANDS.code + "): Lmode2.g4:2:26: incompatible commands 'skip' and 'more'\n"
+		};
+		testErrors(stillIncompatible, false);
+	}
+
 	// https://github.com/antlr/antlr4/issues/1409
 	@Test public void testLabelsForTokensWithMixedTypes() {
 		String[] test = {

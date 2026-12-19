@@ -1398,6 +1398,16 @@ public class Grammar implements AttributeResolver {
 		return stateToGrammarRegionMap.get(atnStateNumber);
 	}
 
+	/**
+	 * Returns a deserialized copy of this grammar's ATN.
+	 * Interpreters depend on serializer-set state flags, so this is a round trip
+	 * rather than a reuse of {@link #atn}.
+	 */
+	private ATN deserializedInterpreterATN() {
+		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
+		return new ATNDeserializer().deserialize(serializedAtn);
+	}
+
 	public LexerInterpreter createLexerInterpreter(CharStream input) {
 		if (this.isParser()) {
 			throw new IllegalStateException("A lexer interpreter can only be created for a lexer or combined grammar.");
@@ -1413,8 +1423,7 @@ public class Grammar implements AttributeResolver {
 			throw new IllegalStateException("The grammar has no ATN.");
 		}
 
-		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
-		ATN deserialized = new ATNDeserializer().deserialize(serializedAtn);
+		ATN deserialized = deserializedInterpreterATN();
 		List<String> allChannels = getInterpreterChannelNames();
 		java.util.Collection<String> modeNames = java.util.Collections.emptyList();
 		if (this instanceof LexerGrammar && ((LexerGrammar)this).modes != null) {
@@ -1429,8 +1438,7 @@ public class Grammar implements AttributeResolver {
 			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
 		}
 
-		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
-		ATN deserialized = new ATNDeserializer().deserialize(serializedAtn);
+		ATN deserialized = deserializedInterpreterATN();
 		return new GrammarParserInterpreter(this, deserialized, tokenStream);
 	}
 
@@ -1439,8 +1447,7 @@ public class Grammar implements AttributeResolver {
 			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
 		}
 
-		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
-		ATN deserialized = new ATNDeserializer().deserialize(serializedAtn);
+		ATN deserialized = deserializedInterpreterATN();
 		return new ParserInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), deserialized, tokenStream);
 	}
 
@@ -1455,8 +1462,7 @@ public class Grammar implements AttributeResolver {
 			throw new IllegalStateException("An MSLL parser interpreter can only be created for a parser or combined grammar.");
 		}
 
-		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
-		ATN deserialized = new ATNDeserializer().deserialize(serializedAtn);
+		ATN deserialized = deserializedInterpreterATN();
 		return new org.antlr.v4.runtime.msll.MSLLParserInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), deserialized, tokenStream);
 	}
 

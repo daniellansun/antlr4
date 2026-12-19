@@ -387,6 +387,13 @@ public class TestReachableToolCoverage extends BaseTest {
 			assertNotNull(expected);
 		}
 		try {
+			lexer.createMSLLParserInterpreter(null);
+			fail("lexer msll interpreter");
+		}
+		catch (IllegalStateException expected) {
+			assertNotNull(expected);
+		}
+		try {
 			parser.createLexerInterpreter(CharStreams.fromString("a"));
 			fail("parser lexer interpreter");
 		}
@@ -399,6 +406,7 @@ public class TestReachableToolCoverage extends BaseTest {
 					java.util.Collections.<org.antlr.v4.runtime.Token>emptyList()));
 		assertNotNull(parser.createParserInterpreter(noTokens));
 		assertNotNull(parser.createGrammarParserInterpreter(noTokens));
+		assertNotNull(parser.createMSLLParserInterpreter(noTokens));
 	}
 
 	@Test
