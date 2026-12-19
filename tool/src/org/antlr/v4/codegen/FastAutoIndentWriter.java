@@ -26,6 +26,13 @@ import java.io.Writer;
  */
 public final class FastAutoIndentWriter extends AutoIndentWriter {
 
+	/**
+	 * Constructs a slice-writing {@link AutoIndentWriter} using the platform
+	 * default line separator.
+	 *
+	 * @param out the underlying character destination
+	 * @since 4.13.2.24
+	 */
 	public FastAutoIndentWriter(Writer out) {
 		super(out);
 	}
@@ -34,6 +41,8 @@ public final class FastAutoIndentWriter extends AutoIndentWriter {
 	 * Constructs a slice-writing {@link AutoIndentWriter} with an explicit line
 	 * separator.
 	 *
+	 * @param out the underlying character destination
+	 * @param newline line separator written on each {@code '\n'}
 	 * @since 4.13.2.24
 	 */
 	public FastAutoIndentWriter(Writer out, String newline) {

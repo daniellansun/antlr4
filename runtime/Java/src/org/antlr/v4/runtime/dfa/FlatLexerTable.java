@@ -44,10 +44,16 @@ import java.util.IdentityHashMap;
  */
 final class FlatLexerTable {
 
-	/** Maximum flattened states per mode (keeps transition table L1/L2 bounded and fits signed {@code short}). */
+	/**
+	 * Maximum flattened states per mode, keeping transition tables L1/L2 bounded
+	 * and state identifiers representable in signed {@code short}.
+	 */
 	static final int MAX_FLAT_STATES = 4096;
 
-	/** Number of flat-table misses before triggering a lazy rebuild when {@link DFA#states} has grown. */
+	/**
+	 * Number of flat-table misses tolerated before triggering a lazy rebuild
+	 * when {@link DFA#states} has grown.
+	 */
 	static final int REBUILD_MISS_THRESHOLD = 64;
 
 	// Edge encodings in trans[]:
@@ -163,6 +169,11 @@ final class FlatLexerTable {
 	 * Snapshots all reachable ASCII states of lexer mode {@code dfa} rooted at
 	 * {@code ds0} into a compact L1d-resident {@link FlatLexerTable}, or returns
 	 * {@code null} when {@code ds0} is not eligible for flat execution.
+	 *
+	 * @param dfa lexer mode DFA being snapshotted
+	 * @param ds0 start {@link DFAState} for the lexer mode
+	 * @param epoch current {@link DFA#getClearEpoch()} recorded for staleness checks
+	 * @return an immutable {@link FlatLexerTable}, or {@code null} if ineligible
 	 */
 	@Nullable
 	static FlatLexerTable build(@NotNull DFA dfa, @NotNull DFAState ds0, int epoch) {
@@ -442,6 +453,12 @@ final class FlatLexerTable {
 	 * position/line/column state in local registers and skipping {@code -> skip}
 	 * and discarded off-channel tokens in place.
 	 *
+	 * @param dfa owning lexer mode DFA (notified on repeated table misses)
+	 * @param data BMP character source string
+	 * @param limit exclusive end offset in {@code data}
+	 * @param outCompact caller-owned destination array for packed 64-bit token records
+	 * @param outLimit exclusive end slot in {@code outCompact}
+	 * @param cursor caller-owned 6-element state vector updated on return
 	 * @return number of compact token records written to {@code outCompact}
 	 */
 	int scanBatch(@NotNull DFA dfa,

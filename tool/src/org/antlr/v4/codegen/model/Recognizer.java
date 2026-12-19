@@ -93,7 +93,13 @@ public abstract class Recognizer extends OutputModelObject {
 		/** Quoted Java string literal containing the canonical semantic predicate expression. */
 		public final String textLiteral;
 
-		/** Creates an allow-listed predicate text mapping entry. */
+		/**
+		 * Creates an allow-listed predicate text mapping entry.
+		 *
+		 * @param ruleIndex grammar rule index owning this semantic predicate
+		 * @param predIndex global or rule-local semantic predicate index
+		 * @param textLiteral quoted Java string literal containing the canonical predicate text
+		 */
 		public SempredTextEntry(int ruleIndex, int predIndex, String textLiteral) {
 			this.ruleIndex = ruleIndex;
 			this.predIndex = predIndex;

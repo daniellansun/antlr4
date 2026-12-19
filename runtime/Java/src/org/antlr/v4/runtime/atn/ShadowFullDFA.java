@@ -52,7 +52,10 @@ final class ShadowFullDFA {
 		this.clearEpoch = clearEpoch;
 	}
 
-	/** Cold-path scratch container keeping {@code expand} and {@code stepAndLink} within HotSpot's 6-register-arg budget. */
+	/**
+	 * Cold-path scratch container keeping {@code expand} and {@code stepAndLink}
+	 * within HotSpot's 6-register-argument budget.
+	 */
 	private static final class ExpandScratch {
 		final ParserATNSimulator sim;
 		final ShadowFullDFA shadow;
@@ -123,8 +126,14 @@ final class ShadowFullDFA {
 	/**
 	 * Attempts bounded full-context prediction using the decision's shadow DFA.
 	 *
+	 * @param sim active {@link ParserATNSimulator}
+	 * @param dfa decision {@link DFA} whose shadow cache is queried
+	 * @param input input token stream
+	 * @param startIndex token index at which decision prediction began
+	 * @param outerContext parser rule context invoking the decision
+	 * @param precedence {@code true} if {@code dfa} is a precedence DFA
 	 * @return predicted alternative ({@code >= 1}), or {@link ATN#INVALID_ALT_NUMBER}
-	 * when the caller should fall back to {@link ReachComputation#execTransientFullContextLL}
+	 *         when the caller should fall back to {@link ReachComputation#execTransientFullContextLL}
 	 */
 	static int predict(@NotNull ParserATNSimulator sim,
 					   @NotNull DFA dfa,
@@ -577,6 +586,12 @@ final class ShadowFullDFA {
 	 * Shared context-append core used by {@link ParserATNSimulator#addDFAContextState}
 	 * and {@link #addShadowContextState} to append {@code returnContext} onto every
 	 * config in {@code configs} while deduplicating repeated DAG contexts.
+	 *
+	 * @param sim active {@link ParserATNSimulator}
+	 * @param configs source ATN configurations
+	 * @param returnContext invoking return state appended to each configuration's context
+	 * @param contextCache optional prediction-context interning cache, or {@code null}
+	 * @param dest destination configuration set receiving transformed configurations
 	 */
 	static void appendContextToConfigs(@NotNull ParserATNSimulator sim,
 									   @NotNull ATNConfigSet configs,
@@ -703,6 +718,11 @@ final class ShadowFullDFA {
 	/**
 	 * Skips tail-call frames strictly matching {@link ParserATNSimulator#buildFullContextInitial}:
 	 * only when {@code optimizeTailCalls && transition.tailCall && transition.optimizedTailCall}.
+	 *
+	 * @param atn parser ATN providing invoking-state lookup
+	 * @param context starting rule context
+	 * @param optimizeTailCalls whether tail-call frame elision is enabled
+	 * @return the first non-elidable enclosing context, or {@link ParserRuleContext#EMPTY}
 	 */
 	@NotNull
 	static ParserRuleContext skipOptimizedTailCalls(@NotNull ATN atn,

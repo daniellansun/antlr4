@@ -129,6 +129,8 @@ final class JavaOutputModelOptimizer {
 	 * disabled so {@code enterRule} installs {@code Parser._ctx} before the
 	 * predicate executes. An inconclusive scan does not disable deferral for
 	 * the whole grammar.
+	 *
+	 * @return {@code true} if any grammar semantic predicate references raw parser context
 	 */
 	boolean hasGrammarRawCtxPredicates() {
 		if (grammarHasRawCtxPredicates != null) {
@@ -267,6 +269,8 @@ final class JavaOutputModelOptimizer {
 	 * Applies all rule-body target optimizations in a unified pass: verified
 	 * LL(1) consumes, locked deferred choice sync, 2-alt {@code if / else if}
 	 * lowering, compact brace elision, and {@link OuterAltEntryKind} tagging.
+	 *
+	 * @param function the rule output model to optimize in place
 	 */
 	void optimizeRuleBody(RuleFunction function) {
 		if (function.code == null || function.code.isEmpty()) {
@@ -295,6 +299,9 @@ final class JavaOutputModelOptimizer {
 	 * Returns {@code true} when synthetic precedence predicates in {@code r}
 	 * can be safely lowered to direct {@code _p > N} checks and omitted from
 	 * {@code sempred()} without altering observable parser semantics.
+	 *
+	 * @param r the grammar rule to inspect
+	 * @return {@code true} if direct inline precedence checks are semantically safe for {@code r}
 	 */
 	boolean canUseDirectPrecedence(Rule r) {
 		if (!target().supportsDirectPrecedenceCheck() || !(r instanceof LeftRecursiveRule)) {
@@ -365,6 +372,9 @@ final class JavaOutputModelOptimizer {
 	 * precedence predicate ({@code {_prec(N)}?} or {@code {precpred(_ctx, N)}?})
 	 * backed by a {@link PrecedencePredicateTransition}, never a user-authored
 	 * semantic predicate carrying a {@code <p=N>} option.
+	 *
+	 * @param ast candidate predicate AST node
+	 * @return {@code true} iff {@code ast} is a synthetic precedence predicate
 	 */
 	static boolean isSyntheticPrecedencePred(GrammarAST ast) {
 		if (!(ast instanceof PredAST)

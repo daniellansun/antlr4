@@ -2578,14 +2578,12 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * The prediction context must be considered by this filter to address
 	 * situations like the following.
 	 * </p>
-	 * <code>
-	 * <pre>
+	 * <pre>{@code
 	 * grammar TA;
 	 * prog: statement* EOF;
 	 * statement: letterA | statement letterA 'b' ;
 	 * letterA: 'a';
-	 * </pre>
-	 * </code>
+	 * }</pre>
 	 * <p>
 	 * If the above grammar, the ATN state immediately before the token
 	 * reference {@code 'a'} in {@code letterA} is reachable from the left edge
@@ -2942,16 +2940,23 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * may override to customize edge walking.</p>
 	 *
 	 * <p>PERF: Production callers pass the retained busy {@link Set} owned by
-	 * {@link EpsilonClosure} (an {@link OpenAddressedHashSet} wrapping an
-	 * open-addressed HPPC table) so right-recursion / EOF* guards avoid
-	 * per-insert {@link java.util.HashMap.Node} allocation. The parameter is
-	 * typed as {@link Set} so this protected SPI never exposes HPPC types;
-	 * subclasses may supply any {@link Set} implementation. Callers outside
-	 * the closure engine should not allocate a fresh set per config.</p>
+	 * {@link EpsilonClosure} (a zero-dependency {@link OpenAddressedHashSet})
+	 * so right-recursion / EOF* guards avoid per-insert {@code HashMap} node
+	 * allocation. The parameter is typed as {@link Set} so this protected SPI
+	 * keeps internal collection types encapsulated; subclasses may supply any
+	 * {@link Set} implementation. Callers outside the closure engine should not
+	 * allocate a fresh set per config.</p>
 	 *
+	 * @param config the source ATN configuration to close
+	 * @param configs destination configuration set collecting reachable leaf configs
+	 * @param intermediate optional set collecting deferred rule transitions for BFS, or {@code null}
 	 * @param closureBusy busy set for right-recursion / EOF* cycle guards;
-	 * {@link Set#add} must return {@code false} when an equal config is already
-	 * present
+	 *                    {@link Set#add} must return {@code false} when an equal config is already present
+	 * @param collectPredicates {@code true} to collect semantic predicates during closure
+	 * @param hasMoreContexts {@code true} if additional outer contexts may exist beyond {@code config.context}
+	 * @param contextCache prediction-context interning cache
+	 * @param depth current rule-call nesting depth (negative when stepping out through outer contexts)
+	 * @param treatEofAsEpsilon {@code true} to treat {@link Token#EOF} as an epsilon edge
 	 */
 	protected void closure(@NotNull ATNConfig config,
 						   @NotNull ATNConfigSet configs,

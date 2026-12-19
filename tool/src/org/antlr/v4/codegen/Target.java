@@ -24,7 +24,10 @@ import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.StringRenderer;
 import org.stringtemplate.v4.misc.STMessage;
 
-/** Abstract target language backend defining codegen escaping, typing, and opt-in runtime capability flags. */
+/**
+ * Abstract target language backend defining code-generation escaping, typing,
+ * template loading, and opt-in runtime capability flags.
+ */
 public abstract class Target {
 	/** For pure strings of Java 16-bit Unicode char, how can we display
 	 *  it in the target language as a literal.  Useful for dumping
@@ -415,6 +418,9 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns whether this target generates a default base listener class.
+	 *
+	 * @return {@code true} if a base listener implementation should be emitted
 	 * @since 4.3
 	 */
 	public boolean wantsBaseListener() {
@@ -422,6 +428,9 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns whether this target generates a default base visitor class.
+	 *
+	 * @return {@code true} if a base visitor implementation should be emitted
 	 * @since 4.3
 	 */
 	public boolean wantsBaseVisitor() {
@@ -429,14 +438,25 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns whether the target language supports method overloading.
+	 *
+	 * @return {@code true} if overloaded methods are supported by this target
 	 * @since 4.3
 	 */
 	public boolean supportsOverloadedMethods() {
 		return true;
 	}
 
-	/** @since 4.6 */
-	public boolean needsHeader() { return false; }; // Override in targets that need header files.
+	/**
+	 * Returns whether this target requires separate header files (for example
+	 * C/C++ {@code .h} files). Override in targets that emit headers.
+	 *
+	 * @return {@code true} if header files are required; {@code false} by default
+	 * @since 4.6
+	 */
+	public boolean needsHeader() {
+		return false;
+	}
 
 	/**
 	 * Returns {@code true} if this target's templates support compact
@@ -444,6 +464,7 @@ public abstract class Target {
 	 * {@link org.antlr.v4.codegen.model.LL1StarBlockSingleAlt#getSingleTokenMatch()}
 	 * is non-null).
 	 *
+	 * @return {@code true} if compact single-token LL(1) star loops are supported
 	 * @since 4.13.2.19
 	 */
 	public boolean supportsCompactSingleTokenStarLoop() {
@@ -455,6 +476,7 @@ public abstract class Target {
 	 * {@link org.antlr.v4.codegen.model.LL1AltBlock#altTests} (and its
 	 * accompanying {@code _la} local declaration).
 	 *
+	 * @return {@code true} if compact LL(1) alternative tests are supported
 	 * @since 4.13.2.19
 	 */
 	public boolean supportsCompactLL1AltTests() {
@@ -467,6 +489,7 @@ public abstract class Target {
 	 * {@link org.antlr.v4.codegen.model.Recognizer#flatSempreds} and
 	 * {@link org.antlr.v4.codegen.model.Lexer#flatActions}.
 	 *
+	 * @return {@code true} if flat action/sempred dispatch is supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsFlatActionAndSempredDispatch() {
@@ -478,6 +501,7 @@ public abstract class Target {
 	 * metadata string tables ({@code packedRuleNames}, {@code packedLiteralNames},
 	 * {@code packedSymbolicNames}) and helper-built {@code tokenNames}.
 	 *
+	 * @return {@code true} if compact packed metadata tables are supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsCompactMetadataTables() {
@@ -488,6 +512,7 @@ public abstract class Target {
 	 * Returns {@code true} if this target's templates support compact
 	 * single-line context class getters, constructors, and dispatch methods.
 	 *
+	 * @return {@code true} if compact context-class formatting is supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsCompactContextClasses() {
@@ -499,6 +524,7 @@ public abstract class Target {
 	 * allocation for LL(*) {@code AltBlock} and left-recursive rules via
 	 * {@code _syncPredictDeferred}.
 	 *
+	 * @return {@code true} if deferred alt-block context allocation is supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsDeferredAltBlockContext() {
@@ -511,6 +537,7 @@ public abstract class Target {
 	 * {@code _matchEOF(state)}, {@code _matchWildcard(state)},
 	 * {@code _matchSet2}, {@code _matchSetMask}, and {@code _lt1(state)}).
 	 *
+	 * @return {@code true} if fused state-and-match helpers are supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsFusedStateMatch() {
@@ -522,6 +549,7 @@ public abstract class Target {
 	 * single-token optional matching via {@code _matchOpt(...)} and
 	 * {@code _matchOptPredict(...)}.
 	 *
+	 * @return {@code true} if compact single-token optional matching is supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsCompactSingleTokenOpt() {
@@ -533,6 +561,7 @@ public abstract class Target {
 	 * Modified-UTF-8 65535-byte {@link org.antlr.v4.codegen.model.SerializedATN}
 	 * segmentation and wider literal line wrapping.
 	 *
+	 * @return {@code true} if exact Modified-UTF-8 ATN segmentation is supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsExactUtf8ATNSegments() {
@@ -545,6 +574,7 @@ public abstract class Target {
 	 * already-braced blocks, blank template slots, and verbose switch-case
 	 * formatting).
 	 *
+	 * @return {@code true} if compact alternative blocks are supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsCompactAltBlocks() {
@@ -555,6 +585,7 @@ public abstract class Target {
 	 * Returns {@code true} if this target's templates support compact rule
 	 * entry via {@code _enter} / {@code _enter1}.
 	 *
+	 * @return {@code true} if compact rule-entry helpers are supported
 	 * @since 4.13.2.20
 	 */
 	public boolean supportsCompactRuleEntry() {
@@ -567,6 +598,7 @@ public abstract class Target {
 	 * token matches and {@code _consume(state)} for verified inner non-EOF set
 	 * matches where no {@code enterOuterAlt} call intervenes).
 	 *
+	 * @return {@code true} if verified LL(1) consumption helpers are supported
 	 * @since 4.13.2.21
 	 */
 	public boolean supportsVerifiedLL1Consume() {
@@ -577,6 +609,7 @@ public abstract class Target {
 	 * Returns {@code true} if this target's templates support fused
 	 * {@code _syncLa(state)} lookahead capture on LL(1) choices and loops.
 	 *
+	 * @return {@code true} if fused {@code _syncLa} capture is supported
 	 * @since 4.13.2.21
 	 */
 	public boolean supportsCompactSyncLa() {
@@ -588,6 +621,7 @@ public abstract class Target {
 	 * {@code _inMask(...)} bitmask helpers and inline-equality-first ordering
 	 * in {@link org.antlr.v4.codegen.model.TestSetInline}.
 	 *
+	 * @return {@code true} if compact bitmask set tests are supported
 	 * @since 4.13.2.21
 	 */
 	public boolean supportsCompactBitmaskTests() {
@@ -599,6 +633,7 @@ public abstract class Target {
 	 * {@link org.antlr.v4.codegen.model.AltBlock} choices as compact
 	 * {@code if / else if} branches instead of a {@code switch}.
 	 *
+	 * @return {@code true} if 2-alternative {@code if / else if} lowering is supported
 	 * @since 4.13.2.21
 	 */
 	public boolean supportsCompactTwoAltSwitch() {
@@ -611,6 +646,7 @@ public abstract class Target {
 	 * {@code _enterRecAlt} / {@code _enterDeferredError} /
 	 * {@code _enterRecDeferredError} helpers.
 	 *
+	 * @return {@code true} if fused deferred alternative-entry helpers are supported
 	 * @since 4.13.2.21
 	 */
 	public boolean supportsFusedDeferredAltEntry() {
@@ -624,6 +660,7 @@ public abstract class Target {
 	 * to exact non-nullable {@code LL1AltBlock}s; never extended to loops,
 	 * optionals, or epsilon blocks).
 	 *
+	 * @return {@code true} if deferred choice sync is supported
 	 * @since 4.13.2.21
 	 */
 	public boolean supportsDeferredChoiceSync() {
@@ -636,6 +673,7 @@ public abstract class Target {
 	 * checks and pruning synthetic precedence predicates from generated
 	 * {@code sempred()} dispatch tables.
 	 *
+	 * @return {@code true} if direct inline precedence checks are supported
 	 * @since 4.13.2.24
 	 */
 	public boolean supportsDirectPrecedenceCheck() {
@@ -647,6 +685,7 @@ public abstract class Target {
 	 * visitor files (keeping class-level Javadoc while omitting repetitive
 	 * per-method boilerplate Javadoc).
 	 *
+	 * @return {@code true} if concise listener and visitor emission is supported
 	 * @since 4.13.2.24
 	 */
 	public boolean supportsCompactListenerAndVisitor() {
@@ -657,6 +696,7 @@ public abstract class Target {
 	 * Returns the preferred target line-wrapping width (in characters) used
 	 * when rendering wrapped token, rule, channel, and mode tables.
 	 *
+	 * @return target line-wrapping width in characters (defaults to {@code 72})
 	 * @since 4.13.2.24
 	 */
 	public int getCompactLineWidth() {
@@ -670,6 +710,7 @@ public abstract class Target {
 	 * star loops, dead {@code int _alt} pruning, and safe single-line statement
 	 * grouping via {@link org.antlr.v4.codegen.model.InlineOpGroup}).
 	 *
+	 * @return {@code true} if compact bytecode-equivalent control-flow formatting is supported
 	 * @since 4.13.2.24
 	 */
 	public boolean supportsCompactControlFlow() {

@@ -77,9 +77,15 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	private static final int NO_PACKED_CHUNK = -1;
 	boolean packedMode;
 	private Tuple2<? extends TokenSource, CharStream> packedSource;
-	/** Per-chunk packed base index ({@code >= 0}), or {@value #NO_PACKED_CHUNK} for object-only chunks. */
+	/**
+	 * Per-chunk packed base index ({@code >= 0}), or {@value #NO_PACKED_CHUNK}
+	 * for object-only chunks.
+	 */
 	private int[] chunkPackedBase;
-	/** Lazily allocated per-chunk delta map; {@code null} for pure-packed identity chunks ({@code pIdx == base + off}). */
+	/**
+	 * Lazily allocated per-chunk delta map; {@code null} for pure-packed
+	 * identity chunks ({@code pIdx == base + off}).
+	 */
 	private byte[][] packedDeltaChunks;
 	private byte[] curDeltaChunk;
 	private int curChunkPackedBase = NO_PACKED_CHUNK;
@@ -97,6 +103,8 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * Monomorphic append fast path shared by both object mode and packed mode
 	 * whenever {@code curChunk} is ready and not full (255/256 tokens): zero
 	 * {@code packedMode} branch and zero packed-metadata writes.
+	 *
+	 * @param t token to append
 	 */
 	void appendFast(Token t) {
 		int off = curOffset;
@@ -185,7 +193,17 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * {@link CommonTokenFactory#DEFAULT} pipelines. Stores compact 8-byte
 	 * records ({@code packedMetaB[page] == null}) by default and seamlessly
 	 * promotes only overflowing pages to 16-byte wide records, or falls back to
-	 * eager {@link CommonToken} storage for wide overflow / custom {@code textOverride}.
+	 * eager {@link CommonToken} storage for wide overflow or custom
+	 * {@code textOverride}.
+	 *
+	 * @param sourcePair lexer/char-stream pair owning the token
+	 * @param type token type ({@link Token#EOF} or grammar token type)
+	 * @param channel token channel
+	 * @param start inclusive start character index in the input stream
+	 * @param stop inclusive stop character index in the input stream
+	 * @param line 1-based line number of {@code start}
+	 * @param charPos 0-based character position in line
+	 * @param textOverride explicit override text, or {@code null} to derive lazily
 	 */
 	void appendPacked(Tuple2<? extends TokenSource, CharStream> sourcePair,
 					  int type,
@@ -240,6 +258,10 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * for direct flat-lexer batch filling and sets {@code cursor[5] = pOff}, or
 	 * returns {@code null} without mutating state if the current tail is wide,
 	 * mixed, or bound to a different token source.
+	 *
+	 * @param sourcePair lexer/char-stream pair owning the incoming batch
+	 * @param cursor 6-element flat-scan cursor whose slot 5 receives the page start offset
+	 * @return writable compact {@code long[128]} page, or {@code null} if ineligible
 	 */
 	long[] prepareCompactBatchPage(Tuple2<? extends TokenSource, CharStream> sourcePair, int[] cursor) {
 		if (packedMode && packedSource != sourcePair) {
@@ -492,6 +514,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * {@code null} if the slot is still stored in packed SoA form. Never
 	 * allocates. Split into a 16-byte wrapper plus 28-byte static helper so
 	 * both stay within HotSpot C2's 35-byte {@code MaxInlineSize}.
+	 *
+	 * @param index token index in {@code [0, size)}
+	 * @return already-materialized {@link Token}, or {@code null} if still packed
 	 */
 	Token getExistingObject(int index) {
 		Token[][] dir = chunks;
@@ -509,7 +534,12 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return null;
 	}
 
-	/** Visible for same-package tests verifying per-chunk packed-metadata presence. */
+	/**
+	 * Visible for same-package tests verifying per-chunk packed-metadata presence.
+	 *
+	 * @param chunkIndex 256-slot chunk index
+	 * @return {@code true} if {@code chunkIndex} has packed metadata
+	 */
 	boolean hasPackedChunkMetadata(int chunkIndex) {
 		return chunkPackedBase != null
 			&& chunkIndex >= 0
@@ -517,7 +547,13 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			&& chunkPackedBase[chunkIndex] >= 0;
 	}
 
-	/** Visible for same-package tests verifying zero {@code byte[256]} delta allocation on pure-packed chunks. */
+	/**
+	 * Visible for same-package tests verifying zero {@code byte[256]} delta
+	 * allocation on pure-packed identity chunks.
+	 *
+	 * @param chunkIndex 256-slot chunk index
+	 * @return {@code true} if {@code chunkIndex} has an allocated delta map
+	 */
 	boolean hasDeltaChunk(int chunkIndex) {
 		return packedDeltaChunks != null
 			&& chunkIndex >= 0
@@ -525,7 +561,13 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			&& packedDeltaChunks[chunkIndex] != null;
 	}
 
-	/** Visible for same-package tests verifying 8-byte compact vs 16-byte wide packed pages. */
+	/**
+	 * Visible for same-package tests verifying 8-byte compact versus 16-byte
+	 * wide packed pages.
+	 *
+	 * @param pageIndex 128-slot packed page index
+	 * @return {@code true} if {@code pageIndex} uses compact 8-byte records
+	 */
 	boolean isCompactPackedPage(int pageIndex) {
 		return packedMetaA != null
 			&& pageIndex >= 0
@@ -543,6 +585,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	/**
 	 * Unchecked random access for object-mode stream hot paths where the caller
 	 * has already verified {@code !packedMode && 0 <= index < size}.
+	 *
+	 * @param index token index in {@code [0, size)}
+	 * @return token at {@code index}
 	 */
 	Token getObjectFast(int index) {
 		return chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK];
@@ -552,6 +597,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * Unchecked random access for stream hot paths where {@code 0 <= index < size}
 	 * has already been established. Lazily materializes and caches a
 	 * {@link CommonToken} in packed SoA mode.
+	 *
+	 * @param index token index in {@code [0, size)}
+	 * @return token at {@code index}
 	 */
 	Token getFast(int index) {
 		if (!packedMode) {
@@ -600,6 +648,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * Returns the token type at {@code index} without allocating a
 	 * {@link CommonToken} when stored in packed SoA mode (reflects any
 	 * {@link WritableToken#setType} mutation if already materialized).
+	 *
+	 * @param index token index in {@code [0, size)}
+	 * @return token type at {@code index}
 	 */
 	int typeAtFast(int index) {
 		if (!packedMode) {
@@ -623,6 +674,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * Returns the token channel at {@code index} without allocating a
 	 * {@link CommonToken} when stored in packed SoA mode (reflects any
 	 * {@link WritableToken#setChannel} mutation if already materialized).
+	 *
+	 * @param index token index in {@code [0, size)}
+	 * @return token channel at {@code index}
 	 */
 	int channelAtFast(int index) {
 		if (!packedMode) {
@@ -642,7 +696,13 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return packedMetaB[page] == null ? compactChannel(mA) : (int) (mA & 0xFFFFL);
 	}
 
-	/** Unchecked chunk array lookup for object-mode sequential scans inside {@link CommonTokenStream}. */
+	/**
+	 * Unchecked chunk array lookup for object-mode sequential scans inside
+	 * {@link CommonTokenStream}.
+	 *
+	 * @param chunkIndex 256-slot chunk index
+	 * @return backing {@link Token} chunk array
+	 */
 	Token[] chunkAt(int chunkIndex) {
 		return chunks[chunkIndex];
 	}
@@ -651,6 +711,11 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * Chunk-hoisted scan in packed SoA mode returning the first index in
 	 * {@code [j, sz)} matching {@code targetChannel} or {@link Token#EOF}, or
 	 * {@code -1} if none exists in range.
+	 *
+	 * @param j inclusive start token index
+	 * @param sz exclusive end token index
+	 * @param targetChannel channel to match
+	 * @return first matching index in {@code [j, sz)}, or {@code -1}
 	 */
 	int scanPackedOnChannel(int j, int sz, int targetChannel) {
 		long hit = scanPackedInternal(j, sz, targetChannel, false);
@@ -664,6 +729,11 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * {@link Token#EOF}, {@code -1L} if none exists in range, or {@code -2L} if
 	 * the matching slot holds a non-{@link CommonToken} or index-mismatched
 	 * materialized token requiring caller fallback.
+	 *
+	 * @param j inclusive start token index
+	 * @param sz exclusive end token index
+	 * @param targetChannel channel to match
+	 * @return packed {@code (index, type)} result, {@code -1L} if none, or {@code -2L} on fallback
 	 */
 	long scanPackedOnChannelIndexAndType(int j, int sz, int targetChannel) {
 		return scanPackedInternal(j, sz, targetChannel, true);
@@ -743,7 +813,10 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		packedMetaB = null;
 	}
 
-	/** Materializes all packed tokens and switches back to object mode prior to mid-list structural edits. */
+	/**
+	 * Materializes all packed tokens and switches back to object mode prior to
+	 * mid-list structural edits.
+	 */
 	private void demoteToObjectMode() {
 		if (size == 0) {
 			resetPackedState(false);

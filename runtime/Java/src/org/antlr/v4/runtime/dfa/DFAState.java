@@ -49,10 +49,17 @@ public class DFAState {
 	/** Shared empty sentinel marking a context-sensitive state before any context symbol bit is set. */
 	private static final long[] EMPTY_CONTEXT_BITS = new long[0];
 
-	/** Shared zero-length sentinel for {@code fastEdges} and non-lexer {@code asciiEdges} so {@link #getTarget} and {@link #getLexerTarget} omit null checks ({@code <= 35 B}). */
+	/**
+	 * Shared zero-length sentinel for {@code fastEdges} and non-lexer
+	 * {@code asciiEdges} so {@link #getTarget} and {@link #getLexerTarget}
+	 * omit null checks ({@code <= 35 B}).
+	 */
 	static final DFAState[] EMPTY_FAST_EDGES = new DFAState[0];
 
-	/** Shared 128-slot all-null sentinel for unpopulated lexer states ({@code minIndex == 0 && maxIndex > 0xFFFF}); never mutated. */
+	/**
+	 * Shared 128-slot all-null sentinel for unpopulated lexer states
+	 * ({@code minIndex == 0 && maxIndex > 0xFFFF}); never mutated.
+	 */
 	static final DFAState[] EMPTY_ASCII_EDGES = new DFAState[128];
 
 	private static final byte FLAG_STATIC_LEXER_START = 1;
@@ -219,7 +226,10 @@ public class DFAState {
 	/** Inlined {@link AcceptStateInfo#getPrediction()} avoiding pointer chase on accept completion. */
 	private int acceptPrediction = ATN.INVALID_ALT_NUMBER;
 
-	/** Inlined {@link AcceptStateInfo#getLexerActionExecutor()} avoiding pointer chase on accept completion. */
+	/**
+	 * Inlined {@link AcceptStateInfo#getLexerActionExecutor()} avoiding a
+	 * pointer chase on accept completion.
+	 */
 	@Nullable
 	private LexerActionExecutor acceptExecutor;
 
@@ -299,13 +309,23 @@ public class DFAState {
 	@Nullable
 	private volatile PredDecisionTree predTree;
 
-	/** Returns the compiled predicate decision tree, or {@code null} if not compiled. */
+	/**
+	 * Returns the compiled predicate decision tree, or {@code null} if not
+	 * compiled.
+	 *
+	 * @return compiled {@link PredDecisionTree}, or {@code null}
+	 */
 	@Nullable
 	public final PredDecisionTree getPredTree() {
 		return predTree;
 	}
 
-	/** Installs a compiled predicate decision tree (called from {@link ParserATNSimulator#predicateDFAState}). */
+	/**
+	 * Installs a compiled predicate decision tree (called from
+	 * {@link ParserATNSimulator#predicateDFAState}).
+	 *
+	 * @param tree compiled predicate decision tree, or {@code null}
+	 */
 	public final void setPredTree(@Nullable PredDecisionTree tree) {
 		this.predTree = tree;
 	}

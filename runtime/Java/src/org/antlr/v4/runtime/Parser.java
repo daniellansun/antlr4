@@ -695,6 +695,8 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	/**
 	 * Internal generated-parser hook: compact {@code catch (RecognitionException)} recovery.
 	 *
+	 * @param localctx the active rule context whose {@link ParserRuleContext#exception} is recorded
+	 * @param re the recognition exception to report and recover from
 	 * @since 4.13.2.20
 	 */
 	protected final void _recover(@NotNull ParserRuleContext localctx, @NotNull RecognitionException re) {
@@ -703,7 +705,16 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		_errHandler.recover(this, re);
 	}
 
-	/** Internal generated-parser hook: compact LL(1) zero-or-more single-token loop. @since 4.13.2.20 */
+	/**
+	 * Internal generated-parser hook: compact LL(1) zero-or-more single-token loop.
+	 *
+	 * @param startState the ATN decision state reached before testing the loop entry token
+	 * @param matchState the ATN state before matching {@code ttype}
+	 * @param loopBackState the ATN decision state reached on subsequent loop iterations
+	 * @param ttype the expected token type to consume repeatedly
+	 * @throws RecognitionException if error synchronization fails
+	 * @since 4.13.2.20
+	 */
 	protected final void _matchStar(int startState, int matchState, int loopBackState, int ttype) throws RecognitionException {
 		_sync(startState);
 		Token t;
@@ -718,7 +729,19 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		} while (t.getType() == ttype);
 	}
 
-	/** Internal generated-parser hook: compact LL(*) zero-or-more single-token loop ({@code <= 35 B MaxInlineSize}). @since 4.13.2.20 */
+	/**
+	 * Internal generated-parser hook: compact LL(*) zero-or-more single-token loop
+	 * ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param startState the ATN decision state reached before predicting loop entry
+	 * @param matchState the ATN state before matching {@code ttype}
+	 * @param loopBackState the ATN decision state reached on subsequent loop iterations
+	 * @param decision the ATN decision number controlling loop continuation
+	 * @param continueAlt the predicted alternative index that enters or continues the loop
+	 * @param ttype the expected token type to consume on each iteration
+	 * @throws RecognitionException if prediction or token matching fails
+	 * @since 4.13.2.20
+	 */
 	protected final void _matchStarPredict(int startState, int matchState, int loopBackState, int decision, int continueAlt, int ttype) throws RecognitionException {
 		if (_syncPredict(startState, decision) == continueAlt) {
 			_matchStarPredictLoop(matchState, loopBackState, decision, continueAlt, ttype);
@@ -731,21 +754,47 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		} while (_syncPredict(loopBackState, decision) == continueAlt);
 	}
 
-	/** Internal generated-parser hook: compact LL(1) single-token optional match ({@code <= 35 B MaxInlineSize}). @since 4.13.2.20 */
+	/**
+	 * Internal generated-parser hook: compact LL(1) single-token optional match
+	 * ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param decState the ATN decision state reached before testing the optional token
+	 * @param matchState the ATN state before consuming {@code ttype}
+	 * @param ttype the optional token type to consume when present at {@code LT(1)}
+	 * @throws RecognitionException if error synchronization fails
+	 * @since 4.13.2.20
+	 */
 	protected final void _matchOpt(int decState, int matchState, int ttype) throws RecognitionException {
 		_sync(decState);
 		Token t;
 		if ((t = _input.LT(1)).getType() == ttype) _consumeMatchedAt(matchState, t);
 	}
 
-	/** Internal generated-parser hook: compact LL(*) single-token optional match ({@code <= 35 B MaxInlineSize}). @since 4.13.2.20 */
+	/**
+	 * Internal generated-parser hook: compact LL(*) single-token optional match
+	 * ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param decState the ATN decision state reached before predicting the optional branch
+	 * @param matchState the ATN state before matching {@code ttype}
+	 * @param decision the ATN decision number controlling the optional branch
+	 * @param alt the predicted alternative index that matches {@code ttype}
+	 * @param ttype the optional token type to match when {@code alt} is selected
+	 * @throws RecognitionException if prediction or token matching fails
+	 * @since 4.13.2.20
+	 */
 	protected final void _matchOptPredict(int decState, int matchState, int decision, int alt, int ttype) throws RecognitionException {
 		if (_syncPredict(decState, decision) == alt) _match(matchState, ttype);
 	}
 
 	/**
-	 * Internal generated-parser hook: enters a rule and returns its context ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: enters a rule and returns its context
+	 * ({@code <= 35 B MaxInlineSize}).
 	 *
+	 * @param <T> the generated rule context type
+	 * @param localctx the newly created rule context to enter
+	 * @param state the entry ATN state number
+	 * @param ruleIndex the grammar rule index
+	 * @return {@code localctx}
 	 * @since 4.13.2.20
 	 */
 	@NotNull
@@ -755,8 +804,14 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
-	 * Internal generated-parser hook: enters a single-outer-alt rule and sets outer alt 1 ({@code <= 35 B MaxInlineSize}).
+	 * Internal generated-parser hook: enters a single-outer-alt rule and sets outer alt 1
+	 * ({@code <= 35 B MaxInlineSize}).
 	 *
+	 * @param <T> the generated rule context type
+	 * @param localctx the newly created rule context to enter
+	 * @param state the entry ATN state number
+	 * @param ruleIndex the grammar rule index
+	 * @return {@code localctx}
 	 * @since 4.13.2.20
 	 */
 	@NotNull
@@ -1032,6 +1087,28 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	/**
 	 * Registers {@code listener} to receive events during the parsing process.
 	 *
+	 * <p>To support output-preserving grammar transformations (including but not
+	 * limited to left-recursion removal, automated left-factoring, and
+	 * optimized code generation), calls to listener methods during the parse
+	 * may differ substantially from calls made by
+	 * {@link ParseTreeWalker#DEFAULT} used after the parse is complete. In
+	 * particular, rule entry and exit events may occur in a different order
+	 * during the parse than after the parse. In addition, calls to certain
+	 * rule entry methods may be omitted.</p>
+	 *
+	 * <p>With the following specific exceptions, calls to listener events are
+	 * <em>deterministic</em>, i.e. for identical input the calls to listener
+	 * methods will be the same.</p>
+	 *
+	 * <ul>
+	 * <li>Alterations to the grammar used to generate code may change the
+	 * behavior of the listener calls.</li>
+	 * <li>Alterations to the command line options passed to ANTLR 4 when
+	 * generating the parser may change the behavior of the listener calls.</li>
+	 * <li>Changing the version of the ANTLR Tool used to generate the parser
+	 * may change the behavior of the listener calls.</li>
+	 * </ul>
+	 *
 	 * @param listener the listener to add
 	 * @throws NullPointerException if {@code listener} is {@code null}
 	 */
@@ -1042,7 +1119,11 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	/**
 	 * Remove {@code listener} from the list of parse listeners.
 	 *
+	 * <p>If {@code listener} is {@code null} or has not been added as a parse
+	 * listener, this method does nothing.</p>
+	 *
 	 * @param listener the listener to remove
+	 * @see #addParseListener
 	 */
 	public void removeParseListener(ParseTreeListener listener) {
 		ParserDiagnostics.removeParseListener(this, listener);
@@ -1584,26 +1665,65 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		return ParserDiagnostics.getDFAStrings(this);
 	}
 
-	/** For debugging and other purposes. */
-	public void dumpDFA() { ParserDiagnostics.dumpDFA(this); }
+	/**
+	 * Dumps non-empty decision DFAs to {@link System#out} for debugging and
+	 * diagnostic inspection.
+	 */
+	public void dumpDFA() {
+		ParserDiagnostics.dumpDFA(this);
+	}
 
 	/**
 	 * Dumps non-empty decision DFAs to {@code out}.
-	 * @param out target stream
+	 *
+	 * @param out the target stream receiving formatted DFA descriptions
 	 * @since 4.13.2.24
 	 */
-	public void dumpDFA(@NotNull PrintStream out) { ParserDiagnostics.dumpDFA(this, out); }
-	public String getSourceName() { return _input.getSourceName(); }
-	@Override public ParseInfo getParseInfo() { return ParserDiagnostics.getParseInfo(this); }
-	/** @since 4.3 */
-	public void setProfile(boolean profile) { ParserDiagnostics.setProfile(this, profile); }
-	/** Enable or disable a {@link TraceListener} for rule/token tracing. */
-	public void setTrace(boolean trace) { ParserDiagnostics.setTrace(this, trace); }
+	public void dumpDFA(@NotNull PrintStream out) {
+		ParserDiagnostics.dumpDFA(this, out);
+	}
+
+	public String getSourceName() {
+		return _input.getSourceName();
+	}
+
+	@Override
+	public ParseInfo getParseInfo() {
+		return ParserDiagnostics.getParseInfo(this);
+	}
+
+	/**
+	 * Enables or disables {@link org.antlr.v4.runtime.atn.ProfilingATNSimulator}
+	 * decision profiling on this parser instance.
+	 *
+	 * @param profile {@code true} to enable profiling; {@code false} to restore
+	 *                the standard {@link ParserATNSimulator}
+	 * @since 4.3
+	 */
+	public void setProfile(boolean profile) {
+		ParserDiagnostics.setProfile(this, profile);
+	}
+
+	/**
+	 * Enables or disables a {@link TraceListener} for rule entry, rule exit,
+	 * and token consumption tracing.
+	 *
+	 * @param trace {@code true} to attach a {@link TraceListener}; {@code false}
+	 *              to detach any previously attached tracer
+	 * @see #isTrace()
+	 */
+	public void setTrace(boolean trace) {
+		ParserDiagnostics.setTrace(this, trace);
+	}
+
 	/**
 	 * Gets whether a {@link TraceListener} is registered as a parse listener
 	 * for the parser.
 	 *
+	 * @return {@code true} if tracing is currently enabled
 	 * @see #setTrace(boolean)
 	 */
-	public boolean isTrace() { return ParserDiagnostics.isTrace(this); }
+	public boolean isTrace() {
+		return ParserDiagnostics.isTrace(this);
+	}
 }

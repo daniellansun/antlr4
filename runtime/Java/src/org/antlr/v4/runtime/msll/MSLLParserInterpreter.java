@@ -210,17 +210,30 @@ public class MSLLParserInterpreter {
 		return ruleNames;
 	}
 
-	/** Returns the interpreted parser {@link ATN}. */
+	/**
+	 * Returns the interpreted parser {@link ATN}.
+	 *
+	 * @return the interpreted {@link ATN}
+	 */
 	public ATN getATN() {
 		return atn;
 	}
 
-	/** Returns the per-token-step cap on concurrently live MSLL stacks. */
+	/**
+	 * Returns the per-token-step cap on concurrently live MSLL stacks.
+	 *
+	 * @return maximum number of active stacks allowed per token step
+	 */
 	public int getMaxActiveStacks() {
 		return maxActiveStacks;
 	}
 
-	/** Sets the upper bound on concurrently live stacks per token step (must be >= 1). */
+	/**
+	 * Sets the upper bound on concurrently live stacks per token step.
+	 *
+	 * @param maxActiveStacks maximum number of active stacks (must be {@code >= 1})
+	 * @throws IllegalArgumentException if {@code maxActiveStacks < 1}
+	 */
 	public void setMaxActiveStacks(int maxActiveStacks) {
 		if (maxActiveStacks < 1) {
 			throw new IllegalArgumentException("maxActiveStacks must be >= 1");
@@ -228,7 +241,13 @@ public class MSLLParserInterpreter {
 		this.maxActiveStacks = maxActiveStacks;
 	}
 
-	/** Parses starting at {@code startRuleIndex} and returns all surviving parse trees and conflict traces. */
+	/**
+	 * Parses starting at {@code startRuleIndex} and returns all surviving parse
+	 * trees and conflict traces.
+	 *
+	 * @param startRuleIndex the entry rule index in {@link #getATN()}
+	 * @return the parse result containing surviving trees and conflict diagnostics
+	 */
 	@NotNull
 	public MSLLResult<Void> parse(int startRuleIndex) {
 		return parseInternal(startRuleIndex, null, null);
@@ -237,6 +256,10 @@ public class MSLLParserInterpreter {
 	/**
 	 * Parses starting at {@code startRuleIndex} using an optional caller-supplied
 	 * {@link PredicateEvaluator} for grammar {@link PredicateTransition}s.
+	 *
+	 * @param startRuleIndex the entry rule index in {@link #getATN()}
+	 * @param predicateEvaluator optional semantic-predicate evaluator, or {@code null}
+	 * @return the parse result containing surviving trees and conflict diagnostics
 	 */
 	@NotNull
 	public MSLLResult<Void> parse(int startRuleIndex, @Nullable PredicateEvaluator predicateEvaluator) {

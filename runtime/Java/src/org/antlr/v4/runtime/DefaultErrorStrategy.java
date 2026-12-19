@@ -287,6 +287,10 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * is installed. Performs a single {@code LA(1)} lookup and returns the
 	 * post-sync {@code LA(1)} symbol so callers like {@link Parser#_syncLa}
 	 * avoid probing the token stream twice.
+	 *
+	 * @param recognizer the active parser
+	 * @return the post-sync {@code LA(1)} token type
+	 * @throws RecognitionException if synchronization fails
 	 */
 	int syncFast(Parser recognizer) throws RecognitionException {
 		TokenStream tokens = recognizer._input;
@@ -383,6 +387,10 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * returning {@code true} only when {@code sync} is guaranteed to be a
 	 * context-free no-op (already in error recovery, or {@code LA(1)} is in
 	 * {@code nextTokens(decState)} without needing {@code nextTokensContext}).
+	 *
+	 * @param recognizer the active parser
+	 * @param decState the ATN decision state to check
+	 * @return {@code true} if {@code sync} is guaranteed to be a no-op
 	 */
 	boolean tryFastSync(Parser recognizer, int decState) {
 		if (errorRecoveryMode) {
@@ -735,6 +743,9 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 *  a CommonToken of the appropriate type. The text will be the token.
 	 *  If you change what tokens must be created by the lexer,
 	 *  override this method to create the appropriate tokens.
+	 *
+	 * @param recognizer the active parser
+	 * @return a fabricated token representing the missing expected symbol
 	 */
 	@NotNull
 	protected Token getMissingSymbol(@NotNull Parser recognizer) {
@@ -794,6 +805,9 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 *  the token). This is better than forcing you to override a method in
 	 *  your token objects because you don't have to go modify your lexer
 	 *  so that it creates a new Java type.
+	 *
+	 * @param t the token to format, or {@code null}
+	 * @return human-readable token representation for diagnostic messages
 	 */
 	protected String getTokenErrorDisplay(Token t) {
 		if ( t==null ) return "<no token>";
@@ -982,7 +996,13 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		return ParserDiagnostics.consumeUntilRecoveryBits(recognizer, input, atn, ctx, extraStateNum, this);
 	}
 
-	/** Consume tokens until one matches the given token set. */
+	/**
+	 * Consumes tokens until {@code LA(1)} matches a token type in {@code set}
+	 * or reaches {@link Token#EOF}.
+	 *
+	 * @param recognizer the active parser
+	 * @param set the synchronization token set
+	 */
 	protected void consumeUntil(@NotNull Parser recognizer, @NotNull IntervalSet set) {
 		int ttype = recognizer.getInputStream().LA(1);
 		while (ttype != Token.EOF && !set.contains(ttype)) {

@@ -32,6 +32,12 @@ final class CodePointTokenBatcher {
 	 * refreshing or falling back cleanly if a custom lexer action swaps
 	 * {@link Lexer#_input}, {@link Lexer#_interp}, or {@link Lexer#_factory}.
 	 *
+	 * @param s owning buffered token stream used for object-mode fallback
+	 * @param n maximum number of tokens to fetch
+	 * @param recog active {@link Lexer} token source
+	 * @param sink destination {@link TokenList}
+	 * @param discardOffChannel {@code true} to discard non-{@code targetChannel} tokens in place
+	 * @param targetChannel channel to retain when {@code discardOffChannel} is {@code true}
 	 * @return number of tokens appended to {@code sink} (stops early on EOF)
 	 */
 	static int appendPackedBatch(@NotNull BufferedTokenStream s,
@@ -309,9 +315,14 @@ final class CodePointTokenBatcher {
 
 	/**
 	 * Direct-to-SoA single token production for standard {@link Lexer} instances,
-	 * appending packed 16-byte token metadata directly into {@code sink} without
-	 * allocating {@link CommonToken} objects until observed.
+	 * appending compact 8-byte (or wide 16-byte on overflow) packed token
+	 * metadata directly into {@code sink} without allocating {@link CommonToken}
+	 * objects until observed.
 	 *
+	 * @param recog active {@link Lexer} token source
+	 * @param sink destination {@link TokenList}
+	 * @param discardOffChannel {@code true} to discard non-{@code targetChannel} tokens in place
+	 * @param targetChannel channel to retain when {@code discardOffChannel} is {@code true}
 	 * @return the matched token type ({@link Token#EOF} once EOF is appended)
 	 */
 	static int appendPackedNextToken(@NotNull Lexer recog,
@@ -384,6 +395,12 @@ final class CodePointTokenBatcher {
 	 * fast path directly into {@code CommonTokenStream.advanceNonEOF}, while
 	 * delegating off-channel runs, {@link CodePointLexerRunner#HIT_EOF}, and
 	 * slow actions to {@link #nextOnChannelFrontierLoop}.
+	 *
+	 * @param recog active {@link Lexer} token source
+	 * @param sink destination {@link TokenList}
+	 * @param targetChannel on-channel identifier to match
+	 * @param discardOffChannel {@code true} to skip storing off-channel tokens
+	 * @return the next on-channel (or {@link Token#EOF}) {@link Token}
 	 */
 	@NotNull
 	static Token nextOnChannelFrontier(@NotNull Lexer recog,

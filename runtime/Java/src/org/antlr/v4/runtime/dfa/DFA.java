@@ -132,7 +132,10 @@ public class DFA {
 	 */
 	private volatile long fastSkipLo;
 
-	/** Bit-packed CR properties ({@link #FLAG_CR_FREE}, {@link #FLAG_CR_SELF_LOOPS}) for {@link #fastSkipLo}. */
+	/**
+	 * Bit-packed CR properties ({@link #FLAG_CR_FREE},
+	 * {@link #FLAG_CR_SELF_LOOPS}) for {@link #fastSkipLo}.
+	 */
 	private volatile byte fastSkipFlags;
 
 	/**
@@ -146,15 +149,24 @@ public class DFA {
 	/** Target channel of {@link #fastHiddenLo}, or {@code -1} when inactive. */
 	private volatile int fastHiddenChannel = -1;
 
-	/** Bit-packed CR properties ({@link #FLAG_CR_FREE}, {@link #FLAG_CR_SELF_LOOPS}) for {@link #fastHiddenLo}. */
+	/**
+	 * Bit-packed CR properties ({@link #FLAG_CR_FREE},
+	 * {@link #FLAG_CR_SELF_LOOPS}) for {@link #fastHiddenLo}.
+	 */
 	private volatile byte fastHiddenFlags;
 
 	private static final int FLAT_LEXER_STABLE_TOKENS = 512;
 
-	/** Immutable L1d-resident flat ASCII lexer table built lazily after warmup; cleared in {@link #clear()}. */
+	/**
+	 * Immutable L1d-resident flat ASCII lexer table built lazily after warmup;
+	 * cleared in {@link #clear()}.
+	 */
 	private volatile FlatLexerTable flatLexer;
 
-	/** Best-effort state-stability counters preventing flat-table rebuild thrashing during cold DFA build. */
+	/**
+	 * Best-effort state-stability counters preventing flat-table rebuild
+	 * thrashing during cold DFA construction.
+	 */
 	private int flatLastStateCount;
 	private int flatStableTokens;
 
@@ -280,7 +292,7 @@ public class DFA {
 	 * {@code outCompact} using an immutable L1d-resident flat transition table.
 	 * Returns {@code -1} when no flat table is active.
 	 *
-	 * <p>Caller-owned {@code cursor} ({@code int[6]}) protocol:
+	 * <p>Caller-owned {@code cursor} ({@code int[6]}) protocol:</p>
 	 * <ul>
 	 *   <li>{@code cursor[0]}: input/output character offset in {@code data}</li>
 	 *   <li>{@code cursor[1]}: input/output 1-based line number</li>
@@ -289,12 +301,21 @@ public class DFA {
 	 *       channels), output stop reason ({@code 0}=batch full, {@code 1}=EOF,
 	 *       {@code 2}=DFA miss, {@code 3}=slow/non-ASCII/action, {@code 4}=compact overflow)</li>
 	 *   <li>{@code cursor[4]}: input eligibility flags (bit 0: default skip, bit 1: fast hidden)</li>
-	 *   <li>{@code cursor[5]}: input start slot index in {@code outCompact}</li>
+	 *   <li>{@code cursor[5]}: input start slot index in {@code outCompact};
+	 *       output start offset of the last matched token</li>
 	 * </ul>
-	 * Each written {@code long} uses sign bit 63 = {@code 0}:
+	 *
+	 * <p>Each written {@code long} uses sign bit 63 = {@code 0}:
 	 * {@code [62..44] start (19b) | [43..36] len (8b) | [35..26] type+1 (10b) |
 	 * [25..24] channel (2b) | [23..10] line (14b) | [9..0] charPos (10b)}.</p>
 	 *
+	 * @param data the BMP character source string
+	 * @param limit exclusive end index in {@code data}
+	 * @param outCompact caller-owned destination array receiving packed 64-bit token records
+	 * @param outLimit exclusive end slot index in {@code outCompact}
+	 * @param cursor caller-owned 6-element state vector updated on return
+	 * @return number of compact tokens written to {@code outCompact}, or {@code -1}
+	 *         if no flat table is currently active
 	 * @since 4.13.2.24
 	 */
 	public final int scanFlatStringBatch(@NotNull String data,
@@ -375,6 +396,7 @@ public class DFA {
 	 * {@code '\n'} and {@code '\r'}) fast-skip bitmask for this lexer mode, or
 	 * {@code 0L} if none applies.
 	 *
+	 * @return low-ASCII fast-skip bitmask without {@code '\n'} or {@code '\r'}
 	 * @since 4.13.2.21
 	 */
 	public final long getFastSkipLo() {
@@ -386,6 +408,7 @@ public class DFA {
 	 * bitmask for this lexer mode, retaining {@code '\n'} when statically proven
 	 * so line-aware fast scanners can skip blank/indented lines safely.
 	 *
+	 * @return low-ASCII fast-skip bitmask (may include {@code '\n'})
 	 * @since 4.13.2.21
 	 */
 	public final long getFastSkipLoWithLf() {
@@ -399,6 +422,7 @@ public class DFA {
 	 * non-CR/LF-free so horizontal-only whitespace skipping falls back to
 	 * line-aware scanning).
 	 *
+	 * @param lo bitmask of low-ASCII ({@code 0..63}) skip characters
 	 * @since 4.13.2.21
 	 */
 	public final void initStaticFastSkipLo(long lo) {
@@ -410,6 +434,9 @@ public class DFA {
 	 * with whether {@code '\r'} deterministically self-loops on the skip state
 	 * (enabling lossless Windows CRLF and bare-CR pre-scanning).
 	 *
+	 * @param lo bitmask of low-ASCII ({@code 0..63}) skip characters
+	 * @param crSelfLoops {@code true} if {@code '\r'} deterministically self-loops
+	 *                    on the skip state
 	 * @since 4.13.2.24
 	 */
 	public final void initStaticFastSkipLo(long lo, boolean crSelfLoops) {

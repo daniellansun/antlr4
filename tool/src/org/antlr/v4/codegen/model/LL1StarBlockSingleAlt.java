@@ -81,9 +81,12 @@ public class LL1StarBlockSingleAlt extends LL1Loop {
 	}
 
 	/**
-	 * Non-null when this star loop matches solely a single unlabeled non-EOF
-	 * token whose type equals the sole entry lookahead symbol (e.g. {@code NL*}),
-	 * and no extension has added a label or preamble/iteration operations.
+	 * Returns the single matched token when this star loop matches solely an
+	 * unlabeled non-EOF token whose type equals the sole entry lookahead symbol
+	 * (for example, {@code NL*}), and no extension has added a label or
+	 * preamble/iteration operations.
+	 *
+	 * @return the eligible {@link MatchToken}, or {@code null} if not eligible
 	 */
 	public MatchToken getSingleTokenMatch() {
 		if (singleTokenCandidate == null || label != null) {

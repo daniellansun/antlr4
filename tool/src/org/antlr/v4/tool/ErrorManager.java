@@ -28,7 +28,11 @@ public class ErrorManager {
 	/** All errors that have been generated */
 	public Set<ErrorType> errorTypes = EnumSet.noneOf(ErrorType.class);
 
-    /** The group of templates that represent the current message format (loaded lazily on first diagnostic). */
+    /**
+     * The group of templates that represent the current message format
+     * (loaded lazily on first diagnostic when using the default {@code "antlr"}
+     * format).
+     */
     volatile STGroup format;
 
     volatile String formatName;
@@ -91,8 +95,11 @@ public class ErrorManager {
 		return reportST;
 	}
 
-    /** Return a StringTemplate that refers to the current format used for
-     * emitting messages.
+    /**
+     * Returns a {@link ST} template that formats source locations using the
+     * active message format.
+     *
+     * @return the {@code location} template instance
      */
     public ST getLocationFormat() {
         return getLoadedFormat().getInstanceOf("location");
@@ -227,8 +234,13 @@ public class ErrorManager {
 		errorTypes.add(etype);
 	}
 
-    /** The format gets reset either from the Tool if the user supplied a command line option to that effect
-     *  Otherwise we just use the default "antlr".
+    /**
+     * Resets the message format template group. Called from {@link Tool} when
+     * the user supplies a {@code -message-format} option; defaults to
+     * {@code "antlr"}.
+     *
+     * @param formatName message format name (for example {@code "antlr"},
+     *                   {@code "gnu"}, or {@code "vs2005"})
      */
     public void setFormat(String formatName) {
         synchronized (this) {
@@ -284,7 +296,12 @@ public class ErrorManager {
         }
     }
 
-    /** Verify the message format template group */
+    /**
+     * Verifies that the loaded message format template group defines the
+     * required {@code location}, {@code message}, and {@code report} templates.
+     *
+     * @return {@code true} if all required templates are defined
+     */
     protected boolean verifyFormat() {
         boolean ok = true;
         if (!format.isDefined("location")) {
@@ -302,13 +319,23 @@ public class ErrorManager {
         return ok;
     }
 
-    /** If there are errors during ErrorManager init, we have no choice
-     *  but to go to System.err.
+    /**
+     * Emits an unformatted error message directly to {@link System#err} when an
+     * error occurs during {@link ErrorManager} initialization.
+     *
+     * @param msg the raw error message
      */
     static void rawError(String msg) {
         System.err.println(msg);
     }
 
+    /**
+     * Emits an unformatted error message and stack trace directly to
+     * {@link System#err} during {@link ErrorManager} initialization.
+     *
+     * @param msg the raw error message
+     * @param e the cause throwable whose stack trace is printed
+     */
     static void rawError(String msg, Throwable e) {
         rawError(msg);
         e.printStackTrace(System.err);

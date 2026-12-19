@@ -1354,7 +1354,13 @@ public class Grammar implements AttributeResolver {
 		return stateToGrammarRegionMap;
 	}
 
-	/** Given an ATN state number, return the token index range within the grammar from which that ATN state was derived. */
+	/**
+	 * Returns the token index range within the grammar source from which the
+	 * specified ATN state was derived.
+	 *
+	 * @param atnStateNumber the ATN state number to look up
+	 * @return the grammar token interval, or {@link Interval#INVALID} if unavailable
+	 */
 	public Interval getStateToGrammarRegion(int atnStateNumber) {
 		if ( stateToGrammarRegionMap==null ) {
 			stateToGrammarRegionMap = getStateToGrammarRegionMap(ast, null); // map all nodes with non-null atn state ptr
@@ -1398,7 +1404,15 @@ public class Grammar implements AttributeResolver {
 		return new LexerInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), allChannels, modeNames, deserialized, input);
 	}
 
-	/** @since 4.5.1 */
+	/**
+	 * Creates a {@link GrammarParserInterpreter} backed by a deserialized copy
+	 * of this grammar's ATN.
+	 *
+	 * @param tokenStream the input token stream to parse
+	 * @return a new {@link GrammarParserInterpreter}
+	 * @throws IllegalStateException if this grammar is a lexer grammar
+	 * @since 4.5.1
+	 */
 	public GrammarParserInterpreter createGrammarParserInterpreter(TokenStream tokenStream) {
 		if (this.isLexer()) {
 			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
@@ -1418,9 +1432,13 @@ public class Grammar implements AttributeResolver {
 	}
 
 	/**
-	 * Creates an arena-backed multi-stack {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter}
-	 * for opt-in interactive grammar debugging without offline code generation.
+	 * Creates an arena-backed multi-stack
+	 * {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter} for opt-in
+	 * interactive grammar debugging without offline code generation.
 	 *
+	 * @param tokenStream the input token stream to parse
+	 * @return a new {@link org.antlr.v4.runtime.msll.MSLLParserInterpreter}
+	 * @throws IllegalStateException if this grammar is a lexer grammar
 	 * @since 4.13.2.21
 	 */
 	public org.antlr.v4.runtime.msll.MSLLParserInterpreter createMSLLParserInterpreter(TokenStream tokenStream) {

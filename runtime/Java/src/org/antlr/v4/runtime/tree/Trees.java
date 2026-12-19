@@ -188,7 +188,13 @@ public class Trees {
 		return nodes;
 	}
 
-	/** @deprecated */
+	/**
+	 * Returns a flat list of all descendant nodes rooted at {@code t}.
+	 *
+	 * @param t the root parse-tree node
+	 * @return all nodes in the subtree rooted at {@code t}
+	 * @deprecated Use {@link #getDescendants(ParseTree)} instead.
+	 */
 	@Deprecated
 	public static List<ParseTree> descendants(ParseTree t) {
 		return getDescendants(t);
@@ -276,6 +282,7 @@ public class Trees {
 	 * @param spec post-parse semantic callback
 	 * @param <V> semantic value type
 	 * @return reduced semantic value for {@code node}
+	 * @throws IllegalStateException if {@link PureSemanticSpec#validateAlt} rejects any rule node
 	 * @since 4.13.2.24
 	 */
 	@Nullable

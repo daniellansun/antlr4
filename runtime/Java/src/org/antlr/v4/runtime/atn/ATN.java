@@ -135,7 +135,7 @@ public class ATN {
 	/**
 	 * Immutable snapshot of the dense LL(1) table published atomically via
 	 * {@link #ll1Table}. Structural replacements ({@link #clearDFA()},
-	 * {@link #ensureStaticLl1Seeded()}, stride changes, and {@link #LL1Table}
+	 * {@link #ensureStaticLl1Seeded()}, stride changes, and {@link #ll1Table}
 	 * mutations) always publish a fresh {@code byte[]} in a new record without
 	 * mutating a published non-zero slot or calling {@link Arrays#fill} on an
 	 * array readers may hold. Slow-path SLL learning ({@link #learnLl1Alt}) is
@@ -166,7 +166,14 @@ public class ATN {
 			return la < s ? (dense[decision * s + la] & 0xFF) : 0;
 		}
 
-		/** Decodes an unsigned dense byte ({@code 0..255}) into {@code alt >= 1}, {@code 0} (miss), or {@code -1} (static reject). */
+		/**
+		 * Decodes an unsigned dense LL(1) slot ({@code 0..255}) into a predicted
+		 * alternative ({@code >= 1}), {@code 0} (cache miss), or
+		 * {@link ATNStaticSummary#LL1_NO_VIABLE_ALT} ({@code -1}, static reject).
+		 *
+		 * @param unsignedSlot the unsigned dense byte value in {@code 0..255}
+		 * @return decoded alternative, {@code 0} on miss, or {@code -1} on static reject
+		 */
 		static int decode(int unsignedSlot) {
 			return unsignedSlot == LL1_NO_VIABLE_ALT ? ATNStaticSummary.LL1_NO_VIABLE_ALT : unsignedSlot;
 		}
@@ -183,10 +190,16 @@ public class ATN {
 	 */
 	volatile Ll1Table ll1Table;
 
-	/** Lazily populated bounded shadow full-context DFAs (guarded by {@link #ll1Lock}, cleared on {@link #clearDFA()}). */
+	/**
+	 * Lazily populated bounded shadow full-context DFAs, guarded by
+	 * {@link #ll1Lock} and cleared on {@link #clearDFA()}.
+	 */
 	volatile AtomicReferenceArray<ShadowFullDFA> shadowFullDfas;
 
-	/** Guard for cold {@link #ll1Table} updates, {@link #learnLl1Alt}, {@link #ll1Overflow}, {@link #shadowFullDfas}, and {@link #staticSummary}. */
+	/**
+	 * Monitor guard for cold {@link #ll1Table} updates, {@link #learnLl1Alt},
+	 * {@link #ll1Overflow}, {@link #shadowFullDfas}, and {@link #staticSummary}.
+	 */
 	final Object ll1Lock = new Object();
 
 	/**
@@ -928,8 +941,9 @@ public class ATN {
 	 * appear at a given token position in the input phrase.  In other words, it
 	 * does not answer:</p>
 	 *
-	 * <quote>"Given a specific partial input phrase, return the set of all
-	 * tokens that can follow the last token in the input phrase."</quote>
+	 * <blockquote>&ldquo;Given a specific partial input phrase, return the set
+	 * of all tokens that can follow the last token in the input
+	 * phrase.&rdquo;</blockquote>
 	 *
 	 * <p>The big difference is that with just the input, the parser could land
 	 * right in the middle of a lookahead decision. Getting all
@@ -988,10 +1002,49 @@ public class ATN {
 		return expected;
 	}
 
-	public boolean hasUnicodeSMPTransitions() { return hasUnicodeSMPTransitions; }
-	public void setHasUnicodeSMPTransitions(boolean value) { hasUnicodeSMPTransitions = value; }
-	/** Collects a pull-based {@link DfaStats} snapshot. @return DFA stats @since 4.13.2.24 */
-	@NotNull public DfaStats getDfaStats() { return AtnStatsHelper.collect(this, null); }
-	/** Collects a pull-based {@link DfaStats} snapshot with rule/mode names. @param names rule or mode names, or {@code null} @return DFA stats @since 4.13.2.24 */
-	@NotNull public DfaStats getDfaStats(@Nullable String[] names) { return AtnStatsHelper.collect(this, names); }
+	/**
+	 * Returns whether any transition in this ATN references Unicode
+	 * supplementary-plane (SMP, {@code > U+FFFF}) code points.
+	 *
+	 * @return {@code true} if supplementary-plane transitions are present
+	 */
+	public boolean hasUnicodeSMPTransitions() {
+		return hasUnicodeSMPTransitions;
+	}
+
+	/**
+	 * Records whether this ATN contains Unicode supplementary-plane
+	 * ({@code > U+FFFF}) transitions.
+	 *
+	 * @param value {@code true} if supplementary-plane transitions are present
+	 */
+	public void setHasUnicodeSMPTransitions(boolean value) {
+		hasUnicodeSMPTransitions = value;
+	}
+
+	/**
+	 * Collects a pull-based {@link DfaStats} snapshot across all decision or
+	 * mode DFAs in this ATN.
+	 *
+	 * @return an immutable {@link DfaStats} snapshot
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public DfaStats getDfaStats() {
+		return AtnStatsHelper.collect(this, null);
+	}
+
+	/**
+	 * Collects a pull-based {@link DfaStats} snapshot annotated with parser
+	 * rule names or lexer mode names.
+	 *
+	 * @param names rule names (parser ATN) or mode names (lexer ATN), or
+	 *              {@code null} to omit names
+	 * @return an immutable {@link DfaStats} snapshot
+	 * @since 4.13.2.24
+	 */
+	@NotNull
+	public DfaStats getDfaStats(@Nullable String[] names) {
+		return AtnStatsHelper.collect(this, names);
+	}
 }

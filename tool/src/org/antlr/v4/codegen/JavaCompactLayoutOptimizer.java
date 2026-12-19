@@ -50,6 +50,15 @@ final class JavaCompactLayoutOptimizer {
 	private JavaCompactLayoutOptimizer() {
 	}
 
+	/**
+	 * Applies compact control-flow layout optimizations to {@code function}:
+	 * prunes unused {@code int _alt} locals, groups safe single-line operations
+	 * into {@link InlineOpGroup}s, and marks eligible {@link CodeBlockForAlt#inlineBreak}
+	 * flags.
+	 *
+	 * @param factory the active output-model factory
+	 * @param function the rule output model to optimize in place
+	 */
 	static void optimizeRuleFunction(OutputModelFactory factory, RuleFunction function) {
 		if (function == null || function.code == null) {
 			return;

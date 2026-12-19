@@ -47,11 +47,11 @@ import java.util.Arrays;
  *       that cover a rule's {@code FIRST} set into rule names via
  *       {@code ParserDiagnostics.formatExpectedSummary}.</li>
  *   <li><strong>Continuation-token {@link #reportNoViableAlternative}
- *       diagnostics ({@code @since 4.13.2.24}):</strong> appends expected
+ *       diagnostics (since 4.13.2.24):</strong> appends expected
  *       continuations computed from static {@code 0xFF} certificates or
  *       predicate-filtered dead-end ATN configurations.</li>
  *   <li><strong>ATN-inferred missing-separator diagnostics in {@link #sync}
- *       and {@link #reportInputMismatch} ({@code @since 4.13.2.24}):</strong>
+ *       and {@link #reportInputMismatch} (since 4.13.2.24):</strong>
  *       recognizes missing separators in greedy non-precedence {@code (SEP elem)*}
  *       loops and emits {@code "missing <SEP> before <tok>"}.</li>
  * </ol>
@@ -91,7 +91,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		this.condenseExpectedRules = condenseExpectedRules;
 	}
 
-	/** Returns {@code true} if rule-level expected-set condensation is enabled. */
+	/**
+	 * Returns whether rule-level expected-set condensation is enabled.
+	 *
+	 * @return {@code true} if expected token sets covering a rule's {@code FIRST}
+	 *         set are condensed into rule names in diagnostics
+	 */
 	public boolean isCondenseExpectedRules() {
 		return condenseExpectedRules;
 	}

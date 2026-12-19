@@ -24,7 +24,11 @@ public class IntegerList {
 	private int[] _data;
 
 	private int _size;
-	/** Cached top element ({@code _data[_size - 1]} when {@code _size > 0}); fits in the 4-byte COOPS alignment gap (24 B unchanged). */
+	/**
+	 * Cached top element ({@code _data[_size - 1]} when {@code _size > 0}).
+	 * Fits inside the 4-byte CompressedOops alignment gap so the 24-byte object
+	 * layout is unchanged.
+	 */
 	private int _top;
 
 	public IntegerList() {

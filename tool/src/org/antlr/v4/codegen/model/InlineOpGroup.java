@@ -22,6 +22,13 @@ public class InlineOpGroup extends SrcOp {
 	/** Ordered single-line operations rendered space-separated on one line. */
 	@ModelElement public final List<SrcOp> ops;
 
+	/**
+	 * Creates a compact single-line operation group.
+	 *
+	 * @param factory the active output-model factory
+	 * @param ops ordered, guaranteed single-line operations to render together
+	 * @since 4.13.2.24
+	 */
 	public InlineOpGroup(OutputModelFactory factory, List<SrcOp> ops) {
 		super(factory);
 		this.ops = ops;

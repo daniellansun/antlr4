@@ -47,21 +47,37 @@ import java.util.RandomAccess;
  *   <li>{@code size == 3}: {@code first == elem[0] && second == elem[1] && thirdOrTail == elem[2]} (never an {@code Object[]})</li>
  *   <li>{@code size >= 4}: {@code first == elem[0]}, {@code second == elem[1]}, and {@code thirdOrTail} is an {@code Object[]} of length {@code >= size - 2} holding {@code elem[2..size-1]} with {@code null} in unused trailing slots.</li>
  * </ul>
+ *
+ * <p>Package-private: exposed to callers strictly through the standard
+ * {@link List}{@code <ParseTree>} interface on {@link ParserRuleContext#children}.
+ * Packs a 24-bit element count (up to 16,777,215 direct children per rule node)
+ * alongside an 8-bit structural modification counter in {@link #sizeAndMod} so
+ * fail-fast iterators and {@link #subList} views detect concurrent modification
+ * without inflating the 32-byte layout.</p>
  */
 final class SmallChildList implements List<ParseTree>, RandomAccess {
-	/** Initial tail array length (combined with {@link #first} and {@link #second}, holds 10 children). */
+	/**
+	 * Initial tail array length (combined with {@link #first} and
+	 * {@link #second}, holds 10 children without resizing).
+	 */
 	static final int INITIAL_TAIL_CAPACITY = 8;
 	static final int SIZE_MASK = 0x00FFFFFF;
 	private static final int MOD_INC = 1 << 24;
 	static final int MOD_AND_SIZE_INC = MOD_INC + 1;
 	private static final int MAX_TAIL_ARRAY_SIZE = SIZE_MASK - 2;
 
-	/** Lower 24 bits: list size ({@code 0..SIZE_MASK}); upper 8 bits: structural modCount. */
+	/**
+	 * Lower 24 bits: list size ({@code 0..SIZE_MASK}); upper 8 bits:
+	 * structural {@code modCount}.
+	 */
 	int sizeAndMod;
 	Object first;
 	Object second;
 	Object thirdOrTail;
-	/** Owning context once any raw {@link Token} leaf has been stored, or {@code null} for rule-only nodes. */
+	/**
+	 * Owning context once any raw {@link Token} leaf has been stored, or
+	 * {@code null} for rule-only nodes.
+	 */
 	ParserRuleContext owner;
 
 	SmallChildList() {
@@ -97,6 +113,10 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	/**
 	 * Raw slot read without triggering lazy {@link Token} materialization.
 	 * Callers must pass {@code size == size()} and a valid {@code 0 <= index < size}.
+	 *
+	 * @param index slot index in {@code [0, size)}
+	 * @param size current list size
+	 * @return raw slot contents (a {@link ParseTree}, unmaterialized {@link Token}, or {@code null})
 	 */
 	final Object rawGet(int index, int size) {
 		if (index == 0) {
@@ -109,7 +129,14 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return size == 3 ? t : ((Object[]) t)[index - 2];
 	}
 
-	/** Raw slot write in place (also used to cache materialized {@link TerminalNodeImpl} leaves). */
+	/**
+	 * Raw slot write in place (also used to cache materialized
+	 * {@link TerminalNodeImpl} leaves).
+	 *
+	 * @param index slot index in {@code [0, size)}
+	 * @param size current list size
+	 * @param value raw value to store at {@code index}
+	 */
 	final void rawSet(int index, int size, Object value) {
 		if (index == 0) {
 			first = value;
@@ -129,24 +156,44 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	 * Returns {@code true} only when {@code raw} is an unmaterialized raw
 	 * {@link Token} leaf owned by this list (never a hybrid {@link ParseTree}
 	 * implementation that also implements {@link Token}).
+	 *
+	 * @param raw slot value to inspect
+	 * @return {@code true} if {@code raw} requires lazy {@link TerminalNodeImpl} materialization
 	 */
 	final boolean isRawToken(Object raw) {
 		return owner != null && raw instanceof Token && !(raw instanceof ParseTree);
 	}
 
-	/** Materializes a raw {@link Token} at {@code index} and caches it in place without bumping {@code modCount}. */
+	/**
+	 * Materializes a raw {@link Token} at {@code index} and caches the resulting
+	 * {@link TerminalNodeImpl} in place without incrementing {@code modCount}.
+	 *
+	 * @param index slot index in {@code [0, size)}
+	 * @param size current list size
+	 * @param raw unmaterialized token stored at {@code index}
+	 * @return the newly created and cached {@link TerminalNodeImpl}
+	 */
 	final ParseTree materializeAt(int index, int size, Token raw) {
 		TerminalNodeImpl node = new TerminalNodeImpl(raw, owner);
 		rawSet(index, size, node);
 		return node;
 	}
 
-	/** Materializes a detached raw {@link Token} returned from {@link #set} or {@link #remove}. */
+	/**
+	 * Materializes a detached raw {@link Token} being returned from
+	 * {@link #set} or {@link #remove}.
+	 *
+	 * @param raw unmaterialized token removed from the list
+	 * @return a detached {@link TerminalNodeImpl} wrapping {@code raw}
+	 */
 	private static ParseTree materializeRaw(Token raw) {
 		return new TerminalNodeImpl(raw);
 	}
 
-	/** Eagerly materializes every raw {@link Token} slot in place without bumping {@code modCount}. */
+	/**
+	 * Eagerly materializes every raw {@link Token} slot in place without
+	 * incrementing {@code modCount}.
+	 */
 	final void materializeAllSlots() {
 		ParserRuleContext o = owner;
 		int s = sizeAndMod & SIZE_MASK;
@@ -185,6 +232,10 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	 * re-parenting any {@link ErrorNodeImpl} instances to {@code newParent} and
 	 * preserving unmaterialized raw {@link Token} leaves without allocating
 	 * {@link TerminalNodeImpl} wrappers.
+	 *
+	 * @param src source child list to copy
+	 * @param newParent owning context for the copied child list
+	 * @return a new {@link SmallChildList} containing the copied children
 	 */
 	static SmallChildList copyForCopyFrom(List<ParseTree> src, ParserRuleContext newParent) {
 		SmallChildList scl = src instanceof SmallChildList ? (SmallChildList) src : null;
@@ -240,6 +291,9 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	/**
 	 * Records {@code o} as the lazy-token owner (if not already set) and appends
 	 * a raw {@link Token} leaf in place ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param o owning {@link ParserRuleContext}
+	 * @param t raw {@link Token} leaf to append
 	 */
 	final void addRawTokenFast(ParserRuleContext o, Object t) {
 		if (owner == null) {
@@ -252,6 +306,8 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	 * Hot append path handling {@code 1->2} and {@code 2->3} inline with zero
 	 * allocations and zero array checkcasts, outlining {@code 0->1},
 	 * {@code 3->4} tail allocation, and {@code 4+} stores to {@link #addFastTail}.
+	 *
+	 * @param e child element (or raw {@link Token}) to append
 	 */
 	final void addFast(Object e) {
 		int sm = sizeAndMod;
@@ -325,7 +381,12 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return Math.min(newCap, MAX_TAIL_ARRAY_SIZE);
 	}
 
-	/** Replaces the most recently added child in place, or appends if empty. */
+	/**
+	 * Replaces the most recently added child in place, or appends {@code e} if
+	 * this list is empty.
+	 *
+	 * @param e replacement (or newly appended) child node
+	 */
 	final void replaceLast(ParseTree e) {
 		int sm = sizeAndMod;
 		int s = sm & SIZE_MASK;
@@ -337,7 +398,11 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		rawSet(s - 1, s, e);
 	}
 
-	/** Shared last-element pop maintaining the canonical 3-inline-slot layout. */
+	/**
+	 * Shared last-element pop maintaining the canonical 3-inline-slot layout.
+	 *
+	 * @return the removed raw slot value
+	 */
 	private Object popLastRaw() {
 		int s = sizeAndMod & SIZE_MASK;
 		if (s == 0) {
@@ -372,12 +437,19 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return old;
 	}
 
-	/** Discards the last child without materializing a raw {@link Token}. */
+	/**
+	 * Discards the last child without materializing a raw {@link Token}.
+	 */
 	final void discardLast() {
 		popLastRaw();
 	}
 
-	/** Removes and returns the last child, materializing a detached raw {@link Token} if needed. */
+	/**
+	 * Removes and returns the last child, materializing a detached raw
+	 * {@link Token} if needed.
+	 *
+	 * @return the removed {@link ParseTree} child
+	 */
 	final ParseTree removeLast() {
 		Object old = popLastRaw();
 		return isRawToken(old) ? materializeRaw((Token) old) : (ParseTree) old;
@@ -402,7 +474,13 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return (ParseTree) raw;
 	}
 
-	/** Bounds-checked lookup returning {@code null} when out of range. */
+	/**
+	 * Bounds-checked lookup returning {@code null} when {@code index} is out of
+	 * range, materializing raw {@link Token} leaves lazily in place.
+	 *
+	 * @param index child index to look up
+	 * @return child at {@code index}, or {@code null} if out of range
+	 */
 	final ParseTree getOrNull(int index) {
 		int s = sizeAndMod & SIZE_MASK;
 		if (index < 0 || index >= s) {
@@ -411,7 +489,9 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return resolveSlot(rawGet(index, s), index, s);
 	}
 
-	/** Trims any excess tail-array capacity to match {@code size - 2}. */
+	/**
+	 * Trims any excess tail-array capacity to match {@code size - 2}.
+	 */
 	final void trimToSize() {
 		int s = sizeAndMod & SIZE_MASK;
 		if (s >= 4) {
@@ -423,7 +503,12 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		}
 	}
 
-	/** Visible for same-package unit tests. */
+	/**
+	 * Visible for same-package unit tests verifying tail-array growth and
+	 * trimming.
+	 *
+	 * @return current tail array length, or {@code 0} when stored inline
+	 */
 	final int tailArrayCapacity() {
 		return (sizeAndMod & SIZE_MASK) >= 4 ? ((Object[]) thirdOrTail).length : 0;
 	}

@@ -116,6 +116,10 @@ final class JavaFlatDispatchOptimizer {
 	 * parser grammars containing at least one semantic predicate matching the
 	 * runtime's closed P0.5 allow-list, avoiding any generated code overhead
 	 * for grammars without allow-listed predicates.
+	 *
+	 * @param factory the active output-model factory
+	 * @param g the source grammar, or {@code null}
+	 * @param recog the recognizer output model to populate
 	 */
 	static void populateAllowListedSempredTexts(OutputModelFactory factory, Grammar g, Recognizer recog) {
 		Target target = factory.getTarget();
@@ -156,6 +160,9 @@ final class JavaFlatDispatchOptimizer {
 	 * determine whether a semantic predicate references raw parser context
 	 * identifiers (requiring a typed context helper) or {@code predIndex}
 	 * (prohibiting outlining without a {@code predIndex} parameter).
+	 *
+	 * @param chunks action chunks belonging to the semantic predicate, or {@code null}
+	 * @param refs accumulator updated with discovered context and {@code predIndex} references
 	 */
 	static void analyzeActionChunks(List<ActionChunk> chunks, OutputModelController.ActionRefs refs) {
 		if (chunks == null) {

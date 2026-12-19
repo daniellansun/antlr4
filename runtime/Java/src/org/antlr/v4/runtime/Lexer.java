@@ -194,7 +194,10 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	public CharStream _input;
 	protected Tuple2<? extends TokenSource, CharStream> _tokenFactorySourcePair;
 
-	/** Reusable per-lexer cursor scratch for {@link org.antlr.v4.runtime.dfa.DFA#scanFlatStringBatch}. */
+	/**
+	 * Reusable per-lexer 6-slot cursor scratch passed to
+	 * {@link org.antlr.v4.runtime.dfa.DFA#scanFlatStringBatch}.
+	 */
 	private int[] flatScanCursor;
 
 	final int[] flatScanCursor() {

@@ -26,6 +26,13 @@ final class GrammarLexerAliasExtractor {
 	private GrammarLexerAliasExtractor() {
 	}
 
+	/**
+	 * Extracts {@code (TOKEN_REF, STRING_LITERAL)} alias pairs from lexer rules
+	 * in {@code ast} without invoking {@link org.antlr.runtime.tree.TreeWizard}.
+	 *
+	 * @param ast root AST of the lexer or combined grammar
+	 * @return list of extracted alias pairs, or {@code null} if {@code ast} contains no rules
+	 */
 	static List<Tuple2<GrammarAST, GrammarAST>> extract(GrammarRootAST ast) {
 		List<GrammarAST> ruleNodes = ast.getNodesWithType(ANTLRParser.RULE);
 		if (ruleNodes == null || ruleNodes.isEmpty()) {

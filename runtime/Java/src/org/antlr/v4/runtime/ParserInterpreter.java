@@ -130,8 +130,9 @@ public class ParserInterpreter extends Parser {
 	protected final Deque<Tuple2<ParserRuleContext, Integer>> _parentContextStack =
 		new ArrayDeque<>();
 
-	/** We need a map from (decision,inputIndex)->forced alt for computing ambiguous
-	 *  parse trees. For now, we allow exactly one override.
+	/**
+	 * Map from {@code (decision, inputIndex) -> forced alt} used when computing
+	 * ambiguous parse trees. Currently supports a single active override.
 	 */
 	protected int overrideDecision = -1;
 	protected int overrideDecisionInputIndex = -1;
@@ -149,7 +150,10 @@ public class ParserInterpreter extends Parser {
 	/** Fine-grained virtual hook override bitmask cached via {@link #INTERP_HOOK_FLAGS}. */
 	private final int hookFlags = INTERP_HOOK_FLAGS.get(getClass()).intValue();
 
-	/** Parallel primitive/reference parent stack avoiding {@link Tuple2} and {@link Integer} boxing on left-recursive rules. */
+	/**
+	 * Parallel primitive/reference parent stack avoiding {@link Tuple2} and
+	 * {@link Integer} boxing on left-recursive rules.
+	 */
 	private ParserRuleContext[] fastParentCtxs;
 	private int[] fastParentStates;
 	private int fastParentTop;
