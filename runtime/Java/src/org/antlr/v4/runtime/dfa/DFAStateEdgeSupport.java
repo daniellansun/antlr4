@@ -42,9 +42,17 @@ final class DFAStateEdgeSupport {
 													 @Nullable DFAState target)
 	{
 		AbstractEdgeMap<DFAState> next = cur.put(symbol, target);
-		if (next instanceof SingletonEdgeMap && next.minIndex == 0 && next.maxIndex > 0xFFFF) {
+		if (next instanceof SingletonEdgeMap && next.minIndex == 0) {
 			SingletonEdgeMap<DFAState> single = (SingletonEdgeMap<DFAState>) next;
-			return new HashEdgeMap<DFAState>(0, next.maxIndex, 8, next.dfaBacked).put(single.getKey(), single.getValue());
+			if (next.maxIndex > 0xFFFF) {
+				return new HashEdgeMap<DFAState>(0, next.maxIndex, 8, next.dfaBacked).put(single.getKey(), single.getValue());
+			}
+			int k = single.getKey();
+			int cap = k < 16 ? 16 : 32;
+			if (next.dfaBacked && next.maxIndex < HashEdgeMap.COMPACT_RANGE_PROMOTION_LIMIT
+					&& next.maxIndex >= cap && k >= 0 && k < 32) {
+				return HashEdgeMap.ofDirectSingle(0, next.maxIndex, k, single.getValue(), cap);
+			}
 		}
 		return next;
 	}

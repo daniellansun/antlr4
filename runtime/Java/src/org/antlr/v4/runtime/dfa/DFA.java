@@ -298,14 +298,7 @@ public class DFA {
 	 */
 	public final boolean ensureFlatLexerReady(int tokensHint) {
 		DFAState ds0 = s0.get();
-		if (ds0 == null) {
-			return false;
-		}
-		FlatLexerTable tbl = flatLexer;
-		if (tbl != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch) {
-			return true;
-		}
-		return tryWarmupAndBuildFlatLexer(ds0, tokensHint) != null;
+		return ds0 != null && getOrBuildFlatLexer(ds0, tokensHint) != null;
 	}
 
 	/**
@@ -387,78 +380,51 @@ public class DFA {
 	@Nullable
 	private FlatLexerTable getOrBuildFlatLexer(@NotNull DFAState ds0, int requested) {
 		FlatLexerTable tbl = flatLexer;
-		if (tbl != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch) {
-			return tbl;
+		if (tbl != null && tbl.buildEpoch == clearEpoch) {
+			if (tbl.startState == ds0) {
+				return tbl;
+			}
+			if (tbl.startState == null) {
+				return null;
+			}
 		}
-		return tryWarmupAndBuildFlatLexer(ds0, requested);
+		FlatLexerState fs = flatState;
+		return fs != null ? fs.tryWarmupAndBuild(this, ds0, requested) : null;
+	}
+
+	int stateCount() {
+		return nextStateNumber.get();
 	}
 
 	@Nullable
-	private FlatLexerTable tryWarmupAndBuildFlatLexer(@NotNull DFAState ds0, int requested) {
-		FlatLexerState fs = flatState;
-		if (fs == null) {
-			return null;
-		}
-		int curStates = nextStateNumber.get();
-		if (!fs.advanceStability(curStates, requested)) {
-			return null;
-		}
-		return buildAndPublishFlatLexer(ds0);
+	FlatLexerTable rawFlatLexer() {
+		return flatLexer;
+	}
+
+	boolean casFlatLexer(@Nullable FlatLexerTable expect, @Nullable FlatLexerTable update) {
+		return FLAT_LEXER_UPDATER.compareAndSet(this, expect, update);
 	}
 
 	@Nullable
 	FlatLexerTable buildAndPublishFlatLexer(@NotNull DFAState ds0) {
 		FlatLexerState fs = flatState;
-		if (fs == null) {
-			return null;
-		}
-		int epoch = clearEpoch;
-		FlatLexerTable existing = flatLexer;
-		if (existing != null) {
-			if (existing.startState == ds0 && existing.buildEpoch == epoch) {
-				return existing;
-			}
-			if (existing.startState == null && existing.buildEpoch == epoch) {
-				return null;
-			}
-		}
-		FlatLexerTable marker = FlatLexerTable.newBuildingMarker(epoch);
-		if (!FLAT_LEXER_UPDATER.compareAndSet(this, existing, marker)) {
-			FlatLexerTable cur = flatLexer;
-			return (cur != null && cur.startState == ds0 && cur.buildEpoch == clearEpoch) ? cur : null;
-		}
-		boolean published = false;
-		try {
-			int startEdgeTick = fs.edgeTick;
-			FlatLexerTable built = FlatLexerTableBuilder.build(this, ds0, epoch, startEdgeTick);
-			if (built != null && clearEpoch == epoch && s0.get() == ds0) {
-				published = FLAT_LEXER_UPDATER.compareAndSet(this, marker, built);
-				if (published) {
-					return built;
-				}
-			}
-			return null;
-		}
-		finally {
-			if (!published) {
-				FLAT_LEXER_UPDATER.compareAndSet(this, marker, null);
-			}
-		}
+		return fs != null ? fs.buildAndPublish(this, ds0) : null;
 	}
 
 	void recordFlatMiss(@NotNull FlatLexerTable expected) {
 		FlatLexerState fs = flatState;
-		if (fs != null && fs.recordMissAndShouldInvalidate(this, expected.buildStateCount, expected.buildEdgeTick)) {
-			invalidateFlatLexerIfSame(expected);
+		if (fs != null) {
+			fs.recordMiss(this, expected);
 		}
 	}
 
 	void invalidateFlatLexerIfSame(@NotNull FlatLexerTable expected) {
-		if (FLAT_LEXER_UPDATER.compareAndSet(this, expected, null)) {
-			FlatLexerState fs = flatState;
-			if (fs != null) {
-				fs.resetAfterInvalidate(nextStateNumber.get());
-			}
+		FlatLexerState fs = flatState;
+		if (fs != null) {
+			fs.invalidateIfSame(this, expected);
+		}
+		else {
+			FLAT_LEXER_UPDATER.compareAndSet(this, expected, null);
 		}
 	}
 
@@ -736,17 +702,18 @@ public class DFA {
 	 */
 	@SuppressWarnings("null")
 	public final DFAState getPrecedenceStartState(int precedence, boolean fullContext) {
-		if (!isPrecedenceDfa()) {
+		if (!precedenceDfa || fullContext) {
+			return getPrecedenceStartStateSlow(precedence, fullContext);
+		}
+		return s0.get().getTarget(precedence);
+	}
+
+	@SuppressWarnings("null")
+	private DFAState getPrecedenceStartStateSlow(int precedence, boolean fullContext) {
+		if (!precedenceDfa) {
 			throw new IllegalStateException("Only precedence DFAs may contain a precedence start state.");
 		}
-
-		// s0.get() and s0full.get() are never null for a precedence DFA
-		if (fullContext) {
-			return s0full.get().getTarget(precedence);
-		}
-		else {
-			return s0.get().getTarget(precedence);
-		}
+		return s0full.get().getTarget(precedence);
 	}
 
 	/**

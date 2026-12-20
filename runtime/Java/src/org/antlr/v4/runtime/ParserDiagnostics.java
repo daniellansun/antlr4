@@ -845,4 +845,46 @@ final class ParserDiagnostics {
 		}
 		return true;
 	}
+
+	static void replaceOuterAltContext(@NotNull Parser parser, @NotNull ParserRuleContext localctx) {
+		if (parser._buildParseTrees) {
+			ParserRuleContext parent = (ParserRuleContext) parser._ctx.parent;
+			if (parent != null) {
+				parent.replaceLastChild(localctx);
+			}
+		}
+		parser._ctx = localctx;
+	}
+
+	static void unrollRecursionContextsSlow(@NotNull Parser parser,
+											@Nullable ParserRuleContext parentctx,
+											@NotNull ParserRuleContext retctx)
+	{
+		if (parser._parseListeners != null) {
+			while (parser._ctx != parentctx) {
+				parser.triggerExitRuleEvent();
+				parser._ctx = (ParserRuleContext) parser._ctx.parent;
+			}
+		}
+		retctx.parent = parentctx;
+		if (parser._buildParseTrees && parentctx != null) {
+			parser._ctx = parentctx;
+			parentctx.addChild(retctx);
+		}
+		else {
+			parser._restoreContext(parentctx);
+		}
+	}
+
+	static void pushNewRecursionContextSlow(@NotNull Parser parser,
+											@NotNull ParserRuleContext localctx,
+											@NotNull ParserRuleContext previous)
+	{
+		if (parser._buildParseTrees) {
+			localctx.addChild(previous);
+		}
+		if (parser._parseListeners != null) {
+			parser.triggerEnterRuleEvent();
+		}
+	}
 }

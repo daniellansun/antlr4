@@ -1,0 +1,265 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
+
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Package-private cold cache-management helpers extracted from {@link ATN} to
+ * keep {@link ATN} compact and well below the 1,000-LOC ceiling:
+ * copy-on-write {@link ATN.PrecedenceTable} publication (preserving immutable
+ * {@link ATNStaticSummary} templates across {@link ATN#clearDFA()}),
+ * {@link LexerPredEdgeTable} publication, dense LL(1) table initialization,
+ * and slow-path LL(1) learning.
+ */
+final class ATNCacheSupport {
+
+	private ATNCacheSupport() {
+	}
+
+	@NotNull
+	static LexerPredEdgeTable getOrCreateLexerPredEdgeTable(@NotNull ATN atn,
+															int mode,
+															@Nullable DFAState ds0,
+															int clearEpoch)
+	{
+		if (mode < 0) {
+			return new LexerPredEdgeTable(ds0, clearEpoch);
+		}
+		synchronized (atn.modeToPredEdgesLock) {
+			if (mode < atn.modeToDFA.length && atn.modeToDFA[mode] != null
+					&& atn.modeToDFA[mode].getClearEpoch() != clearEpoch) {
+				return new LexerPredEdgeTable(ds0, clearEpoch);
+			}
+			LexerPredEdgeTable[] tables = atn.modeToPredEdges;
+			if (tables != null && mode < tables.length) {
+				LexerPredEdgeTable current = tables[mode];
+				if (current != null && current.dfaS0 == ds0 && current.clearEpoch == clearEpoch) {
+					return current;
+				}
+			}
+			int modeCount = Math.max(atn.modeToDFA.length, mode + 1);
+			int nextLen = tables != null ? Math.max(tables.length, modeCount) : modeCount;
+			LexerPredEdgeTable[] next = new LexerPredEdgeTable[nextLen];
+			if (tables != null) {
+				System.arraycopy(tables, 0, next, 0, tables.length);
+			}
+			LexerPredEdgeTable table = new LexerPredEdgeTable(ds0, clearEpoch);
+			next[mode] = table;
+			atn.modeToPredEdges = next;
+			return table;
+		}
+	}
+
+	/**
+	 * Merges immutable static precedence templates from {@code summary} into
+	 * {@link ATN#precedenceLL1} under {@link ATN#precedenceLL1Lock}. Uses
+	 * zero-copy publication when {@link ATN#precedenceLL1} is empty, and merges
+	 * into any already-learned dynamic table without mutating shared templates
+	 * or losing prior dynamic writes.
+	 */
+	static void mergePrecedenceFromSummary(@NotNull ATN atn, @NotNull ATNStaticSummary summary) {
+		ATN.PrecedenceTable[] precShared = summary.sharedPrecedenceTemplates();
+		if (precShared == null) {
+			return;
+		}
+		synchronized (atn.precedenceLL1Lock) {
+			ATN.PrecedenceTable[] cur = atn.precedenceLL1;
+			if (cur == null) {
+				atn.precedenceLL1 = precShared;
+				return;
+			}
+			if (cur == precShared) {
+				return;
+			}
+			int len = Math.max(cur.length, precShared.length);
+			ATN.PrecedenceTable[] merged = null;
+			for (int d = 0; d < precShared.length; d++) {
+				ATN.PrecedenceTable seed = precShared[d];
+				if (seed == null) {
+					continue;
+				}
+				ATN.PrecedenceTable existing = d < cur.length ? cur[d] : null;
+				if (existing == seed) {
+					continue;
+				}
+				if (merged == null) {
+					merged = new ATN.PrecedenceTable[len];
+					System.arraycopy(cur, 0, merged, 0, cur.length);
+				}
+				if (existing == null || existing.stride != seed.stride) {
+					merged[d] = seed;
+				}
+				else {
+					int rows = Math.max(existing.rows, seed.rows);
+					byte[] nextData = new byte[rows * seed.stride];
+					System.arraycopy(existing.data, 0, nextData, 0, existing.data.length);
+					for (int i = 0; i < seed.data.length; i++) {
+						if (nextData[i] == 0 && seed.data[i] != 0) {
+							nextData[i] = seed.data[i];
+						}
+					}
+					merged[d] = new ATN.PrecedenceTable(nextData, seed.stride, rows, false);
+				}
+			}
+			if (merged != null) {
+				atn.precedenceLL1 = merged;
+			}
+		}
+	}
+
+	/**
+	 * Records a dynamically learned precedence-LL(1) entry under
+	 * {@link ATN#precedenceLL1Lock}, performing copy-on-write cloning whenever
+	 * the current slot carries {@link ATN.PrecedenceTable#sharedTemplate} so
+	 * {@link ATNStaticSummary} templates remain deeply immutable regardless of
+	 * {@link ATN#staticSummary} lifecycle and lock-free readers never see torn
+	 * updates.
+	 */
+	static void cachePrecedenceAlt(@NotNull ATN atn, int decision, int precedence, int token, int alt) {
+		if (decision < 0 || precedence < 0 || precedence > ATN.MAX_PRECEDENCE_LL1 || token < 0) {
+			return;
+		}
+		if (alt <= 0 || alt > ATN.MAX_LL1_DENSE_ALT) {
+			return;
+		}
+		ATN.Ll1Table ll1 = atn.ll1Table;
+		int stride = ll1 != null ? ll1.stride : 0;
+		if (stride <= 0 || stride > ATN.MAX_PRECEDENCE_LL1_STRIDE || token >= stride) {
+			return;
+		}
+		ATN.PrecedenceTable[] curTables = atn.precedenceLL1;
+		if (curTables != null && decision < curTables.length) {
+			ATN.PrecedenceTable cur = curTables[decision];
+			if (cur != null && cur.stride == stride && precedence < cur.rows
+					&& cur.data[precedence * stride + token] != 0) {
+				return;
+			}
+		}
+		synchronized (atn.precedenceLL1Lock) {
+			ATN.PrecedenceTable[] tables = atn.precedenceLL1;
+			ATN.PrecedenceTable table = (tables != null && decision < tables.length) ? tables[decision] : null;
+			int idx = precedence * stride + token;
+			boolean fitsTable = table != null && table.stride == stride && precedence < table.rows;
+			if (fitsTable) {
+				if (table.data[idx] != 0) {
+					return;
+				}
+				if (!table.sharedTemplate) {
+					table.data[idx] = (byte) alt;
+					return;
+				}
+			}
+			final ATN.PrecedenceTable nextTable;
+			if (fitsTable) {
+				byte[] nextData = table.data.clone();
+				nextData[idx] = (byte) alt;
+				nextTable = new ATN.PrecedenceTable(nextData, stride, table.rows, false);
+			}
+			else {
+				int targetRows = ATN.INITIAL_PRECEDENCE_ROWS;
+				while (targetRows <= precedence) {
+					targetRows <<= 1;
+				}
+				if (targetRows > ATN.MAX_PRECEDENCE_LL1 + 1) {
+					targetRows = ATN.MAX_PRECEDENCE_LL1 + 1;
+				}
+				byte[] nextData = new byte[targetRows * stride];
+				if (table != null && table.stride == stride) {
+					System.arraycopy(table.data, 0, nextData, 0, table.data.length);
+				}
+				nextData[idx] = (byte) alt;
+				nextTable = new ATN.PrecedenceTable(nextData, stride, targetRows, false);
+			}
+			int width = atn.decisionToDFA == null ? 0 : atn.decisionToDFA.length;
+			ATN.PrecedenceTable[] nextTables;
+			if (tables == null || decision >= tables.length) {
+				int n = Math.max(decision + 1, width);
+				nextTables = new ATN.PrecedenceTable[n];
+				if (tables != null) {
+					System.arraycopy(tables, 0, nextTables, 0, tables.length);
+				}
+			}
+			else {
+				nextTables = tables.clone();
+			}
+			nextTables[decision] = nextTable;
+			atn.precedenceLL1 = nextTables;
+		}
+	}
+
+	static void learnLl1Alt(@NotNull ATN atn, int decision, int token, int alt) {
+		if (decision < 0 || token < 0 || alt <= 0) {
+			return;
+		}
+		if (alt <= ATN.MAX_LL1_DENSE_ALT) {
+			ATN.Ll1Table cur = atn.ll1Table;
+			if (cur != null && decision < cur.decisionCount && token < cur.stride) {
+				int idx = decision * cur.stride + token;
+				if (idx >= 0 && idx < cur.dense.length && cur.dense[idx] != 0) {
+					return;
+				}
+			}
+			synchronized (atn.ll1Lock) {
+				ATN.Ll1Table table = atn.ll1Table;
+				if (table != null && decision < table.decisionCount && token < table.stride) {
+					int idx = decision * table.stride + token;
+					if (idx >= 0 && idx < table.dense.length) {
+						if (table.dense[idx] == 0) {
+							ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+							if (overflow == null || !overflow.containsKey((decision << 16) + token)) {
+								table.dense[idx] = (byte) alt;
+							}
+						}
+						return;
+					}
+				}
+				putLl1OverflowIfAbsentLocked(atn, decision, token, alt);
+			}
+		}
+		else {
+			synchronized (atn.ll1Lock) {
+				putLl1OverflowIfAbsentLocked(atn, decision, token, alt);
+			}
+		}
+	}
+
+	private static void putLl1OverflowIfAbsentLocked(@NotNull ATN atn, int decision, int token, int alt) {
+		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+		if (overflow == null) {
+			overflow = new ConcurrentHashMap<>();
+			atn.ll1Overflow = overflow;
+		}
+		overflow.putIfAbsent((decision << 16) + token, Integer.valueOf(alt));
+	}
+
+	static void ensureLl1Dense(@NotNull ATN atn, int decisionCount, boolean clearShadow) {
+		int stride = atn.maxTokenType + 1;
+		if (stride < 1) {
+			stride = 1;
+		}
+		long needL = decisionCount > 0 ? (long) decisionCount * (long) stride : 0L;
+		int need = (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS) ? (int) needL : 0;
+		synchronized (atn.ll1Lock) {
+			if (clearShadow) {
+				atn.shadowFullDfas = null;
+			}
+			atn.staticLl1Seeded = false;
+			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+			if (overflow != null) {
+				overflow.clear();
+			}
+			int rows = need > 0 ? decisionCount : 0;
+			byte[] nextDense = need == 0 ? ATN.EMPTY_LL1_DENSE : new byte[need];
+			atn.ll1Table = new ATN.Ll1Table(nextDense, stride, rows);
+		}
+	}
+}

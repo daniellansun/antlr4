@@ -51,7 +51,6 @@ import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
-import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.PredAST;
 
@@ -74,13 +73,14 @@ import java.util.Map;
  */
 final class JavaOutputModelOptimizer {
 	private final OutputModelController controller;
+	private final JavaLeftRecursiveSafetyAnalyzer leftRecSafety;
 	private Boolean grammarHasRawCtxPredicates;
-	private Boolean grammarAllowsDirectPrecedence;
 	private LL1Analyzer cachedLl1Analyzer;
 	private ATN cachedLl1Atn;
 
 	JavaOutputModelOptimizer(OutputModelController controller) {
 		this.controller = controller;
+		this.leftRecSafety = new JavaLeftRecursiveSafetyAnalyzer(controller);
 	}
 
 	private LL1Analyzer getLl1Analyzer(ATN atn) {
@@ -296,97 +296,31 @@ final class JavaOutputModelOptimizer {
 	}
 
 	/**
-	 * Returns {@code true} when synthetic precedence predicates in {@code r}
-	 * can be safely lowered to direct {@code _p > N} checks and omitted from
-	 * {@code sempred()} without altering observable parser semantics.
-	 *
-	 * @param r the grammar rule to inspect
-	 * @return {@code true} if direct inline precedence checks are semantically safe for {@code r}
+	 * Delegates to {@link JavaLeftRecursiveSafetyAnalyzer#canUseDirectPrecedence(Rule)}.
 	 */
 	boolean canUseDirectPrecedence(Rule r) {
-		if (!target().supportsDirectPrecedenceCheck() || !(r instanceof LeftRecursiveRule)) {
-			return false;
-		}
-		if (!grammarAllowsDirectPrecedence()) {
-			return false;
-		}
-		return !ruleBlocksDirectPrecedence(r);
-	}
-
-	private boolean grammarAllowsDirectPrecedence() {
-		if (grammarAllowsDirectPrecedence != null) {
-			return grammarAllowsDirectPrecedence;
-		}
-		Grammar g = grammar();
-		boolean allowed = g != null && g.getOptionString("superClass") == null;
-		if (allowed && g.namedActions != null) {
-			for (ActionAST a : g.namedActions.values()) {
-				String text = a != null ? a.getText() : null;
-				if (text != null && (JavaIdentifierScanner.containsIdentifier(text, "precpred")
-						|| JavaIdentifierScanner.containsIdentifier(text, "_precedenceStack"))) {
-					allowed = false;
-					break;
-				}
-			}
-		}
-		grammarAllowsDirectPrecedence = allowed;
-		return allowed;
-	}
-
-	private static boolean actionBlocksDirectPrecedence(String text) {
-		return text != null && (JavaIdentifierScanner.containsIdentifier(text, "_precedenceStack")
-			|| JavaIdentifierScanner.containsIdentifier(text, "precpred")
-			|| JavaIdentifierScanner.containsIdentifier(text, "_p"));
-	}
-
-	private static boolean ruleBlocksDirectPrecedence(Rule r) {
-		if (r.actions != null) {
-			for (ActionAST a : r.actions) {
-				if (a != null && !isSyntheticPrecedencePred(a) && actionBlocksDirectPrecedence(a.getText())) {
-					return true;
-				}
-			}
-		}
-		if (r.namedActions != null) {
-			for (ActionAST a : r.namedActions.values()) {
-				if (a != null && actionBlocksDirectPrecedence(a.getText())) {
-					return true;
-				}
-			}
-		}
-		if (r.finallyAction != null && actionBlocksDirectPrecedence(r.finallyAction.getText())) {
-			return true;
-		}
-		if (r.exceptions != null) {
-			for (GrammarAST ex : r.exceptions) {
-				if (ex != null && ex.getChildCount() >= 2 && actionBlocksDirectPrecedence(ex.getChild(1).getText())) {
-					return true;
-				}
-			}
-		}
-		return false;
+		return leftRecSafety.canUseDirectPrecedence(r);
 	}
 
 	/**
-	 * Verifies that {@code ast} is a synthetic ANTLR-generated left-recursive
-	 * precedence predicate ({@code {_prec(N)}?} or {@code {precpred(_ctx, N)}?})
-	 * backed by a {@link PrecedencePredicateTransition}, never a user-authored
-	 * semantic predicate carrying a {@code <p=N>} option.
-	 *
-	 * @param ast candidate predicate AST node
-	 * @return {@code true} iff {@code ast} is a synthetic precedence predicate
+	 * Delegates to {@link JavaLeftRecursiveSafetyAnalyzer#canUseFastRecStop(LeftRecursiveRule)}.
+	 */
+	boolean canUseFastRecStop(LeftRecursiveRule r) {
+		return leftRecSafety.canUseFastRecStop(r);
+	}
+
+	/**
+	 * Delegates to {@link JavaLeftRecursiveSafetyAnalyzer#canOmitPrevCtx(LeftRecursiveRule, LeftRecursiveRuleFunction)}.
+	 */
+	boolean canOmitPrevCtx(LeftRecursiveRule r, LeftRecursiveRuleFunction function) {
+		return leftRecSafety.canOmitPrevCtx(r, function);
+	}
+
+	/**
+	 * Delegates to {@link JavaLeftRecursiveSafetyAnalyzer#isSyntheticPrecedencePred(GrammarAST)}.
 	 */
 	static boolean isSyntheticPrecedencePred(GrammarAST ast) {
-		if (!(ast instanceof PredAST)
-				|| ast.atnState == null
-				|| ast.atnState.getNumberOfTransitions() != 1
-				|| !(ast.atnState.transition(0) instanceof PrecedencePredicateTransition)) {
-			return false;
-		}
-		int prec = ((PrecedencePredicateTransition) ast.atnState.transition(0)).precedence;
-		String text = ast.getText();
-		return text != null && (text.equals("{_prec(" + prec + ")}?")
-			|| text.equals("{precpred(_ctx, " + prec + ")}?"));
+		return JavaLeftRecursiveSafetyAnalyzer.isSyntheticPrecedencePred(ast);
 	}
 
 	private static boolean nextOpSetsStateImmediately(List<SrcOp> ops, int idx) {

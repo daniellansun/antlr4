@@ -34,4 +34,16 @@ public class IntegerStack extends IntegerList {
 		return getLast();
 	}
 
+	/**
+	 * Returns the top value of this stack, or {@code defaultValue} if empty,
+	 * without throwing or allocating ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param defaultValue value returned when this stack is empty
+	 * @return top stack element, or {@code defaultValue} if empty
+	 * @since 4.13.2.24
+	 */
+	public final int peekOrDefault(int defaultValue) {
+		return getLastOrDefault(defaultValue);
+	}
+
 }

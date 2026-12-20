@@ -358,7 +358,11 @@ public final class ATNStaticSummary {
 	 */
 	final boolean hasZeroTokenRuleCycle;
 
-	/** Precomputed static LL(1) template ({@code 1..254} unique alt, {@code 0xFF} proven reject, {@code 0} dynamic). */
+	/**
+	 * Precomputed static LL(1) template ({@code 1..253} unique alt,
+	 * {@code 0xFE} precedence-table route, {@code 0xFF} proven reject,
+	 * {@code 0} dynamic).
+	 */
 	@Nullable
 	final byte[] ll1SeedTemplate;
 
@@ -587,9 +591,9 @@ public final class ATNStaticSummary {
 
 	/**
 	 * Queries the static LL(1) seed template for {@code (decision, tokenType)}:
-	 * returns {@code 1..254} for a statically unique alternative,
+	 * returns {@code 1..253} for a statically unique alternative,
 	 * {@link #LL1_NO_VIABLE_ALT} ({@code -1}) for a proven reject, or {@code 0}
-	 * when dynamic/multi-token resolution is required.
+	 * when dynamic, precedence, or multi-token resolution is required.
 	 */
 	public int getStaticLl1Alt(int decision, int tokenType) {
 		byte[] tmpl = ll1SeedTemplate;
@@ -602,7 +606,7 @@ public final class ATNStaticSummary {
 
 	/**
 	 * Queries the static precedence-LL(1) seed template for
-	 * {@code (decision, precedence, tokenType)}: returns {@code 1..254} for a
+	 * {@code (decision, precedence, tokenType)}: returns {@code 1..253} for a
 	 * statically unique alternative, {@link #LL1_NO_VIABLE_ALT} ({@code -1}) for
 	 * a proven reject, or {@code 0} when dynamic resolution is required.
 	 */
@@ -619,6 +623,12 @@ public final class ATNStaticSummary {
 		return ATN.Ll1Table.decode(pt.data[precedence * pt.stride + tokenType] & 0xFF);
 	}
 
+	/** Returns the immutable static precedence template array for zero-allocation COW publication. */
+	@Nullable
+	ATN.PrecedenceTable[] sharedPrecedenceTemplates() {
+		return precedenceSeedTemplates;
+	}
+
 	/** Returns {@code true} iff {@code dense} and {@code stride} match the static LL(1) template dimensions. */
 	boolean matchesLl1Dimensions(@NotNull byte[] dense, int stride) {
 		byte[] tmpl = ll1SeedTemplate;
@@ -628,39 +638,39 @@ public final class ATNStaticSummary {
 	/**
 	 * Clones {@code curDense} and merges the precomputed static LL(1) template
 	 * into empty ({@code 0}) slots of the fresh copy so dynamically learned
-	 * entries survive and no reader-visible array is mutated in place.
+	 * entries (including any {@code overflow} keys) survive and no
+	 * reader-visible array is mutated in place.
 	 */
 	@NotNull
 	byte[] mergeLl1TemplateCopy(@NotNull byte[] curDense, int stride) {
+		return mergeLl1TemplateCopy(curDense, stride, null);
+	}
+
+	@NotNull
+	byte[] mergeLl1TemplateCopy(@NotNull byte[] curDense,
+								int stride,
+								@Nullable java.util.concurrent.ConcurrentHashMap<Integer, Integer> overflow)
+	{
 		byte[] next = curDense.clone();
 		byte[] tmpl = ll1SeedTemplate;
 		if (tmpl == null || stride != ll1Stride || next.length != tmpl.length) {
 			return next;
 		}
+		boolean checkOverflow = overflow != null && !overflow.isEmpty();
 		for (int i = 0, n = tmpl.length; i < n; i++) {
 			byte v = tmpl[i];
 			if (v != 0 && next[i] == 0) {
+				if (checkOverflow) {
+					int d = i / stride;
+					int tok = i - d * stride;
+					if (overflow.containsKey((d << 16) + tok)) {
+						continue;
+					}
+				}
 				next[i] = v;
 			}
 		}
 		return next;
-	}
-
-	/** Creates a fresh mutable copy of the static precedence-LL(1) tables for {@link ATN#precedenceLL1}. */
-	@Nullable
-	ATN.PrecedenceTable[] copyPrecedenceTemplates() {
-		ATN.PrecedenceTable[] src = precedenceSeedTemplates;
-		if (src == null) {
-			return null;
-		}
-		ATN.PrecedenceTable[] copy = new ATN.PrecedenceTable[src.length];
-		for (int i = 0; i < src.length; i++) {
-			ATN.PrecedenceTable t = src[i];
-			if (t != null) {
-				copy[i] = new ATN.PrecedenceTable(t.data.clone(), t.stride, t.rows);
-			}
-		}
-		return copy;
 	}
 
 	/**

@@ -7,17 +7,26 @@
 package org.antlr.v4.runtime.dfa;
 
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
 /**
- * Mutable cold-path warmup, edge-version, and miss-tracking state isolated off
- * {@link DFA} and {@link FlatLexerTable} cache line 0.
+ * Mutable cold-path warmup, edge-version, build/invalidation, and miss-tracking
+ * state isolated off {@link DFA} and {@link FlatLexerTable} cache line 0.
  *
  * <p>Allocated exclusively for lexer-mode {@link DFA} instances ({@code null} on
  * all parser DFAs) so parser DFAs pay zero heap overhead and warm steady-state
  * flat-lexer readers never experience cross-core MESI cache-line invalidation
  * from concurrent warmup or miss writes.</p>
+ *
+ * <p>Uses lock-free O(1) {@link DFA#stateCount()} warmup probing with
+ * state-proportional thresholds ({@code max(512, clampedStates << 5)}) and
+ * exponential invalidation backoff ({@code << min(rebuilds + clearShift, 4)})
+ * packed into {@link #missesAndRebuilds} ({@code 0 B} JOL growth:
+ * {@code 32 B} COOPS / {@code 40 B} non-COOPS), deferring
+ * {@code dfa.states.size()} strictly to post-threshold invalidation checks and
+ * keeping saturated misses zero-write and zero-lock.</p>
  */
 final class FlatLexerState {
 
@@ -27,8 +36,16 @@ final class FlatLexerState {
 	/** Maximum per-probe warmup credit preventing a single large {@code fill()} from firing mid-build. */
 	static final int MAX_WARMUP_CREDIT_PER_PROBE = 256;
 
+	private static final int MISSES_MASK = 0xFFFF;
+	private static final int REBUILD_SHIFT = 16;
+	private static final int MAX_REBUILD_BACKOFF_SHIFT = 4;
+	private static final int MAX_MISS_BACKOFF_SHIFT = 3;
+
 	private static final AtomicIntegerFieldUpdater<FlatLexerState> EDGE_TICK_UPDATER =
 		AtomicIntegerFieldUpdater.newUpdater(FlatLexerState.class, "edgeTick");
+
+	private static final AtomicIntegerFieldUpdater<FlatLexerState> MISSES_AND_REBUILDS_UPDATER =
+		AtomicIntegerFieldUpdater.newUpdater(FlatLexerState.class, "missesAndRebuilds");
 
 	/**
 	 * Strictly monotonic counter of cold ASCII edge insertions into this lexer
@@ -46,8 +63,11 @@ final class FlatLexerState {
 	/** Accumulated stable token count across consecutive zero-growth probes. */
 	int stableTokens;
 
-	/** Best-effort miss counter against the active {@link FlatLexerTable}. */
-	int misses;
+	/**
+	 * Atomically updated bit-packed {@code (rebuildCount << 16) | (misses & 0xFFFF)}
+	 * retaining exact {@code 32 B} COOPS / {@code 40 B} non-COOPS layout.
+	 */
+	volatile int missesAndRebuilds;
 
 	void noteAsciiEdge() {
 		EDGE_TICK_UPDATER.incrementAndGet(this);
@@ -57,17 +77,34 @@ final class FlatLexerState {
 		lastStateCount = 0;
 		lastEdgeTick = 0;
 		stableTokens = 0;
-		misses = 0;
+		missesAndRebuilds = 0;
 	}
 
 	void resetAfterInvalidate(int curStates) {
 		lastStateCount = curStates;
 		lastEdgeTick = edgeTick;
 		stableTokens = 0;
-		misses = 0;
+		for (;;) {
+			int packed = missesAndRebuilds;
+			int rebuilds = packed >>> REBUILD_SHIFT;
+			int nextRebuilds = rebuilds < MISSES_MASK ? rebuilds + 1 : MISSES_MASK;
+			if (MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, nextRebuilds << REBUILD_SHIFT)) {
+				return;
+			}
+		}
+	}
+
+	void invalidateIfSame(@NotNull DFA dfa, @NotNull FlatLexerTable expected) {
+		if (dfa.casFlatLexer(expected, null)) {
+			resetAfterInvalidate(dfa.stateCount());
+		}
 	}
 
 	boolean advanceStability(int curStates, int tokensHint) {
+		return advanceStability(curStates, tokensHint, 0);
+	}
+
+	boolean advanceStability(int curStates, int tokensHint, int clearEpoch) {
 		int tick = edgeTick;
 		if (curStates <= 1 || curStates != lastStateCount || tick != lastEdgeTick) {
 			lastStateCount = curStates;
@@ -77,7 +114,13 @@ final class FlatLexerState {
 		}
 		int credit = tokensHint <= 0 ? 1 : Math.min(tokensHint, MAX_WARMUP_CREDIT_PER_PROBE);
 		int next = stableTokens + credit;
-		if (next < FLAT_LEXER_STABLE_TOKENS) {
+		int rebuilds = missesAndRebuilds >>> REBUILD_SHIFT;
+		int clearShift = clearEpoch > 1 ? Math.min(clearEpoch - 1, MAX_REBUILD_BACKOFF_SHIFT) : 0;
+		int shift = Math.min(rebuilds + clearShift, MAX_REBUILD_BACKOFF_SHIFT);
+		int clampedStates = Math.min(curStates, FlatLexerTable.MAX_FLAT_STATES);
+		int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS, clampedStates << 5);
+		int threshold = baseThreshold << shift;
+		if (next < threshold) {
 			stableTokens = next;
 			return false;
 		}
@@ -86,18 +129,90 @@ final class FlatLexerState {
 	}
 
 	boolean recordMissAndShouldInvalidate(@NotNull DFA dfa, int buildStateCount, int buildEdgeTick) {
-		int cur = misses;
-		if (cur + 1 < FlatLexerTable.REBUILD_MISS_THRESHOLD) {
-			misses = cur + 1;
+		for (;;) {
+			int packed = missesAndRebuilds;
+			int cur = packed & MISSES_MASK;
+			int rebuilds = packed >>> REBUILD_SHIFT;
+			int missThreshold = FlatLexerTable.REBUILD_MISS_THRESHOLD << Math.min(rebuilds, MAX_MISS_BACKOFF_SHIFT);
+			if (cur + 1 < missThreshold) {
+				int next = (rebuilds << REBUILD_SHIFT) | (cur + 1);
+				if (MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, next)) {
+					return false;
+				}
+				continue;
+			}
+			if (dfa.states.size() > buildStateCount || edgeTick != buildEdgeTick) {
+				MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, rebuilds << REBUILD_SHIFT);
+				return true;
+			}
+			if (cur != missThreshold) {
+				int sat = (rebuilds << REBUILD_SHIFT) | missThreshold;
+				if (!MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, sat)) {
+					continue;
+				}
+			}
 			return false;
 		}
-		if (dfa.states.size() > buildStateCount || edgeTick != buildEdgeTick) {
-			misses = 0;
-			return true;
+	}
+
+	@Nullable
+	FlatLexerTable tryWarmupAndBuild(@NotNull DFA dfa, @NotNull DFAState ds0, int requested) {
+		return advanceStability(dfa.stateCount(), requested, dfa.getClearEpoch())
+			? buildAndPublish(dfa, ds0)
+			: null;
+	}
+
+	@Nullable
+	FlatLexerTable buildAndPublish(@NotNull DFA dfa, @NotNull DFAState ds0) {
+		int epoch = dfa.getClearEpoch();
+		FlatLexerTable existing = dfa.rawFlatLexer();
+		if (existing != null && existing.buildEpoch == epoch) {
+			if (existing.startState == ds0) {
+				return existing;
+			}
+			if (existing.startState == null) {
+				return null;
+			}
 		}
-		if (cur != FlatLexerTable.REBUILD_MISS_THRESHOLD) {
-			misses = FlatLexerTable.REBUILD_MISS_THRESHOLD;
+		FlatLexerTable marker = FlatLexerTable.newBuildingMarker(epoch);
+		if (!dfa.casFlatLexer(existing, marker)) {
+			FlatLexerTable cur = dfa.rawFlatLexer();
+			return (cur != null && cur.startState == ds0 && cur.buildEpoch == dfa.getClearEpoch()) ? cur : null;
 		}
-		return false;
+		boolean published = false;
+		try {
+			int startEdgeTick = edgeTick;
+			FlatLexerTable built = FlatLexerTableBuilder.build(dfa, ds0, epoch, startEdgeTick);
+			if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == ds0) {
+				published = dfa.casFlatLexer(marker, built);
+				if (published) {
+					return built;
+				}
+			}
+			return null;
+		}
+		finally {
+			if (!published) {
+				dfa.casFlatLexer(marker, null);
+			}
+		}
+	}
+
+	void recordMiss(@NotNull DFA dfa, @NotNull FlatLexerTable expected) {
+		int packed = missesAndRebuilds;
+		int cur = packed & MISSES_MASK;
+		int rebuilds = packed >>> REBUILD_SHIFT;
+		int missThreshold = FlatLexerTable.REBUILD_MISS_THRESHOLD << Math.min(rebuilds, MAX_MISS_BACKOFF_SHIFT);
+		if (cur >= missThreshold && edgeTick == expected.buildEdgeTick
+				&& dfa.stateCount() <= expected.buildStateCount) {
+			return;
+		}
+		recordMissSlow(dfa, expected);
+	}
+
+	private void recordMissSlow(@NotNull DFA dfa, @NotNull FlatLexerTable expected) {
+		if (recordMissAndShouldInvalidate(dfa, expected.buildStateCount, expected.buildEdgeTick)) {
+			invalidateIfSame(dfa, expected);
+		}
 	}
 }

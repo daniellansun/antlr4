@@ -657,7 +657,7 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 	<currentRule.ctxType> _localctx = _parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null; <currentRule.ctxType> _prevctx = _localctx;
 	if (_localctx != null) enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p); else _precedenceStack.push(_p);
 <else>
-	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>); <currentRule.ctxType> _prevctx = _localctx;
+	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>);<if(!currentRule.omitPrevCtx)> <currentRule.ctxType> _prevctx = _localctx;<endif>
 	enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p);
 <endif>
 <else>
@@ -674,8 +674,8 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 	}
 <else>
 	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>);
-	<currentRule.ctxType> _prevctx = _localctx;
-	int _startState = <currentRule.startState>;
+<if(!currentRule.omitPrevCtx)>	<currentRule.ctxType> _prevctx = _localctx;
+<endif>	int _startState = <currentRule.startState>;
 	enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p);
 <endif>
 <endif>
@@ -1301,7 +1301,7 @@ typedContext(ctx) ::= "<if(ctx.provideCopyFrom)>((<ctx.name>)_localctx)<else>_lo
 // used for left-recursive rules
 recRuleAltPredicate(ruleName,opPrec)  ::= "_prec(<opPrec>)"
 recRuleSetReturnAction(src,name)	  ::= "$<name>=$<src>.<name>;"
-recRuleSetStopToken()                 ::= "_ctx.stop = _input.LT(-1);"
+recRuleSetStopToken(fastRecStop=false) ::= "<if(fastRecStop)>_setRecStop();<else>_ctx.stop = _input.LT(-1);<endif>"
 
 recRuleAltStartAction(ruleName, ctxName, label, isListLabel) ::= <<
 _localctx = new <ctxName>(_parentctx, _parentState);
@@ -1336,9 +1336,9 @@ recRuleDeferredAltInit(ctxName, decState, hasLabel, useFusedRecAlt) ::= <<
 }<endif>
 >>
 
-recRuleSetPrevCtx() ::= <<
-if ( _parseListeners!=null ) triggerExitRuleEvent();
-_prevctx = _localctx;
+recRuleSetPrevCtx(omitPrevCtx=false) ::= <<
+if ( _parseListeners!=null ) triggerExitRuleEvent();<if(!omitPrevCtx)>
+_prevctx = _localctx;<endif>
 >>
 
 

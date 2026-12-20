@@ -230,77 +230,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 			cachedLT1 = t;
 			return;
 		}
-		advanceNonEOFBuffered(current, list, next);
-	}
-
-	private void advanceNonEOFBuffered(@NotNull Token current, @NotNull TokenList list, int next) {
-		final int sz = list.size;
-		if (tokens == list && next < sz) {
-			Token t = list.getExistingObject(next);
-			if (t != null && (t.getChannel() == channel || t.getType() == EOF)) {
-				p = next;
-				cachedLTMinus1 = current;
-				cachedLT1 = t;
-				return;
-			}
-			consumeBufferedSlow(current, list, next, sz);
-			return;
-		}
-		super.consume();
-	}
-
-	private void consumeBufferedSlow(@NotNull Token current, @NotNull TokenList list, int next, int sz) {
-		if (list.packedMode && (list.channelAtFast(next) == channel || list.typeAtFast(next) == EOF)) {
-			p = next;
-			cachedLTMinus1 = current;
-			cachedLT1 = list.getFast(next);
-			return;
-		}
-		consumeBufferedOffChannel(current, list, next + 1, sz);
-	}
-
-	private void consumeBufferedOffChannel(@NotNull Token current, @NotNull TokenList list, int j, int sz) {
-		if (j < sz) {
-			final int ch = this.channel;
-			if (!list.packedMode) {
-				int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
-				Token[] chunk = list.chunkAt(chunkIdx);
-				int off = j & TokenList.CHUNK_MASK;
-				while (j < sz) {
-					if (off == TokenList.CHUNK_SIZE) {
-						chunk = list.chunkAt(++chunkIdx);
-						off = 0;
-					}
-					Token t = chunk[off++];
-					if (t.getChannel() == ch || t.getType() == EOF) {
-						p = j;
-						cachedLTMinus1 = current;
-						cachedLT1 = t;
-						return;
-					}
-					j++;
-				}
-			}
-			else {
-				int found = list.scanPackedOnChannel(j, sz, ch);
-				if (found >= 0) {
-					p = found;
-					cachedLTMinus1 = current;
-					cachedLT1 = list.getFast(found);
-					return;
-				}
-			}
-		}
-		if (!fetchedEOF) {
-			Token t = fetchNextOnChannelFrontier(list);
-			p = list.size - 1;
-			cachedLTMinus1 = current;
-			cachedLT1 = t;
-			return;
-		}
-		p = sz - 1;
-		cachedLTMinus1 = current;
-		cachedLT1 = list.getFast(p);
+		TokenStreamCursor.advanceNonEOFBuffered(this, current, list, next);
 	}
 
 	@NotNull
@@ -318,7 +248,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 
 	long fetchNextOnChannelFrontierIndexAndType(@NotNull TokenList list, int afterIndex) {
 		Lexer lex = fastPackedLexer;
-		if (list.packedMode && lex != null && lex == tokenSource && lex.isDirectPackedRuntimeReady()) {
+		if (lex != null && lex == tokenSource && lex.isDirectPackedRuntimeReady() && list.packedMode) {
 			return fetchPackedFrontierIndexAndType(lex, list, afterIndex);
 		}
 		Token t = fetchNextOnChannelFrontier(list);
@@ -328,6 +258,11 @@ public class CommonTokenStream extends BufferedTokenStream {
 		}
 		long packed = TokenList.packMaterializedToken(t, lastIdx);
 		return packed >= 0L ? packed : -1L;
+	}
+
+	/** Invokes {@link BufferedTokenStream#consume()} for {@link TokenStreamCursor#advanceNonEOFBuffered}. */
+	void consumeSuper() {
+		super.consume();
 	}
 
 	private long fetchPackedFrontierIndexAndType(@NotNull Lexer lex, @NotNull TokenList list, int afterIndex) {
@@ -384,6 +319,16 @@ public class CommonTokenStream extends BufferedTokenStream {
 			return ltOneSlow();
 		}
 		return ltCommonSlow(k);
+	}
+
+	final Token lt1Fast() {
+		Token t = cachedLT1;
+		return t != null ? t : ltOneSlow();
+	}
+
+	final int la1Fast() {
+		Token t = cachedLT1;
+		return t != null ? t.getType() : TokenStreamCursor.laSlow(this, 1);
 	}
 
 	@Override

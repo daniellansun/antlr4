@@ -17,6 +17,16 @@ import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
 
 public class LeftRecursiveRuleFunction extends RuleFunction {
+	/**
+	 * Set by {@link org.antlr.v4.codegen.OutputModelController} when
+	 * {@link org.antlr.v4.codegen.Target#supportsFastLeftRecursiveRule()}
+	 * proves the local {@code _prevctx} variable is never read by any
+	 * left-recursive label, labeled primary alternative, or user action.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public boolean omitPrevCtx;
+
 	public LeftRecursiveRuleFunction(OutputModelFactory factory, LeftRecursiveRule r) {
 		super(factory, r);
 

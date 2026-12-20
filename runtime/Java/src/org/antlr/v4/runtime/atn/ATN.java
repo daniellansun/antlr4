@@ -120,10 +120,20 @@ public class ATN {
 
 	/**
 	 * Maximum alternative index stored directly in unsigned-byte dense LL(1)
-	 * tables ({@code 1..254}); {@code 0xFF} is reserved for
+	 * tables ({@code 1..253}); {@code 0xFE} is reserved for
+	 * {@link #LL1_CHECK_PRECEDENCE} and {@code 0xFF} is reserved for
 	 * {@link #LL1_NO_VIABLE_ALT}.
 	 */
-	static final int MAX_LL1_DENSE_ALT = 0xFE;
+	static final int MAX_LL1_DENSE_ALT = 0xFD;
+
+	/**
+	 * Static precedence-LL(1) routing sentinel stored in {@link #ll1Table}
+	 * whenever {@link #precedenceLL1} carries static precedence-level entries
+	 * for {@code (decision, token)}, avoiding {@link #decisionToDFA} loads on
+	 * the hot path. Decoded to {@code 0} (miss) by {@link Ll1Table#decode(int)}
+	 * and hidden from {@link #LL1Table}.
+	 */
+	static final int LL1_CHECK_PRECEDENCE = 0xFE;
 
 	/**
 	 * Proven Vermillion negative-certificate sentinel stored in {@link #ll1Table}
@@ -168,22 +178,27 @@ public class ATN {
 
 		/**
 		 * Decodes an unsigned dense LL(1) slot ({@code 0..255}) into a predicted
-		 * alternative ({@code >= 1}), {@code 0} (cache miss), or
+		 * alternative ({@code 1..253}), {@code 0} (miss or
+		 * {@link #LL1_CHECK_PRECEDENCE}), or
 		 * {@link ATNStaticSummary#LL1_NO_VIABLE_ALT} ({@code -1}, static reject).
 		 *
 		 * @param unsignedSlot the unsigned dense byte value in {@code 0..255}
-		 * @return decoded alternative, {@code 0} on miss, or {@code -1} on static reject
+		 * @return decoded alternative, {@code 0} on miss/precedence route, or {@code -1} on static reject
 		 */
 		static int decode(int unsignedSlot) {
-			return unsignedSlot == LL1_NO_VIABLE_ALT ? ATNStaticSummary.LL1_NO_VIABLE_ALT : unsignedSlot;
+			if (unsignedSlot <= MAX_LL1_DENSE_ALT) {
+				return unsignedSlot;
+			}
+			return unsignedSlot == LL1_NO_VIABLE_ALT ? ATNStaticSummary.LL1_NO_VIABLE_ALT : INVALID_ALT_NUMBER;
 		}
 	}
 
 	/**
 	 * Dense LL(1) table snapshot: {@code decision * stride + token -> unsigned byte}.
-	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..254} are unique
-	 * alternatives; {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a static reject
-	 * certificate; larger alternatives overflow to {@link #ll1Overflow}.
+	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..253} are unique
+	 * alternatives; {@code 254} ({@link #LL1_CHECK_PRECEDENCE}) routes to
+	 * {@link #precedenceLL1}; {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a
+	 * static reject certificate; larger alternatives overflow to {@link #ll1Overflow}.
 	 * Static seeds from {@link #staticSummary} are merged once per
 	 * {@link #clearDFA()} cycle by {@link #ensureStaticLl1Seeded()}; hot
 	 * prediction performs one volatile load with zero locks or boxing.
@@ -265,18 +280,26 @@ public class ATN {
 
 	/**
 	 * Per-decision precedence LL(1) table holding the flat unsigned {@code byte[]}
-	 * array together with its {@code stride} and allocated {@code rows}.
-	 * Package-private; never exposed on any public or protected API.
+	 * array together with its {@code stride}, allocated {@code rows}, and
+	 * self-enforcing {@link #sharedTemplate} immutability bit (retaining exact
+	 * {@code 24 B} COOPS / {@code 32 B} non-COOPS layout via {@code short}
+	 * dimensions). Package-private; never exposed on any public or protected API.
 	 */
 	static final class PrecedenceTable {
 		final byte[] data;
-		final int stride;
-		final int rows;
+		final short stride;
+		final short rows;
+		final boolean sharedTemplate;
 
 		PrecedenceTable(byte[] data, int stride, int rows) {
+			this(data, stride, rows, false);
+		}
+
+		PrecedenceTable(byte[] data, int stride, int rows, boolean sharedTemplate) {
 			this.data = data;
-			this.stride = stride;
-			this.rows = rows;
+			this.stride = (short) stride;
+			this.rows = (short) rows;
+			this.sharedTemplate = sharedTemplate;
 		}
 	}
 
@@ -294,7 +317,7 @@ public class ATN {
 	volatile PrecedenceTable[] precedenceLL1;
 
 	/** Publish guard for {@link #precedenceLL1}. Lookups do not take it. */
-	private final Object precedenceLL1Lock = new Object();
+	final Object precedenceLL1Lock = new Object();
 
 	/**
 	 * Per-mode cache of predicate-guarded ASCII lexer DFA edges, or {@code null}
@@ -304,7 +327,7 @@ public class ATN {
 	volatile LexerPredEdgeTable[] modeToPredEdges;
 
 	/** Publish guard for {@link #modeToPredEdges}. Lookups do not take it. */
-	private final Object modeToPredEdgesLock = new Object();
+	final Object modeToPredEdgesLock = new Object();
 
 	/**
 	 * LL(1) prediction cache exposed as a JDK {@link ConcurrentMap} so
@@ -317,26 +340,41 @@ public class ATN {
 		new ConcurrentIntIntMapView(this);
 
 	final void invalidateClosureTables() {
-		staticSummary = null;
 		bumpStructuralEpoch();
+		staticSummary = null;
+		if (precedenceLL1 != null) {
+			synchronized (precedenceLL1Lock) {
+				precedenceLL1 = null;
+			}
+		}
 	}
 
 	/**
 	 * Returns the unified immutable {@link ATNStaticSummary} for this parser
 	 * ATN, computing and caching it on demand if structural mutation occurred
 	 * after deserialization. Returns {@code null} for lexer or empty ATNs.
+	 *
+	 * <p>PERF: Keep this lock-free fast path {@code <= 35 B MaxInlineSize} so
+	 * {@code DefaultErrorStrategy.syncCore} inlines it unconditionally on
+	 * OpenJDK 8 C2; {@code staticSummary} is always {@code null} on non-parser
+	 * ATNs.</p>
 	 */
 	@Nullable
 	public final ATNStaticSummary getStaticSummary() {
-		if (grammarType != ATNType.PARSER) {
-			return null;
-		}
 		ATNStaticSummary summary = staticSummary;
 		if (summary != null && summary.structuralEpoch == structuralEpoch) {
 			return summary;
 		}
+		return computeStaticSummarySlow();
+	}
+
+	@Nullable
+	private ATNStaticSummary computeStaticSummarySlow() {
+		if (grammarType != ATNType.PARSER) {
+			return null;
+		}
 		synchronized (ll1Lock) {
-			summary = staticSummary;
+			ATNStaticSummary summary = staticSummary;
 			if (summary != null && summary.structuralEpoch == structuralEpoch) {
 				return summary;
 			}
@@ -350,8 +388,9 @@ public class ATN {
 	}
 
 	/**
-	 * Eagerly builds {@link #staticSummary} and copies its precedence-LL(1)
-	 * seed templates into {@link #precedenceLL1} before publication from
+	 * Eagerly builds {@link #staticSummary} and publishes its immutable
+	 * precedence-LL(1) seed templates into {@link #precedenceLL1} (zero copy;
+	 * copy-on-write on first dynamic write) before publication from
 	 * {@link ATNDeserializer}. Static LL(1) seeds are published lazily by
 	 * {@link #ensureStaticLl1Seeded()}.
 	 */
@@ -366,11 +405,9 @@ public class ATN {
 	}
 
 	private void seedPrecedenceFromSummary(@NotNull ATNStaticSummary summary) {
-		PrecedenceTable[] precCopy = summary.copyPrecedenceTemplates();
-		if (precCopy != null) {
-			synchronized (precedenceLL1Lock) {
-				precedenceLL1 = precCopy;
-			}
+		PrecedenceTable[] precShared = summary.sharedPrecedenceTemplates();
+		synchronized (precedenceLL1Lock) {
+			precedenceLL1 = precShared;
 		}
 	}
 
@@ -396,7 +433,8 @@ public class ATN {
 			ATNStaticSummary summary = !states.isEmpty() && ruleToStartState != null ? getStaticSummary() : null;
 			Ll1Table cur = ll1Table;
 			if (summary != null && cur != null && summary.matchesLl1Dimensions(cur.dense, cur.stride)) {
-				byte[] merged = summary.mergeLl1TemplateCopy(cur.dense, cur.stride);
+				ATNCacheSupport.mergePrecedenceFromSummary(this, summary);
+				byte[] merged = summary.mergeLl1TemplateCopy(cur.dense, cur.stride, ll1Overflow);
 				ll1Table = new Ll1Table(merged, cur.stride, cur.decisionCount);
 			}
 			staticLl1Seeded = true;
@@ -462,23 +500,22 @@ public class ATN {
 		}
 
 		contextCache.clear();
-		synchronized (precedenceLL1Lock) {
-			precedenceLL1 = null;
-		}
-		synchronized (modeToPredEdgesLock) {
-			modeToPredEdges = null;
-		}
-		synchronized (ll1Lock) {
-			shadowFullDfas = null;
-		}
-		ensureLl1Dense(decisionCount);
-		if (grammarType == ATNType.PARSER) {
-			ATNStaticSummary summary = staticSummary;
-			if (summary == null && !states.isEmpty() && ruleToStartState != null) {
-				summary = getStaticSummary();
+		if (modeToPredEdges != null) {
+			synchronized (modeToPredEdgesLock) {
+				modeToPredEdges = null;
 			}
-			if (summary != null) {
-				seedPrecedenceFromSummary(summary);
+		}
+		ATNCacheSupport.ensureLl1Dense(this, decisionCount, true);
+		if (grammarType == ATNType.PARSER) {
+			ATNStaticSummary summary = (!states.isEmpty() && ruleToStartState != null) ? getStaticSummary() : null;
+			PrecedenceTable[] precShared = summary != null ? summary.sharedPrecedenceTemplates() : null;
+			synchronized (precedenceLL1Lock) {
+				precedenceLL1 = precShared;
+			}
+		}
+		else if (precedenceLL1 != null) {
+			synchronized (precedenceLL1Lock) {
+				precedenceLL1 = null;
 			}
 		}
 	}
@@ -523,34 +560,7 @@ public class ATN {
 	@NotNull
 	LexerPredEdgeTable getOrCreateLexerPredEdgeTable(int mode, @Nullable DFAState ds0, int clearEpoch) {
 		LexerPredEdgeTable existing = getLexerPredEdgeTable(mode, ds0, clearEpoch);
-		if (existing != null) {
-			return existing;
-		}
-		synchronized (modeToPredEdgesLock) {
-			if (mode < modeToDFA.length && modeToDFA[mode] != null
-				&& modeToDFA[mode].getClearEpoch() != clearEpoch) {
-				// Mode DFA was cleared concurrently; return an unpublished scratch table
-				// so callers finish cleanly without overwriting a newer epoch's table.
-				return new LexerPredEdgeTable(ds0, clearEpoch);
-			}
-			LexerPredEdgeTable[] tables = modeToPredEdges;
-			if (tables != null && mode < tables.length) {
-				LexerPredEdgeTable current = tables[mode];
-				if (current != null && current.dfaS0 == ds0 && current.clearEpoch == clearEpoch) {
-					return current;
-				}
-			}
-			int modeCount = Math.max(modeToDFA.length, mode + 1);
-			int nextLen = tables != null ? Math.max(tables.length, modeCount) : modeCount;
-			LexerPredEdgeTable[] next = new LexerPredEdgeTable[nextLen];
-			if (tables != null) {
-				System.arraycopy(tables, 0, next, 0, tables.length);
-			}
-			LexerPredEdgeTable table = new LexerPredEdgeTable(ds0, clearEpoch);
-			next[mode] = table;
-			modeToPredEdges = next;
-			return table;
-		}
+		return existing != null ? existing : ATNCacheSupport.getOrCreateLexerPredEdgeTable(this, mode, ds0, clearEpoch);
 	}
 
 	/**
@@ -575,70 +585,7 @@ public class ATN {
 	 * first alternative stored for a pair sticks.
 	 */
 	final void cachePrecedenceAlt(int decision, int precedence, int token, int alt) {
-		if (decision < 0 || precedence < 0 || precedence > MAX_PRECEDENCE_LL1 || token < 0) {
-			return;
-		}
-		if (alt <= 0 || alt > MAX_LL1_DENSE_ALT) {
-			return;
-		}
-		Ll1Table ll1 = ll1Table;
-		int stride = ll1 != null ? ll1.stride : 0;
-		if (stride <= 0 || stride > MAX_PRECEDENCE_LL1_STRIDE || token >= stride) {
-			return;
-		}
-		PrecedenceTable[] curTables = precedenceLL1;
-		if (curTables != null && decision < curTables.length) {
-			PrecedenceTable cur = curTables[decision];
-			if (cur != null && cur.stride == stride && precedence < cur.rows
-				&& cur.data[precedence * stride + token] != 0) {
-				return;
-			}
-		}
-		synchronized (precedenceLL1Lock) {
-			PrecedenceTable[] tables = precedenceLL1;
-			int width = decisionToDFA == null ? 0 : decisionToDFA.length;
-			boolean publishArray = false;
-			if (tables == null || decision >= tables.length) {
-				int n = Math.max(decision + 1, width);
-				PrecedenceTable[] grow = new PrecedenceTable[n];
-				if (tables != null) {
-					System.arraycopy(tables, 0, grow, 0, tables.length);
-				}
-				tables = grow;
-				publishArray = true;
-			}
-			PrecedenceTable table = tables[decision];
-			if (table == null || table.stride != stride || precedence >= table.rows) {
-				int targetRows = INITIAL_PRECEDENCE_ROWS;
-				while (targetRows <= precedence) {
-					targetRows <<= 1;
-				}
-				if (targetRows > MAX_PRECEDENCE_LL1 + 1) {
-					targetRows = MAX_PRECEDENCE_LL1 + 1;
-				}
-				byte[] nextData = new byte[targetRows * stride];
-				if (table != null && table.stride == stride) {
-					System.arraycopy(table.data, 0, nextData, 0, table.data.length);
-				}
-				table = new PrecedenceTable(nextData, stride, targetRows);
-				if (!publishArray) {
-					PrecedenceTable[] copy = tables.clone();
-					copy[decision] = table;
-					tables = copy;
-					publishArray = true;
-				}
-				else {
-					tables[decision] = table;
-				}
-			}
-			int idx = precedence * stride + token;
-			if (table.data[idx] == 0) {
-				table.data[idx] = (byte) alt;
-			}
-			if (publishArray) {
-				precedenceLL1 = tables;
-			}
-		}
+		ATNCacheSupport.cachePrecedenceAlt(this, decision, precedence, token, alt);
 	}
 
 	/**
@@ -728,75 +675,19 @@ public class ATN {
 		}
 	}
 
-	private void putLl1OverflowIfAbsentLocked(int decision, int token, int alt) {
-		ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
-		if (overflow == null) {
-			overflow = new ConcurrentHashMap<>();
-			ll1Overflow = overflow;
-		}
-		overflow.putIfAbsent((decision << 16) + token, Integer.valueOf(alt));
-	}
-
 	/**
 	 * Slow-path check-and-set learning for an SLL LL(1) alternative.
-	 * This is the sole in-place write to a published {@link Ll1Table#dense}
-	 * array, strictly transitioning a {@code 0} slot under {@link #ll1Lock}
-	 * when no existing {@link #ll1Overflow} entry exists for the same key
-	 * (never overwriting a non-zero slot, including {@link #LL1_NO_VIABLE_ALT}).
+	 * Strictly transitions a {@code 0} slot under {@link #ll1Lock} when no
+	 * existing {@link #ll1Overflow} entry exists (never overwriting a non-zero
+	 * slot, including {@link #LL1_CHECK_PRECEDENCE} and
+	 * {@link #LL1_NO_VIABLE_ALT}).
 	 */
 	final void learnLl1Alt(int decision, int token, int alt) {
-		if (decision < 0 || token < 0 || alt <= 0) {
-			return;
-		}
-		if (alt <= MAX_LL1_DENSE_ALT) {
-			Ll1Table cur = ll1Table;
-			if (cur != null && decision < cur.decisionCount && token < cur.stride) {
-				int idx = decision * cur.stride + token;
-				if (idx >= 0 && idx < cur.dense.length && cur.dense[idx] != 0) {
-					return;
-				}
-			}
-			synchronized (ll1Lock) {
-				Ll1Table table = ll1Table;
-				if (table != null && decision < table.decisionCount && token < table.stride) {
-					int idx = decision * table.stride + token;
-					if (idx >= 0 && idx < table.dense.length) {
-						if (table.dense[idx] == 0) {
-							ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
-							if (overflow == null || !overflow.containsKey((decision << 16) + token)) {
-								table.dense[idx] = (byte) alt;
-							}
-						}
-						return;
-					}
-				}
-				putLl1OverflowIfAbsentLocked(decision, token, alt);
-			}
-		}
-		else {
-			synchronized (ll1Lock) {
-				putLl1OverflowIfAbsentLocked(decision, token, alt);
-			}
-		}
+		ATNCacheSupport.learnLl1Alt(this, decision, token, alt);
 	}
 
 	final void ensureLl1Dense(int decisionCount) {
-		int stride = maxTokenType + 1;
-		if (stride < 1) {
-			stride = 1;
-		}
-		long needL = decisionCount > 0 ? (long) decisionCount * (long) stride : 0L;
-		int need = (needL > 0L && needL <= MAX_LL1_DENSE_SLOTS) ? (int) needL : 0;
-		synchronized (ll1Lock) {
-			staticLl1Seeded = false;
-			ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
-			if (overflow != null) {
-				overflow.clear();
-			}
-			int rows = need > 0 ? decisionCount : 0;
-			byte[] nextDense = need == 0 ? EMPTY_LL1_DENSE : new byte[need];
-			ll1Table = new Ll1Table(nextDense, stride, rows);
-		}
+		ATNCacheSupport.ensureLl1Dense(this, decisionCount, false);
 	}
 
 	public int getContextCacheSize() {

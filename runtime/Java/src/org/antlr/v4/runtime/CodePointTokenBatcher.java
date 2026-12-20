@@ -233,8 +233,8 @@ final class CodePointTokenBatcher {
 	private static void syncLexerFromCompactRecord(@NotNull Lexer recog, long rec) {
 		recog._token = null;
 		recog._text = null;
-		recog._type = TokenList.compactType(rec);
-		recog._channel = TokenList.compactChannel(rec);
+		recog._type = TokenListSupport.compactType(rec);
+		recog._channel = TokenListSupport.compactChannel(rec);
 		recog._tokenStartCharIndex = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
 		recog._tokenStartLine = (int) ((rec >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
 		recog._tokenStartCharPositionInLine = (int) (rec & 0x3FFL);

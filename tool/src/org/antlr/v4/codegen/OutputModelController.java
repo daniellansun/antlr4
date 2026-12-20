@@ -300,12 +300,24 @@ public class OutputModelController {
 		}
 
 		// Insert code to set ctx.stop after primary block and before op * loop
+		boolean fastRecStop = optimizer.canUseFastRecStop(r);
 		ST setStopTokenAST = codegenTemplates.getInstanceOf("recRuleSetStopToken");
+		if (fastRecStop && setStopTokenAST.impl.formalArguments != null
+				&& setStopTokenAST.impl.formalArguments.containsKey("fastRecStop")) {
+			setStopTokenAST.add("fastRecStop", true);
+		}
 		Action setStopTokenAction = new Action(delegate, ruleCtx, setStopTokenAST);
 		outerAlt.insertOp(1, setStopTokenAction);
 
 		// Insert code to set _prevctx at start of * loop
 		ST setPrevCtx = codegenTemplates.getInstanceOf("recRuleSetPrevCtx");
+		boolean omitPrevCtx = optimizer.canOmitPrevCtx(r, function)
+			&& setPrevCtx.impl.formalArguments != null
+			&& setPrevCtx.impl.formalArguments.containsKey("omitPrevCtx");
+		function.omitPrevCtx = omitPrevCtx;
+		if (omitPrevCtx) {
+			setPrevCtx.add("omitPrevCtx", true);
+		}
 		Action setPrevCtxAction = new Action(delegate, ruleCtx, setPrevCtx);
 		opAltStarBlock.addIterationOp(setPrevCtxAction);
 

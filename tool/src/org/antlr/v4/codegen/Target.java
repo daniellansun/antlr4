@@ -718,6 +718,22 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if the target supports optimized left-recursive rule
+	 * lowering ({@link org.antlr.v4.runtime.Parser#_setRecStop()} in place of
+	 * {@code _ctx.stop = _input.LT(-1);} when user actions do not reference
+	 * {@code _input}, and eliding dead {@code _prevctx} locals when no
+	 * left-recursive rule reference labels, labeled primary alternatives, or
+	 * user actions reference {@code _prevctx}). Defaults to {@code false} so
+	 * non-Java targets remain bit-identical.
+	 *
+	 * @return {@code true} when fast left-recursive rule lowering is supported
+	 * @since 4.13.2.24
+	 */
+	public boolean supportsFastLeftRecursiveRule() {
+		return false;
+	}
+
+	/**
 	 * Normalize and validate the grammar {@code accessLevel} option for this
 	 * target. Subclasses may override this method to normalize target-specific
 	 * visibility modifiers or report invalid values; the default implementation

@@ -435,6 +435,11 @@ public class JavaTarget extends Target {
 	}
 
 	@Override
+	public boolean supportsFastLeftRecursiveRule() {
+		return true;
+	}
+
+	@Override
 	public String getListLabel(String label) {
 		return getClass() == JavaTarget.class ? label : super.getListLabel(label);
 	}

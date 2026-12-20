@@ -331,16 +331,16 @@ public class TestATNStaticSummaryAndLL1 {
 
 		ATNStaticSummary sum = atn.getStaticSummary();
 		assertNotNull(sum);
-		// Recursive rule e: '+' and '*' in FOLLOW(e) are only reachable via PrecedencePredicateTransitions
-		// at DEPTH_CALLER, so under P0.1 followUnder[0] does not certify them statically (0 -> dynamic/runtime).
-		assertEquals(0, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 2, TOK_PLUS));
-		assertEquals(0, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 3, TOK_PLUS));
-		assertEquals(0, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 3, TOK_STAR));
-		assertEquals(0, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 4, TOK_STAR));
-		// Disjoint-FOLLOW rule u: TOK_A is statically proven ENTER (alt 1) for p <= 2; TOK_B is EXIT (alt 2) for all p
+		// Recursive rule e: Theorems 1A/1B certify '+' and '*' across precedence levels.
+		assertEquals(1, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 2, TOK_PLUS));
+		assertEquals(2, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 3, TOK_PLUS));
+		assertEquals(1, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 3, TOK_STAR));
+		assertEquals(2, sum.getStaticPrecedenceLl1Alt(loopEntry.decision, 4, TOK_STAR));
+		// Disjoint-FOLLOW rule u: TOK_A is ENTER (alt 1) for p <= 2 and EXIT (alt 2) for p >= 3 (Theorem 1A);
+		// TOK_B is EXIT (alt 2) for all p.
 		assertEquals(1, sum.getStaticPrecedenceLl1Alt(uLoopEntry.decision, 0, TOK_A));
 		assertEquals(1, sum.getStaticPrecedenceLl1Alt(uLoopEntry.decision, 2, TOK_A));
-		assertEquals(0, sum.getStaticPrecedenceLl1Alt(uLoopEntry.decision, 3, TOK_A));
+		assertEquals(2, sum.getStaticPrecedenceLl1Alt(uLoopEntry.decision, 3, TOK_A));
 		assertEquals(2, sum.getStaticPrecedenceLl1Alt(uLoopEntry.decision, 0, TOK_B));
 		assertEquals(2, sum.getStaticPrecedenceLl1Alt(uLoopEntry.decision, 3, TOK_B));
 		// Boundary / out-of-range guards

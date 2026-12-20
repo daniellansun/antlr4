@@ -24,8 +24,9 @@ import java.util.List;
  *       {@code S});</li>
  *   <li>Flat zero-volatile per-state intra-rule next-token bitsets
  *       ({@link ATNStaticSummary#stateNextBits});</li>
- *   <li>Bi-directional {@code ll1Dense} seed template ({@code 1..254} proven
- *       unique alternative, {@code 0xFF} proven {@link ATN#LL1_NO_VIABLE_ALT}
+ *   <li>Bi-directional {@code ll1Dense} seed template ({@code 1..253} proven
+ *       unique alternative, {@code 0xFE} {@link ATN#LL1_CHECK_PRECEDENCE}
+ *       routing sentinel, {@code 0xFF} proven {@link ATN#LL1_NO_VIABLE_ALT}
  *       reject certificate on non-nullable non-precedence decisions);</li>
  *   <li>Static {@code precedenceLL1} seed templates across precedence levels
  *       {@code 0..maxPrec} for left-recursive expression loops;</li>
@@ -36,14 +37,14 @@ import java.util.List;
  * </ul>
  */
 final class StaticLL1Analyzer {
-	private static final int DEPTH_ZERO = 0;
-	private static final int DEPTH_CALLEE = 1;
-	private static final int DEPTH_CALLER = -1;
+	static final int DEPTH_ZERO = 0;
+	static final int DEPTH_CALLEE = 1;
+	static final int DEPTH_CALLER = -1;
 
-	private final ATNState[] states;
-	private final int maxTok;
-	private final int eofBit;
-	private final int words;
+	final ATNState[] states;
+	final int maxTok;
+	final int eofBit;
+	final int words;
 	private final int[] workStack;
 	private final int[] visited;
 	private final long[] tmpBits;
@@ -128,8 +129,10 @@ final class StaticLL1Analyzer {
 		final boolean[] nullUnder = new boolean[nRules];
 		final long[][] followOver = new long[nRules][words];
 		final long[][] followUnder = new long[nRules][words];
+		final boolean[] reachesPred = new boolean[nRules];
+		final boolean[] reachesAction = new boolean[nRules];
 
-		computeFirstOverAndUnder(ruleStarts, firstOver, nullOver, firstUnder, nullUnder);
+		computeFirstOverAndUnder(ruleStarts, firstOver, nullOver, firstUnder, nullUnder, reachesPred, reachesAction);
 
 		final int eofWord = eofBit >>> 6;
 		final long eofMask = 1L << eofBit;
@@ -146,7 +149,7 @@ final class StaticLL1Analyzer {
 		// Per-state intra-rule next-token matrix (zero-volatile sync & recovery).
 		final long[] stateNextBits = computeStateNextBits(nStates, firstOver, nullOver);
 
-		// Bi-directional LL(1) dense template (1..254 unique alt, 0xFF proven reject).
+		// Bi-directional LL(1) dense template (1..253 unique alt, 0xFE precedence route, 0xFF proven reject).
 		final int stride = maxTok + 1;
 		final long needL = nDecs > 0 ? (long) nDecs * (long) stride : 0L;
 		final byte[] ll1Template = (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS)
@@ -159,10 +162,11 @@ final class StaticLL1Analyzer {
 				followOver, followUnder, ll1Template, stride, true);
 		}
 
-		// Static precedence-LL(1) seed templates for left-recursive expression loops.
+		// Static precedence-LL(1) seed templates for left-recursive expression loops and inner precedence blocks.
 		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE)
-			? computeStaticPrecedenceTables(atn, nRules, nDecs, stride, firstOver, nullOver, firstUnder, nullUnder,
-				followOver, followUnder)
+			? new PrecedenceLL1Analyzer(this, firstOver, nullOver, firstUnder, nullUnder,
+					followOver, followUnder, reachesPred, reachesAction)
+				.computeStaticPrecedenceTables(atn, ruleStops, nRules, nDecs, stride, ll1Template)
 			: null;
 
 		// Terminal consumer of visited[]/stamp: must stay after all walkFresh passes.
@@ -185,7 +189,8 @@ final class StaticLL1Analyzer {
 		final long[][] followOver = new long[nRules][words];
 		final long[][] followUnder = new long[nRules][words];
 
-		computeFirstOverAndUnder(ruleStarts, firstOver, nullOver, firstUnder, nullUnder);
+		computeFirstOverAndUnder(ruleStarts, firstOver, nullOver, firstUnder, nullUnder,
+			new boolean[nRules], new boolean[nRules]);
 		final int eofWord = eofBit >>> 6;
 		final long eofMask = 1L << eofBit;
 		for (int r = 0; r < nRules; r++) {
@@ -342,115 +347,16 @@ final class StaticLL1Analyzer {
 		}
 	}
 
-	@Nullable
-	private ATN.PrecedenceTable[] computeStaticPrecedenceTables(
-			ATN atn, int nRules, int nDecs, int stride,
-			long[][] firstOver, boolean[] nullOver,
-			long[][] firstUnder, boolean[] nullUnder,
-			long[][] followOver, long[][] followUnder)
-	{
-		ATN.PrecedenceTable[] tables = null;
-		long[] u0 = new long[words];
-		long[] s0 = new long[words];
-		for (int d = 0; d < nDecs; d++) {
-			DecisionState ds = atn.decisionToState.get(d);
-			if (!(ds instanceof StarLoopEntryState) || !((StarLoopEntryState) ds).precedenceRuleDecision || ds.nonGreedy) {
-				continue;
-			}
-			int ruleIdx = ds.ruleIndex;
-			if (ruleIdx < 0 || ruleIdx >= nRules || ds.getNumberOfTransitions() != 2) {
-				continue;
-			}
-			int maxPrec = findMaxPrecedenceInRule(ruleIdx);
-			if (maxPrec < 0) {
-				continue;
-			}
-			if (maxPrec > ATN.MAX_PRECEDENCE_LL1) {
-				maxPrec = ATN.MAX_PRECEDENCE_LL1;
-			}
-			int rows = Math.max(ATN.INITIAL_PRECEDENCE_ROWS, maxPrec + 2);
-			if (rows > ATN.MAX_PRECEDENCE_LL1 + 1) {
-				rows = ATN.MAX_PRECEDENCE_LL1 + 1;
-			}
-			byte[] data = new byte[rows * stride];
-			boolean anySeeded = false;
-			ATNState enterTarget = ds.transition(0).target;
-			ATNState exitTarget = ds.transition(1).target;
-			long[] u1 = new long[words];
-			long[] s1 = new long[words];
-			walkFresh(exitTarget, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], u1, -1);
-			walkFresh(exitTarget, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], s1, -1);
-
-			for (int p = 0; p < rows; p++) {
-				Arrays.fill(u0, 0L);
-				Arrays.fill(s0, 0L);
-				walkFresh(enterTarget, true, DEPTH_ZERO, firstOver, nullOver, followOver[ruleIdx], u0, p);
-				walkFresh(enterTarget, false, DEPTH_ZERO, firstUnder, nullUnder, followUnder[ruleIdx], s0, p);
-				int rowBase = p * stride;
-				for (int w = 0; w < words; w++) {
-					// Exit (alt 2) proven unique when token cannot enter loop at precedence p.
-					long exitDecided = (~u0[w]) & s1[w];
-					while (exitDecided != 0L) {
-						int bit = Long.numberOfTrailingZeros(exitDecided);
-						exitDecided &= exitDecided - 1L;
-						int tok = (w << 6) + bit;
-						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
-							data[rowBase + tok] = 2;
-							anySeeded = true;
-						}
-					}
-					// Enter (alt 1) proven unique when token is guaranteed predicate-free in loop and disjoint from FOLLOW.
-					long enterDecided = s0[w] & (~u1[w]);
-					while (enterDecided != 0L) {
-						int bit = Long.numberOfTrailingZeros(enterDecided);
-						enterDecided &= enterDecided - 1L;
-						int tok = (w << 6) + bit;
-						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
-							data[rowBase + tok] = 1;
-							anySeeded = true;
-						}
-					}
-				}
-			}
-			if (anySeeded) {
-				if (tables == null) {
-					tables = new ATN.PrecedenceTable[nDecs];
-				}
-				tables[d] = new ATN.PrecedenceTable(data, stride, rows);
-			}
-		}
-		return tables;
-	}
-
-	private int findMaxPrecedenceInRule(int ruleIdx) {
-		int maxPrec = -1;
-		for (int i = 0, n = states.length; i < n; i++) {
-			ATNState st = states[i];
-			if (st == null || st.ruleIndex != ruleIdx) {
-				continue;
-			}
-			int nt = st.getNumberOfTransitions();
-			for (int j = 0; j < nt; j++) {
-				Transition t = st.transition(j);
-				if (t instanceof PrecedencePredicateTransition) {
-					int prec = ((PrecedencePredicateTransition) t).precedence;
-					if (prec > maxPrec) {
-						maxPrec = prec;
-					}
-				}
-			}
-		}
-		return maxPrec;
-	}
-
 	private void computeFirstOverAndUnder(RuleStartState[] ruleStarts,
 										  long[][] firstOver, boolean[] nullOver,
-										  long[][] firstUnder, boolean[] nullUnder)
+										  long[][] firstUnder, boolean[] nullUnder,
+										  boolean[] reachesPred,
+										  boolean[] reachesAction)
 	{
 		final int nRules = ruleStarts.length;
-		final boolean[] reachesPred = new boolean[nRules];
-		computeFirstOver(ruleStarts, firstOver, nullOver, reachesPred);
-		propagateReachesPred(reachesPred, callCaller, callCallee, callEdgeCount);
+		computeFirstOver(ruleStarts, firstOver, nullOver, reachesPred, reachesAction);
+		propagateCallFlag(reachesPred, callCaller, callCallee, callEdgeCount);
+		propagateCallFlag(reachesAction, callCaller, callCallee, callEdgeCount);
 
 		int predRuleCount = 0;
 		for (int r = 0; r < nRules; r++) {
@@ -472,7 +378,8 @@ final class StaticLL1Analyzer {
 	private void computeFirstOver(RuleStartState[] ruleStarts,
 								  long[][] firstOver,
 								  boolean[] nullOver,
-								  boolean[] reachesPred)
+								  boolean[] reachesPred,
+								  boolean[] reachesAction)
 	{
 		final int nRules = ruleStarts.length;
 		int initCap = Math.max(16, nRules * 2);
@@ -484,13 +391,14 @@ final class StaticLL1Analyzer {
 			changed = false;
 			callEdgeCount = 0;
 			Arrays.fill(reachesPred, false);
+			Arrays.fill(reachesAction, false);
 			for (int r = 0; r < nRules; r++) {
 				RuleStartState start = ruleStarts[r];
 				if (start == null) {
 					continue;
 				}
 				Arrays.fill(tmpBits, 0L);
-				if (walkFirstOver(start, r, firstOver, nullOver, tmpBits, reachesPred) && !nullOver[r]) {
+				if (walkFirstOver(start, r, firstOver, nullOver, tmpBits, reachesPred, reachesAction) && !nullOver[r]) {
 					nullOver[r] = true;
 					changed = true;
 				}
@@ -518,7 +426,8 @@ final class StaticLL1Analyzer {
 								  long[][] firstOver,
 								  boolean[] nullOver,
 								  long[] outBits,
-								  boolean[] hasDirectPred)
+								  boolean[] hasDirectPred,
+								  boolean[] hasDirectAction)
 	{
 		final int curStamp = OpenTableBase.nextStamp(stamp, visited);
 		stamp = curStamp;
@@ -540,7 +449,7 @@ final class StaticLL1Analyzer {
 				reachedStop = true;
 				continue;
 			}
-			sp = expandFirstOverState(s, ruleIdx, firstOver, nullOver, outBits, hasDirectPred, curStamp, sp);
+			sp = expandFirstOverState(s, ruleIdx, firstOver, nullOver, outBits, hasDirectPred, hasDirectAction, curStamp, sp);
 		}
 		return reachedStop;
 	}
@@ -551,6 +460,7 @@ final class StaticLL1Analyzer {
 									 boolean[] nullOver,
 									 long[] outBits,
 									 boolean[] hasDirectPred,
+									 boolean[] hasDirectAction,
 									 int curStamp,
 									 int sp)
 	{
@@ -562,6 +472,10 @@ final class StaticLL1Analyzer {
 			}
 			else if (t instanceof AbstractPredicateTransition) {
 				hasDirectPred[ruleIdx] = true;
+				sp = pushTarget(t.target, curStamp, sp);
+			}
+			else if (t instanceof ActionTransition) {
+				hasDirectAction[ruleIdx] = true;
 				sp = pushTarget(t.target, curStamp, sp);
 			}
 			else if (t.isEpsilon()) {
@@ -594,14 +508,14 @@ final class StaticLL1Analyzer {
 		return nullOver[callee] ? pushTarget(rt.followState, curStamp, sp) : sp;
 	}
 
-	private static void propagateReachesPred(boolean[] reachesPred, int[] callCaller, int[] callCallee, int edgeCount) {
+	private static void propagateCallFlag(boolean[] flag, int[] callCaller, int[] callCallee, int edgeCount) {
 		boolean changed = edgeCount > 0;
 		while (changed) {
 			changed = false;
 			for (int e = 0; e < edgeCount; e++) {
 				int caller = callCaller[e];
-				if (reachesPred[callCallee[e]] && !reachesPred[caller]) {
-					reachesPred[caller] = true;
+				if (flag[callCallee[e]] && !flag[caller]) {
+					flag[caller] = true;
 					changed = true;
 				}
 			}
@@ -702,16 +616,20 @@ final class StaticLL1Analyzer {
 	 * {@code minPrecedence >= 0} (static precedence-level analysis at depth 0),
 	 * {@link PrecedencePredicateTransition}s with {@code prec < minPrecedence}
 	 * are pruned and those with {@code prec >= minPrecedence} are traversed as
-	 * satisfied.
+	 * satisfied. At {@link #DEPTH_CALLER} (after stepping out of a
+	 * {@link RuleStopState} to {@code depth < 0}), ALL(*) permanently sets
+	 * {@code inContext = false} and treats every
+	 * {@link PrecedencePredicateTransition} as epsilon even during
+	 * under-approximation ({@code seeAll == false}).
 	 */
-	private boolean walkFresh(@Nullable ATNState start,
-							  boolean seeAll,
-							  int depthKind,
-							  long[][] firstRef,
-							  boolean[] nullRef,
-							  @Nullable long[] followOnStop,
-							  long[] outBits,
-							  int minPrecedence)
+	boolean walkFresh(@Nullable ATNState start,
+					  boolean seeAll,
+					  int depthKind,
+					  long[][] firstRef,
+					  boolean[] nullRef,
+					  @Nullable long[] followOnStop,
+					  long[] outBits,
+					  int minPrecedence)
 	{
 		if (start == null) {
 			return false;
@@ -754,18 +672,17 @@ final class StaticLL1Analyzer {
 						}
 					}
 				}
-				else if (t instanceof PrecedencePredicateTransition && minPrecedence >= 0 && depthKind == DEPTH_ZERO) {
-					if (((PrecedencePredicateTransition) t).precedence >= minPrecedence) {
+				else if (t instanceof PrecedencePredicateTransition) {
+					if (minPrecedence >= 0 && depthKind == DEPTH_ZERO) {
+						if (((PrecedencePredicateTransition) t).precedence >= minPrecedence) {
+							sp = pushTarget(t.target, curStamp, sp);
+						}
+					}
+					else if (seeAll || depthKind == DEPTH_CALLER) {
 						sp = pushTarget(t.target, curStamp, sp);
 					}
 				}
 				else if (t instanceof AbstractPredicateTransition) {
-					// P0.1: under-approximation (seeAll == false) never traverses any
-					// semantic or precedence predicate at DEPTH_ZERO, DEPTH_CALLEE, or
-					// DEPTH_CALLER (the sole exception is the depth-0 precedence-table
-					// arm above). Over-approximation (seeAll == true) keeps assuming
-					// predicates true so stateNextBits / syncCore / isExpectedToken
-					// remain unchanged.
 					if (seeAll) {
 						sp = pushTarget(t.target, curStamp, sp);
 					}
@@ -796,7 +713,7 @@ final class StaticLL1Analyzer {
 		addTransitionTokens(t, outBits, 0);
 	}
 
-	private void addTransitionTokens(Transition t, long[] outBits, int base) {
+	void addTransitionTokens(Transition t, long[] outBits, int base) {
 		Class<?> cls = t.getClass();
 		if (cls == AtomTransition.class) {
 			int label = ((AtomTransition) t).label;
@@ -884,7 +801,7 @@ final class StaticLL1Analyzer {
 		bits[base + hiWord] |= hiMask;
 	}
 
-	private boolean orInto(long[] dst, long[] src) {
+	boolean orInto(long[] dst, long[] src) {
 		boolean changed = false;
 		for (int w = 0; w < words; w++) {
 			long before = dst[w];

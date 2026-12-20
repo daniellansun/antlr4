@@ -159,15 +159,15 @@ public class IntegerList {
 
 	/**
 	 * Package-private O(1) stack pop for {@link IntegerStack#pop()} without
-	 * invoking {@link System#arraycopy}.
+	 * invoking {@link System#arraycopy} ({@code 43 B}, well within HotSpot C2's
+	 * {@code FreqInlineSize}).
 	 */
 	final int removeLast() {
-		int n = _size;
-		if (n == 0) {
+		int next = _size - 1;
+		if (next < 0) {
 			throw outOfBounds();
 		}
 		int value = _top;
-		int next = n - 1;
 		_size = next;
 		if (next > 0) {
 			_top = _data[next - 1];
@@ -184,6 +184,15 @@ public class IntegerList {
 			throw outOfBounds();
 		}
 		return _top;
+	}
+
+	/**
+	 * Package-private O(1) stack peek returning {@code defaultValue} when empty
+	 * ({@code 16 B}, {@code <= 35 B MaxInlineSize}, zero array load, zero
+	 * exception path).
+	 */
+	final int getLastOrDefault(int defaultValue) {
+		return _size == 0 ? defaultValue : _top;
 	}
 
 	public final void removeRange(int fromIndex, int toIndex) {

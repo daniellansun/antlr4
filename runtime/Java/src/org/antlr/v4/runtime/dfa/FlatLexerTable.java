@@ -53,10 +53,15 @@ final class FlatLexerTable {
 	static final short EDGE_MISS = -1;
 
 	// Start-state dispatch encodings in startTrans[0..127]:
-	//   -3..-1024         -> 1-char KIND_PLAIN ACCEPT_TERMINAL (type = -edge - 2)
-	//  -1026..-5121       -> 1-char non-plain ACCEPT_TERMINAL (stateId = -edge - 1025)
-	static final int START_PLAIN_MIN = -1024;
-	static final int TERM_NON_PLAIN_BASE = 1025;
+	//   -3..-1024         -> 1-char horizontal KIND_PLAIN terminal (type = -edge - 2)
+	//  -1026..-2047       -> 1-char '\n' KIND_PLAIN terminal (type = -edge - 1025)
+	//  -2049..-6144       -> 1-char non-plain / '\r' terminal (stateId = -edge - 2048)
+	//   4097..8192        -> sealed non-LF KIND_PLAIN self-loop (stateId = edge - 4096)
+	static final int START_PLAIN_HORIZ_MIN = -1024;
+	static final int START_PLAIN_LF_BASE = 1025;
+	static final int START_PLAIN_MIN = -2047;
+	static final int TERM_NON_PLAIN_BASE = 2048;
+	static final int START_SELF_LOOP_BASE = 4096;
 
 	// Per-state packed metadata in stateMeta[stateId]:
 	static final int META_TYPE_MASK = 0xFFFF;
@@ -212,18 +217,20 @@ final class FlatLexerTable {
 	 * Horizontal space/tab run scanner intentionally sized above C1's
 	 * {@code MaxInlineSize} (35 B) and below C2's {@code FreqInlineSize}
 	 * (325 B) so C1 Tier 3 never traps OSR on the inner whitespace loop while
-	 * C2 Tier 4 inlines it cleanly into {@link #scanPage}.
+	 * C2 Tier 4 inlines it cleanly into {@link #scanPage}. Returns packed
+	 * {@code (((long) nextChar) << 32) | nextPos}, or {@code -1L} on EOF or
+	 * non-ASCII termination.
 	 */
-	private static int skipSpaceTab(@NotNull String data, int limit, int pos) {
+	private static long skipSpaceTab(@NotNull String data, int limit, int pos) {
 		int p = pos + 1;
 		while (p < limit) {
 			int c = data.charAt(p);
 			if (c != ' ' && c != '\t') {
-				return c < 128 ? p : pos;
+				return c < 128 ? ((((long) c) << 32) | p) : -1L;
 			}
 			p++;
 		}
-		return pos;
+		return -1L;
 	}
 
 	/**
@@ -384,30 +391,47 @@ final class FlatLexerTable {
 
 		final short[] st = this.startTrans;
 		final int[] metaArr = this.stateMeta;
+		final long[] sm = this.selfMasks;
 		final boolean direct = this.directTrans != null;
 
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
+		final boolean safeCoords = pos >= 0 && curLine >= 0
+			&& limit < (1 << 19) && (curLine + (limit - pos)) < (1 << 14);
 		int outOff = startOutOff;
 		int stopReason = STOP_FULL;
+		int pendingT = -1;
 
 		while (outOff < outLimit) {
 			if (pos >= limit) {
 				stopReason = STOP_EOF;
 				break;
 			}
-			int t = data.charAt(pos);
-			if (t < 64) {
-				if (leadingSpaceTabOnly) {
-					if (t == ' ' || t == '\t') {
-						int p = skipSpaceTab(data, limit, pos);
-						if (p != pos) {
-							pos = p;
-							t = data.charAt(pos);
+			int t = pendingT >= 0 ? pendingT : data.charAt(pos);
+			pendingT = -1;
+			if (leadingSpaceTabOnly) {
+				if (t == ' ' || t == '\t') {
+					int p = pos + 1;
+					if (p < limit) {
+						int c = data.charAt(p);
+						if (c != ' ' && c != '\t') {
+							if (c < 128) {
+								pos = p;
+								t = c;
+							}
+						}
+						else {
+							long sr = skipSpaceTab(data, limit, p);
+							if (sr >= 0L) {
+								pos = (int) sr;
+								t = (int) (sr >>> 32);
+							}
 						}
 					}
 				}
-				else if (leadingSkipMask != 0L && ((leadingSkipMask >>> t) & 1L) != 0L) {
+			}
+			else if (t < 64) {
+				if (leadingSkipMask != 0L && ((leadingSkipMask >>> t) & 1L) != 0L) {
 					long r = FlatLexerTableSupport.scanLeadingRun(data, limit, pos, leadingSkipMask, fastSkipCrFree);
 					if (r >= 0L) {
 						pos = (int) (r & 0xFFFFFL);
@@ -440,21 +464,47 @@ final class FlatLexerTable {
 			int edge = st[t];
 			if (edge < -1 && edge >= START_PLAIN_MIN) {
 				int col = pos - lineStartPos;
-				if (((pos >>> 19) | (curLine >>> 14) | (col >>> 10)) != 0) {
+				if (safeCoords ? ((col >>> 10) != 0)
+						: (((pos >>> 19) | (curLine >>> 14) | (col >>> 10)) != 0)) {
 					stopReason = STOP_OVERFLOW;
 					break;
 				}
-				int type = -edge - 2;
+				int lf = edge < START_PLAIN_HORIZ_MIN ? 1 : 0;
+				int type = -edge - 2 - (lf != 0 ? (START_PLAIN_LF_BASE - 2) : 0);
 				outCompact[outOff++] = (((long) pos) << COMPACT_START_SHIFT)
 					| (1L << COMPACT_LEN_SHIFT)
 					| (((long) (type + 1)) << COMPACT_TYPE_SHIFT)
 					| (((long) curLine) << COMPACT_LINE_SHIFT)
 					| (col & 0x3FFL);
 				pos++;
-				if ((t == '\n' || t == '\r') && FlatLexerTableSupport.isLineBreak(data, limit, pos, t)) {
-					curLine++;
-					lineStartPos = pos;
+				curLine += lf;
+				lineStartPos += (pos - lineStartPos) & -lf;
+				continue;
+			}
+			if (edge > START_SELF_LOOP_BASE) {
+				int s = edge - START_SELF_LOOP_BASE;
+				int end = scanSelfLoop(data, limit, pos + 1, sm[s << 1], sm[(s << 1) | 1]);
+				int nextC = end < limit ? data.charAt(end) : -1;
+				if (nextC >= 128) {
+					owner.recordFlatMiss(this);
+					stopReason = STOP_MISS;
+					break;
 				}
+				int len = end - pos;
+				int col = pos - lineStartPos;
+				if (safeCoords ? (((len >>> 8) | (col >>> 10)) != 0)
+						: (((pos >>> 19) | (len >>> 8) | (curLine >>> 14) | (col >>> 10)) != 0)) {
+					stopReason = STOP_OVERFLOW;
+					break;
+				}
+				int type = metaArr[s] & META_TYPE_MASK;
+				outCompact[outOff++] = (((long) pos) << COMPACT_START_SHIFT)
+					| (((long) len) << COMPACT_LEN_SHIFT)
+					| (((long) (type + 1)) << COMPACT_TYPE_SHIFT)
+					| (((long) curLine) << COMPACT_LINE_SHIFT)
+					| (col & 0x3FFL);
+				pos = end;
+				pendingT = nextC;
 				continue;
 			}
 
@@ -528,7 +578,8 @@ final class FlatLexerTable {
 			if (kind == KIND_PLAIN) {
 				int len = acceptPos - tokenStart;
 				int col = tokenStart - tokenLineStart;
-				if (((tokenStart >>> 19) | (len >>> 8) | (tokenLine >>> 14) | (col >>> 10)) != 0) {
+				if (safeCoords ? (((len >>> 8) | (col >>> 10)) != 0)
+						: (((tokenStart >>> 19) | (len >>> 8) | (tokenLine >>> 14) | (col >>> 10)) != 0)) {
 					stopReason = STOP_OVERFLOW;
 					break;
 				}

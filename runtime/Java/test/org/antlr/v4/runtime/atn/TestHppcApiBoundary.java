@@ -136,6 +136,22 @@ public class TestHppcApiBoundary {
 		assertTrue(!ObjectHashSetClass.isAssignableFrom(OpenAddressedHashSet.class));
 		// LL(1) map view is package-private; protected surface is ConcurrentMap.
 		assertTrue(!Modifier.isPublic(ConcurrentIntIntMapView.class.getModifiers()));
+		// Wave 2 extracted runtime collaborators must remain package-private.
+		assertTrue(!Modifier.isPublic(PrecedenceLL1Analyzer.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(PrecedenceLL1Analyzer.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ATNCacheSupport.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(ATNCacheSupport.class.getModifiers()));
+		assertTrue(!Modifier.isPublic(ParserPredicateSupport.class.getModifiers()));
+		assertTrue(!Modifier.isProtected(ParserPredicateSupport.class.getModifiers()));
+		try {
+			Class<?> pes = Class.forName("org.antlr.v4.runtime.ParserErrorDispatchSupport");
+			assertTrue(!Modifier.isPublic(pes.getModifiers()) && !Modifier.isProtected(pes.getModifiers()));
+			Class<?> tls = Class.forName("org.antlr.v4.runtime.TokenListSupport");
+			assertTrue(!Modifier.isPublic(tls.getModifiers()) && !Modifier.isProtected(tls.getModifiers()));
+		}
+		catch (ClassNotFoundException e) {
+			fail("Expected package-private collaborator class: " + e.getMessage());
+		}
 	}
 
 	@Test

@@ -232,27 +232,59 @@ final class FlatLexerTableBuilder {
 	}
 
 	/**
-	 * Builds the 128-entry start-state dispatch table specializing 1-char
-	 * {@link FlatLexerTable#KIND_PLAIN} terminals ({@code type 1..1022}) as
-	 * {@code -(type + 2)} ({@code -3..-1024}) so char-0 punctuation/newlines
-	 * resolve in one load with zero {@code stateMeta} lookup, while non-plain
-	 * 1-char terminals encode as {@code -(TERM_NON_PLAIN_BASE + tId)}.
+	 * Builds the 128-entry start-state dispatch table specializing:
+	 * <ul>
+	 *   <li>1-char horizontal {@link FlatLexerTable#KIND_PLAIN} terminals
+	 *       ({@code c != '\n' && c != '\r'}, {@code type 1..1022}) as
+	 *       {@code -(type + 2)} ({@code -3..-1024});</li>
+	 *   <li>1-char {@code '\n'} {@link FlatLexerTable#KIND_PLAIN} terminals as
+	 *       {@code -(type + START_PLAIN_LF_BASE)} ({@code -1026..-2047}) for
+	 *       branchless line updates;</li>
+	 *   <li>non-plain 1-char terminals (and 1-char {@code '\r'} plain terminals)
+	 *       as {@code -(TERM_NON_PLAIN_BASE + tId)} ({@code -2049..-6144});</li>
+	 *   <li>sealed non-LF {@link FlatLexerTable#KIND_PLAIN} self-loop states
+	 *       (where {@code c != '\n' && c != '\r'}, {@code FLAG_HAS_SELF_LOOP},
+	 *       {@code FLAG_SEALED_EXIT}, {@code FLAG_EOF_ERROR}, no LF loop, and
+	 *       {@code raw[(s << 7) | '\r'] == EDGE_ERROR}) as
+	 *       {@code s + START_SELF_LOOP_BASE} ({@code 4097..8192}).</li>
+	 * </ul>
 	 */
 	private static short[] buildStartDispatch(@NotNull short[] raw, @NotNull int[] meta) {
 		final short[] start = new short[128];
 		final int row = 1 << 7;
+		final int sealedPlainMask = FlatLexerTable.FLAG_HAS_SELF_LOOP
+			| FlatLexerTable.FLAG_LF_SELF_LOOP
+			| FlatLexerTable.FLAG_SEALED_EXIT
+			| FlatLexerTable.FLAG_EOF_ERROR;
+		final int sealedPlainWant = FlatLexerTable.FLAG_HAS_SELF_LOOP
+			| FlatLexerTable.FLAG_SEALED_EXIT
+			| FlatLexerTable.FLAG_EOF_ERROR;
 		for (int c = 0; c < 128; c++) {
 			short edge = raw[row | c];
 			if (edge <= -2) {
 				int tId = -edge - 1;
 				int m = meta[tId];
 				int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
-				if (kind == FlatLexerTable.KIND_PLAIN) {
+				if (kind == FlatLexerTable.KIND_PLAIN && c != '\r') {
 					int type = m & FlatLexerTable.META_TYPE_MASK;
-					start[c] = (short) -(type + 2);
+					start[c] = c == '\n'
+						? (short) -(type + FlatLexerTable.START_PLAIN_LF_BASE)
+						: (short) -(type + 2);
 				}
 				else {
 					start[c] = (short) -(FlatLexerTable.TERM_NON_PLAIN_BASE + tId);
+				}
+			}
+			else if (edge > 0 && c != '\n' && c != '\r') {
+				int m = meta[edge];
+				int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
+				if (kind == FlatLexerTable.KIND_PLAIN
+						&& (m & sealedPlainMask) == sealedPlainWant
+						&& raw[(edge << 7) | '\r'] == FlatLexerTable.EDGE_ERROR) {
+					start[c] = (short) (edge + FlatLexerTable.START_SELF_LOOP_BASE);
+				}
+				else {
+					start[c] = edge;
 				}
 			}
 			else {

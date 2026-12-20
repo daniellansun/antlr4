@@ -6,6 +6,7 @@
 package org.antlr.v4.runtime.dfa;
 
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Collections;
 import java.util.Map;
@@ -52,7 +53,7 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * {@code HashEdgeMap[32]}/{@code HashEdgeMap[64]} allocations and unlocking
 	 * single-load {@link DFAState#fastEdges} dispatch on hot parser DFA states.
 	 */
-	private static final long COMPACT_RANGE_PROMOTION_LIMIT = 256L;
+	static final long COMPACT_RANGE_PROMOTION_LIMIT = 256L;
 
 	/**
 	 * Symbol-range threshold above which {@link ArrayEdgeMap} promotion requires
@@ -119,6 +120,20 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		this.size = size;
 		this.directIndex = directIndex;
 		this.singleProbe = !directIndex && isSmallRange(minIndex, maxIndex);
+	}
+
+	/**
+	 * Direct-indexed single-entry constructor for compact zero-based
+	 * {@link DFAState}-backed maps (such as {@link DFA} precedence start
+	 * states, {@code minIndex == 0 && maxIndex <= 0xFFFF}), immediately
+	 * populating {@link DFAState#fastEdges} for O(1) lookup.
+	 */
+	static HashEdgeMap<DFAState> ofDirectSingle(int minIndex, int maxIndex, int key, @Nullable DFAState value, int cap) {
+		int[] ks = new int[cap];
+		Object[] vs = new DFAState[cap];
+		ks[key] = key;
+		vs[key] = value;
+		return new HashEdgeMap<>(minIndex, maxIndex, ks, vs, 1, true, true);
 	}
 
 	/**
@@ -397,6 +412,15 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			final int len = vals.length;
 			if (directIndex) {
 				if (key < 0 || key >= len) {
+					if (minIndex == 0 && maxIndex < COMPACT_RANGE_PROMOTION_LIMIT && key >= 0) {
+						if (key < 32 && len < 32 && maxIndex >= 32 && size < 5) {
+							HashEdgeMap<T> grown = tryBuildCopy(this, 32, true, false, 0, true, key, value);
+							if (grown != null) {
+								return grown;
+							}
+						}
+						return ArrayEdgeMap.fromHash(this, key, value);
+					}
 					HashEdgeMap<T> demoted = tryBuildCopy(this, len, false, false, 0, true, key, value);
 					if (demoted != null) {
 						return demoted;

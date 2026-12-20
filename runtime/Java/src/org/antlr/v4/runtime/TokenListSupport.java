@@ -6,14 +6,88 @@
 
 package org.antlr.v4.runtime;
 
+import org.antlr.v4.runtime.misc.Tuple2;
+
+import java.util.Arrays;
+
 /**
- * Package-private static chunk-scanning and structural-shift helpers for
- * {@link TokenList}, keeping {@link TokenList} compact and focused on storage
- * lifecycle and packed SoA page transitions.
+ * Package-private static chunk-scanning, compact/wide record conversion, and
+ * structural-shift helpers for {@link TokenList}, keeping {@link TokenList}
+ * compact and focused on storage lifecycle and packed SoA page transitions.
  */
 final class TokenListSupport {
 
 	private TokenListSupport() {
+	}
+
+	static int compactType(long rec) {
+		return ((int) ((rec >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+	}
+
+	static int compactChannel(long rec) {
+		return (int) ((rec >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L);
+	}
+
+	static boolean fitsCompact(int start, int len, int type, int channel, int line, int charPos) {
+		return ((start >>> 19) | (len >>> 8) | ((type + 1) >>> 10)
+			| (channel >>> 2) | (line >>> 14) | (charPos >>> 10)) == 0;
+	}
+
+	static long packCompact(int start, int len, int type, int channel, int line, int charPos) {
+		return (((long) start) << TokenList.COMPACT_START_SHIFT)
+			| (((long) len) << TokenList.COMPACT_LEN_SHIFT)
+			| (((long) (type + 1)) << TokenList.COMPACT_TYPE_SHIFT)
+			| (((long) channel) << TokenList.COMPACT_CHANNEL_SHIFT)
+			| (((long) line) << TokenList.COMPACT_LINE_SHIFT)
+			| (charPos & 0x3FFL);
+	}
+
+	static CommonToken unpackCompactToken(Tuple2<? extends TokenSource, CharStream> source, long rec, int index) {
+		int start = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
+		int len = (int) ((rec >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
+		int type = ((int) ((rec >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+		int channel = (int) ((rec >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L);
+		int line = (int) ((rec >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
+		int charPos = (int) (rec & 0x3FFL);
+		CommonToken ct = new CommonToken(source, type, channel, start, start + len - 1, line, charPos);
+		ct.index = index;
+		return ct;
+	}
+
+	static CommonToken unpackWideToken(Tuple2<? extends TokenSource, CharStream> source, long mA, long mB, int index) {
+		int start = (int) (mA >>> 32);
+		int type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
+		int channel = (int) (mA & 0xFFFFL);
+		int stop = (int) (mB >>> 32);
+		int line = (int) ((mB >>> 12) & 0xFFFFFL);
+		int charPos = (int) (mB & 0xFFFL);
+		CommonToken ct = new CommonToken(source, type, channel, start, stop, line, charPos);
+		ct.index = index;
+		return ct;
+	}
+
+	static long[] promoteCompactPageToWide(long[] pageA, int filledCount) {
+		long[] pageB = new long[TokenList.PACKED_SIZE];
+		for (int i = 0; i < filledCount; i++) {
+			long c = pageA[i];
+			int st = (int) (c >>> TokenList.COMPACT_START_SHIFT);
+			int ln = (int) ((c >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
+			int tp1 = (int) ((c >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL);
+			int ch = (int) ((c >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L);
+			int li = (int) ((c >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
+			int cp = (int) (c & 0x3FFL);
+			pageA[i] = (((long) st) << 32) | (((long) tp1) << 16) | (ch & 0xFFFFL);
+			pageB[i] = (((long) (st + ln - 1)) << 32) | (((long) li) << 12) | (cp & 0xFFFL);
+		}
+		return pageB;
+	}
+
+	static int nextDirLen(int curLen, int needIdx) {
+		int len = curLen;
+		while (len <= needIdx) {
+			len <<= 1;
+		}
+		return len;
 	}
 
 	/**
@@ -78,8 +152,8 @@ final class TokenListSupport {
 			int type;
 			int ch;
 			if (compact) {
-				type = TokenList.compactType(mA);
-				ch = TokenList.compactChannel(mA);
+				type = compactType(mA);
+				ch = compactChannel(mA);
 			}
 			else {
 				type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
@@ -139,8 +213,8 @@ final class TokenListSupport {
 				int type;
 				int ch;
 				if (compact) {
-					type = TokenList.compactType(mA);
-					ch = TokenList.compactChannel(mA);
+					type = compactType(mA);
+					ch = compactChannel(mA);
 				}
 				else {
 					type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
@@ -226,5 +300,71 @@ final class TokenListSupport {
 			Token[] tail = chunks[lastChunkIdx];
 			System.arraycopy(tail, 1, tail, 0, lastOff);
 		}
+	}
+
+	/**
+	 * Resets packed SoA state on {@code list}, optionally retaining reusable
+	 * page-0 primitive backing arrays up to {@link TokenList#MAX_REUSABLE_PACKED_DIR}.
+	 *
+	 * @param list target token list
+	 * @param keepPage0 {@code true} when clearing between parses to reuse page-0 primitive storage
+	 */
+	static void resetPackedState(TokenList list, boolean keepPage0) {
+		list.packedMode = false;
+		list.packedSource = null;
+		list.packedDeltaChunks = null;
+		list.curDeltaChunk = null;
+		list.curChunkPackedBase = TokenList.NO_PACKED_CHUNK;
+		list.curChunkIdentityPacked = false;
+		list.curPackedA = null;
+		list.curPackedB = null;
+		list.packedSize = 0;
+		if (keepPage0 && list.packedMetaA != null && list.packedMetaA[0] != null) {
+			if (list.packedMetaA.length > TokenList.MAX_REUSABLE_PACKED_DIR) {
+				list.packedMetaA = Arrays.copyOf(list.packedMetaA, TokenList.MAX_REUSABLE_PACKED_DIR);
+				list.packedMetaB = new long[TokenList.MAX_REUSABLE_PACKED_DIR][];
+			}
+			else {
+				Arrays.fill(list.packedMetaB, 0, list.packedMetaB.length, null);
+			}
+			if (list.chunkPackedBase != null && list.chunkPackedBase.length <= TokenList.MAX_REUSABLE_PACKED_DIR) {
+				Arrays.fill(list.chunkPackedBase, TokenList.NO_PACKED_CHUNK);
+			}
+			else {
+				list.chunkPackedBase = null;
+			}
+			return;
+		}
+		list.chunkPackedBase = null;
+		list.packedMetaA = null;
+		list.packedMetaB = null;
+	}
+
+	/**
+	 * Materializes all packed tokens on {@code list} and switches back to
+	 * object mode prior to mid-list structural edits.
+	 *
+	 * @param list target token list
+	 */
+	static void demoteToObjectMode(TokenList list) {
+		if (list.size == 0) {
+			resetPackedState(list, false);
+			return;
+		}
+		int tailIndex = (list.size - 1) >>> TokenList.CHUNK_SHIFT;
+		for (int c = 0; c <= tailIndex; c++) {
+			int baseIdx = c << TokenList.CHUNK_SHIFT;
+			int end = Math.min(list.size - baseIdx, TokenList.CHUNK_SIZE);
+			Token[] tc = list.ensureTokenChunk(c);
+			for (int off = 0; off < end; off++) {
+				if (tc[off] == null) {
+					list.materializeAt(baseIdx | off);
+				}
+			}
+		}
+		list.curChunkIndex = tailIndex;
+		list.curChunk = list.chunks[tailIndex];
+		list.curOffset = ((list.size - 1) & TokenList.CHUNK_MASK) + 1;
+		resetPackedState(list, false);
 	}
 }

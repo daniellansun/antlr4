@@ -293,15 +293,14 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * @throws RecognitionException if synchronization fails
 	 */
 	int syncFast(Parser recognizer) throws RecognitionException {
-		TokenStream tokens = recognizer._input;
 		if (errorRecoveryMode) {
-			return tokens.LA(1);
+			return recognizer._fastLA1();
 		}
-		return syncCore(recognizer, tokens);
+		return syncCore(recognizer, recognizer._input);
 	}
 
 	private int syncCore(Parser recognizer, TokenStream tokens) throws RecognitionException {
-		int la = tokens.LA(1);
+		int la = recognizer._fastLA1();
 		ATN atn = recognizer.getATN();
 		int state = recognizer.getState();
 		ATNStaticSummary summary = atn.getStaticSummary();
@@ -397,7 +396,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 			return true;
 		}
 		ATN atn = recognizer.getATN();
-		int la = recognizer._input.LA(1);
+		int la = recognizer._fastLA1();
 		ATNStaticSummary summary = atn.getStaticSummary();
 		if (summary != null) {
 			if (summary.stateAcceptsToken(decState, la)) {

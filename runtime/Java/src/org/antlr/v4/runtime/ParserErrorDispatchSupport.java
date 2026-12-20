@@ -16,11 +16,15 @@ import java.util.BitSet;
 import java.util.Collections;
 
 /**
- * Package-private singleton dispatch and leaf-listener reporting capability
- * cache for {@link Parser}.
+ * Package-private parser capability inspection, singleton error-dispatch,
+ * error-handler synchronization, and leaf-listener reporting cache for
+ * {@link Parser}.
  *
- * <p>Eliminates per-parser {@link ProxyParserErrorListener} allocation on the
- * default {@link Recognizer#DEFAULT_LISTENERS} snapshot and computes a 2-bit
+ * <p>Uses per-class {@link ClassValue} caches so dynamically loaded
+ * {@link Parser} and {@link ParserErrorListener} subclasses remain freely
+ * unloadable without global mutable cache-line contention, eliminates
+ * per-parser {@link ProxyParserErrorListener} allocation on the default
+ * {@link Recognizer#DEFAULT_LISTENERS} snapshot, and computes a 2-bit
  * reporting mask ({@link #REPORT_CONTEXT_SENSITIVITY}, {@link #REPORT_AMBIGUITY})
  * strictly on leaf {@link ParserErrorListener} runtime classes while treating
  * any user-supplied {@link ProxyParserErrorListener} (whose backing delegate
@@ -33,6 +37,7 @@ final class ParserErrorDispatchSupport {
 	static final int FLAG_DEFAULT_TERMINAL_FACTORY = 2;
 	static final int FLAG_DEFAULT_ENTER_OUTER_ALT = 4;
 	static final int FLAG_DEFAULT_ERROR_DISPATCH = 8;
+	static final int FLAG_DEFAULT_PRECPRED = 16;
 
 	static final ClassValue<Integer> PARSER_FAST_FLAGS = new ClassValue<Integer>() {
 		@Override
@@ -50,6 +55,9 @@ final class ParserErrorDispatchSupport {
 				}
 				if (type.getMethod("getErrorListenerDispatch").getDeclaringClass() == Parser.class) {
 					flags |= FLAG_DEFAULT_ERROR_DISPATCH;
+				}
+				if (type.getMethod("precpred", RuleContext.class, int.class).getDeclaringClass() == Parser.class) {
+					flags |= FLAG_DEFAULT_PRECPRED;
 				}
 			}
 			catch (NoSuchMethodException | SecurityException | LinkageError ex) {
@@ -170,5 +178,72 @@ final class ParserErrorDispatchSupport {
 			}
 		}
 		return mask;
+	}
+
+	static void setErrorHandler(@NotNull Parser parser, @NotNull ANTLRErrorStrategy handler) {
+		parser._errHandler = handler;
+		parser.cachedErrorHandler = handler;
+		parser.errorSyncEnabled = handler.isSyncRequired();
+		parser.reportMatchRequired = handler.isReportMatchRequired();
+		parser.fastNoSyncHandler = parser.errorSyncEnabled ? Parser.HANDLER_SLOW_SENTINEL : handler;
+		parser.fastNoReportMatchHandler = parser.reportMatchRequired ? Parser.HANDLER_SLOW_SENTINEL : handler;
+		parser.fastRawLeafHandler = (!parser.reportMatchRequired && parser.defaultTerminalFactory)
+			? handler : Parser.HANDLER_SLOW_SENTINEL;
+		parser.errorRecoveryMode = !parser.reportMatchRequired && handler.inErrorRecoveryMode(parser);
+		parser.fastErrorHandler = handler.getClass() == DefaultErrorStrategy.class
+			? (DefaultErrorStrategy) handler
+			: Parser.NO_FAST_DES;
+	}
+
+	static boolean syncChoiceMiss(@NotNull Parser parser) {
+		parser.ensureErrorHandlerSynced();
+		DefaultErrorStrategy des = parser.fastErrorHandler;
+		if (!parser.errorSyncEnabled || parser.errorRecoveryMode
+				|| des != parser._errHandler || des.nextTokensContext != null) {
+			return false;
+		}
+		int idx = parser._input.index();
+		des.sync(parser);
+		return parser._input.index() != idx;
+	}
+
+	static void syncDeferredEntered(@NotNull Parser parser, @NotNull ParserRuleContext entered) {
+		try {
+			parser._syncSlow();
+		}
+		catch (RuntimeException | Error t) {
+			ParserDiagnostics.rollbackDeferredEnter(parser, entered, !(t instanceof RecognitionException));
+			throw t;
+		}
+	}
+
+	@NotNull
+	private static ErrorDispatchCache resolveErrorDispatchCache(@NotNull Parser parser, @NotNull ANTLRErrorListener<?>[] snap) {
+		ErrorDispatchCache cached = parser.cachedErrorDispatch;
+		if (cached != null && cached.snapshot == snap) {
+			return cached;
+		}
+		ErrorDispatchCache built = buildCache(snap);
+		parser.cachedErrorDispatch = built;
+		return built;
+	}
+
+	@NotNull
+	static ParserErrorListener getErrorListenerDispatch(@NotNull Parser parser) {
+		ANTLRErrorListener<?>[] snap = parser.getErrorListenersSnapshot();
+		if (snap.length == 0) {
+			return EMPTY_PARSER_ERROR_LISTENER;
+		}
+		if (snap == Recognizer.DEFAULT_LISTENERS) {
+			return DEFAULT_ERROR_DISPATCH;
+		}
+		return resolveErrorDispatchCache(parser, snap).dispatch;
+	}
+
+	static int resolveReportMaskSlow(@NotNull Parser parser, @NotNull ANTLRErrorListener<?>[] snap) {
+		if ((parser.parserFastFlags & FLAG_DEFAULT_ERROR_DISPATCH) == 0) {
+			return REPORT_ALL;
+		}
+		return snap.length == 0 ? 0 : resolveErrorDispatchCache(parser, snap).reportMask;
 	}
 }
