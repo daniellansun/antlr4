@@ -88,5 +88,5 @@ rm -f /tmp/use-antlr4-snapshot-groovy.gradle
 *(If `ldconfig -p | grep fontconfig` is non-empty, omit `-x :groovy-fx:test`; otherwise document the headless `libfontconfig.so.1` limitation transparently.)*
 
 ## Step 3: Aggregate Results & Clean Up
-1. Parse `build/test-results/test/TEST-*.xml` and `subprojects/*/build/test-results/test/TEST-*.xml` for exact suite, test, pass, fail, error, and skip counts (`0` failures, `0` errors required).
+1. Parse `build/test-results/test/TEST-*.xml` and `subprojects/*/build/test-results/test/TEST-*.xml` for exact suite, test, pass, fail, error, and skip counts (`0` failures, `0` errors required). When running `apache/groovy` with `-x :groovy-fx:test` (without `clean`), exclude `subprojects/groovy-fx/` from XML aggregation so stale `:groovy-fx` XML files from earlier runs do not produce false failure counts.
 2. Confirm `git status --short` is empty in both `/home/daniel/IdeaProjects/groovy-parser` and `/home/daniel/IdeaProjects/groovy`, no `/tmp/use-antlr4-snapshot*.gradle` files remain, and `pgrep -af gradle` returns nothing before running quiet-host benchmarks.
