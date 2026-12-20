@@ -287,6 +287,11 @@ final class JavaOutputModelOptimizer {
 			&& canUseDirectPrecedence(function.rule);
 
 		optimizeOps(function.code, function, g, doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred, doDirectPrec);
+		if (doDirectPrec && allowLl1Opts && t.supportsDirectPrecedenceSwitch()
+				&& t.supportsCompactSyncLa() && g.atn != null) {
+			JavaPrecedenceSwitchOptimizer.optimize(
+				(LeftRecursiveRuleFunction) function, g, t, getLl1Analyzer(g.atn));
+		}
 		if (t.supportsCompactAltBlocks()) {
 			markCompactAltBlocks(function);
 		}
@@ -713,7 +718,7 @@ final class JavaOutputModelOptimizer {
 		if (choice instanceof LL1OptionalBlockSingleAlt
 				|| choice instanceof LL1StarBlockSingleAlt
 				|| choice instanceof LL1PlusBlockSingleAlt
-				|| choice instanceof StarBlock) {
+				|| (choice instanceof StarBlock && ((StarBlock) choice).directPrecSwitch == null)) {
 			altsBraced = true;
 		}
 		else if (choice instanceof OptionalBlock || choice instanceof PlusBlock) {

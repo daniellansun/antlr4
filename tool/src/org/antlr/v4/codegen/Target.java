@@ -734,6 +734,20 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if the target supports statically proven direct
+	 * precedence-switch dispatch in left-recursive {@link org.antlr.v4.codegen.model.StarBlock}
+	 * loops (bypassing {@code adaptivePredict} for disjoint non-FOLLOW
+	 * operators when {@code _canDirectPrecSwitch()} is {@code true}). Defaults
+	 * to {@code false} so non-Java targets remain bit-identical.
+	 *
+	 * @return {@code true} when direct precedence-switch lowering is supported
+	 * @since 4.13.2.24
+	 */
+	public boolean supportsDirectPrecedenceSwitch() {
+		return false;
+	}
+
+	/**
 	 * Normalize and validate the grammar {@code accessLevel} option for this
 	 * target. Subclasses may override this method to normalize target-specific
 	 * visibility modifiers or report invalid values; the default implementation

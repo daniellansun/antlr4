@@ -21,12 +21,15 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
  * from concurrent warmup or miss writes.</p>
  *
  * <p>Uses lock-free O(1) {@link DFA#stateCount()} warmup probing with
- * state-proportional thresholds ({@code max(512, clampedStates << 5)}) and
- * exponential invalidation backoff ({@code << min(rebuilds + clearShift, 4)})
- * packed into {@link #missesAndRebuilds} ({@code 0 B} JOL growth:
- * {@code 32 B} COOPS / {@code 40 B} non-COOPS), deferring
- * {@code dfa.states.size()} strictly to post-threshold invalidation checks and
- * keeping saturated misses zero-write and zero-lock.</p>
+ * state-proportional base thresholds
+ * ({@code max(512, min(clampedStates << 4, 2048))}), bounded rebuild backoff
+ * ({@code << min(rebuilds, 2)}, capped at {@value #MAX_WARMUP_THRESHOLD}), and
+ * post-{@link DFA#clear()} backoff ({@code << min(clearEpoch, 3)}, capped at
+ * {@value #MAX_POST_CLEAR_WARMUP_THRESHOLD}) packed into
+ * {@link #missesAndRebuilds} ({@code 0 B} JOL growth: {@code 32 B} COOPS /
+ * {@code 40 B} non-COOPS), deferring {@code dfa.states.size()} strictly to
+ * post-threshold invalidation checks and keeping saturated misses zero-write
+ * and zero-lock.</p>
  */
 final class FlatLexerState {
 
@@ -36,9 +39,16 @@ final class FlatLexerState {
 	/** Maximum per-probe warmup credit preventing a single large {@code fill()} from firing mid-build. */
 	static final int MAX_WARMUP_CREDIT_PER_PROBE = 256;
 
+	/** Maximum warmup threshold after rebuild backoff, avoiding permanent post-clear starvation. */
+	static final int MAX_WARMUP_THRESHOLD = 8192;
+
+	/** Maximum warmup threshold under repeated {@link DFA#clear()} cold-build churn. */
+	static final int MAX_POST_CLEAR_WARMUP_THRESHOLD = 32768;
+
 	private static final int MISSES_MASK = 0xFFFF;
 	private static final int REBUILD_SHIFT = 16;
-	private static final int MAX_REBUILD_BACKOFF_SHIFT = 4;
+	private static final int MAX_REBUILD_BACKOFF_SHIFT = 2;
+	private static final int MAX_CLEAR_BACKOFF_SHIFT = 3;
 	private static final int MAX_MISS_BACKOFF_SHIFT = 3;
 
 	private static final AtomicIntegerFieldUpdater<FlatLexerState> EDGE_TICK_UPDATER =
@@ -73,7 +83,7 @@ final class FlatLexerState {
 		EDGE_TICK_UPDATER.incrementAndGet(this);
 	}
 
-	void resetForClear() {
+	synchronized void resetForClear() {
 		lastStateCount = 0;
 		lastEdgeTick = 0;
 		stableTokens = 0;
@@ -81,9 +91,11 @@ final class FlatLexerState {
 	}
 
 	void resetAfterInvalidate(int curStates) {
-		lastStateCount = curStates;
-		lastEdgeTick = edgeTick;
-		stableTokens = 0;
+		synchronized (this) {
+			lastStateCount = curStates;
+			lastEdgeTick = edgeTick;
+			stableTokens = 0;
+		}
 		for (;;) {
 			int packed = missesAndRebuilds;
 			int rebuilds = packed >>> REBUILD_SHIFT;
@@ -105,27 +117,38 @@ final class FlatLexerState {
 	}
 
 	boolean advanceStability(int curStates, int tokensHint, int clearEpoch) {
-		int tick = edgeTick;
-		if (curStates <= 1 || curStates != lastStateCount || tick != lastEdgeTick) {
-			lastStateCount = curStates;
-			lastEdgeTick = tick;
+		if (curStates <= 1) {
+			return false;
+		}
+		synchronized (this) {
+			int tick = edgeTick;
+			if (curStates != lastStateCount || tick != lastEdgeTick) {
+				lastStateCount = curStates;
+				lastEdgeTick = tick;
+				stableTokens = 0;
+				return false;
+			}
+			int credit = tokensHint <= 0 ? 1 : Math.min(tokensHint, MAX_WARMUP_CREDIT_PER_PROBE);
+			int next = stableTokens + credit;
+			int rebuilds = missesAndRebuilds >>> REBUILD_SHIFT;
+			int shift = Math.min(rebuilds, MAX_REBUILD_BACKOFF_SHIFT);
+			int clampedStates = Math.min(curStates, FlatLexerTable.MAX_FLAT_STATES);
+			int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS, Math.min(clampedStates << 4, 2048));
+			int threshold;
+			if (clearEpoch > 0) {
+				int clearShift = Math.min(clearEpoch, MAX_CLEAR_BACKOFF_SHIFT);
+				threshold = Math.min(Math.max(4096, baseThreshold << shift) << clearShift, MAX_POST_CLEAR_WARMUP_THRESHOLD);
+			}
+			else {
+				threshold = Math.min(baseThreshold << shift, MAX_WARMUP_THRESHOLD);
+			}
+			if (next < threshold) {
+				stableTokens = next;
+				return false;
+			}
 			stableTokens = 0;
-			return false;
+			return true;
 		}
-		int credit = tokensHint <= 0 ? 1 : Math.min(tokensHint, MAX_WARMUP_CREDIT_PER_PROBE);
-		int next = stableTokens + credit;
-		int rebuilds = missesAndRebuilds >>> REBUILD_SHIFT;
-		int clearShift = clearEpoch > 1 ? Math.min(clearEpoch - 1, MAX_REBUILD_BACKOFF_SHIFT) : 0;
-		int shift = Math.min(rebuilds + clearShift, MAX_REBUILD_BACKOFF_SHIFT);
-		int clampedStates = Math.min(curStates, FlatLexerTable.MAX_FLAT_STATES);
-		int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS, clampedStates << 5);
-		int threshold = baseThreshold << shift;
-		if (next < threshold) {
-			stableTokens = next;
-			return false;
-		}
-		stableTokens = 0;
-		return true;
 	}
 
 	boolean recordMissAndShouldInvalidate(@NotNull DFA dfa, int buildStateCount, int buildEdgeTick) {

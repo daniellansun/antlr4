@@ -88,39 +88,99 @@ final class ShadowFullDFA {
 		int epoch = dfa.getClearEpoch();
 		AtomicReferenceArray<ShadowFullDFA> tables = atn.shadowFullDfas;
 		if (tables != null && decision < tables.length()) {
-			ShadowFullDFA existing = tables.get(decision);
-			if (existing != null && existing.clearEpoch == epoch) {
-				return existing;
-			}
+			return getOrInstallInSlot(atn, tables, dfa, decision, epoch);
 		}
+		return allocateOrGrowAndGet(atn, dfa, decision, epoch);
+	}
+
+	@Nullable
+	private static ShadowFullDFA getOrInstallInSlot(@NotNull ATN atn,
+													@NotNull AtomicReferenceArray<ShadowFullDFA> tables,
+													@NotNull DFA dfa,
+													int decision,
+													int epoch)
+	{
+		ShadowFullDFA existing = tables.get(decision);
+		if (existing != null && existing.clearEpoch == epoch) {
+			return existing;
+		}
+		ShadowFullDFA created = new ShadowFullDFA(dfa, epoch);
+		if (dfa.getClearEpoch() != epoch || atn.shadowFullDfas != tables) {
+			return null;
+		}
+		if (tables.compareAndSet(decision, existing, created)) {
+			return created;
+		}
+		ShadowFullDFA winner = tables.get(decision);
+		return (winner != null && winner.clearEpoch == epoch) ? winner : null;
+	}
+
+	@Nullable
+	private static ShadowFullDFA allocateOrGrowAndGet(@NotNull ATN atn, @NotNull DFA dfa, int decision, int epoch) {
 		synchronized (atn.ll1Lock) {
 			if (dfa.getClearEpoch() != epoch) {
 				return null;
 			}
-			tables = atn.shadowFullDfas;
+			AtomicReferenceArray<ShadowFullDFA> tables = atn.shadowFullDfas;
 			if (tables != null && decision < tables.length()) {
-				ShadowFullDFA existing = tables.get(decision);
-				if (existing != null && existing.clearEpoch == epoch) {
-					return existing;
-				}
+				return getOrInstallInSlot(atn, tables, dfa, decision, epoch);
 			}
 			int count = Math.max(atn.decisionToDFA.length, decision + 1);
-			if (tables == null || decision >= tables.length()) {
-				AtomicReferenceArray<ShadowFullDFA> grown = new AtomicReferenceArray<ShadowFullDFA>(count);
-				if (tables != null) {
-					for (int i = 0, n = tables.length(); i < n; i++) {
-						grown.lazySet(i, tables.get(i));
-					}
+			AtomicReferenceArray<ShadowFullDFA> grown = new AtomicReferenceArray<ShadowFullDFA>(count);
+			if (tables != null) {
+				for (int i = 0, n = tables.length(); i < n; i++) {
+					grown.lazySet(i, tables.get(i));
 				}
-				ShadowFullDFA created = new ShadowFullDFA(dfa, epoch);
-				grown.lazySet(decision, created);
-				atn.shadowFullDfas = grown;
-				return created;
 			}
 			ShadowFullDFA created = new ShadowFullDFA(dfa, epoch);
-			tables.set(decision, created);
+			grown.lazySet(decision, created);
+			atn.shadowFullDfas = grown;
 			return created;
 		}
+	}
+
+	/**
+	 * Zero-allocation, lock-free warm shadow full-context prediction attempted
+	 * before {@link TokenStream#mark()} and {@link ThreadScratchPool} checkout
+	 * on {@link CommonTokenStream} inputs.
+	 */
+	static int tryWarmPredict(@NotNull ParserATNSimulator sim,
+							  @NotNull DFA dfa,
+							  @NotNull TokenStream input,
+							  int startIndex,
+							  @NotNull ParserRuleContext outerContext,
+							  boolean precedence)
+	{
+		if (sim.enable_global_context_dfa || !sim.isBaseSimulator
+			|| ParserATNSimulator.debug || ParserATNSimulator.dfa_debug || sim.snapshotStartState()
+			|| input.getClass() != CommonTokenStream.class
+			|| sim.reportAmbiguities || sim.getPredictionMode() == PredictionMode.LL_EXACT_AMBIG_DETECTION
+			|| ReachComputation.needsContextSensitivityReport(sim)) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		int decision = dfa.decision;
+		if (decision < 0 || startIndex < 0) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		AtomicReferenceArray<ShadowFullDFA> tables = sim.atn.shadowFullDfas;
+		if (tables == null || decision >= tables.length()) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		ShadowFullDFA shadow = tables.get(decision);
+		if (shadow == null || shadow.clearEpoch != dfa.getClearEpoch()) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		int prec = NON_PRECEDENCE;
+		if (precedence) {
+			if (sim.parser == null) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			prec = sim.parser.getPrecedence();
+			if (prec < 0) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+		}
+		return walkWarm(sim, shadow, input, startIndex, outerContext, prec);
 	}
 
 	/**

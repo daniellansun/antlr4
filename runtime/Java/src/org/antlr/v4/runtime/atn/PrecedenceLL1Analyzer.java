@@ -122,7 +122,10 @@ final class PrecedenceLL1Analyzer {
 														int stride,
 														@Nullable byte[] ll1Template)
 	{
-		int[] maxPrecByRule = computeMaxPrecedenceByRule(nRules);
+		int[] maxPrecByRule = new int[nRules];
+		long[] precMaskByRule = new long[nRules];
+		boolean[] highPrecByRule = new boolean[nRules];
+		collectRulePrecedenceInfo(nRules, maxPrecByRule, precMaskByRule, highPrecByRule);
 		ATN.PrecedenceTable[] tables = null;
 		int totalBytes = 0;
 
@@ -150,11 +153,13 @@ final class PrecedenceLL1Analyzer {
 			if (tableBytesL <= 0L || totalBytes + tableBytesL > MAX_TOTAL_STATIC_PRECEDENCE_BYTES) {
 				continue;
 			}
+			final long precMask = precMaskByRule[ruleIdx];
+			final boolean hasHighPrec = highPrecByRule[ruleIdx];
 			final boolean isStarPrec = (ds instanceof StarLoopEntryState)
 				&& ((StarLoopEntryState) ds).precedenceRuleDecision;
 			ATN.PrecedenceTable pt;
 			if (isStarPrec) {
-				pt = buildStarLoopPrecedenceTable(ds, ruleStops[ruleIdx], ruleIdx, rows, stride);
+				pt = buildStarLoopPrecedenceTable(ds, ruleStops[ruleIdx], ruleIdx, rows, stride, maxPrec, precMask, hasHighPrec);
 			}
 			else {
 				int nAlts = ds.getNumberOfTransitions();
@@ -165,7 +170,7 @@ final class PrecedenceLL1Analyzer {
 					uBuf = new long[nAlts][words];
 					uCustomPred = new long[nAlts][words];
 				}
-				pt = buildPurePrecedenceBlockTable(ds, ruleIdx, nAlts, rows, stride);
+				pt = buildPurePrecedenceBlockTable(ds, ruleIdx, nAlts, rows, stride, maxPrec, precMask, hasHighPrec);
 			}
 			if (pt != null) {
 				if (tables == null) {
@@ -181,12 +186,26 @@ final class PrecedenceLL1Analyzer {
 		return tables;
 	}
 
+	private static boolean rowRepeatsPrevious(int p, int maxPrec, long precMask, boolean hasHighPrec) {
+		if (p <= 0) {
+			return false;
+		}
+		int prev = p - 1;
+		if (prev > maxPrec) {
+			return true;
+		}
+		return prev < 64 && !hasHighPrec && ((precMask >>> prev) & 1L) == 0L;
+	}
+
 	@Nullable
 	private ATN.PrecedenceTable buildStarLoopPrecedenceTable(@NotNull DecisionState ds,
 															 @Nullable RuleStopState ruleStop,
 															 int ruleIdx,
 															 int rows,
-															 int stride)
+															 int stride,
+															 int maxPrec,
+															 long precMask,
+															 boolean hasHighPrec)
 	{
 		if (ds.getNumberOfTransitions() != 2) {
 			return null;
@@ -211,6 +230,11 @@ final class PrecedenceLL1Analyzer {
 		byte[] data = new byte[rows * stride];
 		boolean anySeeded = false;
 		for (int p = 0; p < rows; p++) {
+			int rowBase = p * stride;
+			if (rowRepeatsPrevious(p, maxPrec, precMask, hasHighPrec)) {
+				System.arraycopy(data, rowBase - stride, data, rowBase, stride);
+				continue;
+			}
 			Arrays.fill(u0, 0L);
 			Arrays.fill(s0, 0L);
 			// When enterTarget can cross an ActionTransition, ALL(*) sets continueCollecting = false
@@ -225,7 +249,6 @@ final class PrecedenceLL1Analyzer {
 				collectBlockedOver(enterTarget, p, ruleIdx, u0Blocked);
 			}
 
-			int rowBase = p * stride;
 			for (int w = 0; w < words; w++) {
 				long exitDecided = enhanced
 					? ((~u0[w]) & (s1[w] | ~u1[w]))
@@ -252,13 +275,16 @@ final class PrecedenceLL1Analyzer {
 															  int ruleIdx,
 															  int nAlts,
 															  int rows,
-															  int stride)
+															  int stride,
+															  int maxPrec,
+															  long precMask,
+															  boolean hasHighPrec)
 	{
 		if (hasActionOnEpsilonPath(ds) || !collectPurePrecOverAndUnique(ds, ruleIdx, nAlts)) {
 			return null;
 		}
 		byte[] data = new byte[rows * stride];
-		boolean anySeeded = seedPurePrecAlts(ds, ruleIdx, nAlts, rows, stride, data);
+		boolean anySeeded = seedPurePrecAlts(ds, ruleIdx, nAlts, rows, stride, maxPrec, precMask, hasHighPrec, data);
 		return anySeeded ? new ATN.PrecedenceTable(data, stride, rows, true) : null;
 	}
 
@@ -333,42 +359,94 @@ final class PrecedenceLL1Analyzer {
 									 int nAlts,
 									 int rows,
 									 int stride,
+									 int maxPrec,
+									 long precMask,
+									 boolean hasHighPrec,
 									 byte[] data)
 	{
 		boolean anySeeded = false;
-		for (int p = 0; p < rows; p++) {
-			int rowBase = p * stride;
-			for (int a = 0; a < nAlts; a++) {
-				Transition tr = ds.transition(a);
+		boolean hasComplexAlt = false;
+		boolean[] complexPrecAlt = null;
+		for (int a = 0; a < nAlts; a++) {
+			Transition tr = ds.transition(a);
+			byte altVal = (byte) (a + 1);
+			if (!tr.isEpsilon()) {
 				Arrays.fill(sAlt, 0L);
-				if (tr.isEpsilon()) {
-					if (tr instanceof PrecedencePredicateTransition) {
-						if (((PrecedencePredicateTransition) tr).precedence >= p && tr.target != null) {
-							parent.walkFresh(tr.target, false, StaticLL1Analyzer.DEPTH_ZERO,
-								firstUnder, nullUnder, followUnder[ruleIdx], sAlt, p);
+				parent.addTransitionTokens(tr, sAlt, 0);
+				if (stampDecidedAcrossRows(data, stride, rows, a, altVal)) {
+					anySeeded = true;
+				}
+			}
+			else if (tr instanceof PrecedencePredicateTransition) {
+				PrecedencePredicateTransition ppt = (PrecedencePredicateTransition) tr;
+				if (ppt.target == null) {
+					continue;
+				}
+				if (!reachesDepthZeroPrecedence(ppt.target)) {
+					int activeRows = ppt.precedence >= rows ? rows : Math.max(0, ppt.precedence + 1);
+					if (activeRows > 0) {
+						Arrays.fill(sAlt, 0L);
+						parent.walkFresh(ppt.target, false, StaticLL1Analyzer.DEPTH_ZERO,
+							firstUnder, nullUnder, followUnder[ruleIdx], sAlt, 0);
+						if (stampDecidedAcrossRows(data, stride, activeRows, a, altVal)) {
+							anySeeded = true;
 						}
-					}
-					else if (tr instanceof AbstractPredicateTransition) {
-						continue;
-					}
-					else if (tr instanceof RuleTransition) {
-						RuleTransition rt = (RuleTransition) tr;
-						int callee = rt.ruleIndex;
-						if (callee >= 0 && callee < nRules) {
-							parent.orInto(sAlt, firstUnder[callee]);
-							if (nullUnder[callee] && rt.followState != null) {
-								parent.walkFresh(rt.followState, false, StaticLL1Analyzer.DEPTH_ZERO,
-									firstUnder, nullUnder, followUnder[ruleIdx], sAlt, p);
-							}
-						}
-					}
-					else if (tr.target != null) {
-						parent.walkFresh(tr.target, false, StaticLL1Analyzer.DEPTH_ZERO,
-							firstUnder, nullUnder, followUnder[ruleIdx], sAlt, p);
 					}
 				}
 				else {
-					parent.addTransitionTokens(tr, sAlt, 0);
+					if (complexPrecAlt == null) {
+						complexPrecAlt = new boolean[nAlts];
+					}
+					complexPrecAlt[a] = true;
+					hasComplexAlt = true;
+				}
+			}
+			else if (!(tr instanceof AbstractPredicateTransition)) {
+				hasComplexAlt = true;
+			}
+		}
+		if (!hasComplexAlt) {
+			return anySeeded;
+		}
+		for (int p = 0; p < rows; p++) {
+			int rowBase = p * stride;
+			if (rowRepeatsPrevious(p, maxPrec, precMask, hasHighPrec)) {
+				System.arraycopy(data, rowBase - stride, data, rowBase, stride);
+				continue;
+			}
+			for (int a = 0; a < nAlts; a++) {
+				Transition tr = ds.transition(a);
+				if (!tr.isEpsilon() || tr instanceof AbstractPredicateTransition) {
+					if (complexPrecAlt == null || !complexPrecAlt[a]) {
+						continue;
+					}
+					PrecedencePredicateTransition ppt = (PrecedencePredicateTransition) tr;
+					if (ppt.precedence < p) {
+						continue;
+					}
+					Arrays.fill(sAlt, 0L);
+					parent.walkFresh(ppt.target, false, StaticLL1Analyzer.DEPTH_ZERO,
+						firstUnder, nullUnder, followUnder[ruleIdx], sAlt, p);
+				}
+				else if (tr instanceof RuleTransition) {
+					RuleTransition rt = (RuleTransition) tr;
+					Arrays.fill(sAlt, 0L);
+					int callee = rt.ruleIndex;
+					if (callee >= 0 && callee < nRules) {
+						parent.orInto(sAlt, firstUnder[callee]);
+						if (nullUnder[callee] && rt.followState != null) {
+							parent.walkFresh(rt.followState, false, StaticLL1Analyzer.DEPTH_ZERO,
+								firstUnder, nullUnder, followUnder[ruleIdx], sAlt, p);
+						}
+					}
+				}
+				else if (tr.target != null) {
+					Arrays.fill(sAlt, 0L);
+					parent.walkFresh(tr.target, false, StaticLL1Analyzer.DEPTH_ZERO,
+						firstUnder, nullUnder, followUnder[ruleIdx], sAlt, p);
+				}
+				else {
+					continue;
 				}
 				byte altVal = (byte) (a + 1);
 				for (int w = 0; w < words; w++) {
@@ -380,6 +458,25 @@ final class PrecedenceLL1Analyzer {
 			}
 		}
 		return anySeeded;
+	}
+
+	private boolean stampDecidedAcrossRows(byte[] data, int stride, int activeRows, int altIdx, byte altVal) {
+		boolean wrote = false;
+		for (int w = 0; w < words; w++) {
+			long mask = unique[w] & uBuf[altIdx][w] & sAlt[w] & (~uCustomPred[altIdx][w]);
+			while (mask != 0L) {
+				int bit = Long.numberOfTrailingZeros(mask);
+				mask &= mask - 1L;
+				int tok = (w << 6) + bit;
+				if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
+					for (int p = 0; p < activeRows; p++) {
+						data[p * stride + tok] = altVal;
+					}
+					wrote = true;
+				}
+			}
+		}
+		return wrote;
 	}
 
 	private boolean writeDecidedWord(byte[] data, int rowBase, int wordIdx, long mask, byte altVal) {
@@ -636,7 +733,14 @@ final class PrecedenceLL1Analyzer {
 				if (t instanceof PrecedencePredicateTransition) {
 					return true;
 				}
-				if (t.isEpsilon() && !(t instanceof RuleTransition)) {
+				if (t instanceof RuleTransition) {
+					RuleTransition rt = (RuleTransition) t;
+					int callee = rt.ruleIndex;
+					if (callee >= 0 && callee < nRules && nullOver[callee]) {
+						sp = pushAux(rt.followState, curStamp, sp);
+					}
+				}
+				else if (t.isEpsilon()) {
 					sp = pushAux(t.target, curStamp, sp);
 				}
 			}
@@ -681,8 +785,11 @@ final class PrecedenceLL1Analyzer {
 		return false;
 	}
 
-	private int[] computeMaxPrecedenceByRule(int ruleCount) {
-		int[] maxPrecByRule = new int[ruleCount];
+	private void collectRulePrecedenceInfo(int ruleCount,
+										   int[] maxPrecByRule,
+										   long[] precMaskByRule,
+										   boolean[] highPrecByRule)
+	{
 		Arrays.fill(maxPrecByRule, -1);
 		for (int i = 0, n = states.length; i < n; i++) {
 			ATNState st = states[i];
@@ -694,6 +801,7 @@ final class PrecedenceLL1Analyzer {
 				continue;
 			}
 			int maxPrec = maxPrecByRule[r];
+			long mask = precMaskByRule[r];
 			for (int j = 0, nt = st.getNumberOfTransitions(); j < nt; j++) {
 				Transition t = st.transition(j);
 				if (t instanceof PrecedencePredicateTransition) {
@@ -701,11 +809,17 @@ final class PrecedenceLL1Analyzer {
 					if (prec > maxPrec) {
 						maxPrec = prec;
 					}
+					if (prec >= 0 && prec < 64) {
+						mask |= 1L << prec;
+					}
+					else if (prec >= 64) {
+						highPrecByRule[r] = true;
+					}
 				}
 			}
 			maxPrecByRule[r] = maxPrec;
+			precMaskByRule[r] = mask;
 		}
-		return maxPrecByRule;
 	}
 
 	private int initAuxWalk(@NotNull ATNState start) {

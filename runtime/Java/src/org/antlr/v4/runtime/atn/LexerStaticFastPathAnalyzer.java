@@ -17,6 +17,7 @@ import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -39,6 +40,68 @@ final class LexerStaticFastPathAnalyzer {
 	private static final int FOUND_SKIP = 1;
 	private static final int FOUND_HIDDEN = 2;
 
+	/**
+	 * Immutable per-mode snapshot of pure-ATN static start-state analysis
+	 * cached on {@link ATN#lexerModeStartSummaries} across {@link ATN#clearDFA()}
+	 * cycles. Keyed by structural epoch, mode start state, and start closure so
+	 * synthetic test closures never collide with authentic mode start states.
+	 */
+	static final class ModeStartSummary {
+		final int structuralEpoch;
+		final ATNState atnStartState;
+		final ATNConfigSet startConfigs;
+		final boolean startAcyclic;
+		final long startSelfLo;
+		final long startSelfHi;
+		final boolean startSelfSealed;
+		final long fastSkipPublishLo;
+		final boolean fastSkipCrSelfLoops;
+		final long fastHiddenPublishLo;
+		final int fastHiddenChannel;
+		final boolean fastHiddenCrSelfLoops;
+
+		ModeStartSummary(int structuralEpoch,
+						 @Nullable ATNState atnStartState,
+						 @NotNull ATNConfigSet startConfigs,
+						 boolean startAcyclic,
+						 @Nullable long[] startSelfMasks,
+						 boolean startSelfSealed,
+						 @NotNull long[] fastMasks)
+		{
+			this.structuralEpoch = structuralEpoch;
+			this.atnStartState = atnStartState;
+			this.startConfigs = startConfigs;
+			this.startAcyclic = startAcyclic;
+			this.startSelfLo = startSelfMasks != null ? startSelfMasks[0] : 0L;
+			this.startSelfHi = startSelfMasks != null ? startSelfMasks[1] : 0L;
+			this.startSelfSealed = startSelfSealed;
+			this.fastSkipPublishLo = fastMasks[0];
+			this.fastSkipCrSelfLoops = fastMasks[1] != 0L;
+			this.fastHiddenPublishLo = fastMasks[2];
+			this.fastHiddenChannel = (int) fastMasks[3];
+			this.fastHiddenCrSelfLoops = fastMasks[4] != 0L;
+		}
+
+		boolean matches(int epoch, @Nullable ATNState startState, @NotNull ATNConfigSet configs) {
+			return structuralEpoch == epoch && atnStartState == startState && startConfigs.equals(configs);
+		}
+
+		void applyTo(@NotNull DFA dfa, @NotNull DFAState ds0) {
+			if (startAcyclic) {
+				ds0.markStaticAcyclic();
+			}
+			else if ((startSelfLo | startSelfHi) != 0L || startSelfSealed) {
+				ds0.initStaticAsciiSelfLoop(startSelfLo, startSelfHi, startSelfSealed);
+			}
+			if (fastSkipPublishLo != 0L) {
+				dfa.initStaticFastSkipLo(fastSkipPublishLo, fastSkipCrSelfLoops);
+			}
+			if (fastHiddenPublishLo != 0L && fastHiddenChannel >= 0) {
+				dfa.initStaticFastHiddenLo(fastHiddenPublishLo, fastHiddenChannel, fastHiddenCrSelfLoops);
+			}
+		}
+	}
+
 	private LexerStaticFastPathAnalyzer() {
 	}
 
@@ -60,18 +123,66 @@ final class LexerStaticFastPathAnalyzer {
 	 * Analyzes a non-predicated lexer mode start state ({@link DFA#s0}) prior
 	 * to publication, installing static ASCII self-loop metadata and discovering
 	 * sealed {@code -> skip} / {@code -> channel(c)} leading whitespace masks.
+	 * Reuses the immutable per-mode {@link ATN#lexerModeStartSummaries} snapshot
+	 * in O(1) across {@link ATN#clearDFA()} cycles.
 	 */
 	static void analyzeStaticStartState(@NotNull LexerATNSimulator sim,
 										@NotNull DFA dfa,
 										@NotNull DFAState ds0)
 	{
-		analyzeState(sim, ds0);
-		computeStaticFastSkipAndHidden(sim, dfa, ds0);
+		final ATN atn = sim.atn;
+		final int mode = sim.mode;
+		final int epoch = atn.structuralEpoch();
+		ModeStartSummary[] cache = atn.lexerModeStartSummaries;
+		if (cache != null && mode >= 0 && mode < cache.length) {
+			ModeStartSummary cached = cache[mode];
+			if (cached != null && cached.matches(epoch, dfa.atnStartState, ds0.configs)) {
+				cached.applyTo(dfa, ds0);
+				return;
+			}
+		}
+		long[] startSelfMasks = null;
+		if (ds0.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
+			ds0.markStaticAcyclic();
+		}
+		else {
+			startSelfMasks = computeStaticAsciiSelfLoop(sim, ds0, false, true);
+		}
+		long[] fastMasks = new long[] { 0L, 0L, 0L, -1L, 0L };
+		computeStaticFastSkipAndHidden(sim, dfa, ds0, fastMasks);
+		if (mode >= 0 && mode < atn.modeToStartState.size() && !ds0.configs.isEmpty()) {
+			publishModeStartSummary(atn, mode, new ModeStartSummary(
+				epoch, dfa.atnStartState, ds0.configs,
+				ds0.isStaticAcyclic(), startSelfMasks, ds0.isAsciiSelfComplete(), fastMasks));
+		}
+	}
+
+	private static void publishModeStartSummary(@NotNull ATN atn, int mode, @NotNull ModeStartSummary summary) {
+		synchronized (atn.modeToPredEdgesLock) {
+			if (atn.structuralEpoch() != summary.structuralEpoch) {
+				return;
+			}
+			int count = Math.max(atn.modeToStartState.size(), mode + 1);
+			ModeStartSummary[] existing = atn.lexerModeStartSummaries;
+			ModeStartSummary[] updated = existing != null
+				? Arrays.copyOf(existing, count)
+				: new ModeStartSummary[count];
+			updated[mode] = summary;
+			atn.lexerModeStartSummaries = updated;
+		}
 	}
 
 	static void computeStaticFastSkipAndHidden(@NotNull LexerATNSimulator sim,
 											   @NotNull DFA dfa,
 											   @NotNull DFAState ds0)
+	{
+		computeStaticFastSkipAndHidden(sim, dfa, ds0, null);
+	}
+
+	private static void computeStaticFastSkipAndHidden(@NotNull LexerATNSimulator sim,
+													   @NotNull DFA dfa,
+													   @NotNull DFAState ds0,
+													   @Nullable long[] publishedOut)
 	{
 		final ATNConfigSet src = ds0.configs;
 		if (ds0.isAcceptState() || !isPredicateAndOffsetFree(src)) {
@@ -86,7 +197,7 @@ final class LexerStaticFastPathAnalyzer {
 			if (((coveredChars >>> ch) & 1L) != 0L) {
 				continue;
 			}
-			long published = probeFastSkipOrHiddenChar(sim, dfa, src, reach, verify, ch, foundMask);
+			long published = probeFastSkipOrHiddenChar(sim, dfa, src, reach, verify, ch, foundMask, publishedOut);
 			if (published != 0L) {
 				coveredChars |= published;
 				foundMask |= (published < 0L ? FOUND_HIDDEN : FOUND_SKIP);
@@ -107,7 +218,8 @@ final class LexerStaticFastPathAnalyzer {
 												  @NotNull OrderedATNConfigSet reach,
 												  @NotNull OrderedATNConfigSet verify,
 												  int ch,
-												  int foundMask)
+												  int foundMask,
+												  @Nullable long[] publishedOut)
 	{
 		reach.clear();
 		if (!computeStaticReachNoPred(sim, src, ch, reach) || reach.isEmpty()) {
@@ -131,7 +243,8 @@ final class LexerStaticFastPathAnalyzer {
 		if (!isSkip && tokenType == Token.EOF) {
 			return 0L;
 		}
-		long publishedMask = tryPublishFastSkipOrHidden(sim, dfa, src, reach, verify, ch, tokenType, exec, isSkip, singleCh);
+		long publishedMask = tryPublishFastSkipOrHidden(
+			sim, dfa, src, reach, verify, ch, tokenType, exec, isSkip, singleCh, publishedOut);
 		if (publishedMask == 0L) {
 			return 0L;
 		}
@@ -147,7 +260,8 @@ final class LexerStaticFastPathAnalyzer {
 												   int tokenType,
 												   @NotNull LexerActionExecutor exec,
 												   boolean isSkip,
-												   int singleCh)
+												   int singleCh,
+												   @Nullable long[] publishedOut)
 	{
 		DFAState probe = new DFAState(dfa, reach);
 		probe.setAcceptState(new AcceptStateInfo(tokenType, exec));
@@ -174,9 +288,18 @@ final class LexerStaticFastPathAnalyzer {
 		long publishLo = crLfSealed ? updatedMask : (updatedMask | (1L << '\r'));
 		if (isSkip) {
 			dfa.initStaticFastSkipLo(publishLo, crSelfLoops);
+			if (publishedOut != null) {
+				publishedOut[0] = publishLo;
+				publishedOut[1] = crSelfLoops ? 1L : 0L;
+			}
 		}
 		else {
 			dfa.initStaticFastHiddenLo(publishLo, singleCh, crSelfLoops);
+			if (publishedOut != null) {
+				publishedOut[2] = publishLo;
+				publishedOut[3] = singleCh;
+				publishedOut[4] = crSelfLoops ? 1L : 0L;
+			}
 		}
 		return updatedMask;
 	}

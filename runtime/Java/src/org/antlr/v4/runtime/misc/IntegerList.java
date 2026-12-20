@@ -159,19 +159,27 @@ public class IntegerList {
 
 	/**
 	 * Package-private O(1) stack pop for {@link IntegerStack#pop()} without
-	 * invoking {@link System#arraycopy} ({@code 43 B}, well within HotSpot C2's
-	 * {@code FreqInlineSize}).
+	 * invoking {@link System#arraycopy} ({@code 41 B <= 325 B FreqInlineSize},
+	 * single branch for {@code _size >= 2} such as
+	 * {@code Parser._precedenceStack}).
 	 */
 	final int removeLast() {
 		int next = _size - 1;
+		if (next > 0) {
+			int value = _top;
+			_size = next;
+			_top = _data[next - 1];
+			return value;
+		}
+		return removeLastBoundary(next);
+	}
+
+	private int removeLastBoundary(int next) {
 		if (next < 0) {
 			throw outOfBounds();
 		}
 		int value = _top;
-		_size = next;
-		if (next > 0) {
-			_top = _data[next - 1];
-		}
+		_size = 0;
 		return value;
 	}
 

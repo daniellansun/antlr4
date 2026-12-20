@@ -193,6 +193,18 @@ final class ParserErrorDispatchSupport {
 		parser.fastErrorHandler = handler.getClass() == DefaultErrorStrategy.class
 			? (DefaultErrorStrategy) handler
 			: Parser.NO_FAST_DES;
+		parser.fastDirectPrecHandler = (!parser.errorSyncEnabled
+			|| handler.getClass() == DefaultErrorStrategy.class)
+			? handler : Parser.HANDLER_SLOW_SENTINEL;
+	}
+
+	static boolean tryFastSync(@NotNull Parser parser, int decState) {
+		parser.ensureErrorHandlerSynced();
+		if (!parser.errorSyncEnabled) {
+			return true;
+		}
+		DefaultErrorStrategy des = parser.fastErrorHandler;
+		return des == parser._errHandler && des.tryFastSync(parser, decState);
 	}
 
 	static boolean syncChoiceMiss(@NotNull Parser parser) {

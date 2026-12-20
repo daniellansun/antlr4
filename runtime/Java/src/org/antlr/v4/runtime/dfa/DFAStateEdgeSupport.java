@@ -25,7 +25,44 @@ import java.util.TreeMap;
  */
 final class DFAStateEdgeSupport {
 
+	private static final long SPACE_TAB_MASK = (1L << ' ') | (1L << '\t');
+	private static final long ABOVE_SPACE_LOW_ASCII_MASK = ~0x1FFFFFFFFL;
+
 	private DFAStateEdgeSupport() {
+	}
+
+	static void syncStartMaskFlags(@NotNull DFAState state, long maskLo, boolean crFree, int clearMask,
+								   int spaceTabFlag, int anyFlag, int aboveSpaceFlag) {
+		synchronized (state) {
+			int flags = (state.staticLexerStartFlags & 0xFF) & ~clearMask;
+			if (crFree && maskLo == SPACE_TAB_MASK) {
+				flags |= spaceTabFlag;
+			}
+			else if (maskLo != 0L) {
+				flags |= anyFlag;
+				if ((maskLo & ABOVE_SPACE_LOW_ASCII_MASK) != 0L) {
+					flags |= aboveSpaceFlag;
+				}
+			}
+			if ((flags & DFAState.MASK_LEADING_ABOVE_SPACE) != 0) {
+				flags |= DFAState.FLAG_LEADING_ABOVE_SPACE;
+			}
+			else {
+				flags &= ~DFAState.FLAG_LEADING_ABOVE_SPACE;
+			}
+			state.staticLexerStartFlags = (byte) flags;
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	static DFAState lookupEdge(@NotNull AbstractEdgeMap<DFAState> map, int symbol) {
+		if (map instanceof SingletonEdgeMap) {
+			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
+		}
+		if (map instanceof HashEdgeMap) {
+			return ((HashEdgeMap<DFAState>) map).get(symbol);
+		}
+		return map.get(symbol);
 	}
 
 	/**
@@ -231,6 +268,52 @@ final class DFAStateEdgeSupport {
 			return idx >= 0 && idx < fastEdges.length && fastEdges[idx] == target;
 		}
 		return true;
+	}
+
+	static boolean setAsciiTargetLocked(@NotNull DFAState state,
+										int symbol,
+										@Nullable DFAState target,
+										@NotNull DFAState[] emptyAsciiSentinel)
+	{
+		DFAState[] prev = state.asciiEdges;
+		DFAState.AsciiSelfLoopSnapshot snap = state.asciiSelfSnapshot;
+		if (target != null && prev[symbol] == target
+				&& isAsciiSelfSnapshotConsistent(state, snap, symbol, target)) {
+			return false;
+		}
+		DFAState.AsciiSelfLoopSnapshot pending = computeUpdatedAsciiSelfSnapshot(state, snap, symbol, target);
+		boolean changed = prev[symbol] != target;
+		if (changed) {
+			state.asciiEdges = updateAsciiEdgesArray(prev, emptyAsciiSentinel, symbol, target);
+		}
+		if (pending != null) {
+			state.asciiSelfSnapshot = pending;
+		}
+		return changed;
+	}
+
+	static void setNonAsciiTargetLocked(@NotNull DFAState state,
+										@NotNull AbstractEdgeMap<DFAState> cur,
+										int symbol,
+										@Nullable DFAState target,
+										@NotNull DFAState[] emptyFastSentinel)
+	{
+		if (target != null && cur.get(symbol) == target
+				&& isNonAsciiEdgeCacheConsistent(cur, state.directValues, state.fastEdges, symbol, target)) {
+			return;
+		}
+		AbstractEdgeMap<DFAState> next = putNonAsciiEdge(cur, symbol, target);
+		DFAState[] nextFast = computeNextFastEdges(next, state.fastEdges, emptyFastSentinel, symbol, target);
+		if (state.fastEdges != nextFast) {
+			state.fastEdges = nextFast;
+		}
+		DFAState[] nextDirect = directDfaTableOf(next);
+		if (state.directValues != nextDirect) {
+			state.directValues = nextDirect;
+		}
+		if (next != cur) {
+			state.edges = next;
+		}
 	}
 
 	@NotNull

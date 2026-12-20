@@ -737,12 +737,20 @@ public class DFA {
 		}
 
 		if (fullContext) {
+			DFAState full = s0full.get();
+			if (startState != null && full.getTarget(precedence) == startState) {
+				return;
+			}
 			synchronized (s0full) {
 				// s0full.get() is never null for a precedence DFA
 				s0full.get().setTarget(precedence, startState);
 			}
 		}
 		else {
+			DFAState local = s0.get();
+			if (startState != null && local.getTarget(precedence) == startState) {
+				return;
+			}
 			synchronized (s0) {
 				// s0.get() is never null for a precedence DFA
 				s0.get().setTarget(precedence, startState);
@@ -816,11 +824,16 @@ public class DFA {
 	}
 
 	public DFAState addState(DFAState state) {
-		long skip = fastSkipLo;
-		boolean skipCrFree = (fastSkipFlags & FLAG_CR_FREE) != 0;
-		long hidden = fastHiddenLo;
-		boolean hiddenCrFree = (fastHiddenFlags & FLAG_CR_FREE) != 0;
-		if (state.isStaticLexerStart()) {
+		final boolean syncLexerStart = flatState != null && state.isStaticLexerStart();
+		long skip = 0L;
+		boolean skipCrFree = false;
+		long hidden = 0L;
+		boolean hiddenCrFree = false;
+		if (syncLexerStart) {
+			skip = fastSkipLo;
+			skipCrFree = (fastSkipFlags & FLAG_CR_FREE) != 0;
+			hidden = fastHiddenLo;
+			hiddenCrFree = (fastHiddenFlags & FLAG_CR_FREE) != 0;
 			if (skip != 0L) {
 				state.syncFastSkipFlags(skip, skipCrFree);
 			}
@@ -831,7 +844,7 @@ public class DFA {
 		state.stateNumber = nextStateNumber.getAndIncrement();
 		DFAState existing = states.putIfAbsent(state, state);
 		if (existing != null) {
-			if (state.isStaticLexerStart()) {
+			if (syncLexerStart) {
 				existing.markStaticLexerStart();
 				if (skip != 0L) {
 					existing.syncFastSkipFlags(skip, skipCrFree);

@@ -67,8 +67,10 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	static final int COMPACT_CHANNEL_SHIFT = 24;
 	static final int COMPACT_LINE_SHIFT = 10;
 
+	private static final Token[] EMPTY_CHUNK = new Token[0];
+
 	Token[][] chunks;
-	Token[] curChunk;
+	Token[] curChunk = EMPTY_CHUNK;
 	int curChunkIndex;
 	int curOffset = CHUNK_SIZE;
 	int size;
@@ -109,7 +111,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	void appendFast(Token t) {
 		int off = curOffset;
 		Token[] chunk = curChunk;
-		if (off < CHUNK_SIZE && chunk != null) {
+		if (off < chunk.length) {
 			chunk[off] = t;
 			curOffset = off + 1;
 			size++;
@@ -249,7 +251,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		if (off == CHUNK_SIZE) {
 			int nextIdx = (size == 0) ? 0 : curChunkIndex + 1;
 			curChunkIndex = nextIdx;
-			curChunk = null;
+			curChunk = EMPTY_CHUNK;
 			curDeltaChunk = null;
 			curOffset = 0;
 			setChunkPackedBase(nextIdx, pIdx);
@@ -257,7 +259,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			curChunkIdentityPacked = true;
 		}
 		else if (off == 0) {
-			curChunk = null;
+			curChunk = EMPTY_CHUNK;
 			curDeltaChunk = null;
 			setChunkPackedBase(curChunkIndex, pIdx);
 			curChunkPackedBase = pIdx;
@@ -312,7 +314,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		if (off == CHUNK_SIZE) {
 			int nextIdx = (size == 0) ? 0 : curChunkIndex + 1;
 			curChunkIndex = nextIdx;
-			curChunk = null;
+			curChunk = EMPTY_CHUNK;
 			curDeltaChunk = null;
 			off = 0;
 			setChunkPackedBase(nextIdx, pIdx);
@@ -320,7 +322,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			curChunkIdentityPacked = true;
 		}
 		else if (off == 0) {
-			curChunk = null;
+			curChunk = EMPTY_CHUNK;
 			curDeltaChunk = null;
 			setChunkPackedBase(curChunkIndex, pIdx);
 			curChunkPackedBase = pIdx;
@@ -574,7 +576,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			: TokenListSupport.unpackWideToken(packedSource, mA, pageB[pOff], index);
 		Token[] tc = ensureTokenChunk(c);
 		tc[off] = ct;
-		if (c == curChunkIndex && curChunk == null && !curChunkIdentityPacked) {
+		if (c == curChunkIndex && curChunk == EMPTY_CHUNK && !curChunkIdentityPacked) {
 			curChunk = tc;
 		}
 		return ct;
@@ -833,7 +835,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		if (packedMode) {
 			resetPackedState(true);
 			chunks = null;
-			curChunk = null;
+			curChunk = EMPTY_CHUNK;
 			curChunkIndex = 0;
 			curOffset = CHUNK_SIZE;
 			size = 0;
@@ -845,7 +847,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		}
 		if (chunks.length > INITIAL_CHUNK_DIR) {
 			chunks = null;
-			curChunk = null;
+			curChunk = EMPTY_CHUNK;
 			curChunkIndex = 0;
 			curOffset = CHUNK_SIZE;
 			size = 0;

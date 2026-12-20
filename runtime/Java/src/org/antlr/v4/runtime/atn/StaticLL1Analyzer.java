@@ -146,9 +146,6 @@ final class StaticLL1Analyzer {
 		computeFollow(ruleStops, true, firstOver, nullOver, followOver);
 		computeFollow(ruleStops, false, firstUnder, nullUnder, followUnder);
 
-		// Per-state intra-rule next-token matrix (zero-volatile sync & recovery).
-		final long[] stateNextBits = computeStateNextBits(nStates, firstOver, nullOver);
-
 		// Bi-directional LL(1) dense template (1..253 unique alt, 0xFE precedence route, 0xFF proven reject).
 		final int stride = maxTok + 1;
 		final long needL = nDecs > 0 ? (long) nDecs * (long) stride : 0L;
@@ -163,7 +160,7 @@ final class StaticLL1Analyzer {
 		}
 
 		// Static precedence-LL(1) seed templates for left-recursive expression loops and inner precedence blocks.
-		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE)
+		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE && hasAnyPrecedenceTransition(states))
 			? new PrecedenceLL1Analyzer(this, firstOver, nullOver, firstUnder, nullUnder,
 					followOver, followUnder, reachesPred, reachesAction)
 				.computeStaticPrecedenceTables(atn, ruleStops, nRules, nDecs, stride, ll1Template)
@@ -175,8 +172,32 @@ final class StaticLL1Analyzer {
 
 		return new ATNStaticSummary(
 			structuralEpoch, maxTok, eofBit, words, nStates, nRules, nullableCount,
-			stride, ll1Rows, stateNextBits, firstOver, followOver, nullOver,
+			stride, ll1Rows, states, firstOver, followOver, nullOver,
 			hasZeroTokenRuleCycle, ll1Template, precTemplates);
+	}
+
+	private static boolean hasAnyPrecedenceTransition(@NotNull ATNState[] states) {
+		for (int i = 0; i < states.length; i++) {
+			ATNState s = states[i];
+			if (s != null) {
+				for (int j = 0, nt = s.getNumberOfTransitions(); j < nt; j++) {
+					if (s.transition(j) instanceof PrecedencePredicateTransition) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	@NotNull
+	static long[] computeStateNextBits(@NotNull ATNState[] statesSnapshot,
+									   int maxTok,
+									   @NotNull long[][] firstOver,
+									   @NotNull boolean[] nullOver)
+	{
+		return new StaticLL1Analyzer(statesSnapshot, maxTok)
+			.computeStateNextBits(statesSnapshot.length, firstOver, nullOver);
 	}
 
 	private void runSeedOnly(ATN atn, RuleStartState[] ruleStarts, RuleStopState[] ruleStops, byte[] dense, int stride) {

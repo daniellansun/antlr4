@@ -50,11 +50,26 @@ final class ThreadScratchPool {
 	private static final int PROBE_LIMIT = 4;
 	private static final int MIN_VIRTUAL_POOL_SIZE = 16;
 	private static final int MAX_VIRTUAL_POOL_SIZE = 128;
+	/** 16 references (64 B under COOPS) per virtual-thread stripe to avoid cache-line false sharing. */
+	private static final int VIRTUAL_STRIPE_STRIDE = 16;
 
 	private static final int MAX_POOLED_SCRATCH_CAPACITY = ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY;
 	private static final int MAX_POOLED_CONTEXT_CACHE_CAPACITY = 16384;
 
-	private static final ThreadLocal<SoftReference<ThreadScratch>> THREAD_SCRATCH = new ThreadLocal<>();
+	/**
+	 * Per-platform-thread 1-element bootstrap {@code Object[]} slot holding
+	 * {@code SoftReference<ThreadScratch>} at index {@code 0}. Using a
+	 * bootstrap-loaded {@code Object[]} avoids retaining this runtime's
+	 * {@link ClassLoader} via {@code ThreadLocalMap.Entry.value} while keeping
+	 * checkout/release to one {@link ThreadLocal#get()} with zero
+	 * {@code ThreadLocal.set()} hash probes.
+	 */
+	private static final ThreadLocal<Object[]> THREAD_SCRATCH = new ThreadLocal<Object[]>() {
+		@Override
+		protected Object[] initialValue() {
+			return new Object[1];
+		}
+	};
 
 	@Nullable
 	private static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
@@ -98,16 +113,19 @@ final class ThreadScratchPool {
 
 	/** Lazy holder avoiding stripe-array allocation on JDK 8–20 and platform-thread-only JVMs. */
 	private static final class VirtualPoolHolder {
+		static final int LOGICAL_SLOTS = computeVirtualPoolSize(Runtime.getRuntime().availableProcessors());
 		static final AtomicReferenceArray<SoftReference<ThreadScratch>> SLOTS =
-			new AtomicReferenceArray<>(computeVirtualPoolSize(Runtime.getRuntime().availableProcessors()));
+			new AtomicReferenceArray<>(LOGICAL_SLOTS * VIRTUAL_STRIPE_STRIDE);
 	}
 
 	@NotNull
+	@SuppressWarnings("unchecked")
 	static ThreadScratch acquirePlatform() {
-		SoftReference<ThreadScratch> ref = THREAD_SCRATCH.get();
+		Object[] slot = THREAD_SCRATCH.get();
+		SoftReference<ThreadScratch> ref = (SoftReference<ThreadScratch>) slot[0];
 		ThreadScratch ts = ref != null ? ref.get() : null;
 		if (ts != null) {
-			THREAD_SCRATCH.set(null);
+			slot[0] = null;
 			return ts;
 		}
 		return new ThreadScratch();
@@ -115,24 +133,31 @@ final class ThreadScratchPool {
 
 	static void releasePlatform(@NotNull ThreadScratch ts) {
 		ts.clearAndTrim();
-		THREAD_SCRATCH.set(ts.selfRef);
+		THREAD_SCRATCH.get()[0] = ts.selfRef;
 	}
 
 	@NotNull
 	static ThreadScratch acquireVirtual() {
-		return acquireFromStripes(VirtualPoolHolder.SLOTS);
+		return acquireFromStripes(VirtualPoolHolder.SLOTS, VIRTUAL_STRIPE_STRIDE);
 	}
 
 	static void releaseVirtual(@NotNull ThreadScratch ts) {
-		releaseToStripes(VirtualPoolHolder.SLOTS, ts);
+		releaseToStripes(VirtualPoolHolder.SLOTS, ts, VIRTUAL_STRIPE_STRIDE);
 	}
 
 	@NotNull
 	static ThreadScratch acquireFromStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool) {
-		final int mask = pool.length() - 1;
+		return acquireFromStripes(pool, 1);
+	}
+
+	@NotNull
+	private static ThreadScratch acquireFromStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
+													int stride) {
+		final int logicalCount = pool.length() / stride;
+		final int mask = logicalCount - 1;
 		final int start = OpenTableBase.mix32(System.identityHashCode(Thread.currentThread())) & mask;
 		for (int i = 0; i < PROBE_LIMIT; i++) {
-			int slot = (start + i) & mask;
+			int slot = ((start + i) & mask) * stride;
 			SoftReference<ThreadScratch> ref = pool.get(slot);
 			if (ref == null) {
 				continue;
@@ -152,13 +177,20 @@ final class ThreadScratchPool {
 
 	static void releaseToStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
 								 @NotNull ThreadScratch ts) {
+		releaseToStripes(pool, ts, 1);
+	}
+
+	private static void releaseToStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
+										 @NotNull ThreadScratch ts,
+										 int stride) {
 		// clearAndTrim() strictly happens-before volatile CAS publication of selfRef.
 		ts.clearAndTrim();
-		final int mask = pool.length() - 1;
+		final int logicalCount = pool.length() / stride;
+		final int mask = logicalCount - 1;
 		final int start = OpenTableBase.mix32(System.identityHashCode(Thread.currentThread())) & mask;
 		final SoftReference<ThreadScratch> selfRef = ts.selfRef;
 		for (int i = 0; i < PROBE_LIMIT; i++) {
-			int slot = (start + i) & mask;
+			int slot = ((start + i) & mask) * stride;
 			SoftReference<ThreadScratch> existing = pool.get(slot);
 			if ((existing == null || existing.get() == null)
 				&& pool.compareAndSet(slot, existing, selfRef)) {

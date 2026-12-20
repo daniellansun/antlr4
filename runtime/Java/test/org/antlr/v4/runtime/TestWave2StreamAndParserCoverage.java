@@ -267,13 +267,13 @@ public class TestWave2StreamAndParserCoverage {
 		ParserRuleContext root = new ParserRuleContext();
 		p.enterRule(root, 0, 0);
 
-		// _matchStar consumes both 'a' tokens via _fastLT1
+		// _matchStar consumes both 'a' tokens via _input.LT(1)
 		p._matchStar(0, 0, 0, 1);
-		assertEquals(2, p._fastLA1());
+		assertEquals(2, p._input.LA(1));
 
 		// _matchOpt consumes 'b'
 		p._matchOpt(1, 1, 2);
-		assertEquals(Token.EOF, p._fastLA1());
+		assertEquals(Token.EOF, p._input.LA(1));
 
 		// Nested rule enter/exit hits tryFastExit fast path
 		ParserRuleContext child = new ParserRuleContext(root, 1);

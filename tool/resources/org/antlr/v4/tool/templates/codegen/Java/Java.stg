@@ -717,6 +717,15 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 <endif>
 	}
 	return _localctx;
+}<endif><if(currentRule.directPrecSwitch)>
+private int _precSwitch<currentRule.directPrecSwitch.outerDecision>(int _p, int _pstate) {
+	if (_canDirectPrecSwitch()) {
+		switch (_syncLa(_pstate)) {
+		<currentRule.directPrecSwitch.cases:{c | <c.tokenNames:{tn | case <tn>:}; separator=" "> return _p \<= <c.prec> ? <c.altNum> : 0;}; separator="\n">
+		default: return 0;
+		}
+	}
+	return _syncPredict(_pstate, <currentRule.directPrecSwitch.outerDecision>) == <currentRule.directPrecSwitch.continueAlt> ? -1 : 0;
 }<endif>
 >>
 
@@ -997,7 +1006,14 @@ case <i><if(!choice.ast.greedy)>+1<endif>:
 >>
 
 StarBlock(choice, alts, sync, iteration) ::= <<
-<if(choice.singleTokenMatch)>_matchStarPredict(<choice.stateNumber>, <choice.singleTokenMatch.stateNumber>, <choice.loopBackStateNumber>, <choice.decision>, <choice.continueAlt>, <choice.singleTokenMatch.name>);<else>_alt = _syncPredict(<choice.stateNumber>, <choice.decision>);
+<if(choice.singleTokenMatch)>_matchStarPredict(<choice.stateNumber>, <choice.singleTokenMatch.stateNumber>, <choice.loopBackStateNumber>, <choice.decision>, <choice.continueAlt>, <choice.singleTokenMatch.name>);<elseif(choice.directPrecSwitch)>for (int _pstate = <choice.stateNumber>; (_alt = _precSwitch<choice.decision>(_p, _pstate)) != 0; _pstate = <choice.loopBackStateNumber>) {
+	<if(iteration)><iteration>
+	<endif>switch (_alt > 0 ? _alt : _syncPredict(<choice.directPrecSwitch.innerStateNumber>, <choice.directPrecSwitch.innerDecision>)) {
+	<alts:{alt | case <i>:
+		<alt>
+		break;}; separator="\n">
+	}
+}<else>_alt = _syncPredict(<choice.stateNumber>, <choice.decision>);
 while (_alt==<choice.continueAlt>) {
 	<if(iteration)><iteration>
 	<endif><alts>

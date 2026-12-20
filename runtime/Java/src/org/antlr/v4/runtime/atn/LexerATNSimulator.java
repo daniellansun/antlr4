@@ -1033,10 +1033,10 @@ public class LexerATNSimulator extends ATNSimulator {
 
 	protected void addDFAEdge(@NotNull DFAState p, int t, @NotNull DFAState q) {
 		if (p != null) {
-			boolean ascii = (t & ~0x7F) == 0;
-			if (ascii && q != null && p.getLexerTarget(t) == q) return;
-			p.setTarget(t, q);
-			if (ascii && mode >= 0 && mode < atn.modeToDFA.length) atn.modeToDFA[mode].onLexerAsciiEdgeAdded();
+			if ((t & ~0x7F) == 0) {
+				if (p.setLexerAsciiTarget(t, q) && mode >= 0 && mode < atn.modeToDFA.length) atn.modeToDFA[mode].onLexerAsciiEdgeAdded();
+			}
+			else p.setTarget(t, q);
 		}
 	}
 

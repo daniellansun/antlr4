@@ -144,8 +144,6 @@ final class CodePointLexerRunner {
 
 	private static int handleNoViableAltFast(@NotNull Lexer recog,
 											 @NotNull CodePointCharStream input,
-											 @NotNull LexerATNSimulator interp,
-											 int mode,
 											 int startIndex,
 											 @NotNull DFAState s,
 											 int t,
@@ -155,7 +153,7 @@ final class CodePointLexerRunner {
 	{
 		input.position = pos;
 		try {
-			return interp.handleFastNoViableAlt(input, mode, startIndex, s, t, curLine, charPos);
+			return recog._interp.handleFastNoViableAlt(input, recog._mode, startIndex, s, t, curLine, charPos);
 		}
 		catch (LexerNoViableAltException e) {
 			return recog.handleNoViableAlt(e);
@@ -205,10 +203,6 @@ final class CodePointLexerRunner {
 			&& recog._text == null;
 	}
 
-	private static boolean isStringLineBreak(@NotNull String data, int limit, int nextIdx, int ch) {
-		return ch == '\n' || (ch == '\r' && (nextIdx >= limit || data.charAt(nextIdx) != '\n'));
-	}
-
 	private static boolean isBufferedLineBreak(@NotNull CodePointCharStream input, int limit, int nextIdx, int ch) {
 		return ch == '\n' || (ch == '\r' && (nextIdx >= limit || input.codePointAt(nextIdx) != '\n'));
 	}
@@ -255,35 +249,56 @@ final class CodePointLexerRunner {
 	}
 
 	/**
-	 * Flat leaf helper (&lt;= 325 B {@code FreqInlineSize}, no non-tiny sub-calls)
-	 * so HotSpot C2 on both JDK 8 and JDK 17 inlines the leading-skip check and
-	 * scan loop directly into {@link #execString}.
+	 * Outlined extended leading-skip / single-channel hidden pre-scanner for
+	 * BMP {@link String} streams, keeping {@link #execString} compact for
+	 * HotSpot C2 register allocation while executing the leading whitespace
+	 * loop flat with minimal nested helper depth.
 	 */
-	private static boolean skipLeadingSkipString(@NotNull Lexer recog,
-												 @NotNull CodePointCharStream input,
-												 @NotNull LexerATNSimulator interp,
-												 @NotNull String data,
-												 int pos,
-												 int t,
-												 int curLine,
-												 int lineStartPos)
+	private static boolean skipLeadingExtendedString(@NotNull Lexer recog,
+													 @NotNull CodePointCharStream input,
+													 @NotNull String data,
+													 @NotNull LexerATNSimulator interp,
+													 int keepChannel,
+													 @NotNull DFAState ds0,
+													 int pos,
+													 int t,
+													 int curLine,
+													 int lineStartPos)
 	{
-		if (!recog.isDefaultSkipEligible()) {
-			return false;
-		}
 		DFA dfa = interp.atn.modeToDFA[recog._mode];
-		long maskLo = dfa.getFastSkipLoWithLf();
-		if (dfa.hasFastSkipCrSelfLoops()) {
-			maskLo |= (1L << '\r');
+		if (ds0.hasFastSkipAny()) {
+			long skipLo = dfa.getFastSkipLoWithLf();
+			boolean crFree = dfa.isFastSkipCrFree();
+			if (!crFree && dfa.hasFastSkipCrSelfLoops()) {
+				skipLo |= (1L << '\r');
+			}
+			if (((skipLo >>> t) & 1L) != 0L && recog.isDefaultSkipEligible()) {
+				return scanLeadingStringRun(recog, input, data, pos, t, curLine, lineStartPos, skipLo, crFree);
+			}
 		}
-		if (((maskLo >>> t) & 1L) == 0L) {
-			return false;
+		if (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny())) {
+			long maskLo = resolveHiddenMask(recog, dfa, keepChannel, pos, t);
+			if (maskLo != 0L) {
+				return scanLeadingStringRun(recog, input, data, pos, t, curLine, lineStartPos, maskLo, dfa.isFastHiddenCrFree());
+			}
 		}
-		final boolean crFree = dfa.isFastSkipCrFree();
+		return false;
+	}
+
+	private static boolean scanLeadingStringRun(@NotNull Lexer recog,
+												@NotNull CodePointCharStream input,
+												@NotNull String data,
+												int pos,
+												int t,
+												int curLine,
+												int lineStartPos,
+												long maskLo,
+												boolean crFree)
+	{
 		final int limit = data.length();
 		int scanLine = curLine;
 		int scanLineStart = lineStartPos;
-		if (t < ' ' && isStringLineBreak(data, limit, pos + 1, t)) {
+		if (t == '\n' || (t == '\r' && (pos + 1 >= limit || data.charAt(pos + 1) != '\n'))) {
 			scanLine++;
 			scanLineStart = pos + 1;
 		}
@@ -291,10 +306,16 @@ final class CodePointLexerRunner {
 		while (p < limit) {
 			int c = data.charAt(p);
 			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
-				return c < 128 && (c != '\r' || crFree)
-					&& commitLeadingSkip(recog, input, p, scanLine, scanLineStart);
+				if (c < 128 && (c != '\r' || crFree)) {
+					input.position = p;
+					recog._tokenStartCharIndex = p;
+					recog._tokenStartLine = scanLine;
+					recog._tokenStartCharPositionInLine = p - scanLineStart;
+					return true;
+				}
+				return false;
 			}
-			if (c < ' ' && isStringLineBreak(data, limit, p + 1, c)) {
+			if (c == '\n' || (c == '\r' && (p + 1 >= limit || data.charAt(p + 1) != '\n'))) {
 				scanLine++;
 				scanLineStart = p + 1;
 			}
@@ -303,75 +324,35 @@ final class CodePointLexerRunner {
 		return false;
 	}
 
-	/**
-	 * Flat leaf helper (&lt;= 325 B {@code FreqInlineSize}) for single-channel
-	 * hidden whitespace/comment leading pre-scan when {@code keepChannel >= 0}
-	 * (off-channel discard mode), avoiding nested depth-2 sub-calls inside
-	 * {@link #execString}.
-	 */
-	private static boolean skipLeadingHiddenString(@NotNull Lexer recog,
-												   @NotNull CodePointCharStream input,
-												   @NotNull LexerATNSimulator interp,
-												   int keepChannel,
-												   @NotNull String data,
-												   int pos,
-												   int t,
-												   int curLine,
-												   int lineStartPos)
+	private static boolean trySkipInPlace(@NotNull Lexer recog,
+										  @NotNull DFAState ds0,
+										  @NotNull DFAState acceptState,
+										  int keepChannel,
+										  int startIndex,
+										  int acceptIndex,
+										  int limit,
+										  int acceptLine,
+										  int acceptCharPos)
 	{
-		DFA dfa = interp.atn.modeToDFA[recog._mode];
-		int hCh = dfa.getFastHiddenChannel();
-		if (hCh < 0 || hCh == keepChannel) {
-			return false;
+		if (acceptState.isSingleSkipAccept()) {
+			return recog.tryFastSkipAdvance(ds0, startIndex, acceptIndex, limit, acceptLine, acceptCharPos);
 		}
-		long maskLo = dfa.getFastHiddenLoWithLf();
-		if (dfa.hasFastHiddenCrSelfLoops()) {
-			maskLo |= (1L << '\r');
-		}
-		if (((maskLo >>> t) & 1L) == 0L
-				|| !recog.isFastHiddenChannelEligible()
-				|| !isCleanTokenStart(recog, pos)) {
-			return false;
-		}
-		final boolean crFree = dfa.isFastHiddenCrFree();
-		final int limit = data.length();
-		int scanLine = curLine;
-		int scanLineStart = lineStartPos;
-		if (t < ' ' && isStringLineBreak(data, limit, pos + 1, t)) {
-			scanLine++;
-			scanLineStart = pos + 1;
-		}
-		int p = pos + 1;
-		while (p < limit) {
-			int c = data.charAt(p);
-			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
-				return c < 128 && (c != '\r' || crFree)
-					&& commitLeadingSkip(recog, input, p, scanLine, scanLineStart);
-			}
-			if (c < ' ' && isStringLineBreak(data, limit, p + 1, c)) {
-				scanLine++;
-				scanLineStart = p + 1;
-			}
-			p++;
-		}
-		return false;
+		LexerActionExecutor exec = acceptState.getLexerActionExecutor();
+		return keepChannel >= 0 && exec != null && recog.tryFastHiddenSkipAdvance(
+			ds0, acceptState, exec, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos);
 	}
 
-	private static boolean hasExtendedLeadingSkip(@NotNull DFAState ds0, int keepChannel) {
-		return ds0.hasFastSkipAny()
-			|| (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny()));
-	}
-
-	private static int advanceLfSelfLoopString(@NotNull String data,
-											   int limit,
-											   int pos,
-											   long lo,
-											   long hi,
-											   @NotNull LexerATNSimulator interp,
-											   int mode,
-											   int startIndex,
-											   int curLine)
+	private static long advanceLfSelfLoopString(@NotNull String data,
+												int limit,
+												int pos,
+												@NotNull DFAState.AsciiSelfLoopSnapshot snap,
+												@NotNull LexerATNSimulator interp,
+												int mode,
+												int startIndex,
+												int curLine)
 	{
+		long lo = snap.lo;
+		long hi = snap.hi;
 		int lineStartPos;
 		int nextT;
 		do {
@@ -389,7 +370,7 @@ final class CodePointLexerRunner {
 			}
 		} while (nextT == '\n');
 		interp.syncFastState(mode, startIndex, curLine, pos - lineStartPos);
-		return pos;
+		return (((long) nextT) << 32) | (pos & 0xFFFFFFFFL);
 	}
 
 	private static int advanceLfSelfLoopBuffered(@NotNull CodePointCharStream input,
@@ -498,8 +479,8 @@ final class CodePointLexerRunner {
 		int lineStartPos = pos - interp.getCharPositionInLine();
 		int t = pos < limit ? data.charAt(pos) : IntStream.EOF;
 
-		if (t >= 0 && t < 64) {
-			if (ds0.hasFastSkipSpaceTabOnly() && (t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
+		if (ds0.hasFastSkipSpaceTabOnly()) {
+			if ((t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
 				int p = pos + 1;
 				while (p < limit) {
 					int c = data.charAt(p);
@@ -516,16 +497,14 @@ final class CodePointLexerRunner {
 					p++;
 				}
 			}
-			else if ((ds0.hasFastSkipAny()
-					&& skipLeadingSkipString(recog, input, interp, data, pos, t, curLine, lineStartPos))
-				|| (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny())
-					&& skipLeadingHiddenString(recog, input, interp, keepChannel, data, pos, t, curLine, lineStartPos))) {
-				pos = input.position;
-				startIndex = pos;
-				curLine = recog._tokenStartLine;
-				lineStartPos = pos - recog._tokenStartCharPositionInLine;
-				t = data.charAt(pos);
-			}
+		}
+		else if ((t & ~63) == 0 && ds0.maySkipExtended(t, keepChannel)
+			&& skipLeadingExtendedString(recog, input, data, interp, keepChannel, ds0, pos, t, curLine, lineStartPos)) {
+			pos = input.position;
+			startIndex = pos;
+			curLine = recog._tokenStartLine;
+			lineStartPos = pos - recog._tokenStartCharPositionInLine;
+			t = data.charAt(pos);
 		}
 
 		while (true) {
@@ -562,10 +541,11 @@ final class CodePointLexerRunner {
 							pos++;
 						}
 						if (selfSnap.lfSelfLoop && nextT == '\n') {
-							pos = advanceLfSelfLoopString(data, limit, pos, lo, hi, interp, mode, startIndex, curLine);
+							long lf = advanceLfSelfLoopString(data, limit, pos, selfSnap, interp, mode, startIndex, curLine);
+							pos = (int) lf;
+							nextT = (int) (lf >>> 32);
 							curLine = interp.getLine();
 							lineStartPos = pos - interp.getCharPositionInLine();
-							nextT = pos < limit ? data.charAt(pos) : IntStream.EOF;
 						}
 						s = target;
 						t = nextT;
@@ -620,11 +600,7 @@ final class CodePointLexerRunner {
 					interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
 					return acceptState.getPrediction();
 				}
-				boolean skippedInPlace = acceptState.isSingleSkipAccept()
-					? recog.tryFastSkipAdvance(ds0, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)
-					: (keepChannel >= 0 && recog.tryFastHiddenSkipAdvance(
-						ds0, acceptState, exec, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos));
-				if (skippedInPlace) {
+				if (trySkipInPlace(recog, ds0, acceptState, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)) {
 					if (acceptIndex != pos) {
 						pos = acceptIndex;
 						t = data.charAt(pos);
@@ -634,11 +610,10 @@ final class CodePointLexerRunner {
 					lineStartPos = acceptLineStart;
 					continue;
 				}
-				return executeAction(recog, input, interp, mode, startIndex,
-					acceptIndex, acceptLine, acceptCharPos, acceptState, exec);
+				return executeAction(recog, input, startIndex, acceptIndex, acceptLine, acceptCharPos, acceptState);
 			}
 
-			return handleNoViableAltFast(recog, input, interp, mode, startIndex, s, t, pos, curLine, pos - lineStartPos);
+			return handleNoViableAltFast(recog, input, startIndex, s, t, pos, curLine, pos - lineStartPos);
 		}
 	}
 
@@ -663,8 +638,8 @@ final class CodePointLexerRunner {
 		int lineStartPos = pos - interp.getCharPositionInLine();
 		int t = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
 
-		if (t >= 0 && t < 64) {
-			if (ds0.hasFastSkipSpaceTabOnly() && (t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
+		if (ds0.hasFastSkipSpaceTabOnly()) {
+			if ((t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
 				int p = input.scanAsciiSelfLoop(pos + 1, limit, SPACE_TAB_MASK, 0L);
 				if (p < limit) {
 					int c = input.codePointAt(p);
@@ -677,14 +652,14 @@ final class CodePointLexerRunner {
 					}
 				}
 			}
-			else if (hasExtendedLeadingSkip(ds0, keepChannel)
-				&& skipLeadingBuffered(recog, input, interp, keepChannel, ds0, pos, t, curLine, lineStartPos)) {
-				pos = input.position;
-				startIndex = pos;
-				curLine = recog._tokenStartLine;
-				lineStartPos = pos - recog._tokenStartCharPositionInLine;
-				t = input.codePointAt(pos);
-			}
+		}
+		else if ((t & ~63) == 0 && ds0.maySkipExtended(t, keepChannel)
+			&& skipLeadingBuffered(recog, input, interp, keepChannel, ds0, pos, t, curLine, lineStartPos)) {
+			pos = input.position;
+			startIndex = pos;
+			curLine = recog._tokenStartLine;
+			lineStartPos = pos - recog._tokenStartCharPositionInLine;
+			t = input.codePointAt(pos);
 		}
 
 		while (true) {
@@ -756,6 +731,7 @@ final class CodePointLexerRunner {
 					acceptLineStart = lineStartPos;
 					acceptState = target;
 					if (target.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
+						pos = -1;
 						break;
 					}
 				}
@@ -771,40 +747,34 @@ final class CodePointLexerRunner {
 					interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
 					return acceptState.getPrediction();
 				}
-				boolean skippedInPlace = acceptState.isSingleSkipAccept()
-					? recog.tryFastSkipAdvance(ds0, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)
-					: (keepChannel >= 0 && recog.tryFastHiddenSkipAdvance(
-						ds0, acceptState, exec, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos));
-				if (skippedInPlace) {
-					pos = acceptIndex;
-					t = input.codePointAt(pos);
+				if (trySkipInPlace(recog, ds0, acceptState, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)) {
+					if (acceptIndex != pos) {
+						pos = acceptIndex;
+						t = input.codePointAt(pos);
+					}
 					startIndex = acceptIndex;
 					curLine = acceptLine;
 					lineStartPos = acceptLineStart;
 					continue;
 				}
-				return executeAction(recog, input, interp, mode, startIndex,
-					acceptIndex, acceptLine, acceptCharPos, acceptState, exec);
+				return executeAction(recog, input, startIndex, acceptIndex, acceptLine, acceptCharPos, acceptState);
 			}
 
-			return handleNoViableAltFast(recog, input, interp, mode, startIndex, s, t, pos, curLine, pos - lineStartPos);
+			return handleNoViableAltFast(recog, input, startIndex, s, t, pos, curLine, pos - lineStartPos);
 		}
 	}
 
 	private static int executeAction(@NotNull Lexer recog,
 									 @NotNull CodePointCharStream input,
-									 @NotNull LexerATNSimulator interp,
-									 int mode,
 									 int startIndex,
 									 int acceptIndex,
 									 int acceptLine,
 									 int acceptCharPos,
-									 @NotNull DFAState acceptState,
-									 @NotNull LexerActionExecutor exec)
+									 @NotNull DFAState acceptState)
 	{
 		input.position = acceptIndex;
-		interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
-		exec.execute(recog, input, startIndex);
+		recog._interp.syncFastState(recog._mode, startIndex, acceptLine, acceptCharPos);
+		acceptState.getLexerActionExecutor().execute(recog, input, startIndex);
 		return acceptState.getPrediction();
 	}
 }

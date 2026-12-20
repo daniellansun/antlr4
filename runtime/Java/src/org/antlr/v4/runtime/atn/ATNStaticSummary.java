@@ -18,7 +18,7 @@ import java.util.Arrays;
  * Immutable grammar-level static analysis summary attached to a parser
  * {@link ATN}, unifying Vermillion-style monotone {@code FIRST}/{@code FOLLOW}
  * fixed points, bi-directional static LL(1) + precedence-LL(1) seed templates,
- * zero-volatile per-state next-token bitsets, over-approximate zero-token
+ * lazily computed per-state next-token bitsets, over-approximate zero-token
  * rule-call acyclicity classification ({@link #hasZeroTokenRuleCycle}),
  * mode-typed intra-rule {@code NoPredEpsilonSummary} tables, and one-hop
  * predicate-blind SLL {@code EMPTY_LOCAL} rule-stop return memos.
@@ -339,8 +339,14 @@ public final class ATNStaticSummary {
 	final int ll1Stride;
 	final int ll1NumDecisions;
 
-	/** Flat {@code stateCount * wordStride} intra-rule next-token matrix (bit 0 = EPSILON, 1..maxTok, eofBit = EOF). */
-	final long[] stateNextBits;
+	/**
+	 * Flat {@code stateCount * wordStride} intra-rule next-token matrix
+	 * (bit 0 = EPSILON, 1..maxTok, eofBit = EOF), computed lazily on first
+	 * error/sync query so cold two-stage SLL parses skip walking all states.
+	 */
+	@Nullable
+	private volatile long[] stateNextBits;
+	private final ATNState[] statesSnapshot;
 	final long[][] ruleFirstOver;
 	final long[][] ruleFollowOver;
 	final boolean[] nullableRules;
@@ -385,7 +391,7 @@ public final class ATNStaticSummary {
 					 int nullableRuleCount,
 					 int ll1Stride,
 					 int ll1NumDecisions,
-					 long[] stateNextBits,
+					 @NotNull ATNState[] statesSnapshot,
 					 long[][] ruleFirstOver,
 					 long[][] ruleFollowOver,
 					 boolean[] nullableRules,
@@ -402,7 +408,7 @@ public final class ATNStaticSummary {
 		this.nullableRuleCount = nullableRuleCount;
 		this.ll1Stride = ll1Stride;
 		this.ll1NumDecisions = ll1NumDecisions;
-		this.stateNextBits = stateNextBits;
+		this.statesSnapshot = statesSnapshot;
 		this.ruleFirstOver = ruleFirstOver;
 		this.ruleFollowOver = ruleFollowOver;
 		this.nullableRules = nullableRules;
@@ -411,6 +417,25 @@ public final class ATNStaticSummary {
 		this.precedenceSeedTemplates = precedenceSeedTemplates;
 		this.uncacheableSentinel = new NoPredEpsilonSummary(structuralEpoch);
 		this.sllEmptyReturns = new NoPredEpsilonSummary[ruleCount];
+	}
+
+	@NotNull
+	private long[] ensureStateNextBits() {
+		long[] bits = stateNextBits;
+		if (bits != null) {
+			return bits;
+		}
+		return initStateNextBits();
+	}
+
+	@NotNull
+	private synchronized long[] initStateNextBits() {
+		long[] bits = stateNextBits;
+		if (bits == null) {
+			bits = StaticLL1Analyzer.computeStateNextBits(statesSnapshot, maxTokenType, ruleFirstOver, nullableRules);
+			stateNextBits = bits;
+		}
+		return bits;
 	}
 
 	/** Maps a token type into canonical bit index ({@code 1..maxTokenType}, {@code eofBit} for EOF, {@code -1} out of range). */
@@ -439,7 +464,7 @@ public final class ATNStaticSummary {
 		return stateCount;
 	}
 
-	/** Returns {@code true} iff {@code state} can directly accept {@code token} within its rule (zero volatile reads). */
+	/** Returns {@code true} iff {@code state} can directly accept {@code token} within its rule. */
 	public boolean stateAcceptsToken(int stateNumber, int token) {
 		if (stateNumber < 0 || stateNumber >= stateCount) {
 			return false;
@@ -448,7 +473,7 @@ public final class ATNStaticSummary {
 		if (bit < 0) {
 			return false;
 		}
-		return (stateNextBits[stateNumber * wordStride + (bit >>> 6)] & (1L << bit)) != 0L;
+		return (ensureStateNextBits()[stateNumber * wordStride + (bit >>> 6)] & (1L << bit)) != 0L;
 	}
 
 	/** Returns {@code true} iff {@code state} can reach its rule's {@link RuleStopState} on epsilon. */
@@ -456,7 +481,7 @@ public final class ATNStaticSummary {
 		if (stateNumber < 0 || stateNumber >= stateCount) {
 			return false;
 		}
-		return (stateNextBits[stateNumber * wordStride] & 1L) != 0L;
+		return (ensureStateNextBits()[stateNumber * wordStride] & 1L) != 0L;
 	}
 
 	/** ORs all non-epsilon tokens of {@code stateNextBits[stateNumber]} into {@code dstBits}. */
@@ -464,10 +489,11 @@ public final class ATNStaticSummary {
 		if (stateNumber < 0 || stateNumber >= stateCount || dstBits.length < wordStride) {
 			return false;
 		}
+		long[] bits = ensureStateNextBits();
 		int base = stateNumber * wordStride;
-		dstBits[0] |= (stateNextBits[base] & ~1L);
+		dstBits[0] |= (bits[base] & ~1L);
 		for (int w = 1; w < wordStride; w++) {
-			dstBits[w] |= stateNextBits[base + w];
+			dstBits[w] |= bits[base + w];
 		}
 		return true;
 	}
@@ -486,17 +512,18 @@ public final class ATNStaticSummary {
 		if (stateNumber < 0 || stateNumber >= stateCount) {
 			return IntervalSet.EMPTY_SET;
 		}
+		long[] nextBits = ensureStateNextBits();
 		int base = stateNumber * wordStride;
-		boolean any = (stateNextBits[base] & ~1L) != 0L;
+		boolean any = (nextBits[base] & ~1L) != 0L;
 		for (int w = 1; !any && w < wordStride; w++) {
-			any = stateNextBits[base + w] != 0L;
+			any = nextBits[base + w] != 0L;
 		}
 		if (!any) {
 			return IntervalSet.EMPTY_SET;
 		}
 		IntervalSet set = new IntervalSet();
 		for (int w = 0; w < wordStride; w++) {
-			long bits = (w == 0) ? (stateNextBits[base] & ~1L) : stateNextBits[base + w];
+			long bits = (w == 0) ? (nextBits[base] & ~1L) : nextBits[base + w];
 			while (bits != 0L) {
 				int bit = Long.numberOfTrailingZeros(bits);
 				bits &= bits - 1L;

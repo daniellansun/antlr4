@@ -27,6 +27,16 @@ public class LeftRecursiveRuleFunction extends RuleFunction {
 	 */
 	public boolean omitPrevCtx;
 
+	/**
+	 * Optional direct precedence-switch helper descriptor attached by
+	 * {@code JavaPrecedenceSwitchOptimizer} so {@code LeftRecursiveRuleFunction}
+	 * emits a compact private {@code _precSwitch<decision>(int, int)} helper
+	 * without bloating the rule method body.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public StarBlock.DirectPrecSwitch directPrecSwitch;
+
 	public LeftRecursiveRuleFunction(OutputModelFactory factory, LeftRecursiveRule r) {
 		super(factory, r);
 

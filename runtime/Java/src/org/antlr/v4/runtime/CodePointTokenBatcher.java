@@ -9,7 +9,6 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
-import org.antlr.v4.runtime.misc.Nullable;
 
 /**
  * Package-private packed SoA and on-channel frontier token batcher extracted
@@ -144,10 +143,10 @@ final class CodePointTokenBatcher {
 	/**
 	 * Fills compact 8-byte {@link TokenList} pages directly from BMP
 	 * {@link String} input using the mode's L1d-resident flat lexer table
-	 * without any intermediate cursor array. Returns tokens written
-	 * ({@code >= 0}), or {@code ~tokensWritten} (negative, with {@code -1} for
-	 * zero written) when flat scanning should be disabled for the remainder of
-	 * this batch.
+	 * without any intermediate cursor array. Kept strictly {@code <= 325 B}
+	 * ({@code FreqInlineSize}) so HotSpot C2 inlines it into
+	 * {@link #appendPackedBatch}. Returns tokens written ({@code >= 0}), or
+	 * {@code ~tokensWritten} when flat scanning should pause for this batch.
 	 */
 	private static int appendFlatStringPages(@NotNull Lexer recog,
 											 @NotNull CodePointCharStream.CodePointStringCharStream input,
@@ -161,19 +160,13 @@ final class CodePointTokenBatcher {
 		if (pos >= limit) {
 			return 0;
 		}
-		if (pos >= (1 << 19) || interp.getLine() >= (1 << 14)) {
-			return -1;
-		}
-		if (sink.isCurrentPageWide()) {
-			return -1;
-		}
 		final int mode = recog._mode;
 		final DFA dfa = interp.atn.modeToDFA[mode];
-		if (!dfa.ensureFlatLexerReady(remaining)) {
+		if (pos >= (1 << 19) || interp.getLine() >= (1 << 14) || !dfa.ensureFlatLexerReady(remaining)) {
 			return -1;
 		}
-		final int flags = (recog.isDefaultSkipEligible() ? 1 : 0) | (recog.isFastHiddenChannelEligible() ? 2 : 0);
-		final int keepBits = (flags << 12) | ((keepChannel + 1) & 0xFFF);
+		final int keepBits = (((recog.isDefaultSkipEligible() ? 1 : 0)
+			| (recog.isFastHiddenChannelEligible() ? 2 : 0)) << 12) | ((keepChannel + 1) & 0xFFF);
 		int totalWritten = 0;
 		long lastRecord = -1L;
 		boolean disableFlat = false;
@@ -181,41 +174,40 @@ final class CodePointTokenBatcher {
 		while (totalWritten < remaining && pos < limit) {
 			long[] page = sink.prepareCompactBatchPage(recog._tokenFactorySourcePair);
 			if (page == null) {
+				disableFlat = sink.isCurrentPageWide();
 				break;
 			}
 			int pOff = sink.currentPackedOffset();
 			int outLimit = sink.compactBatchLimit(pOff, remaining - totalWritten);
-			int packedParams = ((pOff & 0xFF) << 23) | ((outLimit & 0x1FF) << 14) | keepBits;
-			long res = dfa.scanFlatStringPage(input.str, page, pos, interp, packedParams);
+			long res = dfa.scanFlatStringPage(input.str, page, pos, interp,
+				((pOff & 0xFF) << 23) | ((outLimit & 0x1FF) << 14) | keepBits);
 			if (res < 0L) {
 				disableFlat = true;
 				break;
 			}
 			int written = (int) (res & 0xFFFFL);
-			int stopReason = (int) ((res >>> 16) & 0xFL);
 			pos = (int) (res >>> 32);
 			if (written > 0) {
 				sink.commitCompactBatchPage(written);
 				totalWritten += written;
 				lastRecord = page[pOff + written - 1];
 			}
-			if (stopReason != 0) {
+			if (((res >>> 16) & 0xFL) != 0L) {
 				break;
 			}
 		}
-
-		syncAfterFlatScan(recog, input, interp, mode, pos, limit, totalWritten, lastRecord);
-		return (disableFlat || pos >= (1 << 19) || interp.getLine() >= (1 << 14)) ? ~totalWritten : totalWritten;
+		return finishFlatScan(recog, input, interp, mode, pos, limit, totalWritten, lastRecord, disableFlat);
 	}
 
-	private static void syncAfterFlatScan(@NotNull Lexer recog,
-										  @NotNull CodePointCharStream.CodePointStringCharStream input,
-										  @NotNull LexerATNSimulator interp,
-										  int mode,
-										  int pos,
-										  int limit,
-										  int totalWritten,
-										  long lastRecord)
+	private static int finishFlatScan(@NotNull Lexer recog,
+									  @NotNull CodePointCharStream.CodePointStringCharStream input,
+									  @NotNull LexerATNSimulator interp,
+									  int mode,
+									  int pos,
+									  int limit,
+									  int totalWritten,
+									  long lastRecord,
+									  boolean disableFlat)
 	{
 		if (totalWritten > 0 || pos != input.position) {
 			input.position = pos;
@@ -228,11 +220,16 @@ final class CodePointTokenBatcher {
 				}
 			}
 		}
+		return (disableFlat || pos >= (1 << 19) || interp.getLine() >= (1 << 14)) ? ~totalWritten : totalWritten;
 	}
 
 	private static void syncLexerFromCompactRecord(@NotNull Lexer recog, long rec) {
-		recog._token = null;
-		recog._text = null;
+		if (recog._token != null) {
+			recog._token = null;
+		}
+		if (recog._text != null) {
+			recog._text = null;
+		}
 		recog._type = TokenListSupport.compactType(rec);
 		recog._channel = TokenListSupport.compactChannel(rec);
 		recog._tokenStartCharIndex = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
@@ -419,9 +416,10 @@ final class CodePointTokenBatcher {
 	}
 
 	/**
-	 * Outlined off-channel packing loop and cold fallback tail (6 register
-	 * arguments) so {@link TokenList#appendPacked} stays out of the single-hop
-	 * on-channel frontier fast path in {@code CommonTokenStream.advanceNonEOF}.
+	 * Outlined off-channel packing loop and cold fallback tail ({@code > 325 B}
+	 * HotSpot {@code FreqInlineSize}, 6 register arguments) so
+	 * {@link TokenList#appendPacked} compiles in a dedicated Tier-4 loop
+	 * without bloating {@code CommonTokenStream.consumeNonEOF}.
 	 */
 	@NotNull
 	private static Token nextOnChannelFrontierLoop(@NotNull Lexer recog,
@@ -463,40 +461,27 @@ final class CodePointTokenBatcher {
 				return eof;
 			}
 			else {
-				Token done = handleFrontierSlowToken(recog, input, sink, targetChannel, discardOffChannel, res);
-				if (done != null) {
-					return done;
+				Token t = recog.finishCodePointSlowForPacked(input, res);
+				int type = t.getType();
+				int ch = t.getChannel();
+				if (!discardOffChannel || type == Token.EOF || ch == targetChannel) {
+					if (t instanceof WritableToken) {
+						((WritableToken) t).setTokenIndex(sink.size);
+					}
+					sink.appendFast(t);
+					if (ch == targetChannel || type == Token.EOF) {
+						return t;
+					}
+					if (recog._input != input) {
+						return nextOnChannelObjectFallback(recog, sink, targetChannel, false);
+					}
+				}
+				else if (recog._input != input) {
+					return nextOnChannelObjectFallback(recog, sink, targetChannel, true);
 				}
 			}
 			res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
 		}
-	}
-
-	@Nullable
-	private static Token handleFrontierSlowToken(@NotNull Lexer recog,
-												 @NotNull CodePointCharStream input,
-												 @NotNull TokenList sink,
-												 int targetChannel,
-												 boolean discardOffChannel,
-												 int res)
-	{
-		Token t = recog.finishCodePointSlowForPacked(input, res);
-		int type = t.getType();
-		int ch = t.getChannel();
-		if (!discardOffChannel || type == Token.EOF || ch == targetChannel) {
-			appendObjectToken(sink, t);
-			if (ch == targetChannel || type == Token.EOF) {
-				return t;
-			}
-			if (recog._input != input) {
-				return nextOnChannelObjectFallback(recog, sink, targetChannel, false);
-			}
-			return null;
-		}
-		if (recog._input != input) {
-			return nextOnChannelObjectFallback(recog, sink, targetChannel, true);
-		}
-		return null;
 	}
 
 	private static void appendObjectToken(@NotNull TokenList sink, @NotNull Token t) {

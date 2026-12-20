@@ -41,18 +41,34 @@ public class TestWave2DfaAndFlatLexerCoverage {
 	@Test
 	public void testFlatLexerStateClearEpochBackoffAndConcurrentBuildGuards() {
 		FlatLexerState st = new FlatLexerState();
-		// clearEpoch <= 1 uses base threshold max(512, curStates << 5)
+		// clearEpoch == 0 uses base threshold max(512, min(clampedStates << 4, 2048))
 		assertFalse(st.advanceStability(2, 256, 0));
 		assertFalse(st.advanceStability(2, 256, 0));
 		assertTrue(st.advanceStability(2, 256, 0));
 
-		// clearEpoch >= 2 doubles threshold per extra clear up to << 4
+		// Rebuild backoff doubles threshold per invalidation (capped at << 2)
+		st.resetAfterInvalidate(2);
+		assertFalse(st.advanceStability(2, 256, 0)); // 256 < 1024
+		assertFalse(st.advanceStability(2, 256, 0)); // 512 < 1024
+		assertFalse(st.advanceStability(2, 256, 0)); // 768 < 1024
+		assertTrue(st.advanceStability(2, 256, 0));  // 1024 >= 1024
+
+		// Post-clear warmups back off to avoid cold-build thrashing (4096 << min(clearEpoch, 3),
+		// capped at MAX_POST_CLEAR_WARMUP_THRESHOLD = 32768) without starving long-lived servers.
 		st.resetForClear();
-		assertFalse(st.advanceStability(2, 256, 2)); // initializes lastStateCount=2
-		assertFalse(st.advanceStability(2, 256, 2)); // 256 < 1024
-		assertFalse(st.advanceStability(2, 256, 2)); // 512 < 1024
-		assertFalse(st.advanceStability(2, 256, 2)); // 768 < 1024
-		assertTrue(st.advanceStability(2, 256, 2));  // 1024 >= 1024
+		assertFalse(st.advanceStability(2, 256, 1)); // initializes lastStateCount=2
+		for (int i = 0; i < 31; i++) {
+			assertFalse(st.advanceStability(2, 256, 1)); // 256..7936 < 8192
+		}
+		assertTrue(st.advanceStability(2, 256, 1));  // 8192 >= 8192
+
+		// Repeated clears cap at MAX_POST_CLEAR_WARMUP_THRESHOLD (32768)
+		st.resetForClear();
+		assertFalse(st.advanceStability(2, 256, 5)); // initializes lastStateCount=2
+		for (int i = 0; i < 127; i++) {
+			assertFalse(st.advanceStability(2, 256, 5)); // 256..32512 < 32768
+		}
+		assertTrue(st.advanceStability(2, 256, 5));  // 32768 >= 32768
 
 		// Huge curStates clamps cleanly without signed shift overflow
 		st.resetForClear();

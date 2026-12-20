@@ -6,7 +6,11 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.NoViableAltException;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -23,6 +27,29 @@ import java.util.concurrent.ConcurrentHashMap;
 final class ATNCacheSupport {
 
 	private ATNCacheSupport() {
+	}
+
+	@NotNull
+	static NoViableAltException createStaticNoViableAlt(@NotNull ParserATNSimulator sim,
+														@NotNull TokenStream input,
+														int decision,
+														@Nullable ParserRuleContext outerContext)
+	{
+		ATN atn = sim.atn;
+		int idx = input.index();
+		DFAState s0 = (decision >= 0 && decision < atn.decisionToDFA.length)
+			? atn.decisionToDFA[decision].s0.get()
+			: null;
+		ATNConfigSet deadConfigs = s0 != null ? s0.configs : ATNConfigSet.EMPTY_READONLY;
+		ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
+		if (sim.isBaseSimulator) {
+			ATNStaticSummary summary = atn.staticSummary;
+			DecisionState ds = (summary != null && decision >= 0 && decision < atn.decisionToState.size())
+				? atn.decisionToState.get(decision) : null;
+			IntervalSet expected = ds != null ? summary.getStateNextTokens(ds.stateNumber) : IntervalSet.EMPTY_SET;
+			return new NoViableAltException(sim.parser, input, input.get(idx), input.LT(1), deadConfigs, ctx, expected);
+		}
+		return sim.noViableAlt(input, ctx, deadConfigs, idx);
 	}
 
 	@NotNull
@@ -68,7 +95,7 @@ final class ATNCacheSupport {
 	 */
 	static void mergePrecedenceFromSummary(@NotNull ATN atn, @NotNull ATNStaticSummary summary) {
 		ATN.PrecedenceTable[] precShared = summary.sharedPrecedenceTemplates();
-		if (precShared == null) {
+		if (precShared == null || atn.precedenceLL1 == precShared) {
 			return;
 		}
 		synchronized (atn.precedenceLL1Lock) {

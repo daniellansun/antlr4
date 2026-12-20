@@ -564,78 +564,81 @@ final class TokenStreamCursor {
 	}
 
 	/**
-	 * Out-of-line buffered and off-channel continuation for
-	 * {@link CommonTokenStream#advanceNonEOF(Token)}. Intentionally kept above
-	 * HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}) so the frontier
-	 * single-token fast path in {@code CommonTokenStream.advanceNonEOF} stays
-	 * small and inlines into {@link Parser#consume(Token)} without hitting
-	 * {@code InlineSmallCode}.
+	 * Out-of-line slow continuation for {@link CommonTokenStream#consumeNonEOF(Token)}
+	 * and {@link CommonTokenStream#advanceNonEOF(Token)} handling buffered
+	 * object-mode runs (in a single chunk walk with zero double lookup), packed
+	 * mode, off-channel runs, frontier refill, EOF, and replaced backing lists.
+	 * Intentionally kept strictly above HotSpot C2's {@code FreqInlineSize}
+	 * ({@code > 325 B}) so {@link CommonTokenStream#advanceNonEOF(Token)} stays
+	 * compact and below {@code InlineSmallCode}.
 	 */
 	static void advanceNonEOFBuffered(@NotNull CommonTokenStream cts,
 									  @NotNull Token current,
 									  @NotNull TokenList list,
 									  int next)
 	{
-		if (cts.tokens != list) {
-			cts.consumeSuper();
-			return;
-		}
 		final int sz = list.size;
-		if (next >= sz) {
+		if (cts.tokens != list || next >= sz) {
 			cts.consumeSuper();
 			return;
 		}
 		final int ch = cts.channel;
-		int targetP = -1;
-		Token targetTok = null;
-		Token t = list.getExistingObject(next);
-		if (t != null && (t.getChannel() == ch || t.getType() == Token.EOF)) {
-			targetP = next;
-			targetTok = t;
-		}
-		else if (list.packedMode && (list.channelAtFast(next) == ch || list.typeAtFast(next) == Token.EOF)) {
-			targetP = next;
-			targetTok = list.getFast(next);
+		if (!list.packedMode) {
+			int j = next;
+			int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
+			Token[] chunk = list.chunkAt(chunkIdx);
+			int off = j & TokenList.CHUNK_MASK;
+			while (j < sz) {
+				if (off == TokenList.CHUNK_SIZE) {
+					chunk = list.chunkAt(++chunkIdx);
+					off = 0;
+				}
+				Token t = chunk[off++];
+				if (t.getClass() == CommonToken.class) {
+					CommonToken ct = (CommonToken) t;
+					if (ct.channel == ch || ct.type == Token.EOF) {
+						cts.p = j;
+						cts.cachedLTMinus1 = current;
+						cts.cachedLT1 = ct;
+						return;
+					}
+				}
+				else if (t.getChannel() == ch || t.getType() == Token.EOF) {
+					cts.p = j;
+					cts.cachedLTMinus1 = current;
+					cts.cachedLT1 = t;
+					return;
+				}
+				j++;
+			}
 		}
 		else {
-			int j = next + 1;
-			if (j < sz) {
-				if (!list.packedMode) {
-					int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
-					Token[] chunk = list.chunkAt(chunkIdx);
-					int off = j & TokenList.CHUNK_MASK;
-					while (j < sz) {
-						if (off == TokenList.CHUNK_SIZE) {
-							chunk = list.chunkAt(++chunkIdx);
-							off = 0;
-						}
-						Token cand = chunk[off++];
-						if (cand.getChannel() == ch || cand.getType() == Token.EOF) {
-							targetP = j;
-							targetTok = cand;
-							break;
-						}
-						j++;
-					}
-				}
-				else {
-					int found = list.scanPackedOnChannel(j, sz, ch);
-					if (found >= 0) {
-						targetP = found;
-						targetTok = list.getFast(found);
-					}
+			int found = list.scanPackedOnChannel(next, sz, ch);
+			if (found >= 0) {
+				cts.p = found;
+				cts.cachedLTMinus1 = current;
+				cts.cachedLT1 = list.getFast(found);
+				return;
+			}
+		}
+		int targetP;
+		Token targetTok;
+		if (!cts.fetchedEOF) {
+			Lexer lex = cts.fastPackedLexer;
+			if (lex != null && lex.isDirectPackedRuntimeReady()) {
+				targetTok = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, ch, cts.discardOffChannelTokens);
+				if (targetTok.getType() == Token.EOF) {
+					cts.fetchedEOF = true;
 				}
 			}
-			if (targetTok == null) {
-				if (!cts.fetchedEOF) {
-					targetTok = cts.fetchNextOnChannelFrontier(list);
-					targetP = list.size - 1;
-				}
-				else {
-					targetP = sz - 1;
-					targetTok = list.getFast(targetP);
-				}
+			else {
+				targetTok = pullNextOnChannelFrontierObject(cts, list);
 			}
+			targetP = list.size - 1;
+		}
+		else {
+			targetP = sz - 1;
+			targetTok = list.getFast(targetP);
 		}
 		cts.p = targetP;
 		cts.cachedLTMinus1 = current;

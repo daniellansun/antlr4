@@ -326,6 +326,15 @@ public class ATN {
 	 */
 	volatile LexerPredEdgeTable[] modeToPredEdges;
 
+	/**
+	 * Per-mode cache of immutable pure-ATN lexer start-state static analysis
+	 * (static ASCII self-loop metadata and sealed leading {@code -> skip} /
+	 * {@code -> channel(c)} whitespace masks). Survives {@link #clearDFA()}
+	 * and is invalidated only on structural ATN mutation in
+	 * {@link #invalidateClosureTables()}.
+	 */
+	volatile LexerStaticFastPathAnalyzer.ModeStartSummary[] lexerModeStartSummaries;
+
 	/** Publish guard for {@link #modeToPredEdges}. Lookups do not take it. */
 	final Object modeToPredEdgesLock = new Object();
 
@@ -342,6 +351,11 @@ public class ATN {
 	final void invalidateClosureTables() {
 		bumpStructuralEpoch();
 		staticSummary = null;
+		if (lexerModeStartSummaries != null) {
+			synchronized (modeToPredEdgesLock) {
+				lexerModeStartSummaries = null;
+			}
+		}
 		if (precedenceLL1 != null) {
 			synchronized (precedenceLL1Lock) {
 				precedenceLL1 = null;
