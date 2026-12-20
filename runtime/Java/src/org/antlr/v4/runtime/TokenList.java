@@ -29,7 +29,7 @@ import java.util.RandomAccess;
  *       {@link CommonTokenFactory#DEFAULT} pipelines when hidden tokens or
  *       {@code LA}-only tokens are retained without allocating
  *       {@link CommonToken}s): stores packed token records compactly in fixed
- *       128-slot {@code long[128]} {@code packedMetaA}/{@code packedMetaB} pages
+ *       256-slot {@code long[256]} {@code packedMetaA}/{@code packedMetaB} pages
  *       (16 bytes per packed token: {@code startIndex}, {@code type},
  *       {@code channel}, {@code stopIndex}, {@code line},
  *       {@code charPositionInLine}), indexed from each 256-slot chunk via a
@@ -49,10 +49,10 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	static final int CHUNK_MASK = CHUNK_SIZE - 1;
 	private static final int INITIAL_CHUNK_DIR = 4;
 
-	static final int PACKED_SHIFT = 7;
-	static final int PACKED_SIZE = 1 << PACKED_SHIFT; // 128
+	static final int PACKED_SHIFT = 8;
+	static final int PACKED_SIZE = 1 << PACKED_SHIFT; // 256
 	static final int PACKED_MASK = PACKED_SIZE - 1;
-	private static final int MAX_REUSABLE_PACKED_DIR = 32;
+	private static final int MAX_REUSABLE_PACKED_DIR = 16;
 
 	// Compact 1-long (8 B/token) layout when packedMetaB[page] == null (sign bit 63 == 0):
 	//   bits 44..62 (19): start    [0..524287]
@@ -254,16 +254,16 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	}
 
 	/**
-	 * Positions the tail on an identity-packed compact {@code long[128]} page
-	 * for direct flat-lexer batch filling and sets {@code cursor[5] = pOff}, or
-	 * returns {@code null} without mutating state if the current tail is wide,
-	 * mixed, or bound to a different token source.
+	 * Positions the tail on an identity-packed compact {@code long[256]} page
+	 * for direct flat-lexer batch filling, or returns {@code null} without
+	 * mutating state if the current tail is wide, mixed, or bound to a
+	 * different token source. Callers query {@link #currentPackedOffset()} for
+	 * the starting slot offset.
 	 *
 	 * @param sourcePair lexer/char-stream pair owning the incoming batch
-	 * @param cursor 6-element flat-scan cursor whose slot 5 receives the page start offset
-	 * @return writable compact {@code long[128]} page, or {@code null} if ineligible
+	 * @return writable compact {@code long[256]} page, or {@code null} if ineligible
 	 */
-	long[] prepareCompactBatchPage(Tuple2<? extends TokenSource, CharStream> sourcePair, int[] cursor) {
+	long[] prepareCompactBatchPage(Tuple2<? extends TokenSource, CharStream> sourcePair) {
 		if (packedMode && packedSource != sourcePair) {
 			return null;
 		}
@@ -297,9 +297,11 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			curChunkPackedBase = pIdx;
 			curChunkIdentityPacked = true;
 		}
-		long[] pageA = (pOff == 0) ? advancePackedPage(pIdx >>> PACKED_SHIFT, false) : curPackedA;
-		cursor[5] = pOff;
-		return pageA;
+		return (pOff == 0) ? advancePackedPage(pIdx >>> PACKED_SHIFT, false) : curPackedA;
+	}
+
+	int currentPackedOffset() {
+		return packedSize & PACKED_MASK;
 	}
 
 	boolean isCurrentPageWide() {
@@ -565,7 +567,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * Visible for same-package tests verifying 8-byte compact versus 16-byte
 	 * wide packed pages.
 	 *
-	 * @param pageIndex 128-slot packed page index
+	 * @param pageIndex 256-slot packed page index
 	 * @return {@code true} if {@code pageIndex} uses compact 8-byte records
 	 */
 	boolean isCompactPackedPage(int pageIndex) {

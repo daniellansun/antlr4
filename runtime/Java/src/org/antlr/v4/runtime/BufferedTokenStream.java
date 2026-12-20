@@ -729,13 +729,34 @@ public class BufferedTokenStream implements TokenStream {
 
     /** Get all tokens from lexer until EOF. */
     public void fill() {
-        lazyInit();
-		final int blockSize = 1000;
-		while (true) {
-			int fetched = fetch(blockSize);
-			if (fetched < blockSize) {
-				return;
-			}
-		}
+        final boolean alignedBase = cursorMode != TokenStreamCursor.MODE_LEGACY
+                && tokens == fastTokens
+                && p == -1
+                && fastTokens.size == 0
+                && !fetchedEOF;
+        if (!alignedBase) {
+            lazyInit();
+        }
+        final int blockSize = 1024;
+        try {
+            while (true) {
+                int fetched = fetch(blockSize);
+                if (fetched < blockSize) {
+                    break;
+                }
+            }
+        }
+        finally {
+            if (alignedBase && p == -1 && fastTokens.size > 0) {
+                int start = (cursorMode == TokenStreamCursor.MODE_ON_CHANNEL_BASE)
+                    ? TokenStreamCursor.scanBufferedOnChannelIndex(fastTokens, 0, fastTokens.size, offChannelKeepChannel())
+                    : 0;
+                if (start >= 0) {
+                    p = start;
+                    cachedLT1 = null;
+                    cachedLTMinus1 = null;
+                }
+            }
+        }
     }
 }

@@ -84,6 +84,9 @@ public final class SingletonEdgeMap<T> extends AbstractEdgeMap<T> {
 			return this;
 		}
 
+		if (key == this.key && value == this.value) {
+			return this;
+		}
 		if (key == this.key || this.value == null) {
 			return new SingletonEdgeMap<>(minIndex, maxIndex, key, value, dfaBacked);
 		} else if (value != null) {

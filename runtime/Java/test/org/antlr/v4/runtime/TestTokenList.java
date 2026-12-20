@@ -149,18 +149,18 @@ public class TestTokenList {
 		assertEquals(Token.HIDDEN_CHANNEL, list.channelAtFast(latePackedIdx));
 		assertEquals("beta", list.get(latePackedIdx).getText());
 
-		// 3. Cross > 4 packed 128-slot pages (> 512 packed tokens) to grow packedMetaA/B directories
+		// 3. Cross > 4 packed 256-slot pages (> 1024 packed tokens) to grow packedMetaA/B directories
 		TokenList densePacked = new TokenList();
-		for (int i = 0; i < 600; i++) {
+		for (int i = 0; i < 1100; i++) {
 			densePacked.appendPacked(src, (i % 5) + 1, i % 2, 0, 4, 1, 0, null);
 		}
-		assertEquals(600, densePacked.size());
-		for (int i = 0; i < 600; i++) {
+		assertEquals(1100, densePacked.size());
+		for (int i = 0; i < 1100; i++) {
 			org.junit.Assert.assertNull(densePacked.getExistingObject(i));
 			assertEquals((i % 5) + 1, densePacked.typeAtFast(i));
 			assertEquals(i % 2, densePacked.channelAtFast(i));
 		}
-		assertEquals("alpha", densePacked.get(599).getText());
+		assertEquals("alpha", densePacked.get(1099).getText());
 
 		// 4. set(index, nonNull) on unmaterialized chunk updates slot cleanly; set(index, null) demotes cleanly
 		CommonToken rep = tok(99, "rep");

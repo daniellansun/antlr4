@@ -6,6 +6,8 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.TokenStream;
@@ -30,6 +32,15 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 
 	protected int currentDecision;
 	protected SimulatorState currentState;
+
+	/**
+	 * Lazily materialized components of {@link #currentState} populated by the
+	 * cursorless warm-SLL fast path to avoid allocating intermediate
+	 * {@link SimulatorState} snapshots unless {@link #getCurrentState()} is
+	 * observed.
+	 */
+	private ParserRuleContext deferredOuterContext;
+	private DFAState deferredState;
 
  	/** At the point of LL failover, we record how SLL would resolve the conflict so that
 	 *  we can determine whether or not a decision / input pair is context-sensitive.
@@ -57,6 +68,24 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 
 	@Override
 	public int adaptivePredict(TokenStream input, int decision, ParserRuleContext outerContext) {
+		if (getClass() == ProfilingATNSimulator.class
+				&& !debug
+				&& !dfa_debug
+				&& !force_global_context
+				&& always_try_local_context
+				&& !optimize_ll1
+				&& predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION
+				&& input != null
+				&& input.getClass() == CommonTokenStream.class) {
+			int fastAlt = tryProfileWarmSll((CommonTokenStream) input, decision, outerContext);
+			if (fastAlt != ATN.INVALID_ALT_NUMBER) {
+				return fastAlt;
+			}
+		}
+		return adaptivePredictSlow(input, decision, outerContext);
+	}
+
+	private int adaptivePredictSlow(TokenStream input, int decision, ParserRuleContext outerContext) {
 		try {
 			this._input = input;
 			this._startIndex = input.index();
@@ -65,6 +94,8 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 			this._llStopIndex = -1;
 			this.currentDecision = decision;
 			this.currentState = null;
+			this.deferredOuterContext = null;
+			this.deferredState = null;
 			this.conflictingAltResolvedBySLL = ATN.INVALID_ALT_NUMBER;
 			long start = System.nanoTime(); // expensive but useful info
 			int alt = super.adaptivePredict(input, decision, outerContext);
@@ -98,6 +129,140 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 			this._input = null;
 			this.currentDecision = -1;
 		}
+	}
+
+	/**
+	 * Cursorless warm-SLL profiling fast path for exact
+	 * {@link ProfilingATNSimulator} instances over {@link CommonTokenStream}.
+	 * Preserves bit-identical {@link DecisionInfo} metrics and lazy immutable
+	 * {@link #getCurrentState()} snapshots while avoiding intermediate
+	 * {@link SimulatorState} allocations, stream {@code consume()/seek()}
+	 * invalidation, and {@code completeAccept} dispatch on unpredicated warm
+	 * SLL decisions.
+	 */
+	private int tryProfileWarmSll(@NotNull CommonTokenStream cts, int decision, ParserRuleContext outerContext) {
+		int startIndex = cts.index();
+		if (startIndex < 0 || decision < 0 || decision >= atn.decisionToDFA.length || decision >= decisions.length) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		DFA dfa = atn.decisionToDFA[decision];
+		DFAState s = dfa.isPrecedenceDfa() ? warmPrecedenceStart(dfa) : dfa.s0.get();
+		if (s == null || s.isAcceptState()) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		long start = System.nanoTime();
+		int t = cts.LA(1);
+		DFAState target = s.getTarget(t);
+		if (target == null || target == ERROR) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		if (!target.isAcceptState()) {
+			return tryProfileWarmSllMulti(cts, outerContext, target, (((long) decision) << 32) | (t & 0xFFFFFFFFL), start);
+		}
+		if (target.predicates != null) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
+		int alt = acceptFastSllUnpredicated(target, allowConflictMask);
+		if (alt <= 0) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		this._startIndex = startIndex;
+		this._sllStopIndex = startIndex;
+		commitWarmSllProfile(cts, outerContext, target, (((long) decision) << 32) | 1L, start);
+		return alt;
+	}
+
+	private int tryProfileWarmSllMulti(@NotNull CommonTokenStream cts,
+									   ParserRuleContext outerContext,
+									   @NotNull DFAState s,
+									   long decisionAndLa,
+									   long startNanos)
+	{
+		final int decision = (int) (decisionAndLa >>> 32);
+		final int startIndex = cts.index();
+		int bufIdx = startIndex;
+		int t = (int) decisionAndLa;
+		int steps = 1;
+		while (true) {
+			if (t == IntStream.EOF) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			long packed = cts.nextOnChannelIndexAndType(bufIdx);
+			if (packed < 0L) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			bufIdx = (int) (packed >>> 32);
+			t = (int) packed;
+			DFAState target = s.getTarget(t);
+			if (target == null || target == ERROR) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			steps++;
+			s = target;
+			if (s.isAcceptState()) {
+				if (s.predicates != null) {
+					return ATN.INVALID_ALT_NUMBER;
+				}
+				int allowConflictMask = (outerContext == null || atn.decisionToDFA[decision].isSllDecision())
+					? -1 : sllAllowConflictMask;
+				int alt = acceptFastSllUnpredicated(s, allowConflictMask);
+				if (alt <= 0) {
+					return ATN.INVALID_ALT_NUMBER;
+				}
+				this._startIndex = startIndex;
+				this._sllStopIndex = bufIdx;
+				commitWarmSllProfile(cts, outerContext, s, (((long) decision) << 32) | (steps & 0xFFFFFFFFL), startNanos);
+				return alt;
+			}
+		}
+	}
+
+	private void commitWarmSllProfile(@NotNull CommonTokenStream cts,
+									  ParserRuleContext outerContext,
+									  @NotNull DFAState state,
+									  long decisionAndSteps,
+									  long startNanos)
+	{
+		long elapsed = System.nanoTime() - startNanos;
+		int decision = (int) (decisionAndSteps >>> 32);
+		int steps = (int) decisionAndSteps;
+		this.currentDecision = -1;
+		this._llStopIndex = -1;
+		this.conflictingAltResolvedBySLL = ATN.INVALID_ALT_NUMBER;
+		this.currentState = null;
+		this.deferredOuterContext = outerContext;
+		this.deferredState = state;
+		DecisionInfo info = decisions[decision];
+		int startIndex = this._startIndex;
+		int stopIndex = this._sllStopIndex;
+		int sllK = stopIndex - startIndex + 1;
+		info.timeInPrediction += elapsed;
+		info.invocations++;
+		info.SLL_DFATransitions += steps;
+		info.SLL_TotalLook += sllK;
+		if (info.SLL_MinLook == 0 || sllK < info.SLL_MinLook) {
+			info.SLL_MinLook = sllK;
+		}
+		if (sllK > info.SLL_MaxLook) {
+			recordSllMaxLook(info, decision, state.getPrediction(), cts, startIndex, stopIndex, sllK);
+		}
+	}
+
+	private DFAState warmPrecedenceStart(@NotNull DFA dfa) {
+		return dfa.getPrecedenceStartState(parser.getPrecedence(), false);
+	}
+
+	private static void recordSllMaxLook(@NotNull DecisionInfo info,
+										 int decision,
+										 int alt,
+										 @NotNull TokenStream input,
+										 int startIndex,
+										 int stopIndex,
+										 int sllK)
+	{
+		info.SLL_MaxLook = sllK;
+		info.SLL_MaxLookEvent = new LookaheadEventInfo(decision, null, alt, input, startIndex, stopIndex, false);
 	}
 
 	@Override
@@ -254,6 +419,14 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 	 * mutate a previously returned instance.
 	 */
 	public SimulatorState getCurrentState() {
-		return currentState;
+		SimulatorState cur = currentState;
+		if (cur == null && deferredState != null) {
+			ParserRuleContext ctx = deferredOuterContext != null ? deferredOuterContext : ParserRuleContext.emptyContext();
+			cur = new SimulatorState(ctx, deferredState, false, ctx);
+			currentState = cur;
+			deferredOuterContext = null;
+			deferredState = null;
+		}
+		return cur;
 	}
 }

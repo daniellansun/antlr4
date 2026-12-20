@@ -1,0 +1,390 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.dfa;
+
+import org.antlr.v4.runtime.IntStream;
+import org.antlr.v4.runtime.Lexer;
+import org.antlr.v4.runtime.atn.ATNConfig;
+import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.atn.ATNSimulator;
+import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.LexerAction;
+import org.antlr.v4.runtime.atn.LexerActionExecutor;
+import org.antlr.v4.runtime.atn.LexerChannelAction;
+import org.antlr.v4.runtime.atn.LexerSkipAction;
+import org.antlr.v4.runtime.atn.Transition;
+import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
+
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+
+/**
+ * Cold-path snapshot builder for {@link FlatLexerTable}.
+ *
+ * <p>Separated from {@link FlatLexerTable} so the hot scanner stays compact and
+ * single-responsibility while construction performs BFS reachability,
+ * static EOF-error proof, 1-char start dispatch specialization, and adaptive
+ * direct-{@code byte[]} ({@code <= 126} states) vs equivalence-class
+ * {@code short[]} ({@code > 126} states) compaction.</p>
+ */
+final class FlatLexerTableBuilder {
+
+	/** Maximum state count eligible for uncompressed 128-wide signed {@code byte[]} transitions. */
+	static final int DIRECT_BYTE_MAX_STATES = 126;
+
+	/** Maximum token type encodable in 10-bit compact {@code type + 1} field ({@code 1..1022}). */
+	static final int MAX_COMPACT_PLAIN_TYPE = 1022;
+
+	private FlatLexerTableBuilder() {
+	}
+
+	/**
+	 * Snapshots all reachable ASCII states of lexer mode {@code dfa} rooted at
+	 * {@code ds0} into an immutable {@link FlatLexerTable}, or returns
+	 * {@code null} when {@code ds0} is not eligible for flat execution.
+	 *
+	 * @param dfa lexer mode DFA being snapshotted
+	 * @param ds0 start {@link DFAState} for the lexer mode
+	 * @param epoch current clear epoch recorded for staleness checks
+	 * @param startEdgeTick monotonic ASCII edge tick captured prior to BFS
+	 * @return an immutable {@link FlatLexerTable}, or {@code null} if ineligible
+	 */
+	@Nullable
+	static FlatLexerTable build(@NotNull DFA dfa,
+								@NotNull DFAState ds0,
+								int epoch,
+								int startEdgeTick)
+	{
+		if (ds0.isAcceptState() || ds0.predicates != null || !ds0.isStaticLexerStart()) {
+			return null;
+		}
+		final int stateSnapshot = dfa.states.size();
+		final IdentityHashMap<DFAState, Integer> idMap = new IdentityHashMap<>(
+			Math.max(16, Math.min(stateSnapshot * 2, FlatLexerTable.MAX_FLAT_STATES * 2)));
+		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap);
+		final int numStates = idMap.size();
+
+		final int[] meta = new int[numStates + 1];
+		final long[] selfMasks = new long[(numStates + 1) << 1];
+		final short[] raw = buildRawTransitions(queue, numStates, idMap, meta, selfMasks);
+		final short[] startTrans = buildStartDispatch(raw, meta);
+
+		final byte[] directTrans;
+		final byte[] cClass;
+		final int shift;
+		final short[] compactTrans;
+		if (numStates <= DIRECT_BYTE_MAX_STATES) {
+			directTrans = packDirectByteTransitions(raw, numStates);
+			cClass = null;
+			shift = 0;
+			compactTrans = null;
+		}
+		else {
+			directTrans = null;
+			cClass = new byte[128];
+			int[] shiftOut = new int[1];
+			compactTrans = compressTransitions(raw, numStates, cClass, shiftOut);
+			shift = shiftOut[0];
+		}
+
+		long skipLo = dfa.getFastSkipLoWithLf();
+		if (dfa.hasFastSkipCrSelfLoops()) {
+			skipLo |= (1L << '\r');
+		}
+		long hiddenLo = dfa.getFastHiddenLoWithLf();
+		if (dfa.hasFastHiddenCrSelfLoops()) {
+			hiddenLo |= (1L << '\r');
+		}
+		return new FlatLexerTable(
+			dfa, ds0, epoch, stateSnapshot, startEdgeTick,
+			startTrans, directTrans, cClass, shift, compactTrans, meta, selfMasks,
+			skipLo, dfa.isFastSkipCrFree(), ds0.hasFastSkipSpaceTabOnly(),
+			hiddenLo, dfa.getFastHiddenChannel(), dfa.isFastHiddenCrFree());
+	}
+
+	private static DFAState[] collectReachableStates(@NotNull DFAState ds0,
+													 int stateSnapshot,
+													 @NotNull IdentityHashMap<DFAState, Integer> idMap)
+	{
+		DFAState[] queue = new DFAState[Math.min(Math.max(32, stateSnapshot + 8), FlatLexerTable.MAX_FLAT_STATES + 1)];
+		int numStates = 1;
+		queue[1] = ds0;
+		idMap.put(ds0, Integer.valueOf(1));
+		for (int id = 1; id <= numStates; id++) {
+			DFAState s = queue[id];
+			for (int c = 0; c < 128; c++) {
+				DFAState target = s.getLexerTarget(c);
+				if (target == null || target == ATNSimulator.ERROR || target.predicates != null) {
+					continue;
+				}
+				if (!idMap.containsKey(target) && numStates < FlatLexerTable.MAX_FLAT_STATES) {
+					int nextId = ++numStates;
+					if (nextId >= queue.length) {
+						queue = Arrays.copyOf(queue, Math.min(FlatLexerTable.MAX_FLAT_STATES + 1, queue.length << 1));
+					}
+					queue[nextId] = target;
+					idMap.put(target, Integer.valueOf(nextId));
+				}
+			}
+		}
+		return queue;
+	}
+
+	private static short[] buildRawTransitions(@NotNull DFAState[] queue,
+											   int numStates,
+											   @NotNull IdentityHashMap<DFAState, Integer> idMap,
+											   @NotNull int[] meta,
+											   @NotNull long[] selfMasks)
+	{
+		final boolean[] terminal = new boolean[numStates + 1];
+		for (int id = 1; id <= numStates; id++) {
+			DFAState s = queue[id];
+			int m = classifyAcceptState(s);
+			int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
+			if (kind != FlatLexerTable.KIND_NONE && kind != FlatLexerTable.KIND_SLOW
+					&& s.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
+				terminal[id] = true;
+				m |= FlatLexerTable.FLAG_EOF_ERROR;
+			}
+			meta[id] = m;
+		}
+		final short[] raw = new short[(numStates + 1) << 7];
+		for (int id = 1; id <= numStates; id++) {
+			DFAState s = queue[id];
+			int row = id << 7;
+			if (terminal[id]) {
+				continue;
+			}
+			DFAState.AsciiSelfLoopSnapshot snap = s.getAsciiSelfLoopSnapshot();
+			long lo = snap.lo | snap.staticLo;
+			long hi = snap.hi | snap.staticHi;
+			boolean lfLoop = snap.lfSelfLoop;
+			boolean sealed = snap.sealed;
+			boolean hasNonSelfEdge = false;
+			boolean allNonSelfError = true;
+			for (int c = 0; c < 128; c++) {
+				DFAState target = s.getLexerTarget(c);
+				if (target == ATNSimulator.ERROR) {
+					raw[row | c] = FlatLexerTable.EDGE_ERROR;
+				}
+				else if (target != null) {
+					if (target == s) {
+						raw[row | c] = (short) id;
+						if (c == '\n') {
+							lfLoop = true;
+						}
+						else if (c != '\r') {
+							if (c < 64) {
+								lo |= (1L << c);
+							}
+							else {
+								hi |= (1L << (c - 64));
+							}
+						}
+					}
+					else {
+						hasNonSelfEdge = true;
+						allNonSelfError = false;
+						Integer tid = idMap.get(target);
+						if (tid == null) {
+							raw[row | c] = FlatLexerTable.EDGE_MISS;
+						}
+						else {
+							int tId = tid.intValue();
+							raw[row | c] = terminal[tId] ? (short) -(tId + 1) : (short) tId;
+						}
+					}
+				}
+				else if (isInSelfLoop(c, lo, hi, lfLoop)) {
+					raw[row | c] = (short) id;
+				}
+				else if (sealed) {
+					raw[row | c] = FlatLexerTable.EDGE_ERROR;
+				}
+				else {
+					raw[row | c] = FlatLexerTable.EDGE_MISS;
+					allNonSelfError = false;
+				}
+			}
+			selfMasks[id << 1] = lo;
+			selfMasks[(id << 1) | 1] = hi;
+			int m = meta[id];
+			if (sealed || isStaticEofError(s)) {
+				m |= FlatLexerTable.FLAG_EOF_ERROR;
+			}
+			if ((lo | hi) != 0L || lfLoop) {
+				m |= FlatLexerTable.FLAG_HAS_SELF_LOOP;
+				if (lfLoop) {
+					m |= FlatLexerTable.FLAG_LF_SELF_LOOP;
+				}
+				if (sealed && allNonSelfError && !hasNonSelfEdge) {
+					m |= FlatLexerTable.FLAG_SEALED_EXIT;
+				}
+			}
+			meta[id] = m;
+		}
+		return raw;
+	}
+
+	/**
+	 * Builds the 128-entry start-state dispatch table specializing 1-char
+	 * {@link FlatLexerTable#KIND_PLAIN} terminals ({@code type 1..1022}) as
+	 * {@code -(type + 2)} ({@code -3..-1024}) so char-0 punctuation/newlines
+	 * resolve in one load with zero {@code stateMeta} lookup, while non-plain
+	 * 1-char terminals encode as {@code -(TERM_NON_PLAIN_BASE + tId)}.
+	 */
+	private static short[] buildStartDispatch(@NotNull short[] raw, @NotNull int[] meta) {
+		final short[] start = new short[128];
+		final int row = 1 << 7;
+		for (int c = 0; c < 128; c++) {
+			short edge = raw[row | c];
+			if (edge <= -2) {
+				int tId = -edge - 1;
+				int m = meta[tId];
+				int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
+				if (kind == FlatLexerTable.KIND_PLAIN) {
+					int type = m & FlatLexerTable.META_TYPE_MASK;
+					start[c] = (short) -(type + 2);
+				}
+				else {
+					start[c] = (short) -(FlatLexerTable.TERM_NON_PLAIN_BASE + tId);
+				}
+			}
+			else {
+				start[c] = edge;
+			}
+		}
+		return start;
+	}
+
+	private static byte[] packDirectByteTransitions(@NotNull short[] raw, int numStates) {
+		final int len = (numStates + 1) << 7;
+		final byte[] out = new byte[len];
+		for (int i = 1 << 7; i < len; i++) {
+			out[i] = (byte) raw[i];
+		}
+		return out;
+	}
+
+	private static short[] compressTransitions(@NotNull short[] raw,
+											   int numStates,
+											   @NotNull byte[] cClass,
+											   @NotNull int[] shiftOut)
+	{
+		final int[] repChar = new int[128];
+		final int[] colHash = new int[128];
+		int numClasses = 0;
+		for (int c = 0; c < 128; c++) {
+			int h = 1;
+			for (int id = 1; id <= numStates; id++) {
+				h = 31 * h + raw[(id << 7) | c];
+			}
+			colHash[c] = h;
+			int found = -1;
+			for (int cls = 0; cls < numClasses; cls++) {
+				int rep = repChar[cls];
+				if (colHash[rep] == h && columnsEqual(raw, numStates, rep, c)) {
+					found = cls;
+					break;
+				}
+			}
+			if (found < 0) {
+				found = numClasses;
+				repChar[numClasses++] = c;
+			}
+			cClass[c] = (byte) found;
+		}
+		int shift = 0;
+		while ((1 << shift) < numClasses) {
+			shift++;
+		}
+		shiftOut[0] = shift;
+		final short[] compactTrans = new short[(numStates + 1) << shift];
+		for (int id = 1; id <= numStates; id++) {
+			int dstRow = id << shift;
+			int srcRow = id << 7;
+			for (int cls = 0; cls < numClasses; cls++) {
+				compactTrans[dstRow | cls] = raw[srcRow | repChar[cls]];
+			}
+		}
+		return compactTrans;
+	}
+
+	private static boolean isInSelfLoop(int c, long lo, long hi, boolean lfLoop) {
+		if (c == '\n') {
+			return lfLoop;
+		}
+		if (c == '\r') {
+			return false;
+		}
+		return ((((c < 64 ? lo : hi) >>> c) & 1L) != 0L);
+	}
+
+	private static boolean columnsEqual(short[] raw, int numStates, int c1, int c2) {
+		for (int id = 1; id <= numStates; id++) {
+			int row = id << 7;
+			if (raw[row | c1] != raw[row | c2]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Statically proves that {@code s} cannot transition on {@link IntStream#EOF}
+	 * by inspecting its already epsilon-closed, read-only {@link ATNConfigSet}.
+	 */
+	private static boolean isStaticEofError(@NotNull DFAState s) {
+		ATNConfigSet configs = s.configs;
+		if (configs == null || !configs.isReadOnly() || configs.isEmpty() || configs.hasSemanticContext()) {
+			return false;
+		}
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig cfg = configs.get(i);
+			ATNState st = cfg.getState();
+			for (int j = 0, m = st.getNumberOfOptimizedTransitions(); j < m; j++) {
+				Transition t = st.getOptimizedTransition(j);
+				if (t.getSerializationType() == Transition.PREDICATE
+						|| t.matches(IntStream.EOF, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	private static int classifyAcceptState(@NotNull DFAState s) {
+		if (!s.isAcceptState()) {
+			return FlatLexerTable.KIND_NONE;
+		}
+		int pred = s.getPrediction();
+		if (pred < 1 || pred > MAX_COMPACT_PLAIN_TYPE) {
+			return FlatLexerTable.KIND_SLOW << FlatLexerTable.META_KIND_SHIFT;
+		}
+		LexerActionExecutor exec = s.getLexerActionExecutor();
+		if (exec == null) {
+			return (FlatLexerTable.KIND_PLAIN << FlatLexerTable.META_KIND_SHIFT) | pred;
+		}
+		LexerAction[] actions = exec.getLexerActions();
+		if (actions != null && actions.length == 1) {
+			LexerAction a = actions[0];
+			if (a instanceof LexerSkipAction) {
+				return (FlatLexerTable.KIND_SKIP << FlatLexerTable.META_KIND_SHIFT) | pred;
+			}
+			if (a instanceof LexerChannelAction) {
+				int ch = ((LexerChannelAction) a).getChannel();
+				if ((ch & ~0xFF) == 0) {
+					return (ch << FlatLexerTable.META_CHANNEL_SHIFT)
+						| (FlatLexerTable.KIND_CHANNEL << FlatLexerTable.META_KIND_SHIFT)
+						| pred;
+				}
+			}
+		}
+		return FlatLexerTable.KIND_SLOW << FlatLexerTable.META_KIND_SHIFT;
+	}
+}

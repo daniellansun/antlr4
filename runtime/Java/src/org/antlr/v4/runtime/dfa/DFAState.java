@@ -18,7 +18,6 @@ import org.antlr.v4.runtime.misc.MurmurHash;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.util.Arrays;
 import java.util.Map;
 
 /** A DFA state represents a set of possible ATN configurations.
@@ -206,7 +205,7 @@ public class DFAState {
 	 * stale-superset demotion races.
 	 */
 	@NotNull
-	volatile AsciiSelfLoopSnapshot asciiSelfSnapshot = AsciiSelfLoopSnapshot.EMPTY;
+	private volatile AsciiSelfLoopSnapshot asciiSelfSnapshot = AsciiSelfLoopSnapshot.EMPTY;
 
 	/**
 	 * Identity-indexed lexer edges for code points outside the ASCII table, or
@@ -216,7 +215,7 @@ public class DFAState {
 	 * happens-before on all CPU architectures.
 	 */
 	@Nullable
-	volatile DFAState[] directValues;
+	private volatile DFAState[] directValues;
 
 	/** Immutable lower bound of {@link #edges}, cached to avoid volatile loads. */
 	private final int minEdgeIndex;
@@ -240,7 +239,7 @@ public class DFAState {
 	 * and non-terminal {@link #getAcceptKind()} checks are JMM race-free with zero
 	 * {@code MemBarAcquire} overhead in hot lex/parse loops.
 	 */
-	byte acceptKind;
+	private byte acceptKind;
 
 	/**
 	 * Volatile demotion flag set in {@link #setTarget} if a non-ERROR outgoing
@@ -248,7 +247,7 @@ public class DFAState {
 	 * Read only when {@link #acceptKind} is {@link #ACCEPT_TERMINAL}, giving
 	 * full ARM64/POWER visibility without penalizing continuing loop iterations.
 	 */
-	volatile boolean terminalDemoted;
+	private volatile boolean terminalDemoted;
 
 	/**
 	 * Plain pre-publication flags written strictly before safe DFA publication
@@ -424,18 +423,13 @@ public class DFAState {
 		if (bit < 0L) {
 			return;
 		}
-
 		int word = (int) (bit >>> 6);
 		long mask = 1L << (int) bit;
 		synchronized (this) {
-			long[] bits = contextSymbolBits;
-			if (bits != null && word < bits.length && (bits[word] & mask) != 0L) {
-				return;
+			long[] next = DFAStateEdgeSupport.setContextBit(contextSymbolBits, word, mask);
+			if (next != null) {
+				contextSymbolBits = next;
 			}
-			int newLen = bits == null ? word + 1 : Math.max(bits.length, word + 1);
-			long[] copy = bits == null ? new long[newLen] : Arrays.copyOf(bits, newLen);
-			copy[word] |= mask;
-			contextSymbolBits = copy;
 		}
 	}
 
@@ -469,15 +463,7 @@ public class DFAState {
 			else {
 				this.prePubFlags = (byte) (this.prePubFlags & ~FLAG_SINGLE_SKIP_ACCEPT);
 			}
-			byte kind = ACCEPT_CONTINUE;
-			DFAState[] ascii = asciiEdges;
-			if (edges.minIndex == 0 && edges.maxIndex > 0xFFFF
-				&& (ascii == EMPTY_FAST_EDGES || ascii == EMPTY_ASCII_EDGES)
-				&& edges.isEmpty()
-				&& DFAStateEdgeSupport.isAllTerminalRuleStop(configs)) {
-				kind = ACCEPT_TERMINAL;
-			}
-			this.acceptKind = kind;
+			this.acceptKind = DFAStateEdgeSupport.computeAcceptKind(this);
 			this.terminalDemoted = false;
 			this.unconflictedPrediction = (configs != null
 				&& configs.isReadOnly()
@@ -493,11 +479,9 @@ public class DFAState {
 			this.terminalDemoted = false;
 			synchronized (this) {
 				AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
-				if (cur.sealed) {
-					asciiSelfSnapshot = (cur.lo == 0L && cur.hi == 0L && !cur.lfSelfLoop
-						&& cur.staticLo == 0L && cur.staticHi == 0L)
-						? AsciiSelfLoopSnapshot.EMPTY
-						: new AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.lfSelfLoop, cur.staticLo, cur.staticHi);
+				AsciiSelfLoopSnapshot next = DFAStateEdgeSupport.unsealSnapshot(cur);
+				if (next != cur) {
+					asciiSelfSnapshot = next;
 				}
 			}
 			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
@@ -636,26 +620,21 @@ public class DFAState {
 	}
 
 	void syncFastSkipFlags(long fastSkipLo, boolean crFree) {
-		synchronized (this) {
-			int flags = staticLexerStartFlags & ~MASK_FAST_SKIP_FLAGS;
-			if (crFree && fastSkipLo == SPACE_TAB_MASK) {
-				flags |= FLAG_FAST_SKIP_SPACE_TAB_ONLY;
-			}
-			else if (fastSkipLo != 0L) {
-				flags |= FLAG_FAST_SKIP_ANY;
-			}
-			staticLexerStartFlags = (byte) flags;
-		}
+		syncStartMaskFlags(fastSkipLo, crFree, MASK_FAST_SKIP_FLAGS, FLAG_FAST_SKIP_SPACE_TAB_ONLY, FLAG_FAST_SKIP_ANY);
 	}
 
 	void syncFastHiddenFlags(long fastHiddenLo, boolean crFree) {
+		syncStartMaskFlags(fastHiddenLo, crFree, MASK_FAST_HIDDEN_FLAGS, FLAG_FAST_HIDDEN_SPACE_TAB_ONLY, FLAG_FAST_HIDDEN_ANY);
+	}
+
+	private void syncStartMaskFlags(long maskLo, boolean crFree, int clearMask, int spaceTabFlag, int anyFlag) {
 		synchronized (this) {
-			int flags = staticLexerStartFlags & ~MASK_FAST_HIDDEN_FLAGS;
-			if (crFree && fastHiddenLo == SPACE_TAB_MASK) {
-				flags |= FLAG_FAST_HIDDEN_SPACE_TAB_ONLY;
+			int flags = staticLexerStartFlags & ~clearMask;
+			if (crFree && maskLo == SPACE_TAB_MASK) {
+				flags |= spaceTabFlag;
 			}
-			else if (fastHiddenLo != 0L) {
-				flags |= FLAG_FAST_HIDDEN_ANY;
+			else if (maskLo != 0L) {
+				flags |= anyFlag;
 			}
 			staticLexerStartFlags = (byte) flags;
 		}
@@ -851,9 +830,13 @@ public class DFAState {
 	 * @since 4.13.2.21
 	 */
 	public final void initStaticAsciiSelfLoop(long lo, long hi, boolean sealed) {
+		if (DFAStateEdgeSupport.isNoOpStaticAsciiSelfLoop(this, asciiSelfSnapshot, lo, hi, sealed)) {
+			return;
+		}
 		synchronized (this) {
-			AsciiSelfLoopSnapshot next = DFAStateEdgeSupport.initStaticAsciiSelfLoop(this, asciiSelfSnapshot, lo, hi, sealed);
-			if (next != asciiSelfSnapshot) {
+			AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
+			AsciiSelfLoopSnapshot next = DFAStateEdgeSupport.initStaticAsciiSelfLoop(this, cur, lo, hi, sealed);
+			if (next != cur) {
 				asciiSelfSnapshot = next;
 			}
 		}
@@ -885,7 +868,40 @@ public class DFAState {
 			}
 		}
 		synchronized (this) {
-			DFAStateEdgeSupport.setTargetLocked(this, symbol, target);
+			if (acceptKind == ACCEPT_TERMINAL && target != null && target != ATNSimulator.ERROR && !terminalDemoted) {
+				terminalDemoted = true;
+			}
+			AbstractEdgeMap<DFAState> cur = edges;
+			if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF && (symbol & ~0x7F) == 0) {
+				setAsciiTargetLocked(symbol, target);
+				return;
+			}
+			if (target != null && cur.get(symbol) == target
+					&& DFAStateEdgeSupport.isNonAsciiEdgeCacheConsistent(cur, directValues, fastEdges, symbol, target)) {
+				return;
+			}
+			AbstractEdgeMap<DFAState> next = DFAStateEdgeSupport.putNonAsciiEdge(cur, symbol, target);
+			DFAState[] nextFast = DFAStateEdgeSupport.computeNextFastEdges(next, fastEdges, EMPTY_FAST_EDGES, symbol, target);
+			if (fastEdges != nextFast) fastEdges = nextFast;
+			DFAState[] nextDirect = DFAStateEdgeSupport.directDfaTableOf(next);
+			if (directValues != nextDirect) directValues = nextDirect;
+			if (next != cur) edges = next;
+		}
+	}
+
+	private void setAsciiTargetLocked(int symbol, @Nullable DFAState target) {
+		DFAState[] prev = asciiEdges;
+		AsciiSelfLoopSnapshot snap = asciiSelfSnapshot;
+		if (target != null && prev[symbol] == target
+				&& DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(this, snap, symbol, target)) {
+			return;
+		}
+		AsciiSelfLoopSnapshot pending = DFAStateEdgeSupport.computeUpdatedAsciiSelfSnapshot(this, snap, symbol, target);
+		if (prev[symbol] != target) {
+			asciiEdges = DFAStateEdgeSupport.updateAsciiEdgesArray(prev, EMPTY_ASCII_EDGES, symbol, target);
+		}
+		if (pending != null) {
+			asciiSelfSnapshot = pending;
 		}
 	}
 
@@ -934,21 +950,7 @@ public class DFAState {
 	}
 
 	public void setContextTarget(int invokingState, DFAState target) {
-		if (!isContextSensitive()) {
-			throw new IllegalStateException("The state is not context sensitive.");
-		}
-
-		if (invokingState == PredictionContext.EMPTY_FULL_STATE_KEY) {
-			invokingState = -1;
-		}
-
-		if (target != null && contextEdges.get(invokingState) == target) {
-			return;
-		}
-
-		synchronized (this) {
-			contextEdges = contextEdges.put(invokingState, target);
-		}
+		DFAStateEdgeSupport.setContextTarget(this, invokingState, target);
 	}
 
 	public Map<Integer, DFAState> getContextEdgeMap() {
@@ -957,10 +959,7 @@ public class DFAState {
 
 	@Override
 	public int hashCode() {
-		int hash = MurmurHash.initialize(7);
-		hash = MurmurHash.update(hash, configs.hashCode());
-		hash = MurmurHash.finish(hash, 1);
-		return hash;
+		return MurmurHash.finish(MurmurHash.update(MurmurHash.initialize(7), configs.hashCode()), 1);
 	}
 
 	/**
@@ -978,17 +977,8 @@ public class DFAState {
 	 */
 	@Override
 	public boolean equals(Object o) {
-		// compare set of ATN configurations in this set with other
-		if ( this==o ) return true;
-
-		if (!(o instanceof DFAState)) {
-			return false;
-		}
-
-		DFAState other = (DFAState)o;
-		boolean sameSet = this.configs.equals(other.configs);
-//		System.out.println("DFAState.equals: "+configs+(sameSet?"==":"!=")+other.configs);
-		return sameSet;
+		if (this == o) return true;
+		return o instanceof DFAState && this.configs.equals(((DFAState) o).configs);
 	}
 
 	@Override

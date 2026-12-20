@@ -77,34 +77,35 @@ public class TestCompactTokenListAndFlatBatcher {
 		// Prior promoted slots still match exact coordinates
 		assertEquals(1022, list.getFast(1).getType());
 
-		// Fill to page 1 (starts at index 128) -> page 1 begins compact again!
-		for (int i = 4; i < 128; i++) {
-			list.appendPacked(src, 2, 1, i, i, 2, i, null);
+		// Fill to page 1 (starts at index PACKED_SIZE = 256) -> page 1 begins compact again!
+		final int ps = TokenList.PACKED_SIZE;
+		for (int i = 4; i < ps; i++) {
+			list.appendPacked(src, 2, 1, i, i, 2, i & 127, null);
 		}
-		list.appendPacked(src, 9, 0, 1000, 1005, 10, 4, null); // index 128 -> page 1!
+		list.appendPacked(src, 9, 0, 1000, 1005, 10, 4, null); // index 256 -> page 1!
 		assertTrue(list.isCompactPackedPage(1));
-		assertEquals(9, list.typeAtFast(128));
-		assertEquals(0, list.channelAtFast(128));
+		assertEquals(9, list.typeAtFast(ps));
+		assertEquals(0, list.channelAtFast(ps));
 
 		// Scan across mixed/pure wide page 0 + compact page 1
-		assertEquals(128, list.scanPackedOnChannel(4, list.size, 0));
+		assertEquals(ps, list.scanPackedOnChannel(4, list.size, 0));
 		long idxAndType = list.scanPackedOnChannelIndexAndType(4, list.size, 0);
-		assertEquals(128, (int) (idxAndType >>> 32));
+		assertEquals(ps, (int) (idxAndType >>> 32));
 		assertEquals(9, (int) idxAndType);
 
 		// Page 2 starts directly wide (start >= 1<<19)
-		for (int i = 129; i < 256; i++) {
+		for (int i = ps + 1; i < (ps << 1); i++) {
 			list.appendPacked(src, 2, 1, i, i, 2, i & 127, null);
 		}
 		list.appendPacked(src, 42, 4, 600_000, 600_010, 20_000, 1500, null);
 		assertFalse(list.isCompactPackedPage(2));
-		Token t256 = list.getFast(256);
-		assertEquals(42, t256.getType());
-		assertEquals(4, t256.getChannel());
-		assertEquals(600_000, t256.getStartIndex());
-		assertEquals(600_010, t256.getStopIndex());
-		assertEquals(20_000, t256.getLine());
-		assertEquals(1500, t256.getCharPositionInLine());
+		Token tPage2 = list.getFast(ps << 1);
+		assertEquals(42, tPage2.getType());
+		assertEquals(4, tPage2.getChannel());
+		assertEquals(600_000, tPage2.getStartIndex());
+		assertEquals(600_010, tPage2.getStopIndex());
+		assertEquals(20_000, tPage2.getLine());
+		assertEquals(1500, tPage2.getCharPositionInLine());
 
 		// Clear reuses page 0 and resets it back to compact mode!
 		list.clear();
@@ -124,61 +125,60 @@ public class TestCompactTokenListAndFlatBatcher {
 		Tuple2<TokenSource, CharStream> src = dummySource();
 		Tuple2<TokenSource, CharStream> otherSrc = dummySource();
 		TokenList list = new TokenList();
-		int[] cursor = new int[6];
-
+		final int ps = TokenList.PACKED_SIZE;
 		// First reservation enters packed mode on compact page 0
-		long[] page = list.prepareCompactBatchPage(src, cursor);
+		long[] page = list.prepareCompactBatchPage(src);
 		assertNotNull(page);
-		assertEquals(0, cursor[5]);
-		assertEquals(128, list.compactBatchLimit(0, 1000));
+		assertEquals(0, list.currentPackedOffset());
+		assertEquals(ps, list.compactBatchLimit(0, 1000));
 
 		// Mismatched source returns null
-		assertNull(list.prepareCompactBatchPage(otherSrc, cursor));
+		assertNull(list.prepareCompactBatchPage(otherSrc));
 
-		// Write 128 compact records directly and commit
-		for (int i = 0; i < 128; i++) {
+		// Write PACKED_SIZE (256) compact records directly and commit
+		for (int i = 0; i < ps; i++) {
 			page[i] = (((long) i) << TokenList.COMPACT_START_SHIFT)
 				| (1L << TokenList.COMPACT_LEN_SHIFT)
 				| (((long) (10 + 1)) << TokenList.COMPACT_TYPE_SHIFT)
 				| (1L << TokenList.COMPACT_LINE_SHIFT)
 				| (i & 0x3FFL);
 		}
-		list.commitCompactBatchPage(128);
+		list.commitCompactBatchPage(ps);
 		list.commitCompactBatchPage(0); // no-op branch
-		assertEquals(128, list.size());
-		assertEquals(10, list.getFast(127).getType());
+		assertEquals(ps, list.size());
+		assertEquals(10, list.getFast(ps - 1).getType());
 
-		// Next reservation advances to page 1 inside chunk 0
-		long[] page1 = list.prepareCompactBatchPage(src, cursor);
+		// Next reservation advances to page 1 inside chunk 1
+		long[] page1 = list.prepareCompactBatchPage(src);
 		assertNotNull(page1);
-		assertEquals(0, cursor[5]);
-		page1[0] = (128L << TokenList.COMPACT_START_SHIFT)
+		assertEquals(0, list.currentPackedOffset());
+		page1[0] = (((long) ps) << TokenList.COMPACT_START_SHIFT)
 			| (1L << TokenList.COMPACT_LEN_SHIFT)
 			| (12L << TokenList.COMPACT_TYPE_SHIFT)
 			| (1L << TokenList.COMPACT_LINE_SHIFT);
 		list.commitCompactBatchPage(1);
-		assertEquals(129, list.size());
-		assertEquals(11, list.typeAtFast(128));
+		assertEquals(ps + 1, list.size());
+		assertEquals(11, list.typeAtFast(ps));
 
 		// Promote page 1 to wide via overflowing token -> prepareCompactBatchPage returns null mid-wide-page
 		list.appendPacked(src, 12, 0, 700_000, 700_002, 1, 0, null);
-		assertNull(list.prepareCompactBatchPage(src, cursor));
+		assertNull(list.prepareCompactBatchPage(src));
 
-		// Advance to chunk 1 boundary (index 256)
-		for (int i = 130; i < 256; i++) {
+		// Advance to chunk 2 boundary (index 512)
+		for (int i = ps + 2; i < (ps << 1); i++) {
 			list.appendPacked(src, 12, 0, i, i, 1, 0, null);
 		}
-		long[] page2 = list.prepareCompactBatchPage(src, cursor);
+		long[] page2 = list.prepareCompactBatchPage(src);
 		assertNotNull(page2);
-		assertEquals(0, cursor[5]);
+		assertEquals(0, list.currentPackedOffset());
 
 		// Structural add/remove across multi-chunk boundaries exercises TokenListSupport shifts
 		list.add(0, new CommonToken(99, "head"));
 		assertEquals(99, list.get(0).getType());
-		assertEquals(257, list.size());
+		assertEquals((ps << 1) + 1, list.size());
 		Token removed = list.remove(0);
 		assertEquals(99, removed.getType());
-		assertEquals(256, list.size());
+		assertEquals(ps << 1, list.size());
 	}
 
 	@Test
@@ -221,8 +221,7 @@ public class TestCompactTokenListAndFlatBatcher {
 		assertEquals(256, list.size());
 		assertTrue(list.isCurrentPageWide());
 		// At off == CHUNK_SIZE with pOff != 0 and wide active page, prepareCompactBatchPage must return null atomically
-		int[] cursor = new int[6];
-		assertNull(list.prepareCompactBatchPage(src, cursor));
+		assertNull(list.prepareCompactBatchPage(src));
 		// Subsequent append must still land cleanly at index 256 without corruption
 		list.appendPacked(src, 3, 0, 256, 256, 1, 0, null);
 		assertEquals(257, list.size());

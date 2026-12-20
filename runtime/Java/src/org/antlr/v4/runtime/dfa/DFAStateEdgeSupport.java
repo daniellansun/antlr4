@@ -290,6 +290,81 @@ final class DFAStateEdgeSupport {
 		return map;
 	}
 
+	@Nullable
+	static long[] setContextBit(@Nullable long[] bits, int word, long mask) {
+		if (bits != null && word < bits.length && (bits[word] & mask) != 0L) {
+			return null;
+		}
+		int newLen = bits == null ? word + 1 : Math.max(bits.length, word + 1);
+		long[] copy = bits == null ? new long[newLen] : Arrays.copyOf(bits, newLen);
+		copy[word] |= mask;
+		return copy;
+	}
+
+	@NotNull
+	static DFAState.AsciiSelfLoopSnapshot unsealSnapshot(@NotNull DFAState.AsciiSelfLoopSnapshot cur) {
+		if (!cur.sealed) {
+			return cur;
+		}
+		return (cur.lo == 0L && cur.hi == 0L && !cur.lfSelfLoop && cur.staticLo == 0L && cur.staticHi == 0L)
+			? DFAState.AsciiSelfLoopSnapshot.EMPTY
+			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.lfSelfLoop, cur.staticLo, cur.staticHi);
+	}
+
+	private static boolean computeStaticSealed(@NotNull DFAState state,
+											   @NotNull DFAState.AsciiSelfLoopSnapshot cur,
+											   long cleanLo,
+											   long hi,
+											   boolean sealed)
+	{
+		return (cleanLo | hi) != 0L && sealed && state.isAcceptState()
+			&& !cur.lfSelfLoop
+			&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
+	}
+
+	static boolean isNoOpStaticAsciiSelfLoop(@NotNull DFAState state,
+											 @NotNull DFAState.AsciiSelfLoopSnapshot cur,
+											 long lo,
+											 long hi,
+											 boolean sealed)
+	{
+		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
+		return cur.staticLo == cleanLo && cur.staticHi == hi
+			&& cur.sealed == computeStaticSealed(state, cur, cleanLo, hi, sealed);
+	}
+
+	static byte computeAcceptKind(@NotNull DFAState state) {
+		DFAState[] ascii = state.asciiEdges;
+		return (state.edges.minIndex == 0 && state.edges.maxIndex > 0xFFFF
+			&& (ascii == DFAState.EMPTY_FAST_EDGES || ascii == DFAState.EMPTY_ASCII_EDGES)
+			&& state.edges.isEmpty()
+			&& isAllTerminalRuleStop(state.configs))
+			? DFAState.ACCEPT_TERMINAL
+			: DFAState.ACCEPT_CONTINUE;
+	}
+
+	static void setContextTarget(@NotNull DFAState state, int invokingState, @Nullable DFAState target) {
+		if (!state.isContextSensitive()) {
+			throw new IllegalStateException("The state is not context sensitive.");
+		}
+		if (invokingState == PredictionContext.EMPTY_FULL_STATE_KEY) {
+			invokingState = -1;
+		}
+		if (target != null && state.contextEdges.get(invokingState) == target) {
+			return;
+		}
+		synchronized (state) {
+			AbstractEdgeMap<DFAState> cur = state.contextEdges;
+			if (target != null && cur.get(invokingState) == target) {
+				return;
+			}
+			AbstractEdgeMap<DFAState> next = cur.put(invokingState, target);
+			if (next != cur) {
+				state.contextEdges = next;
+			}
+		}
+	}
+
 	@NotNull
 	static DFAState.AsciiSelfLoopSnapshot initStaticAsciiSelfLoop(@NotNull DFAState state,
 																  @NotNull DFAState.AsciiSelfLoopSnapshot cur,
@@ -298,9 +373,7 @@ final class DFAStateEdgeSupport {
 																  boolean sealed)
 	{
 		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
-		boolean nextSealed = (cleanLo | hi) != 0L && sealed && state.isAcceptState()
-			&& !cur.lfSelfLoop
-			&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
+		boolean nextSealed = computeStaticSealed(state, cur, cleanLo, hi, sealed);
 		if (cur.staticLo == cleanLo && cur.staticHi == hi && cur.sealed == nextSealed) {
 			return cur;
 		}
@@ -323,34 +396,5 @@ final class DFAStateEdgeSupport {
 			}
 		}
 		return buf.toString();
-	}
-
-	static void setTargetLocked(@NotNull DFAState state, int symbol, @Nullable DFAState target) {
-		if (state.acceptKind == DFAState.ACCEPT_TERMINAL && target != null && target != ATNSimulator.ERROR && !state.terminalDemoted) {
-			state.terminalDemoted = true;
-		}
-		AbstractEdgeMap<DFAState> cur = state.edges;
-		if (cur.minIndex == 0 && cur.maxIndex > 0xFFFF && (symbol & ~0x7F) == 0) {
-			DFAState.AsciiSelfLoopSnapshot pendingSelfSnap =
-				computeUpdatedAsciiSelfSnapshot(state, state.asciiSelfSnapshot, symbol, target);
-			DFAState[] prev = state.asciiEdges;
-			if (prev[symbol] != target) {
-				state.asciiEdges = updateAsciiEdgesArray(prev, DFAState.EMPTY_ASCII_EDGES, symbol, target);
-			}
-			if (pendingSelfSnap != null) {
-				state.asciiSelfSnapshot = pendingSelfSnap;
-			}
-			return;
-		}
-		AbstractEdgeMap<DFAState> next = putNonAsciiEdge(cur, symbol, target);
-		DFAState[] nextFast = computeNextFastEdges(next, state.fastEdges, DFAState.EMPTY_FAST_EDGES, symbol, target);
-		if (state.fastEdges != nextFast) {
-			state.fastEdges = nextFast;
-		}
-		DFAState[] nextDirect = directDfaTableOf(next);
-		if (state.directValues != nextDirect) {
-			state.directValues = nextDirect;
-		}
-		state.edges = next;
 	}
 }

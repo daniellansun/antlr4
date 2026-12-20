@@ -128,6 +128,29 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	}
 
 	/**
+	 * Returns {@code true} if this {@link Lexer} subclass did not override the
+	 * standard token-emission lifecycle methods ({@link #nextToken},
+	 * {@link #emit()}, {@link #emit(Token)}, {@link #emitEOF},
+	 * {@link #getCharIndex}). Immutable per lexer class.
+	 */
+	final boolean isDefaultPackedSubclass() {
+		return (lexerFastFlags & FLAG_DEFAULT_PACKED) != 0;
+	}
+
+	/**
+	 * Compact runtime-state check ({@code <= 35 B MaxInlineSize}) for callers
+	 * that already verified {@link #isDefaultPackedSubclass()} and check
+	 * {@code _input instanceof CodePointCharStream} immediately after entry.
+	 */
+	final boolean isDirectPackedRuntimeReady() {
+		LexerATNSimulator interp = _interp;
+		return _factory == CommonTokenFactory.DEFAULT
+			&& interp != null
+			&& interp.isFastDFAEligible()
+			&& !LexerATNSimulator.debug;
+	}
+
+	/**
 	 * Returns {@code true} when this lexer can safely emit 16-byte packed SoA
 	 * token records directly into {@link TokenList} (unoverridden standard
 	 * token lifecycle, {@link CommonTokenFactory#DEFAULT}, fast DFA eligible).
@@ -193,21 +216,6 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 
 	public CharStream _input;
 	protected Tuple2<? extends TokenSource, CharStream> _tokenFactorySourcePair;
-
-	/**
-	 * Reusable per-lexer 6-slot cursor scratch passed to
-	 * {@link org.antlr.v4.runtime.dfa.DFA#scanFlatStringBatch}.
-	 */
-	private int[] flatScanCursor;
-
-	final int[] flatScanCursor() {
-		int[] c = flatScanCursor;
-		if (c == null) {
-			c = new int[6];
-			flatScanCursor = c;
-		}
-		return c;
-	}
 
 	/** How to create token objects */
 	protected TokenFactory _factory = CommonTokenFactory.DEFAULT;

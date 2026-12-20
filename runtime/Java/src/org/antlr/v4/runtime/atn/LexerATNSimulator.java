@@ -1032,16 +1032,15 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	protected void addDFAEdge(@NotNull DFAState p, int t, @NotNull DFAState q) {
-		if ( p!=null ) {
+		if (p != null) {
+			boolean ascii = (t & ~0x7F) == 0;
+			if (ascii && q != null && p.getLexerTarget(t) == q) return;
 			p.setTarget(t, q);
+			if (ascii && mode >= 0 && mode < atn.modeToDFA.length) atn.modeToDFA[mode].onLexerAsciiEdgeAdded();
 		}
 	}
 
-	/** Add a new DFA state if there isn't one with this set of
-		configurations already. This method also detects the first
-		configuration containing an ATN rule stop state. Later, when
-		traversing the DFA, we will know which rule to accept.
-	 */
+	/** Add a new DFA state if there isn't one with this set of configurations already. */
 	@NotNull
 	protected DFAState addDFAState(@NotNull ATNConfigSet configs) {
 		return addDFAState(configs, false);

@@ -24,9 +24,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
 /**
  * Deterministic finite automaton cache attached to an ANTLR ATN decision or
@@ -69,10 +70,16 @@ public class DFA {
 	@NotNull
 	public final ATNState atnStartState;
 
+	private static final AtomicIntegerFieldUpdater<DFA> CLEAR_EPOCH_UPDATER =
+		AtomicIntegerFieldUpdater.newUpdater(DFA.class, "clearEpoch");
+
+	private static final AtomicReferenceFieldUpdater<DFA, FlatLexerTable> FLAT_LEXER_UPDATER =
+		AtomicReferenceFieldUpdater.newUpdater(DFA.class, FlatLexerTable.class, "flatLexer");
+
 	private final AtomicInteger nextStateNumber = new AtomicInteger();
 
 	/** Monotonic counter incremented on {@link #clear()} to invalidate auxiliary caches. */
-	private final AtomicInteger clearEpoch = new AtomicInteger();
+	private volatile int clearEpoch;
 
 	/**
 	 * This is the backing field for {@link #getMinDfaEdge()}.
@@ -155,20 +162,20 @@ public class DFA {
 	 */
 	private volatile byte fastHiddenFlags;
 
-	private static final int FLAT_LEXER_STABLE_TOKENS = 512;
-
 	/**
-	 * Immutable L1d-resident flat ASCII lexer table built lazily after warmup;
-	 * cleared in {@link #clear()}.
+	 * Deeply immutable L1d-resident flat ASCII lexer table built lazily after
+	 * warmup; cleared in {@link #clear()}.
 	 */
+	@Nullable
 	private volatile FlatLexerTable flatLexer;
 
 	/**
-	 * Best-effort state-stability counters preventing flat-table rebuild
-	 * thrashing during cold DFA construction.
+	 * Cold-path warmup, edge-tick, and miss-tracking state isolated off
+	 * {@link DFA} cache line 0; allocated exclusively for lexer-mode DFAs
+	 * ({@code null} on parser DFAs).
 	 */
-	private int flatLastStateCount;
-	private int flatStableTokens;
+	@Nullable
+	private final FlatLexerState flatState;
 
 	/**
 	 * Constructs a {@link DFA} instance associated with a lexer mode.
@@ -202,11 +209,13 @@ public class DFA {
 			minDfaEdge = LexerATNSimulator.MIN_DFA_EDGE;
 			maxDfaEdge = LexerATNSimulator.MAX_DFA_EDGE;
 			this.emptyEdgeMap = EMPTY_LEXER_EDGES;
+			this.flatState = new FlatLexerState();
 		}
 		else {
 			minDfaEdge = Token.EOF;
 			maxDfaEdge = atnStartState.atn.maxTokenType;
 			this.emptyEdgeMap = EmptyEdgeMap.forDfa(minDfaEdge, maxDfaEdge);
+			this.flatState = null;
 		}
 
 		this.emptyContextEdgeMap = EmptyEdgeMap.forDfa(-1, atnStartState.atn.states.size() - 1);
@@ -240,7 +249,7 @@ public class DFA {
 	 * reset {@link #s0}/{@link #s0full} to {@code null}.</p>
 	 */
 	public final void clear() {
-		clearEpoch.incrementAndGet();
+		CLEAR_EPOCH_UPDATER.incrementAndGet(this);
 		if (precedenceDfa) {
 			s0.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
 			s0full.set(new DFAState(EMPTY_PRECEDENCE_EDGES, getEmptyContextEdgeMap(), EMPTY_READONLY_CONFIGS));
@@ -255,14 +264,26 @@ public class DFA {
 		fastHiddenFlags = 0;
 		fastHiddenChannel = -1;
 		flatLexer = null;
-		flatLastStateCount = 0;
-		flatStableTokens = 0;
+		if (flatState != null) {
+			flatState.resetForClear();
+		}
 		states.clear();
 		nextStateNumber.set(0);
 	}
 
-	/** Prevents concurrent threads from redundantly building identical flat tables. */
-	private final AtomicBoolean buildingFlatLexer = new AtomicBoolean();
+	/**
+	 * Internal runtime bridge: records that a cold ASCII edge was inserted into
+	 * this lexer mode {@link DFA} so any active {@link FlatLexerTable} detects
+	 * graph growth between already-existing states.
+	 *
+	 * @since 4.13.2.24
+	 */
+	public final void onLexerAsciiEdgeAdded() {
+		FlatLexerState fs = flatState;
+		if (fs != null) {
+			fs.noteAsciiEdge();
+		}
+	}
 
 	/**
 	 * Internal runtime bridge: returns {@code true} if an immutable L1d-resident
@@ -271,7 +292,8 @@ public class DFA {
 	 * packed token buffers first.
 	 *
 	 * @param tokensHint positive token-count hint advancing warmup stability
-	 * @return {@code true} when {@link #scanFlatStringBatch} can execute immediately
+	 * @return {@code true} when {@link #scanFlatStringPage} or
+	 *         {@link #scanFlatStringBatch} can execute immediately
 	 * @since 4.13.2.24
 	 */
 	public final boolean ensureFlatLexerReady(int tokensHint) {
@@ -280,10 +302,40 @@ public class DFA {
 			return false;
 		}
 		FlatLexerTable tbl = flatLexer;
-		if (tbl != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch.get()) {
+		if (tbl != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch) {
 			return true;
 		}
 		return tryWarmupAndBuildFlatLexer(ds0, tokensHint) != null;
+	}
+
+	/**
+	 * Internal runtime bridge: zero-cursor batch page scanner filling up to 256
+	 * compact 64-bit token records into {@code outCompact} against an active
+	 * immutable flat lexer table. Returns {@code -1L} when no flat table is
+	 * active, otherwise {@code (endPos << 32) | ((stopReason & 0xF) << 16) | (written & 0xFFFF)}.
+	 *
+	 * @param data BMP character source string
+	 * @param outCompact caller-owned destination compact page ({@code long[256]})
+	 * @param pos starting character offset in {@code data}
+	 * @param interp active {@link LexerATNSimulator} providing and receiving line/column state
+	 * @param packedParams bit-packed {@code (outOff << 23) | (outLimit << 14) | (flags << 12) | ((keepChannel + 1) & 0xFFF)};
+	 *        valid {@code keepChannel} domain is {@code -1} (keep all) or {@code 0} (default channel),
+	 *        while values {@code 1..4094} return {@code STOP_SLOW}
+	 * @return packed {@code (endPos, stopReason, written)} word, or {@code -1L} when inactive
+	 * @since 4.13.2.24
+	 */
+	public final long scanFlatStringPage(@NotNull String data,
+										 @NotNull long[] outCompact,
+										 int pos,
+										 @NotNull LexerATNSimulator interp,
+										 int packedParams)
+	{
+		DFAState ds0 = s0.get();
+		FlatLexerTable tbl = flatLexer;
+		if (ds0 == null || tbl == null || tbl.startState != ds0 || tbl.buildEpoch != clearEpoch) {
+			return -1L;
+		}
+		return tbl.scanPage(data, outCompact, pos, interp, packedParams);
 	}
 
 	/**
@@ -302,7 +354,7 @@ public class DFA {
 	 *       {@code 2}=DFA miss, {@code 3}=slow/non-ASCII/action, {@code 4}=compact overflow)</li>
 	 *   <li>{@code cursor[4]}: input eligibility flags (bit 0: default skip, bit 1: fast hidden)</li>
 	 *   <li>{@code cursor[5]}: input start slot index in {@code outCompact};
-	 *       output start offset of the last matched token</li>
+	 *       output next slot index after written records</li>
 	 * </ul>
 	 *
 	 * <p>Each written {@code long} uses sign bit 63 = {@code 0}:
@@ -329,13 +381,13 @@ public class DFA {
 			return -1;
 		}
 		FlatLexerTable tbl = getOrBuildFlatLexer(ds0, outLimit - cursor[5]);
-		return tbl != null ? tbl.scanBatch(this, data, limit, outCompact, outLimit, cursor) : -1;
+		return tbl != null ? tbl.scanBatch(data, limit, outCompact, outLimit, cursor) : -1;
 	}
 
 	@Nullable
 	private FlatLexerTable getOrBuildFlatLexer(@NotNull DFAState ds0, int requested) {
 		FlatLexerTable tbl = flatLexer;
-		if (tbl != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch.get()) {
+		if (tbl != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch) {
 			return tbl;
 		}
 		return tryWarmupAndBuildFlatLexer(ds0, requested);
@@ -343,51 +395,70 @@ public class DFA {
 
 	@Nullable
 	private FlatLexerTable tryWarmupAndBuildFlatLexer(@NotNull DFAState ds0, int requested) {
-		int curStates = states.size();
-		if (curStates <= 1 || curStates != flatLastStateCount) {
-			flatLastStateCount = curStates;
-			flatStableTokens = 0;
+		FlatLexerState fs = flatState;
+		if (fs == null) {
 			return null;
 		}
-		int nextStable = flatStableTokens + Math.max(1, requested);
-		if (nextStable < FLAT_LEXER_STABLE_TOKENS) {
-			flatStableTokens = nextStable;
+		int curStates = nextStateNumber.get();
+		if (!fs.advanceStability(curStates, requested)) {
 			return null;
 		}
-		flatStableTokens = 0;
 		return buildAndPublishFlatLexer(ds0);
 	}
 
 	@Nullable
 	FlatLexerTable buildAndPublishFlatLexer(@NotNull DFAState ds0) {
-		if (!buildingFlatLexer.compareAndSet(false, true)) {
-			FlatLexerTable existing = flatLexer;
-			return (existing != null && existing.startState == ds0 && existing.buildEpoch == clearEpoch.get())
-				? existing : null;
+		FlatLexerState fs = flatState;
+		if (fs == null) {
+			return null;
 		}
-		try {
-			FlatLexerTable existing = flatLexer;
-			int epoch = clearEpoch.get();
-			if (existing != null && existing.startState == ds0 && existing.buildEpoch == epoch) {
+		int epoch = clearEpoch;
+		FlatLexerTable existing = flatLexer;
+		if (existing != null) {
+			if (existing.startState == ds0 && existing.buildEpoch == epoch) {
 				return existing;
 			}
-			FlatLexerTable built = FlatLexerTable.build(this, ds0, epoch);
-			if (built != null && clearEpoch.get() == epoch && s0.get() == ds0) {
-				flatLexer = built;
-				return built;
+			if (existing.startState == null && existing.buildEpoch == epoch) {
+				return null;
+			}
+		}
+		FlatLexerTable marker = FlatLexerTable.newBuildingMarker(epoch);
+		if (!FLAT_LEXER_UPDATER.compareAndSet(this, existing, marker)) {
+			FlatLexerTable cur = flatLexer;
+			return (cur != null && cur.startState == ds0 && cur.buildEpoch == clearEpoch) ? cur : null;
+		}
+		boolean published = false;
+		try {
+			int startEdgeTick = fs.edgeTick;
+			FlatLexerTable built = FlatLexerTableBuilder.build(this, ds0, epoch, startEdgeTick);
+			if (built != null && clearEpoch == epoch && s0.get() == ds0) {
+				published = FLAT_LEXER_UPDATER.compareAndSet(this, marker, built);
+				if (published) {
+					return built;
+				}
 			}
 			return null;
 		}
 		finally {
-			buildingFlatLexer.set(false);
+			if (!published) {
+				FLAT_LEXER_UPDATER.compareAndSet(this, marker, null);
+			}
+		}
+	}
+
+	void recordFlatMiss(@NotNull FlatLexerTable expected) {
+		FlatLexerState fs = flatState;
+		if (fs != null && fs.recordMissAndShouldInvalidate(this, expected.buildStateCount, expected.buildEdgeTick)) {
+			invalidateFlatLexerIfSame(expected);
 		}
 	}
 
 	void invalidateFlatLexerIfSame(@NotNull FlatLexerTable expected) {
-		if (flatLexer == expected) {
-			flatLexer = null;
-			flatLastStateCount = states.size();
-			flatStableTokens = 0;
+		if (FLAT_LEXER_UPDATER.compareAndSet(this, expected, null)) {
+			FlatLexerState fs = flatState;
+			if (fs != null) {
+				fs.resetAfterInvalidate(nextStateNumber.get());
+			}
 		}
 	}
 
@@ -553,7 +624,7 @@ public class DFA {
 	 * @since 4.13.2.20
 	 */
 	public final int getClearEpoch() {
-		return clearEpoch.get();
+		return clearEpoch;
 	}
 
 	/**

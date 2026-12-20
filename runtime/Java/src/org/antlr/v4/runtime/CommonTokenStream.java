@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 /**
  * This class extends {@link BufferedTokenStream} with functionality to filter
@@ -50,6 +51,16 @@ public class CommonTokenStream extends BufferedTokenStream {
 	 */
 	boolean discardOffChannelTokens;
 
+	/**
+	 * Cached {@link Lexer} token source whose class did not override the
+	 * standard token lifecycle ({@link Lexer#isDefaultPackedSubclass()}), or
+	 * {@code null} when {@link #tokenSource} is not an eligible lexer. Avoids
+	 * repeated {@code instanceof Lexer} checks and extra inline depth on every
+	 * streaming frontier fetch.
+	 */
+	@Nullable
+	Lexer fastPackedLexer;
+
 	final boolean isBaseStream = cursorMode == TokenStreamCursor.MODE_ON_CHANNEL_BASE;
 
 	/**
@@ -60,6 +71,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 	 */
     public CommonTokenStream(@NotNull TokenSource tokenSource) {
         super(tokenSource);
+		refreshFastPackedLexer();
     }
 
 	/**
@@ -77,9 +89,17 @@ public class CommonTokenStream extends BufferedTokenStream {
         this.channel = channel;
     }
 
+	private void refreshFastPackedLexer() {
+		TokenSource src = tokenSource;
+		fastPackedLexer = (src instanceof Lexer && ((Lexer) src).isDefaultPackedSubclass())
+			? (Lexer) src
+			: null;
+	}
+
 	@Override
 	public void setTokenSource(TokenSource tokenSource) {
 		super.setTokenSource(tokenSource);
+		refreshFastPackedLexer();
 	}
 
 	@Override
@@ -285,8 +305,8 @@ public class CommonTokenStream extends BufferedTokenStream {
 
 	@NotNull
 	Token fetchNextOnChannelFrontier(@NotNull TokenList list) {
-		Lexer lex = TokenStreamCursor.directPackedLexer(tokenSource);
-		if (lex != null) {
+		Lexer lex = fastPackedLexer;
+		if (lex != null && lex == tokenSource && lex.isDirectPackedRuntimeReady()) {
 			Token t = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
 			if (t.getType() == EOF) {
 				fetchedEOF = true;
@@ -297,20 +317,11 @@ public class CommonTokenStream extends BufferedTokenStream {
 	}
 
 	long fetchNextOnChannelFrontierIndexAndType(@NotNull TokenList list, int afterIndex) {
-		Lexer lex = TokenStreamCursor.directPackedLexer(tokenSource);
-		if (lex != null && list.packedMode) {
+		Lexer lex = fastPackedLexer;
+		if (list.packedMode && lex != null && lex == tokenSource && lex.isDirectPackedRuntimeReady()) {
 			return fetchPackedFrontierIndexAndType(lex, list, afterIndex);
 		}
-		Token t;
-		if (lex != null) {
-			t = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
-			if (t.getType() == EOF) {
-				fetchedEOF = true;
-			}
-		}
-		else {
-			t = TokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
-		}
+		Token t = fetchNextOnChannelFrontier(list);
 		int lastIdx = list.size - 1;
 		if (lastIdx <= afterIndex) {
 			return -1L;

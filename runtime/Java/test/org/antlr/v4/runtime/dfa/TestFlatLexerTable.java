@@ -190,8 +190,10 @@ public class TestFlatLexerTable {
 		ds0.setTarget('%', hugeCh);
 		hugeCh.setTarget(';', ATNSimulator.ERROR);
 
-		// 8. Non-sealed non-EOF-error state on '+' (tests EOF miss bailout)
+		// 8. Non-sealed non-EOF-error state on '+' (has ATN EOF transition -> tests EOF miss bailout)
 		DFAState plus = newLexerState(dfa, 17, null, false);
+		plus.configs.get(0).getState().addTransition(
+			new org.antlr.v4.runtime.atn.AtomTransition(new RuleStopState(), IntStream.EOF));
 		ds0.setTarget('+', plus);
 
 		// 9. Sealed channel 2 state for channel discard/EOF coverage on '~'
