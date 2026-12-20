@@ -2,6 +2,7 @@
 
 ## Build, JDK & Module Boundaries
 - When editing Java sources, target Java 8 bytecode (`-source/-target 1.8`, classfile major `52`) and preserve `-Xlint -Xlint:-serial` cleanliness.
+- Preserve readable multi-line Javadoc formatting with complete `@param`/`@return`/`@since` tags and clean `mvn javadoc:javadoc` output; never collapse multi-line Javadocs onto single lines solely to reduce LOC, and update stale `@link` or parameter-size Javadoc references during refactors.
 - When editing `runtime/Java/pom.xml`, keep `<antlr4.bootstrap.version>` strictly older than `${project.version}` to prevent a Maven reactor cycle.
 - When running the test suite, use `./test.sh` (or `mvn test -DENABLE_JACOCO=true` to run with `-ea` assertions and JaCoCo).
 - When running local `mvn install` without a GPG key, pass `-Dgpg.skip=true`; run authoritative full-reactor tests on OpenJDK 8 (on JDK 21+, pass `-Dmaven.compiler.release=8` to avoid `SequencedCollection.removeLast()` clashes, noting `Field.modifiers`, `SecurityManager`, and in-process `-source 1.8` `javac` tests require JDK 8, and `TreeViewer` GUI tests require non-headless AWT).

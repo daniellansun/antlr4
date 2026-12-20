@@ -18,7 +18,7 @@ Use this workflow to gather empirical bytecode and object-layout proof before cl
    - **Mid-tier / outlined loops:** `<= 325 B` (`FreqInlineSize`) for inlined mid-tier methods; `exc = 0` exception table entries on hot loops; `<= 6` arguments (including `this` on instance methods) for x86-64 register passing (`j_rarg0..5`) on static hot loops.
    - **Generated parser/lexer rules:** Safely `< 8,000 B` (`DontCompileHugeMethods`).
    - **Cold JDK 8 startup paths (Tool / `ATNSerializer`):** Zero unintended `invokedynamic` / `BootstrapMethods` entries.
-3. When validating actual HotSpot JIT behavior (especially JDK 8 `MaxInlineLevel=9` vs. JDK 25 `15`), run a minimal harness with `-XX:+UnlockDiagnosticVMOptions -XX:+PrintInlining` and inspect actual inline decisions instead of assuming from bytecode length alone.
+3. When validating actual HotSpot JIT behavior (especially JDK 8 `MaxInlineLevel=9` vs. JDK 25 `15`), run a minimal harness with `-XX:-BackgroundCompilation -XX:+UnlockDiagnosticVMOptions -XX:+PrintInlining` (eliminating async-log interleaving) and inspect actual inline decisions—explicitly checking for `already compiled into a big method` (`InlineSmallCode` 2000 B native-code rejection, which `<= 325 B` bytecode alone does not rule out).
 
 ## Step 3: Run Live Multi-Mode JOL Object-Layout Inspection
 1. Resolve a local `jol-core` JAR (e.g., from the local Maven repository or test classpath — **never** add JOL to production `pom.xml` dependencies).
