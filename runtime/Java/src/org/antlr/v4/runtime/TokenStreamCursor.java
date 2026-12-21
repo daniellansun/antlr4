@@ -564,25 +564,72 @@ final class TokenStreamCursor {
 	}
 
 	/**
-	 * Out-of-line slow continuation for {@link CommonTokenStream#consumeNonEOF(Token)}
-	 * and {@link CommonTokenStream#advanceNonEOF(Token)} handling buffered
-	 * object-mode runs (in a single chunk walk with zero double lookup), packed
-	 * mode, off-channel runs, frontier refill, EOF, and replaced backing lists.
-	 * Intentionally kept strictly above HotSpot C2's {@code FreqInlineSize}
-	 * ({@code > 325 B}) so {@link CommonTokenStream#advanceNonEOF(Token)} stays
-	 * compact and below {@code InlineSmallCode}.
+	 * Unified 2-GPR non-EOF cursor advancement shared by
+	 * {@link CommonTokenStream#consumeNonEOF(Token)} and
+	 * {@link CommonTokenStream#consume()}. Prioritizes the dominant streaming
+	 * frontier fast path ({@code next == sz && !fetchedEOF}) with an inline
+	 * {@link CodePointLexerRunner#matchAndPrepare} step so streaming parses
+	 * make only one out-of-line call per token, while handling buffered
+	 * object-mode runs, packed-mode chunks, off-channel skips, EOF, and
+	 * replaced backing lists in the same routine. Intentionally sized strictly
+	 * above HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}) so
+	 * {@link Parser#consume(Token)} and match wrappers never bloat past
+	 * {@code InlineSmallCode} or {@code NodeCountInliningCutoff}.
 	 */
-	static void advanceNonEOFBuffered(@NotNull CommonTokenStream cts,
-									  @NotNull Token current,
-									  @NotNull TokenList list,
-									  int next)
-	{
+	static void advanceNonEOF(@NotNull CommonTokenStream cts, @NotNull Token current) {
+		final TokenList list = cts.fastTokens;
+		final int next = cts.p + 1;
 		final int sz = list.size;
+		final int ch = cts.channel;
+		if (cts.tokens == list && next == sz && !cts.fetchedEOF) {
+			Lexer lex = cts.fastPackedLexer;
+			if (lex != null && lex.isDirectPackedRuntimeReady()) {
+				CharStream rawInput = lex._input;
+				if (rawInput instanceof CodePointCharStream) {
+					CodePointCharStream input = (CodePointCharStream) rawInput;
+					boolean discardOff = cts.discardOffChannelTokens;
+					int res = CodePointLexerRunner.matchAndPrepare(lex, input, discardOff ? ch : -1);
+					if (res == CodePointLexerRunner.NEEDS_EMIT) {
+						int type = lex._type;
+						int tokCh = lex._channel;
+						if (tokCh == ch || type == Token.EOF) {
+							CommonToken ct = new CommonToken(lex._tokenFactorySourcePair, type, tokCh,
+								lex._tokenStartCharIndex, input.position - 1,
+								lex._tokenStartLine, lex._tokenStartCharPositionInLine);
+							if (lex._text != null) {
+								ct.text = lex._text;
+							}
+							ct.index = sz;
+							list.appendFast(ct);
+							if (type == Token.EOF) {
+								cts.fetchedEOF = true;
+							}
+							cts.p = sz;
+							cts.cachedLTMinus1 = current;
+							cts.cachedLT1 = ct;
+							return;
+						}
+					}
+					Token targetTok = CodePointTokenBatcher.finishOnChannelFrontier(lex, input, list, ch, discardOff, res);
+					if (targetTok.getType() == Token.EOF) {
+						cts.fetchedEOF = true;
+					}
+					cts.p = list.size - 1;
+					cts.cachedLTMinus1 = current;
+					cts.cachedLT1 = targetTok;
+					return;
+				}
+			}
+			Token targetTok = pullNextOnChannelFrontierObject(cts, list);
+			cts.p = list.size - 1;
+			cts.cachedLTMinus1 = current;
+			cts.cachedLT1 = targetTok;
+			return;
+		}
 		if (cts.tokens != list || next >= sz) {
 			cts.consumeSuper();
 			return;
 		}
-		final int ch = cts.channel;
 		if (!list.packedMode) {
 			int j = next;
 			int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
@@ -623,16 +670,7 @@ final class TokenStreamCursor {
 		int targetP;
 		Token targetTok;
 		if (!cts.fetchedEOF) {
-			Lexer lex = cts.fastPackedLexer;
-			if (lex != null && lex.isDirectPackedRuntimeReady()) {
-				targetTok = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, ch, cts.discardOffChannelTokens);
-				if (targetTok.getType() == Token.EOF) {
-					cts.fetchedEOF = true;
-				}
-			}
-			else {
-				targetTok = pullNextOnChannelFrontierObject(cts, list);
-			}
+			targetTok = cts.fetchNextOnChannelFrontier(list);
 			targetP = list.size - 1;
 		}
 		else {
@@ -692,47 +730,87 @@ final class TokenStreamCursor {
 		return s.tokens.get(s.p < 0 ? s.p : sz - 1);
 	}
 
-	static long nextOnChannelIndexAndTypeSlow(@NotNull CommonTokenStream s,
+	/**
+	 * Out-of-line cold continuation for
+	 * {@link CommonTokenStream#nextOnChannelIndexAndType(int)} handling
+	 * off-channel runs, non-{@link CommonToken} entries, packed-mode scans and
+	 * packed frontier refills, custom lexers, and EOF. Intentionally sized
+	 * strictly above HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}) so
+	 * multi-token warm-SLL loops stay compact below {@code InlineSmallCode}.
+	 */
+	static long nextOnChannelIndexAndTypeCold(@NotNull CommonTokenStream s,
 											  @NotNull TokenList list,
 											  int afterIndex,
-											  int scanStart)
+											  int next,
+											  int sz)
 	{
-		final int sz = list.size;
-		if (!list.packedMode && scanStart < sz) {
-			long hit = scanObjectOnChannelIndexAndType(list, scanStart, sz, s.channel);
-			if (hit != -1L) {
-				return hit >= 0L ? hit : -1L;
+		final int ch = s.channel;
+		if (next < sz) {
+			if (!list.packedMode) {
+				int j = next;
+				int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
+				Token[] chunk = list.chunkAt(chunkIdx);
+				int off = j & TokenList.CHUNK_MASK;
+				while (j < sz) {
+					if (off == TokenList.CHUNK_SIZE) {
+						chunk = list.chunkAt(++chunkIdx);
+						off = 0;
+					}
+					Token t = chunk[off++];
+					if (t == null) {
+						return -1L;
+					}
+					if (t.getChannel() == ch || t.getType() == Token.EOF) {
+						long packed = TokenList.packMaterializedToken(t, j);
+						return packed >= 0L ? packed : -1L;
+					}
+					j++;
+				}
+			}
+			else {
+				long hit = list.scanPackedOnChannelIndexAndType(next, sz, ch);
+				if (hit >= 0L) {
+					return hit;
+				}
+				if (hit == -2L) {
+					return -1L;
+				}
 			}
 		}
 		if (s.fetchedEOF) {
 			return -1L;
 		}
 		if (sz > afterIndex) {
-			return s.fetchNextOnChannelFrontierIndexAndType(list, afterIndex);
+			Lexer lex = s.fastPackedLexer;
+			if (lex != null && lex.isDirectPackedRuntimeReady() && list.packedMode) {
+				final boolean discardOff = s.discardOffChannelTokens;
+				while (true) {
+					if (!lex.isDirectPackedTokenEligible()) {
+						Token t = pullNextOnChannelFrontierObject(s, list);
+						int lastIdx = list.size - 1;
+						long packed = lastIdx > afterIndex ? TokenList.packMaterializedToken(t, lastIdx) : -2L;
+						return packed >= 0L ? packed : -1L;
+					}
+					int type = CodePointTokenBatcher.appendPackedNextToken(lex, list, discardOff, ch);
+					int lastIdx = list.size - 1;
+					if (type == Token.EOF) {
+						s.fetchedEOF = true;
+					}
+					if (type == Token.EOF || discardOff || list.channelAtFast(lastIdx) == ch) {
+						return lastIdx > afterIndex ? packSlotIfValid(list, lastIdx) : -1L;
+					}
+				}
+			}
+			Token t = s.fetchNextOnChannelFrontier(list);
+			int lastIdx = list.size - 1;
+			if (lastIdx <= afterIndex) {
+				return -1L;
+			}
+			long packed = TokenList.packMaterializedToken(t, lastIdx);
+			return packed >= 0L ? packed : -1L;
 		}
-		int pulled = pullNextMatchIndex(s, list, afterIndex + 1, s.channel);
+		int pulled = pullNextMatchIndex(s, list, next, ch);
 		return pulled > afterIndex ? packSlotIfValid(list, pulled) : -1L;
-	}
-
-	private static long scanObjectOnChannelIndexAndType(@NotNull TokenList list, int j, int sz, int ch) {
-		int chunkIdx = j >>> TokenList.CHUNK_SHIFT;
-		Token[] chunk = list.chunkAt(chunkIdx);
-		int off = j & TokenList.CHUNK_MASK;
-		while (j < sz) {
-			if (off == TokenList.CHUNK_SIZE) {
-				chunk = list.chunkAt(++chunkIdx);
-				off = 0;
-			}
-			Token t = chunk[off++];
-			if (t == null) {
-				return -2L;
-			}
-			if (t.getChannel() == ch || t.getType() == Token.EOF) {
-				return TokenList.packMaterializedToken(t, j);
-			}
-			j++;
-		}
-		return -1L;
 	}
 
 	static long packSlotIfValid(@NotNull TokenList list, int idx) {

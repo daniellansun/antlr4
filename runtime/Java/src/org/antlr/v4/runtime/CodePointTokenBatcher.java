@@ -370,15 +370,16 @@ final class CodePointTokenBatcher {
 		return type;
 	}
 
+	/** Sentinel passed to {@link #finishOnChannelFrontier} to invoke the first {@link CodePointLexerRunner#matchAndPrepare} inside the loop. */
+	static final int FRONTIER_START = Integer.MIN_VALUE;
+
 	/**
 	 * Direct frontier token production for {@link CommonTokenStream} when the
-	 * source is a standard {@link Lexer}. Intentionally sized strictly above
-	 * HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}, 4 register
-	 * arguments) so {@link CommonTokenStream#advanceNonEOF} and
-	 * {@link Parser#consume(Token)} stay well below {@code InlineSmallCode}
-	 * ({@code 2000 B}) and inline cleanly into generated {@code _match} sites,
-	 * while this method compiles once into a single L1i-hot frontier routine
-	 * with a branchless straight-line fast return for on-channel tokens.
+	 * source is a standard {@link Lexer}. Delegates to the intentionally
+	 * out-of-line {@link #finishOnChannelFrontier} ({@code > 325 B}, 6 GPRs) so
+	 * callers such as {@link CommonTokenStream#nextOnChannelIndexAndType(int)}
+	 * never inline {@link CodePointLexerRunner#matchAndPrepare} past HotSpot
+	 * C2's {@code InlineSmallCode} ceiling.
 	 *
 	 * @param recog active {@link Lexer} token source
 	 * @param sink destination {@link TokenList}
@@ -396,29 +397,34 @@ final class CodePointTokenBatcher {
 		if (!(rawInput instanceof CodePointCharStream)) {
 			return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
 		}
-		final CodePointCharStream input = (CodePointCharStream) rawInput;
+		return finishOnChannelFrontier(recog, (CodePointCharStream) rawInput, sink, targetChannel, discardOffChannel, FRONTIER_START);
+	}
+
+	/**
+	 * Out-of-line 6-GPR frontier continuation loop shared by
+	 * {@link #nextOnChannelFrontier} and {@link TokenStreamCursor#advanceNonEOF}.
+	 * Intentionally sized strictly above HotSpot C2's {@code FreqInlineSize}
+	 * ({@code > 325 B}) so callers never inline multi-token off-channel/EOF/slow
+	 * handling into hot parser or lookahead methods.
+	 *
+	 * @param recog active {@link Lexer} token source
+	 * @param input active {@link CodePointCharStream}
+	 * @param sink destination {@link TokenList}
+	 * @param targetChannel on-channel identifier to match
+	 * @param discardOffChannel {@code true} to skip storing off-channel tokens
+	 * @param res prior {@link CodePointLexerRunner#matchAndPrepare} status, or {@link #FRONTIER_START}
+	 * @return the next on-channel (or {@link Token#EOF}) {@link Token}
+	 */
+	@NotNull
+	static Token finishOnChannelFrontier(@NotNull Lexer recog,
+										 @NotNull CodePointCharStream input,
+										 @NotNull TokenList sink,
+										 int targetChannel,
+										 boolean discardOffChannel,
+										 int res)
+	{
 		final int keepChannel = discardOffChannel ? targetChannel : -1;
-		int res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
-		if (res == CodePointLexerRunner.NEEDS_EMIT) {
-			int type = recog._type;
-			int ch = recog._channel;
-			if (ch == targetChannel || type == Token.EOF) {
-				CommonToken ct = new CommonToken(recog._tokenFactorySourcePair, type, ch,
-					recog._tokenStartCharIndex, input.position - 1,
-					recog._tokenStartLine, recog._tokenStartCharPositionInLine);
-				if (recog._text != null) {
-					ct.text = recog._text;
-				}
-				ct.index = sink.size;
-				sink.appendFast(ct);
-				return ct;
-			}
-			if (!discardOffChannel) {
-				sink.appendPacked(recog._tokenFactorySourcePair, type, ch,
-					recog._tokenStartCharIndex, input.position - 1,
-					recog._tokenStartLine, recog._tokenStartCharPositionInLine,
-					recog._text);
-			}
+		if (res == FRONTIER_START) {
 			res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
 		}
 		while (true) {

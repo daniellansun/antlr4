@@ -226,15 +226,18 @@ final class CodePointLexerRunner {
 		return true;
 	}
 
+	private static long fastSkipLoFull(@NotNull DFA dfa) {
+		long lo = dfa.getFastSkipLoWithLf();
+		return dfa.hasFastSkipCrSelfLoops() ? (lo | (1L << '\r')) : lo;
+	}
+
 	private static long resolveSkipMask(@NotNull Lexer recog, @NotNull DFA dfa, int t) {
-		if (!recog.isDefaultSkipEligible()) {
-			return 0L;
-		}
-		long skipLo = dfa.getFastSkipLoWithLf();
-		if (dfa.hasFastSkipCrSelfLoops()) {
-			skipLo |= (1L << '\r');
-		}
-		return ((skipLo >>> t) & 1L) != 0L ? skipLo : 0L;
+		long skipLo = fastSkipLoFull(dfa);
+		return ((skipLo >>> t) & 1L) != 0L && recog.isDefaultSkipEligible() ? skipLo : 0L;
+	}
+
+	private static boolean isStringLineBreak(@NotNull String data, int limit, int nextPos, int c) {
+		return c == '\n' || (c == '\r' && (nextPos >= limit || data.charAt(nextPos) != '\n'));
 	}
 
 	private static long resolveHiddenMask(@NotNull Lexer recog, @NotNull DFA dfa, int keepChannel, int pos, int t) {
@@ -255,79 +258,55 @@ final class CodePointLexerRunner {
 	}
 
 	/**
-	 * Outlined extended leading-skip / single-channel hidden pre-scanner for
-	 * BMP {@link String} streams, keeping {@link #execString} compact for
-	 * HotSpot C2 register allocation while executing the leading whitespace
-	 * loop flat with minimal nested helper depth.
+	 * Lean 6-GPR extended leading-skip / single-channel hidden pre-scanner for
+	 * BMP {@link String} streams ({@code <= 325 B}, single inline loop with
+	 * {@code <= 35 B} leaves), inlining cleanly into {@link #execString} on
+	 * both JDK 8 and JDK 17/25 without tripping {@code InlineSmallCode}.
 	 */
 	private static boolean skipLeadingExtendedString(@NotNull Lexer recog,
 													 @NotNull CodePointCharStream input,
 													 @NotNull String data,
 													 @NotNull LexerATNSimulator interp,
 													 int keepChannel,
-													 @NotNull DFAState ds0,
-													 int pos,
-													 int t,
-													 int curLine,
-													 int lineStartPos)
+													 @NotNull DFAState ds0)
 	{
-		DFA dfa = interp.atn.modeToDFA[recog._mode];
-		if (ds0.hasFastSkipAny()) {
-			long skipLo = dfa.getFastSkipLoWithLf();
-			boolean crFree = dfa.isFastSkipCrFree();
-			if (!crFree && dfa.hasFastSkipCrSelfLoops()) {
-				skipLo |= (1L << '\r');
-			}
-			if (((skipLo >>> t) & 1L) != 0L && recog.isDefaultSkipEligible()) {
-				return scanLeadingStringRun(recog, input, data, pos, t, curLine, lineStartPos, skipLo, crFree);
-			}
+		final int pos = input.position;
+		final int t = data.charAt(pos);
+		final DFA dfa = interp.atn.modeToDFA[recog._mode];
+		long maskLo = ds0.hasFastSkipAny() ? resolveSkipMask(recog, dfa, t) : 0L;
+		boolean crFree;
+		if (maskLo != 0L) {
+			crFree = dfa.isFastSkipCrFree();
 		}
-		if (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny())) {
-			long maskLo = resolveHiddenMask(recog, dfa, keepChannel, pos, t);
-			if (maskLo != 0L) {
-				return scanLeadingStringRun(recog, input, data, pos, t, curLine, lineStartPos, maskLo, dfa.isFastHiddenCrFree());
-			}
-		}
-		return false;
-	}
-
-	private static boolean scanLeadingStringRun(@NotNull Lexer recog,
-												@NotNull CodePointCharStream input,
-												@NotNull String data,
-												int pos,
-												int t,
-												int curLine,
-												int lineStartPos,
-												long maskLo,
-												boolean crFree)
-	{
-		final int limit = data.length();
-		int scanLine = curLine;
-		int scanLineStart = lineStartPos;
-		if (t == '\n' || (t == '\r' && (pos + 1 >= limit || data.charAt(pos + 1) != '\n'))) {
-			scanLine++;
-			scanLineStart = pos + 1;
-		}
-		int p = pos + 1;
-		while (p < limit) {
-			int c = data.charAt(p);
-			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
-				if (c < 128 && (c != '\r' || crFree)) {
-					input.position = p;
-					recog._tokenStartCharIndex = p;
-					recog._tokenStartLine = scanLine;
-					recog._tokenStartCharPositionInLine = p - scanLineStart;
-					return true;
-				}
+		else if (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny())) {
+			maskLo = resolveHiddenMask(recog, dfa, keepChannel, pos, t);
+			if (maskLo == 0L) {
 				return false;
 			}
-			if (c == '\n' || (c == '\r' && (p + 1 >= limit || data.charAt(p + 1) != '\n'))) {
+			crFree = dfa.isFastHiddenCrFree();
+		}
+		else {
+			return false;
+		}
+		final int limit = data.length();
+		int scanLine = interp.getLine();
+		int scanLineStart = pos - interp.getCharPositionInLine();
+		int p = pos;
+		int c = t;
+		while (true) {
+			if (c < ' ' && isStringLineBreak(data, limit, p + 1, c)) {
 				scanLine++;
 				scanLineStart = p + 1;
 			}
-			p++;
+			if (++p >= limit) {
+				return false;
+			}
+			c = data.charAt(p);
+			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+				return c < 128 && (c != '\r' || crFree)
+					&& commitLeadingSkip(recog, input, p, scanLine, scanLineStart);
+			}
 		}
-		return false;
 	}
 
 	private static boolean trySkipInPlace(@NotNull Lexer recog,
@@ -402,65 +381,71 @@ final class CodePointLexerRunner {
 		return pos;
 	}
 
-	private static boolean scanLeadingBufferedRun(@NotNull Lexer recog,
-												  @NotNull CodePointCharStream input,
-												  int limit,
-												  int pos,
-												  int t,
-												  int curLine,
-												  int lineStartPos,
-												  long maskLo,
-												  boolean crFree)
+	private static boolean skipSpaceTabBuffered(@NotNull Lexer recog,
+												@NotNull CodePointCharStream input,
+												int pos,
+												int limit,
+												int scanLine,
+												int scanLineStart)
 	{
-		if (crFree && maskLo == SPACE_TAB_MASK) {
-			int p = input.scanAsciiSelfLoop(pos + 1, limit, SPACE_TAB_MASK, 0L);
-			return p < limit && input.codePointAt(p) < 128
-				&& commitLeadingSkip(recog, input, p, curLine, lineStartPos);
-		}
-		int scanLine = curLine;
-		int scanLineStart = lineStartPos;
-		if (t < ' ' && isBufferedLineBreak(input, limit, pos + 1, t)) {
-			scanLine++;
-			scanLineStart = pos + 1;
-		}
-		int p = pos + 1;
-		while (p < limit) {
-			int c = input.codePointAt(p);
-			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
-				return c < 128 && (c != '\r' || crFree)
-					&& commitLeadingSkip(recog, input, p, scanLine, scanLineStart);
-			}
-			if (c < ' ' && isBufferedLineBreak(input, limit, p + 1, c)) {
-				scanLine++;
-				scanLineStart = p + 1;
-			}
-			p++;
-		}
-		return false;
+		int p = input.scanAsciiSelfLoop(pos + 1, limit, SPACE_TAB_MASK, 0L);
+		return p < limit && input.codePointAt(p) < 128
+			&& commitLeadingSkip(recog, input, p, scanLine, scanLineStart);
 	}
 
+	/**
+	 * Lean 5-GPR extended leading-skip / single-channel hidden pre-scanner for
+	 * array-backed {@link CodePointCharStream}s ({@code <= 325 B}, single
+	 * inline loop with {@code <= 35 B} leaves), inlining cleanly into
+	 * {@link #execBuffered} on both JDK 8 and JDK 17/25 without tripping
+	 * {@code InlineSmallCode}.
+	 */
 	private static boolean skipLeadingBuffered(@NotNull Lexer recog,
 											   @NotNull CodePointCharStream input,
 											   @NotNull LexerATNSimulator interp,
 											   int keepChannel,
-											   @NotNull DFAState ds0,
-											   int pos,
-											   int t,
-											   int curLine,
-											   int lineStartPos)
+											   @NotNull DFAState ds0)
 	{
-		DFA dfa = interp.atn.modeToDFA[recog._mode];
+		final int pos = input.position;
+		final int t = input.codePointAt(pos);
+		final DFA dfa = interp.atn.modeToDFA[recog._mode];
 		long maskLo = ds0.hasFastSkipAny() ? resolveSkipMask(recog, dfa, t) : 0L;
+		boolean crFree;
 		if (maskLo != 0L) {
-			return scanLeadingBufferedRun(recog, input, input.size, pos, t, curLine, lineStartPos, maskLo, dfa.isFastSkipCrFree());
+			crFree = dfa.isFastSkipCrFree();
 		}
-		if (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny())) {
+		else if (keepChannel >= 0 && (ds0.hasFastHiddenSpaceTabOnly() || ds0.hasFastHiddenAny())) {
 			maskLo = resolveHiddenMask(recog, dfa, keepChannel, pos, t);
-			if (maskLo != 0L) {
-				return scanLeadingBufferedRun(recog, input, input.size, pos, t, curLine, lineStartPos, maskLo, dfa.isFastHiddenCrFree());
+			if (maskLo == 0L) {
+				return false;
+			}
+			crFree = dfa.isFastHiddenCrFree();
+		}
+		else {
+			return false;
+		}
+		final int limit = input.size;
+		int scanLine = interp.getLine();
+		int scanLineStart = pos - interp.getCharPositionInLine();
+		if (crFree && maskLo == SPACE_TAB_MASK) {
+			return skipSpaceTabBuffered(recog, input, pos, limit, scanLine, scanLineStart);
+		}
+		int p = pos;
+		int c = t;
+		while (true) {
+			if (c < ' ' && isBufferedLineBreak(input, limit, p + 1, c)) {
+				scanLine++;
+				scanLineStart = p + 1;
+			}
+			if (++p >= limit) {
+				return false;
+			}
+			c = input.codePointAt(p);
+			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+				return c < 128 && (c != '\r' || crFree)
+					&& commitLeadingSkip(recog, input, p, scanLine, scanLineStart);
 			}
 		}
-		return false;
 	}
 
 	/**
@@ -505,7 +490,7 @@ final class CodePointLexerRunner {
 			}
 		}
 		else if ((t & ~63) == 0 && ds0.maySkipExtended(t, keepChannel)
-			&& skipLeadingExtendedString(recog, input, data, interp, keepChannel, ds0, pos, t, curLine, lineStartPos)) {
+			&& skipLeadingExtendedString(recog, input, data, interp, keepChannel, ds0)) {
 			pos = input.position;
 			startIndex = pos;
 			curLine = recog._tokenStartLine;
@@ -660,7 +645,7 @@ final class CodePointLexerRunner {
 			}
 		}
 		else if ((t & ~63) == 0 && ds0.maySkipExtended(t, keepChannel)
-			&& skipLeadingBuffered(recog, input, interp, keepChannel, ds0, pos, t, curLine, lineStartPos)) {
+			&& skipLeadingBuffered(recog, input, interp, keepChannel, ds0)) {
 			pos = input.position;
 			startIndex = pos;
 			curLine = recog._tokenStartLine;

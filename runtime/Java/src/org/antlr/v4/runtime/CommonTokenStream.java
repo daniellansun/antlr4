@@ -172,7 +172,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				if (current.getType() == EOF) {
 					throw TokenStreamCursor.newConsumeEofException();
 				}
-				advanceNonEOF(current);
+				TokenStreamCursor.advanceNonEOF(this, current);
 				return;
 			}
 			consumeUncached();
@@ -190,22 +190,23 @@ public class CommonTokenStream extends BufferedTokenStream {
 			if (list.typeAtFast(p) == EOF) {
 				throw TokenStreamCursor.newConsumeEofException();
 			}
-			advanceNonEOF(list.getFast(p));
+			TokenStreamCursor.advanceNonEOF(this, list.getFast(p));
 			return;
 		}
 		super.consume();
 	}
 
 	/**
-	 * Shared non-EOF consumption fast path used by both {@link #consume()} and
-	 * {@link Parser#consume(Token)} after verifying {@code current.getType() != EOF}.
-	 * Kept strictly {@code <= 35 B} ({@code MaxInlineSize}) so HotSpot C2
-	 * always inlines it into {@link Parser#consume(Token)} without pushing
-	 * {@link #fetchNextOnChannelFrontier} past {@code InlineSmallCode}.
+	 * Shared non-EOF consumption fast path used by {@link Parser#consume(Token)}
+	 * after verifying {@code current.getType() != EOF}. Kept strictly
+	 * {@code <= 35 B} ({@code MaxInlineSize}) while delegating cursor
+	 * advancement to {@link TokenStreamCursor#advanceNonEOF} ({@code > 325 B})
+	 * so {@link Parser#consume(Token)} and match wrappers stay well below
+	 * HotSpot C2's {@code InlineSmallCode} ceiling.
 	 */
 	final void consumeNonEOF(@NotNull Token current) {
 		if (cachedLT1 == current && isBaseStream) {
-			advanceNonEOF(current);
+			TokenStreamCursor.advanceNonEOF(this, current);
 			return;
 		}
 		consumeNonEOFSlow(current);
@@ -217,23 +218,10 @@ public class CommonTokenStream extends BufferedTokenStream {
 				&& fastTokens.getExistingObject(p) == current
 				&& current.getChannel() == channel
 				&& current.getType() != EOF) {
-			advanceNonEOF(current);
+			TokenStreamCursor.advanceNonEOF(this, current);
 			return;
 		}
 		super.consume();
-	}
-
-	private void advanceNonEOF(@NotNull Token current) {
-		final TokenList list = fastTokens;
-		final int next = p + 1;
-		if (tokens == list && next == list.size && !fetchedEOF) {
-			Token t = fetchNextOnChannelFrontier(list);
-			p = list.size - 1;
-			cachedLTMinus1 = current;
-			cachedLT1 = t;
-			return;
-		}
-		TokenStreamCursor.advanceNonEOFBuffered(this, current, list, next);
 	}
 
 	@NotNull
@@ -249,45 +237,9 @@ public class CommonTokenStream extends BufferedTokenStream {
 		return TokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
 	}
 
-	long fetchNextOnChannelFrontierIndexAndType(@NotNull TokenList list, int afterIndex) {
-		Lexer lex = fastPackedLexer;
-		if (lex != null && lex.isDirectPackedRuntimeReady() && list.packedMode) {
-			return fetchPackedFrontierIndexAndType(lex, list, afterIndex);
-		}
-		Token t = fetchNextOnChannelFrontier(list);
-		int lastIdx = list.size - 1;
-		if (lastIdx <= afterIndex) {
-			return -1L;
-		}
-		long packed = TokenList.packMaterializedToken(t, lastIdx);
-		return packed >= 0L ? packed : -1L;
-	}
-
-	/** Invokes {@link BufferedTokenStream#consume()} for {@link TokenStreamCursor#advanceNonEOFBuffered}. */
+	/** Invokes {@link BufferedTokenStream#consume()} for {@link TokenStreamCursor#advanceNonEOF}. */
 	void consumeSuper() {
 		super.consume();
-	}
-
-	private long fetchPackedFrontierIndexAndType(@NotNull Lexer lex, @NotNull TokenList list, int afterIndex) {
-		while (true) {
-			if (!lex.isDirectPackedTokenEligible()) {
-				Token t = TokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
-				int lastIdx = list.size - 1;
-				long packed = lastIdx > afterIndex ? TokenList.packMaterializedToken(t, lastIdx) : -2L;
-				return packed >= 0L ? packed : -1L;
-			}
-			int type = CodePointTokenBatcher.appendPackedNextToken(lex, list, discardOffChannelTokens, channel);
-			int lastIdx = list.size - 1;
-			if (type == EOF) {
-				fetchedEOF = true;
-			}
-			if (type == EOF || discardOffChannelTokens || list.channelAtFast(lastIdx) == channel) {
-				if (lastIdx <= afterIndex) {
-					return -1L;
-				}
-				return TokenStreamCursor.packSlotIfValid(list, lastIdx);
-			}
-		}
 	}
 
 	@Override
@@ -413,42 +365,39 @@ public class CommonTokenStream extends BufferedTokenStream {
 		final TokenList list = fastTokens;
 		final int next = afterIndex + 1;
 		final int sz = list.size;
-		if (next < sz && !list.packedMode) {
-			Token t = list.getObjectFast(next);
-			if (t != null && t.getClass() == CommonToken.class) {
-				CommonToken ct = (CommonToken) t;
-				if (ct.channel == channel || ct.type == EOF) {
-					return ct.index == next ? ((((long) next) << 32) | (ct.type & 0xFFFFFFFFL)) : -1L;
+		if (!list.packedMode) {
+			if (next < sz) {
+				Token t = list.getObjectFast(next);
+				if (t != null && t.getClass() == CommonToken.class) {
+					CommonToken ct = (CommonToken) t;
+					if (ct.channel == channel || ct.type == EOF) {
+						return ct.index == next ? ((((long) next) << 32) | (ct.type & 0xFFFFFFFFL)) : -1L;
+					}
 				}
-				return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, next + 1);
 			}
-			return nextOnChannelObjectNonCommon(list, afterIndex, next, t);
-		}
-		if (next == sz && !fetchedEOF) {
-			return fetchNextOnChannelFrontierIndexAndType(list, afterIndex);
-		}
-		return nextOnChannelIndexAndTypePackedOrSlow(list, afterIndex, next, sz);
-	}
-
-	private long nextOnChannelObjectNonCommon(@NotNull TokenList list, int afterIndex, int next, @Nullable Token t) {
-		if (t == null || t.getChannel() == channel || t.getType() == EOF) {
-			return -1L;
-		}
-		return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, next + 1);
-	}
-
-	private long nextOnChannelIndexAndTypePackedOrSlow(@NotNull TokenList list, int afterIndex, int next, int sz) {
-		if (next < sz && list.packedMode) {
-			long hit = list.scanPackedOnChannelIndexAndType(next, sz, channel);
-			if (hit >= 0L) {
-				return hit;
+			else if (next == sz && !fetchedEOF) {
+				Lexer lex = fastPackedLexer;
+				if (lex != null && lex.isDirectPackedRuntimeReady()) {
+					Token t = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
+					int lastIdx = list.size - 1;
+					if (t.getClass() == CommonToken.class) {
+						CommonToken ct = (CommonToken) t;
+						int type = ct.type;
+						if (type == EOF) {
+							fetchedEOF = true;
+						}
+						return lastIdx > afterIndex && ct.index == lastIdx
+							? ((((long) lastIdx) << 32) | (type & 0xFFFFFFFFL))
+							: -1L;
+					}
+					if (t.getType() == EOF) {
+						fetchedEOF = true;
+					}
+					return -1L;
+				}
 			}
-			if (hit == -2L) {
-				return -1L;
-			}
-			return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, sz);
 		}
-		return TokenStreamCursor.nextOnChannelIndexAndTypeSlow(this, list, afterIndex, next);
+		return TokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, next, sz);
 	}
 
 	/** Count EOF just once. */

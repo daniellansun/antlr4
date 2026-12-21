@@ -256,33 +256,28 @@ final class FlatLexerTableSupport {
 		if (((tokenStart >>> 19) | (len >>> 8) | (ch >>> 2) | (tokenLine >>> 14) | (col >>> 10)) != 0) {
 			return -3L;
 		}
-		return (((long) tokenStart) << FlatLexerTable.COMPACT_START_SHIFT)
-			| (((long) len) << FlatLexerTable.COMPACT_LEN_SHIFT)
-			| (((long) (type + 1)) << FlatLexerTable.COMPACT_TYPE_SHIFT)
-			| (((long) ch) << FlatLexerTable.COMPACT_CHANNEL_SHIFT)
-			| (((long) tokenLine) << FlatLexerTable.COMPACT_LINE_SHIFT)
-			| (col & 0x3FFL);
+		return FlatLexerTable.packCompactRecord(tokenStart, len, ((type + 1) << 2) | ch, tokenLine, col);
 	}
 
 	/**
-	 * Outlined complex-token handler for {@link FlatLexerTable}'s multi-char
-	 * step handler: covers multi-line {@link FlatLexerTable#WALK_LINE_BREAK}
+	 * Outlined 6-GPR complex-token handler for {@link FlatLexerTable}'s
+	 * multi-char step handler: covers multi-line {@link FlatLexerTable#WALK_LINE_BREAK}
 	 * walks, non-plain ({@code -> skip} / {@code -> channel(c)}) records,
 	 * 1-char non-plain terminals, and DFA misses/slow exits without inflating
-	 * {@code scanChunk}'s bytecode footprint.
+	 * {@code scanChunk}'s bytecode footprint or spilling call arguments to the stack.
 	 *
 	 * @return {@code (nextPos << 32) | ((stopReason & 0xF) << 16) | wroteBit}
 	 */
 	static long handleComplexToken(@NotNull FlatLexerTable tbl,
 								   @NotNull String data,
 								   @NotNull long[] outCompact,
-								   int outOff,
-								   int tokenStart,
-								   int edge,
-								   long walked,
 								   @NotNull LexerATNSimulator interp,
-								   int packedParams)
+								   long posAndParams,
+								   long walkedOrEdge)
 	{
+		final int tokenStart = (int) (posAndParams >>> 32);
+		final int packedParams = (int) posAndParams;
+		final int outOff = (packedParams >>> 23) & 0xFF;
 		final int limit = data.length();
 		final int tokenLine = interp.getLine();
 		final int tokenLineStart = tokenStart - interp.getCharPositionInLine();
@@ -291,39 +286,35 @@ final class FlatLexerTableSupport {
 		int acceptLine = tokenLine;
 		int acceptLineStart = tokenLineStart;
 
-		if (edge > 0) {
-			if (walked > 0L) {
-				acceptState = (int) walked;
-				acceptPos = (int) (walked >>> 32);
-			}
-			else if (walked == FlatLexerTable.WALK_LINE_BREAK) {
-				long ml = walkWithLineBreaks(tbl, data, limit, tokenStart, edge);
-				if (ml < 0L) {
-					return stopMissOrSlow(tbl, ml == FlatLexerTable.WALK_MISS);
-				}
-				acceptState = (int) (ml & 0x1FFFL);
-				acceptPos = (int) ((ml >>> 13) & 0xFFFFFL);
-				int ld = (int) (ml >>> 44);
-				if (ld != 0) {
-					acceptLine = tokenLine + ld;
-					acceptLineStart = acceptPos - (int) ((ml >>> 33) & 0x7FFL);
-				}
-			}
-			else {
-				return stopMissOrSlow(tbl, walked == FlatLexerTable.WALK_MISS);
-			}
+		if (walkedOrEdge > 0L) {
+			acceptState = (int) walkedOrEdge;
+			acceptPos = (int) (walkedOrEdge >>> 32);
 		}
-		else if (edge < FlatLexerTable.START_PLAIN_MIN) {
+		else if (walkedOrEdge <= -FlatLexerTable.COMPLEX_NON_PLAIN_TERM_OFFSET) {
 			int t = data.charAt(tokenStart);
-			acceptState = -edge - FlatLexerTable.TERM_NON_PLAIN_BASE;
+			acceptState = (int) (-walkedOrEdge - FlatLexerTable.COMPLEX_NON_PLAIN_TERM_OFFSET);
 			acceptPos = tokenStart + 1;
 			if ((t == '\n' || t == '\r') && isLineBreak(data, limit, acceptPos, t)) {
 				acceptLine = tokenLine + 1;
 				acceptLineStart = acceptPos;
 			}
 		}
+		else if (walkedOrEdge <= -FlatLexerTable.COMPLEX_LINE_BREAK_OFFSET) {
+			int startEdge = (int) (-walkedOrEdge - FlatLexerTable.COMPLEX_LINE_BREAK_OFFSET);
+			long ml = walkWithLineBreaks(tbl, data, limit, tokenStart, startEdge);
+			if (ml < 0L) {
+				return stopMissOrSlow(tbl, ml == FlatLexerTable.WALK_MISS);
+			}
+			acceptState = (int) (ml & 0x1FFFL);
+			acceptPos = (int) ((ml >>> 13) & 0xFFFFFL);
+			int ld = (int) (ml >>> 44);
+			if (ld != 0) {
+				acceptLine = tokenLine + ld;
+				acceptLineStart = acceptPos - (int) ((ml >>> 33) & 0x7FFL);
+			}
+		}
 		else {
-			return stopMissOrSlow(tbl, edge == FlatLexerTable.EDGE_MISS);
+			return stopMissOrSlow(tbl, walkedOrEdge == FlatLexerTable.WALK_MISS);
 		}
 
 		int accMeta = tbl.stateMeta[acceptState];
@@ -335,11 +326,7 @@ final class FlatLexerTableSupport {
 				return ((long) FlatLexerTable.STOP_OVERFLOW) << 16;
 			}
 			int type = accMeta & FlatLexerTable.META_TYPE_MASK;
-			outCompact[outOff] = (((long) tokenStart) << FlatLexerTable.COMPACT_START_SHIFT)
-				| (((long) len) << FlatLexerTable.COMPACT_LEN_SHIFT)
-				| (((long) (type + 1)) << FlatLexerTable.COMPACT_TYPE_SHIFT)
-				| (((long) tokenLine) << FlatLexerTable.COMPACT_LINE_SHIFT)
-				| (col & 0x3FFL);
+			outCompact[outOff] = FlatLexerTable.packCompactRecord(tokenStart, len, (type + 1) << 2, tokenLine, col);
 			interp.setLine(acceptLine);
 			interp.setCharPositionInLine(acceptPos - acceptLineStart);
 			return (((long) acceptPos) << 32) | 1L;
@@ -366,6 +353,193 @@ final class FlatLexerTableSupport {
 			return ((long) FlatLexerTable.STOP_MISS) << 16;
 		}
 		return ((long) FlatLexerTable.STOP_SLOW) << 16;
+	}
+
+	/**
+	 * General and hidden-emission chunk scanner supporting
+	 * {@link FlatLexerTable#CHUNK_EMIT_HIDDEN} (direct single-state hidden
+	 * whitespace emission plus inline single-line {@code KIND_CHANNEL} token
+	 * emission when {@code keepChannel == -1}) as well as non-specialized
+	 * table/skip combinations, keeping {@link FlatLexerTable}'s direct and
+	 * compressed hot chunk scanners minimal for fast Tier-4 C2 compilation.
+	 */
+	static long scanChunkGeneral(@NotNull FlatLexerTable tbl,
+								 @NotNull String data,
+								 @NotNull long[] outCompact,
+								 int pos,
+								 @NotNull LexerATNSimulator interp,
+								 int packedParams)
+	{
+		final int limit = data.length();
+		final int startPos = pos;
+		final int startOutOff = (packedParams >>> 23) & 0xFF;
+		final int outLimit = (packedParams >>> 14) & 0x1FF;
+		final boolean safeCoords = packedParams < 0;
+		final boolean leadingSpaceTabOnly = (packedParams & FlatLexerTable.CHUNK_LEADING_SPACE_TAB) != 0;
+		final boolean hasExt = (packedParams & FlatLexerTable.CHUNK_HAS_EXT) != 0;
+		final boolean emitHidden = (packedParams & FlatLexerTable.CHUNK_EMIT_HIDDEN) != 0;
+		final boolean skipEligible = ((packedParams >>> 12) & FlatLexerTable.FLAG_SKIP_ELIGIBLE) != 0;
+		final boolean useSkipMask = hasExt && skipEligible && tbl.fastSkipLo != 0L;
+		final long extMask = useSkipMask ? tbl.fastSkipLo : ((hasExt || emitHidden) ? tbl.fastHiddenLo : 0L);
+		final boolean extCrFree = useSkipMask ? tbl.fastSkipCrFree : tbl.fastHiddenCrFree;
+		final boolean direct = tbl.directTrans != null;
+
+		final short[] st = tbl.startTransTable();
+		final int[] metaArr = tbl.stateMeta;
+		final long[] sm = tbl.selfMasks;
+
+		int curLine = interp.getLine();
+		int lineStartPos = pos - interp.getCharPositionInLine();
+		int outOff = startOutOff;
+		int stopReason = FlatLexerTable.STOP_FULL;
+		int pendingT = -1;
+
+		while (outOff < outLimit) {
+			if (pos >= limit) {
+				stopReason = FlatLexerTable.STOP_EOF;
+				break;
+			}
+			int t = pendingT >= 0 ? pendingT : data.charAt(pos);
+			pendingT = -1;
+			int nextPos = -1;
+			int typePlus1AndCh = 0;
+			int ld = 0;
+			int newLineStart = lineStartPos;
+
+			if (leadingSpaceTabOnly) {
+				if (t == ' ' || t == '\t') {
+					long sr = FlatLexerTable.skipSpaceTab(data, limit, pos);
+					if (sr >= 0L) {
+						pos = (int) sr;
+						t = (int) (sr >>> 32);
+					}
+				}
+			}
+			else if ((hasExt || emitHidden) && t < 64 && ((extMask >>> t) & 1L) != 0L) {
+				int nextP = pos + 1;
+				int c = (t >= ' ' && nextP < limit) ? data.charAt(nextP) : -1;
+				if (c >= 0 && (c >= 64 || ((extMask >>> c) & 1L) == 0L) && c < 128 && (c != '\r' || extCrFree)) {
+					if (emitHidden) {
+						nextPos = nextP;
+						typePlus1AndCh = tbl.fastHiddenEmitWord;
+						pendingT = c;
+					}
+					else {
+						pos = nextP;
+						t = c;
+					}
+				}
+				else {
+					long r = scanLeadingRun(data, limit, pos, extMask, extCrFree);
+					if (r >= 0L) {
+						int endPos = (int) (r & 0xFFFFFL);
+						int runLd = (int) ((r >>> 40) & 0x3FFFL);
+						int runLineStart = (int) ((r >>> 20) & 0xFFFFFL);
+						int nextC = (int) (r >>> 54);
+						if (emitHidden) {
+							nextPos = endPos;
+							typePlus1AndCh = tbl.fastHiddenEmitWord;
+							ld = runLd;
+							newLineStart = runLineStart;
+							pendingT = nextC;
+						}
+						else {
+							pos = endPos;
+							if (runLd != 0) {
+								curLine += runLd;
+								lineStartPos = runLineStart;
+							}
+							t = nextC;
+						}
+					}
+				}
+			}
+
+			if (nextPos < 0) {
+				if (t >= 128) {
+					stopReason = FlatLexerTable.STOP_MISS;
+					break;
+				}
+				int edge = st[t];
+				if (edge < -1 && edge >= FlatLexerTable.START_PLAIN_MIN) {
+					ld = edge < FlatLexerTable.START_PLAIN_HORIZ_MIN ? 1 : 0;
+					typePlus1AndCh = (-edge - 1 - (ld != 0 ? (FlatLexerTable.START_PLAIN_LF_BASE - 2) : 0)) << 2;
+					nextPos = pos + 1;
+					newLineStart = nextPos;
+				}
+				else if (edge > FlatLexerTable.START_SELF_LOOP_BASE) {
+					int s = edge - FlatLexerTable.START_SELF_LOOP_BASE;
+					long sl = FlatLexerTable.scanSelfLoop(data, limit, pos + 1, sm[s << 1], sm[(s << 1) | 1]);
+					int nextC = (int) (sl >>> 32);
+					if (nextC >= 128) {
+						tbl.owner.recordFlatMiss(tbl);
+						stopReason = FlatLexerTable.STOP_MISS;
+						break;
+					}
+					nextPos = (int) sl;
+					typePlus1AndCh = ((metaArr[s] & FlatLexerTable.META_TYPE_MASK) + 1) << 2;
+					pendingT = nextC;
+				}
+				else {
+					long walked = (edge > 0 && t != '\n' && t != '\r')
+						? tbl.walkFast(direct, data, limit, pos + 1, edge)
+						: FlatLexerTable.WALK_LINE_BREAK;
+					if (walked > 0L) {
+						int accMeta = metaArr[(int) walked];
+						int kind = (accMeta >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
+						int acceptPos = (int) (walked >>> 32);
+						if (kind == FlatLexerTable.KIND_PLAIN) {
+							nextPos = acceptPos;
+							typePlus1AndCh = ((accMeta & FlatLexerTable.META_TYPE_MASK) + 1) << 2;
+						}
+						else if (kind == FlatLexerTable.KIND_CHANNEL && emitHidden) {
+							int ch = (accMeta >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK;
+							if (ch <= 3) {
+								nextPos = acceptPos;
+								typePlus1AndCh = (((accMeta & FlatLexerTable.META_TYPE_MASK) + 1) << 2) | ch;
+							}
+						}
+						else if (kind == FlatLexerTable.KIND_SKIP && skipEligible && acceptPos > pos && acceptPos < limit) {
+							pos = acceptPos;
+							continue;
+						}
+					}
+					if (nextPos < 0) {
+						long complex = tbl.invokeComplex(
+							data, outCompact, interp, pos, outOff, curLine, lineStartPos, packedParams, edge, walked);
+						int complexStop = (int) ((complex >>> 16) & 0xFL);
+						if (complexStop != FlatLexerTable.STOP_FULL) {
+							stopReason = complexStop;
+							break;
+						}
+						outOff += (int) (complex & 1L);
+						pos = (int) (complex >>> 32);
+						curLine = interp.getLine();
+						lineStartPos = pos - interp.getCharPositionInLine();
+						continue;
+					}
+				}
+			}
+
+			int len = nextPos - pos;
+			int col = pos - lineStartPos;
+			if (safeCoords ? (((len >>> 8) | (col >>> 10)) != 0)
+					: (((pos >>> 19) | (len >>> 8) | (curLine >>> 14) | (col >>> 10)) != 0)) {
+				stopReason = FlatLexerTable.STOP_OVERFLOW;
+				break;
+			}
+			outCompact[outOff++] = FlatLexerTable.packCompactRecord(pos, len, typePlus1AndCh, curLine, col);
+			pos = nextPos;
+			curLine += ld;
+			int nz = -((ld | -ld) >>> 31);
+			lineStartPos += (newLineStart - lineStartPos) & nz;
+		}
+
+		if (outOff != startOutOff || pos != startPos) {
+			interp.setLine(curLine);
+			interp.setCharPositionInLine(pos - lineStartPos);
+		}
+		return (((long) pos) << 32) | (((long) (stopReason & 0xF)) << 16) | ((outOff - startOutOff) & 0xFFFFL);
 	}
 
 	/**

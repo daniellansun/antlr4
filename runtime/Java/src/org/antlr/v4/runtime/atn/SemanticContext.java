@@ -213,12 +213,12 @@ public abstract class SemanticContext {
 			this(mergeOperands(a, b, true));
 		}
 
-		private AND(@NotNull SemanticContext[] opnds) {
+		AND(@NotNull SemanticContext[] opnds) {
 			this.opnds = opnds;
 			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
 		}
 
-		private AND(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
+		AND(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
 			this.opnds = new SemanticContext[] { first, second };
 			this.cachedHashCode = pairHashCode(HASH_SEED, h1, h2);
 		}
@@ -281,12 +281,12 @@ public abstract class SemanticContext {
 			this(mergeOperands(a, b, false));
 		}
 
-		private OR(@NotNull SemanticContext[] opnds) {
+		OR(@NotNull SemanticContext[] opnds) {
 			this.opnds = opnds;
 			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
 		}
 
-		private OR(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
+		OR(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
 			this.opnds = new SemanticContext[] { first, second };
 			this.cachedHashCode = pairHashCode(HASH_SEED, h1, h2);
 		}
@@ -433,10 +433,23 @@ public abstract class SemanticContext {
 		}
 		int ha = fastHash(a);
 		int hb = fastHash(b);
-		if (ha == hb && a.equals(b)) return a;
-		return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
-			? new AND(a, b, ha, hb)
-			: new AND(b, a, hb, ha);
+		if (ha == hb) {
+			return andEqualHash(a, b, ha);
+		}
+		if (ha > hb) {
+			SemanticContext tmp = a;
+			a = b;
+			b = tmp;
+			int th = ha;
+			ha = hb;
+			hb = th;
+		}
+		return new AND(a, b, ha, hb);
+	}
+
+	private static SemanticContext andEqualHash(@NotNull SemanticContext a, @NotNull SemanticContext b, int h) {
+		if (a.equals(b)) return a;
+		return compareCanonical(a, b) <= 0 ? new AND(a, b, h, h) : new AND(b, a, h, h);
 	}
 
 	/**
@@ -455,10 +468,23 @@ public abstract class SemanticContext {
 		}
 		int ha = fastHash(a);
 		int hb = fastHash(b);
-		if (ha == hb && a.equals(b)) return a;
-		return (ha != hb ? ha < hb : compareCanonical(a, b) <= 0)
-			? new OR(a, b, ha, hb)
-			: new OR(b, a, hb, ha);
+		if (ha == hb) {
+			return orEqualHash(a, b, ha);
+		}
+		if (ha > hb) {
+			SemanticContext tmp = a;
+			a = b;
+			b = tmp;
+			int th = ha;
+			ha = hb;
+			hb = th;
+		}
+		return new OR(a, b, ha, hb);
+	}
+
+	private static SemanticContext orEqualHash(@NotNull SemanticContext a, @NotNull SemanticContext b, int h) {
+		if (a.equals(b)) return a;
+		return compareCanonical(a, b) <= 0 ? new OR(a, b, h, h) : new OR(b, a, h, h);
 	}
 
 	private static boolean containsOperand(SemanticContext[] opnds, SemanticContext target, boolean isAnd) {

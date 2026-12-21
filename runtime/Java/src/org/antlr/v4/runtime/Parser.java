@@ -1323,19 +1323,19 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	protected Token consume(@NotNull Token current) {
 		if (current.getType() != EOF) {
 			CommonTokenStream cts = fastCommonInput;
-			if (cts == _input) {
-				cts.consumeNonEOF(current);
-			}
-			else {
-				_input.consume();
-			}
+			if (cts == _input) cts.consumeNonEOF(current);
+			else _input.consume();
 			lastConsumed = current;
 		}
-		if (_buildParseTrees && !errorRecoveryMode && _parseListeners == null
-				&& _errHandler == fastRawLeafHandler) {
-			_ctx.addRawTokenChild(current);
+		if (_buildParseTrees) {
+			if (!errorRecoveryMode && _parseListeners == null && _errHandler == fastRawLeafHandler) {
+				_ctx.addRawTokenChild(current);
+			}
+			else {
+				consumeSlow(current);
+			}
 		}
-		else {
+		else if (_parseListeners != null) {
 			consumeSlow(current);
 		}
 		return current;
@@ -1539,7 +1539,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	@Override
 	void onErrorListenersChanged() {
-		cachedErrorDispatch = null;
+		if (cachedErrorDispatch != null) cachedErrorDispatch = null;
 	}
 
 	@Override

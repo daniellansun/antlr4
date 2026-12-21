@@ -355,7 +355,8 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		}
 		Object[] arr = (Object[]) thirdOrTail;
 		int idx = s - 2;
-		Object[] grown = Arrays.copyOf(arr, nextTailCapacity(arr.length, idx + 1));
+		Object[] grown = new Object[nextTailCapacity(arr.length, idx + 1)];
+		System.arraycopy(arr, 0, grown, 0, arr.length);
 		grown[idx] = e;
 		thirdOrTail = grown;
 		sizeAndMod = sm + MOD_AND_SIZE_INC;
@@ -364,7 +365,9 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	private Object[] ensureTailCapacity(int minTailCap) {
 		Object[] arr = (Object[]) thirdOrTail;
 		if (minTailCap > arr.length) {
-			arr = Arrays.copyOf(arr, nextTailCapacity(arr.length, minTailCap));
+			Object[] grown = new Object[nextTailCapacity(arr.length, minTailCap)];
+			System.arraycopy(arr, 0, grown, 0, arr.length);
+			arr = grown;
 			thirdOrTail = arr;
 		}
 		return arr;

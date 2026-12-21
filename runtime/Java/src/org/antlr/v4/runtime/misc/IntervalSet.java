@@ -70,7 +70,7 @@ public class IntervalSet implements IntSet {
      * {@link #setReadonly(boolean) setReadonly(true)} is called on a valid
      * sorted-disjoint set that falls outside the {@link #fastBits} range.
      * Eliminates {@link List} and {@link Interval} object dereferences during
-     * non-ASCII binary search in {@link #containsSlow(int)}.
+     * non-ASCII binary search in {@link #contains(int)}.
      */
     private int[] flatBounds;
 
@@ -435,17 +435,15 @@ public class IntervalSet implements IntSet {
     public boolean contains(int el) {
 		long[] bits = fastBits;
 		if (bits != null) {
+			// Unsigned shift maps negative bit values (el < -2 or int wraparound at MAX_VALUE - 1..MAX_VALUE)
+			// to word >= 0x02000000, strictly exceeding bits.length (<= 9).
 			int bit = el + FAST_BITS_OFFSET;
 			int word = bit >>> 6;
-			return bit >= 0 && word < bits.length && (bits[word] & (1L << bit)) != 0L;
+			return word < bits.length && (bits[word] & (1L << bit)) != 0L;
 		}
 		if (hasAsciiMask && (el & ~0x7F) == 0) {
 			return (((el < 64 ? asciiLo : asciiHi) >>> el) & 1L) != 0L;
 		}
-		return containsSlow(el);
-    }
-
-	private boolean containsSlow(int el) {
 		final int[] fb = flatBounds;
 		if (fb != null) {
 			int l = 0;
@@ -466,7 +464,7 @@ public class IntervalSet implements IntSet {
 			return false;
 		}
 		return containsIntervals(el);
-	}
+    }
 
 	private boolean containsIntervals(int el) {
 		final List<Interval> ivals = intervals;

@@ -101,7 +101,7 @@ public class TestWave2DfaAndFlatLexerCoverage {
 		// Swap marker for a dummy real table -> buildAndPublish returns existing table
 		FlatLexerTable dummy = new FlatLexerTable(dfa, ds0, ep, 1, 0,
 			new short[128], null, null, 0, null, new int[2], new long[4],
-			0L, false, false, 0L, -1, false);
+			0L, false, false, 0L, -1, false, 0);
 		assertTrue(dfa.casFlatLexer(marker, dummy));
 		assertSame(dummy, st.buildAndPublish(dfa, ds0));
 		assertTrue(dfa.ensureFlatLexerReady(1));

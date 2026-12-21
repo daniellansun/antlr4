@@ -315,13 +315,14 @@ public class TestIteration1RuntimeCoverage {
 		syncBts.tokens = new ArrayList<Token>();
 		assertEquals(1, syncBts.nextTokenOnChannel(0, Token.DEFAULT_CHANNEL));
 
-		// 3. CommonTokenStream.fetchNextOnChannelFrontierIndexAndType when packedMode == true but source is non-Lexer
+		// 3. CommonTokenStream.nextOnChannelIndexAndType when packedMode == true and source is non-Lexer
 		CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
 			new CommonToken(1, "a"), new CommonToken(2, "b"))));
 		cts.fastTokens.packedMode = true;
-		cts.fill();
-		long packed = cts.fetchNextOnChannelFrontierIndexAndType(cts.fastTokens, -1);
+		long packed = cts.nextOnChannelIndexAndType(-1);
 		assertTrue(packed >= 0L);
+		cts.fill();
+		assertTrue(cts.nextOnChannelIndexAndType(0) >= 0L);
 
 		// 4. Parser._ltMinus1Slow when cachedLTMinus1 is null during pushNewRecursionContext
 		final ATN atn = new ATN(ATNType.PARSER, 2);

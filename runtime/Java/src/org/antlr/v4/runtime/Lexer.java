@@ -81,30 +81,8 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		}
 	};
 
-	private static final class ClassFlags {
-		final Class<?> type;
-		final int flags;
-
-		ClassFlags(Class<?> type, int flags) {
-			this.type = type;
-			this.flags = flags;
-		}
-	}
-
-	private static volatile ClassFlags lastLexerFastFlags;
-
-	private static int resolveLexerFastFlags(Class<?> cls) {
-		ClassFlags cached = lastLexerFastFlags;
-		if (cached != null && cached.type == cls) {
-			return cached.flags;
-		}
-		int result = LEXER_FAST_FLAGS.get(cls).intValue();
-		lastLexerFastFlags = new ClassFlags(cls, result);
-		return result;
-	}
-
 	/** Per-instance cached fast-path bitmask for this concrete {@link Lexer} subclass. */
-	private final int lexerFastFlags = resolveLexerFastFlags(getClass());
+	private final int lexerFastFlags = LEXER_FAST_FLAGS.get(getClass()).intValue();
 
 	final boolean isDefaultSkipEligible() {
 		return (lexerFastFlags & FLAG_DEFAULT_SKIP) != 0;

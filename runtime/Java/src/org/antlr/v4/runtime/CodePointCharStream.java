@@ -26,7 +26,12 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 
 	// Use the factory method {@link #fromBuffer(CodePointBuffer)} to
 	// construct instances of this type.
-	private CodePointCharStream(int position, int remaining, String name) {
+	CodePointCharStream(int remaining, String name) {
+		this.size = remaining;
+		this.name = name;
+	}
+
+	CodePointCharStream(int position, int remaining, String name) {
 		// TODO
 		assert position == 0;
 		this.size = remaining;
@@ -115,7 +120,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	private static CodePointCharStream fromStringCompact(String s, String sourceName) {
 		final int len = s.length();
 		return s.codePointCount(0, len) == len
-			? new CodePointStringCharStream(0, len, sourceName, s)
+			? new CodePointStringCharStream(len, sourceName, s)
 			: fromStringNonAscii(s, sourceName, len);
 	}
 
@@ -142,7 +147,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		if ((or & 0xD800) == 0xD800) {
 			return fromStringNonAscii(s, sourceName, len);
 		}
-		return new CodePointStringCharStream(0, len, sourceName, s);
+		return new CodePointStringCharStream(len, sourceName, s);
 	}
 
 	private static CodePointCharStream fromStringNonAscii(String s, String sourceName, int len) {
@@ -151,7 +156,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 				return fromStringSurrogates(s, sourceName, i, len);
 			}
 		}
-		return new CodePointStringCharStream(0, len, sourceName, s);
+		return new CodePointStringCharStream(len, sourceName, s);
 	}
 
 	private static CodePointCharStream fromStringSurrogates(String s, String sourceName, int splitIndex, int len) {
@@ -344,8 +349,8 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	static final class CodePointStringCharStream extends CodePointCharStream {
 		final String str;
 
-		private CodePointStringCharStream(int position, int remaining, String name, String str) {
-			super(position, remaining, name);
+		CodePointStringCharStream(int remaining, String name, String str) {
+			super(remaining, name);
 			this.str = str;
 		}
 
@@ -433,7 +438,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	static final class CodePoint8BitCharStream extends CodePointCharStream {
 		final byte[] byteArray;
 
-		private CodePoint8BitCharStream(int position, int remaining, String name, byte[] byteArray, int arrayOffset) {
+		CodePoint8BitCharStream(int position, int remaining, String name, byte[] byteArray, int arrayOffset) {
 			super(position, remaining, name);
 			assert arrayOffset == 0;
 			this.byteArray = byteArray;
@@ -503,7 +508,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	static final class CodePoint16BitCharStream extends CodePointCharStream {
 		final char[] charArray;
 
-		private CodePoint16BitCharStream(int position, int remaining, String name, char[] charArray, int arrayOffset) {
+		CodePoint16BitCharStream(int position, int remaining, String name, char[] charArray, int arrayOffset) {
 			super(position, remaining, name);
 			this.charArray = charArray;
 			assert arrayOffset == 0;
@@ -569,7 +574,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	static final class CodePoint32BitCharStream extends CodePointCharStream {
 		final int[] intArray;
 
-		private CodePoint32BitCharStream(int position, int remaining, String name, int[] intArray, int arrayOffset) {
+		CodePoint32BitCharStream(int position, int remaining, String name, int[] intArray, int arrayOffset) {
 			super(position, remaining, name);
 			this.intArray = intArray;
 			assert arrayOffset == 0;

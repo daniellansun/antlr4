@@ -309,6 +309,13 @@ public abstract class PredictionContext {
 			return isEmptyLocal(context1) ? context1 : addEmptyContext(context0);
 		}
 
+		return joinGeneral(context0, context1, contextCache);
+	}
+
+	private static PredictionContext joinGeneral(@NotNull final PredictionContext context0,
+												 @NotNull final PredictionContext context1,
+												 @NotNull final PredictionContextCache contextCache)
+	{
 		final int context0size = context0.size();
 		final int context1size = context1.size();
 		if (context0size == 1 && context1size == 1) {
@@ -401,7 +408,6 @@ public abstract class PredictionContext {
 		final PredictionContext sp = single.parent;
 		final int[] rs = arr.returnStates;
 		final PredictionContext[] aps = arr.parents;
-		final int len = rs.length;
 		final int idx = ArrayPredictionContext.findReturnState(rs, r);
 		if (idx >= 0) {
 			PredictionContext ap = aps[idx];
@@ -411,9 +417,19 @@ public abstract class PredictionContext {
 			}
 			PredictionContext[] nextParents = aps.clone();
 			nextParents[idx] = merged;
-			return contextCache.getAsCachedArray(nextParents, rs, len);
+			return contextCache.getAsCachedArray(nextParents, rs, rs.length);
 		}
-		final int ins = ~idx;
+		return insertSingletonIntoArray(aps, rs, ~idx, sp, r, contextCache);
+	}
+
+	private static PredictionContext insertSingletonIntoArray(@NotNull PredictionContext[] aps,
+															  @NotNull int[] rs,
+															  int ins,
+															  @NotNull PredictionContext sp,
+															  int r,
+															  @NotNull PredictionContextCache contextCache)
+	{
+		final int len = rs.length;
 		final PredictionContext[] nextParents = new PredictionContext[len + 1];
 		final int[] nextStates = new int[len + 1];
 		if (len <= 4) {

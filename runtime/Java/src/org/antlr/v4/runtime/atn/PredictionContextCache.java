@@ -188,10 +188,10 @@ public class PredictionContextCache {
 	}
 
 	public PredictionContext join(PredictionContext x, PredictionContext y) {
-		if (!enableCache) {
-			return PredictionContext.join(x, y, this);
-		}
+		return !enableCache ? PredictionContext.join(x, y, this) : joinCached(x, y);
+	}
 
+	private PredictionContext joinCached(PredictionContext x, PredictionContext y) {
 		// Fast paths before probing JoinContextMap: identity, EMPTY_LOCAL
 		// absorption, and EMPTY_FULL when the other operand already hasEmpty().
 		// (Do not bypass JoinContextMap for EMPTY_FULL with !other.hasEmpty(),
@@ -451,8 +451,24 @@ public class PredictionContextCache {
 		PredictionContext get(PredictionContext x, PredictionContext y, int hash) {
 			final PredictionContext[] e = entries;
 			final int mask = capacity - 1;
-			int slot = hash & mask;
+			final int slot = hash & mask;
+			final int base = (slot << 1) + slot;
+			final PredictionContext val = e[base + 2];
+			if (val == null) {
+				return null;
+			}
+			final PredictionContext lx = e[base];
+			final PredictionContext rx = e[base + 1];
+			if ((lx == x && rx == y) || (lx == y && rx == x)) {
+				return val;
+			}
+			return getProbe(e, mask, slot, x, y);
+		}
+
+		private static PredictionContext getProbe(PredictionContext[] e, int mask, int slot,
+												  PredictionContext x, PredictionContext y) {
 			while (true) {
+				slot = (slot + 1) & mask;
 				int base = (slot << 1) + slot;
 				PredictionContext val = e[base + 2];
 				if (val == null) {
@@ -463,7 +479,6 @@ public class PredictionContextCache {
 				if ((lx == x && rx == y) || (lx == y && rx == x)) {
 					return val;
 				}
-				slot = (slot + 1) & mask;
 			}
 		}
 

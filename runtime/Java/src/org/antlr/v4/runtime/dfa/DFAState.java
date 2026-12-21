@@ -690,17 +690,14 @@ public class DFAState {
 
 	@SuppressWarnings("unchecked")
 	private DFAState lookupEdgeHashOrSlow(AbstractEdgeMap<DFAState> map, int symbol) {
-		if (map instanceof HashEdgeMap) {
-			DFAState t = ((HashEdgeMap<DFAState>) map).get(symbol);
-			if (t != null) {
-				return t;
-			}
+		if (minEdgeIndex != 0 && map instanceof HashEdgeMap) {
+			return ((HashEdgeMap<DFAState>) map).get(symbol);
 		}
 		return lookupEdgeSlow(map, symbol);
 	}
 
 	private DFAState lookupEdgeSlow(AbstractEdgeMap<DFAState> map, int symbol) {
-		DFAState t = (map instanceof HashEdgeMap) ? null : map.get(symbol);
+		DFAState t = map.get(symbol);
 		if (t != null || minEdgeIndex != 0) {
 			return t;
 		}

@@ -253,7 +253,7 @@ public enum CharStreams {
 	 * Creates a {@link CharStream} given a {@link String}.
 	 */
 	public static CodePointCharStream fromString(String s) {
-		return fromString(s, IntStream.UNKNOWN_SOURCE_NAME);
+		return CodePointCharStream.fromString(s, IntStream.UNKNOWN_SOURCE_NAME);
 	}
 
 	/**

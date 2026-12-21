@@ -23,10 +23,10 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  *
  * <p><strong>Memory &amp; Loom invariants:</strong></p>
  * <ul>
- *   <li>On JDK 8–20, {@link #IS_VIRTUAL_MH} resolves to {@code null} and
- *       HotSpot C2 folds {@link #isCurrentThreadVirtual()} to zero instructions;
- *       the virtual-thread stripe array in {@link VirtualPoolHolder} is never
- *       even allocated.</li>
+ *   <li>On JDK 8–20 and plain platform {@link Thread} instances on JDK 21+,
+ *       {@link #isCurrentThreadVirtual()} returns {@code false} without loading
+ *       {@link VirtualThreadDetector} or {@link VirtualPoolHolder}, avoiding
+ *       cold {@code LambdaForm} class generation and stripe allocation.</li>
  *   <li>On JDK 21+ virtual threads, {@link #THREAD_SCRATCH} is never touched,
  *       preventing {@code 10k–100k} parked virtual threads from pinning
  *       per-thread scratch buffers while achieving high reuse across
@@ -71,29 +71,42 @@ final class ThreadScratchPool {
 		}
 	};
 
-	@Nullable
-	private static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
-
 	private ThreadScratchPool() {
 	}
 
-	@Nullable
-	private static MethodHandle resolveIsVirtualHandle() {
-		try {
-			return MethodHandles.publicLookup().findVirtual(
-				Thread.class, "isVirtual", MethodType.methodType(boolean.class));
-		}
-		catch (NoSuchMethodException | IllegalAccessException e) {
-			return null;
+	/**
+	 * Lazy holder isolating {@link MethodHandles} lookup for JDK 21+
+	 * {@code Thread.isVirtual()} so platform-thread workloads running plain
+	 * {@link Thread} instances never trigger {@code LambdaForm} class
+	 * generation during cold startup.
+	 */
+	private static final class VirtualThreadDetector {
+		@Nullable
+		static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
+
+		@Nullable
+		private static MethodHandle resolveIsVirtualHandle() {
+			try {
+				return MethodHandles.publicLookup().findVirtual(
+					Thread.class, "isVirtual", MethodType.methodType(boolean.class));
+			}
+			catch (NoSuchMethodException | IllegalAccessException e) {
+				return null;
+			}
 		}
 	}
 
 	static boolean isCurrentThreadVirtual() {
-		if (IS_VIRTUAL_MH == null) {
+		Thread current = Thread.currentThread();
+		if (current.getClass() == Thread.class) {
+			return false;
+		}
+		MethodHandle mh = VirtualThreadDetector.IS_VIRTUAL_MH;
+		if (mh == null) {
 			return false;
 		}
 		try {
-			return (boolean) IS_VIRTUAL_MH.invokeExact(Thread.currentThread());
+			return (boolean) mh.invokeExact(current);
 		}
 		catch (Throwable t) {
 			return false;
@@ -319,18 +332,19 @@ final class ThreadScratchPool {
 			return (cur != null && cur.startIndex == startIndex) ? cur : null;
 		}
 
+		/**
+		 * Clears and trims all dirty scratch structures prior to pool
+		 * publication (strictly happens-before CAS/ThreadLocal release).
+		 * Intentionally kept strictly above HotSpot C2's {@code FreqInlineSize}
+		 * ({@code > 325 B}) so {@link #releasePlatform} / {@link #releaseVirtual}
+		 * callers stay well below {@code InlineSmallCode}.
+		 */
 		void clearAndTrim() {
 			final int mask = dirtyMask;
 			if (mask == 0) {
 				return;
 			}
 			dirtyMask = 0;
-			trimSimulationEngines(mask);
-			trimCacheAndMaps(mask);
-			trimConfigAndMemoScratch(mask);
-		}
-
-		private void trimSimulationEngines(int mask) {
 			if ((mask & DIRTY_EC) != 0 && epsilonClosure != null) {
 				epsilonClosure.unbind();
 				if (epsilonClosure.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
@@ -343,9 +357,6 @@ final class ThreadScratchPool {
 			if ((mask & DIRTY_CD) != 0 && conflictDetector != null && conflictDetector.isOversized()) {
 				conflictDetector = null;
 			}
-		}
-
-		private void trimCacheAndMaps(int mask) {
 			if ((mask & DIRTY_CTX) != 0 && contextCache != null) {
 				contextCache.clear();
 				if (contextCache.isOversized(MAX_POOLED_CONTEXT_CACHE_CAPACITY)) {
@@ -368,9 +379,6 @@ final class ThreadScratchPool {
 					precedenceAlt1.clear();
 				}
 			}
-		}
-
-		private void trimConfigAndMemoScratch(int mask) {
 			if ((mask & DIRTY_START) != 0 && startConfigs != null) {
 				startConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			}

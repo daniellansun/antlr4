@@ -202,14 +202,9 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		int off = curOffset;
 		int pIdx = packedSize;
 		int pOff = pIdx & PACKED_MASK;
-		if (off < CHUNK_SIZE && curChunkIdentityPacked && pOff != 0) {
+		if (off < CHUNK_SIZE && curChunkIdentityPacked && pOff != 0 && curPackedB == null && compact) {
 			modCount++;
-			if (curPackedB == null && compact) {
-				curPackedA[pOff] = TokenListSupport.packCompact(start, len, type, channel, line, charPos);
-			}
-			else {
-				writeWidePackedSlot(pIdx, pOff, start, stop, type, channel, line, charPos);
-			}
+			curPackedA[pOff] = TokenListSupport.packCompact(start, len, type, channel, line, charPos);
 			packedSize = pIdx + 1;
 			curOffset = off + 1;
 			size++;
@@ -667,7 +662,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	/**
 	 * Single-pass packed-mode scan and lazy materialization for
-	 * {@link TokenStreamCursor#advanceNonEOFBuffered}: locates the first slot
+	 * {@link TokenStreamCursor#advanceNonEOF}: locates the first slot
 	 * in {@code [j, sz)} matching {@code targetChannel} or {@link Token#EOF},
 	 * updates {@code cts.p} with the matched stream index, and returns the
 	 * cached or newly materialized {@link Token} (or {@code null} when none

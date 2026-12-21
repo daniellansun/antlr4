@@ -120,11 +120,60 @@ final class FlatLexerTableBuilder {
 		if (dfa.hasFastHiddenCrSelfLoops()) {
 			hiddenLo |= (1L << '\r');
 		}
+		int hiddenCh = dfa.getFastHiddenChannel();
+		int hiddenEmitWord = resolveFastHiddenEmitWord(raw, meta, hiddenLo, hiddenCh);
 		return new FlatLexerTable(
 			dfa, ds0, epoch, stateSnapshot, startEdgeTick,
 			startTrans, directTrans, cClass, shift, compactTrans, meta, selfMasks,
 			skipLo, dfa.isFastSkipCrFree(), ds0.hasFastSkipSpaceTabOnly(),
-			hiddenLo, dfa.getFastHiddenChannel(), dfa.isFastHiddenCrFree());
+			hiddenLo, hiddenCh, dfa.isFastHiddenCrFree(), hiddenEmitWord);
+	}
+
+	/**
+	 * Resolves the compact {@code ((type + 1) << 2) | channel} emit word for
+	 * single-state sealed hidden whitespace runs ({@code hiddenLo != 0},
+	 * {@code 0 <= hiddenCh <= 3}) whenever every materialized edge in
+	 * {@code hiddenLo} points to the same {@link FlatLexerTable#KIND_CHANNEL}
+	 * accept state with channel {@code hiddenCh}. Returns {@code 0} otherwise.
+	 */
+	private static int resolveFastHiddenEmitWord(@NotNull short[] raw,
+												 @NotNull int[] meta,
+												 long hiddenLo,
+												 int hiddenCh)
+	{
+		if (hiddenLo == 0L || (hiddenCh & ~3) != 0) {
+			return 0;
+		}
+		int sharedState = 0;
+		long rem = hiddenLo;
+		while (rem != 0L) {
+			int c = Long.numberOfTrailingZeros(rem);
+			rem &= rem - 1L;
+			short edge = raw[(1 << 7) | c];
+			if (edge == FlatLexerTable.EDGE_MISS) {
+				continue;
+			}
+			if (edge <= 0) {
+				return 0;
+			}
+			if (sharedState == 0) {
+				sharedState = edge;
+			}
+			else if (sharedState != edge) {
+				return 0;
+			}
+		}
+		if (sharedState == 0) {
+			return 0;
+		}
+		int m = meta[sharedState];
+		int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
+		int ch = (m >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK;
+		if (kind != FlatLexerTable.KIND_CHANNEL || ch != hiddenCh) {
+			return 0;
+		}
+		int type = m & FlatLexerTable.META_TYPE_MASK;
+		return (((type + 1) << 2) | ch);
 	}
 
 	private static DFAState[] collectReachableStates(@NotNull DFAState ds0,
@@ -137,8 +186,10 @@ final class FlatLexerTableBuilder {
 		idMap.put(ds0, Integer.valueOf(1));
 		for (int id = 1; id <= numStates; id++) {
 			DFAState s = queue[id];
+			DFAState[] ascii = s.asciiEdges;
+			boolean fastAscii = ascii.length >= 128;
 			for (int c = 0; c < 128; c++) {
-				DFAState target = s.getLexerTarget(c);
+				DFAState target = fastAscii ? ascii[c] : s.getLexerTarget(c);
 				if (target == null || target == ATNSimulator.ERROR || target.predicates != null) {
 					continue;
 				}
@@ -187,8 +238,10 @@ final class FlatLexerTableBuilder {
 			boolean sealed = snap.sealed;
 			boolean hasNonSelfEdge = false;
 			boolean allNonSelfError = true;
+			DFAState[] ascii = s.asciiEdges;
+			boolean fastAscii = ascii.length >= 128;
 			for (int c = 0; c < 128; c++) {
-				DFAState target = s.getLexerTarget(c);
+				DFAState target = fastAscii ? ascii[c] : s.getLexerTarget(c);
 				if (target == ATNSimulator.ERROR) {
 					raw[row | c] = FlatLexerTable.EDGE_ERROR;
 				}
@@ -330,13 +383,16 @@ final class FlatLexerTableBuilder {
 	{
 		final int[] repChar = new int[128];
 		final int[] colHash = new int[128];
+		Arrays.fill(colHash, 1);
+		for (int id = 1; id <= numStates; id++) {
+			int row = id << 7;
+			for (int c = 0; c < 128; c++) {
+				colHash[c] = 31 * colHash[c] + raw[row | c];
+			}
+		}
 		int numClasses = 0;
 		for (int c = 0; c < 128; c++) {
-			int h = 1;
-			for (int id = 1; id <= numStates; id++) {
-				h = 31 * h + raw[(id << 7) | c];
-			}
-			colHash[c] = h;
+			int h = colHash[c];
 			int found = -1;
 			for (int cls = 0; cls < numClasses; cls++) {
 				int rep = repChar[cls];

@@ -54,13 +54,18 @@ final class LexerAcyclicRuleAnalyzer {
 		if (cached != null && cached.structuralEpoch == epoch) {
 			return cached.acyclicStates;
 		}
-		boolean[] computed = computeAcyclicStates(atn);
 		synchronized (atn.modeToPredEdgesLock) {
-			if (atn.structuralEpoch() == epoch) {
-				atn.lexerAcyclicRules = new Cache(epoch, computed);
+			int curEpoch = atn.structuralEpoch();
+			Cache locked = atn.lexerAcyclicRules;
+			if (locked != null && locked.structuralEpoch == curEpoch) {
+				return locked.acyclicStates;
 			}
+			boolean[] computed = computeAcyclicStates(atn);
+			if (atn.structuralEpoch() == curEpoch) {
+				atn.lexerAcyclicRules = new Cache(curEpoch, computed);
+			}
+			return computed;
 		}
-		return computed;
 	}
 
 	/**
@@ -76,12 +81,40 @@ final class LexerAcyclicRuleAnalyzer {
 									 int nConfigs,
 									 @NotNull boolean[] acyclicStates)
 	{
+		long seenAcyclic = 0L;
+		long seenNonAcyclic = 0L;
+		boolean hasHighAlt = false;
 		for (int ci = 0; ci < nConfigs; ci++) {
 			ATNConfig c = src.get(ci);
-			if (!isRootAcyclic(c, acyclicStates)) {
+			int alt = c.getAlt();
+			if (alt <= 0 || alt >= 64) {
+				hasHighAlt = true;
 				continue;
 			}
+			long bit = 1L << alt;
+			if (isRootAcyclic(c, acyclicStates)) {
+				seenAcyclic |= bit;
+			}
+			else {
+				seenNonAcyclic |= bit;
+			}
+		}
+		if ((seenAcyclic & ~seenNonAcyclic) != 0L) {
+			return true;
+		}
+		return hasHighAlt && hasPureAcyclicHighAlt(src, nConfigs, acyclicStates);
+	}
+
+	private static boolean hasPureAcyclicHighAlt(@NotNull ATNConfigSet src,
+												 int nConfigs,
+												 @NotNull boolean[] acyclicStates)
+	{
+		for (int ci = 0; ci < nConfigs; ci++) {
+			ATNConfig c = src.get(ci);
 			int alt = c.getAlt();
+			if ((alt > 0 && alt < 64) || !isRootAcyclic(c, acyclicStates)) {
+				continue;
+			}
 			boolean pure = true;
 			for (int k = 0; k < nConfigs; k++) {
 				if (k == ci) {
@@ -115,23 +148,22 @@ final class LexerAcyclicRuleAnalyzer {
 		if (nStates == 0) {
 			return acyclic;
 		}
+		ATNState[] snap = atn.statesSnapshot;
+		if (snap == null || snap.length != nStates) {
+			snap = atn.states.toArray(new ATNState[nStates]);
+		}
 		final byte[] color = new byte[nStates];
-		int[] stackState = new int[Math.min(nStates, 64)];
-		int[] stackEdge = new int[stackState.length];
+		final int initCap = Math.min(nStates, 64);
+		final int[][] stacks = new int[][] { new int[initCap], new int[initCap] };
 
 		for (int id = 0; id < nStates; id++) {
-			ATNState st = atn.states.get(id);
+			ATNState st = snap[id];
 			if (st == null || st.stateNumber != id) {
 				color[id] = CYCLIC;
 				continue;
 			}
 			if (color[id] == UNVISITED) {
-				int[] stacks = runDfs(atn, nStates, color, id, stackState, stackEdge);
-				if (stacks != null) {
-					int newLen = stacks.length >>> 1;
-					stackState = Arrays.copyOf(stacks, newLen);
-					stackEdge = Arrays.copyOfRange(stacks, newLen, stacks.length);
-				}
+				runDfs(snap, nStates, color, id, stacks);
 			}
 			acyclic[id] = color[id] == ACYCLIC;
 		}
@@ -139,19 +171,18 @@ final class LexerAcyclicRuleAnalyzer {
 	}
 
 	/**
-	 * Runs iterative 3-color DFS from {@code rootId}. Returns {@code null} when
-	 * the caller-provided stacks did not grow; otherwise returns a concatenated
-	 * {@code [stackState | stackEdge]} replacement to retain grown capacity.
+	 * Runs iterative 3-color DFS from {@code rootId}, growing
+	 * {@code stacks[0]} (state IDs) and {@code stacks[1]} (edge cursors) in
+	 * place when deeper paths are encountered.
 	 */
-	@Nullable
-	private static int[] runDfs(@NotNull ATN atn,
-								int nStates,
-								@NotNull byte[] color,
-								int rootId,
-								@NotNull int[] stackState,
-								@NotNull int[] stackEdge)
+	private static void runDfs(@NotNull ATNState[] states,
+							   int nStates,
+							   @NotNull byte[] color,
+							   int rootId,
+							   @NotNull int[][] stacks)
 	{
-		boolean grew = false;
+		int[] stackState = stacks[0];
+		int[] stackEdge = stacks[1];
 		int sp = 0;
 		color[rootId] = VISITING;
 		stackState[sp] = rootId;
@@ -161,14 +192,13 @@ final class LexerAcyclicRuleAnalyzer {
 		while (sp > 0) {
 			int top = sp - 1;
 			int uId = stackState[top];
-			ATNState u = atn.states.get(uId);
+			ATNState u = states[uId];
 			if (u == null) {
 				markStackCyclic(color, stackState, sp);
-				sp = 0;
 				break;
 			}
 			int tCount = u.getNumberOfTransitions();
-			int oCount = u.getNumberOfOptimizedTransitions();
+			int oCount = u.isOptimized() ? u.getNumberOfOptimizedTransitions() : 0;
 			int totalSlots = (tCount + oCount) << 1;
 			int e = stackEdge[top];
 			boolean pushed = false;
@@ -193,7 +223,7 @@ final class LexerAcyclicRuleAnalyzer {
 					target = tr.target;
 				}
 				if (target == null || target.stateNumber < 0 || target.stateNumber >= nStates
-						|| atn.states.get(target.stateNumber) != target) {
+						|| states[target.stateNumber] != target) {
 					cyclic = true;
 					break;
 				}
@@ -212,7 +242,8 @@ final class LexerAcyclicRuleAnalyzer {
 						}
 						stackState = Arrays.copyOf(stackState, nextLen);
 						stackEdge = Arrays.copyOf(stackEdge, nextLen);
-						grew = true;
+						stacks[0] = stackState;
+						stacks[1] = stackEdge;
 					}
 					color[vId] = VISITING;
 					stackState[sp] = vId;
@@ -224,7 +255,6 @@ final class LexerAcyclicRuleAnalyzer {
 			}
 			if (cyclic) {
 				markStackCyclic(color, stackState, sp);
-				sp = 0;
 				break;
 			}
 			if (!pushed) {
@@ -232,15 +262,6 @@ final class LexerAcyclicRuleAnalyzer {
 				sp--;
 			}
 		}
-
-		if (!grew) {
-			return null;
-		}
-		int len = stackState.length;
-		int[] combined = new int[len << 1];
-		System.arraycopy(stackState, 0, combined, 0, len);
-		System.arraycopy(stackEdge, 0, combined, len, len);
-		return combined;
 	}
 
 	private static void markStackCyclic(@NotNull byte[] color, @NotNull int[] stackState, int sp) {

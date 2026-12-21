@@ -70,9 +70,12 @@ final class PrecedenceLL1Analyzer {
 	private final long[] s1;
 	private final long[] sAlt;
 	private final long[] unique;
+	private final long[] seededTokens;
 	private long[][] uBuf = new long[0][];
 	private long[][] uCustomPred = new long[0][];
 	private int[] blockedRoots;
+	private final int[] blockedWalked;
+	private int blockedWalkStamp;
 	private final int[] auxStack;
 	private final int[] auxVisited;
 	private int auxStamp;
@@ -109,7 +112,9 @@ final class PrecedenceLL1Analyzer {
 		this.s1 = new long[words];
 		this.sAlt = new long[words];
 		this.unique = new long[words];
+		this.seededTokens = new long[words];
 		this.blockedRoots = new int[states.length];
+		this.blockedWalked = new int[states.length];
 		this.auxStack = new int[states.length];
 		this.auxVisited = new int[states.length];
 	}
@@ -157,6 +162,7 @@ final class PrecedenceLL1Analyzer {
 			final boolean hasHighPrec = highPrecByRule[ruleIdx];
 			final boolean isStarPrec = (ds instanceof StarLoopEntryState)
 				&& ((StarLoopEntryState) ds).precedenceRuleDecision;
+			Arrays.fill(seededTokens, 0L);
 			ATN.PrecedenceTable pt;
 			if (isStarPrec) {
 				pt = buildStarLoopPrecedenceTable(ds, ruleStops[ruleIdx], ruleIdx, rows, stride, maxPrec, precMask, hasHighPrec);
@@ -179,7 +185,7 @@ final class PrecedenceLL1Analyzer {
 				tables[d] = pt;
 				totalBytes += pt.data.length;
 				if (ll1Template != null) {
-					markLl1TemplatePrecedenceSlots(ll1Template, d, stride, pt);
+					markLl1TemplatePrecedenceSlots(ll1Template, d, stride);
 				}
 			}
 		}
@@ -227,6 +233,12 @@ final class PrecedenceLL1Analyzer {
 			computeExternalFollow(ruleStop, ds);
 		}
 
+		// u0Blocked(p) is monotonically non-decreasing in p; accumulate walks incrementally
+		// across rows so each blocked root is walked at most once per decision (O(maxPrec)).
+		Arrays.fill(u0Blocked, 0L);
+		final int curBlockedStamp = OpenTableBase.nextStamp(blockedWalkStamp, blockedWalked);
+		blockedWalkStamp = curBlockedStamp;
+
 		byte[] data = new byte[rows * stride];
 		boolean anySeeded = false;
 		for (int p = 0; p < rows; p++) {
@@ -245,8 +257,7 @@ final class PrecedenceLL1Analyzer {
 
 			boolean enhanced = eStruct && noAction && !enterNullOrTail;
 			if (enhanced) {
-				Arrays.fill(u0Blocked, 0L);
-				collectBlockedOver(enterTarget, p, ruleIdx, u0Blocked);
+				collectBlockedOver(enterTarget, p, ruleIdx, u0Blocked, curBlockedStamp);
 			}
 
 			for (int w = 0; w < words; w++) {
@@ -464,6 +475,7 @@ final class PrecedenceLL1Analyzer {
 		boolean wrote = false;
 		for (int w = 0; w < words; w++) {
 			long mask = unique[w] & uBuf[altIdx][w] & sAlt[w] & (~uCustomPred[altIdx][w]);
+			long writtenMask = 0L;
 			while (mask != 0L) {
 				int bit = Long.numberOfTrailingZeros(mask);
 				mask &= mask - 1L;
@@ -472,8 +484,12 @@ final class PrecedenceLL1Analyzer {
 					for (int p = 0; p < activeRows; p++) {
 						data[p * stride + tok] = altVal;
 					}
+					writtenMask |= 1L << bit;
 					wrote = true;
 				}
+			}
+			if (writtenMask != 0L) {
+				seededTokens[w] |= writtenMask;
 			}
 		}
 		return wrote;
@@ -481,38 +497,39 @@ final class PrecedenceLL1Analyzer {
 
 	private boolean writeDecidedWord(byte[] data, int rowBase, int wordIdx, long mask, byte altVal) {
 		boolean wrote = false;
+		long writtenMask = 0L;
 		while (mask != 0L) {
 			int bit = Long.numberOfTrailingZeros(mask);
 			mask &= mask - 1L;
 			int tok = (wordIdx << 6) + bit;
 			if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
 				data[rowBase + tok] = altVal;
+				writtenMask |= 1L << bit;
 				wrote = true;
 			}
+		}
+		if (writtenMask != 0L) {
+			seededTokens[wordIdx] |= writtenMask;
 		}
 		return wrote;
 	}
 
 	private void markLl1TemplatePrecedenceSlots(@NotNull byte[] ll1Template,
 												int decision,
-												int stride,
-												@NotNull ATN.PrecedenceTable pt)
+												int stride)
 	{
 		int base = decision * stride;
-		if (base + maxTok >= ll1Template.length || pt.stride < stride) {
+		if (base + maxTok >= ll1Template.length) {
 			return;
 		}
-		byte[] pdata = pt.data;
-		int pStride = pt.stride;
-		int rows = pt.rows;
-		for (int tok = Token.MIN_USER_TOKEN_TYPE; tok <= maxTok; tok++) {
-			if (ll1Template[base + tok] != 0) {
-				continue;
-			}
-			for (int p = 0; p < rows; p++) {
-				if (pdata[p * pStride + tok] != 0) {
+		for (int w = 0; w < words; w++) {
+			long mask = seededTokens[w];
+			while (mask != 0L) {
+				int bit = Long.numberOfTrailingZeros(mask);
+				mask &= mask - 1L;
+				int tok = (w << 6) + bit;
+				if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok && ll1Template[base + tok] == 0) {
 					ll1Template[base + tok] = (byte) ATN.LL1_CHECK_PRECEDENCE;
-					break;
 				}
 			}
 		}
@@ -659,6 +676,12 @@ final class PrecedenceLL1Analyzer {
 	 * and only custom semantic predicates are collected (Theorem 2A).
 	 */
 	private void collectBlockedOver(@NotNull ATNState start, int minPrec, int ruleIdx, long[] outBits) {
+		int walkStamp = OpenTableBase.nextStamp(blockedWalkStamp, blockedWalked);
+		blockedWalkStamp = walkStamp;
+		collectBlockedOver(start, minPrec, ruleIdx, outBits, walkStamp);
+	}
+
+	private void collectBlockedOver(@NotNull ATNState start, int minPrec, int ruleIdx, long[] outBits, int walkStamp) {
 		int sp = initAuxWalk(start);
 		int curStamp = auxStamp;
 		int blockedCount = 0;
@@ -702,7 +725,8 @@ final class PrecedenceLL1Analyzer {
 		}
 		for (int i = 0; i < blockedCount; i++) {
 			int rootNum = blockedRoots[i];
-			if (rootNum >= 0 && rootNum < states.length) {
+			if (rootNum >= 0 && rootNum < states.length && blockedWalked[rootNum] != walkStamp) {
+				blockedWalked[rootNum] = walkStamp;
 				parent.walkFresh(states[rootNum], true, StaticLL1Analyzer.DEPTH_ZERO,
 					firstOver, nullOver, followOver[ruleIdx], outBits, -1);
 			}

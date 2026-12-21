@@ -179,6 +179,27 @@ final class LexerStaticFastPathAnalyzer {
 		computeStaticFastSkipAndHidden(sim, dfa, ds0, null);
 	}
 
+	private static int availableFastCategories(@NotNull ATN atn) {
+		LexerAction[] actions = atn.lexerActions;
+		if (actions == null || actions.length == 0) {
+			return FOUND_SKIP | FOUND_HIDDEN;
+		}
+		int avail = 0;
+		for (int i = 0; i < actions.length; i++) {
+			LexerAction a = actions[i];
+			if (a instanceof LexerSkipAction) {
+				avail |= FOUND_SKIP;
+			}
+			else if (a instanceof LexerChannelAction) {
+				avail |= FOUND_HIDDEN;
+			}
+			if (avail == (FOUND_SKIP | FOUND_HIDDEN)) {
+				break;
+			}
+		}
+		return avail;
+	}
+
 	private static void computeStaticFastSkipAndHidden(@NotNull LexerATNSimulator sim,
 													   @NotNull DFA dfa,
 													   @NotNull DFAState ds0,
@@ -188,11 +209,15 @@ final class LexerStaticFastPathAnalyzer {
 		if (ds0.isAcceptState() || !isPredicateAndOffsetFree(src)) {
 			return;
 		}
+		final int targetMask = availableFastCategories(sim.atn);
+		if (targetMask == 0) {
+			return;
+		}
 		OrderedATNConfigSet reach = new OrderedATNConfigSet(8);
 		OrderedATNConfigSet verify = new OrderedATNConfigSet(8);
 		int foundMask = 0;
 		long coveredChars = 0L;
-		for (int pi = 0; pi < FAST_SKIP_PROBE_CHARS.length && foundMask != (FOUND_SKIP | FOUND_HIDDEN); pi++) {
+		for (int pi = 0; pi < FAST_SKIP_PROBE_CHARS.length && (foundMask & targetMask) != targetMask; pi++) {
 			int ch = FAST_SKIP_PROBE_CHARS[pi];
 			if (((coveredChars >>> ch) & 1L) != 0L) {
 				continue;
@@ -266,12 +291,16 @@ final class LexerStaticFastPathAnalyzer {
 		DFAState probe = new DFAState(dfa, reach);
 		probe.setAcceptState(new AcceptStateInfo(tokenType, exec));
 		probe.initStaticAsciiSelfLoop(0L, 0L, false);
+		final long[] sig = new long[128];
+		final long[] uniqSigs = new long[128];
+		final int[] uniqRep = new int[128];
 		boolean crLfSealed = true;
-		long[] proven = computeStaticAsciiSelfLoop(sim, probe, false, false);
+		long[] proven = computeStaticAsciiSelfLoop(sim, probe, false, false, sig, uniqSigs, uniqRep);
 		if (proven == null || !probe.isAsciiSelfComplete()) {
 			crLfSealed = false;
 			probe.initStaticAsciiSelfLoop(0L, 0L, false);
-			proven = computeStaticAsciiSelfLoop(sim, probe, true, false);
+			Arrays.fill(sig, 0L);
+			proven = computeStaticAsciiSelfLoop(sim, probe, true, false, sig, uniqSigs, uniqRep);
 		}
 		if (proven == null || !probe.isAsciiSelfComplete() || proven[1] != 0L) {
 			return 0L;
@@ -402,6 +431,18 @@ final class LexerStaticFastPathAnalyzer {
 											 boolean ignoreCrLfForSeal,
 											 boolean markAcyclicIfZeroBailout)
 	{
+		return computeStaticAsciiSelfLoop(sim, state, ignoreCrLfForSeal, markAcyclicIfZeroBailout, null, null, null);
+	}
+
+	@Nullable
+	private static long[] computeStaticAsciiSelfLoop(@NotNull LexerATNSimulator sim,
+													 @NotNull DFAState state,
+													 boolean ignoreCrLfForSeal,
+													 boolean markAcyclicIfZeroBailout,
+													 @Nullable long[] sigBuf,
+													 @Nullable long[] uniqSigBuf,
+													 @Nullable int[] uniqRepBuf)
+	{
 		final ATNConfigSet src = state.configs;
 		final int nConfigs = src.size();
 		if (nConfigs == 0) {
@@ -415,10 +456,10 @@ final class LexerStaticFastPathAnalyzer {
 			return null;
 		}
 
-		final long[] sig = new long[128];
+		final long[] sig = sigBuf != null ? sigBuf : new long[128];
 		boolean sealedCandidate = buildAsciiSignatures(src, nConfigs, state.isAcceptState(), ignoreCrLfForSeal, sig);
-		final long[] uniqSigs = new long[128];
-		final int[] uniqRep = new int[128];
+		final long[] uniqSigs = uniqSigBuf != null ? uniqSigBuf : new long[128];
+		final int[] uniqRep = uniqRepBuf != null ? uniqRepBuf : new int[128];
 		int uniqCount = collectUniqueSignatures(sig, uniqSigs, uniqRep);
 		if (uniqCount == 0) {
 			if (markAcyclicIfZeroBailout) {

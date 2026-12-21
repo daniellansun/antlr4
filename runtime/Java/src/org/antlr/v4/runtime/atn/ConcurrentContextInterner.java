@@ -47,6 +47,7 @@ final class ConcurrentContextInterner {
 	 */
 	private volatile AtomicReferenceArray<SingletonPredictionContext> emptyChildren;
 	private volatile int emptyHalfLen;
+	private volatile boolean emptyChildrenDirty;
 
 	ConcurrentContextInterner(int initialShardCapacity) {
 		this(DEFAULT_SHARD_BITS, initialShardCapacity);
@@ -98,6 +99,7 @@ final class ConcurrentContextInterner {
 			return;
 		}
 		int half = Math.min(stateCount, MAX_EMPTY_CHILDREN_CACHE);
+		this.emptyChildrenDirty = false;
 		this.emptyHalfLen = half;
 		this.emptyChildren = new AtomicReferenceArray<>(half << 1);
 	}
@@ -224,7 +226,12 @@ final class ConcurrentContextInterner {
 			return;
 		}
 		if (snap.get(slot) == null) {
-			snap.compareAndSet(slot, null, sc);
+			if (!emptyChildrenDirty) {
+				emptyChildrenDirty = true;
+			}
+			if (snap == emptyChildren) {
+				snap.compareAndSet(slot, null, sc);
+			}
 		}
 	}
 
@@ -238,10 +245,18 @@ final class ConcurrentContextInterner {
 
 	void clear() {
 		for (int i = 0, n = shards.length; i < n; i++) {
-			shards[i].clear();
+			Shard s = shards[i];
+			if (s.table != null) {
+				s.clear();
+			}
 		}
-		int half = emptyHalfLen;
-		emptyChildren = half > 0 ? new AtomicReferenceArray<>(half << 1) : null;
+		if (emptyChildrenDirty) {
+			// Clear dirty flag strictly before publishing the fresh array so any
+			// concurrent recordIfEmptyChild seeing the new array sets dirty after this store.
+			emptyChildrenDirty = false;
+			int half = emptyHalfLen;
+			emptyChildren = half > 0 ? new AtomicReferenceArray<>(half << 1) : null;
+		}
 	}
 
 	/**

@@ -21,15 +21,17 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
  * from concurrent warmup or miss writes.</p>
  *
  * <p>Uses lock-free O(1) {@link DFA#stateCount()} warmup probing with
- * state-proportional base thresholds
- * ({@code max(512, min(clampedStates << 4, 2048))}), bounded rebuild backoff
- * ({@code << min(rebuilds, 2)}, capped at {@value #MAX_WARMUP_THRESHOLD}), and
- * post-{@link DFA#clear()} backoff ({@code << min(clearEpoch, 3)}, capped at
+ * state- and epoch-edge-proportional base thresholds
+ * ({@code max(512, min(clampedStates << 3, 16384), tickThreshold)}), bounded
+ * rebuild backoff ({@code << min(rebuilds, 2)}, capped at
+ * {@value #MAX_WARMUP_THRESHOLD}), and post-{@link DFA#clear()} backoff
+ * ({@code << min(clearEpoch, 3)}, capped at
  * {@value #MAX_POST_CLEAR_WARMUP_THRESHOLD}) packed into
- * {@link #missesAndRebuilds} ({@code 0 B} JOL growth: {@code 32 B} COOPS /
- * {@code 40 B} non-COOPS), deferring {@code dfa.states.size()} strictly to
- * post-threshold invalidation checks and keeping saturated misses zero-write
- * and zero-lock.</p>
+ * {@link #missesAndRebuilds} and {@link #stateAndStable} ({@code 0 B} JOL
+ * growth: {@code 32 B} COOPS / {@code 40 B} non-COOPS). Bit 31 of
+ * {@link #missesAndRebuilds} ({@code PROBE_ACTIVE_FLAG}) gates
+ * {@link #noteAsciiEdge()} so streaming parsers that never invoke flat batch
+ * probing incur zero atomic {@code lock xadd} traffic on cold DFA builds.</p>
  */
 final class FlatLexerState {
 
@@ -39,14 +41,18 @@ final class FlatLexerState {
 	/** Maximum per-probe warmup credit preventing a single large {@code fill()} from firing mid-build. */
 	static final int MAX_WARMUP_CREDIT_PER_PROBE = 256;
 
-	/** Maximum warmup threshold after rebuild backoff, avoiding permanent post-clear starvation. */
-	static final int MAX_WARMUP_THRESHOLD = 8192;
+	/** Maximum warmup threshold on initial epoch ({@code clearEpoch == 0}). */
+	static final int MAX_WARMUP_THRESHOLD = 16384;
 
-	/** Maximum warmup threshold under repeated {@link DFA#clear()} cold-build churn. */
+	/** Maximum warmup threshold under repeated {@link DFA#clear()} cold-build churn ({@code >= MAX_WARMUP_THRESHOLD}). */
 	static final int MAX_POST_CLEAR_WARMUP_THRESHOLD = 32768;
 
+	private static final int PROBE_ACTIVE_FLAG = 1 << 31;
 	private static final int MISSES_MASK = 0xFFFF;
 	private static final int REBUILD_SHIFT = 16;
+	private static final int REBUILD_MASK = 0x7FFF;
+	private static final int STATE_MASK = 0x3FFF;
+	private static final int STABLE_SHIFT = 14;
 	private static final int MAX_REBUILD_BACKOFF_SHIFT = 2;
 	private static final int MAX_CLEAR_BACKOFF_SHIFT = 3;
 	private static final int MAX_MISS_BACKOFF_SHIFT = 3;
@@ -59,49 +65,72 @@ final class FlatLexerState {
 
 	/**
 	 * Strictly monotonic counter of cold ASCII edge insertions into this lexer
-	 * mode {@link DFA}. Never reset on {@link DFA#clear()} so snapshot
-	 * comparisons remain free of ABA wrap races.
+	 * mode {@link DFA} while flat-table probing or a built table is active.
+	 * Never reset on {@link DFA#clear()} so snapshot comparisons remain free of
+	 * ABA wrap races.
 	 */
 	volatile int edgeTick;
 
-	/** Last observed {@link DFA} state count during warmup stability probing. */
-	int lastStateCount;
+	/** Snapshot of {@link #edgeTick} at the start of the current clear epoch. */
+	int epochStartEdgeTick;
 
 	/** Last observed {@link #edgeTick} during warmup stability probing. */
 	int lastEdgeTick;
 
-	/** Accumulated stable token count across consecutive zero-growth probes. */
-	int stableTokens;
+	/**
+	 * Bit-packed {@code (stableTokens << 14) | (clampedLastStateCount & 0x3FFF)}
+	 * updated exclusively under {@code synchronized (this)} to keep
+	 * {@link FlatLexerState} at exact {@code 32 B} COOPS / {@code 40 B} non-COOPS.
+	 */
+	int stateAndStable;
 
 	/**
-	 * Atomically updated bit-packed {@code (rebuildCount << 16) | (misses & 0xFFFF)}
-	 * retaining exact {@code 32 B} COOPS / {@code 40 B} non-COOPS layout.
+	 * Atomically updated bit-packed
+	 * {@code PROBE_ACTIVE_FLAG | ((rebuildCount & 0x7FFF) << 16) | (misses & 0xFFFF)}.
+	 * Sign bit {@code < 0} arms {@link #noteAsciiEdge()} once batch flat-table
+	 * probing or building starts in the current clear epoch.
 	 */
 	volatile int missesAndRebuilds;
 
 	void noteAsciiEdge() {
-		EDGE_TICK_UPDATER.incrementAndGet(this);
+		if (missesAndRebuilds < 0) {
+			EDGE_TICK_UPDATER.incrementAndGet(this);
+		}
+	}
+
+	private void activateProbing() {
+		if (missesAndRebuilds < 0) {
+			return;
+		}
+		for (;;) {
+			int packed = missesAndRebuilds;
+			if (packed < 0 || MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, packed | PROBE_ACTIVE_FLAG)) {
+				return;
+			}
+		}
 	}
 
 	synchronized void resetForClear() {
-		lastStateCount = 0;
-		lastEdgeTick = 0;
-		stableTokens = 0;
+		int tick = edgeTick;
+		epochStartEdgeTick = tick;
+		lastEdgeTick = tick;
+		stateAndStable = 0;
 		missesAndRebuilds = 0;
 	}
 
 	void resetAfterInvalidate(int curStates) {
+		int clamped = curStates > STATE_MASK ? STATE_MASK : Math.max(curStates, 0);
 		synchronized (this) {
-			lastStateCount = curStates;
+			stateAndStable = clamped;
 			lastEdgeTick = edgeTick;
-			stableTokens = 0;
-		}
-		for (;;) {
-			int packed = missesAndRebuilds;
-			int rebuilds = packed >>> REBUILD_SHIFT;
-			int nextRebuilds = rebuilds < MISSES_MASK ? rebuilds + 1 : MISSES_MASK;
-			if (MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, nextRebuilds << REBUILD_SHIFT)) {
-				return;
+			for (;;) {
+				int packed = missesAndRebuilds;
+				int rebuilds = (packed >>> REBUILD_SHIFT) & REBUILD_MASK;
+				int nextRebuilds = rebuilds < REBUILD_MASK ? rebuilds + 1 : REBUILD_MASK;
+				int updated = PROBE_ACTIVE_FLAG | (nextRebuilds << REBUILD_SHIFT);
+				if (MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, updated)) {
+					return;
+				}
 			}
 		}
 	}
@@ -120,38 +149,42 @@ final class FlatLexerState {
 		if (curStates <= 1) {
 			return false;
 		}
+		int stateKey = curStates > STATE_MASK ? STATE_MASK : curStates;
 		synchronized (this) {
+			activateProbing();
 			int tick = edgeTick;
-			if (curStates != lastStateCount || tick != lastEdgeTick) {
-				lastStateCount = curStates;
+			int packedState = stateAndStable;
+			int prevStates = packedState & STATE_MASK;
+			if (stateKey != prevStates || tick != lastEdgeTick) {
+				stateAndStable = stateKey;
 				lastEdgeTick = tick;
-				stableTokens = 0;
 				return false;
 			}
 			int credit = tokensHint <= 0 ? 1 : Math.min(tokensHint, MAX_WARMUP_CREDIT_PER_PROBE);
-			int next = stableTokens + credit;
-			int rebuilds = missesAndRebuilds >>> REBUILD_SHIFT;
+			int next = (packedState >>> STABLE_SHIFT) + credit;
+			int rebuilds = (missesAndRebuilds >>> REBUILD_SHIFT) & REBUILD_MASK;
 			int shift = Math.min(rebuilds, MAX_REBUILD_BACKOFF_SHIFT);
 			int clampedStates = Math.min(curStates, FlatLexerTable.MAX_FLAT_STATES);
-			int clampedTick = Math.min(Math.max(tick, 0), 4096);
+			int epochEdges = Math.max(tick - epochStartEdgeTick, 0);
+			int clampedTick = Math.min(epochEdges, 4096);
 			int tickThreshold = clampedTick > 128
-				? Math.min(clampedTick << 5, 40960)
+				? Math.min(clampedTick << 5, MAX_WARMUP_THRESHOLD)
 				: (clampedTick << 3);
 			int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS,
-				Math.max(Math.min(clampedStates << 4, 20480), tickThreshold));
+				Math.max(Math.min(clampedStates << 3, MAX_WARMUP_THRESHOLD), tickThreshold));
 			int threshold;
 			if (clearEpoch > 0) {
 				int clearShift = Math.min(clearEpoch, MAX_CLEAR_BACKOFF_SHIFT);
 				threshold = Math.min(Math.max(4096, baseThreshold << shift) << clearShift, MAX_POST_CLEAR_WARMUP_THRESHOLD);
 			}
 			else {
-				threshold = Math.min(baseThreshold << shift, 40960);
+				threshold = Math.min(baseThreshold << shift, MAX_WARMUP_THRESHOLD);
 			}
 			if (next < threshold) {
-				stableTokens = next;
+				stateAndStable = (next << STABLE_SHIFT) | stateKey;
 				return false;
 			}
-			stableTokens = 0;
+			stateAndStable = stateKey;
 			return true;
 		}
 	}
@@ -160,21 +193,22 @@ final class FlatLexerState {
 		for (;;) {
 			int packed = missesAndRebuilds;
 			int cur = packed & MISSES_MASK;
-			int rebuilds = packed >>> REBUILD_SHIFT;
+			int rebuilds = (packed >>> REBUILD_SHIFT) & REBUILD_MASK;
+			int activeBit = packed & PROBE_ACTIVE_FLAG;
 			int missThreshold = FlatLexerTable.REBUILD_MISS_THRESHOLD << Math.min(rebuilds, MAX_MISS_BACKOFF_SHIFT);
 			if (cur + 1 < missThreshold) {
-				int next = (rebuilds << REBUILD_SHIFT) | (cur + 1);
+				int next = activeBit | (rebuilds << REBUILD_SHIFT) | (cur + 1);
 				if (MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, next)) {
 					return false;
 				}
 				continue;
 			}
 			if (dfa.states.size() > buildStateCount || edgeTick != buildEdgeTick) {
-				MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, rebuilds << REBUILD_SHIFT);
+				MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, activeBit | (rebuilds << REBUILD_SHIFT));
 				return true;
 			}
 			if (cur != missThreshold) {
-				int sat = (rebuilds << REBUILD_SHIFT) | missThreshold;
+				int sat = activeBit | (rebuilds << REBUILD_SHIFT) | missThreshold;
 				if (!MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, sat)) {
 					continue;
 				}
@@ -209,6 +243,7 @@ final class FlatLexerState {
 		}
 		boolean published = false;
 		try {
+			activateProbing();
 			int startEdgeTick = edgeTick;
 			FlatLexerTable built = FlatLexerTableBuilder.build(dfa, ds0, epoch, startEdgeTick);
 			if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == ds0) {
@@ -229,7 +264,7 @@ final class FlatLexerState {
 	void recordMiss(@NotNull DFA dfa, @NotNull FlatLexerTable expected) {
 		int packed = missesAndRebuilds;
 		int cur = packed & MISSES_MASK;
-		int rebuilds = packed >>> REBUILD_SHIFT;
+		int rebuilds = (packed >>> REBUILD_SHIFT) & REBUILD_MASK;
 		int missThreshold = FlatLexerTable.REBUILD_MISS_THRESHOLD << Math.min(rebuilds, MAX_MISS_BACKOFF_SHIFT);
 		if (cur >= missThreshold && edgeTick == expected.buildEdgeTick
 				&& dfa.stateCount() <= expected.buildStateCount) {
