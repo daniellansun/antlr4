@@ -110,38 +110,25 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	private final boolean useFastExec;
 
-	private static final class ClassFlag {
-		final Class<?> type;
-		final boolean value;
-
-		ClassFlag(Class<?> type, boolean value) {
-			this.type = type;
-			this.value = value;
-		}
-	}
-
-	private static volatile ClassFlag lastHookCheck;
-
 	private static boolean hasNoHookOverrides(Class<?> actual) {
-		ClassFlag cached = lastHookCheck;
-		if (cached != null && cached.type == actual) {
-			return cached.value;
-		}
-		boolean result = NO_HOOK_OVERRIDES.get(actual);
-		lastHookCheck = new ClassFlag(actual, result);
-		return result;
+		return NO_HOOK_OVERRIDES.get(actual);
 	}
 
 	/**
-	 * All non-private, non-final, non-static methods declared on
-	 * {@link LexerATNSimulator} and {@link ATNSimulator} (excluding
-	 * {@link #fastDfaEligibleClass()}). Discovered dynamically from class
-	 * metadata rather than a hardcoded name list so new protected hooks are
-	 * never silently bypassed and private/overloaded helpers never collide.
-	 * {@code null} if restricted by a {@link SecurityManager}.
+	 * Lazy holder for all non-private, non-final, non-static methods declared
+	 * on {@link LexerATNSimulator} and {@link ATNSimulator} (excluding
+	 * {@link #fastDfaEligibleClass()}). Avoids eager reflective inspection in
+	 * {@code LexerATNSimulator.<clinit>} on standard runs that never subclass
+	 * {@link LexerATNSimulator}. {@code null} if restricted by a
+	 * {@link SecurityManager}.
 	 */
-	@Nullable
-	private static final Method[] OVERRIDABLE_HOOKS = collectOverridableHooks();
+	private static final class HookHolder {
+		@Nullable
+		static final Method[] OVERRIDABLE_HOOKS = collectOverridableHooks();
+
+		private HookHolder() {
+		}
+	}
 
 	/**
 	 * Cached structural override check for legacy helper-only subclasses (such
@@ -152,7 +139,7 @@ public class LexerATNSimulator extends ATNSimulator {
 		@Override
 		protected Boolean computeValue(Class<?> type) {
 			if (type == LexerATNSimulator.class) return Boolean.TRUE;
-			Method[] hooks = OVERRIDABLE_HOOKS;
+			Method[] hooks = HookHolder.OVERRIDABLE_HOOKS;
 			if (hooks == null) return Boolean.FALSE;
 			try {
 				ClassLoader baseLoader = LexerATNSimulator.class.getClassLoader();

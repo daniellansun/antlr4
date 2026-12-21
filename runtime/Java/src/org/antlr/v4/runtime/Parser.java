@@ -641,11 +641,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 */
 	protected final int _syncPredict(int state, int decision) {
 		setState(state);
-		return _errHandler == fastNoSyncHandler ? _adaptivePredict(decision) : _syncPredictSlow(decision);
-	}
-
-	private int _syncPredictSlow(int decision) {
-		_syncSlow();
+		if (_errHandler != fastNoSyncHandler) {
+			_syncSlow();
+		}
 		return _adaptivePredict(decision);
 	}
 

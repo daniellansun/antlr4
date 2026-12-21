@@ -613,11 +613,10 @@ final class TokenStreamCursor {
 			}
 		}
 		else {
-			int found = list.scanPackedOnChannel(next, sz, ch);
-			if (found >= 0) {
-				cts.p = found;
+			Token tok = list.scanAndGetPackedOnChannel(cts, next, sz, ch);
+			if (tok != null) {
 				cts.cachedLTMinus1 = current;
-				cts.cachedLT1 = list.getFast(found);
+				cts.cachedLT1 = tok;
 				return;
 			}
 		}

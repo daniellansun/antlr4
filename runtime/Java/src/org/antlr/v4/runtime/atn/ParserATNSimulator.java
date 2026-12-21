@@ -273,8 +273,8 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	@NotNull
 	PredictionMode predictionMode = PredictionMode.LL;
-	/** Branchless SLL conflict mask ({@code -1} for {@link PredictionMode#SLL}, {@code 0} otherwise), kept in JOL alignment padding. */
-	int sllAllowConflictMask;
+	/** Branchless SLL conflict mask ({@code -1} for {@link PredictionMode#SLL}, {@code 0} otherwise), stored as {@code byte} so {@link #directPrecBaseEligible} fits inside the 48 B COOPS layout. */
+	byte sllAllowConflictMask;
 	public boolean force_global_context = false;
 	public boolean always_try_local_context = true;
 
@@ -315,6 +315,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * overriding subclass always observes every protected hook.
 	 */
 	final boolean isBaseSimulator = getClass() == ParserATNSimulator.class;
+	boolean directPrecBaseEligible = isBaseSimulator;
 
 	/**
 	 * When {@code true}, ambiguous alternatives are reported when they are
@@ -540,7 +541,8 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	public final void setPredictionMode(@NotNull PredictionMode predictionMode) {
 		this.predictionMode = predictionMode;
-		this.sllAllowConflictMask = predictionMode == PredictionMode.SLL ? -1 : 0;
+		this.sllAllowConflictMask = (byte) (predictionMode == PredictionMode.SLL ? -1 : 0);
+		this.directPrecBaseEligible = isBaseSimulator && predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION;
 	}
 
 	@NotNull
@@ -614,16 +616,14 @@ public class ParserATNSimulator extends ATNSimulator {
 	/**
 	 * Returns {@code true} when statically proven direct precedence-switch
 	 * dispatch may bypass {@link #adaptivePredict} for disjoint non-FOLLOW
-	 * left-recursive operators without altering observable semantics.
+	 * left-recursive operators ({@code <= 35 B MaxInlineSize}).
 	 *
 	 * @return {@code true} if direct precedence dispatch is eligible
 	 * @since 4.13.2.24
 	 */
 	public final boolean isDirectPrecEligible() {
-		return isBaseSimulator && optimize_ll1 && always_try_local_context
-			&& !force_global_context && !debug && !dfa_debug
-			&& !reportAmbiguities
-			&& predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION;
+		return (directPrecBaseEligible & optimize_ll1 & always_try_local_context)
+			&& !(force_global_context | reportAmbiguities) && !debug && !dfa_debug;
 	}
 
 	private boolean canUseFastLl1() {

@@ -407,7 +407,7 @@ final class LexerStaticFastPathAnalyzer {
 		if (nConfigs == 0) {
 			return null;
 		}
-		int preScan = preScanLoopCandidates(src, nConfigs);
+		int preScan = preScanLoopCandidates(sim.atn, src, nConfigs);
 		if (preScan != PRESCAN_CANDIDATE) {
 			if (preScan == PRESCAN_ACYCLIC && markAcyclicIfZeroBailout) {
 				state.markStaticAcyclic();
@@ -490,15 +490,21 @@ final class LexerStaticFastPathAnalyzer {
 		masks[1] = hi;
 	}
 
-	private static int preScanLoopCandidates(@NotNull ATNConfigSet src, int nConfigs) {
+	private static int preScanLoopCandidates(@NotNull ATN atn, @NotNull ATNConfigSet src, int nConfigs) {
+		final boolean[] acyclicStates = LexerAcyclicRuleAnalyzer.getAcyclicLexerStates(atn);
 		int totalTrans = 0;
 		boolean anyLoopCandidate = false;
+		boolean hasAcyclicRootConfig = false;
 		for (int ci = 0; ci < nConfigs; ci++) {
 			ATNConfig c = src.get(ci);
 			if (c.getSemanticContext() != SemanticContext.NONE) {
 				return PRESCAN_BAILOUT;
 			}
 			ATNState st = c.getState();
+			if (acyclicStates != null && !hasAcyclicRootConfig
+					&& LexerAcyclicRuleAnalyzer.isRootAcyclic(c, acyclicStates)) {
+				hasAcyclicRootConfig = true;
+			}
 			if (st.stateType == ATNState.RULE_STOP && st.getNumberOfOptimizedTransitions() == 0) {
 				continue;
 			}
@@ -513,7 +519,13 @@ final class LexerStaticFastPathAnalyzer {
 			totalTrans = scan & 0xFF;
 			anyLoopCandidate = (scan & 0x100) != 0;
 		}
-		return (totalTrans == 0 || !anyLoopCandidate) ? PRESCAN_ACYCLIC : PRESCAN_CANDIDATE;
+		if (totalTrans == 0 || !anyLoopCandidate) {
+			return PRESCAN_ACYCLIC;
+		}
+		if (hasAcyclicRootConfig && LexerAcyclicRuleAnalyzer.hasPureAcyclicAlt(src, nConfigs, acyclicStates)) {
+			return PRESCAN_ACYCLIC;
+		}
+		return PRESCAN_CANDIDATE;
 	}
 
 	/**

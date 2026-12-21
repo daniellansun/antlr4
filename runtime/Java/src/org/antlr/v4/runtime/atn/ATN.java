@@ -335,6 +335,15 @@ public class ATN {
 	 */
 	volatile LexerStaticFastPathAnalyzer.ModeStartSummary[] lexerModeStartSummaries;
 
+	/**
+	 * Cached immutable pure-ATN acyclic lexer rule table keyed by structural
+	 * epoch so {@link LexerStaticFastPathAnalyzer} proves keyword/operator
+	 * prefix DFA states statically acyclic in O(nConfigs) without allocating
+	 * signature tables. Survives {@link #clearDFA()}; invalidated only in
+	 * {@link #invalidateClosureTables()}.
+	 */
+	volatile LexerAcyclicRuleAnalyzer.Cache lexerAcyclicRules;
+
 	/** Publish guard for {@link #modeToPredEdges}. Lookups do not take it. */
 	final Object modeToPredEdgesLock = new Object();
 
@@ -351,9 +360,10 @@ public class ATN {
 	final void invalidateClosureTables() {
 		bumpStructuralEpoch();
 		staticSummary = null;
-		if (lexerModeStartSummaries != null) {
+		if (lexerModeStartSummaries != null || lexerAcyclicRules != null) {
 			synchronized (modeToPredEdgesLock) {
 				lexerModeStartSummaries = null;
+				lexerAcyclicRules = null;
 			}
 		}
 		if (precedenceLL1 != null) {

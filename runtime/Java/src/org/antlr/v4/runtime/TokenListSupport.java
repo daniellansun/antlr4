@@ -303,6 +303,31 @@ final class TokenListSupport {
 	}
 
 	/**
+	 * Returns {@code true} iff chunk 0 already holds materialized {@link Token}
+	 * objects in every slot {@code [0, count)}, allowing {@link TokenList} to
+	 * demote cleanly back to pure object mode without allocating a delta array.
+	 *
+	 * @param chunks chunk directory (may be {@code null})
+	 * @param count number of occupied slots in chunk 0
+	 * @return {@code true} if all {@code count} slots in chunk 0 are non-null
+	 */
+	static boolean allChunkZeroMaterialized(Token[][] chunks, int count) {
+		if (chunks == null) {
+			return false;
+		}
+		Token[] chunk0 = chunks[0];
+		if (chunk0 == null) {
+			return false;
+		}
+		for (int i = 0; i < count; i++) {
+			if (chunk0[i] == null) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Resets packed SoA state on {@code list}, optionally retaining reusable
 	 * page-0 primitive backing arrays up to {@link TokenList#MAX_REUSABLE_PACKED_DIR}.
 	 *

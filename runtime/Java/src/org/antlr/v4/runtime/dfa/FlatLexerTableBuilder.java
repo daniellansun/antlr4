@@ -37,6 +37,18 @@ final class FlatLexerTableBuilder {
 	/** Maximum state count eligible for uncompressed 128-wide signed {@code byte[]} transitions. */
 	static final int DIRECT_BYTE_MAX_STATES = 126;
 
+	/**
+	 * Maximum lexer ATN rule count eligible for uncompressed {@code byte[]}
+	 * transitions so large lexers (e.g. Java) select compressed {@code short[]}
+	 * tables from their very first build instead of flipping from
+	 * {@code walkDirect} to {@code walkCompressed} and triggering a HotSpot C2
+	 * uncommon-trap deoptimization mid-run.
+	 */
+	static final int DIRECT_BYTE_MAX_ATN_RULES = 48;
+
+	/** Maximum lexer ATN state count eligible for uncompressed {@code byte[]} transitions. */
+	static final int DIRECT_BYTE_MAX_ATN_STATES = 512;
+
 	/** Maximum token type encodable in 10-bit compact {@code type + 1} field ({@code 1..1022}). */
 	static final int MAX_COMPACT_PLAIN_TYPE = 1022;
 
@@ -74,11 +86,19 @@ final class FlatLexerTableBuilder {
 		final short[] raw = buildRawTransitions(queue, numStates, idMap, meta, selfMasks);
 		final short[] startTrans = buildStartDispatch(raw, meta);
 
+		final int atnRules = dfa.atnStartState.atn.ruleToStartState != null
+			? dfa.atnStartState.atn.ruleToStartState.length
+			: 0;
+		final int atnStates = dfa.atnStartState.atn.states.size();
+		final boolean useDirect = numStates <= DIRECT_BYTE_MAX_STATES
+			&& atnRules <= DIRECT_BYTE_MAX_ATN_RULES
+			&& atnStates <= DIRECT_BYTE_MAX_ATN_STATES;
+
 		final byte[] directTrans;
 		final byte[] cClass;
 		final int shift;
 		final short[] compactTrans;
-		if (numStates <= DIRECT_BYTE_MAX_STATES) {
+		if (useDirect) {
 			directTrans = packDirectByteTransitions(raw, numStates);
 			cClass = null;
 			shift = 0;

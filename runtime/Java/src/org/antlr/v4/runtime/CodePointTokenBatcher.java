@@ -372,12 +372,13 @@ final class CodePointTokenBatcher {
 
 	/**
 	 * Direct frontier token production for {@link CommonTokenStream} when the
-	 * source is a standard {@link Lexer}: handles the common first-token
-	 * on-channel (or {@link Token#EOF}) hit without loop backedges or
-	 * {@link TokenList#appendPacked} calls so HotSpot C2 inlines the single-hop
-	 * fast path directly into {@code CommonTokenStream.advanceNonEOF}, while
-	 * delegating off-channel runs, {@link CodePointLexerRunner#HIT_EOF}, and
-	 * slow actions to {@link #nextOnChannelFrontierLoop}.
+	 * source is a standard {@link Lexer}. Intentionally sized strictly above
+	 * HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}, 4 register
+	 * arguments) so {@link CommonTokenStream#advanceNonEOF} and
+	 * {@link Parser#consume(Token)} stay well below {@code InlineSmallCode}
+	 * ({@code 2000 B}) and inline cleanly into generated {@code _match} sites,
+	 * while this method compiles once into a single L1i-hot frontier routine
+	 * with a branchless straight-line fast return for on-channel tokens.
 	 *
 	 * @param recog active {@link Lexer} token source
 	 * @param sink destination {@link TokenList}
@@ -396,7 +397,8 @@ final class CodePointTokenBatcher {
 			return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
 		}
 		final CodePointCharStream input = (CodePointCharStream) rawInput;
-		int res = CodePointLexerRunner.matchAndPrepare(recog, input, discardOffChannel ? targetChannel : -1);
+		final int keepChannel = discardOffChannel ? targetChannel : -1;
+		int res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
 		if (res == CodePointLexerRunner.NEEDS_EMIT) {
 			int type = recog._type;
 			int ch = recog._channel;
@@ -411,25 +413,14 @@ final class CodePointTokenBatcher {
 				sink.appendFast(ct);
 				return ct;
 			}
+			if (!discardOffChannel) {
+				sink.appendPacked(recog._tokenFactorySourcePair, type, ch,
+					recog._tokenStartCharIndex, input.position - 1,
+					recog._tokenStartLine, recog._tokenStartCharPositionInLine,
+					recog._text);
+			}
+			res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
 		}
-		return nextOnChannelFrontierLoop(recog, input, sink, targetChannel, discardOffChannel, res);
-	}
-
-	/**
-	 * Outlined off-channel packing loop and cold fallback tail ({@code > 325 B}
-	 * HotSpot {@code FreqInlineSize}, 6 register arguments) so
-	 * {@link TokenList#appendPacked} compiles in a dedicated Tier-4 loop
-	 * without bloating {@code CommonTokenStream.consumeNonEOF}.
-	 */
-	@NotNull
-	private static Token nextOnChannelFrontierLoop(@NotNull Lexer recog,
-												   @NotNull CodePointCharStream input,
-												   @NotNull TokenList sink,
-												   int targetChannel,
-												   boolean discardOffChannel,
-												   int res)
-	{
-		final int keepChannel = discardOffChannel ? targetChannel : -1;
 		while (true) {
 			if (res == CodePointLexerRunner.NEEDS_EMIT) {
 				int type = recog._type;

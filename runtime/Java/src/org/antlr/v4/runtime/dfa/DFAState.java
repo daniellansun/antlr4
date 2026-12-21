@@ -685,9 +685,22 @@ public class DFAState {
 		if (map instanceof SingletonEdgeMap) {
 			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
 		}
-		DFAState t = (map instanceof HashEdgeMap)
-			? ((HashEdgeMap<DFAState>) map).get(symbol)
-			: map.get(symbol);
+		return lookupEdgeHashOrSlow(map, symbol);
+	}
+
+	@SuppressWarnings("unchecked")
+	private DFAState lookupEdgeHashOrSlow(AbstractEdgeMap<DFAState> map, int symbol) {
+		if (map instanceof HashEdgeMap) {
+			DFAState t = ((HashEdgeMap<DFAState>) map).get(symbol);
+			if (t != null) {
+				return t;
+			}
+		}
+		return lookupEdgeSlow(map, symbol);
+	}
+
+	private DFAState lookupEdgeSlow(AbstractEdgeMap<DFAState> map, int symbol) {
+		DFAState t = (map instanceof HashEdgeMap) ? null : map.get(symbol);
 		if (t != null || minEdgeIndex != 0) {
 			return t;
 		}

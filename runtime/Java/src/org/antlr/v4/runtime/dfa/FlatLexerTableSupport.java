@@ -370,7 +370,7 @@ final class FlatLexerTableSupport {
 
 	/**
 	 * Zero-allocation leading multi-line skip/hidden run scanner returning
-	 * packed {@code (lineDelta << 40) | (lineStartPos << 20) | pos}
+	 * packed {@code (nextChar << 54) | (lineDelta << 40) | (lineStartPos << 20) | pos}
 	 * ({@code >= 0L}), or {@code -1L} when hitting EOF, non-ASCII, non-CR-free
 	 * {@code '\r'}, or coordinate overflow.
 	 */
@@ -390,7 +390,7 @@ final class FlatLexerTableSupport {
 					if (p >= (1 << 20) || lineDelta >= (1 << 14)) {
 						return -1L;
 					}
-					return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | p;
+					return (((long) c) << 54) | (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | p;
 				}
 				return -1L;
 			}

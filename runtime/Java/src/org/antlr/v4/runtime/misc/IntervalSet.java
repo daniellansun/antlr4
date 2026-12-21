@@ -448,19 +448,22 @@ public class IntervalSet implements IntSet {
 	private boolean containsSlow(int el) {
 		final int[] fb = flatBounds;
 		if (fb != null) {
-			int lo = 0;
-			int hi = (fb.length >>> 1) - 1;
-			while (lo < hi) {
-				int mid = (lo + hi) >>> 1;
-				if (fb[(mid << 1) + 1] < el) {
-					lo = mid + 1;
+			int l = 0;
+			int r = (fb.length >>> 1) - 1;
+			while (l <= r) {
+				int m = (l + r) >>> 1;
+				int idx = m << 1;
+				if (fb[idx + 1] < el) {
+					l = m + 1;
+				}
+				else if (fb[idx] > el) {
+					r = m - 1;
 				}
 				else {
-					hi = mid;
+					return true;
 				}
 			}
-			int idx = lo << 1;
-			return idx < fb.length && el >= fb[idx] && el <= fb[idx + 1];
+			return false;
 		}
 		return containsIntervals(el);
 	}

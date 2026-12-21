@@ -299,11 +299,18 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		return syncCore(recognizer, recognizer._input);
 	}
 
+	/**
+	 * Out-of-line synchronization core sized above HotSpot C2's
+	 * {@code FreqInlineSize} ({@code > 325 B}) so {@link Parser#_syncLa},
+	 * {@link Parser#_syncPredict}, {@link Parser#_matchStar}, and direct
+	 * precedence switches stay below {@code InlineSmallCode} ({@code 2000 B}).
+	 */
 	private int syncCore(Parser recognizer, TokenStream tokens) throws RecognitionException {
 		int la = tokens.LA(1);
 		ATN atn = recognizer.getATN();
 		int state = recognizer.getState();
 		ATNStaticSummary summary = atn.getStaticSummary();
+		ATNState s;
 		if (summary != null) {
 			if (summary.stateAcceptsToken(state, la)) {
 				if (nextTokensContext != null) {
@@ -319,66 +326,59 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 				}
 				return la;
 			}
-			syncRecover(recognizer, atn.states.get(state));
-			return tokens.LA(1);
+			s = atn.states.get(state);
+		}
+		else {
+			s = atn.states.get(state);
+			IntervalSet nextTokens = atn.nextTokens(s);
+			if (nextTokens.contains(la)) {
+				if (nextTokensContext != null) {
+					nextTokensContext = null;
+					nextTokensState = ATNState.INVALID_STATE_NUMBER;
+				}
+				return la;
+			}
+			if (nextTokens.contains(Token.EPSILON)) {
+				if (nextTokensContext == null) {
+					nextTokensContext = recognizer.getContext();
+					nextTokensState = state;
+				}
+				return la;
+			}
 		}
 
-		ATNState s = atn.states.get(state);
-		IntervalSet nextTokens = atn.nextTokens(s);
-		if (nextTokens.contains(la)) {
-			if (nextTokensContext != null) {
-				nextTokensContext = null;
-				nextTokensState = ATNState.INVALID_STATE_NUMBER;
-			}
-			return la;
-		}
-		if (nextTokens.contains(Token.EPSILON)) {
-			if (nextTokensContext == null) {
-				nextTokensContext = recognizer.getContext();
-				nextTokensState = state;
-			}
-			return la;
-		}
-		syncRecover(recognizer, s);
-		return tokens.LA(1);
-	}
-
-	private void syncRecover(Parser recognizer, ATNState s) throws RecognitionException {
 		switch (s.getStateType()) {
 		case ATNState.BLOCK_START:
 		case ATNState.STAR_BLOCK_START:
 		case ATNState.PLUS_BLOCK_START:
 		case ATNState.STAR_LOOP_ENTRY:
-			// report error and recover if possible
-			if ( singleTokenDeletion(recognizer)!=null ) {
-				return;
+			if (singleTokenDeletion(recognizer) != null) {
+				return tokens.LA(1);
 			}
-
 			throw new InputMismatchException(recognizer);
 
 		case ATNState.PLUS_LOOP_BACK:
 		case ATNState.STAR_LOOP_BACK:
 			reportUnwantedToken(recognizer);
 			if (isBaseStrategy && recognizer.isDefaultExpectedTokens()) {
-				ATN atn = recognizer.getInterpreter().atn;
+				ATN interpAtn = recognizer.getInterpreter().atn;
 				int curState = recognizer.getState();
-				if (curState < 0 || curState >= atn.states.size() || atn.states.get(curState) == null) {
+				if (curState < 0 || curState >= interpAtn.states.size() || interpAtn.states.get(curState) == null) {
 					curState = s.stateNumber;
 				}
-				if (consumeUntilRecoveryBits(recognizer, recognizer._input, atn, recognizer._ctx, curState)) {
+				if (consumeUntilRecoveryBits(recognizer, tokens, interpAtn, recognizer._ctx, curState)) {
 					break;
 				}
 			}
 			IntervalSet expecting = recognizer.getExpectedTokens();
-			IntervalSet whatFollowsLoopIterationOrRule =
-				expecting.or(getErrorRecoverySet(recognizer));
+			IntervalSet whatFollowsLoopIterationOrRule = expecting.or(getErrorRecoverySet(recognizer));
 			consumeUntil(recognizer, whatFollowsLoopIterationOrRule);
 			break;
 
 		default:
-			// do nothing if we can't identify the exact kind of ATN state
 			break;
 		}
+		return tokens.LA(1);
 	}
 
 	/**

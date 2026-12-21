@@ -137,7 +137,12 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		}
 		else {
 			if (curChunkIdentityPacked) {
-				materializeIdentityDelta(curChunkIndex, off);
+				if (curChunkIndex == 0 && packedSize == off && TokenListSupport.allChunkZeroMaterialized(chunks, off)) {
+					TokenListSupport.resetPackedState(this, false);
+				}
+				else {
+					materializeIdentityDelta(curChunkIndex, off);
+				}
 			}
 			chunk = ensureTokenChunk(curChunkIndex);
 			curChunk = chunk;
@@ -658,6 +663,96 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	int scanPackedOnChannel(int j, int sz, int targetChannel) {
 		long hit = scanPackedInternal(j, sz, targetChannel, false);
 		return hit >= 0L ? (int) (hit >>> 32) : -1;
+	}
+
+	/**
+	 * Single-pass packed-mode scan and lazy materialization for
+	 * {@link TokenStreamCursor#advanceNonEOFBuffered}: locates the first slot
+	 * in {@code [j, sz)} matching {@code targetChannel} or {@link Token#EOF},
+	 * updates {@code cts.p} with the matched stream index, and returns the
+	 * cached or newly materialized {@link Token} (or {@code null} when none
+	 * exists in range), eliminating the double packed-page lookup of separate
+	 * {@link #scanPackedOnChannel} and {@link #getFast} calls on compact
+	 * identity chunks.
+	 *
+	 * @param cts owning {@link CommonTokenStream} receiving the matched index in {@code cts.p}
+	 * @param j inclusive start token index
+	 * @param sz exclusive end token index
+	 * @param targetChannel channel to match
+	 * @return matched {@link Token}, or {@code null} if no match exists in {@code [j, sz)}
+	 */
+	Token scanAndGetPackedOnChannel(CommonTokenStream cts, int j, int sz, int targetChannel) {
+		int c = j >>> CHUNK_SHIFT;
+		int off = j & CHUNK_MASK;
+		int[] bases = chunkPackedBase;
+		if (bases != null && c < bases.length) {
+			int base = bases[c];
+			if (base >= 0) {
+				byte[][] deltaDir = packedDeltaChunks;
+				if (deltaDir == null || c >= deltaDir.length || deltaDir[c] == null) {
+					int pIdx = base + off;
+					int pageIdx = pIdx >>> PACKED_SHIFT;
+					long[] pageA = packedMetaA[pageIdx];
+					if (packedMetaB[pageIdx] == null) {
+						Token[][] dir = chunks;
+						Token[] tokChunk = (dir != null && c < dir.length) ? dir[c] : null;
+						int baseIdx = c << CHUNK_SHIFT;
+						int chunkEnd = Math.min(sz - baseIdx, CHUNK_SIZE);
+						while (off < chunkEnd) {
+							Token existing = tokChunk != null ? tokChunk[off] : null;
+							if (existing != null) {
+								if (existing.getChannel() == targetChannel || existing.getType() == Token.EOF) {
+									cts.p = baseIdx | off;
+									return existing;
+								}
+							}
+							else {
+								int curPIdx = base + off;
+								int curPage = curPIdx >>> PACKED_SHIFT;
+								if (curPage != pageIdx) {
+									pageIdx = curPage;
+									pageA = packedMetaA[pageIdx];
+									if (packedMetaB[pageIdx] != null) {
+										break;
+									}
+								}
+								long mA = pageA[curPIdx & PACKED_MASK];
+								if (TokenListSupport.compactChannel(mA) == targetChannel
+										|| TokenListSupport.compactType(mA) == Token.EOF) {
+									int idx = baseIdx | off;
+									CommonToken ct = TokenListSupport.unpackCompactToken(packedSource, mA, idx);
+									if (tokChunk == null) {
+										tokChunk = ensureTokenChunk(c);
+										if (c == curChunkIndex && curChunk == EMPTY_CHUNK && !curChunkIdentityPacked) {
+											curChunk = tokChunk;
+										}
+									}
+									tokChunk[off] = ct;
+									cts.p = idx;
+									return ct;
+								}
+							}
+							off++;
+						}
+						if (off == chunkEnd) {
+							j = (c + 1) << CHUNK_SHIFT;
+							if (j >= sz) {
+								return null;
+							}
+						}
+						else {
+							j = baseIdx | off;
+						}
+					}
+				}
+			}
+		}
+		int found = scanPackedOnChannel(j, sz, targetChannel);
+		if (found >= 0) {
+			cts.p = found;
+			return getPackedFast(found);
+		}
+		return null;
 	}
 
 	/**

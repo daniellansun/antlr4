@@ -95,6 +95,9 @@ final class CodePointLexerRunner {
 				if (type != Lexer.SKIP && type != Lexer.MORE && recog._token == null) {
 					return NEEDS_EMIT;
 				}
+				if (type == Lexer.SKIP && recog._hitEOF && recog._token == null) {
+					return HIT_EOF;
+				}
 			}
 			return ttype;
 		}
@@ -137,6 +140,9 @@ final class CodePointLexerRunner {
 			}
 			if (type != Lexer.SKIP && type != Lexer.MORE && recog._token == null) {
 				return NEEDS_EMIT;
+			}
+			if (type == Lexer.SKIP && recog._hitEOF && recog._token == null) {
+				return HIT_EOF;
 			}
 		}
 		return ttype;

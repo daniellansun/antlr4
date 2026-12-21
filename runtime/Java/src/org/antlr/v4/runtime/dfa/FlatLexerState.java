@@ -133,14 +133,19 @@ final class FlatLexerState {
 			int rebuilds = missesAndRebuilds >>> REBUILD_SHIFT;
 			int shift = Math.min(rebuilds, MAX_REBUILD_BACKOFF_SHIFT);
 			int clampedStates = Math.min(curStates, FlatLexerTable.MAX_FLAT_STATES);
-			int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS, Math.min(clampedStates << 4, 2048));
+			int clampedTick = Math.min(Math.max(tick, 0), 4096);
+			int tickThreshold = clampedTick > 128
+				? Math.min(clampedTick << 5, 40960)
+				: (clampedTick << 3);
+			int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS,
+				Math.max(Math.min(clampedStates << 4, 20480), tickThreshold));
 			int threshold;
 			if (clearEpoch > 0) {
 				int clearShift = Math.min(clearEpoch, MAX_CLEAR_BACKOFF_SHIFT);
 				threshold = Math.min(Math.max(4096, baseThreshold << shift) << clearShift, MAX_POST_CLEAR_WARMUP_THRESHOLD);
 			}
 			else {
-				threshold = Math.min(baseThreshold << shift, MAX_WARMUP_THRESHOLD);
+				threshold = Math.min(baseThreshold << shift, 40960);
 			}
 			if (next < threshold) {
 				stableTokens = next;
