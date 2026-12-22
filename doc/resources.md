@@ -2,12 +2,12 @@
 
 ## Optimized Fork Documentation & Research
 
-* **[Three-Way Distribution Comparison (`me.sunlan` vs. `com.tunnelvisionlabs` vs. `org.antlr`)](antlr4-three-way-comparison.md)** — Horizontal packaging, bytecode, architecture, API migration, and 9-scenario JDK 8 benchmark comparison
-* **[Optimized Fork Technical Reference](optimized-fork.md)** — Complete engineering guide to this fork's runtime architecture, Java code-generation passes (`17` on `4.13.2.23`, `22` on `4.13.2.24-SNAPSHOT`), pure-Java primitive tables, and API contracts
-* **[Release Notes](release-notes/)** — Per-release vertical highlights, compatibility notes, and verified benchmarks (latest: [4.13.2.23](release-notes/4.13.2.23.md))
+* **[Three-Way Distribution Comparison (`me.sunlan:4.13.2.24` vs. `com.tunnelvisionlabs:4.9.0` vs. `org.antlr:4.13.2`)](antlr4-three-way-comparison.md)** — Horizontal packaging, bytecode, architecture, API migration, and 9-scenario JDK 8 benchmark comparison
+* **[Optimized Fork Technical Reference](optimized-fork.md)** — Complete engineering guide to this fork's runtime architecture, `22` opt-in Java code-generation passes, pure-Java primitive tables, and API contracts
+* **[Release Notes](release-notes/)** — Per-release vertical highlights, compatibility notes, and verified benchmarks (latest: [4.13.2.24](release-notes/4.13.2.24.md))
 * **[Optimization Plans & Architectural Blueprint](opt-plans/)** — Unified comparative optimization roadmap, Phase 0 / Phase 1 plans, and post-OOPSLA-2014 ALL(\*) blueprint
 * **[Archived ALL(\*) Research Papers](papers/)** — Eight academic papers grounding the fork's algorithms and soundness guarantees (*ALL(\*)* OOPSLA 2014, *CoStar* PLDI 2021, *CoStar++* NFM 2023, Lasser PhD Dissertation 2022, *MSLL* arXiv:2609.19063, *flap* PLDI 2023, *Empirical Comparison of General Context-Free Parsers* arXiv:2606.08465, and *PEG Error Recovery* ACM SAC 2018)
-* **[Performance Verification Reports](perf-reports/)** (development line: [`4.13.2.24-SNAPSHOT` Wave 6 vs. `4.13.2.23` (JDK 8/17/25)](perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md); deep-nesting closure: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](perf-reports/performance-verification-report-vs-58ebfea-20261215.md)) & **[Structural Code Reviews](code-reviews/)**
+* **[Performance Verification Reports](perf-reports/)** (latest vertical cross-JDK report: [`4.13.2.24` Wave 6 vs. `4.13.2.23` (JDK 8/17/25)](perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md); deep-nesting closure: [GROOVY-12898 vs. `58ebfea` (2026-12-15)](perf-reports/performance-verification-report-vs-58ebfea-20261215.md)) & **[Structural Code Reviews](code-reviews/)**
 * **Repositories & Artifacts:** [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch), [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4), [Upstream ANTLR 4](https://github.com/antlr/antlr4), and [Community Grammar Collection (`antlr/grammars-v4`)](https://github.com/antlr/grammars-v4)
 
 ---
@@ -36,7 +36,7 @@
 ## Community & Reference Links
 
 * [Official ANTLR Website](https://www.antlr.org/)
-* [Fork Runtime Javadoc (`me.sunlan:antlr4-runtime` on javadoc.io)](https://javadoc.io/doc/me.sunlan/antlr4-runtime) & [Reference Upstream (`org.antlr`) Java API Documentation](https://www.antlr.org/api/Java/index.html) *(note: upstream API signatures differ from `me.sunlan` on `ANTLRErrorListener`, `Parser.getInputStream()`, `CharStreams.fromFile`, and covariant context getters; see [Migration Friction Matrix](antlr4-three-way-comparison.md#52-migration-friction-matrix))*
+* [Fork Runtime Javadoc (`me.sunlan:antlr4-runtime` on javadoc.io)](https://javadoc.io/doc/me.sunlan/antlr4-runtime) & [Reference Upstream (`org.antlr`) Java API Documentation](https://www.antlr.org/api/Java/index.html) *(note: `me.sunlan:4.13.2.24` bridges most mechanical APIs like `CharStreams.fromPath` and `Parser.getTokenStream()`, but structural `tunnelvisionlabs`-lineage signatures remain on `ANTLRErrorListener<Symbol>` / parser-only `BaseErrorListener`, covariant `List<? extends T>` context getters, non-generic `TokenFactory`, and 2-arg simulator constructors; see [Migration Friction Matrix](antlr4-three-way-comparison.md#52-migration-friction-matrix))*
 * [Stack Overflow `antlr4` tag](https://stackoverflow.com/questions/tagged/antlr4)
 * Historical upstream articles *(note: Maven/Gradle coordinates and Java API snippets below target early `org.antlr` releases; see [Java Target, Maven, and Gradle Guide](java-target.md) for current `me.sunlan` setup)*:
   * [A Tale of Two Grammars](https://dexvis.wordpress.com/2012/11/22/a-tale-of-two-grammars/)

@@ -2,9 +2,9 @@
 
 This repository (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, **Java 8+**) develops, tests, and publishes the optimized **Java** runtime (`runtime/Java`, `runtime/JavaAnnotations`) and `JavaTarget` code generator.
 
-* **[Java (bundled in this repository)](java-target.md)** — `me.sunlan:antlr4-runtime`, `me.sunlan:antlr4-annotations`, `me.sunlan:antlr4`, and `me.sunlan:antlr4-maven-plugin` (`4.13.2.23`)
+* **[Java (bundled in this repository)](java-target.md)** — `me.sunlan:antlr4-runtime`, `me.sunlan:antlr4-annotations`, `me.sunlan:antlr4`, and `me.sunlan:antlr4-maven-plugin` (`4.13.2.24`)
 
-> **Horizontal target-scope comparison:** Unlike `org.antlr:4.13.2`, which bundles **10** built-in code-generation targets (`Java`, `CSharp`, `Cpp`, `Dart`, `Go`, `JavaScript`, `PHP`, `Python3`, `Swift`, and `TypeScript`), both `me.sunlan:4.13.2.23` and `com.tunnelvisionlabs:4.9.0` bundle only `JavaTarget` and rely on pluggable external target artifacts for other languages. If you require multi-language code generation from one `.g4` grammar out of the box, choose `org.antlr:4.13.2`; see [Three-Way Distribution Comparison](antlr4-three-way-comparison.md).
+> **Horizontal target-scope comparison:** Unlike `org.antlr:4.13.2`, which bundles **10** built-in code-generation targets (`Java`, `CSharp`, `Cpp`, `Dart`, `Go`, `JavaScript`, `PHP`, `Python3`, `Swift`, and `TypeScript`), both `me.sunlan:4.13.2.24` and `com.tunnelvisionlabs:4.9.0` bundle only `JavaTarget` and rely on pluggable external target artifacts for other languages. If you require multi-language code generation from one `.g4` grammar out of the box, choose `org.antlr:4.13.2`; see [Three-Way Distribution Comparison](antlr4-three-way-comparison.md).
 
 ## Separate Optimized Target Repositories
 
@@ -15,4 +15,4 @@ Historically, the Tunnel Vision Laboratories optimized fork developed non-Java r
 
 ## Pluggable Third-Party Targets
 
-`org.antlr.v4.codegen.CodeGenerator` retains full support for loading external targets via the JPMS-safe `org.antlr.v4.codegen.TargetProvider` SPI (`ServiceLoader`, `@since 4.13.2.24`) as well as legacy reflective lookup of `org.antlr.v4.codegen.target.<Language>Target` on the classpath. All fork-specific Java code-generation capability flags on `Target` (`supports*`: **17** on tag `4.13.2.23`, **22** on `4.13.2.24-SNAPSHOT`) default to `false` and are enabled exclusively in `JavaTarget`, ensuring pluggable non-Java targets remain completely unaffected unless they explicitly opt in. See [Creating an ANTLR Language Target](creating-a-language-target.md) and [Optimized Fork Technical Reference](optimized-fork.md#api-compatibility-and-subclass-contracts).
+`org.antlr.v4.codegen.CodeGenerator` retains full support for loading external targets via the JPMS-safe `org.antlr.v4.codegen.TargetProvider` SPI (`ServiceLoader`, `@since 4.13.2.24`) as well as legacy reflective lookup of `org.antlr.v4.codegen.target.<Language>Target` on the classpath. All **22** fork-specific Java code-generation capability flags on `Target` (`supports*`) default to `false` and are enabled exclusively in `JavaTarget`, ensuring pluggable non-Java targets remain completely unaffected unless they explicitly opt in. See [Creating an ANTLR Language Target](creating-a-language-target.md) and [Optimized Fork Technical Reference](optimized-fork.md#api-compatibility-and-subclass-contracts).
