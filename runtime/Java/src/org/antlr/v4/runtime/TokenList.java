@@ -47,7 +47,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	static final int CHUNK_SHIFT = 8;
 	static final int CHUNK_SIZE = 1 << CHUNK_SHIFT; // 256
 	static final int CHUNK_MASK = CHUNK_SIZE - 1;
-	private static final int INITIAL_CHUNK_DIR = 4;
+	static final int INITIAL_CHUNK_DIR = 4;
 
 	static final int PACKED_SHIFT = 8;
 	static final int PACKED_SIZE = 1 << PACKED_SHIFT; // 256
@@ -104,7 +104,10 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	/**
 	 * Monomorphic append fast path shared by both object mode and packed mode
 	 * whenever {@code curChunk} is ready and not full (255/256 tokens): zero
-	 * {@code packedMode} branch and zero packed-metadata writes.
+	 * {@code packedMode} branch and zero packed-metadata writes. Delegates
+	 * 1/256 chunk boundary transitions and packed-identity demotion to
+	 * {@link TokenListSupport#appendFastCold(TokenList, Token)}
+	 * ({@code > 325 B FreqInlineSize}) so frontier loops stay compact in L1i.
 	 *
 	 * @param t token to append
 	 */
@@ -118,47 +121,11 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			modCount++;
 			return;
 		}
-		appendFastSlow(t);
+		TokenListSupport.appendFastCold(this, t);
 	}
 
-	private void appendFastSlow(Token t) {
+	void bumpModCount() {
 		modCount++;
-		int off = curOffset;
-		Token[] chunk;
-		if (off == CHUNK_SIZE) {
-			int nextIdx = (size == 0) ? 0 : curChunkIndex + 1;
-			curChunkIndex = nextIdx;
-			curDeltaChunk = null;
-			curChunkPackedBase = NO_PACKED_CHUNK;
-			curChunkIdentityPacked = false;
-			chunk = ensureTokenChunk(nextIdx);
-			curChunk = chunk;
-			off = 0;
-		}
-		else {
-			if (curChunkIdentityPacked) {
-				if (curChunkIndex == 0 && packedSize == off && TokenListSupport.allChunkZeroMaterialized(chunks, off)) {
-					TokenListSupport.resetPackedState(this, false);
-				}
-				else {
-					materializeIdentityDelta(curChunkIndex, off);
-				}
-			}
-			chunk = ensureTokenChunk(curChunkIndex);
-			curChunk = chunk;
-		}
-		chunk[off] = t;
-		curOffset = off + 1;
-		size++;
-	}
-
-	private void materializeIdentityDelta(int chunkIdx, int packedCount) {
-		byte[] delta = allocateDeltaChunk(chunkIdx);
-		for (int i = 0; i < packedCount; i++) {
-			delta[i] = (byte) i;
-		}
-		curDeltaChunk = delta;
-		curChunkIdentityPacked = false;
 	}
 
 	/**
@@ -662,7 +629,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	/**
 	 * Single-pass packed-mode scan and lazy materialization for
-	 * {@link TokenStreamCursor#advanceNonEOF}: locates the first slot
+	 * {@link CommonTokenStreamCursor#advanceNonEOF}: locates the first slot
 	 * in {@code [j, sz)} matching {@code targetChannel} or {@link Token#EOF},
 	 * updates {@code cts.p} with the matched stream index, and returns the
 	 * cached or newly materialized {@link Token} (or {@code null} when none

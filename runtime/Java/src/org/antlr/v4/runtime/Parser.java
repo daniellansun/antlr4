@@ -1316,9 +1316,14 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * Consume {@code current}, which must be the current {@code LT(1)} symbol.
 	 * Single unified consumption path shared by {@link #match}, generated
 	 * matchers, and {@link #consume()}. Uses identity-guarded
-	 * {@link CommonTokenStream#consumeNonEOF(Token)} and lazy parse-tree leaf
-	 * storage ({@link SmallChildList}) when {@link #createTerminalNode}
-	 * is unoverridden and no listeners or recovery hooks are active.
+	 * {@link CommonTokenStream#consumeNonEOF(Token)} and inline lazy parse-tree
+	 * leaf storage ({@link ParserRuleContext#addRawTokenChild(Token)}, whose
+	 * {@code 3->4}/tail path is out-of-line in {@link SmallChildListOps}) when
+	 * {@link #createTerminalNode} is unoverridden and no listeners or recovery
+	 * hooks are active.
+	 *
+	 * @param current the current {@code LT(1)} token to consume
+	 * @return {@code current}
 	 */
 	protected Token consume(@NotNull Token current) {
 		if (current.getType() != EOF) {
@@ -1327,25 +1332,13 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 			else _input.consume();
 			lastConsumed = current;
 		}
-		if (_buildParseTrees) {
-			if (!errorRecoveryMode && _parseListeners == null && _errHandler == fastRawLeafHandler) {
-				_ctx.addRawTokenChild(current);
-			}
-			else {
-				consumeSlow(current);
-			}
+		if (_buildParseTrees && !errorRecoveryMode && _parseListeners == null && _errHandler == fastRawLeafHandler) {
+			_ctx.addRawTokenChild(current);
 		}
-		else if (_parseListeners != null) {
-			consumeSlow(current);
+		else if (_buildParseTrees || _parseListeners != null) {
+			ParserDiagnostics.consumeBuildTreeSlow(this, current, _parseListeners);
 		}
 		return current;
-	}
-
-	private void consumeSlow(@NotNull Token current) {
-		List<ParseTreeListener> listeners = _parseListeners;
-		if (_buildParseTrees || listeners != null) {
-			ParserDiagnostics.consumeBuildTreeSlow(this, current, listeners);
-		}
 	}
 
 	/** How to create a token leaf node associated with a parent.

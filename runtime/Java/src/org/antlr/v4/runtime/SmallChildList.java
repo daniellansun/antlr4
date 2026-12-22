@@ -64,7 +64,6 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	static final int SIZE_MASK = 0x00FFFFFF;
 	private static final int MOD_INC = 1 << 24;
 	static final int MOD_AND_SIZE_INC = MOD_INC + 1;
-	private static final int MAX_TAIL_ARRAY_SIZE = SIZE_MASK - 2;
 
 	/**
 	 * Lower 24 bits: list size ({@code 0..SIZE_MASK}); upper 8 bits:
@@ -305,7 +304,8 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	/**
 	 * Hot append path handling {@code 1->2} and {@code 2->3} inline with zero
 	 * allocations and zero array checkcasts, outlining {@code 0->1},
-	 * {@code 3->4} tail allocation, and {@code 4+} stores to {@link #addFastTail}.
+	 * {@code 3->4} tail allocation, and {@code 4+} stores to
+	 * {@link SmallChildListOps#addTailOrInsert} ({@code > 325 B FreqInlineSize}).
 	 *
 	 * @param e child element (or raw {@link Token}) to append
 	 */
@@ -322,66 +322,7 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 			sizeAndMod = sm + MOD_AND_SIZE_INC;
 			return;
 		}
-		addFastTail(e, sm, s);
-	}
-
-	private void addFastTail(Object e, int sm, int s) {
-		if (s >= 4) {
-			Object[] arr = (Object[]) thirdOrTail;
-			int idx = s - 2;
-			if (idx < arr.length) {
-				arr[idx] = e;
-				sizeAndMod = sm + MOD_AND_SIZE_INC;
-				return;
-			}
-			growAndAdd(e, sm, s);
-			return;
-		}
-		if (s == 3) {
-			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
-			arr[0] = thirdOrTail;
-			arr[1] = e;
-			thirdOrTail = arr;
-			sizeAndMod = sm + MOD_AND_SIZE_INC;
-			return;
-		}
-		first = e;
-		sizeAndMod = sm + MOD_AND_SIZE_INC;
-	}
-
-	private void growAndAdd(Object e, int sm, int s) {
-		if (s >= SIZE_MASK) {
-			throw new OutOfMemoryError();
-		}
-		Object[] arr = (Object[]) thirdOrTail;
-		int idx = s - 2;
-		Object[] grown = new Object[nextTailCapacity(arr.length, idx + 1)];
-		System.arraycopy(arr, 0, grown, 0, arr.length);
-		grown[idx] = e;
-		thirdOrTail = grown;
-		sizeAndMod = sm + MOD_AND_SIZE_INC;
-	}
-
-	private Object[] ensureTailCapacity(int minTailCap) {
-		Object[] arr = (Object[]) thirdOrTail;
-		if (minTailCap > arr.length) {
-			Object[] grown = new Object[nextTailCapacity(arr.length, minTailCap)];
-			System.arraycopy(arr, 0, grown, 0, arr.length);
-			arr = grown;
-			thirdOrTail = arr;
-		}
-		return arr;
-	}
-
-	private static int nextTailCapacity(int oldCap, int minCap) {
-		if (minCap < 0 || minCap > MAX_TAIL_ARRAY_SIZE) {
-			throw new OutOfMemoryError();
-		}
-		int newCap = oldCap < 16 ? (oldCap << 1) : (oldCap + (oldCap >> 1));
-		if (newCap < minCap) {
-			newCap = minCap;
-		}
-		return Math.min(newCap, MAX_TAIL_ARRAY_SIZE);
+		SmallChildListOps.addTailOrInsert(this, e, sm, s, s);
 	}
 
 	/**
@@ -561,61 +502,7 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 			addFast(element);
 			return;
 		}
-		if (s >= SIZE_MASK) {
-			throw new OutOfMemoryError();
-		}
-		if (s == 1) {
-			second = first;
-			first = element;
-		}
-		else if (s == 2) {
-			thirdOrTail = second;
-			if (index == 0) {
-				second = first;
-				first = element;
-			}
-			else {
-				second = element;
-			}
-		}
-		else if (s == 3) {
-			Object[] arr = new Object[INITIAL_TAIL_CAPACITY];
-			arr[1] = thirdOrTail;
-			if (index == 0) {
-				arr[0] = second;
-				second = first;
-				first = element;
-			}
-			else if (index == 1) {
-				arr[0] = second;
-				second = element;
-			}
-			else {
-				arr[0] = element;
-			}
-			thirdOrTail = arr;
-		}
-		else {
-			Object[] arr = ensureTailCapacity(s - 1);
-			int tailLen = s - 2;
-			if (index == 0) {
-				System.arraycopy(arr, 0, arr, 1, tailLen);
-				arr[0] = second;
-				second = first;
-				first = element;
-			}
-			else if (index == 1) {
-				System.arraycopy(arr, 0, arr, 1, tailLen);
-				arr[0] = second;
-				second = element;
-			}
-			else {
-				int tIdx = index - 2;
-				System.arraycopy(arr, tIdx, arr, tIdx + 1, tailLen - tIdx);
-				arr[tIdx] = element;
-			}
-		}
-		sizeAndMod = sm + MOD_AND_SIZE_INC;
+		SmallChildListOps.addTailOrInsert(this, element, sm, s, index);
 	}
 
 	@Override

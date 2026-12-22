@@ -82,7 +82,8 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 	@Override
 	public int adaptivePredict(TokenStream input, int decision, ParserRuleContext outerContext) {
 		if (getClass() == ProfilingATNSimulator.class
-			&& (always_try_local_context & ((debug | dfa_debug | force_global_context | optimize_ll1) ^ true))
+			&& always_try_local_context
+			&& !debug && !dfa_debug && !force_global_context && !optimize_ll1
 			&& predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION
 			&& input != null && input.getClass() == CommonTokenStream.class
 			&& decision >= 0 && decision < decisions.length) {
@@ -126,7 +127,9 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 								info.invocations++;
 								info.SLL_DFATransitions++;
 								info.SLL_TotalLook++;
-								info.SLL_MinLook = 1L;
+								if (info.SLL_MinLook != 1L) {
+									info.SLL_MinLook = 1L;
+								}
 								if (info.SLL_MaxLook < 1L) {
 									recordSllMaxLook(info, decision, alt, cts, idx, idx, 1);
 								}
@@ -244,8 +247,9 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 				info.SLL_DFATransitions += steps;
 				info.SLL_TotalLook += sllK;
 				long curMin = info.SLL_MinLook;
-				long effMin = curMin | (((curMin - 1L) >> 63) & Long.MAX_VALUE);
-				info.SLL_MinLook = Math.min(effMin, (long) sllK);
+				if (curMin == 0L || sllK < curMin) {
+					info.SLL_MinLook = sllK;
+				}
 				if (sllK > info.SLL_MaxLook) {
 					recordSllMaxLook(info, decision, alt, cts, startIndex, bufIdx, sllK);
 				}

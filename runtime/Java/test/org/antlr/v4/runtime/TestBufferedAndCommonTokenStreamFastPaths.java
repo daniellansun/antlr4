@@ -1328,18 +1328,18 @@ public class TestBufferedAndCommonTokenStreamFastPaths {
 		}
 		catch (IllegalStateException expected) {}
 
-		assertNull(TokenStreamCursor.ltCommonSlow(cts, 0));
+		assertNull(CommonTokenStreamCursor.ltCommonSlow(cts, 0));
 		cts.seek(0);
-		assertEquals(Token.EOF, TokenStreamCursor.ltCommonSlow(cts, 10).getType());
+		assertEquals(Token.EOF, CommonTokenStreamCursor.ltCommonSlow(cts, 10).getType());
 
 		CommonTokenStream ctsSub = new CommonTokenStream(new ListTokenSource(java.util.Arrays.<Token>asList(
 			new CommonToken(1, "a"), new CommonToken(Token.EOF, "<EOF>")))) {
 		};
 		assertEquals(Token.EOF, ctsSub.LT(5).getType());
-		assertEquals(1, TokenStreamCursor.ltCommonSlow(ctsSub, 1).getType());
-		assertEquals(Token.EOF, TokenStreamCursor.ltCommonSlow(ctsSub, 10).getType());
+		assertEquals(1, CommonTokenStreamCursor.ltCommonSlow(ctsSub, 1).getType());
+		assertEquals(Token.EOF, CommonTokenStreamCursor.ltCommonSlow(ctsSub, 10).getType());
 		ctsSub.consume();
-		assertEquals(1, TokenStreamCursor.ltCommonSlow(ctsSub, -1).getType());
+		assertEquals(1, CommonTokenStreamCursor.ltCommonSlow(ctsSub, -1).getType());
 		try {
 			ctsSub.consume();
 			fail("Expected IllegalStateException on CommonTokenStream subclass at EOF");

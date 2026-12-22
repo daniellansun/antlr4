@@ -42,7 +42,7 @@ import static org.junit.Assert.assertTrue;
 /**
  * Targeted unit tests covering Wave 4 runtime hot paths:
  * {@link TokenList#scanAndGetPackedOnChannel}, zero-delta streaming
- * {@code packedMode} demotion in {@link TokenList#appendFastSlow},
+ * {@code packedMode} demotion in {@link TokenListSupport#appendFastCold},
  * trailing-{@code SKIP} {@code HIT_EOF} handling in {@link CodePointLexerRunner},
  * consolidated {@link CodePointTokenBatcher#nextOnChannelFrontier}, and
  * early-exit binary search in {@link IntervalSet#contains}.

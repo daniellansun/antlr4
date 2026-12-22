@@ -867,9 +867,9 @@ public class TestChunk5LexerAndPackedLookahead {
 		assertEquals(T_ID, (int) farPacked);
 		// Also exercise packSlotIfValid with materialized valid & invalid token
 		farCts.fastTokens.getFast(1); // materialize slot 1
-		assertTrue(TokenStreamCursor.packSlotIfValid(farCts.fastTokens, 1) >= 0L);
+		assertTrue(CommonTokenStreamCursor.packSlotIfValid(farCts.fastTokens, 1) >= 0L);
 		farCts.fastTokens.set(1, customOnChannel);
-		assertEquals(-1L, TokenStreamCursor.packSlotIfValid(farCts.fastTokens, 1));
+		assertEquals(-1L, CommonTokenStreamCursor.packSlotIfValid(farCts.fastTokens, 1));
 		// Also packed scan returning -2L directly inside nextOnChannelIndexAndType
 		assertEquals(-1L, farCts.nextOnChannelIndexAndType(0));
 

@@ -542,7 +542,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	public final void setPredictionMode(@NotNull PredictionMode predictionMode) {
 		this.predictionMode = predictionMode;
 		this.sllAllowConflictMask = (byte) (predictionMode == PredictionMode.SLL ? -1 : 0);
-		this.directPrecBaseEligible = isBaseSimulator & (predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		this.directPrecBaseEligible = isBaseSimulator && (predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION);
 	}
 
 	@NotNull

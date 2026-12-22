@@ -151,7 +151,7 @@ final class DfaStatsCollector {
 		AbstractEdgeMap<DFAState> edgeMap = s.edges;
 		bytes += estimateEdgeMapBytes(edgeMap);
 		DFAState[] fast = s.fastEdges;
-		if (fast != DFAState.EMPTY_FAST_EDGES && !isAliasedFastTable(edgeMap, fast)) {
+		if (fast != null && !isAliasedFastTable(edgeMap, fast)) {
 			bytes += arrayRefBytes(fast.length);
 		}
 		bytes += estimateEdgeMapBytes(s.contextEdges);

@@ -251,7 +251,7 @@ final class DFAStateEdgeSupport {
 
 	static boolean isNonAsciiEdgeCacheConsistent(@NotNull AbstractEdgeMap<DFAState> cur,
 												 @Nullable DFAState[] directValues,
-												 @NotNull DFAState[] fastEdges,
+												 @Nullable DFAState[] fastEdges,
 												 int symbol,
 												 @NotNull DFAState target)
 	{
@@ -265,7 +265,7 @@ final class DFAStateEdgeSupport {
 			|| (cur.getClass() == HashEdgeMap.class && cur.minIndex == 0
 				&& ((HashEdgeMap<?>) cur).isDirectIndex())) {
 			int idx = symbol + 1;
-			return idx >= 0 && idx < fastEdges.length && fastEdges[idx] == target;
+			return fastEdges != null && idx >= 0 && idx < fastEdges.length && fastEdges[idx] == target;
 		}
 		return true;
 	}
@@ -295,15 +295,14 @@ final class DFAStateEdgeSupport {
 	static void setNonAsciiTargetLocked(@NotNull DFAState state,
 										@NotNull AbstractEdgeMap<DFAState> cur,
 										int symbol,
-										@Nullable DFAState target,
-										@NotNull DFAState[] emptyFastSentinel)
+										@Nullable DFAState target)
 	{
 		if (target != null && cur.get(symbol) == target
 				&& isNonAsciiEdgeCacheConsistent(cur, state.directValues, state.fastEdges, symbol, target)) {
 			return;
 		}
 		AbstractEdgeMap<DFAState> next = putNonAsciiEdge(cur, symbol, target);
-		DFAState[] nextFast = computeNextFastEdges(next, state.fastEdges, emptyFastSentinel, symbol, target);
+		DFAState[] nextFast = computeNextFastEdges(next, state.fastEdges, symbol, target);
 		if (state.fastEdges != nextFast) {
 			state.fastEdges = nextFast;
 		}
@@ -316,10 +315,9 @@ final class DFAStateEdgeSupport {
 		}
 	}
 
-	@NotNull
+	@Nullable
 	static DFAState[] computeNextFastEdges(@NotNull AbstractEdgeMap<DFAState> next,
-										   @NotNull DFAState[] prevFastEdges,
-										   @NotNull DFAState[] emptyFastSentinel,
+										   @Nullable DFAState[] prevFastEdges,
 										   int symbol,
 										   @Nullable DFAState target)
 	{
@@ -339,17 +337,17 @@ final class DFAStateEdgeSupport {
 			System.arraycopy(direct, 0, shifted, 1, direct.length);
 			return shifted;
 		}
-		return prevFastEdges.length != 0 ? emptyFastSentinel : prevFastEdges;
+		return null;
 	}
 
 	@NotNull
 	private static DFAState[] updateShiftedFastEdges(@NotNull DFAState[] src,
-													 @NotNull DFAState[] prev,
+													 @Nullable DFAState[] prev,
 													 int symbol,
 													 @Nullable DFAState target)
 	{
 		int targetLen = src.length + 1;
-		if (prev.length != targetLen) {
+		if (prev == null || prev.length != targetLen) {
 			DFAState[] snapshot = new DFAState[targetLen];
 			System.arraycopy(src, 0, snapshot, 1, src.length);
 			return snapshot;
@@ -390,6 +388,29 @@ final class DFAStateEdgeSupport {
 		long[] copy = bits == null ? new long[newLen] : Arrays.copyOf(bits, newLen);
 		copy[word] |= mask;
 		return copy;
+	}
+
+	static void unsealAsciiSnapshotLocked(@NotNull DFAState state) {
+		synchronized (state) {
+			DFAState.AsciiSelfLoopSnapshot cur = state.asciiSelfSnapshot;
+			DFAState.AsciiSelfLoopSnapshot next = unsealSnapshot(cur);
+			if (next != cur) {
+				state.asciiSelfSnapshot = next;
+			}
+		}
+	}
+
+	static void initStaticAsciiSelfLoopLocked(@NotNull DFAState state, long lo, long hi, boolean sealed) {
+		if (isNoOpStaticAsciiSelfLoop(state, state.asciiSelfSnapshot, lo, hi, sealed)) {
+			return;
+		}
+		synchronized (state) {
+			DFAState.AsciiSelfLoopSnapshot cur = state.asciiSelfSnapshot;
+			DFAState.AsciiSelfLoopSnapshot next = initStaticAsciiSelfLoop(state, cur, lo, hi, sealed);
+			if (next != cur) {
+				state.asciiSelfSnapshot = next;
+			}
+		}
 	}
 
 	@NotNull

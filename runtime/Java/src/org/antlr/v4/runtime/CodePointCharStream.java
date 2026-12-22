@@ -119,29 +119,31 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 
 	private static CodePointCharStream fromStringCompact(String s, String sourceName) {
 		final int len = s.length();
-		return s.codePointCount(0, len) == len
-			? new CodePointStringCharStream(len, sourceName, s)
-			: fromStringNonAscii(s, sourceName, len);
+		if (s.codePointCount(0, len) == len) {
+			return new CodePointStringCharStream(len, sourceName, s);
+		}
+		return fromStringNonAscii(s, sourceName, len);
 	}
 
 	/**
-	 * JDK 8 BMP-string scan reading {@link String#length()} locally and using
-	 * forward 8-char affine striding ({@code 0} up to {@code len & ~7}) for
-	 * monotonic hardware prefetching while checking both high-surrogate prefix
-	 * bits ({@code (or & 0xD800) == 0xD800}) to skip secondary scans on BMP
-	 * non-ASCII inputs.
+	 * JDK 8 BMP-string scan reading {@link String#length()} locally and using a
+	 * reverse 8-char countdown with two independent bitwise-OR accumulators
+	 * ({@code i >= 7; i -= 8}) so OpenJDK 8 C2 hoists bounds checks with a
+	 * constant loop bound while breaking loop-carried latency, and checks both
+	 * high-surrogate prefix bits ({@code (or & 0xD800) == 0xD800}) to skip
+	 * secondary scans on BMP non-ASCII inputs.
 	 */
 	static CodePointCharStream fromStringJdk8Scan(String s, String sourceName) {
 		final int len = s.length();
-		int or = 0;
-		int i = 0;
-		final int limit = len & ~7;
-		for (; i < limit; i += 8) {
-			int a = (s.charAt(i) | s.charAt(i + 1)) | (s.charAt(i + 2) | s.charAt(i + 3));
-			int b = (s.charAt(i + 4) | s.charAt(i + 5)) | (s.charAt(i + 6) | s.charAt(i + 7));
-			or |= a | b;
+		int o0 = 0;
+		int o1 = 0;
+		int i = len - 1;
+		for (; i >= 7; i -= 8) {
+			o0 |= (s.charAt(i) | s.charAt(i - 1)) | (s.charAt(i - 2) | s.charAt(i - 3));
+			o1 |= (s.charAt(i - 4) | s.charAt(i - 5)) | (s.charAt(i - 6) | s.charAt(i - 7));
 		}
-		for (; i < len; i++) {
+		int or = o0 | o1;
+		for (; i >= 0; i--) {
 			or |= s.charAt(i);
 		}
 		if ((or & 0xD800) == 0xD800) {
@@ -333,6 +335,67 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 */
 	abstract int scanAsciiSelfLoop(int pos, int limit, long lo, long hi);
 
+	static long packLeadingMaskResult(int c, int p, int lineDelta, int lineStartPos) {
+		int indent = lineDelta == 0 ? 0 : (p - lineStartPos);
+		if (((p >>> 28) | ((lineDelta | indent) >>> 14)) == 0) {
+			return (((long) c) << 56) | (((long) indent) << 42) | (((long) lineDelta) << 28) | p;
+		}
+		return -1L;
+	}
+
+	/**
+	 * Scans a leading run of low-ASCII ({@code 0..63}) characters matching
+	 * {@code maskLo} starting at {@code pos}, fusing {@code \r\n} pairs in a
+	 * single step whenever {@code '\n'} is also in {@code maskLo}.
+	 *
+	 * <p>Returns packed
+	 * {@code (nextChar << 56) | (indent << 42) | (lineDelta << 28) | nextPos}
+	 * ({@code >= 0L}, where {@code indent = nextPos - lineStartPos} is valid
+	 * whenever {@code lineDelta > 0}) when terminated by an ASCII character
+	 * {@code < 128} satisfying {@code nextChar != '\r' || crFree} within
+	 * packed bounds, or {@code -1L} to fall back to the general DFA loop.</p>
+	 *
+	 * @param pos starting code-point index (caller verified {@code codePointAt(pos)} matches {@code maskLo})
+	 * @param maskLo low-ASCII ({@code 0..63}) bitmask of skippable characters
+	 * @param crFree {@code true} if terminating {@code '\r'} does not compete with the skip rule
+	 * @return packed {@code (nextChar, indent, lineDelta, nextPos)} ({@code >= 0L}), or {@code -1L}
+	 */
+	long scanLeadingMask(int pos, long maskLo, boolean crFree) {
+		final int limit = this.size;
+		int p = pos;
+		int c = codePointAt(p);
+		int lineDelta = 0;
+		int lineStartPos = 0;
+		while (true) {
+			p++;
+			if (c <= '\r') {
+				if (c == '\n') {
+					lineDelta++;
+					lineStartPos = p;
+				}
+				else if (c == '\r') {
+					boolean crlf = p < limit && codePointAt(p) == '\n';
+					if (!crlf || ((maskLo >>> '\n') & 1L) != 0L) {
+						if (crlf) {
+							p++;
+						}
+						lineDelta++;
+						lineStartPos = p;
+					}
+				}
+			}
+			if (p >= limit) {
+				return -1L;
+			}
+			c = codePointAt(p);
+			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+				return (c < 128 && (c != '\r' || crFree))
+					? packLeadingMaskResult(c, p, lineDelta, lineStartPos)
+					: -1L;
+			}
+		}
+	}
+
 	final int laSlow(int i) {
 		if (i < 0) {
 			long offset = (long) position + i;
@@ -399,6 +462,44 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 				pos++;
 			}
 			return pos;
+		}
+
+		@Override
+		long scanLeadingMask(int pos, long maskLo, boolean crFree) {
+			final String s = this.str;
+			final int limit = this.size;
+			int p = pos;
+			int c = s.charAt(p);
+			int lineDelta = 0;
+			int lineStartPos = 0;
+			while (true) {
+				p++;
+				if (c <= '\r') {
+					if (c == '\n') {
+						lineDelta++;
+						lineStartPos = p;
+					}
+					else if (c == '\r') {
+						boolean crlf = p < limit && s.charAt(p) == '\n';
+						if (!crlf || ((maskLo >>> '\n') & 1L) != 0L) {
+							if (crlf) {
+								p++;
+							}
+							lineDelta++;
+							lineStartPos = p;
+						}
+					}
+				}
+				if (p >= limit) {
+					return -1L;
+				}
+				c = s.charAt(p);
+				if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+					return (c < 128 && (c != '\r' || crFree))
+						? packLeadingMaskResult(c, p, lineDelta, lineStartPos)
+						: -1L;
+				}
+			}
 		}
 
 		@Override
@@ -496,6 +597,44 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 				pos++;
 			}
 			return pos;
+		}
+
+		@Override
+		long scanLeadingMask(int pos, long maskLo, boolean crFree) {
+			final byte[] arr = this.byteArray;
+			final int limit = this.size;
+			int p = pos;
+			int c = arr[p] & 0xFF;
+			int lineDelta = 0;
+			int lineStartPos = 0;
+			while (true) {
+				p++;
+				if (c <= '\r') {
+					if (c == '\n') {
+						lineDelta++;
+						lineStartPos = p;
+					}
+					else if (c == '\r') {
+						boolean crlf = p < limit && arr[p] == '\n';
+						if (!crlf || ((maskLo >>> '\n') & 1L) != 0L) {
+							if (crlf) {
+								p++;
+							}
+							lineDelta++;
+							lineStartPos = p;
+						}
+					}
+				}
+				if (p >= limit) {
+					return -1L;
+				}
+				c = arr[p] & 0xFF;
+				if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+					return (c < 128 && (c != '\r' || crFree))
+						? packLeadingMaskResult(c, p, lineDelta, lineStartPos)
+						: -1L;
+				}
+			}
 		}
 
 		@Override

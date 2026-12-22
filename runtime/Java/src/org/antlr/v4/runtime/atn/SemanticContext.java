@@ -215,12 +215,12 @@ public abstract class SemanticContext {
 
 		AND(@NotNull SemanticContext[] opnds) {
 			this.opnds = opnds;
-			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
+			this.cachedHashCode = opHashCode(HASH_SEED, opnds);
 		}
 
 		AND(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
 			this.opnds = new SemanticContext[] { first, second };
-			this.cachedHashCode = pairHashCode(HASH_SEED, h1, h2);
+			this.cachedHashCode = pairOpHashCode(HASH_SEED, h1, h2);
 		}
 
 		@Override
@@ -283,12 +283,12 @@ public abstract class SemanticContext {
 
 		OR(@NotNull SemanticContext[] opnds) {
 			this.opnds = opnds;
-			this.cachedHashCode = MurmurHash.hashCode(opnds, HASH_SEED);
+			this.cachedHashCode = opHashCode(HASH_SEED, opnds);
 		}
 
 		OR(@NotNull SemanticContext first, @NotNull SemanticContext second, int h1, int h2) {
 			this.opnds = new SemanticContext[] { first, second };
-			this.cachedHashCode = pairHashCode(HASH_SEED, h1, h2);
+			this.cachedHashCode = pairOpHashCode(HASH_SEED, h1, h2);
 		}
 
 		@Override
@@ -335,22 +335,22 @@ public abstract class SemanticContext {
 		}
 	}
 
-	static int pairHashCode(int seed, int h1, int h2) {
-		int k1 = h1 * 0xCC9E2D51;
-		k1 = Integer.rotateLeft(k1, 15) * 0x1B873593;
-		int h = Integer.rotateLeft(seed ^ k1, 13) * 5 + 0xE6546B64;
+	/**
+	 * Fast Fibonacci-mixed operator hash consistent across {@link #opHashCode}
+	 * and {@link #pairOpHashCode}.
+	 */
+	static int opHashCode(int seed, SemanticContext[] opnds) {
+		int h = seed;
+		for (int i = 0; i < opnds.length; i++) {
+			SemanticContext op = opnds[i];
+			h = (h * 0x9E3779B9) ^ (op != null ? op.hashCode() : 0);
+		}
+		return h ^ (h >>> 16);
+	}
 
-		int k2 = h2 * 0xCC9E2D51;
-		k2 = Integer.rotateLeft(k2, 15) * 0x1B873593;
-		h = Integer.rotateLeft(h ^ k2, 13) * 5 + 0xE6546B64;
-
-		h ^= 8;
-		h ^= (h >>> 16);
-		h *= 0x85EBCA6B;
-		h ^= (h >>> 13);
-		h *= 0xC2B2AE35;
-		h ^= (h >>> 16);
-		return h;
+	static int pairOpHashCode(int seed, int h1, int h2) {
+		int h = (((seed * 0x9E3779B9) ^ h1) * 0x9E3779B9) ^ h2;
+		return h ^ (h >>> 16);
 	}
 
 	private static SemanticContext evalPrecedenceOp(SemanticContext self,
@@ -395,10 +395,6 @@ public abstract class SemanticContext {
 		return result;
 	}
 
-	private static int fastHash(SemanticContext c) {
-		return c instanceof Predicate ? ((Predicate) c).cachedHashCode : c.hashCode();
-	}
-
 	private static SemanticContext andMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
 		if (a instanceof AND && !(b instanceof AND) && containsOperand(((AND) a).opnds, b, true)) {
 			return a;
@@ -431,25 +427,20 @@ public abstract class SemanticContext {
 		if (a instanceof AND || b instanceof AND) {
 			return andMergeSlow(a, b);
 		}
-		int ha = fastHash(a);
-		int hb = fastHash(b);
-		if (ha == hb) {
-			return andEqualHash(a, b, ha);
+		int ha = a.hashCode();
+		int hb = b.hashCode();
+		if (ha < hb) {
+			return new AND(a, b, ha, hb);
 		}
 		if (ha > hb) {
-			SemanticContext tmp = a;
-			a = b;
-			b = tmp;
-			int th = ha;
-			ha = hb;
-			hb = th;
+			return new AND(b, a, hb, ha);
 		}
-		return new AND(a, b, ha, hb);
+		return andEqualHash(a, b, ha);
 	}
 
 	private static SemanticContext andEqualHash(@NotNull SemanticContext a, @NotNull SemanticContext b, int h) {
 		if (a.equals(b)) return a;
-		return compareCanonical(a, b) <= 0 ? new AND(a, b, h, h) : new AND(b, a, h, h);
+		return compareCanonicalEqualHash(a, b) <= 0 ? new AND(a, b, h, h) : new AND(b, a, h, h);
 	}
 
 	/**
@@ -466,25 +457,20 @@ public abstract class SemanticContext {
 		if (a instanceof OR || b instanceof OR) {
 			return orMergeSlow(a, b);
 		}
-		int ha = fastHash(a);
-		int hb = fastHash(b);
-		if (ha == hb) {
-			return orEqualHash(a, b, ha);
+		int ha = a.hashCode();
+		int hb = b.hashCode();
+		if (ha < hb) {
+			return new OR(a, b, ha, hb);
 		}
 		if (ha > hb) {
-			SemanticContext tmp = a;
-			a = b;
-			b = tmp;
-			int th = ha;
-			ha = hb;
-			hb = th;
+			return new OR(b, a, hb, ha);
 		}
-		return new OR(a, b, ha, hb);
+		return orEqualHash(a, b, ha);
 	}
 
 	private static SemanticContext orEqualHash(@NotNull SemanticContext a, @NotNull SemanticContext b, int h) {
 		if (a.equals(b)) return a;
-		return compareCanonical(a, b) <= 0 ? new OR(a, b, h, h) : new OR(b, a, h, h);
+		return compareCanonicalEqualHash(a, b) <= 0 ? new OR(a, b, h, h) : new OR(b, a, h, h);
 	}
 
 	private static boolean containsOperand(SemanticContext[] opnds, SemanticContext target, boolean isAnd) {
@@ -616,14 +602,17 @@ public abstract class SemanticContext {
 	private static int compareCanonical(SemanticContext x, SemanticContext y) {
 		if (x == y) return 0;
 		int cmp = Integer.compare(x.hashCode(), y.hashCode());
-		if (cmp != 0) return cmp;
+		return cmp != 0 ? cmp : compareCanonicalEqualHash(x, y);
+	}
+
+	private static int compareCanonicalEqualHash(SemanticContext x, SemanticContext y) {
 		int rx = kindRank(x);
 		int ry = kindRank(y);
 		if (rx != ry) return Integer.compare(rx, ry);
 		if (x instanceof Predicate) {
 			Predicate px = (Predicate) x;
 			Predicate py = (Predicate) y;
-			cmp = Integer.compare(px.ruleIndex, py.ruleIndex);
+			int cmp = Integer.compare(px.ruleIndex, py.ruleIndex);
 			if (cmp != 0) return cmp;
 			cmp = Integer.compare(px.predIndex, py.predIndex);
 			if (cmp != 0) return cmp;

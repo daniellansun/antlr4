@@ -42,9 +42,9 @@ final class FlatLexerState {
 	static final int MAX_WARMUP_CREDIT_PER_PROBE = 256;
 
 	/** Maximum warmup threshold on initial epoch ({@code clearEpoch == 0}). */
-	static final int MAX_WARMUP_THRESHOLD = 16384;
+	static final int MAX_WARMUP_THRESHOLD = 32768;
 
-	/** Maximum warmup threshold under repeated {@link DFA#clear()} cold-build churn ({@code >= MAX_WARMUP_THRESHOLD}). */
+	/** Maximum warmup threshold under repeated {@link DFA#clear()} or rebuild churn ({@code >= MAX_WARMUP_THRESHOLD}). */
 	static final int MAX_POST_CLEAR_WARMUP_THRESHOLD = 32768;
 
 	private static final int PROBE_ACTIVE_FLAG = 1 << 31;
@@ -56,6 +56,7 @@ final class FlatLexerState {
 	private static final int MAX_REBUILD_BACKOFF_SHIFT = 2;
 	private static final int MAX_CLEAR_BACKOFF_SHIFT = 3;
 	private static final int MAX_MISS_BACKOFF_SHIFT = 3;
+	private static final int MAX_STATE_BASE_THRESHOLD = 20480;
 
 	private static final AtomicIntegerFieldUpdater<FlatLexerState> EDGE_TICK_UPDATER =
 		AtomicIntegerFieldUpdater.newUpdater(FlatLexerState.class, "edgeTick");
@@ -96,6 +97,16 @@ final class FlatLexerState {
 		if (missesAndRebuilds < 0) {
 			EDGE_TICK_UPDATER.incrementAndGet(this);
 		}
+	}
+
+	/**
+	 * Arms {@link #PROBE_ACTIVE_FLAG} under monitor exclusion against
+	 * {@link #resetForClear()} when a batch lexer encounters an uninitialized
+	 * {@code ds0 == null}, ensuring initial cold ASCII edges are counted in
+	 * {@link #edgeTick} rather than silently dropped.
+	 */
+	synchronized void armProbing() {
+		activateProbing();
 	}
 
 	private void activateProbing() {
@@ -170,15 +181,16 @@ final class FlatLexerState {
 			int tickThreshold = clampedTick > 128
 				? Math.min(clampedTick << 5, MAX_WARMUP_THRESHOLD)
 				: (clampedTick << 3);
-			int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS,
-				Math.max(Math.min(clampedStates << 3, MAX_WARMUP_THRESHOLD), tickThreshold));
+			int stateThreshold = Math.min(clampedStates << 4, MAX_STATE_BASE_THRESHOLD);
+			int baseThreshold = Math.max(FLAT_LEXER_STABLE_TOKENS, Math.max(stateThreshold, tickThreshold));
 			int threshold;
 			if (clearEpoch > 0) {
 				int clearShift = Math.min(clearEpoch, MAX_CLEAR_BACKOFF_SHIFT);
 				threshold = Math.min(Math.max(4096, baseThreshold << shift) << clearShift, MAX_POST_CLEAR_WARMUP_THRESHOLD);
 			}
 			else {
-				threshold = Math.min(baseThreshold << shift, MAX_WARMUP_THRESHOLD);
+				int epoch0Cap = shift == 0 ? MAX_WARMUP_THRESHOLD : MAX_POST_CLEAR_WARMUP_THRESHOLD;
+				threshold = Math.min(baseThreshold << shift, epoch0Cap);
 			}
 			if (next < threshold) {
 				stateAndStable = (next << STABLE_SHIFT) | stateKey;
@@ -203,7 +215,7 @@ final class FlatLexerState {
 				}
 				continue;
 			}
-			if (dfa.states.size() > buildStateCount || edgeTick != buildEdgeTick) {
+			if (dfa.stateCount() > buildStateCount || edgeTick != buildEdgeTick) {
 				MISSES_AND_REBUILDS_UPDATER.compareAndSet(this, packed, activeBit | (rebuilds << REBUILD_SHIFT));
 				return true;
 			}
@@ -243,8 +255,14 @@ final class FlatLexerState {
 		}
 		boolean published = false;
 		try {
-			activateProbing();
-			int startEdgeTick = edgeTick;
+			int startEdgeTick;
+			synchronized (this) {
+				if (dfa.getClearEpoch() != epoch) {
+					return null;
+				}
+				activateProbing();
+				startEdgeTick = edgeTick;
+			}
 			FlatLexerTable built = FlatLexerTableBuilder.build(dfa, ds0, epoch, startEdgeTick);
 			if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == ds0) {
 				published = dfa.casFlatLexer(marker, built);

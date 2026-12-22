@@ -417,42 +417,45 @@ public abstract class PredictionContext {
 			}
 			PredictionContext[] nextParents = aps.clone();
 			nextParents[idx] = merged;
-			return contextCache.getAsCachedArray(nextParents, rs, rs.length);
+			return contextCache.getAsCachedExactArray(nextParents, rs);
 		}
-		return insertSingletonIntoArray(aps, rs, ~idx, sp, r, contextCache);
+		final int len = rs.length;
+		final int ins = ~idx;
+		if (len > 4) {
+			return insertSingletonIntoArrayLarge(aps, rs, ins, sp, r, contextCache);
+		}
+		final PredictionContext[] nextParents = new PredictionContext[len + 1];
+		final int[] nextStates = new int[len + 1];
+		for (int i = 0; i < ins; i++) {
+			nextParents[i] = aps[i];
+			nextStates[i] = rs[i];
+		}
+		nextParents[ins] = sp;
+		nextStates[ins] = r;
+		for (int i = ins; i < len; i++) {
+			nextParents[i + 1] = aps[i];
+			nextStates[i + 1] = rs[i];
+		}
+		return contextCache.getAsCachedExactArray(nextParents, nextStates);
 	}
 
-	private static PredictionContext insertSingletonIntoArray(@NotNull PredictionContext[] aps,
-															  @NotNull int[] rs,
-															  int ins,
-															  @NotNull PredictionContext sp,
-															  int r,
-															  @NotNull PredictionContextCache contextCache)
+	private static PredictionContext insertSingletonIntoArrayLarge(@NotNull PredictionContext[] aps,
+																   @NotNull int[] rs,
+																   int ins,
+																   @NotNull PredictionContext sp,
+																   int r,
+																   @NotNull PredictionContextCache contextCache)
 	{
 		final int len = rs.length;
 		final PredictionContext[] nextParents = new PredictionContext[len + 1];
 		final int[] nextStates = new int[len + 1];
-		if (len <= 4) {
-			for (int i = 0; i < ins; i++) {
-				nextParents[i] = aps[i];
-				nextStates[i] = rs[i];
-			}
-			nextParents[ins] = sp;
-			nextStates[ins] = r;
-			for (int i = ins; i < len; i++) {
-				nextParents[i + 1] = aps[i];
-				nextStates[i + 1] = rs[i];
-			}
-		}
-		else {
-			System.arraycopy(aps, 0, nextParents, 0, ins);
-			System.arraycopy(rs, 0, nextStates, 0, ins);
-			nextParents[ins] = sp;
-			nextStates[ins] = r;
-			System.arraycopy(aps, ins, nextParents, ins + 1, len - ins);
-			System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
-		}
-		return contextCache.getAsCachedArray(nextParents, nextStates, len + 1);
+		System.arraycopy(aps, 0, nextParents, 0, ins);
+		System.arraycopy(rs, 0, nextStates, 0, ins);
+		nextParents[ins] = sp;
+		nextStates[ins] = r;
+		System.arraycopy(aps, ins, nextParents, ins + 1, len - ins);
+		System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
+		return contextCache.getAsCachedExactArray(nextParents, nextStates);
 	}
 
 	public static boolean isEmptyLocal(PredictionContext context) {

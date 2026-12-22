@@ -402,9 +402,10 @@ final class CodePointTokenBatcher {
 
 	/**
 	 * Out-of-line 6-GPR frontier continuation loop shared by
-	 * {@link #nextOnChannelFrontier} and {@link TokenStreamCursor#advanceNonEOF}.
+	 * {@link #nextOnChannelFrontier} and {@link CommonTokenStreamCursor#advanceNonEOF}.
 	 * Intentionally sized strictly above HotSpot C2's {@code FreqInlineSize}
-	 * ({@code > 325 B}) so callers never inline multi-token off-channel/EOF/slow
+	 * ({@code > 325 B}) with a single {@link CodePointLexerRunner#matchAndPrepare}
+	 * call site so callers never inline multi-token off-channel/EOF/slow
 	 * handling into hot parser or lookahead methods.
 	 *
 	 * @param recog active {@link Lexer} token source
@@ -424,10 +425,10 @@ final class CodePointTokenBatcher {
 										 int res)
 	{
 		final int keepChannel = discardOffChannel ? targetChannel : -1;
-		if (res == FRONTIER_START) {
-			res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
-		}
 		while (true) {
+			if (res == FRONTIER_START) {
+				res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
+			}
 			if (res == CodePointLexerRunner.NEEDS_EMIT) {
 				int type = recog._type;
 				int ch = recog._channel;
@@ -469,15 +470,12 @@ final class CodePointTokenBatcher {
 					if (ch == targetChannel || type == Token.EOF) {
 						return t;
 					}
-					if (recog._input != input) {
-						return nextOnChannelObjectFallback(recog, sink, targetChannel, false);
-					}
-				}
-				else if (recog._input != input) {
-					return nextOnChannelObjectFallback(recog, sink, targetChannel, true);
 				}
 			}
-			res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
+			if (recog._input != input || !recog.isDirectPackedRuntimeReady()) {
+				return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
+			}
+			res = FRONTIER_START;
 		}
 	}
 

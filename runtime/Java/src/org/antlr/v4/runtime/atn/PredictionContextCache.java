@@ -137,6 +137,18 @@ public class PredictionContextCache {
 	}
 
 	/**
+	 * Zero-allocation intern probe for an exact-length {@link ArrayPredictionContext}
+	 * produced by {@link PredictionContext#join} where
+	 * {@code parents.length == returnStates.length}.
+	 */
+	final PredictionContext getAsCachedExactArray(PredictionContext[] parents, int[] returnStates) {
+		if (!enableCache) {
+			return new ArrayPredictionContext(parents, returnStates);
+		}
+		return contexts.getOrAddExactArray(parents, returnStates);
+	}
+
+	/**
 	 * Drops every cached entry so this instance can be retained across
 	 * predictions on a single simulator thread. No-op for {@link #UNCACHED}.
 	 *
@@ -158,7 +170,7 @@ public class PredictionContextCache {
 	 * {@code maxCapacity}, used to bound pooled thread-local scratch memory.
 	 */
 	final boolean isOversized(int maxCapacity) {
-		return enableCache && (contexts.table.length > maxCapacity || joinContexts.capacity > maxCapacity);
+		return enableCache && (contexts.table.length > maxCapacity || joinContexts.capacity() > maxCapacity);
 	}
 
 	public PredictionContext getChild(PredictionContext context, int invokingState) {
@@ -188,17 +200,21 @@ public class PredictionContextCache {
 	}
 
 	public PredictionContext join(PredictionContext x, PredictionContext y) {
-		return !enableCache ? PredictionContext.join(x, y, this) : joinCached(x, y);
-	}
-
-	private PredictionContext joinCached(PredictionContext x, PredictionContext y) {
-		// Fast paths before probing JoinContextMap: identity, EMPTY_LOCAL
-		// absorption, and EMPTY_FULL when the other operand already hasEmpty().
-		// (Do not bypass JoinContextMap for EMPTY_FULL with !other.hasEmpty(),
-		// because addEmptyContext allocates a new ArrayPredictionContext.)
+		if (!enableCache) {
+			return PredictionContext.join(x, y, this);
+		}
 		if (x == y) {
 			return getAsCached(x);
 		}
+		if (x instanceof EmptyPredictionContext || y instanceof EmptyPredictionContext) {
+			return joinEmptyCached(x, y);
+		}
+		int hash = JoinContextMap.pairHash(x, y);
+		PredictionContext result = joinContexts.get(x, y, hash);
+		return result != null ? result : joinCachedMiss(x, y, hash);
+	}
+
+	private PredictionContext joinEmptyCached(PredictionContext x, PredictionContext y) {
 		if (x == PredictionContext.EMPTY_LOCAL || y == PredictionContext.EMPTY_LOCAL) {
 			return PredictionContext.EMPTY_LOCAL;
 		}
@@ -208,15 +224,13 @@ public class PredictionContextCache {
 		if (y == PredictionContext.EMPTY_FULL && x != null && x.hasEmpty()) {
 			return getAsCached(x);
 		}
-
 		int hash = JoinContextMap.pairHash(x, y);
 		PredictionContext result = joinContexts.get(x, y, hash);
-		if (result != null) {
-			return result;
-		}
+		return result != null ? result : joinCachedMiss(x, y, hash);
+	}
 
-		result = PredictionContext.join(x, y, this);
-		result = getAsCached(result);
+	private PredictionContext joinCachedMiss(PredictionContext x, PredictionContext y, int hash) {
+		PredictionContext result = getAsCached(PredictionContext.join(x, y, this));
 		joinContexts.put(x, y, hash, result);
 		return result;
 	}
@@ -361,6 +375,30 @@ public class PredictionContextCache {
 			}
 		}
 
+		/**
+		 * Zero-allocation intern probe for an exact-length {@link ArrayPredictionContext}.
+		 */
+		PredictionContext getOrAddExactArray(PredictionContext[] parents, int[] returnStates) {
+			final int count = returnStates.length;
+			final PredictionContext[] t = table;
+			final int mask = t.length - 1;
+			final int h = PredictionContext.calculateHashCode(parents, returnStates, count);
+			int slot = mix(h) & mask;
+			while (true) {
+				PredictionContext existing = t[slot];
+				if (existing == null) {
+					return insertAt(t, slot, new ArrayPredictionContext(parents, returnStates, h));
+				}
+				if (existing.cachedHashCode == h && existing instanceof ArrayPredictionContext) {
+					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
+					if (apc.matchesParts(parents, returnStates, count)) {
+						return existing;
+					}
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+
 		private PredictionContext insertAndRehash(int slot, PredictionContext created) {
 			disableTracking();
 			final PredictionContext[] old = table;
@@ -429,17 +467,23 @@ public class PredictionContextCache {
 	 * Monomorphic zero-wrapper commutative identity map for
 	 * {@code (PredictionContext x, PredictionContext y) -> PredictionContext}.
 	 * Uses pointer identity exclusively (zero {@code equals()} dispatch) with
-	 * stride-3 interleaved {@code (left, right, value)} entries in one array.
+	 * power-of-two stride-4 {@code (left, right, value, pad)} entries so each
+	 * entry stays within a single cache line and indexing uses a single
+	 * {@code (hash << 2) & mask} operation without a separate {@code capacity}
+	 * field.
 	 */
 	private static final class JoinContextMap extends OpenTableBase {
-		private static final int MAX_JOIN_CAPACITY = 1 << 29;
-		private PredictionContext[] entries = new PredictionContext[INITIAL_CAPACITY * 3];
-		int capacity = INITIAL_CAPACITY;
+		private static final int MAX_JOIN_CAPACITY = 1 << 28;
+		private PredictionContext[] entries = new PredictionContext[INITIAL_CAPACITY << 2];
 
 		JoinContextMap() {
 			this.resizeAt = INITIAL_CAPACITY >>> 1;
 			this.usedSlots = new int[INITIAL_SPARSE_TRACK];
 			this.usedCount = 0;
+		}
+
+		int capacity() {
+			return entries.length >>> 2;
 		}
 
 		static int pairHash(PredictionContext x, PredictionContext y) {
@@ -450,44 +494,43 @@ public class PredictionContextCache {
 
 		PredictionContext get(PredictionContext x, PredictionContext y, int hash) {
 			final PredictionContext[] e = entries;
-			final int mask = capacity - 1;
-			final int slot = hash & mask;
-			final int base = (slot << 1) + slot;
-			final PredictionContext val = e[base + 2];
-			if (val == null) {
+			final int mask = e.length - 4;
+			final int base = (hash << 2) & mask;
+			final PredictionContext lx = e[base];
+			if (lx == x && e[base + 1] == y) {
+				return e[base + 2];
+			}
+			if (lx == null) {
 				return null;
 			}
-			final PredictionContext lx = e[base];
-			final PredictionContext rx = e[base + 1];
-			if ((lx == x && rx == y) || (lx == y && rx == x)) {
-				return val;
+			if (lx == y && e[base + 1] == x) {
+				return e[base + 2];
 			}
-			return getProbe(e, mask, slot, x, y);
+			return getProbe(e, mask, base, x, y);
 		}
 
-		private static PredictionContext getProbe(PredictionContext[] e, int mask, int slot,
+		private static PredictionContext getProbe(PredictionContext[] e, int mask, int base,
 												  PredictionContext x, PredictionContext y) {
 			while (true) {
-				slot = (slot + 1) & mask;
-				int base = (slot << 1) + slot;
-				PredictionContext val = e[base + 2];
-				if (val == null) {
+				base = (base + 4) & mask;
+				PredictionContext lx = e[base];
+				if (lx == x && e[base + 1] == y) {
+					return e[base + 2];
+				}
+				if (lx == null) {
 					return null;
 				}
-				PredictionContext lx = e[base];
-				PredictionContext rx = e[base + 1];
-				if ((lx == x && rx == y) || (lx == y && rx == x)) {
-					return val;
+				if (lx == y && e[base + 1] == x) {
+					return e[base + 2];
 				}
 			}
 		}
 
 		void put(PredictionContext x, PredictionContext y, int hash, PredictionContext result) {
 			final PredictionContext[] e = entries;
-			final int mask = capacity - 1;
-			int slot = hash & mask;
+			final int mask = e.length - 4;
+			int base = (hash << 2) & mask;
 			while (true) {
-				int base = (slot << 1) + slot;
 				PredictionContext val = e[base + 2];
 				if (val == null) {
 					if (assigned >= resizeAt) {
@@ -498,7 +541,7 @@ public class PredictionContextCache {
 					e[base + 1] = y;
 					e[base + 2] = result;
 					assigned++;
-					recordUsedSlotGrowable(slot, SPARSE_TRACK_LIMIT);
+					recordUsedSlotGrowable(base, SPARSE_TRACK_LIMIT);
 					return;
 				}
 				PredictionContext lx = e[base];
@@ -507,7 +550,7 @@ public class PredictionContextCache {
 					e[base + 2] = result;
 					return;
 				}
-				slot = (slot + 1) & mask;
+				base = (base + 4) & mask;
 			}
 		}
 
@@ -515,7 +558,7 @@ public class PredictionContextCache {
 									 int hash, PredictionContext result) {
 			disableTracking();
 			final PredictionContext[] old = entries;
-			final int oldCap = capacity;
+			final int oldCap = old.length >>> 2;
 			final int newCap = growCapacityOrThrow(oldCap, assigned, MAX_JOIN_CAPACITY, "PredictionContextCache JoinContextMap");
 			if (newCap == oldCap) {
 				old[base] = x;
@@ -525,35 +568,31 @@ public class PredictionContextCache {
 				resizeAt = oldCap - 1;
 				return;
 			}
-			final int newMask = newCap - 1;
-			final PredictionContext[] next = new PredictionContext[newCap * 3];
-			for (int i = 0; i < oldCap; i++) {
-				int oldBase = (i << 1) + i;
+			final int newMask = (newCap << 2) - 4;
+			final PredictionContext[] next = new PredictionContext[newCap << 2];
+			for (int oldBase = 0; oldBase < old.length; oldBase += 4) {
 				PredictionContext val = old[oldBase + 2];
 				if (val != null) {
 					PredictionContext lx = old[oldBase];
 					PredictionContext rx = old[oldBase + 1];
-					int slot = pairHash(lx, rx) & newMask;
-					while (next[(slot << 1) + slot + 2] != null) {
-						slot = (slot + 1) & newMask;
+					int nextBase = (pairHash(lx, rx) << 2) & newMask;
+					while (next[nextBase + 2] != null) {
+						nextBase = (nextBase + 4) & newMask;
 					}
-					int nextBase = (slot << 1) + slot;
 					next[nextBase] = lx;
 					next[nextBase + 1] = rx;
 					next[nextBase + 2] = val;
 				}
 			}
-			int slot = hash & newMask;
-			while (next[(slot << 1) + slot + 2] != null) {
-				slot = (slot + 1) & newMask;
+			int nextBase = (hash << 2) & newMask;
+			while (next[nextBase + 2] != null) {
+				nextBase = (nextBase + 4) & newMask;
 			}
-			int nextBase = (slot << 1) + slot;
 			next[nextBase] = x;
 			next[nextBase + 1] = y;
 			next[nextBase + 2] = result;
 			assigned++;
 			entries = next;
-			capacity = newCap;
 			initMeta(newCap, true);
 		}
 
@@ -562,17 +601,16 @@ public class PredictionContextCache {
 				return;
 			}
 			final PredictionContext[] e = entries;
-			final int cap = capacity;
+			final int cap = e.length >>> 2;
 			boolean shrunk = false;
 			if (cap > MAX_RETAINED_CAPACITY && assigned <= (cap >>> 2)) {
-				entries = new PredictionContext[INITIAL_CAPACITY * 3];
-				capacity = INITIAL_CAPACITY;
+				entries = new PredictionContext[INITIAL_CAPACITY << 2];
 				shrunk = true;
 			}
 			else if (usedCount >= 0 && usedCount <= (cap >>> 2)) {
-				final int[] slots = usedSlots;
+				final int[] bases = usedSlots;
 				for (int i = 0, n = usedCount; i < n; i++) {
-					int base = (slots[i] << 1) + slots[i];
+					int base = bases[i];
 					e[base] = null;
 					e[base + 1] = null;
 					e[base + 2] = null;

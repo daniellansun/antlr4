@@ -737,7 +737,7 @@ public class BufferedTokenStream implements TokenStream {
         if (!alignedBase) {
             lazyInit();
         }
-        final int blockSize = 1024;
+        final int blockSize = alignedBase ? 4096 : 1024;
         try {
             while (true) {
                 int fetched = fetch(blockSize);
@@ -749,7 +749,7 @@ public class BufferedTokenStream implements TokenStream {
         finally {
             if (alignedBase && p == -1 && fastTokens.size > 0) {
                 int start = (cursorMode == TokenStreamCursor.MODE_ON_CHANNEL_BASE)
-                    ? TokenStreamCursor.scanBufferedOnChannelIndex(fastTokens, 0, fastTokens.size, offChannelKeepChannel())
+                    ? CommonTokenStreamCursor.scanBufferedOnChannelIndex(fastTokens, 0, fastTokens.size, offChannelKeepChannel())
                     : 0;
                 if (start >= 0) {
                     p = start;

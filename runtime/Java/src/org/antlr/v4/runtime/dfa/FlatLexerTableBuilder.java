@@ -75,7 +75,7 @@ final class FlatLexerTableBuilder {
 		if (ds0.isAcceptState() || ds0.predicates != null || !ds0.isStaticLexerStart()) {
 			return null;
 		}
-		final int stateSnapshot = dfa.states.size();
+		final int stateSnapshot = dfa.stateCount();
 		final IdentityHashMap<DFAState, Integer> idMap = new IdentityHashMap<>(
 			Math.max(16, Math.min(stateSnapshot * 2, FlatLexerTable.MAX_FLAT_STATES * 2)));
 		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap);

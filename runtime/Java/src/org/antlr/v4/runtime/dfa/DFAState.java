@@ -124,11 +124,12 @@ public class DFAState {
 	 * {@code [-1, 0]} and {@code maxIndex <= 0xFFFF}) and direct-indexed parser
 	 * {@link HashEdgeMap} states ({@code minEdgeIndex == 0 && maxIndex <= 0xFFFF},
 	 * e.g. precedence {@link DFA#s0}), aliases or mirrors the backing
-	 * {@code DFAState[]} table directly. Sparse states leave this at
-	 * {@link #EMPTY_FAST_EDGES}.</p>
+	 * {@code DFAState[]} table directly (and covers every stored edge so out-of-range
+	 * lookups return {@code null} directly). Sparse and lexer states leave this
+	 * {@code null}.</p>
 	 */
-	@NotNull
-	volatile DFAState[] fastEdges = EMPTY_FAST_EDGES;
+	@Nullable
+	volatile DFAState[] fastEdges;
 
 	/**
 	 * Dedicated 128-slot ASCII lexer edge table ({@code 0..127}) for lexer
@@ -483,13 +484,7 @@ public class DFAState {
 			this.prePubFlags = (byte) (this.prePubFlags & ~FLAG_SINGLE_SKIP_ACCEPT);
 			this.acceptKind = ACCEPT_NONE;
 			this.terminalDemoted = false;
-			synchronized (this) {
-				AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
-				AsciiSelfLoopSnapshot next = DFAStateEdgeSupport.unsealSnapshot(cur);
-				if (next != cur) {
-					asciiSelfSnapshot = next;
-				}
-			}
+			DFAStateEdgeSupport.unsealAsciiSnapshotLocked(this);
 			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
 		}
 	}
@@ -666,15 +661,19 @@ public class DFAState {
 	 * Symbol edge lookup. Dense parser states ({@link ArrayEdgeMap} with
 	 * {@code minIndex == -1}) and 1-shifted {@code minIndex == 0} dense/direct
 	 * states hit {@code fastEdges[symbol + 1]} with one volatile load, zero
-	 * {@code minEdgeIndex} field load, and zero {@code AtomicReferenceArray}
-	 * indirection (28 bytes, strictly under HotSpot's 35-byte
-	 * {@code MaxInlineSize}).
+	 * {@code minEdgeIndex} field load, and zero fallback merge onto
+	 * {@link #lookupEdge(int)}; sparse and lexer states hold
+	 * {@code fastEdges == null} and branch directly to {@link #lookupEdge(int)}
+	 * without reading an empty array length (34 bytes, strictly under HotSpot's
+	 * 35-byte {@code MaxInlineSize}).
 	 */
 	public final DFAState getTarget(int symbol) {
 		DFAState[] fast = fastEdges;
-		int idx = symbol + 1;
-		if (idx >= 0 && idx < fast.length) {
-			return fast[idx];
+		if (fast != null) {
+			if (++symbol >= 0 && symbol < fast.length) {
+				return fast[symbol];
+			}
+			return null;
 		}
 		return lookupEdge(symbol);
 	}
@@ -835,16 +834,7 @@ public class DFAState {
 	 * @since 4.13.2.21
 	 */
 	public final void initStaticAsciiSelfLoop(long lo, long hi, boolean sealed) {
-		if (DFAStateEdgeSupport.isNoOpStaticAsciiSelfLoop(this, asciiSelfSnapshot, lo, hi, sealed)) {
-			return;
-		}
-		synchronized (this) {
-			AsciiSelfLoopSnapshot cur = asciiSelfSnapshot;
-			AsciiSelfLoopSnapshot next = DFAStateEdgeSupport.initStaticAsciiSelfLoop(this, cur, lo, hi, sealed);
-			if (next != cur) {
-				asciiSelfSnapshot = next;
-			}
-		}
+		DFAStateEdgeSupport.initStaticAsciiSelfLoopLocked(this, lo, hi, sealed);
 	}
 
 	private DFAState getLexerTargetNonAscii(int symbol) {
@@ -881,7 +871,7 @@ public class DFAState {
 				DFAStateEdgeSupport.setAsciiTargetLocked(this, symbol, target, EMPTY_ASCII_EDGES);
 				return;
 			}
-			DFAStateEdgeSupport.setNonAsciiTargetLocked(this, cur, symbol, target, EMPTY_FAST_EDGES);
+			DFAStateEdgeSupport.setNonAsciiTargetLocked(this, cur, symbol, target);
 		}
 	}
 

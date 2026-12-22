@@ -298,7 +298,14 @@ public class DFA {
 	 */
 	public final boolean ensureFlatLexerReady(int tokensHint) {
 		DFAState ds0 = s0.get();
-		return ds0 != null && getOrBuildFlatLexer(ds0, tokensHint) != null;
+		if (ds0 == null) {
+			FlatLexerState fs = flatState;
+			if (fs != null && fs.missesAndRebuilds >= 0) {
+				fs.armProbing();
+			}
+			return false;
+		}
+		return getOrBuildFlatLexer(ds0, tokensHint) != null;
 	}
 
 	/**
@@ -371,6 +378,10 @@ public class DFA {
 	{
 		DFAState ds0 = s0.get();
 		if (ds0 == null) {
+			FlatLexerState fs = flatState;
+			if (fs != null && fs.missesAndRebuilds >= 0) {
+				fs.armProbing();
+			}
 			return -1;
 		}
 		FlatLexerTable tbl = getOrBuildFlatLexer(ds0, outLimit - cursor[5]);

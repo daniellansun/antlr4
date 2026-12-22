@@ -392,4 +392,81 @@ final class TokenListSupport {
 		list.curOffset = ((list.size - 1) & TokenList.CHUNK_MASK) + 1;
 		resetPackedState(list, false);
 	}
+
+	/**
+	 * Out-of-line 2-GPR cold continuation for {@link TokenList#appendFast(Token)}
+	 * invoked once every 256 tokens (on chunk boundary rollover) or when an
+	 * object append lands inside an identity-packed chunk. Intentionally sized
+	 * strictly above HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}) so
+	 * frontier loops ({@link CommonTokenStreamCursor#advanceNonEOF},
+	 * {@link CodePointTokenBatcher#finishOnChannelFrontier}) never inline chunk
+	 * directory allocation, {@code Arrays.copyOf}, or delta materialization into
+	 * hot L1i code.
+	 *
+	 * @param list target token list
+	 * @param t token to append
+	 */
+	static void appendFastCold(TokenList list, Token t) {
+		list.bumpModCount();
+		int off = list.curOffset;
+		int chunkIdx;
+		if (off == TokenList.CHUNK_SIZE) {
+			chunkIdx = (list.size == 0) ? 0 : list.curChunkIndex + 1;
+			list.curChunkIndex = chunkIdx;
+			list.curDeltaChunk = null;
+			list.curChunkPackedBase = TokenList.NO_PACKED_CHUNK;
+			list.curChunkIdentityPacked = false;
+			off = 0;
+		}
+		else {
+			chunkIdx = list.curChunkIndex;
+			if (list.curChunkIdentityPacked) {
+				if (chunkIdx == 0 && list.packedSize == off && allChunkZeroMaterialized(list.chunks, off)) {
+					resetPackedState(list, false);
+				}
+				else {
+					byte[][] deltaDir = list.packedDeltaChunks;
+					if (deltaDir == null) {
+						int baseLen = list.chunkPackedBase != null
+							? list.chunkPackedBase.length
+							: TokenList.INITIAL_CHUNK_DIR;
+						deltaDir = new byte[nextDirLen(Math.max(TokenList.INITIAL_CHUNK_DIR, baseLen), chunkIdx)][];
+						list.packedDeltaChunks = deltaDir;
+					}
+					else if (chunkIdx >= deltaDir.length) {
+						deltaDir = Arrays.copyOf(deltaDir, nextDirLen(deltaDir.length, chunkIdx));
+						list.packedDeltaChunks = deltaDir;
+					}
+					byte[] delta = new byte[TokenList.CHUNK_SIZE];
+					for (int i = 0; i < off; i++) {
+						delta[i] = (byte) i;
+					}
+					deltaDir[chunkIdx] = delta;
+					list.curDeltaChunk = delta;
+					list.curChunkIdentityPacked = false;
+				}
+			}
+		}
+		Token[][] dir = list.chunks;
+		if (dir == null) {
+			int baseLen = list.chunkPackedBase != null
+				? list.chunkPackedBase.length
+				: TokenList.INITIAL_CHUNK_DIR;
+			dir = new Token[nextDirLen(Math.max(TokenList.INITIAL_CHUNK_DIR, baseLen), chunkIdx)][];
+			list.chunks = dir;
+		}
+		else if (chunkIdx >= dir.length) {
+			dir = Arrays.copyOf(dir, nextDirLen(dir.length, chunkIdx));
+			list.chunks = dir;
+		}
+		Token[] chunk = dir[chunkIdx];
+		if (chunk == null) {
+			chunk = new Token[TokenList.CHUNK_SIZE];
+			dir[chunkIdx] = chunk;
+		}
+		list.curChunk = chunk;
+		chunk[off] = t;
+		list.curOffset = off + 1;
+		list.size++;
+	}
 }

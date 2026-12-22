@@ -108,7 +108,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				&& tokens == fastTokens
 				&& fastTokens.size == 0
 				&& !fetchedEOF) {
-			TokenStreamCursor.setupOnChannelBase(this);
+			CommonTokenStreamCursor.setupOnChannelBase(this);
 			return;
 		}
 		super.setup();
@@ -132,6 +132,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 	/**
 	 * Returns whether opt-in off-channel token elision is enabled.
 	 *
+	 * @return {@code true} if off-channel tokens are discarded during fetching
 	 * @since 4.13.2.21
 	 */
 	public boolean isDiscardOffChannelTokens() {
@@ -158,7 +159,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 			throw new IllegalArgumentException("cannot seek to negative index " + index);
 		}
 		if (isBaseStream && tokens == fastTokens) {
-			TokenStreamCursor.seekOnChannelBase(this, index);
+			CommonTokenStreamCursor.seekOnChannelBase(this, index);
 			return;
 		}
 		super.seek(index);
@@ -172,7 +173,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				if (current.getType() == EOF) {
 					throw TokenStreamCursor.newConsumeEofException();
 				}
-				TokenStreamCursor.advanceNonEOF(this, current);
+				CommonTokenStreamCursor.advanceNonEOF(this, current);
 				return;
 			}
 			consumeUncached();
@@ -184,13 +185,13 @@ public class CommonTokenStream extends BufferedTokenStream {
 	private void consumeUncached() {
 		final TokenList list = fastTokens;
 		if (p == -1) {
-			TokenStreamCursor.setupOnChannelBase(this);
+			CommonTokenStreamCursor.setupOnChannelBase(this);
 		}
 		if (p >= 0 && p < list.size && (list.channelAtFast(p) == channel || list.typeAtFast(p) == EOF)) {
 			if (list.typeAtFast(p) == EOF) {
 				throw TokenStreamCursor.newConsumeEofException();
 			}
-			TokenStreamCursor.advanceNonEOF(this, list.getFast(p));
+			CommonTokenStreamCursor.advanceNonEOF(this, list.getFast(p));
 			return;
 		}
 		super.consume();
@@ -200,13 +201,13 @@ public class CommonTokenStream extends BufferedTokenStream {
 	 * Shared non-EOF consumption fast path used by {@link Parser#consume(Token)}
 	 * after verifying {@code current.getType() != EOF}. Kept strictly
 	 * {@code <= 35 B} ({@code MaxInlineSize}) while delegating cursor
-	 * advancement to {@link TokenStreamCursor#advanceNonEOF} ({@code > 325 B})
-	 * so {@link Parser#consume(Token)} and match wrappers stay well below
-	 * HotSpot C2's {@code InlineSmallCode} ceiling.
+	 * advancement to {@link CommonTokenStreamCursor#advanceNonEOF}
+	 * ({@code > 325 B}) so {@link Parser#consume(Token)} and match wrappers
+	 * stay well below HotSpot C2's {@code InlineSmallCode} ceiling.
 	 */
 	final void consumeNonEOF(@NotNull Token current) {
 		if (cachedLT1 == current && isBaseStream) {
-			TokenStreamCursor.advanceNonEOF(this, current);
+			CommonTokenStreamCursor.advanceNonEOF(this, current);
 			return;
 		}
 		consumeNonEOFSlow(current);
@@ -218,7 +219,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				&& fastTokens.getExistingObject(p) == current
 				&& current.getChannel() == channel
 				&& current.getType() != EOF) {
-			TokenStreamCursor.advanceNonEOF(this, current);
+			CommonTokenStreamCursor.advanceNonEOF(this, current);
 			return;
 		}
 		super.consume();
@@ -234,10 +235,10 @@ public class CommonTokenStream extends BufferedTokenStream {
 			}
 			return t;
 		}
-		return TokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
+		return CommonTokenStreamCursor.pullNextOnChannelFrontierObject(this, list);
 	}
 
-	/** Invokes {@link BufferedTokenStream#consume()} for {@link TokenStreamCursor#advanceNonEOF}. */
+	/** Invokes {@link BufferedTokenStream#consume()} for {@link CommonTokenStreamCursor#advanceNonEOF}. */
 	void consumeSuper() {
 		super.consume();
 	}
@@ -276,13 +277,29 @@ public class CommonTokenStream extends BufferedTokenStream {
 		return ltCommonSlow(k);
 	}
 
+	/**
+	 * Cold cache-miss refill for {@link #LT(int)} when {@code k == 1}.
+	 * Intentionally sized above HotSpot C2's {@code 35 B MaxInlineSize} so
+	 * {@link #LT(int)} callers ({@link Parser#_match}, {@link Parser#enterRule})
+	 * never force-inline the cold refill chain.
+	 */
 	@Override
 	Token ltOneSlow() {
 		int idx = p;
-		if (idx >= 0 && idx < tokenCount()) {
-			return cachedLT1 = tokenAt(idx);
+		TokenList list = fastTokens;
+		if (tokens == list) {
+			if (idx >= 0 && idx < list.size) {
+				Token t = list.getFast(idx);
+				cachedLT1 = t;
+				return t;
+			}
 		}
-		return TokenStreamCursor.ltOneCommonCold(this);
+		else if (idx >= 0 && idx < tokens.size()) {
+			Token t = tokens.get(idx);
+			cachedLT1 = t;
+			return t;
+		}
+		return CommonTokenStreamCursor.ltOneCommonCold(this);
 	}
 
 	private Token ltCommonSlow(int k) {
@@ -292,7 +309,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				return prev;
 			}
 		}
-		return TokenStreamCursor.ltCommonSlow(this, k);
+		return CommonTokenStreamCursor.ltCommonSlow(this, k);
 	}
 
 	/**
@@ -330,7 +347,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				}
 			}
 		}
-		return TokenStreamCursor.nextOnChannelSlow(this, afterIndex);
+		return CommonTokenStreamCursor.nextOnChannelSlow(this, afterIndex);
 	}
 
 	@NotNull
@@ -338,7 +355,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 		if (list.channelAtFast(next) == channel || list.typeAtFast(next) == EOF) {
 			return list.getFast(next);
 		}
-		return TokenStreamCursor.nextOnChannelSlow(this, afterIndex);
+		return CommonTokenStreamCursor.nextOnChannelSlow(this, afterIndex);
 	}
 
 	/**
@@ -397,7 +414,7 @@ public class CommonTokenStream extends BufferedTokenStream {
 				}
 			}
 		}
-		return TokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, next, sz);
+		return CommonTokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, next, sz);
 	}
 
 	/** Count EOF just once. */
