@@ -460,7 +460,7 @@ class GrammarDependencies {
             props.load(reader);
         }
         catch (Exception ex) {
-            log.warn("Could not load grammar dependency status information; forcing rebuild", ex);
+            log.warn("Could not load grammar dependency status information (" + ex + "); forcing rebuild");
             return;
         }
 
@@ -483,7 +483,7 @@ class GrammarDependencies {
             dependencyRecords.clear();
             grammarRecords.clear();
             stateLoaded = false;
-            log.warn("Corrupt grammar dependency status information; forcing rebuild", ex);
+            log.warn("Corrupt grammar dependency status information (" + ex + "); forcing rebuild");
         }
     }
 

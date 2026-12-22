@@ -10,7 +10,7 @@ import io.takari.maven.testing.TestMavenRuntime;
 import io.takari.maven.testing.TestResources;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecution;
-import org.apache.maven.plugin.logging.SystemStreamLog;
+import org.apache.maven.plugin.logging.Log;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.junit.Rule;
@@ -121,8 +121,15 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
         // 5th run: corrupt binary bytes in dependencies.properties (e.g. legacy .ser) recover gracefully
         Files.write(propsStatus.toPath(), new byte[] { (byte) 0xAC, (byte) 0xED, 0x00, 0x05, 0x73, 0x72 });
         assertTrue(genParser.delete());
-        maven.executeMojo(session, project, visitorExec);
+        CapturingLog corruptLog = new CapturingLog(false);
+        Antlr4Mojo corruptMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(session, visitorExec);
+        corruptMojo.setLog(corruptLog);
+        corruptMojo.execute();
         assertTrue("Corrupt status file must recover cleanly and regenerate", genParser.isFile());
+        assertTrue("Expected warning for unreadable status file",
+            corruptLog.countWarnContaining("Could not load grammar dependency status information") == 1);
+        assertTrue("Expected MalformedInputException summary in warning",
+            corruptLog.countWarnContaining("MalformedInputException") == 1);
     }
 
     @Test
@@ -255,7 +262,7 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
             GrammarDependencies deps = new GrammarDependencies(
                 tmpDir, new File(tmpDir, "imports"), new File(tmpDir, "out"),
                 Collections.<String>emptyList(), new File(tmpDir, "dependencies.properties"),
-                "cfg", new SystemStreamLog());
+                "cfg", new CapturingLog(false));
             deps.addDependencyEdgeForTest("A.g4", "B.g4");
             deps.addDependencyEdgeForTest("B.g4", "C.g4");
             deps.addDependencyEdgeForTest("C.g4", "A.g4");
@@ -305,7 +312,7 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
             Files.write(outFile.toPath(), "// out".getBytes(StandardCharsets.UTF_8));
             Files.write(extOut.toPath(), "// ext".getBytes(StandardCharsets.UTF_8));
             File status = new File(tmpDir, "status/dependencies.properties");
-            SystemStreamLog log = new SystemStreamLog();
+            CapturingLog log = new CapturingLog(false);
 
             // 5-arg legacy constructor + empty save is a safe no-op
             GrammarDependencies legacy = new GrammarDependencies(srcDir, libDir,
@@ -357,6 +364,9 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
             Files.write(status.toPath(), "format.version=2\nconfig.sha256=abc\ngrammar.count=1\n".getBytes(StandardCharsets.UTF_8));
             assertTrue(new GrammarDependencies(srcDir, libDir, outDir, null, status, "abc", log).isConfigChanged());
 
+            assertEquals("Expected all 6 corrupt status cases to log warnings",
+                6, log.countWarnContaining("Corrupt grammar dependency status information"));
+
             // Valid properties with abs: output and plain output path
             String valid =
                 "format.version=2\n" +
@@ -392,12 +402,7 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
                 TestMavenRuntime.newParameter("forceATN", "true"),
                 TestMavenRuntime.newParameter("treatWarningsAsErrors", "true"),
                 TestMavenRuntime.newParameter("messageFormat", "   ")));
-            mojo.setLog(new SystemStreamLog() {
-                @Override
-                public boolean isDebugEnabled() {
-                    return true;
-                }
-            });
+            mojo.setLog(new CapturingLog(true));
             mojo.excludes = null;
             mojo.includes = null;
             java.util.Map<String, String> optsWithNull = new java.util.HashMap<String, String>();
@@ -422,5 +427,41 @@ public class TestChunk8MavenPluginIncrementalAndThreadSafety {
             }
         }
         f.delete();
+    }
+
+    private static final class CapturingLog implements Log {
+        private final boolean debugEnabled;
+        private final List<String> warnings = new ArrayList<String>();
+
+        CapturingLog(boolean debugEnabled) {
+            this.debugEnabled = debugEnabled;
+        }
+
+        int countWarnContaining(String substring) {
+            int count = 0;
+            for (String msg : warnings) {
+                if (msg != null && msg.contains(substring)) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        @Override public boolean isDebugEnabled() { return debugEnabled; }
+        @Override public void debug(CharSequence content) {}
+        @Override public void debug(CharSequence content, Throwable error) {}
+        @Override public void debug(Throwable error) {}
+        @Override public boolean isInfoEnabled() { return true; }
+        @Override public void info(CharSequence content) {}
+        @Override public void info(CharSequence content, Throwable error) {}
+        @Override public void info(Throwable error) {}
+        @Override public boolean isWarnEnabled() { return true; }
+        @Override public void warn(CharSequence content) { warnings.add(String.valueOf(content)); }
+        @Override public void warn(CharSequence content, Throwable error) { warnings.add(content + ": " + error); }
+        @Override public void warn(Throwable error) { warnings.add(String.valueOf(error)); }
+        @Override public boolean isErrorEnabled() { return true; }
+        @Override public void error(CharSequence content) {}
+        @Override public void error(CharSequence content, Throwable error) {}
+        @Override public void error(Throwable error) {}
     }
 }
