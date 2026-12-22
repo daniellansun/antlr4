@@ -11,7 +11,7 @@ globs:
 
 ## Documentation & Structural Integrity
 - Write all files under `doc/opt-plans/` and `doc/perf-reports/` in idiomatic technical English.
-- Treat `doc/opt-plans/unified-comparative-optimization-plan-and-roadmap.md` as the single active master blueprint (with `doc/opt-plans/optimization-plan-34f440ee.md` preserved as the archived Phase 0+1 baseline); integrate new comparative audits or review adjudications into it rather than creating fragmented competing plans.
+- Treat `doc/opt-plans/` as an archival directory during routine living-doc refreshes (matching `CONTRIBUTING.md`); only modify `doc/opt-plans/unified-comparative-optimization-plan-and-roadmap.md` when explicitly asked for optimization planning, comparative audits, or review adjudications (preserving `doc/opt-plans/optimization-plan-34f440ee.md` as the archived Phase 0+1 baseline rather than spawning competing roadmaps).
 - Separate **Priority** (urgency) from **Phase / Dependencies** (landing order) and maintain an exact 1-to-1 bijection between the master proposal matrix and the phased execution schedule.
 - Always escape literal `|` inside Markdown table cells as `\|`, keep code fences and KaTeX `$` delimiters balanced, and verify every internal TOC anchor resolves to an existing heading.
 - Record every intentional behavioral delta (bugfixes, Unicode upgrades, `dumpDFA()` changes, overflow ATN UUIDs) in the Behavioral Change Register rather than claiming blanket "zero breakage".
