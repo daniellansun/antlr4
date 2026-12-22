@@ -30,7 +30,7 @@ public class RuntimeMetaData {
 	 * build-filtered resource is available. Must equal {@code ${project.version}}
 	 * (enforced by {@code TestChunk7ApiCompatibilityAndDiagnostics}).
 	 */
-	static final String FALLBACK_VERSION = "4.13.2.24-SNAPSHOT";
+	static final String FALLBACK_VERSION = "4.13.2.24";
 	private static final String VERSION_RESOURCE = "/META-INF/antlr4-runtime.properties";
 
 	/**
