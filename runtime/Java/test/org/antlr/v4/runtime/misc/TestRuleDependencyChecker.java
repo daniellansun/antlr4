@@ -12,18 +12,52 @@ import org.antlr.v4.runtime.RuleDependency;
 import org.antlr.v4.runtime.RuleVersion;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATNSimulator;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.function.ThrowingRunnable;
 
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class TestRuleDependencyChecker {
+	private Logger checkerLogger;
+	private boolean prevUseParentHandlers;
+	private List<LogRecord> capturedRecords;
+	private Handler captureHandler;
+
+	@Before
+	public void attachLogCapture() {
+		checkerLogger = Logger.getLogger(RuleDependencyChecker.class.getName());
+		prevUseParentHandlers = checkerLogger.getUseParentHandlers();
+		capturedRecords = new ArrayList<LogRecord>();
+		captureHandler = new Handler() {
+			@Override public void publish(LogRecord record) { capturedRecords.add(record); }
+			@Override public void flush() {}
+			@Override public void close() {}
+		};
+		checkerLogger.setUseParentHandlers(false);
+		checkerLogger.addHandler(captureHandler);
+	}
+
+	@After
+	public void detachLogCapture() {
+		if (checkerLogger != null) {
+			checkerLogger.removeHandler(captureHandler);
+			checkerLogger.setUseParentHandlers(prevUseParentHandlers);
+		}
+	}
+
 	@Test
 	public void checkDependenciesOnPlainClassIsNoOp() {
 		RuleDependencyChecker.checkDependencies(PlainClass.class);
@@ -88,19 +122,40 @@ public class TestRuleDependencyChecker {
 
 	@Test
 	public void checkDependenciesRecognizerWithoutRuleNames() {
-		// missing ruleNames field => getRuleNames returns empty => unknown rule
+		// missing ruleNames field => getRuleNames logs WARNING and returns empty => unknown rule
 		assertThrows(IllegalStateException.class, new ThrowingRunnable() {
 			@Override
 			public void run() {
 				RuleDependencyChecker.checkDependencies(DependentOnNoNames.class);
 			}
 		});
+		boolean sawMissingRuleNames = false;
+		for (LogRecord record : capturedRecords) {
+			if (record.getLevel() == Level.WARNING
+				&& record.getThrown() instanceof NoSuchFieldException) {
+				sawMissingRuleNames = true;
+				break;
+			}
+		}
+		assertTrue("Expected WARNING log with NoSuchFieldException", sawMissingRuleNames);
 	}
 
 	@Test
 	public void checkDependenciesWithOddRuleFields() {
 		// FakeRecognizer2 has RULE_Bad (skipped), RULE without method (warning), valid rules
 		RuleDependencyChecker.checkDependencies(DependentOnOddRecognizer.class);
+		assertWarningLogged();
+	}
+
+	private void assertWarningLogged() {
+		boolean sawWarning = false;
+		for (LogRecord record : capturedRecords) {
+			if (record.getLevel() == Level.WARNING) {
+				sawWarning = true;
+				break;
+			}
+		}
+		assertTrue("Expected WARNING logs for OddRecognizer", sawWarning);
 	}
 
 	@Test

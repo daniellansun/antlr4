@@ -6,7 +6,6 @@
 package org.antlr.v4.runtime.misc;
 
 import org.antlr.v4.runtime.RuleDependency;
-import org.antlr.v4.runtime.RuleVersion;
 import org.junit.Test;
 
 import javax.annotation.processing.Messager;
@@ -15,14 +14,21 @@ import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
 import javax.tools.Diagnostic;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Private {@link RuleDependencyProcessor} class-name checks and
@@ -49,24 +55,43 @@ public class TestRuleDependencyPrivatePathCoverage {
 
 	@Test
 	public void ruleDependencyCheckerPrivatePaths() throws Exception {
-		Method versions = org.antlr.v4.runtime.misc.RuleDependencyChecker.class
-			.getDeclaredMethod("getRuleVersions", Class.class, String[].class);
-		versions.setAccessible(true);
+		Logger logger = Logger.getLogger(RuleDependencyChecker.class.getName());
+		final List<LogRecord> records = new ArrayList<LogRecord>();
+		Handler capture = new Handler() {
+			@Override public void publish(LogRecord record) { records.add(record); }
+			@Override public void flush() {}
+			@Override public void close() {}
+		};
+		boolean prevUseParent = logger.getUseParentHandlers();
+		logger.setUseParentHandlers(false);
+		logger.addHandler(capture);
 		try {
-			versions.invoke(null, Object.class, new String[] { "a" });
-		}
-		catch (Exception expected) {
-			assertNotNull(expected);
-		}
+			Method versions = RuleDependencyChecker.class
+				.getDeclaredMethod("getRuleVersions", Class.class, String[].class);
+			versions.setAccessible(true);
+			int[] versionResult = (int[]) versions.invoke(null, Object.class, new String[] { "a" });
+			assertEquals(1, versionResult.length);
+			assertEquals(0, versionResult[0]);
 
-		Method names = org.antlr.v4.runtime.misc.RuleDependencyChecker.class
-			.getDeclaredMethod("getRuleNames", Class.class);
-		names.setAccessible(true);
-		try {
-			names.invoke(null, Object.class);
+			Method names = RuleDependencyChecker.class
+				.getDeclaredMethod("getRuleNames", Class.class);
+			names.setAccessible(true);
+			String[] nameResult = (String[]) names.invoke(null, Object.class);
+			assertEquals(0, nameResult.length);
+
+			boolean sawNoSuchFieldWarning = false;
+			for (LogRecord record : records) {
+				if (record.getLevel() == Level.WARNING
+					&& record.getThrown() instanceof NoSuchFieldException) {
+					sawNoSuchFieldWarning = true;
+					break;
+				}
+			}
+			assertTrue("Expected WARNING log with NoSuchFieldException", sawNoSuchFieldWarning);
 		}
-		catch (Exception expected) {
-			assertNotNull(expected);
+		finally {
+			logger.removeHandler(capture);
+			logger.setUseParentHandlers(prevUseParent);
 		}
 	}
 
