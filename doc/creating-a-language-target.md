@@ -8,10 +8,11 @@ This guide explains how to build a code-generation target for a new language *X*
 
 In this repository, only the **Java** target (`JavaTarget`, `Java.stg`, `runtime/Java`, `runtime/JavaAnnotations`) is bundled. Non-Java targets are developed as **independent repositories** (see [targets.md](targets.md)) that depend on `me.sunlan:antlr4`, `me.sunlan:runtime-testsuite`, and `me.sunlan:antlr4-testgen-maven-plugin`.
 
-When invoked with `-Dlanguage=<X>` (or `options { language=<X>; }`), `org.antlr.v4.codegen.CodeGenerator.loadLanguageTarget(String)` dynamically loads:
+When invoked with `-Dlanguage=<X>` (or `options { language=<X>; }`), `org.antlr.v4.codegen.CodeGenerator.loadLanguageTarget(String)` resolves the target as follows:
 
-1. Target descriptor class **`org.antlr.v4.codegen.target.<X>Target`** on the classpath (instantiated via `public <X>Target(CodeGenerator gen)`).
-2. StringTemplate group **`org/antlr/v4/tool/templates/codegen/<X>/<X>.stg`** on the classpath (see [StringTemplate](https://www.stringtemplate.org/)).
+1. **JPMS-safe `TargetProvider` SPI (`@since 4.13.2.24`):** Searches `java.util.ServiceLoader` for an `org.antlr.v4.codegen.TargetProvider` implementation registered under `META-INF/services/org.antlr.v4.codegen.TargetProvider` (or `provides org.antlr.v4.codegen.TargetProvider` in `module-info.java`) whose `getLanguage()` matches `<X>`, and invokes `createTarget(CodeGenerator)` (cached per `ClassLoader` via weak references so custom classloaders are never pinned; `"Java"` fast-paths `JavaTargetProvider` directly to `new JavaTarget(this)`). The bundled Java target registers `org.antlr.v4.codegen.target.JavaTargetProvider`.
+2. **Direct default / reflective fallback (backwards compatible):** If no `TargetProvider` matches, `"Java"` constructs `JavaTarget` directly and any other language falls back to loading **`org.antlr.v4.codegen.target.<X>Target`** reflectively on the classpath (instantiated via `public <X>Target(CodeGenerator gen)`).
+3. **Templates:** The target loads its StringTemplate group **`org/antlr/v4/tool/templates/codegen/<X>/<X>.stg`** from the classpath (see [StringTemplate](https://www.stringtemplate.org/)).
 
 ---
 
@@ -29,20 +30,21 @@ Create `org.antlr.v4.codegen.target.<X>Target extends Target` (invoking `super(g
 Override standard target hooks as appropriate for language *X*:
 * `getSerializedATNSegmentLimit()` — maximum literal length per serialized ATN chunk
 * `getInlineTestSetWordSize()` — bit-width for inline token-set bitmask tests (e.g., `64` for `long`)
+* `normalizeAccessLevel(Grammar g, String accessLevel)` (`@since 4.13.2.24`) — optional visibility modifier normalization for grammars declaring `options { accessLevel=...; }`
 * `wantsBaseListener()`, `wantsBaseVisitor()`, `supportsOverloadedMethods()`, and `needsHeader()` — when `needsHeader()` returns `true`, `CodeGenPipeline` also renders `*Header` templates (`ParserFileHeader`, `LexerFileHeader`, `ListenerFileHeader`, `VisitorFileHeader`, and `BaseListenerFileHeader`/`BaseVisitorFileHeader`). **Important:** the default `Target.get*FileName(boolean header)` methods ignore the `header` flag, so any target enabling `needsHeader()` **must** override all five `get*FileName(boolean)` methods (`getRecognizerFileName`, `getListenerFileName`, `getBaseListenerFileName`, `getVisitorFileName`, `getBaseVisitorFileName`) to return distinct header vs. implementation filenames (otherwise generated sources silently overwrite the headers).
 
 #### Opt-In Java Codegen Flags (Safe by Default for New Targets)
 
-`Target.java` defines **17 fork-specific optimization capability flags** (`supportsCompactSingleTokenStarLoop`, `supportsCompactLL1AltTests`, `supportsFlatActionAndSempredDispatch`, `supportsCompactMetadataTables`, `supportsCompactContextClasses`, `supportsDeferredAltBlockContext`, `supportsFusedStateMatch`, `supportsCompactSingleTokenOpt`, `supportsExactUtf8ATNSegments`, `supportsCompactAltBlocks`, `supportsCompactRuleEntry`, `supportsVerifiedLL1Consume`, `supportsCompactSyncLa`, `supportsCompactBitmaskTests`, `supportsCompactTwoAltSwitch`, `supportsFusedDeferredAltEntry`, and `supportsDeferredChoiceSync`).
+`Target.java` defines **22 fork-specific optimization capability flags** on `4.13.2.24-SNAPSHOT` (`17` on tag `4.13.2.23`): `supportsCompactSingleTokenStarLoop`, `supportsCompactLL1AltTests`, `supportsFlatActionAndSempredDispatch`, `supportsCompactMetadataTables`, `supportsCompactContextClasses`, `supportsDeferredAltBlockContext`, `supportsFusedStateMatch`, `supportsCompactSingleTokenOpt`, `supportsExactUtf8ATNSegments`, `supportsCompactAltBlocks`, `supportsCompactRuleEntry`, `supportsVerifiedLL1Consume`, `supportsCompactSyncLa`, `supportsCompactBitmaskTests`, `supportsCompactTwoAltSwitch`, `supportsFusedDeferredAltEntry`, `supportsDeferredChoiceSync`, plus (`@since 4.13.2.24`) `supportsDirectPrecedenceCheck`, `supportsCompactListenerAndVisitor`, `supportsCompactControlFlow` (paired with `getCompactLineWidth()`, defaulting to `72` on `Target` and `220` in `JavaTarget`), `supportsFastLeftRecursiveRule`, and `supportsDirectPrecedenceSwitch`.
 
-* **All 17 default to `false` on `Target`** and are overridden to `true` **only** in [`JavaTarget.java`](../tool/src/org/antlr/v4/codegen/target/JavaTarget.java).
-* While `JavaOutputModelOptimizer` populates Tier 2a/2b auxiliary fields on output-model objects unconditionally (harmlessly ignored by non-Java `.stg` templates that do not reference them), all 17 flag-gated codegen rewrites stay disabled unless opted in, `populateAllowListedSempredTexts` is explicitly gated on `JavaTarget`, and Warning `207` (`RAW_JAVA_CONTEXT_IN_PREDICATE`) is gated on target language `"Java"`.
+* **All 22 default to `false` on `Target`** and are overridden to `true` **only** in [`JavaTarget.java`](../tool/src/org/antlr/v4/codegen/target/JavaTarget.java).
+* While `JavaOutputModelOptimizer` populates Tier 2a/2b auxiliary fields on output-model objects unconditionally (harmlessly ignored by non-Java `.stg` templates that do not reference them), all 22 flag-gated codegen rewrites stay disabled unless opted in, `JavaFlatDispatchOptimizer.populateAllowListedSempredTexts` is explicitly gated on `JavaTarget`, and Warning `207` (`RAW_JAVA_CONTEXT_IN_PREDICATE`) is gated on target language `"Java"`.
 
 ### 2. Author `<X>.stg` Code-Generation Templates
 
 Create `org/antlr/v4/tool/templates/codegen/<X>/<X>.stg` defining the core output-model templates (`ParserFile`, `Parser`, `LexerFile`, `Lexer`, `ListenerFile`, `BaseListenerFile`, `VisitorFile`, `BaseVisitorFile`, `CodeBlockForAlt`, `AltBlock`, etc.).
 
-[`tool/resources/org/antlr/v4/tool/templates/codegen/Java/Java.stg`](../tool/resources/org/antlr/v4/tool/templates/codegen/Java/Java.stg) is the sole bundled reference template in this repository; note that branches guarded by the 17 opt-in flags are Java-specific and are not required for a baseline target.
+[`tool/resources/org/antlr/v4/tool/templates/codegen/Java/Java.stg`](../tool/resources/org/antlr/v4/tool/templates/codegen/Java/Java.stg) is the sole bundled reference template in this repository; note that branches guarded by the 22 opt-in flags are Java-specific and are not required for a baseline target.
 
 ### 3. Implement the Runtime Library for Language *X*
 

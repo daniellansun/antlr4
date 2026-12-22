@@ -43,7 +43,7 @@ e    : e '*' e        # Mult
      ;
 ```
 
-ANTLR generates a context subclass per label and corresponding methods on `AListener`. *(Fork note: unlike upstream `org.antlr:4.13.2`, both `me.sunlan:4.13.2.23` and `com.tunnelvisionlabs:4.9.0` also declare base-rule `enter`/`exit` methods such as `enterStat`/`enterE` alongside alt-specific methods on generated listeners and visitors—prefer subclassing `ABaseListener` rather than implementing `AListener` directly.)*
+ANTLR generates a context subclass per label and corresponding methods on `AListener`. *(Fork note: unlike upstream `org.antlr:4.13.2`, both `me.sunlan` (`4.13.2.23` and `4.13.2.24-SNAPSHOT`) and `com.tunnelvisionlabs:4.9.0` also declare base-rule `enter`/`exit` methods such as `enterStat`/`enterE` alongside alt-specific methods on generated listeners and visitors—prefer subclassing `ABaseListener` rather than implementing `AListener` directly.)*
 
 ```java
 public interface AListener extends ParseTreeListener {
@@ -130,7 +130,7 @@ s : field
   ;
 ```
 
-> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` transparently uses package-private **24-byte `SmallChildList`** (storing 1–2 children inline with zero backing array allocation, vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`) and **32-byte `LazyTerminalChildList`** (storing matched terminal leaves as raw `Token` references and lazily materializing `TerminalNodeImpl` wrappers on first access; eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for full-tree-walk measurements.
+> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` on `4.13.2.24-SNAPSHOT` transparently uses package-private **monomorphic 32-byte `SmallChildList`** (unifying `4.13.2.22`/`4.13.2.23`'s 24-byte `SmallChildList` and 32-byte `LazyTerminalChildList`, vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`), storing up to 3 children inline with zero backing array allocation, storing matched terminal leaves in place as raw `Token` references, and lazily materializing `TerminalNodeImpl` wrappers on first access (eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden; cold tail/insert growth outlined to `SmallChildListOps`). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) and [Optimized Fork Technical Reference](optimized-fork.md#parser-runtime-parse-trees-and-error-handling).
 
 ---
 

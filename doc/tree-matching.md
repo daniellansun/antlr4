@@ -127,6 +127,6 @@ List<ParseTreeMatch> matches = p.findAll(tree, xpath);
 System.out.println(matches);
 ```
 
-> **Fork note:** Both `ParseTreePatternMatcher` and `XPath` operate transparently over this fork's `SmallChildList` and `LazyTerminalChildList` child storage (materializing `TerminalNodeImpl` wrappers automatically on access), and `XPath.split` uses zero-copy `CharStreams.fromString(...)`.
+> **Fork note:** Both `ParseTreePatternMatcher` and `XPath` operate transparently over this fork's `SmallChildList` child storage (which unifies `4.13.2.23`'s `LazyTerminalChildList` into in-place lazy `TerminalNodeImpl` materialization on `4.13.2.24-SNAPSHOT`), and `XPath.split` uses zero-copy `CharStreams.fromString(...)`.
 
 See [`TestXPath.java`](../tool/test/org/antlr/v4/test/tool/TestXPath.java).

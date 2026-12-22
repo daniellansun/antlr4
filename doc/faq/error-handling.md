@@ -70,14 +70,16 @@ parser.setErrorHandler(new ResilientErrorStrategy());
 parser.setErrorHandler(new ResilientErrorStrategy(true));
 ```
 
-Backed by package-private `StructuralTokens` (a lock-free weak cache deriving delimiter pairs and anchors once per vocabulary), `ResilientErrorStrategy` adds four targeted overrides over `DefaultErrorStrategy`:
+Backed by package-private `StructuralTokens` (a lock-free weak cache deriving delimiter pairs and anchors once per vocabulary), `ResilientErrorStrategy` adds targeted overrides over `DefaultErrorStrategy`:
 
 1. Protects fixed literal anchors (`;`, `then`, `else`, `elif`, `elsif`, `elseif`, `end`, `catch`, `finally`, `do`, `fi`, `done`) and closing delimiters (`)`, `}`, `]`) with an unclosed matching opener on an active rule frame from `singleTokenDeletion`.
 2. Computes a single-pass O(n) opener-stack delimiter-scoped `getErrorRecoverySet`.
 3. Uses top-frame-only balanced `consumeUntil` (popping depth only when a closer matches the top expected closer).
 4. Optionally emits rule-condensed expected-token summaries when constructed with `new ResilientErrorStrategy(true)`.
+5. **Continuation-token `reportNoViableAlternative` diagnostics (`@since 4.13.2.24`):** Appends expected continuations computed from static `0xFF` certificates or predicate-filtered dead-end ATN configurations.
+6. **ATN-inferred missing-separator diagnostics (`@since 4.13.2.24`):** Recognizes missing separators in greedy non-precedence `(SEP elem)*` loops in `sync` / `reportInputMismatch` and emits `"missing <SEP> before <tok>"`.
 
-See [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling) for documented limitations and non-contractual opt-in status.
+For lexer errors and zero-table source-line caret formatting with full Unicode code-point escaping, `4.13.2.24-SNAPSHOT` also provides opt-in **`org.antlr.v4.runtime.LexerDiagnostics`** (`formatLexerError`, `escapeCodePoint`, `escapeText`, `getSourceLine`, `formatSourceCaret` — `0.00%` happy-path cost, leaving default `Lexer.notifyListeners` unchanged). See [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling) for documented limitations and non-contractual opt-in status.
 
 ---
 

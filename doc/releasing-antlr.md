@@ -2,7 +2,7 @@
 
 This runbook documents the release process for **`daniellansun/antlr4`** (branch `opt`, Maven group **`me.sunlan`**, **Java 8+**). Published artifacts live on Maven Central under [`me.sunlan`](https://central.sonatype.com/artifact/me.sunlan/antlr4) ([repo1.maven.org/maven2/me/sunlan/](https://repo1.maven.org/maven2/me/sunlan/)).
 
-> **Note on OSSRH retirement:** Legacy `oss.sonatype.org` was shut down on 2025-06-30. Root `pom.xml` deploys via `nexus-staging-maven-plugin:1.6.13` to the Central Publisher Portal OSSRH Staging API (`https://ossrh-staging-api.central.sonatype.com`) with `<autoReleaseAfterClose>true</autoReleaseAfterClose>`.
+> **Note on OSSRH retirement:** Legacy `oss.sonatype.org` was shut down on 2025-06-30. Root `pom.xml` deploys via `nexus-staging-maven-plugin:1.7.0` to the Central Publisher Portal OSSRH Staging API (`https://ossrh-staging-api.central.sonatype.com`) with `<autoReleaseAfterClose>true</autoReleaseAfterClose>`.
 
 ---
 
@@ -27,9 +27,9 @@ mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:ja
 ```
 
 Confirm:
-* Zero test failures/errors across all modules (`runtime/Java`, `tool`, `antlr4-maven-plugin`, `perf-testsuite`).
+* Zero test failures/errors across all modules on OpenJDK 8 (`3,311` tests across `runtime/Java`, `tool`, `antlr4-maven-plugin`, and `perf-testsuite`), plus portable `runtime/Java` test passes (`1,558` tests with `-Dmaven.compiler.release=8`) on OpenJDK 17 and OpenJDK 25.
 * `TestHppcApiBoundary` and `verify-runtime-jar` pass. The runtime JAR declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, contains zero `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entries, and exposes no HPPC type on a `public` or `protected` API.
-* All 7 JAR-producing reactor modules declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
+* All 7 JAR-producing reactor modules (plus `antlr4-<version>-complete.jar` with `org.antlr.antlr4.complete`) declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
 * Compiled `.class` files carry major version `52` (`0x34`, Java 8).
 * Downstream compatibility tests (such as `daniellansun/groovy-parser` on OpenJDK 8 and `apache/groovy` on OpenJDK 25) pass against the locally installed artifacts.
 
@@ -65,7 +65,7 @@ git commit -m "release <version>"
 
 ## 3. Configure `~/.m2/settings.xml` and GPG
 
-Ensure `~/.m2/settings.xml` (mode `0600`) has Central Publisher Portal user-token credentials for `sonatype-nexus-staging` and `sonatype-nexus-snapshots`, plus GPG signing configuration (`maven-gpg-plugin:3.0.1` runs automatically during `verify` with `--pinentry-mode loopback`):
+Ensure `~/.m2/settings.xml` (mode `0600`) has Central Publisher Portal user-token credentials for `sonatype-nexus-staging` and `sonatype-nexus-snapshots`, plus GPG signing configuration (`maven-gpg-plugin:3.2.8` runs automatically during `verify` with `--pinentry-mode loopback`):
 
 ```xml
 <settings>
@@ -117,7 +117,7 @@ mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.e
 * `-Dmaven.test.skip=true` skips test compilation and `-tests.jar` creation; standard `.jar`, `-sources.jar`, `-javadoc.jar`, and `.pom` artifacts (plus `.asc` signatures) are published.
 * `tool`'s `maven-shade-plugin` execution is bound to the default `package` phase, so `release.sh` / `release.bat` upload `antlr4-<version>-complete.jar` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded) together with the modular tool JAR. The runtime `complete` classifier stays inside the `sonatype-oss-release` profile and is not built by those scripts.
 * `nexus-staging-maven-plugin` automatically closes and releases the staging repository (`<autoReleaseAfterClose>true</autoReleaseAfterClose>`).
-* *(Warning: avoid `mvn release:prepare` / `mvn release:perform` or activating `-Psonatype-oss-release` without first auditing that legacy profile in `pom.xml`, `tool/pom.xml`, and `runtime/Java/pom.xml`—it still references `${env.JAVA6_HOME}/lib/rt.jar`, Graphviz `dot`, stale `org.antlr:*` `dependencySourceInclude` filters, and `<tagNameFormat>@{project.version}-opt</tagNameFormat>`.)*
+* *(Warning: avoid `mvn release:prepare` / `mvn release:perform` or activating `-Psonatype-oss-release` without first auditing that legacy profile in `pom.xml`, `tool/pom.xml`, and `runtime/Java/pom.xml`—it still references `${env.JAVA6_HOME}/lib/rt.jar`, Graphviz `dot`, a stale `org.antlr:*` `dependencySourceInclude` filter in `runtime/Java/pom.xml` [`tool/pom.xml` already uses `me.sunlan:antlr4-*`], and `<tagNameFormat>@{project.version}-opt</tagNameFormat>`.)*
 
 ---
 

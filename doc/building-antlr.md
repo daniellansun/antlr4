@@ -6,7 +6,7 @@ Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.
 
 ## Prerequisites
 
-* **JDK 8** to build and test this repository from source (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on both OpenJDK 8 and OpenJDK 25).
+* **JDK 8** to build and test this repository from source (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on OpenJDK 8, OpenJDK 17, and OpenJDK 25; portable `runtime/Java` tests can also run on JDK 17/25 with `-Dmaven.compiler.release=8`).
 * **Apache Maven 3.9 or newer** (`MAVEN_OPTS="-Xmx1g"` is recommended; CI uses 3.9.16). `maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older. `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ---

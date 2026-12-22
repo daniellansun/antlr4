@@ -6,7 +6,7 @@ Specialized abstract syntax trees (ASTs) omit syntactic punctuation (representin
 
 In this optimized fork:
 
-* **`SmallChildList` and `LazyTerminalChildList`** drastically cut the memory cost of building an intermediate parse tree before lowering to a domain AST or IR (see [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling)).
+* **`SmallChildList`** (monomorphic 32-byte inline + in-place lazy terminal storage on `4.13.2.24-SNAPSHOT`, unifying `4.13.2.23`'s `SmallChildList` and `LazyTerminalChildList`) drastically cuts the memory cost of building an intermediate parse tree before lowering to a domain AST or IR (see [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling)).
 * **`options { baseContext=otherRule; }`** lets syntactic rule variants share a single `ParserRuleContext` class so translator/lowering logic does not duplicate context types.
 * **`parser.setBuildParseTree(false)`** remains available for streaming, action-driven translation where no tree is needed.
 

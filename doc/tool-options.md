@@ -172,7 +172,7 @@ Used with `-XdbgST`; blocks the ANTLR tool until the `STViz` inspector window is
 Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. In this optimized fork, `-Xforce-atn` (`Tool.force_atn`) also disables Java LL(1) and deferred-context code-generation rewrites so raw `adaptivePredict` loops and branches remain intact for debugging:
 
 * Tier 2a/2b/2c labeled-alternative and deferred-context allocation (`JavaOutputModelOptimizer`) and left-recursive primary deferral (`OutputModelController`)
-* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, and 2-alt `if / else if` lowering
+* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, and direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`)
 * Single-token `*` / `?` helper lowering (`StarBlock` / `OptionalBlock`)
 
 ### `-Xlog`

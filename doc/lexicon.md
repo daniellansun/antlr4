@@ -94,9 +94,9 @@ a : '外' ;
 
 ### Runtime Character Streams in This Fork
 
-Generated Java recognizers operate over the full Unicode code-point range (`0x0000..0x10FFFF`). Construct input streams using the `CharStreams` factory methods (`fromString`, `fromFileName`, `fromFile`, `fromStream`, `fromChannel`, `fromReader`—defaulting to UTF-8 for byte sources; note that `CharStreams.fromPath` does not exist in this fork and `ANTLRInputStream`/`ANTLRFileStream` are `@Deprecated`).
+Generated Java recognizers operate over the full Unicode code-point range (`0x0000..0x10FFFF`). Construct input streams using the `CharStreams` factory methods (`fromString`, `fromPath` [`@since 4.13.2.24`, absent on `4.13.2.23`], `fromFileName`, `fromFile`, `fromStream`, `fromChannel`, `fromReader`—defaulting to UTF-8 for byte sources; `ANTLRInputStream`/`ANTLRFileStream` are `@Deprecated`).
 
-In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic in O(N)—or an 8-char strided scan on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
+In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic in O(N)—or a reverse 8-char 2-accumulator scan `fromStringJdk8Scan` on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
 
 ---
 

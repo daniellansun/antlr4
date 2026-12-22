@@ -93,7 +93,7 @@ Output:
 
 ## Custom Formatted Binary Stream (Non-Deprecated)
 
-Because `ANTLRFileStream` is `@Deprecated` and `CodePointCharStream`'s constructor is `private` (with `final getText(Interval)`), customize token text formatting by wrapping a `CodePointCharStream` in a delegating `UnicodeCharStream`:
+Because `ANTLRFileStream` is `@Deprecated` and `CodePointCharStream`'s constructors are package-private (with `final getText(Interval)`), customize token text formatting by wrapping a `CodePointCharStream` in a delegating `UnicodeCharStream`:
 
 ```java
 import java.io.IOException;

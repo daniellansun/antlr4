@@ -8,12 +8,13 @@ In this fork's bundled Java runtime (`me.sunlan`, **Java 8+**; see [targets.md](
 
 ## Creating Unicode Character Streams (`CharStreams`)
 
-`org.antlr.v4.runtime.CharStreams` provides the following factory methods (defaulting to **UTF-8** and `CodingErrorAction.REPLACE` for byte-based sources; note that `CharStreams.fromPath` does **not** exist in this fork):
+`org.antlr.v4.runtime.CharStreams` provides the following factory methods (defaulting to **UTF-8** and `CodingErrorAction.REPLACE` for byte-based sources; `CharStreams.fromPath` is absent on tag `4.13.2.23` and added `@since 4.13.2.24`):
 
 * `CharStreams.fromString(String s[, String sourceName])` *(returns `CodePointCharStream`)*
+* `CharStreams.fromPath(Path path[, Charset charset])` *(`@since 4.13.2.24`; returns `CharStream`)*
 * `CharStreams.fromFileName(String fileName[, Charset charset])` *(returns `CharStream`)*
 * `CharStreams.fromFile(File file[, Charset charset])` *(returns `CharStream`)*
-* `CharStreams.fromStream(InputStream is[, Charset charset[, String sourceName, long inputSize]])` *(returns `CharStream`; closes `is`)*
+* `CharStreams.fromStream(InputStream is[, Charset charset[, long inputSize | String sourceName, long inputSize]])` *(returns `CharStream`; closes `is`; 3-arg `inputSize` overload `@since 4.13.2.24`)*
 * `CharStreams.fromChannel(ReadableByteChannel channel, ...)` *(1-/2-arg return `CharStream`, 4-/6-arg return `CodePointCharStream`; closes `channel`)*
 * `CharStreams.fromReader(Reader r[, String sourceName])` *(returns `CodePointCharStream`; closes `r`)*
 
@@ -73,7 +74,7 @@ CharStream input = CharStreams.fromFileName("inputfile", Charset.forName("window
 
 `CodePointCharStream` picks the tightest backing representation for each input:
 
-* **Zero-copy BMP `String` fast path (`CodePointStringCharStream`, fork optimization):** Whereas both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0` copy input `String`s into newly allocated backing arrays inside `CharStreams.fromString`, `me.sunlan:4.13.2.22` inspects the `String`—using `fromStringCompact` on JDK 9+ Compact Strings JVMs (where HotSpot C2 inlines `String.codePointCount(0, len)` and folds `isLatin1()` into an O(1) `LATIN1` coder check; non-Latin1 UTF-16 BMP strings such as CJK or Cyrillic still execute an O(N) `StringUTF16.codePointCount` scan) or an 8-character strided scan (`fromStringJdk8Scan`) on JDK 8. When no supplementary code points are present, it wraps the `String` directly with **zero `byte[]`/`char[]` copy** and runs straight-line through `CodePointLexerRunner.execString`. Together with `AsciiSelfLoopSnapshot` and dual-mode packed `TokenList`, this delivers **1.49× faster** serial lexing than `org.antlr:4.13.2` and **1.83× faster** than `com.tunnelvisionlabs:4.9.0` with **−78.0% lower heap allocation** and `0.0 ms` median per-pass G1GC across the full 17,689-file JDK 8 `src.zip` corpus on OpenJDK 8 (see [antlr4-three-way-comparison.md](antlr4-three-way-comparison.md)).
+* **Zero-copy BMP `String` fast path (`CodePointStringCharStream`, fork optimization):** Whereas both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0` copy input `String`s into newly allocated backing arrays inside `CharStreams.fromString`, `me.sunlan` inspects the `String`—using `fromStringCompact` on JDK 9+ Compact Strings JVMs (where HotSpot C2 inlines `String.codePointCount(0, len)` and folds `isLatin1()` into an O(1) `LATIN1` coder check; non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic still execute an O(N) `StringUTF16.codePointCount` scan) or a reverse 8-character 2-accumulator scan (`fromStringJdk8Scan`) on JDK 8. When no supplementary code points are present, it wraps the `String` directly with **zero `byte[]`/`char[]` copy** and runs straight-line through `CodePointLexerRunner.execString` (and quiescence-gated `FlatLexerTable` on `4.13.2.24-SNAPSHOT`). Together with `AsciiSelfLoopSnapshot` and dual-mode packed `TokenList`, this delivers **1.49× faster** serial lexing than `org.antlr:4.13.2` and **1.83× faster** than `com.tunnelvisionlabs:4.9.0` with **−78.0% lower heap allocation** and `0.0 ms` median per-pass G1GC across the full 17,689-file JDK 8 `src.zip` corpus on OpenJDK 8 (`4.13.2.22`; see [antlr4-three-way-comparison.md](antlr4-three-way-comparison.md)).
 * **Adaptive array backing (`CodePoint{8,16,32}BitCharStream`):** Byte/file/channel inputs use `CodePointBuffer` (`BYTE` for pure Latin-1 `0x00..0xFF`—half the memory of legacy `ANTLRFileStream`—upgrading cleanly to `CHAR` for BMP or `INT` only when supplementary code points `> U+FFFF` occur), executed via `CodePointLexerRunner.execBuffered`.
 
 > **Performance warning:** Do **not** mix deprecated `ANTLRInputStream`/`ANTLRFileStream` streams with `CharStreams` in the same JVM process if lexing throughput matters. Mixing stream implementations turns monomorphic `CodePointCharStream` call sites into bimorphic or megamorphic dispatches and bypasses `CodePointLexerRunner`.
