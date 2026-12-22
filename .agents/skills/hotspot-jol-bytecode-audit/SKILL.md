@@ -12,7 +12,7 @@ Use this workflow to gather empirical bytecode and object-layout proof before cl
 2. For quick isolated method-size prototypes, compile with `javac --release 8` (or Java 8 `javac`) in a scratch directory outside tracked source trees; clean up scratch artifacts afterwards.
 
 ## Step 2: Audit Bytecode Size, Exception Tables & Inlining Budgets
-1. Run `javap -c -p -v <class>` on every touched or proposed hot class.
+1. Run `javap -c -p -v <class>` on every touched or proposed hot class. When extracting exact `code_length` programmatically across many classes, parse the binary `.class` `Code` attribute length directly (JDK 8 `javap -v` does not emit a `code_length=<N>` token).
 2. Record and verify:
    - **Hot leaves:** `Code` attribute length `<= 35 B` (`MaxInlineSize`).
    - **Mid-tier / outlined loops:** `<= 325 B` (`FreqInlineSize`) for inlined mid-tier methods; `exc = 0` exception table entries on hot loops; `<= 6` arguments (including `this` on instance methods) for x86-64 register passing (`j_rarg0..5`) on static hot loops.
@@ -22,7 +22,7 @@ Use this workflow to gather empirical bytecode and object-layout proof before cl
 
 ## Step 3: Run Live Multi-Mode JOL Object-Layout Inspection
 1. Resolve a local `jol-core` JAR (e.g., from the local Maven repository or test classpath — **never** add JOL to production `pom.xml` dependencies).
-2. Run `ClassLayout.parseClass(Target.class).toPrintable()` against every modified runtime class under:
+2. Run `ClassLayout.parseClass(Target.class)` (`toPrintable()`, `instanceSize()`, `getLossesTotal()` — note JOL 0.17 uses `getLossesTotal()`, not `lossesTotal()`) against every modified runtime class under:
    - **Java 8 COOPS** (default `-XX:+UseCompressedOops`),
    - **Modern JDK COOPS** (e.g., JDK 21/25),
    - **Non-COOPS** (`-XX:-UseCompressedOops`), and optionally `-XX:+UseCompactObjectHeaders` when available.
