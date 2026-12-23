@@ -94,8 +94,10 @@ public class TestFlatLexerNonAsciiAfterToken {
 		atn.addState(wsMid);
 		atn.addState(wsAct);
 		start.addTransition(new EpsilonTransition(wsStart));
-		wsStart.addTransition(new AtomTransition(wsMid, ' '));
-		wsMid.addTransition(new AtomTransition(wsMid, ' '));
+		org.antlr.v4.runtime.misc.IntervalSet spaces = org.antlr.v4.runtime.misc.IntervalSet.of(' ', ' ');
+		spaces.add('\t');
+		wsStart.addTransition(new org.antlr.v4.runtime.atn.SetTransition(wsMid, spaces));
+		wsMid.addTransition(new org.antlr.v4.runtime.atn.SetTransition(wsMid, spaces));
 		wsMid.addTransition(new org.antlr.v4.runtime.atn.ActionTransition(wsAct, 1, 0, false));
 		wsAct.addTransition(new EpsilonTransition(wsStop));
 
