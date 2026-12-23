@@ -36,7 +36,9 @@ public class TestGeneratedGrammarLexerTokenization {
 		List<Integer> types = tokenTypes(lexer);
 		assertTrue(types.contains(ANTLRLexer.GRAMMAR));
 		assertTrue(types.contains(ANTLRLexer.STRING_LITERAL));
-		assertTrue(types.size() >= 5);
+		assertTrue(types.contains(ANTLRLexer.ACTION));
+		assertTrue(types.contains(ANTLRLexer.COLON));
+		assertTrue(types.size() >= 8);
 	}
 
 	@Test

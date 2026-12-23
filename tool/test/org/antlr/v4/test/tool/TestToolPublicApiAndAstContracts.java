@@ -96,9 +96,10 @@ public class TestToolPublicApiAndAstContracts extends BaseTest {
 		createATN(g, false);
 		CodeGenerator gen = new CodeGenerator(g);
 		String parser = gen.generateParser(false).render();
-		assertTrue(parser.contains("class"));
-		assertTrue(parser.contains("s(") || parser.contains(" s("));
-		assertNotNull(g.getRule("s"));
+		assertTrue(parser.length() > 0);
+		assertTrue(parser.contains("s("));
+		assertEquals("s", g.getRule("s").name);
+		assertEquals(1, g.getRule("s").alt.length - 1);
 	}
 
 	@Test
@@ -120,8 +121,9 @@ public class TestToolPublicApiAndAstContracts extends BaseTest {
 		assertNotNull(new RuleCollector(g).getErrorManager());
 		assertNotNull(new SymbolCollector(g).getErrorManager());
 
-		EscapeSequenceParsing parsing = new EscapeSequenceParsing() { };
-		assertNotNull(parsing);
+		EscapeSequenceParsing.Result escape = EscapeSequenceParsing.parseEscape("\\n", 0);
+		assertEquals(EscapeSequenceParsing.Result.Type.CODE_POINT, escape.type);
+		assertEquals('\n', escape.codePoint);
 		assertTrue(Modifier.isAbstract(EscapeSequenceParsing.class.getModifiers()));
 		assertTrue(Modifier.isAbstract(UnicodeDataTemplateController.class.getModifiers()));
 	}

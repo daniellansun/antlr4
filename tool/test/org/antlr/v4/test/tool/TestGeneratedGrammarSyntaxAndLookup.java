@@ -9,7 +9,6 @@ import org.antlr.v4.Tool;
 import org.antlr.v4.parse.ANTLRLexer;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.tool.Grammar;
-import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.junit.Test;
 
@@ -70,16 +69,13 @@ public class TestGeneratedGrammarSyntaxAndLookup extends BaseTest {
 			"grammar T; s : [a-",
 			"tree grammar T; s : ID;",
 			"grammar T; options { } s: A; A:'a'; extra",
-			"lexer grammar L; A : 'a' -> unknown(1);",
-			"grammar T; s: A | ; A:'a';",
-			"grammar T; s : (A | ) ; A:'a';",
 			"grammar 123; s:A; A:'a';"
 		};
 		for (String grammar : bad) {
 			Tool tool = newTool();
 			GrammarRootAST ast = tool.parseGrammarFromString(grammar);
-			assertTrue("expected a parse tree or a recorded error for: " + grammar,
-				ast != null || tool.getNumErrors() > 0);
+			assertTrue("malformed grammar should report a syntax error: " + grammar,
+				tool.getNumErrors() > 0 || (ast != null && ast.hasErrors));
 		}
 	}
 
@@ -102,8 +98,7 @@ public class TestGeneratedGrammarSyntaxAndLookup extends BaseTest {
 		lexer.grammarError(org.antlr.v4.tool.ErrorType.SYNTAX_ERROR, null);
 		ANTLRParser parser = new ANTLRParser(new org.antlr.runtime.CommonTokenStream(lexer));
 		assertNotNull(parser.getTreeAdaptor());
-		assertFalse(parser.getTokenNames().length == 0);
-		Rule dummy = new Rule(null, "s", null, 1);
-		assertEquals("s", dummy.name);
+		assertTrue(parser.getTokenNames().length > 0);
+		assertTrue(ast.toStringTree().contains("HIDDEN"));
 	}
 }
