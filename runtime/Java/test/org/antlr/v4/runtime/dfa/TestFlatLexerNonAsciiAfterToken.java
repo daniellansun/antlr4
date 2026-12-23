@@ -58,6 +58,10 @@ public class TestFlatLexerNonAsciiAfterToken {
 		assertTrue(leading != -1L);
 		int leadingStop = (int) ((leading >>> 16) & 0xFL);
 		assertEquals(FlatLexerTable.STOP_MISS, leadingStop);
+		long looped = dfa.scanFlatStringPage("aaa\u00e9", page, 0, probe.getInterpreter(), params);
+		assertTrue(looped != -1L);
+		int loopStop = (int) ((looped >>> 16) & 0xFL);
+		assertEquals(FlatLexerTable.STOP_MISS, loopStop);
 	}
 
 	private static ATN idLexer() {

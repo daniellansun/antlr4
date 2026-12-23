@@ -113,6 +113,17 @@ public class TestWarmAcceptAndContextShadow {
 		input.seek(0);
 		int missing = sim.adaptivePredict(input, 0, ParserRuleContext.EMPTY);
 		assertTrue(missing >= 1 || missing == ATN.INVALID_ALT_NUMBER || missing == 0);
+
+		parser.setPrecedence(0);
+		atn.ll1Table = new ATN.Ll1Table(new byte[4], 4, 1);
+		atn.cachePrecedenceAlt(0, 0, 1, 1);
+		assertEquals(1, atn.cachedPrecedenceAlt(0, 0, 1));
+		input.seek(0);
+		int cached = sim.tryFastSll(input, 0);
+		assertEquals(1, cached);
+		input.seek(0);
+		int predicted = sim.adaptivePredict(input, 0, ParserRuleContext.EMPTY);
+		assertTrue(predicted >= 1 || predicted == ATN.INVALID_ALT_NUMBER);
 	}
 
 	private static ATN conflictAtn() {
