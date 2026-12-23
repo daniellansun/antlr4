@@ -71,6 +71,9 @@ public class TestFlatLexerCompressedAndNonAsciiMiss {
 		assertTrue(leading != -1L);
 		int leadingStop = (int) ((leading >>> 16) & 0xFL);
 		assertEquals(FlatLexerTable.STOP_MISS, leadingStop);
+		long keyword = dfa.scanFlatStringPage("kw0 id", page, 0, sim, params);
+		assertTrue(keyword != -1L);
+		assertTrue((int) (keyword & 0xFFFFL) >= 1);
 
 		List<Integer> types = new ArrayList<Integer>();
 		LexerInterpreter full = lexer(atn, "kw1 id");
