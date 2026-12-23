@@ -30,7 +30,7 @@ import static org.junit.Assert.assertTrue;
 public class TestNestedArrayContextAndDfaErrorEdge {
 
 	@Test
-	public void nestedArrayContextsCompareThroughTheirParents() {
+	public void nestedArrayContextsCompareThroughTheirParents() throws Exception {
 		ArrayPredictionContext leftInner = array(1, 2);
 		ArrayPredictionContext rightInner = array(1, 2);
 		ArrayPredictionContext differentInner = array(1, 3);
@@ -48,6 +48,21 @@ public class TestNestedArrayContextAndDfaErrorEdge {
 		assertFalse(left.equals(different));
 		assertEquals(left.hashCode(), same.hashCode());
 		assertFalse(leftInner.equals(differentInner));
+
+		java.lang.reflect.Method bounded = ArrayPredictionContext.class.getDeclaredMethod(
+			"equalsBounded", ArrayPredictionContext.class, ArrayPredictionContext.class, int.class);
+		bounded.setAccessible(true);
+		assertEquals(0, bounded.invoke(null, leftInner, differentInner, 17));
+		assertEquals(-1, bounded.invoke(null, leftInner, rightInner, 1));
+		assertEquals(17, bounded.invoke(null, leftInner, leftInner, 17));
+
+		ArrayPredictionContext leftSameHash = new ArrayPredictionContext(leftInner.parents, new int[] { 1, 2 }, 42);
+		ArrayPredictionContext rightSameHash = new ArrayPredictionContext(rightInner.parents, new int[] { 1, 4 }, 42);
+		assertEquals(leftSameHash.hashCode(), rightSameHash.hashCode());
+		assertEquals(0, bounded.invoke(null, leftSameHash, rightSameHash, 17));
+		ArrayPredictionContext shorter = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_LOCAL }, new int[] { 1 }, 42);
+		assertEquals(0, bounded.invoke(null, leftSameHash, shorter, 17));
 	}
 
 	@Test
@@ -68,6 +83,16 @@ public class TestNestedArrayContextAndDfaErrorEdge {
 			assertEquals(0, badParser.getInputStream().index());
 		}
 
+		Parser againParser = parser(atn, 3);
+		ParserATNSimulator again = new ParserATNSimulator(againParser, atn);
+		try {
+			int alt = again.adaptivePredict(againParser.getInputStream(), 0, ParserRuleContext.EMPTY);
+			assertTrue(alt == ATN.INVALID_ALT_NUMBER || alt < 1);
+		}
+		catch (NoViableAltException expected) {
+			assertEquals(0, againParser.getInputStream().index());
+		}
+
 		DFA dfa = atn.decisionToDFA[0];
 		boolean sawError = false;
 		for (DFAState state : dfa.states.keySet()) {
@@ -75,7 +100,8 @@ public class TestNestedArrayContextAndDfaErrorEdge {
 				sawError = true;
 			}
 		}
-		assertTrue(sawError || dfa.s0.get() != null);
+		assertTrue(dfa.s0.get() != null);
+		assertTrue(sawError || dfa.s0.get().getTarget(3) == null || dfa.s0.get().getTarget(3) == ATNSimulator.ERROR);
 	}
 
 	private static ArrayPredictionContext array(int first, int second) {

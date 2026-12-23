@@ -86,12 +86,32 @@ public class TestGeneratedRuleRecoveryOnMalformedTrees extends BaseTest {
 	@Test
 	public void parserEntryRulesRecoverFromTruncatedFragments() throws Exception {
 		assertParserRecovers("A |", "alternativeEntry");
+		assertParserRecovers("A )", "alternativeEntry");
 		assertParserRecovers("|", "elementEntry");
 		assertParserRecovers("s :", "ruleEntry");
+		assertParserRecovers("s : A )", "ruleEntry");
 		assertParserRecovers("(A", "blockEntry");
 		assertParserRecovers("catch", "exceptionGroup");
+		assertParserRecovers("catch [", "exceptionGroup");
 		assertParserRecovers("s : A #", "labeledAlt");
 		assertParserRecovers("(A)*", "blockSuffix");
+		assertParserAccepts("*", "blockSuffix");
+		assertParserRecovers("s : A |", "ruleAltList");
+		assertParserRecovers("options", "rulePrequels");
+	}
+
+	@Test
+	public void atnBuilderAlternativeRejectsAnAltWithNoElements() throws Exception {
+		Grammar g = new Grammar("T.g4", "grammar T; s : ID ; ID:'a';");
+		semanticProcess(g);
+		createATN(g, false);
+		AltAST alt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
+		alt.addChild(node(ANTLRParser.SEMI, ";"));
+		ParserATNFactory factory = new ParserATNFactory(g);
+		factory.setCurrentRuleName("s");
+		ATNBuilder builder = new ATNBuilder(nodes(alt), factory);
+		builder.alternative();
+		assertTrue(builder.getNumberOfSyntaxErrors() > 0);
 	}
 
 	private static void assertVisitorRecovers(GrammarAST ast, String rule) throws Exception {
@@ -115,6 +135,14 @@ public class TestGeneratedRuleRecoveryOnMalformedTrees extends BaseTest {
 		LeftRecursiveRuleWalker walker = new LeftRecursiveRuleWalker(nodes(ast));
 		walker.getClass().getMethod(rule).invoke(walker);
 		assertTrue(rule + " should walk " + ast.toStringTree(), walker.getNumberOfSyntaxErrors() == 0);
+	}
+
+	private static void assertParserAccepts(String text, String rule) throws Exception {
+		ANTLRLexer lexer = new ANTLRLexer(new ANTLRStringStream(text));
+		ANTLRParser parser = new ANTLRParser(new CommonTokenStream(lexer));
+		parser.setTreeAdaptor(new GrammarASTAdaptor());
+		parser.getClass().getMethod(rule).invoke(parser);
+		assertTrue(rule + " should accept [" + text + "]", parser.getNumberOfSyntaxErrors() == 0);
 	}
 
 	private static void assertParserRecovers(String text, String rule) throws Exception {
