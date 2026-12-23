@@ -332,16 +332,21 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 			boolean suppressError = false;
 			int altLabelCount = 0;
 			int outerAltCount = 0;
+			Rule firstUnlabeledRule = null;
 			for (Rule rule : entry.getValue()) {
-				outerAltCount += rule.numberOfAlts;
+				int ruleAltCount = getRuleAltCount(rule);
+				outerAltCount += ruleAltCount;
 				List<GrammarAST> altLabels = ruleCollector.ruleToAltLabels.get(rule.name);
 				if (altLabels != null && !altLabels.isEmpty()) {
-					if (altLabels.size() != rule.numberOfAlts) {
+					if (altLabels.size() != ruleAltCount) {
 						suppressError = true;
 						break;
 					}
 
 					altLabelCount += altLabels.size();
+				}
+				else if (firstUnlabeledRule == null) {
+					firstUnlabeledRule = rule;
 				}
 			}
 
@@ -350,11 +355,21 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 			}
 
 			if (altLabelCount != 0 && altLabelCount != outerAltCount) {
-				Rule errorRule = entry.getValue().get(0);
+				Rule errorRule = firstUnlabeledRule != null ? firstUnlabeledRule : entry.getValue().get(0);
 				g.tool.errMgr.grammarError(ErrorType.RULE_WITH_TOO_FEW_ALT_LABELS_GROUP,
 										   g.fileName, ((CommonTree)errorRule.ast.getChild(0)).getToken(), errorRule.name);
 			}
 		}
+	}
+
+	private static int getRuleAltCount(Rule rule) {
+		if (rule.ast != null) {
+			BlockAST blk = (BlockAST)rule.ast.getFirstChildWithType(BLOCK);
+			if (blk != null) {
+				return blk.getChildCount();
+			}
+		}
+		return rule.numberOfAlts;
 	}
 
 	@Override

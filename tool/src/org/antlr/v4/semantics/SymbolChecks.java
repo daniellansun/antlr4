@@ -114,55 +114,70 @@ public class SymbolChecks {
 	 * for repeated defs.
 	 */
 	public void checkForLabelConflicts(Collection<Rule> rules) {
+		Map<String, Map<String, LabelElementPair>> baseContextLabelNameSpaces =
+			new HashMap<String, Map<String, LabelElementPair>>();
+		Map<String, Map<String, LabelElementPair>> altLabelNameSpaces =
+			new HashMap<String, Map<String, LabelElementPair>>();
+
 		for (Rule r : rules) {
 			checkForAttributeConflicts(r);
 
-			Map<String, LabelElementPair> labelNameSpace = new HashMap<String, LabelElementPair>();
+			String baseContext = r.getBaseContext();
+			boolean hasAltSpecificContexts = r.hasAltSpecificContexts();
+			Map<String, LabelElementPair> ruleLabelNameSpace = null;
+			if (!hasAltSpecificContexts) {
+				ruleLabelNameSpace = getOrCreateLabelNameSpace(baseContextLabelNameSpaces, baseContext);
+			}
+
 			for (int i = 1; i <= r.numberOfAlts; i++) {
 				Alternative a = r.alt[i];
 				for (List<LabelElementPair> pairs : a.labelDefs.values()) {
-					if (r.hasAltSpecificContexts()) {
-						// Collect labelName-labeledRules map for rule with alternative labels.
-						Map<String, List<LabelElementPair>> labelPairs = new HashMap<String, List<LabelElementPair>>();
+					if (hasAltSpecificContexts) {
 						for (LabelElementPair p : pairs) {
-							String labelName = findAltLabelName(p.label);
-							if (labelName != null) {
-								List<LabelElementPair> list;
-								if (labelPairs.containsKey(labelName)) {
-									list = labelPairs.get(labelName);
-								}
-								else {
-									list = new ArrayList<LabelElementPair>();
-									labelPairs.put(labelName, list);
-								}
-								list.add(p);
+							String altLabelName = findAltLabelName(p.label);
+							if (altLabelName == null || altLabelName.isEmpty()) {
+								continue;
 							}
-						}
-
-						for (List<LabelElementPair> internalPairs : labelPairs.values()) {
-							labelNameSpace.clear();
-							checkLabelPairs(r, labelNameSpace, internalPairs);
+							String altKey = baseContext + "#" + org.antlr.v4.misc.Utils.capitalize(altLabelName);
+							Map<String, LabelElementPair> altNameSpace = getOrCreateLabelNameSpace(altLabelNameSpaces, altKey);
+							checkLabelPair(r, altNameSpace, p);
 						}
 					}
 					else {
-						checkLabelPairs(r, labelNameSpace, pairs);
+						checkLabelPairs(r, ruleLabelNameSpace, pairs);
 					}
 				}
 			}
 		}
 	}
 
+	private static Map<String, LabelElementPair> getOrCreateLabelNameSpace(
+		Map<String, Map<String, LabelElementPair>> nameSpaces,
+		String key)
+	{
+		Map<String, LabelElementPair> nameSpace = nameSpaces.get(key);
+		if (nameSpace == null) {
+			nameSpace = new HashMap<String, LabelElementPair>();
+			nameSpaces.put(key, nameSpace);
+		}
+		return nameSpace;
+	}
+
 	private void checkLabelPairs(Rule r, Map<String, LabelElementPair> labelNameSpace, List<LabelElementPair> pairs) {
 		for (LabelElementPair p : pairs) {
-			checkForLabelConflict(r, p.label);
-			String name = p.label.getText();
-			LabelElementPair prev = labelNameSpace.get(name);
-			if (prev == null) {
-				labelNameSpace.put(name, p);
-			}
-			else {
-				checkForTypeMismatch(r, prev, p);
-			}
+			checkLabelPair(r, labelNameSpace, p);
+		}
+	}
+
+	private void checkLabelPair(Rule r, Map<String, LabelElementPair> labelNameSpace, LabelElementPair p) {
+		checkForLabelConflict(r, p.label);
+		String name = p.label.getText();
+		LabelElementPair prev = labelNameSpace.get(name);
+		if (prev == null) {
+			labelNameSpace.put(name, p);
+		}
+		else {
+			checkForTypeMismatch(r, prev, p);
 		}
 	}
 
@@ -249,20 +264,42 @@ public class SymbolChecks {
 			errMgr.grammarError(etype, g.fileName, labelID.token, name, r.name);
 		}
 
-		if (r.args != null && r.args.get(name) != null) {
+		Rule baseRule = getBaseContextRule(r);
+		if (hasAttribute(r.args, baseRule != null ? baseRule.args : null, name)) {
 			ErrorType etype = ErrorType.LABEL_CONFLICTS_WITH_ARG;
 			errMgr.grammarError(etype, g.fileName, labelID.token, name, r.name);
 		}
 
-		if (r.retvals != null && r.retvals.get(name) != null) {
+		if (hasAttribute(r.retvals, baseRule != null ? baseRule.retvals : null, name)) {
 			ErrorType etype = ErrorType.LABEL_CONFLICTS_WITH_RETVAL;
 			errMgr.grammarError(etype, g.fileName, labelID.token, name, r.name);
 		}
 
-		if (r.locals != null && r.locals.get(name) != null) {
+		if (hasAttribute(r.locals, baseRule != null ? baseRule.locals : null, name)) {
 			ErrorType etype = ErrorType.LABEL_CONFLICTS_WITH_LOCAL;
 			errMgr.grammarError(etype, g.fileName, labelID.token, name, r.name);
 		}
+	}
+
+	@Nullable
+	private Rule getBaseContextRule(Rule r) {
+		String baseContext = r.getBaseContext();
+		if (baseContext == null || baseContext.equals(r.name)) {
+			return null;
+		}
+		Rule baseRule = nameToRuleMap.get(baseContext);
+		if (baseRule == null && g != null) {
+			baseRule = g.getRule(baseContext);
+		}
+		return baseRule != r ? baseRule : null;
+	}
+
+	private static boolean hasAttribute(@Nullable AttributeDict ruleAttrs,
+										@Nullable AttributeDict baseAttrs,
+										String name)
+	{
+		return (ruleAttrs != null && ruleAttrs.get(name) != null)
+			|| (baseAttrs != null && baseAttrs.get(name) != null);
 	}
 
 	public void checkForAttributeConflicts(Rule r) {
