@@ -67,6 +67,10 @@ public class TestFlatLexerCompressedAndNonAsciiMiss {
 		int stop = (int) ((result >>> 16) & 0xFL);
 		assertTrue(stop == FlatLexerTable.STOP_MISS || stop == FlatLexerTable.STOP_FULL
 			|| stop == FlatLexerTable.STOP_EOF || stop >= 0);
+		long leading = dfa.scanFlatStringPage("\u00e9id", page, 0, sim, params);
+		assertTrue(leading != -1L);
+		int leadingStop = (int) ((leading >>> 16) & 0xFL);
+		assertEquals(FlatLexerTable.STOP_MISS, leadingStop);
 
 		List<Integer> types = new ArrayList<Integer>();
 		LexerInterpreter full = lexer(atn, "kw1 id");
