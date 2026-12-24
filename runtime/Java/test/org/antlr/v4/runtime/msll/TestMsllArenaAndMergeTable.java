@@ -26,9 +26,77 @@ public class TestMsllArenaAndMergeTable {
 		assertEquals(16, MsllStepMergeTable.normalizeCapacity(16));
 		assertEquals(32, MsllStepMergeTable.normalizeCapacity(17));
 		assertEquals(64, MsllStepMergeTable.normalizeCapacity(64));
-		assertEquals(1 << 30, MsllStepMergeTable.normalizeCapacity(1 << 30));
-		assertEquals(1 << 30, MsllStepMergeTable.normalizeCapacity((1 << 30) + 1));
-		assertEquals(1 << 30, MsllStepMergeTable.normalizeCapacity(Integer.MAX_VALUE));
+		assertEquals(MsllStepMergeTable.MAX_CAPACITY, MsllStepMergeTable.normalizeCapacity(1 << 27));
+		assertEquals(MsllStepMergeTable.MAX_CAPACITY, MsllStepMergeTable.normalizeCapacity((1 << 27) + 1));
+		assertEquals(MsllStepMergeTable.MAX_CAPACITY, MsllStepMergeTable.normalizeCapacity(1 << 30));
+		assertEquals(MsllStepMergeTable.MAX_CAPACITY, MsllStepMergeTable.normalizeCapacity(Integer.MAX_VALUE));
+	}
+
+	@Test
+	public void testMsllStepMergeTableInsertDedupeRehashTrimAndStampRollover() {
+		MsllEventArena arena = new MsllEventArena();
+		arena.reset();
+		int c1 = arena.pushCallFrame(-1, 10, 0, false, 1);
+		int c2 = arena.pushCallFrame(-1, 10, 0, false, 1); // structurally equal to c1
+		int c3 = arena.pushCallFrame(-1, 20, 0, false, 2);
+		int p1 = arena.pushPrecFrame(-1, 5);
+		int p2 = arena.pushPrecFrame(-1, 5); // structurally equal to p1
+		int p3 = arena.pushPrecFrame(-1, 6);
+
+		MsllStepMergeTable table = new MsllStepMergeTable(arena, 16);
+		assertEquals(16, table.capacity());
+		assertEquals(0, table.size());
+		table.clear(); // empty clear is a no-op
+
+		// Insert and deduplicate across growth (16 -> 32 -> 64 -> 128)
+		for (int i = 0; i < 60; i++) {
+			assertTrue(table.addIfAbsent(i, c1, p1, i * 2, i));
+		}
+		assertEquals(60, table.size());
+		assertTrue(table.capacity() >= 128);
+		for (int i = 0; i < 60; i++) {
+			// Structurally equal callHead c2 / precHead p2 must merge!
+			assertTrue(!table.addIfAbsent(i, c2, p2, i * 2, i));
+		}
+
+		// Forced hash collisions verifying exact 5-component equality check
+		assertTrue(table.addIfAbsentWithHash(0x1234, 1, c1, p1, 99, 7));
+		assertTrue(!table.addIfAbsentWithHash(0x1234, 1, c2, p2, 99, 7));
+		assertTrue(table.addIfAbsentWithHash(0x1234, 2, c1, p1, 99, 7)); // different state
+		assertTrue(table.addIfAbsentWithHash(0x1234, 1, c3, p1, 99, 7)); // different call spine
+		assertTrue(table.addIfAbsentWithHash(0x1234, 1, c1, p3, 99, 7)); // different prec spine
+		assertTrue(table.addIfAbsentWithHash(0x1234, 1, c1, p1, 100, 7)); // different inputIndex
+		assertTrue(table.addIfAbsentWithHash(0x1234, 1, c1, p1, 99, 8)); // different treeEventHead
+
+		// clearAndTrim within retention limit retains capacity via O(1) stamp bump
+		int capBefore = table.capacity();
+		table.clearAndTrim(4096, 16);
+		assertEquals(0, table.size());
+		assertEquals(capBefore, table.capacity());
+
+		// Stamp rollover (-1 -> 0 -> 1) clears meta stamps safely without stale-entry collisions
+		assertTrue(table.addIfAbsent(1, c1, p1, 10, 1));
+		try {
+			java.lang.reflect.Field stampField = MsllStepMergeTable.class.getDeclaredField("stamp");
+			stampField.setAccessible(true);
+			stampField.setInt(table, -1);
+		}
+		catch (Exception e) {
+			throw new AssertionError(e);
+		}
+		table.clear();
+		assertEquals(0, table.size());
+		assertTrue("Entry must not collide with stale stamp after -1 -> 0 rollover",
+			table.addIfAbsent(1, c1, p1, 10, 1));
+		assertTrue(table.addIfAbsent(0, c1, p1, 0, 0));
+
+		// clearAndTrim when capacity > maxRetainedCap shrinks back to targetCapacity (even after clear())
+		table.clear();
+		assertEquals(0, table.size());
+		table.clearAndTrim(64, 16);
+		assertEquals(16, table.capacity());
+		assertTrue(table.addIfAbsent(0, c1, p1, 0, 0));
+		assertTrue(!table.addIfAbsent(0, c2, p2, 0, 0));
 	}
 
 	@Test

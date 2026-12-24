@@ -262,7 +262,7 @@ final class ConcurrentContextInterner {
 	/**
 	 * Superclass isolating mutable shard fields ahead of {@link Shard}'s
 	 * trailing padding longs so HotSpot field-packing cannot reorder
-	 * {@code size} or {@code table} onto the next shard's 64-byte cache line.
+	 * {@code size} or {@code table} onto the next shard's 128-byte cache line.
 	 * Fields are package-private (never {@code private}) so Java 8 {@code javac}
 	 * emits zero synthetic {@code access$} bridges.
 	 */
@@ -277,13 +277,15 @@ final class ConcurrentContextInterner {
 	}
 
 	/**
-	 * Cache-line-isolated shard ({@code 80 B} COOPS / {@code 88 B} non-COOPS,
-	 * {@code 0/8} adjacent 64-byte cache-line overlap) preventing false sharing
-	 * of monitor headers and occupancy counts during parallel DFA construction.
+	 * Cache-line-isolated shard ({@code 144 B} COOPS / {@code 152 B} non-COOPS /
+	 * {@code 144 B} JDK 25 COH, {@code 0/16} adjacent 128-byte cache-line overlap
+	 * across all 8-byte base alignments) preventing false sharing of monitor
+	 * headers and occupancy counts during parallel DFA construction on both
+	 * 64-byte x86-64 and 128-byte ARM64/spatial-prefetcher lines.
 	 */
 	private static final class Shard extends ShardFields {
 		@SuppressWarnings("unused")
-		long p0, p1, p2, p3, p4, p5, p6;
+		long p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14;
 
 		Shard(int initialCapacity) {
 			super(initialCapacity);

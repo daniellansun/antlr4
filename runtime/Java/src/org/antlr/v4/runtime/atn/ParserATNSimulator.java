@@ -407,9 +407,9 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * 40 bytes smaller with zero cold-path object allocations.
 	 */
 	@Nullable
-	private SimulatorScratch scratch;
+	SimulatorScratch scratch;
 
-	private static final class SimulatorScratch {
+	static final class SimulatorScratch {
 		@Nullable EpsilonClosure epsilonClosure;
 		@Nullable ReachComputation reachComputation;
 		@Nullable PredictionContextCache retainedContextCache;
@@ -2420,15 +2420,15 @@ public class ParserATNSimulator extends ATNSimulator {
 			}
 		}
 		finally {
-			startHolder.release();
+			startHolder.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			if (sc.retainedStartIntermediate != null) {
-				sc.retainedStartIntermediate.release();
+				sc.retainedStartIntermediate.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			}
 			if (pool != null && pool.precedenceConfigs != null) {
 				pool.precedenceConfigs.release();
 			}
 			if (sc.retainedPrecedenceConfigs != null) {
-				sc.retainedPrecedenceConfigs.release();
+				sc.retainedPrecedenceConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			}
 		}
 
@@ -3204,7 +3204,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			}
 			finally {
 				if (reuse) {
-					sc.retainedContextConfigs.release();
+					sc.retainedContextConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 				}
 			}
 		}

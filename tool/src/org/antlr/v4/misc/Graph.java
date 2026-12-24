@@ -5,10 +5,9 @@
  */
 package org.antlr.v4.misc;
 
-import org.antlr.v4.runtime.misc.OrderedHashSet;
-
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,17 +64,15 @@ public class Graph<T> {
 	 *  I want.
 	 */
 	public List<T> sort() {
-		Set<Node<T>> visited = new OrderedHashSet<Node<T>>();
-		ArrayList<T> sorted = new ArrayList<T>();
-		while ( visited.size() < nodes.size() ) {
-			// pick any unvisited node, n
-			Node<T> n = null;
-			for (Node<T> tNode : nodes.values()) {
-				n = tNode;
-				if ( !visited.contains(n) ) break;
-			}
-			if (n!=null) { // if at least one unvisited
-				DFS(n, visited, sorted);
+		int n = nodes.size();
+		if (n == 0) {
+			return new ArrayList<T>(0);
+		}
+		Set<Node<T>> visited = new HashSet<Node<T>>(Math.max(4, (n * 4 + 2) / 3));
+		ArrayList<T> sorted = new ArrayList<T>(n);
+		for (Node<T> node : nodes.values()) {
+			if (!visited.contains(node)) {
+				DFS(node, visited, sorted);
 			}
 		}
 		return sorted;

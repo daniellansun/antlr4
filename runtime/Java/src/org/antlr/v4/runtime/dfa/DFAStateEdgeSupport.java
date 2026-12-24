@@ -80,11 +80,12 @@ final class DFAStateEdgeSupport {
 													 int symbol,
 													 @Nullable DFAState target)
 	{
-		AbstractEdgeMap<DFAState> next = cur.put(symbol, target);
+		AbstractEdgeMap<DFAState> next = cur.putUnderOwnerLock(symbol, target);
 		if (next instanceof SingletonEdgeMap && next.minIndex == 0) {
 			SingletonEdgeMap<DFAState> single = (SingletonEdgeMap<DFAState>) next;
 			if (next.maxIndex > 0xFFFF) {
-				return new HashEdgeMap<DFAState>(0, next.maxIndex, 8, next.dfaBacked).put(single.getKey(), single.getValue());
+				return new HashEdgeMap<DFAState>(0, next.maxIndex, 8, next.dfaBacked)
+					.putUnderOwnerLock(single.getKey(), single.getValue());
 			}
 			int k = single.getKey();
 			int cap = k < 16 ? 16 : 32;
@@ -472,7 +473,7 @@ final class DFAStateEdgeSupport {
 			if (target != null && cur.get(invokingState) == target) {
 				return;
 			}
-			AbstractEdgeMap<DFAState> next = cur.put(invokingState, target);
+			AbstractEdgeMap<DFAState> next = cur.putUnderOwnerLock(invokingState, target);
 			if (next != cur) {
 				state.contextEdges = next;
 			}

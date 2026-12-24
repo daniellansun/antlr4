@@ -18,8 +18,10 @@ import java.util.Arrays;
  * dense clear across {@link ConfigMergeTable}, {@link ClearableIntObjectHashMap},
  * {@link OpenAddressedHashSet}, {@link ContextIdentityMap},
  * {@link ClosureVisitedSet}, {@link FreshReturnTracker.StampedConfigTable},
- * {@link PredictionContextCache}, {@link OpenLongHashSet},
- * {@link OpenLongObjectMap}, and {@link LexerClosureBusyMap}.</p>
+ * {@link PredictionContextCache}, and {@link LexerClosureBusyMap}; one-shot
+ * tables ({@link OpenLongHashSet} and {@link OpenLongObjectMap}) invoke the
+ * static sizing, mixing, and growth helpers directly without inheriting unused
+ * sparse-clear fields.</p>
  *
  * <p>All helper methods are {@code final} or {@code static} so HotSpot C2
  * inlines them with zero virtual dispatch. Never exposed in any {@code public}

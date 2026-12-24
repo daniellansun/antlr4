@@ -18,6 +18,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -181,12 +182,18 @@ public class OutputModelWalker {
 				}
 				else if ( o instanceof Map<?, ?> ) {
 					Map<?, ?> nestedOmoMap = (Map<?, ?>)o;
-					Map<Object, ST> m = new LinkedHashMap<Object, ST>();
-					for (Map.Entry<?, ?> entry : nestedOmoMap.entrySet()) {
-						ST nestedST = walk((OutputModelObject)entry.getValue(), sourceType);
-						m.put(entry.getKey(), nestedST);
+					int mapSize = nestedOmoMap.size();
+					if ( mapSize == 0 ) {
+						st.add(fieldName, Collections.emptyMap());
 					}
-					st.add(fieldName, m);
+					else {
+						Map<Object, ST> m = new LinkedHashMap<Object, ST>(Math.max(4, (mapSize * 4 + 2) / 3));
+						for (Map.Entry<?, ?> entry : nestedOmoMap.entrySet()) {
+							ST nestedST = walk((OutputModelObject)entry.getValue(), sourceType);
+							m.put(entry.getKey(), nestedST);
+						}
+						st.add(fieldName, m);
+					}
 				}
 				else if ( o!=null ) {
 					tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "not recognized nested model element: "+fieldName);

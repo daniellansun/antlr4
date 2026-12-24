@@ -34,6 +34,15 @@ public abstract class AbstractEdgeMap<T> implements EdgeMap<T> {
 	@Override
 	public abstract AbstractEdgeMap<T> put(int key, T value);
 
+	/**
+	 * Package-private entry invoked strictly while holding the owning
+	 * {@link DFAState} monitor, allowing mutable edge maps private to that
+	 * state to skip redundant nested {@code synchronized (this)} locks.
+	 */
+	AbstractEdgeMap<T> putUnderOwnerLock(int key, T value) {
+		return put(key, value);
+	}
+
 	@Override
 	public AbstractEdgeMap<T> putAll(EdgeMap<? extends T> m) {
 		AbstractEdgeMap<T> result = this;

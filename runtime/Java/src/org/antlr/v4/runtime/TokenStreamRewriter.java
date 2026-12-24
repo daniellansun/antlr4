@@ -197,10 +197,10 @@ public class TokenStreamRewriter {
 
 	public TokenStreamRewriter(TokenStream tokens) {
 		this.tokens = tokens;
-		programs = new HashMap<>();
+		programs = new HashMap<>(4);
 		programs.put(DEFAULT_PROGRAM_NAME,
 			new ArrayList<>(PROGRAM_INIT_SIZE));
-		lastRewriteTokenIndexes = new HashMap<>();
+		lastRewriteTokenIndexes = new HashMap<>(4);
 	}
 
 	public final TokenStream getTokenStream() {
@@ -394,7 +394,8 @@ public class TokenStreamRewriter {
 		int stop = interval.b;
 
 		// ensure start/end are in range
-		if ( stop>tokens.size()-1 ) stop = tokens.size()-1;
+		int tokenCount = tokens.size();
+		if ( stop>tokenCount-1 ) stop = tokenCount-1;
 		if ( start<0 ) start = 0;
 
 		if ( rewrites==null || rewrites.isEmpty() ) {
@@ -402,12 +403,42 @@ public class TokenStreamRewriter {
 		}
 		StringBuilder buf = new StringBuilder();
 
-		// First, optimize instruction stream
+		if (getClass() == TokenStreamRewriter.class) {
+			int surviving = reduceRewritesInPlace(rewrites);
+			OpIndexMap opMap = new OpIndexMap(surviving, rewrites);
+			int i = start;
+			while (i <= stop && i < tokenCount) {
+				RewriteOperation op = opMap.size > 0 ? opMap.remove(i) : null;
+				if (op == null) {
+					Token t = tokens.get(i);
+					if (t.getType() != Token.EOF) {
+						buf.append(t.getText());
+					}
+					i++;
+				}
+				else {
+					i = op.execute(buf);
+				}
+			}
+			if (stop == tokenCount - 1 && opMap.size > 0) {
+				RewriteOperation[] vals = opMap.vals;
+				int lastIdx = tokenCount - 1;
+				for (int slot = 0; slot < vals.length; slot++) {
+					RewriteOperation op = vals[slot];
+					if (op != null && op.index >= lastIdx) {
+						buf.append(op.text);
+					}
+				}
+			}
+			return buf.toString();
+		}
+
+		// Subclass fallback: invoke overridable reduceToSingleOperationPerIndex.
 		Map<Integer, RewriteOperation> indexToOp = reduceToSingleOperationPerIndex(rewrites);
 
 		// Walk buffer, executing instructions and emitting tokens
 		int i = start;
-		while ( i <= stop && i < tokens.size() ) {
+		while ( i <= stop && i < tokenCount ) {
 			RewriteOperation op = indexToOp.get(i);
 			indexToOp.remove(i); // remove so any left have index size-1
 			Token t = tokens.get(i);
@@ -424,14 +455,98 @@ public class TokenStreamRewriter {
 		// include stuff after end if it's last index in buffer
 		// So, if they did an insertAfter(lastValidIndex, "foo"), include
 		// foo if end==lastValidIndex.
-		if ( stop==tokens.size()-1 ) {
+		if ( stop==tokenCount-1 ) {
 			// Scan any remaining operations after last token
 			// should be included (they will be inserts).
 			for (RewriteOperation op : indexToOp.values()) {
-				if ( op.index >= tokens.size()-1 ) buf.append(op.text);
+				if ( op.index >= tokenCount-1 ) buf.append(op.text);
 			}
 		}
 		return buf.toString();
+	}
+
+	/**
+	 * Exact-sized primitive {@code int -> RewriteOperation} open-addressed
+	 * table eliminating {@code 2 * N_tokens} {@link Integer} boxings in
+	 * {@link #getText(String, Interval)}. Never rehashes after construction;
+	 * uses Knuth Algorithm R backward-shift deletion so probe chains remain
+	 * tombstone-free and residual scans iterate non-null slots directly.
+	 */
+	private static final class OpIndexMap {
+		final int[] keys;
+		final RewriteOperation[] vals;
+		final int mask;
+		int size;
+
+		OpIndexMap(int expectedCount, List<RewriteOperation> rewrites) {
+			int cap = capacityFor(expectedCount);
+			this.keys = new int[cap];
+			this.vals = new RewriteOperation[cap];
+			this.mask = cap - 1;
+			for (int i = 0, n = rewrites.size(); i < n; i++) {
+				RewriteOperation op = rewrites.get(i);
+				if (op == null) {
+					continue;
+				}
+				int key = op.index;
+				int slot = mix(key) & mask;
+				while (vals[slot] != null) {
+					if (keys[slot] == key) {
+						throw new Error("should only be one op per index");
+					}
+					slot = (slot + 1) & mask;
+				}
+				keys[slot] = key;
+				vals[slot] = op;
+				size++;
+			}
+		}
+
+		private static int capacityFor(int count) {
+			if (count <= 2) {
+				return 4;
+			}
+			if (count >= (1 << 29)) {
+				return 1 << 30;
+			}
+			int doubled = count << 1;
+			return 1 << (32 - Integer.numberOfLeadingZeros(doubled - 1));
+		}
+
+		private static int mix(int h) {
+			h ^= h >>> 16;
+			h *= 0x85EBCA6B;
+			h ^= h >>> 13;
+			return h;
+		}
+
+		@Nullable
+		RewriteOperation remove(int key) {
+			int slot = mix(key) & mask;
+			while (true) {
+				RewriteOperation v = vals[slot];
+				if (v == null) {
+					return null;
+				}
+				if (keys[slot] == key) {
+					size--;
+					int hole = slot;
+					int cur = (hole + 1) & mask;
+					while (vals[cur] != null) {
+						int ideal = mix(keys[cur]) & mask;
+						if (((cur - ideal) & mask) >= ((cur - hole) & mask)) {
+							keys[hole] = keys[cur];
+							vals[hole] = vals[cur];
+							hole = cur;
+						}
+						cur = (cur + 1) & mask;
+					}
+					vals[hole] = null;
+					return v;
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
 	}
 
 	/** We need to combine operations and report invalid operations (like
@@ -484,100 +599,144 @@ public class TokenStreamRewriter {
 	 *  Return a map from token index to operation.
 	 */
 	protected Map<Integer, RewriteOperation> reduceToSingleOperationPerIndex(List<RewriteOperation> rewrites) {
-//		System.out.println("rewrites="+rewrites);
-
-		// WALK REPLACES
-		for (int i = 0; i < rewrites.size(); i++) {
+		int surviving = reduceRewritesInPlace(rewrites);
+		int cap = Math.max(4, (surviving * 4 + 2) / 3);
+		Map<Integer, RewriteOperation> m = new HashMap<>(cap);
+		for (int i = 0, n = rewrites.size(); i < n; i++) {
 			RewriteOperation op = rewrites.get(i);
-			if ( op==null ) continue;
-			if ( !(op instanceof ReplaceOp) ) continue;
-			ReplaceOp rop = (ReplaceOp)rewrites.get(i);
-			// Wipe prior inserts within range
-			List<? extends InsertBeforeOp> inserts = getKindOfOps(rewrites, InsertBeforeOp.class, i);
-			for (InsertBeforeOp iop : inserts) {
-				if ( iop.index == rop.index ) {
-					// E.g., insert before 2, delete 2..2; update replace
-					// text to include insert before, kill insert
-					rewrites.set(iop.instructionIndex, null);
-					rop.text = iop.text.toString() + (rop.text!=null?rop.text.toString():"");
-				}
-				else if ( iop.index > rop.index && iop.index <= rop.lastIndex ) {
-					// delete insert as it's a no-op.
-					rewrites.set(iop.instructionIndex, null);
-				}
-			}
-			// Drop any prior replaces contained within
-			List<? extends ReplaceOp> prevReplaces = getKindOfOps(rewrites, ReplaceOp.class, i);
-			for (ReplaceOp prevRop : prevReplaces) {
-				if ( prevRop.index>=rop.index && prevRop.lastIndex <= rop.lastIndex ) {
-					// delete replace as it's a no-op.
-					rewrites.set(prevRop.instructionIndex, null);
-					continue;
-				}
-				// throw exception unless disjoint or identical
-				boolean disjoint =
-					prevRop.lastIndex<rop.index || prevRop.index > rop.lastIndex;
-				// Delete special case of replace (text==null):
-				// D.i-j.u D.x-y.v	| boundaries overlap	combine to max(min)..max(right)
-				if ( prevRop.text==null && rop.text==null && !disjoint ) {
-					//System.out.println("overlapping deletes: "+prevRop+", "+rop);
-					rewrites.set(prevRop.instructionIndex, null); // kill first delete
-					rop.index = Math.min(prevRop.index, rop.index);
-					rop.lastIndex = Math.max(prevRop.lastIndex, rop.lastIndex);
-				}
-				else if ( !disjoint ) {
-					throw new IllegalArgumentException("replace op boundaries of "+rop+" overlap with previous "+prevRop);
-				}
-			}
-		}
-
-		// WALK INSERTS
-		for (int i = 0; i < rewrites.size(); i++) {
-			RewriteOperation op = rewrites.get(i);
-			if ( op==null ) continue;
-			if ( !(op instanceof InsertBeforeOp) ) continue;
-			InsertBeforeOp iop = (InsertBeforeOp)rewrites.get(i);
-			// combine current insert with prior if any at same index
-			List<? extends InsertBeforeOp> prevInserts = getKindOfOps(rewrites, InsertBeforeOp.class, i);
-			for (InsertBeforeOp prevIop : prevInserts) {
-				if ( prevIop.index==iop.index ) {
-					if (prevIop instanceof InsertAfterOp) {
-						iop.text = catOpText(prevIop.text, iop.text);
-						rewrites.set(prevIop.instructionIndex, null);
-					}
-					else if (prevIop instanceof InsertBeforeOp) { // combine objects
-						// convert to strings...we're in process of toString'ing
-						// whole token buffer so no lazy eval issue with any templates
-						iop.text = catOpText(iop.text, prevIop.text);
-						// delete redundant prior insert
-						rewrites.set(prevIop.instructionIndex, null);
-					}
-				}
-			}
-			// look for replaces where iop.index is in range; error
-			List<? extends ReplaceOp> prevReplaces = getKindOfOps(rewrites, ReplaceOp.class, i);
-			for (ReplaceOp rop : prevReplaces) {
-				if ( iop.index == rop.index ) {
-					rop.text = catOpText(iop.text,rop.text);
-					rewrites.set(i, null);	// delete current insert
-					continue;
-				}
-				if ( iop.index >= rop.index && iop.index <= rop.lastIndex ) {
-					throw new IllegalArgumentException("insert op "+iop+" within boundaries of previous "+rop);
-				}
-			}
-		}
-		// System.out.println("rewrites after="+rewrites);
-		Map<Integer, RewriteOperation> m = new HashMap<>();
-		for (RewriteOperation op : rewrites) {
 			if (op == null) continue; // ignore deleted ops
 			if (m.get(op.index) != null) {
 				throw new Error("should only be one op per index");
 			}
 			m.put(op.index, op);
 		}
-		//System.out.println("index to op: "+m);
 		return m;
+	}
+
+	private int reduceRewritesInPlace(List<RewriteOperation> rewrites) {
+		final boolean directScan = getClass() == TokenStreamRewriter.class;
+		final int n = rewrites.size();
+		// WALK REPLACES
+		for (int i = 0; i < n; i++) {
+			RewriteOperation op = rewrites.get(i);
+			if ( op==null ) continue;
+			if ( !(op instanceof ReplaceOp) ) continue;
+			ReplaceOp rop = (ReplaceOp)op;
+			if (directScan) {
+				for (int j = 0; j < i; j++) {
+					RewriteOperation prev = rewrites.get(j);
+					if (prev instanceof InsertBeforeOp) {
+						applyReplaceOverInsert(rewrites, rop, (InsertBeforeOp) prev);
+					}
+				}
+				for (int j = 0; j < i; j++) {
+					RewriteOperation prev = rewrites.get(j);
+					if (prev instanceof ReplaceOp) {
+						applyReplaceOverReplace(rewrites, rop, (ReplaceOp) prev);
+					}
+				}
+			}
+			else {
+				for (InsertBeforeOp iop : getKindOfOps(rewrites, InsertBeforeOp.class, i)) {
+					applyReplaceOverInsert(rewrites, rop, iop);
+				}
+				for (ReplaceOp prevRop : getKindOfOps(rewrites, ReplaceOp.class, i)) {
+					applyReplaceOverReplace(rewrites, rop, prevRop);
+				}
+			}
+		}
+
+		// WALK INSERTS
+		for (int i = 0; i < n; i++) {
+			RewriteOperation op = rewrites.get(i);
+			if ( op==null ) continue;
+			if ( !(op instanceof InsertBeforeOp) ) continue;
+			InsertBeforeOp iop = (InsertBeforeOp)op;
+			if (directScan) {
+				for (int j = 0; j < i; j++) {
+					RewriteOperation prev = rewrites.get(j);
+					if (prev instanceof InsertBeforeOp) {
+						applyInsertOverInsert(rewrites, iop, (InsertBeforeOp) prev);
+					}
+				}
+				for (int j = 0; j < i; j++) {
+					RewriteOperation prev = rewrites.get(j);
+					if (prev instanceof ReplaceOp) {
+						applyInsertOverReplace(rewrites, i, iop, (ReplaceOp) prev);
+					}
+				}
+			}
+			else {
+				for (InsertBeforeOp prevIop : getKindOfOps(rewrites, InsertBeforeOp.class, i)) {
+					applyInsertOverInsert(rewrites, iop, prevIop);
+				}
+				for (ReplaceOp rop : getKindOfOps(rewrites, ReplaceOp.class, i)) {
+					applyInsertOverReplace(rewrites, i, iop, rop);
+				}
+			}
+		}
+
+		int surviving = 0;
+		for (int i = 0; i < n; i++) {
+			if (rewrites.get(i) != null) {
+				surviving++;
+			}
+		}
+		return surviving;
+	}
+
+	private static void applyReplaceOverInsert(List<RewriteOperation> rewrites,
+											   ReplaceOp rop, InsertBeforeOp iop) {
+		if ( iop.index == rop.index ) {
+			rewrites.set(iop.instructionIndex, null);
+			rop.text = iop.text.toString() + (rop.text!=null?rop.text.toString():"");
+		}
+		else if ( iop.index > rop.index && iop.index <= rop.lastIndex ) {
+			rewrites.set(iop.instructionIndex, null);
+		}
+	}
+
+	private static void applyReplaceOverReplace(List<RewriteOperation> rewrites,
+												ReplaceOp rop, ReplaceOp prevRop) {
+		if ( prevRop.index>=rop.index && prevRop.lastIndex <= rop.lastIndex ) {
+			rewrites.set(prevRop.instructionIndex, null);
+			return;
+		}
+		boolean disjoint = prevRop.lastIndex<rop.index || prevRop.index > rop.lastIndex;
+		if ( prevRop.text==null && rop.text==null && !disjoint ) {
+			rewrites.set(prevRop.instructionIndex, null);
+			rop.index = Math.min(prevRop.index, rop.index);
+			rop.lastIndex = Math.max(prevRop.lastIndex, rop.lastIndex);
+		}
+		else if ( !disjoint ) {
+			throw new IllegalArgumentException("replace op boundaries of "+rop+" overlap with previous "+prevRop);
+		}
+	}
+
+	private void applyInsertOverInsert(List<RewriteOperation> rewrites,
+									   InsertBeforeOp iop, InsertBeforeOp prevIop) {
+		if ( prevIop.index==iop.index ) {
+			if (prevIop instanceof InsertAfterOp) {
+				iop.text = catOpText(prevIop.text, iop.text);
+				rewrites.set(prevIop.instructionIndex, null);
+			}
+			else {
+				iop.text = catOpText(iop.text, prevIop.text);
+				rewrites.set(prevIop.instructionIndex, null);
+			}
+		}
+	}
+
+	private void applyInsertOverReplace(List<RewriteOperation> rewrites,
+										int insertIndex, InsertBeforeOp iop, ReplaceOp rop) {
+		if ( iop.index == rop.index ) {
+			rop.text = catOpText(iop.text, rop.text);
+			rewrites.set(insertIndex, null);
+			return;
+		}
+		if ( iop.index >= rop.index && iop.index <= rop.lastIndex ) {
+			throw new IllegalArgumentException("insert op "+iop+" within boundaries of previous "+rop);
+		}
 	}
 
 	protected String catOpText(Object a, Object b) {

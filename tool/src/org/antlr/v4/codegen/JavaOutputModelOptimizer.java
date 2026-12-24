@@ -680,7 +680,7 @@ final class JavaOutputModelOptimizer {
 					&& ms.ast.atnState.getNumberOfTransitions() > 0
 					&& ms.ast.atnState.transition(0) instanceof SetTransition) {
 				IntervalSet matchSet = ((SetTransition) ms.ast.atnState.transition(0)).set;
-				if (verifiedLook.subtract(matchSet).isNil()) {
+				if (matchSet != null && matchSet.containsAll(verifiedLook)) {
 					ms.verifiedLL1 = true;
 				}
 			}

@@ -6,12 +6,13 @@
 package org.antlr.v4.runtime;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
-import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
@@ -20,6 +21,8 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Objects;
 
 /** This class represents the primary interface for creating {@link CharStream}s
  *  from a variety of sources as of 4.7.  The motivation was to support
@@ -63,7 +66,10 @@ public enum CharStreams {
 	;
 
 	private static final int DEFAULT_BUFFER_SIZE = 4096;
+	private static final int ASCII_READ_CHUNK_SIZE = 8192;
+	private static final int MAX_UNTRUSTED_INITIAL_ALLOC = 1 << 20;
 	private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+	private static final byte[] EMPTY_BYTES = new byte[0];
 
 	/**
 	 * Creates a {@link CharStream} given a {@link Path} to a UTF-8 encoded file.
@@ -90,15 +96,7 @@ public enum CharStreams {
 	 */
 	public static CharStream fromPath(Path path, Charset charset) throws IOException {
 		long size = Files.size(path);
-		try (ReadableByteChannel channel = Files.newByteChannel(path)) {
-			return fromChannel(
-				channel,
-				charset,
-				DEFAULT_BUFFER_SIZE,
-				CodingErrorAction.REPLACE,
-				path.toString(),
-				size);
-		}
+		return fromStreamInternal(Files.newInputStream(path), charset, path.toString(), size, true);
 	}
 
 	/**
@@ -119,7 +117,7 @@ public enum CharStreams {
 	 */
 	public static CharStream fromFile(File file, Charset charset) throws IOException {
 		long size = file.length();
-		return fromStream(Files.newInputStream(file.toPath()), charset, file.toString(), size);
+		return fromStreamInternal(Files.newInputStream(file.toPath()), charset, file.toString(), size, true);
 	}
 
 	/**
@@ -183,13 +181,195 @@ public enum CharStreams {
 	}
 
 	public static CharStream fromStream(InputStream is, Charset charset, String sourceName, long inputSize) throws IOException {
-		return fromChannel(
-			Channels.newChannel(is),
-			charset,
-			DEFAULT_BUFFER_SIZE,
-			CodingErrorAction.REPLACE,
-			sourceName,
-			inputSize);
+		return fromStreamInternal(is, charset, sourceName, inputSize, false);
+	}
+
+	private static CodePointCharStream fromStreamInternal(
+		InputStream is,
+		Charset charset,
+		String sourceName,
+		long inputSize,
+		boolean trustedSize) throws IOException
+	{
+		try {
+			Objects.requireNonNull(charset, "charset");
+			long effectiveSize = inputSize;
+			boolean trusted = trustedSize;
+			if (effectiveSize == -1 && is instanceof FileInputStream) {
+				try {
+					FileChannel fc = ((FileInputStream) is).getChannel();
+					long rem = fc.size() - fc.position();
+					if (rem >= 0L) {
+						effectiveSize = rem;
+						trusted = true;
+					}
+				}
+				catch (IOException ignored) {
+					// Non-seekable stream (pipe/socket/tty): keep unknown size.
+				}
+			}
+			int initialSize = resolveInitialSize(effectiveSize, DEFAULT_BUFFER_SIZE);
+			if (!trusted && initialSize > MAX_UNTRUSTED_INITIAL_ALLOC) {
+				initialSize = MAX_UNTRUSTED_INITIAL_ALLOC;
+			}
+			CodePointBuffer codePointBuffer;
+			if (charset.equals(StandardCharsets.ISO_8859_1)) {
+				codePointBuffer = readIso88591Stream(is, initialSize);
+			}
+			else if (charset.equals(StandardCharsets.UTF_8) || charset.equals(StandardCharsets.US_ASCII)) {
+				codePointBuffer = readAsciiFastStream(is, charset, initialSize);
+			}
+			else {
+				codePointBuffer = decodeRemainingStream(
+					is, charset, new byte[DEFAULT_BUFFER_SIZE], 0, CodePointBuffer.builder(initialSize));
+			}
+			return CodePointCharStream.fromBuffer(codePointBuffer, sourceName);
+		}
+		finally {
+			is.close();
+		}
+	}
+
+	private static CodePointBuffer readIso88591Stream(InputStream is, int initialSize) throws IOException {
+		byte[] buf = initialSize == 0 ? EMPTY_BYTES : new byte[initialSize];
+		int pos = 0;
+		while (true) {
+			if (pos == buf.length) {
+				int nextByte = is.read();
+				if (nextByte == -1) {
+					break;
+				}
+				buf = growByteBuffer(buf, pos + 1);
+				buf[pos++] = (byte) nextByte;
+				continue;
+			}
+			int n = is.read(buf, pos, buf.length - pos);
+			if (n == -1) {
+				break;
+			}
+			pos += n;
+		}
+		return CodePointBuffer.withBytes(ByteBuffer.wrap(buf, 0, pos));
+	}
+
+	private static CodePointBuffer readAsciiFastStream(InputStream is, Charset charset, int initialSize) throws IOException {
+		byte[] buf = initialSize == 0 ? EMPTY_BYTES : new byte[initialSize];
+		int pos = 0;
+		while (true) {
+			if (pos == buf.length) {
+				int nextByte = is.read();
+				if (nextByte == -1) {
+					return CodePointBuffer.withBytes(ByteBuffer.wrap(buf, 0, pos));
+				}
+				if ((nextByte & 0x80) != 0) {
+					byte[] inBytes = new byte[DEFAULT_BUFFER_SIZE];
+					inBytes[0] = (byte) nextByte;
+					return decodeRemainingStream(
+						is, charset, inBytes, 1, CodePointBuffer.Builder.fromAsciiPrefix(buf, pos));
+				}
+				buf = growByteBuffer(buf, pos + 1);
+				buf[pos++] = (byte) nextByte;
+				continue;
+			}
+			int maxChunk = Math.min(buf.length - pos, ASCII_READ_CHUNK_SIZE);
+			int n = is.read(buf, pos, maxChunk);
+			if (n == -1) {
+				return CodePointBuffer.withBytes(ByteBuffer.wrap(buf, 0, pos));
+			}
+			if (n == 0) {
+				continue;
+			}
+			int nonAsciiIdx = findFirstNonAscii(buf, pos, pos + n);
+			if (nonAsciiIdx >= 0) {
+				int tailLen = (pos + n) - nonAsciiIdx;
+				byte[] inBytes = new byte[Math.max(DEFAULT_BUFFER_SIZE, tailLen)];
+				System.arraycopy(buf, nonAsciiIdx, inBytes, 0, tailLen);
+				return decodeRemainingStream(
+					is, charset, inBytes, tailLen, CodePointBuffer.Builder.fromAsciiPrefix(buf, nonAsciiIdx));
+			}
+			pos += n;
+		}
+	}
+
+	private static int findFirstNonAscii(byte[] buf, int from, int to) {
+		int i = from;
+		int limit8 = to - 7;
+		while (i < limit8) {
+			int or = (buf[i] | buf[i + 1] | buf[i + 2] | buf[i + 3])
+				| (buf[i + 4] | buf[i + 5] | buf[i + 6] | buf[i + 7]);
+			if (or < 0) {
+				break;
+			}
+			i += 8;
+		}
+		while (i < to) {
+			if (buf[i] < 0) {
+				return i;
+			}
+			i++;
+		}
+		return -1;
+	}
+
+	private static CodePointBuffer decodeRemainingStream(
+		InputStream is,
+		Charset charset,
+		byte[] inBytes,
+		int initialLen,
+		CodePointBuffer.Builder builder) throws IOException
+	{
+		CharsetDecoder decoder = charset
+			.newDecoder()
+			.onMalformedInput(CodingErrorAction.REPLACE)
+			.onUnmappableCharacter(CodingErrorAction.REPLACE);
+		ByteBuffer inBuf = ByteBuffer.wrap(inBytes);
+		inBuf.position(initialLen);
+		char[] outChars = new char[DEFAULT_BUFFER_SIZE];
+		CharBuffer outBuf = CharBuffer.wrap(outChars);
+
+		boolean endOfInput = false;
+		while (!endOfInput) {
+			if (inBuf.position() == 0 || inBuf.hasRemaining()) {
+				int n = is.read(inBytes, inBuf.position(), inBuf.remaining());
+				if (n == -1) {
+					endOfInput = true;
+				}
+				else if (n > 0) {
+					inBuf.position(inBuf.position() + n);
+				}
+			}
+			inBuf.flip();
+			CoderResult result;
+			do {
+				result = decoder.decode(inBuf, outBuf, endOfInput);
+				outBuf.flip();
+				builder.appendChunk(outChars, 0, outBuf.remaining());
+				outBuf.clear();
+			} while (result.isOverflow());
+			inBuf.compact();
+			if (!endOfInput && !inBuf.hasRemaining()) {
+				// Defensive growth if an incomplete multi-byte sequence somehow filled inBytes.
+				int oldPos = inBuf.position();
+				inBytes = growByteBuffer(inBytes, oldPos + DEFAULT_BUFFER_SIZE);
+				inBuf = ByteBuffer.wrap(inBytes);
+				inBuf.position(oldPos);
+			}
+		}
+
+		CoderResult flushResult;
+		do {
+			flushResult = decoder.flush(outBuf);
+			outBuf.flip();
+			builder.appendChunk(outChars, 0, outBuf.remaining());
+			outBuf.clear();
+		} while (flushResult.isOverflow());
+
+		return builder.build();
+	}
+
+	private static byte[] growByteBuffer(byte[] buf, int minCapacity) {
+		int nextCap = CodePointBuffer.Builder.computeNewCapacity(buf.length, buf.length, minCapacity - buf.length);
+		return Arrays.copyOf(buf, nextCap);
 	}
 
 	/**
@@ -239,7 +419,7 @@ public enum CharStreams {
 			int n;
 			while ((n = r.read(buf, 0, buf.length)) != -1) {
 				if (n > 0) {
-					codePointBufferBuilder.append(buf, 0, n);
+					codePointBufferBuilder.appendChunk(buf, 0, n);
 				}
 			}
 			return CodePointCharStream.fromBuffer(codePointBufferBuilder.build(), sourceName);
@@ -308,7 +488,8 @@ public enum CharStreams {
 	{
 		try {
 			ByteBuffer utf8BytesIn = ByteBuffer.allocate(bufferSize);
-			CharBuffer utf16CodeUnitsOut = CharBuffer.allocate(bufferSize);
+			char[] outChars = new char[bufferSize];
+			CharBuffer utf16CodeUnitsOut = CharBuffer.wrap(outChars);
 			int initialSize = resolveInitialSize(inputSize, bufferSize);
 			CodePointBuffer.Builder codePointBufferBuilder = CodePointBuffer.builder(initialSize);
 			CharsetDecoder decoder = charset
@@ -328,7 +509,7 @@ public enum CharStreams {
 						result.throwException();
 					}
 					utf16CodeUnitsOut.flip();
-					codePointBufferBuilder.append(utf16CodeUnitsOut);
+					codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
 					utf16CodeUnitsOut.clear();
 				} while (result.isOverflow());
 				utf8BytesIn.compact();
@@ -342,7 +523,7 @@ public enum CharStreams {
 					flushResult.throwException();
 				}
 				utf16CodeUnitsOut.flip();
-				codePointBufferBuilder.append(utf16CodeUnitsOut);
+				codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
 				utf16CodeUnitsOut.clear();
 			} while (flushResult.isOverflow());
 

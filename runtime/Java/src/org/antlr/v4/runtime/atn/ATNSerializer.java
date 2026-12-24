@@ -15,11 +15,8 @@ import org.antlr.v4.runtime.misc.Utils;
 import java.io.InvalidClassException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 
 public class ATNSerializer {
@@ -44,6 +41,135 @@ public class ATNSerializer {
 			serializeInt(data, cp);
 		}
 	};
+
+	/**
+	 * Unified open-addressed {@link IntervalSet} deduplication and index table
+	 * replacing the previous two-map ({@code LinkedHashMap<IntervalSet, Boolean>}
+	 * + {@code HashMap<IntervalSet, Integer>}) pipeline. Caches each set's hash
+	 * code across rehashes, partitions BMP ({@code val >= 0}) and SMP
+	 * ({@code val = ~smpIdx < 0}) sets in insertion order during the single
+	 * state scan, and avoids {@link Integer}/{@link Boolean} boxing.
+	 */
+	private static final class SetIndexTable {
+		final List<IntervalSet> bmpSets = new ArrayList<>();
+		final List<IntervalSet> smpSets = new ArrayList<>();
+		private IntervalSet[] keys;
+		private int[] hashes;
+		private int[] encodedIndices;
+		private int mask;
+		private int resizeAt;
+		private int size;
+
+		SetIndexTable() {
+			int cap = 32;
+			this.keys = new IntervalSet[cap];
+			this.hashes = new int[cap];
+			this.encodedIndices = new int[cap];
+			this.mask = cap - 1;
+			this.resizeAt = cap >>> 1;
+		}
+
+		private static int mix(int h) {
+			h ^= h >>> 16;
+			h *= 0x85EBCA6B;
+			h ^= h >>> 13;
+			return h;
+		}
+
+		void add(IntervalSet set) {
+			int h = set.hashCode();
+			int mixed = mix(h);
+			IntervalSet[] ks = this.keys;
+			int[] hs = this.hashes;
+			int m = this.mask;
+			int slot = mixed & m;
+			while (true) {
+				IntervalSet existing = ks[slot];
+				if (existing == null) {
+					break;
+				}
+				if (hs[slot] == h && (existing == set || existing.equals(set))) {
+					return;
+				}
+				slot = (slot + 1) & m;
+			}
+			if (size >= resizeAt) {
+				rehash();
+				ks = this.keys;
+				hs = this.hashes;
+				m = this.mask;
+				slot = mixed & m;
+				while (ks[slot] != null) {
+					slot = (slot + 1) & m;
+				}
+			}
+			int encoded;
+			if (!set.isNil() && set.getMaxElement() <= Character.MAX_VALUE) {
+				encoded = bmpSets.size();
+				bmpSets.add(set);
+			}
+			else {
+				encoded = ~smpSets.size();
+				smpSets.add(set);
+			}
+			ks[slot] = set;
+			hs[slot] = h;
+			this.encodedIndices[slot] = encoded;
+			size++;
+		}
+
+		int getFinalIndex(IntervalSet set, int bmpCount) {
+			int h = set.hashCode();
+			IntervalSet[] ks = this.keys;
+			int[] hs = this.hashes;
+			int m = this.mask;
+			int slot = mix(h) & m;
+			while (true) {
+				IntervalSet existing = ks[slot];
+				if (existing == null) {
+					throw new IllegalStateException("Unregistered IntervalSet during ATN serialization");
+				}
+				if (hs[slot] == h && (existing == set || existing.equals(set))) {
+					int encoded = this.encodedIndices[slot];
+					return encoded >= 0 ? encoded : (bmpCount + ~encoded);
+				}
+				slot = (slot + 1) & m;
+			}
+		}
+
+		private void rehash() {
+			IntervalSet[] oldKeys = this.keys;
+			int[] oldHashes = this.hashes;
+			int[] oldVals = this.encodedIndices;
+			int oldCap = oldKeys.length;
+			if (oldCap >= (1 << 30)) {
+				throw new OutOfMemoryError("ATNSerializer SetIndexTable capacity overflow");
+			}
+			int newCap = oldCap << 1;
+			int newMask = newCap - 1;
+			IntervalSet[] newKeys = new IntervalSet[newCap];
+			int[] newHashes = new int[newCap];
+			int[] newVals = new int[newCap];
+			for (int i = 0; i < oldCap; i++) {
+				IntervalSet k = oldKeys[i];
+				if (k != null) {
+					int h = oldHashes[i];
+					int slot = mix(h) & newMask;
+					while (newKeys[slot] != null) {
+						slot = (slot + 1) & newMask;
+					}
+					newKeys[slot] = k;
+					newHashes[slot] = h;
+					newVals[slot] = oldVals[i];
+				}
+			}
+			this.keys = newKeys;
+			this.hashes = newHashes;
+			this.encodedIndices = newVals;
+			this.mask = newMask;
+			this.resizeAt = newCap >>> 1;
+		}
+	}
 
 	public ATNSerializer(ATN atn, List<String> ruleNames) {
 		assert atn.grammarType != null;
@@ -91,10 +217,7 @@ public class ATNSerializer {
 		data.add(atn.maxTokenType);
 		int nedges = 0;
 
-		// Note that we use a LinkedHashMap as a set to
-		// maintain insertion order while deduplicating
-		// entries with the same key.
-		Map<IntervalSet, Boolean> sets = new LinkedHashMap<>();
+		SetIndexTable setTable = new SetIndexTable();
 
 		// dump states, count edges and collect sets while doing so
 		IntegerList nonGreedyStates = new IntegerList();
@@ -149,7 +272,7 @@ public class ATNSerializer {
 				int edgeType = t.getSerializationType();
 				if ( edgeType == Transition.SET || edgeType == Transition.NOT_SET ) {
 					SetTransition st = (SetTransition)t;
-					sets.put(st.set, true);
+					setTable.add(st.set);
 				}
 			}
 		}
@@ -200,16 +323,8 @@ public class ATNSerializer {
 				data.add(modeStartState.stateNumber);
 			}
 		}
-		List<IntervalSet> bmpSets = new ArrayList<>();
-		List<IntervalSet> smpSets = new ArrayList<>();
-		for (IntervalSet set : sets.keySet()) {
-			if (!set.isNil() && set.getMaxElement() <= Character.MAX_VALUE) {
-				bmpSets.add(set);
-			}
-			else {
-				smpSets.add(set);
-			}
-		}
+		List<IntervalSet> bmpSets = setTable.bmpSets;
+		List<IntervalSet> smpSets = setTable.smpSets;
 		serializeSets(
 			data,
 			bmpSets,
@@ -218,14 +333,7 @@ public class ATNSerializer {
 			data,
 			smpSets,
 			SMP_SERIALIZER);
-		Map<IntervalSet, Integer> setIndices = new HashMap<>();
-		int setIndex = 0;
-		for (IntervalSet bmpSet : bmpSets) {
-			setIndices.put(bmpSet, setIndex++);
-		}
-		for (IntervalSet smpSet : smpSets) {
-			setIndices.put(smpSet, setIndex++);
-		}
+		final int bmpCount = bmpSets.size();
 
 		data.add(nedges);
 		for (ATNState s : atn.states) {
@@ -296,10 +404,8 @@ public class ATNSerializer {
 						arg3 = at.isCtxDependent ? 1 : 0 ;
 						break;
 					case Transition.SET :
-						arg1 = setIndices.get(((SetTransition)t).set);
-						break;
 					case Transition.NOT_SET :
-						arg1 = setIndices.get(((SetTransition)t).set);
+						arg1 = setTable.getFinalIndex(((SetTransition)t).set, bmpCount);
 						break;
 					case Transition.WILDCARD :
 						break;

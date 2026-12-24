@@ -66,8 +66,8 @@ public class TestCodePointCharStreamFastPaths {
 	@Test
 	public void testCodePointBufferAppendAndEofConsume() {
 		CodePointBuffer.Builder builder = CodePointBuffer.builder(4);
-		builder.append("abc".toCharArray(), 0, 3);
-		builder.append(new char[] { '\u4e2d', '\uD83D', '\uDE00', '\uD800' }, 0, 4);
+		builder.appendChunk("abc".toCharArray(), 0, 3);
+		builder.appendChunk(new char[] { '\u4e2d', '\uD83D', '\uDE00', '\uD800' }, 0, 4);
 		CodePointBuffer buf = builder.build();
 		assertEquals(CodePointBuffer.Type.INT, buf.getType());
 		assertEquals("abc\u4e2d\uD83D\uDE00\uD800", CodePointCharStream.fromBuffer(buf).toString());

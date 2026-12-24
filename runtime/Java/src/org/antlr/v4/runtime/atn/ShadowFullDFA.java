@@ -54,12 +54,14 @@ final class ShadowFullDFA {
 
 	/**
 	 * Cold-path scratch container keeping {@code expand} and {@code stepAndLink}
-	 * within HotSpot's 6-register-argument budget.
+	 * within HotSpot's 6-register-argument budget. Pooled via
+	 * {@link ThreadScratchPool.ThreadScratch#shadowExpand} with detach-on-borrow
+	 * re-entrancy safety and full reference unbinding on release.
 	 */
-	private static final class ExpandScratch {
-		final ParserATNSimulator sim;
-		final ShadowFullDFA shadow;
-		final PredictionContextCache contextCache;
+	static final class ExpandScratch {
+		ParserATNSimulator sim;
+		ShadowFullDFA shadow;
+		PredictionContextCache contextCache;
 		final ReachConfigSource configs = new ReachConfigSource();
 		final ATNConfigSet reach = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
 		final ATNConfigSet intermediate = new ATNConfigSet(ATNConfigSet.SCRATCH_CAPACITY_FLOOR);
@@ -67,15 +69,40 @@ final class ShadowFullDFA {
 		ATNConfigSet contextConfigs;
 		ParserRuleContext rem;
 
-		ExpandScratch(@NotNull ParserATNSimulator sim,
-					  @NotNull ShadowFullDFA shadow,
-					  @NotNull PredictionContextCache contextCache,
-					  @NotNull ParserRuleContext rem)
+		void bind(@NotNull ParserATNSimulator sim,
+				  @NotNull ShadowFullDFA shadow,
+				  @NotNull PredictionContextCache contextCache,
+				  @NotNull ParserRuleContext rem)
 		{
 			this.sim = sim;
 			this.shadow = shadow;
 			this.contextCache = contextCache;
 			this.rem = rem;
+		}
+
+		void unbind() {
+			sim = null;
+			shadow = null;
+			contextCache = null;
+			rem = null;
+			configs.release();
+			reach.clear();
+			intermediate.clear();
+			contextElements.clear();
+			if (contextConfigs != null) {
+				contextConfigs.clear();
+			}
+		}
+
+		boolean isOversized(int maxCapacity) {
+			return reach.isOversized(maxCapacity)
+				|| intermediate.isOversized(maxCapacity)
+				|| (contextConfigs != null && contextConfigs.isOversized(maxCapacity));
+		}
+
+		void trim(int maxCapacity) {
+			configs.trim(maxCapacity);
+			contextElements.trim(maxCapacity);
 		}
 	}
 
@@ -117,7 +144,7 @@ final class ShadowFullDFA {
 
 	@Nullable
 	private static ShadowFullDFA allocateOrGrowAndGet(@NotNull ATN atn, @NotNull DFA dfa, int decision, int epoch) {
-		synchronized (atn.ll1Lock) {
+		synchronized (atn.shadowFullDfaLock) {
 			if (dfa.getClearEpoch() != epoch) {
 				return null;
 			}
@@ -351,15 +378,29 @@ final class ShadowFullDFA {
 							  @NotNull ParserRuleContext outerContext,
 							  int prec)
 	{
-		ExpandScratch ex = new ExpandScratch(sim, shadow, sim.obtainContextCache(), outerContext);
-		DFAState s = resolveOrBuildStart(ex, outerContext, prec);
-		if (s == null) {
-			return ATN.INVALID_ALT_NUMBER;
+		final ParserATNSimulator.SimulatorScratch sc = sim.scratch;
+		final ThreadScratchPool.ThreadScratch ts = sc != null ? sc.activePool : null;
+		ExpandScratch ex = null;
+		if (ts != null) {
+			ex = ts.shadowExpand;
+			if (ex != null) {
+				// Detach before use so re-entrant semantic-predicate parses never alias this scratch.
+				ts.shadowExpand = null;
+			}
 		}
-		int t = input.LA(1);
-		boolean sawEof = false;
+		if (ex == null) {
+			ex = new ExpandScratch();
+		}
+		ex.bind(sim, shadow, sim.obtainContextCache(), outerContext);
 
 		try {
+			DFAState s = resolveOrBuildStart(ex, outerContext, prec);
+			if (s == null) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			int t = input.LA(1);
+			boolean sawEof = false;
+
 			while (true) {
 				DFAState prefetched = s.getTarget(t);
 				boolean needContextStep = false;
@@ -416,6 +457,11 @@ final class ShadowFullDFA {
 			}
 		}
 		finally {
+			ex.unbind();
+			if (ts != null && ts.shadowExpand == null) {
+				ts.shadowExpand = ex;
+				ts.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_SHADOW_EXPAND;
+			}
 			if (input.index() != startIndex) {
 				input.seek(startIndex);
 			}

@@ -12,6 +12,7 @@ import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.ObjectEqualityComparator;
 
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -345,41 +346,54 @@ public class ATNConfig {
 			return false;
 		}
 
-		Deque<PredictionContext> leftWorkList = new ArrayDeque<>();
-		Deque<PredictionContext> rightWorkList = new ArrayDeque<>();
-		leftWorkList.add(getContext());
-		rightWorkList.add(subconfig.getContext());
-		while (!leftWorkList.isEmpty()) {
-			PredictionContext left = leftWorkList.pop();
-			PredictionContext right = rightWorkList.pop();
-
-			if (left == right) {
-				continue;
-			}
-
-			if (left.size() < right.size()) {
-				return false;
-			}
-
-			if (right.isEmpty()) {
-				if (!left.hasEmpty()) {
+		PredictionContext left = getContext();
+		PredictionContext right = subconfig.getContext();
+		PredictionContext[] stack = null;
+		int sp = 0;
+		while (true) {
+			if (left != right) {
+				int rSize = right.size();
+				if (left.size() < rSize) {
 					return false;
 				}
-			} else {
-				for (int i = 0; i < right.size(); i++) {
-					int index = left.findReturnState(right.getReturnState(i));
-					if (index < 0) {
-						// assumes invokingStates has no duplicate entries
+				if (right.isEmpty()) {
+					if (!left.hasEmpty()) {
 						return false;
 					}
-
-					leftWorkList.push(left.getParent(index));
-					rightWorkList.push(right.getParent(i));
+				}
+				else if (rSize == 1) {
+					int index = left.findReturnState(right.getReturnState(0));
+					if (index < 0) {
+						return false;
+					}
+					left = left.getParent(index);
+					right = right.getParent(0);
+					continue;
+				}
+				else {
+					if (stack == null) {
+						stack = new PredictionContext[Math.max(16, rSize << 2)];
+					}
+					for (int i = 0; i < rSize; i++) {
+						int index = left.findReturnState(right.getReturnState(i));
+						if (index < 0) {
+							// assumes invokingStates has no duplicate entries
+							return false;
+						}
+						if (sp + 2 > stack.length) {
+							stack = Arrays.copyOf(stack, stack.length << 1);
+						}
+						stack[sp++] = left.getParent(index);
+						stack[sp++] = right.getParent(i);
+					}
 				}
 			}
+			if (sp == 0) {
+				return true;
+			}
+			right = stack[--sp];
+			left = stack[--sp];
 		}
-
-		return true;
 	}
 
 	public final boolean isPrecedenceFilterSuppressed() {

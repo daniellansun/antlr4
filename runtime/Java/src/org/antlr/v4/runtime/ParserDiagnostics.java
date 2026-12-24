@@ -62,6 +62,9 @@ final class ParserDiagnostics {
 	private static final Map<String, ATN> bypassAltsAtnCache =
 		new WeakHashMap<String, ATN>();
 
+	private static final ClassValue<Recognizer.IdentityCacheSlot> bypassAltsClassCache =
+		Recognizer.IdentityCacheSlot.newClassCache();
+
 	private ParserDiagnostics() {
 	}
 
@@ -72,16 +75,37 @@ final class ParserDiagnostics {
 			throw new UnsupportedOperationException("The current parser does not support an ATN with bypass alternatives.");
 		}
 
+		Recognizer.IdentityCacheSlot slot = bypassAltsClassCache.get(parser.getClass());
+		Object state = slot.state;
+		if (state instanceof Recognizer.IdentityCacheSlot.Entry) {
+			Recognizer.IdentityCacheSlot.Entry entry = (Recognizer.IdentityCacheSlot.Entry) state;
+			if (entry.key == serializedAtn) {
+				return (ATN) entry.value;
+			}
+		}
+		return getATNWithBypassAltsSlow(serializedAtn, slot, state);
+	}
+
+	@NotNull
+	private static ATN getATNWithBypassAltsSlow(String serializedAtn, Recognizer.IdentityCacheSlot slot, Object state) {
+		if (state instanceof Recognizer.IdentityCacheSlot.Entry) {
+			slot.markDynamic(state);
+		}
+
+		ATN result;
 		synchronized (bypassAltsAtnCache) {
-			ATN result = bypassAltsAtnCache.get(serializedAtn);
+			result = bypassAltsAtnCache.get(serializedAtn);
 			if (result == null) {
 				ATNDeserializationOptions deserializationOptions = new ATNDeserializationOptions();
 				deserializationOptions.setGenerateRuleBypassTransitions(true);
 				result = new ATNDeserializer(deserializationOptions).deserialize(serializedAtn);
 				bypassAltsAtnCache.put(serializedAtn, result);
 			}
-			return result;
 		}
+		if (state == null) {
+			slot.tryPublish(serializedAtn, result);
+		}
+		return result;
 	}
 
 	static ParseTreePattern compileParseTreePattern(@NotNull Parser parser, String pattern, int patternRuleIndex) {

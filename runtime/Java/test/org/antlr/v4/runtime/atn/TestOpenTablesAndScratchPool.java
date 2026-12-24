@@ -518,7 +518,8 @@ public class TestOpenTablesAndScratchPool {
 			| ThreadScratchPool.ThreadScratch.DIRTY_PREC
 			| ThreadScratchPool.ThreadScratch.DIRTY_PREC_ALT1
 			| ThreadScratchPool.ThreadScratch.DIRTY_PRED_MEMO
-			| ThreadScratchPool.ThreadScratch.DIRTY_START_RET;
+			| ThreadScratchPool.ThreadScratch.DIRTY_START_RET
+			| ThreadScratchPool.ThreadScratch.DIRTY_SHADOW_EXPAND;
 		trimTs.clearAndTrim();
 
 		// ReachConfigSource.trim retains small buffers and drops oversized rewriteScratch & appendVisited

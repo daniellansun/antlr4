@@ -149,6 +149,25 @@ public class CodePointBuffer {
 			prevHighSurrogate = -1;
 		}
 
+		private Builder(byte[] asciiPrefix, int validLength) {
+			type = Type.BYTE;
+			byteBuffer = ByteBuffer.wrap(asciiPrefix);
+			byteBuffer.position(validLength);
+			charBuffer = null;
+			intBuffer = null;
+			prevHighSurrogate = -1;
+		}
+
+		/**
+		 * Package-private factory adopting an already-populated ASCII prefix
+		 * array ({@code asciiPrefix[0..validLength)}) with zero copy when
+		 * {@link CharStreams} transitions from direct ASCII draining to
+		 * streaming {@link java.nio.charset.CharsetDecoder} decoding.
+		 */
+		static Builder fromAsciiPrefix(byte[] asciiPrefix, int validLength) {
+			return new Builder(asciiPrefix, validLength);
+		}
+
 		Type getType() {
 			return type;
 		}
@@ -306,13 +325,18 @@ public class CodePointBuffer {
 		}
 
 		/**
-		 * Appends UTF-16 code units directly from a {@code char[]} slice,
-		 * avoiding {@link CharBuffer} wrapper allocation in
-		 * {@link CharStreams#fromReader(java.io.Reader, String)}.
+		 * Appends a streaming UTF-16 chunk directly from a {@code char[]} slice,
+		 * carrying any trailing high surrogate into the next chunk (or flushing
+		 * it inside {@link #build()}) so supplementary code points split across
+		 * {@link java.io.Reader} or {@link java.nio.charset.CharsetDecoder}
+		 * buffers are never corrupted into lone surrogates.
 		 */
-		void append(char[] in, int offset, int length) {
-			ensureRemaining(length);
-			appendArray(in, offset, offset + length, true);
+		void appendChunk(char[] in, int offset, int length) {
+			if (length <= 0) {
+				return;
+			}
+			ensureRemaining(length + (prevHighSurrogate != -1 ? 1 : 0));
+			appendArray(in, offset, offset + length, false);
 		}
 
 		private void appendArray(char[] in, int offset, int limit, boolean flushTrailing) {

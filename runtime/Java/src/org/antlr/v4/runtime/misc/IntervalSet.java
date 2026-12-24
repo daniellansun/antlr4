@@ -50,9 +50,9 @@ public class IntervalSet implements IntSet {
      * records membership so {@link #contains(int)} runs in O(1) without binary
      * search or pointer chasing.
      */
-    private static final int FAST_BITS_OFFSET = 2; // Token.EPSILON == -2 -> bit 0
+    static final int FAST_BITS_OFFSET = 2; // Token.EPSILON == -2 -> bit 0
     private static final int FAST_BITS_MAX_ELEMENT = 511;
-    private long[] fastBits;
+    long[] fastBits;
 
     /**
      * Inline 128-bit ASCII bitmask ({@code 0..127}) materialized when
@@ -61,9 +61,9 @@ public class IntervalSet implements IntSet {
      * {@code max > 511} skips {@link #fastBits}). Eliminates binary search over
      * dozens of Unicode intervals on ASCII code points with zero heap allocation.
      */
-    private boolean hasAsciiMask;
-    private long asciiLo;
-    private long asciiHi;
+    boolean hasAsciiMask;
+    long asciiLo;
+    long asciiHi;
 
     /**
      * Flattened {@code [a0, b0, a1, b1, ...]} bounds array materialized when
@@ -72,7 +72,7 @@ public class IntervalSet implements IntSet {
      * Eliminates {@link List} and {@link Interval} object dereferences during
      * non-ASCII binary search in {@link #contains(int)}.
      */
-    private int[] flatBounds;
+    int[] flatBounds;
 
 	public IntervalSet(List<Interval> intervals) {
 		this.intervals = intervals;
@@ -222,21 +222,16 @@ public class IntervalSet implements IntSet {
 		}
 
 		if (set instanceof IntervalSet) {
-			IntervalSet other = (IntervalSet) set;
-			// walk set and add each interval
-			final List<Interval> otherIntervals = other.intervals;
-			for (int i = 0, n = otherIntervals.size(); i < n; i++) {
-				Interval interval = otherIntervals.get(i);
-				add(interval);
-			}
-		} else {
+			IntervalSetOps.addAll(this, (IntervalSet) set);
+		}
+		else {
 			for (int value : set.toList()) {
 				add(value);
 			}
 		}
 
 		return this;
-    }
+	}
 
     public IntervalSet complement(int minElement, int maxElement) {
         return this.complement(IntervalSet.of(minElement,maxElement));
@@ -280,77 +275,14 @@ public class IntervalSet implements IntSet {
 	 * Compute the set difference between two interval sets. The specific
 	 * operation is {@code left - right}. If either of the input sets is
 	 * {@code null}, it is treated as though it was an empty set.
+	 *
+	 * @param left the minuend interval set, or {@code null} for empty
+	 * @param right the subtrahend interval set, or {@code null} for empty
+	 * @return a new {@link IntervalSet} containing elements in {@code left} but not in {@code right}
 	 */
 	@NotNull
 	public static IntervalSet subtract(@Nullable IntervalSet left, @Nullable IntervalSet right) {
-		if (left == null || left.isNil()) {
-			return new IntervalSet();
-		}
-		if (right == null || right.isNil()) {
-			// right set has no elements; just return the copy of the current set
-			return new IntervalSet(left);
-		}
-
-		final List<Interval> leftList = left.intervals;
-		final List<Interval> rightList = right.intervals;
-		final int leftSize = leftList.size();
-		final int rightSize = rightList.size();
-		final List<Interval> out = new ArrayList<>(leftSize);
-
-		int li = 0;
-		int ri = 0;
-		int curA = leftList.get(0).a;
-		int curB = leftList.get(0).b;
-		boolean hasCur = true;
-
-		while (hasCur && ri < rightSize) {
-			Interval rightInterval = rightList.get(ri);
-			if (rightInterval.b < curA) {
-				ri++;
-				continue;
-			}
-			if (rightInterval.a > curB) {
-				out.add(Interval.of(curA, curB));
-				li++;
-				if (li < leftSize) {
-					Interval nextLeft = leftList.get(li);
-					curA = nextLeft.a;
-					curB = nextLeft.b;
-				}
-				else {
-					hasCur = false;
-				}
-				continue;
-			}
-
-			if (rightInterval.a > curA) {
-				out.add(Interval.of(curA, rightInterval.a - 1));
-			}
-			if (rightInterval.b < curB) {
-				curA = rightInterval.b + 1;
-				ri++;
-			}
-			else {
-				li++;
-				if (li < leftSize) {
-					Interval nextLeft = leftList.get(li);
-					curA = nextLeft.a;
-					curB = nextLeft.b;
-				}
-				else {
-					hasCur = false;
-				}
-			}
-		}
-
-		if (hasCur) {
-			out.add(Interval.of(curA, curB));
-			for (int i = li + 1; i < leftSize; i++) {
-				out.add(leftList.get(i));
-			}
-		}
-
-		return new IntervalSet(out);
+		return IntervalSetOps.subtract(left, right);
 	}
 
 	@Override
@@ -360,74 +292,63 @@ public class IntervalSet implements IntSet {
 		return o;
 	}
 
-    /** {@inheritDoc} */
+	/** {@inheritDoc} */
 	@Override
 	public IntervalSet and(IntSet other) {
-		if ( other==null ) { //|| !(other instanceof IntervalSet) ) {
+		if (other == null) {
 			return null; // nothing in common with null set
 		}
+		return IntervalSetOps.and(this, (IntervalSet) other);
+	}
 
-		List<Interval> myIntervals = this.intervals;
-		List<Interval> theirIntervals = ((IntervalSet)other).intervals;
-		IntervalSet intersection = null;
-		int mySize = myIntervals.size();
-		int theirSize = theirIntervals.size();
-		int i = 0;
-		int j = 0;
-		// iterate down both interval lists looking for nondisjoint intervals
-		while ( i<mySize && j<theirSize ) {
-			Interval mine = myIntervals.get(i);
-			Interval theirs = theirIntervals.get(j);
-			//System.out.println("mine="+mine+" and theirs="+theirs);
-			if ( mine.startsBeforeDisjoint(theirs) ) {
-				// move this iterator looking for interval that might overlap
-				i++;
-			}
-			else if ( theirs.startsBeforeDisjoint(mine) ) {
-				// move other iterator looking for interval that might overlap
-				j++;
-			}
-			else if ( mine.properlyContains(theirs) ) {
-				// overlap, add intersection, get next theirs
-				if ( intersection==null ) {
-					intersection = new IntervalSet();
-				}
-				intersection.add(mine.intersection(theirs));
-				j++;
-			}
-			else if ( theirs.properlyContains(mine) ) {
-				// overlap, add intersection, get next mine
-				if ( intersection==null ) {
-					intersection = new IntervalSet();
-				}
-				intersection.add(mine.intersection(theirs));
-				i++;
-			}
-			else if ( !mine.disjoint(theirs) ) {
-				// overlap, add intersection
-				if ( intersection==null ) {
-					intersection = new IntervalSet();
-				}
-				intersection.add(mine.intersection(theirs));
-				// Move the iterator of lower range [a..b], but not
-				// the upper range as it may contain elements that will collide
-				// with the next iterator. So, if mine=[0..115] and
-				// theirs=[115..200], then intersection is 115 and move mine
-				// but not theirs as theirs may collide with the next range
-				// in thisIter.
-				// move both iterators to next ranges
-				if ( mine.startsAfterNonDisjoint(theirs) ) {
-					j++;
-				}
-				else if ( theirs.startsAfterNonDisjoint(mine) ) {
-					i++;
-				}
+	/**
+	 * Returns {@code true} if this set and {@code other} have at least one
+	 * element in common, without allocating an intermediate intersection set.
+	 *
+	 * @param other the set to test for overlap, or {@code null}
+	 * @return {@code true} if the intersection of this set and {@code other} is non-empty
+	 * @since 4.13.2.25
+	 */
+	public boolean intersects(@Nullable IntSet other) {
+		if (other == null || other.isNil() || isNil()) {
+			return false;
+		}
+		if (other instanceof IntervalSet) {
+			return IntervalSetOps.intersects(this, (IntervalSet) other);
+		}
+		for (int value : other.toList()) {
+			if (contains(value)) {
+				return true;
 			}
 		}
-		if ( intersection==null ) {
-			return new IntervalSet();
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this set contains every element of {@code other}
+	 * ({@code other ⊆ this}), without allocating an intermediate difference set.
+	 * A {@code null} or empty {@code other} set is considered a subset of every set.
+	 *
+	 * @param other the candidate subset, or {@code null}
+	 * @return {@code true} if every element of {@code other} belongs to this set
+	 * @since 4.13.2.25
+	 */
+	public boolean containsAll(@Nullable IntSet other) {
+		if (other == null || other.isNil()) {
+			return true;
 		}
-		return intersection;
+		if (isNil()) {
+			return false;
+		}
+		if (other instanceof IntervalSet) {
+			return IntervalSetOps.isSubsetOf((IntervalSet) other, this);
+		}
+		for (int value : other.toList()) {
+			if (!contains(value)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
     /** {@inheritDoc} */
@@ -802,35 +723,7 @@ public class IntervalSet implements IntSet {
 	@Override
 	public void remove(int el) {
 		if (readonly) throw new IllegalStateException("can't alter readonly IntervalSet");
-		for (int i = 0, n = intervals.size(); i < n; i++) {
-			Interval interval = intervals.get(i);
-			int a = interval.a;
-			int b = interval.b;
-			if (el < a) {
-				break; // list is sorted and el is before this interval; not here
-			}
-			// if whole interval x..x, rm
-			if (el == a && el == b) {
-				intervals.remove(i);
-				break;
-			}
-			// if on left edge x..b, adjust left
-			if (el == a) {
-				intervals.set(i, Interval.of(a + 1, b));
-				break;
-			}
-			// if on right edge a..x, adjust right
-			if (el == b) {
-				intervals.set(i, Interval.of(a, b - 1));
-				break;
-			}
-			// if in middle a..x..b, split interval in place
-			if (el > a && el < b) {
-				intervals.set(i, Interval.of(a, el - 1));
-				intervals.add(i + 1, Interval.of(el + 1, b));
-				break;
-			}
-		}
+		IntervalSetOps.remove(intervals, el);
 	}
 
     public boolean isReadonly() {

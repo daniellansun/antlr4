@@ -21,7 +21,6 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Arrays;
-import java.util.IdentityHashMap;
 
 /**
  * Cold-path snapshot builder for {@link FlatLexerTable}.
@@ -76,8 +75,8 @@ final class FlatLexerTableBuilder {
 			return null;
 		}
 		final int stateSnapshot = dfa.stateCount();
-		final IdentityHashMap<DFAState, Integer> idMap = new IdentityHashMap<>(
-			Math.max(16, Math.min(stateSnapshot * 2, FlatLexerTable.MAX_FLAT_STATES * 2)));
+		final IdentityObjectIntMap idMap = new IdentityObjectIntMap(
+			Math.max(16, Math.min(stateSnapshot, FlatLexerTable.MAX_FLAT_STATES)));
 		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap);
 		final int numStates = idMap.size();
 
@@ -178,12 +177,12 @@ final class FlatLexerTableBuilder {
 
 	private static DFAState[] collectReachableStates(@NotNull DFAState ds0,
 													 int stateSnapshot,
-													 @NotNull IdentityHashMap<DFAState, Integer> idMap)
+													 @NotNull IdentityObjectIntMap idMap)
 	{
 		DFAState[] queue = new DFAState[Math.min(Math.max(32, stateSnapshot + 8), FlatLexerTable.MAX_FLAT_STATES + 1)];
 		int numStates = 1;
 		queue[1] = ds0;
-		idMap.put(ds0, Integer.valueOf(1));
+		idMap.putIfAbsent(ds0, 1);
 		for (int id = 1; id <= numStates; id++) {
 			DFAState s = queue[id];
 			DFAState[] ascii = s.asciiEdges;
@@ -193,13 +192,12 @@ final class FlatLexerTableBuilder {
 				if (target == null || target == ATNSimulator.ERROR || target.predicates != null) {
 					continue;
 				}
-				if (!idMap.containsKey(target) && numStates < FlatLexerTable.MAX_FLAT_STATES) {
+				if (numStates < FlatLexerTable.MAX_FLAT_STATES && idMap.putIfAbsent(target, numStates + 1)) {
 					int nextId = ++numStates;
 					if (nextId >= queue.length) {
 						queue = Arrays.copyOf(queue, Math.min(FlatLexerTable.MAX_FLAT_STATES + 1, queue.length << 1));
 					}
 					queue[nextId] = target;
-					idMap.put(target, Integer.valueOf(nextId));
 				}
 			}
 		}
@@ -208,7 +206,7 @@ final class FlatLexerTableBuilder {
 
 	private static short[] buildRawTransitions(@NotNull DFAState[] queue,
 											   int numStates,
-											   @NotNull IdentityHashMap<DFAState, Integer> idMap,
+											   @NotNull IdentityObjectIntMap idMap,
 											   @NotNull int[] meta,
 											   @NotNull long[] selfMasks)
 	{
@@ -263,12 +261,11 @@ final class FlatLexerTableBuilder {
 					else {
 						hasNonSelfEdge = true;
 						allNonSelfError = false;
-						Integer tid = idMap.get(target);
-						if (tid == null) {
+						int tId = idMap.get(target);
+						if (tId == 0) {
 							raw[row | c] = FlatLexerTable.EDGE_MISS;
 						}
 						else {
-							int tId = tid.intValue();
 							raw[row | c] = terminal[tId] ? (short) -(tId + 1) : (short) tId;
 						}
 					}

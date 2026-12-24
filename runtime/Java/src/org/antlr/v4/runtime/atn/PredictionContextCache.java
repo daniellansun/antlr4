@@ -50,7 +50,7 @@ public class PredictionContextCache {
 	/** Maximum occupied slots tracked for O(size) sparse clear. */
 	private static final int SPARSE_TRACK_LIMIT = 4096;
 
-	/** Shrink oversized tables back on clear above this threshold when sparsely populated. */
+	/** Shrink oversized tables back to {@link #INITIAL_CAPACITY} on clear whenever capacity exceeds this threshold. */
 	private static final int MAX_RETAINED_CAPACITY = 16384;
 
 	private final ContextInternSet contexts;
@@ -439,7 +439,7 @@ public class PredictionContextCache {
 			final PredictionContext[] t = table;
 			final int cap = t.length;
 			boolean shrunk = false;
-			if (cap > MAX_RETAINED_CAPACITY && assigned <= (cap >>> 2)) {
+			if (cap > MAX_RETAINED_CAPACITY) {
 				table = new PredictionContext[INITIAL_CAPACITY];
 				shrunk = true;
 			}
@@ -603,7 +603,7 @@ public class PredictionContextCache {
 			final PredictionContext[] e = entries;
 			final int cap = e.length >>> 2;
 			boolean shrunk = false;
-			if (cap > MAX_RETAINED_CAPACITY && assigned <= (cap >>> 2)) {
+			if (cap > MAX_RETAINED_CAPACITY) {
 				entries = new PredictionContext[INITIAL_CAPACITY << 2];
 				shrunk = true;
 			}

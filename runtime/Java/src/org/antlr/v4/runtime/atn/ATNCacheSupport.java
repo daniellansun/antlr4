@@ -8,6 +8,7 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.NoViableAltException;
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
@@ -275,10 +276,12 @@ final class ATNCacheSupport {
 		}
 		long needL = decisionCount > 0 ? (long) decisionCount * (long) stride : 0L;
 		int need = (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS) ? (int) needL : 0;
-		synchronized (atn.ll1Lock) {
-			if (clearShadow) {
+		if (clearShadow) {
+			synchronized (atn.shadowFullDfaLock) {
 				atn.shadowFullDfas = null;
 			}
+		}
+		synchronized (atn.ll1Lock) {
 			atn.staticLl1Seeded = false;
 			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
 			if (overflow != null) {
@@ -288,5 +291,116 @@ final class ATNCacheSupport {
 			byte[] nextDense = need == 0 ? ATN.EMPTY_LL1_DENSE : new byte[need];
 			atn.ll1Table = new ATN.Ll1Table(nextDense, stride, rows);
 		}
+	}
+
+	/**
+	 * Lazily creates and publishes {@link ATN#contextCache}, sizing shards and
+	 * the lock-free depth-1 {@code emptyChildren} cache from the ATN's state
+	 * count strictly before volatile publication so {@code Tool}-side ATNs pay
+	 * zero interner allocation and deserialized ATNs avoid double allocation.
+	 */
+	@NotNull
+	static ConcurrentContextInterner initContextCache(@NotNull ATN atn) {
+		synchronized (atn.shadowFullDfaLock) {
+			ConcurrentContextInterner cur = atn.contextCache;
+			if (cur != null) {
+				return cur;
+			}
+			ATNState[] snap = atn.statesSnapshot;
+			int n = snap != null ? snap.length : atn.states.size();
+			ConcurrentContextInterner created = ConcurrentContextInterner.forATN(atn.grammarType, n);
+			if (n > 0) {
+				created.hintMaxState(n);
+			}
+			atn.contextCache = created;
+			return created;
+		}
+	}
+
+	/**
+	 * Materializes a read-only {@link IntervalSet} from a canonical
+	 * {@link ATNStaticSummary} token bitset slice using SWAR contiguous-run
+	 * extraction ({@code w1 = w | (w - 1L); w = w1 & (w1 + 1L)}) with cross-word
+	 * run coalescing, emitting intervals in strictly ascending order so every
+	 * {@link IntervalSet#add(int, int)} hits the O(1) tail fast path.
+	 *
+	 * <p>Bit {@code 0} (epsilon) is masked out; {@code eofBit} is mapped to
+	 * {@link Token#EOF} ({@code -1}) via an independent check so
+	 * {@code eofWord == 0} ({@code maxTokenType <= 62}) is always handled
+	 * accurately.</p>
+	 */
+	@NotNull
+	static IntervalSet materializeTokenIntervalSet(@NotNull long[] bits, int base, int wordStride, int eofBit) {
+		if (wordStride <= 0) {
+			return IntervalSet.EMPTY_SET;
+		}
+		final int eofWord = eofBit >= 0 ? (eofBit >>> 6) : -1;
+		final long eofMask = eofBit >= 0 ? (1L << eofBit) : 0L;
+		final boolean hasEof = eofWord >= 0 && eofWord < wordStride && (bits[base + eofWord] & eofMask) != 0L;
+
+		IntervalSet set = null;
+		if (hasEof) {
+			set = new IntervalSet();
+			set.add(Token.EOF);
+		}
+
+		int runStart = -1;
+		int runEnd = -2;
+		for (int wordIdx = 0; wordIdx < wordStride; wordIdx++) {
+			long w = bits[base + wordIdx];
+			if (wordIdx == 0) {
+				w &= ~1L;
+			}
+			if (wordIdx == eofWord) {
+				w &= ~eofMask;
+			}
+			if (w == 0L) {
+				continue;
+			}
+			final int wordBase = wordIdx << 6;
+			while (w != 0L) {
+				int lo = Long.numberOfTrailingZeros(w);
+				long w1 = w | (w - 1L);
+				int hi;
+				if (w1 == -1L) {
+					hi = 63;
+					w = 0L;
+				}
+				else {
+					long next = w1 + 1L;
+					hi = Long.numberOfTrailingZeros(next) - 1;
+					w = w1 & next;
+				}
+				int a = wordBase + lo;
+				int b = wordBase + hi;
+				if (runStart < 0) {
+					runStart = a;
+					runEnd = b;
+				}
+				else if (a == runEnd + 1) {
+					runEnd = b;
+				}
+				else {
+					if (set == null) {
+						set = new IntervalSet();
+					}
+					set.add(runStart, runEnd);
+					runStart = a;
+					runEnd = b;
+				}
+			}
+		}
+
+		if (runStart >= 0) {
+			if (set == null) {
+				set = new IntervalSet();
+			}
+			set.add(runStart, runEnd);
+		}
+		if (set == null) {
+			return IntervalSet.EMPTY_SET;
+		}
+		set.setReadonly(true);
+		return set;
 	}
 }

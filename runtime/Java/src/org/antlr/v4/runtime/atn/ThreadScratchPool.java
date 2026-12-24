@@ -50,8 +50,10 @@ final class ThreadScratchPool {
 	private static final int PROBE_LIMIT = 4;
 	private static final int MIN_VIRTUAL_POOL_SIZE = 16;
 	private static final int MAX_VIRTUAL_POOL_SIZE = 128;
-	/** 16 references (64 B under COOPS) per virtual-thread stripe to avoid cache-line false sharing. */
-	private static final int VIRTUAL_STRIPE_STRIDE = 16;
+	/** 32 references (128 B under COOPS / 256 B non-COOPS) per virtual-thread stripe for 128-byte cache-line isolation. */
+	private static final int VIRTUAL_STRIPE_STRIDE = 32;
+	/** 32 leading reference slots isolating logical slot 0 from the array header's 128-byte cache line. */
+	private static final int LEADING_PAD = 32;
 
 	private static final int MAX_POOLED_SCRATCH_CAPACITY = ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY;
 	private static final int MAX_POOLED_CONTEXT_CACHE_CAPACITY = 16384;
@@ -128,7 +130,7 @@ final class ThreadScratchPool {
 	private static final class VirtualPoolHolder {
 		static final int LOGICAL_SLOTS = computeVirtualPoolSize(Runtime.getRuntime().availableProcessors());
 		static final AtomicReferenceArray<SoftReference<ThreadScratch>> SLOTS =
-			new AtomicReferenceArray<>(LOGICAL_SLOTS * VIRTUAL_STRIPE_STRIDE);
+			new AtomicReferenceArray<>(LEADING_PAD + LOGICAL_SLOTS * VIRTUAL_STRIPE_STRIDE);
 	}
 
 	@NotNull
@@ -151,26 +153,27 @@ final class ThreadScratchPool {
 
 	@NotNull
 	static ThreadScratch acquireVirtual() {
-		return acquireFromStripes(VirtualPoolHolder.SLOTS, VIRTUAL_STRIPE_STRIDE);
+		return acquireFromStripes(VirtualPoolHolder.SLOTS, VIRTUAL_STRIPE_STRIDE, LEADING_PAD);
 	}
 
 	static void releaseVirtual(@NotNull ThreadScratch ts) {
-		releaseToStripes(VirtualPoolHolder.SLOTS, ts, VIRTUAL_STRIPE_STRIDE);
+		releaseToStripes(VirtualPoolHolder.SLOTS, ts, VIRTUAL_STRIPE_STRIDE, LEADING_PAD);
 	}
 
 	@NotNull
 	static ThreadScratch acquireFromStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool) {
-		return acquireFromStripes(pool, 1);
+		return acquireFromStripes(pool, 1, 0);
 	}
 
 	@NotNull
-	private static ThreadScratch acquireFromStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
-													int stride) {
-		final int logicalCount = pool.length() / stride;
+	static ThreadScratch acquireFromStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
+											int stride,
+											int leadingPad) {
+		final int logicalCount = (pool.length() - leadingPad) / stride;
 		final int mask = logicalCount - 1;
 		final int start = OpenTableBase.mix32(System.identityHashCode(Thread.currentThread())) & mask;
 		for (int i = 0; i < PROBE_LIMIT; i++) {
-			int slot = ((start + i) & mask) * stride;
+			int slot = leadingPad + (((start + i) & mask) * stride);
 			SoftReference<ThreadScratch> ref = pool.get(slot);
 			if (ref == null) {
 				continue;
@@ -190,20 +193,21 @@ final class ThreadScratchPool {
 
 	static void releaseToStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
 								 @NotNull ThreadScratch ts) {
-		releaseToStripes(pool, ts, 1);
+		releaseToStripes(pool, ts, 1, 0);
 	}
 
-	private static void releaseToStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
-										 @NotNull ThreadScratch ts,
-										 int stride) {
+	static void releaseToStripes(@NotNull AtomicReferenceArray<SoftReference<ThreadScratch>> pool,
+								 @NotNull ThreadScratch ts,
+								 int stride,
+								 int leadingPad) {
 		// clearAndTrim() strictly happens-before volatile CAS publication of selfRef.
 		ts.clearAndTrim();
-		final int logicalCount = pool.length() / stride;
+		final int logicalCount = (pool.length() - leadingPad) / stride;
 		final int mask = logicalCount - 1;
 		final int start = OpenTableBase.mix32(System.identityHashCode(Thread.currentThread())) & mask;
 		final SoftReference<ThreadScratch> selfRef = ts.selfRef;
 		for (int i = 0; i < PROBE_LIMIT; i++) {
-			int slot = ((start + i) & mask) * stride;
+			int slot = leadingPad + (((start + i) & mask) * stride);
 			SoftReference<ThreadScratch> existing = pool.get(slot);
 			if ((existing == null || existing.get() == null)
 				&& pool.compareAndSet(slot, existing, selfRef)) {
@@ -228,6 +232,7 @@ final class ThreadScratchPool {
 		static final int DIRTY_PREC_ALT1 = 1 << 7;
 		static final int DIRTY_PRED_MEMO = 1 << 8;
 		static final int DIRTY_START_RET = 1 << 9;
+		static final int DIRTY_SHADOW_EXPAND = 1 << 10;
 
 		final SoftReference<ThreadScratch> selfRef = new SoftReference<>(this);
 		int dirtyMask;
@@ -242,6 +247,7 @@ final class ThreadScratchPool {
 		@Nullable ParserATNSimulator.PurePredicateMemo predMemoRoot;
 		@Nullable ParserATNSimulator.PurePredicateMemo activePredMemo;
 		@Nullable int[] startReturnStates;
+		@Nullable ShadowFullDFA.ExpandScratch shadowExpand;
 
 		@NotNull
 		EpsilonClosure epsilonClosure(@NotNull ParserATNSimulator sim) {
@@ -358,9 +364,11 @@ final class ThreadScratchPool {
 				conflictDetector = null;
 			}
 			if ((mask & DIRTY_CTX) != 0 && contextCache != null) {
-				contextCache.clear();
 				if (contextCache.isOversized(MAX_POOLED_CONTEXT_CACHE_CAPACITY)) {
 					contextCache = null;
+				}
+				else {
+					contextCache.clear();
 				}
 			}
 			if ((mask & DIRTY_OPT) != 0 && optimizeVisited != null) {
@@ -397,6 +405,14 @@ final class ThreadScratchPool {
 				&& startReturnStates != null
 				&& startReturnStates.length > MAX_POOLED_SCRATCH_CAPACITY) {
 				startReturnStates = null;
+			}
+			if ((mask & DIRTY_SHADOW_EXPAND) != 0 && shadowExpand != null) {
+				if (shadowExpand.isOversized(MAX_POOLED_SCRATCH_CAPACITY)) {
+					shadowExpand = null;
+				}
+				else {
+					shadowExpand.trim(MAX_POOLED_SCRATCH_CAPACITY);
+				}
 			}
 		}
 	}

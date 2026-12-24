@@ -102,7 +102,7 @@ public class ATN {
 	@NotNull
 	public final List<TokensStartState> modeToStartState = new ArrayList<>();
 
-	private volatile ConcurrentContextInterner contextCache;
+	volatile ConcurrentContextInterner contextCache;
 
 	@NotNull
 	public DFA[] decisionToDFA = new DFA[0];
@@ -207,15 +207,21 @@ public class ATN {
 
 	/**
 	 * Lazily populated bounded shadow full-context DFAs, guarded by
-	 * {@link #ll1Lock} and cleared on {@link #clearDFA()}.
+	 * {@link #shadowFullDfaLock} and cleared on {@link #clearDFA()}.
 	 */
 	volatile AtomicReferenceArray<ShadowFullDFA> shadowFullDfas;
 
 	/**
 	 * Monitor guard for cold {@link #ll1Table} updates, {@link #learnLl1Alt},
-	 * {@link #ll1Overflow}, {@link #shadowFullDfas}, and {@link #staticSummary}.
+	 * {@link #ll1Overflow}, and {@link #staticSummary}.
 	 */
 	final Object ll1Lock = new Object();
+
+	/**
+	 * Dedicated monitor guard for cold {@link #shadowFullDfas} growth/reset and
+	 * lazy {@link #contextCache} initialization, decoupled from {@link #ll1Lock}.
+	 */
+	final Object shadowFullDfaLock = new Object();
 
 	/**
 	 * Lazily created overflow map for LL(1) entries that cannot be stored in
@@ -469,7 +475,6 @@ public class ATN {
 	public ATN(@NotNull ATNType grammarType, int maxTokenType) {
 		this.grammarType = grammarType;
 		this.maxTokenType = maxTokenType;
-		this.contextCache = ConcurrentContextInterner.forATN(grammarType, 0);
 	}
 
 	/**
@@ -523,7 +528,10 @@ public class ATN {
 			}
 		}
 
-		contextCache.clear();
+		ConcurrentContextInterner cc = contextCache;
+		if (cc != null) {
+			cc.clear();
+		}
 		if (modeToPredEdges != null) {
 			synchronized (modeToPredEdgesLock) {
 				modeToPredEdges = null;
@@ -627,11 +635,9 @@ public class ATN {
 		statesSnapshot = snap;
 		invalidateClosureTables();
 		ConcurrentContextInterner cur = contextCache;
-		if (cur.size() == 0) {
-			cur = ConcurrentContextInterner.forATN(grammarType, n);
-			contextCache = cur;
+		if (cur != null) {
+			cur.hintMaxState(n);
 		}
-		cur.hintMaxState(n);
 	}
 
 	/**
@@ -714,15 +720,22 @@ public class ATN {
 		ATNCacheSupport.ensureLl1Dense(this, decisionCount, false);
 	}
 
+	@NotNull
+	final ConcurrentContextInterner getContextCache() {
+		ConcurrentContextInterner cc = contextCache;
+		return cc != null ? cc : ATNCacheSupport.initContextCache(this);
+	}
+
 	public int getContextCacheSize() {
-		return contextCache.size();
+		ConcurrentContextInterner cc = contextCache;
+		return cc != null ? cc.size() : 0;
 	}
 
 	public PredictionContext getCachedContext(PredictionContext context) {
 		if (context.isEmpty()) {
 			return context;
 		}
-		ConcurrentContextInterner cc = contextCache;
+		ConcurrentContextInterner cc = getContextCache();
 		PredictionContext existing = cc.get(context);
 		if (existing != null) {
 			return existing;
@@ -738,7 +751,7 @@ public class ATN {
 		if (context.isEmpty()) {
 			return context;
 		}
-		ConcurrentContextInterner cc = contextCache;
+		ConcurrentContextInterner cc = getContextCache();
 		PredictionContext fast = cc.getEmptyChildFast(context);
 		if (fast != null) {
 			return fast;

@@ -117,15 +117,16 @@ public class TestPredictionContextCacheTables {
 		assertSame(big[0], cache.getChild(PredictionContext.EMPTY_LOCAL, 1));
 		assertSame(big[bigN - 1], cache.getChild(PredictionContext.EMPTY_LOCAL, bigN));
 		assertSame(cache.join(big[0], big[1]), cache.join(big[1], big[0]));
-		// Dense clear at size > cap/4 retains 32768-slot tables
+		assertTrue(cache.isOversized(16384));
+		// Even a dense peak past MAX_RETAINED_CAPACITY shrinks immediately on clear()
 		cache.clear();
-		// Insert 2 entries into 32768-slot tables and clear() -> takes shouldShrink() branch!
+		assertFalse(cache.isOversized(16384));
+		// Still functional after shrinking back to INITIAL_CAPACITY
 		PredictionContext tiny1 = cache.getChild(PredictionContext.EMPTY_LOCAL, 1);
 		PredictionContext tiny2 = cache.getChild(PredictionContext.EMPTY_LOCAL, 2);
 		cache.getAsCached(tiny1);
 		cache.join(tiny1, tiny2);
 		cache.clear();
-		// Still functional after shrinking back to INITIAL_CAPACITY
 		assertEquals(1, cache.getChild(PredictionContext.EMPTY_LOCAL, 1).getReturnState(0));
 	}
 

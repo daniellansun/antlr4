@@ -344,13 +344,7 @@ final class CaseInsensitiveRangeFolder {
 	static boolean addFoldedRangeCheckingOverlap(IntervalSet set, int a, int b) {
 		IntervalSet folded = new IntervalSet();
 		foldRange(a, b, folded);
-		boolean collided = false;
-		for (Interval iv : folded.getIntervals()) {
-			if (hasIntervalOverlap(set, iv.a, iv.b)) {
-				collided = true;
-				break;
-			}
-		}
+		boolean collided = set.intersects(folded);
 		set.addAll(folded);
 		return collided;
 	}

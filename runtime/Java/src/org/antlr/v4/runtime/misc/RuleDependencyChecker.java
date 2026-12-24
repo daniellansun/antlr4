@@ -19,11 +19,10 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -34,7 +33,19 @@ import java.util.logging.Logger;
 public class RuleDependencyChecker {
 	private static final Logger LOGGER = Logger.getLogger(RuleDependencyChecker.class.getName());
 
-	private static final Set<Class<?>> checkedTypes = new HashSet<>();
+	/**
+	 * Lock-free, ClassLoader-unloadable verification state per dependent class.
+	 * Each class starts {@code false} and flips to {@code true} only in
+	 * {@link #markChecked(Class)} after every declared class in the call has
+	 * passed, preserving retry failure reporting while eliminating both global
+	 * monitor contention and strong {@link Class} retention.
+	 */
+	private static final ClassValue<AtomicBoolean> checkedTypes = new ClassValue<AtomicBoolean>() {
+		@Override
+		protected AtomicBoolean computeValue(Class<?> type) {
+			return new AtomicBoolean(false);
+		}
+	};
 
 	public static void checkDependencies(Class<?> dependentClass) {
 		if (isChecked(dependentClass)) {
@@ -75,15 +86,11 @@ public class RuleDependencyChecker {
 	}
 
 	private static boolean isChecked(Class<?> clazz) {
-		synchronized (checkedTypes) {
-			return checkedTypes.contains(clazz);
-		}
+		return checkedTypes.get(clazz).get();
 	}
 
 	private static void markChecked(Class<?> clazz) {
-		synchronized (checkedTypes) {
-			checkedTypes.add(clazz);
-		}
+		checkedTypes.get(clazz).set(true);
 	}
 
 	private static void checkDependencies(List<Tuple2<RuleDependency, AnnotatedElement>> dependencies, Class<? extends Recognizer<?, ?>> recognizerClass) {

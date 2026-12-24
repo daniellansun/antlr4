@@ -26,8 +26,22 @@ public class OrderedHashMap<K,V> extends LinkedHashMap<K,V> {
 
 	@Override
 	public V put(K key, V value) {
-		elements.add(key);
-		return super.put(key, value);
+		int prevSize = size();
+		V prev = super.put(key, value);
+		if (size() != prevSize) {
+			elements.add(key);
+		}
+		return prev;
+	}
+
+	@Override
+	public V putIfAbsent(K key, V value) {
+		int prevSize = size();
+		V prev = super.putIfAbsent(key, value);
+		if (size() != prevSize) {
+			elements.add(key);
+		}
+		return prev;
 	}
 
 	@Override
@@ -39,8 +53,12 @@ public class OrderedHashMap<K,V> extends LinkedHashMap<K,V> {
 
 	@Override
 	public V remove(Object key) {
-		elements.remove(key);
-		return super.remove(key);
+		int prevSize = size();
+		V prev = super.remove(key);
+		if (size() != prevSize) {
+			elements.remove(key);
+		}
+		return prev;
 	}
 
 	@Override

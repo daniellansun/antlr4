@@ -65,12 +65,13 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		final int min = src.minIndex;
 		final int max = src.maxIndex;
 		final int[] keys = src.getKeys();
-		final int srcLen = src.tableLength();
+		final Object[] srcVals = src.fastValuesSnapshot();
+		final int srcLen = srcVals.length;
 		final boolean dfaBacked = src.dfaBacked;
 		final Object[] dst = dfaBacked ? new DFAState[len] : new Object[len];
 		int count = 0;
 		for (int i = 0; i < srcLen; i++) {
-			T value = src.slotValue(i);
+			Object value = srcVals[i];
 			if (value != null) {
 				int k = keys[i];
 				if (k >= min && k <= max) {
@@ -142,20 +143,36 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 			return this;
 		}
 		synchronized (this) {
-			Object[] cur = table;
-			Object existing = cur[idx];
-			if (existing == value) {
-				return this;
-			}
-			Object[] next = cur.clone();
-			next[idx] = value;
-			if (existing == null && value != null) {
-				size = size + 1;
-			} else if (existing != null && value == null) {
-				size = size - 1;
-			}
-			table = next;
+			return putLocked(idx, value);
 		}
+	}
+
+	@Override
+	ArrayEdgeMap<T> putUnderOwnerLock(int key, T value) {
+		if (key < minIndex || key > maxIndex) {
+			return this;
+		}
+		final int idx = key - minIndex;
+		if (table[idx] == value) {
+			return this;
+		}
+		return putLocked(idx, value);
+	}
+
+	private ArrayEdgeMap<T> putLocked(int idx, T value) {
+		Object[] cur = table;
+		Object existing = cur[idx];
+		if (existing == value) {
+			return this;
+		}
+		Object[] next = cur.clone();
+		next[idx] = value;
+		if (existing == null && value != null) {
+			size = size + 1;
+		} else if (existing != null && value == null) {
+			size = size - 1;
+		}
+		table = next;
 		return this;
 	}
 
@@ -177,8 +194,9 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 				Object[] next = table.clone();
 				int count = size;
 				int[] keys = other.getKeys();
-				for (int i = 0, len = other.tableLength(); i < len; i++) {
-					T value = other.slotValue(i);
+				Object[] otherVals = other.fastValuesSnapshot();
+				for (int i = 0, len = otherVals.length; i < len; i++) {
+					Object value = otherVals[i];
 					if (value != null) {
 						int key = keys[i];
 						if (key >= minIndex && key <= maxIndex) {

@@ -57,6 +57,14 @@ import static org.antlr.v4.parse.ANTLRParser.TOKEN_REF;
 
 /** Output model representing a generated parser rule method and its local declarations. */
 public class RuleFunction extends OutputModelObject {
+	private static final IntervalSet REF_TYPES;
+
+	static {
+		IntervalSet set = new IntervalSet(RULE_REF, TOKEN_REF, STRING_LITERAL);
+		set.setReadonly(true);
+		REF_TYPES = set;
+	}
+
 	public String name;
 	public List<String> modifiers;
 	public String ctxType;
@@ -271,9 +279,8 @@ public class RuleFunction extends OutputModelObject {
 		Set<String> suppress = new HashSet<String>();
 		List<GrammarAST> allRefs = new ArrayList<GrammarAST>();
 		boolean firstAlt = true;
-		IntervalSet reftypes = new IntervalSet(RULE_REF, TOKEN_REF, STRING_LITERAL);
 		for (AltAST ast : altASTs) {
-			List<GrammarAST> refs = getRuleTokens(ast.getNodesWithType(reftypes));
+			List<GrammarAST> refs = getRuleTokens(ast.getNodesWithType(REF_TYPES));
 			allRefs.addAll(refs);
 			Tuple2<FrequencySet<String>, FrequencySet<String>> minAndAltFreq = getElementFrequenciesForAlt(ast);
 			FrequencySet<String> minFreq = minAndAltFreq.getItem1();
@@ -281,11 +288,11 @@ public class RuleFunction extends OutputModelObject {
 			for (GrammarAST t : refs) {
 				String refLabelName = getLabelName(rule.g, t);
 				if (refLabelName != null) {
-					if (altFreq.count(refLabelName)==0) {
+					int altCount = altFreq.count(refLabelName);
+					if (altCount == 0) {
 						suppress.add(refLabelName);
 					}
-
-					if (altFreq.count(refLabelName) > 1) {
+					else if (altCount > 1) {
 						needsList.add(refLabelName);
 					}
 
@@ -364,12 +371,12 @@ public class RuleFunction extends OutputModelObject {
 		try {
 			ElementFrequenciesVisitor visitor = new ElementFrequenciesVisitor(rule.g, new CommonTreeNodeStream(new GrammarASTAdaptor(), ast));
 			visitor.outerAlternative();
-			if (visitor.frequencies.size() != 1) {
+			if (visitor.getFrequencyStackSize() != 1) {
 				factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR);
 				return Tuple.create(new FrequencySet<String>(), new FrequencySet<String>());
 			}
 
-			return Tuple.create(visitor.getMinFrequencies(), visitor.frequencies.peek());
+			return Tuple.create(visitor.getMinFrequencies(), visitor.peekFrequencies());
 		}
 		catch (RecognitionException ex) {
 			factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, ex);

@@ -39,6 +39,63 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 	private static final Map<String[], Map<String, Integer>> ruleIndexMapCache =
 		new WeakHashMap<>();
 
+	/**
+	 * Lock-free, ClassLoader-unloadable single-entry per-class cache slot with
+	 * monotonic {@code null -> Entry -> DYNAMIC} transitions. Generated
+	 * recognizers with constant class-level metadata hit lock-free via one
+	 * volatile load and reference-identity check; interpreters and dynamic
+	 * subclasses transition immediately to {@link #DYNAMIC}, dropping all
+	 * strong references so dynamic instances and ClassLoaders never leak.
+	 */
+	static final class IdentityCacheSlot {
+		static final Object DYNAMIC = new Object();
+
+		private static final AtomicReferenceFieldUpdater<IdentityCacheSlot, Object> STATE_UPDATER =
+			AtomicReferenceFieldUpdater.newUpdater(IdentityCacheSlot.class, Object.class, "state");
+
+		static final class Entry {
+			final Object key;
+			final Object value;
+
+			Entry(Object key, Object value) {
+				this.key = key;
+				this.value = value;
+			}
+		}
+
+		volatile Object state;
+
+		IdentityCacheSlot(Object initialState) {
+			this.state = initialState;
+		}
+
+		static ClassValue<IdentityCacheSlot> newClassCache() {
+			return new ClassValue<IdentityCacheSlot>() {
+				@Override
+				protected IdentityCacheSlot computeValue(Class<?> type) {
+					Object initial = (ParserInterpreter.class.isAssignableFrom(type)
+						|| LexerInterpreter.class.isAssignableFrom(type))
+						? DYNAMIC
+						: null;
+					return new IdentityCacheSlot(initial);
+				}
+			};
+		}
+
+		void tryPublish(Object key, Object value) {
+			STATE_UPDATER.compareAndSet(this, null, new Entry(key, value));
+		}
+
+		void markDynamic(Object expectedEntry) {
+			STATE_UPDATER.compareAndSet(this, expectedEntry, DYNAMIC);
+		}
+	}
+
+	private static final ClassValue<IdentityCacheSlot> tokenTypeClassCache =
+		IdentityCacheSlot.newClassCache();
+	private static final ClassValue<IdentityCacheSlot> ruleIndexClassCache =
+		IdentityCacheSlot.newClassCache();
+
 	private static final ANTLRErrorListener<?>[] EMPTY_LISTENERS = new ANTLRErrorListener<?>[0];
 	static final ANTLRErrorListener<?>[] DEFAULT_LISTENERS =
 		new ANTLRErrorListener<?>[] { ConsoleErrorListener.INSTANCE };
@@ -89,10 +146,28 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 	 * <p>Used for XPath and tree pattern compilation.</p>
 	 */
 	@NotNull
+	@SuppressWarnings("unchecked")
 	public Map<String, Integer> getTokenTypeMap() {
 		Vocabulary vocabulary = getVocabulary();
+		IdentityCacheSlot slot = tokenTypeClassCache.get(getClass());
+		Object state = slot.state;
+		if (state instanceof IdentityCacheSlot.Entry) {
+			IdentityCacheSlot.Entry entry = (IdentityCacheSlot.Entry) state;
+			if (entry.key == vocabulary) {
+				return (Map<String, Integer>) entry.value;
+			}
+		}
+		return getTokenTypeMapSlow(vocabulary, slot, state);
+	}
+
+	@NotNull
+	private Map<String, Integer> getTokenTypeMapSlow(Vocabulary vocabulary, IdentityCacheSlot slot, Object state) {
+		if (state instanceof IdentityCacheSlot.Entry) {
+			slot.markDynamic(state);
+		}
+		Map<String, Integer> result;
 		synchronized (tokenTypeMapCache) {
-			Map<String, Integer> result = tokenTypeMapCache.get(vocabulary);
+			result = tokenTypeMapCache.get(vocabulary);
 			if (result == null) {
 				result = new HashMap<>();
 				for (int i = 0; i <= getATN().maxTokenType; i++) {
@@ -111,9 +186,11 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 				result = Collections.unmodifiableMap(result);
 				tokenTypeMapCache.put(vocabulary, result);
 			}
-
-			return result;
 		}
+		if (state == null) {
+			slot.tryPublish(vocabulary, result);
+		}
+		return result;
 	}
 
 	/**
@@ -122,21 +199,41 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 	 * <p>Used for XPath and tree pattern compilation.</p>
 	 */
 	@NotNull
+	@SuppressWarnings("unchecked")
 	public Map<String, Integer> getRuleIndexMap() {
 		String[] ruleNames = getRuleNames();
 		if (ruleNames == null) {
 			throw new UnsupportedOperationException("The current recognizer does not provide a list of rule names.");
 		}
 
+		IdentityCacheSlot slot = ruleIndexClassCache.get(getClass());
+		Object state = slot.state;
+		if (state instanceof IdentityCacheSlot.Entry) {
+			IdentityCacheSlot.Entry entry = (IdentityCacheSlot.Entry) state;
+			if (entry.key == ruleNames) {
+				return (Map<String, Integer>) entry.value;
+			}
+		}
+		return getRuleIndexMapSlow(ruleNames, slot, state);
+	}
+
+	@NotNull
+	private Map<String, Integer> getRuleIndexMapSlow(String[] ruleNames, IdentityCacheSlot slot, Object state) {
+		if (state instanceof IdentityCacheSlot.Entry) {
+			slot.markDynamic(state);
+		}
+		Map<String, Integer> result;
 		synchronized (ruleIndexMapCache) {
-			Map<String, Integer> result = ruleIndexMapCache.get(ruleNames);
+			result = ruleIndexMapCache.get(ruleNames);
 			if (result == null) {
 				result = Collections.unmodifiableMap(Utils.toMap(ruleNames));
 				ruleIndexMapCache.put(ruleNames, result);
 			}
-
-			return result;
 		}
+		if (state == null) {
+			slot.tryPublish(ruleNames, result);
+		}
+		return result;
 	}
 
 	public int getTokenType(String tokenName) {

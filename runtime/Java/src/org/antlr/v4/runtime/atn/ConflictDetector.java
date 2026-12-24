@@ -446,11 +446,12 @@ final class ConflictDetector {
 	{
 		final long[] mapKeys = joinedBySlotAlt.keysArray();
 		final Object[] mapValues = joinedBySlotAlt.valuesArray();
-		for (int i = 0, len = mapValues.length; i < len; i++) {
+		for (int i = 0, len = mapValues.length, rem = joinedBySlotAlt.size(); rem > 0 && i < len; i++) {
 			PredictionContext joinedAltCtx = (PredictionContext) mapValues[i];
 			if (joinedAltCtx == null) {
 				continue;
 			}
+			rem--;
 			int slot = (int) (mapKeys[i] >>> 32);
 			PredictionContext minCtx = minCtxs[slot];
 			if (minCtx != joinedAltCtx

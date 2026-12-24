@@ -7,18 +7,24 @@
 package org.antlr.v4.runtime.atn;
 
 /**
- * Package-private pure-Java {@code long} open-addressed hash set extending
- * {@link OpenTableBase} at 0.75 load factor using 64-bit golden-ratio mixing
- * ({@link OpenTableBase#mix64}).
+ * Package-private pure-Java one-shot {@code long} open-addressed hash set at
+ * 0.75 load factor using {@link OpenTableBase} static helpers
+ * ({@link OpenTableBase#mix64}, {@link OpenTableBase#capacityFor},
+ * {@link OpenTableBase#growCapacityOrThrow}).
  *
- * <p>Stores key {@code 0L} via a dedicated {@code hasZero} flag (fitting at
- * {@code +0 B} inside a 40 B COOPS instance), allowing arbitrary 64-bit keys
- * while using {@code 0L} as the empty-slot sentinel in {@code keys[]}. Never
+ * <p>Detached from {@link OpenTableBase} because this table is never cleared
+ * and needs no sparse {@code usedSlots} tracking, achieving an exact
+ * {@code 32 B} COOPS / {@code 40 B} non-COOPS / {@code 32 B} JDK 25 COH
+ * footprint. Stores key {@code 0L} via a dedicated {@code hasZero} flag so
+ * {@code 0L} serves as the empty-slot sentinel in {@code keys[]}. Never
  * exposed in any {@code public} or {@code protected} API.</p>
  */
-final class OpenLongHashSet extends OpenTableBase {
+final class OpenLongHashSet {
 
 	private long[] keys;
+	int assigned;
+	int mask;
+	int resizeAt;
 	private boolean hasZero;
 
 	OpenLongHashSet() {
@@ -26,9 +32,10 @@ final class OpenLongHashSet extends OpenTableBase {
 	}
 
 	OpenLongHashSet(int expectedElements) {
-		int cap = capacityFor(expectedElements, false, MAX_CAPACITY);
+		int cap = OpenTableBase.capacityFor(expectedElements, false, OpenTableBase.MAX_CAPACITY);
 		this.keys = new long[cap];
-		initMeta(cap, false);
+		this.mask = cap - 1;
+		this.resizeAt = OpenTableBase.resizeThreshold(cap, false);
 	}
 
 	int size() {
@@ -49,7 +56,7 @@ final class OpenLongHashSet extends OpenTableBase {
 		}
 		final long[] k = this.keys;
 		final int m = this.mask;
-		int slot = mix64(key) & m;
+		int slot = OpenTableBase.mix64(key) & m;
 		while (true) {
 			long existing = k[slot];
 			if (existing == 0L) {
@@ -72,7 +79,7 @@ final class OpenLongHashSet extends OpenTableBase {
 		}
 		final long[] k = this.keys;
 		final int m = this.mask;
-		int slot = mix64(key) & m;
+		int slot = OpenTableBase.mix64(key) & m;
 		while (true) {
 			long existing = k[slot];
 			if (existing == 0L) {
@@ -93,13 +100,13 @@ final class OpenLongHashSet extends OpenTableBase {
 	}
 
 	private void insertAndRehash(int slot, long key) {
-		insertAndRehash(slot, key, MAX_CAPACITY);
+		insertAndRehash(slot, key, OpenTableBase.MAX_CAPACITY);
 	}
 
 	void insertAndRehash(int slot, long key, int maxCap) {
 		final long[] oldKeys = this.keys;
 		final int oldCap = oldKeys.length;
-		final int newCap = growCapacityOrThrow(oldCap, assigned, maxCap, "OpenLongHashSet");
+		final int newCap = OpenTableBase.growCapacityOrThrow(oldCap, assigned, maxCap, "OpenLongHashSet");
 		if (newCap == oldCap) {
 			oldKeys[slot] = key;
 			assigned++;
@@ -117,11 +124,12 @@ final class OpenLongHashSet extends OpenTableBase {
 		placeNonZeroKey(newKeys, newMask, key);
 		assigned++;
 		this.keys = newKeys;
-		initMeta(newCap, false);
+		this.mask = newMask;
+		this.resizeAt = OpenTableBase.resizeThreshold(newCap, false);
 	}
 
 	private static void placeNonZeroKey(long[] target, int targetMask, long key) {
-		int ns = mix64(key) & targetMask;
+		int ns = OpenTableBase.mix64(key) & targetMask;
 		while (target[ns] != 0L) {
 			ns = (ns + 1) & targetMask;
 		}

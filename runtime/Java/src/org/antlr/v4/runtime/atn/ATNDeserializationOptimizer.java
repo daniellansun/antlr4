@@ -10,10 +10,9 @@ import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
-import java.util.Deque;
 import java.util.List;
 
 /**
@@ -482,55 +481,138 @@ final class ATNDeserializationOptimizer {
 	}
 
 	static void identifyTailCalls(@NotNull ATN atn) {
-		BitSet reachable = new BitSet(atn.states.size());
-		Deque<ATNState> worklist = new ArrayDeque<>();
-		for (ATNState state : atn.states) {
+		final List<ATNState> states = atn.states;
+		final int stateCount = states.size();
+		TailCallScratch scratch = null;
+		for (int i = 0; i < stateCount; i++) {
+			ATNState state = states.get(i);
 			if (state == null) {
 				continue;
 			}
-			for (Transition transition : state.transitions) {
-				if (!(transition instanceof RuleTransition)) {
-					continue;
-				}
-				RuleTransition ruleTransition = (RuleTransition) transition;
-				ruleTransition.tailCall = testTailCall(ruleTransition, false, reachable, worklist);
-				ruleTransition.optimizedTailCall = testTailCall(ruleTransition, true, reachable, worklist);
-			}
-
-			if (!state.isOptimized()) {
-				continue;
-			}
-
-			for (Transition transition : state.optimizedTransitions) {
-				if (!(transition instanceof RuleTransition)) {
-					continue;
-				}
-				RuleTransition ruleTransition = (RuleTransition) transition;
-				ruleTransition.tailCall = testTailCall(ruleTransition, false, reachable, worklist);
-				ruleTransition.optimizedTailCall = testTailCall(ruleTransition, true, reachable, worklist);
+			scratch = identifyTailCallsForList(state.transitions, stateCount, scratch);
+			if (state.isOptimized()) {
+				scratch = identifyTailCallsForList(state.optimizedTransitions, stateCount, scratch);
 			}
 		}
 	}
 
-	private static boolean testTailCall(RuleTransition transition, boolean optimizedPath,
-										BitSet reachable, Deque<ATNState> worklist)
-	{
-		if (!optimizedPath && transition.tailCall) {
-			return true;
-		}
-		if (optimizedPath && transition.optimizedTailCall) {
-			return true;
-		}
-
-		reachable.clear();
-		worklist.clear();
-		worklist.add(transition.followState);
-		while (!worklist.isEmpty()) {
-			ATNState state = worklist.pop();
-			if (reachable.get(state.stateNumber)) {
+	private static TailCallScratch identifyTailCallsForList(List<Transition> transitions,
+															int stateCount,
+															TailCallScratch scratch) {
+		for (int j = 0, tn = transitions.size(); j < tn; j++) {
+			Transition transition = transitions.get(j);
+			if (!(transition instanceof RuleTransition)) {
 				continue;
 			}
-			reachable.set(state.stateNumber);
+			RuleTransition ruleTransition = (RuleTransition) transition;
+			if (!ruleTransition.tailCall) {
+				int res = testTailCallFast(ruleTransition, false);
+				if (res >= 0) {
+					ruleTransition.tailCall = res == 1;
+				}
+				else {
+					if (scratch == null) {
+						scratch = new TailCallScratch(stateCount);
+					}
+					ruleTransition.tailCall = testTailCallDfs(ruleTransition.followState, false, scratch);
+				}
+			}
+			if (!ruleTransition.optimizedTailCall) {
+				int res = testTailCallFast(ruleTransition, true);
+				if (res >= 0) {
+					ruleTransition.optimizedTailCall = res == 1;
+				}
+				else {
+					if (scratch == null) {
+						scratch = new TailCallScratch(stateCount);
+					}
+					ruleTransition.optimizedTailCall = testTailCallDfs(ruleTransition.followState, true, scratch);
+				}
+			}
+		}
+		return scratch;
+	}
+
+	private static final class TailCallScratch {
+		int[] visitedStamp;
+		int stamp;
+		ATNState[] stack;
+
+		TailCallScratch(int initialStates) {
+			this.visitedStamp = new int[Math.max(16, initialStates)];
+			this.stack = new ATNState[16];
+		}
+
+		int nextStamp() {
+			int next = ++stamp;
+			if (next == 0) {
+				Arrays.fill(visitedStamp, 0);
+				next = 1;
+				stamp = 1;
+			}
+			return next;
+		}
+
+		boolean markVisited(int stateNumber, int curStamp) {
+			if (stateNumber < 0) {
+				throw new IllegalArgumentException("Negative ATN stateNumber: " + stateNumber);
+			}
+			int[] arr = visitedStamp;
+			if (stateNumber >= arr.length) {
+				int newLen = arr.length;
+				while (newLen <= stateNumber) {
+					newLen <<= 1;
+				}
+				arr = Arrays.copyOf(arr, newLen);
+				visitedStamp = arr;
+			}
+			if (arr[stateNumber] == curStamp) {
+				return false;
+			}
+			arr[stateNumber] = curStamp;
+			return true;
+		}
+	}
+
+	/**
+	 * 0-/1-hop fast check returning {@code 1} (definitely tail call), {@code 0}
+	 * (definitely not tail call), or {@code -1} (requires full DFS).
+	 */
+	private static int testTailCallFast(RuleTransition transition, boolean optimizedPath) {
+		ATNState follow = transition.followState;
+		if (follow instanceof RuleStopState) {
+			return 1;
+		}
+		if (!follow.onlyHasEpsilonTransitions()) {
+			return 0;
+		}
+		List<Transition> followTrans = optimizedPath ? follow.optimizedTransitions : follow.transitions;
+		if (followTrans.size() == 1) {
+			Transition t0 = followTrans.get(0);
+			if (t0.getSerializationType() != Transition.EPSILON) {
+				return 0;
+			}
+			ATNState next = t0.target;
+			if (next instanceof RuleStopState) {
+				return 1;
+			}
+			if (!next.onlyHasEpsilonTransitions()) {
+				return 0;
+			}
+		}
+		return -1;
+	}
+
+	private static boolean testTailCallDfs(ATNState follow, boolean optimizedPath, TailCallScratch scratch) {
+		final int curStamp = scratch.nextStamp();
+		ATNState[] stack = scratch.stack;
+		int sp = 0;
+		stack[sp++] = follow;
+		while (sp > 0) {
+			ATNState state = stack[--sp];
+			if (!scratch.markVisited(state.stateNumber, curStamp)) {
+				continue;
+			}
 
 			if (state instanceof RuleStopState) {
 				continue;
@@ -541,11 +623,16 @@ final class ATNDeserializationOptimizer {
 			}
 
 			List<Transition> transitions = optimizedPath ? state.optimizedTransitions : state.transitions;
-			for (Transition t : transitions) {
+			for (int i = 0, n = transitions.size(); i < n; i++) {
+				Transition t = transitions.get(i);
 				if (t.getSerializationType() != Transition.EPSILON) {
 					return false;
 				}
-				worklist.add(t.target);
+				if (sp == stack.length) {
+					stack = Arrays.copyOf(stack, stack.length << 1);
+					scratch.stack = stack;
+				}
+				stack[sp++] = t.target;
 			}
 		}
 

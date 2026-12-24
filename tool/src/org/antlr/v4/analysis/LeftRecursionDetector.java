@@ -17,6 +17,7 @@ import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -38,19 +39,145 @@ public class LeftRecursionDetector {
 		this.atn = atn;
 	}
 
-	public void check() {
-		for (RuleStartState start : atn.ruleToStartState) {
-			//System.out.print("check "+start.rule.name);
-			rulesVisitedPerRuleCheck.clear();
-			rulesVisitedPerRuleCheck.add(start);
-			//FASerializer ser = new FASerializer(atn.g, start);
-			//System.out.print(":\n"+ser+"\n");
+	static final class StampContext {
+		final int[] stateStamp;
+		final boolean[] ruleActive;
+		int stamp;
+		boolean wrapped;
 
-			check(g.getRule(start.ruleIndex), start, new HashSet<ATNState>());
+		StampContext(int stateCount, int ruleCount) {
+			this.stateStamp = new int[stateCount];
+			this.ruleActive = new boolean[ruleCount];
 		}
-		//System.out.println("cycles="+listOfRecursiveCycles);
+
+		int nextTopLevelStamp() {
+			if (wrapped || ++stamp == 0) {
+				Arrays.fill(stateStamp, 0);
+				wrapped = false;
+				stamp = 1;
+			}
+			return stamp;
+		}
+
+		int nextChildStamp() {
+			if (wrapped) {
+				return 0;
+			}
+			int next = ++stamp;
+			if (next == 0) {
+				wrapped = true;
+				return 0;
+			}
+			return next;
+		}
+	}
+
+	public void check() {
+		if (getClass() == LeftRecursionDetector.class
+			&& atn.ruleToStartState != null
+			&& atn.states != null)
+		{
+			checkWithStampContext(new StampContext(atn.states.size(), atn.ruleToStartState.length));
+		}
+		else {
+			for (RuleStartState start : atn.ruleToStartState) {
+				rulesVisitedPerRuleCheck.clear();
+				rulesVisitedPerRuleCheck.add(start);
+				check(g.getRule(start.ruleIndex), start, new HashSet<ATNState>());
+			}
+		}
 		if ( !listOfRecursiveCycles.isEmpty() ) {
 			g.tool.errMgr.leftRecursionCycles(g.fileName, listOfRecursiveCycles);
+		}
+	}
+
+	void checkWithStampContext(StampContext ctx) {
+		for (RuleStartState start : atn.ruleToStartState) {
+			if (start.ruleIndex < 0 || start.ruleIndex >= ctx.ruleActive.length) {
+				rulesVisitedPerRuleCheck.clear();
+				rulesVisitedPerRuleCheck.add(start);
+				check(g.getRule(start.ruleIndex), start, new HashSet<ATNState>());
+				continue;
+			}
+			ctx.ruleActive[start.ruleIndex] = true;
+			int rootStamp = ctx.nextTopLevelStamp();
+			checkStamped(g.getRule(start.ruleIndex), start, rootStamp, ctx);
+			ctx.ruleActive[start.ruleIndex] = false;
+		}
+	}
+
+	private boolean checkStamped(Rule enclosingRule, ATNState s, int myStamp, StampContext ctx) {
+		if (s instanceof RuleStopState) {
+			return true;
+		}
+		int stateNum = s.stateNumber;
+		if (stateNum < 0 || stateNum >= ctx.stateStamp.length || s.ruleIndex != enclosingRule.index) {
+			syncRulesVisited(ctx.ruleActive);
+			return check(enclosingRule, s, new HashSet<ATNState>());
+		}
+		if (ctx.stateStamp[stateNum] == myStamp) {
+			return false;
+		}
+		ctx.stateStamp[stateNum] = myStamp;
+
+		int n = s.getNumberOfTransitions();
+		boolean stateReachesStopState = false;
+		for (int i = 0; i < n; i++) {
+			Transition t = s.transition(i);
+			if (t instanceof RuleTransition) {
+				RuleTransition rt = (RuleTransition) t;
+				int targetRuleIdx = rt.ruleIndex;
+				Rule r = g.getRule(targetRuleIdx);
+				if (targetRuleIdx >= 0 && targetRuleIdx < ctx.ruleActive.length) {
+					if (ctx.ruleActive[targetRuleIdx]) {
+						addRulesToCycle(enclosingRule, r);
+					}
+					else {
+						ctx.ruleActive[targetRuleIdx] = true;
+						int childStamp = ctx.nextChildStamp();
+						boolean nullable;
+						if (childStamp == 0) {
+							// Depth > 0 stamp rollover latched: cannot clear active outer stamps; fall back safely.
+							syncRulesVisited(ctx.ruleActive);
+							nullable = check(r, t.target, new HashSet<ATNState>());
+						}
+						else {
+							nullable = checkStamped(r, t.target, childStamp, ctx);
+						}
+						ctx.ruleActive[targetRuleIdx] = false;
+						if (nullable) {
+							stateReachesStopState |= checkStamped(enclosingRule, rt.followState, myStamp, ctx);
+						}
+					}
+				}
+				else {
+					syncRulesVisited(ctx.ruleActive);
+					if (rulesVisitedPerRuleCheck.contains((RuleStartState) t.target)) {
+						addRulesToCycle(enclosingRule, r);
+					}
+					else {
+						rulesVisitedPerRuleCheck.add((RuleStartState) t.target);
+						boolean nullable = check(r, t.target, new HashSet<ATNState>());
+						rulesVisitedPerRuleCheck.remove((RuleStartState) t.target);
+						if (nullable) {
+							stateReachesStopState |= checkStamped(enclosingRule, rt.followState, myStamp, ctx);
+						}
+					}
+				}
+			}
+			else if (t.isEpsilon()) {
+				stateReachesStopState |= checkStamped(enclosingRule, t.target, myStamp, ctx);
+			}
+		}
+		return stateReachesStopState;
+	}
+
+	private void syncRulesVisited(boolean[] ruleActive) {
+		rulesVisitedPerRuleCheck.clear();
+		for (int i = 0; i < ruleActive.length; i++) {
+			if (ruleActive[i]) {
+				rulesVisitedPerRuleCheck.add(atn.ruleToStartState[i]);
+			}
 		}
 	}
 

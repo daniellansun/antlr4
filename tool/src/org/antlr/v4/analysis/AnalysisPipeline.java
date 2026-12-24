@@ -204,7 +204,7 @@ public class AnalysisPipeline {
 		}
 
 		IntervalSet exitLook = computeSafeExitLookahead(anal, s, s.transition(1).target);
-		if (exitLook != null && look[0].and(exitLook).isNil()) {
+		if (exitLook != null && !look[0].intersects(exitLook)) {
 			if (exitLook.isNil()) {
 				exitLook.add(Token.EOF);
 			}
@@ -234,7 +234,7 @@ public class AnalysisPipeline {
 			return;
 		}
 		for (int i = 0; i < exitAlt; i++) {
-			if (!look[i].and(exitLook).isNil()) {
+			if (look[i].intersects(exitLook)) {
 				return;
 			}
 		}
@@ -293,9 +293,8 @@ public class AnalysisPipeline {
 			return null;
 		}
 
-		IntervalSet unpred = new IntervalSet(drop);
-		unpred.remove(LL1Analyzer.HIT_PRED);
-		if (!localAll.subtract(unpred).isNil()) {
+		// localAll already excludes HIT_PRED, so localAll ⊆ (drop \ {HIT_PRED}) iff localAll ⊆ drop.
+		if (!drop.containsAll(localAll)) {
 			return null;
 		}
 		return localAll;
@@ -308,7 +307,7 @@ public class AnalysisPipeline {
 		if ( altLook==null ) return false;
 		for (IntervalSet look : altLook) {
 			if ( look==null ) return false; // lookahead must've computation failed
-			if ( !look.and(combined).isNil() ) {
+			if ( look.intersects(combined) ) {
 				collision = true;
 				break;
 			}

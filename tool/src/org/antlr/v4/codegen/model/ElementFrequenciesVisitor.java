@@ -18,37 +18,132 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTWithOptions;
 import org.antlr.v4.tool.ast.TerminalAST;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
+import java.util.Arrays;
 import java.util.Map;
 
 public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 	/**
-	 * This special value means "no set", and is used by {@link #minFrequencies}
-	 * to ensure that {@link #combineMin} doesn't merge an empty set (all zeros)
-	 * with the results of the first alternative.
+	 * This special value means "no set", and is used by {@link #combineMin}
+	 * to ensure that an empty set (all zeros) is not merged with the results
+	 * of the first alternative.
 	 */
 	private static final FrequencySet<String> SENTINEL = new FrequencySet<String>();
 
+	/**
+	 * Immutable sentinel marker for the primitive minimum-frequency stack.
+	 */
+	private static final StringIntCounterMap MIN_SENTINEL = new StringIntCounterMap();
+
 	final Grammar grammar;
-	final Deque<FrequencySet<String>> frequencies;
-	private final Deque<FrequencySet<String>> minFrequencies;
+	private StringIntCounterMap[] freqStack;
+	private StringIntCounterMap[] minStack;
+	private int top;
+	private StringIntCounterMap[] freePool;
+	private int freeSize;
 
 	public ElementFrequenciesVisitor(Grammar grammar, TreeNodeStream input) {
 		super(input);
 		this.grammar = grammar;
-		frequencies = new ArrayDeque<FrequencySet<String>>();
-		frequencies.push(new FrequencySet<String>());
-		minFrequencies = new ArrayDeque<FrequencySet<String>>();
-		minFrequencies.push(SENTINEL);
+		this.freqStack = new StringIntCounterMap[16];
+		this.freqStack[0] = new StringIntCounterMap();
+		this.minStack = new StringIntCounterMap[16];
+		this.minStack[0] = MIN_SENTINEL;
+		this.top = 0;
+		this.freePool = new StringIntCounterMap[16];
+		this.freeSize = 0;
+	}
+
+	int getFrequencyStackSize() {
+		return top + 1;
+	}
+
+	FrequencySet<String> peekFrequencies() {
+		return freqStack[top].toFrequencySet();
 	}
 
 	FrequencySet<String> getMinFrequencies() {
-		assert minFrequencies.size() == 1;
-		assert minFrequencies.peek() != SENTINEL;
-		assert SENTINEL.isEmpty();
+		assert top == 0;
+		assert minStack[0] != MIN_SENTINEL;
+		assert MIN_SENTINEL.isEmpty();
 
-		return minFrequencies.peek();
+		return minStack[0].toFrequencySet();
+	}
+
+	private StringIntCounterMap acquireMap() {
+		if (freeSize > 0) {
+			StringIntCounterMap m = freePool[--freeSize];
+			freePool[freeSize] = null;
+			return m;
+		}
+		return new StringIntCounterMap();
+	}
+
+	private void releaseMap(StringIntCounterMap m) {
+		m.clear();
+		if (freeSize == freePool.length) {
+			freePool = Arrays.copyOf(freePool, freePool.length << 1);
+		}
+		freePool[freeSize++] = m;
+	}
+
+	private void pushPair() {
+		int next = ++top;
+		if (next == freqStack.length) {
+			int newCap = freqStack.length << 1;
+			freqStack = Arrays.copyOf(freqStack, newCap);
+			minStack = Arrays.copyOf(minStack, newCap);
+		}
+		freqStack[next] = acquireMap();
+		minStack[next] = acquireMap();
+	}
+
+	private void popMergeMaxAndMin() {
+		int cur = top--;
+		StringIntCounterMap freqChild = freqStack[cur];
+		freqStack[cur] = null;
+		freqStack[top].mergeMaxInPlace(freqChild);
+		releaseMap(freqChild);
+
+		StringIntCounterMap minChild = minStack[cur];
+		minStack[cur] = null;
+		StringIntCounterMap minParent = minStack[top];
+		if (minParent == MIN_SENTINEL) {
+			minStack[top] = minChild;
+		}
+		else {
+			minParent.mergeMinInPlace(minChild);
+			releaseMap(minChild);
+		}
+	}
+
+	private void popAddAndClipPair() {
+		int cur = top--;
+		StringIntCounterMap freqChild = freqStack[cur];
+		freqStack[cur] = null;
+		freqStack[top].addAndClipInPlace(freqChild, 2);
+		releaseMap(freqChild);
+
+		StringIntCounterMap minChild = minStack[cur];
+		minStack[cur] = null;
+		StringIntCounterMap minParent = minStack[top];
+		if (minParent == MIN_SENTINEL) {
+			StringIntCounterMap fresh = acquireMap();
+			fresh.addAndClipInPlace(minChild, 2);
+			minStack[top] = fresh;
+			releaseMap(minChild);
+		}
+		else {
+			minParent.addAndClipInPlace(minChild, 2);
+			releaseMap(minChild);
+		}
+	}
+
+	private void addCount(String name) {
+		freqStack[top].increment(name);
+		StringIntCounterMap minCur = minStack[top];
+		if (minCur != MIN_SENTINEL) {
+			minCur.increment(name);
+		}
 	}
 
 	/*
@@ -66,14 +161,19 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 	 * whenever both sets contain the same key.
 	 */
 	protected static FrequencySet<String> combineMax(FrequencySet<String> a, FrequencySet<String> b) {
-		FrequencySet<String> result = combineAndClip(a, b, 1);
+		FrequencySet<String> result = new FrequencySet<String>();
 		for (Map.Entry<String, MutableInt> entry : a.entrySet()) {
-			result.get(entry.getKey()).v = entry.getValue().v;
+			result.put(entry.getKey(), new MutableInt(entry.getValue().v));
 		}
 
 		for (Map.Entry<String, MutableInt> entry : b.entrySet()) {
 			MutableInt slot = result.get(entry.getKey());
-			slot.v = Math.max(slot.v, entry.getValue().v);
+			if (slot == null) {
+				result.put(entry.getKey(), new MutableInt(entry.getValue().v));
+			}
+			else if (entry.getValue().v > slot.v) {
+				slot.v = entry.getValue().v;
+			}
 		}
 
 		return result;
@@ -96,9 +196,22 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 		}
 
 		assert a != SENTINEL;
-		FrequencySet<String> result = combineAndClip(a, b, Integer.MAX_VALUE);
-		for (Map.Entry<String, MutableInt> entry : result.entrySet()) {
-			entry.getValue().v = Math.min(a.count(entry.getKey()), b.count(entry.getKey()));
+		FrequencySet<String> result = new FrequencySet<String>();
+		for (Map.Entry<String, MutableInt> entry : a.entrySet()) {
+			int countA = entry.getValue().v;
+			if (countA > 0) {
+				String key = entry.getKey();
+				result.put(key, new MutableInt(Math.min(countA, b.count(key))));
+			}
+		}
+		for (Map.Entry<String, MutableInt> entry : b.entrySet()) {
+			int countB = entry.getValue().v;
+			if (countB > 0) {
+				String key = entry.getKey();
+				if (!result.containsKey(key)) {
+					result.put(key, new MutableInt(Math.min(a.count(key), countB)));
+				}
+			}
 		}
 
 		return result;
@@ -119,19 +232,25 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 	protected static FrequencySet<String> combineAndClip(FrequencySet<String> a, FrequencySet<String> b, int clip) {
 		FrequencySet<String> result = new FrequencySet<String>();
 		for (Map.Entry<String, MutableInt> entry : a.entrySet()) {
-			for (int i = 0; i < entry.getValue().v; i++) {
-				result.add(entry.getKey());
+			int count = entry.getValue().v;
+			if (count > 0) {
+				result.put(entry.getKey(), new MutableInt(Math.min(count, clip)));
 			}
 		}
 
 		for (Map.Entry<String, MutableInt> entry : b.entrySet()) {
-			for (int i = 0; i < entry.getValue().v; i++) {
-				result.add(entry.getKey());
+			int count = entry.getValue().v;
+			if (count <= 0) {
+				continue;
 			}
-		}
-
-		for (Map.Entry<String, MutableInt> entry : result.entrySet()) {
-			entry.getValue().v = Math.min(entry.getValue().v, clip);
+			String key = entry.getKey();
+			MutableInt slot = result.get(key);
+			if (slot == null) {
+				result.put(key, new MutableInt(Math.min(count, clip)));
+			}
+			else {
+				slot.v = (int) Math.min((long) slot.v + (long) count, (long) clip);
+			}
 		}
 
 		return result;
@@ -139,8 +258,7 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 
 	@Override
 	public void tokenRef(TerminalAST ref) {
-		frequencies.peek().add(ref.getText());
-		minFrequencies.peek().add(ref.getText());
+		addCount(ref.getText());
 	}
 
 	@Override
@@ -152,8 +270,7 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 			}
 		}
 
-		frequencies.peek().add(RuleFunction.getLabelName(grammar, ref));
-		minFrequencies.peek().add(RuleFunction.getLabelName(grammar, ref));
+		addCount(RuleFunction.getLabelName(grammar, ref));
 	}
 
 	@Override
@@ -161,8 +278,7 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 		String tokenName = ref.g.getTokenName(ref.getText());
 
 		if (tokenName != null && !tokenName.startsWith("T__")) {
-			frequencies.peek().add(tokenName);
-			minFrequencies.peek().add(tokenName);
+			addCount(tokenName);
 		}
 	}
 
@@ -172,65 +288,56 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 
 	@Override
 	protected void enterAlternative(AltAST tree) {
-		frequencies.push(new FrequencySet<String>());
-		minFrequencies.push(new FrequencySet<String>());
+		pushPair();
 	}
 
 	@Override
 	protected void exitAlternative(AltAST tree) {
-		frequencies.push(combineMax(frequencies.pop(), frequencies.pop()));
-		minFrequencies.push(combineMin(minFrequencies.pop(), minFrequencies.pop()));
+		popMergeMaxAndMin();
 	}
 
 	@Override
 	protected void enterElement(GrammarAST tree) {
-		frequencies.push(new FrequencySet<String>());
-		minFrequencies.push(new FrequencySet<String>());
+		pushPair();
 	}
 
 	@Override
 	protected void exitElement(GrammarAST tree) {
-		frequencies.push(combineAndClip(frequencies.pop(), frequencies.pop(), 2));
-		minFrequencies.push(combineAndClip(minFrequencies.pop(), minFrequencies.pop(), 2));
+		popAddAndClipPair();
 	}
 
 	@Override
 	protected void enterBlockSet(GrammarAST tree) {
-		frequencies.push(new FrequencySet<String>());
-		minFrequencies.push(new FrequencySet<String>());
+		pushPair();
 	}
 
 	@Override
 	protected void exitBlockSet(GrammarAST tree) {
-		for (Map.Entry<String, MutableInt> entry : frequencies.peek().entrySet()) {
-			// This visitor counts a block set as a sequence of elements, not a
-			// sequence of alternatives of elements. Reset the count back to 1
-			// for all items when leaving the set to ensure duplicate entries in
-			// the set are treated as a maximum of one item.
-			entry.getValue().v = 1;
-		}
+		// This visitor counts a block set as a sequence of elements, not a
+		// sequence of alternatives of elements. Reset the count back to 1
+		// for all items when leaving the set to ensure duplicate entries in
+		// the set are treated as a maximum of one item.
+		freqStack[top].setAllTo(1);
 
-		if (minFrequencies.peek().size() > 1) {
+		if (minStack[top].size() > 1) {
 			// Everything is optional
-			minFrequencies.peek().clear();
+			minStack[top].clear();
 		}
 
-		frequencies.push(combineAndClip(frequencies.pop(), frequencies.pop(), 2));
-		minFrequencies.push(combineAndClip(minFrequencies.pop(), minFrequencies.pop(), 2));
+		popAddAndClipPair();
 	}
 
 	@Override
 	protected void exitSubrule(GrammarAST tree) {
-		if (tree.getType() == CLOSURE || tree.getType() == POSITIVE_CLOSURE) {
-			for (Map.Entry<String, MutableInt> entry : frequencies.peek().entrySet()) {
-				entry.getValue().v = 2;
-			}
+		int type = tree.getType();
+		if (type == CLOSURE || type == POSITIVE_CLOSURE) {
+			freqStack[top].setAllTo(2);
 		}
 
-		if (tree.getType() == CLOSURE || tree.getType() == OPTIONAL) {
+		if (type == CLOSURE || type == OPTIONAL) {
 			// Everything inside a closure is optional, so the minimum
 			// number of occurrences for all elements is 0.
-			minFrequencies.peek().clear();
+			minStack[top].clear();
 		}
 	}
 
@@ -240,40 +347,35 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 
 	@Override
 	protected void enterLexerAlternative(GrammarAST tree) {
-		frequencies.push(new FrequencySet<String>());
-		minFrequencies.push(new FrequencySet<String>());
+		pushPair();
 	}
 
 	@Override
 	protected void exitLexerAlternative(GrammarAST tree) {
-		frequencies.push(combineMax(frequencies.pop(), frequencies.pop()));
-		minFrequencies.push(combineMin(minFrequencies.pop(), minFrequencies.pop()));
+		popMergeMaxAndMin();
 	}
 
 	@Override
 	protected void enterLexerElement(GrammarAST tree) {
-		frequencies.push(new FrequencySet<String>());
-		minFrequencies.push(new FrequencySet<String>());
+		pushPair();
 	}
 
 	@Override
 	protected void exitLexerElement(GrammarAST tree) {
-		frequencies.push(combineAndClip(frequencies.pop(), frequencies.pop(), 2));
-		minFrequencies.push(combineAndClip(minFrequencies.pop(), minFrequencies.pop(), 2));
+		popAddAndClipPair();
 	}
 
 	@Override
 	protected void exitLexerSubrule(GrammarAST tree) {
-		if (tree.getType() == CLOSURE || tree.getType() == POSITIVE_CLOSURE) {
-			for (Map.Entry<String, MutableInt> entry : frequencies.peek().entrySet()) {
-				entry.getValue().v = 2;
-			}
+		int type = tree.getType();
+		if (type == CLOSURE || type == POSITIVE_CLOSURE) {
+			freqStack[top].setAllTo(2);
 		}
 
-		if (tree.getType() == CLOSURE) {
+		if (type == CLOSURE) {
 			// Everything inside a closure is optional, so the minimum
 			// number of occurrences for all elements is 0.
-			minFrequencies.peek().clear();
+			minStack[top].clear();
 		}
 	}
 }

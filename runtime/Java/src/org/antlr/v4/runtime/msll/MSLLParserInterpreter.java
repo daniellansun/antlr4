@@ -120,8 +120,12 @@ public class MSLLParserInterpreter {
 	private final int maxSym;
 	private int maxActiveStacks = DEFAULT_MAX_ACTIVE_STACKS;
 
-	// Persistent append-only arenas reset on each parse().
+	private static final int INITIAL_MERGE_CAPACITY = 128;
+	private static final int MAX_RETAINED_MERGE_CAPACITY = 4096;
+
+	// Persistent append-only arena and reusable per-step merge table reset/trimmed on each parse().
 	private final MsllEventArena arena = new MsllEventArena();
+	private final MsllStepMergeTable stepMerge = new MsllStepMergeTable(arena, INITIAL_MERGE_CAPACITY);
 
 	/**
 	 * Compact stack descriptor referencing persistent arena heads so
@@ -352,47 +356,52 @@ public class MSLLParserInterpreter {
 		// Reusable per-step worklist and exact 5-component duplicate-stack merge table.
 		ArrayList<StackState> worklist = new ArrayList<StackState>(16);
 		ArrayList<ReadyTransition> ready = new ArrayList<ReadyTransition>(16);
-		MsllStepMergeTable stepMerge = new MsllStepMergeTable(arena, 128);
+		stepMerge.clear();
 
-		while (true) {
-			Token tok = input.LT(1);
-			int ttype = tok.getType();
-			seenTokens.add(tok);
+		try {
+			while (true) {
+				Token tok = input.LT(1);
+				int ttype = tok.getType();
+				seenTokens.add(tok);
 
-			if (runClosureStep(active, worklist, ready, stepMerge, summary, maxFfHops,
-				ttype, stepIdx, tok, predicateEvaluator, completed, deathTraces, totalForksBox, false)) {
-				truncated = true;
-			}
-
-			if (ready.isEmpty()) {
-				break;
-			}
-			if (ready.size() > peakActive) {
-				peakActive = ready.size();
-			}
-
-			active.clear();
-			for (int i = 0, n = ready.size(); i < n; i++) {
-				ReadyTransition rt = ready.get(i);
-				StackState st = rt.stack;
-				st.treeEventHead = arena.appendTreeEvent(
-					st.treeEventHead, MsllEventArena.EVT_CONSUME_TOKEN, stepIdx, ttype);
-				st.atnState = rt.transition.target.stateNumber;
-				st.activeSpine = null;
-				active.add(st);
-			}
-
-			if (ttype == Token.EOF) {
-				// Allow stacks that matched an explicit EOF atom to reach RULE_STOP without advancing past EOF.
-				stepIdx++;
-				if (runClosureStep(active, worklist, ready, stepMerge, null, maxFfHops,
-					ttype, stepIdx, tok, predicateEvaluator, completed, deathTraces, totalForksBox, true)) {
+				if (runClosureStep(active, worklist, ready, stepMerge, summary, maxFfHops,
+					ttype, stepIdx, tok, predicateEvaluator, completed, deathTraces, totalForksBox, false)) {
 					truncated = true;
 				}
-				break;
+
+				if (ready.isEmpty()) {
+					break;
+				}
+				if (ready.size() > peakActive) {
+					peakActive = ready.size();
+				}
+
+				active.clear();
+				for (int i = 0, n = ready.size(); i < n; i++) {
+					ReadyTransition rt = ready.get(i);
+					StackState st = rt.stack;
+					st.treeEventHead = arena.appendTreeEvent(
+						st.treeEventHead, MsllEventArena.EVT_CONSUME_TOKEN, stepIdx, ttype);
+					st.atnState = rt.transition.target.stateNumber;
+					st.activeSpine = null;
+					active.add(st);
+				}
+
+				if (ttype == Token.EOF) {
+					// Allow stacks that matched an explicit EOF atom to reach RULE_STOP without advancing past EOF.
+					stepIdx++;
+					if (runClosureStep(active, worklist, ready, stepMerge, null, maxFfHops,
+						ttype, stepIdx, tok, predicateEvaluator, completed, deathTraces, totalForksBox, true)) {
+						truncated = true;
+					}
+					break;
+				}
+				input.consume();
+				stepIdx++;
 			}
-			input.consume();
-			stepIdx++;
+		}
+		finally {
+			stepMerge.clearAndTrim(MAX_RETAINED_MERGE_CAPACITY, INITIAL_MERGE_CAPACITY);
 		}
 
 		// Materialize trees strictly for EOF-exhausted completions (greedy-first order).

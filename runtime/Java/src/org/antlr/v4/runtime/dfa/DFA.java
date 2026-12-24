@@ -175,8 +175,9 @@ public class DFA {
 
 	/**
 	 * Cold-path warmup, edge-tick, and miss-tracking state isolated off
-	 * {@link DFA} cache line 0; allocated exclusively for lexer-mode DFAs
-	 * ({@code null} on parser DFAs).
+	 * {@link DFA} cache line 0; allocated exclusively for lexer-mode
+	 * ({@link TokensStartState}) DFAs ({@code null} on non-mode lexer decision
+	 * DFAs and parser DFAs).
 	 */
 	@Nullable
 	private final FlatLexerState flatState;
@@ -213,7 +214,7 @@ public class DFA {
 			minDfaEdge = LexerATNSimulator.MIN_DFA_EDGE;
 			maxDfaEdge = LexerATNSimulator.MAX_DFA_EDGE;
 			this.emptyEdgeMap = EMPTY_LEXER_EDGES;
-			this.flatState = new FlatLexerState();
+			this.flatState = (atnStartState instanceof TokensStartState) ? new FlatLexerState() : null;
 		}
 		else {
 			minDfaEdge = Token.EOF;

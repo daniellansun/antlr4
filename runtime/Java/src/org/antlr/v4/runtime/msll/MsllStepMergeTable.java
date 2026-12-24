@@ -16,21 +16,35 @@ import java.util.Arrays;
  * five derivation components are equal:
  * {@code (atnState, callSpine, precedenceSpine, inputIndex, treeEventHead)}.
  *
+ * <p>Uses a cache-compact 2-array hot/cold split ({@code 40 B} COOPS):
+ * {@code meta[]} interleaves {@code [stamp, hash]} (8 slots per 64-byte cache
+ * line, avoiding payload cache lines on misses and hash mismatches), and
+ * {@code payload[]} interleaves the 5 {@code int} derivation fields (20 B/slot)
+ * touched only on hash hit. {@link #clear()} is O(1) via 32-bit generation
+ * stamping (zeroing {@code meta[]} only on 2^32 - 1 rollover), and
+ * {@link #clearAndTrim(int, int)} reclaims oversized tables at parse end.</p>
+ *
  * <p>Two stacks sharing {@code (atnState, callSpine, precedenceSpine, inputIndex)}
  * with distinct {@code treeEventHead} values represent distinct parse trees and
  * are never merged. Exact structural equality is verified on every hash hit so
  * hash collisions never conflate distinct stacks.</p>
  */
 final class MsllStepMergeTable {
+	/**
+	 * Maximum power-of-two slot capacity such that {@code MAX_CAPACITY * 5}
+	 * ({@code 671,088,640}) fits strictly within signed 32-bit {@code int}.
+	 */
+	static final int MAX_CAPACITY = 1 << 27;
+
+	private static final int PAYLOAD_STRIDE = 5;
+
 	private final MsllEventArena arena;
-	private boolean[] occupied;
-	private int[] hashes;
-	private int[] atnStates;
-	private int[] callHeads;
-	private int[] precHeads;
-	private int[] inputIndices;
-	private int[] eventHeads;
+	private int[] meta;
+	private int[] payload;
+	private int mask;
+	private int resizeAt;
 	private int size;
+	private int stamp;
 
 	MsllStepMergeTable(@NotNull MsllEventArena arena, int initialCapacity) {
 		this.arena = arena;
@@ -48,20 +62,42 @@ final class MsllStepMergeTable {
 	}
 
 	private void allocate(int cap) {
-		this.occupied = new boolean[cap];
-		this.hashes = new int[cap];
-		this.atnStates = new int[cap];
-		this.callHeads = new int[cap];
-		this.precHeads = new int[cap];
-		this.inputIndices = new int[cap];
-		this.eventHeads = new int[cap];
+		this.meta = new int[cap << 1];
+		this.payload = new int[cap * PAYLOAD_STRIDE];
+		this.mask = cap - 1;
+		this.resizeAt = cap >>> 1;
 		this.size = 0;
+		this.stamp = 1;
+	}
+
+	int capacity() {
+		return mask + 1;
 	}
 
 	void clear() {
 		if (size > 0) {
-			Arrays.fill(occupied, false);
 			size = 0;
+			int next = stamp + 1;
+			if (next == 0) {
+				Arrays.fill(meta, 0);
+				next = 1;
+			}
+			stamp = next;
+		}
+	}
+
+	/**
+	 * Clears the table and shrinks backing arrays back to {@code targetCapacity}
+	 * whenever retained capacity exceeds {@code maxRetainedCap} (checked even
+	 * when {@code size == 0} so a prior peak followed by {@link #clear()} is
+	 * still reclaimed at parse end).
+	 */
+	void clearAndTrim(int maxRetainedCap, int targetCapacity) {
+		if (capacity() > maxRetainedCap) {
+			allocate(normalizeCapacity(Math.min(targetCapacity, maxRetainedCap)));
+		}
+		else {
+			clear();
 		}
 	}
 
@@ -110,66 +146,103 @@ final class MsllStepMergeTable {
 								int inputIndex,
 								int treeEventHead)
 	{
-		if (size * 2 >= occupied.length) {
-			rehash();
-		}
-		int mask = occupied.length - 1;
-		int slot = hash & mask;
-		while (occupied[slot]) {
-			if (hashes[slot] == hash
-				&& atnStates[slot] == atnState
-				&& inputIndices[slot] == inputIndex
-				&& eventHeads[slot] == treeEventHead
-				&& arena.callSpinesEqual(callHeads[slot], callHead)
-				&& arena.precSpinesEqual(precHeads[slot], precHead)) {
-				return false;
+		int[] m = this.meta;
+		int[] p = this.payload;
+		int msk = this.mask;
+		int curStamp = this.stamp;
+		int slot = hash & msk;
+		while (true) {
+			int mo = slot << 1;
+			if (m[mo] != curStamp) {
+				break;
 			}
-			slot = (slot + 1) & mask;
+			if (m[mo + 1] == hash) {
+				int po = slot * PAYLOAD_STRIDE;
+				if (p[po] == atnState
+					&& p[po + 3] == inputIndex
+					&& p[po + 4] == treeEventHead
+					&& arena.callSpinesEqual(p[po + 1], callHead)
+					&& arena.precSpinesEqual(p[po + 2], precHead)) {
+					return false;
+				}
+			}
+			slot = (slot + 1) & msk;
 		}
-		occupied[slot] = true;
-		hashes[slot] = hash;
-		atnStates[slot] = atnState;
-		callHeads[slot] = callHead;
-		precHeads[slot] = precHead;
-		inputIndices[slot] = inputIndex;
-		eventHeads[slot] = treeEventHead;
+		if (size >= resizeAt) {
+			if (rehash()) {
+				m = this.meta;
+				p = this.payload;
+				msk = this.mask;
+				curStamp = this.stamp;
+				slot = hash & msk;
+				while (m[slot << 1] == curStamp) {
+					slot = (slot + 1) & msk;
+				}
+			}
+		}
+		int mo = slot << 1;
+		m[mo] = curStamp;
+		m[mo + 1] = hash;
+		int po = slot * PAYLOAD_STRIDE;
+		p[po] = atnState;
+		p[po + 1] = callHead;
+		p[po + 2] = precHead;
+		p[po + 3] = inputIndex;
+		p[po + 4] = treeEventHead;
 		size++;
 		return true;
 	}
 
-	private static final int MAX_CAPACITY = 1 << 30;
-
-	private void rehash() {
-		boolean[] oldOcc = this.occupied;
-		if (oldOcc.length >= MAX_CAPACITY) {
-			throw new OutOfMemoryError("MsllStepMergeTable capacity exceeded");
+	/**
+	 * Grows the table before inserting a new key.
+	 *
+	 * @return {@code true} if backing arrays were reallocated (caller must
+	 *         re-probe with the refreshed {@link #stamp}); {@code false} when
+	 *         already at {@link #MAX_CAPACITY} with spare sentinel slots left
+	 */
+	private boolean rehash() {
+		int oldCap = capacity();
+		if (oldCap >= MAX_CAPACITY) {
+			if (size + 1 >= oldCap) {
+				throw new OutOfMemoryError("MsllStepMergeTable capacity exceeded");
+			}
+			resizeAt = oldCap - 1;
+			return false;
 		}
-		int[] oldHashes = this.hashes;
-		int[] oldStates = this.atnStates;
-		int[] oldCalls = this.callHeads;
-		int[] oldPrecs = this.precHeads;
-		int[] oldInputs = this.inputIndices;
-		int[] oldEvents = this.eventHeads;
+		int[] oldMeta = this.meta;
+		int[] oldPayload = this.payload;
+		int oldStamp = this.stamp;
 
-		int newCap = oldOcc.length << 1;
-		allocate(newCap);
-		int mask = newCap - 1;
-		for (int i = 0; i < oldOcc.length; i++) {
-			if (!oldOcc[i]) {
+		int newCap = oldCap << 1;
+		int[] newMeta = new int[newCap << 1];
+		int[] newPayload = new int[newCap * PAYLOAD_STRIDE];
+		int newMask = newCap - 1;
+		for (int i = 0; i < oldCap; i++) {
+			int oldMo = i << 1;
+			if (oldMeta[oldMo] != oldStamp) {
 				continue;
 			}
-			int slot = oldHashes[i] & mask;
-			while (occupied[slot]) {
-				slot = (slot + 1) & mask;
+			int h = oldMeta[oldMo + 1];
+			int slot = h & newMask;
+			while (newMeta[slot << 1] == 1) {
+				slot = (slot + 1) & newMask;
 			}
-			occupied[slot] = true;
-			hashes[slot] = oldHashes[i];
-			atnStates[slot] = oldStates[i];
-			callHeads[slot] = oldCalls[i];
-			precHeads[slot] = oldPrecs[i];
-			inputIndices[slot] = oldInputs[i];
-			eventHeads[slot] = oldEvents[i];
-			size++;
+			int newMo = slot << 1;
+			newMeta[newMo] = 1;
+			newMeta[newMo + 1] = h;
+			int oldPo = i * PAYLOAD_STRIDE;
+			int newPo = slot * PAYLOAD_STRIDE;
+			newPayload[newPo] = oldPayload[oldPo];
+			newPayload[newPo + 1] = oldPayload[oldPo + 1];
+			newPayload[newPo + 2] = oldPayload[oldPo + 2];
+			newPayload[newPo + 3] = oldPayload[oldPo + 3];
+			newPayload[newPo + 4] = oldPayload[oldPo + 4];
 		}
+		this.meta = newMeta;
+		this.payload = newPayload;
+		this.mask = newMask;
+		this.resizeAt = newCap >>> 1;
+		this.stamp = 1;
+		return true;
 	}
 }

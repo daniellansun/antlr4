@@ -98,19 +98,49 @@ public class ATNOptimizer {
 					if (matchTransition instanceof NotSetTransition) {
 						throw new UnsupportedOperationException("Not yet implemented.");
 					}
-					IntervalSet set =  matchTransition.label();
-					List<Interval> intervals = set.getIntervals();
-					for (Interval setInterval : intervals) {
-						int a = setInterval.a;
-						int b = setInterval.b;
-						if (a != -1 && b != -1) {
-							int v = CaseInsensitiveRangeFolder.firstOverlapCodePoint(matchSet, a, b);
-							if (v >= 0) {
-								// TODO: Token is missing (i.e. position in source will not be displayed).
-								g.tool.errMgr.grammarError(ErrorType.CHARACTERS_COLLISION_IN_SET, g.fileName,
-									null,
-									CharSupport.getANTLRCharLiteralForChar(v),
-									CharSupport.getIntervalSetEscapedString(matchSet));
+					IntervalSet set = matchTransition.label();
+					if (!matchSet.isNil()) {
+						List<Interval> intervals = set.getIntervals();
+						int sSize = intervals.size();
+						if (sSize == 1) {
+							Interval setInterval = intervals.get(0);
+							int a = setInterval.a;
+							int b = setInterval.b;
+							if (a != -1 && b != -1) {
+								int v = CaseInsensitiveRangeFolder.firstOverlapCodePoint(matchSet, a, b);
+								if (v >= 0) {
+									reportCharCollision(g, v, matchSet);
+								}
+							}
+						}
+						else if (sSize > 1) {
+							List<Interval> matchIntervals = matchSet.getIntervals();
+							int mSize = matchIntervals.size();
+							int mi = 0;
+							for (int si = 0; si < sSize && mi < mSize; si++) {
+								Interval setInterval = intervals.get(si);
+								int a = setInterval.a;
+								int b = setInterval.b;
+								if (a == -1 || b == -1 || a > b) {
+									continue;
+								}
+								while (mi < mSize && matchIntervals.get(mi).b < a) {
+									if (mSize - mi > ((sSize - si) << 2)) {
+										mi = advanceIntervalIndex(matchIntervals, mi + 1, mSize, a);
+										break;
+									}
+									mi++;
+								}
+								if (mi >= mSize) {
+									break;
+								}
+								Interval m = matchIntervals.get(mi);
+								if (m.a <= b) {
+									int v = Math.max(a, m.a);
+									if (v >= 0) {
+										reportCharCollision(g, v, matchSet);
+									}
+								}
 							}
 						}
 					}
@@ -143,6 +173,14 @@ public class ATNOptimizer {
 //		System.out.println("ATN optimizer removed " + removedStates + " states by collapsing sets.");
 	}
 
+	private static void reportCharCollision(Grammar g, int codePoint, IntervalSet matchSet) {
+		// TODO: Token is missing (i.e. position in source will not be displayed).
+		g.tool.errMgr.grammarError(ErrorType.CHARACTERS_COLLISION_IN_SET, g.fileName,
+			null,
+			CharSupport.getANTLRCharLiteralForChar(codePoint),
+			CharSupport.getIntervalSetEscapedString(matchSet));
+	}
+
 	private static void optimizeStates(ATN atn) {
 		List<ATNState> states = atn.states;
 
@@ -164,6 +202,36 @@ public class ATNOptimizer {
 
 //		System.out.println("ATN optimizer removed " + (states.size() - current) + " null states.");
 		states.subList(current, states.size()).clear();
+	}
+
+	private static int advanceIntervalIndex(List<Interval> list, int start, int size, int target) {
+		if (start >= size || list.get(start).b >= target) {
+			return start;
+		}
+		int prev = start;
+		int step = 1;
+		int bound = prev + 1;
+		while (bound < size && list.get(bound).b < target) {
+			prev = bound;
+			if (step <= 0 || step > size - bound) {
+				bound = size;
+				break;
+			}
+			bound += step;
+			step <<= 1;
+		}
+		int lo = prev + 1;
+		int hi = Math.min(bound, size);
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			if (list.get(mid).b < target) {
+				lo = mid + 1;
+			}
+			else {
+				hi = mid;
+			}
+		}
+		return lo;
 	}
 
 	private ATNOptimizer() {

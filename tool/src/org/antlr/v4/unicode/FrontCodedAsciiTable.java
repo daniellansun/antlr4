@@ -52,6 +52,7 @@ final class FrontCodedAsciiTable {
 
 		int blockCount = keyCount == 0 ? 0 : ((keyCount - 1) / blockRatio) + 1;
 		int[] offsets = new int[blockCount];
+		byte[] prevBuf = keyCount > 0 ? new byte[maxKeyLen] : null;
 		int pos = payloadStart;
 		int prevLen = 0;
 		for (int i = 0; i < keyCount; i++) {
@@ -63,6 +64,10 @@ final class FrontCodedAsciiTable {
 				if (anchorLen > maxKeyLen || anchorLen > endOffset - pos) {
 					throw new IllegalStateException("Invalid anchor length " + anchorLen + " at offset " + pos);
 				}
+				if (i > 0 && compareBytes(data, pos, anchorLen, prevBuf, 0, prevLen) <= 0) {
+					throw new IllegalStateException("Unsorted or duplicate front-coded anchor at entry " + i);
+				}
+				System.arraycopy(data, pos, prevBuf, 0, anchorLen);
 				pos += anchorLen;
 				pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
 				prevLen = anchorLen;
@@ -72,10 +77,15 @@ final class FrontCodedAsciiTable {
 				pos += UnicodeBinaryReader.varintSize(lcp);
 				int suffixLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
 				pos += UnicodeBinaryReader.varintSize(suffixLen);
-				if (lcp > prevLen || suffixLen > maxKeyLen - lcp || suffixLen > endOffset - pos) {
+				if (lcp > prevLen || suffixLen <= 0 || suffixLen > maxKeyLen - lcp || suffixLen > endOffset - pos) {
 					throw new IllegalStateException(
 						"Invalid delta entry (lcp=" + lcp + ", suffixLen=" + suffixLen + ") at offset " + pos);
 				}
+				if (lcp < prevLen && (data[pos] & 0xFF) <= (prevBuf[lcp] & 0xFF)) {
+					throw new IllegalStateException(
+						"Non-maximal LCP or unsorted delta entry at index " + i);
+				}
+				System.arraycopy(data, pos, prevBuf, lcp, suffixLen);
 				pos += suffixLen;
 				pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
 				prevLen = lcp + suffixLen;
@@ -133,32 +143,80 @@ final class FrontCodedAsciiTable {
 		if (entriesInBlock <= 1) {
 			return -1;
 		}
-		byte[] buf = new byte[maxKeyLen];
+		final byte[] bytes = this.data;
+		final int end = this.endOffset;
+		final int keyLen = key.length();
 		int pos = blockOffsets[blockIndex];
-		int anchorLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+		int anchorLen = UnicodeBinaryReader.readVarintInline(bytes, pos, end);
 		pos += UnicodeBinaryReader.varintSize(anchorLen);
-		System.arraycopy(data, pos, buf, 0, anchorLen);
+		// Invariant: key > prev (initially the anchor), and key[0..matched) == prev[0..matched).
+		int matched = commonPrefixLen(key, keyLen, bytes, pos, anchorLen);
 		pos += anchorLen;
-		pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
+		pos = UnicodeBinaryReader.skipVarint(bytes, pos, end);
 
 		for (int k = 1; k < entriesInBlock; k++) {
-			int lcp = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			int lcp = UnicodeBinaryReader.readVarintInline(bytes, pos, end);
 			pos += UnicodeBinaryReader.varintSize(lcp);
-			int suffixLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			int suffixLen = UnicodeBinaryReader.readVarintInline(bytes, pos, end);
 			pos += UnicodeBinaryReader.varintSize(suffixLen);
-			System.arraycopy(data, pos, buf, lcp, suffixLen);
-			pos += suffixLen;
-			int val = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
-			pos += UnicodeBinaryReader.varintSize(val);
-			int cmp = compareAscii(key, buf, 0, lcp + suffixLen);
-			if (cmp == 0) {
-				return val;
+
+			if (lcp > matched) {
+				// cur agrees with prev at index matched, where prev[matched] < key[matched] => cur < key.
+				pos += suffixLen;
+				pos = UnicodeBinaryReader.skipVarint(bytes, pos, end);
+				continue;
 			}
-			if (cmp < 0) {
+			if (lcp < matched) {
+				// Constructor validated maximal LCP & strict order: cur[lcp] > prev[lcp] == key[lcp] => cur > key.
 				return -1;
 			}
+
+			// lcp == matched: compare suffix directly against key[lcp..keyLen) with zero allocation.
+			int remKey = keyLen - lcp;
+			int limit = Math.min(remKey, suffixLen);
+			int s = 0;
+			while (s < limit && key.charAt(lcp + s) == (bytes[pos + s] & 0xFF)) {
+				s++;
+			}
+			if (s == limit) {
+				if (remKey == suffixLen) {
+					return UnicodeBinaryReader.readVarintInline(bytes, pos + suffixLen, end);
+				}
+				if (remKey < suffixLen) {
+					return -1;
+				}
+				matched = lcp + suffixLen;
+			}
+			else {
+				if (key.charAt(lcp + s) < (bytes[pos + s] & 0xFF)) {
+					return -1;
+				}
+				matched = lcp + s;
+			}
+			pos += suffixLen;
+			pos = UnicodeBinaryReader.skipVarint(bytes, pos, end);
 		}
 		return -1;
+	}
+
+	private static int commonPrefixLen(String key, int keyLen, byte[] bytes, int offset, int len) {
+		int limit = Math.min(keyLen, len);
+		int i = 0;
+		while (i < limit && key.charAt(i) == (bytes[offset + i] & 0xFF)) {
+			i++;
+		}
+		return i;
+	}
+
+	private static int compareBytes(byte[] a, int aOff, int aLen, byte[] b, int bOff, int bLen) {
+		int limit = Math.min(aLen, bLen);
+		for (int i = 0; i < limit; i++) {
+			int diff = (a[aOff + i] & 0xFF) - (b[bOff + i] & 0xFF);
+			if (diff != 0) {
+				return diff;
+			}
+		}
+		return aLen - bLen;
 	}
 
 	/**

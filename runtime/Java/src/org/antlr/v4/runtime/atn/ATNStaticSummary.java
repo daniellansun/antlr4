@@ -513,31 +513,7 @@ public final class ATNStaticSummary {
 			return IntervalSet.EMPTY_SET;
 		}
 		long[] nextBits = ensureStateNextBits();
-		int base = stateNumber * wordStride;
-		boolean any = (nextBits[base] & ~1L) != 0L;
-		for (int w = 1; !any && w < wordStride; w++) {
-			any = nextBits[base + w] != 0L;
-		}
-		if (!any) {
-			return IntervalSet.EMPTY_SET;
-		}
-		IntervalSet set = new IntervalSet();
-		for (int w = 0; w < wordStride; w++) {
-			long bits = (w == 0) ? (nextBits[base] & ~1L) : nextBits[base + w];
-			while (bits != 0L) {
-				int bit = Long.numberOfTrailingZeros(bits);
-				bits &= bits - 1L;
-				int idx = (w << 6) + bit;
-				if (idx == eofBit) {
-					set.add(Token.EOF);
-				}
-				else {
-					set.add(idx);
-				}
-			}
-		}
-		set.setReadonly(true);
-		return set;
+		return ATNCacheSupport.materializeTokenIntervalSet(nextBits, stateNumber * wordStride, wordStride, eofBit);
 	}
 
 	/** Sentinel returned by {@link #getStaticLl1Alt} when a token is statically proven to have no viable alternative. */

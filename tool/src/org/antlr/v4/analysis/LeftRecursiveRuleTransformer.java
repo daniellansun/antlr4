@@ -38,7 +38,8 @@ import org.antlr.v4.tool.ast.RuleAST;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Remove left-recursive rule refs, add precedence args to recursive rule refs.
  *  Rewrite rule so we can create ATN.
@@ -64,12 +65,15 @@ public class LeftRecursiveRuleTransformer {
 	public void translateLeftRecursiveRules() {
 		String language = g.getOptionString("language");
 		// translate all recursive rules
-		List<String> leftRecursiveRuleNames = new ArrayList<String>();
+		Set<String> leftRecursiveRuleNames = null;
 		for (Rule r : rules) {
 			if ( !Grammar.isTokenName(r.name) ) {
 				if ( LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(r.ast, r.name) ) {
 					boolean fitsPattern = translateLeftRecursiveRule(ast, (LeftRecursiveRule)r, language);
 					if ( fitsPattern ) {
+						if ( leftRecursiveRuleNames == null ) {
+							leftRecursiveRuleNames = new HashSet<String>();
+						}
 						leftRecursiveRuleNames.add(r.name);
 					}
 					else {
@@ -81,13 +85,18 @@ public class LeftRecursiveRuleTransformer {
 			}
 		}
 
+		if ( leftRecursiveRuleNames == null ) {
+			return;
+		}
+
 		// update all refs to recursive rules to have [0] argument
+		GrammarASTAdaptor adaptor = new GrammarASTAdaptor();
 		for (GrammarAST r : ast.getNodesWithType(ANTLRParser.RULE_REF)) {
 			if ( r.getParent().getType()==ANTLRParser.RULE ) continue; // must be rule def
 			if ( ((GrammarASTWithOptions)r).getOptionString(PRECEDENCE_OPTION_NAME) != null ) continue; // already has arg; must be in rewritten rule
 			if ( leftRecursiveRuleNames.contains(r.getText()) ) {
 				// found ref to recursive rule not already rewritten with arg
-				((GrammarASTWithOptions)r).setOption(PRECEDENCE_OPTION_NAME, new GrammarASTAdaptor().create(ANTLRParser.INT, "0"));
+				((GrammarASTWithOptions)r).setOption(PRECEDENCE_OPTION_NAME, adaptor.create(ANTLRParser.INT, "0"));
 			}
 		}
 	}

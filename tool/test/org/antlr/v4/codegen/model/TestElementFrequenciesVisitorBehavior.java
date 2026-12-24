@@ -53,9 +53,10 @@ public class TestElementFrequenciesVisitorBehavior {
 		visitor.exitLexerSubrule(closure);
 		visitor.exitLexerAlternative(closure);
 
-		assertEquals(visitor.frequencies.toString(), 1, visitor.frequencies.peek().size());
-		String literal = visitor.frequencies.peek().keySet().iterator().next();
-		assertEquals(2, visitor.frequencies.peek().count(literal));
+		FrequencySet<String> freq = visitor.peekFrequencies();
+		assertEquals(freq.toString(), 1, freq.size());
+		String literal = freq.keySet().iterator().next();
+		assertEquals(2, freq.count(literal));
 		assertEquals(0, visitor.getMinFrequencies().count(literal));
 
 		GrammarAST plus = new GrammarAST(new CommonToken(ANTLRParser.POSITIVE_CLOSURE, "+"));
@@ -65,7 +66,7 @@ public class TestElementFrequenciesVisitorBehavior {
 		visitor.exitLexerElement(plus);
 		visitor.exitLexerSubrule(plus);
 		visitor.exitLexerAlternative(plus);
-		assertEquals(2, visitor.frequencies.peek().count(literal));
+		assertEquals(2, visitor.peekFrequencies().count(literal));
 	}
 
 	@Test
@@ -78,13 +79,13 @@ public class TestElementFrequenciesVisitorBehavior {
 			new GrammarAST(new CommonToken(ANTLRParser.ID, "true")));
 		GrammarAST alt = new GrammarAST(new CommonToken(ANTLRParser.ALT, "alt"));
 		visitor.enterLexerAlternative(alt);
-		int before = visitor.frequencies.peek().size();
+		int before = visitor.peekFrequencies().size();
 		visitor.ruleRef(ref, null);
-		assertEquals(before, visitor.frequencies.peek().size());
+		assertEquals(before, visitor.peekFrequencies().size());
 
 		RuleRefAST counted = new RuleRefAST(new CommonToken(ANTLRParser.RULE_REF, "b"));
 		visitor.ruleRef(counted, null);
-		assertTrue(visitor.frequencies.peek().count("b") >= 1);
+		assertTrue(visitor.peekFrequencies().count("b") >= 1);
 		visitor.exitLexerAlternative(alt);
 		assertTrue(visitor.getMinFrequencies().count("b") >= 1);
 	}

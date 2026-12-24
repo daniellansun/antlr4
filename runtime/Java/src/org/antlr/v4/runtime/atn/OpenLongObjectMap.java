@@ -11,33 +11,41 @@ import org.antlr.v4.runtime.misc.NotNull;
 import java.util.Objects;
 
 /**
- * Package-private pure-Java {@code long -> V} open-addressed hash map extending
- * {@link OpenTableBase} at 0.75 load factor using 64-bit golden-ratio mixing
- * ({@link OpenTableBase#mix64}).
+ * Package-private pure-Java one-shot {@code long -> V} open-addressed hash map
+ * at 0.75 load factor using {@link OpenTableBase} static helpers
+ * ({@link OpenTableBase#mix64}, {@link OpenTableBase#capacityFor},
+ * {@link OpenTableBase#growCapacityOrThrow}).
  *
- * <p>Uses {@code values[slot] == null} as the empty-slot sentinel (rejecting
- * {@code null} values via {@link Objects#requireNonNull}), so key {@code 0L}
- * lives directly in the table with zero special-case branches and an exact 40 B
- * COOPS instance size. Exposes package-private backing arrays for
- * zero-allocation scans without cursor wrappers. Never exposed in any
- * {@code public} or {@code protected} API.</p>
+ * <p>Detached from {@link OpenTableBase} because this table is never cleared
+ * and needs no sparse {@code usedSlots} tracking, achieving an exact
+ * {@code 32 B} COOPS / {@code 48 B} JDK 8 non-COOPS ({@code 40 B} JDK 17+
+ * non-COOPS) / {@code 32 B} JDK 25 COH footprint. Uses {@code values[slot] == null} as the empty-slot sentinel
+ * (rejecting {@code null} values via {@link Objects#requireNonNull}), so key
+ * {@code 0L} lives directly in the table with zero special-case branches.
+ * Exposes package-private backing arrays for zero-allocation scans without
+ * cursor wrappers. Never exposed in any {@code public} or {@code protected}
+ * API.</p>
  *
  * @param <VType> non-null value type
  */
-final class OpenLongObjectMap<VType> extends OpenTableBase {
+final class OpenLongObjectMap<VType> {
 
 	private long[] keys;
 	private Object[] values;
+	int assigned;
+	int mask;
+	int resizeAt;
 
 	OpenLongObjectMap() {
 		this(12);
 	}
 
 	OpenLongObjectMap(int expectedElements) {
-		int cap = capacityFor(expectedElements, false, MAX_CAPACITY);
+		int cap = OpenTableBase.capacityFor(expectedElements, false, OpenTableBase.MAX_CAPACITY);
 		this.keys = new long[cap];
 		this.values = new Object[cap];
-		initMeta(cap, false);
+		this.mask = cap - 1;
+		this.resizeAt = OpenTableBase.resizeThreshold(cap, false);
 	}
 
 	int size() {
@@ -64,7 +72,7 @@ final class OpenLongObjectMap<VType> extends OpenTableBase {
 		final long[] k = this.keys;
 		final Object[] v = this.values;
 		final int m = this.mask;
-		int slot = mix64(key) & m;
+		int slot = OpenTableBase.mix64(key) & m;
 		while (v[slot] != null) {
 			if (k[slot] == key) {
 				return slot;
@@ -100,14 +108,14 @@ final class OpenLongObjectMap<VType> extends OpenTableBase {
 	}
 
 	private void insertAndRehash(int slot, long key, VType value) {
-		insertAndRehash(slot, key, value, MAX_CAPACITY);
+		insertAndRehash(slot, key, value, OpenTableBase.MAX_CAPACITY);
 	}
 
 	void insertAndRehash(int slot, long key, VType value, int maxCap) {
 		final long[] oldKeys = this.keys;
 		final Object[] oldValues = this.values;
 		final int oldCap = oldKeys.length;
-		final int newCap = growCapacityOrThrow(oldCap, assigned, maxCap, "OpenLongObjectMap");
+		final int newCap = OpenTableBase.growCapacityOrThrow(oldCap, assigned, maxCap, "OpenLongObjectMap");
 		if (newCap == oldCap) {
 			oldKeys[slot] = key;
 			oldValues[slot] = value;
@@ -128,11 +136,12 @@ final class OpenLongObjectMap<VType> extends OpenTableBase {
 		assigned++;
 		this.keys = newKeys;
 		this.values = newValues;
-		initMeta(newCap, false);
+		this.mask = newMask;
+		this.resizeAt = OpenTableBase.resizeThreshold(newCap, false);
 	}
 
 	private static void placeEntry(long[] targetKeys, Object[] targetValues, int targetMask, long key, Object value) {
-		int ns = mix64(key) & targetMask;
+		int ns = OpenTableBase.mix64(key) & targetMask;
 		while (targetValues[ns] != null) {
 			ns = (ns + 1) & targetMask;
 		}

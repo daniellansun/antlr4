@@ -162,8 +162,8 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 			return new HashEdgeMap<>(minIndex, maxIndex, ks, vs, 2, false, dfaBacked);
 		}
 		AbstractEdgeMap<T> result = new HashEdgeMap<>(minIndex, maxIndex, DEFAULT_MAX_SIZE, dfaBacked);
-		result = result.put(k1, v1);
-		return result.put(k2, v2);
+		result = result.putUnderOwnerLock(k1, v1);
+		return result.putUnderOwnerLock(k2, v2);
 	}
 
 	static int normalizePowerOfTwo(int n) {
@@ -188,8 +188,8 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * Attempts to build a fresh table of {@code capacity} containing every entry
 	 * from {@code src} (optionally excluding {@code excludeKey} and optionally
 	 * inserting {@code extraKey -> extraValue}). Caller must hold {@code src}'s
-	 * monitor. Returns {@code null} if the bounded probe window overflows at
-	 * {@code capacity}.
+	 * monitor or the owning {@link DFAState} monitor. Returns {@code null} if
+	 * the bounded probe window overflows at {@code capacity}.
 	 */
 	@SuppressWarnings("unchecked")
 	private static <T> HashEdgeMap<T> tryBuildCopy(@NotNull HashEdgeMap<T> src,
@@ -287,7 +287,12 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return fastValues.length;
 	}
 
-	/** Package-private slot reader for {@link ArrayEdgeMap#fromHash} and {@link ArrayEdgeMap#putAll}. */
+	/** Single volatile snapshot of {@link #fastValues} for lock-free bulk readers. */
+	Object[] fastValuesSnapshot() {
+		return fastValues;
+	}
+
+	/** Package-private slot reader for tests and diagnostics. */
 	@SuppressWarnings("unchecked")
 	T slotValue(int i) {
 		return (T) fastValues[i];
@@ -408,67 +413,84 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 
 		synchronized (this) {
-			final Object[] vals = fastValues;
-			final int len = vals.length;
-			if (directIndex) {
-				if (key < 0 || key >= len) {
-					if (minIndex == 0 && maxIndex < COMPACT_RANGE_PROMOTION_LIMIT && key >= 0) {
-						if (key < 32 && len < 32 && maxIndex >= 32 && size < 5) {
-							HashEdgeMap<T> grown = tryBuildCopy(this, 32, true, false, 0, true, key, value);
-							if (grown != null) {
-								return grown;
-							}
+			return putLocked(key, value);
+		}
+	}
+
+	@Override
+	AbstractEdgeMap<T> putUnderOwnerLock(int key, T value) {
+		if (key < minIndex || key > maxIndex) {
+			return this;
+		}
+
+		if (value == null) {
+			return removeLocked(key);
+		}
+
+		return putLocked(key, value);
+	}
+
+	private AbstractEdgeMap<T> putLocked(int key, T value) {
+		final Object[] vals = fastValues;
+		final int len = vals.length;
+		if (directIndex) {
+			if (key < 0 || key >= len) {
+				if (minIndex == 0 && maxIndex < COMPACT_RANGE_PROMOTION_LIMIT && key >= 0) {
+					if (key < 32 && len < 32 && maxIndex >= 32 && size < 5) {
+						HashEdgeMap<T> grown = tryBuildCopy(this, 32, true, false, 0, true, key, value);
+						if (grown != null) {
+							return grown;
 						}
-						return ArrayEdgeMap.fromHash(this, key, value);
 					}
-					HashEdgeMap<T> demoted = tryBuildCopy(this, len, false, false, 0, true, key, value);
-					if (demoted != null) {
-						return demoted;
-					}
-					return resizeAndPut(len, false, key, value);
+					return ArrayEdgeMap.fromHash(this, key, value);
 				}
-				Object currentValue = vals[key];
+				HashEdgeMap<T> demoted = tryBuildCopy(this, len, false, false, 0, true, key, value);
+				if (demoted != null) {
+					return demoted;
+				}
+				return resizeAndPut(len, false, key, value);
+			}
+			Object currentValue = vals[key];
+			if (currentValue != value) {
+				if (currentValue == null) {
+					keys[key] = key;
+				}
+				Object[] next = vals.clone();
+				next[key] = value;
+				if (currentValue == null) {
+					size = size + 1;
+				}
+				fastValues = next;
+			}
+			return this;
+		}
+
+		final int mask = len - 1;
+		final int base = key & mask;
+		final int limit = singleProbe ? 1 : Math.min(MAX_PROBE, len);
+		for (int step = 0; step < limit; step++) {
+			int slot = (base + step) & mask;
+			Object currentValue = vals[slot];
+			if (currentValue == null) {
+				// Write key before COW volatile publication of fastValues.
+				keys[slot] = key;
+				Object[] next = vals.clone();
+				next[slot] = value;
+				size = size + 1;
+				fastValues = next;
+				return this;
+			}
+			if (keys[slot] == key) {
 				if (currentValue != value) {
-					if (currentValue == null) {
-						keys[key] = key;
-					}
 					Object[] next = vals.clone();
-					next[key] = value;
-					if (currentValue == null) {
-						size = size + 1;
-					}
+					next[slot] = value;
 					fastValues = next;
 				}
 				return this;
 			}
-
-			final int mask = len - 1;
-			final int base = key & mask;
-			final int limit = probeLimitFor(minIndex, maxIndex, len);
-			for (int step = 0; step < limit; step++) {
-				int slot = (base + step) & mask;
-				Object currentValue = vals[slot];
-				if (currentValue == null) {
-					// Write key before COW volatile publication of fastValues.
-					keys[slot] = key;
-					Object[] next = vals.clone();
-					next[slot] = value;
-					size = size + 1;
-					fastValues = next;
-					return this;
-				}
-				if (keys[slot] == key) {
-					if (currentValue != value) {
-						Object[] next = vals.clone();
-						next[slot] = value;
-						fastValues = next;
-					}
-					return this;
-				}
-			}
-
-			return resizeAndPut(len, true, key, value);
 		}
+
+		return resizeAndPut(len, true, key, value);
 	}
 
 	private AbstractEdgeMap<T> resizeAndPut(int currentLen, boolean allowDirect, int key, T value) {
@@ -510,17 +532,25 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 
 		synchronized (this) {
-			int cap = tableLength();
-			while (true) {
-				HashEdgeMap<T> result = tryBuildCopy(this, cap, true, true, key, false, 0, null);
-				if (result != null) {
-					return result;
-				}
-				if (cap >= (1 << 30)) {
-					throw new OutOfMemoryError("HashEdgeMap capacity exceeded maximum size");
-				}
-				cap <<= 1;
+			return removeLocked(key);
+		}
+	}
+
+	private HashEdgeMap<T> removeLocked(int key) {
+		if (get(key) == null) {
+			return this;
+		}
+
+		int cap = tableLength();
+		while (true) {
+			HashEdgeMap<T> result = tryBuildCopy(this, cap, true, true, key, false, 0, null);
+			if (result != null) {
+				return result;
 			}
+			if (cap >= (1 << 30)) {
+				throw new OutOfMemoryError("HashEdgeMap capacity exceeded maximum size");
+			}
+			cap <<= 1;
 		}
 	}
 
@@ -534,25 +564,27 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	}
 
 	@Override
+	@SuppressWarnings("unchecked")
 	public Map<Integer, T> toMap() {
 		if (isEmpty()) {
 			return Collections.emptyMap();
 		}
 
 		// TreeMap: sorted keys for stable DFASerializer / diagnostic dumps.
-		// This path is cold — never call toMap() from adaptivePredict hot paths
-		// (use isEmpty()/size() instead; see DFA.isEmpty).
-		synchronized (this) {
-			Map<Integer, T> result = new TreeMap<>();
-			for (int i = 0, len = tableLength(); i < len; i++) {
-				T value = slotValue(i);
-				if (value != null) {
-					result.put(keys[i], value);
-				}
+		// Lock-free single volatile snapshot of fastValues establishes JMM
+		// happens-before with keys[i] writes under both synchronized(this) and
+		// owner-locked putUnderOwnerLock mutations.
+		final Object[] snap = fastValues;
+		final int[] ks = keys;
+		Map<Integer, T> result = new TreeMap<>();
+		for (int i = 0, len = snap.length; i < len; i++) {
+			T value = (T) snap[i];
+			if (value != null) {
+				result.put(ks[i], value);
 			}
-
-			return result;
 		}
+
+		return result;
 	}
 
 	@Override
