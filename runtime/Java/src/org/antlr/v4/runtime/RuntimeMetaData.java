@@ -15,22 +15,25 @@ import java.io.PrintStream;
  * Provides runtime version metadata and version-compatibility checking matching
  * upstream {@code org.antlr:4.13.2} {@code RuntimeMetaData}.
  *
- * <p>{@link #VERSION} is declared as a compile-time constant string literal
- * synchronized with {@code ${project.version}} (verified by unit tests against
- * the Maven-filtered {@code /META-INF/antlr4-runtime.properties} resource) so
- * callers invoking {@link #checkVersion(String, String)} inline the compile-time
- * version per JLS &sect;4.12.4 without performing classpath I/O during class
- * initialization.</p>
+ * <p>{@link #VERSION} is initialized from the build-generated compile-time
+ * constant {@code RuntimeVersion.VERSION} (populated automatically from Maven
+ * {@code ${project.version}} during {@code generate-sources}). Because
+ * {@code RuntimeVersion.VERSION} is a constant variable per JLS &sect;4.12.4
+ * and &sect;15.28, {@code javac} emits a {@code ConstantValue} attribute on
+ * {@link #VERSION} directly into {@code RuntimeMetaData.class} with no
+ * {@code <clinit>} and no classpath I/O, while allowing callers of
+ * {@link #checkVersion(String, String)} to inline the compile-time version
+ * without hardcoding version literals in tracked Java sources.</p>
  *
  * @since 4.13.2.24
  */
 public class RuntimeMetaData {
 	/**
-	 * The current runtime version string. Must equal {@code ${project.version}}
-	 * (enforced by {@code TestChunk7ApiCompatibilityAndDiagnostics}).
+	 * The current runtime version string, automatically synchronized with
+	 * {@code ${project.version}} at build time.
 	 */
 	@NotNull
-	public static final String VERSION = "4.13.2.25-SNAPSHOT";
+	public static final String VERSION = RuntimeVersion.VERSION;
 
 	private RuntimeMetaData() {
 	}

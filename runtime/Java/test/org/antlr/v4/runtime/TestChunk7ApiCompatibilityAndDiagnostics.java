@@ -184,7 +184,7 @@ public class TestChunk7ApiCompatibilityAndDiagnostics {
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2.24"));
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2.24-SNAPSHOT"));
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2"));
-		// The compile-time VERSION literal must track ${project.version} (filtered into the resource)
+		// The build-generated compile-time VERSION constant must track ${project.version} (filtered into the resource)
 		java.util.Properties props = new java.util.Properties();
 		try (java.io.InputStream in = RuntimeMetaData.class.getResourceAsStream("/META-INF/antlr4-runtime.properties")) {
 			assertNotNull(in);

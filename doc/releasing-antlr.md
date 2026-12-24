@@ -37,7 +37,7 @@ Confirm:
 
 ## 2. Bump Version, Prepare Release Notes, and Commit
 
-This repository stores the project version in its **8 Maven `pom.xml` files** and in `RuntimeMetaData.FALLBACK_VERSION`. `Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin` (a class loaded outside a JAR reports `4.x`):
+This repository stores the project version solely in its **8 Maven `pom.xml` files** (`RuntimeMetaData.VERSION` is automatically generated as a JLS §4.12.4 compile-time constant from `${project.version}` via `templating-maven-plugin`, and `Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin`, falling back to `RuntimeMetaData.getRuntimeVersion()` when loaded outside a JAR):
 
 1. `pom.xml` (`<version>`)
 2. `runtime/JavaAnnotations/pom.xml` (`<parent><version>`)
@@ -48,7 +48,7 @@ This repository stores the project version in its **8 Maven `pom.xml` files** an
 7. `runtime-testsuite/pom.xml` (`<parent><version>`)
 8. `perf-testsuite/pom.xml` (`<parent><version>`)
 
-Update `<version>` in the root `pom.xml` and `<parent><version>` in all 7 submodules, update `RuntimeMetaData.FALLBACK_VERSION` in `runtime/Java/src/org/antlr/v4/runtime/RuntimeMetaData.java` to the same version (a `runtime/Java` unit test fails if it diverges from `${project.version}`), add `doc/release-notes/<version>.md`, and synchronize version references in `README.md` and `doc/`. Leave `<antlr4.bootstrap.version>` in `runtime/Java/pom.xml` pinned to an already-published `me.sunlan:antlr4-maven-plugin` release strictly prior to `${project.version}` (matching `${project.version}` would create a Maven reactor cycle `antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime`; only bump it to a previously published release once that release is live on Maven Central *and* `${project.version}` has moved to a newer version, e.g. during the next release's version bump).
+Update `<version>` in the root `pom.xml` and `<parent><version>` in all 7 submodules (no Java source files need manual version edits; `runtime/Java` generates `RuntimeVersion.java` from `${project.version}` during `generate-sources`, and unit tests verify `RuntimeMetaData.VERSION` carries the matching `ConstantValue` attribute with no `<clinit>`), add `doc/release-notes/<version>.md`, and synchronize version references in `README.md` and `doc/`. Leave `<antlr4.bootstrap.version>` in `runtime/Java/pom.xml` pinned to an already-published `me.sunlan:antlr4-maven-plugin` release strictly prior to `${project.version}` (matching `${project.version}` would create a Maven reactor cycle `antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime`; only bump it to a previously published release once that release is live on Maven Central *and* `${project.version}` has moved to a newer version, e.g. during the next release's version bump).
 
 **Mandatory bootstrap install:** Install the bumped version locally *before* running `release.sh` / `release.bat`, because `tool`'s `antlr4-testgen-maven-plugin` (`Antlr4TestGeneratorMojo`) runs during `generate-test-sources` even when `-Dmaven.test.skip=true` is passed and `perf-testsuite` invokes `me.sunlan:antlr4-maven-plugin:${project.version}`—so Maven must resolve both internal plugins for the new version from `~/.m2/repository`. Once verified, commit the release preparation on `opt` before deploying:
 

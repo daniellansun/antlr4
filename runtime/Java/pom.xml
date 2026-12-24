@@ -215,6 +215,29 @@
             </plugin>
 
             <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>templating-maven-plugin</artifactId>
+                <version>3.2.1</version>
+                <configuration>
+                    <sourceDirectory>${project.basedir}/src-templates</sourceDirectory>
+                    <outputDirectory>${project.build.directory}/generated-sources/java-templates</outputDirectory>
+                    <useDefaultDelimiters>false</useDefaultDelimiters>
+                    <delimiters>
+                        <delimiter>${*}</delimiter>
+                    </delimiters>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>filter-runtime-version</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>filter-sources</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
                 <groupId>me.sunlan</groupId>
                 <artifactId>antlr4-maven-plugin</artifactId>
                 <version>${antlr4.bootstrap.version}</version>
