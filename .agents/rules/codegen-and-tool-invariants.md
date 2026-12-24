@@ -3,8 +3,11 @@ trigger: glob
 description: ANTLR 4 Tool startup, Java codegen opt-in gating, ST4 template soundness, Unicode packaging, and Maven plugin concurrency invariants.
 globs:
   - "tool/src/**/*"
+  - "tool/test/**/*"
   - "tool/resources/**/*"
   - "antlr4-maven-plugin/src/**/*"
+  - "antlr4-maven-plugin/pom.xml"
+  - "antlr4-testgen-maven-plugin/pom.xml"
 ---
 
 # Tool, Codegen & Maven Plugin Invariants
@@ -19,6 +22,7 @@ globs:
 - In recursion-depth guards (`supportsRecursionDepthGuard`), wrap user `<finallyAction>` inside a nested `try/finally` so a throwing `<finallyAction>` cannot skip `_recursionDepth--`, and reset `_recursionDepth = 0` in `Parser.reset()`.
 - Keep generated parser rule methods safely below HotSpot's `8,000 B` `DontCompileHugeMethods` cliff; run post-optimizer bytecode size linting (`RuleBytecodeEstimator`) after `JavaOutputModelOptimizer` (and after any huge-rule outlining pass).
 - Do not implement automatic indirect left-recursion elimination in the parser generator (breaks operator precedence/associativity, parse-tree parent/listener invariants, and active Java codegen passes).
+- **Opt-in `-split-parser` invariants:** Keep `-split-parser` (`Antlr4Mojo.splitParser`, `defaultValue = "false"`) strictly opt-in and single-pass (`1×` output model build), route `getSerializedATN()` through `<P>DFA.getSerializedATN()` for `0 B` ATN constant-pool leakage into `<P>.class`, keep zero `<clinit>` on `<P>Contexts`, and wire `splitParser` into `Antlr4Mojo.computeConfigFingerprint()` so toggling invalidates incremental builds; remember generated `*Context` classes reside on `<P>Contexts` rather than `<P>`.
 
 ## Cold JDK 8 Tool Startup & Cleanliness
 - Avoid introducing `invokedynamic` lambdas (`LambdaMetafactory`) in non-GUI `tool` code paths and `ATNSerializer` to prevent cold JDK 8 startup regressions.
@@ -28,6 +32,9 @@ globs:
 
 ## Unicode, Grammar Options & Maven Plugin
 - Keep `icu4j` strictly `<scope>provided</scope>` (build-time table generation only); never leak `icu4j` into runtime or `:complete` classpaths, and explicitly diff Unicode property-set changes when upgrading ICU versions.
+- **Binary `UnicodeData` & zero-load `CaseInsensitiveRangeFolder`:** Keep `UnicodeData` backed by compact binary `unicodedata.bin` + `FrontCodedAsciiTable` + lazy bounded `ConcurrentHashMap<String, IntervalSet>` (`MAX_LOOKUP_CACHE_SIZE = 2048`) rather than generated `.st` Java source; in `CaseInsensitiveRangeFolder`, short-circuit permanently uncased UTF-16 surrogates and BMP PUA (`0xD800..0xF8FF`) before touching `RunTables.INSTANCE` so grammars without `caseInsensitive` load `0` Unicode-table classes (`-verbose:class` verified).
 - Reject `options { caseInsensitive = true; }` on pure `parser grammar` definitions.
 - Keep `antlr4-maven-plugin` safe for `threadSafe = true` parallel builds (`mvn -T 1C`): isolate `DOTGenerator.stlib` per thread without breaking public ABI, copy mutable `excludes` sets, and avoid MD5 or `ObjectInputStream` for incremental build caches (use SHA-256 + plain text/JSON state).
+- **Maven plugin POM, JSR-330 & warning hygiene (`antlr4-maven-plugin`, `antlr4-testgen-maven-plugin`):** Declare Maven core/API (`maven-plugin-api`, `maven-core`) and `javax.inject` strictly `<scope>provided</scope>` (never legacy Maven 2.2.1 `maven-project` in `compile` scope), inject `BuildContext` with JSR-330 `@Inject` instead of Plexus `@Component`, and rely on `maven-plugin-plugin`'s `default-descriptor` execution without adding a duplicate `mojo-descriptor` execution. Log concise single-line warnings (`"..." + ex`) on corrupt incremental status files in `GrammarDependencies` and capture expected warning logs in plugin tests.
 - In concurrent `antlr4-maven-plugin` tests, never call takari `TestResources.getBasedir(name)` once per thread: it returns the same directory within a test method, so threads race on the same output files (a reader may hash a file mid-rewrite and get the empty-file SHA-256 `e3b0c442…`). Copy the template into a distinct directory per thread, and require repeated passes on 2 CPUs (`taskset -c 0-1`, `>= 20` runs) before landing any concurrency test.
+- **Cross-JDK in-process strict `javac` & grammar test rules (`tool/test`):** Pass `-proc:none` alongside `-Xlint:all -Xlint:-serial -Xlint:-options -Werror` in `ToolProvider.getSystemJavaCompiler()` test harnesses (`EndToEndHarnessSupport`); without `-proc:none`, OpenJDK 17 runs classpath `RELEASE_8` annotation processors (`RuleDependencyProcessor`, `NullUsageProcessor`) and fails `-Werror`. Remember ANTLR 4 restricts `channels {}` and `mode` declarations strictly to `lexer grammar` (not combined grammars).

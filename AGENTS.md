@@ -10,12 +10,12 @@
 
 ## Versioning & Release Hygiene
 - Before adding `@since` tags, version constants, or version labels in reports, compare the root `pom.xml` `<version>` with `git describe --tags --abbrev=0`; if the POM still equals the latest release tag, the branch is the next development line (`4.13.2.N+1-SNAPSHOT`), so bump the root and all 7 submodule POMs (or ask) before building.
-- Tag new `public`/`protected` APIs `@since <next release>` (e.g., `@since 4.13.2.24`, never `-SNAPSHOT`), keep `RuntimeMetaData.FALLBACK_VERSION` equal to `${project.version}` (unit-test enforced), and label perf-report candidates as the SNAPSHOT measured against the released baseline tag.
+- Tag new `public`/`protected` APIs `@since <next release>` (e.g., `@since 4.13.2.25`, never `-SNAPSHOT`), keep compile-time constant `RuntimeMetaData.VERSION` equal to `${project.version}` (unit-test enforced), never describe `-complete.jar` as a Maven Central release artifact (Central publishes modular JARs only), and label perf-report candidates as the SNAPSHOT measured against the released baseline tag.
 - Never `mvn install` while the POMs carry an already-published version: it overwrites the released artifacts in `~/.m2/repository/me/sunlan/*/<version>` that downstream builds consume via `mavenLocal()` (e.g., `groovy-parser`). If it happens, delete those directories, re-resolve from Maven Central (`mvn dependency:get`), and verify each JAR against Central's `.sha1`.
 
 ## Licensing, Dependencies & Clean-Room Hygiene
 - Never add or shade external runtime dependencies (e.g., `fastutil`, `fastutil-core`) into `runtime/Java`; keep build-time `icu4j` strictly `<scope>provided</scope>`.
-- Never copy code, comments, template text, or external source line references from GPLv2+, Apache-2.0, CERN, or MIT third-party repositories (e.g., Coco/R-Java, `fastutil`, CongoCC) into production code or implementation specifications; implement strictly clean-room under BSD-3-Clause.
+- Never copy code, comments, template text, or external source line references from GPLv2+, Apache-2.0, CERN, MIT, or proprietary / field-of-use-restricted third-party sources (e.g., Coco/R-Java, `fastutil`, CongoCC, book companion archives) into production code, test suites, or implementation specifications; implement strictly clean-room under BSD-3-Clause.
 
 ## Compatibility, Performance & Verification
 - Preserve a strict `public`/`protected` API/ABI superset of both `me.sunlan/antlr4` and `com.tunnelvisionlabs:antlr4:4.9.0`, with JPMS `Automatic-Module-Name` parity across published JARs and zero HPPC/shaded or internal-array leakage on `public`/`protected` signatures.

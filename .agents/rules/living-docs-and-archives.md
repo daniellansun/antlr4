@@ -17,6 +17,7 @@ globs:
 
 ## Units, Metrics & Version Provenance
 - Always compute IEC binary artifact sizes strictly with base `1024` (`KiB = bytes / 1024`, `MiB = bytes / 1048576`) from built JAR raw byte counts—never divide raw bytes by `1000` / `10^6` and stamp `KiB`/`MiB`. Prefer citing both IEC binary and raw bytes on headline artifact sizes.
+- Never describe `-complete.jar` (`antlr4-<version>-complete.jar`) as a Maven Central release artifact in release notes or Maven Central publishing/consumption docs—Maven Central publishes modular artifacts (`antlr4-runtime`, `antlr4`, `antlr4-maven-plugin`, etc.) only; label `-complete.jar` explicitly as a local/CLI shaded artifact.
 - Separate ABI baseline denominators strictly (e.g., `com.tunnelvisionlabs:4.9.0` public top-level type superset vs. prior `me.sunlan` tag public/protected member parity), and separate fork-specific `@since` convenience helpers from upstream `org.antlr:4.13.2` compatibility-bridge lists.
 - Narrow `(@since <version>)` labels on multi-feature table rows and sentences so capabilities shipped in earlier releases are never mis-tagged as new; append `etc.` (and link to `doc/optimized-fork.md#api-compatibility-and-subclass-contracts`) on abbreviated API bridge summaries.
 - Distinguish `.class` size accounting explicitly (`All .class` vs. `Parser+Lexer (+Inner)` vs. top-level `Parser+Lexer`), verify suite geomean ranges across *all* primary suites (including `+AlwaysPreTouch`), and label suite geomeans distinctly from individual scenario ranges.
