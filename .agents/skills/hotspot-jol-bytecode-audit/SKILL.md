@@ -28,7 +28,7 @@ Use this workflow to gather empirical bytecode and object-layout proof before cl
    - **Non-COOPS** (`-XX:-UseCompressedOops` across JDK 8/17/25), and **OpenJDK 25 Compact Object Headers** (`-XX:+UseCompactObjectHeaders`) as the 7th layout mode.
 3. Check exact field offsets, internal/external padding bytes, and superclass-vs.-subclass packing:
    - Confirm zero unintentional instance-size increases on high-cardinality classes (`DFAState`, `IntervalSet`, `ParserRuleContext`, `CommonToken`, `ATNConfig`, `PredictionContext`).
-   - For padded concurrent structures (e.g., sharded interners), verify `0/8` 64-byte cache-line overlap across all 8-byte base alignments (`base % 64 ∈ {0, 8, ..., 56}`) against the following heap object under BOTH COOPS and non-COOPS.
+   - For padded concurrent structures (e.g., `FlatLexerState`, `ConcurrentContextInterner$Shard`), verify `0/16` 128-byte cache-line overlap across all 8-byte base alignments (`base % 128 ∈ {0, 8, ..., 120}`) against adjacent heap objects and confirm JDK 15+ `FieldLayoutBuilder` does not backfill narrow subclass fields into leading header gaps across COOPS, non-COOPS, and JDK 25 COH.
 
 ## Step 4: Verify Public/Protected ABI & Packaging Boundaries
 1. Compare `javap -protected -constants` output against the baseline build/JAR to ensure zero broken or narrowed `public`/`protected` signatures and zero leaked shaded/internal types. Exclude `org/antlr/v4/runtime/shaded/**` and anonymous `*\$\d+.class` entries, and reset the active class context on `Compiled from` and non-public class headers so package-private inner classes do not misattribute members to the preceding public class.
@@ -36,5 +36,5 @@ Use this workflow to gather empirical bytecode and object-layout proof before cl
 
 ## Success Criteria
 - Exact `Code` byte lengths and multi-mode JOL layouts (COOPS + non-COOPS) are recorded and match budget targets.
-- Zero unintentional `> 35 B` hot-leaf regressions, zero unbudgeted object-size growth, and zero `> 0/8` cache-line overlap on padded concurrent structs.
+- Zero unintentional `> 35 B` hot-leaf regressions, zero unbudgeted object-size growth, and zero `> 0/16` 128-byte cache-line overlap or JDK 15+ backfill leakage on padded concurrent structs.
 - Zero production `pom.xml` dependency additions and zero tracked scratch files left in the working tree.
