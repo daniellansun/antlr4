@@ -85,11 +85,18 @@ public class BuildDependencyGenerator {
 
         List<File> files = new ArrayList<File>();
 
-        // add generated recognizer; e.g., TParser.java
-        if (generator.getTarget().needsHeader()) {
-          files.add(getOutputFile(generator.getRecognizerFileName(true)));
+        // add generated recognizer; e.g., TParser.java (or split parser files)
+        if (org.antlr.v4.codegen.SplitParserCodeGenSupport.isSplitParser(target, g)) {
+            files.add(getOutputFile(generator.getRecognizerFileName(org.antlr.v4.codegen.SourceType.SOURCE_LEAN)));
+            files.add(getOutputFile(generator.getRecognizerFileName(org.antlr.v4.codegen.SourceType.SOURCE_CONTEXTS)));
+            files.add(getOutputFile(generator.getRecognizerFileName(org.antlr.v4.codegen.SourceType.SOURCE_DFA)));
         }
-        files.add(getOutputFile(generator.getRecognizerFileName(false)));
+        else {
+            if (target.needsHeader()) {
+                files.add(getOutputFile(generator.getRecognizerFileName(true)));
+            }
+            files.add(getOutputFile(generator.getRecognizerFileName(false)));
+        }
         // add output vocab file; e.g., T.tokens. This is always generated to
         // the base output directory, which will be just . if there is no -o option
         //

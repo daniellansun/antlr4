@@ -2625,7 +2625,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					continue;
 				}
 
-				SemanticContext updatedContext = config.getSemanticContext().evalPrecedence(parser, globalContext);
+				SemanticContext updatedContext = ParserPredicateSupport.evalPrecedence(config.getSemanticContext(), parser, globalContext);
 				if (updatedContext == null) {
 					// the configuration was eliminated
 					continue;

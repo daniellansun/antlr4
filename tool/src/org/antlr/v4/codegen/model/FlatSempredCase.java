@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
+import org.antlr.v4.codegen.SplitParserCodeGenSupport;
 
 /**
  * Single case entry for flat dense {@code switch (predIndex)} dispatch in
@@ -15,6 +16,13 @@ import org.antlr.v4.codegen.OutputModelFactory;
 public class FlatSempredCase extends OutputModelObject {
 	public final int index;
 	public final String ctxType;
+	/**
+	 * Context type name qualified with {@code <Parser>Contexts.} when
+	 * {@code -split-parser} is enabled and {@link #needsTypedCtx} is {@code true}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final String qualifiedCtxType;
 	public final boolean needsTypedCtx;
 	public final boolean outlined;
 	@ModelElement public final Action action;
@@ -23,6 +31,9 @@ public class FlatSempredCase extends OutputModelObject {
 		super(factory);
 		this.index = index;
 		this.ctxType = ctxType;
+		this.qualifiedCtxType = needsTypedCtx
+			? SplitParserCodeGenSupport.qualifyContextType(factory, ctxType)
+			: ctxType;
 		this.needsTypedCtx = needsTypedCtx;
 		this.outlined = outlined;
 		this.action = action;

@@ -22,11 +22,22 @@ public abstract class OutputFile extends OutputModelObject {
     public final String TokenLabelType;
     public final String InputSymbolType;
 
+	static final Predicate<ActionAST> UNSCOPED_ACTION_FILTER = new Predicate<ActionAST>() {
+		@Override
+		public boolean test(ActionAST ast) {
+			return ast != null && ast.getScope() == null;
+		}
+	};
+
+	static String normalizeGrammarFileName(String fileName) {
+		return fileName != null ? fileName.replace('\\', '/') : null;
+	}
+
     public OutputFile(OutputModelFactory factory, String fileName) {
         super(factory);
         this.fileName = fileName;
         Grammar g = factory.getGrammar();
-		grammarFileName = g.fileName;
+		grammarFileName = normalizeGrammarFileName(g.fileName);
 		ANTLRVersion = Tool.VERSION;
         TokenLabelType = g.getOptionString("TokenLabelType");
         InputSymbolType = TokenLabelType;

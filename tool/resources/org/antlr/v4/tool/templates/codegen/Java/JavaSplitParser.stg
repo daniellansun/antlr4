@@ -1,0 +1,85 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+ParserFileDFA(file, parser, namedActions) ::= <<
+<fileHeader(file.grammarFileName, file.ANTLRVersion)>
+<if(file.genPackage)>
+package <file.genPackage>;
+<endif>
+<namedActions.header>
+import org.antlr.v4.runtime.atn.*;
+import org.antlr.v4.runtime.misc.*;
+
+<parser>
+>>
+
+ParserDFA(parser, atn) ::= <<
+<parser.accessLevel>final class <parser.name>DFA {
+	private <parser.name>DFA() { }
+
+	<atn>
+
+	static String getSerializedATN() { return _serializedATN; }
+}
+>>
+
+ParserFileContexts(file, parser, namedActions, contextSuperClass) ::= <<
+<fileHeader(file.grammarFileName, file.ANTLRVersion)>
+<if(file.genPackage)>
+package <file.genPackage>;
+<endif>
+<namedActions.header>
+import org.antlr.v4.runtime.*;
+import org.antlr.v4.runtime.misc.*;
+import org.antlr.v4.runtime.tree.*;
+import java.util.List;
+import java.util.ArrayList;
+
+<parser>
+>>
+
+ParserContexts(parser, funcs) ::= <<
+@SuppressWarnings("this-escape")
+<parser.accessLevel>final class <parser.name>Contexts {
+	private <parser.name>Contexts() { }
+	<funcs; separator="\n">
+}
+>>
+
+RuleFunctionContexts(currentRule, ruleCtx, altLabelCtxs) ::= <<
+<if(ruleCtx)><ruleCtx>
+<endif><if(altLabelCtxs)><altLabelCtxs:{l | <altLabelCtxs.(l)>}; separator="\n">
+<endif>
+>>
+
+LeftRecursiveRuleFunctionContexts ::= RuleFunctionContexts
+
+LeftFactoredRuleFunctionContexts(currentRule) ::= ""
+
+LeftUnfactoredRuleFunctionContexts(currentRule) ::= ""
+
+ParserFileLean(file, parser, namedActions, contextSuperClass) ::= <<
+<ParserFile(file, parser, namedActions, contextSuperClass)>
+>>
+
+ParserLean(parser, funcs, sempredFuncs, flatSempreds, flatSempredHelpers, superClass) ::= <<
+<Parser_(ctor="parser_ctor_lean", atn="", ...)>
+>>
+
+parser_ctor_lean(p) ::= <<
+public <p.name>(TokenStream input) {
+	super(input);
+	_interp = new ParserATNSimulator(this, <p.name>DFA._ATN);
+}
+>>
+
+RuleFunctionLean(currentRule,args,code,locals,namedActions,finallyAction,postamble,exceptions) ::= <<
+<RuleFunction(ruleCtx=[], altLabelCtxs=[], ...)>
+>>
+
+LeftRecursiveRuleFunctionLean(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::= <<
+<LeftRecursiveRuleFunction(ruleCtx=[], altLabelCtxs=[], ...)>
+>>

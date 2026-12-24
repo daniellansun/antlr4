@@ -93,6 +93,7 @@ public class TestSetInline extends SrcOp {
 				bitsetList.add(current);
 			}
 
+			current.calculated |= 1L << (ttype - current.shift);
 			current.ttypes.add(factory.getTarget().getTokenTypeAsTargetLabel(factory.getGrammar(), ttype));
 		}
 
@@ -101,6 +102,24 @@ public class TestSetInline extends SrcOp {
 
 	public static final class Bitset {
 		public int shift;
+		/**
+		 * Precomputed 64-bit mask of {@code 1L << (ttype - shift)} for all
+		 * token types in this bitset word.
+		 *
+		 * @since 4.13.2.25
+		 */
+		public long calculated;
 		public final List<String> ttypes = new ArrayList<String>();
+
+		/**
+		 * Returns {@link #calculated} formatted as a locale-independent Java
+		 * hexadecimal {@code long} literal (e.g., {@code "0x8000000000000003L"}).
+		 *
+		 * @return Java hexadecimal {@code long} literal representing {@link #calculated}
+		 * @since 4.13.2.25
+		 */
+		public String getHexMask() {
+			return "0x" + Long.toHexString(calculated) + "L";
+		}
 	}
 }

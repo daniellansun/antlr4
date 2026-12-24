@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
+import org.antlr.v4.codegen.SplitParserCodeGenSupport;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,10 +15,48 @@ import java.util.List;
 public class Parser extends Recognizer {
 	public ParserFile file;
 
+	/**
+	 * Whether {@code -split-parser} emission is active for this parser.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final boolean splitParser;
+
+	/**
+	 * Qualifier prefix for rule context types ({@code "<Parser>Contexts."} when
+	 * split, or {@code ""} for monolithic parsers).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final String ctxPrefix;
+
+	/**
+	 * Qualifier prefix for {@code RULE_*} constants referenced from context
+	 * classes ({@code "<Parser>."} when split, or {@code ""} when nested).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final String ruleIndexPrefix;
+
 	@ModelElement public List<RuleFunction> funcs = new ArrayList<RuleFunction>();
 
 	public Parser(OutputModelFactory factory, ParserFile file) {
-		super(factory);
+		this(factory, file, true);
+	}
+
+	/**
+	 * Constructs a parser output model, optionally omitting ATN serialization.
+	 *
+	 * @param factory output-model factory
+	 * @param file enclosing parser file model
+	 * @param includeATN {@code true} to serialize the ATN
+	 * @since 4.13.2.25
+	 */
+	public Parser(OutputModelFactory factory, ParserFile file, boolean includeATN) {
+		super(factory, includeATN);
 		this.file = file; // who contains us?
+		this.splitParser = SplitParserCodeGenSupport.isSplitParser(factory);
+		this.ctxPrefix = SplitParserCodeGenSupport.getContextPrefix(factory);
+		this.ruleIndexPrefix = SplitParserCodeGenSupport.getRuleIndexPrefix(factory);
 	}
 }

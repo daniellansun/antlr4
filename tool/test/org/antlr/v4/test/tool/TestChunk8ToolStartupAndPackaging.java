@@ -631,15 +631,16 @@ public class TestChunk8ToolStartupAndPackaging extends BaseTest {
 		LexerATNFactory direct = new LexerATNFactory(lg);
 		direct.createATN();
 
-		// Direct LexerATNFactory skips dead Tuple3 allocations.
+		// Direct LexerATNFactory skips dead optional-block Tuple3 allocations,
+		// while tracking closure blocks for EPSILON_CLOSURE (error 153, U5).
 		java.lang.reflect.Field optField = ParserATNFactory.class.getDeclaredField("preventEpsilonOptionalBlocks");
 		java.lang.reflect.Field clsField = ParserATNFactory.class.getDeclaredField("preventEpsilonClosureBlocks");
 		optField.setAccessible(true);
 		clsField.setAccessible(true);
 		assertTrue(((List<?>) optField.get(direct)).isEmpty());
-		assertTrue(((List<?>) clsField.get(direct)).isEmpty());
+		assertFalse(((List<?>) clsField.get(direct)).isEmpty());
 
-		// External subclass retains tracking for ABI parity.
+		// External subclass retains optional-block tracking for ABI parity.
 		LexerATNFactory subclass = new LexerATNFactory(lg) { };
 		subclass.createATN();
 		assertFalse(((List<?>) optField.get(subclass)).isEmpty());
@@ -767,25 +768,33 @@ public class TestChunk8ToolStartupAndPackaging extends BaseTest {
 				CodeGenerator overrideGen = new CodeGenerator(tool, g, "Java");
 				assertEquals(CustomSpiTarget.class, overrideGen.getTarget().getClass());
 
-				// Provider throwing RuntimeException reports CANNOT_CREATE_TARGET_GENERATOR cleanly.
+				// Provider throwing RuntimeException reports CANNOT_CREATE_TARGET_GENERATOR cleanly (once per Tool via ERROR_ONE_OFF).
 				CodeGenerator throwingGen = new CodeGenerator(tool, g, "ThrowingLang");
 				assertEquals(null, throwingGen.getTarget());
 				assertFalse(eq.errors.isEmpty());
 				assertEquals(ErrorType.CANNOT_CREATE_TARGET_GENERATOR,
 					eq.errors.get(eq.errors.size() - 1).getErrorType());
+				int countAfterFirst = eq.errors.size();
+				// Second bad target on the same Tool is suppressed by ERROR_ONE_OFF.
+				assertEquals(null, new CodeGenerator(tool, g, "NoSuchTargetDuplicate").getTarget());
+				assertEquals(countAfterFirst, eq.errors.size());
 
-				// Provider returning null falls back to reflective lookup and reports error for unknown target.
-				int beforeNull = eq.errors.size();
-				assertEquals(null, new CodeGenerator(tool, g, "NullTargetLang").getTarget());
-				assertEquals(beforeNull + 1, eq.errors.size());
+				// Provider returning null falls back to reflective lookup and reports error on a fresh Tool.
+				Tool nullTool = new Tool();
+				ErrorQueue nullEq = new ErrorQueue(nullTool);
+				nullTool.addListener(nullEq);
+				assertEquals(null, new CodeGenerator(nullTool, g, "NullTargetLang").getTarget());
+				assertEquals(1, nullEq.errors.size());
+				assertEquals(ErrorType.CANNOT_CREATE_TARGET_GENERATOR, nullEq.errors.get(0).getErrorType());
 
 				// Unknown target falls back to reflective Class.forName and reports CANNOT_CREATE_TARGET_GENERATOR.
-				int beforeErrs = eq.errors.size();
-				CodeGenerator unknownGen = new CodeGenerator(tool, g, "NoSuchTargetXYZ");
+				Tool unknownTool = new Tool();
+				ErrorQueue unknownEq = new ErrorQueue(unknownTool);
+				unknownTool.addListener(unknownEq);
+				CodeGenerator unknownGen = new CodeGenerator(unknownTool, g, "NoSuchTargetXYZ");
 				assertEquals(null, unknownGen.getTarget());
-				assertEquals(beforeErrs + 1, eq.errors.size());
-				assertEquals(ErrorType.CANNOT_CREATE_TARGET_GENERATOR,
-					eq.errors.get(eq.errors.size() - 1).getErrorType());
+				assertEquals(1, unknownEq.errors.size());
+				assertEquals(ErrorType.CANNOT_CREATE_TARGET_GENERATOR, unknownEq.errors.get(0).getErrorType());
 			}
 
 			// Isolated parent-less classloader (no TargetProvider services) still uses Java fast path.

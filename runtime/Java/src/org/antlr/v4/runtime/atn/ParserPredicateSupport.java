@@ -8,6 +8,8 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -25,6 +27,12 @@ import java.util.List;
 final class ParserPredicateSupport {
 
 	private ParserPredicateSupport() {
+	}
+
+	static SemanticContext evalPrecedence(@NotNull SemanticContext sc,
+										  @Nullable Recognizer<?, ?> parser,
+										  @Nullable RuleContext outerContext) {
+		return sc == SemanticContext.NONE ? SemanticContext.NONE : sc.evalPrecedence(parser, outerContext);
 	}
 
 	/**
@@ -162,6 +170,9 @@ final class ParserPredicateSupport {
 								@Nullable ParserRuleContext outerContext,
 								@Nullable ParserATNSimulator.PurePredicateMemo memo)
 	{
+		if (sc == SemanticContext.NONE) {
+			return true;
+		}
 		if (memo == null || parser == null) {
 			return sc.eval(parser, outerContext);
 		}

@@ -239,6 +239,10 @@ public class CodeGenerator {
 		return controller;
 	}
 
+	OutputModelController createControllerForSplit() {
+		return createController();
+	}
+
 	private ST walk(OutputModelObject outputModel, boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -254,6 +258,29 @@ public class CodeGenerator {
 
 	public ST generateParser() { return generateParser(false); }
 	public ST generateParser(boolean header) { return walk(createController().buildParserOutputModel(header), header); }
+
+	/**
+	 * Generates the parser template for the requested {@link SourceType}.
+	 *
+	 * @param sourceType monolithic, header, or split-parser flavor
+	 * @return populated StringTemplate instance
+	 * @since 4.13.2.25
+	 */
+	public ST generateParser(SourceType sourceType) {
+		if (sourceType == SourceType.HEADER) {
+			return generateParser(true);
+		}
+		if (sourceType == null || sourceType == SourceType.SOURCE) {
+			return generateParser(false);
+		}
+		Target activeTarget = getTarget();
+		if (activeTarget == null || !activeTarget.supportsSplitParser()) {
+			throw new UnsupportedOperationException(
+				"Target " + (activeTarget != null ? activeTarget.getLanguage() : "<none>") + " does not support -split-parser.");
+		}
+		OutputModelObject model = createController().buildParserOutputModel(sourceType);
+		return SplitParserCodeGenSupport.walk(this, model, sourceType);
+	}
 
 	public ST generateListener() { return generateListener(false); }
 	public ST generateListener(boolean header) { return walk(createController().buildListenerOutputModel(header), header); }
@@ -300,12 +327,23 @@ public class CodeGenerator {
 	}
 
 	public void writeRecognizer(ST outputFileST, boolean header) {
+		writeRecognizer(outputFileST, header ? SourceType.HEADER : SourceType.SOURCE);
+	}
+
+	/**
+	 * Writes a generated recognizer template for {@code sourceType} to disk.
+	 *
+	 * @param outputFileST rendered template
+	 * @param sourceType monolithic, header, or split-parser flavor
+	 * @since 4.13.2.25
+	 */
+	public void writeRecognizer(ST outputFileST, SourceType sourceType) {
 		Target target = getTarget();
 		if (target == null) {
 			throw new UnsupportedOperationException("Cannot generate code without a target.");
 		}
 
-		target.genFile(g, outputFileST, getRecognizerFileName(header));
+		target.genFile(g, outputFileST, getRecognizerFileName(sourceType));
 	}
 
 	public void writeListener(ST outputFileST, boolean header) {
@@ -414,12 +452,23 @@ public class CodeGenerator {
 	public String getBaseVisitorFileName() { return getBaseVisitorFileName(false); }
 
 	public String getRecognizerFileName(boolean header) {
+		return getRecognizerFileName(header ? SourceType.HEADER : SourceType.SOURCE);
+	}
+
+	/**
+	 * Returns the output filename for the given recognizer {@link SourceType}.
+	 *
+	 * @param sourceType monolithic, header, or split-parser flavor
+	 * @return generated file name
+	 * @since 4.13.2.25
+	 */
+	public String getRecognizerFileName(SourceType sourceType) {
 		Target target = getTarget();
 		if (target == null) {
 			throw new UnsupportedOperationException("Cannot generate code without a target.");
 		}
 
-		return target.getRecognizerFileName(header);
+		return SplitParserCodeGenSupport.getFileName(target, g, sourceType);
 	}
 
 	public String getListenerFileName(boolean header) {

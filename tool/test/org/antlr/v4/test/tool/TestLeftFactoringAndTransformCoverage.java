@@ -22,7 +22,6 @@ import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.parse.GrammarToken;
 import org.antlr.v4.parse.ScopeParser;
-import org.antlr.v4.parse.v3TreeGrammarException;
 import org.antlr.v4.parse.v4ParserException;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;

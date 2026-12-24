@@ -387,6 +387,49 @@ public class IntegerList {
 		return (int) newLength;
 	}
 
+	private static final char[] EMPTY_CHAR_ARRAY = new char[0];
+
+	/**
+	 * Converts this list of Unicode code points into a UTF-16 encoded
+	 * {@code char[]}. Code points in the BMP occupy one {@code char};
+	 * supplementary code points are encoded as surrogate pairs.
+	 *
+	 * @return UTF-16 {@code char[]} representing this list
+	 * @throws IllegalArgumentException if any element is not a valid Unicode code point
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public final char[] toCharArray() {
+		final int n = _size;
+		if (n == 0) {
+			return EMPTY_CHAR_ARRAY;
+		}
+		final int[] data = _data;
+		char[] resultArray = new char[n];
+		int resultIdx = 0;
+		boolean calculatedPreciseResultSize = false;
+		for (int i = 0; i < n; i++) {
+			int codePoint = data[i];
+			if (!calculatedPreciseResultSize && Character.isSupplementaryCodePoint(codePoint)) {
+				resultArray = Arrays.copyOf(resultArray, charArraySize(data, n));
+				calculatedPreciseResultSize = true;
+			}
+			resultIdx += Character.toChars(codePoint, resultArray, resultIdx);
+		}
+		return resultArray;
+	}
+
+	private static int charArraySize(int[] data, int n) {
+		int result = 0;
+		for (int i = 0; i < n; i++) {
+			result += Character.charCount(data[i]);
+			if (result < 0 || result > MAX_ARRAY_SIZE) {
+				throw new OutOfMemoryError();
+			}
+		}
+		return result;
+	}
+
 	/**
 	 * Ensures that the backing array can hold at least {@code minCapacity}
 	 * elements without reallocating. No-op when the current backing array

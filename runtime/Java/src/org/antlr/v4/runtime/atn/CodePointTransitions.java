@@ -33,14 +33,18 @@ public abstract class CodePointTransitions {
 	}
 
 	/**
-	 * If {@code codePointFrom} and {@code codePointTo} are both
-	 * <= U+FFFF, returns a new {@link RangeTransition}.
-	 * Otherwise, returns a new {@link SetTransition}.
+	 * If {@code codePointFrom == codePointTo}, returns the result of
+	 * {@link #createWithCodePoint(ATNState, int)}. Otherwise, if both
+	 * endpoints are {@code <= U+FFFF}, returns a new {@link RangeTransition};
+	 * else returns a new {@link SetTransition}.
 	 */
 	public static Transition createWithCodePointRange(
 			ATNState target,
 			int codePointFrom,
 			int codePointTo) {
+		if (codePointFrom == codePointTo) {
+			return createWithCodePoint(target, codePointFrom);
+		}
 		if (Character.isSupplementaryCodePoint(codePointFrom) ||
 		    Character.isSupplementaryCodePoint(codePointTo)) {
 			return new SetTransition(target, IntervalSet.of(codePointFrom, codePointTo));

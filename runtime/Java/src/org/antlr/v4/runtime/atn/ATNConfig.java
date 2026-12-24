@@ -336,8 +336,12 @@ public class ATNConfig {
 	 */
 	public boolean contains(ATNConfig subconfig) {
 		if (this.getState().stateNumber != subconfig.getState().stateNumber
-			|| this.getAlt() != subconfig.getAlt()
-			|| !this.getSemanticContext().equals(subconfig.getSemanticContext())) {
+			|| this.getAlt() != subconfig.getAlt()) {
+			return false;
+		}
+		SemanticContext s1 = this.getSemanticContext();
+		SemanticContext s2 = subconfig.getSemanticContext();
+		if (s1 != s2 && !SemanticContext.equalsNonIdentical(s1, s2)) {
 			return false;
 		}
 
@@ -426,7 +430,7 @@ public class ATNConfig {
 		}
 		SemanticContext s1 = this.getSemanticContext();
 		SemanticContext s2 = other.getSemanticContext();
-		if (s1 != s2 && !s1.equals(s2)) {
+		if (s1 != s2 && !SemanticContext.equalsNonIdentical(s1, s2)) {
 			return false;
 		}
 		return ObjectEqualityComparator.INSTANCE.equals(this.getLexerActionExecutor(), other.getLexerActionExecutor());

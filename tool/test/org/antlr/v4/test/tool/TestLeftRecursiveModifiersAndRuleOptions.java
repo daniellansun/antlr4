@@ -32,19 +32,24 @@ public class TestLeftRecursiveModifiersAndRuleOptions extends BaseTest {
 	public void walkerSeesModifiersReturnsLocalsAndHandlers() throws Exception {
 		Grammar g = new Grammar("E.g4",
 			"grammar E;\n" +
-			"public e returns [int r] locals [int z]\n" +
+			"e returns [int r] locals [int z]\n" +
 			"  : e '*' e\n" +
 			"  | INT\n" +
 			"  ;\n" +
 			"  catch [RuntimeException ex] {;}\n" +
 			"  finally {;}\n" +
-			"private f : '-' f | INT ;\n" +
-			"protected h : h '+' | INT ;\n" +
+			"f : '-' f | INT ;\n" +
+			"h : h '+' | INT ;\n" +
 			"INT : [0-9]+ ;\n");
+		int[] modifierTypes = { ANTLRParser.PUBLIC, ANTLRParser.PRIVATE, ANTLRParser.PROTECTED };
+		String[] modifierTexts = { "public", "private", "protected" };
+		String[] ruleNames = { "e", "f", "h" };
 		int walked = 0;
-		for (String name : new String[] { "e", "f", "h" }) {
+		for (int i = 0; i < ruleNames.length; i++) {
+			String name = ruleNames[i];
 			GrammarAST rule = findRule(g.ast, name);
 			assertNotNull(name, rule);
+			rule.insertChild(1, new GrammarAST(new org.antlr.runtime.CommonToken(modifierTypes[i], modifierTexts[i])));
 			LeftRecursiveRuleWalker walker = new LeftRecursiveRuleWalker(nodes(rule));
 			try {
 				walker.rec_rule();

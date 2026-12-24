@@ -122,10 +122,6 @@ public class TestToolModuleGeneratedWalkerCoverage extends BaseTest {
 		invokeLexer("mOPTIONS", "options {");
 		invokeLexer("mTOKENS_SPEC", "tokens {");
 		invokeLexer("mCHANNELS", "channels {");
-		invokeLexer("mTREE_GRAMMAR", "tree grammar");
-		invokeLexer("mPROTECTED", "protected");
-		invokeLexer("mPUBLIC", "public");
-		invokeLexer("mPRIVATE", "private");
 		invokeLexer("mFRAGMENT", "fragment");
 		invokeLexer("mLEXER", "lexer");
 		invokeLexer("mPARSER", "parser");

@@ -19,6 +19,7 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Map;
+import java.util.Set;
 
 /** A DFA state represents a set of possible ATN configurations.
  *  As Aho, Sethi, Ullman p. 117 says "The DFA uses its state
@@ -846,6 +847,18 @@ public class DFAState {
 			return null;
 		}
 		return DFAStateEdgeSupport.lookupEdge(edges, symbol);
+	}
+
+	/**
+	 * Gets the set of all alternatives predicted by ATN configurations in this
+	 * DFA state, or {@code null} when {@link #configs} is {@code null} or empty.
+	 *
+	 * @return set of distinct alternative numbers, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public Set<Integer> getAltSet() {
+		return DFAStateEdgeSupport.collectAltSet(configs);
 	}
 
 	public final void setTarget(int symbol, DFAState target) {

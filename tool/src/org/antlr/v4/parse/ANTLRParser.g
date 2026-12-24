@@ -70,6 +70,12 @@ tokens {
     // lexer action stuff
     LEXER_ALT_ACTION;
     LEXER_ACTION_CALL; // ID(foo)
+
+    // Retained as imaginary tokens to preserve walker/parser token ABI
+    PUBLIC;
+    PRIVATE;
+    PROTECTED;
+    TREE_GRAMMAR;
 }
 
 // Include the copyright in this source and also the generated source
@@ -151,7 +157,6 @@ if ( options!=null ) {
 
 grammarType
 @after {
-	if ( $tg!=null ) throw new v3TreeGrammarException(tg);
 	if ( $t!=null ) ((GrammarRootAST)$tree).grammarType = $t.type;
 	else ((GrammarRootAST)$tree).grammarType=COMBINED;
 }
@@ -161,8 +166,6 @@ grammarType
 
 		// A combined lexer and parser specification
 		| 	g=GRAMMAR          -> GRAMMAR<GrammarRootAST>[$g, "COMBINED_GRAMMAR", getTokenStream()]
-		|   tg=TREE_GRAMMAR
-
 		)
     ;
 
@@ -472,11 +475,17 @@ lexerRule
 @init { paraphrases.push("matching a lexer rule"); }
 @after {
 	paraphrases.pop();
+	GrammarAST options = (GrammarAST)$tree.getFirstChildWithType(ANTLRParser.OPTIONS);
+	if ( options!=null ) {
+		Grammar.setNodeOptions($tree, options);
+	}
 }
     : FRAGMENT?
-	  TOKEN_REF COLON lexerRuleBlock SEMI
+	  TOKEN_REF
+	  optionsSpec?
+	  COLON lexerRuleBlock SEMI
       -> ^( RULE<RuleAST> TOKEN_REF
-      		^(RULEMODIFIERS FRAGMENT)? lexerRuleBlock
+      		^(RULEMODIFIERS FRAGMENT)? optionsSpec? lexerRuleBlock
       	  )
 	;
 

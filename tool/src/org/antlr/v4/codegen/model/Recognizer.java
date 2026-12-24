@@ -114,10 +114,23 @@ public abstract class Recognizer extends OutputModelObject {
 	public List<SempredTextEntry> allowListedSempredTexts;
 
 	public Recognizer(OutputModelFactory factory) {
+		this(factory, true);
+	}
+
+	/**
+	 * Constructs a recognizer output model, optionally omitting
+	 * {@link SerializedATN} serialization when only context classes are built.
+	 *
+	 * @param factory output-model factory for the current grammar
+	 * @param includeATN {@code true} to serialize the grammar ATN
+	 * @since 4.13.2.25
+	 */
+	protected Recognizer(OutputModelFactory factory, boolean includeATN) {
 		super(factory);
 
 		Grammar g = factory.getGrammar();
-		grammarFileName = new File(g.fileName).getName();
+		String normalizedFileName = OutputFile.normalizeGrammarFileName(g.fileName);
+		grammarFileName = normalizedFileName != null ? new File(normalizedFileName).getName() : null;
 		grammarName = g.name;
 		name = g.getRecognizerName();
 		accessLevel = factory.getTarget().normalizeAccessLevel(g, g.getOptionString("accessLevel"));
@@ -131,7 +144,7 @@ public abstract class Recognizer extends OutputModelObject {
 
 		ruleNames = g.rules.keySet();
 		rules = g.rules.values();
-		atn = new SerializedATN(factory, g.atn, Arrays.asList(g.getRuleNames()));
+		atn = includeATN ? new SerializedATN(factory, g.atn, Arrays.asList(g.getRuleNames())) : null;
 		if (g.getOptionString("superClass") != null) {
 			superClass = new ActionText(null, g.getOptionString("superClass"));
 		}

@@ -1,0 +1,35 @@
+TestType() ::= "Parser"
+
+Options ::= [
+	"Debug": false
+]
+
+Grammar ::= [
+	"T": {<grammar("T")>}
+]
+
+Input() ::= "X Y"
+
+Rule() ::= "r"
+
+Output() ::= "(r (a X) (b Y) \<EOF>)<\n>"
+
+Errors() ::= ""
+
+grammar(grammarName) ::= <<
+grammar <grammarName>;
+
+r
+@init {<SetPredictionMode("LL")>}
+	: (a b | a) EOF {<ToStringTree("$ctx"):writeln()>}
+	;
+a
+	: X Y?
+	;
+b
+	: Y
+	;
+X  : 'X';
+Y  : 'Y';
+WS : [ \r\n\t]+ -> skip ;
+>>

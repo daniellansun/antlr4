@@ -53,8 +53,8 @@ import org.antlr.v4.runtime.tree.ParseTreeListener;
  */
 <file.accessLevel>interface <file.grammarName>Listener extends ParseTreeListener {
 <if(file.compactListenerAndVisitor)>
-	<file.listenerNames:{lname | void enter<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx);
-void exit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx);}; separator="\n">
+	<file.listenerNames:{lname | void enter<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx);
+void exit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx);}; separator="\n">
 <else>
 	<file.listenerNames:{lname |
 /**
@@ -66,7 +66,7 @@ void exit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">C
 <endif>
  * @param ctx the parse tree
  */
-void enter<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx);
+void enter<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx);
 /**
 <if(file.listenerLabelRuleNames.(lname))>
  * Exit a parse tree produced by the {@code <lname>\}
@@ -76,7 +76,7 @@ void enter<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">
 <endif>
  * @param ctx the parse tree
  */
-void exit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx);}; separator="\n">
+void exit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx);}; separator="\n">
 <endif>
 }
 >>
@@ -105,8 +105,8 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  */
 <file.accessLevel>class <file.grammarName>BaseListener implements <file.grammarName>Listener {
 <if(file.compactListenerAndVisitor)>
-	<file.listenerNames:{lname | @Override public void enter<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx) { \}
-@Override public void exit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx) { \}}; separator="\n">
+	<file.listenerNames:{lname | @Override public void enter<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx) { \}
+@Override public void exit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx) { \}}; separator="\n">
 	@Override public void enterEveryRule(@NotNull ParserRuleContext ctx) { }
 	@Override public void exitEveryRule(@NotNull ParserRuleContext ctx) { }
 	@Override public void visitTerminal(@NotNull TerminalNode node) { }
@@ -118,13 +118,13 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  *
  * \<p>The default implementation does nothing.\</p>
  */
-@Override public void enter<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx) { \}
+@Override public void enter<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx) { \}
 /**
  * {@inheritDoc\}
  *
  * \<p>The default implementation does nothing.\</p>
  */
-@Override public void exit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx) { \}}; separator="\n">
+@Override public void exit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx) { \}}; separator="\n">
 
 	/**
 	 * {@inheritDoc\}
@@ -175,7 +175,7 @@ import org.antlr.v4.runtime.tree.ParseTreeVisitor;
  */
 <file.accessLevel>interface <file.grammarName>Visitor\<Result> extends ParseTreeVisitor\<Result> {
 <if(file.compactListenerAndVisitor)>
-	<file.visitorNames:{lname | Result visit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx);}; separator="\n">
+	<file.visitorNames:{lname | Result visit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx);}; separator="\n">
 <else>
 	<file.visitorNames:{lname |
 /**
@@ -188,7 +188,7 @@ import org.antlr.v4.runtime.tree.ParseTreeVisitor;
  * @param ctx the parse tree
  * @return the visitor result
  */
-Result visit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx);}; separator="\n">
+Result visit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx);}; separator="\n">
 <endif>
 }
 >>
@@ -215,7 +215,7 @@ import org.antlr.v4.runtime.tree.AbstractParseTreeVisitor;
  */
 <file.accessLevel>class <file.grammarName>BaseVisitor\<Result> extends AbstractParseTreeVisitor\<Result> implements <file.grammarName>Visitor\<Result> {
 <if(file.compactListenerAndVisitor)>
-	<file.visitorNames:{lname | @Override public Result visit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx) { return visitChildren(ctx); \}}; separator="\n">
+	<file.visitorNames:{lname | @Override public Result visit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx) { return visitChildren(ctx); \}}; separator="\n">
 <else>
 	<file.visitorNames:{lname |
 /**
@@ -224,7 +224,7 @@ import org.antlr.v4.runtime.tree.AbstractParseTreeVisitor;
  * \<p>The default implementation returns the result of calling
  * {@link #visitChildren\} on {@code ctx\}.\</p>
  */
-@Override public Result visit<lname; format="cap">(@NotNull <file.parserName>.<lname; format="cap">Context ctx) { return visitChildren(ctx); \}}; separator="\n">
+@Override public Result visit<lname; format="cap">(@NotNull <file.contextClassName>.<lname; format="cap">Context ctx) { return visitChildren(ctx); \}}; separator="\n">
 <endif>
 }
 >>
@@ -238,6 +238,7 @@ Parser(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, super
 >>
 
 Parser_(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, ctor, superClass) ::= <<
+@SuppressWarnings("this-escape")
 <parser.accessLevel><if(parser.abstractRecognizer)>abstract <endif>class <parser.name> extends <superClass; null="Parser"> {
 	<if(parser.tokens)>
 	public static final int
@@ -261,7 +262,7 @@ Parser_(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, ctor
 <if(parser.compactMetadataTables)>
 	@Override public String getGrammarFileName() { return "<parser.grammarFileName; format="java-escape">"; }
 	@Override public String[] getRuleNames() { return ruleNames; }
-	@Override public String getSerializedATN() { return _serializedATN; }
+	@Override public String getSerializedATN() { return <if(parser.splitParser)><parser.name>DFA.getSerializedATN()<else>_serializedATN<endif>; }
 <else>
 	@Override
 	public String getGrammarFileName() { return "<parser.grammarFileName; format="java-escape">"; }
@@ -270,7 +271,7 @@ Parser_(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, ctor
 	public String[] getRuleNames() { return ruleNames; }
 
 	@Override
-	public String getSerializedATN() { return _serializedATN; }
+	public String getSerializedATN() { return <if(parser.splitParser)><parser.name>DFA.getSerializedATN()<else>_serializedATN<endif>; }
 <endif>
 
 <if(parser.compactMetadataTables)>
@@ -315,7 +316,7 @@ Parser_(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, ctor
 		switch (ruleIndex) {
 		<parser.sempredFuncs.values:{f|
 case <f.ruleIndex>:
-	return <f.name>_sempred((<f.ctxType>)_localctx, predIndex);}; separator="\n">
+	return <f.name>_sempred((<f.qualifiedCtxType>)_localctx, predIndex);}; separator="\n">
 		}
 		return true;
 	}
@@ -411,7 +412,7 @@ public void action(RuleContext _localctx, int ruleIndex, int actionIndex) {
 	switch (ruleIndex) {
 	<recog.actionFuncs.values:{f|
 case <f.ruleIndex>:
-	<f.name>_action(<if(!recog.modes)>(<f.ctxType>)<endif>_localctx, actionIndex);
+	<f.name>_action(<if(!recog.modes)>(<f.qualifiedCtxType>)<endif>_localctx, actionIndex);
 	break;}; separator="\n">
 	}
 }
@@ -432,7 +433,7 @@ public boolean sempred(RuleContext _localctx, int ruleIndex, int predIndex) {
 	switch (ruleIndex) {
 	<recog.sempredFuncs.values:{f|
 case <f.ruleIndex>:
-	return <f.name>_sempred(<if(!recog.modes)>(<f.ctxType>)<endif>_localctx, predIndex);}; separator="\n">
+	return <f.name>_sempred(<if(!recog.modes)>(<f.qualifiedCtxType>)<endif>_localctx, predIndex);}; separator="\n">
 	}
 	return true;
 }
@@ -448,11 +449,11 @@ FlatActionCase(c, action) ::= <<
 >>
 
 FlatSempredCase(c, action) ::= <<
-case <c.index>: return <if(c.outlined)>_sempred_<c.index>(<if(c.needsTypedCtx)>(<c.ctxType>)<endif>_localctx)<else><action><endif>;
+case <c.index>: return <if(c.outlined)>_sempred_<c.index>(<if(c.needsTypedCtx)>(<c.qualifiedCtxType>)<endif>_localctx)<else><action><endif>;
 >>
 
 FlatSempredHelper(c, action) ::= <<
-private boolean _sempred_<c.index>(<c.ctxType> _localctx) { return <action>; }
+private boolean _sempred_<c.index>(<c.qualifiedCtxType> _localctx) { return <action>; }
 >>
 
 parser_ctor(p) ::= <<
@@ -466,7 +467,7 @@ public <p.name>(TokenStream input) {
  * overriding implementation impossible to maintain.
  */
 RuleActionFunction(r, actions) ::= <<
-private void <r.name>_action(<r.ctxType> _localctx, int actionIndex) {
+private void <r.name>_action(<r.qualifiedCtxType> _localctx, int actionIndex) {
 	switch (actionIndex) {
 	<actions:{index|
 case <index>:
@@ -480,7 +481,7 @@ case <index>:
  * overriding implementation impossible to maintain.
  */
 RuleSempredFunction(r, actions) ::= <<
-private boolean <r.name>_sempred(<r.ctxType> _localctx, int predIndex) {
+private boolean <r.name>_sempred(<r.qualifiedCtxType> _localctx, int predIndex) {
 	switch (predIndex) {
 	<actions:{index|
 case <index>:
@@ -492,10 +493,10 @@ case <index>:
 
 ruleDeferredCatch(currentRule, exceptions) ::= <%
 <if(exceptions)><exceptions; separator="\n"><else>catch (RecognitionException re) {
-<if(parser.fusedDeferredAltEntry)>	if (_localctx == null) _localctx = _enterDeferredError(new <currentRule.ctxType>(_ctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>);
+<if(parser.fusedDeferredAltEntry)>	if (_localctx == null) _localctx = _enterDeferredError(new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>);
 <else>	if (_localctx == null) {
 		int _errState = getState();
-		_localctx = new <currentRule.ctxType>(_ctx, _parentState);
+		_localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState);
 		enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>);
 		setState(_errState);
 	}
@@ -528,7 +529,7 @@ ruleTailStandard(exceptions, finallyAction) ::= <%
 %>
 
 ruleTailDeferred(currentRule, exceptions, finallyAction) ::= <%
-<if(parser.compactControlFlow && !exceptions && !finallyAction && parser.fusedDeferredAltEntry)>} catch (RecognitionException re) { if (_localctx == null) _localctx = _enterDeferredError(new <currentRule.ctxType>(_ctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>); _recover(_localctx, re); } finally { if (_localctx != null) exitRule(); } return _localctx; }<else>}
+<if(parser.compactControlFlow && !exceptions && !finallyAction && parser.fusedDeferredAltEntry)>} catch (RecognitionException re) { if (_localctx == null) _localctx = _enterDeferredError(new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>); _recover(_localctx, re); } finally { if (_localctx != null) exitRule(); } return _localctx; }<else>}
 	<ruleDeferredCatch(currentRule, exceptions)>
 	<ruleFinally(finallyAction, true)>
 	return _localctx;
@@ -543,16 +544,16 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 <endif><if(!parser.compactControlFlow)>
 
 <endif>@RuleVersion(<namedActions.version; null="0">)<if(parser.compactControlFlow)> <else>
-<endif><if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>public final <endif><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
+<endif><if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>public final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
 <if(currentRule.deferredLL1Block)>
 <if(parser.compactControlFlow)>
-	int _parentState = getState(); <currentRule.ctxType> _localctx = <if(currentRule.directAltHasListener)>_parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null<else>null<endif>; boolean _synced = false;
+	int _parentState = getState(); <parser.ctxPrefix><currentRule.ctxType> _localctx = <if(currentRule.directAltHasListener)>_parseListeners != null ? new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState) : null<else>null<endif>; boolean _synced = false;
 <if(currentRule.directAltHasListener)>
 	if (_localctx != null) { _enterDeferred(_localctx, <currentRule.startState>, RULE_<currentRule.name>, <currentRule.deferredLL1Block.stateNumber>); _synced = true; }
 <endif>
 <else>
 	int _parentState = getState();
-	<currentRule.ctxType> _localctx = <if(currentRule.directAltHasListener)>_parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null<else>null<endif>;
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = <if(currentRule.directAltHasListener)>_parseListeners != null ? new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState) : null<else>null<endif>;
 	boolean _synced = false;
 <if(currentRule.directAltHasListener)>
 	if (_localctx != null) {
@@ -573,10 +574,10 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 <endif>	<ruleTailDeferred(currentRule, exceptions, finallyAction)>
 <elseif(currentRule.deferredAltBlock)>
 <if(parser.compactControlFlow)>
-	int _parentState = getState(); <currentRule.ctxType> _localctx = _parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null;
+	int _parentState = getState(); <parser.ctxPrefix><currentRule.ctxType> _localctx = _parseListeners != null ? new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState) : null;
 <else>
 	int _parentState = getState();
-	<currentRule.ctxType> _localctx = _parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null;
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = _parseListeners != null ? new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState) : null;
 <endif>
 	if (_localctx != null) enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>);
 	<if(locals)><locals; separator="\n">
@@ -588,14 +589,14 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 <endif>	<ruleTailDeferred(currentRule, exceptions, finallyAction)>
 <else>
 <if(currentRule.directAltLabel)>
-	<currentRule.ctxType> _localctx = <if(currentRule.directAltHasListener)>_parseListeners == null ? new <currentRule.directAltLabel; format="cap">Context(_ctx, getState()) : new <currentRule.ctxType>(_ctx, getState())<else>new <currentRule.directAltLabel; format="cap">Context(_ctx, getState())<endif>;
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = <if(currentRule.directAltHasListener)>_parseListeners == null ? new <parser.ctxPrefix><currentRule.directAltLabel; format="cap">Context(_ctx, getState()) : new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState())<else>new <parser.ctxPrefix><currentRule.directAltLabel; format="cap">Context(_ctx, getState())<endif>;
 	enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>);
 <elseif(currentRule.compactSingleAltEntry)>
-	<currentRule.ctxType> _localctx = _enter1(new <currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>), <currentRule.startState>, RULE_<currentRule.name>);
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = _enter1(new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>), <currentRule.startState>, RULE_<currentRule.name>);
 <elseif(currentRule.compactRuleEntry)>
-	<currentRule.ctxType> _localctx = _enter(new <currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>), <currentRule.startState>, RULE_<currentRule.name>);
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = _enter(new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>), <currentRule.startState>, RULE_<currentRule.name>);
 <else>
-	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>);
 <endif>
 <if(namedActions.init)>	<namedActions.init>
@@ -610,8 +611,8 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 >>
 
 LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::= <<
-<if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
-	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
+<if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterLeftFactoredRule(_localctx, <currentRule.startState>, RULE_<currentRule.variantOf>);
 <if(namedActions.init)>	<namedActions.init>
 <endif><if(locals)>	<locals; separator="\n">
@@ -624,8 +625,8 @@ LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,fi
 >>
 
 LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::= <<
-<if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
-	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
+<if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.variantOf>);
 <if(namedActions.init)>	<namedActions.init>
 <endif><if(locals)>	<locals; separator="\n">
@@ -646,26 +647,26 @@ LeftRecursiveRuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,
 <endif><if(!parser.compactControlFlow)>
 
 <endif>@RuleVersion(<namedActions.version; null="0">)<if(parser.compactControlFlow)> <else>
-<endif><if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>public final <endif><currentRule.ctxType> <currentRule.name>(<args; separator=", ">) throws RecognitionException {<if(parser.compactControlFlow)> return <currentRule.name>(0<currentRule.args:{a | , <a.name>}>); }<else>
+<endif><if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>public final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=", ">) throws RecognitionException {<if(parser.compactControlFlow)> return <currentRule.name>(0<currentRule.args:{a | , <a.name>}>); }<else>
 	return <currentRule.name>(0<currentRule.args:{a | , <a.name>}>);
 }
 <endif>
-private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throws RecognitionException {
+private <parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throws RecognitionException {
 <if(parser.compactControlFlow)>
 	ParserRuleContext _parentctx = _ctx; int _parentState = getState(); int _startState = <currentRule.startState>;
 <if(currentRule.deferredLeftRec)>
-	<currentRule.ctxType> _localctx = _parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null; <currentRule.ctxType> _prevctx = _localctx;
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = _parseListeners != null ? new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState) : null; <parser.ctxPrefix><currentRule.ctxType> _prevctx = _localctx;
 	if (_localctx != null) enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p); else _precedenceStack.push(_p);
 <else>
-	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>);<if(!currentRule.omitPrevCtx)> <currentRule.ctxType> _prevctx = _localctx;<endif>
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>);<if(!currentRule.omitPrevCtx)> <parser.ctxPrefix><currentRule.ctxType> _prevctx = _localctx;<endif>
 	enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p);
 <endif>
 <else>
 	ParserRuleContext _parentctx = _ctx;
 	int _parentState = getState();
 <if(currentRule.deferredLeftRec)>
-	<currentRule.ctxType> _localctx = _parseListeners != null ? new <currentRule.ctxType>(_ctx, _parentState) : null;
-	<currentRule.ctxType> _prevctx = _localctx;
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = _parseListeners != null ? new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState) : null;
+	<parser.ctxPrefix><currentRule.ctxType> _prevctx = _localctx;
 	int _startState = <currentRule.startState>;
 	if (_localctx != null) {
 		enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p);
@@ -673,8 +674,8 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 		_precedenceStack.push(_p);
 	}
 <else>
-	<currentRule.ctxType> _localctx = new <currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>);
-<if(!currentRule.omitPrevCtx)>	<currentRule.ctxType> _prevctx = _localctx;
+	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, _parentState<currentRule.args:{a | , <a.name>}>);
+<if(!currentRule.omitPrevCtx)>	<parser.ctxPrefix><currentRule.ctxType> _prevctx = _localctx;
 <endif>	int _startState = <currentRule.startState>;
 	enterRecursionRule(_localctx, <currentRule.startState>, RULE_<currentRule.name>, _p);
 <endif>
@@ -686,18 +687,18 @@ private <currentRule.ctxType> <currentRule.name>(int _p<args:{a | , <a>}>) throw
 <endif>		<code>
 <if(postamble)>		<postamble; separator="\n">
 <endif><if(namedActions.after)>		<namedActions.after>
-<endif><if(parser.compactControlFlow && !exceptions && !finallyAction)>	} catch (RecognitionException re) { <if(currentRule.deferredLeftRec)><if(parser.fusedDeferredAltEntry)>if (_localctx == null) _localctx = _enterRecDeferredError(new <currentRule.ctxType>(_parentctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>); <else>if (_localctx == null) { int _errState = getState(); _localctx = new <currentRule.ctxType>(_parentctx, _parentState); _enterRecDeferred(_localctx, <currentRule.startState>, RULE_<currentRule.name>); setState(_errState); } <endif><endif>_recover(_localctx, re); } finally { <if(currentRule.deferredLeftRec)>if (_localctx != null) unrollRecursionContexts(_parentctx); else _unrollDeferredRec(_parentctx);<else>unrollRecursionContexts(_parentctx);<endif> } return _localctx; }<else>	}
+<endif><if(parser.compactControlFlow && !exceptions && !finallyAction)>	} catch (RecognitionException re) { <if(currentRule.deferredLeftRec)><if(parser.fusedDeferredAltEntry)>if (_localctx == null) _localctx = _enterRecDeferredError(new <parser.ctxPrefix><currentRule.ctxType>(_parentctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>); <else>if (_localctx == null) { int _errState = getState(); _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_parentctx, _parentState); _enterRecDeferred(_localctx, <currentRule.startState>, RULE_<currentRule.name>); setState(_errState); } <endif><endif>_recover(_localctx, re); } finally { <if(currentRule.deferredLeftRec)>if (_localctx != null) unrollRecursionContexts(_parentctx); else _unrollDeferredRec(_parentctx);<else>unrollRecursionContexts(_parentctx);<endif> } return _localctx; }<else>	}
 	<if(exceptions)>
 	<exceptions; separator="\n">
 	<else>
 	catch (RecognitionException re) {
 <if(currentRule.deferredLeftRec)>
 <if(parser.fusedDeferredAltEntry)>
-		if (_localctx == null) _localctx = _enterRecDeferredError(new <currentRule.ctxType>(_parentctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>);
+		if (_localctx == null) _localctx = _enterRecDeferredError(new <parser.ctxPrefix><currentRule.ctxType>(_parentctx, _parentState), <currentRule.startState>, RULE_<currentRule.name>);
 <else>
 		if (_localctx == null) {
 			int _errState = getState();
-			_localctx = new <currentRule.ctxType>(_parentctx, _parentState);
+			_localctx = new <parser.ctxPrefix><currentRule.ctxType>(_parentctx, _parentState);
 			_enterRecDeferred(_localctx, <currentRule.startState>, RULE_<currentRule.name>);
 			setState(_errState);
 		}
@@ -736,25 +737,25 @@ CodeBlockForOuterMostAlt(currentOuterMostAltCodeBlock, locals, preamble, ops) ::
 outerAltMerged1(b) ::= ""
 
 outerAltDeferredAltFused(b) ::= <<
-_localctx = _enterDeferredAlt(_localctx, new <b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);<\n>
+_localctx = _enterDeferredAlt(_localctx, new <parser.ctxPrefix><b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);<\n>
 >>
 
 outerAltDeferredAltLabeledTernary(b) ::= <<
-_localctx = _localctx == null ? _enterDeferredAlt(new <b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>) : _swapOuterAlt(new <b.altLabel; format="cap">Context(_localctx), <b.alt.altNum>);<\n>
+_localctx = _localctx == null ? _enterDeferredAlt(new <parser.ctxPrefix><b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>) : _swapOuterAlt(new <parser.ctxPrefix><b.altLabel; format="cap">Context(_localctx), <b.alt.altNum>);<\n>
 >>
 
 outerAltDeferredAltLabeled(b) ::= <<
 if (_localctx == null) {
-	_localctx = _enterDeferredAlt(new <b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);
+	_localctx = _enterDeferredAlt(new <parser.ctxPrefix><b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);
 }
 else {
-	_localctx = _swapOuterAlt(new <b.altLabel; format="cap">Context(_localctx), <b.alt.altNum>);
+	_localctx = _swapOuterAlt(new <parser.ctxPrefix><b.altLabel; format="cap">Context(_localctx), <b.alt.altNum>);
 }<\n>
 >>
 
 outerAltDeferredAltBase(b) ::= <<
 if (_localctx == null) {
-	_localctx = _enterDeferredAlt(new <b.deferredRule.ctxType>(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);
+	_localctx = _enterDeferredAlt(new <parser.ctxPrefix><b.deferredRule.ctxType>(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);
 }
 else {
 	enterOuterAlt(_localctx, <b.alt.altNum>);
@@ -766,33 +767,33 @@ if (_localctx != null) enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
 >>
 
 outerAltDeferredSyncFused(b) ::= <<
-_localctx = _enterDeferredSyncAlt(_localctx, new <b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);<\n>
+_localctx = _enterDeferredSyncAlt(_localctx, new <parser.ctxPrefix><b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>);<\n>
 >>
 
 outerAltDeferredSyncLabeledFused(b) ::= <<
-_localctx = _localctx == null ? _enterDeferredSyncAlt(null, new <b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>) : _swapOuterAlt(new <b.altLabel; format="cap">Context(_localctx), <b.alt.altNum>);<\n>
+_localctx = _localctx == null ? _enterDeferredSyncAlt(null, new <parser.ctxPrefix><b.altLabel; format="cap">Context(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>) : _swapOuterAlt(new <parser.ctxPrefix><b.altLabel; format="cap">Context(_localctx), <b.alt.altNum>);<\n>
 >>
 
 outerAltDeferredSyncBaseFused(b) ::= <<
-if (_localctx == null) _localctx = _enterDeferredSyncAlt(null, new <b.deferredRule.ctxType>(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>); else enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
+if (_localctx == null) _localctx = _enterDeferredSyncAlt(null, new <parser.ctxPrefix><b.deferredRule.ctxType>(_ctx, _parentState), <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>, <b.alt.altNum>); else enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
 >>
 
 outerAltDeferredSyncLegacy(b) ::= <<
 if (_localctx == null) {
-	_localctx = new <if(b.altLabel)><b.altLabel; format="cap">Context<else><b.deferredRule.ctxType><endif>(_ctx, _parentState);
+	_localctx = new <parser.ctxPrefix><if(b.altLabel)><b.altLabel; format="cap">Context<else><b.deferredRule.ctxType><endif>(_ctx, _parentState);
 	_enterDeferred(_localctx, <b.deferredRule.startState>, RULE_<b.deferredRule.name>, <b.deferredStateNumber>);
 }<if(b.altLabel)> else {
-	_localctx = new <b.altLabel; format="cap">Context(_localctx);
+	_localctx = new <parser.ctxPrefix><b.altLabel; format="cap">Context(_localctx);
 }<endif>
 enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
 >>
 
 outerAltDirectInit(b) ::= <<
-<if(b.directInitHasListener)>if (!(_localctx instanceof <b.altLabel; format="cap">Context)) _localctx = new <b.altLabel; format="cap">Context(_localctx);<\n><endif>enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
+<if(b.directInitHasListener)>if (!(_localctx instanceof <parser.ctxPrefix><b.altLabel; format="cap">Context)) _localctx = new <parser.ctxPrefix><b.altLabel; format="cap">Context(_localctx);<\n><endif>enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
 >>
 
 outerAltStandard(b) ::= <<
-<if(b.altLabel)>_localctx = new <b.altLabel; format="cap">Context(_localctx);<\n><endif>enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
+<if(b.altLabel)>_localctx = new <parser.ctxPrefix><b.altLabel; format="cap">Context(_localctx);<\n><endif>enterOuterAlt(_localctx, <b.alt.altNum>);<\n>
 >>
 
 InlineOpGroup(g, ops) ::= "<ops; separator=\" \">"
@@ -848,11 +849,11 @@ LL1AltBlock(choice, preamble, alts, error, altTests) ::= <<
 <endif>else {
 <if(choice.deferredRule)>
 <if(parser.compactControlFlow)>
-	if (!_synced) { _synced = true; _localctx = new <choice.deferredRule.ctxType>(_ctx, _parentState); _enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>); continue; }
+	if (!_synced) { _synced = true; _localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState); _enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>); continue; }
 <else>
 	if (!_synced) {
 		_synced = true;
-		_localctx = new <choice.deferredRule.ctxType>(_ctx, _parentState);
+		_localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState);
 		_enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>);
 		continue;
 	}
@@ -866,11 +867,11 @@ LL1AltBlock(choice, preamble, alts, error, altTests) ::= <<
 default:
 <if(choice.deferredRule)>
 <if(parser.compactControlFlow)>
-	if (!_synced) { _synced = true; _localctx = new <choice.deferredRule.ctxType>(_ctx, _parentState); _enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>); continue; }
+	if (!_synced) { _synced = true; _localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState); _enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>); continue; }
 <else>
 	if (!_synced) {
 		_synced = true;
-		_localctx = new <choice.deferredRule.ctxType>(_ctx, _parentState);
+		_localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState);
 		_enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>);
 		continue;
 	}
@@ -941,8 +942,8 @@ _sync(<choice.blockStartStateNumber>);<! alt block decision !>
 
 AltBlock(choice, preamble, alts, error) ::= <<
 <if(choice.deferredRule)>int _dalt = _localctx == null ? _syncPredictDeferred(<choice.stateNumber>, <choice.decision>) : _syncPredict(<choice.stateNumber>, <choice.decision>);
-<if(parser.compactControlFlow)>if (_dalt == 0) { _localctx = new <choice.deferredRule.ctxType>(_ctx, _parentState); enterRule(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>); _dalt = _syncPredict(<choice.stateNumber>, <choice.decision>); }<else>if (_dalt == 0) {
-	_localctx = new <choice.deferredRule.ctxType>(_ctx, _parentState);
+<if(parser.compactControlFlow)>if (_dalt == 0) { _localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState); enterRule(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>); _dalt = _syncPredict(<choice.stateNumber>, <choice.decision>); }<else>if (_dalt == 0) {
+	_localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState);
 	enterRule(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>);
 	_dalt = _syncPredict(<choice.stateNumber>, <choice.decision>);
 }<endif>
@@ -957,8 +958,8 @@ case <i>:
 	<alt><if(parser.compactControlFlow && m.inlineBreak)> break;<else>
 	break;<endif>}; separator="\n">
 }<endif><elseif(choice.deferredLeftRecRule)>int _dalt = _localctx == null ? _syncPredictDeferred(<choice.stateNumber>, <choice.decision>) : _syncPredict(<choice.stateNumber>, <choice.decision>);
-<if(parser.compactControlFlow)>if (_dalt == 0) { _localctx = new <choice.deferredLeftRecRule.ctxType>(_parentctx, _parentState); _prevctx = _localctx; _enterRecDeferred(_localctx, <choice.deferredLeftRecRule.startState>, RULE_<choice.deferredLeftRecRule.name>); _dalt = _syncPredict(<choice.stateNumber>, <choice.decision>); }<else>if (_dalt == 0) {
-	_localctx = new <choice.deferredLeftRecRule.ctxType>(_parentctx, _parentState);
+<if(parser.compactControlFlow)>if (_dalt == 0) { _localctx = new <parser.ctxPrefix><choice.deferredLeftRecRule.ctxType>(_parentctx, _parentState); _prevctx = _localctx; _enterRecDeferred(_localctx, <choice.deferredLeftRecRule.startState>, RULE_<choice.deferredLeftRecRule.name>); _dalt = _syncPredict(<choice.stateNumber>, <choice.decision>); }<else>if (_dalt == 0) {
+	_localctx = new <parser.ctxPrefix><choice.deferredLeftRecRule.ctxType>(_parentctx, _parentState);
 	_prevctx = _localctx;
 	_enterRecDeferred(_localctx, <choice.deferredLeftRecRule.startState>, RULE_<choice.deferredLeftRecRule.name>);
 	_dalt = _syncPredict(<choice.stateNumber>, <choice.decision>);
@@ -1056,13 +1057,10 @@ testShiftInRange(shiftAmount) ::= <<
 
 // produces smaller bytecode only when bits.ttypes contains more than two items
 bitsetBitfieldComparison(s, bits) ::= <%
-<if(s.compactBitmaskTests)>_inMask(<s.varName>, <if(!isZero.(bits.shift))><bits.shift>, <endif><bits.ttypes:{ttype | (1L \<\< <offsetShift(ttype, bits.shift)>)}; separator=" | ">)<else>(<testShiftInRange({<offsetShift(s.varName, bits.shift)>})> && ((1L \<\< <offsetShift(s.varName, bits.shift)>) & (<bits.ttypes:{ttype | (1L \<\< <offsetShift(ttype, bits.shift)>)}; separator=" | ">)) != 0)<endif>
+<if(s.compactBitmaskTests)>_inMask(<s.varName>, <if(!isZero.(bits.shift))><bits.shift>, <endif><bits.hexMask>)<else>(<testShiftInRange({<offsetShift(s.varName, bits.shift)>})> && ((1L \<\< <offsetShift(s.varName, bits.shift)>) & (<bits.ttypes:{ttype | (1L \<\< <offsetShift(ttype, bits.shift)>)}; separator=" | ">)) != 0)<endif>
 %>
 
-isZero ::= [
-"0":true,
-default:false
-]
+isZero ::= ["0":true, default:false]
 
 offsetShift(shiftAmount, offset) ::= <%
 <if(!isZero.(offset))>(<shiftAmount> - <offset>)<else><shiftAmount><endif>
@@ -1092,7 +1090,7 @@ MatchSet(m, expr, capture) ::= "<CommonSetStuff(m, expr, capture, false)>"
 MatchNotSet(m, expr, capture) ::= "<CommonSetStuff(m, expr, capture, true)>"
 
 CommonSetStuff(m, expr, capture, invert) ::= <%
-<if(!invert && m.verifiedLL1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_consume(<m.stateNumber>);<elseif(!invert && m.compactSetT1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_matchSet2(<m.stateNumber>, <m.compactSetT1>, <m.compactSetT2>);<elseif(!invert && m.compactSetBitset)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_matchSetMask(<m.stateNumber>, <m.compactSetBitset.shift>, <m.compactSetBitset.ttypes:{ttype | (1L \<\< <offsetShift(ttype, m.compactSetBitset.shift)>)}; separator=" | ">);<elseif(parser.fusedStateMatch && parser.compactControlFlow)>{ Token _st = _lt1(<m.stateNumber>); _la = _st.getType(); <if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(!invert && m.setContainsEOF)>_matchSetEOF<else>_matchSet<endif>(_st, <if(invert)>_la > 0 && !(<expr>)<else><expr><endif>); }<elseif(parser.fusedStateMatch)>{
+<if(!invert && m.verifiedLL1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_consume(<m.stateNumber>);<elseif(!invert && m.compactSetT1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_matchSet2(<m.stateNumber>, <m.compactSetT1>, <m.compactSetT2>);<elseif(!invert && m.compactSetBitset)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_matchSetMask(<m.stateNumber>, <m.compactSetBitset.shift>, <if(m.expr.compactBitmaskTests)><m.compactSetBitset.hexMask><else><m.compactSetBitset.ttypes:{ttype | (1L \<\< <offsetShift(ttype, m.compactSetBitset.shift)>)}; separator=" | "><endif>);<elseif(parser.fusedStateMatch && parser.compactControlFlow)>{ Token _st = _lt1(<m.stateNumber>); _la = _st.getType(); <if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(!invert && m.setContainsEOF)>_matchSetEOF<else>_matchSet<endif>(_st, <if(invert)>_la > 0 && !(<expr>)<else><expr><endif>); }<elseif(parser.fusedStateMatch)>{
 	Token _st = _lt1(<m.stateNumber>);
 	_la = _st.getType();
 <\t><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(!invert && m.setContainsEOF)>_matchSetEOF<else>_matchSet<endif>(_st, <if(invert)>_la > 0 && !(<expr>)<else><expr><endif>);
@@ -1172,17 +1170,17 @@ ThisRulePropertyRef_text(r)	 ::= "_input.getText(_localctx.start, _input.LT(-1))
 ThisRulePropertyRef_ctx(r)	 ::= "_localctx"
 ThisRulePropertyRef_parser(r)	 ::= "this"
 
-NonLocalAttrRef(s)		 ::= "((<s.ruleName; format=\"cap\">Context)getInvokingContext(<s.ruleIndex>)).<s.name>"
+NonLocalAttrRef(s)		 ::= "((<parser.ctxPrefix><s.ruleName; format=\"cap\">Context)getInvokingContext(<s.ruleIndex>)).<s.name>"
 SetNonLocalAttr(s, rhsChunks)	  ::=
-	"((<s.ruleName; format=\"cap\">Context)getInvokingContext(<s.ruleIndex>)).<s.name> = <rhsChunks>;"
+	"((<parser.ctxPrefix><s.ruleName; format=\"cap\">Context)getInvokingContext(<s.ruleIndex>)).<s.name> = <rhsChunks>;"
 
 AddToLabelList(a) ::= "<ctx(a.label)>.<a.listName>.add(<labelref(a.label)>);"
 
 TokenDecl(t) ::= "<TokenLabelType()> <t.name>"
 TokenTypeDecl(t) ::= "int <t.name>;"
 TokenListDecl(t) ::= "List\<Token> <t.name> = new ArrayList\<Token>()"
-RuleContextDecl(r) ::= "<r.ctxName> <r.name>"
-RuleContextListDecl(rdecl) ::= "List\<<rdecl.ctxName>> <rdecl.name> = new ArrayList\<<rdecl.ctxName>>()"
+RuleContextDecl(r) ::= "<parser.ctxPrefix><r.ctxName> <r.name>"
+RuleContextListDecl(rdecl) ::= "List\<<parser.ctxPrefix><rdecl.ctxName>> <rdecl.name> = new ArrayList\<<parser.ctxPrefix><rdecl.ctxName>>()"
 
 ContextTokenGetterDecl(t)      ::=
     "public TerminalNode <t.name>() { return getToken(<parser.name>.<t.name>, 0); }"
@@ -1226,7 +1224,7 @@ CaptureNextTokenType(d) ::= "<d.varName> = _input.LA(1);"
 
 StructDecl(struct,ctorAttrs,attrs,getters,dispatchMethods,interfaces,extensionMembers)
 	::= <<
-<if(parser.compactContextClasses)>public static class <struct.name> extends <if(contextSuperClass)><contextSuperClass><else>ParserRuleContext<endif><if(interfaces)> implements <interfaces; separator=", "><endif> {<if(parser.compactControlFlow)> <if(attrs)><attrs:{a | public <a>;}; separator=" ", wrap> <endif><if(ctorAttrs)>public <struct.name>(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } public <struct.name>(ParserRuleContext parent, int invokingState<ctorAttrs:{a | , <a>}>) { super(parent, invokingState); <struct.ctorAttrs:{a | this.<a.name> = <a.name>;}; separator=" "> } @Override public int getRuleIndex() { return RULE_<struct.derivedFromName>; }<else>public <struct.name>(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } @Override public int getRuleIndex() { return RULE_<struct.derivedFromName>; }<if(struct.provideCopyFrom && !struct.attrs)> public <struct.name>() { } public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); }<endif><endif><if(struct.provideCopyFrom && (ctorAttrs || struct.attrs))> public <struct.name>() { } public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); <struct.attrs:{a | this.<a.name> = ctx.<a.name>;}; separator=" "> }<endif>
+<if(parser.compactContextClasses)>public static class <struct.name> extends <if(contextSuperClass)><contextSuperClass><else>ParserRuleContext<endif><if(interfaces)> implements <interfaces; separator=", "><endif> {<if(parser.compactControlFlow)> <if(attrs)><attrs:{a | public <a>;}; separator=" ", wrap> <endif><if(ctorAttrs)>public <struct.name>(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } public <struct.name>(ParserRuleContext parent, int invokingState<ctorAttrs:{a | , <a>}>) { super(parent, invokingState); <struct.ctorAttrs:{a | this.<a.name> = <a.name>;}; separator=" "> } @Override public int getRuleIndex() { return <parser.ruleIndexPrefix>RULE_<struct.derivedFromName>; }<else>public <struct.name>(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } @Override public int getRuleIndex() { return <parser.ruleIndexPrefix>RULE_<struct.derivedFromName>; }<if(struct.provideCopyFrom && !struct.attrs)> public <struct.name>() { } public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); }<endif><endif><if(struct.provideCopyFrom && (ctorAttrs || struct.attrs))> public <struct.name>() { } public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); <struct.attrs:{a | this.<a.name> = ctx.<a.name>;}; separator=" "> }<endif>
 <if(getters)>	<getters:{g | <g>}; separator=" ", wrap>
 <endif><if(dispatchMethods)>	<dispatchMethods; separator=" ">
 <endif><if(extensionMembers)>	<extensionMembers; separator="\n">
@@ -1238,8 +1236,8 @@ StructDecl(struct,ctorAttrs,attrs,getters,dispatchMethods,interfaces,extensionMe
 		super(parent, invokingState);
 		<struct.ctorAttrs:{a | this.<a.name> = <a.name>;}; separator="\n">
 	}
-	@Override public int getRuleIndex() { return RULE_<struct.derivedFromName>; }
-<else>	public <struct.name>(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } @Override public int getRuleIndex() { return RULE_<struct.derivedFromName>; }<if(struct.provideCopyFrom && !struct.attrs)> public <struct.name>() { } public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); }<endif>
+	@Override public int getRuleIndex() { return <parser.ruleIndexPrefix>RULE_<struct.derivedFromName>; }
+<else>	public <struct.name>(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } @Override public int getRuleIndex() { return <parser.ruleIndexPrefix>RULE_<struct.derivedFromName>; }<if(struct.provideCopyFrom && !struct.attrs)> public <struct.name>() { } public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); }<endif>
 <endif><if(struct.provideCopyFrom && (ctorAttrs || struct.attrs))>	public <struct.name>() { }
 <if(!struct.attrs)>	public void copyFrom(<struct.name> ctx) { super.copyFrom(ctx); }
 <else>	public void copyFrom(<struct.name> ctx) {
@@ -1256,7 +1254,7 @@ StructDecl(struct,ctorAttrs,attrs,getters,dispatchMethods,interfaces,extensionMe
 		super(parent, invokingState);
 		<struct.ctorAttrs:{a | this.<a.name> = <a.name>;}; separator="\n">
 	}
-	@Override public int getRuleIndex() { return RULE_<struct.derivedFromName>; }
+	@Override public int getRuleIndex() { return <parser.ruleIndexPrefix>RULE_<struct.derivedFromName>; }
 <if(struct.provideCopyFrom)> <! don't need copy unless we have subclasses !>
 	public <struct.name>() { }
 	public void copyFrom(<struct.name> ctx) {
@@ -1312,7 +1310,7 @@ labelref(x) ::= "<if(!x.isLocal)><typedContext(x.ctx)>.<endif><x.name>"
 ctx(actionChunk) ::= "<typedContext(actionChunk.ctx)>"
 
 // only casts _localctx to the type when the cast isn't redundant (i.e. to a sub-context for a labeled alt)
-typedContext(ctx) ::= "<if(ctx.provideCopyFrom)>((<ctx.name>)_localctx)<else>_localctx<endif>"
+typedContext(ctx) ::= "<if(ctx.provideCopyFrom)>((<parser.ctxPrefix><ctx.name>)_localctx)<else>_localctx<endif>"
 
 // used for left-recursive rules
 recRuleAltPredicate(ruleName,opPrec)  ::= "_prec(<opPrec>)"
@@ -1320,7 +1318,7 @@ recRuleSetReturnAction(src,name)	  ::= "$<name>=$<src>.<name>;"
 recRuleSetStopToken(fastRecStop=false) ::= "<if(fastRecStop)>_setRecStop();<else>_ctx.stop = _input.LT(-1);<endif>"
 
 recRuleAltStartAction(ruleName, ctxName, label, isListLabel) ::= <<
-_localctx = new <ctxName>(_parentctx, _parentState);
+_localctx = new <parser.ctxPrefix><ctxName>(_parentctx, _parentState);
 <if(label)>
 <if(isListLabel)>
 _localctx.<label>.add(_prevctx);
@@ -1332,22 +1330,22 @@ pushNewRecursionContext(_localctx, _startState, RULE_<ruleName>);
 >>
 
 recRuleLabeledAltStartAction(ruleName, ctxName, currentAltLabel, label, isListLabel) ::= <<
-<if(label)><currentAltLabel; format="cap">Context _altctx = new <currentAltLabel; format="cap">Context(_parentctx, _parentState);
+<if(label)><parser.ctxPrefix><currentAltLabel; format="cap">Context _altctx = new <parser.ctxPrefix><currentAltLabel; format="cap">Context(_parentctx, _parentState);
 _localctx = _altctx;
 <if(isListLabel)>_altctx.<label>.add(_prevctx);<else>_altctx.<label> = _prevctx;<endif>
-pushNewRecursionContext(_altctx, _startState, RULE_<ruleName>);<else>_localctx = new <currentAltLabel; format="cap">Context(_parentctx, _parentState);
+pushNewRecursionContext(_altctx, _startState, RULE_<ruleName>);<else>_localctx = new <parser.ctxPrefix><currentAltLabel; format="cap">Context(_parentctx, _parentState);
 pushNewRecursionContext(_localctx, _startState, RULE_<ruleName>);<endif>
 >>
 
 recRuleReplaceContext(ctxName) ::= <<
-_localctx = new <ctxName>Context(_localctx);
+_localctx = new <parser.ctxPrefix><ctxName>Context(_localctx);
 _ctx = _localctx;
 _prevctx = _localctx;
 >>
 
 recRuleDeferredAltInit(ctxName, decState, hasLabel, useFusedRecAlt) ::= <<
-<if(hasLabel && useFusedRecAlt)>_localctx = _prevctx = _enterRecAlt(_localctx, new <ctxName>(_parentctx, _parentState), <decState>);<elseif(hasLabel)>_ctx = _prevctx = _localctx = _localctx == null ? _enterRecAlt(new <ctxName>(_parentctx, _parentState), <decState>) : new <ctxName>(_localctx);<else>if (_localctx == null) {
-	_localctx = _enterRecAlt(new <ctxName>(_parentctx, _parentState), <decState>);
+<if(hasLabel && useFusedRecAlt)>_localctx = _prevctx = _enterRecAlt(_localctx, new <parser.ctxPrefix><ctxName>(_parentctx, _parentState), <decState>);<elseif(hasLabel)>_ctx = _prevctx = _localctx = _localctx == null ? _enterRecAlt(new <parser.ctxPrefix><ctxName>(_parentctx, _parentState), <decState>) : new <parser.ctxPrefix><ctxName>(_localctx);<else>if (_localctx == null) {
+	_localctx = _enterRecAlt(new <parser.ctxPrefix><ctxName>(_parentctx, _parentState), <decState>);
 	_ctx = _prevctx = _localctx;
 }<endif>
 >>
@@ -1377,6 +1375,7 @@ import org.antlr.v4.runtime.misc.*;
 >>
 
 Lexer(lexer, atn, actionFuncs, sempredFuncs, flatActions, flatSempreds, flatSempredHelpers, superClass) ::= <<
+@SuppressWarnings("this-escape")
 <lexer.accessLevel><if(lexer.abstractRecognizer)>abstract <endif>class <lexer.name> extends <superClass; null="Lexer"> {
 	<if(lexer.tokens)>
 	public static final int

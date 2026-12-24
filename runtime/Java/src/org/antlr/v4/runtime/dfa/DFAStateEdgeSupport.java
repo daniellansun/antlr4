@@ -15,8 +15,10 @@ import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -492,6 +494,18 @@ final class DFAStateEdgeSupport {
 		return (cur.lo == 0L && cur.hi == 0L && !nextSealed && !cur.lfSelfLoop && cleanLo == 0L && hi == 0L)
 			? DFAState.AsciiSelfLoopSnapshot.EMPTY
 			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cur.lfSelfLoop, cleanLo, hi);
+	}
+
+	@Nullable
+	static Set<Integer> collectAltSet(@Nullable ATNConfigSet configs) {
+		if (configs == null || configs.isEmpty()) {
+			return null;
+		}
+		Set<Integer> alts = new HashSet<>();
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			alts.add(configs.get(i).getAlt());
+		}
+		return alts;
 	}
 
 	@NotNull

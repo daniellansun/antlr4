@@ -505,7 +505,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	private static boolean sameSemanticContext(ATNConfig left, ATNConfig right) {
 		SemanticContext ls = left.getSemanticContext();
 		SemanticContext rs = right.getSemanticContext();
-		return ls == rs || (ls != null && ls.equals(rs));
+		return ls == rs || SemanticContext.equalsNonIdentical(ls, rs);
 	}
 
 	private void appendElement(ATNConfig e) {
@@ -592,7 +592,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		if (!addKey) {
 			ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
 			SemanticContext rs = mergedConfig.getSemanticContext();
-			if (ls == rs || (ls != null && ls.equals(rs))) {
+			if (ls == rs || SemanticContext.equalsNonIdentical(ls, rs)) {
 				return !mergeConfigContext(template, incomingContext, contextCache, mergedConfig);
 			}
 			if (this.unmerged != null) {
@@ -618,7 +618,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		} else if (uniqueAlt != alt) {
 			uniqueAlt = ATN.INVALID_ALT_NUMBER;
 		}
-		if (ls != SemanticContext.NONE && !hasSemanticContext && !SemanticContext.NONE.equals(ls)) {
+		if (ls != SemanticContext.NONE && !hasSemanticContext) {
 			hasSemanticContext = true;
 		}
 		dipsIntoOuterContext |= template.getReachesIntoOuterContext();
@@ -694,7 +694,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	private ATNConfig matchSlotAt(int mapIndex, int stateNumber, int alt, @Nullable SemanticContext ls) {
 		ATNConfig mergedConfig = mergedConfigs.indexGet(mapIndex);
 		SemanticContext rs = mergedConfig.getSemanticContext();
-		if (ls == rs || (ls != null && ls.equals(rs))) {
+		if (ls == rs || SemanticContext.equalsNonIdentical(ls, rs)) {
 			return mergedConfig;
 		}
 		if (this.unmerged != null) {
@@ -710,7 +710,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			ATNConfig unmergedConfig = overflow.get(i);
 			if (key == keyOf(unmergedConfig.getState().stateNumber, unmergedConfig.getAlt())) {
 				SemanticContext urs = unmergedConfig.getSemanticContext();
-				if (ls == urs || (ls != null && ls.equals(urs))) {
+				if (ls == urs || SemanticContext.equalsNonIdentical(ls, urs)) {
 					return unmergedConfig;
 				}
 			}
@@ -786,11 +786,8 @@ public class ATNConfigSet implements Set<ATNConfig> {
 			uniqueAlt = ATN.INVALID_ALT_NUMBER;
 		}
 
-		if (!hasSemanticContext) {
-			SemanticContext sem = config.getSemanticContext();
-			if (sem != SemanticContext.NONE && !SemanticContext.NONE.equals(sem)) {
-				hasSemanticContext = true;
-			}
+		if (!hasSemanticContext && config.getSemanticContext() != SemanticContext.NONE) {
+			hasSemanticContext = true;
 		}
 		if (!dipsIntoOuterContext && config.getReachesIntoOuterContext()) {
 			dipsIntoOuterContext = true;

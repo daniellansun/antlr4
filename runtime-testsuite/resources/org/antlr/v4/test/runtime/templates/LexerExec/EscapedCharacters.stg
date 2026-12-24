@@ -1,0 +1,21 @@
+TestType() ::= "Lexer"
+
+Grammar ::= [
+	"L": {<grammar("L")>}
+]
+
+Input() ::= "x<\n>"
+
+Output() ::= <<
+[@0,0:0='x',\<2>,1:0]
+[@1,1:1='\n',\<1>,1:1]
+[@2,2:1='\<EOF>',\<-1>,2:0]<\n>
+>>
+
+Errors() ::= ""
+
+grammar(grammarName) ::= <<
+lexer grammar <grammarName>;
+LF : '\u000A';
+X  : 'x';
+>>

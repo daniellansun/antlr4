@@ -42,7 +42,6 @@ public class TestANTLRLexerMismatchRecovery {
 		assertThrowsMismatch("options", "mOPTIONS");
 		assertThrowsMismatch("tokens", "mTOKENS_SPEC");
 		assertThrowsMismatch("channels", "mCHANNELS");
-		assertThrowsMismatch("tree", "mTREE_GRAMMAR");
 	}
 
 	@Test

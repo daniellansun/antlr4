@@ -405,28 +405,22 @@ public class TestToolAstApiMessagesAndMalformedGrammar extends BaseTest {
 
 	@Test
 	public void unicodeDataLookupEveryPropertyAndAlias() {
-		// Executes every generated addProperty via class init (already done)
-		// and every alias / property lookup in getPropertyCodePoints.
+		// Exercises binary index load and every normalized property/alias lookup
+		// in getPropertyCodePoints.
 		try {
 			Class<?> ud = Class.forName("org.antlr.v4.unicode.UnicodeData");
-			java.lang.reflect.Field ranges = ud.getDeclaredField("propertyCodePointRanges");
-			ranges.setAccessible(true);
+			java.lang.reflect.Method allKeys = ud.getDeclaredMethod("getAllPropertyKeys");
+			allKeys.setAccessible(true);
 			@SuppressWarnings("unchecked")
-			java.util.Map<String, ?> map = (java.util.Map<String, ?>) ranges.get(null);
+			java.util.List<String> keys = (java.util.List<String>) allKeys.invoke(null);
 			java.lang.reflect.Method get = ud.getMethod("getPropertyCodePoints", String.class);
 			int n = 0;
-			for (String key : map.keySet()) {
-				assertNotNull(get.invoke(null, key));
+			for (String key : keys) {
+				assertEquals("Keys in unicodedata.bin must normalize hyphens to underscores: " + key, -1, key.indexOf('-'));
+				assertNotNull("Expected non-null IntervalSet for key: " + key, get.invoke(null, key));
 				n++;
 			}
-			java.lang.reflect.Field aliases = ud.getDeclaredField("propertyAliases");
-			aliases.setAccessible(true);
-			@SuppressWarnings("unchecked")
-			java.util.Map<String, String> aliasMap = (java.util.Map<String, String>) aliases.get(null);
-			for (String alias : aliasMap.keySet()) {
-				get.invoke(null, alias);
-			}
-			assertTrue(n > 100);
+			assertTrue(n > 3000);
 			// unknown property
 			assertNull(get.invoke(null, "this_property_does_not_exist_zz"));
 		}

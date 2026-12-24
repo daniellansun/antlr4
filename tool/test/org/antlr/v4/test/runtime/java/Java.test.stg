@@ -209,6 +209,7 @@ Pass() ::= ""
 StringList() ::= "List\<String>"
 
 BuildParseTrees() ::= "setBuildParseTree(true);"
+SetBuildParseTree(v) ::= "setBuildParseTree(<v>);"
 
 BailErrorStrategy() ::= <%setErrorHandler(new BailErrorStrategy());%>
 
@@ -245,6 +246,7 @@ RuleInvocationStack() ::= "getRuleInvocationStack()"
 
 FULL_CONTEXT_DFA() ::= "getInterpreter().enable_global_context_dfa = true;"
 LL_EXACT_AMBIG_DETECTION() ::= <<_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);>>
+SetPredictionMode(m) ::= <<_interp.setPredictionMode(PredictionMode.<m>);>>
 
 ParserToken(parser, token) ::= <%<parser>.<token>%>
 

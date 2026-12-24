@@ -133,10 +133,6 @@ public class TestANTLRParserRuleRecovery {
 				threw = true;
 				assertNotNull(expected);
 			}
-			catch (org.antlr.v4.parse.v3TreeGrammarException expected) {
-				threw = true;
-				assertNotNull(expected.location);
-			}
 			assertTrue("expected a syntax error for: " + grammar,
 				threw || parser.getNumberOfSyntaxErrors() > 0);
 		}

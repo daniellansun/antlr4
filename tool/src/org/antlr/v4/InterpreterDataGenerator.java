@@ -1,0 +1,70 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4;
+
+import org.antlr.v4.runtime.misc.IntegerList;
+import org.antlr.v4.tool.ATNSerializationCache;
+import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LexerGrammar;
+
+import java.util.Arrays;
+
+/**
+ * Package-private helper extracted from {@link Tool} to build {@code .interp}
+ * metadata files while keeping {@link Tool} focused and below 1,000 LOC.
+ */
+final class InterpreterDataGenerator {
+	private InterpreterDataGenerator() {
+	}
+
+	static String generate(Grammar g) {
+		StringBuilder content = new StringBuilder();
+
+		content.append("token literal names:\n");
+		String[] names = g.getTokenLiteralNames();
+		for (String name : names) {
+			content.append(name).append('\n');
+		}
+		content.append('\n');
+
+		content.append("token symbolic names:\n");
+		names = g.getTokenSymbolicNames();
+		for (String name : names) {
+			content.append(name).append('\n');
+		}
+		content.append('\n');
+
+		content.append("rule names:\n");
+		names = g.getRuleNames();
+		for (String name : names) {
+			content.append(name).append('\n');
+		}
+		content.append('\n');
+
+		if (g.isLexer()) {
+			content.append("channel names:\n");
+			// Indexes 0 and 1 are placeholders. getInterpreterChannelNames
+			// starts user channels at index 2. A hole is the two-quote line,
+			// never a blank line, because a blank line ends this section.
+			for (String channel : g.getInterpreterChannelNames()) {
+				content.append(Grammar.interpreterChannelLine(channel)).append('\n');
+			}
+			content.append('\n');
+
+			content.append("mode names:\n");
+			for (String mode : ((LexerGrammar) g).modes.keySet()) {
+				content.append(mode).append('\n');
+			}
+		}
+		content.append('\n');
+
+		IntegerList serializedATN = ATNSerializationCache.getSerialized(g, g.atn, Arrays.asList(g.getRuleNames()));
+		content.append("atn:\n");
+		content.append(serializedATN.toString());
+		return content.toString();
+	}
+}

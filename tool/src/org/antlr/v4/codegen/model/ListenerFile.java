@@ -19,7 +19,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Predicate;
 
 /** A model object representing a parse tree listener file.
  *  These are the rules specific events triggered by a parse tree visitor.
@@ -30,6 +29,14 @@ public class ListenerFile extends OutputFile {
 	public String exportMacro; // from -DexportMacro cmd-line
 	public String grammarName;
 	public String parserName;
+	/**
+	 * Enclosing class name that defines generated rule context classes
+	 * ({@code <Parser>Contexts} under {@code -split-parser}, or {@link #parserName}
+	 * otherwise).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String contextClassName;
 	/**
 	 * Whether concise listener emission is enabled via
 	 * {@link org.antlr.v4.codegen.Target#supportsCompactListenerAndVisitor()}.
@@ -51,20 +58,14 @@ public class ListenerFile extends OutputFile {
 	@ModelElement public Action header;
 	@ModelElement public Map<String, Action> namedActions;
 
-	private static final Predicate<ActionAST> UNSCOPED_ACTION_FILTER = new Predicate<ActionAST>() {
-		@Override
-		public boolean test(ActionAST ast) {
-			return ast.getScope() == null;
-		}
-	};
-
 	public ListenerFile(OutputModelFactory factory, String fileName) {
 		super(factory, fileName);
 		Grammar g = factory.getGrammar();
 		parserName = g.getRecognizerName();
+		contextClassName = org.antlr.v4.codegen.SplitParserCodeGenSupport.getContextClassName(factory.getTarget(), g);
 		grammarName = g.name;
 
-		namedActions = buildNamedActions(factory.getGrammar(), UNSCOPED_ACTION_FILTER);
+		namedActions = buildNamedActions(g, UNSCOPED_ACTION_FILTER);
 
 		for (Map.Entry<String, List<RuleAST>> entry : g.contextASTs.entrySet()) {
 			for (RuleAST ruleAST : entry.getValue()) {

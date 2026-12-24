@@ -60,15 +60,20 @@ public class CodeGenPipeline {
 			}
 		}
 		else {
-			if (target.needsHeader()) {
-				ST parser = gen.generateParser(true);
-				if (g.tool.errMgr.getNumErrors() == errorCount) {
-					writeRecognizer(parser, gen, true);
-				}
+			if (SplitParserCodeGenSupport.isSplitParser(target, g)) {
+				SplitParserCodeGenSupport.generateAndWriteSplitParser(this, gen, errorCount);
 			}
-			ST parser = gen.generateParser(false);
-			if (g.tool.errMgr.getNumErrors() == errorCount) {
-				writeRecognizer(parser, gen, false);
+			else {
+				if (target.needsHeader()) {
+					ST parser = gen.generateParser(true);
+					if (g.tool.errMgr.getNumErrors() == errorCount) {
+						writeRecognizer(parser, gen, true);
+					}
+				}
+				ST parser = gen.generateParser(false);
+				if (g.tool.errMgr.getNumErrors() == errorCount) {
+					writeRecognizer(parser, gen, false);
+				}
 			}
 
 			if ( g.tool.gen_listener ) {
@@ -128,6 +133,19 @@ public class CodeGenPipeline {
 	}
 
 	protected void writeRecognizer(ST template, CodeGenerator gen, boolean header) {
+		writeRecognizer(template, gen, header ? SourceType.HEADER : SourceType.SOURCE);
+	}
+
+	/**
+	 * Optionally inspects {@code template} with {@link STViz} and writes it as
+	 * the recognizer output for {@code sourceType}.
+	 *
+	 * @param template rendered recognizer template
+	 * @param gen active code generator
+	 * @param sourceType monolithic, header, or split-parser flavor
+	 * @since 4.13.2.25
+	 */
+	protected void writeRecognizer(ST template, CodeGenerator gen, SourceType sourceType) {
 		if ( g.tool.launch_ST_inspector ) {
 			STViz viz = template.inspect();
 			if (g.tool.ST_inspector_wait_for_close) {
@@ -135,11 +153,12 @@ public class CodeGenPipeline {
 					viz.waitForClose();
 				}
 				catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
 					g.tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, ex);
 				}
 			}
 		}
 
-		gen.writeRecognizer(template, header);
+		gen.writeRecognizer(template, sourceType);
 	}
 }

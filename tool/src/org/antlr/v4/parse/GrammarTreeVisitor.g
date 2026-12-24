@@ -58,26 +58,7 @@ public ErrorManager getErrorManager() { return null; }
 
 public void visitGrammar(GrammarAST t) { visit(t, "grammarSpec"); }
 public void visit(GrammarAST t, String ruleName) {
-	CommonTreeNodeStream nodes = new CommonTreeNodeStream(new GrammarASTAdaptor(), t);
-	setTreeNodeStream(nodes);
-	try {
-		Method m = getClass().getMethod(ruleName);
-		m.invoke(this);
-	}
-	catch (Throwable e) {
-		ErrorManager errMgr = getErrorManager();
-		if ( e instanceof InvocationTargetException ) {
-			e = e.getCause();
-		}
-
-		if ( errMgr==null ) {
-			System.err.println("can't find rule "+ruleName+
-							   " or tree structure error: "+t.toStringTree()
-							   );
-			e.printStackTrace(System.err);
-		}
-		else errMgr.toolError(ErrorType.INTERNAL_ERROR, e);
-	}
+	GrammarTreeVisitorSupport.visit(this, t, ruleName);
 }
 
 public void discoverGrammar(GrammarRootAST root, GrammarAST ID) { }
@@ -104,6 +85,15 @@ public void discoverRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers
 public void finishRule(RuleAST rule, GrammarAST ID, GrammarAST block) { }
 public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
                               GrammarAST block) { }
+/**
+ * Callback invoked for lexer rules carrying optional rule-level options.
+ *
+ * @since 4.13.2.25
+ */
+public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
+                              GrammarAST options, GrammarAST block) {
+	discoverLexerRule(rule, ID, modifiers, block);
+}
 public void finishLexerRule(RuleAST rule, GrammarAST ID, GrammarAST block) { }
 public void ruleCatch(GrammarAST arg, ActionAST action) { }
 public void finallyAction(ActionAST action) { }
@@ -484,7 +474,8 @@ lexerRule
 	:	^(	RULE TOKEN_REF
 			{currentRuleName=$TOKEN_REF.text; currentRuleAST=$RULE;}
 			(^(RULEMODIFIERS m=FRAGMENT {mods.add($m);}))?
-      		{discoverLexerRule((RuleAST)$RULE, $TOKEN_REF, mods, (GrammarAST)input.LT(1));}
+			opts=optionsSpec*
+      		{discoverLexerRule((RuleAST)$RULE, $TOKEN_REF, mods, $opts.start, (GrammarAST)input.LT(1));}
       		lexerRuleBlock
       		{
       		finishLexerRule((RuleAST)$RULE, $TOKEN_REF, $lexerRuleBlock.start);

@@ -38,5 +38,11 @@ TestTemplates ::= [
 	"OpenDeviceStatement_3": [],
 	"Wildcard": [],
 	"OrderingPredicates": [],
-	"TokenOffset": []
+	"TokenOffset": [],
+	"ListLabelsOnRuleRefStartOfAlt": [],
+	"uStartingCharDoesNotCauseIllegalUnicodeEscape": [],
+	"BuildParseTree_FALSE": [],
+	"BuildParseTree_TRUE": [],
+	"PredictionMode_LL": [],
+	"PredictionMode_SLL": []
 ]

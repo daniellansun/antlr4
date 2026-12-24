@@ -122,6 +122,30 @@ public class ParserATNFactory implements ATNFactory {
 		return true;
 	}
 
+	/**
+	 * Returns whether {@link #plus} and {@link #star} record candidate blocks
+	 * in {@link #preventEpsilonClosureBlocks} for post-build epsilon closure
+	 * validation.
+	 *
+	 * @return {@code true} to collect epsilon-closure blocks, {@code false} to skip
+	 * @since 4.13.2.25
+	 */
+	protected boolean trackEpsilonClosureBlocks() {
+		return trackEpsilonBlocks();
+	}
+
+	/**
+	 * Returns whether {@link #optional} records candidate blocks in
+	 * {@link #preventEpsilonOptionalBlocks} for post-build epsilon optional
+	 * validation.
+	 *
+	 * @return {@code true} to collect epsilon-optional blocks, {@code false} to skip
+	 * @since 4.13.2.25
+	 */
+	protected boolean trackEpsilonOptionalBlocks() {
+		return trackEpsilonBlocks();
+	}
+
 	@NotNull
 	@Override
 	public ATN createATN() {
@@ -140,7 +164,7 @@ public class ParserATNFactory implements ATNFactory {
 		return atn;
 	}
 
-	private void checkEpsilonClosureBlocks(LL1Analyzer analyzer) {
+	void checkEpsilonClosureBlocks(LL1Analyzer analyzer) {
 		for (Tuple3<? extends Rule, ? extends ATNState, ? extends ATNState> pair : preventEpsilonClosureBlocks) {
 			ATNState blkStart = pair.getItem2();
 			ATNState blkStop = pair.getItem3();
@@ -211,9 +235,11 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle rule(@NotNull GrammarAST ruleAST, @NotNull String name, @NotNull Handle blk) {
 		Rule r = g.getRule(name);
 		RuleStartState start = atn.ruleToStartState[r.index];
-		epsilon(start, blk.left);
 		RuleStopState stop = atn.ruleToStopState[r.index];
-		epsilon(blk.right, stop);
+		if (blk != null) {
+			epsilon(start, blk.left);
+			epsilon(blk.right, stop);
+		}
 		Handle h = new Handle(start, stop);
 //		ATNPrinter ser = new ATNPrinter(g, h.left);
 //		System.out.println(ruleAST.toStringTree()+":\n"+ser.asString());
@@ -429,7 +455,9 @@ public class ParserATNFactory implements ATNFactory {
 		if ( ebnfRoot==null ) {
 			if ( alts.size()==1 ) {
 				Handle h = alts.get(0);
-				blkAST.atnState = h.left;
+				if ( h!=null ) {
+					blkAST.atnState = h.left;
+				}
 				return h;
 			}
 			BlockStartState start = newState(BasicBlockStartState.class, blkAST);
@@ -463,12 +491,17 @@ public class ParserATNFactory implements ATNFactory {
 		BlockEndState end = newState(BlockEndState.class, blkAST);
 		start.endState = end;
 		for (Handle alt : alts) {
+			if ( alt==null ) {
+				continue;
+			}
 			// hook alts up to decision block
 			epsilon(start, alt.left);
 			epsilon(alt.right, end);
 			// no back link in ATN so must walk entire alt to see if we can
 			// strip out the epsilon to 'end' state
-			tailEpsilonRemover.visitPooled(alt.left);
+			if ( alt.left!=null ) {
+				tailEpsilonRemover.visitPooled(alt.left);
+			}
 		}
 		Handle h = new Handle(start, end);
 //		FASerializer ser = new FASerializer(g, h.left);
@@ -487,32 +520,59 @@ public class ParserATNFactory implements ATNFactory {
 	@NotNull
 	public Handle elemList(@NotNull List<Handle> els) {
 		int n = els.size();
-		for (int i = 0; i < n - 1; i++) {	// hook up elements (visit all but last)
-			Handle el = els.get(i);
-			// if el is of form o-x->o for x in {rule, action, pred, token, ...}
-			// and not last in alt
-            Transition tr = null;
-            if ( el.left.getNumberOfTransitions()==1 ) tr = el.left.transition(0);
-            boolean isRuleTrans = tr instanceof RuleTransition;
-            if ( el.left.getStateType() == ATNState.BASIC &&
-				el.right.getStateType()== ATNState.BASIC &&
-				tr!=null && (isRuleTrans && ((RuleTransition)tr).followState == el.right || tr.target == el.right) )
-			{
-				// we can avoid epsilon edge to next el
-				if ( isRuleTrans ) ((RuleTransition)tr).followState = els.get(i+1).left;
-                else tr.target = els.get(i+1).left;
-				atn.removeState(el.right); // we skipped over this state
-			}
-			else { // need epsilon if previous block's right end node is complicated
-				epsilon(el.right, els.get(i+1).left);
+		if ( n==0 ) {
+			return null;
+		}
+		Handle prev = null;
+		for (int i = 0; i < n; i++) {
+			Handle cur = els.get(i);
+			if ( cur!=null ) {
+				if ( prev!=null ) {
+					connectElements(prev, cur);
+				}
+				prev = cur;
 			}
 		}
 		Handle first = els.get(0);
-		Handle last = els.get(n -1);
+		Handle last = els.get(n - 1);
 		if ( first==null || last==null ) {
 			g.tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "element list has first|last == null");
+			return null;
 		}
 		return new Handle(first.left, last.right);
+	}
+
+	private void connectElements(@Nullable Handle el, @Nullable Handle next) {
+		if ( el==null || next==null ) {
+			return;
+		}
+		// if el is of form o-x->o for x in {rule, action, pred, token, ...}
+		// and not last in alt
+		Transition tr = (el.left != null && el.left.getNumberOfTransitions() == 1) ? el.left.transition(0) : null;
+		boolean isRuleTrans = tr instanceof RuleTransition;
+		if ( canBypassRightState(el, tr, isRuleTrans) && next.left != null ) {
+			// we can avoid epsilon edge to next el
+			if ( isRuleTrans ) {
+				((RuleTransition)tr).followState = next.left;
+			}
+			else {
+				tr.target = next.left;
+			}
+			atn.removeState(el.right); // we skipped over this state
+		}
+		else { // need epsilon if previous block's right end node is complicated
+			epsilon(el.right, next.left);
+		}
+	}
+
+	private static boolean canBypassRightState(Handle el, @Nullable Transition tr, boolean isRuleTrans) {
+		if ( tr==null || el.left==null || el.right==null ) {
+			return false;
+		}
+		if ( el.left.getStateType() != ATNState.BASIC || el.right.getStateType() != ATNState.BASIC ) {
+			return false;
+		}
+		return isRuleTrans ? ((RuleTransition)tr).followState == el.right : tr.target == el.right;
 	}
 
 	/**
@@ -532,7 +592,7 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle optional(@NotNull GrammarAST optAST, @NotNull Handle blk) {
 		BlockStartState blkStart = (BlockStartState)blk.left;
 		ATNState blkEnd = blk.right;
-		if (trackEpsilonBlocks()) {
+		if (trackEpsilonOptionalBlocks()) {
 			preventEpsilonOptionalBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
 		}
 
@@ -562,7 +622,7 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle plus(@NotNull GrammarAST plusAST, @NotNull Handle blk) {
 		PlusBlockStartState blkStart = (PlusBlockStartState)blk.left;
 		BlockEndState blkEnd = (BlockEndState)blk.right;
-		if (trackEpsilonBlocks()) {
+		if (trackEpsilonClosureBlocks()) {
 			preventEpsilonClosureBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
 		}
 
@@ -615,7 +675,7 @@ public class ParserATNFactory implements ATNFactory {
 	public Handle star(@NotNull GrammarAST starAST, @NotNull Handle elem) {
 		StarBlockStartState blkStart = (StarBlockStartState)elem.left;
 		BlockEndState blkEnd = (BlockEndState)elem.right;
-		if (trackEpsilonBlocks()) {
+		if (trackEpsilonClosureBlocks()) {
 			preventEpsilonClosureBlocks.add(Tuple.create(currentRule, blkStart, blkEnd));
 		}
 
@@ -665,6 +725,9 @@ public class ParserATNFactory implements ATNFactory {
 	}
 
 	protected void epsilon(ATNState a, @NotNull ATNState b, boolean prepend) {
+		if (a == null || b == null) {
+			return;
+		}
 		for (Transition t : a.getTransitions()) {
 			if (t.getSerializationType() != Transition.EPSILON) {
 				continue;
@@ -676,10 +739,8 @@ public class ParserATNFactory implements ATNFactory {
 			}
 		}
 
-		if ( a!=null ) {
-			int index = prepend ? 0 : a.getNumberOfTransitions();
-			a.addTransition(index, new EpsilonTransition(b));
-		}
+		int index = prepend ? 0 : a.getNumberOfTransitions();
+		a.addTransition(index, new EpsilonTransition(b));
 	}
 
 	/** Define all the rule begin/end ATNStates to solve forward reference

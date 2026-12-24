@@ -213,42 +213,11 @@ public class Utils {
 	/** Convert the list to a UTF-16 encoded char array. If all values are less
 	 *  than the 0xFFFF 16-bit code point limit then this is just a char array
 	 *  of 16-bit char as usual. For values in the supplementary range, encode
-	 * them as two UTF-16 code units.
+	 *  them as two UTF-16 code units.
 	 */
 	public static char[] toCharArray(IntegerList data) {
 		if ( data==null ) return null;
-
-		// Optimize for the common case (all data values are
-		// < 0xFFFF) to avoid an extra scan
-		char[] resultArray = new char[data.size()];
-		int resultIdx = 0;
-		boolean calculatedPreciseResultSize = false;
-		for (int i = 0; i < data.size(); i++) {
-			int codePoint = data.get(i);
-			// Calculate the precise result size if we encounter
-			// a code point > 0xFFFF
-			if (!calculatedPreciseResultSize &&
-			    Character.isSupplementaryCodePoint(codePoint)) {
-				resultArray = Arrays.copyOf(resultArray, charArraySize(data));
-				calculatedPreciseResultSize = true;
-			}
-
-			// This will throw IllegalArgumentException if
-			// the code point is not a valid Unicode code point
-			int charsWritten = Character.toChars(codePoint, resultArray, resultIdx);
-			resultIdx += charsWritten;
-		}
-
-		return resultArray;
-	}
-
-	private static int charArraySize(IntegerList data) {
-		int result = 0;
-		for (int i = 0; i < data.size(); i++) {
-			result += Character.charCount(data.get(i));
-		}
-
-		return result;
+		return data.toCharArray();
 	}
 
 	/**
@@ -263,6 +232,119 @@ public class Utils {
 			i = bits.nextSetBit(i+1);
 		}
 		return s;
+	}
+
+	/**
+	 * Expands tab characters ({@code '\t'}) in {@code s} to spaces aligned on
+	 * {@code tabSize}-column stops.
+	 *
+	 * @param s input string, or {@code null}
+	 * @param tabSize positive tab stop width
+	 * @return string with tabs expanded, or {@code null} if {@code s} is {@code null}
+	 * @throws IllegalArgumentException if {@code tabSize <= 0}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static String expandTabs(@Nullable String s, int tabSize) {
+		if (tabSize <= 0) {
+			throw new IllegalArgumentException("tabSize must be positive: " + tabSize);
+		}
+		if (s == null || s.indexOf('\t') < 0) {
+			return s;
+		}
+		StringBuilder buf = new StringBuilder(s.length());
+		int col = 0;
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			switch (c) {
+				case '\n':
+					col = 0;
+					buf.append(c);
+					break;
+				case '\t':
+					int n = tabSize - (col % tabSize);
+					col += n;
+					for (int sp = 0; sp < n; sp++) {
+						buf.append(' ');
+					}
+					break;
+				default:
+					col++;
+					buf.append(c);
+					break;
+			}
+		}
+		return buf.toString();
+	}
+
+	/**
+	 * Returns a string containing {@code n} ASCII space characters.
+	 *
+	 * @param n number of spaces (non-positive returns {@code ""})
+	 * @return {@code n} spaces
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public static String spaces(int n) {
+		return sequence(n, " ");
+	}
+
+	/**
+	 * Returns a string containing {@code n} newline characters ({@code '\n'}).
+	 *
+	 * @param n number of newlines (non-positive returns {@code ""})
+	 * @return {@code n} newlines
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public static String newlines(int n) {
+		return sequence(n, "\n");
+	}
+
+	/**
+	 * Returns {@code s} repeated {@code n} times.
+	 *
+	 * @param n repetition count (non-positive returns {@code ""})
+	 * @param s string to repeat
+	 * @return repeated string
+	 * @throws OutOfMemoryError if {@code (long) n * s.length()} exceeds VM array limits
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public static String sequence(int n, @NotNull String s) {
+		if (n <= 0 || s.isEmpty()) {
+			return "";
+		}
+		long cap = (long) n * s.length();
+		if (cap > Integer.MAX_VALUE - 8) {
+			throw new OutOfMemoryError("Requested sequence length exceeds VM limit");
+		}
+		StringBuilder buf = new StringBuilder((int) cap);
+		for (int sp = 0; sp < n; sp++) {
+			buf.append(s);
+		}
+		return buf.toString();
+	}
+
+	/**
+	 * Counts occurrences of character {@code x} in {@code s}.
+	 *
+	 * @param s string to scan, or {@code null}
+	 * @param x target character
+	 * @return number of occurrences of {@code x} in {@code s} ({@code 0} if {@code s} is {@code null})
+	 * @since 4.13.2.25
+	 */
+	public static int count(@Nullable String s, char x) {
+		if (s == null) {
+			return 0;
+		}
+		int n = 0;
+		for (int i = 0; i < s.length(); i++) {
+			if (s.charAt(i) == x) {
+				n++;
+			}
+		}
+		return n;
 	}
 
 	/**

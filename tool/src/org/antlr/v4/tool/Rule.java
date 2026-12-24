@@ -105,13 +105,52 @@ public class Rule implements AttributeResolver {
 
 	public int actionIndex = -1; // if lexer; 0..n-1 for n actions in a rule
 
+	private boolean caseInsensitive;
+
 	public Rule(Grammar g, String name, RuleAST ast, int numberOfAlts) {
+		this(g, name, ast, numberOfAlts, null, false);
+	}
+
+	/**
+	 * Constructs a rule with an explicit lexer mode and case-insensitivity flag.
+	 *
+	 * @param g owning grammar
+	 * @param name rule name
+	 * @param ast rule AST node
+	 * @param numberOfAlts number of outer alternatives
+	 * @param lexerMode lexer mode name, or {@code null} for parser rules
+	 * @param caseInsensitive whether case-insensitive matching applies to this lexer rule
+	 * @since 4.13.2.25
+	 */
+	public Rule(Grammar g, String name, RuleAST ast, int numberOfAlts, String lexerMode, boolean caseInsensitive) {
 		this.g = g;
 		this.name = name;
 		this.ast = ast;
 		this.numberOfAlts = numberOfAlts;
+		this.mode = lexerMode;
+		this.caseInsensitive = caseInsensitive;
 		alt = new Alternative[numberOfAlts+1]; // 1..n
 		for (int i=1; i<=numberOfAlts; i++) alt[i] = new Alternative(this, i);
+	}
+
+	/**
+	 * Returns whether case-insensitive matching is active for this lexer rule.
+	 *
+	 * @return {@code true} if case-insensitive matching is enabled for this rule
+	 * @since 4.13.2.25
+	 */
+	public boolean isCaseInsensitive() {
+		return caseInsensitive;
+	}
+
+	/**
+	 * Sets whether case-insensitive matching is active for this lexer rule.
+	 *
+	 * @param caseInsensitive {@code true} to enable case-insensitive matching
+	 * @since 4.13.2.25
+	 */
+	public void setCaseInsensitive(boolean caseInsensitive) {
+		this.caseInsensitive = caseInsensitive;
 	}
 
 	public String getBaseContext() {

@@ -69,7 +69,6 @@ public class TestANTLRLexerSrcDirectiveAndBacktracking {
 		assertFailed("x", "mOPTIONS");
 		assertFailed("x", "mTOKENS_SPEC");
 		assertFailed("x", "mCHANNELS");
-		assertFailed("x", "mTREE_GRAMMAR");
 		assertFailed("x", "mLEXER_CHAR_SET");
 		assertFailed("x", "mNESTED_ACTION");
 		assertFailed("x", "mARG_ACTION");

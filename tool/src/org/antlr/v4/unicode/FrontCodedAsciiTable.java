@@ -1,0 +1,205 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.unicode;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Compact, read-only, front-coded ASCII string-to-{@code int} lookup table
+ * backed directly by a validated byte slice of {@code unicodedata.bin}.
+ *
+ * <p>Keys are stored sorted in unsigned-byte ASCII order in fixed-size blocks
+ * ({@code blockRatio} entries per block, first entry stored uncompressed as a
+ * binary-search anchor, subsequent entries prefix-compressed against the
+ * preceding key). Lookups run in {@code O(log(N / R) + R)} with zero per-key
+ * heap objects and zero allocation on anchor hits.</p>
+ */
+final class FrontCodedAsciiTable {
+	private final byte[] data;
+	private final int keyCount;
+	private final int blockRatio;
+	private final int maxKeyLen;
+	private final int[] blockOffsets;
+	private final int endOffset;
+
+	FrontCodedAsciiTable(byte[] data, int offset) {
+		this(data, offset, data.length);
+	}
+
+	FrontCodedAsciiTable(byte[] data, int offset, int limit) {
+		if (offset < 0 || limit < offset || limit > data.length) {
+			throw new IllegalStateException("Invalid front-coded table bounds: offset=" + offset + ", limit=" + limit);
+		}
+		this.data = data;
+		int[] cursor = new int[] { offset };
+		this.keyCount = UnicodeBinaryReader.readVarint(data, cursor, limit);
+		this.blockRatio = UnicodeBinaryReader.readVarint(data, cursor, limit);
+		this.maxKeyLen = UnicodeBinaryReader.readVarint(data, cursor, limit);
+		int keyDataLen = UnicodeBinaryReader.readVarint(data, cursor, limit);
+		int payloadStart = cursor[0];
+		if (blockRatio <= 0 || keyCount < 0 || maxKeyLen < 0 || keyDataLen < 0 || keyDataLen > limit - payloadStart) {
+			throw new IllegalStateException(
+				"Invalid front-coded table header: keyCount=" + keyCount + ", blockRatio=" + blockRatio
+					+ ", maxKeyLen=" + maxKeyLen + ", keyDataLen=" + keyDataLen);
+		}
+		this.endOffset = payloadStart + keyDataLen;
+
+		int blockCount = keyCount == 0 ? 0 : ((keyCount - 1) / blockRatio) + 1;
+		int[] offsets = new int[blockCount];
+		int pos = payloadStart;
+		int prevLen = 0;
+		for (int i = 0; i < keyCount; i++) {
+			int inBlock = i % blockRatio;
+			if (inBlock == 0) {
+				offsets[i / blockRatio] = pos;
+				int anchorLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+				pos += UnicodeBinaryReader.varintSize(anchorLen);
+				if (anchorLen > maxKeyLen || anchorLen > endOffset - pos) {
+					throw new IllegalStateException("Invalid anchor length " + anchorLen + " at offset " + pos);
+				}
+				pos += anchorLen;
+				pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
+				prevLen = anchorLen;
+			}
+			else {
+				int lcp = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+				pos += UnicodeBinaryReader.varintSize(lcp);
+				int suffixLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+				pos += UnicodeBinaryReader.varintSize(suffixLen);
+				if (lcp > prevLen || suffixLen > maxKeyLen - lcp || suffixLen > endOffset - pos) {
+					throw new IllegalStateException(
+						"Invalid delta entry (lcp=" + lcp + ", suffixLen=" + suffixLen + ") at offset " + pos);
+				}
+				pos += suffixLen;
+				pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
+				prevLen = lcp + suffixLen;
+			}
+		}
+		if (pos != endOffset) {
+			throw new IllegalStateException("Corrupt front-coded ASCII table: expected end " + endOffset + ", got " + pos);
+		}
+		this.blockOffsets = offsets;
+	}
+
+	int getEndOffset() {
+		return endOffset;
+	}
+
+	int size() {
+		return keyCount;
+	}
+
+	/**
+	 * Looks up an already-normalized ASCII key and returns its non-negative
+	 * mapped integer value, or {@code -1} if absent.
+	 */
+	int lookup(String key) {
+		int keyLen = key.length();
+		if (keyCount == 0 || keyLen > maxKeyLen) {
+			return -1;
+		}
+		int lo = 0;
+		int hi = blockOffsets.length - 1;
+		while (lo <= hi) {
+			int mid = (lo + hi) >>> 1;
+			int pos = blockOffsets[mid];
+			int anchorLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			int anchorStart = pos + UnicodeBinaryReader.varintSize(anchorLen);
+			int cmp = compareAscii(key, data, anchorStart, anchorLen);
+			if (cmp == 0) {
+				return UnicodeBinaryReader.readVarintInline(data, anchorStart + anchorLen, endOffset);
+			}
+			if (cmp < 0) {
+				hi = mid - 1;
+			}
+			else {
+				lo = mid + 1;
+			}
+		}
+		if (hi < 0) {
+			return -1;
+		}
+		return scanBlock(hi, key);
+	}
+
+	private int scanBlock(int blockIndex, String key) {
+		int entriesInBlock = Math.min(blockRatio, keyCount - blockIndex * blockRatio);
+		if (entriesInBlock <= 1) {
+			return -1;
+		}
+		byte[] buf = new byte[maxKeyLen];
+		int pos = blockOffsets[blockIndex];
+		int anchorLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+		pos += UnicodeBinaryReader.varintSize(anchorLen);
+		System.arraycopy(data, pos, buf, 0, anchorLen);
+		pos += anchorLen;
+		pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
+
+		for (int k = 1; k < entriesInBlock; k++) {
+			int lcp = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			pos += UnicodeBinaryReader.varintSize(lcp);
+			int suffixLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			pos += UnicodeBinaryReader.varintSize(suffixLen);
+			System.arraycopy(data, pos, buf, lcp, suffixLen);
+			pos += suffixLen;
+			int val = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			pos += UnicodeBinaryReader.varintSize(val);
+			int cmp = compareAscii(key, buf, 0, lcp + suffixLen);
+			if (cmp == 0) {
+				return val;
+			}
+			if (cmp < 0) {
+				return -1;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Decodes all stored keys in sorted order (used by unit tests verifying
+	 * complete lookup coverage).
+	 */
+	List<String> keys() {
+		List<String> out = new ArrayList<String>(keyCount);
+		byte[] buf = new byte[maxKeyLen];
+		for (int b = 0; b < blockOffsets.length; b++) {
+			int entriesInBlock = Math.min(blockRatio, keyCount - b * blockRatio);
+			int pos = blockOffsets[b];
+			int anchorLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+			pos += UnicodeBinaryReader.varintSize(anchorLen);
+			System.arraycopy(data, pos, buf, 0, anchorLen);
+			pos += anchorLen;
+			pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
+			out.add(new String(buf, 0, anchorLen, StandardCharsets.US_ASCII));
+			for (int k = 1; k < entriesInBlock; k++) {
+				int lcp = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+				pos += UnicodeBinaryReader.varintSize(lcp);
+				int suffixLen = UnicodeBinaryReader.readVarintInline(data, pos, endOffset);
+				pos += UnicodeBinaryReader.varintSize(suffixLen);
+				System.arraycopy(data, pos, buf, lcp, suffixLen);
+				pos += suffixLen;
+				pos = UnicodeBinaryReader.skipVarint(data, pos, endOffset);
+				out.add(new String(buf, 0, lcp + suffixLen, StandardCharsets.US_ASCII));
+			}
+		}
+		return out;
+	}
+
+	private static int compareAscii(String key, byte[] bytes, int offset, int len) {
+		int keyLen = key.length();
+		int limit = Math.min(keyLen, len);
+		for (int i = 0; i < limit; i++) {
+			int diff = key.charAt(i) - (bytes[offset + i] & 0xFF);
+			if (diff != 0) {
+				return diff;
+			}
+		}
+		return keyLen - len;
+	}
+}

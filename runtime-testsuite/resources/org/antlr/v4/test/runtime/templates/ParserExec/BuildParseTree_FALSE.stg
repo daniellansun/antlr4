@@ -1,0 +1,35 @@
+TestType() ::= "Parser"
+
+Options ::= [
+	"Debug": false
+]
+
+Grammar ::= [
+	"T": {<grammar("T")>}
+]
+
+Input() ::= "A B"
+
+Rule() ::= "r"
+
+Output() ::= "r<\n>"
+
+Errors() ::= ""
+
+grammar(grammarName) ::= <<
+grammar <grammarName>;
+
+r
+@init {<SetBuildParseTree("false")>}
+	: a b {<ToStringTree("$ctx"):writeln()>}
+	;
+a
+	: A
+	;
+b
+	: B
+	;
+A  : 'A';
+B  : 'B';
+WS : [ \r\n\t]+ -> skip ;
+>>

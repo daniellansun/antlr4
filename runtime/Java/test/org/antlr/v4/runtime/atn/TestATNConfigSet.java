@@ -415,16 +415,17 @@ public class TestATNConfigSet {
 	}
 
 	@Test
-	public void equalButNotIdenticalNoneDoesNotMarkSemanticContext() {
+	public void defaultPredicateIsDistinctFromNoneAndMarksSemanticContext() {
 		ATNConfigSet set = new ATNConfigSet(4);
 		BasicState state = new BasicState();
 		state.stateNumber = 4;
-		SemanticContext.Predicate cloneOfNone = new SemanticContext.Predicate();
-		assertTrue(cloneOfNone != SemanticContext.NONE);
-		assertEquals(SemanticContext.NONE, cloneOfNone);
-		ATNConfig c = ATNConfig.create(state, 1, PredictionContext.EMPTY_LOCAL, cloneOfNone);
+		SemanticContext.Predicate defaultPred = new SemanticContext.Predicate();
+		assertTrue(defaultPred != SemanticContext.NONE);
+		assertFalse(SemanticContext.NONE.equals(defaultPred));
+		assertFalse(defaultPred.equals(SemanticContext.NONE));
+		ATNConfig c = ATNConfig.create(state, 1, PredictionContext.EMPTY_LOCAL, defaultPred);
 		assertTrue(set.add(c));
-		assertFalse(set.hasSemanticContext());
+		assertTrue(set.hasSemanticContext());
 	}
 
 	@Test

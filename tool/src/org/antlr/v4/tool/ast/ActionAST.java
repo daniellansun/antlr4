@@ -19,6 +19,7 @@ public class ActionAST extends GrammarASTWithOptions implements RuleElementAST {
 
 	public ActionAST(ActionAST node) {
 		super(node);
+		this.scope = node.scope;
 		this.resolver = node.resolver;
 		this.chunks = node.chunks;
 	}

@@ -148,48 +148,6 @@
 
         <plugins>
             <plugin>
-                <groupId>com.webguys</groupId>
-                <artifactId>string-template-maven-plugin</artifactId>
-                <version>1.1</version>
-                <!-- this nonsense is for some reason needed to make this plugin work with maven 3 -->
-                <dependencies>
-                    <dependency>
-                        <groupId>org.twdata.maven</groupId>
-                        <artifactId>mojo-executor</artifactId>
-                        <version>2.4.1</version>
-                    </dependency>
-                    <dependency>
-                        <groupId>com.ibm.icu</groupId>
-                        <artifactId>icu4j</artifactId>
-                        <version>77.1</version>
-                    </dependency>
-                </dependencies>
-                <configuration>
-                    <templates>
-                        <template>
-                            <directory>${basedir}/resources/org/antlr/v4/tool/templates</directory>
-                            <name>unicodedata</name>
-                            <target>${basedir}/target/generated-sources/tool/src/org/antlr/v4/unicode/UnicodeData.java</target>
-                            <controller>
-                                <className>org.antlr.v4.unicode.UnicodeDataTemplateController</className>
-                                <sourceVersion>1.8</sourceVersion>
-                                <targetVersion>1.8</targetVersion>
-                                <method>getProperties</method>
-                            </controller>
-                        </template>
-                    </templates>
-                </configuration>
-                <executions>
-                    <execution>
-                        <phase>generate-sources</phase>
-                        <goals>
-                            <goal>render</goal>
-                        </goals>
-                    </execution>
-                </executions>
-            </plugin>
-
-            <plugin>
                 <groupId>org.antlr</groupId>
                 <artifactId>antlr3-maven-plugin</artifactId>
                 <version>3.5.3</version>
@@ -202,6 +160,63 @@
                         <goals>
                             <goal>antlr</goal>
                         </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <id>normalize-generated-sources</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <replaceregexp match="^(// \$ANTLR [0-9]+(?:\.[0-9]+)* [^\r\n]+) [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$"
+                                               replace="\1"
+                                               byline="true"
+                                               encoding="UTF-8"
+                                               preserveLastModified="true">
+                                    <fileset dir="${project.build.directory}/generated-sources/antlr3" includes="**/*.java"/>
+                                </replaceregexp>
+                                <replaceregexp match="^([\t ]*// elements:)[^\r\n]*$"
+                                               replace="\1"
+                                               byline="true"
+                                               encoding="UTF-8"
+                                               preserveLastModified="true">
+                                    <fileset dir="${project.build.directory}/generated-sources/antlr3" includes="**/*.java"/>
+                                </replaceregexp>
+                                <fixcrlf srcdir="${project.build.directory}/generated-sources"
+                                         includes="**/*.java"
+                                         eol="lf"
+                                         encoding="UTF-8"
+                                         outputencoding="UTF-8"
+                                         fixlast="false"
+                                         preserveLastModified="true"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>generate-unicode-data</id>
+                        <phase>process-classes</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <java classname="org.antlr.v4.unicode.UnicodeDataBinaryGenerator"
+                                      classpathref="maven.compile.classpath"
+                                      fork="false"
+                                      failonerror="true">
+                                    <arg value="${project.build.outputDirectory}/org/antlr/v4/unicode/unicodedata.bin"/>
+                                </java>
+                            </target>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>

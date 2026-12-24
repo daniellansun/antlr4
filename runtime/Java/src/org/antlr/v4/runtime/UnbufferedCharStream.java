@@ -124,6 +124,27 @@ public class UnbufferedCharStream implements UnicodeCharStream, CharStream {
 		fill(1); // prime
 	}
 
+	/**
+	 * Constructs an unbuffered character stream reading from {@code input}
+	 * using the specified {@link java.nio.charset.Charset}.
+	 *
+	 * <p>Note: this constructor eagerly primes the buffer via blocking stream
+	 * I/O ({@code fill(1)}). Non-blocking/reactive event-loop callers should
+	 * prefer {@link CharStreams#fromString(String)} or {@link CodePointBuffer}.
+	 * Closing {@code input} remains the caller's responsibility.</p>
+	 *
+	 * @param input source byte stream
+	 * @param bufferSize initial character buffer size
+	 * @param charset character set used to decode {@code input}
+	 * @throws NullPointerException if {@code charset} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public UnbufferedCharStream(InputStream input, int bufferSize, java.nio.charset.Charset charset) {
+		this(bufferSize);
+		this.input = new InputStreamReader(input, java.util.Objects.requireNonNull(charset, "charset"));
+		fill(1); // prime
+	}
+
 	public UnbufferedCharStream(Reader input, int bufferSize) {
 		this(bufferSize);
 		this.input = input;

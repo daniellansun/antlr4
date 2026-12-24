@@ -748,6 +748,30 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if this target supports opt-in {@code -split-parser}
+	 * emission splitting parser, context classes, and DFA/ATN metadata into
+	 * separate source files. Defaults to {@code false}.
+	 *
+	 * @return {@code true} if split-parser generation is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsSplitParser() {
+		return false;
+	}
+
+	/**
+	 * Returns the {@link STGroup} used for {@code -split-parser} template walks.
+	 * Targets that support split-parser generation override this method to load
+	 * split templates lazily so default monolithic builds incur zero overhead.
+	 *
+	 * @return the split-parser template group, defaulting to {@link #getTemplates()}
+	 * @since 4.13.2.25
+	 */
+	public STGroup getSplitTemplates() {
+		return getTemplates();
+	}
+
+	/**
 	 * Normalize and validate the grammar {@code accessLevel} option for this
 	 * target. Subclasses may override this method to normalize target-specific
 	 * visibility modifiers or report invalid values; the default implementation

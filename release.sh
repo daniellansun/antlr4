@@ -1,3 +1,3 @@
 #!/usr/bin/env sh
 
-mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.enabled=false
+TZ=UTC LC_ALL=C.UTF-8 mvn clean deploy -Dmaven.test.skip=true -Dfile.encoding=UTF-8 -Duser.language=en -Duser.timezone=UTC -Dmaven.build.cache.enabled=false

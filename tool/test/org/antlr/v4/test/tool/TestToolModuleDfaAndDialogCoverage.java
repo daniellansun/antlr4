@@ -65,10 +65,15 @@ public class TestToolModuleDfaAndDialogCoverage extends BaseTest {
 		}
 		probes[256] = '\uFFFF';
 		probes[257] = '\u0100';
-		// DFA2 special states 0..8 (// $ANTLR src predicate)
-		invokeDfaSpecials("dfa2", 0, 12, probes);
-		// DFA35 special states
-		invokeDfaSpecials("dfa35", 0, 4, probes);
+		// Drive every generated ANTLRLexer DFA (e.g. comment $ANTLR src & mTokens special states).
+		int dfaCount = 0;
+		for (Field df : ANTLRLexer.class.getDeclaredFields()) {
+			if (df.getName().startsWith("dfa")) {
+				invokeDfaSpecials(df.getName(), 0, 12, probes);
+				dfaCount++;
+			}
+		}
+		assertTrue("Expected generated ANTLRLexer DFA fields", dfaCount >= 2);
 
 		// Drive DFA2 via real comments with many $ANTLR shapes
 		String[] comments = {

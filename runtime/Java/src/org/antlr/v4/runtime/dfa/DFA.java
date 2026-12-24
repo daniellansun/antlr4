@@ -20,6 +20,10 @@ import org.antlr.v4.runtime.atn.TokensStartState;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -868,6 +872,31 @@ public class DFA {
 		}
 
 		return state;
+	}
+
+	private static final class StateNumberComparator implements Comparator<DFAState> {
+		static final StateNumberComparator INSTANCE = new StateNumberComparator();
+
+		StateNumberComparator() {
+		}
+
+		@Override
+		public int compare(DFAState o1, DFAState o2) {
+			return Integer.compare(o1.stateNumber, o2.stateNumber);
+		}
+	}
+
+	/**
+	 * Return a list of all states in this DFA, ordered by state number.
+	 *
+	 * @return newly allocated list of DFA states sorted by ascending {@link DFAState#stateNumber}
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public List<DFAState> getStates() {
+		List<DFAState> result = new ArrayList<>(states.values());
+		result.sort(StateNumberComparator.INSTANCE);
+		return result;
 	}
 
 	@Override

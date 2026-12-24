@@ -22,7 +22,6 @@ import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.parse.GrammarToken;
 import org.antlr.v4.parse.ScopeParser;
-import org.antlr.v4.parse.v3TreeGrammarException;
 import org.antlr.v4.parse.v4ParserException;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
@@ -71,9 +70,10 @@ import static org.junit.Assert.*;
 public class TestParseHelpersAndMiscToolCoverage extends BaseTest {
 
 	@Test
+	@SuppressWarnings("deprecation")
 	public void testParseExceptionsAndTokens() throws Exception {
 		CommonToken tok = new CommonToken(1, "x");
-		v3TreeGrammarException v3 = new v3TreeGrammarException(tok);
+		org.antlr.v4.parse.v3TreeGrammarException v3 = new org.antlr.v4.parse.v3TreeGrammarException(tok);
 		assertSame(tok, v3.location);
 
 		v4ParserException v4b = new v4ParserException();

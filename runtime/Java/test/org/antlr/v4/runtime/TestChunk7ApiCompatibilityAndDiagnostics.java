@@ -184,14 +184,20 @@ public class TestChunk7ApiCompatibilityAndDiagnostics {
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2.24"));
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2.24-SNAPSHOT"));
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2"));
-		// The hard-coded fallback must track ${project.version} (filtered into the resource)
-		assertEquals(RuntimeMetaData.loadVersionFromResource("/META-INF/antlr4-runtime.properties"),
-			RuntimeMetaData.FALLBACK_VERSION);
+		// The compile-time VERSION literal must track ${project.version} (filtered into the resource)
+		java.util.Properties props = new java.util.Properties();
+		try (java.io.InputStream in = RuntimeMetaData.class.getResourceAsStream("/META-INF/antlr4-runtime.properties")) {
+			assertNotNull(in);
+			props.load(in);
+		}
+		catch (java.io.IOException e) {
+			throw new RuntimeException(e);
+		}
+		assertEquals(props.getProperty("version"), RuntimeMetaData.VERSION);
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13-SNAPSHOT"));
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.0-beta1"));
 		assertEquals("4", RuntimeMetaData.getMajorMinorVersion("4"));
 		assertEquals("", RuntimeMetaData.getMajorMinorVersion(""));
-		assertNull(RuntimeMetaData.loadVersionFromResource("/META-INF/nonexistent-antlr4.properties"));
 
 		// Compatible patch versions emit 0 warnings
 		ByteArrayOutputStream okBuf = new ByteArrayOutputStream();

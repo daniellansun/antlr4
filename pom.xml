@@ -87,6 +87,7 @@
 
     <properties>
         <maven.javadoc.failOnError>false</maven.javadoc.failOnError>
+        <project.build.outputTimestamp>2026-12-23T00:00:00Z</project.build.outputTimestamp>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <java5.home>${env.JAVA5_HOME}</java5.home>

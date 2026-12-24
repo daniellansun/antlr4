@@ -97,6 +97,18 @@ public class OutputModelWalker {
 	}
 
 	public ST walk(OutputModelObject omo, boolean header) {
+		return walk(omo, header ? SourceType.HEADER : SourceType.SOURCE);
+	}
+
+	/**
+	 * Walks {@code omo} using the template view selected by {@code sourceType}.
+	 *
+	 * @param omo root output-model node
+	 * @param sourceType target source flavor (monolithic, header, or split-parser view)
+	 * @return populated StringTemplate instance
+	 * @since 4.13.2.25
+	 */
+	public ST walk(OutputModelObject omo, SourceType sourceType) {
 		// CREATE TEMPLATE FOR THIS OUTPUT OBJECT
 		Class<? extends OutputModelObject> cl = omo.getClass();
 		ModelElementMeta meta = MODEL_ELEMENT_CACHE.get(cl);
@@ -106,7 +118,15 @@ public class OutputModelWalker {
 			return new ST("["+templateName+" invalid]");
 		}
 
-		if (header) templateName += "Header";
+		if (sourceType == SourceType.HEADER) {
+			templateName += "Header";
+		}
+		else if (sourceType != null && !sourceType.templateSuffix.isEmpty()) {
+			String specialized = templateName + sourceType.templateSuffix;
+			if (templates.isDefined(specialized)) {
+				templateName = specialized;
+			}
+		}
 
 		ST st = templates.getInstanceOf(templateName);
 		if ( st == null ) {
@@ -144,8 +164,7 @@ public class OutputModelWalker {
 				Object o = fi.get(omo);
 				if ( o instanceof OutputModelObject ) {  // SINGLE MODEL OBJECT?
 					OutputModelObject nestedOmo = (OutputModelObject)o;
-					ST nestedST = walk(nestedOmo, header);
-//					System.out.println("set ModelElement "+fieldName+"="+nestedST+" in "+templateName);
+					ST nestedST = walk(nestedOmo, sourceType);
 					st.add(fieldName, nestedST);
 				}
 				else if ( o instanceof Collection || o instanceof OutputModelObject[] ) {
@@ -156,8 +175,7 @@ public class OutputModelWalker {
 					Collection<?> nestedOmos = (Collection<?>)o;
 					for (Object nestedOmo : nestedOmos) {
 						if ( nestedOmo==null ) continue;
-						ST nestedST = walk((OutputModelObject)nestedOmo, header);
-//						System.out.println("set ModelElement "+fieldName+"="+nestedST+" in "+templateName);
+						ST nestedST = walk((OutputModelObject)nestedOmo, sourceType);
 						st.add(fieldName, nestedST);
 					}
 				}
@@ -165,8 +183,7 @@ public class OutputModelWalker {
 					Map<?, ?> nestedOmoMap = (Map<?, ?>)o;
 					Map<Object, ST> m = new LinkedHashMap<Object, ST>();
 					for (Map.Entry<?, ?> entry : nestedOmoMap.entrySet()) {
-						ST nestedST = walk((OutputModelObject)entry.getValue(), header);
-//						System.out.println("set ModelElement "+fieldName+"="+nestedST+" in "+templateName);
+						ST nestedST = walk((OutputModelObject)entry.getValue(), sourceType);
 						m.put(entry.getKey(), nestedST);
 					}
 					st.add(fieldName, m);
@@ -179,7 +196,6 @@ public class OutputModelWalker {
 				tool.errMgr.toolError(ErrorType.CODE_TEMPLATE_ARG_ISSUE, templateName, fieldName);
 			}
 		}
-		//st.impl.dump();
 		return st;
 	}
 

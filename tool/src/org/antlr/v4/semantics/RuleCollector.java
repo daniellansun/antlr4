@@ -36,9 +36,13 @@ public class RuleCollector extends GrammarTreeVisitor {
 	public MultiMap<String,GrammarAST> ruleToAltLabels = new MultiMap<String, GrammarAST>();
 	public Map<String,String> altLabelToRuleName = new HashMap<String, String>();
 
+	private final boolean grammarCaseInsensitive;
+
 	public RuleCollector(Grammar g) {
 		this.g = g;
 		this.errMgr = g.tool.errMgr;
+		String initial = g.getOptionString(Grammar.CASE_INSENSITIVE_OPTION_NAME);
+		this.grammarCaseInsensitive = "true".equals(initial);
 	}
 
 	@Override
@@ -103,12 +107,36 @@ public class RuleCollector extends GrammarTreeVisitor {
 
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
-								  GrammarAST block)
+								  GrammarAST options, GrammarAST block)
 	{
+		boolean currentCaseInsensitive = grammarCaseInsensitive;
+		if (options != null && options.getChildren() != null) {
+			for (Object child : options.getChildren()) {
+				GrammarAST childAST = (GrammarAST) child;
+				Boolean caseInsensitive = parseCaseInsensitiveOption(
+					(GrammarAST) childAST.getChild(0), (GrammarAST) childAST.getChild(1));
+				if (caseInsensitive != null) {
+					currentCaseInsensitive = caseInsensitive.booleanValue();
+				}
+			}
+		}
+
 		int numAlts = block.getChildCount();
-		Rule r = new Rule(g, ID.getText(), rule, numAlts);
-		r.mode = currentModeName;
+		Rule r = new Rule(g, ID.getText(), rule, numAlts, currentModeName, currentCaseInsensitive);
 		if ( !modifiers.isEmpty() ) r.modifiers = modifiers;
 		rules.put(r.name, r);
+	}
+
+	private static Boolean parseCaseInsensitiveOption(GrammarAST optionID, GrammarAST valueAST) {
+		if (optionID == null || valueAST == null) {
+			return null;
+		}
+		if (Grammar.CASE_INSENSITIVE_OPTION_NAME.equals(optionID.getText())) {
+			String valueText = valueAST.getText();
+			if ("true".equals(valueText) || "false".equals(valueText)) {
+				return Boolean.valueOf(valueText);
+			}
+		}
+		return null;
 	}
 }

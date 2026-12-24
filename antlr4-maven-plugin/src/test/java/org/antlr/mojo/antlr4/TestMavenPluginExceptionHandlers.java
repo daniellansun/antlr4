@@ -99,6 +99,7 @@ public class TestMavenPluginExceptionHandlers {
 			Antlr4Mojo.class, String[].class, GrammarDependencies.class, BuildContext.class, File.class);
 		ctor.setAccessible(true);
 		Object tool = ctor.newInstance(mojo, new String[0], null, new NoopBuildContext(), tmp.getRoot());
+		((org.antlr.v4.Tool) tool).outputDirectory = null;
 		org.antlr.v4.tool.Grammar g = new org.antlr.v4.tool.Grammar("T.g4", "grammar T; s:A; A:'a';");
 		Method writer = custom.getDeclaredMethod("getOutputFileWriter",
 			org.antlr.v4.tool.Grammar.class, String.class);

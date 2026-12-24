@@ -9,69 +9,30 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.io.PrintStream;
-import java.util.Properties;
 
 /**
  * Provides runtime version metadata and version-compatibility checking matching
  * upstream {@code org.antlr:4.13.2} {@code RuntimeMetaData}.
  *
- * <p>The runtime {@link #VERSION} is resolved from JAR manifest implementation
- * metadata first, then from the build-filtered
- * {@code /META-INF/antlr4-runtime.properties} resource, with a safe fallback.</p>
+ * <p>{@link #VERSION} is declared as a compile-time constant string literal
+ * synchronized with {@code ${project.version}} (verified by unit tests against
+ * the Maven-filtered {@code /META-INF/antlr4-runtime.properties} resource) so
+ * callers invoking {@link #checkVersion(String, String)} inline the compile-time
+ * version per JLS &sect;4.12.4 without performing classpath I/O during class
+ * initialization.</p>
  *
  * @since 4.13.2.24
  */
 public class RuntimeMetaData {
 	/**
-	 * Last-resort version used only when neither the JAR manifest nor the
-	 * build-filtered resource is available. Must equal {@code ${project.version}}
+	 * The current runtime version string. Must equal {@code ${project.version}}
 	 * (enforced by {@code TestChunk7ApiCompatibilityAndDiagnostics}).
 	 */
-	static final String FALLBACK_VERSION = "4.13.2.25-SNAPSHOT";
-	private static final String VERSION_RESOURCE = "/META-INF/antlr4-runtime.properties";
-
-	/**
-	 * The current runtime version string.
-	 */
 	@NotNull
-	public static final String VERSION = resolveRuntimeVersion();
+	public static final String VERSION = "4.13.2.25-SNAPSHOT";
 
 	private RuntimeMetaData() {
-	}
-
-	@NotNull
-	private static String resolveRuntimeVersion() {
-		Package pkg = RuntimeMetaData.class.getPackage();
-		if (pkg != null) {
-			String implVersion = pkg.getImplementationVersion();
-			if (isValidVersion(implVersion)) {
-				return implVersion;
-			}
-		}
-		String propVersion = loadVersionFromResource(VERSION_RESOURCE);
-		return isValidVersion(propVersion) ? propVersion : FALLBACK_VERSION;
-	}
-
-	@Nullable
-	static String loadVersionFromResource(@NotNull String resourcePath) {
-		try (InputStream in = RuntimeMetaData.class.getResourceAsStream(resourcePath)) {
-			if (in == null) {
-				return null;
-			}
-			Properties props = new Properties();
-			props.load(in);
-			return props.getProperty("version");
-		}
-		catch (IOException ex) {
-			return null;
-		}
-	}
-
-	private static boolean isValidVersion(@Nullable String version) {
-		return version != null && !version.trim().isEmpty() && version.indexOf("${") < 0;
 	}
 
 	/**

@@ -16,9 +16,12 @@ import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
+import org.stringtemplate.v4.NumberRenderer;
 import org.stringtemplate.v4.STGroup;
+import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.StringRenderer;
 
+import java.lang.ref.SoftReference;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
@@ -31,9 +34,18 @@ import java.util.Set;
 public class JavaTarget extends Target {
 
 	/**
-	 * The Java target can cache the code generation templates.
+	 * The Java target caches code generation templates via soft references to
+	 * avoid pinning classloaders on pooled threads.
 	 */
-	private static final ThreadLocal<STGroup> targetTemplates = new ThreadLocal<STGroup>();
+	private static final ThreadLocal<SoftReference<STGroup>> targetTemplates =
+		new ThreadLocal<SoftReference<STGroup>>();
+
+	/**
+	 * Lazily loaded template group importing {@code Java.stg} under
+	 * {@code JavaSplitParser.stg}, allocated only when {@code -split-parser} is used.
+	 */
+	private static final ThreadLocal<SoftReference<STGroup>> targetSplitTemplates =
+		new ThreadLocal<SoftReference<STGroup>>();
 
 	protected static final String[] javaKeywords = {
 		"abstract", "assert", "boolean", "break", "byte", "case", "catch",
@@ -210,14 +222,52 @@ public class JavaTarget extends Target {
 
 	@Override
 	protected STGroup loadTemplates() {
-		STGroup result = targetTemplates.get();
-		if (result == null) {
-			result = super.loadTemplates();
-			result.registerRenderer(String.class, new JavaStringRenderer(), true);
-			targetTemplates.set(result);
+		boolean isBaseJava = getClass() == JavaTarget.class;
+		if (isBaseJava) {
+			SoftReference<STGroup> ref = targetTemplates.get();
+			STGroup cached = ref != null ? ref.get() : null;
+			if (cached != null) {
+				return cached;
+			}
 		}
-
+		STGroup result = super.loadTemplates();
+		result.registerRenderer(String.class, new JavaStringRenderer(), true);
+		if (isBaseJava) {
+			targetTemplates.set(new SoftReference<STGroup>(result));
+		}
 		return result;
+	}
+
+	@Override
+	public boolean supportsSplitParser() {
+		return "Java".equals(getLanguage());
+	}
+
+	@Override
+	public STGroup getSplitTemplates() {
+		if (!supportsSplitParser()) {
+			return super.getSplitTemplates();
+		}
+		boolean isBaseJava = getClass() == JavaTarget.class;
+		if (isBaseJava) {
+			SoftReference<STGroup> ref = targetSplitTemplates.get();
+			STGroup cached = ref != null ? ref.get() : null;
+			if (cached != null) {
+				return cached;
+			}
+		}
+		STGroup base = getTemplates();
+		STGroup split = new STGroupFile(
+			CodeGenerator.TEMPLATE_ROOT + "/Java/JavaSplitParser" + STGroup.GROUP_FILE_EXTENSION);
+		split.setListener(base.getListener());
+		split.registerRenderer(Integer.class, new NumberRenderer());
+		split.registerRenderer(String.class, new JavaStringRenderer(), true);
+		split.importTemplates(base);
+		split.load();
+		if (isBaseJava) {
+			targetSplitTemplates.set(new SoftReference<STGroup>(split));
+		}
+		return split;
 	}
 
 	protected static class JavaStringRenderer extends StringRenderer {

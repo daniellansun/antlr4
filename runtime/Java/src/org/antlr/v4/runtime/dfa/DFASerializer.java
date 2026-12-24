@@ -17,9 +17,7 @@ import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -74,8 +72,7 @@ public class DFASerializer {
 		StringBuilder buf = new StringBuilder();
 
 		if ( dfa.states!=null ) {
-			List<DFAState> states = new ArrayList<>(dfa.states.values());
-			states.sort(Comparator.comparingInt(o -> o.stateNumber));
+			List<DFAState> states = dfa.getStates();
 
 			for (DFAState s : states) {
 				Map<Integer, DFAState> edges = s.getEdgeMap();
@@ -127,11 +124,13 @@ public class DFASerializer {
 			return "ctx:EMPTY_LOCAL";
 		}
 
-		if (atn != null && i > 0 && i <= atn.states.size()) {
+		if (atn != null && i >= 0 && i < atn.states.size()) {
 			ATNState state = atn.states.get(i);
-			int ruleIndex = state.ruleIndex;
-			if (ruleNames != null && ruleIndex >= 0 && ruleIndex < ruleNames.length) {
-				return "ctx:" + i + "(" + ruleNames[ruleIndex] + ")";
+			if (state != null) {
+				int ruleIndex = state.ruleIndex;
+				if (ruleNames != null && ruleIndex >= 0 && ruleIndex < ruleNames.length) {
+					return "ctx:" + i + "(" + ruleNames[ruleIndex] + ")";
+				}
 			}
 		}
 
@@ -142,7 +141,14 @@ public class DFASerializer {
 		return vocabulary.getDisplayName(i);
 	}
 
-	String getStateString(DFAState s) {
+	/**
+	 * Formats {@code s} for serialized DFA output.
+	 *
+	 * @param s DFA state to format
+	 * @return formatted state label
+	 * @since 4.13.2.25
+	 */
+	protected String getStateString(DFAState s) {
 		if (s == ATNSimulator.ERROR) {
 			return "ERROR";
 		}

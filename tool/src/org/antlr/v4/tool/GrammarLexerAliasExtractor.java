@@ -40,14 +40,25 @@ final class GrammarLexerAliasExtractor {
 		}
 		List<Tuple2<GrammarAST, GrammarAST>> result = new ArrayList<Tuple2<GrammarAST, GrammarAST>>();
 		for (GrammarAST r : ruleNodes) {
-			if (r.getChildCount() != 2) {
+			int childCount = r.getChildCount();
+			if (childCount != 2 && childCount != 3) {
 				continue;
 			}
 			Tree name = r.getChild(0);
 			if (name.getType() != ANTLRParser.TOKEN_REF || name.getChildCount() != 0) {
 				continue;
 			}
-			GrammarAST lit = extractLiteral(r.getChild(1));
+			Tree block;
+			if (childCount == 2) {
+				block = r.getChild(1);
+			}
+			else if (r.getChild(1).getType() == ANTLRParser.OPTIONS) {
+				block = r.getChild(2);
+			}
+			else {
+				continue;
+			}
+			GrammarAST lit = extractLiteral(block);
 			if (lit != null) {
 				result.add(Tuple.create((GrammarAST) name, lit));
 			}

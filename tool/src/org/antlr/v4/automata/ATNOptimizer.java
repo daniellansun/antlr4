@@ -100,20 +100,17 @@ public class ATNOptimizer {
 					}
 					IntervalSet set =  matchTransition.label();
 					List<Interval> intervals = set.getIntervals();
-					int n = intervals.size();
 					for (Interval setInterval : intervals) {
 						int a = setInterval.a;
 						int b = setInterval.b;
 						if (a != -1 && b != -1) {
-							for (int v = a; v <= b; v++) {
-								if (matchSet.contains(v)) {
-									// TODO: Token is missing (i.e. position in source will not be displayed).
-									g.tool.errMgr.grammarError(ErrorType.CHARACTERS_COLLISION_IN_SET, g.fileName,
-										null,
-										CharSupport.getANTLRCharLiteralForChar(v),
-										CharSupport.getIntervalSetEscapedString(matchSet));
-									break;
-								}
+							int v = CaseInsensitiveRangeFolder.firstOverlapCodePoint(matchSet, a, b);
+							if (v >= 0) {
+								// TODO: Token is missing (i.e. position in source will not be displayed).
+								g.tool.errMgr.grammarError(ErrorType.CHARACTERS_COLLISION_IN_SET, g.fileName,
+									null,
+									CharSupport.getANTLRCharLiteralForChar(v),
+									CharSupport.getIntervalSetEscapedString(matchSet));
 							}
 						}
 					}

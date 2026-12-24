@@ -239,6 +239,17 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	 */
 	public String _text;
 
+	/**
+	 * Constructs a {@link Lexer} without an initial input stream. Callers must
+	 * install an input stream via {@link #setInputStream(CharStream)} before
+	 * tokenizing.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public Lexer() {
+		this._tokenFactorySourcePair = CommonToken.EMPTY_SOURCE;
+	}
+
 	public Lexer(CharStream input) {
 		this._input = input;
 		this._tokenFactorySourcePair = Tuple.create(this, input);
@@ -580,7 +591,8 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 
 	/** Set the char stream and reset the lexer */
 	public void setInputStream(CharStream input) {
-		validateInputStream(getInterpreter().atn, input);
+		LexerATNSimulator interp = getInterpreter();
+		validateInputStream(interp != null ? interp.atn : null, input);
 
 		this._input = null;
 		this._tokenFactorySourcePair = CommonToken.EMPTY_SOURCE;
@@ -590,7 +602,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	}
 
 	protected void validateInputStream(ATN atn, CharStream input) {
-		if (atn != null && !atn.hasUnicodeSMPTransitions()) {
+		if (input == null || atn == null || !atn.hasUnicodeSMPTransitions()) {
 			// This grammar should work with inputs that stream UTF-16 or Unicode code points.
 			return;
 		}

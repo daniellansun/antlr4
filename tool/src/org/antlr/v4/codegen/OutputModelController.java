@@ -79,9 +79,18 @@ public class OutputModelController {
 	public CodeBlock currentBlock;
 	public CodeBlockForOuterMostAlt currentOuterMostAlternativeBlock;
 	private final JavaOutputModelOptimizer optimizer = new JavaOutputModelOptimizer(this);
+	private boolean splitParserMode;
 
 	public OutputModelController(OutputModelFactory factory) {
 		this.delegate = factory;
+	}
+
+	boolean isSplitParserMode() {
+		return splitParserMode;
+	}
+
+	void setSplitParserMode(boolean splitParserMode) {
+		this.splitParserMode = splitParserMode;
 	}
 
 	public void addExtension(CodeGeneratorExtension ext) { extensions.add(ext); }
@@ -103,6 +112,23 @@ public class OutputModelController {
 		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.parser, false);
 
 		return file;
+	}
+
+	/**
+	 * Builds the parser output model tailored for {@code sourceType}.
+	 *
+	 * @param sourceType monolithic, header, or split-parser output flavor
+	 * @return root {@link ParserFile} output model
+	 * @since 4.13.2.25
+	 */
+	public OutputModelObject buildParserOutputModel(SourceType sourceType) {
+		if (sourceType == SourceType.HEADER) {
+			return buildParserOutputModel(true);
+		}
+		if (sourceType == null || sourceType == SourceType.SOURCE) {
+			return buildParserOutputModel(false);
+		}
+		return SplitParserCodeGenSupport.buildParserOutputModel(this, sourceType);
 	}
 
 	public OutputModelObject buildLexerOutputModel(boolean header) {

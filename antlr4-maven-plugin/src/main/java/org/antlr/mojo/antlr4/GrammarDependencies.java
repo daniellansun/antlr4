@@ -42,6 +42,7 @@ class GrammarDependencies {
     private static final String FORMAT_VERSION_KEY = "format.version";
     private static final String FORMAT_VERSION = "2";
     private static final String CONFIG_SHA256_KEY = "config.sha256";
+    private static final String OUTPUT_DIR_KEY = "output.dir";
     private static final String DEP_COUNT_KEY = "dep.count";
     private static final String GRAMMAR_COUNT_KEY = "grammar.count";
 
@@ -61,6 +62,7 @@ class GrammarDependencies {
 
     private boolean stateLoaded;
     private String loadedConfigFingerprint;
+    private String loadedOutputDir;
 
     GrammarDependencies(File sourceDirectory,
                         File libDirectory,
@@ -180,6 +182,104 @@ class GrammarDependencies {
     }
 
     /**
+     * Snapshots previously recorded {@code out:}-relative output refs for
+     * {@code grammarFile} when the configured output directory matches the
+     * directory stored in the status file (never returning {@code abs:} refs).
+     *
+     * @param grammarFile grammar about to be re-processed
+     * @return immutable snapshot of prior {@code out:} relative output refs
+     */
+    Set<String> snapshotRelativeOutputs(File grammarFile) {
+        if (!isSameOutputDirectory()) {
+            return Collections.emptySet();
+        }
+        GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
+        if (record == null || record.expectedOutputs.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> snapshot = new LinkedHashSet<String>();
+        for (String ref : record.expectedOutputs) {
+            if (ref.startsWith("out:")) {
+                snapshot.add(ref);
+            }
+        }
+        return snapshot;
+    }
+
+    /**
+     * Deletes stale generated outputs ({@code priorRelOutputs \ currentOutputs})
+     * after a successful ANTLR tool run, strictly restricted to regular non-symlink
+     * {@code out:} files whose canonical real path stays inside {@code outputDirectory}.
+     *
+     * @param grammarFile grammar that was just re-processed successfully
+     * @param priorRelOutputs snapshot captured via {@link #snapshotRelativeOutputs(File)}
+     * @return list of stale files removed from disk
+     */
+    List<File> pruneStaleOutputs(File grammarFile, Set<String> priorRelOutputs) {
+        if (priorRelOutputs == null || priorRelOutputs.isEmpty() || !isSameOutputDirectory()) {
+            return Collections.emptyList();
+        }
+        Path outputDirReal;
+        try {
+            outputDirReal = outputDirectory.toPath().toRealPath();
+        }
+        catch (IOException ex) {
+            log.warn("Could not resolve output directory real path for stale output cleanup (" + ex + ")");
+            return Collections.emptyList();
+        }
+        String key = getRelativePath(grammarFile);
+        GrammarRecord record = grammarRecords.get(key);
+        Set<String> currentOutputs = record != null ? record.expectedOutputs : Collections.<String>emptySet();
+        List<File> deleted = new ArrayList<File>();
+        for (String ref : priorRelOutputs) {
+            if (!ref.startsWith("out:") || currentOutputs.contains(ref)) {
+                continue;
+            }
+            Path candidate;
+            try {
+                candidate = resolveWithinBase(outputDirectory, ref.substring(4), ref).toPath();
+            }
+            catch (IllegalArgumentException ex) {
+                log.warn("Skipping stale output outside outputDirectory: " + ref);
+                continue;
+            }
+            if (!Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || Files.isDirectory(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || Files.isSymbolicLink(candidate)) {
+                continue;
+            }
+            try {
+                Path realTarget = candidate.toRealPath();
+                if (!realTarget.startsWith(outputDirReal)) {
+                    log.warn("Refusing to delete stale output resolving outside outputDirectory: " + candidate);
+                    continue;
+                }
+                if (Files.deleteIfExists(candidate)) {
+                    log.debug("  Deleted stale generated output: " + candidate);
+                    deleted.add(candidate.toFile());
+                }
+            }
+            catch (IOException ex) {
+                log.warn("Could not delete stale generated output " + candidate + " (" + ex + ")");
+                if (record != null) {
+                    record.expectedOutputs.add(ref);
+                }
+            }
+        }
+        return deleted;
+    }
+
+    private boolean isSameOutputDirectory() {
+        return outputDirectory != null
+            && loadedOutputDir != null
+            && loadedOutputDir.equals(normalizedDirPath(outputDirectory));
+    }
+
+    private static String normalizedDirPath(File dir) {
+        return dir.toPath().toAbsolutePath().normalize().toString();
+    }
+
+    /**
      * Records a file generated while compiling {@code grammarFile}.
      */
     public void recordGeneratedOutput(File grammarFile, File outputFile) {
@@ -211,6 +311,9 @@ class GrammarDependencies {
         Properties props = new Properties();
         props.setProperty(FORMAT_VERSION_KEY, FORMAT_VERSION);
         props.setProperty(CONFIG_SHA256_KEY, configFingerprint);
+        if (outputDirectory != null) {
+            props.setProperty(OUTPUT_DIR_KEY, normalizedDirPath(outputDirectory));
+        }
 
         writeDependencyProperties(props);
         writeGrammarProperties(props);
@@ -477,11 +580,13 @@ class GrammarDependencies {
             loadDependencyProperties(props);
             loadGrammarProperties(props);
             loadedConfigFingerprint = savedConfig;
+            loadedOutputDir = props.getProperty(OUTPUT_DIR_KEY);
             stateLoaded = true;
         }
         catch (RuntimeException ex) {
             dependencyRecords.clear();
             grammarRecords.clear();
+            loadedOutputDir = null;
             stateLoaded = false;
             log.warn("Corrupt grammar dependency status information (" + ex + "); forcing rebuild");
         }

@@ -1,0 +1,22 @@
+/*
+ * Regression test for antlr/antlr4#1943: unescaped hyphen before literal char in lexer charset.
+ */
+TestType() ::= "Lexer"
+
+Grammar ::= [
+	"L": {<grammar("L")>}
+]
+
+Input() ::= "word"
+
+Output() ::= <<
+[@0,0:3='word',\<1>,1:0]
+[@1,4:3='\<EOF>',\<-1>,1:4]<\n>
+>>
+
+Errors() ::= ""
+
+grammar(grammarName) ::= <<
+lexer grammar <grammarName>;
+WORD : [a-z-+]+;
+>>

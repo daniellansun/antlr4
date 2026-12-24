@@ -27,6 +27,14 @@ public class VisitorFile extends OutputFile {
 	public String grammarName;
 	public String parserName;
 	/**
+	 * Enclosing class name that defines generated rule context classes
+	 * ({@code <Parser>Contexts} under {@code -split-parser}, or {@link #parserName}
+	 * otherwise).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String contextClassName;
+	/**
 	 * Whether concise visitor emission is enabled via
 	 * {@link org.antlr.v4.codegen.Target#supportsCompactListenerAndVisitor()}.
 	 *
@@ -50,8 +58,9 @@ public class VisitorFile extends OutputFile {
 	public VisitorFile(OutputModelFactory factory, String fileName) {
 		super(factory, fileName);
 		Grammar g = factory.getGrammar();
-		namedActions = buildNamedActions(g);
+		namedActions = buildNamedActions(g, UNSCOPED_ACTION_FILTER);
 		parserName = g.getRecognizerName();
+		contextClassName = org.antlr.v4.codegen.SplitParserCodeGenSupport.getContextClassName(factory.getTarget(), g);
 		grammarName = g.name;
 
 		for (Map.Entry<String, List<RuleAST>> entry : g.contextASTs.entrySet()) {

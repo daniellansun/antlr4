@@ -706,8 +706,12 @@ public class ParserInterpreter extends Parser {
 	 *  for subclasses to track interesting things.
 	 */
 	protected int visitDecisionState(DecisionState p) {
-		getErrorHandler().sync(this);
-		return predictDecisionAlt(p.decision);
+		int predictedAlt = 1;
+		if (p.getNumberOfTransitions() > 1) {
+			getErrorHandler().sync(this);
+			predictedAlt = predictDecisionAlt(p.decision);
+		}
+		return predictedAlt;
 	}
 
 	/** Provide simple "factory" for InterpreterRuleContext's.

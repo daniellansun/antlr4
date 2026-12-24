@@ -136,14 +136,10 @@ public class ParserRuleContext extends RuleContext {
 	 */
 	private static final int CHILDREN_INITIAL_CAPACITY = 4;
 
-	/** Add a parse tree node to this as a child.  Works for
+	/** Add a parse tree node to this as a child. Works for
 	 *  internal and leaf nodes. Does not set parent link;
-	 *  other add methods must do that. Other addChild methods
-	 *  call this.
-	 *
-	 *  We cannot set the parent pointer of the incoming node
-	 *  because the existing interfaces do not have a setParent()
-	 *  method and I don't want to break backward compatibility for this.
+	 *  other add methods (such as {@link #addChild(TerminalNode)} and
+	 *  {@link #addErrorNode(ErrorNode)}) link parent pointers before calling this.
 	 *
 	 *  @since 4.7
 	 */
@@ -234,16 +230,22 @@ public class ParserRuleContext extends RuleContext {
 		addAnyChild(ruleInvocation);
 	}
 
-	/** Add a token leaf node child. */
+	/** Add a token leaf node child, linking its parent when it is a {@link TerminalNodeImpl}. */
 	public void addChild(TerminalNode t) {
+		if (t instanceof TerminalNodeImpl) {
+			((TerminalNodeImpl) t).setParent(this);
+		}
 		addAnyChild(t);
 	}
 
-	/** Add an error node child.
+	/** Add an error node child, linking its parent when it is a {@link TerminalNodeImpl}.
 	 *
 	 * @since 4.7
 	 */
 	public ErrorNode addErrorNode(ErrorNode errorNode) {
+		if (errorNode instanceof TerminalNodeImpl) {
+			((TerminalNodeImpl) errorNode).setParent(this);
+		}
 		return addAnyChild(errorNode);
 	}
 

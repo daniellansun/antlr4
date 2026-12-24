@@ -155,6 +155,16 @@ public class RecognitionException extends RuntimeException {
 	}
 
 	/**
+	 * Sets the offending {@link Token} associated with this exception.
+	 *
+	 * @param offendingToken the offending token, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	protected final void setOffendingToken(@Nullable Token offendingToken) {
+		this.offendingToken = offendingToken;
+	}
+
+	/**
 	 * Gets the {@link Recognizer} where this exception occurred.
 	 *
 	 * <p>If the recognizer is not available, this method returns {@code null}.</p>

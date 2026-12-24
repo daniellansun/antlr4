@@ -290,6 +290,7 @@
                 <configuration>
                     <instructions>
                         <Automatic-Module-Name>org.antlr.antlr4.runtime</Automatic-Module-Name>
+                        <_removeheaders>Bnd-LastModified,Built-By</_removeheaders>
                     </instructions>
                 </configuration>
             </plugin>

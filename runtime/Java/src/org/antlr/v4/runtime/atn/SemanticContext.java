@@ -10,6 +10,7 @@ import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.misc.MurmurHash;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Utils;
 
 import java.util.ArrayList;
@@ -28,8 +29,55 @@ public abstract class SemanticContext {
 	/**
 	 * The default {@link SemanticContext}, which is semantically equivalent to
 	 * a predicate of the form {@code {true}?}.
+	 *
+	 * <p>Uses a private stateless {@code None} subclass rather than
+	 * {@link Predicate} so initializing {@link SemanticContext} never cycles
+	 * through {@link Predicate}'s class initializer.</p>
 	 */
-	public static final SemanticContext NONE = new Predicate();
+	public static final SemanticContext NONE = new None();
+
+	/**
+	 * Equality check for two non-identical {@link SemanticContext} references
+	 * ({@code a != b}) that short-circuits on {@link #NONE} without virtual
+	 * dispatch.
+	 */
+	static boolean equalsNonIdentical(@Nullable SemanticContext a, @Nullable SemanticContext b) {
+		return a != NONE && b != NONE && a != null && a.equals(b);
+	}
+
+	/**
+	 * Stateless {@link #NONE} singleton avoiding a superclass/subclass
+	 * {@code <clinit>} cycle with {@link Predicate} (and zero synthetic
+	 * bridge class via its package-private constructor).
+	 */
+	private static final class None extends SemanticContext {
+		// Exact MurmurHash3 value of new Predicate(-1, -1, false), preserving
+		// ATNConfig.MURMUR_K_SEMANTIC_NONE without touching MurmurHash in <clinit>.
+		private static final int HASH_CODE = 0x1D8713C1;
+
+		None() {
+		}
+
+		@Override
+		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
+			return true;
+		}
+
+		@Override
+		public int hashCode() {
+			return HASH_CODE;
+		}
+
+		@Override
+		public boolean equals(Object obj) {
+			return obj == this;
+		}
+
+		@Override
+		public String toString() {
+			return "{-1:-1}?";
+		}
+	}
 
 	/**
 	 * For context independent predicates, we evaluate them without a local

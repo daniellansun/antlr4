@@ -102,10 +102,14 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 	 */
 	private boolean inFragmentRule;
 
+	private final boolean grammarCaseInsensitive;
+
 	public BasicSemanticChecks(Grammar g, RuleCollector ruleCollector) {
 		this.g = g;
 		this.ruleCollector = ruleCollector;
 		this.errMgr = g.tool.errMgr;
+		String initial = g.getOptionString(Grammar.CASE_INSENSITIVE_OPTION_NAME);
+		this.grammarCaseInsensitive = "true".equals(initial);
 	}
 
 	@Override
@@ -616,7 +620,11 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 			}
 		}
 		else if ( parent.getType()==ANTLRParser.RULE ) {
-			if ( !Grammar.ruleOptions.contains(optionID.getText()) ) { // rule
+			boolean isLexerRule = parent instanceof RuleAST && ((RuleAST) parent).isLexerRule();
+			boolean legal = isLexerRule
+				? Grammar.lexerRuleOptions.contains(optionID.getText())
+				: Grammar.ruleOptions.contains(optionID.getText());
+			if ( !legal ) { // rule
 				g.tool.errMgr.grammarError(ErrorType.ILLEGAL_OPTION,
 										   g.fileName,
 										   optionID,
@@ -633,7 +641,37 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 			ok = false;
 		}
 
+		if ( ok ) {
+			checkCaseInsensitiveOption(optionID, valueAST, parent.getType());
+		}
+
 		return ok;
+	}
+
+	private void checkCaseInsensitiveOption(Token optionID, GrammarAST valueAST, int parentType) {
+		String optionName = optionID.getText();
+		if (!Grammar.CASE_INSENSITIVE_OPTION_NAME.equals(optionName) || valueAST == null) {
+			return;
+		}
+		String valueText = valueAST.getText();
+		if ("true".equals(valueText) || "false".equals(valueText)) {
+			boolean currentValue = Boolean.parseBoolean(valueText);
+			if (parentType != ANTLRParser.GRAMMAR && grammarCaseInsensitive == currentValue) {
+				g.tool.errMgr.grammarError(
+					ErrorType.REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION,
+					g.fileName,
+					optionID,
+					currentValue);
+			}
+		}
+		else {
+			g.tool.errMgr.grammarError(
+				ErrorType.ILLEGAL_OPTION_VALUE,
+				g.fileName,
+				valueAST.getToken(),
+				optionName,
+				valueText);
+		}
 	}
 
 	/** Check option is appropriate for elem; parent of ID is ELEMENT_OPTIONS */
@@ -712,7 +750,7 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 			case ANTLRParser.PARSER :
 				return Grammar.parserOptions.contains(key);
 			default :
-				return Grammar.parserOptions.contains(key);
+				return Grammar.parserOptions.contains(key) || Grammar.lexerOptions.contains(key);
 		}
 	}
 

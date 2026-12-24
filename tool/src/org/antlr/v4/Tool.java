@@ -23,10 +23,8 @@ import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.parse.GrammarTreeVisitor;
 import org.antlr.v4.parse.ToolANTLRLexer;
 import org.antlr.v4.parse.ToolANTLRParser;
-import org.antlr.v4.parse.v3TreeGrammarException;
-import org.antlr.v4.tool.ATNSerializationCache;
+import org.antlr.v4.runtime.RuntimeMetaData;
 import org.antlr.v4.runtime.misc.LogManager;
-import org.antlr.v4.runtime.misc.IntegerList;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.semantics.SemanticPipeline;
 import org.antlr.v4.tool.ANTLRMessage;
@@ -73,7 +71,7 @@ public class Tool {
 	public static final String VERSION;
 	static {
 		String version = Tool.class.getPackage().getImplementationVersion();
-		VERSION = version != null ? version : "4.x";
+		VERSION = version != null ? version : RuntimeMetaData.getRuntimeVersion();
 	}
 
 	public static final String GRAMMAR_EXTENSION = ".g4";
@@ -121,6 +119,13 @@ public class Tool {
 	public boolean warnings_are_errors = false;
 	public boolean longMessages = false;
 	public boolean exact_output_dir = false;
+	/**
+	 * When {@code true} and supported by the active target, split generated
+	 * parser output into parser, contexts, and DFA source files.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_split_parser = false;
 
     public static Option[] optionDefs = {
 		new Option("outputDirectory",             "-o", OptionArgType.STRING, "specify output directory where all output is generated"),
@@ -133,6 +138,7 @@ public class Tool {
 		new Option("gen_listener",                "-no-listener", "don't generate parse tree listener"),
 		new Option("gen_visitor",                 "-visitor", "generate parse tree visitor"),
 		new Option("gen_visitor",                 "-no-visitor", "don't generate parse tree visitor (default)"),
+		new Option("gen_split_parser",            "-split-parser", "split generated parser into parser, contexts, and DFA files"),
 		new Option("genPackage",                  "-package", OptionArgType.STRING, "specify a package/namespace for the generated code"),
 		new Option("gen_dependencies",            "-depend", "generate file dependencies"),
 		new Option("",                            "-D<option>=value", "set/override a grammar-level option"),
@@ -410,7 +416,7 @@ public class Tool {
 
 		if ( generate_ATN_dot ) generateATNs(g);
 
-		if (gencode && errMgr.getNumErrors()==prevErrors ) generateInterpreterData(g);
+		if (gencode && errMgr.getNumErrors()==prevErrors ) writeInterpreterData(g);
 
 		// PERFORM GRAMMAR ANALYSIS ON ATN: BUILD DECISION DFAs
 		AnalysisPipeline anal = new AnalysisPipeline(g);
@@ -680,20 +686,15 @@ public class Tool {
 			lexer.tokens = tokens;
 			ToolANTLRParser p = new ToolANTLRParser(tokens, this);
 			p.setTreeAdaptor(adaptor);
-			try {
-				ParserRuleReturnScope r = p.grammarSpec();
-				GrammarAST root = (GrammarAST)r.getTree();
-				if ( root instanceof GrammarRootAST) {
-					((GrammarRootAST)root).hasErrors = lexer.getNumberOfSyntaxErrors()>0 || p.getNumberOfSyntaxErrors()>0;
-					assert ((GrammarRootAST)root).tokenStream == tokens;
-					if ( grammarOptions!=null ) {
-						((GrammarRootAST)root).cmdLineOptions = grammarOptions;
-					}
-					return ((GrammarRootAST)root);
+			ParserRuleReturnScope r = p.grammarSpec();
+			GrammarAST root = (GrammarAST)r.getTree();
+			if ( root instanceof GrammarRootAST) {
+				((GrammarRootAST)root).hasErrors = lexer.getNumberOfSyntaxErrors()>0 || p.getNumberOfSyntaxErrors()>0;
+				assert ((GrammarRootAST)root).tokenStream == tokens;
+				if ( grammarOptions!=null ) {
+					((GrammarRootAST)root).cmdLineOptions = grammarOptions;
 				}
-			}
-			catch (v3TreeGrammarException e) {
-				errMgr.grammarError(ErrorType.V3_TREE_GRAMMAR, fileName, e.location);
+				return ((GrammarRootAST)root);
 			}
 			return null;
 		}
@@ -725,54 +726,23 @@ public class Tool {
 		}
 	}
 
-	private void generateInterpreterData(Grammar g) {
-		StringBuilder content = new StringBuilder();
+	/**
+	 * Generates the {@code .interp} metadata text (token names, rule names,
+	 * lexer channels/modes, and serialized ATN) for {@code g}.
+	 *
+	 * @param g the compiled grammar whose ATN has already been constructed
+	 * @return the formatted {@code .interp} file content
+	 * @since 4.13.2.25
+	 */
+	public static String generateInterpreterData(Grammar g) {
+		return InterpreterDataGenerator.generate(g);
+	}
 
-		content.append("token literal names:\n");
-		String[] names = g.getTokenLiteralNames();
-		for (String name : names) {
-			content.append(name).append("\n");
-		}
-		content.append("\n");
-
-		content.append("token symbolic names:\n");
-		names = g.getTokenSymbolicNames();
-		for (String name : names) {
-			content.append(name).append("\n");
-		}
-		content.append("\n");
-
-		content.append("rule names:\n");
-		names = g.getRuleNames();
-		for (String name : names) {
-			content.append(name).append("\n");
-		}
-		content.append("\n");
-
-		if ( g.isLexer() ) {
-			content.append("channel names:\n");
-			// Indexes 0 and 1 are placeholders. getInterpreterChannelNames
-			// starts user channels at index 2. A hole is the two-quote line,
-			// never a blank line, because a blank line ends this section.
-			for (String channel : g.getInterpreterChannelNames()) {
-				content.append(Grammar.interpreterChannelLine(channel)).append("\n");
-			}
-			content.append("\n");
-
-			content.append("mode names:\n");
-			for (String mode : ((LexerGrammar)g).modes.keySet()) {
-				content.append(mode).append("\n");
-			}
-		}
-		content.append("\n");
-
-		IntegerList serializedATN = ATNSerializationCache.getSerialized(g, g.atn, Arrays.asList(g.getRuleNames()));
-		content.append("atn:\n");
-		content.append(serializedATN.toString());
-
+	private void writeInterpreterData(Grammar g) {
+		String content = generateInterpreterData(g);
 		try {
 			try (Writer fw = getOutputFileWriter(g, g.name + ".interp")) {
-				fw.write(content.toString());
+				fw.write(content);
 			}
 		}
 		catch (IOException ioe) {

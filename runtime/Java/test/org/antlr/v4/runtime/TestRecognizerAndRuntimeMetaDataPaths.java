@@ -12,13 +12,12 @@ import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
  * Contracts for {@link Recognizer#hasNoErrorListeners()} and
- * {@link RuntimeMetaData} resource loading, including the missing-resource
- * fallback.
+ * {@link RuntimeMetaData#VERSION} / version-check helpers.
  */
 public class TestRecognizerAndRuntimeMetaDataPaths {
 
@@ -38,12 +37,15 @@ public class TestRecognizerAndRuntimeMetaDataPaths {
 	}
 
 	@Test
-	public void runtimeMetaDataLoadsPackagedVersionAndMissingResources() {
+	public void runtimeMetaDataMatchesPackagedVersionAndMajorMinor() throws Exception {
 		assertEquals(RuntimeMetaData.VERSION, RuntimeMetaData.getRuntimeVersion());
 		assertTrue(RuntimeMetaData.getRuntimeVersion().startsWith("4.13"));
-		assertNull(RuntimeMetaData.loadVersionFromResource("/META-INF/does-not-exist.properties"));
-		assertEquals("4.13.2.25-SNAPSHOT",
-			RuntimeMetaData.loadVersionFromResource("/META-INF/antlr4-runtime.properties"));
+		java.util.Properties props = new java.util.Properties();
+		try (java.io.InputStream in = RuntimeMetaData.class.getResourceAsStream("/META-INF/antlr4-runtime.properties")) {
+			assertNotNull(in);
+			props.load(in);
+		}
+		assertEquals(props.getProperty("version"), RuntimeMetaData.VERSION);
 		assertEquals("4.13", RuntimeMetaData.getMajorMinorVersion("4.13.2.25-SNAPSHOT"));
 	}
 

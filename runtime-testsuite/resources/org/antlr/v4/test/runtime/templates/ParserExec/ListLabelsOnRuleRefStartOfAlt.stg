@@ -1,0 +1,40 @@
+/*
+ * Regression test for antlr/antlr4#2016: list labels on left-recursive rule refs at start of alt.
+ */
+TestType() ::= "Parser"
+
+Options ::= [
+	"Debug": false
+]
+
+Grammar ::= [
+	"Test": {<grammar("Test")>}
+]
+
+Input() ::= "a and b"
+
+Rule() ::= "expression"
+
+Output() ::= ""
+
+Errors() ::= ""
+
+grammar(grammarName) ::= <<
+grammar <grammarName>;
+
+expression
+@after {
+<AssertIsList("$args")>
+}
+	: op=NOT args+=expression
+	| args+=expression (op=AND args+=expression)+
+	| args+=expression (op=OR args+=expression)+
+	| IDENTIFIER
+	;
+
+AND : 'and' ;
+OR : 'or' ;
+NOT : 'not' ;
+IDENTIFIER : [a-zA-Z_][a-zA-Z0-9_]* ;
+WS : [ \t\r\n]+ -> skip ;
+>>

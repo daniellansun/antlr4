@@ -52,11 +52,17 @@ public class TestSemanticContext {
 	@Test
 	public void testNoneAndPredicate() {
 		assertNotNull(SemanticContext.NONE);
-		assertTrue(SemanticContext.NONE instanceof SemanticContext.Predicate);
-		SemanticContext.Predicate none = (SemanticContext.Predicate) SemanticContext.NONE;
-		assertEquals(-1, none.ruleIndex);
-		assertEquals(-1, none.predIndex);
-		assertFalse(none.isCtxDependent);
+		assertFalse(SemanticContext.NONE instanceof SemanticContext.Predicate);
+		SemanticContext.Predicate defaultPred = new SemanticContext.Predicate();
+		assertEquals(-1, defaultPred.ruleIndex);
+		assertEquals(-1, defaultPred.predIndex);
+		assertFalse(defaultPred.isCtxDependent);
+		assertEquals(defaultPred.hashCode(), SemanticContext.NONE.hashCode());
+		assertEquals(0x1D8713C1, SemanticContext.NONE.hashCode());
+		assertEquals("{-1:-1}?", SemanticContext.NONE.toString());
+		assertEquals(SemanticContext.NONE, SemanticContext.NONE);
+		assertNotEquals(SemanticContext.NONE, defaultPred);
+		assertNotEquals(defaultPred, SemanticContext.NONE);
 
 		SemanticContext.Predicate p = new SemanticContext.Predicate(1, 2, true);
 		assertEquals(1, p.ruleIndex);
@@ -75,10 +81,14 @@ public class TestSemanticContext {
 		r.semResult = false;
 		assertFalse(p.eval(r, null));
 
-		// NONE eval always true via default Predicate with -1 indices...
-		// actually calls sempred(-1,-1) which returns our semResult
-		r.semResult = true;
+		// NONE eval always returns true without consulting recognizer.sempred
+		r.lastRule = -99;
+		r.lastPred = -99;
+		r.semResult = false;
 		assertTrue(SemanticContext.NONE.eval(r, null));
+		assertEquals(-99, r.lastRule);
+		assertEquals(-99, r.lastPred);
+		assertSame(SemanticContext.NONE, SemanticContext.NONE.evalPrecedence(r, null));
 	}
 
 	@Test

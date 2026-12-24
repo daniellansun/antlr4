@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
+import org.antlr.v4.codegen.SplitParserCodeGenSupport;
 import org.antlr.v4.tool.Rule;
 
 import java.util.LinkedHashMap;
@@ -14,6 +15,13 @@ import java.util.LinkedHashMap;
 public class RuleActionFunction extends OutputModelObject {
 	public String name;
 	public String ctxType;
+	/**
+	 * Context type name qualified with {@code <Parser>Contexts.} when
+	 * {@code -split-parser} is enabled, or equal to {@link #ctxType} otherwise.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final String qualifiedCtxType;
 	public int ruleIndex;
 
 	/** Map actionIndex to Action */
@@ -25,5 +33,6 @@ public class RuleActionFunction extends OutputModelObject {
 		name = r.name;
 		ruleIndex = r.index;
 		this.ctxType = ctxType;
+		this.qualifiedCtxType = SplitParserCodeGenSupport.qualifyContextType(factory, ctxType);
 	}
 }

@@ -40,6 +40,7 @@
                 <configuration>
                     <instructions>
                         <Automatic-Module-Name>org.antlr.antlr4.annotations</Automatic-Module-Name>
+                        <_removeheaders>Bnd-LastModified,Built-By</_removeheaders>
                     </instructions>
                 </configuration>
             </plugin>

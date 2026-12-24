@@ -20,6 +20,7 @@ import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ActionTransition;
 import org.antlr.v4.runtime.atn.AtomTransition;
 import org.antlr.v4.runtime.atn.CodePointTransitions;
+import org.antlr.v4.runtime.atn.LL1Analyzer;
 import org.antlr.v4.runtime.atn.LexerAction;
 import org.antlr.v4.runtime.atn.LexerChannelAction;
 import org.antlr.v4.runtime.atn.LexerCustomAction;
@@ -128,6 +129,11 @@ public class LexerATNFactory extends ParserATNFactory {
 	}
 
 	@Override
+	protected boolean trackEpsilonClosureBlocks() {
+		return true;
+	}
+
+	@Override
 	public ATN createATN() {
 		// BUILD ALL START STATES (ONE PER MODE)
 		Set<String> modes = ((LexerGrammar) g).modes.keySet();
@@ -164,6 +170,9 @@ public class LexerATNFactory extends ParserATNFactory {
 		}
 
 		ATNOptimizer.optimize(g, atn);
+		if (!preventEpsilonClosureBlocks.isEmpty()) {
+			checkEpsilonClosureBlocks(LL1Analyzer.createSingleThreaded(atn));
+		}
 		return atn;
 	}
 
@@ -222,6 +231,12 @@ public class LexerATNFactory extends ParserATNFactory {
 
 	@Override
 	public Handle lexerAltCommands(Handle alt, Handle cmds) {
+		if (alt == null) {
+			return cmds;
+		}
+		if (cmds == null) {
+			return alt;
+		}
 		Handle h = new Handle(alt.left, cmds.right);
 		epsilon(alt.right, cmds.left);
 		return h;
@@ -301,7 +316,15 @@ public class LexerATNFactory extends ParserATNFactory {
 		if (!checkRange(a, b, t1, t2)) {
 			return new Handle(left, left);
 		}
-		left.addTransition(CodePointTransitions.createWithCodePointRange(right, t1, t2));
+		checkRangeUnimpliedCharacters(a, t1, t2);
+		if (isCurrentRuleCaseInsensitive()) {
+			IntervalSet folded = new IntervalSet();
+			CaseInsensitiveRangeFolder.foldRange(t1, t2, folded);
+			left.addTransition(CaseInsensitiveRangeFolder.createSetOrRangeTransition(right, folded));
+		}
+		else {
+			left.addTransition(CodePointTransitions.createWithCodePointRange(right, t1, t2));
+		}
 		a.atnState = left;
 		b.atnState = left;
 		return new Handle(left, right);
@@ -312,13 +335,14 @@ public class LexerATNFactory extends ParserATNFactory {
 		ATNState left = newState(associatedAST);
 		ATNState right = newState(associatedAST);
 		IntervalSet set = new IntervalSet();
+		boolean caseInsensitive = isCurrentRuleCaseInsensitive();
 		for (GrammarAST t : alts) {
 			if ( t.getType()==ANTLRParser.RANGE ) {
 				int a = CharSupport.getCharValueFromGrammarCharLiteral(t.getChild(0).getText());
 				int b = CharSupport.getCharValueFromGrammarCharLiteral(t.getChild(1).getText());
 				if (checkRange((GrammarAST) t.getChild(0), (GrammarAST) t.getChild(1), a, b)) {
-					checkSetCollision(associatedAST, set, a, b);
-					set.add(a,b);
+					checkRangeUnimpliedCharacters(t, a, b);
+					addRangeToSet(associatedAST, set, a, b, caseInsensitive);
 				}
 			}
 			else if ( t.getType()==ANTLRParser.LEXER_CHAR_SET ) {
@@ -327,8 +351,7 @@ public class LexerATNFactory extends ParserATNFactory {
 			else if ( t.getType()==ANTLRParser.STRING_LITERAL ) {
 				int c = CharSupport.getCharValueFromGrammarCharLiteral(t.getText());
 				if ( c != -1 ) {
-					checkSetCollision(associatedAST, set, c);
-					set.add(c);
+					addCodePointToSet(associatedAST, set, c, caseInsensitive);
 				}
 				else {
 					g.tool.errMgr.grammarError(ErrorType.INVALID_LITERAL_IN_LEXER_SET,
@@ -344,16 +367,7 @@ public class LexerATNFactory extends ParserATNFactory {
 			left.addTransition(new NotSetTransition(right, set));
 		}
 		else {
-			Transition transition;
-			if (set.getIntervals().size() == 1) {
-				Interval interval = set.getIntervals().get(0);
-				transition = CodePointTransitions.createWithCodePointRange(right, interval.a, interval.b);
-			}
-			else {
-				transition = new SetTransition(right, set);
-			}
-
-			left.addTransition(transition);
+			left.addTransition(CaseInsensitiveRangeFolder.createSetOrRangeTransition(right, set));
 		}
 		associatedAST.atnState = left;
 		return new Handle(left, right);
@@ -433,10 +447,14 @@ public class LexerATNFactory extends ParserATNFactory {
 		int n = s.length();
 		ATNState prev = left;
 		right = null;
+		boolean caseInsensitive = isCurrentRuleCaseInsensitive();
 		for (int i = 0; i < n; ) {
 			right = newState(stringLiteralAST);
 			int codePoint = s.codePointAt(i);
-			prev.addTransition(CodePointTransitions.createWithCodePoint(right, codePoint));
+			Transition transition = caseInsensitive
+				? CaseInsensitiveRangeFolder.createCaseInsensitiveCodePointTransition(right, codePoint)
+				: CodePointTransitions.createWithCodePoint(right, codePoint);
+			prev.addTransition(transition);
 			prev = right;
 			i += Character.charCount(codePoint);
 		}
@@ -600,8 +618,10 @@ public class LexerATNFactory extends ParserATNFactory {
 						charSetAST.getToken(),
 						CharSupport.getRangeEscapedString(state.prevCodePoint, codePoint));
 			}
-			checkSetCollision(charSetAST, set, state.prevCodePoint, codePoint);
-			set.add(state.prevCodePoint, codePoint);
+			else {
+				checkRangeUnimpliedCharacters(charSetAST, state.prevCodePoint, codePoint);
+				addRangeToSet(charSetAST, set, state.prevCodePoint, codePoint, isCurrentRuleCaseInsensitive());
+			}
 			state = CharSetParseState.NONE;
 		}
 		else {
@@ -642,12 +662,48 @@ public class LexerATNFactory extends ParserATNFactory {
 			case ERROR:
 				break;
 			case PREV_CODE_POINT:
-				checkSetCollision(charSetAST, set, state.prevCodePoint);
-				set.add(state.prevCodePoint);
+				addCodePointToSet(charSetAST, set, state.prevCodePoint, isCurrentRuleCaseInsensitive());
 				break;
 			case PREV_PROPERTY:
 				set.addAll(state.prevProperty);
 				break;
+		}
+	}
+
+	private boolean isCurrentRuleCaseInsensitive() {
+		return currentRule != null && currentRule.isCaseInsensitive();
+	}
+
+	private void checkRangeUnimpliedCharacters(GrammarAST ast, int from, int to) {
+		String unimplied = CaseInsensitiveRangeFolder.findUnimpliedCharacters(from, to);
+		if (unimplied != null) {
+			g.tool.errMgr.grammarError(
+				ErrorType.RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS,
+				g.fileName,
+				ast.getToken(),
+				CharSupport.getANTLRCharLiteralForChar(from),
+				CharSupport.getANTLRCharLiteralForChar(to),
+				unimplied);
+		}
+	}
+
+	private void addRangeToSet(GrammarAST ast, IntervalSet set, int a, int b, boolean caseInsensitive) {
+		if (!caseInsensitive) {
+			checkSetCollision(ast, set, a, b);
+			set.add(a, b);
+		}
+		else if (CaseInsensitiveRangeFolder.addFoldedRangeCheckingOverlap(set, a, b)) {
+			reportSetCollision(ast, a, b);
+		}
+	}
+
+	private void addCodePointToSet(GrammarAST ast, IntervalSet set, int cp, boolean caseInsensitive) {
+		if (!caseInsensitive) {
+			checkSetCollision(ast, set, cp);
+			set.add(cp);
+		}
+		else if (CaseInsensitiveRangeFolder.addFoldedCodePointCheckingOverlap(set, cp)) {
+			reportSetCollision(ast, cp, cp);
 		}
 	}
 
@@ -656,33 +712,14 @@ public class LexerATNFactory extends ParserATNFactory {
 	}
 
 	protected void checkSetCollision(GrammarAST ast, IntervalSet set, int a, int b) {
-		for (int i = a; i <= b; i++) {
-			if (set.contains(i)) {
-				String setText;
-				if (ast.getChildren() == null) {
-					setText = ast.getText();
-				}
-				else {
-					StringBuilder sb = new StringBuilder();
-					for (Object child : ast.getChildren()) {
-						if (child instanceof RangeAST) {
-							sb.append(((RangeAST) child).getChild(0).getText());
-							sb.append("..");
-							sb.append(((RangeAST) child).getChild(1).getText());
-						}
-						else {
-							sb.append(((GrammarAST)child).getText());
-						}
-						sb.append(" | ");
-					}
-					sb.replace(sb.length() - 3, sb.length(), "");
-					setText = sb.toString();
-				}
-				g.tool.errMgr.grammarError(ErrorType.CHARACTERS_COLLISION_IN_SET, g.fileName, ast.getToken(),
-						CharSupport.getRangeEscapedString(a, b), setText);
-				break;
-			}
+		if (CaseInsensitiveRangeFolder.hasIntervalOverlap(set, a, b)) {
+			reportSetCollision(ast, a, b);
 		}
+	}
+
+	private void reportSetCollision(GrammarAST ast, int a, int b) {
+		g.tool.errMgr.grammarError(ErrorType.CHARACTERS_COLLISION_IN_SET, g.fileName, ast.getToken(),
+			CharSupport.getRangeEscapedString(a, b), CaseInsensitiveRangeFolder.formatSetCollisionText(ast));
 	}
 
 	@Override

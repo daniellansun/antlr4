@@ -139,6 +139,16 @@ public class Antlr4Mojo extends AbstractMojo {
 	protected Map<String, String> options;
 
 	/**
+	 * When {@code true}, passes {@code -split-parser} to the ANTLR tool so Java
+	 * parsers are split into {@code <Parser>.java}, {@code <Parser>Contexts.java},
+	 * and {@code <Parser>DFA.java}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.splitParser", defaultValue = "false")
+	protected boolean splitParser;
+
+	/**
 	 * A list of additional command line arguments to pass to the ANTLR tool.
 	 */
 	@Parameter
@@ -268,10 +278,11 @@ public class Antlr4Mojo extends AbstractMojo {
         Set<File> grammarFiles;
         Set<File> importGrammarFiles;
         List<List<String>> argumentSets;
+        Map<File, Set<String>> priorOutputs = new java.util.LinkedHashMap<File, Set<String>>();
         try {
             grammarFiles = getGrammarFiles(sourceDirectory);
             importGrammarFiles = getImportFiles(sourceDirectory);
-            argumentSets = processGrammarFiles(commandArgs, grammarFiles, dependencies, sourceDirectory);
+            argumentSets = processGrammarFiles(commandArgs, grammarFiles, dependencies, sourceDirectory, priorOutputs);
         } catch (Exception e) {
             log.error(e);
             throw new MojoExecutionException("Fatal error occured while evaluating the names of the grammar files to analyze", e);
@@ -280,6 +291,12 @@ public class Antlr4Mojo extends AbstractMojo {
         log.debug("Output directory base will be " + outputDirectory.getAbsolutePath());
         log.info("ANTLR 4: Processing source directory " + sourceDirectory.getAbsolutePath());
         runToolArgumentSets(argumentSets, grammarFiles, importGrammarFiles, dependencies, log);
+
+        for (Map.Entry<File, Set<String>> entry : priorOutputs.entrySet()) {
+            for (File stale : dependencies.pruneStaleOutputs(entry.getKey(), entry.getValue())) {
+                buildContext.refresh(stale);
+            }
+        }
 
         if (project != null) {
             // Tell Maven that there are some new source files underneath the output directory.
@@ -411,6 +428,9 @@ public class Antlr4Mojo extends AbstractMojo {
 		if (longMessages) {
 			args.add("-long-messages");
 		}
+		if (splitParser) {
+			args.add("-split-parser");
+		}
 	}
 
 	private void appendOptionsAndArguments(List<String> args) {
@@ -436,7 +456,8 @@ public class Antlr4Mojo extends AbstractMojo {
         List<String> args,
         Set<File> grammarFiles,
         GrammarDependencies dependencies,
-        File sourceDirectory) throws InclusionScanException, IOException {
+        File sourceDirectory,
+        Map<File, Set<String>> priorOutputs) throws InclusionScanException, IOException {
 
         // Determine which grammars must be processed based on configuration digest,
         // SHA-256 content/dependency digests, and expected generated output presence.
@@ -445,6 +466,10 @@ public class Antlr4Mojo extends AbstractMojo {
 
         for (File grammarFile : grammarFiles) {
             if (needsProcessing(grammarFile, dependencies, configChanged)) {
+                Set<String> prev = dependencies.snapshotRelativeOutputs(grammarFile);
+                if (!prev.isEmpty()) {
+                    priorOutputs.put(grammarFile, prev);
+                }
                 dependencies.clearGeneratedOutputs(grammarFile);
                 grammarFilesToProcess.add(grammarFile);
             }
@@ -578,6 +603,7 @@ public class Antlr4Mojo extends AbstractMojo {
 		sb.append("exactOutputDir=").append(exactOutputDir).append('\n');
 		sb.append("messageFormat=").append(messageFormat != null ? messageFormat.trim() : "").append('\n');
 		sb.append("longMessages=").append(longMessages).append('\n');
+		sb.append("splitParser=").append(splitParser).append('\n');
 		sb.append("inputEncoding=").append(inputEncoding != null ? inputEncoding.trim() : "").append('\n');
 		sb.append("outputEncoding=").append(outputEncoding != null ? outputEncoding.trim() : "").append('\n');
 		sb.append("outputDir=").append(normalizeDirPath(outputDirectory)).append('\n');

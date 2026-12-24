@@ -261,7 +261,9 @@ final class JavaCompactLayoutOptimizer {
 				return 44 + ms.compactSetT1.length() + (ms.compactSetT2 != null ? ms.compactSetT2.length() : 8);
 			}
 			if (ms.compactSetBitset != null && ms.compactSetBitset.ttypes != null) {
-				return 48 + 16 * ms.compactSetBitset.ttypes.size();
+				return target.supportsCompactBitmaskTests()
+					? (48 + 19)
+					: (48 + 16 * ms.compactSetBitset.ttypes.size());
 			}
 			return 0;
 		}

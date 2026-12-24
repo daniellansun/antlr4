@@ -41,6 +41,15 @@ public class InterpreterRuleContext extends ParserRuleContext {
 		this.ruleIndex = ruleIndex;
 	}
 
+	/**
+	 * Constructs an empty {@link InterpreterRuleContext} with {@code ruleIndex == -1}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public InterpreterRuleContext() {
+		this(-1);
+	}
+
 	private InterpreterRuleContext(int ruleIndex) {
 		this.ruleIndex = ruleIndex;
 	}

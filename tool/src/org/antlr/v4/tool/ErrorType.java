@@ -129,7 +129,7 @@ public enum ErrorType {
 	 * ANTLR cannot generate '<em>language</em>' code as of version
 	 * <em>version</em></p>
 	 */
-	CANNOT_CREATE_TARGET_GENERATOR(31, "ANTLR cannot generate '<arg>' code as of version "+ Tool.VERSION, ErrorSeverity.ERROR),
+	CANNOT_CREATE_TARGET_GENERATOR(31, "ANTLR cannot generate '<arg>' code as of version "+ Tool.VERSION, ErrorSeverity.ERROR_ONE_OFF),
 	/**
 	 * Compiler Error 32.
 	 *
@@ -1120,6 +1120,33 @@ public enum ErrorType {
 			"One of the token '<arg>' values unreachable. '<arg2>' is always overlapped by token '<arg3>'",
 			ErrorSeverity.WARNING),
 
+	/**
+	 * Compiler Warning 185.
+	 *
+	 * <p>Range <em>from</em>..<em>to</em> probably contains not implied
+	 * characters <em>chars</em>. Both bounds should be defined in lower or
+	 * UPPER case.</p>
+	 *
+	 * @since 4.13.2.25
+	 */
+	RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS(
+		185,
+		"Range <arg>..<arg2> probably contains not implied characters <arg3>. Both bounds should be defined in lower or UPPER case",
+		ErrorSeverity.WARNING),
+
+	/**
+	 * Compiler Warning 187.
+	 *
+	 * <p>{@code caseInsensitive} lexer rule option is redundant because its
+	 * value equals the global grammar value.</p>
+	 *
+	 * @since 4.13.2.25
+	 */
+	REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION(
+		187,
+		"caseInsensitive lexer rule option is redundant because its value equals to global value (<arg>)",
+		ErrorSeverity.WARNING),
+
 	/*
 	 * Backward incompatibility errors
 	 */
@@ -1134,7 +1161,12 @@ public enum ErrorType {
 	 * migrating from ANTLR 3. ANTLR 4 does not support tree grammars, but
 	 * instead offers automatically generated parse tree listeners and visitors
 	 * as a more maintainable alternative.</p>
+	 *
+	 * @deprecated Since 4.13.2.25, {@code tree} is no longer reserved as a
+	 *             dedicated {@code TREE_GRAMMAR} token so grammars can use it
+	 *             as a rule or label identifier; retained for enum ABI parity.
 	 */
+	@Deprecated
 	V3_TREE_GRAMMAR(200, "tree grammars are not supported in ANTLR 4", ErrorSeverity.ERROR),
 	/**
 	 * Compiler Warning 201.
@@ -1236,11 +1268,6 @@ public enum ErrorType {
 		207,
 		"semantic predicate '<arg>' references a raw Java parser context identifier (or could not be lexically verified) while isCtxDependent is false; local context is null during prediction so a dereference can throw (use $ctx or a label)",
 		ErrorSeverity.WARNING),
-
-    // Dependency sorting errors
-
-    /** t1.g4 -> t2.g4 -> t3.g4 ->t1.g4 */
-    //CIRCULAR_DEPENDENCY(200, "your grammars contain a circular dependency and cannot be sorted into a valid build order", ErrorSeverity.ERROR),
 	;
 
 	/**

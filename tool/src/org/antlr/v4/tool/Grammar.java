@@ -82,6 +82,14 @@ public class Grammar implements AttributeResolver {
 	 */
 	public static final String INVALID_RULE_NAME = "<invalid>";
 
+	/**
+	 * Grammar and lexer-rule option name enabling Unicode 16.0 case-insensitive
+	 * lexical matching ({@code "caseInsensitive"}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final String CASE_INSENSITIVE_OPTION_NAME = "caseInsensitive";
+
 	public static final Set<String> parserOptions = new HashSet<String>();
 	static {
 		parserOptions.add("superClass");
@@ -94,11 +102,24 @@ public class Grammar implements AttributeResolver {
 		parserOptions.add("exportMacro");
 	}
 
-	public static final Set<String> lexerOptions = parserOptions;
+	public static final Set<String> lexerOptions = new HashSet<String>(parserOptions);
+	static {
+		lexerOptions.add(CASE_INSENSITIVE_OPTION_NAME);
+	}
 
 	public static final Set<String> ruleOptions = new HashSet<String>();
 	static {
 		ruleOptions.add("baseContext");
+	}
+
+	/**
+	 * Legal rule-level options for lexer rules.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final Set<String> lexerRuleOptions = new HashSet<String>();
+	static {
+		lexerRuleOptions.add(CASE_INSENSITIVE_OPTION_NAME);
 	}
 
 	public static final Set<String> ParserBlockOptions = new HashSet<String>();
@@ -1370,38 +1391,8 @@ public class Grammar implements AttributeResolver {
 		return stateToGrammarRegionMap.get(atnStateNumber);
 	}
 
-	/**
-	 * Returns a deserialized copy of this grammar's ATN.
-	 * Interpreters depend on serializer-set state flags, so this is a round trip
-	 * rather than a reuse of {@link #atn}.
-	 */
-	private ATN deserializedInterpreterATN() {
-		char[] serializedAtn = ATNSerializer.getSerializedAsChars(atn, Arrays.asList(getRuleNames()));
-		return new ATNDeserializer().deserialize(serializedAtn);
-	}
-
 	public LexerInterpreter createLexerInterpreter(CharStream input) {
-		if (this.isParser()) {
-			throw new IllegalStateException("A lexer interpreter can only be created for a lexer or combined grammar.");
-		}
-
-		if (this.isCombined()) {
-			if (implicitLexer == null) {
-				throw new IllegalStateException("A lexer interpreter can only be created for a lexer or combined grammar.");
-			}
-			return implicitLexer.createLexerInterpreter(input);
-		}
-		if (atn == null) {
-			throw new IllegalStateException("The grammar has no ATN.");
-		}
-
-		ATN deserialized = deserializedInterpreterATN();
-		List<String> allChannels = getInterpreterChannelNames();
-		java.util.Collection<String> modeNames = java.util.Collections.emptyList();
-		if (this instanceof LexerGrammar && ((LexerGrammar)this).modes != null) {
-			modeNames = ((LexerGrammar)this).modes.keySet();
-		}
-		return new LexerInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), allChannels, modeNames, deserialized, input);
+		return GrammarInterpreterFactory.createLexerInterpreter(this, input);
 	}
 
 	/**
@@ -1414,21 +1405,11 @@ public class Grammar implements AttributeResolver {
 	 * @since 4.5.1
 	 */
 	public GrammarParserInterpreter createGrammarParserInterpreter(TokenStream tokenStream) {
-		if (this.isLexer()) {
-			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
-		}
-
-		ATN deserialized = deserializedInterpreterATN();
-		return new GrammarParserInterpreter(this, deserialized, tokenStream);
+		return GrammarInterpreterFactory.createGrammarParserInterpreter(this, tokenStream);
 	}
 
 	public ParserInterpreter createParserInterpreter(TokenStream tokenStream) {
-		if (this.isLexer()) {
-			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
-		}
-
-		ATN deserialized = deserializedInterpreterATN();
-		return new ParserInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), deserialized, tokenStream);
+		return GrammarInterpreterFactory.createParserInterpreter(this, tokenStream);
 	}
 
 	/**
@@ -1442,12 +1423,7 @@ public class Grammar implements AttributeResolver {
 	 * @since 4.13.2.21
 	 */
 	public org.antlr.v4.runtime.msll.MSLLParserInterpreter createMSLLParserInterpreter(TokenStream tokenStream) {
-		if (this.isLexer()) {
-			throw new IllegalStateException("An MSLL parser interpreter can only be created for a parser or combined grammar.");
-		}
-
-		ATN deserialized = deserializedInterpreterATN();
-		return new org.antlr.v4.runtime.msll.MSLLParserInterpreter(fileName, getVocabulary(), Arrays.asList(getRuleNames()), deserialized, tokenStream);
+		return GrammarInterpreterFactory.createMSLLParserInterpreter(this, tokenStream);
 	}
 
 	protected static class AltLabelVisitor extends GrammarTreeVisitor {

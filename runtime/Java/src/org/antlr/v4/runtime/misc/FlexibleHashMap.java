@@ -20,6 +20,7 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 	public static final int INITAL_CAPACITY = 16; // must be power of 2
 	public static final int INITAL_BUCKET_CAPACITY = 8;
 	public static final double LOAD_FACTOR = 0.75;
+	private static final int MAXIMUM_CAPACITY = 1 << 30;
 
 	public static class Entry<K, V> {
 		public final K key;
@@ -61,11 +62,22 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 			comparator = ObjectEqualityComparator.INSTANCE;
 		}
 
+		int capacity = tableSizeFor(initialCapacity);
 		this.comparator = comparator;
-		this.initialCapacity = initialCapacity;
+		this.initialCapacity = capacity;
 		this.initialBucketCapacity = initialBucketCapacity;
-		this.threshold = (int)Math.floor(initialCapacity * LOAD_FACTOR);
-		this.buckets = createEntryListArray(initialBucketCapacity);
+		this.threshold = (int)Math.floor(capacity * LOAD_FACTOR);
+		this.buckets = createEntryListArray(capacity);
+	}
+
+	private static int tableSizeFor(int cap) {
+		if (cap <= 1) {
+			return 1;
+		}
+		if (cap >= MAXIMUM_CAPACITY) {
+			return MAXIMUM_CAPACITY;
+		}
+		return Integer.highestOneBit(cap - 1) << 1;
 	}
 
 	private static <K, V> LinkedList<Entry<K, V>>[] createEntryListArray(int length) {
@@ -182,22 +194,48 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 
 	protected void expand() {
 		LinkedList<Entry<K, V>>[] old = buckets;
-		currentPrime += 4;
-		int newCapacity = buckets.length * 2;
+		if (old.length >= MAXIMUM_CAPACITY) {
+			threshold = Integer.MAX_VALUE;
+			return;
+		}
+		int oldThreshold = threshold;
+		int oldPrime = currentPrime;
+		int newCapacity = old.length >= (MAXIMUM_CAPACITY >>> 1) ? MAXIMUM_CAPACITY : old.length << 1;
 		LinkedList<Entry<K, V>>[] newTable = createEntryListArray(newCapacity);
+		currentPrime = oldPrime + 4;
 		buckets = newTable;
 		threshold = (int)(newCapacity * LOAD_FACTOR);
-//		System.out.println("new size="+newCapacity+", thres="+threshold);
-		// rehash all existing entries
-		int oldSize = size();
-		for (LinkedList<Entry<K, V>> bucket : old) {
-			if ( bucket==null ) continue;
-			for (Entry<K, V> e : bucket) {
-				if ( e==null ) break;
-				put(e.key, e.value);
+		boolean completed = false;
+		try {
+			for (LinkedList<Entry<K, V>> bucket : old) {
+				if (bucket != null) {
+					rehashBucket(bucket, newTable);
+				}
+			}
+			completed = true;
+		}
+		finally {
+			if (!completed) {
+				buckets = old;
+				threshold = oldThreshold;
+				currentPrime = oldPrime;
 			}
 		}
-		n = oldSize;
+	}
+
+	private void rehashBucket(LinkedList<Entry<K, V>> bucket, LinkedList<Entry<K, V>>[] newTable) {
+		for (Entry<K, V> e : bucket) {
+			if (e == null) {
+				break;
+			}
+			int b = getBucket(e.key);
+			LinkedList<Entry<K, V>> target = newTable[b];
+			if (target == null) {
+				target = new LinkedList<>();
+				newTable[b] = target;
+			}
+			target.add(e);
+		}
 	}
 
 	@Override

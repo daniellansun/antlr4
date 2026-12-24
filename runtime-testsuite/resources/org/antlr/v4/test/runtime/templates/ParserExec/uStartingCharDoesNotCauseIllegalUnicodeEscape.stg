@@ -1,0 +1,25 @@
+/*
+ * Regression test for antlr/antlr4#4128: grammar name starting with 'u' must not produce illegal Unicode escape.
+ */
+TestType() ::= "Parser"
+
+Options ::= [
+	"Debug": false
+]
+
+Grammar ::= [
+	"u": {<grammar("u")>}
+]
+
+Input() ::= "u"
+
+Rule() ::= "u"
+
+Output() ::= "u<\n>"
+
+Errors() ::= ""
+
+grammar(grammarName) ::= <<
+grammar <grammarName>;
+u : 'u' {<writeln("$text")>};
+>>
