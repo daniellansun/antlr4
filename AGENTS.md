@@ -24,7 +24,7 @@
 - Explicitly document any intentional behavioral change (e.g., bugfixes, Unicode table upgrades, `dumpDFA()` visibility shifts) in tests and the roadmap Behavioral Change Register.
 
 ## Modularity & Workspace Discipline
-- Do not push any `< 1,000`-LOC file past `1,000` LOC or enlarge already `> 1,000`-LOC files (`ParserATNSimulator`, `Parser`, `ATNConfigSet`, `LexerATNSimulator`, `DefaultErrorStrategy`); extract focused single-responsibility collaborators first.
+- Do not push any `< 1,000`-LOC file past `1,000` LOC or enlarge already `> 1,000`-LOC files (`ParserATNSimulator`, `Parser`, `ATNConfigSet`, `LexerATNSimulator`, `Grammar`); extract focused single-responsibility collaborators first.
 - Do not modify unrelated files or run `git commit` / `git push` unless explicitly instructed by the user.
 - When pushing, prefer the authenticated SSH remote (`GIT_TERMINAL_PROMPT=0 git push git@github.com:daniellansun/antlr4.git <branch>`); if port 22 is unavailable in a pre-authenticated OAuth devbox, fall back to `GIT_TERMINAL_PROMPT=0 git push origin <branch>`, then run `GIT_TERMINAL_PROMPT=0 git fetch origin <branch>` to sync tracking refs without failing on pruned remote branches.
 - When squashing or rewriting pushed history on request, `git reset --soft HEAD~N`, recommit, confirm `git diff --quiet <old-head> HEAD` (identical tree), and push with `--force-with-lease=<branch>:<old-head-sha>`, never a bare `--force`.
@@ -43,3 +43,4 @@
 - `.agents/skills/verify-downstream-groovy/SKILL.md` — Non-intrusive Gradle init-script verification against `daniellansun/groovy-parser` (JDK 8) and `apache/groovy` (JDK 25).
 - `.agents/skills/cross-jdk-perf-verification/SKILL.md` — Multi-JDK (`8/17/25`) isolated-JVM performance campaign, `2×2` attribution, C2/JOL/ABI gating, and `doc/perf-reports/` generation workflow.
 - `.agents/skills/refresh-and-audit-living-docs/SKILL.md` — Non-archived living-doc synchronization, 4-domain source/bytecode/artifact forensic review, and automated Markdown integrity verification workflow.
+- `.agents/skills/multi-iteration-perf-optimization/SKILL.md` — Roofline-bounded, JFR-driven multi-iteration optimization loop with disjoint ownership, independent peer review, and single-slice ablation/rollback.
