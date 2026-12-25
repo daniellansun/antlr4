@@ -77,7 +77,7 @@ public class DFAState {
 	private static final int MASK_MAY_SKIP_EXTENDED = FLAG_FAST_SKIP_ANY | FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY;
 	private static final int MASK_MAY_SKIP_HIDDEN = FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY;
 
-	private static final byte FLAG_SINGLE_SKIP_ACCEPT = 1;
+	static final byte FLAG_SINGLE_SKIP_ACCEPT = 1;
 	private static final byte FLAG_STATIC_ACYCLIC = 2;
 
 	/**
@@ -153,7 +153,7 @@ public class DFAState {
 	 * @since 4.13.2.21
 	 */
 	public static final class AsciiSelfLoopSnapshot {
-		static final AsciiSelfLoopSnapshot EMPTY = new AsciiSelfLoopSnapshot(0L, 0L, false, false, 0L, 0L);
+		static final AsciiSelfLoopSnapshot EMPTY = new AsciiSelfLoopSnapshot(0L, 0L, false, false, false, 0L, 0L);
 
 		/** Low 64-bit mask of materialized ASCII self-loop edges ({@code 0..63}, excluding CR/LF). */
 		public final long lo;
@@ -169,16 +169,25 @@ public class DFAState {
 		 * @since 4.13.2.24
 		 */
 		public final boolean lfSelfLoop;
+		/**
+		 * {@code true} iff a materialized {@code '\r'} edge transitions back to the
+		 * owning state, allowing CRLF/CR multi-line self-loop scans without falling
+		 * back to per-character DFA transitions.
+		 *
+		 * @since 4.13.2.25
+		 */
+		public final boolean crSelfLoop;
 		/** Statically proven low ASCII self-loop mask frozen by {@link #initStaticAsciiSelfLoop}. */
 		final long staticLo;
 		/** Statically proven high ASCII self-loop mask frozen by {@link #initStaticAsciiSelfLoop}. */
 		final long staticHi;
 
-		AsciiSelfLoopSnapshot(long lo, long hi, boolean sealed, boolean lfSelfLoop, long staticLo, long staticHi) {
+		AsciiSelfLoopSnapshot(long lo, long hi, boolean sealed, boolean lfSelfLoop, boolean crSelfLoop, long staticLo, long staticHi) {
 			this.lo = lo;
 			this.hi = hi;
 			this.sealed = sealed;
 			this.lfSelfLoop = lfSelfLoop;
+			this.crSelfLoop = crSelfLoop;
 			this.staticLo = staticLo;
 			this.staticHi = staticHi;
 		}
@@ -186,6 +195,17 @@ public class DFAState {
 		/** Returns {@code true} iff at least one materialized ASCII self-loop bit is set. */
 		public boolean isActive() {
 			return (lo | hi) != 0L;
+		}
+
+		/**
+		 * Returns {@code true} iff either {@code '\n'} or {@code '\r'} loops back
+		 * to the owning state.
+		 *
+		 * @return {@code true} when {@link #lfSelfLoop} or {@link #crSelfLoop} is set
+		 * @since 4.13.2.25
+		 */
+		public boolean hasLineSelfLoop() {
+			return lfSelfLoop || crSelfLoop;
 		}
 
 		/**
@@ -228,17 +248,17 @@ public class DFAState {
 	/** Immutable lower bound of {@link #edges}, cached to avoid volatile loads. */
 	private final int minEdgeIndex;
 
-	private AcceptStateInfo acceptStateInfo;
+	AcceptStateInfo acceptStateInfo;
 
 	/** Inlined {@link AcceptStateInfo#getPrediction()} avoiding pointer chase on accept completion. */
-	private int acceptPrediction = ATN.INVALID_ALT_NUMBER;
+	int acceptPrediction = ATN.INVALID_ALT_NUMBER;
 
 	/**
 	 * Inlined {@link AcceptStateInfo#getLexerActionExecutor()} avoiding a
 	 * pointer chase on accept completion.
 	 */
 	@Nullable
-	private LexerActionExecutor acceptExecutor;
+	LexerActionExecutor acceptExecutor;
 
 	/**
 	 * {@link #ACCEPT_NONE}, {@link #ACCEPT_CONTINUE}, or {@link #ACCEPT_TERMINAL}.
@@ -247,7 +267,7 @@ public class DFAState {
 	 * and non-terminal {@link #getAcceptKind()} checks are JMM race-free with zero
 	 * {@code MemBarAcquire} overhead in hot lex/parse loops.
 	 */
-	private byte acceptKind;
+	byte acceptKind;
 
 	/**
 	 * Volatile demotion flag set in {@link #setTarget} if a non-ERROR outgoing
@@ -255,14 +275,14 @@ public class DFAState {
 	 * Read only when {@link #acceptKind} is {@link #ACCEPT_TERMINAL}, giving
 	 * full ARM64/POWER visibility without penalizing continuing loop iterations.
 	 */
-	private volatile boolean terminalDemoted;
+	volatile boolean terminalDemoted;
 
 	/**
 	 * Plain pre-publication flags written strictly before safe DFA publication
 	 * and immutable afterwards (zero JOL growth; replaces {@code singleSkipAccept}):
 	 * {@link #FLAG_SINGLE_SKIP_ACCEPT} and {@link #FLAG_STATIC_ACYCLIC}.
 	 */
-	private byte prePubFlags;
+	byte prePubFlags;
 
 	/**
 	 * Bit-packed flags for static non-predicated lexer mode start states
@@ -284,7 +304,7 @@ public class DFAState {
 	 * {@code acceptStateInfo} and {@code configs.getConflictInfo()} into one
 	 * plain field read.
 	 */
-	private int unconflictedPrediction;
+	int unconflictedPrediction;
 
 	/** These keys for these edges are the top level element of the global context. */
 	@NotNull
@@ -459,35 +479,7 @@ public class DFAState {
 	}
 
 	public final void setAcceptState(AcceptStateInfo acceptStateInfo) {
-		this.acceptStateInfo = acceptStateInfo;
-		if (acceptStateInfo != null) {
-			int pred = acceptStateInfo.getPrediction();
-			LexerActionExecutor exec = acceptStateInfo.getLexerActionExecutor();
-			this.acceptPrediction = pred;
-			this.acceptExecutor = exec;
-			if (exec != null && exec.isSingleSkip()) {
-				this.prePubFlags = (byte) (this.prePubFlags | FLAG_SINGLE_SKIP_ACCEPT);
-			}
-			else {
-				this.prePubFlags = (byte) (this.prePubFlags & ~FLAG_SINGLE_SKIP_ACCEPT);
-			}
-			this.acceptKind = DFAStateEdgeSupport.computeAcceptKind(this);
-			this.terminalDemoted = false;
-			this.unconflictedPrediction = (configs != null
-				&& configs.isReadOnly()
-				&& configs.getConflictInfo() == null)
-				? pred
-				: ATN.INVALID_ALT_NUMBER;
-		}
-		else {
-			this.acceptPrediction = ATN.INVALID_ALT_NUMBER;
-			this.acceptExecutor = null;
-			this.prePubFlags = (byte) (this.prePubFlags & ~FLAG_SINGLE_SKIP_ACCEPT);
-			this.acceptKind = ACCEPT_NONE;
-			this.terminalDemoted = false;
-			DFAStateEdgeSupport.unsealAsciiSnapshotLocked(this);
-			this.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
-		}
+		DFAStateEdgeSupport.setAcceptState(this, acceptStateInfo);
 	}
 
 	/**

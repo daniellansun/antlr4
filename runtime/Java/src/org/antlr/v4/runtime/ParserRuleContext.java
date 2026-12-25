@@ -172,38 +172,27 @@ public class ParserRuleContext extends RuleContext {
 	 * Package-private fast path used by {@link Parser#consume(Token)} when
 	 * {@link Parser#createTerminalNode} is not overridden: stores raw
 	 * {@link Token} leaves directly in {@link SmallChildList} without
-	 * eagerly allocating a {@link TerminalNodeImpl} wrapper. Kept within
-	 * HotSpot C2's 35-byte {@code MaxInlineSize} with exact-class
-	 * {@link CommonToken} guards (avoiding {@code instanceof ParseTree}
-	 * secondary-supers checks on the hot path).
+	 * eagerly allocating a {@link TerminalNodeImpl} wrapper. Calls
+	 * {@link SmallChildList#addFast(Object)} directly (depth 2 from
+	 * {@link Parser#consume}) so JDK 8 C2 inlines the 1-&gt;2 and 2-&gt;3 paths.
 	 */
 	void addRawTokenChild(Token t) {
-		List<ParseTree> c = children;
-		if (t == null) {
-			addRawTokenChildSlow(null, c);
-			return;
+		if (t != null && t.getClass() == CommonToken.class) {
+			List<ParseTree> c = children;
+			if (c == null) {
+				children = new SmallChildList(this, t);
+				return;
+			}
+			if (c instanceof SmallChildList) {
+				SmallChildList scl = (SmallChildList) c;
+				if (scl.owner == null) {
+					scl.owner = this;
+				}
+				scl.addFast(t);
+				return;
+			}
 		}
-		if (c == null) {
-			addFirstRawTokenChild(t);
-			return;
-		}
-		addRawTokenChildNonEmpty(t, c);
-	}
-
-	private void addFirstRawTokenChild(Token t) {
-		if (t.getClass() == CommonToken.class) {
-			children = SmallChildList.ofRawToken(this, t);
-			return;
-		}
-		addRawTokenChildSlow(t, null);
-	}
-
-	private void addRawTokenChildNonEmpty(Token t, List<ParseTree> c) {
-		if (c instanceof SmallChildList && t.getClass() == CommonToken.class) {
-			((SmallChildList) c).addRawTokenFast(this, t);
-			return;
-		}
-		addRawTokenChildSlow(t, c);
+		addRawTokenChildSlow(t, children);
 	}
 
 	private void addRawTokenChildSlow(Token t, List<ParseTree> c) {
@@ -215,7 +204,11 @@ public class ParserRuleContext extends RuleContext {
 			children = SmallChildList.ofRawToken(this, t);
 		}
 		else if (c instanceof SmallChildList) {
-			((SmallChildList) c).addRawTokenFast(this, t);
+			SmallChildList scl = (SmallChildList) c;
+			if (scl.owner == null) {
+				scl.owner = this;
+			}
+			scl.addFast(t);
 		}
 		else {
 			c.add(new TerminalNodeImpl(t, this));
@@ -321,6 +314,19 @@ public class ParserRuleContext extends RuleContext {
 		else {
 			c.add(t);
 		}
+	}
+
+	/**
+	 * Internal direct-slot iterative parse-tree traversal entry point used by
+	 * unsubclassed {@link org.antlr.v4.runtime.tree.IterativeParseTreeWalker}
+	 * instances and deep-tree spills from
+	 * {@link org.antlr.v4.runtime.tree.ParseTreeWalker}.
+	 *
+	 * @param listener the parse-tree listener receiving enter/exit and leaf callbacks
+	 * @since 4.13.2.25
+	 */
+	public final void _walkSubtree(@NotNull ParseTreeListener listener) {
+		SmallChildListWalker.walkIterative(listener, this);
 	}
 
 	@Override

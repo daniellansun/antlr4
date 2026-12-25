@@ -736,7 +736,11 @@ public class ATN {
 			return context;
 		}
 		ConcurrentContextInterner cc = getContextCache();
-		PredictionContext existing = cc.get(context);
+		PredictionContext fast = cc.tryInternEmptyChild(context);
+		if (fast != null) {
+			return fast;
+		}
+		PredictionContext existing = cc.getFromShard(context);
 		if (existing != null) {
 			return existing;
 		}
@@ -752,7 +756,7 @@ public class ATN {
 			return context;
 		}
 		ConcurrentContextInterner cc = getContextCache();
-		PredictionContext fast = cc.getEmptyChildFast(context);
+		PredictionContext fast = cc.tryInternEmptyChild(context);
 		if (fast != null) {
 			return fast;
 		}

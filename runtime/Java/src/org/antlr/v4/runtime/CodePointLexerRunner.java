@@ -303,23 +303,50 @@ final class CodePointLexerRunner {
 			ds0, acceptState, exec, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos);
 	}
 
-	private static long advanceLfSelfLoopString(@NotNull String data,
-												int limit,
-												int pos,
-												@NotNull DFAState.AsciiSelfLoopSnapshot snap,
-												@NotNull LexerATNSimulator interp,
-												int mode,
-												int startIndex,
-												int curLine)
+	private static long advanceLineSelfLoopString(@NotNull String data,
+												  long posAndLimit,
+												  @NotNull DFAState.AsciiSelfLoopSnapshot snap,
+												  @NotNull LexerATNSimulator interp,
+												  long modeAndStart,
+												  int curLine)
 	{
-		long lo = snap.lo;
-		long hi = snap.hi;
-		int lineStartPos;
-		int nextT;
-		do {
-			pos++;
-			curLine++;
-			lineStartPos = pos;
+		final long lo = snap.lo;
+		final long hi = snap.hi;
+		final boolean lfLoop = snap.lfSelfLoop;
+		final boolean crLoop = snap.crSelfLoop;
+		final int limit = (int) (posAndLimit >>> 32);
+		int pos = (int) posAndLimit;
+		final int origPos = pos;
+		int lineStartPos = pos;
+		int nextT = data.charAt(pos);
+		while (true) {
+			if (nextT == '\n') {
+				if (!lfLoop) {
+					break;
+				}
+				pos++;
+				curLine++;
+				lineStartPos = pos;
+			}
+			else if (nextT == '\r') {
+				if (!crLoop) {
+					break;
+				}
+				if (pos + 1 < limit && data.charAt(pos + 1) == '\n') {
+					if (!lfLoop) {
+						break;
+					}
+					pos += 2;
+				}
+				else {
+					pos++;
+				}
+				curLine++;
+				lineStartPos = pos;
+			}
+			else {
+				break;
+			}
 			nextT = IntStream.EOF;
 			while (pos < limit) {
 				int c = data.charAt(pos);
@@ -329,31 +356,63 @@ final class CodePointLexerRunner {
 				}
 				pos++;
 			}
-		} while (nextT == '\n');
-		interp.syncFastState(mode, startIndex, curLine, pos - lineStartPos);
+		}
+		if (pos == origPos) {
+			return -1L;
+		}
+		interp.syncFastState((int) (modeAndStart >>> 32), (int) modeAndStart, curLine, pos - lineStartPos);
 		return (((long) nextT) << 32) | (pos & 0xFFFFFFFFL);
 	}
 
-	private static int advanceLfSelfLoopBuffered(@NotNull CodePointCharStream input,
-												 int limit,
-												 int pos,
-												 long lo,
-												 long hi,
-												 @NotNull LexerATNSimulator interp,
-												 int mode,
-												 int startIndex,
-												 int curLine)
+	private static int advanceLineSelfLoopBuffered(@NotNull CodePointCharStream input,
+												   int pos,
+												   @NotNull DFAState.AsciiSelfLoopSnapshot snap,
+												   @NotNull LexerATNSimulator interp,
+												   long modeAndStart,
+												   int curLine)
 	{
-		int lineStartPos;
-		int nextT;
-		do {
-			pos++;
-			curLine++;
-			lineStartPos = pos;
+		final long lo = snap.lo;
+		final long hi = snap.hi;
+		final boolean lfLoop = snap.lfSelfLoop;
+		final boolean crLoop = snap.crSelfLoop;
+		final int limit = input.size;
+		final int origPos = pos;
+		int lineStartPos = pos;
+		int nextT = input.codePointAt(pos);
+		while (true) {
+			if (nextT == '\n') {
+				if (!lfLoop) {
+					break;
+				}
+				pos++;
+				curLine++;
+				lineStartPos = pos;
+			}
+			else if (nextT == '\r') {
+				if (!crLoop) {
+					break;
+				}
+				if (pos + 1 < limit && input.codePointAt(pos + 1) == '\n') {
+					if (!lfLoop) {
+						break;
+					}
+					pos += 2;
+				}
+				else {
+					pos++;
+				}
+				curLine++;
+				lineStartPos = pos;
+			}
+			else {
+				break;
+			}
 			pos = input.scanAsciiSelfLoop(pos, limit, lo, hi);
 			nextT = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
-		} while (nextT == '\n');
-		interp.syncFastState(mode, startIndex, curLine, pos - lineStartPos);
+		}
+		if (pos != origPos) {
+			interp.syncFastState((int) (modeAndStart >>> 32), (int) modeAndStart, curLine, pos - lineStartPos);
+		}
 		return pos;
 	}
 
@@ -361,8 +420,8 @@ final class CodePointLexerRunner {
 	 * Compact single-loop zero-copy BMP {@link String} fast matcher (6 register
 	 * arguments on x86-64) with fast-skip and single-channel hidden pre-scanning,
 	 * {@link DFAState#getRunnerAsciiSelfLoopSnapshot()} multi-line
-	 * {@code lfSelfLoop} scanning, and immediate {@link DFAState#ACCEPT_TERMINAL}
-	 * / sealed self-loop exit.
+	 * {@code lfSelfLoop}/{@code crSelfLoop} scanning, and immediate
+	 * {@link DFAState#ACCEPT_TERMINAL} / sealed self-loop exit.
 	 */
 	static int execString(@NotNull Lexer recog,
 						  @NotNull CodePointCharStream input,
@@ -442,12 +501,15 @@ final class CodePointLexerRunner {
 							}
 							pos++;
 						}
-						if (selfSnap.lfSelfLoop && nextT == '\n') {
-							long lf = advanceLfSelfLoopString(data, limit, pos, selfSnap, interp, mode, startIndex, curLine);
-							pos = (int) lf;
-							nextT = (int) (lf >>> 32);
-							curLine = interp.getLine();
-							lineStartPos = pos - interp.getCharPositionInLine();
+						if (selfSnap.hasLineSelfLoop() && (nextT == '\n' || nextT == '\r')) {
+							long lr = advanceLineSelfLoopString(data, (((long) limit) << 32) | (pos & 0xFFFFFFFFL),
+								selfSnap, interp, (((long) mode) << 32) | (startIndex & 0xFFFFFFFFL), curLine);
+							if (lr >= 0L) {
+								pos = (int) lr;
+								nextT = (int) (lr >>> 32);
+								curLine = interp.getLine();
+								lineStartPos = pos - interp.getCharPositionInLine();
+							}
 						}
 						s = target;
 						t = nextT;
@@ -524,7 +586,7 @@ final class CodePointLexerRunner {
 	 * {@link CodePointCharStream} subclasses (8-bit Latin-1 {@code byte[]},
 	 * 16-bit BMP {@code char[]}, and 32-bit supplementary {@code int[]}),
 	 * with line-safe fast-skip / single-channel hidden pre-scanning and
-	 * multi-line {@code lfSelfLoop} continuation.
+	 * multi-line {@code lfSelfLoop}/{@code crSelfLoop} continuation.
 	 */
 	static int execBuffered(@NotNull Lexer recog,
 							@NotNull CodePointCharStream input,
@@ -592,11 +654,15 @@ final class CodePointLexerRunner {
 						long hi = selfSnap.hi;
 						pos = input.scanAsciiSelfLoop(pos, limit, lo, hi);
 						int nextT = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
-						if (selfSnap.lfSelfLoop && nextT == '\n') {
-							pos = advanceLfSelfLoopBuffered(input, limit, pos, lo, hi, interp, mode, startIndex, curLine);
-							curLine = interp.getLine();
-							lineStartPos = pos - interp.getCharPositionInLine();
-							nextT = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
+						if (selfSnap.hasLineSelfLoop() && (nextT == '\n' || nextT == '\r')) {
+							int nextPos = advanceLineSelfLoopBuffered(input, pos, selfSnap, interp,
+								(((long) mode) << 32) | (startIndex & 0xFFFFFFFFL), curLine);
+							if (nextPos != pos) {
+								pos = nextPos;
+								curLine = interp.getLine();
+								lineStartPos = pos - interp.getCharPositionInLine();
+								nextT = pos < limit ? input.codePointAt(pos) : IntStream.EOF;
+							}
 						}
 						s = target;
 						t = nextT;

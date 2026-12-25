@@ -568,8 +568,13 @@ public enum PredictionMode {
 	@NotNull
 	public static Collection<BitSet> getConflictingAltSubsets(@NotNull ATNConfigSet configs) {
 		AltAndContextMap configToAlts = new AltAndContextMap();
-		for (ATNConfig c : configs) {
-			BitSet alts = configToAlts.computeIfAbsent(c, k -> new BitSet());
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig c = configs.get(i);
+			BitSet alts = configToAlts.get(c);
+			if (alts == null) {
+				alts = new BitSet();
+				configToAlts.put(c, alts);
+			}
 			alts.set(c.getAlt());
 		}
 		return configToAlts.values();
@@ -586,8 +591,14 @@ public enum PredictionMode {
 	@NotNull
 	public static Map<ATNState, BitSet> getStateToAltMap(@NotNull ATNConfigSet configs) {
 		Map<ATNState, BitSet> m = new HashMap<>();
-		for (ATNConfig c : configs) {
-			BitSet alts = m.computeIfAbsent(c.getState(), k -> new BitSet());
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig c = configs.get(i);
+			ATNState state = c.getState();
+			BitSet alts = m.get(state);
+			if (alts == null) {
+				alts = new BitSet();
+				m.put(state, alts);
+			}
 			alts.set(c.getAlt());
 		}
 		return m;

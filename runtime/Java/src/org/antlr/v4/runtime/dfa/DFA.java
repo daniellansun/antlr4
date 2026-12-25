@@ -130,6 +130,12 @@ public class DFA {
 	 */
 	private final boolean precedenceDfa;
 
+	/**
+	 * Cached {@link DecisionState#sll} flag packed into {@link DFA}'s alignment
+	 * padding beside {@link #precedenceDfa} ({@code +0 B} across all JOL modes).
+	 */
+	private final boolean sllDecision;
+
 	private static final byte FLAG_CR_FREE = 1;
 	private static final byte FLAG_CR_SELF_LOOPS = 2;
 
@@ -242,6 +248,7 @@ public class DFA {
 		}
 
 		this.precedenceDfa = isPrecedenceDfa;
+		this.sllDecision = atnStartState instanceof DecisionState && ((DecisionState) atnStartState).sll;
 	}
 
 	/**
@@ -341,6 +348,38 @@ public class DFA {
 			return -1L;
 		}
 		return tbl.scanPage(data, outCompact, pos, interp, packedParams);
+	}
+
+	/**
+	 * Internal runtime bridge: zero-cursor batch page scanner filling up to 256
+	 * compact 64-bit token records from an 8-bit Latin-1 {@code byte[]} stream
+	 * into {@code outCompact} against an active immutable flat lexer table.
+	 *
+	 * @param data 8-bit Latin-1 character storage
+	 * @param posAndLimit packed {@code (((long) limit) << 32) | (pos & 0xFFFFFFFFL)}
+	 * @param outCompact caller-owned destination compact page ({@code long[256]})
+	 * @param interp active {@link LexerATNSimulator} providing and receiving line/column state
+	 * @param packedParams bit-packed page parameters matching {@link #scanFlatStringPage}
+	 * @return packed {@code (endPos, stopReason, written)} word, or {@code -1L} when inactive
+	 * @since 4.13.2.25
+	 */
+	public final long scanFlatBytePage(@NotNull byte[] data,
+									   long posAndLimit,
+									   @NotNull long[] outCompact,
+									   @NotNull LexerATNSimulator interp,
+									   int packedParams)
+	{
+		int pos = (int) posAndLimit;
+		int limit = (int) (posAndLimit >>> 32);
+		if (pos < 0 || limit < 0 || limit > data.length) {
+			return (((long) Math.max(0, pos)) << 32) | (((long) FlatLexerTable.STOP_SLOW) << 16);
+		}
+		DFAState ds0 = s0.get();
+		FlatLexerTable tbl = flatLexer;
+		if (ds0 == null || tbl == null || tbl.startState != ds0 || tbl.buildEpoch != clearEpoch) {
+			return -1L;
+		}
+		return FlatLexerByteScanner.scanPage(tbl, data, posAndLimit, outCompact, interp, packedParams);
 	}
 
 	/**
@@ -703,7 +742,7 @@ public class DFA {
 	 * @since 4.13.2.20
 	 */
 	public final boolean isSllDecision() {
-		return atnStartState instanceof DecisionState && ((DecisionState) atnStartState).sll;
+		return sllDecision;
 	}
 
 	/**

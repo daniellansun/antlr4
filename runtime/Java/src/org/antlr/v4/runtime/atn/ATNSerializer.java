@@ -14,7 +14,6 @@ import org.antlr.v4.runtime.misc.Utils;
 
 import java.io.InvalidClassException;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -45,17 +44,16 @@ public class ATNSerializer {
 	/**
 	 * Unified open-addressed {@link IntervalSet} deduplication and index table
 	 * replacing the previous two-map ({@code LinkedHashMap<IntervalSet, Boolean>}
-	 * + {@code HashMap<IntervalSet, Integer>}) pipeline. Caches each set's hash
-	 * code across rehashes, partitions BMP ({@code val >= 0}) and SMP
-	 * ({@code val = ~smpIdx < 0}) sets in insertion order during the single
-	 * state scan, and avoids {@link Integer}/{@link Boolean} boxing.
+	 * + {@code HashMap<IntervalSet, Integer>}) pipeline. Packs each slot's cached
+	 * hash code (upper 32 bits) and encoded BMP/SMP index (lower 32 bits) into a
+	 * single {@code long[] meta} array and returns the encoded index during Pass 1
+	 * so Pass 2 requires zero hash recomputation or table probes.
 	 */
 	private static final class SetIndexTable {
 		final List<IntervalSet> bmpSets = new ArrayList<>();
 		final List<IntervalSet> smpSets = new ArrayList<>();
 		private IntervalSet[] keys;
-		private int[] hashes;
-		private int[] encodedIndices;
+		private long[] meta;
 		private int mask;
 		private int resizeAt;
 		private int size;
@@ -63,24 +61,20 @@ public class ATNSerializer {
 		SetIndexTable() {
 			int cap = 32;
 			this.keys = new IntervalSet[cap];
-			this.hashes = new int[cap];
-			this.encodedIndices = new int[cap];
+			this.meta = new long[cap];
 			this.mask = cap - 1;
 			this.resizeAt = cap >>> 1;
 		}
 
-		private static int mix(int h) {
-			h ^= h >>> 16;
-			h *= 0x85EBCA6B;
-			h ^= h >>> 13;
-			return h;
+		private static int spread(int h) {
+			return h ^ (h >>> 16);
 		}
 
-		void add(IntervalSet set) {
+		int add(IntervalSet set) {
 			int h = set.hashCode();
-			int mixed = mix(h);
+			int mixed = spread(h);
 			IntervalSet[] ks = this.keys;
-			int[] hs = this.hashes;
+			long[] ms = this.meta;
 			int m = this.mask;
 			int slot = mixed & m;
 			while (true) {
@@ -88,15 +82,16 @@ public class ATNSerializer {
 				if (existing == null) {
 					break;
 				}
-				if (hs[slot] == h && (existing == set || existing.equals(set))) {
-					return;
+				long entry = ms[slot];
+				if ((int) (entry >>> 32) == h && (existing == set || existing.equals(set))) {
+					return (int) entry;
 				}
 				slot = (slot + 1) & m;
 			}
 			if (size >= resizeAt) {
 				rehash();
 				ks = this.keys;
-				hs = this.hashes;
+				ms = this.meta;
 				m = this.mask;
 				slot = mixed & m;
 				while (ks[slot] != null) {
@@ -113,34 +108,14 @@ public class ATNSerializer {
 				smpSets.add(set);
 			}
 			ks[slot] = set;
-			hs[slot] = h;
-			this.encodedIndices[slot] = encoded;
+			ms[slot] = (((long) h) << 32) | (encoded & 0xFFFFFFFFL);
 			size++;
-		}
-
-		int getFinalIndex(IntervalSet set, int bmpCount) {
-			int h = set.hashCode();
-			IntervalSet[] ks = this.keys;
-			int[] hs = this.hashes;
-			int m = this.mask;
-			int slot = mix(h) & m;
-			while (true) {
-				IntervalSet existing = ks[slot];
-				if (existing == null) {
-					throw new IllegalStateException("Unregistered IntervalSet during ATN serialization");
-				}
-				if (hs[slot] == h && (existing == set || existing.equals(set))) {
-					int encoded = this.encodedIndices[slot];
-					return encoded >= 0 ? encoded : (bmpCount + ~encoded);
-				}
-				slot = (slot + 1) & m;
-			}
+			return encoded;
 		}
 
 		private void rehash() {
 			IntervalSet[] oldKeys = this.keys;
-			int[] oldHashes = this.hashes;
-			int[] oldVals = this.encodedIndices;
+			long[] oldMeta = this.meta;
 			int oldCap = oldKeys.length;
 			if (oldCap >= (1 << 30)) {
 				throw new OutOfMemoryError("ATNSerializer SetIndexTable capacity overflow");
@@ -148,24 +123,21 @@ public class ATNSerializer {
 			int newCap = oldCap << 1;
 			int newMask = newCap - 1;
 			IntervalSet[] newKeys = new IntervalSet[newCap];
-			int[] newHashes = new int[newCap];
-			int[] newVals = new int[newCap];
+			long[] newMeta = new long[newCap];
 			for (int i = 0; i < oldCap; i++) {
 				IntervalSet k = oldKeys[i];
 				if (k != null) {
-					int h = oldHashes[i];
-					int slot = mix(h) & newMask;
+					long entry = oldMeta[i];
+					int slot = spread((int) (entry >>> 32)) & newMask;
 					while (newKeys[slot] != null) {
 						slot = (slot + 1) & newMask;
 					}
 					newKeys[slot] = k;
-					newHashes[slot] = h;
-					newVals[slot] = oldVals[i];
+					newMeta[slot] = entry;
 				}
 			}
 			this.keys = newKeys;
-			this.hashes = newHashes;
-			this.encodedIndices = newVals;
+			this.meta = newMeta;
 			this.mask = newMask;
 			this.resizeAt = newCap >>> 1;
 		}
@@ -208,7 +180,9 @@ public class ATNSerializer {
 	 *  Convenient to pack into unsigned shorts to make as Java string.
 	 */
 	public IntegerList serialize() {
-		IntegerList data = new IntegerList(Math.max(64, atn.states.size() * 8));
+		final List<ATNState> states = atn.states;
+		final int numStates = states.size();
+		IntegerList data = new IntegerList(Math.max(64, numStates * 8));
 		data.add(ATNDeserializer.SERIALIZED_VERSION);
 		serializeUUID(data, ATNDeserializer.SERIALIZED_UUID);
 
@@ -218,13 +192,15 @@ public class ATNSerializer {
 		int nedges = 0;
 
 		SetIndexTable setTable = new SetIndexTable();
+		IntegerList setEdgeEncoded = new IntegerList();
 
 		// dump states, count edges and collect sets while doing so
 		IntegerList nonGreedyStates = new IntegerList();
 		IntegerList sllStates = new IntegerList();
 		IntegerList precedenceStates = new IntegerList();
-		data.add(atn.states.size());
-		for (ATNState s : atn.states) {
+		data.add(numStates);
+		for (int si = 0; si < numStates; si++) {
+			ATNState s = states.get(si);
 			if ( s==null ) { // might be optimized away
 				data.add(ATNState.INVALID_TYPE);
 				continue;
@@ -255,24 +231,28 @@ public class ATNSerializer {
 				data.add(s.ruleIndex);
 			}
 
-			if ( s.getStateType() == ATNState.LOOP_END ) {
+			if ( stateType == ATNState.LOOP_END ) {
 				data.add(((LoopEndState)s).loopBackState.stateNumber);
 			}
 			else if ( s instanceof BlockStartState ) {
 				data.add(((BlockStartState)s).endState.stateNumber);
 			}
 
-			if (s.getStateType() != ATNState.RULE_STOP) {
+			boolean isRuleStop = stateType == ATNState.RULE_STOP;
+			int nTrans = s.getNumberOfTransitions();
+			if (!isRuleStop) {
 				// the deserializer can trivially derive these edges, so there's no need to serialize them
-				nedges += s.getNumberOfTransitions();
+				nedges += nTrans;
 			}
 
-			for (int i=0; i<s.getNumberOfTransitions(); i++) {
+			for (int i = 0; i < nTrans; i++) {
 				Transition t = s.transition(i);
 				int edgeType = t.getSerializationType();
 				if ( edgeType == Transition.SET || edgeType == Transition.NOT_SET ) {
-					SetTransition st = (SetTransition)t;
-					setTable.add(st.set);
+					int encoded = setTable.add(((SetTransition) t).set);
+					if (!isRuleStop) {
+						setEdgeEncoded.add(encoded);
+					}
 				}
 			}
 		}
@@ -318,10 +298,8 @@ public class ATNSerializer {
 
 		int nmodes = atn.modeToStartState.size();
 		data.add(nmodes);
-		if ( nmodes>0 ) {
-			for (ATNState modeStartState : atn.modeToStartState) {
-				data.add(modeStartState.stateNumber);
-			}
+		for (int i = 0; i < nmodes; i++) {
+			data.add(atn.modeToStartState.get(i).stateNumber);
 		}
 		List<IntervalSet> bmpSets = setTable.bmpSets;
 		List<IntervalSet> smpSets = setTable.smpSets;
@@ -336,20 +314,18 @@ public class ATNSerializer {
 		final int bmpCount = bmpSets.size();
 
 		data.add(nedges);
-		for (ATNState s : atn.states) {
-			if ( s==null ) {
-				// might be optimized away
+		int setEdgePos = 0;
+		for (int si = 0; si < numStates; si++) {
+			ATNState s = states.get(si);
+			if ( s==null || s.getStateType() == ATNState.RULE_STOP ) {
+				// might be optimized away or derived by deserializer
 				continue;
 			}
 
-			if (s.getStateType() == ATNState.RULE_STOP) {
-				continue;
-			}
-
-			for (int i=0; i<s.getNumberOfTransitions(); i++) {
+			for (int i = 0, nTrans = s.getNumberOfTransitions(); i < nTrans; i++) {
 				Transition t = s.transition(i);
 
-				if (atn.states.get(t.target.stateNumber) == null) {
+				if (states.get(t.target.stateNumber) == null) {
 					throw new IllegalStateException("Cannot serialize a transition to a removed state.");
 				}
 
@@ -405,7 +381,8 @@ public class ATNSerializer {
 						break;
 					case Transition.SET :
 					case Transition.NOT_SET :
-						arg1 = setTable.getFinalIndex(((SetTransition)t).set, bmpCount);
+						int encoded = setEdgeEncoded.get(setEdgePos++);
+						arg1 = encoded >= 0 ? encoded : (bmpCount + ~encoded);
 						break;
 					case Transition.WILDCARD :
 						break;
@@ -422,8 +399,8 @@ public class ATNSerializer {
 
 		int ndecisions = atn.decisionToState.size();
 		data.add(ndecisions);
-		for (DecisionState decStartState : atn.decisionToState) {
-			data.add(decStartState.stateNumber);
+		for (int i = 0; i < ndecisions; i++) {
+			data.add(atn.decisionToState.get(i).stateNumber);
 		}
 
 		//
@@ -489,18 +466,18 @@ public class ATNSerializer {
 
 		// Note: This value shifting loop is documented in ATNDeserializer.
 		// don't adjust the first value since that's the version number
-		for (int i = 1; i < data.size(); i++) {
-			if (data.get(i) < Character.MIN_VALUE || data.get(i) > Character.MAX_VALUE) {
+		for (int i = 1, n = data.size(); i < n; i++) {
+			int raw = data.get(i);
+			if (raw < Character.MIN_VALUE || raw > Character.MAX_VALUE) {
 				throw new UnsupportedOperationException("Serialized ATN data element "+
-					                                        data.get(i)+
+					                                        raw+
 					                                        " element "+i+" out of range "+
 					                                        (int)Character.MIN_VALUE+
 					                                        ".."+
 					                                        (int)Character.MAX_VALUE);
 			}
 
-			int value = (data.get(i) + 2) & 0xFFFF;
-			data.set(i, value);
+			data.set(i, (raw + 2) & 0xFFFF);
 		}
 
 		return data;
@@ -508,23 +485,27 @@ public class ATNSerializer {
 
 	private static void serializeSets(
 			IntegerList data,
-			Collection<IntervalSet> sets,
+			List<IntervalSet> sets,
 			CodePointSerializer codePointSerializer)
 	{
 		int nSets = sets.size();
 		data.add(nSets);
 
-		for (IntervalSet set : sets) {
+		for (int si = 0; si < nSets; si++) {
+			IntervalSet set = sets.get(si);
+			List<Interval> ivals = set.getIntervals();
+			int nIvals = ivals.size();
 			boolean containsEof = set.contains(Token.EOF);
-			if (containsEof && set.getIntervals().get(0).b == Token.EOF) {
-				data.add(set.getIntervals().size() - 1);
+			if (containsEof && ivals.get(0).b == Token.EOF) {
+				data.add(nIvals - 1);
 			}
 			else {
-				data.add(set.getIntervals().size());
+				data.add(nIvals);
 			}
 
 			data.add(containsEof ? 1 : 0);
-			for (Interval I : set.getIntervals()) {
+			for (int j = 0; j < nIvals; j++) {
+				Interval I = ivals.get(j);
 				if (I.a == Token.EOF) {
 					if (I.b == Token.EOF) {
 						continue;

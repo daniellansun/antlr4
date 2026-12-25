@@ -644,8 +644,16 @@ public abstract class SemanticContext {
 			}
 			return;
 		}
-		Arrays.sort(arr, SemanticContext::compareCanonical);
+		Arrays.sort(arr, CANONICAL_COMPARATOR);
 	}
+
+	private static final java.util.Comparator<SemanticContext> CANONICAL_COMPARATOR =
+		new java.util.Comparator<SemanticContext>() {
+			@Override
+			public int compare(SemanticContext x, SemanticContext y) {
+				return compareCanonical(x, y);
+			}
+		};
 
 	private static int compareCanonical(SemanticContext x, SemanticContext y) {
 		if (x == y) return 0;

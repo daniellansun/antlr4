@@ -215,6 +215,15 @@
                                       failonerror="true">
                                     <arg value="${project.build.outputDirectory}/org/antlr/v4/unicode/unicodedata.bin"/>
                                 </java>
+                                <java classname="org.antlr.v4.codegen.PrecompiledSTGroupGenerator"
+                                      classpathref="maven.compile.classpath"
+                                      fork="false"
+                                      failonerror="true">
+                                    <arg value="${project.build.outputDirectory}"/>
+                                    <arg value="org/antlr/v4/tool/templates/codegen/Java/Java.stg"/>
+                                    <arg value="org/antlr/v4/tool/templates/codegen/Java/JavaSplitParser.stg"/>
+                                    <arg value="org/antlr/v4/tool/templates/LeftRecursiveRules.stg"/>
+                                </java>
                             </target>
                         </configuration>
                     </execution>

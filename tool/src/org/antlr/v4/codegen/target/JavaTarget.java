@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen.target;
 
 import org.antlr.v4.codegen.CodeGenerator;
+import org.antlr.v4.codegen.PrecompiledSTGroup;
 import org.antlr.v4.codegen.Target;
 import org.antlr.v4.codegen.UnicodeEscapes;
 import org.antlr.v4.codegen.model.RuleFunction;
@@ -32,6 +33,25 @@ import java.util.Set;
  * @author Sam Harwell
  */
 public class JavaTarget extends Target {
+	private static final String JAVA_TEMPLATES_BIN =
+		CodeGenerator.TEMPLATE_ROOT + "/Java/Java" + STGroup.GROUP_FILE_EXTENSION + ".bin";
+	private static final String JAVA_SPLIT_TEMPLATES_BIN =
+		CodeGenerator.TEMPLATE_ROOT + "/Java/JavaSplitParser" + STGroup.GROUP_FILE_EXTENSION + ".bin";
+	private static final char[] LOWER_HEX = "0123456789abcdef".toCharArray();
+	private static final String[] ASCII_CHAR_ESCAPES = buildAsciiCharEscapes();
+
+	private static String[] buildAsciiCharEscapes() {
+		String[] table = new String[128];
+		for (int v = 0; v < 128; v++) {
+			if (v >= 0x20 && v < 127 && (!Character.isDigit(v) || v == '8' || v == '9')) {
+				table[v] = String.valueOf((char) v);
+			}
+			else {
+				table[v] = "\\" + Integer.toOctalString(v);
+			}
+		}
+		return table;
+	}
 
 	/**
 	 * The Java target caches code generation templates via soft references to
@@ -191,21 +211,22 @@ public class JavaTarget extends Target {
 			throw new IllegalArgumentException(String.format("Cannot encode the specified value: %d", v));
 		}
 
-		if (v >= 0 && v < targetCharValueEscape.length && targetCharValueEscape[v] != null) {
+		if (v < targetCharValueEscape.length && targetCharValueEscape[v] != null) {
 			return targetCharValueEscape[v];
 		}
 
-		if (v >= 0x20 && v < 127 && (!Character.isDigit(v) || v == '8' || v == '9')) {
-			return String.valueOf((char)v);
+		if (v <= 127) {
+			return ASCII_CHAR_ESCAPES[v];
 		}
 
-		if ( v>=0 && v<=127 ) {
-			String oct = Integer.toOctalString(v);
-			return "\\"+ oct;
-		}
-
-		String hex = Integer.toHexString(v|0x10000).substring(1,5);
-		return "\\u"+hex;
+		char[] buf = new char[6];
+		buf[0] = '\\';
+		buf[1] = 'u';
+		buf[2] = LOWER_HEX[(v >>> 12) & 0xF];
+		buf[3] = LOWER_HEX[(v >>> 8) & 0xF];
+		buf[4] = LOWER_HEX[(v >>> 4) & 0xF];
+		buf[5] = LOWER_HEX[v & 0xF];
+		return new String(buf);
 	}
 
 	@Override
@@ -223,17 +244,30 @@ public class JavaTarget extends Target {
 	@Override
 	protected STGroup loadTemplates() {
 		boolean isBaseJava = getClass() == JavaTarget.class;
-		if (isBaseJava) {
+		boolean debugTemplates = STGroup.trackCreationEvents || STGroup.verbose;
+		if (isBaseJava && !debugTemplates) {
 			SoftReference<STGroup> ref = targetTemplates.get();
 			STGroup cached = ref != null ? ref.get() : null;
 			if (cached != null) {
+				cached.setListener(createTemplateErrorListener());
 				return cached;
+			}
+			PrecompiledSTGroup precompiled = PrecompiledSTGroup.loadResource(JAVA_TEMPLATES_BIN);
+			if (precompiled != null) {
+				precompiled.registerRenderer(Integer.class, new NumberRenderer());
+				precompiled.registerRenderer(String.class, new JavaStringRenderer(), true);
+				precompiled.setListener(createTemplateErrorListener());
+				targetTemplates.set(new SoftReference<STGroup>(precompiled));
+				return precompiled;
 			}
 		}
 		STGroup result = super.loadTemplates();
 		result.registerRenderer(String.class, new JavaStringRenderer(), true);
 		if (isBaseJava) {
-			targetTemplates.set(new SoftReference<STGroup>(result));
+			PrecompiledSTGroup.registerFastAdaptor(result);
+			if (!debugTemplates) {
+				targetTemplates.set(new SoftReference<STGroup>(result));
+			}
 		}
 		return result;
 	}
@@ -249,7 +283,8 @@ public class JavaTarget extends Target {
 			return super.getSplitTemplates();
 		}
 		boolean isBaseJava = getClass() == JavaTarget.class;
-		if (isBaseJava) {
+		boolean debugTemplates = STGroup.trackCreationEvents || STGroup.verbose;
+		if (isBaseJava && !debugTemplates) {
 			SoftReference<STGroup> ref = targetSplitTemplates.get();
 			STGroup cached = ref != null ? ref.get() : null;
 			if (cached != null) {
@@ -257,14 +292,23 @@ public class JavaTarget extends Target {
 			}
 		}
 		STGroup base = getTemplates();
-		STGroup split = new STGroupFile(
-			CodeGenerator.TEMPLATE_ROOT + "/Java/JavaSplitParser" + STGroup.GROUP_FILE_EXTENSION);
+		STGroup split = null;
+		if (isBaseJava && !debugTemplates) {
+			split = PrecompiledSTGroup.loadResource(JAVA_SPLIT_TEMPLATES_BIN);
+		}
+		if (split == null) {
+			split = new STGroupFile(
+				CodeGenerator.TEMPLATE_ROOT + "/Java/JavaSplitParser" + STGroup.GROUP_FILE_EXTENSION);
+			if (isBaseJava) {
+				PrecompiledSTGroup.registerFastAdaptor(split);
+			}
+		}
 		split.setListener(base.getListener());
 		split.registerRenderer(Integer.class, new NumberRenderer());
 		split.registerRenderer(String.class, new JavaStringRenderer(), true);
 		split.importTemplates(base);
 		split.load();
-		if (isBaseJava) {
+		if (isBaseJava && !debugTemplates) {
 			targetSplitTemplates.set(new SoftReference<STGroup>(split));
 		}
 		return split;

@@ -484,6 +484,31 @@ public final class ATNStaticSummary {
 		return (ensureStateNextBits()[stateNumber * wordStride] & 1L) != 0L;
 	}
 
+	/**
+	 * Fused single-lookup synchronization probe for {@code (stateNumber, token)},
+	 * avoiding a second bounds check, volatile array load, and row multiply when
+	 * {@code token} is not directly accepted by {@code stateNumber}.
+	 *
+	 * @param stateNumber ATN state number to probe
+	 * @param token lookahead token type (or {@link Token#EOF})
+	 * @return {@code 1} if {@code stateNumber} directly accepts {@code token},
+	 *         {@code 0} if {@code stateNumber} reaches its {@link RuleStopState}
+	 *         on epsilon, or {@code -1} otherwise
+	 * @since 4.13.2.25
+	 */
+	public int probeStateSync(int stateNumber, int token) {
+		if (stateNumber < 0 || stateNumber >= stateCount) {
+			return -1;
+		}
+		long[] bits = ensureStateNextBits();
+		int row = stateNumber * wordStride;
+		int bit = bitForToken(token);
+		if (bit >= 0 && (bits[row + (bit >>> 6)] & (1L << bit)) != 0L) {
+			return 1;
+		}
+		return (bits[row] & 1L) != 0L ? 0 : -1;
+	}
+
 	/** ORs all non-epsilon tokens of {@code stateNextBits[stateNumber]} into {@code dstBits}. */
 	public boolean orStateNextInto(int stateNumber, @NotNull long[] dstBits) {
 		if (stateNumber < 0 || stateNumber >= stateCount || dstBits.length < wordStride) {

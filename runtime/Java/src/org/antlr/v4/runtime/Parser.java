@@ -485,12 +485,6 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		return consume(t);
 	}
 
-	private void _consumeMatchedAt(int state, @NotNull Token t) {
-		setState(state);
-		if (_errHandler != fastNoReportMatchHandler || errorRecoveryMode) _reportMatchSlow();
-		consume(t);
-	}
-
 	private void _reportMatchSlow() {
 		ensureErrorHandlerSynced();
 		if (reportMatchRequired || errorRecoveryMode) {
@@ -664,34 +658,20 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	void _syncSlow() {
-		ensureErrorHandlerSynced();
-		if (!errorSyncEnabled) {
-			return;
-		}
 		DefaultErrorStrategy des = fastErrorHandler;
 		if (des == _errHandler) {
-			if (!errorRecoveryMode) {
-				des.syncFast(this);
-			}
+			if (!errorRecoveryMode) des.syncFast(this);
+			return;
 		}
-		else {
-			_errHandler.sync(this);
-		}
+		ParserErrorDispatchSupport.syncSlowFallback(this);
 	}
 
 	private int _syncLaSlow() {
-		ensureErrorHandlerSynced();
-		if (!errorSyncEnabled) {
-			return _input.LA(1);
-		}
 		DefaultErrorStrategy des = fastErrorHandler;
-		if (des == _errHandler) {
-			return errorRecoveryMode
-				? _input.LA(1)
-				: des.syncFast(this);
+		if (des == _errHandler && !errorRecoveryMode) {
+			return des.syncFast(this);
 		}
-		_errHandler.sync(this);
-		return _input.LA(1);
+		return ParserErrorDispatchSupport.syncLaSlowFallback(this);
 	}
 
 	/**
@@ -717,7 +697,8 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	/**
-	 * Internal generated-parser hook: compact LL(1) zero-or-more single-token loop.
+	 * Internal generated-parser hook: compact LL(1) zero-or-more single-token loop
+	 * ({@code <= 35 B MaxInlineSize}).
 	 *
 	 * @param startState the ATN decision state reached before testing the loop entry token
 	 * @param matchState the ATN state before matching {@code ttype}
@@ -727,17 +708,13 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @since 4.13.2.20
 	 */
 	protected final void _matchStar(int startState, int matchState, int loopBackState, int ttype) throws RecognitionException {
-		_sync(startState);
-		Token t;
-		if ((t = _input.LT(1)).getType() == ttype) _matchStarLoop(matchState, loopBackState, ttype, t);
+		if (_syncLa(startState) == ttype) _matchStarLoop(matchState, loopBackState, ttype);
 	}
 
-	private void _matchStarLoop(int matchState, int loopBackState, int ttype, @NotNull Token t) throws RecognitionException {
+	private void _matchStarLoop(int matchState, int loopBackState, int ttype) throws RecognitionException {
 		do {
-			_consumeMatchedAt(matchState, t);
-			_sync(loopBackState);
-			t = _input.LT(1);
-		} while (t.getType() == ttype);
+			_consume(matchState);
+		} while (_syncLa(loopBackState) == ttype);
 	}
 
 	/**
@@ -771,14 +748,12 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 *
 	 * @param decState the ATN decision state reached before testing the optional token
 	 * @param matchState the ATN state before consuming {@code ttype}
-	 * @param ttype the optional token type to consume when present at {@code LT(1)}
+	 * @param ttype the optional token type to consume when present at {@code LA(1)}
 	 * @throws RecognitionException if error synchronization fails
 	 * @since 4.13.2.20
 	 */
 	protected final void _matchOpt(int decState, int matchState, int ttype) throws RecognitionException {
-		_sync(decState);
-		Token t;
-		if ((t = _input.LT(1)).getType() == ttype) _consumeMatchedAt(matchState, t);
+		if (_syncLa(decState) == ttype) _consume(matchState);
 	}
 
 	/**
@@ -1402,17 +1377,13 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		if (!matchedEOF && _parseListeners == null && stop != null) {
 			ParserRuleContext ctx = _ctx;
 			if (ctx.parent != null) {
-				finishFastExit(ctx, stop);
+				ctx.stop = stop;
+				setState(ctx.invokingState);
+				_ctx = (ParserRuleContext) ctx.parent;
 				return;
 			}
 		}
 		ParserDiagnostics.exitRuleSlow(this);
-	}
-
-	private void finishFastExit(@NotNull ParserRuleContext ctx, @NotNull Token stop) {
-		ctx.stop = stop;
-		setState(ctx.invokingState);
-		_ctx = (ParserRuleContext) ctx.parent;
 	}
 
 	public void enterOuterAlt(ParserRuleContext localctx, int altNum) {

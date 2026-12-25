@@ -95,12 +95,30 @@ public abstract class PredictionContext {
 	}
 
 	static int calculateHashCodePair(PredictionContext p0, int r0, PredictionContext p1, int r1) {
-		int hash = MurmurHash.initialize(INITIAL_HASH);
-		hash = MurmurHash.update(hash, p0 != null ? p0.cachedHashCode : 0);
-		hash = MurmurHash.update(hash, p1 != null ? p1.cachedHashCode : 0);
-		hash = MurmurHash.update(hash, r0);
-		hash = MurmurHash.update(hash, r1);
-		return MurmurHash.finish(hash, 4);
+		// Bit-identical inlined 4-word MurmurHash3 matching MurmurHash.initialize(1) -> 4 updates -> finish(4).
+		int k0 = (p0 != null ? p0.cachedHashCode : 0) * 0xCC9E2D51;
+		k0 = Integer.rotateLeft(k0, 15) * 0x1B873593;
+		int hash = Integer.rotateLeft(INITIAL_HASH ^ k0, 13) * 5 + 0xE6546B64;
+
+		int k1 = (p1 != null ? p1.cachedHashCode : 0) * 0xCC9E2D51;
+		k1 = Integer.rotateLeft(k1, 15) * 0x1B873593;
+		hash = Integer.rotateLeft(hash ^ k1, 13) * 5 + 0xE6546B64;
+
+		int k2 = r0 * 0xCC9E2D51;
+		k2 = Integer.rotateLeft(k2, 15) * 0x1B873593;
+		hash = Integer.rotateLeft(hash ^ k2, 13) * 5 + 0xE6546B64;
+
+		int k3 = r1 * 0xCC9E2D51;
+		k3 = Integer.rotateLeft(k3, 15) * 0x1B873593;
+		hash = Integer.rotateLeft(hash ^ k3, 13) * 5 + 0xE6546B64;
+
+		hash ^= 16;
+		hash ^= (hash >>> 16);
+		hash *= 0x85EBCA6B;
+		hash ^= (hash >>> 13);
+		hash *= 0xC2B2AE35;
+		hash ^= (hash >>> 16);
+		return hash;
 	}
 
 	static int calculateHashCode(PredictionContext[] parents, int[] returnStates, int count) {

@@ -46,7 +46,10 @@ public class LeftFactoringRuleTransformer {
 	public static final String LEFTFACTOR = "leftfactor";
 	public static final String SUPPRESS_ACCESSOR = "suppressAccessor";
 
-	private static final Logger LOGGER = Logger.getLogger(LeftFactoringRuleTransformer.class.getName());
+	private static final class LoggerHolder {
+		static final Logger LOGGER = Logger.getLogger(LeftFactoringRuleTransformer.class.getName());
+	}
+
 	private static final String[] EMPTY_STRINGS = new String[0];
 
 	public GrammarRootAST _ast;
@@ -89,7 +92,9 @@ public class LeftFactoringRuleTransformer {
 				throw new UnsupportedOperationException("Chained left factoring is not yet implemented.");
 			}
 
-			LOGGER.log(Level.FINE, "Left factoring {0} out of alts in grammar rule {1}", new Object[] { Arrays.toString(factoredRuleNames), r.name });
+			if (LoggerHolder.LOGGER.isLoggable(Level.FINE)) {
+				LoggerHolder.LOGGER.log(Level.FINE, "Left factoring {0} out of alts in grammar rule {1}", new Object[] { Arrays.toString(factoredRuleNames), r.name });
+			}
 			translateBlocksInRule(r, factoredRuleNames[0]);
 		}
 	}
@@ -447,14 +452,14 @@ public class LeftFactoringRuleTransformer {
 	}
 
 	private GrammarAST appendCombinedFactoredAlt(AltAST previous, GrammarAST combinedBlock, AltAST current) {
-		if (LOGGER.isLoggable(Level.FINE)) {
-			LOGGER.log(Level.FINE, previous.toStringTree());
-			LOGGER.log(Level.FINE, current.toStringTree());
+		if (LoggerHolder.LOGGER.isLoggable(Level.FINE)) {
+			LoggerHolder.LOGGER.log(Level.FINE, previous.toStringTree());
+			LoggerHolder.LOGGER.log(Level.FINE, current.toStringTree());
 		}
 		GrammarAST block = combinedBlock != null ? combinedBlock : wrapTailIntoCombinedBlock(previous);
 		adaptor.addChild(block, extractTailAsAlt(current));
-		if (LOGGER.isLoggable(Level.FINE)) {
-			LOGGER.log(Level.FINE, previous.toStringTree());
+		if (LoggerHolder.LOGGER.isLoggable(Level.FINE)) {
+			LoggerHolder.LOGGER.log(Level.FINE, previous.toStringTree());
 		}
 		return block;
 	}
@@ -562,7 +567,7 @@ public class LeftFactoringRuleTransformer {
 			String ruleName = ruleAST != null
 				? ruleAST.getChild(0).getText()
 				: (currentRuleName != null ? currentRuleName : "<unknown>");
-			LOGGER.log(Level.WARNING, "Could not left factor ''{0}'' out of decision in rule ''{1}'': labeled rule references are not yet supported.",
+			LoggerHolder.LOGGER.log(Level.WARNING, "Could not left factor ''{0}'' out of decision in rule ''{1}'': labeled rule references are not yet supported.",
 				new Object[] { factoredRule, ruleName });
 		}
 		return null;

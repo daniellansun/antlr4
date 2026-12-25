@@ -207,7 +207,10 @@ final class ShadowFullDFA {
 				return ATN.INVALID_ALT_NUMBER;
 			}
 		}
-		return walkWarm(sim, shadow, input, startIndex, outerContext, prec);
+		DFAState s = resolveWarmStart(shadow, prec);
+		return s != null
+			? walkWarmCommon(sim, s, (CommonTokenStream) input, startIndex, outerContext)
+			: ATN.INVALID_ALT_NUMBER;
 	}
 
 	/**
@@ -248,9 +251,14 @@ final class ShadowFullDFA {
 		}
 
 		// Phase 1: lock-free, allocation-free warm walk (cursorless on CommonTokenStream).
-		int warm = walkWarm(sim, shadow, input, startIndex, outerContext, prec);
-		if (warm != ATN.INVALID_ALT_NUMBER) {
-			return warm;
+		DFAState start = resolveWarmStart(shadow, prec);
+		if (start != null) {
+			int warm = input.getClass() == CommonTokenStream.class
+				? walkWarmCommon(sim, start, (CommonTokenStream) input, startIndex, outerContext)
+				: walkWarmGeneric(sim, start, input, startIndex, outerContext);
+			if (warm != ATN.INVALID_ALT_NUMBER) {
+				return warm;
+			}
 		}
 
 		if (shadow.capped) {
@@ -260,19 +268,23 @@ final class ShadowFullDFA {
 		return expand(sim, shadow, input, startIndex, outerContext, prec);
 	}
 
-	private static int walkWarm(@NotNull ParserATNSimulator sim,
-								@NotNull ShadowFullDFA shadow,
-								@NotNull TokenStream input,
-								int startIndex,
-								@NotNull ParserRuleContext outerContext,
-								int prec)
-	{
-		DFAState s = prec >= 0
+	@Nullable
+	private static DFAState resolveWarmStart(@NotNull ShadowFullDFA shadow, int prec) {
+		return prec >= 0
 			? shadow.shadowDfa.getPrecedenceStartState(prec, true)
 			: shadow.shadowDfa.s0full.get();
-		if (s == null) {
-			return ATN.INVALID_ALT_NUMBER;
-		}
+	}
+
+	/**
+	 * Exception-free, 5-GPR cursorless warm walk on {@link CommonTokenStream}
+	 * kept strictly below HotSpot C2's {@code FreqInlineSize} ({@code <= 325 B}).
+	 */
+	private static int walkWarmCommon(@NotNull ParserATNSimulator sim,
+									  @NotNull DFAState s,
+									  @NotNull CommonTokenStream cts,
+									  int startIndex,
+									  @NotNull ParserRuleContext outerContext)
+	{
 		ParserRuleContext rem = outerContext;
 		while (rem != null && s.isContextSensitive()) {
 			rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
@@ -285,10 +297,75 @@ final class ShadowFullDFA {
 		if (s.isContextSensitive()) {
 			return ATN.INVALID_ALT_NUMBER;
 		}
+		if (s.isAcceptState()) {
+			return resolveAccept(sim, s, cts, outerContext, startIndex);
+		}
+		int t = cts.LA(1);
+		int bufIdx = cts.index();
+		boolean sawEof = false;
+		while (true) {
+			DFAState prefetched = s.getTarget(t);
+			if (s.contextSymbolAfterEdge(t)) {
+				do {
+					if (rem == null) {
+						return ATN.INVALID_ALT_NUMBER;
+					}
+					rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
+					DFAState next = s.getContextTarget(sim.getReturnState(rem));
+					if (next == null) {
+						return ATN.INVALID_ALT_NUMBER;
+					}
+					rem = rem.isEmpty() ? null : rem.getParent();
+					s = next;
+				} while (s.contextSymbolAfterEdge(t));
+				if (s.isAcceptState()) {
+					return resolveAccept(sim, s, cts, outerContext, startIndex);
+				}
+				prefetched = s.getTarget(t);
+			}
+			if (prefetched == null || prefetched == ATNSimulator.ERROR) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			s = prefetched;
+			if (s.isAcceptState()) {
+				return resolveAccept(sim, s, cts, outerContext, startIndex);
+			}
+			if (t != IntStream.EOF) {
+				long packed = cts.nextOnChannelIndexAndType(bufIdx);
+				if (packed < 0L) {
+					return ATN.INVALID_ALT_NUMBER;
+				}
+				bufIdx = (int) (packed >>> 32);
+				t = (int) packed;
+			}
+			else if (sawEof) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			else {
+				sawEof = true;
+			}
+		}
+	}
 
-		CommonTokenStream cts = input.getClass() == CommonTokenStream.class ? (CommonTokenStream) input : null;
+	private static int walkWarmGeneric(@NotNull ParserATNSimulator sim,
+									   @NotNull DFAState s,
+									   @NotNull TokenStream input,
+									   int startIndex,
+									   @NotNull ParserRuleContext outerContext)
+	{
+		ParserRuleContext rem = outerContext;
+		while (rem != null && s.isContextSensitive()) {
+			rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
+			s = s.getContextTarget(sim.getReturnState(rem));
+			if (s == null) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			rem = rem.isEmpty() ? null : rem.getParent();
+		}
+		if (s.isContextSensitive()) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
 		int t = input.LA(1);
-		int bufIdx = cts != null ? cts.index() : startIndex;
 		boolean sawEof = false;
 		try {
 			if (s.isAcceptState()) {
@@ -310,7 +387,7 @@ final class ShadowFullDFA {
 					prefetched = s.getTarget(t);
 				}
 				if (s.isAcceptState()) {
-					if (cts == null && input.index() != startIndex) {
+					if (input.index() != startIndex) {
 						input.seek(startIndex);
 					}
 					return resolveAccept(sim, s, input, outerContext, startIndex);
@@ -320,24 +397,14 @@ final class ShadowFullDFA {
 				}
 				s = prefetched;
 				if (s.isAcceptState()) {
-					if (cts == null && input.index() != startIndex) {
+					if (input.index() != startIndex) {
 						input.seek(startIndex);
 					}
 					return resolveAccept(sim, s, input, outerContext, startIndex);
 				}
 				if (t != IntStream.EOF) {
-					if (cts != null) {
-						long packed = cts.nextOnChannelIndexAndType(bufIdx);
-						if (packed < 0L) {
-							return ATN.INVALID_ALT_NUMBER;
-						}
-						bufIdx = (int) (packed >>> 32);
-						t = (int) packed;
-					}
-					else {
-						input.consume();
-						t = input.LA(1);
-					}
+					input.consume();
+					t = input.LA(1);
 				}
 				else if (sawEof) {
 					return ATN.INVALID_ALT_NUMBER;
@@ -348,7 +415,7 @@ final class ShadowFullDFA {
 			}
 		}
 		finally {
-			if (cts == null && input.index() != startIndex) {
+			if (input.index() != startIndex) {
 				input.seek(startIndex);
 			}
 		}

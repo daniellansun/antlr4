@@ -3264,11 +3264,10 @@ public class ParserATNSimulator extends ATNSimulator {
 			}
 		}
 
-		DFAState newState = createDFAState(dfa, configs.clone(true));
-		DecisionState decisionState = atn.getDecisionState(dfa.decision);
+		DFAState newState = (isBaseSimulator && proposed != null && configs.isReadOnly())
+			? proposed : createDFAState(dfa, configs.clone(true));
 		int predictedAlt = isBaseSimulator && !configs.isEmpty() && configs.getUniqueAlt() != ATN.INVALID_ALT_NUMBER
-			? configs.getUniqueAlt()
-			: getUniqueAlt(configs);
+			? configs.getUniqueAlt() : getUniqueAlt(configs);
 		if ( predictedAlt!=ATN.INVALID_ALT_NUMBER ) {
 			newState.setAcceptState(acceptInfoForAlt(predictedAlt));
 		} else if (configs.getConflictingAlts() != null) {
@@ -3276,7 +3275,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 
 		if (newState.isAcceptState() && configs.hasSemanticContext()) {
-			predicateDFAState(newState, configs, decisionState.getNumberOfTransitions());
+			predicateDFAState(newState, configs, atn.getDecisionState(dfa.decision).getNumberOfTransitions());
 		}
 
 		if (!enableDfa) {

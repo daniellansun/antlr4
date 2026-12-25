@@ -6,9 +6,11 @@
 
 package org.antlr.v4.runtime.dfa;
 
+import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -112,7 +114,12 @@ final class DFAStateEdgeSupport {
 				return false;
 			}
 		}
-		else if (symbol != '\r') {
+		else if (symbol == '\r') {
+			if (snap.crSelfLoop != (target == owner)) {
+				return false;
+			}
+		}
+		else {
 			boolean hasBit = (((symbol < 64 ? snap.lo : snap.hi) >>> symbol) & 1L) != 0L;
 			if (hasBit != (target == owner)) {
 				return false;
@@ -141,10 +148,14 @@ final class DFAStateEdgeSupport {
 		long newLo = curSnap.lo;
 		long newHi = curSnap.hi;
 		boolean newLfSelfLoop = curSnap.lfSelfLoop;
+		boolean newCrSelfLoop = curSnap.crSelfLoop;
 		if (symbol == '\n') {
 			newLfSelfLoop = isSelf;
 		}
-		else if (symbol != '\r') {
+		else if (symbol == '\r') {
+			newCrSelfLoop = isSelf;
+		}
+		else {
 			if (symbol < 64) {
 				newLo = updateMaskBit(newLo, symbol, isSelf);
 			}
@@ -153,14 +164,15 @@ final class DFAStateEdgeSupport {
 			}
 		}
 		boolean newSealed = nextSealedState(curSnap, symbol, target, isSelf);
-		if (newLo == curSnap.lo && newHi == curSnap.hi && newSealed == curSnap.sealed && newLfSelfLoop == curSnap.lfSelfLoop) {
+		if (newLo == curSnap.lo && newHi == curSnap.hi && newSealed == curSnap.sealed
+			&& newLfSelfLoop == curSnap.lfSelfLoop && newCrSelfLoop == curSnap.crSelfLoop) {
 			return null;
 		}
-		if (newLo == 0L && newHi == 0L && !newSealed && !newLfSelfLoop
+		if (newLo == 0L && newHi == 0L && !newSealed && !newLfSelfLoop && !newCrSelfLoop
 			&& curSnap.staticLo == 0L && curSnap.staticHi == 0L) {
 			return DFAState.AsciiSelfLoopSnapshot.EMPTY;
 		}
-		return new DFAState.AsciiSelfLoopSnapshot(newLo, newHi, newSealed, newLfSelfLoop, curSnap.staticLo, curSnap.staticHi);
+		return new DFAState.AsciiSelfLoopSnapshot(newLo, newHi, newSealed, newLfSelfLoop, newCrSelfLoop, curSnap.staticLo, curSnap.staticHi);
 	}
 
 	private static long updateMaskBit(long mask, int symbol, boolean set) {
@@ -421,9 +433,9 @@ final class DFAStateEdgeSupport {
 		if (!cur.sealed) {
 			return cur;
 		}
-		return (cur.lo == 0L && cur.hi == 0L && !cur.lfSelfLoop && cur.staticLo == 0L && cur.staticHi == 0L)
+		return (cur.lo == 0L && cur.hi == 0L && !cur.lfSelfLoop && !cur.crSelfLoop && cur.staticLo == 0L && cur.staticHi == 0L)
 			? DFAState.AsciiSelfLoopSnapshot.EMPTY
-			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.lfSelfLoop, cur.staticLo, cur.staticHi);
+			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, false, cur.lfSelfLoop, cur.crSelfLoop, cur.staticLo, cur.staticHi);
 	}
 
 	private static boolean computeStaticSealed(@NotNull DFAState state,
@@ -433,7 +445,7 @@ final class DFAStateEdgeSupport {
 											   boolean sealed)
 	{
 		return (cleanLo | hi) != 0L && sealed && state.isAcceptState()
-			&& !cur.lfSelfLoop
+			&& !cur.lfSelfLoop && !cur.crSelfLoop
 			&& ((cur.lo & ~cleanLo) | (cur.hi & ~hi)) == 0L;
 	}
 
@@ -446,6 +458,38 @@ final class DFAStateEdgeSupport {
 		long cleanLo = lo & ~((1L << '\n') | (1L << '\r'));
 		return cur.staticLo == cleanLo && cur.staticHi == hi
 			&& cur.sealed == computeStaticSealed(state, cur, cleanLo, hi, sealed);
+	}
+
+	static void setAcceptState(@NotNull DFAState state, @Nullable AcceptStateInfo acceptStateInfo) {
+		state.acceptStateInfo = acceptStateInfo;
+		if (acceptStateInfo != null) {
+			int pred = acceptStateInfo.getPrediction();
+			LexerActionExecutor exec = acceptStateInfo.getLexerActionExecutor();
+			state.acceptPrediction = pred;
+			state.acceptExecutor = exec;
+			if (exec != null && exec.isSingleSkip()) {
+				state.prePubFlags = (byte) (state.prePubFlags | DFAState.FLAG_SINGLE_SKIP_ACCEPT);
+			}
+			else {
+				state.prePubFlags = (byte) (state.prePubFlags & ~DFAState.FLAG_SINGLE_SKIP_ACCEPT);
+			}
+			state.acceptKind = computeAcceptKind(state);
+			state.terminalDemoted = false;
+			state.unconflictedPrediction = (state.configs != null
+				&& state.configs.isReadOnly()
+				&& state.configs.getConflictInfo() == null)
+				? pred
+				: ATN.INVALID_ALT_NUMBER;
+		}
+		else {
+			state.acceptPrediction = ATN.INVALID_ALT_NUMBER;
+			state.acceptExecutor = null;
+			state.prePubFlags = (byte) (state.prePubFlags & ~DFAState.FLAG_SINGLE_SKIP_ACCEPT);
+			state.acceptKind = DFAState.ACCEPT_NONE;
+			state.terminalDemoted = false;
+			unsealAsciiSnapshotLocked(state);
+			state.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
+		}
 	}
 
 	static byte computeAcceptKind(@NotNull DFAState state) {
@@ -492,9 +536,9 @@ final class DFAStateEdgeSupport {
 		if (cur.staticLo == cleanLo && cur.staticHi == hi && cur.sealed == nextSealed) {
 			return cur;
 		}
-		return (cur.lo == 0L && cur.hi == 0L && !nextSealed && !cur.lfSelfLoop && cleanLo == 0L && hi == 0L)
+		return (cur.lo == 0L && cur.hi == 0L && !nextSealed && !cur.lfSelfLoop && !cur.crSelfLoop && cleanLo == 0L && hi == 0L)
 			? DFAState.AsciiSelfLoopSnapshot.EMPTY
-			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cur.lfSelfLoop, cleanLo, hi);
+			: new DFAState.AsciiSelfLoopSnapshot(cur.lo, cur.hi, nextSealed, cur.lfSelfLoop, cur.crSelfLoop, cleanLo, hi);
 	}
 
 	@Nullable

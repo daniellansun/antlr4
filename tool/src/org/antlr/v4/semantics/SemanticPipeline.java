@@ -17,10 +17,12 @@ import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.Rule;
+import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.RuleAST;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -90,9 +92,11 @@ public class SemanticPipeline {
 			return;
 		}
 
-		// AUTO LEFT FACTORING
-		LeftFactoringRuleTransformer lftrans = new LeftFactoringRuleTransformer(g.ast, ruleCollector.rules, g);
-		lftrans.translateLeftFactoredRules();
+		// AUTO LEFT FACTORING (skip transformer classload and JUL initialization when unused)
+		if (hasLeftFactoredRule(ruleCollector.rules.values())) {
+			LeftFactoringRuleTransformer lftrans = new LeftFactoringRuleTransformer(g.ast, ruleCollector.rules, g);
+			lftrans.translateLeftFactoredRules();
+		}
 
 		// STORE RULES IN GRAMMAR
 		for (Rule r : ruleCollector.rules.values()) {
@@ -145,6 +149,16 @@ public class SemanticPipeline {
 		AttributeChecks.checkAllAttributeExpressions(g);
 
 		UseDefAnalyzer.trackTokenRuleRefsInActions(g);
+	}
+
+	private static boolean hasLeftFactoredRule(Collection<Rule> rules) {
+		for (Rule r : rules) {
+			if (!Grammar.isTokenName(r.name)
+				&& r.namedActions.get(LeftFactoringRuleTransformer.LEFTFACTOR) instanceof ActionAST) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void identifyStartRules(SymbolCollector collector) {

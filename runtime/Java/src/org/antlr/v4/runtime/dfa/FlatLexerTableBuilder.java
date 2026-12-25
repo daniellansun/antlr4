@@ -233,6 +233,7 @@ final class FlatLexerTableBuilder {
 			long lo = snap.lo | snap.staticLo;
 			long hi = snap.hi | snap.staticHi;
 			boolean lfLoop = snap.lfSelfLoop;
+			boolean crLoop = snap.crSelfLoop;
 			boolean sealed = snap.sealed;
 			boolean hasNonSelfEdge = false;
 			boolean allNonSelfError = true;
@@ -249,7 +250,10 @@ final class FlatLexerTableBuilder {
 						if (c == '\n') {
 							lfLoop = true;
 						}
-						else if (c != '\r') {
+						else if (c == '\r') {
+							crLoop = true;
+						}
+						else {
 							if (c < 64) {
 								lo |= (1L << c);
 							}
@@ -270,7 +274,7 @@ final class FlatLexerTableBuilder {
 						}
 					}
 				}
-				else if (isInSelfLoop(c, lo, hi, lfLoop)) {
+				else if (isInSelfLoop(c, lo, hi, lfLoop, crLoop)) {
 					raw[row | c] = (short) id;
 				}
 				else if (sealed) {
@@ -287,12 +291,17 @@ final class FlatLexerTableBuilder {
 			if (sealed || isStaticEofError(s)) {
 				m |= FlatLexerTable.FLAG_EOF_ERROR;
 			}
-			if ((lo | hi) != 0L || lfLoop) {
+			if ((lo | hi) != 0L || lfLoop || crLoop) {
 				m |= FlatLexerTable.FLAG_HAS_SELF_LOOP;
 				if (lfLoop) {
 					m |= FlatLexerTable.FLAG_LF_SELF_LOOP;
 				}
-				if (sealed && allNonSelfError && !hasNonSelfEdge) {
+				if (crLoop) {
+					m |= FlatLexerTable.FLAG_CR_SELF_LOOP;
+				}
+				if (sealed && !lfLoop && !crLoop && allNonSelfError && !hasNonSelfEdge
+						&& raw[row | '\r'] == FlatLexerTable.EDGE_ERROR
+						&& raw[row | '\n'] == FlatLexerTable.EDGE_ERROR) {
 					m |= FlatLexerTable.FLAG_SEALED_EXIT;
 				}
 			}
@@ -312,9 +321,9 @@ final class FlatLexerTableBuilder {
 	 *       branchless line updates;</li>
 	 *   <li>non-plain 1-char terminals (and 1-char {@code '\r'} plain terminals)
 	 *       as {@code -(TERM_NON_PLAIN_BASE + tId)} ({@code -2049..-6144});</li>
-	 *   <li>sealed non-LF {@link FlatLexerTable#KIND_PLAIN} self-loop states
+	 *   <li>sealed non-LF/CR {@link FlatLexerTable#KIND_PLAIN} self-loop states
 	 *       (where {@code c != '\n' && c != '\r'}, {@code FLAG_HAS_SELF_LOOP},
-	 *       {@code FLAG_SEALED_EXIT}, {@code FLAG_EOF_ERROR}, no LF loop, and
+	 *       {@code FLAG_SEALED_EXIT}, {@code FLAG_EOF_ERROR}, no LF/CR loop, and
 	 *       {@code raw[(s << 7) | '\r'] == EDGE_ERROR}) as
 	 *       {@code s + START_SELF_LOOP_BASE} ({@code 4097..8192}).</li>
 	 * </ul>
@@ -324,6 +333,7 @@ final class FlatLexerTableBuilder {
 		final int row = 1 << 7;
 		final int sealedPlainMask = FlatLexerTable.FLAG_HAS_SELF_LOOP
 			| FlatLexerTable.FLAG_LF_SELF_LOOP
+			| FlatLexerTable.FLAG_CR_SELF_LOOP
 			| FlatLexerTable.FLAG_SEALED_EXIT
 			| FlatLexerTable.FLAG_EOF_ERROR;
 		final int sealedPlainWant = FlatLexerTable.FLAG_HAS_SELF_LOOP
@@ -420,12 +430,12 @@ final class FlatLexerTableBuilder {
 		return compactTrans;
 	}
 
-	private static boolean isInSelfLoop(int c, long lo, long hi, boolean lfLoop) {
+	private static boolean isInSelfLoop(int c, long lo, long hi, boolean lfLoop, boolean crLoop) {
 		if (c == '\n') {
 			return lfLoop;
 		}
 		if (c == '\r') {
-			return false;
+			return crLoop;
 		}
 		return ((((c < 64 ? lo : hi) >>> c) & 1L) != 0L);
 	}

@@ -116,9 +116,15 @@ final class CodePointTokenBatcher {
 	}
 
 	private static boolean canReenableFlat(@NotNull CodePointCharStream input, @NotNull LexerATNSimulator interp) {
-		return input instanceof CodePointCharStream.CodePointStringCharStream
+		return input.supportsFlatScan()
 			&& input.position < (1 << 19)
 			&& interp.getLine() < (1 << 14);
+	}
+
+	private static int buildFlatKeepBits(@NotNull Lexer recog, int keepChannel) {
+		return (recog.isDefaultSkipEligible() ? 0x1000 : 0)
+			| (recog.isFastHiddenChannelEligible() ? 0x2000 : 0)
+			| ((keepChannel + 1) & 0xFFF);
 	}
 
 	private static int tryAppendFlatStringPages(@NotNull Lexer recog,
@@ -131,13 +137,19 @@ final class CodePointTokenBatcher {
 		if (recog._hitEOF
 				|| keepChannel < -1
 				|| keepChannel > 0
-				|| !(input instanceof CodePointCharStream.CodePointStringCharStream)
 				|| !interp.isFastStringReady()
 				|| LexerATNSimulator.debug) {
 			return -1;
 		}
-		return appendFlatStringPages(recog, (CodePointCharStream.CodePointStringCharStream) input,
-			interp, sink, remaining, keepChannel);
+		if (input instanceof CodePointCharStream.CodePointStringCharStream) {
+			return appendFlatStringPages(recog, (CodePointCharStream.CodePointStringCharStream) input,
+				interp, sink, remaining, keepChannel);
+		}
+		if (input instanceof CodePointCharStream.CodePoint8BitCharStream) {
+			return appendFlatBytePages(recog, (CodePointCharStream.CodePoint8BitCharStream) input,
+				interp, sink, remaining, keepChannel);
+		}
+		return -1;
 	}
 
 	/**
@@ -160,13 +172,11 @@ final class CodePointTokenBatcher {
 		if (pos >= limit) {
 			return 0;
 		}
-		final int mode = recog._mode;
-		final DFA dfa = interp.atn.modeToDFA[mode];
+		final DFA dfa = interp.atn.modeToDFA[recog._mode];
 		if (pos >= (1 << 19) || interp.getLine() >= (1 << 14) || !dfa.ensureFlatLexerReady(remaining)) {
 			return -1;
 		}
-		final int keepBits = (((recog.isDefaultSkipEligible() ? 1 : 0)
-			| (recog.isFastHiddenChannelEligible() ? 2 : 0)) << 12) | ((keepChannel + 1) & 0xFFF);
+		final int keepBits = buildFlatKeepBits(recog, keepChannel);
 		int totalWritten = 0;
 		long lastRecord = -1L;
 		boolean disableFlat = false;
@@ -196,26 +206,80 @@ final class CodePointTokenBatcher {
 				break;
 			}
 		}
-		return finishFlatScan(recog, input, interp, mode, pos, limit, totalWritten, lastRecord, disableFlat);
+		return finishFlatScan(recog, input, interp, pos, disableFlat ? ~totalWritten : totalWritten, lastRecord);
+	}
+
+	/**
+	 * Fills compact 8-byte {@link TokenList} pages directly from 8-bit Latin-1
+	 * {@code byte[]} input without any intermediate cursor array. Kept strictly
+	 * {@code <= 325 B} ({@code FreqInlineSize}) so HotSpot C2 inlines it cleanly.
+	 */
+	private static int appendFlatBytePages(@NotNull Lexer recog,
+										   @NotNull CodePointCharStream.CodePoint8BitCharStream input,
+										   @NotNull LexerATNSimulator interp,
+										   @NotNull TokenList sink,
+										   int remaining,
+										   int keepChannel)
+	{
+		int pos = input.position;
+		final int limit = input.size;
+		if (pos >= limit) {
+			return 0;
+		}
+		final DFA dfa = interp.atn.modeToDFA[recog._mode];
+		if (pos >= (1 << 19) || interp.getLine() >= (1 << 14) || !dfa.ensureFlatLexerReady(remaining)) {
+			return -1;
+		}
+		final int keepBits = buildFlatKeepBits(recog, keepChannel);
+		final long limitBits = ((long) limit) << 32;
+		int totalWritten = 0;
+		long lastRecord = -1L;
+		boolean disableFlat = false;
+
+		while (totalWritten < remaining && pos < limit) {
+			long[] page = sink.prepareCompactBatchPage(recog._tokenFactorySourcePair);
+			if (page == null) {
+				disableFlat = sink.isCurrentPageWide();
+				break;
+			}
+			int pOff = sink.currentPackedOffset();
+			int outLimit = sink.compactBatchLimit(pOff, remaining - totalWritten);
+			long res = dfa.scanFlatBytePage(input.byteArray, limitBits | (pos & 0xFFFFFFFFL), page, interp,
+				((pOff & 0xFF) << 23) | ((outLimit & 0x1FF) << 14) | keepBits);
+			if (res < 0L) {
+				disableFlat = true;
+				break;
+			}
+			int written = (int) (res & 0xFFFFL);
+			pos = (int) (res >>> 32);
+			if (written > 0) {
+				sink.commitCompactBatchPage(written);
+				totalWritten += written;
+				lastRecord = page[pOff + written - 1];
+			}
+			if (((res >>> 16) & 0xFL) != 0L) {
+				break;
+			}
+		}
+		return finishFlatScan(recog, input, interp, pos, disableFlat ? ~totalWritten : totalWritten, lastRecord);
 	}
 
 	private static int finishFlatScan(@NotNull Lexer recog,
-									  @NotNull CodePointCharStream.CodePointStringCharStream input,
+									  @NotNull CodePointCharStream input,
 									  @NotNull LexerATNSimulator interp,
-									  int mode,
 									  int pos,
-									  int limit,
-									  int totalWritten,
-									  long lastRecord,
-									  boolean disableFlat)
+									  int writtenOrDisabled,
+									  long lastRecord)
 	{
+		boolean disableFlat = writtenOrDisabled < 0;
+		int totalWritten = disableFlat ? ~writtenOrDisabled : writtenOrDisabled;
 		if (totalWritten > 0 || pos != input.position) {
 			input.position = pos;
 			int startIndex = lastRecord >= 0L ? (int) (lastRecord >>> TokenList.COMPACT_START_SHIFT) : pos;
-			interp.syncFastState(mode, startIndex, interp.getLine(), interp.getCharPositionInLine());
+			interp.syncFastState(recog._mode, startIndex, interp.getLine(), interp.getCharPositionInLine());
 			if (lastRecord >= 0L) {
 				syncLexerFromCompactRecord(recog, lastRecord);
-				if (pos >= limit) {
+				if (pos >= input.size) {
 					recog._hitEOF = true;
 				}
 			}

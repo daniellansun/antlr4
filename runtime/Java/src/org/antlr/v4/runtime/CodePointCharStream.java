@@ -7,6 +7,14 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.misc.Interval;
 
+import java.lang.ref.SoftReference;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CoderResult;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Alternative to {@link ANTLRInputStream} which treats the input
  * as a series of Unicode code points, instead of a series of UTF-16
@@ -92,6 +100,44 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	private static final boolean COMPACT_STRINGS_JVM =
 		isCompactStringsSpecVersion(System.getProperty("java.specification.version"));
 
+	private static final int JDK8_LATIN1_MIN_LEN = 256;
+	private static final int JDK8_LATIN1_CHUNK = 8192;
+
+	/**
+	 * Lazy holder storing only JDK bootstrap container types in a
+	 * {@link ThreadLocal} ({@code Object[1]} holding a {@link SoftReference} to
+	 * {@code Object[4]} of {@code [char[], CharBuffer, ByteBuffer, CharsetEncoder]})
+	 * so dynamic classloaders are never pinned and JDK 9+ Compact Strings JVMs
+	 * never initialize this class.
+	 */
+	private static final class Jdk8Latin1Scratch {
+		static final ThreadLocal<Object[]> LOCAL = new ThreadLocal<>();
+
+		private Jdk8Latin1Scratch() {
+		}
+
+		@SuppressWarnings("unchecked")
+		static Object[] acquire() {
+			Object[] slot = LOCAL.get();
+			if (slot == null) {
+				slot = new Object[1];
+				LOCAL.set(slot);
+			}
+			SoftReference<Object[]> ref = (SoftReference<Object[]>) slot[0];
+			Object[] pack = ref != null ? ref.get() : null;
+			if (pack == null) {
+				char[] cbuf = new char[JDK8_LATIN1_CHUNK];
+				byte[] bbuf = new byte[JDK8_LATIN1_CHUNK];
+				CharsetEncoder enc = StandardCharsets.ISO_8859_1.newEncoder()
+					.onMalformedInput(CodingErrorAction.REPORT)
+					.onUnmappableCharacter(CodingErrorAction.REPORT);
+				pack = new Object[] { cbuf, CharBuffer.wrap(cbuf), ByteBuffer.wrap(bbuf), enc };
+				slot[0] = new SoftReference<>(pack);
+			}
+			return pack;
+		}
+	}
+
 	/**
 	 * Direct {@link String} factory that wraps BMP strings (no high surrogates)
 	 * directly without copying into a {@code byte[]} or {@code char[]} buffer,
@@ -109,7 +155,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 * Package-private {@link String} factory ({@code <= 35 B} HotSpot
 	 * {@code MaxInlineSize}) dispatching between JDK 9+ C2 intrinsic
 	 * {@link String#codePointCount(int, int)} on Compact Strings and JDK 8
-	 * forward-strided scan.
+	 * SIMD / scalar scan.
 	 */
 	static CodePointCharStream fromString(String s, String sourceName, boolean useCompactStringFastPath) {
 		return useCompactStringFastPath
@@ -122,19 +168,20 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		if (s.codePointCount(0, len) == len) {
 			return new CodePointStringCharStream(len, sourceName, s);
 		}
-		return fromStringNonAscii(s, sourceName, len);
+		return fromStringNonAscii(s, sourceName, 0, len);
 	}
 
 	/**
-	 * JDK 8 BMP-string scan reading {@link String#length()} locally and using a
-	 * reverse 8-char countdown with two independent bitwise-OR accumulators
-	 * ({@code i >= 7; i -= 8}) so OpenJDK 8 C2 hoists bounds checks with a
-	 * constant loop bound while breaking loop-carried latency, and checks both
-	 * high-surrogate prefix bits ({@code (or & 0xD800) == 0xD800}) to skip
-	 * secondary scans on BMP non-ASCII inputs.
+	 * JDK 8 BMP-string scan: strings {@code >= 256} chars starting with Latin-1
+	 * use {@link StandardCharsets#ISO_8859_1} ({@code _encodeISOArray} C2 SIMD
+	 * intrinsic) over a reusable {@link SoftReference}-backed scratch buffer;
+	 * shorter or non-Latin-1 strings use a reverse 8-char unrolled scan.
 	 */
 	static CodePointCharStream fromStringJdk8Scan(String s, String sourceName) {
 		final int len = s.length();
+		if (len >= JDK8_LATIN1_MIN_LEN && s.charAt(0) < 256) {
+			return fromStringJdk8Latin1Fast(s, sourceName, len);
+		}
 		int o0 = 0;
 		int o1 = 0;
 		int i = len - 1;
@@ -147,13 +194,35 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 			or |= s.charAt(i);
 		}
 		if ((or & 0xD800) == 0xD800) {
-			return fromStringNonAscii(s, sourceName, len);
+			return fromStringNonAscii(s, sourceName, 0, len);
 		}
 		return new CodePointStringCharStream(len, sourceName, s);
 	}
 
-	private static CodePointCharStream fromStringNonAscii(String s, String sourceName, int len) {
-		for (int i = 0; i < len; i++) {
+	private static CodePointCharStream fromStringJdk8Latin1Fast(String s, String sourceName, int len) {
+		Object[] pack = Jdk8Latin1Scratch.acquire();
+		char[] cbuf = (char[]) pack[0];
+		CharBuffer in = (CharBuffer) pack[1];
+		ByteBuffer out = (ByteBuffer) pack[2];
+		CharsetEncoder enc = (CharsetEncoder) pack[3];
+		for (int off = 0; off < len; off += JDK8_LATIN1_CHUNK) {
+			int end = Math.min(off + JDK8_LATIN1_CHUNK, len);
+			int chunkLen = end - off;
+			s.getChars(off, end, cbuf, 0);
+			in.clear();
+			in.limit(chunkLen);
+			out.clear();
+			enc.reset();
+			CoderResult cr = enc.encode(in, out, true);
+			if (cr != CoderResult.UNDERFLOW || in.hasRemaining()) {
+				return fromStringNonAscii(s, sourceName, off + in.position(), len);
+			}
+		}
+		return new CodePointStringCharStream(len, sourceName, s);
+	}
+
+	private static CodePointCharStream fromStringNonAscii(String s, String sourceName, int start, int len) {
+		for (int i = start; i < len; i++) {
 			if ((s.charAt(i) & 0xFC00) == 0xD800) {
 				return fromStringSurrogates(s, sourceName, i, len);
 			}
@@ -396,6 +465,10 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 	}
 
+	boolean supportsFlatScan() {
+		return false;
+	}
+
 	final int laSlow(int i) {
 		if (i < 0) {
 			long offset = (long) position + i;
@@ -415,6 +488,11 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		CodePointStringCharStream(int remaining, String name, String str) {
 			super(remaining, name);
 			this.str = str;
+		}
+
+		@Override
+		boolean supportsFlatScan() {
+			return true;
 		}
 
 		@Override
@@ -546,6 +624,11 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		boolean supportsFlatScan() {
+			return true;
+		}
+
+		@Override
 		public String getText(int start, int stop) {
 			int startIdx = Math.min(start, size);
 			int len = computeTextLength(start, stop, startIdx, size);
@@ -590,8 +673,8 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		int scanAsciiSelfLoop(int pos, int limit, long lo, long hi) {
 			final byte[] arr = this.byteArray;
 			while (pos < limit) {
-				int c = arr[pos] & 0xFF;
-				if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
+				int c = arr[pos];
+				if (c < 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
 					break;
 				}
 				pos++;

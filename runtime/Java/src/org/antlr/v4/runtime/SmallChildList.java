@@ -29,14 +29,15 @@ import java.util.RandomAccess;
  * {@link #second}, {@link #thirdOrTail}) inside an exact 32-byte CompressedOops
  * layout (covering ~93.7% of real Java/Groovy rule nodes with zero
  * {@code Object[]} allocation) and starts tail arrays at capacity
- * {@value #INITIAL_TAIL_CAPACITY} (holding up to 10 children = ~99.5% of nodes
- * without ever resizing).</p>
+ * {@value #INITIAL_TAIL_CAPACITY} (holding up to 8 children in a 40-byte
+ * CompressedOops array without resizing).</p>
  *
  * <p>Supports lazy {@link TerminalNodeImpl} materialization in place without
  * class conversion or bimorphic dispatch: rule-only parents keep
  * {@link #owner} as {@code null} (skipping {@code instanceof Token} checks on
- * reads), while the first raw {@link Token} leaf simply records {@link #owner}
- * in place and stores the raw {@link Token} until first observation.</p>
+ * reads and avoiding cyclic GC card marks), while the first raw {@link Token}
+ * leaf simply records {@link #owner} in place and stores the raw {@link Token}
+ * until first observation.</p>
  *
  * <p>Canonical representation invariant (maintained across all mutators,
  * including {@code null} elements):</p>
@@ -58,9 +59,10 @@ import java.util.RandomAccess;
 final class SmallChildList implements List<ParseTree>, RandomAccess {
 	/**
 	 * Initial tail array length (combined with {@link #first} and
-	 * {@link #second}, holds 10 children without resizing).
+	 * {@link #second}, holds 8 children in a 40-byte CompressedOops tail array
+	 * without resizing).
 	 */
-	static final int INITIAL_TAIL_CAPACITY = 8;
+	static final int INITIAL_TAIL_CAPACITY = 6;
 	static final int SIZE_MASK = 0x00FFFFFF;
 	private static final int MOD_INC = 1 << 24;
 	static final int MOD_AND_SIZE_INC = MOD_INC + 1;
@@ -288,20 +290,6 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	}
 
 	/**
-	 * Records {@code o} as the lazy-token owner (if not already set) and appends
-	 * a raw {@link Token} leaf in place ({@code <= 35 B MaxInlineSize}).
-	 *
-	 * @param o owning {@link ParserRuleContext}
-	 * @param t raw {@link Token} leaf to append
-	 */
-	final void addRawTokenFast(ParserRuleContext o, Object t) {
-		if (owner == null) {
-			owner = o;
-		}
-		addFast(t);
-	}
-
-	/**
 	 * Hot append path handling {@code 1->2} and {@code 2->3} inline with zero
 	 * allocations and zero array checkcasts, outlining {@code 0->1},
 	 * {@code 3->4} tail allocation, and {@code 4+} stores to
@@ -407,11 +395,22 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	}
 
 	private ParseTree materializeOrResolveSlot(Object raw, int index, int s) {
-		if (raw != null && raw.getClass() == CommonToken.class) {
+		if (raw == null) {
+			return null;
+		}
+		Class<?> cls = raw.getClass();
+		if (cls == TerminalNodeImpl.class) {
+			return (ParseTree) raw;
+		}
+		if (cls == CommonToken.class) {
 			TerminalNodeImpl node = new TerminalNodeImpl((CommonToken) raw, owner);
 			rawSet(index, s, node);
 			return node;
 		}
+		return materializeSlow(raw, index, s);
+	}
+
+	private ParseTree materializeSlow(Object raw, int index, int s) {
 		if (isRawToken(raw)) {
 			return materializeAt(index, s, (Token) raw);
 		}

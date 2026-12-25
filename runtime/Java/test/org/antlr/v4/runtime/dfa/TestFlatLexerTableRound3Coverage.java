@@ -431,7 +431,7 @@ public class TestFlatLexerTableRound3Coverage {
 		assertNull(cs.getContextTarget(PredictionContext.EMPTY_FULL_STATE_KEY));
 
 		// DFAStateEdgeSupport.unsealSnapshot with zero masks (returns EMPTY) vs non-zero masks
-		DFAState.AsciiSelfLoopSnapshot zeroSealed = new DFAState.AsciiSelfLoopSnapshot(0L, 0L, true, false, 0L, 0L);
+		DFAState.AsciiSelfLoopSnapshot zeroSealed = new DFAState.AsciiSelfLoopSnapshot(0L, 0L, true, false, false, 0L, 0L);
 		assertSame(DFAState.AsciiSelfLoopSnapshot.EMPTY, DFAStateEdgeSupport.unsealSnapshot(zeroSealed));
 		assertSame(DFAState.AsciiSelfLoopSnapshot.EMPTY, DFAStateEdgeSupport.unsealSnapshot(DFAState.AsciiSelfLoopSnapshot.EMPTY));
 	}

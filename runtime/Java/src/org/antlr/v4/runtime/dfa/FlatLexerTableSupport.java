@@ -125,15 +125,18 @@ final class FlatLexerTableSupport {
 				long sl = FlatLexerTable.scanSelfLoop(data, limit, pos, lo, hi);
 				pos = (int) sl;
 				t = (int) (sl >>> 32);
-				if ((m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0 && t == '\n') {
-					long lf = advanceLfSelfLoop(data, limit, pos, lo, hi);
-					if (lf < 0L) {
+				if ((m & (FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP)) != 0
+						&& (t == '\n' || t == '\r')) {
+					long lr = advanceLineSelfLoop(data, limit, pos, lo, hi, m);
+					if (lr == -1L) {
 						return FlatLexerTable.WALK_SLOW;
 					}
-					pos = (int) (lf & 0xFFFFFL);
-					lineDelta += (int) (lf >>> 40);
-					lineStartPos = (int) ((lf >>> 20) & 0xFFFFFL);
-					t = pos < limit ? data.charAt(pos) : IntStream.EOF;
+					if (lr >= 0L) {
+						pos = (int) (lr & 0xFFFFFL);
+						lineDelta += (int) (lr >>> 40);
+						lineStartPos = (int) ((lr >>> 20) & 0xFFFFFL);
+						t = pos < limit ? data.charAt(pos) : IntStream.EOF;
+					}
 				}
 				if ((m & (FlatLexerTable.META_KIND_MASK << FlatLexerTable.META_KIND_SHIFT)) != 0) {
 					acceptState = s;
@@ -201,22 +204,51 @@ final class FlatLexerTableSupport {
 	}
 
 	/**
-	 * Zero-allocation multi-line LF self-loop continuation returning packed
-	 * {@code (lineDelta << 40) | (lineStartPos << 20) | pos}, or {@code -1L} on
-	 * range overflow.
+	 * Unified 6-GPR zero-allocation multi-line LF/CR/CRLF self-loop continuation.
+	 * Returns packed {@code (lineDelta << 40) | (lineStartPos << 20) | pos},
+	 * {@code -2L} if no line break could be consumed, or {@code -1L} on overflow.
 	 */
-	private static long advanceLfSelfLoop(@NotNull String data, int limit, int pos, long lo, long hi) {
+	private static long advanceLineSelfLoop(@NotNull String data, int limit, int pos, long lo, long hi, int meta) {
+		final boolean lfLoop = (meta & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0;
+		final boolean crLoop = (meta & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0;
 		int lineDelta = 0;
-		int lineStartPos;
-		int nextT;
-		do {
-			pos++;
-			lineDelta++;
-			lineStartPos = pos;
+		int lineStartPos = 0;
+		int nextT = data.charAt(pos);
+		while (true) {
+			if (nextT == '\n') {
+				if (!lfLoop) {
+					break;
+				}
+				pos++;
+				lineDelta++;
+				lineStartPos = pos;
+			}
+			else if (nextT == '\r') {
+				if (!crLoop) {
+					break;
+				}
+				if (pos + 1 < limit && data.charAt(pos + 1) == '\n') {
+					if (!lfLoop) {
+						break;
+					}
+					pos += 2;
+				}
+				else {
+					pos++;
+				}
+				lineDelta++;
+				lineStartPos = pos;
+			}
+			else {
+				break;
+			}
 			long sl = FlatLexerTable.scanSelfLoop(data, limit, pos, lo, hi);
 			pos = (int) sl;
 			nextT = (int) (sl >>> 32);
-		} while (nextT == '\n');
+		}
+		if (lineDelta == 0) {
+			return -2L;
+		}
 		if (pos >= (1 << 20) || lineDelta >= (1 << 14)) {
 			return -1L;
 		}
@@ -757,11 +789,21 @@ final class FlatLexerTableSupport {
 		int t = data.charAt(pos);
 		int lineDelta = 0;
 		int lineStartPos = 0;
-		if (t < ' ' && isLineBreak(data, limit, pos + 1, t)) {
-			lineDelta++;
-			lineStartPos = pos + 1;
-		}
 		int p = pos + 1;
+		if (t < ' ') {
+			if (t == '\n') {
+				lineDelta++;
+				lineStartPos = p;
+			}
+			else if (t == '\r') {
+				int step = crLineBreakStep(data, limit, p, maskLo);
+				if (step >= 0) {
+					p += step;
+					lineDelta++;
+					lineStartPos = p;
+				}
+			}
+		}
 		while (p < limit) {
 			int c = data.charAt(p);
 			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
@@ -773,12 +815,36 @@ final class FlatLexerTableSupport {
 				}
 				return -1L;
 			}
-			if (c < ' ' && isLineBreak(data, limit, p + 1, c)) {
-				lineDelta++;
-				lineStartPos = p + 1;
-			}
 			p++;
+			if (c < ' ') {
+				if (c == '\n') {
+					lineDelta++;
+					lineStartPos = p;
+				}
+				else if (c == '\r') {
+					int step = crLineBreakStep(data, limit, p, maskLo);
+					if (step >= 0) {
+						p += step;
+						lineDelta++;
+						lineStartPos = p;
+					}
+				}
+			}
 		}
 		return -1L;
+	}
+
+	/**
+	 * Classifies a {@code '\r'} already consumed at {@code nextPos - 1} inside
+	 * {@link #scanLeadingRun}: returns {@code 1} when paired with an in-mask
+	 * {@code '\n'} (CRLF, consume {@code '\n'} too), {@code 0} for standalone
+	 * {@code '\r'}, or {@code -1} when followed by an out-of-mask {@code '\n'}
+	 * (defer line increment to the {@code '\n'} token).
+	 */
+	private static int crLineBreakStep(@NotNull String data, int limit, int nextPos, long maskLo) {
+		if (nextPos < limit && data.charAt(nextPos) == '\n') {
+			return ((maskLo >>> '\n') & 1L) != 0L ? 1 : -1;
+		}
+		return 0;
 	}
 }

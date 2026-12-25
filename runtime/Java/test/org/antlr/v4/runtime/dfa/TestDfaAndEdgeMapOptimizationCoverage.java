@@ -355,11 +355,18 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 		sealTest.setAcceptState(new AcceptStateInfo(1, null));
 		// prev == null && target == null on L789
 		sealTest.setTarget('a', null);
-		// Repeat setTarget('\r', sealTest) covers symbol == '\r' on L691
+		// Repeat setTarget('\r', sealTest) covers symbol == '\r' crSelfLoop tracking & idempotency
 		sealTest.setTarget('\r', sealTest);
 		sealTest.setTarget('\r', sealTest);
+		assertTrue(sealTest.getAsciiSelfLoopSnapshot().crSelfLoop);
+		assertTrue(sealTest.getAsciiSelfLoopSnapshot().hasLineSelfLoop());
+		// Materialized '\r' self-loop blocks static sealing just like '\n' lfSelfLoop
+		sealTest.initStaticAsciiSelfLoop(zeroBit, 0L, true);
+		assertFalse(sealTest.isAsciiSelfComplete());
+		sealTest.setTarget('\r', null);
+		assertFalse(sealTest.getAsciiSelfLoopSnapshot().crSelfLoop);
 
-		// Install non-ERROR non-self edge 'x' -> other BEFORE sealing; sealing succeeds because cur.lo==0 && cur.hi==0
+		// Install non-ERROR non-self edge 'x' -> other BEFORE sealing; sealing succeeds because cur.lo==0 && cur.hi==0 && !lfSelfLoop && !crSelfLoop
 		sealTest.setTarget('x', other);
 		sealTest.initStaticAsciiSelfLoop(zeroBit, 0L, true);
 		assertTrue(sealTest.isAsciiSelfComplete());
@@ -371,12 +378,12 @@ public class TestDfaAndEdgeMapOptimizationCoverage {
 		// Repeat with staticHi != 0 and '\r' -> sealTest2 (self edge NOT in static masks!)
 		DFAState sealTest2 = newLexerState();
 		sealTest2.setAcceptState(new AcceptStateInfo(1, null));
-		sealTest2.setTarget('\r', sealTest2);
 		sealTest2.initStaticAsciiSelfLoop(0L, aBit, true);
 		assertTrue(sealTest2.isAsciiSelfComplete());
-		// Repeat setTarget('\r', sealTest2): hits target == this && staticBit == 0 -> returns false -> unseals with staticHi != 0!
+		// Adding '\r' -> sealTest2 hits target == this && staticBit == 0 -> unseals with staticHi != 0 and sets crSelfLoop!
 		sealTest2.setTarget('\r', sealTest2);
 		assertFalse(sealTest2.isAsciiSelfComplete());
+		assertTrue(sealTest2.getAsciiSelfLoopSnapshot().crSelfLoop);
 
 		// Sealed state with ERROR edge repeated (L697 target == ERROR) and self-edge removed via ERROR (L783 newLo==0 && newHi==0 && newSealed==true!)
 		DFAState sealTest3 = newLexerState();

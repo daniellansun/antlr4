@@ -6,6 +6,8 @@
 
 package org.antlr.v4.runtime.tree;
 
+import org.antlr.v4.runtime.ParserRuleContext;
+
 /**
  * An iterative (zero-recursion) {@link ParseTreeWalker} that uses an explicit
  * heap stack instead of the JVM call stack, avoiding {@link StackOverflowError}
@@ -24,6 +26,10 @@ public class IterativeParseTreeWalker extends ParseTreeWalker {
 	 */
 	@Override
 	public void walk(ParseTreeListener listener, ParseTree t) {
+		if (this.getClass() == IterativeParseTreeWalker.class && t instanceof ParserRuleContext) {
+			((ParserRuleContext) t)._walkSubtree(listener);
+			return;
+		}
 		walkIterative(listener, t);
 	}
 }

@@ -383,12 +383,16 @@ public abstract class Target {
 
 	protected abstract boolean visibleGrammarSymbolCausesIssueInGeneratedCode(GrammarAST idNode);
 
+	/**
+	 * Creates the {@link STErrorListener} forwarding StringTemplate diagnostics
+	 * to this target's {@link org.antlr.v4.tool.ErrorManager}.
+	 *
+	 * @return error listener bound to this target's code generator
+	 * @since 4.13.2.25
+	 */
 	@NotNull
-	protected STGroup loadTemplates() {
-		STGroup result = new STGroupFile(CodeGenerator.TEMPLATE_ROOT+"/"+getLanguage()+"/"+getLanguage()+STGroup.GROUP_FILE_EXTENSION);
-		result.registerRenderer(Integer.class, new NumberRenderer());
-		result.registerRenderer(String.class, new StringRenderer());
-		result.setListener(new STErrorListener() {
+	protected STErrorListener createTemplateErrorListener() {
+		return new STErrorListener() {
 			@Override
 			public void compileTimeError(STMessage msg) {
 				reportError(msg);
@@ -412,7 +416,15 @@ public abstract class Target {
 			private void reportError(STMessage msg) {
 				getCodeGenerator().tool.errMgr.toolError(ErrorType.STRING_TEMPLATE_WARNING, msg.cause, msg.toString());
 			}
-		});
+		};
+	}
+
+	@NotNull
+	protected STGroup loadTemplates() {
+		STGroup result = new STGroupFile(CodeGenerator.TEMPLATE_ROOT+"/"+getLanguage()+"/"+getLanguage()+STGroup.GROUP_FILE_EXTENSION);
+		result.registerRenderer(Integer.class, new NumberRenderer());
+		result.registerRenderer(String.class, new StringRenderer());
+		result.setListener(createTemplateErrorListener());
 
 		return result;
 	}

@@ -494,29 +494,51 @@ public class IntervalSet implements IntSet {
 
 	@Override
 	public int hashCode() {
+		final List<Interval> ivals = intervals;
+		final int n = ivals.size();
 		int hash = MurmurHash.initialize();
-		for (Interval I : intervals) {
+		for (int i = 0; i < n; i++) {
+			Interval I = ivals.get(i);
 			hash = MurmurHash.update(hash, I.a);
 			hash = MurmurHash.update(hash, I.b);
 		}
 
-		hash = MurmurHash.finish(hash, intervals.size() * 2);
-		return hash;
+		return MurmurHash.finish(hash, n << 1);
 	}
 
 	/** Are two IntervalSets equal?  Because all intervals are sorted
      *  and disjoint, equals is a simple linear walk over both lists
-     *  to make sure they are the same.  Interval.equals() is used
-     *  by the List.equals() method to check the ranges.
+     *  to make sure they are the same.
      */
     @Override
     public boolean equals(Object obj) {
-        if ( obj==null || !(obj instanceof IntervalSet) ) {
+        if (obj == this) {
+            return true;
+        }
+        if (!(obj instanceof IntervalSet)) {
             return false;
         }
-        IntervalSet other = (IntervalSet)obj;
-		return this.intervals.equals(other.intervals);
-	}
+        final List<Interval> a = this.intervals;
+        final List<Interval> b = ((IntervalSet) obj).intervals;
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        final int n = a.size();
+        if (n != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < n; i++) {
+            Interval ia = a.get(i);
+            Interval ib = b.get(i);
+            if (ia != ib && (ia == null || ib == null || ia.a != ib.a || ia.b != ib.b)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
 	@Override
 	public String toString() { return toString(false); }

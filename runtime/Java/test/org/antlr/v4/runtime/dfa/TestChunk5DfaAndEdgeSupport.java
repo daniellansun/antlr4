@@ -274,8 +274,9 @@ public class TestChunk5DfaAndEdgeSupport {
 		assertSame(DFAState.AsciiSelfLoopSnapshot.EMPTY, comment.getAsciiSelfLoopSnapshot());
 
 		// Also verify isAsciiSelfSnapshotConsistent false paths directly
-		DFAState.AsciiSelfLoopSnapshot base = new DFAState.AsciiSelfLoopSnapshot(1L << '0', 0L, true, false, 1L << '0', 0L);
+		DFAState.AsciiSelfLoopSnapshot base = new DFAState.AsciiSelfLoopSnapshot(1L << '0', 0L, true, false, false, 1L << '0', 0L);
 		assertFalse(DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(comment, base, '\n', comment));
+		assertFalse(DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(comment, base, '\r', comment));
 		assertFalse(DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(comment, base, '1', comment));
 		assertFalse(DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(comment, base, '0', s));
 		assertTrue(DFAStateEdgeSupport.isAsciiSelfSnapshotConsistent(comment, base, '0', comment));

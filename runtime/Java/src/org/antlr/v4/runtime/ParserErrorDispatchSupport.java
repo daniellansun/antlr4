@@ -219,6 +219,37 @@ final class ParserErrorDispatchSupport {
 		return parser._input.index() != idx;
 	}
 
+	static void syncSlowFallback(@NotNull Parser parser) {
+		parser.ensureErrorHandlerSynced();
+		if (!parser.errorSyncEnabled) {
+			return;
+		}
+		DefaultErrorStrategy des = parser.fastErrorHandler;
+		if (des == parser._errHandler) {
+			if (!parser.errorRecoveryMode) {
+				des.syncFast(parser);
+			}
+		}
+		else {
+			parser._errHandler.sync(parser);
+		}
+	}
+
+	static int syncLaSlowFallback(@NotNull Parser parser) {
+		parser.ensureErrorHandlerSynced();
+		if (!parser.errorSyncEnabled) {
+			return parser._input.LA(1);
+		}
+		DefaultErrorStrategy des = parser.fastErrorHandler;
+		if (des == parser._errHandler) {
+			return parser.errorRecoveryMode
+				? parser._input.LA(1)
+				: des.syncFast(parser);
+		}
+		parser._errHandler.sync(parser);
+		return parser._input.LA(1);
+	}
+
 	static void syncDeferredEntered(@NotNull Parser parser, @NotNull ParserRuleContext entered) {
 		try {
 			parser._syncSlow();

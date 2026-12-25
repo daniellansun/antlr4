@@ -52,7 +52,7 @@ public class TestParserRuleContextChildren {
 		leaf3.setParent(ctx);
 		ctx.addChild(leaf3);
 		assertEquals(4, ctx.getChildCount());
-		assertEquals(8, ((SmallChildList) ctx.children).tailArrayCapacity());
+		assertEquals(SmallChildList.INITIAL_TAIL_CAPACITY, ((SmallChildList) ctx.children).tailArrayCapacity());
 		assertSame(leaf3, ctx.getChild(3));
 	}
 

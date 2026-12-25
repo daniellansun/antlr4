@@ -75,6 +75,7 @@ final class FlatLexerTable {
 	static final int KIND_CHANNEL = 3;
 	static final int KIND_SLOW = 4;
 
+	static final int FLAG_CR_SELF_LOOP = 1 << 19;
 	static final int FLAG_HAS_SELF_LOOP = 1 << 28;
 	static final int FLAG_LF_SELF_LOOP = 1 << 29;
 	static final int FLAG_SEALED_EXIT = 1 << 30;
@@ -148,7 +149,7 @@ final class FlatLexerTable {
 	private static final int FM_EMIT_HIDDEN = 1;
 	private static final int FM_HAS_EXT = 2;
 	private static final int FM_LEADING_SPACE_TAB = 4;
-	private static final int FM_DISPATCH_SHIFT = 3;
+	static final int FM_DISPATCH_SHIFT = 3;
 
 	FlatLexerTable(@NotNull DFA owner,
 				   @NotNull DFAState startState,
@@ -222,6 +223,12 @@ final class FlatLexerTable {
 
 	final boolean isFastHiddenCrFree() {
 		return (tableFlags & TFLAG_HIDDEN_CR_FREE) != 0;
+	}
+
+	final int resolveFastModeByte(int flags, int keepEnc) {
+		return (flags == (FLAG_SKIP_ELIGIBLE | FLAG_HIDDEN_ELIGIBLE))
+			? ((fastModes >>> (keepEnc << 3)) & 0xFF)
+			: (precomputeModeByte(flags, keepEnc - 1) & 0xFF);
 	}
 
 	private byte precomputeModeByte(int flags, int keepChannel) {
@@ -447,7 +454,7 @@ final class FlatLexerTable {
 	 * single-file warmups cross {@code Tier4InvocationThreshold} well before
 	 * measured iterations begin.
 	 */
-	private static final int CHUNK_TOKENS_DIRECT = 16;
+	static final int CHUNK_TOKENS_DIRECT = 16;
 
 	static final int KEEP_ENC_MASK = 0x3;
 	static final int CHUNK_BASE_MASK = 0x3003;

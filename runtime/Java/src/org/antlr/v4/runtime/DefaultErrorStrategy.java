@@ -312,14 +312,12 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		ATNStaticSummary summary = atn.getStaticSummary();
 		ATNState s;
 		if (summary != null) {
-			if (summary.stateAcceptsToken(state, la)) {
-				if (nextTokensContext != null) {
-					nextTokensContext = null;
-					nextTokensState = ATNState.INVALID_STATE_NUMBER;
-				}
+			int probe = summary.probeStateSync(state, la);
+			if (probe > 0) {
+				clearNextTokensContext();
 				return la;
 			}
-			if (summary.stateReachesEpsilon(state)) {
+			if (probe == 0) {
 				if (nextTokensContext == null) {
 					nextTokensContext = recognizer.getContext();
 					nextTokensState = state;
@@ -332,10 +330,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 			s = atn.states.get(state);
 			IntervalSet nextTokens = atn.nextTokens(s);
 			if (nextTokens.contains(la)) {
-				if (nextTokensContext != null) {
-					nextTokensContext = null;
-					nextTokensState = ATNState.INVALID_STATE_NUMBER;
-				}
+				clearNextTokensContext();
 				return la;
 			}
 			if (nextTokens.contains(Token.EPSILON)) {
@@ -381,6 +376,13 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		return tokens.LA(1);
 	}
 
+	private void clearNextTokensContext() {
+		if (nextTokensContext != null) {
+			nextTokensContext = null;
+			nextTokensState = ATNState.INVALID_STATE_NUMBER;
+		}
+	}
+
 	/**
 	 * Package-private non-mutating check equivalent to {@link #sync(Parser)}
 	 * returning {@code true} only when {@code sync} is guaranteed to be a
@@ -399,22 +401,17 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		int la = recognizer._input.LA(1);
 		ATNStaticSummary summary = atn.getStaticSummary();
 		if (summary != null) {
-			if (summary.stateAcceptsToken(decState, la)) {
-				if (nextTokensContext != null) {
-					nextTokensContext = null;
-					nextTokensState = ATNState.INVALID_STATE_NUMBER;
-				}
+			int probe = summary.probeStateSync(decState, la);
+			if (probe > 0) {
+				clearNextTokensContext();
 				return true;
 			}
-			return nextTokensContext != null && summary.stateReachesEpsilon(decState);
+			return probe == 0 && nextTokensContext != null;
 		}
 		ATNState s = atn.states.get(decState);
 		IntervalSet nextTokens = atn.nextTokens(s);
 		if (nextTokens.contains(la)) {
-			if (nextTokensContext != null) {
-				nextTokensContext = null;
-				nextTokensState = ATNState.INVALID_STATE_NUMBER;
-			}
+			clearNextTokensContext();
 			return true;
 		}
 		return nextTokensContext != null && nextTokens.contains(Token.EPSILON);

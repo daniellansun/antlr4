@@ -81,14 +81,22 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	}
 
 	private static final String LEFT_RECURSIVE_RULES_STG = "org/antlr/v4/tool/templates/LeftRecursiveRules.stg";
+	private static final String LEFT_RECURSIVE_RULES_BIN = LEFT_RECURSIVE_RULES_STG + ".bin";
 	private static final ThreadLocal<java.lang.ref.SoftReference<STGroup>> CACHED_REC_RULE_TEMPLATES =
 		new ThreadLocal<java.lang.ref.SoftReference<STGroup>>();
 
 	private static STGroup getCachedRecRuleTemplates() {
+		if (STGroup.trackCreationEvents || STGroup.verbose) {
+			return new STGroupFile(LEFT_RECURSIVE_RULES_STG);
+		}
 		java.lang.ref.SoftReference<STGroup> ref = CACHED_REC_RULE_TEMPLATES.get();
 		STGroup group = ref != null ? ref.get() : null;
 		if (group == null) {
-			group = new STGroupFile(LEFT_RECURSIVE_RULES_STG);
+			group = org.antlr.v4.codegen.PrecompiledSTGroup.loadResource(LEFT_RECURSIVE_RULES_BIN);
+			if (group == null) {
+				group = new STGroupFile(LEFT_RECURSIVE_RULES_STG);
+				org.antlr.v4.codegen.PrecompiledSTGroup.registerFastAdaptor(group);
+			}
 			CACHED_REC_RULE_TEMPLATES.set(new java.lang.ref.SoftReference<STGroup>(group));
 		}
 		return group;

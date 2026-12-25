@@ -750,7 +750,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 
 		final PredictionContext existingCtx = unmergedConfig.getContext();
 		updatePropertiesForMergedConfig(e);
-		if (existingCtx == incomingCtx) {
+		if (existingCtx == incomingCtx || existingCtx == PredictionContext.EMPTY_LOCAL) {
 			return true;
 		}
 
@@ -1083,18 +1083,18 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		return toString(false);
 	}
 
+	private static final java.util.Comparator<ATNConfig> TO_STRING_COMPARATOR = new java.util.Comparator<ATNConfig>() {
+		@Override public int compare(ATNConfig o1, ATNConfig o2) {
+			if (o1.getAlt() != o2.getAlt()) return o1.getAlt() - o2.getAlt();
+			if (o1.getState().stateNumber != o2.getState().stateNumber) return o1.getState().stateNumber - o2.getState().stateNumber;
+			return o1.getSemanticContext().toString().compareTo(o2.getSemanticContext().toString());
+		}
+	};
+
 	public String toString(boolean showContext) {
 		StringBuilder buf = new StringBuilder();
 		ATNConfig[] sortedConfigs = Arrays.copyOf(elements, size);
-		Arrays.sort(sortedConfigs, (o1, o2) -> {
-			if (o1.getAlt() != o2.getAlt()) {
-				return o1.getAlt() - o2.getAlt();
-			} else if (o1.getState().stateNumber != o2.getState().stateNumber) {
-				return o1.getState().stateNumber - o2.getState().stateNumber;
-			} else {
-				return o1.getSemanticContext().toString().compareTo(o2.getSemanticContext().toString());
-			}
-		});
+		Arrays.sort(sortedConfigs, TO_STRING_COMPARATOR);
 
 		buf.append("[");
 		for (int i = 0; i < sortedConfigs.length; i++) {

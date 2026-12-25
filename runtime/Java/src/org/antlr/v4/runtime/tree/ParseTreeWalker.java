@@ -60,7 +60,12 @@ public class ParseTreeWalker {
 
 	private void walkRuleContext(ParseTreeListener listener, ParserRuleContext ctx, int depth) {
 		if (depth >= MAX_RECURSION_DEPTH) {
-			walkIterative(listener, ctx);
+			if (this.getClass() == ParseTreeWalker.class) {
+				ctx._walkSubtree(listener);
+			}
+			else {
+				walkIterative(listener, ctx);
+			}
 			return;
 		}
 		enterRule(listener, ctx);
