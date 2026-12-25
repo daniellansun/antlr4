@@ -197,26 +197,33 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 	 */
 	final void materializeAllSlots() {
 		ParserRuleContext o = owner;
+		if (o == null) {
+			return;
+		}
 		int s = sizeAndMod & SIZE_MASK;
-		if (o == null || s == 0) {
+		if (s == 0) {
+			owner = null;
 			return;
 		}
 		if (isRawToken(first)) {
 			first = new TerminalNodeImpl((Token) first, o);
 		}
 		if (s == 1) {
+			owner = null;
 			return;
 		}
 		if (isRawToken(second)) {
 			second = new TerminalNodeImpl((Token) second, o);
 		}
 		if (s == 2) {
+			owner = null;
 			return;
 		}
 		if (s == 3) {
 			if (isRawToken(thirdOrTail)) {
 				thirdOrTail = new TerminalNodeImpl((Token) thirdOrTail, o);
 			}
+			owner = null;
 			return;
 		}
 		Object[] arr = (Object[]) thirdOrTail;
@@ -226,6 +233,7 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 				arr[i] = new TerminalNodeImpl((Token) elem, o);
 			}
 		}
+		owner = null;
 	}
 
 	/**
@@ -311,6 +319,13 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 			return;
 		}
 		SmallChildListOps.addTailOrInsert(this, e, sm, s, s);
+	}
+
+	final void addRawTokenFast(ParserRuleContext parent, Object e) {
+		if (owner == null) {
+			owner = parent;
+		}
+		addFast(e);
 	}
 
 	/**

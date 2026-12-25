@@ -160,6 +160,8 @@ public final class UnicodeDataBinaryGenerator {
 				maxKeyLen = k.length();
 			}
 		}
+		int blockCount = (sortedMap.size() + FRONT_CODE_BLOCK_RATIO - 1) / FRONT_CODE_BLOCK_RATIO;
+		int[] blockOffsets = new int[blockCount];
 		ByteArrayOutputStream payload = new ByteArrayOutputStream(64 * 1024);
 		byte[] prevKey = null;
 		int idx = 0;
@@ -167,6 +169,7 @@ public final class UnicodeDataBinaryGenerator {
 			byte[] keyBytes = entry.getKey().getBytes(StandardCharsets.US_ASCII);
 			int val = entry.getValue().intValue();
 			if (idx % FRONT_CODE_BLOCK_RATIO == 0) {
+				blockOffsets[idx / FRONT_CODE_BLOCK_RATIO] = payload.size();
 				writeVarint(payload, keyBytes.length);
 				payload.write(keyBytes, 0, keyBytes.length);
 				writeVarint(payload, val);
@@ -188,6 +191,12 @@ public final class UnicodeDataBinaryGenerator {
 		writeVarint(out, maxKeyLen);
 		writeVarint(out, payloadBytes.length);
 		out.write(payloadBytes, 0, payloadBytes.length);
+		int prevBlockOff = 0;
+		for (int b = 0; b < blockCount; b++) {
+			int delta = (b == 0) ? blockOffsets[b] : (blockOffsets[b] - prevBlockOff);
+			writeVarint(out, delta);
+			prevBlockOff = blockOffsets[b];
+		}
 	}
 
 	private static byte[] buildCaseFoldSection() {

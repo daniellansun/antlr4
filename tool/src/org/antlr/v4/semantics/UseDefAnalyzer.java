@@ -60,6 +60,12 @@ public class UseDefAnalyzer {
 	 */
 	public static boolean actionIsContextDependent(ActionAST actionAST) {
 		String text = actionAST.token.getText();
+		if (text == null || text.indexOf('$') < 0) {
+			if (actionAST instanceof PredAST) {
+				warnIfRawJavaParserContextRef((PredAST) actionAST, text);
+			}
+			return false;
+		}
 		ANTLRStringStream in = new ANTLRStringStream(text);
 		in.setLine(actionAST.token.getLine());
 		in.setCharPositionInLine(actionAST.token.getCharPositionInLine());

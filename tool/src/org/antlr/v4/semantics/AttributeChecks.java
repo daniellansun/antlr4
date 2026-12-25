@@ -76,7 +76,12 @@ public class AttributeChecks implements ActionSplitterListener {
 
     public void examineAction() {
 		//System.out.println("examine "+actionToken);
-        ANTLRStringStream in = new ANTLRStringStream(actionToken.getText());
+		String text = actionToken.getText();
+		if (text == null || text.indexOf('$') < 0) {
+			// ActionSplitter only fires attribute callbacks on '$' expressions.
+			return;
+		}
+        ANTLRStringStream in = new ANTLRStringStream(text);
         in.setLine(actionToken.getLine());
         in.setCharPositionInLine(actionToken.getCharPositionInLine());
         ActionSplitter splitter = new ActionSplitter(in, this);

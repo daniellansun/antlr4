@@ -199,6 +199,21 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * @return writable compact {@code long[256]} page, or {@code null} if ineligible
 	 */
 	long[] prepareCompactBatchPage(Tuple2<? extends TokenSource, CharStream> sourcePair) {
+		return prepareBatchPageInternal(sourcePair, false);
+	}
+
+	/**
+	 * Reserves the active packed page for flat batch scanning across both
+	 * compact ({@code curPackedB == null}) and already-wide
+	 * ({@code curPackedB != null}) identity-packed pages; callers MUST finish
+	 * with {@link #commitBatchPage(int, int)} after reading any trailing compact
+	 * record.
+	 */
+	long[] prepareBatchPage(Tuple2<? extends TokenSource, CharStream> sourcePair) {
+		return prepareBatchPageInternal(sourcePair, true);
+	}
+
+	private long[] prepareBatchPageInternal(Tuple2<? extends TokenSource, CharStream> sourcePair, boolean allowWide) {
 		if (packedMode && packedSource != sourcePair) {
 			return null;
 		}
@@ -208,7 +223,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		}
 		int pIdx = packedSize;
 		int pOff = pIdx & PACKED_MASK;
-		if (pOff != 0 && curPackedB != null) {
+		if (!allowWide && pOff != 0 && curPackedB != null) {
 			return null;
 		}
 		if (!packedMode) {
@@ -255,6 +270,31 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			size += written;
 			modCount += written;
 		}
+	}
+
+	void commitBatchPage(int pOff, int written) {
+		if (written > 0) {
+			if (curPackedB != null) {
+				TokenListSupport.expandCompactRangeToWide(curPackedA, curPackedB, pOff, written);
+			}
+			packedSize += written;
+			curOffset += written;
+			size += written;
+			modCount += written;
+		}
+	}
+
+	boolean tryAppendCompactOverflowToken(Tuple2<? extends TokenSource, CharStream> sourcePair,
+										  long typeAndChannel,
+										  long startAndStop,
+										  long lineAndCharPos)
+	{
+		return TokenListSupport.tryAppendCompactOverflowToken(
+			this, sourcePair, typeAndChannel, startAndStop, lineAndCharPos);
+	}
+
+	void ensurePackedDirCapacity(int minDirs) {
+		TokenListSupport.ensurePackedDirCapacity(this, minDirs);
 	}
 
 	private void appendUnpackable(Tuple2<? extends TokenSource, CharStream> sourcePair,

@@ -9,6 +9,7 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 /**
  * Package-private packed SoA and on-channel frontier token batcher extracted
@@ -69,12 +70,25 @@ final class CodePointTokenBatcher {
 					return appended;
 				}
 			}
+			if (!flatEnabled && keepChannel <= Token.DEFAULT_CHANNEL
+					&& tryScanColdPacked(recog, input, interp, sink, keepChannel)) {
+				appended++;
+				if ((appended & 0xFF) == 0) {
+					flatEnabled = canReenableFlat(input, interp);
+				}
+				continue;
+			}
 			int res = CodePointLexerRunner.matchAndPrepare(recog, input, keepChannel);
 			if (res == CodePointLexerRunner.NEEDS_EMIT) {
 				int type = recog._type;
 				int ch = recog._channel;
 				if (!discardOffChannel || type == Token.EOF || ch == targetChannel) {
-					emitMatchedPacked(recog, input, sink, type, ch);
+					if (input.position - recog._tokenStartCharIndex >= 256) {
+						emitMatchedPackedAfterFlat(recog, input, sink, type, ch);
+					}
+					else {
+						emitMatchedPacked(recog, input, sink, type, ch);
+					}
 					appended++;
 					if (type == Token.EOF) {
 						s.fetchedEOF = true;
@@ -103,6 +117,35 @@ final class CodePointTokenBatcher {
 		return appended;
 	}
 
+	/**
+	 * Cold non-flat {@link String} single-token path sharing
+	 * {@link CodePointFrontierScanner#scanAsciiToken} with on-demand streaming
+	 * so HotSpot C2 profiles cold edge misses before {@link DFA#clear()}.
+	 */
+	private static boolean tryScanColdPacked(@NotNull Lexer recog,
+											 @NotNull CodePointCharStream input,
+											 @NotNull LexerATNSimulator interp,
+											 @NotNull TokenList sink,
+											 int keepChannel)
+	{
+		if (input.getClass() != CodePointCharStream.CodePointStringCharStream.class) {
+			return false;
+		}
+		org.antlr.v4.runtime.dfa.DFAState ds0 = interp.atn.modeToDFA[recog._mode].s0.get();
+		if (ds0 == null
+				|| CodePointFrontierScanner.scanAsciiToken(
+					recog, (CodePointCharStream.CodePointStringCharStream) input, ds0, keepChannel, false) == null) {
+			return false;
+		}
+		if (input.position - recog._tokenStartCharIndex >= 256) {
+			emitMatchedPackedAfterFlat(recog, input, sink, recog._type, Token.DEFAULT_CHANNEL);
+		}
+		else {
+			emitMatchedPacked(recog, input, sink, recog._type, Token.DEFAULT_CHANNEL);
+		}
+		return true;
+	}
+
 	private static void emitMatchedPacked(@NotNull Lexer recog,
 										  @NotNull CodePointCharStream input,
 										  @NotNull TokenList sink,
@@ -113,6 +156,29 @@ final class CodePointTokenBatcher {
 			recog._tokenStartCharIndex, input.position - 1,
 			recog._tokenStartLine, recog._tokenStartCharPositionInLine,
 			recog._text);
+	}
+
+	private static void emitMatchedPackedAfterFlat(@NotNull Lexer recog,
+												   @NotNull CodePointCharStream input,
+												   @NotNull TokenList sink,
+												   int type,
+												   int ch)
+	{
+		int start = recog._tokenStartCharIndex;
+		int stop = input.position - 1;
+		int line = recog._tokenStartLine;
+		int col = recog._tokenStartCharPositionInLine;
+		String text = recog._text;
+		if (text == null
+				&& !TokenListSupport.fitsCompact(start, stop - start + 1, type, ch, line, col)
+				&& sink.tryAppendCompactOverflowToken(
+					recog._tokenFactorySourcePair,
+					(((long) type) << 32) | (ch & 0xFFFFFFFFL),
+					(((long) start) << 32) | (stop & 0xFFFFFFFFL),
+					(((long) line) << 32) | (col & 0xFFFFFFFFL))) {
+			return;
+		}
+		sink.appendPacked(recog._tokenFactorySourcePair, type, ch, start, stop, line, col, text);
 	}
 
 	private static boolean canReenableFlat(@NotNull CodePointCharStream input, @NotNull LexerATNSimulator interp) {
@@ -182,9 +248,9 @@ final class CodePointTokenBatcher {
 		boolean disableFlat = false;
 
 		while (totalWritten < remaining && pos < limit) {
-			long[] page = sink.prepareCompactBatchPage(recog._tokenFactorySourcePair);
+			long[] page = sink.prepareBatchPage(recog._tokenFactorySourcePair);
 			if (page == null) {
-				disableFlat = sink.isCurrentPageWide();
+				disableFlat = true;
 				break;
 			}
 			int pOff = sink.currentPackedOffset();
@@ -198,9 +264,9 @@ final class CodePointTokenBatcher {
 			int written = (int) (res & 0xFFFFL);
 			pos = (int) (res >>> 32);
 			if (written > 0) {
-				sink.commitCompactBatchPage(written);
-				totalWritten += written;
 				lastRecord = page[pOff + written - 1];
+				sink.commitBatchPage(pOff, written);
+				totalWritten += written;
 			}
 			if (((res >>> 16) & 0xFL) != 0L) {
 				break;
@@ -237,9 +303,9 @@ final class CodePointTokenBatcher {
 		boolean disableFlat = false;
 
 		while (totalWritten < remaining && pos < limit) {
-			long[] page = sink.prepareCompactBatchPage(recog._tokenFactorySourcePair);
+			long[] page = sink.prepareBatchPage(recog._tokenFactorySourcePair);
 			if (page == null) {
-				disableFlat = sink.isCurrentPageWide();
+				disableFlat = true;
 				break;
 			}
 			int pOff = sink.currentPackedOffset();
@@ -253,9 +319,9 @@ final class CodePointTokenBatcher {
 			int written = (int) (res & 0xFFFFL);
 			pos = (int) (res >>> 32);
 			if (written > 0) {
-				sink.commitCompactBatchPage(written);
-				totalWritten += written;
 				lastRecord = page[pOff + written - 1];
+				sink.commitBatchPage(pOff, written);
+				totalWritten += written;
 			}
 			if (((res >>> 16) & 0xFL) != 0L) {
 				break;
@@ -458,6 +524,31 @@ final class CodePointTokenBatcher {
 									   boolean discardOffChannel)
 	{
 		final CharStream rawInput = recog._input;
+		if (targetChannel == Token.DEFAULT_CHANNEL
+				&& rawInput != null
+				&& rawInput.getClass() == CodePointCharStream.CodePointStringCharStream.class) {
+			org.antlr.v4.runtime.dfa.DFAState ds0 = recog._interp.atn.modeToDFA[recog._mode].s0.get();
+			if (ds0 != null) {
+				CommonToken ct = CodePointFrontierScanner.scanAsciiToken(
+					recog, (CodePointCharStream.CodePointStringCharStream) rawInput,
+					ds0, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, true);
+				if (ct != null) {
+					ct.index = sink.size;
+					sink.appendFast(ct);
+					return ct;
+				}
+			}
+		}
+		return nextOnChannelFrontierFallback(recog, rawInput, sink, targetChannel, discardOffChannel);
+	}
+
+	@NotNull
+	private static Token nextOnChannelFrontierFallback(@NotNull Lexer recog,
+													   @Nullable CharStream rawInput,
+													   @NotNull TokenList sink,
+													   int targetChannel,
+													   boolean discardOffChannel)
+	{
 		if (!(rawInput instanceof CodePointCharStream)) {
 			return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
 		}

@@ -1469,9 +1469,8 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		previous.stop = stop != null ? stop : _ltMinus1Slow();
 		_ctx = localctx;
 		localctx.start = previous.start;
-		if (_buildParseTrees || _parseListeners != null) {
-			ParserDiagnostics.pushNewRecursionContextSlow(this, localctx, previous);
-		}
+		if (_buildParseTrees) localctx.addChild(previous);
+		if (_parseListeners != null) triggerEnterRuleEvent();
 	}
 
 	private Token _ltMinus1Slow() { return _input.LT(-1); }
@@ -1481,9 +1480,10 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		Token stop = lastConsumed;
 		ParserRuleContext retctx = _ctx;
 		retctx.stop = stop != null ? stop : _ltMinus1Slow();
-		if (_parseListeners == null && !_buildParseTrees && _parentctx != null) {
+		if (_parseListeners == null && _parentctx != null) {
 			retctx.parent = _parentctx;
 			_ctx = _parentctx;
+			if (_buildParseTrees) _parentctx.addChild(retctx);
 			return;
 		}
 		ParserDiagnostics.unrollRecursionContextsSlow(this, _parentctx, retctx);

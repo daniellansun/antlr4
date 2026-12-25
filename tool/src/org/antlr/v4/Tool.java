@@ -473,43 +473,9 @@ public class Tool {
 		}
 
 		// check for undefined rules
-		class UndefChecker extends GrammarTreeVisitor {
-			public boolean badref = false;
-			@Override
-			public void tokenRef(TerminalAST ref) {
-				if ("EOF".equals(ref.getText())) {
-					// this is a special predefined reference
-					return;
-				}
+		boolean badref = DirectRuleIssueChecker.hasUndefinedRefs(g, ruleToAST, errMgr);
 
-				if ( g.isLexer() ) ruleRef(ref, null);
-			}
-
-			@Override
-			public void ruleRef(GrammarAST ref, ActionAST arg) {
-				RuleAST ruleAST = ruleToAST.get(ref.getText());
-				String fileName = ref.getToken().getInputStream().getSourceName();
-				if (Character.isUpperCase(currentRuleName.charAt(0)) &&
-					Character.isLowerCase(ref.getText().charAt(0)))
-				{
-					badref = true;
-					errMgr.grammarError(ErrorType.PARSER_RULE_REF_IN_LEXER_RULE,
-										fileName, ref.getToken(), ref.getText(), currentRuleName);
-				}
-				else if ( ruleAST==null ) {
-					badref = true;
-					errMgr.grammarError(ErrorType.UNDEFINED_RULE_REF,
-										fileName, ref.token, ref.getText());
-				}
-			}
-			@Override
-			public ErrorManager getErrorManager() { return errMgr; }
-		}
-
-		UndefChecker chk = new UndefChecker();
-		chk.visitGrammar(g.ast);
-
-		return redefinition || chk.badref;
+		return redefinition || badref;
 	}
 
 	public List<GrammarRootAST> sortGrammarByTokenVocab(List<String> fileNames) {
@@ -787,7 +753,8 @@ public class Tool {
 		else {
 			osw = new OutputStreamWriter(fos);
 		}
-		return new BufferedWriter(osw, 65536);
+		int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
+		return new BufferedWriter(osw, bufSize);
 	}
 
 	public File getImportedGrammarFile(Grammar g, String fileName) {

@@ -9,7 +9,6 @@ package org.antlr.v4.semantics;
 import org.antlr.v4.parse.GrammarTreeVisitor;
 import org.antlr.v4.tool.ErrorManager;
 import org.antlr.v4.tool.Grammar;
-import org.antlr.v4.tool.LabelElementPair;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.AltAST;
@@ -24,11 +23,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Collects (create) rules, terminals, strings, actions, scopes etc... from AST
- *  side-effects: sets resolver field of asts for actions and
- *  defines predicates via definePredicateInAlt(), collects actions and stores
- *  in alts.
- *  TODO: remove side-effects!
+/** Collects (create) rules, terminals, strings, actions, scopes etc... from AST.
+ *  Delegates collection logic to {@link SymbolCollectorData} while preserving
+ *  the full public {@link GrammarTreeVisitor} ABI.
  */
 public class SymbolCollector extends GrammarTreeVisitor {
 	/** which grammar are we checking */
@@ -51,9 +48,14 @@ public class SymbolCollector extends GrammarTreeVisitor {
 	// context
 	public Rule currentRule;
 
+	private final SymbolCollectorData delegate;
+
 	public SymbolCollector(Grammar g) {
 		this.g = g;
 		this.errMgr = g.tool.errMgr;
+		this.delegate = new SymbolCollectorData(
+			g, rulerefs, qualifiedRulerefs, terminals, tokenIDRefs,
+			strings, tokensDefs, channelDefs, namedActions);
 	}
 
 	@Override
@@ -61,23 +63,24 @@ public class SymbolCollector extends GrammarTreeVisitor {
 
 	public void process(GrammarAST ast) { visitGrammar(ast); }
 
+	private void syncDelegate() {
+		delegate.currentRule = currentRule;
+		delegate.currentOuterAltNumber = currentOuterAltNumber;
+	}
+
 	@Override
 	public void globalNamedAction(GrammarAST scope, GrammarAST ID, ActionAST action) {
-		action.setScope(scope);
-		namedActions.add((GrammarAST)ID.getParent());
-		action.resolver = g;
+		delegate.globalNamedAction(scope, ID, action);
 	}
 
 	@Override
 	public void defineToken(GrammarAST ID) {
-		terminals.add(ID);
-		tokenIDRefs.add(ID);
-		tokensDefs.add(ID);
+		delegate.defineToken(ID);
 	}
 
 	@Override
 	public void defineChannel(GrammarAST ID) {
-		channelDefs.add(ID);
+		delegate.defineChannel(ID);
 	}
 
 	@Override
@@ -88,104 +91,93 @@ public class SymbolCollector extends GrammarTreeVisitor {
 							 List<GrammarAST> actions,
 							 GrammarAST block)
 	{
-		currentRule = g.getRule(ID.getText());
+		delegate.discoverRule(rule, ID, modifiers, arg, returns, thrws, options, locals, actions, block);
+		currentRule = delegate.currentRule;
 	}
 
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
 								  GrammarAST block)
 	{
-		currentRule = g.getRule(ID.getText());
+		delegate.discoverLexerRule(rule, ID, modifiers, null, block);
+		currentRule = delegate.currentRule;
 	}
 
 	@Override
 	public void discoverOuterAlt(AltAST alt) {
-		currentRule.alt[currentOuterAltNumber].ast = alt;
+		syncDelegate();
+		delegate.discoverOuterAlt(alt);
 	}
 
 	@Override
 	public void actionInAlt(ActionAST action) {
-		currentRule.defineActionInAlt(currentOuterAltNumber, action);
-		action.resolver = currentRule.alt[currentOuterAltNumber];
+		syncDelegate();
+		delegate.actionInAlt(action);
 	}
 
 	@Override
 	public void sempredInAlt(PredAST pred) {
-		currentRule.definePredicateInAlt(currentOuterAltNumber, pred);
-		pred.resolver = currentRule.alt[currentOuterAltNumber];
+		syncDelegate();
+		delegate.sempredInAlt(pred);
 	}
 
 	@Override
 	public void ruleCatch(GrammarAST arg, ActionAST action) {
-		GrammarAST catchme = (GrammarAST)action.getParent();
-		currentRule.exceptions.add(catchme);
-		action.resolver = currentRule;
+		syncDelegate();
+		delegate.ruleCatch(arg, action);
 	}
 
 	@Override
 	public void finallyAction(ActionAST action) {
-		currentRule.finallyAction = action;
-		action.resolver = currentRule;
+		syncDelegate();
+		delegate.finallyAction(action);
 	}
 
 	@Override
 	public void label(GrammarAST op, GrammarAST ID, GrammarAST element) {
-		LabelElementPair lp = new LabelElementPair(g, ID, element, op.getType());
-		currentRule.alt[currentOuterAltNumber].labelDefs.map(ID.getText(), lp);
+		syncDelegate();
+		delegate.label(op, ID, element);
 	}
 
 	@Override
 	public void stringRef(TerminalAST ref) {
-		terminals.add(ref);
-		strings.add(ref.getText());
-		if ( currentRule!=null ) {
-			currentRule.alt[currentOuterAltNumber].tokenRefs.map(ref.getText(), ref);
-		}
+		syncDelegate();
+		delegate.stringRef(ref);
 	}
 
 	@Override
 	public void tokenRef(TerminalAST ref) {
-		terminals.add(ref);
-		tokenIDRefs.add(ref);
-		if ( currentRule!=null ) {
-			currentRule.alt[currentOuterAltNumber].tokenRefs.map(ref.getText(), ref);
-		}
+		syncDelegate();
+		delegate.tokenRef(ref);
 	}
 
 	@Override
 	public void ruleRef(GrammarAST ref, ActionAST arg) {
-//		if ( inContext("DOT ...") ) qualifiedRulerefs.add((GrammarAST)ref.getParent());
-		rulerefs.add(ref);
-    	if ( currentRule!=null ) {
-    		currentRule.alt[currentOuterAltNumber].ruleRefs.map(ref.getText(), ref);
-    	}
+		syncDelegate();
+		delegate.ruleRef(ref, arg);
 	}
 
 	@Override
 	public void grammarOption(GrammarAST ID, GrammarAST valueAST) {
-		setActionResolver(valueAST);
+		syncDelegate();
+		delegate.grammarOption(ID, valueAST);
 	}
 
 	@Override
 	public void ruleOption(GrammarAST ID, GrammarAST valueAST) {
-		setActionResolver(valueAST);
+		syncDelegate();
+		delegate.ruleOption(ID, valueAST);
 	}
 
 	@Override
 	public void blockOption(GrammarAST ID, GrammarAST valueAST) {
-		setActionResolver(valueAST);
+		syncDelegate();
+		delegate.blockOption(ID, valueAST);
 	}
 
 	@Override
 	public void elementOption(GrammarASTWithOptions t, GrammarAST ID, GrammarAST valueAST) {
-		setActionResolver(valueAST);
-	}
-
-	/** In case of option id={...}, set resolve in case they use $foo */
-	private void setActionResolver(GrammarAST valueAST) {
-		// A grammar option has no current rule. Resolving $x there used to NPE.
-		if ( valueAST instanceof ActionAST && currentRule != null ) {
-			((ActionAST)valueAST).resolver = currentRule.alt[currentOuterAltNumber];
-		}
+		syncDelegate();
+		delegate.elementOption(t, ID, valueAST);
 	}
 }

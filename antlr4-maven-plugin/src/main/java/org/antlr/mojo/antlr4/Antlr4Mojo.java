@@ -41,6 +41,7 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -341,10 +342,19 @@ public class Antlr4Mojo extends AbstractMojo {
                                      GrammarDependencies dependencies,
                                      Log log) throws MojoExecutionException, MojoFailureException {
         boolean analyzed = false;
+        Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache =
+            new HashMap<String, org.antlr.v4.tool.ast.GrammarRootAST>();
         for (List<String> args : argumentSets) {
-            tool = createToolInstance(args, dependencies, log);
+            CustomTool customTool = createToolInstance(args, dependencies, parsedAstCache, log);
+            tool = customTool;
             if (!analyzed) {
-                analyzeDependencies(dependencies, grammarFiles, importGrammarFiles, log);
+                customTool.setCapturingParsedAsts(true);
+                try {
+                    analyzeDependencies(dependencies, grammarFiles, importGrammarFiles, log);
+                }
+                finally {
+                    customTool.setCapturingParsedAsts(false);
+                }
                 analyzed = true;
             }
             tool.inputDirectory = sourceDirectory;
@@ -358,8 +368,15 @@ public class Antlr4Mojo extends AbstractMojo {
     private Tool createToolInstance(List<String> args,
                                     GrammarDependencies dependencies,
                                     Log log) throws MojoFailureException {
+        return createToolInstance(args, dependencies, null, log);
+    }
+
+    private CustomTool createToolInstance(List<String> args,
+                                          GrammarDependencies dependencies,
+                                          Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache,
+                                          Log log) throws MojoFailureException {
         try {
-            return new CustomTool(args.toArray(EMPTY_STRING_ARRAY), dependencies, buildContext, sourceDirectory);
+            return new CustomTool(args.toArray(EMPTY_STRING_ARRAY), dependencies, parsedAstCache, buildContext, sourceDirectory);
         } catch (Exception e) {
             log.error("The attempt to create the ANTLR 4 build tool failed, see exception report for details", e);
             throw new MojoFailureException("Error creating an instanceof the ANTLR tool.", e);
@@ -638,18 +655,65 @@ public class Antlr4Mojo extends AbstractMojo {
 
 	private final class CustomTool extends Tool {
 		private final GrammarDependencies dependencies;
+		private final Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache;
 		private final BuildContext toolBuildContext;
 		private final File toolSourceDirectory;
+		private boolean capturingParsedAsts;
 
 		CustomTool(String[] args,
 				   GrammarDependencies dependencies,
 				   BuildContext toolBuildContext,
 				   File toolSourceDirectory) {
+			this(args, dependencies, null, toolBuildContext, toolSourceDirectory);
+		}
+
+		CustomTool(String[] args,
+				   GrammarDependencies dependencies,
+				   Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache,
+				   BuildContext toolBuildContext,
+				   File toolSourceDirectory) {
 			super(args);
 			this.dependencies = dependencies;
+			this.parsedAstCache = parsedAstCache;
 			this.toolBuildContext = toolBuildContext;
 			this.toolSourceDirectory = toolSourceDirectory;
 			addListener(new Antlr4ErrorLog(this, toolBuildContext, getLog()));
+		}
+
+		void setCapturingParsedAsts(boolean capturing) {
+			this.capturingParsedAsts = capturing;
+		}
+
+		private String normalizeGrammarKey(String fileName) {
+			File file = new File(fileName);
+			if (!file.isAbsolute()) {
+				File base = inputDirectory != null ? inputDirectory : toolSourceDirectory;
+				file = new File(base, fileName);
+			}
+			return file.toPath().toAbsolutePath().normalize().toString();
+		}
+
+		@Override
+		public org.antlr.v4.tool.ast.GrammarRootAST parseGrammar(String fileName) {
+			if (parsedAstCache != null && fileName != null) {
+				String key = normalizeGrammarKey(fileName);
+				if (capturingParsedAsts) {
+					int errorsBefore = getNumErrors();
+					org.antlr.v4.tool.ast.GrammarRootAST ast = super.parseGrammar(fileName);
+					if (ast != null && !ast.hasErrors && getNumErrors() == errorsBefore) {
+						parsedAstCache.put(key, ast);
+					}
+					return ast;
+				}
+				org.antlr.v4.tool.ast.GrammarRootAST cached = parsedAstCache.remove(key);
+				if (cached != null) {
+					if (grammarOptions != null) {
+						cached.cmdLineOptions = grammarOptions;
+					}
+					return cached;
+				}
+			}
+			return super.parseGrammar(fileName);
 		}
 
 		@Override
@@ -681,16 +745,23 @@ public class Antlr4Mojo extends AbstractMojo {
 				outputDir.mkdirs();
 			}
 
+			if (dependencies != null) {
+				dependencies.invalidateDigestCache(outputFile);
+			}
+			if (parsedAstCache != null) {
+				parsedAstCache.remove(outputFile.toPath().toAbsolutePath().normalize().toString());
+			}
 			recordOutputForGrammar(g, outputFile);
 
 			URI relativePath = project.getBasedir().toURI().relativize(outputFile.toURI());
 			getLog().debug("  Writing file: " + relativePath);
 			OutputStream outputStream = toolBuildContext.newFileOutputStream(outputFile);
+			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
 			if ( outputEncoding!=null && !outputEncoding.isEmpty()) {
-				return new BufferedWriter(new OutputStreamWriter(outputStream, outputEncoding));
+				return new BufferedWriter(new OutputStreamWriter(outputStream, outputEncoding), bufSize);
 			}
 			else {
-				return new BufferedWriter(new OutputStreamWriter(outputStream));
+				return new BufferedWriter(new OutputStreamWriter(outputStream), bufSize);
 			}
 		}
 

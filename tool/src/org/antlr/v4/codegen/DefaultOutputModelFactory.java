@@ -64,10 +64,17 @@ public abstract class DefaultOutputModelFactory extends BlankOutputModelFactory 
 		if ( r.namedActions.containsKey("after") || r.namedActions.containsKey("finally") ) {
 			// See OutputModelController.buildLeftRecursiveRuleFunction
 			// and Parser.exitRule for other places which set stop.
-			CodeGenerator gen = getGenerator();
-			STGroup codegenTemplates = gen.getTemplates();
-			ST setStopTokenAST = codegenTemplates.getInstanceOf("recRuleSetStopToken");
-			Action setStopTokenAction = new Action(this, function.getEffectiveRuleContext(controller), setStopTokenAST);
+			Action setStopTokenAction;
+			if (controller != null && controller.directJavaMode) {
+				setStopTokenAction = DirectJavaActionEmitter.buildRecRuleSetStopToken(
+					this, function.getEffectiveRuleContext(controller), false);
+			}
+			else {
+				CodeGenerator gen = getGenerator();
+				STGroup codegenTemplates = gen.getTemplates();
+				ST setStopTokenAST = codegenTemplates.getInstanceOf("recRuleSetStopToken");
+				setStopTokenAction = new Action(this, function.getEffectiveRuleContext(controller), setStopTokenAST);
+			}
 			List<SrcOp> ops = new ArrayList<SrcOp>(1);
 			ops.add(setStopTokenAction);
 			return ops;

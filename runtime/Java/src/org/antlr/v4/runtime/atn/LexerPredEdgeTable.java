@@ -12,7 +12,9 @@ import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.lang.ref.SoftReference;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -40,6 +42,25 @@ final class LexerPredEdgeTable {
 
 	/** ASCII slot count (0..127). */
 	private static final int ASCII_SLOTS = 128;
+
+	/** Hard upper bound on lazily cached BMP non-ASCII {@code (stateNumber, codePoint)} roots. */
+	static final int MAX_NON_ASCII_ENTRIES = 1024;
+
+	/** Maximum retained {@link ATNConfigSet} capacity kept in {@link #LEXER_REACH_POOL}. */
+	private static final int MAX_POOLED_LEXER_REACH_CAPACITY = 1024;
+
+	/**
+	 * Per-platform-thread bootstrap {@code Object[1]} holding a
+	 * {@code SoftReference<RetainedConfigSet>} for cold lexer DFA misses,
+	 * preventing per-file {@link RetainedConfigSet} churn without pinning
+	 * dynamic classloaders or JDK 21+ virtual threads.
+	 */
+	private static final ThreadLocal<Object[]> LEXER_REACH_POOL = new ThreadLocal<Object[]>() {
+		@Override
+		protected Object[] initialValue() {
+			return new Object[1];
+		}
+	};
 
 	/**
 	 * Decision tree node representing one predicate evaluation.
@@ -125,17 +146,19 @@ final class LexerPredEdgeTable {
 	 * allocation in {@code CodePointLexerRunner}'s scanning loops.</p>
 	 */
 	@NotNull
+	@SuppressWarnings("unchecked")
 	static DFAState resolveFast(@NotNull LexerATNSimulator sim,
 								@NotNull CharStream input,
 								@NotNull DFAState ds0,
 								@NotNull DFAState s,
 								int t)
 	{
-		if (sim.recog == null || !sim.optimize_tail_calls || (t & ~0x7F) != 0
+		if (sim.recog == null || !sim.optimize_tail_calls || (t & ~0xFFFF) != 0
 			|| s.stateNumber < 0 || s.stateNumber == Integer.MAX_VALUE) {
 			return sim.computeTargetState(input, s, t);
 		}
 
+		final boolean isAscii = (t & ~0x7F) == 0;
 		final DFA dfa = sim.atn.modeToDFA[sim.mode];
 		final DFAState anchor = dfa.s0.get();
 		final int epoch = dfa.getClearEpoch();
@@ -143,7 +166,7 @@ final class LexerPredEdgeTable {
 		PredTrace pt = null;
 		int replayed = 0;
 		if (table != null) {
-			PredNode pn = table.getRoot(s.stateNumber, t);
+			PredNode pn = isAscii ? table.getRoot(s.stateNumber, t) : table.getNonAsciiRoot(s.stateNumber, t);
 			if (pn != null) {
 				int r0 = pn.ruleIndex;
 				int p0 = pn.predIndex;
@@ -202,7 +225,26 @@ final class LexerPredEdgeTable {
 			pt = sim.predTrace();
 			pt.ensureBuffers();
 		}
-		ATNConfigSet reach = sim.obtainRetainedReach(s.configs.size());
+		Object[] poolSlot = null;
+		SoftReference<RetainedConfigSet> pooledRef = null;
+		RetainedConfigSet pooledRcs = null;
+		final ATNConfigSet reach;
+		if (!ThreadScratchPool.isCurrentThreadVirtual()) {
+			poolSlot = LEXER_REACH_POOL.get();
+			pooledRef = (SoftReference<RetainedConfigSet>) poolSlot[0];
+			pooledRcs = pooledRef != null ? pooledRef.get() : null;
+			if (pooledRcs != null) {
+				poolSlot[0] = null;
+			}
+			else {
+				pooledRcs = new RetainedConfigSet(true);
+				pooledRef = new SoftReference<>(pooledRcs);
+			}
+			reach = pooledRcs.obtain(s.configs.size());
+		}
+		else {
+			reach = sim.obtainRetainedReach(s.configs.size());
+		}
 		pt.captureActive = true;
 		pt.replayLen = replayed;
 		pt.step = 0;
@@ -223,15 +265,26 @@ final class LexerPredEdgeTable {
 			}
 
 			if (suppressEdge && !pt.recordAbort && pt.step > 0) {
-				sim.atn.getOrCreateLexerPredEdgeTable(sim.mode, anchor, epoch)
-					.put(s.stateNumber, t, pt.ruleTrace, pt.indexTrace, pt.resultTrace, pt.step, target);
+				LexerPredEdgeTable dst = sim.atn.getOrCreateLexerPredEdgeTable(sim.mode, anchor, epoch);
+				if (isAscii) {
+					dst.put(s.stateNumber, t, pt.ruleTrace, pt.indexTrace, pt.resultTrace, pt.step, target);
+				}
+				else {
+					dst.putNonAscii(s.stateNumber, t, pt.ruleTrace, pt.indexTrace, pt.resultTrace, pt.step, target);
+				}
 			}
 			return target;
 		}
 		finally {
 			pt.captureActive = false;
 			pt.replayLen = 0;
-			sim.releaseRetainedReach();
+			if (pooledRcs != null) {
+				pooledRcs.releaseAndTrim(MAX_POOLED_LEXER_REACH_CAPACITY);
+				poolSlot[0] = pooledRef;
+			}
+			else {
+				sim.releaseRetainedReach();
+			}
 		}
 	}
 
@@ -360,6 +413,16 @@ final class LexerPredEdgeTable {
 	private volatile AtomicReferenceArray<PredNode>[] byState =
 		(AtomicReferenceArray<PredNode>[]) new AtomicReferenceArray<?>[16];
 
+	/**
+	 * Lazily allocated, bounded lock-free cache of BMP non-ASCII
+	 * ({@code 128..0xFFFF}) predicated transition roots keyed by
+	 * {@code (((long) stateNumber) << 16) | (bmpChar & 0xFFFFL)}. Stays
+	 * {@code null} on ASCII-only grammars and is bound to {@link #dfaS0} and
+	 * {@link #clearEpoch}.
+	 */
+	@Nullable
+	private volatile ConcurrentHashMap<Long, PredNode> nonAsciiRoots;
+
 	LexerPredEdgeTable(@Nullable DFAState dfaS0) {
 		this(dfaS0, 0);
 	}
@@ -387,6 +450,57 @@ final class LexerPredEdgeTable {
 			return null;
 		}
 		return row.get(asciiChar);
+	}
+
+	/**
+	 * Lock-free lookup of a lazily cached BMP non-ASCII ({@code 128..0xFFFF})
+	 * predicate decision tree root for {@code (stateNumber, bmpChar)}.
+	 */
+	@Nullable
+	PredNode getNonAsciiRoot(int stateNumber, int bmpChar) {
+		if (stateNumber < 0 || bmpChar < 128 || bmpChar > 0xFFFF) {
+			return null;
+		}
+		ConcurrentHashMap<Long, PredNode> map = nonAsciiRoots;
+		if (map == null) {
+			return null;
+		}
+		return map.get(Long.valueOf((((long) stateNumber) << 16) | (bmpChar & 0xFFFFL)));
+	}
+
+	/**
+	 * Installs a predicate decision path for a BMP non-ASCII
+	 * {@code (stateNumber, bmpChar)} edge up to {@value #MAX_NON_ASCII_ENTRIES}
+	 * distinct roots per mode table.
+	 */
+	synchronized void putNonAscii(int stateNumber,
+								  int bmpChar,
+								  int[] ruleIndices,
+								  int[] predIndices,
+								  boolean[] results,
+								  int length,
+								  @NotNull DFAState target)
+	{
+		if (stateNumber < 0 || length <= 0 || length > MAX_PRED_DEPTH || bmpChar < 128 || bmpChar > 0xFFFF) {
+			return;
+		}
+		ConcurrentHashMap<Long, PredNode> map = nonAsciiRoots;
+		if (map == null) {
+			map = new ConcurrentHashMap<>(16, 0.75f, 2);
+			nonAsciiRoots = map;
+		}
+		Long key = Long.valueOf((((long) stateNumber) << 16) | (bmpChar & 0xFFFFL));
+		PredNode cur = map.get(key);
+		if (cur == null) {
+			if (map.size() >= MAX_NON_ASCII_ENTRIES) {
+				return;
+			}
+			cur = new PredNode(ruleIndices[0], predIndices[0]);
+			installChain(cur, ruleIndices, predIndices, results, 0, length, target);
+			map.put(key, cur);
+			return;
+		}
+		mergePath(cur, ruleIndices, predIndices, results, length, target);
 	}
 
 	/**

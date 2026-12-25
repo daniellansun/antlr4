@@ -68,6 +68,13 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	public LeftRecursiveRuleAnalyzer(GrammarAST ruleAST,
 									 Tool tool, String ruleName, String language)
 	{
+		this(ruleAST, tool, ruleName, language, false);
+	}
+
+	LeftRecursiveRuleAnalyzer(GrammarAST ruleAST,
+							  Tool tool, String ruleName, String language,
+							  boolean deferTemplates)
+	{
 		super(new CommonTreeNodeStream(new GrammarASTAdaptor(ruleAST.token.getInputStream()), ruleAST));
 		this.tool = tool;
 		this.ruleName = ruleName;
@@ -77,7 +84,9 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 			throw new NullPointerException("grammar must have a token stream");
 		}
 
-		loadPrecRuleTemplates();
+		if (!deferTemplates) {
+			loadPrecRuleTemplates();
+		}
 	}
 
 	private static final String LEFT_RECURSIVE_RULES_STG = "org/antlr/v4/tool/templates/LeftRecursiveRules.stg";
@@ -238,6 +247,13 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	// --------- get transformed rules ----------------
 
 	public String getArtificialOpPrecRule() {
+		if (recRuleTemplates == null && codegenTemplates == null) {
+			String rendered = renderJavaArtificialOpPrecRule();
+			if (tool.log) {
+				tool.log("left-recursion", rendered);
+			}
+			return rendered;
+		}
 		ST ruleST = recRuleTemplates.getInstanceOf("recRule");
 		ruleST.add("ruleName", ruleName);
 		ST ruleArgST = codegenTemplates.getInstanceOf("recRuleArg");
@@ -270,6 +286,41 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 			tool.log("left-recursion", rendered);
 		}
 		return rendered;
+	}
+
+	private String renderJavaArtificialOpPrecRule() {
+		StringBuilder sb = new StringBuilder(256);
+		sb.append(ruleName);
+		if (retvals != null) {
+			sb.append(" returns [").append(retvals).append(']');
+		}
+		sb.append("\n    :   ( {} ");
+		for (int i = 0, n = prefixAndOtherAlts.size(); i < n; i++) {
+			if (i > 0) {
+				sb.append("\n        | ");
+			}
+			sb.append(prefixAndOtherAlts.get(i).altText).append(' ');
+		}
+		sb.append("\n        )\n        (\n          ");
+		LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> opPrecRuleAlts =
+			new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>(
+				binaryAlts.size() + ternaryAlts.size() + suffixAlts.size() + 4);
+		opPrecRuleAlts.putAll(binaryAlts);
+		opPrecRuleAlts.putAll(ternaryAlts);
+		opPrecRuleAlts.putAll(suffixAlts);
+		boolean first = true;
+		for (Map.Entry<Integer, LeftRecursiveRuleAltInfo> entry : opPrecRuleAlts.entrySet()) {
+			if (!first) {
+				sb.append("\n        | ");
+			}
+			first = false;
+			int opPrec = precedence(entry.getKey().intValue());
+			sb.append("{_prec(").append(opPrec).append(")}?<")
+				.append(LeftRecursiveRuleTransformer.PRECEDENCE_OPTION_NAME).append('=').append(opPrec)
+				.append("> ").append(entry.getValue().altText);
+		}
+		sb.append("\n        )*\n    ;");
+		return sb.toString();
 	}
 
 	public AltAST addPrecedenceArgToRules(AltAST t, int prec) {
@@ -359,29 +410,19 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		int tokenStartIndex = t.getTokenStartIndex();
 		int tokenStopIndex = t.getTokenStopIndex();
 
-		// ignore tokens from existing option subtrees like:
-		//    (ELEMENT_OPTIONS (= assoc right))
-		//
-		// element options are added back according to the values in the map
-		// returned by getOptions().
+		// Single-pass preorder DFS collecting ELEMENT_OPTIONS ignore ranges,
+		// label no-option indices, and first-occurrence tokenIndex -> GrammarAST mapping.
 		IntervalSet ignore = new IntervalSet();
-		List<GrammarAST> optionsSubTrees = t.getNodesWithType(ELEMENT_OPTIONS);
-		for (GrammarAST sub : optionsSubTrees) {
-			ignore.add(sub.getTokenStartIndex(), sub.getTokenStopIndex());
-		}
-
-		// Individual labels appear as RULE_REF or TOKEN_REF tokens in the tree,
-		// but do not support the ELEMENT_OPTIONS syntax. Make sure to not try
-		// and add the tokenIndex option when writing these tokens.
 		IntervalSet noOptions = new IntervalSet();
-		List<GrammarAST> labeledSubTrees = t.getNodesWithType(new IntervalSet(ASSIGN,PLUS_ASSIGN));
-		for (GrammarAST sub : labeledSubTrees) {
-			noOptions.add(sub.getChild(0).getTokenStartIndex());
-		}
+		int span = tokenStopIndex - tokenStartIndex + 1;
+		GrammarAST[] byTokenIdx = (span > 0 && span <= 4096) ? new GrammarAST[span] : null;
+		Map<Integer, GrammarAST> byTokenMap = byTokenIdx == null ? new HashMap<Integer, GrammarAST>() : null;
+		indexAltSubtree(t, tokenStartIndex, span, byTokenIdx, byTokenMap, ignore, noOptions);
 
 		StringBuilder buf = new StringBuilder();
-		int i=tokenStartIndex;
-		while ( i<=tokenStopIndex ) {
+		StringBuilder elementOptions = new StringBuilder();
+		int i = tokenStartIndex;
+		while ( i <= tokenStopIndex ) {
 			if ( ignore.contains(i) ) {
 				i++;
 				continue;
@@ -390,15 +431,23 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 			Token tok = tokenStream.get(i);
 
 			// Compute/hold any element options
-			StringBuilder elementOptions = new StringBuilder();
+			elementOptions.setLength(0);
 			if (!noOptions.contains(i)) {
-				GrammarAST node = t.getNodeWithTokenIndex(tok.getTokenIndex());
+				int tokIdx = tok.getTokenIndex();
+				GrammarAST node;
+				if (byTokenIdx != null) {
+					int rel = tokIdx - tokenStartIndex;
+					node = (rel >= 0 && rel < span) ? byTokenIdx[rel] : t.getNodeWithTokenIndex(tokIdx);
+				}
+				else {
+					node = byTokenMap.get(Integer.valueOf(tokIdx));
+				}
 				if ( node!=null &&
 					 (tok.getType()==TOKEN_REF ||
 					  tok.getType()==STRING_LITERAL ||
 					  tok.getType()==RULE_REF) )
 				{
-					elementOptions.append("tokenIndex=").append(tok.getTokenIndex());
+					elementOptions.append("tokenIndex=").append(tokIdx);
 				}
 
 				if ( node instanceof GrammarASTWithOptions ) {
@@ -430,6 +479,43 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 			}
 		}
 		return buf.toString();
+	}
+
+	private static void indexAltSubtree(GrammarAST node,
+										int baseIndex,
+										int span,
+										GrammarAST[] byTokenIdx,
+										Map<Integer, GrammarAST> byTokenMap,
+										IntervalSet ignore,
+										IntervalSet noOptions)
+	{
+		Token tok = node.getToken();
+		if (tok != null) {
+			int idx = tok.getTokenIndex();
+			if (byTokenIdx != null) {
+				int rel = idx - baseIndex;
+				if (rel >= 0 && rel < span && byTokenIdx[rel] == null) {
+					byTokenIdx[rel] = node;
+				}
+			}
+			else {
+				Integer key = Integer.valueOf(idx);
+				if (!byTokenMap.containsKey(key)) {
+					byTokenMap.put(key, node);
+				}
+			}
+		}
+		int type = node.getType();
+		if (type == ELEMENT_OPTIONS) {
+			ignore.add(node.getTokenStartIndex(), node.getTokenStopIndex());
+		}
+		else if ((type == ASSIGN || type == PLUS_ASSIGN) && node.getChildCount() > 0) {
+			noOptions.add(node.getChild(0).getTokenStartIndex());
+		}
+		int n = node.getChildCount();
+		for (int c = 0; c < n; c++) {
+			indexAltSubtree((GrammarAST) node.getChild(c), baseIndex, span, byTokenIdx, byTokenMap, ignore, noOptions);
+		}
 	}
 
 	public int precedence(int alt) {

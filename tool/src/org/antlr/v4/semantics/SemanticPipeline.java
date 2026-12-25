@@ -10,6 +10,7 @@ import org.antlr.v4.analysis.LeftFactoringRuleTransformer;
 import org.antlr.v4.analysis.LeftRecursiveRuleTransformer;
 import org.antlr.v4.automata.LexerATNFactory;
 import org.antlr.v4.parse.ANTLRParser;
+import org.antlr.v4.parse.DirectGrammarAstWalker;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Tuple2;
@@ -64,8 +65,7 @@ public class SemanticPipeline {
 		final int errorsAtStart = g.tool.getNumErrors();
 
 		// COLLECT RULE OBJECTS
-		RuleCollector ruleCollector = new RuleCollector(g);
-		ruleCollector.process(g.ast);
+		RuleCollectorData ruleCollector = collectRules(g, g.ast);
 
 		// CLONE RULE ASTs FOR CONTEXT REFERENCE (only parser grammars generate rule contexts)
 		if ( !g.isLexer() ) {
@@ -77,8 +77,7 @@ public class SemanticPipeline {
 
 		// DO BASIC / EASY SEMANTIC CHECKS
 		int prevErrors = g.tool.errMgr.getNumErrors();
-		BasicSemanticChecks basics = new BasicSemanticChecks(g, ruleCollector);
-		basics.process();
+		runBasicSemanticChecks(g, ruleCollector);
 		if ( g.tool.errMgr.getNumErrors()>prevErrors ) return;
 
 		// TRANSFORM LEFT-RECURSIVE RULES
@@ -104,8 +103,7 @@ public class SemanticPipeline {
 		}
 
 		// COLLECT SYMBOLS: RULES, ACTIONS, TERMINALS, ...
-		SymbolCollector collector = new SymbolCollector(g);
-		collector.process(g.ast);
+		SymbolCollectorData collector = collectSymbols(g, g.ast);
 
 		// CHECK FOR SYMBOL COLLISIONS
 		SymbolChecks symcheck = new SymbolChecks(g, collector);
@@ -139,7 +137,7 @@ public class SemanticPipeline {
 
 		// CHECK RULE REFS NOW (that we've defined rules in grammar)
 		symcheck.checkRuleArgs(g, collector.rulerefs);
-		identifyStartRules(collector);
+		identifyStartRules(collector.rulerefs);
 		symcheck.checkForQualifiedRuleIssues(g, collector.qualifiedRulerefs);
 
 		// don't continue if this grammar got symbol errors
@@ -149,6 +147,61 @@ public class SemanticPipeline {
 		AttributeChecks.checkAllAttributeExpressions(g);
 
 		UseDefAnalyzer.trackTokenRuleRefsInActions(g);
+	}
+
+	/**
+	 * Runs rule collection and basic semantic checks (with {@code assoc}
+	 * element-option verification disabled) on a freshly rewritten
+	 * left-recursive {@link RuleAST} without classloading
+	 * {@link org.antlr.v4.parse.GrammarTreeVisitor}.
+	 *
+	 * @param g owning grammar
+	 * @param ruleAST transformed rule AST to validate
+	 * @since 4.13.2.25
+	 */
+	public static void checkTransformedRule(Grammar g, RuleAST ruleAST) {
+		try {
+			RuleCollectorData ruleCollector = new RuleCollectorData(g);
+			ruleCollector.processRule(ruleAST);
+			BasicSemanticCheckEngine basics = new BasicSemanticCheckEngine(g, ruleCollector);
+			basics.checkAssocElementOption = false;
+			basics.processRule(ruleAST);
+		}
+		catch (DirectGrammarAstWalker.UnsupportedAstShape fallback) {
+			LegacySemanticFallback.checkTransformedRule(g, ruleAST);
+		}
+	}
+
+	private static RuleCollectorData collectRules(Grammar g, GrammarAST ast) {
+		try {
+			RuleCollectorData data = new RuleCollectorData(g);
+			data.processGrammar(ast);
+			return data;
+		}
+		catch (DirectGrammarAstWalker.UnsupportedAstShape fallback) {
+			return LegacySemanticFallback.collectRules(g, ast);
+		}
+	}
+
+	private static void runBasicSemanticChecks(Grammar g, RuleCollectorData ruleCollector) {
+		try {
+			BasicSemanticCheckEngine basics = new BasicSemanticCheckEngine(g, ruleCollector);
+			basics.processGrammar(g.ast);
+		}
+		catch (DirectGrammarAstWalker.UnsupportedAstShape fallback) {
+			LegacySemanticFallback.checkBasicSemantics(g, ruleCollector);
+		}
+	}
+
+	private static SymbolCollectorData collectSymbols(Grammar g, GrammarAST ast) {
+		try {
+			SymbolCollectorData data = new SymbolCollectorData(g);
+			data.processGrammar(ast);
+			return data;
+		}
+		catch (DirectGrammarAstWalker.UnsupportedAstShape fallback) {
+			return LegacySemanticFallback.collectSymbols(g, ast);
+		}
 	}
 
 	private static boolean hasLeftFactoredRule(Collection<Rule> rules) {
@@ -162,7 +215,11 @@ public class SemanticPipeline {
 	}
 
 	void identifyStartRules(SymbolCollector collector) {
-		for (GrammarAST ref : collector.rulerefs) {
+		identifyStartRules(collector.rulerefs);
+	}
+
+	private void identifyStartRules(List<GrammarAST> rulerefs) {
+		for (GrammarAST ref : rulerefs) {
 			String ruleName = ref.getText();
 			Rule r = g.getRule(ruleName);
 			if ( r!=null ) r.isStartRule = false;

@@ -46,6 +46,7 @@ import java.util.Set;
 public class SymbolChecks {
 	Grammar g;
 	SymbolCollector collector;
+	private final List<GrammarAST> namedActions;
 	Map<String, Rule> nameToRuleMap = new HashMap<String, Rule>();
 	Set<String> tokenIDs = new HashSet<String>();
 	Map<String, Set<String>> actionScopeToActionNames = new HashMap<String, Set<String>>();
@@ -61,9 +62,20 @@ public class SymbolChecks {
 	public SymbolChecks(Grammar g, SymbolCollector collector) {
 		this.g = g;
 		this.collector = collector;
+		this.namedActions = collector.namedActions;
 		this.errMgr = g.tool.errMgr;
 
 		for (GrammarAST tokenId : collector.tokenIDRefs) {
+			tokenIDs.add(tokenId.getText());
+		}
+	}
+
+	SymbolChecks(Grammar g, SymbolCollectorData data) {
+		this.g = g;
+		this.namedActions = data.namedActions;
+		this.errMgr = g.tool.errMgr;
+
+		for (GrammarAST tokenId : data.tokenIDRefs) {
 			tokenIDs.add(tokenId.getText());
 		}
 	}
@@ -76,7 +88,7 @@ public class SymbolChecks {
 			for (Rule r : g.rules.values()) nameToRuleMap.put(r.name, r);
 		}
 		checkReservedNames(g.rules.values());
-		checkActionRedefinitions(collector.namedActions);
+		checkActionRedefinitions(namedActions);
 		checkForLabelConflicts(g.rules.values());
 	}
 

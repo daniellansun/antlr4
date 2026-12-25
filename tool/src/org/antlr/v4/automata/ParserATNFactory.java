@@ -202,20 +202,26 @@ public class ParserATNFactory implements ATNFactory {
 	protected void _createATN(@NotNull Collection<Rule> rules) {
 		createRuleStartAndStopATNStates();
 
-		GrammarASTAdaptor adaptor = new GrammarASTAdaptor();
+		GrammarASTAdaptor adaptor = null;
 		for (Rule r : rules) {
 			// find rule's block
 			GrammarAST blk = (GrammarAST)r.ast.getFirstChildWithType(ANTLRParser.BLOCK);
-			CommonTreeNodeStream nodes = new CommonTreeNodeStream(adaptor,blk);
-			ATNBuilder b = new ATNBuilder(nodes,this);
-			try {
-				setCurrentRuleName(r.name);
-				Handle h = b.ruleBlock(null);
-				rule(r.ast, r.name, h);
+			setCurrentRuleName(r.name);
+			Handle h = DirectATNBuilder.buildRuleBlock(this, blk);
+			if (h == null) {
+				if (adaptor == null) {
+					adaptor = new GrammarASTAdaptor();
+				}
+				CommonTreeNodeStream nodes = new CommonTreeNodeStream(adaptor, blk);
+				ATNBuilder b = new ATNBuilder(nodes, this);
+				try {
+					h = b.ruleBlock(null);
+				}
+				catch (RecognitionException re) {
+					ErrorManager.fatalInternalError("bad grammar AST structure", re);
+				}
 			}
-			catch (RecognitionException re) {
-				ErrorManager.fatalInternalError("bad grammar AST structure", re);
-			}
+			rule(r.ast, r.name, h);
 		}
 	}
 
@@ -728,7 +734,8 @@ public class ParserATNFactory implements ATNFactory {
 		if (a == null || b == null) {
 			return;
 		}
-		for (Transition t : a.getTransitions()) {
+		for (int i = 0, n = a.getNumberOfTransitions(); i < n; i++) {
+			Transition t = a.transition(i);
 			if (t.getSerializationType() != Transition.EPSILON) {
 				continue;
 			}
@@ -808,21 +815,41 @@ public class ParserATNFactory implements ATNFactory {
 
 	@NotNull
 	public <T extends ATNState> T newState(@NotNull Class<T> nodeType, GrammarAST node) {
-		Exception cause;
-		try {
-			Constructor<T> ctor = nodeType.getConstructor();
-			T s = ctor.newInstance();
-			if ( currentRule==null ) s.setRuleIndex(-1);
-			else s.setRuleIndex(currentRule.index);
-			atn.addState(s);
-			return s;
-		} catch (InstantiationException | SecurityException | NoSuchMethodException | InvocationTargetException |
-				 IllegalArgumentException | IllegalAccessException ex) {
-			cause = ex;
+		T s = instantiateBuiltInState(nodeType);
+		if (s == null) {
+			Exception cause;
+			try {
+				Constructor<T> ctor = nodeType.getConstructor();
+				s = ctor.newInstance();
+			} catch (InstantiationException | SecurityException | NoSuchMethodException | InvocationTargetException |
+					 IllegalArgumentException | IllegalAccessException ex) {
+				cause = ex;
+				String message = String.format("Could not create %s of type %s.", ATNState.class.getName(), nodeType.getName());
+				throw new UnsupportedOperationException(message, cause);
+			}
 		}
+		s.setRuleIndex(currentRule == null ? -1 : currentRule.index);
+		atn.addState(s);
+		return s;
+	}
 
-		String message = String.format("Could not create %s of type %s.", ATNState.class.getName(), nodeType.getName());
-		throw new UnsupportedOperationException(message, cause);
+	@SuppressWarnings("unchecked")
+	private static <T extends ATNState> T instantiateBuiltInState(Class<T> nodeType) {
+		if (nodeType == BasicState.class) return (T) new BasicState();
+		if (nodeType == BlockEndState.class) return (T) new BlockEndState();
+		if (nodeType == BasicBlockStartState.class) return (T) new BasicBlockStartState();
+		if (nodeType == RuleStartState.class) return (T) new RuleStartState();
+		if (nodeType == RuleStopState.class) return (T) new RuleStopState();
+		if (nodeType == StarBlockStartState.class) return (T) new StarBlockStartState();
+		if (nodeType == StarLoopEntryState.class) return (T) new StarLoopEntryState();
+		if (nodeType == StarLoopbackState.class) return (T) new StarLoopbackState();
+		if (nodeType == LoopEndState.class) return (T) new LoopEndState();
+		if (nodeType == PlusBlockStartState.class) return (T) new PlusBlockStartState();
+		if (nodeType == PlusLoopbackState.class) return (T) new PlusLoopbackState();
+		if (nodeType == org.antlr.v4.runtime.atn.TokensStartState.class) {
+			return (T) new org.antlr.v4.runtime.atn.TokensStartState();
+		}
+		return null;
 	}
 
 	@NotNull

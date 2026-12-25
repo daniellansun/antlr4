@@ -737,6 +737,15 @@ public class BufferedTokenStream implements TokenStream {
         if (!alignedBase) {
             lazyInit();
         }
+        else if (tokenSource instanceof Lexer && ((Lexer) tokenSource).isDirectPackedTokenEligible()) {
+            CharStream chars = ((Lexer) tokenSource)._input;
+            if (chars instanceof CodePointCharStream) {
+                int estPages = (((CodePointCharStream) chars).size >>> 10) + 1;
+                if (estPages > TokenList.INITIAL_CHUNK_DIR) {
+                    fastTokens.ensurePackedDirCapacity(Math.min(estPages, 64));
+                }
+            }
+        }
         final int blockSize = alignedBase ? 4096 : 1024;
         try {
             while (true) {

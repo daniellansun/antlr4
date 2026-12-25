@@ -149,6 +149,42 @@ public class PredictionContextCache {
 	}
 
 	/**
+	 * Zero-allocation intern probe for inserting {@code (sp, r)} at {@code ins}
+	 * into {@code (aps, rs)} when caching is enabled: avoids allocating
+	 * {@code nextParents}/{@code nextStates} on cache hits.
+	 */
+	final PredictionContext getAsCachedArrayInsertCached(PredictionContext[] aps, int[] rs, int ins, PredictionContext sp, int r) {
+		return contexts.getOrAddArrayInsert(aps, rs, ins, sp, r);
+	}
+
+	/**
+	 * Zero-allocation intern probe for replacing {@code aps[idx]} with {@code merged}
+	 * preserving {@code rs}: avoids {@code aps.clone()} on cache hits.
+	 */
+	final PredictionContext getAsCachedArrayReplace(PredictionContext[] aps, int[] rs, int idx, PredictionContext merged) {
+		if (!enableCache) {
+			PredictionContext[] nextParents = aps.clone();
+			nextParents[idx] = merged;
+			return new ArrayPredictionContext(nextParents, rs);
+		}
+		return contexts.getOrAddArrayReplace(aps, rs, idx, merged);
+	}
+
+	static ArrayPredictionContext buildInsertedArrayLarge(PredictionContext[] aps, int[] rs, int ins,
+														  PredictionContext sp, int r, int hash) {
+		final int len = rs.length;
+		final PredictionContext[] nextParents = new PredictionContext[len + 1];
+		final int[] nextStates = new int[len + 1];
+		System.arraycopy(aps, 0, nextParents, 0, ins);
+		System.arraycopy(rs, 0, nextStates, 0, ins);
+		nextParents[ins] = sp;
+		nextStates[ins] = r;
+		System.arraycopy(aps, ins, nextParents, ins + 1, len - ins);
+		System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
+		return new ArrayPredictionContext(nextParents, nextStates, hash);
+	}
+
+	/**
 	 * Drops every cached entry so this instance can be retained across
 	 * predictions on a single simulator thread. No-op for {@link #UNCACHED}.
 	 *
@@ -392,6 +428,99 @@ public class PredictionContextCache {
 				if (existing.cachedHashCode == h && existing instanceof ArrayPredictionContext) {
 					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
 					if (apc.matchesParts(parents, returnStates, count)) {
+						return existing;
+					}
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+
+		/**
+		 * Zero-allocation intern probe for virtual insertion of {@code (sp, r)}
+		 * at {@code ins} into {@code (aps, rs)}; allocates arrays only on miss.
+		 *
+		 * <p>PERF: Intentionally sized above HotSpot C2's {@code FreqInlineSize}
+		 * ({@code > 325 B}) so it compiles as its own tight C2 root and never
+		 * inflates {@link PredictionContext#joinArrayAndSingleton} past
+		 * {@code InlineSmallCode}.</p>
+		 */
+		PredictionContext getOrAddArrayInsert(PredictionContext[] aps, int[] rs, int ins, PredictionContext sp, int r) {
+			final int len = rs.length;
+			int h = org.antlr.v4.runtime.misc.MurmurHash.initialize(1);
+			for (int i = 0; i < ins; i++) {
+				PredictionContext p = aps[i];
+				h = org.antlr.v4.runtime.misc.MurmurHash.update(h, p != null ? p.cachedHashCode : 0);
+			}
+			h = org.antlr.v4.runtime.misc.MurmurHash.update(h, sp != null ? sp.cachedHashCode : 0);
+			for (int i = ins; i < len; i++) {
+				PredictionContext p = aps[i];
+				h = org.antlr.v4.runtime.misc.MurmurHash.update(h, p != null ? p.cachedHashCode : 0);
+			}
+			for (int i = 0; i < ins; i++) {
+				h = org.antlr.v4.runtime.misc.MurmurHash.update(h, rs[i]);
+			}
+			h = org.antlr.v4.runtime.misc.MurmurHash.update(h, r);
+			for (int i = ins; i < len; i++) {
+				h = org.antlr.v4.runtime.misc.MurmurHash.update(h, rs[i]);
+			}
+			h = org.antlr.v4.runtime.misc.MurmurHash.finish(h, (len + 1) << 1);
+
+			final PredictionContext[] t = table;
+			final int mask = t.length - 1;
+			int slot = mix(h) & mask;
+			while (true) {
+				PredictionContext existing = t[slot];
+				if (existing == null) {
+					final ArrayPredictionContext created;
+					if (len > 4) {
+						created = buildInsertedArrayLarge(aps, rs, ins, sp, r, h);
+					}
+					else {
+						final PredictionContext[] nextParents = new PredictionContext[len + 1];
+						final int[] nextStates = new int[len + 1];
+						for (int i = 0; i < ins; i++) {
+							nextParents[i] = aps[i];
+							nextStates[i] = rs[i];
+						}
+						nextParents[ins] = sp;
+						nextStates[ins] = r;
+						for (int i = ins; i < len; i++) {
+							nextParents[i + 1] = aps[i];
+							nextStates[i + 1] = rs[i];
+						}
+						created = new ArrayPredictionContext(nextParents, nextStates, h);
+					}
+					return insertAt(t, slot, created);
+				}
+				if (existing.cachedHashCode == h && existing instanceof ArrayPredictionContext) {
+					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
+					if (apc.matchesInsert(aps, rs, ins, sp, r)) {
+						return existing;
+					}
+				}
+				slot = (slot + 1) & mask;
+			}
+		}
+
+		/**
+		 * Zero-allocation intern probe for virtual replacement of {@code aps[idx]}
+		 * with {@code merged}; clones {@code aps} only on miss.
+		 */
+		PredictionContext getOrAddArrayReplace(PredictionContext[] aps, int[] rs, int idx, PredictionContext merged) {
+			final PredictionContext[] t = table;
+			final int mask = t.length - 1;
+			final int h = PredictionContext.calculateHashCodeReplace(aps, rs, idx, merged);
+			int slot = mix(h) & mask;
+			while (true) {
+				PredictionContext existing = t[slot];
+				if (existing == null) {
+					PredictionContext[] nextParents = aps.clone();
+					nextParents[idx] = merged;
+					return insertAt(t, slot, new ArrayPredictionContext(nextParents, rs, h));
+				}
+				if (existing.cachedHashCode == h && existing instanceof ArrayPredictionContext) {
+					ArrayPredictionContext apc = (ArrayPredictionContext) existing;
+					if (apc.matchesReplace(aps, rs, idx, merged)) {
 						return existing;
 					}
 				}

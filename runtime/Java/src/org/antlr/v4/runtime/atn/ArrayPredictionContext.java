@@ -440,13 +440,207 @@ public class ArrayPredictionContext extends PredictionContext {
 		}
 		PredictionContext[] p1 = this.parents;
 		for (int i = 0; i < count; i++) {
-			PredictionContext a = p1[i];
-			PredictionContext b = candParents[i];
-			if (a != b && (a.hashCode() != b.hashCode() || !a.equals(b))) {
+			if (!parentEquals(p1[i], candParents[i])) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	private static boolean parentEquals(PredictionContext a, PredictionContext b) {
+		return a == b || (a.cachedHashCode == b.cachedHashCode && a.equals(b));
+	}
+
+	/**
+	 * Zero-allocation structural equality check against virtual insertion of
+	 * {@code (sp, r)} at index {@code ins} into {@code (aps, rs)}.
+	 */
+	boolean matchesInsert(PredictionContext[] aps, int[] rs, int ins, PredictionContext sp, int r) {
+		final int len = rs.length;
+		final int[] r1 = this.returnStates;
+		if (r1.length != len + 1 || r1[ins] != r) {
+			return false;
+		}
+		for (int i = 0; i < ins; i++) {
+			if (r1[i] != rs[i]) {
+				return false;
+			}
+		}
+		for (int i = ins; i < len; i++) {
+			if (r1[i + 1] != rs[i]) {
+				return false;
+			}
+		}
+		final PredictionContext[] p1 = this.parents;
+		if (!parentEquals(p1[ins], sp)) {
+			return false;
+		}
+		for (int i = 0; i < ins; i++) {
+			if (!parentEquals(p1[i], aps[i])) {
+				return false;
+			}
+		}
+		for (int i = ins; i < len; i++) {
+			if (!parentEquals(p1[i + 1], aps[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Zero-allocation structural equality check against virtual replacement of
+	 * {@code aps[idx]} with {@code merged} preserving {@code rs}.
+	 */
+	boolean matchesReplace(PredictionContext[] aps, int[] rs, int idx, PredictionContext merged) {
+		final int len = rs.length;
+		final int[] r1 = this.returnStates;
+		if (r1.length != len) {
+			return false;
+		}
+		if (r1 != rs) {
+			for (int i = 0; i < len; i++) {
+				if (r1[i] != rs[i]) {
+					return false;
+				}
+			}
+		}
+		final PredictionContext[] p1 = this.parents;
+		if (!parentEquals(p1[idx], merged)) {
+			return false;
+		}
+		for (int i = 0; i < idx; i++) {
+			if (!parentEquals(p1[i], aps[i])) {
+				return false;
+			}
+		}
+		for (int i = idx + 1; i < len; i++) {
+			if (!parentEquals(p1[i], aps[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Direct-array {@code Array + Array} join that defers allocating merged
+	 * {@code parentsList}/{@code returnStatesList} arrays until both
+	 * {@code canReturnLeft} and {@code canReturnRight} become {@code false},
+	 * yielding zero heap allocations whenever one array subsumes the other.
+	 */
+	static PredictionContext joinArrays(@NotNull ArrayPredictionContext a0,
+										@NotNull ArrayPredictionContext a1,
+										@NotNull PredictionContextCache contextCache)
+	{
+		final int[] r0 = a0.returnStates;
+		final int[] r1 = a1.returnStates;
+		final PredictionContext[] p0 = a0.parents;
+		final PredictionContext[] p1 = a1.parents;
+		final int n0 = r0.length;
+		final int n1 = r1.length;
+
+		PredictionContext[] parentsList = null;
+		int[] returnStatesList = null;
+		int count = 0;
+		int i0 = 0;
+		int i1 = 0;
+		boolean canReturnLeft = true;
+		boolean canReturnRight = true;
+
+		while (i0 < n0 && i1 < n1) {
+			final int s0 = r0[i0];
+			final int s1 = r1[i1];
+			final PredictionContext nextP;
+			final int nextR;
+			final boolean prevLeft = canReturnLeft;
+			if (s0 == s1) {
+				PredictionContext lp = p0[i0];
+				PredictionContext rp = p1[i1];
+				nextP = (lp == rp) ? lp : contextCache.join(lp, rp);
+				nextR = s0;
+				canReturnLeft = canReturnLeft && nextP == lp;
+				canReturnRight = canReturnRight && nextP == rp;
+				i0++;
+				i1++;
+			}
+			else if (s0 < s1) {
+				nextP = p0[i0];
+				nextR = s0;
+				canReturnRight = false;
+				i0++;
+			}
+			else {
+				nextP = p1[i1];
+				nextR = s1;
+				canReturnLeft = false;
+				i1++;
+			}
+			if (parentsList == null) {
+				if (!canReturnLeft && !canReturnRight) {
+					parentsList = new PredictionContext[n0 + n1];
+					returnStatesList = new int[n0 + n1];
+					if (count > 0) {
+						System.arraycopy(prevLeft ? p0 : p1, 0, parentsList, 0, count);
+						System.arraycopy(prevLeft ? r0 : r1, 0, returnStatesList, 0, count);
+					}
+					parentsList[count] = nextP;
+					returnStatesList[count] = nextR;
+				}
+			}
+			else {
+				parentsList[count] = nextP;
+				returnStatesList[count] = nextR;
+			}
+			count++;
+		}
+		if (i0 < n0) {
+			if (parentsList == null) {
+				if (canReturnLeft) {
+					return a0;
+				}
+				parentsList = new PredictionContext[n0 + n1];
+				returnStatesList = new int[n0 + n1];
+				if (count > 0) {
+					System.arraycopy(p1, 0, parentsList, 0, count);
+					System.arraycopy(r1, 0, returnStatesList, 0, count);
+				}
+			}
+			int rem = n0 - i0;
+			System.arraycopy(p0, i0, parentsList, count, rem);
+			System.arraycopy(r0, i0, returnStatesList, count, rem);
+			count += rem;
+			canReturnRight = false;
+		}
+		else if (i1 < n1) {
+			if (parentsList == null) {
+				if (canReturnRight) {
+					return a1;
+				}
+				parentsList = new PredictionContext[n0 + n1];
+				returnStatesList = new int[n0 + n1];
+				if (count > 0) {
+					System.arraycopy(p0, 0, parentsList, 0, count);
+					System.arraycopy(r0, 0, returnStatesList, 0, count);
+				}
+			}
+			int rem = n1 - i1;
+			System.arraycopy(p1, i1, parentsList, count, rem);
+			System.arraycopy(r1, i1, returnStatesList, count, rem);
+			count += rem;
+			canReturnLeft = false;
+		}
+		if (canReturnLeft) {
+			return a0;
+		}
+		if (canReturnRight) {
+			return a1;
+		}
+		if (count == 0) {
+			return EMPTY_FULL;
+		}
+		return count == 1
+			? contextCache.getAsCachedSingleton(parentsList[0], returnStatesList[0])
+			: contextCache.getAsCachedArray(parentsList, returnStatesList, count);
 	}
 
 	/**

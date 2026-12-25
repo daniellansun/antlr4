@@ -403,4 +403,114 @@ final class ATNCacheSupport {
 		set.setReadonly(true);
 		return set;
 	}
+
+	/**
+	 * Reuses the shared flat invoking-return-state table from any existing
+	 * {@link ShadowFullDFA} in {@code tables}, or builds a fresh table once
+	 * per {@link ATN} full-context cycle.
+	 */
+	@NotNull
+	static int[] resolveInvokingReturnStates(@NotNull ATN atn,
+											 @Nullable java.util.concurrent.atomic.AtomicReferenceArray<ShadowFullDFA> tables)
+	{
+		if (tables != null) {
+			for (int i = 0, n = tables.length(); i < n; i++) {
+				ShadowFullDFA existing = tables.get(i);
+				if (existing != null) {
+					return existing.invokingReturnStates;
+				}
+			}
+		}
+		return buildInvokingReturnStates(atn);
+	}
+
+	/**
+	 * Builds a flat {@code int[]} indexed by {@code ATNState.stateNumber}:
+	 * non-negative entries store {@code rt.followState.stateNumber} for
+	 * non-elidable {@link RuleTransition} callers; negative entries other than
+	 * {@link Integer#MIN_VALUE} store {@code ~followState.stateNumber} for
+	 * optimized tail-call callers ({@code rt.tailCall && rt.optimizedTailCall});
+	 * {@link Integer#MIN_VALUE} marks non-invoking or unmapped states.
+	 */
+	@NotNull
+	static int[] buildInvokingReturnStates(@NotNull ATN atn) {
+		final int n = atn.states.size();
+		final int[] table = new int[n];
+		for (int i = 0; i < n; i++) {
+			ATNState s = atn.states.get(i);
+			if (s != null && s.getNumberOfTransitions() > 0) {
+				Transition tr = s.transition(0);
+				if (tr instanceof RuleTransition) {
+					RuleTransition rt = (RuleTransition) tr;
+					if (rt.followState != null) {
+						int follow = rt.followState.stateNumber;
+						if (follow >= 0 && follow < Integer.MAX_VALUE) {
+							table[i] = (rt.tailCall && rt.optimizedTailCall) ? ~follow : follow;
+							continue;
+						}
+					}
+				}
+			}
+			table[i] = Integer.MIN_VALUE;
+		}
+		return table;
+	}
+
+	/**
+	 * Flat-table equivalent of {@link ShadowFullDFA#skipOptimizedTailCalls}
+	 * avoiding per-frame {@code ATNState}/{@code Transition} pointer chasing.
+	 */
+	@NotNull
+	static ParserRuleContext skipOptimizedTailCallsFast(@NotNull ParserATNSimulator sim,
+														@NotNull int[] retTable,
+														@NotNull ParserRuleContext context)
+	{
+		if (!sim.optimize_tail_calls) {
+			return context;
+		}
+		while (!context.isEmpty()) {
+			int inv = context.invokingState;
+			if (inv < 0 || inv >= retTable.length) {
+				return ShadowFullDFA.skipOptimizedTailCalls(sim.atn, context, true);
+			}
+			int entry = retTable[inv];
+			if (entry >= 0) {
+				break;
+			}
+			if (entry == Integer.MIN_VALUE) {
+				return ShadowFullDFA.skipOptimizedTailCalls(sim.atn, context, true);
+			}
+			ParserRuleContext parent = context.getParent();
+			if (parent == null) {
+				return ParserRuleContext.EMPTY;
+			}
+			context = parent;
+		}
+		return context;
+	}
+
+	/**
+	 * Resolves the return-state key for {@code rem} after
+	 * {@link #skipOptimizedTailCallsFast}, decoding {@code ~entry} when
+	 * {@code optimize_tail_calls} is {@code false}.
+	 */
+	static int resolveReturnStateSlow(@NotNull ParserATNSimulator sim,
+									  @NotNull int[] retTable,
+									  @NotNull ParserRuleContext rem)
+	{
+		if (rem.isEmpty()) {
+			return PredictionContext.EMPTY_FULL_STATE_KEY;
+		}
+		int inv = rem.invokingState;
+		if (inv >= 0 && inv < retTable.length) {
+			int entry = retTable[inv];
+			if (entry >= 0) {
+				return entry;
+			}
+			if (entry != Integer.MIN_VALUE) {
+				return ~entry;
+			}
+		}
+		return sim.getReturnState(rem);
+	}
 }

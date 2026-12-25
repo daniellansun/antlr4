@@ -136,6 +136,46 @@ public abstract class PredictionContext {
 		return MurmurHash.finish(hash, 2 * count);
 	}
 
+	static int calculateHashCodeInsert(PredictionContext[] aps, int[] rs, int ins, PredictionContext sp, int r) {
+		final int len = rs.length;
+		int hash = INITIAL_HASH;
+		for (int i = 0; i < ins; i++) {
+			PredictionContext p = aps[i];
+			hash = MurmurHash.update(hash, p != null ? p.cachedHashCode : 0);
+		}
+		hash = MurmurHash.update(hash, sp != null ? sp.cachedHashCode : 0);
+		for (int i = ins; i < len; i++) {
+			PredictionContext p = aps[i];
+			hash = MurmurHash.update(hash, p != null ? p.cachedHashCode : 0);
+		}
+		for (int i = 0; i < ins; i++) {
+			hash = MurmurHash.update(hash, rs[i]);
+		}
+		hash = MurmurHash.update(hash, r);
+		for (int i = ins; i < len; i++) {
+			hash = MurmurHash.update(hash, rs[i]);
+		}
+		return MurmurHash.finish(hash, (len + 1) << 1);
+	}
+
+	static int calculateHashCodeReplace(PredictionContext[] aps, int[] rs, int idx, PredictionContext merged) {
+		final int len = rs.length;
+		int hash = INITIAL_HASH;
+		for (int i = 0; i < idx; i++) {
+			PredictionContext p = aps[i];
+			hash = MurmurHash.update(hash, p != null ? p.cachedHashCode : 0);
+		}
+		hash = MurmurHash.update(hash, merged != null ? merged.cachedHashCode : 0);
+		for (int i = idx + 1; i < len; i++) {
+			PredictionContext p = aps[i];
+			hash = MurmurHash.update(hash, p != null ? p.cachedHashCode : 0);
+		}
+		for (int i = 0; i < len; i++) {
+			hash = MurmurHash.update(hash, rs[i]);
+		}
+		return MurmurHash.finish(hash, len << 1);
+	}
+
 	public abstract int size();
 
 	public abstract int getReturnState(int index);
@@ -317,8 +357,13 @@ public abstract class PredictionContext {
 				return joinArrayAndSingleton((ArrayPredictionContext) context1, (SingletonPredictionContext) context0, contextCache);
 			}
 		}
-		else if (c0 == ArrayPredictionContext.class && c1 == SingletonPredictionContext.class) {
-			return joinArrayAndSingleton((ArrayPredictionContext) context0, (SingletonPredictionContext) context1, contextCache);
+		else if (c0 == ArrayPredictionContext.class) {
+			if (c1 == SingletonPredictionContext.class) {
+				return joinArrayAndSingleton((ArrayPredictionContext) context0, (SingletonPredictionContext) context1, contextCache);
+			}
+			if (c1 == ArrayPredictionContext.class) {
+				return ArrayPredictionContext.joinArrays((ArrayPredictionContext) context0, (ArrayPredictionContext) context1, contextCache);
+			}
 		}
 
 		if (context0.isEmpty()) {
@@ -428,19 +473,16 @@ public abstract class PredictionContext {
 		final PredictionContext[] aps = arr.parents;
 		final int idx = ArrayPredictionContext.findReturnState(rs, r);
 		if (idx >= 0) {
-			PredictionContext ap = aps[idx];
-			PredictionContext merged = (ap == sp) ? ap : contextCache.join(ap, sp);
-			if (merged == ap) {
-				return arr;
-			}
-			PredictionContext[] nextParents = aps.clone();
-			nextParents[idx] = merged;
-			return contextCache.getAsCachedExactArray(nextParents, rs);
+			return joinArrayAndSingletonMatch(arr, aps, rs, idx, sp, contextCache);
+		}
+		final int ins = ~idx;
+		if (contextCache.isEnableCache()) {
+			return contextCache.getAsCachedArrayInsertCached(aps, rs, ins, sp, r);
 		}
 		final int len = rs.length;
-		final int ins = ~idx;
 		if (len > 4) {
-			return insertSingletonIntoArrayLarge(aps, rs, ins, sp, r, contextCache);
+			return PredictionContextCache.buildInsertedArrayLarge(
+				aps, rs, ins, sp, r, calculateHashCodeInsert(aps, rs, ins, sp, r));
 		}
 		final PredictionContext[] nextParents = new PredictionContext[len + 1];
 		final int[] nextStates = new int[len + 1];
@@ -454,26 +496,22 @@ public abstract class PredictionContext {
 			nextParents[i + 1] = aps[i];
 			nextStates[i + 1] = rs[i];
 		}
-		return contextCache.getAsCachedExactArray(nextParents, nextStates);
+		return new ArrayPredictionContext(nextParents, nextStates);
 	}
 
-	private static PredictionContext insertSingletonIntoArrayLarge(@NotNull PredictionContext[] aps,
-																   @NotNull int[] rs,
-																   int ins,
-																   @NotNull PredictionContext sp,
-																   int r,
-																   @NotNull PredictionContextCache contextCache)
+	private static PredictionContext joinArrayAndSingletonMatch(@NotNull ArrayPredictionContext arr,
+																@NotNull PredictionContext[] aps,
+																@NotNull int[] rs,
+																int idx,
+																@NotNull PredictionContext sp,
+																@NotNull PredictionContextCache contextCache)
 	{
-		final int len = rs.length;
-		final PredictionContext[] nextParents = new PredictionContext[len + 1];
-		final int[] nextStates = new int[len + 1];
-		System.arraycopy(aps, 0, nextParents, 0, ins);
-		System.arraycopy(rs, 0, nextStates, 0, ins);
-		nextParents[ins] = sp;
-		nextStates[ins] = r;
-		System.arraycopy(aps, ins, nextParents, ins + 1, len - ins);
-		System.arraycopy(rs, ins, nextStates, ins + 1, len - ins);
-		return contextCache.getAsCachedExactArray(nextParents, nextStates);
+		PredictionContext ap = aps[idx];
+		PredictionContext merged = (ap == sp) ? ap : contextCache.join(ap, sp);
+		if (merged == ap) {
+			return arr;
+		}
+		return contextCache.getAsCachedArrayReplace(aps, rs, idx, merged);
 	}
 
 	public static boolean isEmptyLocal(PredictionContext context) {

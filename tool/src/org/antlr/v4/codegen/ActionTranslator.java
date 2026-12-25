@@ -129,17 +129,29 @@ public class ActionTranslator implements ActionSplitterListener {
 														 String action,
 														 ActionAST node)
 	{
-		Token tokenWithinAction = node.token;
-		ActionTranslator translator = new ActionTranslator(factory, node);
-		translator.rf = rf;
 		if (factory.getGrammar().tool.log) {
 			factory.getGrammar().tool.log("action-translator", "translate " + action);
 		}
-		String altLabel = node.getAltLabel();
+		StructDecl nodeContext = null;
 		if ( rf!=null ) {
-		    translator.nodeContext = rf.getEffectiveRuleContext(factory.getController());
-	        if ( altLabel!=null ) translator.nodeContext = rf.getEffectiveAltLabelContexts(factory.getController()).get(altLabel);
+			String altLabel = node.getAltLabel();
+			nodeContext = rf.getEffectiveRuleContext(factory.getController());
+			if ( altLabel!=null ) {
+				nodeContext = rf.getEffectiveAltLabelContexts(factory.getController()).get(altLabel);
+			}
 		}
+		if (action == null || action.isEmpty()) {
+			return new ArrayList<ActionChunk>(0);
+		}
+		if (action.indexOf('$') < 0) {
+			List<ActionChunk> single = new ArrayList<ActionChunk>(1);
+			single.add(new ActionText(nodeContext, action));
+			return single;
+		}
+		Token tokenWithinAction = node.token;
+		ActionTranslator translator = new ActionTranslator(factory, node);
+		translator.rf = rf;
+		translator.nodeContext = nodeContext;
 		ANTLRStringStream in = new ANTLRStringStream(action);
 		in.setLine(tokenWithinAction.getLine());
 		in.setCharPositionInLine(tokenWithinAction.getCharPositionInLine());

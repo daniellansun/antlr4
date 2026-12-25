@@ -1,0 +1,306 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.codegen;
+
+import org.antlr.v4.codegen.DirectJavaCodeEmitter.UnsupportedModelNode;
+import org.antlr.v4.codegen.model.Action;
+import org.antlr.v4.codegen.model.AddToLabelList;
+import org.antlr.v4.codegen.model.AltBlock;
+import org.antlr.v4.codegen.model.ArgAction;
+import org.antlr.v4.codegen.model.CaptureNextToken;
+import org.antlr.v4.codegen.model.CaptureNextTokenType;
+import org.antlr.v4.codegen.model.CodeBlockForAlt;
+import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
+import org.antlr.v4.codegen.model.InlineOpGroup;
+import org.antlr.v4.codegen.model.InvokeRule;
+import org.antlr.v4.codegen.model.LL1AltBlock;
+import org.antlr.v4.codegen.model.LL1OptionalBlock;
+import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
+import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
+import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
+import org.antlr.v4.codegen.model.MatchNotSet;
+import org.antlr.v4.codegen.model.MatchSet;
+import org.antlr.v4.codegen.model.MatchToken;
+import org.antlr.v4.codegen.model.OptionalBlock;
+import org.antlr.v4.codegen.model.Parser;
+import org.antlr.v4.codegen.model.PlusBlock;
+import org.antlr.v4.codegen.model.SemPred;
+import org.antlr.v4.codegen.model.SrcOp;
+import org.antlr.v4.codegen.model.StarBlock;
+import org.antlr.v4.codegen.model.Sync;
+import org.antlr.v4.codegen.model.TestSetInline;
+import org.antlr.v4.codegen.model.ThrowNoViableAlt;
+import org.antlr.v4.codegen.model.Wildcard;
+import org.antlr.v4.codegen.model.decl.Decl;
+import org.antlr.v4.tool.ast.GrammarASTWithOptions;
+
+import java.io.IOException;
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * Direct Java emitter dispatching rule-body {@link SrcOp} nodes and emitting
+ * leaf operations ({@link InvokeRule}, {@link MatchToken}, {@link MatchSet},
+ * {@link Wildcard}, {@link InlineOpGroup}, and label/capture ops).
+ */
+final class DirectJavaOpEmitter {
+	private DirectJavaOpEmitter() {
+	}
+
+	static void emitSrcOps(DirectJavaWriter w, Parser parser, List<? extends SrcOp> ops,
+						   String tokenLabelType, boolean separateWithNewline) throws IOException
+	{
+		if (ops == null) {
+			return;
+		}
+		boolean emitted = false;
+		for (int i = 0, n = ops.size(); i < n; i++) {
+			SrcOp op = ops.get(i);
+			if (op == null) {
+				continue;
+			}
+			boolean empty = isEmptyOp(op);
+			if (!emitted && empty) {
+				continue;
+			}
+			if (emitted && separateWithNewline) {
+				w.nl();
+			}
+			if (!empty) {
+				emitSrcOp(w, parser, op, tokenLabelType);
+				emitted = true;
+			}
+		}
+	}
+
+	private static boolean isEmptyOp(SrcOp op) {
+		if (op == null) {
+			return true;
+		}
+		if (op.getClass() == Action.class) {
+			List<org.antlr.v4.codegen.model.chunk.ActionChunk> chunks = ((Action) op).chunks;
+			if (chunks == null || chunks.isEmpty()) {
+				return true;
+			}
+			for (int i = 0, n = chunks.size(); i < n; i++) {
+				org.antlr.v4.codegen.model.chunk.ActionChunk ch = chunks.get(i);
+				if (!(ch instanceof org.antlr.v4.codegen.model.chunk.ActionText)) {
+					return false;
+				}
+				String t = ((org.antlr.v4.codegen.model.chunk.ActionText) ch).text;
+				if (t != null && !t.isEmpty()) {
+					return false;
+				}
+			}
+			return true;
+		}
+		return false;
+	}
+
+	static void emitSrcOp(DirectJavaWriter w, Parser parser, SrcOp op, String tokenLabelType) throws IOException {
+		if (op == null) {
+			return;
+		}
+		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+		if (op instanceof MatchToken) {
+			if (op instanceof Wildcard) emitWildcard(w, parser, (Wildcard) op, ctxPrefix);
+			else if (op instanceof MatchSet) emitMatchSet(w, parser, (MatchSet) op, op instanceof MatchNotSet, ctxPrefix);
+			else emitMatchToken(w, parser, (MatchToken) op, ctxPrefix);
+		}
+		else if (op instanceof InvokeRule) {
+			emitInvokeRule(w, parser, (InvokeRule) op, ctxPrefix);
+		}
+		else if (op instanceof InlineOpGroup) {
+			List<SrcOp> groupOps = ((InlineOpGroup) op).ops;
+			boolean emitted = false;
+			for (int i = 0, n = groupOps.size(); i < n; i++) {
+				SrcOp gop = groupOps.get(i);
+				if (gop == null) continue;
+				if (emitted) w.c(' ');
+				emitted = true;
+				emitSrcOp(w, parser, gop, tokenLabelType);
+			}
+		}
+		else if (op instanceof CodeBlockForOuterMostAlt) {
+			DirectJavaOuterAltEmitter.emitCodeBlockForOuterMostAlt(w, parser, (CodeBlockForOuterMostAlt) op, tokenLabelType);
+		}
+		else if (op instanceof CodeBlockForAlt) {
+			DirectJavaOuterAltEmitter.emitCodeBlockForAlt(w, parser, (CodeBlockForAlt) op, tokenLabelType);
+		}
+		else if (op instanceof LL1OptionalBlock) {
+			DirectJavaChoiceEmitter.emitLL1OptionalBlock(w, parser, (LL1OptionalBlock) op, tokenLabelType);
+		}
+		else if (op instanceof LL1AltBlock) {
+			DirectJavaChoiceEmitter.emitLL1AltBlock(w, parser, (LL1AltBlock) op, tokenLabelType);
+		}
+		else if (op instanceof LL1OptionalBlockSingleAlt) {
+			DirectJavaChoiceEmitter.emitLL1OptionalBlockSingleAlt(w, parser, (LL1OptionalBlockSingleAlt) op, tokenLabelType);
+		}
+		else if (op instanceof LL1StarBlockSingleAlt) {
+			DirectJavaChoiceEmitter.emitLL1StarBlockSingleAlt(w, parser, (LL1StarBlockSingleAlt) op, tokenLabelType);
+		}
+		else if (op instanceof LL1PlusBlockSingleAlt) {
+			DirectJavaChoiceEmitter.emitLL1PlusBlockSingleAlt(w, parser, (LL1PlusBlockSingleAlt) op, tokenLabelType);
+		}
+		else if (op instanceof OptionalBlock) {
+			DirectJavaChoiceEmitter.emitOptionalBlock(w, parser, (OptionalBlock) op, tokenLabelType);
+		}
+		else if (op instanceof AltBlock) {
+			DirectJavaChoiceEmitter.emitAltBlock(w, parser, (AltBlock) op, tokenLabelType);
+		}
+		else if (op instanceof StarBlock) {
+			DirectJavaChoiceEmitter.emitStarBlock(w, parser, (StarBlock) op, tokenLabelType);
+		}
+		else if (op instanceof PlusBlock) {
+			DirectJavaChoiceEmitter.emitPlusBlock(w, parser, (PlusBlock) op, tokenLabelType);
+		}
+		else if (op instanceof SemPred) {
+			DirectJavaActionEmitter.emitSemPred(w, (SemPred) op, ctxPrefix);
+		}
+		else if (op instanceof ArgAction) {
+			DirectJavaActionEmitter.emitChunks(w, ((ArgAction) op).chunks, ctxPrefix);
+		}
+		else if (op instanceof Action) {
+			DirectJavaActionEmitter.emitChunks(w, ((Action) op).chunks, ctxPrefix);
+		}
+		else if (op instanceof AddToLabelList) {
+			AddToLabelList a = (AddToLabelList) op;
+			DirectJavaActionEmitter.emitTypedContext(w, a.label.ctx, ctxPrefix).c('.').s(a.listName).s(".add(");
+			DirectJavaActionEmitter.emitLabelRef(w, a.label, ctxPrefix);
+			w.s(");");
+		}
+		else if (op instanceof CaptureNextToken) {
+			w.s(((CaptureNextToken) op).varName).s(" = _input.LT(1);");
+		}
+		else if (op instanceof CaptureNextTokenType) {
+			w.s(((CaptureNextTokenType) op).varName).s(" = _input.LA(1);");
+		}
+		else if (op instanceof ThrowNoViableAlt) {
+			w.s("throw new NoViableAltException(this);");
+		}
+		else if (op instanceof TestSetInline) {
+			DirectJavaActionEmitter.emitTestSetInline(w, (TestSetInline) op);
+		}
+		else if (op instanceof Sync) {
+			throw UnsupportedModelNode.INSTANCE;
+		}
+		else {
+			throw UnsupportedModelNode.INSTANCE;
+		}
+	}
+
+	private static void emitInvokeRule(DirectJavaWriter w, Parser parser, InvokeRule r, String ctxPrefix)
+			throws IOException {
+		w.s("setState(").i(r.stateNumber).w(parser.compactAltBlocks ? "); " : ");\n");
+		emitLabelAssignments(w, r.getLabels(), ctxPrefix);
+		w.s(r.name).c('(');
+		String precOpt = r.ast instanceof GrammarASTWithOptions ? ((GrammarASTWithOptions) r.ast).getOptionString("p") : null;
+		boolean hasArgs = r.argExprsChunks != null && !r.argExprsChunks.isEmpty();
+		if (precOpt != null) {
+			w.s(precOpt);
+			if (hasArgs) w.c(',');
+		}
+		if (hasArgs) DirectJavaActionEmitter.emitChunks(w, r.argExprsChunks, ctxPrefix);
+		w.s(");");
+	}
+
+	private static void emitMatchToken(DirectJavaWriter w, Parser parser, MatchToken m, String ctxPrefix)
+			throws IOException {
+		if (m.verifiedLL1) {
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			w.s("_consumeVerified(").i(m.stateNumber).s(", ").s(m.name).s(");");
+		}
+		else if (parser.fusedStateMatch) {
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			if (m.isEOF) w.s("_matchEOF(").i(m.stateNumber).s(");");
+			else w.s("_match(").i(m.stateNumber).s(", ").s(m.name).s(");");
+		}
+		else {
+			w.s("setState(").i(m.stateNumber).ln(");");
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			if (m.isEOF) w.s("_matchEOF();");
+			else w.s("_match(").s(m.name).s(");");
+		}
+	}
+
+	private static void emitMatchSet(DirectJavaWriter w, Parser parser, MatchSet m, boolean invert, String ctxPrefix)
+			throws IOException {
+		if (!invert && m.verifiedLL1) {
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			w.s("_consume(").i(m.stateNumber).s(");");
+		}
+		else if (!invert && m.compactSetT1 != null) {
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			w.s("_matchSet2(").i(m.stateNumber).s(", ").s(m.compactSetT1).s(", ").s(m.compactSetT2).s(");");
+		}
+		else if (!invert && m.compactSetBitset != null) {
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			w.s("_matchSetMask(").i(m.stateNumber).s(", ").i(m.compactSetBitset.shift).s(", ");
+			if (m.expr.compactBitmaskTests) w.s(m.compactSetBitset.getHexMask());
+			else {
+				List<String> ttypes = m.compactSetBitset.ttypes;
+				for (int i = 0, n = ttypes.size(); i < n; i++) {
+					if (i > 0) w.s(" | ");
+					w.s("(1L << ");
+					DirectJavaActionEmitter.emitOffsetShift(w, ttypes.get(i), m.compactSetBitset.shift);
+					w.c(')');
+				}
+			}
+			w.s(");");
+		}
+		else if (parser.fusedStateMatch && parser.compactControlFlow) {
+			w.s("{ Token _st = _lt1(").i(m.stateNumber).s("); _la = _st.getType(); ");
+			emitSetCall(w, m, invert, ctxPrefix);
+			w.s(" }");
+		}
+		else if (parser.fusedStateMatch) {
+			w.ln("{").s("\tToken _st = _lt1(").i(m.stateNumber).ln(");").ln("\t_la = _st.getType();").c('\t');
+			emitSetCall(w, m, invert, ctxPrefix);
+			w.nl().c('}');
+		}
+		else {
+			w.s("setState(").i(m.stateNumber).ln(");").ln("{").ln("\tToken _st = _input.LT(1);").ln("\t_la = _st.getType();").c('\t');
+			emitSetCall(w, m, invert, ctxPrefix);
+			w.nl().c('}');
+		}
+	}
+
+	private static void emitSetCall(DirectJavaWriter w, MatchSet m, boolean invert, String ctxPrefix) throws IOException {
+		emitLabelAssignments(w, m.labels, ctxPrefix);
+		w.s((!invert && m.setContainsEOF) ? "_matchSetEOF(_st, " : "_matchSet(_st, ");
+		if (invert) {
+			w.s("_la > 0 && !(");
+			DirectJavaActionEmitter.emitTestSetInline(w, m.expr);
+			w.c(')');
+		}
+		else {
+			DirectJavaActionEmitter.emitTestSetInline(w, m.expr);
+		}
+		w.s(");");
+	}
+
+	private static void emitWildcard(DirectJavaWriter w, Parser parser, Wildcard wd, String ctxPrefix) throws IOException {
+		if (parser.fusedStateMatch) {
+			emitLabelAssignments(w, wd.labels, ctxPrefix);
+			w.s("_matchWildcard(").i(wd.stateNumber).s(");");
+		}
+		else {
+			w.s("setState(").i(wd.stateNumber).ln(");");
+			emitLabelAssignments(w, wd.labels, ctxPrefix);
+			w.s("matchWildcard();");
+		}
+	}
+
+	private static void emitLabelAssignments(DirectJavaWriter w, Collection<Decl> labels, String ctxPrefix)
+			throws IOException {
+		if (labels == null || labels.isEmpty()) return;
+		for (Decl l : labels) {
+			DirectJavaActionEmitter.emitLabelRef(w, l, ctxPrefix);
+			w.s(" = ");
+		}
+	}
+}

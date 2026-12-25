@@ -25,6 +25,7 @@ public enum UnicodeData {
 	static final int SECTION_PROPERTIES = UnicodeBinaryReader.SECTION_PROPERTIES;
 	static final int SECTION_CASE_FOLD_RUNS = UnicodeBinaryReader.SECTION_CASE_FOLD_RUNS;
 	private static final int MAX_LOOKUP_CACHE_SIZE = 2048;
+	private static final int MAX_MISSING_CACHE_SIZE = 1024;
 
 	static final class BinaryIndex {
 		final byte[] section;
@@ -33,6 +34,7 @@ public enum UnicodeData {
 		final FrontCodedAsciiTable keyTable;
 		final AtomicReferenceArray<IntervalSet> cache;
 		final ConcurrentHashMap<String, IntervalSet> lookupCache;
+		volatile ConcurrentHashMap<String, Boolean> missingCache;
 
 		BinaryIndex(byte[] section) {
 			this.section = section;
@@ -61,6 +63,21 @@ public enum UnicodeData {
 			}
 			this.cache = new AtomicReferenceArray<IntervalSet>(uniqueSetCount);
 			this.lookupCache = new ConcurrentHashMap<String, IntervalSet>(64);
+		}
+
+		ConcurrentHashMap<String, Boolean> getOrCreateMissingCache() {
+			ConcurrentHashMap<String, Boolean> m = missingCache;
+			if (m != null) {
+				return m;
+			}
+			synchronized (this) {
+				m = missingCache;
+				if (m == null) {
+					m = new ConcurrentHashMap<String, Boolean>(16);
+					missingCache = m;
+				}
+				return m;
+			}
 		}
 	}
 
@@ -105,24 +122,44 @@ public enum UnicodeData {
 	 * @return read-only {@link IntervalSet} of matching code points, or {@code null}
 	 */
 	public static IntervalSet getPropertyCodePoints(String propertyCodeOrAlias) {
-		if (propertyCodeOrAlias == null || propertyCodeOrAlias.isEmpty()) {
+		if (propertyCodeOrAlias == null) {
 			return null;
 		}
 		IntervalSet fastHit = INDEX.lookupCache.get(propertyCodeOrAlias);
 		if (fastHit != null) {
 			return fastHit;
 		}
+		return getPropertyCodePointsSlow(propertyCodeOrAlias);
+	}
+
+	private static IntervalSet getPropertyCodePointsSlow(String propertyCodeOrAlias) {
+		if (propertyCodeOrAlias.isEmpty()) {
+			return null;
+		}
+		ConcurrentHashMap<String, Boolean> missing = INDEX.missingCache;
+		if (missing != null && missing.containsKey(propertyCodeOrAlias)) {
+			return null;
+		}
 		String normalized = normalizeAscii(propertyCodeOrAlias);
 		if (normalized == null) {
+			cacheMissing(propertyCodeOrAlias);
 			return null;
 		}
 		IntervalSet result = null;
 		if (!normalized.equals(propertyCodeOrAlias)) {
 			result = INDEX.lookupCache.get(normalized);
+			if (result == null && missing != null && missing.containsKey(normalized)) {
+				cacheMissing(propertyCodeOrAlias);
+				return null;
+			}
 		}
 		if (result == null) {
 			int setIndex = INDEX.keyTable.lookup(normalized);
 			if (setIndex < 0 || setIndex >= INDEX.setOffsets.length) {
+				cacheMissing(normalized);
+				if (!normalized.equals(propertyCodeOrAlias)) {
+					cacheMissing(propertyCodeOrAlias);
+				}
 				return null;
 			}
 			result = INDEX.cache.get(setIndex);
@@ -132,25 +169,42 @@ public enum UnicodeData {
 					? decoded
 					: INDEX.cache.get(setIndex);
 			}
+			cachePositive(normalized, result);
 		}
-		if (result != null && INDEX.lookupCache.size() < MAX_LOOKUP_CACHE_SIZE) {
-			INDEX.lookupCache.putIfAbsent(propertyCodeOrAlias, result);
+		if (!normalized.equals(propertyCodeOrAlias)) {
+			cachePositive(propertyCodeOrAlias, result);
 		}
 		return result;
 	}
 
+	private static void cachePositive(String key, IntervalSet value) {
+		if (INDEX.lookupCache.size() < MAX_LOOKUP_CACHE_SIZE) {
+			INDEX.lookupCache.putIfAbsent(key, value);
+		}
+	}
+
+	private static void cacheMissing(String key) {
+		ConcurrentHashMap<String, Boolean> missing = INDEX.getOrCreateMissingCache();
+		if (missing.size() < MAX_MISSING_CACHE_SIZE) {
+			missing.putIfAbsent(key, Boolean.TRUE);
+		}
+	}
+
 	private static IntervalSet decodeSet(byte[] raw, int offset, int length) {
 		int limit = offset + length;
-		int[] cursor = new int[] { offset };
-		int count = UnicodeBinaryReader.readVarint(raw, cursor, limit);
+		int pos = offset;
+		int count = UnicodeBinaryReader.readVarintInline(raw, pos, limit);
+		pos += UnicodeBinaryReader.varintSize(count);
 		if (count == 0) {
 			return IntervalSet.EMPTY_SET;
 		}
 		IntervalSet set = new IntervalSet();
 		int prevEnd = 0;
 		for (int i = 0; i < count; i++) {
-			int deltaStart = UnicodeBinaryReader.readVarint(raw, cursor, limit);
-			int span = UnicodeBinaryReader.readVarint(raw, cursor, limit);
+			int deltaStart = UnicodeBinaryReader.readVarintInline(raw, pos, limit);
+			pos += UnicodeBinaryReader.varintSize(deltaStart);
+			int span = UnicodeBinaryReader.readVarintInline(raw, pos, limit);
+			pos += UnicodeBinaryReader.varintSize(span);
 			int start = i == 0 ? deltaStart : (prevEnd + deltaStart);
 			int end = start + span;
 			set.add(start, end);

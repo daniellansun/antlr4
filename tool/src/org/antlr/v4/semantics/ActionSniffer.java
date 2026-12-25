@@ -41,7 +41,11 @@ public class ActionSniffer extends BlankActionSplitterListener {
 
 	public void examineAction() {
 		//System.out.println("examine "+actionToken);
-		ANTLRStringStream in = new ANTLRStringStream(actionToken.getText());
+		String text = actionToken.getText();
+		if (text == null || text.indexOf('$') < 0) {
+			return;
+		}
+		ANTLRStringStream in = new ANTLRStringStream(text);
 		in.setLine(actionToken.getLine());
 		in.setCharPositionInLine(actionToken.getCharPositionInLine());
 		ActionSplitter splitter = new ActionSplitter(in, this);
@@ -50,7 +54,11 @@ public class ActionSniffer extends BlankActionSplitterListener {
 	}
 
 	public void processNested(Token actionToken) {
-		ANTLRStringStream in = new ANTLRStringStream(actionToken.getText());
+		String text = actionToken.getText();
+		if (text == null || text.indexOf('$') < 0) {
+			return;
+		}
+		ANTLRStringStream in = new ANTLRStringStream(text);
 		in.setLine(actionToken.getLine());
 		in.setCharPositionInLine(actionToken.getCharPositionInLine());
 		ActionSplitter splitter = new ActionSplitter(in, this);

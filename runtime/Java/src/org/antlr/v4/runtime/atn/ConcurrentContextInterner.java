@@ -90,15 +90,15 @@ final class ConcurrentContextInterner {
 			return new ConcurrentContextInterner(4, 16);
 		}
 		if (stateCount <= 0 || stateCount >= 2048) {
-			return new ConcurrentContextInterner(7, 32); // 128 lazy shards
+			return new ConcurrentContextInterner(7, 64);  // 128 lazy shards
 		}
 		if (stateCount >= 512) {
-			return new ConcurrentContextInterner(5, 32); // 32 lazy shards
+			return new ConcurrentContextInterner(5, 128); // 32 lazy shards
 		}
 		if (stateCount >= 128) {
-			return new ConcurrentContextInterner(4, 32); // 16 lazy shards
+			return new ConcurrentContextInterner(4, 32);  // 16 lazy shards
 		}
-		return new ConcurrentContextInterner(2, 16);     // 4 lazy shards
+		return new ConcurrentContextInterner(2, 16);      // 4 lazy shards
 	}
 
 	/**

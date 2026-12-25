@@ -12,6 +12,9 @@ import org.antlr.runtime.ParserRuleReturnScope;
 import org.antlr.runtime.RecognitionException;
 import org.antlr.runtime.Token;
 import org.antlr.v4.Tool;
+import org.antlr.v4.codegen.CodeGenerator;
+import org.antlr.v4.codegen.Target;
+import org.antlr.v4.codegen.target.JavaTarget;
 import org.antlr.v4.misc.OrderedHashMap;
 import org.antlr.v4.parse.ANTLRLexer;
 import org.antlr.v4.parse.ANTLRParser;
@@ -19,8 +22,7 @@ import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.parse.ScopeParser;
 import org.antlr.v4.parse.ToolANTLRParser;
 import org.antlr.v4.runtime.misc.Tuple2;
-import org.antlr.v4.semantics.BasicSemanticChecks;
-import org.antlr.v4.semantics.RuleCollector;
+import org.antlr.v4.semantics.SemanticPipeline;
 import org.antlr.v4.tool.AttributeDict;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
@@ -35,6 +37,7 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTWithOptions;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.antlr.v4.tool.ast.RuleAST;
+import org.stringtemplate.v4.STGroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -101,6 +104,15 @@ public class LeftRecursiveRuleTransformer {
 		}
 	}
 
+	private boolean canDeferJavaTemplates(String language) {
+		if ((language != null && !CodeGenerator.DEFAULT_LANGUAGE.equals(language))
+				|| STGroup.trackCreationEvents || STGroup.verbose) {
+			return false;
+		}
+		Target target = new CodeGenerator(tool, null, CodeGenerator.DEFAULT_LANGUAGE).getTarget();
+		return target != null && target.getClass() == JavaTarget.class;
+	}
+
 	/** Return true if successful */
 	public boolean translateLeftRecursiveRule(GrammarRootAST ast,
 											  LeftRecursiveRule r,
@@ -110,7 +122,7 @@ public class LeftRecursiveRuleTransformer {
 		GrammarAST prevRuleAST = r.ast;
 		String ruleName = prevRuleAST.getChild(0).getText();
 		LeftRecursiveRuleAnalyzer leftRecursiveRuleWalker =
-			new LeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName, language);
+			new LeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName, language, canDeferJavaTemplates(language));
 		boolean isLeftRec;
 		try {
 //			System.out.println("TESTING ---------------\n"+
@@ -151,13 +163,7 @@ public class LeftRecursiveRuleTransformer {
 		transform.expandParameterizedLoops(r.ast);
 
 		// Rerun semantic checks on the new rule
-		RuleCollector ruleCollector = new RuleCollector(g);
-		ruleCollector.visit(t, "rule");
-		BasicSemanticChecks basics = new BasicSemanticChecks(g, ruleCollector);
-		// disable the assoc element option checks because they are already
-		// handled for the pre-transformed rule.
-		basics.checkAssocElementOption = false;
-		basics.visit(t, "rule");
+		org.antlr.v4.semantics.SemanticPipeline.checkTransformedRule(g, t);
 
 		// track recursive alt info for codegen
 		r.recPrimaryAlts = new ArrayList<LeftRecursiveRuleAltInfo>();

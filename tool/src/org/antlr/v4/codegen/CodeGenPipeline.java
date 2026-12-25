@@ -47,6 +47,10 @@ public class CodeGenPipeline {
 		// after the first error is reported
 		int errorCount = g.tool.errMgr.getNumErrors();
 
+		if (DirectJavaCodeEmitter.tryProcess(this, gen, errorCount)) {
+			return;
+		}
+
 		if ( g.isLexer() ) {
 			if (target.needsHeader()) {
 				ST lexer = gen.generateLexer(true); // Header file if needed.

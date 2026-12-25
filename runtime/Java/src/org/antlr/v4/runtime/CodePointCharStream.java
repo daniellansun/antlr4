@@ -645,6 +645,9 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 			if (len == 2 && byteArray[startIdx] == '\r' && byteArray[startIdx + 1] == '\n') {
 				return CRLF;
 			}
+			if (COMPACT_STRINGS_JVM) {
+				return new String(byteArray, startIdx, len, StandardCharsets.ISO_8859_1);
+			}
 			// Direct Latin-1 widening avoids JDK 8 ISO_8859_1$Decoder allocation
 			// in String(byte[], int, int, Charset).
 			char[] chars = new char[len];

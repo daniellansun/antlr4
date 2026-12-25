@@ -68,7 +68,22 @@ final class TokenListSupport {
 
 	static long[] promoteCompactPageToWide(long[] pageA, int filledCount) {
 		long[] pageB = new long[TokenList.PACKED_SIZE];
-		for (int i = 0; i < filledCount; i++) {
+		expandCompactRangeToWide(pageA, pageB, 0, filledCount);
+		return pageB;
+	}
+
+	/**
+	 * Expands {@code count} compact 1-long records in {@code pageA[from .. from + count)}
+	 * in-place into wide 2-long records across {@code (pageA, pageB)}, allowing
+	 * flat batch scanning to continue cleanly across already-wide pages.
+	 *
+	 * @param pageA backing low/compact page array
+	 * @param pageB backing wide-coordinate page array
+	 * @param from inclusive starting slot offset
+	 * @param count number of compact records to expand
+	 */
+	static void expandCompactRangeToWide(long[] pageA, long[] pageB, int from, int count) {
+		for (int i = from, end = from + count; i < end; i++) {
 			long c = pageA[i];
 			int st = (int) (c >>> TokenList.COMPACT_START_SHIFT);
 			int ln = (int) ((c >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
@@ -79,7 +94,70 @@ final class TokenListSupport {
 			pageA[i] = (((long) st) << 32) | (((long) tp1) << 16) | (ch & 0xFFFFL);
 			pageB[i] = (((long) (st + ln - 1)) << 32) | (((long) li) << 12) | (cp & 0xFFFL);
 		}
-		return pageB;
+	}
+
+	/**
+	 * Stores a single isolated compact-overflowing token (e.g. a {@code >= 256}-char
+	 * block/Javadoc comment) directly in {@code chunks[curChunkIndex][curOffset]}
+	 * while advancing {@code packedSize} with a shadowed {@code 0L} placeholder
+	 * on the active compact identity page, avoiding whole-page wide promotion
+	 * ({@code long[256]}) and keeping flat batch scanning active on the next slot.
+	 */
+	static boolean tryAppendCompactOverflowToken(TokenList list,
+												 Tuple2<? extends TokenSource, CharStream> sourcePair,
+												 long typeAndChannel,
+												 long startAndStop,
+												 long lineAndCharPos)
+	{
+		int start = (int) (startAndStop >>> 32);
+		int line = (int) (lineAndCharPos >>> 32);
+		if (!list.packedMode || list.packedSource != sourcePair
+				|| !list.curChunkIdentityPacked || list.curPackedB != null
+				|| list.curOffset >= TokenList.CHUNK_SIZE
+				|| start < 0 || start >= (1 << 19) || line < 0 || line >= (1 << 14)) {
+			return false;
+		}
+		int pIdx = list.packedSize;
+		int page = pIdx >>> TokenList.PACKED_SHIFT;
+		int pOff = pIdx & TokenList.PACKED_MASK;
+		long[][] metaA = list.packedMetaA;
+		if (metaA == null || page >= metaA.length || metaA[page] != list.curPackedA || list.curPackedA == null) {
+			return false;
+		}
+		int off = list.curOffset;
+		CommonToken ct = new CommonToken(sourcePair,
+			(int) (typeAndChannel >>> 32), (int) typeAndChannel,
+			start, (int) startAndStop, line, (int) lineAndCharPos);
+		ct.index = list.size;
+		Token[] tc = list.ensureTokenChunk(list.curChunkIndex);
+		tc[off] = ct;
+		list.curPackedA[pOff] = 0L;
+		list.packedSize = pIdx + 1;
+		list.curOffset = off + 1;
+		list.size++;
+		list.bumpModCount();
+		return true;
+	}
+
+	/**
+	 * Pre-sizes packed chunk/page directories once at the start of
+	 * {@link BufferedTokenStream#fill()} to eliminate repeated directory doubling
+	 * and {@link Arrays#fill} passes on medium and large files.
+	 */
+	static void ensurePackedDirCapacity(TokenList list, int minDirs) {
+		if (minDirs <= TokenList.INITIAL_CHUNK_DIR) {
+			return;
+		}
+		int dirLen = nextDirLen(TokenList.INITIAL_CHUNK_DIR, minDirs - 1);
+		if (list.chunkPackedBase == null) {
+			int[] base = new int[dirLen];
+			Arrays.fill(base, TokenList.NO_PACKED_CHUNK);
+			list.chunkPackedBase = base;
+		}
+		if (list.packedMetaA == null) {
+			list.packedMetaA = new long[dirLen][];
+			list.packedMetaB = new long[dirLen][];
+		}
 	}
 
 	static int nextDirLen(int curLen, int needIdx) {

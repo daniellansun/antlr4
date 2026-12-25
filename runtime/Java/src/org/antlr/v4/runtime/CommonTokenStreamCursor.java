@@ -221,9 +221,27 @@ final class CommonTokenStreamCursor {
 				Lexer lex = cts.fastPackedLexer;
 				if (lex != null && lex.isDirectPackedRuntimeReady()) {
 					CharStream rawInput = lex._input;
+					if (ch == Token.DEFAULT_CHANNEL
+							&& rawInput != null
+							&& rawInput.getClass() == CodePointCharStream.CodePointStringCharStream.class) {
+						org.antlr.v4.runtime.dfa.DFAState ds0 = lex._interp.atn.modeToDFA[lex._mode].s0.get();
+						if (ds0 != null) {
+							CommonToken ct = CodePointFrontierScanner.scanAsciiToken(
+								lex, (CodePointCharStream.CodePointStringCharStream) rawInput,
+								ds0, cts.discardOffChannelTokens ? Token.DEFAULT_CHANNEL : -1, true);
+							if (ct != null) {
+								ct.index = sz;
+								list.appendFast(ct);
+								cts.p = sz;
+								cts.cachedLTMinus1 = current;
+								cts.cachedLT1 = ct;
+								return;
+							}
+						}
+					}
 					if (rawInput instanceof CodePointCharStream) {
-						CodePointCharStream input = (CodePointCharStream) rawInput;
 						boolean discardOff = cts.discardOffChannelTokens;
+						CodePointCharStream input = (CodePointCharStream) rawInput;
 						int res = CodePointLexerRunner.matchAndPrepare(lex, input, discardOff ? ch : -1);
 						if (res == CodePointLexerRunner.NEEDS_EMIT) {
 							int type = lex._type;

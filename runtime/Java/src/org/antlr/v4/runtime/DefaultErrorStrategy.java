@@ -9,11 +9,9 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNStaticSummary;
-import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
-import org.antlr.v4.runtime.misc.Tuple;
 
 import java.util.Arrays;
 
@@ -206,25 +204,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 */
 	@Override
 	public void recover(Parser recognizer, RecognitionException e) {
-		TokenStream input = recognizer.getInputStream();
-		int state = recognizer.getState();
-		if ( lastErrorIndex == input.index() &&
-			lastErrorStates != null &&
-			lastErrorStates.contains(state) ) {
-			// uh oh, another error at same token index and previously-visited
-			// state in ATN; must be a case where LT(1) is in the recovery
-			// token set so nothing got consumed. Consume a single token
-			// at least to prevent an infinite loop; this is a failsafe.
-			recognizer.consume();
-		}
-		lastErrorIndex = input.index();
-		if ( lastErrorStates==null ) lastErrorStates = new IntervalSet();
-		lastErrorStates.add(state);
-		if (isBaseStrategy && consumeUntilRecoveryBits(recognizer, input, recognizer.getInterpreter().atn, recognizer._ctx, ATNState.INVALID_STATE_NUMBER)) {
-			return;
-		}
-		IntervalSet followSet = getErrorRecoverySet(recognizer);
-		consumeUntil(recognizer, followSet);
+		DefaultErrorStrategySupport.recover(this, recognizer, isBaseStrategy);
 	}
 
 	/**
@@ -745,48 +725,11 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 */
 	@NotNull
 	protected Token getMissingSymbol(@NotNull Parser recognizer) {
-		Token currentSymbol = recognizer.getCurrentToken();
-		IntervalSet expecting = getExpectedTokens(recognizer);
-		int expectedTokenType = Token.INVALID_TYPE;
-		if ( !expecting.isNil() ) {
-			expectedTokenType = expecting.getMinElement(); // get any element
-		}
-		String tokenText;
-		if ( expectedTokenType== Token.EOF ) tokenText = "<missing EOF>";
-		else tokenText = "<missing "+recognizer.getVocabulary().getDisplayName(expectedTokenType)+">";
-		Token current = currentSymbol;
-		Token lookback = recognizer.getInputStream().LT(-1);
-		if ( current.getType() == Token.EOF && lookback!=null ) {
-			current = lookback;
-		}
-
-		return constructToken(recognizer.getInputStream().getTokenSource(), expectedTokenType, tokenText, current);
+		return DefaultErrorStrategySupport.getMissingSymbol(this, recognizer);
 	}
 
 	protected Token constructToken(TokenSource tokenSource, int expectedTokenType, String tokenText, Token current) {
-		TokenFactory factory = tokenSource != null ? tokenSource.getTokenFactory() : CommonTokenFactory.DEFAULT;
-		CharStream inputStream = null;
-		int line = 0;
-		int charPositionInLine = -1;
-		if (current != null) {
-			TokenSource currentSource = current.getTokenSource();
-			if (currentSource != null) {
-				inputStream = currentSource.getInputStream();
-			}
-			else if (tokenSource != null) {
-				inputStream = tokenSource.getInputStream();
-			}
-			line = current.getLine();
-			charPositionInLine = current.getCharPositionInLine();
-		}
-		else if (tokenSource != null) {
-			inputStream = tokenSource.getInputStream();
-		}
-		return
-			factory.create(Tuple.create(tokenSource, inputStream), expectedTokenType, tokenText,
-							Token.DEFAULT_CHANNEL,
-							-1, -1,
-							line, charPositionInLine);
+		return DefaultErrorStrategySupport.constructToken(tokenSource, expectedTokenType, tokenText, current);
 	}
 
 	@NotNull
@@ -944,31 +887,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 
 	@NotNull
 	protected IntervalSet getErrorRecoverySet(@NotNull Parser recognizer) {
-		ATN atn = recognizer.getInterpreter().atn;
-		RuleContext ctx = recognizer._ctx;
-		IntervalSet recoverSet = new IntervalSet();
-		int numStates = atn.states.size();
-		while (ctx != null) {
-			int stopToken = findRecoveryStopToken(recognizer, ctx);
-			if (stopToken != Token.INVALID_TYPE) {
-				recoverSet.add(stopToken);
-				break;
-			}
-			if (ctx.invokingState < 0 || ctx.invokingState >= numStates) {
-				break;
-			}
-			ATNState invokingState = atn.states.get(ctx.invokingState);
-			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
-				break;
-			}
-			RuleTransition rt = (RuleTransition) invokingState.transition(0);
-			if (rt.followState != null) {
-				recoverSet.addAll(atn.nextTokens(rt.followState));
-			}
-			ctx = ctx.parent;
-		}
-		recoverSet.remove(Token.EPSILON);
-		return recoverSet;
+		return DefaultErrorStrategySupport.getErrorRecoverySet(this, recognizer);
 	}
 
 	long[] obtainRecoveryBits(int numWords) {

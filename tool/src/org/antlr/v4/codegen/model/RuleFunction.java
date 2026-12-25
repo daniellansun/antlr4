@@ -369,18 +369,37 @@ public class RuleFunction extends OutputModelObject {
 	/** Given list of X and r refs in alt, compute how many of each there are */
 	protected Tuple2<FrequencySet<String>, FrequencySet<String>> getElementFrequenciesForAlt(AltAST ast) {
 		try {
-			ElementFrequenciesVisitor visitor = new ElementFrequenciesVisitor(rule.g, new CommonTreeNodeStream(new GrammarASTAdaptor(), ast));
-			visitor.outerAlternative();
-			if (visitor.getFrequencyStackSize() != 1) {
-				factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR);
+			Tuple2<FrequencySet<String>, FrequencySet<String>> direct =
+				DirectElementFrequencies.computeForAlt(rule.g, ast);
+			if (direct != null) {
+				return direct;
+			}
+			factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR);
+			return Tuple.create(new FrequencySet<String>(), new FrequencySet<String>());
+		}
+		catch (org.antlr.v4.parse.DirectGrammarAstWalker.UnsupportedAstShape fallback) {
+			return LegacyElementFrequenciesFallback.compute(factory, rule.g, ast);
+		}
+	}
+
+	private static final class LegacyElementFrequenciesFallback {
+		static Tuple2<FrequencySet<String>, FrequencySet<String>> compute(
+				OutputModelFactory factory, Grammar g, AltAST ast)
+		{
+			try {
+				ElementFrequenciesVisitor visitor = new ElementFrequenciesVisitor(
+					g, new CommonTreeNodeStream(new GrammarASTAdaptor(), ast));
+				visitor.outerAlternative();
+				if (visitor.getFrequencyStackSize() != 1) {
+					factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR);
+					return Tuple.create(new FrequencySet<String>(), new FrequencySet<String>());
+				}
+				return Tuple.create(visitor.getMinFrequencies(), visitor.peekFrequencies());
+			}
+			catch (RecognitionException ex) {
+				factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, ex);
 				return Tuple.create(new FrequencySet<String>(), new FrequencySet<String>());
 			}
-
-			return Tuple.create(visitor.getMinFrequencies(), visitor.peekFrequencies());
-		}
-		catch (RecognitionException ex) {
-			factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, ex);
-			return Tuple.create(new FrequencySet<String>(), new FrequencySet<String>());
 		}
 	}
 

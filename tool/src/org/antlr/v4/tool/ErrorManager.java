@@ -37,7 +37,7 @@ public class ErrorManager {
 
     volatile String formatName;
 
-    private volatile URL pendingFormatUrl;
+    private volatile boolean pendingDefaultAntlrFormat;
 
     ErrorBuffer initSTListener = new ErrorBuffer();
 
@@ -125,8 +125,15 @@ public class ErrorManager {
         }
         synchronized (this) {
             f = format;
-            if (f == null && pendingFormatUrl != null) {
-                loadFormatGroup(pendingFormatUrl);
+            if (f == null && pendingDefaultAntlrFormat) {
+                pendingDefaultAntlrFormat = false;
+                String fileName = FORMATS_DIR + "antlr" + STGroup.GROUP_FILE_EXTENSION;
+                URL url = resolveFormatResource(fileName);
+                if (url == null) {
+                    rawError("ANTLR installation corrupted; cannot find ANTLR messages format file " + fileName);
+                    panic();
+                }
+                loadFormatGroup(url);
                 f = format;
             }
             return f;
@@ -244,39 +251,40 @@ public class ErrorManager {
      */
     public void setFormat(String formatName) {
         synchronized (this) {
-            if (formatName != null && formatName.equals(this.formatName) && (format != null || pendingFormatUrl != null)) {
+            if (formatName != null && formatName.equals(this.formatName) && (format != null || pendingDefaultAntlrFormat)) {
                 return;
             }
             this.formatName = formatName;
             this.format = null;
-            this.pendingFormatUrl = null;
-            String fileName = FORMATS_DIR +formatName+STGroup.GROUP_FILE_EXTENSION;
-            ClassLoader cl = Thread.currentThread().getContextClassLoader();
-            URL url = cl.getResource(fileName);
-            if ( url==null ) {
-                cl = ErrorManager.class.getClassLoader();
-                url = cl.getResource(fileName);
-            }
-            if ( url==null && formatName.equals("antlr") ) {
-                rawError("ANTLR installation corrupted; cannot find ANTLR messages format file "+fileName);
-                panic();
-            }
-            else if ( url==null ) {
-                rawError("no such message format file "+fileName+" retrying with default ANTLR format");
-                setFormat("antlr"); // recurse on this rule, trying the default message format
+            this.pendingDefaultAntlrFormat = false;
+            if ("antlr".equals(formatName)) {
+                // Defer locating and parsing the built-in default antlr.stg until a diagnostic is actually formatted.
+                this.pendingDefaultAntlrFormat = true;
                 return;
             }
-            if ("antlr".equals(formatName)) {
-                // Defer parsing the built-in default antlr.stg until a diagnostic is actually formatted.
-                this.pendingFormatUrl = url;
+            String fileName = FORMATS_DIR + formatName + STGroup.GROUP_FILE_EXTENSION;
+            URL url = resolveFormatResource(fileName);
+            if ( url==null ) {
+                rawError("no such message format file "+fileName+" retrying with default ANTLR format");
+                setFormat("antlr"); // recurse on this rule, trying the default message format
                 return;
             }
             loadFormatGroup(url);
         }
     }
 
+    private static URL resolveFormatResource(String fileName) {
+        ClassLoader cl = Thread.currentThread().getContextClassLoader();
+        URL url = cl != null ? cl.getResource(fileName) : null;
+        if (url == null) {
+            cl = ErrorManager.class.getClassLoader();
+            url = cl != null ? cl.getResource(fileName) : null;
+        }
+        return url;
+    }
+
     private void loadFormatGroup(URL url) {
-        this.pendingFormatUrl = null;
+        this.pendingDefaultAntlrFormat = false;
         format = new STGroupFile(url, "UTF-8", '<', '>');
         format.load();
 

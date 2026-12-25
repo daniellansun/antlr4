@@ -6,15 +6,10 @@
 
 package org.antlr.v4.semantics;
 
-import org.antlr.v4.analysis.LeftRecursiveRuleAnalyzer;
 import org.antlr.v4.misc.OrderedHashMap;
-import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.GrammarTreeVisitor;
-import org.antlr.v4.parse.ScopeParser;
-import org.antlr.v4.tool.AttributeDict;
 import org.antlr.v4.tool.ErrorManager;
 import org.antlr.v4.tool.Grammar;
-import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.AltAST;
@@ -36,13 +31,12 @@ public class RuleCollector extends GrammarTreeVisitor {
 	public MultiMap<String,GrammarAST> ruleToAltLabels = new MultiMap<String, GrammarAST>();
 	public Map<String,String> altLabelToRuleName = new HashMap<String, String>();
 
-	private final boolean grammarCaseInsensitive;
+	private final RuleCollectorData delegate;
 
 	public RuleCollector(Grammar g) {
 		this.g = g;
 		this.errMgr = g.tool.errMgr;
-		String initial = g.getOptionString(Grammar.CASE_INSENSITIVE_OPTION_NAME);
-		this.grammarCaseInsensitive = "true".equals(initial);
+		this.delegate = new RuleCollectorData(g, rules, ruleToAltLabels, altLabelToRuleName);
 	}
 
 	@Override
@@ -58,85 +52,21 @@ public class RuleCollector extends GrammarTreeVisitor {
 							 List<GrammarAST> actions,
 							 GrammarAST block)
 	{
-		int numAlts = block.getChildCount();
-		Rule r;
-		if ( LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(rule, ID.getText()) ) {
-			r = new LeftRecursiveRule(g, ID.getText(), rule);
-		}
-		else {
-			r = new Rule(g, ID.getText(), rule, numAlts);
-		}
-		rules.put(r.name, r);
-
-		if ( arg!=null ) {
-			r.args = ScopeParser.parseTypedArgList(arg, arg.getText(), g);
-			r.args.type = AttributeDict.DictType.ARG;
-			r.args.ast = arg;
-			arg.resolver = r.alt[currentOuterAltNumber];
-		}
-
-		if ( returns!=null ) {
-			r.retvals = ScopeParser.parseTypedArgList(returns, returns.getText(), g);
-			r.retvals.type = AttributeDict.DictType.RET;
-			r.retvals.ast = returns;
-		}
-
-		if ( locals!=null ) {
-			r.locals = ScopeParser.parseTypedArgList(locals, locals.getText(), g);
-			r.locals.type = AttributeDict.DictType.LOCAL;
-			r.locals.ast = locals;
-		}
-
-		for (GrammarAST a : actions) {
-			// a = ^(AT ID ACTION)
-			ActionAST action = (ActionAST) a.getChild(1);
-			r.namedActions.put(a.getChild(0).getText(), action);
-			action.resolver = r;
-		}
+		delegate.currentOuterAltNumber = currentOuterAltNumber;
+		delegate.discoverRule(rule, ID, modifiers, arg, returns, thrws, options, locals, actions, block);
 	}
 
 	@Override
 	public void discoverOuterAlt(AltAST alt) {
-		if ( alt.altLabel!=null ) {
-			ruleToAltLabels.map(currentRuleName, alt.altLabel);
-			String altLabel = alt.altLabel.getText();
-			altLabelToRuleName.put(Utils.capitalize(altLabel), currentRuleName);
-			altLabelToRuleName.put(Utils.decapitalize(altLabel), currentRuleName);
-		}
+		delegate.currentRuleName = currentRuleName;
+		delegate.discoverOuterAlt(alt);
 	}
 
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
 								  GrammarAST options, GrammarAST block)
 	{
-		boolean currentCaseInsensitive = grammarCaseInsensitive;
-		if (options != null && options.getChildren() != null) {
-			for (Object child : options.getChildren()) {
-				GrammarAST childAST = (GrammarAST) child;
-				Boolean caseInsensitive = parseCaseInsensitiveOption(
-					(GrammarAST) childAST.getChild(0), (GrammarAST) childAST.getChild(1));
-				if (caseInsensitive != null) {
-					currentCaseInsensitive = caseInsensitive.booleanValue();
-				}
-			}
-		}
-
-		int numAlts = block.getChildCount();
-		Rule r = new Rule(g, ID.getText(), rule, numAlts, currentModeName, currentCaseInsensitive);
-		if ( !modifiers.isEmpty() ) r.modifiers = modifiers;
-		rules.put(r.name, r);
-	}
-
-	private static Boolean parseCaseInsensitiveOption(GrammarAST optionID, GrammarAST valueAST) {
-		if (optionID == null || valueAST == null) {
-			return null;
-		}
-		if (Grammar.CASE_INSENSITIVE_OPTION_NAME.equals(optionID.getText())) {
-			String valueText = valueAST.getText();
-			if ("true".equals(valueText) || "false".equals(valueText)) {
-				return Boolean.valueOf(valueText);
-			}
-		}
-		return null;
+		delegate.currentModeName = currentModeName;
+		delegate.discoverLexerRule(rule, ID, modifiers, options, block);
 	}
 }

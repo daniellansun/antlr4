@@ -178,21 +178,27 @@ public class ParserRuleContext extends RuleContext {
 	 */
 	void addRawTokenChild(Token t) {
 		if (t != null && t.getClass() == CommonToken.class) {
-			List<ParseTree> c = children;
-			if (c == null) {
-				children = new SmallChildList(this, t);
-				return;
-			}
-			if (c instanceof SmallChildList) {
-				SmallChildList scl = (SmallChildList) c;
-				if (scl.owner == null) {
-					scl.owner = this;
-				}
-				scl.addFast(t);
-				return;
-			}
+			addCommonTokenChild(t);
+			return;
 		}
 		addRawTokenChildSlow(t, children);
+	}
+
+	private void addCommonTokenChild(Token t) {
+		List<ParseTree> c = children;
+		if (c == null) {
+			children = new SmallChildList(this, t);
+			return;
+		}
+		addCommonTokenChildNonEmpty(t, c);
+	}
+
+	private void addCommonTokenChildNonEmpty(Token t, List<ParseTree> c) {
+		if (c instanceof SmallChildList) {
+			((SmallChildList) c).addRawTokenFast(this, t);
+			return;
+		}
+		addRawTokenChildSlow(t, c);
 	}
 
 	private void addRawTokenChildSlow(Token t, List<ParseTree> c) {

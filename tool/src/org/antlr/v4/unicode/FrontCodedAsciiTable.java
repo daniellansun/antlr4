@@ -27,6 +27,7 @@ final class FrontCodedAsciiTable {
 	private final int maxKeyLen;
 	private final int[] blockOffsets;
 	private final int endOffset;
+	private final int totalEndOffset;
 
 	FrontCodedAsciiTable(byte[] data, int offset) {
 		this(data, offset, data.length);
@@ -52,7 +53,20 @@ final class FrontCodedAsciiTable {
 
 		int blockCount = keyCount == 0 ? 0 : ((keyCount - 1) / blockRatio) + 1;
 		int[] offsets = new int[blockCount];
-		byte[] prevBuf = keyCount > 0 ? new byte[maxKeyLen] : null;
+		if (keyCount == 0) {
+			if (endOffset != limit) {
+				throw new IllegalStateException("Trailing bytes in empty front-coded table");
+			}
+			this.blockOffsets = offsets;
+			this.totalEndOffset = endOffset;
+			return;
+		}
+		if (endOffset < limit) {
+			this.totalEndOffset = readPreindexedBlockOffsets(data, payloadStart, endOffset, limit, maxKeyLen, offsets);
+			this.blockOffsets = offsets;
+			return;
+		}
+		byte[] prevBuf = new byte[maxKeyLen];
 		int pos = payloadStart;
 		int prevLen = 0;
 		for (int i = 0; i < keyCount; i++) {
@@ -95,10 +109,46 @@ final class FrontCodedAsciiTable {
 			throw new IllegalStateException("Corrupt front-coded ASCII table: expected end " + endOffset + ", got " + pos);
 		}
 		this.blockOffsets = offsets;
+		this.totalEndOffset = endOffset;
+	}
+
+	private static int readPreindexedBlockOffsets(byte[] data,
+												  int payloadStart,
+												  int payloadEnd,
+												  int limit,
+												  int maxKeyLen,
+												  int[] offsets)
+	{
+		int pos = payloadEnd;
+		int relOff = 0;
+		for (int b = 0; b < offsets.length; b++) {
+			int delta = UnicodeBinaryReader.readVarintInline(data, pos, limit);
+			pos += UnicodeBinaryReader.varintSize(delta);
+			if (b == 0) {
+				if (delta != 0) {
+					throw new IllegalStateException("First front-coded block offset must be 0, got " + delta);
+				}
+			}
+			else if (delta <= 0) {
+				throw new IllegalStateException("Non-increasing front-coded block offset at block " + b);
+			}
+			relOff += delta;
+			int absOff = payloadStart + relOff;
+			if (absOff < payloadStart || absOff >= payloadEnd) {
+				throw new IllegalStateException("Out-of-bounds front-coded block offset at block " + b + ": " + absOff);
+			}
+			int anchorLen = UnicodeBinaryReader.readVarintInline(data, absOff, payloadEnd);
+			int keyPos = absOff + UnicodeBinaryReader.varintSize(anchorLen);
+			if (anchorLen > maxKeyLen || anchorLen > payloadEnd - keyPos) {
+				throw new IllegalStateException("Invalid anchor length " + anchorLen + " at block " + b);
+			}
+			offsets[b] = absOff;
+		}
+		return pos;
 	}
 
 	int getEndOffset() {
-		return endOffset;
+		return totalEndOffset;
 	}
 
 	int size() {

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -112,6 +113,49 @@ class GrammarDependencies {
         }
     }
 
+    private static final class DigestCacheEntry {
+        final long lastModified;
+        final long length;
+        final String sha256;
+
+        DigestCacheEntry(long lastModified, long length, String sha256) {
+            this.lastModified = lastModified;
+            this.length = length;
+            this.sha256 = sha256;
+        }
+    }
+
+    /** Per-execution SHA-256 cache (strictly instance-scoped; never shared across Mojo runs). */
+    private final Map<String, DigestCacheEntry> sha256Cache = new HashMap<String, DigestCacheEntry>();
+
+    /**
+     * Evicts any cached SHA-256 digest for {@code file}. Must be invoked when
+     * a generated artifact (such as a {@code .tokens} file) is written or
+     * deleted during the current Maven execution so dependent grammars always
+     * observe fresh content.
+     *
+     * @param file modified or newly generated file to evict from the digest cache
+     * @since 4.13.2.25
+     */
+    public void invalidateDigestCache(File file) {
+        if (file != null) {
+            sha256Cache.remove(normalizedDirPath(file));
+        }
+    }
+
+    private String sha256HexCached(File file) throws IOException {
+        String key = normalizedDirPath(file);
+        long lastModified = file.lastModified();
+        long length = file.length();
+        DigestCacheEntry cached = sha256Cache.get(key);
+        if (cached != null && cached.lastModified == lastModified && cached.length == length) {
+            return cached.sha256;
+        }
+        String digest = MojoUtils.sha256Hex(file);
+        sha256Cache.put(key, new DigestCacheEntry(lastModified, length, digest));
+        return digest;
+    }
+
     private static String getPackage(List<String> arguments) {
         int index = (arguments != null) ? arguments.indexOf("-package") : -1;
         if (index > -1 && index + 1 < arguments.size()) {
@@ -146,7 +190,7 @@ class GrammarDependencies {
         if (record == null || record.sha256 == null || !grammarFile.exists()) {
             return true;
         }
-        String current = MojoUtils.sha256Hex(grammarFile);
+        String current = sha256HexCached(grammarFile);
         return !current.equals(record.sha256);
     }
 
@@ -255,6 +299,7 @@ class GrammarDependencies {
                     continue;
                 }
                 if (Files.deleteIfExists(candidate)) {
+                    invalidateDigestCache(candidate.toFile());
                     log.debug("  Deleted stale generated output: " + candidate);
                     deleted.add(candidate.toFile());
                 }
@@ -283,6 +328,7 @@ class GrammarDependencies {
      * Records a file generated while compiling {@code grammarFile}.
      */
     public void recordGeneratedOutput(File grammarFile, File outputFile) {
+        invalidateDigestCache(outputFile);
         if (grammarFile == null || outputFile == null) {
             return;
         }
@@ -391,7 +437,7 @@ class GrammarDependencies {
         for (File grammarFile : grammarFiles) {
             String relPath = getRelativePath(grammarFile);
             activeGrammarPaths.add(relPath);
-            String digest = MojoUtils.sha256Hex(grammarFile);
+            String digest = sha256HexCached(grammarFile);
             GrammarRecord rec = grammarRecords.get(relPath);
             if (rec == null) {
                 rec = new GrammarRecord(digest);
@@ -412,7 +458,7 @@ class GrammarDependencies {
         for (File importFile : importGrammarFiles) {
             Collection<String> usages = findUsages(importFile.getName());
             if (!usages.isEmpty()) {
-                dependencyRecords.put(importFile, new DependencyRecord(MojoUtils.sha256Hex(importFile), usages));
+                dependencyRecords.put(importFile, new DependencyRecord(sha256HexCached(importFile), usages));
                 log.debug("  " + importFile.getName() + " imported by " + usages);
             }
         }
@@ -438,7 +484,7 @@ class GrammarDependencies {
             DependencyRecord rec = e.getValue();
 
             if (rec.usages.contains(grammarPath)) {
-                if (!depGrammarFile.exists() || !MojoUtils.sha256Hex(depGrammarFile).equals(rec.sha256)) {
+                if (!depGrammarFile.exists() || !sha256HexCached(depGrammarFile).equals(rec.sha256)) {
                     log.debug("  " + grammarPath + ": dependency " + depGrammarFile.getName() + " changed");
                     return true;
                 }
@@ -720,10 +766,14 @@ class GrammarDependencies {
     }
 
     private static String stripPath(String str) {
-        return str.replaceAll("^.*[/\\\\]", "");
+        int slash = Math.max(str.lastIndexOf('/'), str.lastIndexOf('\\'));
+        return slash >= 0 ? str.substring(slash + 1) : str;
     }
 
     private static String stripQuotes(String str) {
-        return str.replaceAll("\\A'|'\\Z", "");
+        int len = str.length();
+        int start = (len > 0 && str.charAt(0) == '\'') ? 1 : 0;
+        int end = (len > start && str.charAt(len - 1) == '\'') ? len - 1 : len;
+        return (start == 0 && end == len) ? str : str.substring(start, end);
     }
 }

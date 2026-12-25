@@ -581,6 +581,9 @@ final class JavaOutputModelOptimizer {
 			Action act = (Action) op;
 			if (act.chunks != null) {
 				for (ActionChunk chunk : act.chunks) {
+					if (chunk instanceof DirectJavaTemplateText || chunk instanceof ActionTemplate) {
+						return true;
+					}
 					if (chunk instanceof ActionText) {
 						String txt = ((ActionText) chunk).text;
 						if (txt != null && (JavaIdentifierScanner.containsIdentifier(txt, "throw")
@@ -589,9 +592,6 @@ final class JavaOutputModelOptimizer {
 								|| JavaIdentifierScanner.containsIdentifier(txt, "continue"))) {
 							return true;
 						}
-					}
-					else if (chunk instanceof ActionTemplate) {
-						return true;
 					}
 				}
 			}

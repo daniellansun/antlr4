@@ -589,15 +589,11 @@ public class Grammar implements AttributeResolver {
 	}
 
 	public List<AltAST> getUnlabeledAlternatives(RuleAST ast) throws org.antlr.runtime.RecognitionException {
-		AltLabelVisitor visitor = new AltLabelVisitor(new org.antlr.runtime.tree.CommonTreeNodeStream(new GrammarASTAdaptor(), ast));
-		visitor.rule();
-		return visitor.getUnlabeledAlternatives();
+		return DirectAltLabelExtractor.getUnlabeledAlternatives(ast);
 	}
 
 	public Map<String, List<Tuple2<Integer, AltAST>>> getLabeledAlternatives(RuleAST ast) throws org.antlr.runtime.RecognitionException {
-		AltLabelVisitor visitor = new AltLabelVisitor(new org.antlr.runtime.tree.CommonTreeNodeStream(new GrammarASTAdaptor(), ast));
-		visitor.rule();
-		return visitor.getLabeledAlternatives();
+		return DirectAltLabelExtractor.getLabeledAlternatives(ast);
 	}
 
     /** Get list of all imports from all grammars in the delegate subtree of g.
@@ -1325,17 +1321,7 @@ public class Grammar implements AttributeResolver {
 	}
 
 	public Set<String> getStringLiterals() {
-		final Set<String> strings = new LinkedHashSet<String>();
-		GrammarTreeVisitor collector = new GrammarTreeVisitor() {
-			@Override
-			public void stringRef(TerminalAST ref) {
-				strings.add(ref.getText());
-			}
-			@Override
-			public ErrorManager getErrorManager() { return tool.errMgr; }
-		};
-		collector.visitGrammar(ast);
-		return strings;
+		return DirectAltLabelExtractor.collectStringLiterals(ast, tool.errMgr);
 	}
 
 	public void setLookaheadDFA(int decision, DFA lookaheadDFA) {

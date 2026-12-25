@@ -1,0 +1,142 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.codegen;
+
+import org.antlr.v4.codegen.model.CodeBlockForAlt;
+import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
+import org.antlr.v4.codegen.model.Parser;
+import org.antlr.v4.codegen.model.decl.Decl;
+
+import java.io.IOException;
+
+/**
+ * Direct Java emitter for {@link CodeBlockForOuterMostAlt} (all 12
+ * outermost-alternative entry strategies) and {@link CodeBlockForAlt} blocks.
+ */
+final class DirectJavaOuterAltEmitter {
+	private DirectJavaOuterAltEmitter() {
+	}
+
+	static void emitCodeBlockForOuterMostAlt(DirectJavaWriter w, Parser parser, CodeBlockForOuterMostAlt b,
+											 String tokenLabelType) throws IOException
+	{
+		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+		CodeBlockForOuterMostAlt.OuterAltEntryKind kind =
+			b.entryKind != null ? b.entryKind : CodeBlockForOuterMostAlt.OuterAltEntryKind.STANDARD;
+		String capAlt = b.altLabel != null ? DirectJavaWriter.capitalize(b.altLabel) : null;
+		switch (kind) {
+			case MERGED_ALT1:
+				break;
+			case DEFERRED_ALT_FUSED:
+				w.s("_localctx = _enterDeferredAlt(_localctx, new ").s(ctxPrefix).s(capAlt)
+					.s("Context(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum).ln(");");
+				break;
+			case DEFERRED_ALT_LABELED_TERNARY:
+				w.s("_localctx = _localctx == null ? _enterDeferredAlt(new ").s(ctxPrefix).s(capAlt)
+					.s("Context(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum)
+					.s(") : _swapOuterAlt(new ").s(ctxPrefix).s(capAlt).s("Context(_localctx), ").i(b.alt.altNum).ln(");");
+				break;
+			case DEFERRED_ALT_LABELED:
+				w.ln("if (_localctx == null) {").s("\t_localctx = _enterDeferredAlt(new ").s(ctxPrefix).s(capAlt)
+					.s("Context(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum).ln(");")
+					.ln("}").ln("else {").s("\t_localctx = _swapOuterAlt(new ").s(ctxPrefix).s(capAlt)
+					.s("Context(_localctx), ").i(b.alt.altNum).ln(");").ln("}");
+				break;
+			case DEFERRED_ALT_BASE:
+				w.ln("if (_localctx == null) {").s("\t_localctx = _enterDeferredAlt(new ").s(ctxPrefix)
+					.s(b.deferredRule.ctxType).s("(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum).ln(");")
+					.ln("}").ln("else {").s("\tenterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");").ln("}");
+				break;
+			case DEFERRED_LEFT_REC:
+				w.s("if (_localctx != null) enterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");");
+				break;
+			case DEFERRED_SYNC_FUSED:
+				w.s("_localctx = _enterDeferredSyncAlt(_localctx, new ").s(ctxPrefix).s(capAlt)
+					.s("Context(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum).ln(");");
+				break;
+			case DEFERRED_SYNC_LABELED_FUSED:
+				w.s("_localctx = _localctx == null ? _enterDeferredSyncAlt(null, new ").s(ctxPrefix).s(capAlt)
+					.s("Context(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum)
+					.s(") : _swapOuterAlt(new ").s(ctxPrefix).s(capAlt).s("Context(_localctx), ").i(b.alt.altNum).ln(");");
+				break;
+			case DEFERRED_SYNC_BASE_FUSED:
+				w.s("if (_localctx == null) _localctx = _enterDeferredSyncAlt(null, new ").s(ctxPrefix)
+					.s(b.deferredRule.ctxType).s("(_ctx, _parentState), ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).s(", ").i(b.alt.altNum)
+					.s("); else enterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");");
+				break;
+			case DEFERRED_SYNC_LEGACY:
+				w.ln("if (_localctx == null) {").s("\t_localctx = new ").s(ctxPrefix)
+					.s(capAlt != null ? (capAlt + "Context") : b.deferredRule.ctxType).ln("(_ctx, _parentState);")
+					.s("\t_enterDeferred(_localctx, ").i(b.deferredRule.startState.stateNumber)
+					.s(", RULE_").s(b.deferredRule.name).s(", ").i(b.deferredStateNumber).ln(");").c('}');
+				if (capAlt != null) {
+					w.ln(" else {").s("\t_localctx = new ").s(ctxPrefix).s(capAlt).ln("Context(_localctx);").c('}');
+				}
+				w.nl().s("enterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");");
+				break;
+			case DIRECT_INIT:
+				if (b.directInitHasListener) {
+					w.s("if (!(_localctx instanceof ").s(ctxPrefix).s(capAlt)
+						.s("Context)) _localctx = new ").s(ctxPrefix).s(capAlt).ln("Context(_localctx);");
+				}
+				w.s("enterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");");
+				break;
+			case STANDARD:
+			default:
+				if (capAlt != null) {
+					w.s("_localctx = new ").s(ctxPrefix).s(capAlt).ln("Context(_localctx);");
+				}
+				w.s("enterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");");
+				break;
+		}
+		emitCodeBlockForAlt(w, parser, b, tokenLabelType);
+	}
+
+	static void emitCodeBlockForAlt(DirectJavaWriter w, Parser parser, CodeBlockForAlt blk, String tokenLabelType)
+			throws IOException {
+		boolean hasLocals = blk.locals != null && !blk.locals.isEmpty();
+		boolean hasPreamble = blk.preamble != null && !blk.preamble.isEmpty();
+		boolean hasOps = blk.ops != null && !blk.ops.isEmpty();
+		if (blk.omitBraces && !hasLocals) {
+			if (hasPreamble) {
+				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.preamble, tokenLabelType, true);
+				w.nl();
+			}
+			if (hasOps) {
+				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.ops, tokenLabelType, true);
+			}
+		}
+		else {
+			w.ln("{");
+			if (hasLocals) {
+				boolean first = true;
+				for (Decl d : blk.locals) {
+					if (!first) w.nl();
+					first = false;
+					DirectJavaStructEmitter.emitDecl(w, d, parser, tokenLabelType);
+				}
+				w.nl();
+			}
+			if (hasPreamble) {
+				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.preamble, tokenLabelType, true);
+				w.nl();
+			}
+			if (hasOps) {
+				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.ops, tokenLabelType, true);
+				w.nl();
+			}
+			w.c('}');
+		}
+	}
+}

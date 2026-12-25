@@ -45,11 +45,13 @@ final class ShadowFullDFA {
 
 	final DFA shadowDfa;
 	final int clearEpoch;
+	final int[] invokingReturnStates;
 	volatile boolean capped;
 
-	private ShadowFullDFA(@NotNull DFA dfa, int clearEpoch) {
+	private ShadowFullDFA(@NotNull DFA dfa, int clearEpoch, @NotNull int[] invokingReturnStates) {
 		this.shadowDfa = new DFA(dfa.atnStartState, dfa.decision);
 		this.clearEpoch = clearEpoch;
+		this.invokingReturnStates = invokingReturnStates;
 	}
 
 	/**
@@ -131,7 +133,7 @@ final class ShadowFullDFA {
 		if (existing != null && existing.clearEpoch == epoch) {
 			return existing;
 		}
-		ShadowFullDFA created = new ShadowFullDFA(dfa, epoch);
+		ShadowFullDFA created = new ShadowFullDFA(dfa, epoch, ATNCacheSupport.resolveInvokingReturnStates(atn, tables));
 		if (dfa.getClearEpoch() != epoch || atn.shadowFullDfas != tables) {
 			return null;
 		}
@@ -159,7 +161,7 @@ final class ShadowFullDFA {
 					grown.lazySet(i, tables.get(i));
 				}
 			}
-			ShadowFullDFA created = new ShadowFullDFA(dfa, epoch);
+			ShadowFullDFA created = new ShadowFullDFA(dfa, epoch, ATNCacheSupport.resolveInvokingReturnStates(atn, tables));
 			grown.lazySet(decision, created);
 			atn.shadowFullDfas = grown;
 			return created;
@@ -209,7 +211,7 @@ final class ShadowFullDFA {
 		}
 		DFAState s = resolveWarmStart(shadow, prec);
 		return s != null
-			? walkWarmCommon(sim, s, (CommonTokenStream) input, startIndex, outerContext)
+			? walkWarmCommon(sim, s, shadow.invokingReturnStates, (CommonTokenStream) input, startIndex, outerContext)
 			: ATN.INVALID_ALT_NUMBER;
 	}
 
@@ -254,8 +256,8 @@ final class ShadowFullDFA {
 		DFAState start = resolveWarmStart(shadow, prec);
 		if (start != null) {
 			int warm = input.getClass() == CommonTokenStream.class
-				? walkWarmCommon(sim, start, (CommonTokenStream) input, startIndex, outerContext)
-				: walkWarmGeneric(sim, start, input, startIndex, outerContext);
+				? walkWarmCommon(sim, start, shadow.invokingReturnStates, (CommonTokenStream) input, startIndex, outerContext)
+				: walkWarmGeneric(sim, start, shadow.invokingReturnStates, input, startIndex, outerContext);
 			if (warm != ATN.INVALID_ALT_NUMBER) {
 				return warm;
 			}
@@ -275,31 +277,40 @@ final class ShadowFullDFA {
 			: shadow.shadowDfa.s0full.get();
 	}
 
+	private static int fastReturnStateOrNeg(int[] retTable, ParserRuleContext rem) {
+		int inv = rem.invokingState;
+		return (inv >= 0 && inv < retTable.length) ? retTable[inv] : Integer.MIN_VALUE;
+	}
+
+	@Nullable
+	private static ParserRuleContext nextParent(@NotNull ParserRuleContext rem) {
+		return rem.isEmpty() ? null : rem.getParent();
+	}
+
 	/**
-	 * Exception-free, 5-GPR cursorless warm walk on {@link CommonTokenStream}
+	 * Exception-free, 6-GPR cursorless warm walk on {@link CommonTokenStream}
 	 * kept strictly below HotSpot C2's {@code FreqInlineSize} ({@code <= 325 B}).
 	 */
 	private static int walkWarmCommon(@NotNull ParserATNSimulator sim,
 									  @NotNull DFAState s,
+									  @NotNull int[] retTable,
 									  @NotNull CommonTokenStream cts,
 									  int startIndex,
 									  @NotNull ParserRuleContext outerContext)
 	{
 		ParserRuleContext rem = outerContext;
 		while (rem != null && s.isContextSensitive()) {
-			rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
-			s = s.getContextTarget(sim.getReturnState(rem));
-			if (s == null) {
-				return ATN.INVALID_ALT_NUMBER;
+			int rs = fastReturnStateOrNeg(retTable, rem);
+			if (rs < 0) {
+				rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+				rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
 			}
-			rem = rem.isEmpty() ? null : rem.getParent();
+			s = s.getContextTarget(rs);
+			if (s == null) return ATN.INVALID_ALT_NUMBER;
+			rem = nextParent(rem);
 		}
-		if (s.isContextSensitive()) {
-			return ATN.INVALID_ALT_NUMBER;
-		}
-		if (s.isAcceptState()) {
-			return resolveAccept(sim, s, cts, outerContext, startIndex);
-		}
+		if (s.isContextSensitive()) return ATN.INVALID_ALT_NUMBER;
+		if (s.isAcceptState()) return resolveAccept(sim, s, cts, outerContext, startIndex);
 		int t = cts.LA(1);
 		int bufIdx = cts.index();
 		boolean sawEof = false;
@@ -307,82 +318,69 @@ final class ShadowFullDFA {
 			DFAState prefetched = s.getTarget(t);
 			if (s.contextSymbolAfterEdge(t)) {
 				do {
-					if (rem == null) {
-						return ATN.INVALID_ALT_NUMBER;
+					if (rem == null) return ATN.INVALID_ALT_NUMBER;
+					int rs = fastReturnStateOrNeg(retTable, rem);
+					if (rs < 0) {
+						rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+						rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
 					}
-					rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
-					DFAState next = s.getContextTarget(sim.getReturnState(rem));
-					if (next == null) {
-						return ATN.INVALID_ALT_NUMBER;
-					}
-					rem = rem.isEmpty() ? null : rem.getParent();
+					DFAState next = s.getContextTarget(rs);
+					if (next == null) return ATN.INVALID_ALT_NUMBER;
+					rem = nextParent(rem);
 					s = next;
 				} while (s.contextSymbolAfterEdge(t));
-				if (s.isAcceptState()) {
-					return resolveAccept(sim, s, cts, outerContext, startIndex);
-				}
+				if (s.isAcceptState()) return resolveAccept(sim, s, cts, outerContext, startIndex);
 				prefetched = s.getTarget(t);
 			}
-			if (prefetched == null || prefetched == ATNSimulator.ERROR) {
-				return ATN.INVALID_ALT_NUMBER;
-			}
+			if (prefetched == null || prefetched == ATNSimulator.ERROR) return ATN.INVALID_ALT_NUMBER;
 			s = prefetched;
-			if (s.isAcceptState()) {
-				return resolveAccept(sim, s, cts, outerContext, startIndex);
-			}
+			if (s.isAcceptState()) return resolveAccept(sim, s, cts, outerContext, startIndex);
 			if (t != IntStream.EOF) {
 				long packed = cts.nextOnChannelIndexAndType(bufIdx);
-				if (packed < 0L) {
-					return ATN.INVALID_ALT_NUMBER;
-				}
+				if (packed < 0L) return ATN.INVALID_ALT_NUMBER;
 				bufIdx = (int) (packed >>> 32);
 				t = (int) packed;
 			}
-			else if (sawEof) {
-				return ATN.INVALID_ALT_NUMBER;
-			}
-			else {
-				sawEof = true;
-			}
+			else if (sawEof) return ATN.INVALID_ALT_NUMBER;
+			else sawEof = true;
 		}
 	}
 
 	private static int walkWarmGeneric(@NotNull ParserATNSimulator sim,
 									   @NotNull DFAState s,
+									   @NotNull int[] retTable,
 									   @NotNull TokenStream input,
 									   int startIndex,
 									   @NotNull ParserRuleContext outerContext)
 	{
 		ParserRuleContext rem = outerContext;
 		while (rem != null && s.isContextSensitive()) {
-			rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
-			s = s.getContextTarget(sim.getReturnState(rem));
-			if (s == null) {
-				return ATN.INVALID_ALT_NUMBER;
+			int rs = fastReturnStateOrNeg(retTable, rem);
+			if (rs < 0) {
+				rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+				rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
 			}
-			rem = rem.isEmpty() ? null : rem.getParent();
+			s = s.getContextTarget(rs);
+			if (s == null) return ATN.INVALID_ALT_NUMBER;
+			rem = nextParent(rem);
 		}
-		if (s.isContextSensitive()) {
-			return ATN.INVALID_ALT_NUMBER;
-		}
+		if (s.isContextSensitive()) return ATN.INVALID_ALT_NUMBER;
 		int t = input.LA(1);
 		boolean sawEof = false;
 		try {
-			if (s.isAcceptState()) {
-				return resolveAccept(sim, s, input, outerContext, startIndex);
-			}
+			if (s.isAcceptState()) return resolveAccept(sim, s, input, outerContext, startIndex);
 			while (true) {
 				DFAState prefetched = s.getTarget(t);
 				while (s.contextSymbolAfterEdge(t)) {
-					if (rem == null) {
-						return ATN.INVALID_ALT_NUMBER;
+					if (rem == null) return ATN.INVALID_ALT_NUMBER;
+					int rs = fastReturnStateOrNeg(retTable, rem);
+					if (rs < 0) {
+						rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+						rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
 					}
-					rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
-					DFAState next = s.getContextTarget(sim.getReturnState(rem));
-					if (next == null) {
-						return ATN.INVALID_ALT_NUMBER;
-					}
-					rem = rem.isEmpty() ? null : rem.getParent();
+					DFAState next = s.getContextTarget(rs);
+					if (next == null) return ATN.INVALID_ALT_NUMBER;
+					rem = nextParent(rem);
 					s = next;
 					prefetched = s.getTarget(t);
 				}

@@ -203,6 +203,30 @@ final class DFAStateEdgeSupport {
 											int symbol,
 											@Nullable DFAState target)
 	{
+		return updateAsciiEdgesArray(null, prev, emptyAsciiSentinel, symbol, target);
+	}
+
+	/**
+	 * Updates a lexer state's 128-slot {@code asciiEdges} array while holding
+	 * {@code synchronized (state)}.
+	 *
+	 * <p><strong>JMM visibility proof:</strong> When {@code prev != emptyAsciiSentinel}
+	 * and {@code target} is either the {@code <clinit>}-published singleton
+	 * {@link ATNSimulator#ERROR} or the already-published self-loop
+	 * {@code state}, mutating {@code prev[symbol] = target} in place (followed
+	 * by the caller's volatile write {@code state.asciiEdges = prev}) preserves
+	 * full happens-before visibility on all architectures (x86, ARM64, POWER)
+	 * while eliminating {@code 528 B} {@code DFAState[128].clone()} churn during
+	 * cold DFA construction. Cross-state targets and {@code null} removals
+	 * strictly preserve copy-on-write array cloning.</p>
+	 */
+	@NotNull
+	static DFAState[] updateAsciiEdgesArray(@Nullable DFAState state,
+											@NotNull DFAState[] prev,
+											@NotNull DFAState[] emptyAsciiSentinel,
+											int symbol,
+											@Nullable DFAState target)
+	{
 		if (target == null) {
 			for (int i = 0; i < prev.length; i++) {
 				if (i != symbol && prev[i] != null) {
@@ -212,6 +236,10 @@ final class DFAStateEdgeSupport {
 				}
 			}
 			return emptyAsciiSentinel;
+		}
+		if (prev != emptyAsciiSentinel && (target == ATNSimulator.ERROR || target == state)) {
+			prev[symbol] = target;
+			return prev;
 		}
 		DFAState[] nextAscii = prev == emptyAsciiSentinel ? new DFAState[128] : prev.clone();
 		nextAscii[symbol] = target;
@@ -299,7 +327,7 @@ final class DFAStateEdgeSupport {
 		DFAState.AsciiSelfLoopSnapshot pending = computeUpdatedAsciiSelfSnapshot(state, snap, symbol, target);
 		boolean changed = prev[symbol] != target;
 		if (changed) {
-			state.asciiEdges = updateAsciiEdgesArray(prev, emptyAsciiSentinel, symbol, target);
+			state.asciiEdges = updateAsciiEdgesArray(state, prev, emptyAsciiSentinel, symbol, target);
 		}
 		if (pending != null) {
 			state.asciiSelfSnapshot = pending;

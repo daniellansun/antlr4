@@ -377,6 +377,11 @@ public class ATN {
 				precedenceLL1 = null;
 			}
 		}
+		if (shadowFullDfas != null) {
+			synchronized (shadowFullDfaLock) {
+				shadowFullDfas = null;
+			}
+		}
 	}
 
 	/**

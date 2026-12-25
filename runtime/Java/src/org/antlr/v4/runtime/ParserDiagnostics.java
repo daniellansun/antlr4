@@ -899,16 +899,4 @@ final class ParserDiagnostics {
 			parser._restoreContext(parentctx);
 		}
 	}
-
-	static void pushNewRecursionContextSlow(@NotNull Parser parser,
-											@NotNull ParserRuleContext localctx,
-											@NotNull ParserRuleContext previous)
-	{
-		if (parser._buildParseTrees) {
-			localctx.addChild(previous);
-		}
-		if (parser._parseListeners != null) {
-			parser.triggerEnterRuleEvent();
-		}
-	}
 }

@@ -8,14 +8,12 @@ package org.antlr.v4.tool;
 
 import org.antlr.runtime.CommonToken;
 import org.antlr.runtime.tree.CommonTree;
-import org.antlr.runtime.tree.CommonTreeNodeStream;
 import org.antlr.runtime.tree.Tree;
 import org.antlr.runtime.tree.TreeVisitor;
 import org.antlr.runtime.tree.TreeVisitorAction;
 import org.antlr.v4.Tool;
 import org.antlr.v4.analysis.LeftRecursiveRuleTransformer;
 import org.antlr.v4.parse.ANTLRParser;
-import org.antlr.v4.parse.BlockSetTransformer;
 import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.parse.GrammarToken;
 import org.antlr.v4.runtime.misc.DoubleKeyMap;
@@ -39,7 +37,6 @@ import java.util.Set;
 public class GrammarTransformPipeline {
 	private static final Tree[] EMPTY_TREE_ARRAY = new Tree[0];
 	private static final GrammarAST[] EMPTY_GRAMMARAST_ARRAY = new GrammarAST[0];
-	private static final GrammarASTWithOptions[] EMPTY_GRAMMARASTWITHOPTIONS_ARRAY = new GrammarASTWithOptions[0];
 	public Grammar g;
 	public Tool tool;
 
@@ -60,11 +57,7 @@ public class GrammarTransformPipeline {
 	}
 
 	public void reduceBlocksToSets(GrammarAST root) {
-		CommonTreeNodeStream nodes = new CommonTreeNodeStream(new GrammarASTAdaptor(), root);
-		GrammarASTAdaptor adaptor = new GrammarASTAdaptor();
-		BlockSetTransformer transformer = new BlockSetTransformer(nodes, g);
-		transformer.setTreeAdaptor(adaptor);
-		transformer.downup(root);
+		DirectBlockSetTransformer.transform(g, root);
 	}
 
     /** Find and replace
@@ -76,6 +69,9 @@ public class GrammarTransformPipeline {
      *  todo: do we want?
      */
     public void expandParameterizedLoops(GrammarAST root) {
+        if (root == null || getClass() == GrammarTransformPipeline.class) {
+            return;
+        }
         TreeVisitor v = new TreeVisitor(new GrammarASTAdaptor());
         v.visit(root, new TreeVisitorAction() {
             @Override
@@ -99,29 +95,43 @@ public class GrammarTransformPipeline {
 	public static void setGrammarPtr(final Grammar g, GrammarAST tree) {
 		if ( tree==null ) return;
 		// ensure each node has pointer to surrounding grammar
-		TreeVisitor v = new TreeVisitor(new GrammarASTAdaptor());
-		v.visit(tree, new TreeVisitorAction() {
-			@Override
-			public Object pre(Object t) { ((GrammarAST)t).g = g; return t; }
-			@Override
-			public Object post(Object t) { return t; }
-		});
+		tree.g = g;
+		int n = tree.getChildCount();
+		for (int i = 0; i < n; i++) {
+			setGrammarPtr(g, (GrammarAST) tree.getChild(i));
+		}
 	}
 
 	public static void augmentTokensWithOriginalPosition(final Grammar g, GrammarAST tree) {
 		if ( tree==null ) return;
 
 		List<GrammarAST> optionsSubTrees = tree.getNodesWithType(ANTLRParser.ELEMENT_OPTIONS);
+		if (optionsSubTrees.isEmpty()) {
+			return;
+		}
+		Map<Integer, GrammarAST> originalByTokenIndex = null;
 		for (GrammarAST t : optionsSubTrees) {
 			CommonTree elWithOpt = t.parent;
 			if (elWithOpt instanceof GrammarASTWithOptions) {
 				Map<String, GrammarAST> options = ((GrammarASTWithOptions) elWithOpt).getOptions();
-				if (options.containsKey(LeftRecursiveRuleTransformer.TOKENINDEX_OPTION_NAME)) {
+				GrammarAST tokenIndexOpt = options.get(LeftRecursiveRuleTransformer.TOKENINDEX_OPTION_NAME);
+				if (tokenIndexOpt != null) {
 					GrammarToken newTok = new GrammarToken(g, elWithOpt.getToken());
-					newTok.originalTokenIndex = Integer.parseInt(options.get(LeftRecursiveRuleTransformer.TOKENINDEX_OPTION_NAME).getText());
+					int origIdx = Integer.parseInt(tokenIndexOpt.getText());
+					newTok.originalTokenIndex = origIdx;
 					elWithOpt.token = newTok;
 
-					GrammarAST originalNode = g.ast.getNodeWithTokenIndex(newTok.getTokenIndex());
+					int lookupIdx = newTok.getTokenIndex();
+					GrammarAST originalNode;
+					if (lookupIdx >= 0 && g.ast != null) {
+						if (originalByTokenIndex == null) {
+							originalByTokenIndex = buildFirstTokenIndexMap(g.ast);
+						}
+						originalNode = originalByTokenIndex.get(Integer.valueOf(lookupIdx));
+					}
+					else {
+						originalNode = g.ast != null ? g.ast.getNodeWithTokenIndex(lookupIdx) : null;
+					}
 					if (originalNode != null) {
 						// update the AST node start/stop index to match the values
 						// of the corresponding node in the original parse tree.
@@ -131,11 +141,33 @@ public class GrammarTransformPipeline {
 						// the original AST node could not be located by index;
 						// make sure to assign valid values for the start/stop
 						// index so toTokenString will not throw exceptions.
-						elWithOpt.setTokenStartIndex(newTok.getTokenIndex());
-						elWithOpt.setTokenStopIndex(newTok.getTokenIndex());
+						elWithOpt.setTokenStartIndex(lookupIdx);
+						elWithOpt.setTokenStopIndex(lookupIdx);
 					}
 				}
 			}
+		}
+	}
+
+	private static Map<Integer, GrammarAST> buildFirstTokenIndexMap(GrammarAST root) {
+		Map<Integer, GrammarAST> map = new java.util.HashMap<Integer, GrammarAST>(256);
+		collectFirstTokenIndex(root, map);
+		return map;
+	}
+
+	private static void collectFirstTokenIndex(GrammarAST node, Map<Integer, GrammarAST> map) {
+		if (node.getToken() != null) {
+			int idx = node.getToken().getTokenIndex();
+			if (idx >= 0) {
+				Integer key = Integer.valueOf(idx);
+				if (!map.containsKey(key)) {
+					map.put(key, node);
+				}
+			}
+		}
+		int n = node.getChildCount();
+		for (int i = 0; i < n; i++) {
+			collectFirstTokenIndex((GrammarAST) node.getChild(i), map);
 		}
 	}
 
@@ -438,44 +470,49 @@ public class GrammarTransformPipeline {
 
 		GrammarAST lexerRulesRoot = adaptor.create(ANTLRParser.RULES, "RULES");
 		lexerAST.addChild(lexerRulesRoot);
-		List<GrammarAST> rulesWeMoved = new ArrayList<GrammarAST>();
-		GrammarASTWithOptions[] rules;
-		if (combinedRulesRoot.getChildCount() > 0) {
-			rules = combinedRulesRoot.getChildren().toArray(EMPTY_GRAMMARASTWITHOPTIONS_ARRAY);
-		}
-		else {
-			rules = EMPTY_GRAMMARASTWITHOPTIONS_ARRAY;
-		}
-
-		for (GrammarASTWithOptions r : rules) {
-			String ruleName = r.getChild(0).getText();
-			if (Grammar.isTokenName(ruleName)) {
-				lexerRulesRoot.addChild((Tree)adaptor.dupTree(r));
-				rulesWeMoved.add(r);
+		@SuppressWarnings("unchecked")
+		List<Object> combinedRuleChildren = (List<Object>) combinedRulesRoot.getChildren();
+		if (combinedRuleChildren != null && !combinedRuleChildren.isEmpty()) {
+			int n = combinedRuleChildren.size();
+			int keep = 0;
+			for (int i = 0; i < n; i++) {
+				GrammarASTWithOptions r = (GrammarASTWithOptions) combinedRuleChildren.get(i);
+				String ruleName = r.getChild(0).getText();
+				if (Grammar.isTokenName(ruleName)) {
+					lexerRulesRoot.addChild((Tree) adaptor.dupTree(r));
+				}
+				else {
+					if (keep != i) {
+						combinedRuleChildren.set(keep, r);
+					}
+					keep++;
+				}
 			}
-		}
-
-		for (GrammarAST r : rulesWeMoved) {
-			combinedRulesRoot.deleteChild( r );
+			if (keep < n) {
+				combinedRuleChildren.subList(keep, n).clear();
+				combinedRulesRoot.freshenParentAndChildIndexes();
+			}
 		}
 
 		// Will track 'if' from IF : 'if' ; rules to avoid defining new token for 'if'
 		List<Tuple2<GrammarAST,GrammarAST>> litAliases =
 			Grammar.getStringLiteralAliasesFromLexerRules(lexerAST);
+		Set<String> aliasLiterals = null;
+		if (litAliases != null && !litAliases.isEmpty()) {
+			aliasLiterals = new HashSet<String>(Math.max(16, (litAliases.size() * 4 + 2) / 3));
+			for (Tuple2<GrammarAST, GrammarAST> pair : litAliases) {
+				aliasLiterals.add(pair.getItem2().getText());
+			}
+		}
 
 		Set<String> stringLiterals = combinedGrammar.getStringLiterals();
 		// add strings from combined grammar (and imported grammars) into lexer
 		// put them first as they are keywords; must resolve ambigs to these rules
-//		tool.log("grammar", "strings from parser: "+stringLiterals);
-		int insertIndex = 0;
-		nextLit:
+		List<GrammarAST> newLitRules = null;
 		for (String lit : stringLiterals) {
 			// if lexer already has a rule for literal, continue
-			if ( litAliases!=null ) {
-				for (Tuple2<GrammarAST,GrammarAST> pair : litAliases) {
-					GrammarAST litAST = pair.getItem2();
-					if ( lit.equals(litAST.getText()) ) continue nextLit;
-				}
+			if (aliasLiterals != null && aliasLiterals.contains(lit)) {
+				continue;
 			}
 			// create for each literal: (RULE <uniquename> (BLOCK (ALT <lit>))
 			String rname = combinedGrammar.getStringLiteralLexerRuleName(lit);
@@ -489,18 +526,26 @@ public class GrammarTransformPipeline {
 			CommonToken idToken = new CommonToken(ANTLRParser.TOKEN_REF, rname);
 			litRule.addChild(new TerminalAST(idToken));
 			litRule.addChild(blk);
-			lexerRulesRoot.insertChild(insertIndex, litRule);
-//			lexerRulesRoot.getChildren().add(0, litRule);
-			lexerRulesRoot.freshenParentAndChildIndexes(); // reset indexes and set litRule parent
-
-			// next literal will be added after the one just added
-			insertIndex++;
+			if (newLitRules == null) {
+				newLitRules = new ArrayList<GrammarAST>(stringLiterals.size());
+			}
+			newLitRules.add(litRule);
+		}
+		if (newLitRules != null) {
+			@SuppressWarnings("unchecked")
+			List<Object> lexerRuleChildren = (List<Object>) lexerRulesRoot.getChildren();
+			if (lexerRuleChildren == null) {
+				for (int i = 0, n = newLitRules.size(); i < n; i++) {
+					lexerRulesRoot.addChild(newLitRules.get(i));
+				}
+			}
+			else {
+				lexerRuleChildren.addAll(0, newLitRules);
+				lexerRulesRoot.freshenParentAndChildIndexes();
+			}
 		}
 
-		// TODO: take out after stable if slow
-		lexerAST.sanityCheckParentAndChildIndexes();
-		combinedAST.sanityCheckParentAndChildIndexes();
-//		tool.log("grammar", combinedAST.toTokenString());
+		assert sanityCheckImplicitLexer(lexerAST, combinedAST);
 
 		if (combinedGrammar.tool.log) {
 			combinedGrammar.tool.log("grammar", "after extract implicit lexer ="+combinedAST.toStringTree());
@@ -509,6 +554,12 @@ public class GrammarTransformPipeline {
 
 		if ( lexerRulesRoot.getChildCount()==0 )	return null;
 		return lexerAST;
+	}
+
+	private static boolean sanityCheckImplicitLexer(GrammarRootAST lexerAST, GrammarRootAST combinedAST) {
+		lexerAST.sanityCheckParentAndChildIndexes();
+		combinedAST.sanityCheckParentAndChildIndexes();
+		return true;
 	}
 
 }

@@ -921,7 +921,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			int bufIdx = startIndex;
 			int t = la;
 			DFAState s = firstTarget;
-			ArrayList<DFAState> eofStates = null;
+			boolean sawEof = false;
 			while (true) {
 				if (t != IntStream.EOF) {
 					long packed = cts.nextOnChannelIndexAndType(bufIdx);
@@ -929,9 +929,8 @@ public class ParserATNSimulator extends ATNSimulator {
 					bufIdx = (int) (packed >>> 32);
 					t = (int) packed;
 				}
-				else if (repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates, null, s, ctx, false)) {
-					return execDFASllWarmSlow(dfa, cts, ctx, s, ERROR, startIndex, bufIdx, allowConflictMask == 0, 2);
-				}
+				else if (sawEof) return fallbackWarmStart(dfa, input, ctx, allowConflictMask == 0);
+				else sawEof = true;
 				DFAState target = s.getTarget(t);
 				if (target == null || target == ERROR) {
 					return execDFASllWarmSlow(dfa, cts, ctx, s, target, startIndex, bufIdx, allowConflictMask == 0, 2);
