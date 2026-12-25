@@ -187,7 +187,8 @@ final class DirectJavaChoiceEmitter {
 			w.s("switch (").s(parser.compactSyncLa ? ("_syncLa(" + c.stateNumber + ")") : "_input.LA(1)").ln(") {");
 			emitLL1SwitchArms(w, parser, c.altLook, c.alts, "\t", tokenLabelType);
 			if (!parser.compactControlFlow) w.nl().ln("default:").s("\tbreak;");
-			w.nl().c('}');
+			// Java.stg:895-898: <endif>\n} eats the newline after <endif> in both branches.
+			w.c('}');
 		}
 	}
 

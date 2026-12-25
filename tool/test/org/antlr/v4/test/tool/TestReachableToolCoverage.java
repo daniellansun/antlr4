@@ -278,6 +278,7 @@ public class TestReachableToolCoverage extends BaseTest {
 	public void mainHonorsExitAndDebugReturn() throws Exception {
 		mkdir(tmpdir);
 		final SecurityManager previous = System.getSecurityManager();
+		final boolean prevTrack = org.stringtemplate.v4.STGroup.trackCreationEvents;
 		System.setSecurityManager(new SecurityManager() {
 			@Override
 			public void checkPermission(Permission perm) { }
@@ -314,6 +315,7 @@ public class TestReachableToolCoverage extends BaseTest {
 			Tool.main(new String[] {"-Xlog", "-XdbgST"});
 		}
 		finally {
+			org.stringtemplate.v4.STGroup.trackCreationEvents = prevTrack;
 			System.setSecurityManager(previous);
 			File[] logs = new File(".").listFiles();
 			if (logs != null) {

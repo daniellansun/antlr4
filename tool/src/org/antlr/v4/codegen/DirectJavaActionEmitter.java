@@ -360,7 +360,7 @@ final class DirectJavaActionEmitter {
 			w.s(bits.getHexMask()).c(')');
 		}
 		else {
-			w.s("((");
+			w.s("(((");
 			emitOffsetShift(w, s.varName, bits.shift);
 			w.s(") & ~0x3f) == 0 && ((1L << ");
 			emitOffsetShift(w, s.varName, bits.shift);

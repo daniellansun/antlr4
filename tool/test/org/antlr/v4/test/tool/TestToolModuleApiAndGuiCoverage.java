@@ -171,32 +171,24 @@ public class TestToolModuleApiAndGuiCoverage extends BaseTest {
 			}
 		}
 
-		Tool t = new Tool(new String[]{"-XdbgST", "-o", tmpdir});
-		assertTrue(t.launch_ST_inspector);
-		t.help();
-		t.version();
-		t.log("c", "m");
-		t.log("m");
-		t.info("i");
-		t.addListener(new DefaultToolListener(t));
-		assertFalse(t.getListeners().isEmpty());
-		t.removeListeners();
-		try {
-			t.panic();
-			fail("expected ANTLR panic");
-		}
-		catch (Error e) {
-			assertTrue(e.getMessage().contains("panic"));
-		}
-
+		boolean prevTrack = org.stringtemplate.v4.STGroup.trackCreationEvents;
 		boolean prev = Tool.internalOption_PrintGrammarTree;
-		Tool.internalOption_PrintGrammarTree = true;
 		try {
+			Tool t = new Tool(new String[]{"-XdbgST", "-o", tmpdir});
+			assertTrue(t.launch_ST_inspector);
+			t.help(); t.version(); t.log("c", "m"); t.log("m"); t.info("i");
+			t.addListener(new DefaultToolListener(t));
+			assertFalse(t.getListeners().isEmpty());
+			t.removeListeners();
+			try { t.panic(); fail("expected ANTLR panic"); }
+			catch (Error e) { assertTrue(e.getMessage().contains("panic")); }
+			Tool.internalOption_PrintGrammarTree = true;
 			Grammar g = new Grammar("grammar P;\na:'x';\n");
 			g.tool.process(g, false);
 		}
 		finally {
 			Tool.internalOption_PrintGrammarTree = prev;
+			org.stringtemplate.v4.STGroup.trackCreationEvents = prevTrack;
 		}
 	}
 
