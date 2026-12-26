@@ -9,6 +9,7 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
+import org.antlr.v4.runtime.atn.LexerKeywordTable;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -431,6 +432,7 @@ final class CodePointLexerRunner {
 						  @NotNull DFAState ds0)
 	{
 		final int mode = recog._mode;
+		final LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
 		final int limit = data.length();
 		int pos = input.position;
 		int startIndex = pos;
@@ -562,7 +564,11 @@ final class CodePointLexerRunner {
 				if (exec == null) {
 					input.position = acceptIndex;
 					interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
-					return acceptState.getPrediction();
+					int type = acceptState.getPrediction();
+					if (kwTable != null && type == kwTable.getIdentifierType()) {
+						return kwTable.classify(data, startIndex, acceptIndex);
+					}
+					return type;
 				}
 				if (trySkipInPlace(recog, ds0, acceptState, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)) {
 					if (acceptIndex != pos) {
@@ -595,6 +601,7 @@ final class CodePointLexerRunner {
 							@NotNull DFAState ds0)
 	{
 		final int mode = recog._mode;
+		final LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
 		final int limit = input.size;
 		int pos = input.position;
 		int startIndex = pos;
@@ -715,7 +722,11 @@ final class CodePointLexerRunner {
 				if (exec == null) {
 					input.position = acceptIndex;
 					interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
-					return acceptState.getPrediction();
+					int type = acceptState.getPrediction();
+					if (kwTable != null && type == kwTable.getIdentifierType()) {
+						return classifyBuffered(kwTable, input, startIndex, acceptIndex);
+					}
+					return type;
 				}
 				if (trySkipInPlace(recog, ds0, acceptState, keepChannel, startIndex, acceptIndex, limit, acceptLine, acceptCharPos)) {
 					if (acceptIndex != pos) {
@@ -746,5 +757,29 @@ final class CodePointLexerRunner {
 		recog._interp.syncFastState(recog._mode, startIndex, acceptLine, acceptCharPos);
 		acceptState.getLexerActionExecutor().execute(recog, input, startIndex);
 		return acceptState.getPrediction();
+	}
+
+	private static int classifyBuffered(@NotNull LexerKeywordTable kwTable,
+										@NotNull CodePointCharStream input,
+										int startIndex,
+										int acceptIndex)
+	{
+		if (input instanceof CodePointCharStream.CodePoint8BitCharStream) {
+			return kwTable.classify(
+				((CodePointCharStream.CodePoint8BitCharStream) input).byteArray, startIndex, acceptIndex);
+		}
+		if (input instanceof CodePointCharStream.CodePoint16BitCharStream) {
+			return kwTable.classify(
+				((CodePointCharStream.CodePoint16BitCharStream) input).charArray, startIndex, acceptIndex);
+		}
+		if (input instanceof CodePointCharStream.CodePoint32BitCharStream) {
+			return kwTable.classify(
+				((CodePointCharStream.CodePoint32BitCharStream) input).intArray, startIndex, acceptIndex);
+		}
+		if (input instanceof CodePointCharStream.CodePointStringCharStream) {
+			return kwTable.classify(
+				((CodePointCharStream.CodePointStringCharStream) input).str, startIndex, acceptIndex);
+		}
+		return kwTable.classify((CharStream) input, startIndex, acceptIndex);
 	}
 }

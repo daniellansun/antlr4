@@ -1,0 +1,267 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.misc.IntervalSet;
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+import static org.antlr.v4.runtime.atn.TestF02LexerKeywordFactoring.add;
+import static org.antlr.v4.runtime.atn.TestF02LexerKeywordFactoring.addLiteralRule;
+import static org.antlr.v4.runtime.atn.TestF02LexerKeywordFactoring.addPlusSetRule;
+import static org.antlr.v4.runtime.atn.TestF02LexerKeywordFactoring.buildTwoRuleAtn;
+import static org.antlr.v4.runtime.atn.TestF02LexerKeywordFactoring.initRule;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Unit tests for {@link LexerKeywordTable} direct classification overloads,
+ * hash-collision probing, bounds handling, and defensive edge cases in
+ * {@link LexerKeywordAnalyzer} and {@link LexerKeywordRuleSim}.
+ */
+public class TestF02LexerKeywordAnalyzerAndTable {
+
+	@Test
+	public void testDirectClassifyOverloadsCollisionsAndBounds() {
+		// Construct table with both <64 ('$'=36) and >=64 ('a'..'z') first chars + forced hash collisions + alt >= 64
+		String[] lits = { "$", "ab", "ba", "ac", "ad", "ae", "af", "ag", "ifdef" };
+		int[] types = { 10, 11, 12, 13, 14, 15, 16, 17, 18 };
+		long[] supp = new long[] { 1L, 1L << 5 }; // alt 0 and alt 69
+		LexerKeywordTable tbl = new LexerKeywordTable(99, lits, types, supp);
+
+		assertEquals(99, tbl.getIdentifierType());
+		assertEquals(lits.length, tbl.getKeywordCount());
+		assertTrue(tbl.isSuppressedAlt(0));
+		assertTrue(tbl.isSuppressedAlt(69));
+		assertFalse(tbl.isSuppressedAlt(-1));
+		assertFalse(tbl.isSuppressedAlt(1));
+		assertFalse(tbl.isSuppressedAlt(200));
+
+		// Every literal matches across String, byte[], char[], int[], CharStream
+		for (int i = 0; i < lits.length; i++) {
+			String w = lits[i];
+			String padded = "X" + w + "Y";
+			assertEquals(types[i], tbl.classify(padded, 1, 1 + w.length()));
+			assertEquals(types[i], tbl.classify(padded.getBytes(StandardCharsets.ISO_8859_1), 1, 1 + w.length()));
+			assertEquals(types[i], tbl.classify(padded.toCharArray(), 1, 1 + w.length()));
+			int[] cps = new int[padded.length()];
+			for (int k = 0; k < padded.length(); k++) {
+				cps[k] = padded.charAt(k);
+			}
+			assertEquals(types[i], tbl.classify(cps, 1, 1 + w.length()));
+			assertEquals(types[i], tbl.classify(CharStreams.fromString(padded), 1, 1 + w.length()));
+		}
+
+		// Miss cases: empty, non-ASCII first, <64 miss ('!'), >=64 miss ('z'), len >= 64, len mask miss,
+		// same-len hash miss ("az"), prefix-of-keyword ("if" vs "ifdef"!), and non-ASCII inner char ("a\u00e9")
+		char[] c65 = new char[65]; Arrays.fill(c65, 'a');
+		String[] misses = { "", "\u00e9", "!", "z", "abc", "az", "if", "a\u00e9", "$x", new String(c65) };
+		for (String m : misses) {
+			assertEquals("String miss: " + m, 99, tbl.classify(m, 0, m.length()));
+			byte[] mb = m.getBytes(StandardCharsets.ISO_8859_1);
+			assertEquals("byte[] miss: " + m, 99, tbl.classify(mb, 0, mb.length));
+			assertEquals("char[] miss: " + m, 99, tbl.classify(m.toCharArray(), 0, m.length()));
+			int[] mi = new int[m.length()];
+			for (int k = 0; k < m.length(); k++) {
+				mi[k] = m.charAt(k);
+			}
+			assertEquals("int[] miss: " + m, 99, tbl.classify(mi, 0, mi.length));
+			assertEquals("CharStream miss: " + m, 99, tbl.classify(CharStreams.fromString(m), 0, m.length()));
+		}
+		// Negative int code point in int[] classify
+		assertEquals(99, tbl.classify(new int[] { -1, 'b' }, 0, 2));
+		// Parser ATN returns null
+		ATN parserAtn = ATNTestHelpers.buildParserAB();
+		assertNull(LexerKeywordTable.get(parserAtn, 0));
+		assertNull(LexerKeywordTable.getForModeStart(parserAtn.states.get(0)));
+		assertNull(LexerKeywordTable.getForModeStart(parserAtn, 0, parserAtn.states.get(0)));
+
+		// Empty mode list on lexer ATN
+		ATN emptyLex = new ATN(ATNType.LEXER, 1);
+		BasicState orphan = new BasicState();
+		emptyLex.addState(orphan);
+		assertNull(LexerKeywordTable.getForModeStart(orphan));
+		assertNull(LexerKeywordTable.getForModeStart(new BasicState())); // atn == null
+	}
+
+	@Test
+	public void testAnalyzerAndRuleSimDefensiveEdgesAndCaps() {
+		// 1. Missing rule arrays / <2 alts / null modeStart / empty states
+		ATN bare = new ATN(ATNType.LEXER, 1);
+		assertNull(LexerKeywordAnalyzer.analyze(bare, 0));
+		bare.ruleToTokenType = new int[2];
+		bare.ruleToStartState = new RuleStartState[2];
+		bare.ruleToStopState = new RuleStopState[2];
+		TokensStartState m0 = add(bare, new TokensStartState(), -1);
+		bare.defineMode("DEFAULT_MODE", m0);
+		assertNull(LexerKeywordAnalyzer.analyze(bare, 0)); // < 2 transitions
+
+		// 2. Non-epsilon / non-RuleStartState / optimized mismatch / precedence / out-of-order ruleIndex
+		ATN badStart = new ATN(ATNType.LEXER, 4);
+		badStart.ruleToTokenType = new int[] { 1, 2 };
+		badStart.ruleToStartState = new RuleStartState[2];
+		badStart.ruleToStopState = new RuleStopState[2];
+		TokensStartState bm0 = add(badStart, new TokensStartState(), -1);
+		badStart.defineMode("DEFAULT_MODE", bm0);
+		RuleStartState r0 = initRule(badStart, 0, 1);
+		RuleStartState r1 = initRule(badStart, 1, 2);
+		bm0.addTransition(new AtomTransition(r0, 'a'));
+		bm0.addTransition(new EpsilonTransition(r1));
+		assertNull(LexerKeywordAnalyzer.analyze(badStart, 0));
+
+		// Optimized transition count mismatch on modeStart
+		ATN optMis = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		optMis.modeToStartState.get(0).addOptimizedTransition(new EpsilonTransition(optMis.ruleToStartState[0]));
+		assertNull(LexerKeywordAnalyzer.analyze(optMis, 0));
+		// Optimized transition target mismatch on modeStart
+		ATN optMis2 = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		optMis2.modeToStartState.get(0).addOptimizedTransition(new EpsilonTransition(optMis2.ruleToStartState[1]));
+		optMis2.modeToStartState.get(0).addOptimizedTransition(new EpsilonTransition(optMis2.ruleToStartState[0]));
+		assertNull(LexerKeywordAnalyzer.analyze(optMis2, 0));
+
+		// Precedence rule start state / non-unique id token type / out-of-order ruleIndex
+		ATN precAtn = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		precAtn.ruleToStartState[0].isPrecedenceRule = true;
+		assertNull(LexerKeywordAnalyzer.analyze(precAtn, 0));
+
+		ATN dupTok = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		dupTok.ruleToTokenType[0] = 2; // same token type as ID (2)
+		assertNull(LexerKeywordAnalyzer.analyze(dupTok, 0));
+
+		// 3. Keyword rule edge cases: cyclic keyword, empty-string keyword, dead-end state, >32 literals
+		ATN cycKw = new ATN(ATNType.LEXER, 5);
+		cycKw.ruleToTokenType = new int[2];
+		cycKw.ruleToStartState = new RuleStartState[2];
+		cycKw.ruleToStopState = new RuleStopState[2];
+		TokensStartState cm0 = add(cycKw, new TokensStartState(), -1);
+		cycKw.defineMode("DEFAULT_MODE", cm0);
+		RuleStartState kCyc = initRule(cycKw, 0, 1);
+		BasicState cLoop = add(cycKw, new BasicState(), 0);
+		kCyc.addTransition(new AtomTransition(cLoop, 'a'));
+		cLoop.addTransition(new EpsilonTransition(kCyc)); // cycle!
+		cLoop.addTransition(new EpsilonTransition(kCyc.stopState));
+		cm0.addTransition(new EpsilonTransition(kCyc));
+		addPlusSetRule(cycKw, cm0, 1, 2, IntervalSet.of('a', 'z'), -1);
+		assertNull(LexerKeywordAnalyzer.analyze(cycKw, 0));
+
+		// Empty-string keyword + dead-end state + >32 literals in one rule
+		ATN emptyKw = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		emptyKw.ruleToStartState[0].addTransition(new EpsilonTransition(emptyKw.ruleToStopState[0]));
+		assertNull(LexerKeywordAnalyzer.analyze(emptyKw, 0));
+
+		ATN deadKw = new ATN(ATNType.LEXER, 5);
+		deadKw.ruleToTokenType = new int[2];
+		deadKw.ruleToStartState = new RuleStartState[2];
+		deadKw.ruleToStopState = new RuleStopState[2];
+		TokensStartState dm0 = add(deadKw, new TokensStartState(), -1);
+		deadKw.defineMode("DEFAULT_MODE", dm0);
+		RuleStartState kDead = initRule(deadKw, 0, 1);
+		BasicState dead = add(deadKw, new BasicState(), 0); // 0 transitions!
+		kDead.addTransition(new AtomTransition(dead, 'a'));
+		dm0.addTransition(new EpsilonTransition(kDead));
+		addPlusSetRule(deadKw, dm0, 1, 2, IntervalSet.of('a', 'z'), -1);
+		assertNull(LexerKeywordAnalyzer.analyze(deadKw, 0));
+
+		ATN manyLits = new ATN(ATNType.LEXER, 5);
+		manyLits.ruleToTokenType = new int[2];
+		manyLits.ruleToStartState = new RuleStartState[2];
+		manyLits.ruleToStopState = new RuleStopState[2];
+		TokensStartState mm0 = add(manyLits, new TokensStartState(), -1);
+		manyLits.defineMode("DEFAULT_MODE", mm0);
+		String[] lits33 = new String[33];
+		for (int i = 0; i < 33; i++) {
+			lits33[i] = "k" + (char) ('a' + (i / 26)) + (char) ('a' + (i % 26));
+		}
+		addLiteralRule(manyLits, mm0, 0, 1, lits33);
+		addPlusSetRule(manyLits, mm0, 1, 2, IntervalSet.of('a', 'z'), -1);
+		assertNull(LexerKeywordAnalyzer.analyze(manyLits, 0));
+
+		// 4. Multiple eligible identifier rules I -> analyzer picks the stronger candidate + shared fragment called twice
+		//    (covers PhaseQueue growth > 64 states, handleFragmentCall vis0/vis1 propagation, and bestRules/bestChars tiebreak)
+		ATN twoId = new ATN(ATNType.LEXER, 12);
+		twoId.ruleToTokenType = new int[6];
+		twoId.ruleToStartState = new RuleStartState[6];
+		twoId.ruleToStopState = new RuleStopState[6];
+		TokensStartState tm0 = add(twoId, new TokensStartState(), -1);
+		twoId.defineMode("DEFAULT_MODE", tm0);
+		addLiteralRule(twoId, tm0, 0, 1, "ab");
+		addLiteralRule(twoId, tm0, 1, 2, "xy");
+		addLiteralRule(twoId, tm0, 2, 3, "xz");
+		// ID1 matches [a-b]+ (only 1 keyword 'ab')
+		addPlusSetRule(twoId, tm0, 3, 4, IntervalSet.of('a', 'b'), -1);
+		// Fragment F: [a-z] plus a long epsilon chain >70 states so PhaseQueue resizes past 64!
+		RuleStartState frag = initRule(twoId, 5, 0);
+		ATNState cur = frag;
+		for (int i = 0; i < 70; i++) {
+			BasicState next = add(twoId, new BasicState(), 5);
+			cur.addTransition(new EpsilonTransition(next));
+			cur = next;
+		}
+		BasicState afterF = add(twoId, new BasicState(), 5);
+		cur.addTransition(new RangeTransition(afterF, 'x', 'z'));
+		afterF.addTransition(new EpsilonTransition(frag.stopState));
+		// ID2 calls fragment F twice (F F -> matches 2-char [x-z][x-z], covering vis1 re-entry on same fragment!)
+		RuleStartState id2 = initRule(twoId, 4, 5);
+		BasicState mid2 = add(twoId, new BasicState(), 4);
+		id2.addTransition(new RuleTransition(frag, 5, 0, mid2));
+		mid2.addTransition(new RuleTransition(frag, 5, 0, id2.stopState));
+		tm0.addTransition(new EpsilonTransition(id2));
+		twoId.clearDFA();
+		LexerKeywordTable best = LexerKeywordTable.get(twoId, 0);
+		assertNotNull(best);
+		assertEquals("Analyzer must select ID2 (type 5) factoring 2 keywords over ID1 (1 keyword)", 5, best.getIdentifierType());
+		assertEquals(2, best.getKeywordCount());
+
+		// 5. Recursive fragment rule in R > I hitting MAX_RULE_CALL_DEPTH (16) -> conservatively treated as prefix!
+		ATN recFrag = new ATN(ATNType.LEXER, 8);
+		recFrag.ruleToTokenType = new int[4];
+		recFrag.ruleToStartState = new RuleStartState[4];
+		recFrag.ruleToStopState = new RuleStopState[4];
+		TokensStartState rm0 = add(recFrag, new TokensStartState(), -1);
+		recFrag.defineMode("DEFAULT_MODE", rm0);
+		addLiteralRule(recFrag, rm0, 0, 1, "if");
+		addPlusSetRule(recFrag, rm0, 1, 2, IntervalSet.of('a', 'z'), -1);
+		RuleStartState rf = initRule(recFrag, 3, 0);
+		BasicState rMid = add(recFrag, new BasicState(), 3);
+		rf.addTransition(new RuleTransition(rf, 3, 0, rMid)); // left-recursive fragment -> hits depth cap!
+		rMid.addTransition(new AtomTransition(rf.stopState, 'x'));
+		RuleStartState rAfter = initRule(recFrag, 2, 3);
+		rAfter.addTransition(new RuleTransition(rf, 3, 0, rAfter.stopState));
+		rm0.addTransition(new EpsilonTransition(rAfter));
+		recFrag.clearDFA();
+		assertNull("Recursive fragment hitting depth cap must conservatively exclude 'if'", LexerKeywordTable.get(recFrag, 0));
+
+		// 6. R > I calling a normal fragment F_DASH : '-' [a-z]+ (exercises RULE_STOP pop in epsilonClose!)
+		ATN fragDash = new ATN(ATNType.LEXER, 8);
+		fragDash.ruleToTokenType = new int[4];
+		fragDash.ruleToStartState = new RuleStartState[4];
+		fragDash.ruleToStopState = new RuleStopState[4];
+		TokensStartState fdm0 = add(fragDash, new TokensStartState(), -1);
+		fragDash.defineMode("DEFAULT_MODE", fdm0);
+		addLiteralRule(fragDash, fdm0, 0, 1, "if");
+		addPlusSetRule(fragDash, fdm0, 1, 2, IntervalSet.of('a', 'z'), -1);
+		RuleStartState fIf = initRule(fragDash, 3, 0);
+		BasicState f1 = add(fragDash, new BasicState(), 3);
+		BasicState f2 = add(fragDash, new BasicState(), 3);
+		fIf.addTransition(new AtomTransition(f1, 'i'));
+		f1.addTransition(new AtomTransition(f2, 'f'));
+		f2.addTransition(new EpsilonTransition(fIf.stopState));
+		RuleStartState rFrag = initRule(fragDash, 2, 3);
+		BasicState afterCall = add(fragDash, new BasicState(), 2);
+		rFrag.addTransition(new RuleTransition(fIf, 3, 0, afterCall));
+		afterCall.addTransition(new AtomTransition(rFrag.stopState, '-'));
+		fdm0.addTransition(new EpsilonTransition(rFrag));
+		fragDash.clearDFA();
+		assertNull("Fragment-returning R>I with '-' continuation must exclude 'if'", LexerKeywordTable.get(fragDash, 0));
+	}
+}

@@ -8,6 +8,7 @@ package org.antlr.v4.runtime.dfa;
 
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.atn.LexerKeywordTable;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -74,6 +75,7 @@ final class FlatLexerTable {
 	static final int KIND_SKIP = 2;
 	static final int KIND_CHANNEL = 3;
 	static final int KIND_SLOW = 4;
+	static final int KIND_PLAIN_KEYWORD = 5;
 
 	static final int FLAG_CR_SELF_LOOP = 1 << 19;
 	static final int FLAG_HAS_SELF_LOOP = 1 << 28;
@@ -145,6 +147,7 @@ final class FlatLexerTable {
 	private static final byte TFLAG_SKIP_CR_FREE = 1;
 	private static final byte TFLAG_SKIP_SPACE_TAB_ONLY = 2;
 	private static final byte TFLAG_HIDDEN_CR_FREE = 4;
+	private static final byte TFLAG_HAS_KEYWORDS = 8;
 
 	private static final int FM_EMIT_HIDDEN = 1;
 	private static final int FM_HAS_EXT = 2;
@@ -187,9 +190,17 @@ final class FlatLexerTable {
 		this.fastHiddenLo = fastHiddenLo;
 		this.fastHiddenChannel = fastHiddenChannel;
 		this.fastHiddenEmitWord = fastHiddenEmitWord;
+		boolean hasKw = false;
+		for (int i = 1; i < stateMeta.length; i++) {
+			if (((stateMeta[i] >>> META_KIND_SHIFT) & META_KIND_MASK) == KIND_PLAIN_KEYWORD) {
+				hasKw = true;
+				break;
+			}
+		}
 		this.tableFlags = (byte) ((fastSkipCrFree ? TFLAG_SKIP_CR_FREE : 0)
 			| (fastSkipSpaceTabOnly ? TFLAG_SKIP_SPACE_TAB_ONLY : 0)
-			| (fastHiddenCrFree ? TFLAG_HIDDEN_CR_FREE : 0));
+			| (fastHiddenCrFree ? TFLAG_HIDDEN_CR_FREE : 0)
+			| (hasKw ? TFLAG_HAS_KEYWORDS : 0));
 		int mAll = precomputeModeByte(FLAG_SKIP_ELIGIBLE | FLAG_HIDDEN_ELIGIBLE, -1) & 0xFF;
 		int m0 = precomputeModeByte(FLAG_SKIP_ELIGIBLE | FLAG_HIDDEN_ELIGIBLE, 0) & 0xFF;
 		this.fastModes = (short) ((m0 << 8) | mAll);
@@ -223,6 +234,23 @@ final class FlatLexerTable {
 
 	final boolean isFastHiddenCrFree() {
 		return (tableFlags & TFLAG_HIDDEN_CR_FREE) != 0;
+	}
+
+	final boolean hasKeywords() {
+		return (tableFlags & TFLAG_HAS_KEYWORDS) != 0;
+	}
+
+	@Nullable
+	final LexerKeywordTable resolveKeywordTable() {
+		return (tableFlags & TFLAG_HAS_KEYWORDS) != 0 ? resolveKeywordTableSlow() : null;
+	}
+
+	@Nullable
+	private LexerKeywordTable resolveKeywordTableSlow() {
+		if (owner == null || buildEpoch != owner.getClearEpoch()) {
+			return null;
+		}
+		return LexerKeywordTable.getForModeStart(owner.atnStartState);
 	}
 
 	final int resolveFastModeByte(int flags, int keepEnc) {
@@ -583,6 +611,10 @@ final class FlatLexerTable {
 		final short[] st = this.startTrans;
 		final int[] metaArr = this.stateMeta;
 		final long[] sm = this.selfMasks;
+		final LexerKeywordTable kwTable = resolveKeywordTable();
+		if (kwTable == null && hasKeywords()) {
+			return (((long) pos) << 32) | (((long) STOP_SLOW) << 16);
+		}
 
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
@@ -627,7 +659,12 @@ final class FlatLexerTable {
 					break;
 				}
 				nextPos = (int) sl;
-				typePlus1AndCh = ((metaArr[s] & META_TYPE_MASK) + 1) << 2;
+				int sMeta = metaArr[s];
+				int type = sMeta & META_TYPE_MASK;
+				if (kwTable != null && ((sMeta >>> META_KIND_SHIFT) & META_KIND_MASK) == KIND_PLAIN_KEYWORD) {
+					type = kwTable.classify(data, pos, nextPos);
+				}
+				typePlus1AndCh = (type + 1) << 2;
 				pendingT = nextC;
 			}
 			else {
@@ -641,6 +678,10 @@ final class FlatLexerTable {
 					if (kind == KIND_PLAIN) {
 						nextPos = acceptPos;
 						typePlus1AndCh = ((accMeta & META_TYPE_MASK) + 1) << 2;
+					}
+					else if (kind == KIND_PLAIN_KEYWORD && kwTable != null) {
+						nextPos = acceptPos;
+						typePlus1AndCh = (kwTable.classify(data, pos, acceptPos) + 1) << 2;
 					}
 					else if (kind == KIND_SKIP && acceptPos > pos && acceptPos < limit) {
 						pos = acceptPos;
@@ -719,6 +760,10 @@ final class FlatLexerTable {
 		final short[] st = this.startTrans;
 		final int[] metaArr = this.stateMeta;
 		final long[] sm = this.selfMasks;
+		final LexerKeywordTable kwTable = resolveKeywordTable();
+		if (kwTable == null && hasKeywords()) {
+			return (((long) pos) << 32) | (((long) STOP_SLOW) << 16);
+		}
 
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
@@ -778,7 +823,12 @@ final class FlatLexerTable {
 					break;
 				}
 				nextPos = (int) sl;
-				typePlus1AndCh = ((metaArr[s] & META_TYPE_MASK) + 1) << 2;
+				int sMeta = metaArr[s];
+				int type = sMeta & META_TYPE_MASK;
+				if (kwTable != null && ((sMeta >>> META_KIND_SHIFT) & META_KIND_MASK) == KIND_PLAIN_KEYWORD) {
+					type = kwTable.classify(data, pos, nextPos);
+				}
+				typePlus1AndCh = (type + 1) << 2;
 				pendingT = nextC;
 			}
 			else {
@@ -792,6 +842,10 @@ final class FlatLexerTable {
 					if (kind == KIND_PLAIN) {
 						nextPos = acceptPos;
 						typePlus1AndCh = ((accMeta & META_TYPE_MASK) + 1) << 2;
+					}
+					else if (kind == KIND_PLAIN_KEYWORD && kwTable != null) {
+						nextPos = acceptPos;
+						typePlus1AndCh = (kwTable.classify(data, pos, acceptPos) + 1) << 2;
 					}
 					else if (acceptPos > pos && acceptPos < limit
 							&& ((kind == KIND_SKIP && skipEligible)

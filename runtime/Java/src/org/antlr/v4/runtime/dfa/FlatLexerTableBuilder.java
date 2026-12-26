@@ -15,6 +15,7 @@ import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.LexerAction;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.LexerChannelAction;
+import org.antlr.v4.runtime.atn.LexerKeywordTable;
 import org.antlr.v4.runtime.atn.LexerSkipAction;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -80,9 +81,52 @@ final class FlatLexerTableBuilder {
 		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap);
 		final int numStates = idMap.size();
 
+		final LexerKeywordTable kwTable = LexerKeywordTable.getForModeStart(dfa.atnStartState);
+		final int keywordIdType = kwTable != null ? kwTable.getIdentifierType() : -1;
+
+		// B1: Snapshot terminal status once per discovered state to prevent any
+		// race with volatile DFAState.terminalDemoted, then partition IDs into
+		// 1..numNonTerminal (non-terminal rows) and numNonTerminal+1..numStates (terminals).
+		final int[] rawMeta = new int[numStates + 1];
+		final boolean[] isTerminal = new boolean[numStates + 1];
+		int numNonTerminal = 0;
+		for (int bfsId = 1; bfsId <= numStates; bfsId++) {
+			DFAState s = queue[bfsId];
+			int m = classifyAcceptState(s);
+			int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
+			if (keywordIdType > 0 && kind == FlatLexerTable.KIND_PLAIN
+					&& (m & FlatLexerTable.META_TYPE_MASK) == keywordIdType) {
+				m = (m & ~(FlatLexerTable.META_KIND_MASK << FlatLexerTable.META_KIND_SHIFT))
+					| (FlatLexerTable.KIND_PLAIN_KEYWORD << FlatLexerTable.META_KIND_SHIFT);
+				kind = FlatLexerTable.KIND_PLAIN_KEYWORD;
+			}
+			if (bfsId != 1 && kind != FlatLexerTable.KIND_NONE && kind != FlatLexerTable.KIND_SLOW
+					&& s.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
+				isTerminal[bfsId] = true;
+				m |= FlatLexerTable.FLAG_EOF_ERROR;
+			}
+			else {
+				numNonTerminal++;
+			}
+			rawMeta[bfsId] = m;
+		}
+
+		final int[] remap = new int[numStates + 1];
+		final DFAState[] nonTermStates = new DFAState[numNonTerminal + 1];
 		final int[] meta = new int[numStates + 1];
-		final long[] selfMasks = new long[(numStates + 1) << 1];
-		final short[] raw = buildRawTransitions(queue, numStates, idMap, meta, selfMasks);
+		int nextNonTerm = 1;
+		int nextTerm = numNonTerminal + 1;
+		for (int bfsId = 1; bfsId <= numStates; bfsId++) {
+			int newId = isTerminal[bfsId] ? nextTerm++ : nextNonTerm++;
+			remap[bfsId] = newId;
+			meta[newId] = rawMeta[bfsId];
+			if (!isTerminal[bfsId]) {
+				nonTermStates[newId] = queue[bfsId];
+			}
+		}
+
+		final long[] selfMasks = new long[(numNonTerminal + 1) << 1];
+		final short[] raw = buildRawTransitions(nonTermStates, numNonTerminal, idMap, remap, meta, selfMasks);
 		final short[] startTrans = buildStartDispatch(raw, meta);
 
 		final int atnRules = dfa.atnStartState.atn.ruleToStartState != null
@@ -98,7 +142,7 @@ final class FlatLexerTableBuilder {
 		final int shift;
 		final short[] compactTrans;
 		if (useDirect) {
-			directTrans = packDirectByteTransitions(raw, numStates);
+			directTrans = packDirectByteTransitions(raw, numNonTerminal);
 			cClass = null;
 			shift = 0;
 			compactTrans = null;
@@ -107,7 +151,7 @@ final class FlatLexerTableBuilder {
 			directTrans = null;
 			cClass = new byte[128];
 			int[] shiftOut = new int[1];
-			compactTrans = compressTransitions(raw, numStates, cClass, shiftOut);
+			compactTrans = compressTransitions(raw, numNonTerminal, cClass, shiftOut);
 			shift = shiftOut[0];
 		}
 
@@ -204,31 +248,17 @@ final class FlatLexerTableBuilder {
 		return queue;
 	}
 
-	private static short[] buildRawTransitions(@NotNull DFAState[] queue,
-											   int numStates,
+	private static short[] buildRawTransitions(@NotNull DFAState[] nonTermStates,
+											   int numNonTerminal,
 											   @NotNull IdentityObjectIntMap idMap,
+											   @NotNull int[] remap,
 											   @NotNull int[] meta,
 											   @NotNull long[] selfMasks)
 	{
-		final boolean[] terminal = new boolean[numStates + 1];
-		for (int id = 1; id <= numStates; id++) {
-			DFAState s = queue[id];
-			int m = classifyAcceptState(s);
-			int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
-			if (kind != FlatLexerTable.KIND_NONE && kind != FlatLexerTable.KIND_SLOW
-					&& s.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
-				terminal[id] = true;
-				m |= FlatLexerTable.FLAG_EOF_ERROR;
-			}
-			meta[id] = m;
-		}
-		final short[] raw = new short[(numStates + 1) << 7];
-		for (int id = 1; id <= numStates; id++) {
-			DFAState s = queue[id];
+		final short[] raw = new short[(numNonTerminal + 1) << 7];
+		for (int id = 1; id <= numNonTerminal; id++) {
+			DFAState s = nonTermStates[id];
 			int row = id << 7;
-			if (terminal[id]) {
-				continue;
-			}
 			DFAState.AsciiSelfLoopSnapshot snap = s.getAsciiSelfLoopSnapshot();
 			long lo = snap.lo | snap.staticLo;
 			long hi = snap.hi | snap.staticHi;
@@ -265,12 +295,13 @@ final class FlatLexerTableBuilder {
 					else {
 						hasNonSelfEdge = true;
 						allNonSelfError = false;
-						int tId = idMap.get(target);
-						if (tId == 0) {
+						int bfsId = idMap.get(target);
+						if (bfsId == 0) {
 							raw[row | c] = FlatLexerTable.EDGE_MISS;
 						}
 						else {
-							raw[row | c] = terminal[tId] ? (short) -(tId + 1) : (short) tId;
+							int tId = remap[bfsId];
+							raw[row | c] = tId > numNonTerminal ? (short) -(tId + 1) : (short) tId;
 						}
 					}
 				}
@@ -358,7 +389,7 @@ final class FlatLexerTableBuilder {
 			else if (edge > 0 && c != '\n' && c != '\r') {
 				int m = meta[edge];
 				int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
-				if (kind == FlatLexerTable.KIND_PLAIN
+				if ((kind == FlatLexerTable.KIND_PLAIN || kind == FlatLexerTable.KIND_PLAIN_KEYWORD)
 						&& (m & sealedPlainMask) == sealedPlainWant
 						&& raw[(edge << 7) | '\r'] == FlatLexerTable.EDGE_ERROR) {
 					start[c] = (short) (edge + FlatLexerTable.START_SELF_LOOP_BASE);
@@ -374,8 +405,8 @@ final class FlatLexerTableBuilder {
 		return start;
 	}
 
-	private static byte[] packDirectByteTransitions(@NotNull short[] raw, int numStates) {
-		final int len = (numStates + 1) << 7;
+	private static byte[] packDirectByteTransitions(@NotNull short[] raw, int numNonTerminal) {
+		final int len = (numNonTerminal + 1) << 7;
 		final byte[] out = new byte[len];
 		for (int i = 1 << 7; i < len; i++) {
 			out[i] = (byte) raw[i];
@@ -384,14 +415,14 @@ final class FlatLexerTableBuilder {
 	}
 
 	private static short[] compressTransitions(@NotNull short[] raw,
-											   int numStates,
+											   int numNonTerminal,
 											   @NotNull byte[] cClass,
 											   @NotNull int[] shiftOut)
 	{
 		final int[] repChar = new int[128];
 		final int[] colHash = new int[128];
 		Arrays.fill(colHash, 1);
-		for (int id = 1; id <= numStates; id++) {
+		for (int id = 1; id <= numNonTerminal; id++) {
 			int row = id << 7;
 			for (int c = 0; c < 128; c++) {
 				colHash[c] = 31 * colHash[c] + raw[row | c];
@@ -403,7 +434,7 @@ final class FlatLexerTableBuilder {
 			int found = -1;
 			for (int cls = 0; cls < numClasses; cls++) {
 				int rep = repChar[cls];
-				if (colHash[rep] == h && columnsEqual(raw, numStates, rep, c)) {
+				if (colHash[rep] == h && columnsEqual(raw, numNonTerminal, rep, c)) {
 					found = cls;
 					break;
 				}
@@ -419,8 +450,8 @@ final class FlatLexerTableBuilder {
 			shift++;
 		}
 		shiftOut[0] = shift;
-		final short[] compactTrans = new short[(numStates + 1) << shift];
-		for (int id = 1; id <= numStates; id++) {
+		final short[] compactTrans = new short[(numNonTerminal + 1) << shift];
+		for (int id = 1; id <= numNonTerminal; id++) {
 			int dstRow = id << shift;
 			int srcRow = id << 7;
 			for (int cls = 0; cls < numClasses; cls++) {
@@ -440,8 +471,8 @@ final class FlatLexerTableBuilder {
 		return ((((c < 64 ? lo : hi) >>> c) & 1L) != 0L);
 	}
 
-	private static boolean columnsEqual(short[] raw, int numStates, int c1, int c2) {
-		for (int id = 1; id <= numStates; id++) {
+	private static boolean columnsEqual(short[] raw, int numNonTerminal, int c1, int c2) {
+		for (int id = 1; id <= numNonTerminal; id++) {
 			int row = id << 7;
 			if (raw[row | c1] != raw[row | c2]) {
 				return false;

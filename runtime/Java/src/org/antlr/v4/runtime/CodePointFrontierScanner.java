@@ -11,6 +11,7 @@ import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerAction;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.LexerChannelAction;
+import org.antlr.v4.runtime.atn.LexerKeywordTable;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -121,6 +122,7 @@ final class CodePointFrontierScanner {
 		}
 		final int mode = recog._mode;
 		final DFA dfa = interp.atn.modeToDFA[mode];
+		final LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
 		int t = data.charAt(pos);
@@ -313,6 +315,9 @@ final class CodePointFrontierScanner {
 				}
 				interp.syncFastState(mode, startIndex, acceptLine, acceptIndex - acceptLineStart);
 				int type = acceptState.getPrediction();
+				if (kwTable != null && type == kwTable.getIdentifierType()) {
+					type = kwTable.classify(data, startIndex, acceptIndex);
+				}
 				int startCol = startIndex - tokenStartLineStart;
 				if (emitToken) {
 					return new CommonToken(recog._tokenFactorySourcePair, type, Token.DEFAULT_CHANNEL,

@@ -19,11 +19,6 @@ import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.util.ArrayList;
-import java.util.List;
-
 /**
  * ATN interpreter for lexers. Builds and consults a per-mode DFA cache while
  * falling back to ATN simulation for unseen edges, retaining an occupancy-aware
@@ -111,84 +106,11 @@ public class LexerATNSimulator extends ATNSimulator {
 	private final boolean useFastExec;
 
 	private static boolean hasNoHookOverrides(Class<?> actual) {
-		return NO_HOOK_OVERRIDES.get(actual);
-	}
-
-	/**
-	 * Lazy holder for all non-private, non-final, non-static methods declared
-	 * on {@link LexerATNSimulator} and {@link ATNSimulator} (excluding
-	 * {@link #fastDfaEligibleClass()}). Avoids eager reflective inspection in
-	 * {@code LexerATNSimulator.<clinit>} on standard runs that never subclass
-	 * {@link LexerATNSimulator}. {@code null} if restricted by a
-	 * {@link SecurityManager}.
-	 */
-	private static final class HookHolder {
-		@Nullable
-		static final Method[] OVERRIDABLE_HOOKS = collectOverridableHooks();
-
-		private HookHolder() {
-		}
-	}
-
-	/**
-	 * Cached structural override check for legacy helper-only subclasses (such
-	 * as Apache Groovy's and ANTLR4's {@code PositionAdjustingLexerATNSimulator})
-	 * that inherit {@link #fastDfaEligibleClass()} without overriding any hook.
-	 */
-	private static final ClassValue<Boolean> NO_HOOK_OVERRIDES = new ClassValue<Boolean>() {
-		@Override
-		protected Boolean computeValue(Class<?> type) {
-			if (type == LexerATNSimulator.class) return Boolean.TRUE;
-			Method[] hooks = HookHolder.OVERRIDABLE_HOOKS;
-			if (hooks == null) return Boolean.FALSE;
-			try {
-				ClassLoader baseLoader = LexerATNSimulator.class.getClassLoader();
-				String basePkg = packageName(LexerATNSimulator.class);
-				for (Class<?> c = type; c != null && c != LexerATNSimulator.class; c = c.getSuperclass()) {
-					boolean samePkg = c.getClassLoader() == baseLoader && basePkg.equals(packageName(c));
-					for (Method hook : hooks) {
-						int hm = hook.getModifiers();
-						if (!Modifier.isPublic(hm) && !Modifier.isProtected(hm) && !samePkg) continue;
-						try {
-							Method sub = c.getDeclaredMethod(hook.getName(), hook.getParameterTypes());
-							if (!Modifier.isPrivate(sub.getModifiers()) && !Modifier.isStatic(sub.getModifiers())) {
-								return Boolean.FALSE;
-							}
-						}
-						catch (NoSuchMethodException ignored) { }
-					}
-				}
-				return Boolean.TRUE;
-			}
-			catch (SecurityException | LinkageError ex) {
-				return Boolean.FALSE;
-			}
-		}
-	};
-
-	@Nullable
-	private static Method[] collectOverridableHooks() {
-		try {
-			List<Method> hooks = new ArrayList<Method>();
-			for (Class<?> owner : new Class<?>[] { LexerATNSimulator.class, ATNSimulator.class }) {
-				for (Method m : owner.getDeclaredMethods()) {
-					int mods = m.getModifiers();
-					if (Modifier.isPrivate(mods) || Modifier.isStatic(mods) || Modifier.isFinal(mods) || m.isSynthetic()) continue;
-					if ("fastDfaEligibleClass".equals(m.getName()) && m.getParameterTypes().length == 0) continue;
-					hooks.add(m);
-				}
-			}
-			return hooks.toArray(new Method[hooks.size()]);
-		}
-		catch (SecurityException ex) {
-			return null;
-		}
+		return LexerSimulatorHooks.hasNoHookOverrides(actual);
 	}
 
 	private static String packageName(Class<?> c) {
-		String name = c.getName();
-		int dot = name.lastIndexOf('.');
-		return dot >= 0 ? name.substring(0, dot) : "";
+		return LexerSimulatorHooks.packageName(c);
 	}
 
 	/**
@@ -607,7 +529,14 @@ public class LexerATNSimulator extends ATNSimulator {
 			LexerActionExecutor lexerActionExecutor = prevAccept.dfaState.getLexerActionExecutor();
 			accept(input, lexerActionExecutor, startIndex,
 				prevAccept.index, prevAccept.line, prevAccept.charPos);
-			return prevAccept.dfaState.getPrediction();
+			int pred = prevAccept.dfaState.getPrediction();
+			if (lexerActionExecutor == null) {
+				LexerKeywordTable kw = LexerKeywordTable.get(atn, mode);
+				if (kw != null && pred == kw.identifierType) {
+					return kw.classify(input, startIndex, prevAccept.index);
+				}
+			}
+			return pred;
 		}
 		else {
 			// if no accept and EOF is first char, return EOF
@@ -720,7 +649,11 @@ public class LexerATNSimulator extends ATNSimulator {
 		// Capacity hint from the mode start state's fan-out (shared scratch policy).
 		int transitionCount = p.getNumberOfTransitions();
 		ATNConfigSet configs = new OrderedATNConfigSet(ATNConfigSet.scratchCapacity(transitionCount));
+		LexerKeywordTable kw = LexerKeywordTable.getForModeStart(atn, mode, p);
 		for (int i=0; i<transitionCount; i++) {
+			if (kw != null && kw.isSuppressedAlt(i)) {
+				continue;
+			}
 			ATNState target = p.transition(i).target;
 			ATNConfig c = ATNConfig.create(target, i+1, initialContext);
 			closure(input, c, configs, false, false, false);

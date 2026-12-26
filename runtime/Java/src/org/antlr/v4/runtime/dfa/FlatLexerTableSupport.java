@@ -8,6 +8,7 @@ package org.antlr.v4.runtime.dfa;
 
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
+import org.antlr.v4.runtime.atn.LexerKeywordTable;
 import org.antlr.v4.runtime.misc.NotNull;
 
 /**
@@ -363,13 +364,20 @@ final class FlatLexerTableSupport {
 
 		int accMeta = tbl.stateMeta[acceptState];
 		int kind = (accMeta >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
-		if (kind == FlatLexerTable.KIND_PLAIN) {
+		if (kind == FlatLexerTable.KIND_PLAIN || kind == FlatLexerTable.KIND_PLAIN_KEYWORD) {
 			int len = acceptPos - tokenStart;
 			int col = tokenStart - tokenLineStart;
 			if (((tokenStart >>> 19) | (len >>> 8) | (tokenLine >>> 14) | (col >>> 10)) != 0) {
 				return ((long) FlatLexerTable.STOP_OVERFLOW) << 16;
 			}
 			int type = accMeta & FlatLexerTable.META_TYPE_MASK;
+			if (kind == FlatLexerTable.KIND_PLAIN_KEYWORD) {
+				LexerKeywordTable kwTable = tbl.resolveKeywordTable();
+				if (kwTable == null) {
+					return ((long) FlatLexerTable.STOP_SLOW) << 16;
+				}
+				type = kwTable.classify(data, tokenStart, acceptPos);
+			}
 			outCompact[outOff] = FlatLexerTable.packCompactRecord(tokenStart, len, (type + 1) << 2, tokenLine, col);
 			interp.setLine(acceptLine);
 			interp.setCharPositionInLine(acceptPos - acceptLineStart);
@@ -461,6 +469,10 @@ final class FlatLexerTableSupport {
 		final short[] st = tbl.startTransTable();
 		final int[] metaArr = tbl.stateMeta;
 		final long[] sm = tbl.selfMasks;
+		final LexerKeywordTable kwTable = tbl.resolveKeywordTable();
+		if (kwTable == null && tbl.hasKeywords()) {
+			return (((long) pos) << 32) | (((long) FlatLexerTable.STOP_SLOW) << 16);
+		}
 
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
@@ -522,7 +534,14 @@ final class FlatLexerTableSupport {
 						break;
 					}
 					nextPos = (int) sl;
-					typePlus1AndCh = ((metaArr[s] & FlatLexerTable.META_TYPE_MASK) + 1) << 2;
+					int sMeta = metaArr[s];
+					int type = sMeta & FlatLexerTable.META_TYPE_MASK;
+					if (kwTable != null
+							&& ((sMeta >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK)
+								== FlatLexerTable.KIND_PLAIN_KEYWORD) {
+						type = kwTable.classify(data, pos, nextPos);
+					}
+					typePlus1AndCh = (type + 1) << 2;
 					pendingT = nextC;
 				}
 				else {
@@ -536,6 +555,10 @@ final class FlatLexerTableSupport {
 						if (kind == FlatLexerTable.KIND_PLAIN) {
 							nextPos = acceptPos;
 							typePlus1AndCh = ((accMeta & FlatLexerTable.META_TYPE_MASK) + 1) << 2;
+						}
+						else if (kind == FlatLexerTable.KIND_PLAIN_KEYWORD && kwTable != null) {
+							nextPos = acceptPos;
+							typePlus1AndCh = (kwTable.classify(data, pos, acceptPos) + 1) << 2;
 						}
 						else if (kind == FlatLexerTable.KIND_CHANNEL) {
 							int ch = (accMeta >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK;
@@ -620,6 +643,10 @@ final class FlatLexerTableSupport {
 		final short[] st = tbl.startTransTable();
 		final int[] metaArr = tbl.stateMeta;
 		final long[] sm = tbl.selfMasks;
+		final LexerKeywordTable kwTable = tbl.resolveKeywordTable();
+		if (kwTable == null && tbl.hasKeywords()) {
+			return (((long) pos) << 32) | (((long) FlatLexerTable.STOP_SLOW) << 16);
+		}
 
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
@@ -710,7 +737,14 @@ final class FlatLexerTableSupport {
 						break;
 					}
 					nextPos = (int) sl;
-					typePlus1AndCh = ((metaArr[s] & FlatLexerTable.META_TYPE_MASK) + 1) << 2;
+					int sMeta = metaArr[s];
+					int type = sMeta & FlatLexerTable.META_TYPE_MASK;
+					if (kwTable != null
+							&& ((sMeta >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK)
+								== FlatLexerTable.KIND_PLAIN_KEYWORD) {
+						type = kwTable.classify(data, pos, nextPos);
+					}
+					typePlus1AndCh = (type + 1) << 2;
 					pendingT = nextC;
 				}
 				else {
@@ -724,6 +758,10 @@ final class FlatLexerTableSupport {
 						if (kind == FlatLexerTable.KIND_PLAIN) {
 							nextPos = acceptPos;
 							typePlus1AndCh = ((accMeta & FlatLexerTable.META_TYPE_MASK) + 1) << 2;
+						}
+						else if (kind == FlatLexerTable.KIND_PLAIN_KEYWORD && kwTable != null) {
+							nextPos = acceptPos;
+							typePlus1AndCh = (kwTable.classify(data, pos, acceptPos) + 1) << 2;
 						}
 						else if (kind == FlatLexerTable.KIND_CHANNEL && emitHidden) {
 							int ch = (accMeta >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK;
