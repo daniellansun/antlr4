@@ -12,7 +12,6 @@ import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -112,30 +111,39 @@ final class FlatParserDfaTable {
 	}
 
 	/**
+	 * Lazily allocated per-decision warmup, miss, and publication state. Created
+	 * strictly for decisions that take a warm multi-token walk after the ATN
+	 * passes global cold-build quiescence.
+	 */
+	static final class DecisionSlot {
+		volatile int edgeTick;
+		volatile int buildState;
+		int warmHits;
+		int observedEdgeTick;
+		int missCount;
+		int clearGen;
+		int rebuildCount;
+
+		synchronized void onEdgeAdded() {
+			edgeTick++;
+		}
+	}
+
+	/**
 	 * Lazy per-{@link ATN} container for published {@link FlatParserDfaTable}
-	 * instances and compact quiescence/miss counters. Allocated only when a
-	 * parser executes a multi-token warm SLL decision.
+	 * instances and lazy per-decision {@link DecisionSlot}s. Allocated only
+	 * after the ATN passes global cold-build quiescence, avoiding eager
+	 * per-decision {@code AtomicIntegerArray} and counter arrays during cold
+	 * builds.
 	 */
 	static final class FlatParserState {
 		final AtomicReferenceArray<FlatParserDfaTable> tables;
-		final AtomicIntegerArray edgeTicks;
-		final AtomicIntegerArray buildStates;
-		final int[] warmHits;
-		final int[] observedEdgeTicks;
-		final int[] missCounts;
-		final int[] clearGens;
-		final byte[] rebuildCounts;
+		final AtomicReferenceArray<DecisionSlot> slots;
 
 		FlatParserState(int decisionCount) {
 			int n = Math.max(0, decisionCount);
 			this.tables = new AtomicReferenceArray<FlatParserDfaTable>(n);
-			this.edgeTicks = new AtomicIntegerArray(n);
-			this.buildStates = new AtomicIntegerArray(n);
-			this.warmHits = new int[n];
-			this.observedEdgeTicks = new int[n];
-			this.missCounts = new int[n];
-			this.clearGens = new int[n];
-			this.rebuildCounts = new byte[n];
+			this.slots = new AtomicReferenceArray<DecisionSlot>(n);
 		}
 
 		@Nullable
@@ -143,42 +151,89 @@ final class FlatParserDfaTable {
 			return decision >= 0 && decision < tables.length() ? tables.get(decision) : null;
 		}
 
+		@Nullable
+		DecisionSlot getSlot(int decision) {
+			return decision >= 0 && decision < slots.length() ? slots.get(decision) : null;
+		}
+
+		@Nullable
+		DecisionSlot getOrCreateSlot(int decision) {
+			if (decision < 0 || decision >= slots.length()) {
+				return null;
+			}
+			DecisionSlot slot = slots.get(decision);
+			if (slot != null) {
+				return slot;
+			}
+			DecisionSlot created = new DecisionSlot();
+			return slots.compareAndSet(decision, null, created) ? created : slots.get(decision);
+		}
+
 		void onEdgeAdded(int decision) {
-			if (decision >= 0 && decision < edgeTicks.length()) {
-				edgeTicks.incrementAndGet(decision);
+			if (decision >= 0 && decision < slots.length()) {
+				DecisionSlot slot = slots.get(decision);
+				if (slot != null) {
+					slot.onEdgeAdded();
+				}
 			}
 		}
 
-		synchronized void clearDecision(int decision) {
-			if (decision >= 0 && decision < tables.length()) {
-				clearDecisionLocked(decision);
+		void clearDecision(int decision) {
+			if (decision < 0 || decision >= tables.length()) {
+				return;
+			}
+			DecisionSlot slot = slots.get(decision);
+			if (slot != null) {
+				clearSlot(decision, slot);
+			}
+			else if (tables.get(decision) != null) {
+				tables.set(decision, null);
 			}
 		}
 
-		synchronized void clearAll() {
+		void clearAll() {
 			for (int d = 0, n = tables.length(); d < n; d++) {
-				clearDecisionLocked(d);
+				DecisionSlot slot = slots.get(d);
+				if (slot != null) {
+					clearSlot(d, slot);
+				}
+				else if (tables.get(d) != null) {
+					tables.set(d, null);
+				}
 			}
 		}
 
-		private void clearDecisionLocked(int decision) {
-			tables.set(decision, null);
-			int tick = edgeTicks.incrementAndGet(decision);
-			clearGens[decision]++;
-			warmHits[decision] = 0;
-			observedEdgeTicks[decision] = tick;
-			missCounts[decision] = 0;
-			rebuildCounts[decision] = 0;
-			buildStates.set(decision, 0);
+		private void clearSlot(int decision, @NotNull DecisionSlot slot) {
+			synchronized (slot) {
+				tables.set(decision, null);
+				int tick = ++slot.edgeTick;
+				slot.clearGen++;
+				slot.warmHits = 0;
+				slot.observedEdgeTick = tick;
+				slot.missCount = 0;
+				slot.rebuildCount = 0;
+				slot.buildState = 0;
+			}
 		}
 	}
 
 	/**
 	 * Compact ({@code <= 35 B MaxInlineSize}) cold-edge notification hook called
-	 * from {@link ParserATNSimulator#addDFAEdge} to advance a decision's
-	 * quiescence edge tick without touching {@link DFA} or {@link DFAState}.
+	 * from {@link ParserATNSimulator#addDFAEdge}. While the ATN is in cold-build
+	 * phase ({@code !reg.flatAtnQuiescent}), resets the heuristic warm streak
+	 * without allocating {@link FlatParserState} or writing when already zero.
 	 */
 	static void onParserEdgeAdded(@NotNull AtnOptRegistry reg, @Nullable DFA dfa) {
+		if (!reg.flatAtnQuiescent) {
+			if (reg.flatGlobalWarmHits != 0) {
+				reg.flatGlobalWarmHits = 0;
+			}
+			return;
+		}
+		onQuiescentEdgeAdded(reg, dfa);
+	}
+
+	private static void onQuiescentEdgeAdded(@NotNull AtnOptRegistry reg, @Nullable DFA dfa) {
 		FlatParserState st = reg.flatParserState;
 		if (st != null && dfa != null && !dfa.isPrecedenceDfa()) {
 			st.onEdgeAdded(dfa.decision);

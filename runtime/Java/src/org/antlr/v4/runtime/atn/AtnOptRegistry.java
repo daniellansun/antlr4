@@ -97,12 +97,24 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 
 	/**
 	 * Lazily allocated per-decision flat multi-token parser DFA tables and
-	 * quiescence/miss counters ({@code F20}). Remains {@code null} on lexer
-	 * ATNs and purely LL(1) parsers; cleared per decision by
-	 * {@link #clearFlatParserDfa(int)} and globally by {@link #onClearDFA()}.
+	 * lazy per-decision quiescence slots ({@code F20}). Remains {@code null}
+	 * until the ATN passes global cold-build quiescence ({@link #flatAtnQuiescent});
+	 * cleared per decision by {@link #clearFlatParserDfa(int)} and globally by
+	 * {@link #onClearDFA()}.
 	 */
 	@Nullable
 	volatile FlatParserDfaTable.FlatParserState flatParserState;
+
+	/**
+	 * Latched {@code true} once {@link FlatParserDfaBuilder#GLOBAL_QUIESCENCE_HITS}
+	 * consecutive warm multi-token hits occur with zero new parser DFA edges on
+	 * this ATN, preventing premature cold-build {@code F20} allocation/churn.
+	 * Reset to {@code false} on {@link #onClearDFA()} and registry drop.
+	 */
+	volatile boolean flatAtnQuiescent;
+
+	/** Heuristic warm multi-token hit streak since the last cold parser DFA edge. */
+	int flatGlobalWarmHits;
 
 	/**
 	 * Opt-in whole-decision generational selective DFA evictor ({@code F25-EVICT}),
@@ -434,6 +446,8 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 		if (modeMintermEdges.length != 0) {
 			modeMintermEdges = EMPTY_MINTERM_EDGES;
 		}
+		flatAtnQuiescent = false;
+		flatGlobalWarmHits = 0;
 		FlatParserDfaTable.FlatParserState fp = flatParserState;
 		if (fp != null) {
 			fp.clearAll();
@@ -456,6 +470,8 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 	synchronized void resetKeywordModeDfas() {
 		dropped = true;
 		modeMintermEdges = EMPTY_MINTERM_EDGES;
+		flatAtnQuiescent = false;
+		flatGlobalWarmHits = 0;
 		FlatParserDfaTable.FlatParserState fp = flatParserState;
 		if (fp != null) {
 			fp.clearAll();

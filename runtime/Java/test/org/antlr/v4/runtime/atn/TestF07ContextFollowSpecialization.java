@@ -187,7 +187,7 @@ public class TestF07ContextFollowSpecialization {
 		ATN atn = fx.atn;
 		ATNStaticSummary summary = atn.getStaticSummary();
 		assertNotNull(summary);
-		assertNotNull("Expected F07-1Hop ContextFollowTable", summary.contextFollowTable);
+		assertNull("F07-1Hop ContextFollowTable must stay null until first LL 0xFD probe", summary.contextFollowTable);
 		assertEquals("TOK_A must carry 0xFD sentinel due to callerConflict vs callerDisambig",
 			ATN.LL1_CHECK_CTX_FOLLOW, summary.ll1SeedTemplate[TOK_A] & 0xFF);
 		// TOK_B and TOK_C are unambiguous globally (only alt 2 reaches stop) -> direct static LL(1) alt 2!
@@ -204,16 +204,21 @@ public class TestF07ContextFollowSpecialization {
 		CommonTokenStream sAB = streamOf(TOK_A, TOK_B);
 		Parser parser = makeParser(atn, sAB);
 		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
-		sim.setPredictionMode(PredictionMode.LL);
+		sim.setPredictionMode(PredictionMode.SLL);
 		parser.setInterpreter(sim);
 
-		// tryFastLl1 & tryFastSll MUST skip 0xFD cleanly without throwing NoViableAltException!
+		// tryFastLl1, tryFastSll, and SLL probe MUST skip 0xFD cleanly without allocating ContextFollowTable!
 		assertEquals(0, sim.tryFastLl1(sAB, 0));
 		assertEquals(0, sim.tryFastSll(sAB, 0));
+		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ParserRuleContext.EMPTY, TOK_A));
+		assertNull("SLL-only paths must never allocate ContextFollowTable", summary.contextFollowTable);
+		sim.setPredictionMode(PredictionMode.LL);
 
-		// 1. Disambiguated caller (callerDisambig -> sub B) on TOK_A hits 0xFD -> alt 1 with ZERO DFA build!
+		// 1. Disambiguated caller (callerDisambig -> sub B) on TOK_A hits 0xFD -> lazily builds dec 0 -> alt 1 with ZERO DFA build!
 		ParserRuleContext ctxDisambig = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invDisambig);
 		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxDisambig));
+		assertNotNull("First LL 0xFD probe must lazily initialize ContextFollowTable", summary.contextFollowTable);
+		assertNotNull(summary.contextFollowTable.byDecision.get(0));
 		assertNull("0xFD hit in LL mode must bypass DFA construction (dumpDFA visibility shift)",
 			atn.decisionToDFA[0].s0.get());
 
@@ -243,7 +248,8 @@ public class TestF07ContextFollowSpecialization {
 		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ctxConf, TOK_A));
 		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ctxPred, TOK_A));
 		// Unknown invokingState in DecisionTable & out-of-range decision miss cleanly
-		assertEquals(0, summary.contextFollowTable.byDecision[0].get(9999, TOK_A));
+		assertEquals(0, summary.contextFollowTable.byDecision.get(0).get(9999, TOK_A));
+		assertEquals(0, ContextFollowAnalyzer.probe(sim, -1, ctxDisambig, TOK_A));
 		assertEquals(0, ContextFollowAnalyzer.probe(sim, 99, ctxDisambig, TOK_A));
 
 		// 6. Verify ALL mandatory runtime guards disable 0xFD!
@@ -364,20 +370,41 @@ public class TestF07ContextFollowSpecialization {
 
 		ATNStaticSummary summary = atn.getStaticSummary();
 		assertNotNull(summary);
-		assertNotNull(summary.contextFollowTable);
-		// dec 0 has predicate on alt 1 ({pred}? A) -> MUST NOT mark TOK_A as 0xFD!
-		assertFalse("Predicated alt must never emit 0xFD",
-			(summary.ll1SeedTemplate[0 * summary.ll1Stride + TOK_A] & 0xFF) == ATN.LL1_CHECK_CTX_FOLLOW);
-		// dec 1 (nonGreedy) & dec 2 (sll=true) MUST be excluded (null DecisionTable)!
-		assertNull(summary.contextFollowTable.byDecision[1]);
-		assertNull(summary.contextFollowTable.byDecision[2]);
-		// dec 3 (RuleTransition + AtomTransition): TOK_C carries 0xFD -> resolves to alt 2 under inv2e and root (-1), misses under inv2c!
+		assertNull("ContextFollowTable must remain null until first LL 0xFD probe", summary.contextFollowTable);
+		// dec 1 (nonGreedy) & dec 2 (sll=true) MUST NOT carry 0xFD!
+		assertFalse((summary.ll1SeedTemplate[1 * summary.ll1Stride + TOK_A] & 0xFF) == ATN.LL1_CHECK_CTX_FOLLOW);
+		assertFalse((summary.ll1SeedTemplate[2 * summary.ll1Stride + TOK_A] & 0xFF) == ATN.LL1_CHECK_CTX_FOLLOW);
+		// dec 3 (RuleTransition + AtomTransition): TOK_C carries candidate 0xFD
 		assertEquals(ATN.LL1_CHECK_CTX_FOLLOW, summary.ll1SeedTemplate[3 * summary.ll1Stride + TOK_C] & 0xFF);
-		assertNotNull(summary.contextFollowTable.byDecision[3]);
-		assertEquals(2, summary.contextFollowTable.byDecision[3].get(inv2e.stateNumber, TOK_C));
-		assertEquals(2, summary.contextFollowTable.byDecision[3].get(-1, TOK_C));
-		assertEquals(0, summary.contextFollowTable.byDecision[3].get(inv2c.stateNumber, TOK_C));
-		// Also verify direct non-LL(1) ATN with zero nullable decisions produces null contextFollowTable
+
+		CommonTokenStream cs = streamOf(TOK_C, TOK_E);
+		Parser p = makeParser(atn, cs);
+		ParserATNSimulator sim = new ParserATNSimulator(p, atn);
+		sim.setPredictionMode(PredictionMode.LL);
+		ParserRuleContext ctx2e = new ParserRuleContext(ParserRuleContext.EMPTY, inv2e.stateNumber);
+		ParserRuleContext ctx2c = new ParserRuleContext(ParserRuleContext.EMPTY, inv2c.stateNumber);
+		// Probing ONLY decision 3 must lazily compute ONLY decision 3, leaving unprobed decisions 0, 1, 2 null!
+		assertEquals(2, ContextFollowAnalyzer.probe(sim, 3, ctx2e, TOK_C));
+		assertEquals(2, ContextFollowAnalyzer.probe(sim, 3, ParserRuleContext.EMPTY, TOK_C));
+		assertEquals(0, ContextFollowAnalyzer.probe(sim, 3, ctx2c, TOK_C));
+		assertNotNull(summary.contextFollowTable);
+		assertNotNull(summary.contextFollowTable.byDecision.get(3));
+		assertNull("Unprobed decision 0 must remain null (0 B allocated)", summary.contextFollowTable.byDecision.get(0));
+		assertNull("Unprobed decision 1 must remain null (0 B allocated)", summary.contextFollowTable.byDecision.get(1));
+		assertNull("Unprobed decision 2 must remain null (0 B allocated)", summary.contextFollowTable.byDecision.get(2));
+
+		// Probing predicated dec 0 ({pred}? A | eps) MUST NOT disambiguate and caches DecisionTable.EMPTY!
+		ParserRuleContext ctx0b = new ParserRuleContext(ParserRuleContext.EMPTY, inv0b.stateNumber);
+		assertEquals("Predicated alt must never disambiguate via F07", 0, ContextFollowAnalyzer.probe(sim, 0, ctx0b, TOK_A));
+		assertEquals(ContextFollowAnalyzer.DecisionTable.EMPTY, summary.contextFollowTable.byDecision.get(0));
+		assertEquals(0, ContextFollowAnalyzer.DecisionTable.EMPTY.get(inv0b.stateNumber, TOK_A));
+		// Probing excluded dec 1 (nonGreedy) & dec 2 (sll) caches DecisionTable.EMPTY!
+		assertEquals(0, ContextFollowAnalyzer.probe(sim, 1, ctx0b, TOK_A));
+		assertEquals(0, ContextFollowAnalyzer.probe(sim, 2, ctx0b, TOK_A));
+		assertEquals(ContextFollowAnalyzer.DecisionTable.EMPTY, summary.contextFollowTable.byDecision.get(1));
+		assertEquals(ContextFollowAnalyzer.DecisionTable.EMPTY, summary.contextFollowTable.byDecision.get(2));
+
+		// Direct non-LL(1) ATN with zero nullable decisions keeps contextFollowTable null & caches EMPTY if probed
 		ATN noNullAtn = new ATN(ATNType.PARSER, 2);
 		RuleStartState ns = new RuleStartState(); ns.ruleIndex = 0;
 		RuleStopState ne = new RuleStopState(); ne.ruleIndex = 0; ns.stopState = ne;
@@ -390,8 +417,14 @@ public class TestF07ContextFollowSpecialization {
 		nd.addTransition(new AtomTransition(ne, 1));
 		nd.addTransition(new AtomTransition(ne, 2));
 		noNullAtn.freezeStatesSnapshot();
-		assertNull("Grammar with zero nullable-FOLLOW conflicts must have null contextFollowTable",
-			noNullAtn.getStaticSummary().contextFollowTable);
+		ATNStaticSummary noNullSum = noNullAtn.getStaticSummary();
+		assertNull("Grammar with zero nullable-FOLLOW conflicts must keep contextFollowTable null",
+			noNullSum.contextFollowTable);
+		Parser np = makeParser(noNullAtn, streamOf(1));
+		ParserATNSimulator nsim = new ParserATNSimulator(np, noNullAtn);
+		nsim.setPredictionMode(PredictionMode.LL);
+		assertEquals(0, ContextFollowAnalyzer.probe(nsim, 0, ParserRuleContext.EMPTY, 1));
+		assertEquals(ContextFollowAnalyzer.DecisionTable.EMPTY, noNullSum.contextFollowTable.byDecision.get(0));
 	}
 
 	@Test
@@ -457,13 +490,19 @@ public class TestF07ContextFollowSpecialization {
 		assertEquals(1, summary.getStaticPrecedenceLl1Alt(0, 2, TOK_A));
 		assertEquals("Nullable-FOLLOW decision must stamp 0xFD",
 			ATN.LL1_CHECK_CTX_FOLLOW, summary.ll1SeedTemplate[1 * summary.ll1Stride + TOK_C] & 0xFF);
+		assertNull("ContextFollowTable must remain null until first LL probe", summary.contextFollowTable);
+		Parser cp = makeParser(atn, streamOf(TOK_C, TOK_D));
+		ParserATNSimulator csim = new ParserATNSimulator(cp, atn);
+		csim.setPredictionMode(PredictionMode.LL);
+		assertEquals(1, ContextFollowAnalyzer.probe(csim, 1, new ParserRuleContext(ParserRuleContext.EMPTY, inv2.stateNumber), TOK_C));
 		assertNotNull(summary.contextFollowTable);
-		assertEquals(1, summary.contextFollowTable.byDecision[1].get(inv2.stateNumber, TOK_C));
+		assertNull("Unprobed decision 0 must remain null", summary.contextFollowTable.byDecision.get(0));
+		assertEquals(1, summary.contextFollowTable.byDecision.get(1).get(inv2.stateNumber, TOK_C));
 
-		// 2. Verify ContextFollowAnalyzer.probe rejects a stale staticSummary after structural mutation!
+		// 2. Verify ContextFollowAnalyzer.probe rejects a stale staticSummary after structural mutation (both before & after lazy init)!
 		FollowFixture fx = buildFollowFixture();
 		ATN mutAtn = fx.atn;
-		mutAtn.getStaticSummary();
+		ATNStaticSummary mutSum = mutAtn.getStaticSummary();
 		CommonTokenStream sAB = streamOf(TOK_A, TOK_B);
 		Parser p = makeParser(mutAtn, sAB);
 		ParserATNSimulator sim = new ParserATNSimulator(p, mutAtn);
@@ -475,5 +514,41 @@ public class TestF07ContextFollowSpecialization {
 		mutAtn.addState(extra);
 		assertEquals("probe must reject stale staticSummary when structuralEpoch advances",
 			0, ContextFollowAnalyzer.probe(sim, 0, ctxDis, TOK_A));
+		// Also test stale epoch BEFORE lazy init (contextFollowTable still null)
+		FollowFixture fx2 = buildFollowFixture();
+		ATNStaticSummary sum2 = fx2.atn.getStaticSummary();
+		assertNull(sum2.contextFollowTable);
+		BasicState extra2 = new BasicState(); extra2.ruleIndex = 0;
+		fx2.atn.addState(extra2);
+		assertNull("Stale ATNStaticSummary must not initialize ContextFollowTable", sum2.getOrCreateContextFollowTable(fx2.atn));
+		assertNull(sum2.contextFollowTable);
+		// Calling invalidateClosureTables drops staticSummary completely and re-creates cleanly on next summary
+		fx2.atn.invalidateClosureTables();
+		assertNull(fx2.atn.staticSummary);
+		ATNStaticSummary freshSum = fx2.atn.getStaticSummary();
+		assertNull(freshSum.contextFollowTable);
+		Parser p2 = makeParser(fx2.atn, sAB);
+		ParserATNSimulator sim2 = new ParserATNSimulator(p2, fx2.atn);
+		sim2.setPredictionMode(PredictionMode.LL);
+		assertEquals(1, ContextFollowAnalyzer.probe(sim2, 0, new ParserRuleContext(ParserRuleContext.EMPTY, fx2.invDisambig), TOK_A));
+		// Also probe precedence decision 0 directly -> must cache EMPTY without disambiguating
+		assertEquals(0, ContextFollowAnalyzer.probe(csim, 0, ParserRuleContext.EMPTY, TOK_A));
+		assertEquals(ContextFollowAnalyzer.DecisionTable.EMPTY, summary.contextFollowTable.byDecision.get(0));
+
+		// 3. Verify ContextFollowTable retains strictly 2 fields (invokingReturnStates + byDecision, 0 cold scratch)
+		//    and computeDecision never returns or caches stale entries when structuralEpoch advances!
+		int instFields = 0;
+		for (java.lang.reflect.Field f : ContextFollowAnalyzer.ContextFollowTable.class.getDeclaredFields()) {
+			if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+				instFields++;
+			}
+		}
+		assertEquals("ContextFollowTable must retain only invokingReturnStates & byDecision (zero scratch)", 2, instFields);
+		ContextFollowAnalyzer.ContextFollowTable staleTbl = ContextFollowAnalyzer.createLazyTable(fx2.atn, freshSum);
+		BasicState extra3 = new BasicState(); extra3.ruleIndex = 0;
+		fx2.atn.addState(extra3);
+		assertEquals("computeDecision must return EMPTY and not cache on stale structuralEpoch",
+			ContextFollowAnalyzer.DecisionTable.EMPTY, staleTbl.computeDecision(fx2.atn, freshSum, 0));
+		assertNull("Stale computeDecision must not populate byDecision slot", staleTbl.byDecision.get(0));
 	}
 }

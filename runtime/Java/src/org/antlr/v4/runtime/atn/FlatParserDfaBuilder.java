@@ -21,14 +21,17 @@ import java.util.IdentityHashMap;
  * controller for {@link FlatParserDfaTable} ({@code F20}).
  *
  * <p>Hosted strictly inside {@link AtnOptRegistry} ({@code +0 B} JOL on
- * {@link DFA}, {@link DFAState}, and {@link ParserATNSimulator}). Compiles a
- * non-precedence decision only after {@link #QUIESCENCE_HITS} consecutive warm
- * multi-token invocations with zero cold DFA edge additions, bounding flat
- * state count to {@link #MAX_FLAT_STATES} and equivalence classes to
- * {@link #MAX_CLASSES}.</p>
+ * {@link DFA}, {@link DFAState}, and {@link ParserATNSimulator}). Defers
+ * {@link FlatParserDfaTable.FlatParserState} allocation and flat-table builds
+ * until the ATN passes {@link #GLOBAL_QUIESCENCE_HITS} consecutive warm
+ * multi-token hits with zero new parser DFA edges, then compiles individual
+ * quiescent decisions after {@link #QUIESCENCE_HITS} hits with exponential
+ * rebuild backoff, bounding flat state count to {@link #MAX_FLAT_STATES} and
+ * equivalence classes to {@link #MAX_CLASSES}.</p>
  */
 final class FlatParserDfaBuilder {
-	static final int QUIESCENCE_HITS = 1024;
+	static final int GLOBAL_QUIESCENCE_HITS = 8192;
+	static final int QUIESCENCE_HITS = 512;
 	static final int MAX_FLAT_STATES = 512;
 	static final int MAX_CLASSES = 256;
 	static final int MAX_SUPPORTED_TOKEN_TYPE = 65533;
@@ -42,8 +45,8 @@ final class FlatParserDfaBuilder {
 
 	/** Reusable zero-boxing collector flattening per-state edges into parallel primitive/ref slices. */
 	private static final class EdgeCollector implements DfaEdgeConsumer {
-		int[] syms = new int[64];
-		DFAState[] targets = new DFAState[64];
+		int[] syms = new int[16];
+		DFAState[] targets = new DFAState[16];
 		int count;
 
 		@Override
@@ -62,56 +65,56 @@ final class FlatParserDfaBuilder {
 
 	private FlatParserDfaBuilder() {}
 
-	/** Exponential quiescence threshold ({@code 1024 -> 2048 -> 4096 -> 8192}) curbing cold-pass rebuild churn. */
+	/** Exponential quiescence threshold ({@code 512 -> 1024 -> 2048 -> 4096}) curbing rebuild churn. */
 	static int quiescenceThreshold(int rebuildCount) {
 		return QUIESCENCE_HITS << (rebuildCount <= 0 ? 0 : Math.min(rebuildCount, 4));
 	}
 
 	/**
-	 * Advances the quiescence counter on a warm multi-token hit when no flat
-	 * table is active for {@code dfa}, triggering a single-shot build once
-	 * {@link #QUIESCENCE_HITS} hits occur with an unchanged {@code edgeTick}.
+	 * Advances ATN global quiescence and, once quiescent, the per-decision
+	 * quiescence counter on a warm multi-token hit when no flat table is active
+	 * for {@code dfa}. Allocates {@code 0 B} during active cold builds.
 	 */
 	static void onWarmMultiHit(@NotNull ATN atn, @NotNull DFA dfa) {
 		int d = dfa.decision;
-		if (d < 0 || dfa.isPrecedenceDfa()) {
-			return;
+		if (d < 0 || dfa.isPrecedenceDfa()) return;
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg == null) reg = atn.getOptRegistry();
+		if (!reg.flatAtnQuiescent) {
+			int gh = reg.flatGlobalWarmHits + 1;
+			reg.flatGlobalWarmHits = gh;
+			if (gh < GLOBAL_QUIESCENCE_HITS) return;
+			reg.flatAtnQuiescent = true;
 		}
-		AtnOptRegistry reg = atn.getOptRegistry();
 		FlatParserDfaTable.FlatParserState st = reg.getOrCreateFlatParserState();
-		if (d >= st.tables.length()) {
-			return;
-		}
-		int flag = st.buildStates.get(d);
-		if (flag == STATE_DISABLED || flag == STATE_BUILDING) {
-			return;
-		}
-		int curTick = st.edgeTicks.get(d);
+		FlatParserDfaTable.DecisionSlot slot = st.getOrCreateSlot(d);
+		if (slot == null) return;
+		int flag = slot.buildState;
+		if (flag == STATE_DISABLED || flag == STATE_BUILDING) return;
+		int curTick = slot.edgeTick;
 		if (flag == STATE_DEFERRED) {
-			if (curTick != st.observedEdgeTicks[d]) {
-				wakeDeferred(st, d);
-			}
+			if (curTick != slot.observedEdgeTick) wakeDeferred(slot);
 			return;
 		}
-		if (curTick != st.observedEdgeTicks[d]) {
-			st.observedEdgeTicks[d] = curTick;
-			st.warmHits[d] = 1;
+		if (curTick != slot.observedEdgeTick) {
+			slot.observedEdgeTick = curTick;
+			slot.warmHits = 1;
 			return;
 		}
-		int hits = st.warmHits[d] + 1;
-		st.warmHits[d] = hits;
-		if (hits >= quiescenceThreshold(st.rebuildCounts[d] & 0xFF)) {
-			tryBuildAndPublish(reg, st, dfa, d, curTick);
+		int hits = slot.warmHits + 1;
+		slot.warmHits = hits;
+		if (hits >= quiescenceThreshold(slot.rebuildCount)) {
+			tryBuildAndPublish(reg, st, slot, dfa, d, curTick);
 		}
 	}
 
-	private static void wakeDeferred(@NotNull FlatParserDfaTable.FlatParserState st, int d) {
-		synchronized (st) {
-			int curTick = st.edgeTicks.get(d);
-			if (st.buildStates.get(d) == STATE_DEFERRED && curTick != st.observedEdgeTicks[d]) {
-				st.buildStates.set(d, STATE_WARMING);
-				st.observedEdgeTicks[d] = curTick;
-				st.warmHits[d] = 1;
+	private static void wakeDeferred(@NotNull FlatParserDfaTable.DecisionSlot slot) {
+		synchronized (slot) {
+			int curTick = slot.edgeTick;
+			if (slot.buildState == STATE_DEFERRED && curTick != slot.observedEdgeTick) {
+				slot.buildState = STATE_WARMING;
+				slot.observedEdgeTick = curTick;
+				slot.warmHits = 1;
 			}
 		}
 	}
@@ -124,60 +127,43 @@ final class FlatParserDfaBuilder {
 	 */
 	static void onFlatMiss(@NotNull ATN atn, @NotNull DFA dfa, @NotNull FlatParserDfaTable expected) {
 		AtnOptRegistry reg = atn.optRegistry;
-		if (reg == null) {
-			return;
-		}
-		FlatParserDfaTable.FlatParserState st = reg.flatParserState;
-		if (st == null) {
-			return;
-		}
-		int d = dfa.decision;
-		if (d < 0 || d >= st.tables.length()) {
-			return;
-		}
-		int misses = st.missCounts[d] + 1;
-		st.missCounts[d] = misses;
-		if (misses >= MISS_REBUILD_THRESHOLD) {
-			invalidateOnMiss(st, d, expected);
-		}
+		FlatParserDfaTable.FlatParserState st = reg != null ? reg.flatParserState : null;
+		FlatParserDfaTable.DecisionSlot slot = st != null ? st.getSlot(dfa.decision) : null;
+		if (slot == null) return;
+		int misses = slot.missCount + 1;
+		slot.missCount = misses;
+		if (misses >= MISS_REBUILD_THRESHOLD) invalidateOnMiss(st, slot, dfa.decision, expected);
 	}
 
 	private static void invalidateOnMiss(@NotNull FlatParserDfaTable.FlatParserState st,
-										 int d,
-										 @NotNull FlatParserDfaTable expected)
-	{
-		synchronized (st) {
-			if (st.tables.get(d) != expected) {
-				return;
-			}
+										 @NotNull FlatParserDfaTable.DecisionSlot slot,
+										 int d, @NotNull FlatParserDfaTable expected) {
+		synchronized (slot) {
+			if (st.tables.get(d) != expected) return;
 			st.tables.set(d, null);
-			st.missCounts[d] = 0;
-			st.warmHits[d] = 0;
-			st.observedEdgeTicks[d] = st.edgeTicks.get(d);
-			int rc = (st.rebuildCounts[d] & 0xFF) + 1;
-			st.rebuildCounts[d] = (byte) rc;
-			if (rc >= MAX_REBUILDS) {
-				st.buildStates.set(d, STATE_DISABLED);
-			}
+			slot.missCount = 0;
+			slot.warmHits = 0;
+			slot.observedEdgeTick = slot.edgeTick;
+			int rc = slot.rebuildCount + 1;
+			slot.rebuildCount = rc;
+			if (rc >= MAX_REBUILDS) slot.buildState = STATE_DISABLED;
 		}
 	}
 
 	private static void tryBuildAndPublish(@NotNull AtnOptRegistry reg,
 										   @NotNull FlatParserDfaTable.FlatParserState st,
-										   @NotNull DFA dfa,
-										   int d,
-										   int expectedTick)
-	{
+										   @NotNull FlatParserDfaTable.DecisionSlot slot,
+										   @NotNull DFA dfa, int d, int expectedTick) {
 		final int myGen;
 		final int epoch;
-		synchronized (st) {
-			if (st.tables.get(d) != null || st.buildStates.get(d) != STATE_WARMING
-				|| st.edgeTicks.get(d) != expectedTick || !reg.isCurrent()) {
+		synchronized (slot) {
+			if (st.tables.get(d) != null || slot.buildState != STATE_WARMING
+				|| slot.edgeTick != expectedTick || !reg.isCurrent()) {
 				return;
 			}
-			myGen = st.clearGens[d];
+			myGen = slot.clearGen;
 			epoch = dfa.getClearEpoch();
-			st.buildStates.set(d, STATE_BUILDING);
+			slot.buildState = STATE_BUILDING;
 		}
 		DFAState s0 = dfa.s0.get();
 		FlatParserDfaTable built = null;
@@ -187,26 +173,22 @@ final class FlatParserDfaBuilder {
 			}
 		}
 		finally {
-			synchronized (st) {
-				if (st.clearGens[d] != myGen || st.buildStates.get(d) != STATE_BUILDING) {
-					return;
-				}
-				st.warmHits[d] = 0;
+			synchronized (slot) {
+				if (slot.clearGen != myGen || slot.buildState != STATE_BUILDING) return;
+				slot.warmHits = 0;
 				if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == s0
-					&& reg.isCurrent() && st.edgeTicks.get(d) == expectedTick) {
-					st.missCounts[d] = 0;
+					&& reg.isCurrent() && slot.edgeTick == expectedTick) {
+					slot.missCount = 0;
 					st.tables.set(d, built);
-					st.buildStates.set(d, STATE_WARMING);
-					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) {
-						st.tables.compareAndSet(d, built, null);
-					}
+					slot.buildState = STATE_WARMING;
+					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) st.tables.compareAndSet(d, built, null);
 				}
-				else if (built == null && dfa.getClearEpoch() == epoch && st.edgeTicks.get(d) == expectedTick) {
-					st.observedEdgeTicks[d] = expectedTick;
-					st.buildStates.set(d, STATE_DEFERRED);
+				else if (built == null && dfa.getClearEpoch() == epoch && slot.edgeTick == expectedTick) {
+					slot.observedEdgeTick = expectedTick;
+					slot.buildState = STATE_DEFERRED;
 				}
 				else {
-					st.buildStates.set(d, STATE_WARMING);
+					slot.buildState = STATE_WARMING;
 				}
 			}
 		}
@@ -222,15 +204,13 @@ final class FlatParserDfaBuilder {
 	@Nullable
 	static FlatParserDfaTable build(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0) {
 		final int maxTok = atn.maxTokenType;
-		if (dfa.isPrecedenceDfa() || s0.isAcceptState() || maxTok < 0 || maxTok > MAX_SUPPORTED_TOKEN_TYPE) {
-			return null;
-		}
+		if (dfa.isPrecedenceDfa() || s0.isAcceptState() || maxTok < 0 || maxTok > MAX_SUPPORTED_TOKEN_TYPE) return null;
 		final int alphaLen = maxTok + 2; // [-1..maxTok] shifted by +1
 
-		// 1. Bounded BFS over reachable non-terminal states with zero-boxing edge snapshots (ID 1 = s0, max 512).
-		final IdentityHashMap<DFAState, Integer> stateToId = new IdentityHashMap<DFAState, Integer>(32);
-		final DFAState[] nonTerms = new DFAState[MAX_FLAT_STATES + 1];
-		final int[] edgeBounds = new int[MAX_FLAT_STATES + 2];
+		// 1. Bounded BFS over reachable non-terminal states with dynamically sized scratch (ID 1 = s0, max 512).
+		final IdentityHashMap<DFAState, Integer> stateToId = new IdentityHashMap<DFAState, Integer>(16);
+		DFAState[] nonTerms = new DFAState[16];
+		int[] edgeBounds = new int[17];
 		final EdgeCollector edges = new EdgeCollector();
 		stateToId.put(s0, Integer.valueOf(1));
 		nonTerms[1] = s0;
@@ -247,6 +227,11 @@ final class FlatParserDfaBuilder {
 				if (target != ATNSimulator.ERROR && !target.isAcceptState()
 					&& !stateToId.containsKey(target) && numNonTerm < MAX_FLAT_STATES) {
 					int id = ++numNonTerm;
+					if (id >= nonTerms.length) {
+						int nextLen = Math.min(MAX_FLAT_STATES + 1, nonTerms.length << 1);
+						nonTerms = Arrays.copyOf(nonTerms, nextLen);
+						edgeBounds = Arrays.copyOf(edgeBounds, nextLen + 1);
+					}
 					stateToId.put(target, Integer.valueOf(id));
 					nonTerms[id] = target;
 				}
@@ -258,7 +243,7 @@ final class FlatParserDfaBuilder {
 		final int[] edgeSyms = edges.syms;
 		final DFAState[] edgeTargets = edges.targets;
 		final int[] colClass = new int[alphaLen];
-		final int[] classSize = new int[MAX_CLASSES];
+		int[] classSize = new int[16];
 		classSize[0] = alphaLen;
 		int numClasses = 1;
 		long[] sortBuf = new long[32];
@@ -275,6 +260,9 @@ final class FlatParserDfaBuilder {
 			}
 			if (m == 0) continue;
 			Arrays.sort(sortBuf, 0, m);
+			if (numClasses + m > classSize.length && classSize.length < MAX_CLASSES) {
+				classSize = Arrays.copyOf(classSize, Math.min(MAX_CLASSES, Math.max(classSize.length << 1, numClasses + m)));
+			}
 			numClasses = refineClasses(sortBuf, m, colClass, classSize, numClasses);
 			if (numClasses < 0) return null;
 		}

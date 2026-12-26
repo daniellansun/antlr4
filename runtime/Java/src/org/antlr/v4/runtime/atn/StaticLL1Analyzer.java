@@ -159,17 +159,11 @@ final class StaticLL1Analyzer {
 				followOver, followUnder, ll1Template, stride, true);
 		}
 
-		// Static precedence-LL(1) seed templates MUST run before F07-1Hop so 0xFE (SLL+LL+tryFastSll) takes priority over 0xFD (LL-only).
+		// Static precedence-LL(1) seed templates run after seedDecisions and overwrite 0 or 0xFD so 0xFE takes priority over 0xFD.
 		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE && hasAnyPrecedenceTransition(states))
 			? new PrecedenceLL1Analyzer(this, firstOver, nullOver, firstUnder, nullUnder,
 					followOver, followUnder, reachesPred, reachesAction)
 				.computeStaticPrecedenceTables(atn, ruleStops, nRules, nDecs, stride, ll1Template)
-			: null;
-
-		// 1-hop caller-context FOLLOW specialization (F07-1Hop) for remaining unresolved (0) nullable-FOLLOW slots.
-		final ContextFollowAnalyzer.ContextFollowTable ctxFollowTable = ll1Template != null
-			? ContextFollowAnalyzer.analyze(this, atn, nRules, nDecs,
-				firstOver, nullOver, firstUnder, nullUnder, followOver, ll1Template, stride)
 			: null;
 
 		// Terminal consumer of visited[]/stamp: must stay after all walkFresh passes.
@@ -179,7 +173,7 @@ final class StaticLL1Analyzer {
 		return new ATNStaticSummary(
 			structuralEpoch, maxTok, eofBit, words, nStates, nRules, nullableCount,
 			stride, ll1Rows, states, firstOver, followOver, nullOver,
-			hasZeroTokenRuleCycle, ll1Template, precTemplates, ctxFollowTable);
+			hasZeroTokenRuleCycle, ll1Template, precTemplates);
 	}
 
 	private static boolean hasAnyPrecedenceTransition(@NotNull ATNState[] states) {
@@ -194,6 +188,36 @@ final class StaticLL1Analyzer {
 			}
 		}
 		return false;
+	}
+
+	@NotNull
+	static StaticLL1Analyzer createForSummary(@NotNull ATNStaticSummary summary) {
+		return new StaticLL1Analyzer(summary.statesSnapshot, summary.maxTokenType);
+	}
+
+	void computeFirstUnderAll(@NotNull RuleStartState[] ruleStarts,
+							  @NotNull long[][] firstUnder,
+							  @NotNull boolean[] nullUnder)
+	{
+		final int nRules = ruleStarts.length;
+		boolean changed = true;
+		while (changed) {
+			changed = false;
+			for (int r = 0; r < nRules; r++) {
+				RuleStartState start = ruleStarts[r];
+				if (start == null) {
+					continue;
+				}
+				Arrays.fill(tmpBits, 0L);
+				if (walkFresh(start, false, DEPTH_CALLEE, firstUnder, nullUnder, null, tmpBits, -1) && !nullUnder[r]) {
+					nullUnder[r] = true;
+					changed = true;
+				}
+				if (orInto(firstUnder[r], tmpBits)) {
+					changed = true;
+				}
+			}
+		}
 	}
 
 	@NotNull
@@ -367,6 +391,22 @@ final class StaticLL1Analyzer {
 						int tok = (w << 6) + bit;
 						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok && dense[base + tok] == 0) {
 							dense[base + tok] = (byte) ATN.LL1_NO_VIABLE_ALT;
+						}
+					}
+				}
+				else if (emitNegativeCertificates && !isPrecDfa && anyNullable && nAlts > 1 && !ds.sll) {
+					// Zero-alloc candidate 0xFD stamping for lazy per-decision F07-1Hop disambiguation:
+					// every 1-hop disambiguable unresolved token is guaranteed to lie in followOver[ruleIdx].
+					long cand = followOver[ruleIdx][w];
+					if (w == 0) {
+						cand &= ~1L;
+					}
+					while (cand != 0L) {
+						int bit = Long.numberOfTrailingZeros(cand);
+						cand &= cand - 1L;
+						int tok = (w << 6) + bit;
+						if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok && dense[base + tok] == 0) {
+							dense[base + tok] = (byte) ATN.LL1_CHECK_CTX_FOLLOW;
 						}
 					}
 				}

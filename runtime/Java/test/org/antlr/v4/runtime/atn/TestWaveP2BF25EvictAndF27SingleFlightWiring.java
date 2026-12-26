@@ -265,7 +265,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 			assertEquals(1, sim.adaptivePredict(streamOf(tok, 39), 0, ParserRuleContext.emptyContext()));
 			assertEquals(2, sim.adaptivePredict(streamOf(tok, 40), 0, ParserRuleContext.emptyContext()));
 		}
-		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 2; i++) {
+		for (int i = 0; i < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 2; i++) {
 			assertEquals(1, sim.adaptivePredict(warm0, 0, ParserRuleContext.emptyContext()));
 		}
 		assertNotNull("Decision 0 must compile FlatParserDfaTable", atn.optRegistry.getFlatParserDfa(0));

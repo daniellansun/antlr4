@@ -346,7 +346,7 @@ public final class ATNStaticSummary {
 	 */
 	@Nullable
 	private volatile long[] stateNextBits;
-	private final ATNState[] statesSnapshot;
+	final ATNState[] statesSnapshot;
 	final long[][] ruleFirstOver;
 	final long[][] ruleFollowOver;
 	final boolean[] nullableRules;
@@ -377,11 +377,12 @@ public final class ATNStaticSummary {
 	final ATN.PrecedenceTable[] precedenceSeedTemplates;
 
 	/**
-	 * Precomputed 1-hop caller-context {@code FOLLOW} specialization table
-	 * ({@code F07-1Hop}), or {@code null} when no decision qualifies.
+	 * Lazily created 1-hop caller-context {@code FOLLOW} specialization table
+	 * ({@code F07-1Hop}), populated strictly on first LL {@code 0xFD} probe so
+	 * cold builds and SLL-only parses allocate {@code 0 B}.
 	 */
 	@Nullable
-	final ContextFollowAnalyzer.ContextFollowTable contextFollowTable;
+	volatile ContextFollowAnalyzer.ContextFollowTable contextFollowTable;
 
 	/** Epoch-bound uncacheable sentinel shared across states for this summary. */
 	final NoPredEpsilonSummary uncacheableSentinel;
@@ -406,29 +407,6 @@ public final class ATNStaticSummary {
 					 @Nullable byte[] ll1SeedTemplate,
 					 @Nullable ATN.PrecedenceTable[] precedenceSeedTemplates)
 	{
-		this(structuralEpoch, maxTokenType, eofBit, wordStride, stateCount, ruleCount, nullableRuleCount,
-			ll1Stride, ll1NumDecisions, statesSnapshot, ruleFirstOver, ruleFollowOver, nullableRules,
-			hasZeroTokenRuleCycle, ll1SeedTemplate, precedenceSeedTemplates, null);
-	}
-
-	ATNStaticSummary(int structuralEpoch,
-					 int maxTokenType,
-					 int eofBit,
-					 int wordStride,
-					 int stateCount,
-					 int ruleCount,
-					 int nullableRuleCount,
-					 int ll1Stride,
-					 int ll1NumDecisions,
-					 @NotNull ATNState[] statesSnapshot,
-					 long[][] ruleFirstOver,
-					 long[][] ruleFollowOver,
-					 boolean[] nullableRules,
-					 boolean hasZeroTokenRuleCycle,
-					 @Nullable byte[] ll1SeedTemplate,
-					 @Nullable ATN.PrecedenceTable[] precedenceSeedTemplates,
-					 @Nullable ContextFollowAnalyzer.ContextFollowTable contextFollowTable)
-	{
 		this.structuralEpoch = structuralEpoch;
 		this.maxTokenType = maxTokenType;
 		this.eofBit = eofBit;
@@ -445,9 +423,31 @@ public final class ATNStaticSummary {
 		this.hasZeroTokenRuleCycle = hasZeroTokenRuleCycle;
 		this.ll1SeedTemplate = ll1SeedTemplate;
 		this.precedenceSeedTemplates = precedenceSeedTemplates;
-		this.contextFollowTable = contextFollowTable;
 		this.uncacheableSentinel = new NoPredEpsilonSummary(structuralEpoch);
 		this.sllEmptyReturns = new NoPredEpsilonSummary[ruleCount];
+	}
+
+	@Nullable
+	ContextFollowAnalyzer.ContextFollowTable getOrCreateContextFollowTable(@NotNull ATN atn) {
+		ContextFollowAnalyzer.ContextFollowTable table = contextFollowTable;
+		return table != null ? table : initContextFollowTable(atn);
+	}
+
+	@Nullable
+	private synchronized ContextFollowAnalyzer.ContextFollowTable initContextFollowTable(@NotNull ATN atn) {
+		ContextFollowAnalyzer.ContextFollowTable table = contextFollowTable;
+		if (table != null) {
+			return table;
+		}
+		if (atn.structuralEpoch() != structuralEpoch) {
+			return null;
+		}
+		ContextFollowAnalyzer.ContextFollowTable created = ContextFollowAnalyzer.createLazyTable(atn, this);
+		if (atn.structuralEpoch() != structuralEpoch) {
+			return null;
+		}
+		contextFollowTable = created;
+		return created;
 	}
 
 	@NotNull

@@ -528,8 +528,11 @@ final class PrecedenceLL1Analyzer {
 				int bit = Long.numberOfTrailingZeros(mask);
 				mask &= mask - 1L;
 				int tok = (w << 6) + bit;
-				if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok && ll1Template[base + tok] == 0) {
-					ll1Template[base + tok] = (byte) ATN.LL1_CHECK_PRECEDENCE;
+				if (tok >= Token.MIN_USER_TOKEN_TYPE && tok <= maxTok) {
+					byte cur = ll1Template[base + tok];
+					if (cur == 0 || cur == (byte) ATN.LL1_CHECK_CTX_FOLLOW) {
+						ll1Template[base + tok] = (byte) ATN.LL1_CHECK_PRECEDENCE;
+					}
 				}
 			}
 		}

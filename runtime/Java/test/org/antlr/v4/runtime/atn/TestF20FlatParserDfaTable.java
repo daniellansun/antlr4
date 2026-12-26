@@ -195,15 +195,32 @@ public class TestF20FlatParserDfaTable {
 		// Warm up A B C and A B D (A E and A B F still unmaterialized cold edges).
 		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
 		assertEquals(2, sim.adaptivePredict(sABD, 0, ParserRuleContext.emptyContext()));
-		assertNull("Flat table must not exist before 64 quiescent hits",
-			atn.optRegistry != null ? atn.optRegistry.getFlatParserDfa(0) : null);
+		assertNull("FlatParserState must remain null during cold build (0 B allocated)",
+			atn.optRegistry != null ? atn.optRegistry.flatParserState : null);
 
-		// 30 warm hits -> still warming, then add cold edge A E to bump edgeTick and reset quiescence!
-		for (int i = 0; i < 30; i++) {
+		// Simulate active cold build: interleaved cold edges reset flatGlobalWarmHits so FlatParserState stays null!
+		for (int round = 0; round < 3; round++) {
+			for (int i = 0; i < 100; i++) {
+				assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+			}
+			FlatParserDfaTable.onParserEdgeAdded(atn.optRegistry, atn.decisionToDFA[0]);
+			assertEquals("Cold edge must reset global warm streak", 0, atn.optRegistry.flatGlobalWarmHits);
+		}
+		assertNull("Active cold build must never allocate FlatParserState", atn.optRegistry.flatParserState);
+
+		// Pass global ATN quiescence (GLOBAL_QUIESCENCE_HITS) -> latches flatAtnQuiescent & lazily allocates FlatParserState!
+		// Hit 1..GLOBAL_QUIESCENCE_HITS-1 stay unallocated; hit GLOBAL_QUIESCENCE_HITS latches quiescent + records per-decision hit 1.
+		for (int i = 0; i < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS - 1; i++) {
 			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
 		}
+		assertNull("FlatParserState must stay null before GLOBAL_QUIESCENCE_HITS", atn.optRegistry.flatParserState);
+		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		assertTrue(atn.optRegistry.flatAtnQuiescent);
+		assertNotNull(atn.optRegistry.flatParserState);
+
+		// Now add cold edge A E to bump per-decision edgeTick and reset per-decision quiescence!
 		assertEquals(3, sim.adaptivePredict(sAE, 0, ParserRuleContext.emptyContext()));
-		// After edgeTick bump, 63 more warm hits must still NOT publish yet (quiescence reset!).
+		// After edgeTick bump, QUIESCENCE_HITS - 1 more warm hits must still NOT publish yet (quiescence reset!).
 		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS - 1; i++) {
 			assertEquals((i & 1) == 0 ? 1 : 2,
 				sim.adaptivePredict((i & 1) == 0 ? sABC : sABD, 0, ParserRuleContext.emptyContext()));
@@ -211,10 +228,10 @@ public class TestF20FlatParserDfaTable {
 		assertNull("Quiescence window must reset on edgeTick change",
 			atn.optRegistry.getFlatParserDfa(0));
 
-		// 64th consecutive quiescent hit compiles and publishes FlatParserDfaTable!
+		// QUIESCENCE_HITS-th consecutive quiescent hit compiles and publishes FlatParserDfaTable!
 		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
 		FlatParserDfaTable flat1 = atn.optRegistry.getFlatParserDfa(0);
-		assertNotNull("FlatParserDfaTable must publish at hit 64", flat1);
+		assertNotNull("FlatParserDfaTable must publish at QUIESCENCE_HITS", flat1);
 		assertTrue(flat1.numNonTerminal >= 2);
 		assertTrue(flat1.numClasses <= 6);
 
@@ -290,6 +307,10 @@ public class TestF20FlatParserDfaTable {
 		// DFA.clear() clears flat slot directly!
 		dfa0.clear();
 		assertNull("DFA.clear() must atomically null flatParserDfa slot", atn.optRegistry.getFlatParserDfa(0));
+		// Full ATN.clearDFA() resets flatAtnQuiescent so next cold build incurs 0 F20 compilation!
+		atn.clearDFA();
+		assertEquals(false, atn.optRegistry.flatAtnQuiescent);
+		assertEquals(0, atn.optRegistry.flatGlobalWarmHits);
 	}
 
 	@Test
@@ -397,7 +418,15 @@ public class TestF20FlatParserDfaTable {
 			assertEquals(FlatParserDfaTable.EDGE_BAIL, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAE, TOK_A, 0, true));
 		}
 		assertSame("EDGE_BAIL must NEVER invalidate flat table", tbl, reg.getFlatParserDfa(0));
-		assertEquals("EDGE_BAIL must NEVER increment missCounts", 0, fp.missCounts[0]);
+		assertNull("EDGE_BAIL must NEVER allocate DecisionSlot or increment missCount", fp.getSlot(0));
+		// Exercise clearDecision/clearAll when table is non-null with null slot, and out-of-range guards
+		assertNull(fp.getOrCreateSlot(-1));
+		fp.clearDecision(-1);
+		fp.clearDecision(0);
+		assertNull(fp.getTable(0));
+		fp.tables.set(0, tbl);
+		fp.clearAll();
+		assertNull(fp.getTable(0));
 
 		// Verify reportAmbiguities / LL_EXACT_AMBIG_DETECTION / ProfilingATNSimulator bypass
 		ATN liveAtn = buildMultiTokenAtn();
@@ -472,7 +501,8 @@ public class TestF20FlatParserDfaTable {
 		Parser cycParser = dummyParser(cycAtn, cycC);
 		ParserATNSimulator cycSim = new ParserATNSimulator(cycParser, cycAtn);
 		cycSim.setPredictionMode(PredictionMode.LL);
-		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+		int fullWarmup = FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 5;
+		for (int i = 0; i < fullWarmup; i++) {
 			assertEquals(1, cycSim.adaptivePredict(cycC, 0, ParserRuleContext.emptyContext()));
 			assertEquals(2, cycSim.adaptivePredict(cycD, 0, ParserRuleContext.emptyContext()));
 		}
@@ -505,7 +535,7 @@ public class TestF20FlatParserDfaTable {
 		}
 		bigDfa.s0.set(bs0);
 		assertNull("M > 256 equivalence classes must return null", FlatParserDfaBuilder.build(bigVocabAtn, bigDfa, bs0));
-		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+		for (int i = 0; i < fullWarmup; i++) {
 			FlatParserDfaBuilder.onWarmMultiHit(bigVocabAtn, bigDfa);
 		}
 		assertNull(bigVocabAtn.optRegistry.getFlatParserDfa(0));
@@ -677,7 +707,8 @@ public class TestF20FlatParserDfaTable {
 		dfa.clear();
 		assertNull(atn.optRegistry.getFlatParserDfa(0));
 		assertEquals(1, initSim.adaptivePredict(warmABC, 0, ParserRuleContext.emptyContext()));
-		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+		int needRewarm = FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 2;
+		for (int i = 0; i < needRewarm; i++) {
 			assertEquals(1, initSim.adaptivePredict(warmABC, 0, ParserRuleContext.emptyContext()));
 		}
 		FlatParserDfaTable rebuilt = atn.optRegistry.getFlatParserDfa(0);
