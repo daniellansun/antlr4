@@ -7,6 +7,7 @@
 package org.antlr.v4.automata;
 
 import org.antlr.v4.runtime.atn.*;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -116,6 +117,8 @@ final class LexerQuantifierSimplifier {
 		int m = inner.getNumberOfTransitions();
 		return (inner != outer && !inner.nonGreedy && inner.ruleIndex == outer.ruleIndex
 			&& inner.endState != null && inner.endState != outer.endState && m >= 2
+			&& (outer.endState.startState == null || outer.endState.startState == outer)
+			&& (inner.endState.startState == null || inner.endState.startState == inner)
 			&& isPlainEpsilon(inner.transition(m - 1)) && inner.transition(m - 1).target == inner.endState
 			&& singleEpsTarget(inner.endState) == outer.endState) ? inner : null;
 	}
@@ -134,6 +137,7 @@ final class LexerQuantifierSimplifier {
 		BlockEndState starEnd = starStart.endState;
 		ATNState starBody = singleEpsTarget(starStart);
 		if (starStart.nonGreedy || starEnd == null || starLoopEnd.loopBackState != starLoop
+				|| (starEnd.startState != null && starEnd.startState != starStart)
 				|| starStart.ruleIndex != entry.ruleIndex || starEnd.ruleIndex != entry.ruleIndex
 				|| singleEpsTarget(starEnd) != starLoop || singleEpsTarget(starLoop) != entry
 				|| !(starBody instanceof PlusBlockStartState)) { return null; }
@@ -141,6 +145,7 @@ final class LexerQuantifierSimplifier {
 		BlockEndState plusEnd = plusStart.endState;
 		PlusLoopbackState plusLoop = plusStart.loopBackState;
 		if (plusStart.nonGreedy || plusEnd == null || plusEnd == starEnd || plusLoop == null || plusLoop.nonGreedy
+				|| (plusEnd.startState != null && plusEnd.startState != plusStart)
 				|| plusStart.ruleIndex != entry.ruleIndex || plusEnd.ruleIndex != entry.ruleIndex
 				|| plusLoop.ruleIndex != entry.ruleIndex || plusStart.getNumberOfTransitions() < 1
 				|| singleEpsTarget(plusEnd) != plusLoop || plusLoop.getNumberOfTransitions() != 2
@@ -325,5 +330,10 @@ final class LexerQuantifierSimplifier {
 			else if (d != null) { d.decision = -1; }
 		}
 		if (write < decisions.size()) { decisions.subList(write, decisions.size()).clear(); }
+		DFA[] nextDfas = new DFA[write];
+		for (int i = 0; i < write; i++) {
+			nextDfas[i] = new DFA(decisions.get(i), i);
+		}
+		atn.decisionToDFA = nextDfas;
 	}
 }

@@ -33,6 +33,7 @@ import org.antlr.v4.runtime.atn.StarBlockStartState;
 import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.StarLoopbackState;
 import org.antlr.v4.runtime.atn.TokensStartState;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.test.tool.ErrorQueue;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.LexerGrammar;
@@ -84,6 +85,15 @@ public class TestF09LexerQuantifierSimplifier {
 			assertTrue(d.stateNumber >= 0 && d.stateNumber < g.atn.states.size());
 			assertEquals(d, g.atn.states.get(d.stateNumber));
 		}
+		DFA[] dfas = g.atn.getDecisionToDFA();
+		assertEquals("decisionToDFA length must match decisionToState size",
+			g.atn.decisionToState.size(), dfas.length);
+		for (int i = 0; i < dfas.length; i++) {
+			assertEquals("DFA decision index must match", i, dfas[i].decision);
+			assertEquals("DFA start state must match decisionToState",
+				g.atn.decisionToState.get(i), dfas[i].atnStartState);
+		}
+		assertNotNull("getDfaStats must succeed cleanly under -ea", g.atn.getDfaStats());
 		for (int i = 0; i < g.atn.states.size(); i++) {
 			ATNState st = g.atn.states.get(i);
 			assertNotNull("optimizeStates must compact null holes", st);
