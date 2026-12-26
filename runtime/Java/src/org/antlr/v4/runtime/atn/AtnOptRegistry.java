@@ -73,6 +73,16 @@ final class AtnOptRegistry {
 	volatile String[] fixedLiterals;
 
 	/**
+	 * Direct mode-0 keyword-table slot mirror ({@code F02-KW}): {@code null}
+	 * (not computed), {@link #NO_KEYWORD_TABLE} (ineligible), or the published
+	 * {@link LexerKeywordTable}. Eliminates the {@link #modeKeywordTables}
+	 * array-reference load and bounds check on default-mode ({@code mode == 0})
+	 * hot lookups while staying mirrored in {@code modeKeywordTables[0]}.
+	 */
+	@Nullable
+	volatile Object mode0KeywordTable;
+
+	/**
 	 * Copy-on-write per-mode keyword table slots: {@code null} (not computed),
 	 * {@link #NO_KEYWORD_TABLE} (ineligible), or the published table.
 	 */
@@ -205,8 +215,11 @@ final class AtnOptRegistry {
 	 */
 	@Nullable
 	Object getKeywordTableSlot(int mode) {
+		if (mode == 0) {
+			return mode0KeywordTable;
+		}
 		Object[] tables = modeKeywordTables;
-		return mode >= 0 && mode < tables.length ? tables[mode] : null;
+		return mode > 0 && mode < tables.length ? tables[mode] : null;
 	}
 
 	/**
@@ -230,6 +243,12 @@ final class AtnOptRegistry {
 		if (dropped || !isCurrent()) {
 			return NO_KEYWORD_TABLE;
 		}
+		if (mode == 0) {
+			Object cur0 = mode0KeywordTable;
+			if (cur0 != null) {
+				return cur0;
+			}
+		}
 		Object[] cur = modeKeywordTables;
 		if (mode < cur.length && cur[mode] != null) {
 			return cur[mode];
@@ -238,6 +257,9 @@ final class AtnOptRegistry {
 		Object[] next = Arrays.copyOf(cur, Math.max(cur.length, Math.max(mode + 1, atn.modeToDFA.length)));
 		next[mode] = value;
 		modeKeywordTables = next;
+		if (mode == 0) {
+			mode0KeywordTable = value;
+		}
 		return value;
 	}
 
@@ -528,7 +550,13 @@ final class AtnOptRegistry {
 			lexerModePredFree = null;
 			Object[] tables = modeKeywordTables;
 			DFA[] dfas = atn.modeToDFA;
-			for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
+			Object m0 = mode0KeywordTable;
+			boolean cleared0 = false;
+			if (m0 != null && m0 != NO_KEYWORD_TABLE && dfas.length > 0 && dfas[0] != null) {
+				dfas[0].clear();
+				cleared0 = true;
+			}
+			for (int m = cleared0 ? 1 : 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
 				Object table = tables[m];
 				if (table != null && table != NO_KEYWORD_TABLE && dfas[m] != null) {
 					dfas[m].clear();

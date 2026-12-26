@@ -819,9 +819,10 @@ public class ParserATNSimulator extends ATNSimulator {
 	{
 		int bufIdx = cts.index();
 		if (!dfa.isPrecedenceDfa()) {
-			int flatAlt = FlatParserDfaTable.tryWalkMulti(atn, dfa, cts, t, bufIdx, !ctxSensitive);
-			if (flatAlt > 0) {
-				return flatAlt;
+			FlatParserDfaTable flat = FlatParserDfaTable.lookup(atn, dfa.decision);
+			if (flat == null || flat.minAllow >= (ctxSensitive ? 0 : -1)) {
+				int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, bufIdx, !ctxSensitive);
+				if (flatAlt > 0) return flatAlt;
 			}
 		}
 		boolean sawEof = false;
@@ -929,49 +930,46 @@ public class ParserATNSimulator extends ATNSimulator {
 			: acceptWarmSllPred(s.predicates, needUniqueWarmPred(allowConflictMask));
 	}
 
-	/** Isolated 6-GPR multi-token cursorless warm-SLL walk (flat-table fast path + live fallback). */
+	/** Isolated 6-GPR multi-token cursorless warm-SLL walk (flat-table fast path + inline live fallback, {@code <= 325 B}). */
 	private int execDFASllWarmMulti(@NotNull DFA dfa, @NotNull TokenStream input, @Nullable ParserRuleContext outerContext,
-									@NotNull DFAState firstTarget, int la) {
+									@NotNull DFAState s, int t) {
+		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
+		final boolean ctxSensitive = allowConflictMask == 0;
+		final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 		if (input.getClass() == CommonTokenStream.class) {
 			final CommonTokenStream cts = (CommonTokenStream) input;
+			final int startIndex = cts.index();
 			if (!dfa.isPrecedenceDfa() && !reportAmbiguities && predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION) {
-				int flatAlt = FlatParserDfaTable.tryWalkMulti(atn, dfa, cts, la, cts.index(),
-					outerContext == null || dfa.isSllDecision() || sllAllowConflictMask != 0);
-				if (flatAlt > 0) return flatAlt;
+				FlatParserDfaTable flat = FlatParserDfaTable.lookup(atn, dfa.decision);
+				if (flat == null || flat.minAllow >= allowConflictMask) {
+					int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, startIndex, !ctxSensitive);
+					if (flatAlt > 0) return flatAlt;
+				}
 			}
-			return execDFASllWarmMultiLive(dfa, cts, outerContext, firstTarget, la);
-		}
-		return fallbackWarmStart(dfa, input, outerContext != null ? outerContext : ParserRuleContext.emptyContext(),
-			outerContext != null && !dfa.isSllDecision() && sllAllowConflictMask == 0);
-	}
-
-	private int execDFASllWarmMultiLive(@NotNull DFA dfa, @NotNull CommonTokenStream cts, @Nullable ParserRuleContext outerContext,
-										@NotNull DFAState s, int t) {
-		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
-		final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
-		final int startIndex = cts.index();
-		int bufIdx = startIndex;
-		boolean sawEof = false;
-		while (true) {
-			if (t != IntStream.EOF) {
-				long packed = cts.nextOnChannelIndexAndType(bufIdx);
-				if (packed < 0L) return fallbackWarmStart(dfa, cts, ctx, allowConflictMask == 0);
-				bufIdx = (int) (packed >>> 32);
-				t = (int) packed;
-			}
-			else if (sawEof) return fallbackWarmStart(dfa, cts, ctx, allowConflictMask == 0);
-			else sawEof = true;
-			DFAState target = s.getTarget(t);
-			if (target == null || target == ERROR) {
-				return execDFASllWarmSlow(dfa, cts, ctx, s, target, startIndex, bufIdx, allowConflictMask == 0, 2);
-			}
-			s = target;
-			if (s.isAcceptState()) {
-				int fastAlt = acceptWarmSll(s, allowConflictMask);
-				if (fastAlt > 0) return fastAlt;
-				return completeAccept(dfa, cts, ctx, ctx, s, startIndex, bufIdx, false, allowConflictMask == 0, true);
+			int bufIdx = startIndex;
+			boolean sawEof = false;
+			while (true) {
+				if (t != IntStream.EOF) {
+					long packed = cts.nextOnChannelIndexAndType(bufIdx);
+					if (packed < 0L) break;
+					bufIdx = (int) (packed >>> 32);
+					t = (int) packed;
+				}
+				else if (sawEof) break;
+				else sawEof = true;
+				DFAState target = s.getTarget(t);
+				if (target == null || target == ERROR) {
+					return execDFASllWarmSlow(dfa, cts, ctx, s, target, startIndex, bufIdx, ctxSensitive, 2);
+				}
+				s = target;
+				if (s.isAcceptState()) {
+					int fastAlt = acceptWarmSll(s, allowConflictMask);
+					if (fastAlt > 0) return fastAlt;
+					return completeAccept(dfa, cts, ctx, ctx, s, startIndex, bufIdx, false, ctxSensitive, true);
+				}
 			}
 		}
+		return fallbackWarmStart(dfa, input, ctx, ctxSensitive);
 	}
 
 	private int fallbackWarmStart(@NotNull DFA dfa, @NotNull TokenStream input,

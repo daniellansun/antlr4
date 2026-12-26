@@ -79,9 +79,13 @@ final class FlatParserDfaBuilder {
 	 */
 	static void onWarmMultiHit(@NotNull ATN atn, @NotNull DFA dfa) {
 		int d = dfa.decision;
-		if (d < 0 || dfa.isPrecedenceDfa()) return;
+		if (d < 0) return;
 		AtnOptRegistry reg = atn.optRegistry;
 		if (reg == null) reg = atn.getOptRegistry();
+		if (dfa.isPrecedenceDfa()) {
+			reg.publishFlatTable(d, FlatParserDfaTable.SKIP);
+			return;
+		}
 		if (!reg.flatAtnQuiescent) {
 			int gh = reg.flatGlobalWarmHits + 1;
 			reg.flatGlobalWarmHits = gh;

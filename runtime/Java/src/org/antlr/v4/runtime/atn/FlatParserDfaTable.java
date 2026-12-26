@@ -76,6 +76,14 @@ final class FlatParserDfaTable {
 	final int numNonTerminal;
 	final int numClasses;
 	final boolean hasSllConflicts;
+	/**
+	 * Single-compare mode gate paired with {@link ParserATNSimulator}'s
+	 * {@code allowConflictMask} ({@code -1} in SLL, {@code 0} in LL):
+	 * {@code -2} for {@link #SKIP} (never walk), {@code -1} when
+	 * {@link #hasSllConflicts} (SLL only), {@code 0} for unconditional tables
+	 * (both SLL and LL). Packs into existing object padding ({@code +0 B} JOL).
+	 */
+	final byte minAllow;
 
 	private FlatParserDfaTable() {
 		this.tokenClass = new byte[0];
@@ -85,6 +93,7 @@ final class FlatParserDfaTable {
 		this.numNonTerminal = 0;
 		this.numClasses = 0;
 		this.hasSllConflicts = false;
+		this.minAllow = -2;
 	}
 
 	FlatParserDfaTable(@NotNull byte[] tokenClass,
@@ -102,15 +111,58 @@ final class FlatParserDfaTable {
 		this.numNonTerminal = numNonTerminal;
 		this.numClasses = numClasses;
 		this.hasSllConflicts = hasSllConflicts;
+		this.minAllow = (byte) (hasSllConflicts ? -1 : 0);
 	}
 
 	/**
-	 * Hot-path probe shared by {@link ParserATNSimulator#execDFASllWarmMulti}
-	 * and {@link ParserATNSimulator#walkFastSllMultiToken} ({@code exc = 0}).
-	 * Reads {@link AtnOptRegistry#flatTables} via a single plain array load,
-	 * skipping {@link #SKIP} and LL SLL-conflict tables before walking any
-	 * token, and handling pre-quiescence cold hits inline without calling
-	 * {@link FlatParserDfaBuilder#onWarmMultiHit}.
+	 * Ultra-compact ({@code <= 35 B MaxInlineSize}) lock-free table slot probe
+	 * inlined directly into {@link ParserATNSimulator#execDFASllWarmMulti} and
+	 * {@link ParserATNSimulator#walkFastSllMultiToken}. Returns {@link #SKIP}
+	 * for ineligible/disabled decisions so callers bypass {@link #walkOrWarm}
+	 * completely with zero out-of-line calls and zero warmup code bloat.
+	 */
+	@Nullable
+	static FlatParserDfaTable lookup(@NotNull ATN atn, int decision) {
+		AtnOptRegistry reg = atn.optRegistry;
+		FlatParserDfaTable[] tables;
+		if (reg != null && (tables = reg.flatTables) != null && decision >= 0 && decision < tables.length) {
+			return tables[decision];
+		}
+		return null;
+	}
+
+	/**
+	 * Walks an eligible published {@link FlatParserDfaTable} (recording
+	 * {@link #EDGE_MISS} fallback), or advances quiescence warmup when
+	 * {@code flat == null}. Callers pre-gate {@link #SKIP} and LL
+	 * SLL-conflict tables via {@link #minAllow} before invoking this method.
+	 */
+	static int walkOrWarm(@NotNull ATN atn,
+						  @NotNull DFA dfa,
+						  @Nullable FlatParserDfaTable flat,
+						  @NotNull CommonTokenStream cts,
+						  int la,
+						  int startIndex,
+						  boolean allowSllConflict)
+	{
+		if (flat != null) {
+			int res = flat.walkMulti(cts, la, startIndex, allowSllConflict);
+			if (res != EDGE_MISS) {
+				return res;
+			}
+			FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
+			return 0;
+		}
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg != null && !reg.flatAtnQuiescent && ++reg.flatGlobalWarmHits < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS) {
+			return 0;
+		}
+		FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
+		return 0;
+	}
+
+	/**
+	 * Combined probe-and-walk entry point retained for direct tests and callers.
 	 */
 	static int tryWalkMulti(@NotNull ATN atn,
 							@NotNull DFA dfa,
@@ -119,44 +171,10 @@ final class FlatParserDfaTable {
 							int startIndex,
 							boolean allowSllConflict)
 	{
-		AtnOptRegistry reg = atn.optRegistry;
-		if (reg != null) {
-			FlatParserDfaTable[] tables = reg.flatTables;
-			int d = dfa.decision;
-			if (tables != null && d >= 0 && d < tables.length) {
-				FlatParserDfaTable flat = tables[d];
-				if (flat != null) {
-					return (flat == SKIP || (!allowSllConflict && flat.hasSllConflicts))
-						? 0
-						: walkOrMiss(atn, dfa, flat, cts, la, startIndex, allowSllConflict);
-				}
-			}
-		}
-		onMissingFlatTable(reg, atn, dfa);
-		return 0;
-	}
-
-	private static void onMissingFlatTable(@Nullable AtnOptRegistry reg, @NotNull ATN atn, @NotNull DFA dfa) {
-		if (reg != null && !reg.flatAtnQuiescent && ++reg.flatGlobalWarmHits < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS) {
-			return;
-		}
-		FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
-	}
-
-	private static int walkOrMiss(@NotNull ATN atn,
-								  @NotNull DFA dfa,
-								  @NotNull FlatParserDfaTable flat,
-								  @NotNull CommonTokenStream cts,
-								  int la,
-								  int startIndex,
-								  boolean allowSllConflict)
-	{
-		int res = flat.walkMulti(cts, la, startIndex, allowSllConflict);
-		if (res != EDGE_MISS) {
-			return res;
-		}
-		FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
-		return 0;
+		FlatParserDfaTable flat = lookup(atn, dfa.decision);
+		return (flat == null || flat.minAllow >= (allowSllConflict ? -1 : 0))
+			? walkOrWarm(atn, dfa, flat, cts, la, startIndex, allowSllConflict)
+			: 0;
 	}
 
 	/**

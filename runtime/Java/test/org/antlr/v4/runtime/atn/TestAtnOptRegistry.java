@@ -197,9 +197,45 @@ public class TestAtnOptRegistry {
 
 		Object first = new Object();
 		assertSame(first, reg.publishKeywordTable(0, first));
+		assertSame(first, reg.mode0KeywordTable);
+		assertSame(first, reg.modeKeywordTables[0]);
 		assertSame(first, reg.getKeywordTableSlot(0));
 		assertSame("first publication wins", first, reg.publishKeywordTable(0, new Object()));
 		assertSame(first, reg.publishKeywordTable(0, null));
+
+		// Also verify mode-0 NO_KEYWORD_TABLE publication mirrors into mode0KeywordTable
+		ATN atnInelig = buildLexerAbX();
+		AtnOptRegistry regInelig = atnInelig.getOptRegistry();
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, regInelig.publishKeywordTable(0, null));
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, regInelig.mode0KeywordTable);
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, regInelig.getKeywordTableSlot(0));
+		atnInelig.invalidateClosureTables();
+		assertNull(atnInelig.optRegistry);
+
+		// Verify mode-0 published via publishKeywordTable clears dfas[0] exactly once on drop (epoch + 1, not + 2)
+		ATN atnDrop0 = buildLexerAbX();
+		AtnOptRegistry regDrop0 = atnDrop0.getOptRegistry();
+		Object tbl0 = new Object();
+		assertSame(tbl0, regDrop0.publishKeywordTable(0, tbl0));
+		assertSame(tbl0, regDrop0.mode0KeywordTable);
+		DFA dfaDrop0 = atnDrop0.modeToDFA[0];
+		dfaDrop0.s0.set(new org.antlr.v4.runtime.dfa.DFAState(dfaDrop0, new ATNConfigSet()));
+		int epBefore = dfaDrop0.getClearEpoch();
+		atnDrop0.invalidateClosureTables();
+		assertNull(dfaDrop0.s0.get());
+		assertEquals("mode0KeywordTable + modeKeywordTables[0] mirror must clear dfas[0] exactly once",
+			epBefore + 1, dfaDrop0.getClearEpoch());
+
+		// Edge case: resetKeywordModeDfas when mode0KeywordTable is set but modeToDFA is empty or null slot
+		ATN atnEmptyDfa = buildLexerAbX();
+		AtnOptRegistry regEmptyDfa = atnEmptyDfa.getOptRegistry();
+		regEmptyDfa.publishKeywordTable(0, new Object());
+		DFA[] savedEmpty = atnEmptyDfa.modeToDFA;
+		atnEmptyDfa.modeToDFA = new DFA[0];
+		regEmptyDfa.resetKeywordModeDfas();
+		atnEmptyDfa.modeToDFA = new DFA[] { null };
+		regEmptyDfa.resetKeywordModeDfas();
+		atnEmptyDfa.modeToDFA = savedEmpty;
 
 		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, reg.publishKeywordTable(3, null));
 		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, reg.getKeywordTableSlot(3));

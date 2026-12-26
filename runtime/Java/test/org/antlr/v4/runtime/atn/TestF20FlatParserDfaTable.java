@@ -261,6 +261,9 @@ public class TestF20FlatParserDfaTable {
 		assertEquals(0, sABC.index());
 		assertEquals(2, sim.tryFastSll(sABD, 0));
 		assertEquals(0, sABD.index());
+		sim.setPredictionMode(PredictionMode.SLL);
+		assertEquals(2, sim.tryFastSll(sABD, 0));
+		sim.setPredictionMode(PredictionMode.LL);
 		assertEquals(3, sim.tryFastSll(sAE, 0));
 
 		// Non-CommonTokenStream (BufferedTokenStream) bypasses flat walk cleanly
@@ -345,6 +348,10 @@ public class TestF20FlatParserDfaTable {
 		assertNull("Tiny < MIN_FLAT_STATES DFA must not publish active flat table", atn.optRegistry.getFlatParserDfa(0));
 		assertSame("Tiny < MIN_FLAT_STATES DFA must publish SKIP sentinel so warm hits bypass onWarmMultiHit",
 			FlatParserDfaTable.SKIP, atn.optRegistry.flatTables[0]);
+		// Exercise lookup bounds (negative & >= length) and tryFastSll SKIP short-circuit
+		assertNull(FlatParserDfaTable.lookup(atn, -1));
+		assertNull(FlatParserDfaTable.lookup(atn, atn.optRegistry.flatTables.length + 5));
+		assertEquals(1, sim.tryFastSll(sABC, 0));
 		// Adding new edges wakes STATE_DEFERRED by clearing SKIP -> growing >= MIN_FLAT_STATES compiles cleanly!
 		warmMultiStates(sim);
 		assertNull("Cold edge on STATE_DEFERRED must clear SKIP sentinel", atn.optRegistry.flatTables[0]);
@@ -606,12 +613,26 @@ public class TestF20FlatParserDfaTable {
 		ATN hugeTokAtn = new ATN(ATNType.PARSER, 70000);
 		assertNull(FlatParserDfaBuilder.build(hugeTokAtn, bigDfa, bs0));
 
-		// Precedence DFA & accept s0 -> null
+		// Precedence DFA & accept s0 -> null; onWarmMultiHit belt-and-suspenders publishes SKIP for precedence DFAs
 		StarLoopEntryState precDs = new StarLoopEntryState(); precDs.precedenceRuleDecision = true;
 		precDs.atn = chainAtn;
 		DFA precDfa = new DFA(precDs, 0);
 		assertNull(FlatParserDfaBuilder.build(chainAtn, precDfa, bs0));
 		assertNull(FlatParserDfaBuilder.build(chainAtn, bigDfa, acc1));
+		ATN precAtn = buildMultiTokenAtn();
+		precAtn.invalidateClosureTables();
+		assertNull(precAtn.optRegistry);
+		DFA precTestDfa = new DFA(precDs, 0);
+		FlatParserDfaBuilder.onWarmMultiHit(precAtn, precTestDfa);
+		assertNotNull("onWarmMultiHit on precedence DFA must initialize registry and publish SKIP", precAtn.optRegistry);
+		assertNotNull(precAtn.optRegistry.flatTables);
+		assertSame("Precedence DFA must publish FlatParserDfaTable.SKIP so tables[d] never stays null",
+			FlatParserDfaTable.SKIP, precAtn.optRegistry.flatTables[0]);
+		assertNull("getFlatParserDfa must hide SKIP sentinel", precAtn.optRegistry.getFlatParserDfa(0));
+		assertEquals("tryWalkMulti on SKIPped precedence DFA must immediately return 0",
+			0, FlatParserDfaTable.tryWalkMulti(precAtn, precTestDfa, tokensOf(TOK_A, TOK_B), TOK_A, 0, true));
+		// Negative decision ID is a safe no-op
+		FlatParserDfaBuilder.onWarmMultiHit(precAtn, new DFA(precDs, -1));
 
 		// 4. Multi-threaded race safety: 4 readers + 1 clearer on shared ATN
 		final ATN raceAtn = buildMultiTokenAtn();
