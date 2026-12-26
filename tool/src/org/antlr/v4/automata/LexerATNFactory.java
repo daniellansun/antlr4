@@ -173,6 +173,7 @@ public class LexerATNFactory extends ParserATNFactory {
 		if (!preventEpsilonClosureBlocks.isEmpty()) {
 			checkEpsilonClosureBlocks(LL1Analyzer.createSingleThreaded(atn));
 		}
+		LexerQuantifierSimplifier.simplify(atn);
 		return atn;
 	}
 

@@ -181,7 +181,7 @@ public class ATNOptimizer {
 			CharSupport.getIntervalSetEscapedString(matchSet));
 	}
 
-	private static void optimizeStates(ATN atn) {
+	static void optimizeStates(ATN atn) {
 		List<ATNState> states = atn.states;
 
 		int current = 0;
