@@ -801,6 +801,19 @@ public class TestF01aUnicodeMinterms {
 		assertEquals(0, richCache.scanIntsSelfLoop(new int[] { 'a' }, 0, 1, idSt));
 		assertSame(idSt, richSim.getExistingTargetState(idSt, '\u4E2D'));
 		assertNull(richSim.getExistingTargetState(idSt, 0x110000));
+		// Sparse fallback for high stateNumber >= MAX_DENSE_STATES when mintermCount <= 256 (bmpPagesByte != null)
+		assertTrue("Expected dense-byte BMP mode (mintermCount <= 256)", richCache.mintermCount <= 256);
+		DFA richDfa = richSim.atn.modeToDFA[0];
+		DFAState highSnState = new DFAState(richDfa, new ATNConfigSet());
+		highSnState.stateNumber = LexerMintermEdgeCache.MAX_DENSE_STATES;
+		richDfa.states.put(highSnState, highSnState);
+		assertTrue(richCache.put(highSnState, '\u4E2D', idSt));
+		assertSame("Expected sparse hit for stateNumber >= MAX_DENSE_STATES in BMP byte mode",
+			idSt, richCache.get(highSnState, '\u4E2D'));
+		assertSame("Expected minterm-equivalent sparse hit for sibling CJK code point",
+			idSt, richCache.get(highSnState, '\u6587'));
+		assertEquals(0, richCache.scanBmpSelfLoop("\u4E2D\u6587", 0, 2, highSnState));
+		richDfa.states.remove(highSnState);
 		// Duplicate SparseKey equals/hashCode coverage
 		LexerModeMinterms.SparseKey sk1 = new LexerModeMinterms.SparseKey(idSt, 3);
 		LexerModeMinterms.SparseKey sk2 = new LexerModeMinterms.SparseKey(idSt, 3);

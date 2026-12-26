@@ -35,7 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class LexerMintermEdgeCache {
 
 	static final int MAX_DENSE_MINTERMS = 512;
-	static final int MAX_DENSE_STATES = 1024;
+	static final int MAX_DENSE_STATES_SHIFT = 10;
+	static final int MAX_DENSE_STATES = 1 << MAX_DENSE_STATES_SHIFT;
 	static final int MAX_SPARSE_ENTRIES = 16384;
 
 	@NotNull final LexerModeMinterms minterms;
@@ -101,7 +102,7 @@ public final class LexerMintermEdgeCache {
 	public DFAState get(@NotNull DFAState s, int t) {
 		int sn = s.stateNumber;
 		byte[] bp = this.bmpPagesByte;
-		if (sn >= 0 && t >= 128 && (t >>> 16) == 0 && bp != null) {
+		if ((sn >>> MAX_DENSE_STATES_SHIFT) == 0 && t >= 128 && (t >>> 16) == 0 && bp != null) {
 			DFAState[][] r = this.rows;
 			if (r != null && sn < r.length) {
 				DFAState[] row = r[sn];
