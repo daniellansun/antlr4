@@ -95,6 +95,15 @@ final class AtnOptRegistry {
 	@NotNull
 	volatile LexerMintermEdgeCache[] modeMintermEdges = EMPTY_MINTERM_EDGES;
 
+	/**
+	 * Lazily allocated per-decision flat multi-token parser DFA tables and
+	 * quiescence/miss counters ({@code F20}). Remains {@code null} on lexer
+	 * ATNs and purely LL(1) parsers; cleared per decision by
+	 * {@link #clearFlatParserDfa(int)} and globally by {@link #onClearDFA()}.
+	 */
+	@Nullable
+	volatile FlatParserDfaTable.FlatParserState flatParserState;
+
 	/** Set under {@code synchronized (this)} once {@link #resetKeywordModeDfas()} has detached this registry. */
 	private boolean dropped;
 
@@ -277,14 +286,63 @@ final class AtnOptRegistry {
 	}
 
 	/**
-	 * Clears DFA-derived side caches (such as {@link #modeMintermEdges}) when
-	 * {@link ATN#clearDFA()} runs while preserving ATN-static caches
-	 * ({@link #fixedLiterals}, {@link #modeKeywordTables}, and
-	 * {@link #modeMinterms}).
+	 * Returns the published {@link FlatParserDfaTable} for {@code decision},
+	 * or {@code null} if not yet compiled ({@code <= 35 B MaxInlineSize}).
+	 */
+	@Nullable
+	FlatParserDfaTable getFlatParserDfa(int decision) {
+		FlatParserDfaTable.FlatParserState st = flatParserState;
+		return st != null ? st.getTable(decision) : null;
+	}
+
+	/**
+	 * Returns or lazily allocates {@link #flatParserState} sized to
+	 * {@code atn.decisionToDFA.length}.
+	 */
+	@NotNull
+	FlatParserDfaTable.FlatParserState getOrCreateFlatParserState() {
+		FlatParserDfaTable.FlatParserState st = flatParserState;
+		return st != null ? st : initFlatParserState();
+	}
+
+	@NotNull
+	private synchronized FlatParserDfaTable.FlatParserState initFlatParserState() {
+		FlatParserDfaTable.FlatParserState cur = flatParserState;
+		if (cur != null) {
+			return cur;
+		}
+		int n = Math.max(atn.decisionToDFA.length, atn.decisionToState.size());
+		FlatParserDfaTable.FlatParserState created = new FlatParserDfaTable.FlatParserState(n);
+		if (!dropped && isCurrent()) {
+			flatParserState = created;
+		}
+		return created;
+	}
+
+	/**
+	 * Atomically clears the compiled {@link FlatParserDfaTable} and resets
+	 * quiescence/miss counters for {@code decision} (lock-free).
+	 */
+	void clearFlatParserDfa(int decision) {
+		FlatParserDfaTable.FlatParserState st = flatParserState;
+		if (st != null) {
+			st.clearDecision(decision);
+		}
+	}
+
+	/**
+	 * Clears DFA-derived side caches (such as {@link #modeMintermEdges} and
+	 * {@link #flatParserState}) when {@link ATN#clearDFA()} runs while
+	 * preserving ATN-static caches ({@link #fixedLiterals},
+	 * {@link #modeKeywordTables}, and {@link #modeMinterms}).
 	 */
 	synchronized void onClearDFA() {
 		if (modeMintermEdges.length != 0) {
 			modeMintermEdges = EMPTY_MINTERM_EDGES;
+		}
+		FlatParserDfaTable.FlatParserState fp = flatParserState;
+		if (fp != null) {
+			fp.clearAll();
 		}
 	}
 
@@ -300,6 +358,11 @@ final class AtnOptRegistry {
 	synchronized void resetKeywordModeDfas() {
 		dropped = true;
 		modeMintermEdges = EMPTY_MINTERM_EDGES;
+		FlatParserDfaTable.FlatParserState fp = flatParserState;
+		if (fp != null) {
+			fp.clearAll();
+			flatParserState = null;
+		}
 		Object[] tables = modeKeywordTables;
 		DFA[] dfas = atn.modeToDFA;
 		for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {

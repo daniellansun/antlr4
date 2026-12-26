@@ -120,11 +120,21 @@ public class ATN {
 
 	/**
 	 * Maximum alternative index stored directly in unsigned-byte dense LL(1)
-	 * tables ({@code 1..253}); {@code 0xFE} is reserved for
-	 * {@link #LL1_CHECK_PRECEDENCE} and {@code 0xFF} is reserved for
+	 * tables ({@code 1..252}); {@code 0xFD} is reserved for
+	 * {@link #LL1_CHECK_CTX_FOLLOW}, {@code 0xFE} is reserved for
+	 * {@link #LL1_CHECK_PRECEDENCE}, and {@code 0xFF} is reserved for
 	 * {@link #LL1_NO_VIABLE_ALT}.
 	 */
-	static final int MAX_LL1_DENSE_ALT = 0xFD;
+	static final int MAX_LL1_DENSE_ALT = 0xFC;
+
+	/**
+	 * Static 1-hop caller-context {@code FOLLOW} routing sentinel stored in
+	 * {@link #ll1Table} whenever {@link ATNStaticSummary#contextFollowTable}
+	 * disambiguates {@code (decision, invokingState, token)} in {@code LL}
+	 * mode ({@code F07-1Hop}). Decoded to {@code 0} (miss) by
+	 * {@link Ll1Table#decode(int)} and hidden from {@link #LL1Table}.
+	 */
+	static final int LL1_CHECK_CTX_FOLLOW = 0xFD;
 
 	/**
 	 * Static precedence-LL(1) routing sentinel stored in {@link #ll1Table}
@@ -178,12 +188,12 @@ public class ATN {
 
 		/**
 		 * Decodes an unsigned dense LL(1) slot ({@code 0..255}) into a predicted
-		 * alternative ({@code 1..253}), {@code 0} (miss or
-		 * {@link #LL1_CHECK_PRECEDENCE}), or
+		 * alternative ({@code 1..252}), {@code 0} (miss,
+		 * {@link #LL1_CHECK_CTX_FOLLOW}, or {@link #LL1_CHECK_PRECEDENCE}), or
 		 * {@link ATNStaticSummary#LL1_NO_VIABLE_ALT} ({@code -1}, static reject).
 		 *
 		 * @param unsignedSlot the unsigned dense byte value in {@code 0..255}
-		 * @return decoded alternative, {@code 0} on miss/precedence route, or {@code -1} on static reject
+		 * @return decoded alternative, {@code 0} on miss/sentinel route, or {@code -1} on static reject
 		 */
 		static int decode(int unsignedSlot) {
 			if (unsignedSlot <= MAX_LL1_DENSE_ALT) {
@@ -195,9 +205,11 @@ public class ATN {
 
 	/**
 	 * Dense LL(1) table snapshot: {@code decision * stride + token -> unsigned byte}.
-	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..253} are unique
-	 * alternatives; {@code 254} ({@link #LL1_CHECK_PRECEDENCE}) routes to
-	 * {@link #precedenceLL1}; {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a
+	 * Zero is a miss ({@link #INVALID_ALT_NUMBER}); {@code 1..252} are unique
+	 * alternatives; {@code 253} ({@link #LL1_CHECK_CTX_FOLLOW}) routes to
+	 * 1-hop caller-context {@code FOLLOW} specialization; {@code 254}
+	 * ({@link #LL1_CHECK_PRECEDENCE}) routes to {@link #precedenceLL1};
+	 * {@code 255} ({@link #LL1_NO_VIABLE_ALT}) is a
 	 * static reject certificate; larger alternatives overflow to {@link #ll1Overflow}.
 	 * Static seeds from {@link #staticSummary} are merged once per
 	 * {@link #clearDFA()} cycle by {@link #ensureStaticLl1Seeded()}; hot
@@ -428,6 +440,21 @@ public class ATN {
 	}
 
 	/**
+	 * Internal runtime bridge: atomically clears any compiled flat parser DFA
+	 * table and resets its warmup/miss counters for {@code decision} when
+	 * {@link DFA#clear()} runs.
+	 *
+	 * @param decision parser decision index being cleared
+	 * @since 4.13.2.25
+	 */
+	public final void clearFlatParserDfa(int decision) {
+		AtnOptRegistry reg = optRegistry;
+		if (reg != null) {
+			reg.clearFlatParserDfa(decision);
+		}
+	}
+
+	/**
 	 * Returns the unified immutable {@link ATNStaticSummary} for this parser
 	 * ATN, computing and caching it on demand if structural mutation occurred
 	 * after deserialization. Returns {@code null} for lexer or empty ATNs.
@@ -585,6 +612,10 @@ public class ATN {
 		}
 	}
 
+	private int modeClearEpoch(int mode) {
+		return mode >= 0 && mode < modeToDFA.length && modeToDFA[mode] != null ? modeToDFA[mode].getClearEpoch() : 0;
+	}
+
 	/**
 	 * Returns the predicate-edge table for lexer {@code mode} if one exists and
 	 * still matches {@code ds0} and the mode DFA's current clear epoch;
@@ -592,19 +623,13 @@ public class ATN {
 	 */
 	@Nullable
 	LexerPredEdgeTable getLexerPredEdgeTable(int mode, @Nullable DFAState ds0) {
-		int epoch = mode >= 0 && mode < modeToDFA.length && modeToDFA[mode] != null
-			? modeToDFA[mode].getClearEpoch()
-			: 0;
-		return getLexerPredEdgeTable(mode, ds0, epoch);
+		return getLexerPredEdgeTable(mode, ds0, modeClearEpoch(mode));
 	}
 
 	@Nullable
 	LexerPredEdgeTable getLexerPredEdgeTable(int mode, @Nullable DFAState ds0, int clearEpoch) {
 		LexerPredEdgeTable[] tables = modeToPredEdges;
-		if (tables == null || mode < 0 || mode >= tables.length) {
-			return null;
-		}
-		LexerPredEdgeTable table = tables[mode];
+		LexerPredEdgeTable table = (tables != null && mode >= 0 && mode < tables.length) ? tables[mode] : null;
 		return table != null && table.dfaS0 == ds0 && table.clearEpoch == clearEpoch ? table : null;
 	}
 
@@ -616,10 +641,7 @@ public class ATN {
 	 */
 	@NotNull
 	LexerPredEdgeTable getOrCreateLexerPredEdgeTable(int mode, @Nullable DFAState ds0) {
-		int epoch = mode >= 0 && mode < modeToDFA.length && modeToDFA[mode] != null
-			? modeToDFA[mode].getClearEpoch()
-			: 0;
-		return getOrCreateLexerPredEdgeTable(mode, ds0, epoch);
+		return getOrCreateLexerPredEdgeTable(mode, ds0, modeClearEpoch(mode));
 	}
 
 	@NotNull

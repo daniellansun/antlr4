@@ -433,7 +433,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	@NotNull
-	private SimulatorScratch scratch() {
+	SimulatorScratch scratch() {
 		SimulatorScratch sc = scratch;
 		if (sc == null) {
 			sc = new SimulatorScratch();
@@ -690,7 +690,7 @@ public class ParserATNSimulator extends ATNSimulator {
 						return precAlt;
 					}
 				}
-				else {
+				else if (raw != ATN.LL1_CHECK_CTX_FOLLOW) {
 					int decoded = ATN.Ll1Table.decode(raw);
 					if (decoded > 0) {
 						return decoded;
@@ -753,7 +753,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (input.getClass() != CommonTokenStream.class) {
 			return 0;
 		}
-		return walkFastSllMultiToken((CommonTokenStream) input, target, la, ctxSensitive);
+		return walkFastSllMultiToken(dfa, (CommonTokenStream) input, target, la, ctxSensitive);
 	}
 
 	private int acceptFastSll(@NotNull DFAState s, @NotNull TokenStream input, boolean ctxSensitive) {
@@ -811,12 +811,19 @@ public class ParserATNSimulator extends ATNSimulator {
 			|| (reportAmbiguities && predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION);
 	}
 
-	private int walkFastSllMultiToken(@NotNull CommonTokenStream cts,
+	private int walkFastSllMultiToken(@NotNull DFA dfa,
+									  @NotNull CommonTokenStream cts,
 									  @NotNull DFAState s,
 									  int t,
 									  boolean ctxSensitive)
 	{
 		int bufIdx = cts.index();
+		if (!dfa.isPrecedenceDfa()) {
+			int flatAlt = FlatParserDfaTable.tryWalkMulti(atn, dfa, cts, t, bufIdx, !ctxSensitive);
+			if (flatAlt > 0) {
+				return flatAlt;
+			}
+		}
 		boolean sawEof = false;
 		while (true) {
 			if (t != IntStream.EOF) {
@@ -857,12 +864,16 @@ public class ParserATNSimulator extends ATNSimulator {
 										@Nullable ParserRuleContext outerContext, int la) {
 		int prec = Integer.MIN_VALUE;
 		if (b < 0) {
-			if (b != (byte) ATN.LL1_CHECK_PRECEDENCE) {
+			if (b == (byte) ATN.LL1_CHECK_CTX_FOLLOW) {
+				int ctxAlt = ContextFollowAnalyzer.probe(this, decision, outerContext, la);
+				if (ctxAlt > 0) return ctxAlt;
+			}
+			else if (b != (byte) ATN.LL1_CHECK_PRECEDENCE) {
 				int decoded = ATN.Ll1Table.decode(b & 0xFF);
 				if (decoded > 0) return decoded;
 				throw ATNCacheSupport.createStaticNoViableAlt(this, input, decision, outerContext);
 			}
-			if (parser != null && (prec = parser._defaultPrecedence()) >= 0) {
+			else if (parser != null && (prec = parser._defaultPrecedence()) >= 0) {
 				int precAlt = atn.cachedPrecedenceAlt(decision, prec, la);
 				if (precAlt > 0) return precAlt;
 			}
@@ -918,40 +929,49 @@ public class ParserATNSimulator extends ATNSimulator {
 			: acceptWarmSllPred(s.predicates, needUniqueWarmPred(allowConflictMask));
 	}
 
-	/** Isolated 6-GPR multi-token cursorless warm-SLL walk (zero duplicate first-step lookup). */
+	/** Isolated 6-GPR multi-token cursorless warm-SLL walk (flat-table fast path + live fallback). */
 	private int execDFASllWarmMulti(@NotNull DFA dfa, @NotNull TokenStream input, @Nullable ParserRuleContext outerContext,
 									@NotNull DFAState firstTarget, int la) {
-		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
-		final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 		if (input.getClass() == CommonTokenStream.class) {
 			final CommonTokenStream cts = (CommonTokenStream) input;
-			final int startIndex = cts.index();
-			int bufIdx = startIndex;
-			int t = la;
-			DFAState s = firstTarget;
-			boolean sawEof = false;
-			while (true) {
-				if (t != IntStream.EOF) {
-					long packed = cts.nextOnChannelIndexAndType(bufIdx);
-					if (packed < 0L) return fallbackWarmStart(dfa, input, ctx, allowConflictMask == 0);
-					bufIdx = (int) (packed >>> 32);
-					t = (int) packed;
-				}
-				else if (sawEof) return fallbackWarmStart(dfa, input, ctx, allowConflictMask == 0);
-				else sawEof = true;
-				DFAState target = s.getTarget(t);
-				if (target == null || target == ERROR) {
-					return execDFASllWarmSlow(dfa, cts, ctx, s, target, startIndex, bufIdx, allowConflictMask == 0, 2);
-				}
-				s = target;
-				if (s.isAcceptState()) {
-					int fastAlt = acceptWarmSll(s, allowConflictMask);
-					if (fastAlt > 0) return fastAlt;
-					return completeAccept(dfa, cts, ctx, ctx, s, startIndex, bufIdx, false, allowConflictMask == 0, true);
-				}
+			if (!dfa.isPrecedenceDfa() && !reportAmbiguities && predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION) {
+				int flatAlt = FlatParserDfaTable.tryWalkMulti(atn, dfa, cts, la, cts.index(),
+					outerContext == null || dfa.isSllDecision() || sllAllowConflictMask != 0);
+				if (flatAlt > 0) return flatAlt;
+			}
+			return execDFASllWarmMultiLive(dfa, cts, outerContext, firstTarget, la);
+		}
+		return fallbackWarmStart(dfa, input, outerContext != null ? outerContext : ParserRuleContext.emptyContext(),
+			outerContext != null && !dfa.isSllDecision() && sllAllowConflictMask == 0);
+	}
+
+	private int execDFASllWarmMultiLive(@NotNull DFA dfa, @NotNull CommonTokenStream cts, @Nullable ParserRuleContext outerContext,
+										@NotNull DFAState s, int t) {
+		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
+		final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
+		final int startIndex = cts.index();
+		int bufIdx = startIndex;
+		boolean sawEof = false;
+		while (true) {
+			if (t != IntStream.EOF) {
+				long packed = cts.nextOnChannelIndexAndType(bufIdx);
+				if (packed < 0L) return fallbackWarmStart(dfa, cts, ctx, allowConflictMask == 0);
+				bufIdx = (int) (packed >>> 32);
+				t = (int) packed;
+			}
+			else if (sawEof) return fallbackWarmStart(dfa, cts, ctx, allowConflictMask == 0);
+			else sawEof = true;
+			DFAState target = s.getTarget(t);
+			if (target == null || target == ERROR) {
+				return execDFASllWarmSlow(dfa, cts, ctx, s, target, startIndex, bufIdx, allowConflictMask == 0, 2);
+			}
+			s = target;
+			if (s.isAcceptState()) {
+				int fastAlt = acceptWarmSll(s, allowConflictMask);
+				if (fastAlt > 0) return fastAlt;
+				return completeAccept(dfa, cts, ctx, ctx, s, startIndex, bufIdx, false, allowConflictMask == 0, true);
 			}
 		}
-		return fallbackWarmStart(dfa, input, ctx, allowConflictMask == 0);
 	}
 
 	private int fallbackWarmStart(@NotNull DFA dfa, @NotNull TokenStream input,
@@ -1205,9 +1225,12 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 		ATN.Ll1Table table = atn.ll1Table;
 		if (table != null) {
-			int decoded = ATN.Ll1Table.decode(table.probe(decision, ll_1));
-			if (decoded != 0) {
-				return decoded;
+			int raw = table.probe(decision, ll_1);
+			if (raw != ATN.LL1_CHECK_CTX_FOLLOW) {
+				int decoded = ATN.Ll1Table.decode(raw);
+				if (decoded != 0) {
+					return decoded;
+				}
 			}
 		}
 		return atn.getLl1Overflow(decision, ll_1);
@@ -3129,48 +3152,25 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 
 		addDFAEdge(from, t, to);
+		if (this.dfa != dfa) {
+			AtnOptRegistry reg = atn.optRegistry;
+			if (reg != null) FlatParserDfaTable.onParserEdgeAdded(reg, dfa);
+		}
 		return to;
 	}
 
 	protected void addDFAEdge(@Nullable DFAState p, int t, @Nullable DFAState q) {
 		if ( p!=null ) {
 			p.setTarget(t, q);
+			AtnOptRegistry reg = atn.optRegistry;
+			if (reg != null) FlatParserDfaTable.onParserEdgeAdded(reg, this.dfa);
 		}
 	}
 
 	/** See comment on LexerInterpreter.addDFAState. */
 	@NotNull
 	protected DFAState addDFAContextState(@NotNull DFA dfa, @NotNull ATNConfigSet configs, int returnContext, PredictionContextCache contextCache) {
-		if (returnContext != PredictionContext.EMPTY_FULL_STATE_KEY) {
-			final int n = configs.size();
-			final boolean reuse = isBaseSimulator;
-			final SimulatorScratch sc = reuse ? scratch() : null;
-			final ATNConfigSet contextConfigs;
-			if (reuse) {
-				if (sc.retainedContextConfigs == null) {
-					sc.retainedContextConfigs = new RetainedConfigSet(false);
-				}
-				contextConfigs = sc.retainedContextConfigs.obtain(n);
-			}
-			else {
-				contextConfigs = new ATNConfigSet(n);
-			}
-			try {
-				ShadowFullDFA.appendContextToConfigs(this, configs, returnContext, contextCache, contextConfigs);
-				return addDFAState(dfa, contextConfigs, contextCache);
-			}
-			finally {
-				if (reuse) {
-					sc.retainedContextConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
-				}
-			}
-		}
-		else {
-			assert !configs.isOutermostConfigSet() : "Shouldn't be adding a duplicate edge.";
-			configs = configs.clone(true);
-			configs.setOutermostConfigSet(true);
-			return addDFAState(dfa, configs, contextCache);
-		}
+		return ATNCacheSupport.addDFAContextState(this, dfa, configs, returnContext, contextCache);
 	}
 
 	private static final AcceptStateInfo[] CACHED_ALT_ACCEPT = initCachedAltAccept();

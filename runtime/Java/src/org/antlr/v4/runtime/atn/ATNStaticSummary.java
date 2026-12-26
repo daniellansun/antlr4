@@ -365,9 +365,9 @@ public final class ATNStaticSummary {
 	final boolean hasZeroTokenRuleCycle;
 
 	/**
-	 * Precomputed static LL(1) template ({@code 1..253} unique alt,
-	 * {@code 0xFE} precedence-table route, {@code 0xFF} proven reject,
-	 * {@code 0} dynamic).
+	 * Precomputed static LL(1) template ({@code 1..252} unique alt,
+	 * {@code 0xFD} 1-hop caller-context {@code FOLLOW} route, {@code 0xFE}
+	 * precedence-table route, {@code 0xFF} proven reject, {@code 0} dynamic).
 	 */
 	@Nullable
 	final byte[] ll1SeedTemplate;
@@ -375,6 +375,13 @@ public final class ATNStaticSummary {
 	/** Precomputed static precedence-LL(1) templates per decision (indexed by decision). */
 	@Nullable
 	final ATN.PrecedenceTable[] precedenceSeedTemplates;
+
+	/**
+	 * Precomputed 1-hop caller-context {@code FOLLOW} specialization table
+	 * ({@code F07-1Hop}), or {@code null} when no decision qualifies.
+	 */
+	@Nullable
+	final ContextFollowAnalyzer.ContextFollowTable contextFollowTable;
 
 	/** Epoch-bound uncacheable sentinel shared across states for this summary. */
 	final NoPredEpsilonSummary uncacheableSentinel;
@@ -399,6 +406,29 @@ public final class ATNStaticSummary {
 					 @Nullable byte[] ll1SeedTemplate,
 					 @Nullable ATN.PrecedenceTable[] precedenceSeedTemplates)
 	{
+		this(structuralEpoch, maxTokenType, eofBit, wordStride, stateCount, ruleCount, nullableRuleCount,
+			ll1Stride, ll1NumDecisions, statesSnapshot, ruleFirstOver, ruleFollowOver, nullableRules,
+			hasZeroTokenRuleCycle, ll1SeedTemplate, precedenceSeedTemplates, null);
+	}
+
+	ATNStaticSummary(int structuralEpoch,
+					 int maxTokenType,
+					 int eofBit,
+					 int wordStride,
+					 int stateCount,
+					 int ruleCount,
+					 int nullableRuleCount,
+					 int ll1Stride,
+					 int ll1NumDecisions,
+					 @NotNull ATNState[] statesSnapshot,
+					 long[][] ruleFirstOver,
+					 long[][] ruleFollowOver,
+					 boolean[] nullableRules,
+					 boolean hasZeroTokenRuleCycle,
+					 @Nullable byte[] ll1SeedTemplate,
+					 @Nullable ATN.PrecedenceTable[] precedenceSeedTemplates,
+					 @Nullable ContextFollowAnalyzer.ContextFollowTable contextFollowTable)
+	{
 		this.structuralEpoch = structuralEpoch;
 		this.maxTokenType = maxTokenType;
 		this.eofBit = eofBit;
@@ -415,6 +445,7 @@ public final class ATNStaticSummary {
 		this.hasZeroTokenRuleCycle = hasZeroTokenRuleCycle;
 		this.ll1SeedTemplate = ll1SeedTemplate;
 		this.precedenceSeedTemplates = precedenceSeedTemplates;
+		this.contextFollowTable = contextFollowTable;
 		this.uncacheableSentinel = new NoPredEpsilonSummary(structuralEpoch);
 		this.sllEmptyReturns = new NoPredEpsilonSummary[ruleCount];
 	}
@@ -619,9 +650,9 @@ public final class ATNStaticSummary {
 
 	/**
 	 * Queries the static LL(1) seed template for {@code (decision, tokenType)}:
-	 * returns {@code 1..253} for a statically unique alternative,
+	 * returns {@code 1..252} for a statically unique alternative,
 	 * {@link #LL1_NO_VIABLE_ALT} ({@code -1}) for a proven reject, or {@code 0}
-	 * when dynamic, precedence, or multi-token resolution is required.
+	 * when dynamic, caller-context, precedence, or multi-token resolution is required.
 	 */
 	public int getStaticLl1Alt(int decision, int tokenType) {
 		byte[] tmpl = ll1SeedTemplate;
@@ -634,7 +665,7 @@ public final class ATNStaticSummary {
 
 	/**
 	 * Queries the static precedence-LL(1) seed template for
-	 * {@code (decision, precedence, tokenType)}: returns {@code 1..253} for a
+	 * {@code (decision, precedence, tokenType)}: returns {@code 1..252} for a
 	 * statically unique alternative, {@link #LL1_NO_VIABLE_ALT} ({@code -1}) for
 	 * a proven reject, or {@code 0} when dynamic resolution is required.
 	 */

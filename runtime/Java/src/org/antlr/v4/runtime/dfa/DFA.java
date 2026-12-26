@@ -281,6 +281,10 @@ public class DFA {
 		}
 		states.clear();
 		nextStateNumber.set(0);
+		ATN ownerAtn = atnStartState.atn;
+		if (ownerAtn != null && !precedenceDfa && ownerAtn.grammarType == ATNType.PARSER) {
+			ownerAtn.clearFlatParserDfa(decision);
+		}
 	}
 
 	/**

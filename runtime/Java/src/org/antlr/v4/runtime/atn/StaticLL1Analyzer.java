@@ -146,7 +146,7 @@ final class StaticLL1Analyzer {
 		computeFollow(ruleStops, true, firstOver, nullOver, followOver);
 		computeFollow(ruleStops, false, firstUnder, nullUnder, followUnder);
 
-		// Bi-directional LL(1) dense template (1..253 unique alt, 0xFE precedence route, 0xFF proven reject).
+		// Bi-directional LL(1) dense template (1..252 unique alt, 0xFD 1-hop context FOLLOW, 0xFE precedence, 0xFF reject).
 		final int stride = maxTok + 1;
 		final long needL = nDecs > 0 ? (long) nDecs * (long) stride : 0L;
 		final byte[] ll1Template = (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS)
@@ -158,6 +158,12 @@ final class StaticLL1Analyzer {
 			seedDecisions(atn, nRules, nDecs, firstOver, nullOver, firstUnder, nullUnder,
 				followOver, followUnder, ll1Template, stride, true);
 		}
+
+		// 1-hop caller-context FOLLOW specialization (F07-1Hop) for remaining unresolved nullable-FOLLOW conflicts.
+		final ContextFollowAnalyzer.ContextFollowTable ctxFollowTable = ll1Template != null
+			? ContextFollowAnalyzer.analyze(this, atn, nRules, nDecs,
+				firstOver, nullOver, firstUnder, nullUnder, followOver, ll1Template, stride)
+			: null;
 
 		// Static precedence-LL(1) seed templates for left-recursive expression loops and inner precedence blocks.
 		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE && hasAnyPrecedenceTransition(states))
@@ -173,7 +179,7 @@ final class StaticLL1Analyzer {
 		return new ATNStaticSummary(
 			structuralEpoch, maxTok, eofBit, words, nStates, nRules, nullableCount,
 			stride, ll1Rows, states, firstOver, followOver, nullOver,
-			hasZeroTokenRuleCycle, ll1Template, precTemplates);
+			hasZeroTokenRuleCycle, ll1Template, precTemplates, ctxFollowTable);
 	}
 
 	private static boolean hasAnyPrecedenceTransition(@NotNull ATNState[] states) {

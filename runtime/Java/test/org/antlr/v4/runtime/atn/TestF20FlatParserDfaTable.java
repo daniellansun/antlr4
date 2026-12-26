@@ -1,0 +1,561 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.ANTLRErrorListener;
+import org.antlr.v4.runtime.BaseErrorListener;
+import org.antlr.v4.runtime.BufferedTokenStream;
+import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ListTokenSource;
+import org.antlr.v4.runtime.Parser;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RuleContext;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.dfa.AcceptStateInfo;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Exhaustive unit, soundness, quiescence, thrash-freedom, and concurrency tests
+ * for Phase P2A {@code F20} ({@link FlatParserDfaTable} and
+ * {@link FlatParserDfaBuilder}).
+ */
+public class TestF20FlatParserDfaTable {
+
+	private static final int TOK_A = 1;
+	private static final int TOK_B = 2;
+	private static final int TOK_C = 3;
+	private static final int TOK_D = 4;
+	private static final int TOK_E = 5;
+	private static final int TOK_F = 6;
+
+	/**
+	 * Builds a multi-token parser ATN with decision 0:
+	 * {@code alt 1: A B C | alt 2: A B D | alt 3: A E | alt 4: A B F}.
+	 */
+	private static ATN buildMultiTokenAtn() {
+		ATN atn = new ATN(ATNType.PARSER, 8);
+		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
+		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0Start.stopState = r0Stop;
+		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 0;
+		BlockEndState end = new BlockEndState(); end.ruleIndex = 0; dec.endState = end;
+
+		BasicState a1_1 = new BasicState(); a1_1.ruleIndex = 0;
+		BasicState a1_2 = new BasicState(); a1_2.ruleIndex = 0;
+		BasicState a1_3 = new BasicState(); a1_3.ruleIndex = 0;
+		BasicState a2_1 = new BasicState(); a2_1.ruleIndex = 0;
+		BasicState a2_2 = new BasicState(); a2_2.ruleIndex = 0;
+		BasicState a2_3 = new BasicState(); a2_3.ruleIndex = 0;
+		BasicState a3_1 = new BasicState(); a3_1.ruleIndex = 0;
+		BasicState a3_2 = new BasicState(); a3_2.ruleIndex = 0;
+		BasicState a4_1 = new BasicState(); a4_1.ruleIndex = 0;
+		BasicState a4_2 = new BasicState(); a4_2.ruleIndex = 0;
+		BasicState a4_3 = new BasicState(); a4_3.ruleIndex = 0;
+
+		for (ATNState st : new ATNState[] {
+			r0Start, r0Stop, dec, end,
+			a1_1, a1_2, a1_3, a2_1, a2_2, a2_3, a3_1, a3_2, a4_1, a4_2, a4_3
+		}) {
+			atn.addState(st);
+		}
+		atn.ruleToStartState = new RuleStartState[] { r0Start };
+		atn.ruleToStopState = new RuleStopState[] { r0Stop };
+		atn.defineDecisionState(dec);
+
+		r0Start.addTransition(new EpsilonTransition(dec));
+		dec.addTransition(new EpsilonTransition(a1_1));
+		dec.addTransition(new EpsilonTransition(a2_1));
+		dec.addTransition(new EpsilonTransition(a3_1));
+		dec.addTransition(new EpsilonTransition(a4_1));
+
+		a1_1.addTransition(new AtomTransition(a1_2, TOK_A));
+		a1_2.addTransition(new AtomTransition(a1_3, TOK_B));
+		a1_3.addTransition(new AtomTransition(end, TOK_C));
+
+		a2_1.addTransition(new AtomTransition(a2_2, TOK_A));
+		a2_2.addTransition(new AtomTransition(a2_3, TOK_B));
+		a2_3.addTransition(new AtomTransition(end, TOK_D));
+
+		a3_1.addTransition(new AtomTransition(a3_2, TOK_A));
+		a3_2.addTransition(new AtomTransition(end, TOK_E));
+
+		a4_1.addTransition(new AtomTransition(a4_2, TOK_A));
+		a4_2.addTransition(new AtomTransition(a4_3, TOK_B));
+		a4_3.addTransition(new AtomTransition(end, TOK_F));
+
+		end.addTransition(new EpsilonTransition(r0Stop));
+		atn.freezeStatesSnapshot();
+		atn.clearDFA();
+		return atn;
+	}
+
+	/**
+	 * Builds a cyclic multi-token parser ATN: {@code alt 1: (A B)* C | alt 2: (A B)* D}
+	 * so deeper DFA states loop back to {@code s0} (flat state ID 1).
+	 */
+	private static ATN buildCyclicMultiTokenAtn() {
+		ATN atn = new ATN(ATNType.PARSER, 6);
+		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
+		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0Start.stopState = r0Stop;
+		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 0;
+		BlockEndState end = new BlockEndState(); end.ruleIndex = 0; dec.endState = end;
+		BasicState a1Loop = new BasicState(); a1Loop.ruleIndex = 0;
+		BasicState a1Mid = new BasicState(); a1Mid.ruleIndex = 0;
+		BasicState a2Loop = new BasicState(); a2Loop.ruleIndex = 0;
+		BasicState a2Mid = new BasicState(); a2Mid.ruleIndex = 0;
+
+		for (ATNState st : new ATNState[] { r0Start, r0Stop, dec, end, a1Loop, a1Mid, a2Loop, a2Mid }) {
+			atn.addState(st);
+		}
+		atn.ruleToStartState = new RuleStartState[] { r0Start };
+		atn.ruleToStopState = new RuleStopState[] { r0Stop };
+		atn.defineDecisionState(dec);
+
+		r0Start.addTransition(new EpsilonTransition(dec));
+		dec.addTransition(new EpsilonTransition(a1Loop));
+		dec.addTransition(new EpsilonTransition(a2Loop));
+
+		a1Loop.addTransition(new AtomTransition(a1Mid, TOK_A));
+		a1Loop.addTransition(new AtomTransition(end, TOK_C));
+		a1Mid.addTransition(new AtomTransition(a1Loop, TOK_B));
+
+		a2Loop.addTransition(new AtomTransition(a2Mid, TOK_A));
+		a2Loop.addTransition(new AtomTransition(end, TOK_D));
+		a2Mid.addTransition(new AtomTransition(a2Loop, TOK_B));
+
+		end.addTransition(new EpsilonTransition(r0Stop));
+		atn.freezeStatesSnapshot();
+		atn.clearDFA();
+		return atn;
+	}
+
+	private static CommonTokenStream tokensOf(int... types) {
+		List<Token> list = new ArrayList<Token>(types.length);
+		for (int i = 0; i < types.length; i++) {
+			list.add(new CommonToken(types[i], "t" + types[i]));
+		}
+		CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(list));
+		cts.fill();
+		return cts;
+	}
+
+	private static Parser dummyParser(final ATN atn, TokenStream stream) {
+		return new Parser(stream) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C", "D", "E", "F" }; }
+			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
+			@Override public String getGrammarFileName() { return "F20Test.g4"; }
+			@Override public ATN getATN() { return atn; }
+		};
+	}
+
+	@Test
+	public void testQuiescenceGatingEdgeTickResetFlatWalkAndMissRebuildCap() {
+		ATN atn = buildMultiTokenAtn();
+		CommonTokenStream sABC = tokensOf(TOK_A, TOK_B, TOK_C);
+		CommonTokenStream sABD = tokensOf(TOK_A, TOK_B, TOK_D);
+		CommonTokenStream sAE = tokensOf(TOK_A, TOK_E);
+		CommonTokenStream sABF = tokensOf(TOK_A, TOK_B, TOK_F);
+		Parser parser = dummyParser(atn, sABC);
+		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
+		sim.setPredictionMode(PredictionMode.LL);
+		parser.setInterpreter(sim);
+
+		// Warm up A B C and A B D (A E and A B F still unmaterialized cold edges).
+		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		assertEquals(2, sim.adaptivePredict(sABD, 0, ParserRuleContext.emptyContext()));
+		assertNull("Flat table must not exist before 64 quiescent hits",
+			atn.optRegistry != null ? atn.optRegistry.getFlatParserDfa(0) : null);
+
+		// 30 warm hits -> still warming, then add cold edge A E to bump edgeTick and reset quiescence!
+		for (int i = 0; i < 30; i++) {
+			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		}
+		assertEquals(3, sim.adaptivePredict(sAE, 0, ParserRuleContext.emptyContext()));
+		// After edgeTick bump, 63 more warm hits must still NOT publish yet (quiescence reset!).
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS - 1; i++) {
+			assertEquals((i & 1) == 0 ? 1 : 2,
+				sim.adaptivePredict((i & 1) == 0 ? sABC : sABD, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNull("Quiescence window must reset on edgeTick change",
+			atn.optRegistry.getFlatParserDfa(0));
+
+		// 64th consecutive quiescent hit compiles and publishes FlatParserDfaTable!
+		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		FlatParserDfaTable flat1 = atn.optRegistry.getFlatParserDfa(0);
+		assertNotNull("FlatParserDfaTable must publish at hit 64", flat1);
+		assertTrue(flat1.numNonTerminal >= 2);
+		assertTrue(flat1.numClasses <= 6);
+
+		// Verify cursorless flat hits on BOTH adaptivePredict AND tryFastSll (walkFastSllMultiToken)!
+		assertEquals(0, sABC.index());
+		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		assertEquals(0, sABC.index());
+		assertEquals(2, sim.tryFastSll(sABD, 0));
+		assertEquals(0, sABD.index());
+		assertEquals(3, sim.tryFastSll(sAE, 0));
+
+		// Non-CommonTokenStream (BufferedTokenStream) bypasses flat walk cleanly
+		BufferedTokenStream bts = new BufferedTokenStream(new ListTokenSource(
+			Arrays.<Token>asList(new CommonToken(TOK_A, "a"), new CommonToken(TOK_B, "b"), new CommonToken(TOK_C, "c"))));
+		assertEquals(1, sim.adaptivePredict(bts, 0, ParserRuleContext.emptyContext()));
+
+		// Trigger EDGE_MISS (0) on unmaterialized A B F -> misses < 8 keep flat1 active; 8th miss invalidates!
+		for (int m = 0; m < FlatParserDfaBuilder.MISS_REBUILD_THRESHOLD - 1; m++) {
+			assertEquals(4, sim.adaptivePredict(sABF, 0, ParserRuleContext.emptyContext()));
+			assertSame(flat1, atn.optRegistry.getFlatParserDfa(0));
+		}
+		assertEquals(4, sim.adaptivePredict(sABF, 0, ParserRuleContext.emptyContext()));
+		assertNull("8th EDGE_MISS must invalidate stale flat table for lazy rebuild",
+			atn.optRegistry.getFlatParserDfa(0));
+
+		// Re-pass 64-hit quiescence -> rebuilds flat2 now containing A B F!
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+			assertEquals(4, sim.adaptivePredict(sABF, 0, ParserRuleContext.emptyContext()));
+		}
+		FlatParserDfaTable flat2 = atn.optRegistry.getFlatParserDfa(0);
+		assertNotNull(flat2);
+		assertNotSame(flat1, flat2);
+		assertEquals(4, flat2.walkMulti(sABF, TOK_A, 0, false));
+
+		// Exhaust MAX_REBUILDS cap -> STATE_DISABLED prevents endless thrashing until dfa.clear()!
+		DFA dfa0 = atn.decisionToDFA[0];
+		for (int r = 1; r < FlatParserDfaBuilder.MAX_REBUILDS; r++) {
+			FlatParserDfaTable cur = atn.optRegistry.getFlatParserDfa(0);
+			if (cur == null) {
+				for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+					FlatParserDfaBuilder.onWarmMultiHit(atn, dfa0);
+				}
+				cur = atn.optRegistry.getFlatParserDfa(0);
+				assertNotNull(cur);
+			}
+			for (int m = 0; m < FlatParserDfaBuilder.MISS_REBUILD_THRESHOLD; m++) {
+				FlatParserDfaBuilder.onFlatMiss(atn, dfa0, cur);
+			}
+			assertNull(atn.optRegistry.getFlatParserDfa(0));
+		}
+		// Now at MAX_REBUILDS -> further hits stay disabled (no rebuild)
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			FlatParserDfaBuilder.onWarmMultiHit(atn, dfa0);
+		}
+		assertNull("Exceeding MAX_REBUILDS must disable flat rebuilds until DFA.clear()",
+			atn.optRegistry.getFlatParserDfa(0));
+
+		// DFA.clear() atomically clears table and resets rebuild cap!
+		dfa0.clear();
+		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNotNull("DFA.clear() must re-enable quiescence compilation", atn.optRegistry.getFlatParserDfa(0));
+
+		// DFA.clear() clears flat slot directly!
+		dfa0.clear();
+		assertNull("DFA.clear() must atomically null flatParserDfa slot", atn.optRegistry.getFlatParserDfa(0));
+	}
+
+	@Test
+	public void testDirectAcceptVariantsZeroThrashOnBailAndBypassGuards() {
+		// Synthetic DFA covering:
+		//   s0 -A-> s1 (non-terminal)
+		//   s1 -B-> acceptUnconflicted (alt 1)
+		//   s1 -C-> acceptLocalExactConflict (alt 2, FLAG_LOCAL_EXACT_CONFLICT)
+		//   s1 -D-> acceptSllOnlyConflict (alt 3, dipsIntoOuterContext conflict)
+		//   s1 -E-> acceptPredicated (predicates != null -> EDGE_BAIL)
+		//   s1 -F-> ATNSimulator.ERROR (-> EDGE_BAIL)
+		//   s1 -EOF-> acceptUnconflicted (alt 4)
+		ATN atn = buildMultiTokenAtn();
+		DFA dfa = atn.decisionToDFA[0];
+		dfa.clear();
+
+		DFAState s0 = new DFAState(dfa, new ATNConfigSet());
+		DFAState s1 = new DFAState(dfa, new ATNConfigSet());
+
+		ATNConfigSet roEmpty = new ATNConfigSet().clone(true);
+		DFAState accUnconf = new DFAState(dfa, roEmpty);
+		accUnconf.setAcceptState(new AcceptStateInfo(1));
+
+		ATNConfigSet exactCfg = new ATNConfigSet();
+		BitSet exactBits = new BitSet();
+		exactBits.set(2);
+		exactBits.set(3);
+		exactCfg.setConflictInfo(new ConflictInfo(exactBits, true));
+		DFAState accLocalExact = new DFAState(dfa, exactCfg.clone(true));
+		accLocalExact.setAcceptState(new AcceptStateInfo(2));
+		assertTrue(accLocalExact.isLocalExactConflict());
+
+		ATNConfigSet outerCfg = new ATNConfigSet();
+		BitSet outerBits = new BitSet();
+		outerBits.set(3);
+		outerBits.set(4);
+		outerCfg.setConflictInfo(new ConflictInfo(outerBits, false));
+		DFAState accOuterConflict = new DFAState(dfa, outerCfg.clone(true));
+		accOuterConflict.setAcceptState(new AcceptStateInfo(3));
+
+		DFAState accPred = new DFAState(dfa, roEmpty);
+		accPred.setAcceptState(new AcceptStateInfo(1));
+		accPred.predicates = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(new SemanticContext.Predicate(0, 0, false), 1)
+		};
+
+		DFAState accEof = new DFAState(dfa, roEmpty);
+		accEof.setAcceptState(new AcceptStateInfo(4));
+
+		DFAState accHugeAlt = new DFAState(dfa, roEmpty);
+		accHugeAlt.setAcceptState(new AcceptStateInfo(FlatParserDfaTable.MAX_DIRECT_ALT + 5));
+
+		s0.setTarget(TOK_A, s1);
+		s1.setTarget(TOK_B, accUnconf);
+		s1.setTarget(TOK_C, accLocalExact);
+		s1.setTarget(TOK_D, accOuterConflict);
+		s1.setTarget(TOK_E, accPred);
+		s1.setTarget(TOK_F, ATNSimulator.ERROR);
+		s1.setTarget(Token.EOF, accEof);
+		s1.setTarget(7, accHugeAlt);
+		dfa.s0.set(s0);
+
+		FlatParserDfaTable tbl = FlatParserDfaBuilder.build(atn, dfa, s0);
+		assertNotNull(tbl);
+
+		CommonTokenStream sAB = tokensOf(TOK_A, TOK_B);
+		CommonTokenStream sAC = tokensOf(TOK_A, TOK_C);
+		CommonTokenStream sAD = tokensOf(TOK_A, TOK_D);
+		CommonTokenStream sAE = tokensOf(TOK_A, TOK_E);
+		CommonTokenStream sAF = tokensOf(TOK_A, TOK_F);
+		CommonTokenStream sAEof = tokensOf(TOK_A);
+		CommonTokenStream sA7 = tokensOf(TOK_A, 7);
+		CommonTokenStream sA8 = tokensOf(TOK_A, 8); // unmaterialized -> EDGE_MISS (0)
+
+		// Unconflicted & localExactConflict accept in BOTH LL (false) and SLL (true)!
+		assertEquals(1, tbl.walkMulti(sAB, TOK_A, 0, false));
+		assertEquals(1, tbl.walkMulti(sAB, TOK_A, 0, true));
+		assertEquals(2, tbl.walkMulti(sAC, TOK_A, 0, false));
+		assertEquals(2, tbl.walkMulti(sAC, TOK_A, 0, true));
+		// SLL-only conflict accepts in SLL (true) and returns EDGE_BAIL (-1) in LL (false)!
+		assertEquals(3, tbl.walkMulti(sAD, TOK_A, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAD, TOK_A, 0, false));
+		// Predicates, ERROR, >MAX_DIRECT_ALT, out-of-range la/token -> EDGE_BAIL (-1)!
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAE, TOK_A, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAF, TOK_A, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sA7, TOK_A, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAB, -5, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAB, 999, 0, true));
+		// EOF transition accepts alt 4 directly!
+		assertEquals(4, tbl.walkMulti(sAEof, TOK_A, 0, false));
+		// Unmaterialized cold edge -> EDGE_MISS (0)!
+		assertEquals(FlatParserDfaTable.EDGE_MISS, tbl.walkMulti(sA8, TOK_A, 0, false));
+		// Non-base CommonTokenStream subclass returns packed < 0L -> EDGE_BAIL (-1)
+		CommonTokenStream subStream = new CommonTokenStream(new ListTokenSource(
+			Arrays.<Token>asList(new CommonToken(TOK_A, "a"), new CommonToken(TOK_B, "b")))) { };
+		subStream.fill();
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(subStream, TOK_A, 0, false));
+
+		// Verify ZERO thrashing on repeated EDGE_BAIL via tryWalkMulti (missCounts stays 0!)
+		AtnOptRegistry reg = atn.getOptRegistry();
+		FlatParserDfaTable.FlatParserState fp = reg.getOrCreateFlatParserState();
+		fp.tables.set(0, tbl);
+		for (int i = 0; i < 30; i++) {
+			assertEquals(FlatParserDfaTable.EDGE_BAIL, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, false));
+			assertEquals(FlatParserDfaTable.EDGE_BAIL, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAE, TOK_A, 0, true));
+		}
+		assertSame("EDGE_BAIL must NEVER invalidate flat table", tbl, reg.getFlatParserDfa(0));
+		assertEquals("EDGE_BAIL must NEVER increment missCounts", 0, fp.missCounts[0]);
+
+		// Verify reportAmbiguities / LL_EXACT_AMBIG_DETECTION / ProfilingATNSimulator bypass
+		ATN liveAtn = buildMultiTokenAtn();
+		CommonTokenStream liveStream = tokensOf(TOK_A, TOK_B, TOK_C);
+		Parser liveParser = dummyParser(liveAtn, liveStream);
+		liveParser.setInterpreter(new ParserATNSimulator(liveParser, liveAtn));
+		ProfilingATNSimulator profSim = new ProfilingATNSimulator(liveParser);
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			assertEquals(1, profSim.adaptivePredict(liveStream, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNull("ProfilingATNSimulator must never build or use FlatParserDfaTable",
+			liveAtn.optRegistry != null ? liveAtn.optRegistry.getFlatParserDfa(0) : null);
+
+		ParserATNSimulator ambigSim = new ParserATNSimulator(liveParser, liveAtn);
+		ambigSim.reportAmbiguities = true;
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			assertEquals(1, ambigSim.adaptivePredict(liveStream, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNull("reportAmbiguities=true must bypass FlatParserDfaTable",
+			liveAtn.optRegistry != null ? liveAtn.optRegistry.getFlatParserDfa(0) : null);
+
+		ambigSim.reportAmbiguities = false;
+		ambigSim.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			assertEquals(1, ambigSim.adaptivePredict(liveStream, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNull("LL_EXACT_AMBIG_DETECTION must bypass FlatParserDfaTable",
+			liveAtn.optRegistry != null ? liveAtn.optRegistry.getFlatParserDfa(0) : null);
+	}
+
+	@Test
+	public void testBounded512BfsPrefixCyclicDfaClassOverflowAndConcurrentClearSafety() throws Exception {
+		// 1. Bounded MAX_FLAT_STATES = 512 BFS prefix on a 520-state chain DFA
+		ATN chainAtn = buildMultiTokenAtn();
+		DFA chainDfa = chainAtn.decisionToDFA[0];
+		chainDfa.clear();
+		int chainLen = FlatParserDfaBuilder.MAX_FLAT_STATES + 8;
+		DFAState[] chain = new DFAState[chainLen];
+		for (int i = 0; i < chainLen; i++) {
+			chain[i] = new DFAState(chainDfa, new ATNConfigSet());
+		}
+		ATNConfigSet roEmpty = new ATNConfigSet().clone(true);
+		DFAState acc1 = new DFAState(chainDfa, roEmpty);
+		acc1.setAcceptState(new AcceptStateInfo(1));
+		DFAState acc2 = new DFAState(chainDfa, roEmpty);
+		acc2.setAcceptState(new AcceptStateInfo(2));
+		for (int i = 0; i < chainLen - 1; i++) {
+			chain[i].setTarget(TOK_A, chain[i + 1]);
+			chain[i].setTarget(TOK_B, acc1);
+		}
+		chain[chainLen - 1].setTarget(TOK_C, acc2);
+		chainDfa.s0.set(chain[0]);
+
+		FlatParserDfaTable chainTbl = FlatParserDfaBuilder.build(chainAtn, chainDfa, chain[0]);
+		assertNotNull("Chain > 512 states must compile bounded 512-state prefix", chainTbl);
+		assertEquals(FlatParserDfaBuilder.MAX_FLAT_STATES, chainTbl.numNonTerminal);
+		// Prefix walk (10 A's then B) accepts directly; leaving state 512 returns EDGE_BAIL (-1)!
+		int[] shortInput = new int[11];
+		Arrays.fill(shortInput, 0, 10, TOK_A);
+		shortInput[10] = TOK_B;
+		assertEquals(1, chainTbl.walkMulti(tokensOf(shortInput), TOK_A, 0, false));
+		int[] deepInput = new int[chainLen + 1];
+		Arrays.fill(deepInput, 0, chainLen, TOK_A);
+		deepInput[chainLen] = TOK_C;
+		assertEquals("Transition leaving 512-state prefix must return EDGE_BAIL",
+			FlatParserDfaTable.EDGE_BAIL, chainTbl.walkMulti(tokensOf(deepInput), TOK_A, 0, false));
+
+		// 2. Cyclic DFA looping back to s0 (ID 1)
+		ATN cycAtn = buildCyclicMultiTokenAtn();
+		CommonTokenStream cycC = tokensOf(TOK_A, TOK_B, TOK_A, TOK_B, TOK_A, TOK_B, TOK_C);
+		CommonTokenStream cycD = tokensOf(TOK_A, TOK_B, TOK_A, TOK_B, TOK_D);
+		Parser cycParser = dummyParser(cycAtn, cycC);
+		ParserATNSimulator cycSim = new ParserATNSimulator(cycParser, cycAtn);
+		cycSim.setPredictionMode(PredictionMode.LL);
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			assertEquals(1, cycSim.adaptivePredict(cycC, 0, ParserRuleContext.emptyContext()));
+			assertEquals(2, cycSim.adaptivePredict(cycD, 0, ParserRuleContext.emptyContext()));
+		}
+		FlatParserDfaTable cycTbl = cycAtn.optRegistry.getFlatParserDfa(0);
+		assertNotNull(cycTbl);
+		assertEquals(1, cycTbl.walkMulti(cycC, TOK_A, 0, false));
+		assertEquals(2, cycTbl.walkMulti(cycD, TOK_A, 0, false));
+
+		// 3. Reject ineligible DFAs: nt < 2, M > 256 classes, s0 accept, precedence DFA, huge maxTok
+		ATN bigVocabAtn = new ATN(ATNType.PARSER, 270);
+		RuleStartState rs = new RuleStartState(); rs.ruleIndex = 0;
+		RuleStopState re = new RuleStopState(); re.ruleIndex = 0; rs.stopState = re;
+		BasicBlockStartState ds = new BasicBlockStartState(); ds.ruleIndex = 0;
+		BlockEndState be = new BlockEndState(); be.ruleIndex = 0; ds.endState = be;
+		bigVocabAtn.addState(rs); bigVocabAtn.addState(re); bigVocabAtn.addState(ds); bigVocabAtn.addState(be);
+		bigVocabAtn.ruleToStartState = new RuleStartState[] { rs };
+		bigVocabAtn.ruleToStopState = new RuleStopState[] { re };
+		bigVocabAtn.defineDecisionState(ds);
+		DFA bigDfa = bigVocabAtn.decisionToDFA[0];
+		DFAState bs0 = new DFAState(bigDfa, new ATNConfigSet());
+		DFAState bs1 = new DFAState(bigDfa, new ATNConfigSet());
+		// nt == 1 -> null!
+		assertNull(FlatParserDfaBuilder.build(bigVocabAtn, bigDfa, bs0));
+		// > 256 distinct column targets -> null + STATE_DEFERRED!
+		bs0.setTarget(1, bs1);
+		for (int t = 1; t <= 265; t++) {
+			DFAState acc = new DFAState(bigDfa, roEmpty);
+			acc.setAcceptState(new AcceptStateInfo(t));
+			bs1.setTarget(t, acc);
+		}
+		bigDfa.s0.set(bs0);
+		assertNull("M > 256 equivalence classes must return null", FlatParserDfaBuilder.build(bigVocabAtn, bigDfa, bs0));
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			FlatParserDfaBuilder.onWarmMultiHit(bigVocabAtn, bigDfa);
+		}
+		assertNull(bigVocabAtn.optRegistry.getFlatParserDfa(0));
+		// Advance edgeTick wakes STATE_DEFERRED back to warming
+		FlatParserDfaTable.onParserEdgeAdded(bigVocabAtn.optRegistry, bigDfa);
+		FlatParserDfaBuilder.onWarmMultiHit(bigVocabAtn, bigDfa);
+
+		// Huge maxTokenType > 65533 -> null
+		ATN hugeTokAtn = new ATN(ATNType.PARSER, 70000);
+		assertNull(FlatParserDfaBuilder.build(hugeTokAtn, bigDfa, bs0));
+
+		// Precedence DFA & accept s0 -> null
+		StarLoopEntryState precDs = new StarLoopEntryState(); precDs.precedenceRuleDecision = true;
+		precDs.atn = chainAtn;
+		DFA precDfa = new DFA(precDs, 0);
+		assertNull(FlatParserDfaBuilder.build(chainAtn, precDfa, bs0));
+		assertNull(FlatParserDfaBuilder.build(chainAtn, bigDfa, acc1));
+
+		// 4. Multi-threaded race safety: 4 readers + 1 clearer on shared ATN
+		final ATN raceAtn = buildMultiTokenAtn();
+		final AtomicBoolean stop = new AtomicBoolean(false);
+		ExecutorService pool = Executors.newFixedThreadPool(5);
+		try {
+			List<Future<Integer>> futures = new ArrayList<Future<Integer>>();
+			for (int t = 0; t < 4; t++) {
+				final int tid = t;
+				futures.add(pool.submit(new Callable<Integer>() {
+					@Override
+					public Integer call() {
+						CommonTokenStream st1 = tokensOf(TOK_A, TOK_B, TOK_C);
+						CommonTokenStream st2 = tokensOf(TOK_A, TOK_B, TOK_D);
+						Parser p = dummyParser(raceAtn, st1);
+						ParserATNSimulator s = new ParserATNSimulator(p, raceAtn);
+						s.setPredictionMode(PredictionMode.LL);
+						int ok = 0;
+						for (int iter = 0; iter < 400; iter++) {
+							int want = ((iter + tid) & 1) == 0 ? 1 : 2;
+							int got = s.adaptivePredict(want == 1 ? st1 : st2, 0, ParserRuleContext.emptyContext());
+							assertEquals(want, got);
+							ok++;
+						}
+						return Integer.valueOf(ok);
+					}
+				}));
+			}
+			Future<?> clearer = pool.submit(new Runnable() {
+				@Override
+				public void run() {
+					while (!stop.get()) {
+						raceAtn.decisionToDFA[0].clear();
+						Thread.yield();
+					}
+				}
+			});
+			for (Future<Integer> f : futures) {
+				assertEquals(Integer.valueOf(400), f.get());
+			}
+			stop.set(true);
+			clearer.get();
+		}
+		finally {
+			pool.shutdownNow();
+		}
+		// Verify invalidateClosureTables clears flatParserState cleanly
+		raceAtn.invalidateClosureTables();
+		assertNull(raceAtn.optRegistry);
+	}
+}
