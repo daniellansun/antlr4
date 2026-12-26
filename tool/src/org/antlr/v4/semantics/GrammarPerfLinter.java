@@ -35,9 +35,11 @@ import java.util.List;
  *       disqualification reasons ({@code JavaPrecedenceSwitchOptimizer},
  *       {@code deferredAltBlock}) and rules approaching HotSpot's
  *       {@code DontCompileHugeMethods} ({@code 8,000 B}) cliff;</li>
- *   <li>{@code PL301}&ndash;{@code PL303}: lexer modes/rules disqualified from
+ *   <li>{@code PL301}&ndash;{@code PL304}: lexer modes/rules disqualified from
  *       {@code FlatLexerTable} or {@code fastSkipLo}/{@code fastHiddenLo},
- *       redundant nested lexer quantifiers, and unused fragment rules.</li>
+ *       redundant nested lexer quantifiers, unused fragment rules, and sound
+ *       minterm-DFA complete lexer rule-shadowing diagnostics
+ *       ({@code PL304}).</li>
  * </ul>
  *
  * @since 4.13.2.25
@@ -121,7 +123,8 @@ public final class GrammarPerfLinter {
 			new LookaheadCliffLint(),
 			new ZeroTokenCycleLint(),
 			new JavaFastPathPassAdapter(),
-			new LexerFastPathLint()
+			new LexerFastPathLint(),
+			new LexerRuleShadowingAnalyzer()
 		);
 	}
 

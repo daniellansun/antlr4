@@ -324,13 +324,17 @@ final class DirectJavaChoiceEmitter {
 			emitAltDispatch(w, parser, c, "_dalt", tokenLabelType);
 		}
 		else if (c.compactTwoAlt) {
-			w.s("if ((_alt = _syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(")) == 1) {").push("\t");
+			w.s("if ((_alt = ");
+			emitLl2OrSyncPredict(w, c);
+			w.ln(") == 1) {").push("\t");
 			DirectJavaOpEmitter.emitSrcOp(w, parser, c.alts.get(0), tokenLabelType);
 			w.pop().nl().c('}');
 			emitCompactTwoAltSecondArm(w, parser, "_alt", c.alts.get(c.alts.size() - 1), tokenLabelType);
 		}
 		else if (c.label == null && !hasPreamble) {
-			w.s("switch ( _syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(") ) {");
+			w.s("switch ( ");
+			emitLl2OrSyncPredict(w, c);
+			w.ln(" ) {");
 			emitNumberedSwitchArms(w, parser, c.alts, true, tokenLabelType);
 			w.nl().c('}');
 		}
@@ -395,14 +399,27 @@ final class DirectJavaChoiceEmitter {
 				.i(c.decision).s(", ").s(greedy ? "1" : "2").s(", ").s(single.name).s(");");
 		}
 		else if (c.alts.size() <= 1) {
-			w.s("if ( _syncPredict(").i(c.stateNumber).s(", ").i(c.decision).s(")==").s(greedy ? "1" : "2").ln(" ) {").push("\t");
+			w.s("if ( ");
+			emitLl2OrSyncPredict(w, c);
+			w.s("==").s(greedy ? "1" : "2").ln(" ) {").push("\t");
 			DirectJavaOpEmitter.emitSrcOp(w, parser, c.alts.get(0), tokenLabelType);
 			w.pop().nl().c('}');
 		}
 		else {
-			w.s("switch ( _syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(") ) {");
+			w.s("switch ( ");
+			emitLl2OrSyncPredict(w, c);
+			w.ln(" ) {");
 			emitNumberedSwitchArms(w, parser, c.alts, greedy, tokenLabelType);
 			w.nl().c('}');
+		}
+	}
+
+	private static void emitLl2OrSyncPredict(DirectJavaWriter w, AltBlock c) throws IOException {
+		if (c.directLl2 != null) {
+			w.s(c.directLl2.helperName).s("()");
+		}
+		else {
+			w.s("_syncPredict(").i(c.stateNumber).s(", ").i(c.decision).c(')');
 		}
 	}
 

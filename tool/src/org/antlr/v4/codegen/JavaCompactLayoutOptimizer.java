@@ -368,6 +368,45 @@ final class JavaCompactLayoutOptimizer {
 	}
 
 	/**
+	 * Fast zero-classload pre-filter returning {@code true} only when
+	 * {@code ops} contains a non-deferred, unlabeled, preamble-free exact
+	 * {@link AltBlock} or non-single-token {@link OptionalBlock} eligible for
+	 * {@link BoundedLL2Optimizer}.
+	 *
+	 * @param ops rule operation list
+	 * @return {@code true} if {@link BoundedLL2Optimizer} should evaluate the rule
+	 */
+	static boolean hasCandidateLl2Block(List<? extends SrcOp> ops) {
+		if (ops == null) return false;
+		for (int i = 0, n = ops.size(); i < n; i++) {
+			SrcOp op = ops.get(i);
+			if (op instanceof InlineOpGroup && hasCandidateLl2Block(((InlineOpGroup) op).ops)) return true;
+			if (op instanceof CodeBlockForAlt && hasCandidateLl2Block(((CodeBlockForAlt) op).ops)) return true;
+			if (op instanceof Choice) {
+				Choice c = (Choice) op;
+				Class<?> cls = c.getClass();
+				if ((cls == AltBlock.class || cls == OptionalBlock.class)
+						&& c.label == null && (c.preamble == null || c.preamble.isEmpty())
+						&& ((AltBlock) c).deferredRule == null && ((AltBlock) c).deferredLeftRecRule == null
+						&& (cls != OptionalBlock.class || ((OptionalBlock) c).getSingleTokenMatch() == null)) {
+					return true;
+				}
+				if (c instanceof LL1AltBlock && ((LL1AltBlock) c).defaultArmAlt != null
+						&& hasCandidateLl2Block(((LL1AltBlock) c).defaultArmAlt.ops)) {
+					return true;
+				}
+				if (c.alts != null) {
+					for (int a = 0, an = c.alts.size(); a < an; a++) {
+						CodeBlockForAlt alt = c.alts.get(a);
+						if (alt != null && hasCandidateLl2Block(alt.ops)) return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Conservative upper-bound pre-filter returning {@code true} only when
 	 * {@code rf}'s bytecode size could possibly reach {@code 6,000 B}, avoiding
 	 * classloading {@link HugeRuleOutliner} and {@link RuleBytecodeEstimator}

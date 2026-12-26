@@ -31,6 +31,15 @@ public class AltBlock extends Choice {
 	 */
 	public boolean compactTwoAlt;
 
+	/**
+	 * Non-null when {@code BoundedLL2Optimizer} proved this choice to be
+	 * bounded strong-{@code SLL(2)} and generated a private
+	 * {@code _ll2Predict_*} dispatch helper.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public DirectLL2Switch directLl2;
+
 	public AltBlock(OutputModelFactory factory,
 					GrammarAST blkOrEbnfRootAST,
 					List<CodeBlockForAlt> alts)

@@ -302,6 +302,10 @@ final class JavaOutputModelOptimizer {
 				&& JavaCompactLayoutOptimizer.hasCandidateSparseSwitch(function.code, g)) {
 			CompactSwitchOptimizer.optimize(function, controller.delegate, g);
 		}
+		if (allowLl1Opts && t.supportsBoundedLL2Dispatch() && t.supportsCompactSyncLa() && g.atn != null
+				&& JavaCompactLayoutOptimizer.hasCandidateLl2Block(function.code)) {
+			BoundedLL2Optimizer.optimize(function, controller.delegate, g);
+		}
 		if (t.supportsHugeRuleOutlining() && g != null
 				&& JavaCompactLayoutOptimizer.mightReachHugeLimit(function)) {
 			HugeRuleOutliner.optimize(function, controller.delegate, g);

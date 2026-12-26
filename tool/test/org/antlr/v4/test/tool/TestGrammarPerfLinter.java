@@ -74,7 +74,9 @@ public class TestGrammarPerfLinter extends BaseTest {
 						|| line.contains("LookaheadCliffLint")
 						|| line.contains("StructuralCliffLint")
 						|| line.contains("ZeroTokenCycleLint")
-						|| line.contains("LexerFastPathLint"));
+						|| line.contains("LexerFastPathLint")
+						|| line.contains("LexerRuleShadowingAnalyzer")
+						|| line.contains("LexerShadowingNfa"));
 			}
 		}
 

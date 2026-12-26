@@ -536,7 +536,7 @@ ruleTailDeferred(currentRule, exceptions, finallyAction) ::= <%
 }<endif>
 %>
 
-RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,finallyAction,postamble,exceptions,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
+RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,finallyAction,postamble,exceptions,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches) ::= <<
 <if(!parser.compactControlFlow)>
 
 <endif><if(ruleCtx)><ruleCtx>
@@ -609,10 +609,11 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 <endif>	<ruleTailStandard(exceptions, finallyAction)>
 <endif><if(outlinedInSetHelpers)><outlinedInSetHelpers; separator="\n">
 <endif><if(outlinedAltHelpers)><outlinedAltHelpers; separator="\n">
+<endif><if(directLl2Switches)><directLl2Switches; separator="\n">
 <endif>
 >>
 
-LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
+LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches) ::= <<
 <if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
 	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterLeftFactoredRule(_localctx, <currentRule.startState>, RULE_<currentRule.variantOf>);
@@ -625,10 +626,11 @@ LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,fi
 <endif><if(namedActions.after)>		<namedActions.after>
 <endif>	<ruleTailStandard(exceptions, finallyAction)><if(outlinedInSetHelpers)>
 <outlinedInSetHelpers; separator="\n"><endif><if(outlinedAltHelpers)>
-<outlinedAltHelpers; separator="\n"><endif>
+<outlinedAltHelpers; separator="\n"><endif><if(directLl2Switches)>
+<directLl2Switches; separator="\n"><endif>
 >>
 
-LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
+LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches) ::= <<
 <if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
 	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.variantOf>);
@@ -641,11 +643,12 @@ LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,
 <endif><if(namedActions.after)>		<namedActions.after>
 <endif>	<ruleTailStandard(exceptions, finallyAction)><if(outlinedInSetHelpers)>
 <outlinedInSetHelpers; separator="\n"><endif><if(outlinedAltHelpers)>
-<outlinedAltHelpers; separator="\n"><endif>
+<outlinedAltHelpers; separator="\n"><endif><if(directLl2Switches)>
+<directLl2Switches; separator="\n"><endif>
 >>
 
 LeftRecursiveRuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,
-	namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
+	namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches) ::= <<
 <if(!parser.compactControlFlow)>
 
 <endif><ruleCtx>
@@ -735,7 +738,27 @@ private int _precSwitch<currentRule.directPrecSwitch.outerDecision>(int _p, int 
 	return _syncPredict(_pstate, <currentRule.directPrecSwitch.outerDecision>) == <currentRule.directPrecSwitch.continueAlt> ? -1 : 0;
 }<endif><if(outlinedInSetHelpers)>
 <outlinedInSetHelpers; separator="\n"><endif><if(outlinedAltHelpers)>
-<outlinedAltHelpers; separator="\n"><endif>
+<outlinedAltHelpers; separator="\n"><endif><if(directLl2Switches)>
+<directLl2Switches; separator="\n"><endif>
+>>
+
+DirectLL2Switch(s) ::= <<
+private int <s.helperName>() {
+	if (_canDirectPrecSwitch()) {
+		switch (_syncLa(<s.stateNumber>)) {
+<if(s.directCases)>
+		<s.directCases:{c | <c.tokenNames:{tn | case <tn>:}; separator=" "> return <c.altNum>;}; separator="\n">
+<endif>
+		<s.collisionArms:{a | case <a.tokenName>:
+	switch (_input.LA(2)) {
+	<a.innerCases:{ic | <ic.tokenNames:{tn | case <tn>:}; separator=" "> return <ic.altNum>;}; separator="\n">
+	\}
+	break;}; separator="\n">
+		}
+		return _adaptivePredict(<s.decision>);
+	}
+	return _syncPredict(<s.stateNumber>, <s.decision>);
+}
 >>
 
 InSetHelper(h, expr) ::= <<
@@ -1038,12 +1061,12 @@ else if (_dalt == 2) {<endif>
 case <i>:
 	<alt><if(parser.compactControlFlow && m.inlineBreak)> break;<else>
 	break;<endif>}; separator="\n">
-}<endif><elseif(choice.compactTwoAlt)>if ((_alt = _syncPredict(<choice.stateNumber>, <choice.decision>)) == 1) {
+}<endif><elseif(choice.compactTwoAlt)>if ((_alt = <if(choice.directLl2)><choice.directLl2.helperName>()<else>_syncPredict(<choice.stateNumber>, <choice.decision>)<endif>) == 1) {
 	<first(alts)>
 }<if(parser.compactControlFlow)> else if (_alt == 2) {<else>
 else if (_alt == 2) {<endif>
 	<last(alts)>
-}<elseif(!choice.label && !preamble)>switch ( _syncPredict(<choice.stateNumber>, <choice.decision>) ) {
+}<elseif(!choice.label && !preamble)>switch ( <if(choice.directLl2)><choice.directLl2.helperName>()<else>_syncPredict(<choice.stateNumber>, <choice.decision>)<endif> ) {
 <choice.alts,alts:{m,alt |
 case <i>:
 	<alt><if(parser.compactControlFlow && m.inlineBreak)> break;<else>
@@ -1060,9 +1083,9 @@ case <i>:
 >>
 
 OptionalBlock(choice, alts, error) ::= <<
-<if(choice.singleTokenMatch)>_matchOptPredict(<choice.stateNumber>, <choice.singleTokenMatch.stateNumber>, <choice.decision>, <if(choice.ast.greedy)>1<else>2<endif>, <choice.singleTokenMatch.name>);<elseif(!rest(alts))>if ( _syncPredict(<choice.stateNumber>, <choice.decision>)==<if(choice.ast.greedy)>1<else>2<endif> ) {
+<if(choice.singleTokenMatch)>_matchOptPredict(<choice.stateNumber>, <choice.singleTokenMatch.stateNumber>, <choice.decision>, <if(choice.ast.greedy)>1<else>2<endif>, <choice.singleTokenMatch.name>);<elseif(!rest(alts))>if ( <if(choice.directLl2)><choice.directLl2.helperName>()<else>_syncPredict(<choice.stateNumber>, <choice.decision>)<endif>==<if(choice.ast.greedy)>1<else>2<endif> ) {
 	<first(alts)>
-}<else>switch ( _syncPredict(<choice.stateNumber>, <choice.decision>) ) {
+}<else>switch ( <if(choice.directLl2)><choice.directLl2.helperName>()<else>_syncPredict(<choice.stateNumber>, <choice.decision>)<endif> ) {
 <choice.alts,alts:{m,alt |
 case <i><if(!choice.ast.greedy)>+1<endif>:
 	<alt><if(parser.compactControlFlow && m.inlineBreak)> break;<else>

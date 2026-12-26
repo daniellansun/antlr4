@@ -403,7 +403,7 @@ final class HugeRuleArmScanner {
 		}
 	}
 
-	private static boolean namedActionsMention(Grammar g, String name) {
+	static boolean namedActionsMention(Grammar g, String name) {
 		if (g.namedActions == null || g.namedActions.isEmpty()) {
 			return false;
 		}

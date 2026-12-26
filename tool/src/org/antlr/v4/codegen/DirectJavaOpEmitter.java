@@ -15,6 +15,7 @@ import org.antlr.v4.codegen.model.CaptureNextToken;
 import org.antlr.v4.codegen.model.CaptureNextTokenType;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
 import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
+import org.antlr.v4.codegen.model.DirectLL2Switch;
 import org.antlr.v4.codegen.model.InSetHelper;
 import org.antlr.v4.codegen.model.InlineOpGroup;
 import org.antlr.v4.codegen.model.InvokeRule;
@@ -340,6 +341,52 @@ final class DirectJavaOpEmitter {
 				if (trailingNewline) w.nl();
 			}
 		}
+		if (rf.directLl2Switches != null && !rf.directLl2Switches.isEmpty()) {
+			for (int i = 0, n = rf.directLl2Switches.size(); i < n; i++) {
+				DirectLL2Switch s = rf.directLl2Switches.get(i);
+				if (!trailingNewline) w.nl();
+				emitDirectLl2Switch(w, s);
+				if (trailingNewline) w.nl();
+			}
+		}
+	}
+
+	private static void emitDirectLl2Switch(DirectJavaWriter w, DirectLL2Switch s) throws IOException {
+		w.s("private int ").s(s.helperName).ln("() {")
+			.ln("\tif (_canDirectPrecSwitch()) {")
+			.s("\t\tswitch (_syncLa(").i(s.stateNumber).ln(")) {");
+		if (s.directCases != null && !s.directCases.isEmpty()) {
+			for (int i = 0, n = s.directCases.size(); i < n; i++) {
+				w.s("\t\t");
+				emitDirectLl2Case(w, s.directCases.get(i));
+				w.nl();
+			}
+		}
+		for (int i = 0, n = s.collisionArms.size(); i < n; i++) {
+			DirectLL2Switch.CollisionArm arm = s.collisionArms.get(i);
+			w.s("\t\tcase ").s(arm.tokenName).ln(":")
+				.ln("\t\t\tswitch (_input.LA(2)) {");
+			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
+				w.s("\t\t\t");
+				emitDirectLl2Case(w, arm.innerCases.get(j));
+				w.nl();
+			}
+			w.ln("\t\t\t}")
+				.ln("\t\t\tbreak;");
+		}
+		w.ln("\t\t}")
+			.s("\t\treturn _adaptivePredict(").i(s.decision).ln(");")
+			.ln("\t}")
+			.s("\treturn _syncPredict(").i(s.stateNumber).s(", ").i(s.decision).ln(");")
+			.c('}');
+	}
+
+	private static void emitDirectLl2Case(DirectJavaWriter w, DirectLL2Switch.DirectCase c) throws IOException {
+		for (int i = 0; i < c.tokenNames.length; i++) {
+			if (i > 0) w.c(' ');
+			w.s("case ").s(c.tokenNames[i]).c(':');
+		}
+		w.s(" return ").i(c.altNum).c(';');
 	}
 
 	private static void emitLabelAssignments(DirectJavaWriter w, Collection<Decl> labels, String ctxPrefix)

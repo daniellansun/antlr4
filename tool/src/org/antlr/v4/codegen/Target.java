@@ -800,6 +800,20 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if the target supports strictly bounded sparse
+	 * strong-{@code SLL(2)} direct dispatch helpers ({@code BoundedLL2Optimizer})
+	 * for non-LL(1) {@link org.antlr.v4.codegen.model.AltBlock} and
+	 * {@link org.antlr.v4.codegen.model.OptionalBlock} decisions. Defaults to
+	 * {@code false} so non-Java targets remain bit-identical.
+	 *
+	 * @return {@code true} when bounded strong-SLL(2) dispatch is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsBoundedLL2Dispatch() {
+		return false;
+	}
+
+	/**
 	 * Returns the {@link STGroup} used for {@code -split-parser} template walks.
 	 * Targets that support split-parser generation override this method to load
 	 * split templates lazily so default monolithic builds incur zero overhead.

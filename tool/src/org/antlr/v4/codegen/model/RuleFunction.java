@@ -141,6 +141,13 @@ public class RuleFunction extends OutputModelObject {
 	 * @since 4.13.2.25
 	 */
 	@ModelElement public List<OutlinedAltHelper> outlinedAltHelpers;
+	/**
+	 * Bounded strong-{@code SLL(2)} dispatch helpers extracted by
+	 * {@code BoundedLL2Optimizer}, or {@code null} when unused.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@ModelElement public List<DirectLL2Switch> directLl2Switches;
 
 	public RuleFunction(OutputModelFactory factory, Rule r) {
 		super(factory);

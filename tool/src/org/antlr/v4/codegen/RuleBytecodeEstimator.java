@@ -227,7 +227,9 @@ final class RuleBytecodeEstimator {
 		if (choice instanceof OptionalBlock) {
 			OptionalBlock opt = (OptionalBlock) choice;
 			if (opt.getSingleTokenMatch() != null) return 14;
-			return (opt.alts.size() <= 1 ? 14 : 20 + opt.alts.size() * 6) + estimateOps(opt.alts, g);
+			int header = opt.alts.size() <= 1 ? 14 : 20 + opt.alts.size() * 6;
+			if (opt.directLl2 != null) header -= 5;
+			return header + estimateOps(opt.alts, g);
 		}
 		if (choice instanceof StarBlock) {
 			StarBlock star = (StarBlock) choice;
@@ -244,6 +246,7 @@ final class RuleBytecodeEstimator {
 			AltBlock ab = (AltBlock) choice;
 			int header = ab.compactTwoAlt ? 16 : 20 + (ab.alts != null ? ab.alts.size() * 6 : 0);
 			if (ab.deferredRule != null || ab.deferredLeftRecRule != null) header += 42;
+			if (ab.directLl2 != null) header -= 5;
 			return header + estimateOps(ab.preamble, g) + estimateOps(ab.alts, g);
 		}
 		return 20 + estimateOps(choice.alts, g);
