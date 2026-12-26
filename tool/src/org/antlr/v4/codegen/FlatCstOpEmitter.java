@@ -140,10 +140,10 @@ final class FlatCstOpEmitter {
 				w.s("_fc.matchWildcard(").i(((Wildcard) op).stateNumber).s(");");
 			}
 			else if (op instanceof MatchSet) {
-				emitMatchSet(w, (MatchSet) op, op instanceof MatchNotSet);
+				emitMatchSet(w, ctx, (MatchSet) op, op instanceof MatchNotSet);
 			}
 			else {
-				emitMatchToken(w, (MatchToken) op);
+				emitMatchToken(w, ctx, (MatchToken) op);
 			}
 		}
 		else if (op instanceof InvokeRule) {
@@ -314,7 +314,7 @@ final class FlatCstOpEmitter {
 	}
 
 	private static void emitInvokeRule(DirectJavaWriter w, EmitContext ctx, InvokeRule r) throws IOException {
-		w.s("setState(").i(r.stateNumber).s("); _").s(r.name).s("_flat(_fc");
+		w.s("_").s(r.name).s("_flat(_fc, ").i(r.stateNumber);
 		String precOpt = r.ast instanceof GrammarASTWithOptions
 			? ((GrammarASTWithOptions) r.ast).getOptionString("p")
 			: null;
@@ -330,8 +330,12 @@ final class FlatCstOpEmitter {
 		w.s(");");
 	}
 
-	private static void emitMatchToken(DirectJavaWriter w, MatchToken m) throws IOException {
-		if (m.verifiedLL1) {
+	private static void emitMatchToken(DirectJavaWriter w, EmitContext ctx, MatchToken m) throws IOException {
+		boolean verified = m.verifiedLL1 || ctx.flatVerifiedOp == m;
+		if (ctx.flatVerifiedOp == m) {
+			ctx.flatVerifiedOp = null;
+		}
+		if (verified) {
 			w.s("_fc.consume(").i(m.stateNumber).s(");");
 		}
 		else if (m.isEOF) {
@@ -342,8 +346,12 @@ final class FlatCstOpEmitter {
 		}
 	}
 
-	private static void emitMatchSet(DirectJavaWriter w, MatchSet m, boolean invert) throws IOException {
-		if (!invert && m.verifiedLL1) {
+	private static void emitMatchSet(DirectJavaWriter w, EmitContext ctx, MatchSet m, boolean invert) throws IOException {
+		boolean verified = !invert && (m.verifiedLL1 || ctx.flatVerifiedOp == m);
+		if (ctx.flatVerifiedOp == m) {
+			ctx.flatVerifiedOp = null;
+		}
+		if (verified) {
 			w.s("_fc.consume(").i(m.stateNumber).s(");");
 		}
 		else if (!invert && m.compactSetT1 != null) {

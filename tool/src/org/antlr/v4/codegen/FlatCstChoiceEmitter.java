@@ -8,18 +8,23 @@ package org.antlr.v4.codegen;
 
 import org.antlr.v4.codegen.FlatCstRuleEmitter.EmitContext;
 import org.antlr.v4.codegen.model.AltBlock;
+import org.antlr.v4.codegen.model.Choice;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
+import org.antlr.v4.codegen.model.InlineOpGroup;
 import org.antlr.v4.codegen.model.LL1AltBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
+import org.antlr.v4.codegen.model.MatchSet;
 import org.antlr.v4.codegen.model.MatchToken;
 import org.antlr.v4.codegen.model.OptionalBlock;
 import org.antlr.v4.codegen.model.PlusBlock;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.TestSetInline;
+import org.antlr.v4.runtime.atn.SetTransition;
+import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.QuantifierAST;
 
@@ -40,13 +45,14 @@ final class FlatCstChoiceEmitter {
 		String missStmt = deferred
 			? ("if (_fc.syncChoiceMiss()) continue; _fc.throwNoViableAlt(" + c.stateNumber + ");")
 			: ("_fc.throwNoViableAlt(" + c.stateNumber + ");");
+		IntervalSet[] altLookSets = getFlatVerifiedLookSets(ctx, c, c.defaultArmTest != null);
 
 		if (deferred) {
 			w.ln("for (;;) {").push("\t");
 		}
 		if (c.altTests != null && !c.altTests.isEmpty()) {
 			w.s("_la = ").s(fetchCall).ln(";");
-			emitTestIfChain(w, ctx, c.altTests, c.alts, missStmt);
+			emitTestIfChain(w, ctx, c.altTests, c.alts, altLookSets, missStmt);
 		}
 		else {
 			w.s("switch (");
@@ -54,7 +60,7 @@ final class FlatCstChoiceEmitter {
 				w.s("_la = ");
 			}
 			w.s(fetchCall).ln(") {");
-			emitLL1SwitchArms(w, ctx, c.altLook, c.alts);
+			emitLL1SwitchArms(w, ctx, c.altLook, c.alts, altLookSets);
 			w.nl().s("default:");
 			if (c.defaultArmTest != null) {
 				w.nl().s("\tif (");
@@ -75,13 +81,14 @@ final class FlatCstChoiceEmitter {
 	}
 
 	static void emitLL1OptionalBlock(DirectJavaWriter w, EmitContext ctx, LL1OptionalBlock c) throws IOException {
+		IntervalSet[] altLookSets = getFlatVerifiedLookSets(ctx, c, false);
 		if (c.altTests != null && !c.altTests.isEmpty()) {
 			w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");");
-			emitTestIfChain(w, ctx, c.altTests, c.alts, null);
+			emitTestIfChain(w, ctx, c.altTests, c.alts, altLookSets, null);
 		}
 		else {
 			w.s("switch (_fc.syncLa(").i(c.stateNumber).ln(")) {");
-			emitLL1SwitchArms(w, ctx, c.altLook, c.alts);
+			emitLL1SwitchArms(w, ctx, c.altLook, c.alts, altLookSets);
 			w.nl().c('}');
 		}
 	}
@@ -90,8 +97,8 @@ final class FlatCstChoiceEmitter {
 											  LL1OptionalBlockSingleAlt c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
-			w.s("if (_fc.syncLa(").i(c.stateNumber).s(") == ").s(single.name)
-				.s(") _fc.consume(").i(single.stateNumber).s(");");
+			w.s("_fc.matchOpt(").i(c.stateNumber).s(", ").i(single.stateNumber)
+				.s(", ").s(single.name).s(");");
 			return;
 		}
 		w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");").s("if (");
@@ -107,9 +114,8 @@ final class FlatCstChoiceEmitter {
 										  LL1StarBlockSingleAlt c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
-			w.s("for (_la = _fc.syncLa(").i(c.stateNumber).s("); _la == ").s(single.name)
-				.s("; _la = _fc.syncLa(").i(c.loopBackStateNumber).s(")) _fc.consume(")
-				.i(single.stateNumber).s(");");
+			w.s("_fc.matchStar(").i(c.stateNumber).s(", ").i(single.stateNumber)
+				.s(", ").i(c.loopBackStateNumber).s(", ").s(single.name).s(");");
 			return;
 		}
 		w.s("for (_la = _fc.syncLa(").i(c.stateNumber).s("); ");
@@ -159,9 +165,8 @@ final class FlatCstChoiceEmitter {
 		MatchToken single = c.getSingleTokenMatch();
 		boolean greedy = isGreedy(c.ast);
 		if (single != null) {
-			w.s("if (_fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision)
-				.s(") == ").s(greedy ? "1" : "2").s(") _fc.match(")
-				.i(single.stateNumber).s(", ").s(single.name).s(");");
+			w.s("_fc.matchOptPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
+				.s(", ").i(c.decision).s(", ").s(greedy ? "1" : "2").s(", ").s(single.name).s(");");
 		}
 		else if (c.alts.size() <= 1) {
 			w.s("if (");
@@ -184,10 +189,9 @@ final class FlatCstChoiceEmitter {
 	static void emitStarBlock(DirectJavaWriter w, EmitContext ctx, StarBlock c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
-			w.s("for (_alt = _fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision)
-				.s("); _alt == ").i(c.continueAlt)
-				.s("; _alt = _fc.syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision)
-				.s(")) _fc.match(").i(single.stateNumber).s(", ").s(single.name).s(");");
+			w.s("_fc.matchStarPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
+				.s(", ").i(c.loopBackStateNumber).s(", ").i(c.decision)
+				.s(", ").i(c.continueAlt).s(", ").s(single.name).s(");");
 			return;
 		}
 		if (c.directPrecSwitch != null) {
@@ -237,12 +241,14 @@ final class FlatCstChoiceEmitter {
 										EmitContext ctx,
 										List<TestSetInline> tests,
 										List<CodeBlockForAlt> alts,
+										IntervalSet[] altLookSets,
 										String missStmt) throws IOException {
 		for (int i = 0, n = tests.size(); i < n; i++) {
 			w.s(i == 0 ? "if (" : " else if (");
 			DirectJavaActionEmitter.emitTestSetInline(w, tests.get(i));
 			w.ln(") {").push("\t");
-			if (FlatCstOpEmitter.emitArmBody(w, ctx, alts.get(i))) {
+			IntervalSet look = (altLookSets != null && i < altLookSets.length) ? altLookSets[i] : null;
+			if (emitVerifiedArmBody(w, ctx, alts.get(i), look)) {
 				w.nl();
 			}
 			w.pop().c('}');
@@ -262,18 +268,95 @@ final class FlatCstChoiceEmitter {
 	}
 
 	private static void emitLL1SwitchArms(DirectJavaWriter w, EmitContext ctx, List<String[]> altLook,
-										  List<CodeBlockForAlt> alts) throws IOException {
+										  List<CodeBlockForAlt> alts, IntervalSet[] altLookSets) throws IOException {
 		for (int i = 0, n = alts.size(); i < n; i++) {
 			if (i > 0) {
 				w.nl();
 			}
 			emitCases(w, altLook.get(i));
 			w.nl().push("\t");
-			if (FlatCstOpEmitter.emitArmBody(w, ctx, alts.get(i))) {
+			IntervalSet look = (altLookSets != null && i < altLookSets.length) ? altLookSets[i] : null;
+			if (emitVerifiedArmBody(w, ctx, alts.get(i), look)) {
 				w.nl();
 			}
 			w.pop().s("\tbreak;");
 		}
+	}
+
+	private static boolean emitVerifiedArmBody(DirectJavaWriter w, EmitContext ctx,
+											   CodeBlockForAlt alt, IntervalSet verifiedLook) throws IOException {
+		SrcOp prev = ctx.flatVerifiedOp;
+		ctx.flatVerifiedOp = findFlatVerifiedFirstOp(alt, verifiedLook);
+		try {
+			return FlatCstOpEmitter.emitArmBody(w, ctx, alt);
+		}
+		finally {
+			ctx.flatVerifiedOp = prev;
+		}
+	}
+
+	private static IntervalSet[] getFlatVerifiedLookSets(EmitContext ctx, Choice c, boolean hasExtractedArm) {
+		if (hasExtractedArm || ctx.grammar == null || ctx.grammar.tool == null
+				|| ctx.grammar.tool.force_atn || ctx.grammar.decisionLOOK == null) {
+			return null;
+		}
+		if (c.decision < 0 || c.decision >= ctx.grammar.decisionLOOK.size()) {
+			return null;
+		}
+		return ctx.grammar.decisionLOOK.get(c.decision);
+	}
+
+	private static SrcOp findFlatVerifiedFirstOp(CodeBlockForAlt alt, IntervalSet verifiedLook) {
+		if (alt == null || verifiedLook == null || verifiedLook.isNil() || verifiedLook.getMinElement() <= 0) {
+			return null;
+		}
+		SrcOp cur = alt;
+		while (cur instanceof CodeBlockForAlt || cur instanceof InlineOpGroup) {
+			List<SrcOp> ops;
+			if (cur instanceof CodeBlockForAlt) {
+				CodeBlockForAlt blk = (CodeBlockForAlt) cur;
+				if (blk.flatRecOpAltNum > 0 || FlatCstOpEmitter.hasNonSkippedOps(blk.preamble)) {
+					return null;
+				}
+				ops = blk.ops;
+			}
+			else {
+				ops = ((InlineOpGroup) cur).ops;
+			}
+			if (ops == null) {
+				return null;
+			}
+			SrcOp first = null;
+			for (int i = 0, n = ops.size(); i < n; i++) {
+				SrcOp op = ops.get(i);
+				if (!FlatCstOpEmitter.isSkippedFlatOp(op)) {
+					first = op;
+					break;
+				}
+			}
+			if (first == null) {
+				return null;
+			}
+			cur = first;
+		}
+		if (cur.getClass() == MatchToken.class) {
+			MatchToken mt = (MatchToken) cur;
+			if (!mt.isEOF && mt.ttype > 0 && verifiedLook.size() == 1 && verifiedLook.getMinElement() == mt.ttype) {
+				return mt;
+			}
+		}
+		else if (cur.getClass() == MatchSet.class) {
+			MatchSet ms = (MatchSet) cur;
+			if (!ms.setContainsEOF && ms.ast != null && ms.ast.atnState != null
+					&& ms.ast.atnState.getNumberOfTransitions() > 0
+					&& ms.ast.atnState.transition(0) instanceof SetTransition) {
+				IntervalSet set = ((SetTransition) ms.ast.atnState.transition(0)).set;
+				if (set != null && set.containsAll(verifiedLook)) {
+					return ms;
+				}
+			}
+		}
+		return null;
 	}
 
 	private static void emitNumberedSwitchArms(DirectJavaWriter w, EmitContext ctx,

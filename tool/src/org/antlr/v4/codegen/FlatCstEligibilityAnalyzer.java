@@ -288,6 +288,7 @@ public final class FlatCstEligibilityAnalyzer {
 			return false;
 		}
 		return JavaIdentifierScanner.containsIdentifier(text, "_fc")
+			|| JavaIdentifierScanner.containsIdentifier(text, "_inv")
 			|| JavaIdentifierScanner.containsIdentifier(text, "_recMark");
 	}
 

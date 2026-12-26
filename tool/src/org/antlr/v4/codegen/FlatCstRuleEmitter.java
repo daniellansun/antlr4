@@ -37,7 +37,7 @@ import java.util.List;
 
 /**
  * Renders opt-in {@code FlatCst} entry points ({@code <rule>Flat()}),
- * private recursive workers ({@code _<rule>_flat(FlatCstBuilder _fc[, int _p])}),
+ * private recursive workers ({@code _<rule>_flat(FlatCstBuilder _fc, int _inv[, int _p])}),
  * and companion flat precedence, LL(2), and outlined-arm helpers.
  */
 final class FlatCstRuleEmitter {
@@ -48,6 +48,7 @@ final class FlatCstRuleEmitter {
 		final int startState;
 		final boolean inLeftRecRule;
 		boolean skipRootOuterAlt;
+		SrcOp flatVerifiedOp;
 
 		EmitContext(Parser parser, Grammar grammar, RuleFunction rf, boolean inLeftRecRule) {
 			this.parser = parser;
@@ -96,7 +97,7 @@ final class FlatCstRuleEmitter {
 		w.s("FlatCst ").s(rf.name).ln("Flat() throws RecognitionException {")
 			.ln("\tFlatCstBuilder _fc = FlatCstBuilder.begin(this);")
 			.ln("\ttry {")
-			.s("\t\t_").s(rf.name).s("_flat(_fc").s(isLeftRec ? ", 0);" : ");").nl()
+			.s("\t\t_").s(rf.name).s("_flat(_fc, getState()").s(isLeftRec ? ", 0);" : ");").nl()
 			.ln("\t\treturn _fc.finish();")
 			.ln("\t}")
 			.ln("\tfinally {")
@@ -114,7 +115,7 @@ final class FlatCstRuleEmitter {
 		LocalNeeds locals = new LocalNeeds();
 		scanLocalNeeds(rf.code, locals);
 
-		w.s("private void _").s(rf.name).s("_flat(FlatCstBuilder _fc");
+		w.s("private void _").s(rf.name).s("_flat(FlatCstBuilder _fc, int _inv");
 		if (isLeftRec) {
 			w.s(", int _p");
 		}
@@ -122,18 +123,18 @@ final class FlatCstRuleEmitter {
 
 		if (isLeftRec) {
 			w.s("\tint _recMark = _fc.enterRecursionRule(RULE_").s(rf.name).s(", ")
-				.i(rf.startState.stateNumber).ln(", getState(), _p);");
+				.i(rf.startState.stateNumber).ln(", _inv, _p);");
 		}
 		else if (rf.code != null && rf.code.size() == 1 && rf.code.get(0) instanceof CodeBlockForOuterMostAlt) {
 			CodeBlockForOuterMostAlt soleOuter = (CodeBlockForOuterMostAlt) rf.code.get(0);
 			int altNum = soleOuter.alt != null ? soleOuter.alt.altNum : 1;
 			w.s("\t_fc.enterRule(RULE_").s(rf.name).s(", ").i(altNum).s(", ")
-				.i(rf.startState.stateNumber).ln(", getState());");
+				.i(rf.startState.stateNumber).ln(", _inv);");
 			ctx.skipRootOuterAlt = true;
 		}
 		else {
 			w.s("\t_fc.enterRule(RULE_").s(rf.name).s(", ")
-				.i(rf.startState.stateNumber).ln(", getState());");
+				.i(rf.startState.stateNumber).ln(", _inv);");
 		}
 
 		w.ln("\ttry {");
@@ -332,7 +333,12 @@ final class FlatCstRuleEmitter {
 					needs.needsLa = true;
 				}
 			}
-			else if (c instanceof LL1StarBlockSingleAlt || c instanceof LL1PlusBlockSingleAlt) {
+			else if (c instanceof LL1StarBlockSingleAlt) {
+				if (((LL1StarBlockSingleAlt) c).getSingleTokenMatch() == null) {
+					needs.needsLa = true;
+				}
+			}
+			else if (c instanceof LL1PlusBlockSingleAlt) {
 				needs.needsLa = true;
 			}
 			else if (c instanceof AltBlock && !(c instanceof OptionalBlock)) {
@@ -340,7 +346,12 @@ final class FlatCstRuleEmitter {
 					needs.needsAlt = true;
 				}
 			}
-			else if (c instanceof StarBlock || c instanceof PlusBlock) {
+			else if (c instanceof StarBlock) {
+				if (((StarBlock) c).getSingleTokenMatch() == null) {
+					needs.needsAlt = true;
+				}
+			}
+			else if (c instanceof PlusBlock) {
 				needs.needsAlt = true;
 			}
 			scanLocalNeeds(c.alts, needs);

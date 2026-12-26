@@ -121,7 +121,7 @@ public class TestFlatCstEligibility {
 			"rCatch : ID ; catch [RecognitionException re] { }\n" +
 			"rFinally : ID ; finally { }\n" +
 			"rCtxPred locals [int k = 1] : {$k > 0}? ID ;\n" +
-			"rReservedPred : {_fc != null}? ID ;\n" +
+			"rReservedPred : {_fc != null || _inv >= 0}? ID ;\n" +
 			"rDollarAct : ID { String s = $ID.text; } ;\n" +
 			"rRawCtxAct : ID { Object c = _localctx; } ;\n" +
 			"rLabelAct : lbl=ID { Object t = lbl; } ;\n" +

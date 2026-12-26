@@ -94,6 +94,10 @@ public class TestFlatCstCodegen {
 		"  public void matchEOF(int s) throws RecognitionException {}\n" +
 		"  public void matchWildcard(int s) throws RecognitionException {}\n" +
 		"  public void consume(int s) {}\n" +
+		"  public void matchOpt(int ds, int ms, int t) throws RecognitionException {}\n" +
+		"  public void matchStar(int ss, int ms, int lbs, int t) throws RecognitionException {}\n" +
+		"  public void matchOptPredict(int ds, int ms, int dec, int a, int t) throws RecognitionException {}\n" +
+		"  public void matchStarPredict(int ss, int ms, int lbs, int dec, int ca, int t) throws RecognitionException {}\n" +
 		"  public void matchSet(int s, boolean m) throws RecognitionException {}\n" +
 		"  public void matchSet2(int s, int t1, int t2) throws RecognitionException {}\n" +
 		"  public void matchSetMask(int s, int sh, long m) throws RecognitionException {}\n" +
@@ -120,17 +124,22 @@ public class TestFlatCstCodegen {
 			"  | 'check' predRule ';'                        # PredStmt\n" +
 			"  | 'loop' (ID* SEMI? COMMA+ | (ID | INT)+) ';' # LoopStmt\n" +
 			"  | 'ng' ID+? INT*? (SEMI | COMMA)?? ';'        # NonGreedyStmt\n" +
+			"  | 'optP' SEMI? SEMI ';'                       # OptPredSingleStmt\n" +
+			"  | 'starP' ID* ID ';'                          # StarPredSingleStmt\n" +
 			"  | 'sets' ~(SEMI | COMMA) . (ID | INT | SEMI | COMMA | EOF) ';' # SetStmt\n" +
 			"  | 'opt2' (ID | INT)? ';'                      # OptMultiStmt\n" +
 			"  | 'optAmb' (ID '=' ID | ID ':' INT)? ';'      # OptAmbMultiStmt\n" +
 			"  | 'plusAmb' (ID '=' ID | ID ':' INT)+ ';'     # PlusAmbMultiStmt\n" +
 			"  | 'll1if' ((ID | INT | SEMI) ID | (COMMA | '=' | ':') INT) ';' # Ll1IfStmt\n" +
-			"  | 'll1opt' ((ID | INT | SEMI) ID | (COMMA | '=' | ':') INT)? ';' # Ll1OptIfStmt\n" +
+			"  | 'll1opt' (ID ID | INT INT)? 'end' # Ll1OptIfStmt\n" +
+			"  | 'll1optSw' (ID '=' ID | INT ':' INT | SEMI '+' SEMI | COMMA '-' COMMA)? 'end' # Ll1OptSwitchStmt\n" +
+			"  | 'eofAlt' eofOrSemi ';'                      # EofAltStmt\n" +
 			"  | 'priv' privHelper ';'                       # PrivStmt\n" +
 			"  | 'act' (ID { int localA = 1; hits += localA; } | INT { int localA = 2; hits += localA; }) ';' # ActStmt\n" +
 			"  | 'amb' ambChoice ';'                         # AmbStmt\n" +
 			"  ;\n" +
 			"privHelper : ID ;\n" +
+			"eofOrSemi : SEMI ID | EOF ;\n" +
 			"ambChoice\n" +
 			"  : ID '(' ID ')' # CallForm\n" +
 			"  | ID '[' ID ']' # IndexForm\n" +
@@ -161,13 +170,25 @@ public class TestFlatCstCodegen {
 		String monoParser = mono.get("FlatKitchenParser.java");
 		assertTrue(monoParser.contains("import org.antlr.v4.runtime.tree.flat.FlatCst;"));
 		assertTrue(monoParser.contains("public final FlatCst progFlat() throws RecognitionException"));
-		assertTrue(monoParser.contains("private void _expr_flat(FlatCstBuilder _fc, int _p)"));
+		assertTrue(monoParser.contains("private void _expr_flat(FlatCstBuilder _fc, int _inv, int _p)"));
 		assertTrue(monoParser.contains("_fc.pushRecursion(RULE_expr,"));
 		assertTrue(monoParser.contains("_fc.unrollRecursion(_recMark);"));
 		assertTrue(monoParser.contains("_fc.matchWildcard("));
 		assertTrue(monoParser.contains("_fc.matchEOF("));
+		assertTrue(monoParser.contains("_fc.matchOpt("));
+		assertTrue(monoParser.contains("_fc.matchStar("));
+		assertTrue(monoParser.contains("_fc.matchOptPredict("));
+		assertTrue(monoParser.contains("_fc.matchStarPredict("));
 		assertTrue(monoParser.contains("_fc.throwFailedPredicate("));
 		assertTrue(monoParser.contains("_precSwitchFlat"));
+		assertFalse("Flat rule invocations must pass _inv directly instead of setState(...); _*_flat",
+			monoParser.contains("); _expr_flat("));
+		// EOF arm in LL(1) choice must never be promoted to _fc.consume(...)
+		int eofRuleStart = monoParser.indexOf("private void _eofOrSemi_flat(");
+		assertTrue(eofRuleStart > 0);
+		String eofRuleSrc = monoParser.substring(eofRuleStart, monoParser.indexOf("\n\t}\n", eofRuleStart) + 4);
+		assertTrue("EOF arm must keep _fc.matchEOF", eofRuleSrc.contains("_fc.matchEOF("));
+		assertTrue("Non-EOF arm in eofOrSemi must promote to _fc.consume", eofRuleSrc.contains("_fc.consume("));
 		assertFalse("Contexts file must not import FlatCst",
 			split.get("FlatKitchenParserContexts.java").contains("FlatCst"));
 		assertFalse("DFA file must not import FlatCst",
@@ -202,6 +223,14 @@ public class TestFlatCstCodegen {
 			String flatSrc = flatMono.get(parserFile);
 			int firstFlatIdx = flatSrc.indexOf("\n\tpublic final FlatCst ");
 			assertTrue("Expected FlatCst entries in " + parserFile, firstFlatIdx > 0);
+			if ("JavaParser.java".equals(parserFile)) {
+				assertTrue("Expected _fc.matchOpt in JavaParser flat methods",
+					flatSrc.substring(firstFlatIdx).contains("_fc.matchOpt("));
+				assertTrue("Expected _fc.matchOptPredict in JavaParser flat methods",
+					flatSrc.substring(firstFlatIdx).contains("_fc.matchOptPredict("));
+				assertFalse("Flat JavaParser must promote verified MatchSet in _classOrInterfaceModifier_flat to consume",
+					flatSrc.substring(firstFlatIdx).contains("_fc.matchSetMask(276,"));
+			}
 			String defWithoutImport = defSrc;
 			String flatPrefixStripped = flatSrc.substring(0, firstFlatIdx)
 				.replace("import org.antlr.v4.runtime.tree.flat.FlatCst;\n", "")
@@ -346,6 +375,16 @@ public class TestFlatCstCodegen {
 		FlatCstCodeGenSupport.populateFlatCst(ctrl.delegate, g2, pf.parser);
 		assertFalse("Unsupported custom SrcOp must cleanly abort FlatCst", pf.parser.flatCstEnabled);
 		assertNull(pf.parser.flatCstMethods);
+
+		// -Xforce-atn must disable flat verified LL(1) consume promotion and still compile cleanly
+		String forceAtnGrammar =
+			"grammar ForceAtnFlat;\n" +
+			"s : (A B | B A) EOF ;\n" +
+			"A : 'a' ;\nB : 'b' ;\n";
+		File faFile = writeGrammar("ForceAtnFlat.g4", forceAtnGrammar);
+		Map<String, String> faMono = assertFlatParityVsSt4(faFile, false, "-Xforce-atn");
+		assertFalse("-Xforce-atn must not emit _fc.consume(", faMono.get("ForceAtnFlatParser.java").contains("_fc.consume("));
+		compileAllWithStubs(faMono, "force_atn_flat");
 
 		// ThrowNoViableAlt without ATN state must preserve active getState() instead of clobbering with startState
 		RuleFunction rf = pf.parser.funcs.get(0);
