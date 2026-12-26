@@ -20,6 +20,8 @@ import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.dfa.PredDecisionTree;
 import org.junit.Test;
 
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -29,6 +31,7 @@ import java.util.function.ToIntFunction;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -403,5 +406,80 @@ public class TestF12MixedPredTreeAndAbsorption {
 		finally {
 			System.setSecurityManager(prev);
 		}
+	}
+
+	/** Generated-style parser with its own ClassPredPolicy to test WeakReference ATN GC & reload caching. */
+	public static final class GcCollectableAtnStyleParser extends TestF12PredicateCseAndMixedTree.GeneratedStyleParser {
+		public GcCollectableAtnStyleParser(TokenStream input, ATN atn, int[] calls) {
+			super(input, atn, calls);
+		}
+		@Override public String getSerializedATN() { return ""; }
+		@Override public boolean sempred(RuleContext localctx, int ruleIndex, int predIndex) {
+			return super.sempred(localctx, ruleIndex, predIndex);
+		}
+		@Override public String getSempredText(int ruleIndex, int predIndex) {
+			return super.getSempredText(ruleIndex, predIndex);
+		}
+	}
+
+	private static ATN buildSinglePurePredAtn() {
+		ATN a = new ATN(ATNType.PARSER, 2);
+		RuleStartState s = new RuleStartState(); s.ruleIndex = 0;
+		RuleStopState e = new RuleStopState(); e.ruleIndex = 0; s.stopState = e;
+		a.addState(s); a.addState(e);
+		a.ruleToStartState = new RuleStartState[] { s };
+		a.ruleToStopState = new RuleStopState[] { e };
+		s.addTransition(new PredicateTransition(e, 0, 0, false));
+		return a;
+	}
+
+	@Test
+	public void testClassPredPolicyDoesNotPinAtnOrParserClassAndReloadStaysCached() throws Exception {
+		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
+		ATN atn1 = buildSinglePurePredAtn();
+		GcCollectableAtnStyleParser p1 = new GcCollectableAtnStyleParser(ts, atn1, new int[5]);
+
+		PredicateCseSupport.PredicateCseTable t1 = PredicateCseSupport.resolveForRecognizer(p1);
+		PredicateCseSupport.PredicateCseTable t1Again = PredicateCseSupport.resolveForRecognizer(p1);
+		assertTrue(t1.hasPurePreds);
+		assertSame("First ATN must be cached in ClassPredPolicy", t1, t1Again);
+
+		// Verify RuntimeSymbolResolver holds parserClass via WeakReference (prevents JDK-8136353 ClassValue leak)
+		// and fails safely to null when parserClassRef is cleared.
+		Field resolverField = PredicateCseSupport.PredicateCseTable.class.getDeclaredField("adHocResolver");
+		resolverField.setAccessible(true);
+		Object resolver = resolverField.get(t1);
+		assertNotNull(resolver);
+		Field parserRefField = resolver.getClass().getDeclaredField("parserClassRef");
+		parserRefField.setAccessible(true);
+		Object refObj = parserRefField.get(resolver);
+		assertTrue("RuntimeSymbolResolver must retain parserClass via WeakReference", refObj instanceof WeakReference);
+
+		// Drop strong references to ATN and Parser while keeping t1 alive: ATN must still be GC-collectable!
+		WeakReference<ATN> weakAtn1 = new WeakReference<ATN>(atn1);
+		atn1 = null;
+		p1 = null;
+		for (int i = 0; i < 30 && weakAtn1.get() != null; i++) {
+			System.gc();
+			if (weakAtn1.get() != null) {
+				Thread.sleep(15L);
+			}
+		}
+		assertNull("CLASS_POLICY/CachedEntry must NOT strongly retain ATN (Groovy12142/Groovy12332)", weakAtn1.get());
+
+		// Reloading a replacement ATN for the same parser class after GC must CAS-refresh instead of poisoning to DYNAMIC!
+		ATN atn2 = buildSinglePurePredAtn();
+		GcCollectableAtnStyleParser p2 = new GcCollectableAtnStyleParser(ts, atn2, new int[5]);
+		PredicateCseSupport.PredicateCseTable t2 = PredicateCseSupport.resolveForRecognizer(p2);
+		PredicateCseSupport.PredicateCseTable t2Again = PredicateCseSupport.resolveForRecognizer(p2);
+		assertTrue(t2.hasPurePreds);
+		assertNotSame("Replacement ATN must build a fresh table", t1, t2);
+		assertSame("Reloaded ATN after GC must remain cached in ClassPredPolicy (not DYNAMIC)", t2, t2Again);
+
+		// Clearing parserClassRef on t1's detached resolver must fail safely to null on both token and channel lookup.
+		((WeakReference<?>) refObj).clear();
+		PredicateAllowListMatcher.SymbolResolver symRes = (PredicateAllowListMatcher.SymbolResolver) resolver;
+		assertNull(symRes.resolveToken(null, "A"));
+		assertNull(symRes.resolveChannel("F12TopLevelTestLexer", "COMMENTS"));
 	}
 }

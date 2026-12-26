@@ -104,7 +104,7 @@ final class PredicateCseSupport {
 				if (entry.matches(atn, structuralEpoch, lexerClass)) {
 					return entry.table;
 				}
-				if (entry.matchesIdentity(atn, lexerClass)) {
+				if (entry.isExpired() || entry.matchesIdentity(atn, lexerClass)) {
 					PredicateCseTable refreshed = buildTable(recognizer, atn, lexerClass, lexerChannels);
 					CACHE_UPDATER.compareAndSet(this, cur, new CachedEntry(atn, structuralEpoch, lexerClass, refreshed));
 					return refreshed;
@@ -119,22 +119,26 @@ final class PredicateCseSupport {
 	}
 
 	private static final class CachedEntry {
-		final ATN atn;
+		final WeakReference<ATN> atnRef;
 		final int structuralEpoch;
 		@Nullable final WeakReference<Class<?>> lexerClassRef;
 		final boolean hasLexer;
 		final PredicateCseTable table;
 
 		CachedEntry(@NotNull ATN atn, int structuralEpoch, @Nullable Class<?> lexerClass, @NotNull PredicateCseTable table) {
-			this.atn = atn;
+			this.atnRef = new WeakReference<ATN>(atn);
 			this.structuralEpoch = structuralEpoch;
 			this.hasLexer = lexerClass != null;
 			this.lexerClassRef = lexerClass != null ? new WeakReference<Class<?>>(lexerClass) : null;
 			this.table = table;
 		}
 
+		boolean isExpired() {
+			return atnRef.get() == null || (hasLexer && lexerClassRef.get() == null);
+		}
+
 		boolean matchesIdentity(@NotNull ATN targetAtn, @Nullable Class<?> targetLexer) {
-			if (atn != targetAtn) {
+			if (atnRef.get() != targetAtn) {
 				return false;
 			}
 			if (!hasLexer) {
@@ -764,7 +768,7 @@ final class PredicateCseSupport {
 	 * {@link Lexer} subclass.
 	 */
 	private static final class RuntimeSymbolResolver implements PredicateAllowListMatcher.SymbolResolver {
-		private final Class<?> parserClass;
+		private final WeakReference<Class<?>> parserClassRef;
 		private final Map<String, Integer> vocabTokens;
 		@Nullable private final WeakReference<Class<?>> attachedLexerRef;
 		@Nullable private final String attachedLexerSimpleName;
@@ -774,7 +778,7 @@ final class PredicateCseSupport {
 							  @Nullable Class<?> lexerClass,
 							  @Nullable String[] attachedChannelNames)
 		{
-			this.parserClass = recognizer.getClass();
+			this.parserClassRef = new WeakReference<Class<?>>(recognizer.getClass());
 			this.vocabTokens = buildSymbolicTokenMap(recognizer);
 			this.attachedLexerRef = lexerClass != null ? new WeakReference<Class<?>>(lexerClass) : null;
 			this.attachedLexerSimpleName = lexerClass != null ? lexerClass.getSimpleName() : null;
@@ -806,13 +810,17 @@ final class PredicateCseSupport {
 			if (expected == null) {
 				return null;
 			}
+			Class<?> parserClass = parserClassRef.get();
+			if (parserClass == null) {
+				return null;
+			}
 			if (qualifier == null) {
 				return verifyUnshadowedField(parserClass, name, expected.intValue()) ? expected : null;
 			}
 			if (qualifier.equals(parserClass.getSimpleName())) {
 				return verifyStaticFinalIntField(parserClass, name, expected.intValue()) ? expected : null;
 			}
-			Class<?> lex = resolveLexerClass(qualifier);
+			Class<?> lex = resolveLexerClass(parserClass, qualifier);
 			if (lex != null && verifyStaticFinalIntField(lex, name, expected.intValue())) {
 				return expected;
 			}
@@ -825,7 +833,7 @@ final class PredicateCseSupport {
 			if (qualifier == null || PredicateAllowListMatcher.isReservedWord(name)) {
 				return null;
 			}
-			Class<?> lex = resolveLexerClass(qualifier);
+			Class<?> lex = resolveLexerClass(parserClassRef.get(), qualifier);
 			if (lex == null) {
 				return null;
 			}
@@ -841,12 +849,15 @@ final class PredicateCseSupport {
 		}
 
 		@Nullable
-		private Class<?> resolveLexerClass(@NotNull String qualifier) {
+		private Class<?> resolveLexerClass(@Nullable Class<?> parserClass, @NotNull String qualifier) {
 			if (attachedLexerSimpleName != null && attachedLexerSimpleName.equals(qualifier)) {
 				Class<?> c = attachedLexerRef != null ? attachedLexerRef.get() : null;
 				if (c != null && Lexer.class.isAssignableFrom(c)) {
 					return c;
 				}
+			}
+			if (parserClass == null) {
+				return null;
 			}
 			Package pkg = parserClass.getPackage();
 			String fqcn = (pkg != null && !pkg.getName().isEmpty())
