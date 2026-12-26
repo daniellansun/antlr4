@@ -351,6 +351,8 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	protected int matchATN(@NotNull CharStream input) {
+		final DFA dfa = atn.modeToDFA[mode];
+		final int startEpoch = dfa.getClearEpoch();
 		ATNState startState = atn.modeToStartState.get(mode);
 		ATNConfigSet s0_closure = computeStartState(input, startState);
 		boolean suppressEdge = s0_closure.hasSemanticContext();
@@ -369,12 +371,7 @@ public class LexerATNSimulator extends ATNSimulator {
 			}
 		}
 		if (!suppressEdge) {
-			if (!atn.modeToDFA[mode].s0.compareAndSet(null, next)) {
-				DFAState existing = atn.modeToDFA[mode].s0.get();
-				if (existing != null) {
-					next = existing;
-				}
-			}
+			next = ColdDfaSupport.publishStartState(dfa, false, next, startEpoch);
 		}
 
 		return execATN(input, next);

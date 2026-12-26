@@ -127,12 +127,32 @@ final class ReachComputation {
 			PredictionContextCache contextCache)
 	{
 		final ParserATNSimulator sim = this.simulator;
+		final boolean useSf = !useContext && s.stateNumber >= 0 && ColdDfaSupport.canSingleFlightSll(sim);
+		final int sfEpoch = useSf ? dfa.getClearEpoch() : 0;
+		ColdEdgeSingleFlight sf = null;
+		ColdEdgeSingleFlight.InFlight sfFlight = null;
+		if (useSf) {
+			sf = sim.atn.getOptRegistry().getOrCreateSingleFlight();
+			Object sfTok = sf.enterOrJoin(dfa, s, t, sfEpoch);
+			if (sfTok instanceof DFAState) {
+				return Tuple.create((DFAState) sfTok, remainingGlobalContext);
+			}
+			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
+			if (sfFlight != null) {
+				DFAState raced = s.getTarget(t);
+				if (raced != null) {
+					ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, sfEpoch, raced);
+					return Tuple.create(raced, remainingGlobalContext);
+				}
+			}
+		}
 		final int sourceConfigCount = s.configs.size();
 		final ReachConfigSource configs = retainedReachConfigs;
 		IntegerList contextElements = null;
 
 		final boolean directClosure = sim.isBaseSimulator;
 		final EpsilonClosure ec = directClosure ? sim.epsilonClosure() : null;
+		DFAState sfResult = null;
 		try {
 			configs.reset(s.configs);
 			ATNConfigSet reach = retainedReach.obtain(sourceConfigCount);
@@ -149,7 +169,8 @@ final class ReachComputation {
 					arr, configs, configs.size(), t, useContext, hasMoreContext, directClosure,
 					intermediate, reach, contextCache, ec);
 				if (result == intermediate) {
-					return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext), remainingGlobalContext);
+					sfResult = finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext);
+					return Tuple.create(sfResult, remainingGlobalContext);
 				}
 				reach = result;
 				stepIntoGlobal = reach.getDipsIntoOuterContext();
@@ -178,9 +199,13 @@ final class ReachComputation {
 				}
 			} while (useContext && stepIntoGlobal);
 
-			return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, reach, contextCache, useContext), remainingGlobalContext);
+			sfResult = finishTargetEdge(dfa, s, t, contextElements, reach, contextCache, useContext);
+			return Tuple.create(sfResult, remainingGlobalContext);
 		}
 		finally {
+			if (sfFlight != null) {
+				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, sfEpoch, sfResult);
+			}
 			clearSkippedStopStates();
 			if (!retainedContextElements.isEmpty()) {
 				retainedContextElements.clear();

@@ -914,7 +914,10 @@ public class DFA {
 			}
 			return existing;
 		}
-
+		ATN ownerAtn = atnStartState.atn;
+		if (ownerAtn != null) {
+			ownerAtn.onDfaStateAdded(decision);
+		}
 		return state;
 	}
 

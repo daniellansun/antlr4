@@ -737,6 +737,124 @@ final class ATNCacheSupport {
 	}
 
 	/**
+	 * Cold static-LL(1) seed merge extracted from {@link ATN#ensureStaticLl1Seeded()}.
+	 */
+	static void ensureStaticLl1Seeded(@NotNull ATN atn) {
+		synchronized (atn.ll1Lock) {
+			if (atn.staticLl1Seeded) {
+				return;
+			}
+			ATNStaticSummary summary = !atn.states.isEmpty() && atn.ruleToStartState != null ? atn.getStaticSummary() : null;
+			ATN.Ll1Table cur = atn.ll1Table;
+			if (summary != null && cur != null && summary.matchesLl1Dimensions(cur.dense, cur.stride)) {
+				mergePrecedenceFromSummary(atn, summary);
+				byte[] merged = summary.mergeLl1TemplateCopy(cur.dense, cur.stride, atn.ll1Overflow);
+				atn.ll1Table = new ATN.Ll1Table(merged, cur.stride, cur.decisionCount);
+			}
+			atn.staticLl1Seeded = true;
+		}
+	}
+
+	/**
+	 * Cold structural-mutation invalidation extracted from
+	 * {@link ATN#invalidateClosureTables()}.
+	 */
+	static void invalidateClosureTables(@NotNull ATN atn) {
+		atn.bumpStructuralEpoch();
+		atn.staticSummary = null;
+		if (atn.lexerModeStartSummaries != null || atn.lexerAcyclicRules != null) {
+			synchronized (atn.modeToPredEdgesLock) {
+				atn.lexerModeStartSummaries = null;
+				atn.lexerAcyclicRules = null;
+			}
+		}
+		if (atn.precedenceLL1 != null) {
+			synchronized (atn.precedenceLL1Lock) {
+				atn.precedenceLL1 = null;
+			}
+		}
+		if (atn.shadowFullDfas != null) {
+			synchronized (atn.shadowFullDfaLock) {
+				atn.shadowFullDfas = null;
+			}
+		}
+		if (atn.optRegistry != null) {
+			dropOptRegistry(atn);
+		}
+	}
+
+	/**
+	 * Cold full-DFA flush extracted from {@link ATN#clearDFA()} so
+	 * {@link ATN} stays below 1,000 LOC.
+	 */
+	static void clearDFA(@NotNull ATN atn) {
+		final int decisionCount = atn.decisionToState.size();
+		if (atn.decisionToDFA != null && atn.decisionToDFA.length == decisionCount) {
+			for (int i = 0; i < decisionCount; i++) {
+				DFA dfa = atn.decisionToDFA[i];
+				if (dfa != null) {
+					dfa.clear();
+				}
+				else {
+					atn.decisionToDFA[i] = new DFA(atn.decisionToState.get(i), i);
+				}
+			}
+		}
+		else {
+			atn.decisionToDFA = new DFA[decisionCount];
+			for (int i = 0; i < decisionCount; i++) {
+				atn.decisionToDFA[i] = new DFA(atn.decisionToState.get(i), i);
+			}
+		}
+
+		final int modeCount = atn.modeToStartState.size();
+		if (atn.modeToDFA != null && atn.modeToDFA.length == modeCount) {
+			for (int i = 0; i < modeCount; i++) {
+				DFA dfa = atn.modeToDFA[i];
+				if (dfa != null) {
+					dfa.clear();
+				}
+				else {
+					atn.modeToDFA[i] = new DFA(atn.modeToStartState.get(i));
+				}
+			}
+		}
+		else {
+			atn.modeToDFA = new DFA[modeCount];
+			for (int i = 0; i < modeCount; i++) {
+				atn.modeToDFA[i] = new DFA(atn.modeToStartState.get(i));
+			}
+		}
+
+		ConcurrentContextInterner cc = atn.contextCache;
+		if (cc != null) {
+			cc.clear();
+		}
+		if (atn.modeToPredEdges != null) {
+			synchronized (atn.modeToPredEdgesLock) {
+				atn.modeToPredEdges = null;
+			}
+		}
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg != null) {
+			reg.onClearDFA();
+		}
+		ensureLl1Dense(atn, decisionCount, true);
+		if (atn.grammarType == ATNType.PARSER) {
+			ATNStaticSummary summary = (!atn.states.isEmpty() && atn.ruleToStartState != null) ? atn.getStaticSummary() : null;
+			ATN.PrecedenceTable[] precShared = summary != null ? summary.sharedPrecedenceTemplates() : null;
+			synchronized (atn.precedenceLL1Lock) {
+				atn.precedenceLL1 = precShared;
+			}
+		}
+		else if (atn.precedenceLL1 != null) {
+			synchronized (atn.precedenceLL1Lock) {
+				atn.precedenceLL1 = null;
+			}
+		}
+	}
+
+	/**
 	 * Cold full-context DFA state construction extracted from
 	 * {@link ParserATNSimulator#addDFAContextState}.
 	 */

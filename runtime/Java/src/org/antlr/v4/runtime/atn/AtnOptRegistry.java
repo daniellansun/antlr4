@@ -49,7 +49,7 @@ import java.util.Arrays;
  * <p>Package-private internal runtime support; never exposed on any public or
  * protected signature.</p>
  */
-final class AtnOptRegistry {
+final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 	/** Published keyword-table slot value for modes proven ineligible. */
 	static final Object NO_KEYWORD_TABLE = new Object();
 
@@ -103,6 +103,27 @@ final class AtnOptRegistry {
 	 */
 	@Nullable
 	volatile FlatParserDfaTable.FlatParserState flatParserState;
+
+	/**
+	 * Opt-in whole-decision generational selective DFA evictor ({@code F25-EVICT}),
+	 * or {@code null} when unbounded (default).
+	 */
+	@Nullable
+	volatile DfaEvictor dfaEvictor;
+
+	/**
+	 * Lazily allocated contention-activated SLL-only cold-edge single-flight
+	 * deduplicator ({@code F27-SF}). Dropped on {@link ATN#invalidateClosureTables()}.
+	 */
+	@Nullable
+	volatile ColdEdgeSingleFlight singleFlight;
+
+	/**
+	 * Lazy per-mode static predicate/position-action freedom cache for lexer
+	 * single-flight eligibility ({@code 0} unknown, {@code 1} eligible, {@code -1} ineligible).
+	 */
+	@Nullable
+	volatile byte[] lexerModePredFree;
 
 	/** Set under {@code synchronized (this)} once {@link #resetKeywordModeDfas()} has detached this registry. */
 	private boolean dropped;
@@ -330,6 +351,79 @@ final class AtnOptRegistry {
 		}
 	}
 
+	@Override
+	public void onDecisionEvicted(int decision) {
+		clearFlatParserDfa(decision);
+	}
+
+	/** Installs or clears the opt-in {@link DfaEvictor} ({@code F25-EVICT}). */
+	synchronized void setDfaEvictor(@Nullable DfaEvictor evictor) {
+		if (!dropped && isCurrent()) {
+			dfaEvictor = evictor;
+		}
+	}
+
+	/** Cold-only {@code DFA.addState} hook forwarding to {@link #dfaEvictor} when configured ({@code <= 35 B}). */
+	void onDfaStateAdded(int decision) {
+		DfaEvictor ev = dfaEvictor;
+		if (ev != null) {
+			ev.recordStateAdded(atn, decision, this);
+		}
+	}
+
+	/** Returns or lazily allocates {@link #singleFlight} ({@code <= 35 B} warm fast path). */
+	@NotNull
+	ColdEdgeSingleFlight getOrCreateSingleFlight() {
+		ColdEdgeSingleFlight sf = singleFlight;
+		return sf != null ? sf : initSingleFlight();
+	}
+
+	@NotNull
+	private synchronized ColdEdgeSingleFlight initSingleFlight() {
+		ColdEdgeSingleFlight cur = singleFlight;
+		if (cur != null) {
+			return cur;
+		}
+		ColdEdgeSingleFlight created = new ColdEdgeSingleFlight();
+		if (!dropped && isCurrent()) {
+			singleFlight = created;
+		}
+		return created;
+	}
+
+	/**
+	 * Returns whether lexer {@code mode} is statically free of predicates and
+	 * position-dependent lexer actions, caching the proof once per mode.
+	 */
+	boolean isLexerModePredFree(int mode) {
+		if (mode < 0) {
+			return false;
+		}
+		byte[] cache = lexerModePredFree;
+		if (cache != null && mode < cache.length) {
+			byte v = cache[mode];
+			if (v != 0) {
+				return v > 0;
+			}
+		}
+		return computeAndCacheLexerModePredFree(mode);
+	}
+
+	private synchronized boolean computeAndCacheLexerModePredFree(int mode) {
+		byte[] cur = lexerModePredFree;
+		if (cur != null && mode < cur.length && cur[mode] != 0) {
+			return cur[mode] > 0;
+		}
+		boolean free = ColdDfaSupport.computeLexerModePredFree(atn, mode);
+		if (!dropped && isCurrent()) {
+			int len = Math.max(mode + 1, atn.modeToStartState.size());
+			byte[] next = cur == null ? new byte[len] : Arrays.copyOf(cur, Math.max(len, cur.length));
+			next[mode] = (byte) (free ? 1 : -1);
+			lexerModePredFree = next;
+		}
+		return free;
+	}
+
 	/**
 	 * Clears DFA-derived side caches (such as {@link #modeMintermEdges} and
 	 * {@link #flatParserState}) when {@link ATN#clearDFA()} runs while
@@ -343,6 +437,10 @@ final class AtnOptRegistry {
 		FlatParserDfaTable.FlatParserState fp = flatParserState;
 		if (fp != null) {
 			fp.clearAll();
+		}
+		DfaEvictor ev = dfaEvictor;
+		if (ev != null) {
+			ev.onClearAll();
 		}
 	}
 
@@ -363,6 +461,9 @@ final class AtnOptRegistry {
 			fp.clearAll();
 			flatParserState = null;
 		}
+		dfaEvictor = null;
+		singleFlight = null;
+		lexerModePredFree = null;
 		Object[] tables = modeKeywordTables;
 		DFA[] dfas = atn.modeToDFA;
 		for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {

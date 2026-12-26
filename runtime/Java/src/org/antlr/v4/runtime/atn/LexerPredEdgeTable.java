@@ -162,7 +162,24 @@ final class LexerPredEdgeTable {
 		final DFA dfa = sim.atn.modeToDFA[sim.mode];
 		final DFAState anchor = dfa.s0.get();
 		final int epoch = dfa.getClearEpoch();
-		LexerPredEdgeTable table = sim.atn.getLexerPredEdgeTable(sim.mode, anchor, epoch);
+		ColdEdgeSingleFlight sf = null;
+		ColdEdgeSingleFlight.InFlight sfFlight = null;
+		if (sim.isFastDFAEligible() && !LexerATNSimulator.debug && sim.atn.getOptRegistry().isLexerModePredFree(sim.mode)) {
+			sf = sim.atn.getOptRegistry().getOrCreateSingleFlight();
+			Object sfTok = sf.enterOrJoin(dfa, s, t, epoch);
+			if (sfTok instanceof DFAState) {
+				return (DFAState) sfTok;
+			}
+			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
+			if (sfFlight != null) {
+				DFAState raced = isAscii ? s.getLexerTarget(t) : s.getTarget(t);
+				if (raced != null) {
+					ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, epoch, raced);
+					return raced;
+				}
+			}
+		}
+		LexerPredEdgeTable table = sf != null ? null : sim.atn.getLexerPredEdgeTable(sim.mode, anchor, epoch);
 		PredTrace pt = null;
 		int replayed = 0;
 		if (table != null) {
@@ -249,6 +266,7 @@ final class LexerPredEdgeTable {
 		pt.replayLen = replayed;
 		pt.step = 0;
 		pt.recordAbort = false;
+		DFAState sfResult = null;
 		try {
 			sim.getReachableConfigSet(input, s.configs, reach, t);
 
@@ -273,9 +291,13 @@ final class LexerPredEdgeTable {
 					dst.putNonAscii(s.stateNumber, t, pt.ruleTrace, pt.indexTrace, pt.resultTrace, pt.step, target);
 				}
 			}
+			sfResult = suppressEdge ? null : target;
 			return target;
 		}
 		finally {
+			if (sfFlight != null) {
+				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, epoch, sfResult);
+			}
 			pt.captureActive = false;
 			pt.replayLen = 0;
 			if (pooledRcs != null) {
@@ -308,7 +330,24 @@ final class LexerPredEdgeTable {
 		sim.startIndex = input.index();
 		final DFA dfa = sim.atn.modeToDFA[mode];
 		final int epoch = dfa.getClearEpoch();
-		LexerPredEdgeTable table = sim.atn.getLexerPredEdgeTable(mode, null, epoch);
+		ColdEdgeSingleFlight sf = null;
+		ColdEdgeSingleFlight.InFlight sfFlight = null;
+		if (sim.isFastDFAEligible() && !LexerATNSimulator.debug && sim.atn.getOptRegistry().isLexerModePredFree(mode)) {
+			sf = sim.atn.getOptRegistry().getOrCreateSingleFlight();
+			Object sfTok = sf.enterOrJoin(dfa, null, -1, epoch);
+			if (sfTok instanceof DFAState) {
+				return (DFAState) sfTok;
+			}
+			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
+			if (sfFlight != null) {
+				DFAState raced = dfa.s0.get();
+				if (raced != null) {
+					ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, epoch, raced);
+					return raced;
+				}
+			}
+		}
+		LexerPredEdgeTable table = sf != null ? null : sim.atn.getLexerPredEdgeTable(mode, null, epoch);
 		PredTrace pt = null;
 		int replayed = 0;
 		if (table != null) {
@@ -354,6 +393,7 @@ final class LexerPredEdgeTable {
 		pt.replayLen = replayed;
 		pt.step = 0;
 		pt.recordAbort = false;
+		DFAState sfResult = null;
 		try {
 			ATNState startState = sim.atn.modeToStartState.get(mode);
 			ATNConfigSet s0Closure = sim.computeStartState(input, startState);
@@ -372,12 +412,8 @@ final class LexerPredEdgeTable {
 				}
 			}
 			if (!suppressEdge) {
-				if (!dfa.s0.compareAndSet(null, target)) {
-					DFAState existing = dfa.s0.get();
-					if (existing != null) {
-						target = existing;
-					}
-				}
+				target = ColdDfaSupport.publishStartState(dfa, false, target, epoch);
+				sfResult = target;
 			}
 			else if (!pt.recordAbort && pt.step > 0) {
 				sim.atn.getOrCreateLexerPredEdgeTable(mode, null, epoch)
@@ -386,6 +422,9 @@ final class LexerPredEdgeTable {
 			return target;
 		}
 		finally {
+			if (sfFlight != null) {
+				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, epoch, sfResult);
+			}
 			pt.captureActive = false;
 			pt.replayLen = 0;
 		}

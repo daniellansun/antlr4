@@ -2254,17 +2254,25 @@ public class ParserATNSimulator extends ATNSimulator {
 											ParserRuleContext globalContext,
 											boolean useContext)
 	{
-		DFAState s0 =
-			dfa.isPrecedenceDfa() ? dfa.getPrecedenceStartState(parser.getPrecedence(), useContext) :
-			useContext ? dfa.s0full.get() :
-			dfa.s0.get();
+		final boolean precDfa = dfa.isPrecedenceDfa();
+		final int startEpoch = dfa.getClearEpoch();
+		final DFAState startSynth = precDfa ? (useContext ? dfa.s0full.get() : dfa.s0.get()) : null;
+		final int prec = precDfa ? parser.getPrecedence() : -1;
+		DFAState s0 = precDfa ? (startSynth != null ? startSynth.getTarget(prec) : null)
+			: (useContext ? dfa.s0full.get() : dfa.s0.get());
 
 		if (s0 != null) {
-			if (!useContext) {
-				return new SimulatorState(globalContext, s0, useContext, globalContext);
-			}
-
+			if (!useContext) return new SimulatorState(globalContext, s0, useContext, globalContext);
 			s0.setContextSensitive(atn);
+		}
+
+		ColdEdgeSingleFlight sf = null;
+		ColdEdgeSingleFlight.InFlight sfFlight = null;
+		if (s0 == null && !useContext && globalContext != null && ColdDfaSupport.canSingleFlightSll(this)) {
+			sf = atn.getOptRegistry().getOrCreateSingleFlight();
+			Object sfTok = ColdDfaSupport.tryEnterParserStartSingleFlight(this, sf, dfa, precDfa, prec, startEpoch, startSynth);
+			if (sfTok instanceof DFAState) return new SimulatorState(globalContext, (DFAState) sfTok, false, globalContext);
+			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
 		}
 
 		final int decision = dfa.decision;
@@ -2334,7 +2342,8 @@ public class ParserATNSimulator extends ATNSimulator {
 			}
 			reachIntermediate = sc.retainedStartIntermediate.obtain(n);
 		}
-		final boolean filterPrec = dfa.isPrecedenceDfa() && parser != null;
+		final boolean filterPrec = precDfa && parser != null;
+		DFAState sfResult = null;
 		try {
 			ATNConfigSet configs = startConfigs;
 			while (true) {
@@ -2349,7 +2358,6 @@ public class ParserATNSimulator extends ATNSimulator {
 				else {
 					reachIntermediate.clear();
 					for (int ti = 0; ti < n; ti++) {
-						// for each transition
 						ATNState target = p.transition(ti).target;
 						reachIntermediate.add(ATNConfig.create(target, ti + 1, initialContext));
 					}
@@ -2366,65 +2374,48 @@ public class ParserATNSimulator extends ATNSimulator {
 					break;
 				}
 				else if (s0 == null) {
-					if (!dfa.isPrecedenceDfa()) {
-						AtomicReference<DFAState> reference = useContext ? dfa.s0full : dfa.s0;
-						next = addDFAState(dfa, configs, contextCache);
-						if (!reference.compareAndSet(null, next)) {
-							DFAState existing = reference.get();
-							if (existing != null) {
-								next = existing;
-							}
-						}
+					if (!precDfa) {
+						next = ColdDfaSupport.publishStartState(dfa, useContext, addDFAState(dfa, configs, contextCache), startEpoch);
 					}
 					else {
-						/* If this is a precedence DFA, we use applyPrecedenceFilter
-						 * to convert the computed start state to a precedence start
-						 * state. We then use DFA.setPrecedenceStartState to set the
-						 * appropriate start state for the precedence level rather
-						 * than simply setting DFA.s0.
-						 */
 						configs = filterStartPrecedence(configs, globalContext, contextCache);
 						next = addDFAState(dfa, configs, contextCache);
-						dfa.setPrecedenceStartState(parser.getPrecedence(), useContext, next);
+						ColdDfaSupport.publishPrecedenceStartState(dfa, useContext, prec, next, startEpoch, startSynth);
 					}
 				}
 				else {
-					if (dfa.isPrecedenceDfa()) {
+					if (precDfa) {
 						configs = filterStartPrecedence(configs, globalContext, contextCache);
 					}
-
 					next = addDFAState(dfa, configs, contextCache);
 					s0.setContextTarget(previousContext, next);
 				}
 
 				s0 = next;
-
 				if (!useContext || !stepIntoGlobal) {
 					break;
 				}
-
-				// TODO: make sure it distinguishes empty stack states
 				next.setContextSensitive(atn);
-
 				startConfigs.clear();
 				configs = startConfigs;
 				remainingGlobalContext = skipTailCalls(remainingGlobalContext);
 				int nextContextElement = getReturnState(remainingGlobalContext);
-
 				if (remainingGlobalContext.isEmpty()) {
 					remainingGlobalContext = null;
 				} else {
 					remainingGlobalContext = remainingGlobalContext.getParent();
 				}
-
 				if (nextContextElement != PredictionContext.EMPTY_FULL_STATE_KEY) {
 					initialContext = initialContext.appendContext(nextContextElement, contextCache);
 				}
-
 				previousContext = nextContextElement;
 			}
+			sfResult = s0;
 		}
 		finally {
+			if (sfFlight != null) {
+				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, startEpoch, sfResult);
+			}
 			startHolder.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			if (sc.retainedStartIntermediate != null) {
 				sc.retainedStartIntermediate.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);

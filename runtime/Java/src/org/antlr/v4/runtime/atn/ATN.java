@@ -384,27 +384,7 @@ public class ATN {
 		new ConcurrentIntIntMapView(this);
 
 	final void invalidateClosureTables() {
-		bumpStructuralEpoch();
-		staticSummary = null;
-		if (lexerModeStartSummaries != null || lexerAcyclicRules != null) {
-			synchronized (modeToPredEdgesLock) {
-				lexerModeStartSummaries = null;
-				lexerAcyclicRules = null;
-			}
-		}
-		if (precedenceLL1 != null) {
-			synchronized (precedenceLL1Lock) {
-				precedenceLL1 = null;
-			}
-		}
-		if (shadowFullDfas != null) {
-			synchronized (shadowFullDfaLock) {
-				shadowFullDfas = null;
-			}
-		}
-		if (optRegistry != null) {
-			ATNCacheSupport.dropOptRegistry(this);
-		}
+		ATNCacheSupport.invalidateClosureTables(this);
 	}
 
 	/**
@@ -451,6 +431,84 @@ public class ATN {
 		AtnOptRegistry reg = optRegistry;
 		if (reg != null) {
 			reg.clearFlatParserDfa(decision);
+		}
+	}
+
+	/**
+	 * Configures an opt-in soft ceiling on total cached {@link DFAState}
+	 * instances across {@link #decisionToDFA} using
+	 * {@link DfaEvictionPolicy#DEFAULT} ({@code F25-EVICT}). Passing {@code 0}
+	 * disables bounded eviction and restores the unbounded default with zero
+	 * warm-path overhead.
+	 *
+	 * @param maxStates maximum retained DFA states ({@code > 0}), or {@code 0}
+	 *                  for unbounded caching
+	 * @throws IllegalArgumentException if {@code maxStates < 0}
+	 * @since 4.13.2.25
+	 */
+	public final void setMaxDfaStates(int maxStates) {
+		setMaxDfaStates(maxStates, DfaEvictionPolicy.DEFAULT);
+	}
+
+	/**
+	 * Configures an opt-in soft ceiling on total cached {@link DFAState}
+	 * instances across {@link #decisionToDFA} using {@code policy}
+	 * ({@code F25-EVICT}). Passing {@code 0} disables bounded eviction and
+	 * restores the unbounded default with zero warm-path overhead.
+	 *
+	 * @param maxStates maximum retained DFA states ({@code > 0}), or {@code 0}
+	 *                  for unbounded caching
+	 * @param policy    immutable eviction tuning policy (must not be {@code null})
+	 * @throws IllegalArgumentException if {@code maxStates < 0}
+	 * @throws NullPointerException     if {@code policy} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public final void setMaxDfaStates(int maxStates, @NotNull DfaEvictionPolicy policy) {
+		if (maxStates < 0) {
+			throw new IllegalArgumentException("maxStates must be >= 0: " + maxStates);
+		}
+		if (policy == null) {
+			throw new NullPointerException("policy");
+		}
+		if (maxStates == 0) {
+			AtnOptRegistry reg = optRegistry;
+			if (reg != null) {
+				reg.setDfaEvictor(null);
+			}
+			return;
+		}
+		AtnOptRegistry reg = getOptRegistry();
+		int decisionCount = Math.max(decisionToDFA != null ? decisionToDFA.length : 0, decisionToState.size());
+		DfaEvictor evictor = new DfaEvictor(maxStates, policy, decisionCount);
+		reg.setDfaEvictor(evictor);
+		evictor.tryEvict(this, reg);
+	}
+
+	/**
+	 * Returns the configured soft ceiling on total cached {@link DFAState}
+	 * instances, or {@code 0} when bounded DFA eviction is disabled.
+	 *
+	 * @return configured maximum DFA states ({@code > 0}), or {@code 0} if unbounded
+	 * @since 4.13.2.25
+	 */
+	public final int getMaxDfaStates() {
+		AtnOptRegistry reg = optRegistry;
+		DfaEvictor ev = reg != null ? reg.dfaEvictor : null;
+		return ev != null ? ev.getMaxDfaStates() : 0;
+	}
+
+	/**
+	 * Internal runtime bridge: cold-only notification invoked strictly when
+	 * {@link DFA#addState(org.antlr.v4.runtime.dfa.DFAState)} inserts a new
+	 * state ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param decision decision index whose DFA grew by one state
+	 * @since 4.13.2.25
+	 */
+	public final void onDfaStateAdded(int decision) {
+		AtnOptRegistry reg = optRegistry;
+		if (reg != null) {
+			reg.onDfaStateAdded(decision);
 		}
 	}
 
@@ -509,21 +567,8 @@ public class ATN {
 	 * overwrites.</p>
 	 */
 	final void ensureStaticLl1Seeded() {
-		if (staticLl1Seeded) {
-			return;
-		}
-		synchronized (ll1Lock) {
-			if (staticLl1Seeded) {
-				return;
-			}
-			ATNStaticSummary summary = !states.isEmpty() && ruleToStartState != null ? getStaticSummary() : null;
-			Ll1Table cur = ll1Table;
-			if (summary != null && cur != null && summary.matchesLl1Dimensions(cur.dense, cur.stride)) {
-				ATNCacheSupport.mergePrecedenceFromSummary(this, summary);
-				byte[] merged = summary.mergeLl1TemplateCopy(cur.dense, cur.stride, ll1Overflow);
-				ll1Table = new Ll1Table(merged, cur.stride, cur.decisionCount);
-			}
-			staticLl1Seeded = true;
+		if (!staticLl1Seeded) {
+			ATNCacheSupport.ensureStaticLl1Seeded(this);
 		}
 	}
 
@@ -546,70 +591,7 @@ public class ATN {
 	 * structural changes during deserialization).</p>
 	 */
 	public final void clearDFA() {
-		final int decisionCount = decisionToState.size();
-		if (decisionToDFA != null && decisionToDFA.length == decisionCount) {
-			for (int i = 0; i < decisionCount; i++) {
-				DFA dfa = decisionToDFA[i];
-				if (dfa != null) {
-					dfa.clear();
-				}
-				else {
-					decisionToDFA[i] = new DFA(decisionToState.get(i), i);
-				}
-			}
-		}
-		else {
-			decisionToDFA = new DFA[decisionCount];
-			for (int i = 0; i < decisionCount; i++) {
-				decisionToDFA[i] = new DFA(decisionToState.get(i), i);
-			}
-		}
-
-		final int modeCount = modeToStartState.size();
-		if (modeToDFA != null && modeToDFA.length == modeCount) {
-			for (int i = 0; i < modeCount; i++) {
-				DFA dfa = modeToDFA[i];
-				if (dfa != null) {
-					dfa.clear();
-				}
-				else {
-					modeToDFA[i] = new DFA(modeToStartState.get(i));
-				}
-			}
-		}
-		else {
-			modeToDFA = new DFA[modeCount];
-			for (int i = 0; i < modeCount; i++) {
-				modeToDFA[i] = new DFA(modeToStartState.get(i));
-			}
-		}
-
-		ConcurrentContextInterner cc = contextCache;
-		if (cc != null) {
-			cc.clear();
-		}
-		if (modeToPredEdges != null) {
-			synchronized (modeToPredEdgesLock) {
-				modeToPredEdges = null;
-			}
-		}
-		AtnOptRegistry reg = optRegistry;
-		if (reg != null) {
-			reg.onClearDFA();
-		}
-		ATNCacheSupport.ensureLl1Dense(this, decisionCount, true);
-		if (grammarType == ATNType.PARSER) {
-			ATNStaticSummary summary = (!states.isEmpty() && ruleToStartState != null) ? getStaticSummary() : null;
-			PrecedenceTable[] precShared = summary != null ? summary.sharedPrecedenceTemplates() : null;
-			synchronized (precedenceLL1Lock) {
-				precedenceLL1 = precShared;
-			}
-		}
-		else if (precedenceLL1 != null) {
-			synchronized (precedenceLL1Lock) {
-				precedenceLL1 = null;
-			}
-		}
+		ATNCacheSupport.clearDFA(this);
 	}
 
 	private int modeClearEpoch(int mode) {
