@@ -79,7 +79,7 @@ final class FlatLexerTableBuilder {
 		final IdentityObjectIntMap idMap = new IdentityObjectIntMap(
 			Math.max(16, Math.min(stateSnapshot, FlatLexerTable.MAX_FLAT_STATES)));
 		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap);
-		final int numStates = idMap.size();
+		int numStates = idMap.size();
 
 		final LexerKeywordTable kwTable = LexerKeywordTable.getForModeStart(dfa.atnStartState);
 		final int keywordIdType = kwTable != null ? kwTable.getIdentifierType() : -1;
@@ -113,7 +113,7 @@ final class FlatLexerTableBuilder {
 
 		final int[] remap = new int[numStates + 1];
 		final DFAState[] nonTermStates = new DFAState[numNonTerminal + 1];
-		final int[] meta = new int[numStates + 1];
+		int[] meta = new int[numStates + 1];
 		int nextNonTerm = 1;
 		int nextTerm = numNonTerminal + 1;
 		for (int bfsId = 1; bfsId <= numStates; bfsId++) {
@@ -125,8 +125,19 @@ final class FlatLexerTableBuilder {
 			}
 		}
 
-		final long[] selfMasks = new long[(numNonTerminal + 1) << 1];
-		final short[] raw = buildRawTransitions(nonTermStates, numNonTerminal, idMap, remap, meta, selfMasks);
+		long[] selfMasks = new long[(numNonTerminal + 1) << 1];
+		short[] raw = buildRawTransitions(nonTermStates, numNonTerminal, idMap, remap, meta, selfMasks);
+		if (numNonTerminal > FlatLexerHopcroftMinimizer.MINIMIZE_MIN_NON_TERMINAL) {
+			FlatLexerHopcroftMinimizer.Result min =
+				FlatLexerHopcroftMinimizer.minimize(raw, meta, numNonTerminal, numStates);
+			if (min != null) {
+				raw = min.raw;
+				meta = min.meta;
+				selfMasks = min.selfMasks;
+				numNonTerminal = min.numNonTerminal;
+				numStates = min.numStates;
+			}
+		}
 		final short[] startTrans = buildStartDispatch(raw, meta);
 
 		final int atnRules = dfa.atnStartState.atn.ruleToStartState != null
