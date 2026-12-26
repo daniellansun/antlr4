@@ -80,6 +80,9 @@ public class TestAtnOptRegistry {
 		assertNotNull(reg);
 		assertSame(reg, atn.optRegistry);
 		assertSame(reg, atn.getOptRegistry());
+		assertSame("double-checked slow path returns existing current registry",
+			reg, ATNCacheSupport.getOrCreateOptRegistry(atn));
+		assertNull("direct non-positive lookup on registry returns null", reg.getFixedLiteral(0));
 		assertSame(atn, reg.atn);
 		assertEquals(atn.structuralEpoch(), reg.structuralEpoch);
 		assertTrue(reg.isCurrent());
@@ -96,17 +99,22 @@ public class TestAtnOptRegistry {
 		assertNull("structural mutation must drop the registry", atn.optRegistry);
 		assertTrue(!stale.isCurrent());
 
-		// A stale registry still answers its caller but never publishes into a slot.
+		// A stale/dropped registry never publishes or returns a stale keyword table.
 		assertEquals("ab", stale.getFixedLiteral(1));
 		assertNull(stale.fixedLiterals);
 		Object table = new Object();
-		assertSame(table, stale.publishKeywordTable(0, table));
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, stale.publishKeywordTable(0, table));
 		assertNull(stale.getKeywordTableSlot(0));
 		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, stale.publishKeywordTable(0, null));
 
+		// Even when a registry held a published table before invalidation, post-invalidation publish returns NO_KEYWORD_TABLE.
 		AtnOptRegistry fresh = atn.getOptRegistry();
 		assertNotSame(stale, fresh);
 		assertTrue(fresh.isCurrent());
+		assertSame(table, fresh.publishKeywordTable(0, table));
+		atn.bumpStructuralEpoch();
+		assertTrue(!fresh.isCurrent());
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, fresh.publishKeywordTable(0, new Object()));
 	}
 
 	@Test
@@ -115,7 +123,7 @@ public class TestAtnOptRegistry {
 		lexAll(atn, "ab", 0);
 		assertNotNull(atn.modeToDFA[0].s0.get());
 		AtnOptRegistry stale = atn.getOptRegistry();
-		stale.publishKeywordTable(0, new Object());
+		stale.modeKeywordTables = new Object[] { new Object() };
 		atn.bumpStructuralEpoch();
 		assertSame(stale, atn.optRegistry);
 		assertTrue(!stale.isCurrent());
@@ -230,8 +238,7 @@ public class TestAtnOptRegistry {
 		int epoch1 = dfa1.getClearEpoch();
 
 		AtnOptRegistry reg = atn.getOptRegistry();
-		reg.publishKeywordTable(0, new Object());
-		reg.publishKeywordTable(1, null);
+		reg.modeKeywordTables = new Object[] { new Object(), AtnOptRegistry.NO_KEYWORD_TABLE };
 		atn.invalidateClosureTables();
 
 		assertNull(atn.optRegistry);
@@ -249,11 +256,12 @@ public class TestAtnOptRegistry {
 	public void resetKeywordModeDfasToleratesShortOrNullDfaArrays() {
 		ATN atn = buildLexerAbX();
 		AtnOptRegistry reg = atn.getOptRegistry();
-		reg.modeKeywordTables = new Object[] { new Object(), new Object() };
+		reg.modeKeywordTables = new Object[] { null, new Object(), new Object() };
 		DFA[] saved = atn.modeToDFA;
 		atn.modeToDFA = new DFA[] { null };
 		reg.resetKeywordModeDfas();
 		atn.modeToDFA = saved;
+		reg.modeKeywordTables = new Object[] { new Object(), null };
 		reg.resetKeywordModeDfas();
 		assertNull(atn.modeToDFA[0].s0.get());
 	}

@@ -79,6 +79,7 @@ public class DFAState {
 
 	static final byte FLAG_SINGLE_SKIP_ACCEPT = 1;
 	private static final byte FLAG_STATIC_ACYCLIC = 2;
+	static final byte FLAG_LOCAL_EXACT_CONFLICT = 4;
 
 	/**
 	 * Accept kind: state is not an accept state.
@@ -246,7 +247,7 @@ public class DFAState {
 	volatile DFAState[] directValues;
 
 	/** Immutable lower bound of {@link #edges}, cached to avoid volatile loads. */
-	private final int minEdgeIndex;
+	final int minEdgeIndex;
 
 	AcceptStateInfo acceptStateInfo;
 
@@ -280,7 +281,8 @@ public class DFAState {
 	/**
 	 * Plain pre-publication flags written strictly before safe DFA publication
 	 * and immutable afterwards (zero JOL growth; replaces {@code singleSkipAccept}):
-	 * {@link #FLAG_SINGLE_SKIP_ACCEPT} and {@link #FLAG_STATIC_ACYCLIC}.
+	 * {@link #FLAG_SINGLE_SKIP_ACCEPT}, {@link #FLAG_STATIC_ACYCLIC}, and
+	 * {@link #FLAG_LOCAL_EXACT_CONFLICT}.
 	 */
 	byte prePubFlags;
 
@@ -320,7 +322,7 @@ public class DFAState {
 	 * yet. SLL does not read this field.
 	 */
 	@Nullable
-	private volatile long[] contextSymbolBits;
+	volatile long[] contextSymbolBits;
 
 	/**
 	 * This list is computed by {@link ParserATNSimulator#predicateDFAState}.
@@ -446,19 +448,7 @@ public class DFAState {
 	}
 
 	public final void setContextSymbol(int symbol) {
-		assert isContextSensitive();
-		long bit = (long) symbol - (long) minEdgeIndex;
-		if (bit < 0L) {
-			return;
-		}
-		int word = (int) (bit >>> 6);
-		long mask = 1L << (int) bit;
-		synchronized (this) {
-			long[] next = DFAStateEdgeSupport.setContextBit(contextSymbolBits, word, mask);
-			if (next != null) {
-				contextSymbolBits = next;
-			}
-		}
+		DFAStateEdgeSupport.setContextSymbol(this, symbol);
 	}
 
 	public void setContextSensitive(ATN atn) {
@@ -492,6 +482,18 @@ public class DFAState {
 	 */
 	public final int getUnconflictedPrediction() {
 		return unconflictedPrediction;
+	}
+
+	/**
+	 * Returns {@code true} iff this accept state is backed by a read-only
+	 * local exact conflict without semantic context (no full-context failover
+	 * required).
+	 *
+	 * @return {@code true} for predicate-free local exact conflict accept states
+	 * @since 4.13.2.25
+	 */
+	public final boolean isLocalExactConflict() {
+		return (prePubFlags & FLAG_LOCAL_EXACT_CONFLICT) != 0;
 	}
 
 	public final boolean isAcceptState() {

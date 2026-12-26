@@ -846,15 +846,18 @@ public class TestParserATNSimulatorCoverage {
 		// Out-of-range decision in tryFastLl1 & empty decisionCount table
 		assertEquals(0, sim.tryFastLl1(pA.getInputStream(), -1));
 		assertEquals(0, sim.tryFastLl1(pA.getInputStream(), 99));
+		// EOF token (la == -1 < 0) before dfa.s0 is built -> both fast paths return 0
+		ParserInterpreter pEof = parser(atn, Collections.singletonList("s"));
+		assertEquals(0, sim.tryFastLl1(pEof.getInputStream(), 0));
+		assertEquals(0, sim.tryFastSll(pEof.getInputStream(), 0));
 		// High token type >= stride (token type 99 > maxTokenType=2)
 		ParserInterpreter pHigh = parser(atn, Collections.singletonList("s"), 99);
 		assertEquals(0, sim.tryFastLl1(pHigh.getInputStream(), 0));
 		assertEquals(0, sim.tryFastSll(pHigh.getInputStream(), 0));
 		assertEquals(1, sim.adaptivePredict(pHigh.getInputStream(), 0, ParserRuleContext.emptyContext()));
-		// EOF token (la == -1 < 0)
-		ParserInterpreter pEof = parser(atn, Collections.singletonList("s"));
+		// After s0 is built, buildParserAorB()'s s0 is a local exact conflict -> tryFastSll matches adaptivePredict (1).
 		assertEquals(0, sim.tryFastLl1(pEof.getInputStream(), 0));
-		assertEquals(0, sim.tryFastSll(pEof.getInputStream(), 0));
+		assertEquals(1, sim.tryFastSll(pEof.getInputStream(), 0));
 		// Negative byte in dense table representing valid alt 200 (128..254) -> covers L846, L899, L943!
 		ATN alt200Atn = ATNTestHelpers.buildParserAorB();
 		alt200Atn.ll1Table.dense[1] = (byte) 200;

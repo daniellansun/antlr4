@@ -7,9 +7,15 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.atn.ATNConfigSet;
+import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.SimulatorState;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
+import org.antlr.v4.runtime.tree.ErrorNode;
+import org.antlr.v4.runtime.tree.ErrorNodeImpl;
+import org.antlr.v4.runtime.tree.ParseTreeListener;
 
 import java.util.Arrays;
 import java.util.BitSet;
@@ -288,5 +294,104 @@ final class ParserErrorDispatchSupport {
 			return REPORT_ALL;
 		}
 		return snap.length == 0 ? 0 : resolveErrorDispatchCache(parser, snap).reportMask;
+	}
+
+	static void reset(@NotNull Parser parser) {
+		if (parser.getInputStream() != null) {
+			parser.getInputStream().seek(0);
+		}
+		parser._errHandler.reset(parser);
+		parser._ctx = null;
+		parser._syntaxErrors = 0;
+		parser.matchedEOF = false;
+		parser.errorRecoveryMode = false;
+		parser.lastConsumed = null;
+		parser.setTrace(false);
+		parser._precedenceStack.clear();
+		parser._precedenceStack.push(0);
+		ATNSimulator interpreter = parser.getInterpreter();
+		if (interpreter != null) {
+			interpreter.reset();
+		}
+	}
+
+	static void triggerEnterRuleEvent(@NotNull Parser parser) {
+		for (ParseTreeListener listener : parser._parseListeners) {
+			listener.enterEveryRule(parser._ctx);
+			parser._ctx.enterRule(listener);
+		}
+	}
+
+	static void triggerExitRuleEvent(@NotNull Parser parser) {
+		for (int i = parser._parseListeners.size() - 1; i >= 0; i--) {
+			ParseTreeListener listener = parser._parseListeners.get(i);
+			parser._ctx.exitRule(listener);
+			listener.exitEveryRule(parser._ctx);
+		}
+	}
+
+	static void setInputStream(@NotNull Parser parser, @Nullable TokenStream input) {
+		parser._input = null;
+		parser.fastCommonInput = null;
+		parser.reset();
+		parser._input = input;
+		parser.fastCommonInput = (input != null && input.getClass() == CommonTokenStream.class)
+			? (CommonTokenStream) input
+			: null;
+	}
+
+	@NotNull
+	static ErrorNode createErrorNode(@Nullable ParserRuleContext parent, @Nullable Token t) {
+		ErrorNodeImpl node = new ErrorNodeImpl(t);
+		node.setParent(parent);
+		return node;
+	}
+
+	/** Package-private stackless bail signal distinguishing internal Stage-1 aborts from user {@link ParseCancellationException}s. */
+	static final class TwoStageBailException extends ParseCancellationException {
+		private static final long serialVersionUID = 1L;
+
+		TwoStageBailException() {
+		}
+
+		@Override
+		public Throwable fillInStackTrace() {
+			return this;
+		}
+	}
+
+	/** Stateless Stage-1 error strategy: suppresses all error reporting/sync and bails with {@link TwoStageBailException}. */
+	static final class SilentBailErrorStrategy extends BailErrorStrategy {
+		static final SilentBailErrorStrategy INSTANCE = new SilentBailErrorStrategy();
+
+		SilentBailErrorStrategy() {
+		}
+
+		@Override
+		public void reset(Parser recognizer) {
+		}
+
+		@Override
+		public boolean inErrorRecoveryMode(Parser recognizer) {
+			return false;
+		}
+
+		@Override
+		public void reportMatch(Parser recognizer) {
+		}
+
+		@Override
+		public void reportError(Parser recognizer, RecognitionException e) {
+		}
+
+		@Override
+		public void recover(Parser recognizer, RecognitionException e) {
+			throw new TwoStageBailException();
+		}
+
+		@Override
+		public Token recoverInline(Parser recognizer) throws RecognitionException {
+			throw new TwoStageBailException();
+		}
 	}
 }

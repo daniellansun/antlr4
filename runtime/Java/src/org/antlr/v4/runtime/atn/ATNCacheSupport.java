@@ -7,15 +7,19 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.NoViableAltException;
+import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.Vocabulary;
+import org.antlr.v4.runtime.VocabularyImpl;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -364,6 +368,7 @@ final class ATNCacheSupport {
 	static AtnOptRegistry getOrCreateOptRegistry(@NotNull ATN atn) {
 		AtnOptRegistry dropped;
 		AtnOptRegistry created;
+		boolean createdDetached = false;
 		synchronized (atn.shadowFullDfaLock) {
 			int epoch = atn.structuralEpoch();
 			AtnOptRegistry cur = atn.optRegistry;
@@ -376,6 +381,7 @@ final class ATNCacheSupport {
 				atn.optRegistry = created;
 				if (atn.structuralEpoch() != epoch) {
 					atn.optRegistry = null;
+					createdDetached = true;
 				}
 			}
 			else {
@@ -384,6 +390,9 @@ final class ATNCacheSupport {
 		}
 		if (dropped != null) {
 			dropped.resetKeywordModeDfas();
+		}
+		if (createdDetached) {
+			created.resetKeywordModeDfas();
 		}
 		return created;
 	}
@@ -657,5 +666,72 @@ final class ATNCacheSupport {
 			}
 		}
 		return sim.getReturnState(rem);
+	}
+
+	/**
+	 * Cold repeated-EOF cycle detector extracted from {@link ParserATNSimulator}.
+	 */
+	static boolean repeatedEof(@NotNull ArrayList<DFAState> states,
+							   @Nullable ArrayList<ParserRuleContext> contexts,
+							   @NotNull DFAState state,
+							   @Nullable ParserRuleContext ctx,
+							   boolean useContext)
+	{
+		for (int i = 0; i < states.size(); i++) {
+			if (useContext && contexts.get(i) != ctx) {
+				continue;
+			}
+			DFAState seen = states.get(i);
+			if (seen == state) {
+				return true;
+			}
+			if (state.stateNumber < 0 && seen.stateNumber < 0 && seen.configs.equals(state.configs)) {
+				return true;
+			}
+		}
+		states.add(state);
+		if (contexts != null) {
+			contexts.add(useContext ? ctx : null);
+		}
+		return false;
+	}
+
+	/**
+	 * Cold token-name formatter extracted from {@link ParserATNSimulator#getTokenName(int)}.
+	 */
+	@NotNull
+	static String getTokenName(@Nullable Parser parser, int t) {
+		if (t == Token.EOF) {
+			return "EOF";
+		}
+		Vocabulary vocabulary = parser != null ? parser.getVocabulary() : VocabularyImpl.EMPTY_VOCABULARY;
+		String displayName = vocabulary.getDisplayName(t);
+		if (displayName.equals(Integer.toString(t))) {
+			return displayName;
+		}
+		return displayName + "<" + t + ">";
+	}
+
+	/**
+	 * Cold dead-end configuration dumper extracted from {@link ParserATNSimulator#dumpDeadEndConfigs}.
+	 */
+	static void dumpDeadEndConfigs(@NotNull ParserATNSimulator sim, @NotNull NoViableAltException nvae) {
+		System.err.println("dead end configs: ");
+		for (ATNConfig c : nvae.getDeadEndConfigs()) {
+			String trans = "no edges";
+			if (c.getState().getNumberOfOptimizedTransitions() > 0) {
+				Transition t = c.getState().getOptimizedTransition(0);
+				if (t instanceof AtomTransition) {
+					AtomTransition at = (AtomTransition) t;
+					trans = "Atom " + sim.getTokenName(at.label);
+				}
+				else if (t instanceof SetTransition) {
+					SetTransition st = (SetTransition) t;
+					boolean not = st instanceof NotSetTransition;
+					trans = (not ? "~" : "") + "Set " + st.set.toString();
+				}
+			}
+			System.err.println(c.toString(sim.parser, true) + ":" + trans);
+		}
 	}
 }

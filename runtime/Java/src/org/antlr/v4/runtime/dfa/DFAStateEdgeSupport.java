@@ -10,6 +10,7 @@ import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.ConflictInfo;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -495,28 +496,49 @@ final class DFAStateEdgeSupport {
 			LexerActionExecutor exec = acceptStateInfo.getLexerActionExecutor();
 			state.acceptPrediction = pred;
 			state.acceptExecutor = exec;
+			int flags = state.prePubFlags & ~(DFAState.FLAG_SINGLE_SKIP_ACCEPT | DFAState.FLAG_LOCAL_EXACT_CONFLICT);
 			if (exec != null && exec.isSingleSkip()) {
-				state.prePubFlags = (byte) (state.prePubFlags | DFAState.FLAG_SINGLE_SKIP_ACCEPT);
+				flags |= DFAState.FLAG_SINGLE_SKIP_ACCEPT;
 			}
-			else {
-				state.prePubFlags = (byte) (state.prePubFlags & ~DFAState.FLAG_SINGLE_SKIP_ACCEPT);
+			ATNConfigSet configs = state.configs;
+			boolean readOnly = configs != null && configs.isReadOnly();
+			ConflictInfo conflictInfo = readOnly ? configs.getConflictInfo() : null;
+			if (conflictInfo != null && !configs.getDipsIntoOuterContext()
+				&& configs.isExactConflict() && !configs.hasSemanticContext()) {
+				flags |= DFAState.FLAG_LOCAL_EXACT_CONFLICT;
 			}
+			state.prePubFlags = (byte) flags;
 			state.acceptKind = computeAcceptKind(state);
 			state.terminalDemoted = false;
-			state.unconflictedPrediction = (state.configs != null
-				&& state.configs.isReadOnly()
-				&& state.configs.getConflictInfo() == null)
+			state.unconflictedPrediction = (readOnly && conflictInfo == null)
 				? pred
 				: ATN.INVALID_ALT_NUMBER;
 		}
 		else {
 			state.acceptPrediction = ATN.INVALID_ALT_NUMBER;
 			state.acceptExecutor = null;
-			state.prePubFlags = (byte) (state.prePubFlags & ~DFAState.FLAG_SINGLE_SKIP_ACCEPT);
+			state.prePubFlags = (byte) (state.prePubFlags
+				& ~(DFAState.FLAG_SINGLE_SKIP_ACCEPT | DFAState.FLAG_LOCAL_EXACT_CONFLICT));
 			state.acceptKind = DFAState.ACCEPT_NONE;
 			state.terminalDemoted = false;
 			unsealAsciiSnapshotLocked(state);
 			state.unconflictedPrediction = ATN.INVALID_ALT_NUMBER;
+		}
+	}
+
+	static void setContextSymbol(@NotNull DFAState state, int symbol) {
+		assert state.isContextSensitive();
+		long bit = (long) symbol - (long) state.minEdgeIndex;
+		if (bit < 0L) {
+			return;
+		}
+		int word = (int) (bit >>> 6);
+		long mask = 1L << (int) bit;
+		synchronized (state) {
+			long[] next = setContextBit(state.contextSymbolBits, word, mask);
+			if (next != null) {
+				state.contextSymbolBits = next;
+			}
 		}
 	}
 

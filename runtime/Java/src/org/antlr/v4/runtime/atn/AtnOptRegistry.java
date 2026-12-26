@@ -74,6 +74,9 @@ final class AtnOptRegistry {
 	@NotNull
 	volatile Object[] modeKeywordTables = EMPTY_SLOTS;
 
+	/** Set under {@code synchronized (this)} once {@link #resetKeywordModeDfas()} has detached this registry. */
+	private boolean dropped;
+
 	AtnOptRegistry(@NotNull ATN atn, int structuralEpoch) {
 		this.atn = atn;
 		this.structuralEpoch = structuralEpoch;
@@ -135,11 +138,13 @@ final class AtnOptRegistry {
 
 	/**
 	 * Publishes the keyword table for {@code mode} unless another thread won
-	 * the race or this registry is no longer {@linkplain #isCurrent() current}.
+	 * the race or this registry has been invalidated/dropped.
 	 *
 	 * @param mode the lexer mode ({@code >= 0})
 	 * @param table the computed table, or {@code null} if the mode is ineligible
-	 * @return the canonical slot value: the previously published value if one
+	 * @return the canonical slot value: {@link #NO_KEYWORD_TABLE} when this
+	 *         registry is no longer {@linkplain #isCurrent() current} or has
+	 *         already been dropped, the previously published value if one
 	 *         exists, otherwise {@code table} (or {@link #NO_KEYWORD_TABLE} when
 	 *         {@code table} is {@code null})
 	 * @throws IllegalArgumentException if {@code mode < 0}
@@ -149,25 +154,31 @@ final class AtnOptRegistry {
 		if (mode < 0) {
 			throw new IllegalArgumentException("mode must be non-negative");
 		}
+		if (dropped || !isCurrent()) {
+			return NO_KEYWORD_TABLE;
+		}
 		Object[] cur = modeKeywordTables;
 		if (mode < cur.length && cur[mode] != null) {
 			return cur[mode];
 		}
 		Object value = table != null ? table : NO_KEYWORD_TABLE;
-		if (isCurrent()) {
-			Object[] next = Arrays.copyOf(cur, Math.max(cur.length, Math.max(mode + 1, atn.modeToDFA.length)));
-			next[mode] = value;
-			modeKeywordTables = next;
-		}
+		Object[] next = Arrays.copyOf(cur, Math.max(cur.length, Math.max(mode + 1, atn.modeToDFA.length)));
+		next[mode] = value;
+		modeKeywordTables = next;
 		return value;
 	}
 
 	/**
-	 * Clears every mode DFA whose keyword table was published as a real table,
-	 * because such DFAs were built with the factored keyword rules suppressed.
-	 * Called by {@link ATNCacheSupport#dropOptRegistry} after detachment.
+	 * Marks this registry dropped and clears every mode DFA whose keyword table
+	 * was published as a real table, because such DFAs were built with the
+	 * factored keyword rules suppressed. Synchronized with
+	 * {@link #publishKeywordTable} (and always invoked outside
+	 * {@code ATN.shadowFullDfaLock}) so a concurrent publication either lands
+	 * before the clear and is wiped, or observes {@code dropped == true} and
+	 * returns {@link #NO_KEYWORD_TABLE}.
 	 */
-	void resetKeywordModeDfas() {
+	synchronized void resetKeywordModeDfas() {
+		dropped = true;
 		Object[] tables = modeKeywordTables;
 		DFA[] dfas = atn.modeToDFA;
 		for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {

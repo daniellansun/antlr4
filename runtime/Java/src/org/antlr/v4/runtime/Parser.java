@@ -16,7 +16,6 @@ import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.tree.ErrorNode;
-import org.antlr.v4.runtime.tree.ErrorNodeImpl;
 import org.antlr.v4.runtime.tree.ParseTreeListener;
 import org.antlr.v4.runtime.tree.ParseTreeWalker;
 import org.antlr.v4.runtime.tree.TerminalNode;
@@ -27,6 +26,7 @@ import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** This is all the parsing support code essentially; most of it is error recovery stuff. */
 public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
@@ -205,7 +205,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * remaining immune to subclasses reassigning {@link #_input} directly.
 	 */
 	@Nullable
-	private CommonTokenStream fastCommonInput;
+	CommonTokenStream fastCommonInput;
 
 	protected final IntegerStack _precedenceStack;
 	{
@@ -259,20 +259,33 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	/** reset the parser's state */
 	public void reset() {
-		if ( getInputStream()!=null ) getInputStream().seek(0);
-		_errHandler.reset(this);
-		_ctx = null;
-		_syntaxErrors = 0;
-		matchedEOF = false;
-		errorRecoveryMode = false;
-		lastConsumed = null;
-		setTrace(false);
-		_precedenceStack.clear();
-		_precedenceStack.push(0);
-		ATNSimulator interpreter = getInterpreter();
-		if (interpreter != null) {
-			interpreter.reset();
-		}
+		ParserErrorDispatchSupport.reset(this);
+	}
+
+	/**
+	 * Parses using a two-stage strategy: Stage 1 runs fast
+	 * {@link org.antlr.v4.runtime.atn.PredictionMode#SLL} prediction with a
+	 * silent bailing error strategy (skipping {@link DefaultErrorStrategy#sync}
+	 * and error notifications), and automatically rewinds to the starting token
+	 * index and retries under
+	 * {@link org.antlr.v4.runtime.atn.PredictionMode#LL} if Stage 1 fails.
+	 *
+	 * <p>Stage 1 is skipped (invoking {@code entryRule} directly) when a parse
+	 * is already in progress ({@code _ctx != null}), parse listeners or tracing
+	 * are registered, the interpreter is not a base {@link ParserATNSimulator},
+	 * the current prediction mode is not {@code LL}, ambiguity reporting is
+	 * enabled, or no input stream is attached. Equivalence between SLL success
+	 * and full LL requires an {@code EOF}-terminated entry rule free of
+	 * side-effectful actions or context-dependent semantic predicates.</p>
+	 *
+	 * @param <T> the parse result type returned by {@code entryRule}
+	 * @param entryRule supplier invoking the top-level entry rule (non-null)
+	 * @return the result returned by {@code entryRule}
+	 * @throws NullPointerException if {@code entryRule} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public <T> T parseTwoStage(@NotNull Supplier<T> entryRule) {
+		return ParserDiagnostics.parseTwoStage(this, entryRule);
 	}
 
 	/**
@@ -1120,10 +1133,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @see #addParseListener
 	 */
 	protected void triggerEnterRuleEvent() {
-		for (ParseTreeListener listener : _parseListeners) {
-			listener.enterEveryRule(_ctx);
-			_ctx.enterRule(listener);
-		}
+		ParserErrorDispatchSupport.triggerEnterRuleEvent(this);
 	}
 
 	/**
@@ -1132,12 +1142,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @see #addParseListener
 	 */
 	protected void triggerExitRuleEvent() {
-		// reverse order walk of listeners
-		for (int i = _parseListeners.size()-1; i >= 0; i--) {
-			ParseTreeListener listener = _parseListeners.get(i);
-			_ctx.exitRule(listener);
-			listener.exitEveryRule(_ctx);
-		}
+		ParserErrorDispatchSupport.triggerExitRuleEvent(this);
 	}
 
 	/**
@@ -1235,13 +1240,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 
 	/** Set the token stream and reset the parser. */
 	public void setInputStream(TokenStream input) {
-		this._input = null;
-		this.fastCommonInput = null;
-		reset();
-		this._input = input;
-		this.fastCommonInput = (input != null && input.getClass() == CommonTokenStream.class)
-			? (CommonTokenStream) input
-			: null;
+		ParserErrorDispatchSupport.setInputStream(this, input);
 	}
 
     /** Match needs to return the current input symbol, which gets put
@@ -1331,9 +1330,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	 * @since 4.7
 	 */
 	public ErrorNode createErrorNode(ParserRuleContext parent, Token t) {
-		ErrorNodeImpl node = new ErrorNodeImpl(t);
-		node.setParent(parent);
-		return node;
+		return ParserErrorDispatchSupport.createErrorNode(parent, t);
 	}
 
 	protected void addContextToParseTree() {

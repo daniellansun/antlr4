@@ -22,6 +22,7 @@ import org.antlr.v4.runtime.atn.ParseInfo;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.antlr.v4.runtime.atn.PredictionContext;
 import org.antlr.v4.runtime.atn.PredictionContextCache;
+import org.antlr.v4.runtime.atn.PredictionMode;
 import org.antlr.v4.runtime.atn.ProfilingATNSimulator;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
@@ -47,6 +48,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.function.Supplier;
 
 /**
  * Package-private cold diagnostics, pattern compilation, expected-token query,
@@ -898,5 +900,51 @@ final class ParserDiagnostics {
 		else {
 			parser._restoreContext(parentctx);
 		}
+	}
+
+	static <T> T parseTwoStage(@NotNull Parser parser, @NotNull Supplier<T> entryRule) {
+		if (entryRule == null) {
+			throw new NullPointerException("entryRule");
+		}
+		ParserATNSimulator interp = parser._interp;
+		if (parser._ctx != null
+			|| parser._input == null
+			|| (parser._parseListeners != null && !parser._parseListeners.isEmpty())
+			|| interp == null
+			|| interp.getClass() != ParserATNSimulator.class
+			|| interp.getPredictionMode() != PredictionMode.LL
+			|| interp.reportAmbiguities) {
+			return entryRule.get();
+		}
+
+		final PredictionMode prevMode = interp.getPredictionMode();
+		final ANTLRErrorStrategy prevHandler = parser._errHandler;
+		final int startIdx = parser._input.index();
+		final int prevSyntaxErrors = parser._syntaxErrors;
+		try {
+			interp.setPredictionMode(PredictionMode.SLL);
+			parser.setErrorHandler(ParserErrorDispatchSupport.SilentBailErrorStrategy.INSTANCE);
+			return entryRule.get();
+		}
+		catch (ParserErrorDispatchSupport.TwoStageBailException ignored) {
+			// Fall through to full-LL Stage 2 after finally restores mode and handler.
+		}
+		finally {
+			interp.setPredictionMode(prevMode);
+			parser.setErrorHandler(prevHandler);
+		}
+
+		parser._ctx = null;
+		parser.matchedEOF = false;
+		parser.errorRecoveryMode = false;
+		parser.lastConsumed = null;
+		parser._syntaxErrors = prevSyntaxErrors;
+		parser.setState(-1);
+		parser._precedenceStack.clear();
+		parser._precedenceStack.push(0);
+		prevHandler.reset(parser);
+		interp.reset();
+		parser._input.seek(startIdx >= 0 ? startIdx : 0);
+		return entryRule.get();
 	}
 }

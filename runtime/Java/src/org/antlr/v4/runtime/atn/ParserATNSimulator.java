@@ -18,8 +18,6 @@ import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
-import org.antlr.v4.runtime.Vocabulary;
-import org.antlr.v4.runtime.VocabularyImpl;
 
 import org.antlr.v4.runtime.dfa.AcceptStateInfo;
 import org.antlr.v4.runtime.dfa.DFA;
@@ -674,7 +672,8 @@ public class ParserATNSimulator extends ATNSimulator {
 	 */
 	public final int tryFastSll(@NotNull TokenStream input, int decision) {
 		if (!isBaseSimulator || !always_try_local_context || force_global_context
-			|| debug || dfa_debug || predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION) {
+			|| debug || dfa_debug || reportAmbiguities
+			|| predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION) {
 			return 0;
 		}
 		final int la = input.LA(1);
@@ -762,7 +761,10 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	static int acceptFastSllUnpredicated(@NotNull DFAState s, int allowConflictMask) {
 		int fastAlt = s.getUnconflictedPrediction();
-		return fastAlt > 0 ? fastAlt : (s.getPrediction() & allowConflictMask);
+		if (fastAlt > 0) {
+			return fastAlt;
+		}
+		return (allowConflictMask != 0 || s.isLocalExactConflict()) ? s.getPrediction() : 0;
 	}
 
 	private int acceptFastSllPredicated(@NotNull DFAState s, boolean ctxSensitive) {
@@ -901,7 +903,8 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (userWantsCtxSensitive != ctxSensitive) {
 			userWantsCtxSensitive = ctxSensitive;
 		}
-		return adaptivePredictSlow(dfa, input, outerContext, false, precedence, false);
+		return adaptivePredictSlowAfterWarmShadow(dfa, input,
+			outerContext != null ? outerContext : ParserRuleContext.emptyContext(), false, precedence, false);
 	}
 
 	private int acceptWarmSll(@NotNull DFAState s, int allowConflictMask) {
@@ -1064,16 +1067,14 @@ public class ParserATNSimulator extends ATNSimulator {
 									boolean precedence,
 									boolean inheritMemoFrame)
 	{
-		final DFA prevDfa = this.dfa;
-		this.dfa = dfa;
 		if (outerContext == null) {
 			outerContext = ParserRuleContext.emptyContext();
 		}
-
-		final int index = input.index();
 		if (useContext && atn.shadowFullDfas != null) {
+			final DFA prevDfa = this.dfa;
+			this.dfa = dfa;
 			try {
-				int warmAlt = ShadowFullDFA.tryWarmPredict(this, dfa, input, index, outerContext, precedence);
+				int warmAlt = ShadowFullDFA.tryWarmPredict(this, dfa, input, input.index(), outerContext, precedence);
 				if (warmAlt != ATN.INVALID_ALT_NUMBER) {
 					publishStaticLl1Seeds();
 					return warmAlt;
@@ -1082,9 +1083,20 @@ public class ParserATNSimulator extends ATNSimulator {
 			finally {
 				this.dfa = prevDfa;
 			}
-			this.dfa = dfa;
 		}
+		return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, useContext, precedence, inheritMemoFrame);
+	}
 
+	private int adaptivePredictSlowAfterWarmShadow(@NotNull DFA dfa,
+												   @NotNull TokenStream input,
+												   @NotNull ParserRuleContext outerContext,
+												   boolean useContext,
+												   boolean precedence,
+												   boolean inheritMemoFrame)
+	{
+		final DFA prevDfa = this.dfa;
+		this.dfa = dfa;
+		final int index = input.index();
 		final int m = input.mark();
 		final byte poolMode = enterPoolSession();
 		PurePredicateMemo pushedMemo = null;
@@ -1231,7 +1243,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 		if (kind == 1) {
 			if (s == null) {
-				return adaptivePredictSlow(dfa, input, outerContext, false, dfa.isPrecedenceDfa(), false);
+				return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, false, dfa.isPrecedenceDfa(), false);
 			}
 			final int m = input.mark();
 			final int idx = input.index();
@@ -1317,6 +1329,28 @@ public class ParserATNSimulator extends ATNSimulator {
 				if ((s.configs.getDipsIntoOuterContext() || !s.configs.isExactConflict())
 					&& (!treat_sllk1_conflict_as_ambiguity || stopIndex != startIndex)) {
 					DFAState.PredPrediction[] predicates = s.predicates;
+					if (fastPreds && !enable_global_context_dfa && atn.shadowFullDfas != null
+						&& dfa.s0full.get() == null && predicates == null && !reportAmbiguities
+						&& outerContext != null) {
+						if (input.index() != startIndex) {
+							input.seek(startIndex);
+						}
+						final boolean precedence = dfa.isPrecedenceDfa();
+						final DFA prevDfa = this.dfa;
+						this.dfa = dfa;
+						int warmAlt;
+						try {
+							warmAlt = ShadowFullDFA.tryWarmPredict(this, dfa, input, startIndex, outerContext, precedence);
+						}
+						finally {
+							this.dfa = prevDfa;
+						}
+						if (warmAlt != ATN.INVALID_ALT_NUMBER) {
+							publishStaticLl1Seeds();
+							return warmAlt;
+						}
+						return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, true, precedence, false);
+					}
 					final boolean useFailoverMemo = predicates != null && !reportAmbiguities && fastPreds && parser != null;
 					final byte predPoolMode = useFailoverMemo ? enterPoolSession() : ThreadScratchPool.MODE_NONE;
 					PurePredicateMemo pushedMemo = null;
@@ -1660,7 +1694,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					input.consume();
 					t = input.LA(1);
 				}
-				else if (repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
+				else if (ATNCacheSupport.repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
 						eofContexts = eofContexts == null ? new ArrayList<ParserRuleContext>() : eofContexts,
 						s, remainingOuterContext, useContext)) {
 					SimulatorState errorState = new SimulatorState(outerContext, s, useContext, remainingOuterContext);
@@ -1920,7 +1954,7 @@ public class ParserATNSimulator extends ATNSimulator {
 				input.consume();
 				t = input.LA(1);
 			}
-			else if (repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
+			else if (ATNCacheSupport.repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
 					eofContexts = eofContexts == null ? new ArrayList<ParserRuleContext>() : eofContexts,
 					D, nextState.remainingOuterContext, useContext)) {
 				return handleNoViableAlt(input, startIndex, source);
@@ -1928,37 +1962,9 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 	}
 
-	/**
-	 * @return {@code true} when this EOF step repeats a state the walk has
-	 * already seen with the same remaining outer context. Full-context
-	 * prediction reuses one DFA state after a context pop; that pop is
-	 * progress, so the context object is part of the key. SLL passes
-	 * {@code useContext false} and any repeat of the state is a cycle.
-	 * Identity, not {@code stateNumber}: outermost states stay at {@code -1}
-	 * when the global-context DFA is disabled, and {@code addDFAState} then
-	 * returns a new object on every reach. Those compare equal by
-	 * configuration set.
-	 */
 	private static boolean repeatedEof(ArrayList<DFAState> states, ArrayList<ParserRuleContext> contexts,
 			DFAState state, ParserRuleContext ctx, boolean useContext) {
-		for (int i = 0; i < states.size(); i++) {
-			if (useContext && contexts.get(i) != ctx) {
-				continue;
-			}
-			DFAState seen = states.get(i);
-			if (seen == state) {
-				return true;
-			}
-			// Not interned: a fresh object with the same configs is the same step.
-			if (state.stateNumber < 0 && seen.stateNumber < 0 && seen.configs.equals(state.configs)) {
-				return true;
-			}
-		}
-		states.add(state);
-		if (contexts != null) {
-			contexts.add(useContext ? ctx : null);
-		}
-		return false;
+		return ATNCacheSupport.repeatedEof(states, contexts, state, ctx, useContext);
 	}
 
 	/**
@@ -3046,17 +3052,7 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	@NotNull
 	public String getTokenName(int t) {
-		if (t == Token.EOF) {
-			return "EOF";
-		}
-
-		Vocabulary vocabulary = parser != null ? parser.getVocabulary() : VocabularyImpl.EMPTY_VOCABULARY;
-		String displayName = vocabulary.getDisplayName(t);
-		if (displayName.equals(Integer.toString(t))) {
-			return displayName;
-		}
-
-		return displayName + "<" + t + ">";
+		return ATNCacheSupport.getTokenName(parser, t);
 	}
 
 	public String getLookaheadName(TokenStream input) {
@@ -3064,23 +3060,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	public void dumpDeadEndConfigs(@NotNull NoViableAltException nvae) {
-		System.err.println("dead end configs: ");
-		for (ATNConfig c : nvae.getDeadEndConfigs()) {
-			String trans = "no edges";
-			if ( c.getState().getNumberOfOptimizedTransitions()>0 ) {
-				Transition t = c.getState().getOptimizedTransition(0);
-				if ( t instanceof AtomTransition) {
-					AtomTransition at = (AtomTransition)t;
-					trans = "Atom "+getTokenName(at.label);
-				}
-				else if ( t instanceof SetTransition ) {
-					SetTransition st = (SetTransition)t;
-					boolean not = st instanceof NotSetTransition;
-					trans = (not?"~":"")+"Set "+st.set.toString();
-				}
-			}
-			System.err.println(c.toString(parser, true)+":"+trans);
-		}
+		ATNCacheSupport.dumpDeadEndConfigs(this, nvae);
 	}
 
 	@NotNull
