@@ -43,7 +43,8 @@ public class MatchSet extends MatchToken {
 		if (factory.getGenerator().getTarget().supportsFusedStateMatch()
 				&& !setContainsEOF
 				&& !(this instanceof MatchNotSet)
-				&& expr.bitsets != null && expr.bitsets.length == 1) {
+				&& expr.bitsets != null && expr.bitsets.length == 1
+				&& (expr.ranges == null || expr.ranges.length == 0)) {
 			TestSetInline.Bitset b = expr.bitsets[0];
 			if (b.ttypes.size() == 2) {
 				t1 = b.ttypes.get(0);

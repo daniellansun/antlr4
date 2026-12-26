@@ -8,11 +8,14 @@ package org.antlr.v4.codegen;
 
 import org.antlr.v4.codegen.model.Action;
 import org.antlr.v4.codegen.model.AltBlock;
+import org.antlr.v4.codegen.model.ArgAction;
 import org.antlr.v4.codegen.model.Choice;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
 import org.antlr.v4.codegen.model.InlineOpGroup;
 import org.antlr.v4.codegen.model.InvokeRule;
+import org.antlr.v4.codegen.model.LL1AltBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
+import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
 import org.antlr.v4.codegen.model.MatchSet;
 import org.antlr.v4.codegen.model.MatchToken;
@@ -21,7 +24,13 @@ import org.antlr.v4.codegen.model.PlusBlock;
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
+import org.antlr.v4.codegen.model.TestSetInline;
 import org.antlr.v4.codegen.model.Wildcard;
+import org.antlr.v4.codegen.model.chunk.ActionChunk;
+import org.antlr.v4.codegen.model.chunk.ActionTemplate;
+import org.antlr.v4.codegen.model.chunk.ActionText;
+import org.antlr.v4.runtime.misc.IntervalSet;
+import org.antlr.v4.tool.Grammar;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -297,5 +306,175 @@ final class JavaCompactLayoutOptimizer {
 			return 0;
 		}
 		return 0;
+	}
+
+	/**
+	 * Fast zero-classload pre-filter returning {@code true} only when
+	 * {@code ops} contains an exact {@link LL1AltBlock} with {@code >= 4}
+	 * switch arms, {@code >= 15} total cases, a single arm of {@code >= 10}
+	 * labels, and sparse {@code lookupswitch} span (necessary preconditions
+	 * for {@link CompactSwitchOptimizer}).
+	 *
+	 * @param ops rule operation list
+	 * @param g owning grammar containing {@code decisionLOOK}
+	 * @return {@code true} if {@link CompactSwitchOptimizer} may apply
+	 */
+	static boolean hasCandidateSparseSwitch(List<? extends SrcOp> ops, Grammar g) {
+		if (ops == null || g == null || g.decisionLOOK == null) return false;
+		for (int i = 0, n = ops.size(); i < n; i++) {
+			SrcOp op = ops.get(i);
+			if (op instanceof InlineOpGroup && hasCandidateSparseSwitch(((InlineOpGroup) op).ops, g)) return true;
+			if (op instanceof CodeBlockForAlt && hasCandidateSparseSwitch(((CodeBlockForAlt) op).ops, g)) return true;
+			if (op instanceof Choice) {
+				Choice c = (Choice) op;
+				if (c.getClass() == LL1AltBlock.class && isSparseSwitchCandidate((LL1AltBlock) c, g)) return true;
+				if (c.alts != null) {
+					for (int a = 0, an = c.alts.size(); a < an; a++) {
+						CodeBlockForAlt alt = c.alts.get(a);
+						if (alt != null && hasCandidateSparseSwitch(alt.ops, g)) return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean isSparseSwitchCandidate(LL1AltBlock ll1, Grammar g) {
+		if ((ll1.altTests != null && !ll1.altTests.isEmpty())
+				|| ll1.alts == null || ll1.alts.size() < 4
+				|| ll1.altLook == null || ll1.altLook.size() != ll1.alts.size()
+				|| ll1.decision < 0 || ll1.decision >= g.decisionLOOK.size()) {
+			return false;
+		}
+		IntervalSet[] sets = g.decisionLOOK.get(ll1.decision);
+		if (sets == null || sets.length < ll1.alts.size()) return false;
+		int total = 0;
+		int maxArm = 0;
+		int minTok = Integer.MAX_VALUE;
+		int maxTok = Integer.MIN_VALUE;
+		for (int k = 0, kn = ll1.alts.size(); k < kn; k++) {
+			IntervalSet s = sets[k];
+			if (s == null || s.isNil()) return false;
+			int sz = s.size();
+			total += sz;
+			if (sz > maxArm) maxArm = sz;
+			int lo = s.getMinElement();
+			int hi = s.getMaxElement();
+			if (lo < minTok) minTok = lo;
+			if (hi > maxTok) maxTok = hi;
+		}
+		long span = (long) maxTok - (long) minTok + 1L;
+		return total >= 15 && maxArm >= 10 && span + 5L > 3L + 2L * total;
+	}
+
+	/**
+	 * Conservative upper-bound pre-filter returning {@code true} only when
+	 * {@code rf}'s bytecode size could possibly reach {@code 6,000 B}, avoiding
+	 * classloading {@link HugeRuleOutliner} and {@link RuleBytecodeEstimator}
+	 * on normal-sized rules.
+	 *
+	 * @param rf post-optimizer rule output model
+	 * @return {@code true} if {@link HugeRuleOutliner} should evaluate {@code rf}
+	 */
+	static boolean mightReachHugeLimit(RuleFunction rf) {
+		int[] budget = new int[]{ 120 + (rf.exceptions != null ? rf.exceptions.size() * 28 : 0) };
+		if (rf.finallyAction != null) accumulateUpperBound(rf.finallyAction, budget);
+		accumulateOpsUpperBound(rf.code, budget);
+		if (budget[0] < 6000) accumulateOpsUpperBound(rf.postamble, budget);
+		return budget[0] >= 6000;
+	}
+
+	private static void accumulateOpsUpperBound(List<? extends SrcOp> ops, int[] budget) {
+		if (ops == null) return;
+		for (int i = 0, n = ops.size(); i < n && budget[0] < 6000; i++) {
+			accumulateUpperBound(ops.get(i), budget);
+		}
+	}
+
+	private static void accumulateUpperBound(SrcOp op, int[] budget) {
+		if (op == null || budget[0] >= 6000) return;
+		if (op instanceof InlineOpGroup) {
+			accumulateOpsUpperBound(((InlineOpGroup) op).ops, budget);
+		}
+		else if (op instanceof CodeBlockForAlt) {
+			CodeBlockForAlt blk = (CodeBlockForAlt) op;
+			budget[0] += 36;
+			accumulateOpsUpperBound(blk.preamble, budget);
+			accumulateOpsUpperBound(blk.ops, budget);
+		}
+		else if (op instanceof Choice) {
+			Choice c = (Choice) op;
+			budget[0] += 64;
+			if (c instanceof LL1AltBlock) {
+				LL1AltBlock ll1 = (LL1AltBlock) c;
+				if (ll1.altTests != null && !ll1.altTests.isEmpty()) {
+					for (int i = 0, n = ll1.altTests.size(); i < n; i++) {
+						budget[0] += testSetUpperBound(ll1.altTests.get(i)) + 6;
+					}
+				}
+				else if (ll1.altLook != null) {
+					for (int i = 0, n = ll1.altLook.size(); i < n; i++) {
+						budget[0] += ll1.altLook.get(i).length * 9 + 4;
+					}
+				}
+				if (ll1.defaultArmTest != null) {
+					budget[0] += testSetUpperBound(ll1.defaultArmTest) + 4;
+					accumulateUpperBound(ll1.defaultArmAlt, budget);
+				}
+			}
+			else if (c instanceof LL1OptionalBlockSingleAlt && ((LL1OptionalBlockSingleAlt) c).expr instanceof TestSetInline) {
+				budget[0] += testSetUpperBound((TestSetInline) ((LL1OptionalBlockSingleAlt) c).expr);
+			}
+			else if (c instanceof LL1StarBlockSingleAlt && ((LL1StarBlockSingleAlt) c).loopExpr instanceof TestSetInline) {
+				budget[0] += testSetUpperBound((TestSetInline) ((LL1StarBlockSingleAlt) c).loopExpr);
+			}
+			else if (c instanceof LL1PlusBlockSingleAlt && ((LL1PlusBlockSingleAlt) c).loopExpr instanceof TestSetInline) {
+				budget[0] += testSetUpperBound((TestSetInline) ((LL1PlusBlockSingleAlt) c).loopExpr);
+			}
+			accumulateOpsUpperBound(c.preamble, budget);
+			accumulateOpsUpperBound(c.alts, budget);
+		}
+		else if (op instanceof MatchSet) {
+			budget[0] += 28 + testSetUpperBound(((MatchSet) op).expr);
+		}
+		else if (op instanceof Action) {
+			budget[0] += 16 + actionChars(((Action) op).chunks) / 2;
+		}
+		else if (op instanceof ArgAction) {
+			budget[0] += 16 + actionChars(((ArgAction) op).chunks) / 2;
+		}
+		else {
+			budget[0] += 24;
+		}
+	}
+
+	private static int testSetUpperBound(TestSetInline s) {
+		if (s == null) return 0;
+		int b = 0;
+		if (s.bitsets != null) {
+			for (int i = 0; i < s.bitsets.length; i++) {
+				TestSetInline.Bitset bs = s.bitsets[i];
+				int cnt = bs.ttypes.size();
+				b += cnt <= 2 ? cnt * 6 : (s.compactBitmaskTests ? 12 : 22 + cnt * 6);
+			}
+		}
+		if (s.ranges != null) b += s.ranges.length * 16;
+		return b;
+	}
+
+	private static int actionChars(List<ActionChunk> chunks) {
+		if (chunks == null) return 0;
+		int chars = 0;
+		for (int i = 0, n = chunks.size(); i < n; i++) {
+			ActionChunk c = chunks.get(i);
+			if (c instanceof DirectJavaTemplateText || c instanceof ActionTemplate) {
+				chars += 24;
+			}
+			else {
+				chars += (c instanceof ActionText && ((ActionText) c).text != null)
+					? ((ActionText) c).text.length() : 16;
+			}
+		}
+		return chars;
 	}
 }

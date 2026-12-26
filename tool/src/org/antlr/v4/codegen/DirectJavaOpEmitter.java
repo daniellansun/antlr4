@@ -15,6 +15,7 @@ import org.antlr.v4.codegen.model.CaptureNextToken;
 import org.antlr.v4.codegen.model.CaptureNextTokenType;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
 import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
+import org.antlr.v4.codegen.model.InSetHelper;
 import org.antlr.v4.codegen.model.InlineOpGroup;
 import org.antlr.v4.codegen.model.InvokeRule;
 import org.antlr.v4.codegen.model.LL1AltBlock;
@@ -26,8 +27,11 @@ import org.antlr.v4.codegen.model.MatchNotSet;
 import org.antlr.v4.codegen.model.MatchSet;
 import org.antlr.v4.codegen.model.MatchToken;
 import org.antlr.v4.codegen.model.OptionalBlock;
+import org.antlr.v4.codegen.model.OutlinedAltCall;
+import org.antlr.v4.codegen.model.OutlinedAltHelper;
 import org.antlr.v4.codegen.model.Parser;
 import org.antlr.v4.codegen.model.PlusBlock;
+import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.SemPred;
 import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
@@ -185,6 +189,9 @@ final class DirectJavaOpEmitter {
 		else if (op instanceof TestSetInline) {
 			DirectJavaActionEmitter.emitTestSetInline(w, (TestSetInline) op);
 		}
+		else if (op instanceof OutlinedAltCall) {
+			emitOutlinedAltCall(w, (OutlinedAltCall) op);
+		}
 		else if (op instanceof Sync) {
 			throw UnsupportedModelNode.INSTANCE;
 		}
@@ -292,6 +299,46 @@ final class DirectJavaOpEmitter {
 			w.s("setState(").i(wd.stateNumber).ln(");");
 			emitLabelAssignments(w, wd.labels, ctxPrefix);
 			w.s("matchWildcard();");
+		}
+	}
+
+	private static void emitOutlinedAltCall(DirectJavaWriter w, OutlinedAltCall c) throws IOException {
+		w.s(c.helperName).c('(');
+		for (int i = 0, n = c.argExprs.size(); i < n; i++) {
+			if (i > 0) w.s(", ");
+			w.s(c.argExprs.get(i));
+		}
+		w.s(");");
+	}
+
+	static void emitOutlinedHelpers(DirectJavaWriter w, Parser parser, RuleFunction rf,
+									String tokenLabelType, boolean trailingNewline) throws IOException
+	{
+		if (rf.outlinedInSetHelpers != null && !rf.outlinedInSetHelpers.isEmpty()) {
+			for (int i = 0, n = rf.outlinedInSetHelpers.size(); i < n; i++) {
+				InSetHelper h = rf.outlinedInSetHelpers.get(i);
+				if (!trailingNewline) w.nl();
+				w.s("private static boolean ").s(h.helperName).ln("(int _la) {").s("\treturn ");
+				DirectJavaActionEmitter.emitTestSetInline(w, h.expr);
+				w.ln(";").c('}');
+				if (trailingNewline) w.nl();
+			}
+		}
+		if (rf.outlinedAltHelpers != null && !rf.outlinedAltHelpers.isEmpty()) {
+			String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+			for (int i = 0, n = rf.outlinedAltHelpers.size(); i < n; i++) {
+				OutlinedAltHelper h = rf.outlinedAltHelpers.get(i);
+				if (!trailingNewline) w.nl();
+				w.s("private final void ").s(h.helperName).c('(').s(ctxPrefix).s(h.ctxType).s(" _localctx");
+				if (h.needsPrecParam) w.s(", int _p");
+				w.ln(") throws RecognitionException {");
+				if (h.needsLaLocal) w.ln("\tint _la;");
+				if (h.needsAltLocal) w.ln("\tint _alt;");
+				w.push("\t");
+				emitSrcOps(w, parser, h.ops, tokenLabelType, true);
+				w.pop().nl().c('}');
+				if (trailingNewline) w.nl();
+			}
 		}
 	}
 

@@ -536,7 +536,7 @@ ruleTailDeferred(currentRule, exceptions, finallyAction) ::= <%
 }<endif>
 %>
 
-RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,finallyAction,postamble,exceptions) ::= <<
+RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,finallyAction,postamble,exceptions,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
 <if(!parser.compactControlFlow)>
 
 <endif><if(ruleCtx)><ruleCtx>
@@ -607,10 +607,12 @@ RuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,namedActions,fina
 <if(postamble)>		<postamble; separator="\n">
 <endif><if(namedActions.after)>		<namedActions.after>
 <endif>	<ruleTailStandard(exceptions, finallyAction)>
+<endif><if(outlinedInSetHelpers)><outlinedInSetHelpers; separator="\n">
+<endif><if(outlinedAltHelpers)><outlinedAltHelpers; separator="\n">
 <endif>
 >>
 
-LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::= <<
+LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
 <if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
 	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterLeftFactoredRule(_localctx, <currentRule.startState>, RULE_<currentRule.variantOf>);
@@ -621,10 +623,12 @@ LeftFactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,fi
 <endif>		<code>
 <if(postamble)>		<postamble; separator="\n">
 <endif><if(namedActions.after)>		<namedActions.after>
-<endif>	<ruleTailStandard(exceptions, finallyAction)>
+<endif>	<ruleTailStandard(exceptions, finallyAction)><if(outlinedInSetHelpers)>
+<outlinedInSetHelpers; separator="\n"><endif><if(outlinedAltHelpers)>
+<outlinedAltHelpers; separator="\n"><endif>
 >>
 
-LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble) ::= <<
+LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
 <if(currentRule.modifiers)><currentRule.modifiers:{f | <f> }><else>private final <endif><parser.ctxPrefix><currentRule.ctxType> <currentRule.name>(<args; separator=",">) throws RecognitionException {
 	<parser.ctxPrefix><currentRule.ctxType> _localctx = new <parser.ctxPrefix><currentRule.ctxType>(_ctx, getState()<currentRule.args:{a | , <a.name>}>);
 	enterRule(_localctx, <currentRule.startState>, RULE_<currentRule.variantOf>);
@@ -635,11 +639,13 @@ LeftUnfactoredRuleFunction(currentRule,args,code,locals,namedActions,exceptions,
 <endif>		<code>
 <if(postamble)>		<postamble; separator="\n">
 <endif><if(namedActions.after)>		<namedActions.after>
-<endif>	<ruleTailStandard(exceptions, finallyAction)>
+<endif>	<ruleTailStandard(exceptions, finallyAction)><if(outlinedInSetHelpers)>
+<outlinedInSetHelpers; separator="\n"><endif><if(outlinedAltHelpers)>
+<outlinedAltHelpers; separator="\n"><endif>
 >>
 
 LeftRecursiveRuleFunction(currentRule,args,code,locals,ruleCtx,altLabelCtxs,
-	namedActions,exceptions,finallyAction,postamble) ::= <<
+	namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers) ::= <<
 <if(!parser.compactControlFlow)>
 
 <endif><ruleCtx>
@@ -727,8 +733,30 @@ private int _precSwitch<currentRule.directPrecSwitch.outerDecision>(int _p, int 
 		}
 	}
 	return _syncPredict(_pstate, <currentRule.directPrecSwitch.outerDecision>) == <currentRule.directPrecSwitch.continueAlt> ? -1 : 0;
-}<endif>
+}<endif><if(outlinedInSetHelpers)>
+<outlinedInSetHelpers; separator="\n"><endif><if(outlinedAltHelpers)>
+<outlinedAltHelpers; separator="\n"><endif>
 >>
+
+InSetHelper(h, expr) ::= <<
+private static boolean <h.helperName>(int _la) {
+	return <expr>;
+}
+>>
+
+OutlinedAltHelper(h, ops) ::= <<
+private final void <h.helperName>(<parser.ctxPrefix><h.ctxType> _localctx<if(h.needsPrecParam)>, int _p<endif>) throws RecognitionException {
+<if(h.needsLaLocal)>
+	int _la;
+<endif>
+<if(h.needsAltLocal)>
+	int _alt;
+<endif>
+	<ops; separator="\n">
+}
+>>
+
+OutlinedAltCall(c) ::= "<c.helperName>(<c.argExprs; separator=\", \">);"
 
 CodeBlockForOuterMostAlt(currentOuterMostAltCodeBlock, locals, preamble, ops) ::= <<
 <(currentOuterMostAltCodeBlock.entryTemplate)(currentOuterMostAltCodeBlock)><CodeBlockForAlt(currentAltCodeBlock=currentOuterMostAltCodeBlock, ...)>
@@ -807,7 +835,7 @@ CodeBlockForAlt(currentAltCodeBlock, locals, preamble, ops) ::= <<
 }<endif>
 >>
 
-LL1AltBlock(choice, preamble, alts, error, altTests) ::= <<
+LL1AltBlock(choice, preamble, alts, error, altTests, defaultArmTest, defaultArmAlt) ::= <<
 <if(choice.deferredSync)><if(altTests)>for (;;) {
 	_la = _laAt(<choice.stateNumber>);
 	if (<first(altTests)>) {
@@ -823,14 +851,29 @@ LL1AltBlock(choice, preamble, alts, error, altTests) ::= <<
 	}
 	break;
 }<endif><else>for (;;) {
-	switch (_laAt(<choice.stateNumber>)) {
+	switch (<if(defaultArmTest)>_la = <endif>_laAt(<choice.stateNumber>)) {
 	<choice.altLook,choice.alts,alts:{look,m,alt| <cases(ttypes=look)>
 		<alt><if(parser.compactControlFlow && m.inlineBreak)> break;<else>
 		break;<endif>}; separator="\n">
-	default:<if(parser.compactControlFlow)> if (_syncChoiceMiss()) continue; <error><else>
-		if (_syncChoiceMiss()) continue;
-		<error><endif>
+	default:<if(defaultArmTest)>
+		if (<defaultArmTest>) {
+			<defaultArmAlt>
+		}
+<if(parser.compactControlFlow)>
+		else { if (_syncChoiceMiss()) continue; <error> }
+<else>
+		else {
+			if (_syncChoiceMiss()) continue;
+			<error>
+		}
+<endif>
 	}
+<else><if(parser.compactControlFlow)> if (_syncChoiceMiss()) continue; <error><else>
+		if (_syncChoiceMiss()) continue;
+		<error>
+<endif>
+	}
+<endif>
 	break;
 }<endif><else><if(choice.deferredRule)><if(choice.label)><labelref(choice.label)> = _input.LT(1);
 <endif><if(preamble)><preamble; separator="\n">
@@ -860,11 +903,31 @@ LL1AltBlock(choice, preamble, alts, error, altTests) ::= <<
 <endif>
 <endif>
 	<error>
-}<else>switch (<if(!choice.deferredRule && !choice.label && !preamble && parser.compactSyncLa)>_syncLa(<choice.stateNumber>)<else>_input.LA(1)<endif>) {
+}<else>switch (<if(defaultArmTest)>_la = <endif><if(!choice.deferredRule && !choice.label && !preamble && parser.compactSyncLa)>_syncLa(<choice.stateNumber>)<else>_input.LA(1)<endif>) {
 <choice.altLook,choice.alts,alts:{look,m,alt| <cases(ttypes=look)>
 	<alt><if(parser.compactControlFlow && m.inlineBreak)> break;<else>
 	break;<endif>}; separator="\n">
 default:
+<if(defaultArmTest)>
+	if (<defaultArmTest>) {
+		<defaultArmAlt>
+	}
+	else {
+<if(choice.deferredRule)>
+<if(parser.compactControlFlow)>
+		if (!_synced) { _synced = true; _localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState); _enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>); continue; }
+<else>
+		if (!_synced) {
+			_synced = true;
+			_localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState);
+			_enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>);
+			continue;
+		}
+<endif>
+<endif>
+		<error>
+	}
+<else>
 <if(choice.deferredRule)>
 <if(parser.compactControlFlow)>
 	if (!_synced) { _synced = true; _localctx = new <parser.ctxPrefix><choice.deferredRule.ctxType>(_ctx, _parentState); _enterDeferred(_localctx, <choice.deferredRule.startState>, RULE_<choice.deferredRule.name>, <choice.stateNumber>); continue; }
@@ -878,6 +941,7 @@ default:
 <endif>
 <endif>
 	<error>
+<endif>
 }<endif><endif>
 >>
 
@@ -1047,7 +1111,7 @@ Sync(s) ::= "sync(<s.expecting.name>);"
 ThrowNoViableAlt(t) ::= "throw new NoViableAltException(this);"
 
 TestSetInline(s) ::= <<
-<s.bitsets:{bits | <if(rest(rest(bits.ttypes)))><bitsetBitfieldComparison(s, bits)><else><bitsetInlineComparison(s, bits)><endif>}; separator=" || ">
+<if(s.helperName)><s.helperName>(<s.varName>)<else><s.bitsets:{bits | <if(rest(rest(bits.ttypes)))><bitsetBitfieldComparison(s, bits)><else><bitsetInlineComparison(s, bits)><endif>}; separator=" || "><if(s.bothBitsetsAndRanges)> || <endif><s.ranges:{r | (<s.varName> >= <r.minLabel> && <s.varName> \<= <r.maxLabel>)}; separator=" || "><endif>
 >>
 
 // Java language spec 15.19 - shift operators mask operands rather than overflow to 0... need range test

@@ -127,6 +127,20 @@ public class RuleFunction extends OutputModelObject {
 	@ModelElement public Action finallyAction;
 	@ModelElement public List<ExceptionClause> exceptions;
 	@ModelElement public List<SrcOp> postamble;
+	/**
+	 * Deduplicated {@code private static boolean _inSet_*(int _la)} helpers
+	 * extracted by {@code HugeRuleOutliner}, or {@code null} when unused.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@ModelElement public List<InSetHelper> outlinedInSetHelpers;
+	/**
+	 * Outlined {@code private final void} switch-arm helpers extracted by
+	 * {@code HugeRuleOutliner}, or {@code null} when unused.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@ModelElement public List<OutlinedAltHelper> outlinedAltHelpers;
 
 	public RuleFunction(OutputModelFactory factory, Rule r) {
 		super(factory);

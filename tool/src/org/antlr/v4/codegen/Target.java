@@ -772,6 +772,34 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if the target supports automatic bytecode-size
+	 * guarding ({@code HugeRuleOutliner}) for generated parser rule methods
+	 * approaching HotSpot's {@code 8,000 B} {@code DontCompileHugeMethods}
+	 * limit. Defaults to {@code false} so non-Java targets remain
+	 * bit-identical.
+	 *
+	 * @return {@code true} when huge-rule outlining is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsHugeRuleOutlining() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if the target supports contiguous-range folding in
+	 * {@link org.antlr.v4.codegen.model.TestSetInline} and giant-arm extraction
+	 * for large sparse {@code lookupswitch}
+	 * {@link org.antlr.v4.codegen.model.LL1AltBlock} choices. Defaults to
+	 * {@code false} so non-Java targets remain bit-identical.
+	 *
+	 * @return {@code true} when compact switch lowering is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsCompactSwitchLowering() {
+		return false;
+	}
+
+	/**
 	 * Returns the {@link STGroup} used for {@code -split-parser} template walks.
 	 * Targets that support split-parser generation override this method to load
 	 * split templates lazily so default monolithic builds incur zero overhead.

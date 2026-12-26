@@ -336,8 +336,13 @@ final class DirectJavaActionEmitter {
 	}
 
 	static void emitTestSetInline(DirectJavaWriter w, TestSetInline s) throws IOException {
+		if (s.helperName != null) {
+			w.s(s.helperName).c('(').s(s.varName).c(')');
+			return;
+		}
 		TestSetInline.Bitset[] bitsets = s.bitsets;
-		for (int i = 0; i < bitsets.length; i++) {
+		int bitsetLen = bitsets != null ? bitsets.length : 0;
+		for (int i = 0; i < bitsetLen; i++) {
 			if (i > 0) w.s(" || ");
 			TestSetInline.Bitset bits = bitsets[i];
 			if (bits.ttypes.size() > 2) {
@@ -349,6 +354,16 @@ final class DirectJavaActionEmitter {
 					w.s(s.varName).s("==").s(bits.ttypes.get(j));
 				}
 			}
+		}
+		TestSetInline.Range[] ranges = s.ranges;
+		int rangeLen = ranges != null ? ranges.length : 0;
+		if (bitsetLen > 0 && rangeLen > 0) {
+			w.s(" || ");
+		}
+		for (int i = 0; i < rangeLen; i++) {
+			if (i > 0) w.s(" || ");
+			TestSetInline.Range r = ranges[i];
+			w.c('(').s(s.varName).s(" >= ").s(r.minLabel).s(" && ").s(s.varName).s(" <= ").s(r.maxLabel).c(')');
 		}
 	}
 

@@ -39,6 +39,23 @@ public class LL1AltBlock extends LL1Choice {
 	 */
 	public boolean deferredSync;
 
+	/**
+	 * Inline lookahead test for the single giant arm extracted into the
+	 * {@code default:} branch of a sparse {@code lookupswitch} by
+	 * {@code CompactSwitchOptimizer}, or {@code null} when unused.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@ModelElement public TestSetInline defaultArmTest;
+
+	/**
+	 * Body of the giant arm extracted into the {@code default:} branch when
+	 * {@link #defaultArmTest} is non-null.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@ModelElement public CodeBlockForAlt defaultArmAlt;
+
 	public LL1AltBlock(OutputModelFactory factory, GrammarAST blkAST, List<CodeBlockForAlt> alts) {
 		super(factory, blkAST, alts);
 		this.decision = ((DecisionState)blkAST.atnState).decision;
@@ -80,10 +97,11 @@ public class LL1AltBlock extends LL1Choice {
 		int totalBitsets = 0;
 		for (int i = 0; i < numAlts; i++) {
 			TestSetInline test = new TestSetInline(factory, blkAST, altLookSets[i], wordSize);
-			if (test.bitsets.length == 0 || test.bitsets.length > 4) {
+			int terms = test.getTermCount();
+			if (terms == 0 || terms > 4) {
 				return;
 			}
-			totalBitsets += test.bitsets.length;
+			totalBitsets += terms;
 			tests.add(test);
 		}
 		if (tinyChoice || (totalBitsets <= 6 && totalBitsets * 3 < totalCases)) {

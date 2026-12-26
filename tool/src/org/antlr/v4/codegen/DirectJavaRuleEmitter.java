@@ -110,6 +110,7 @@ final class DirectJavaRuleEmitter {
 			emitRuleTailStandard(w, parser, rf);
 		}
 		w.nl();
+		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, true);
 	}
 
 	private static void emitDeferredLL1Body(DirectJavaWriter w, Parser parser, RuleFunction rf,
@@ -136,8 +137,8 @@ final class DirectJavaRuleEmitter {
 					.ln("\t\t_synced = true;").ln("\t}");
 			}
 		}
-		boolean hasLocals = emitLocalsDeferred(w, rf.locals, parser, tokenLabelType);
-		w.ln(hasLocals ? "\ttry {" : "try {");
+		emitLocalsDeferred(w, rf.locals, parser, tokenLabelType);
+		w.ln("try {");
 		if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
 		w.ln("\t\tfor (;;) {").push("\t\t\t");
 		DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
@@ -159,8 +160,8 @@ final class DirectJavaRuleEmitter {
 		}
 		w.s("\tif (_localctx != null) enterRule(_localctx, ").i(rf.startState.stateNumber)
 			.s(", RULE_").s(rf.name).ln(");");
-		boolean hasLocals = emitLocalsDeferred(w, rf.locals, parser, tokenLabelType);
-		w.ln(hasLocals ? "\ttry {" : "try {");
+		emitLocalsDeferred(w, rf.locals, parser, tokenLabelType);
+		w.ln("try {");
 		if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
 		w.s("\t\t");
 		DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
@@ -225,6 +226,7 @@ final class DirectJavaRuleEmitter {
 		w.nl();
 		emitPostambleAndAfter(w, parser, rf, tokenLabelType);
 		emitRuleTailStandard(w, parser, rf);
+		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, false);
 	}
 
 	private static void emitLeftRecursiveRule(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
@@ -331,6 +333,7 @@ final class DirectJavaRuleEmitter {
 		if (rf.directPrecSwitch != null) {
 			emitDirectPrecSwitchHelper(w, rf.directPrecSwitch);
 		}
+		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, false);
 	}
 
 	private static void emitLeftRecTail(DirectJavaWriter w, Parser parser, LeftRecursiveRuleFunction rf, String ctxPrefix)
@@ -471,9 +474,9 @@ final class DirectJavaRuleEmitter {
 		}
 	}
 
-	private static boolean emitLocalsDeferred(DirectJavaWriter w, Collection<? extends Decl> locals,
-											  Parser parser, String tokenLabelType) throws IOException {
-		if (locals == null || locals.isEmpty()) return false;
+	private static void emitLocalsDeferred(DirectJavaWriter w, Collection<? extends Decl> locals,
+										   Parser parser, String tokenLabelType) throws IOException {
+		if (locals == null || locals.isEmpty()) return;
 		w.push("\t");
 		boolean first = true;
 		for (Decl d : locals) {
@@ -482,7 +485,6 @@ final class DirectJavaRuleEmitter {
 			DirectJavaStructEmitter.emitDecl(w, d, parser, tokenLabelType);
 		}
 		w.pop().nl();
-		return true;
 	}
 
 	private static void emitPostambleAndAfter(DirectJavaWriter w, Parser parser, RuleFunction rf, String tokenLabelType)

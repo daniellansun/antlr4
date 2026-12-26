@@ -65,10 +65,29 @@ final class DirectJavaChoiceEmitter {
 				}
 			}
 			else {
-				w.s("\tswitch (_laAt(").i(c.stateNumber).ln(")) {").push("\t");
+				w.s("\tswitch (");
+				if (c.defaultArmTest != null) w.s("_la = ");
+				w.s("_laAt(").i(c.stateNumber).ln(")) {").push("\t");
 				emitLL1SwitchArms(w, parser, c.altLook, c.alts, "\t\t", tokenLabelType);
 				w.pop().nl().s("\tdefault:");
-				if (parser.compactControlFlow) {
+				if (c.defaultArmTest != null) {
+					w.nl().s("\t\tif (");
+					DirectJavaActionEmitter.emitTestSetInline(w, c.defaultArmTest);
+					w.ln(") {").push("\t\t\t");
+					DirectJavaOpEmitter.emitSrcOp(w, parser, c.defaultArmAlt, tokenLabelType);
+					w.pop().nl().ln("\t\t}");
+					if (parser.compactControlFlow) {
+						w.s("\t\telse { if (_syncChoiceMiss()) continue; ");
+						DirectJavaOpEmitter.emitSrcOp(w, parser, c.error, tokenLabelType);
+						w.ln(" }").ln("\t}").ln("\tbreak;").c('}');
+					}
+					else {
+						w.ln("\t\telse {").ln("\t\t\tif (_syncChoiceMiss()) continue;").push("\t\t\t");
+						DirectJavaOpEmitter.emitSrcOp(w, parser, c.error, tokenLabelType);
+						w.pop().nl().ln("\t\t}").ln("\t}").ln("\tbreak;").c('}');
+					}
+				}
+				else if (parser.compactControlFlow) {
 					w.s(" if (_syncChoiceMiss()) continue; ");
 					DirectJavaOpEmitter.emitSrcOp(w, parser, c.error, tokenLabelType);
 					// Java.stg:830-833: <endif>\n\t} eats newline after <error> in compactControlFlow.
@@ -120,6 +139,7 @@ final class DirectJavaChoiceEmitter {
 		}
 		else {
 			w.s("switch (");
+			if (c.defaultArmTest != null) w.s("_la = ");
 			if (c.deferredRule == null && c.label == null && !hasPreamble && parser.compactSyncLa) {
 				w.s("_syncLa(").i(c.stateNumber).c(')');
 			}
@@ -127,10 +147,23 @@ final class DirectJavaChoiceEmitter {
 			w.ln(") {");
 			emitLL1SwitchArms(w, parser, c.altLook, c.alts, "\t", tokenLabelType);
 			w.nl().ln("default:");
-			emitDeferredRetry(w, parser, c.deferredRule, c.stateNumber, ctxPrefix);
-			w.push("\t");
-			DirectJavaOpEmitter.emitSrcOp(w, parser, c.error, tokenLabelType);
-			w.pop().nl().c('}');
+			if (c.defaultArmTest != null) {
+				w.s("\tif (");
+				DirectJavaActionEmitter.emitTestSetInline(w, c.defaultArmTest);
+				w.ln(") {").push("\t\t");
+				DirectJavaOpEmitter.emitSrcOp(w, parser, c.defaultArmAlt, tokenLabelType);
+				w.pop().nl().ln("\t}").ln("\telse {").push("\t");
+				emitDeferredRetry(w, parser, c.deferredRule, c.stateNumber, ctxPrefix);
+				w.push("\t");
+				DirectJavaOpEmitter.emitSrcOp(w, parser, c.error, tokenLabelType);
+				w.pop().pop().nl().ln("\t}").c('}');
+			}
+			else {
+				emitDeferredRetry(w, parser, c.deferredRule, c.stateNumber, ctxPrefix);
+				w.push("\t");
+				DirectJavaOpEmitter.emitSrcOp(w, parser, c.error, tokenLabelType);
+				w.pop().nl().c('}');
+			}
 		}
 	}
 

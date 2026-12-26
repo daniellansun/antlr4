@@ -298,6 +298,14 @@ final class JavaOutputModelOptimizer {
 		if (t.supportsCompactControlFlow()) {
 			JavaCompactLayoutOptimizer.optimizeRuleFunction(controller.delegate, function);
 		}
+		if (allowLl1Opts && t.supportsCompactSwitchLowering() && g.decisionLOOK != null
+				&& JavaCompactLayoutOptimizer.hasCandidateSparseSwitch(function.code, g)) {
+			CompactSwitchOptimizer.optimize(function, controller.delegate, g);
+		}
+		if (t.supportsHugeRuleOutlining() && g != null
+				&& JavaCompactLayoutOptimizer.mightReachHugeLimit(function)) {
+			HugeRuleOutliner.optimize(function, controller.delegate, g);
+		}
 	}
 
 	/**

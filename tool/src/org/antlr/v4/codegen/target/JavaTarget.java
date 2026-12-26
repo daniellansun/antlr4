@@ -539,6 +539,16 @@ public class JavaTarget extends Target {
 	}
 
 	@Override
+	public boolean supportsHugeRuleOutlining() {
+		return true;
+	}
+
+	@Override
+	public boolean supportsCompactSwitchLowering() {
+		return true;
+	}
+
+	@Override
 	public String getListLabel(String label) {
 		return getClass() == JavaTarget.class ? label : super.getListLabel(label);
 	}

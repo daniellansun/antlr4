@@ -145,12 +145,17 @@ public class TestUpstreamWaveBToolParity extends BaseTest {
 	public void u13CompactHexBitmaskTestsGenerateAndExecuteCleanly() throws Exception {
 		StringBuilder tokens = new StringBuilder();
 		StringBuilder alts = new StringBuilder();
+		// Leave a 1-token gap at T33 so the 65-member set spans the 64-bit boundary
+		// without collapsing into a single contiguous range under F14-COMPACT.
 		for (int i = 1; i <= 66; i++) {
-			if (i > 1) {
+			tokens.append("T").append(i).append(" : 'k").append(i).append("' ;\n");
+			if (i == 33) {
+				continue;
+			}
+			if (alts.length() > 0) {
 				alts.append(" | ");
 			}
 			alts.append("T").append(i);
-			tokens.append("T").append(i).append(" : 'k").append(i).append("' ;\n");
 		}
 		String grammar =
 			"grammar HexMask;\n" +
