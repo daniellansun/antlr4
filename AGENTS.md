@@ -44,3 +44,4 @@
 - `.agents/skills/cross-jdk-perf-verification/SKILL.md` — Multi-JDK (`8/17/25`) isolated-JVM performance campaign, `2×2` attribution, C2/JOL/ABI gating, and `doc/perf-reports/` generation workflow.
 - `.agents/skills/refresh-and-audit-living-docs/SKILL.md` — Non-archived living-doc synchronization, 4-domain source/bytecode/artifact forensic review, and automated Markdown integrity verification workflow.
 - `.agents/skills/multi-iteration-perf-optimization/SKILL.md` — Roofline-bounded, JFR-driven multi-iteration optimization loop with disjoint ownership, independent peer review, and single-slice ablation/rollback.
+- `.agents/skills/multi-iteration-jacoco-coverage/SKILL.md` — Multi-iteration project-wide JaCoCo line and branch coverage campaign with ceiling stratification, disjoint domain tests, and strict zero-regression review.
