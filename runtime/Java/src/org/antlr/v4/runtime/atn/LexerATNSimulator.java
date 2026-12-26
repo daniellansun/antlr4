@@ -389,12 +389,23 @@ public class LexerATNSimulator extends ATNSimulator {
 		int t = input.LA(1);
 		@NotNull
 		DFAState s = ds0; // s is current/from DFA state
+		LexerMintermEdgeCache mintermCache = null;
 
 		while ( true ) { // while more work
 			// Follow cached DFA edges while available; compute and cache on miss.
-			DFAState target = getExistingTargetState(s, t);
+			DFAState target = useFastExec ? s.getLexerTarget(t) : getExistingTargetState(s, t);
 			if (target == null) {
-				target = useFastExec ? resolveFastTarget(input, ds0, s, t) : computeTargetState(input, s, t);
+				if (t >= 128 && useFastExec) {
+					if (mintermCache == null) {
+						mintermCache = LexerMintermEdgeCache.getForRunner(this, mode, ds0);
+					}
+					if (mintermCache != null) {
+						target = mintermCache.get(s, t);
+					}
+				}
+				if (target == null) {
+					target = useFastExec ? resolveFastTarget(input, ds0, s, t) : computeTargetState(input, s, t);
+				}
 			}
 
 			if (target == ERROR) {
@@ -442,6 +453,9 @@ public class LexerATNSimulator extends ATNSimulator {
 	@Nullable
 	protected DFAState getExistingTargetState(@NotNull DFAState s, int t) {
 		DFAState target = s.getLexerTarget(t);
+		if (target == null && t >= 128 && useFastExec) {
+			target = LexerModeMinterms.lookupEdge(this, s, t);
+		}
 		if (debug && target != null) {
 			System.out.println("reuse state "+s.stateNumber+
 							   " edge to "+target.stateNumber);
@@ -741,30 +755,13 @@ public class LexerATNSimulator extends ATNSimulator {
 		}
 	}
 
-	/**
-	 * @return {@code true} when {@code config} was already closed under an
-	 * equally or more permissive accept flag
-	 */
 	private boolean reuseClosure(@NotNull ATNConfig config, boolean currentAltReachedAcceptState) {
 		LexerClosureBusyMap busy = closureBusy;
 		if (busy == null) {
 			busy = new LexerClosureBusyMap();
 			closureBusy = busy;
 		}
-		int idx = busy.indexOf(config);
-		if (idx < 0) {
-			busy.indexInsert(idx, config, (byte) (currentAltReachedAcceptState ? 2 : 1));
-			return false;
-		}
-		byte prev = busy.indexGet(idx);
-		if (prev == 1) {
-			return true;
-		}
-		if (!currentAltReachedAcceptState) {
-			busy.indexReplace(idx, (byte) 1);
-			return false;
-		}
-		return true;
+		return busy.reuseOrMark(config, currentAltReachedAcceptState);
 	}
 
 	// side-effect: can alter configs.hasSemanticContext
@@ -956,7 +953,9 @@ public class LexerATNSimulator extends ATNSimulator {
 			if ((t & ~0x7F) == 0) {
 				if (p.setLexerAsciiTarget(t, q) && mode >= 0 && mode < atn.modeToDFA.length) atn.modeToDFA[mode].onLexerAsciiEdgeAdded();
 			}
-			else p.setTarget(t, q);
+			else if (!useFastExec || !LexerModeMinterms.recordEdge(this, p, t, q)) {
+				p.setTarget(t, q);
+			}
 		}
 	}
 

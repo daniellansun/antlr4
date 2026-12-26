@@ -238,7 +238,7 @@ public class TestF02CodePointLexerRunnerKeywords {
 		assertEquals(T_ID, kw.getIdentifierType());
 		assertEquals(T_IF, kw.classify("if", 0, 2));
 
-		String src = "if foo true false while if\u00e9 if";
+		String src = "if foo true false while if\u00e9\u00e9\u00e9 if";
 		List<Integer> expected = Arrays.asList(T_IF, T_ID, T_BOOL, T_BOOL, T_WHILE, T_ID, T_IF);
 
 		// 1. CodePointStringCharStream (CharStreams.fromString) -> previously threw ClassCastException!

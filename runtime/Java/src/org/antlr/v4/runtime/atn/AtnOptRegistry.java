@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -52,7 +53,11 @@ final class AtnOptRegistry {
 	/** Published keyword-table slot value for modes proven ineligible. */
 	static final Object NO_KEYWORD_TABLE = new Object();
 
+	/** Published minterm-table slot value for modes proven ineligible. */
+	static final Object NO_MINTERMS = new Object();
+
 	private static final Object[] EMPTY_SLOTS = new Object[0];
+	private static final LexerMintermEdgeCache[] EMPTY_MINTERM_EDGES = new LexerMintermEdgeCache[0];
 
 	@NotNull
 	final ATN atn;
@@ -73,6 +78,22 @@ final class AtnOptRegistry {
 	 */
 	@NotNull
 	volatile Object[] modeKeywordTables = EMPTY_SLOTS;
+
+	/**
+	 * Copy-on-write per-mode Unicode SFA minterm slots ({@code F01a}):
+	 * {@code null} (not computed), {@link #NO_MINTERMS} (ineligible), or the
+	 * published {@link LexerModeMinterms}. Survives {@link ATN#clearDFA()}.
+	 */
+	@NotNull
+	volatile Object[] modeMinterms = EMPTY_SLOTS;
+
+	/**
+	 * Copy-on-write per-mode non-ASCII minterm edge caches ({@code F01a}),
+	 * bound to each mode DFA's {@code (dfa, dfaS0, clearEpoch)} and cleared on
+	 * {@link #onClearDFA()} and registry invalidation.
+	 */
+	@NotNull
+	volatile LexerMintermEdgeCache[] modeMintermEdges = EMPTY_MINTERM_EDGES;
 
 	/** Set under {@code synchronized (this)} once {@link #resetKeywordModeDfas()} has detached this registry. */
 	private boolean dropped;
@@ -169,6 +190,105 @@ final class AtnOptRegistry {
 	}
 
 	/**
+	 * Returns the published Unicode minterm-table slot for {@code mode}.
+	 *
+	 * @param mode the lexer mode
+	 * @return {@code null} if not yet computed, {@link #NO_MINTERMS} if
+	 *         ineligible, or the published {@link LexerModeMinterms}
+	 */
+	@Nullable
+	Object getModeMintermsSlot(int mode) {
+		Object[] tables = modeMinterms;
+		return mode >= 0 && mode < tables.length ? tables[mode] : null;
+	}
+
+	/**
+	 * Publishes the static Unicode minterm partition for {@code mode} unless
+	 * another thread won the race or this registry was invalidated.
+	 *
+	 * @param mode the lexer mode ({@code >= 0})
+	 * @param table the built minterms, or {@code null} if ineligible
+	 * @return canonical slot value ({@link #NO_MINTERMS} or {@link LexerModeMinterms})
+	 * @throws IllegalArgumentException if {@code mode < 0}
+	 */
+	@NotNull
+	synchronized Object publishModeMinterms(int mode, @Nullable LexerModeMinterms table) {
+		if (mode < 0) {
+			throw new IllegalArgumentException("mode must be non-negative");
+		}
+		if (dropped || !isCurrent()) {
+			return NO_MINTERMS;
+		}
+		Object[] cur = modeMinterms;
+		if (mode < cur.length && cur[mode] != null) {
+			return cur[mode];
+		}
+		Object value = table != null ? table : NO_MINTERMS;
+		Object[] next = Arrays.copyOf(cur, Math.max(cur.length, Math.max(mode + 1, atn.modeToDFA.length)));
+		next[mode] = value;
+		modeMinterms = next;
+		return value;
+	}
+
+	/**
+	 * Returns the active non-ASCII minterm edge cache for {@code mode} when
+	 * bound to the exact {@code (dfa, anchor, clearEpoch)} tuple, or
+	 * {@code null} on miss or staleness. Lock-free on reads.
+	 */
+	@Nullable
+	LexerMintermEdgeCache getMintermEdgeCache(int mode, @NotNull DFA dfa, @Nullable DFAState anchor, int clearEpoch) {
+		LexerMintermEdgeCache[] caches = modeMintermEdges;
+		if (mode >= 0 && mode < caches.length) {
+			LexerMintermEdgeCache c = caches[mode];
+			if (c != null && c.dfa == dfa && c.dfaS0 == anchor && c.clearEpoch == clearEpoch) {
+				return c;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Publishes a per-mode non-ASCII minterm edge cache bound to
+	 * {@code (dfa, anchor, clearEpoch)}, rechecking registry validity and DFA
+	 * epoch under this registry's monitor.
+	 */
+	@Nullable
+	synchronized LexerMintermEdgeCache publishMintermEdgeCache(int mode,
+															   @NotNull DFA dfa,
+															   @Nullable DFAState anchor,
+															   int clearEpoch,
+															   @NotNull LexerModeMinterms minterms)
+	{
+		if (mode < 0 || dropped || !isCurrent() || dfa.getClearEpoch() != clearEpoch || dfa.s0.get() != anchor) {
+			return null;
+		}
+		LexerMintermEdgeCache[] cur = modeMintermEdges;
+		if (mode < cur.length) {
+			LexerMintermEdgeCache existing = cur[mode];
+			if (existing != null && existing.dfa == dfa && existing.dfaS0 == anchor && existing.clearEpoch == clearEpoch) {
+				return existing;
+			}
+		}
+		LexerMintermEdgeCache created = new LexerMintermEdgeCache(minterms, dfa, anchor, clearEpoch);
+		LexerMintermEdgeCache[] next = Arrays.copyOf(cur, Math.max(cur.length, Math.max(mode + 1, atn.modeToDFA.length)));
+		next[mode] = created;
+		modeMintermEdges = next;
+		return created;
+	}
+
+	/**
+	 * Clears DFA-derived side caches (such as {@link #modeMintermEdges}) when
+	 * {@link ATN#clearDFA()} runs while preserving ATN-static caches
+	 * ({@link #fixedLiterals}, {@link #modeKeywordTables}, and
+	 * {@link #modeMinterms}).
+	 */
+	synchronized void onClearDFA() {
+		if (modeMintermEdges.length != 0) {
+			modeMintermEdges = EMPTY_MINTERM_EDGES;
+		}
+	}
+
+	/**
 	 * Marks this registry dropped and clears every mode DFA whose keyword table
 	 * was published as a real table, because such DFAs were built with the
 	 * factored keyword rules suppressed. Synchronized with
@@ -179,6 +299,7 @@ final class AtnOptRegistry {
 	 */
 	synchronized void resetKeywordModeDfas() {
 		dropped = true;
+		modeMintermEdges = EMPTY_MINTERM_EDGES;
 		Object[] tables = modeKeywordTables;
 		DFA[] dfas = atn.modeToDFA;
 		for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {

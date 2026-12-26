@@ -10,6 +10,7 @@ import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.LexerKeywordTable;
+import org.antlr.v4.runtime.atn.LexerMintermEdgeCache;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -199,6 +200,20 @@ final class CodePointLexerRunner {
 										int curLine,
 										int lineStartPos)
 	{
+		if (t >= 128) {
+			LexerMintermEdgeCache cache = LexerMintermEdgeCache.getForRunner(interp, mode, ds0);
+			if (cache != null) {
+				DFAState target = cache.get(s, t);
+				if (target != null) {
+					int newPos = target != ATNSimulator.ERROR
+						? scanBufferedNonAsciiSelfLoop(cache, input, pos + 1, input.size, target) - 1
+						: pos;
+					input.position = newPos;
+					interp.syncFastState(mode, startIndex, curLine, newPos - lineStartPos);
+					return target;
+				}
+			}
+		}
 		input.position = pos;
 		interp.syncFastState(mode, startIndex, curLine, pos - lineStartPos);
 		return interp.resolveFastTarget(input, ds0, s, t);
@@ -757,6 +772,31 @@ final class CodePointLexerRunner {
 		recog._interp.syncFastState(recog._mode, startIndex, acceptLine, acceptCharPos);
 		acceptState.getLexerActionExecutor().execute(recog, input, startIndex);
 		return acceptState.getPrediction();
+	}
+
+	private static int scanBufferedNonAsciiSelfLoop(@NotNull LexerMintermEdgeCache cache,
+													@NotNull CodePointCharStream input,
+													int pos,
+													int limit,
+													@NotNull DFAState s)
+	{
+		if (input instanceof CodePointCharStream.CodePointStringCharStream) {
+			return cache.scanBmpSelfLoop(
+				((CodePointCharStream.CodePointStringCharStream) input).str, pos, limit, s);
+		}
+		if (input instanceof CodePointCharStream.CodePoint8BitCharStream) {
+			return cache.scanBytesSelfLoop(
+				((CodePointCharStream.CodePoint8BitCharStream) input).byteArray, pos, limit, s);
+		}
+		if (input instanceof CodePointCharStream.CodePoint16BitCharStream) {
+			return cache.scanCharsSelfLoop(
+				((CodePointCharStream.CodePoint16BitCharStream) input).charArray, pos, limit, s);
+		}
+		if (input instanceof CodePointCharStream.CodePoint32BitCharStream) {
+			return cache.scanIntsSelfLoop(
+				((CodePointCharStream.CodePoint32BitCharStream) input).intArray, pos, limit, s);
+		}
+		return pos;
 	}
 
 	private static int classifyBuffered(@NotNull LexerKeywordTable kwTable,

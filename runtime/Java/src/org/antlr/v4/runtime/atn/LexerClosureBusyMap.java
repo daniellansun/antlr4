@@ -76,6 +76,29 @@ final class LexerClosureBusyMap extends OpenTableBase {
 		values[index] = value;
 	}
 
+	/**
+	 * Records {@code config} under {@code currentAltReachedAcceptState} if
+	 * unseen or previously seen under a weaker accept flag.
+	 *
+	 * @return {@code true} when {@code config} was already closed under an
+	 *         equally or more permissive accept flag
+	 */
+	boolean reuseOrMark(@NotNull ATNConfig config, boolean currentAltReachedAcceptState) {
+		int idx = indexOf(config);
+		if (idx < 0) {
+			indexInsert(idx, config, (byte) (currentAltReachedAcceptState ? 2 : 1));
+			return false;
+		}
+		if (values[idx] == 1) {
+			return true;
+		}
+		if (!currentAltReachedAcceptState) {
+			values[idx] = 1;
+			return false;
+		}
+		return true;
+	}
+
 	void indexInsert(int index, @NotNull ATNConfig key, byte value) {
 		Objects.requireNonNull(key);
 		final int slot = ~index;

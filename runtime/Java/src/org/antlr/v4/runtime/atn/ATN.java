@@ -566,6 +566,10 @@ public class ATN {
 				modeToPredEdges = null;
 			}
 		}
+		AtnOptRegistry reg = optRegistry;
+		if (reg != null) {
+			reg.onClearDFA();
+		}
 		ATNCacheSupport.ensureLl1Dense(this, decisionCount, true);
 		if (grammarType == ATNType.PARSER) {
 			ATNStaticSummary summary = (!states.isEmpty() && ruleToStartState != null) ? getStaticSummary() : null;
