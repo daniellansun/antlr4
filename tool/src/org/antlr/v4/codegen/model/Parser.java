@@ -38,6 +38,23 @@ public class Parser extends Recognizer {
 	 */
 	public final String ruleIndexPrefix;
 
+	/**
+	 * {@code true} when opt-in {@code FlatCst} entry generation is active and
+	 * this grammar passed static eligibility analysis.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean flatCstEnabled;
+
+	/**
+	 * Pre-rendered opt-in {@code FlatCst} entry and private recursive rule
+	 * method declarations, or {@code null} when {@link #flatCstEnabled} is
+	 * {@code false}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public List<String> flatCstMethods;
+
 	@ModelElement public List<RuleFunction> funcs = new ArrayList<RuleFunction>();
 
 	public Parser(OutputModelFactory factory, ParserFile file) {

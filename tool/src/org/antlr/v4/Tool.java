@@ -135,6 +135,14 @@ public class Tool {
 	 * @since 4.13.2.25
 	 */
 	public boolean perf_lint = false;
+	/**
+	 * When {@code true} and supported by the active target, emit an opt-in
+	 * data-oriented flat-array SoA CST parse entry for statically verified pure
+	 * grammars.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_flat_cst = false;
 
     public static Option[] optionDefs = {
 		new Option("outputDirectory",             "-o", OptionArgType.STRING, "specify output directory where all output is generated"),
@@ -148,6 +156,7 @@ public class Tool {
 		new Option("gen_visitor",                 "-visitor", "generate parse tree visitor"),
 		new Option("gen_visitor",                 "-no-visitor", "don't generate parse tree visitor (default)"),
 		new Option("gen_split_parser",            "-split-parser", "split generated parser into parser, contexts, and DFA files"),
+		new Option("gen_flat_cst",                "-flat-cst", "generate opt-in flat-array CST parse entry for eligible pure grammars"),
 		new Option("perf_lint",                   "-perf-lint", "emit performance optimization advisories for the grammar"),
 		new Option("genPackage",                  "-package", OptionArgType.STRING, "specify a package/namespace for the generated code"),
 		new Option("gen_dependencies",            "-depend", "generate file dependencies"),

@@ -29,6 +29,10 @@ import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.*;
 import org.antlr.v4.runtime.misc.*;
 import org.antlr.v4.runtime.tree.*;
+<if(file.parser.flatCstEnabled)>
+import org.antlr.v4.runtime.tree.flat.FlatCst;
+import org.antlr.v4.runtime.tree.flat.FlatCstBuilder;
+<endif>
 import java.util.List;
 import java.util.ArrayList;
 
@@ -301,6 +305,10 @@ Parser_(parser, funcs, atn, sempredFuncs, flatSempreds, flatSempredHelpers, ctor
 	<parser:(ctor)()>
 	<funcs; separator="\n">
 
+<if(parser.flatCstMethods)>
+	<parser.flatCstMethods; separator="\n">
+
+<endif>
 <if(flatSempreds)>
 	@Override
 	public boolean sempred(RuleContext _localctx, int _ruleIndex, int predIndex) {

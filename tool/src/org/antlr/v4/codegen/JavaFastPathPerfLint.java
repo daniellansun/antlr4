@@ -28,7 +28,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Internal Tool support class implementing Category 2 ({@code PL201}&ndash;{@code PL203})
+ * Internal Tool support class implementing Category 2 ({@code PL201}&ndash;{@code PL204})
  * of {@link org.antlr.v4.semantics.GrammarPerfLinter}: read-only Java code
  * generation fast-path degradation diagnostics.
  *
@@ -48,7 +48,10 @@ import java.util.List;
  *   <li>{@code PL203}: parser rules whose estimated Java 8 bytecode size
  *       ({@link RuleBytecodeEstimator}) approaches ({@code >= 6,000 B}) or
  *       exceeds ({@code >= 8,000 B}) HotSpot's
- *       {@code DontCompileHugeMethods} threshold.</li>
+ *       {@code DontCompileHugeMethods} threshold;</li>
+ *   <li>{@code PL204}: exact grammar-level or rule-level disqualification
+ *       reasons preventing opt-in {@code -flat-cst} ({@code FlatCst})
+ *       generation ({@link FlatCstEligibilityAnalyzer}).</li>
  * </ul>
  *
  * @since 4.13.2.25
@@ -65,7 +68,7 @@ public final class JavaFastPathPerfLint {
 	 * @since 4.13.2.25
 	 */
 	public static final class Finding {
-		/** Stable advisory code ({@code PL201}, {@code PL202}, or {@code PL203}). */
+		/** Stable advisory code ({@code PL201}&ndash;{@code PL204}). */
 		public final String code;
 		/** Grammar AST node locating the finding, or {@code null}. */
 		public final GrammarAST location;
@@ -112,6 +115,15 @@ public final class JavaFastPathPerfLint {
 				checkDeferredAltBlock(g, r, ruleLoc, rawCtxPredSource, findings);
 			}
 			checkRuleBytecodeSize(g, r, ruleLoc, findings);
+		}
+		FlatCstEligibilityAnalyzer.Result flat = FlatCstEligibilityAnalyzer.analyze(g);
+		if (!flat.eligible) {
+			for (int i = 0, n = flat.reasons.size(); i < n; i++) {
+				FlatCstEligibilityAnalyzer.Reason reason = flat.reasons.get(i);
+				String subject = reason.ruleName != null ? ("rule " + reason.ruleName) : ("grammar " + g.name);
+				findings.add(new Finding("PL204", reason.location,
+					subject + " is disqualified from opt-in FlatCst (-flat-cst): " + reason.detail));
+			}
 		}
 		return Collections.unmodifiableList(findings);
 	}

@@ -31,10 +31,11 @@ import java.util.List;
  *       {@code @leftfactor} candidates, or unbounded ALL(*)), right-recursive
  *       list rules, ambiguous nested closures, zero-token rule-call cycles,
  *       and un-allow-listed semantic predicates in multi-alt decisions;</li>
- *   <li>{@code PL201}&ndash;{@code PL203}: Java code generation fast-path
+ *   <li>{@code PL201}&ndash;{@code PL204}: Java code generation fast-path
  *       disqualification reasons ({@code JavaPrecedenceSwitchOptimizer},
- *       {@code deferredAltBlock}) and rules approaching HotSpot's
- *       {@code DontCompileHugeMethods} ({@code 8,000 B}) cliff;</li>
+ *       {@code deferredAltBlock}), rules approaching HotSpot's
+ *       {@code DontCompileHugeMethods} ({@code 8,000 B}) cliff, and opt-in
+ *       {@code -flat-cst} ({@code FlatCst}) disqualification reasons;</li>
  *   <li>{@code PL301}&ndash;{@code PL304}: lexer modes/rules disqualified from
  *       {@code FlatLexerTable} or {@code fastSkipLo}/{@code fastHiddenLo},
  *       redundant nested lexer quantifiers, unused fragment rules, and sound

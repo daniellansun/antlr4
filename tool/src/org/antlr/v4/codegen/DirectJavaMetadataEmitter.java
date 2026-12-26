@@ -46,8 +46,12 @@ final class DirectJavaMetadataEmitter {
 			emitNamedAction(w, file.namedActions, "header", "");
 			w.ln("import org.antlr.v4.runtime.atn.*;").ln("import org.antlr.v4.runtime.dfa.DFA;")
 				.ln("import org.antlr.v4.runtime.*;").ln("import org.antlr.v4.runtime.misc.*;")
-				.ln("import org.antlr.v4.runtime.tree.*;").ln("import java.util.List;")
-				.ln("import java.util.ArrayList;").nl();
+				.ln("import org.antlr.v4.runtime.tree.*;");
+			if (file.parser != null && file.parser.flatCstEnabled) {
+				w.ln("import org.antlr.v4.runtime.tree.flat.FlatCst;")
+					.ln("import org.antlr.v4.runtime.tree.flat.FlatCstBuilder;");
+			}
+			w.ln("import java.util.List;").ln("import java.util.ArrayList;").nl();
 			emitParserClass(w, file, lean);
 		}
 	}
@@ -144,6 +148,14 @@ final class DirectJavaMetadataEmitter {
 			DirectJavaRuleEmitter.emitRuleFunction(w, p, file.contextSuperClass, rf, tokenLabelType, !lean);
 		}
 		w.pop().nl();
+		if (p.flatCstMethods != null && !p.flatCstMethods.isEmpty()) {
+			w.nl().push("\t");
+			for (int i = 0, n = p.flatCstMethods.size(); i < n; i++) {
+				if (i > 0) w.nl();
+				w.w(p.flatCstMethods.get(i));
+			}
+			w.pop().nl();
+		}
 
 		boolean hasSempreds = (p.flatSempreds != null && !p.flatSempreds.isEmpty())
 			|| (p.sempredFuncs != null && !p.sempredFuncs.isEmpty());

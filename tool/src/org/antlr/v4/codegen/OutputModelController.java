@@ -111,6 +111,9 @@ public class OutputModelController {
 			buildRuleFunction(file.parser, r);
 		}
 		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.parser, false);
+		if (delegate.getTarget().supportsFlatCst()) {
+			FlatCstCodeGenSupport.populateFlatCst(delegate, g, file.parser);
+		}
 
 		return file;
 	}
@@ -261,6 +264,14 @@ public class OutputModelController {
 		}
 		else { // just a single alt I guess; no block
 			opAltsCode.add((CodeBlockForAlt)opStuff);
+		}
+
+		// Tag primary alts with their original grammar alt numbers before downstream optimizers reorder arms.
+		for (int i = 0; i < primaryAltsCode.size(); i++) {
+			primaryAltsCode.get(i).flatRecPrimaryAltNum = r.recPrimaryAlts.get(i).altNum;
+		}
+		for (int i = 0; i < opAltsCode.size(); i++) {
+			opAltsCode.get(i).flatRecOpAltNum = r.recOpAlts.getElement(i).altNum;
 		}
 
 		// Insert code in front of each primary alt to create specialized ctx if there was a label

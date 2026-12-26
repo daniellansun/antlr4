@@ -549,6 +549,11 @@ public class JavaTarget extends Target {
 	}
 
 	@Override
+	public boolean supportsFlatCst() {
+		return gen != null && gen.g != null && gen.g.tool != null && gen.g.tool.gen_flat_cst;
+	}
+
+	@Override
 	public String getListLabel(String label) {
 		return getClass() == JavaTarget.class ? label : super.getListLabel(label);
 	}

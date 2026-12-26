@@ -27,6 +27,22 @@ public class CodeBlockForAlt extends CodeBlock {
 	 */
 	public boolean inlineBreak;
 
+	/**
+	 * Original grammar alternative number when this block is a primary
+	 * alternative of a left-recursive rule, or {@code 0} otherwise.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public int flatRecPrimaryAltNum;
+
+	/**
+	 * Original grammar alternative number when this block is a recursive
+	 * operator alternative of a left-recursive rule, or {@code 0} otherwise.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public int flatRecOpAltNum;
+
 	public CodeBlockForAlt(OutputModelFactory factory) {
 		super(factory);
 	}

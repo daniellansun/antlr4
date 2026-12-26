@@ -76,7 +76,12 @@ public class TestGrammarPerfLinter extends BaseTest {
 						|| line.contains("ZeroTokenCycleLint")
 						|| line.contains("LexerFastPathLint")
 						|| line.contains("LexerRuleShadowingAnalyzer")
-						|| line.contains("LexerShadowingNfa"));
+						|| line.contains("LexerShadowingNfa")
+						|| line.contains("FlatCstEligibilityAnalyzer")
+						|| line.contains("FlatCstCodeGenSupport")
+						|| line.contains("FlatCstRuleEmitter")
+						|| line.contains("FlatCstOpEmitter")
+						|| line.contains("FlatCstChoiceEmitter"));
 			}
 		}
 

@@ -1,0 +1,305 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+
+package org.antlr.v4.codegen;
+
+import org.antlr.v4.codegen.FlatCstRuleEmitter.EmitContext;
+import org.antlr.v4.codegen.model.AltBlock;
+import org.antlr.v4.codegen.model.CodeBlockForAlt;
+import org.antlr.v4.codegen.model.LL1AltBlock;
+import org.antlr.v4.codegen.model.LL1OptionalBlock;
+import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
+import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
+import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
+import org.antlr.v4.codegen.model.MatchToken;
+import org.antlr.v4.codegen.model.OptionalBlock;
+import org.antlr.v4.codegen.model.PlusBlock;
+import org.antlr.v4.codegen.model.SrcOp;
+import org.antlr.v4.codegen.model.StarBlock;
+import org.antlr.v4.codegen.model.TestSetInline;
+import org.antlr.v4.tool.ast.GrammarAST;
+import org.antlr.v4.tool.ast.QuantifierAST;
+
+import java.io.IOException;
+import java.util.List;
+
+/**
+ * Renders LL(1) and LL(*) choice and loop blocks for opt-in {@code FlatCst}
+ * parsers targeting {@code org.antlr.v4.runtime.tree.flat.FlatCstBuilder}.
+ */
+final class FlatCstChoiceEmitter {
+	private FlatCstChoiceEmitter() {
+	}
+
+	static void emitLL1AltBlock(DirectJavaWriter w, EmitContext ctx, LL1AltBlock c) throws IOException {
+		boolean deferred = c.deferredSync;
+		String fetchCall = deferred ? ("_fc.laAt(" + c.stateNumber + ")") : ("_fc.syncLa(" + c.stateNumber + ")");
+		String missStmt = deferred
+			? ("if (_fc.syncChoiceMiss()) continue; _fc.throwNoViableAlt(" + c.stateNumber + ");")
+			: ("_fc.throwNoViableAlt(" + c.stateNumber + ");");
+
+		if (deferred) {
+			w.ln("for (;;) {").push("\t");
+		}
+		if (c.altTests != null && !c.altTests.isEmpty()) {
+			w.s("_la = ").s(fetchCall).ln(";");
+			emitTestIfChain(w, ctx, c.altTests, c.alts, missStmt);
+		}
+		else {
+			w.s("switch (");
+			if (c.defaultArmTest != null) {
+				w.s("_la = ");
+			}
+			w.s(fetchCall).ln(") {");
+			emitLL1SwitchArms(w, ctx, c.altLook, c.alts);
+			w.nl().s("default:");
+			if (c.defaultArmTest != null) {
+				w.nl().s("\tif (");
+				DirectJavaActionEmitter.emitTestSetInline(w, c.defaultArmTest);
+				w.ln(") {").push("\t\t");
+				if (FlatCstOpEmitter.emitArmBody(w, ctx, c.defaultArmAlt)) {
+					w.nl();
+				}
+				w.pop().s("\t} else { ").s(missStmt).ln(" }").c('}');
+			}
+			else {
+				w.c(' ').s(missStmt).nl().c('}');
+			}
+		}
+		if (deferred) {
+			w.nl().ln("break;").pop().c('}');
+		}
+	}
+
+	static void emitLL1OptionalBlock(DirectJavaWriter w, EmitContext ctx, LL1OptionalBlock c) throws IOException {
+		if (c.altTests != null && !c.altTests.isEmpty()) {
+			w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");");
+			emitTestIfChain(w, ctx, c.altTests, c.alts, null);
+		}
+		else {
+			w.s("switch (_fc.syncLa(").i(c.stateNumber).ln(")) {");
+			emitLL1SwitchArms(w, ctx, c.altLook, c.alts);
+			w.nl().c('}');
+		}
+	}
+
+	static void emitLL1OptionalBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
+											  LL1OptionalBlockSingleAlt c) throws IOException {
+		MatchToken single = c.getSingleTokenMatch();
+		if (single != null) {
+			w.s("if (_fc.syncLa(").i(c.stateNumber).s(") == ").s(single.name)
+				.s(") _fc.consume(").i(single.stateNumber).s(");");
+			return;
+		}
+		w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");").s("if (");
+		FlatCstOpEmitter.emitConditionExpr(w, ctx, c.expr);
+		w.ln(") {").push("\t");
+		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
+			w.nl();
+		}
+		w.pop().c('}');
+	}
+
+	static void emitLL1StarBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
+										  LL1StarBlockSingleAlt c) throws IOException {
+		MatchToken single = c.getSingleTokenMatch();
+		if (single != null) {
+			w.s("for (_la = _fc.syncLa(").i(c.stateNumber).s("); _la == ").s(single.name)
+				.s("; _la = _fc.syncLa(").i(c.loopBackStateNumber).s(")) _fc.consume(")
+				.i(single.stateNumber).s(");");
+			return;
+		}
+		w.s("for (_la = _fc.syncLa(").i(c.stateNumber).s("); ");
+		FlatCstOpEmitter.emitConditionExpr(w, ctx, (SrcOp) c.loopExpr);
+		w.s("; _la = _fc.syncLa(").i(c.loopBackStateNumber).ln(")) {").push("\t");
+		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
+			w.nl();
+		}
+		w.pop().c('}');
+	}
+
+	static void emitLL1PlusBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
+										  LL1PlusBlockSingleAlt c) throws IOException {
+		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");").ln("do {").push("\t");
+		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
+			w.nl();
+		}
+		w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");").pop().s("} while (");
+		FlatCstOpEmitter.emitConditionExpr(w, ctx, (SrcOp) c.loopExpr);
+		w.s(");");
+	}
+
+	static void emitAltBlock(DirectJavaWriter w, EmitContext ctx, AltBlock c) throws IOException {
+		if (c.compactTwoAlt) {
+			w.s("if ((_alt = ");
+			emitPredictExpr(w, c);
+			w.ln(") == 1) {").push("\t");
+			if (FlatCstOpEmitter.emitArmBody(w, ctx, c.alts.get(0))) {
+				w.nl();
+			}
+			w.pop().ln("} else if (_alt == 2) {").push("\t");
+			if (FlatCstOpEmitter.emitArmBody(w, ctx, c.alts.get(c.alts.size() - 1))) {
+				w.nl();
+			}
+			w.pop().c('}');
+		}
+		else {
+			w.s("switch (");
+			emitPredictExpr(w, c);
+			w.ln(") {");
+			emitNumberedSwitchArms(w, ctx, c.alts, true);
+			w.nl().c('}');
+		}
+	}
+
+	static void emitOptionalBlock(DirectJavaWriter w, EmitContext ctx, OptionalBlock c) throws IOException {
+		MatchToken single = c.getSingleTokenMatch();
+		boolean greedy = isGreedy(c.ast);
+		if (single != null) {
+			w.s("if (_fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision)
+				.s(") == ").s(greedy ? "1" : "2").s(") _fc.match(")
+				.i(single.stateNumber).s(", ").s(single.name).s(");");
+		}
+		else if (c.alts.size() <= 1) {
+			w.s("if (");
+			emitPredictExpr(w, c);
+			w.s(" == ").s(greedy ? "1" : "2").ln(") {").push("\t");
+			if (FlatCstOpEmitter.emitArmBody(w, ctx, c.alts.get(0))) {
+				w.nl();
+			}
+			w.pop().c('}');
+		}
+		else {
+			w.s("switch (");
+			emitPredictExpr(w, c);
+			w.ln(") {");
+			emitNumberedSwitchArms(w, ctx, c.alts, greedy);
+			w.nl().c('}');
+		}
+	}
+
+	static void emitStarBlock(DirectJavaWriter w, EmitContext ctx, StarBlock c) throws IOException {
+		MatchToken single = c.getSingleTokenMatch();
+		if (single != null) {
+			w.s("for (_alt = _fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision)
+				.s("); _alt == ").i(c.continueAlt)
+				.s("; _alt = _fc.syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision)
+				.s(")) _fc.match(").i(single.stateNumber).s(", ").s(single.name).s(");");
+			return;
+		}
+		if (c.directPrecSwitch != null) {
+			w.s("for (int _pstate = ").i(c.stateNumber).s("; (_alt = _precSwitchFlat").i(c.decision)
+				.s("(_fc, _p, _pstate)) != 0; _pstate = ").i(c.loopBackStateNumber).ln(") {")
+				.s("\tswitch (_alt > 0 ? _alt : _fc.syncPredict(").i(c.directPrecSwitch.innerStateNumber)
+				.s(", ").i(c.directPrecSwitch.innerDecision).ln(")) {").push("\t");
+			emitNumberedSwitchArms(w, ctx, c.alts, true);
+			w.pop().nl().ln("\t}").c('}');
+			return;
+		}
+		w.s("_alt = _fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(");")
+			.s("while (_alt == ").i(c.continueAlt).ln(") {").push("\t");
+		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
+			w.nl();
+		}
+		w.s("_alt = _fc.syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");")
+			.pop().c('}');
+	}
+
+	static void emitPlusBlock(DirectJavaWriter w, EmitContext ctx, PlusBlock c) throws IOException {
+		boolean greedy = isGreedy(c.ast);
+		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");");
+		if (c.alts.size() > 1) {
+			w.s("_alt = ").i(c.continueAlt).ln(";");
+		}
+		w.ln("do {");
+		if (c.alts.size() > 1) {
+			w.ln("\tswitch (_alt) {").push("\t");
+			emitNumberedSwitchArms(w, ctx, c.alts, greedy);
+			w.pop().nl()
+				.s("\tdefault: _fc.throwNoViableAlt(").i(c.blockStartStateNumber).ln(");")
+				.ln("\t}");
+		}
+		else {
+			w.push("\t");
+			if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
+				w.nl();
+			}
+			w.pop();
+		}
+		w.s("\t_alt = _fc.syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");")
+			.s("} while (_alt == ").i(c.continueAlt).s(");");
+	}
+
+	private static void emitTestIfChain(DirectJavaWriter w,
+										EmitContext ctx,
+										List<TestSetInline> tests,
+										List<CodeBlockForAlt> alts,
+										String missStmt) throws IOException {
+		for (int i = 0, n = tests.size(); i < n; i++) {
+			w.s(i == 0 ? "if (" : " else if (");
+			DirectJavaActionEmitter.emitTestSetInline(w, tests.get(i));
+			w.ln(") {").push("\t");
+			if (FlatCstOpEmitter.emitArmBody(w, ctx, alts.get(i))) {
+				w.nl();
+			}
+			w.pop().c('}');
+		}
+		if (missStmt != null) {
+			w.s(" else { ").s(missStmt).s(" }");
+		}
+	}
+
+	private static void emitPredictExpr(DirectJavaWriter w, AltBlock c) throws IOException {
+		if (c.directLl2 != null) {
+			w.s(c.directLl2.helperName).s("_flat(_fc)");
+		}
+		else {
+			w.s("_fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision).c(')');
+		}
+	}
+
+	private static void emitLL1SwitchArms(DirectJavaWriter w, EmitContext ctx, List<String[]> altLook,
+										  List<CodeBlockForAlt> alts) throws IOException {
+		for (int i = 0, n = alts.size(); i < n; i++) {
+			if (i > 0) {
+				w.nl();
+			}
+			emitCases(w, altLook.get(i));
+			w.nl().push("\t");
+			if (FlatCstOpEmitter.emitArmBody(w, ctx, alts.get(i))) {
+				w.nl();
+			}
+			w.pop().s("\tbreak;");
+		}
+	}
+
+	private static void emitNumberedSwitchArms(DirectJavaWriter w, EmitContext ctx,
+											   List<CodeBlockForAlt> alts, boolean greedy) throws IOException {
+		for (int i = 0, n = alts.size(); i < n; i++) {
+			if (i > 0) {
+				w.nl();
+			}
+			w.s("case ").i(greedy ? (i + 1) : (i + 2)).ln(":").push("\t");
+			if (FlatCstOpEmitter.emitArmBody(w, ctx, alts.get(i))) {
+				w.nl();
+			}
+			w.pop().s("\tbreak;");
+		}
+	}
+
+	private static void emitCases(DirectJavaWriter w, String[] ttypes) throws IOException {
+		for (int i = 0; i < ttypes.length; i++) {
+			if (i > 0) {
+				w.c((i & 7) == 0 ? '\n' : ' ');
+			}
+			w.s("case ").s(ttypes[i]).c(':');
+		}
+	}
+
+	private static boolean isGreedy(GrammarAST ast) {
+		return !(ast instanceof QuantifierAST) || ((QuantifierAST) ast).isGreedy();
+	}
+}
