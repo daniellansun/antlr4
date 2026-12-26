@@ -501,7 +501,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 			ColdDfaSupport.tryEnterParserStartSingleFlight(cpSim, dummySf, exclAtn.decisionToDFA[1], true, 0,
 				exclAtn.decisionToDFA[1].getClearEpoch(), exclAtn.decisionToDFA[1].s0.get()));
 
-		// 3. Lexer static predicate/position-action freedom check
+		// 3. Lexer static predicate/position-action freedom & optimize_tail_calls guard
 		ATN lexAtn = buildThreeModeLexerAtn();
 		AtnOptRegistry lexReg = lexAtn.getOptRegistry();
 		assertTrue("Deterministic mode 0 (with non-position-dependent skip) must be eligible", lexReg.isLexerModePredFree(0));
@@ -509,6 +509,16 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		assertFalse("Position-dependent custom action mode 2 must be excluded", lexReg.isLexerModePredFree(2));
 		assertFalse("Out-of-range mode must return false", lexReg.isLexerModePredFree(-1));
 		assertFalse("Out-of-range mode must return false", lexReg.isLexerModePredFree(99));
+		Lexer testLex = makeLexer(lexAtn, CharStreams.fromString("abc"));
+		LexerATNSimulator testLsim = new LexerATNSimulator(testLex, lexAtn);
+		assertTrue("Default deterministic lexer must be eligible for single-flight",
+			ColdDfaSupport.canSingleFlightLexer(testLsim, 0));
+		testLsim.optimize_tail_calls = false;
+		assertFalse("optimize_tail_calls=false must disable lexer single-flight",
+			ColdDfaSupport.canSingleFlightLexer(testLsim, 0));
+		testLsim.optimize_tail_calls = true;
+		assertFalse("Predicated mode 1 must disable lexer single-flight",
+			ColdDfaSupport.canSingleFlightLexer(testLsim, 1));
 
 		// 4. 8-thread cold-start & cold-edge parser + lexer single-flight deduplication
 		final ATN parAtn = buildMultiDecisionParserAtn(2, true);

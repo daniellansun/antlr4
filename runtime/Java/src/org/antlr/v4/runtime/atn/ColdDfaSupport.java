@@ -88,6 +88,18 @@ final class ColdDfaSupport {
 	}
 
 	/**
+	 * Returns {@code true} when lexer {@code mode} may safely engage
+	 * {@link ColdEdgeSingleFlight} (fast DFA eligible, default tail-call
+	 * optimization enabled, non-debugging, and statically free of predicates
+	 * and position-dependent lexer actions).
+	 */
+	static boolean canSingleFlightLexer(@NotNull LexerATNSimulator sim, int mode) {
+		return sim.isFastDFAEligible() && sim.optimize_tail_calls
+			&& !LexerATNSimulator.debug && !LexerATNSimulator.dfa_debug
+			&& sim.atn.getOptRegistry().isLexerModePredFree(mode);
+	}
+
+	/**
 	 * Attempts pure-SLL cold start-state single-flight deduplication for
 	 * {@link ParserATNSimulator#computeStartState}. Returns {@code null} on
 	 * bypass/ineligibility, a {@link DFAState} on follower hit (or post-claim
@@ -108,10 +120,17 @@ final class ColdDfaSupport {
 		}
 		Object sfTok = sf.enterOrJoin(dfa, null, sfSym, startEpoch);
 		if (sfTok instanceof ColdEdgeSingleFlight.InFlight) {
-			DFAState raced = precDfa ? (startSynth != null ? startSynth.getTarget(prec) : null) : dfa.s0.get();
-			if (raced != null) {
-				completeIfEpoch(sf, (ColdEdgeSingleFlight.InFlight) sfTok, dfa, startEpoch, raced);
-				return raced;
+			ColdEdgeSingleFlight.InFlight flight = (ColdEdgeSingleFlight.InFlight) sfTok;
+			try {
+				DFAState raced = precDfa ? (startSynth != null ? startSynth.getTarget(prec) : null) : dfa.s0.get();
+				if (raced != null) {
+					completeIfEpoch(sf, flight, dfa, startEpoch, raced);
+					return raced;
+				}
+			}
+			catch (Throwable ex) {
+				sf.complete(flight, null);
+				throw ex;
 			}
 		}
 		return sfTok;

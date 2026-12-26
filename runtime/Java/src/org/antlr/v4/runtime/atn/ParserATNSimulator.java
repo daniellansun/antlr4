@@ -2274,7 +2274,8 @@ public class ParserATNSimulator extends ATNSimulator {
 			if (sfTok instanceof DFAState) return new SimulatorState(globalContext, (DFAState) sfTok, false, globalContext);
 			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
 		}
-
+		DFAState sfResult = null;
+		try {
 		final int decision = dfa.decision;
 		@NotNull
 		final ATNState p = dfa.atnStartState;
@@ -2343,7 +2344,6 @@ public class ParserATNSimulator extends ATNSimulator {
 			reachIntermediate = sc.retainedStartIntermediate.obtain(n);
 		}
 		final boolean filterPrec = precDfa && parser != null;
-		DFAState sfResult = null;
 		try {
 			ATNConfigSet configs = startConfigs;
 			while (true) {
@@ -2413,9 +2413,6 @@ public class ParserATNSimulator extends ATNSimulator {
 			sfResult = s0;
 		}
 		finally {
-			if (sfFlight != null) {
-				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, startEpoch, sfResult);
-			}
 			startHolder.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			if (sc.retainedStartIntermediate != null) {
 				sc.retainedStartIntermediate.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
@@ -2427,8 +2424,13 @@ public class ParserATNSimulator extends ATNSimulator {
 				sc.retainedPrecedenceConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
 			}
 		}
-
 		return new SimulatorState(globalContext, s0, useContext, remainingGlobalContext);
+		}
+		finally {
+			if (sfFlight != null) {
+				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, startEpoch, sfResult);
+			}
+		}
 	}
 
 	/**
