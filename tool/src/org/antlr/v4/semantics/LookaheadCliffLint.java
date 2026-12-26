@@ -399,11 +399,11 @@ final class LookaheadCliffLint implements PerfLintPass {
 								+ " uses context-dependent semantic predicate " + summarizePred(text)
 								+ "; context-dependent predicates cannot be memoized across SLL/LL failover");
 						}
-						else if (!PredicateAllowListMatcher.isAllowListed(text)) {
+						else if (!isAllowListedInGrammar(g, text)) {
 							report.add("PL105", ast, "decision " + s.decision + " in rule " + decRuleName
 								+ " uses un-allow-listed semantic predicate " + summarizePred(text)
-								+ "; runtime SLL/LL predicate deduplication only accepts pure boolean combinations"
-								+ " of _input.LA(k) ==/!= <int|Token.EOF>");
+								+ "; runtime predicate deduplication only accepts pure boolean combinations"
+								+ " of _input.LA(k), _input.LT(k).getType()/getChannel()/getText().equals(\"lit\")");
 						}
 					}
 				}
@@ -528,6 +528,57 @@ final class LookaheadCliffLint implements PerfLintPass {
 		}
 		sb.append(']');
 		return sb.toString();
+	}
+
+	private static boolean isAllowListedInGrammar(Grammar g, String text) {
+		if (text == null) {
+			return false;
+		}
+		Map<String, Integer> tokens = new HashMap<String, Integer>();
+		if (g.tokenNameToTypeMap != null) {
+			for (Map.Entry<String, Integer> e : g.tokenNameToTypeMap.entrySet()) {
+				String key = e.getKey();
+				Integer val = e.getValue();
+				if (key != null && !key.isEmpty() && val != null && Character.isJavaIdentifierStart(key.charAt(0))) {
+					boolean ok = true;
+					for (int i = 1; i < key.length(); i++) {
+						if (!Character.isJavaIdentifierPart(key.charAt(i))) {
+							ok = false;
+							break;
+						}
+					}
+					if (ok) {
+						tokens.put(key, val);
+					}
+				}
+			}
+		}
+		Map<String, Integer> channels = new HashMap<String, Integer>();
+		if (g.channelNameToValueMap != null) {
+			channels.putAll(g.channelNameToValueMap);
+		}
+		if (g.implicitLexer != null && g.implicitLexer.channelNameToValueMap != null) {
+			channels.putAll(g.implicitLexer.channelNameToValueMap);
+		}
+		Set<String> qualifiers = new HashSet<String>();
+		if (g.name != null && !g.name.isEmpty()) {
+			qualifiers.add(g.name);
+		}
+		String recogName = g.getRecognizerName();
+		if (recogName != null && !recogName.isEmpty()) {
+			qualifiers.add(recogName);
+		}
+		String tokenVocab = g.getOptionString("tokenVocab");
+		if (tokenVocab != null && !tokenVocab.isEmpty()) {
+			qualifiers.add(tokenVocab);
+		}
+		if (g.implicitLexer != null) {
+			String lexName = g.implicitLexer.getRecognizerName();
+			if (lexName != null && !lexName.isEmpty()) {
+				qualifiers.add(lexName);
+			}
+		}
+		return PredicateAllowListMatcher.isAllowListed(text, tokens, channels, qualifiers, tokenVocab);
 	}
 
 	private static String summarizePred(String text) {

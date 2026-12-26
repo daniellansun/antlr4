@@ -648,7 +648,7 @@ final class ReachComputation {
 				boolean complete = sim.reportAmbiguities
 					&& (fromStep || sim.predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION);
 				if (!complete) {
-					int fastAlt = sim.evalPredicatesFast(predPredictions, null, outerContext, false, sim.activePredMemo(startIndex));
+					int fastAlt = sim.evalPredicatesFast(predPredictions, null, input, outerContext, false, sim.activePredMemo(startIndex));
 					if (fastAlt == ATN.INVALID_ALT_NUMBER) {
 						throw sim.noViableAlt(input, outerContext, reached.clone(true), startIndex);
 					}

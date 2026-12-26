@@ -429,7 +429,7 @@ final class ShadowFullDFA {
 		if (preds == null) {
 			return s.getPrediction();
 		}
-		int alt = sim.evalPredicatesFast(preds, s.getPredTree(), outerContext, false, sim.activePredMemo(startIndex));
+		int alt = sim.evalPredicatesFast(preds, s.getPredTree(), input, outerContext, false, sim.activePredMemo(startIndex));
 		if (alt == ATN.INVALID_ALT_NUMBER) {
 			throw sim.noViableAlt(input, outerContext, s.configs, startIndex);
 		}

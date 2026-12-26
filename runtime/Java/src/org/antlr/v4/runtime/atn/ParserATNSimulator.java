@@ -355,42 +355,38 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * subclasses, {@link Parser#sempred} may be re-evaluated.</p>
 	 */
 	static final class PurePredicateMemo implements BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate> {
-		private static final int CAPACITY = 16;
-		private final long[] keys = new long[CAPACITY];
-		private final byte[] vals = new byte[CAPACITY];
+		static final int CAPACITY = 16;
+		final int[] keys = new int[CAPACITY];
+		final byte[] vals = new byte[CAPACITY];
 		int startIndex = Integer.MIN_VALUE;
-		private int count;
+		int count;
 		@Nullable PurePredicateMemo parent;
 		@Nullable PurePredicateMemo child;
+		@Nullable PredicateCseSupport.PredicateCseTable cseTable;
+		@Nullable PredicateCseSupport.CrossDecisionPredCache crossCache;
 
 		void resetForFrame(int index) {
 			count = 0;
 			startIndex = index;
+			cseTable = null;
+			crossCache = null;
+		}
+
+		void bindCse(@Nullable PredicateCseSupport.PredicateCseTable cse,
+					 @Nullable PredicateCseSupport.CrossDecisionPredCache cross) {
+			cseTable = cse;
+			crossCache = cross;
 		}
 
 		void clear() {
 			count = 0;
 			startIndex = Integer.MIN_VALUE;
+			cseTable = null;
+			crossCache = null;
 		}
 
 		boolean eval(@NotNull Recognizer<?, ?> parser, @NotNull SemanticContext.Predicate pred) {
-			if (!PredicateAllowListMatcher.isAllowListed(parser, pred)) {
-				return pred.eval(parser, null);
-			}
-			final long key = (((long) pred.ruleIndex) << 32) | (pred.predIndex & 0xFFFFFFFFL);
-			final int n = count;
-			for (int i = 0; i < n; i++) {
-				if (keys[i] == key) {
-					return vals[i] != 0;
-				}
-			}
-			boolean res = pred.eval(parser, null);
-			if (n < CAPACITY) {
-				keys[n] = key;
-				vals[n] = (byte) (res ? 1 : 0);
-				count = n + 1;
-			}
-			return res;
+			return ParserPredicateSupport.evalPureMemo(this, parser, pred);
 		}
 
 		@Override
@@ -420,6 +416,9 @@ public class ParserATNSimulator extends ATNSimulator {
 		@Nullable RetainedConfigSet retainedContextConfigs;
 		@Nullable ClearableIntObjectHashMap<PredictionContext> retainedPrecedenceAlt1;
 		@Nullable ThreadScratchPool.ThreadScratch activePool;
+		@Nullable PredicateCseSupport.CrossDecisionPredCache crossPredCache;
+		@Nullable PredicateCseSupport.PredicateCseTable localCseTable;
+		@Nullable Class<?> localCseLexerClass;
 	}
 
 	/** Testing only! */
@@ -586,6 +585,9 @@ public class ParserATNSimulator extends ATNSimulator {
 			if (sc.retainedContextCache != null) {
 				sc.retainedContextCache.clear();
 			}
+			if (sc.crossPredCache != null) {
+				sc.crossPredCache.reset();
+			}
 			sc.retainedOptimizeVisited = null;
 		}
 	}
@@ -738,14 +740,14 @@ public class ParserATNSimulator extends ATNSimulator {
 	private int walkFastSllFromStart(@NotNull TokenStream input, @NotNull DFA dfa, @NotNull DFAState s0, int la) {
 		final boolean ctxSensitive = predictionMode != PredictionMode.SLL && !dfa.isSllDecision();
 		if (s0.isAcceptState()) {
-			return acceptFastSll(s0, ctxSensitive);
+			return acceptFastSll(s0, input, ctxSensitive);
 		}
 		DFAState target = s0.getTarget(la);
 		if (target == null || target == ERROR) {
 			return 0;
 		}
 		if (target.isAcceptState()) {
-			return acceptFastSll(target, ctxSensitive);
+			return acceptFastSll(target, input, ctxSensitive);
 		}
 		if (input.getClass() != CommonTokenStream.class) {
 			return 0;
@@ -753,10 +755,10 @@ public class ParserATNSimulator extends ATNSimulator {
 		return walkFastSllMultiToken((CommonTokenStream) input, target, la, ctxSensitive);
 	}
 
-	private int acceptFastSll(@NotNull DFAState s, boolean ctxSensitive) {
+	private int acceptFastSll(@NotNull DFAState s, @NotNull TokenStream input, boolean ctxSensitive) {
 		return s.predicates == null
 			? acceptFastSllUnpredicated(s, ctxSensitive ? 0 : -1)
-			: acceptFastSllPredicated(s, ctxSensitive);
+			: acceptFastSllPredicated(s, input, ctxSensitive);
 	}
 
 	static int acceptFastSllUnpredicated(@NotNull DFAState s, int allowConflictMask) {
@@ -767,14 +769,16 @@ public class ParserATNSimulator extends ATNSimulator {
 		return (allowConflictMask != 0 || s.isLocalExactConflict()) ? s.getPrediction() : 0;
 	}
 
-	private int acceptFastSllPredicated(@NotNull DFAState s, boolean ctxSensitive) {
+	private int acceptFastSllPredicated(@NotNull DFAState s, @NotNull TokenStream input, boolean ctxSensitive) {
 		if (parser == null) {
 			return 0;
 		}
 		PredDecisionTree tree = s.getPredTree();
 		if (tree != null) {
-			int res = tree.eval(parser, ParserRuleContext.emptyContext(), ctxSensitive);
-			return res > 0 ? res : 0;
+			int res = ParserPredicateSupport.evalPredTreeFast(this, tree, input, ParserRuleContext.emptyContext(), ctxSensitive);
+			if (res != PredDecisionTree.EVAL_BAIL) {
+				return res > 0 ? res : 0;
+			}
 		}
 		DFAState.PredPrediction[] preds = s.predicates;
 		int precAlt = acceptWarmSllPred(preds, ctxSensitive);
@@ -786,7 +790,7 @@ public class ParserATNSimulator extends ATNSimulator {
 				return 0;
 			}
 		}
-		int res = evalPredicatesFast(preds, null, ParserRuleContext.emptyContext(), ctxSensitive, null);
+		int res = evalPredicatesFast(preds, null, input, ParserRuleContext.emptyContext(), ctxSensitive, null);
 		return res > 0 ? res : 0;
 	}
 
@@ -834,7 +838,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			}
 			s = target;
 			if (s.isAcceptState()) {
-				return acceptFastSll(s, ctxSensitive);
+				return acceptFastSll(s, cts, ctxSensitive);
 			}
 		}
 	}
@@ -1364,7 +1368,7 @@ public class ParserATNSimulator extends ATNSimulator {
 								input.seek(startIndex);
 							}
 							if (!reportAmbiguities && fastPreds) {
-								int uniqueAlt = evalPredicatesFast(predicates, s.getPredTree(), outerContext, true, pushedMemo);
+								int uniqueAlt = evalPredicatesFast(predicates, s.getPredTree(), input, outerContext, true, pushedMemo);
 								if (uniqueAlt > 0) {
 									return uniqueAlt;
 								}
@@ -1414,7 +1418,7 @@ public class ParserATNSimulator extends ATNSimulator {
 				boolean complete = reportAmbiguities && predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION;
 				if (!complete && fastPreds) {
 					PurePredicateMemo memo = useContext ? activePredMemo(startIndex) : null;
-					int alt = evalPredicatesFast(predicates, s.getPredTree(), outerContext, false, memo);
+					int alt = evalPredicatesFast(predicates, s.getPredTree(), input, outerContext, false, memo);
 					if (alt == ATN.INVALID_ALT_NUMBER) {
 						throw noViableAlt(input, outerContext, s.configs, startIndex);
 					}
@@ -1466,42 +1470,14 @@ public class ParserATNSimulator extends ATNSimulator {
 		return null;
 	}
 
-	/**
-	 * Unified zero-allocation predicate evaluator for the base simulator when
-	 * {@link #evalSemanticContext(SemanticContext, ParserRuleContext, int)} is
-	 * not overridden. Uses a compiled {@link PredDecisionTree} whenever
-	 * available (never suppressing the tree for non-allow-listed predicates)
-	 * and consults {@code memo} strictly for predicates matching
-	 * {@link PredicateAllowListMatcher}'s closed allow-list.
-	 */
 	final int evalPredicatesFast(@NotNull DFAState.PredPrediction[] predPredictions,
 								 @Nullable PredDecisionTree tree,
+								 @Nullable TokenStream input,
 								 @Nullable ParserRuleContext outerContext,
 								 boolean needUnique,
 								 @Nullable PurePredicateMemo memo)
 	{
-		if (tree != null && parser != null) {
-			return memo == null
-				? tree.eval(parser, outerContext, needUnique)
-				: tree.eval(parser, needUnique, memo);
-		}
-		int matchedAlt = ATN.INVALID_ALT_NUMBER;
-		for (int i = 0, n = predPredictions.length; i < n; i++) {
-			DFAState.PredPrediction pair = predPredictions[i];
-			if (pair.pred == SemanticContext.NONE
-				|| ParserPredicateSupport.evalWithMemo(parser, pair.pred, outerContext, memo)) {
-				if (!needUnique) {
-					return pair.alt;
-				}
-				if (matchedAlt == ATN.INVALID_ALT_NUMBER) {
-					matchedAlt = pair.alt;
-				}
-				else if (pair.alt != matchedAlt) {
-					return -1;
-				}
-			}
-		}
-		return matchedAlt;
+		return ParserPredicateSupport.evalPredicatesFast(this, predPredictions, tree, input, outerContext, needUnique, memo);
 	}
 
 	/**
@@ -1877,7 +1853,7 @@ public class ParserATNSimulator extends ATNSimulator {
 
 						if (isBaseSimulator && !debug && !dfa_debug && !reportAmbiguities) {
 							PurePredicateMemo memo = (attemptFullContext || useContext) ? activePredMemo(startIndex) : null;
-							int fastRes = evalPredicatesFast(predPredictions, D.getPredTree(), outerContext, attemptFullContext, memo);
+							int fastRes = evalPredicatesFast(predPredictions, D.getPredTree(), input, outerContext, attemptFullContext, memo);
 							if (fastRes == ATN.INVALID_ALT_NUMBER) {
 								throw noViableAlt(input, outerContext, D.configs, startIndex);
 							}
@@ -2722,7 +2698,8 @@ public class ParserATNSimulator extends ATNSimulator {
 			predPredictions = getPredicatePredictions(conflictingAlts, altToPred);
 			D.predicates = predPredictions;
 			if (predPredictions != null) {
-				D.setPredTree(PredDecisionTree.compile(predPredictions));
+				PredicateCseSupport.PredicateCseTable cse = PredicateCseSupport.resolveForSimulator(this, null);
+				D.setPredTree(PredDecisionTree.compile(predPredictions, cse.hasPurePreds ? cse : null));
 			}
 		}
 		return predPredictions;

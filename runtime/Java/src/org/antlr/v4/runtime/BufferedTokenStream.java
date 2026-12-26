@@ -119,6 +119,18 @@ public class BufferedTokenStream implements TokenStream {
 	}
 
 	/**
+	 * Internal runtime support check returning {@code true} iff this stream is
+	 * still backed by its default internal {@code fastTokens} buffer rather than
+	 * a subclass-replaced {@link #tokens} list ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @return {@code true} when backed by the internal fast token buffer
+	 * @since 4.13.2.25
+	 */
+	public final boolean _isFastBufferedTokens() {
+		return tokens == fastTokens;
+	}
+
+	/**
 	 * Package-private encapsulation of the chunked {@link TokenList} size check.
 	 * Written with {@code if/return} (29 bytes &lt;= HotSpot {@code MaxInlineSize}
 	 * 35B) so HotSpot C2 unconditionally inlines it at every call site.

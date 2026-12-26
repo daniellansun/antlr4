@@ -159,7 +159,11 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"{ /* comment */ _input . LA ( 2 ) == /* ok */ 42 // line\n }?",
 			"{ !(!(_input.LA(1) != 3)) }",
 			"_input.LA(1) == 0",
-			"_input.LA(1) == 42"
+			"_input.LA(1) == 42",
+			"{ _input.LT(1).getType() == 1 }?",
+			"{ _input.LT(1).getChannel() == Token.HIDDEN_CHANNEL }?",
+			"{ _input.LT(1).getText().equals(\"var\") }?",
+			"{ \"var\".equals(_input.LT(1).getText()) }?"
 		};
 
 		// P0.5 closed allow-list predicate matcher: rejected forms (covering every error/inconclusive branch)
@@ -191,7 +195,7 @@ public class TestFlatActionSempredAndLL1Recovery extends BaseTest {
 			"{ (true }?",
 			"{ (bad) }?",
 			"{ \"true\" != null }?",
-			"{ _input.LT(1).getType() == 1 }?",
+			"{ _input.LT(1).getText().length() == 1 }?",
 			"{ _input.LA(1) == ID }?",
 			"{ _input.LA(07) == 1 }?",
 			"{ _input.LA(0.5) == 1 }?",

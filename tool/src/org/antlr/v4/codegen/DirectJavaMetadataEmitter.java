@@ -152,7 +152,8 @@ final class DirectJavaMetadataEmitter {
 			DirectJavaActionEmitter.emitSempredDispatch(w, p, false, ctxPrefix);
 			w.pop().nl();
 		}
-		if (p.allowListedSempredTexts != null && !p.allowListedSempredTexts.isEmpty()) {
+		boolean hasAllowListed = p.allowListedSempredTexts != null && !p.allowListedSempredTexts.isEmpty();
+		if (hasAllowListed) {
 			w.nl().ln("\t@Override").ln("\tpublic String getSempredText(int ruleIndex, int predIndex) {")
 				.ln("\t\tswitch (predIndex) {").push("\t\t");
 			for (int i = 0, n = p.allowListedSempredTexts.size(); i < n; i++) {
@@ -160,18 +161,18 @@ final class DirectJavaMetadataEmitter {
 				Recognizer.SempredTextEntry e = p.allowListedSempredTexts.get(i);
 				w.s("case ").i(e.predIndex).s(": return ruleIndex == ").i(e.ruleIndex).s(" ? ").s(e.textLiteral).s(" : null;");
 			}
-			w.pop().nl().ln("\t\t}").ln("\t\treturn null;").ln("\t}");
+			w.pop().nl().ln("\t\t}").ln("\t\treturn null;").ln("\t}").nl();
 		}
 
 		if (!lean && p.atn != null) {
-			if (!hasSempreds && (p.allowListedSempredTexts == null || p.allowListedSempredTexts.isEmpty())) {
+			if (!hasSempreds && !hasAllowListed) {
 				w.nl();
 			}
 			w.push("\t");
 			emitSerializedATN(w, p.atn);
 			w.pop().nl();
 		}
-		else if (!hasSempreds) {
+		else if (!hasSempreds && !hasAllowListed) {
 			w.nl();
 		}
 		w.c('}');

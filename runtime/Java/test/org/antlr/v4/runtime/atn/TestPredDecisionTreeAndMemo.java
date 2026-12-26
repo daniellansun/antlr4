@@ -219,9 +219,11 @@ public class TestPredDecisionTreeAndMemo {
 		SemanticContext.Predicate p2 = new SemanticContext.Predicate(0, 2, false);
 		SemanticContext.Predicate p3 = new SemanticContext.Predicate(0, 3, false);
 		SemanticContext.Predicate p4 = new SemanticContext.Predicate(0, 4, false);
+		SemanticContext.Predicate p5 = new SemanticContext.Predicate(0, 5, false);
+		SemanticContext.Predicate p6 = new SemanticContext.Predicate(0, 6, false);
 		SemanticContext.Predicate ctxDep = new SemanticContext.Predicate(0, 0, true);
 
-		// Rejection cases: <2 preds, 0 atoms, context-dependent, PrecedencePredicate, >4 atoms
+		// Rejection cases: <2 preds, 0 atoms, context-dependent, >6 atoms
 		assertNull(PredDecisionTree.compile(new DFAState.PredPrediction[] {
 			new DFAState.PredPrediction(p0, 1)
 		}));
@@ -233,13 +235,19 @@ public class TestPredDecisionTreeAndMemo {
 			new DFAState.PredPrediction(ctxDep, 1),
 			new DFAState.PredPrediction(SemanticContext.NONE, 2)
 		}));
-		assertNull(PredDecisionTree.compile(new DFAState.PredPrediction[] {
+		// Mixed PrecedencePredicate + Predicate now compiles cleanly (F12-CSE)
+		assertNotNull(PredDecisionTree.compile(new DFAState.PredPrediction[] {
 			new DFAState.PredPrediction(SemanticContext.PrecedencePredicate.of(2), 1),
 			new DFAState.PredPrediction(p0, 2)
 		}));
+		// 7 distinct atomic predicates (> MAX_ATOMS = 6) are rejected
 		assertNull(PredDecisionTree.compile(new DFAState.PredPrediction[] {
-			new DFAState.PredPrediction(SemanticContext.and(SemanticContext.and(p0, p1), SemanticContext.and(p2, p3)), 1),
-			new DFAState.PredPrediction(p4, 2)
+			new DFAState.PredPrediction(
+				SemanticContext.and(
+					SemanticContext.and(SemanticContext.and(p0, p1), SemanticContext.and(p2, p3)),
+					SemanticContext.and(p4, p5)),
+				1),
+			new DFAState.PredPrediction(p6, 2)
 		}));
 
 		// Shared atom across AND / OR / NONE:

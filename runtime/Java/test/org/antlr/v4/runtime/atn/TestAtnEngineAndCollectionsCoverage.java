@@ -566,7 +566,6 @@ public class TestAtnEngineAndCollectionsCoverage {
 
 		// AND / OR hash collision with PrecedencePredicate & custom classes (exercises kindRank 0..4 and compareArrays)
 		SemanticContext orInner1 = SemanticContext.or(p1, p2);
-		SemanticContext orInner2 = SemanticContext.or(p1, new SemanticContext.Predicate(2, 3, false));
 		SemanticContext.PrecedencePredicate ppSameAsOr = new SemanticContext.PrecedencePredicate(orInner1.hashCode() - 31);
 		FixedHashContext customA = new FixedHashContext(orInner1.hashCode(), 1);
 		FixedHashContextB customB = new FixedHashContextB(orInner1.hashCode());
@@ -579,15 +578,18 @@ public class TestAtnEngineAndCollectionsCoverage {
 		assertEquals(combinedAnd, combinedAndRev);
 		assertEquals(4, ((SemanticContext.AND) combinedAnd).opnds.length);
 
-		// Also combine AND operands inside an OR (hits AND vs OR kindRank & compareArrays)
+		// Also combine non-absorbed AND operands inside an OR (hits AND vs OR kindRank & compareArrays)
+		SemanticContext orDisjoint = SemanticContext.or(
+			new SemanticContext.Predicate(2, 4, false),
+			new SemanticContext.Predicate(2, 3, false));
 		SemanticContext andA = SemanticContext.and(p1, new SemanticContext.Predicate(3, 1, false));
 		SemanticContext andB = SemanticContext.and(p1, new SemanticContext.Predicate(3, 2, false));
 		FixedHashContext customSameAsAnd = new FixedHashContext(andA.hashCode(), 2);
 		SemanticContext bigOr = SemanticContext.or(
 			SemanticContext.or(andB, andA),
-			SemanticContext.or(customSameAsAnd, orInner2));
+			SemanticContext.or(customSameAsAnd, orDisjoint));
 		SemanticContext bigOrRev = SemanticContext.or(
-			SemanticContext.or(orInner2, customSameAsAnd),
+			SemanticContext.or(orDisjoint, customSameAsAnd),
 			SemanticContext.or(andA, andB));
 		assertEquals(bigOr, bigOrRev);
 		assertEquals(5, ((SemanticContext.OR) bigOr).opnds.length);

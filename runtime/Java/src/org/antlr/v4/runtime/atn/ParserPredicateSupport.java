@@ -10,13 +10,16 @@ import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
+import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.dfa.PredDecisionTree;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.function.BiPredicate;
 
 /**
  * Package-private semantic and precedence predicate evaluation helpers
@@ -156,6 +159,191 @@ final class ParserPredicateSupport {
 	}
 
 	/**
+	 * Evaluates a context-independent {@link SemanticContext.Predicate} through
+	 * {@code memo}, keying both per-decision memoization and (when top-level and
+	 * eligible) the cross-decision token-index cache by canonical pure predicate
+	 * ID. Never caches thrown exceptions.
+	 */
+	static boolean evalPureMemo(@NotNull ParserATNSimulator.PurePredicateMemo memo,
+								@NotNull Recognizer<?, ?> parser,
+								@NotNull SemanticContext.Predicate pred)
+	{
+		PredicateCseSupport.PredicateCseTable cse = memo.cseTable;
+		if (cse == null) {
+			cse = PredicateCseSupport.resolveForRecognizer(parser);
+		}
+		PredicateCseSupport.CrossDecisionPredCache cross = memo.parent == null ? memo.crossCache : null;
+		int canonicalId = cse.canonicalId(parser, pred);
+		if (canonicalId <= 0) {
+			if (cross != null) {
+				cross.invalidate();
+			}
+			return pred.eval(parser, null);
+		}
+		final int[] keys = memo.keys;
+		final byte[] vals = memo.vals;
+		final int n = memo.count;
+		for (int i = 0; i < n; i++) {
+			if (keys[i] == canonicalId) {
+				return vals[i] != 0;
+			}
+		}
+		if (cross != null) {
+			int hit = cross.lookup(canonicalId);
+			if (hit >= 0) {
+				boolean cached = hit != 0;
+				if (n < ParserATNSimulator.PurePredicateMemo.CAPACITY) {
+					keys[n] = canonicalId;
+					vals[n] = (byte) hit;
+					memo.count = n + 1;
+				}
+				return cached;
+			}
+		}
+		boolean res = pred.eval(parser, null);
+		if (n < ParserATNSimulator.PurePredicateMemo.CAPACITY) {
+			keys[n] = canonicalId;
+			vals[n] = (byte) (res ? 1 : 0);
+			memo.count = n + 1;
+		}
+		if (cross != null) {
+			cross.store(canonicalId, res);
+		}
+		return res;
+	}
+
+	/**
+	 * Evaluates a compiled {@link PredDecisionTree} on the warm SLL deferred
+	 * fast path, verifying CSE subclass safety and consulting the sound
+	 * cross-decision cache when eligible. Returns {@link PredDecisionTree#EVAL_BAIL}
+	 * when the caller should fall back to linear predicate evaluation.
+	 */
+	static int evalPredTreeFast(@NotNull ParserATNSimulator sim,
+								@NotNull PredDecisionTree tree,
+								@Nullable TokenStream input,
+								@Nullable ParserRuleContext outerContext,
+								boolean needUnique)
+	{
+		Parser parser = sim.parser;
+		if (parser == null) {
+			return PredDecisionTree.EVAL_BAIL;
+		}
+		PredicateCseSupport.PredicateCseTable cse = PredicateCseSupport.resolveForSimulator(sim, input);
+		if (tree.usesPureCse() && !cse.hasPurePreds) {
+			return PredDecisionTree.EVAL_BAIL;
+		}
+		PredicateCseSupport.CrossDecisionPredCache cross = PredicateCseSupport.prepareCrossCache(sim, input, cse);
+		return cross == null
+			? tree.eval(parser, outerContext, needUnique)
+			: tree.eval(parser, needUnique, cross);
+	}
+
+	/**
+	 * Unified zero-allocation predicate evaluator for the base simulator.
+	 * Uses a compiled {@link PredDecisionTree} whenever available and valid for
+	 * the active recognizer, and consults {@code memo} and/or the sound
+	 * {@code _input}-only cross-decision cache strictly for allow-listed
+	 * context-independent predicates.
+	 */
+	static int evalPredicatesFast(@NotNull ParserATNSimulator sim,
+								  @NotNull DFAState.PredPrediction[] predPredictions,
+								  @Nullable PredDecisionTree tree,
+								  @Nullable TokenStream input,
+								  @Nullable ParserRuleContext outerContext,
+								  boolean needUnique,
+								  @Nullable ParserATNSimulator.PurePredicateMemo memo)
+	{
+		final Parser parser = sim.parser;
+		final PredicateCseSupport.PredicateCseTable cse =
+			parser != null ? PredicateCseSupport.resolveForSimulator(sim, input) : PredicateCseSupport.PredicateCseTable.DISABLED;
+		final PredicateCseSupport.CrossDecisionPredCache cross =
+			(memo == null || memo.parent == null)
+				? PredicateCseSupport.prepareCrossCache(sim, input, cse)
+				: null;
+		final BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate> atomEval;
+		if (memo != null) {
+			memo.bindCse(cse, cross);
+			atomEval = memo;
+		}
+		else {
+			atomEval = cross;
+		}
+		if (tree != null && parser != null && (!tree.usesPureCse() || cse.hasPurePreds)) {
+			int res = (atomEval == null)
+				? tree.eval(parser, outerContext, needUnique)
+				: tree.eval(parser, needUnique, atomEval);
+			if (res != PredDecisionTree.EVAL_BAIL) {
+				return res;
+			}
+		}
+		int matchedAlt = ATN.INVALID_ALT_NUMBER;
+		for (int i = 0, n = predPredictions.length; i < n; i++) {
+			DFAState.PredPrediction pair = predPredictions[i];
+			if (pair.pred == SemanticContext.NONE
+				|| evalWithAtomEval(parser, pair.pred, outerContext, atomEval, cross)) {
+				if (!needUnique) {
+					return pair.alt;
+				}
+				if (matchedAlt == ATN.INVALID_ALT_NUMBER) {
+					matchedAlt = pair.alt;
+				}
+				else if (pair.alt != matchedAlt) {
+					return -1;
+				}
+			}
+		}
+		return matchedAlt;
+	}
+
+	/**
+	 * Evaluates {@code sc} consulting {@code atomEval} strictly for
+	 * context-independent {@link SemanticContext.Predicate} leaves and
+	 * invalidating {@code cross} if a context-dependent predicate executes.
+	 */
+	static boolean evalWithAtomEval(@Nullable Parser parser,
+									@NotNull SemanticContext sc,
+									@Nullable ParserRuleContext outerContext,
+									@Nullable BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate> atomEval,
+									@Nullable PredicateCseSupport.CrossDecisionPredCache cross)
+	{
+		if (sc == SemanticContext.NONE) {
+			return true;
+		}
+		if (atomEval == null || parser == null) {
+			return sc.eval(parser, outerContext);
+		}
+		if (sc instanceof SemanticContext.Predicate) {
+			SemanticContext.Predicate pred = (SemanticContext.Predicate) sc;
+			if (pred.isCtxDependent) {
+				if (cross != null) {
+					cross.invalidate();
+				}
+				return pred.eval(parser, outerContext);
+			}
+			return atomEval.test(parser, pred);
+		}
+		if (sc instanceof SemanticContext.AND) {
+			SemanticContext[] ops = ((SemanticContext.AND) sc).opnds;
+			for (int i = 0; i < ops.length; i++) {
+				if (!evalWithAtomEval(parser, ops[i], outerContext, atomEval, cross)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if (sc instanceof SemanticContext.OR) {
+			SemanticContext[] ops = ((SemanticContext.OR) sc).opnds;
+			for (int i = 0; i < ops.length; i++) {
+				if (evalWithAtomEval(parser, ops[i], outerContext, atomEval, cross)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return sc.eval(parser, outerContext);
+	}
+
+	/**
 	 * Evaluates {@code sc} consulting the active {@link ParserATNSimulator.PurePredicateMemo}
 	 * frame strictly for context-independent {@link SemanticContext.Predicate} leaves.
 	 *
@@ -170,35 +358,7 @@ final class ParserPredicateSupport {
 								@Nullable ParserRuleContext outerContext,
 								@Nullable ParserATNSimulator.PurePredicateMemo memo)
 	{
-		if (sc == SemanticContext.NONE) {
-			return true;
-		}
-		if (memo == null || parser == null) {
-			return sc.eval(parser, outerContext);
-		}
-		if (sc instanceof SemanticContext.Predicate) {
-			SemanticContext.Predicate pred = (SemanticContext.Predicate) sc;
-			return pred.isCtxDependent ? pred.eval(parser, outerContext) : memo.eval(parser, pred);
-		}
-		if (sc instanceof SemanticContext.AND) {
-			SemanticContext[] ops = ((SemanticContext.AND) sc).opnds;
-			for (int i = 0; i < ops.length; i++) {
-				if (!evalWithMemo(parser, ops[i], outerContext, memo)) {
-					return false;
-				}
-			}
-			return true;
-		}
-		if (sc instanceof SemanticContext.OR) {
-			SemanticContext[] ops = ((SemanticContext.OR) sc).opnds;
-			for (int i = 0; i < ops.length; i++) {
-				if (evalWithMemo(parser, ops[i], outerContext, memo)) {
-					return true;
-				}
-			}
-			return false;
-		}
-		return sc.eval(parser, outerContext);
+		return evalWithAtomEval(parser, sc, outerContext, memo, memo != null && memo.parent == null ? memo.crossCache : null);
 	}
 
 	/**
