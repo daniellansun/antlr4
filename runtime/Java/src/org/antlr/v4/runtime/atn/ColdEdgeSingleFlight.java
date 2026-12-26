@@ -45,6 +45,10 @@ final class ColdEdgeSingleFlight {
 	private static final int SLOT_MASK = SLOT_COUNT - 1;
 	private static final long MULTI_THREAD = -1L;
 	static final long DEFAULT_WAIT_NANOS = 50_000_000L;
+	private static final long SPIN_MAX_NANOS =
+		Runtime.getRuntime().availableProcessors() > 1 ? 8_000L : 0L;
+	private static final int SPIN_BATCH = 64;
+	private static final int MAX_SPIN_BATCHES = 256;
 
 	private static final WaiterNode DONE_SENTINEL = new WaiterNode(null);
 
@@ -241,6 +245,15 @@ final class ColdEdgeSingleFlight {
 		if (Thread.currentThread().isInterrupted()) {
 			return null;
 		}
+		long startNanos = System.nanoTime();
+		long deadline = startNanos + waitNanos;
+		long spinBudget = Math.min(SPIN_MAX_NANOS, waitNanos);
+		if (spinBudget > 0L && spinAwait(flight, startNanos + spinBudget)) {
+			return readCompletedResult(flight, dfa, clearEpoch);
+		}
+		if (Thread.currentThread().isInterrupted() || deadline - System.nanoTime() <= 0L) {
+			return null;
+		}
 		WaiterNode node = new WaiterNode(Thread.currentThread());
 		while (true) {
 			WaiterNode prev = flight.waiters.get();
@@ -252,7 +265,6 @@ final class ColdEdgeSingleFlight {
 				break;
 			}
 		}
-		long deadline = System.nanoTime() + waitNanos;
 		boolean interrupted = false;
 		try {
 			while (flight.waiters.get() != DONE_SENTINEL) {
@@ -274,6 +286,26 @@ final class ColdEdgeSingleFlight {
 			}
 		}
 		return flight.waiters.get() == DONE_SENTINEL ? readCompletedResult(flight, dfa, clearEpoch) : null;
+	}
+
+	/**
+	 * Bounded read-only spin polling {@code flight.waiters} for
+	 * {@link #DONE_SENTINEL} before allocating a {@link WaiterNode} or parking
+	 * in kernel {@code futex}. Avoids kernel sleep/wakeup overhead on fast
+	 * sub-10-microsecond cold edges with zero allocations and zero CAS writes.
+	 */
+	static boolean spinAwait(@NotNull InFlight flight, long spinUntilNanos) {
+		for (int batch = 0; batch < MAX_SPIN_BATCHES; batch++) {
+			for (int i = 0; i < SPIN_BATCH; i++) {
+				if (flight.waiters.get() == DONE_SENTINEL) {
+					return true;
+				}
+			}
+			if (System.nanoTime() - spinUntilNanos >= 0L) {
+				return flight.waiters.get() == DONE_SENTINEL;
+			}
+		}
+		return flight.waiters.get() == DONE_SENTINEL;
 	}
 
 	@Nullable

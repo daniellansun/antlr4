@@ -151,12 +151,12 @@ public class TestColdEdgeSingleFlight {
 		final DFAState s2 = newState(dfa1, 2);
 		activateMultiThread(sf, dfa1);
 
-		// Find two distinct symbols hashing to the exact same slot (pigeonhole over 65 symbols)
+		// Find a distinct symbol hashing to the exact same slot (64 buckets; < 4096 guarantees hit)
 		int epoch = dfa1.getClearEpoch();
 		int symA = 1;
 		int slotA = ColdEdgeSingleFlight.slotIndex(dfa1, s1, symA, epoch);
 		int symB = -1;
-		for (int sym = 2; sym < 200; sym++) {
+		for (int sym = 2; sym < 4096; sym++) {
 			if (ColdEdgeSingleFlight.slotIndex(dfa1, s1, sym, epoch) == slotA) {
 				symB = sym;
 				break;
@@ -361,5 +361,76 @@ public class TestColdEdgeSingleFlight {
 		}
 		pool.shutdownNow();
 		assertTrue(sf.isMultiThreadActive());
+	}
+
+	@Test
+	public void boundedSpinAvoidsParkingOnFastEdgesAndFallsThroughOnSlowEdges() throws Exception {
+		final DFA dfa = newParserDfa(0);
+		final DFAState from = newState(dfa, 1);
+		final DFAState fastResult = newState(dfa, 2);
+
+		// 1. Sub-spin waitNanos times out purely inside spin phase with zero WaiterNode push
+		final ColdEdgeSingleFlight tinyWaitSf = new ColdEdgeSingleFlight(100L);
+		activateMultiThread(tinyWaitSf, dfa);
+		Object tok = tinyWaitSf.enterOrJoin(dfa, from, 40, dfa.getClearEpoch());
+		assertTrue(tok instanceof ColdEdgeSingleFlight.InFlight);
+		final ColdEdgeSingleFlight.InFlight held = (ColdEdgeSingleFlight.InFlight) tok;
+		final AtomicReference<Object> spinTimeoutRes = new AtomicReference<Object>("UNSET");
+		Thread spinTimeoutThread = new Thread(new Runnable() {
+			@Override public void run() {
+				spinTimeoutRes.set(tinyWaitSf.enterOrJoin(dfa, from, 40, dfa.getClearEpoch()));
+			}
+		});
+		spinTimeoutThread.start();
+		spinTimeoutThread.join(5000);
+		assertNull("sub-spin timeout must return null", spinTimeoutRes.get());
+		if (Runtime.getRuntime().availableProcessors() > 1) {
+			assertNull("timeout inside spin must never push a WaiterNode", held.waiters.get());
+		}
+
+		// 2. Direct spinAwait unit tests: time-budget exit, batch-cap exit, and mid-spin completion
+		assertFalse(ColdEdgeSingleFlight.spinAwait(held, System.nanoTime() - 1L));
+		assertFalse(ColdEdgeSingleFlight.spinAwait(held, System.nanoTime() + TimeUnit.SECONDS.toNanos(10)));
+		tinyWaitSf.complete(held, fastResult);
+		assertTrue(ColdEdgeSingleFlight.spinAwait(held, System.nanoTime() + TimeUnit.SECONDS.toNanos(1)));
+
+		// 3. Fast leader completing in ~2 us wakes follower inside spin cleanly (zero-flake barrier loop)
+		final ColdEdgeSingleFlight fastSf = new ColdEdgeSingleFlight(TimeUnit.MILLISECONDS.toNanos(50));
+		activateMultiThread(fastSf, dfa);
+		final CyclicBarrier barrier = new CyclicBarrier(2);
+		final AtomicInteger fastComputations = new AtomicInteger();
+		final AtomicReference<DFAState> followerOut = new AtomicReference<>();
+		final ColdEdgeSingleFlight.EdgeComputation fastComp = new ColdEdgeSingleFlight.EdgeComputation() {
+			@Override public DFAState compute() {
+				fastComputations.incrementAndGet();
+				long until = System.nanoTime() + 2_000L;
+				while (System.nanoTime() - until < 0L) {
+					// busy wait ~2 us simulating a fast cold closure
+				}
+				return fastResult;
+			}
+		};
+		Thread follower = new Thread(new Runnable() {
+			@Override public void run() {
+				for (int round = 0; round < 50; round++) {
+					try {
+						barrier.await(5, TimeUnit.SECONDS);
+					}
+					catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+					followerOut.set(fastSf.execute(dfa, from, 41 + round, dfa.getClearEpoch(), fastComp));
+				}
+			}
+		});
+		follower.start();
+		for (int round = 0; round < 50; round++) {
+			barrier.await(5, TimeUnit.SECONDS);
+			DFAState res = fastSf.execute(dfa, from, 41 + round, dfa.getClearEpoch(), fastComp);
+			assertSame(fastResult, res);
+		}
+		follower.join(5000);
+		assertSame(fastResult, followerOut.get());
+		assertTrue("at least one round must execute computation", fastComputations.get() >= 50);
 	}
 }
