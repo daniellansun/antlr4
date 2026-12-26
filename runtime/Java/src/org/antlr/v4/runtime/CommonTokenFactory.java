@@ -74,7 +74,7 @@ public class CommonTokenFactory implements TokenFactory {
 		else if ( copyText && source.getItem2() != null ) {
 			CharStream input = source.getItem2();
 			t.setText(input instanceof CodePointCharStream
-				? CommonToken.fixedLiteralOrSlice(source.getItem1(), type, (CodePointCharStream) input, start, stop)
+				? t.codePointTokenText((CodePointCharStream) input)
 				: input.getText(Interval.of(start, stop)));
 		}
 

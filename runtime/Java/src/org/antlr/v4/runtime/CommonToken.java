@@ -13,9 +13,13 @@ import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
 
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
 
 public class CommonToken implements WritableToken, Serializable {
 	private static final long serialVersionUID = -6708843461296520577L;
+
+	private static final boolean COMPACT_STRINGS_JVM =
+		CodePointCharStream.isCompactStringsSpecVersion(System.getProperty("java.specification.version"));
 
 	/**
 	 * An empty {@link Tuple2} which is used as the default value of
@@ -194,27 +198,178 @@ public class CommonToken implements WritableToken, Serializable {
 
 	@Override
 	public String getText() {
-		if ( text!=null ) {
-			return text;
+		String t = text;
+		if (t != null) {
+			return t;
 		}
 
 		CharStream input = getInputStream();
-		if ( input==null ) return null;
-		int n = input.size();
-		if ( start<n && stop<n) {
-			if (input instanceof CodePointCharStream) {
-				return fixedLiteralOrSlice(source.getItem1(), type, (CodePointCharStream) input, start, stop);
-			}
-			return input.getText(Interval.of(start,stop));
+		if (input == null) {
+			return null;
 		}
-		else {
-			return "<EOF>";
+		if (input instanceof CodePointCharStream) {
+			return getCodePointText((CodePointCharStream) input);
 		}
+		return getGenericStreamText(input);
 	}
 
-	static String fixedLiteralOrSlice(TokenSource tokenSource, int type, CodePointCharStream cs, int start, int stop) {
-		String literal = fixedLiteral(tokenSource, type, cs, start, stop);
-		return literal != null ? literal : cs.getText(start, stop);
+	private String getCodePointText(CodePointCharStream cs) {
+		int s = start;
+		int e = stop;
+		int n = cs.size;
+		if (s == e) {
+			if (s >= 0 && s < n) {
+				int c = cs.codePointAt(s);
+				if ((c & ~0x7F) == 0) {
+					return CodePointCharStream.ASCII_STRINGS[c];
+				}
+			}
+			else if (s >= n) {
+				return "<EOF>";
+			}
+			return resolveMultiOrNonAsciiText(cs);
+		}
+		if (s >= n || e >= n) {
+			return "<EOF>";
+		}
+		return resolveMultiOrNonAsciiText(cs);
+	}
+
+	private String getGenericStreamText(CharStream input) {
+		int n = input.size();
+		if (start < n && stop < n) {
+			return input.getText(Interval.of(start, stop));
+		}
+		return "<EOF>";
+	}
+
+	final String codePointTokenText(CodePointCharStream cs) {
+		int s = start;
+		if (s == stop && s >= 0 && s < cs.size) {
+			int c = cs.codePointAt(s);
+			if ((c & ~0x7F) == 0) {
+				return CodePointCharStream.ASCII_STRINGS[c];
+			}
+		}
+		return resolveMultiOrNonAsciiText(cs);
+	}
+
+	/**
+	 * Resolves multi-character, non-ASCII single-character, empty, or
+	 * out-of-range slices of a {@link CodePointCharStream}, returning an
+	 * ATN-proved fixed literal without allocating when verified read-only.
+	 *
+	 * <p>Direct concrete-stream branches eliminate redundant virtual
+	 * {@code matchesExact}/{@code getText} dispatch and bounds math on valid
+	 * multi-char spans while intentionally staying above HotSpot's
+	 * {@code FreqInlineSize} ({@code 325 B}) with only 2 register arguments
+	 * ({@code this}, {@code cs}) so {@link #getText()} stays compact enough to
+	 * inline cleanly into callers under OpenJDK 8/17/25 {@code InlineSmallCode}
+	 * budgets without caller register spilling.</p>
+	 */
+	private String resolveMultiOrNonAsciiText(CodePointCharStream cs) {
+		int s = start;
+		int e = stop;
+		if (e > s && s >= 0 && e < cs.size) {
+			int len = e - s + 1;
+			String literal = null;
+			int t = type;
+			if (t > 0) {
+				TokenSource tokenSource = source.getItem1();
+				if (tokenSource instanceof Lexer) {
+					LexerATNSimulator interp = ((Lexer) tokenSource)._interp;
+					if (interp != null && interp.atn != null) {
+						literal = interp.atn.getFixedLiteral(t);
+					}
+				}
+			}
+			if (cs instanceof CodePointCharStream.CodePointStringCharStream) {
+				String str = ((CodePointCharStream.CodePointStringCharStream) cs).str;
+				if (literal != null && literal.length() == len
+					&& matchStringLiteral(str, s, e, literal, len, COMPACT_STRINGS_JVM)) {
+					return literal;
+				}
+				if (len == 2 && str.charAt(s) == '\r' && str.charAt(e) == '\n') {
+					return "\r\n";
+				}
+				return str.substring(s, e + 1);
+			}
+			if (cs instanceof CodePointCharStream.CodePoint8BitCharStream) {
+				byte[] arr = ((CodePointCharStream.CodePoint8BitCharStream) cs).byteArray;
+				if (literal != null && literal.length() == len) {
+					int last = len - 1;
+					if ((arr[s] & 0xFF) == literal.charAt(0) && (arr[e] & 0xFF) == literal.charAt(last)) {
+						boolean match = true;
+						for (int i = 1; i < last; i++) {
+							if ((arr[s + i] & 0xFF) != literal.charAt(i)) {
+								match = false;
+								break;
+							}
+						}
+						if (match) {
+							return literal;
+						}
+					}
+				}
+				if (len == 2 && arr[s] == '\r' && arr[e] == '\n') {
+					return "\r\n";
+				}
+				return slice8Bit(arr, s, len, COMPACT_STRINGS_JVM);
+			}
+			if (cs instanceof CodePointCharStream.CodePoint16BitCharStream) {
+				char[] arr = ((CodePointCharStream.CodePoint16BitCharStream) cs).charArray;
+				if (literal != null && literal.length() == len) {
+					int last = len - 1;
+					if (arr[s] == literal.charAt(0) && arr[e] == literal.charAt(last)) {
+						boolean match = true;
+						for (int i = 1; i < last; i++) {
+							if (arr[s + i] != literal.charAt(i)) {
+								match = false;
+								break;
+							}
+						}
+						if (match) {
+							return literal;
+						}
+					}
+				}
+				if (len == 2 && arr[s] == '\r' && arr[e] == '\n') {
+					return "\r\n";
+				}
+				return new String(arr, s, len);
+			}
+			if (literal != null && literal.length() == len && cs.matchesExact(s, literal)) {
+				return literal;
+			}
+		}
+		return cs.getText(s, e);
+	}
+
+	static boolean matchStringLiteral(String str, int s, int e, String literal, int len, boolean compactStrings) {
+		if (!compactStrings) {
+			return str.regionMatches(s, literal, 0, len);
+		}
+		int last = len - 1;
+		if (str.charAt(s) != literal.charAt(0) || str.charAt(e) != literal.charAt(last)) {
+			return false;
+		}
+		for (int i = 1; i < last; i++) {
+			if (str.charAt(s + i) != literal.charAt(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static String slice8Bit(byte[] arr, int s, int len, boolean compactStrings) {
+		if (compactStrings) {
+			return new String(arr, s, len, StandardCharsets.ISO_8859_1);
+		}
+		char[] chars = new char[len];
+		for (int i = 0; i < len; i++) {
+			chars[i] = (char) (arr[s + i] & 0xFF);
+		}
+		return new String(chars);
 	}
 
 	/**

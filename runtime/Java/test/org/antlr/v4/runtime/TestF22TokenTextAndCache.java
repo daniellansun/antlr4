@@ -511,4 +511,144 @@ public class TestF22TokenTextAndCache {
 		assertEquals("custom", cache.getText(custom));
 		assertEquals(Collections.singletonList("custom").get(0), cache.getText(custom));
 	}
+
+	@Test
+	@SuppressWarnings("deprecation")
+	public void commonTokenGetTextFastPathsAndConcreteStreamBranches() {
+		LexerAtnTestBuilder b = new LexerAtnTestBuilder();
+		b.literal(1, "public");
+		b.literal(2, "==");
+		b.literal(3, " ");
+		ATN atn = b.build();
+
+		// All 4 concrete stream subclasses: 1-char ASCII (canonical ASCII_STRINGS),
+		// 1-char non-ASCII, multi-char fixed-literal exact/first/last/inner/length mismatches,
+		// CRLF vs \rX vs non-CRLF 2-char vs >=3-char slices, and EOF/negative/empty bounds.
+		String sample = "a\u00E9public pubXic xublic publix == \r\n \rX xy";
+		int iPub = sample.indexOf("public");
+		int iInner = sample.indexOf("pubXic");
+		int iFirst = sample.indexOf("xublic");
+		int iLast = sample.indexOf("publix");
+		int iEq = sample.indexOf("==");
+		int iCrlf = sample.indexOf("\r\n");
+		int iCrX = sample.indexOf("\rX");
+		int iXy = sample.indexOf("xy");
+		CodePointCharStream[] streams = new CodePointCharStream[] {
+			stringStream(sample),
+			byteStream(sample),
+			charStream(sample),
+			intStream(sample.codePoints().toArray())
+		};
+		for (CodePointCharStream cs : streams) {
+			String name = cs.getClass().getSimpleName();
+			LexerInterpreter lex = LexerAtnTestBuilder.lexer(atn, cs);
+
+			// 1-char ASCII fast path returns shared ASCII_STRINGS entry without mutating text
+			CommonToken ascii1 = new CommonToken(Tuple.create(lex, cs), 99, 0, 0, 0);
+			assertSame(name, CodePointCharStream.ASCII_STRINGS['a'], ascii1.getText());
+			assertNull(ascii1.text);
+
+			// 1-char non-ASCII falls through cleanly
+			CommonToken nonAscii1 = new CommonToken(Tuple.create(lex, cs), 99, 0, 1, 1);
+			assertEquals(name, "\u00E9", nonAscii1.getText());
+
+			// Fixed literal exact matches (len 6 and len 2)
+			CommonToken pub = new CommonToken(Tuple.create(lex, cs), 1, 0, iPub, iPub + 5);
+			String canonicalPub = pub.getText();
+			assertEquals(name, "public", canonicalPub);
+			assertSame(name, canonicalPub, new CommonToken(Tuple.create(lex, cs), 1, 0, iPub, iPub + 5).getText());
+			CommonToken eq = new CommonToken(Tuple.create(lex, cs), 2, 0, iEq, iEq + 1);
+			assertEquals(name, "==", eq.getText());
+
+			// Fixed literal mismatches: inner char ("pubXic"), first char ("xublic"),
+			// last char ("publix"), and wrong length ("xy")
+			assertEquals(name, "pubXic", new CommonToken(Tuple.create(lex, cs), 1, 0, iInner, iInner + 5).getText());
+			assertEquals(name, "xublic", new CommonToken(Tuple.create(lex, cs), 1, 0, iFirst, iFirst + 5).getText());
+			assertEquals(name, "publix", new CommonToken(Tuple.create(lex, cs), 1, 0, iLast, iLast + 5).getText());
+			assertEquals(name, "xy", new CommonToken(Tuple.create(lex, cs), 1, 0, iXy, iXy + 1).getText());
+
+			// Non-fixed multi-char slices: CRLF, \rX, xy, and >=3-char
+			CommonToken crlf = new CommonToken(Tuple.create(lex, cs), 99, 0, iCrlf, iCrlf + 1);
+			assertEquals(name, "\r\n", crlf.getText());
+			if (!(cs instanceof CodePointCharStream.CodePoint32BitCharStream)) {
+				assertSame(name, "\r\n", crlf.getText());
+			}
+			assertEquals(name, "\rX", new CommonToken(Tuple.create(lex, cs), 99, 0, iCrX, iCrX + 1).getText());
+			assertEquals(name, "xy", new CommonToken(Tuple.create(lex, cs), 99, 0, iXy, iXy + 1).getText());
+			assertEquals(name, "pubXic", new CommonToken(Tuple.create(lex, cs), 99, 0, iInner, iInner + 5).getText());
+
+			// Bounds: s == e == size ("<EOF>"), s >= size with s != e ("<EOF>"),
+			// s < size && e >= size ("<EOF>"), s == e == -1 (SIOOBE), empty slice (s > e)
+			assertEquals(name, "<EOF>", new CommonToken(Tuple.create(lex, cs), 99, 0, cs.size(), cs.size()).getText());
+			assertEquals(name, "<EOF>", new CommonToken(Tuple.create(lex, cs), 99, 0, cs.size(), cs.size() - 1).getText());
+			assertEquals(name, "<EOF>", new CommonToken(Tuple.create(lex, cs), 99, 0, 0, cs.size()).getText());
+			assertEquals(name, "", new CommonToken(Tuple.create(lex, cs), 99, 0, 5, 4).getText());
+			try {
+				new CommonToken(Tuple.create(lex, cs), 99, 0, -1, -1).getText();
+				fail(name + ": expected StringIndexOutOfBoundsException for (-1, -1)");
+			}
+			catch (StringIndexOutOfBoundsException expected) {
+				assertNotNull(expected);
+			}
+
+			// Non-positive type, non-Lexer source, null _interp, null ATN inside resolveMultiOrNonAsciiText
+			assertEquals(name, "public", new CommonToken(Tuple.create(lex, cs), 0, 0, iPub, iPub + 5).getText());
+			assertEquals(name, "public", new CommonToken(Tuple.create(new MockTokenSource(), cs), 1, 0, iPub, iPub + 5).getText());
+			Lexer nullInterp = new Lexer(cs) {
+				@Override public String[] getRuleNames() { return new String[0]; }
+				@Override public String getGrammarFileName() { return "NullInterp2.g4"; }
+				@Override public ATN getATN() { return null; }
+			};
+			assertEquals(name, "public", new CommonToken(Tuple.create(nullInterp, cs), 1, 0, iPub, iPub + 5, 1, 0).getText());
+			nullInterp.setInterpreter(new org.antlr.v4.runtime.atn.LexerATNSimulator(nullInterp, null));
+			assertEquals(name, "public", new CommonToken(Tuple.create(nullInterp, cs), 1, 0, iPub, iPub + 5, 1, 0).getText());
+		}
+
+		// CommonTokenFactory(true) 1-char ASCII, 1-char non-ASCII, negative, and OOB EOF bounds
+		CodePointCharStream cs = byteStream("a\u00E9public");
+		LexerInterpreter lex = LexerAtnTestBuilder.lexer(atn, cs);
+		CommonTokenFactory copyFactory = new CommonTokenFactory(true);
+		CommonToken cAscii = copyFactory.create(Tuple.create(lex, cs), 99, null, 0, 0, 0, 1, 0);
+		assertSame(CodePointCharStream.ASCII_STRINGS['a'], cAscii.text);
+		CommonToken cNonAscii = copyFactory.create(Tuple.create(lex, cs), 99, null, 0, 1, 1, 1, 1);
+		assertEquals("\u00E9", cNonAscii.text);
+		CommonToken cOobSame = copyFactory.create(Tuple.create(lex, cs), 99, null, 0, cs.size(), cs.size(), 1, 0);
+		assertEquals("", cOobSame.text);
+		CommonToken cOobMulti = copyFactory.create(Tuple.create(lex, cs), 1, null, 0, 2, cs.size(), 1, 2);
+		assertEquals("public", cOobMulti.text);
+		try {
+			copyFactory.create(Tuple.create(lex, cs), 99, null, 0, -1, -1, 1, 0);
+			fail("expected SIOOBE for copyText (-1, -1)");
+		}
+		catch (StringIndexOutOfBoundsException expected) {
+			assertNotNull(expected);
+		}
+
+		// Non-CodePointCharStream generic fallback: in-bounds, start >= size, stop >= size,
+		// and CommonToken subclass overriding getInputStream()
+		ANTLRInputStream legacy = new ANTLRInputStream("ab");
+		assertEquals("ab", new CommonToken(Tuple.create(lex, legacy), 1, 0, 0, 1).getText());
+		assertEquals("<EOF>", new CommonToken(Tuple.create(lex, legacy), 1, 0, 2, 1).getText());
+		assertEquals("<EOF>", new CommonToken(Tuple.create(lex, legacy), 1, 0, 0, 2).getText());
+		CommonToken overridingInput = new CommonToken(Tuple.create(lex, (CharStream) null), 99, 0, 0, 0) {
+			@Override
+			public CharStream getInputStream() {
+				return cs;
+			}
+		};
+		assertSame(CodePointCharStream.ASCII_STRINGS['a'], overridingInput.getText());
+
+		// Direct coverage of both compactStrings=false (JDK 8) and compactStrings=true (JDK 9+) helpers
+		assertTrue(CommonToken.matchStringLiteral("public", 0, 5, "public", 6, false));
+		assertFalse(CommonToken.matchStringLiteral("pubXic", 0, 5, "public", 6, false));
+		assertTrue(CommonToken.matchStringLiteral("public", 0, 5, "public", 6, true));
+		assertTrue(CommonToken.matchStringLiteral("==", 0, 1, "==", 2, true));
+		assertFalse(CommonToken.matchStringLiteral("xublic", 0, 5, "public", 6, true));
+		assertFalse(CommonToken.matchStringLiteral("publix", 0, 5, "public", 6, true));
+		assertFalse(CommonToken.matchStringLiteral("pubXic", 0, 5, "public", 6, true));
+
+		byte[] latin1 = "caf\u00E9".getBytes(StandardCharsets.ISO_8859_1);
+		assertEquals("caf\u00E9", CommonToken.slice8Bit(latin1, 0, 4, true));
+		assertEquals("caf\u00E9", CommonToken.slice8Bit(latin1, 0, 4, false));
+	}
 }
