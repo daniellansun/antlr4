@@ -212,14 +212,22 @@ public class ATN {
 	volatile AtomicReferenceArray<ShadowFullDFA> shadowFullDfas;
 
 	/**
+	 * Lazily installed registry of optional ATN-derived optimization caches
+	 * ({@link AtnOptRegistry}), guarded by {@link #shadowFullDfaLock} and
+	 * dropped by {@link #invalidateClosureTables()}; survives {@link #clearDFA()}.
+	 */
+	volatile AtnOptRegistry optRegistry;
+
+	/**
 	 * Monitor guard for cold {@link #ll1Table} updates, {@link #learnLl1Alt},
 	 * {@link #ll1Overflow}, and {@link #staticSummary}.
 	 */
 	final Object ll1Lock = new Object();
 
 	/**
-	 * Dedicated monitor guard for cold {@link #shadowFullDfas} growth/reset and
-	 * lazy {@link #contextCache} initialization, decoupled from {@link #ll1Lock}.
+	 * Dedicated monitor guard for cold {@link #shadowFullDfas} growth/reset,
+	 * lazy {@link #contextCache} initialization, and {@link #optRegistry}
+	 * install/drop, decoupled from {@link #ll1Lock}.
 	 */
 	final Object shadowFullDfaLock = new Object();
 
@@ -382,6 +390,41 @@ public class ATN {
 				shadowFullDfas = null;
 			}
 		}
+		if (optRegistry != null) {
+			ATNCacheSupport.dropOptRegistry(this);
+		}
+	}
+
+	/**
+	 * Returns the installed {@link AtnOptRegistry}, creating it on first use
+	 * ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @return the current optimization registry
+	 */
+	@NotNull
+	final AtnOptRegistry getOptRegistry() {
+		AtnOptRegistry reg = optRegistry;
+		if (reg != null && reg.structuralEpoch == structuralEpoch) {
+			return reg;
+		}
+		return ATNCacheSupport.getOrCreateOptRegistry(this);
+	}
+
+	/**
+	 * Internal runtime support: returns the exact text of lexer token type
+	 * {@code tokenType} when this lexer ATN statically proves that every token
+	 * of that type matches one fixed literal of length {@code >= 2} made of BMP
+	 * non-surrogate characters, or {@code null} otherwise (including parser
+	 * ATNs and out-of-range types). The literal table is built once per
+	 * structural epoch and the lookup itself is lock-free.
+	 *
+	 * @param tokenType the token type to look up
+	 * @return the shared fixed literal text, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public final String getFixedLiteral(int tokenType) {
+		return tokenType > 0 ? getOptRegistry().getFixedLiteral(tokenType) : null;
 	}
 
 	/**
@@ -400,26 +443,7 @@ public class ATN {
 		if (summary != null && summary.structuralEpoch == structuralEpoch) {
 			return summary;
 		}
-		return computeStaticSummarySlow();
-	}
-
-	@Nullable
-	private ATNStaticSummary computeStaticSummarySlow() {
-		if (grammarType != ATNType.PARSER) {
-			return null;
-		}
-		synchronized (ll1Lock) {
-			ATNStaticSummary summary = staticSummary;
-			if (summary != null && summary.structuralEpoch == structuralEpoch) {
-				return summary;
-			}
-			summary = StaticLL1Analyzer.buildSummary(this);
-			if (summary != null && summary.structuralEpoch == structuralEpoch) {
-				staticSummary = summary;
-				return summary;
-			}
-			return null;
-		}
+		return ATNCacheSupport.computeStaticSummarySlow(this);
 	}
 
 	/**
@@ -697,17 +721,7 @@ public class ATN {
 
 	/** Cold fallback write to {@link #ll1Overflow} when a key/alt does not fit in {@link #ll1Table}. */
 	final void putLl1Overflow(int decision, int token, int alt) {
-		if (alt <= 0) {
-			return;
-		}
-		synchronized (ll1Lock) {
-			ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
-			if (overflow == null) {
-				overflow = new ConcurrentHashMap<>();
-				ll1Overflow = overflow;
-			}
-			overflow.put((decision << 16) + token, Integer.valueOf(alt));
-		}
+		ATNCacheSupport.putLl1Overflow(this, decision, token, alt);
 	}
 
 	/**
@@ -901,42 +915,7 @@ public class ATN {
 	 */
 	@NotNull
 	public IntervalSet getExpectedTokens(int stateNumber, @Nullable RuleContext context) {
-		if (stateNumber < 0 || stateNumber >= states.size()) {
-			throw new IllegalArgumentException("Invalid state number.");
-		}
-
-		RuleContext ctx = context;
-		ATNState s = getCachedState(stateNumber);
-		if (s == null) {
-			throw new IllegalArgumentException("Invalid state number.");
-		}
-		IntervalSet following = nextTokens(s);
-		if (!following.contains(Token.EPSILON)) {
-			return following;
-		}
-
-		IntervalSet expected = new IntervalSet();
-		expected.addAll(following);
-		while (ctx != null && ctx.invokingState >= 0 && following.contains(Token.EPSILON)) {
-			if (ctx.invokingState >= states.size()) {
-				break;
-			}
-			ATNState invokingState = getCachedState(ctx.invokingState);
-			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
-				break;
-			}
-			RuleTransition rt = (RuleTransition)invokingState.transition(0);
-			following = nextTokens(rt.followState);
-			expected.addAll(following);
-			ctx = ctx.parent;
-		}
-
-		expected.remove(Token.EPSILON);
-		if (following.contains(Token.EPSILON)) {
-			expected.add(Token.EOF);
-		}
-
-		return expected;
+		return ATNCacheSupport.getExpectedTokens(this, stateNumber, context);
 	}
 
 	/**

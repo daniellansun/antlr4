@@ -1,0 +1,341 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.LexerInterpreter;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Lifecycle, slot-publication, and invalidation tests for the lazily created
+ * {@link AtnOptRegistry} hosted on {@link ATN#optRegistry}.
+ */
+public class TestAtnOptRegistry {
+
+	/** Lexer ATN with rules {@code AB : 'ab' ;} (type 1) and {@code X : 'x' ;} (type 2). */
+	private static ATN buildLexerAbX() {
+		ATN atn = new ATN(ATNType.LEXER, 2);
+		TokensStartState tokensStart = new TokensStartState();
+		tokensStart.ruleIndex = -1;
+		atn.addState(tokensStart);
+
+		RuleStartState abStart = new RuleStartState();
+		BasicState abMid = new BasicState();
+		BasicState abEnd = new BasicState();
+		RuleStopState abStop = new RuleStopState();
+		for (ATNState s : new ATNState[] { abStart, abMid, abEnd, abStop }) {
+			s.ruleIndex = 0;
+			atn.addState(s);
+		}
+		abStart.stopState = abStop;
+		abStart.addTransition(new AtomTransition(abMid, 'a'));
+		abMid.addTransition(new AtomTransition(abEnd, 'b'));
+		abEnd.addTransition(new EpsilonTransition(abStop));
+
+		RuleStartState xStart = new RuleStartState();
+		BasicState xEnd = new BasicState();
+		RuleStopState xStop = new RuleStopState();
+		for (ATNState s : new ATNState[] { xStart, xEnd, xStop }) {
+			s.ruleIndex = 1;
+			atn.addState(s);
+		}
+		xStart.stopState = xStop;
+		xStart.addTransition(new AtomTransition(xEnd, 'x'));
+		xEnd.addTransition(new EpsilonTransition(xStop));
+
+		tokensStart.addTransition(new EpsilonTransition(abStart));
+		tokensStart.addTransition(new EpsilonTransition(xStart));
+		atn.ruleToStartState = new RuleStartState[] { abStart, xStart };
+		atn.ruleToStopState = new RuleStopState[] { abStop, xStop };
+		atn.ruleToTokenType = new int[] { 1, 2 };
+		atn.lexerActions = new LexerAction[0];
+		atn.defineMode("DEFAULT_MODE", tokensStart);
+		atn.clearDFA();
+		return atn;
+	}
+
+	@Test
+	public void registryIsLazyStableAndSurvivesClearDFA() {
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		assertNull(atn.optRegistry);
+		AtnOptRegistry reg = atn.getOptRegistry();
+		assertNotNull(reg);
+		assertSame(reg, atn.optRegistry);
+		assertSame(reg, atn.getOptRegistry());
+		assertSame(atn, reg.atn);
+		assertEquals(atn.structuralEpoch(), reg.structuralEpoch);
+		assertTrue(reg.isCurrent());
+
+		atn.clearDFA();
+		assertSame("clearDFA must preserve ATN-static registry slots", reg, atn.getOptRegistry());
+	}
+
+	@Test
+	public void invalidateDropsRegistryAndStaleRegistryNeverPublishes() {
+		ATN atn = buildLexerAbX();
+		AtnOptRegistry stale = atn.getOptRegistry();
+		atn.addState(new BasicState());
+		assertNull("structural mutation must drop the registry", atn.optRegistry);
+		assertTrue(!stale.isCurrent());
+
+		// A stale registry still answers its caller but never publishes into a slot.
+		assertEquals("ab", stale.getFixedLiteral(1));
+		assertNull(stale.fixedLiterals);
+		Object table = new Object();
+		assertSame(table, stale.publishKeywordTable(0, table));
+		assertNull(stale.getKeywordTableSlot(0));
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, stale.publishKeywordTable(0, null));
+
+		AtnOptRegistry fresh = atn.getOptRegistry();
+		assertNotSame(stale, fresh);
+		assertTrue(fresh.isCurrent());
+	}
+
+	@Test
+	public void epochMismatchWithoutDropReplacesRegistryAndResetsKeywordDfas() {
+		ATN atn = buildLexerAbX();
+		lexAll(atn, "ab", 0);
+		assertNotNull(atn.modeToDFA[0].s0.get());
+		AtnOptRegistry stale = atn.getOptRegistry();
+		stale.publishKeywordTable(0, new Object());
+		atn.bumpStructuralEpoch();
+		assertSame(stale, atn.optRegistry);
+		assertTrue(!stale.isCurrent());
+
+		AtnOptRegistry fresh = atn.getOptRegistry();
+		assertNotSame(stale, fresh);
+		assertSame(fresh, atn.optRegistry);
+		assertTrue(fresh.isCurrent());
+		assertNull("stale keyword-backed mode DFA must be cleared on epoch replacement", atn.modeToDFA[0].s0.get());
+	}
+
+	@Test
+	public void nonPositiveFixedLiteralSkipsRegistryAllocation() {
+		ATN atn = buildLexerAbX();
+		assertNull(atn.getFixedLiteral(0));
+		assertNull(atn.getFixedLiteral(Token.EOF));
+		assertNull(atn.optRegistry);
+	}
+
+	@Test
+	public void invalidateWithoutRegistryIsNoOp() {
+		ATN atn = ATNTestHelpers.buildParserAB();
+		atn.invalidateClosureTables();
+		assertNull(atn.optRegistry);
+		ATNCacheSupport.dropOptRegistry(atn);
+		assertNull(atn.optRegistry);
+	}
+
+	@Test
+	public void fixedLiteralsBuildOnceAndBoundsCheck() {
+		ATN atn = buildLexerAbX();
+		assertEquals("ab", atn.getFixedLiteral(1));
+		String[] built = atn.optRegistry.fixedLiterals;
+		assertNotNull(built);
+		assertSame("shared canonical instance", atn.getFixedLiteral(1), atn.getFixedLiteral(1));
+		assertSame("table is built once", built, atn.optRegistry.fixedLiterals);
+		assertNull("single-char literals are excluded", atn.getFixedLiteral(2));
+		assertNull(atn.getFixedLiteral(0));
+		assertNull(atn.getFixedLiteral(Token.EOF));
+		assertNull(atn.getFixedLiteral(Integer.MIN_VALUE));
+		assertNull(atn.getFixedLiteral(3));
+		assertNull(atn.getFixedLiteral(Integer.MAX_VALUE));
+	}
+
+	@Test
+	public void fixedLiteralsOnParserAtnAreAlwaysNull() {
+		ATN atn = ATNTestHelpers.buildParserAB();
+		assertNull(atn.getFixedLiteral(1));
+		assertSame(FixedLiteralAnalyzer.EMPTY, atn.optRegistry.fixedLiterals);
+		assertNull(atn.getFixedLiteral(2));
+	}
+
+	@Test
+	public void fixedLiteralsRebuildAfterInvalidation() {
+		ATN atn = buildLexerAbX();
+		assertEquals("ab", atn.getFixedLiteral(1));
+		String[] first = atn.optRegistry.fixedLiterals;
+		atn.invalidateClosureTables();
+		assertNull(atn.optRegistry);
+		assertEquals("ab", atn.getFixedLiteral(1));
+		assertNotSame(first, atn.optRegistry.fixedLiterals);
+	}
+
+	@Test
+	public void keywordSlotsPublishWinnerTakesAll() {
+		ATN atn = buildLexerAbX();
+		AtnOptRegistry reg = atn.getOptRegistry();
+		assertNull(reg.getKeywordTableSlot(0));
+		assertNull(reg.getKeywordTableSlot(-1));
+		assertNull(reg.getKeywordTableSlot(5));
+
+		Object first = new Object();
+		assertSame(first, reg.publishKeywordTable(0, first));
+		assertSame(first, reg.getKeywordTableSlot(0));
+		assertSame("first publication wins", first, reg.publishKeywordTable(0, new Object()));
+		assertSame(first, reg.publishKeywordTable(0, null));
+
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, reg.publishKeywordTable(3, null));
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, reg.getKeywordTableSlot(3));
+		assertEquals(4, reg.modeKeywordTables.length);
+		assertNull(reg.getKeywordTableSlot(2));
+		Object late = new Object();
+		assertSame(late, reg.publishKeywordTable(2, late));
+		assertSame(first, reg.getKeywordTableSlot(0));
+		try {
+			reg.publishKeywordTable(-1, first);
+			fail("negative mode must be rejected");
+		}
+		catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+
+	@Test
+	public void droppingRegistryClearsOnlyKeywordBackedModeDfas() {
+		ATN atn = buildLexerAbX();
+		// Second mode sharing the same rules.
+		TokensStartState mode1 = new TokensStartState();
+		mode1.ruleIndex = -1;
+		atn.addState(mode1);
+		mode1.addTransition(new EpsilonTransition(atn.ruleToStartState[1]));
+		atn.defineMode("M1", mode1);
+		atn.clearDFA();
+
+		lexAll(atn, "abx", 0);
+		lexAll(atn, "x", 1);
+		DFA dfa0 = atn.modeToDFA[0];
+		DFA dfa1 = atn.modeToDFA[1];
+		assertNotNull(dfa0.s0.get());
+		assertNotNull(dfa1.s0.get());
+		int epoch0 = dfa0.getClearEpoch();
+		int epoch1 = dfa1.getClearEpoch();
+
+		AtnOptRegistry reg = atn.getOptRegistry();
+		reg.publishKeywordTable(0, new Object());
+		reg.publishKeywordTable(1, null);
+		atn.invalidateClosureTables();
+
+		assertNull(atn.optRegistry);
+		assertSame("in-place clear keeps DFA identity", dfa0, atn.modeToDFA[0]);
+		assertNull("keyword-backed mode DFA must be cleared", dfa0.s0.get());
+		assertEquals(epoch0 + 1, dfa0.getClearEpoch());
+		assertNotNull("ineligible mode DFA must be untouched", dfa1.s0.get());
+		assertEquals(epoch1, dfa1.getClearEpoch());
+
+		// Re-lexing after the reset rebuilds the mode DFA with identical tokens.
+		assertEquals(lexTypes(buildLexerAbX(), "abxab"), lexTypes(atn, "abxab"));
+	}
+
+	@Test
+	public void resetKeywordModeDfasToleratesShortOrNullDfaArrays() {
+		ATN atn = buildLexerAbX();
+		AtnOptRegistry reg = atn.getOptRegistry();
+		reg.modeKeywordTables = new Object[] { new Object(), new Object() };
+		DFA[] saved = atn.modeToDFA;
+		atn.modeToDFA = new DFA[] { null };
+		reg.resetKeywordModeDfas();
+		atn.modeToDFA = saved;
+		reg.resetKeywordModeDfas();
+		assertNull(atn.modeToDFA[0].s0.get());
+	}
+
+	@Test
+	public void concurrentFirstAccessInstallsExactlyOneRegistry() throws Exception {
+		final ATN atn = buildLexerAbX();
+		final int threads = 8;
+		final CountDownLatch start = new CountDownLatch(1);
+		final List<AtomicReference<Object>> seen = new ArrayList<AtomicReference<Object>>();
+		List<Thread> workers = new ArrayList<Thread>();
+		for (int i = 0; i < threads; i++) {
+			final AtomicReference<Object> slot = new AtomicReference<Object>();
+			seen.add(slot);
+			Thread t = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						start.await();
+						slot.set(atn.getOptRegistry());
+						atn.getFixedLiteral(1);
+					}
+					catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+				}
+			});
+			workers.add(t);
+			t.start();
+		}
+		start.countDown();
+		for (Thread t : workers) {
+			t.join();
+		}
+		Object first = seen.get(0).get();
+		assertNotNull(first);
+		for (AtomicReference<Object> slot : seen) {
+			assertSame(first, slot.get());
+		}
+		assertArrayEquals(new String[] { null, "ab", null }, atn.optRegistry.fixedLiterals);
+	}
+
+	@Test
+	public void expectedTokensAndOverflowDelegatesBehaveAsBefore() {
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		try {
+			atn.getExpectedTokens(-1, null);
+			fail();
+		}
+		catch (IllegalArgumentException expected) {
+			// expected
+		}
+		try {
+			atn.getExpectedTokens(atn.states.size(), null);
+			fail();
+		}
+		catch (IllegalArgumentException expected) {
+			// expected
+		}
+		assertTrue(atn.getExpectedTokens(atn.ruleToStartState[0].stateNumber, null).contains(1));
+		atn.putLl1Overflow(0, 1, 0);
+		assertEquals(ATN.INVALID_ALT_NUMBER, atn.getLl1Overflow(0, 1));
+		atn.putLl1Overflow(0, 1, 2);
+		atn.putLl1Overflow(0, 2, 1);
+		assertEquals(2, atn.getLl1Overflow(0, 1));
+		assertEquals(1, atn.getLl1Overflow(0, 2));
+	}
+
+	private static void lexAll(ATN atn, String input, int mode) {
+		LexerInterpreter lexer = ATNTestHelpers.createLexer(atn, input);
+		lexer.mode(mode);
+		while (lexer.nextToken().getType() != Token.EOF) {
+			// drain
+		}
+	}
+
+	private static List<Integer> lexTypes(ATN atn, String input) {
+		LexerInterpreter lexer = ATNTestHelpers.createLexer(atn, input);
+		List<Integer> types = new ArrayList<Integer>();
+		for (Token t = lexer.nextToken(); t.getType() != Token.EOF; t = lexer.nextToken()) {
+			types.add(t.getType());
+		}
+		return types;
+	}
+}

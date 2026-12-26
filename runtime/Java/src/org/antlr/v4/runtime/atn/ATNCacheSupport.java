@@ -8,6 +8,7 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.NoViableAltException;
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.dfa.DFAState;
@@ -23,7 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * copy-on-write {@link ATN.PrecedenceTable} publication (preserving immutable
  * {@link ATNStaticSummary} templates across {@link ATN#clearDFA()}),
  * {@link LexerPredEdgeTable} publication, dense LL(1) table initialization,
- * and slow-path LL(1) learning.
+ * slow-path LL(1) learning, cold expected-token computation, and
+ * {@link AtnOptRegistry} install/drop.
  */
 final class ATNCacheSupport {
 
@@ -257,6 +259,149 @@ final class ATNCacheSupport {
 			synchronized (atn.ll1Lock) {
 				putLl1OverflowIfAbsentLocked(atn, decision, token, alt);
 			}
+		}
+	}
+
+	/**
+	 * Cold miss path of {@link ATN#getStaticSummary()}: rebuilds and publishes
+	 * the summary under {@code ll1Lock} when it is absent or stale.
+	 *
+	 * @param atn the ATN
+	 * @return the current summary, or {@code null} for non-parser ATNs or when
+	 *         a concurrent structural mutation invalidated the rebuilt summary
+	 */
+	@Nullable
+	static ATNStaticSummary computeStaticSummarySlow(@NotNull ATN atn) {
+		if (atn.grammarType != ATNType.PARSER) {
+			return null;
+		}
+		synchronized (atn.ll1Lock) {
+			ATNStaticSummary summary = atn.staticSummary;
+			if (summary != null && summary.structuralEpoch == atn.structuralEpoch()) {
+				return summary;
+			}
+			summary = StaticLL1Analyzer.buildSummary(atn);
+			if (summary != null && summary.structuralEpoch == atn.structuralEpoch()) {
+				atn.staticSummary = summary;
+				return summary;
+			}
+			return null;
+		}
+	}
+
+	/** Cold write to {@link ATN#ll1Overflow} when a key/alt does not fit in {@link ATN#ll1Table}. */
+	static void putLl1Overflow(@NotNull ATN atn, int decision, int token, int alt) {
+		if (alt <= 0) {
+			return;
+		}
+		synchronized (atn.ll1Lock) {
+			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+			if (overflow == null) {
+				overflow = new ConcurrentHashMap<>();
+				atn.ll1Overflow = overflow;
+			}
+			overflow.put((decision << 16) + token, Integer.valueOf(alt));
+		}
+	}
+
+	/**
+	 * Cold body of {@link ATN#getExpectedTokens(int, RuleContext)}.
+	 *
+	 * @param atn the ATN
+	 * @param stateNumber the ATN state number
+	 * @param context the full parse context, or {@code null}
+	 * @return the set of potentially valid input symbols
+	 * @throws IllegalArgumentException if {@code stateNumber} is invalid
+	 */
+	@NotNull
+	static IntervalSet getExpectedTokens(@NotNull ATN atn, int stateNumber, @Nullable RuleContext context) {
+		if (stateNumber < 0 || stateNumber >= atn.states.size()) {
+			throw new IllegalArgumentException("Invalid state number.");
+		}
+		RuleContext ctx = context;
+		ATNState s = atn.getCachedState(stateNumber);
+		if (s == null) {
+			throw new IllegalArgumentException("Invalid state number.");
+		}
+		IntervalSet following = atn.nextTokens(s);
+		if (!following.contains(Token.EPSILON)) {
+			return following;
+		}
+		IntervalSet expected = new IntervalSet();
+		expected.addAll(following);
+		while (ctx != null && ctx.invokingState >= 0 && following.contains(Token.EPSILON)) {
+			if (ctx.invokingState >= atn.states.size()) {
+				break;
+			}
+			ATNState invokingState = atn.getCachedState(ctx.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
+			RuleTransition rt = (RuleTransition) invokingState.transition(0);
+			following = atn.nextTokens(rt.followState);
+			expected.addAll(following);
+			ctx = ctx.parent;
+		}
+		expected.remove(Token.EPSILON);
+		if (following.contains(Token.EPSILON)) {
+			expected.add(Token.EOF);
+		}
+		return expected;
+	}
+
+	/**
+	 * Installs {@link ATN#optRegistry} under {@code shadowFullDfaLock} if absent
+	 * or stale. Construction happens under the lock with the epoch observed
+	 * there, rechecking {@link ATN#structuralEpoch()} both before and after
+	 * storing against concurrent {@link ATN#invalidateClosureTables()}, so a
+	 * registry is never installed twice nor survives a structural invalidation.
+	 *
+	 * @param atn the ATN
+	 * @return the current registry (or a non-published transient instance if an
+	 *         invalidation raced concurrently)
+	 */
+	@NotNull
+	static AtnOptRegistry getOrCreateOptRegistry(@NotNull ATN atn) {
+		AtnOptRegistry dropped;
+		AtnOptRegistry created;
+		synchronized (atn.shadowFullDfaLock) {
+			int epoch = atn.structuralEpoch();
+			AtnOptRegistry cur = atn.optRegistry;
+			if (cur != null && cur.structuralEpoch == epoch) {
+				return cur;
+			}
+			dropped = cur;
+			created = new AtnOptRegistry(atn, epoch);
+			if (atn.structuralEpoch() == epoch) {
+				atn.optRegistry = created;
+				if (atn.structuralEpoch() != epoch) {
+					atn.optRegistry = null;
+				}
+			}
+			else {
+				atn.optRegistry = null;
+			}
+		}
+		if (dropped != null) {
+			dropped.resetKeywordModeDfas();
+		}
+		return created;
+	}
+
+	/**
+	 * Detaches {@link ATN#optRegistry} after a structural mutation and clears
+	 * any lexer mode DFA built against one of its keyword tables.
+	 *
+	 * @param atn the ATN
+	 */
+	static void dropOptRegistry(@NotNull ATN atn) {
+		AtnOptRegistry dropped;
+		synchronized (atn.shadowFullDfaLock) {
+			dropped = atn.optRegistry;
+			atn.optRegistry = null;
+		}
+		if (dropped != null) {
+			dropped.resetKeywordModeDfas();
 		}
 	}
 
