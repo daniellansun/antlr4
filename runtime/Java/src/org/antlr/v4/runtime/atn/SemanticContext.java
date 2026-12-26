@@ -443,7 +443,7 @@ public abstract class SemanticContext {
 		return result;
 	}
 
-	private static SemanticContext andMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
+	private static SemanticContext andMergeSame(@NotNull SemanticContext a, @NotNull SemanticContext b) {
 		if (a instanceof AND && !(b instanceof AND)) {
 			SemanticContext[] aOps = ((AND) a).opnds;
 			if (containsOperand(aOps, b, true)
@@ -451,22 +451,24 @@ public abstract class SemanticContext {
 				return a;
 			}
 		}
-		if (b instanceof AND && !(a instanceof AND)) {
+		else if (b instanceof AND && !(a instanceof AND)) {
 			SemanticContext[] bOps = ((AND) b).opnds;
 			if (containsOperand(bOps, a, true)
 				|| (a instanceof OR && isAbsorbedBySet(((OR) a).opnds, bOps, true))) {
 				return b;
 			}
 		}
-		if (!(a instanceof AND) && !(b instanceof AND)) {
-			if (b instanceof OR && isAbsorbedBySingle(((OR) b).opnds, a, true)) {
-				return a;
-			}
-			if (a instanceof OR && isAbsorbedBySingle(((OR) a).opnds, b, true)) {
-				return b;
-			}
-			if (a instanceof OR && b instanceof OR) {
-				SemanticContext[] aOps = ((OR) a).opnds;
+		SemanticContext[] merged = mergeOperands(a, b, true);
+		return merged.length == 1 ? merged[0] : new AND(merged);
+	}
+
+	private static SemanticContext andMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
+		if (a instanceof AND || b instanceof AND) {
+			return andMergeSame(a, b);
+		}
+		if (a instanceof OR) {
+			SemanticContext[] aOps = ((OR) a).opnds;
+			if (b instanceof OR) {
 				SemanticContext[] bOps = ((OR) b).opnds;
 				if (subsumesOpposite(aOps, bOps, true)) {
 					return a;
@@ -475,12 +477,17 @@ public abstract class SemanticContext {
 					return b;
 				}
 			}
+			else if (isAbsorbedBySingle(aOps, b, true)) {
+				return b;
+			}
 		}
-		SemanticContext[] merged = mergeOperands(a, b, true);
-		return merged.length == 1 ? merged[0] : new AND(merged);
+		else if (b instanceof OR && isAbsorbedBySingle(((OR) b).opnds, a, true)) {
+			return a;
+		}
+		return makeAndPair(a, b);
 	}
 
-	private static SemanticContext orMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
+	private static SemanticContext orMergeSame(@NotNull SemanticContext a, @NotNull SemanticContext b) {
 		if (a instanceof OR && !(b instanceof OR)) {
 			SemanticContext[] aOps = ((OR) a).opnds;
 			if (containsOperand(aOps, b, false)
@@ -488,22 +495,24 @@ public abstract class SemanticContext {
 				return a;
 			}
 		}
-		if (b instanceof OR && !(a instanceof OR)) {
+		else if (b instanceof OR && !(a instanceof OR)) {
 			SemanticContext[] bOps = ((OR) b).opnds;
 			if (containsOperand(bOps, a, false)
 				|| (a instanceof AND && isAbsorbedBySet(((AND) a).opnds, bOps, false))) {
 				return b;
 			}
 		}
-		if (!(a instanceof OR) && !(b instanceof OR)) {
-			if (b instanceof AND && isAbsorbedBySingle(((AND) b).opnds, a, false)) {
-				return a;
-			}
-			if (a instanceof AND && isAbsorbedBySingle(((AND) a).opnds, b, false)) {
-				return b;
-			}
-			if (a instanceof AND && b instanceof AND) {
-				SemanticContext[] aOps = ((AND) a).opnds;
+		SemanticContext[] merged = mergeOperands(a, b, false);
+		return merged.length == 1 ? merged[0] : new OR(merged);
+	}
+
+	private static SemanticContext orMergeSlow(@NotNull SemanticContext a, @NotNull SemanticContext b) {
+		if (a instanceof OR || b instanceof OR) {
+			return orMergeSame(a, b);
+		}
+		if (a instanceof AND) {
+			SemanticContext[] aOps = ((AND) a).opnds;
+			if (b instanceof AND) {
 				SemanticContext[] bOps = ((AND) b).opnds;
 				if (subsumesOpposite(aOps, bOps, false)) {
 					return a;
@@ -512,9 +521,14 @@ public abstract class SemanticContext {
 					return b;
 				}
 			}
+			else if (isAbsorbedBySingle(aOps, b, false)) {
+				return b;
+			}
 		}
-		SemanticContext[] merged = mergeOperands(a, b, false);
-		return merged.length == 1 ? merged[0] : new OR(merged);
+		else if (b instanceof AND && isAbsorbedBySingle(((AND) b).opnds, a, false)) {
+			return a;
+		}
+		return makeOrPair(a, b);
 	}
 
 	public static SemanticContext and(SemanticContext a, SemanticContext b) {
@@ -527,6 +541,10 @@ public abstract class SemanticContext {
 		if (a instanceof Operator || b instanceof Operator) {
 			return andMergeSlow(a, b);
 		}
+		return makeAndPair(a, b);
+	}
+
+	private static SemanticContext makeAndPair(@NotNull SemanticContext a, @NotNull SemanticContext b) {
 		int ha = a.hashCode();
 		int hb = b.hashCode();
 		if (ha < hb) {
@@ -557,6 +575,10 @@ public abstract class SemanticContext {
 		if (a instanceof Operator || b instanceof Operator) {
 			return orMergeSlow(a, b);
 		}
+		return makeOrPair(a, b);
+	}
+
+	private static SemanticContext makeOrPair(@NotNull SemanticContext a, @NotNull SemanticContext b) {
 		int ha = a.hashCode();
 		int hb = b.hashCode();
 		if (ha < hb) {
@@ -588,28 +610,29 @@ public abstract class SemanticContext {
 		int th = target.hashCode();
 		for (int i = 0; i < opnds.length; i++) {
 			SemanticContext c = opnds[i];
-			if (c == target || (c.hashCode() == th && c.equals(target))) {
+			if (c == target || (!(c instanceof PrecedencePredicate) && c.hashCode() == th && c.equals(target))) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	private static boolean impliesTerm(SemanticContext stronger, SemanticContext weaker, boolean isAnd) {
-		if (stronger == weaker) {
-			return true;
-		}
-		if (stronger instanceof PrecedencePredicate && weaker instanceof PrecedencePredicate) {
-			int sp = ((PrecedencePredicate) stronger).precedence;
-			int wp = ((PrecedencePredicate) weaker).precedence;
-			return isAnd ? sp <= wp : sp >= wp;
-		}
-		return stronger.hashCode() == weaker.hashCode() && stronger.equals(weaker);
-	}
-
 	private static boolean isAbsorbedBySingle(SemanticContext[] oppOpnds, SemanticContext single, boolean isAnd) {
+		if (single instanceof PrecedencePredicate) {
+			int sp = ((PrecedencePredicate) single).precedence;
+			for (int i = 0; i < oppOpnds.length; i++) {
+				SemanticContext c = oppOpnds[i];
+				if (c instanceof PrecedencePredicate) {
+					int wp = ((PrecedencePredicate) c).precedence;
+					return isAnd ? sp <= wp : sp >= wp;
+				}
+			}
+			return false;
+		}
+		int sh = single.hashCode();
 		for (int i = 0; i < oppOpnds.length; i++) {
-			if (impliesTerm(single, oppOpnds[i], isAnd)) {
+			SemanticContext c = oppOpnds[i];
+			if (c == single || (!(c instanceof PrecedencePredicate) && c.hashCode() == sh && c.equals(single))) {
 				return true;
 			}
 		}
