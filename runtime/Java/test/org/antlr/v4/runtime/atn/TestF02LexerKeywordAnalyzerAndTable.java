@@ -98,13 +98,13 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 	public void testAnalyzerAndRuleSimDefensiveEdgesAndCaps() {
 		// 1. Missing rule arrays / <2 alts / null modeStart / empty states
 		ATN bare = new ATN(ATNType.LEXER, 1);
-		assertNull(LexerKeywordAnalyzer.analyze(bare, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(bare, 0, 1));
 		bare.ruleToTokenType = new int[2];
 		bare.ruleToStartState = new RuleStartState[2];
 		bare.ruleToStopState = new RuleStopState[2];
 		TokensStartState m0 = add(bare, new TokensStartState(), -1);
 		bare.defineMode("DEFAULT_MODE", m0);
-		assertNull(LexerKeywordAnalyzer.analyze(bare, 0)); // < 2 transitions
+		assertNull(LexerKeywordAnalyzer.analyze(bare, 0, 1)); // < 2 transitions
 
 		// 2. Non-epsilon / non-RuleStartState / optimized mismatch / precedence / out-of-order ruleIndex
 		ATN badStart = new ATN(ATNType.LEXER, 4);
@@ -117,26 +117,26 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		RuleStartState r1 = initRule(badStart, 1, 2);
 		bm0.addTransition(new AtomTransition(r0, 'a'));
 		bm0.addTransition(new EpsilonTransition(r1));
-		assertNull(LexerKeywordAnalyzer.analyze(badStart, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(badStart, 0, 1));
 
 		// Optimized transition count mismatch on modeStart
 		ATN optMis = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
 		optMis.modeToStartState.get(0).addOptimizedTransition(new EpsilonTransition(optMis.ruleToStartState[0]));
-		assertNull(LexerKeywordAnalyzer.analyze(optMis, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(optMis, 0, 1));
 		// Optimized transition target mismatch on modeStart
 		ATN optMis2 = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
 		optMis2.modeToStartState.get(0).addOptimizedTransition(new EpsilonTransition(optMis2.ruleToStartState[1]));
 		optMis2.modeToStartState.get(0).addOptimizedTransition(new EpsilonTransition(optMis2.ruleToStartState[0]));
-		assertNull(LexerKeywordAnalyzer.analyze(optMis2, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(optMis2, 0, 1));
 
 		// Precedence rule start state / non-unique id token type / out-of-order ruleIndex
 		ATN precAtn = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
 		precAtn.ruleToStartState[0].isPrecedenceRule = true;
-		assertNull(LexerKeywordAnalyzer.analyze(precAtn, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(precAtn, 0, 1));
 
 		ATN dupTok = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
 		dupTok.ruleToTokenType[0] = 2; // same token type as ID (2)
-		assertNull(LexerKeywordAnalyzer.analyze(dupTok, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(dupTok, 0, 1));
 
 		// 3. Keyword rule edge cases: cyclic keyword, empty-string keyword, dead-end state, >32 literals
 		ATN cycKw = new ATN(ATNType.LEXER, 5);
@@ -152,12 +152,12 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		cLoop.addTransition(new EpsilonTransition(kCyc.stopState));
 		cm0.addTransition(new EpsilonTransition(kCyc));
 		addPlusSetRule(cycKw, cm0, 1, 2, IntervalSet.of('a', 'z'), -1);
-		assertNull(LexerKeywordAnalyzer.analyze(cycKw, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(cycKw, 0, 1));
 
 		// Empty-string keyword + dead-end state + >32 literals in one rule
 		ATN emptyKw = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
 		emptyKw.ruleToStartState[0].addTransition(new EpsilonTransition(emptyKw.ruleToStopState[0]));
-		assertNull(LexerKeywordAnalyzer.analyze(emptyKw, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(emptyKw, 0, 1));
 
 		ATN deadKw = new ATN(ATNType.LEXER, 5);
 		deadKw.ruleToTokenType = new int[2];
@@ -170,7 +170,7 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		kDead.addTransition(new AtomTransition(dead, 'a'));
 		dm0.addTransition(new EpsilonTransition(kDead));
 		addPlusSetRule(deadKw, dm0, 1, 2, IntervalSet.of('a', 'z'), -1);
-		assertNull(LexerKeywordAnalyzer.analyze(deadKw, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(deadKw, 0, 1));
 
 		ATN manyLits = new ATN(ATNType.LEXER, 5);
 		manyLits.ruleToTokenType = new int[2];
@@ -184,7 +184,7 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		}
 		addLiteralRule(manyLits, mm0, 0, 1, lits33);
 		addPlusSetRule(manyLits, mm0, 1, 2, IntervalSet.of('a', 'z'), -1);
-		assertNull(LexerKeywordAnalyzer.analyze(manyLits, 0));
+		assertNull(LexerKeywordAnalyzer.analyze(manyLits, 0, 1));
 
 		// 4. Multiple eligible identifier rules I -> analyzer picks the stronger candidate + shared fragment called twice
 		//    (covers PhaseQueue growth > 64 states, handleFragmentCall vis0/vis1 propagation, and bestRules/bestChars tiebreak)
@@ -217,7 +217,7 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		mid2.addTransition(new RuleTransition(frag, 5, 0, id2.stopState));
 		tm0.addTransition(new EpsilonTransition(id2));
 		twoId.clearDFA();
-		LexerKeywordTable best = LexerKeywordTable.get(twoId, 0);
+		LexerKeywordTable best = LexerKeywordAnalyzer.analyze(twoId, 0, 1);
 		assertNotNull(best);
 		assertEquals("Analyzer must select ID2 (type 5) factoring 2 keywords over ID1 (1 keyword)", 5, best.getIdentifierType());
 		assertEquals(2, best.getKeywordCount());
@@ -239,7 +239,7 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		rAfter.addTransition(new RuleTransition(rf, 3, 0, rAfter.stopState));
 		rm0.addTransition(new EpsilonTransition(rAfter));
 		recFrag.clearDFA();
-		assertNull("Recursive fragment hitting depth cap must conservatively exclude 'if'", LexerKeywordTable.get(recFrag, 0));
+		assertNull("Recursive fragment hitting depth cap must conservatively exclude 'if'", LexerKeywordAnalyzer.analyze(recFrag, 0, 1));
 
 		// 6. R > I calling a normal fragment F_DASH : '-' [a-z]+ (exercises RULE_STOP pop in epsilonClose!)
 		ATN fragDash = new ATN(ATNType.LEXER, 8);
@@ -262,6 +262,6 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		afterCall.addTransition(new AtomTransition(rFrag.stopState, '-'));
 		fdm0.addTransition(new EpsilonTransition(rFrag));
 		fragDash.clearDFA();
-		assertNull("Fragment-returning R>I with '-' continuation must exclude 'if'", LexerKeywordTable.get(fragDash, 0));
+		assertNull("Fragment-returning R>I with '-' continuation must exclude 'if'", LexerKeywordAnalyzer.analyze(fragDash, 0, 1));
 	}
 }

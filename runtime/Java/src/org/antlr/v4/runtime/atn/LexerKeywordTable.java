@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.CharStream;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -116,28 +117,38 @@ public final class LexerKeywordTable {
 	 * Internal runtime bridge: resolves the keyword table for the lexer mode
 	 * owning {@code atnStartState}, or {@code null} if ineligible.
 	 *
+	 * <p>PERF: Kept strictly {@code <= 35 B} ({@code MaxInlineSize}) on the
+	 * mode-0 fast path so C1 Tier 3 and C2 Tier 4 inline chunk-entry lookup
+	 * without calling out to the multi-mode scan.</p>
+	 *
 	 * @param atnStartState mode start state (typically {@link TokensStartState})
 	 * @return the immutable keyword table, or {@code null} if ineligible
 	 * @since 4.13.2.25
 	 */
 	@Nullable
 	public static LexerKeywordTable getForModeStart(@Nullable ATNState atnStartState) {
-		if (atnStartState == null || atnStartState.atn == null) {
-			return null;
+		ATN atn;
+		if (atnStartState != null && (atn = atnStartState.atn) != null && isMode0(atn, atnStartState)) {
+			return get(atn, 0);
 		}
-		ATN atn = atnStartState.atn;
-		if (atn.grammarType != ATNType.LEXER) {
+		return getForModeStartSlow(atnStartState);
+	}
+
+	private static boolean isMode0(@NotNull ATN atn, @NotNull ATNState startState) {
+		DFA[] dfas = atn.modeToDFA;
+		DFA d0;
+		return dfas.length > 0 && (d0 = dfas[0]) != null && d0.atnStartState == startState;
+	}
+
+	@Nullable
+	private static LexerKeywordTable getForModeStartSlow(@Nullable ATNState atnStartState) {
+		ATN atn = atnStartState != null ? atnStartState.atn : null;
+		if (atn == null || atn.grammarType != ATNType.LEXER) {
 			return null;
 		}
 		List<TokensStartState> modes = atn.modeToStartState;
 		int n = modes.size();
-		if (n == 0) {
-			return null;
-		}
-		if (modes.get(0) == atnStartState) {
-			return get(atn, 0);
-		}
-		for (int i = 1; i < n; i++) {
+		for (int i = 0; i < n; i++) {
 			if (modes.get(i) == atnStartState) {
 				return get(atn, i);
 			}
@@ -214,7 +225,7 @@ public final class LexerKeywordTable {
 					int slot = ((first * 31 + data.charAt(start + end - 1))
 						^ (data.charAt(start + (end >>> 1)) * 17 + end)) & mask;
 					for (String k; (k = ks[slot]) != null; slot = (slot + 1) & mask) {
-						if (k.length() == end && data.regionMatches(start, k, 0, end)) {
+						if (k.length() == end && matchesString(k, data, start, end)) {
 							return types[slot];
 						}
 					}
@@ -337,9 +348,18 @@ public final class LexerKeywordTable {
 		return classify(text, 0, text.length());
 	}
 
+	private static boolean matchesString(String key, String data, int start, int len) {
+		while (--len >= 0) {
+			if (key.charAt(len) != data.charAt(start + len)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private static boolean matchesBytes(String key, byte[] data, int start, int len) {
-		for (int i = 0; i < len; i++) {
-			if (key.charAt(i) != data[start + i]) {
+		while (--len >= 0) {
+			if (key.charAt(len) != data[start + len]) {
 				return false;
 			}
 		}
@@ -347,8 +367,8 @@ public final class LexerKeywordTable {
 	}
 
 	private static boolean matchesChars(String key, char[] data, int start, int len) {
-		for (int i = 0; i < len; i++) {
-			if (key.charAt(i) != data[start + i]) {
+		while (--len >= 0) {
+			if (key.charAt(len) != data[start + len]) {
 				return false;
 			}
 		}
@@ -356,8 +376,8 @@ public final class LexerKeywordTable {
 	}
 
 	private static boolean matchesInts(String key, int[] data, int start, int len) {
-		for (int i = 0; i < len; i++) {
-			if (key.charAt(i) != data[start + i]) {
+		while (--len >= 0) {
+			if (key.charAt(len) != data[start + len]) {
 				return false;
 			}
 		}

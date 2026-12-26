@@ -86,20 +86,45 @@ public class TestB1FlatLexerTerminalPartitioning {
 		return state;
 	}
 
-	private static void addLiteralRule(ATN atn, TokensStartState modeStart, int ruleIdx, int tokenType, String lit) {
+	private static final String[] FILLER_Z10 = {
+		"zaa", "zab", "zac", "zad", "zae", "zaf", "zag", "zah", "zai", "zaj"
+	};
+
+	private static void addLiteralRule(ATN atn, TokensStartState modeStart, int ruleIdx, int tokenType, String... lits) {
 		RuleStartState start = addState(atn, new RuleStartState(), ruleIdx);
 		RuleStopState stop = addState(atn, new RuleStopState(), ruleIdx);
 		start.stopState = stop;
 		atn.ruleToStartState[ruleIdx] = start;
 		atn.ruleToStopState[ruleIdx] = stop;
 		atn.ruleToTokenType[ruleIdx] = tokenType;
-		ATNState cur = start;
-		for (int i = 0; i < lit.length(); i++) {
-			BasicState next = addState(atn, new BasicState(), ruleIdx);
-			cur.addTransition(new AtomTransition(next, lit.charAt(i)));
-			cur = next;
+		if (lits.length == 1) {
+			ATNState cur = start;
+			String lit = lits[0];
+			for (int i = 0; i < lit.length(); i++) {
+				BasicState next = addState(atn, new BasicState(), ruleIdx);
+				cur.addTransition(new AtomTransition(next, lit.charAt(i)));
+				cur = next;
+			}
+			cur.addTransition(new EpsilonTransition(stop));
 		}
-		cur.addTransition(new EpsilonTransition(stop));
+		else {
+			BasicBlockStartState blk = addState(atn, new BasicBlockStartState(), ruleIdx);
+			BlockEndState end = addState(atn, new BlockEndState(), ruleIdx);
+			blk.endState = end;
+			end.startState = blk;
+			start.addTransition(new EpsilonTransition(blk));
+			for (String lit : lits) {
+				BasicState cur = addState(atn, new BasicState(), ruleIdx);
+				blk.addTransition(new EpsilonTransition(cur));
+				for (int i = 0; i < lit.length(); i++) {
+					BasicState next = addState(atn, new BasicState(), ruleIdx);
+					cur.addTransition(new AtomTransition(next, lit.charAt(i)));
+					cur = next;
+				}
+				cur.addTransition(new EpsilonTransition(end));
+			}
+			end.addTransition(new EpsilonTransition(stop));
+		}
 		modeStart.addTransition(new EpsilonTransition(start));
 	}
 
@@ -147,7 +172,7 @@ public class TestB1FlatLexerTerminalPartitioning {
 	 */
 	private static ATN buildPartitionTestAtn(boolean forceCompressed, boolean extendedWs, boolean hiddenWs) {
 		int extraRules = forceCompressed ? 45 : 0;
-		int baseRules = 19;
+		int baseRules = 20;
 		int totalRules = baseRules + extraRules;
 		ATN atn = new ATN(ATNType.LEXER, totalRules + 10);
 		atn.ruleToStartState = new RuleStartState[totalRules];
@@ -162,6 +187,7 @@ public class TestB1FlatLexerTerminalPartitioning {
 		addLiteralRule(atn, mode0, r, r + 1, "if"); r++;       // 1
 		addLiteralRule(atn, mode0, r, r + 1, "else"); r++;     // 2
 		addLiteralRule(atn, mode0, r, r + 1, "return"); r++;   // 3
+		addLiteralRule(atn, mode0, r, r + 1, FILLER_Z10); r++; // 4 (ensures >= MIN_FACTORED_KEYWORDS=12)
 		String[] singles = { "(", ")", "{", "}", ";", ",", "[", "]", "+", "*" };
 		for (int i = 0; i < singles.length; i++) {
 			addLiteralRule(atn, mode0, r, r + 1, singles[i]); r++;
@@ -571,47 +597,48 @@ public class TestB1FlatLexerTerminalPartitioning {
 		// Grammar where ID allows '\n' inside the token (multi-line KIND_PLAIN_KEYWORD -> handleComplexToken!)
 		// AND has a 1-char '$' terminal branch plus 2-char [a-z][a-z]+ (so '$' hits TERM_NON_PLAIN_BASE
 		// and [a-z] hits walkDirect/walkCompressed KIND_PLAIN_KEYWORD without START_SELF_LOOP_BASE!).
-		ATN atn = new ATN(ATNType.LEXER, 10);
-		atn.ruleToStartState = new RuleStartState[4];
-		atn.ruleToStopState = new RuleStopState[4];
-		atn.ruleToTokenType = new int[4];
+		ATN atn = new ATN(ATNType.LEXER, 12);
+		atn.ruleToStartState = new RuleStartState[5];
+		atn.ruleToStopState = new RuleStopState[5];
+		atn.ruleToTokenType = new int[5];
 		atn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
 		TokensStartState mode0 = addState(atn, new TokensStartState(), -1);
 		atn.defineMode("DEFAULT_MODE", mode0);
 
 		addLiteralRule(atn, mode0, 0, 1, "if");
 		addLiteralRule(atn, mode0, 1, 2, "$");
+		addLiteralRule(atn, mode0, 2, 5, FILLER_Z10);
 
-		// Rule 2 (ID, type 3): '$' | [a-z\n]+  (multi-line + 1-char terminal '$')
-		RuleStartState idStart = addState(atn, new RuleStartState(), 2);
-		RuleStopState idStop = addState(atn, new RuleStopState(), 2);
+		// Rule 3 (ID, type 3): '$' | [a-z\n]+  (multi-line + 1-char terminal '$')
+		RuleStartState idStart = addState(atn, new RuleStartState(), 3);
+		RuleStopState idStop = addState(atn, new RuleStopState(), 3);
 		idStart.stopState = idStop;
-		atn.ruleToStartState[2] = idStart;
-		atn.ruleToStopState[2] = idStop;
-		atn.ruleToTokenType[2] = 3;
+		atn.ruleToStartState[3] = idStart;
+		atn.ruleToStopState[3] = idStop;
+		atn.ruleToTokenType[3] = 3;
 
-		BasicBlockStartState choice = addState(atn, new BasicBlockStartState(), 2);
-		BlockEndState choiceEnd = addState(atn, new BlockEndState(), 2);
+		BasicBlockStartState choice = addState(atn, new BasicBlockStartState(), 3);
+		BlockEndState choiceEnd = addState(atn, new BlockEndState(), 3);
 		choice.endState = choiceEnd;
 		choiceEnd.startState = choice;
 		idStart.addTransition(new EpsilonTransition(choice));
 
 		// Alt 1: '$' (1-char ACCEPT_TERMINAL -> KIND_PLAIN_KEYWORD!)
-		BasicState dollarS = addState(atn, new BasicState(), 2);
-		BasicState dollarE = addState(atn, new BasicState(), 2);
+		BasicState dollarS = addState(atn, new BasicState(), 3);
+		BasicState dollarE = addState(atn, new BasicState(), 3);
 		choice.addTransition(new EpsilonTransition(dollarS));
 		dollarS.addTransition(new AtomTransition(dollarE, '$'));
 		dollarE.addTransition(new EpsilonTransition(choiceEnd));
 
 		// Alt 2: [a-z\n]+ (multi-line -> LF self-loop -> NOT START_SELF_LOOP_BASE -> walkDirect + handleComplexToken!)
-		PlusBlockStartState plus = addState(atn, new PlusBlockStartState(), 2);
-		BlockEndState plusEnd = addState(atn, new BlockEndState(), 2);
-		PlusLoopbackState loop = addState(atn, new PlusLoopbackState(), 2);
+		PlusBlockStartState plus = addState(atn, new PlusBlockStartState(), 3);
+		BlockEndState plusEnd = addState(atn, new BlockEndState(), 3);
+		PlusLoopbackState loop = addState(atn, new PlusLoopbackState(), 3);
 		plus.loopBackState = loop;
 		plus.endState = plusEnd;
 		plusEnd.startState = plus;
-		BasicState body = addState(atn, new BasicState(), 2);
-		BasicState after = addState(atn, new BasicState(), 2);
+		BasicState body = addState(atn, new BasicState(), 3);
+		BasicState after = addState(atn, new BasicState(), 3);
 		IntervalSet idChars = new IntervalSet();
 		idChars.add('a', 'z');
 		idChars.add('\n');
@@ -625,10 +652,10 @@ public class TestB1FlatLexerTerminalPartitioning {
 		choiceEnd.addTransition(new EpsilonTransition(idStop));
 		mode0.addTransition(new EpsilonTransition(idStart));
 
-		// Rule 3 (WS, type 4): ' '+ -> skip
+		// Rule 4 (WS, type 4): ' '+ -> skip
 		IntervalSet sp = new IntervalSet();
 		sp.add(' ');
-		addPlusSetRule(atn, mode0, 3, 4, sp, 0);
+		addPlusSetRule(atn, mode0, 4, 4, sp, 0);
 		atn.clearDFA();
 
 		LexerKeywordTable kw = LexerKeywordTable.get(atn, 0);
@@ -778,8 +805,8 @@ public class TestB1FlatLexerTerminalPartitioning {
 	}
 
 	private static ATN buildTwoCharMinIdAtn(boolean forceCompressed, boolean extendedWs, boolean hiddenWs) {
-		int extra = forceCompressed ? 46 : 0;
-		int total = 4 + extra;
+		int extra = forceCompressed ? 45 : 0;
+		int total = 5 + extra;
 		ATN atn = new ATN(ATNType.LEXER, total + 10);
 		atn.ruleToStartState = new RuleStartState[total];
 		atn.ruleToStopState = new RuleStopState[total];
@@ -790,23 +817,24 @@ public class TestB1FlatLexerTerminalPartitioning {
 
 		addLiteralRule(atn, m0, 0, 1, "if");
 		addLiteralRule(atn, m0, 1, 2, "else");
+		addLiteralRule(atn, m0, 2, 5, FILLER_Z10);
 
-		// Rule 2: ID : [a-z] [a-z]+ (length >= 2 -> 1st state is non-accepting -> forces walkDirect / walkCompressed!)
-		RuleStartState idStart = addState(atn, new RuleStartState(), 2);
-		RuleStopState idStop = addState(atn, new RuleStopState(), 2);
+		// Rule 3: ID : [a-z] [a-z]+ (length >= 2 -> 1st state is non-accepting -> forces walkDirect / walkCompressed!)
+		RuleStartState idStart = addState(atn, new RuleStartState(), 3);
+		RuleStopState idStop = addState(atn, new RuleStopState(), 3);
 		idStart.stopState = idStop;
-		atn.ruleToStartState[2] = idStart;
-		atn.ruleToStopState[2] = idStop;
-		atn.ruleToTokenType[2] = 3;
-		BasicState afterFirst = addState(atn, new BasicState(), 2);
-		PlusBlockStartState blk = addState(atn, new PlusBlockStartState(), 2);
-		BlockEndState end = addState(atn, new BlockEndState(), 2);
-		PlusLoopbackState loop = addState(atn, new PlusLoopbackState(), 2);
+		atn.ruleToStartState[3] = idStart;
+		atn.ruleToStopState[3] = idStop;
+		atn.ruleToTokenType[3] = 3;
+		BasicState afterFirst = addState(atn, new BasicState(), 3);
+		PlusBlockStartState blk = addState(atn, new PlusBlockStartState(), 3);
+		BlockEndState end = addState(atn, new BlockEndState(), 3);
+		PlusLoopbackState loop = addState(atn, new PlusLoopbackState(), 3);
 		blk.loopBackState = loop;
 		blk.endState = end;
 		end.startState = blk;
-		BasicState body = addState(atn, new BasicState(), 2);
-		BasicState after = addState(atn, new BasicState(), 2);
+		BasicState body = addState(atn, new BasicState(), 3);
+		BasicState after = addState(atn, new BasicState(), 3);
 		idStart.addTransition(new RangeTransition(afterFirst, 'a', 'z'));
 		afterFirst.addTransition(new EpsilonTransition(blk));
 		blk.addTransition(new EpsilonTransition(body));
@@ -824,9 +852,9 @@ public class TestB1FlatLexerTerminalPartitioning {
 			ws.add('\r');
 			ws.add('\n');
 		}
-		addPlusSetRule(atn, m0, 3, 4, ws, hiddenWs ? 1 : 0);
+		addPlusSetRule(atn, m0, 4, 4, ws, hiddenWs ? 1 : 0);
 		for (int i = 0; i < extra; i++) {
-			addLiteralRule(atn, m0, 4 + i, 5 + i, "@" + (char) ('0' + (i % 10)) + (char) ('a' + (i / 10)));
+			addLiteralRule(atn, m0, 5 + i, 6 + i, "@" + (char) ('0' + (i % 10)) + (char) ('a' + (i / 10)));
 		}
 		atn.clearDFA();
 		return atn;

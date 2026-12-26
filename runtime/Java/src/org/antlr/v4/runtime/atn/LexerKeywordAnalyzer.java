@@ -46,6 +46,7 @@ final class LexerKeywordAnalyzer {
 
 	static final int MAX_KEYWORD_LEN = 63;
 	static final int MAX_COMPACT_TYPE = 1022;
+	static final int MIN_FACTORED_KEYWORDS = 12;
 	private static final int MAX_LITERALS_PER_RULE = 32;
 	private static final int MAX_TOTAL_KEYWORDS = 4096;
 	private static final int MAX_EXTRACT_STEPS = 512;
@@ -55,6 +56,12 @@ final class LexerKeywordAnalyzer {
 
 	@Nullable
 	static LexerKeywordTable analyze(@NotNull ATN atn, int mode) {
+		return analyze(atn, mode, MIN_FACTORED_KEYWORDS);
+	}
+
+	@Nullable
+	static LexerKeywordTable analyze(@NotNull ATN atn, int mode, int minKeywords) {
+		int minKw = Math.max(1, minKeywords);
 		if (atn.grammarType != ATNType.LEXER
 				|| atn.ruleToTokenType == null
 				|| atn.ruleToStartState == null
@@ -75,15 +82,15 @@ final class LexerKeywordAnalyzer {
 		}
 
 		String[][] ruleLiterals = new String[nAlts][];
-		int literalRuleCount = 0;
+		int totalLiterals = 0;
 		for (int i = 0; i < nAlts; i++) {
 			String[] lits = extractPureAsciiLiterals(atn, altStarts[i], nStates);
 			if (lits != null) {
 				ruleLiterals[i] = lits;
-				literalRuleCount++;
+				totalLiterals += lits.length;
 			}
 		}
-		if (literalRuleCount == 0) {
+		if (totalLiterals < minKw) {
 			return null;
 		}
 
@@ -113,7 +120,7 @@ final class LexerKeywordAnalyzer {
 			}
 			int surviving = refineDisjointFixedPoint(
 				atn, altStarts, ruleLiterals, idAlt, factored, firstLo, firstHi, firstComputed, nStates);
-			if (surviving == 0) {
+			if (surviving == 0 || countFactoredLiterals(ruleLiterals, idAlt, factored) < minKw) {
 				continue;
 			}
 			int chars = countFactoredChars(ruleLiterals, idAlt, factored);
@@ -124,7 +131,7 @@ final class LexerKeywordAnalyzer {
 				bestChars = chars;
 			}
 		}
-		return bestIdAlt >= 0 ? buildTable(atn, altStarts, ruleLiterals, bestIdAlt, bestFactored) : null;
+		return bestIdAlt >= 0 ? buildTable(atn, altStarts, ruleLiterals, bestIdAlt, bestFactored, minKw) : null;
 	}
 
 	@Nullable
@@ -351,6 +358,16 @@ final class LexerKeywordAnalyzer {
 		}
 	}
 
+	private static int countFactoredLiterals(@NotNull String[][] ruleLiterals, int idAlt, @NotNull boolean[] factored) {
+		int count = 0;
+		for (int k = 0; k < idAlt; k++) {
+			if (factored[k]) {
+				count += ruleLiterals[k].length;
+			}
+		}
+		return count;
+	}
+
 	private static int countFactoredChars(@NotNull String[][] ruleLiterals, int idAlt, @NotNull boolean[] factored) {
 		int chars = 0;
 		for (int k = 0; k < idAlt; k++) {
@@ -367,7 +384,7 @@ final class LexerKeywordAnalyzer {
 	@Nullable
 	private static LexerKeywordTable buildTable(@NotNull ATN atn, @NotNull RuleStartState[] altStarts,
 												@NotNull String[][] ruleLiterals, int idAlt,
-												@NotNull boolean[] factored)
+												@NotNull boolean[] factored, int minKw)
 	{
 		Map<String, Integer> dedup = new LinkedHashMap<String, Integer>();
 		long[] suppressedAltBits = new long[(altStarts.length + 63) >>> 6];
@@ -389,6 +406,9 @@ final class LexerKeywordAnalyzer {
 			suppressedAltBits[k >>> 6] |= 1L << k;
 		}
 		int count = dedup.size();
+		if (count < minKw) {
+			return null;
+		}
 		String[] literals = new String[count];
 		int[] types = new int[count];
 		int idx = 0;

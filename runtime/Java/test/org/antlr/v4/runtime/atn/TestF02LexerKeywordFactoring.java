@@ -463,26 +463,56 @@ public class TestF02LexerKeywordFactoring {
 		assertSame(idState, ds0.getLexerTarget('_'));
 	}
 
+	private static final String[] FILLER_Z_KEYWORDS = {
+		"zaa", "zab", "zac", "zad", "zae", "zaf", "zag", "zah", "zai", "zaj", "zak", "zal"
+	};
+
 	@Test
-	public void testDuplicateKeywordLowestRuleIndexDedupAndFixedPointRejection() throws Exception {
-		// K0: 'true' (type 1), K1: 'true'|'false' (type 2), K2: 'if'|'if' (type 3), ID: [a-z]+ (type 4)
-		ATN atn = new ATN(ATNType.LEXER, 10);
-		atn.ruleToStartState = new RuleStartState[5];
-		atn.ruleToStopState = new RuleStopState[5];
-		atn.ruleToTokenType = new int[5];
-		atn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
+	public void testMinimumKeywordThresholdExclusion() {
+		// 1. GroovyLike-shaped 6 keywords -> below MIN_FACTORED_KEYWORDS (12) -> null via default get(), non-null with min=1
+		ATN g6 = buildNKeywordAtn(6, false);
+		assertNull("6-keyword lexer must skip F02-KW under default threshold", LexerKeywordTable.get(g6, 0));
+		LexerKeywordTable g6Min1 = LexerKeywordAnalyzer.analyze(g6, 0, 1);
+		assertNotNull("6-keyword lexer is structurally eligible when minKeywords=1", g6Min1);
+		assertEquals(6, g6Min1.getKeywordCount());
+
+		// 2. Boundary: 11 distinct keywords -> null; 12 distinct keywords -> accepted!
+		ATN g11 = buildNKeywordAtn(11, false);
+		assertNull("11-keyword lexer must be below MIN_FACTORED_KEYWORDS=12", LexerKeywordTable.get(g11, 0));
+		ATN g12 = buildNKeywordAtn(12, false);
+		LexerKeywordTable tbl12 = LexerKeywordTable.get(g12, 0);
+		assertNotNull("12-keyword lexer must be accepted at MIN_FACTORED_KEYWORDS=12", tbl12);
+		assertEquals(12, tbl12.getKeywordCount());
+
+		// 3. 12 raw keyword rules that deduplicate down to 11 distinct literals -> rejected in buildTable!
+		ATN gDup11 = buildNKeywordAtn(12, true);
+		assertNull("12 rules deduplicating to 11 distinct keywords must be rejected", LexerKeywordTable.get(gDup11, 0));
+	}
+
+	private static ATN buildNKeywordAtn(int count, boolean duplicateLast) {
+		ATN atn = new ATN(ATNType.LEXER, count + 4);
+		atn.ruleToStartState = new RuleStartState[count + 1];
+		atn.ruleToStopState = new RuleStopState[count + 1];
+		atn.ruleToTokenType = new int[count + 1];
 		TokensStartState m0 = add(atn, new TokensStartState(), -1);
 		atn.defineMode("DEFAULT_MODE", m0);
-		addLiteralRule(atn, m0, 0, 1, "true");
-		addLiteralRule(atn, m0, 1, 2, "true", "false");
-		addLiteralRule(atn, m0, 2, 3, "if", "if");
-		addPlusSetRule(atn, m0, 3, 4, IntervalSet.of('a', 'z'), -1);
-		addPlusSetRule(atn, m0, 4, 5, IntervalSet.of(' '), 0);
+		for (int i = 0; i < count; i++) {
+			String lit = (duplicateLast && i == count - 1) ? FILLER_Z_KEYWORDS[0] : FILLER_Z_KEYWORDS[i];
+			addLiteralRule(atn, m0, i, i + 1, lit);
+		}
+		addPlusSetRule(atn, m0, count, count + 1, IntervalSet.of('a', 'z'), -1);
 		atn.clearDFA();
+		return atn;
+	}
+
+	@Test
+	public void testDuplicateKeywordLowestRuleIndexDedupAndFixedPointRejection() throws Exception {
+		// K0: 'true' (type 1), K1: 'true'|'false' (type 2), K2: 'if'|'if' (type 3), K3: 10 filler keywords (type 4), ID: [a-z]+ (type 5)
+		ATN atn = buildDupTestAtn();
 
 		LexerKeywordTable kw = LexerKeywordTable.get(atn, 0);
 		assertNotNull(kw);
-		assertEquals(3, kw.getKeywordCount());
+		assertEquals(13, kw.getKeywordCount());
 		assertEquals("Duplicate 'true' must resolve to lowest ruleIndex (type 1)", 1, kw.classify("true", 0, 4));
 		assertEquals(2, kw.classify("false", 0, 5));
 		assertEquals(3, kw.classify("if", 0, 2));
@@ -490,27 +520,28 @@ public class TestF02LexerKeywordFactoring {
 		String s = "true false if truth";
 		assertEquals(
 			collectTokensDigest(atn, CharStreams.fromString(s), false, true, false, false),
-			collectTokensDigest(buildSimpleCopyWithTypes(atn), CharStreams.fromString(s), false, false, false, true));
+			collectTokensDigest(buildDupTestAtn(), CharStreams.fromString(s), false, false, false, true));
 
-		// Fixed-point test: K0='if' (type 1), K1='if'|'123' (type 2, NOT in ID!), K2='else' (type 3), ID=[a-z]+ (type 4)
+		// Fixed-point test: K0='if' (type 1), K1='if'|'123' (type 2, NOT in ID!), K2='else' + 11 z-fillers (type 3), ID=[a-z]+ (type 4)
 		// Because K1 fails containment ('123' not in ID), K1 stays non-factored, so K0 ('if') MUST also be rejected!
 		ATN fp = new ATN(ATNType.LEXER, 10);
-		fp.ruleToStartState = new RuleStartState[5];
-		fp.ruleToStopState = new RuleStopState[5];
-		fp.ruleToTokenType = new int[5];
+		fp.ruleToStartState = new RuleStartState[6];
+		fp.ruleToStopState = new RuleStopState[6];
+		fp.ruleToTokenType = new int[6];
 		fp.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
 		TokensStartState fm0 = add(fp, new TokensStartState(), -1);
 		fp.defineMode("DEFAULT_MODE", fm0);
 		addLiteralRule(fp, fm0, 0, 1, "if");
 		addLiteralRule(fp, fm0, 1, 2, "if", "123");
 		addLiteralRule(fp, fm0, 2, 3, "else");
-		addPlusSetRule(fp, fm0, 3, 4, IntervalSet.of('a', 'z'), -1);
-		addPlusSetRule(fp, fm0, 4, 5, IntervalSet.of(' '), 0);
+		addLiteralRule(fp, fm0, 3, 6, FILLER_Z_KEYWORDS);
+		addPlusSetRule(fp, fm0, 4, 4, IntervalSet.of('a', 'z'), -1);
+		addPlusSetRule(fp, fm0, 5, 5, IntervalSet.of(' '), 0);
 		fp.clearDFA();
 
 		LexerKeywordTable fpKw = LexerKeywordTable.get(fp, 0);
 		assertNotNull(fpKw);
-		assertEquals("Only 'else' survives fixed-point rejection", 1, fpKw.getKeywordCount());
+		assertEquals("Only 'else' + 12 fillers survive fixed-point rejection", 13, fpKw.getKeywordCount());
 		assertFalse("K0 ('if') must NOT be suppressed", fpKw.isSuppressedAlt(0));
 		assertFalse("K1 ('if'|'123') must NOT be suppressed", fpKw.isSuppressedAlt(1));
 		assertTrue("K2 ('else') MUST be suppressed", fpKw.isSuppressedAlt(2));
@@ -522,32 +553,32 @@ public class TestF02LexerKeywordFactoring {
 		assertEquals(4, lex.nextToken().getType()); // ID
 	}
 
-	private static ATN buildSimpleCopyWithTypes(ATN src) {
-		// Rebuild identical K0='true', K1='true'|'false', K2='if'|'if', ID=[a-z]+, WS=' '+
+	private static ATN buildDupTestAtn() {
 		ATN atn = new ATN(ATNType.LEXER, 10);
-		atn.ruleToStartState = new RuleStartState[5];
-		atn.ruleToStopState = new RuleStopState[5];
-		atn.ruleToTokenType = new int[5];
+		atn.ruleToStartState = new RuleStartState[6];
+		atn.ruleToStopState = new RuleStopState[6];
+		atn.ruleToTokenType = new int[6];
 		atn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
 		TokensStartState m0 = add(atn, new TokensStartState(), -1);
 		atn.defineMode("DEFAULT_MODE", m0);
 		addLiteralRule(atn, m0, 0, 1, "true");
 		addLiteralRule(atn, m0, 1, 2, "true", "false");
 		addLiteralRule(atn, m0, 2, 3, "if", "if");
-		addPlusSetRule(atn, m0, 3, 4, IntervalSet.of('a', 'z'), -1);
-		addPlusSetRule(atn, m0, 4, 5, IntervalSet.of(' '), 0);
+		addLiteralRule(atn, m0, 3, 6, Arrays.copyOf(FILLER_Z_KEYWORDS, 10));
+		addPlusSetRule(atn, m0, 4, 4, IntervalSet.of('a', 'z'), -1);
+		addPlusSetRule(atn, m0, 5, 5, IntervalSet.of(' '), 0);
 		atn.clearDFA();
 		return atn;
 	}
 
 	@Test
 	public void testRuleAfterIdentifierMaximalMunchExclusion() {
-		// IF: 'if', DEF: 'def', ELSE: 'else', END: 'end', WHILE: 'while', ID: [a-z]+,
+		// IF: 'if', DEF: 'def', ELSE: 'else', END: 'end', WHILE: 'while', FILLER: 12 z-kw, ID: [a-z]+,
 		// IF_DASH: 'if-' [a-z]+, HEX: [a-f0-9]+, END_EOF: 'end' EOF, EXACT_WHILE: 'while' (no continuations)
-		ATN atn = new ATN(ATNType.LEXER, 15);
-		atn.ruleToStartState = new RuleStartState[11];
-		atn.ruleToStopState = new RuleStopState[11];
-		atn.ruleToTokenType = new int[11];
+		ATN atn = new ATN(ATNType.LEXER, 16);
+		atn.ruleToStartState = new RuleStartState[12];
+		atn.ruleToStopState = new RuleStopState[12];
+		atn.ruleToTokenType = new int[12];
 		atn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
 		TokensStartState m0 = add(atn, new TokensStartState(), -1);
 		atn.defineMode("DEFAULT_MODE", m0);
@@ -557,38 +588,39 @@ public class TestF02LexerKeywordFactoring {
 		addLiteralRule(atn, m0, 2, 3, "else");
 		addLiteralRule(atn, m0, 3, 4, "end");
 		addLiteralRule(atn, m0, 4, 5, "while");
-		addPlusSetRule(atn, m0, 5, 6, IntervalSet.of('a', 'z'), -1); // ID
+		addLiteralRule(atn, m0, 5, 12, FILLER_Z_KEYWORDS);
+		addPlusSetRule(atn, m0, 6, 6, IntervalSet.of('a', 'z'), -1); // ID
 
-		// Rule 6 (R > I): IF_DASH : 'if-' [a-z]+
-		RuleStartState ifDash = initRule(atn, 6, 7);
-		BasicState d1 = add(atn, new BasicState(), 6);
-		BasicState d2 = add(atn, new BasicState(), 6);
-		BasicState d3 = add(atn, new BasicState(), 6);
+		// Rule 7 (R > I): IF_DASH : 'if-' [a-z]+
+		RuleStartState ifDash = initRule(atn, 7, 7);
+		BasicState d1 = add(atn, new BasicState(), 7);
+		BasicState d2 = add(atn, new BasicState(), 7);
+		BasicState d3 = add(atn, new BasicState(), 7);
 		ifDash.addTransition(new AtomTransition(d1, 'i'));
 		d1.addTransition(new AtomTransition(d2, 'f'));
 		d2.addTransition(new AtomTransition(d3, '-'));
 		d3.addTransition(new RangeTransition(ifDash.stopState, 'a', 'z'));
 		m0.addTransition(new EpsilonTransition(ifDash));
 
-		// Rule 7 (R > I): HEX : [a-f0-9]+  ('def' is strict prefix -> excludes DEF!)
+		// Rule 8 (R > I): HEX : [a-f0-9]+  ('def' is strict prefix -> excludes DEF!)
 		IntervalSet hexSet = IntervalSet.of('a', 'f');
 		hexSet.add('0', '9');
-		addPlusSetRule(atn, m0, 7, 8, hexSet, -1);
+		addPlusSetRule(atn, m0, 8, 8, hexSet, -1);
 
-		// Rule 8 (R > I): END_EOF : 'end' EOF  ('end' has EOF outgoing transition -> excludes END!)
-		RuleStartState endEof = initRule(atn, 8, 9);
-		BasicState e1 = add(atn, new BasicState(), 8);
-		BasicState e2 = add(atn, new BasicState(), 8);
-		BasicState e3 = add(atn, new BasicState(), 8);
+		// Rule 9 (R > I): END_EOF : 'end' EOF  ('end' has EOF outgoing transition -> excludes END!)
+		RuleStartState endEof = initRule(atn, 9, 9);
+		BasicState e1 = add(atn, new BasicState(), 9);
+		BasicState e2 = add(atn, new BasicState(), 9);
+		BasicState e3 = add(atn, new BasicState(), 9);
 		endEof.addTransition(new AtomTransition(e1, 'e'));
 		e1.addTransition(new AtomTransition(e2, 'n'));
 		e2.addTransition(new AtomTransition(e3, 'd'));
 		e3.addTransition(new AtomTransition(endEof.stopState, IntStream.EOF));
 		m0.addTransition(new EpsilonTransition(endEof));
 
-		// Rule 9 (R > I): EXACT_WHILE : 'while' (zero outgoing transitions after 'while' -> does NOT exclude WHILE!)
-		addLiteralRule(atn, m0, 9, 10, "while");
-		addPlusSetRule(atn, m0, 10, 11, IntervalSet.of(' '), 0);
+		// Rule 10 (R > I): EXACT_WHILE : 'while' (zero outgoing transitions after 'while' -> does NOT exclude WHILE!)
+		addLiteralRule(atn, m0, 10, 10, "while");
+		addPlusSetRule(atn, m0, 11, 11, IntervalSet.of(' '), 0);
 		atn.clearDFA();
 
 		LexerKeywordTable kw = LexerKeywordTable.get(atn, 0);
@@ -598,7 +630,7 @@ public class TestF02LexerKeywordFactoring {
 		assertFalse("ELSE shares prefix 'e' with non-factored END (fixed-point)", kw.isSuppressedAlt(2));
 		assertFalse("END must be excluded by R>I END_EOF", kw.isSuppressedAlt(3));
 		assertTrue("WHILE has no strict continuation in R>I and MUST be factored", kw.isSuppressedAlt(4));
-		assertEquals(1, kw.getKeywordCount());
+		assertEquals(13, kw.getKeywordCount());
 
 		TestLexer lex = new TestLexer(atn, CharStreams.fromString("if if-a def def9 else while end"), false);
 		assertEquals(1, lex.nextToken().getType()); // if
@@ -612,11 +644,11 @@ public class TestF02LexerKeywordFactoring {
 
 	@Test
 	public void testRawStringPrefixBeforeIdentifierExclusion() {
-		// RAW_STR: 'r"' [a-z]* '"', RETURN: 'return', IF: 'if', ID: [a-z]+
+		// RAW_STR: 'r"' [a-z]* '"', RETURN: 'return', IF: 'if', FILLER: 12 z-kw, ID: [a-z]+
 		ATN atn = new ATN(ATNType.LEXER, 10);
-		atn.ruleToStartState = new RuleStartState[5];
-		atn.ruleToStopState = new RuleStopState[5];
-		atn.ruleToTokenType = new int[5];
+		atn.ruleToStartState = new RuleStartState[6];
+		atn.ruleToStopState = new RuleStopState[6];
+		atn.ruleToTokenType = new int[6];
 		atn.lexerActions = new LexerAction[] { LexerSkipAction.INSTANCE };
 		TokensStartState m0 = add(atn, new TokensStartState(), -1);
 		atn.defineMode("DEFAULT_MODE", m0);
@@ -633,8 +665,9 @@ public class TestF02LexerKeywordFactoring {
 
 		addLiteralRule(atn, m0, 1, 2, "return");
 		addLiteralRule(atn, m0, 2, 3, "if");
-		addPlusSetRule(atn, m0, 3, 4, IntervalSet.of('a', 'z'), -1);
-		addPlusSetRule(atn, m0, 4, 5, IntervalSet.of(' '), 0);
+		addLiteralRule(atn, m0, 3, 6, FILLER_Z_KEYWORDS);
+		addPlusSetRule(atn, m0, 4, 4, IntervalSet.of('a', 'z'), -1);
+		addPlusSetRule(atn, m0, 5, 5, IntervalSet.of(' '), 0);
 		atn.clearDFA();
 
 		LexerKeywordTable kw = LexerKeywordTable.get(atn, 0);
@@ -651,6 +684,7 @@ public class TestF02LexerKeywordFactoring {
 
 	@Test
 	public void testCaseInsensitiveActionsPredicatesNonGreedyNullableAndLength1Exclusions() {
+		// Use minKeywords=1 directly so every single exclusion proves its own soundness guard (not the 12-keyword threshold).
 		// 1. Case-insensitive keyword [iI][fF] (SetTransition) -> excluded
 		ATN ci = new ATN(ATNType.LEXER, 6);
 		ci.ruleToStartState = new RuleStartState[2];
@@ -668,11 +702,11 @@ public class TestF02LexerKeywordFactoring {
 		IntervalSet letters = IntervalSet.of('a', 'z'); letters.add('A', 'Z');
 		addPlusSetRule(ci, ciM, 1, 2, letters, -1);
 		ci.clearDFA();
-		assertNull("Case-insensitive SetTransition keyword must be excluded in P0", LexerKeywordTable.get(ci, 0));
+		assertNull("Case-insensitive SetTransition keyword must be excluded in P0", LexerKeywordAnalyzer.analyze(ci, 0, 1));
 
 		// 2. Identifier with ASCII predicate -> excluded
 		ATN predId = buildTwoRuleAtn("if", false, true, false, false, false, false, -1);
-		assertNull("ASCII-predicated identifier must be excluded", LexerKeywordTable.get(predId, 0));
+		assertNull("ASCII-predicated identifier must be excluded", LexerKeywordAnalyzer.analyze(predId, 0, 1));
 
 		// 3. Identifier with actions (skip / channel / more / mode / type / custom) -> all excluded
 		LexerAction[] badActions = {
@@ -688,44 +722,44 @@ public class TestF02LexerKeywordFactoring {
 			actId.lexerActions = badActions;
 			actId.clearDFA();
 			assertNull("Action-bearing identifier (" + badActions[i].getClass().getSimpleName() + ") must be excluded",
-				LexerKeywordTable.get(actId, 0));
+				LexerKeywordAnalyzer.analyze(actId, 0, 1));
 		}
 
 		// 4. Non-greedy identifier -> excluded
 		ATN nonGreedy = buildTwoRuleAtn("if", true, false, false, false, false, false, -1);
-		assertNull("Non-greedy identifier must be excluded", LexerKeywordTable.get(nonGreedy, 0));
+		assertNull("Non-greedy identifier must be excluded", LexerKeywordAnalyzer.analyze(nonGreedy, 0, 1));
 
 		// 5. Nullable identifier -> excluded
 		ATN nullable = buildTwoRuleAtn("if", false, false, true, false, false, false, -1);
-		assertNull("Nullable identifier must be excluded", LexerKeywordTable.get(nullable, 0));
+		assertNull("Nullable identifier must be excluded", LexerKeywordAnalyzer.analyze(nullable, 0, 1));
 
 		// 6. Length-1 catch-all (ANY : .) -> excluded
 		ATN len1 = buildTwoRuleAtn("a", false, false, false, true, false, false, -1);
-		assertNull("Length-1 catch-all ANY must be excluded", LexerKeywordTable.get(len1, 0));
+		assertNull("Length-1 catch-all ANY must be excluded", LexerKeywordAnalyzer.analyze(len1, 0, 1));
 
 		// 7. EOF-bearing identifier -> excluded
 		ATN eofId = buildTwoRuleAtn("if", false, false, false, false, true, false, -1);
-		assertNull("EOF-bearing identifier must be excluded", LexerKeywordTable.get(eofId, 0));
+		assertNull("EOF-bearing identifier must be excluded", LexerKeywordAnalyzer.analyze(eofId, 0, 1));
 
 		// 8. Keyword with length 64 (> 63) -> excluded; length 63 -> accepted!
 		char[] c64 = new char[64]; Arrays.fill(c64, 'a');
 		ATN kw64 = buildTwoRuleAtn(new String(c64), false, false, false, false, false, false, -1);
-		assertNull("64-char keyword must be excluded", LexerKeywordTable.get(kw64, 0));
+		assertNull("64-char keyword must be excluded", LexerKeywordAnalyzer.analyze(kw64, 0, 1));
 		char[] c63 = new char[63]; Arrays.fill(c63, 'a');
 		String k63 = new String(c63);
 		ATN kw63 = buildTwoRuleAtn(k63, false, false, false, false, false, false, -1);
-		LexerKeywordTable tbl63 = LexerKeywordTable.get(kw63, 0);
+		LexerKeywordTable tbl63 = LexerKeywordAnalyzer.analyze(kw63, 0, 1);
 		assertNotNull("63-char keyword must be accepted", tbl63);
 		assertEquals(1, tbl63.classify(k63, 0, 63));
 		assertEquals(2, tbl63.classify(k63 + "a", 0, 64));
 
 		// 9. Keyword with non-ASCII char -> excluded
 		ATN nonAsciiKw = buildTwoRuleAtn("if\u00e9", false, false, false, false, false, false, -1);
-		assertNull("Non-ASCII keyword must be excluded", LexerKeywordTable.get(nonAsciiKw, 0));
+		assertNull("Non-ASCII keyword must be excluded", LexerKeywordAnalyzer.analyze(nonAsciiKw, 0, 1));
 
 		// 10. Keyword with tokenType > 1022 -> excluded
 		ATN bigType = buildTwoRuleAtn("if", false, false, false, false, false, true, -1);
-		assertNull("Keyword with tokenType > 1022 must be excluded", LexerKeywordTable.get(bigType, 0));
+		assertNull("Keyword with tokenType > 1022 must be excluded", LexerKeywordAnalyzer.analyze(bigType, 0, 1));
 	}
 
 	static ATN buildTwoRuleAtn(String kwLit, boolean nonGreedy, boolean predOnId, boolean nullableId,
@@ -794,37 +828,37 @@ public class TestF02LexerKeywordFactoring {
 
 	@Test
 	public void testRuntimeAtnMutationInvalidatesKeywordsAndClearsModeDfa() {
-		ATN atn = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		ATN atn = buildNKeywordAtn(12, false);
 		LexerKeywordTable before = LexerKeywordTable.get(atn, 0);
 		assertNotNull(before);
 
 		// Lex while keyword table is active (populates suppressed modeToDFA[0])
-		TestLexer lex1 = new TestLexer(atn, CharStreams.fromString("if"), false);
+		TestLexer lex1 = new TestLexer(atn, CharStreams.fromString("zaa"), false);
 		assertEquals(1, lex1.nextToken().getType());
 		assertNotNull(atn.modeToDFA[0].s0.get());
 
 		// Runtime ATN mutation: attach a PredicateTransition onto ID's RuleStartState -> triggers invalidateClosureTables()
-		BasicState predTarget = add(atn, new BasicState(), 1);
-		predTarget.addTransition(new EpsilonTransition(atn.ruleToStartState[1].transition(0).target));
-		atn.ruleToStartState[1].addTransition(new PredicateTransition(predTarget, 1, 0, false));
+		BasicState predTarget = add(atn, new BasicState(), 12);
+		predTarget.addTransition(new EpsilonTransition(atn.ruleToStartState[12].transition(0).target));
+		atn.ruleToStartState[12].addTransition(new PredicateTransition(predTarget, 12, 0, false));
 
-		// Registry dropped -> modeToDFA[0] was cleared -> rebuilt table is null -> 'if' STILL lexes as type 1!
+		// Registry dropped -> modeToDFA[0] was cleared -> rebuilt table is null -> 'zaa' STILL lexes as type 1!
 		assertNull("Mutated ATN with predicated ID must drop keyword table", LexerKeywordTable.get(atn, 0));
-		TestLexer lex2 = new TestLexer(atn, CharStreams.fromString("if"), false);
-		assertEquals("Re-lexing 'if' after mutation must remain 100% sound (IF, not ID)", 1, lex2.nextToken().getType());
+		TestLexer lex2 = new TestLexer(atn, CharStreams.fromString("zaa"), false);
+		assertEquals("Re-lexing 'zaa' after mutation must remain 100% sound (KW0, not ID)", 1, lex2.nextToken().getType());
 		TestLexer lex3 = new TestLexer(atn, CharStreams.fromString("foo"), false);
-		assertEquals(2, lex3.nextToken().getType());
+		assertEquals(13, lex3.nextToken().getType());
 	}
 
 	@Test
 	public void testSupplementary32BitNonAsciiBoundaryAndMultiModeLookup() {
-		// Mode 0: keywords 'if', '$' + ID:[a-z$]+ | U+1F600 (SMP emoji in ID)
+		// Mode 0: keywords 'if', '$', + 10 z-fillers + ID:[a-z$]+ | U+1F600 (SMP emoji in ID)
 		// Mode 1: no keywords (only [0-9]+)
-		// Mode 2: keyword 'let' + ID2:[a-z]+
-		ATN atn = new ATN(ATNType.LEXER, 12);
-		atn.ruleToStartState = new RuleStartState[6];
-		atn.ruleToStopState = new RuleStopState[6];
-		atn.ruleToTokenType = new int[6];
+		// Mode 2: keyword 'let' + 11 z-fillers + ID2:[a-z]+
+		ATN atn = new ATN(ATNType.LEXER, 14);
+		atn.ruleToStartState = new RuleStartState[8];
+		atn.ruleToStopState = new RuleStopState[8];
+		atn.ruleToTokenType = new int[8];
 		TokensStartState m0 = add(atn, new TokensStartState(), -1);
 		TokensStartState m1 = add(atn, new TokensStartState(), -1);
 		TokensStartState m2 = add(atn, new TokensStartState(), -1);
@@ -834,24 +868,26 @@ public class TestF02LexerKeywordFactoring {
 
 		addLiteralRule(atn, m0, 0, 1, "if");
 		addLiteralRule(atn, m0, 1, 2, "$");
+		addLiteralRule(atn, m0, 2, 7, Arrays.copyOf(FILLER_Z_KEYWORDS, 10));
 		IntervalSet id0 = IntervalSet.of('a', 'z');
 		id0.add('$');
 		id0.add(0x1F600); // supplementary code point
-		addPlusSetRule(atn, m0, 2, 3, id0, -1);
+		addPlusSetRule(atn, m0, 3, 3, id0, -1);
 
-		addPlusSetRule(atn, m1, 3, 4, IntervalSet.of('0', '9'), -1);
+		addPlusSetRule(atn, m1, 4, 4, IntervalSet.of('0', '9'), -1);
 
-		addLiteralRule(atn, m2, 4, 5, "let");
-		addPlusSetRule(atn, m2, 5, 6, IntervalSet.of('a', 'z'), -1);
+		addLiteralRule(atn, m2, 5, 5, "let");
+		addLiteralRule(atn, m2, 6, 8, Arrays.copyOf(FILLER_Z_KEYWORDS, 11));
+		addPlusSetRule(atn, m2, 7, 6, IntervalSet.of('a', 'z'), -1);
 		atn.clearDFA();
 
 		LexerKeywordTable kw0 = LexerKeywordTable.get(atn, 0);
 		assertNotNull(kw0);
-		assertEquals(2, kw0.getKeywordCount());
+		assertEquals(12, kw0.getKeywordCount());
 		assertNull(LexerKeywordTable.get(atn, 1));
 		LexerKeywordTable kw2 = LexerKeywordTable.get(atn, 2);
 		assertNotNull(kw2);
-		assertEquals(1, kw2.getKeywordCount());
+		assertEquals(12, kw2.getKeywordCount());
 
 		assertSame(kw0, LexerKeywordTable.getForModeStart(m0));
 		assertNull(LexerKeywordTable.getForModeStart(m1));

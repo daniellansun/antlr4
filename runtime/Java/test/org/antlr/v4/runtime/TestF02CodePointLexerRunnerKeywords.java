@@ -48,12 +48,13 @@ public class TestF02CodePointLexerRunnerKeywords {
 	private static final int T_IF = 1;
 	private static final int T_BOOL = 2;
 	private static final int T_WHILE = 3;
-	private static final int T_ID = 4;
-	private static final int T_WS = 5;
+	private static final int T_FILLER = 4;
+	private static final int T_ID = 5;
+	private static final int T_WS = 6;
 
 	private static final class SimpleLexer extends Lexer {
 		private final ATN atn;
-		private final String[] ruleNames = { "IF", "BOOL", "WHILE", "ID", "WS" };
+		private final String[] ruleNames = { "IF", "BOOL", "WHILE", "FILLER", "ID", "WS" };
 
 		SimpleLexer(ATN atn, CharStream input) {
 			super(input);
@@ -136,20 +137,21 @@ public class TestF02CodePointLexerRunnerKeywords {
 	}
 
 	private static ATN buildKeywordAtn() {
-		ATN atn = new ATN(ATNType.LEXER, 10);
-		atn.ruleToStartState = new RuleStartState[5];
-		atn.ruleToStopState = new RuleStopState[5];
-		atn.ruleToTokenType = new int[5];
+		ATN atn = new ATN(ATNType.LEXER, 12);
+		atn.ruleToStartState = new RuleStartState[6];
+		atn.ruleToStopState = new RuleStopState[6];
+		atn.ruleToTokenType = new int[6];
 		TokensStartState m0 = add(atn, new TokensStartState(), -1);
 		atn.defineMode("DEFAULT_MODE", m0);
 
 		addLiteralRule(atn, m0, 0, T_IF, "if");
 		addLiteralRule(atn, m0, 1, T_BOOL, "true", "false");
 		addLiteralRule(atn, m0, 2, T_WHILE, "while");
+		addLiteralRule(atn, m0, 3, T_FILLER, "zaa", "zab", "zac", "zad", "zae", "zaf", "zag", "zah");
 		IntervalSet idSet = IntervalSet.of('a', 'z');
 		idSet.add('\u00e9');
-		addPlusSetRule(atn, m0, 3, T_ID, idSet);
-		addPlusSetRule(atn, m0, 4, T_WS, IntervalSet.of(' ', ' '));
+		addPlusSetRule(atn, m0, 4, T_ID, idSet);
+		addPlusSetRule(atn, m0, 5, T_WS, IntervalSet.of(' ', ' '));
 		atn.clearDFA();
 		return atn;
 	}
