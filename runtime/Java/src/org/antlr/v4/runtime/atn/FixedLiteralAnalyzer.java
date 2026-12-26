@@ -45,6 +45,9 @@ final class FixedLiteralAnalyzer {
 	/** Shared result for ATNs that carry no provable fixed literal. */
 	static final String[] EMPTY = new String[0];
 
+	/** Upper bound on token types indexed in the fixed-literal table. */
+	private static final int MAX_FIXED_LITERAL_TYPE = 65535;
+
 	private FixedLiteralAnalyzer() {
 	}
 
@@ -72,7 +75,7 @@ final class FixedLiteralAnalyzer {
 		int stepLimit = atn.states.size();
 		for (int r = 0; r < ruleCount; r++) {
 			int type = ruleToTokenType[r];
-			if (type <= 0 || ambiguous[type] || starts[r] == null) {
+			if (type <= 0 || type > maxType || ambiguous[type] || starts[r] == null) {
 				continue;
 			}
 			String literal = literalOfRule(starts[r], atn.lexerActions, stepLimit);
@@ -89,7 +92,10 @@ final class FixedLiteralAnalyzer {
 	private static int maxTokenType(@NotNull int[] ruleToTokenType, int ruleCount) {
 		int maxType = 0;
 		for (int r = 0; r < ruleCount; r++) {
-			maxType = Math.max(maxType, ruleToTokenType[r]);
+			int type = ruleToTokenType[r];
+			if (type > maxType && type <= MAX_FIXED_LITERAL_TYPE) {
+				maxType = type;
+			}
 		}
 		return maxType;
 	}
@@ -106,15 +112,23 @@ final class FixedLiteralAnalyzer {
 		boolean[] ambiguous = new boolean[maxType + 1];
 		for (int r = 0; r < ruleCount; r++) {
 			int type = ruleToTokenType[r];
-			if (type > 0) {
-				ambiguous[type] |= seen[type];
-				seen[type] = true;
+			if (type > 0 && type <= maxType) {
+				if (seen[type]) {
+					ambiguous[type] = true;
+				}
+				else {
+					seen[type] = true;
+				}
 			}
 		}
 		if (actions != null) {
 			for (LexerAction action : actions) {
-				if (action instanceof LexerTypeAction) {
-					int target = ((LexerTypeAction) action).getType();
+				LexerAction unwrapped = action;
+				while (unwrapped instanceof LexerIndexedCustomAction) {
+					unwrapped = ((LexerIndexedCustomAction) unwrapped).getAction();
+				}
+				if (unwrapped instanceof LexerTypeAction) {
+					int target = ((LexerTypeAction) unwrapped).getType();
 					if (target > 0 && target <= maxType) {
 						ambiguous[target] = true;
 					}
@@ -133,13 +147,19 @@ final class FixedLiteralAnalyzer {
 		StringBuilder text = new StringBuilder();
 		ATNState state = start;
 		for (int steps = 0; steps <= stepLimit; steps++) {
-			if (state instanceof RuleStopState) {
-				return text.length() >= 2 ? text.toString() : null;
-			}
-			if (state.getNumberOfTransitions() != 1) {
+			if (state == null) {
 				return null;
 			}
-			Transition t = state.transition(0);
+			if (state instanceof RuleStopState) {
+				if (start.stopState != null && state != start.stopState) {
+					return null;
+				}
+				return text.length() >= 2 ? text.toString() : null;
+			}
+			if (state.getNumberOfOptimizedTransitions() != 1) {
+				return null;
+			}
+			Transition t = state.getOptimizedTransition(0);
 			if (t instanceof AtomTransition) {
 				int c = ((AtomTransition) t).label;
 				if (c < 0 || c > 0xFFFF || (c >= 0xD800 && c <= 0xDFFF)) {

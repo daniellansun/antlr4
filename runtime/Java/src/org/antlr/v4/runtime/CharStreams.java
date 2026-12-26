@@ -487,51 +487,157 @@ public enum CharStreams {
 		throws IOException
 	{
 		try {
-			ByteBuffer utf8BytesIn = ByteBuffer.allocate(bufferSize);
-			char[] outChars = new char[bufferSize];
-			CharBuffer utf16CodeUnitsOut = CharBuffer.wrap(outChars);
-			int initialSize = resolveInitialSize(inputSize, bufferSize);
-			CodePointBuffer.Builder codePointBufferBuilder = CodePointBuffer.builder(initialSize);
-			CharsetDecoder decoder = charset
-					.newDecoder()
-					.onMalformedInput(decodingErrorAction)
-					.onUnmappableCharacter(decodingErrorAction);
-
-			boolean endOfInput = false;
-			while (!endOfInput) {
-				int bytesRead = channel.read(utf8BytesIn);
-				endOfInput = (bytesRead == -1);
-				utf8BytesIn.flip();
-				CoderResult result;
-				do {
-					result = decoder.decode(utf8BytesIn, utf16CodeUnitsOut, endOfInput);
-					if (result.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
-						result.throwException();
-					}
-					utf16CodeUnitsOut.flip();
-					codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
-					utf16CodeUnitsOut.clear();
-				} while (result.isOverflow());
-				utf8BytesIn.compact();
+			if (bufferSize < 0) {
+				throw new IllegalArgumentException("bufferSize must be >= 0: " + bufferSize);
 			}
-			// Handle any bytes at the end of the file which need to
-			// be represented as errors or substitution characters.
-			CoderResult flushResult;
-			do {
-				flushResult = decoder.flush(utf16CodeUnitsOut);
-				if (flushResult.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
-					flushResult.throwException();
-				}
-				utf16CodeUnitsOut.flip();
-				codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
-				utf16CodeUnitsOut.clear();
-			} while (flushResult.isOverflow());
-
-			return codePointBufferBuilder.build();
+			int initialSize = resolveInitialSize(inputSize, bufferSize);
+			Objects.requireNonNull(charset, "charset");
+			if (decodingErrorAction == null) {
+				throw new IllegalArgumentException("Null action");
+			}
+			if (charset.equals(StandardCharsets.ISO_8859_1)
+				|| charset.equals(StandardCharsets.UTF_8)
+				|| charset.equals(StandardCharsets.US_ASCII)) {
+				return drainChannelLatin(channel, charset, bufferSize, decodingErrorAction, initialSize);
+			}
+			return decodeChannel(channel, charset, ByteBuffer.allocate(bufferSize), new char[bufferSize],
+				decodingErrorAction, CodePointBuffer.builder(initialSize));
 		}
 		finally {
 			channel.close();
 		}
+	}
+
+	/**
+	 * Zero-decode drain for {@link StandardCharsets#ISO_8859_1} (every byte is
+	 * its own code point) and for the leading ASCII run of
+	 * {@link StandardCharsets#UTF_8} / {@link StandardCharsets#US_ASCII}
+	 * channels. Bytes are read straight into the final {@code byte[]} storage;
+	 * on the first non-ASCII byte of a UTF-8 / US-ASCII channel the drained
+	 * prefix is adopted without copying and the remaining bytes are decoded by
+	 * {@link #decodeChannel} with the caller's {@link CodingErrorAction}, which
+	 * produces exactly the code points (and exceptions) a full decode would.
+	 */
+	private static CodePointBuffer drainChannelLatin(
+		ReadableByteChannel channel,
+		Charset charset,
+		int bufferSize,
+		CodingErrorAction decodingErrorAction,
+		int initialSize) throws IOException
+	{
+		boolean latin1 = charset.equals(StandardCharsets.ISO_8859_1);
+		byte[] buf = initialSize == 0 ? EMPTY_BYTES : new byte[initialSize];
+		ByteBuffer wrap = ByteBuffer.wrap(buf);
+		ByteBuffer probe = null;
+		int pos = 0;
+		while (true) {
+			if (pos == buf.length) {
+				// Probe a single byte before growing so exact size hints never
+				// trigger a speculative reallocation at EOF.
+				if (probe == null) {
+					probe = ByteBuffer.allocate(1);
+				}
+				probe.clear();
+				int n = channel.read(probe);
+				if (n == -1) {
+					break;
+				}
+				if (n == 0) {
+					continue;
+				}
+				byte b = probe.get(0);
+				if (!latin1 && b < 0) {
+					return decodeChannel(channel, charset, seedDecodeBuffer(bufferSize, probe.array(), 0, 1),
+						new char[bufferSize], decodingErrorAction,
+						CodePointBuffer.Builder.fromAsciiPrefix(buf, pos));
+				}
+				buf = growByteBuffer(buf, pos + 1);
+				buf[pos++] = b;
+				wrap = ByteBuffer.wrap(buf);
+				continue;
+			}
+			int maxChunk = latin1 ? buf.length - pos : Math.min(buf.length - pos, ASCII_READ_CHUNK_SIZE);
+			wrap.limit(pos + maxChunk);
+			wrap.position(pos);
+			int n = channel.read(wrap);
+			if (n == -1) {
+				break;
+			}
+			if (!latin1 && n > 0) {
+				int nonAsciiIdx = findFirstNonAscii(buf, pos, pos + n);
+				if (nonAsciiIdx >= 0) {
+					return decodeChannel(channel, charset,
+						seedDecodeBuffer(bufferSize, buf, nonAsciiIdx, (pos + n) - nonAsciiIdx),
+						new char[bufferSize], decodingErrorAction,
+						CodePointBuffer.Builder.fromAsciiPrefix(buf, nonAsciiIdx));
+				}
+			}
+			pos += n;
+		}
+		return CodePointBuffer.withBytes(ByteBuffer.wrap(buf, 0, pos));
+	}
+
+	/**
+	 * Allocates a decoder input buffer seeded with already-read tail bytes,
+	 * leaving headroom for at least one full UTF-8 sequence beyond the tail so
+	 * a trailing partial sequence can always be completed.
+	 */
+	private static ByteBuffer seedDecodeBuffer(int bufferSize, byte[] tail, int tailOff, int tailLen) {
+		ByteBuffer in = ByteBuffer.allocate(Math.max(bufferSize, tailLen + 4));
+		in.put(tail, tailOff, tailLen);
+		return in;
+	}
+
+	/**
+	 * Streaming {@link CharsetDecoder} loop shared by every
+	 * {@link #bufferFromChannel} path. {@code utf8BytesIn} is in write mode and
+	 * may already hold bytes read from {@code channel}.
+	 */
+	private static CodePointBuffer decodeChannel(
+		ReadableByteChannel channel,
+		Charset charset,
+		ByteBuffer utf8BytesIn,
+		char[] outChars,
+		CodingErrorAction decodingErrorAction,
+		CodePointBuffer.Builder codePointBufferBuilder) throws IOException
+	{
+		CharBuffer utf16CodeUnitsOut = CharBuffer.wrap(outChars);
+		CharsetDecoder decoder = charset
+				.newDecoder()
+				.onMalformedInput(decodingErrorAction)
+				.onUnmappableCharacter(decodingErrorAction);
+
+		boolean endOfInput = false;
+		while (!endOfInput) {
+			int bytesRead = channel.read(utf8BytesIn);
+			endOfInput = (bytesRead == -1);
+			utf8BytesIn.flip();
+			CoderResult result;
+			do {
+				result = decoder.decode(utf8BytesIn, utf16CodeUnitsOut, endOfInput);
+				if (result.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
+					result.throwException();
+				}
+				utf16CodeUnitsOut.flip();
+				codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
+				utf16CodeUnitsOut.clear();
+			} while (result.isOverflow());
+			utf8BytesIn.compact();
+		}
+		// Handle any bytes at the end of the file which need to
+		// be represented as errors or substitution characters.
+		CoderResult flushResult;
+		do {
+			flushResult = decoder.flush(utf16CodeUnitsOut);
+			if (flushResult.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
+				flushResult.throwException();
+			}
+			utf16CodeUnitsOut.flip();
+			codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
+			utf16CodeUnitsOut.clear();
+		} while (flushResult.isOverflow());
+
+		return codePointBufferBuilder.build();
 	}
 
 	private static int resolveInitialSize(long inputSize, int bufferSize) throws IOException {

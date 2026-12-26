@@ -5,6 +5,7 @@
  */
 package org.antlr.v4.runtime;
 
+import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -202,13 +203,50 @@ public class CommonToken implements WritableToken, Serializable {
 		int n = input.size();
 		if ( start<n && stop<n) {
 			if (input instanceof CodePointCharStream) {
-				return ((CodePointCharStream) input).getText(start, stop);
+				return fixedLiteralOrSlice(source.getItem1(), type, (CodePointCharStream) input, start, stop);
 			}
 			return input.getText(Interval.of(start,stop));
 		}
 		else {
 			return "<EOF>";
 		}
+	}
+
+	static String fixedLiteralOrSlice(TokenSource tokenSource, int type, CodePointCharStream cs, int start, int stop) {
+		String literal = fixedLiteral(tokenSource, type, cs, start, stop);
+		return literal != null ? literal : cs.getText(start, stop);
+	}
+
+	/**
+	 * Returns the shared canonical text of a fixed-literal token without
+	 * allocating, or {@code null} when the caller must slice the input.
+	 *
+	 * <p>The literal is returned only when {@code tokenSource} is a
+	 * {@link Lexer} whose ATN proves {@code type} always matches one BMP
+	 * non-surrogate literal of length {@code >= 2}, the bounds satisfy
+	 * {@code 0 <= start < stop < cs.size()}, and the input at
+	 * {@code [start..stop]} equals the literal exactly. The check is read-only,
+	 * so a result is always equal to {@code cs.getText(start, stop)}.</p>
+	 *
+	 * @param tokenSource the token source that created the token
+	 * @param type the token type
+	 * @param cs the input stream the token indexes into
+	 * @param start the token start index
+	 * @param stop the token stop index (inclusive)
+	 * @return the canonical literal, or {@code null}
+	 */
+	static String fixedLiteral(TokenSource tokenSource, int type, CodePointCharStream cs, int start, int stop) {
+		if (stop <= start || start < 0 || type <= 0 || stop >= cs.size || !(tokenSource instanceof Lexer)) {
+			return null;
+		}
+		LexerATNSimulator interp = ((Lexer) tokenSource)._interp;
+		if (interp == null || interp.atn == null) {
+			return null;
+		}
+		String literal = interp.atn.getFixedLiteral(type);
+		return literal != null && literal.length() == stop - start + 1 && cs.matchesExact(start, literal)
+			? literal
+			: null;
 	}
 
 	/**

@@ -50,7 +50,7 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	// Visible for testing.
 	abstract Object getInternalStorage();
 
-	private static final String[] ASCII_STRINGS = new String[128];
+	static final String[] ASCII_STRINGS = new String[128];
 	private static final String CRLF = "\r\n";
 
 	static {
@@ -399,6 +399,29 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	abstract int codePointAt(int index);
 
 	/**
+	 * Zero-allocation read-only comparison: returns {@code true} iff
+	 * {@code start >= 0}, the range {@code [start, start + expected.length())}
+	 * lies within this stream, and every code point in that range equals the
+	 * UTF-16 code unit of {@code expected} at the same offset.
+	 *
+	 * <p>When this returns {@code true}, {@code expected} is exactly equal to
+	 * {@code getText(start, start + expected.length() - 1)}.</p>
+	 *
+	 * @param start the code-point index of the first character to compare
+	 * @param expected the candidate text, compared one UTF-16 unit per code point
+	 * @return {@code true} if the input matches {@code expected} exactly
+	 */
+	abstract boolean matchesExact(int start, String expected);
+
+	/**
+	 * Computes a 32-bit hash directly over the inclusive code-point slice
+	 * {@code [start..stop]} when every code point is BMP ({@code 0..0xFFFF}),
+	 * returning {@code hash & 0xFFFFFFFFL}, or {@code -1L} if any code point
+	 * is outside the BMP. Caller guarantees {@code 0 <= start <= stop < size}.
+	 */
+	abstract long hashBmpSlice(int start, int stop);
+
+	/**
 	 * Advances {@code pos} while {@code pos < limit} and the code point at
 	 * {@code pos} is an ASCII character whose bit is set in {@code (lo, hi)}.
 	 */
@@ -586,6 +609,21 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		boolean matchesExact(int start, String expected) {
+			return str.regionMatches(start, expected, 0, expected.length());
+		}
+
+		@Override
+		long hashBmpSlice(int start, int stop) {
+			final String s = this.str;
+			int h = 0;
+			for (int i = start; i <= stop; i++) {
+				h = 31 * h + s.charAt(i);
+			}
+			return h & 0xFFFFFFFFL;
+		}
+
+		@Override
 		Object getInternalStorage() {
 			final int len = size;
 			boolean nonLatin1 = false;
@@ -724,6 +762,31 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		boolean matchesExact(int start, String expected) {
+			int len = expected.length();
+			if (start < 0 || len > size - start) {
+				return false;
+			}
+			final byte[] arr = this.byteArray;
+			for (int i = 0; i < len; i++) {
+				if ((arr[start + i] & 0xFF) != expected.charAt(i)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		@Override
+		long hashBmpSlice(int start, int stop) {
+			final byte[] arr = this.byteArray;
+			int h = 0;
+			for (int i = start; i <= stop; i++) {
+				h = 31 * h + (arr[i] & 0xFF);
+			}
+			return h & 0xFFFFFFFFL;
+		}
+
+		@Override
 		Object getInternalStorage() {
 			return byteArray;
 		}
@@ -790,6 +853,31 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		boolean matchesExact(int start, String expected) {
+			int len = expected.length();
+			if (start < 0 || len > size - start) {
+				return false;
+			}
+			final char[] arr = this.charArray;
+			for (int i = 0; i < len; i++) {
+				if (arr[start + i] != expected.charAt(i)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		@Override
+		long hashBmpSlice(int start, int stop) {
+			final char[] arr = this.charArray;
+			int h = 0;
+			for (int i = start; i <= stop; i++) {
+				h = 31 * h + arr[i];
+			}
+			return h & 0xFFFFFFFFL;
+		}
+
+		@Override
 		Object getInternalStorage() {
 			return charArray;
 		}
@@ -839,6 +927,35 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 				pos++;
 			}
 			return pos;
+		}
+
+		@Override
+		boolean matchesExact(int start, String expected) {
+			int len = expected.length();
+			if (start < 0 || len > size - start) {
+				return false;
+			}
+			final int[] arr = this.intArray;
+			for (int i = 0; i < len; i++) {
+				if (arr[start + i] != expected.charAt(i)) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		@Override
+		long hashBmpSlice(int start, int stop) {
+			final int[] arr = this.intArray;
+			int h = 0;
+			for (int i = start; i <= stop; i++) {
+				int c = arr[i];
+				if ((c & ~0xFFFF) != 0) {
+					return -1L;
+				}
+				h = 31 * h + c;
+			}
+			return h & 0xFFFFFFFFL;
 		}
 
 		@Override

@@ -65,6 +65,20 @@ public class UnbufferedTokenStream implements TokenStream {
 	 */
 	protected int currentTokenIndex = 0;
 
+	/**
+	 * Capacity requested at construction. When the window grows past
+	 * {@link #SHRINK_THRESHOLD} and then drains, {@link #tokens} is
+	 * reallocated back to this size so a burst of lookahead or a long marked
+	 * region does not pin a large array for the rest of the parse.
+	 */
+	private final int initialBufferSize;
+
+	/**
+	 * Minimum capacity ({@value} slots) a {@link #tokens} array must exceed
+	 * before it is shrunk back to {@link #initialBufferSize}.
+	 */
+	private static final int SHRINK_THRESHOLD = 4096;
+
 	public UnbufferedTokenStream(TokenSource tokenSource) {
 		this(tokenSource, 256);
 	}
@@ -72,6 +86,7 @@ public class UnbufferedTokenStream implements TokenStream {
 	public UnbufferedTokenStream(TokenSource tokenSource, int bufferSize) {
 		this.tokenSource = tokenSource;
 		this.tokens = new Token[bufferSize];
+		this.initialBufferSize = bufferSize;
 		n = 0;
 		fill(1); // prime the pump
 	}
@@ -149,9 +164,18 @@ public class UnbufferedTokenStream implements TokenStream {
 
 		// if we're at last token and no markers, opportunity to flush buffer
 		if ( p == n-1 && numMarkers==0 ) {
+			int oldN = n;
 			n = 0;
 			p = -1; // p++ will leave this at 0
 			lastTokenBufferStart = lastToken;
+			// Drop references to flushed tokens (or the oversized array) so
+			// they do not stay reachable after the parser moves on.
+			if (tokens.length > Math.max(SHRINK_THRESHOLD, initialBufferSize)) {
+				tokens = new Token[initialBufferSize];
+			}
+			else {
+				clearSlots(0, oldN);
+			}
 		}
 
 		p++;
@@ -227,15 +251,39 @@ public class UnbufferedTokenStream implements TokenStream {
 
 		numMarkers--;
 		if ( numMarkers==0 ) { // can we release buffer?
-			if (p > 0) {
+			int oldN = n;
+			int newN = oldN - p;
+			if (newN <= initialBufferSize && tokens.length > Math.max(SHRINK_THRESHOLD, initialBufferSize)) {
+				// Shrink the oversized window while shifting the live tail.
+				Token[] shrunk = new Token[initialBufferSize];
+				System.arraycopy(tokens, p, shrunk, 0, newN);
+				tokens = shrunk;
+				n = newN;
+				p = 0;
+			}
+			else if (p > 0) {
 				// Copy tokens[p]..tokens[n-1] to tokens[0]..tokens[(n-1)-p], reset ptrs
 				// p is last valid token; move nothing if p==n as we have no valid char
-				System.arraycopy(tokens, p, tokens, 0, n - p); // shift n-p tokens from p to 0
-				n = n - p;
+				System.arraycopy(tokens, p, tokens, 0, newN); // shift n-p tokens from p to 0
+				clearSlots(newN, oldN);
+				n = newN;
 				p = 0;
 			}
 
 			lastTokenBufferStart = lastToken;
+		}
+	}
+
+	/**
+	 * Nulls the vacated slots {@code tokens[from..to-1]}, using a single
+	 * store for the common one-slot streaming case.
+	 */
+	private void clearSlots(int from, int to) {
+		if (to - from == 1) {
+			tokens[from] = null;
+		}
+		else {
+			Arrays.fill(tokens, from, to, null);
 		}
 	}
 
