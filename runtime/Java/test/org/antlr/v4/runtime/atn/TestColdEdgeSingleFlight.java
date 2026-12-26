@@ -1,0 +1,365 @@
+/*
+ * Copyright (c) 2012 The ANTLR Project. All rights reserved.
+ * Use of this file is governed by the BSD-3-Clause license that
+ * can be found in the LICENSE.txt file in the project root.
+ */
+package org.antlr.v4.runtime.atn;
+
+import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Exhaustive unit and multi-threaded stress tests for
+ * {@link ColdEdgeSingleFlight} ({@code F27-SF}).
+ */
+public class TestColdEdgeSingleFlight {
+	private static DFA newParserDfa(int decision) {
+		ATN atn = new ATN(ATNType.PARSER, 64);
+		BasicBlockStartState s = new BasicBlockStartState();
+		s.ruleIndex = 0;
+		atn.addState(s);
+		atn.defineDecisionState(s);
+		atn.clearDFA();
+		return atn.decisionToDFA[0];
+	}
+
+	private static DFAState newState(DFA dfa, int num) {
+		ATNConfigSet configs = new ATNConfigSet().clone(true);
+		DFAState ds = new DFAState(dfa.getEmptyEdgeMap(), dfa.getEmptyContextEdgeMap(), configs);
+		ds.stateNumber = num;
+		return ds;
+	}
+
+	private static void activateMultiThread(final ColdEdgeSingleFlight sf, final DFA dfa) throws Exception {
+		// First thread claims single-thread fast path
+		assertNull(sf.enterOrJoin(dfa, null, 0, dfa.getClearEpoch()));
+		assertFalse(sf.isMultiThreadActive());
+		// Second thread activates multi-thread slots
+		Thread helper = new Thread(new Runnable() {
+			@Override public void run() {
+				Object tok = sf.enterOrJoin(dfa, null, 0, dfa.getClearEpoch());
+				if (tok instanceof ColdEdgeSingleFlight.InFlight) {
+					sf.complete((ColdEdgeSingleFlight.InFlight) tok, null);
+				}
+			}
+		});
+		helper.start();
+		helper.join(5000);
+		assertTrue(sf.isMultiThreadActive());
+	}
+
+	@Test
+	public void constructorValidationAndSingleThreadZeroAllocBypass() {
+		try {
+			new ColdEdgeSingleFlight(0L);
+			fail("waitNanos <= 0 must throw");
+		}
+		catch (IllegalArgumentException expected) {
+			assertNotNull(expected);
+		}
+		try {
+			new ColdEdgeSingleFlight(-10L);
+			fail("negative waitNanos must throw");
+		}
+		catch (IllegalArgumentException expected) {
+			assertNotNull(expected);
+		}
+
+		ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight();
+		DFA dfa = newParserDfa(0);
+		final DFAState expected = newState(dfa, 1);
+		final AtomicInteger calls = new AtomicInteger();
+		for (int i = 0; i < 1000; i++) {
+			DFAState got = sf.execute(dfa, null, i, dfa.getClearEpoch(), new ColdEdgeSingleFlight.EdgeComputation() {
+				@Override public DFAState compute() {
+					calls.incrementAndGet();
+					return expected;
+				}
+			});
+			assertSame(expected, got);
+		}
+		assertEquals(1000, calls.get());
+		assertFalse("single-thread usage must never allocate multi-thread slots", sf.isMultiThreadActive());
+	}
+
+	@Test
+	public void eightThreadThunderingHerdDeduplicatesToSingleLeader() throws Exception {
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(5));
+		final DFA dfa = newParserDfa(0);
+		final DFAState from = newState(dfa, 1);
+		final DFAState target = newState(dfa, 2);
+		activateMultiThread(sf, dfa);
+
+		final int threads = 8;
+		final CyclicBarrier barrier = new CyclicBarrier(threads);
+		final AtomicInteger computeCount = new AtomicInteger();
+		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		List<Future<DFAState>> futures = new ArrayList<>();
+		for (int i = 0; i < threads; i++) {
+			futures.add(pool.submit(new java.util.concurrent.Callable<DFAState>() {
+				@Override public DFAState call() throws Exception {
+					barrier.await(5, TimeUnit.SECONDS);
+					return sf.execute(dfa, from, 7, dfa.getClearEpoch(), new ColdEdgeSingleFlight.EdgeComputation() {
+						@Override public DFAState compute() {
+							computeCount.incrementAndGet();
+							try {
+								Thread.sleep(40);
+							}
+							catch (InterruptedException e) {
+								Thread.currentThread().interrupt();
+							}
+							return target;
+						}
+					});
+				}
+			}));
+		}
+		for (Future<DFAState> f : futures) {
+			assertSame(target, f.get(10, TimeUnit.SECONDS));
+		}
+		pool.shutdownNow();
+		assertEquals("only 1 leader must execute ATN closure across 8 racing threads", 1, computeCount.get());
+	}
+
+	@Test
+	public void hashCollisionAndReEntrancyBypassWithoutDeadlock() throws Exception {
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(2));
+		final DFA dfa1 = newParserDfa(0);
+		final DFA dfa2 = newParserDfa(1);
+		final DFAState s1 = newState(dfa1, 1);
+		final DFAState s2 = newState(dfa1, 2);
+		activateMultiThread(sf, dfa1);
+
+		// Find two distinct symbols hashing to the exact same slot (pigeonhole over 65 symbols)
+		int epoch = dfa1.getClearEpoch();
+		int symA = 1;
+		int slotA = ColdEdgeSingleFlight.slotIndex(dfa1, s1, symA, epoch);
+		int symB = -1;
+		for (int sym = 2; sym < 200; sym++) {
+			if (ColdEdgeSingleFlight.slotIndex(dfa1, s1, sym, epoch) == slotA) {
+				symB = sym;
+				break;
+			}
+		}
+		assertTrue("must find colliding symbol", symB > 0);
+
+		// Leader claims slotA for (dfa1, s1, symA, epoch)
+		Object tok = sf.enterOrJoin(dfa1, s1, symA, epoch);
+		assertTrue(tok instanceof ColdEdgeSingleFlight.InFlight);
+		final ColdEdgeSingleFlight.InFlight flight = (ColdEdgeSingleFlight.InFlight) tok;
+		try {
+			// 1. Same-thread re-entrancy on identical key MUST bypass immediately (null)
+			assertNull(sf.enterOrJoin(dfa1, s1, symA, epoch));
+			// 2. Hash collision on different symbol (from another thread!) MUST bypass immediately (null)
+			final int collidingSym = symB;
+			final AtomicReference<Object> otherRes = new AtomicReference<Object>("UNSET");
+			Thread t = new Thread(new Runnable() {
+				@Override public void run() {
+					otherRes.set(sf.enterOrJoin(dfa1, s1, collidingSym, dfa1.getClearEpoch()));
+				}
+			});
+			t.start();
+			t.join(2000);
+			assertNull("hash collision must bypass immediately", otherRes.get());
+
+			// Key mismatch branches: different dfa, different fromState, different epoch
+			assertFalse(flight.matches(dfa2, s1, symA, epoch));
+			assertFalse(flight.matches(dfa1, s2, symA, epoch));
+			assertFalse(flight.matches(dfa1, s1, symA, epoch + 1));
+			assertTrue(flight.matches(dfa1, s1, symA, epoch));
+		}
+		finally {
+			sf.complete(flight, s2);
+		}
+		// Double complete is a safe no-op
+		sf.complete(flight, s2);
+	}
+
+	@Test
+	public void leaderExceptionNullResultTimeoutInterruptAndEpochRaceFallBackCleanly() throws Exception {
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.MILLISECONDS.toNanos(40));
+		final DFA dfa = newParserDfa(0);
+		final DFAState from = newState(dfa, 1);
+		final DFAState fallbackState = newState(dfa, 99);
+		activateMultiThread(sf, dfa);
+
+		// 1. Leader throws RuntimeException -> waiter wakes, gets null, computes locally!
+		final CountDownLatch leaderIn = new CountDownLatch(1);
+		final CountDownLatch releaseThrow = new CountDownLatch(1);
+		final AtomicBoolean leaderThrew = new AtomicBoolean();
+		Thread leader = new Thread(new Runnable() {
+			@Override public void run() {
+				try {
+					sf.execute(dfa, from, 10, dfa.getClearEpoch(), new ColdEdgeSingleFlight.EdgeComputation() {
+						@Override public DFAState compute() {
+							leaderIn.countDown();
+							try {
+								releaseThrow.await(5, TimeUnit.SECONDS);
+							}
+							catch (InterruptedException e) {
+								Thread.currentThread().interrupt();
+							}
+							throw new IllegalStateException("boom");
+						}
+					});
+				}
+				catch (IllegalStateException expected) {
+					leaderThrew.set(true);
+				}
+			}
+		});
+		leader.start();
+		assertTrue(leaderIn.await(5, TimeUnit.SECONDS));
+		final AtomicReference<DFAState> waiterOut = new AtomicReference<>();
+		Thread waiter = new Thread(new Runnable() {
+			@Override public void run() {
+				waiterOut.set(sf.execute(dfa, from, 10, dfa.getClearEpoch(), new ColdEdgeSingleFlight.EdgeComputation() {
+					@Override public DFAState compute() {
+						return fallbackState;
+					}
+				}));
+			}
+		});
+		waiter.start();
+		Thread.sleep(10);
+		releaseThrow.countDown();
+		leader.join(5000);
+		waiter.join(5000);
+		assertTrue(leaderThrew.get());
+		assertSame(fallbackState, waiterOut.get());
+
+		// 2. Timeout fallback when leader stalls longer than waitNanos
+		Object tok = sf.enterOrJoin(dfa, from, 11, dfa.getClearEpoch());
+		assertTrue(tok instanceof ColdEdgeSingleFlight.InFlight);
+		final ColdEdgeSingleFlight.InFlight stalled = (ColdEdgeSingleFlight.InFlight) tok;
+		final AtomicReference<Object> timedOut = new AtomicReference<Object>("UNSET");
+		Thread tWait = new Thread(new Runnable() {
+			@Override public void run() {
+				timedOut.set(sf.enterOrJoin(dfa, from, 11, dfa.getClearEpoch()));
+			}
+		});
+		tWait.start();
+		tWait.join(5000);
+		assertNull("timed-out waiter must fall back (null)", timedOut.get());
+		sf.complete(stalled, fallbackState);
+
+		// 3. Interrupt preservation (both parked interrupt AND pre-interrupted thread)
+		Object tok2 = sf.enterOrJoin(dfa, from, 12, dfa.getClearEpoch());
+		assertTrue(tok2 instanceof ColdEdgeSingleFlight.InFlight);
+		final ColdEdgeSingleFlight.InFlight held = (ColdEdgeSingleFlight.InFlight) tok2;
+		final AtomicBoolean preservedParked = new AtomicBoolean();
+		final AtomicReference<Object> parkedRes = new AtomicReference<Object>("UNSET");
+		Thread intParked = new Thread(new Runnable() {
+			@Override public void run() {
+				parkedRes.set(sf.enterOrJoin(dfa, from, 12, dfa.getClearEpoch()));
+				preservedParked.set(Thread.currentThread().isInterrupted());
+			}
+		});
+		intParked.start();
+		Thread.sleep(10);
+		intParked.interrupt();
+		intParked.join(5000);
+		assertNull(parkedRes.get());
+		assertTrue("interrupt flag must be preserved after parked interruption", preservedParked.get());
+
+		final AtomicBoolean preservedPre = new AtomicBoolean();
+		final AtomicReference<Object> preRes = new AtomicReference<Object>("UNSET");
+		Thread intPre = new Thread(new Runnable() {
+			@Override public void run() {
+				Thread.currentThread().interrupt();
+				preRes.set(sf.enterOrJoin(dfa, from, 12, dfa.getClearEpoch()));
+				preservedPre.set(Thread.currentThread().isInterrupted());
+			}
+		});
+		intPre.start();
+		intPre.join(5000);
+		assertNull(preRes.get());
+		assertTrue("interrupt flag must be preserved on pre-interrupted join", preservedPre.get());
+		sf.complete(held, fallbackState);
+
+		// 4. Epoch race: dfa.clear() bumps clearEpoch before leader finishes -> waiter gets null!
+		final int epochBefore = dfa.getClearEpoch();
+		Object tok3 = sf.enterOrJoin(dfa, from, 13, epochBefore);
+		assertTrue(tok3 instanceof ColdEdgeSingleFlight.InFlight);
+		final ColdEdgeSingleFlight.InFlight raced = (ColdEdgeSingleFlight.InFlight) tok3;
+		final AtomicReference<Object> racedRes = new AtomicReference<Object>("UNSET");
+		Thread epochWaiter = new Thread(new Runnable() {
+			@Override public void run() {
+				racedRes.set(sf.enterOrJoin(dfa, from, 13, epochBefore));
+			}
+		});
+		epochWaiter.start();
+		Thread.sleep(10);
+		dfa.clear();
+		sf.complete(raced, fallbackState);
+		// Second complete() call must be a safe no-op that preserves the published result
+		sf.complete(raced, null);
+		assertSame(fallbackState, raced.result);
+		epochWaiter.join(5000);
+		assertNull("stale-epoch result must be rejected (null)", racedRes.get());
+	}
+
+	@Test
+	public void multiThreadStressWithConcurrentClearsAndCollisions() throws Exception {
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.MILLISECONDS.toNanos(50));
+		final DFA dfa = newParserDfa(0);
+		final DFAState from = newState(dfa, 1);
+		final DFAState target = newState(dfa, 2);
+
+		ExecutorService pool = Executors.newFixedThreadPool(4);
+		final CyclicBarrier start = new CyclicBarrier(4);
+		List<Future<?>> futures = new ArrayList<>();
+		for (int t = 0; t < 4; t++) {
+			final int tid = t;
+			futures.add(pool.submit(new Runnable() {
+				@Override public void run() {
+					try {
+						start.await(5, TimeUnit.SECONDS);
+					}
+					catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+					for (int i = 0; i < 600; i++) {
+						int epoch = dfa.getClearEpoch();
+						int sym = (i % 5);
+						DFAState res = sf.execute(dfa, from, sym, epoch, new ColdEdgeSingleFlight.EdgeComputation() {
+							@Override public DFAState compute() {
+								return target;
+							}
+						});
+						assertSame(target, res);
+						if (tid == 0 && (i % 75) == 0) {
+							dfa.clear();
+						}
+					}
+				}
+			}));
+		}
+		for (Future<?> f : futures) {
+			f.get(30, TimeUnit.SECONDS);
+		}
+		pool.shutdownNow();
+		assertTrue(sf.isMultiThreadActive());
+	}
+}
