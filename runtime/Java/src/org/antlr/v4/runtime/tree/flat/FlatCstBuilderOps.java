@@ -15,109 +15,351 @@ import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.ref.SoftReference;
 import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * Package-private engine implementing {@link FlatCstBuilder} SoA mutations,
- * {@code O(1)} left-recursion reparenting, sparse empty-rule span tracking,
- * packed token matching, and on-demand recovery spine materialization so
- * {@link FlatCstBuilder} stays concise with hot C2-inlined entry points.
+ * Package-private engine implementing {@link FlatCstBuilder} thread-pooled
+ * scratch lifecycle, deferred epsilon-sync materialization, transient
+ * prediction-spine reuse, {@code O(1)} left-recursion reparenting, and
+ * consolidated cold slow/recovery dispatchers ({@code > 325 B}) so
+ * {@link FlatCstBuilder}'s hot entry points stay compact for OpenJDK 8/17/25
+ * C2 inlining.
  */
 final class FlatCstBuilderOps {
 	static final int FORCE_SPARSE = -2;
+	static final int OP_MATCH = 0;
+	static final int OP_MATCH_STATE = 1;
+	static final int OP_MATCH_EOF = 2;
+	static final int OP_MATCH_WILDCARD = 3;
+	static final int OP_MATCH_SET = 4;
+	static final int OP_MATCH_SET_EOF = 5;
+	static final int OP_MATCH_SET2 = 6;
+	static final int OP_MATCH_SET_MASK = 7;
+
+	static final int SYNC_LA = 0;
+	static final int SYNC_CHOICE_MISS = 1;
+	static final int RECOVER_EXCEPTION = 2;
+	static final int FLUSH_DEFERRED = 3;
+
+	private static final int INITIAL_STACK_FRAMES = 32;
+	private static final int INITIAL_STACK_INTS = INITIAL_STACK_FRAMES << FlatCstBuilder.FRAME_SHIFT;
+	private static final int MAX_POOLED_NODE_CAP = 32768;
+	private static final int MAX_POOLED_STACK_INTS = 256 << FlatCstBuilder.FRAME_SHIFT;
+	private static final int MAX_POOLED_DEFERRED_INTS = 512;
+	private static final int GROWTH_1_5X_NODE_THRESHOLD = 65536;
+
+	/**
+	 * ClassLoader-safe bootstrap-type scratch pool storing a single
+	 * {@code SoftReference<Object[]>} per platform thread:
+	 * {@code [0..3]} SoA node arrays, {@code [4]} stride-8 frame stack,
+	 * {@code [5]} nullable deferred-sync frame stack, {@code [6]} self-ref.
+	 */
+	private static final ThreadLocal<Object[]> SCRATCH_POOL = new ThreadLocal<Object[]>() {
+		@Override
+		protected Object[] initialValue() {
+			return new Object[1];
+		}
+	};
+
+	private static final class VirtualThreadDetector {
+		@Nullable
+		static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
+
+		@Nullable
+		private static MethodHandle resolveIsVirtualHandle() {
+			try {
+				return MethodHandles.publicLookup().findVirtual(
+					Thread.class, "isVirtual", MethodType.methodType(boolean.class));
+			}
+			catch (NoSuchMethodException | IllegalAccessException e) {
+				return null;
+			}
+		}
+	}
 
 	private FlatCstBuilderOps() {
 	}
 
-	static int encodeRule(int ruleIndex, int altNum) {
+	static boolean isCurrentThreadVirtual() {
+		Thread current = Thread.currentThread();
+		if (current.getClass() == Thread.class) {
+			return false;
+		}
+		MethodHandle mh = VirtualThreadDetector.IS_VIRTUAL_MH;
+		if (mh == null) {
+			return false;
+		}
+		try {
+			return (boolean) mh.invokeExact(current);
+		}
+		catch (Throwable t) {
+			return false;
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	static void initBuffers(@NotNull FlatCstBuilder b, boolean usePool) {
+		if (usePool && !isCurrentThreadVirtual()) {
+			Object[] slot = SCRATCH_POOL.get();
+			SoftReference<Object[]> ref = (SoftReference<Object[]>) slot[0];
+			Object[] bundle = ref != null ? ref.get() : null;
+			if (bundle != null) {
+				slot[0] = null;
+				b.poolSlot = slot;
+				b.poolBundle = bundle;
+				b.kindAndPayload = (int[]) bundle[0];
+				b.parentIdx = (int[]) bundle[1];
+				b.firstChild = (int[]) bundle[2];
+				b.nextSibling = (int[]) bundle[3];
+				b.frameStack = (int[]) bundle[4];
+				b.deferredFrames = (int[]) bundle[5];
+				return;
+			}
+			int cap = FlatCstParserSupport.estimateInitialNodeCap(b.tokens);
+			int[] kp = new int[cap];
+			int[] par = new int[cap];
+			int[] fc = new int[cap];
+			int[] ns = new int[cap];
+			int[] fs = new int[INITIAL_STACK_INTS];
+			b.kindAndPayload = kp;
+			b.parentIdx = par;
+			b.firstChild = fc;
+			b.nextSibling = ns;
+			b.frameStack = fs;
+			if (cap <= MAX_POOLED_NODE_CAP) {
+				Object[] fresh = new Object[] { kp, par, fc, ns, fs, null, null };
+				fresh[6] = new SoftReference<>(fresh);
+				b.poolSlot = slot;
+				b.poolBundle = fresh;
+			}
+			return;
+		}
+		int cap = FlatCstParserSupport.estimateInitialNodeCap(b.tokens);
+		b.kindAndPayload = new int[cap];
+		b.parentIdx = new int[cap];
+		b.firstChild = new int[cap];
+		b.nextSibling = new int[cap];
+		b.frameStack = new int[INITIAL_STACK_INTS];
+	}
+
+	static void releaseScratch(@NotNull FlatCstBuilder b) {
+		Object[] slot = b.poolSlot;
+		Object[] bundle = b.poolBundle;
+		b.poolSlot = null;
+		b.poolBundle = null;
+		if (slot == null || bundle == null) {
+			return;
+		}
+		if (b.kindAndPayload.length <= MAX_POOLED_NODE_CAP) {
+			bundle[0] = b.kindAndPayload;
+			bundle[1] = b.parentIdx;
+			bundle[2] = b.firstChild;
+			bundle[3] = b.nextSibling;
+		}
+		if (b.frameStack.length <= MAX_POOLED_STACK_INTS) {
+			bundle[4] = b.frameStack;
+		}
+		if (b.deferredFrames != null && b.deferredFrames.length <= MAX_POOLED_DEFERRED_INTS) {
+			bundle[5] = b.deferredFrames;
+		}
+		slot[0] = bundle[6];
+	}
+
+	static int enterRuleSlow(@NotNull FlatCstBuilder b,
+							 int ruleIndex,
+							 int altNum,
+							 int startState,
+							 int parentState)
+	{
 		if (ruleIndex < 0 || ruleIndex > FlatCst.MAX_RULE_INDEX) {
 			throw new IllegalArgumentException("ruleIndex out of range: " + ruleIndex);
 		}
 		if (altNum < 0 || altNum > FlatCst.ALT_NUM_MASK) {
 			throw new IllegalArgumentException("altNum out of range: " + altNum);
 		}
-		return (ruleIndex << FlatCst.RULE_INDEX_SHIFT) | altNum;
+		if (b.parser != null && startState >= 0) {
+			b.parser.setState(startState);
+		}
+		int n = allocNode(b);
+		b.kindAndPayload[n] = (ruleIndex << FlatCst.RULE_INDEX_SHIFT) | altNum;
+		int d = b.depth;
+		int base = d << FlatCstBuilder.FRAME_SHIFT;
+		int[] fs = b.frameStack;
+		if (base >= fs.length) {
+			fs = growStack(b);
+		}
+		int prevSib;
+		if (d > 0) {
+			int pBase = base - FlatCstBuilder.FRAME_STRIDE;
+			int parent = fs[pBase + FlatCstBuilder.OFF_NODE];
+			b.parentIdx[n] = parent;
+			prevSib = fs[pBase + FlatCstBuilder.OFF_LAST_CHILD];
+			if (prevSib == FlatCst.NONE) {
+				b.firstChild[parent] = n;
+			}
+			else {
+				b.nextSibling[prevSib] = n;
+			}
+			fs[pBase + FlatCstBuilder.OFF_LAST_CHILD] = n;
+		}
+		else {
+			b.parentIdx[n] = FlatCst.NONE;
+			b.rootIndex = n;
+			prevSib = FlatCst.NONE;
+		}
+		int startTok = b.tokens != null
+			? FlatCstParserSupport.currentTokenIndex(b.tokens, b.fastCommon)
+			: FlatCst.NONE;
+		fs[base + FlatCstBuilder.OFF_NODE] = n;
+		fs[base + FlatCstBuilder.OFF_INV_STATE] = parentState;
+		fs[base + FlatCstBuilder.OFF_START_TOK] = startTok;
+		fs[base + FlatCstBuilder.OFF_FIRST_LEAF] = FlatCst.NONE;
+		fs[base + FlatCstBuilder.OFF_LAST_LEAF] = FlatCst.NONE;
+		fs[base + FlatCstBuilder.OFF_LAST_CHILD] = FlatCst.NONE;
+		fs[base + FlatCstBuilder.OFF_REC_PREV_SIB] = prevSib;
+		b.depth = d + 1;
+		return n;
+	}
+
+	static void throwBadSetAlt(int depth, int altNum) {
+		if (depth <= 0) {
+			throw new IllegalStateException("No active rule frame");
+		}
+		throw new IllegalArgumentException("altNum out of range: " + altNum);
 	}
 
 	static int encodeToken(int kind, int tokenIndex) {
-		if (tokenIndex < 0 || tokenIndex > FlatCst.PAYLOAD_MASK) {
+		if ((tokenIndex & ~FlatCst.PAYLOAD_MASK) != 0) {
 			throw new IllegalArgumentException("tokenIndex out of range: " + tokenIndex);
 		}
 		return (kind << FlatCst.KIND_SHIFT) | tokenIndex;
 	}
 
-	static int enterRule(@NotNull FlatCstBuilder b,
-						 int ruleIndex,
-						 int altNum,
-						 int startState,
-						 int parentState,
-						 boolean recursion)
-	{
-		if (b.parser != null && startState >= 0) {
-			b.parser.setState(startState);
+	static void saveDeferredFrame(@NotNull FlatCstBuilder b, int frameIdx, int node, int invState) {
+		int off = frameIdx << 1;
+		int[] df = b.deferredFrames;
+		if (df == null || off + 1 >= df.length) {
+			df = growDeferredFrames(b, off + 2);
 		}
-		int node = allocNode(b);
-		b.kindAndPayload[node] = encodeRule(ruleIndex, altNum);
-		int prevSib = b.depth > 0 ? b.openLastChild[b.depth - 1] : FlatCst.NONE;
-		attachRuleNode(b, node);
-		int d = b.depth;
-		if (d == b.openNodes.length) {
-			growStack(b);
-		}
-		b.openNodes[d] = node;
-		b.openInvokingStates[d] = parentState;
-		b.openRuleIndices[d] = ruleIndex;
-		b.openStartTok[d] = b.tokens != null
-			? FlatCstParserSupport.currentTokenIndex(b.tokens, b.fastCommon)
-			: FlatCst.NONE;
-		b.openFirstLeafTok[d] = FlatCst.NONE;
-		b.openLastLeafTok[d] = FlatCst.NONE;
-		b.openLastChild[d] = FlatCst.NONE;
-		b.openRecPrevSib[d] = prevSib;
-		b.depth = d + 1;
-		return node;
+		df[off] = (b.kindAndPayload[node] & FlatCst.PAYLOAD_MASK) >>> FlatCst.RULE_INDEX_SHIFT;
+		df[off + 1] = invState;
+		b.deferredLivePrefix = frameIdx;
 	}
 
-	static void setAlt(@NotNull FlatCstBuilder b, int altNum) {
-		if (b.depth <= 0) {
-			throw new IllegalStateException("No active rule frame");
+	@NotNull
+	private static int[] growDeferredFrames(@NotNull FlatCstBuilder b, int minLen) {
+		int[] df = b.deferredFrames;
+		int cap = df == null ? Math.max(64, minLen) : Math.max(df.length << 1, minLen);
+		int[] grown = df == null ? new int[cap] : Arrays.copyOf(df, cap);
+		b.deferredFrames = grown;
+		return grown;
+	}
+
+	static void flushDeferredSync(@NotNull FlatCstBuilder b) {
+		if (b.deferredSyncState >= 0) {
+			try {
+				syncOrRecoverSlow(b, FLUSH_DEFERRED, 0, null);
+			}
+			catch (RecognitionException impossible) {
+				throw new IllegalStateException(impossible);
+			}
+		}
+	}
+
+	/**
+	 * Consolidated cold exit/unroll handler ({@code > 325 B} with sparse-span
+	 * recording so C2 never bloats {@link FlatCstBuilder#exitRule()} past
+	 * OpenJDK 8 {@code InlineSmallCode}).
+	 */
+	static void exitRuleSlow(@NotNull FlatCstBuilder b, boolean isUnroll, int recMark) {
+		if (isUnroll) {
+			if (b.parser != null) {
+				FlatCstParserSupport.popPrecedence(b.parser);
+			}
+			if (b.depth <= 0 || b.depth - 1 != recMark) {
+				throw new IllegalStateException("Mismatched unrollRecursion mark: " + recMark);
+			}
+		}
+		else if (b.depth <= 0) {
+			throw new IllegalStateException("Unbalanced exitRule()");
+		}
+		int d = --b.depth;
+		int base = d << FlatCstBuilder.FRAME_SHIFT;
+		int[] fs = b.frameStack;
+		int node = fs[base + FlatCstBuilder.OFF_NODE];
+		int invState = fs[base + FlatCstBuilder.OFF_INV_STATE];
+		if (d < b.deferredLivePrefix) {
+			saveDeferredFrame(b, d, node, invState);
+		}
+		if (!isUnroll && b.parser != null) {
+			b.parser.setState(invState);
+		}
+		int startTok = fs[base + FlatCstBuilder.OFF_START_TOK];
+		int stopTok = currentStopTokenIndex(b);
+		if (b.tokens != null && (b.firstChild[node] == FlatCst.NONE
+			|| fs[base + FlatCstBuilder.OFF_FIRST_LEAF] != startTok
+			|| fs[base + FlatCstBuilder.OFF_LAST_LEAF] != stopTok)) {
+			int spN = b.sparseSpanCount;
+			int[] spNodes = b.sparseRuleNodes;
+			if (spNodes == null) {
+				b.sparseRuleNodes = new int[8];
+				b.sparseStartTok = new int[8];
+				b.sparseStopTok = new int[8];
+			}
+			else if (spN == spNodes.length) {
+				int cap = spN << 1;
+				b.sparseRuleNodes = Arrays.copyOf(spNodes, cap);
+				b.sparseStartTok = Arrays.copyOf(b.sparseStartTok, cap);
+				b.sparseStopTok = Arrays.copyOf(b.sparseStopTok, cap);
+			}
+			b.sparseRuleNodes[spN] = node;
+			b.sparseStartTok[spN] = startTok;
+			b.sparseStopTok[spN] = stopTok;
+			b.sparseSpanCount = spN + 1;
+		}
+		if (d > 0) {
+			int pBase = base - FlatCstBuilder.FRAME_STRIDE;
+			if (fs[base + FlatCstBuilder.OFF_REC_PREV_SIB] == FlatCst.NONE) {
+				fs[pBase + FlatCstBuilder.OFF_FIRST_LEAF] = startTok;
+			}
+			fs[pBase + FlatCstBuilder.OFF_LAST_LEAF] = stopTok;
+		}
+	}
+
+	static int pushRecursionSlow(@NotNull FlatCstBuilder b, int ruleIndex, int altNum, int startState) {
+		int d = b.depth;
+		if (d <= 0) {
+			throw new IllegalStateException("No active recursion frame");
+		}
+		if (ruleIndex < 0 || ruleIndex > FlatCst.MAX_RULE_INDEX) {
+			throw new IllegalArgumentException("ruleIndex out of range: " + ruleIndex);
 		}
 		if (altNum < 0 || altNum > FlatCst.ALT_NUM_MASK) {
 			throw new IllegalArgumentException("altNum out of range: " + altNum);
 		}
-		int node = b.openNodes[b.depth - 1];
-		b.kindAndPayload[node] = (b.kindAndPayload[node] & ~FlatCst.ALT_NUM_MASK) | altNum;
-	}
-
-	static void exitRule(@NotNull FlatCstBuilder b) {
-		if (b.depth <= 0) {
-			throw new IllegalStateException("Unbalanced exitRule()");
+		int idx = d - 1;
+		int base = idx << FlatCstBuilder.FRAME_SHIFT;
+		int[] fs = b.frameStack;
+		int prev = fs[base + FlatCstBuilder.OFF_NODE];
+		if (idx < b.deferredLivePrefix) {
+			saveDeferredFrame(b, idx, prev, fs[base + FlatCstBuilder.OFF_INV_STATE]);
 		}
-		int idx = --b.depth;
-		finalizeRuleSpan(b, idx, b.openNodes[idx]);
-		if (b.parser != null) {
-			b.parser.setState(b.openInvokingStates[idx]);
-		}
-	}
-
-	static int pushRecursion(@NotNull FlatCstBuilder b, int ruleIndex, int altNum, int startState) {
-		if (b.depth <= 0) {
-			throw new IllegalStateException("No active recursion frame");
-		}
-		int idx = b.depth - 1;
-		int prev = b.openNodes[idx];
 		int prevStop = currentStopTokenIndex(b);
-		int startTok = b.openStartTok[idx];
+		int startTok = fs[base + FlatCstBuilder.OFF_START_TOK];
 		if (b.tokens != null && (b.firstChild[prev] == FlatCst.NONE
-			|| b.openFirstLeafTok[idx] != startTok
-			|| b.openLastLeafTok[idx] != prevStop)) {
+			|| fs[base + FlatCstBuilder.OFF_FIRST_LEAF] != startTok
+			|| fs[base + FlatCstBuilder.OFF_LAST_LEAF] != prevStop)) {
 			recordSparseSpan(b, prev, startTok, prevStop);
 		}
 		int recIdx = allocNode(b);
 		int parent = b.parentIdx[prev];
-		int prevSib = b.openRecPrevSib[idx];
-		b.kindAndPayload[recIdx] = encodeRule(ruleIndex, altNum);
+		int prevSib = fs[base + FlatCstBuilder.OFF_REC_PREV_SIB];
+		b.kindAndPayload[recIdx] = (ruleIndex << FlatCst.RULE_INDEX_SHIFT) | altNum;
 		b.parentIdx[recIdx] = parent;
 		b.firstChild[recIdx] = prev;
 		b.nextSibling[recIdx] = b.nextSibling[prev];
@@ -130,38 +372,27 @@ final class FlatCstBuilderOps {
 			else {
 				b.firstChild[parent] = recIdx;
 			}
-			if (idx > 0 && b.openLastChild[idx - 1] == prev) {
-				b.openLastChild[idx - 1] = recIdx;
+			if (idx > 0 && fs[base - FlatCstBuilder.FRAME_STRIDE + FlatCstBuilder.OFF_LAST_CHILD] == prev) {
+				fs[base - FlatCstBuilder.FRAME_STRIDE + FlatCstBuilder.OFF_LAST_CHILD] = recIdx;
 			}
 		}
 		else {
 			b.rootIndex = recIdx;
 		}
-		b.openNodes[idx] = recIdx;
-		b.openRuleIndices[idx] = ruleIndex;
-		b.openLastChild[idx] = prev;
-		b.openFirstLeafTok[idx] = startTok;
-		b.openLastLeafTok[idx] = prevStop;
+		fs[base + FlatCstBuilder.OFF_NODE] = recIdx;
+		fs[base + FlatCstBuilder.OFF_LAST_CHILD] = prev;
+		fs[base + FlatCstBuilder.OFF_FIRST_LEAF] = startTok;
+		fs[base + FlatCstBuilder.OFF_LAST_LEAF] = prevStop;
 		if (b.parser != null && startState >= 0) {
 			b.parser.setState(startState);
 		}
 		return recIdx;
 	}
 
-	static void unrollRecursion(@NotNull FlatCstBuilder b, int recMark) {
-		if (b.parser != null) {
-			FlatCstParserSupport.popPrecedence(b.parser);
-		}
-		if (b.depth <= 0 || b.depth - 1 != recMark) {
-			throw new IllegalStateException("Mismatched unrollRecursion mark: " + recMark);
-		}
-		int idx = --b.depth;
-		finalizeRuleSpan(b, idx, b.openNodes[idx]);
-	}
-
 	static int appendLeaf(@NotNull FlatCstBuilder b, int kind, int tokenIndex) {
+		int encoded = encodeToken(kind, tokenIndex);
 		int node = allocNode(b);
-		b.kindAndPayload[node] = encodeToken(kind, tokenIndex);
+		b.kindAndPayload[node] = encoded;
 		attachNode(b, node, tokenIndex);
 		return node;
 	}
@@ -175,24 +406,94 @@ final class FlatCstBuilderOps {
 		return node;
 	}
 
-	static void match(@NotNull FlatCstBuilder b, int ttype) throws RecognitionException {
-		if (ttype == Token.EOF) {
-			matchEOF(b);
-			return;
-		}
-		if (b.la1() != ttype) {
-			recoverInline(b, true);
-			return;
-		}
-		consumeMatchedNonEof(b);
+	static int la1Generic(@NotNull FlatCstBuilder b) {
+		return FlatCstParserSupport.la1(requireTokens(b), b.fastCommon);
 	}
 
-	static void matchEOF(@NotNull FlatCstBuilder b) throws RecognitionException {
-		if (b.la1() != Token.EOF) {
-			recoverInline(b, true);
+	/**
+	 * Consolidated cold matcher/recovery dispatcher intentionally sized above
+	 * {@code 325 B} ({@code FreqInlineSize}) so C2 never inlines cold recovery
+	 * or EOF/generic paths into {@link FlatCstBuilder#match},
+	 * {@link FlatCstBuilder#matchSet2}, or {@link FlatCstBuilder#matchSetMask}.
+	 */
+	static void matchSlowDispatch(@NotNull FlatCstBuilder b, int op, int state, int a1, int a2, long mask)
+		throws RecognitionException
+	{
+		Parser p = requireParser(b);
+		if (state >= 0) {
+			p.setState(state);
+		}
+		boolean matched;
+		boolean recordMissingAsError = true;
+		switch (op) {
+		case OP_MATCH:
+		case OP_MATCH_STATE:
+			if (a1 == Token.EOF) {
+				if (b.la1() == Token.EOF) {
+					finishMatchEof(b, p);
+					return;
+				}
+				matched = false;
+			}
+			else {
+				matched = b.la1() == a1;
+			}
+			break;
+		case OP_MATCH_EOF:
+			if (b.la1() == Token.EOF) {
+				finishMatchEof(b, p);
+				return;
+			}
+			matched = false;
+			break;
+		case OP_MATCH_WILDCARD:
+			matched = b.la1() > 0;
+			break;
+		case OP_MATCH_SET:
+			matched = a1 != 0;
+			recordMissingAsError = false;
+			break;
+		case OP_MATCH_SET_EOF:
+			if (a1 != 0) {
+				if (b.la1() == Token.EOF) {
+					finishMatchEof(b, p);
+					return;
+				}
+				matched = true;
+			}
+			else {
+				matched = false;
+				recordMissingAsError = false;
+			}
+			break;
+		case OP_MATCH_SET2: {
+			int la = b.la1();
+			matched = la == a1 || la == a2;
+			recordMissingAsError = false;
+			break;
+		}
+		case OP_MATCH_SET_MASK: {
+			int d = b.la1() - a1;
+			matched = (d & ~0x3f) == 0 && ((1L << d) & mask) != 0L;
+			recordMissingAsError = false;
+			break;
+		}
+		default:
+			throw new IllegalStateException("Unknown match op: " + op);
+		}
+		if (!matched) {
+			flushDeferredSync(b);
+			int lastReal = FlatCstParserSupport.recoverInlineAndDrain(
+				p, materializeActiveSpine(b), b, recordMissingAsError);
+			if (lastReal >= 0) {
+				b.lastConsumedTokIdx = lastReal;
+			}
 			return;
 		}
-		Parser p = requireParser(b);
+		consumeMatchedNonEof(b, p);
+	}
+
+	private static void finishMatchEof(@NotNull FlatCstBuilder b, @NotNull Parser p) {
 		FlatCstParserSupport.markMatchedEOF(p);
 		FlatCstParserSupport.reportMatchIfNeeded(p);
 		int eofIdx = FlatCstParserSupport.currentTokenIndex(requireTokens(b), b.fastCommon);
@@ -202,54 +503,13 @@ final class FlatCstBuilderOps {
 		}
 	}
 
-	static void matchWildcard(@NotNull FlatCstBuilder b, int state) throws RecognitionException {
-		requireParser(b).setState(state);
-		if (b.la1() <= 0) {
-			recoverInline(b, true);
-			return;
-		}
-		consumeMatchedNonEof(b);
-	}
-
-	static void matchSet(@NotNull FlatCstBuilder b, int state, boolean matched, boolean allowEof)
-		throws RecognitionException
-	{
-		requireParser(b).setState(state);
-		if (!matched) {
-			recoverInline(b, false);
-			return;
-		}
-		if (allowEof && b.la1() == Token.EOF) {
-			matchEOF(b);
-			return;
-		}
-		consumeMatchedNonEof(b);
-	}
-
-	static void matchSet2(@NotNull FlatCstBuilder b, int state, int t1, int t2) throws RecognitionException {
-		requireParser(b).setState(state);
-		int la = b.la1();
-		if (la != t1 && la != t2) {
-			recoverInline(b, false);
-			return;
-		}
-		consumeMatchedNonEof(b);
-	}
-
-	static void matchSetMask(@NotNull FlatCstBuilder b, int state, int shift, long mask)
-		throws RecognitionException
-	{
-		requireParser(b).setState(state);
-		int d = b.la1() - shift;
-		if ((d & ~0x3f) != 0 || ((1L << d) & mask) == 0L) {
-			recoverInline(b, false);
-			return;
-		}
-		consumeMatchedNonEof(b);
-	}
-
-	static void consumeMatchedNonEof(@NotNull FlatCstBuilder b) {
+	static void consumeSlow(@NotNull FlatCstBuilder b, int state) {
 		Parser p = requireParser(b);
+		p.setState(state);
+		consumeMatchedNonEof(b, p);
+	}
+
+	private static void consumeMatchedNonEof(@NotNull FlatCstBuilder b, @NotNull Parser p) {
 		FlatCstParserSupport.reportMatchIfNeeded(p);
 		int tokIdx = b.fastCommon != null
 			? FlatCstParserSupport.consumePacked(b.fastCommon)
@@ -261,59 +521,147 @@ final class FlatCstBuilderOps {
 		}
 	}
 
-	static void sync(@NotNull FlatCstBuilder b, int state) throws RecognitionException {
+	/**
+	 * Consolidated cold sync, choice-miss, deferred-flush, and recovery handler
+	 * intentionally kept strictly above {@code 325 B} so C2 never bloats
+	 * {@link FlatCstBuilder#syncLa} or {@link FlatCstBuilder#syncPredict} past
+	 * OpenJDK 8 {@code InlineSmallCode}.
+	 */
+	static int syncOrRecoverSlow(@NotNull FlatCstBuilder b,
+								 int op,
+								 int state,
+								 @Nullable RecognitionException re)
+		throws RecognitionException
+	{
+		if (op == FLUSH_DEFERRED) {
+			int latState = b.deferredSyncState;
+			if (latState >= 0) {
+				b.deferredSyncState = -1;
+				int d = b.deferredSyncDepth;
+				int live = b.deferredLivePrefix;
+				b.deferredLivePrefix = 0;
+				Parser p = b.parser;
+				if (p != null) {
+					ParserRuleContext cur = d <= 0 ? ParserRuleContext.EMPTY : null;
+					int[] fs = b.frameStack;
+					int[] kp = b.kindAndPayload;
+					int[] df = b.deferredFrames;
+					for (int i = 0; i < d; i++) {
+						int ruleIdx;
+						int invState;
+						if (i < live) {
+							int base = i << FlatCstBuilder.FRAME_SHIFT;
+							ruleIdx = (kp[fs[base + FlatCstBuilder.OFF_NODE]] & FlatCst.PAYLOAD_MASK) >>> FlatCst.RULE_INDEX_SHIFT;
+							invState = fs[base + FlatCstBuilder.OFF_INV_STATE];
+						}
+						else {
+							int off = i << 1;
+							ruleIdx = df[off];
+							invState = df[off + 1];
+						}
+						cur = FlatCstParserSupport.createSpineContext(ruleIdx, cur, invState);
+					}
+					FlatCstParserSupport.installDeferredNextTokens(p, latState, cur);
+				}
+			}
+			return 0;
+		}
 		Parser p = requireParser(b);
+		if (op == RECOVER_EXCEPTION) {
+			flushDeferredSync(b);
+			int lastReal = FlatCstParserSupport.recoverExceptionAndDrain(
+				p, Objects.requireNonNull(re, "re"), materializeActiveSpine(b), b);
+			if (lastReal >= 0) {
+				b.lastConsumedTokIdx = lastReal;
+			}
+			return 0;
+		}
+		if (op == SYNC_CHOICE_MISS) {
+			flushDeferredSync(b);
+			boolean recovered = FlatCstParserSupport.syncChoiceMissAndDrain(p, materializeActiveSpine(b), b);
+			int lastReal = FlatCstParserSupport.lastConsumedTokenIndex(p);
+			if (lastReal >= 0) {
+				b.lastConsumedTokIdx = lastReal;
+			}
+			return recovered ? 1 : 0;
+		}
 		p.setState(state);
+		int la = b.la1();
+		int probe = FlatCstParserSupport.fastSyncProbe(p, state, la);
+		if (probe > 0) {
+			if (probe == 1) {
+				b.deferredSyncState = -1;
+				b.deferredLivePrefix = 0;
+			}
+			return la;
+		}
+		if (probe == 0) {
+			if (b.deferredSyncState < 0) {
+				b.deferredSyncState = state;
+				b.deferredSyncDepth = b.depth;
+				b.deferredLivePrefix = b.depth;
+			}
+			return la;
+		}
+		flushDeferredSync(b);
 		if (!FlatCstParserSupport.tryFastSyncNoOp(p, state)) {
 			int lastReal = FlatCstParserSupport.syncAndDrain(p, materializeActiveSpine(b), b);
 			if (lastReal >= 0) {
 				b.lastConsumedTokIdx = lastReal;
 			}
+			return b.la1();
 		}
-	}
-
-	static int laAt(@NotNull FlatCstBuilder b, int state) throws RecognitionException {
-		Parser p = requireParser(b);
-		p.setState(state);
-		if (!FlatCstParserSupport.canDeferSyncLa(p) && !FlatCstParserSupport.tryFastSyncNoOp(p, state)) {
-			int lastReal = FlatCstParserSupport.syncAndDrain(p, materializeActiveSpine(b), b);
-			if (lastReal >= 0) {
-				b.lastConsumedTokIdx = lastReal;
-			}
-		}
-		return b.la1();
-	}
-
-	static boolean syncChoiceMiss(@NotNull FlatCstBuilder b) throws RecognitionException {
-		Parser p = requireParser(b);
-		boolean recovered = FlatCstParserSupport.syncChoiceMissAndDrain(p, materializeActiveSpine(b), b);
-		int lastReal = FlatCstParserSupport.lastConsumedTokenIndex(p);
-		if (lastReal >= 0) {
-			b.lastConsumedTokIdx = lastReal;
-		}
-		return recovered;
+		return la;
 	}
 
 	static int predictSlow(@NotNull FlatCstBuilder b, int decision) {
-		return FlatCstParserSupport.adaptivePredictWithSpine(requireParser(b), decision, materializeActiveSpine(b));
+		Parser p = requireParser(b);
+		if (FlatCstParserSupport.canReusePredictSpine(p)) {
+			ParserRuleContext spine = prepareReusablePredictSpine(b);
+			try {
+				return FlatCstParserSupport.adaptivePredictWithSpine(p, decision, spine);
+			}
+			catch (RuntimeException ex) {
+				b.predictSpine = null;
+				throw ex;
+			}
+		}
+		return FlatCstParserSupport.adaptivePredictWithSpine(p, decision, materializeActiveSpine(b));
 	}
 
-	static void recoverInline(@NotNull FlatCstBuilder b, boolean recordMissingAsError)
-		throws RecognitionException
-	{
-		int lastReal = FlatCstParserSupport.recoverInlineAndDrain(
-			requireParser(b), materializeActiveSpine(b), b, recordMissingAsError);
-		if (lastReal >= 0) {
-			b.lastConsumedTokIdx = lastReal;
+	@NotNull
+	private static ParserRuleContext prepareReusablePredictSpine(@NotNull FlatCstBuilder b) {
+		int d = b.depth;
+		if (d <= 0) {
+			return ParserRuleContext.EMPTY;
 		}
-	}
-
-	static void recoverException(@NotNull FlatCstBuilder b, @NotNull RecognitionException re) {
-		int lastReal = FlatCstParserSupport.recoverExceptionAndDrain(
-			requireParser(b), re, materializeActiveSpine(b), b);
-		if (lastReal >= 0) {
-			b.lastConsumedTokIdx = lastReal;
+		ParserRuleContext[] pool = b.predictSpine;
+		if (pool == null) {
+			pool = new ParserRuleContext[Math.max(32, d)];
+			b.predictSpine = pool;
 		}
+		else if (d > pool.length) {
+			pool = Arrays.copyOf(pool, Math.max(pool.length << 1, d));
+			b.predictSpine = pool;
+		}
+		int[] fs = b.frameStack;
+		int[] kp = b.kindAndPayload;
+		ParserRuleContext cur = null;
+		for (int i = 0; i < d; i++) {
+			int base = i << FlatCstBuilder.FRAME_SHIFT;
+			int ruleIdx = (kp[fs[base + FlatCstBuilder.OFF_NODE]] & FlatCst.PAYLOAD_MASK) >>> FlatCst.RULE_INDEX_SHIFT;
+			int invState = fs[base + FlatCstBuilder.OFF_INV_STATE];
+			ParserRuleContext slot = pool[i];
+			if (slot == null) {
+				slot = FlatCstParserSupport.createSpineContext(ruleIdx, cur, invState);
+				pool[i] = slot;
+			}
+			else {
+				FlatCstParserSupport.resetSpineContext(slot, ruleIdx, cur, invState);
+			}
+			cur = slot;
+		}
+		return cur;
 	}
 
 	@NotNull
@@ -322,9 +670,13 @@ final class FlatCstBuilderOps {
 		if (d <= 0) {
 			return ParserRuleContext.EMPTY;
 		}
+		int[] fs = b.frameStack;
+		int[] kp = b.kindAndPayload;
 		ParserRuleContext cur = null;
 		for (int i = 0; i < d; i++) {
-			cur = FlatCstParserSupport.createSpineContext(b.openRuleIndices[i], cur, b.openInvokingStates[i]);
+			int base = i << FlatCstBuilder.FRAME_SHIFT;
+			int ruleIdx = (kp[fs[base + FlatCstBuilder.OFF_NODE]] & FlatCst.PAYLOAD_MASK) >>> FlatCst.RULE_INDEX_SHIFT;
+			cur = FlatCstParserSupport.createSpineContext(ruleIdx, cur, fs[base + FlatCstBuilder.OFF_INV_STATE]);
 		}
 		return cur;
 	}
@@ -371,24 +723,7 @@ final class FlatCstBuilderOps {
 		return b.tokens;
 	}
 
-	private static void finalizeRuleSpan(@NotNull FlatCstBuilder b, int frameIdx, int node) {
-		int startTok = b.openStartTok[frameIdx];
-		int stopTok = currentStopTokenIndex(b);
-		if (b.tokens != null && (b.firstChild[node] == FlatCst.NONE
-			|| b.openFirstLeafTok[frameIdx] != startTok
-			|| b.openLastLeafTok[frameIdx] != stopTok)) {
-			recordSparseSpan(b, node, startTok, stopTok);
-		}
-		if (frameIdx > 0) {
-			int pFrame = frameIdx - 1;
-			if (b.firstChild[b.openNodes[pFrame]] == node) {
-				b.openFirstLeafTok[pFrame] = startTok;
-			}
-			b.openLastLeafTok[pFrame] = stopTok;
-		}
-	}
-
-	private static int currentStopTokenIndex(@NotNull FlatCstBuilder b) {
+	static int currentStopTokenIndex(@NotNull FlatCstBuilder b) {
 		if (b.tokens == null) {
 			return FlatCst.NONE;
 		}
@@ -412,39 +747,32 @@ final class FlatCstBuilderOps {
 		return n;
 	}
 
-	private static void attachRuleNode(@NotNull FlatCstBuilder b, int node) {
-		if (b.depth == 0) {
+	private static void attachNode(@NotNull FlatCstBuilder b, int node, int leafTokIdx) {
+		int d = b.depth;
+		if (d == 0) {
 			b.parentIdx[node] = FlatCst.NONE;
 			b.rootIndex = node;
 			return;
 		}
-		int pFrame = b.depth - 1;
-		int parent = b.openNodes[pFrame];
+		int pBase = (d - 1) << FlatCstBuilder.FRAME_SHIFT;
+		int[] fs = b.frameStack;
+		int parent = fs[pBase + FlatCstBuilder.OFF_NODE];
 		b.parentIdx[node] = parent;
-		int prev = b.openLastChild[pFrame];
+		int prev = fs[pBase + FlatCstBuilder.OFF_LAST_CHILD];
 		if (prev == FlatCst.NONE) {
 			b.firstChild[parent] = node;
+			fs[pBase + FlatCstBuilder.OFF_FIRST_LEAF] = leafTokIdx;
 		}
 		else {
 			b.nextSibling[prev] = node;
 		}
-		b.openLastChild[pFrame] = node;
+		fs[pBase + FlatCstBuilder.OFF_LAST_CHILD] = node;
+		fs[pBase + FlatCstBuilder.OFF_LAST_LEAF] = leafTokIdx;
 	}
 
-	private static void attachNode(@NotNull FlatCstBuilder b, int node, int leafTokIdx) {
-		attachRuleNode(b, node);
-		if (b.depth > 0) {
-			int pFrame = b.depth - 1;
-			if (b.firstChild[b.openNodes[pFrame]] == node) {
-				b.openFirstLeafTok[pFrame] = leafTokIdx;
-			}
-			b.openLastLeafTok[pFrame] = leafTokIdx;
-		}
-	}
-
-	private static void growNodes(@NotNull FlatCstBuilder b) {
+	static void growNodes(@NotNull FlatCstBuilder b) {
 		int oldCap = b.kindAndPayload.length;
-		int newCap = oldCap << 1;
+		int newCap = oldCap < GROWTH_1_5X_NODE_THRESHOLD ? (oldCap << 1) : (oldCap + (oldCap >>> 1));
 		if (newCap <= oldCap) {
 			throw new OutOfMemoryError("FlatCstBuilder exceeded maximum node capacity");
 		}
@@ -454,19 +782,15 @@ final class FlatCstBuilderOps {
 		b.nextSibling = Arrays.copyOf(b.nextSibling, newCap);
 	}
 
-	private static void growStack(@NotNull FlatCstBuilder b) {
-		int newCap = b.openNodes.length << 1;
-		b.openNodes = Arrays.copyOf(b.openNodes, newCap);
-		b.openInvokingStates = Arrays.copyOf(b.openInvokingStates, newCap);
-		b.openRuleIndices = Arrays.copyOf(b.openRuleIndices, newCap);
-		b.openStartTok = Arrays.copyOf(b.openStartTok, newCap);
-		b.openFirstLeafTok = Arrays.copyOf(b.openFirstLeafTok, newCap);
-		b.openLastLeafTok = Arrays.copyOf(b.openLastLeafTok, newCap);
-		b.openLastChild = Arrays.copyOf(b.openLastChild, newCap);
-		b.openRecPrevSib = Arrays.copyOf(b.openRecPrevSib, newCap);
+	@NotNull
+	static int[] growStack(@NotNull FlatCstBuilder b) {
+		int newCap = b.frameStack.length << 1;
+		int[] grown = Arrays.copyOf(b.frameStack, newCap);
+		b.frameStack = grown;
+		return grown;
 	}
 
-	private static void recordSparseSpan(@NotNull FlatCstBuilder b, int nodeIdx, int startTok, int stopTok) {
+	static void recordSparseSpan(@NotNull FlatCstBuilder b, int nodeIdx, int startTok, int stopTok) {
 		int n = b.sparseSpanCount;
 		int[] nodes = b.sparseRuleNodes;
 		if (nodes == null) {

@@ -605,6 +605,16 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	}
 
 	private int typeAtPacked(int index) {
+		if (chunks == null && packedDeltaChunks == null && size == packedSize) {
+			int page = index >>> PACKED_SHIFT;
+			if (packedMetaB[page] == null) {
+				return ((int) ((packedMetaA[page][index & PACKED_MASK] >>> COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+			}
+		}
+		return typeAtPackedSlow(index);
+	}
+
+	private int typeAtPackedSlow(int index) {
 		Token existing = getExistingObject(index);
 		if (existing != null) {
 			return existing.getType();
@@ -631,6 +641,16 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	}
 
 	private int channelAtPacked(int index) {
+		if (chunks == null && packedDeltaChunks == null && size == packedSize) {
+			int page = index >>> PACKED_SHIFT;
+			if (packedMetaB[page] == null) {
+				return (int) ((packedMetaA[page][index & PACKED_MASK] >>> COMPACT_CHANNEL_SHIFT) & 0x3L);
+			}
+		}
+		return channelAtPackedSlow(index);
+	}
+
+	private int channelAtPackedSlow(int index) {
 		Token existing = getExistingObject(index);
 		if (existing != null) {
 			return existing.getChannel();

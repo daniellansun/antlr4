@@ -454,6 +454,16 @@ final class CommonTokenStreamCursor {
 				}
 			}
 			else {
+				if (list.chunks == null && list.packedDeltaChunks == null && sz == list.packedSize) {
+					int page = next >>> TokenList.PACKED_SHIFT;
+					if (list.packedMetaB[page] == null) {
+						long mA = list.packedMetaA[page][next & TokenList.PACKED_MASK];
+						int type = ((int) ((mA >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+						if (((int) ((mA >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == ch || type == Token.EOF) {
+							return (((long) next) << 32) | (type & 0xFFFFFFFFL);
+						}
+					}
+				}
 				long hit = list.scanPackedOnChannelIndexAndType(next, sz, ch);
 				if (hit >= 0L) {
 					return hit;

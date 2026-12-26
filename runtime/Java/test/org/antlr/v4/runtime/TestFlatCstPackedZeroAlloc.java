@@ -196,4 +196,87 @@ public class TestFlatCstPackedZeroAlloc {
 			wsFc.end();
 		}
 	}
+
+	@Test
+	public void packedCompactLookaheadConsumeAndBoundaryCoverage() throws Exception {
+		// 1. Consecutive on-channel packed tokens (no spaces) exercise compact tryMatchPacked,
+		//    tryConsumePacked, nextOnChannelIndexAndTypeCold compact fast path, and page boundary!
+		StringBuilder tight = new StringBuilder();
+		for (int i = 0; i < 160; i++) {
+			if (i > 0) tight.append('+');
+			tight.append((char) ('a' + (i % 26)));
+		}
+		CommonTokenStream cts = new CommonTokenStream(new PackedTestLexer(CharStreams.fromString(tight.toString())));
+		DummyParser p = new DummyParser(cts);
+		p.removeErrorListeners();
+
+		// Calling la1() while cts.p == -1 covers fastLa1 -> la1Slow setup path
+		FlatCstBuilder fc = FlatCstBuilder.begin(p);
+		try {
+			assertEquals(T_ID, fc.la1());
+			// Pure-packed compact nextOnChannelIndexAndType (0 -> 1 '+', and EOF at end)
+			long packedNext = cts.nextOnChannelIndexAndType(0);
+			assertEquals(1, (int) (packedNext >>> 32));
+			assertEquals(T_PLUS, (int) packedNext);
+
+			fc.enterRule(0, 1, 0, -1);
+			// Compact mismatch check on tryMatchPacked (returns -1 -> slow recovery)
+			assertEquals(-1, FlatCstParserSupport.tryMatchPacked(p, cts, T_PLUS));
+			fc.consume(0); // tryConsumePacked compact fast hit!
+			for (int i = 1; i < 160; i++) {
+				fc.match(0, T_PLUS);
+				if ((i & 1) == 0) {
+					fc.consume(0);
+				}
+				else {
+					fc.match(0, T_ID);
+				}
+			}
+			fc.matchEOF(0);
+			fc.exitRule();
+			assertEquals(321, fc.finish().getNodeCount());
+		}
+		finally {
+			fc.end();
+		}
+
+		// 2. Trailing >256 hidden spaces before EOF covers advancePackedSlow multi-batch loop & fetchedEOF
+		StringBuilder trailWs = new StringBuilder("a");
+		for (int i = 0; i < 300; i++) {
+			trailWs.append(' ');
+		}
+		CommonTokenStream trailCts = new CommonTokenStream(new PackedTestLexer(CharStreams.fromString(trailWs.toString())));
+		DummyParser trailP = new DummyParser(trailCts);
+		FlatCstBuilder tfc = FlatCstBuilder.begin(trailP);
+		try {
+			tfc.enterRule(0, 1, 0, -1);
+			tfc.match(0, T_ID);
+			assertEquals(Token.EOF, tfc.la1());
+			// Consuming at already-fetched EOF exercises fetchedEOF branch
+			assertTrue(FlatCstParserSupport.consumePacked(trailCts) >= 0);
+			tfc.exitRule();
+			tfc.finish();
+		}
+		finally {
+			tfc.end();
+		}
+
+		// 3. Direct FlatCstParserSupport guard branches (p == -1, errorRecoveryMode, cachedLT1/LTMinus1)
+		CommonTokenStream uninit = new CommonTokenStream(new PackedTestLexer(CharStreams.fromString("a+b")));
+		DummyParser up = new DummyParser(uninit);
+		assertEquals(-1, FlatCstParserSupport.tryMatchPacked(up, uninit, T_ID));
+		assertEquals(-1, FlatCstParserSupport.tryConsumePacked(up, uninit));
+		assertEquals(-1, FlatCstParserSupport.tryMatchSet2Packed(up, uninit, T_ID, T_PLUS));
+		assertEquals(-1, FlatCstParserSupport.tryMatchSetMaskPacked(up, uninit, 0, 1L << T_ID));
+		assertEquals(0, FlatCstParserSupport.consumePacked(uninit)); // sets up p == -1 and consumes 0 -> 1
+		uninit.LT(1);
+		uninit.LT(-1);
+		assertEquals(1, FlatCstParserSupport.consumePacked(uninit)); // buffered next < sz clearing cachedLT1 & cachedLTMinus1
+
+		((DefaultErrorStrategy) up.getErrorHandler()).beginErrorCondition(up);
+		assertEquals(-1, FlatCstParserSupport.tryConsumePacked(up, uninit));
+		assertEquals(-1, FlatCstParserSupport.tryMatchSet2Packed(up, uninit, T_ID, T_PLUS));
+		assertEquals(-1, FlatCstParserSupport.tryMatchSetMaskPacked(up, uninit, 0, 1L << T_ID));
+		assertEquals(2, FlatCstParserSupport.fastSyncProbe(up, 0, T_ID));
+	}
 }

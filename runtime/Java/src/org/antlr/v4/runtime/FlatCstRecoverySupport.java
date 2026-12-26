@@ -19,7 +19,143 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  */
 final class FlatCstRecoverySupport {
 
+	private static final int PACKED_REFILL_BATCH = 256;
+
 	private FlatCstRecoverySupport() {
+	}
+
+	static int estimateInitialNodeCap(@Nullable TokenStream stream) {
+		if (stream instanceof BufferedTokenStream) {
+			BufferedTokenStream bts = (BufferedTokenStream) stream;
+			TokenList list = bts.fastTokens;
+			if (list != null && list.size > 0) {
+				long est = list.size * 3L;
+				if (est <= 64L) {
+					return 64;
+				}
+				return est >= 32768L ? 32768 : (int) est;
+			}
+			TokenSource src = bts.getTokenSource();
+			if (src != null) {
+				CharStream cs = src.getInputStream();
+				if (cs != null) {
+					int chars = cs.size();
+					if (chars > 0) {
+						int est = (chars >>> 1) + 64;
+						if (est < 256) {
+							return 256;
+						}
+						return est > 32768 ? 32768 : est;
+					}
+				}
+			}
+		}
+		return 64;
+	}
+
+	static int la1Slow(@NotNull TokenStream stream, @Nullable CommonTokenStream fastCommon) {
+		if (fastCommon != null) {
+			if (fastCommon.p == -1) {
+				CommonTokenStreamCursor.setupOnChannelBase(fastCommon);
+			}
+			int idx = fastCommon.p;
+			TokenList list = fastCommon.fastTokens;
+			if (idx >= 0 && idx < list.size) {
+				return list.typeAtFast(idx);
+			}
+		}
+		return stream.LA(1);
+	}
+
+	static int currentTokenIndexSlow(@NotNull TokenStream stream, @Nullable CommonTokenStream fastCommon) {
+		if (fastCommon != null) {
+			if (fastCommon.p == -1) {
+				CommonTokenStreamCursor.setupOnChannelBase(fastCommon);
+			}
+			return fastCommon.p;
+		}
+		Token t = stream.LT(1);
+		return t != null ? t.getTokenIndex() : -1;
+	}
+
+	static int consumeGeneric(@NotNull TokenStream stream) {
+		Token t = stream.LT(1);
+		int idx = t != null ? t.getTokenIndex() : -1;
+		if (t != null && t.getType() != Token.EOF) {
+			stream.consume();
+		}
+		return idx;
+	}
+
+	/**
+	 * Cold continuation of {@link FlatCstParserSupport#tryMatchPacked},
+	 * {@link FlatCstParserSupport#tryConsumePacked}, and
+	 * {@link FlatCstParserSupport#consumePacked} handling non-compact /
+	 * materialized token verification, 256-slot page boundaries, off-channel
+	 * scans, EOF boundaries, and 256-token packed frontier refills. Sized
+	 * strictly above {@code 325 B} ({@code FreqInlineSize}) so hot packed
+	 * matchers never trip OpenJDK 8 {@code InlineSmallCode}.
+	 */
+	static int advancePackedSlow(@NotNull CommonTokenStream cts,
+								 @NotNull TokenList list,
+								 int consumed,
+								 int next,
+								 int ch,
+								 int expectedType)
+	{
+		if (expectedType > 0) {
+			if (consumed < 0 || consumed >= list.size || list.typeAtFast(consumed) != expectedType) {
+				return -1;
+			}
+		}
+		if (cts.cachedLT1 != null) {
+			cts.cachedLT1 = null;
+		}
+		if (cts.cachedLTMinus1 != null) {
+			cts.cachedLTMinus1 = null;
+		}
+		int sz = list.size;
+		if (next < sz) {
+			if (list.channelAtFast(next) == ch || list.typeAtFast(next) == Token.EOF) {
+				cts.p = next;
+				return consumed;
+			}
+			int target = CommonTokenStreamCursor.scanBufferedOnChannelIndex(list, next + 1, sz, ch);
+			if (target >= 0) {
+				cts.p = target;
+				return consumed;
+			}
+			next = sz;
+		}
+		if (cts.fetchedEOF) {
+			cts.p = list.size - 1;
+			return consumed;
+		}
+		Lexer lex = cts.fastPackedLexer;
+		if (lex != null && lex.isDirectPackedTokenEligible() && (list.packedMode || list.size == 0)) {
+			while (!cts.fetchedEOF) {
+				int start = list.size;
+				CodePointTokenBatcher.appendPackedBatch(
+					cts, PACKED_REFILL_BATCH, lex, list, cts.discardOffChannelTokens, ch);
+				int curSz = list.size;
+				int scanFrom = next > start ? next : start;
+				if (scanFrom < curSz && (list.channelAtFast(scanFrom) == ch || list.typeAtFast(scanFrom) == Token.EOF)) {
+					cts.p = scanFrom;
+					return consumed;
+				}
+				int found = CommonTokenStreamCursor.scanBufferedOnChannelIndex(list, scanFrom + 1, curSz, ch);
+				if (found >= 0) {
+					cts.p = found;
+					return consumed;
+				}
+				next = curSz;
+			}
+			cts.p = list.size - 1;
+			return consumed;
+		}
+		int pulled = CommonTokenStreamCursor.pullNextMatchIndex(cts, list, next, ch);
+		cts.p = pulled >= 0 ? pulled : Math.max(0, list.size - 1);
+		return consumed;
 	}
 
 	static int syncAndDrain(@NotNull Parser parser,
