@@ -9,12 +9,12 @@ package org.antlr.v4.runtime.atn;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.dfa.DfaEdgeConsumer;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Arrays;
 import java.util.IdentityHashMap;
-import java.util.Map;
 
 /**
  * Quiescence-gated bounded BFS compiler and per-{@link ATN} warmup/miss state
@@ -28,11 +28,11 @@ import java.util.Map;
  * {@link #MAX_CLASSES}.</p>
  */
 final class FlatParserDfaBuilder {
-	static final int QUIESCENCE_HITS = 64;
+	static final int QUIESCENCE_HITS = 1024;
 	static final int MAX_FLAT_STATES = 512;
 	static final int MAX_CLASSES = 256;
 	static final int MAX_SUPPORTED_TOKEN_TYPE = 65533;
-	static final int MISS_REBUILD_THRESHOLD = 8;
+	static final int MISS_REBUILD_THRESHOLD = 16;
 	static final int MAX_REBUILDS = 4;
 
 	private static final int STATE_WARMING = 0;
@@ -40,7 +40,31 @@ final class FlatParserDfaBuilder {
 	private static final int STATE_DEFERRED = 2;
 	private static final int STATE_DISABLED = 3;
 
-	private FlatParserDfaBuilder() {
+	/** Reusable zero-boxing collector flattening per-state edges into parallel primitive/ref slices. */
+	private static final class EdgeCollector implements DfaEdgeConsumer {
+		int[] syms = new int[64];
+		DFAState[] targets = new DFAState[64];
+		int count;
+
+		@Override
+		public void accept(int symbol, @NotNull DFAState target) {
+			int i = count;
+			if (i == syms.length) {
+				int next = i << 1;
+				syms = Arrays.copyOf(syms, next);
+				targets = Arrays.copyOf(targets, next);
+			}
+			syms[i] = symbol;
+			targets[i] = target;
+			count = i + 1;
+		}
+	}
+
+	private FlatParserDfaBuilder() {}
+
+	/** Exponential quiescence threshold ({@code 1024 -> 2048 -> 4096 -> 8192}) curbing cold-pass rebuild churn. */
+	static int quiescenceThreshold(int rebuildCount) {
+		return QUIESCENCE_HITS << (rebuildCount <= 0 ? 0 : Math.min(rebuildCount, 4));
 	}
 
 	/**
@@ -76,7 +100,7 @@ final class FlatParserDfaBuilder {
 		}
 		int hits = st.warmHits[d] + 1;
 		st.warmHits[d] = hits;
-		if (hits >= QUIESCENCE_HITS) {
+		if (hits >= quiescenceThreshold(st.rebuildCounts[d] & 0xFF)) {
 			tryBuildAndPublish(reg, st, dfa, d, curTick);
 		}
 	}
@@ -196,7 +220,6 @@ final class FlatParserDfaBuilder {
 	 * exceeds {@link #MAX_CLASSES}.
 	 */
 	@Nullable
-	@SuppressWarnings("unchecked")
 	static FlatParserDfaTable build(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0) {
 		final int maxTok = atn.maxTokenType;
 		if (dfa.isPrecedenceDfa() || s0.isAcceptState() || maxTok < 0 || maxTok > MAX_SUPPORTED_TOKEN_TYPE) {
@@ -204,22 +227,24 @@ final class FlatParserDfaBuilder {
 		}
 		final int alphaLen = maxTok + 2; // [-1..maxTok] shifted by +1
 
-		// 1. Bounded BFS over reachable non-terminal states (ID 1 = s0, max 512 states).
+		// 1. Bounded BFS over reachable non-terminal states with zero-boxing edge snapshots (ID 1 = s0, max 512).
 		final IdentityHashMap<DFAState, Integer> stateToId = new IdentityHashMap<DFAState, Integer>(32);
 		final DFAState[] nonTerms = new DFAState[MAX_FLAT_STATES + 1];
-		final Map<Integer, DFAState>[] edgeMaps = (Map<Integer, DFAState>[]) new Map<?, ?>[MAX_FLAT_STATES + 1];
+		final int[] edgeBounds = new int[MAX_FLAT_STATES + 2];
+		final EdgeCollector edges = new EdgeCollector();
 		stateToId.put(s0, Integer.valueOf(1));
 		nonTerms[1] = s0;
 		int numNonTerm = 1;
 		for (int q = 1; q <= numNonTerm; q++) {
-			Map<Integer, DFAState> em = nonTerms[q].getEdgeMap();
-			edgeMaps[q] = em;
-			if (em.isEmpty()) continue;
-			for (Map.Entry<Integer, DFAState> e : em.entrySet()) {
-				int sym = e.getKey().intValue();
-				if (sym < Token.EOF || sym > maxTok) continue;
-				DFAState target = e.getValue();
-				if (target != null && target != ATNSimulator.ERROR && !target.isAcceptState()
+			int start = edges.count;
+			edgeBounds[q] = start;
+			nonTerms[q].forEachEdge(Token.EOF, maxTok, edges);
+			int end = edges.count;
+			edgeBounds[q + 1] = end;
+			DFAState[] targets = edges.targets;
+			for (int e = start; e < end; e++) {
+				DFAState target = targets[e];
+				if (target != ATNSimulator.ERROR && !target.isAcceptState()
 					&& !stateToId.containsKey(target) && numNonTerm < MAX_FLAT_STATES) {
 					int id = ++numNonTerm;
 					stateToId.put(target, Integer.valueOf(id));
@@ -230,22 +255,21 @@ final class FlatParserDfaBuilder {
 		if (numNonTerm < 2) return null;
 
 		// 2. O(E log E) sparse partition refinement over columns [0..alphaLen-1] into <= 256 equivalence classes.
+		final int[] edgeSyms = edges.syms;
+		final DFAState[] edgeTargets = edges.targets;
 		final int[] colClass = new int[alphaLen];
 		final int[] classSize = new int[MAX_CLASSES];
 		classSize[0] = alphaLen;
 		int numClasses = 1;
 		long[] sortBuf = new long[32];
-
 		for (int st = 1; st <= numNonTerm; st++) {
-			Map<Integer, DFAState> em = edgeMaps[st];
-			if (em == null || em.isEmpty()) continue;
+			int start = edgeBounds[st], end = edgeBounds[st + 1];
+			if (start == end) continue;
 			int m = 0;
-			for (Map.Entry<Integer, DFAState> e : em.entrySet()) {
-				int sym = e.getKey().intValue();
-				if (sym < Token.EOF || sym > maxTok) continue;
-				short enc = encodeTarget(e.getValue(), stateToId);
+			for (int e = start; e < end; e++) {
+				short enc = encodeTarget(edgeTargets[e], stateToId);
 				if (enc == FlatParserDfaTable.EDGE_MISS) continue;
-				int col = sym + 1;
+				int col = edgeSyms[e] + 1;
 				if (m == sortBuf.length) sortBuf = Arrays.copyOf(sortBuf, m << 1);
 				sortBuf[m++] = (((long) colClass[col]) << 48) | (((long) (enc & 0xFFFF)) << 32) | (col & 0xFFFFL);
 			}
@@ -261,24 +285,15 @@ final class FlatParserDfaBuilder {
 		int classShift = 0;
 		while ((1 << classShift) < numClasses) classShift++;
 		final short[] startTrans = new short[alphaLen];
-		Map<Integer, DFAState> s0Edges = edgeMaps[1];
-		if (s0Edges != null) {
-			for (Map.Entry<Integer, DFAState> e : s0Edges.entrySet()) {
-				int sym = e.getKey().intValue();
-				if (sym >= Token.EOF && sym <= maxTok) startTrans[sym + 1] = encodeTarget(e.getValue(), stateToId);
-			}
+		for (int e = edgeBounds[1], end = edgeBounds[2]; e < end; e++) {
+			startTrans[edgeSyms[e] + 1] = encodeTarget(edgeTargets[e], stateToId);
 		}
 		final short[] trans = new short[(numNonTerm + 1) << classShift];
 		for (int st = 1; st <= numNonTerm; st++) {
-			Map<Integer, DFAState> em = edgeMaps[st];
-			if (em == null || em.isEmpty()) continue;
 			int rowBase = st << classShift;
-			for (Map.Entry<Integer, DFAState> e : em.entrySet()) {
-				int sym = e.getKey().intValue();
-				if (sym >= Token.EOF && sym <= maxTok) {
-					short enc = encodeTarget(e.getValue(), stateToId);
-					if (enc != FlatParserDfaTable.EDGE_MISS) trans[rowBase | (tokenClass[sym + 1] & 0xFF)] = enc;
-				}
+			for (int e = edgeBounds[st], end = edgeBounds[st + 1]; e < end; e++) {
+				short enc = encodeTarget(edgeTargets[e], stateToId);
+				if (enc != FlatParserDfaTable.EDGE_MISS) trans[rowBase | (tokenClass[edgeSyms[e] + 1] & 0xFF)] = enc;
 			}
 		}
 		return new FlatParserDfaTable(tokenClass, startTrans, trans, classShift, numNonTerm, numClasses);

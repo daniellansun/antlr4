@@ -127,18 +127,30 @@ final class ReachComputation {
 			PredictionContextCache contextCache)
 	{
 		final ParserATNSimulator sim = this.simulator;
-		final boolean useSf = !useContext && s.stateNumber >= 0 && ColdDfaSupport.canSingleFlightSll(sim);
-		final int sfEpoch = useSf ? dfa.getClearEpoch() : 0;
-		ColdEdgeSingleFlight sf = null;
-		ColdEdgeSingleFlight.InFlight sfFlight = null;
-		if (useSf) {
-			sf = sim.atn.getOptRegistry().getOrCreateSingleFlight();
-			Object sfTok = sf.enterOrJoin(dfa, s, t, sfEpoch);
-			if (sfTok instanceof DFAState) {
-				return Tuple.create((DFAState) sfTok, remainingGlobalContext);
-			}
-			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
+		if (!useContext && s.stateNumber >= 0
+			&& s.configs.size() >= ColdDfaSupport.MIN_SF_PARSER_EDGE_CONFIGS
+			&& ColdDfaSupport.canSingleFlightSll(sim)) {
+			return computeTargetStateSingleFlight(sim, dfa, s, remainingGlobalContext, t, contextCache);
 		}
+		return computeTargetStateCore(sim, dfa, s, remainingGlobalContext, t, useContext, contextCache);
+	}
+
+	@NotNull
+	private Tuple2<DFAState, ParserRuleContext> computeTargetStateSingleFlight(
+			@NotNull ParserATNSimulator sim,
+			@NotNull DFA dfa,
+			@NotNull DFAState s,
+			ParserRuleContext remainingGlobalContext,
+			int t,
+			PredictionContextCache contextCache)
+	{
+		final int sfEpoch = dfa.getClearEpoch();
+		final ColdEdgeSingleFlight sf = sim.atn.getOptRegistry().getOrCreateSingleFlight();
+		final Object sfTok = sf.enterOrJoin(dfa, s, t, sfEpoch);
+		if (sfTok instanceof DFAState) {
+			return Tuple.create((DFAState) sfTok, remainingGlobalContext);
+		}
+		final ColdEdgeSingleFlight.InFlight sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
 		DFAState sfResult = null;
 		try {
 			if (sfFlight != null) {
@@ -148,75 +160,89 @@ final class ReachComputation {
 					return Tuple.create(raced, remainingGlobalContext);
 				}
 			}
-			final int sourceConfigCount = s.configs.size();
-			final ReachConfigSource configs = retainedReachConfigs;
-			IntegerList contextElements = null;
-
-			final boolean directClosure = sim.isBaseSimulator;
-			final EpsilonClosure ec = directClosure ? sim.epsilonClosure() : null;
-			try {
-				configs.reset(s.configs);
-				ATNConfigSet reach = retainedReach.obtain(sourceConfigCount);
-				ATNConfigSet intermediate = retainedIntermediate.obtain(sourceConfigCount);
-				boolean stepIntoGlobal;
-				do {
-					boolean hasMoreContext = !useContext || remainingGlobalContext != null;
-					if (!hasMoreContext) {
-						reach.setOutermostConfigSet(true);
-					}
-
-					ATNConfig[] arr = configs.directArray();
-					ATNConfigSet result = matchAndClose(
-						arr, configs, configs.size(), t, useContext, hasMoreContext, directClosure,
-						intermediate, reach, contextCache, ec);
-					if (result == intermediate) {
-						sfResult = finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext);
-						return Tuple.create(sfResult, remainingGlobalContext);
-					}
-					reach = result;
-					stepIntoGlobal = reach.getDipsIntoOuterContext();
-
-					if (useContext && stepIntoGlobal) {
-						reach.clear();
-
-						remainingGlobalContext = sim.skipTailCalls(remainingGlobalContext);
-						int nextContextElement = sim.getReturnState(remainingGlobalContext);
-						if (contextElements == null) {
-							contextElements = retainedContextElements;
-							contextElements.clear();
-						}
-
-						if (remainingGlobalContext.isEmpty()) {
-							remainingGlobalContext = null;
-						}
-						else {
-							remainingGlobalContext = remainingGlobalContext.getParent();
-						}
-
-						contextElements.add(nextContextElement);
-						if (nextContextElement != PredictionContext.EMPTY_FULL_STATE_KEY) {
-							configs.appendContext(nextContextElement, contextCache);
-						}
-					}
-				} while (useContext && stepIntoGlobal);
-
-				sfResult = finishTargetEdge(dfa, s, t, contextElements, reach, contextCache, useContext);
-				return Tuple.create(sfResult, remainingGlobalContext);
-			}
-			finally {
-				clearSkippedStopStates();
-				if (!retainedContextElements.isEmpty()) {
-					retainedContextElements.clear();
-				}
-				retainedReachConfigs.release();
-				retainedReach.release();
-				retainedIntermediate.release();
-			}
+			Tuple2<DFAState, ParserRuleContext> res =
+				computeTargetStateCore(sim, dfa, s, remainingGlobalContext, t, false, contextCache);
+			sfResult = res.getItem1();
+			return res;
 		}
 		finally {
 			if (sfFlight != null) {
 				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, sfEpoch, sfResult);
 			}
+		}
+	}
+
+	@NotNull
+	private Tuple2<DFAState, ParserRuleContext> computeTargetStateCore(
+			@NotNull ParserATNSimulator sim,
+			@NotNull DFA dfa,
+			@NotNull DFAState s,
+			ParserRuleContext remainingGlobalContext,
+			int t,
+			boolean useContext,
+			PredictionContextCache contextCache)
+	{
+		final int sourceConfigCount = s.configs.size();
+		final ReachConfigSource configs = retainedReachConfigs;
+		IntegerList contextElements = null;
+
+		final boolean directClosure = sim.isBaseSimulator;
+		final EpsilonClosure ec = directClosure ? sim.epsilonClosure() : null;
+		try {
+			configs.reset(s.configs);
+			ATNConfigSet reach = retainedReach.obtain(sourceConfigCount);
+			ATNConfigSet intermediate = retainedIntermediate.obtain(sourceConfigCount);
+			boolean stepIntoGlobal;
+			do {
+				boolean hasMoreContext = !useContext || remainingGlobalContext != null;
+				if (!hasMoreContext) {
+					reach.setOutermostConfigSet(true);
+				}
+
+				ATNConfig[] arr = configs.directArray();
+				ATNConfigSet result = matchAndClose(
+					arr, configs, configs.size(), t, useContext, hasMoreContext, directClosure,
+					intermediate, reach, contextCache, ec);
+				if (result == intermediate) {
+					return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, intermediate, contextCache, useContext), remainingGlobalContext);
+				}
+				reach = result;
+				stepIntoGlobal = reach.getDipsIntoOuterContext();
+
+				if (useContext && stepIntoGlobal) {
+					reach.clear();
+
+					remainingGlobalContext = sim.skipTailCalls(remainingGlobalContext);
+					int nextContextElement = sim.getReturnState(remainingGlobalContext);
+					if (contextElements == null) {
+						contextElements = retainedContextElements;
+						contextElements.clear();
+					}
+
+					if (remainingGlobalContext.isEmpty()) {
+						remainingGlobalContext = null;
+					}
+					else {
+						remainingGlobalContext = remainingGlobalContext.getParent();
+					}
+
+					contextElements.add(nextContextElement);
+					if (nextContextElement != PredictionContext.EMPTY_FULL_STATE_KEY) {
+						configs.appendContext(nextContextElement, contextCache);
+					}
+				}
+			} while (useContext && stepIntoGlobal);
+
+			return Tuple.create(finishTargetEdge(dfa, s, t, contextElements, reach, contextCache, useContext), remainingGlobalContext);
+		}
+		finally {
+			clearSkippedStopStates();
+			if (!retainedContextElements.isEmpty()) {
+				retainedContextElements.clear();
+			}
+			retainedReachConfigs.release();
+			retainedReach.release();
+			retainedIntermediate.release();
 		}
 	}
 

@@ -47,7 +47,7 @@ import java.util.Set;
  */
 public class DFAState {
 	/** Shared empty sentinel marking a context-sensitive state before any context symbol bit is set. */
-	private static final long[] EMPTY_CONTEXT_BITS = new long[0];
+	static final long[] EMPTY_CONTEXT_BITS = new long[0];
 
 	/**
 	 * Shared zero-length sentinel for {@code fastEdges} and non-lexer
@@ -452,16 +452,7 @@ public class DFAState {
 	}
 
 	public void setContextSensitive(ATN atn) {
-		assert !configs.isOutermostConfigSet();
-		if (contextSymbolBits != null) {
-			return;
-		}
-
-		synchronized (this) {
-			if (contextSymbolBits == null) {
-				contextSymbolBits = EMPTY_CONTEXT_BITS;
-			}
-		}
+		DFAStateEdgeSupport.setContextSensitive(this);
 	}
 
 	public final AcceptStateInfo getAcceptStateInfo() {
@@ -943,6 +934,19 @@ public class DFAState {
 			return DFAStateEdgeSupport.buildAsciiEdgeMap(ascii, edges);
 		}
 		return edges.toMap();
+	}
+
+	/**
+	 * Visits outgoing symbol transitions in {@code [minSymbol, maxSymbol]}
+	 * (inclusive) without allocating a boxed {@link Map}.
+	 *
+	 * @param minSymbol minimum symbol to visit (inclusive)
+	 * @param maxSymbol maximum symbol to visit (inclusive)
+	 * @param consumer  visitor receiving each {@code (symbol, target)} pair
+	 * @since 4.13.2.25
+	 */
+	public final void forEachEdge(int minSymbol, int maxSymbol, @NotNull DfaEdgeConsumer consumer) {
+		DFAStateEdgeSupport.forEachEdge(this, minSymbol, maxSymbol, consumer);
 	}
 
 	public DFAState getContextTarget(int invokingState) {

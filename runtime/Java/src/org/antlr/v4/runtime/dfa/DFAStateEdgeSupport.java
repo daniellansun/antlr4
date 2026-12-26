@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -601,6 +602,125 @@ final class DFAStateEdgeSupport {
 			alts.add(configs.get(i).getAlt());
 		}
 		return alts;
+	}
+
+	static void setContextSensitive(@NotNull DFAState state) {
+		assert !state.configs.isOutermostConfigSet();
+		if (state.contextSymbolBits != null) {
+			return;
+		}
+		synchronized (state) {
+			if (state.contextSymbolBits == null) {
+				state.contextSymbolBits = DFAState.EMPTY_CONTEXT_BITS;
+			}
+		}
+	}
+
+	/**
+	 * Zero-boxing outgoing edge traversal over {@code state} restricted to
+	 * {@code [minSymbol, maxSymbol]} (inclusive), avoiding {@link DFAState#getEdgeMap()}
+	 * {@code TreeMap}/{@code Integer} allocations during flat DFA compilation.
+	 */
+	@SuppressWarnings("deprecation")
+	static void forEachEdge(@NotNull DFAState state,
+							int minSymbol,
+							int maxSymbol,
+							@NotNull DfaEdgeConsumer consumer)
+	{
+		if (minSymbol > maxSymbol) {
+			return;
+		}
+		DFAState[] ascii = state.asciiEdges;
+		boolean hasAscii = ascii != DFAState.EMPTY_FAST_EDGES && ascii != DFAState.EMPTY_ASCII_EDGES;
+		if (hasAscii) {
+			int lo = Math.max(0, minSymbol);
+			int hi = Math.min(ascii.length - 1, maxSymbol);
+			for (int i = lo; i <= hi; i++) {
+				DFAState target = ascii[i];
+				if (target != null) {
+					consumer.accept(i, target);
+				}
+			}
+		}
+		AbstractEdgeMap<DFAState> map = state.edges;
+		if (map.isEmpty()) {
+			return;
+		}
+		if (map instanceof SingletonEdgeMap<?>) {
+			SingletonEdgeMap<DFAState> s = (SingletonEdgeMap<DFAState>) map;
+			DFAState v = s.getValue();
+			int k = s.getKey();
+			if (v != null && k >= minSymbol && k <= maxSymbol && (!hasAscii || (k & ~0x7F) != 0)) {
+				consumer.accept(k, v);
+			}
+			return;
+		}
+		if (map instanceof ArrayEdgeMap<?>) {
+			ArrayEdgeMap<DFAState> a = (ArrayEdgeMap<DFAState>) map;
+			Object[] tbl = a.tableSnapshot();
+			int base = a.minIndex;
+			long loL = Math.max(0L, (long) minSymbol - base);
+			long hiL = Math.min((long) (tbl.length - 1), (long) maxSymbol - base);
+			if (loL <= hiL) {
+				for (int i = (int) loL, hi = (int) hiL; i <= hi; i++) {
+					DFAState v = (DFAState) tbl[i];
+					int k = base + i;
+					if (v != null && (!hasAscii || (k & ~0x7F) != 0)) {
+						consumer.accept(k, v);
+					}
+				}
+			}
+			return;
+		}
+		if (map instanceof HashEdgeMap<?>) {
+			HashEdgeMap<DFAState> h = (HashEdgeMap<DFAState>) map;
+			Object[] vals = h.fastValuesSnapshot();
+			if (h.isDirectIndex()) {
+				int lo = Math.max(0, minSymbol);
+				int hi = Math.min(vals.length - 1, maxSymbol);
+				for (int i = lo; i <= hi; i++) {
+					DFAState v = (DFAState) vals[i];
+					if (v != null && (!hasAscii || (i & ~0x7F) != 0)) {
+						consumer.accept(i, v);
+					}
+				}
+			}
+			else {
+				int[] keys = h.getKeys();
+				for (int i = 0, len = vals.length; i < len; i++) {
+					DFAState v = (DFAState) vals[i];
+					if (v != null) {
+						int k = keys[i];
+						if (k >= minSymbol && k <= maxSymbol && (!hasAscii || (k & ~0x7F) != 0)) {
+							consumer.accept(k, v);
+						}
+					}
+				}
+			}
+			return;
+		}
+		if (map instanceof SparseEdgeMap<?>) {
+			SparseEdgeMap<DFAState> sp = (SparseEdgeMap<DFAState>) map;
+			synchronized (sp) {
+				int[] keys = sp.getKeys();
+				List<DFAState> vals = sp.getValues();
+				for (int i = 0, n = vals.size(); i < n; i++) {
+					DFAState v = vals.get(i);
+					int k = keys[i];
+					if (v != null && k >= minSymbol && k <= maxSymbol && (!hasAscii || (k & ~0x7F) != 0)) {
+						consumer.accept(k, v);
+					}
+				}
+			}
+			return;
+		}
+		for (Map.Entry<Integer, DFAState> e : map.toMap().entrySet()) {
+			int k = e.getKey().intValue();
+			DFAState v = e.getValue();
+			if (v != null && k >= minSymbol && k <= maxSymbol && (!hasAscii || (k & ~0x7F) != 0)) {
+				consumer.accept(k, v);
+			}
+		}
 	}
 
 	@NotNull

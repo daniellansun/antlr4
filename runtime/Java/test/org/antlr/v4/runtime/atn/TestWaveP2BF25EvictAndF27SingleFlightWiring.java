@@ -520,9 +520,52 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		assertFalse("Predicated mode 1 must disable lexer single-flight",
 			ColdDfaSupport.canSingleFlightLexer(testLsim, 1));
 
-		// 4. 8-thread cold-start & cold-edge parser + lexer single-flight deduplication
+		// 4. Deterministic 2-thread activation + 8-thread concurrent cold-start single-flight race (zero flake)
 		final ATN parAtn = buildMultiDecisionParserAtn(2, true);
 		final ATN parLexAtn = buildThreeModeLexerAtn();
+		// Deterministically activate multi-thread mode on two distinct threads before the 8-thread race so
+		// fast OS scheduling on warm JVMs cannot let Thread 0 finish before Threads 1..7 pass the barrier.
+		Thread tActivate = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				CommonTokenStream p1 = streamOf(1, 1, 39);
+				TestParser p = makeParser(parAtn, p1);
+				ParserATNSimulator sim = new ParserATNSimulator(p, parAtn);
+				p.setInterpreter(sim);
+				assertEquals(1, sim.adaptivePredict(p1, 0, ParserRuleContext.emptyContext()));
+				CharStream cs = CharStreams.fromString("abc");
+				Lexer lex = makeLexer(parLexAtn, cs);
+				LexerATNSimulator lsim = new LexerATNSimulator(lex, parLexAtn);
+				lex.setInterpreter(lsim);
+				assertTrue(lsim.match(cs, 0) != Token.EOF);
+			}
+		});
+		tActivate.start();
+		tActivate.join();
+		parAtn.decisionToDFA[0].clear();
+		parLexAtn.modeToDFA[0].clear();
+		// Second distinct thread (test thread) enters cold start -> deterministically flips multiThreadActive.
+		{
+			CommonTokenStream p1 = streamOf(1, 1, 39);
+			TestParser p = makeParser(parAtn, p1);
+			ParserATNSimulator sim = new ParserATNSimulator(p, parAtn);
+			p.setInterpreter(sim);
+			assertEquals(1, sim.adaptivePredict(p1, 0, ParserRuleContext.emptyContext()));
+			CharStream cs = CharStreams.fromString("abc");
+			Lexer lex = makeLexer(parLexAtn, cs);
+			LexerATNSimulator lsim = new LexerATNSimulator(lex, parLexAtn);
+			lex.setInterpreter(lsim);
+			assertTrue(lsim.match(cs, 0) != Token.EOF);
+		}
+		assertTrue("2 distinct threads entering parser cold start must activate ColdEdgeSingleFlight",
+			parAtn.optRegistry.singleFlight.isMultiThreadActive());
+		assertTrue("2 distinct threads entering deterministic lexer cold start must activate ColdEdgeSingleFlight",
+			parLexAtn.optRegistry.singleFlight.isMultiThreadActive());
+		// Reset DFAs (keeping singleFlight active) so all 8 threads hit real single-flight contention simultaneously.
+		for (DFA d : parAtn.decisionToDFA) {
+			d.clear();
+		}
+		parLexAtn.modeToDFA[0].clear();
 		final int threads = 8;
 		final CyclicBarrier barrier = new CyclicBarrier(threads);
 		ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -571,9 +614,9 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		finally {
 			pool.shutdownNow();
 		}
-		assertTrue("8-thread parser cold burst must activate ColdEdgeSingleFlight",
+		assertTrue("8-thread parser cold burst must keep ColdEdgeSingleFlight active",
 			parAtn.optRegistry.singleFlight.isMultiThreadActive());
-		assertTrue("8-thread deterministic lexer cold burst must activate ColdEdgeSingleFlight",
+		assertTrue("8-thread deterministic lexer cold burst must keep ColdEdgeSingleFlight active",
 			parLexAtn.optRegistry.singleFlight.isMultiThreadActive());
 
 		// 5. Post-flight clearEpoch mismatch check: completeIfEpoch must pass null on stale epoch
@@ -592,5 +635,145 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		d0.clear(); // advance clearEpoch!
 		ColdDfaSupport.completeIfEpoch(sfEpochTest, inflight, d0, epBefore, new DFAState(d0, new ATNConfigSet().clone(true)));
 		assertNull("Stale-epoch completeIfEpoch must publish null result", inflight.result);
+	}
+
+	/**
+	 * Builds a heavy parser ATN whose start state {@code s0} has {@code >= 64}
+	 * distinct closure configs so {@link ReachComputation#computeTargetState}
+	 * engages {@link ColdEdgeSingleFlight} strictly at or above
+	 * {@link ColdDfaSupport#MIN_SF_PARSER_EDGE_CONFIGS}.
+	 */
+	private static ATN buildHeavyClosureParserAtn(int branchesPerAlt) {
+		ATN atn = new ATN(ATNType.PARSER, MAX_TOK);
+		RuleStartState start = new RuleStartState(); start.ruleIndex = 0;
+		RuleStopState stop = new RuleStopState(); stop.ruleIndex = 0;
+		start.stopState = stop;
+		atn.addState(start); atn.addState(stop);
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+
+		BasicBlockStartState ds = new BasicBlockStartState(); ds.ruleIndex = 0;
+		BlockEndState end = new BlockEndState(); end.ruleIndex = 0; ds.endState = end;
+		BasicState a1 = new BasicState(); a1.ruleIndex = 0;
+		BasicState a2 = new BasicState(); a2.ruleIndex = 0;
+		atn.addState(ds); atn.addState(end); atn.addState(a1); atn.addState(a2);
+		atn.defineDecisionState(ds);
+		start.addTransition(new EpsilonTransition(ds));
+		ds.addTransition(new EpsilonTransition(a1));
+		ds.addTransition(new EpsilonTransition(a2));
+
+		for (int b = 0; b < branchesPerAlt; b++) {
+			BasicState b1 = new BasicState(); b1.ruleIndex = 0;
+			BasicState b2 = new BasicState(); b2.ruleIndex = 0;
+			BasicState m1 = new BasicState(); m1.ruleIndex = 0;
+			BasicState m2 = new BasicState(); m2.ruleIndex = 0;
+			atn.addState(b1); atn.addState(b2); atn.addState(m1); atn.addState(m2);
+			a1.addTransition(new EpsilonTransition(b1));
+			a2.addTransition(new EpsilonTransition(b2));
+			for (int t = 1; t <= 8; t++) {
+				b1.addTransition(new AtomTransition(m1, t));
+				b2.addTransition(new AtomTransition(m2, t));
+			}
+			m1.addTransition(new AtomTransition(end, 39));
+			m2.addTransition(new AtomTransition(end, 40));
+		}
+		end.addTransition(new EpsilonTransition(stop));
+		atn.freezeStatesSnapshot();
+		atn.clearDFA();
+		return atn;
+	}
+
+	@Test
+	public void testReachComputationSingleFlightConfigThreshold() throws Exception {
+		// 1. Small source state (< MIN_SF_PARSER_EDGE_CONFIGS): cold edge on Thread 2 must bypass single-flight.
+		final ATN smallAtn = buildMultiDecisionParserAtn(1, false);
+		{
+			CommonTokenStream s1 = streamOf(1, 39);
+			TestParser p = makeParser(smallAtn, s1);
+			ParserATNSimulator sim = new ParserATNSimulator(p, smallAtn);
+			assertEquals(1, sim.adaptivePredict(s1, 0, ParserRuleContext.emptyContext()));
+		}
+		DFAState smallS0 = smallAtn.decisionToDFA[0].s0.get();
+		assertNotNull(smallS0);
+		assertTrue("Expected small s0 < 64 configs, got " + smallS0.configs.size(),
+			smallS0.configs.size() < ColdDfaSupport.MIN_SF_PARSER_EDGE_CONFIGS);
+		assertFalse(smallAtn.optRegistry.singleFlight.isMultiThreadActive());
+
+		Thread smallWorker = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				CommonTokenStream s2 = streamOf(2, 40); // cold edge t=2 from already-built small s0
+				TestParser p = makeParser(smallAtn, s2);
+				ParserATNSimulator sim = new ParserATNSimulator(p, smallAtn);
+				assertEquals(2, sim.adaptivePredict(s2, 0, ParserRuleContext.emptyContext()));
+			}
+		});
+		smallWorker.start();
+		smallWorker.join();
+		assertFalse("Cold edge below MIN_SF_PARSER_EDGE_CONFIGS must bypass single-flight",
+			smallAtn.optRegistry.singleFlight.isMultiThreadActive());
+
+		// 2. Heavy source state (>= MIN_SF_PARSER_EDGE_CONFIGS): cold edge on Thread 2 MUST engage single-flight,
+		//    and an 8-thread cold-edge burst must deduplicate cleanly with identical predictions.
+		final ATN heavyAtn = buildHeavyClosureParserAtn(36); // > 72 configs in s0
+		{
+			CommonTokenStream s1 = streamOf(1, 39);
+			TestParser p = makeParser(heavyAtn, s1);
+			ParserATNSimulator sim = new ParserATNSimulator(p, heavyAtn);
+			assertEquals(1, sim.adaptivePredict(s1, 0, ParserRuleContext.emptyContext()));
+		}
+		DFAState heavyS0 = heavyAtn.decisionToDFA[0].s0.get();
+		assertNotNull(heavyS0);
+		assertTrue("Expected heavy s0 >= 64 configs, got " + heavyS0.configs.size(),
+			heavyS0.configs.size() >= ColdDfaSupport.MIN_SF_PARSER_EDGE_CONFIGS);
+		assertFalse(heavyAtn.optRegistry.singleFlight.isMultiThreadActive());
+
+		Thread heavyActivator = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				CommonTokenStream s2 = streamOf(2, 40); // cold edge t=2 from heavy s0
+				TestParser p = makeParser(heavyAtn, s2);
+				ParserATNSimulator sim = new ParserATNSimulator(p, heavyAtn);
+				assertEquals(2, sim.adaptivePredict(s2, 0, ParserRuleContext.emptyContext()));
+			}
+		});
+		heavyActivator.start();
+		heavyActivator.join();
+		assertTrue("Cold edge at >= MIN_SF_PARSER_EDGE_CONFIGS must engage single-flight",
+			heavyAtn.optRegistry.singleFlight.isMultiThreadActive());
+
+		final int threads = 8;
+		final CyclicBarrier barrier = new CyclicBarrier(threads);
+		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		try {
+			List<Future<Integer>> futs = new ArrayList<Future<Integer>>();
+			for (int i = 0; i < threads; i++) {
+				futs.add(pool.submit(new Callable<Integer>() {
+					@Override
+					public Integer call() throws Exception {
+						CommonTokenStream[] streams = new CommonTokenStream[6];
+						for (int k = 0; k < 6; k++) {
+							streams[k] = streamOf(k + 3, (k % 2 == 0) ? 39 : 40);
+						}
+						TestParser p = makeParser(heavyAtn, streams[0]);
+						ParserATNSimulator sim = new ParserATNSimulator(p, heavyAtn);
+						barrier.await();
+						int sum = 0;
+						for (int k = 0; k < 6; k++) {
+							int alt = sim.adaptivePredict(streams[k], 0, ParserRuleContext.emptyContext());
+							assertEquals((k % 2 == 0) ? 1 : 2, alt);
+							sum += alt;
+						}
+						return Integer.valueOf(sum);
+					}
+				}));
+			}
+			for (Future<Integer> f : futs) {
+				assertEquals(Integer.valueOf(9), f.get());
+			}
+		}
+		finally {
+			pool.shutdownNow();
+		}
 	}
 }

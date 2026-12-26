@@ -17,10 +17,18 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.dfa.AbstractEdgeMap;
 import org.antlr.v4.runtime.dfa.AcceptStateInfo;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
+import org.antlr.v4.runtime.dfa.DfaEdgeConsumer;
+import org.antlr.v4.runtime.dfa.EmptyEdgeMap;
+import org.antlr.v4.runtime.dfa.SparseEdgeMap;
 import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -232,7 +240,13 @@ public class TestF20FlatParserDfaTable {
 		assertNull("8th EDGE_MISS must invalidate stale flat table for lazy rebuild",
 			atn.optRegistry.getFlatParserDfa(0));
 
-		// Re-pass 64-hit quiescence -> rebuilds flat2 now containing A B F!
+		// Re-pass exponential backoff quiescence (rebuildCount=1 -> 2 * QUIESCENCE_HITS) -> rebuilds flat2!
+		assertEquals(FlatParserDfaBuilder.QUIESCENCE_HITS * 2, FlatParserDfaBuilder.quiescenceThreshold(1));
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+			assertEquals(4, sim.adaptivePredict(sABF, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNull("Exponential backoff must defer rebuild #1 past base QUIESCENCE_HITS",
+			atn.optRegistry.getFlatParserDfa(0));
 		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
 			assertEquals(4, sim.adaptivePredict(sABF, 0, ParserRuleContext.emptyContext()));
 		}
@@ -246,7 +260,8 @@ public class TestF20FlatParserDfaTable {
 		for (int r = 1; r < FlatParserDfaBuilder.MAX_REBUILDS; r++) {
 			FlatParserDfaTable cur = atn.optRegistry.getFlatParserDfa(0);
 			if (cur == null) {
-				for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+				int need = FlatParserDfaBuilder.quiescenceThreshold(r);
+				for (int i = 0; i < need; i++) {
 					FlatParserDfaBuilder.onWarmMultiHit(atn, dfa0);
 				}
 				cur = atn.optRegistry.getFlatParserDfa(0);
@@ -258,7 +273,7 @@ public class TestF20FlatParserDfaTable {
 			assertNull(atn.optRegistry.getFlatParserDfa(0));
 		}
 		// Now at MAX_REBUILDS -> further hits stay disabled (no rebuild)
-		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+		for (int i = 0; i < FlatParserDfaBuilder.quiescenceThreshold(FlatParserDfaBuilder.MAX_REBUILDS) + 5; i++) {
 			FlatParserDfaBuilder.onWarmMultiHit(atn, dfa0);
 		}
 		assertNull("Exceeding MAX_REBUILDS must disable flat rebuilds until DFA.clear()",
@@ -668,5 +683,125 @@ public class TestF20FlatParserDfaTable {
 		FlatParserDfaTable rebuilt = atn.optRegistry.getFlatParserDfa(0);
 		assertNotNull("Post-stress DFA.clear() must cleanly allow fresh flat compilation", rebuilt);
 		assertEquals(1, rebuilt.walkMulti(warmABC, TOK_A, 0, false));
+	}
+
+	@Test
+	@SuppressWarnings("deprecation")
+	public void testZeroBoxingForEachEdgeAcrossAllEdgeMapVariants() {
+		ATN atn = buildMultiTokenAtn();
+		DFA dfa = atn.decisionToDFA[0];
+		ATNConfigSet ro = new ATNConfigSet().clone(true);
+		DFAState target1 = new DFAState(dfa, ro);
+		DFAState target2 = new DFAState(dfa, ro);
+
+		// EmptyEdgeMap + inverted range
+		DFAState emptySt = new DFAState(dfa, ro);
+		final Map<Integer, DFAState> seen = new HashMap<Integer, DFAState>();
+		DfaEdgeConsumer collector = new DfaEdgeConsumer() {
+			@Override
+			public void accept(int symbol, DFAState target) {
+				seen.put(Integer.valueOf(symbol), target);
+			}
+		};
+		emptySt.forEachEdge(1, 0, collector);
+		emptySt.forEachEdge(-1, 10, collector);
+		assertTrue(seen.isEmpty());
+
+		// SingletonEdgeMap -> HashEdgeMap (hashed) -> ArrayEdgeMap (compact promotion)
+		DFAState poly = new DFAState(dfa, ro);
+		poly.setTarget(TOK_A, target1); // SingletonEdgeMap
+		poly.forEachEdge(Token.EOF, 8, collector);
+		assertEquals(poly.getEdgeMap(), seen);
+
+		seen.clear();
+		poly.setTarget(TOK_B, target2); // HashEdgeMap (hashed)
+		poly.setTarget(TOK_C, target1);
+		poly.forEachEdge(Token.EOF, 8, collector);
+		assertEquals(poly.getEdgeMap(), seen);
+
+		seen.clear();
+		for (int t = 1; t <= 8; t++) {
+			poly.setTarget(t, (t & 1) == 0 ? target2 : target1); // promotes to ArrayEdgeMap
+		}
+		poly.forEachEdge(Token.EOF, 8, collector);
+		assertEquals(poly.getEdgeMap(), seen);
+
+		// Extreme int bounds [MIN_VALUE, MAX_VALUE] on parser ArrayEdgeMap (base == -1) & positive-base ArrayEdgeMap must not overflow
+		seen.clear();
+		poly.forEachEdge(Integer.MIN_VALUE, Integer.MAX_VALUE, collector);
+		assertEquals(poly.getEdgeMap(), seen);
+		DFAState posBase = new DFAState(new EmptyEdgeMap<DFAState>(10, 20), new EmptyEdgeMap<DFAState>(-1, 16), ro);
+		for (int t = 10; t <= 18; t++) {
+			posBase.setTarget(t, (t & 1) == 0 ? target1 : target2); // promotes to ArrayEdgeMap(minIndex=10)
+		}
+		seen.clear();
+		posBase.forEachEdge(Integer.MIN_VALUE, Integer.MAX_VALUE, collector);
+		assertEquals(posBase.getEdgeMap(), seen);
+		// Disjoint high/low ranges on ArrayEdgeMap must visit 0 edges cleanly
+		seen.clear();
+		posBase.forEachEdge(Integer.MIN_VALUE, 9, collector);
+		posBase.forEachEdge(21, Integer.MAX_VALUE, collector);
+		assertTrue(seen.isEmpty());
+
+		// Direct-indexed HashEdgeMap (minIndex == 0, like precedence start state)
+		DFAState direct = new DFAState(new EmptyEdgeMap<DFAState>(0, 64), new EmptyEdgeMap<DFAState>(-1, 16), ro);
+		direct.setTarget(0, target1);
+		direct.setTarget(3, target2);
+		seen.clear();
+		direct.forEachEdge(0, 64, collector);
+		assertEquals(direct.getEdgeMap(), seen);
+
+		// SparseEdgeMap (deprecated fallback)
+		SparseEdgeMap<DFAState> sp = new SparseEdgeMap<DFAState>(-1, 16);
+		sp = (SparseEdgeMap<DFAState>) sp.put(2, target1);
+		sp = (SparseEdgeMap<DFAState>) sp.put(5, target2);
+		DFAState sparseSt = new DFAState(dfa, ro);
+		try {
+			java.lang.reflect.Field ef = DFAState.class.getDeclaredField("edges");
+			ef.setAccessible(true);
+			ef.set(sparseSt, sp);
+		}
+		catch (Exception ex) {
+			throw new AssertionError(ex);
+		}
+		seen.clear();
+		sparseSt.forEachEdge(-1, 16, collector);
+		assertEquals(sparseSt.getEdgeMap(), seen);
+
+		// Custom AbstractEdgeMap fallback (non-standard EdgeMap implementation)
+		final Map<Integer, DFAState> customData = new HashMap<Integer, DFAState>();
+		customData.put(Integer.valueOf(1), target1);
+		customData.put(Integer.valueOf(4), target2);
+		AbstractEdgeMap<DFAState> customMap = new AbstractEdgeMap<DFAState>(-1, 16) {
+			@Override public int size() { return customData.size(); }
+			@Override public boolean isEmpty() { return customData.isEmpty(); }
+			@Override public boolean containsKey(int key) { return customData.containsKey(key); }
+			@Override public DFAState get(int key) { return customData.get(key); }
+			@Override public AbstractEdgeMap<DFAState> put(int key, DFAState value) { return this; }
+			@Override public AbstractEdgeMap<DFAState> remove(int key) { return this; }
+			@Override public AbstractEdgeMap<DFAState> clear() { return this; }
+			@Override public Map<Integer, DFAState> toMap() { return customData; }
+			@Override public Set<Map.Entry<Integer, DFAState>> entrySet() { return customData.entrySet(); }
+		};
+		DFAState customSt = new DFAState(dfa, ro);
+		try {
+			java.lang.reflect.Field ef = DFAState.class.getDeclaredField("edges");
+			ef.setAccessible(true);
+			ef.set(customSt, customMap);
+		}
+		catch (Exception ex) {
+			throw new AssertionError(ex);
+		}
+		seen.clear();
+		customSt.forEachEdge(-1, 16, collector);
+		assertEquals(customData, seen);
+
+		// Lexer asciiEdges + non-ASCII edges
+		DFAState lexSt = new DFAState(new EmptyEdgeMap<DFAState>(0, 0x10FFFF), new EmptyEdgeMap<DFAState>(-1, 16), ro);
+		lexSt.setLexerAsciiTarget('a', target1);
+		lexSt.setTarget(0x03B1, target2);
+		seen.clear();
+		lexSt.forEachEdge(0, 0xFFFF, collector);
+		assertEquals(lexSt.getEdgeMap(), seen);
 	}
 }

@@ -19,6 +19,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code F27-SF} single-flight eligibility / lexer predicate-free proof).
  */
 final class ColdDfaSupport {
+	/**
+	 * Minimum source {@link ATNConfigSet} cardinality required to engage
+	 * {@link ColdEdgeSingleFlight} on cold parser DFA edges. Below this floor,
+	 * local L1d scratch closure completes in microseconds where cross-thread
+	 * deduplication and contention hurt 2-core cold runs.
+	 */
+	static final int MIN_SF_PARSER_EDGE_CONFIGS = 64;
 
 	private ColdDfaSupport() {
 	}
