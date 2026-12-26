@@ -22,6 +22,8 @@ import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.atn.TokensStartState;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
@@ -34,7 +36,10 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Verifies {@link CodePointLexerRunner#match} and {@code classifyBuffered}
@@ -267,5 +272,101 @@ public class TestF02CodePointLexerRunnerKeywords {
 		// 5. Custom CodePointCharStream subclass -> CharStream fallback in classifyBuffered
 		assertEquals("Custom CodePointCharStream fallback via CodePointLexerRunner.match",
 			expected, matchAllViaRunner(atn, customSubclass(src)));
+	}
+
+	@Test
+	public void testFrontierAndFailOrAcceptKeywordCheckFlagsAndCustomSimulatorParity() {
+		ATN kwAtn = buildKeywordAtn();
+		String src = "if foo true false while if\u00e9 if";
+		List<Integer> expected = Arrays.asList(T_IF, T_ID, T_BOOL, T_BOOL, T_WHILE, T_ID, T_IF);
+
+		// 1. Streaming on-demand frontier (CodePointFrontierScanner.scanAsciiToken)
+		SimpleLexer lex = new SimpleLexer(kwAtn, CharStreams.fromString(src));
+		CommonTokenStream ts = new CommonTokenStream(lex);
+		List<Integer> actual = new ArrayList<Integer>();
+		while (ts.LA(1) != Token.EOF) {
+			int tt = ts.LA(1);
+			if (tt != T_WS) {
+				actual.add(tt);
+			}
+			ts.consume();
+		}
+		assertEquals("Frontier streaming parity", expected, actual);
+
+		// Verify FLAG_KEYWORD_CHECK is set strictly on plain T_ID accept states, never on T_WS or non-accept states
+		DFA dfa = kwAtn.modeToDFA[0];
+		int flagged = 0;
+		for (DFAState s : dfa.states.keySet()) {
+			if (s.isAcceptState() && s.getLexerActionExecutor() == null && s.getPrediction() == T_ID) {
+				assertTrue("Plain ID accept state must carry FLAG_KEYWORD_CHECK", s.isKeywordCheckAccept());
+				flagged++;
+			}
+			else {
+				assertFalse("Non-ID / action / non-accept state must NOT carry FLAG_KEYWORD_CHECK",
+					s.isKeywordCheckAccept());
+			}
+		}
+		assertTrue("At least one ID accept state must be flagged", flagged > 0);
+
+		// 2. Non-fast custom LexerATNSimulator subclass overriding addDFAState without setting FLAG_KEYWORD_CHECK
+		ATN customAtn = buildKeywordAtn();
+		SimpleLexer customLex = new SimpleLexer(customAtn, CharStreams.fromString(src));
+		customLex._interp = new LexerATNSimulator(customLex, customAtn) {
+			@Override
+			protected Class<? extends LexerATNSimulator> fastDfaEligibleClass() {
+				return null;
+			}
+		};
+		assertFalse(customLex._interp.isFastDFAEligible());
+		List<Integer> customOut = new ArrayList<Integer>();
+		for (Token tok = customLex.nextToken(); tok.getType() != Token.EOF; tok = customLex.nextToken()) {
+			if (tok.getType() != T_WS) {
+				customOut.add(tok.getType());
+			}
+		}
+		assertEquals("Custom simulator (useFastExec=false) failOrAccept parity", expected, customOut);
+
+		// 3. Ineligible (< 12 keywords) mode must have ZERO states with FLAG_KEYWORD_CHECK
+		ATN smallAtn = new ATN(ATNType.LEXER, 8);
+		smallAtn.ruleToStartState = new RuleStartState[3];
+		smallAtn.ruleToStopState = new RuleStopState[3];
+		smallAtn.ruleToTokenType = new int[3];
+		TokensStartState sm0 = add(smallAtn, new TokensStartState(), -1);
+		smallAtn.defineMode("DEFAULT_MODE", sm0);
+		addLiteralRule(smallAtn, sm0, 0, 1, "if");
+		addPlusSetRule(smallAtn, sm0, 1, 2, IntervalSet.of('a', 'z'));
+		addPlusSetRule(smallAtn, sm0, 2, 3, IntervalSet.of(' ', ' '));
+		smallAtn.clearDFA();
+		assertNull(LexerKeywordTable.get(smallAtn, 0));
+		SimpleLexer smallLex = new SimpleLexer(smallAtn, CharStreams.fromString("if foo if bar"));
+		CommonTokenStream smallTs = new CommonTokenStream(smallLex);
+		while (smallTs.LA(1) != Token.EOF) {
+			smallTs.consume();
+		}
+		for (DFAState s : smallAtn.modeToDFA[0].states.keySet()) {
+			assertFalse("Ineligible mode must never set FLAG_KEYWORD_CHECK", s.isKeywordCheckAccept());
+		}
+
+		// 4. Stale flagged DFAState safely returns default prediction when mode has no keyword table
+		SimpleLexer staleLex = new SimpleLexer(smallAtn, CharStreams.fromString("foo"));
+		DFAState ds0 = smallAtn.modeToDFA[0].s0.get();
+		assertNotNull(ds0);
+		DFAState idState = ds0.getLexerTarget('f');
+		assertNotNull(idState);
+		idState.markKeywordCheckAccept();
+		CommonToken ct = CodePointFrontierScanner.scanAsciiToken(
+			staleLex, (CodePointCharStream.CodePointStringCharStream) staleLex._input, ds0, -1, true);
+		assertNotNull(ct);
+		assertEquals(2, ct.getType());
+
+		// Also exercise CodePointLexerRunner execString and execBuffered with stale flagged state -> fallback type
+		SimpleLexer staleRunnerStr = new SimpleLexer(smallAtn, CharStreams.fromString("foo"));
+		assertEquals(2, CodePointLexerRunner.execString(
+			staleRunnerStr, (CodePointCharStream) staleRunnerStr._input, "foo", staleRunnerStr._interp, -1, ds0));
+		CodePointCharStream bytesIn = CodePointCharStream.fromBuffer(
+			CodePointBuffer.withBytes(ByteBuffer.wrap("foo".getBytes(StandardCharsets.ISO_8859_1))));
+		SimpleLexer staleRunnerBuf = new SimpleLexer(smallAtn, bytesIn);
+		assertEquals(2, CodePointLexerRunner.execBuffered(
+			staleRunnerBuf, bytesIn, staleRunnerBuf._interp, -1, ds0));
 	}
 }

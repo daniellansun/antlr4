@@ -537,17 +537,14 @@ public class LexerATNSimulator extends ATNSimulator {
 							   ATNConfigSet reach, int t)
 	{
 		if (prevAccept.dfaState != null) {
-			LexerActionExecutor lexerActionExecutor = prevAccept.dfaState.getLexerActionExecutor();
+			DFAState accept = prevAccept.dfaState;
+			LexerActionExecutor lexerActionExecutor = accept.getLexerActionExecutor();
 			accept(input, lexerActionExecutor, startIndex,
 				prevAccept.index, prevAccept.line, prevAccept.charPos);
-			int pred = prevAccept.dfaState.getPrediction();
-			if (lexerActionExecutor == null) {
-				LexerKeywordTable kw = LexerKeywordTable.get(atn, mode);
-				if (kw != null && pred == kw.identifierType) {
-					return kw.classify(input, startIndex, prevAccept.index);
-				}
-			}
-			return pred;
+			int pred = accept.getPrediction();
+			return (accept.isKeywordCheckAccept() || (!useFastExec && lexerActionExecutor == null))
+				? LexerKeywordTable.classifyStream(atn, mode, input, startIndex, prevAccept.index, pred)
+				: pred;
 		}
 		else {
 			// if no accept and EOF is first char, return EOF
@@ -1003,6 +1000,9 @@ public class LexerATNSimulator extends ATNSimulator {
 			int prediction = atn.ruleToTokenType[firstConfigWithRuleStopState.getState().ruleIndex];
 			LexerActionExecutor lexerActionExecutor = firstConfigWithRuleStopState.getLexerActionExecutor();
 			newState.setAcceptState(new AcceptStateInfo(prediction, lexerActionExecutor));
+			if (lexerActionExecutor == null) {
+				LexerKeywordTable.markIfKeywordAccept(atn, mode, newState, prediction);
+			}
 		}
 
 		newState.initStaticAsciiSelfLoop(0L, 0L, false);

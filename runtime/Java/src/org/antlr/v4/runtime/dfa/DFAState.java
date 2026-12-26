@@ -80,6 +80,7 @@ public class DFAState {
 	static final byte FLAG_SINGLE_SKIP_ACCEPT = 1;
 	private static final byte FLAG_STATIC_ACYCLIC = 2;
 	static final byte FLAG_LOCAL_EXACT_CONFLICT = 4;
+	static final byte FLAG_KEYWORD_CHECK = 8;
 
 	/**
 	 * Accept kind: state is not an accept state.
@@ -281,8 +282,8 @@ public class DFAState {
 	/**
 	 * Plain pre-publication flags written strictly before safe DFA publication
 	 * and immutable afterwards (zero JOL growth; replaces {@code singleSkipAccept}):
-	 * {@link #FLAG_SINGLE_SKIP_ACCEPT}, {@link #FLAG_STATIC_ACYCLIC}, and
-	 * {@link #FLAG_LOCAL_EXACT_CONFLICT}.
+	 * {@link #FLAG_SINGLE_SKIP_ACCEPT}, {@link #FLAG_STATIC_ACYCLIC},
+	 * {@link #FLAG_LOCAL_EXACT_CONFLICT}, and {@link #FLAG_KEYWORD_CHECK}.
 	 */
 	byte prePubFlags;
 
@@ -538,6 +539,28 @@ public class DFAState {
 	}
 
 	/**
+	 * Marks this plain lexer identifier accept state as requiring post-match
+	 * {@link org.antlr.v4.runtime.atn.LexerKeywordTable} classification prior
+	 * to safe DFA publication.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final void markKeywordCheckAccept() {
+		prePubFlags = (byte) (prePubFlags | FLAG_KEYWORD_CHECK);
+	}
+
+	/**
+	 * Returns {@code true} iff this accept state must consult the mode's
+	 * {@link org.antlr.v4.runtime.atn.LexerKeywordTable} after maximal munch.
+	 *
+	 * @return {@code true} for identifier accept states in keyword-factored modes
+	 * @since 4.13.2.25
+	 */
+	public final boolean isKeywordCheckAccept() {
+		return (prePubFlags & FLAG_KEYWORD_CHECK) != 0;
+	}
+
+	/**
 	 * Returns {@code true} if this state was published as a non-predicated
 	 * lexer mode start state ({@link DFA#s0}).
 	 *
@@ -670,24 +693,7 @@ public class DFAState {
 		if (map instanceof SingletonEdgeMap) {
 			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
 		}
-		return lookupEdgeHashOrSlow(map, symbol);
-	}
-
-	@SuppressWarnings("unchecked")
-	private DFAState lookupEdgeHashOrSlow(AbstractEdgeMap<DFAState> map, int symbol) {
-		if (minEdgeIndex != 0 && map instanceof HashEdgeMap) {
-			return ((HashEdgeMap<DFAState>) map).get(symbol);
-		}
-		return lookupEdgeSlow(map, symbol);
-	}
-
-	private DFAState lookupEdgeSlow(AbstractEdgeMap<DFAState> map, int symbol) {
-		DFAState t = map.get(symbol);
-		if (t != null || minEdgeIndex != 0) {
-			return t;
-		}
-		DFAState[] ascii = asciiEdges;
-		return (symbol >= 0 && symbol < ascii.length) ? ascii[symbol] : null;
+		return DFAStateEdgeSupport.lookupEdgeNonSingleton(this, map, symbol);
 	}
 
 	/**
@@ -824,14 +830,7 @@ public class DFAState {
 	}
 
 	private DFAState getLexerTargetNonAscii(int symbol) {
-		DFAState[] direct = directValues;
-		if (direct != null) {
-			if (symbol >= 0 && symbol < direct.length) {
-				return direct[symbol];
-			}
-			return null;
-		}
-		return DFAStateEdgeSupport.lookupEdge(edges, symbol);
+		return DFAStateEdgeSupport.getLexerTargetNonAscii(this, symbol);
 	}
 
 	/**

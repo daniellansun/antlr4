@@ -447,7 +447,6 @@ final class CodePointLexerRunner {
 						  @NotNull DFAState ds0)
 	{
 		final int mode = recog._mode;
-		final LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
 		final int limit = data.length();
 		int pos = input.position;
 		int startIndex = pos;
@@ -580,8 +579,11 @@ final class CodePointLexerRunner {
 					input.position = acceptIndex;
 					interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
 					int type = acceptState.getPrediction();
-					if (kwTable != null && type == kwTable.getIdentifierType()) {
-						return kwTable.classify(data, startIndex, acceptIndex);
+					if (acceptState.isKeywordCheckAccept()) {
+						LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
+						if (kwTable != null) {
+							return kwTable.classify(data, startIndex, acceptIndex);
+						}
 					}
 					return type;
 				}
@@ -616,7 +618,6 @@ final class CodePointLexerRunner {
 							@NotNull DFAState ds0)
 	{
 		final int mode = recog._mode;
-		final LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
 		final int limit = input.size;
 		int pos = input.position;
 		int startIndex = pos;
@@ -738,8 +739,11 @@ final class CodePointLexerRunner {
 					input.position = acceptIndex;
 					interp.syncFastState(mode, startIndex, acceptLine, acceptCharPos);
 					int type = acceptState.getPrediction();
-					if (kwTable != null && type == kwTable.getIdentifierType()) {
-						return classifyBuffered(kwTable, input, startIndex, acceptIndex);
+					if (acceptState.isKeywordCheckAccept()) {
+						LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
+						if (kwTable != null) {
+							return classifyBuffered(kwTable, input, startIndex, acceptIndex);
+						}
 					}
 					return type;
 				}

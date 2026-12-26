@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime;
 
+import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerAction;
@@ -122,7 +123,6 @@ final class CodePointFrontierScanner {
 		}
 		final int mode = recog._mode;
 		final DFA dfa = interp.atn.modeToDFA[mode];
-		final LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
 		int t = data.charAt(pos);
@@ -315,8 +315,8 @@ final class CodePointFrontierScanner {
 				}
 				interp.syncFastState(mode, startIndex, acceptLine, acceptIndex - acceptLineStart);
 				int type = acceptState.getPrediction();
-				if (kwTable != null && type == kwTable.getIdentifierType()) {
-					type = kwTable.classify(data, startIndex, acceptIndex);
+				if (acceptState.isKeywordCheckAccept()) {
+					type = classifyKeyword(interp.atn, mode, data, startIndex, acceptIndex, type);
 				}
 				int startCol = startIndex - tokenStartLineStart;
 				if (emitToken) {
@@ -511,5 +511,16 @@ final class CodePointFrontierScanner {
 				&& ((LexerChannelAction) actions[0]).getChannel() != keepChannel;
 		}
 		return false;
+	}
+
+	private static int classifyKeyword(@NotNull ATN atn,
+									   int mode,
+									   @NotNull String data,
+									   int startIndex,
+									   int acceptIndex,
+									   int defaultType)
+	{
+		LexerKeywordTable kwTable = LexerKeywordTable.get(atn, mode);
+		return kwTable != null ? kwTable.classify(data, startIndex, acceptIndex) : defaultType;
 	}
 }

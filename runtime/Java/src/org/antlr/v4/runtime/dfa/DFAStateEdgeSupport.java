@@ -497,7 +497,8 @@ final class DFAStateEdgeSupport {
 			LexerActionExecutor exec = acceptStateInfo.getLexerActionExecutor();
 			state.acceptPrediction = pred;
 			state.acceptExecutor = exec;
-			int flags = state.prePubFlags & ~(DFAState.FLAG_SINGLE_SKIP_ACCEPT | DFAState.FLAG_LOCAL_EXACT_CONFLICT);
+			int flags = state.prePubFlags
+				& ~(DFAState.FLAG_SINGLE_SKIP_ACCEPT | DFAState.FLAG_LOCAL_EXACT_CONFLICT | DFAState.FLAG_KEYWORD_CHECK);
 			if (exec != null && exec.isSingleSkip()) {
 				flags |= DFAState.FLAG_SINGLE_SKIP_ACCEPT;
 			}
@@ -519,7 +520,7 @@ final class DFAStateEdgeSupport {
 			state.acceptPrediction = ATN.INVALID_ALT_NUMBER;
 			state.acceptExecutor = null;
 			state.prePubFlags = (byte) (state.prePubFlags
-				& ~(DFAState.FLAG_SINGLE_SKIP_ACCEPT | DFAState.FLAG_LOCAL_EXACT_CONFLICT));
+				& ~(DFAState.FLAG_SINGLE_SKIP_ACCEPT | DFAState.FLAG_LOCAL_EXACT_CONFLICT | DFAState.FLAG_KEYWORD_CHECK));
 			state.acceptKind = DFAState.ACCEPT_NONE;
 			state.terminalDemoted = false;
 			unsealAsciiSnapshotLocked(state);
@@ -721,6 +722,35 @@ final class DFAStateEdgeSupport {
 				consumer.accept(k, v);
 			}
 		}
+	}
+
+	@SuppressWarnings("unchecked")
+	@Nullable
+	static DFAState lookupEdgeNonSingleton(@NotNull DFAState state,
+										   @NotNull AbstractEdgeMap<DFAState> map,
+										   int symbol)
+	{
+		if (state.minEdgeIndex != 0 && map instanceof HashEdgeMap) {
+			return ((HashEdgeMap<DFAState>) map).get(symbol);
+		}
+		DFAState t = map.get(symbol);
+		if (t != null || state.minEdgeIndex != 0) {
+			return t;
+		}
+		DFAState[] ascii = state.asciiEdges;
+		return (symbol >= 0 && symbol < ascii.length) ? ascii[symbol] : null;
+	}
+
+	@Nullable
+	static DFAState getLexerTargetNonAscii(@NotNull DFAState state, int symbol) {
+		DFAState[] direct = state.directValues;
+		if (direct != null) {
+			if (symbol >= 0 && symbol < direct.length) {
+				return direct[symbol];
+			}
+			return null;
+		}
+		return lookupEdge(state.edges, symbol);
 	}
 
 	@NotNull

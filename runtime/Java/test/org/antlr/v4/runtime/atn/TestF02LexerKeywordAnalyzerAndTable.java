@@ -7,6 +7,9 @@
 package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.dfa.AcceptStateInfo;
+import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
@@ -263,5 +266,88 @@ public class TestF02LexerKeywordAnalyzerAndTable {
 		fdm0.addTransition(new EpsilonTransition(rFrag));
 		fragDash.clearDFA();
 		assertNull("Fragment-returning R>I with '-' continuation must exclude 'if'", LexerKeywordAnalyzer.analyze(fragDash, 0, 1));
+	}
+
+	@Test
+	public void testSameSignatureCollisionsNonAsciiInnerLargeAndEmptyTables() {
+		// Same-sig (len=4, first='a', mid='d', last='e') collision chain: "abde" vs "acde",
+		// plus non-ASCII mid ("a\u00e9de" -> mid='d' ok, index 1='\u00e9'!), non-ASCII mid ("ab\u00e9e"),
+		// non-ASCII last ("abd\u00e9"), len<=3 exact bijection ("x", "if", "for"), and inner mismatch ("axde").
+		String[] lits = { "x", "if", "for", "abde", "acde", "return" };
+		int[] types = { 1, 2, 3, 4, 5, 6 };
+		LexerKeywordTable tbl = new LexerKeywordTable(99, lits, types, new long[1]);
+
+		for (int i = 0; i < lits.length; i++) {
+			String w = lits[i];
+			assertAllOverloads(tbl, w, types[i]);
+		}
+		String[] misses = {
+			"axde", "abxe", "retxrn", "a\u00e9de", "ab\u00e9e", "abd\u00e9",
+			"i\u00e9", "f\u00e9r", "fo\u00e9", "re\u00e9urn", "retu\u00e9n", "retur\u00e9"
+		};
+		for (String m : misses) {
+			assertAllOverloads(tbl, m, 99);
+		}
+		// Negative int[] inner/mid/last values must cleanly return identifierType
+		assertEquals(99, tbl.classify(new int[] { 'a', 'b', -1, 'e' }, 0, 4));
+		assertEquals(99, tbl.classify(new int[] { 'a', 'b', 'd', -1 }, 0, 4));
+		assertEquals(99, tbl.classify(new int[] { 'a', -1, 'd', 'e' }, 0, 4));
+
+		// Empty table
+		LexerKeywordTable empty = new LexerKeywordTable(77, new String[0], new int[0], new long[0]);
+		assertEquals(77, empty.classify("if", 0, 2));
+		assertEquals(77, empty.classify(new byte[] { 'i', 'f' }, 0, 2));
+
+		// Large > 512 keyword table exercises 2x capacity sizing branch
+		int nLarge = 520;
+		String[] bigLits = new String[nLarge];
+		int[] bigTypes = new int[nLarge];
+		for (int i = 0; i < nLarge; i++) {
+			bigLits[i] = String.format("kw%03d", i);
+			bigTypes[i] = i + 1;
+		}
+		LexerKeywordTable big = new LexerKeywordTable(999, bigLits, bigTypes, new long[1]);
+		assertEquals(1, big.classify("kw000", 0, 5));
+		assertEquals(520, big.classify("kw519", 0, 5));
+		assertEquals(999, big.classify("kw999", 0, 5));
+
+		// DFAState FLAG_KEYWORD_CHECK flag pre-publication + reset on setAcceptState
+		ATN lexAtn = buildTwoRuleAtn("if", false, false, false, false, false, false, -1);
+		DFA dfa = lexAtn.modeToDFA[0];
+		DFAState st = new DFAState(dfa, new ATNConfigSet());
+		assertFalse(st.isKeywordCheckAccept());
+		st.markStaticAcyclic();
+		st.setAcceptState(new AcceptStateInfo(2, null));
+		st.markKeywordCheckAccept();
+		assertTrue(st.isKeywordCheckAccept());
+		assertTrue(st.isStaticAcyclic());
+		// Replacing accept state clears FLAG_KEYWORD_CHECK while preserving FLAG_STATIC_ACYCLIC
+		st.setAcceptState(new AcceptStateInfo(3, null));
+		assertFalse(st.isKeywordCheckAccept());
+		assertTrue(st.isStaticAcyclic());
+		// Clearing accept state also clears FLAG_KEYWORD_CHECK
+		st.markKeywordCheckAccept();
+		assertTrue(st.isKeywordCheckAccept());
+		st.setAcceptState(null);
+		assertFalse(st.isKeywordCheckAccept());
+		assertTrue(st.isStaticAcyclic());
+
+		// Direct helper coverage: markIfKeywordAccept + classifyStream on ineligible mode
+		LexerKeywordTable.markIfKeywordAccept(lexAtn, 0, st, 2);
+		assertFalse(st.isKeywordCheckAccept());
+		assertEquals(42, LexerKeywordTable.classifyStream(lexAtn, 0, CharStreams.fromString("if"), 0, 2, 42));
+	}
+
+	private static void assertAllOverloads(LexerKeywordTable tbl, String s, int expected) {
+		assertEquals("String: " + s, expected, tbl.classify(s, 0, s.length()));
+		byte[] b = s.getBytes(StandardCharsets.ISO_8859_1);
+		assertEquals("byte[]: " + s, expected, tbl.classify(b, 0, b.length));
+		assertEquals("char[]: " + s, expected, tbl.classify(s.toCharArray(), 0, s.length()));
+		int[] cps = new int[s.length()];
+		for (int k = 0; k < s.length(); k++) {
+			cps[k] = s.charAt(k);
+		}
+		assertEquals("int[]: " + s, expected, tbl.classify(cps, 0, cps.length));
+		assertEquals("CharStream: " + s, expected, tbl.classify(CharStreams.fromString(s), 0, s.length()));
 	}
 }

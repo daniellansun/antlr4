@@ -8,6 +8,7 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.dfa.DFA;
+import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -34,12 +35,17 @@ import java.util.List;
  */
 public final class LexerKeywordTable {
 
+	private static final int HASH_MULT = 0x9E3779B9;
+
 	final int identifierType;
 	private final long kwFirstLo;
 	private final long kwFirstHi;
 	private final long kwLenMask;
-	private final String[] keys;
+	private final int hashShift;
+	private final int[] sigs;
+	private final int[] keyOff;
 	private final short[] types;
+	private final byte[] keyPool;
 	private final long[] suppressedAltBits;
 	private final int keywordCount;
 
@@ -53,13 +59,22 @@ public final class LexerKeywordTable {
 		this.keywordCount = literals.length;
 
 		int cap = 4;
-		int minCap = literals.length << 1;
+		int minCap = literals.length <= 512 ? (literals.length << 2) : (literals.length << 1);
 		while (cap < minCap) {
 			cap <<= 1;
 		}
 		int mask = cap - 1;
-		String[] ks = new String[cap];
+		int shift = 32 - Integer.numberOfTrailingZeros(cap);
+		int[] ss = new int[cap];
+		int[] offs = new int[cap];
 		short[] ts = new short[cap];
+
+		int totalChars = 0;
+		for (int i = 0; i < literals.length; i++) {
+			totalChars += literals[i].length();
+		}
+		byte[] pool = new byte[totalChars];
+		int poolPos = 0;
 
 		long firstLo = 0L;
 		long firstHi = 0L;
@@ -69,6 +84,8 @@ public final class LexerKeywordTable {
 			String w = literals[i];
 			int len = w.length();
 			int first = w.charAt(0);
+			int mid = w.charAt(len >>> 1);
+			int last = w.charAt(len - 1);
 			if (first < 64) {
 				firstLo |= 1L << first;
 			}
@@ -76,19 +93,27 @@ public final class LexerKeywordTable {
 				firstHi |= 1L << (first - 64);
 			}
 			lenMask |= 1L << len;
-			int slot = ((first * 31 + w.charAt(len - 1)) ^ (w.charAt(len >>> 1) * 17 + len)) & mask;
-			while (ks[slot] != null) {
+			int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+			int slot = (sig * HASH_MULT) >>> shift;
+			while (ss[slot] != 0) {
 				slot = (slot + 1) & mask;
 			}
-			ks[slot] = w;
+			ss[slot] = sig;
+			offs[slot] = poolPos;
 			ts[slot] = (short) tokenTypes[i];
+			for (int j = 0; j < len; j++) {
+				pool[poolPos++] = (byte) w.charAt(j);
+			}
 		}
 
 		this.kwFirstLo = firstLo;
 		this.kwFirstHi = firstHi;
 		this.kwLenMask = lenMask;
-		this.keys = ks;
+		this.hashShift = shift;
+		this.sigs = ss;
+		this.keyOff = offs;
 		this.types = ts;
+		this.keyPool = pool;
 	}
 
 	/**
@@ -183,6 +208,24 @@ public final class LexerKeywordTable {
 		return canonical == AtnOptRegistry.NO_KEYWORD_TABLE ? null : (LexerKeywordTable) canonical;
 	}
 
+	static void markIfKeywordAccept(@NotNull ATN atn, int mode, @NotNull DFAState state, int prediction) {
+		LexerKeywordTable kw = get(atn, mode);
+		if (kw != null && prediction == kw.identifierType) {
+			state.markKeywordCheckAccept();
+		}
+	}
+
+	static int classifyStream(@NotNull ATN atn,
+							  int mode,
+							  @NotNull CharStream input,
+							  int start,
+							  int end,
+							  int prediction)
+	{
+		LexerKeywordTable kw = get(atn, mode);
+		return (kw != null && prediction == kw.identifierType) ? kw.classify(input, start, end) : prediction;
+	}
+
 	/**
 	 * Returns the catch-all identifier token type handled by this table.
 	 *
@@ -218,18 +261,28 @@ public final class LexerKeywordTable {
 		if (start < end) {
 			int first = data.charAt(start);
 			if (first <= 127 && (((first < 64 ? kwFirstLo : kwFirstHi) >>> first) & 1L) != 0L) {
-				end -= start;
-				if (end < 64 && ((kwLenMask >>> end) & 1L) != 0L) {
-					String[] ks = this.keys;
-					int mask = ks.length - 1;
-					int slot = ((first * 31 + data.charAt(start + end - 1))
-						^ (data.charAt(start + (end >>> 1)) * 17 + end)) & mask;
-					for (String k; (k = ks[slot]) != null; slot = (slot + 1) & mask) {
-						if (k.length() == end && matchesString(k, data, start, end)) {
-							return types[slot];
-						}
-					}
+				int len = end - start;
+				if (len < 64 && ((kwLenMask >>> len) & 1L) != 0L) {
+					return classifyProbeString(data, start, len, first);
 				}
+			}
+		}
+		return identifierType;
+	}
+
+	private int classifyProbeString(@NotNull String data, int start, int len, int first) {
+		int last = data.charAt(start + len - 1);
+		int mid = data.charAt(start + (len >>> 1));
+		if (((last | mid) & ~0x7F) != 0) {
+			return identifierType;
+		}
+		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int[] ss = this.sigs;
+		int mask = ss.length - 1;
+		int slot = (sig * HASH_MULT) >>> hashShift;
+		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
+			if (s == sig && (len <= 3 || matchesInnerString(keyPool, keyOff[slot], data, start, len))) {
+				return types[slot];
 			}
 		}
 		return identifierType;
@@ -249,18 +302,28 @@ public final class LexerKeywordTable {
 		if (start < end) {
 			int first = data[start];
 			if (first >= 0 && (((first < 64 ? kwFirstLo : kwFirstHi) >>> first) & 1L) != 0L) {
-				end -= start;
-				if (end < 64 && ((kwLenMask >>> end) & 1L) != 0L) {
-					String[] ks = this.keys;
-					int mask = ks.length - 1;
-					int slot = ((first * 31 + data[start + end - 1])
-						^ (data[start + (end >>> 1)] * 17 + end)) & mask;
-					for (String k; (k = ks[slot]) != null; slot = (slot + 1) & mask) {
-						if (k.length() == end && matchesBytes(k, data, start, end)) {
-							return types[slot];
-						}
-					}
+				int len = end - start;
+				if (len < 64 && ((kwLenMask >>> len) & 1L) != 0L) {
+					return classifyProbeBytes(data, start, len, first);
 				}
+			}
+		}
+		return identifierType;
+	}
+
+	private int classifyProbeBytes(@NotNull byte[] data, int start, int len, int first) {
+		int last = data[start + len - 1];
+		int mid = data[start + (len >>> 1)];
+		if ((last | mid) < 0) {
+			return identifierType;
+		}
+		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int[] ss = this.sigs;
+		int mask = ss.length - 1;
+		int slot = (sig * HASH_MULT) >>> hashShift;
+		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
+			if (s == sig && (len <= 3 || matchesInnerBytes(keyPool, keyOff[slot], data, start, len))) {
+				return types[slot];
 			}
 		}
 		return identifierType;
@@ -280,18 +343,28 @@ public final class LexerKeywordTable {
 		if (start < end) {
 			int first = data[start];
 			if (first <= 127 && (((first < 64 ? kwFirstLo : kwFirstHi) >>> first) & 1L) != 0L) {
-				end -= start;
-				if (end < 64 && ((kwLenMask >>> end) & 1L) != 0L) {
-					String[] ks = this.keys;
-					int mask = ks.length - 1;
-					int slot = ((first * 31 + data[start + end - 1])
-						^ (data[start + (end >>> 1)] * 17 + end)) & mask;
-					for (String k; (k = ks[slot]) != null; slot = (slot + 1) & mask) {
-						if (k.length() == end && matchesChars(k, data, start, end)) {
-							return types[slot];
-						}
-					}
+				int len = end - start;
+				if (len < 64 && ((kwLenMask >>> len) & 1L) != 0L) {
+					return classifyProbeChars(data, start, len, first);
 				}
+			}
+		}
+		return identifierType;
+	}
+
+	private int classifyProbeChars(@NotNull char[] data, int start, int len, int first) {
+		int last = data[start + len - 1];
+		int mid = data[start + (len >>> 1)];
+		if (((last | mid) & ~0x7F) != 0) {
+			return identifierType;
+		}
+		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int[] ss = this.sigs;
+		int mask = ss.length - 1;
+		int slot = (sig * HASH_MULT) >>> hashShift;
+		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
+			if (s == sig && (len <= 3 || matchesInnerChars(keyPool, keyOff[slot], data, start, len))) {
+				return types[slot];
 			}
 		}
 		return identifierType;
@@ -312,18 +385,28 @@ public final class LexerKeywordTable {
 		if (start < end) {
 			int first = data[start];
 			if ((first & ~0x7F) == 0 && (((first < 64 ? kwFirstLo : kwFirstHi) >>> first) & 1L) != 0L) {
-				end -= start;
-				if (end < 64 && ((kwLenMask >>> end) & 1L) != 0L) {
-					String[] ks = this.keys;
-					int mask = ks.length - 1;
-					int slot = ((first * 31 + data[start + end - 1])
-						^ (data[start + (end >>> 1)] * 17 + end)) & mask;
-					for (String k; (k = ks[slot]) != null; slot = (slot + 1) & mask) {
-						if (k.length() == end && matchesInts(k, data, start, end)) {
-							return types[slot];
-						}
-					}
+				int len = end - start;
+				if (len < 64 && ((kwLenMask >>> len) & 1L) != 0L) {
+					return classifyProbeInts(data, start, len, first);
 				}
+			}
+		}
+		return identifierType;
+	}
+
+	private int classifyProbeInts(@NotNull int[] data, int start, int len, int first) {
+		int last = data[start + len - 1];
+		int mid = data[start + (len >>> 1)];
+		if (((last | mid) & ~0x7F) != 0) {
+			return identifierType;
+		}
+		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int[] ss = this.sigs;
+		int mask = ss.length - 1;
+		int slot = (sig * HASH_MULT) >>> hashShift;
+		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
+			if (s == sig && (len <= 3 || matchesInnerInts(keyPool, keyOff[slot], data, start, len))) {
+				return types[slot];
 			}
 		}
 		return identifierType;
@@ -348,36 +431,40 @@ public final class LexerKeywordTable {
 		return classify(text, 0, text.length());
 	}
 
-	private static boolean matchesString(String key, String data, int start, int len) {
-		while (--len >= 0) {
-			if (key.charAt(len) != data.charAt(start + len)) {
+	private static boolean matchesInnerString(byte[] pool, int off, String data, int start, int len) {
+		len--;
+		while (--len > 0) {
+			if (pool[off + len] != data.charAt(start + len)) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	private static boolean matchesBytes(String key, byte[] data, int start, int len) {
-		while (--len >= 0) {
-			if (key.charAt(len) != data[start + len]) {
+	private static boolean matchesInnerBytes(byte[] pool, int off, byte[] data, int start, int len) {
+		len--;
+		while (--len > 0) {
+			if (pool[off + len] != data[start + len]) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	private static boolean matchesChars(String key, char[] data, int start, int len) {
-		while (--len >= 0) {
-			if (key.charAt(len) != data[start + len]) {
+	private static boolean matchesInnerChars(byte[] pool, int off, char[] data, int start, int len) {
+		len--;
+		while (--len > 0) {
+			if (pool[off + len] != data[start + len]) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	private static boolean matchesInts(String key, int[] data, int start, int len) {
-		while (--len >= 0) {
-			if (key.charAt(len) != data[start + len]) {
+	private static boolean matchesInnerInts(byte[] pool, int off, int[] data, int start, int len) {
+		len--;
+		while (--len > 0) {
+			if (pool[off + len] != data[start + len]) {
 				return false;
 			}
 		}
