@@ -7,384 +7,312 @@ package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.misc.Interval;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
+/**
+ * Consolidated tests for {@link TokenStreamRewriter}, covering inserts,
+ * replacements, deletions, named programs, rollback, {@code OpIndexMap} growth
+ * and probe-chain deletion, overlap validation, and subclass overrides.
+ */
 public class TestTokenStreamRewriter {
-	private static CommonTokenStream tokens(String... texts) {
-		Token[] ts = new Token[texts.length];
+
+	private static CommonToken ct(int type, String text, int index) {
+		CommonToken t = new CommonToken(type, text);
+		t.setTokenIndex(index);
+		return t;
+	}
+
+	private static CommonTokenStream streamOf(String... texts) {
+		List<Token> toks = new ArrayList<Token>(texts.length + 1);
 		for (int i = 0; i < texts.length; i++) {
-			CommonToken t = new CommonToken(i + 1, texts[i]);
-			t.setTokenIndex(i);
-			t.setStartIndex(i);
-			t.setStopIndex(i);
-			ts[i] = t;
+			toks.add(ct(i + 1, texts[i], i));
 		}
-		CommonTokenStream stream = new CommonTokenStream(new MockTokenSource(ts));
-		stream.fill();
-		return stream;
+		toks.add(ct(Token.EOF, "<EOF>", texts.length));
+		CommonTokenStream cts = new CommonTokenStream(new ListTokenSource(toks));
+		cts.fill();
+		return cts;
+	}
+
+	private static final class ExposedRewriter extends TokenStreamRewriter {
+		ExposedRewriter(TokenStream tokens) {
+			super(tokens);
+		}
+
+		int exposeLast(String name) {
+			return getLastRewriteTokenIndex(name);
+		}
+
+		@Override
+		protected void setLastRewriteTokenIndex(String programName, int i) {
+			super.setLastRewriteTokenIndex(programName, i);
+		}
+
+		String callCatOpText(Object a, Object b) {
+			return catOpText(a, b);
+		}
+
+		List<? extends RewriteOperation> callGetKindOfOps(List<RewriteOperation> list, int before) {
+			return getKindOfOps(list, InsertBeforeOp.class, before);
+		}
 	}
 
 	@Test
-	public void insertBeforeIndex0() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertBefore(0, "0");
-		assertEquals("0abc", r.getText());
-	}
-
-	@Test
-	public void insertAfterLastIndex() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertAfter(2, "x");
-		assertEquals("abcx", r.getText());
-	}
-
-	@Test
-	public void insertBeforeAndAfterMiddle() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertBefore(1, "x");
-		r.insertAfter(1, "x");
-		assertEquals("axbxc", r.getText());
-	}
-
-	@Test
-	public void replaceSingleIndexes() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(0, "x");
-		assertEquals("xbc", r.getText());
-		r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(2, "x");
-		assertEquals("abx", r.getText());
-		r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(1, "x");
-		assertEquals("axc", r.getText());
-	}
-
-	@Test
-	public void replaceRange() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c", "d", "e"));
-		r.replace(1, 3, "XYZ");
-		assertEquals("aXYZe", r.getText());
-	}
-
-	@Test
-	public void deleteSingleAndRange() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.delete(1);
-		assertEquals("ac", r.getText());
-		r = new TokenStreamRewriter(tokens("a", "b", "c", "d"));
-		r.delete(1, 2);
-		assertEquals("ad", r.getText());
-	}
-
-	@Test
-	public void secondReplaceOverridesFirst() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(1, "x");
-		r.replace(1, "y");
-		assertEquals("ayc", r.getText());
-	}
-
-	@Test
-	public void getTextInterval() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("x", " ", "=", " ", "3", " ", "*", " ", "0", ";"));
-		r.replace(4, 8, "0");
-		assertEquals("x = 0;", r.getText());
-		assertEquals("0", r.getText(Interval.of(4, 8)));
-		assertEquals("x = 0;", r.getText(Interval.of(0, 9)));
-	}
-
-	@Test
-	public void namedProgramsAreIndependent() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertBefore("p1", 0, "1");
-		r.insertBefore("p2", 0, "2");
-		assertEquals("1abc", r.getText("p1"));
-		assertEquals("2abc", r.getText("p2"));
-		assertEquals("abc", r.getText()); // default unchanged
-	}
-
-	@Test
-	public void insertBeforeTokenObject() {
-		CommonTokenStream stream = tokens("a", "b");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.insertBefore(stream.get(1), "X");
-		assertEquals("aXb", r.getText());
-	}
-
-	@Test
-	public void insertAfterTokenObject() {
-		CommonTokenStream stream = tokens("a", "b");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.insertAfter(stream.get(0), "X");
-		assertEquals("aXb", r.getText());
-	}
-
-	@Test
-	public void replaceTokenObjects() {
-		CommonTokenStream stream = tokens("a", "b", "c");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.replace(stream.get(0), stream.get(1), "Z");
-		assertEquals("Zc", r.getText());
-	}
-
-	@Test
-	public void deleteTokenObjects() {
-		CommonTokenStream stream = tokens("a", "b", "c");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.delete(stream.get(1));
-		assertEquals("ac", r.getText());
-	}
-
-	@Test
-	public void getTokenStream() {
-		CommonTokenStream stream = tokens("a");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		assertSame(stream, r.getTokenStream());
-	}
-
-	@Test
-	public void deleteProgramClearsInstructions() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b"));
-		r.insertBefore(0, "X");
-		assertEquals("Xab", r.getText());
-		r.deleteProgram();
-		assertEquals("ab", r.getText());
-	}
-
-	@Test
-	public void originalStreamUnchanged() {
-		CommonTokenStream stream = tokens("a", "b", "c");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.replace(0, 2, "Z");
-		assertEquals("Z", r.getText());
-		assertEquals("abc", stream.getText());
-	}
-
-	@Test(expected = IllegalArgumentException.class)
-	public void replaceInvalidRangeThrows() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b"));
-		r.replace(2, 1, "x");
-	}
-
-	@Test
-	public void insertBeforeAndReplaceCombined() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertBefore(1, "X");
-		r.replace(1, "Y");
-		assertEquals("aXYc", r.getText());
-	}
-
-	@Test
-	public void defaultProgramNameConstant() {
+	public void testBasicInsertsReplacesDeletesNamedProgramsRollbackAndIntervals() {
+		CommonTokenStream s = streamOf("a", "b", "c", "d");
+		TokenStreamRewriter rw = new TokenStreamRewriter(s);
+		assertSame(s, rw.getTokenStream());
 		assertEquals("default", TokenStreamRewriter.DEFAULT_PROGRAM_NAME);
-	}
-
-	@Test
-	public void rollbackRemovesLaterInstructions() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertBefore(0, "X");
-		r.insertAfter(2, "Y");
-		assertEquals("XabcY", r.getText());
-		// rollback to keep only first instruction (index 0)
-		r.rollback(1);
-		assertEquals("Xabc", r.getText());
-		r.rollback(0);
-		assertEquals("abc", r.getText());
-	}
-
-	@Test
-	public void insertAfterLastTokenAndNamedProgram() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b"));
-		r.insertAfter("hdr", 1, ";");
-		r.insertBefore("hdr", 0, "/*");
-		assertEquals("/*ab;", r.getText("hdr"));
-		assertEquals("ab", r.getText()); // default unchanged
-	}
-
-	@Test
-	public void replaceSingleTokenObjectAndNamedDelete() {
-		CommonTokenStream stream = tokens("a", "b", "c");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.replace(stream.get(1), "B");
-		assertEquals("aBc", r.getText());
-		r.delete("default", stream.get(0), stream.get(0));
-		// program already has ops; getText applies remaining
-		assertTrue(r.getText().contains("B") || r.getText().length() >= 1);
-	}
-
-	@Test
-	public void overlappingDeletesCombine() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c", "d", "e"));
-		r.delete(1, 2);
-		r.delete(2, 3); // overlaps previous delete — combine
-		String text = r.getText();
-		// combined delete covers 1..3 => a + e
-		assertEquals("ae", text);
-	}
-
-	@Test
-	public void nestedReplaceDropsInner() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c", "d"));
-		r.replace(1, 2, "XY");
-		r.replace(0, 3, "Z"); // outer replaces whole range; drops inner
-		assertEquals("Z", r.getText());
-	}
-
-	@Test(expected = IllegalArgumentException.class)
-	public void overlappingReplaceNotNestedThrows() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c", "d"));
-		r.replace(0, 2, "X");
-		r.replace(1, 3, "Y");
-		r.getText();
-	}
-
-	@Test(expected = IllegalArgumentException.class)
-	public void insertWithinPriorReplaceThrows() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(0, 2, "X");
-		r.insertBefore(1, "Y");
-		r.getText();
-	}
-
-	@Test
-	public void insertAtReplaceLeftBoundaryCombines() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(1, 1, "B");
-		r.insertBefore(1, "X");
-		assertEquals("aXBc", r.getText());
-	}
-
-	@Test
-	public void insertBeforeThenDeleteIndexCombinesText() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertBefore(1, "IN");
-		r.delete(1);
-		// insert before deleted index is folded into replace/delete text
-		assertEquals("aINc", r.getText());
-	}
-
-	@Test
-	public void multipleInsertsSameIndexCombine() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b"));
-		r.insertBefore(1, "1");
-		r.insertBefore(1, "2");
-		// later insertBefore is applied outermost; both present
-		String text = r.getText();
-		assertTrue(text.contains("1") && text.contains("2"));
-		assertTrue(text.startsWith("a") && text.endsWith("b"));
-	}
-
-	@Test
-	public void insertAfterThenInsertBeforeSameIndex() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.insertAfter(0, "A");
-		r.insertBefore(1, "B");
-		// insertAfter(0) is insertBefore(1); combine with insertBefore(1)
-		String text = r.getText();
-		assertTrue(text.contains("A") && text.contains("B"));
-	}
-
-	@Test
-	public void getTextEmptyProgramNameFallsBackToTokens() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b"));
-		assertEquals("ab", r.getText("missingProgram"));
-	}
-
-	@Test
-	public void getTextIntervalWithNoOps() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		assertEquals("b", r.getText(Interval.of(1, 1)));
-	}
-
-	@Test
-	public void replaceOpToStringViaFailedOverlap() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a", "b", "c"));
-		r.replace(0, 1, "X");
-		r.replace(1, 2, "Y");
-		try {
-			r.getText();
-			// may throw with toString of ReplaceOp in message
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("ReplaceOp") || e.getMessage().contains("overlap"));
-		}
-	}
-
-	@Test
-	public void deleteTokenRangeObjects() {
-		CommonTokenStream stream = tokens("a", "b", "c", "d");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.delete(stream.get(1), stream.get(2));
-		assertEquals("ad", r.getText());
-	}
-
-	@Test
-	public void namedProgramDeleteAndInsertAfterToken() {
-		CommonTokenStream stream = tokens("x", "y");
-		TokenStreamRewriter r = new TokenStreamRewriter(stream);
-		r.insertAfter("p", stream.get(0), "-");
-		r.delete("p", 1, 1);
-		assertEquals("x-", r.getText("p"));
-	}
-
-	@Test
-	public void lastRewriteTokenIndexDefault() {
-		TokenStreamRewriter r = new TokenStreamRewriter(tokens("a"));
-		// protected accessors exercised via getLastRewriteTokenIndex public wrapper
-		assertEquals(-1, r.getLastRewriteTokenIndex());
-	}
-
-	@Test
-	public void rewriteOperationExecuteBaseAndToString() {
-		CommonTokenStream stream = tokens("a", "b");
-		TokenStreamRewriter.RewriteOperation op =
-			new TokenStreamRewriter.RewriteOperation(stream, 0, "t") {
-			};
-		assertEquals(0, op.execute(new StringBuilder()));
-		String s = op.toString();
-		assertTrue(s.contains("RewriteOperation") || s.contains("@") || s.contains("t"));
-
-		TokenStreamRewriter.RewriteOperation opNoText =
-			new TokenStreamRewriter.RewriteOperation(stream, 1);
-		assertEquals(1, opNoText.index);
-	}
-
-	@Test
-	public void constants() {
 		assertEquals(100, TokenStreamRewriter.PROGRAM_INIT_SIZE);
 		assertEquals(0, TokenStreamRewriter.MIN_TOKEN_INDEX);
+		assertEquals(-1, rw.getLastRewriteTokenIndex());
+		assertEquals("abcd", rw.getText());
+		assertEquals("abcd", rw.getText("unknown-prog"));
+		assertEquals("bc", rw.getText(Interval.of(1, 2)));
+
+		// insertBefore / insertAfter / replace / delete by index and Token
+		rw.insertBefore(0, "[");
+		rw.insertAfter(3, "]");
+		assertEquals("[abcd]", rw.getText());
+		assertEquals("[bc", rw.getText(Interval.of(0, 2)).replace("a", ""));
+		assertEquals("abcd", s.getText()); // original stream unchanged
+
+		TokenStreamRewriter byObj = new TokenStreamRewriter(s);
+		byObj.insertBefore(s.get(1), "(");
+		byObj.insertAfter(s.get(2), ")");
+		assertEquals("a(bc)d", byObj.getText());
+
+		TokenStreamRewriter repObj = new TokenStreamRewriter(s);
+		repObj.replace(s.get(1), s.get(2), "XY");
+		assertEquals("aXYd", repObj.getText());
+		repObj.replace(s.get(0), "A");
+		assertEquals("AXYd", repObj.getText());
+
+		TokenStreamRewriter delObj = new TokenStreamRewriter(s);
+		delObj.delete(s.get(1), s.get(2));
+		assertEquals("ad", delObj.getText());
+		delObj.delete(s.get(0));
+		assertEquals("d", delObj.getText());
+		delObj.delete(3);
+		assertEquals("", delObj.getText());
+
+		// Named programs are independent; deleteProgram clears; rollback trims
+		TokenStreamRewriter named = new TokenStreamRewriter(s);
+		named.replace("p1", 0, 0, "X");
+		named.delete("p2", 1, 2);
+		named.insertAfter("p2", s.get(3), "!");
+		assertEquals("Xbcd", named.getText("p1"));
+		assertEquals("ad!", named.getText("p2"));
+		assertEquals("abcd", named.getText());
+		named.deleteProgram("p1");
+		assertEquals("abcd", named.getText("p1"));
+		named.deleteProgram();
+		assertEquals("abcd", named.getText());
+
+		TokenStreamRewriter rb = new TokenStreamRewriter(s);
+		rb.insertBefore(0, "1");
+		rb.insertBefore(1, "2");
+		rb.insertBefore(2, "3");
+		rb.rollback(1);
+		assertEquals("1abcd", rb.getText());
+		rb.rollback("nonexistent", 0);
+		rb.rollback(TokenStreamRewriter.DEFAULT_PROGRAM_NAME, -5);
+		assertEquals("abcd", rb.getText());
+
+		// Out-of-bounds replace validation & interval clamping
+		final TokenStreamRewriter bad = new TokenStreamRewriter(s);
+		assertThrows(IllegalArgumentException.class, () -> bad.replace("p", 2, 1, "x"));
+		assertThrows(IllegalArgumentException.class, () -> bad.replace("p", -2, -1, "x"));
+		assertThrows(IllegalArgumentException.class, () -> bad.replace("p", 0, 99, "x"));
+
+		bad.insertBefore(0, "<");
+		assertEquals("<abcd", bad.getText(Interval.of(-5, 100)));
 	}
 
 	@Test
-	public void reduceSkipsNullAndRejectsDuplicateIndex() {
-		CommonTokenStream stream = tokens("a", "b", "c", "d");
-		TokenStreamRewriter rewriter = new TokenStreamRewriter(stream);
-		rewriter.replace(0, 0, "X");
-		rewriter.insertBefore(2, "Y");
-		assertEquals("XbYcd", rewriter.getText());
+	public void testCoalescingOverlapsErrorsAndBaseOperationContracts() {
+		CommonTokenStream s = streamOf("a", "b", "c", "d");
 
-		TokenStreamRewriter.RewriteOperation first =
-			new TokenStreamRewriter.RewriteOperation(stream, 1, "x") { };
-		TokenStreamRewriter.RewriteOperation second =
-			new TokenStreamRewriter.RewriteOperation(stream, 1, "y") { };
-		List<TokenStreamRewriter.RewriteOperation> ops =
-			new ArrayList<TokenStreamRewriter.RewriteOperation>();
-		ops.add(null);
-		ops.add(first);
-		ops.add(second);
-		try {
-			rewriter.reduceToSingleOperationPerIndex(ops);
-			fail("expected duplicate index");
-		}
-		catch (Error expected) {
-			assertTrue(expected.getMessage().contains("one op per index"));
-		}
+		// Multiple inserts at same index + insertAfter then insertBefore + insert at replace left boundary
+		TokenStreamRewriter multi = new TokenStreamRewriter(s);
+		multi.insertBefore(1, "1");
+		multi.insertBefore(1, "2");
+		multi.insertAfter(0, "A");
+		assertEquals("aA21bcd", multi.getText());
+
+		TokenStreamRewriter leftEdge = new TokenStreamRewriter(s);
+		leftEdge.insertBefore(1, "PRE:");
+		leftEdge.replace(1, 2, "BC");
+		assertEquals("aPRE:BCd", leftEdge.getText());
+
+		TokenStreamRewriter insBeforeDel = new TokenStreamRewriter(s);
+		insBeforeDel.insertBefore(1, "KEEP");
+		insBeforeDel.delete(1);
+		assertEquals("aKEEPcd", insBeforeDel.getText());
+
+		// Insert strictly after prior replace & insert inside later replace (dropped)
+		TokenStreamRewriter afterRep = new TokenStreamRewriter(s);
+		afterRep.insertBefore(2, "X");
+		afterRep.replace(0, 1, "AB");
+		assertEquals("ABXcd", afterRep.getText());
+
+		TokenStreamRewriter insideLaterRep = new TokenStreamRewriter(s);
+		insideLaterRep.insertBefore(2, "mid");
+		insideLaterRep.replace(1, 3, "Z");
+		assertEquals("aZ", insideLaterRep.getText());
+
+		// Overlapping deletes combine; nested replace drops inner; disjoint deletes both apply
+		TokenStreamRewriter ovDel = new TokenStreamRewriter(s);
+		ovDel.delete(0, 1);
+		ovDel.delete(1, 2);
+		assertEquals("d", ovDel.getText());
+
+		TokenStreamRewriter nestedRep = new TokenStreamRewriter(s);
+		nestedRep.replace(1, 1, "B");
+		nestedRep.replace(0, 2, "ABC");
+		assertEquals("ABCd", nestedRep.getText());
+
+		TokenStreamRewriter disjDel = new TokenStreamRewriter(s);
+		disjDel.delete(0, 0);
+		disjDel.delete(2, 2);
+		assertEquals("bd", disjDel.getText());
+
+		// Non-nested overlapping replace, delete+replace overlap, and insert inside prior replace throw
+		final TokenStreamRewriter badOverlap = new TokenStreamRewriter(s);
+		badOverlap.replace(0, 1, "X");
+		badOverlap.replace(1, 2, "Y");
+		assertTrue(assertThrows(IllegalArgumentException.class, new ThrowingRunnable() {
+			@Override public void run() { badOverlap.getText(); }
+		}).getMessage().contains("overlap"));
+
+		final TokenStreamRewriter badDelRep = new TokenStreamRewriter(s);
+		badDelRep.delete(0, 1);
+		badDelRep.replace(1, 2, "R");
+		assertTrue(assertThrows(IllegalArgumentException.class, new ThrowingRunnable() {
+			@Override public void run() { badDelRep.getText(); }
+		}).getMessage().contains("overlap"));
+
+		final TokenStreamRewriter badInsert = new TokenStreamRewriter(s);
+		badInsert.replace(1, 3, "R");
+		badInsert.insertBefore(2, "bad");
+		assertThrows(IllegalArgumentException.class, () -> badInsert.getText());
+
+		// Base RewriteOperation.execute/toString, DeleteOp/ReplaceOp toString, trailing opMap scan
+		TokenStreamRewriter rwOps = new TokenStreamRewriter(s);
+		rwOps.delete(0, 1);
+		rwOps.replace(2, 2, "Z");
+		List<TokenStreamRewriter.RewriteOperation> prog = rwOps.programs.get(TokenStreamRewriter.DEFAULT_PROGRAM_NAME);
+		assertTrue(prog.get(0).toString().startsWith("<DeleteOp@"));
+		assertTrue(prog.get(1).toString().startsWith("<ReplaceOp@"));
+		TokenStreamRewriter.RewriteOperation baseOp = new TokenStreamRewriter.RewriteOperation(s, 1, "txt");
+		assertEquals(1, baseOp.execute(new StringBuilder()));
+		assertTrue(baseOp.toString().contains("RewriteOperation@"));
+
+		// Trailing opMap scan: insertBefore(0) stays in opMap (< lastIdx), insertAfter(EOF) appended
+		TokenStreamRewriter rwTail = new TokenStreamRewriter(s);
+		rwTail.insertBefore(0, "H");
+		rwTail.insertAfter(4, "T");
+		assertEquals("bcdT", rwTail.getText(Interval.of(1, 4)));
+		assertEquals("b", rwTail.getText(Interval.of(1, 1)));
+	}
+
+	@Test
+	public void testOpIndexMapGrowthDeletionSubclassOverridesAndDuplicateErrors() {
+		List<Token> toks = new ArrayList<Token>(61);
+		for (int i = 0; i < 60; i++) toks.add(ct(1, "t" + i, i));
+		toks.add(ct(Token.EOF, "<EOF>", 60));
+		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(toks));
+		stream.fill();
+
+		// 60 tokens so OpIndexMap grows past 16/32 and exercises probe-chain backward-shift deletion
+		TokenStreamRewriter rw = new TokenStreamRewriter(stream);
+		for (int i = 0; i < 40; i += 2) rw.replace(i, i, "R" + i);
+		rw.insertBefore(4, "B4:");
+		rw.insertAfter(4, ":A4");
+		rw.delete(10, 14);
+		rw.delete(12, 16);
+		String out = rw.getText();
+		assertTrue(out.contains("B4:R4:A4"));
+		assertFalse(out.contains("R10"));
+		assertFalse(out.contains("R14"));
+		assertTrue(out.contains("R38"));
+		assertTrue(out.contains("t59"));
+
+		// Subclass overriding reduceToSingleOperationPerIndex takes legacy Map path
+		final AtomicBoolean overrideCalled = new AtomicBoolean(false);
+		TokenStreamRewriter subOverride = new TokenStreamRewriter(stream) {
+			@Override
+			protected Map<Integer, RewriteOperation> reduceToSingleOperationPerIndex(List<RewriteOperation> rewrites) {
+				overrideCalled.set(true);
+				return super.reduceToSingleOperationPerIndex(rewrites);
+			}
+		};
+		subOverride.replace(0, 0, "SUB0");
+		subOverride.insertBefore(0, "PRE:");
+		assertTrue(subOverride.getText().startsWith("PRE:SUB0t1"));
+		assertTrue(overrideCalled.get());
+
+		// Duplicate surviving op at same index triggers Error; null slots are skipped
+		final TokenStreamRewriter dupRw = new TokenStreamRewriter(stream);
+		final List<TokenStreamRewriter.RewriteOperation> dupList = new ArrayList<TokenStreamRewriter.RewriteOperation>(Arrays.asList(
+			null,
+			new TokenStreamRewriter.RewriteOperation(stream, 3, "a"),
+			new TokenStreamRewriter.RewriteOperation(stream, 3, "b")
+		));
+		assertThrows(Error.class, () -> dupRw.reduceToSingleOperationPerIndex(dupList));
+
+		// ExposedRewriter exercises !directScan path, getLastRewriteTokenIndex, catOpText, getKindOfOps, subclass getText
+		CommonTokenStream small = streamOf("a", "b", "c");
+		ExposedRewriter sub = new ExposedRewriter(small);
+		assertEquals(-1, sub.exposeLast("missing"));
+		sub.setLastRewriteTokenIndex("prog", 2);
+		assertEquals(2, sub.exposeLast("prog"));
+
+		sub.insertBefore(0, "P");
+		sub.insertBefore(1, "Q");
+		sub.replace(0, 0, "A");
+		sub.replace(1, 2, "BC");
+		sub.insertAfter(3, "END");
+		assertEquals("PAQBCEND", sub.getText(Interval.of(0, 3)));
+
+		ExposedRewriter sub2 = new ExposedRewriter(small);
+		sub2.insertBefore(0, "H");
+		sub2.insertAfter(3, "T");
+		assertEquals("b", sub2.getText(Interval.of(1, 1)));
+		assertEquals("bcT", sub2.getText(Interval.of(1, 3)));
+
+		assertEquals("b", sub.callCatOpText(null, "b"));
+		assertEquals("a", sub.callCatOpText("a", null));
+		assertEquals("", sub.callCatOpText(null, null));
+
+		List<TokenStreamRewriter.RewriteOperation> nullOps = new ArrayList<TokenStreamRewriter.RewriteOperation>();
+		nullOps.add(null);
+		assertTrue(sub.callGetKindOfOps(nullOps, 10).isEmpty());
+
+		// 2-arg protected RewriteOperation ctor, 2-arg replace(int, Object), and dual insertAfter coalescing
+		TokenStreamRewriter.RewriteOperation bareOp = new TokenStreamRewriter.RewriteOperation(small, 1) {};
+		assertEquals(1, bareOp.index);
+		TokenStreamRewriter rwExtra = new TokenStreamRewriter(small);
+		rwExtra.replace(1, "B");
+		rwExtra.insertAfter(0, "1");
+		rwExtra.insertAfter(0, "2");
+		assertEquals("a21Bc", rwExtra.getText());
+		TokenStreamRewriter rwAfterBefore = new TokenStreamRewriter(small);
+		rwAfterBefore.insertAfter(0, "A");
+		rwAfterBefore.insertBefore(1, "B");
+		rwAfterBefore.insertAfter(1, "C");
+		rwAfterBefore.insertBefore(1, "D");
+		assertEquals("aDABbCc", rwAfterBefore.getText());
 	}
 }
-

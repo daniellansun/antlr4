@@ -149,7 +149,8 @@ public class TestParserProfiler extends BaseTest {
 		DecisionInfo[] info = interpAndGetDecisionInfo(lg, g, "a", "; 1 x");
 		assertEquals(2, info.length);
 		String expecting =
-			"{decision=1, contextSensitivities=1, errors=0, ambiguities=0, SLL_lookahead=3, SLL_ATNTransitions=2, SLL_DFATransitions=0, LL_Fallback=1, LL_lookahead=3, LL_ATNTransitions=2}";
+			"{decision=1, contextSensitivities=1, errors=0, ambiguities=0, SLL_lookahead=3, SLL_ATNTransitions=2, SLL_DFATransitions=0, " +
+				"LL_Fallback=1, LL_lookahead=3, LL_ATNTransitions=2}";
 		assertEquals(expecting, info[1].toString());
 	}
 

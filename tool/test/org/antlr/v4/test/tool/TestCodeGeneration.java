@@ -81,7 +81,10 @@ public class TestCodeGeneration extends BaseTest {
 		assertFalse("must inherit _adaptivePredict from Parser instead of pasting a private copy",
 			source.contains("private int _adaptivePredict("));
 		assertTrue("decision sites must call _syncPredict or _adaptivePredict",
-			source.contains("switch ( _syncPredict(") || source.contains("switch ( _adaptivePredict(") || source.contains("= _syncPredict(") || source.contains("= _adaptivePredict("));
+			source.contains("switch ( _syncPredict(")
+				|| source.contains("switch ( _adaptivePredict(")
+				|| source.contains("= _syncPredict(")
+				|| source.contains("= _adaptivePredict("));
 		// Decision sites only (ignore any residual comment/doc text).
 		assertFalse("must not call getInterpreter().adaptivePredict at decision sites",
 			source.contains("getInterpreter().adaptivePredict(_input,"));

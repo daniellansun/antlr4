@@ -16,844 +16,253 @@ import java.io.File;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class TestCompositeGrammars extends BaseTest {
 	protected boolean debug = false;
 
-	@Test public void testImportFileLocationInSubdir() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.println(\"S.a\");} ;\n";
+	private static final String SLAVE_SA = "parser grammar S;\na : B {System.out.println(\"S.a\");} ;\n";
+	private static final String MASTER_S = "grammar M;\nimport S;\ns : a ;\nB : 'b' ;WS : (' '|'\\n') -> skip ;\n";
+
+	private void writeGrammars(String... nameAndContent) {
+		mkdir(tmpdir);
+		for (int i = 0; i < nameAndContent.length; i += 2) {
+			writeFile(tmpdir, nameAndContent[i], nameAndContent[i + 1]);
+		}
+	}
+
+	private void checkCompositeParser(String masterName, String master, String parser, String lexer,
+									  String rule, String input, String expected, String... slaves)
+	{
+		writeGrammars(slaves);
+		assertEquals(expected, execParser(masterName, master, parser, lexer, rule, input, debug));
+	}
+
+	@Test
+	public void testImportLocationsSelfLoopAndDiagnostics() throws Exception {
 		mkdir(tmpdir);
 		String subdir = tmpdir + "/sub";
 		mkdir(subdir);
-		writeFile(subdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		ErrorQueue equeue = antlr("M.g4", false, "-lib", subdir);
-		assertEquals(0, equeue.size());
-	}
+		writeFile(subdir, "S.g4", SLAVE_SA);
+		writeFile(tmpdir, "M.g4", MASTER_S);
+		assertEquals(0, antlr("M.g4", false, "-lib", subdir).size());
 
-	// Test for https://github.com/antlr/antlr4/issues/1317
-	@Test public void testImportSelfLoop() throws Exception {
-		mkdir(tmpdir);
-		String master =
-			"grammar M;\n" +
-			"import M;\n" +
-			"s : 'a' ;\n";
-		writeFile(tmpdir, "M.g4", master);
-		ErrorQueue equeue = antlr("M.g4", false, "-lib", tmpdir);
-		assertEquals(0, equeue.size());
-	}
+		String outdir = tmpdir + "/out";
+		mkdir(outdir);
+		assertEquals(0, antlr("M.g4", false, "-o", outdir, "-lib", subdir).size());
 
-	@Test public void testErrorInImportedGetsRightFilename() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : 'a' | c;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n";
-		writeFile(tmpdir, "M.g4", master);
-		ErrorQueue equeue = antlr("M.g4", false, "-lib", tmpdir);
-		ANTLRMessage msg = equeue.errors.get(0);
+		// Output dir must not be searched for imports
+		writeFile(outdir, "S2.g4", SLAVE_SA.replace("grammar S;", "grammar S2;"));
+		writeFile(tmpdir, "M2.g4", MASTER_S.replace("grammar M;", "grammar M2;").replace("import S;", "import S2;"));
+		assertEquals(ErrorType.CANNOT_FIND_IMPORTED_GRAMMAR,
+			antlr("M2.g4", false, "-o", outdir).errors.get(0).getErrorType());
+
+		// Self-import loop (#1317)
+		writeFile(tmpdir, "MSelf.g4", "grammar MSelf;\nimport MSelf;\ns : 'a' ;\n");
+		assertEquals(0, antlr("MSelf.g4", false, "-lib", tmpdir).size());
+
+		// Error in imported grammar reports imported filename and position
+		writeFile(tmpdir, "SErr.g4", "parser grammar SErr;\na : 'a' | c;\n");
+		writeFile(tmpdir, "MErr.g4", "grammar MErr;\nimport SErr;\n");
+		ANTLRMessage msg = antlr("MErr.g4", false, "-lib", tmpdir).errors.get(0);
 		assertEquals(ErrorType.UNDEFINED_RULE_REF, msg.getErrorType());
 		assertEquals("c", msg.getArgs()[0]);
 		assertEquals(2, msg.line);
 		assertEquals(10, msg.charPosition);
-		assertEquals("S.g4", new File(msg.fileName).getName());
+		assertEquals("SErr.g4", new File(msg.fileName).getName());
+
+		// Tokens file in output dir and import in subdir
+		writeFile(tmpdir, "MParser.g4", "parser grammar MParser;\nimport S;\noptions {tokenVocab=MLexer;}\ns : a ;\n");
+		writeFile(tmpdir, "MLexer.g4", "lexer grammar MLexer;\nB : 'b' ;WS : (' '|'\\n') -> skip ;\n");
+		assertEquals(0, antlr("MLexer.g4", false, "-o", outdir).size());
+		assertEquals(0, antlr("MParser.g4", false, "-o", outdir, "-lib", subdir).size());
+
+		// Headers propagated to imported grammars
+		writeFile(tmpdir, "S.g4", "parser grammar S;\na : B {System.out.print(\"S.a\");} ;\n");
+		String masterHdr = "grammar MHdr;\nimport S;\n@header{package mypackage;}\ns : a ;\nB : 'b' ;WS : (' '|'\\n') -> skip ;\n";
+		assertEquals(0, antlr("MHdr.g4", masterHdr, false).errors.size());
+
+		// Imported tokenVocab ignored with warning
+		ErrorQueue warnQ = new ErrorQueue();
+		writeFile(tmpdir, "SWarn.g4", "parser grammar SWarn;\noptions {tokenVocab=whatever;}\ntokens { A }\nx : A {System.out.println(\"S.x\");} ;\n");
+		String mWarn = "grammar MWarn;\nimport SWarn;\ns : x ;\nWS : (' '|'\\n') -> skip ;\n";
+		writeFile(tmpdir, "MWarn.g4", mWarn);
+		Grammar gWarn = new Grammar(tmpdir + "/MWarn.g4", mWarn, warnQ);
+		checkGrammarSemanticsWarning(warnQ, new GrammarSemanticsMessage(ErrorType.OPTIONS_IN_DELEGATE, gWarn.fileName, null, "SWarn"));
+		assertEquals(0, warnQ.errors.size());
+		assertEquals(1, warnQ.warnings.size());
+
+		// Syntax errors in imports preserved
+		ErrorQueue synQ = new ErrorQueue();
+		writeFile(tmpdir, "SSyn.g4", "parser grammar SSyn;\noptions {toke\n");
+		String mSyn = "grammar MSyn;\nimport SSyn;\ns : x ;\nWS : (' '|'\\n') -> skip ;\n";
+		writeFile(tmpdir, "MSyn.g4", mSyn);
+		new Grammar(tmpdir + "/MSyn.g4", mSyn, synQ);
+		assertEquals(ErrorType.SYNTAX_ERROR, synQ.errors.get(0).getErrorType());
 	}
 
-	@Test public void testImportFileNotSearchedForInOutputDir() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.println(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		String outdir = tmpdir + "/out";
-		mkdir(outdir);
-		writeFile(outdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		ErrorQueue equeue = antlr("M.g4", false, "-o", outdir);
-		assertEquals(ErrorType.CANNOT_FIND_IMPORTED_GRAMMAR, equeue.errors.get(0).getErrorType());
-	}
-
-	@Test public void testOutputDirShouldNotEffectImports() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.println(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		String subdir = tmpdir + "/sub";
-		mkdir(subdir);
-		writeFile(subdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		String outdir = tmpdir + "/out";
-		mkdir(outdir);
-		ErrorQueue equeue = antlr("M.g4", false, "-o", outdir, "-lib", subdir);
-		assertEquals(0, equeue.size());
-	}
-
-	@Test public void testTokensFileInOutputDirAndImportFileInSubdir() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.println(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		String subdir = tmpdir + "/sub";
-		mkdir(subdir);
-		writeFile(subdir, "S.g4", slave);
-		String parser =
-			"parser grammar MParser;\n" +
-			"import S;\n" +
-			"options {tokenVocab=MLexer;}\n" +
-			"s : a ;\n";
-		writeFile(tmpdir, "MParser.g4", parser);
-		String lexer =
-			"lexer grammar MLexer;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "MLexer.g4", lexer);
-		String outdir = tmpdir + "/out";
-		mkdir(outdir);
-		ErrorQueue equeue = antlr("MLexer.g4", false, "-o", outdir);
-		assertEquals(0, equeue.size());
-		equeue = antlr("MParser.g4", false, "-o", outdir, "-lib", subdir);
-		assertEquals(0, equeue.size());
-	}
-
-	@Test public void testDelegatorInvokesDelegateRule() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.println(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("S.a\n", found);
-	}
-
-	@Test public void testBringInLiteralsFromDelegate() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : '=' 'a' {System.out.println(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "=a", debug);
-		assertEquals("S.a\n", found);
-	}
-
-	@Test public void testDelegatorInvokesDelegateRuleWithArgs() throws Exception {
-		// must generate something like:
-		// public int a(int x) throws RecognitionException { return gS.a(x); }
-		// in M.
-		String slave =
-			"parser grammar S;\n" +
-			"a[int x] returns [int y] : B {System.out.print(\"S.a\"); $y=1000;} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : label=a[3] {System.out.println($label.y);} ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("S.a1000\n", found);
-	}
-
-	@Test public void testDelegatorInvokesDelegateRuleWithReturnStruct() throws Exception {
-		// must generate something like:
-		// public int a(int x) throws RecognitionException { return gS.a(x); }
-		// in M.
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.print(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a {System.out.println($a.text);} ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("S.ab\n", found);
-	}
-
-	@Test public void testDelegatorAccessesDelegateMembers() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"@parser::members {\n" +
-			"  public void foo() {System.out.println(\"foo\");}\n" +
-			"}\n" +
-			"a : B ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +		// uses no rules from the import
-			"import S;\n" +
-			"s : 'b' {foo();} ;\n" + // gS is import pointer
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("foo\n", found);
-	}
-
-	@Test public void testDelegatorInvokesFirstVersionOfDelegateRule() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : b {System.out.println(\"S.a\");} ;\n" +
-			"b : B ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String slave2 =
-			"parser grammar T;\n" +
-			"a : B {System.out.println(\"T.a\");} ;\n"; // hidden by S.a
-		writeFile(tmpdir, "T.g4", slave2);
-		String master =
-			"grammar M;\n" +
-			"import S,T;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("S.a\n", found);
-	}
-
-	@Test public void testDelegatesSeeSameTokenType() throws Exception {
-		String slave =
-			"parser grammar S;\n" + // A, B, C token type order
-			"tokens { A, B, C }\n" +
-			"x : A {System.out.println(\"S.x\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String slave2 =
-			"parser grammar T;\n" +
-			"tokens { C, B, A }\n" + // reverse order
-			"y : A {System.out.println(\"T.y\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "T.g4", slave2);
-		// The lexer will create rules to match letters a, b, c.
-		// The associated token types A, B, C must have the same value
-		// and all import'd parsers.  Since ANTLR regenerates all imports
-		// for use with the delegator M, it can generate the same token type
-		// mapping in each parser:
-		// public static final int C=6;
-		// public static final int EOF=-1;
-		// public static final int B=5;
-		// public static final int WS=7;
-		// public static final int A=4;
-
-		String master =
-			"grammar M;\n" +
-			"import S,T;\n" +
-			"s : x y ;\n" + // matches AA, which should be "aa"
-			"B : 'b' ;\n" + // another order: B, A, C
-			"A : 'a' ;\n" +
-			"C : 'c' ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "aa", debug);
-		assertEquals("S.x\n" +
-					 "T.y\n", found);
-	}
-
-	@Test public void testDelegatesSeeSameTokenType2() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"parser grammar S;\n" + // A, B, C token type order
-			"tokens { A, B, C }\n" +
-			"x : A {System.out.println(\"S.x\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String slave2 =
-			"parser grammar T;\n" +
-			"tokens { C, B, A }\n" + // reverse order
-			"y : A {System.out.println(\"T.y\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "T.g4", slave2);
-
-		String master =
-			"grammar M;\n" +
-			"import S,T;\n" +
-			"s : x y ;\n" + // matches AA, which should be "aa"
-			"B : 'b' ;\n" + // another order: B, A, C
-			"A : 'a' ;\n" +
-			"C : 'c' ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		String expectedTokenIDToTypeMap = "{EOF=-1, B=1, A=2, C=3, WS=4}";
-		String expectedStringLiteralToTypeMap = "{'a'=2, 'b'=1, 'c'=3}";
-		String expectedTypeToTokenList = "[B, A, C, WS]";
-
-		assertEquals(expectedTokenIDToTypeMap, g.tokenNameToTypeMap.toString());
-		assertEquals(expectedStringLiteralToTypeMap, sort(g.stringLiteralToTypeMap).toString());
-		assertEquals(expectedTypeToTokenList, realElements(g.typeToTokenList).toString());
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "aa", debug);
-		assertEquals("S.x\n" +
-					 "T.y\n", found);
-	}
-
-	@Test public void testCombinedImportsCombined() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"grammar S;\n" + // A, B, C token type order
-			"tokens { A, B, C }\n" +
-			"x : 'x' INT {System.out.println(\"S.x\");} ;\n" +
-			"INT : '0'..'9'+ ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : x INT ;\n";
-		writeFile(tmpdir, "M.g4", master);
-		@SuppressWarnings("unused")
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "x 34 9", debug);
-		assertEquals("S.x\n", found);
-	}
-
-	@Test public void testImportedTokenVocabIgnoredWithWarning() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"parser grammar S;\n" +
-			"options {tokenVocab=whatever;}\n" +
-			"tokens { A }\n" +
-			"x : A {System.out.println(\"S.x\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : x ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		Object expectedArg = "S";
-		ErrorType expectedMsgID = ErrorType.OPTIONS_IN_DELEGATE;
-		GrammarSemanticsMessage expectedMessage =
-			new GrammarSemanticsMessage(expectedMsgID, g.fileName, null, expectedArg);
-		checkGrammarSemanticsWarning(equeue, expectedMessage);
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-		assertEquals("unexpected warnings: "+equeue, 1, equeue.warnings.size());
-	}
-
-	@Test public void testSyntaxErrorsInImportsNotThrownOut() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"parser grammar S;\n" +
-			"options {toke\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : x ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		@SuppressWarnings("unused")
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		assertEquals(ErrorType.SYNTAX_ERROR, equeue.errors.get(0).getErrorType());
-	}
-
-	@Test public void testDelegatorRuleOverridesDelegate() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : b {System.out.println(\"S.a\");} ;\n" +
-			"b : B ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"b : 'b'|'c' ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "a", "c", debug);
-		assertEquals("S.a\n", found);
-	}
-
-	@Test public void testDelegatorRuleOverridesLookaheadInDelegate() throws Exception {
-		String slave =
-			"parser grammar JavaDecl;\n" +
-			"type : 'int' ;\n" +
-			"decl : type ID ';'\n" +
-			"     | type ID init ';' {System.out.println(\"JavaDecl: \"+$text);}\n" +
-			"     ;\n" +
-			"init : '=' INT ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "JavaDecl.g4", slave);
-		String master =
-			"grammar Java;\n" +
-			"import JavaDecl;\n" +
-			"prog : decl ;\n" +
-			"type : 'int' | 'float' ;\n" +
-			"\n" +
-			"ID  : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+ ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		// for float to work in decl, type must be overridden
-		String found = execParser("Java.g4", master, "JavaParser", "JavaLexer",
-								  "prog", "float x = 3;", debug);
-		assertEquals("JavaDecl: floatx=3;\n", found);
-	}
-
-    @Test public void testDelegatorRuleOverridesDelegates() throws Exception {
-        String slave =
-            "parser grammar S;\n" +
-            "a : b {System.out.println(\"S.a\");} ;\n" +
-            "b : 'b' ;\n" ;
-        mkdir(tmpdir);
-        writeFile(tmpdir, "S.g4", slave);
-
-        String slave2 =
-            "parser grammar T;\n" +
-            "tokens { A }\n" +
-            "b : 'b' {System.out.println(\"T.b\");} ;\n";
-        writeFile(tmpdir, "T.g4", slave2);
-
-        String master =
-            "grammar M;\n" +
-            "import S, T;\n" +
-            "b : 'b'|'c' {System.out.println(\"M.b\");}|B|A ;\n" +
-            "WS : (' '|'\\n') -> skip ;\n" ;
-        String found = execParser("M.g4", master, "MParser", "MLexer",
-                                  "a", "c", debug);
-        assertEquals("M.b\n" +
-                     "S.a\n", found);
-    }
-	// LEXER INHERITANCE
-
-	@Test public void testLexerDelegatorInvokesDelegateRule() throws Exception {
-		String slave =
-			"lexer grammar S;\n" +
-			"A : 'a' {System.out.println(\"S.A\");} ;\n" +
-			"C : 'c' ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"lexer grammar M;\n" +
-			"import S;\n" +
-			"B : 'b' ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String expecting =
-			"S.A\n" +
-			"[@0,0:0='a',<3>,1:0]\n" +
-			"[@1,1:1='b',<1>,1:1]\n" +
-			"[@2,2:2='c',<4>,1:2]\n" +
-			"[@3,3:2='<EOF>',<-1>,1:3]\n";
-		String found = execLexer("M.g4", master, "M", "abc", debug);
-		assertEquals(expecting, found);
-	}
-
-	@Test public void testLexerDelegatorRuleOverridesDelegate() throws Exception {
-		String slave =
-			"lexer grammar S;\n" +
-			"A : 'a' {System.out.println(\"S.A\");} ;\n" +
-			"B : 'b' {System.out.println(\"S.B\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"lexer grammar M;\n" +
-			"import S;\n" +
-			"A : 'a' B {System.out.println(\"M.A\");} ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execLexer("M.g4", master, "M", "ab", debug);
-		assertEquals("M.A\n" +
-					 "[@0,0:1='ab',<1>,1:0]\n" +
-					 "[@1,2:1='<EOF>',<-1>,1:2]\n", found);
-	}
-
-	@Test public void testKeywordVSIDOrder() throws Exception {
-		// rules in lexer are imported at END so rules in master override
-		// *and* get priority over imported rules. So importing ID doesn't
-		// mess up keywords in master grammar
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"lexer grammar S;\n" +
-			"ID : 'a'..'z'+ ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"a : A {System.out.println(\"M.a: \"+$A);} ;\n" +
-			"A : 'abc' {System.out.println(\"M.A\");} ;\n" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "a", "abc", debug);
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-		assertEquals("unexpected warnings: "+equeue, 0, equeue.warnings.size());
-
-		assertEquals("M.A\n" +
-					 "M.a: [@0,0:2='abc',<1>,1:0]\n", found);
-	}
-
-	// Make sure that M can import S that imports T.
-	@Test public void test3LevelImport() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"parser grammar T;\n" +
-			"a : T ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "T.g4", slave);
-		String slave2 =
-			"parser grammar S;\n" +
-			"import T;\n" +
-			"a : S ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave2);
-
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"a : M ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		String expectedTokenIDToTypeMap = "{EOF=-1, M=1}"; // S and T aren't imported; overridden
-		String expectedStringLiteralToTypeMap = "{}";
-		String expectedTypeToTokenList = "[M]";
-
-		assertEquals(expectedTokenIDToTypeMap,
-					 g.tokenNameToTypeMap.toString());
-		assertEquals(expectedStringLiteralToTypeMap, g.stringLiteralToTypeMap.toString());
-		assertEquals(expectedTypeToTokenList,
-					 realElements(g.typeToTokenList).toString());
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-
-		boolean ok =
-			rawGenerateAndBuildRecognizer("M.g4", master, "MParser", null);
-		boolean expecting = true; // should be ok
-		assertEquals(expecting, ok);
-	}
-
-	@Test public void testBigTreeOfImports() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"parser grammar T;\n" +
-			"tokens{T}\n" +
-			"x : T ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "T.g4", slave);
-		slave =
-			"parser grammar S;\n" +
-			"import T;\n" +
-			"tokens{S}\n" +
-			"y : S ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-
-		slave =
-			"parser grammar C;\n" +
-			"tokens{C}\n" +
-			"i : C ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "C.g4", slave);
-		slave =
-			"parser grammar B;\n" +
-			"tokens{B}\n" +
-			"j : B ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "B.g4", slave);
-		slave =
-			"parser grammar A;\n" +
-			"import B,C;\n" +
-			"tokens{A}\n" +
-			"k : A ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "A.g4", slave);
-
-		String master =
-			"grammar M;\n" +
-			"import S,A;\n" +
-			"tokens{M}\n" +
-			"a : M ;\n" ;
-		writeFile(tmpdir, "M.g4", master);
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		assertEquals("[]", equeue.errors.toString());
-		assertEquals("[]", equeue.warnings.toString());
-		String expectedTokenIDToTypeMap = "{EOF=-1, M=1, S=2, T=3, A=4, B=5, C=6}";
-		String expectedStringLiteralToTypeMap = "{}";
-		String expectedTypeToTokenList = "[M, S, T, A, B, C]";
-
-		assertEquals(expectedTokenIDToTypeMap,
-					 g.tokenNameToTypeMap.toString());
-		assertEquals(expectedStringLiteralToTypeMap, g.stringLiteralToTypeMap.toString());
-		assertEquals(expectedTypeToTokenList,
-					 realElements(g.typeToTokenList).toString());
-
-		boolean ok =
-			rawGenerateAndBuildRecognizer("M.g4", master, "MParser", null);
-		boolean expecting = true; // should be ok
-		assertEquals(expecting, ok);
-	}
-
-	@Test public void testRulesVisibleThroughMultilevelImport() throws Exception {
-		ErrorQueue equeue = new ErrorQueue();
-		String slave =
-			"parser grammar T;\n" +
-			"x : T ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "T.g4", slave);
-		String slave2 =
-			"parser grammar S;\n" + // A, B, C token type order
-			"import T;\n" +
-			"a : S ;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave2);
-
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"a : M x ;\n" ; // x MUST BE VISIBLE TO M
-		writeFile(tmpdir, "M.g4", master);
-		Grammar g = new Grammar(tmpdir+"/M.g4", master, equeue);
-
-		String expectedTokenIDToTypeMap = "{EOF=-1, M=1, T=2}";
-		String expectedStringLiteralToTypeMap = "{}";
-		String expectedTypeToTokenList = "[M, T]";
-
-		assertEquals(expectedTokenIDToTypeMap,
-					 g.tokenNameToTypeMap.toString());
-		assertEquals(expectedStringLiteralToTypeMap, g.stringLiteralToTypeMap.toString());
-		assertEquals(expectedTypeToTokenList,
-					 realElements(g.typeToTokenList).toString());
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-	}
-
-	@Test public void testNestedComposite() throws Exception {
-		// Wasn't compiling. http://www.antlr.org/jira/browse/ANTLR-438
-		ErrorQueue equeue = new ErrorQueue();
-		String gstr =
-			"lexer grammar L;\n" +
-			"T1: '1';\n" +
-			"T2: '2';\n" +
-			"T3: '3';\n" +
-			"T4: '4';\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "L.g4", gstr);
-		gstr =
-			"parser grammar G1;\n" +
-			"s: a | b;\n" +
-			"a: T1;\n" +
-			"b: T2;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "G1.g4", gstr);
-
-		gstr =
-			"parser grammar G2;\n" +
-			"import G1;\n" +
-			"a: T3;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "G2.g4", gstr);
-		String G3str =
-			"grammar G3;\n" +
-			"import G2;\n" +
-			"b: T4;\n" ;
-		mkdir(tmpdir);
-		writeFile(tmpdir, "G3.g4", G3str);
-
-		Grammar g = new Grammar(tmpdir+"/G3.g4", G3str, equeue);
-
-		String expectedTokenIDToTypeMap = "{EOF=-1, T4=1, T3=2}";
-		String expectedStringLiteralToTypeMap = "{}";
-		String expectedTypeToTokenList = "[T4, T3]";
-
-		assertEquals(expectedTokenIDToTypeMap,
-					 g.tokenNameToTypeMap.toString());
-		assertEquals(expectedStringLiteralToTypeMap, g.stringLiteralToTypeMap.toString());
-		assertEquals(expectedTypeToTokenList,
-					 realElements(g.typeToTokenList).toString());
-
-		assertEquals("unexpected errors: "+equeue, 0, equeue.errors.size());
-
-		boolean ok =
-			rawGenerateAndBuildRecognizer("G3.g4", G3str, "G3Parser", null);
-		boolean expecting = true; // should be ok
-		assertEquals(expecting, ok);
-	}
-
-	@Test public void testHeadersPropogatedCorrectlyToImportedGrammars() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"a : B {System.out.print(\"S.a\");} ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"@header{package mypackage;}\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" + // defines B from inherited token space
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		ErrorQueue equeue = antlr("M.g4", master, false);
-		int expecting = 0; // should be ok
-		assertEquals(expecting, equeue.errors.size());
-	}
-
-	@Test public void testImportedRuleWithAction() throws Exception {
-		// wasn't terminating. @after was injected into M as if it were @members
-		String slave =
-			"parser grammar S;\n" +
-			"a @after {int x;} : B ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("", found);
-	}
-
-	@Test public void testImportedGrammarWithEmptyOptions() throws Exception {
-		String slave =
-			"parser grammar S;\n" +
-			"options {}\n" +
-			"a : B ;\n";
-		mkdir(tmpdir);
-		writeFile(tmpdir, "S.g4", slave);
-		String master =
-			"grammar M;\n" +
-			"import S;\n" +
-			"s : a ;\n" +
-			"B : 'b' ;" +
-			"WS : (' '|'\\n') -> skip ;\n" ;
-		String found = execParser("M.g4", master, "MParser", "MLexer",
-								  "s", "b", debug);
-		assertEquals("", found);
-	}
-
-	/**
-	 * This is a regression test for antlr/antlr4#248 "Including grammar with
-	 * only fragments breaks generated lexer".
-	 * https://github.com/antlr/antlr4/issues/248
-	 */
-	@Test public void testImportLexerWithOnlyFragmentRules() {
-		String slave =
-			"lexer grammar Unicode;\n" +
-			"\n" +
-			"fragment\n" +
-			"UNICODE_CLASS_Zs    : '\\u0020' | '\\u00A0' | '\\u1680' | '\\u180E'\n" +
-			"                    | '\\u2000'..'\\u200A'\n" +
-			"                    | '\\u202F' | '\\u205F' | '\\u3000'\n" +
-			"                    ;\n";
-		String master =
-			"grammar Test;\n" +
-			"import Unicode;\n" +
-			"\n" +
-			"program : 'test' 'test' ;\n" +
-			"\n" +
-			"WS : (UNICODE_CLASS_Zs)+ -> skip;\n";
-
-		mkdir(tmpdir);
-		writeFile(tmpdir, "Unicode.g4", slave);
-		String found = execParser("Test.g4", master, "TestParser", "TestLexer", "program", "test test", debug);
-		assertEquals("", found);
-		assertNull(stderrDuringParse);
-	}
-
-	/**
-	 * This is a regression test for antlr/antlr4#670 "exception when importing
-	 * grammar".
-	 * https://github.com/antlr/antlr4/issues/670
-	 */
 	@Test
-	public void testImportLargeGrammar() throws Exception {
-		String slave = load("Java.g4", "UTF-8");
-		String master =
-			"grammar NewJava;\n" +
-			"import Java;\n";
+	public void testParserDelegationAndOverrides() throws Exception {
+		checkCompositeParser("M.g4", MASTER_S, "MParser", "MLexer", "s", "b", "S.a\n", "S.g4", SLAVE_SA);
 
-		System.out.println("dir "+tmpdir);
-		mkdir(tmpdir);
-		writeFile(tmpdir, "Java.g4", slave);
-		String found = execParser("NewJava.g4", master, "NewJavaParser", "NewJavaLexer", "compilationUnit", "package Foo;", debug);
-		assertEquals("", found);
-		assertNull(stderrDuringParse);
+		checkCompositeParser("M.g4", "grammar M;\nimport S;\ns : a ;\nWS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "s", "=a", "S.a\n",
+			"S.g4", "parser grammar S;\na : '=' 'a' {System.out.println(\"S.a\");} ;\n");
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S;\ns : label=a[3] {System.out.println($label.y);} ;\nB : 'b' ;WS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "s", "b", "S.a1000\n",
+			"S.g4", "parser grammar S;\na[int x] returns [int y] : B {System.out.print(\"S.a\"); $y=1000;} ;\n");
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S;\ns : a {System.out.println($a.text);} ;\nB : 'b' ;WS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "s", "b", "S.ab\n",
+			"S.g4", "parser grammar S;\na : B {System.out.print(\"S.a\");} ;\n");
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S;\ns : 'b' {foo();} ;\nWS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "s", "b", "foo\n",
+			"S.g4", "parser grammar S;\n@parser::members {\n  public void foo() {System.out.println(\"foo\");}\n}\na : B ;\n");
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S,T;\ns : a ;\nB : 'b' ;\nWS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "s", "b", "S.a\n",
+			"S.g4", "parser grammar S;\na : b {System.out.println(\"S.a\");} ;\nb : B ;\n",
+			"T.g4", "parser grammar T;\na : B {System.out.println(\"T.a\");} ;\n");
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S;\nb : 'b'|'c' ;\nWS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "a", "c", "S.a\n",
+			"S.g4", "parser grammar S;\na : b {System.out.println(\"S.a\");} ;\nb : B ;\n");
+
+		checkCompositeParser("Java.g4",
+			"grammar Java;\nimport JavaDecl;\nprog : decl ;\ntype : 'int' | 'float' ;\nID : 'a'..'z'+ ;\nINT : '0'..'9'+ ;\nWS : (' '|'\\n') -> skip ;\n",
+			"JavaParser", "JavaLexer", "prog", "float x = 3;", "JavaDecl: floatx=3;\n",
+			"JavaDecl.g4", "parser grammar JavaDecl;\ntype : 'int' ;\ndecl : type ID ';'\n | type ID init ';' {System.out.println(\"JavaDecl: " +
+				"\"+$text);}\n ;\ninit : '=' INT ;\n");
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S, T;\nb : 'b'|'c' {System.out.println(\"M.b\");}|B|A ;\nWS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "a", "c", "M.b\nS.a\n",
+			"S.g4", "parser grammar S;\na : b {System.out.println(\"S.a\");} ;\nb : 'b' ;\n",
+			"T.g4", "parser grammar T;\ntokens { A }\nb : 'b' {System.out.println(\"T.b\");} ;\n");
+
+		checkCompositeParser("M.g4", MASTER_S, "MParser", "MLexer", "s", "b", "",
+			"S.g4", "parser grammar S;\na @after {int x;} : B ;\n");
+
+		checkCompositeParser("M.g4", MASTER_S, "MParser", "MLexer", "s", "b", "",
+			"S.g4", "parser grammar S;\noptions {}\na : B ;\n");
 	}
 
-	/**
-	 * This is a regression test for antlr/antlr4#670 "exception when importing
-	 * grammar".
-	 * https://github.com/antlr/antlr4/issues/670
-	 */
 	@Test
-	public void testImportLeftRecursiveGrammar() throws Exception {
-		String slave =
-			"grammar Java;\n" +
-			"e : '(' e ')'\n" +
-			"  | e '=' e\n" +
-			"  | ID\n" +
-			"  ;\n" +
-			"ID : [a-z]+ ;\n";
-		String master =
-			"grammar T;\n" +
-			"import Java;\n" +
-			"s : e ;\n";
+	public void testTokenTypeSharingAndMultiLevelImports() throws Exception {
+		String slaveS = "parser grammar S;\ntokens { A, B, C }\nx : A {System.out.println(\"S.x\");} ;\n";
+		String slaveT = "parser grammar T;\ntokens { C, B, A }\ny : A {System.out.println(\"T.y\");} ;\n";
+		String master = "grammar M;\nimport S,T;\ns : x y ;\nB : 'b' ;\nA : 'a' ;\nC : 'c' ;\nWS : (' '|'\\n') -> skip ;\n";
+		writeGrammars("S.g4", slaveS, "T.g4", slaveT, "M.g4", master);
+		ErrorQueue eq = new ErrorQueue();
+		Grammar g = new Grammar(tmpdir + "/M.g4", master, eq);
+		assertEquals("{EOF=-1, B=1, A=2, C=3, WS=4}", g.tokenNameToTypeMap.toString());
+		assertEquals("{'a'=2, 'b'=1, 'c'=3}", sort(g.stringLiteralToTypeMap).toString());
+		assertEquals("[B, A, C, WS]", realElements(g.typeToTokenList).toString());
+		assertEquals(0, eq.errors.size());
+		assertEquals("S.x\nT.y\n", execParser("M.g4", master, "MParser", "MLexer", "s", "aa", debug));
 
-		System.out.println("dir "+tmpdir);
-		mkdir(tmpdir);
-		writeFile(tmpdir, "Java.g4", slave);
-		String found = execParser("T.g4", master, "TParser", "TLexer", "s", "a=b", debug);
-		assertEquals("", found);
+		// Combined imports combined
+		String combS = "grammar S;\ntokens { A, B, C }\nx : 'x' INT {System.out.println(\"S.x\");} ;\nINT : '0'..'9'+ ;\nWS : (' '|'\\n') -> skip ;\n";
+		String combM = "grammar M;\nimport S;\ns : x INT ;\n";
+		writeGrammars("S.g4", combS, "M.g4", combM);
+		eq = new ErrorQueue();
+		new Grammar(tmpdir + "/M.g4", combM, eq);
+		assertEquals(0, eq.errors.size());
+		assertEquals("S.x\n", execParser("M.g4", combM, "MParser", "MLexer", "s", "x 34 9", debug));
+
+		// 3-level import override
+		String m3 = "grammar M3;\nimport S3;\na : M ;\n";
+		writeGrammars("T3.g4", "parser grammar T3;\na : T ;\n", "S3.g4", "parser grammar S3;\nimport T3;\na : S ;\n", "M3.g4", m3);
+		eq = new ErrorQueue();
+		Grammar g3 = new Grammar(tmpdir + "/M3.g4", m3, eq);
+		assertEquals("{EOF=-1, M=1}", g3.tokenNameToTypeMap.toString());
+		assertEquals("{}", g3.stringLiteralToTypeMap.toString());
+		assertEquals("[M]", realElements(g3.typeToTokenList).toString());
+		assertEquals(0, eq.errors.size());
+		assertTrue(rawGenerateAndBuildRecognizer("M3.g4", m3, "M3Parser", null));
+
+		// Big tree of imports
+		String mBig = "grammar MBig;\nimport SB,AB;\ntokens{M}\na : M ;\n";
+		writeGrammars(
+			"TB.g4", "parser grammar TB;\ntokens{T}\nx : T ;\n",
+			"SB.g4", "parser grammar SB;\nimport TB;\ntokens{S}\ny : S ;\n",
+			"CB.g4", "parser grammar CB;\ntokens{C}\ni : C ;\n",
+			"BB.g4", "parser grammar BB;\ntokens{B}\nj : B ;\n",
+			"AB.g4", "parser grammar AB;\nimport BB,CB;\ntokens{A}\nk : A ;\n",
+			"MBig.g4", mBig);
+		eq = new ErrorQueue();
+		Grammar gBig = new Grammar(tmpdir + "/MBig.g4", mBig, eq);
+		assertEquals("[]", eq.errors.toString());
+		assertEquals("[]", eq.warnings.toString());
+		assertEquals("{EOF=-1, M=1, S=2, T=3, A=4, B=5, C=6}", gBig.tokenNameToTypeMap.toString());
+		assertEquals("{}", gBig.stringLiteralToTypeMap.toString());
+		assertEquals("[M, S, T, A, B, C]", realElements(gBig.typeToTokenList).toString());
+		assertTrue(rawGenerateAndBuildRecognizer("MBig.g4", mBig, "MBigParser", null));
+
+		// Rules visible through multilevel import
+		String mVis = "grammar MVis;\nimport SVis;\na : M x ;\n";
+		writeGrammars("TVis.g4", "parser grammar TVis;\nx : T ;\n", "SVis.g4", "parser grammar SVis;\nimport TVis;\na : S ;\n", "MVis.g4", mVis);
+		eq = new ErrorQueue();
+		Grammar gVis = new Grammar(tmpdir + "/MVis.g4", mVis, eq);
+		assertEquals("{EOF=-1, M=1, T=2}", gVis.tokenNameToTypeMap.toString());
+		assertEquals("[M, T]", realElements(gVis.typeToTokenList).toString());
+		assertEquals(0, eq.errors.size());
+
+		// Nested composite (ANTLR-438)
+		String g3Str = "grammar G3;\nimport G2;\nb: T4;\n";
+		writeGrammars(
+			"L.g4", "lexer grammar L;\nT1: '1';\nT2: '2';\nT3: '3';\nT4: '4';\n",
+			"G1.g4", "parser grammar G1;\ns: a | b;\na: T1;\nb: T2;\n",
+			"G2.g4", "parser grammar G2;\nimport G1;\na: T3;\n",
+			"G3.g4", g3Str);
+		eq = new ErrorQueue();
+		Grammar gNest = new Grammar(tmpdir + "/G3.g4", g3Str, eq);
+		assertEquals("{EOF=-1, T4=1, T3=2}", gNest.tokenNameToTypeMap.toString());
+		assertEquals("[T4, T3]", realElements(gNest.typeToTokenList).toString());
+		assertEquals(0, eq.errors.size());
+		assertTrue(rawGenerateAndBuildRecognizer("G3.g4", g3Str, "G3Parser", null));
+	}
+
+	@Test
+	public void testLexerInheritanceFragmentsLargeAndLRImports() throws Exception {
+		writeGrammars("S.g4", "lexer grammar S;\nA : 'a' {System.out.println(\"S.A\");} ;\nC : 'c' ;\n");
+		assertEquals("S.A\n[@0,0:0='a',<3>,1:0]\n[@1,1:1='b',<1>,1:1]\n[@2,2:2='c',<4>,1:2]\n[@3,3:2='<EOF>',<-1>,1:3]\n",
+			execLexer("M.g4", "lexer grammar M;\nimport S;\nB : 'b' ;\nWS : (' '|'\\n') -> skip ;\n", "M", "abc", debug));
+
+		writeGrammars("S.g4", "lexer grammar S;\nA : 'a' {System.out.println(\"S.A\");} ;\nB : 'b' {System.out.println(\"S.B\");} ;\n");
+		assertEquals("M.A\n[@0,0:1='ab',<1>,1:0]\n[@1,2:1='<EOF>',<-1>,1:2]\n",
+			execLexer("M.g4", "lexer grammar M;\nimport S;\nA : 'a' B {System.out.println(\"M.A\");} ;\nWS : (' '|'\\n') -> skip ;\n", "M", "ab", debug));
+
+		checkCompositeParser("M.g4",
+			"grammar M;\nimport S;\na : A {System.out.println(\"M.a: \"+$A);} ;\nA : 'abc' {System.out.println(\"M.A\");} ;\nWS : (' '|'\\n') -> skip ;\n",
+			"MParser", "MLexer", "a", "abc", "M.A\nM.a: [@0,0:2='abc',<1>,1:0]\n",
+			"S.g4", "lexer grammar S;\nID : 'a'..'z'+ ;\n");
+
+		// Issue #248: fragment-only lexer import
+		writeGrammars("Unicode.g4",
+			"lexer grammar Unicode;\nfragment UNICODE_CLASS_Zs : '\\u0020' | '\\u00A0' | '\\u1680' | '\\u180E' | '\\u2000'..'\\u200A' | " +
+				"'\\u202F' | '\\u205F' | '\\u3000';\n");
+		assertEquals("", execParser("Test.g4",
+			"grammar Test;\nimport Unicode;\nprogram : 'test' 'test' ;\nWS : (UNICODE_CLASS_Zs)+ -> skip;\n",
+			"TestParser", "TestLexer", "program", "test test", debug));
+		assertNull(stderrDuringParse);
+
+		// Issue #670: large and left-recursive imports
+		writeGrammars("Java.g4", load("Java.g4", "UTF-8"));
+		assertEquals("", execParser("NewJava.g4", "grammar NewJava;\nimport Java;\n",
+			"NewJavaParser", "NewJavaLexer", "compilationUnit", "package Foo;", debug));
+		assertNull(stderrDuringParse);
+
+		writeGrammars("JavaLRImp.g4", "grammar JavaLRImp;\ne : '(' e ')' | e '=' e | ID ;\nID : [a-z]+ ;\n");
+		assertEquals("", execParser("TLR.g4", "grammar TLR;\nimport JavaLRImp;\ns : e ;\n",
+			"TLRParser", "TLRLexer", "s", "a=b", debug));
 		assertNull(stderrDuringParse);
 	}
 }

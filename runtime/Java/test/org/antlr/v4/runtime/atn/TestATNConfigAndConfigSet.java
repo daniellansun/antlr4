@@ -5,464 +5,598 @@
  */
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.Lexer;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
-import static org.junit.Assert.assertArrayEquals;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.*;
+import static org.antlr.v4.runtime.atn.TestATNStatesAndTransitions.*;
+import static org.junit.Assert.*;
 
+/**
+ * Consolidated tests for {@link ATNConfig}, {@link ATNConfigSet},
+ * {@link OrderedATNConfigSet}, {@link RetainedConfigSet},
+ * {@link OpenTableBase} containers, {@link ConflictDetector},
+ * {@link SemanticContext}, and {@link PredictionMode}.
+ */
 public class TestATNConfigAndConfigSet {
 
-	private static BasicState state(int n) {
-		BasicState s = new BasicState();
-		s.stateNumber = n;
-		return s;
+	private static void fill(ATNConfigSet set, int count) {
+		for (int i = 0; i < count; i++) {
+			set.add(localCfg(i + 1, 1));
+		}
+	}
+
+	private static BitSet bits(int... values) {
+		BitSet bs = new BitSet();
+		for (int v : values) {
+			bs.set(v);
+		}
+		return bs;
+	}
+
+	private static void assertHashCollisionUnequal(Object a, Object b) {
+		int saved = (Integer) ReflectTestSupport.getField(b, "cachedHashCode");
+		try {
+			ReflectTestSupport.setField(b, "cachedHashCode", a.hashCode());
+			assertFalse(a.equals(b));
+		}
+		finally {
+			ReflectTestSupport.setField(b, "cachedHashCode", saved);
+		}
 	}
 
 	@Test
-	public void testATNConfigCreateAndBasics() {
-		BasicState s = state(1);
-		ATNConfig c = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL);
-		assertSame(s, c.getState());
-		assertEquals(1, c.getAlt());
-		assertSame(PredictionContext.EMPTY_FULL, c.getContext());
-		assertSame(SemanticContext.NONE, c.getSemanticContext());
-		assertNull(c.getLexerActionExecutor());
-		assertFalse(c.hasPassedThroughNonGreedyDecision());
-		assertFalse(c.getReachesIntoOuterContext());
-		assertEquals(0, c.getOuterContextDepth());
-		assertFalse(c.isPrecedenceFilterSuppressed());
-
-		c.setOuterContextDepth(3);
-		assertEquals(3, c.getOuterContextDepth());
-		assertTrue(c.getReachesIntoOuterContext());
-		c.setOuterContextDepth(0x100); // saturate at 0x7F
-		assertEquals(0x7F, c.getOuterContextDepth());
-		c.setOuterContextDepth(0); // reset for equality checks
-
-		c.setPrecedenceFilterSuppressed(true);
-		assertTrue(c.isPrecedenceFilterSuppressed());
-		c.setPrecedenceFilterSuppressed(false);
-		assertFalse(c.isPrecedenceFilterSuppressed());
-
-		PredictionContext child = PredictionContext.EMPTY_FULL.getChild(2);
-		c.setContext(child);
-		assertSame(child, c.getContext());
-
-		assertEquals(c, c);
-		assertEquals(c, ATNConfig.create(s, 1, child));
-		assertNotEquals(c, ATNConfig.create(s, 2, child));
-		assertNotEquals(c, null);
-		assertNotEquals(c, "x");
-		assertEquals(c.hashCode(), ATNConfig.create(s, 1, child).hashCode());
-
-		assertNotNull(c.toString());
-		assertNotNull(c.toString(null, true));
-		assertNotNull(c.toString(null, true, false));
-		assertNotNull(c.toDotString());
-	}
-
-	@Test
-	public void testATNConfigWithSemanticAndAction() {
-		BasicState s = state(1);
-		SemanticContext.Predicate pred = new SemanticContext.Predicate(0, 1, false);
-		ATNConfig withPred = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL, pred);
-		assertEquals(pred, withPred.getSemanticContext());
-
-		LexerActionExecutor exec = new LexerActionExecutor(new LexerAction[] { LexerSkipAction.INSTANCE });
-		ATNConfig withAction = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL, SemanticContext.NONE, exec);
-		assertSame(exec, withAction.getLexerActionExecutor());
-
-		ATNConfig both = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL, pred, exec);
-		assertEquals(pred, both.getSemanticContext());
-		assertSame(exec, both.getLexerActionExecutor());
-	}
-
-	@Test
-	public void testATNConfigTransformAndClone() {
+	public void atnConfigCreateHashCachingTransformAppendAndContains() {
 		BasicState s1 = state(1);
 		BasicState s2 = state(2);
-		SemanticContext.Predicate pred = new SemanticContext.Predicate(0, 0, false);
-		LexerActionExecutor exec = LexerActionExecutor.append(null, LexerMoreAction.INSTANCE);
-		ATNConfig c = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL, pred, exec);
+		ATNConfig c = fullCfg(s1, 1);
+		assertTrue(c.getState() == s1 && c.getAlt() == 1 && c.getContext() == PredictionContext.EMPTY_FULL
+			&& c.getSemanticContext() == SemanticContext.NONE && c.getLexerActionExecutor() == null
+			&& !c.hasPassedThroughNonGreedyDecision() && !c.getReachesIntoOuterContext()
+			&& c.getOuterContextDepth() == 0 && !c.isPrecedenceFilterSuppressed());
 
-		ATNConfig t1 = c.transform(s2, false);
-		assertSame(s2, t1.getState());
-		assertEquals(pred, t1.getSemanticContext());
+		// Cached hash stability, outer-context depth transitions + 0x7F saturation, suppression contract
+		int h0 = c.hashCode();
+		assertTrue(h0 != 0 && h0 == c.hashCode());
+		c.setOuterContextDepth(1);
+		int hOuter = c.hashCode();
+		boolean reachedOuter = c.getReachesIntoOuterContext();
+		c.setOuterContextDepth(3);
+		int hOuter3 = c.hashCode();
+		c.setOuterContextDepth(0x100);
+		int satDepth = c.getOuterContextDepth();
+		c.setOuterContextDepth(0);
+		assertTrue(reachedOuter && h0 != hOuter && hOuter == hOuter3 && satDepth == 0x7F && h0 == c.hashCode());
 
-		ATNConfig t2 = c.transform(s2, new SemanticContext.Predicate(0, 1, false), false);
-		assertEquals(1, ((SemanticContext.Predicate) t2.getSemanticContext()).predIndex);
+		ATNConfig sup = fullCfg(s1, 1);
+		sup.setPrecedenceFilterSuppressed(true);
+		boolean supDiff = sup.isPrecedenceFilterSuppressed() && c.hashCode() == sup.hashCode() && !c.equals(sup);
+		sup.setPrecedenceFilterSuppressed(false);
+		c.setContext(PredictionContext.EMPTY_FULL);
+		int hSameCtx = c.hashCode();
+		PredictionContext child = PredictionContext.EMPTY_FULL.getChild(2);
+		c.setContext(child);
+		assertTrue(supDiff && c.equals(ATNConfig.create(s1, 1, child)) && hSameCtx == h0
+			&& h0 != c.hashCode() && c.hashCode() == ATNConfig.create(s1, 1, child).hashCode()
+			&& c.equals(c) && !c.equals(ATNConfig.create(s1, 2, child))
+			&& !c.equals((ATNConfig) null) && !c.equals((Object) null) && !c.equals("x")
+			&& c.toString() != null && c.toString(null, true) != null
+			&& c.toString(null, true, false) != null && c.toDotString() != null);
+		ATNConfig nullCtxCfg = new ATNConfig(s1, 1, child);
+		ReflectTestSupport.setField(nullCtxCfg, "context", null);
+		BasicState zeroSt = state(stateNumberForZeroHash(
+			0, 0, PredictionContext.EMPTY_FULL.hashCode(), SemanticContext.NONE.hashCode(), 0, 0));
+		assertTrue(nullCtxCfg.toString() != null && fullCfg(zeroSt, 0).hashCode() == 1);
 
-		ATNConfig t3 = c.transform(s2, PredictionContext.EMPTY_FULL.getChild(9), false);
-		assertEquals(9, t3.getContext().getReturnState(0));
+		// SemanticContext + LexerActionExecutor + transform + clone + action transform guard
+		SemanticContext.Predicate pred = new SemanticContext.Predicate(0, 1, false);
+		LexerActionExecutor exec = LexerActionExecutor.append(null, LexerSkipAction.INSTANCE);
+		ATNConfig withPred = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL, pred);
+		assertTrue(!fullCfg(s1, 1).equals(withPred) && withPred.hashCode() == withPred.hashCode());
+		ATNConfig withAction = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL, SemanticContext.NONE, exec);
+		ATNConfig both = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL, pred, exec);
+		assertTrue(withAction.getLexerActionExecutor() == exec && both.getSemanticContext().equals(pred) && both.getLexerActionExecutor() == exec);
+		assertThrows(UnsupportedOperationException.class, () -> both.transform(s1, SemanticContext.NONE, false));
 
-		ATNConfig t4 = c.transform(s2, LexerSkipAction.INSTANCE != null
-			? LexerActionExecutor.append(null, LexerSkipAction.INSTANCE) : null, false);
-		assertNotNull(t4.getLexerActionExecutor());
+		ATNConfig t1 = withPred.transform(s2, false);
+		int t1Hash = t1.hashCode();
+		withPred.setOuterContextDepth(1);
+		assertTrue(t1.getState() == s2 && t1.getSemanticContext().equals(pred) && t1.hashCode() == t1Hash);
+		assertEquals(2, ((SemanticContext.Predicate) withPred.transform(s2, new SemanticContext.Predicate(0, 2, false), false)
+			.getSemanticContext()).predIndex);
+		assertEquals(9, withPred.transform(s2, PredictionContext.EMPTY_FULL.getChild(9), false).getContext().getReturnState(0));
+		assertNotNull(withAction.transform(s2, LexerActionExecutor.append(null, LexerMoreAction.INSTANCE), false).getLexerActionExecutor());
+		assertSame(s1, both.clone().getState());
+		DecisionState nonGreedy = new BasicBlockStartState();
+		nonGreedy.stateNumber = 9;
+		nonGreedy.nonGreedy = true;
+		assertTrue(withPred.transform(nonGreedy, true).hasPassedThroughNonGreedyDecision());
 
-		ATNConfig clone = c.clone();
-		assertEquals(c.getAlt(), clone.getAlt());
-		assertSame(s1, clone.getState());
+		// appendContext, multi-context ArrayPredictionContext toString, and contains (incl. stack growth sp+2 > 16)
+		assertEquals(3, fullCfg(s1, 1).appendContext(3, new PredictionContextCache()).getContext().getReturnState(0));
+		ArrayPredictionContext dag = new ArrayPredictionContext(new PredictionContext[] { child, child }, new int[] { 5, 6 });
+		ATNConfig dagCfg = new ATNConfig(s1, 1, dag);
+		assertTrue(dagCfg.toString(null, true) != null && dagCfg.appendContext(7, new PredictionContextCache()) != null);
 
-		// non-greedy check path
-		DecisionState decision = new BasicBlockStartState();
-		decision.stateNumber = 9;
-		decision.nonGreedy = true;
-		ATNConfig throughNonGreedy = c.transform(decision, true);
-		assertTrue(throughNonGreedy.hasPassedThroughNonGreedyDecision());
+		ATNConfig small = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL.getChild(1));
+		ATNConfig superCfg = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL.getChild(1).getChild(2));
+		PredictionContext wide = PredictionContext.join(PredictionContext.EMPTY_FULL.getChild(1), PredictionContext.EMPTY_FULL.getChild(2));
+		ATNConfig empty = fullCfg(s1, 1);
+		assertTrue(superCfg.contains(superCfg)
+			&& ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL.getChild(4).addEmptyContext()).contains(empty));
+		assertFalse(small.contains(superCfg) || small.contains(fullCfg(s1, 2))
+			|| small.contains(ATNConfig.create(s1, 1, wide)) || small.contains(empty));
+
+		PredictionContext[] subL = new PredictionContext[10];
+		PredictionContext[] subR = new PredictionContext[10];
+		int[] subRs = new int[10];
+		for (int i = 0; i < 10; i++) {
+			subRs[i] = 100 + i;
+			subL[i] = sc(PredictionContext.EMPTY_FULL, i + 1);
+			subR[i] = sc(PredictionContext.EMPTY_FULL, i + 1);
+		}
+		ArrayPredictionContext topL = new ArrayPredictionContext(
+			new PredictionContext[] { new ArrayPredictionContext(subL, subRs), new ArrayPredictionContext(subL.clone(), subRs.clone()) },
+			new int[] { 1, 2 });
+		ArrayPredictionContext topR = new ArrayPredictionContext(
+			new PredictionContext[] { new ArrayPredictionContext(subR, subRs), new ArrayPredictionContext(subR.clone(), subRs.clone()) },
+			new int[] { 1, 2 });
+		assertTrue(new ATNConfig(s1, 1, topL).contains(new ATNConfig(s1, 1, topR)));
 	}
 
 	@Test
-	public void testATNConfigAppendAndContains() {
-		BasicState s = state(1);
-		ATNConfig c = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL);
-		ATNConfig appended = c.appendContext(3, new PredictionContextCache());
-		assertEquals(3, appended.getContext().getReturnState(0));
+	public void atnConfigSetCoreMergeRemoveCloneIteratorAndSlots() {
+		assertTrue(new ATNConfigSet().isEmpty() && new ATNConfigSet(0).isEmpty()
+			&& !new ATNConfigSet(32).isReadOnly() && new ATNConfigSet(-1).isEmpty());
+		ATNConfigSet growing = new ATNConfigSet(1);
+		fill(growing, 64);
+		assertTrue(growing.size() == 64 && growing.clone(false).size() == 64);
 
-		ATNConfig superCfg = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL.getChild(1).getChild(2));
-		ATNConfig sub = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL.getChild(1));
-		// containment is conservative graph check
-		assertTrue(superCfg.contains(superCfg));
-		assertFalse(sub.contains(superCfg)); // smaller shouldn't contain larger
+		ATNConfigSet grid = new ATNConfigSet(8);
+		for (int s = 0; s < 8; s++) {
+			for (int a = 1; a <= 4; a++) {
+				assertTrue(grid.add(localCfg(s, a)));
+			}
+		}
+		assertEquals(32, grid.size());
 
-		ATNConfig differentAlt = ATNConfig.create(s, 2, PredictionContext.EMPTY_FULL);
-		assertFalse(c.contains(differentAlt));
-	}
-
-	@Test
-	public void testATNConfigSetBasics() {
-		ATNConfigSet set = new ATNConfigSet();
-		assertTrue(set.isEmpty());
-		assertEquals(0, set.size());
-		assertFalse(set.isReadOnly());
-		assertFalse(set.isOutermostConfigSet());
-		assertEquals(ATN.INVALID_ALT_NUMBER, set.getUniqueAlt());
-		assertFalse(set.hasSemanticContext());
-		assertFalse(set.getDipsIntoOuterContext());
-		assertNull(set.getConflictInfo());
-		assertNull(set.getConflictingAlts());
-		assertFalse(set.isExactConflict());
-
+		PredictionContextCache cache = new PredictionContextCache();
+		BasicState s0 = state(0);
 		BasicState s1 = state(1);
-		ATNConfig c1 = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL);
-		assertTrue(set.add(c1));
-		assertFalse(set.add(c1)); // merge same
-		assertEquals(1, set.size());
-		assertEquals(1, set.getUniqueAlt());
-		assertTrue(set.contains(c1));
-		assertFalse(set.contains("x"));
-		assertTrue(set.containsAll(Arrays.asList(c1)));
-		assertFalse(set.containsAll(Arrays.asList(c1, "x")));
-		assertSame(c1, set.get(0));
-		assertTrue(set.getStates().contains(s1));
-		assertNotNull(set.toString());
-		assertNotNull(set.toString(true));
-		assertArrayEquals(new Object[] { c1 }, set.toArray());
-		assertArrayEquals(new ATNConfig[] { c1 }, set.toArray(new ATNConfig[0]));
+		PredictionContext c1 = cache.getChild(PredictionContext.EMPTY_LOCAL, 1);
+		PredictionContext c2 = cache.getChild(PredictionContext.EMPTY_LOCAL, 2);
+		ATNConfigSet zeroKeySet = new ATNConfigSet(4);
+		ATNConfig z1 = ATNConfig.create(s0, 0, c1);
+		ATNConfig z2 = ATNConfig.create(s0, 0, c2);
+		assertTrue(zeroKeySet.add(z1, cache) && zeroKeySet.add(z2, cache)
+			&& zeroKeySet.size() == 1 && zeroKeySet.get(0).getContext().size() == 2
+			&& zeroKeySet.contains(z1) && zeroKeySet.contains(z2));
 
-		ATNConfig c2 = ATNConfig.create(s1, 2, PredictionContext.EMPTY_FULL);
-		assertTrue(set.add(c2));
-		assertEquals(ATN.INVALID_ALT_NUMBER, set.getUniqueAlt());
+		ATNConfigSet set = new ATNConfigSet();
+		assertTrue(set.getUniqueAlt() == ATN.INVALID_ALT_NUMBER && set.getConflictInfo() == null
+			&& set.getConflictingAlts() == null && !set.isExactConflict());
+		ATNConfig a1 = fullCfg(s1, 1);
+		assertTrue(set.add(a1) && !set.add(a1) && set.getUniqueAlt() == 1 && set.contains(a1) && !set.contains("x"));
+		assertTrue(set.containsAll(Collections.singletonList(a1)) && !set.containsAll(Arrays.asList(a1, "x"))
+			&& !set.containsAll(Collections.singleton(localCfg(9, 1))));
+		assertTrue(set.get(0) == a1 && set.getStates().contains(s1) && set.toString(true) != null);
+		assertArrayEquals(new Object[] { a1 }, set.toArray());
+		assertArrayEquals(new ATNConfig[] { a1 }, set.toArray(new ATNConfig[0]));
+		assertTrue(set.add(fullCfg(s1, 2)) && set.getUniqueAlt() == ATN.INVALID_ALT_NUMBER
+			&& set.getRepresentedAlternatives().get(1) && set.getRepresentedAlternatives().get(2));
 
-		BitSet alts = set.getRepresentedAlternatives();
-		assertTrue(alts.get(1));
-		assertTrue(alts.get(2));
-
-		BitSet conflictAlts = new BitSet();
-		conflictAlts.set(1);
-		conflictAlts.set(2);
-		ConflictInfo ci = new ConflictInfo(conflictAlts, true);
+		BitSet confAlts = bits(1, 2);
+		ConflictInfo ci = new ConflictInfo(confAlts, true);
 		set.setConflictInfo(ci);
-		assertSame(ci, set.getConflictInfo());
-		assertTrue(set.isExactConflict());
-		assertEquals(conflictAlts, set.getConflictingAlts());
-		// represented alternatives from conflict info
-		assertEquals(conflictAlts, set.getRepresentedAlternatives());
-
+		assertTrue(set.getConflictInfo() == ci && set.isExactConflict()
+			&& confAlts.equals(set.getConflictingAlts()) && confAlts.equals(set.getRepresentedAlternatives()));
 		set.markExplicitSemanticContext();
 		assertTrue(set.hasSemanticContext());
 		set.clearExplicitSemanticContext();
 		assertFalse(set.hasSemanticContext());
-
+		set.setOutermostConfigSet(true);
 		set.setOutermostConfigSet(true);
 		assertTrue(set.isOutermostConfigSet());
-		try {
-			set.setOutermostConfigSet(false);
-			fail();
-		}
-		catch (IllegalStateException expected) {
-			// ok
-		}
-	}
+		assertThrows(IllegalStateException.class, () -> set.setOutermostConfigSet(false));
 
-	@Test
-	public void testATNConfigSetMergeAndUnmerged() {
-		ATNConfigSet set = new ATNConfigSet();
-		BasicState s = state(1);
-		SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 0, false);
-		SemanticContext.Predicate p2 = new SemanticContext.Predicate(0, 1, false);
-		// same state/alt different semantic context -> unmerged path
-		ATNConfig a = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL, p1);
-		ATNConfig b = ATNConfig.create(s, 1, PredictionContext.EMPTY_FULL, p2);
-		assertTrue(set.add(a));
-		assertTrue(set.add(b));
-		assertEquals(2, set.size());
-		assertTrue(set.hasSemanticContext());
-		assertTrue(set.contains(a));
-		assertTrue(set.contains(b));
+		// Default Predicate != NONE, equal non-identical semCtx, unmerged overflow, clones, removes
+		SemanticContext.Predicate defPred = new SemanticContext.Predicate();
+		assertFalse(SemanticContext.NONE.equals(defPred) || defPred.equals(SemanticContext.NONE));
+		ATNConfigSet defPredSet = new ATNConfigSet(4);
+		assertTrue(defPredSet.add(ATNConfig.create(s1, 1, PredictionContext.EMPTY_LOCAL, defPred)) && defPredSet.hasSemanticContext());
 
-		// merge contexts for equal configs
-		ATNConfig c1 = ATNConfig.create(state(2), 1, PredictionContext.EMPTY_FULL.getChild(1));
-		ATNConfig c2 = ATNConfig.create(state(2), 1, PredictionContext.EMPTY_FULL.getChild(2));
-		ATNConfigSet set2 = new ATNConfigSet();
-		assertTrue(set2.add(c1));
-		assertTrue(set2.add(c2, new PredictionContextCache())); // joined context
-		assertEquals(1, set2.size());
-	}
+		SemanticContext.Predicate p0 = new SemanticContext.Predicate(0, 0, false);
+		SemanticContext.Predicate p0Dup = new SemanticContext.Predicate(0, 0, false);
+		SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 1, false);
+		SemanticContext.Predicate p2 = new SemanticContext.Predicate(0, 2, false);
+		ATNConfigSet semOver = new ATNConfigSet();
+		ATNConfig cs0 = ATNConfig.create(s0, 1, c1, p0);
+		ATNConfig cs1 = ATNConfig.create(s0, 1, c1, p1);
+		semOver.add(cs0, null);
+		semOver.add(ATNConfig.create(s0, 1, c2, p0Dup), null);
+		semOver.add(cs1, null);
+		semOver.add(ATNConfig.create(s0, 1, c1, p2), null);
+		assertTrue(semOver.size() == 3 && semOver.contains(cs1) && semOver.clone(false).size() == 3);
+		assertFalse(semOver.contains(ATNConfig.create(s0, 1, c1, new SemanticContext.Predicate(0, 99, false)))
+			|| semOver.contains(new ATNConfig(s1, 2, c1)));
 
-	@Test
-	public void testATNConfigSetCloneClearIterator() {
-		ATNConfigSet set = new ATNConfigSet();
-		ATNConfig c1 = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL);
-		ATNConfig c2 = ATNConfig.create(state(2), 2, PredictionContext.EMPTY_FULL);
-		set.add(c1);
-		set.add(c2);
+		ATNConfigSet roOver = semOver.clone(true);
+		ATNConfigSet rwOver = roOver.clone(false);
+		int rwPre = rwOver.size();
+		ReflectTestSupport.setField(rwOver, "unmerged", null);
+		rwOver.remove(0);
+		assertTrue(new ATNConfigSet().clone(true).isEmpty() && roOver.contains(cs1)
+			&& !roOver.contains(localCfg(99, 1)) && !roOver.contains("not-a-config")
+			&& assertThrows(IllegalStateException.class, () -> roOver.add(cs0)) != null
+			&& rwPre == 3 && rwOver.size() >= 1);
 
-		ATNConfigSet writableClone = set.clone(false);
-		assertFalse(writableClone.isReadOnly());
-		assertEquals(2, writableClone.size());
-
-		ATNConfigSet ro = set.clone(true);
-		assertTrue(ro.isReadOnly());
-		assertEquals(set, ro);
-		assertEquals(set.hashCode(), ro.hashCode());
-		// second hash uses cache
-		assertEquals(ro.hashCode(), ro.hashCode());
-
-		try {
-			ro.add(c1);
-			fail();
-		}
-		catch (IllegalStateException expected) {
-			// ok
-		}
-
-		// clone from readonly to writable (configs list is cloned then addAll re-adds)
-		ATNConfigSet fromRo = ro.clone(false);
-		assertFalse(fromRo.isReadOnly());
-		assertTrue(fromRo.size() >= 2);
-		assertTrue(fromRo.contains(c1) || fromRo.size() > 0);
-
-		// iterator remove: after remove(index), subsequent elements shift into the current index
-		Iterator<ATNConfig> it = set.iterator();
-		assertTrue(it.hasNext());
-		it.next();
-		it.remove();
-		assertEquals(1, set.size());
-		try {
-			it.remove();
-			fail();
-		}
-		catch (IllegalStateException expected) {
-			// ok
-		}
-		// remaining element is now at the current index; next() advances past it
-		if (it.hasNext()) {
-			it.next();
-		}
-		assertFalse(it.hasNext());
-		try {
-			it.next();
-			fail();
-		}
-		catch (NoSuchElementException expected) {
-			// ok
-		}
-
-		// remove by index
-		ATNConfigSet set3 = new ATNConfigSet();
-		set3.add(c1);
-		set3.add(c2);
-		set3.remove(0);
-		assertEquals(1, set3.size());
-
-		// clear
-		set3.clear();
-		assertTrue(set3.isEmpty());
-
-		// remove(Object) unsupported
-		try {
-			set3.remove(c1);
-			fail();
-		}
-		catch (UnsupportedOperationException expected) {
-			// ok
-		}
-		try {
-			set3.retainAll(Arrays.asList(c1));
-			fail();
-		}
-		catch (UnsupportedOperationException expected) {
-			// ok
-		}
-		try {
-			set3.removeAll(Arrays.asList(c1));
-			fail();
-		}
-		catch (UnsupportedOperationException expected) {
-			// ok
-		}
-	}
-
-	@Test
-	public void testATNConfigSetOptimizeAndEquals() {
-		ATN atn = ATNTestHelpers.buildParserAB();
-		ATNConfigSet set = new ATNConfigSet();
-		// empty optimize is no-op
-		ATNSimulator sim = new ATNSimulator(atn) {
-			@Override public void reset() { }
-		};
-		set.optimizeConfigs(sim);
-		ATNConfig c = ATNConfig.create(atn.states.get(0), 1, PredictionContext.EMPTY_FULL.getChild(1));
-		set.add(c);
-		ATNConfigSet set2 = new ATNConfigSet();
-		set2.add(ATNConfig.create(state(0), 1, PredictionContext.EMPTY_FULL.getChild(2)));
-		set2.optimizeConfigs(sim);
-
-		ATNConfigSet a = new ATNConfigSet();
-		ATNConfigSet b = new ATNConfigSet();
-		assertEquals(a, b);
-		assertEquals(a, a);
-		assertNotEquals(a, null);
-		assertNotEquals(a, "x");
-		a.add(c);
-		assertNotEquals(a, b);
-		b.add(c);
-		assertEquals(a, b);
-
-		// addAll
-		ATNConfigSet cset = new ATNConfigSet();
-		assertTrue(cset.addAll(Arrays.asList(
-			ATNConfig.create(state(3), 1, PredictionContext.EMPTY_FULL),
-			ATNConfig.create(state(4), 1, PredictionContext.EMPTY_FULL))));
-		assertEquals(2, cset.size());
-	}
-
-	@Test
-	public void testOrderedATNConfigSet() {
-		OrderedATNConfigSet ordered = new OrderedATNConfigSet();
-		ATNConfig c1 = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL);
-		ATNConfig c2 = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL.getChild(1));
-		// OrderedATNConfigSet only merges equals configs
-		assertTrue(ordered.add(c1));
-		assertTrue(ordered.add(c2));
-		assertEquals(2, ordered.size());
-
-		OrderedATNConfigSet clone = (OrderedATNConfigSet) ordered.clone(false);
-		assertEquals(2, clone.size());
-		OrderedATNConfigSet ro = (OrderedATNConfigSet) ordered.clone(true);
-		assertTrue(ro.isReadOnly());
-		OrderedATNConfigSet fromRo = (OrderedATNConfigSet) ro.clone(false);
-		assertFalse(fromRo.isReadOnly());
-		assertTrue(fromRo.size() >= 2);
-	}
-
-	@Test
-	public void testConfigWithOuterContextDepth() {
-		ATNConfigSet set = new ATNConfigSet();
-		ATNConfig c = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL);
-		c.setOuterContextDepth(2);
-		set.add(c);
-		assertTrue(set.getDipsIntoOuterContext());
-	}
-
-	@Test
-	public void scratchCapacityOverflowAndSortByState() {
-		assertEquals(Integer.MAX_VALUE - 8, ATNConfigSet.scratchCapacity(1 << 30));
-		assertEquals(ATNConfigSet.SCRATCH_CAPACITY_FLOOR, ATNConfigSet.scratchCapacity(0));
-		assertEquals(ATNConfigSet.SCRATCH_CAPACITY_FLOOR, ATNConfigSet.scratchCapacity(2));
-		assertEquals(64, ATNConfigSet.scratchCapacity(32));
-
-		ATNConfigSet set = new ATNConfigSet();
-		ATNConfig low = ATNConfig.create(state(2), 1, PredictionContext.EMPTY_FULL);
-		ATNConfig high = ATNConfig.create(state(4), 1, PredictionContext.EMPTY_FULL);
-		set.add(high);
-		set.add(low);
-		String text = set.toString();
-		assertTrue(text.indexOf("2") < text.indexOf("4"));
-
-		ATNConfig missing = ATNConfig.create(state(9), 1, PredictionContext.EMPTY_FULL);
-		assertFalse(set.containsAll(Collections.singleton(missing)));
-	}
-
-	@Test
-	public void unmergedSurvivorMergesAfterRepresentativeRemoved() throws Exception {
-		SemanticContext.Predicate pred = new SemanticContext.Predicate(1, 0, false);
-		ATNConfig base = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL);
-		ATNConfig sibling = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL, pred);
-
-		ATNConfigSet same = new ATNConfigSet();
-		same.add(base);
-		same.add(sibling);
-		same.remove(1);
-		assertEquals(1, same.size());
-
+		ATNConfig base = fullCfg(s1, 1);
+		ATNConfig sibling = ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL, p1);
+		ATNConfigSet remOv = new ATNConfigSet();
+		remOv.add(base);
+		remOv.add(sibling);
+		remOv.remove(1);
+		boolean afterRem1 = remOv.size() == 1 && remOv.contains(base) && !remOv.contains(sibling);
+		remOv.add(sibling);
+		remOv.remove(0);
 		ATNConfigSet orphan = new ATNConfigSet();
-		ATNConfig only = ATNConfig.create(state(3), 1, PredictionContext.EMPTY_FULL);
-		orphan.add(only);
-		java.lang.reflect.Field merged = ATNConfigSet.class.getDeclaredField("mergedConfigs");
-		merged.setAccessible(true);
-		((ConfigMergeTable) merged.get(orphan)).clear();
+		orphan.add(localCfg(3, 1));
+		((ConfigMergeTable) ReflectTestSupport.getField(orphan, "mergedConfigs")).clear();
 		orphan.remove(0);
-		assertEquals(0, orphan.size());
+		assertTrue(afterRem1 && !remOv.add(ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL, p1))
+			&& remOv.add(ATNConfig.create(s1, 1, PredictionContext.EMPTY_FULL.getChild(3), p1))
+			&& remOv.size() == 1 && orphan.size() == 0);
 
-		ATNConfig again = ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL, pred);
-		ATNConfigSet collapsed = new ATNConfigSet();
-		collapsed.add(base);
-		collapsed.add(sibling);
-		collapsed.remove(0);
-		assertFalse(collapsed.add(again));
+		// Equals, hashCode (zero->1 & null slot), scratchCapacity, toString sort, RuleStop clone, optimizeConfigs
+		ATNConfigSet zeroHash = new ATNConfigSet(1);
+		zeroHash.add(new ATNConfig(s0, 1, PredictionContext.EMPTY_LOCAL) {
+			@Override public int hashCode() { return -6; }
+		});
+		assertTrue(zeroHash.hashCode() == 1 && zeroHash.hashCode() == 1);
 
-		ATNConfigSet moved = new ATNConfigSet();
-		moved.add(base);
-		moved.add(sibling);
-		moved.remove(0);
-		ATNConfig otherContext = ATNConfig.create(
-			state(1), 1, PredictionContext.EMPTY_FULL.getChild(3), pred);
-		assertTrue(moved.add(otherContext));
-		assertEquals(1, moved.size());
+		ATNConfigSet nullA = new ATNConfigSet();
+		ATNConfigSet nullB = new ATNConfigSet();
+		nullA.add(new ATNConfig(s0, 1, c1));
+		nullB.add(new ATNConfig(s0, 1, c1));
+		assertTrue(nullA.equals(nullB) && !nullA.equals(new ATNConfigSet()) && !nullA.equals(null) && !nullA.equals("x"));
+		nullA.elementsArray()[0] = null;
+		assertTrue(!nullA.equals(nullB) && nullA.hashCode() == nullA.hashCode());
+		nullB.elementsArray()[0] = null;
+		assertTrue(nullA.equals(nullB));
+
+		assertTrue(ATNConfigSet.scratchCapacity(1 << 30) == Integer.MAX_VALUE - 8
+			&& ATNConfigSet.scratchCapacity(0) == ATNConfigSet.SCRATCH_CAPACITY_FLOOR
+			&& ATNConfigSet.scratchCapacity(32) == 64);
+		ATNConfigSet sorted = new ATNConfigSet(64);
+		sorted.add(localCfg(4, 1));
+		sorted.add(localCfg(2, 1));
+		assertTrue(sorted.toString().indexOf("2") < sorted.toString().indexOf("4"));
+		ATNConfigSet trimmedRo = sorted.clone(true);
+		assertTrue(sorted.hashCode() == trimmedRo.hashCode() && trimmedRo.hashCode() == trimmedRo.hashCode());
+
+		RuleStopState plainStop = new RuleStopState();
+		plainStop.stateNumber = 98;
+		RuleStopState stopWithOut = new RuleStopState();
+		stopWithOut.stateNumber = 99;
+		eps(stopWithOut, s0);
+		ATNConfigSet stopSet = new ATNConfigSet();
+		stopSet.add(new ATNConfig(plainStop, 1, c1));
+		stopSet.add(cfg(stopWithOut, 2));
+		assertEquals(2, stopSet.clone(true).size());
+
+		ATN pAtn = buildParserAB();
+		ParserATNSimulator pSim = new ParserATNSimulator(pAtn);
+		ATNConfigSet optSet = new ATNConfigSet();
+		optSet.optimizeConfigs(pSim);
+		optSet.add(ATNConfig.create(pAtn.states.get(0), 1, PredictionContext.EMPTY_FULL.getChild(1)));
+		optSet.optimizeConfigs(pSim);
+		optSet.optimizeConfigs(pSim);
+		assertEquals(1, optSet.size());
+		ATN lexAtn = buildLexerMatchA();
+		ATNConfigSet lexCfg = new ATNConfigSet();
+		lexCfg.add(new ATNConfig(lexAtn.states.get(0), 1, c1));
+		lexCfg.optimizeConfigs(new LexerATNSimulator(lexAtn));
+
+		// Iterator & unsupported Collection mutators
+		ATNConfigSet itSet = new ATNConfigSet();
+		itSet.addAll(Arrays.asList(localCfg(3, 1), localCfg(4, 2)));
+		Iterator<ATNConfig> it = itSet.iterator();
+		ATNConfig first = it.next();
+		it.remove();
+		assertTrue(first != null && itSet.size() == 1
+			&& assertThrows(IllegalStateException.class, it::remove) != null
+			&& it.next() != null && !it.hasNext()
+			&& assertThrows(NoSuchElementException.class, it::next) != null);
+		Iterator<ATNConfig> it2 = itSet.iterator();
+		it2.next();
+		itSet.clear();
+		assertTrue(assertThrows(IllegalStateException.class, it2::remove) != null
+			&& assertThrows(UnsupportedOperationException.class, () -> itSet.remove(a1)) != null
+			&& assertThrows(UnsupportedOperationException.class, () -> itSet.retainAll(Collections.singletonList(a1))) != null
+			&& assertThrows(UnsupportedOperationException.class, () -> itSet.removeAll(Collections.singletonList(a1))) != null);
+
+		// addTransformedReturningSlot & addReturningSlot
+		ATNConfigSet slotSet = new ATNConfigSet();
+		ATNConfig tmpl1 = ATNConfig.create(s0, 1, c1, p0);
+		ATNConfig slot1 = slotSet.addTransformedReturningSlot(s0, tmpl1, c1, null);
+		ATNConfig oth1 = slotSet.addReturningSlot(ATNConfig.create(s1, 1, c1, p0), null);
+		ATNConfig oth2 = slotSet.addReturningSlot(ATNConfig.create(s1, 1, c1, p1), cache);
+		ATNConfig slot2 = slotSet.addTransformedReturningSlot(s0, ATNConfig.create(s0, 1, c1, p1), c1, cache);
+		ATNConfig slot3 = slotSet.addTransformedReturningSlot(s0, ATNConfig.create(s0, 1, c1, p2), c1, cache);
+		assertTrue(slot1 == slotSet.addTransformedReturningSlot(s0, tmpl1, c2, cache)
+			&& slot1 == slotSet.addTransformedReturningSlot(s0, ATNConfig.create(s0, 1, c1, p0Dup), c1, cache)
+			&& oth1 == slotSet.addReturningSlot(ATNConfig.create(s1, 1, c2, p0Dup), cache)
+			&& oth2 == slotSet.addReturningSlot(ATNConfig.create(s1, 1, c2, new SemanticContext.Predicate(0, 1, false)), cache)
+			&& slot2 == slotSet.addTransformedReturningSlot(s0, ATNConfig.create(s0, 1, c2, new SemanticContext.Predicate(0, 1, false)), c2, cache)
+			&& slotSet.size() == 5 && slot3 != slot1 && slot3 != slot2);
 	}
 
 	@Test
-	public void clearFallsBackWhenMergeKeyChanges() {
-		FlipKeySet set = new FlipKeySet();
-		set.add(ATNConfig.create(state(1), 1, PredictionContext.EMPTY_FULL));
-		set.flip = true;
-		set.clear();
-		assertEquals(0, set.size());
-		assertTrue(set.isEmpty());
+	public void clearPoliciesOrderedSetAndRetainedConfigSet() {
+		ATNConfigSet empty = new ATNConfigSet(8);
+		empty.setOutermostConfigSet(true);
+		ReflectTestSupport.setField(empty, "unmerged", new ArrayList<ATNConfig>());
+		assertFalse(empty.hasUnmerged());
+		empty.clear();
+		empty.clear();
+		ATNConfig outer = fullCfg(state(0), 2);
+		outer.setOuterContextDepth(1);
+		assertTrue(empty.add(outer) && empty.getDipsIntoOuterContext());
+		empty.markExplicitSemanticContext();
+		empty.setConflictInfo(new ConflictInfo(bits(1), true));
+		empty.clear();
+		assertTrue(!empty.isOutermostConfigSet() && !empty.hasSemanticContext()
+			&& !empty.getDipsIntoOuterContext() && !empty.isExactConflict() && empty.getConflictInfo() == null);
+
+		// Sparse clear after growth, dense-clear with usedCount >= 0 (usedCount*4 >= cap), unmerged siblings, FlipKeySet
+		ConfigMergeTable probe = new ConfigMergeTable(4);
+		for (int i = 0; i < 48; i++) {
+			probe.indexInsert(probe.indexOfStateAlt(i + 1, 1), localCfg(i + 1, 1), null);
+		}
+		probe.clear();
+		probe.indexInsert(probe.indexOfStateAlt(0, 0), localCfg(0, 0), null);
+		assertTrue(probe.size() == 1 && ATNConfigSet.SPARSE_CLEAR_CAPACITY_FACTOR < probe.capacity());
+		probe.clear();
+		assertTrue(probe.isEmpty());
+
+		ATNConfigSet sparse = new ATNConfigSet(4);
+		fill(sparse, 48);
+		sparse.clear();
+		// usedCount == 32 >= 0 with capacity == 128 -> usedCount * 4 >= capacity (dense clear branch of canSparseClear)
+		fill(sparse, 32);
+		sparse.clear();
+		ATNConfig zeroKey = localCfg(0, 0);
+		BasicState shared = state(900);
+		ATNConfig withNone = cfg(shared, 1);
+		ATNConfig withPred = ATNConfig.create(shared, 1, PredictionContext.EMPTY_LOCAL, new SemanticContext.PrecedencePredicate(1));
+		sparse.add(zeroKey);
+		sparse.add(withNone);
+		sparse.add(withPred);
+		sparse.clear();
+		assertTrue(sparse.isEmpty() && !sparse.contains(zeroKey) && !sparse.contains(withPred)
+			&& sparse.add(withNone) && !sparse.contains(withPred));
+
+		ATNConfigSet dense = new ATNConfigSet(16);
+		fill(dense, 16);
+		dense.clear();
+		FlipKeySet flip = new FlipKeySet();
+		flip.add(fullCfg(state(1), 1));
+		flip.flip = true;
+		flip.clear();
+		assertTrue(dense.isEmpty() && !dense.contains(localCfg(1, 1)) && flip.isEmpty());
+
+		// OrderedATNConfigSet: constructors, exact-equality merging, cached hash key, sparse clear, clones
+		assertTrue(new OrderedATNConfigSet().isEmpty() && new OrderedATNConfigSet(0).isEmpty() && new OrderedATNConfigSet(-1).isEmpty());
+		OrderedATNConfigSet ordered = new OrderedATNConfigSet(8);
+		BasicState os = state(1);
+		ATNConfig oc1 = fullCfg(os, 1);
+		ATNConfig oc2 = fullCfg(os, 1);
+		assertTrue(oc1.hashCode() == oc2.hashCode() && ordered.add(oc1) && !ordered.add(oc2) && ordered.get(0) == oc1
+			&& ordered.add(ATNConfig.create(os, 1, PredictionContext.EMPTY_FULL.getChild(1)))
+			&& ordered.add(fullCfg(os, 2)) && ordered.clone(false).size() == 3);
+		OrderedATNConfigSet oRo = (OrderedATNConfigSet) ordered.clone(true);
+		OrderedATNConfigSet oSparse = new OrderedATNConfigSet(4);
+		fill(oSparse, 40);
+		oSparse.clear();
+		oSparse.add(localCfg(1, 1));
+		oSparse.clear();
+		assertTrue(oRo.isReadOnly() && oRo.clone(false).size() == 3 && oSparse.isEmpty());
+
+		// RetainedConfigSet & LexerATNSimulator reach pool (with lexerActions == null)
+		RetainedConfigSet retParser = new RetainedConfigSet(false);
+		assertNull(retParser.buffer());
+		retParser.release();
+		ATNConfigSet rp1 = retParser.obtain(4);
+		rp1.add(localCfg(1, 1));
+		rp1.setOutermostConfigSet(true);
+		retParser.release();
+		ATNConfigSet rp2 = retParser.obtain(8);
+		RetainedConfigSet retLex = new RetainedConfigSet(true);
+		ATNConfigSet rl1 = retLex.obtain(4);
+		fill(rl1, 32);
+		retLex.release();
+		assertTrue(rp1 == rp2 && !rp2.isOutermostConfigSet() && rp2.add(outer)
+			&& rl1 instanceof OrderedATNConfigSet && rl1.isEmpty() && retLex.obtain(4) == rl1);
+		retLex.release();
+
+		AtnBuilder lb = AtnBuilder.lexer();
+		TokensStartState ts = lb.mode("DEFAULT_MODE");
+		for (int i = 0; i < 2; i++) {
+			RuleStartState r = lb.lexerRule(i, i + 1);
+			BasicState m = lb.basic(i);
+			eps(ts, r);
+			atom(r, m, 'a' + i);
+			eps(m, r.stopState);
+		}
+		ATN tinyLex = lb.buildRaw();
+		tinyLex.lexerActions = null;
+		LexerATNSimulator lexSim = new LexerATNSimulator(tinyLex);
+		assertEquals(1, lexSim.match(CharStreams.fromString("a"), Lexer.DEFAULT_MODE));
+		ATNConfigSet reach = lexSim.retainedReachBuffer();
+		assertTrue(reach != null && reach.isEmpty()
+			&& lexSim.match(CharStreams.fromString("b"), Lexer.DEFAULT_MODE) == 2
+			&& lexSim.retainedReachBuffer() == reach && reach.isEmpty());
 	}
 
-	/** {@link #getKey} changes after insert so sparse clear must bulk-clear. */
+	@Test
+	public void openTableContainersConflictDetectorSemanticContextAndPredictionMode() {
+		assertEquals(OpenTableBase.MIN_CAPACITY, OpenTableBase.capacityFor(0, false, OpenTableBase.MAX_CAPACITY));
+		assertEquals(OpenTableBase.MIN_CAPACITY, OpenTableBase.capacityFor(-5, true, OpenTableBase.MAX_CAPACITY));
+		assertEquals(32, OpenTableBase.capacityFor(100, false, 32));
+		assertEquals(OpenTableBase.MAX_CAPACITY, OpenTableBase.growCapacityOrThrow(
+			OpenTableBase.MAX_CAPACITY, OpenTableBase.MAX_CAPACITY - 2, OpenTableBase.MAX_CAPACITY, "Test"));
+		assertTrue(assertThrows(OutOfMemoryError.class, () -> OpenTableBase.growCapacityOrThrow(
+			OpenTableBase.MAX_CAPACITY, OpenTableBase.MAX_CAPACITY - 1, OpenTableBase.MAX_CAPACITY, "Test"))
+			.getMessage().contains("Test"));
+
+		OpenLongHashSet lhsZero = new OpenLongHashSet();
+		assertTrue(lhsZero.isEmpty() && lhsZero.add(0L) && !lhsZero.isEmpty());
+		OpenLongHashSet lhsNonZero = new OpenLongHashSet();
+		assertTrue(lhsNonZero.add(42L) && !lhsNonZero.isEmpty());
+		assertFalse(new ConflictInfo(bits(1), true).equals(new ConflictInfo(bits(2), true)));
+
+		// ConfigMergeTable: direct, stateNumber equality with distinct state ref, custom owner, dense shrink
+		ConfigMergeTable cmt = new ConfigMergeTable(8);
+		BasicState[] states = new BasicState[900];
+		for (int i = 0; i < states.length; i++) {
+			states[i] = state(i);
+		}
+		ATNConfig ca = cfg(states[1], 1);
+		ATNConfig cb = cfg(states[2], 1);
+		cmt.indexInsert(cmt.indexOfDirect(states[1], 1, 1), ca, null);
+		cmt.indexReplace(cmt.indexOfDirect(states[1], 1, 1), ca);
+		cmt.indexInsert(cmt.indexOfDirect(states[2], 2, 1), cb, null);
+		assertTrue(cmt.indexOfDirect(state(2), 2, 1) >= 0);
+		cmt.indexRemove(cmt.indexOfDirect(states[1], 1, 1), null);
+		assertTrue(cmt.indexOfDirect(states[1], 1, 1) < 0 && cmt.indexGet(cmt.indexOfDirect(states[2], 2, 1)) == cb);
+
+		OrderedATNConfigSet customOwner = new OrderedATNConfigSet();
+		ConfigMergeTable customTbl = new ConfigMergeTable(8);
+		long ck = customOwner.getKey(ca);
+		customTbl.indexInsert(customTbl.indexOfCustom(ck, customOwner), ca, customOwner);
+		assertSame(ca, customTbl.indexGet(customTbl.indexOfCustom(ck, customOwner)));
+		customTbl.indexRemove(customTbl.indexOfCustom(ck, customOwner), customOwner);
+		assertTrue(customTbl.isEmpty());
+
+		cmt.clear();
+		for (int i = 0; i < 900; i++) {
+			cmt.indexInsert(cmt.indexOfDirect(states[i], i, 1), cfg(states[i], 1), null);
+		}
+		assertTrue(cmt.capacity() > 1024);
+		cmt.clear();
+		assertEquals(OpenTableBase.MIN_CAPACITY, cmt.capacity());
+
+		// ClearableIntObjectHashMap, OpenAddressedHashSet, ContextIdentityMap
+		ClearableIntObjectHashMap<String> imap = new ClearableIntObjectHashMap<String>();
+		assertTrue(imap.put(0, "zero") == null && "zero".equals(imap.put(0, "zero2"))
+			&& imap.containsKey(0) && "zero2".equals(imap.remove(0)) && !imap.containsKey(0) && imap.remove(999) == null);
+		for (int i = 1; i <= 1000; i++) {
+			imap.put(i, "v" + i);
+		}
+		assertEquals(1000, imap.size());
+		imap.clear();
+
+		OpenAddressedHashSet<Integer> oset = new OpenAddressedHashSet<Integer>(8);
+		for (int i = 0; i < 1000; i++) {
+			assertTrue(oset.add(i));
+		}
+		assertTrue(oset.remove(500) && !oset.remove(500));
+		oset.clear();
+
+		ContextIdentityMap cmap = new ContextIdentityMap(8);
+		PredictionContext firstPc = sc(PredictionContext.EMPTY_FULL, 1);
+		cmap.put(firstPc, firstPc);
+		for (int i = 1; i < 700; i++) {
+			PredictionContext pc = sc(PredictionContext.EMPTY_FULL, i + 1);
+			cmap.put(pc, pc);
+		}
+		assertSame(firstPc, cmap.get(firstPc));
+		cmap.clear();
+		assertTrue(imap.isEmpty() && oset.isEmpty() && cmap.get(firstPc) == null);
+
+		// SemanticContext & PredictionMode & ConflictDetector ensureTable reuse + growth
+		SemanticContext.Predicate p0 = new SemanticContext.Predicate(0, 0, false);
+		SemanticContext.Predicate p0Eq = new SemanticContext.Predicate(0, 0, false);
+		SemanticContext.Predicate p1 = new SemanticContext.Predicate(0, 1, false);
+		SemanticContext.Predicate p2 = new SemanticContext.Predicate(0, 2, false);
+		SemanticContext.PrecedencePredicate pr1 = new SemanticContext.PrecedencePredicate(1);
+		SemanticContext.PrecedencePredicate pr3 = new SemanticContext.PrecedencePredicate(3);
+		SemanticContext.PrecedencePredicate pr5 = new SemanticContext.PrecedencePredicate(5);
+		assertTrue(p0.equals(SemanticContext.and(p0, p0Eq)) && p0.equals(SemanticContext.or(p0, p0Eq))
+			&& SemanticContext.and(SemanticContext.and(p0, pr3), pr1).equals(SemanticContext.and(SemanticContext.and(p0, pr1), pr3))
+			&& SemanticContext.or(SemanticContext.or(p0, pr1), pr5).equals(SemanticContext.or(SemanticContext.or(p0, pr5), pr1))
+			&& SemanticContext.opHashCode(1, new SemanticContext[] { p0, null }) != 0);
+		Class<?>[] cmpSig = new Class<?>[] { SemanticContext[].class, SemanticContext[].class };
+		assertEquals(-1, ((Integer) ReflectTestSupport.invokeStatic(SemanticContext.class, "compareArrays", cmpSig,
+			new SemanticContext[] { p0, p1 }, new SemanticContext[] { p0, p1, p2 })).intValue());
+		assertEquals(0, ((Integer) ReflectTestSupport.invokeStatic(SemanticContext.class, "compareArrays", cmpSig,
+			new SemanticContext[] { p0 }, new SemanticContext[] { p0 })).intValue());
+		assertHashCollisionUnequal(SemanticContext.and(p0, p1), SemanticContext.and(p0, p2));
+		assertHashCollisionUnequal(SemanticContext.or(p0, p1), SemanticContext.or(p0, p2));
+
+		ATN atn = buildParserAorB();
+		ATNState as0 = atn.states.get(0);
+		ATNState as1 = atn.states.get(1);
+		PredictionContext pc1 = sc(PredictionContext.EMPTY_FULL, 1);
+		PredictionContext pc2 = sc(PredictionContext.EMPTY_FULL, 2);
+		ATNConfigSet conflict = new ATNConfigSet();
+		conflict.add(new ATNConfig(as0, 1, pc1));
+		conflict.add(new ATNConfig(as0, 2, pc1));
+		assertTrue(PredictionMode.hasSLLConflictTerminatingPrediction(PredictionMode.SLL, conflict)
+			&& PredictionMode.hasSLLConflictTerminatingPrediction(PredictionMode.LL, conflict));
+		conflict.add(new ATNConfig(as1, 1, pc1));
+		assertFalse(PredictionMode.hasSLLConflictTerminatingPrediction(PredictionMode.SLL, conflict));
+
+		ATNConfigSet sameSmall = new ATNConfigSet();
+		sameSmall.add(new ATNConfig(as0, 1, pc1));
+		sameSmall.add(new ATNConfig(as0, 1, pc2));
+		ATNConfigSet sameLarge = new ATNConfigSet();
+		ATNConfigSet bigConflict = new ATNConfigSet();
+		for (int i = 0; i < 20; i++) {
+			BasicState st = state(200 + i);
+			sameLarge.add(new ATNConfig(st, 1, pc1));
+			sameLarge.add(new ATNConfig(st, 1, pc2));
+			bigConflict.add(new ATNConfig(st, 1, pc1));
+			bigConflict.add(new ATNConfig(st, 2, pc1));
+		}
+		ConflictDetector cd = new ConflictDetector();
+		assertTrue(PredictionMode.hasStateAssociatedWithOneAlt(sameSmall)
+			&& PredictionMode.hasStateAssociatedWithOneAlt(sameLarge)
+			&& cd.detect(conflict, null) != null
+			&& cd.detect(conflict, null) != null
+			&& cd.detect(bigConflict, null) != null);
+	}
+
 	private static final class FlipKeySet extends ATNConfigSet {
 		boolean flip;
-
-		@Override
-		protected long getKey(ATNConfig e) {
+		@Override protected long getKey(ATNConfig e) {
 			long key = super.getKey(e);
 			return flip ? key ^ 0x5L : key;
 		}
+	}
+
+	private static int stateNumberForZeroHash(int alt, int outerFlag, int ctxHash, int semHash, int nonGreedy, int actHash) {
+		int h = 0;
+		h ^= h >>> 16;
+		h *= 0x7ED1B41D;
+		h ^= h >>> 13;
+		h ^= h >>> 26;
+		h *= 0xA5CB9243;
+		h ^= h >>> 16;
+		h ^= 28;
+		for (int v : new int[] { actHash, nonGreedy, semHash, ctxHash, outerFlag, alt }) {
+			h = Integer.rotateRight((h - 0xE6546B64) * 0xCCCCCCCD, 13)
+				^ (Integer.rotateLeft(v * 0xCC9E2D51, 15) * 0x1B873593);
+		}
+		int mixed = Integer.rotateRight((h - 0xE6546B64) * 0xCCCCCCCD, 13);
+		return Integer.rotateRight((mixed ^ 7) * 0x56ED309B, 15) * 0xDEE13BB1;
 	}
 }

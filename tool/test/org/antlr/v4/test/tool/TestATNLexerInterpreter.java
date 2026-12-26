@@ -18,358 +18,201 @@ import org.junit.Test;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 
 /**
- * Lexer rules are little quirky when it comes to wildcards. Problem
- * stems from the fact that we want the longest match to win among
- * several rules and even within a rule. However, that conflicts
- * with the notion of non-greedy, which by definition tries to match
- * the fewest possible. During ATN construction, non-greedy loops
- * have their entry and exit branches reversed so that the ATN
- * simulator will see the exit branch 1st, giving it a priority. The
- * 1st path to the stop state kills any other paths for that rule
- * that begin with the wildcard. In general, this does everything we
- * want, but occasionally there are some quirks as you'll see from
- * the tests below.
+ * Lexer ATN interpreter tests covering greedy and non-greedy wildcards,
+ * longest-match disambiguation, and {@code EOF} matching rules.
  */
 public class TestATNLexerInterpreter extends BaseTest {
-	@Test public void testLexerTwoRules() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'a' ;\n" +
-			"B : 'b' ;\n");
-		String expecting = "A, B, A, B, EOF";
-		checkLexerMatches(lg, "abab", expecting);
-	}
 
-	@Test public void testShortLongRule() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'xy'\n" +
-			"  | 'xyz'\n" + // this alt is preferred since there are no non-greedy configs
-			"  ;\n" +
-			"Z : 'z'\n" +
-			"  ;\n");
-		checkLexerMatches(lg, "xy", "A, EOF");
-		checkLexerMatches(lg, "xyz", "A, EOF");
-	}
-
-	@Test public void testShortLongRule2() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'xyz'\n" +  // make sure nongreedy mech cut off doesn't kill this alt
-			"  | 'xy'\n" +
-			"  ;\n");
-		checkLexerMatches(lg, "xy", "A, EOF");
-		checkLexerMatches(lg, "xyz", "A, EOF");
-	}
-
-	@Test public void testWildOnEndFirstAlt() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'xy' .\n" + // should pursue '.' since xyz hits stop first, before 2nd alt
-			"  | 'xy'\n" +
-			"  ;\n" +
-			"Z : 'z'\n" +
-			"  ;\n");
-		checkLexerMatches(lg, "xy", "A, EOF");
-		checkLexerMatches(lg, "xyz", "A, EOF");
-	}
-
-	@Test public void testWildOnEndLastAlt() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'xy'\n" +
-			"  | 'xy' .\n" +  // this alt is preferred since there are no non-greedy configs
-			"  ;\n" +
-			"Z : 'z'\n" +
-			"  ;\n");
-		checkLexerMatches(lg, "xy", "A, EOF");
-		checkLexerMatches(lg, "xyz", "A, EOF");
-	}
-
-	@Test public void testWildcardNonQuirkWhenSplitBetweenTwoRules() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'xy' ;\n" +
-			"B : 'xy' . 'z' ;\n");
-		checkLexerMatches(lg, "xy", "A, EOF");
-		checkLexerMatches(lg, "xyqz", "B, EOF");
-	}
-
-	@Test public void testLexerLoops() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"INT : '0'..'9'+ ;\n" +
-			"ID : 'a'..'z'+ ;\n");
-		String expecting = "ID, INT, ID, INT, EOF";
-		checkLexerMatches(lg, "a34bde3", expecting);
-	}
-
-	@Test public void testLexerNotSet() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('a'|'b')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, "c", expecting);
-	}
-
-	@Test public void testLexerSetUnicodeBMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ('\u611B'|'\u611C')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, "\u611B", expecting);
-	}
-
-	@Test public void testLexerNotSetUnicodeBMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('\u611B'|'\u611C')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, "\u611D", expecting);
-	}
-
-		@Test public void testLexerNotSetUnicodeBMPMatchesSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('\u611B'|'\u611C')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x1F4A9).toString(), expecting);
-	}
-
-	@Test public void testLexerSetUnicodeSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ('\\u{1F4A9}'|'\\u{1F4AA}')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x1F4A9).toString(), expecting);
-	}
-
-	@Test public void testLexerNotBMPSetMatchesUnicodeSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('a'|'b')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x1F4A9).toString(), expecting);
-	}
-
-	@Test public void testLexerNotBMPSetMatchesBMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('a'|'b')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, "\u611B", expecting);
-	}
-
-	@Test public void testLexerNotBMPSetMatchesSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('a'|'b')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x1F4A9).toString(), expecting);
-	}
-
-	@Test public void testLexerNotSMPSetMatchesBMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('\\u{1F4A9}'|'\\u{1F4AA}')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, "\u611B", expecting);
-	}
-
-	@Test public void testLexerNotSMPSetMatchesSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ~('\\u{1F4A9}'|'\\u{1F4AA}')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x1D7C0).toString(), expecting);
-	}
-
-	@Test public void testLexerRangeUnicodeSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ('\\u{1F4A9}'..'\\u{1F4B0}')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x1F4AF).toString(), expecting);
-	}
-
-	@Test public void testLexerRangeUnicodeBMPToSMP() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"ID : ('\\u611B'..'\\u{1F4B0}')\n ;");
-		String expecting = "ID, EOF";
-		checkLexerMatches(lg, new StringBuilder().appendCodePoint(0x12001).toString(), expecting);
-	}
-
-	@Test public void testLexerKeywordIDAmbiguity() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"KEND : 'end' ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"WS : (' '|'\\n')+ ;");
-		String expecting = "ID, EOF";
-		//checkLexerMatches(lg, "e", expecting);
-		expecting = "KEND, EOF";
-		checkLexerMatches(lg, "end", expecting);
-		expecting = "ID, EOF";
-		checkLexerMatches(lg, "ending", expecting);
-		expecting = "ID, WS, KEND, WS, ID, EOF";
-		checkLexerMatches(lg, "a end bcd", expecting);
-	}
-
-	@Test public void testLexerRuleRef() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"INT : DIGIT+ ;\n" +
-			"fragment DIGIT : '0'..'9' ;\n" +
-			"WS : (' '|'\\n')+ ;");
-		String expecting = "INT, WS, INT, EOF";
-		checkLexerMatches(lg, "32 99", expecting);
-	}
-
-	@Test public void testRecursiveLexerRuleRef() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '/*' (CMT | ~'*')+ '*/' ;\n" +
-			"WS : (' '|'\\n')+ ;");
-		String expecting = "CMT, WS, CMT, EOF";
-		checkLexerMatches(lg, "/* ick */\n/* /*nested*/ */", expecting);
-	}
-
-	@Test public void testRecursiveLexerRuleRefWithWildcard() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '/*' (CMT | .)*? '*/' ;\n" +
-			"WS : (' '|'\\n')+ ;");
-
-		String expecting = "CMT, WS, CMT, WS, EOF";
-		checkLexerMatches(lg,
-						  "/* ick */\n" +
-						  "/* /* */\n" +
-						  "/* /*nested*/ */\n",
-						  expecting);
-	}
-
-	@Test public void testLexerWildcardGreedyLoopByDefault() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' .* '\\n' ;\n");
-		String expecting = "CMT, EOF";
-		checkLexerMatches(lg, "//x\n//y\n", expecting);
-	}
-
-	@Test public void testLexerWildcardLoopExplicitNonGreedy() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' .*? '\\n' ;\n");
-		String expecting = "CMT, CMT, EOF";
-		checkLexerMatches(lg, "//x\n//y\n", expecting);
-	}
-
-	@Test public void testLexerEscapeInString() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"STR : '[' ('~' ']' | .)* ']' ;\n");
-		checkLexerMatches(lg, "[a~]b]", "STR, EOF");
-		checkLexerMatches(lg, "[a]", "STR, EOF");
-	}
-
-	@Test public void testLexerWildcardGreedyPlusLoopByDefault() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' .+ '\\n' ;\n");
-		String expecting = "CMT, EOF";
-		checkLexerMatches(lg, "//x\n//y\n", expecting);
-	}
-
-	@Test public void testLexerWildcardExplicitNonGreedyPlusLoop() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' .+? '\\n' ;\n");
-		String expecting = "CMT, CMT, EOF";
-		checkLexerMatches(lg, "//x\n//y\n", expecting);
-	}
-
-	// does not fail since ('*/')? can't match and have rule succeed
-	@Test public void testLexerGreedyOptionalShouldWorkAsWeExpect() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '/*' ('*/')? '*/' ;\n");
-		String expecting = "CMT, EOF";
-		checkLexerMatches(lg, "/**/", expecting);
-	}
-
-	@Test public void testGreedyBetweenRules() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : '<a>' ;\n" +
-			"B : '<' .+ '>' ;\n");
-		String expecting = "B, EOF";
-		checkLexerMatches(lg, "<a><x>", expecting);
-	}
-
-	@Test public void testNonGreedyBetweenRules() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : '<a>' ;\n" +
-			"B : '<' .+? '>' ;\n");
-		String expecting = "A, B, EOF";
-		checkLexerMatches(lg, "<a><x>", expecting);
-	}
-
-	@Test public void testEOFAtEndOfLineComment() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' ~('\\n')* ;\n");
-		String expecting = "CMT, EOF";
-		checkLexerMatches(lg, "//x", expecting);
-	}
-
-	@Test public void testEOFAtEndOfLineComment2() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' ~('\\n'|'\\r')* ;\n");
-		String expecting = "CMT, EOF";
-		checkLexerMatches(lg, "//x", expecting);
-	}
-
-	/** only positive sets like (EOF|'\n') can match EOF and not in wildcard or ~foo sets
-	 *  EOF matches but does not advance cursor.
-	 */
-	@Test public void testEOFInSetAtEndOfLineComment() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"CMT : '//' .* (EOF|'\\n') ;\n");
-		String expecting = "CMT, EOF";
-		checkLexerMatches(lg, "//", expecting);
-	}
-
-	@Test public void testEOFSuffixInSecondRule() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'a' ;\n"+ // shorter than 'a' EOF, despite EOF being 0 width
-			"B : 'a' EOF ;\n");
-		String expecting = "B, EOF";
-		checkLexerMatches(lg, "a", expecting);
-	}
-
-	@Test public void testEOFSuffixInFirstRule() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"A : 'a' EOF ;\n"+
-			"B : 'a';\n");
-		String expecting = "A, EOF";
-		checkLexerMatches(lg, "a", expecting);
-	}
-
-	@Test public void testEOFByItself() throws Exception {
-		LexerGrammar lg = new LexerGrammar(
-			"lexer grammar L;\n"+
-			"DONE : EOF ;\n"+
-			"A : 'a';\n");
-		String expecting = "A, DONE, EOF";
-		checkLexerMatches(lg, "a", expecting);
+	@Test
+	public void testLexerInterpreterMatrix() throws Exception {
+		String[][] cases = {
+			{
+				"lexer grammar L;\nA : 'a' ;\nB : 'b' ;\n",
+				"abab", "A, B, A, B, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy'\n  | 'xyz'\n  ;\nZ : 'z'\n  ;\n",
+				"xy", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy'\n  | 'xyz'\n  ;\nZ : 'z'\n  ;\n",
+				"xyz", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xyz'\n  | 'xy'\n  ;\n",
+				"xy", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xyz'\n  | 'xy'\n  ;\n",
+				"xyz", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy' .\n  | 'xy'\n  ;\nZ : 'z'\n  ;\n",
+				"xy", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy' .\n  | 'xy'\n  ;\nZ : 'z'\n  ;\n",
+				"xyz", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy'\n  | 'xy' .\n  ;\nZ : 'z'\n  ;\n",
+				"xy", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy'\n  | 'xy' .\n  ;\nZ : 'z'\n  ;\n",
+				"xyz", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy' ;\nB : 'xy' . 'z' ;\n",
+				"xy", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'xy' ;\nB : 'xy' . 'z' ;\n",
+				"xyqz", "B, EOF"
+			},
+			{
+				"lexer grammar L;\nINT : '0'..'9'+ ;\nID : 'a'..'z'+ ;\n",
+				"a34bde3", "ID, INT, ID, INT, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('a'|'b')\n ;",
+				"c", "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ('\u611B'|'\u611C')\n ;",
+				"\u611B", "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('\u611B'|'\u611C')\n ;",
+				"\u611D", "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('\u611B'|'\u611C')\n ;",
+				new StringBuilder().appendCodePoint(0x1F4A9).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ('\\u{1F4A9}'|'\\u{1F4AA}')\n ;",
+				new StringBuilder().appendCodePoint(0x1F4A9).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('a'|'b')\n ;",
+				new StringBuilder().appendCodePoint(0x1F4A9).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('a'|'b')\n ;",
+				"\u611B", "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('a'|'b')\n ;",
+				new StringBuilder().appendCodePoint(0x1F4A9).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('\\u{1F4A9}'|'\\u{1F4AA}')\n ;",
+				"\u611B", "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ~('\\u{1F4A9}'|'\\u{1F4AA}')\n ;",
+				new StringBuilder().appendCodePoint(0x1D7C0).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ('\\u{1F4A9}'..'\\u{1F4B0}')\n ;",
+				new StringBuilder().appendCodePoint(0x1F4AF).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nID : ('\\u611B'..'\\u{1F4B0}')\n ;",
+				new StringBuilder().appendCodePoint(0x12001).toString(), "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nKEND : 'end' ;\nID : 'a'..'z'+ ;\nWS : (' '|'\\n')+ ;",
+				"end", "KEND, EOF"
+			},
+			{
+				"lexer grammar L;\nKEND : 'end' ;\nID : 'a'..'z'+ ;\nWS : (' '|'\\n')+ ;",
+				"ending", "ID, EOF"
+			},
+			{
+				"lexer grammar L;\nKEND : 'end' ;\nID : 'a'..'z'+ ;\nWS : (' '|'\\n')+ ;",
+				"a end bcd", "ID, WS, KEND, WS, ID, EOF"
+			},
+			{
+				"lexer grammar L;\nINT : DIGIT+ ;\nfragment DIGIT : '0'..'9' ;\nWS : (' '|'\\n')+ ;",
+				"32 99", "INT, WS, INT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '/*' (CMT | ~'*')+ '*/' ;\nWS : (' '|'\\n')+ ;",
+				"/* ick */\n/* /*nested*/ */", "CMT, WS, CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '/*' (CMT | .)*? '*/' ;\nWS : (' '|'\\n')+ ;",
+				"/* ick */\n" + "/* /* */\n" + "/* /*nested*/ */\n", "CMT, WS, CMT, WS, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' .* '\\n' ;\n",
+				"//x\n//y\n", "CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' .*? '\\n' ;\n",
+				"//x\n//y\n", "CMT, CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nSTR : '[' ('~' ']' | .)* ']' ;\n",
+				"[a~]b]", "STR, EOF"
+			},
+			{
+				"lexer grammar L;\nSTR : '[' ('~' ']' | .)* ']' ;\n",
+				"[a]", "STR, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' .+ '\\n' ;\n",
+				"//x\n//y\n", "CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' .+? '\\n' ;\n",
+				"//x\n//y\n", "CMT, CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '/*' ('*/')? '*/' ;\n",
+				"/**/", "CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nA : '<a>' ;\nB : '<' .+ '>' ;\n",
+				"<a><x>", "B, EOF"
+			},
+			{
+				"lexer grammar L;\nA : '<a>' ;\nB : '<' .+? '>' ;\n",
+				"<a><x>", "A, B, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' ~('\\n')* ;\n",
+				"//x", "CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' ~('\\n'|'\\r')* ;\n",
+				"//x", "CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nCMT : '//' .* (EOF|'\\n') ;\n",
+				"//", "CMT, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'a' ;\nB : 'a' EOF ;\n",
+				"a", "B, EOF"
+			},
+			{
+				"lexer grammar L;\nA : 'a' EOF ;\nB : 'a';\n",
+				"a", "A, EOF"
+			},
+			{
+				"lexer grammar L;\nDONE : EOF ;\nA : 'a';\n",
+				"a", "A, DONE, EOF"
+			},
+		};
+		for (String[] c : cases) {
+			checkLexerMatches(new LexerGrammar(c[0]), c[1], c[2]);
+		}
 	}
 
 	protected void checkLexerMatches(LexerGrammar lg, String inputString, String expecting) {
@@ -377,13 +220,10 @@ public class TestATNLexerInterpreter extends BaseTest {
 		CharStream input = CharStreams.fromString(inputString);
 		ATNState startState = atn.modeNameToStartState.get("DEFAULT_MODE");
 		DOTGenerator dot = new DOTGenerator(lg);
-		System.out.println(dot.getDOT(startState, true));
+		assertEquals(startState != null, dot.getDOT(startState, true) != null);
 
 		List<String> tokenTypes = getTokenTypes(lg, atn, input);
-
 		String result = Utils.join(tokenTypes.iterator(), ", ");
-		System.out.println(tokenTypes);
 		assertEquals(expecting, result);
 	}
-
 }

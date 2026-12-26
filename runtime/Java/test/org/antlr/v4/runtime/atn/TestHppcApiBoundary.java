@@ -10,34 +10,20 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
-import java.lang.reflect.ParameterizedType;
-import java.lang.reflect.Type;
-import java.lang.reflect.TypeVariable;
-import java.lang.reflect.WildcardType;
+import java.lang.reflect.*;
 import java.net.URL;
-import java.util.ArrayList;
-import java.util.Enumeration;
-import java.util.List;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
+import java.util.*;
+import java.util.concurrent.ConcurrentMap;
+import java.util.jar.*;
 
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Architectural guard: the runtime is strictly pure-Java (zero HPPC or shaded
- * HPPC dependencies) and must never expose internal open-addressed tables or
- * third-party collection types on any {@code public} or {@code protected} API
- * surface.
- *
- * <p>Scans every {@code org.antlr.v4.runtime*} class visible on the test
- * classpath, asserts zero {@code com.carrotsearch.hppc} or shaded entries on
- * the classpath or packaged JAR, and verifies JPMS
- * {@code Automatic-Module-Name: org.antlr.antlr4.runtime}.</p>
+ * Architectural guard: verifies the runtime is pure-Java (zero HPPC or shaded
+ * HPPC dependencies), never exposes internal open-addressed tables or
+ * third-party collections on {@code public}/{@code protected} APIs, and
+ * exports JPMS {@code Automatic-Module-Name: org.antlr.antlr4.runtime}.
  */
 public class TestHppcApiBoundary {
 
@@ -45,170 +31,90 @@ public class TestHppcApiBoundary {
 		"com.carrotsearch.hppc",
 		"org.antlr.v4.runtime.shaded.com.carrotsearch.hppc",
 	};
-
-	private static final String RUNTIME_PACKAGE_PREFIX = "org.antlr.v4.runtime";
+	private static final String RUNTIME_PREFIX = "org.antlr.v4.runtime";
+	private static final Class<?> OBJECT_HASH_SET_CLASS = resolveHppc("ObjectHashSet");
 
 	@Test
 	public void publicAndProtectedApisNeverExposeHppcTypes() throws Exception {
 		List<Class<?>> classes = loadRuntimeClasses();
 		assertTrue("expected runtime classes on classpath", !classes.isEmpty());
-
 		List<String> violations = new ArrayList<String>();
 		for (Class<?> clazz : classes) {
-			int classMods = clazz.getModifiers();
-			// Public top-level or nested types must not extend/implement HPPC.
-			if (Modifier.isPublic(classMods) || Modifier.isProtected(classMods)) {
-				checkType("class " + clazz.getName() + " extends", clazz.getGenericSuperclass(), violations);
-				for (Type iface : clazz.getGenericInterfaces()) {
-					checkType("class " + clazz.getName() + " implements", iface, violations);
+			String cn = clazz.getName();
+			if (isExported(clazz.getModifiers())) {
+				checkType("class " + cn + " extends", clazz.getGenericSuperclass(), violations);
+				checkTypes("class " + cn + " implements", clazz.getGenericInterfaces(), violations);
+			}
+			for (Field f : clazz.getDeclaredFields()) {
+				if (isExported(f.getModifiers())) {
+					checkType(cn + "#" + f.getName() + " field", f.getGenericType(), violations);
 				}
 			}
-
-			for (Field field : clazz.getDeclaredFields()) {
-				int m = field.getModifiers();
-				if (Modifier.isPublic(m) || Modifier.isProtected(m)) {
-					checkType(clazz.getName() + "#" + field.getName() + " field",
-						field.getGenericType(), violations);
+			for (Method m : clazz.getDeclaredMethods()) {
+				if (isExported(m.getModifiers())) {
+					String base = cn + "#" + m.getName();
+					checkType(base + " return", m.getGenericReturnType(), violations);
+					checkTypes(base + " param", m.getGenericParameterTypes(), violations);
+					checkTypes(base + " throws", m.getGenericExceptionTypes(), violations);
 				}
 			}
-
-			for (Method method : clazz.getDeclaredMethods()) {
-				int m = method.getModifiers();
-				if (Modifier.isPublic(m) || Modifier.isProtected(m)) {
-					String base = clazz.getName() + "#" + method.getName();
-					checkType(base + " return", method.getGenericReturnType(), violations);
-					Type[] params = method.getGenericParameterTypes();
-					for (int i = 0; i < params.length; i++) {
-						checkType(base + " param" + i, params[i], violations);
-					}
-					for (Type ex : method.getGenericExceptionTypes()) {
-						checkType(base + " throws", ex, violations);
-					}
-				}
-			}
-
-			for (Constructor<?> ctor : clazz.getDeclaredConstructors()) {
-				int m = ctor.getModifiers();
-				if (Modifier.isPublic(m) || Modifier.isProtected(m)) {
-					String base = clazz.getName() + "#<init>";
-					Type[] params = ctor.getGenericParameterTypes();
-					for (int i = 0; i < params.length; i++) {
-						checkType(base + " param" + i, params[i], violations);
-					}
+			for (Constructor<?> c : clazz.getDeclaredConstructors()) {
+				if (isExported(c.getModifiers())) {
+					checkTypes(cn + "#<init> param", c.getGenericParameterTypes(), violations);
 				}
 			}
 		}
-
 		if (!violations.isEmpty()) {
-			StringBuilder sb = new StringBuilder();
-			sb.append("HPPC types leaked into public/protected API:\n");
-			for (String v : violations) {
-				sb.append("  - ").append(v).append('\n');
-			}
-			fail(sb.toString());
+			fail("HPPC types leaked into public/protected API: " + violations);
 		}
 	}
 
 	@Test
-	public void packagePrivateHotMapsStayNonPublicAndJdkFacadesHideHppc() {
-		// Internal open-addressed containers must remain package-private so
-		// implementation details never enter the published API type graph.
-		assertTrue(!Modifier.isPublic(OpenTableBase.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ConfigMergeTable.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ClosureVisitedSet.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(FreshReturnTracker.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(FreshReturnTracker.StampedConfigTable.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ZeroTokenCycleAnalyzer.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ZeroTokenCycleAnalyzer.CallGraph.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ThreadScratchPool.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ThreadScratchPool.ThreadScratch.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ClearableIntObjectHashMap.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(OpenLongHashSet.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(OpenLongObjectMap.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(LexerClosureBusyMap.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(ConfigMergeTable.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(ClearableIntObjectHashMap.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(OpenLongHashSet.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(OpenLongObjectMap.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(LexerClosureBusyMap.class.getModifiers()));
-		// Busy set is a JDK Set adapter (composition), not an HPPC subtype.
-		assertTrue(java.util.Set.class.isAssignableFrom(OpenAddressedHashSet.class));
-		assertTrue(!ObjectHashSetClass.isAssignableFrom(OpenAddressedHashSet.class));
-		// LL(1) map view is package-private; protected surface is ConcurrentMap.
-		assertTrue(!Modifier.isPublic(ConcurrentIntIntMapView.class.getModifiers()));
-		// Wave 2 extracted runtime collaborators must remain package-private.
-		assertTrue(!Modifier.isPublic(PrecedenceLL1Analyzer.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(PrecedenceLL1Analyzer.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ATNCacheSupport.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(ATNCacheSupport.class.getModifiers()));
-		assertTrue(!Modifier.isPublic(ParserPredicateSupport.class.getModifiers()));
-		assertTrue(!Modifier.isProtected(ParserPredicateSupport.class.getModifiers()));
-		try {
-			Class<?> pes = Class.forName("org.antlr.v4.runtime.ParserErrorDispatchSupport");
-			assertTrue(!Modifier.isPublic(pes.getModifiers()) && !Modifier.isProtected(pes.getModifiers()));
-			Class<?> tls = Class.forName("org.antlr.v4.runtime.TokenListSupport");
-			assertTrue(!Modifier.isPublic(tls.getModifiers()) && !Modifier.isProtected(tls.getModifiers()));
+	public void packagePrivateHotMapsStayNonPublicAndJdkFacadesHideHppc() throws Exception {
+		Class<?>[] internalTypes = {
+			OpenTableBase.class, ConfigMergeTable.class, ClosureVisitedSet.class,
+			FreshReturnTracker.class, FreshReturnTracker.StampedConfigTable.class,
+			ZeroTokenCycleAnalyzer.class, ZeroTokenCycleAnalyzer.CallGraph.class,
+			ThreadScratchPool.class, ThreadScratchPool.ThreadScratch.class,
+			ClearableIntObjectHashMap.class, OpenLongHashSet.class, OpenLongObjectMap.class,
+			LexerClosureBusyMap.class, ConcurrentIntIntMapView.class, PrecedenceLL1Analyzer.class,
+			ATNCacheSupport.class, ParserPredicateSupport.class,
+			Class.forName("org.antlr.v4.runtime.ParserErrorDispatchSupport"),
+			Class.forName("org.antlr.v4.runtime.TokenListSupport"),
+		};
+		for (Class<?> c : internalTypes) {
+			assertTrue("Expected package-private collaborator: " + c.getName(), !isExported(c.getModifiers()));
 		}
-		catch (ClassNotFoundException e) {
-			fail("Expected package-private collaborator class: " + e.getMessage());
-		}
+		assertTrue(Set.class.isAssignableFrom(OpenAddressedHashSet.class));
+		assertTrue(!OBJECT_HASH_SET_CLASS.isAssignableFrom(OpenAddressedHashSet.class));
 	}
 
 	@Test
 	public void runtimeClasspathAndJarContainZeroHppcAndExposeAutomaticModuleName() throws Exception {
-		// Runtime must be 100% pure-Java with zero HPPC or shaded HPPC classes on classpath.
-		assertTrue(Void.class.equals(ObjectHashSetClass));
-		for (String forbidden : new String[] {
-			"com.carrotsearch.hppc.ObjectHashSet",
-			"com.carrotsearch.hppc.LongHashSet",
-			"com.carrotsearch.hppc.LongObjectHashMap",
-			"com.carrotsearch.hppc.ObjectIntHashMap",
+		assertTrue(Void.class.equals(OBJECT_HASH_SET_CLASS));
+		ClassLoader cl = TestHppcApiBoundary.class.getClassLoader();
+		String[] forbidden = {
+			"com.carrotsearch.hppc.ObjectHashSet", "com.carrotsearch.hppc.LongHashSet",
+			"com.carrotsearch.hppc.LongObjectHashMap", "com.carrotsearch.hppc.ObjectIntHashMap",
 			"com.carrotsearch.hppc.ObjectByteHashMap",
 			"org.antlr.v4.runtime.shaded.com.carrotsearch.hppc.ObjectHashSet",
-		}) {
+		};
+		for (String name : forbidden) {
 			try {
-				Class.forName(forbidden, false, TestHppcApiBoundary.class.getClassLoader());
-				fail("Forbidden HPPC class present on runtime classpath: " + forbidden);
+				Class.forName(name, false, cl);
+				fail("Forbidden HPPC class present on runtime classpath: " + name);
 			}
 			catch (ClassNotFoundException expected) {
-				// expected
 			}
 		}
-
-		// When the packaged jar exists in target/, verify manifest Automatic-Module-Name and 0 HPPC/shaded entries.
 		File targetDir = new File("target");
 		File[] jars = targetDir.isDirectory() ? targetDir.listFiles() : null;
 		if (jars != null) {
 			for (File f : jars) {
-				if (isRuntimeArtifactJar(f.getName())) {
+				String n = f.getName();
+				if (n.startsWith("antlr4-runtime-") && n.endsWith(".jar")
+						&& !n.endsWith("-sources.jar") && !n.endsWith("-javadoc.jar") && !n.endsWith("-tests.jar")) {
 					verifyRuntimeJar(f);
-				}
-			}
-		}
-	}
-
-	private static boolean isRuntimeArtifactJar(String name) {
-		return name.startsWith("antlr4-runtime-") && name.endsWith(".jar")
-			&& !name.endsWith("-sources.jar")
-			&& !name.endsWith("-javadoc.jar")
-			&& !name.endsWith("-tests.jar");
-	}
-
-	private static void verifyRuntimeJar(File jar) throws IOException {
-		String name = jar.getName();
-		try (JarFile jf = new JarFile(jar)) {
-			java.util.jar.Manifest mf = jf.getManifest();
-			assertTrue("Missing manifest in " + name, mf != null);
-			String autoMod = mf.getMainAttributes().getValue("Automatic-Module-Name");
-			assertTrue("Expected Automatic-Module-Name org.antlr.antlr4.runtime in " + name + ", got: " + autoMod,
-				"org.antlr.antlr4.runtime".equals(autoMod));
-			Enumeration<JarEntry> entries = jf.entries();
-			while (entries.hasMoreElements()) {
-				String entryName = entries.nextElement().getName();
-				if (entryName.startsWith("com/carrotsearch/")
-						|| entryName.startsWith("org/antlr/v4/runtime/shaded/")
-						|| entryName.startsWith("it/unimi/dsi/fastutil/")) {
-					fail("Forbidden third-party collection entry in " + name + ": " + entryName);
 				}
 			}
 		}
@@ -216,200 +122,146 @@ public class TestHppcApiBoundary {
 
 	@Test
 	public void jdkFacadeSurfacesUseOnlyJdkCollectionTypes() throws Exception {
-		// LL1Table: ConcurrentMap
 		Field ll1 = ATN.class.getDeclaredField("LL1Table");
-		assertTrue(Modifier.isProtected(ll1.getModifiers()));
-		assertTrue(java.util.concurrent.ConcurrentMap.class.isAssignableFrom(ll1.getType()));
-		assertTrue(!isHppcName(ll1.getType().getName()));
+		assertTrue(Modifier.isProtected(ll1.getModifiers())
+			&& ConcurrentMap.class.isAssignableFrom(ll1.getType())
+			&& !isHppcName(ll1.getType().getName()));
+		assertTrue(Set.class.isAssignableFrom(ATNConfigSet.class));
 
-		// ATNConfigSet: Set
-		assertTrue(java.util.Set.class.isAssignableFrom(ATNConfigSet.class));
-
-		// Busy-set SPI parameter on protected closure is Set
 		Method closure = null;
 		for (Method m : ParserATNSimulator.class.getDeclaredMethods()) {
-			if (m.getName().equals("closure") && m.getParameterTypes().length == 9) {
+			if ("closure".equals(m.getName()) && m.getParameterTypes().length == 9) {
 				closure = m;
 				break;
 			}
 		}
-		assertTrue(closure != null);
-		assertTrue(Modifier.isProtected(closure.getModifiers()));
-		assertTrue(java.util.Set.class.equals(closure.getParameterTypes()[3]));
+		assertTrue(closure != null && Modifier.isProtected(closure.getModifiers())
+			&& Set.class.equals(closure.getParameterTypes()[3]));
 	}
 
-	// -------------------------------------------------------------------------
+	private static boolean isExported(int mods) {
+		return Modifier.isPublic(mods) || Modifier.isProtected(mods);
+	}
 
-	/** Resolved at class-init so the test still compiles if HPPC is shaded in the main jar. */
-	private static final Class<?> ObjectHashSetClass = resolveHppc("ObjectHashSet");
-
-	private static Class<?> resolveHppc(String simpleName) {
-		String[] candidates = {
-			"com.carrotsearch.hppc." + simpleName,
-			"org.antlr.v4.runtime.shaded.com.carrotsearch.hppc." + simpleName,
-		};
-		for (String name : candidates) {
-			try {
-				return Class.forName(name);
-			}
-			catch (ClassNotFoundException ignored) {
-				// try next
+	private static void verifyRuntimeJar(File jar) throws IOException {
+		try (JarFile jf = new JarFile(jar)) {
+			Manifest mf = jf.getManifest();
+			assertTrue("Missing manifest in " + jar.getName(), mf != null);
+			String autoMod = mf.getMainAttributes().getValue("Automatic-Module-Name");
+			assertTrue("Expected Automatic-Module-Name org.antlr.antlr4.runtime, got: " + autoMod,
+				"org.antlr.antlr4.runtime".equals(autoMod));
+			Enumeration<JarEntry> entries = jf.entries();
+			while (entries.hasMoreElements()) {
+				String e = entries.nextElement().getName();
+				if (e.startsWith("com/carrotsearch/") || e.startsWith("org/antlr/v4/runtime/shaded/")
+						|| e.startsWith("it/unimi/dsi/fastutil/")) {
+					fail("Forbidden third-party collection entry in " + jar.getName() + ": " + e);
+				}
 			}
 		}
-		// If HPPC is absent entirely, use a dummy that nothing is assignable to.
+	}
+
+	private static Class<?> resolveHppc(String simpleName) {
+		for (String prefix : HPPC_PREFIXES) {
+			try {
+				return Class.forName(prefix + "." + simpleName);
+			}
+			catch (ClassNotFoundException ignored) {
+			}
+		}
 		return Void.class;
 	}
 
-	private static void checkType(String where, Type type, List<String> violations) {
-		if (type == null) {
-			return;
+	private static void checkTypes(String where, Type[] types, List<String> violations) {
+		for (int i = 0; i < types.length; i++) {
+			checkType(where + i, types[i], violations);
 		}
+	}
+
+	private static void checkType(String where, Type type, List<String> violations) {
 		if (type instanceof Class) {
 			Class<?> c = (Class<?>) type;
 			if (c.isArray()) {
 				checkType(where, c.getComponentType(), violations);
-				return;
 			}
-			if (isHppcName(c.getName())) {
+			else if (isHppcName(c.getName())) {
 				violations.add(where + " -> " + c.getName());
 			}
-			return;
 		}
-		if (type instanceof ParameterizedType) {
+		else if (type instanceof ParameterizedType) {
 			ParameterizedType pt = (ParameterizedType) type;
 			checkType(where, pt.getRawType(), violations);
-			for (Type arg : pt.getActualTypeArguments()) {
-				checkType(where, arg, violations);
-			}
-			return;
+			checkTypes(where + "<", pt.getActualTypeArguments(), violations);
 		}
-		if (type instanceof TypeVariable) {
-			for (Type bound : ((TypeVariable<?>) type).getBounds()) {
-				checkType(where, bound, violations);
-			}
-			return;
+		else if (type instanceof TypeVariable) {
+			checkTypes(where + ":", ((TypeVariable<?>) type).getBounds(), violations);
 		}
-		if (type instanceof WildcardType) {
-			for (Type bound : ((WildcardType) type).getUpperBounds()) {
-				checkType(where, bound, violations);
-			}
-			for (Type bound : ((WildcardType) type).getLowerBounds()) {
-				checkType(where, bound, violations);
-			}
+		else if (type instanceof WildcardType) {
+			WildcardType wt = (WildcardType) type;
+			checkTypes(where + "?+", wt.getUpperBounds(), violations);
+			checkTypes(where + "?-", wt.getLowerBounds(), violations);
 		}
 	}
 
 	private static boolean isHppcName(String name) {
-		if (name == null) {
-			return false;
-		}
 		for (String prefix : HPPC_PREFIXES) {
-			if (name.equals(prefix) || name.startsWith(prefix + ".")) {
+			if (name != null && (name.equals(prefix) || name.startsWith(prefix + "."))) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	/**
-	 * Loads classes under {@code org.antlr.v4.runtime} from the test classpath
-	 * (target/classes directories and jars).
-	 */
-	private static List<Class<?>> loadRuntimeClasses() throws IOException, ClassNotFoundException {
+	private static List<Class<?>> loadRuntimeClasses() throws IOException {
 		List<Class<?>> result = new ArrayList<Class<?>>();
 		ClassLoader cl = TestHppcApiBoundary.class.getClassLoader();
 		Enumeration<URL> roots = cl.getResources("org/antlr/v4/runtime");
 		while (roots.hasMoreElements()) {
 			URL url = roots.nextElement();
-			String protocol = url.getProtocol();
-			if ("file".equals(protocol)) {
-				File dir = new File(url.getPath());
-				collectFromDirectory(dir, RUNTIME_PACKAGE_PREFIX, result);
+			if ("file".equals(url.getProtocol())) {
+				collectFromDirectory(new File(url.getPath()), RUNTIME_PREFIX, cl, result);
 			}
-			else if ("jar".equals(protocol)) {
+			else if ("jar".equals(url.getProtocol())) {
 				String path = url.getPath();
-				// jar:file:/.../foo.jar!/org/antlr/v4/runtime
-				int bang = path.indexOf('!');
-				String jarPath = path.substring(5, bang); // strip "file:"
+				String jarPath = path.substring(5, path.indexOf('!'));
 				if (jarPath.startsWith("/") && jarPath.length() > 2 && jarPath.charAt(2) == ':') {
-					// Windows-style /C:/...
 					jarPath = jarPath.substring(1);
 				}
-				collectFromJar(jarPath, result);
+				try (JarFile jar = new JarFile(jarPath)) {
+					Enumeration<JarEntry> entries = jar.entries();
+					while (entries.hasMoreElements()) {
+						String n = entries.nextElement().getName();
+						if (n.startsWith("org/antlr/v4/runtime/") && n.endsWith(".class")
+								&& !n.startsWith("org/antlr/v4/runtime/shaded/")) {
+							tryLoad(n.substring(0, n.length() - 6).replace('/', '.'), cl, result);
+						}
+					}
+				}
 			}
 		}
 		return result;
 	}
 
-	private static void collectFromDirectory(File dir, String packageName, List<Class<?>> out)
-		throws ClassNotFoundException
-	{
-		if (dir == null || !dir.isDirectory()) {
-			return;
-		}
-		File[] files = dir.listFiles();
+	private static void collectFromDirectory(File dir, String pkg, ClassLoader cl, List<Class<?>> out) {
+		File[] files = dir != null && dir.isDirectory() ? dir.listFiles() : null;
 		if (files == null) {
 			return;
 		}
 		for (File f : files) {
 			if (f.isDirectory()) {
-				collectFromDirectory(f, packageName + "." + f.getName(), out);
-			}
-			else if (f.getName().endsWith(".class") && f.getName().indexOf('$') < 0) {
-				// top-level only; nested types are still scanned via getDeclared*
-				String simple = f.getName().substring(0, f.getName().length() - 6);
-				String name = packageName + "." + simple;
-				if (name.startsWith(RUNTIME_PACKAGE_PREFIX)) {
-					try {
-						out.add(Class.forName(name, false, TestHppcApiBoundary.class.getClassLoader()));
-					}
-					catch (NoClassDefFoundError ignored) {
-						// optional / incomplete dependency
-					}
-					catch (ClassNotFoundException ignored) {
-						// skip
-					}
-				}
+				collectFromDirectory(f, pkg + "." + f.getName(), cl, out);
 			}
 			else if (f.getName().endsWith(".class")) {
-				// Nested class: binary name uses $ which is already in filename
-				String binaryName = packageName + "." + f.getName().substring(0, f.getName().length() - 6);
-				try {
-					out.add(Class.forName(binaryName, false, TestHppcApiBoundary.class.getClassLoader()));
-				}
-				catch (Throwable ignored) {
-					// skip unloadable nested types
-				}
+				tryLoad(pkg + "." + f.getName().substring(0, f.getName().length() - 6), cl, out);
 			}
 		}
 	}
 
-	private static void collectFromJar(String jarPath, List<Class<?>> out) throws IOException {
-		JarFile jar = new JarFile(jarPath);
+	private static void tryLoad(String binaryName, ClassLoader cl, List<Class<?>> out) {
 		try {
-			Enumeration<JarEntry> entries = jar.entries();
-			while (entries.hasMoreElements()) {
-				JarEntry e = entries.nextElement();
-				String name = e.getName();
-				if (!name.startsWith("org/antlr/v4/runtime/") || !name.endsWith(".class")) {
-					continue;
-				}
-				// Skip pure shaded HPPC classes themselves — we only care about
-				// ANTLR API types referencing them, not that HPPC exists relocated.
-				if (name.startsWith("org/antlr/v4/runtime/shaded/")) {
-					continue;
-				}
-				String binary = name.substring(0, name.length() - 6).replace('/', '.');
-				try {
-					out.add(Class.forName(binary, false, TestHppcApiBoundary.class.getClassLoader()));
-				}
-				catch (Throwable ignored) {
-					// skip
-				}
-			}
+			out.add(Class.forName(binaryName, false, cl));
 		}
-		finally {
-			jar.close();
+		catch (ClassNotFoundException | NoClassDefFoundError ignored) {
 		}
 	}
 }

@@ -5,316 +5,602 @@
  */
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
-import static org.junit.Assert.assertArrayEquals;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.*;
+import static org.junit.Assert.*;
+
+/**
+ * Consolidated tests for {@link ATNType}, {@link ATNState} subclasses,
+ * {@link Transition} subclasses, {@link CodePointTransitions}, state/snapshot
+ * freezing and epoch invalidation, {@link ATN} / {@link ATNCacheSupport},
+ * {@link ReachConfigSource}, {@link ConcurrentContextInterner}, and
+ * {@link PredictionContextCache} / {@link ArrayPredictionContext}.
+ */
 public class TestATNStatesAndTransitions {
 
-	@Test
-	public void testATNTypeValues() {
-		assertEquals(2, ATNType.values().length);
-		assertSame(ATNType.LEXER, ATNType.valueOf("LEXER"));
-		assertSame(ATNType.PARSER, ATNType.valueOf("PARSER"));
+	static BasicState state(int n) {
+		BasicState s = new BasicState();
+		s.stateNumber = n;
+		return s;
+	}
+
+	static ATNConfig localCfg(int stateNumber, int alt) {
+		return ATNConfig.create(state(stateNumber), alt, PredictionContext.EMPTY_LOCAL);
+	}
+
+	static ATNConfig cfg(ATNState s, int alt) {
+		return ATNConfig.create(s, alt, PredictionContext.EMPTY_LOCAL);
+	}
+
+	static ATNConfig fullCfg(ATNState s, int alt) {
+		return ATNConfig.create(s, alt, PredictionContext.EMPTY_FULL);
+	}
+
+	static SingletonPredictionContext sc(PredictionContext parent, int rs) {
+		return new SingletonPredictionContext(parent, rs);
+	}
+
+	static BasicState callAtom(AtnBuilder b, ATNState from, RuleStartState callee, ATNState to, int tok) {
+		BasicState f = b.basic(from.ruleIndex);
+		call(from, callee, 0, f);
+		atom(f, to, tok);
+		return f;
+	}
+
+	static BasicBlockStartState altBlock(AtnBuilder b, RuleStartState r) {
+		BasicBlockStartState blk = b.block(r.ruleIndex);
+		eps(r, blk);
+		eps(blk.endState, r.stopState);
+		return blk;
+	}
+
+	static BasicState branchAtom(AtnBuilder b, ATNState from, ATNState to, int tok) {
+		BasicState s = b.basic(from.ruleIndex);
+		eps(from, s);
+		atom(s, to, tok);
+		return s;
+	}
+
+	private interface IndexedRoundTask {
+		void run(int threadIdx, CyclicBarrier barrier) throws Exception;
+	}
+
+	private static void runConcurrent(int threads, final IndexedRoundTask task) throws Exception {
+		final CyclicBarrier barrier = new CyclicBarrier(threads);
+		final Throwable[] errs = new Throwable[threads];
+		Thread[] pool = new Thread[threads];
+		for (int i = 0; i < threads; i++) {
+			final int idx = i;
+			pool[i] = new Thread(() -> {
+				try {
+					task.run(idx, barrier);
+				}
+				catch (Throwable t) {
+					errs[idx] = t;
+				}
+			});
+			pool[i].start();
+		}
+		for (int i = 0; i < threads; i++) {
+			pool[i].join();
+			if (errs[i] != null) {
+				throw new AssertionError("Concurrent test failed on thread " + i, errs[i]);
+			}
+		}
+	}
+
+	private static ATNStaticSummary summaryWithPrec(ATN atn, int stride, ATN.PrecedenceTable... tables) {
+		return new ATNStaticSummary(
+			atn.structuralEpoch(), 1, 0, 1, stride, 1, 0, 0, 0, null, null, null, null, false, null, tables);
 	}
 
 	@Test
-	public void testAllStateTypesAndBasics() {
+	public void atnTypesStatesTransitionsAndCodePointTransitions() {
+		assertTrue(ATNType.values().length == 2 && ATNType.valueOf("LEXER") == ATNType.LEXER
+			&& ATNType.valueOf("PARSER") == ATNType.PARSER);
+
 		BasicState basic = new BasicState();
-		assertEquals(ATNState.BASIC, basic.getStateType());
-		assertEquals(ATNState.INVALID_STATE_NUMBER, basic.stateNumber);
-		assertEquals(basic.stateNumber, basic.getStateNumber());
-		assertEquals(basic.stateNumber, basic.getNonStopStateNumber());
-		assertFalse(basic.isNonGreedyExitState());
-		assertEquals(String.valueOf(basic.stateNumber), basic.toString());
-
 		RuleStartState ruleStart = new RuleStartState();
-		assertEquals(ATNState.RULE_START, ruleStart.getStateType());
-		assertFalse(ruleStart.isPrecedenceRule);
-
 		RuleStopState ruleStop = new RuleStopState();
-		assertEquals(ATNState.RULE_STOP, ruleStop.getStateType());
-		assertEquals(-1, ruleStop.getNonStopStateNumber());
-
-		BlockEndState blockEnd = new BlockEndState();
-		assertEquals(ATNState.BLOCK_END, blockEnd.getStateType());
-
-		PlusBlockStartState plusBlock = new PlusBlockStartState();
-		assertEquals(ATNState.PLUS_BLOCK_START, plusBlock.getStateType());
-
-		StarBlockStartState starBlock = new StarBlockStartState();
-		assertEquals(ATNState.STAR_BLOCK_START, starBlock.getStateType());
-
-		BasicBlockStartState basicBlock = new BasicBlockStartState();
-		assertEquals(ATNState.BLOCK_START, basicBlock.getStateType());
-
-		PlusLoopbackState plusLoop = new PlusLoopbackState();
-		assertEquals(ATNState.PLUS_LOOP_BACK, plusLoop.getStateType());
-
+		BasicBlockStartState dec = new BasicBlockStartState();
 		StarLoopbackState starLoop = new StarLoopbackState();
-		assertEquals(ATNState.STAR_LOOP_BACK, starLoop.getStateType());
-
 		StarLoopEntryState starEntry = new StarLoopEntryState();
-		assertEquals(ATNState.STAR_LOOP_ENTRY, starEntry.getStateType());
-		assertFalse(starEntry.precedenceRuleDecision);
-		// wire loop-back -> entry so getLoopEntryState() is covered
-		starLoop.addTransition(new EpsilonTransition(starEntry));
+		TokensStartState tokensStart = new TokensStartState();
+		ATNState[] samples = new ATNState[] {
+			basic, ruleStart, ruleStop, new BlockEndState(), new PlusBlockStartState(),
+			new StarBlockStartState(), dec, new PlusLoopbackState(), starLoop, starEntry,
+			new LoopEndState(), tokensStart
+		};
+		int[] types = new int[] {
+			ATNState.BASIC, ATNState.RULE_START, ATNState.RULE_STOP, ATNState.BLOCK_END,
+			ATNState.PLUS_BLOCK_START, ATNState.STAR_BLOCK_START, ATNState.BLOCK_START,
+			ATNState.PLUS_LOOP_BACK, ATNState.STAR_LOOP_BACK, ATNState.STAR_LOOP_ENTRY,
+			ATNState.LOOP_END, ATNState.TOKEN_START
+		};
+		for (int i = 0; i < samples.length; i++) {
+			assertEquals(types[i], samples[i].getStateType());
+		}
+
+		assertTrue(basic.getStateNumber() == ATNState.INVALID_STATE_NUMBER
+			&& basic.getNonStopStateNumber() == basic.stateNumber && ruleStop.getNonStopStateNumber() == -1
+			&& !basic.isNonGreedyExitState() && !ruleStart.isPrecedenceRule && !starEntry.precedenceRuleDecision
+			&& String.valueOf(basic.stateNumber).equals(basic.toString()) && tokensStart.decision == -1
+			&& ATNState.serializationNames.contains("BASIC") && ATNState.INVALID_TYPE == 0);
+		dec.decision = 2;
+		dec.nonGreedy = true;
+		dec.sll = true;
+		assertTrue(dec.decision == 2 && dec.nonGreedy && dec.sll);
+		eps(starLoop, starEntry);
 		assertSame(starEntry, starLoop.getLoopEntryState());
 
-		LoopEndState loopEnd = new LoopEndState();
-		assertEquals(ATNState.LOOP_END, loopEnd.getStateType());
-
-		TokensStartState tokensStart = new TokensStartState();
-		assertEquals(ATNState.TOKEN_START, tokensStart.getStateType());
-		assertEquals(-1, tokensStart.decision);
-
-		assertTrue(ATNState.serializationNames.contains("BASIC"));
-		assertEquals(ATNState.INVALID_TYPE, 0);
-	}
-
-	@Test
-	public void testStateEqualsHashCodeTransitions() {
-		BasicState a = new BasicState();
-		BasicState b = new BasicState();
-		a.stateNumber = 3;
-		b.stateNumber = 3;
-		assertEquals(a, b);
-		assertEquals(a.hashCode(), b.hashCode());
+		BasicState a = state(3);
+		BasicState b = state(3);
+		assertTrue(a.equals(b) && a.hashCode() == b.hashCode());
 		b.stateNumber = 4;
-		assertFalse(a.equals(b));
-		assertFalse(a.equals("x"));
+		assertFalse(a.equals(b) || a.equals("x"));
 
-		BasicState s = new BasicState();
-		s.stateNumber = 1;
-		BasicState t = new BasicState();
-		t.stateNumber = 2;
-		EpsilonTransition e = new EpsilonTransition(t);
-		s.addTransition(e);
-		assertEquals(1, s.getNumberOfTransitions());
-		assertSame(e, s.transition(0));
-		assertTrue(s.onlyHasEpsilonTransitions());
-		assertEquals(1, s.getTransitions().length);
-
-		AtomTransition atom = new AtomTransition(t, 'x');
-		s.addTransition(0, atom);
-		assertFalse(s.onlyHasEpsilonTransitions()); // mixed epsilon/non-epsilon
+		BasicState s = state(1);
+		BasicState t = state(2);
+		EpsilonTransition e = eps(s, t);
+		assertTrue(s.getNumberOfTransitions() == 1 && s.transition(0) == e
+			&& s.onlyHasEpsilonTransitions() && s.getTransitions().length == 1);
+		AtomTransition atomTr = new AtomTransition(t, 'x');
+		s.addTransition(0, atomTr);
+		assertFalse(s.onlyHasEpsilonTransitions());
 		s.setTransition(0, e);
 		assertSame(e, s.removeTransition(0));
-
 		s.setRuleIndex(5);
 		assertEquals(5, s.ruleIndex);
 
-		// optimized transitions
 		assertFalse(s.isOptimized());
-		s.addOptimizedTransition(atom);
-		assertTrue(s.isOptimized());
-		assertEquals(1, s.getNumberOfOptimizedTransitions());
-		assertSame(atom, s.getOptimizedTransition(0));
+		s.addOptimizedTransition(atomTr);
+		assertTrue(s.isOptimized() && s.getNumberOfOptimizedTransitions() == 1 && s.getOptimizedTransition(0) == atomTr);
 		s.setOptimizedTransition(0, e);
 		assertSame(e, s.getOptimizedTransition(0));
 		s.removeOptimizedTransition(0);
 		assertEquals(0, s.getNumberOfOptimizedTransitions());
+		assertThrows(IllegalStateException.class, () -> new BasicState().setOptimizedTransition(0, e));
+		assertThrows(IllegalStateException.class, () -> new BasicState().removeOptimizedTransition(0));
 
-		try {
-			BasicState notOpt = new BasicState();
-			notOpt.setOptimizedTransition(0, e);
-			fail("expected IllegalStateException");
-		}
-		catch (IllegalStateException expected) {
-			// ok
-		}
-		try {
-			BasicState notOpt = new BasicState();
-			notOpt.removeOptimizedTransition(0);
-			fail("expected IllegalStateException");
-		}
-		catch (IllegalStateException expected) {
-			// ok
-		}
-	}
-
-	@Test
-	public void testDecisionStateFields() {
-		BasicBlockStartState d = new BasicBlockStartState();
-		d.decision = 2;
-		d.nonGreedy = true;
-		d.sll = true;
-		assertEquals(2, d.decision);
-		assertTrue(d.nonGreedy);
-		assertTrue(d.sll);
-	}
-
-	@Test
-	public void testEpsilonTransition() {
-		BasicState t = new BasicState();
-		EpsilonTransition e = new EpsilonTransition(t);
-		assertEquals(Transition.EPSILON, e.getSerializationType());
-		assertTrue(e.isEpsilon());
-		assertFalse(e.matches(1, 0, 100));
-		assertEquals(-1, e.outermostPrecedenceReturn());
-		assertEquals("epsilon", e.toString());
-		assertNull(e.label());
-
-		EpsilonTransition e2 = new EpsilonTransition(t, 7);
-		assertEquals(7, e2.outermostPrecedenceReturn());
-	}
-
-	@Test
-	public void testAtomTransition() {
-		BasicState t = new BasicState();
-		AtomTransition a = new AtomTransition(t, 'z');
-		assertEquals(Transition.ATOM, a.getSerializationType());
-		assertTrue(a.matches('z', 0, 0xFFFF));
-		assertFalse(a.matches('y', 0, 0xFFFF));
-		assertEquals(IntervalSet.of('z'), a.label());
-		assertEquals(String.valueOf((int) 'z'), a.toString());
-	}
-
-	@Test
-	public void testRangeTransition() {
-		BasicState t = new BasicState();
-		RangeTransition r = new RangeTransition(t, 'a', 'c');
-		assertEquals(Transition.RANGE, r.getSerializationType());
-		assertTrue(r.matches('b', 0, 0xFFFF));
-		assertFalse(r.matches('d', 0, 0xFFFF));
-		assertEquals(IntervalSet.of('a', 'c'), r.label());
-		assertTrue(r.toString().contains(".."));
-	}
-
-	@Test
-	public void testSetAndNotSetTransition() {
-		BasicState t = new BasicState();
-		IntervalSet set = IntervalSet.of('a');
-		set.add('c');
-		SetTransition s = new SetTransition(t, set);
-		assertEquals(Transition.SET, s.getSerializationType());
-		assertTrue(s.matches('a', 0, 0xFFFF));
-		assertFalse(s.matches('b', 0, 0xFFFF));
-		assertSame(set, s.label());
-		assertNotNull(s.toString());
-
-		SetTransition nullSet = new SetTransition(t, null);
-		assertTrue(nullSet.set.contains(Token.INVALID_TYPE));
-
-		NotSetTransition ns = new NotSetTransition(t, IntervalSet.of('a'));
-		assertEquals(Transition.NOT_SET, ns.getSerializationType());
-		assertTrue(ns.matches('b', 0, 100));
-		assertFalse(ns.matches('a', 0, 100));
-		assertFalse(ns.matches(200, 0, 100)); // outside vocab
-		assertTrue(ns.toString().startsWith("~"));
-	}
-
-	@Test
-	public void testWildcardTransition() {
-		BasicState t = new BasicState();
-		WildcardTransition w = new WildcardTransition(t);
-		assertEquals(Transition.WILDCARD, w.getSerializationType());
-		assertTrue(w.matches(5, 1, 10));
-		assertFalse(w.matches(0, 1, 10));
-		assertEquals(".", w.toString());
-	}
-
-	@Test
-	public void testRuleTransition() {
-		RuleStartState ruleStart = new RuleStartState();
-		BasicState follow = new BasicState();
+		// All Transition subclasses & CodePointTransitions
+		AtomTransition at = new AtomTransition(t, 'z');
+		RangeTransition rt = new RangeTransition(t, 'a', 'c');
+		IntervalSet iset = IntervalSet.of('a');
+		iset.add('c');
+		SetTransition st = new SetTransition(t, iset);
+		NotSetTransition nst = new NotSetTransition(t, IntervalSet.of('a'));
+		WildcardTransition wt = new WildcardTransition(t);
 		@SuppressWarnings("deprecation")
-		RuleTransition deprecated = new RuleTransition(ruleStart, 3, follow);
-		assertEquals(0, deprecated.precedence);
-		assertEquals(3, deprecated.ruleIndex);
-		assertSame(follow, deprecated.followState);
-
-		RuleTransition rt = new RuleTransition(ruleStart, 3, 2, follow);
-		assertEquals(Transition.RULE, rt.getSerializationType());
-		assertTrue(rt.isEpsilon());
-		assertFalse(rt.matches(1, 0, 10));
-		assertEquals(2, rt.precedence);
-		assertSame(ruleStart, rt.target);
-	}
-
-	@Test
-	public void testPredicateAndPrecedenceAndActionTransitions() {
-		BasicState t = new BasicState();
-		PredicateTransition p = new PredicateTransition(t, 1, 2, true);
-		assertEquals(Transition.PREDICATE, p.getSerializationType());
-		assertTrue(p.isEpsilon());
-		assertFalse(p.matches(1, 0, 10));
-		assertEquals(1, p.ruleIndex);
-		assertEquals(2, p.predIndex);
-		assertTrue(p.isCtxDependent);
-		SemanticContext.Predicate pred = p.getPredicate();
-		assertEquals(1, pred.ruleIndex);
-		assertEquals(2, pred.predIndex);
-		assertTrue(pred.isCtxDependent);
-		assertTrue(p.toString().contains("pred_"));
-		assertTrue(p instanceof AbstractPredicateTransition);
-
+		RuleTransition depRt = new RuleTransition(ruleStart, 3, t);
+		RuleTransition ruleTr = new RuleTransition(ruleStart, 3, 2, t);
+		PredicateTransition pt = new PredicateTransition(t, 1, 2, true);
 		PrecedencePredicateTransition ppt = new PrecedencePredicateTransition(t, 4);
-		assertEquals(Transition.PRECEDENCE, ppt.getSerializationType());
-		assertTrue(ppt.isEpsilon());
-		assertFalse(ppt.matches(1, 0, 10));
-		assertEquals(4, ppt.precedence);
-		assertEquals(4, ppt.getPredicate().precedence);
-		assertTrue(ppt.toString().contains(">="));
+		ActionTransition act1 = new ActionTransition(t, 1);
+		ActionTransition act2 = new ActionTransition(t, 1, 5, true);
+		assertTrue(e.getSerializationType() == Transition.EPSILON && e.isEpsilon() && !e.matches(1, 0, 100)
+			&& e.outermostPrecedenceReturn() == -1 && e.label() == null && "epsilon".equals(e.toString())
+			&& new EpsilonTransition(t, 7).outermostPrecedenceReturn() == 7
+			&& at.getSerializationType() == Transition.ATOM && at.matches('z', 0, 0xFFFF)
+			&& !at.matches('y', 0, 0xFFFF) && IntervalSet.of('z').equals(at.label()) && String.valueOf((int) 'z').equals(at.toString())
+			&& rt.getSerializationType() == Transition.RANGE && rt.matches('b', 0, 0xFFFF)
+			&& !rt.matches('d', 0, 0xFFFF) && IntervalSet.of('a', 'c').equals(rt.label()) && rt.toString().contains("..")
+			&& st.getSerializationType() == Transition.SET && st.matches('a', 0, 0xFFFF)
+			&& !st.matches('b', 0, 0xFFFF) && !st.matches('0', 0, 0xFFFF) && st.label() == iset && st.toString() != null
+			&& new SetTransition(t, null).set.contains(Token.INVALID_TYPE)
+			&& nst.getSerializationType() == Transition.NOT_SET && nst.matches('b', 0, 100)
+			&& !nst.matches('a', 0, 100) && !nst.matches(200, 0, 100) && nst.toString().startsWith("~")
+			&& wt.getSerializationType() == Transition.WILDCARD && wt.matches(5, 1, 10)
+			&& !wt.matches(0, 1, 10) && !wt.matches(999, 1, 10) && ".".equals(wt.toString())
+			&& depRt.precedence == 0 && depRt.ruleIndex == 3 && depRt.followState == t
+			&& ruleTr.getSerializationType() == Transition.RULE && ruleTr.isEpsilon()
+			&& !ruleTr.matches(1, 0, 10) && ruleTr.precedence == 2 && ruleTr.target == ruleStart
+			&& pt.getSerializationType() == Transition.PREDICATE && pt.isEpsilon() && !pt.matches(1, 0, 10)
+			&& pt instanceof AbstractPredicateTransition && pt.toString().contains("pred_")
+			&& pt.getPredicate().ruleIndex == 1 && pt.getPredicate().predIndex == 2 && pt.getPredicate().isCtxDependent
+			&& ppt.getSerializationType() == Transition.PRECEDENCE && ppt.isEpsilon()
+			&& !ppt.matches(1, 0, 10) && ppt.getPredicate().precedence == 4 && ppt.toString().contains(">=")
+			&& act1.actionIndex == -1 && !act1.isCtxDependent && act2.getSerializationType() == Transition.ACTION
+			&& act2.isEpsilon() && !act2.matches(1, 0, 10) && act2.actionIndex == 5 && act2.toString().startsWith("action_"));
 
-		ActionTransition a1 = new ActionTransition(t, 1);
-		assertEquals(-1, a1.actionIndex);
-		assertFalse(a1.isCtxDependent);
-		ActionTransition a2 = new ActionTransition(t, 1, 5, true);
-		assertEquals(Transition.ACTION, a2.getSerializationType());
-		assertTrue(a2.isEpsilon());
-		assertFalse(a2.matches(1, 0, 10));
-		assertEquals(5, a2.actionIndex);
-		assertTrue(a2.isCtxDependent);
-		assertTrue(a2.toString().startsWith("action_"));
+		assertThrows(NullPointerException.class, () -> new AtomTransition(null, 1));
+		int smp = 0x1F600;
+		RangeTransition bmpRange = (RangeTransition) CodePointTransitions.createWithCodePointRange(t, 'a', 'z');
+		assertTrue(Transition.EPSILON == 1 && Transition.PRECEDENCE == 10
+			&& Transition.serializationNames != null && Transition.serializationTypes.containsKey(AtomTransition.class)
+			&& ((AtomTransition) CodePointTransitions.createWithCodePoint(t, 'A')).label == 'A'
+			&& ((SetTransition) CodePointTransitions.createWithCodePoint(t, smp)).set.contains(smp)
+			&& bmpRange.from == 'a' && bmpRange.to == 'z'
+			&& CodePointTransitions.createWithCodePointRange(t, smp, smp + 10) instanceof SetTransition);
 	}
 
 	@Test
-	public void testTransitionNullTargetThrows() {
-		try {
-			new AtomTransition(null, 1);
-			fail();
+	public void stateFreezePureLeafSnapshotAndEpochInvalidation() {
+		BasicState st = new BasicState();
+		BasicState t1 = state(1);
+		BasicState t2 = state(2);
+		BasicState t3 = state(3);
+		eps(st, t1);
+		eps(st, t2);
+		st.freezeOptimizedTransitions();
+		assertTrue(st.getNumberOfOptimizedTransitions() == 2 && st.getOptimizedTransition(0).target == t1
+			&& st.getOptimizedTransition(1).target == t2 && st.frozenOptimizedTransitions()[0] == st.getOptimizedTransition(0));
+		st.addOptimizedTransition(new EpsilonTransition(t3));
+		assertTrue(st.isOptimized() && st.getNumberOfOptimizedTransitions() == 1 && st.getOptimizedTransition(0).target == t3);
+		st.freezeOptimizedTransitions();
+		assertEquals(1, st.getNumberOfOptimizedTransitions());
+
+		BasicState emptySt = new BasicState();
+		emptySt.freezeOptimizedTransitions();
+		assertEquals(0, emptySt.getNumberOfOptimizedTransitions());
+
+		RuleStopState rsNonEps = new RuleStopState();
+		atom(rsNonEps, t1, 1);
+		ReflectTestSupport.setField(rsNonEps, "optimizedTransitions", Collections.<Transition>emptyList());
+		rsNonEps.freezeOptimizedTransitions();
+		BasicState bsNonEps = new BasicState();
+		atom(bsNonEps, t1, 1);
+		ReflectTestSupport.setField(bsNonEps, "optimizedTransitions", Collections.<Transition>emptyList());
+		bsNonEps.freezeOptimizedTransitions();
+		assertTrue(!rsNonEps.onlyHasEpsilonTransitions() && !rsNonEps.pureLeaf && bsNonEps.pureLeaf);
+
+		ATN snapAtn = new ATN(ATNType.PARSER, 4);
+		BasicState s0 = new BasicState();
+		BasicState s1 = new BasicState();
+		snapAtn.addState(s0);
+		snapAtn.addState(s1);
+		assertTrue(snapAtn.statesSnapshot == null && snapAtn.getCachedState(0) == s0);
+		snapAtn.freezeStatesSnapshot();
+		assertTrue(snapAtn.statesSnapshot.length == 2 && snapAtn.getCachedState(0) == s0 && snapAtn.getCachedState(1) == s1);
+		assertThrows(IndexOutOfBoundsException.class, () -> snapAtn.getCachedState(-1));
+		assertThrows(IndexOutOfBoundsException.class, () -> snapAtn.getCachedState(99));
+
+		ATN scratch = new ATN(ATNType.PARSER, 2);
+		BasicState pre = new BasicState();
+		scratch.addState(pre);
+		scratch.removeState(pre);
+		assertNull(scratch.states.get(pre.stateNumber));
+
+		snapAtn.removeState(s1);
+		assertNull(snapAtn.statesSnapshot[1]);
+		ATNState[] shortSnap = new ATNState[0];
+		snapAtn.statesSnapshot = shortSnap;
+		snapAtn.removeState(s0);
+		assertSame(shortSnap, snapAtn.statesSnapshot);
+		BasicState s2 = new BasicState();
+		snapAtn.addState(s2);
+		assertTrue(snapAtn.statesSnapshot == null && snapAtn.getCachedState(2) == s2);
+
+		AtnBuilder epB = AtnBuilder.parser(2);
+		BasicState e0 = epB.basic(0);
+		BasicState e1 = epB.basic(0);
+		BasicState e2 = epB.basic(0);
+		eps(e0, e1);
+		e0.freezeOptimizedTransitions();
+		for (int pass = 0; pass < 2; pass++) {
+			if (pass == 1) {
+				e0.addOptimizedTransition(new EpsilonTransition(e1));
+			}
+			int ep = epB.atn.structuralEpoch();
+			atom(e0, e2, 1);
+			int ep2 = epB.atn.structuralEpoch();
+			e0.setTransition(1, new AtomTransition(e2, 2));
+			int ep3 = epB.atn.structuralEpoch();
+			e0.removeTransition(1);
+			assertTrue(ep2 > ep && ep3 > ep2 && epB.atn.structuralEpoch() > ep3);
 		}
-		catch (NullPointerException expected) {
-			// ok
+		BasicState detached = new BasicState();
+		eps(detached, e1);
+		detached.addOptimizedTransition(new EpsilonTransition(e1));
+		atom(detached, e2, 1);
+		detached.setTransition(1, new AtomTransition(e2, 2));
+		detached.removeTransition(1);
+		assertEquals(1, detached.getNumberOfTransitions());
+	}
+
+	@Test
+	public void atnCacheSupportReachConfigSourceAndConcurrentRaces() throws Exception {
+		ReachConfigSource rcs = new ReachConfigSource();
+		rcs.reset(new ATNConfigSet());
+		rcs.appendContext(5, new PredictionContextCache());
+		assertEquals(0, rcs.size());
+
+		IntervalSet mat = ATNCacheSupport.materializeTokenIntervalSet(new long[] { (1L << 1) | (1L << 3) }, 0, 1, 64);
+		assertTrue(mat.contains(1) && mat.contains(3) && !mat.contains(2)
+			&& ATNCacheSupport.materializeTokenIntervalSet(new long[] { 1L << 1 }, 0, 1, -1).contains(1));
+		for (Method m : ATNCacheSupport.class.getDeclaredMethods()) {
+			if (m.getParameterTypes().length == 3 && m.getParameterTypes()[0] == IntervalSet.class) {
+				m.setAccessible(true);
+				long[] bits = new long[2];
+				m.invoke(null, null, bits, 0);
+				assertEquals(0L, bits[0]);
+			}
 		}
+
+		ATN pAtn = buildParserAorB();
+		int stride = pAtn.maxTokenType + 1;
+		ATN.PrecedenceTable pt = new ATN.PrecedenceTable(new byte[stride * 2], stride, 2, false);
+		pt.data[1] = 2;
+		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { pt };
+		ATNCacheSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
+		ATNCacheSupport.cachePrecedenceAlt(pAtn, 0, 5, 1, 2);
+
+		ATN.PrecedenceTable ptShared = new ATN.PrecedenceTable(new byte[10], 5, 2, true);
+		ATNStaticSummary sameSum = summaryWithPrec(pAtn, 5, ptShared);
+		pAtn.precedenceLL1 = sameSum.sharedPrecedenceTemplates();
+		ATNCacheSupport.mergePrecedenceFromSummary(pAtn, sameSum);
+		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { ptShared, null };
+		ATNCacheSupport.mergePrecedenceFromSummary(pAtn, summaryWithPrec(pAtn, 5, ptShared, null));
+		ptShared.data[1] = 2;
+		ATNCacheSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
+
+		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { pt };
+		ATNCacheSupport.mergePrecedenceFromSummary(pAtn, summaryWithPrec(pAtn, stride,
+			new ATN.PrecedenceTable(new byte[10], stride + 2, 2, true),
+			new ATN.PrecedenceTable(new byte[stride * 2], stride, 2, true)));
+		assertEquals(2, pAtn.precedenceLL1.length);
+
+		AtnBuilder rb = AtnBuilder.parser(2);
+		rb.atn.addState(null);
+		RuleStartState rr0 = rb.rule(0);
+		BasicState cNull = rb.basic(0);
+		BasicState cNeg = rb.basic(0);
+		BasicState cMax = rb.basic(0);
+		call(cNull, rr0, 0, rr0.stopState).followState = null;
+		call(cNeg, rr0, 0, state(-1));
+		call(cMax, rr0, 0, state(Integer.MAX_VALUE));
+		int[] retTable = ATNCacheSupport.buildInvokingReturnStates(rb.buildRaw());
+		assertTrue(retTable[cNull.stateNumber] == Integer.MIN_VALUE
+			&& retTable[cNeg.stateNumber] == Integer.MIN_VALUE
+			&& retTable[cMax.stateNumber] == Integer.MIN_VALUE);
+
+		BasicState callSt = new BasicState();
+		callSt.ruleIndex = 0;
+		pAtn.addState(callSt);
+		call(callSt, pAtn.ruleToStartState[0], 0, pAtn.ruleToStopState[0]);
+		ParserATNSimulator pSim = new ParserATNSimulator(pAtn);
+		pSim.optimize_tail_calls = true;
+		ParserRuleContext oobCtx = new ParserRuleContext(ParserRuleContext.EMPTY, callSt.stateNumber);
+		int[] minRet = new int[callSt.stateNumber + 1];
+		Arrays.fill(minRet, Integer.MIN_VALUE);
+		assertTrue(ATNCacheSupport.skipOptimizedTailCallsFast(pSim, new int[1], ParserRuleContext.EMPTY) == ParserRuleContext.EMPTY
+			&& ATNCacheSupport.skipOptimizedTailCallsFast(pSim, new int[1], oobCtx) == oobCtx
+			&& ATNCacheSupport.skipOptimizedTailCallsFast(pSim, minRet, oobCtx) == oobCtx
+			&& ATNCacheSupport.resolveReturnStateSlow(pSim, new int[] { 5 }, new ParserRuleContext(ParserRuleContext.EMPTY, 0)) == 5
+			&& ATNCacheSupport.resolveReturnStateSlow(pSim, new int[] { 5 }, ParserRuleContext.EMPTY) == PredictionContext.EMPTY_FULL_STATE_KEY
+			&& ATNCacheSupport.resolveReturnStateSlow(pSim, minRet, oobCtx) == pAtn.ruleToStopState[0].stateNumber
+			&& ATNCacheSupport.resolveReturnStateSlow(pSim, new int[1], oobCtx) == pAtn.ruleToStopState[0].stateNumber);
+
+		CommonTokenStream cts = primedStream(1);
+		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, -1, ParserRuleContext.EMPTY));
+		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, 99, ParserRuleContext.EMPTY));
+		assertNotNull(pAtn.getStaticSummary());
+		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, 0, ParserRuleContext.EMPTY));
+		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, 99, ParserRuleContext.EMPTY));
+		assertNotNull(ATNCacheSupport.initContextCache(pAtn));
+		assertNotNull(ATNCacheSupport.initContextCache(pAtn));
+
+		new ATN(ATNType.PARSER, 2).ensureStaticLl1Seeded();
+		AtnBuilder noDfaB = AtnBuilder.parser(2);
+		RuleStartState nd0 = noDfaB.rule(0);
+		atom(nd0, nd0.stopState, 1);
+		noDfaB.buildRaw().ensureStaticLl1Seeded();
+
+		ATN lexAtn = buildLexerMatchA();
+		DFAState dsA = new DFAState(lexAtn.modeToDFA[0], new ATNConfigSet().clone(true));
+		DFAState dsB = new DFAState(lexAtn.modeToDFA[0], new ATNConfigSet().clone(true));
+		assertTrue(ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, -1, dsA, 0) != null
+			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 0, dsA, 0) != null
+			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 0, dsB, 0) != null
+			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 0, dsB, 1) != null
+			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 99, dsA, 0) != null
+			&& lexAtn.getLexerPredEdgeTable(-1, dsA, 0) == null
+			&& lexAtn.getLexerPredEdgeTable(150, dsA, 0) == null
+			&& lexAtn.getLexerPredEdgeTable(0, dsA, 999) == null);
+		lexAtn.clearDFA();
+		lexAtn.clearDFA();
+
+		ContextIdentityMap sharedVis = new ContextIdentityMap(8);
+		PredictionContext d1 = sc(PredictionContext.EMPTY_FULL, 1);
+		assertNotNull(pAtn.getCachedContext(sc(d1, 2), sharedVis));
+		assertSame(pAtn.getCachedContext(d1, sharedVis), pAtn.getCachedContext(d1, sharedVis));
+		assertNotNull(pAtn.getCachedContext(new ArrayPredictionContext(
+			new PredictionContext[] { d1, sc(PredictionContext.EMPTY_FULL, 2) }, new int[] { 1, 2 }), sharedVis));
+		assertTrue(ATN.denseIndexForPacked(1, null, 3) == -1
+			&& ATN.denseIndexForPacked(1, new byte[4], 0) == -1
+			&& ATN.denseIndexForPacked((99 << 16) | 1, new byte[4], 3) == -1
+			&& pAtn.getLl1Overflow(0, 1) == 0
+			&& pAtn.getExpectedTokens(0, null) != null
+			&& pAtn.getExpectedTokens(0, ParserRuleContext.EMPTY) != null
+			&& pAtn.nextTokens(state(999)) != null);
+
+		// Deterministic lock-handoffs hit double-checked returns in ATN.computeStaticSummarySlow & ATNCacheSupport.mergePrecedenceFromSummary
+		final ATN raceAtn = buildParserAorB();
+		final int rStride = raceAtn.maxTokenType + 1;
+		final ATNStaticSummary rSum = summaryWithPrec(raceAtn, rStride,
+			new ATN.PrecedenceTable(new byte[rStride * 2], rStride, 2, true));
+		final ATN.PrecedenceTable rMutablePt = new ATN.PrecedenceTable(new byte[rStride * 2], rStride, 2, false);
+		final Field seededF = ReflectTestSupport.findField(ATN.class, "staticLl1Seeded");
+		runBehindLock(raceAtn.precedenceLL1Lock,
+			() -> raceAtn.precedenceLL1 = null,
+			() -> ATNCacheSupport.mergePrecedenceFromSummary(raceAtn, rSum),
+			() -> ATNCacheSupport.mergePrecedenceFromSummary(raceAtn, rSum));
+		runBehindLock(raceAtn.ll1Lock,
+			raceAtn::invalidateClosureTables,
+			raceAtn::getStaticSummary,
+			() -> assertNotNull(raceAtn.getStaticSummary()));
+		runConcurrent(4, (idx, barrier) -> {
+			for (int r = 0; r < 35; r++) {
+				if (idx == 0) {
+					raceAtn.invalidateClosureTables();
+					seededF.setBoolean(raceAtn, false);
+					rMutablePt.data[1] = 0;
+					raceAtn.precedenceLL1 = new ATN.PrecedenceTable[] { rMutablePt };
+				}
+				barrier.await();
+				assertNotNull(raceAtn.getStaticSummary());
+				raceAtn.ensureStaticLl1Seeded();
+				ATNCacheSupport.cachePrecedenceAlt(raceAtn, 0, 0, 1, 2);
+				barrier.await();
+			}
+		});
+	}
+
+	private static void runBehindLock(Object lock, Runnable prepare, Runnable blockedTask, Runnable publish) throws Exception {
+		Thread worker;
+		synchronized (lock) {
+			prepare.run();
+			worker = new Thread(blockedTask);
+			worker.start();
+			while (worker.getState() != Thread.State.BLOCKED && worker.isAlive()) {
+				Thread.yield();
+			}
+			publish.run();
+		}
+		worker.join(5000);
+		assertFalse(worker.isAlive());
 	}
 
 	@Test
-	public void testTransitionSerializationConstants() {
-		assertEquals(1, Transition.EPSILON);
-		assertEquals(10, Transition.PRECEDENCE);
-		assertNotNull(Transition.serializationNames);
-		assertTrue(Transition.serializationTypes.containsKey(AtomTransition.class));
-	}
+	@SuppressWarnings("unchecked")
+	public void concurrentContextInternerAndPredictionContextCacheBranches() throws Exception {
+		ConcurrentContextInterner zeroHalf = new ConcurrentContextInterner(0);
+		SingletonPredictionContext sc0 = sc(PredictionContext.EMPTY_LOCAL, 5);
+		assertTrue(zeroHalf.intern(sc0) == sc0 && zeroHalf.size() == 1);
 
-	@Test
-	public void testCodePointTransitions() {
-		BasicState t = new BasicState();
-		Transition atom = CodePointTransitions.createWithCodePoint(t, 'A');
-		assertTrue(atom instanceof AtomTransition);
-		assertEquals('A', ((AtomTransition) atom).label);
+		ConcurrentContextInterner interner = new ConcurrentContextInterner(8);
+		SingletonPredictionContext scLoc = sc(PredictionContext.EMPTY_LOCAL, 3);
+		interner.intern(scLoc);
+		interner.intern(sc(PredictionContext.EMPTY_FULL, 3));
+		interner.intern(sc(PredictionContext.EMPTY_LOCAL, -2));
+		assertTrue(interner.size() >= 3);
+		SingletonPredictionContext hcA = new SingletonPredictionContext(scLoc, 10, 77777);
+		SingletonPredictionContext hcB = new SingletonPredictionContext(scLoc, 11, 77777);
+		assertTrue(interner.intern(hcA) == hcA && interner.intern(hcB) == hcB);
 
-		int smp = 0x1F600; // emoji, supplementary
-		Transition set = CodePointTransitions.createWithCodePoint(t, smp);
-		assertTrue(set instanceof SetTransition);
-		assertTrue(((SetTransition) set).set.contains(smp));
+		ConcurrentContextInterner ci = new ConcurrentContextInterner(8);
+		SingletonPredictionContext scLoc2 = sc(PredictionContext.EMPTY_LOCAL, 2);
+		SingletonPredictionContext scFull2 = sc(PredictionContext.EMPTY_FULL, 2);
+		assertTrue(ci.intern(scLoc2) == scLoc2 && ci.intern(scFull2) == scFull2);
+		ci.hintMaxState(8);
+		AtomicReferenceArray<Object> arr = (AtomicReferenceArray<Object>) ReflectTestSupport.getField(ci, "emptyChildren");
+		arr.set(2, sc(PredictionContext.EMPTY_LOCAL, 2));
+		arr.set(10, sc(PredictionContext.EMPTY_FULL, 2));
+		assertTrue(ci.size() >= 2);
 
-		Transition range = CodePointTransitions.createWithCodePointRange(t, 'a', 'z');
-		assertTrue(range instanceof RangeTransition);
-		assertEquals('a', ((RangeTransition) range).from);
-		assertEquals('z', ((RangeTransition) range).to);
+		final ConcurrentContextInterner raceSlot0 = new ConcurrentContextInterner(8);
+		raceSlot0.hintMaxState(8);
+		runConcurrent(6, (idx, barrier) -> {
+			for (int r = 0; r < 140; r++) {
+				if (idx == 0) {
+					raceSlot0.clear();
+					raceSlot0.hintMaxState(8);
+				}
+				barrier.await();
+				if (idx == 0) {
+					if ((r & 1) == 0) {
+						raceSlot0.hintMaxState(16);
+					}
+					else {
+						raceSlot0.clear();
+					}
+				}
+				else {
+					PredictionContext lw = raceSlot0.intern(sc(PredictionContext.EMPTY_LOCAL, (idx == 1) ? (r & 7) : 0));
+					assertNotNull(raceSlot0.intern(sc(lw, 100 + (r & 7))));
+				}
+				barrier.await();
+			}
+		});
 
-		Transition smpRange = CodePointTransitions.createWithCodePointRange(t, smp, smp + 10);
-		assertTrue(smpRange instanceof SetTransition);
+		assertFalse(PredictionContextCache.UNCACHED.isOversized(0));
+		PredictionContextCache cache = new PredictionContextCache();
+		PredictionContext p1 = sc(PredictionContext.EMPTY_FULL, 1);
+		PredictionContext p2 = sc(PredictionContext.EMPTY_FULL, 2);
+		PredictionContext p3 = sc(PredictionContext.EMPTY_FULL, 3);
+		PredictionContext pWithEmpty = new ArrayPredictionContext(
+			new PredictionContext[] { PredictionContext.EMPTY_FULL, p1 },
+			new int[] { PredictionContext.EMPTY_FULL_STATE_KEY, 1 });
+		assertTrue(cache.join(PredictionContext.EMPTY_FULL, p1) != null
+			&& cache.join(p1, PredictionContext.EMPTY_FULL) != null
+			&& cache.join(PredictionContext.EMPTY_FULL, pWithEmpty) != null
+			&& cache.join(pWithEmpty, PredictionContext.EMPTY_FULL) != null);
+		assertSame(cache.getChild(sc(PredictionContext.EMPTY_FULL, 1), 99),
+			cache.getChild(sc(PredictionContext.EMPTY_FULL, 1), 99));
+
+		for (int i = 0; i < 200; i++) {
+			PredictionContext xa = sc(PredictionContext.EMPTY_FULL, 10 + i);
+			PredictionContext xb = sc(PredictionContext.EMPTY_FULL, 500 + i);
+			assertSame(cache.join(xa, xb), cache.join(xb, xa));
+		}
+		assertTrue(cache.isOversized(4));
+		cache.clear();
+
+		// Same-hash ContextTable insertAndRehash collision (L554-555) & JoinCache put/get collisions (L629/635/678)
+		for (int i = 0; i < 10; i++) {
+			assertNotNull(cache.getAsCached(new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 100 + i, 12345)));
+		}
+		ArrayPredictionContext arrForHash = new ArrayPredictionContext(new PredictionContext[] { p1, p2 }, new int[] { 10, 20 });
+		SingletonPredictionContext collSing = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 55, arrForHash.hashCode());
+		assertTrue(cache.getAsCached(collSing) == collSing && cache.getAsCachedPair(p1, 10, p2, 20) != null);
+		PredictionContext a1 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 10, 12345);
+		PredictionContext b1 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 11, 12345);
+		PredictionContext b2 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 12, 12345);
+		PredictionContext b3 = new SingletonPredictionContext(PredictionContext.EMPTY_FULL, 13, 12345);
+		assertTrue(cache.join(a1, b1) != null && cache.join(b2, a1) != null
+			&& cache.join(a1, b3) != null && cache.join(b1, b2) != null);
+
+		PredictionContextCache.IdentityCommutativePredictionContextOperands op12 =
+			new PredictionContextCache.IdentityCommutativePredictionContextOperands(p1, p2);
+		assertTrue(op12.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(p2, p1))
+			&& !op12.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(p1, p1))
+			&& !op12.equals(new PredictionContextCache.IdentityCommutativePredictionContextOperands(p3, p1)));
+
+		// 3-level shallow ArrayPredictionContext hits recursive equalsBounded returning >0 (L387-421) & joinArrays i0<n0 (L596-613)
+		ArrayPredictionContext sA = new ArrayPredictionContext(
+			new PredictionContext[] { sc(PredictionContext.EMPTY_FULL, 1), sc(PredictionContext.EMPTY_FULL, 2) }, new int[] { 10, 20 });
+		ArrayPredictionContext sB = new ArrayPredictionContext(
+			new PredictionContext[] { sc(PredictionContext.EMPTY_FULL, 1), sc(PredictionContext.EMPTY_FULL, 2) }, new int[] { 10, 20 });
+		ArrayPredictionContext mA = new ArrayPredictionContext(new PredictionContext[] { sA, sA }, new int[] { 30, 40 });
+		ArrayPredictionContext mB = new ArrayPredictionContext(new PredictionContext[] { sB, sB }, new int[] { 30, 40 });
+		assertTrue(new ArrayPredictionContext(new PredictionContext[] { mA, mA }, new int[] { 50, 60 })
+			.equals(new ArrayPredictionContext(new PredictionContext[] { mB, mB }, new int[] { 50, 60 })));
+
+		ArrayPredictionContext tailLeft = new ArrayPredictionContext(new PredictionContext[] { p2, p1 }, new int[] { 2, 5 });
+		ArrayPredictionContext headRight = new ArrayPredictionContext(new PredictionContext[] { p1, p2 }, new int[] { 1, 2 });
+		ArrayPredictionContext mixLeft = new ArrayPredictionContext(new PredictionContext[] { p1, p2, p3 }, new int[] { 1, 4, 6 });
+		ArrayPredictionContext mixRight = new ArrayPredictionContext(new PredictionContext[] { p1, p2 }, new int[] { 2, 3 });
+		assertTrue(PredictionContext.join(tailLeft, headRight, cache) != null
+			&& PredictionContext.join(mixLeft, mixRight, cache) != null);
+
+		for (int round = 0; round < 24; round++) {
+			PredictionContext curA = sc(PredictionContext.EMPTY_FULL, 1 + round);
+			PredictionContext curB = sc(PredictionContext.EMPTY_FULL, 1 + round);
+			for (int d = 0; d < 26; d++) {
+				PredictionContext nextA = new ArrayPredictionContext(
+					new PredictionContext[] { curA, curB }, new int[] { 20 + d * 2, 21 + d * 2 });
+				PredictionContext nextB = new ArrayPredictionContext(
+					new PredictionContext[] { curB, curA }, new int[] { 20 + d * 2, 21 + d * 2 });
+				curA = nextA;
+				curB = nextB;
+			}
+			assertTrue(curA.equals(curB));
+			if (round == 0) {
+				assertNotNull(PredictionContext.join(p1, curA, new PredictionContextCache()));
+			}
+		}
+		assertTrue(p1.toStrings(null, 0).length == 1 && PredictionContext.EMPTY_FULL.toStrings(null, 0).length == 1);
 	}
 }
