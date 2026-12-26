@@ -64,7 +64,7 @@ import java.util.List;
  */
 final class JavaPrecedenceSwitchOptimizer {
 
-	private static final int MAX_SWITCH_LABELS = 24;
+	static final int MAX_SWITCH_LABELS = 24;
 
 	private JavaPrecedenceSwitchOptimizer() {
 	}

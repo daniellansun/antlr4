@@ -126,6 +126,15 @@ public class Tool {
 	 * @since 4.13.2.25
 	 */
 	public boolean gen_split_parser = false;
+	/**
+	 * When {@code true}, run the read-only {@code GrammarPerfLinter} after
+	 * grammar analysis and emit performance advisories via
+	 * {@link ErrorManager#info(String)} without affecting warning or error
+	 * counts.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean perf_lint = false;
 
     public static Option[] optionDefs = {
 		new Option("outputDirectory",             "-o", OptionArgType.STRING, "specify output directory where all output is generated"),
@@ -139,6 +148,7 @@ public class Tool {
 		new Option("gen_visitor",                 "-visitor", "generate parse tree visitor"),
 		new Option("gen_visitor",                 "-no-visitor", "don't generate parse tree visitor (default)"),
 		new Option("gen_split_parser",            "-split-parser", "split generated parser into parser, contexts, and DFA files"),
+		new Option("perf_lint",                   "-perf-lint", "emit performance optimization advisories for the grammar"),
 		new Option("genPackage",                  "-package", OptionArgType.STRING, "specify a package/namespace for the generated code"),
 		new Option("gen_dependencies",            "-depend", "generate file dependencies"),
 		new Option("",                            "-D<option>=value", "set/override a grammar-level option"),
@@ -429,6 +439,10 @@ public class Tool {
 		//if ( generate_DFA_dot ) generateDFAs(g);
 
 		if ( g.tool.getNumErrors()>prevErrors ) return;
+
+		if ( perf_lint ) {
+			org.antlr.v4.semantics.GrammarPerfLinter.lint(g);
+		}
 
 		// GENERATE CODE
 		if ( gencode ) {

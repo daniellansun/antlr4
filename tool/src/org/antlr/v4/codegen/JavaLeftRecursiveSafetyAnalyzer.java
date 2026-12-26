@@ -35,11 +35,11 @@ import org.antlr.v4.tool.ast.PredAST;
  */
 final class JavaLeftRecursiveSafetyAnalyzer {
 
-	private static final String[] DIRECT_PREC_GRAMMAR_IDS = {
+	static final String[] DIRECT_PREC_GRAMMAR_IDS = {
 		"precpred", "_precedenceStack"
 	};
 
-	private static final String[] DIRECT_PREC_RULE_IDS = {
+	static final String[] DIRECT_PREC_RULE_IDS = {
 		"_precedenceStack", "precpred", "_p"
 	};
 
@@ -191,7 +191,7 @@ final class JavaLeftRecursiveSafetyAnalyzer {
 			|| text.equals("{precpred(_ctx, " + prec + ")}?"));
 	}
 
-	private static boolean namedActionsMentionAny(Grammar g, String[] ids) {
+	static boolean namedActionsMentionAny(Grammar g, String[] ids) {
 		if (g.namedActions == null) {
 			return false;
 		}
@@ -203,7 +203,7 @@ final class JavaLeftRecursiveSafetyAnalyzer {
 		return false;
 	}
 
-	private static boolean ruleMentionsAny(Rule r, String[] ids) {
+	static boolean ruleMentionsAny(Rule r, String[] ids) {
 		if (r.actions != null) {
 			for (ActionAST a : r.actions) {
 				if (a != null && !isSyntheticPrecedencePred(a) && textMentionsAny(a.getText(), ids)) {
