@@ -85,48 +85,55 @@ final class PredicateCseSupport {
 			this.cacheableByClass = cacheableByClass;
 		}
 
-		@NotNull
-		PredicateCseTable resolve(@NotNull Recognizer<?, ?> recognizer,
-								  @NotNull ATN atn,
-								  @Nullable Class<?> lexerClass,
-								  @Nullable String[] lexerChannels)
+		@Nullable
+		PredicateCseTable resolveSharedOrNull(@NotNull Recognizer<?, ?> recognizer,
+											  @NotNull ATN atn,
+											  int structuralEpoch,
+											  @Nullable Class<?> lexerClass,
+											  @Nullable String[] lexerChannels)
 		{
-			if (!eligible) {
-				return PredicateCseTable.DISABLED;
-			}
-			if (!cacheableByClass) {
-				return buildTable(recognizer, atn, lexerClass, lexerChannels);
+			if (!eligible || !cacheableByClass) {
+				return null;
 			}
 			Object cur = cached;
+			if (cur == DYNAMIC) {
+				return null;
+			}
 			if (cur instanceof CachedEntry) {
 				CachedEntry entry = (CachedEntry) cur;
-				if (entry.matches(atn, lexerClass)) {
+				if (entry.matches(atn, structuralEpoch, lexerClass)) {
 					return entry.table;
 				}
+				if (entry.matchesIdentity(atn, lexerClass)) {
+					PredicateCseTable refreshed = buildTable(recognizer, atn, lexerClass, lexerChannels);
+					CACHE_UPDATER.compareAndSet(this, cur, new CachedEntry(atn, structuralEpoch, lexerClass, refreshed));
+					return refreshed;
+				}
 				CACHE_UPDATER.compareAndSet(this, cur, DYNAMIC);
+				return null;
 			}
 			PredicateCseTable built = buildTable(recognizer, atn, lexerClass, lexerChannels);
-			if (cur == null) {
-				CACHE_UPDATER.compareAndSet(this, null, new CachedEntry(atn, lexerClass, built));
-			}
+			CACHE_UPDATER.compareAndSet(this, null, new CachedEntry(atn, structuralEpoch, lexerClass, built));
 			return built;
 		}
 	}
 
 	private static final class CachedEntry {
 		final ATN atn;
+		final int structuralEpoch;
 		@Nullable final WeakReference<Class<?>> lexerClassRef;
 		final boolean hasLexer;
 		final PredicateCseTable table;
 
-		CachedEntry(@NotNull ATN atn, @Nullable Class<?> lexerClass, @NotNull PredicateCseTable table) {
+		CachedEntry(@NotNull ATN atn, int structuralEpoch, @Nullable Class<?> lexerClass, @NotNull PredicateCseTable table) {
 			this.atn = atn;
+			this.structuralEpoch = structuralEpoch;
 			this.hasLexer = lexerClass != null;
 			this.lexerClassRef = lexerClass != null ? new WeakReference<Class<?>>(lexerClass) : null;
 			this.table = table;
 		}
 
-		boolean matches(@NotNull ATN targetAtn, @Nullable Class<?> targetLexer) {
+		boolean matchesIdentity(@NotNull ATN targetAtn, @Nullable Class<?> targetLexer) {
 			if (atn != targetAtn) {
 				return false;
 			}
@@ -134,6 +141,10 @@ final class PredicateCseSupport {
 				return targetLexer == null;
 			}
 			return targetLexer != null && lexerClassRef != null && lexerClassRef.get() == targetLexer;
+		}
+
+		boolean matches(@NotNull ATN targetAtn, int targetEpoch, @Nullable Class<?> targetLexer) {
+			return structuralEpoch == targetEpoch && matchesIdentity(targetAtn, targetLexer);
 		}
 	}
 
@@ -169,7 +180,7 @@ final class PredicateCseSupport {
 			Method m = type.getMethod(name, params);
 			return m.getDeclaringClass();
 		}
-		catch (NoSuchMethodException e) {
+		catch (NoSuchMethodException | SecurityException | LinkageError e) {
 			return null;
 		}
 	}
@@ -208,11 +219,15 @@ final class PredicateCseSupport {
 		Lexer lex = extractLexer(parser, input);
 		Class<?> lexerClass = lex != null ? lex.getClass() : null;
 		String[] lexerChannels = lex != null ? lex.getChannelNames() : null;
+		int epoch = sim.atn.structuralEpoch();
 		if (policy.cacheableByClass) {
-			return policy.resolve(parser, sim.atn, lexerClass, lexerChannels);
+			PredicateCseTable shared = policy.resolveSharedOrNull(parser, sim.atn, epoch, lexerClass, lexerChannels);
+			if (shared != null) {
+				return shared;
+			}
 		}
 		ParserATNSimulator.SimulatorScratch sc = sim.scratch;
-		if (sc != null && sc.localCseTable != null && sc.localCseLexerClass == lexerClass) {
+		if (sc != null && sc.localCseTable != null && sc.localCseEpoch == epoch && sc.localCseLexerClass == lexerClass) {
 			return sc.localCseTable;
 		}
 		PredicateCseTable built = buildTable(parser, sim.atn, lexerClass, lexerChannels);
@@ -221,6 +236,7 @@ final class PredicateCseSupport {
 			sim.scratch = sc;
 		}
 		sc.localCseTable = built;
+		sc.localCseEpoch = epoch;
 		sc.localCseLexerClass = lexerClass;
 		return built;
 	}
@@ -244,8 +260,10 @@ final class PredicateCseSupport {
 			return PredicateCseTable.DISABLED;
 		}
 		Lexer lex = extractLexer(recognizer, null);
-		return policy.resolve(recognizer, atn, lex != null ? lex.getClass() : null,
-			lex != null ? lex.getChannelNames() : null);
+		Class<?> lexerClass = lex != null ? lex.getClass() : null;
+		String[] lexerChannels = lex != null ? lex.getChannelNames() : null;
+		PredicateCseTable shared = policy.resolveSharedOrNull(recognizer, atn, atn.structuralEpoch(), lexerClass, lexerChannels);
+		return shared != null ? shared : buildTable(recognizer, atn, lexerClass, lexerChannels);
 	}
 
 	@Nullable
@@ -278,7 +296,7 @@ final class PredicateCseSupport {
 													@Nullable TokenStream input,
 													@NotNull PredicateCseTable cse)
 	{
-		if (!cse.hasPurePreds || cse.hasParserActions) {
+		if (!cse.hasPurePreds || cse.hasParserActions || cse.hasImpurePreds) {
 			return null;
 		}
 		Parser parser = sim.parser;
@@ -314,6 +332,9 @@ final class PredicateCseSupport {
 			cache = new CrossDecisionPredCache();
 			sc.crossPredCache = cache;
 		}
+		if (cache.isEvaluating()) {
+			return null;
+		}
 		TokenSource source = bts.getTokenSource();
 		CharStream charStream = source != null ? source.getInputStream() : null;
 		cache.prepare(cse, bts, source, charStream, tokenIndex);
@@ -326,10 +347,11 @@ final class PredicateCseSupport {
 	 * {@code invokedynamic} lambda metafactories.
 	 */
 	static final class PredicateCseTable implements ToIntFunction<SemanticContext.Predicate> {
-		static final PredicateCseTable DISABLED = new PredicateCseTable(false, true, null, null, null, null, null, 0);
+		static final PredicateCseTable DISABLED = new PredicateCseTable(false, true, true, null, null, null, null, null, 0);
 
 		final boolean hasPurePreds;
 		final boolean hasParserActions;
+		final boolean hasImpurePreds;
 		@Nullable private final int[] canonicalIds;
 		@Nullable private final int[] predRuleIndices;
 		@Nullable private final long[] overflowKeys;
@@ -341,6 +363,7 @@ final class PredicateCseSupport {
 
 		PredicateCseTable(boolean hasPurePreds,
 						  boolean hasParserActions,
+						  boolean hasImpurePreds,
 						  @Nullable int[] canonicalIds,
 						  @Nullable int[] predRuleIndices,
 						  @Nullable long[] overflowKeys,
@@ -350,6 +373,7 @@ final class PredicateCseSupport {
 		{
 			this.hasPurePreds = hasPurePreds;
 			this.hasParserActions = hasParserActions;
+			this.hasImpurePreds = hasImpurePreds;
 			this.canonicalIds = canonicalIds;
 			this.predRuleIndices = predRuleIndices;
 			this.overflowKeys = overflowKeys;
@@ -488,9 +512,9 @@ final class PredicateCseSupport {
 					 @Nullable CharStream charStream,
 					 int tokenIndex)
 		{
-			this.cseTable = cse;
-			if (this.cachedInput != input || this.cachedSource != source
+			if (this.cseTable != cse || this.cachedInput != input || this.cachedSource != source
 				|| this.cachedCharStream != charStream || this.cachedTokenIndex != tokenIndex) {
+				this.cseTable = cse;
 				this.cachedInput = input;
 				this.cachedSource = source;
 				this.cachedCharStream = charStream;
@@ -518,6 +542,20 @@ final class PredicateCseSupport {
 			if (next == 0) {
 				Arrays.fill(slotEpoch, 0);
 				epoch = 1;
+			}
+		}
+
+		boolean isEvaluating() {
+			return evaluating;
+		}
+
+		boolean evalUnderGuard(@NotNull Recognizer<?, ?> parser, @NotNull SemanticContext.Predicate pred) {
+			evaluating = true;
+			try {
+				return pred.eval(parser, null);
+			}
+			finally {
+				evaluating = false;
 			}
 		}
 
@@ -556,17 +594,13 @@ final class PredicateCseSupport {
 			if (slotEpoch[slot] == epoch && slotKey[slot] == canonicalId) {
 				return slotVal[slot] != 0;
 			}
-			evaluating = true;
-			boolean res;
-			try {
-				res = pred.eval(parser, null);
+			int savedEpoch = epoch;
+			boolean res = evalUnderGuard(parser, pred);
+			if (epoch == savedEpoch) {
+				slotEpoch[slot] = savedEpoch;
+				slotKey[slot] = canonicalId;
+				slotVal[slot] = (byte) (res ? 1 : 0);
 			}
-			finally {
-				evaluating = false;
-			}
-			slotEpoch[slot] = epoch;
-			slotKey[slot] = canonicalId;
-			slotVal[slot] = (byte) (res ? 1 : 0);
 			return res;
 		}
 
@@ -583,6 +617,7 @@ final class PredicateCseSupport {
 										@Nullable String[] lexerChannels)
 	{
 		boolean hasActions = false;
+		boolean hasImpurePreds = false;
 		int maxPredIndex = -1;
 		for (int i = 0, n = atn.states.size(); i < n; i++) {
 			ATNState st = atn.states.get(i);
@@ -597,7 +632,10 @@ final class PredicateCseSupport {
 				}
 				else if (stype == Transition.PREDICATE) {
 					PredicateTransition pt = (PredicateTransition) tr;
-					if (!pt.isCtxDependent && pt.predIndex > maxPredIndex) {
+					if (pt.isCtxDependent) {
+						hasImpurePreds = true;
+					}
+					else if (pt.predIndex > maxPredIndex) {
 						maxPredIndex = pt.predIndex;
 					}
 				}
@@ -607,7 +645,7 @@ final class PredicateCseSupport {
 		RuntimeSymbolResolver resolver = new RuntimeSymbolResolver(recognizer, lexerClass, lexerChannels);
 		if (maxPredIndex < 0) {
 			// No context-independent ATN PredicateTransitions (still permit ad-hoc synthetic test predicates).
-			return new PredicateCseTable(false, hasActions, null, null, null, null, resolver, 0);
+			return new PredicateCseTable(false, hasActions, hasImpurePreds, null, null, null, null, resolver, 0);
 		}
 
 		int denseLen = Math.min(maxPredIndex + 1, 4096);
@@ -661,6 +699,9 @@ final class PredicateCseSupport {
 						canonToId.put(canon, Integer.valueOf(cid));
 					}
 				}
+				else {
+					hasImpurePreds = true;
+				}
 
 				if (predIdx >= 0 && predIdx < denseLen) {
 					int prevRule = predRuleIndices[predIdx];
@@ -703,7 +744,7 @@ final class PredicateCseSupport {
 			}
 		}
 
-		PredicateCseTable table = new PredicateCseTable(nextId > 0, hasActions, canonicalIds, predRuleIndices,
+		PredicateCseTable table = new PredicateCseTable(nextId > 0, hasActions, hasImpurePreds, canonicalIds, predRuleIndices,
 			ovKeys, ovIds, resolver, nextId);
 		if (!canonToId.isEmpty()) {
 			table.adHocCanonToId = canonToId;
@@ -815,7 +856,7 @@ final class PredicateCseSupport {
 				Class<?> loaded = Class.forName(fqcn, false, parserClass.getClassLoader());
 				return Lexer.class.isAssignableFrom(loaded) ? loaded : null;
 			}
-			catch (ClassNotFoundException | LinkageError e) {
+			catch (ClassNotFoundException | SecurityException | LinkageError e) {
 				return null;
 			}
 		}
@@ -836,7 +877,7 @@ final class PredicateCseSupport {
 				catch (NoSuchFieldException ignored) {
 					// Walk up hierarchy; mock test subclasses without generated token fields return true below.
 				}
-				catch (IllegalAccessException e) {
+				catch (IllegalAccessException | SecurityException | LinkageError e) {
 					return false;
 				}
 			}
@@ -858,7 +899,7 @@ final class PredicateCseSupport {
 				}
 				return Integer.valueOf(f.getInt(null));
 			}
-			catch (NoSuchFieldException | IllegalAccessException e) {
+			catch (NoSuchFieldException | IllegalAccessException | SecurityException | LinkageError e) {
 				return null;
 			}
 		}
@@ -879,7 +920,7 @@ final class PredicateCseSupport {
 					}
 				}
 			}
-			catch (NoSuchFieldException | IllegalAccessException ignored) {
+			catch (NoSuchFieldException | IllegalAccessException | SecurityException | LinkageError ignored) {
 				// Fall through to false.
 			}
 			return false;

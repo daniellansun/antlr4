@@ -15,6 +15,7 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.dfa.PredDecisionTree;
 import org.junit.Test;
@@ -131,13 +132,22 @@ public class TestF12MixedPredTreeAndAbsorption {
 		ParserATNSimulator sim = new ParserATNSimulator(customPrecParser, dummyAtn);
 		assertEquals(2, sim.evalPredicatesFast(mixedPreds, mixedTree, ts, ParserRuleContext.emptyContext(), false, null));
 
-		// 3. Redundant PrecedencePredicate collapses all buckets to same root (allSame == true)
+		// 3. Redundant PrecedencePredicate still preserves precThresholds so overridden precpred bails via EVAL_BAIL!
 		PredDecisionTree redundantPrecTree = PredDecisionTree.compile(new DFAState.PredPrediction[] {
 			new DFAState.PredPrediction(SemanticContext.and(p0, prec2), 1),
 			new DFAState.PredPrediction(p0, 1),
 			new DFAState.PredPrediction(p1, 2)
 		});
 		assertNotNull(redundantPrecTree);
+		assertEquals("Redundant prec tree must still bail on overridden precpred",
+			PredDecisionTree.EVAL_BAIL, redundantPrecTree.eval(customPrecParser, null, false));
+		assertEquals("Redundant prec tree BiPredicate overload must still bail on overridden precpred",
+			PredDecisionTree.EVAL_BAIL, redundantPrecTree.eval(customPrecParser, false,
+				new java.util.function.BiPredicate<Recognizer<?, ?>, SemanticContext.Predicate>() {
+					@Override public boolean test(Recognizer<?, ?> r, SemanticContext.Predicate pred) { return true; }
+				}));
+		assertEquals("Redundant prec tree must still bail on non-Parser Recognizer",
+			PredDecisionTree.EVAL_BAIL, redundantPrecTree.eval(lex, null, false));
 		// Multiple (>4) prec thresholds + duplicate prec threshold exercises precBuf growth & dedup
 		PredDecisionTree multiPrecTree = PredDecisionTree.compile(new DFAState.PredPrediction[] {
 			new DFAState.PredPrediction(SemanticContext.and(SemanticContext.PrecedencePredicate.of(1), p0), 1),
@@ -320,5 +330,78 @@ public class TestF12MixedPredTreeAndAbsorption {
 		assertTrue(bigMerged instanceof SemanticContext.AND);
 		assertEquals("Redundant OR(p0, p200) must be absorbed from 67-operand AND",
 			67, ((SemanticContext.AND) bigMerged).opnds.length);
+	}
+
+	@Test
+	public void testReflectionSecurityExceptionAndLinkageErrorFailSafely() throws Exception {
+		final String targetName = F12ChildLoadedSecurityParser.class.getName();
+		final String resPath = targetName.replace('.', '/') + ".class";
+		final byte[] classBytes;
+		try (java.io.InputStream in = TestF12MixedPredTreeAndAbsorption.class.getClassLoader().getResourceAsStream(resPath)) {
+			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			byte[] buf = new byte[4096];
+			int read;
+			while ((read = in.read(buf)) >= 0) {
+				out.write(buf, 0, read);
+			}
+			classBytes = out.toByteArray();
+		}
+		ClassLoader childCl = new ClassLoader(TestF12MixedPredTreeAndAbsorption.class.getClassLoader()) {
+			@Override
+			protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+				if (name.endsWith("DeniedLexer")) {
+					throw new SecurityException("denied classload");
+				}
+				if (name.endsWith("BrokenLexer")) {
+					throw new LinkageError("broken classload");
+				}
+				if (name.equals(targetName)) {
+					Class<?> c = findLoadedClass(name);
+					if (c == null) {
+						c = defineClass(name, classBytes, 0, classBytes.length);
+					}
+					if (resolve) {
+						resolveClass(c);
+					}
+					return c;
+				}
+				return super.loadClass(name, resolve);
+			}
+		};
+		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
+		Class<?> childCls = childCl.loadClass(targetName);
+		Parser childParser = (Parser) childCls.getConstructor(TokenStream.class).newInstance(ts);
+
+		// 1. SecurityException & LinkageError from Class.forName in resolveLexerClass fail safely on all JDKs (8/17/25)
+		assertNull(PredicateCseSupport.canonicalizeForRecognizer(childParser, new SemanticContext.Predicate(0, 0, false)));
+		assertNull(PredicateCseSupport.canonicalizeForRecognizer(childParser, new SemanticContext.Predicate(0, 1, false)));
+
+		// 2. Under a restrictive SecurityManager (JDK 8), cross-ClassLoader getDeclaredField throws
+		//    SecurityException and must fail safely without propagating SecurityException!
+		SecurityManager prev = System.getSecurityManager();
+		SecurityManager denyReflection = new SecurityManager() {
+			@Override
+			public void checkPermission(java.security.Permission perm) {
+				if (perm != null && "accessDeclaredMembers".equals(perm.getName())) {
+					throw new SecurityException("denied declared members");
+				}
+			}
+		};
+		try {
+			System.setSecurityManager(denyReflection);
+		}
+		catch (UnsupportedOperationException jdk18Plus) {
+			return;
+		}
+		try {
+			PredicateCseSupport.PredicateCseTable tbl =
+				PredicateCseSupport.buildTable(childParser, childParser.getATN(), childCls, F12ChildLoadedSecurityParser.channelNames);
+			assertFalse("Unverifiable symbolic field under denied accessDeclaredMembers must fail safely", tbl.hasPurePreds);
+			assertEquals("LA(1)==1", PredicateCseSupport.canonicalizeForRecognizer(childParser, new SemanticContext.Predicate(0, 3, false)));
+			assertNull(PredicateCseSupport.canonicalizeForRecognizer(childParser, new SemanticContext.Predicate(0, 4, false)));
+		}
+		finally {
+			System.setSecurityManager(prev);
+		}
 	}
 }

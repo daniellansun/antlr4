@@ -40,6 +40,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -295,6 +296,20 @@ public class TestF12PredicateCseAndMixedTree {
 		}
 	}
 
+	/** Dedicated generated-style static subclass with its own ClassPredPolicy to test epoch CAS refresh before DYNAMIC. */
+	public static final class EpochRefreshStyleParser extends GeneratedStyleParser {
+		public EpochRefreshStyleParser(TokenStream input, ATN atn, int[] calls) {
+			super(input, atn, calls);
+		}
+		@Override public String getSerializedATN() { return ""; }
+		@Override public boolean sempred(RuleContext localctx, int ruleIndex, int predIndex) {
+			return super.sempred(localctx, ruleIndex, predIndex);
+		}
+		@Override public String getSempredText(int ruleIndex, int predIndex) {
+			return super.getSempredText(ruleIndex, predIndex);
+		}
+	}
+
 	/** Subclass overriding sempred on the SAME shared ATN -> must bypass CSE & pure-CSE PredDecisionTree! */
 	public static final class OverridingSempredSubParser extends GeneratedStyleParser {
 		public OverridingSempredSubParser(TokenStream input, ATN atn, int[] calls) {
@@ -492,7 +507,20 @@ public class TestF12PredicateCseAndMixedTree {
 			ParserPredicateSupport.evalPredTreeFast(new ParserATNSimulator(sharedAtn), d0Target.getPredTree(), subStream, null, false));
 		GeneratedStyleParser nullAtnParser = new GeneratedStyleParser(subStream, null, new int[5]);
 		assertSame(PredicateCseSupport.PredicateCseTable.DISABLED, PredicateCseSupport.resolveForRecognizer(nullAtnParser));
-		// Eligible resolveForRecognizer with attached Lexer hits ClassPredPolicy CachedEntry, then different Lexer hits DYNAMIC!
+		// Eligible resolveForRecognizer with attached Lexer hits ClassPredPolicy CachedEntry, refreshes on
+		// atn.invalidateClosureTables() via CAS without poisoning to DYNAMIC, and falls back to O(1)
+		// per-simulator localCseTable caching after a different Lexer triggers DYNAMIC!
+		EpochRefreshStyleParser epochParser = new EpochRefreshStyleParser(lexStream, sharedAtn, new int[5]);
+		PredicateCseSupport.PredicateCseTable ep1 = PredicateCseSupport.resolveForRecognizer(epochParser);
+		PredicateCseSupport.PredicateCseTable ep2 = PredicateCseSupport.resolveForRecognizer(epochParser);
+		assertTrue(ep1.hasPurePreds);
+		assertSame("ClassPredPolicy CachedEntry must hit on identical ATN/epoch/lexer", ep1, ep2);
+		sharedAtn.invalidateClosureTables();
+		PredicateCseSupport.PredicateCseTable ep3 = PredicateCseSupport.resolveForRecognizer(epochParser);
+		PredicateCseSupport.PredicateCseTable ep4 = PredicateCseSupport.resolveForRecognizer(epochParser);
+		assertNotSame("invalidateClosureTables() must refresh CachedEntry", ep1, ep3);
+		assertSame("CAS-refreshed CachedEntry must remain cached without poisoning to DYNAMIC", ep3, ep4);
+
 		PredicateCseSupport.PredicateCseTable tLex1 = PredicateCseSupport.resolveForRecognizer(lexBackedParser);
 		PredicateCseSupport.PredicateCseTable tLex1Again = PredicateCseSupport.resolveForRecognizer(lexBackedParser);
 		assertTrue(tLex1.hasPurePreds);
@@ -500,6 +528,20 @@ public class TestF12PredicateCseAndMixedTree {
 		CommonTokenStream topLexStream = new CommonTokenStream(new F12TopLevelTestLexer(CharStreams.fromString("a")));
 		GeneratedStyleParser topLexParser = new GeneratedStyleParser(topLexStream, sharedAtn, new int[5]);
 		assertTrue(PredicateCseSupport.resolveForRecognizer(topLexParser).hasPurePreds);
+		// GeneratedStyleParser ClassPredPolicy is now DYNAMIC; verify resolveForSimulator caches in sim.scratch (0 rebuilds)!
+		ParserATNSimulator dynSim = new ParserATNSimulator(topLexParser, sharedAtn);
+		PredicateCseSupport.PredicateCseTable dyn1 = PredicateCseSupport.resolveForSimulator(dynSim, topLexStream);
+		PredicateCseSupport.PredicateCseTable dyn2 = PredicateCseSupport.resolveForSimulator(dynSim, topLexStream);
+		assertSame("DYNAMIC ClassPredPolicy must reuse sim.scratch.localCseTable", dyn1, dyn2);
+		sharedAtn.invalidateClosureTables();
+		PredicateCseSupport.PredicateCseTable dyn3 = PredicateCseSupport.resolveForSimulator(dynSim, topLexStream);
+		PredicateCseSupport.PredicateCseTable dyn4 = PredicateCseSupport.resolveForSimulator(dynSim, topLexStream);
+		assertNotSame("invalidateClosureTables() must refresh sim.scratch.localCseTable", dyn2, dyn3);
+		assertSame(dyn3, dyn4);
+		PredicateCseSupport.PredicateCseTable dyn5 = PredicateCseSupport.resolveForSimulator(dynSim, lexStream);
+		PredicateCseSupport.PredicateCseTable dyn6 = PredicateCseSupport.resolveForSimulator(dynSim, lexStream);
+		assertNotSame("Changing Lexer class must refresh sim.scratch.localCseTable", dyn4, dyn5);
+		assertSame(dyn5, dyn6);
 		assertNull(PredicateCseSupport.canonicalizeForRecognizer(baseParser, new SemanticContext.Predicate(0, 0, true)));
 		assertNull(PredicateCseSupport.canonicalizeForRecognizer(baseParser, new SemanticContext.Predicate(0, 99, false)));
 
@@ -721,8 +763,10 @@ public class TestF12PredicateCseAndMixedTree {
 		stream3.LA(1);
 		PredicateCseSupport.CrossDecisionPredCache freshCross = PredicateCseSupport.prepareCrossCache(freshSim, stream3, validCse);
 		assertNotNull(freshCross);
-		// Re-entrant CrossDecisionPredCache.evalUnmemoized & lookup while evaluating == true
+		// Re-entrant CrossDecisionPredCache.evalUnmemoized, evalPureMemo & prepareCrossCache while evaluating == true
 		final PredicateCseSupport.CrossDecisionPredCache[] crossRef = new PredicateCseSupport.CrossDecisionPredCache[1];
+		final ParserATNSimulator[] reentSimRef = new ParserATNSimulator[1];
+		final PredicateCseSupport.PredicateCseTable[] reentCseRef = new PredicateCseSupport.PredicateCseTable[1];
 		final int[] reentCalls = new int[1];
 		Parser reentParser = new Parser(stream3) {
 			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
@@ -730,20 +774,39 @@ public class TestF12PredicateCseAndMixedTree {
 			@Override public String getGrammarFileName() { return "ReentCross.g4"; }
 			@Override public ATN getATN() { return atn; }
 			@Override public boolean sempred(RuleContext l, int r, int p) {
-				if (++reentCalls[0] == 1) {
+				int callNo = ++reentCalls[0];
+				if (callNo == 1) {
+					assertTrue(crossRef[0].isEvaluating());
+					assertNull("Re-entrant prepareCrossCache must bail while evaluating",
+						PredicateCseSupport.prepareCrossCache(reentSimRef[0], stream3, reentCseRef[0]));
 					assertEquals(-1, crossRef[0].lookup(1));
 					crossRef[0].store(1, false); // ignored while evaluating == true
 					assertTrue(crossRef[0].test(this, new SemanticContext.Predicate(0, 0, false)));
+				}
+				else if (callNo == 3) {
+					assertTrue("evalPureMemo must guard pred.eval via cross.evalUnderGuard", crossRef[0].isEvaluating());
+					ParserATNSimulator.PurePredicateMemo nestedMemo = new ParserATNSimulator.PurePredicateMemo();
+					nestedMemo.bindCse(reentCseRef[0], crossRef[0]);
+					assertTrue(ParserPredicateSupport.evalPureMemo(nestedMemo, this, new SemanticContext.Predicate(0, 0, false)));
 				}
 				return true;
 			}
 			@Override public String getSempredText(int r, int p) { return "{_input.LA(1) == 1}?"; }
 		};
 		ParserATNSimulator reentSim = new ParserATNSimulator(reentParser, atn);
+		reentSimRef[0] = reentSim;
 		PredicateCseSupport.PredicateCseTable reentCse = PredicateCseSupport.resolveForSimulator(reentSim, stream3);
+		reentCseRef[0] = reentCse;
 		crossRef[0] = PredicateCseSupport.prepareCrossCache(reentSim, stream3, reentCse);
 		assertTrue(crossRef[0].test(reentParser, new SemanticContext.Predicate(0, 0, false)));
 		assertEquals(2, reentCalls[0]);
+		// Exercise evalPureMemo top-level evalUnderGuard + re-entrant cross.isEvaluating() bypass
+		crossRef[0].invalidate();
+		ParserATNSimulator.PurePredicateMemo topMemo = new ParserATNSimulator.PurePredicateMemo();
+		topMemo.bindCse(reentCse, crossRef[0]);
+		assertTrue(ParserPredicateSupport.evalPureMemo(topMemo, reentParser, new SemanticContext.Predicate(0, 0, false)));
+		assertEquals(4, reentCalls[0]);
+		assertFalse(crossRef[0].isEvaluating());
 		// Epoch wraparound (-1 -> 0 -> reset to 1)
 		try {
 			java.lang.reflect.Field epochField = PredicateCseSupport.CrossDecisionPredCache.class.getDeclaredField("epoch");
@@ -786,7 +849,10 @@ public class TestF12PredicateCseAndMixedTree {
 			}
 		}
 
-		// 12. Non-allow-listed predicate invalidates cross-decision cache!
+		// 12. ATN with ANY non-allow-listed or ctx-dependent PredicateTransition disables cross-decision cache
+		//     (protects against validating predicates mutating token/parser state outside adaptivePredict),
+		//     while keeping intra-decision PurePredicateMemo/PredDecisionTree CSE active; direct
+		//     CrossDecisionPredCache also invalidates on non-allow-listed, ctx-dependent, or cseTable swap!
 		ATN mutAtn = buildTwoDecisionDuplicatePredAtn(false, true);
 		final int[] mutCalls = new int[5];
 		final CommonToken mutableTok = new CommonToken(1, "a");
@@ -814,17 +880,48 @@ public class TestF12PredicateCseAndMixedTree {
 		mutParser.setInterpreter(mutSim);
 		PredicateCseSupport.PredicateCseTable mutCse = PredicateCseSupport.resolveForSimulator(mutSim, mutStream);
 		mutStream.LA(1);
-		PredicateCseSupport.CrossDecisionPredCache cross = PredicateCseSupport.prepareCrossCache(mutSim, mutStream, mutCse);
-		assertNotNull(cross);
-		assertTrue(cross.test(mutParser, new SemanticContext.Predicate(0, 0, false)));
-		assertTrue(cross.test(mutParser, new SemanticContext.Predicate(1, 1, false))); // cached hit!
+		assertTrue("Intra-decision pure CSE must stay active even when ATN has an impure predicate", mutCse.hasPurePreds);
+		assertTrue("ATN containing a non-allow-listed predicate must mark hasImpurePreds=true", mutCse.hasImpurePreds);
+		assertNull("ATN with non-allow-listed/validating predicate must disable cross-decision cache",
+			PredicateCseSupport.prepareCrossCache(mutSim, mutStream, mutCse));
+
+		// Also verify an isCtxDependent=true PredicateTransition disables cross-decision cache
+		ATN ctxPredAtn = buildTwoDecisionDuplicatePredAtn(false, false);
+		BasicState ctxSt = new BasicState(); ctxSt.ruleIndex = 1;
+		ctxPredAtn.addState(ctxSt);
+		ctxSt.addTransition(new PredicateTransition(ctxPredAtn.ruleToStopState[1], 1, 9, true));
+		Parser ctxParser = new Parser(mutStream) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
+			@Override public String getGrammarFileName() { return "CtxPred.g4"; }
+			@Override public ATN getATN() { return ctxPredAtn; }
+			@Override public boolean sempred(RuleContext l, int r, int p) { return true; }
+			@Override public String getSempredText(int r, int p) { return "{_input.LA(1) == 1}?"; }
+		};
+		ParserATNSimulator ctxSim = new ParserATNSimulator(ctxParser, ctxPredAtn);
+		PredicateCseSupport.PredicateCseTable ctxCse = PredicateCseSupport.resolveForSimulator(ctxSim, mutStream);
+		assertTrue(ctxCse.hasPurePreds);
+		assertTrue("ATN containing a ctx-dependent predicate must mark hasImpurePreds=true", ctxCse.hasImpurePreds);
+		assertNull("ATN with ctx-dependent predicate must disable cross-decision cache",
+			PredicateCseSupport.prepareCrossCache(ctxSim, mutStream, ctxCse));
+
+		// Direct CrossDecisionPredCache invalidation on cseTable swap, non-allow-listed pred, and ctx-dependent pred
+		PredicateCseSupport.CrossDecisionPredCache directCross = new PredicateCseSupport.CrossDecisionPredCache();
+		directCross.prepare(mutCse, mutStream, mutStream.getTokenSource(), null, mutStream.index());
+		assertTrue(directCross.test(mutParser, new SemanticContext.Predicate(0, 0, false)));
+		assertTrue(directCross.test(mutParser, new SemanticContext.Predicate(1, 1, false))); // cached hit!
 		assertEquals(1, mutCalls[0] + mutCalls[1]);
-		// Running non-allow-listed pred (p=4) mutates token text AND invalidates cross cache!
-		assertTrue(cross.test(mutParser, new SemanticContext.Predicate(1, 4, false)));
-		assertFalse("After non-allow-listed pred mutated token, pure pred must re-evaluate to false",
-			cross.test(mutParser, new SemanticContext.Predicate(0, 0, false)));
+		// Swapping PredicateCseTable instance invalidates cached canonical IDs
+		PredicateCseSupport.PredicateCseTable mutCse2 = PredicateCseSupport.buildTable(mutParser, mutAtn, null, null);
+		directCross.prepare(mutCse2, mutStream, mutStream.getTokenSource(), null, mutStream.index());
+		assertTrue(directCross.test(mutParser, new SemanticContext.Predicate(0, 0, false)));
 		assertEquals(2, mutCalls[0] + mutCalls[1]);
+		// Running non-allow-listed pred (p=4) mutates token text AND invalidates cross cache!
+		assertTrue(directCross.test(mutParser, new SemanticContext.Predicate(1, 4, false)));
+		assertFalse("After non-allow-listed pred mutated token, pure pred must re-evaluate to false",
+			directCross.test(mutParser, new SemanticContext.Predicate(0, 0, false)));
+		assertEquals(3, mutCalls[0] + mutCalls[1]);
 		// Running ctx-dependent pred also invalidates cross cache (and sees mutated token -> false)!
-		assertFalse(cross.test(mutParser, new SemanticContext.Predicate(0, 0, true)));
+		assertFalse(directCross.test(mutParser, new SemanticContext.Predicate(0, 0, true)));
 	}
 }

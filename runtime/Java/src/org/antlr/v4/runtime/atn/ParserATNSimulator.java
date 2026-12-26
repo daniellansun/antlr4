@@ -419,6 +419,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		@Nullable PredicateCseSupport.CrossDecisionPredCache crossPredCache;
 		@Nullable PredicateCseSupport.PredicateCseTable localCseTable;
 		@Nullable Class<?> localCseLexerClass;
+		int localCseEpoch;
 	}
 
 	/** Testing only! */

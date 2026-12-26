@@ -183,17 +183,6 @@ public final class PredDecisionTree {
 			}
 			roots[bucket] = root;
 		}
-		boolean allSame = true;
-		PredDecisionTree firstRoot = roots[0];
-		for (int i = 1; i <= m; i++) {
-			if (roots[i] != firstRoot) {
-				allSame = false;
-				break;
-			}
-		}
-		if (allSame) {
-			return firstRoot;
-		}
 		return new PredDecisionTree(thresholds, roots, pureCse);
 	}
 

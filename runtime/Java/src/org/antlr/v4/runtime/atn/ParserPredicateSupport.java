@@ -173,6 +173,9 @@ final class ParserPredicateSupport {
 			cse = PredicateCseSupport.resolveForRecognizer(parser);
 		}
 		PredicateCseSupport.CrossDecisionPredCache cross = memo.parent == null ? memo.crossCache : null;
+		if (cross != null && cross.isEvaluating()) {
+			cross = null;
+		}
 		int canonicalId = cse.canonicalId(parser, pred);
 		if (canonicalId <= 0) {
 			if (cross != null) {
@@ -200,7 +203,7 @@ final class ParserPredicateSupport {
 				return cached;
 			}
 		}
-		boolean res = pred.eval(parser, null);
+		boolean res = cross != null ? cross.evalUnderGuard(parser, pred) : pred.eval(parser, null);
 		if (n < ParserATNSimulator.PurePredicateMemo.CAPACITY) {
 			keys[n] = canonicalId;
 			vals[n] = (byte) (res ? 1 : 0);
