@@ -159,17 +159,17 @@ final class StaticLL1Analyzer {
 				followOver, followUnder, ll1Template, stride, true);
 		}
 
-		// 1-hop caller-context FOLLOW specialization (F07-1Hop) for remaining unresolved nullable-FOLLOW conflicts.
-		final ContextFollowAnalyzer.ContextFollowTable ctxFollowTable = ll1Template != null
-			? ContextFollowAnalyzer.analyze(this, atn, nRules, nDecs,
-				firstOver, nullOver, firstUnder, nullUnder, followOver, ll1Template, stride)
-			: null;
-
-		// Static precedence-LL(1) seed templates for left-recursive expression loops and inner precedence blocks.
+		// Static precedence-LL(1) seed templates MUST run before F07-1Hop so 0xFE (SLL+LL+tryFastSll) takes priority over 0xFD (LL-only).
 		final ATN.PrecedenceTable[] precTemplates = (nDecs > 0 && stride <= ATN.MAX_PRECEDENCE_LL1_STRIDE && hasAnyPrecedenceTransition(states))
 			? new PrecedenceLL1Analyzer(this, firstOver, nullOver, firstUnder, nullUnder,
 					followOver, followUnder, reachesPred, reachesAction)
 				.computeStaticPrecedenceTables(atn, ruleStops, nRules, nDecs, stride, ll1Template)
+			: null;
+
+		// 1-hop caller-context FOLLOW specialization (F07-1Hop) for remaining unresolved (0) nullable-FOLLOW slots.
+		final ContextFollowAnalyzer.ContextFollowTable ctxFollowTable = ll1Template != null
+			? ContextFollowAnalyzer.analyze(this, atn, nRules, nDecs,
+				firstOver, nullOver, firstUnder, nullUnder, followOver, ll1Template, stride)
 			: null;
 
 		// Terminal consumer of visited[]/stamp: must stay after all walkFresh passes.

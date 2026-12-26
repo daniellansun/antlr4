@@ -35,10 +35,10 @@ final class FlatParserDfaBuilder {
 	static final int MISS_REBUILD_THRESHOLD = 8;
 	static final int MAX_REBUILDS = 4;
 
-	private static final byte STATE_WARMING = 0;
-	private static final byte STATE_BUILDING = 1;
-	private static final byte STATE_DEFERRED = 2;
-	private static final byte STATE_DISABLED = 3;
+	private static final int STATE_WARMING = 0;
+	private static final int STATE_BUILDING = 1;
+	private static final int STATE_DEFERRED = 2;
+	private static final int STATE_DISABLED = 3;
 
 	private FlatParserDfaBuilder() {
 	}
@@ -58,18 +58,15 @@ final class FlatParserDfaBuilder {
 		if (d >= st.tables.length()) {
 			return;
 		}
-		byte flag = st.buildStates[d];
+		int flag = st.buildStates.get(d);
 		if (flag == STATE_DISABLED || flag == STATE_BUILDING) {
 			return;
 		}
-		int curTick = st.edgeTicks[d];
+		int curTick = st.edgeTicks.get(d);
 		if (flag == STATE_DEFERRED) {
-			if (curTick == st.observedEdgeTicks[d]) {
-				return;
+			if (curTick != st.observedEdgeTicks[d]) {
+				wakeDeferred(st, d);
 			}
-			st.buildStates[d] = STATE_WARMING;
-			st.observedEdgeTicks[d] = curTick;
-			st.warmHits[d] = 1;
 			return;
 		}
 		if (curTick != st.observedEdgeTicks[d]) {
@@ -81,6 +78,17 @@ final class FlatParserDfaBuilder {
 		st.warmHits[d] = hits;
 		if (hits >= QUIESCENCE_HITS) {
 			tryBuildAndPublish(reg, st, dfa, d, curTick);
+		}
+	}
+
+	private static void wakeDeferred(@NotNull FlatParserDfaTable.FlatParserState st, int d) {
+		synchronized (st) {
+			int curTick = st.edgeTicks.get(d);
+			if (st.buildStates.get(d) == STATE_DEFERRED && curTick != st.observedEdgeTicks[d]) {
+				st.buildStates.set(d, STATE_WARMING);
+				st.observedEdgeTicks[d] = curTick;
+				st.warmHits[d] = 1;
+			}
 		}
 	}
 
@@ -105,14 +113,27 @@ final class FlatParserDfaBuilder {
 		}
 		int misses = st.missCounts[d] + 1;
 		st.missCounts[d] = misses;
-		if (misses >= MISS_REBUILD_THRESHOLD && st.tables.compareAndSet(d, expected, null)) {
+		if (misses >= MISS_REBUILD_THRESHOLD) {
+			invalidateOnMiss(st, d, expected);
+		}
+	}
+
+	private static void invalidateOnMiss(@NotNull FlatParserDfaTable.FlatParserState st,
+										 int d,
+										 @NotNull FlatParserDfaTable expected)
+	{
+		synchronized (st) {
+			if (st.tables.get(d) != expected) {
+				return;
+			}
+			st.tables.set(d, null);
 			st.missCounts[d] = 0;
 			st.warmHits[d] = 0;
-			st.observedEdgeTicks[d] = st.edgeTicks[d];
+			st.observedEdgeTicks[d] = st.edgeTicks.get(d);
 			int rc = (st.rebuildCounts[d] & 0xFF) + 1;
 			st.rebuildCounts[d] = (byte) rc;
 			if (rc >= MAX_REBUILDS) {
-				st.buildStates[d] = STATE_DISABLED;
+				st.buildStates.set(d, STATE_DISABLED);
 			}
 		}
 	}
@@ -123,14 +144,17 @@ final class FlatParserDfaBuilder {
 										   int d,
 										   int expectedTick)
 	{
+		final int myGen;
+		final int epoch;
 		synchronized (st) {
-			if (st.tables.get(d) != null || st.buildStates[d] != STATE_WARMING
-				|| st.edgeTicks[d] != expectedTick || !reg.isCurrent()) {
+			if (st.tables.get(d) != null || st.buildStates.get(d) != STATE_WARMING
+				|| st.edgeTicks.get(d) != expectedTick || !reg.isCurrent()) {
 				return;
 			}
-			st.buildStates[d] = STATE_BUILDING;
+			myGen = st.clearGens[d];
+			epoch = dfa.getClearEpoch();
+			st.buildStates.set(d, STATE_BUILDING);
 		}
-		int epoch = dfa.getClearEpoch();
 		DFAState s0 = dfa.s0.get();
 		FlatParserDfaTable built = null;
 		try {
@@ -139,21 +163,27 @@ final class FlatParserDfaBuilder {
 			}
 		}
 		finally {
-			st.warmHits[d] = 0;
-			if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == s0
-				&& reg.isCurrent() && st.edgeTicks[d] == expectedTick) {
-				st.missCounts[d] = 0;
-				st.tables.set(d, built);
-				st.buildStates[d] = STATE_WARMING;
-				if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) {
-					st.tables.compareAndSet(d, built, null);
+			synchronized (st) {
+				if (st.clearGens[d] != myGen || st.buildStates.get(d) != STATE_BUILDING) {
+					return;
 				}
-			}
-			else if (built == null && dfa.getClearEpoch() == epoch && st.edgeTicks[d] == expectedTick) {
-				st.buildStates[d] = STATE_DEFERRED;
-			}
-			else {
-				st.buildStates[d] = STATE_WARMING;
+				st.warmHits[d] = 0;
+				if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == s0
+					&& reg.isCurrent() && st.edgeTicks.get(d) == expectedTick) {
+					st.missCounts[d] = 0;
+					st.tables.set(d, built);
+					st.buildStates.set(d, STATE_WARMING);
+					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) {
+						st.tables.compareAndSet(d, built, null);
+					}
+				}
+				else if (built == null && dfa.getClearEpoch() == epoch && st.edgeTicks.get(d) == expectedTick) {
+					st.observedEdgeTicks[d] = expectedTick;
+					st.buildStates.set(d, STATE_DEFERRED);
+				}
+				else {
+					st.buildStates.set(d, STATE_WARMING);
+				}
 			}
 		}
 	}

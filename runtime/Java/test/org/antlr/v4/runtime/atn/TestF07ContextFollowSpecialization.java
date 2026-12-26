@@ -393,4 +393,87 @@ public class TestF07ContextFollowSpecialization {
 		assertNull("Grammar with zero nullable-FOLLOW conflicts must have null contextFollowTable",
 			noNullAtn.getStaticSummary().contextFollowTable);
 	}
+
+	@Test
+	public void testPrecedenceSentinelCoexistencePriorityAndStaleEpochGuard() {
+		// 1. Verify an ATN with BOTH an inner precedence block (0xFE) AND a nullable-FOLLOW decision (0xFD)
+		//    coexists cleanly in ATNStaticSummary (PrecedenceLL1Analyzer runs before ContextFollowAnalyzer):
+		//    - Rule 0 (dec 0): alt 1 = PrecedencePredicate(2) -> TOK_A | alt 2 = TOK_B (non-nullable -> 0xFE on TOK_A)
+		//    - Rule 1 (dec 1): alt 1 = TOK_C | alt 2 = eps -> stop[1], called by rule 2 (sub C) & rule 3 (sub D) -> 0xFD on TOK_C!
+		ATN atn = new ATN(ATNType.PARSER, 5);
+		RuleStartState[] starts = new RuleStartState[4];
+		RuleStopState[] stops = new RuleStopState[4];
+		for (int r = 0; r < 4; r++) {
+			starts[r] = new RuleStartState(); starts[r].ruleIndex = r;
+			stops[r] = new RuleStopState(); stops[r].ruleIndex = r;
+			starts[r].stopState = stops[r];
+			atn.addState(starts[r]); atn.addState(stops[r]);
+		}
+		atn.ruleToStartState = starts;
+		atn.ruleToStopState = stops;
+
+		// dec 0 (rule 0): inner precedence block
+		BasicBlockStartState d0 = new BasicBlockStartState(); d0.ruleIndex = 0;
+		BlockEndState d0End = new BlockEndState(); d0End.ruleIndex = 0; d0.endState = d0End;
+		BasicState d0AfterPrec = new BasicState(); d0AfterPrec.ruleIndex = 0;
+		atn.addState(d0); atn.addState(d0End); atn.addState(d0AfterPrec);
+		atn.defineDecisionState(d0);
+		starts[0].addTransition(new EpsilonTransition(d0));
+		d0.addTransition(new PrecedencePredicateTransition(d0AfterPrec, 2));
+		d0AfterPrec.addTransition(new AtomTransition(d0End, TOK_A));
+		d0.addTransition(new AtomTransition(d0End, TOK_B));
+		d0End.addTransition(new EpsilonTransition(stops[0]));
+
+		// dec 1 (rule 1): nullable-FOLLOW decision resolved by F07-1Hop
+		BasicBlockStartState d1 = new BasicBlockStartState(); d1.ruleIndex = 1;
+		BlockEndState d1End = new BlockEndState(); d1End.ruleIndex = 1; d1.endState = d1End;
+		atn.addState(d1); atn.addState(d1End);
+		atn.defineDecisionState(d1);
+		starts[1].addTransition(new EpsilonTransition(d1));
+		d1.addTransition(new AtomTransition(d1End, TOK_C));
+		d1.addTransition(new EpsilonTransition(d1End));
+		d1End.addTransition(new EpsilonTransition(stops[1]));
+
+		BasicState inv1 = new BasicState(); inv1.ruleIndex = 2;
+		BasicState fol1 = new BasicState(); fol1.ruleIndex = 2;
+		BasicState inv2 = new BasicState(); inv2.ruleIndex = 3;
+		BasicState fol2 = new BasicState(); fol2.ruleIndex = 3;
+		atn.addState(inv1); atn.addState(fol1); atn.addState(inv2); atn.addState(fol2);
+		starts[2].addTransition(new EpsilonTransition(inv1));
+		inv1.addTransition(new RuleTransition(starts[1], 1, 0, fol1));
+		fol1.addTransition(new AtomTransition(stops[2], TOK_C));
+		stops[1].addTransition(new EpsilonTransition(fol1));
+		starts[3].addTransition(new EpsilonTransition(inv2));
+		inv2.addTransition(new RuleTransition(starts[1], 1, 0, fol2));
+		fol2.addTransition(new AtomTransition(stops[3], TOK_D));
+		stops[1].addTransition(new EpsilonTransition(fol2));
+
+		atn.freezeStatesSnapshot();
+		atn.clearDFA();
+		ATNStaticSummary summary = atn.getStaticSummary();
+		assertNotNull(summary);
+		assertEquals("Inner precedence block must stamp 0xFE",
+			ATN.LL1_CHECK_PRECEDENCE, summary.ll1SeedTemplate[0 * summary.ll1Stride + TOK_A] & 0xFF);
+		assertEquals(1, summary.getStaticPrecedenceLl1Alt(0, 2, TOK_A));
+		assertEquals("Nullable-FOLLOW decision must stamp 0xFD",
+			ATN.LL1_CHECK_CTX_FOLLOW, summary.ll1SeedTemplate[1 * summary.ll1Stride + TOK_C] & 0xFF);
+		assertNotNull(summary.contextFollowTable);
+		assertEquals(1, summary.contextFollowTable.byDecision[1].get(inv2.stateNumber, TOK_C));
+
+		// 2. Verify ContextFollowAnalyzer.probe rejects a stale staticSummary after structural mutation!
+		FollowFixture fx = buildFollowFixture();
+		ATN mutAtn = fx.atn;
+		mutAtn.getStaticSummary();
+		CommonTokenStream sAB = streamOf(TOK_A, TOK_B);
+		Parser p = makeParser(mutAtn, sAB);
+		ParserATNSimulator sim = new ParserATNSimulator(p, mutAtn);
+		sim.setPredictionMode(PredictionMode.LL);
+		ParserRuleContext ctxDis = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invDisambig);
+		assertEquals(1, ContextFollowAnalyzer.probe(sim, 0, ctxDis, TOK_A));
+		// Mutate ATN structure -> bumps structuralEpoch without recomputing staticSummary
+		BasicState extra = new BasicState(); extra.ruleIndex = 0;
+		mutAtn.addState(extra);
+		assertEquals("probe must reject stale staticSummary when structuralEpoch advances",
+			0, ContextFollowAnalyzer.probe(sim, 0, ctxDis, TOK_A));
+	}
 }

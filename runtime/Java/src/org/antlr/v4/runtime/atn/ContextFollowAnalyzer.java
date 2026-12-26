@@ -148,7 +148,9 @@ final class ContextFollowAnalyzer {
 			return ATN.INVALID_ALT_NUMBER;
 		}
 		ATNStaticSummary summary = sim.atn.staticSummary;
-		ContextFollowTable table = summary != null ? summary.contextFollowTable : null;
+		ContextFollowTable table = (summary != null && summary.structuralEpoch == sim.atn.structuralEpoch())
+			? summary.contextFollowTable
+			: null;
 		return table != null ? table.lookup(sim, decision, outerContext, la) : ATN.INVALID_ALT_NUMBER;
 	}
 

@@ -12,6 +12,7 @@ import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -117,22 +118,24 @@ final class FlatParserDfaTable {
 	 */
 	static final class FlatParserState {
 		final AtomicReferenceArray<FlatParserDfaTable> tables;
-		final int[] edgeTicks;
+		final AtomicIntegerArray edgeTicks;
+		final AtomicIntegerArray buildStates;
 		final int[] warmHits;
 		final int[] observedEdgeTicks;
 		final int[] missCounts;
+		final int[] clearGens;
 		final byte[] rebuildCounts;
-		final byte[] buildStates;
 
 		FlatParserState(int decisionCount) {
 			int n = Math.max(0, decisionCount);
 			this.tables = new AtomicReferenceArray<FlatParserDfaTable>(n);
-			this.edgeTicks = new int[n];
+			this.edgeTicks = new AtomicIntegerArray(n);
+			this.buildStates = new AtomicIntegerArray(n);
 			this.warmHits = new int[n];
 			this.observedEdgeTicks = new int[n];
 			this.missCounts = new int[n];
+			this.clearGens = new int[n];
 			this.rebuildCounts = new byte[n];
-			this.buildStates = new byte[n];
 		}
 
 		@Nullable
@@ -141,26 +144,32 @@ final class FlatParserDfaTable {
 		}
 
 		void onEdgeAdded(int decision) {
-			if (decision >= 0 && decision < edgeTicks.length) {
-				edgeTicks[decision]++;
+			if (decision >= 0 && decision < edgeTicks.length()) {
+				edgeTicks.incrementAndGet(decision);
 			}
 		}
 
-		void clearDecision(int decision) {
+		synchronized void clearDecision(int decision) {
 			if (decision >= 0 && decision < tables.length()) {
-				tables.set(decision, null);
-				edgeTicks[decision]++;
-				warmHits[decision] = 0;
-				missCounts[decision] = 0;
-				rebuildCounts[decision] = 0;
-				buildStates[decision] = 0;
+				clearDecisionLocked(decision);
 			}
 		}
 
-		void clearAll() {
+		synchronized void clearAll() {
 			for (int d = 0, n = tables.length(); d < n; d++) {
-				clearDecision(d);
+				clearDecisionLocked(d);
 			}
+		}
+
+		private void clearDecisionLocked(int decision) {
+			tables.set(decision, null);
+			int tick = edgeTicks.incrementAndGet(decision);
+			clearGens[decision]++;
+			warmHits[decision] = 0;
+			observedEdgeTicks[decision] = tick;
+			missCounts[decision] = 0;
+			rebuildCounts[decision] = 0;
+			buildStates.set(decision, 0);
 		}
 	}
 

@@ -558,4 +558,115 @@ public class TestF20FlatParserDfaTable {
 		raceAtn.invalidateClosureTables();
 		assertNull(raceAtn.optRegistry);
 	}
+
+	@Test
+	public void testConcurrentClearBuildMissAndEdgeTickStress() throws Exception {
+		// Explicitly stress-test JMM races A/B/C: concurrent DFA.clear(), onWarmMultiHit/tryBuildAndPublish,
+		// onFlatMiss (pushing toward MAX_REBUILDS), onParserEdgeAdded, and lock-free tryWalkMulti.
+		final ATN atn = buildMultiTokenAtn();
+		final DFA dfa = atn.decisionToDFA[0];
+		CommonTokenStream warmABC = tokensOf(TOK_A, TOK_B, TOK_C);
+		CommonTokenStream warmABD = tokensOf(TOK_A, TOK_B, TOK_D);
+		Parser initParser = dummyParser(atn, warmABC);
+		ParserATNSimulator initSim = new ParserATNSimulator(initParser, atn);
+		initSim.setPredictionMode(PredictionMode.LL);
+		assertEquals(1, initSim.adaptivePredict(warmABC, 0, ParserRuleContext.emptyContext()));
+		assertEquals(2, initSim.adaptivePredict(warmABD, 0, ParserRuleContext.emptyContext()));
+
+		final AtomicBoolean stop = new AtomicBoolean(false);
+		ExecutorService pool = Executors.newFixedThreadPool(6);
+		try {
+			List<Future<?>> tasks = new ArrayList<Future<?>>();
+			// 2 builder/reader workers exercising onWarmMultiHit + tryWalkMulti
+			for (int t = 0; t < 2; t++) {
+				tasks.add(pool.submit(new Callable<Integer>() {
+					@Override
+					public Integer call() {
+						CommonTokenStream st1 = tokensOf(TOK_A, TOK_B, TOK_C);
+						CommonTokenStream st2 = tokensOf(TOK_A, TOK_B, TOK_D);
+						Parser p = dummyParser(atn, st1);
+						ParserATNSimulator s = new ParserATNSimulator(p, atn);
+						s.setPredictionMode(PredictionMode.LL);
+						int ok = 0;
+						for (int i = 0; i < 600; i++) {
+							int want = (i & 1) == 0 ? 1 : 2;
+							CommonTokenStream st = want == 1 ? st1 : st2;
+							assertEquals(want, s.adaptivePredict(st, 0, ParserRuleContext.emptyContext()));
+							FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
+							int res = FlatParserDfaTable.tryWalkMulti(atn, dfa, st, TOK_A, 0, false);
+							assertTrue("tryWalkMulti returned unexpected alt: " + res,
+								res == want || res == FlatParserDfaTable.EDGE_MISS || res == FlatParserDfaTable.EDGE_BAIL);
+							ok++;
+						}
+						return Integer.valueOf(ok);
+					}
+				}));
+			}
+			// 2 miss-hammer workers pushing onFlatMiss concurrently with DFA.clear() (Race B!)
+			for (int t = 0; t < 2; t++) {
+				tasks.add(pool.submit(new Runnable() {
+					@Override
+					public void run() {
+						while (!stop.get()) {
+							AtnOptRegistry reg = atn.optRegistry;
+							FlatParserDfaTable tbl = reg != null ? reg.getFlatParserDfa(0) : null;
+							if (tbl != null) {
+								for (int m = 0; m < FlatParserDfaBuilder.MISS_REBUILD_THRESHOLD; m++) {
+									FlatParserDfaBuilder.onFlatMiss(atn, dfa, tbl);
+								}
+							}
+							else {
+								Thread.yield();
+							}
+						}
+					}
+				}));
+			}
+			// 1 edge-tick mutator (Race C!)
+			tasks.add(pool.submit(new Runnable() {
+				@Override
+				public void run() {
+					while (!stop.get()) {
+						AtnOptRegistry reg = atn.optRegistry;
+						if (reg != null) {
+							FlatParserDfaTable.onParserEdgeAdded(reg, dfa);
+						}
+						Thread.yield();
+					}
+				}
+			}));
+			// 1 DFA.clear() worker (Race A + Race B!)
+			tasks.add(pool.submit(new Runnable() {
+				@Override
+				public void run() {
+					while (!stop.get()) {
+						dfa.clear();
+						Thread.yield();
+					}
+				}
+			}));
+
+			// Wait for the 2 finite reader/builder workers, then stop background stress threads.
+			assertEquals(Integer.valueOf(600), tasks.get(0).get());
+			assertEquals(Integer.valueOf(600), tasks.get(1).get());
+			stop.set(true);
+			for (int i = 2; i < tasks.size(); i++) {
+				tasks.get(i).get();
+			}
+		}
+		finally {
+			pool.shutdownNow();
+		}
+
+		// After final DFA.clear(), state must NOT be stuck in STATE_BUILDING or STATE_DISABLED!
+		dfa.clear();
+		assertNull(atn.optRegistry.getFlatParserDfa(0));
+		assertEquals(1, initSim.adaptivePredict(warmABC, 0, ParserRuleContext.emptyContext()));
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
+			assertEquals(1, initSim.adaptivePredict(warmABC, 0, ParserRuleContext.emptyContext()));
+		}
+		FlatParserDfaTable rebuilt = atn.optRegistry.getFlatParserDfa(0);
+		assertNotNull("Post-stress DFA.clear() must cleanly allow fresh flat compilation", rebuilt);
+		assertEquals(1, rebuilt.walkMulti(warmABC, TOK_A, 0, false));
+	}
 }
