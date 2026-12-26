@@ -254,6 +254,9 @@ final class DfaEvictor {
 			if (callback != null) {
 				callback.onDecisionEvicted(victim);
 			}
+			else {
+				atn.clearFlatParserDfa(victim);
+			}
 			remaining -= stateCounts[victim];
 			evicted++;
 		}

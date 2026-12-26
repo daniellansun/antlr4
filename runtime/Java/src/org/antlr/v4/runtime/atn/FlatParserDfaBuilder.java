@@ -25,13 +25,15 @@ import java.util.IdentityHashMap;
  * {@link FlatParserDfaTable.FlatParserState} allocation and flat-table builds
  * until the ATN passes {@link #GLOBAL_QUIESCENCE_HITS} consecutive warm
  * multi-token hits with zero new parser DFA edges, then compiles individual
- * quiescent decisions after {@link #QUIESCENCE_HITS} hits with exponential
- * rebuild backoff, bounding flat state count to {@link #MAX_FLAT_STATES} and
- * equivalence classes to {@link #MAX_CLASSES}.</p>
+ * quiescent decisions with at least {@link #MIN_FLAT_STATES} non-terminal
+ * states after {@link #QUIESCENCE_HITS} hits (marking smaller/ineligible or
+ * disabled decisions with {@link FlatParserDfaTable#SKIP} so warm hits exit
+ * inline without calling {@link #onWarmMultiHit}).</p>
  */
 final class FlatParserDfaBuilder {
 	static final int GLOBAL_QUIESCENCE_HITS = 8192;
 	static final int QUIESCENCE_HITS = 512;
+	static final int MIN_FLAT_STATES = 16;
 	static final int MAX_FLAT_STATES = 512;
 	static final int MAX_CLASSES = 256;
 	static final int MAX_SUPPORTED_TOKEN_TYPE = 65533;
@@ -40,7 +42,7 @@ final class FlatParserDfaBuilder {
 
 	private static final int STATE_WARMING = 0;
 	private static final int STATE_BUILDING = 1;
-	private static final int STATE_DEFERRED = 2;
+	static final int STATE_DEFERRED = 2;
 	private static final int STATE_DISABLED = 3;
 
 	/** Reusable zero-boxing collector flattening per-state edges into parallel primitive/ref slices. */
@@ -104,7 +106,7 @@ final class FlatParserDfaBuilder {
 		int hits = slot.warmHits + 1;
 		slot.warmHits = hits;
 		if (hits >= quiescenceThreshold(slot.rebuildCount)) {
-			tryBuildAndPublish(reg, st, slot, dfa, d, curTick);
+			tryBuildAndPublish(reg, slot, dfa, d, curTick);
 		}
 	}
 
@@ -132,32 +134,36 @@ final class FlatParserDfaBuilder {
 		if (slot == null) return;
 		int misses = slot.missCount + 1;
 		slot.missCount = misses;
-		if (misses >= MISS_REBUILD_THRESHOLD) invalidateOnMiss(st, slot, dfa.decision, expected);
+		if (misses >= MISS_REBUILD_THRESHOLD) invalidateOnMiss(reg, slot, dfa.decision, expected);
 	}
 
-	private static void invalidateOnMiss(@NotNull FlatParserDfaTable.FlatParserState st,
+	private static void invalidateOnMiss(@NotNull AtnOptRegistry reg,
 										 @NotNull FlatParserDfaTable.DecisionSlot slot,
 										 int d, @NotNull FlatParserDfaTable expected) {
 		synchronized (slot) {
-			if (st.tables.get(d) != expected) return;
-			st.tables.set(d, null);
+			if (reg.getFlatParserDfa(d) != expected) return;
 			slot.missCount = 0;
 			slot.warmHits = 0;
 			slot.observedEdgeTick = slot.edgeTick;
 			int rc = slot.rebuildCount + 1;
 			slot.rebuildCount = rc;
-			if (rc >= MAX_REBUILDS) slot.buildState = STATE_DISABLED;
+			if (rc >= MAX_REBUILDS) {
+				slot.buildState = STATE_DISABLED;
+				reg.publishFlatTable(d, FlatParserDfaTable.SKIP);
+			}
+			else {
+				reg.publishFlatTable(d, null);
+			}
 		}
 	}
 
 	private static void tryBuildAndPublish(@NotNull AtnOptRegistry reg,
-										   @NotNull FlatParserDfaTable.FlatParserState st,
 										   @NotNull FlatParserDfaTable.DecisionSlot slot,
 										   @NotNull DFA dfa, int d, int expectedTick) {
 		final int myGen;
 		final int epoch;
 		synchronized (slot) {
-			if (st.tables.get(d) != null || slot.buildState != STATE_WARMING
+			if (reg.getFlatParserDfa(d) != null || slot.buildState != STATE_WARMING
 				|| slot.edgeTick != expectedTick || !reg.isCurrent()) {
 				return;
 			}
@@ -179,13 +185,14 @@ final class FlatParserDfaBuilder {
 				if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == s0
 					&& reg.isCurrent() && slot.edgeTick == expectedTick) {
 					slot.missCount = 0;
-					st.tables.set(d, built);
+					reg.publishFlatTable(d, built);
 					slot.buildState = STATE_WARMING;
-					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) st.tables.compareAndSet(d, built, null);
+					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) reg.compareAndClearFlatTable(d, built);
 				}
 				else if (built == null && dfa.getClearEpoch() == epoch && slot.edgeTick == expectedTick) {
 					slot.observedEdgeTick = expectedTick;
 					slot.buildState = STATE_DEFERRED;
+					reg.publishFlatTable(d, FlatParserDfaTable.SKIP);
 				}
 				else {
 					slot.buildState = STATE_WARMING;
@@ -197,12 +204,17 @@ final class FlatParserDfaBuilder {
 	/**
 	 * Compiles a deeply immutable {@link FlatParserDfaTable} from the live
 	 * non-precedence parser {@link DFA} rooted at {@code s0}, or returns
-	 * {@code null} if {@code numNonTerminal < 2}, {@code maxTokenType} exceeds
-	 * {@link #MAX_SUPPORTED_TOKEN_TYPE}, or column equivalence compression
-	 * exceeds {@link #MAX_CLASSES}.
+	 * {@code null} if {@code numNonTerminal < MIN_FLAT_STATES},
+	 * {@code maxTokenType} exceeds {@link #MAX_SUPPORTED_TOKEN_TYPE}, or
+	 * column equivalence compression exceeds {@link #MAX_CLASSES}.
 	 */
 	@Nullable
 	static FlatParserDfaTable build(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0) {
+		return build(atn, dfa, s0, MIN_FLAT_STATES);
+	}
+
+	@Nullable
+	static FlatParserDfaTable build(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0, int minNonTerm) {
 		final int maxTok = atn.maxTokenType;
 		if (dfa.isPrecedenceDfa() || s0.isAcceptState() || maxTok < 0 || maxTok > MAX_SUPPORTED_TOKEN_TYPE) return null;
 		final int alphaLen = maxTok + 2; // [-1..maxTok] shifted by +1
@@ -237,7 +249,7 @@ final class FlatParserDfaBuilder {
 				}
 			}
 		}
-		if (numNonTerm < 2) return null;
+		if (numNonTerm < minNonTerm) return null;
 
 		// 2. O(E log E) sparse partition refinement over columns [0..alphaLen-1] into <= 256 equivalence classes.
 		final int[] edgeSyms = edges.syms;
@@ -272,19 +284,23 @@ final class FlatParserDfaBuilder {
 		for (int c = 0; c < alphaLen; c++) tokenClass[c] = (byte) colClass[c];
 		int classShift = 0;
 		while ((1 << classShift) < numClasses) classShift++;
+		boolean hasSllConflicts = false;
 		final short[] startTrans = new short[alphaLen];
 		for (int e = edgeBounds[1], end = edgeBounds[2]; e < end; e++) {
-			startTrans[edgeSyms[e] + 1] = encodeTarget(edgeTargets[e], stateToId);
+			short enc = encodeTarget(edgeTargets[e], stateToId);
+			if (enc < -FlatParserDfaTable.SLL_CONFLICT_BIAS) hasSllConflicts = true;
+			startTrans[edgeSyms[e] + 1] = enc;
 		}
 		final short[] trans = new short[(numNonTerm + 1) << classShift];
 		for (int st = 1; st <= numNonTerm; st++) {
 			int rowBase = st << classShift;
 			for (int e = edgeBounds[st], end = edgeBounds[st + 1]; e < end; e++) {
 				short enc = encodeTarget(edgeTargets[e], stateToId);
+				if (enc < -FlatParserDfaTable.SLL_CONFLICT_BIAS) hasSllConflicts = true;
 				if (enc != FlatParserDfaTable.EDGE_MISS) trans[rowBase | (tokenClass[edgeSyms[e] + 1] & 0xFF)] = enc;
 			}
 		}
-		return new FlatParserDfaTable(tokenClass, startTrans, trans, classShift, numNonTerm, numClasses);
+		return new FlatParserDfaTable(tokenClass, startTrans, trans, classShift, numNonTerm, numClasses, hasSllConflicts);
 	}
 
 	private static int refineClasses(long[] sortBuf, int m, int[] colClass, int[] classSize, int numClasses) {
@@ -298,9 +314,7 @@ final class FlatParserDfaBuilder {
 				int subEnd = sub + 1;
 				while (subEnd < runEnd && (sortBuf[subEnd] >>> 32) == keyPrefix) subEnd++;
 				int subLen = subEnd - sub;
-				if (allTouched && sub == i) {
-					classSize[oldClass] = subLen;
-				}
+				if (allTouched && sub == i) classSize[oldClass] = subLen;
 				else {
 					if (numClasses >= MAX_CLASSES) return -1;
 					int newClass = numClasses++;
@@ -324,13 +338,9 @@ final class FlatParserDfaBuilder {
 		}
 		if (target.predicates != null) return FlatParserDfaTable.EDGE_BAIL;
 		int unconf = target.getUnconflictedPrediction();
-		if (unconf > 0) {
-			return unconf <= FlatParserDfaTable.MAX_DIRECT_ALT ? (short) (-(unconf + 1)) : FlatParserDfaTable.EDGE_BAIL;
-		}
+		if (unconf > 0) return unconf <= FlatParserDfaTable.MAX_DIRECT_ALT ? (short) (-(unconf + 1)) : FlatParserDfaTable.EDGE_BAIL;
 		int pred = target.getPrediction();
 		if (pred <= 0 || pred > FlatParserDfaTable.MAX_DIRECT_ALT) return FlatParserDfaTable.EDGE_BAIL;
-		return target.isLocalExactConflict()
-			? (short) (-(pred + 1))
-			: (short) (-(pred + FlatParserDfaTable.SLL_CONFLICT_BIAS));
+		return target.isLocalExactConflict() ? (short) (-(pred + 1)) : (short) (-(pred + FlatParserDfaTable.SLL_CONFLICT_BIAS));
 	}
 }

@@ -49,7 +49,7 @@ import java.util.Arrays;
  * <p>Package-private internal runtime support; never exposed on any public or
  * protected signature.</p>
  */
-final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
+final class AtnOptRegistry {
 	/** Published keyword-table slot value for modes proven ineligible. */
 	static final Object NO_KEYWORD_TABLE = new Object();
 
@@ -96,11 +96,21 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 	volatile LexerMintermEdgeCache[] modeMintermEdges = EMPTY_MINTERM_EDGES;
 
 	/**
-	 * Lazily allocated per-decision flat multi-token parser DFA tables and
-	 * lazy per-decision quiescence slots ({@code F20}). Remains {@code null}
-	 * until the ATN passes global cold-build quiescence ({@link #flatAtnQuiescent});
-	 * cleared per decision by {@link #clearFlatParserDfa(int)} and globally by
-	 * {@link #onClearDFA()}.
+	 * Direct copy-on-write per-decision published {@link FlatParserDfaTable}
+	 * array ({@code F20}), holding {@code null} (warming),
+	 * {@link FlatParserDfaTable#SKIP} (ineligible/disabled), or a compiled
+	 * flat table. Enables single plain-array lock-free hot reads without
+	 * {@code AtomicReferenceArray} barriers; cleared to {@code null} on
+	 * {@link #onClearDFA()} and registry drop.
+	 */
+	@Nullable
+	volatile FlatParserDfaTable[] flatTables;
+
+	/**
+	 * Lazily allocated per-decision quiescence/miss slots ({@code F20}).
+	 * Remains {@code null} until the ATN passes global cold-build quiescence
+	 * ({@link #flatAtnQuiescent}); cleared per decision by
+	 * {@link #clearFlatParserDfa(int)} and globally by {@link #onClearDFA()}.
 	 */
 	@Nullable
 	volatile FlatParserDfaTable.FlatParserState flatParserState;
@@ -320,12 +330,43 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 
 	/**
 	 * Returns the published {@link FlatParserDfaTable} for {@code decision},
-	 * or {@code null} if not yet compiled ({@code <= 35 B MaxInlineSize}).
+	 * or {@code null} if not compiled or skipped (lock-free).
 	 */
 	@Nullable
 	FlatParserDfaTable getFlatParserDfa(int decision) {
-		FlatParserDfaTable.FlatParserState st = flatParserState;
-		return st != null ? st.getTable(decision) : null;
+		FlatParserDfaTable[] tables = flatTables;
+		FlatParserDfaTable t = (tables != null && decision >= 0 && decision < tables.length) ? tables[decision] : null;
+		return t != FlatParserDfaTable.SKIP ? t : null;
+	}
+
+	/**
+	 * Copy-on-write leaf publication into {@link #flatTables}. Must remain a
+	 * leaf lock ({@code slot -> reg} hierarchy) and never acquire any
+	 * {@link FlatParserDfaTable.DecisionSlot} monitor.
+	 */
+	synchronized void publishFlatTable(int decision, @Nullable FlatParserDfaTable table) {
+		if (decision < 0 || dropped || !isCurrent()) {
+			return;
+		}
+		FlatParserDfaTable[] cur = flatTables;
+		if (table == null && (cur == null || decision >= cur.length || cur[decision] == null)) {
+			return;
+		}
+		int dfaLen = atn.decisionToDFA != null ? atn.decisionToDFA.length : 0;
+		int n = Math.max(Math.max(decision + 1, dfaLen), atn.decisionToState.size());
+		FlatParserDfaTable[] next = cur == null ? new FlatParserDfaTable[n] : Arrays.copyOf(cur, Math.max(cur.length, n));
+		next[decision] = table;
+		flatTables = next;
+	}
+
+	/** Atomically clears {@link #flatTables} slot {@code decision} iff it currently equals {@code expected}. */
+	synchronized void compareAndClearFlatTable(int decision, @NotNull FlatParserDfaTable expected) {
+		FlatParserDfaTable[] cur = flatTables;
+		if (cur != null && decision >= 0 && decision < cur.length && cur[decision] == expected) {
+			FlatParserDfaTable[] next = Arrays.copyOf(cur, cur.length);
+			next[decision] = null;
+			flatTables = next;
+		}
 	}
 
 	/**
@@ -344,7 +385,8 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 		if (cur != null) {
 			return cur;
 		}
-		int n = Math.max(atn.decisionToDFA.length, atn.decisionToState.size());
+		int dfaLen = atn.decisionToDFA != null ? atn.decisionToDFA.length : 0;
+		int n = Math.max(dfaLen, atn.decisionToState.size());
 		FlatParserDfaTable.FlatParserState created = new FlatParserDfaTable.FlatParserState(n);
 		if (!dropped && isCurrent()) {
 			flatParserState = created;
@@ -354,18 +396,17 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 
 	/**
 	 * Atomically clears the compiled {@link FlatParserDfaTable} and resets
-	 * quiescence/miss counters for {@code decision} (lock-free).
+	 * quiescence/miss counters for {@code decision} while preserving the
+	 * strict {@code slot -> reg} lock order.
 	 */
 	void clearFlatParserDfa(int decision) {
 		FlatParserDfaTable.FlatParserState st = flatParserState;
 		if (st != null) {
-			st.clearDecision(decision);
+			st.clearDecision(this, decision);
 		}
-	}
-
-	@Override
-	public void onDecisionEvicted(int decision) {
-		clearFlatParserDfa(decision);
+		else if (flatTables != null) {
+			publishFlatTable(decision, null);
+		}
 	}
 
 	/** Installs or clears the opt-in {@link DfaEvictor} ({@code F25-EVICT}). */
@@ -379,7 +420,7 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 	void onDfaStateAdded(int decision) {
 		DfaEvictor ev = dfaEvictor;
 		if (ev != null) {
-			ev.recordStateAdded(atn, decision, this);
+			ev.recordStateAdded(atn, decision, null);
 		}
 	}
 
@@ -442,17 +483,22 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 	 * preserving ATN-static caches ({@link #fixedLiterals},
 	 * {@link #modeKeywordTables}, and {@link #modeMinterms}).
 	 */
-	synchronized void onClearDFA() {
-		if (modeMintermEdges.length != 0) {
-			modeMintermEdges = EMPTY_MINTERM_EDGES;
+	void onClearDFA() {
+		FlatParserDfaTable.FlatParserState fp;
+		DfaEvictor ev;
+		synchronized (this) {
+			if (modeMintermEdges.length != 0) {
+				modeMintermEdges = EMPTY_MINTERM_EDGES;
+			}
+			flatAtnQuiescent = false;
+			flatGlobalWarmHits = 0;
+			flatTables = null;
+			fp = flatParserState;
+			ev = dfaEvictor;
 		}
-		flatAtnQuiescent = false;
-		flatGlobalWarmHits = 0;
-		FlatParserDfaTable.FlatParserState fp = flatParserState;
 		if (fp != null) {
 			fp.clearAll();
 		}
-		DfaEvictor ev = dfaEvictor;
 		if (ev != null) {
 			ev.onClearAll();
 		}
@@ -467,26 +513,30 @@ final class AtnOptRegistry implements DfaEvictor.EvictionCallback {
 	 * before the clear and is wiped, or observes {@code dropped == true} and
 	 * returns {@link #NO_KEYWORD_TABLE}.
 	 */
-	synchronized void resetKeywordModeDfas() {
-		dropped = true;
-		modeMintermEdges = EMPTY_MINTERM_EDGES;
-		flatAtnQuiescent = false;
-		flatGlobalWarmHits = 0;
-		FlatParserDfaTable.FlatParserState fp = flatParserState;
+	void resetKeywordModeDfas() {
+		FlatParserDfaTable.FlatParserState fp;
+		synchronized (this) {
+			dropped = true;
+			modeMintermEdges = EMPTY_MINTERM_EDGES;
+			flatAtnQuiescent = false;
+			flatGlobalWarmHits = 0;
+			flatTables = null;
+			fp = flatParserState;
+			flatParserState = null;
+			dfaEvictor = null;
+			singleFlight = null;
+			lexerModePredFree = null;
+			Object[] tables = modeKeywordTables;
+			DFA[] dfas = atn.modeToDFA;
+			for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
+				Object table = tables[m];
+				if (table != null && table != NO_KEYWORD_TABLE && dfas[m] != null) {
+					dfas[m].clear();
+				}
+			}
+		}
 		if (fp != null) {
 			fp.clearAll();
-			flatParserState = null;
-		}
-		dfaEvictor = null;
-		singleFlight = null;
-		lexerModePredFree = null;
-		Object[] tables = modeKeywordTables;
-		DFA[] dfas = atn.modeToDFA;
-		for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
-			Object table = tables[m];
-			if (table != null && table != NO_KEYWORD_TABLE && dfas[m] != null) {
-				dfas[m].clear();
-			}
 		}
 	}
 }

@@ -20,9 +20,9 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  *
  * <p>Eliminates per-hop {@code DFAState} pointer chasing, volatile
  * {@code fastEdges}/{@code edges} reads, and {@code SingletonEdgeMap} /
- * {@code HashEdgeMap} probes on warm multi-token SLL walks by compressing
- * token columns into {@code M <= 256} equivalence classes and encoding every
- * transition cell in a single {@code short}:</p>
+ * {@code HashEdgeMap} probes on warm large multi-token SLL/LL walks by
+ * compressing token columns into {@code M <= 256} equivalence classes and
+ * encoding every transition cell in a single {@code short}:</p>
  * <ul>
  *   <li>{@code > 0}: next non-terminal flat state ID ({@code 1..numNonTerminal});</li>
  *   <li>{@code -2 .. -16384}: unconditional direct accept
@@ -32,8 +32,9 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  *       {@code !reportAmbiguities && mode != LL_EXACT_AMBIG_DETECTION});</li>
  *   <li>{@code -16385 .. -32767}: SLL-only conflict direct accept
  *       ({@code alt = -(next + 16384)}), accepted when
- *       {@code allowSllConflict == true} and returning {@link #EDGE_BAIL}
- *       without incrementing {@code missCount} in {@code LL} mode;</li>
+ *       {@code allowSllConflict == true}; tables containing any such cell set
+ *       {@link #hasSllConflicts} so {@code LL} mode skips before walking a
+ *       single token (eliminating LL double-walks);</li>
  *   <li>{@code -1} ({@link #EDGE_BAIL}): permanent non-flattenable exit
  *       (predicated accept, {@code ERROR}, {@code > 512}-state BFS boundary,
  *       or out-of-range symbol) — falls back cleanly without triggering rebuild
@@ -43,9 +44,9 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * </ul>
  *
  * <p>All fields are {@code final} for safe lock-free publication under
- * JLS &sect;17.5, and {@link #walkMulti} never mutates
- * {@link CommonTokenStream} cursor state so any fallback resumes seamlessly in
- * the live {@code DFAState} walker.</p>
+ * JLS &sect;17.5 via copy-on-write {@link AtnOptRegistry#flatTables}, and
+ * {@link #walkMulti} never mutates {@link CommonTokenStream} cursor state so
+ * any fallback resumes seamlessly in the live {@code DFAState} walker.</p>
  */
 final class FlatParserDfaTable {
 	/** Unmaterialized cold edge: fall back to live DFA and increment miss count. */
@@ -60,19 +61,39 @@ final class FlatParserDfaTable {
 	/** Bias separating unconditional accepts ({@code -2..-16384}) from SLL-only conflict accepts ({@code -16385..-32767}). */
 	static final int SLL_CONFLICT_BIAS = 16384;
 
+	/**
+	 * Published sentinel marking an ineligible (tiny {@code < MIN_FLAT_STATES},
+	 * {@code M > 256}, or {@code STATE_DISABLED}) decision in
+	 * {@link AtnOptRegistry#flatTables} so warm hits exit inline without
+	 * invoking {@link FlatParserDfaBuilder#onWarmMultiHit}.
+	 */
+	static final FlatParserDfaTable SKIP = new FlatParserDfaTable();
+
 	final byte[] tokenClass;
 	final short[] startTrans;
 	final short[] trans;
 	final int classShift;
 	final int numNonTerminal;
 	final int numClasses;
+	final boolean hasSllConflicts;
+
+	private FlatParserDfaTable() {
+		this.tokenClass = new byte[0];
+		this.startTrans = new short[0];
+		this.trans = new short[0];
+		this.classShift = 0;
+		this.numNonTerminal = 0;
+		this.numClasses = 0;
+		this.hasSllConflicts = false;
+	}
 
 	FlatParserDfaTable(@NotNull byte[] tokenClass,
 					   @NotNull short[] startTrans,
 					   @NotNull short[] trans,
 					   int classShift,
 					   int numNonTerminal,
-					   int numClasses)
+					   int numClasses,
+					   boolean hasSllConflicts)
 	{
 		this.tokenClass = tokenClass;
 		this.startTrans = startTrans;
@@ -80,14 +101,16 @@ final class FlatParserDfaTable {
 		this.classShift = classShift;
 		this.numNonTerminal = numNonTerminal;
 		this.numClasses = numClasses;
+		this.hasSllConflicts = hasSllConflicts;
 	}
 
 	/**
 	 * Hot-path probe shared by {@link ParserATNSimulator#execDFASllWarmMulti}
-	 * and {@link ParserATNSimulator#walkFastSllMultiToken} ({@code <= 80 B},
-	 * 6 GPRs, {@code exc = 0}). Returns a predicted alternative ({@code > 0})
-	 * on a flat accept hit, or {@code <= 0} to fall through to the live
-	 * {@code DFAState} walk.
+	 * and {@link ParserATNSimulator#walkFastSllMultiToken} ({@code exc = 0}).
+	 * Reads {@link AtnOptRegistry#flatTables} via a single plain array load,
+	 * skipping {@link #SKIP} and LL SLL-conflict tables before walking any
+	 * token, and handling pre-quiescence cold hits inline without calling
+	 * {@link FlatParserDfaBuilder#onWarmMultiHit}.
 	 */
 	static int tryWalkMulti(@NotNull ATN atn,
 							@NotNull DFA dfa,
@@ -97,16 +120,42 @@ final class FlatParserDfaTable {
 							boolean allowSllConflict)
 	{
 		AtnOptRegistry reg = atn.optRegistry;
-		FlatParserDfaTable flat = reg != null ? reg.getFlatParserDfa(dfa.decision) : null;
-		if (flat != null) {
-			int res = flat.walkMulti(cts, la, startIndex, allowSllConflict);
-			if (res != EDGE_MISS) {
-				return res;
+		if (reg != null) {
+			FlatParserDfaTable[] tables = reg.flatTables;
+			int d = dfa.decision;
+			if (tables != null && d >= 0 && d < tables.length) {
+				FlatParserDfaTable flat = tables[d];
+				if (flat != null) {
+					return (flat == SKIP || (!allowSllConflict && flat.hasSllConflicts))
+						? 0
+						: walkOrMiss(atn, dfa, flat, cts, la, startIndex, allowSllConflict);
+				}
 			}
-			FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
-			return 0;
+		}
+		onMissingFlatTable(reg, atn, dfa);
+		return 0;
+	}
+
+	private static void onMissingFlatTable(@Nullable AtnOptRegistry reg, @NotNull ATN atn, @NotNull DFA dfa) {
+		if (reg != null && !reg.flatAtnQuiescent && ++reg.flatGlobalWarmHits < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS) {
+			return;
 		}
 		FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
+	}
+
+	private static int walkOrMiss(@NotNull ATN atn,
+								  @NotNull DFA dfa,
+								  @NotNull FlatParserDfaTable flat,
+								  @NotNull CommonTokenStream cts,
+								  int la,
+								  int startIndex,
+								  boolean allowSllConflict)
+	{
+		int res = flat.walkMulti(cts, la, startIndex, allowSllConflict);
+		if (res != EDGE_MISS) {
+			return res;
+		}
+		FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
 		return 0;
 	}
 
@@ -124,31 +173,24 @@ final class FlatParserDfaTable {
 		int clearGen;
 		int rebuildCount;
 
-		synchronized void onEdgeAdded() {
+		synchronized void onEdgeAdded(@NotNull AtnOptRegistry reg, int decision) {
 			edgeTick++;
+			if (buildState == FlatParserDfaBuilder.STATE_DEFERRED) {
+				reg.compareAndClearFlatTable(decision, SKIP);
+			}
 		}
 	}
 
 	/**
-	 * Lazy per-{@link ATN} container for published {@link FlatParserDfaTable}
-	 * instances and lazy per-decision {@link DecisionSlot}s. Allocated only
-	 * after the ATN passes global cold-build quiescence, avoiding eager
-	 * per-decision {@code AtomicIntegerArray} and counter arrays during cold
-	 * builds.
+	 * Lazy per-{@link ATN} container of per-decision {@link DecisionSlot}s.
+	 * Published tables live directly in {@link AtnOptRegistry#flatTables} for
+	 * plain-array hot reads; slots are created only after global quiescence.
 	 */
 	static final class FlatParserState {
-		final AtomicReferenceArray<FlatParserDfaTable> tables;
 		final AtomicReferenceArray<DecisionSlot> slots;
 
 		FlatParserState(int decisionCount) {
-			int n = Math.max(0, decisionCount);
-			this.tables = new AtomicReferenceArray<FlatParserDfaTable>(n);
-			this.slots = new AtomicReferenceArray<DecisionSlot>(n);
-		}
-
-		@Nullable
-		FlatParserDfaTable getTable(int decision) {
-			return decision >= 0 && decision < tables.length() ? tables.get(decision) : null;
+			this.slots = new AtomicReferenceArray<DecisionSlot>(Math.max(0, decisionCount));
 		}
 
 		@Nullable
@@ -169,59 +211,59 @@ final class FlatParserDfaTable {
 			return slots.compareAndSet(decision, null, created) ? created : slots.get(decision);
 		}
 
-		void onEdgeAdded(int decision) {
+		void onEdgeAdded(@NotNull AtnOptRegistry reg, int decision) {
 			if (decision >= 0 && decision < slots.length()) {
 				DecisionSlot slot = slots.get(decision);
 				if (slot != null) {
-					slot.onEdgeAdded();
+					slot.onEdgeAdded(reg, decision);
 				}
 			}
 		}
 
-		void clearDecision(int decision) {
-			if (decision < 0 || decision >= tables.length()) {
+		void clearDecision(@NotNull AtnOptRegistry reg, int decision) {
+			if (decision < 0 || decision >= slots.length()) {
 				return;
 			}
 			DecisionSlot slot = slots.get(decision);
 			if (slot != null) {
-				clearSlot(decision, slot);
+				synchronized (slot) {
+					reg.publishFlatTable(decision, null);
+					resetSlotLocked(slot);
+				}
 			}
-			else if (tables.get(decision) != null) {
-				tables.set(decision, null);
+			else {
+				reg.publishFlatTable(decision, null);
 			}
 		}
 
 		void clearAll() {
-			for (int d = 0, n = tables.length(); d < n; d++) {
+			for (int d = 0, n = slots.length(); d < n; d++) {
 				DecisionSlot slot = slots.get(d);
 				if (slot != null) {
-					clearSlot(d, slot);
-				}
-				else if (tables.get(d) != null) {
-					tables.set(d, null);
+					synchronized (slot) {
+						resetSlotLocked(slot);
+					}
 				}
 			}
 		}
 
-		private void clearSlot(int decision, @NotNull DecisionSlot slot) {
-			synchronized (slot) {
-				tables.set(decision, null);
-				int tick = ++slot.edgeTick;
-				slot.clearGen++;
-				slot.warmHits = 0;
-				slot.observedEdgeTick = tick;
-				slot.missCount = 0;
-				slot.rebuildCount = 0;
-				slot.buildState = 0;
-			}
+		private static void resetSlotLocked(@NotNull DecisionSlot slot) {
+			int tick = ++slot.edgeTick;
+			slot.clearGen++;
+			slot.warmHits = 0;
+			slot.observedEdgeTick = tick;
+			slot.missCount = 0;
+			slot.rebuildCount = 0;
+			slot.buildState = 0;
 		}
 	}
 
 	/**
-	 * Compact ({@code <= 35 B MaxInlineSize}) cold-edge notification hook called
-	 * from {@link ParserATNSimulator#addDFAEdge}. While the ATN is in cold-build
-	 * phase ({@code !reg.flatAtnQuiescent}), resets the heuristic warm streak
-	 * without allocating {@link FlatParserState} or writing when already zero.
+	 * Compact ({@code 26 B <= 35 B MaxInlineSize}) cold-edge notification hook
+	 * called from {@link ParserATNSimulator#addDFAEdge}. While the ATN is in
+	 * cold-build phase ({@code !reg.flatAtnQuiescent}), resets the heuristic
+	 * warm streak without allocating {@link FlatParserState} or writing when
+	 * already zero.
 	 */
 	static void onParserEdgeAdded(@NotNull AtnOptRegistry reg, @Nullable DFA dfa) {
 		if (!reg.flatAtnQuiescent) {
@@ -236,7 +278,7 @@ final class FlatParserDfaTable {
 	private static void onQuiescentEdgeAdded(@NotNull AtnOptRegistry reg, @Nullable DFA dfa) {
 		FlatParserState st = reg.flatParserState;
 		if (st != null && dfa != null && !dfa.isPrecedenceDfa()) {
-			st.onEdgeAdded(dfa.decision);
+			st.onEdgeAdded(reg, dfa.decision);
 		}
 	}
 

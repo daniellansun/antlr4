@@ -481,7 +481,7 @@ public class ATN {
 		int decisionCount = Math.max(decisionToDFA != null ? decisionToDFA.length : 0, decisionToState.size());
 		DfaEvictor evictor = new DfaEvictor(maxStates, policy, decisionCount);
 		reg.setDfaEvictor(evictor);
-		evictor.tryEvict(this, reg);
+		evictor.tryEvict(this, null);
 	}
 
 	/**

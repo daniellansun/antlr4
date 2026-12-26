@@ -62,11 +62,12 @@ public class TestF20FlatParserDfaTable {
 	private static final int TOK_F = 6;
 
 	/**
-	 * Builds a multi-token parser ATN with decision 0:
-	 * {@code alt 1: A B C | alt 2: A B D | alt 3: A E | alt 4: A B F}.
+	 * Builds a multi-token parser ATN with decision 0 containing at least
+	 * {@link FlatParserDfaBuilder#MIN_FLAT_STATES} reachable non-terminal states
+	 * (via shared prefixes {@code 10..25} plus {@code A B C | A B D | A E | A B F}).
 	 */
 	private static ATN buildMultiTokenAtn() {
-		ATN atn = new ATN(ATNType.PARSER, 8);
+		ATN atn = new ATN(ATNType.PARSER, 28);
 		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
 		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0Start.stopState = r0Stop;
 		BasicBlockStartState dec = new BasicBlockStartState(); dec.ruleIndex = 0;
@@ -115,10 +116,27 @@ public class TestF20FlatParserDfaTable {
 		a4_2.addTransition(new AtomTransition(a4_3, TOK_B));
 		a4_3.addTransition(new AtomTransition(end, TOK_F));
 
+		// 16 distinct 2-token shared prefix paths (10..25 followed by C or D) to cross MIN_FLAT_STATES = 16
+		for (int t = 10; t <= 25; t++) {
+			BasicState m1 = new BasicState(); m1.ruleIndex = 0;
+			BasicState m2 = new BasicState(); m2.ruleIndex = 0;
+			atn.addState(m1); atn.addState(m2);
+			a1_1.addTransition(new AtomTransition(m1, t));
+			a2_1.addTransition(new AtomTransition(m2, t));
+			m1.addTransition(new AtomTransition(end, TOK_C));
+			m2.addTransition(new AtomTransition(end, TOK_D));
+		}
+
 		end.addTransition(new EpsilonTransition(r0Stop));
 		atn.freezeStatesSnapshot();
 		atn.clearDFA();
 		return atn;
+	}
+
+	private static void warmMultiStates(ParserATNSimulator sim) {
+		for (int t = 10; t <= 25; t++) {
+			assertEquals(1, sim.adaptivePredict(tokensOf(t, TOK_C), 0, ParserRuleContext.emptyContext()));
+		}
 	}
 
 	/**
@@ -192,7 +210,8 @@ public class TestF20FlatParserDfaTable {
 		sim.setPredictionMode(PredictionMode.LL);
 		parser.setInterpreter(sim);
 
-		// Warm up A B C and A B D (A E and A B F still unmaterialized cold edges).
+		// Warm up A B C, A B D, and >= MIN_FLAT_STATES non-terminal prefix states (A E and A B F still cold).
+		warmMultiStates(sim);
 		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
 		assertEquals(2, sim.adaptivePredict(sABD, 0, ParserRuleContext.emptyContext()));
 		assertNull("FlatParserState must remain null during cold build (0 B allocated)",
@@ -232,8 +251,9 @@ public class TestF20FlatParserDfaTable {
 		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
 		FlatParserDfaTable flat1 = atn.optRegistry.getFlatParserDfa(0);
 		assertNotNull("FlatParserDfaTable must publish at QUIESCENCE_HITS", flat1);
-		assertTrue(flat1.numNonTerminal >= 2);
-		assertTrue(flat1.numClasses <= 6);
+		assertTrue(flat1.numNonTerminal >= FlatParserDfaBuilder.MIN_FLAT_STATES);
+		assertTrue(flat1.numClasses <= 24);
+		assertEquals(false, flat1.hasSllConflicts);
 
 		// Verify cursorless flat hits on BOTH adaptivePredict AND tryFastSll (walkFastSllMultiToken)!
 		assertEquals(0, sABC.index());
@@ -295,9 +315,12 @@ public class TestF20FlatParserDfaTable {
 		}
 		assertNull("Exceeding MAX_REBUILDS must disable flat rebuilds until DFA.clear()",
 			atn.optRegistry.getFlatParserDfa(0));
+		assertSame("STATE_DISABLED must publish SKIP sentinel in flatTables",
+			FlatParserDfaTable.SKIP, atn.optRegistry.flatTables[0]);
 
 		// DFA.clear() atomically clears table and resets rebuild cap!
 		dfa0.clear();
+		warmMultiStates(sim);
 		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
 		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS; i++) {
 			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
@@ -307,10 +330,43 @@ public class TestF20FlatParserDfaTable {
 		// DFA.clear() clears flat slot directly!
 		dfa0.clear();
 		assertNull("DFA.clear() must atomically null flatParserDfa slot", atn.optRegistry.getFlatParserDfa(0));
-		// Full ATN.clearDFA() resets flatAtnQuiescent so next cold build incurs 0 F20 compilation!
+		// Full ATN.clearDFA() resets flatAtnQuiescent & flatTables so next cold build incurs 0 F20 compilation!
 		atn.clearDFA();
 		assertEquals(false, atn.optRegistry.flatAtnQuiescent);
 		assertEquals(0, atn.optRegistry.flatGlobalWarmHits);
+		assertNull(atn.optRegistry.flatTables);
+
+		// Tiny (< MIN_FLAT_STATES) decision publishes SKIP sentinel and wakes up cleanly when grown >= MIN_FLAT_STATES!
+		assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		assertEquals(2, sim.adaptivePredict(sABD, 0, ParserRuleContext.emptyContext()));
+		for (int i = 0; i < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNull("Tiny < MIN_FLAT_STATES DFA must not publish active flat table", atn.optRegistry.getFlatParserDfa(0));
+		assertSame("Tiny < MIN_FLAT_STATES DFA must publish SKIP sentinel so warm hits bypass onWarmMultiHit",
+			FlatParserDfaTable.SKIP, atn.optRegistry.flatTables[0]);
+		// Adding new edges wakes STATE_DEFERRED by clearing SKIP -> growing >= MIN_FLAT_STATES compiles cleanly!
+		warmMultiStates(sim);
+		assertNull("Cold edge on STATE_DEFERRED must clear SKIP sentinel", atn.optRegistry.flatTables[0]);
+		for (int i = 0; i < FlatParserDfaBuilder.QUIESCENCE_HITS + 2; i++) {
+			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNotNull("Growing past MIN_FLAT_STATES after SKIP wake must compile FlatParserDfaTable",
+			atn.optRegistry.getFlatParserDfa(0));
+		// Regression test (#189): dropping optRegistry via invalidateClosureTables on an already-warm DFA
+		// must still lazily re-initialize optRegistry via tryWalkMulti -> onMissingFlatTable and recompile F20!
+		atn.invalidateClosureTables();
+		assertNull(atn.optRegistry);
+		assertNotNull("DFA s0 stays warm across invalidateClosureTables", atn.decisionToDFA[0].s0.get());
+		for (int i = 0; i < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 5; i++) {
+			assertEquals(1, sim.adaptivePredict(sABC, 0, ParserRuleContext.emptyContext()));
+		}
+		assertNotNull("tryWalkMulti with optRegistry==null must re-initialize optRegistry", atn.optRegistry);
+		assertNotNull("F20 must recompile cleanly after invalidateClosureTables on warm DFA",
+			atn.optRegistry.getFlatParserDfa(0));
+		// Enforce Cold Tool opt_classes = 0 invariant: AtnOptRegistry must not implement DfaEvictor.EvictionCallback
+		assertEquals("AtnOptRegistry must implement 0 interfaces to avoid Cold Tool classload",
+			0, AtnOptRegistry.class.getInterfaces().length);
 	}
 
 	@Test
@@ -373,8 +429,9 @@ public class TestF20FlatParserDfaTable {
 		s1.setTarget(7, accHugeAlt);
 		dfa.s0.set(s0);
 
-		FlatParserDfaTable tbl = FlatParserDfaBuilder.build(atn, dfa, s0);
+		FlatParserDfaTable tbl = FlatParserDfaBuilder.build(atn, dfa, s0, 2);
 		assertNotNull(tbl);
+		assertTrue("Table with SLL-only conflict cell must set hasSllConflicts=true", tbl.hasSllConflicts);
 
 		CommonTokenStream sAB = tokensOf(TOK_A, TOK_B);
 		CommonTokenStream sAC = tokensOf(TOK_A, TOK_C);
@@ -409,24 +466,27 @@ public class TestF20FlatParserDfaTable {
 		subStream.fill();
 		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(subStream, TOK_A, 0, false));
 
-		// Verify ZERO thrashing on repeated EDGE_BAIL via tryWalkMulti (missCounts stays 0!)
+		// Verify ZERO thrashing on repeated EDGE_BAIL and instant LL skip when hasSllConflicts=true!
 		AtnOptRegistry reg = atn.getOptRegistry();
 		FlatParserDfaTable.FlatParserState fp = reg.getOrCreateFlatParserState();
-		fp.tables.set(0, tbl);
+		reg.publishFlatTable(0, tbl);
 		for (int i = 0; i < 30; i++) {
-			assertEquals(FlatParserDfaTable.EDGE_BAIL, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, false));
+			// LL mode (allowSllConflict=false) skips immediately before walking (returns 0, not EDGE_BAIL)
+			assertEquals(0, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, false));
+			// SLL mode (allowSllConflict=true) accepts SLL conflict directly (3) and bails on pred without missCount
+			assertEquals(3, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, true));
 			assertEquals(FlatParserDfaTable.EDGE_BAIL, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAE, TOK_A, 0, true));
 		}
 		assertSame("EDGE_BAIL must NEVER invalidate flat table", tbl, reg.getFlatParserDfa(0));
 		assertNull("EDGE_BAIL must NEVER allocate DecisionSlot or increment missCount", fp.getSlot(0));
-		// Exercise clearDecision/clearAll when table is non-null with null slot, and out-of-range guards
+		// Exercise clearDecision/clearAll when flatTables[0] is non-null with null slot, and out-of-range guards
 		assertNull(fp.getOrCreateSlot(-1));
-		fp.clearDecision(-1);
-		fp.clearDecision(0);
-		assertNull(fp.getTable(0));
-		fp.tables.set(0, tbl);
-		fp.clearAll();
-		assertNull(fp.getTable(0));
+		fp.clearDecision(reg, -1);
+		fp.clearDecision(reg, 0);
+		assertNull(reg.getFlatParserDfa(0));
+		reg.publishFlatTable(0, tbl);
+		reg.onClearDFA();
+		assertNull(reg.getFlatParserDfa(0));
 
 		// Verify reportAmbiguities / LL_EXACT_AMBIG_DETECTION / ProfilingATNSimulator bypass
 		ATN liveAtn = buildMultiTokenAtn();
@@ -494,22 +554,21 @@ public class TestF20FlatParserDfaTable {
 		assertEquals("Transition leaving 512-state prefix must return EDGE_BAIL",
 			FlatParserDfaTable.EDGE_BAIL, chainTbl.walkMulti(tokensOf(deepInput), TOK_A, 0, false));
 
-		// 2. Cyclic DFA looping back to s0 (ID 1)
+		// 2. Cyclic DFA looping back to s0 (ID 1) — tiny 2-state cycle stays SKIP on default threshold,
+		//    and compiles cleanly with minNonTerm=2
 		ATN cycAtn = buildCyclicMultiTokenAtn();
 		CommonTokenStream cycC = tokensOf(TOK_A, TOK_B, TOK_A, TOK_B, TOK_A, TOK_B, TOK_C);
 		CommonTokenStream cycD = tokensOf(TOK_A, TOK_B, TOK_A, TOK_B, TOK_D);
 		Parser cycParser = dummyParser(cycAtn, cycC);
 		ParserATNSimulator cycSim = new ParserATNSimulator(cycParser, cycAtn);
 		cycSim.setPredictionMode(PredictionMode.LL);
-		int fullWarmup = FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 5;
-		for (int i = 0; i < fullWarmup; i++) {
-			assertEquals(1, cycSim.adaptivePredict(cycC, 0, ParserRuleContext.emptyContext()));
-			assertEquals(2, cycSim.adaptivePredict(cycD, 0, ParserRuleContext.emptyContext()));
-		}
-		FlatParserDfaTable cycTbl = cycAtn.optRegistry.getFlatParserDfa(0);
+		assertEquals(1, cycSim.adaptivePredict(cycC, 0, ParserRuleContext.emptyContext()));
+		assertEquals(2, cycSim.adaptivePredict(cycD, 0, ParserRuleContext.emptyContext()));
+		FlatParserDfaTable cycTbl = FlatParserDfaBuilder.build(cycAtn, cycAtn.decisionToDFA[0], cycAtn.decisionToDFA[0].s0.get(), 2);
 		assertNotNull(cycTbl);
 		assertEquals(1, cycTbl.walkMulti(cycC, TOK_A, 0, false));
 		assertEquals(2, cycTbl.walkMulti(cycD, TOK_A, 0, false));
+		int fullWarmup = FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 5;
 
 		// 3. Reject ineligible DFAs: nt < 2, M > 256 classes, s0 accept, precedence DFA, huge maxTok
 		ATN bigVocabAtn = new ATN(ATNType.PARSER, 270);
@@ -706,6 +765,7 @@ public class TestF20FlatParserDfaTable {
 		// After final DFA.clear(), state must NOT be stuck in STATE_BUILDING or STATE_DISABLED!
 		dfa.clear();
 		assertNull(atn.optRegistry.getFlatParserDfa(0));
+		warmMultiStates(initSim);
 		assertEquals(1, initSim.adaptivePredict(warmABC, 0, ParserRuleContext.emptyContext()));
 		int needRewarm = FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS + FlatParserDfaBuilder.QUIESCENCE_HITS + 2;
 		for (int i = 0; i < needRewarm; i++) {

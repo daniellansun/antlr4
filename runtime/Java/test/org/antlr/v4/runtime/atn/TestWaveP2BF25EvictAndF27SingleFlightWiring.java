@@ -261,7 +261,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		ParserATNSimulator sim = new ParserATNSimulator(p, atn);
 		sim.setPredictionMode(PredictionMode.LL);
 		p.setInterpreter(sim);
-		for (int tok = 1; tok <= 12; tok++) {
+		for (int tok = 1; tok <= 16; tok++) {
 			assertEquals(1, sim.adaptivePredict(streamOf(tok, 39), 0, ParserRuleContext.emptyContext()));
 			assertEquals(2, sim.adaptivePredict(streamOf(tok, 40), 0, ParserRuleContext.emptyContext()));
 		}
