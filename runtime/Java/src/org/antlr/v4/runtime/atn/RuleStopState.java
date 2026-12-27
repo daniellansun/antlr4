@@ -6,18 +6,29 @@
 
 package org.antlr.v4.runtime.atn;
 
-/** The last node in the ATN for a rule, unless that rule is the start symbol.
- *  In that case, there is one transition to EOF. Later, we might encode
- *  references to all calls to this rule to compute FOLLOW sets for
- *  error handling.
+/**
+ * The last node in the ATN for a rule, unless that rule is the start symbol.
+ * In that case, there is one transition to EOF. Later, we might encode
+ * references to all calls to this rule to compute FOLLOW sets for
+ * error handling.
  */
 public final class RuleStopState extends ATNState {
 
+	/**
+	 * Returns {@code -1}. A rule stop has no non-stop state number.
+	 *
+	 * @return {@code -1}
+	 */
 	@Override
 	public int getNonStopStateNumber() {
 		return -1;
 	}
 
+	/**
+	 * Returns {@link ATNState#RULE_STOP}, the state kind of a rule stop.
+	 *
+	 * @return {@link ATNState#RULE_STOP}
+	 */
 	@Override
 	public int getStateType() {
 		return RULE_STOP;

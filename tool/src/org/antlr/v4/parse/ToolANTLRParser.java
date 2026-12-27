@@ -17,13 +17,28 @@ import org.antlr.v4.tool.ErrorType;
  *  nothing in grammar associated with Tool so others can use in IDEs, ...
  */
 public class ToolANTLRParser extends ANTLRParser {
+	/**
+	 * Tool of this tool antlr parser.
+	 */
 	public Tool tool;
 
+	/**
+	 * Creates a grammar parser over {@code input} that reports errors through {@code tool}.
+	 *
+	 * @param input character or token stream to parse
+	 * @param tool tool that owns this run
+	 */
 	public ToolANTLRParser(TokenStream input, Tool tool) {
 		super(input);
 		this.tool = tool;
 	}
 
+	/**
+	 * Reports {@code e} as a syntax error, appending the current paraphrase when one is active.
+	 *
+	 * @param tokenNames token names used to display the offending token
+	 * @param e the {@code RecognitionException} value
+	 */
 	@Override
 	public void displayRecognitionError(String[] tokenNames,
 										RecognitionException e)
@@ -38,6 +53,13 @@ public class ToolANTLRParser extends ANTLRParser {
 		tool.errMgr.syntaxError(ErrorType.SYNTAX_ERROR, getSourceName(), e.token, e, msg);
 	}
 
+	/**
+	 * Returns the text to show for {@code e}, including the surprise-token wording for a no-viable-alternative failure.
+	 *
+	 * @param parser parser that owns the recognition exception
+	 * @param e the {@code RecognitionException} value
+	 * @return the text to show for {@code e}, including the surprise-token wording for a no-viable-alternative failure
+	 */
 	public String getParserErrorMessage(Parser parser, RecognitionException e) {
 		String msg;
 		if ( e instanceof NoViableAltException) {
@@ -53,6 +75,13 @@ public class ToolANTLRParser extends ANTLRParser {
 		return msg;
 	}
 
+	/**
+	 * Handles the grammar error.
+	 *
+	 * @param etype diagnostic kind
+	 * @param token token associated with the diagnostic
+	 * @param args command-line or template arguments
+	 */
 	@Override
 	public void grammarError(ErrorType etype, org.antlr.runtime.Token token, Object... args) {
 		tool.errMgr.grammarError(etype, getSourceName(), token, args);

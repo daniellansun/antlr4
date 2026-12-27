@@ -22,8 +22,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+/**
+ * Finds direct and indirect left-recursion cycles in a grammar ATN.
+ */
 public class LeftRecursionDetector {
+	/**
+	 * Grammar whose rule call graph is searched for left recursion.
+	 */
 	Grammar g;
+	/**
+	 * ATN used to follow rule transitions.
+	 */
 	public ATN atn;
 
 	/** Holds a list of cycles (sets of rule names). */
@@ -34,22 +43,54 @@ public class LeftRecursionDetector {
 	 */
 	Set<RuleStartState> rulesVisitedPerRuleCheck = new HashSet<RuleStartState>();
 
+	/**
+	 * Creates a left recursion detector from {@code g}, {@code atn}.
+	 *
+	 * @param g grammar being processed
+	 * @param atn the ATN
+	 */
 	public LeftRecursionDetector(Grammar g, ATN atn) {
 		this.g = g;
 		this.atn = atn;
 	}
 
+	/**
+	 * Walk state used to distinguish a re-entered rule from a different call stack.
+	 */
 	static final class StampContext {
+		/**
+		 * State stamp of this stamp context.
+		 */
 		final int[] stateStamp;
+		/**
+		 * Whether rule active is enabled.
+		 */
 		final boolean[] ruleActive;
+		/**
+		 * Stamp of this stamp context.
+		 */
 		int stamp;
+		/**
+		 * Whether wrapped is enabled.
+		 */
 		boolean wrapped;
 
+		/**
+		 * Creates a stamp context from {@code stateCount}, {@code ruleCount}.
+		 *
+		 * @param stateCount the state count
+		 * @param ruleCount the rule count
+		 */
 		StampContext(int stateCount, int ruleCount) {
 			this.stateStamp = new int[stateCount];
 			this.ruleActive = new boolean[ruleCount];
 		}
 
+		/**
+		 * Computes the next top level stamp.
+		 *
+		 * @return the resulting {@code int}
+		 */
 		int nextTopLevelStamp() {
 			if (wrapped || ++stamp == 0) {
 				Arrays.fill(stateStamp, 0);
@@ -59,6 +100,11 @@ public class LeftRecursionDetector {
 			return stamp;
 		}
 
+		/**
+		 * Computes the next child stamp.
+		 *
+		 * @return the resulting {@code int}
+		 */
 		int nextChildStamp() {
 			if (wrapped) {
 				return 0;
@@ -72,6 +118,9 @@ public class LeftRecursionDetector {
 		}
 	}
 
+	/**
+	 * Runs this check.
+	 */
 	public void check() {
 		if (getClass() == LeftRecursionDetector.class
 			&& atn.ruleToStartState != null
@@ -91,6 +140,11 @@ public class LeftRecursionDetector {
 		}
 	}
 
+	/**
+	 * Checks with stamp context.
+	 *
+	 * @param ctx the ctx
+	 */
 	void checkWithStampContext(StampContext ctx) {
 		for (RuleStartState start : atn.ruleToStartState) {
 			if (start.ruleIndex < 0 || start.ruleIndex >= ctx.ruleActive.length) {
@@ -191,6 +245,11 @@ public class LeftRecursionDetector {
 	 *  we can avoid epsilon-loop-induced infinite recursion here.  Keep
 	 *  filling the cycles in listOfRecursiveCycles and also, as a
 	 *  side-effect, set leftRecursiveRules.
+	 *
+	 * @param enclosingRule rule that contains the state being checked
+	 * @param s ATN state to visit
+	 * @param visitedStates states already entered on this recursion check
+	 * @return {@code true} when {@code s} is a rule stop or reaches one, so the called rule is nullable
 	 */
 	public boolean check(Rule enclosingRule, ATNState s, Set<ATNState> visitedStates) {
 		if ( s instanceof RuleStopState) return true;
@@ -232,6 +291,9 @@ public class LeftRecursionDetector {
 	 *  the target and add the caller.  Find the cycle containing the caller
 	 *  and add the target.  If no cycles contain either, then create a new
 	 *  cycle.
+	 *
+	 * @param enclosingRule rule that contains the state being checked
+	 * @param targetRule rule reached by a left-recursive call
 	 */
 	protected void addRulesToCycle(Rule enclosingRule, Rule targetRule) {
 		//System.err.println("left-recursion to "+targetRule.name+" from "+enclosingRule.name);

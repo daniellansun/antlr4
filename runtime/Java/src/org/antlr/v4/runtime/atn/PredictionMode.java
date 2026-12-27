@@ -83,14 +83,22 @@ public enum PredictionMode {
 	 */
 	LL_EXACT_AMBIG_DETECTION;
 
-	/** A Map that uses just the state and the stack context as the key. */
+	/**
+	 * A map that uses the ATN state and the stack context as the key.
+	 */
 	static class AltAndContextMap extends FlexibleHashMap<ATNConfig,BitSet> {
+		/**
+		 * Creates an empty map keyed by state and prediction context.
+		 */
 		public AltAndContextMap() {
 			super(AltAndContextConfigEqualityComparator.INSTANCE);
 		}
 	}
 
 	private static final class AltAndContextConfigEqualityComparator extends AbstractEqualityComparator<ATNConfig> {
+		/**
+		 * Shared comparator that ignores alternative and semantic context.
+		 */
 		public static final AltAndContextConfigEqualityComparator INSTANCE = new AltAndContextConfigEqualityComparator();
 
 		private AltAndContextConfigEqualityComparator() {
@@ -99,6 +107,9 @@ public enum PredictionMode {
 		/**
 		 * The hash code is only a function of the {@link ATNState#stateNumber}
 		 * and {@link ATNConfig#context}.
+		 *
+		 * @param o configuration to hash
+		 * @return a MurmurHash of the state number and prediction context
 		 */
 		@Override
 		public int hashCode(ATNConfig o) {
@@ -109,6 +120,13 @@ public enum PredictionMode {
 	        return hashCode;
 		}
 
+		/**
+		 * Compares state number and prediction context. Alternative and predicate are ignored.
+		 *
+		 * @param a first configuration
+		 * @param b second configuration
+		 * @return {@code true} when the state numbers and contexts are equal
+		 */
 		@Override
 		public boolean equals(ATNConfig a, ATNConfig b) {
 			if ( a==b ) return true;
@@ -209,6 +227,10 @@ public enum PredictionMode {
 	 * {@link ATNConfigSet#hasSemanticContext}), this algorithm makes a copy of
 	 * the configurations to strip out all of the predicates so that a standard
 	 * {@link ATNConfigSet} will merge everything ignoring predicates.</p>
+	 *
+	 * @param mode prediction mode; {@link PredictionMode#SLL} strips predicates before the test
+	 * @param configs configuration set reached by SLL prediction
+	 * @return {@code true} when SLL prediction should stop
 	 */
 	public static boolean hasSLLConflictTerminatingPrediction(PredictionMode mode, @NotNull ATNConfigSet configs) {
 		/* Configs in rule stop states indicate reaching the end of the decision
@@ -431,6 +453,10 @@ public enum PredictionMode {
 	 * two or one and three so we keep going. We can only stop prediction when
 	 * we need exact ambiguity detection when the sets look like
 	 * {@code A={{1,2}}} or {@code {{1,2},{1,2}}}, etc...</p>
+	 *
+	 * @param altsets alternative subsets for one configuration set
+	 * @return the shared minimum alternative, or {@link ATN#INVALID_ALT_NUMBER}
+	 * @throws IndexOutOfBoundsException if any subset is empty
 	 */
 	public static int resolvesToJustOneViableAlt(@NotNull Collection<BitSet> altsets) {
 		return getSingleViableAlt(altsets);
@@ -505,6 +531,7 @@ public enum PredictionMode {
 	 * {@link ATN#INVALID_ALT_NUMBER}.
 	 *
 	 * @param altsets a collection of alternative subsets
+	 * @return that unique alternative, or {@link ATN#INVALID_ALT_NUMBER} when the subsets do not agree on one
 	 */
 	public static int getUniqueAlt(@NotNull Collection<BitSet> altsets) {
 		int unique = -1;
@@ -545,6 +572,8 @@ public enum PredictionMode {
 	/**
 	 * Get union of all alts from configs.
 	 *
+	 * @param configs configuration set whose alternatives are collected
+	 * @return the union of {@link ATNConfig#getAlt()} across {@code configs}
 	 * @since 4.5
 	 */
 	@NotNull
@@ -564,6 +593,9 @@ public enum PredictionMode {
 	 * map[c] U= c.{@link ATNConfig#getAlt getAlt()} # map hash/equals uses s and x, not
 	 * alt and not pred
 	 * </pre>
+	 *
+	 * @param configs configuration set to group
+	 * @return the alternative bit sets, keyed by state and prediction context
 	 */
 	@NotNull
 	public static Collection<BitSet> getConflictingAltSubsets(@NotNull ATNConfigSet configs) {
@@ -587,6 +619,9 @@ public enum PredictionMode {
 	 * <pre>
 	 * map[c.{@link ATNConfig#state state}] U= c.{@link ATNConfig#getAlt getAlt()}
 	 * </pre>
+	 *
+	 * @param configs configuration set to group
+	 * @return alternatives reachable in each ATN state
 	 */
 	@NotNull
 	public static Map<ATNState, BitSet> getStateToAltMap(@NotNull ATNConfigSet configs) {
@@ -606,6 +641,12 @@ public enum PredictionMode {
 
 	private static final int MULTIPLE_ALTS = Integer.MIN_VALUE;
 
+	/**
+	 * Returns whether any ATN state in {@code configs} is associated with only one alternative.
+	 *
+	 * @param configs configuration set to inspect
+	 * @return {@code true} when at least one state is paired with only one alternative; an empty set returns {@code false}
+	 */
 	public static boolean hasStateAssociatedWithOneAlt(@NotNull ATNConfigSet configs) {
 		final int n = configs.size();
 		if (n == 0) {
@@ -700,6 +741,13 @@ public enum PredictionMode {
 		}
 	}
 
+	/**
+	 * Returns the minimum alternative when every non-empty subset has that same minimum bit.
+	 *
+	 * @param altsets alternative subsets
+	 * @return that alternative, or {@link ATN#INVALID_ALT_NUMBER} when the minima differ
+	 * @throws IndexOutOfBoundsException if any subset is empty
+	 */
 	public static int getSingleViableAlt(@NotNull Collection<BitSet> altsets) {
 		int viableAlt = -1;
 		for (BitSet alts : altsets) {

@@ -11,7 +11,14 @@ import org.antlr.v4.runtime.dfa.DFA;
 
 import java.util.BitSet;
 
+/**
+ * Decision state at the entry of a closure loop {@code (...)*} or
+ * {@code (...)*?}. The decision chooses between the loop body and the exit.
+ */
 public final class StarLoopEntryState extends DecisionState {
+	/**
+	 * Loopback state that returns to this entry.
+	 */
 	public StarLoopbackState loopBackState;
 
 	/**
@@ -43,6 +50,12 @@ public final class StarLoopEntryState extends DecisionState {
 	 */
 	public BitSet precedenceLoopbackStates;
 
+	/**
+	 * Returns {@link ATNState#STAR_LOOP_ENTRY}, the state kind of a closure
+	 * entry decision.
+	 *
+	 * @return {@link ATNState#STAR_LOOP_ENTRY}
+	 */
 	@Override
 	public int getStateType() {
 		return STAR_LOOP_ENTRY;

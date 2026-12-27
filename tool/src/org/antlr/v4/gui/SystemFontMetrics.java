@@ -14,12 +14,21 @@ import java.awt.font.TextLayout;
 import java.awt.image.BufferedImage;
 
 /**
+ * Font metrics measured from a Java {@link java.awt.Font} at 1000-point size.
  *
  * @author Sam Harwell
  */
 public class SystemFontMetrics extends BasicFontMetrics {
+	/**
+	 * Font measured by this object, created at 1000 points so advances map to em units.
+	 */
 	protected final Font font;
 
+	/**
+	 * Measures {@code fontName} at 1000 points and stores the advances of code points 0 through 254.
+	 *
+	 * @param fontName font family name to measure
+	 */
 	public SystemFontMetrics(String fontName) {
 		BufferedImage img = new BufferedImage(40, 40, BufferedImage.TYPE_4BYTE_ABGR);
 		Graphics2D graphics = GraphicsEnvironment.getLocalGraphicsEnvironment().createGraphics(img);
@@ -35,6 +44,11 @@ public class SystemFontMetrics extends BasicFontMetrics {
 		super.maxCharHeight = (int)Math.round(maxHeight);
 	}
 
+	/**
+	 * Returns the font that was measured.
+	 *
+	 * @return the font that was measured
+	 */
 	public Font getFont() {
 		return font;
 	}

@@ -27,12 +27,31 @@ import java.util.List;
  *  it has too much work to do.
  */
 public abstract class Choice extends RuleElement {
+	/**
+	 * ATN decision number for this choice, or {@code -1} until a subclass sets it.
+	 */
 	public int decision = -1;
+	/**
+	 * Label declaration attached to this choice, or {@code null}.
+	 */
 	public Decl label;
 
+	/**
+	 * Code blocks for the alternatives of this choice.
+	 */
 	@ModelElement public List<CodeBlockForAlt> alts;
+	/**
+	 * Operations emitted before the choice, such as lookahead captures.
+	 */
 	@ModelElement public List<SrcOp> preamble = new ArrayList<SrcOp>();
 
+	/**
+	 * Stores the block AST and the alternative code blocks.
+	 *
+	 * @param factory output-model factory building this choice
+	 * @param blkOrEbnfRootAST block or subrule root
+	 * @param alts code blocks for the alternatives
+	 */
 	public Choice(OutputModelFactory factory,
 				  GrammarAST blkOrEbnfRootAST,
 				  List<CodeBlockForAlt> alts)
@@ -41,10 +60,21 @@ public abstract class Choice extends RuleElement {
 		this.alts = alts;
 	}
 
+	/**
+	 * Appends an operation to {@link #preamble}.
+	 *
+	 * @param op preamble operation
+	 */
 	public void addPreambleOp(SrcOp op) {
 		preamble.add(op);
 	}
 
+	/**
+	 * Converts each lookahead set into target token-type labels.
+	 *
+	 * @param altLookSets lookahead sets, one per alternative
+	 * @return token-type labels for each set, in the same order
+	 */
 	public List<String[]> getAltLookaheadAsStringLists(IntervalSet[] altLookSets) {
 		List<String[]> altLook = new ArrayList<String[]>();
 		for (IntervalSet s : altLookSets) {
@@ -53,12 +83,29 @@ public abstract class Choice extends RuleElement {
 		return altLook;
 	}
 
+	/**
+	 * When {@code true}, {@link #addCodeForLookaheadTempVar} also records a
+	 * {@link CaptureNextTokenType} preamble operation. Loop lookahead clears
+	 * this flag so the capture is recorded on the iteration instead.
+	 */
 	public static final ThreadLocal<Boolean> TO_ADD_PREAMBLEOP = new ThreadLocal<Boolean>() {
+		/**
+		 * Defaults the flag to {@code true} so choice lookahead captures a token type.
+		 *
+		 * @return {@link Boolean#TRUE}
+		 */
 		@Override
 		protected Boolean initialValue() {
 			return Boolean.TRUE;
 		}
 	};
+	/**
+	 * Builds the LL(1) test for {@code look}, declares its lookahead local, and
+	 * optionally appends a token-type capture to {@link #preamble}.
+	 *
+	 * @param look lookahead set to test
+	 * @return the inline set test, or {@code null} when the test list has none
+	 */
 	public TestSetInline addCodeForLookaheadTempVar(IntervalSet look) {
 		List<SrcOp> testOps = factory.getLL1Test(look, ast);
 		TestSetInline expr = Utils.find(testOps, TestSetInline.class);
@@ -73,6 +120,14 @@ public abstract class Choice extends RuleElement {
 		return expr;
 	}
 
+	/**
+	 * Creates the no-viable-alternative operation for this decision.
+	 *
+	 * @param factory output-model factory
+	 * @param blkAST decision block
+	 * @param expecting expected token set passed through to the exception node
+	 * @return the exception operation
+	 */
 	public ThrowNoViableAlt getThrowNoViableAlt(OutputModelFactory factory,
 												GrammarAST blkAST,
 												IntervalSet expecting) {
@@ -83,6 +138,9 @@ public abstract class Choice extends RuleElement {
 	 * Extracts the sole unlabeled non-EOF {@link MatchToken} when {@code alts}
 	 * contains a single alternative whose body reduces (through any empty
 	 * nested {@link CodeBlockForAlt} wrappers) to that token match alone.
+	 *
+	 * @param alts alternative blocks to inspect
+	 * @return the sole token match, or {@code null} when the shape does not match
 	 */
 	static MatchToken extractSingleTokenMatch(List<CodeBlockForAlt> alts) {
 		if (alts == null || alts.size() != 1) {
@@ -127,6 +185,8 @@ public abstract class Choice extends RuleElement {
 	 * Returns the lookahead variable name when {@link #preamble} consists solely
 	 * of a single {@link CaptureNextTokenType} operation and the target supports
 	 * compact {@code _syncLa(state)} fusion.
+	 *
+	 * @return the lookahead variable name, or {@code null} when fusion does not apply
 	 */
 	public String getFusedSyncLaVar() {
 		if (factory == null || !factory.getGenerator().getTarget().supportsCompactSyncLa()) {

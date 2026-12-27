@@ -44,21 +44,48 @@ import java.util.Set;
  *  Side-effect: strip away redef'd rules.
  */
 public class SymbolChecks {
+	/**
+	 * G of this symbol checks.
+	 */
 	Grammar g;
+	/**
+	 * Collector of this symbol checks.
+	 */
 	SymbolCollector collector;
 	private final List<GrammarAST> namedActions;
+	/**
+	 * Name to rule map of this symbol checks.
+	 */
 	Map<String, Rule> nameToRuleMap = new HashMap<String, Rule>();
+	/**
+	 * Token I ds of this symbol checks.
+	 */
 	Set<String> tokenIDs = new HashSet<String>();
+	/**
+	 * Action scope to action names of this symbol checks.
+	 */
 	Map<String, Set<String>> actionScopeToActionNames = new HashMap<String, Set<String>>();
 
+	/**
+	 * Err mgr of this symbol checks.
+	 */
 	public ErrorManager errMgr;
 
+	/**
+	 * Reserved names of this symbol checks.
+	 */
 	protected final Set<String> reservedNames = new HashSet<String>();
 
 	{
 		reservedNames.addAll(LexerATNFactory.getCommonConstants());
 	}
 
+	/**
+	 * Creates a symbol checks from {@code g}, {@code collector}.
+	 *
+	 * @param g grammar being processed
+	 * @param collector the collector
+	 */
 	public SymbolChecks(Grammar g, SymbolCollector collector) {
 		this.g = g;
 		this.collector = collector;
@@ -70,6 +97,12 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Creates a symbol checks from {@code g}, {@code data}.
+	 *
+	 * @param g grammar being processed
+	 * @param data the data
+	 */
 	SymbolChecks(Grammar g, SymbolCollectorData data) {
 		this.g = g;
 		this.namedActions = data.namedActions;
@@ -80,6 +113,9 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Runs this pass.
+	 */
 	public void process() {
 		// methods affect fields, but no side-effects outside this object
 		// So, call order sensitive
@@ -92,6 +128,11 @@ public class SymbolChecks {
 		checkForLabelConflicts(g.rules.values());
 	}
 
+	/**
+	 * Checks action redefinitions.
+	 *
+	 * @param actions named actions on the rule
+	 */
 	public void checkActionRedefinitions(List<GrammarAST> actions) {
 		if (actions == null) return;
 		String scope = g.getDefaultActionScope();
@@ -124,6 +165,8 @@ public class SymbolChecks {
 	 * return values, parameters, and rule-scope dynamic attributes
 	 * defined in surrounding rule.  Also they must have same type
 	 * for repeated defs.
+	 *
+	 * @param rules the rules
 	 */
 	public void checkForLabelConflicts(Collection<Rule> rules) {
 		Map<String, Map<String, LabelElementPair>> baseContextLabelNameSpaces =
@@ -264,6 +307,12 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Checks for label conflict.
+	 *
+	 * @param r rule being checked
+	 * @param labelID the label ID
+	 */
 	public void checkForLabelConflict(Rule r, GrammarAST labelID) {
 		String name = labelID.getText();
 		if (nameToRuleMap.containsKey(name)) {
@@ -314,6 +363,11 @@ public class SymbolChecks {
 			|| (baseAttrs != null && baseAttrs.get(name) != null);
 	}
 
+	/**
+	 * Checks for attribute conflicts.
+	 *
+	 * @param r rule being checked
+	 */
 	public void checkForAttributeConflicts(Rule r) {
 		checkDeclarationRuleConflicts(r, r.args, nameToRuleMap.keySet(), ErrorType.ARG_CONFLICTS_WITH_RULE);
 		checkDeclarationRuleConflicts(r, r.args, tokenIDs, ErrorType.ARG_CONFLICTS_WITH_TOKEN);
@@ -329,6 +383,14 @@ public class SymbolChecks {
 		checkLocalConflictingDeclarations(r, r.locals, r.retvals, ErrorType.LOCAL_CONFLICTS_WITH_RETVAL);
 	}
 
+	/**
+	 * Checks declaration rule conflicts.
+	 *
+	 * @param r rule being checked
+	 * @param attributes the attributes
+	 * @param ruleNames the rule names
+	 * @param errorType diagnostic kind
+	 */
 	protected void checkDeclarationRuleConflicts(@NotNull Rule r, @Nullable AttributeDict attributes, @NotNull Set<String> ruleNames, @NotNull ErrorType errorType) {
 		if (attributes == null) {
 			return;
@@ -346,6 +408,14 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Checks local conflicting declarations.
+	 *
+	 * @param r rule being checked
+	 * @param attributes the attributes
+	 * @param referenceAttributes the reference attributes
+	 * @param errorType diagnostic kind
+	 */
 	protected void checkLocalConflictingDeclarations(@NotNull Rule r, @Nullable AttributeDict attributes, @Nullable AttributeDict referenceAttributes, @NotNull ErrorType errorType) {
 		if (attributes == null || referenceAttributes == null) {
 			return;
@@ -362,6 +432,11 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Checks reserved names.
+	 *
+	 * @param rules the rules
+	 */
 	protected void checkReservedNames(@NotNull Collection<Rule> rules) {
 		for (Rule rule : rules) {
 			if (reservedNames.contains(rule.name)) {
@@ -370,6 +445,11 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Checks for mode conflicts.
+	 *
+	 * @param g grammar being processed
+	 */
 	public void checkForModeConflicts(Grammar g) {
 		if (g.isLexer()) {
 			LexerGrammar lexerGrammar = (LexerGrammar)g;
@@ -396,6 +476,8 @@ public class SymbolChecks {
 	 * Complexity: O(m * n^2 / 2), approximately equals to O(n^2)
 	 * where m - number of modes, n - average number of lexer rules per mode.
 	 * See also testUnreachableTokens unit test for details.
+	 *
+	 * @param g grammar being processed
 	 */
 	public void checkForUnreachableTokens(Grammar g) {
 		if (g.isLexer()) {
@@ -434,6 +516,9 @@ public class SymbolChecks {
 
 	/**
 	 * {@return} list of simple string literals for rule {@param rule}
+	 *
+	 * @param rule rule being transformed or checked
+	 * @return the single token values
 	 */
 	private List<String> getSingleTokenValues(Rule rule)
 	{
@@ -485,6 +570,12 @@ public class SymbolChecks {
 	 * For different rules compare from start value:
 	 * TOKEN1: 'asdf';
 	 * TOKEN2: 'asdf';
+	 *
+	 * @param g grammar being processed
+	 * @param rule1 the rule 1
+	 * @param rule2 the rule 2
+	 * @param firstTokenStringValues the first token string values
+	 * @param secondTokenStringValues the second token string values
 	 */
 	private void checkForOverlap(Grammar g, Rule rule1, Rule rule2, List<String> firstTokenStringValues, List<String> secondTokenStringValues) {
 		for (int i = 0; i < firstTokenStringValues.size(); i++) {
@@ -501,6 +592,12 @@ public class SymbolChecks {
 	}
 
 	// CAN ONLY CALL THE TWO NEXT METHODS AFTER GRAMMAR HAS RULE DEFS (see semanticpipeline)
+	/**
+	 * Checks rule args.
+	 *
+	 * @param g grammar being processed
+	 * @param rulerefs the rulerefs
+	 */
 	public void checkRuleArgs(Grammar g, List<GrammarAST> rulerefs) {
 		if ( rulerefs==null ) return;
 		for (GrammarAST ref : rulerefs) {
@@ -519,6 +616,12 @@ public class SymbolChecks {
 		}
 	}
 
+	/**
+	 * Checks for qualified rule issues.
+	 *
+	 * @param g grammar being processed
+	 * @param qualifiedRuleRefs the qualified rule refs
+	 */
 	public void checkForQualifiedRuleIssues(Grammar g, List<GrammarAST> qualifiedRuleRefs) {
 		for (GrammarAST dot : qualifiedRuleRefs) {
 			GrammarAST grammar = (GrammarAST)dot.getChild(0);

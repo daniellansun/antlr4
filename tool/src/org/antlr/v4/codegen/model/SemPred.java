@@ -62,6 +62,14 @@ public class SemPred extends Action {
 	 */
 	public boolean deferSetState;
 
+	/**
+	 * Translates the predicate action, strips the surrounding {@code \{}?} delimiters
+	 * into a target string literal, and stores a {@code fail} message or
+	 * translated {@code fail} action when that option is present.
+	 *
+	 * @param factory output-model factory building this predicate
+	 * @param ast predicate action; must sit on a single predicate transition
+	 */
 	public SemPred(OutputModelFactory factory, @NotNull ActionAST ast) {
 		super(factory,ast);
 

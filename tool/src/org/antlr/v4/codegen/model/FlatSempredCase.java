@@ -14,7 +14,13 @@ import org.antlr.v4.codegen.SplitParserCodeGenSupport;
  * generated {@code sempred(RuleContext, int, int)}.
  */
 public class FlatSempredCase extends OutputModelObject {
+	/**
+	 * Global predicate index used as the {@code case} label.
+	 */
 	public final int index;
+	/**
+	 * Simple context type name of the rule that owns the predicate.
+	 */
 	public final String ctxType;
 	/**
 	 * Context type name qualified with {@code <Parser>Contexts.} when
@@ -23,10 +29,30 @@ public class FlatSempredCase extends OutputModelObject {
 	 * @since 4.13.2.25
 	 */
 	public final String qualifiedCtxType;
+	/**
+	 * {@code true} when the predicate reads {@code _localctx} as a rule-specific context.
+	 */
 	public final boolean needsTypedCtx;
+	/**
+	 * {@code true} when the predicate body is emitted in a typed helper instead of inline.
+	 */
 	public final boolean outlined;
+	/**
+	 * Predicate action rendered for this case or helper.
+	 */
 	@ModelElement public final Action action;
 
+	/**
+	 * Stores the predicate index, context type, and action. {@link #qualifiedCtxType}
+	 * is the split-parser qualified name when {@code needsTypedCtx} is set.
+	 *
+	 * @param factory output-model factory building this case
+	 * @param index global predicate index
+	 * @param ctxType simple context type of the owning rule
+	 * @param needsTypedCtx {@code true} when the predicate needs a typed context
+	 * @param outlined {@code true} when the body is emitted in a helper
+	 * @param action predicate action
+	 */
 	public FlatSempredCase(OutputModelFactory factory, int index, String ctxType, boolean needsTypedCtx, boolean outlined, Action action) {
 		super(factory);
 		this.index = index;

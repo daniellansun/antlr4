@@ -63,11 +63,25 @@ final class LookaheadCliffLint implements PerfLintPass {
 	private static final int MAX_STEP1_VISITED = 256;
 	private static final int MAX_PREFIX_EPSILON_HOPS = 16;
 
+	/**
+	 * Returns whether {@code g} is a parser grammar whose decision lookahead is already computed.
+	 *
+	 * @param g grammar being processed
+	 * @return {@code true} when {@code g} is not a lexer and has an ATN, decision lookahead, and rules
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public boolean appliesTo(Grammar g) {
 		return !g.isLexer() && g.atn != null && g.decisionLOOK != null && g.rules != null;
 	}
 
+	/**
+	 * Run.
+	 *
+	 * @param g grammar being processed
+	 * @param report the report
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void run(Grammar g, PerfLintReport report) {
 		ATN atn = g.atn;
@@ -152,6 +166,14 @@ final class LookaheadCliffLint implements PerfLintPass {
 	/**
 	 * Checks whether every colliding first token {@code t} has pairwise-disjoint
 	 * second-token lookahead sets across the alternatives that can match {@code t}.
+	 *
+	 * @param g grammar being processed
+	 * @param s decision whose lookahead is computed
+	 * @param altFirst the alt first
+	 * @param collisions the collisions
+	 * @param callersByRule the callers by rule
+	 * @param ll1 the LL 1
+	 * @return {@code true} when SLL 2 resolvable
 	 */
 	private static boolean isSll2Resolvable(Grammar g,
 											DecisionState s,
@@ -202,6 +224,12 @@ final class LookaheadCliffLint implements PerfLintPass {
 	 * epsilon transitions from {@code start} followed by consuming token
 	 * {@code tokenType}. Returns {@code null} if a semantic predicate or the
 	 * worklist/depth cap makes SLL(2) analysis inconclusive.
+	 *
+	 * @param start the start
+	 * @param tokenType the token type
+	 * @param callersByRule the callers by rule
+	 * @param maxTokenType the max token type
+	 * @return the resulting {@code List}
 	 */
 	private static List<StepNode> collectAfterToken(ATNState start,
 													int tokenType,
@@ -284,6 +312,12 @@ final class LookaheadCliffLint implements PerfLintPass {
 	 * share either an identical leading arg-free rule call ({@code @leftfactor}
 	 * candidate) or an identical leading sequence of at least two deterministic
 	 * token matches.
+	 *
+	 * @param g grammar being processed
+	 * @param s decision whose lookahead is computed
+	 * @param altFirst the alt first
+	 * @param collisions the collisions
+	 * @return the resulting {@code String}
 	 */
 	private static String findSharedPrefixHint(Grammar g,
 											   DecisionState s,
@@ -546,11 +580,30 @@ final class LookaheadCliffLint implements PerfLintPass {
 	}
 
 	private static final class StepNode {
+		/**
+		 * State of this step node.
+		 */
 		final ATNState state;
+		/**
+		 * Ctx of this step node.
+		 */
 		final PredictionContext ctx;
+		/**
+		 * Depth of this step node.
+		 */
 		final int depth;
+		/**
+		 * Hash of this step node.
+		 */
 		final int hash;
 
+		/**
+		 * Creates a step node from {@code state}, {@code ctx}, {@code depth}.
+		 *
+		 * @param state the state
+		 * @param ctx the ctx
+		 * @param depth the depth
+		 */
 		StepNode(ATNState state, PredictionContext ctx, int depth) {
 			this.state = state;
 			this.ctx = ctx;
@@ -559,11 +612,24 @@ final class LookaheadCliffLint implements PerfLintPass {
 			this.hash = h;
 		}
 
+		/**
+		 * Returns {@code hash}.
+		 *
+		 * @return {@code hash}
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public int hashCode() {
 			return hash;
 		}
 
+		/**
+		 * Returns whether {@code o} is equal to this step node.
+		 *
+		 * @param obj the obj
+		 * @return {@code true} when {@code o} is equal to this step node
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public boolean equals(Object obj) {
 			if (!(obj instanceof StepNode)) {

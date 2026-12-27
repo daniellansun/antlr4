@@ -32,6 +32,11 @@ import java.util.Set;
 /** Look for errors and deadcode stuff */
 public class UseDefAnalyzer {
 	// side-effect: updates Alternative with refs in actions
+	/**
+	 * Records token rule refs in actions.
+	 *
+	 * @param g grammar being processed
+	 */
 	public static void trackTokenRuleRefsInActions(Grammar g) {
 		for (Rule r : g.rules.values()) {
 			for (int i=1; i<=r.numberOfAlts; i++) {
@@ -57,6 +62,9 @@ public class UseDefAnalyzer {
 	 * {@code sempred} still receives a {@code null} local context during
 	 * prediction; use {@code $ctx} or a label to mark the predicate
 	 * context-dependent.</p>
+	 *
+	 * @param actionAST the action AST
+	 * @return {@code true} when {@code actionAST} references rule attributes via ANTLR {@code $}-attribute syntax ({@link ActionSplitter} is the sole writer of {@code PredicateTransition
 	 */
 	public static boolean actionIsContextDependent(ActionAST actionAST) {
 		String text = actionAST.token.getText();
@@ -111,15 +119,33 @@ public class UseDefAnalyzer {
 		}
 	}
 
-	/** Find all rules reachable from r directly or indirectly for all r in g */
+	/** Find all rules reachable from r directly or indirectly for all r in g
+	 *
+	 * @param g grammar being processed
+	 * @return the rule dependencies
+	 */
 	public static Map<Rule, Set<Rule>> getRuleDependencies(Grammar g) {
 		return getRuleDependencies(g, g.rules.values());
 	}
 
+	/**
+	 * Returns the rule dependencies.
+	 *
+	 * @param g the {@code LexerGrammar} value
+	 * @param modeName the mode name
+	 * @return the rule dependencies
+	 */
 	public static Map<Rule, Set<Rule>> getRuleDependencies(LexerGrammar g, String modeName) {
 		return getRuleDependencies(g, g.modes.get(modeName));
 	}
 
+	/**
+	 * Returns the rule dependencies.
+	 *
+	 * @param g grammar being processed
+	 * @param rules the rules
+	 * @return the rule dependencies
+	 */
 	public static Map<Rule, Set<Rule>> getRuleDependencies(Grammar g, Collection<Rule> rules) {
 		Map<Rule, Set<Rule>> dependencies = new HashMap<Rule, Set<Rule>>();
 

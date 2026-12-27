@@ -29,7 +29,17 @@ public final class ConflictDeathTrace {
 	@NotNull
 	private final String reason;
 
-	/** Creates an immutable death-trace record for a pruned MSLL derivation branch. */
+	/**
+	 * Creates an immutable death-trace record for a pruned MSLL derivation branch.
+	 *
+	 * @param decision decision number, or {@code -1} for an unforked failure
+	 * @param ruleIndex enclosing rule index
+	 * @param forkTokenIndex token index where the branch forked, or {@code -1}
+	 * @param alt alternative chosen at the fork, or {@code 0} when unforked
+	 * @param deathTokenIndex token index where the branch failed
+	 * @param offendingToken lookahead token at the failure, or {@code null}
+	 * @param reason pruning reason
+	 */
 	public ConflictDeathTrace(int decision,
 							  int ruleIndex,
 							  int forkTokenIndex,
@@ -47,43 +57,76 @@ public final class ConflictDeathTrace {
 		this.reason = reason;
 	}
 
-	/** Decision number where the pruned branch forked, or {@code -1} for an unforked root failure or upfront refusal. */
+	/**
+	 * Decision number where the pruned branch forked, or {@code -1} for an unforked root failure or upfront refusal.
+	 *
+	 * @return the decision number
+	 */
 	public int getDecision() {
 		return decision;
 	}
 
-	/** Enclosing rule index of the decision where the branch forked (or start rule index on unforked root failure). */
+	/**
+	 * Enclosing rule index of the decision where the branch forked (or start rule index on unforked root failure).
+	 *
+	 * @return the rule index
+	 */
 	public int getRuleIndex() {
 		return ruleIndex;
 	}
 
-	/** 0-based on-channel token step index where the branch forked (or {@code -1} for an unforked root failure). */
+	/**
+	 * 0-based on-channel token step index where the branch forked (or {@code -1} for an unforked root failure).
+	 *
+	 * @return the fork token index
+	 */
 	public int getForkTokenIndex() {
 		return forkTokenIndex;
 	}
 
-	/** 1-based alternative chosen when this branch forked (or {@code 0} for an unforked root failure). */
+	/**
+	 * 1-based alternative chosen when this branch forked (or {@code 0} for an unforked root failure).
+	 *
+	 * @return the alternative number
+	 */
 	public int getAlt() {
 		return alt;
 	}
 
-	/** 0-based on-channel token step index where this branch failed. */
+	/**
+	 * 0-based on-channel token step index where this branch failed.
+	 *
+	 * @return the death token index
+	 */
 	public int getDeathTokenIndex() {
 		return deathTokenIndex;
 	}
 
-	/** Offending lookahead token at the point of failure, if any. */
+	/**
+	 * Offending lookahead token at the point of failure, if any.
+	 *
+	 * @return the offending token, or {@code null} when none was recorded
+	 */
 	@Nullable
 	public Token getOffendingToken() {
 		return offendingToken;
 	}
 
-	/** Human-readable pruning reason (mismatch, static reject, predicate, cycle, or validation). */
+	/**
+	 * Human-readable pruning reason (mismatch, static reject, predicate, cycle, or validation).
+	 *
+	 * @return the pruning reason
+	 */
 	@NotNull
 	public String getReason() {
 		return reason;
 	}
 
+	/**
+	 * Returns the decision, rule, alternative, token indexes, offending text, and reason.
+	 *
+	 * @return a debug description of this trace
+	 */
 	@Override
 	public String toString() {
 		String tokText = offendingToken != null ? offendingToken.getText() : "<none>";

@@ -87,7 +87,15 @@ import java.util.List;
  * {@code \<} and {@code \>}.</p>
  */
 public class ParseTreePatternMatcher {
+	/**
+	 * Thrown when compiling a pattern cannot invoke its start rule.
+	 */
 	public static class CannotInvokeStartRule extends RuntimeException {
+		/**
+		 * Creates an exception whose cause is {@code e}.
+		 *
+		 * @param e failure that prevented the start rule from running
+		 */
 		public CannotInvokeStartRule(Throwable e) {
 			super(e);
 		}
@@ -95,6 +103,9 @@ public class ParseTreePatternMatcher {
 
 	// Fixes https://github.com/antlr/antlr4/issues/413
 	// "Tree pattern compilation doesn't check for a complete parse"
+	/**
+	 * Thrown when the start rule stops before the end of the pattern.
+	 */
 	public static class StartRuleDoesNotConsumeFullPattern extends RuntimeException {
 	}
 
@@ -108,8 +119,17 @@ public class ParseTreePatternMatcher {
 	 */
 	private final Parser parser;
 
+	/**
+	 * Delimiter that opens a token or rule tag. The default is {@code "<"}.
+	 */
 	protected String start = "<";
+	/**
+	 * Delimiter that closes a token or rule tag. The default is {@code ">"}.
+	 */
 	protected String stop = ">";
+	/**
+	 * Prefix that escapes a start or stop delimiter. The default is a backslash.
+	 */
 	protected String escape = "\\"; // e.g., \< and \> must escape BOTH!
 
 	/**
@@ -117,6 +137,9 @@ public class ParseTreePatternMatcher {
 	 * {@link Parser} object. The lexer input stream is altered for tokenizing
 	 * the tree patterns. The parser is used as a convenient mechanism to get
 	 * the grammar name, plus token, rule names.
+	 *
+	 * @param lexer lexer that tokenizes the text between tags
+	 * @param parser parser that supplies grammar, token, and rule names
 	 */
 	public ParseTreePatternMatcher(Lexer lexer, Parser parser) {
 		this.lexer = lexer;
@@ -148,14 +171,29 @@ public class ParseTreePatternMatcher {
 		this.escape = escapeLeft;
 	}
 
-	/** Does {@code pattern} matched as rule {@code patternRuleIndex} match {@code tree}? */
+	/**
+	 * Tests whether {@code pattern}, parsed as rule {@code patternRuleIndex}, matches {@code tree}.
+	 *
+	 * @param tree tree to test
+	 * @param pattern pattern text
+	 * @param patternRuleIndex start rule used to compile {@code pattern}
+	 * @return {@code true} when the compiled pattern matches {@code tree}
+	 * @throws RecognitionException when the pattern fails to parse
+	 * @throws CannotInvokeStartRule when the start rule cannot be invoked
+	 * @throws StartRuleDoesNotConsumeFullPattern when the start rule leaves input unconsumed
+	 */
 	public boolean matches(ParseTree tree, String pattern, int patternRuleIndex) {
 		ParseTreePattern p = compile(pattern, patternRuleIndex);
 		return matches(tree, p);
 	}
 
-	/** Does {@code pattern} matched as rule patternRuleIndex match tree? Pass in a
-	 *  compiled pattern instead of a string representation of a tree pattern.
+	/**
+	 * Tests whether the compiled {@code pattern} matches {@code tree}.
+	 *
+	 * @param tree tree to test
+	 * @param pattern compiled pattern
+	 * @return {@code true} when every pattern node matches
+	 * @throws IllegalArgumentException when {@code tree} or the pattern tree is {@code null}
 	 */
 	public boolean matches(ParseTree tree, ParseTreePattern pattern) {
 		MultiMap<String, ParseTree> labels = new MultiMap<>();
@@ -167,6 +205,14 @@ public class ParseTreePatternMatcher {
 	 * Compare {@code pattern} matched as rule {@code patternRuleIndex} against
 	 * {@code tree} and return a {@link ParseTreeMatch} object that contains the
 	 * matched elements, or the node at which the match failed.
+	 *
+	 * @param tree tree to compare
+	 * @param pattern pattern text
+	 * @param patternRuleIndex start rule used to compile {@code pattern}
+	 * @return the match, including a mismatched node when comparison fails
+	 * @throws RecognitionException when the pattern fails to parse
+	 * @throws CannotInvokeStartRule when the start rule cannot be invoked
+	 * @throws StartRuleDoesNotConsumeFullPattern when the start rule leaves input unconsumed
 	 */
 	public ParseTreeMatch match(ParseTree tree, String pattern, int patternRuleIndex) {
 		ParseTreePattern p = compile(pattern, patternRuleIndex);
@@ -178,6 +224,11 @@ public class ParseTreePatternMatcher {
 	 * {@link ParseTreeMatch} object that contains the matched elements, or the
 	 * node at which the match failed. Pass in a compiled pattern instead of a
 	 * string representation of a tree pattern.
+	 *
+	 * @param tree tree to compare
+	 * @param pattern compiled pattern
+	 * @return the match, including a mismatched node when comparison fails
+	 * @throws IllegalArgumentException when {@code tree} or the pattern tree is {@code null}
 	 */
 	@NotNull
 	public ParseTreeMatch match(@NotNull ParseTree tree, @NotNull ParseTreePattern pattern) {
@@ -189,6 +240,14 @@ public class ParseTreePatternMatcher {
 	/**
 	 * For repeated use of a tree pattern, compile it to a
 	 * {@link ParseTreePattern} using this method.
+	 *
+	 * @param pattern pattern text
+	 * @param patternRuleIndex start rule that parses {@code pattern}
+	 * @return the compiled pattern
+	 * @throws RecognitionException when the pattern fails to parse
+	 * @throws CannotInvokeStartRule when the start rule cannot be invoked
+	 * @throws StartRuleDoesNotConsumeFullPattern when the start rule leaves input unconsumed
+	 * @throws IllegalArgumentException when {@code pattern} contains an unknown or invalid tag
 	 */
 	public ParseTreePattern compile(String pattern, int patternRuleIndex) {
 		List<? extends Token> tokenList = tokenize(pattern);
@@ -228,6 +287,8 @@ public class ParseTreePatternMatcher {
 	/**
 	 * Used to convert the tree pattern string into a series of tokens. The
 	 * input stream is reset.
+	 *
+	 * @return the lexer passed to the constructor
 	 */
 	@NotNull
 	public Lexer getLexer() {
@@ -237,6 +298,8 @@ public class ParseTreePatternMatcher {
 	/**
 	 * Used to collect to the grammar file name, token names, rule names for
 	 * used to parse the pattern into a parse tree.
+	 *
+	 * @return the parser passed to the constructor
 	 */
 	@NotNull
 	public Parser getParser() {
@@ -253,6 +316,11 @@ public class ParseTreePatternMatcher {
 	 * a corresponding node in {@code patternTree}, or {@code null} if the match
 	 * was successful. The specific node returned depends on the matching
 	 * algorithm used by the implementation, and may be overridden.
+	 *
+	 * @param tree tree node to compare
+	 * @param patternTree pattern node to compare against {@code tree}
+	 * @param labels map filled with tag names and the nodes that matched them
+	 * @throws IllegalArgumentException when {@code tree} or {@code patternTree} is {@code null}
 	 */
 	@Nullable
 	protected ParseTree matchImpl(@NotNull ParseTree tree,
@@ -349,7 +417,12 @@ public class ParseTreePatternMatcher {
 		return tree;
 	}
 
-	/** Is {@code t} {@code (expr <expr>)} subtree? */
+	/**
+	 * Returns the rule tag of a single-child rule node, when that child is a {@link RuleTagToken}.
+	 *
+	 * @param t tree node to inspect
+	 * @return that rule tag, or {@code null} when {@code t} is not a rule-tag subtree
+	 */
 	protected RuleTagToken getRuleTagToken(ParseTree t) {
 		if ( t instanceof RuleNode ) {
 			RuleNode r = (RuleNode)t;
@@ -364,6 +437,13 @@ public class ParseTreePatternMatcher {
 		return null;
 	}
 
+	/**
+	 * Splits {@code pattern} into text and tags and tokenizes the text with {@link #getLexer()}.
+	 *
+	 * @param pattern pattern text
+	 * @return tokens for the text chunks and tag tokens for the tags
+	 * @throws IllegalArgumentException when a tag names an unknown token or rule, or is not a name
+	 */
 	public List<? extends Token> tokenize(String pattern) {
 		// split pattern into chunks: sea (raw input) and islands (<ID>, <expr>)
 		List<Chunk> chunks = split(pattern);
@@ -409,7 +489,14 @@ public class ParseTreePatternMatcher {
 		return tokens;
 	}
 
-	/** Split {@code <ID> = <e:expr> ;} into 4 chunks for tokenizing by {@link #tokenize}. */
+	/**
+	 * Splits {@code pattern} into text and tag chunks. Escape prefixes are removed from text chunks.
+	 * The example {@code <ID> = <e:expr> ;} yields four chunks.
+	 *
+	 * @param pattern pattern text
+	 * @return the chunks in order
+	 * @throws IllegalArgumentException when a tag is unterminated, has no start delimiter, or has delimiters out of order
+	 */
 	public List<Chunk> split(String pattern) {
 		int p = 0;
 		int n = pattern.length();

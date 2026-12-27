@@ -11,12 +11,21 @@ import org.antlr.v4.runtime.misc.NotNull;
 
 import java.util.List;
 
+/**
+ * Default {@link ParseTreeVisitor} that dispatches through
+ * {@link ParseTree#accept} and aggregates child results.
+ *
+ * @param <Result> the visit result type
+ */
 public abstract class AbstractParseTreeVisitor<Result> implements ParseTreeVisitor<Result> {
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>The default implementation calls {@link ParseTree#accept} on the
 	 * specified tree.</p>
+	 *
+	 * @param tree the tree to visit
+	 * @return the result of {@code tree.accept(this)}
 	 */
 	@Override
 	public Result visit(@NotNull ParseTree tree) {
@@ -37,6 +46,9 @@ public abstract class AbstractParseTreeVisitor<Result> implements ParseTreeVisit
 	 * <p>The default implementation is not safe for use in visitors that modify
 	 * the tree structure. Visitors that modify the tree should override this
 	 * method to behave properly in respect to the specific algorithm in use.</p>
+	 *
+	 * @param node the rule node whose children are visited
+	 * @return the aggregate result of the visited children
 	 */
 	@Override
 	public Result visitChildren(@NotNull RuleNode node) {
@@ -74,6 +86,9 @@ public abstract class AbstractParseTreeVisitor<Result> implements ParseTreeVisit
 	 *
 	 * <p>The default implementation returns the result of
 	 * {@link #defaultResult defaultResult}.</p>
+	 *
+	 * @param node the terminal node
+	 * @return {@link #defaultResult()}
 	 */
 	@Override
 	public Result visitTerminal(@NotNull TerminalNode node) {
@@ -85,6 +100,9 @@ public abstract class AbstractParseTreeVisitor<Result> implements ParseTreeVisit
 	 *
 	 * <p>The default implementation returns the result of
 	 * {@link #defaultResult defaultResult}.</p>
+	 *
+	 * @param node the error node
+	 * @return {@link #defaultResult()}
 	 */
 	@Override
 	public Result visitErrorNode(@NotNull ErrorNode node) {

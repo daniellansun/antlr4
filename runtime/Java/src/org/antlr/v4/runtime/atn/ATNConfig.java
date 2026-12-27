@@ -91,6 +91,15 @@ public class ATNConfig {
 	@NotNull
 	private PredictionContext context;
 
+	/**
+	 * Creates a config at {@code state} predicting {@code alt} under {@code context}.
+	 * Outer-context depth and precedence-filter suppression start clear.
+	 * {@code alt} is stored in the low 24 bits.
+	 *
+	 * @param state ATN location of this configuration
+	 * @param alt predicted alternative, or the lexer rule number
+	 * @param context syntactic call stack for this configuration
+	 */
 	protected ATNConfig(@NotNull ATNState state,
 						int alt,
 						@NotNull PredictionContext context)
@@ -101,6 +110,14 @@ public class ATNConfig {
 		this.context = context;
 	}
 
+	/**
+	 * Copies alternative, outer-context depth, and precedence-filter suppression
+	 * from {@code c}, and installs {@code state} and {@code context}.
+	 *
+	 * @param c configuration whose packed alternative word is copied
+	 * @param state ATN location of the new configuration
+	 * @param context syntactic call stack of the new configuration
+	 */
 	protected ATNConfig(@NotNull ATNConfig c, @NotNull ATNState state, @NotNull PredictionContext context)
     {
 		this.state = state;
@@ -108,14 +125,41 @@ public class ATNConfig {
 		this.context = context;
 	}
 
+	/**
+	 * Creates a config with {@link SemanticContext#NONE} and no lexer actions.
+	 *
+	 * @param state ATN location
+	 * @param alt predicted alternative
+	 * @param context syntactic call stack, or {@code null}
+	 * @return the smallest concrete config that stores those values
+	 */
 	public static ATNConfig create(@NotNull ATNState state, int alt, @Nullable PredictionContext context) {
 		return create(state, alt, context, SemanticContext.NONE, null);
 	}
 
+	/**
+	 * Creates a config with no lexer actions. A non-{@link SemanticContext#NONE} predicate selects {@code SemanticContextATNConfig}.
+	 *
+	 * @param state ATN location
+	 * @param alt predicted alternative
+	 * @param context syntactic call stack, or {@code null}
+	 * @param semanticContext predicate that must be true for this config
+	 * @return the smallest concrete config that stores those values
+	 */
 	public static ATNConfig create(@NotNull ATNState state, int alt, @Nullable PredictionContext context, @NotNull SemanticContext semanticContext) {
 		return create(state, alt, context, semanticContext, null);
 	}
 
+	/**
+	 * Creates the smallest config for the predicate and lexer actions. {@link SemanticContext#NONE} and a {@code null} executor use {@link ATNConfig}.
+	 *
+	 * @param state ATN location
+	 * @param alt predicted alternative
+	 * @param context syntactic call stack, or {@code null}
+	 * @param semanticContext predicate that must be true for this config
+	 * @param lexerActionExecutor lexer actions if this config is accepted, or {@code null}
+	 * @return the smallest concrete config that stores those values
+	 */
 	public static ATNConfig create(@NotNull ATNState state, int alt, @Nullable PredictionContext context, @NotNull SemanticContext semanticContext, LexerActionExecutor lexerActionExecutor) {
 		if (semanticContext != SemanticContext.NONE) {
 			if (lexerActionExecutor != null) {
@@ -133,22 +177,41 @@ public class ATNConfig {
 		}
 	}
 
-	/** Gets the ATN state associated with this configuration */
+	/**
+	 * Gets the ATN state associated with this configuration.
+	 *
+	 * @return the ATN state of this configuration
+	 */
 	@NotNull
 	public final ATNState getState() {
 		return state;
 	}
 
-	/** What alt (or lexer rule) is predicted by this configuration */
+	/**
+	 * Returns the alternative, or lexer rule, predicted by this configuration.
+	 * The value is the low 24 bits of the packed alternative word.
+	 *
+	 * @return the predicted alternative
+	 */
 	public final int getAlt() {
 		return altAndOuterContextDepth & 0x00FFFFFF;
 	}
 
+	/**
+	 * Returns the syntactic call stack for this configuration.
+	 *
+	 * @return the prediction context
+	 */
 	@NotNull
 	public final PredictionContext getContext() {
 		return context;
 	}
 
+	/**
+	 * Replaces the syntactic call stack.
+	 *
+	 * @param context prediction context to store
+	 */
 	public void setContext(@NotNull PredictionContext context) {
 		this.context = context;
 	}
@@ -156,12 +219,19 @@ public class ATNConfig {
 	/**
 	 * Replaces {@link #context} with a structurally equal canonical instance
 	 * from {@link ATN#getCachedContext}.
+	 *
+	 * @param canonical context with the same hash code as {@link #getContext()}
 	 */
 	final void setCanonicalContext(@NotNull PredictionContext canonical) {
 		assert canonical.hashCode() == this.context.hashCode();
 		this.context = canonical;
 	}
 
+	/**
+	 * Returns whether closure has stepped into the invoking context.
+	 *
+	 * @return {@code true} when {@link #getOuterContextDepth()} is not zero
+	 */
 	public final boolean getReachesIntoOuterContext() {
 		return getOuterContextDepth() != 0;
 	}
@@ -177,11 +247,20 @@ public class ATNConfig {
 	 * closure() tracks the depth of how far we dip into the outer context:
 	 * depth &gt; 0.  Note that it may not be totally accurate depth since I
 	 * don't ever decrement. TODO: make it a boolean then</p>
+	 *
+	 * @return the saturated outer-context depth, from 0 through 127
 	 */
 	public final int getOuterContextDepth() {
 		return (altAndOuterContextDepth >>> 24) & 0x7F;
 	}
 
+	/**
+	 * Stores {@code outerContextDepth} in bits 24 through 30. Values below 0
+	 * become 0 and values above 127 become 127, so the precedence-filter bit
+	 * is left unchanged.
+	 *
+	 * @param outerContextDepth depth to store
+	 */
 	public void setOuterContextDepth(int outerContextDepth) {
 		assert outerContextDepth >= 0;
 		// clamp negative values and saturate at 0x7F so bit 31 (SUPPRESS_PRECEDENCE_FILTER) is never corrupted
@@ -194,37 +273,91 @@ public class ATNConfig {
 		this.altAndOuterContextDepth = (outerContextDepth << 24) | (altAndOuterContextDepth & ~0x7F000000);
 	}
 
+	/**
+	 * Returns lexer actions to execute if this configuration is accepted.
+	 * This implementation has none.
+	 *
+	 * @return {@code null}
+	 */
 	@Nullable
 	public LexerActionExecutor getLexerActionExecutor() {
 		return null;
 	}
 
+	/**
+	 * Returns the predicate that must be true for this configuration.
+	 * This implementation returns {@link SemanticContext#NONE}.
+	 *
+	 * @return {@link SemanticContext#NONE}
+	 */
 	@NotNull
 	public SemanticContext getSemanticContext() {
 		return SemanticContext.NONE;
 	}
 
+	/**
+	 * Returns whether this configuration has crossed a non-greedy decision.
+	 * This implementation has not.
+	 *
+	 * @return {@code false}
+	 */
 	public boolean hasPassedThroughNonGreedyDecision() {
 		return false;
 	}
 
+	/**
+	 * Returns a config with the same state, context, predicate, and lexer actions. A subclass non-greedy flag is kept only when a lexer-action executor is also present.
+	 *
+	 * @return the copied configuration
+	 */
 	@Override
 	public final ATNConfig clone() {
 		return transform(this.getState(), false);
 	}
 
+	/**
+	 * Returns a config at {@code state} keeping this context, predicate, and lexer actions. When {@code checkNonGreedy} is true, a non-greedy pass is recorded if this config already has one or {@code state} is a non-greedy {@link DecisionState}.
+	 *
+	 * @param state ATN location of the result
+	 * @param checkNonGreedy whether to record a non-greedy decision on {@code state}
+	 * @return the smallest config that stores the result
+	 */
 	public final ATNConfig transform(@NotNull ATNState state, boolean checkNonGreedy) {
 		return transform(state, this.context, this.getSemanticContext(), checkNonGreedy, this.getLexerActionExecutor());
 	}
 
+	/**
+	 * Returns {@link #transform(ATNState, boolean)} with {@code semanticContext} replacing this config's predicate.
+	 *
+	 * @param state ATN location of the result
+	 * @param semanticContext predicate stored on the result
+	 * @param checkNonGreedy whether to record a non-greedy decision on {@code state}
+	 * @return the smallest config that stores the result
+	 */
 	public final ATNConfig transform(@NotNull ATNState state, @NotNull SemanticContext semanticContext, boolean checkNonGreedy) {
 		return transform(state, this.context, semanticContext, checkNonGreedy, this.getLexerActionExecutor());
 	}
 
+	/**
+	 * Returns {@link #transform(ATNState, boolean)} with {@code context} replacing this config's call stack.
+	 *
+	 * @param state ATN location of the result
+	 * @param context call stack stored on the result
+	 * @param checkNonGreedy whether to record a non-greedy decision on {@code state}
+	 * @return the smallest config that stores the result
+	 */
 	public final ATNConfig transform(@NotNull ATNState state, @Nullable PredictionContext context, boolean checkNonGreedy) {
 		return transform(state, context, this.getSemanticContext(), checkNonGreedy, this.getLexerActionExecutor());
 	}
 
+	/**
+	 * Returns {@link #transform(ATNState, boolean)} with {@code lexerActionExecutor} replacing this config's lexer actions.
+	 *
+	 * @param state ATN location of the result
+	 * @param lexerActionExecutor lexer actions stored on the result, or {@code null}
+	 * @param checkNonGreedy whether to record a non-greedy decision on {@code state}
+	 * @return the smallest config that stores the result
+	 */
 	public final ATNConfig transform(@NotNull ATNState state, LexerActionExecutor lexerActionExecutor, boolean checkNonGreedy) {
 		return transform(state, context, this.getSemanticContext(), checkNonGreedy, lexerActionExecutor);
 	}
@@ -284,12 +417,30 @@ public class ATNConfig {
 			|| target instanceof DecisionState && ((DecisionState)target).nonGreedy;
 	}
 
+	/**
+	 * Returns a config whose call stack is this stack with {@code context}
+	 * appended through {@code contextCache}. The non-greedy flag is not
+	 * re-evaluated.
+	 *
+	 * @param context return state appended above the current call stack
+	 * @param contextCache cache that interns the appended context
+	 * @return the config with the appended call stack
+	 */
 	public ATNConfig appendContext(int context, PredictionContextCache contextCache) {
 		PredictionContext appendedContext = getContext().appendContext(context, contextCache);
 		ATNConfig result = transform(getState(), appendedContext, false);
 		return result;
 	}
 
+	/**
+	 * Returns a config whose call stack is this stack with {@code context}
+	 * appended through {@code contextCache}. The non-greedy flag is not
+	 * re-evaluated.
+	 *
+	 * @param context suffix appended above the current call stack
+	 * @param contextCache cache that interns the appended context
+	 * @return the config with the appended call stack
+	 */
 	public ATNConfig appendContext(PredictionContext context, PredictionContextCache contextCache) {
 		PredictionContext appendedContext = getContext().appendContext(context, contextCache);
 		ATNConfig result = transform(getState(), appendedContext, false);
@@ -396,10 +547,20 @@ public class ATNConfig {
 		}
 	}
 
+	/**
+	 * Returns whether the precedence filter must not eliminate this configuration.
+	 *
+	 * @return {@code true} when the high bit of the packed alternative word is set
+	 */
 	public final boolean isPrecedenceFilterSuppressed() {
 		return (altAndOuterContextDepth & SUPPRESS_PRECEDENCE_FILTER) != 0;
 	}
 
+	/**
+	 * Sets or clears the precedence-filter suppression bit.
+	 *
+	 * @param value {@code true} to keep this configuration in the precedence filter
+	 */
 	public final void setPrecedenceFilterSuppressed(boolean value) {
 		if (value) {
 			this.altAndOuterContextDepth |= SUPPRESS_PRECEDENCE_FILTER;
@@ -409,10 +570,12 @@ public class ATNConfig {
 		}
 	}
 
-	/** An ATN configuration is equal to another if both have
-     *  the same state, they predict the same alternative, and
-     *  syntactic/semantic contexts are the same.
-     */
+	/**
+	 * Returns whether {@code o} is an {@link ATNConfig} with the same state, alternative, outer-context reach, precedence suppression, non-greedy flag, contexts, and lexer actions.
+	 *
+	 * @param o object to compare
+	 * @return {@code true} when {@code o} is an equal {@link ATNConfig}
+	 */
     @Override
     public boolean equals(Object o) {
 		if (!(o instanceof ATNConfig)) {
@@ -422,6 +585,15 @@ public class ATNConfig {
 		return this.equals((ATNConfig)o);
 	}
 
+	/**
+	 * Compares state number, alternative, outer-context reach, precedence-filter
+	 * suppression, the non-greedy flag, prediction context, semantic context,
+	 * and lexer-action executor. Contexts and predicates may be equal without
+	 * being the same instance.
+	 *
+	 * @param other configuration to compare, or {@code null}
+	 * @return {@code true} when every compared property matches
+	 */
 	public boolean equals(ATNConfig other) {
 		if (this == other) {
 			return true;
@@ -462,6 +634,11 @@ public class ATNConfig {
 		return Integer.rotateLeft(h ^ k, 13) * 5 + MURMUR_N;
 	}
 
+	/**
+	 * Returns a MurmurHash3 mix of state, alternative, outer-context reach, context, predicate, non-greedy flag, and lexer actions. Zero becomes 1.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		// Bit-exact MurmurHash3 matching the 7-word sequence:
@@ -544,15 +721,36 @@ public class ATNConfig {
 		return builder.toString();
 	}
 
+	/**
+	 * Returns {@code (state,alt,?)} for each context path, without expanding the call stack.
+	 *
+	 * @return the configuration text
+	 */
 	@Override
 	public String toString() {
 		return toString(null, true, false);
 	}
 
+	/**
+	 * Returns the configuration text with the call stack expanded when
+	 * {@code recog} can name the states.
+	 *
+	 * @param recog recognizer that supplies rule names, or {@code null}
+	 * @param showAlt whether each tuple includes {@link #getAlt()}
+	 * @return the configuration text
+	 */
 	public String toString(@Nullable Recognizer<?, ?> recog, boolean showAlt) {
 		return toString(recog, showAlt, true);
 	}
 
+	/**
+	 * Returns one parenthesized tuple per context path: state, optional alternative, context or {@code ?}, a non-{@link SemanticContext#NONE} predicate, and {@code up=} depth.
+	 *
+	 * @param recog recognizer that supplies rule names, or {@code null}
+	 * @param showAlt whether each tuple includes {@link #getAlt()}
+	 * @param showContext whether to expand the call stack; {@code false} prints {@code ?}
+	 * @return the configuration text
+	 */
 	public String toString(@Nullable Recognizer<?, ?> recog, boolean showAlt, boolean showContext) {
 		StringBuilder buf = new StringBuilder();
 //		if ( state.ruleIndex>=0 ) {
@@ -610,16 +808,38 @@ public class ATNConfig {
 		@NotNull
 		private final SemanticContext semanticContext;
 
+		/**
+		 * Creates a config that stores {@code semanticContext}.
+		 *
+		 * @param semanticContext predicate required by this configuration
+		 * @param state ATN location
+		 * @param alt predicted alternative
+		 * @param context syntactic call stack, or {@code null}
+		 */
 		public SemanticContextATNConfig(SemanticContext semanticContext, @NotNull ATNState state, int alt, @Nullable PredictionContext context) {
 			super(state, alt, context);
 			this.semanticContext = semanticContext;
 		}
 
+		/**
+		 * Copies the packed alternative word from {@code c} and stores
+		 * {@code semanticContext}.
+		 *
+		 * @param semanticContext predicate required by this configuration
+		 * @param c configuration whose alternative word is copied
+		 * @param state ATN location
+		 * @param context syntactic call stack, or {@code null}
+		 */
 		public SemanticContextATNConfig(SemanticContext semanticContext, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context) {
 			super(c, state, context);
 			this.semanticContext = semanticContext;
 		}
 
+		/**
+		 * Returns the predicate stored by this configuration.
+		 *
+		 * @return {@code semanticContext}
+		 */
 		@Override
 		public SemanticContext getSemanticContext() {
 			return semanticContext;
@@ -640,12 +860,32 @@ public class ATNConfig {
 		private final LexerActionExecutor lexerActionExecutor;
 		private final boolean passedThroughNonGreedyDecision;
 
+		/**
+		 * Creates a config that stores lexer actions and the non-greedy flag.
+		 *
+		 * @param lexerActionExecutor lexer actions, or {@code null}
+		 * @param state ATN location
+		 * @param alt predicted alternative
+		 * @param context syntactic call stack, or {@code null}
+		 * @param passedThroughNonGreedyDecision whether a non-greedy decision was crossed
+		 */
 		public ActionATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull ATNState state, int alt, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
 			super(state, alt, context);
 			this.lexerActionExecutor = lexerActionExecutor;
 			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
+		/**
+		 * Copies the packed alternative word from {@code c}. {@code c} must still
+		 * report {@link SemanticContext#NONE}.
+		 *
+		 * @param lexerActionExecutor lexer actions, or {@code null}
+		 * @param c configuration whose alternative word is copied
+		 * @param state ATN location
+		 * @param context syntactic call stack, or {@code null}
+		 * @param passedThroughNonGreedyDecision whether a non-greedy decision was crossed
+		 * @throws UnsupportedOperationException if {@code c} has a non-default predicate
+		 */
 		protected ActionATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
 			super(c, state, context);
 			if (c.getSemanticContext() != SemanticContext.NONE) {
@@ -656,11 +896,21 @@ public class ATNConfig {
 			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
+		/**
+		 * Returns the lexer actions stored by this configuration.
+		 *
+		 * @return the lexer-action executor, or {@code null}
+		 */
 		@Override
 		public LexerActionExecutor getLexerActionExecutor() {
 			return lexerActionExecutor;
 		}
 
+		/**
+		 * Returns whether this configuration has crossed a non-greedy decision.
+		 *
+		 * @return the flag stored by this configuration
+		 */
 		@Override
 		public boolean hasPassedThroughNonGreedyDecision() {
 			return passedThroughNonGreedyDecision;
@@ -680,23 +930,55 @@ public class ATNConfig {
 		private final LexerActionExecutor lexerActionExecutor;
 		private final boolean passedThroughNonGreedyDecision;
 
+		/**
+		 * Creates a config that stores a predicate, lexer actions, and the
+		 * non-greedy flag.
+		 *
+		 * @param lexerActionExecutor lexer actions, or {@code null}
+		 * @param semanticContext predicate required by this configuration
+		 * @param state ATN location
+		 * @param alt predicted alternative
+		 * @param context syntactic call stack, or {@code null}
+		 * @param passedThroughNonGreedyDecision whether a non-greedy decision was crossed
+		 */
 		public ActionSemanticContextATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull SemanticContext semanticContext, @NotNull ATNState state, int alt, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
 			super(semanticContext, state, alt, context);
 			this.lexerActionExecutor = lexerActionExecutor;
 			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
+		/**
+		 * Copies the packed alternative word from {@code c} and stores the
+		 * predicate, lexer actions, and non-greedy flag.
+		 *
+		 * @param lexerActionExecutor lexer actions, or {@code null}
+		 * @param semanticContext predicate required by this configuration
+		 * @param c configuration whose alternative word is copied
+		 * @param state ATN location
+		 * @param context syntactic call stack, or {@code null}
+		 * @param passedThroughNonGreedyDecision whether a non-greedy decision was crossed
+		 */
 		public ActionSemanticContextATNConfig(LexerActionExecutor lexerActionExecutor, @NotNull SemanticContext semanticContext, @NotNull ATNConfig c, @NotNull ATNState state, @Nullable PredictionContext context, boolean passedThroughNonGreedyDecision) {
 			super(semanticContext, c, state, context);
 			this.lexerActionExecutor = lexerActionExecutor;
 			this.passedThroughNonGreedyDecision = passedThroughNonGreedyDecision;
 		}
 
+		/**
+		 * Returns the lexer actions stored by this configuration.
+		 *
+		 * @return the lexer-action executor, or {@code null}
+		 */
 		@Override
 		public LexerActionExecutor getLexerActionExecutor() {
 			return lexerActionExecutor;
 		}
 
+		/**
+		 * Returns whether this configuration has crossed a non-greedy decision.
+		 *
+		 * @return the flag stored by this configuration
+		 */
 		@Override
 		public boolean hasPassedThroughNonGreedyDecision() {
 			return passedThroughNonGreedyDecision;

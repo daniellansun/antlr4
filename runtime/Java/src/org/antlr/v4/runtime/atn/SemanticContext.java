@@ -91,6 +91,10 @@ public abstract class SemanticContext {
 	 * capture context dependent predicates in the context in which we begin
 	 * prediction, so we passed in the outer context here in case of context
 	 * dependent predicate evaluation.</p>
+	 *
+	 * @param parser recognizer that evaluates the predicate
+	 * @param parserCallStack local context for a context-dependent predicate; unused when the predicate is not context-dependent
+	 * @return {@code true} when the predicate accepts the current configuration
 	 */
 	public abstract <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack);
 
@@ -116,16 +120,38 @@ public abstract class SemanticContext {
 		return this;
 	}
 
+	/**
+	 * One semantic predicate, identified by rule and predicate index.
+	 */
 	public static class Predicate extends SemanticContext {
+		/**
+		 * Index of the rule that contains the predicate.
+		 */
 		public final int ruleIndex;
+		/**
+		 * Index of the predicate within {@link #ruleIndex}.
+		 */
 		public final int predIndex;
+		/**
+		 * {@code true} when the predicate reads local context, such as {@code $i}.
+		 */
 		public final boolean isCtxDependent;  // e.g., $i ref in pred
 		final int cachedHashCode;
 
+		/**
+		 * Creates the sentinel predicate {@code (-1, -1, false)}.
+		 */
 		protected Predicate() {
 			this(-1, -1, false);
 		}
 
+		/**
+		 * Creates a predicate and caches its MurmurHash.
+		 *
+		 * @param ruleIndex index of the rule that contains the predicate
+		 * @param predIndex index of the predicate within the rule
+		 * @param isCtxDependent {@code true} when evaluation needs {@code parserCallStack}
+		 */
 		public Predicate(int ruleIndex, int predIndex, boolean isCtxDependent) {
 			this.ruleIndex = ruleIndex;
 			this.predIndex = predIndex;
@@ -137,17 +163,35 @@ public abstract class SemanticContext {
 			this.cachedHashCode = MurmurHash.finish(hashCode, 3);
 		}
 
+		/**
+		 * Calls {@link Recognizer#sempred}. The local context is {@code parserCallStack} only when {@link #isCtxDependent} is true.
+		 *
+		 * @param parser recognizer whose semantic predicate is invoked
+		 * @param parserCallStack local context for a context-dependent predicate
+		 * @return the result of {@code sempred}
+		 */
 		@Override
 		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
 			RuleContext localctx = isCtxDependent ? parserCallStack : null;
 			return parser.sempred(localctx, ruleIndex, predIndex);
 		}
 
+		/**
+		 * Returns the cached MurmurHash of the rule index, predicate index, and context flag.
+		 *
+		 * @return the cached hash code
+		 */
 		@Override
 		public int hashCode() {
 			return cachedHashCode;
 		}
 
+		/**
+		 * Returns {@code true} when {@code obj} is a {@link Predicate} with the same indexes and context flag.
+		 *
+		 * @param obj object to compare
+		 * @return {@code true} when the predicates name the same rule predicate
+		 */
 		@Override
 		public boolean equals(Object obj) {
 			if (this == obj) return true;
@@ -158,12 +202,20 @@ public abstract class SemanticContext {
 				   this.isCtxDependent == p.isCtxDependent;
 		}
 
+		/**
+		 * Returns {@code {ruleIndex:predIndex}?}.
+		 *
+		 * @return the predicate text
+		 */
 		@Override
 		public String toString() {
 			return "{" + ruleIndex + ":" + predIndex + "}?";
 		}
 	}
 
+	/**
+	 * Precedence predicate {@code precedence >= prec}. Values 0 through 63 are interned.
+	 */
 	public static class PrecedencePredicate extends SemanticContext implements Comparable<PrecedencePredicate> {
 		private static final PrecedencePredicate[] CACHE = new PrecedencePredicate[64];
 		static {
@@ -172,12 +224,23 @@ public abstract class SemanticContext {
 			}
 		}
 
+		/**
+		 * Precedence compared with the parser's current precedence.
+		 */
 		public final int precedence;
 
+		/**
+		 * Creates a predicate with precedence 0.
+		 */
 		protected PrecedencePredicate() {
 			this.precedence = 0;
 		}
 
+		/**
+		 * Creates a predicate for {@code precedence >= prec}.
+		 *
+		 * @param precedence value passed to {@code precpred} as {@code precedence >= prec}
+		 */
 		public PrecedencePredicate(int precedence) {
 			this.precedence = precedence;
 		}
@@ -188,11 +251,25 @@ public abstract class SemanticContext {
 				: new PrecedencePredicate(precedence);
 		}
 
+		/**
+		 * Calls {@link Recognizer#precpred} with {@link #precedence}.
+		 *
+		 * @param parser recognizer whose precedence stack is tested
+		 * @param parserCallStack outer context passed to {@code precpred}
+		 * @return the result of {@link Recognizer#precpred} for {@link #precedence}
+		 */
 		@Override
 		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
 			return parser.precpred(parserCallStack, precedence);
 		}
 
+		/**
+		 * Reduces this predicate to {@link #NONE} when {@code precpred} accepts it, and to {@code null} when {@code precpred} rejects it.
+		 *
+		 * @param parser recognizer whose precedence stack is tested
+		 * @param parserCallStack outer context passed to {@code precpred}
+		 * @return {@link #NONE}, or {@code null} when the predicate is false
+		 */
 		@Override
 		public SemanticContext evalPrecedence(Recognizer<?, ?> parser, RuleContext parserCallStack) {
 			if (parser.precpred(parserCallStack, precedence)) {
@@ -203,16 +280,33 @@ public abstract class SemanticContext {
 			}
 		}
 
+		/**
+		 * Compares precedence values.
+		 *
+		 * @param o other precedence predicate
+		 * @return negative, zero, or positive when this precedence is less than, equal to, or greater than {@code o}
+		 */
 		@Override
 		public int compareTo(PrecedencePredicate o) {
 			return Integer.compare(precedence, o.precedence);
 		}
 
+		/**
+		 * Returns {@code 31 + precedence}.
+		 *
+		 * @return the hash code
+		 */
 		@Override
 		public int hashCode() {
 			return 31 + precedence;
 		}
 
+		/**
+		 * Returns {@code true} when {@code obj} is a {@link PrecedencePredicate} with the same precedence.
+		 *
+		 * @param obj object to compare
+		 * @return {@code true} when the precedences are equal
+		 */
 		@Override
 		public boolean equals(Object obj) {
 			if (this == obj) return true;
@@ -221,6 +315,11 @@ public abstract class SemanticContext {
 			return this.precedence == other.precedence;
 		}
 
+		/**
+		 * Returns {@code {precedence>=prec}?}.
+		 *
+		 * @return the predicate text
+		 */
 		@Override
 		// precedence >= _precedenceStack.peek()
 		public String toString() {
@@ -295,6 +394,10 @@ public abstract class SemanticContext {
 		 * <p>
 		 * The evaluation of predicates by this context is short-circuiting, but
 		 * unordered.</p>
+		 *
+		 * @param parser recognizer passed to each operand
+		 * @param parserCallStack local context passed to each operand
+		 * @return {@code true} when every operand evaluates to true
 		 */
 		@Override
 		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
@@ -363,6 +466,10 @@ public abstract class SemanticContext {
 		 * <p>
 		 * The evaluation of predicates by this context is short-circuiting, but
 		 * unordered.</p>
+		 *
+		 * @param parser recognizer passed to each operand
+		 * @param parserCallStack local context passed to each operand
+		 * @return {@code true} when any operand evaluates to true
 		 */
 		@Override
 		public <T> boolean eval(Recognizer<T, ?> parser, RuleContext parserCallStack) {
@@ -562,6 +669,10 @@ public abstract class SemanticContext {
 	}
 
 	/**
+	 * Returns the disjunction of {@code a} and {@code b}. {@code null} is ignored, {@link #NONE} yields {@link #NONE}, and two precedence predicates keep the greater precedence.
+	 * @param a first operand, or {@code null}
+	 * @param b second operand, or {@code null}
+	 * @return the reduced disjunction
 	 * @see ParserATNSimulator#getPredsForAmbigAlts
 	 */
 	public static SemanticContext or(SemanticContext a, SemanticContext b) {

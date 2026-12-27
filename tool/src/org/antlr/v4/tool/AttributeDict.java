@@ -24,8 +24,17 @@ import java.util.Set;
  *  must live in the same name space--no collisions allowed.
  */
 public class AttributeDict {
+    /**
+     * Name of this attribute dictionary.
+     */
     public String name;
+    /**
+     * AST of this attribute dictionary.
+     */
     public GrammarAST ast;
+	/**
+	 * Type of this attribute dictionary.
+	 */
 	public DictType type;
 
     /** All {@link Token} scopes (token labels) share the same fixed scope of
@@ -43,9 +52,34 @@ public class AttributeDict {
         predefinedTokenDict.add(new Attribute("int"));
     }
 
+    /**
+     * Which predefined or user-declared attribute scope a dictionary represents.
+     */
     public enum DictType {
-        ARG, RET, LOCAL, TOKEN,
-		PREDEFINED_RULE, PREDEFINED_LEXER_RULE,
+        /**
+         * Arguments declared on a rule.
+         */
+        ARG, 
+            /**
+             * Return values declared on a rule.
+             */
+            RET, 
+            /**
+             * Locals declared on a rule.
+             */
+            LOCAL, 
+            /**
+             * Attributes of a token label.
+             */
+            TOKEN,
+		/**
+		 * Predefined properties of a parser rule reference.
+		 */
+		PREDEFINED_RULE, 
+		    /**
+		     * Predefined properties of a lexer rule.
+		     */
+		    PREDEFINED_LEXER_RULE,
     }
 
     /** The list of {@link Attribute} objects. */
@@ -53,20 +87,53 @@ public class AttributeDict {
     public final LinkedHashMap<String, Attribute> attributes =
         new LinkedHashMap<String, Attribute>();
 
+	/**
+	 * Creates an empty attribute dictionary.
+	 */
 	public AttributeDict() {}
+	/**
+	 * Creates a attribute dictionary of token type {@code type}.
+	 *
+	 * @param type token type or result kind
+	 */
 	public AttributeDict(DictType type) { this.type = type; }
 
+	/**
+	 * Add.
+	 *
+	 * @param a the {@code Attribute} value
+	 * @return the resulting {@code Attribute}
+	 */
 	public Attribute add(Attribute a) { a.dict = this; return attributes.put(a.name, a); }
+    /**
+     * Get.
+     *
+     * @param name the name
+     * @return the resulting {@code Attribute}
+     */
     public Attribute get(String name) { return attributes.get(name); }
 
+    /**
+     * Returns {@code name}.
+     *
+     * @return {@code name}
+     */
     public String getName() {
         return name;
     }
 
+    /**
+     * Size.
+     *
+     * @return the resulting {@code int}
+     */
     public int size() { return attributes.size(); }
 
     /** Return the set of keys that collide from
      *  {@code this} and {@code other}.
+     *
+     * @param other value to compare with
+     * @return the set of keys that collide from {@code this} and {@code other}
      */
 	@NotNull
     public Set<String> intersection(@Nullable AttributeDict other) {
@@ -79,6 +146,11 @@ public class AttributeDict {
 		return result;
     }
 
+    /**
+     * Returns the debug text of this attribute dictionary.
+     *
+     * @return the debug text of this attribute dictionary
+     */
     @Override
     public String toString() {
         return getName()+":"+attributes;

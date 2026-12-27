@@ -48,6 +48,9 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	 */
 	protected final Grammar g;
 
+	/**
+	 * Decision states that set outer alt num in context of this grammar parser interpreter.
+	 */
 	protected BitSet decisionStatesThatSetOuterAltNumInContext;
 
 	/** Cache {@link LeftRecursiveRule#getPrimaryAlts()} and
@@ -57,6 +60,16 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	 */
 	protected int[][] stateToAltsMap;
 
+	/**
+	 * Creates a grammar parser interpreter from {@code g}, {@code grammarFileName}, {@code vocabulary}, {@code ruleNames}, {@code atn}, {@code input}.
+	 *
+	 * @param g grammar being processed
+	 * @param grammarFileName the grammar file name
+	 * @param vocabulary the vocabulary
+	 * @param ruleNames the rule names
+	 * @param atn the ATN
+	 * @param input character or token stream to parse
+	 */
 	public GrammarParserInterpreter(Grammar g,
 									String grammarFileName,
 									Vocabulary vocabulary,
@@ -75,6 +88,13 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 		}
 	}
 
+	/**
+	 * Creates a grammar parser interpreter from {@code g}, {@code atn}, {@code input}.
+	 *
+	 * @param g grammar being processed
+	 * @param atn the ATN
+	 * @param input character or token stream to parse
+	 */
 	public GrammarParserInterpreter(Grammar g, ATN atn, TokenStream input) {
 		super(g.fileName, g.getVocabulary(),
 			  Arrays.asList(g.getRuleNames()),
@@ -85,6 +105,14 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 		stateToAltsMap = new int[g.atn.states.size()][];
 	}
 
+	/**
+	 * Creates interpreter rule context.
+	 *
+	 * @param parent the parent
+	 * @param invokingStateNumber the invoking state number
+	 * @param ruleIndex the rule index
+	 * @return the resulting {@code InterpreterRuleContext}
+	 */
 	@Override
 	protected InterpreterRuleContext createInterpreterRuleContext(ParserRuleContext parent,
 																  int invokingStateNumber,
@@ -93,6 +121,9 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 		return new GrammarInterpreterRuleContext(parent, invokingStateNumber, ruleIndex);
 	}
 
+	/**
+	 * Reset.
+	 */
 	@Override
 	public void reset() {
 		super.reset();
@@ -104,6 +135,8 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	 *  For left-recursive rules, we track the primary block, which looks just
 	 *  like a regular rule's outer block, and the star loop block (always
 	 *  there even if 1 alt).
+	 *
+	 * @return the resulting {@code BitSet}
 	 */
 	public BitSet findOuterMostDecisionStates() {
 		BitSet track = new BitSet(atn.states.size());
@@ -165,6 +198,9 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	 *
 	 *  We use stateToAltsMap as a cache to avoid expensive calls to
 	 *  getRecursiveOpAlts().
+	 *
+	 * @param p the {@code DecisionState} value
+	 * @return the resulting {@code int}
 	 */
 	@Override
 	protected int visitDecisionState(DecisionState p) {
@@ -341,6 +377,15 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	// tree stack because of left recursive rule rewriting. grrrr!
 	 *
 	 * @since 4.5.1
+	 *
+	 * @param g grammar being processed
+	 * @param originalParser the original parser
+	 * @param tokens the tokens
+	 * @param startRuleIndex the start rule index
+	 * @param decision the decision
+	 * @param startIndex the start index
+	 * @param stopIndex the stop index
+	 * @return a list of parse trees, one for each alternative in a decision given the same input
 	 */
 	public static List<ParserRuleContext> getLookaheadParseTrees(Grammar g,
 	                                                             ParserInterpreter originalParser,
@@ -395,6 +440,11 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	 *  The Grammar object is used to correctly compute outer alternative
 	 *  numbers for parse tree nodes. A parser of the same type is created
 	 *  for subclasses of {@link ParserInterpreter}.
+	 *
+	 * @param g grammar being processed
+	 * @param originalParser the original parser
+	 * @param tokens the tokens
+	 * @return the resulting {@code ParserInterpreter}
 	 */
 	public static ParserInterpreter deriveTempParserInterpreter(Grammar g, Parser originalParser, TokenStream tokens) {
 		ParserInterpreter parser;
@@ -436,7 +486,16 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 	 *  recovery in line, we throw InputMismatchException to engage recover().
 	 */
 	public static class BailButConsumeErrorStrategy extends DefaultErrorStrategy {
+		/**
+		 * First error token index of this bail but consume error strategy.
+		 */
 		public int firstErrorTokenIndex = -1;
+		/**
+		 * Recover.
+		 *
+		 * @param recognizer the recognizer
+		 * @param e the {@code RecognitionException} value
+		 */
 		@Override
 		public void recover(Parser recognizer, RecognitionException e) {
 			int errIndex = recognizer.getInputStream().index();
@@ -450,6 +509,13 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 			}
 		}
 
+		/**
+		 * Recovers inline.
+		 *
+		 * @param recognizer the recognizer
+		 * @return the resulting {@code Token}
+		 * @throws RecognitionException when the grammar parser reports a recognition failure
+		 */
 		@Override
 		public Token recoverInline(Parser recognizer) throws RecognitionException {
 			int errIndex = recognizer.getInputStream().index();
@@ -463,6 +529,11 @@ public class GrammarParserInterpreter extends ParserInterpreter {
 			throw e;
 		}
 
+		/**
+		 * Sync.
+		 *
+		 * @param recognizer the recognizer
+		 */
 		@Override
 		public void sync(Parser recognizer) { } // don't consume anything; let it fail later
 	}

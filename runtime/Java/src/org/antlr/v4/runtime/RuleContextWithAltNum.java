@@ -21,19 +21,40 @@ import org.antlr.v4.runtime.atn.ATN;
 public class RuleContextWithAltNum extends ParserRuleContext {
 	private int altNumber;
 
+	/**
+	 * Creates a root context whose alternative number is
+	 * {@link ATN#INVALID_ALT_NUMBER}.
+	 */
 	public RuleContextWithAltNum() {
 		altNumber = ATN.INVALID_ALT_NUMBER;
 	}
 
+	/**
+	 * Creates a context with {@code parent} and {@code invokingStateNumber}.
+	 * The alternative number stays {@code 0} until {@link #setAltNumber} is called.
+	 *
+	 * @param parent parent context
+	 * @param invokingStateNumber invoking ATN state number
+	 */
 	public RuleContextWithAltNum(ParserRuleContext parent, int invokingStateNumber) {
 		super(parent, invokingStateNumber);
 	}
 
+	/**
+	 * Returns the alternative number stored by {@link #setAltNumber}.
+	 *
+	 * @return the stored alternative number
+	 */
 	@Override
 	public int getAltNumber() {
 		return altNumber;
 	}
 
+	/**
+	 * Stores {@code altNum} as the alternative number returned by {@link #getAltNumber}.
+	 *
+	 * @param altNum alternative number to store
+	 */
 	@Override
 	public void setAltNumber(int altNum) {
 		this.altNumber = altNum;

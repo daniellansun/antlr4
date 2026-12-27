@@ -93,6 +93,8 @@ class TagChunk extends Chunk {
 	 * This method returns a text representation of the tag chunk. Labeled tags
 	 * are returned in the form {@code label:tag}, and unlabeled tags are
 	 * returned as just the tag name.
+	 *
+	 * @return {@code label:tag} when a label is present, otherwise the tag
 	 */
 	@Override
 	public String toString() {

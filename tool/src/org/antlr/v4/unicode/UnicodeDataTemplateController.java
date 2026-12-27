@@ -96,6 +96,11 @@ public abstract class UnicodeDataTemplateController {
 		propertyAliases.put(alias, propertyName);
 	}
 
+	/**
+	 * Returns the properties.
+	 *
+	 * @return the properties
+	 */
 	public static Map<String, Object> getProperties() {
 		Map<String, IntervalSet> propertyCodePointRanges = new LinkedHashMap<String, IntervalSet>();
 		addUnicodeCategoryCodesToCodePointRanges(propertyCodePointRanges);

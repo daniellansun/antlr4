@@ -12,6 +12,14 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 /** Output model statement throwing a {@link org.antlr.v4.runtime.NoViableAltException} for a failed decision. */
 public class ThrowNoViableAlt extends ThrowRecognitionException {
+	/**
+	 * Stores the failed decision's source position through
+	 * {@link ThrowRecognitionException}. {@code expecting} is not stored.
+	 *
+	 * @param factory output-model factory building this statement
+	 * @param blkOrEbnfRootAST decision that had no viable alternative
+	 * @param expecting expected token set; not stored
+	 */
 	public ThrowNoViableAlt(OutputModelFactory factory, GrammarAST blkOrEbnfRootAST,
 							IntervalSet expecting)
 	{

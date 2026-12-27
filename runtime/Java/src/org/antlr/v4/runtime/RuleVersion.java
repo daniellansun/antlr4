@@ -11,6 +11,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
+ * Records the version of a grammar rule associated with an annotated element.
  *
  * @author Sam Harwell
  */
@@ -18,6 +19,11 @@ import java.lang.annotation.Target;
 @Target(ElementType.METHOD)
 public @interface RuleVersion {
 
+	/**
+	 * Returns the rule version required by the annotated element.
+	 *
+	 * @return the rule version
+	 */
 	int value();
 
 }

@@ -36,11 +36,25 @@ import java.util.Set;
  */
 final class StructuralCliffLint implements PerfLintPass {
 
+	/**
+	 * Returns whether {@code g} has a grammar tree and a rule table.
+	 *
+	 * @param g grammar being processed
+	 * @return {@code true} when {@code g.ast} and {@code g.rules} are set
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public boolean appliesTo(Grammar g) {
 		return g.ast != null && g.rules != null;
 	}
 
+	/**
+	 * Run.
+	 *
+	 * @param g grammar being processed
+	 * @param report the report
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void run(Grammar g, PerfLintReport report) {
 		for (Rule r : g.rules.values()) {
@@ -63,6 +77,10 @@ final class StructuralCliffLint implements PerfLintPass {
 	 * at least one non-recursive base alternative exists. Tree-recursive rules
 	 * (with any non-tail self-reference, such as {@code if/else} statements)
 	 * are intentionally excluded.
+	 *
+	 * @param g grammar being processed
+	 * @param r rule being checked
+	 * @param report the report
 	 */
 	private static void checkRightRecursion(Grammar g, Rule r, PerfLintReport report) {
 		List<GrammarAST> alts = topLevelAlts(r);
@@ -163,6 +181,12 @@ final class StructuralCliffLint implements PerfLintPass {
 		}
 	}
 
+	/**
+	 * Top level alts.
+	 *
+	 * @param r rule being checked
+	 * @return the resulting {@code List}
+	 */
 	static List<GrammarAST> topLevelAlts(Rule r) {
 		List<GrammarAST> alts = new ArrayList<GrammarAST>();
 		GrammarAST block = (GrammarAST) r.ast.getFirstChildWithType(ANTLRParser.BLOCK);
@@ -175,6 +199,12 @@ final class StructuralCliffLint implements PerfLintPass {
 		return alts;
 	}
 
+	/**
+	 * Unwrap alt.
+	 *
+	 * @param alt alternative being built
+	 * @return the resulting {@code GrammarAST}
+	 */
 	static GrammarAST unwrapAlt(GrammarAST alt) {
 		if (alt.getType() == ANTLRParser.LEXER_ALT_ACTION && alt.getChildCount() > 0) {
 			return (GrammarAST) alt.getChild(0);
@@ -182,6 +212,12 @@ final class StructuralCliffLint implements PerfLintPass {
 		return alt;
 	}
 
+	/**
+	 * Elements.
+	 *
+	 * @param alt alternative being built
+	 * @return the resulting {@code List}
+	 */
 	static List<GrammarAST> elements(GrammarAST alt) {
 		List<GrammarAST> result = new ArrayList<GrammarAST>(alt.getChildCount());
 		for (int i = 0, n = alt.getChildCount(); i < n; i++) {
@@ -195,6 +231,12 @@ final class StructuralCliffLint implements PerfLintPass {
 		return result;
 	}
 
+	/**
+	 * Unlabel.
+	 *
+	 * @param e the {@code GrammarAST} value
+	 * @return the resulting {@code GrammarAST}
+	 */
 	static GrammarAST unlabel(GrammarAST e) {
 		int t = e.getType();
 		if ((t == ANTLRParser.ASSIGN || t == ANTLRParser.PLUS_ASSIGN) && e.getChildCount() == 2) {
@@ -236,6 +278,13 @@ final class StructuralCliffLint implements PerfLintPass {
 		return elems.get(0);
 	}
 
+	/**
+	 * Simplify.
+	 *
+	 * @param outer the outer
+	 * @param inner the inner
+	 * @return the resulting {@code String}
+	 */
 	static String simplify(int outer, int inner) {
 		if (inner == ANTLRParser.POSITIVE_CLOSURE) {
 			return outer == ANTLRParser.POSITIVE_CLOSURE ? "+" : "*";

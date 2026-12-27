@@ -23,6 +23,8 @@ public @interface RuleDependencies {
 
 	/**
 	 * The set of rule dependencies for the annotated element.
+	 *
+	 * @return the repeated {@link RuleDependency} values
 	 */
 	RuleDependency[] value();
 

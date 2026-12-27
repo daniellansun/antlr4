@@ -59,6 +59,18 @@ public class DecisionEventInfo {
 	 */
 	public final boolean fullCtx;
 
+	/**
+	 * Records one prediction event.
+	 *
+	 * @param decision decision number
+	 * @param state simulator state at the event, or {@code null} when none is
+	 * available
+	 * @param input input being parsed
+	 * @param startIndex token index at which prediction was invoked
+	 * @param stopIndex token index at which this event occurred
+	 * @param fullCtx {@code true} when the event occurred during LL prediction;
+	 * {@code false} during SLL prediction
+	 */
 	public DecisionEventInfo(int decision, @Nullable SimulatorState state,
 							 @NotNull TokenStream input, int startIndex,
 							 int stopIndex, boolean fullCtx)

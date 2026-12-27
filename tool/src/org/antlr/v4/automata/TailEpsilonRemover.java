@@ -19,6 +19,7 @@ import org.antlr.v4.runtime.misc.NotNull;
 import java.util.Arrays;
 
 /**
+ * Removes redundant epsilon transitions that trail a state already connected to its target.
  *
  * @author Terence Parr
  */
@@ -28,6 +29,11 @@ public class TailEpsilonRemover extends ATNVisitor {
 	private int[] visitedStamps;
 	private int currentStamp;
 
+	/**
+	 * Creates a tail epsilon remover from {@code atn}.
+	 *
+	 * @param atn the ATN
+	 */
 	public TailEpsilonRemover(@NotNull ATN atn) {
 		this._atn = atn;
 	}
@@ -35,6 +41,8 @@ public class TailEpsilonRemover extends ATNVisitor {
 	/**
 	 * Visits reachable states from {@code s} using a reusable generation-stamped
 	 * primitive array instead of allocating a boxed {@code HashSet<Integer>}.
+	 *
+	 * @param s ATN state to visit
 	 */
 	void visitPooled(@NotNull ATNState s) {
 		int stamp = ++currentStamp;
@@ -79,6 +87,11 @@ public class TailEpsilonRemover extends ATNVisitor {
 		return stamps;
 	}
 
+	/**
+	 * Visits state.
+	 *
+	 * @param p the {@code ATNState} value
+	 */
 	@Override
 	public void visitState(@NotNull ATNState p) {
 		if (p.getStateType() == ATNState.BASIC && p.getNumberOfTransitions() == 1) {

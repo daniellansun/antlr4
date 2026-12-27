@@ -12,7 +12,14 @@ import org.antlr.v4.codegen.SplitParserCodeGenSupport;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Codegen AST node for the generated parser class body.
+ * Holds the rule functions and, when requested, the serialized ATN.
+ */
 public class Parser extends Recognizer {
+	/**
+	 * Parser file model that contains this recognizer.
+	 */
 	public ParserFile file;
 
 	/**
@@ -55,8 +62,17 @@ public class Parser extends Recognizer {
 	 */
 	public List<String> flatCstMethods;
 
+	/**
+	 * Rule functions emitted in this parser, in grammar order.
+	 */
 	@ModelElement public List<RuleFunction> funcs = new ArrayList<RuleFunction>();
 
+	/**
+	 * Creates a parser model that includes ATN serialization.
+	 *
+	 * @param factory output-model factory building this parser
+	 * @param file parser file that contains this recognizer
+	 */
 	public Parser(OutputModelFactory factory, ParserFile file) {
 		this(factory, file, true);
 	}

@@ -19,8 +19,17 @@ import java.util.List;
 
 /** Output model expression testing the current lookahead token against an inlined lookahead set. */
 public class TestSetInline extends SrcOp {
+	/**
+	 * Word size, in bits, used to split the set into inline bitsets.
+	 */
 	public int bitsetWordSize;
+	/**
+	 * Lookahead variable compared by the test. The constructors store {@code _la}.
+	 */
 	public String varName;
+	/**
+	 * Word-sized bitsets covering tokens that were not folded into {@link #ranges}.
+	 */
 	public Bitset[] bitsets;
 	/**
 	 * Contiguous user-token intervals folded into compact
@@ -40,6 +49,14 @@ public class TestSetInline extends SrcOp {
 	 */
 	public String helperName;
 
+	/**
+	 * Splits {@code set} into bitsets and, when the target allows it, contiguous ranges.
+	 *
+	 * @param factory output-model factory building this test
+	 * @param ast grammar node, or {@code null}
+	 * @param set lookahead set to test
+	 * @param wordSize inline bitset word size in bits
+	 */
 	public TestSetInline(OutputModelFactory factory, GrammarAST ast, IntervalSet set, int wordSize) {
 		super(factory, ast);
 		bitsetWordSize = wordSize;
@@ -187,8 +204,12 @@ public class TestSetInline extends SrcOp {
 	/**
 	 * Stably partitions {@code bitsets} so small inline equality comparisons
 	 * ({@code <= 2} tokens, e.g. {@code CapitalizedIdentifier || Identifier} in
-	 * Groovy's {@code identifier} rule) short-circuit before wider 64-bit
-	 * bitmask checks.
+	 * the TSQL grammar) render before bulk bitmask tests. This is a pure
+	 * reordering of the existing {@code ||} chain and does not change the
+	 * boolean result or short-circuit semantics.
+	 *
+	 * @param bitsets bitset words to partition
+	 * @return the same words, with small sets ordered first
 	 */
 	private static Bitset[] orderSmallInlineFirst(Bitset[] bitsets) {
 		if (bitsets.length <= 1) {
@@ -284,7 +305,14 @@ public class TestSetInline extends SrcOp {
 		}
 	}
 
+	/**
+	 * One word of an inline lookahead bitset: a shift and the token labels
+	 * whose types fall in that word.
+	 */
 	public static final class Bitset {
+		/**
+		 * Token-type shift of this word. Bit {@code ttype - shift} belongs to the word.
+		 */
 		public int shift;
 		/**
 		 * Precomputed 64-bit mask of {@code 1L << (ttype - shift)} for all
@@ -293,6 +321,9 @@ public class TestSetInline extends SrcOp {
 		 * @since 4.13.2.25
 		 */
 		public long calculated;
+		/**
+		 * Target token labels whose types fall in this word.
+		 */
 		public final List<String> ttypes = new ArrayList<String>();
 
 		/**

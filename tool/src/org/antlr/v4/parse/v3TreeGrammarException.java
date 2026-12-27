@@ -20,8 +20,16 @@ import org.antlr.v4.runtime.misc.ParseCancellationException;
 public class v3TreeGrammarException extends ParseCancellationException {
 	private static final long serialVersionUID = -8383611621498312969L;
 
+	/**
+	 * Token where the legacy {@code tree grammar} header was recognized.
+	 */
 	public Token location;
 
+	/**
+	 * Records the token where a legacy {@code tree grammar} header was seen.
+	 *
+	 * @param location token that anchors the exception
+	 */
 	public v3TreeGrammarException(Token location) {
 		this.location = location;
 	}

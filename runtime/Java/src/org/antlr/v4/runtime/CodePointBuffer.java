@@ -16,9 +16,21 @@ import java.nio.IntBuffer;
  * do not share an interface, so we have to write one manually.
  */
 public class CodePointBuffer {
+	/**
+	 * Which primitive buffer this wrapper stores.
+	 */
 	public enum Type {
+		/**
+		 * The buffer stores bytes.
+		 */
 		BYTE,
+		/**
+		 * The buffer stores UTF-16 chars.
+		 */
 		CHAR,
+		/**
+		 * The buffer stores Unicode code points.
+		 */
 		INT
 	}
 	private final Type type;
@@ -33,18 +45,38 @@ public class CodePointBuffer {
 		this.intBuffer = intBuffer;
 	}
 
+	/**
+	 * Wraps {@code byteBuffer}.
+	 * @param byteBuffer byte buffer to expose
+	 * @return a buffer of type {@link Type#BYTE}
+	 */
 	public static CodePointBuffer withBytes(ByteBuffer byteBuffer) {
 		return new CodePointBuffer(Type.BYTE, byteBuffer, null, null);
 	}
 
+	/**
+	 * Wraps {@code charBuffer}.
+	 * @param charBuffer char buffer to expose
+	 * @return a buffer of type {@link Type#CHAR}
+	 */
 	public static CodePointBuffer withChars(CharBuffer charBuffer) {
 		return new CodePointBuffer(Type.CHAR, null, charBuffer, null);
 	}
 
+	/**
+	 * Wraps {@code intBuffer}.
+	 * @param intBuffer int buffer to expose
+	 * @return a buffer of type {@link Type#INT}
+	 */
 	public static CodePointBuffer withInts(IntBuffer intBuffer) {
 		return new CodePointBuffer(Type.INT, null, null, intBuffer);
 	}
 
+	/**
+	 * Returns the position of the wrapped buffer.
+	 * @return the position
+	 * @throws UnsupportedOperationException when the type is not byte, char, or int
+	 */
 	public int position() {
 		switch (type) {
 			case BYTE:
@@ -57,6 +89,10 @@ public class CodePointBuffer {
 		throw new UnsupportedOperationException("Not reached");
 	}
 
+	/**
+	 * Sets the position of the wrapped buffer.
+	 * @param newPosition position to store
+	 */
 	public void position(int newPosition) {
 		switch (type) {
 			case BYTE:
@@ -71,6 +107,11 @@ public class CodePointBuffer {
 		}
 	}
 
+	/**
+	 * Returns how many elements remain in the wrapped buffer.
+	 * @return the remaining count
+	 * @throws UnsupportedOperationException when the type is not byte, char, or int
+	 */
 	public int remaining() {
 		switch (type) {
 			case BYTE:
@@ -83,6 +124,12 @@ public class CodePointBuffer {
 		throw new UnsupportedOperationException("Not reached");
 	}
 
+	/**
+	 * Returns the element at absolute {@code offset} in the wrapped buffer.
+	 * @param offset absolute index
+	 * @return the element, widened to {@code int}
+	 * @throws UnsupportedOperationException when the type is not byte, char, or int
+	 */
 	public int get(int offset) {
 		switch (type) {
 			case BYTE:
@@ -126,10 +173,18 @@ public class CodePointBuffer {
 		return intBuffer.array();
 	}
 
+	/**
+	 * Returns a builder that starts as a byte buffer of {@code initialBufferSize}.
+	 * @param initialBufferSize starting capacity
+	 * @return the builder
+	 */
 	public static Builder builder(int initialBufferSize) {
 		return new Builder(initialBufferSize);
 	}
 
+	/**
+	 * Grows a byte, char, or int buffer and flips it into a {@link CodePointBuffer}.
+	 */
 	public static class Builder {
 		static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
 		static final int SOFT_DOUBLE_LIMIT = 1 << 20;
@@ -184,6 +239,10 @@ public class CodePointBuffer {
 			return intBuffer;
 		}
 
+		/**
+		 * Flips the active buffer and returns it. A pending high surrogate is appended first.
+		 * @return the finished buffer
+		 */
 		public CodePointBuffer build() {
 			if (prevHighSurrogate != -1 && type == Type.INT) {
 				ensureRemaining(1);
@@ -228,6 +287,12 @@ public class CodePointBuffer {
 			return (int) Math.min(target, (long) MAX_ARRAY_SIZE);
 		}
 
+		/**
+		 * Grows the active buffer until at least {@code remainingNeeded} elements can be appended.
+		 * A non-positive request does nothing.
+		 * @param remainingNeeded free slots required
+		 * @throws OutOfMemoryError when the required capacity exceeds the array limit
+		 */
 		public void ensureRemaining(int remainingNeeded) {
 			if (remainingNeeded <= 0) {
 				return;

@@ -52,12 +52,23 @@ import java.util.Set;
  *  tokens and rules from the imported grammars into a single collection.
  */
 public class SemanticPipeline {
+	/**
+	 * G of this semantic pipeline.
+	 */
 	public Grammar g;
 
+	/**
+	 * Creates a semantic pipeline from {@code g}.
+	 *
+	 * @param g grammar being processed
+	 */
 	public SemanticPipeline(Grammar g) {
 		this.g = g;
 	}
 
+	/**
+	 * Runs this pass.
+	 */
 	public void process() {
 		if ( g.ast==null ) return;
 		// Errors that belong to another file must not skip this grammar's
@@ -214,6 +225,11 @@ public class SemanticPipeline {
 		return false;
 	}
 
+	/**
+	 * Identify start rules.
+	 *
+	 * @param collector the collector
+	 */
 	void identifyStartRules(SymbolCollector collector) {
 		identifyStartRules(collector.rulerefs);
 	}
@@ -226,6 +242,12 @@ public class SemanticPipeline {
 		}
 	}
 
+	/**
+	 * Assigns lexer token types.
+	 *
+	 * @param g grammar being processed
+	 * @param tokensDefs the tokens defs
+	 */
 	void assignLexerTokenTypes(Grammar g, List<GrammarAST> tokensDefs) {
 		Grammar G = g.getOutermostGrammar(); // put in root, even if imported
 		for (GrammarAST def : tokensDefs) {
@@ -275,6 +297,9 @@ public class SemanticPipeline {
 	 * True only when every outermost alternative uses {@code -> type} or
 	 * {@code more}. {@code skip} still receives a token type, matching the
 	 * historical numbering of generated token constants.
+	 *
+	 * @param r rule being checked
+	 * @return {@code true} when type or more command is present
 	 */
 	boolean hasTypeOrMoreCommand(@NotNull Rule r) {
 		GrammarAST ast = r.ast;
@@ -327,6 +352,14 @@ public class SemanticPipeline {
 		return false;
 	}
 
+	/**
+	 * Assigns token types.
+	 *
+	 * @param g grammar being processed
+	 * @param tokensDefs the tokens defs
+	 * @param tokenIDs the token I ds
+	 * @param terminals the terminals
+	 */
 	void assignTokenTypes(Grammar g, List<GrammarAST> tokensDefs,
 						  List<GrammarAST> tokenIDs, List<GrammarAST> terminals)
 	{

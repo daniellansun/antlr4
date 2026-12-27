@@ -37,14 +37,29 @@ import java.util.Set;
 public class GrammarTransformPipeline {
 	private static final Tree[] EMPTY_TREE_ARRAY = new Tree[0];
 	private static final GrammarAST[] EMPTY_GRAMMARAST_ARRAY = new GrammarAST[0];
+	/**
+	 * G of this grammar transform pipeline.
+	 */
 	public Grammar g;
+	/**
+	 * Tool of this grammar transform pipeline.
+	 */
 	public Tool tool;
 
+	/**
+	 * Creates a grammar transform pipeline from {@code g}, {@code tool}.
+	 *
+	 * @param g grammar being processed
+	 * @param tool tool that owns this run
+	 */
 	public GrammarTransformPipeline(Grammar g, Tool tool) {
 		this.g = g;
 		this.tool = tool;
 	}
 
+	/**
+	 * Runs this pass.
+	 */
 	public void process() {
 		GrammarRootAST root = g.ast;
 		if ( root==null ) return;
@@ -56,6 +71,11 @@ public class GrammarTransformPipeline {
 		if (tool.log) tool.log("grammar", "after: "+root.toStringTree());
 	}
 
+	/**
+	 * Reduces blocks to sets.
+	 *
+	 * @param root root of the grammar AST
+	 */
 	public void reduceBlocksToSets(GrammarAST root) {
 		DirectBlockSetTransformer.transform(g, root);
 	}
@@ -67,6 +87,8 @@ public class GrammarTransformPipeline {
      *
      *  Parameter must be a token.
      *  todo: do we want?
+     *
+     * @param root root of the grammar AST
      */
     public void expandParameterizedLoops(GrammarAST root) {
         if (root == null || getClass() == GrammarTransformPipeline.class) {
@@ -86,12 +108,22 @@ public class GrammarTransformPipeline {
         });
     }
 
+    /**
+     * Expands parameterized loop.
+     *
+     * @param t grammar AST node
+     * @return the resulting {@code GrammarAST}
+     */
     public GrammarAST expandParameterizedLoop(GrammarAST t) {
         // todo: update grammar, alter AST
         return t;
     }
 
-    /** Utility visitor that sets grammar ptr in each node */
+    /** Utility visitor that sets grammar ptr in each node
+     *
+     * @param g grammar being processed
+     * @param tree subtree the walker just entered or left
+     */
 	public static void setGrammarPtr(final Grammar g, GrammarAST tree) {
 		if ( tree==null ) return;
 		// ensure each node has pointer to surrounding grammar
@@ -102,6 +134,12 @@ public class GrammarTransformPipeline {
 		}
 	}
 
+	/**
+	 * Augment tokens with original position.
+	 *
+	 * @param g grammar being processed
+	 * @param tree subtree the walker just entered or left
+	 */
 	public static void augmentTokensWithOriginalPosition(final Grammar g, GrammarAST tree) {
 		if ( tree==null ) return;
 
@@ -184,6 +222,8 @@ public class GrammarTransformPipeline {
 
 	 	The goal is a complete combined grammar so we can ignore subordinate
 	 	grammars.
+	 *
+	 * @param rootGrammar the root grammar
 	 */
 	public void integrateImportedGrammars(Grammar rootGrammar) {
 		List<Grammar> imports = rootGrammar.getAllImportedGrammars();
@@ -413,6 +453,9 @@ public class GrammarTransformPipeline {
 	 *  Side-effects: it removes children from GRAMMAR &amp; RULES nodes
 	 *                in combined AST.  Anything cut out is dup'd before
 	 *                adding to lexer to avoid "who's ur daddy" issues
+	 *
+	 * @param combinedGrammar the combined grammar
+	 * @return the resulting {@code GrammarRootAST}
 	 */
 	public GrammarRootAST extractImplicitLexer(Grammar combinedGrammar) {
 		GrammarRootAST combinedAST = combinedGrammar.ast;

@@ -38,10 +38,53 @@ import org.antlr.v4.tool.ast.ActionAST;
  *  $s::y	Attribute: s is a global scope; y is prop within
  */
 public interface AttributeResolver {
+	/**
+	 * Returns {@code true} when {@code x} is a list label visible to {@code node}.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when {@code x} is a list label visible to {@code node}
+	 */
 	public boolean resolvesToListLabel(String x, ActionAST node);
+	/**
+	 * Returns {@code true} when {@code x} is a token or rule label visible to {@code node}.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when {@code x} is a token or rule label visible to {@code node}
+	 */
 	public boolean resolvesToLabel(String x, ActionAST node);
+	/**
+	 * Returns {@code true} when {@code x} names an attribute dictionary visible to {@code node}.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when {@code x} names an attribute dictionary visible to {@code node}
+	 */
 	public boolean resolvesToAttributeDict(String x, ActionAST node);
+	/**
+	 * Returns {@code true} when {@code x} is a token reference visible to {@code node}.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when {@code x} is a token reference visible to {@code node}
+	 */
 	public boolean resolvesToToken(String x, ActionAST node);
+	/**
+	 * Resolves {@code x} to the attribute visible to {@code node}, or returns {@code null} when it is not an attribute.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return the resulting {@code Attribute}
+	 */
 	public Attribute resolveToAttribute(String x, ActionAST node);
+	/**
+	 * Resolves {@code x.y} to the attribute visible to {@code node}, or returns {@code null} when it does not resolve.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param y right-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return the resulting {@code Attribute}
+	 */
 	public Attribute resolveToAttribute(String x, String y, ActionAST node);
 }

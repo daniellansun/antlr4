@@ -10,7 +10,13 @@ import org.antlr.runtime.BitSet;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.tool.ast.GrammarAST;
 
+/**
+ * A label bound to the grammar element it names, with the label kind resolved.
+ */
 public class LabelElementPair {
+    /**
+     * Token type for tokens of this label and element pair.
+     */
     public static final BitSet tokenTypeForTokens = new BitSet();
     static {
         tokenTypeForTokens.add(ANTLRParser.TOKEN_REF);
@@ -18,10 +24,27 @@ public class LabelElementPair {
         tokenTypeForTokens.add(ANTLRParser.WILDCARD);
     }
 
+    /**
+     * Label of this label and element pair.
+     */
     public GrammarAST label;
+    /**
+     * Element of this label and element pair.
+     */
     public GrammarAST element;
+    /**
+     * Type of this label and element pair.
+     */
     public LabelType type;
 
+    /**
+     * Binds {@code label} to {@code element} and classifies the pair from {@code labelOp} and the grammar kind.
+     *
+     * @param g grammar being processed
+     * @param label label AST
+     * @param element element the label names
+     * @param labelOp token type of the label operator, {@code =} or {@code +=}
+     */
     public LabelElementPair(Grammar g, GrammarAST label, GrammarAST element, int labelOp) {
         this.label = label;
         this.element = element;
@@ -43,6 +66,11 @@ public class LabelElementPair {
         }
     }
 
+    /**
+     * Returns the label text, label kind, and element text.
+     *
+     * @return the label text, label kind, and element text
+     */
     @Override
     public String toString() {
         return label.getText()+" "+type+" "+element.toString();

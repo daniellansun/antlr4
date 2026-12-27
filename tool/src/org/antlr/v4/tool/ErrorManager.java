@@ -18,11 +18,26 @@ import java.util.Collection;
 import java.util.EnumSet;
 import java.util.Set;
 
+/**
+ * Formats and emits grammar and tool diagnostics.
+ */
 public class ErrorManager {
+	/**
+	 * Formats DIR of this error manager.
+	 */
 	public static final String FORMATS_DIR = "org/antlr/v4/tool/templates/messages/formats/";
 
+	/**
+	 * Tool of this error manager.
+	 */
 	public Tool tool;
+	/**
+	 * Errors of this error manager.
+	 */
 	public int errors;
+	/**
+	 * Warnings of this error manager.
+	 */
 	public int warnings;
 
 	/** All errors that have been generated */
@@ -35,21 +50,41 @@ public class ErrorManager {
      */
     volatile STGroup format;
 
+    /**
+     * Format name of this error manager.
+     */
     volatile String formatName;
 
     private volatile boolean pendingDefaultAntlrFormat;
 
+    /**
+     * Init StringTemplate listener of this error manager.
+     */
     ErrorBuffer initSTListener = new ErrorBuffer();
 
+	/**
+	 * Creates a error manager from {@code tool}.
+	 *
+	 * @param tool tool that owns this run
+	 */
 	public ErrorManager(Tool tool) {
 		this.tool = tool;
 	}
 
+	/**
+	 * Resets error state.
+	 */
 	public void resetErrorState() {
 		errors = 0;
 		warnings = 0;
 	}
 
+	/**
+	 * Returns the message template.
+	 *
+	 * @param msg message text
+	 * @return the message template
+	 */
 	public ST getMessageTemplate(ANTLRMessage msg) {
 		ST messageST = msg.getMessageTemplate(tool.longMessages);
 		ST locationST = getLocationFormat();
@@ -105,15 +140,31 @@ public class ErrorManager {
         return getLoadedFormat().getInstanceOf("location");
     }
 
+    /**
+     * Returns the report format.
+     *
+     * @param severity the severity
+     * @return the report format
+     */
     public ST getReportFormat(ErrorSeverity severity) {
         ST st = getLoadedFormat().getInstanceOf("report");
         st.add("type", severity.getText());
         return st;
     }
 
+    /**
+     * Returns the message format.
+     *
+     * @return the message format
+     */
     public ST getMessageFormat() {
         return getLoadedFormat().getInstanceOf("message");
     }
+    /**
+     * Returns whether the current message format asks for single-line messages.
+     *
+     * @return {@code true} when the format's {@code wantsSingleLineMessage} template renders {@code true}
+     */
     public boolean formatWantsSingleLineMessage() {
         return getLoadedFormat().getInstanceOf("wantsSingleLineMessage").render().equals("true");
     }
@@ -140,8 +191,22 @@ public class ErrorManager {
         }
     }
 
+	/**
+	 * Info.
+	 *
+	 * @param msg message text
+	 */
 	public void info(String msg) { tool.info(msg); }
 
+	/**
+	 * Syntax error.
+	 *
+	 * @param etype diagnostic kind
+	 * @param fileName path of the file to read or write
+	 * @param token token associated with the diagnostic
+	 * @param antlrException recognition exception that caused the syntax error
+	 * @param args command-line or template arguments
+	 */
 	public void syntaxError(ErrorType etype,
 								   String fileName,
 								   org.antlr.runtime.Token token,
@@ -152,16 +217,33 @@ public class ErrorManager {
 		emit(etype, msg);
 	}
 
+	/**
+	 * Fatal internal error.
+	 *
+	 * @param error the error
+	 * @param e the {@code Throwable} value
+	 */
 	public static void fatalInternalError(String error, Throwable e) {
 		internalError(error, e);
 		throw new RuntimeException(error, e);
 	}
 
+	/**
+	 * Internal error.
+	 *
+	 * @param error the error
+	 * @param e the {@code Throwable} value
+	 */
 	public static void internalError(String error, Throwable e) {
         StackTraceElement location = getLastNonErrorManagerCodeLocation(e);
 		internalError("Exception "+e+"@"+location+": "+error);
     }
 
+    /**
+     * Internal error.
+     *
+     * @param error the error
+     */
     public static void internalError(String error) {
         StackTraceElement location =
             getLastNonErrorManagerCodeLocation(new Exception());
@@ -179,11 +261,26 @@ public class ErrorManager {
 		toolError(errorType, null, args);
 	}
 
+	/**
+	 * Tool error.
+	 *
+	 * @param errorType diagnostic kind
+	 * @param e the {@code Throwable} value
+	 * @param args command-line or template arguments
+	 */
 	public void toolError(ErrorType errorType, Throwable e, Object... args) {
 		ToolMessage msg = new ToolMessage(errorType, e, args);
 		emit(errorType, msg);
 	}
 
+    /**
+     * Handles the grammar error.
+     *
+     * @param etype diagnostic kind
+     * @param fileName path of the file to read or write
+     * @param token token associated with the diagnostic
+     * @param args command-line or template arguments
+     */
     public void grammarError(ErrorType etype,
 							 String fileName,
 							 org.antlr.runtime.Token token,
@@ -194,17 +291,32 @@ public class ErrorManager {
 
 	}
 
+	/**
+	 * Left recursion cycles.
+	 *
+	 * @param fileName path of the file to read or write
+	 * @param cycles left-recursion cycles to report
+	 */
 	public void leftRecursionCycles(String fileName, Collection<? extends Collection<Rule>> cycles) {
 		errors++;
 		ANTLRMessage msg = new LeftRecursionCyclesMessage(fileName, cycles);
 		tool.error(msg);
 	}
 
+    /**
+     * Returns {@code errors}.
+     *
+     * @return {@code errors}
+     */
     public int getNumErrors() {
         return errors;
     }
 
-    /** Return first non ErrorManager code location for generating messages */
+    /** Return first non ErrorManager code location for generating messages
+     *
+     * @param e the {@code Throwable} value
+     * @return first non ErrorManager code location for generating messages
+     */
     private static StackTraceElement getLastNonErrorManagerCodeLocation(Throwable e) {
         StackTraceElement[] stack = e.getStackTrace();
         int i = 0;
@@ -220,6 +332,12 @@ public class ErrorManager {
 
     // S U P P O R T  C O D E
 
+	/**
+	 * Emit.
+	 *
+	 * @param etype diagnostic kind
+	 * @param msg message text
+	 */
 	@SuppressWarnings("fallthrough")
 	public void emit(ErrorType etype, ANTLRMessage msg) {
 		switch ( etype.severity ) {
@@ -349,6 +467,12 @@ public class ErrorManager {
         e.printStackTrace(System.err);
     }
 
+	/**
+	 * Panic.
+	 *
+	 * @param errorType diagnostic kind
+	 * @param args command-line or template arguments
+	 */
 	public void panic(ErrorType errorType, Object... args) {
 		ToolMessage msg = new ToolMessage(errorType, args);
 		ST msgST = getMessageTemplate(msg);
@@ -359,11 +483,19 @@ public class ErrorManager {
 		panic(outputMsg);
 	}
 
+	/**
+	 * Panic.
+	 *
+	 * @param msg message text
+	 */
 	public static void panic(String msg) {
 		rawError(msg);
 		panic();
 	}
 
+    /**
+     * Panic.
+     */
     public static void panic() {
         // can't call tool.panic since there may be multiple tools; just
         // one error manager

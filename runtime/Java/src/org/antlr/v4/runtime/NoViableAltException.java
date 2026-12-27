@@ -37,6 +37,13 @@ public class NoViableAltException extends RecognitionException {
 	@NotNull
 	private final Token startToken;
 
+	/**
+	 * Creates an LL(1) exception at {@code recognizer}'s current token.
+	 * The start and offending tokens are that current token, and no dead-end
+	 * configurations are recorded.
+	 *
+	 * @param recognizer parser that found no viable alternative
+	 */
 	public NoViableAltException(@NotNull Parser recognizer) { // LL(1) error
 		this(recognizer,
 			 recognizer.getInputStream(),
@@ -46,6 +53,16 @@ public class NoViableAltException extends RecognitionException {
 			 recognizer._ctx);
 	}
 
+	/**
+	 * Creates an exception with no static expected-token set.
+	 *
+	 * @param recognizer recognizer that failed
+	 * @param input token stream being parsed
+	 * @param startToken token where the unsuccessful decision started
+	 * @param offendingToken token that could not be matched
+	 * @param deadEndConfigs configurations that could not match the input
+	 * @param ctx parse context at the failure
+	 */
 	public NoViableAltException(@NotNull Recognizer<Token, ?> recognizer,
 								@NotNull TokenStream input,
 								@NotNull Token startToken,
@@ -60,6 +77,14 @@ public class NoViableAltException extends RecognitionException {
 	 * Constructs a {@link NoViableAltException} with an optional static
 	 * over-approximate expected-token set from a {@code 0xFF} LL(1) reject
 	 * certificate.
+	 *
+	 * @param recognizer recognizer that failed, or {@code null}
+	 * @param input token stream being parsed
+	 * @param startToken token where the unsuccessful decision started
+	 * @param offendingToken token that could not be matched
+	 * @param deadEndConfigs configurations that could not match the input
+	 * @param ctx parse context at the failure
+	 * @param staticExpectedTokens over-approximate expected tokens, or {@code null}
 	 */
 	public NoViableAltException(@Nullable Recognizer<Token, ?> recognizer,
 								@NotNull TokenStream input,
@@ -76,10 +101,20 @@ public class NoViableAltException extends RecognitionException {
 		this.setOffendingToken(recognizer, offendingToken);
 	}
 
+	/**
+	 * Returns the token at which the unsuccessful decision started.
+	 *
+	 * @return the start token
+	 */
 	public Token getStartToken() {
 		return startToken;
 	}
 
+	/**
+	 * Returns the configurations that could not match the input.
+	 *
+	 * @return the dead-end configurations, or {@code null} when none were recorded
+	 */
 	@Nullable
 	public ATNConfigSet getDeadEndConfigs() {
 		return deadEndConfigs;
@@ -96,6 +131,9 @@ public class NoViableAltException extends RecognitionException {
 	 * (assuming predicates true), not
 	 * {@link org.antlr.v4.runtime.atn.LL1Analyzer} and not
 	 * {@link DefaultErrorStrategy#reportNoViableAlternative}'s listener text.</p>
+	 *
+	 * @return the static expected-token set, or {@code null} when this exception
+	 * was not raised by a static {@code 0xFF} reject
 	 */
 	@Nullable
 	public IntervalSet getStaticExpectedTokens() {

@@ -70,6 +70,28 @@ public final class DfaStats {
 	private final DecisionDfaStats[] decisions;
 	private final List<DecisionDfaStats> decisionList;
 
+	/**
+	 * Stores collected counters and wraps {@code decisions} in an
+	 * unmodifiable list.
+	 *
+	 * @param totalDecisions number of decision or mode slots inspected
+	 * @param nonEmptyDecisions number of those slots that contain a DFA
+	 * @param totalDfaStates total states across those DFAs
+	 * @param canonicalAcceptStates total canonical accept states
+	 * @param shadowFullStates total shadow full-context states
+	 * @param contextSensitiveDecisions number of context-sensitive DFAs
+	 * @param fullContextStates total full-context states
+	 * @param acceptStates total accept states
+	 * @param predicatedStates total states with predicates
+	 * @param predDecisionTreeStates total states backed by a predicate
+	 * decision tree
+	 * @param contextCacheSize number of entries in the ATN context cache
+	 * @param ll1TableBytes estimated retained bytes of the dense LL(1) table
+	 * @param precedenceTableBytes estimated retained bytes of the precedence
+	 * LL(1) tables
+	 * @param estimatedTotalDfaBytes estimated retained bytes of the DFAs
+	 * @param decisions per-decision snapshots; not {@code null}
+	 */
 	DfaStats(int totalDecisions,
 			 int nonEmptyDecisions,
 			 int totalDfaStates,
@@ -323,6 +345,11 @@ public final class DfaStats {
 		return sb.toString();
 	}
 
+	/**
+	 * Returns {@link #toSummaryString()}.
+	 *
+	 * @return the telemetry summary
+	 */
 	@Override
 	@NotNull
 	public String toString() {

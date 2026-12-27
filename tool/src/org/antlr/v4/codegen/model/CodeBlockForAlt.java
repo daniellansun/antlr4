@@ -43,6 +43,11 @@ public class CodeBlockForAlt extends CodeBlock {
 	 */
 	public int flatRecOpAltNum;
 
+	/**
+	 * Creates an empty alternative block.
+	 *
+	 * @param factory output-model factory building this block
+	 */
 	public CodeBlockForAlt(OutputModelFactory factory) {
 		super(factory);
 	}

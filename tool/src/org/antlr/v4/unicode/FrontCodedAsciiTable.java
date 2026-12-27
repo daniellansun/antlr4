@@ -29,10 +29,23 @@ final class FrontCodedAsciiTable {
 	private final int endOffset;
 	private final int totalEndOffset;
 
+	/**
+	 * Creates a front coded ascii table from {@code data}, {@code offset}.
+	 *
+	 * @param data the data
+	 * @param offset the offset
+	 */
 	FrontCodedAsciiTable(byte[] data, int offset) {
 		this(data, offset, data.length);
 	}
 
+	/**
+	 * Creates a front coded ascii table from {@code data}, {@code offset}, {@code limit}.
+	 *
+	 * @param data the data
+	 * @param offset the offset
+	 * @param limit the limit
+	 */
 	FrontCodedAsciiTable(byte[] data, int offset, int limit) {
 		if (offset < 0 || limit < offset || limit > data.length) {
 			throw new IllegalStateException("Invalid front-coded table bounds: offset=" + offset + ", limit=" + limit);
@@ -147,10 +160,20 @@ final class FrontCodedAsciiTable {
 		return pos;
 	}
 
+	/**
+	 * Returns {@code totalEndOffset}.
+	 *
+	 * @return {@code totalEndOffset}
+	 */
 	int getEndOffset() {
 		return totalEndOffset;
 	}
 
+	/**
+	 * Returns {@code keyCount}.
+	 *
+	 * @return {@code keyCount}
+	 */
 	int size() {
 		return keyCount;
 	}
@@ -158,6 +181,9 @@ final class FrontCodedAsciiTable {
 	/**
 	 * Looks up an already-normalized ASCII key and returns its non-negative
 	 * mapped integer value, or {@code -1} if absent.
+	 *
+	 * @param key key to look up
+	 * @return the resulting {@code int}
 	 */
 	int lookup(String key) {
 		int keyLen = key.length();
@@ -272,6 +298,8 @@ final class FrontCodedAsciiTable {
 	/**
 	 * Decodes all stored keys in sorted order (used by unit tests verifying
 	 * complete lookup coverage).
+	 *
+	 * @return the resulting {@code List}
 	 */
 	List<String> keys() {
 		List<String> out = new ArrayList<String>(keyCount);

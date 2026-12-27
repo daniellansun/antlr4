@@ -92,12 +92,21 @@ public final class LexerCustomAction implements LexerAction {
 	 *
 	 * <p>Custom actions are implemented by calling {@link Lexer#action} with the
 	 * appropriate rule and action indexes.</p>
+	 *
+	 * @param lexer lexer on which {@link Lexer#action} is called with
+	 * {@link #getRuleIndex()} and {@link #getActionIndex()}
 	 */
 	@Override
 	public void execute(@NotNull Lexer lexer) {
 		lexer.action(null, ruleIndex, actionIndex);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link LexerActionType#CUSTOM},
+	 * {@link #getRuleIndex()}, and {@link #getActionIndex()}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -107,6 +116,13 @@ public final class LexerCustomAction implements LexerAction {
 		return MurmurHash.finish(hash, 3);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link LexerCustomAction} with
+	 * the same rule and action indexes.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when both actions name the same rule and action
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {

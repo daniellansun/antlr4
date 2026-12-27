@@ -41,6 +41,9 @@ import java.util.Set;
  * Shared by {@link SemanticPipeline} and legacy {@link BasicSemanticChecks}.
  */
 class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
+	/**
+	 * Default import pairs of this basic semantic check engine.
+	 */
 	static final int[] DEFAULT_IMPORT_PAIRS = {
 		ANTLRParser.LEXER, ANTLRParser.LEXER,
 		ANTLRParser.LEXER, ANTLRParser.COMBINED,
@@ -49,12 +52,31 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		ANTLRParser.COMBINED, ANTLRParser.COMBINED
 	};
 
+	/**
+	 * Supplies the token-type vocabulary of a grammar imported by the grammar under check.
+	 */
 	interface ImportTypesSupplier {
+		/**
+		 * Get.
+		 *
+		 * @return the resulting {@code Map}
+		 * @since 4.13.2.25
+		 */
 		Map<Integer, List<Integer>> get();
 	}
 
+	/**
+	 * External import types of this basic semantic check engine.
+	 */
 	static volatile ImportTypesSupplier externalImportTypes;
 
+	/**
+	 * Returns whether valid import.
+	 *
+	 * @param delegateType the delegate type
+	 * @param delegatorType the delegator type
+	 * @return {@code true} when valid import
+	 */
 	static boolean isValidImport(int delegateType, int delegatorType) {
 		ImportTypesSupplier supplier = externalImportTypes;
 		if (supplier != null) {
@@ -77,27 +99,66 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		return !foundDelegate;
 	}
 
+	/**
+	 * G of this basic semantic check engine.
+	 */
 	final Grammar g;
+	/**
+	 * Rules of this basic semantic check engine.
+	 */
 	final OrderedHashMap<String, Rule> rules;
+	/**
+	 * Rule to alt labels of this basic semantic check engine.
+	 */
 	final Map<String, List<GrammarAST>> ruleToAltLabels;
+	/**
+	 * Alt label to rule name of this basic semantic check engine.
+	 */
 	final Map<String, String> altLabelToRuleName;
+	/**
+	 * Whether check assoc element option is enabled.
+	 */
 	boolean checkAssocElementOption = true;
 	private int nonFragmentRuleCount;
 	private boolean inFragmentRule;
 	private final boolean grammarCaseInsensitive;
 
+	/**
+	 * Returns {@code nonFragmentRuleCount}.
+	 *
+	 * @return {@code nonFragmentRuleCount}
+	 */
 	int getNonFragmentRuleCount() {
 		return nonFragmentRuleCount;
 	}
 
+	/**
+	 * Sets {@code nonFragmentRuleCount}.
+	 *
+	 * @param count the count
+	 */
 	void setNonFragmentRuleCount(int count) {
 		this.nonFragmentRuleCount = count;
 	}
 
+	/**
+	 * Creates a basic semantic check engine from {@code g}, {@code data}.
+	 *
+	 * @param g grammar being processed
+	 * @param data the data
+	 */
 	BasicSemanticCheckEngine(Grammar g, RuleCollectorData data) {
 		this(g, data.rules, data.ruleToAltLabels, data.altLabelToRuleName);
 	}
 
+	/**
+	 * Creates a basic semantic check engine from {@code g}, {@code rules}, {@code ruleToAltLabels}, {@code altLabelToRuleName}.
+	 *
+	 * @param g grammar being processed
+	 * @param rules the rules
+	 * @param ruleToAltLabels the rule to alt labels
+	 * @param altLabelToRuleName the alt label to rule name
+	 */
 	BasicSemanticCheckEngine(Grammar g,
 							 OrderedHashMap<String, Rule> rules,
 							 Map<String, List<GrammarAST>> ruleToAltLabels,
@@ -111,19 +172,42 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		this.grammarCaseInsensitive = "true".equals(initial);
 	}
 
+	/**
+	 * Runs grammar for this basic semantic check engine.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 */
 	void processGrammar(GrammarAST ast) {
 		DirectGrammarAstWalker.visitGrammar(ast, this);
 	}
 
+	/**
+	 * Runs rule for this basic semantic check engine.
+	 *
+	 * @param ruleAST rule AST being entered or finished
+	 */
 	void processRule(GrammarAST ruleAST) {
 		DirectGrammarAstWalker.visitRule(ruleAST, this);
 	}
 
+	/**
+	 * Records grammar.
+	 *
+	 * @param root root of the grammar AST
+	 * @param ID the {@code GrammarAST} value
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverGrammar(GrammarRootAST root, GrammarAST ID) {
 		checkGrammarName(ID.token);
 	}
 
+	/**
+	 * Finishes prequels.
+	 *
+	 * @param firstPrequel first prequel construct, or {@code null} when the grammar has none
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void finishPrequels(GrammarAST firstPrequel) {
 		if ( firstPrequel==null ) return;
@@ -134,21 +218,46 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		checkNumPrequels(options, imports, tokens);
 	}
 
+	/**
+	 * Imports grammar.
+	 *
+	 * @param label label AST
+	 * @param ID the {@code GrammarAST} value
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void importGrammar(GrammarAST label, GrammarAST ID) {
 		checkImport(ID.token);
 	}
 
+	/**
+	 * Records rules.
+	 *
+	 * @param rulesNode the rules node
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverRules(GrammarAST rulesNode) {
 		checkNumRules(rulesNode);
 	}
 
+	/**
+	 * Enters mode.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterMode(GrammarAST tree) {
 		setNonFragmentRuleCount(0);
 	}
 
+	/**
+	 * Leaves mode.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitMode(GrammarAST tree) {
 		if (getNonFragmentRuleCount() == 0) {
@@ -165,6 +274,13 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Mode def.
+	 *
+	 * @param m the {@code GrammarAST} value
+	 * @param ID the {@code GrammarAST} value
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void modeDef(GrammarAST m, GrammarAST ID) {
 		if ( !g.isLexer() ) {
@@ -173,6 +289,21 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Records rule.
+	 *
+	 * @param rule rule being transformed or checked
+	 * @param ID the {@code GrammarAST} value
+	 * @param modifiers rule modifiers such as {@code fragment} or {@code protected}
+	 * @param arg argument of a lexer command or rule reference
+	 * @param returns returns clause of the rule, or {@code null}
+	 * @param thrws throws clause of the rule, or {@code null}
+	 * @param options options block, or {@code null}
+	 * @param locals locals clause of the rule, or {@code null}
+	 * @param actions named actions on the rule
+	 * @param block block being built or rewritten
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverRule(RuleAST rule, GrammarAST ID,
 							 List<GrammarAST> modifiers,
@@ -184,6 +315,15 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		checkInvalidRuleDef(ID.token);
 	}
 
+	/**
+	 * Records lexer rule.
+	 *
+	 * @param rule rule being transformed or checked
+	 * @param ID the {@code GrammarAST} value
+	 * @param modifiers rule modifiers such as {@code fragment} or {@code protected}
+	 * @param block block being built or rewritten
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
 								  GrammarAST block)
@@ -203,36 +343,82 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Sets {@code inFragmentRule}.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitLexerRule(GrammarAST tree) {
 		inFragmentRule = false;
 	}
 
+	/**
+	 * Builds the ATN fragment for the rule ref.
+	 *
+	 * @param ref referencing AST node
+	 * @param arg argument of a lexer command or rule reference
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void ruleRef(GrammarAST ref, ActionAST arg) {
 		checkInvalidRuleRef(ref.token);
 	}
 
+	/**
+	 * Builds the ATN fragment for the rule option.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void ruleOption(GrammarAST ID, GrammarAST valueAST) {
 		checkOptions((GrammarAST)ID.getAncestor(ANTLRParser.RULE), ID.token, valueAST);
 	}
 
+	/**
+	 * Builds the ATN fragment for the block option.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void blockOption(GrammarAST ID, GrammarAST valueAST) {
 		checkOptions((GrammarAST)ID.getAncestor(ANTLRParser.BLOCK), ID.token, valueAST);
 	}
 
+	/**
+	 * Handles the grammar option.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void grammarOption(GrammarAST ID, GrammarAST valueAST) {
 		checkOptions(g.ast, ID.token, valueAST);
 	}
 
+	/**
+	 * Defines token.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void defineToken(GrammarAST ID) {
 		checkTokenDefinition(ID.token);
 	}
 
+	/**
+	 * Enters channels spec.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterChannelsSpec(GrammarAST tree) {
 		if (g.isParser()) {
@@ -243,11 +429,26 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Handles the element option.
+	 *
+	 * @param elem the elem
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void elementOption(GrammarASTWithOptions elem, GrammarAST ID, GrammarAST valueAST) {
 		checkElementOptions(elem, ID, valueAST);
 	}
 
+	/**
+	 * Finishes grammar.
+	 *
+	 * @param root root of the grammar AST
+	 * @param ID the {@code GrammarAST} value
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void finishGrammar(GrammarRootAST root, GrammarAST ID) {
 		MultiMap<String, Rule> baseContexts = new MultiMap<String, Rule>();
@@ -337,6 +538,14 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		return rule.numberOfAlts;
 	}
 
+	/**
+	 * Finishes rule.
+	 *
+	 * @param rule rule being transformed or checked
+	 * @param ID the {@code GrammarAST} value
+	 * @param block block being built or rewritten
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void finishRule(RuleAST rule, GrammarAST ID, GrammarAST block) {
 		if ( rule.isLexerRule() ) return;
@@ -379,6 +588,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks grammar name.
+	 *
+	 * @param nameToken the name token
+	 */
 	void checkGrammarName(Token nameToken) {
 		String fullyQualifiedName = nameToken.getInputStream().getSourceName();
 		if (fullyQualifiedName == null) {
@@ -394,6 +608,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks num rules.
+	 *
+	 * @param rulesNode the rules node
+	 */
 	void checkNumRules(GrammarAST rulesNode) {
 		if ( rulesNode.getChildCount()==0 ) {
 			GrammarAST root = (GrammarAST)rulesNode.getParent();
@@ -403,6 +622,13 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks num prequels.
+	 *
+	 * @param options options block, or {@code null}
+	 * @param imports the imports
+	 * @param tokens the tokens
+	 */
 	void checkNumPrequels(List<GrammarAST> options,
 						  List<GrammarAST> imports,
 						  List<GrammarAST> tokens)
@@ -424,6 +650,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks invalid rule def.
+	 *
+	 * @param ruleID the rule ID
+	 */
 	void checkInvalidRuleDef(Token ruleID) {
 		String fileName = null;
 		if ( ruleID.getInputStream()!=null ) {
@@ -439,6 +670,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks invalid rule ref.
+	 *
+	 * @param ruleID the rule ID
+	 */
 	void checkInvalidRuleRef(Token ruleID) {
 		String fileName = ruleID.getInputStream().getSourceName();
 		if ( g.isLexer() && Character.isLowerCase(ruleID.getText().charAt(0)) ) {
@@ -447,6 +683,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks token definition.
+	 *
+	 * @param tokenID the token ID
+	 */
 	void checkTokenDefinition(Token tokenID) {
 		String fileName = tokenID.getInputStream().getSourceName();
 		if ( !Grammar.isTokenName(tokenID.getText()) ) {
@@ -457,6 +698,12 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Enters lexer command.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterLexerCommand(GrammarAST tree) {
 		checkElementIsOuterMostInSingleAlt(tree);
@@ -466,6 +713,12 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Builds the ATN fragment for the action in alt.
+	 *
+	 * @param action action text or action AST
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void actionInAlt(ActionAST action) {
 		if (inFragmentRule) {
@@ -474,6 +727,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks element is outer most in single alt.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 */
 	void checkElementIsOuterMostInSingleAlt(GrammarAST tree) {
 		CommonTree alt = tree.parent;
 		CommonTree blk = alt.parent;
@@ -488,6 +746,14 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Label.
+	 *
+	 * @param op the {@code GrammarAST} value
+	 * @param ID the {@code GrammarAST} value
+	 * @param element element the label names
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void label(GrammarAST op, GrammarAST ID, GrammarAST element) {
 		switch (element.getType()) {
@@ -506,6 +772,12 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Enters labeled lexer element.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterLabeledLexerElement(GrammarAST tree) {
 		Token label = ((GrammarAST)tree.getChild(0)).getToken();
@@ -515,6 +787,12 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 								   label.getText());
 	}
 
+	/**
+	 * Enters terminal.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterTerminal(GrammarAST tree) {
 		if ("''".equals(tree.getText())) {
@@ -522,6 +800,14 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks that the option is legal on its block or rule.
+	 *
+	 * @param parent the parent
+	 * @param optionID the option ID
+	 * @param valueAST the value AST
+	 * @return {@code true} when the option is legal
+	 */
 	boolean checkOptions(GrammarAST parent, Token optionID, GrammarAST valueAST) {
 		boolean ok = true;
 		if ( parent.getType()==ANTLRParser.BLOCK ) {
@@ -576,6 +862,14 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks that an element option is legal.
+	 *
+	 * @param elem the elem
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @return {@code true} when the element option is legal
+	 */
 	boolean checkElementOptions(GrammarASTWithOptions elem, GrammarAST ID, GrammarAST valueAST) {
 		if (ID == null) {
 			return false;
@@ -602,10 +896,24 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		return false;
 	}
 
+	/**
+	 * Checks that an option on a rule reference is legal.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @return {@code true} when the rule-reference option is legal
+	 */
 	boolean checkRuleRefOptions(GrammarAST ID, GrammarAST valueAST) {
 		return checkOptionSet(Grammar.ruleRefOptions, ID, valueAST);
 	}
 
+	/**
+	 * Checks that an option on a token reference is legal.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @param valueAST the value AST
+	 * @return {@code true} when the token option is legal
+	 */
 	boolean checkTokenOptions(GrammarAST ID, GrammarAST valueAST) {
 		return checkOptionSet(Grammar.tokenOptions, ID, valueAST);
 	}
@@ -621,6 +929,12 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		return true;
 	}
 
+	/**
+	 * Returns whether {@code key} is a legal grammar-level option.
+	 *
+	 * @param key key to look up
+	 * @return {@code true} when {@code key} is a legal grammar option
+	 */
 	boolean legalGrammarOption(String key) {
 		switch ( g.getType() ) {
 			case ANTLRParser.LEXER :
@@ -632,6 +946,11 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Checks import.
+	 *
+	 * @param importID the import ID
+	 */
 	void checkImport(Token importID) {
 		Grammar delegate = g.getImportedGrammar(importID.getText());
 		if ( delegate==null ) return;

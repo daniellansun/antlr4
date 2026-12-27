@@ -13,6 +13,15 @@ import org.antlr.runtime.Token;
  *  "The '{' came as a complete surprise to me at this point in your program"
  */
 public class GrammarSyntaxMessage extends ANTLRMessage {
+	/**
+	 * Creates a grammar syntax message from {@code etype}, {@code fileName}, {@code offendingToken}, {@code antlrException}, {@code args}.
+	 *
+	 * @param etype diagnostic kind
+	 * @param fileName path of the file to read or write
+	 * @param offendingToken token the diagnostic points at
+	 * @param antlrException recognition exception that caused the syntax error
+	 * @param args command-line or template arguments
+	 */
 	public GrammarSyntaxMessage(ErrorType etype,
 								String fileName,
 								Token offendingToken,
@@ -28,6 +37,11 @@ public class GrammarSyntaxMessage extends ANTLRMessage {
 		}
 	}
 
+    /**
+     * Returns the recognition exception that caused this syntax diagnostic.
+     *
+     * @return the recognition exception that caused this syntax diagnostic
+     */
     @Override
     public RecognitionException getCause() {
         return (RecognitionException)super.getCause();

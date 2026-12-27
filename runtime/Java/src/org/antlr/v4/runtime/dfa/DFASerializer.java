@@ -21,18 +21,33 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
-/** A DFA walker that knows how to dump them to serialized strings. */
+/**
+ * Walker that dumps a {@link DFA} to a serialized edge list.
+ */
 public class DFASerializer {
 	@NotNull
 	private final DFA dfa;
 	@NotNull
 	private final Vocabulary vocabulary;
+	/**
+	 * Rule names used by {@link #getContextLabel(int)}, or {@code null} when
+	 * context edges are labeled with state numbers only.
+	 */
 	@Nullable
 	final String[] ruleNames;
+	/**
+	 * ATN used to resolve a context edge's rule, or {@code null} when rule
+	 * names cannot be looked up.
+	 */
 	@Nullable
 	final ATN atn;
 
 	/**
+	 * Builds a serializer from literal token names.
+	 *
+	 * @param dfa DFA to dump; not {@code null}
+	 * @param tokenNames token names passed to
+	 * {@link VocabularyImpl#fromTokenNames(String[])}; may be {@code null}
 	 * @deprecated Use {@link #DFASerializer(DFA, Vocabulary)} instead.
 	 */
 	@Deprecated
@@ -40,10 +55,26 @@ public class DFASerializer {
 		this(dfa, VocabularyImpl.fromTokenNames(tokenNames), null, null);
 	}
 
+	/**
+	 * Builds a serializer that labels symbol edges from {@code vocabulary}.
+	 *
+	 * @param dfa DFA to dump; not {@code null}
+	 * @param vocabulary display names for edge symbols; not {@code null}
+	 */
 	public DFASerializer(@NotNull DFA dfa, @NotNull Vocabulary vocabulary) {
 		this(dfa, vocabulary, null, null);
 	}
 
+	/**
+	 * Builds a serializer from a recognizer's vocabulary, rule names, and ATN.
+	 *
+	 * <p>A null {@code parser} uses {@link VocabularyImpl#EMPTY_VOCABULARY}
+	 * and stores no rule names or ATN.</p>
+	 *
+	 * @param dfa DFA to dump; not {@code null}
+	 * @param parser source of the vocabulary, rule names, and ATN, or
+	 * {@code null}
+	 */
 	public DFASerializer(@NotNull DFA dfa, @Nullable Recognizer<?, ?> parser) {
 		this(dfa,
 			 parser != null ? parser.getVocabulary() : VocabularyImpl.EMPTY_VOCABULARY,
@@ -52,6 +83,13 @@ public class DFASerializer {
 	}
 
 	/**
+	 * Builds a serializer from literal token names, rule names, and an ATN.
+	 *
+	 * @param dfa DFA to dump; not {@code null}
+	 * @param tokenNames token names passed to
+	 * {@link VocabularyImpl#fromTokenNames(String[])}; may be {@code null}
+	 * @param ruleNames rule names for context-edge labels, or {@code null}
+	 * @param atn ATN used to map a context state to a rule, or {@code null}
 	 * @deprecated Use {@link #DFASerializer(DFA, Vocabulary, String[], ATN)} instead.
 	 */
 	@Deprecated
@@ -59,6 +97,15 @@ public class DFASerializer {
 		this(dfa, VocabularyImpl.fromTokenNames(tokenNames), ruleNames, atn);
 	}
 
+	/**
+	 * Builds a serializer that labels symbol edges from {@code vocabulary}
+	 * and context edges from {@code ruleNames} and {@code atn}.
+	 *
+	 * @param dfa DFA to dump; not {@code null}
+	 * @param vocabulary display names for edge symbols; not {@code null}
+	 * @param ruleNames rule names for context-edge labels, or {@code null}
+	 * @param atn ATN used to map a context state to a rule, or {@code null}
+	 */
 	public DFASerializer(@NotNull DFA dfa, @NotNull Vocabulary vocabulary, @Nullable String[] ruleNames, @Nullable ATN atn) {
 		this.dfa = dfa;
 		this.vocabulary = vocabulary;
@@ -66,6 +113,17 @@ public class DFASerializer {
 		this.atn = atn;
 	}
 
+	/**
+	 * Returns one line per edge, or {@code null} when the DFA has no start
+	 * state or the text would be empty.
+	 *
+	 * <p>A symbol edge is written as {@code state-label->target}. A
+	 * context-sensitive state also emits {@code state-ctx->target} lines.
+	 * State text comes from {@link #getStateString(DFAState)}.</p>
+	 *
+	 * @return the serialized edges, or {@code null} when there is nothing
+	 * to dump
+	 */
 	@Override
 	public String toString() {
 		if ( dfa.s0.get()==null ) return null;
@@ -116,6 +174,19 @@ public class DFASerializer {
 		return output;
 	}
 
+	/**
+	 * Returns the label for context edge {@code i}.
+	 *
+	 * <p>{@link PredictionContext#EMPTY_FULL_STATE_KEY} is
+	 * {@code ctx:EMPTY_FULL} and
+	 * {@link PredictionContext#EMPTY_LOCAL_STATE_KEY} is
+	 * {@code ctx:EMPTY_LOCAL}. Any other key is {@code ctx:} plus the
+	 * number, with the rule name in parentheses when {@link #atn} and
+	 * {@link #ruleNames} can resolve that state.</p>
+	 *
+	 * @param i invoking-state key of the context edge
+	 * @return the context-edge label
+	 */
 	protected String getContextLabel(int i) {
 		if (i == PredictionContext.EMPTY_FULL_STATE_KEY) {
 			return "ctx:EMPTY_FULL";
@@ -137,6 +208,12 @@ public class DFASerializer {
 		return "ctx:" + i;
 	}
 
+	/**
+	 * Returns the vocabulary display name of symbol {@code i}.
+	 *
+	 * @param i edge symbol
+	 * @return {@link Vocabulary#getDisplayName(int)} for {@code i}
+	 */
 	protected String getEdgeLabel(int i) {
 		return vocabulary.getDisplayName(i);
 	}

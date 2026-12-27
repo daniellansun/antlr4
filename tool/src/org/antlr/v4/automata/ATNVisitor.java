@@ -18,10 +18,21 @@ import java.util.Set;
  *  visitState() to provide functionality.
  */
 public class ATNVisitor {
+	/**
+	 * Walks every state reachable from {@code s}, including {@code s}, without revisiting a state.
+	 *
+	 * @param s ATN state to visit
+	 */
 	public void visit(@NotNull ATNState s) {
 		visit_(s, new HashSet<Integer>());
 	}
 
+	/**
+	 * Walks {@code s} when its state number is not already in {@code visited}, then walks each transition target.
+	 *
+	 * @param s ATN state to visit
+	 * @param visited state numbers already entered on this walk
+	 */
 	public void visit_(@NotNull ATNState s, @NotNull Set<Integer> visited) {
 		if ( !visited.add(s.stateNumber) ) return;
 
@@ -33,5 +44,10 @@ public class ATNVisitor {
 		}
 	}
 
+	/**
+	 * Called for each state the walk enters. The base implementation does nothing.
+	 *
+	 * @param s ATN state to visit
+	 */
 	public void visitState(@NotNull ATNState s) { }
 }

@@ -10,6 +10,12 @@ import org.antlr.v4.codegen.OutputModelFactory;
 
 /** Declaration model for a field storing a matched token type integer. */
 public class TokenTypeDecl extends Decl {
+	/**
+	 * Stores the token-type field name on {@link Decl}.
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param name target field name
+	 */
 	public TokenTypeDecl(OutputModelFactory factory, String name) {
 		super(factory, name);
 	}

@@ -61,12 +61,20 @@ public final class LexerChannelAction implements LexerAction {
 	 *
 	 * <p>This action is implemented by calling {@link Lexer#setChannel} with the
 	 * value provided by {@link #getChannel}.</p>
+	 *
+	 * @param lexer lexer whose channel is set to {@link #getChannel()}
 	 */
 	@Override
 	public void execute(@NotNull Lexer lexer) {
 		lexer.setChannel(channel);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link LexerActionType#CHANNEL} and
+	 * {@link #getChannel()}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -75,6 +83,13 @@ public final class LexerChannelAction implements LexerAction {
 		return MurmurHash.finish(hash, 2);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link LexerChannelAction}
+	 * with the same channel.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when both actions set the same channel
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {
@@ -87,6 +102,11 @@ public final class LexerChannelAction implements LexerAction {
 		return channel == ((LexerChannelAction)obj).channel;
 	}
 
+	/**
+	 * Returns {@code channel(n)}, where {@code n} is {@link #getChannel()}.
+	 *
+	 * @return the action text
+	 */
 	@Override
 	public String toString() {
 		return String.format("channel(%d)", channel);

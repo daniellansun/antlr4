@@ -22,10 +22,20 @@ import org.antlr.v4.tool.ast.TerminalAST;
 final class DirectGrammarBodyWalker {
 	private final DirectGrammarAstHandler handler;
 
+	/**
+	 * Creates a direct grammar body walker from {@code handler}.
+	 *
+	 * @param handler the handler
+	 */
 	DirectGrammarBodyWalker(DirectGrammarAstHandler handler) {
 		this.handler = handler;
 	}
 
+	/**
+	 * Builds the lexer construct rule block.
+	 *
+	 * @param blk ATN fragment for the quantified element
+	 */
 	void lexerRuleBlock(GrammarAST blk) {
 		int n = blk.getChildCount();
 		if (n == 0) {
@@ -44,6 +54,11 @@ final class DirectGrammarBodyWalker {
 		}
 	}
 
+	/**
+	 * Builds the ATN fragment for the rule block.
+	 *
+	 * @param blk ATN fragment for the quantified element
+	 */
 	void ruleBlock(GrammarAST blk) {
 		int n = blk.getChildCount();
 		if (n == 0) {
@@ -60,6 +75,11 @@ final class DirectGrammarBodyWalker {
 		}
 	}
 
+	/**
+	 * Outer alternative.
+	 *
+	 * @param alt alternative being built
+	 */
 	void outerAlternative(AltAST alt) {
 		handler.discoverOuterAlt(alt);
 		alternative(alt);

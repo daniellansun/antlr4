@@ -17,10 +17,11 @@ import org.antlr.v4.runtime.misc.Nullable;
  * @since 4.3
  */
 public class LookaheadEventInfo extends DecisionEventInfo {
-	/** The alternative chosen by adaptivePredict(), not necessarily
-	 *  the outermost alt shown for a rule; left-recursive rules have
-	 *  user-level alts that differ from the rewritten rule with a (...) block
-	 *  and a (..)* loop.
+	/**
+	 * The alternative chosen by adaptivePredict(), not necessarily
+	 * the outermost alt shown for a rule; left-recursive rules have
+	 * user-level alts that differ from the rewritten rule with a (...) block
+	 * and a (..)* loop.
 	 */
 	public final int predictedAlt;
 
@@ -35,6 +36,7 @@ public class LookaheadEventInfo extends DecisionEventInfo {
 	 * @param input The input token stream
 	 * @param startIndex The start index for the current prediction
 	 * @param stopIndex The index at which the prediction was finally made
+	 * @param predictedAlt alternative chosen by {@code adaptivePredict}
 	 * @param fullCtx {@code true} if the current lookahead is part of an LL
 	 * prediction; otherwise, {@code false} if the current lookahead is part of
 	 * an SLL prediction

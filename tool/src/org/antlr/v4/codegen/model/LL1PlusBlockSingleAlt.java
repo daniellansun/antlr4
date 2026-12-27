@@ -16,6 +16,14 @@ import java.util.List;
 
 /** Output model node for single-alternative one-or-more ({@code +}) LL(1) loops. */
 public class LL1PlusBlockSingleAlt extends LL1Loop {
+	/**
+	 * Creates a single-alternative {@code +} loop and stores the loop-back
+	 * state, block-start state, decision, and loop-back lookahead expression.
+	 *
+	 * @param factory output-model factory building this loop
+	 * @param plusRoot {@code +} subrule root
+	 * @param alts code block for the single loop alternative
+	 */
 	public LL1PlusBlockSingleAlt(OutputModelFactory factory, GrammarAST plusRoot, List<CodeBlockForAlt> alts) {
 		super(factory, plusRoot, alts);
 

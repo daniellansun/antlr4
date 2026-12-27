@@ -84,6 +84,10 @@ public class Interpreter {
 			super(fileName, grammarText, tokenVocabSource, listener);
 		}
 
+		/**
+		 * Imports tokens from tokens file.
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public void importTokensFromTokensFile() {
 			// Skip .tokens lookup; split grammars are provided directly to Interpreter.
@@ -113,8 +117,16 @@ public class Interpreter {
 	/** Input file path, or {@code null} to read from {@code System.in}. */
 	protected String inputFileName;
 	/** Standard output stream for parse trees and token dumps. */
+	/**
+	 * NOSONAR java:S106 - default CLI output stream.
+	 * @since 4.13.2.25
+	 */
 	protected PrintStream out = System.out; // NOSONAR java:S106 - default CLI output stream
 	/** Error output stream for CLI usage and grammar diagnostics. */
+	/**
+	 * NOSONAR java:S106 - default CLI error stream.
+	 * @since 4.13.2.25
+	 */
 	protected PrintStream err = System.err; // NOSONAR java:S106 - default CLI error stream
 
 	/**

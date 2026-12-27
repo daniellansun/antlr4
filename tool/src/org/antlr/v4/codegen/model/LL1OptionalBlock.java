@@ -18,6 +18,14 @@ import java.util.List;
  *  (A | B | C)?
  */
 public class LL1OptionalBlock extends LL1AltBlock {
+	/**
+	 * Creates an LL(1) optional block and drops the trailing epsilon lookahead
+	 * entry so FOLLOW tokens are not emitted as empty case labels.
+	 *
+	 * @param factory output-model factory building this block
+	 * @param blkAST optional-block AST
+	 * @param alts code blocks for the non-empty alternatives
+	 */
 	public LL1OptionalBlock(OutputModelFactory factory, GrammarAST blkAST, List<CodeBlockForAlt> alts) {
 		super(factory, blkAST, alts);
 		// Strip the trailing epsilon (FOLLOW-set) lookahead entry: the optional

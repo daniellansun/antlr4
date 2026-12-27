@@ -20,6 +20,12 @@ public class ConflictInfo {
 
 	private final boolean exact;
 
+	/**
+	 * Records the alternatives in conflict and whether that conflict is exact.
+	 *
+	 * @param conflictedAlts alternatives that conflict
+	 * @param exact {@code true} when more input cannot reduce the conflict
+	 */
 	public ConflictInfo(BitSet conflictedAlts, boolean exact) {
 		this.conflictedAlts = conflictedAlts;
 		this.exact = exact;
@@ -27,6 +33,8 @@ public class ConflictInfo {
 
 	/**
 	 * Gets the set of conflicting alternatives for the configuration set.
+	 *
+	 * @return the conflicting alternatives
 	 */
 	public final BitSet getConflictedAlts() {
 		return conflictedAlts;
@@ -45,11 +53,21 @@ public class ConflictInfo {
 	 * For the {@link PredictionMode#LL_EXACT_AMBIG_DETECTION} prediction mode,
 	 * accept states are conflicting but not exact are treated as non-accept
 	 * states.</p>
+	 *
+	 * @return {@code true} when the conflict cannot be reduced by consuming
+	 * more input
 	 */
 	public final boolean isExact() {
 		return exact;
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link ConflictInfo} with the
+	 * same exactness and the same conflicting alternatives.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when the conflicts are equal
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {
@@ -64,6 +82,12 @@ public class ConflictInfo {
 			&& Utils.equals(getConflictedAlts(), other.getConflictedAlts());
 	}
 
+	/**
+	 * Returns the hash code of {@link #getConflictedAlts()}. Exactness is not
+	 * mixed in.
+	 *
+	 * @return the conflicting-alternative hash code
+	 */
 	@Override
 	public int hashCode() {
 		return getConflictedAlts().hashCode();

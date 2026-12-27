@@ -118,15 +118,51 @@ public final class ATNSerializationCache {
 	}
 
 	private static final class CacheEntry {
+		/**
+		 * ATN of this cache entry.
+		 */
 		final ATN atn;
+		/**
+		 * State count of this cache entry.
+		 */
 		final int stateCount;
+		/**
+		 * Decision count of this cache entry.
+		 */
 		final int decisionCount;
+		/**
+		 * Mode count of this cache entry.
+		 */
 		final int modeCount;
+		/**
+		 * Rule count of this cache entry.
+		 */
 		final int ruleCount;
+		/**
+		 * Lexer action count of this cache entry.
+		 */
 		final int lexerActionCount;
+		/**
+		 * Rule names of this cache entry.
+		 */
 		final List<String> ruleNames;
+		/**
+		 * Serialized of this cache entry.
+		 */
 		final IntegerList serialized;
 
+		/**
+		 * Creates a cache entry from {@code atn}, {@code stateCount}, {@code decisionCount}, {@code modeCount}, {@code ruleCount}, {@code lexerActionCount}, {@code ruleNames}, {@code serialized}.
+		 *
+		 * @param atn the ATN
+		 * @param stateCount the state count
+		 * @param decisionCount the decision count
+		 * @param modeCount the mode count
+		 * @param ruleCount the rule count
+		 * @param lexerActionCount the lexer action count
+		 * @param ruleNames the rule names
+		 * @param serialized the serialized
+		 */
 		CacheEntry(ATN atn,
 				   int stateCount,
 				   int decisionCount,
@@ -145,6 +181,18 @@ public final class ATNSerializationCache {
 			this.serialized = serialized;
 		}
 
+		/**
+		 * Returns whether {@code candidate} has the same serialized shape as this cache entry.
+		 *
+		 * @param candidate the candidate
+		 * @param candidateStates the candidate states
+		 * @param candidateDecisions the candidate decisions
+		 * @param candidateModes the candidate modes
+		 * @param candidateRules the candidate rules
+		 * @param candidateLexerActions the candidate lexer actions
+		 * @param candidateRuleNames the candidate rule names
+		 * @return {@code true} when the candidate ATN matches this cached serialization
+		 */
 		boolean matches(ATN candidate,
 						int candidateStates,
 						int candidateDecisions,

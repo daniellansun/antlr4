@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.List;
 
 /**
+ * A growable list of primitive {@code int} values.
  *
  * @author Sam Harwell
  */
@@ -31,10 +32,18 @@ public class IntegerList {
 	 */
 	private int _top;
 
+	/**
+	 * Creates an empty list.
+	 */
 	public IntegerList() {
 		_data = EMPTY_DATA;
 	}
 
+	/**
+	 * Creates an empty list with room for {@code capacity} values.
+	 * @param capacity initial backing-array length
+	 * @throws IllegalArgumentException when {@code capacity} is negative
+	 */
 	public IntegerList(int capacity) {
 		if (capacity < 0) {
 			throw new IllegalArgumentException();
@@ -48,12 +57,21 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Copies {@code list}.
+	 * @param list list to copy
+	 */
 	public IntegerList(@NotNull IntegerList list) {
 		_size = list._size;
 		_data = _size == 0 ? EMPTY_DATA : Arrays.copyOf(list._data, _size);
 		_top = list._top;
 	}
 
+	/**
+	 * Copies {@code list}.
+	 * @param list values to copy
+	 * @throws NullPointerException when an element of {@code list} is {@code null}
+	 */
 	public IntegerList(@NotNull Collection<Integer> list) {
 		this(list.size());
 		for (Integer value : list) {
@@ -61,6 +79,10 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Appends {@code value}.
+	 * @param value value to append
+	 */
 	public final void add(int value) {
 		int s = _size;
 		int[] d = _data;
@@ -77,6 +99,10 @@ public class IntegerList {
 		return _data;
 	}
 
+	/**
+	 * Appends every element of {@code array}.
+	 * @param array values to append
+	 */
 	public final void addAll(int[] array) {
 		ensureCapacity(_size + array.length);
 		System.arraycopy(array, 0, _data, _size, array.length);
@@ -86,6 +112,10 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Appends every element of {@code list}.
+	 * @param list values to append
+	 */
 	public final void addAll(IntegerList list) {
 		ensureCapacity(_size + list._size);
 		System.arraycopy(list._data, 0, _data, _size, list._size);
@@ -95,6 +125,11 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Appends every element of {@code list}.
+	 * @param list values to append
+	 * @throws NullPointerException when an element of {@code list} is {@code null}
+	 */
 	public final void addAll(Collection<Integer> list) {
 		ensureCapacity(_size + list.size());
 		int current = 0;
@@ -109,6 +144,12 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Returns the value at {@code index}.
+	 * @param index element index
+	 * @return the value
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	public final int get(int index) {
 		if (index < 0 || index >= _size) {
 			throw new IndexOutOfBoundsException();
@@ -117,6 +158,11 @@ public class IntegerList {
 		return _data[index];
 	}
 
+	/**
+	 * Returns {@code true} when {@code value} occurs in this list.
+	 * @param value value to find
+	 * @return {@code true} when the value is present
+	 */
 	public final boolean contains(int value) {
 		for (int i = 0; i < _size; i++) {
 			if (_data[i] == value) {
@@ -127,6 +173,13 @@ public class IntegerList {
 		return false;
 	}
 
+	/**
+	 * Replaces the value at {@code index}.
+	 * @param index element index
+	 * @param value new value
+	 * @return the previous value
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	public final int set(int index, int value) {
 		if (index < 0 || index >= _size) {
 			throw outOfBounds();
@@ -144,6 +197,12 @@ public class IntegerList {
 		return new IndexOutOfBoundsException();
 	}
 
+	/**
+	 * Removes the value at {@code index} and shifts the tail down.
+	 * @param index element index
+	 * @return the removed value
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	public final int removeAt(int index) {
 		int value = get(index);
 		int tail = _size - index - 1;
@@ -203,6 +262,13 @@ public class IntegerList {
 		return _size == 0 ? defaultValue : _top;
 	}
 
+	/**
+	 * Removes elements from {@code fromIndex}, inclusive, to {@code toIndex}, exclusive.
+	 * @param fromIndex first index to remove
+	 * @param toIndex index after the last element to remove
+	 * @throws IndexOutOfBoundsException when an index is outside {@code 0..size}
+	 * @throws IllegalArgumentException when {@code fromIndex} is greater than {@code toIndex}
+	 */
 	public final void removeRange(int fromIndex, int toIndex) {
 		if (fromIndex < 0 || toIndex < 0 || fromIndex > _size || toIndex > _size) {
 			throw new IndexOutOfBoundsException();
@@ -218,14 +284,25 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Returns {@code true} when no elements are stored.
+	 * @return {@code true} when the size is 0
+	 */
 	public final boolean isEmpty() {
 		return _size == 0;
 	}
 
+	/**
+	 * Returns the number of elements.
+	 * @return the size
+	 */
 	public final int size() {
 		return _size;
 	}
 
+	/**
+	 * Shrinks the backing array to {@link #size()}.
+	 */
 	public final void trimToSize() {
 		if (_data.length == _size) {
 			return;
@@ -262,11 +339,18 @@ public class IntegerList {
 		}
 	}
 
+	/**
+	 * Sets the size to 0. The backing array is kept.
+	 */
 	public final void clear() {
 		// Primitive int[] holds no object references; resetting _size suffices.
 		_size = 0;
 	}
 
+	/**
+	 * Returns a copy of the elements. An empty list returns a shared empty array.
+	 * @return the elements
+	 */
 	public final int[] toArray() {
 		if (_size == 0) {
 			return EMPTY_DATA;
@@ -275,6 +359,9 @@ public class IntegerList {
 		return Arrays.copyOf(_data, _size);
 	}
 
+	/**
+	 * Sorts the elements into ascending order.
+	 */
 	public final void sort() {
 		Arrays.sort(_data, 0, _size);
 		if (_size > 0) {
@@ -345,6 +432,7 @@ public class IntegerList {
 
 	/**
 	 * Returns a string representation of this list.
+	 * @return the elements in brackets
 	 */
 	@Override
 	public String toString() {
@@ -361,10 +449,24 @@ public class IntegerList {
 		return sb.append(']').toString();
 	}
 
+	/**
+	 * Searches the sorted list for {@code key}.
+	 * @param key value to find
+	 * @return the index, or a negative insertion point as defined by {@link Arrays#binarySearch(int[], int, int, int)}
+	 */
 	public final int binarySearch(int key) {
 		return Arrays.binarySearch(_data, 0, _size, key);
 	}
 
+	/**
+	 * Searches {@code fromIndex}, inclusive, through {@code toIndex}, exclusive, for {@code key}.
+	 * @param fromIndex first index to search
+	 * @param toIndex index after the last element to search
+	 * @param key value to find
+	 * @return the index, or a negative insertion point
+	 * @throws IndexOutOfBoundsException when an index is outside {@code 0..size}
+	 * @throws IllegalArgumentException when {@code fromIndex} is greater than {@code toIndex}
+	 */
 	public final int binarySearch(int fromIndex, int toIndex, int key) {
 		if (fromIndex < 0 || toIndex < 0 || fromIndex > _size || toIndex > _size) {
 			throw new IndexOutOfBoundsException();

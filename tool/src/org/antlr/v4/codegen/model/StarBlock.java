@@ -14,7 +14,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * Codegen AST node for a zero-or-more ({@code *}) subrule.
+ * The constructor stores the loop label, loop-back state, decision,
+ * and a compact single-token candidate when the target allows it.
+ */
 public class StarBlock extends Loop {
+	/**
+	 * Target label of this loop, from {@code Target.getLoopLabel}.
+	 */
 	public String loopLabel;
 	private final MatchToken candidateSingleTokenMatch;
 
@@ -36,8 +44,17 @@ public class StarBlock extends Loop {
 	 * @since 4.13.2.24
 	 */
 	public static final class PrecCase {
+		/**
+		 * Target token labels matched by this precedence-switch case.
+		 */
 		public final List<String> tokenNames;
+		/**
+		 * Minimum operator precedence required to enter {@link #altNum}.
+		 */
 		public final int prec;
+		/**
+		 * 1-based inner alternative number selected when this case matches.
+		 */
 		public final int altNum;
 
 		/**
@@ -61,10 +78,25 @@ public class StarBlock extends Loop {
 	 * @since 4.13.2.24
 	 */
 	public static final class DirectPrecSwitch {
+		/**
+		 * ATN decision index of the enclosing precedence star loop.
+		 */
 		public final int outerDecision;
+		/**
+		 * Continue alternative number of the star loop.
+		 */
 		public final int continueAlt;
+		/**
+		 * ATN state number of the inner operator alternative block.
+		 */
 		public final int innerStateNumber;
+		/**
+		 * ATN decision index of the inner operator alternative block.
+		 */
 		public final int innerDecision;
+		/**
+		 * Ordered case arms mapping disjoint operator tokens to precedence guards.
+		 */
 		public final List<PrecCase> cases;
 
 		/**
@@ -91,6 +123,14 @@ public class StarBlock extends Loop {
 		}
 	}
 
+	/**
+	 * Stores the loop label, loop-back state, decision, and a single-token
+	 * candidate when ATN forcing is off and the target allows a compact star.
+	 *
+	 * @param factory output-model factory building this loop
+	 * @param blkOrEbnfRootAST {@code *} subrule root
+	 * @param alts code blocks for the loop alternatives
+	 */
 	public StarBlock(OutputModelFactory factory,
 					 GrammarAST blkOrEbnfRootAST,
 					 List<CodeBlockForAlt> alts)
@@ -111,6 +151,8 @@ public class StarBlock extends Loop {
 	 * Returns the single unlabeled non-EOF {@link MatchToken} when this star
 	 * block has no extra iteration ops and can be emitted as a compact
 	 * {@code _matchStarPredict(...)} call.
+	 *
+	 * @return the single token match, or {@code null} when the compact form does not apply
 	 */
 	public MatchToken getSingleTokenMatch() {
 		if (candidateSingleTokenMatch != null && (iteration == null || iteration.isEmpty())) {

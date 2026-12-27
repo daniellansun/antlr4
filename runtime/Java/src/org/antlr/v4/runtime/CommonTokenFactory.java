@@ -62,6 +62,24 @@ public class CommonTokenFactory implements TokenFactory {
 	 */
 	public CommonTokenFactory() { this(false); }
 
+	/**
+	 * Creates a {@link CommonToken}. When {@code text} is not {@code null},
+	 * that text is stored on the token. Otherwise, when {@link #copyText} is
+	 * set and {@code source} has a character stream, the token text is copied
+	 * from that stream.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param source token source and character stream pair
+	 * @param type token type
+	 * @param text explicit text, or {@code null} to derive it
+	 * @param channel token channel
+	 * @param start start character index
+	 * @param stop stop character index
+	 * @param line line number
+	 * @param charPositionInLine character position in {@code line}
+	 * @return the new token
+	 */
 	@Override
 	public CommonToken create(Tuple2<? extends TokenSource, CharStream> source, int type, String text,
 							  int channel, int start, int stop,
@@ -81,6 +99,15 @@ public class CommonTokenFactory implements TokenFactory {
 		return t;
 	}
 
+	/**
+	 * Creates a {@link CommonToken} of {@code type} with {@code text}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param type token type
+	 * @param text token text
+	 * @return the new token
+	 */
 	@Override
 	public CommonToken create(int type, String text) {
 		return new CommonToken(type, text);

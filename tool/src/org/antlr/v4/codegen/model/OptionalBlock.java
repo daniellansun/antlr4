@@ -15,6 +15,14 @@ import java.util.List;
 public class OptionalBlock extends AltBlock {
 	private final MatchToken singleTokenCandidate;
 
+	/**
+	 * Creates an optional subrule and records a single-token candidate when
+	 * the target allows a compact optional match and ATN forcing is off.
+	 *
+	 * @param factory output-model factory building this block
+	 * @param questionAST {@code ?} subrule root
+	 * @param alts code blocks for the optional alternatives
+	 */
 	public OptionalBlock(OutputModelFactory factory,
 						 GrammarAST questionAST,
 						 List<CodeBlockForAlt> alts)
@@ -30,6 +38,8 @@ public class OptionalBlock extends AltBlock {
 	 * Non-null when this optional block matches solely a single unlabeled
 	 * non-EOF token and has no label or preamble ops, so Java codegen can emit
 	 * a compact {@code _matchOptPredict(...)} call.
+	 *
+	 * @return the single token match, or {@code null} when the compact form does not apply
 	 */
 	public MatchToken getSingleTokenMatch() {
 		if (singleTokenCandidate == null

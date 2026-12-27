@@ -12,8 +12,22 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 /** Output model operation emitting an error-recovery {@code sync} check at a loop or decision boundary. */
 public class Sync extends SrcOp {
+	/**
+	 * Decision number passed to the generated sync call.
+	 */
 	public int decision;
 //	public BitSetDecl expecting;
+	/**
+	 * Stores {@code decision} and the block AST. {@code expecting} and
+	 * {@code position} are accepted for the historical expecting-set hook
+	 * and are not stored.
+	 *
+	 * @param factory output-model factory building this operation
+	 * @param blkOrEbnfRootAST block or subrule being synced
+	 * @param expecting expected token set; not stored
+	 * @param decision decision number
+	 * @param position historical sync position label; not stored
+	 */
 	public Sync(OutputModelFactory factory,
 				GrammarAST blkOrEbnfRootAST,
 				IntervalSet expecting,

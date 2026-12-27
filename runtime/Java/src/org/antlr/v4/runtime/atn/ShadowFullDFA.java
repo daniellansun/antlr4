@@ -114,6 +114,13 @@ final class ShadowFullDFA {
 		}
 	}
 
+	/**
+	 * Returns the shadow DFA for {@code dfa}, installing or growing the table when the slot is missing.
+	 *
+	 * @param atn ATN that owns the shadow table
+	 * @param dfa decision DFA; a negative decision number returns {@code null}
+	 * @return the current shadow, or {@code null} when the epoch changes during installation
+	 */
 	@Nullable
 	static ShadowFullDFA getOrCreate(@NotNull ATN atn, @NotNull DFA dfa) {
 		int decision = dfa.decision;
@@ -133,6 +140,12 @@ final class ShadowFullDFA {
 	 * Reuses the shared flat invoking-return-state table from any existing
 	 * {@link ShadowFullDFA} in {@code tables} matching {@code structuralEpoch},
 	 * or builds a fresh table once per {@link ATN} structural epoch.
+	 *
+	 * @param atn ATN whose shadows are searched
+	 * @param tables existing shadow array, or {@code null}
+	 * @param structuralEpoch epoch a reused table must match
+	 * @return a shared or newly built invoking-return-state array
+	 * @since 4.13.2.25
 	 */
 	@NotNull
 	static int[] resolveInvokingReturnStates(@NotNull ATN atn,
@@ -228,6 +241,14 @@ final class ShadowFullDFA {
 	 * Zero-allocation, lock-free warm shadow full-context prediction attempted
 	 * before {@link TokenStream#mark()} and {@link ThreadScratchPool} checkout
 	 * on {@link CommonTokenStream} inputs.
+	 *
+	 * @param sim simulator requesting the prediction
+	 * @param dfa decision DFA
+	 * @param input token stream; other stream classes are not attempted
+	 * @param startIndex token index where prediction started
+	 * @param outerContext invoking context
+	 * @param precedence {@code true} when {@code dfa} is a precedence DFA
+	 * @return the predicted alternative, or {@link ATN#INVALID_ALT_NUMBER} when this path does not apply
 	 */
 	static int tryWarmPredict(@NotNull ParserATNSimulator sim,
 							  @NotNull DFA dfa,

@@ -20,6 +20,12 @@ import java.util.Collection;
 public class ProxyErrorListener<Symbol> implements ANTLRErrorListener<Symbol> {
 	private final Collection<? extends ANTLRErrorListener<? super Symbol>> delegates;
 
+	/**
+	 * Creates a listener that forwards to every element of {@code delegates}.
+	 *
+	 * @param delegates listeners that receive each call
+	 * @throws NullPointerException when {@code delegates} is {@code null}
+	 */
 	public ProxyErrorListener(Collection<? extends ANTLRErrorListener<? super Symbol>> delegates) {
 		if (delegates == null) {
 			throw new NullPointerException("delegates");
@@ -28,10 +34,27 @@ public class ProxyErrorListener<Symbol> implements ANTLRErrorListener<Symbol> {
 		this.delegates = delegates;
 	}
 
+	/**
+	 * Returns the listeners passed to the constructor.
+	 *
+	 * @return the delegate listeners
+	 */
 	protected Collection<? extends ANTLRErrorListener<? super Symbol>> getDelegates() {
 		return delegates;
 	}
 
+	/**
+	 * Forwards the syntax error to each delegate.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer recognizer that reported the error
+	 * @param offendingSymbol offending symbol supplied by the recognizer
+	 * @param line line number supplied by the recognizer
+	 * @param charPositionInLine character position in {@code line}
+	 * @param msg error message
+	 * @param e recognition exception supplied by the recognizer
+	 */
 	@Override
 	public <T extends Symbol> void syntaxError(@NotNull Recognizer<T, ?> recognizer,
 											   @Nullable T offendingSymbol,

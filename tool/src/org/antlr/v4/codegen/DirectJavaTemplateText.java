@@ -20,6 +20,12 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
  * optimizer decisions remain 100% byte-identical to the ST4 path.</p>
  */
 final class DirectJavaTemplateText extends ActionText {
+	/**
+	 * Stores the synthetic template text as literal action text.
+	 *
+	 * @param ctx context that scopes the snippet
+	 * @param text synthetic source text
+	 */
 	DirectJavaTemplateText(StructDecl ctx, String text) {
 		super(ctx, text);
 	}

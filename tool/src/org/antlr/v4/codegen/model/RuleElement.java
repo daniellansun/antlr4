@@ -9,10 +9,21 @@ package org.antlr.v4.codegen.model;
 import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.tool.ast.GrammarAST;
 
+/**
+ * Codegen AST node for one element inside a rule alternative.
+ */
 public class RuleElement extends SrcOp {
-	/** Associated ATN state for this rule elements (action, token, ruleref, ...) */
+	/**
+	 * ATN state number of this element, or {@code 0} when {@code ast} has no ATN state.
+	 */
 	public int stateNumber;
 
+	/**
+	 * Stores {@code ast} and, when it has an ATN state, that state's number.
+	 *
+	 * @param factory output-model factory building this element
+	 * @param ast grammar element, or {@code null}
+	 */
 	public RuleElement(OutputModelFactory factory, GrammarAST ast) {
 		super(factory, ast);
 		if ( ast != null && ast.atnState!=null ) stateNumber = ast.atnState.stateNumber;

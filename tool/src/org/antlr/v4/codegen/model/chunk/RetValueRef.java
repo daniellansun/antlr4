@@ -10,8 +10,17 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 /** Action chunk referencing a rule return value attribute. */
 public class RetValueRef extends ActionChunk {
+	/**
+	 * Name of the return-value attribute.
+	 */
 	public String name;
 
+	/**
+	 * Stores the enclosing context and the return-value name.
+	 *
+	 * @param ctx rule context that declares the return value
+	 * @param name return-value attribute name
+	 */
 	public RetValueRef(StructDecl ctx, String name) {
 		super(ctx);
 		this.name = name;

@@ -22,8 +22,19 @@ import java.util.List;
 
 /** Output model node representing an embedded grammar action block. */
 public class Action extends RuleElement {
+	/**
+	 * Translated pieces of the action. The output walker visits these chunks;
+	 * this node does not write source text.
+	 */
 	@ModelElement public List<ActionChunk> chunks;
 
+	/**
+	 * Translates {@code ast} into {@link #chunks} for the current rule function.
+	 * An empty chunk list is stored when {@code ast} is {@code null}.
+	 *
+	 * @param factory output-model factory building this action
+	 * @param ast grammar action, or {@code null} for an empty action
+	 */
 	public Action(OutputModelFactory factory, ActionAST ast) {
 		super(factory,ast);
 		RuleFunction rf = factory.getCurrentRuleFunction();
@@ -36,6 +47,14 @@ public class Action extends RuleElement {
 		//System.out.println("actions="+chunks);
 	}
 
+	/**
+	 * Translates the raw action text into {@link #chunks}. When no rule
+	 * function is current, stores a single literal {@link org.antlr.v4.codegen.model.chunk.ActionText}.
+	 *
+	 * @param factory output-model factory building this action
+	 * @param ctx context used when the text cannot be translated
+	 * @param action raw action source text
+	 */
 	public Action(OutputModelFactory factory, StructDecl ctx, String action) {
 		super(factory,null);
 		ActionAST ast = new ActionAST(new CommonToken(ANTLRParser.ACTION, action));
@@ -50,6 +69,14 @@ public class Action extends RuleElement {
 		}
 	}
 
+	/**
+	 * Stores {@code actionST} as the sole chunk. This constructor does not
+	 * translate action text.
+	 *
+	 * @param factory output-model factory building this action
+	 * @param ctx context passed to the nested template chunk
+	 * @param actionST template that renders this action
+	 */
 	public Action(OutputModelFactory factory, StructDecl ctx, ST actionST) {
 		super(factory, null);
 		chunks = new ArrayList<ActionChunk>();

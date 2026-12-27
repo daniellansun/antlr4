@@ -64,13 +64,38 @@ import java.util.List;
  * Whitespace is not allowed.</p>
  */
 public class XPath {
+	/**
+	 * Path word that matches any node.
+	 */
 	public static final String WILDCARD = "*"; // word not operator/separator
+
+	/**
+	 * Path word that inverts the following element.
+	 */
 	public static final String NOT = "!"; 	   // word for invert operator
 
+	/**
+	 * Path text passed to the constructor.
+	 */
 	protected String path;
+
+	/**
+	 * Elements produced by {@link #split}.
+	 */
 	protected XPathElement[] elements;
+
+	/**
+	 * Parser whose token and rule names are resolved while splitting.
+	 */
 	protected Parser parser;
 
+	/**
+	 * Splits {@code path} with {@code parser}'s vocabulary and stores the elements.
+	 *
+	 * @param parser parser that knows the token and rule names
+	 * @param path XPath expression; whitespace is not allowed
+	 * @throws IllegalArgumentException when {@code path} cannot be split
+	 */
 	public XPath(Parser parser, String path) {
 		this.parser = parser;
 		this.path = path;
@@ -80,8 +105,22 @@ public class XPath {
 
 	// TODO: check for invalid token/rule names, bad syntax
 
+	/**
+	 * Splits {@code path} into elements. {@code /} and {@code //} select child
+	 * or descendant matching, and a following {@code !} sets {@link XPathElement#invert}.
+	 *
+	 * @param path XPath expression to split
+	 * @return the path elements, in order
+	 * @throws IllegalArgumentException when {@code path} has an invalid token,
+	 * an unknown name, or a missing element
+	 */
 	public XPathElement[] split(String path) {
 		XPathLexer lexer = new XPathLexer(CharStreams.fromString(path)) {
+			/**
+			 * Rethrows {@code e} instead of recovering.
+			 *
+			 * @param e lexer exception that aborted this path
+			 */
 			@Override
 			public void recover(LexerNoViableAltException e) { throw e;	}
 		};
@@ -144,6 +183,12 @@ loop:
 	 * Convert word like {@code *} or {@code ID} or {@code expr} to a path
 	 * element. {@code anywhere} is {@code true} if {@code //} precedes the
 	 * word.
+	 *
+	 * @param wordToken token whose text is {@code *}, a token name, or a rule name
+	 * @param anywhere {@code true} when {@code //} precedes the word
+	 * @return the element that evaluates {@code wordToken}
+	 * @throws IllegalArgumentException when {@code wordToken} is end-of-file or
+	 * names an unknown token or rule
 	 */
 	protected XPathElement getXPathElement(Token wordToken, boolean anywhere) {
 		if ( wordToken.getType()==Token.EOF ) {
@@ -182,6 +227,14 @@ loop:
 	}
 
 
+	/**
+	 * Returns the nodes in {@code tree} matched by {@code xpath}.
+	 *
+	 * @param tree tree to search
+	 * @param xpath path evaluated against {@code tree}
+	 * @param parser parser whose vocabulary resolves names in {@code xpath}
+	 * @return the matched nodes
+	 */
 	public static Collection<ParseTree> findAll(ParseTree tree, String xpath, Parser parser) {
 		XPath p = new XPath(parser, xpath);
 		return p.evaluate(tree);
@@ -191,6 +244,9 @@ loop:
 	 * Return a list of all nodes starting at {@code t} as root that satisfy the
 	 * path. The root {@code /} is relative to the node passed to
 	 * {@link #evaluate}.
+	 *
+	 * @param t node treated as the root of this path
+	 * @return the nodes matched by this path
 	 */
 	public Collection<ParseTree> evaluate(final ParseTree t) {
 		ParserRuleContext dummyRoot = new ParserRuleContext();

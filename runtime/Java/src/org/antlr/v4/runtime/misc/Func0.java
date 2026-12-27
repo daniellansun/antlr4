@@ -6,11 +6,18 @@
 package org.antlr.v4.runtime.misc;
 
 /**
+ * A function of no arguments.
  *
  * @author Sam Harwell
+ * @param <Result> the type returned by {@link #eval()}
  */
 public interface Func0<Result> {
 
+	/**
+	 * Evaluates this function.
+	 *
+	 * @return the function result
+	 */
 	Result eval();
 
 }

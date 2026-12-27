@@ -12,5 +12,10 @@ import java.util.List;
 
 /** All the rule elements we can label like tokens, rules, sets, wildcard. */
 public interface LabeledOp {
+	/**
+	 * Returns the labels attached to this element.
+	 *
+	 * @return label declarations, possibly empty
+	 */
 	public List<Decl> getLabels();
 }

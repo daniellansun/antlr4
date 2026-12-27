@@ -54,6 +54,11 @@ public class InterpreterRuleContext extends ParserRuleContext {
 		this.ruleIndex = ruleIndex;
 	}
 
+	/**
+	 * Returns the rule index stored by the constructor.
+	 *
+	 * @return the rule index, or {@code -1} for {@link #InterpreterRuleContext()}
+	 */
 	@Override
 	public int getRuleIndex() {
 		return ruleIndex;

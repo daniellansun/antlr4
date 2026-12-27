@@ -22,23 +22,104 @@ package org.antlr.v4.tool.ast;
 public interface GrammarASTVisitor {
 	/** This is the generic visitor method that will be invoked
 	 *  for any other kind of AST node not covered by the other visit methods.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
 	 */
 	Object visit(GrammarAST node);
 
+	/**
+	 * Visits the root of a grammar.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(GrammarRootAST node);
+	/**
+	 * Visits a rule node.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(RuleAST node);
 
+	/**
+	 * Visits a block node.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(BlockAST node);
+	/**
+	 * Visits an optional block.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(OptionalBlockAST node);
+	/**
+	 * Visits a one-or-more block.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(PlusBlockAST node);
+	/**
+	 * Visits a zero-or-more block.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(StarBlockAST node);
 
+	/**
+	 * Visits an alternative.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(AltAST node);
 
+	/**
+	 * Visits a negated element.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(NotAST node);
+	/**
+	 * Visits a semantic predicate.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(PredAST node);
+	/**
+	 * Visits a character range.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(RangeAST node);
+	/**
+	 * Visits a lexer set.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(SetAST node);
+	/**
+	 * Visits a rule reference.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(RuleRefAST node);
+	/**
+	 * Visits a terminal.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the value returned by the visitor
+	 */
 	Object visit(TerminalAST node);
 }

@@ -46,6 +46,13 @@ final class ParserErrorDispatchSupport {
 	static final int FLAG_DEFAULT_PRECPRED = 16;
 
 	static final ClassValue<Integer> PARSER_FAST_FLAGS = new ClassValue<Integer>() {
+		/**
+		 * Returns the fast-path flags for parser hooks that {@code type} still inherits from {@link Parser}.
+		 * A reflective failure yields {@code 0}.
+		 *
+		 * @param type parser class to inspect
+		 * @return the flag mask, or {@code 0} when the hooks cannot be read
+		 */
 		@Override
 		protected Integer computeValue(Class<?> type) {
 			int flags = 0;
@@ -118,6 +125,13 @@ final class ParserErrorDispatchSupport {
 	 * or its subclasses.
 	 */
 	private static final ClassValue<Integer> LEAF_LISTENER_REPORT_MASK = new ClassValue<Integer>() {
+		/**
+		 * Returns the reporting mask for a leaf listener class.
+		 * A reflective failure yields {@link #REPORT_ALL}.
+		 *
+		 * @param cls listener class to inspect
+		 * @return the mask of overridden report methods, or {@link #REPORT_ALL} when they cannot be read
+		 */
 		@Override
 		protected Integer computeValue(Class<?> cls) {
 			int mask = 0;
@@ -347,48 +361,106 @@ final class ParserErrorDispatchSupport {
 		return node;
 	}
 
-	/** Package-private stackless bail signal distinguishing internal Stage-1 aborts from user {@link ParseCancellationException}s. */
+	/**
+	 * Stackless bail signal that distinguishes an internal Stage-1 abort from a user
+	 * {@link ParseCancellationException}.
+	 *
+	 * @since 4.13.2.25
+	 */
 	static final class TwoStageBailException extends ParseCancellationException {
 		private static final long serialVersionUID = 1L;
 
 		TwoStageBailException() {
 		}
 
+		/**
+		 * Returns this exception without recording a stack trace.
+		 *
+		 * @return this exception
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public Throwable fillInStackTrace() {
 			return this;
 		}
 	}
 
-	/** Stateless Stage-1 error strategy: suppresses all error reporting/sync and bails with {@link TwoStageBailException}. */
+	/**
+	 * Stage-1 error strategy that suppresses reporting and synchronization, then bails
+	 * with {@link TwoStageBailException}.
+	 *
+	 * @since 4.13.2.25
+	 */
 	static final class SilentBailErrorStrategy extends BailErrorStrategy {
 		static final SilentBailErrorStrategy INSTANCE = new SilentBailErrorStrategy();
 
 		SilentBailErrorStrategy() {
 		}
 
+		/**
+		 * Does nothing.
+		 *
+		 * @param recognizer parser whose error state would otherwise be cleared
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public void reset(Parser recognizer) {
 		}
 
+		/**
+		 * Reports that this strategy is not recovering.
+		 *
+		 * @param recognizer parser being queried
+		 * @return {@code false}
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public boolean inErrorRecoveryMode(Parser recognizer) {
 			return false;
 		}
 
+		/**
+		 * Does nothing.
+		 *
+		 * @param recognizer parser that matched a token
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public void reportMatch(Parser recognizer) {
 		}
 
+		/**
+		 * Does nothing.
+		 *
+		 * @param recognizer parser that detected the error
+		 * @param e recognition exception that would otherwise be reported
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public void reportError(Parser recognizer, RecognitionException e) {
 		}
 
+		/**
+		 * Aborts the Stage-1 attempt.
+		 *
+		 * @param recognizer parser that failed
+		 * @param e recognition exception that triggered recovery
+		 * @throws TwoStageBailException always
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public void recover(Parser recognizer, RecognitionException e) {
 			throw new TwoStageBailException();
 		}
 
+		/**
+		 * Aborts the Stage-1 attempt instead of inserting or deleting a token.
+		 *
+		 * @param recognizer parser that failed to match a token
+		 * @return unused; this method always throws
+		 * @throws TwoStageBailException always
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public Token recoverInline(Parser recognizer) throws RecognitionException {
 			throw new TwoStageBailException();

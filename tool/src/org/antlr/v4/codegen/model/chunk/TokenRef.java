@@ -10,8 +10,17 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 /** Action chunk referencing a labeled terminal token object. */
 public class TokenRef extends ActionChunk {
+	/**
+	 * Target name of the referenced token label.
+	 */
 	public String name;
 
+	/**
+	 * Stores the enclosing context and the token label name.
+	 *
+	 * @param ctx context that declares the token label
+	 * @param name token label referenced by the action
+	 */
 	public TokenRef(StructDecl ctx, String name) {
 		super(ctx);
 		this.name = name;

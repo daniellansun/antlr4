@@ -29,6 +29,9 @@ import java.util.List;
 final class DirectATNBuilder {
 	private static final class UnsupportedAstShape extends RuntimeException {
 		private static final long serialVersionUID = 1L;
+		/**
+		 * Instance of this unsupported AST shape.
+		 */
 		static final UnsupportedAstShape INSTANCE = new UnsupportedAstShape();
 
 		private UnsupportedAstShape() {

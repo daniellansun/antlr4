@@ -19,18 +19,49 @@ import org.antlr.v4.runtime.misc.Tuple2;
 import java.util.BitSet;
 
 /**
+ * Records {@link DecisionInfo} for each decision while predicting.
+ *
  * @since 4.3
  */
 public class ProfilingATNSimulator extends ParserATNSimulator {
+	/**
+	 * Profiling record for each decision, indexed by decision number.
+	 */
 	protected final DecisionInfo[] decisions;
+
+	/**
+	 * Number of decisions in {@link #decisions}.
+	 */
 	protected int numDecisions;
 
+	/**
+	 * Input of the prediction currently being profiled.
+	 */
 	protected TokenStream _input;
+
+	/**
+	 * Token index at which the current prediction started.
+	 */
 	protected int _startIndex;
+
+	/**
+	 * Token index reached by SLL for the current prediction, or unchanged when SLL did not run.
+	 */
 	protected int _sllStopIndex;
+
+	/**
+	 * Token index reached during LL. A profiled prediction sets this to -1 and then to the input index when LL consumes input.
+	 */
 	protected int _llStopIndex;
 
+	/**
+	 * Decision number currently being predicted.
+	 */
 	protected int currentDecision;
+
+	/**
+	 * Simulator position of the prediction in flight, or {@code null} before one is recorded.
+	 */
 	protected SimulatorState currentState;
 
 	/**
@@ -55,6 +86,11 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
  	 */
 	protected int conflictingAltResolvedBySLL;
 
+	/**
+	 * Profiles {@code parser}'s ATN. LL(1) optimization is off and ambiguities are reported.
+	 *
+	 * @param parser parser whose interpreter ATN is profiled
+	 */
 	public ProfilingATNSimulator(Parser parser) {
 		super(parser, parser.getInterpreter().atn);
 		optimize_ll1 = false;
@@ -78,6 +114,11 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 	 * into a dedicated Tier-4 native entry while preserving bit-identical
 	 * {@link DecisionInfo} metrics and lazy {@link #getCurrentState()}
 	 * snapshots.</p>
+	 *
+	 * @param input input to predict
+	 * @param decision decision number
+	 * @param outerContext invoking context
+	 * @return the predicted alternative
 	 */
 	@Override
 	public int adaptivePredict(TokenStream input, int decision, ParserRuleContext outerContext) {
@@ -270,11 +311,25 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		info.SLL_MaxLookEvent = new LookaheadEventInfo(decision, null, alt, input, startIndex, stopIndex, false);
 	}
 
+	/**
+	 * Profiling always keeps the start-state snapshot.
+	 *
+	 * @return {@code true}
+	 */
 	@Override
 	protected boolean snapshotStartState() {
 		return true;
 	}
 
+	/**
+	 * Computes the start state and stores it in {@link #currentState}.
+	 *
+	 * @param dfa decision DFA
+	 * @param input input being predicted
+	 * @param outerContext invoking context
+	 * @param useContext {@code true} for full-context prediction
+	 * @return the start state
+	 */
 	@Override
 	protected SimulatorState getStartState(DFA dfa, TokenStream input, ParserRuleContext outerContext, boolean useContext) {
 		SimulatorState state = super.getStartState(dfa, input, outerContext, useContext);
@@ -282,6 +337,14 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		return state;
 	}
 
+	/**
+	 * Computes the start state and stores it in {@link #currentState}.
+	 *
+	 * @param dfa decision DFA
+	 * @param globalContext invoking context
+	 * @param useContext {@code true} for full-context prediction
+	 * @return the start state
+	 */
 	@Override
 	protected SimulatorState computeStartState(DFA dfa, ParserRuleContext globalContext, boolean useContext) {
 		SimulatorState state = super.computeStartState(dfa, globalContext, useContext);
@@ -289,6 +352,15 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		return state;
 	}
 
+	/**
+	 * Computes the reach set and records an {@link ErrorInfo} when {@code t} has no reach.
+	 *
+	 * @param dfa decision DFA
+	 * @param previous state before consuming {@code t}
+	 * @param t lookahead symbol
+	 * @param contextCache context cache passed to the superclass
+	 * @return the reached state, or {@code null} when there is no reach
+	 */
 	@Override
 	protected SimulatorState computeReachSet(DFA dfa, SimulatorState previous, int t, PredictionContextCache contextCache) {
 		SimulatorState reachState = super.computeReachSet(dfa, previous, t, contextCache);
@@ -303,6 +375,13 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		return reachState;
 	}
 
+	/**
+	 * Looks up an existing DFA edge, advances the SLL or LL stop index, and counts the DFA transition.
+	 *
+	 * @param previousD DFA state before the edge
+	 * @param t lookahead symbol
+	 * @return the existing target, or {@code null} when the edge is missing
+	 */
 	@Override
 	protected DFAState getExistingTargetState(DFAState previousD, int t) {
 		// this method is called after each time the input position advances
@@ -337,6 +416,17 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		return existingTargetState;
 	}
 
+	/**
+	 * Computes a missing DFA edge and counts an ATN transition.
+	 *
+	 * @param dfa decision DFA
+	 * @param s DFA state that needs the edge
+	 * @param remainingGlobalContext context still to match
+	 * @param t lookahead symbol
+	 * @param useContext {@code true} when the transition is an LL transition
+	 * @param contextCache context cache passed to the superclass
+	 * @return the computed target and remaining context
+	 */
 	@Override
 	protected Tuple2<DFAState, ParserRuleContext> computeTargetState(DFA dfa, DFAState s, ParserRuleContext remainingGlobalContext, int t, boolean useContext, PredictionContextCache contextCache) {
 		Tuple2<DFAState, ParserRuleContext> targetState = super.computeTargetState(dfa, s, remainingGlobalContext, t, useContext, contextCache);
@@ -351,6 +441,14 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		return targetState;
 	}
 
+	/**
+	 * Evaluates {@code pred} and records a {@link PredicateEvalInfo} unless it is a precedence predicate.
+	 *
+	 * @param pred predicate to evaluate
+	 * @param parserCallStack context passed to the predicate
+	 * @param alt alternative guarded by the predicate
+	 * @return the predicate result
+	 */
 	@Override
 	protected boolean evalSemanticContext(SemanticContext pred, ParserRuleContext parserCallStack, int alt) {
 		boolean result = super.evalSemanticContext(pred, parserCallStack, alt);
@@ -365,6 +463,15 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		return result;
 	}
 
+	/**
+	 * Records a context sensitivity when {@code prediction} differs from the SLL-resolved alternative.
+	 *
+	 * @param dfa decision DFA
+	 * @param prediction alternative chosen by full-context prediction
+	 * @param acceptState accepting simulator state
+	 * @param startIndex token index where prediction started
+	 * @param stopIndex token index where prediction stopped
+	 */
 	@Override
 	protected void reportContextSensitivity(DFA dfa, int prediction, SimulatorState acceptState, int startIndex, int stopIndex) {
 		if ( prediction != conflictingAltResolvedBySLL ) {
@@ -375,6 +482,15 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		super.reportContextSensitivity(dfa, prediction, acceptState, startIndex, stopIndex);
 	}
 
+	/**
+	 * Records an LL fallback and remembers the minimum SLL alternative.
+	 *
+	 * @param dfa decision DFA
+	 * @param conflictingAlts SLL conflict alternatives, or {@code null} to read them from {@code conflictState}
+	 * @param conflictState simulator state at the SLL conflict
+	 * @param startIndex token index where prediction started
+	 * @param stopIndex token index where the conflict was found
+	 */
 	@Override
 	protected void reportAttemptingFullContext(DFA dfa, BitSet conflictingAlts, SimulatorState conflictState, int startIndex, int stopIndex) {
 		if ( conflictingAlts!=null ) {
@@ -387,6 +503,17 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 		super.reportAttemptingFullContext(dfa, conflictingAlts, conflictState, startIndex, stopIndex);
 	}
 
+	/**
+	 * Records the ambiguity. A context sensitivity is also recorded when the minimum ambiguous alternative differs from the SLL alternative.
+	 *
+	 * @param dfa decision DFA
+	 * @param D DFA state at which the ambiguity was found
+	 * @param startIndex token index where prediction started
+	 * @param stopIndex token index where the ambiguity was found
+	 * @param exact {@code true} when the conflict is exact
+	 * @param ambigAlts ambiguous alternatives
+	 * @param configs configurations that conflict
+	 */
 	@Override
 	protected void reportAmbiguity(@NotNull DFA dfa, DFAState D, int startIndex, int stopIndex, boolean exact, @NotNull BitSet ambigAlts, @NotNull ATNConfigSet configs) {
 		int prediction;
@@ -414,6 +541,11 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 
 	// ---------------------------------------------------------------------
 
+	/**
+	 * Returns the profiling record for every decision.
+	 *
+	 * @return {@link #decisions}
+	 */
 	public DecisionInfo[] getDecisionInfo() {
 		return decisions;
 	}
@@ -422,6 +554,8 @@ public class ProfilingATNSimulator extends ParserATNSimulator {
 	 * Simulator position for the prediction most recently in flight (or just
 	 * completed). The returned object is not reused; later predictions do not
 	 * mutate a previously returned instance.
+	 *
+	 * @return the current simulator state, or a state built from the deferred warm-SLL cursor
 	 */
 	public SimulatorState getCurrentState() {
 		SimulatorState cur = currentState;

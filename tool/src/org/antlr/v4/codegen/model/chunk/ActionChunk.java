@@ -14,6 +14,12 @@ public class ActionChunk extends OutputModelObject {
 	/** Where is the ctx that defines attrs,labels etc... for this action? */
 	public StructDecl ctx;
 
+	/**
+	 * Stores the context structure that defines attributes and labels
+	 * visible to this action chunk.
+	 *
+	 * @param ctx declaring context for the surrounding action
+	 */
 	public ActionChunk(StructDecl ctx) {
 		this.ctx = ctx;
 	}

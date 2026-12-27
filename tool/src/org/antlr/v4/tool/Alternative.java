@@ -17,23 +17,41 @@ import java.util.List;
 
 /** An outermost alternative for a rule.  We don't track inner alternatives. */
 public class Alternative implements AttributeResolver {
+    /**
+     * Rule of this alternative.
+     */
     public Rule rule;
 
+	/**
+	 * AST of this alternative.
+	 */
 	public AltAST ast;
 
 	/** What alternative number is this outermost alt? 1..n */
 	public int altNum;
 
     // token IDs, string literals in this alt
+    /**
+     * Token refs of this alternative.
+     */
     public MultiMap<String, TerminalAST> tokenRefs = new MultiMap<String, TerminalAST>();
 
 	// does not include labels
+	/**
+	 * Token refs in actions of this alternative.
+	 */
 	public MultiMap<String, GrammarAST> tokenRefsInActions = new MultiMap<String, GrammarAST>();
 
     // all rule refs in this alt
+    /**
+     * Rule refs of this alternative.
+     */
     public MultiMap<String, GrammarAST> ruleRefs = new MultiMap<String, GrammarAST>();
 
 	// does not include labels
+	/**
+	 * Rule refs in actions of this alternative.
+	 */
 	public MultiMap<String, GrammarAST> ruleRefsInActions = new MultiMap<String, GrammarAST>();
 
     /** A list of all LabelElementPair attached to tokens like id=ID, ids+=ID */
@@ -51,8 +69,21 @@ public class Alternative implements AttributeResolver {
      */
     public List<ActionAST> actions = new ArrayList<ActionAST>();
 
+    /**
+     * Creates a alternative from {@code r}, {@code altNum}.
+     *
+     * @param r rule being checked
+     * @param altNum the alt num
+     */
     public Alternative(Rule r, int altNum) { this.rule = r; this.altNum = altNum; }
 
+	/**
+	 * Returns whether to token resolves in this scope.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when to token resolves in this scope
+	 */
 	@Override
 	public boolean resolvesToToken(String x, ActionAST node) {
 		if ( tokenRefs.get(x)!=null ) return true;
@@ -61,6 +92,13 @@ public class Alternative implements AttributeResolver {
 		return false;
 	}
 
+	/**
+	 * Returns whether to attribute dict resolves in this scope.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when to attribute dict resolves in this scope
+	 */
 	@Override
 	public boolean resolvesToAttributeDict(String x, ActionAST node) {
 		if ( resolvesToToken(x, node) ) return true;
@@ -71,6 +109,10 @@ public class Alternative implements AttributeResolver {
 	}
 
 	/**  $x		Attribute: rule arguments, return values, predefined rule prop.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return the resulting {@code Attribute}
 	 */
 	@Override
 	public Attribute resolveToAttribute(String x, ActionAST node) {
@@ -79,6 +121,11 @@ public class Alternative implements AttributeResolver {
 
 	/** $x.y, x can be surrounding rule, token/rule/label ref. y is visible
 	 *  attr in that dictionary.  Can't see args on rule refs.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param y right-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return the resulting {@code Attribute}
 	 */
 	@Override
 	public Attribute resolveToAttribute(String x, String y, ActionAST node) {
@@ -104,6 +151,13 @@ public class Alternative implements AttributeResolver {
 		return null;
 	}
 
+	/**
+	 * Returns whether to label resolves in this scope.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when to label resolves in this scope
+	 */
 	@Override
 	public boolean resolvesToLabel(String x, ActionAST node) {
 		LabelElementPair anyLabelDef = getAnyLabelDef(x);
@@ -112,6 +166,13 @@ public class Alternative implements AttributeResolver {
 				anyLabelDef.type==LabelType.RULE_LABEL);
 	}
 
+	/**
+	 * Returns whether to list label resolves in this scope.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @param node grammar AST node for this construct
+	 * @return {@code true} when to list label resolves in this scope
+	 */
 	@Override
 	public boolean resolvesToListLabel(String x, ActionAST node) {
 		LabelElementPair anyLabelDef = getAnyLabelDef(x);
@@ -120,13 +181,23 @@ public class Alternative implements AttributeResolver {
 				anyLabelDef.type==LabelType.TOKEN_LIST_LABEL);
 	}
 
+	/**
+	 * Returns the any label def.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @return the any label def
+	 */
 	public LabelElementPair getAnyLabelDef(String x) {
 		List<LabelElementPair> labels = labelDefs.get(x);
 		if ( labels!=null ) return labels.get(0);
 		return null;
 	}
 
-	/** x can be ruleref or rule label. */
+	/** x can be ruleref or rule label.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @return the resulting {@code Rule}
+	 */
 	public Rule resolveToRule(String x) {
         if ( ruleRefs.get(x)!=null ) return rule.g.getRule(x);
 		LabelElementPair anyLabelDef = getAnyLabelDef(x);

@@ -129,6 +129,13 @@ public class VocabularyImpl implements Vocabulary {
 		return new VocabularyImpl(literalNames, symbolicNames, tokenNames);
 	}
 
+	/**
+	 * Returns the highest token type stored by this vocabulary.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return the maximum token type
+	 */
 	@Override
 	public int getMaxTokenType() {
 		return maxTokenType;
@@ -170,6 +177,15 @@ public class VocabularyImpl implements Vocabulary {
 		return displayNames.length == 0 ? EMPTY_NAMES : displayNames.clone();
 	}
 
+	/**
+	 * Returns the literal name at {@code tokenType}, or {@code null} when
+	 * {@code tokenType} is outside the literal-name array.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param tokenType token type to look up
+	 * @return the literal name, or {@code null}
+	 */
 	@Override
 	@Nullable
 	public String getLiteralName(int tokenType) {
@@ -180,6 +196,16 @@ public class VocabularyImpl implements Vocabulary {
 		return null;
 	}
 
+	/**
+	 * Returns the symbolic name at {@code tokenType}. {@link Token#EOF} returns
+	 * {@code "EOF"} when it is outside the symbolic-name array. Other unknown
+	 * types return {@code null}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param tokenType token type to look up
+	 * @return the symbolic name, {@code "EOF"}, or {@code null}
+	 */
 	@Override
 	@Nullable
 	public String getSymbolicName(int tokenType) {
@@ -194,6 +220,15 @@ public class VocabularyImpl implements Vocabulary {
 		return null;
 	}
 
+	/**
+	 * Returns the stored display name, otherwise the literal name, otherwise
+	 * the symbolic name, otherwise {@link Integer#toString(int) Integer.toString(tokenType)}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param tokenType token type to display
+	 * @return a non-null display name
+	 */
 	@Override
 	@NotNull
 	public String getDisplayName(int tokenType) {

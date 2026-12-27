@@ -39,22 +39,44 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
+ * Rewrites selected decisions into factored and unfactored rule variants before ATN construction.
  *
  * @author Sam Harwell
  */
 public class LeftFactoringRuleTransformer {
+	/**
+	 * Marker used on rules created by left factoring.
+	 */
 	public static final String LEFTFACTOR = "leftfactor";
+	/**
+	 * Marker that suppresses a generated accessor on a factored rule.
+	 */
 	public static final String SUPPRESS_ACCESSOR = "suppressAccessor";
 
 	private static final class LoggerHolder {
+		/**
+		 * Logger for left-factoring trace messages.
+		 */
 		static final Logger LOGGER = Logger.getLogger(LeftFactoringRuleTransformer.class.getName());
 	}
 
 	private static final String[] EMPTY_STRINGS = new String[0];
 
+	/**
+	 * Grammar root whose decisions are rewritten.
+	 */
 	public GrammarRootAST _ast;
+	/**
+	 * Rules defined by the grammar, keyed by name.
+	 */
 	public Map<String, Rule> _rules;
+	/**
+	 * Grammar being factored.
+	 */
 	public Grammar _g;
+	/**
+	 * Tool that receives diagnostics from this transform.
+	 */
 	public Tool _tool;
 
 	private final GrammarASTAdaptor adaptor = new GrammarASTAdaptor();
@@ -63,6 +85,13 @@ public class LeftFactoringRuleTransformer {
 	private String currentRuleName;
 	private boolean sawCycleInVariant;
 
+	/**
+	 * Creates a left factoring rule transformer from {@code ast}, {@code rules}, {@code g}.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @param rules the rules
+	 * @param g grammar being processed
+	 */
 	public LeftFactoringRuleTransformer(@NotNull GrammarRootAST ast, @NotNull Map<String, Rule> rules, @NotNull Grammar g) {
 		this._ast = ast;
 		this._rules = rules;
@@ -70,6 +99,9 @@ public class LeftFactoringRuleTransformer {
 		this._tool = g.tool;
 	}
 
+	/**
+	 * Rewrites left-factored rules.
+	 */
 	public void translateLeftFactoredRules() {
 		// translate all rules marked for auto left factoring
 		for (Rule r : _rules.values()) {
@@ -172,6 +204,13 @@ public class LeftFactoringRuleTransformer {
 		return false;
 	}
 
+	/**
+	 * Expands optional quantifiers in each alternative of {@code block}.
+	 *
+	 * @param block block being built or rewritten
+	 * @param variant whether this rewrite is the factored variant rather than the original rule
+	 * @return {@code true} when every alternative could be expanded
+	 */
 	protected boolean expandOptionalQuantifiersForBlock(GrammarAST block, boolean variant) {
 		List<GrammarAST> children = new ArrayList<GrammarAST>();
 		for (int i = 0; i < block.getChildCount(); i++) {
@@ -215,6 +254,12 @@ public class LeftFactoringRuleTransformer {
 		}
 	}
 
+	/**
+	 * Expands optional quantifiers for alt.
+	 *
+	 * @param alt alternative being built
+	 * @return the resulting {@code GrammarAST}
+	 */
 	protected GrammarAST expandOptionalQuantifiersForAlt(GrammarAST alt) {
 		if (alt.getChildCount() == 0) {
 			return null;
@@ -267,6 +312,16 @@ public class LeftFactoringRuleTransformer {
 		return alt;
 	}
 
+	/**
+	 * Rewrites one decision into the alternatives selected by {@code mode}.
+	 *
+	 * @param block block being built or rewritten
+	 * @param factoredRule name of the rule that holds the factored prefix
+	 * @param variant whether this rewrite is the factored variant rather than the original rule
+	 * @param mode which alternatives the factoring keeps
+	 * @param includeFactoredElement whether the factored element itself is copied into the result
+	 * @return {@code true} when the decision was factored
+	 */
 	protected boolean translateLeftFactoredDecision(GrammarAST block, String factoredRule, boolean variant, DecisionFactorMode mode, boolean includeFactoredElement) {
 		if (mode == DecisionFactorMode.PARTIAL_UNFACTORED && includeFactoredElement) {
 			throw new IllegalArgumentException("Cannot include the factored element in unfactored alternatives.");
@@ -395,6 +450,15 @@ public class LeftFactoringRuleTransformer {
 	 * leading non-ALT children (such as {@code OPTIONS} / {@code AT}) and safely
 	 * combining factored suffixes only when {@code includeFactoredElement} is true
 	 * and neither alternative carries an outer {@code #altLabel}.
+	 *
+	 * @param block block being built or rewritten
+	 * @param alternatives original alternatives of the decision
+	 * @param factoredAlternatives rewritten alternatives that include the factored prefix
+	 * @param unfactoredAlternatives rewritten alternatives that exclude the factored prefix
+	 * @param factoredIntervals source intervals of alternatives that were factored
+	 * @param unfactoredIntervals source intervals of alternatives that were not factored
+	 * @param mode which alternatives the factoring keeps
+	 * @param includeFactoredElement whether the factored element itself is copied into the result
 	 */
 	private void rebuildCombinedDecisionBlock(
 		GrammarAST block,
@@ -486,6 +550,16 @@ public class LeftFactoringRuleTransformer {
 		return ensureNonEmptyAlt(tailAlt);
 	}
 
+	/**
+	 * Rewrites left-factored alternative.
+	 *
+	 * @param alternative the alternative
+	 * @param factoredRule name of the rule that holds the factored prefix
+	 * @param variant whether this rewrite is the factored variant rather than the original rule
+	 * @param mode which alternatives the factoring keeps
+	 * @param includeFactoredElement whether the factored element itself is copied into the result
+	 * @return the resulting {@code GrammarAST}
+	 */
 	protected GrammarAST translateLeftFactoredAlternative(GrammarAST alternative, String factoredRule, boolean variant, DecisionFactorMode mode, boolean includeFactoredElement) {
 		if (mode == DecisionFactorMode.PARTIAL_UNFACTORED && includeFactoredElement) {
 			throw new IllegalArgumentException("Cannot include the factored element in unfactored alternatives.");
@@ -518,6 +592,16 @@ public class LeftFactoringRuleTransformer {
 		return alternative;
 	}
 
+	/**
+	 * Rewrites left-factored element.
+	 *
+	 * @param element element the label names
+	 * @param factoredRule name of the rule that holds the factored prefix
+	 * @param variant whether this rewrite is the factored variant rather than the original rule
+	 * @param mode which alternatives the factoring keeps
+	 * @param includeFactoredElement whether the factored element itself is copied into the result
+	 * @return the resulting {@code GrammarAST}
+	 */
 	protected GrammarAST translateLeftFactoredElement(GrammarAST element, String factoredRule, boolean variant, DecisionFactorMode mode, boolean includeFactoredElement) {
 		if (mode == DecisionFactorMode.PARTIAL_UNFACTORED && includeFactoredElement) {
 			throw new IllegalArgumentException("Cannot include the factored element in unfactored alternatives.");
@@ -638,6 +722,8 @@ public class LeftFactoringRuleTransformer {
 	/**
 	 * Creates an empty nil list whose internal {@code children} list is initialized
 	 * so {@code CommonTree.replaceChildren} deletes the replaced slot cleanly.
+	 *
+	 * @return the resulting {@code GrammarAST}
 	 */
 	private GrammarAST createEmptyNil() {
 		GrammarAST root = adaptor.nil();
@@ -735,6 +821,13 @@ public class LeftFactoringRuleTransformer {
 		return root;
 	}
 
+	/**
+	 * Creates left-factored rule variant.
+	 *
+	 * @param rule rule being transformed or checked
+	 * @param factoredElement text of the element that was factored out
+	 * @return the resulting {@code RuleVariants}
+	 */
 	protected RuleVariants createLeftFactoredRuleVariant(Rule rule, String factoredElement) {
 		String cacheKey = rule.name + '\0' + factoredElement;
 		RuleVariants cached = variantCache.get(cacheKey);
@@ -809,6 +902,9 @@ public class LeftFactoringRuleTransformer {
 		}
 	}
 
+	/**
+	 * How much of a decision is left in the factored result versus the unfactored result.
+	 */
 	protected enum DecisionFactorMode {
 
 		/**
@@ -842,18 +938,40 @@ public class LeftFactoringRuleTransformer {
 			this.includeUnfactoredAlts = includeUnfactoredAlts;
 		}
 
+		/**
+		 * Returns {@code includeFactoredAlts}.
+		 *
+		 * @return {@code includeFactoredAlts}
+		 */
 		public boolean includeFactoredAlts() {
 			return includeFactoredAlts;
 		}
 
+		/**
+		 * Returns {@code includeUnfactoredAlts}.
+		 *
+		 * @return {@code includeUnfactoredAlts}
+		 */
 		public boolean includeUnfactoredAlts() {
 			return includeUnfactoredAlts;
 		}
 	}
 
+	/**
+	 * How completely a rule was split into left-factored variants.
+	 */
 	protected enum RuleVariants {
+		/**
+		 * The rule was not split.
+		 */
 		NONE,
+		/**
+		 * Some alternatives were split into a factored variant.
+		 */
 		PARTIALLY_FACTORED,
+		/**
+		 * Every alternative was split into a factored variant.
+		 */
 		FULLY_FACTORED,
 	}
 }

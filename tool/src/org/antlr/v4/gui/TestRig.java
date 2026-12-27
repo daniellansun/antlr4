@@ -51,22 +51,64 @@ import java.util.List;
  *        [input-filename(s)]
  */
 public class TestRig {
+	/**
+	 * Lexer start rule name of this test rig.
+	 */
 	public static final String LEXER_START_RULE_NAME = "tokens";
 
+	/**
+	 * Grammar name of this test rig.
+	 */
 	protected String grammarName;
+	/**
+	 * Start rule name of this test rig.
+	 */
 	protected String startRuleName;
+	/**
+	 * Input files of this test rig.
+	 */
 	protected final List<String> inputFiles = new ArrayList<String>();
+	/**
+	 * Whether print tree is enabled.
+	 */
 	protected boolean printTree = false;
+	/**
+	 * Whether GUI is enabled.
+	 */
 	protected boolean gui = false;
+	/**
+	 * Ps file of this test rig.
+	 */
 	protected String psFile = null;
+	/**
+	 * Whether show tokens is enabled.
+	 */
 	protected boolean showTokens = false;
+	/**
+	 * Whether trace is enabled.
+	 */
 	protected boolean trace = false;
+	/**
+	 * Whether diagnostics is enabled.
+	 */
 	protected boolean diagnostics = false;
+	/**
+	 * Encoding of this test rig.
+	 */
 	protected String encoding = null;
+	/**
+	 * Whether SLL is enabled.
+	 */
 	protected boolean SLL = false;
 	/** Whether {@code -msll} structural GLL/GLR interpretation without {@code javac} was requested. */
 	protected boolean msll = false;
 
+	/**
+	 * Creates a test rig from {@code args}.
+	 *
+	 * @param args command-line or template arguments
+	 * @throws Exception when this operation fails with {@code Exception}
+	 */
 	public TestRig(String[] args) throws Exception {
 		if ( args.length < 2 ) {
 			System.err.println("java org.antlr.v4.gui.TestRig GrammarName startRuleName\n" +
@@ -130,6 +172,12 @@ public class TestRig {
 		}
 	}
 
+	/**
+	 * Starts the {@code grun} test rig with {@code args}.
+	 *
+	 * @param args command-line or template arguments
+	 * @throws Exception when this operation fails with {@code Exception}
+	 */
 	public static void main(String[] args) throws Exception {
 		TestRig testRig = new TestRig(args);
  		if(args.length >= 2) {
@@ -137,6 +185,11 @@ public class TestRig {
 		}
 	}
 
+	/**
+	 * Runs this pass.
+	 *
+	 * @throws Exception when this operation fails with {@code Exception}
+	 */
 	public void process() throws Exception {
 		if (msll) {
 			if (grammarName == null || !grammarName.endsWith(".g4")) {
@@ -266,6 +319,18 @@ public class TestRig {
 		}
 	}
 
+	/**
+	 * Runs this pass.
+	 *
+	 * @param lexer the lexer
+	 * @param parserClass the parser class
+	 * @param parser parser that owns the recognition exception
+	 * @param input character or token stream to parse
+	 * @throws IOException when a grammar or output file cannot be read or written
+	 * @throws IllegalAccessException when this operation fails with {@code IllegalAccessException}
+	 * @throws InvocationTargetException when this operation fails with {@code InvocationTargetException}
+	 * @throws PrintException when this operation fails with {@code PrintException}
+	 */
 	protected void process(Lexer lexer, Class<? extends Parser> parserClass, Parser parser, CharStream input) throws IOException, IllegalAccessException, InvocationTargetException, PrintException {
 			lexer.setInputStream(input);
 			CommonTokenStream tokens = new CommonTokenStream(lexer);

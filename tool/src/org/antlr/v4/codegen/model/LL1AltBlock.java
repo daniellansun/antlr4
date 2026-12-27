@@ -56,6 +56,14 @@ public class LL1AltBlock extends LL1Choice {
 	 */
 	@ModelElement public CodeBlockForAlt defaultArmAlt;
 
+	/**
+	 * Stores the decision number, per-alternative lookahead labels, the
+	 * no-viable-alternative operation, and any compact alt tests.
+	 *
+	 * @param factory output-model factory building this block
+	 * @param blkAST LL(1) alternative block
+	 * @param alts code blocks for the alternatives
+	 */
 	public LL1AltBlock(OutputModelFactory factory, GrammarAST blkAST, List<CodeBlockForAlt> alts) {
 		super(factory, blkAST, alts);
 		this.decision = ((DecisionState)blkAST.atnState).decision;
@@ -70,6 +78,15 @@ public class LL1AltBlock extends LL1Choice {
 		maybeBuildCompactAltTests(factory, blkAST, altLookSets, alts.size());
 	}
 
+	/**
+	 * Fills {@link #altTests} when a 1- to 3-alternative LL(1) choice is a
+	 * tiny or large sparse set that the target can test inline, and declares {@code _la}.
+	 *
+	 * @param factory output-model factory
+	 * @param blkAST block whose lookahead is tested
+	 * @param altLookSets lookahead set for each alternative
+	 * @param numAlts number of alternatives to consider
+	 */
 	protected void maybeBuildCompactAltTests(OutputModelFactory factory,
 											 GrammarAST blkAST,
 											 IntervalSet[] altLookSets,

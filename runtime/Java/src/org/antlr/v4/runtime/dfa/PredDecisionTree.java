@@ -68,6 +68,20 @@ public final class PredDecisionTree {
 	private final int uniqueAlt;
 	private final boolean usesPureCse;
 
+	/**
+	 * Creates a predicate node or a leaf.
+	 *
+	 * <p>Precedence arrays are left null. {@code firstAlt} and
+	 * {@code uniqueAlt} are the alternatives reported for a leaf.</p>
+	 *
+	 * @param test predicate tested at this node, or {@code null} for a leaf
+	 * @param onTrue child taken when {@code test} is true, or {@code null}
+	 * @param onFalse child taken when {@code test} is false, or {@code null}
+	 * @param firstAlt first alternative stored on a leaf
+	 * @param uniqueAlt unique alternative stored on a leaf
+	 * @param usesPureCse {@code true} when the tree depends on pure-predicate
+	 * commoning
+	 */
 	PredDecisionTree(@Nullable SemanticContext.Predicate test,
 					 @Nullable PredDecisionTree onTrue,
 					 @Nullable PredDecisionTree onFalse,
@@ -85,6 +99,18 @@ public final class PredDecisionTree {
 		this.usesPureCse = usesPureCse;
 	}
 
+	/**
+	 * Creates a precedence root with no predicate test.
+	 *
+	 * <p>{@code firstAlt} is {@code -1} and {@code uniqueAlt} is
+	 * {@link ATN#INVALID_ALT_NUMBER}.</p>
+	 *
+	 * @param precThresholds ascending precedence bounds; not {@code null}
+	 * @param precRoots tree selected for each bucket; not {@code null}
+	 * @param usesPureCse {@code true} when a child depends on pure-predicate
+	 * commoning
+	 * @since 4.13.2.25
+	 */
 	PredDecisionTree(@NotNull int[] precThresholds,
 					 @NotNull PredDecisionTree[] precRoots,
 					 boolean usesPureCse)
@@ -264,6 +290,11 @@ public final class PredDecisionTree {
 	 * such that {@code k == thresholds.length || prec <= thresholds[k]}.
 	 * Under ANTLR 4's {@code p >= currentPrec} polarity, {@code thresholds[j] >= prec}
 	 * holds iff {@code j >= k}.
+	 *
+	 * @param thresholds ascending precedence bounds
+	 * @param prec precedence being classified
+	 * @return the bucket index described above
+	 * @since 4.13.2.25
 	 */
 	private static int selectPrecBucket(int[] thresholds, int prec) {
 		int lo = 0;
@@ -280,6 +311,20 @@ public final class PredDecisionTree {
 		return lo;
 	}
 
+	/**
+	 * Evaluates {@code sc} against a bit mask of atom truth values.
+	 *
+	 * <p>{@link SemanticContext#NONE} is true. A predicate is true when it
+	 * equals {@code atoms[i]} for some {@code i < nAtoms} and bit {@code i}
+	 * of {@code truthMask} is set. AND requires every operand, OR requires
+	 * one operand, and any other context is false.</p>
+	 *
+	 * @param sc context to evaluate
+	 * @param atoms atoms referenced by predicate bits
+	 * @param nAtoms number of leading {@code atoms} entries that are valid
+	 * @param truthMask bit {@code i} is the assumed value of {@code atoms[i]}
+	 * @return the value of {@code sc} under that assignment
+	 */
 	static boolean evalUnderMask(SemanticContext sc,
 								 SemanticContext.Predicate[] atoms,
 								 int nAtoms,

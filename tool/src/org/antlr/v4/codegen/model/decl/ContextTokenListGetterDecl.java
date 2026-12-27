@@ -12,6 +12,12 @@ import org.antlr.v4.codegen.OutputModelFactory;
  *  public Token X(int i) { }}
  */
 public class ContextTokenListGetterDecl extends ContextGetterDecl {
+	/**
+	 * Stores the getter name for a {@code List<Token>} context accessor.
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param name getter name
+	 */
 	public ContextTokenListGetterDecl(OutputModelFactory factory, String name) {
 		super(factory, name);
 	}

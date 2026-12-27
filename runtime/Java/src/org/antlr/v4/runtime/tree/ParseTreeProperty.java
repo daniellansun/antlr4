@@ -26,9 +26,32 @@ import java.util.Map;
  * in your event methods.
  */
 public class ParseTreeProperty<V> {
+	/**
+	 * Values stored by node identity.
+	 */
 	protected Map<ParseTree, V> annotations = new IdentityHashMap<>();
 
+	/**
+	 * Returns the value stored for {@code node}.
+	 *
+	 * @param node node whose value is requested
+	 * @return the stored value, or {@code null} when {@code node} has none
+	 */
 	public V get(ParseTree node) { return annotations.get(node); }
+
+	/**
+	 * Stores {@code value} for {@code node}, replacing any previous value.
+	 *
+	 * @param node node to annotate
+	 * @param value value to store
+	 */
 	public void put(ParseTree node, V value) { annotations.put(node, value); }
+
+	/**
+	 * Removes and returns the value stored for {@code node}.
+	 *
+	 * @param node node whose value is removed
+	 * @return the removed value, or {@code null} when {@code node} had none
+	 */
 	public V removeFrom(ParseTree node) { return annotations.remove(node); }
 }

@@ -22,10 +22,30 @@ import java.io.InputStream;
  * @since 4.13.2.25
  */
 public final class UnicodeBinaryReader {
+	/**
+	 * "ANUD".
+	 * @since 4.13.2.25
+	 */
 	public static final int MAGIC = 0x414E5544; // "ANUD"
+	/**
+	 * Format version of this Unicode binary reader.
+	 * @since 4.13.2.25
+	 */
 	public static final int FORMAT_VERSION = 1;
+	/**
+	 * Section properties of this Unicode binary reader.
+	 * @since 4.13.2.25
+	 */
 	public static final int SECTION_PROPERTIES = 1;
+	/**
+	 * Section case fold runs of this Unicode binary reader.
+	 * @since 4.13.2.25
+	 */
 	public static final int SECTION_CASE_FOLD_RUNS = 2;
+	/**
+	 * Resource path of this Unicode binary reader.
+	 * @since 4.13.2.25
+	 */
 	public static final String RESOURCE_PATH = "/org/antlr/v4/unicode/unicodedata.bin";
 
 	private static final int MAX_SECTIONS = 64;

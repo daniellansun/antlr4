@@ -21,11 +21,23 @@ public class AcceptStateInfo {
 	private final int prediction;
 	private final LexerActionExecutor lexerActionExecutor;
 
+	/**
+	 * Records a prediction that carries no lexer actions.
+	 *
+	 * @param prediction alternative predicted when predicates pass
+	 */
 	public AcceptStateInfo(int prediction) {
 		this.prediction = prediction;
 		this.lexerActionExecutor = null;
 	}
 
+	/**
+	 * Records a prediction and the lexer actions to run after a match.
+	 *
+	 * @param prediction alternative predicted when predicates pass
+	 * @param lexerActionExecutor actions executed after the match, or
+	 * {@code null} when this accept state has none
+	 */
 	public AcceptStateInfo(int prediction, LexerActionExecutor lexerActionExecutor) {
 		this.prediction = prediction;
 		this.lexerActionExecutor = lexerActionExecutor;
@@ -37,6 +49,9 @@ public class AcceptStateInfo {
 	 * {@code true}. If predicate evaluation is enabled, the final prediction of
 	 * the accept state will be determined by the result of predicate
 	 * evaluation.
+	 *
+	 * @return the predicted alternative, assuming predicates evaluate to
+	 * {@code true}
 	 */
 	public int getPrediction() {
 		return prediction;
@@ -45,6 +60,9 @@ public class AcceptStateInfo {
 	/**
 	 * Gets the {@link LexerActionExecutor} which can be used to execute actions
 	 * and/or commands after the lexer matches a token.
+	 *
+	 * @return the executor, or {@code null} when this accept state has no
+	 * lexer actions
 	 */
 	public LexerActionExecutor getLexerActionExecutor() {
 		return lexerActionExecutor;

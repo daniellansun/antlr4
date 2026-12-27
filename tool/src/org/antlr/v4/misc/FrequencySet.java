@@ -12,11 +12,22 @@ import java.util.HashMap;
 public class FrequencySet<T> extends HashMap<T, MutableInt> {
 	private static final long serialVersionUID = -134984205245480177L;
 
+	/**
+	 * Returns how many times {@code key} has been recorded, or 0 when it is absent.
+	 *
+	 * @param key key to look up
+	 * @return how many times {@code key} has been recorded, or 0 when it is absent
+	 */
 	public int count(T key) {
 		MutableInt value = get(key);
 		if (value == null) return 0;
 		return value.v;
 	}
+	/**
+	 * Records one more occurrence of {@code key}.
+	 *
+	 * @param key key to look up
+	 */
 	public void add(T key) {
 		MutableInt value = get(key);
 		if (value == null) {

@@ -36,6 +36,12 @@ final class DirectAltLabelExtractor {
 	private DirectAltLabelExtractor() {
 	}
 
+	/**
+	 * Returns the unlabeled alternatives.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @return the unlabeled alternatives
+	 */
 	static List<AltAST> getUnlabeledAlternatives(RuleAST ast) {
 		List<AltAST> unlabeled = new ArrayList<AltAST>();
 		GrammarAST block = findRuleBlock(ast);
@@ -55,6 +61,12 @@ final class DirectAltLabelExtractor {
 		return unlabeled;
 	}
 
+	/**
+	 * Returns the labeled alternatives.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @return the labeled alternatives
+	 */
 	static Map<String, List<Tuple2<Integer, AltAST>>> getLabeledAlternatives(RuleAST ast) {
 		Map<String, List<Tuple2<Integer, AltAST>>> labeled =
 			new LinkedHashMap<String, List<Tuple2<Integer, AltAST>>>();
@@ -78,6 +90,13 @@ final class DirectAltLabelExtractor {
 		return labeled;
 	}
 
+	/**
+	 * Collects string literals.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @param errMgr error manager that receives diagnostics
+	 * @return the resulting {@code Set}
+	 */
 	static Set<String> collectStringLiterals(GrammarRootAST ast, ErrorManager errMgr) {
 		final Set<String> strings = new LinkedHashSet<String>();
 		if (ast == null) {
@@ -106,6 +125,13 @@ final class DirectAltLabelExtractor {
 	}
 
 	private static final class LegacyStringLiteralFallback {
+		/**
+		 * Collect.
+		 *
+		 * @param ast grammar AST to convert or walk
+		 * @param errMgr error manager that receives diagnostics
+		 * @return the resulting {@code Set}
+		 */
 		static Set<String> collect(GrammarRootAST ast, final ErrorManager errMgr) {
 			final Set<String> strings = new LinkedHashSet<String>();
 			GrammarTreeVisitor collector = new GrammarTreeVisitor() {

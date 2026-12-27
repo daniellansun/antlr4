@@ -41,6 +41,9 @@ final class DirectJavaCodeEmitter {
 	 */
 	static final class UnsupportedModelNode extends RuntimeException {
 		private static final long serialVersionUID = 1L;
+		/**
+		 * Shared signal that tells the caller to fall back to StringTemplate.
+		 */
 		static final UnsupportedModelNode INSTANCE = new UnsupportedModelNode();
 
 		private UnsupportedModelNode() {
@@ -56,6 +59,9 @@ final class DirectJavaCodeEmitter {
 	 * exact {@link CodeGenerator} and {@link JavaTarget} classes, no ST
 	 * inspector, and neither {@link STGroup#trackCreationEvents} nor
 	 * {@link STGroup#verbose} is enabled.
+	 *
+	 * @param gen code generator to test
+	 * @return {@code true} when direct emission may run
 	 */
 	static boolean isEligible(CodeGenerator gen) {
 		if (gen == null || gen.getClass() != CodeGenerator.class) {
@@ -75,6 +81,10 @@ final class DirectJavaCodeEmitter {
 	 * Attempts to execute the entire Java code generation pipeline directly
 	 * without loading ST4 templates. Returns {@code true} when completed
 	 * directly, or {@code false} if caller should fall back to ST4.
+	 *
+	 * @param gen code generator
+	 * @param errorCount error count captured before generation
+	 * @return {@code true} when direct emission handled the grammar
 	 */
 	static boolean tryProcess(CodeGenerator gen, int errorCount) {
 		if (!isEligible(gen)) {
@@ -83,6 +93,14 @@ final class DirectJavaCodeEmitter {
 		return tryProcess(gen, errorCount, createDirectController(gen));
 	}
 
+	/**
+	 * Renders and writes Java output from {@code controller} when no extension is installed.
+	 *
+	 * @param gen code generator
+	 * @param errorCount error count captured before generation
+	 * @param controller model already built for this grammar
+	 * @return {@code true} when direct emission finished or reported its own failure
+	 */
 	static boolean tryProcess(CodeGenerator gen, int errorCount, OutputModelController controller) {
 		if (!controller.extensions.isEmpty()) {
 			return false;
@@ -157,6 +175,12 @@ final class DirectJavaCodeEmitter {
 	 * {@code Contexts}, {@code Lean}) into memory before opening any output
 	 * writer so an {@link UnsupportedModelNode} in any view falls back cleanly
 	 * with zero partial writes.
+	 *
+	 * @param gen code generator
+	 * @param errorCount error count captured before generation
+	 * @param effectiveWidth wrap width
+	 * @param model parser file model
+	 * @return {@code true} when the views were written or a write error was reported
 	 */
 	static boolean renderSplitParserAndWrite(CodeGenerator gen, int errorCount, int effectiveWidth, ParserFile model) {
 		final String dfaText;
@@ -185,7 +209,15 @@ final class DirectJavaCodeEmitter {
 		return true;
 	}
 
-	/** Package-private test helper rendering a model directly to a String. */
+	/**
+	 * Package-private test helper rendering a model directly to a String.
+	 *
+	 * @param model output-model root
+	 * @param sourceType template view to render
+	 * @param lineWidth wrap width
+	 * @return rendered source
+	 * @throws java.io.IOException when the in-memory writer fails
+	 */
 	static String renderToString(OutputModelObject model, SourceType sourceType, int lineWidth) throws IOException {
 		return renderToString(model, sourceType, lineWidth, 4096);
 	}

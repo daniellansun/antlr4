@@ -28,11 +28,17 @@ import java.util.Set;
  * (inclusive).</p>
  */
 public class IntervalSet implements IntSet {
+	/**
+	 * Read-only set of every character from {@link Lexer#MIN_CHAR_VALUE} through {@link Lexer#MAX_CHAR_VALUE}.
+	 */
 	public static final IntervalSet COMPLETE_CHAR_SET = IntervalSet.of(Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE);
 	static {
 		COMPLETE_CHAR_SET.setReadonly(true);
 	}
 
+	/**
+	 * Read-only set with no elements.
+	 */
 	public static final IntervalSet EMPTY_SET = new IntervalSet();
 	static {
 		EMPTY_SET.setReadonly(true);
@@ -41,6 +47,9 @@ public class IntervalSet implements IntSet {
 	/** The list of sorted, disjoint intervals. */
     protected List<Interval> intervals;
 
+	/**
+	 * When {@code true}, mutating methods throw {@link IllegalStateException}.
+	 */
     protected boolean readonly;
 
     /**
@@ -74,10 +83,18 @@ public class IntervalSet implements IntSet {
      */
     int[] flatBounds;
 
+	/**
+	 * Uses {@code intervals} as the interval list. The list is not copied.
+	 * @param intervals sorted disjoint intervals
+	 */
 	public IntervalSet(List<Interval> intervals) {
 		this.intervals = intervals;
 	}
 
+	/**
+	 * Copies the intervals of {@code set}. A {@code null} or empty set yields an empty list.
+	 * @param set set to copy
+	 */
 	public IntervalSet(IntervalSet set) {
 		if (set == null || set.isNil()) {
 			this.intervals = new ArrayList<>(2);
@@ -87,6 +104,10 @@ public class IntervalSet implements IntSet {
 		}
 	}
 
+	/**
+	 * Adds each value in {@code els}. A {@code null} or empty array yields an empty set.
+	 * @param els elements to add
+	 */
 	public IntervalSet(int... els) {
 		if (els == null || els.length == 0) {
 			intervals = new ArrayList<>(2); // most sets are 1 or 2 elements
@@ -96,7 +117,11 @@ public class IntervalSet implements IntSet {
 		}
 	}
 
-	/** Create a set with a single element, el. */
+	/**
+	 * Create a set with a single element, {@code a}.
+	 * @param a the element
+	 * @return the new set
+	 */
     @NotNull
     public static IntervalSet of(int a) {
 		IntervalSet s = new IntervalSet();
@@ -104,13 +129,22 @@ public class IntervalSet implements IntSet {
         return s;
     }
 
-    /** Create a set with all ints within range [a..b] (inclusive) */
+	/**
+	 * Create a set with all ints within range [a..b] (inclusive).
+	 * @param a inclusive start
+	 * @param b inclusive end
+	 * @return the new set
+	 */
 	public static IntervalSet of(int a, int b) {
 		IntervalSet s = new IntervalSet();
 		s.add(a,b);
 		return s;
 	}
 
+	/**
+	 * Removes every interval.
+	 * @throws IllegalStateException when this set is read-only
+	 */
 	public void clear() {
         if ( readonly ) throw new IllegalStateException("can't alter readonly IntervalSet");
 		intervals.clear();
@@ -137,6 +171,12 @@ public class IntervalSet implements IntSet {
     }
 
 	// copy on write so we can cache a..a intervals and sets of that
+	/**
+	 * Inserts {@code addition}, merging it with any overlapping or adjacent intervals.
+	 * An interval whose end is before its start is ignored.
+	 * @param addition interval to add
+	 * @throws IllegalStateException when this set is read-only
+	 */
 	protected void add(Interval addition) {
 		if (readonly) throw new IllegalStateException("can't alter readonly IntervalSet");
 		if (addition.b < addition.a) {
@@ -215,6 +255,11 @@ public class IntervalSet implements IntSet {
 		return r;
 	}
 
+	/**
+	 * Adds every element of {@code set}. A {@code null} set leaves this set unchanged.
+	 * @param set elements to add
+	 * @return this set
+	 */
 	@Override
 	public IntervalSet addAll(IntSet set) {
 		if (set == null) {
@@ -233,6 +278,12 @@ public class IntervalSet implements IntSet {
 		return this;
 	}
 
+	/**
+	 * Returns the complement of this set within {@code minElement..maxElement}.
+	 * @param minElement inclusive lower bound of the universe
+	 * @param maxElement inclusive upper bound of the universe
+	 * @return the complement
+	 */
     public IntervalSet complement(int minElement, int maxElement) {
         return this.complement(IntervalSet.of(minElement,maxElement));
     }
@@ -256,6 +307,12 @@ public class IntervalSet implements IntSet {
 		return vocabularyIS.subtract(this);
     }
 
+	/**
+	 * Returns a new set containing the elements of this set that are not in {@code a}.
+	 * A {@code null} or empty {@code a} copies this set.
+	 * @param a elements to remove
+	 * @return the difference
+	 */
 	@Override
 	public IntervalSet subtract(IntSet a) {
 		if (a == null || a.isNil()) {
@@ -285,6 +342,11 @@ public class IntervalSet implements IntSet {
 		return IntervalSetOps.subtract(left, right);
 	}
 
+	/**
+	 * Returns a new set that contains this set and {@code a}.
+	 * @param a set to union
+	 * @return the union
+	 */
 	@Override
 	public IntervalSet or(IntSet a) {
 		IntervalSet o = new IntervalSet(this);
@@ -487,11 +549,18 @@ public class IntervalSet implements IntSet {
 		return intervals.get(0).a;
 	}
 
-    /** Return a list of Interval objects. */
+	/**
+	 * Return a list of Interval objects.
+	 * @return {@link #intervals}
+	 */
     public List<Interval> getIntervals() {
         return intervals;
     }
 
+	/**
+	 * Returns a MurmurHash of every interval endpoint.
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		final List<Interval> ivals = intervals;
@@ -509,6 +578,8 @@ public class IntervalSet implements IntSet {
 	/** Are two IntervalSets equal?  Because all intervals are sorted
      *  and disjoint, equals is a simple linear walk over both lists
      *  to make sure they are the same.
+     * @param obj object to compare
+     * @return {@code true} when both interval lists match
      */
     @Override
     public boolean equals(Object obj) {
@@ -540,9 +611,19 @@ public class IntervalSet implements IntSet {
         return true;
     }
 
+	/**
+	 * Returns the intervals as numbers. A single interval is not wrapped in braces.
+	 * @return the set text
+	 */
 	@Override
 	public String toString() { return toString(false); }
 
+	/**
+	 * Returns the intervals. When {@code elemAreChar} is set, elements are quoted code points.
+	 * EOF is written as {@code <EOF>}.
+	 * @param elemAreChar whether to render elements as characters
+	 * @return the set text
+	 */
 	public String toString(boolean elemAreChar) {
 		if ( this.intervals==null || this.intervals.isEmpty() ) {
 			return "{}";
@@ -583,6 +664,12 @@ public class IntervalSet implements IntSet {
 		return toString(VocabularyImpl.fromTokenNames(tokenNames));
 	}
 
+	/**
+	 * Returns the elements using {@code vocabulary} display names.
+	 * A range is expanded to one name per element.
+	 * @param vocabulary vocabulary that names token types
+	 * @return the set text
+	 */
 	public String toString(@NotNull Vocabulary vocabulary) {
 		if ( this.intervals==null || this.intervals.isEmpty() ) {
 			return "{}";
@@ -625,6 +712,13 @@ public class IntervalSet implements IntSet {
 	}
 
 	@NotNull
+	/**
+	 * Returns the display name of element {@code a}.
+	 * EOF and epsilon use {@code <EOF>} and {@code <EPSILON>}.
+	 * @param vocabulary vocabulary that names other elements
+	 * @param a element to name
+	 * @return the display name
+	 */
 	protected String elementName(@NotNull Vocabulary vocabulary, int a) {
 		if (a == Token.EOF) {
 			return "<EOF>";
@@ -638,6 +732,10 @@ public class IntervalSet implements IntSet {
 	}
 
     @Override
+	/**
+	 * Returns the number of integer elements, not the number of intervals.
+	 * @return the element count
+	 */
 	public int size() {
 		int numIntervals = intervals.size();
 		if (numIntervals == 1) {
@@ -684,6 +782,10 @@ public class IntervalSet implements IntSet {
 		return -1;
 	}
 
+	/**
+	 * Returns every element in ascending order.
+	 * @return the elements
+	 */
 	public IntegerList toIntegerList() {
 		IntegerList values = new IntegerList(size());
 		for (int i = 0, n = intervals.size(); i < n; i++) {
@@ -699,6 +801,10 @@ public class IntervalSet implements IntSet {
 	}
 
     @Override
+	/**
+	 * Returns every element in ascending order.
+	 * @return the elements
+	 */
     public List<Integer> toList() {
 		List<Integer> values = new ArrayList<>(size());
         for (int i = 0, n = intervals.size(); i < n; i++) {
@@ -713,6 +819,10 @@ public class IntervalSet implements IntSet {
 		return values;
 	}
 
+	/**
+	 * Returns every element in a set.
+	 * @return the elements
+	 */
 	public Set<Integer> toSet() {
 		Set<Integer> s = new HashSet<>(size());
 		for (int i = 0, n = intervals.size(); i < n; i++) {
@@ -727,6 +837,10 @@ public class IntervalSet implements IntSet {
 		return s;
 	}
 
+	/**
+	 * Returns every element in ascending order.
+	 * @return the elements
+	 */
 	public int[] toArray() {
 		int[] result = new int[size()];
 		int pos = 0;
@@ -743,15 +857,30 @@ public class IntervalSet implements IntSet {
 	}
 
 	@Override
+	/**
+	 * Removes {@code el}.
+	 * @param el element to remove
+	 * @throws IllegalStateException when this set is read-only
+	 */
 	public void remove(int el) {
 		if (readonly) throw new IllegalStateException("can't alter readonly IntervalSet");
 		IntervalSetOps.remove(intervals, el);
 	}
 
+	/**
+	 * Returns whether mutating methods are rejected.
+	 * @return {@link #readonly}
+	 */
     public boolean isReadonly() {
         return readonly;
     }
 
+	/**
+	 * Sets the read-only flag. Turning it on builds the fast membership tables.
+	 * Clearing it on an already read-only set is rejected.
+	 * @param readonly {@code true} to freeze this set
+	 * @throws IllegalStateException when clearing the flag of a read-only set
+	 */
     public void setReadonly(boolean readonly) {
         if ( this.readonly && !readonly ) throw new IllegalStateException("can't alter readonly IntervalSet");
         if (readonly && !this.readonly) {

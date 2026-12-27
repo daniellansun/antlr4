@@ -20,7 +20,14 @@ import java.util.Objects;
 public class Pair<A, B> implements Serializable {
 	private static final long serialVersionUID = 1L;
 
+	/**
+	 * The first element.
+	 */
 	public final A a;
+
+	/**
+	 * The second element.
+	 */
 	public final B b;
 
 	/**
@@ -57,6 +64,12 @@ public class Pair<A, B> implements Serializable {
 		return new Tuple2<>(a, b);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@code Pair} with equal elements.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when both elements are equal
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {
@@ -69,6 +82,11 @@ public class Pair<A, B> implements Serializable {
 		return Objects.equals(a, other.a) && Objects.equals(b, other.b);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link #a} and {@link #b}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -77,6 +95,11 @@ public class Pair<A, B> implements Serializable {
 		return MurmurHash.finish(hash, 2);
 	}
 
+	/**
+	 * Returns {@code (a, b)}.
+	 *
+	 * @return the formatted pair
+	 */
 	@Override
 	public String toString() {
 		return String.format("(%s, %s)", a, b);

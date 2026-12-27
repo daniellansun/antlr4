@@ -93,6 +93,9 @@ public final class LexerIndexedCustomAction implements LexerAction {
 	 *
 	 * <p>This method calls {@link #execute} on the result of {@link #getAction}
 	 * using the provided {@code lexer}.</p>
+	 *
+	 * @param lexer lexer passed to {@link LexerAction#execute(Lexer)} on
+	 * {@link #getAction()}
 	 */
 	@Override
 	public void execute(Lexer lexer) {
@@ -100,6 +103,11 @@ public final class LexerIndexedCustomAction implements LexerAction {
 		action.execute(lexer);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link #getOffset()} and {@link #getAction()}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -108,6 +116,13 @@ public final class LexerIndexedCustomAction implements LexerAction {
 		return MurmurHash.finish(hash, 2);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link LexerIndexedCustomAction}
+	 * with the same offset and an equal {@link #getAction() action}.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when the offset and nested action are equal
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {

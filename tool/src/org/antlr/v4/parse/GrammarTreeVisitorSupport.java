@@ -23,6 +23,13 @@ final class GrammarTreeVisitorSupport {
 	private GrammarTreeVisitorSupport() {
 	}
 
+	/**
+	 * Visit.
+	 *
+	 * @param visitor the visitor
+	 * @param tree subtree the walker just entered or left
+	 * @param ruleName name of the rule being matched or created
+	 */
 	static void visit(GrammarTreeVisitor visitor, GrammarAST tree, String ruleName) {
 		CommonTreeNodeStream nodes = new CommonTreeNodeStream(new GrammarASTAdaptor(), tree);
 		visitor.setTreeNodeStream(nodes);

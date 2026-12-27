@@ -7,11 +7,17 @@
 package org.antlr.v4.tool.ast;
 
 /**
+ * A block quantifier that reports whether it is greedy.
  *
  * @author Sam Harwell
  */
 public interface QuantifierAST {
 
+	/**
+	 * Returns whether this quantifier is greedy.
+	 *
+	 * @return {@code true} when this quantifier is greedy
+	 */
 	boolean isGreedy();
 
 }

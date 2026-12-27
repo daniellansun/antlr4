@@ -63,6 +63,20 @@ public class DiagnosticErrorListener extends BaseErrorListener {
 		this.exactOnly = exactOnly;
 	}
 
+	/**
+	 * Notifies {@code recognizer} with the decision, conflicting alternatives,
+	 * and input text. When {@link #exactOnly} is set, non-exact ambiguities are ignored.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer parser that found the ambiguity
+	 * @param dfa decision DFA
+	 * @param startIndex index of the first input token in the decision
+	 * @param stopIndex index of the last input token in the decision
+	 * @param exact whether {@code ambigAlts} is the exact ambiguous set
+	 * @param ambigAlts ambiguous alternatives reported by the parser
+	 * @param configs configuration set at the ambiguity
+	 */
 	@Override
 	public void reportAmbiguity(@NotNull Parser recognizer,
 								@NotNull DFA dfa,
@@ -84,6 +98,18 @@ public class DiagnosticErrorListener extends BaseErrorListener {
 		recognizer.notifyErrorListeners(message);
 	}
 
+	/**
+	 * Notifies {@code recognizer} that SLL prediction is falling back to full context.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer parser that is falling back to full context
+	 * @param dfa decision DFA
+	 * @param startIndex index of the first input token in the decision
+	 * @param stopIndex index of the last input token in the decision
+	 * @param conflictingAlts alternatives that conflicted
+	 * @param conflictState simulator state at the conflict
+	 */
 	@Override
 	public void reportAttemptingFullContext(@NotNull Parser recognizer,
 											@NotNull DFA dfa,
@@ -99,6 +125,18 @@ public class DiagnosticErrorListener extends BaseErrorListener {
 		recognizer.notifyErrorListeners(message);
 	}
 
+	/**
+	 * Notifies {@code recognizer} that full-context prediction accepted an alternative.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer parser that resolved a context-sensitive decision
+	 * @param dfa decision DFA
+	 * @param startIndex index of the first input token in the decision
+	 * @param stopIndex index of the last input token in the decision
+	 * @param prediction alternative chosen by full-context prediction
+	 * @param acceptState simulator state that accepted {@code prediction}
+	 */
 	@Override
 	public void reportContextSensitivity(@NotNull Parser recognizer,
 										 @NotNull DFA dfa,
@@ -114,6 +152,15 @@ public class DiagnosticErrorListener extends BaseErrorListener {
 		recognizer.notifyErrorListeners(message);
 	}
 
+	/**
+	 * Returns {@code decision (ruleName)} when {@code dfa}'s rule index names a rule,
+	 * otherwise the decision number alone.
+	 *
+	 * @param recognizer parser whose rule names are used
+	 * @param dfa decision whose number and start state are described
+	 * @param <T> token type of {@code recognizer}; unused
+	 * @return the decision description
+	 */
 	protected <T extends Token> String getDecisionDescription(@NotNull Parser recognizer, @NotNull DFA dfa) {
 		int decision = dfa.decision;
 		int ruleIndex = dfa.atnStartState.ruleIndex;

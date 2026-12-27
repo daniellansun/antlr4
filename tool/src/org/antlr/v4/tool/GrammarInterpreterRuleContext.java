@@ -15,8 +15,18 @@ import org.antlr.v4.runtime.ParserRuleContext;
  *  @since 4.5.1
  */
 public class GrammarInterpreterRuleContext extends InterpreterRuleContext {
+	/**
+	 * Outer alt num of this grammar interpreter rule context.
+	 */
 	protected int outerAltNum = 1;
 
+	/**
+	 * Creates a grammar interpreter rule context from {@code parent}, {@code invokingStateNumber}, {@code ruleIndex}.
+	 *
+	 * @param parent the parent
+	 * @param invokingStateNumber the invoking state number
+	 * @param ruleIndex the rule index
+	 */
 	public GrammarInterpreterRuleContext(ParserRuleContext parent, int invokingStateNumber, int ruleIndex) {
 		super(parent, invokingStateNumber, ruleIndex);
 	}
@@ -24,19 +34,36 @@ public class GrammarInterpreterRuleContext extends InterpreterRuleContext {
 	/** The predicted outermost alternative for the rule associated
 	 *  with this context object.  If this node left recursive, the true original
 	 *  outermost alternative is returned.
+	 *
+	 * @return the outer alt num
 	 */
 	public int getOuterAltNum() { return outerAltNum; }
 
+	/**
+	 * Sets {@code outerAltNum}.
+	 *
+	 * @param outerAltNum the outer alt num
+	 */
 	public void setOuterAltNum(int outerAltNum) {
 		this.outerAltNum = outerAltNum;
 	}
 
+	/**
+	 * Returns the alt number.
+	 *
+	 * @return the alt number
+	 */
 	@Override
 	public int getAltNumber() {
 		// override here and called old functionality; makes it backward compatible vs changing names
 		return getOuterAltNum();
 	}
 
+	/**
+	 * Sets the alt number.
+	 *
+	 * @param altNumber the alt number
+	 */
 	@Override
 	public void setAltNumber(int altNumber) {
 		setOuterAltNum(altNumber);

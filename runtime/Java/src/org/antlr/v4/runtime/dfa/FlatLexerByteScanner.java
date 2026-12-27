@@ -20,6 +20,8 @@ import org.antlr.v4.runtime.misc.NotNull;
  * <p>Signed-byte loads ({@code int c = data[pos]}) classify non-ASCII bytes
  * ({@code >= 128}) in a single sign test ({@code c < 0}) without masking inside
  * the inner self-loop or transition loops.</p>
+ *
+ * @since 4.13.2.25
  */
 final class FlatLexerByteScanner {
 
@@ -30,6 +32,18 @@ final class FlatLexerByteScanner {
 		return ch == '\n' || (ch == '\r' && (nextIdx >= limit || data[nextIdx] != '\n'));
 	}
 
+	/**
+	 * Scans the space and tab run that begins at {@code pos + 1}.
+	 *
+	 * <p>{@code pos} itself is not tested. An ASCII stopping byte returns
+	 * {@code (nextChar << 32) | nextPos}. The end of {@code data} or a
+	 * negative byte returns {@code -1}.</p>
+	 *
+	 * @param data Latin-1 bytes; not {@code null}
+	 * @param limit exclusive end index
+	 * @param pos index immediately before the run
+	 * @return the packed stopping byte and index, or {@code -1}
+	 */
 	static long skipSpaceTab(@NotNull byte[] data, int limit, int pos) {
 		int p = pos + 1;
 		while (p < limit) {
@@ -42,6 +56,21 @@ final class FlatLexerByteScanner {
 		return -1L;
 	}
 
+	/**
+	 * Scans the ASCII self-loop of state {@code s}.
+	 *
+	 * <p>The mask words are {@code sm[s * 2]} and {@code sm[s * 2 + 1]}.
+	 * A negative byte or a clear mask bit stops the scan and returns
+	 * {@code ((c & 0xFF) << 32) | pos}. Reaching {@code limit} returns
+	 * {@code (-1 << 32) | pos}.</p>
+	 *
+	 * @param data Latin-1 bytes; not {@code null}
+	 * @param limit exclusive end index
+	 * @param pos first index to test
+	 * @param sm self-loop masks, two longs per state; not {@code null}
+	 * @param s state whose mask pair is read
+	 * @return the packed stopping byte and index
+	 */
 	static long scanSelfLoop(@NotNull byte[] data, int limit, int pos, @NotNull long[] sm, int s) {
 		final int idx = s << 1;
 		final long lo = sm[idx];

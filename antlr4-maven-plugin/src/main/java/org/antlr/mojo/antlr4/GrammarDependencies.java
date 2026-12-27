@@ -70,6 +70,17 @@ class GrammarDependencies {
     private String loadedConfigFingerprint;
     private String loadedOutputDir;
 
+    /**
+     * Loads dependency state for one Maven execution from {@code status}.
+     *
+     * @param sourceDirectory directory that contains the grammars
+     * @param libDirectory directory of imported grammars and token vocabularies
+     * @param outputDirectory directory of generated sources
+     * @param arguments extra arguments passed to the tool
+     * @param status status file that stores dependency state
+     * @param configFingerprint fingerprint of the mojo configuration
+     * @param log Maven log, or the message to record
+     */
     GrammarDependencies(File sourceDirectory, File libDirectory, File outputDirectory,
                         List<String> arguments, File status, String configFingerprint, Log log) {
         this.log = log;
@@ -85,35 +96,86 @@ class GrammarDependencies {
     /**
      * Backward-compatible constructor delegating with default output directory
      * and empty configuration fingerprint.
+     *
+     * @param sourceDirectory directory that contains the grammars
+     * @param libDirectory directory of imported grammars and token vocabularies
+     * @param arguments extra arguments passed to the tool
+     * @param status status file that stores dependency state
+     * @param log Maven log, or the message to record
      */
     GrammarDependencies(File sourceDirectory, File libDirectory, List<String> arguments, File status, Log log) {
         this(sourceDirectory, libDirectory, null, arguments, status, "", log);
     }
 
+    /**
+     * SHA-256 digest of a dependency file and the grammars that use it.
+     */
     static final class DependencyRecord {
+        /**
+         * SHA-256 hex digest of the dependency file.
+         */
         final String sha256;
+        /**
+         * Grammar paths, relative to the source root, that import or reference this file.
+         */
         final Set<String> usages;
 
+        /**
+         * Creates a dependency record from {@code sha256}, {@code usages}.
+         *
+         * @param sha256 SHA-256 hex digest
+         * @param usages grammars that depend on this file
+         */
         DependencyRecord(String sha256, Collection<String> usages) {
             this.sha256 = sha256;
             this.usages = new LinkedHashSet<String>(usages);
         }
     }
 
+    /**
+     * SHA-256 digest of one grammar and the output files the last build expected.
+     */
     static final class GrammarRecord {
+        /**
+         * SHA-256 hex digest of the grammar text at the last successful build.
+         */
         String sha256;
+        /**
+         * Output paths the last build recorded for this grammar.
+         */
         final Set<String> expectedOutputs = new LinkedHashSet<String>();
 
+        /**
+         * Creates a grammar record from {@code sha256}.
+         *
+         * @param sha256 SHA-256 hex digest
+         */
         GrammarRecord(String sha256) {
             this.sha256 = sha256;
         }
     }
 
     private static final class DigestCacheEntry {
+        /**
+         * Last-modified time of the file when the digest was computed.
+         */
         final long lastModified;
+        /**
+         * File length in bytes when the digest was computed.
+         */
         final long length;
+        /**
+         * Cached SHA-256 hex digest.
+         */
         final String sha256;
 
+        /**
+         * Creates a digest cache entry from {@code lastModified}, {@code length}, {@code sha256}.
+         *
+         * @param lastModified file modification time in milliseconds
+         * @param length file length in bytes
+         * @param sha256 SHA-256 hex digest
+         */
         DigestCacheEntry(long lastModified, long length, String sha256) {
             this.lastModified = lastModified;
             this.length = length;
@@ -163,6 +225,8 @@ class GrammarDependencies {
     /**
      * Returns {@code true} if no valid previous state file existed or if the
      * normalized Mojo/Tool configuration fingerprint changed since the last build.
+     *
+     * @return {@code true} if no valid previous state file existed or if the normalized Mojo/Tool configuration fingerprint changed since the last build
      */
     public boolean isConfigChanged() {
         return !stateLoaded || !configFingerprint.equals(loadedConfigFingerprint);
@@ -171,6 +235,9 @@ class GrammarDependencies {
     /**
      * Returns {@code true} if the given grammar has a persisted digest and
      * generated-output record from a prior build.
+     *
+     * @param grammarFile grammar file being checked against saved state
+     * @return {@code true} if the given grammar has a persisted digest and generated-output record from a prior build
      */
     public boolean hasGrammarRecord(File grammarFile) {
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
@@ -180,6 +247,9 @@ class GrammarDependencies {
     /**
      * Returns {@code true} if the grammar file itself was modified since the
      * last build (compared via SHA-256 digest).
+     *
+     * @param grammarFile grammar file being checked against saved state
+     * @return {@code true} if the grammar file itself was modified since the last build (compared via SHA-256 digest)
      */
     public boolean isGrammarChanged(File grammarFile) throws IOException {
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
@@ -190,6 +260,9 @@ class GrammarDependencies {
     /**
      * Returns {@code true} if any expected output file recorded for the given
      * grammar is missing from disk.
+     *
+     * @param grammarFile grammar file being checked against saved state
+     * @return {@code true} if any expected output file recorded for the given grammar is missing from disk
      */
     public boolean areExpectedOutputsMissing(File grammarFile) {
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
@@ -209,6 +282,8 @@ class GrammarDependencies {
     /**
      * Clears previously recorded output files for a grammar right before it is
      * re-processed so stale output references are not retained.
+     *
+     * @param grammarFile grammar file being checked against saved state
      */
     public void clearGeneratedOutputs(File grammarFile) {
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
@@ -321,6 +396,9 @@ class GrammarDependencies {
 
     /**
      * Records a file generated while compiling {@code grammarFile}.
+     *
+     * @param grammarFile grammar file being checked against saved state
+     * @param outputFile generated file to record
      */
     public void recordGeneratedOutput(File grammarFile, File outputFile) {
         invalidateDigestCache(outputFile);
@@ -342,6 +420,11 @@ class GrammarDependencies {
         return record;
     }
 
+    /**
+     * Writes the dependency graph, grammar digests, and expected outputs to the status file.
+     *
+     * @throws IOException when a grammar or output file cannot be read or written
+     */
     public void save() throws IOException {
         if (dependencyRecords.isEmpty() && grammarRecords.isEmpty()) {
             return;
@@ -495,6 +578,9 @@ class GrammarDependencies {
     /**
      * Returns the grammar file names that directly or indirectly use the given
      * grammar, safely guarding against cyclic import/{@code tokenVocab} graphs.
+     *
+     * @param grammarFileName the grammar file name
+     * @return the grammar file names that directly or indirectly use the given grammar, safely guarding against cyclic import/{@code tokenVocab} graphs
      */
     Collection<String> findUsages(String grammarFileName) {
         Collection<String> result = new ArrayList<String>();
@@ -716,12 +802,20 @@ class GrammarDependencies {
         return resolved.toFile();
     }
 
-    /** Package-private test helper for seeding cyclic edges in unit tests. */
+    /** Package-private test helper for seeding cyclic edges in unit tests.
+     *
+     * @param from start of an interval, or the dependency-graph source
+     * @param to the {@code String} value
+     */
     void addDependencyEdgeForTest(String from, String to) {
         graph.addEdge(from, to);
     }
 
-    /** Package-private helper exposing recorded output refs for unit tests. */
+    /** Package-private helper exposing recorded output refs for unit tests.
+     *
+     * @param grammarFile grammar file being checked against saved state
+     * @return the expected outputs for test
+     */
     Set<String> getExpectedOutputsForTest(File grammarFile) {
         GrammarRecord rec = grammarRecords.get(getRelativePath(grammarFile));
         return rec != null

@@ -14,7 +14,13 @@ import org.antlr.v4.codegen.SplitParserCodeGenSupport;
  * whose expression references {@code _localctx} with a rule-specific subtype.
  */
 public class FlatSempredHelper extends OutputModelObject {
+	/**
+	 * Global predicate index this helper implements.
+	 */
 	public final int index;
+	/**
+	 * Simple context type name of the rule that owns the predicate.
+	 */
 	public final String ctxType;
 	/**
 	 * Context type name qualified with {@code <Parser>Contexts.} when
@@ -23,8 +29,20 @@ public class FlatSempredHelper extends OutputModelObject {
 	 * @since 4.13.2.25
 	 */
 	public final String qualifiedCtxType;
+	/**
+	 * Predicate action rendered as the helper body.
+	 */
 	@ModelElement public final Action action;
 
+	/**
+	 * Stores the predicate index, context type, and action, and qualifies
+	 * the context type for split-parser output.
+	 *
+	 * @param factory output-model factory building this helper
+	 * @param index global predicate index
+	 * @param ctxType simple context type of the owning rule
+	 * @param action predicate action
+	 */
 	public FlatSempredHelper(OutputModelFactory factory, int index, String ctxType, Action action) {
 		super(factory);
 		this.index = index;

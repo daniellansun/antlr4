@@ -69,6 +69,13 @@ public final class FlatCstEligibilityAnalyzer {
 		/** Human-readable disqualification explanation. */
 		public final String detail;
 
+		/**
+		 * Stores one disqualification.
+		 *
+		 * @param location grammar node that failed, or {@code null}
+		 * @param ruleName rule name, or {@code null} for a grammar-level reason
+		 * @param detail human-readable reason
+		 */
 		Reason(GrammarAST location, String ruleName, String detail) {
 			this.location = location;
 			this.ruleName = ruleName;
@@ -87,6 +94,12 @@ public final class FlatCstEligibilityAnalyzer {
 		/** Ordered disqualification reasons (empty iff {@link #eligible} is {@code true}). */
 		public final List<Reason> reasons;
 
+		/**
+		 * Stores the verdict and a defensive copy of {@code reasons}.
+		 *
+		 * @param eligible {@code true} when the grammar may use flat CST entry
+		 * @param reasons disqualifications; empty when {@code eligible} is {@code true}
+		 */
 		Result(boolean eligible, List<Reason> reasons) {
 			this.eligible = eligible;
 			this.reasons = reasons.isEmpty()

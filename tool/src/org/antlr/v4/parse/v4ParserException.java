@@ -13,10 +13,19 @@ import org.antlr.runtime.RecognitionException;
 public class v4ParserException extends RecognitionException {
 	private static final long serialVersionUID = -7954962343881278338L;
 
+	/**
+	 * Diagnostic text carried by this grammar parse failure.
+	 */
 	public String msg;
 	/** Used for remote debugger deserialization */
 	public v4ParserException() {}
 
+	/**
+	 * Creates an exception at the current input position with diagnostic {@code msg}.
+	 *
+	 * @param msg message text
+	 * @param input character or token stream to parse
+	 */
 	public v4ParserException(String msg, IntStream input) {
 		super(input);
 		this.msg = msg;

@@ -27,6 +27,14 @@ public class LL1StarBlockSingleAlt extends LL1Loop {
 	 */
 	public boolean compactForLoop;
 
+	/**
+	 * Stores the loop-back state, decision, and either a compact single-token
+	 * candidate or the standard entry lookahead expression.
+	 *
+	 * @param factory output-model factory building this loop
+	 * @param starRoot {@code *} subrule root
+	 * @param alts code block for the single loop alternative
+	 */
 	public LL1StarBlockSingleAlt(OutputModelFactory factory, GrammarAST starRoot, List<CodeBlockForAlt> alts) {
 		super(factory, starRoot, alts);
 
@@ -51,12 +59,24 @@ public class LL1StarBlockSingleAlt extends LL1Loop {
 		}
 	}
 
+	/**
+	 * Appends a preamble operation and restores the standard loop expression
+	 * when a compact single-token form is no longer valid.
+	 *
+	 * @param op preamble operation
+	 */
 	@Override
 	public void addPreambleOp(SrcOp op) {
 		super.addPreambleOp(op);
 		ensureStandardLoopExprIfNeeded();
 	}
 
+	/**
+	 * Appends an iteration operation and restores the standard loop expression
+	 * when a compact single-token form is no longer valid.
+	 *
+	 * @param op iteration operation
+	 */
 	@Override
 	public void addIterationOp(SrcOp op) {
 		super.addIterationOp(op);

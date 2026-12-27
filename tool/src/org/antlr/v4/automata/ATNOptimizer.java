@@ -28,11 +28,18 @@ import org.antlr.v4.tool.Rule;
 import java.util.List;
 
 /**
+ * Collapses and rewrites ATN states after the factory has built the raw network.
  *
  * @author Sam Harwell
  */
 public class ATNOptimizer {
 
+	/**
+	 * Optimizes the ATN of the grammar.
+	 *
+	 * @param g grammar being processed
+	 * @param atn the ATN
+	 */
 	public static void optimize(@NotNull Grammar g, @NotNull ATN atn) {
 		optimizeSets(g, atn);
 		optimizeStates(atn);
@@ -181,6 +188,11 @@ public class ATNOptimizer {
 			CharSupport.getIntervalSetEscapedString(matchSet));
 	}
 
+	/**
+	 * Optimizes states.
+	 *
+	 * @param atn the ATN
+	 */
 	static void optimizeStates(ATN atn) {
 		List<ATNState> states = atn.states;
 

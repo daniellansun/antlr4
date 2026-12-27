@@ -61,11 +61,29 @@ import java.util.List;
  *  v4 code base.
  */
 public class BuildDependencyGenerator {
+    /**
+     * Tool of this build dependency generator.
+     */
     protected Tool tool;
+    /**
+     * G of this build dependency generator.
+     */
     protected Grammar g;
+    /**
+     * Generator of this build dependency generator.
+     */
     protected CodeGenerator generator;
+    /**
+     * Templates of this build dependency generator.
+     */
     protected STGroup templates;
 
+    /**
+     * Creates a build dependency generator from {@code tool}, {@code g}.
+     *
+     * @param tool tool that owns this run
+     * @param g grammar being processed
+     */
     public BuildDependencyGenerator(Tool tool, Grammar g) {
         this.tool = tool;
 		this.g = g;
@@ -75,6 +93,8 @@ public class BuildDependencyGenerator {
 
     /** From T.g return a list of File objects that
      *  name files ANTLR will emit from T.g.
+     *
+     * @return the generated file list
      */
     public List<File> getGeneratedFileList() {
 		Target target = generator.getTarget();
@@ -172,6 +192,12 @@ public class BuildDependencyGenerator {
 		return files;
 	}
 
+	/**
+	 * Returns the output file.
+	 *
+	 * @param fileName path of the file to read or write
+	 * @return the output file
+	 */
 	public File getOutputFile(String fileName) {
 		File outputDir = tool.getOutputDirectory(g.fileName);
 		if ( outputDir.toString().equals(".") ) {
@@ -198,6 +224,8 @@ public class BuildDependencyGenerator {
      * Return a list of File objects that name files ANTLR will read
      * to process T.g; This can be .tokens files if the grammar uses the tokenVocab option
      * as well as any imported grammar files.
+     *
+     * @return a list of File objects that name files ANTLR will read to process T.g; This can be .tokens files if the grammar uses the tokenVocab option as well as any imp...
      */
     public List<File> getDependenciesFileList() {
         // Find all the things other than imported grammars
@@ -247,6 +275,11 @@ public class BuildDependencyGenerator {
         return files;
     }
 
+    /**
+     * Returns the dependencies.
+     *
+     * @return the dependencies
+     */
     public ST getDependencies() {
         loadDependencyTemplates();
         ST dependenciesST = templates.getInstanceOf("dependencies");
@@ -256,16 +289,31 @@ public class BuildDependencyGenerator {
         return dependenciesST;
     }
 
+    /**
+     * Loads dependency templates.
+     */
     public void loadDependencyTemplates() {
         if (templates != null) return;
         String fileName = "org/antlr/v4/tool/templates/depend.stg";
         templates = new STGroupFile(fileName, "UTF-8");
     }
 
+    /**
+     * Returns {@code generator}.
+     *
+     * @return {@code generator}
+     */
     public CodeGenerator getGenerator() {
         return generator;
     }
 
+    /**
+     * Groom qualified file name.
+     *
+     * @param outputDir directory to register as a source root
+     * @param fileName path of the file to read or write
+     * @return the resulting {@code String}
+     */
     public String groomQualifiedFileName(String outputDir, String fileName) {
         if (outputDir.equals(".")) {
             return fileName;

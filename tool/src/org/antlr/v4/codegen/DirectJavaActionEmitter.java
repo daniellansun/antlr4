@@ -65,28 +65,73 @@ final class DirectJavaActionEmitter {
 	private DirectJavaActionEmitter() {
 	}
 
+	/**
+	 * Builds an action whose only chunk is synthetic template text.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the text
+	 * @param text Java source snippet
+	 * @return action holding that snippet
+	 */
 	static Action createDirectTemplateAction(OutputModelFactory factory, StructDecl ctx, String text) {
 		Action action = new Action(factory, (org.antlr.v4.tool.ast.ActionAST) null);
 		action.chunks = Collections.<ActionChunk>singletonList(new DirectJavaTemplateText(ctx, text));
 		return action;
 	}
 
+	/**
+	 * Builds the action that records the left-recursive stop token.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the action
+	 * @param fastRecStop {@code true} to call {@code _setRecStop()} instead of assigning {@code _ctx.stop}
+	 * @return stop-token action
+	 */
 	static Action buildRecRuleSetStopToken(OutputModelFactory factory, StructDecl ctx, boolean fastRecStop) {
 		return createDirectTemplateAction(factory, ctx,
 			fastRecStop ? "_setRecStop();" : "_ctx.stop = _input.LT(-1);");
 	}
 
+	/**
+	 * Builds the listener-exit action, including the {@code _prevctx} update unless it is omitted.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the action
+	 * @param omitPrevCtx {@code true} to skip {@code _prevctx = _localctx}
+	 * @return previous-context action
+	 */
 	static Action buildRecRuleSetPrevCtx(OutputModelFactory factory, StructDecl ctx, boolean omitPrevCtx) {
 		return createDirectTemplateAction(factory, ctx, omitPrevCtx
 			? "if ( _parseListeners!=null ) triggerExitRuleEvent();"
 			: "if ( _parseListeners!=null ) triggerExitRuleEvent();\n_prevctx = _localctx;");
 	}
 
+	/**
+	 * Builds the action that replaces {@code _localctx} with a fresh context.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the action
+	 * @param ctxPrefix qualifier before the context type, or empty
+	 * @param ctxName context type name
+	 * @return context-replacement action
+	 */
 	static Action buildRecRuleReplaceContext(OutputModelFactory factory, StructDecl ctx, String ctxPrefix, String ctxName) {
 		return createDirectTemplateAction(factory, ctx,
 			"_localctx = new " + ctxPrefix + ctxName + "Context(_localctx);\n_ctx = _localctx;\n_prevctx = _localctx;");
 	}
 
+	/**
+	 * Builds the action that allocates a deferred left-recursive alternative context.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the action
+	 * @param ctxPrefix qualifier before the context type
+	 * @param ctxName context type name
+	 * @param decState decision state number
+	 * @param hasLabel {@code true} when the alternative is labeled
+	 * @param useFusedRecAlt {@code true} to call {@code _enterRecAlt}
+	 * @return initialization action
+	 */
 	static Action buildRecRuleDeferredAltInit(OutputModelFactory factory, StructDecl ctx, String ctxPrefix,
 											  String ctxName, int decState, boolean hasLabel, boolean useFusedRecAlt)
 	{
@@ -106,6 +151,18 @@ final class DirectJavaActionEmitter {
 		return createDirectTemplateAction(factory, ctx, text);
 	}
 
+	/**
+	 * Builds the unlabeled recursive-alternative start action.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the action
+	 * @param ctxPrefix qualifier before the context type
+	 * @param ruleName rule whose recursion context is pushed
+	 * @param ctxName context type name
+	 * @param label left-recursive label, or empty
+	 * @param isListLabel {@code true} when {@code label} is a list
+	 * @return start action
+	 */
 	static Action buildRecRuleAltStartAction(OutputModelFactory factory, StructDecl ctx, String ctxPrefix,
 											 String ruleName, String ctxName, String label, boolean isListLabel)
 	{
@@ -118,6 +175,18 @@ final class DirectJavaActionEmitter {
 		return createDirectTemplateAction(factory, ctx, sb.toString());
 	}
 
+	/**
+	 * Builds the labeled recursive-alternative start action.
+	 *
+	 * @param factory output-model factory
+	 * @param ctx context that scopes the action
+	 * @param ctxPrefix qualifier before the context type
+	 * @param ruleName rule whose recursion context is pushed
+	 * @param currentAltLabel alternative label
+	 * @param label left-recursive label, or empty
+	 * @param isListLabel {@code true} when {@code label} is a list
+	 * @return start action
+	 */
 	static Action buildRecRuleLabeledAltStartAction(OutputModelFactory factory, StructDecl ctx, String ctxPrefix,
 													String ruleName, String currentAltLabel, String label, boolean isListLabel)
 	{
@@ -136,12 +205,30 @@ final class DirectJavaActionEmitter {
 		return createDirectTemplateAction(factory, ctx, sb.toString());
 	}
 
+	/**
+	 * Writes the chunks of {@code action}.
+	 *
+	 * @param w destination writer
+	 * @param action action to write, or {@code null}
+	 * @param ctxPrefix qualifier used for context types
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitAction(DirectJavaWriter w, Action action, String ctxPrefix) throws IOException {
 		if (action != null && action.chunks != null) {
 			emitChunks(w, action.chunks, ctxPrefix);
 		}
 	}
 
+	/**
+	 * Writes each chunk in order.
+	 *
+	 * @param w destination writer
+	 * @param chunks chunks to write, or {@code null}
+	 * @param ctxPrefix qualifier used for context types
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitChunks(DirectJavaWriter w, List<ActionChunk> chunks, String ctxPrefix) throws IOException {
 		if (chunks == null) {
 			return;
@@ -151,6 +238,15 @@ final class DirectJavaActionEmitter {
 		}
 	}
 
+	/**
+	 * Writes one action chunk. An {@link org.antlr.v4.codegen.model.chunk.ActionTemplate} is rejected.
+	 *
+	 * @param w destination writer
+	 * @param chunk chunk to write, or {@code null}
+	 * @param ctxPrefix qualifier used for context types
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitChunk(DirectJavaWriter w, ActionChunk chunk, String ctxPrefix) throws IOException {
 		if (chunk == null) {
 			return;
@@ -278,6 +374,16 @@ final class DirectJavaActionEmitter {
 		emitTypedContext(w, ctx, ctxPrefix).c('.').s(label).s(tail);
 	}
 
+	/**
+	 * Writes {@code _localctx}, cast to {@code ctx} when that context provides {@code copyFrom}.
+	 *
+	 * @param w destination writer
+	 * @param ctx context type, or {@code null}
+	 * @param ctxPrefix qualifier before the context type
+	 * @return {@code w}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static DirectJavaWriter emitTypedContext(DirectJavaWriter w, StructDecl ctx, String ctxPrefix) throws IOException {
 		if (ctx != null && ctx.provideCopyFrom) {
 			return w.s("((").s(ctxPrefix).s(ctx.name).s(")_localctx)");
@@ -285,6 +391,15 @@ final class DirectJavaActionEmitter {
 		return w.s("_localctx");
 	}
 
+	/**
+	 * Writes a label, qualified by its context when the declaration is not local.
+	 *
+	 * @param w destination writer
+	 * @param x declaration to write
+	 * @param ctxPrefix qualifier used for the context cast
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLabelRef(DirectJavaWriter w, Decl x, String ctxPrefix) throws IOException {
 		if (!x.isLocal) {
 			emitTypedContext(w, x.ctx, ctxPrefix).c('.');
@@ -292,6 +407,15 @@ final class DirectJavaActionEmitter {
 		w.s(x.name);
 	}
 
+	/**
+	 * Writes a semantic predicate, or a direct {@code _p} comparison when one was proved.
+	 *
+	 * @param w destination writer
+	 * @param p predicate to write
+	 * @param ctxPrefix qualifier used inside the predicate
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSemPred(DirectJavaWriter w, SemPred p, String ctxPrefix) throws IOException {
 		if (p.hasDirectPrecedence) {
 			if (p.deferSetState) {
@@ -327,6 +451,15 @@ final class DirectJavaActionEmitter {
 		}
 	}
 
+	/**
+	 * Writes one {@code catch} clause.
+	 *
+	 * @param w destination writer
+	 * @param e catch clause
+	 * @param ctxPrefix qualifier used in the catch body
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitExceptionClause(DirectJavaWriter w, ExceptionClause e, String ctxPrefix) throws IOException {
 		w.s("catch (");
 		emitAction(w, e.catchArg, ctxPrefix);
@@ -335,6 +468,17 @@ final class DirectJavaActionEmitter {
 		w.pop().nl().c('}');
 	}
 
+	/**
+	 * Writes the named action {@code key}, or delegates to {@code children}.
+	 *
+	 * @param w destination writer
+	 * @param namedActions named actions, or {@code null}
+	 * @param key action name
+	 * @param ctxPrefix qualifier used in the action
+	 * @param children child emitter, or {@code null} to write directly
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitNamedAction(DirectJavaWriter w, Map<String, Action> namedActions, String key,
 								String ctxPrefix, JavaChildEmitter children) throws IOException {
 		if (children != null) {
@@ -344,6 +488,16 @@ final class DirectJavaActionEmitter {
 		emitAction(w, namedActions.get(key), ctxPrefix);
 	}
 
+	/**
+	 * Writes every catch clause, or delegates to {@code children}.
+	 *
+	 * @param w destination writer
+	 * @param exceptions catch clauses
+	 * @param ctxPrefix qualifier used in the clauses
+	 * @param children child emitter, or {@code null} to write directly
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitExceptions(DirectJavaWriter w, List<ExceptionClause> exceptions,
 							   String ctxPrefix, JavaChildEmitter children) throws IOException {
 		if (children != null) {
@@ -356,6 +510,16 @@ final class DirectJavaActionEmitter {
 		}
 	}
 
+	/**
+	 * Writes a {@code finally} action, or delegates to {@code children}.
+	 *
+	 * @param w destination writer
+	 * @param finallyAction finally action
+	 * @param ctxPrefix qualifier used in the action
+	 * @param children child emitter, or {@code null} to write directly
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitFinallyAction(DirectJavaWriter w, Action finallyAction,
 								  String ctxPrefix, JavaChildEmitter children) throws IOException {
 		if (children != null) {
@@ -365,6 +529,14 @@ final class DirectJavaActionEmitter {
 		emitAction(w, finallyAction, ctxPrefix);
 	}
 
+	/**
+	 * Writes an inline lookahead test, or a call to its outlined helper.
+	 *
+	 * @param w destination writer
+	 * @param s set test
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitTestSetInline(DirectJavaWriter w, TestSetInline s) throws IOException {
 		if (s.helperName != null) {
 			w.s(s.helperName).c('(').s(s.varName).c(')');
@@ -397,6 +569,15 @@ final class DirectJavaActionEmitter {
 		}
 	}
 
+	/**
+	 * Writes one word of an inline bitset test.
+	 *
+	 * @param w destination writer
+	 * @param s set test that owns the word
+	 * @param bits word to write
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitBitsetBitfieldComparison(DirectJavaWriter w, TestSetInline s, TestSetInline.Bitset bits)
 			throws IOException {
 		if (s.compactBitmaskTests) {
@@ -420,11 +601,29 @@ final class DirectJavaActionEmitter {
 		}
 	}
 
+	/**
+	 * Writes {@code shiftAmount}, subtracting {@code offset} when it is not zero.
+	 *
+	 * @param w destination writer
+	 * @param shiftAmount shift expression
+	 * @param offset amount to subtract
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitOffsetShift(DirectJavaWriter w, String shiftAmount, int offset) throws IOException {
 		if (offset != 0) w.c('(').s(shiftAmount).s(" - ").i(offset).c(')');
 		else w.s(shiftAmount);
 	}
 
+	/**
+	 * Writes the lexer {@code action} and {@code sempred} methods.
+	 *
+	 * @param w destination writer
+	 * @param lexer lexer model
+	 * @param ctxPrefix qualifier used in the actions
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitDumpActions(DirectJavaWriter w, Lexer lexer, String ctxPrefix) throws IOException {
 		boolean hasFlatActions = lexer.flatActions != null && !lexer.flatActions.isEmpty();
 		boolean hasActionFuncs = lexer.actionFuncs != null && !lexer.actionFuncs.isEmpty();
@@ -475,6 +674,16 @@ final class DirectJavaActionEmitter {
 		}
 	}
 
+	/**
+	 * Writes the recognizer {@code sempred} method.
+	 *
+	 * @param w destination writer
+	 * @param recog recognizer that owns the predicates
+	 * @param isLexer {@code true} for a lexer
+	 * @param ctxPrefix qualifier used in the predicates
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSempredDispatch(DirectJavaWriter w, Recognizer recog, boolean isLexer, String ctxPrefix)
 			throws IOException {
 		boolean hasFlat = recog.flatSempreds != null && !recog.flatSempreds.isEmpty();

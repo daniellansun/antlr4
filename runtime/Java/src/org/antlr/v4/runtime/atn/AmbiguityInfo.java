@@ -73,6 +73,8 @@ public class AmbiguityInfo extends DecisionEventInfo {
 	 * Gets the set of alternatives in the decision that lead to a valid parse.
 	 *
 	 * @since 4.5
+	 *
+	 * @return the alternatives that lead to a valid parse
 	 */
 	@NotNull
 	public BitSet getAmbiguousAlternatives() {

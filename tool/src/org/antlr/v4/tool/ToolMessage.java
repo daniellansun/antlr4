@@ -17,12 +17,30 @@ import org.antlr.runtime.Token;
  *  with just printing it or pulling a property out of it.
  */
 public class ToolMessage extends ANTLRMessage {
+	/**
+	 * Creates a tool message with no arguments.
+	 *
+	 * @param errorType diagnostic kind
+	 */
 	public ToolMessage(ErrorType errorType) {
 		super(errorType);
 	}
+    /**
+     * Creates a tool message from {@code errorType}, {@code args}.
+     *
+     * @param errorType diagnostic kind
+     * @param args command-line or template arguments
+     */
     public ToolMessage(ErrorType errorType, Object... args) {
         super(errorType, null, Token.INVALID_TOKEN, args);
     }
+    /**
+     * Creates a tool message from {@code errorType}, {@code e}, {@code args}.
+     *
+     * @param errorType diagnostic kind
+     * @param e the {@code Throwable} value
+     * @param args command-line or template arguments
+     */
     public ToolMessage(ErrorType errorType, Throwable e, Object... args) {
         super(errorType, e, Token.INVALID_TOKEN, args);
     }

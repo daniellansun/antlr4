@@ -6,5 +6,9 @@
 
 package org.antlr.v4.runtime.tree;
 
+/**
+ * A parse-tree leaf created for a token consumed during error recovery
+ * rather than during a valid match.
+ */
 public interface ErrorNode extends TerminalNode {
 }

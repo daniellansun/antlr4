@@ -34,6 +34,17 @@ final class DirectJavaChoiceEmitter {
 	private DirectJavaChoiceEmitter() {
 	}
 
+	/**
+	 * Writes an LL(1) alternative block.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c choice to write
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1AltBlock(DirectJavaWriter w, Parser parser, LL1AltBlock c,
 								String tokenLabelType, JavaChildEmitter children) throws IOException {
 		String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
@@ -199,6 +210,17 @@ final class DirectJavaChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes an LL(1) optional block.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c optional block
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1OptionalBlock(DirectJavaWriter w, Parser parser, LL1OptionalBlock c,
 									 String tokenLabelType, JavaChildEmitter children) throws IOException {
 		boolean compactCtrl = DirectJavaRuleEmitter.isCompactControlFlow(parser);
@@ -218,6 +240,17 @@ final class DirectJavaChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a single-alternative LL(1) optional, using a compact match when one applies.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c optional block
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1OptionalBlockSingleAlt(DirectJavaWriter w, Parser parser, LL1OptionalBlockSingleAlt c,
 											  String tokenLabelType, JavaChildEmitter children) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
@@ -233,6 +266,17 @@ final class DirectJavaChoiceEmitter {
 		w.pop().nl().c('}');
 	}
 
+	/**
+	 * Writes a single-alternative LL(1) star loop.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c star loop
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1StarBlockSingleAlt(DirectJavaWriter w, Parser parser, LL1StarBlockSingleAlt c,
 										  String tokenLabelType, JavaChildEmitter children) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
@@ -259,6 +303,17 @@ final class DirectJavaChoiceEmitter {
 		w.c('}');
 	}
 
+	/**
+	 * Writes a single-alternative LL(1) plus loop.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c plus loop
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1PlusBlockSingleAlt(DirectJavaWriter w, Parser parser, LL1PlusBlockSingleAlt c,
 										  String tokenLabelType, JavaChildEmitter children) throws IOException {
 		w.s("_sync(").i(c.blockStartStateNumber).ln(");");
@@ -306,6 +361,17 @@ final class DirectJavaChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a full-ATN alternative block.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c alternative block
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitAltBlock(DirectJavaWriter w, Parser parser, AltBlock c,
 							 String tokenLabelType, JavaChildEmitter children) throws IOException {
 		String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
@@ -402,6 +468,17 @@ final class DirectJavaChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a full-ATN optional.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c optional block
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitOptionalBlock(DirectJavaWriter w, Parser parser, OptionalBlock c,
 								  String tokenLabelType, JavaChildEmitter children) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
@@ -435,6 +512,17 @@ final class DirectJavaChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a full-ATN star loop, including a direct precedence switch when one is attached.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c star loop
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitStarBlock(DirectJavaWriter w, Parser parser, StarBlock c,
 							  String tokenLabelType, JavaChildEmitter children) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
@@ -473,6 +561,17 @@ final class DirectJavaChoiceEmitter {
 		w.nl().s("\t_alt = _syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");").c('}');
 	}
 
+	/**
+	 * Writes a full-ATN plus loop.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param c plus loop
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitPlusBlock(DirectJavaWriter w, Parser parser, PlusBlock c,
 							  String tokenLabelType, JavaChildEmitter children) throws IOException {
 		boolean greedy = isGreedy(c.ast);
@@ -521,6 +620,12 @@ final class DirectJavaChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Returns whether {@code ast} is a greedy quantifier. A non-quantifier is treated as greedy.
+	 *
+	 * @param ast subrule root
+	 * @return {@code false} only for a nongreedy quantifier
+	 */
 	static boolean isGreedy(GrammarAST ast) {
 		return !(ast instanceof QuantifierAST) || ((QuantifierAST) ast).isGreedy();
 	}

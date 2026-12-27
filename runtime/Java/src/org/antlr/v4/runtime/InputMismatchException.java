@@ -13,11 +13,24 @@ import org.antlr.v4.runtime.misc.NotNull;
 public class InputMismatchException extends RecognitionException {
 	private static final long serialVersionUID = 1532568338707443067L;
 
+	/**
+	 * Creates an exception for the current token of {@code recognizer}.
+	 *
+	 * @param recognizer parser that failed to match
+	 */
 	public InputMismatchException(@NotNull Parser recognizer) {
 		super(recognizer, recognizer.getInputStream(), recognizer._ctx);
 		this.setOffendingToken(recognizer, recognizer.getCurrentToken());
 	}
 
+	/**
+	 * Creates an exception for {@code recognizer}'s current token at ATN state
+	 * {@code state} and context {@code ctx}.
+	 *
+	 * @param recognizer parser that failed to match
+	 * @param state ATN state stored as the offending state
+	 * @param ctx context stored on this exception
+	 */
 	public InputMismatchException(Parser recognizer, int state, ParserRuleContext ctx) {
 		super(recognizer, recognizer.getInputStream(), ctx);
 		this.setOffendingState(state);

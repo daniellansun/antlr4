@@ -35,12 +35,23 @@ import java.util.Arrays;
  * verification.
  */
 public class AnalysisPipeline {
+	/**
+	 * Grammar whose ATN is analyzed.
+	 */
 	public Grammar g;
 
+	/**
+	 * Creates a pipeline that analyzes {@code g}.
+	 *
+	 * @param g grammar being processed
+	 */
 	public AnalysisPipeline(Grammar g) {
 		this.g = g;
 	}
 
+	/**
+	 * Checks left recursion, then computes lexer epsilon-token errors or parser decision lookahead.
+	 */
 	public void process() {
 		// LEFT-RECURSION CHECK
 		LeftRecursionDetector lr = new LeftRecursionDetector(g, g.atn);
@@ -56,6 +67,9 @@ public class AnalysisPipeline {
 		}
 	}
 
+	/**
+	 * Reports every non-fragment lexer rule that can match the empty token.
+	 */
 	protected void processLexer() {
 		// make sure all non-fragment lexer rules must match at least one symbol
 		LL1Analyzer analyzer = LL1Analyzer.createSingleThreaded(g.atn);
@@ -71,6 +85,9 @@ public class AnalysisPipeline {
 		}
 	}
 
+	/**
+	 * Computes LL(1) lookahead for every decision and stores it on the grammar.
+	 */
 	protected void processParser() {
 		g.decisionLOOK = new ArrayList<IntervalSet[]>(g.atn.getNumberOfDecisions()+1);
 		LL1Analyzer anal = LL1Analyzer.createSingleThreaded(g.atn);
@@ -130,6 +147,10 @@ public class AnalysisPipeline {
 	 * reachable token already has a parallel unpredicated path on the same
 	 * alternative ({@code NONE || pred == NONE}), matching
 	 * {@link #computeSafeExitLookahead}.</p>
+	 *
+	 * @param anal shared LL(1) analyzer for this ATN
+	 * @param s decision whose lookahead is computed
+	 * @param look lookahead sets to test
 	 */
 	private void recoverDroppedCalleePredLookahead(LL1Analyzer anal, DecisionState s, IntervalSet[] look) {
 		ATNState ruleStop = g.atn.ruleToStopState[s.ruleIndex];
@@ -162,6 +183,10 @@ public class AnalysisPipeline {
 	 * {@code look[1]} failed solely because a callee or caller on the exit path
 	 * contains a dropped predicate ({@link PrecedencePredicateTransition} or
 	 * context-dependent {@link PredicateTransition}).
+	 *
+	 * @param anal shared LL(1) analyzer for this ATN
+	 * @param s decision whose lookahead is computed
+	 * @param look lookahead sets to test
 	 */
 	private void recoverSingleAltEbnfExitLookahead(LL1Analyzer anal, DecisionState s, IntervalSet[] look) {
 		if (look[0].contains(Token.EOF)) {
@@ -217,6 +242,10 @@ public class AnalysisPipeline {
 	 * {@code (A | B | ...)?} when every body alternative is non-nullable and
 	 * {@link Token#EOF}-free and the grammar-wide exit over-approximation is
 	 * disjoint from every body alternative.
+	 *
+	 * @param anal shared LL(1) analyzer for this ATN
+	 * @param bss block decision whose exit alternative is recovered
+	 * @param look lookahead sets to test
 	 */
 	private void recoverMultiAltOptionalExitLookahead(LL1Analyzer anal, BasicBlockStartState bss, IntervalSet[] look) {
 		int exitAlt = look.length - 1;
@@ -248,6 +277,11 @@ public class AnalysisPipeline {
 	 * Computes an ALL(*)-sound exit lookahead over-approximation for an EBNF
 	 * decision's exit target, or {@code null} if an unshadowed predicate or
 	 * epsilon path prevents static LL(1) lowering.
+	 *
+	 * @param anal shared LL(1) analyzer for this ATN
+	 * @param s decision whose lookahead is computed
+	 * @param exitTarget state at which the lookahead walk stops
+	 * @return the resulting {@code IntervalSet}
 	 */
 	private IntervalSet computeSafeExitLookahead(LL1Analyzer anal, DecisionState s, ATNState exitTarget) {
 		return computeSafeLookahead(anal, exitTarget, null, g.atn.ruleToStopState[s.ruleIndex], true);
@@ -263,6 +297,13 @@ public class AnalysisPipeline {
 	 * (no {@link Token#EPSILON}, no depth-0 {@link LL1Analyzer#HIT_PRED}) and
 	 * that every reachable token has a parallel unpredicated path
 	 * ({@code NONE || pred == NONE}).</p>
+	 *
+	 * @param anal shared LL(1) analyzer for this ATN
+	 * @param target state whose lookahead is computed
+	 * @param initialStopState first state that ends the lookahead walk
+	 * @param ruleStop stop state of the enclosing rule
+	 * @param allowEmpty whether the empty token may be included
+	 * @return the resulting {@code IntervalSet}
 	 */
 	private IntervalSet computeSafeLookahead(LL1Analyzer anal,
 											 ATNState target,
@@ -300,7 +341,11 @@ public class AnalysisPipeline {
 		return localAll;
 	}
 
-	/** Return whether lookahead sets are disjoint; no lookahead ⇒ not disjoint */
+	/** Return whether lookahead sets are disjoint; no lookahead ⇒ not disjoint
+	 *
+	 * @param altLook lookahead set of each alternative, with a trailing slot for the exit alternative
+	 * @return whether lookahead sets are disjoint; no lookahead ⇒ not disjoint
+	 */
 	public static boolean disjoint(IntervalSet[] altLook) {
 		boolean collision = false;
 		IntervalSet combined = new IntervalSet();

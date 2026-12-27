@@ -20,22 +20,63 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 public enum UnicodeData {
 	;
 
+	/**
+	 * Magic of this Unicode data.
+	 */
 	static final int MAGIC = UnicodeBinaryReader.MAGIC;
+	/**
+	 * Format version of this Unicode data.
+	 */
 	static final int FORMAT_VERSION = UnicodeBinaryReader.FORMAT_VERSION;
+	/**
+	 * Section properties of this Unicode data.
+	 */
 	static final int SECTION_PROPERTIES = UnicodeBinaryReader.SECTION_PROPERTIES;
+	/**
+	 * Section case fold runs of this Unicode data.
+	 */
 	static final int SECTION_CASE_FOLD_RUNS = UnicodeBinaryReader.SECTION_CASE_FOLD_RUNS;
 	private static final int MAX_LOOKUP_CACHE_SIZE = 2048;
 	private static final int MAX_MISSING_CACHE_SIZE = 1024;
 
+	/**
+	 * In-memory index of one section of {@code unicodedata.bin}.
+	 */
 	static final class BinaryIndex {
+		/**
+		 * Section of this binary index.
+		 */
 		final byte[] section;
+		/**
+		 * Set offsets of this binary index.
+		 */
 		final int[] setOffsets;
+		/**
+		 * Set lengths of this binary index.
+		 */
 		final int[] setLengths;
+		/**
+		 * Key table of this binary index.
+		 */
 		final FrontCodedAsciiTable keyTable;
+		/**
+		 * Cache of this binary index.
+		 */
 		final AtomicReferenceArray<IntervalSet> cache;
+		/**
+		 * Lookup cache of this binary index.
+		 */
 		final ConcurrentHashMap<String, IntervalSet> lookupCache;
+		/**
+		 * Missing cache of this binary index.
+		 */
 		volatile ConcurrentHashMap<String, Boolean> missingCache;
 
+		/**
+		 * Creates a binary index from {@code section}.
+		 *
+		 * @param section the section
+		 */
 		BinaryIndex(byte[] section) {
 			this.section = section;
 			int limit = section.length;
@@ -65,6 +106,11 @@ public enum UnicodeData {
 			this.lookupCache = new ConcurrentHashMap<String, IntervalSet>(64);
 		}
 
+		/**
+		 * Returns the or create missing cache.
+		 *
+		 * @return the or create missing cache
+		 */
 		ConcurrentHashMap<String, Boolean> getOrCreateMissingCache() {
 			ConcurrentHashMap<String, Boolean> m = missingCache;
 			if (m != null) {
@@ -217,6 +263,8 @@ public enum UnicodeData {
 	/**
 	 * Returns all normalized property and alias keys stored in the binary index
 	 * (package-private test accessor).
+	 *
+	 * @return all normalized property and alias keys stored in the binary index (package-private test accessor)
 	 */
 	static List<String> getAllPropertyKeys() {
 		return INDEX.keyTable.keys();

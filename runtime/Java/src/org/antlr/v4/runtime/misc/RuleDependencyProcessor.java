@@ -50,13 +50,33 @@ import java.util.Set;
  */
 @SupportedAnnotationTypes({RuleDependencyProcessor.RuleDependencyClassName, RuleDependencyProcessor.RuleDependenciesClassName, RuleDependencyProcessor.RuleVersionClassName})
 public class RuleDependencyProcessor extends AbstractProcessor {
+	/**
+	 * Canonical name of {@link RuleDependency}.
+	 */
 	public static final String RuleDependencyClassName = "org.antlr.v4.runtime.RuleDependency";
+	/**
+	 * Canonical name of {@link RuleDependencies}.
+	 */
 	public static final String RuleDependenciesClassName = "org.antlr.v4.runtime.RuleDependencies";
+	/**
+	 * Canonical name of {@link RuleVersion}.
+	 */
 	public static final String RuleVersionClassName = "org.antlr.v4.runtime.RuleVersion";
 
+	/**
+	 * Creates a processor for service discovery.
+	 */
 	public RuleDependencyProcessor() {
 	}
 
+	/**
+	 * Returns the newest source version this processor claims to support.
+	 * Versions through {@link SourceVersion#RELEASE_6} report {@code RELEASE_6}.
+	 * Java 7 and 8 report {@link SourceVersion#latestSupported()}.
+	 * Later releases report {@link SourceVersion#RELEASE_8}.
+	 *
+	 * @return that source version
+	 */
 	@Override
 	public SourceVersion getSupportedSourceVersion() {
 		SourceVersion latestSupported = SourceVersion.latestSupported();
@@ -73,6 +93,15 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		}
 	}
 
+	/**
+	 * Validates {@link RuleDependency} annotations found in this round.
+	 * Both the early class-name check and the completed check return {@code true},
+	 * which claims the annotations.
+	 *
+	 * @param annotations annotations requested for this round
+	 * @param roundEnv round that contains the annotated elements
+	 * @return {@code true}
+	 */
 	@Override
 	public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
 		if (!checkClassNameConstants()) {
@@ -430,6 +459,13 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		return result.toArray(new String[0]);
 	}
 
+	/**
+	 * Collects {@link RuleDependency} annotations and the elements of
+	 * {@link RuleDependencies} annotations in {@code roundEnv}.
+	 *
+	 * @param roundEnv round to scan
+	 * @return each dependency paired with the element that declared it
+	 */
 	public static List<Tuple2<RuleDependency, Element>> getDependencies(RoundEnvironment roundEnv) {
 		List<Tuple2<RuleDependency, Element>> result = new ArrayList<>();
 		Set<? extends Element> elements = roundEnv.getElementsAnnotatedWith(RuleDependency.class);
@@ -457,10 +493,25 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		return result;
 	}
 
+	/**
+	 * Element of a {@link RuleDependency} annotation that this processor reads.
+	 */
 	public enum RuleDependencyProperty {
+		/**
+		 * The {@code recognizer} element.
+		 */
 		RECOGNIZER,
+		/**
+		 * The {@code rule} element.
+		 */
 		RULE,
+		/**
+		 * The {@code version} element.
+		 */
 		VERSION,
+		/**
+		 * The {@code dependents} element.
+		 */
 		DEPENDENTS,
 	}
 
@@ -652,6 +703,11 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		private final BitSet[] parents;
 		private final BitSet[] children;
 
+		/**
+		 * Creates empty parent and child sets for {@code ruleCount} rules.
+		 *
+		 * @param ruleCount number of rules in the recognizer
+		 */
 		public RuleRelations(int ruleCount) {
 			parents = new BitSet[ruleCount];
 			for (int i = 0; i < ruleCount; i++) {
@@ -664,6 +720,15 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 			}
 		}
 
+		/**
+		 * Records that rule {@code caller} invokes rule {@code callee}.
+		 * A negative caller is the tokens rule and is ignored.
+		 * A repeated edge is ignored.
+		 *
+		 * @param caller invoking rule index
+		 * @param callee invoked rule index
+		 * @return {@code true} when the edge was newly recorded
+		 */
 		public boolean addRuleInvocation(int caller, int callee) {
 			if (caller < 0) {
 				// tokens rule
@@ -680,6 +745,12 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 			return true;
 		}
 
+		/**
+		 * Returns every rule that can reach {@code rule}, not including {@code rule} itself.
+		 *
+		 * @param rule rule index
+		 * @return those ancestor rule indexes
+		 */
 		public BitSet getAncestors(int rule) {
 			BitSet ancestors = new BitSet();
 			ancestors.or(parents[rule]);
@@ -698,6 +769,12 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 			return ancestors;
 		}
 
+		/**
+		 * Returns every rule reachable from {@code rule}, not including {@code rule} itself.
+		 *
+		 * @param rule rule index
+		 * @return those descendant rule indexes
+		 */
 		public BitSet getDescendants(int rule) {
 			BitSet descendants = new BitSet();
 			descendants.or(children[rule]);

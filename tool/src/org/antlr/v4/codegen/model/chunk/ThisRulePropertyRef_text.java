@@ -10,6 +10,12 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 /** Action chunk referencing the matched {@code text} of the current enclosing rule. */
 public class ThisRulePropertyRef_text extends RulePropertyRef {
+	/**
+	 * Stores the enclosing context and the label supplied for this property.
+	 *
+	 * @param ctx context of the action that contains the reference
+	 * @param label label passed by the action translator for this property
+	 */
 	public ThisRulePropertyRef_text(StructDecl ctx, String label) {
 		super(ctx, label);
 	}

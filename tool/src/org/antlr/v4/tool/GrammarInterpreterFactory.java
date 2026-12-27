@@ -34,6 +34,13 @@ final class GrammarInterpreterFactory {
 		return new ATNDeserializer().deserialize(serializedAtn);
 	}
 
+	/**
+	 * Creates lexer interpreter.
+	 *
+	 * @param g grammar being processed
+	 * @param input character or token stream to parse
+	 * @return the resulting {@code LexerInterpreter}
+	 */
 	static LexerInterpreter createLexerInterpreter(Grammar g, CharStream input) {
 		if (g.isParser()) {
 			throw new IllegalStateException("A lexer interpreter can only be created for a lexer or combined grammar.");
@@ -58,6 +65,13 @@ final class GrammarInterpreterFactory {
 			g.fileName, g.getVocabulary(), Arrays.asList(g.getRuleNames()), allChannels, modeNames, deserialized, input);
 	}
 
+	/**
+	 * Creates grammar parser interpreter.
+	 *
+	 * @param g grammar being processed
+	 * @param tokenStream token stream the grammar was parsed from
+	 * @return the resulting {@code GrammarParserInterpreter}
+	 */
 	static GrammarParserInterpreter createGrammarParserInterpreter(Grammar g, TokenStream tokenStream) {
 		if (g.isLexer()) {
 			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
@@ -66,6 +80,13 @@ final class GrammarInterpreterFactory {
 		return new GrammarParserInterpreter(g, deserialized, tokenStream);
 	}
 
+	/**
+	 * Creates parser interpreter.
+	 *
+	 * @param g grammar being processed
+	 * @param tokenStream token stream the grammar was parsed from
+	 * @return the resulting {@code ParserInterpreter}
+	 */
 	static ParserInterpreter createParserInterpreter(Grammar g, TokenStream tokenStream) {
 		if (g.isLexer()) {
 			throw new IllegalStateException("A parser interpreter can only be created for a parser or combined grammar.");
@@ -74,6 +95,13 @@ final class GrammarInterpreterFactory {
 		return new ParserInterpreter(g.fileName, g.getVocabulary(), Arrays.asList(g.getRuleNames()), deserialized, tokenStream);
 	}
 
+	/**
+	 * Creates msll parser interpreter.
+	 *
+	 * @param g grammar being processed
+	 * @param tokenStream token stream the grammar was parsed from
+	 * @return the resulting {@code MSLLParserInterpreter}
+	 */
 	static MSLLParserInterpreter createMSLLParserInterpreter(Grammar g, TokenStream tokenStream) {
 		if (g.isLexer()) {
 			throw new IllegalStateException("An MSLL parser interpreter can only be created for a parser or combined grammar.");

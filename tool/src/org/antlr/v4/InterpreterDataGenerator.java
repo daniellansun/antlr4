@@ -21,6 +21,12 @@ final class InterpreterDataGenerator {
 	private InterpreterDataGenerator() {
 	}
 
+	/**
+	 * Returns the {@code.interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN.
+	 *
+	 * @param g grammar being processed
+	 * @return the {@code.interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN
+	 */
 	static String generate(Grammar g) {
 		StringBuilder content = new StringBuilder();
 

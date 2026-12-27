@@ -18,12 +18,22 @@ import java.nio.charset.StandardCharsets;
  * Unicode values > U+FFFF.
  */
 public abstract class CodePointCharStream implements UnicodeCharStream, CharStream {
+	/**
+	 * Number of code points in this stream.
+	 */
 	protected final int size;
+
+	/**
+	 * Source name returned by {@link #getSourceName()}, or {@code null} when unknown.
+	 */
 	protected final String name;
 
 	// To avoid lots of virtual method calls, we directly access
 	// the state of the underlying code points in the
 	// CodePointBuffer.
+	/**
+	 * Index of the next code point returned by {@code LA(1)}.
+	 */
 	protected int position;
 
 	// Use the factory method {@link #fromBuffer(CodePointBuffer)} to
@@ -66,7 +76,9 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	 * Returns the UTF-16 encoded text spanning the inclusive code-point range
 	 * {@code [start..stop]}, avoiding an intermediate {@link Interval}
 	 * allocation on hot token and lexer paths.
-	 *
+	 * @param start inclusive start code-point index
+	 * @param stop inclusive stop code-point index
+	 * @return the UTF-16 text
 	 * @since 4.13.2.19
 	 */
 	public abstract String getText(int start, int stop);
@@ -130,6 +142,8 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	/**
 	 * Constructs a {@link CodePointCharStream} which provides access
 	 * to the Unicode code points stored in {@code codePointBuffer}.
+	 * @param codePointBuffer buffer to wrap
+	 * @return a stream named {@link IntStream#UNKNOWN_SOURCE_NAME}
 	 */
 	public static CodePointCharStream fromBuffer(CodePointBuffer codePointBuffer) {
 		return fromBuffer(codePointBuffer, UNKNOWN_SOURCE_NAME);
@@ -138,6 +152,9 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	/**
 	 * Constructs a named {@link CodePointCharStream} which provides access
 	 * to the Unicode code points stored in {@code codePointBuffer}.
+	 * @param codePointBuffer buffer to wrap
+	 * @param name source name stored on the stream
+	 * @return the stream
 	 */
 	public static CodePointCharStream fromBuffer(CodePointBuffer codePointBuffer, String name) {
 		// Java lacks generics on primitive types.
@@ -177,6 +194,10 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	}
 
 	@Override
+	/**
+	 * Advances one code point.
+	 * @throws IllegalStateException when the stream is already at EOF
+	 */
 	public final void consume() {
 		if (size - position == 0) {
 			rejectConsumeEof();
@@ -190,26 +211,46 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	}
 
 	@Override
+	/**
+	 * Returns the index of the next code point.
+	 * @return {@link #position}
+	 */
 	public final int index() {
 		return position;
 	}
 
 	@Override
+	/**
+	 * Returns the number of code points.
+	 * @return {@link #size}
+	 */
 	public final int size() {
 		return size;
 	}
 
-	/** mark/release do nothing; we have entire buffer */
+	/**
+	 * mark/release do nothing; we have entire buffer.
+	 * @return -1
+	 */
 	@Override
 	public final int mark() {
 		return -1;
 	}
 
 	@Override
+	/**
+	 * Does nothing. The whole buffer is already loaded.
+	 * @param marker marker returned by {@link #mark()}
+	 */
 	public final void release(int marker) {
 	}
 
 	@Override
+	/**
+	 * Sets {@link #position} to {@code index}, clamped to {@link #size}.
+	 * @param index code-point index
+	 * @throws IllegalArgumentException when {@code index} is negative
+	 */
 	public final void seek(int index) {
 		// The negative throw lives in another method so this one stays a
 		// leaf. accept() calls seek once per token; an exception edge here
@@ -226,6 +267,10 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	}
 
 	@Override
+	/**
+	 * Returns {@link #name}, or {@link IntStream#UNKNOWN_SOURCE_NAME} when the name is missing.
+	 * @return the source name
+	 */
 	public final String getSourceName() {
 		if (name == null || name.isEmpty()) {
 			return UNKNOWN_SOURCE_NAME;
@@ -235,16 +280,28 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 	}
 
 	@Override
+	/**
+	 * Returns the UTF-16 text of every code point.
+	 * @return the stream text
+	 */
 	public final String toString() {
 		return getText(0, size - 1);
 	}
 
 	@Override
+	/**
+	 * Returns {@code true}. This stream exposes Unicode code points.
+	 * @return {@code true}
+	 */
 	public final boolean supportsUnicodeCodePoints() {
 		return true;
 	}
 
-	/** Return the UTF-16 encoded string for the given interval. */
+	/**
+	 * Return the UTF-16 encoded string for the given interval.
+	 * @param interval inclusive code-point indexes
+	 * @return the text of that interval
+	 */
 	@Override
 	public final String getText(Interval interval) {
 		return getText(interval.a, interval.b);
@@ -374,6 +431,13 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the UTF-16 text of code points {@code start} through {@code stop}.
+		 * @param start inclusive start index
+		 * @param stop inclusive stop index
+		 * @return the text
+		 * @throws StringIndexOutOfBoundsException when the computed slice is outside the string
+		 */
 		public String getText(int start, int stop) {
 			int startIdx = Math.min(start, size);
 			int len = computeTextLength(start, stop, startIdx, size);
@@ -394,6 +458,11 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the code unit at lookahead {@code i}. {@code 1} is the current position.
+		 * @param i lookahead offset
+		 * @return the code unit, or {@link IntStream#EOF}
+		 */
 		public int LA(int i) {
 			if (i == 1) {
 				int p = position;
@@ -522,6 +591,13 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the Latin-1 text of code points {@code start} through {@code stop}.
+		 * @param start inclusive start index
+		 * @param stop inclusive stop index
+		 * @return the text
+		 * @throws StringIndexOutOfBoundsException when the computed slice is outside the array
+		 */
 		public String getText(int start, int stop) {
 			int startIdx = Math.min(start, size);
 			int len = computeTextLength(start, stop, startIdx, size);
@@ -551,6 +627,11 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the code point at lookahead {@code i}, masked to 8 bits for {@code LA(1)}.
+		 * @param i lookahead offset
+		 * @return the code point, or {@link IntStream#EOF}
+		 */
 		public int LA(int i) {
 			// PERF: Keep LA(1) compact for HotSpot inlining; outline non-1 lookahead.
 			if (i == 1) {
@@ -658,6 +739,13 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the UTF-16 text of code points {@code start} through {@code stop}.
+		 * This storage has no surrogate pairs.
+		 * @param start inclusive start index
+		 * @param stop inclusive stop index
+		 * @return the text
+		 */
 		public String getText(int start, int stop) {
 			int startIdx = Math.min(start, size);
 			int len = computeTextLength(start, stop, startIdx, size);
@@ -681,6 +769,11 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the code unit at lookahead {@code i}. {@code 1} is the current position.
+		 * @param i lookahead offset
+		 * @return the code unit, or {@link IntStream#EOF}
+		 */
 		public int LA(int i) {
 			if (i == 1) {
 				int p = position;
@@ -749,6 +842,12 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the UTF-16 text of code points {@code start} through {@code stop}.
+		 * @param start inclusive start index
+		 * @param stop inclusive stop index
+		 * @return the text
+		 */
 		public String getText(int start, int stop) {
 			int startIdx = Math.min(start, size);
 			int len = computeTextLength(start, stop, startIdx, size);
@@ -759,6 +858,11 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 		}
 
 		@Override
+		/**
+		 * Returns the code point at lookahead {@code i}. {@code 1} is the current position.
+		 * @param i lookahead offset
+		 * @return the code point, or {@link IntStream#EOF}
+		 */
 		public int LA(int i) {
 			if (i == 1) {
 				return position < size ? intArray[position] : IntStream.EOF;

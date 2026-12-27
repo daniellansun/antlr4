@@ -7,7 +7,16 @@ package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
 
+/**
+ * Codegen AST node for the visitor dispatch method on a generated context.
+ * The constructor stores {@code factory} on {@link DispatchMethod}.
+ */
 public class VisitorDispatchMethod extends DispatchMethod {
+	/**
+	 * Stores the output-model factory.
+	 *
+	 * @param factory output-model factory building this method
+	 */
 	public VisitorDispatchMethod(OutputModelFactory factory) {
 		super(factory);
 	}

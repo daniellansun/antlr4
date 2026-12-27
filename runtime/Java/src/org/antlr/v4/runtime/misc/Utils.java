@@ -21,17 +21,44 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Static helpers for text, files, and small collections.
+ */
 public class Utils {
 	private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+
+	/**
+	 * Joins {@code iter} with {@code separator} between elements.
+	 *
+	 * @param iter values to join
+	 * @param separator text placed between values
+	 * @return the joined text
+	 */
 	public static String join(Iterable<?> iter, String separator) {
 		return join(iter.iterator(), separator);
 	}
 
+	/**
+	 * Joins {@code array} with {@code separator} between elements.
+	 *
+	 * @param array values to join
+	 * @param separator text placed between values
+	 * @param <T> element type
+	 * @return the joined text
+	 */
 	public static <T> String join(T[] array, String separator) {
 		return join(Arrays.asList(array), separator);
 	}
 
     // Seriously: why isn't this built in to java? ugh!
+    /**
+     * Joins the remaining values of {@code iter} with {@code separator} between them.
+     *
+     * @param iter iterator positioned at the first value to include
+     * @param separator text placed between values
+     * @param <T> element type
+     * @return the joined text, or an empty string when {@code iter} is exhausted
+     */
     public static <T> String join(Iterator<T> iter, String separator) {
         StringBuilder buf = new StringBuilder();
         while ( iter.hasNext() ) {
@@ -43,6 +70,14 @@ public class Utils {
         return buf.toString();
     }
 
+	/**
+	 * Returns {@code true} when {@code x} and {@code y} are the same reference
+	 * or {@code x.equals(y)}. A {@code null} argument equals only another {@code null}.
+	 *
+	 * @param x first object
+	 * @param y second object
+	 * @return {@code true} when the objects are equal
+	 */
 	public static boolean equals(Object x, Object y) {
 		if (x == y) {
 			return true;
@@ -55,6 +90,12 @@ public class Utils {
 		return x.equals(y);
 	}
 
+	/**
+	 * Counts non-null elements of {@code data}.
+	 *
+	 * @param data array to scan, or {@code null}
+	 * @return the number of non-null elements, or {@code 0} when {@code data} is {@code null}
+	 */
 	public static int numNonnull(Object[] data) {
 		int n = 0;
 		if ( data == null ) return n;
@@ -64,11 +105,27 @@ public class Utils {
 		return n;
 	}
 
+	/**
+	 * Removes every occurrence of {@code value} from {@code data}.
+	 * Does nothing when {@code data} is {@code null}.
+	 *
+	 * @param data collection to update
+	 * @param value value to remove
+	 * @param <T> element type
+	 */
 	public  static <T> void removeAllElements(Collection<T> data, T value) {
 		if ( data==null ) return;
 		while ( data.contains(value) ) data.remove(value);
 	}
 
+	/**
+	 * Replaces tab, newline, and carriage return in {@code s}.
+	 * Spaces become U+00B7 when {@code escapeSpaces} is set.
+	 *
+	 * @param s text to escape
+	 * @param escapeSpaces whether to replace spaces
+	 * @return the escaped text
+	 */
 	public static String escapeWhitespace(String s, boolean escapeSpaces) {
 		StringBuilder buf = new StringBuilder();
 		for (char c : s.toCharArray()) {
@@ -81,16 +138,39 @@ public class Utils {
 		return buf.toString();
 	}
 
+	/**
+	 * Writes {@code content} to {@code file}, replacing any existing bytes.
+	 *
+	 * @param file file to write
+	 * @param content bytes to write
+	 * @throws IOException when the file cannot be written
+	 */
 	public static void writeFile(@NotNull File file, @NotNull byte[] content) throws IOException {
 		try (FileOutputStream fos = new FileOutputStream(file)) {
 			fos.write(content);
 		}
 	}
 
+	/**
+	 * Writes {@code content} to {@code fileName} with the platform default charset.
+	 *
+	 * @param fileName path to write
+	 * @param content text to write
+	 * @throws IOException when the file cannot be written
+	 */
 	public static void writeFile(@NotNull String fileName, @NotNull String content) throws IOException {
 		writeFile(fileName, content, null);
 	}
 
+	/**
+	 * Writes {@code content} to {@code fileName}. A {@code null} {@code encoding}
+	 * uses the platform default charset.
+	 *
+	 * @param fileName path to write
+	 * @param content text to write
+	 * @param encoding charset name, or {@code null}
+	 * @throws IOException when the file cannot be written
+	 */
 	public static void writeFile(@NotNull String fileName, @NotNull String content, @Nullable String encoding) throws IOException {
 		File f = new File(fileName);
 		FileOutputStream fos = new FileOutputStream(f);
@@ -110,11 +190,27 @@ public class Utils {
 		}
 	}
 
+	/**
+	 * Reads {@code fileName} with the platform default charset.
+	 *
+	 * @param fileName path to read
+	 * @return the file contents
+	 * @throws IOException when the file cannot be read or is too large
+	 */
 	@NotNull
 	public static char[] readFile(@NotNull String fileName) throws IOException {
 		return readFile(fileName, null);
 	}
 
+	/**
+	 * Reads {@code fileName}. A {@code null} {@code encoding} uses the platform
+	 * default charset.
+	 *
+	 * @param fileName path to read
+	 * @param encoding charset name, or {@code null}
+	 * @return the file contents
+	 * @throws IOException when the file cannot be read or is too large
+	 */
 	@NotNull
 	public static char[] readFile(@NotNull String fileName, @Nullable String encoding) throws IOException {
 		File f = new File(fileName);
@@ -167,6 +263,14 @@ public class Utils {
 		return (int) Math.min(nextLen, (long) MAX_ARRAY_SIZE);
 	}
 
+	/**
+	 * Removes elements of {@code list} for which {@code predicate} returns {@code true},
+	 * keeping the relative order of the rest.
+	 *
+	 * @param list list to update
+	 * @param predicate test that selects elements to remove
+	 * @param <T> element type
+	 */
 	public static <T> void removeAll(@NotNull List<T> list, @NotNull Predicate<? super T> predicate) {
 		int j = 0;
 		for (int i = 0; i < list.size(); i++) {
@@ -185,6 +289,14 @@ public class Utils {
 		}
 	}
 
+	/**
+	 * Removes elements of {@code iterable} for which {@code predicate} returns {@code true}.
+	 * A {@link List} is updated in place; any other iterable is updated through its iterator.
+	 *
+	 * @param iterable collection to update
+	 * @param predicate test that selects elements to remove
+	 * @param <T> element type
+	 */
 	public static <T> void removeAll(@NotNull Iterable<T> iterable, @NotNull Predicate<? super T> predicate) {
 		if (iterable instanceof List<?>) {
 			removeAll((List<T>)iterable, predicate);
@@ -199,8 +311,12 @@ public class Utils {
 		}
 	}
 
-	/** Convert array of strings to string&rarr;index map. Useful for
-	 *  converting rulenames to name&rarr;ruleindex map.
+	/**
+	 * Convert array of strings to string&rarr;index map. Useful for
+	 * converting rulenames to name&rarr;ruleindex map.
+	 *
+	 * @param keys names stored as map keys; the value is the array index
+	 * @return a map from each name to its index
 	 */
 	public static Map<String, Integer> toMap(String[] keys) {
 		Map<String, Integer> m = new HashMap<>();
@@ -210,10 +326,14 @@ public class Utils {
 		return m;
 	}
 
-	/** Convert the list to a UTF-16 encoded char array. If all values are less
-	 *  than the 0xFFFF 16-bit code point limit then this is just a char array
-	 *  of 16-bit char as usual. For values in the supplementary range, encode
-	 *  them as two UTF-16 code units.
+	/**
+	 * Convert the list to a UTF-16 encoded char array. If all values are less
+	 * than the 0xFFFF 16-bit code point limit then this is just a char array
+	 * of 16-bit char as usual. For values in the supplementary range, encode
+	 * them as two UTF-16 code units.
+	 *
+	 * @param data code points to encode
+	 * @return the UTF-16 array, or {@code null} when {@code data} is {@code null}
 	 */
 	public static char[] toCharArray(IntegerList data) {
 		if ( data==null ) return null;
@@ -221,6 +341,10 @@ public class Utils {
 	}
 
 	/**
+	 * Copies each set bit of {@code bits} into an {@link IntervalSet}.
+	 *
+	 * @param bits bits to copy
+	 * @return the set of bit indexes that were set
 	 * @since 4.5
 	 */
 	@NotNull

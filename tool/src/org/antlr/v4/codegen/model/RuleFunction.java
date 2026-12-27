@@ -65,15 +65,45 @@ public class RuleFunction extends OutputModelObject {
 		REF_TYPES = set;
 	}
 
+	/**
+	 * Rule name, including any left-factoring variant marker.
+	 */
 	public String name;
+	/**
+	 * Rule modifiers copied from the grammar, such as {@code public}.
+	 */
 	public List<String> modifiers;
+	/**
+	 * Context type name. Not assigned by this constructor; callers or templates may set it.
+	 */
 	public String ctxType;
+	/**
+	 * Element label names declared on the rule.
+	 */
 	public Collection<String> ruleLabels;
+	/**
+	 * Token references collected from the rule.
+	 */
 	public Collection<String> tokenLabels;
+	/**
+	 * ATN start state of this rule.
+	 */
 	public ATNState startState;
+	/**
+	 * Index of the rule in the grammar.
+	 */
 	public int index;
+	/**
+	 * Grammar rule this function implements.
+	 */
 	public Rule rule;
+	/**
+	 * {@code true} for a {@code +} or {@code *} block, or one compact two-alternative shape. Compact layout may clear it.
+	 */
 	public boolean hasLookaheadBlock;
+	/**
+	 * Base rule name when {@link #name} is a left-factoring variant, otherwise {@code null}.
+	 */
 	public String variantOf;
 
 	/**
@@ -83,11 +113,41 @@ public class RuleFunction extends OutputModelObject {
 	 * @since 4.13.2.25
 	 */
 	public enum EntryKind {
+		/**
+		 * Default rule entry. No compact or deferred context allocation.
+		 *
+		 * @since 4.13.2.25
+		 */
 		STANDARD,
+		/**
+		 * Compact {@code _enter} entry.
+		 *
+		 * @since 4.13.2.25
+		 */
 		COMPACT_RULE_ENTRY,
+		/**
+		 * Entry that merges {@code enterRule} and {@code enterOuterAlt} into {@code _enter1}.
+		 *
+		 * @since 4.13.2.25
+		 */
 		COMPACT_SINGLE_ALT_ENTRY,
+		/**
+		 * Single-alternative labeled rule that builds its alt-label context at entry.
+		 *
+		 * @since 4.13.2.25
+		 */
 		DIRECT_ALT_LABEL,
+		/**
+		 * LL(1) multi-alternative labeled rule that defers context allocation into each arm.
+		 *
+		 * @since 4.13.2.25
+		 */
 		DEFERRED_LL1_BLOCK,
+		/**
+		 * LL(*) alt-block rule that defers context allocation.
+		 *
+		 * @since 4.13.2.25
+		 */
 		DEFERRED_ALT_BLOCK;
 
 		/**
@@ -152,14 +212,41 @@ public class RuleFunction extends OutputModelObject {
 	 */
 	public boolean compactSingleAltEntry;
 
+	/**
+	 * Operations that make up the rule body.
+	 */
 	@ModelElement public List<SrcOp> code;
+	/**
+	 * Local declarations of the rule method.
+	 */
 	@ModelElement public OrderedHashSet<Decl> locals; // TODO: move into ctx?
+	/**
+	 * Rule arguments, also stored as context constructor attributes.
+	 */
 	@ModelElement public Collection<AttributeDecl> args = null;
+	/**
+	 * Context structure for this rule, or {@code null} for a variant that reuses the base context.
+	 */
 	@ModelElement public StructDecl ruleCtx;
+	/**
+	 * Alternative-label context structures, keyed by label.
+	 */
 	@ModelElement public Map<String,AltLabelStructDecl> altLabelCtxs;
+	/**
+	 * Named actions declared on the rule.
+	 */
 	@ModelElement public Map<String,Action> namedActions;
+	/**
+	 * Rule {@code finally} action, or {@code null}.
+	 */
 	@ModelElement public Action finallyAction;
+	/**
+	 * Rule {@code catch} clauses, or {@code null} when the rule declares none.
+	 */
 	@ModelElement public List<ExceptionClause> exceptions;
+	/**
+	 * Operations emitted after the rule body.
+	 */
 	@ModelElement public List<SrcOp> postamble;
 	/**
 	 * Deduplicated {@code private static boolean _inSet_*(int _la)} helpers
@@ -183,6 +270,15 @@ public class RuleFunction extends OutputModelObject {
 	 */
 	@ModelElement public List<DirectLL2Switch> directLl2Switches;
 
+	/**
+	 * Stores the rule name, index, modifiers, labels, and start state, and
+	 * builds the context structure unless this rule is a context variant.
+	 *
+	 * @param factory output-model factory building this function
+	 * @param r grammar rule
+	 * @throws UnsupportedOperationException when a context variant declares
+	 * arguments, return values, or locals
+	 */
 	public RuleFunction(OutputModelFactory factory, Rule r) {
 		super(factory);
 		this.name = r.name;
@@ -260,6 +356,14 @@ public class RuleFunction extends OutputModelObject {
 		return EntryKind.STANDARD;
 	}
 
+	/**
+	 * Returns {@link #ruleCtx}, or the context of {@code rule.getBaseContext()}
+	 * when {@link #ruleCtx} is null.
+	 *
+	 * @param controller controller used to resolve the base rule function
+	 * @return context structure that should receive declarations
+	 * @throws IllegalStateException when this function is its own base and has no context
+	 */
 	public StructDecl getEffectiveRuleContext(OutputModelController controller) {
 		if (ruleCtx != null) {
 			return ruleCtx;
@@ -274,6 +378,14 @@ public class RuleFunction extends OutputModelObject {
 		return effectiveRuleFunction.ruleCtx;
 	}
 
+	/**
+	 * Returns {@link #altLabelCtxs}, or the base rule's map when this
+	 * function's map is null.
+	 *
+	 * @param controller controller used to resolve the base rule function
+	 * @return alt-label context map
+	 * @throws IllegalStateException when this function is its own base and has no map
+	 */
 	public Map<String, AltLabelStructDecl> getEffectiveAltLabelContexts(OutputModelController controller) {
 		if (altLabelCtxs != null) {
 			return altLabelCtxs;
@@ -288,6 +400,13 @@ public class RuleFunction extends OutputModelObject {
 		return effectiveRuleFunction.altLabelCtxs;
 	}
 
+	/**
+	 * Adds context getters for unlabeled alternatives and builds an
+	 * alt-label structure for each labeled alternative.
+	 *
+	 * @param factory output-model factory
+	 * @param contextASTs rule ASTs that contribute contexts for this rule name
+	 */
 	public void addContextGetters(OutputModelFactory factory, Collection<RuleAST> contextASTs) {
 		List<AltAST> unlabeledAlternatives = new ArrayList<AltAST>();
 		Map<String, List<AltAST>> labeledAlternatives = new LinkedHashMap<String, List<AltAST>>();
@@ -330,6 +449,12 @@ public class RuleFunction extends OutputModelObject {
 		}
 	}
 
+	/**
+	 * Stores catch clauses, the finally action, and named actions from {@code r}.
+	 *
+	 * @param factory output-model factory
+	 * @param r rule whose actions are copied
+	 */
 	public void fillNamedActions(OutputModelFactory factory, Rule r) {
 		if ( r.exceptions!=null ) {
 			exceptions = new ArrayList<ExceptionClause>();
@@ -351,9 +476,12 @@ public class RuleFunction extends OutputModelObject {
 		}
 	}
 
-	/** for all alts, find which ref X or r needs List
-	   Must see across alts. If any alt needs X or r as list, then
-	   define as list.
+	/**
+	 * For all alts, find which ref X or r needs List.
+	 * Must see across alts. If any alt needs X or r as list, then define as list.
+	 *
+	 * @param altASTs alternatives to scan
+	 * @return context getter declarations required by those alternatives
 	 */
 	public Set<Decl> getDeclsForAllElements(List<AltAST> altASTs) {
 		Set<String> needsList = new HashSet<String>();
@@ -431,6 +559,14 @@ public class RuleFunction extends OutputModelObject {
 		return result;
 	}
 
+	/**
+	 * Returns the context label name for a token, rule, or string reference.
+	 * Auto-generated token names are ignored.
+	 *
+	 * @param g grammar that owns {@code t}
+	 * @param t token, rule, or string reference
+	 * @return label name, or {@code null} for an auto-generated token
+	 */
 	public static String getLabelName(Grammar g, GrammarAST t) {
 		String tokenText = t.getText();
 		String tokenName = t.getType() != STRING_LITERAL ? tokenText : g.getTokenName(tokenText);
@@ -448,7 +584,12 @@ public class RuleFunction extends OutputModelObject {
 		return labelName;
 	}
 
-	/** Given list of X and r refs in alt, compute how many of each there are */
+	/**
+	 * Given list of X and r refs in alt, compute how many of each there are.
+	 *
+	 * @param ast alternative to measure
+	 * @return minimum and alternative frequency sets
+	 */
 	protected Tuple2<FrequencySet<String>, FrequencySet<String>> getElementFrequenciesForAlt(AltAST ast) {
 		try {
 			Tuple2<FrequencySet<String>, FrequencySet<String>> direct =
@@ -465,6 +606,15 @@ public class RuleFunction extends OutputModelObject {
 	}
 
 	private static final class LegacyElementFrequenciesFallback {
+		/**
+		 * Runs the legacy tree visitor when the direct frequency walk cannot
+		 * handle {@code ast}.
+		 *
+		 * @param factory output-model factory used to report internal errors
+		 * @param g grammar that owns {@code ast}
+		 * @param ast alternative to measure
+		 * @return minimum and alternative frequency sets
+		 */
 		static Tuple2<FrequencySet<String>, FrequencySet<String>> compute(
 				OutputModelFactory factory, Grammar g, AltAST ast)
 		{
@@ -485,6 +635,15 @@ public class RuleFunction extends OutputModelObject {
 		}
 	}
 
+	/**
+	 * Builds the context getter or list getter for one referenced element.
+	 *
+	 * @param t token or rule reference
+	 * @param refLabelName label name, without a left-factoring variant suffix
+	 * @param needList {@code true} when any alternative references the element more than once
+	 * @param optional {@code true} when some alternative can skip the element
+	 * @return getter declarations for the element
+	 */
 	public List<Decl> getDeclForAltElement(GrammarAST t, String refLabelName, boolean needList, boolean optional) {
 		int lfIndex = refLabelName.indexOf(ATNSimulator.RULE_VARIANT_DELIMITER);
 		if (lfIndex >= 0) {
@@ -518,14 +677,23 @@ public class RuleFunction extends OutputModelObject {
 		return decls;
 	}
 
-	/** Add local var decl */
+	/**
+	 * Add local var decl.
+	 *
+	 * @param d declaration to add to {@link #locals}
+	 */
 	public void addLocalDecl(Decl d) {
 		if ( locals ==null ) locals = new OrderedHashSet<Decl>();
 		locals.add(d);
 		d.isLocal = true;
 	}
 
-	/** Add decl to struct ctx for rule or alt if labeled */
+	/**
+	 * Add decl to struct ctx for rule or alt if labeled.
+	 *
+	 * @param altLabel alternative label that should own {@code d}, or {@code null}
+	 * @param d declaration to add
+	 */
 	public void addContextDecl(String altLabel, Decl d) {
 		CodeBlockForOuterMostAlt alt = d.getOuterMostAltCodeBlock();
 		// if we found code blk and might be alt label, try to add to that label ctx

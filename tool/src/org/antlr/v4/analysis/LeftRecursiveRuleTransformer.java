@@ -50,14 +50,39 @@ import java.util.Set;
  *  MODIFIES grammar AST in place.
  */
 public class LeftRecursiveRuleTransformer {
+	/**
+	 * Precedence option name of this left-recursive rule transformer.
+	 */
 	public static final String PRECEDENCE_OPTION_NAME = "p";
+	/**
+	 * Tokenindex option name of this left-recursive rule transformer.
+	 */
 	public static final String TOKENINDEX_OPTION_NAME = "tokenIndex";
 
+	/**
+	 * AST of this left-recursive rule transformer.
+	 */
 	public GrammarRootAST ast;
+	/**
+	 * Rules of this left-recursive rule transformer.
+	 */
 	public Collection<Rule> rules;
+	/**
+	 * G of this left-recursive rule transformer.
+	 */
 	public Grammar g;
+	/**
+	 * Tool of this left-recursive rule transformer.
+	 */
 	public Tool tool;
 
+	/**
+	 * Creates a left-recursive rule transformer from {@code ast}, {@code rules}, {@code g}.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @param rules the rules
+	 * @param g grammar being processed
+	 */
 	public LeftRecursiveRuleTransformer(GrammarRootAST ast, Collection<Rule> rules, Grammar g) {
 		this.ast = ast;
 		this.rules = rules;
@@ -65,6 +90,9 @@ public class LeftRecursiveRuleTransformer {
 		this.tool = g.tool;
 	}
 
+	/**
+	 * Rewrites left-recursive rules.
+	 */
 	public void translateLeftRecursiveRules() {
 		String language = g.getOptionString("language");
 		// translate all recursive rules
@@ -113,7 +141,13 @@ public class LeftRecursiveRuleTransformer {
 		return target != null && target.getClass() == JavaTarget.class;
 	}
 
-	/** Return true if successful */
+	/** Return true if successful
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @param r the {@code LeftRecursiveRule} value
+	 * @param language target language name used to load templates
+	 * @return true if successful
+	 */
 	public boolean translateLeftRecursiveRule(GrammarRootAST ast,
 											  LeftRecursiveRule r,
 											  String language)
@@ -223,6 +257,13 @@ public class LeftRecursiveRuleTransformer {
 		}
 	}
 
+	/**
+	 * Parses artificial rule.
+	 *
+	 * @param g grammar being processed
+	 * @param ruleText the rule text
+	 * @return the resulting {@code RuleAST}
+	 */
 	public RuleAST parseArtificialRule(final Grammar g, String ruleText) {
 		ANTLRLexer lexer = new ANTLRLexer(new ANTLRStringStream(ruleText));
 		GrammarASTAdaptor adaptor = new GrammarASTAdaptor(lexer.getCharStream());
@@ -263,6 +304,9 @@ public class LeftRecursiveRuleTransformer {
 	 * 			(ALT {6 &gt;= $_p}? '+' (= b e) {$v = $a.v + $b.v;})
 	 * 			(ALT {3 &gt;= $_p}? '++') (ALT {2 &gt;= $_p}? '--'))))))
 	 * </pre>
+	 *
+	 * @param r the {@code LeftRecursiveRule} value
+	 * @param t the {@code RuleAST} value
 	 */
 	public void setAltASTPointers(LeftRecursiveRule r, RuleAST t) {
 //		System.out.println("RULE: "+t.toStringTree());

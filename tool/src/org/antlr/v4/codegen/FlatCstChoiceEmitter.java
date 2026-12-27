@@ -37,6 +37,15 @@ final class FlatCstChoiceEmitter {
 	private FlatCstChoiceEmitter() {
 	}
 
+	/**
+	 * Writes a flat-CST LL(1) alternative block.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c choice to write
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1AltBlock(DirectJavaWriter w, EmitContext ctx, LL1AltBlock c) throws IOException {
 		boolean deferred = c.deferredSync;
 		String fetchCall = deferred ? ("_fc.laAt(" + c.stateNumber + ")") : ("_fc.syncLa(" + c.stateNumber + ")");
@@ -78,6 +87,15 @@ final class FlatCstChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a flat-CST LL(1) optional block.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c optional block
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1OptionalBlock(DirectJavaWriter w, EmitContext ctx, LL1OptionalBlock c) throws IOException {
 		IntervalSet[] altLookSets = getFlatVerifiedLookSets(ctx, c, false);
 		if (c.altTests != null && !c.altTests.isEmpty()) {
@@ -91,6 +109,15 @@ final class FlatCstChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a flat-CST single-alternative LL(1) optional.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c optional block
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1OptionalBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
 											  LL1OptionalBlockSingleAlt c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
@@ -108,6 +135,15 @@ final class FlatCstChoiceEmitter {
 		w.pop().c('}');
 	}
 
+	/**
+	 * Writes a flat-CST single-alternative LL(1) star loop.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c star loop
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1StarBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
 										  LL1StarBlockSingleAlt c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
@@ -125,6 +161,15 @@ final class FlatCstChoiceEmitter {
 		w.pop().c('}');
 	}
 
+	/**
+	 * Writes a flat-CST single-alternative LL(1) plus loop.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c plus loop
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLL1PlusBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
 										  LL1PlusBlockSingleAlt c) throws IOException {
 		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");").ln("do {").push("\t");
@@ -136,6 +181,15 @@ final class FlatCstChoiceEmitter {
 		w.s(");");
 	}
 
+	/**
+	 * Writes a flat-CST full-ATN alternative block.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c alternative block
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitAltBlock(DirectJavaWriter w, EmitContext ctx, AltBlock c) throws IOException {
 		if (c.compactTwoAlt) {
 			w.s("if ((_alt = ");
@@ -159,6 +213,15 @@ final class FlatCstChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a flat-CST optional.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c optional block
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitOptionalBlock(DirectJavaWriter w, EmitContext ctx, OptionalBlock c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		boolean greedy = DirectJavaChoiceEmitter.isGreedy(c.ast);
@@ -184,6 +247,15 @@ final class FlatCstChoiceEmitter {
 		}
 	}
 
+	/**
+	 * Writes a flat-CST star loop.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c star loop
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitStarBlock(DirectJavaWriter w, EmitContext ctx, StarBlock c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
@@ -210,6 +282,15 @@ final class FlatCstChoiceEmitter {
 			.pop().c('}');
 	}
 
+	/**
+	 * Writes a flat-CST plus loop.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param c plus loop
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitPlusBlock(DirectJavaWriter w, EmitContext ctx, PlusBlock c) throws IOException {
 		boolean greedy = DirectJavaChoiceEmitter.isGreedy(c.ast);
 		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");");

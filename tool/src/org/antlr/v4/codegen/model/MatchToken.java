@@ -18,8 +18,18 @@ import java.util.List;
 
 /** Output model operation matching a single terminal token. */
 public class MatchToken extends RuleElement implements LabeledOp {
+	/**
+	 * Target label for {@link #ttype}, set from the terminal text.
+	 */
 	public String name;
+	/**
+	 * Token type of the matched terminal, or {@code 0} when this object
+	 * was built from a non-terminal AST.
+	 */
 	public int ttype;
+	/**
+	 * {@code true} when {@link #ttype} is {@link org.antlr.v4.runtime.Token#EOF}.
+	 */
 	public boolean isEOF;
 	/**
 	 * {@code true} when an immediately enclosing LL(1) choice or loop already
@@ -29,8 +39,17 @@ public class MatchToken extends RuleElement implements LabeledOp {
 	 * sites where no {@code enterOuterAlt} call intervenes.
 	 */
 	public boolean verifiedLL1;
+	/**
+	 * Labels attached to this token match.
+	 */
 	public List<Decl> labels = new ArrayList<Decl>();
 
+	/**
+	 * Stores the token type, EOF flag, and target token-type label for {@code ast}.
+	 *
+	 * @param factory output-model factory building this match
+	 * @param ast terminal being matched
+	 */
 	public MatchToken(OutputModelFactory factory, TerminalAST ast) {
 		super(factory, ast);
 		Grammar g = factory.getGrammar();
@@ -39,10 +58,22 @@ public class MatchToken extends RuleElement implements LabeledOp {
 		name = factory.getTarget().getTokenTypeAsTargetLabel(g, ttype);
 	}
 
+	/**
+	 * Stores {@code ast} without resolving a token type. Subclasses fill in
+	 * the match details.
+	 *
+	 * @param factory output-model factory building this match
+	 * @param ast grammar node for this match
+	 */
 	public MatchToken(OutputModelFactory factory, GrammarAST ast) {
 		super(factory, ast);
 	}
 
+	/**
+	 * Returns the labels attached to this token match.
+	 *
+	 * @return {@link #labels}
+	 */
 	@Override
 	public List<Decl> getLabels() { return labels; }
 }

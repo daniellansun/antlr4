@@ -36,6 +36,24 @@ final class DfaStatsCollector {
 	private DfaStatsCollector() {
 	}
 
+	/**
+	 * Collects one {@link DfaStats} snapshot.
+	 *
+	 * <p>A null {@code dfas} is an empty snapshot. Negative
+	 * {@code contextCacheSize}, {@code ll1TableBytes}, and
+	 * {@code precedenceTableBytes} are treated as zero. Each slot is
+	 * counted even when its DFA is null.</p>
+	 *
+	 * @param dfas decision or mode DFAs, or {@code null}
+	 * @param lexer {@code true} when {@code names} are lexer mode names
+	 * @param names rule or mode names aligned with {@code dfas}, or
+	 * {@code null}
+	 * @param contextCacheSize ATN context-cache entry count
+	 * @param ll1TableBytes estimated retained bytes of the dense LL(1) table
+	 * @param precedenceTableBytes estimated retained bytes of the precedence
+	 * tables
+	 * @return the immutable snapshot
+	 */
 	@NotNull
 	static DfaStats collect(@Nullable DFA[] dfas,
 							boolean lexer,

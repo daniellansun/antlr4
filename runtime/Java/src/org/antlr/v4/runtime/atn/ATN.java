@@ -521,6 +521,8 @@ public class ATN {
 	 * {@code DefaultErrorStrategy.syncCore} inlines it unconditionally on
 	 * OpenJDK 8 C2; {@code staticSummary} is always {@code null} on non-parser
 	 * ATNs.</p>
+	 * @return the cached or newly computed summary, or {@code null} for a lexer
+	 * or empty ATN
 	 */
 	@Nullable
 	public final ATNStaticSummary getStaticSummary() {
@@ -572,7 +574,12 @@ public class ATN {
 		}
 	}
 
-	/** Used for runtime deserialization of ATNs from strings */
+	/**
+	 * Used for runtime deserialization of ATNs from strings.
+	 *
+	 * @param grammarType lexer or parser ATN
+	 * @param maxTokenType largest symbol recognized by a transition in this ATN
+	 */
 	public ATN(@NotNull ATNType grammarType, int maxTokenType) {
 		this.grammarType = grammarType;
 		this.maxTokenType = maxTokenType;
@@ -812,6 +819,11 @@ public class ATN {
 	 *  If {@code ctx} is {@link PredictionContext#EMPTY_LOCAL}, the set of tokens will not include what can follow
 	 *  the rule surrounding {@code s}. In other words, the set will be
 	 *  restricted to tokens reachable staying within {@code s}'s rule.
+	 *
+	 * @param s state at which the look begins
+	 * @param ctx context that supplies rule-follow symbols;
+	 * {@link PredictionContext#EMPTY_LOCAL} does not leave the rule of {@code s}
+	 * @return the token set from {@link LL1Analyzer#LOOK(ATNState, PredictionContext)}
 	 */
 	@NotNull
 	public IntervalSet nextTokens(ATNState s, @NotNull PredictionContext ctx) {
@@ -825,6 +837,9 @@ public class ATN {
 	 * Compute the set of valid tokens that can occur starting in {@code s} and
 	 * staying in same rule. {@link Token#EPSILON} is in set if we reach end of
 	 * rule.
+	 *
+	 * @param s state at which the look begins
+	 * @return the in-rule token set, cached on {@code s} after the first call
      */
 	@NotNull
     public IntervalSet nextTokens(@NotNull ATNState s) {

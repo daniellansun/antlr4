@@ -6,11 +6,20 @@
 package org.antlr.v4.runtime.misc;
 
 /**
+ * A function of one argument.
  *
  * @author Sam Harwell
+ * @param <T1> the argument type
+ * @param <Result> the type returned by {@link #eval(Object)}
  */
 public interface Func1<T1, Result> {
 
+	/**
+	 * Evaluates this function on {@code arg1}.
+	 *
+	 * @param arg1 the argument
+	 * @return the function result
+	 */
 	Result eval(T1 arg1);
 
 }

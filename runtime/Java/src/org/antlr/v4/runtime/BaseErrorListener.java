@@ -21,6 +21,18 @@ import java.util.BitSet;
  * @author Sam Harwell
  */
 public class BaseErrorListener implements ParserErrorListener {
+	/**
+	 * Does nothing.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer recognizer that reported the error
+	 * @param offendingSymbol offending symbol supplied by the recognizer
+	 * @param line line number supplied by the recognizer
+	 * @param charPositionInLine character position in {@code line}
+	 * @param msg error message
+	 * @param e recognition exception supplied by the recognizer
+	 */
 	@Override
 	public <T extends Token> void syntaxError(@NotNull Recognizer<T, ?> recognizer,
 											  @Nullable T offendingSymbol,
@@ -31,6 +43,19 @@ public class BaseErrorListener implements ParserErrorListener {
 	{
 	}
 
+	/**
+	 * Does nothing.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer parser that found the ambiguity
+	 * @param dfa decision DFA
+	 * @param startIndex index of the first input token in the decision
+	 * @param stopIndex index of the last input token in the decision
+	 * @param exact whether {@code ambigAlts} is the exact ambiguous set
+	 * @param ambigAlts ambiguous alternatives reported by the parser
+	 * @param configs configuration set at the ambiguity
+	 */
 	@Override
 	public void reportAmbiguity(@NotNull Parser recognizer,
 								@NotNull DFA dfa,
@@ -42,6 +67,18 @@ public class BaseErrorListener implements ParserErrorListener {
 	{
 	}
 
+	/**
+	 * Does nothing.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer parser that is falling back to full context
+	 * @param dfa decision DFA
+	 * @param startIndex index of the first input token in the decision
+	 * @param stopIndex index of the last input token in the decision
+	 * @param conflictingAlts alternatives that conflicted in SLL
+	 * @param conflictState simulator state at the conflict
+	 */
 	@Override
 	public void reportAttemptingFullContext(@NotNull Parser recognizer,
 											@NotNull DFA dfa,
@@ -52,6 +89,18 @@ public class BaseErrorListener implements ParserErrorListener {
 	{
 	}
 
+	/**
+	 * Does nothing.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param recognizer parser that resolved a context-sensitive decision
+	 * @param dfa decision DFA
+	 * @param startIndex index of the first input token in the decision
+	 * @param stopIndex index of the last input token in the decision
+	 * @param prediction alternative chosen by full-context prediction
+	 * @param acceptState simulator state that accepted {@code prediction}
+	 */
 	@Override
 	public void reportContextSensitivity(@NotNull Parser recognizer,
 										 @NotNull DFA dfa,

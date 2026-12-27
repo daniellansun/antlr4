@@ -22,6 +22,20 @@ final class FlatLexerTableSupport {
 	private FlatLexerTableSupport() {
 	}
 
+	/**
+	 * Returns whether {@code ch} ends a line by itself.
+	 *
+	 * <p>{@code '\n'} is always a break. {@code '\r'} is a break only when
+	 * {@code nextIdx} is at or past {@code limit}, or the character at
+	 * {@code nextIdx} is not {@code '\n'}.</p>
+	 *
+	 * @param data input that holds the character after {@code ch}; not
+	 * {@code null}
+	 * @param limit exclusive end index
+	 * @param nextIdx index immediately after {@code ch}
+	 * @param ch character just read
+	 * @return {@code true} when {@code ch} is a line break on its own
+	 */
 	static boolean isLineBreak(@NotNull String data, int limit, int nextIdx, int ch) {
 		return ch == '\n' || (ch == '\r' && (nextIdx >= limit || data.charAt(nextIdx) != '\n'));
 	}
@@ -208,6 +222,17 @@ final class FlatLexerTableSupport {
 	 * Unified 6-GPR zero-allocation multi-line LF/CR/CRLF self-loop continuation.
 	 * Returns packed {@code (lineDelta << 40) | (lineStartPos << 20) | pos},
 	 * {@code -2L} if no line break could be consumed, or {@code -1L} on overflow.
+	 *
+	 * @param data input positioned at the first line-break character; not
+	 * {@code null}
+	 * @param limit exclusive end index
+	 * @param pos index of that character
+	 * @param lo low ASCII self-loop mask resumed after each break
+	 * @param hi high ASCII self-loop mask resumed after each break
+	 * @param meta state flags selecting LF and CR self-loops
+	 * @return the packed cursor, {@code -2} when no break is consumed, or
+	 * {@code -1} on coordinate overflow
+	 * @since 4.13.2.25
 	 */
 	private static long advanceLineSelfLoop(@NotNull String data, int limit, int pos, long lo, long hi, int meta) {
 		final boolean lfLoop = (meta & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0;
@@ -292,6 +317,22 @@ final class FlatLexerTableSupport {
 		return FlatLexerTable.packCompactRecord(tokenStart, len, ((type + 1) << 2) | ch, tokenLine, col);
 	}
 
+	/**
+	 * Encodes a complex start-edge result for the flat lexer.
+	 *
+	 * <p>A positive {@code edge} returns {@code walked} unchanged, unless
+	 * {@code walked} is {@link FlatLexerTable#WALK_LINE_BREAK}, in which
+	 * case the edge is returned as a negative line-break code. An
+	 * {@code edge} below {@link FlatLexerTable#START_PLAIN_MIN} is rebased
+	 * as a non-plain terminal. Any other edge returns
+	 * {@link FlatLexerTable#WALK_MISS} for
+	 * {@link FlatLexerTable#EDGE_MISS} and
+	 * {@link FlatLexerTable#WALK_SLOW} otherwise.</p>
+	 *
+	 * @param edge encoded start transition
+	 * @param walked result of walking that edge
+	 * @return the value the chunk scanner should continue with
+	 */
 	static long encodeComplexInput(int edge, long walked) {
 		if (edge > 0) {
 			return walked == FlatLexerTable.WALK_LINE_BREAK
@@ -822,6 +863,14 @@ final class FlatLexerTableSupport {
 	 * packed {@code (nextChar << 54) | (lineDelta << 40) | (lineStartPos << 20) | pos}
 	 * ({@code >= 0L}), or {@code -1L} when hitting EOF, non-ASCII, non-CR-free
 	 * {@code '\r'}, or coordinate overflow.
+	 *
+	 * @param data input to scan; not {@code null}
+	 * @param limit exclusive end index
+	 * @param pos index of the first character of the run
+	 * @param maskLo bits of characters below 64 that continue the run
+	 * @param crFree {@code true} when a stopping {@code '\r'} may be
+	 * returned instead of {@code -1}
+	 * @return the packed run, or {@code -1} as described above
 	 */
 	static long scanLeadingRun(@NotNull String data, int limit, int pos, long maskLo, boolean crFree) {
 		int t = data.charAt(pos);
@@ -878,6 +927,14 @@ final class FlatLexerTableSupport {
 	 * {@code '\n'} (CRLF, consume {@code '\n'} too), {@code 0} for standalone
 	 * {@code '\r'}, or {@code -1} when followed by an out-of-mask {@code '\n'}
 	 * (defer line increment to the {@code '\n'} token).
+	 *
+	 * @param data input containing the character after the carriage return;
+	 * not {@code null}
+	 * @param limit exclusive end index
+	 * @param nextPos index of the character after {@code '\r'}
+	 * @param maskLo leading-run mask tested for {@code '\n'}
+	 * @return {@code 1}, {@code 0}, or {@code -1} as described above
+	 * @since 4.13.2.25
 	 */
 	private static int crLineBreakStep(@NotNull String data, int limit, int nextPos, long maskLo) {
 		if (nextPos < limit && data.charAt(nextPos) == '\n') {

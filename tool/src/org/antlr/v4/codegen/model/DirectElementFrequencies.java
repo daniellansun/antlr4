@@ -38,6 +38,11 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 	private StringIntCounterMap[] freePool;
 	private int freeSize;
 
+	/**
+	 * Creates empty maximum and minimum frequency stacks for {@code grammar}.
+	 *
+	 * @param grammar grammar whose token names label string literals
+	 */
 	DirectElementFrequencies(Grammar grammar) {
 		this.grammar = grammar;
 		this.freqStack = new StringIntCounterMap[16];
@@ -49,14 +54,29 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		this.freeSize = 0;
 	}
 
+	/**
+	 * Returns the number of frames on the frequency stack.
+	 *
+	 * @return {@code top + 1}
+	 */
 	int getFrequencyStackSize() {
 		return top + 1;
 	}
 
+	/**
+	 * Returns the maximum frequencies of the current frame.
+	 *
+	 * @return a copy of the current maximum-frequency set
+	 */
 	FrequencySet<String> peekFrequencies() {
 		return freqStack[top].toFrequencySet();
 	}
 
+	/**
+	 * Returns the minimum frequencies of the outermost frame.
+	 *
+	 * @return a copy of the outermost minimum-frequency set
+	 */
 	FrequencySet<String> getMinFrequencies() {
 		assert top == 0;
 		assert minStack[0] != MIN_SENTINEL;
@@ -65,6 +85,13 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		return minStack[0].toFrequencySet();
 	}
 
+	/**
+	 * Walks {@code ast} and returns its minimum and maximum element frequencies.
+	 *
+	 * @param grammar grammar that owns {@code ast}
+	 * @param ast alternative to measure
+	 * @return minimum and maximum sets, or {@code null} when the walk does not finish on one frame
+	 */
 	static Tuple2<FrequencySet<String>, FrequencySet<String>> computeForAlt(Grammar grammar, AltAST ast) {
 		DirectElementFrequencies visitor = new DirectElementFrequencies(grammar);
 		DirectGrammarAstWalker.visitOuterAlternative(ast, visitor);
@@ -151,11 +178,26 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Counts one occurrence of the token reference.
+	 *
+	 * @param ref token reference being visited
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void tokenRef(TerminalAST ref) {
 		addCount(ref.getText());
 	}
 
+	/**
+	 * Counts one rule reference unless its {@code suppressAccessor} option is set.
+	 *
+	 * @param ref rule reference being visited
+	 * @param arg argument action; not used by the count
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void ruleRef(GrammarAST ref, ActionAST arg) {
 		if (ref instanceof GrammarASTWithOptions) {
@@ -167,6 +209,13 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		addCount(RuleFunction.getLabelName(grammar, ref));
 	}
 
+	/**
+	 * Counts a string literal that has a user-declared token name.
+	 *
+	 * @param ref string literal being visited
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void stringRef(TerminalAST ref) {
 		String tokenName = ref.g.getTokenName(ref.getText());
@@ -175,31 +224,73 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Pushes a frequency frame for a parser alternative.
+	 *
+	 * @param tree alternative being entered
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterAlternative(AltAST tree) {
 		pushPair();
 	}
 
+	/**
+	 * Pops the alternative frame and merges it with max and min into the parent.
+	 *
+	 * @param tree alternative being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitAlternative(AltAST tree) {
 		popMergeMaxAndMin();
 	}
 
+	/**
+	 * Pushes a frequency frame for a grammar element.
+	 *
+	 * @param tree element being entered
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterElement(GrammarAST tree) {
 		pushPair();
 	}
 
+	/**
+	 * Pops the element frame and adds its counts into the parent, clipped at 2.
+	 *
+	 * @param tree element being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitElement(GrammarAST tree) {
 		popAddAndClipPair();
 	}
 
+	/**
+	 * Pushes a frequency frame for a block set.
+	 *
+	 * @param tree block set being entered
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterBlockSet(GrammarAST tree) {
 		pushPair();
 	}
 
+	/**
+	 * Collapses the block-set frame to a single optional element and merges it.
+	 *
+	 * @param tree block set being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitBlockSet(GrammarAST tree) {
 		freqStack[top].setAllTo(1);
@@ -209,6 +300,14 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		popAddAndClipPair();
 	}
 
+	/**
+	 * Marks closure and positive-closure counts as repeated, and clears
+	 * minimum counts for closure and optional subrules.
+	 *
+	 * @param tree subrule being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitSubrule(GrammarAST tree) {
 		int type = tree.getType();
@@ -220,26 +319,62 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Pushes a frequency frame for a lexer alternative.
+	 *
+	 * @param tree lexer alternative being entered
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterLexerAlternative(GrammarAST tree) {
 		pushPair();
 	}
 
+	/**
+	 * Pops the lexer alternative frame and merges it with max and min.
+	 *
+	 * @param tree lexer alternative being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitLexerAlternative(GrammarAST tree) {
 		popMergeMaxAndMin();
 	}
 
+	/**
+	 * Pushes a frequency frame for a lexer element.
+	 *
+	 * @param tree lexer element being entered
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void enterLexerElement(GrammarAST tree) {
 		pushPair();
 	}
 
+	/**
+	 * Pops the lexer element frame and adds its counts into the parent, clipped at 2.
+	 *
+	 * @param tree lexer element being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitLexerElement(GrammarAST tree) {
 		popAddAndClipPair();
 	}
 
+	/**
+	 * Marks lexer closure and positive closure as repeated, and clears
+	 * minimum counts for a lexer closure.
+	 *
+	 * @param tree lexer subrule being left
+	 *
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void exitLexerSubrule(GrammarAST tree) {
 		int type = tree.getType();

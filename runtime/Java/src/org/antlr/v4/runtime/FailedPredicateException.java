@@ -25,14 +25,36 @@ public class FailedPredicateException extends RecognitionException {
 	private final int predicateIndex;
 	private final String predicate;
 
+	/**
+	 * Creates an exception for the predicate transition leaving
+	 * {@code recognizer}'s current ATN state.
+	 *
+	 * @param recognizer parser whose current state failed a predicate
+	 */
 	public FailedPredicateException(@NotNull Parser recognizer) {
 		this(recognizer, null);
 	}
 
+	/**
+	 * Creates an exception for {@code predicate} at {@code recognizer}'s current state.
+	 *
+	 * @param recognizer parser whose current state failed a predicate
+	 * @param predicate predicate text stored by this exception
+	 */
 	public FailedPredicateException(@NotNull Parser recognizer, @Nullable String predicate) {
 		this(recognizer, predicate, null);
 	}
 
+	/**
+	 * Creates an exception for {@code predicate}. When {@code message} is
+	 * {@code null}, the message is {@code failed predicate: {predicate}?}.
+	 * Rule and predicate indexes are taken from a {@link PredicateTransition}
+	 * on the current state, or left at {@code 0} for any other transition.
+	 *
+	 * @param recognizer parser whose current state failed a predicate
+	 * @param predicate predicate text stored by this exception
+	 * @param message detail message, or {@code null} to format one from {@code predicate}
+	 */
 	public FailedPredicateException(@NotNull Parser recognizer,
 									@Nullable String predicate,
 									@Nullable String message)
@@ -54,14 +76,29 @@ public class FailedPredicateException extends RecognitionException {
 		this.setOffendingToken(recognizer, recognizer.getCurrentToken());
 	}
 
+	/**
+	 * Returns the rule index recorded from the failed {@link PredicateTransition}.
+	 *
+	 * @return the rule index, or {@code 0} when the transition was not a predicate
+	 */
 	public int getRuleIndex() {
 		return ruleIndex;
 	}
 
+	/**
+	 * Returns the predicate index recorded from the failed {@link PredicateTransition}.
+	 *
+	 * @return the predicate index, or {@code 0} when the transition was not a predicate
+	 */
 	public int getPredIndex() {
 		return predicateIndex;
 	}
 
+	/**
+	 * Returns the predicate text passed to the constructor.
+	 *
+	 * @return the predicate text, or {@code null} when none was supplied
+	 */
 	@Nullable
 	public String getPredicate() {
 		return predicate;

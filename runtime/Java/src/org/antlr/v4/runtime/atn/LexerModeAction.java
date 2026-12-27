@@ -60,12 +60,19 @@ public final class LexerModeAction implements LexerAction {
 	 *
 	 * <p>This action is implemented by calling {@link Lexer#mode} with the
 	 * value provided by {@link #getMode}.</p>
+	 *
+	 * @param lexer lexer moved to {@link #getMode()}
 	 */
 	@Override
 	public void execute(@NotNull Lexer lexer) {
 		lexer.mode(mode);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link LexerActionType#MODE} and {@link #getMode()}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -74,6 +81,13 @@ public final class LexerModeAction implements LexerAction {
 		return MurmurHash.finish(hash, 2);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link LexerModeAction} with
+	 * the same mode.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when both actions select the same mode
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {
@@ -86,6 +100,11 @@ public final class LexerModeAction implements LexerAction {
 		return mode == ((LexerModeAction)obj).mode;
 	}
 
+	/**
+	 * Returns {@code mode(n)}, where {@code n} is {@link #getMode()}.
+	 *
+	 * @return the action text
+	 */
 	@Override
 	public String toString() {
 		return String.format("mode(%d)", mode);

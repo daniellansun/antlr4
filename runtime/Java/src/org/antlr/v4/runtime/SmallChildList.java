@@ -475,12 +475,26 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return new IndexOutOfBoundsException("Index: " + index + ", Size: " + (sizeAndMod & SIZE_MASK));
 	}
 
+	/**
+	 * Returns the number of children.
+	 * @return the masked size
+	 */
 	@Override
 	public final int size() { return sizeAndMod & SIZE_MASK; }
 
+	/**
+	 * Returns {@code true} when {@link #size()} is 0.
+	 * @return whether this list is empty
+	 */
 	@Override
 	public final boolean isEmpty() { return (sizeAndMod & SIZE_MASK) == 0; }
 
+	/**
+	 * Returns the child at {@code index}. A raw token slot is materialized.
+	 * @param index child index
+	 * @return the child
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	@Override
 	public final ParseTree get(int index) {
 		int s = size();
@@ -490,6 +504,13 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return resolveSlot(rawGet(index, s), index, s);
 	}
 
+	/**
+	 * Replaces the child at {@code index}. A raw token previously stored there is materialized.
+	 * @param index child index
+	 * @param element replacement child
+	 * @return the previous child
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	@Override
 	public final ParseTree set(int index, ParseTree element) {
 		int s = sizeAndMod & SIZE_MASK;
@@ -501,12 +522,23 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return isRawToken(old) ? materializeRaw((Token) old) : (ParseTree) old;
 	}
 
+	/**
+	 * Appends {@code e}.
+	 * @param e child to append
+	 * @return {@code true}
+	 */
 	@Override
 	public final boolean add(ParseTree e) {
 		addFast(e);
 		return true;
 	}
 
+	/**
+	 * Inserts {@code element} at {@code index}. An index equal to {@link #size()} appends.
+	 * @param index insertion index
+	 * @param element child to insert
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	@Override
 	public final void add(int index, ParseTree element) {
 		int sm = sizeAndMod;
@@ -519,6 +551,12 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		SmallChildListOps.addTailOrInsert(this, element, sm, s, index);
 	}
 
+	/**
+	 * Removes the child at {@code index}. A raw token is materialized in the result.
+	 * @param index child index
+	 * @return the removed child
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	@Override
 	public final ParseTree remove(int index) {
 		int s = sizeAndMod & SIZE_MASK;
@@ -582,6 +620,11 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return isRawToken(old) ? materializeRaw((Token) old) : (ParseTree) old;
 	}
 
+	/**
+	 * Removes the first child equal to {@code o}.
+	 * @param o child to remove
+	 * @return {@code true} when a child was removed
+	 */
 	@Override
 	public boolean remove(Object o) {
 		int idx = indexOf(o);
@@ -590,6 +633,9 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return true;
 	}
 
+	/**
+	 * Drops every child and resets the size to 0.
+	 */
 	@Override
 	public void clear() {
 		first = null;
@@ -598,9 +644,19 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		setSizeAndBumpMod(0);
 	}
 
+	/**
+	 * Returns {@code true} when a child equals {@code o}.
+	 * @param o child to find
+	 * @return {@code true} when {@link #indexOf(Object)} is non-negative
+	 */
 	@Override
 	public boolean contains(Object o) { return indexOf(o) >= 0; }
 
+	/**
+	 * Returns the first index of a child equal to {@code o}, or -1.
+	 * @param o child to find
+	 * @return the index, or -1
+	 */
 	@Override
 	public int indexOf(Object o) {
 		for (int i = 0, s = size(); i < s; i++) {
@@ -609,6 +665,11 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return -1;
 	}
 
+	/**
+	 * Returns the last index of a child equal to {@code o}, or -1.
+	 * @param o child to find
+	 * @return the index, or -1
+	 */
 	@Override
 	public int lastIndexOf(Object o) {
 		for (int i = size() - 1; i >= 0; i--) {
@@ -617,6 +678,10 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return -1;
 	}
 
+	/**
+	 * Copies the children into a new array.
+	 * @return the children
+	 */
 	@Override
 	public Object[] toArray() {
 		Object[] out = new Object[size()];
@@ -624,6 +689,13 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return out;
 	}
 
+	/**
+	 * Copies the children into {@code a}, allocating a larger array when {@code a} is too short.
+	 * A spare slot after the children is set to {@code null}.
+	 * @param a destination array
+	 * @param <T> array component type
+	 * @return {@code a}, or a new array when {@code a} is too short
+	 */
 	@Override
 	@SuppressWarnings("unchecked")
 	public <T> T[] toArray(T[] a) {
@@ -651,12 +723,22 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		}
 	}
 
+	/**
+	 * Returns {@code true} when every element of {@code c} is a child.
+	 * @param c elements to test
+	 * @return {@code true} when all are contained
+	 */
 	@Override
 	public boolean containsAll(Collection<?> c) {
 		for (Object e : c) if (!contains(e)) return false;
 		return true;
 	}
 
+	/**
+	 * Appends every element of {@code c}.
+	 * @param c children to append
+	 * @return {@code false} when {@code c} is empty
+	 */
 	@Override
 	public boolean addAll(Collection<? extends ParseTree> c) {
 		return addAll(size(), c);
@@ -691,9 +773,17 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return modified;
 	}
 
+	/**
+	 * Returns an iterator starting at the first child.
+	 * @return the iterator
+	 */
 	@Override
 	public Iterator<ParseTree> iterator() { return new Iter(0); }
 
+	/**
+	 * Returns a list iterator starting at the first child.
+	 * @return the list iterator
+	 */
 	@Override
 	public ListIterator<ParseTree> listIterator() { return new Iter(0); }
 
@@ -712,6 +802,11 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return new SubList(this, fromIndex, toIndex - fromIndex);
 	}
 
+	/**
+	 * Returns {@code true} when {@code o} is a list of the same children in order.
+	 * @param o object to compare
+	 * @return {@code true} when the lists are equal
+	 */
 	@Override
 	public boolean equals(Object o) {
 		if (o == this) return true;
@@ -732,6 +827,10 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return !it.hasNext();
 	}
 
+	/**
+	 * Returns the standard list hash of the children.
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int h = 1;
@@ -742,6 +841,10 @@ final class SmallChildList implements List<ParseTree>, RandomAccess {
 		return h;
 	}
 
+	/**
+	 * Returns the children in brackets. This list itself is rendered as {@code (this Collection)}.
+	 * @return the list text
+	 */
 	@Override
 	public String toString() {
 		int s = size();

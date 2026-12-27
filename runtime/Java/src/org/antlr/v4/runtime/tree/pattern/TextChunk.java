@@ -48,6 +48,8 @@ class TextChunk extends Chunk {
 	 *
 	 * <p>The implementation for {@link TextChunk} returns the result of
 	 * {@link #getText()} in single quotes.</p>
+	 *
+	 * @return the chunk text in single quotes
 	 */
 	@Override
 	public String toString() {

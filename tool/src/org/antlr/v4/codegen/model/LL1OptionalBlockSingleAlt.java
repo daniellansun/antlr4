@@ -15,11 +15,25 @@ import java.util.List;
 
 /** (A B C)? */
 public class LL1OptionalBlockSingleAlt extends LL1Choice {
+	/**
+	 * Entry lookahead test, or {@code null} when the block uses a compact single-token optional.
+	 */
 	@ModelElement public SrcOp expr;
+	/**
+	 * FOLLOW lookahead test used by the exit edge. A template may not accept more than one operation.
+	 */
 	@ModelElement public List<SrcOp> followExpr; // might not work in template if size>1
 	private final IntervalSet look;
 	private MatchToken singleTokenCandidate;
 
+	/**
+	 * Stores the decision, entry and follow lookahead, and either a compact
+	 * single-token candidate or the standard entry expression.
+	 *
+	 * @param factory output-model factory building this block
+	 * @param blkAST optional-block AST
+	 * @param alts code block for the single alternative
+	 */
 	public LL1OptionalBlockSingleAlt(OutputModelFactory factory,
 									 GrammarAST blkAST,
 									 List<CodeBlockForAlt> alts)
@@ -51,6 +65,12 @@ public class LL1OptionalBlockSingleAlt extends LL1Choice {
 		followExpr = factory.getLL1Test(followLook, blkAST);
 	}
 
+	/**
+	 * Appends a preamble operation and restores the standard lookahead
+	 * expression when a compact single-token form is no longer valid.
+	 *
+	 * @param op preamble operation
+	 */
 	@Override
 	public void addPreambleOp(SrcOp op) {
 		super.addPreambleOp(op);
@@ -77,6 +97,8 @@ public class LL1OptionalBlockSingleAlt extends LL1Choice {
 	 * Non-null when this optional block matches solely a single unlabeled
 	 * non-EOF token equal to its sole entry lookahead symbol and no extension
 	 * added a label or preamble ops.
+	 *
+	 * @return the single token match, or {@code null} when the compact form does not apply
 	 */
 	public MatchToken getSingleTokenMatch() {
 		if (singleTokenCandidate == null

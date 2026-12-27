@@ -14,7 +14,22 @@ package org.antlr.v4.tool;
  *  the info I need for error messages.
  */
 public interface ANTLRToolListener {
+	/**
+	 * Receives an informational message.
+	 *
+	 * @param msg message text
+	 */
 	public void info(String msg);
+	/**
+	 * Receives an error.
+	 *
+	 * @param msg message text
+	 */
 	public void error(ANTLRMessage msg);
+	/**
+	 * Receives a warning.
+	 *
+	 * @param msg message text
+	 */
 	public void warning(ANTLRMessage msg);
 }

@@ -48,10 +48,26 @@ package org.antlr.v4.gui;
  *	Units are 1000th of an 'em'.
  */
 public abstract class BasicFontMetrics {
+	/**
+	 * Largest character, inclusive, for which a width is stored. This is U+00FF.
+	 */
 	public static final int MAX_CHAR = '\u00FF';
+	/**
+	 * Maximum character height in thousandths of an em.
+	 */
 	protected int maxCharHeight;
+	/**
+	 * Advance width of each Latin-1 character, in thousandths of an em. A zero entry means the character is missing.
+	 */
 	protected int[] widths = new int[MAX_CHAR+1];
 
+	/**
+	 * Returns the width of {@code s} at {@code fontSize}, in the same units as {@link #getWidth(char, int)}.
+	 *
+	 * @param s the text
+	 * @param fontSize font size in points
+	 * @return the width of {@code s} at {@code fontSize}, in the same units as {@link #getWidth(char, int)}
+	 */
 	public double getWidth(String s, int fontSize) {
 		double w = 0;
 		for (char c : s.toCharArray()) {
@@ -60,11 +76,24 @@ public abstract class BasicFontMetrics {
 		return w;
 	}
 
+	/**
+	 * Returns the width of {@code c} at {@code fontSize}. A missing character uses the width of {@code m}.
+	 *
+	 * @param c character to measure
+	 * @param fontSize font size in points
+	 * @return the width of {@code c} at {@code fontSize}. A missing character uses the width of {@code m}
+	 */
 	public double getWidth(char c, int fontSize) {
 		if ( c > MAX_CHAR || widths[c]==0 ) return widths['m']/1000.0; // return width('m')
 		return widths[c]/1000.0 * fontSize;
 	}
 
+	/**
+	 * Returns the line height at {@code fontSize}.
+	 *
+	 * @param fontSize font size in points
+	 * @return the line height at {@code fontSize}
+	 */
 	public double getLineHeight(int fontSize) {
 		return maxCharHeight / 1000.0 * fontSize;
 	}

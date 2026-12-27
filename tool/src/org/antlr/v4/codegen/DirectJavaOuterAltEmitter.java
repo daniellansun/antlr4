@@ -20,12 +20,31 @@ final class DirectJavaOuterAltEmitter {
 	private DirectJavaOuterAltEmitter() {
 	}
 
+	/**
+	 * Writes an outermost alternative using the direct emitter.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param b outermost alternative
+	 * @param tokenLabelType token type name
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitCodeBlockForOuterMostAlt(DirectJavaWriter w, Parser parser, CodeBlockForOuterMostAlt b,
 											 String tokenLabelType) throws IOException
 	{
 		emitCodeBlockForOuterMostAlt(w, parser, b, tokenLabelType, null);
 	}
 
+	/**
+	 * Writes an outermost alternative, delegating to {@code children} when present.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param b outermost alternative
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitCodeBlockForOuterMostAlt(DirectJavaWriter w, Parser parser, CodeBlockForOuterMostAlt b,
 											 String tokenLabelType, JavaChildEmitter children) throws IOException
 	{
@@ -108,11 +127,32 @@ final class DirectJavaOuterAltEmitter {
 		emitCodeBlockForAlt(w, parser, b, tokenLabelType, children);
 	}
 
+	/**
+	 * Writes a nested alternative using the direct emitter.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param blk alternative block
+	 * @param tokenLabelType token type name
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitCodeBlockForAlt(DirectJavaWriter w, Parser parser, CodeBlockForAlt blk, String tokenLabelType)
 			throws IOException {
 		emitCodeBlockForAlt(w, parser, blk, tokenLabelType, null);
 	}
 
+	/**
+	 * Writes a nested alternative, delegating to {@code children} when present.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param blk alternative block
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitCodeBlockForAlt(DirectJavaWriter w, Parser parser, CodeBlockForAlt blk,
 									String tokenLabelType, JavaChildEmitter children) throws IOException {
 		boolean hasLocals = blk.locals != null && !blk.locals.isEmpty();

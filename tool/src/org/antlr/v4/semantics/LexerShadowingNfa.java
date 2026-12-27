@@ -43,19 +43,49 @@ import java.util.Map;
  * callers exclude them from the shadowing union without aborting later rules.</p>
  */
 final class LexerShadowingNfa {
+	/**
+	 * MAX rule NFA states of this lexer shadowing NFA.
+	 */
 	static final int MAX_RULE_NFA_STATES = 512;
 	private static final int MAX_CP = Character.MAX_CODE_POINT;
 
+	/**
+	 * Rule of this lexer shadowing NFA.
+	 */
 	final Rule rule;
+	/**
+	 * N states of this lexer shadowing NFA.
+	 */
 	final int nStates;
+	/**
+	 * Exit of this lexer shadowing NFA.
+	 */
 	final int exit;
+	/**
+	 * Whether has non greedy is enabled.
+	 */
 	final boolean hasNonGreedy;
+	/**
+	 * Eps closure of this lexer shadowing NFA.
+	 */
 	final BitSet[] epsClosure;
+	/**
+	 * Start set of this lexer shadowing NFA.
+	 */
 	final BitSet startSet;
+	/**
+	 * Whether nullable is enabled.
+	 */
 	final boolean nullable;
 	private final List<CharEdge> rawEdges;
 	private int[][] moves;
+	/**
+	 * Active minterms of this lexer shadowing NFA.
+	 */
 	BitSet activeMinterms;
+	/**
+	 * First minterms of this lexer shadowing NFA.
+	 */
 	BitSet firstMinterms;
 
 	private LexerShadowingNfa(Rule rule, int nStates, int exit, boolean hasNonGreedy,
@@ -208,6 +238,15 @@ final class LexerShadowingNfa {
 		}
 	}
 
+	/**
+	 * Steps the shadowing NFA from {@code cur} on {@code minterm} into {@code dst}.
+	 *
+	 * @param cur the cur
+	 * @param offset the offset
+	 * @param minterm the minterm
+	 * @param dst the dst
+	 * @return {@code true} when at least one transition fires
+	 */
 	boolean step(BitSet cur, int offset, int minterm, BitSet dst) {
 		int[] pairs = moves[minterm];
 		if (pairs == null) {
@@ -223,6 +262,13 @@ final class LexerShadowingNfa {
 		return moved;
 	}
 
+	/**
+	 * Or shifted.
+	 *
+	 * @param dst the dst
+	 * @param src the src
+	 * @param offset the offset
+	 */
 	static void orShifted(BitSet dst, BitSet src, int offset) {
 		for (int b = src.nextSetBit(0); b >= 0; b = src.nextSetBit(b + 1)) {
 			dst.set(offset + b);
@@ -345,10 +391,26 @@ final class LexerShadowingNfa {
 	}
 
 	private static final class CharEdge {
+		/**
+		 * From of this char edge.
+		 */
 		final int from;
+		/**
+		 * Transition of this char edge.
+		 */
 		final Transition transition;
+		/**
+		 * To of this char edge.
+		 */
 		final int to;
 
+		/**
+		 * Creates a char edge from {@code from}, {@code transition}, {@code to}.
+		 *
+		 * @param from start of an interval, or the dependency-graph source
+		 * @param transition the transition
+		 * @param to the {@code int} value
+		 */
 		CharEdge(int from, Transition transition, int to) {
 			this.from = from;
 			this.transition = transition;
@@ -357,10 +419,26 @@ final class LexerShadowingNfa {
 	}
 
 	private static final class GlobalEdge {
+		/**
+		 * Rule idx of this global edge.
+		 */
 		final int ruleIdx;
+		/**
+		 * From of this global edge.
+		 */
 		final int from;
+		/**
+		 * To of this global edge.
+		 */
 		final int to;
 
+		/**
+		 * Creates a global edge from {@code ruleIdx}, {@code from}, {@code to}.
+		 *
+		 * @param ruleIdx the rule idx
+		 * @param from start of an interval, or the dependency-graph source
+		 * @param to the {@code int} value
+		 */
 		GlobalEdge(int ruleIdx, int from, int to) {
 			this.ruleIdx = ruleIdx;
 			this.from = from;
@@ -369,13 +447,36 @@ final class LexerShadowingNfa {
 	}
 
 	private static final class Builder {
+		/**
+		 * Eps edges of this builder.
+		 */
 		final List<List<Integer>> epsEdges = new ArrayList<List<Integer>>();
+		/**
+		 * Char edges of this builder.
+		 */
 		final List<CharEdge> charEdges = new ArrayList<CharEdge>();
+		/**
+		 * Whether has eof is enabled.
+		 */
 		boolean hasEof;
+		/**
+		 * Whether has predicate is enabled.
+		 */
 		boolean hasPredicate;
+		/**
+		 * Whether has non greedy is enabled.
+		 */
 		boolean hasNonGreedy;
+		/**
+		 * Whether aborted is enabled.
+		 */
 		boolean aborted;
 
+		/**
+		 * Adds state.
+		 *
+		 * @return the resulting {@code int}
+		 */
 		int addState() {
 			if (epsEdges.size() >= MAX_RULE_NFA_STATES) {
 				aborted = true;
@@ -386,6 +487,12 @@ final class LexerShadowingNfa {
 			return id;
 		}
 
+		/**
+		 * Adds epsilon.
+		 *
+		 * @param from start of an interval, or the dependency-graph source
+		 * @param to the {@code int} value
+		 */
 		void addEpsilon(int from, int to) {
 			List<Integer> list = epsEdges.get(from);
 			if (list == null) {
@@ -395,6 +502,14 @@ final class LexerShadowingNfa {
 			list.add(to);
 		}
 
+		/**
+		 * Finish.
+		 *
+		 * @param rule rule being transformed or checked
+		 * @param entry the entry
+		 * @param exit the exit
+		 * @return the resulting {@code LexerShadowingNfa}
+		 */
 		LexerShadowingNfa finish(Rule rule, int entry, int exit) {
 			int n = epsEdges.size();
 			BitSet[] closures = new BitSet[n];

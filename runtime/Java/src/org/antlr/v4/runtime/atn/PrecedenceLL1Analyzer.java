@@ -80,6 +80,19 @@ final class PrecedenceLL1Analyzer {
 	private final int[] auxVisited;
 	private int auxStamp;
 
+	/**
+	 * Stores the parent analyzer's state geometry and the FIRST, nullability, FOLLOW, predicate, and action rows.
+	 *
+	 * @param parent analyzer that supplies states, token width, and the EOF bit
+	 * @param firstOver over-approximate FIRST sets, one row per rule
+	 * @param nullOver over-approximate nullability of each rule
+	 * @param firstUnder under-approximate FIRST sets, one row per rule
+	 * @param nullUnder under-approximate nullability of each rule
+	 * @param followOver over-approximate FOLLOW sets, one row per rule
+	 * @param followUnder under-approximate FOLLOW sets, one row per rule
+	 * @param reachesPred whether each rule's epsilon closure reaches a predicate
+	 * @param reachesAction whether each rule's epsilon closure reaches an action
+	 */
 	PrecedenceLL1Analyzer(@NotNull StaticLL1Analyzer parent,
 						  @NotNull long[][] firstOver,
 						  @NotNull boolean[] nullOver,
@@ -119,6 +132,18 @@ final class PrecedenceLL1Analyzer {
 		this.auxVisited = new int[states.length];
 	}
 
+	/**
+	 * Builds a precedence-LL(1) seed table for each eligible decision.
+	 * Non-greedy decisions and rules without a recorded precedence are skipped.
+	 *
+	 * @param atn parser ATN
+	 * @param ruleStops stop state of each rule
+	 * @param nRules number of rules
+	 * @param nDecs number of decisions
+	 * @param stride token columns in each precedence row
+	 * @param ll1Template static LL(1) template whose precedence slots are marked, or {@code null}
+	 * @return one table per decision, with null slots for skipped decisions, or {@code null} when none are built
+	 */
 	@Nullable
 	ATN.PrecedenceTable[] computeStaticPrecedenceTables(@NotNull ATN atn,
 														@NotNull RuleStopState[] ruleStops,

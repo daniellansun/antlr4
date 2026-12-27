@@ -33,12 +33,29 @@ import java.util.Map;
  * {@link SemanticPipeline} and legacy {@link RuleCollector}.
  */
 final class RuleCollectorData extends DirectGrammarAstHandler {
+	/**
+	 * G of this rule collector data.
+	 */
 	final Grammar g;
+	/**
+	 * Rules of this rule collector data.
+	 */
 	final OrderedHashMap<String, Rule> rules;
+	/**
+	 * Rule to alt labels of this rule collector data.
+	 */
 	final Map<String, List<GrammarAST>> ruleToAltLabels;
+	/**
+	 * Alt label to rule name of this rule collector data.
+	 */
 	final Map<String, String> altLabelToRuleName;
 	private final boolean grammarCaseInsensitive;
 
+	/**
+	 * Creates a rule collector data from {@code g}.
+	 *
+	 * @param g grammar being processed
+	 */
 	RuleCollectorData(Grammar g) {
 		this(g,
 			new OrderedHashMap<String, Rule>(),
@@ -46,6 +63,14 @@ final class RuleCollectorData extends DirectGrammarAstHandler {
 			new HashMap<String, String>());
 	}
 
+	/**
+	 * Creates a rule collector data from {@code g}, {@code rules}, {@code ruleToAltLabels}, {@code altLabelToRuleName}.
+	 *
+	 * @param g grammar being processed
+	 * @param rules the rules
+	 * @param ruleToAltLabels the rule to alt labels
+	 * @param altLabelToRuleName the alt label to rule name
+	 */
 	RuleCollectorData(Grammar g,
 					  OrderedHashMap<String, Rule> rules,
 					  Map<String, List<GrammarAST>> ruleToAltLabels,
@@ -59,14 +84,39 @@ final class RuleCollectorData extends DirectGrammarAstHandler {
 		this.grammarCaseInsensitive = "true".equals(initial);
 	}
 
+	/**
+	 * Runs grammar for this rule collector data.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 */
 	void processGrammar(GrammarAST ast) {
 		DirectGrammarAstWalker.visitGrammar(ast, this);
 	}
 
+	/**
+	 * Runs rule for this rule collector data.
+	 *
+	 * @param ruleAST rule AST being entered or finished
+	 */
 	void processRule(GrammarAST ruleAST) {
 		DirectGrammarAstWalker.visitRule(ruleAST, this);
 	}
 
+	/**
+	 * Records rule.
+	 *
+	 * @param rule rule being transformed or checked
+	 * @param ID the {@code GrammarAST} value
+	 * @param modifiers rule modifiers such as {@code fragment} or {@code protected}
+	 * @param arg argument of a lexer command or rule reference
+	 * @param returns returns clause of the rule, or {@code null}
+	 * @param thrws throws clause of the rule, or {@code null}
+	 * @param options options block, or {@code null}
+	 * @param locals locals clause of the rule, or {@code null}
+	 * @param actions named actions on the rule
+	 * @param block block being built or rewritten
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverRule(RuleAST rule, GrammarAST ID,
 							 List<GrammarAST> modifiers, ActionAST arg,
@@ -111,6 +161,12 @@ final class RuleCollectorData extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Records outer alt.
+	 *
+	 * @param alt alternative being built
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverOuterAlt(AltAST alt) {
 		if ( alt.altLabel!=null ) {
@@ -126,6 +182,16 @@ final class RuleCollectorData extends DirectGrammarAstHandler {
 		}
 	}
 
+	/**
+	 * Records lexer rule.
+	 *
+	 * @param rule rule being transformed or checked
+	 * @param ID the {@code GrammarAST} value
+	 * @param modifiers rule modifiers such as {@code fragment} or {@code protected}
+	 * @param options options block, or {@code null}
+	 * @param block block being built or rewritten
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
 								  GrammarAST options, GrammarAST block)

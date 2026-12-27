@@ -13,6 +13,11 @@ import org.antlr.v4.tool.ATNSerializationCache;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Codegen AST node holding the serialized ATN as target character escapes.
+ * This class does not write source text; templates render {@link #serialized}
+ * or the segment arrays.
+ */
 public class SerializedATN extends OutputModelObject {
 	private static final String[] EMPTY_STRING_ARRAY = new String[0];
 	/** JVM classfile CONSTANT_Utf8 byte limit. */
@@ -21,9 +26,20 @@ public class SerializedATN extends OutputModelObject {
 	private static final int COMPACT_LINE_CHARS = 4096;
 
 	// TODO: make this into a kind of decl or multiple?
+	/**
+	 * Encoded ATN integers, one target character escape per serialized value.
+	 */
 	public List<String> serialized;
 	private final List<String[]> compactSegments;
 
+	/**
+	 * Serializes {@code atn} and encodes each value with the target's character escape.
+	 * When the target supports exact UTF-8 segments, also builds those segments.
+	 *
+	 * @param factory output-model factory building this node
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names passed to the serializer
+	 */
 	public SerializedATN(OutputModelFactory factory, ATN atn, List<String> ruleNames) {
 		super(factory);
 		int[] raw = ATNSerializationCache.getSerializedArray(factory != null ? factory.getGrammar() : null, atn, ruleNames);
@@ -77,11 +93,19 @@ public class SerializedATN extends OutputModelObject {
 	 * Returns exact Modified-UTF-8 segmented ATN string literal lines when
 	 * {@link org.antlr.v4.codegen.Target#supportsExactUtf8ATNSegments()} is
 	 * enabled, or {@code null} otherwise.
+	 *
+	 * @return segmented literal lines, or {@code null} when exact segments are disabled
 	 */
 	public List<String[]> getCompactSegments() {
 		return compactSegments;
 	}
 
+	/**
+	 * Splits {@link #serialized} into segments no longer than the target's
+	 * serialized-ATN segment limit.
+	 *
+	 * @return encoded escapes grouped into segments
+	 */
 	public String[][] getSegments() {
 		List<String[]> segments = new ArrayList<String[]>();
 		int segmentLimit = factory.getTarget().getSerializedATNSegmentLimit();

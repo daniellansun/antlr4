@@ -24,6 +24,8 @@ import java.util.Arrays;
  * inverse-CSR Valmari-Lehtinen splits, pins {@code ds0} to {@code id = 1},
  * re-applies {@code B1} terminal ID partitioning, and recomputes
  * {@code selfMasks}, {@code FLAG_*_SELF_LOOP}, and {@code FLAG_SEALED_EXIT}.</p>
+ *
+ * @since 4.13.2.25
  */
 final class FlatLexerHopcroftMinimizer {
 
@@ -40,13 +42,41 @@ final class FlatLexerHopcroftMinimizer {
 		| (FlatLexerTable.META_CHANNEL_MASK << FlatLexerTable.META_CHANNEL_SHIFT)
 		| FlatLexerTable.FLAG_EOF_ERROR;
 
+	/**
+	 * Minimized transition rows and the metadata recomputed for them.
+	 */
 	static final class Result {
+		/**
+		 * Minimized non-terminal transition rows.
+		 */
 		final short[] raw;
+		/**
+		 * Per-state metadata after minimization, including self-loop flags.
+		 */
 		final int[] meta;
+		/**
+		 * Self-loop masks recomputed for {@link #meta}.
+		 */
 		final long[] selfMasks;
+		/**
+		 * Number of non-terminal states in the minimized table.
+		 */
 		final int numNonTerminal;
+		/**
+		 * Total state count, including terminals.
+		 */
 		final int numStates;
 
+		/**
+		 * Stores the arrays returned by
+		 * {@link FlatLexerHopcroftMinimizer#minimize(short[], int[], int, int)}.
+		 *
+		 * @param raw minimized non-terminal rows; not {@code null}
+		 * @param meta minimized per-state metadata; not {@code null}
+		 * @param selfMasks recomputed self-loop masks; not {@code null}
+		 * @param numNonTerminal non-terminal state count
+		 * @param numStates total state count, including terminals
+		 */
 		Result(@NotNull short[] raw, @NotNull int[] meta, @NotNull long[] selfMasks, int numNonTerminal, int numStates) {
 			this.raw = raw;
 			this.meta = meta;

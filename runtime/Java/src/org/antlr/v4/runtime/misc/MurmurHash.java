@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime.misc;
 
 /**
+ * MurmurHash 3 helpers used by runtime collections.
  *
  * @author Sam Harwell
  */

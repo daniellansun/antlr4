@@ -469,7 +469,11 @@ public final class ATNStaticSummary {
 		return bits;
 	}
 
-	/** Maps a token type into canonical bit index ({@code 1..maxTokenType}, {@code eofBit} for EOF, {@code -1} out of range). */
+	/**
+	 * Maps {@code token} to a bit index: the token type for an in-range user token, the EOF bit for {@link Token#EOF}, or {@code -1}.
+	 * @param token token type, or {@link Token#EOF}
+	 * @return that bit index, or {@code -1} when {@code token} is outside this summary
+	 */
 	public int bitForToken(int token) {
 		if (token == Token.EOF) {
 			return eofBit;
@@ -507,7 +511,11 @@ public final class ATNStaticSummary {
 		return (ensureStateNextBits()[stateNumber * wordStride + (bit >>> 6)] & (1L << bit)) != 0L;
 	}
 
-	/** Returns {@code true} iff {@code state} can reach its rule's {@link RuleStopState} on epsilon. */
+	/**
+	 * Returns whether {@code stateNumber} can reach its rule's {@link RuleStopState} on epsilon.
+	 * @param stateNumber ATN state number
+	 * @return {@code true} when that state is in range and its epsilon bit is set
+	 */
 	public boolean stateReachesEpsilon(int stateNumber) {
 		if (stateNumber < 0 || stateNumber >= stateCount) {
 			return false;
@@ -653,6 +661,9 @@ public final class ATNStaticSummary {
 	 * returns {@code 1..252} for a statically unique alternative,
 	 * {@link #LL1_NO_VIABLE_ALT} ({@code -1}) for a proven reject, or {@code 0}
 	 * when dynamic, caller-context, precedence, or multi-token resolution is required.
+	 * @param decision decision number
+	 * @param tokenType user token type
+	 * @return {@code 1..252}, {@link #LL1_NO_VIABLE_ALT}, or {@code 0}
 	 */
 	public int getStaticLl1Alt(int decision, int tokenType) {
 		byte[] tmpl = ll1SeedTemplate;
@@ -668,6 +679,11 @@ public final class ATNStaticSummary {
 	 * {@code (decision, precedence, tokenType)}: returns {@code 1..252} for a
 	 * statically unique alternative, {@link #LL1_NO_VIABLE_ALT} ({@code -1}) for
 	 * a proven reject, or {@code 0} when dynamic resolution is required.
+	 *
+	 * @param decision decision number
+	 * @param precedence precedence level
+	 * @param tokenType user token type
+	 * @return {@code 1..252}, {@link #LL1_NO_VIABLE_ALT}, or {@code 0}
 	 */
 	public int getStaticPrecedenceLl1Alt(int decision, int precedence, int tokenType) {
 		ATN.PrecedenceTable[] tables = precedenceSeedTemplates;

@@ -13,50 +13,126 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** A limited map (many unsupported operations) that lets me use
- *  varying hashCode/equals.
+/**
+ * A limited map (many unsupported operations) that lets me use
+ * varying hashCode/equals.
+ *
+ * @param <K> key type
+ * @param <V> value type
  */
 public class FlexibleHashMap<K,V> implements Map<K, V> {
+	/**
+	 * Default number of buckets. The constructor rounds the requested size up to a power of two.
+	 */
 	public static final int INITAL_CAPACITY = 16; // must be power of 2
+
+	/**
+	 * Default bucket-capacity constant kept for callers that pass it to the constructor.
+	 */
 	public static final int INITAL_BUCKET_CAPACITY = 8;
+
+	/**
+	 * Fraction of the bucket count at which {@link #expand()} runs.
+	 */
 	public static final double LOAD_FACTOR = 0.75;
 	private static final int MAXIMUM_CAPACITY = 1 << 30;
 
+	/**
+	 * One key and value stored in a bucket.
+	 *
+	 * @param <K> key type
+	 * @param <V> value type
+	 */
 	public static class Entry<K, V> {
+		/**
+		 * The key. It is not replaced after construction.
+		 */
 		public final K key;
+
+		/**
+		 * The value. {@link FlexibleHashMap#put} replaces it in place.
+		 */
 		public V value;
 
+		/**
+		 * Creates an entry.
+		 *
+		 * @param key stored key
+		 * @param value stored value
+		 */
 		public Entry(K key, V value) { this.key = key; this.value = value; }
 
+		/**
+		 * Returns {@code key:value}.
+		 *
+		 * @return the entry text
+		 */
 		@Override
 		public String toString() {
 			return key.toString()+":"+value.toString();
 		}
 	}
 
+	/**
+	 * Comparator used for key lookup. A {@code null} constructor argument
+	 * is replaced with {@link ObjectEqualityComparator#INSTANCE}.
+	 */
 	@NotNull
 	protected final AbstractEqualityComparator<? super K> comparator;
 
+	/**
+	 * Buckets of entries. A {@code null} bucket is empty.
+	 */
 	protected LinkedList<Entry<K, V>>[] buckets;
 
-	/** How many elements in set */
+	/**
+	 * How many entries are stored.
+	 */
 	protected int n = 0;
 
+	/**
+	 * Increased by 4 when {@link #expand()} installs a larger table.
+	 */
 	protected int currentPrime = 1; // jump by 4 primes each expand or whatever
 
-	/** when to expand */
+	/**
+	 * Entry count at which the next insertion expands the table.
+	 */
 	protected int threshold;
+
+	/**
+	 * Bucket count installed by the constructor and restored by {@link #clear()}.
+	 */
 	protected final int initialCapacity;
+
+	/**
+	 * Bucket-capacity value stored from the constructor. It is not used to size the linked lists.
+	 */
 	protected final int initialBucketCapacity;
 
+	/**
+	 * Creates a map that uses {@link ObjectEqualityComparator#INSTANCE}.
+	 */
 	public FlexibleHashMap() {
 		this(null, INITAL_CAPACITY, INITAL_BUCKET_CAPACITY);
 	}
 
+	/**
+	 * Creates a map with the default capacities.
+	 *
+	 * @param comparator key comparator, or {@code null} for {@link ObjectEqualityComparator#INSTANCE}
+	 */
 	public FlexibleHashMap(@Nullable AbstractEqualityComparator<? super K> comparator) {
 		this(comparator, INITAL_CAPACITY, INITAL_BUCKET_CAPACITY);
 	}
 
+	/**
+	 * Creates a map. {@code initialCapacity} is rounded up to a power of two.
+	 *
+	 * @param comparator key comparator, or {@code null} for {@link ObjectEqualityComparator#INSTANCE}
+	 * @param initialCapacity requested bucket count
+	 * @param initialBucketCapacity stored but not used to size the linked lists
+	 */
 	public FlexibleHashMap(@Nullable AbstractEqualityComparator<? super K> comparator, int initialCapacity, int initialBucketCapacity) {
 		if (comparator == null) {
 			comparator = ObjectEqualityComparator.INSTANCE;
@@ -86,12 +162,24 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		return result;
 	}
 
+	/**
+	 * Returns the bucket index for {@code key}.
+	 *
+	 * @param key key to hash
+	 * @return {@code comparator.hashCode(key)} masked to the bucket count
+	 */
 	protected int getBucket(K key) {
 		int hash = comparator.hashCode(key);
 		int b = hash & (buckets.length-1); // assumes len is power of 2
 		return b;
 	}
 
+	/**
+	 * Returns the value stored for {@code key}. A {@code null} key returns {@code null}.
+	 *
+	 * @param key key to look up
+	 * @return the stored value, or {@code null} when the key is absent or {@code null}
+	 */
 	@Override
 	public V get(Object key) {
 		@SuppressWarnings("unchecked")
@@ -108,6 +196,14 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		return null;
 	}
 
+	/**
+	 * Stores {@code value} under {@code key}. A {@code null} key is ignored.
+	 * An existing key is updated in place.
+	 *
+	 * @param key key to store
+	 * @param value value to store
+	 * @return the previous value, or {@code null} when the key was absent or {@code null}
+	 */
 	@Override
 	public V put(K key, V value) {
 		if ( key==null ) return null;
@@ -130,21 +226,45 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		return null;
 	}
 
+	/**
+	 * This operation is not supported.
+	 *
+	 * @param key key that would be removed
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	public V remove(Object key) {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * This operation is not supported.
+	 *
+	 * @param m map that would be copied
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	public void putAll(Map<? extends K, ? extends V> m) {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * This operation is not supported.
+	 *
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	public Set<K> keySet() {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * Returns the stored values in a new list.
+	 *
+	 * @return the values
+	 */
 	@Override
 	public Collection<V> values() {
 		List<V> a = new ArrayList<>(size());
@@ -157,21 +277,46 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		return a;
 	}
 
+	/**
+	 * This operation is not supported.
+	 *
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	public Set<Map.Entry<K, V>> entrySet() {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * Returns {@code true} when {@link #get(Object)} returns non-null.
+	 * A stored {@code null} value is reported as absent.
+	 *
+	 * @param key key to test
+	 * @return {@code true} when {@code get} returns non-null
+	 */
 	@Override
 	public boolean containsKey(Object key) {
 		return get(key)!=null;
 	}
 
+	/**
+	 * This operation is not supported.
+	 *
+	 * @param value value that would be tested
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	public boolean containsValue(Object value) {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * Returns a MurmurHash of the stored keys.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -187,11 +332,23 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		return hash;
 	}
 
+	/**
+	 * This operation is not supported.
+	 *
+	 * @param o object that would be compared
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 */
 	@Override
 	public boolean equals(Object o) {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * Doubles the bucket count and rehashes every entry.
+	 * At {@code MAXIMUM_CAPACITY} the threshold becomes {@link Integer#MAX_VALUE} and the table is left unchanged.
+	 * A failure while rehashing restores the previous table.
+	 */
 	protected void expand() {
 		LinkedList<Entry<K, V>>[] old = buckets;
 		if (old.length >= MAXIMUM_CAPACITY) {
@@ -238,16 +395,29 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		}
 	}
 
+	/**
+	 * Returns the number of stored entries.
+	 *
+	 * @return {@link #n}
+	 */
 	@Override
 	public int size() {
 		return n;
 	}
 
+	/**
+	 * Returns {@code true} when no entries are stored.
+	 *
+	 * @return {@code true} when {@link #n} is 0
+	 */
 	@Override
 	public boolean isEmpty() {
 		return n==0;
 	}
 
+	/**
+	 * Drops every entry and allocates a new bucket array of {@link #initialCapacity}.
+	 */
 	@Override
 	public void clear() {
 		buckets = createEntryListArray(this.initialCapacity);
@@ -255,6 +425,11 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		threshold = (int)Math.floor(this.initialCapacity * LOAD_FACTOR);
 	}
 
+	/**
+	 * Returns the entries in braces, separated by commas. An empty map returns {@code {}}.
+	 *
+	 * @return the map text
+	 */
 	@Override
 	public String toString() {
 		if ( size()==0 ) return "{}";
@@ -275,6 +450,11 @@ public class FlexibleHashMap<K,V> implements Map<K, V> {
 		return buf.toString();
 	}
 
+	/**
+	 * Returns one line per bucket. An empty slot is {@code _} and a missing bucket is {@code null}.
+	 *
+	 * @return the bucket dump
+	 */
 	public String toTableString() {
 		StringBuilder buf = new StringBuilder();
 		for (LinkedList<Entry<K, V>> bucket : buckets) {

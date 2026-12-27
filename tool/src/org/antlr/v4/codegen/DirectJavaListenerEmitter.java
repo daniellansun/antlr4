@@ -22,6 +22,14 @@ final class DirectJavaListenerEmitter {
 	private DirectJavaListenerEmitter() {
 	}
 
+	/**
+	 * Writes a listener interface.
+	 *
+	 * @param w destination writer
+	 * @param file listener file model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitListenerFile(DirectJavaWriter w, ListenerFile file) throws IOException {
 		DirectJavaMetadataEmitter.emitFileHeaderAndPkg(w, file.grammarFileName, file.ANTLRVersion, file.genPackage);
 		if (file.header != null) { DirectJavaActionEmitter.emitAction(w, file.header, ""); w.nl(); }
@@ -50,6 +58,14 @@ final class DirectJavaListenerEmitter {
 		w.pop().nl().c('}');
 	}
 
+	/**
+	 * Writes an empty base listener.
+	 *
+	 * @param w destination writer
+	 * @param file base-listener file model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitBaseListenerFile(DirectJavaWriter w, BaseListenerFile file) throws IOException {
 		DirectJavaMetadataEmitter.emitFileHeaderAndPkg(w, file.grammarFileName, file.ANTLRVersion, file.genPackage);
 		if (file.header != null) { DirectJavaActionEmitter.emitAction(w, file.header, ""); w.nl(); }
@@ -92,6 +108,14 @@ final class DirectJavaListenerEmitter {
 		w.c('}');
 	}
 
+	/**
+	 * Writes a visitor interface.
+	 *
+	 * @param w destination writer
+	 * @param file visitor file model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitVisitorFile(DirectJavaWriter w, VisitorFile file) throws IOException {
 		DirectJavaMetadataEmitter.emitFileHeaderAndPkg(w, file.grammarFileName, file.ANTLRVersion, file.genPackage);
 		if (file.header != null) { DirectJavaActionEmitter.emitAction(w, file.header, ""); w.nl(); }
@@ -124,6 +148,14 @@ final class DirectJavaListenerEmitter {
 		w.pop().nl().c('}');
 	}
 
+	/**
+	 * Writes an empty base visitor.
+	 *
+	 * @param w destination writer
+	 * @param file base-visitor file model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitBaseVisitorFile(DirectJavaWriter w, BaseVisitorFile file) throws IOException {
 		DirectJavaMetadataEmitter.emitFileHeaderAndPkg(w, file.grammarFileName, file.ANTLRVersion, file.genPackage);
 		if (file.header != null) { DirectJavaActionEmitter.emitAction(w, file.header, ""); w.nl(); }

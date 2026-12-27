@@ -21,8 +21,31 @@ import org.antlr.v4.runtime.misc.NotNull;
  * 		https://github.com/antlr/antlr4/issues/841
  */
 public interface ParseTreeListener {
+	/**
+	 * Called when the walker reaches a terminal node.
+	 *
+	 * @param node the terminal that was visited
+	 */
 	void visitTerminal(@NotNull TerminalNode node);
+
+	/**
+	 * Called when the walker reaches an error node.
+	 *
+	 * @param node the error node that was visited
+	 */
 	void visitErrorNode(@NotNull ErrorNode node);
+
+	/**
+	 * Called when the walker enters a rule node, before its children.
+	 *
+	 * @param ctx the rule context that was entered
+	 */
     void enterEveryRule(@NotNull ParserRuleContext ctx);
+
+	/**
+	 * Called when the walker exits a rule node, after its children.
+	 *
+	 * @param ctx the rule context that was exited
+	 */
     void exitEveryRule(@NotNull ParserRuleContext ctx);
 }

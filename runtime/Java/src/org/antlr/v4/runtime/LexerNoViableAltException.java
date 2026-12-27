@@ -14,6 +14,10 @@ import org.antlr.v4.runtime.misc.Utils;
 
 import java.util.Locale;
 
+/**
+ * Indicates that the lexer could not match the input at {@link #getStartIndex()}
+ * to any lexer rule.
+ */
 public class LexerNoViableAltException extends RecognitionException {
 	private static final long serialVersionUID = -730999203913001726L;
 
@@ -24,6 +28,14 @@ public class LexerNoViableAltException extends RecognitionException {
 	@Nullable
 	private final ATNConfigSet deadEndConfigs;
 
+	/**
+	 * Creates an exception for a lexer match that failed at {@code startIndex}.
+	 *
+	 * @param lexer lexer that failed, or {@code null}
+	 * @param input input the lexer was reading
+	 * @param startIndex input index where matching was attempted
+	 * @param deadEndConfigs configurations that could not match the next character
+	 */
 	public LexerNoViableAltException(@Nullable Lexer lexer,
 									 @NotNull CharStream input,
 									 int startIndex,
@@ -33,20 +45,44 @@ public class LexerNoViableAltException extends RecognitionException {
 		this.deadEndConfigs = deadEndConfigs;
 	}
 
+	/**
+	 * Returns the input index where matching was attempted.
+	 *
+	 * @return the start index passed to the constructor
+	 */
 	public int getStartIndex() {
 		return startIndex;
 	}
 
+	/**
+	 * Returns the configurations that could not match the next character.
+	 *
+	 * @return the dead-end configurations, or {@code null} when none were recorded
+	 */
 	@Nullable
 	public ATNConfigSet getDeadEndConfigs() {
 		return deadEndConfigs;
 	}
 
+	/**
+	 * Returns the input stream narrowed to {@link CharStream}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return the character stream passed to the constructor
+	 */
 	@Override
 	public CharStream getInputStream() {
 		return (CharStream)super.getInputStream();
 	}
 
+	/**
+	 * Returns the exception name and the text of the character at
+	 * {@link #getStartIndex()}, or an empty symbol when that index is outside
+	 * the input.
+	 *
+	 * @return a debug description of this exception
+	 */
 	@Override
 	public String toString() {
 		String symbol = "";

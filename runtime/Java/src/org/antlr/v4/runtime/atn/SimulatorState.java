@@ -20,13 +20,36 @@ import org.antlr.v4.runtime.misc.NotNull;
  * @author Sam Harwell
  */
 public class SimulatorState {
+	/**
+	 * Outer context supplied to prediction. A {@code null} constructor argument
+	 * is stored as {@link ParserRuleContext#emptyContext()}.
+	 */
 	public final ParserRuleContext outerContext;
 
+	/**
+	 * DFA state at which simulation starts.
+	 */
 	public final DFAState s0;
 
+	/**
+	 * {@code true} when prediction is using full (LL) context rather than SLL.
+	 */
 	public final boolean useContext;
+
+	/**
+	 * Portion of {@link #outerContext} not yet consumed while walking the DFA.
+	 */
 	public final ParserRuleContext remainingOuterContext;
 
+	/**
+	 * Captures one DFA simulation position.
+	 *
+	 * @param outerContext invoking context; {@code null} is stored as
+	 * {@link ParserRuleContext#emptyContext()}
+	 * @param s0 DFA state where simulation starts
+	 * @param useContext {@code true} for full-context prediction
+	 * @param remainingOuterContext outer context still to be matched
+	 */
 	public SimulatorState(ParserRuleContext outerContext, @NotNull DFAState s0, boolean useContext, ParserRuleContext remainingOuterContext) {
 		this.outerContext = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 		this.s0 = s0;

@@ -214,6 +214,13 @@ public class DecisionInfo {
 		this.decision = decision;
 	}
 
+	/**
+	 * Returns a brace-delimited summary of this decision's counts. Lookahead
+	 * totals and ATN transition counts are included; the maximum-lookahead
+	 * events are not.
+	 *
+	 * @return the summary text
+	 */
 	@Override
 	public String toString() {
 		return "{" +

@@ -16,10 +16,24 @@ import org.antlr.v4.runtime.Token;
  */
 public class ErrorNodeImpl extends TerminalNodeImpl implements ErrorNode
 {
+	/**
+	 * Creates an error node for {@code token}.
+	 *
+	 * @param token token consumed during recovery
+	 */
 	public ErrorNodeImpl(Token token) {
 		super(token);
 	}
 
+	/**
+	 * Dispatches to {@link ParseTreeVisitor#visitErrorNode}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param visitor visitor to accept
+	 * @param <T> result type of {@code visitor}
+	 * @return the value returned by {@code visitor}
+	 */
 	@Override
 	public <T> T accept(ParseTreeVisitor<? extends T> visitor) {
 		return visitor.visitErrorNode(this);

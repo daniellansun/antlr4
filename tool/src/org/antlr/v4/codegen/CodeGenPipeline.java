@@ -15,13 +15,30 @@ import org.stringtemplate.v4.gui.STViz;
 
 import java.util.List;
 
+/**
+ * Generates recognizer, listener, visitor, and vocabulary files for one grammar.
+ * Writes stop after the first new error. Direct Java emission is tried before templates.
+ */
 public class CodeGenPipeline {
+	/**
+	 * Grammar being generated.
+	 */
 	Grammar g;
 
+	/**
+	 * Stores the grammar this pipeline generates.
+	 *
+	 * @param g grammar to generate
+	 */
 	public CodeGenPipeline(Grammar g) {
 		this.g = g;
 	}
 
+	/**
+	 * Checks generated names, then writes the lexer or parser, optional
+	 * listener and visitor files, and the {@code .tokens} file.
+	 * Direct Java emission returns before any template walk.
+	 */
 	public void process() {
 		CodeGenerator gen = new CodeGenerator(g);
 		Target target = gen.getTarget();
@@ -136,6 +153,13 @@ public class CodeGenPipeline {
 		}
 	}
 
+	/**
+	 * Writes {@code template} as a header or monolithic recognizer source.
+	 *
+	 * @param template rendered recognizer template
+	 * @param gen active code generator
+	 * @param header {@code true} for a header file, {@code false} for source
+	 */
 	protected void writeRecognizer(ST template, CodeGenerator gen, boolean header) {
 		writeRecognizer(template, gen, header ? SourceType.HEADER : SourceType.SOURCE);
 	}

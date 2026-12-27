@@ -24,13 +24,24 @@ import java.util.Map;
 
 /** Parses {@code .tokens} vocabulary files imported via {@code tokenVocab}. */
 public class TokenVocabParser {
+	/**
+	 * G of this token vocab parser.
+	 */
 	protected final Grammar g;
 
+	/**
+	 * Creates a token vocab parser from {@code g}.
+	 *
+	 * @param g grammar being processed
+	 */
 	public TokenVocabParser(Grammar g) {
 		this.g = g;
 	}
 
-	/** Load a vocab file {@code <vocabName>.tokens} and return mapping. */
+	/** Load a vocab file {@code <vocabName>.tokens} and return mapping.
+	 *
+	 * @return the resulting {@code Map}
+	 */
 	public Map<String,Integer> load() {
 		Map<String,Integer> tokens = new LinkedHashMap<String,Integer>();
 		int maxTokenType = -1;
@@ -152,6 +163,8 @@ public class TokenVocabParser {
 	 *  .tokens files so that they ALWAYS are generated in the base output
 	 *  directory, which means the current directory for the command line tool if there
 	 *  was no output directory specified.
+	 *
+	 * @return a File descriptor for vocab file
 	 */
 	public File getImportedVocabFile() {
 		String vocabName = g.getOptionString("tokenVocab");

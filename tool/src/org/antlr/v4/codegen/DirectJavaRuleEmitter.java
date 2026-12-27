@@ -30,6 +30,17 @@ final class DirectJavaRuleEmitter {
 	private DirectJavaRuleEmitter() {
 	}
 
+	/**
+	 * Writes the context classes of {@code rf}, skipping left-factoring variants.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param contextSuperClass context superclass chunk, or {@code null}
+	 * @param rf rule function
+	 * @param tokenLabelType token type name
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitRuleFunctionContexts(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
 										 RuleFunction rf, String tokenLabelType) throws IOException
 	{
@@ -45,6 +56,18 @@ final class DirectJavaRuleEmitter {
 		}
 	}
 
+	/**
+	 * Writes one rule method, and its contexts when {@code includeContexts} is set.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param contextSuperClass context superclass chunk, or {@code null}
+	 * @param rf rule function
+	 * @param tokenLabelType token type name
+	 * @param includeContexts {@code true} to write context classes with the method
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitRuleFunction(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
 								 RuleFunction rf, String tokenLabelType, boolean includeContexts) throws IOException
 	{
@@ -81,6 +104,17 @@ final class DirectJavaRuleEmitter {
 		emitNormalRuleBody(w, parser, rf, tokenLabelType, null);
 	}
 
+	/**
+	 * Writes the body of an ordinary parser rule.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param rf rule function
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitNormalRuleBody(DirectJavaWriter w, Parser parser, RuleFunction rf,
 								   String tokenLabelType, JavaChildEmitter children) throws IOException
 	{
@@ -202,6 +236,18 @@ final class DirectJavaRuleEmitter {
 		}
 	}
 
+	/**
+	 * Writes a private left-factored or unfactored rule variant.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param rf variant rule function
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 * @param factored {@code true} for the factored variant
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLeftFactoredOrUnfactoredRuleBody(DirectJavaWriter w, Parser parser, RuleFunction rf,
 													 String tokenLabelType, JavaChildEmitter children,
 													 boolean factored) throws IOException
@@ -248,6 +294,17 @@ final class DirectJavaRuleEmitter {
 		emitLeftRecursiveRuleBody(w, parser, rf, tokenLabelType, null);
 	}
 
+	/**
+	 * Writes a left-recursive rule method.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param rf left-recursive rule function
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLeftRecursiveRuleBody(DirectJavaWriter w, Parser parser, LeftRecursiveRuleFunction rf,
 										  String tokenLabelType, JavaChildEmitter children) throws IOException
 	{
@@ -426,6 +483,15 @@ final class DirectJavaRuleEmitter {
 		w.nl();
 	}
 
+	/**
+	 * Writes rule modifiers, or {@code fallback} when the rule declares none.
+	 *
+	 * @param w destination writer
+	 * @param mods modifiers from the grammar, or {@code null}
+	 * @param fallback modifiers used when {@code mods} is empty
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitModifiers(DirectJavaWriter w, Collection<String> mods, String fallback) throws IOException {
 		if (mods != null && !mods.isEmpty()) {
 			for (String m : mods) w.s(m).c(' ');
@@ -568,10 +634,22 @@ final class DirectJavaRuleEmitter {
 		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, trailingNewline);
 	}
 
+	/**
+	 * Returns the context-type qualifier for {@code parser}.
+	 *
+	 * @param parser parser being generated, or {@code null}
+	 * @return context prefix, or an empty string
+	 */
 	static String ctxPrefix(Parser parser) {
 		return parser != null ? parser.ctxPrefix : "";
 	}
 
+	/**
+	 * Returns whether {@code parser} uses compact control flow.
+	 *
+	 * @param parser parser being generated, or {@code null}
+	 * @return {@code true} when compact control flow is enabled
+	 */
 	static boolean isCompactControlFlow(Parser parser) {
 		return parser != null && parser.compactControlFlow;
 	}

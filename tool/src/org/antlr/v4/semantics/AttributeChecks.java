@@ -26,13 +26,40 @@ import java.util.List;
  *  no side-effects.
  */
 public class AttributeChecks implements ActionSplitterListener {
+    /**
+     * G of this attribute checks.
+     */
     public Grammar g;
+    /**
+     * Null if action outside of rule.
+     */
     public Rule r;          // null if action outside of rule
+    /**
+     * Null if action outside of alt; could be in rule.
+     */
     public Alternative alt; // null if action outside of alt; could be in rule
+    /**
+     * Node of this attribute checks.
+     */
     public ActionAST node;
+	/**
+	 * Token within action.
+	 */
 	public Token actionToken; // token within action
+	/**
+	 * Err mgr of this attribute checks.
+	 */
 	public ErrorManager errMgr;
 
+    /**
+     * Creates a attribute checks from {@code g}, {@code r}, {@code alt}, {@code node}, {@code actionToken}.
+     *
+     * @param g grammar being processed
+     * @param r rule being checked
+     * @param alt alternative being built
+     * @param node grammar AST node for this construct
+     * @param actionToken the action token
+     */
     public AttributeChecks(Grammar g, Rule r, Alternative alt, ActionAST node, Token actionToken) {
         this.g = g;
         this.r = r;
@@ -42,6 +69,11 @@ public class AttributeChecks implements ActionSplitterListener {
 		this.errMgr = g.tool.errMgr;
     }
 
+    /**
+     * Checks all attribute expressions.
+     *
+     * @param g grammar being processed
+     */
     public static void checkAllAttributeExpressions(Grammar g) {
         for (ActionAST act : g.namedActions.values()) {
             AttributeChecks checker = new AttributeChecks(g, null, null, act, act.token);
@@ -74,6 +106,9 @@ public class AttributeChecks implements ActionSplitterListener {
         }
     }
 
+    /**
+     * Examines action.
+     */
     public void examineAction() {
 		//System.out.println("examine "+actionToken);
 		String text = actionToken.getText();
@@ -92,6 +127,13 @@ public class AttributeChecks implements ActionSplitterListener {
     // LISTENER METHODS
 
 	// $x.y
+	/**
+	 * Records the qualified attribute attr.
+	 *
+	 * @param expr action text that contained the reference
+	 * @param x left-hand token in the attribute expression
+	 * @param y right-hand token in the attribute expression
+	 */
 	@Override
 	public void qualifiedAttr(String expr, Token x, Token y) {
 		if ( g.isLexer() ) {
@@ -128,6 +170,13 @@ public class AttributeChecks implements ActionSplitterListener {
 		}
 	}
 
+	/**
+	 * Sets the attr.
+	 *
+	 * @param expr action text that contained the reference
+	 * @param x left-hand token in the attribute expression
+	 * @param rhs right-hand side of the assignment
+	 */
 	@Override
 	public void setAttr(String expr, Token x, Token rhs) {
 		if ( g.isLexer() ) {
@@ -148,6 +197,12 @@ public class AttributeChecks implements ActionSplitterListener {
 		new AttributeChecks(g, r, alt, node, rhs).examineAction();
 	}
 
+	/**
+	 * Attr.
+	 *
+	 * @param expr action text that contained the reference
+	 * @param x left-hand token in the attribute expression
+	 */
 	@Override
     public void attr(String expr, Token x) {
 		if ( g.isLexer() ) {
@@ -172,6 +227,13 @@ public class AttributeChecks implements ActionSplitterListener {
 		}
 	}
 
+	/**
+	 * Records the non-local local attr.
+	 *
+	 * @param expr action text that contained the reference
+	 * @param x left-hand token in the attribute expression
+	 * @param y right-hand token in the attribute expression
+	 */
 	@Override
 	public void nonLocalAttr(String expr, Token x, Token y) {
 		Rule r = g.getRule(x.getText());
@@ -186,6 +248,14 @@ public class AttributeChecks implements ActionSplitterListener {
 		}
 	}
 
+	/**
+	 * Sets the non local attr.
+	 *
+	 * @param expr action text that contained the reference
+	 * @param x left-hand token in the attribute expression
+	 * @param y right-hand token in the attribute expression
+	 * @param rhs right-hand side of the assignment
+	 */
 	@Override
 	public void setNonLocalAttr(String expr, Token x, Token y, Token rhs) {
 		Rule r = g.getRule(x.getText());
@@ -200,18 +270,54 @@ public class AttributeChecks implements ActionSplitterListener {
 		}
 	}
 
+	/**
+	 * Ignores a run of literal action text.
+	 *
+	 * @param text literal action text
+	 */
 	@Override
 	public void text(String text) { }
 
 	// don't care
+	/**
+	 * Ignores a template instance. This callback is not part of {@link org.antlr.v4.parse.ActionSplitterListener}.
+	 *
+	 * @param expr action text that contained the reference
+	 */
 	public void templateInstance(String expr) {   }
+	/**
+	 * Ignores an indirect template instance. This callback is not part of {@link org.antlr.v4.parse.ActionSplitterListener}.
+	 *
+	 * @param expr action text that contained the reference
+	 */
 	public void indirectTemplateInstance(String expr) {   }
+	/**
+	 * Ignores a set-expression attribute. This callback is not part of {@link org.antlr.v4.parse.ActionSplitterListener}.
+	 *
+	 * @param expr action text that contained the reference
+	 */
 	public void setExprAttribute(String expr) {   }
+	/**
+	 * Ignores a StringTemplate attribute assignment. This callback is not part of {@link org.antlr.v4.parse.ActionSplitterListener}.
+	 *
+	 * @param expr action text that contained the reference
+	 */
 	public void setSTAttribute(String expr) {  }
+	/**
+	 * Ignores a template expression. This callback is not part of {@link org.antlr.v4.parse.ActionSplitterListener}.
+	 *
+	 * @param expr action text that contained the reference
+	 */
 	public void templateExpr(String expr) {  }
 
 	// SUPPORT
 
+	/**
+	 * Resolves the isolated reference rule ref.
+	 *
+	 * @param x left-hand name in the attribute expression
+	 * @return the resulting {@code Rule}
+	 */
 	public Rule isolatedRuleRef(String x) {
 		if ( node.resolver instanceof Grammar ) return null;
 

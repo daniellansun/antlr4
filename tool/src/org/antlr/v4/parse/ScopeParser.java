@@ -45,11 +45,25 @@ public class ScopeParser {
 	 * </code>
 	 * <p>
 	 * convert to an attribute scope.
+	 *
+	 * @param action action text or action AST
+	 * @param s the text
+	 * @param g grammar being processed
+	 * @return the resulting {@code AttributeDict}
 	 */
 	public static AttributeDict parseTypedArgList(@Nullable ActionAST action, String s, Grammar g) {
 		return parse(action, s, ',', g);
 	}
 
+	/**
+	 * Parses the input.
+	 *
+	 * @param action action text or action AST
+	 * @param s the text
+	 * @param separator the separator
+	 * @param g grammar being processed
+	 * @return the resulting {@code AttributeDict}
+	 */
 	public static AttributeDict parse(@Nullable ActionAST action, String s, char separator, Grammar g) {
 		AttributeDict dict = new AttributeDict();
 		List<Tuple2<String, Integer>> decls = splitDecls(s, separator);
@@ -69,6 +83,11 @@ public class ScopeParser {
 	 * and type declarations.  Also handle "int x=3" and 'T t = new T("foo")'
 	 * but if the separator is ',' you cannot use ',' in the initvalue
 	 * unless you escape use "\," escape.
+	 *
+	 * @param action action text or action AST
+	 * @param decl source text of the attribute declaration
+	 * @param g grammar being processed
+	 * @return the resulting {@code Attribute}
 	 */
 	public static Attribute parseAttributeDef(@Nullable ActionAST action, @NotNull Tuple2<String, Integer> decl, Grammar g) {
 		if (decl.getItem1() == null) return null;
@@ -149,6 +168,15 @@ public class ScopeParser {
 		return attr;
 	}
 
+	/**
+	 * Parses prefix decl.
+	 *
+	 * @param attr the attr
+	 * @param decl source text of the attribute declaration
+	 * @param a the {@code ActionAST} value
+	 * @param g grammar being processed
+	 * @return the resulting {@code Tuple2}
+	 */
 	public static Tuple2<Integer, Integer> _parsePrefixDecl(Attribute attr, String decl, ActionAST a, Grammar g) {
 		// walk backwards looking for start of an ID
 		boolean inID = false;
@@ -204,6 +232,15 @@ public class ScopeParser {
 		return Tuple.create(start, stop);
 	}
 
+	/**
+	 * Parses postfix decl.
+	 *
+	 * @param attr the attr
+	 * @param decl source text of the attribute declaration
+	 * @param a the {@code ActionAST} value
+	 * @param g grammar being processed
+	 * @return the resulting {@code Tuple2}
+	 */
 	public static Tuple2<Integer, Integer> _parsePostfixDecl(Attribute attr, String decl, ActionAST a, Grammar g) {
 		int start = -1;
 		int stop = -1;
@@ -268,6 +305,10 @@ public class ScopeParser {
 	 * <p>
 	 * convert to a list of attributes.  Allow nested square brackets etc...
 	 * Set separatorChar to ';' or ',' or whatever you want.
+	 *
+	 * @param s the text
+	 * @param separatorChar the separator char
+	 * @return the resulting {@code List}
 	 */
 	public static List<Tuple2<String, Integer>> splitDecls(String s, int separatorChar) {
 		List<Tuple2<String, Integer>> args = new ArrayList<Tuple2<String, Integer>>();
@@ -279,6 +320,11 @@ public class ScopeParser {
 	 * Advance past a quoted literal that opened at {@code open}. A backslash
 	 * escapes the next character, including a quote and another backslash, so
 	 * a literal that ends in {@code \\} keeps its closer.
+	 *
+	 * @param text literal action text
+	 * @param open the open
+	 * @param quote the quote
+	 * @return the resulting {@code int}
 	 */
 	private static int scanQuoted(String text, int open, char quote) {
 		int n = text.length();
@@ -332,6 +378,16 @@ public class ScopeParser {
 		return sb.toString();
 	}
 
+	/**
+	 * Splits argument list.
+	 *
+	 * @param actionText the action text
+	 * @param start the start
+	 * @param targetChar the target char
+	 * @param separatorChar the separator char
+	 * @param args command-line or template arguments
+	 * @return the resulting {@code int}
+	 */
 	public static int _splitArgumentList(String actionText,
 	                                     int start,
 	                                     int targetChar,

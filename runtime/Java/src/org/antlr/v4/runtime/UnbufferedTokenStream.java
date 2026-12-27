@@ -11,7 +11,14 @@ import org.antlr.v4.runtime.misc.NotNull;
 
 import java.util.Arrays;
 
+/**
+ * A {@link TokenStream} that keeps only a moving window of tokens.
+ * {@link #size()} is not supported. Text outside the current window is not available.
+ */
 public class UnbufferedTokenStream implements TokenStream {
+	/**
+	 * Source that supplies tokens through {@link TokenSource#nextToken()}.
+	 */
 	protected TokenSource tokenSource;
 
 	/**
@@ -79,10 +86,19 @@ public class UnbufferedTokenStream implements TokenStream {
 	 */
 	private static final int SHRINK_THRESHOLD = 4096;
 
+	/**
+	 * Creates a stream with a 256-token window and fetches the first token.
+	 * @param tokenSource source of tokens
+	 */
 	public UnbufferedTokenStream(TokenSource tokenSource) {
 		this(tokenSource, 256);
 	}
 
+	/**
+	 * Creates a stream with a window of {@code bufferSize} tokens and fetches the first token.
+	 * @param tokenSource source of tokens
+	 * @param bufferSize initial window length
+	 */
 	public UnbufferedTokenStream(TokenSource tokenSource, int bufferSize) {
 		this.tokenSource = tokenSource;
 		this.tokens = new Token[bufferSize];
@@ -92,6 +108,12 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Returns the token at absolute index {@code i} when it is still in the window.
+	 * @param i absolute token index
+	 * @return the token
+	 * @throws IndexOutOfBoundsException when {@code i} is outside the window
+	 */
 	public Token get(int i) {
 		int bufferStartIndex = getBufferStartIndex();
 		if (i < bufferStartIndex || i >= bufferStartIndex + n) {
@@ -102,6 +124,12 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Returns the token at lookahead {@code i}. {@code -1} returns {@link #lastToken}.
+	 * @param i lookahead offset
+	 * @return the token
+	 * @throws IndexOutOfBoundsException when {@code i} addresses a negative buffer slot
+	 */
 	public Token LT(int i) {
 		if ( i==-1 ) {
 			return lastToken;
@@ -122,29 +150,54 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Returns the type of {@link #LT(int)}.
+	 * @param i lookahead offset
+	 * @return the token type
+	 */
 	public int LA(int i) {
 		return LT(i).getType();
 	}
 
 	@Override
+	/**
+	 * Returns {@link #tokenSource}.
+	 * @return the token source
+	 */
 	public TokenSource getTokenSource() {
 		return tokenSource;
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns an empty string. This stream does not retain the whole input.
+	 * @return an empty string
+	 */
 	public String getText() {
 		return "";
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the text of {@code ctx}'s source interval when that interval is still buffered.
+	 * @param ctx context whose source interval is rendered
+	 * @return the concatenated token text
+	 */
 	public String getText(RuleContext ctx) {
 		return getText(ctx.getSourceInterval());
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the text from {@code start} through {@code stop} when both are tokens.
+	 * @param start first symbol
+	 * @param stop last symbol
+	 * @return the concatenated token text
+	 * @throws UnsupportedOperationException when either symbol is not a {@link Token}
+	 */
 	public String getText(Object start, Object stop) {
 		if (start instanceof Token && stop instanceof Token) {
 			return getText(Interval.of(((Token)start).getTokenIndex(), ((Token)stop).getTokenIndex()));
@@ -154,6 +207,10 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Advances one token. With no active mark at the end of the window, the buffer is flushed.
+	 * @throws IllegalStateException when the next token is EOF
+	 */
 	public void consume() {
 		if (LA(1) == Token.EOF) {
 			throw new IllegalStateException("cannot consume EOF");
@@ -186,6 +243,7 @@ public class UnbufferedTokenStream implements TokenStream {
 	/** Make sure we have 'need' elements from current position {@link #p p}. Last valid
 	 *  {@code p} index is {@code tokens.length-1}.  {@code p+need-1} is the tokens index 'need' elements
 	 *  ahead.  If we need 1 element, {@code (p+1-1)==p} must be less than {@code tokens.length}.
+	 * @param want number of tokens that must be available from {@link #p}
 	 */
 	protected void sync(int want) {
 		int need = (p+want-1) - n + 1; // how many more elements we need?
@@ -198,6 +256,8 @@ public class UnbufferedTokenStream implements TokenStream {
 	 * Add {@code n} elements to the buffer. Returns the number of tokens
 	 * actually added to the buffer. If the return value is less than {@code n},
 	 * then EOF was reached before {@code n} tokens could be added.
+	 * @param n number of tokens requested
+	 * @return the number of tokens added
 	 */
 	protected int fill(int n) {
 		for (int i=0; i<n; i++) {
@@ -212,6 +272,11 @@ public class UnbufferedTokenStream implements TokenStream {
 		return n;
 	}
 
+	/**
+	 * Appends {@code t}, growing the window when it is full.
+	 * A {@link WritableToken} receives the absolute index of the new slot.
+	 * @param t token to store
+	 */
 	protected void add(@NotNull Token t) {
 		if ( n>=tokens.length ) {
 			tokens = Arrays.copyOf(tokens, UnbufferedCharStream.growBufferLength(tokens.length, n + 1));
@@ -230,6 +295,7 @@ public class UnbufferedTokenStream implements TokenStream {
 	 * <p>The specific marker value used for this class allows for some level of
 	 * protection against misuse where {@code seek()} is called on a mark or
 	 * {@code release()} is called in the wrong order.</p>
+	 * @return a negative marker that must be released in reverse order
 	 */
 	@Override
 	public int mark() {
@@ -243,6 +309,11 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Releases {@code marker}. The last release shifts the live tail to the start of the window.
+	 * @param marker marker returned by {@link #mark()}
+	 * @throws IllegalStateException when {@code marker} is not the most recent mark
+	 */
 	public void release(int marker) {
 		int expectedMark = -numMarkers;
 		if ( marker!=expectedMark ) {
@@ -288,11 +359,21 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Returns the absolute index of the token about to be read.
+	 * @return {@link #currentTokenIndex}
+	 */
 	public int index() {
 		return currentTokenIndex;
 	}
 
 	@Override
+	/**
+	 * Moves the cursor to absolute index {@code index} when that token is still buffered.
+	 * @param index absolute token index
+	 * @throws IllegalArgumentException when {@code index} is before the window
+	 * @throws UnsupportedOperationException when {@code index} is past the buffered tokens
+	 */
 	public void seek(int index) { // seek to absolute index
 		if (index == currentTokenIndex) {
 			return;
@@ -324,17 +405,32 @@ public class UnbufferedTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * This stream does not know the total number of tokens.
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 */
 	public int size() {
 		throw new UnsupportedOperationException("Unbuffered stream cannot know its size");
 	}
 
 	@Override
+	/**
+	 * Returns the source name of {@link #tokenSource}.
+	 * @return that name
+	 */
 	public String getSourceName() {
 		return tokenSource.getSourceName();
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the text of {@code interval} when it lies entirely in the current window.
+	 * @param interval absolute token indexes
+	 * @return the concatenated token text, stopping at EOF
+	 * @throws UnsupportedOperationException when {@code interval} is outside the window
+	 */
 	public String getText(Interval interval) {
 		int bufferStartIndex = getBufferStartIndex();
 		// Window is the filled count, not the array capacity. Slack slots are null.
@@ -362,6 +458,10 @@ public class UnbufferedTokenStream implements TokenStream {
 		return buf.toString();
 	}
 
+	/**
+	 * Returns the absolute index of {@code tokens[0]}.
+	 * @return {@link #currentTokenIndex} minus {@link #p}
+	 */
 	protected final int getBufferStartIndex() {
 		return currentTokenIndex - p;
 	}

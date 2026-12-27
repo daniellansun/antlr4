@@ -79,6 +79,8 @@ public class TokenTagToken extends CommonToken {
 	 *
 	 * <p>The implementation for {@link TokenTagToken} returns the token tag
 	 * formatted with {@code <} and {@code >} delimiters.</p>
+	 *
+	 * @return {@code <label:tokenName>} when a label is present, otherwise {@code <tokenName>}
 	 */
 	@Override
 	public String getText() {
@@ -94,6 +96,8 @@ public class TokenTagToken extends CommonToken {
 	 *
 	 * <p>The implementation for {@link TokenTagToken} returns a string of the form
 	 * {@code tokenName:type}.</p>
+	 *
+	 * @return {@code tokenName:type}
 	 */
 	@Override
 	public String toString() {

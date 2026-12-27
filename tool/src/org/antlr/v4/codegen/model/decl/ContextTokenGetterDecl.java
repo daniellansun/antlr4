@@ -10,8 +10,18 @@ import org.antlr.v4.codegen.OutputModelFactory;
 
 /** {@code public Token X() { }} */
 public class ContextTokenGetterDecl extends ContextGetterDecl {
+	/**
+	 * {@code true} when the token element is optional.
+	 */
 	public boolean optional;
 
+	/**
+	 * Stores the getter name and whether the token is optional.
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param name getter name
+	 * @param optional {@code true} when the token element is optional
+	 */
 	public ContextTokenGetterDecl(OutputModelFactory factory, String name, boolean optional) {
 		super(factory, name);
 		this.optional = optional;

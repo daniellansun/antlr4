@@ -42,6 +42,9 @@ public class CharSupport {
 	 *  has value 0x100, you will get "\\u0100".  ASCII gets the usual
 	 *  char (non-hex) representation.  Non-ASCII characters are spit out
 	 *  as \\uXXXX or \\u{XXXXXX} escapes.
+	 *
+	 * @param c the {@code int} value
+	 * @return a string representing the escaped char for code c
 	 */
 	public static String getANTLRCharLiteralForChar(int c) {
 		String result;
@@ -78,12 +81,21 @@ public class CharSupport {
 	/** Given a literal like (the 3 char sequence with single quotes) 'a',
 	 *  return the int value of 'a'. Convert escape sequences here also.
 	 *  Return -1 if not single char.
+	 *
+	 * @param literal the literal
+	 * @return the char value from grammar char literal
 	 */
 	public static int getCharValueFromGrammarCharLiteral(String literal) {
 		if ( literal==null || literal.length()<3 ) return -1;
 		return getCharValueFromCharInGrammarLiteral(literal.substring(1,literal.length()-1));
 	}
 
+	/**
+	 * Returns the string from grammar string literal.
+	 *
+	 * @param literal the literal
+	 * @return the string from grammar string literal
+	 */
 	public static String getStringFromGrammarStringLiteral(String literal) {
 		StringBuilder buf = new StringBuilder();
 		int i = 1; // skip first quote
@@ -132,6 +144,9 @@ public class CharSupport {
 	/** Given char x or \\t or \\u1234 return the char value.
 	 *  Unnecessary escapes like '\{' yield -1, as does a code point
 	 *  outside {@code U+0000..U+10FFFF}.
+	 *
+	 * @param cstr the cstr
+	 * @return the char value from char in grammar literal
 	 */
 	public static int getCharValueFromCharInGrammarLiteral(String cstr) {
 		switch ( cstr.length() ) {
@@ -169,6 +184,14 @@ public class CharSupport {
 		}
 	}
 
+	/**
+	 * Parses hex value.
+	 *
+	 * @param cstr the cstr
+	 * @param startOff the start off
+	 * @param endOff the end off
+	 * @return the resulting {@code int}
+	 */
 	public static int parseHexValue(String cstr, int startOff, int endOff) {
 		if (startOff < 0 || endOff < 0) {
 			return -1;
@@ -186,10 +209,22 @@ public class CharSupport {
 		return result;
 	}
 
+	/**
+	 * Returns {@code s} with an upper-case first character.
+	 *
+	 * @param s the text
+	 * @return {@code s} with an upper-case first character
+	 */
 	public static String capitalize(String s) {
 		return Character.toUpperCase(s.charAt(0)) + s.substring(1);
 	}
 
+	/**
+	 * Returns the interval set escaped string.
+	 *
+	 * @param intervalSet the interval set
+	 * @return the interval set escaped string
+	 */
 	public static String getIntervalSetEscapedString(IntervalSet intervalSet) {
 		StringBuilder buf = new StringBuilder();
 		Iterator<Interval> iter = intervalSet.getIntervals().iterator();
@@ -203,6 +238,13 @@ public class CharSupport {
 		return buf.toString();
 	}
 
+	/**
+	 * Returns the range escaped string.
+	 *
+	 * @param codePointStart the code point start
+	 * @param codePointEnd the code point end
+	 * @return the range escaped string
+	 */
 	public static String getRangeEscapedString(int codePointStart, int codePointEnd) {
 		return codePointStart != codePointEnd
 				? getANTLRCharLiteralForChar(codePointStart) + ".." + getANTLRCharLiteralForChar(codePointEnd)

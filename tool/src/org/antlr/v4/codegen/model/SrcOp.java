@@ -12,7 +12,10 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 /** Base output model node for target-language statements and expressions inside rules. */
 public abstract class SrcOp extends OutputModelObject {
-	/** Used to create unique var names etc... */
+	/**
+	 * Token index of {@link #ast}, used to build unique variable names.
+	 * Left at {@code 0} when {@code ast} is {@code null}.
+	 */
 	public int uniqueID; // TODO: do we need?
 
 	/** All operations know in which block they live:
@@ -24,9 +27,24 @@ public abstract class SrcOp extends OutputModelObject {
 	 */
 	public CodeBlock enclosingBlock;
 
+	/**
+	 * Rule function that was current when this operation was created.
+	 */
 	public RuleFunction enclosingRuleRunction;
 
+	/**
+	 * Creates an operation with no grammar AST.
+	 *
+	 * @param factory output-model factory building this operation
+	 */
 	public SrcOp(OutputModelFactory factory) { this(factory,null); }
+	/**
+	 * Stores {@code ast}, sets {@link #uniqueID} from its token index, and
+	 * records the factory's current block and rule function.
+	 *
+	 * @param factory output-model factory building this operation
+	 * @param ast grammar node, or {@code null}
+	 */
 	public SrcOp(OutputModelFactory factory, GrammarAST ast) {
 		super(factory,ast);
 		if ( ast!=null ) uniqueID = ast.token.getTokenIndex();
@@ -34,7 +52,12 @@ public abstract class SrcOp extends OutputModelObject {
 		enclosingRuleRunction = factory.getCurrentRuleFunction();
 	}
 
-	/** Walk upwards in model tree, looking for outer alt's code block */
+	/**
+	 * Walk upwards in model tree, looking for outer alt's code block.
+	 *
+	 * @return the outermost alternative block that encloses this operation,
+	 * or this node when it is already that block, or {@code null}
+	 */
 	public CodeBlockForOuterMostAlt getOuterMostAltCodeBlock() {
 		if ( this instanceof CodeBlockForOuterMostAlt ) {
 			return (CodeBlockForOuterMostAlt)this;
@@ -49,7 +72,12 @@ public abstract class SrcOp extends OutputModelObject {
 		return null;
 	}
 
-	/** Return label alt or return name of rule */
+	/**
+	 * Return label alt or return name of rule.
+	 *
+	 * @return the outermost alternative label, or the enclosing rule name
+	 * when that alternative is unlabeled
+	 */
 	public String getContextName() {
 		CodeBlockForOuterMostAlt alt = getOuterMostAltCodeBlock();
 		if ( alt!=null && alt.altLabel!=null ) return alt.altLabel;

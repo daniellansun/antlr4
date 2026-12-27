@@ -92,6 +92,9 @@ public interface IntStream {
 	 * calls to {@link #consume consume()} have occurred from the beginning of
 	 * the stream before calling this method.</p>
 	 *
+	 * @param i lookahead offset; {@code 1} is the current symbol
+	 * @return the symbol value at offset {@code i}, or {@link #EOF} at or past
+	 * the end of the stream
 	 * @throws UnsupportedOperationException if the stream does not support
 	 * retrieving the value of the specified symbol
 	 */
@@ -166,6 +169,8 @@ public interface IntStream {
 	 * <p>The behavior of this method is unspecified if no call to an
 	 * {@link IntStream initializing method} has occurred after this stream was
 	 * constructed.</p>
+	 *
+	 * @return the index of the symbol referred to by {@code LA(1)}
 	 */
 	int index();
 
@@ -203,6 +208,7 @@ public interface IntStream {
 	 * Returns the total number of symbols in the stream, including a single EOF
 	 * symbol.
 	 *
+	 * @return the number of symbols in the stream, including a single EOF symbol
 	 * @throws UnsupportedOperationException if the size of the stream is
 	 * unknown.
 	 */
@@ -212,6 +218,8 @@ public interface IntStream {
 	 * Gets the name of the underlying symbol source. This method returns a
 	 * non-null, non-empty string. If such a name is not known, this method
 	 * returns {@link #UNKNOWN_SOURCE_NAME}.
+	 *
+	 * @return the source name
 	 */
 	@NotNull
 	public String getSourceName();

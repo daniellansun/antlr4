@@ -44,9 +44,18 @@ import java.util.Set;
 
 /** The DOT (part of graphviz) generation aspect. */
 public class DOTGenerator {
+	/**
+	 * Whether strip nonreduced states is enabled.
+	 */
 	public static final boolean STRIP_NONREDUCED_STATES = false;
 
+	/**
+	 * Arrowhead of this DOT generator.
+	 */
 	protected String arrowhead="normal";
+	/**
+	 * Rankdir of this DOT generator.
+	 */
 	protected String rankdir="LR";
 
 	private static final String DOT_TEMPLATES_PATH = "org/antlr/v4/tool/templates/dot/graphs.stg";
@@ -66,13 +75,26 @@ public class DOTGenerator {
 		return current == DEFAULT_STLIB ? THREAD_STLIB.get() : current;
 	}
 
+    /**
+     * Grammar of this DOT generator.
+     */
     protected Grammar grammar;
 
-    /** This aspect is associated with a grammar */
+    /** This aspect is associated with a grammar
+     *
+     * @param grammar grammar being processed
+     */
 	public DOTGenerator(Grammar grammar) {
 		this.grammar = grammar;
 	}
 
+	/**
+	 * Returns the DOT.
+	 *
+	 * @param dfa the DFA
+	 * @param isLexer the is lexer
+	 * @return the DOT
+	 */
 	public String getDOT(DFA dfa, boolean isLexer) {
 		if ( dfa.s0.get()==null )	return null;
 
@@ -124,6 +146,12 @@ public class DOTGenerator {
 		return Utils.sortLinesInString(output);
 	}
 
+	/**
+	 * Returns the state label.
+	 *
+	 * @param s the {@code DFAState} value
+	 * @return the state label
+	 */
 	protected String getStateLabel(DFAState s) {
 		if ( s==null ) return "null";
 		StringBuilder buf = new StringBuilder(250);
@@ -168,10 +196,23 @@ public class DOTGenerator {
         return stateLabel;
     }
 
+	/**
+	 * Returns the DOT.
+	 *
+	 * @param startState the start state
+	 * @return the DOT
+	 */
 	public String getDOT(ATNState startState) {
 		return getDOT(startState, false);
 	}
 
+	/**
+	 * Returns the DOT.
+	 *
+	 * @param startState the start state
+	 * @param isLexer the is lexer
+	 * @return the DOT
+	 */
 	public String getDOT(ATNState startState, boolean isLexer) {
 		Set<String> ruleNames = grammar.rules.keySet();
 		String[] names = new String[ruleNames.size()+1];
@@ -183,6 +224,11 @@ public class DOTGenerator {
     /** Return a String containing a DOT description that, when displayed,
      *  will show the incoming state machine visually.  All nodes reachable
      *  from startState will be included.
+     *
+     * @param startState the start state
+     * @param ruleNames the rule names
+     * @param isLexer the is lexer
+     * @return a String containing a DOT description that, when displayed, will show the incoming state machine visually
      */
 	public String getDOT(ATNState startState, String[] ruleNames, boolean isLexer) {
 		if ( startState==null )	return null;
@@ -430,7 +476,10 @@ public class DOTGenerator {
 
     /** Fix edge strings so they print out in DOT properly;
 	 *  generate any gated predicates on edge too.
-	 */
+     *
+     * @param label label AST
+     * @return the edge label
+     */
     protected String getEdgeLabel(String label) {
 		label = label.replace("\\", "\\\\");
 		label = label.replace("\"", "\\\"");
@@ -439,6 +488,12 @@ public class DOTGenerator {
         return label;
     }
 
+	/**
+	 * Returns the state label.
+	 *
+	 * @param s ATN state to visit
+	 * @return the state label
+	 */
 	protected String getStateLabel(ATNState s) {
 		if ( s==null ) return "null";
 		String stateLabel = "";

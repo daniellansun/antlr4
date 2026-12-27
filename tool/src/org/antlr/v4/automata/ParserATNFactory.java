@@ -97,6 +97,11 @@ public class ParserATNFactory implements ATNFactory {
 	@NotNull
 	private final TailEpsilonRemover tailEpsilonRemover;
 
+	/**
+	 * Creates a parser ATN factory from {@code g}.
+	 *
+	 * @param g grammar being processed
+	 */
 	public ParserATNFactory(@NotNull Grammar g) {
 		if (g == null) {
 			throw new NullPointerException("g");
@@ -146,6 +151,11 @@ public class ParserATNFactory implements ATNFactory {
 		return trackEpsilonBlocks();
 	}
 
+	/**
+	 * Creates ATN.
+	 *
+	 * @return the resulting {@code ATN}
+	 */
 	@NotNull
 	@Override
 	public ATN createATN() {
@@ -225,17 +235,35 @@ public class ParserATNFactory implements ATNFactory {
 		}
 	}
 
+	/**
+	 * Sets the current rule name.
+	 *
+	 * @param name the name
+	 */
 	@Override
 	public void setCurrentRuleName(@NotNull String name) {
 		this.currentRule = g.getRule(name);
 	}
 
+	/**
+	 * Sets {@code currentOuterAlt}.
+	 *
+	 * @param alt alternative being built
+	 */
 	@Override
 	public void setCurrentOuterAlt(int alt) {
 		currentOuterAlt = alt;
 	}
 
 	/* start->ruleblock->end */
+	/**
+	 * Builds the ATN fragment for one rule.
+	 *
+	 * @param ruleAST rule AST being entered or finished
+	 * @param name the name
+	 * @param blk ATN fragment for the quantified element
+	 * @return the resulting {@code Handle}
+	 */
 	@NotNull
 	@Override
 	public Handle rule(@NotNull GrammarAST ruleAST, @NotNull String name, @NotNull Handle blk) {
@@ -336,6 +364,9 @@ public class ParserATNFactory implements ATNFactory {
 	 * where {@code (r)} is the start of rule {@code r} and the trailing
 	 * {@code o} is not linked to from rule ref state directly (uses
 	 * {@link RuleTransition#followState}).
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the resulting {@code Handle}
 	 */
 	@NotNull
 	@Override
@@ -344,6 +375,12 @@ public class ParserATNFactory implements ATNFactory {
 		return h;
 	}
 
+	/**
+	 * Builds the ATN fragment for the rule ref.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the resulting {@code Handle}
+	 */
 	@NotNull
 	public Handle _ruleRef(@NotNull GrammarAST node) {
 		Rule r = g.getRule(node.getText());
@@ -365,6 +402,12 @@ public class ParserATNFactory implements ATNFactory {
 		return new Handle(left, right);
 	}
 
+	/**
+	 * Adds follow link.
+	 *
+	 * @param ruleIndex the rule index
+	 * @param right end state of the fragment
+	 */
 	public void addFollowLink(int ruleIndex, ATNState right) {
 		// add follow edge from end of invoked rule
 		RuleStopState stop = atn.ruleToStopState[ruleIndex];
@@ -425,6 +468,12 @@ public class ParserATNFactory implements ATNFactory {
 		return new Handle(left, right);
 	}
 
+	/**
+	 * Builds the ATN fragment for an action.
+	 *
+	 * @param action action text or action AST
+	 * @return the resulting {@code Handle}
+	 */
 	@NotNull
 	@Override
 	public Handle action(@NotNull String action) {
@@ -517,12 +566,24 @@ public class ParserATNFactory implements ATNFactory {
 		return h;
 	}
 
+	/**
+	 * Links one alternative into a single ATN fragment.
+	 *
+	 * @param els element fragments of one alternative
+	 * @return the resulting {@code Handle}
+	 */
 	@NotNull
 	@Override
 	public Handle alt(@NotNull List<Handle> els) {
 		return elemList(els);
 	}
 
+	/**
+	 * Links element fragments into one ATN fragment.
+	 *
+	 * @param els element fragments of one alternative
+	 * @return the resulting {@code Handle}
+	 */
 	@NotNull
 	public Handle elemList(@NotNull List<Handle> els) {
 		int n = els.size();
@@ -768,6 +829,9 @@ public class ParserATNFactory implements ATNFactory {
 		}
 	}
 
+    /**
+     * Adds rule follow links.
+     */
     public void addRuleFollowLinks() {
         for (ATNState p : atn.states) {
             if ( p!=null &&
@@ -801,12 +865,24 @@ public class ParserATNFactory implements ATNFactory {
 		return n;
 	}
 
+	/**
+	 * Returns {@code t}.
+	 *
+	 * @param t the {@code Handle} value
+	 * @return {@code t}
+	 */
 	@NotNull
 	@Override
 	public Handle label(@NotNull Handle t) {
 		return t;
 	}
 
+	/**
+	 * Returns {@code t}.
+	 *
+	 * @param t the {@code Handle} value
+	 * @return {@code t}
+	 */
 	@NotNull
 	@Override
 	public Handle listLabel(@NotNull Handle t) {

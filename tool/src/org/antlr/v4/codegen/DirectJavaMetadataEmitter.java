@@ -31,6 +31,15 @@ final class DirectJavaMetadataEmitter {
 	private DirectJavaMetadataEmitter() {
 	}
 
+	/**
+	 * Writes a monolithic, lean, context, or DFA parser file.
+	 *
+	 * @param w destination writer
+	 * @param file parser file model
+	 * @param sourceType output flavor
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitParserFile(DirectJavaWriter w, ParserFile file, SourceType sourceType) throws IOException {
 		if (sourceType == SourceType.SOURCE_DFA) {
 			emitParserFileDFA(w, file);
@@ -183,6 +192,14 @@ final class DirectJavaMetadataEmitter {
 		w.c('}');
 	}
 
+	/**
+	 * Writes a lexer source file.
+	 *
+	 * @param w destination writer
+	 * @param file lexer file model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLexerFile(DirectJavaWriter w, LexerFile file) throws IOException {
 		Lexer lx = file.lexer;
 		emitFileHeaderAndPkg(w, file.grammarFileName, file.ANTLRVersion, file.genPackage);
@@ -266,6 +283,16 @@ final class DirectJavaMetadataEmitter {
 		w.pop().nl().c('}');
 	}
 
+	/**
+	 * Writes the generated-from comment and an optional package declaration.
+	 *
+	 * @param w destination writer
+	 * @param gfn grammar file name
+	 * @param ver ANTLR version
+	 * @param pkg package name, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitFileHeaderAndPkg(DirectJavaWriter w, String gfn, String ver, String pkg) throws IOException {
 		w.s("// Generated from ").s(DirectJavaWriter.escapeJava(gfn)).s(" by ANTLR ").ln(ver);
 		if (pkg != null && !pkg.isEmpty()) w.s("package ").s(pkg).ln(";");
@@ -372,6 +399,14 @@ final class DirectJavaMetadataEmitter {
 		}
 	}
 
+	/**
+	 * Writes the serialized ATN field and the deserialized {@code _ATN}.
+	 *
+	 * @param w destination writer
+	 * @param model serialized ATN model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSerializedATN(DirectJavaWriter w, SerializedATN model) throws IOException {
 		List<String[]> compactSegments = model.getCompactSegments();
 		if (compactSegments != null && !compactSegments.isEmpty()) {

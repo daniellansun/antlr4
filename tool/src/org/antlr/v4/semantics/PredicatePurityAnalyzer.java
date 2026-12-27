@@ -58,24 +58,80 @@ public final class PredicatePurityAnalyzer {
 	 * re-entrant nested-block nullability walks completely disjoint.
 	 */
 	private static final class TraversalScratch {
+		/**
+		 * States of this traversal scratch.
+		 */
 		final List<ATNState> states;
+		/**
+		 * State count of this traversal scratch.
+		 */
 		final int stateCount;
+		/**
+		 * Q before of this traversal scratch.
+		 */
 		final int[] qBefore;
+		/**
+		 * Q after of this traversal scratch.
+		 */
 		final int[] qAfter;
+		/**
+		 * Q nested of this traversal scratch.
+		 */
 		final int[] qNested;
+		/**
+		 * Visited before of this traversal scratch.
+		 */
 		final int[] visitedBefore;
+		/**
+		 * Visited after of this traversal scratch.
+		 */
 		final int[] visitedAfter;
+		/**
+		 * Visited nested of this traversal scratch.
+		 */
 		final int[] visitedNested;
+		/**
+		 * Stamp before of this traversal scratch.
+		 */
 		int stampBefore;
+		/**
+		 * Stamp after of this traversal scratch.
+		 */
 		int stampAfter;
+		/**
+		 * Stamp nested of this traversal scratch.
+		 */
 		int stampNested;
+		/**
+		 * Before head of this traversal scratch.
+		 */
 		int beforeHead;
+		/**
+		 * Before tail of this traversal scratch.
+		 */
 		int beforeTail;
+		/**
+		 * After head of this traversal scratch.
+		 */
 		int afterHead;
+		/**
+		 * After tail of this traversal scratch.
+		 */
 		int afterTail;
+		/**
+		 * Depth zero preds of this traversal scratch.
+		 */
 		final Set<PredicateTransition> depthZeroPreds = new HashSet<PredicateTransition>();
+		/**
+		 * Reported preds of this traversal scratch.
+		 */
 		final Set<PredicateTransition> reportedPreds = new HashSet<PredicateTransition>();
 
+		/**
+		 * Creates a traversal scratch from {@code atn}.
+		 *
+		 * @param atn the ATN
+		 */
 		TraversalScratch(ATN atn) {
 			this.states = atn.states;
 			this.stateCount = states.size();
@@ -88,6 +144,9 @@ public final class PredicatePurityAnalyzer {
 			this.visitedNested = new int[n];
 		}
 
+		/**
+		 * Begin decision.
+		 */
 		void beginDecision() {
 			stampBefore = nextStamp(visitedBefore, stampBefore);
 			stampAfter = nextStamp(visitedAfter, stampAfter);
@@ -99,9 +158,20 @@ public final class PredicatePurityAnalyzer {
 			reportedPreds.clear();
 		}
 
+		/**
+		 * Nested head of this traversal scratch.
+		 */
 		int nestedHead;
+		/**
+		 * Nested tail of this traversal scratch.
+		 */
 		int nestedTail;
 
+		/**
+		 * Begin nested.
+		 *
+		 * @param startNum the start num
+		 */
 		void beginNested(int startNum) {
 			stampNested = nextStamp(visitedNested, stampNested);
 			nestedHead = 0;
@@ -110,6 +180,11 @@ public final class PredicatePurityAnalyzer {
 			qNested[nestedTail++] = startNum;
 		}
 
+		/**
+		 * Enqueue nested.
+		 *
+		 * @param stateNum the state num
+		 */
 		void enqueueNested(int stateNum) {
 			if (stateNum >= 0 && stateNum < stateCount && visitedNested[stateNum] != stampNested) {
 				visitedNested[stateNum] = stampNested;
@@ -126,6 +201,11 @@ public final class PredicatePurityAnalyzer {
 			return next;
 		}
 
+		/**
+		 * Enqueue before.
+		 *
+		 * @param stateNum the state num
+		 */
 		void enqueueBefore(int stateNum) {
 			if (visitedBefore[stateNum] != stampBefore) {
 				visitedBefore[stateNum] = stampBefore;
@@ -133,6 +213,11 @@ public final class PredicatePurityAnalyzer {
 			}
 		}
 
+		/**
+		 * Enqueue after.
+		 *
+		 * @param stateNum the state num
+		 */
 		void enqueueAfter(int stateNum) {
 			if (visitedAfter[stateNum] != stampAfter) {
 				visitedAfter[stateNum] = stampAfter;
@@ -219,6 +304,10 @@ public final class PredicatePurityAnalyzer {
 	 * {@link ActionTransition} (the exact condition under which depth-0 ATN
 	 * closure can cross a {@link RuleTransition} while still collecting
 	 * predicates).
+	 *
+	 * @param atn the ATN
+	 * @param scratch the scratch
+	 * @return the resulting {@code boolean[]}
 	 */
 	private static boolean[] computePureEpsilonNullableRules(ATN atn, TraversalScratch scratch) {
 		int numRules = atn.ruleToStartState != null ? atn.ruleToStartState.length : 0;
@@ -245,6 +334,11 @@ public final class PredicatePurityAnalyzer {
 	 * Returns {@code true} iff {@code bss.endState} is reachable from
 	 * {@code bss} intra-rule without consuming a token or crossing an
 	 * {@link ActionTransition}.
+	 *
+	 * @param bss block decision whose exit alternative is recovered
+	 * @param pureEpsilonNullable the pure epsilon nullable
+	 * @param scratch the scratch
+	 * @return {@code true} iff {@code bss.endState} is reachable from {@code bss} intra-rule without consuming a token or crossing an {@link ActionTransition}
 	 */
 	private static boolean blockCanDerivePureEpsilon(BlockStartState bss,
 													 boolean[] pureEpsilonNullable,

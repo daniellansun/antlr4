@@ -837,16 +837,30 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return -2L;
 	}
 
+	/**
+	 * Returns the number of tokens.
+	 * @return the size
+	 */
 	@Override
 	public int size() {
 		return size;
 	}
 
+	/**
+	 * Returns {@code true} when no tokens are stored.
+	 * @return {@code true} when {@link #size()} is 0
+	 */
 	@Override
 	public boolean isEmpty() {
 		return size == 0;
 	}
 
+	/**
+	 * Returns the token at {@code index}.
+	 * @param index token index
+	 * @return the token
+	 * @throws IndexOutOfBoundsException when {@code index} is out of range
+	 */
 	@Override
 	public Token get(int index) {
 		if (index < 0 || index >= size) {
@@ -855,11 +869,22 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return getFast(index);
 	}
 
+	/**
+	 * Replaces the token at {@code index}.
+	 * @param index token index
+	 * @param element replacement token
+	 * @return the previous token
+	 */
 	@Override
 	public Token set(int index, Token element) {
 		return TokenListSupport.set(this, index, element);
 	}
 
+	/**
+	 * Appends {@code element}. A {@code null} element leaves packed mode.
+	 * @param element token to append
+	 * @return {@code true}
+	 */
 	@Override
 	public boolean add(Token element) {
 		if (element == null && packedMode) {
@@ -869,16 +894,29 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return true;
 	}
 
+	/**
+	 * Inserts {@code element} at {@code index}.
+	 * @param index insertion index
+	 * @param element token to insert
+	 */
 	@Override
 	public void add(int index, Token element) {
 		TokenListSupport.addAt(this, index, element);
 	}
 
+	/**
+	 * Removes the token at {@code index}.
+	 * @param index token index
+	 * @return the removed token
+	 */
 	@Override
 	public Token remove(int index) {
 		return TokenListSupport.removeAt(this, index);
 	}
 
+	/**
+	 * Removes every token.
+	 */
 	@Override
 	public void clear() {
 		TokenListSupport.clear(this);

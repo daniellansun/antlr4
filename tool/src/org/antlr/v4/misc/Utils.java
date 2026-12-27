@@ -19,10 +19,22 @@ import java.util.Set;
 
 /** General collection, file, string, and reflection utility helpers for the ANTLR tool. */
 public class Utils {
+	/**
+	 * Integer pool MAX value of this utils.
+	 */
 	public static final int INTEGER_POOL_MAX_VALUE = 1000;
 
+	/**
+	 * Ints of this utils.
+	 */
 	static Integer[] ints = new Integer[INTEGER_POOL_MAX_VALUE+1];
 
+    /**
+     * Strips file extension.
+     *
+     * @param name the name
+     * @return the resulting {@code String}
+     */
     public static String stripFileExtension(String name) {
         if ( name==null ) return null;
         int lastDot = name.lastIndexOf('.');
@@ -30,6 +42,13 @@ public class Utils {
         return name.substring(0, lastDot);
     }
 
+	/**
+	 * Joins the values, separated by {@code separator}.
+	 *
+	 * @param a the {@code Object} value
+	 * @param separator the separator
+	 * @return the resulting {@code String}
+	 */
 	public static String join(Object[] a, String separator) {
 		StringBuilder buf = new StringBuilder();
 		for (int i=0; i<a.length; i++) {
@@ -42,6 +61,12 @@ public class Utils {
 		return buf.toString();
 	}
 
+	/**
+	 * Orders lines in string.
+	 *
+	 * @param s the text
+	 * @return the resulting {@code String}
+	 */
 	public static String sortLinesInString(String s) {
 		String lines[] = s.split("\n");
 		Arrays.sort(lines);
@@ -54,6 +79,12 @@ public class Utils {
 		return buf.toString();
 	}
 
+	/**
+	 * Returns the string form of each node in {@code nodes}.
+	 *
+	 * @param nodes nodes to highlight or collect
+	 * @return the string form of each node in {@code nodes}
+	 */
 	public static <T extends GrammarAST> List<String> nodesToStrings(List<T> nodes) {
 		if ( nodes == null ) return null;
 		List<String> a = new ArrayList<String>();
@@ -69,16 +100,32 @@ public class Utils {
 //		return x;
 //	}
 
+	/**
+	 * Returns {@code s} with an upper-case first character.
+	 *
+	 * @param s the text
+	 * @return {@code s} with an upper-case first character
+	 */
 	public static String capitalize(String s) {
 		return Character.toUpperCase(s.charAt(0)) + s.substring(1);
 	}
 
+	/**
+	 * Returns {@code s} with a lower-case first character.
+	 *
+	 * @param s the text
+	 * @return {@code s} with a lower-case first character
+	 */
 	public static String decapitalize(String s) {
 		return Character.toLowerCase(s.charAt(0)) + s.substring(1);
 	}
 
 	/** apply methodName to list and return list of results. method has
 	 *  no args.  This pulls data out of a list essentially.
+	 *
+	 * @param list the list
+	 * @param selector the selector
+	 * @return {@code selector} applied to each element of {@code list}
 	 */
 	public static <From,To> List<To> select(List<From> list, Func1<From, To> selector) {
 		if ( list==null ) return null;
@@ -89,7 +136,12 @@ public class Utils {
 		return b;
 	}
 
-	/** Find exact object type or subclass of cl in list */
+	/** Find exact object type or subclass of cl in list
+	 *
+	 * @param ops the ops
+	 * @param cl the {@code Class} value
+	 * @return the first element of {@code elems} that is an instance of {@code cl}, or {@code null}
+	 */
 	public static <T> T find(List<?> ops, Class<T> cl) {
 		for (Object o : ops) {
 			if ( cl.isInstance(o) ) return cl.cast(o);
@@ -98,6 +150,13 @@ public class Utils {
 		return null;
 	}
 
+	/**
+	 * Returns the index of the first element accepted by {@code pred}, or -1.
+	 *
+	 * @param elems the elems
+	 * @param match the match
+	 * @return the index of the first element accepted by {@code pred}, or -1
+	 */
 	public static <T> int indexOf(List<? extends T> elems, Predicate<? super T> match) {
 		for (int i=0; i<elems.size(); i++) {
 			if ( match.eval(elems.get(i)) ) return i;
@@ -105,6 +164,13 @@ public class Utils {
 		return -1;
 	}
 
+	/**
+	 * Returns the index of the last element accepted by {@code pred}, or -1.
+	 *
+	 * @param elems the elems
+	 * @param match the match
+	 * @return the index of the last element accepted by {@code pred}, or -1
+	 */
 	public static <T> int lastIndexOf(List<? extends T> elems, Predicate<? super T> match) {
 		for (int i=elems.size()-1; i>=0; i--) {
 			if ( match.eval(elems.get(i)) ) return i;
@@ -112,6 +178,12 @@ public class Utils {
 		return -1;
 	}
 
+	/**
+	 * Sets the size.
+	 *
+	 * @param list the list
+	 * @param size the size
+	 */
 	public static void setSize(List<?> list, int size) {
 		if (size < list.size()) {
 			list.subList(size, list.size()).clear();

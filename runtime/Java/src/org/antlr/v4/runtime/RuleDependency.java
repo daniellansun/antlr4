@@ -23,10 +23,25 @@ import java.lang.annotation.Target;
 @Target({ElementType.TYPE, ElementType.CONSTRUCTOR, ElementType.METHOD, ElementType.FIELD})
 public @interface RuleDependency {
 
+	/**
+	 * Returns the recognizer class that defines {@link #rule}.
+	 *
+	 * @return the recognizer class
+	 */
 	Class<? extends Recognizer<?, ?>> recognizer();
 
+	/**
+	 * Returns the grammar rule index this element depends on.
+	 *
+	 * @return the rule index
+	 */
 	int rule();
 
+	/**
+	 * Returns the rule version this element was written against.
+	 *
+	 * @return the rule version
+	 */
 	int version();
 
 	/**
@@ -39,6 +54,8 @@ public @interface RuleDependency {
 	 * {@link #rule} and its {@link Dependents#PARENTS}, i.e. the rule within
 	 * one level of context information. The parents are included since the most
 	 * frequent assumption about a rule is where it's used in the grammar.
+	 *
+	 * @return the related rule sets this element depends on
 	 */
 	Dependents[] dependents() default {Dependents.SELF, Dependents.PARENTS};
 }

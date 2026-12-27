@@ -46,28 +46,59 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.prefs.Preferences;
 
+/**
+ * Swing component that lays out and paints a parse tree.
+ */
 @SuppressWarnings("serial")
 public class TreeViewer extends JComponent {
 	public static final Color LIGHT_RED = new Color(244, 213, 211);
 
+	/**
+	 * Labels a node with {@code Trees.getNodeText}.
+	 */
 	public static class DefaultTreeTextProvider implements TreeTextProvider {
 		private final List<String> ruleNames;
 
+		/**
+		 * Creates a default tree text provider from {@code ruleNames}.
+		 *
+		 * @param ruleNames the rule names
+		 */
 		public DefaultTreeTextProvider(@Nullable List<String> ruleNames) {
 			this.ruleNames = ruleNames;
 		}
 
+		/**
+		 * Returns the text.
+		 *
+		 * @param node grammar AST node for this construct
+		 * @return the text
+		 */
 		@Override
 		public String getText(Tree node) {
 			return String.valueOf(Trees.getNodeText(node, ruleNames));
 		}
 	}
 
+	/**
+	 * Supplies node width and height to the tree layouter.
+	 */
 	public static class VariableExtentProvide implements NodeExtentProvider<Tree> {
 		TreeViewer viewer;
+		/**
+		 * Creates a variable extent provide from {@code viewer}.
+		 *
+		 * @param viewer the viewer
+		 */
 		public VariableExtentProvide(TreeViewer viewer) {
 			this.viewer = viewer;
 		}
+		/**
+		 * Returns the width.
+		 *
+		 * @param tree subtree the walker just entered or left
+		 * @return the width
+		 */
 		@Override
 		public double getWidth(Tree tree) {
 			FontMetrics fontMetrics = viewer.getFontMetrics(viewer.font);
@@ -76,6 +107,12 @@ public class TreeViewer extends JComponent {
 			return w;
 		}
 
+		/**
+		 * Returns the height.
+		 *
+		 * @param tree subtree the walker just entered or left
+		 * @return the height
+		 */
 		@Override
 		public double getHeight(Tree tree) {
 			FontMetrics fontMetrics = viewer.getFontMetrics(viewer.font);
@@ -109,6 +146,12 @@ public class TreeViewer extends JComponent {
 	protected Color borderColor = null;
 	protected Color textColor = Color.black;
 
+	/**
+	 * Creates a parse-tree viewer from {@code ruleNames}, {@code tree}.
+	 *
+	 * @param ruleNames the rule names
+	 * @param tree subtree the walker just entered or left
+	 */
 	public TreeViewer(@Nullable List<String> ruleNames, Tree tree) {
 		setRuleNames(ruleNames);
 		if ( tree!=null ) {
@@ -130,10 +173,20 @@ public class TreeViewer extends JComponent {
 
 	private boolean useCurvedEdges = false;
 
+	/**
+	 * Returns whether edges are drawn as curves.
+	 *
+	 * @return {@code true} when edges are drawn as curves
+	 */
 	public boolean getUseCurvedEdges() {
 		return useCurvedEdges;
 	}
 
+	/**
+	 * Sets {@code useCurvedEdges}.
+	 *
+	 * @param useCurvedEdges the use curved edges
+	 */
 	public void setUseCurvedEdges(boolean useCurvedEdges) {
 		this.useCurvedEdges = useCurvedEdges;
 	}
@@ -207,12 +260,25 @@ public class TreeViewer extends JComponent {
 		}
 	}
 
+	/**
+	 * Draws {@code text} at the given point.
+	 *
+	 * @param g the {@code Graphics} value
+	 * @param s the text
+	 * @param x the {@code int} value
+	 * @param y the {@code int} value
+	 */
 	public void text(Graphics g, String s, int x, int y) {
 //		System.out.println("drawing '"+s+"' @ "+x+","+y);
 		s = Utils.escapeWhitespace(s, true);
 		g.drawString(s, x, y);
 	}
 
+	/**
+	 * Paints this component.
+	 *
+	 * @param g the {@code Graphics} value
+	 */
 	@Override
 	public void paint(Graphics g) {
 		super.paint(g);
@@ -607,6 +673,11 @@ public class TreeViewer extends JComponent {
 		return scaledTreeSize;
 	}
 
+	/**
+	 * Opens this view.
+	 *
+	 * @return the resulting {@code Future}
+	 */
 	@NotNull
 	public Future<JDialog> open() {
 		final TreeViewer viewer = this;
@@ -632,6 +703,13 @@ public class TreeViewer extends JComponent {
 		}
 	}
 
+	/**
+	 * Saves the current tree.
+	 *
+	 * @param fileName path of the file to read or write
+	 * @throws IOException when a grammar or output file cannot be read or written
+	 * @throws PrintException when this operation fails with {@code PrintException}
+	 */
 	public void save(String fileName) throws IOException, PrintException {
 		JDialog dialog = new JDialog();
 		Container contentPane = dialog.getContentPane();
@@ -657,30 +735,58 @@ public class TreeViewer extends JComponent {
 		return s;
 	}
 
+	/**
+	 * Returns {@code treeTextProvider}.
+	 *
+	 * @return {@code treeTextProvider}
+	 */
 	public TreeTextProvider getTreeTextProvider() {
 		return treeTextProvider;
 	}
 
+	/**
+	 * Sets {@code treeTextProvider}.
+	 *
+	 * @param treeTextProvider the tree text provider
+	 */
 	public void setTreeTextProvider(TreeTextProvider treeTextProvider) {
 		this.treeTextProvider = treeTextProvider;
 	}
 
+	/**
+	 * Sets the font size.
+	 *
+	 * @param sz the {@code int} value
+	 */
 	public void setFontSize(int sz) {
 		fontSize = sz;
 		font = new Font(fontName, fontStyle, fontSize);
 	}
 
+	/**
+	 * Sets the font name.
+	 *
+	 * @param name the name
+	 */
 	public void setFontName(String name) {
 		fontName = name;
 		font = new Font(fontName, fontStyle, fontSize);
 	}
 
-	/** Slow for big lists of highlighted nodes */
+	/** Slow for big lists of highlighted nodes
+	 *
+	 * @param nodes nodes to highlight or collect
+	 */
 	public void addHighlightedNodes(Collection<Tree> nodes) {
 		highlightedNodes = new ArrayList<Tree>();
 		highlightedNodes.addAll(nodes);
 	}
 
+	/**
+	 * Removes highlighted nodes.
+	 *
+	 * @param nodes nodes to highlight or collect
+	 */
 	public void removeHighlightedNodes(Collection<Tree> nodes) {
 		if ( highlightedNodes!=null ) {
 			// only remove exact objects defined by ==, not equals()
@@ -704,44 +810,94 @@ public class TreeViewer extends JComponent {
 		return -1;
 	}
 
+	/**
+	 * Returns {@code font}.
+	 *
+	 * @return {@code font}
+	 */
 	@Override
 	public Font getFont() {
 		return font;
 	}
 
+	/**
+	 * Sets {@code font}.
+	 *
+	 * @param font the font
+	 */
 	@Override
 	public void setFont(Font font) {
 		this.font = font;
 	}
 
+	/**
+	 * Returns {@code arcSize}.
+	 *
+	 * @return {@code arcSize}
+	 */
 	public int getArcSize() {
 		return arcSize;
 	}
 
+	/**
+	 * Sets {@code arcSize}.
+	 *
+	 * @param arcSize the arc size
+	 */
 	public void setArcSize(int arcSize) {
 		this.arcSize = arcSize;
 	}
 
+	/**
+	 * Returns {@code boxColor}.
+	 *
+	 * @return {@code boxColor}
+	 */
 	public Color getBoxColor() {
 		return boxColor;
 	}
 
+	/**
+	 * Sets {@code boxColor}.
+	 *
+	 * @param boxColor the box color
+	 */
 	public void setBoxColor(Color boxColor) {
 		this.boxColor = boxColor;
 	}
 
+	/**
+	 * Returns {@code highlightedBoxColor}.
+	 *
+	 * @return {@code highlightedBoxColor}
+	 */
 	public Color getHighlightedBoxColor() {
 		return highlightedBoxColor;
 	}
 
+	/**
+	 * Sets {@code highlightedBoxColor}.
+	 *
+	 * @param highlightedBoxColor the highlighted box color
+	 */
 	public void setHighlightedBoxColor(Color highlightedBoxColor) {
 		this.highlightedBoxColor = highlightedBoxColor;
 	}
 
+	/**
+	 * Returns {@code borderColor}.
+	 *
+	 * @return {@code borderColor}
+	 */
 	public Color getBorderColor() {
 		return borderColor;
 	}
 
+	/**
+	 * Sets {@code borderColor}.
+	 *
+	 * @param borderColor the border color
+	 */
 	public void setBorderColor(Color borderColor) {
 		this.borderColor = borderColor;
 	}

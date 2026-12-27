@@ -112,6 +112,10 @@ final class EpsilonClosure {
 	@Nullable
 	ATNStaticSummary.MemoScratch memoScratch;
 
+	/**
+	 * Returns the pooled memo scratch, creating it on first use.
+	 * @return the scratch
+	 */
 	@NotNull
 	ATNStaticSummary.MemoScratch memoScratch() {
 		ATNStaticSummary.MemoScratch sc = memoScratch;
@@ -122,9 +126,17 @@ final class EpsilonClosure {
 		return sc;
 	}
 
+	/**
+	 * Creates a closure engine bound to {@code simulator}.
+	 * @param simulator owning simulator, or {@code null} before the first bind
+	 */
 	EpsilonClosure(@Nullable ParserATNSimulator simulator) { this.simulator = simulator; }
 
-	/** Binds this pooled engine to {@code sim} for a single cold prediction session. */
+	/**
+	 * Binds this pooled engine to {@code sim} for a single cold prediction session.
+	 *
+	 * @param sim simulator that owns this closure for the session
+	 */
 	void rebind(@NotNull ParserATNSimulator sim) { this.simulator = sim; }
 
 	/** Drops the {@link ParserATNSimulator} reference on pool return and trims oversized memo scratch independently. */

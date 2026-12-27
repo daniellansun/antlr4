@@ -20,11 +20,31 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Codegen AST node for a generated parse-tree visitor source file.
+ * The constructor collects visitor context names, labeled-alternative
+ * maps, and the unscoped header action from the grammar.
+ */
 public class VisitorFile extends OutputFile {
+	/**
+	 * Package name from the {@code -package} option, or {@code null}.
+	 */
 	public String genPackage; // from -package cmd-line
+	/**
+	 * Normalized {@code accessLevel} option for the generated type.
+	 */
 	public String accessLevel; // from -DaccessLevel cmd-line
+	/**
+	 * Export-macro option text, or {@code null} when unset.
+	 */
 	public String exportMacro; // from -DexportMacro cmd-line
+	/**
+	 * Grammar name.
+	 */
 	public String grammarName;
+	/**
+	 * Recognizer class name that owns the contexts.
+	 */
 	public String parserName;
 	/**
 	 * Enclosing class name that defines generated rule context classes
@@ -52,9 +72,21 @@ public class VisitorFile extends OutputFile {
 	 */
 	public Map<String, String> visitorLabelRuleNames = new LinkedHashMap<String, String>();
 
+	/**
+	 * Unscoped {@code header} action, or {@code null} when the grammar has none.
+	 */
 	@ModelElement public Action header;
+	/**
+	 * Unscoped named actions from the grammar, keyed by action name.
+	 */
 	@ModelElement public Map<String, Action> namedActions;
 
+	/**
+	 * Stores the file name and the visitor names, label map, and tool options.
+	 *
+	 * @param factory output-model factory building this file
+	 * @param fileName target file name
+	 */
 	public VisitorFile(OutputModelFactory factory, String fileName) {
 		super(factory, fileName);
 		Grammar g = factory.getGrammar();

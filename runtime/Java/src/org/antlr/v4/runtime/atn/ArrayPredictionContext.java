@@ -16,8 +16,16 @@ import java.util.Arrays;
  */
 public class ArrayPredictionContext extends PredictionContext {
 
+	/**
+	 * Parent context of each edge, parallel to {@link #returnStates}.
+	 */
 	@NotNull
 	public final PredictionContext[] parents;
+
+	/**
+	 * Return state of each edge, sorted, parallel to {@link #parents}.
+	 * {@link PredictionContext#EMPTY_FULL_STATE_KEY} in the last slot marks an empty context.
+	 */
 	@NotNull
 	public final int[] returnStates;
 
@@ -39,16 +47,34 @@ public class ArrayPredictionContext extends PredictionContext {
 		this.returnStates = returnStates;
 	}
 
+	/**
+	 * Returns the parent at {@code index}.
+	 *
+	 * @param index edge index
+	 * @return {@code parents[index]}
+	 */
 	@Override
 	public PredictionContext getParent(int index) {
 		return parents[index];
 	}
 
+	/**
+	 * Returns the return state at {@code index}.
+	 *
+	 * @param index edge index
+	 * @return {@code returnStates[index]}
+	 */
 	@Override
 	public int getReturnState(int index) {
 		return returnStates[index];
 	}
 
+	/**
+	 * Searches the sorted return states for {@code returnState}.
+	 *
+	 * @param returnState return state to find
+	 * @return the edge index, or a negative insertion point when it is absent
+	 */
 	@Override
 	public int findReturnState(int returnState) {
 		return findReturnState(returnStates, returnState);
@@ -76,21 +102,42 @@ public class ArrayPredictionContext extends PredictionContext {
 		return Arrays.binarySearch(returnStates, returnState);
 	}
 
+	/**
+	 * Returns the number of edges.
+	 *
+	 * @return {@code returnStates.length}
+	 */
 	@Override
 	public int size() {
 		return returnStates.length;
 	}
 
+	/**
+	 * An array context is not itself the empty context.
+	 *
+	 * @return {@code false}
+	 */
 	@Override
 	public boolean isEmpty() {
 		return false;
 	}
 
+	/**
+	 * Returns whether the last return state is {@link PredictionContext#EMPTY_FULL_STATE_KEY}.
+	 *
+	 * @return {@code true} when this merged context includes the empty full context
+	 */
 	@Override
 	public boolean hasEmpty() {
 		return returnStates[returnStates.length - 1] == EMPTY_FULL_STATE_KEY;
 	}
 
+	/**
+	 * Returns this context, or a copy with {@link PredictionContext#EMPTY_FULL}
+	 * appended when it is not already present.
+	 *
+	 * @return a context that {@link #hasEmpty()}
+	 */
 	@Override
 	protected PredictionContext addEmptyContext() {
 		if (hasEmpty()) {
@@ -104,6 +151,12 @@ public class ArrayPredictionContext extends PredictionContext {
 		return new ArrayPredictionContext(parents2, returnStates2);
 	}
 
+	/**
+	 * Drops a trailing empty edge. Two edges collapse to a
+	 * {@link SingletonPredictionContext}.
+	 *
+	 * @return this context when it has no empty edge; otherwise the context without that edge
+	 */
 	@Override
 	protected PredictionContext removeEmptyContext() {
 		if (!hasEmpty()) {
@@ -120,6 +173,16 @@ public class ArrayPredictionContext extends PredictionContext {
 		}
 	}
 
+	/**
+	 * Appends {@code suffix} above every parent. An empty local suffix becomes
+	 * {@link PredictionContext#EMPTY_LOCAL} when this context already has an empty
+	 * edge. A suffix with more than one edge is rejected.
+	 *
+	 * @param suffix context appended above each parent
+	 * @param contextCache cache that interns the result, or {@code null} to use {@link PredictionContextCache#UNCACHED}
+	 * @return the appended context
+	 * @throws UnsupportedOperationException when an empty local suffix meets a context without an empty edge, or when {@code suffix} has more than one edge
+	 */
 	@Override
 	public PredictionContext appendContext(PredictionContext suffix, PredictionContextCache contextCache) {
 		if (contextCache == null) {
@@ -260,6 +323,14 @@ public class ArrayPredictionContext extends PredictionContext {
 		return result;
 	}
 
+	/**
+	 * Compares return states and parent graphs. Equal hashes are required.
+	 * Singleton parents are walked in place; nested arrays use a bounded check
+	 * and then a graph comparison.
+	 *
+	 * @param o object to compare
+	 * @return {@code true} when {@code o} is an array context with the same edges
+	 */
 	@Override
 	public boolean equals(Object o) {
 		if (this == o) {

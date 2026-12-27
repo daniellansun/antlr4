@@ -39,6 +39,9 @@ import java.util.Objects;
  * @author Sam Harwell
  */
 public class PredictionContextCache {
+	/**
+	 * Cache that does not store contexts. Its methods compute a result and retain nothing.
+	 */
 	public static final PredictionContextCache UNCACHED = new PredictionContextCache(false);
 
 	/** Initial power-of-two slot count for each table. */
@@ -60,6 +63,9 @@ public class PredictionContextCache {
 
 	private final boolean enableCache;
 
+	/**
+	 * Creates a cache that stores contexts. Use it from one thread.
+	 */
 	public PredictionContextCache() {
 		this(true);
 	}
@@ -89,6 +95,12 @@ public class PredictionContextCache {
 		return enableCache;
 	}
 
+	/**
+	 * Returns the interned form of {@code context}. Empty contexts and a disabled cache are returned unchanged.
+	 *
+	 * @param context context to intern, or {@code null}
+	 * @return the cached context, or {@code context} when caching does not apply
+	 */
 	public PredictionContext getAsCached(PredictionContext context) {
 		if (!enableCache || context == null || context.isEmpty()) {
 			return context;
@@ -209,6 +221,14 @@ public class PredictionContextCache {
 		return enableCache && (contexts.table.length > maxCapacity || joinContexts.capacity() > maxCapacity);
 	}
 
+	/**
+	 * Returns the interned child of {@code context} at {@code invokingState}.
+	 * A disabled cache calls {@link PredictionContext#getChild(int)} directly.
+	 *
+	 * @param context parent context
+	 * @param invokingState return state of the new edge
+	 * @return the interned child
+	 */
 	public PredictionContext getChild(PredictionContext context, int invokingState) {
 		if (!enableCache) {
 			return context.getChild(invokingState);
@@ -235,6 +255,13 @@ public class PredictionContextCache {
 		return result;
 	}
 
+	/**
+	 * Returns the interned join of {@code x} and {@code y}. A disabled cache calls {@code PredictionContext.join(x, y, this)}.
+	 *
+	 * @param x first context
+	 * @param y second context
+	 * @return the joined context
+	 */
 	public PredictionContext join(PredictionContext x, PredictionContext y) {
 		if (!enableCache) {
 			return PredictionContext.join(x, y, this);
@@ -771,11 +798,23 @@ public class PredictionContextCache {
 		private final PredictionContext obj;
 		private final int value;
 
+		/**
+		 * Creates a key for {@code obj} and {@code value}.
+		 *
+		 * @param obj context half of the key
+		 * @param value integer half of the key
+		 */
 		public PredictionContextAndInt(PredictionContext obj, int value) {
 			this.obj = obj;
 			this.value = value;
 		}
 
+		/**
+		 * Compares the integer and the context by {@link Objects#equals}.
+		 *
+		 * @param o object to compare
+		 * @return {@code true} when both halves match
+		 */
 		@Override
 		public boolean equals(Object o) {
 			if (o == this) {
@@ -788,6 +827,11 @@ public class PredictionContextCache {
 			return value == other.value && Objects.equals(obj, other.obj);
 		}
 
+		/**
+		 * Mixes the context hash with {@code value}.
+		 *
+		 * @return the key hash code
+		 */
 		@Override
 		public int hashCode() {
 			int ctxHash = obj != null ? obj.hashCode() : 0;
@@ -803,19 +847,41 @@ public class PredictionContextCache {
 		private final PredictionContext x;
 		private final PredictionContext y;
 
+		/**
+		 * Creates a commutative pair. Order of {@code x} and {@code y} does not affect equality.
+		 *
+		 * @param x first context
+		 * @param y second context
+		 */
 		public IdentityCommutativePredictionContextOperands(PredictionContext x, PredictionContext y) {
 			this.x = x;
 			this.y = y;
 		}
 
+		/**
+		 * Returns the first context stored in this pair.
+		 *
+		 * @return the first context
+		 */
 		public PredictionContext getX() {
 			return x;
 		}
 
+		/**
+		 * Returns the second context stored in this pair.
+		 *
+		 * @return the second context
+		 */
 		public PredictionContext getY() {
 			return y;
 		}
 
+		/**
+		 * Compares by identity. The pair is commutative, so swapped operands are equal.
+		 *
+		 * @param o object to compare
+		 * @return {@code true} when both contexts are the same objects in either order
+		 */
 		@Override
 		public boolean equals(Object o) {
 			if (o == this) {
@@ -828,6 +894,11 @@ public class PredictionContextCache {
 			return (x == other.x && y == other.y) || (x == other.y && y == other.x);
 		}
 
+		/**
+		 * Returns a commutative mix of the two context hash codes.
+		 *
+		 * @return the pair hash code
+		 */
 		@Override
 		public int hashCode() {
 			int hx = x != null ? x.hashCode() : 0;

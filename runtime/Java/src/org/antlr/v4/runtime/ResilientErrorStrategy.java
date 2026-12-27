@@ -75,7 +75,10 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	/** Token stream index recorded when {@link #nextTokensContext} latched during {@link #sync}. */
 	private int nextTokensInputIndex = -1;
 
-	/** Creates a {@code ResilientErrorStrategy} with standard token-level expected formatting. */
+	/**
+	 * Creates a strategy that lists expected tokens without condensing them
+	 * to rule names.
+	 */
 	public ResilientErrorStrategy() {
 		this(false);
 	}
@@ -118,6 +121,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 
 	@Nullable
 	@Override
+	/**
+	 * Skips single-token deletion when the lookahead is an unmatched closer or an anchor.
+	 * Otherwise forwards to {@link DefaultErrorStrategy#singleTokenDeletion}.
+	 * @param recognizer parser that is recovering
+	 * @return the deleted token, or {@code null} when deletion is refused
+	 */
 	protected Token singleTokenDeletion(@NotNull Parser recognizer) {
 		int la1 = recognizer.getInputStream().LA(1);
 		StructuralTokens st = structuralTokens(recognizer);
@@ -135,21 +144,41 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 
 	@NotNull
 	@Override
+	/**
+	 * Forwards to {@link DefaultErrorStrategy#getErrorRecoverySet}.
+	 * @param recognizer parser that is recovering
+	 * @return the follow set used to stop recovery
+	 */
 	protected IntervalSet getErrorRecoverySet(@NotNull Parser recognizer) {
 		return super.getErrorRecoverySet(recognizer);
 	}
 
 	@Override
+	/**
+	 * Forwards to {@link DefaultErrorStrategy#reportUnwantedToken}.
+	 * @param recognizer parser that saw the extra token
+	 */
 	protected void reportUnwantedToken(@NotNull Parser recognizer) {
 		super.reportUnwantedToken(recognizer);
 	}
 
 	@Override
+	/**
+	 * Forwards to {@link DefaultErrorStrategy#reportMissingToken}.
+	 * @param recognizer parser that is missing a token
+	 */
 	protected void reportMissingToken(@NotNull Parser recognizer) {
 		super.reportMissingToken(recognizer);
 	}
 
 	@Override
+	/**
+	 * Returns an unclosed closer in {@code ctx} when {@code ctx} is a {@link ParserRuleContext}.
+	 * Otherwise returns {@link Token#INVALID_TYPE}.
+	 * @param recognizer parser whose structural tokens are consulted
+	 * @param ctx frame being recovered
+	 * @return the closer token type, or {@link Token#INVALID_TYPE}
+	 */
 	protected int findRecoveryStopToken(@NotNull Parser recognizer, @NotNull RuleContext ctx) {
 		if (ctx instanceof ParserRuleContext) {
 			return findUnclosedCloserInFrame((ParserRuleContext) ctx, structuralTokens(recognizer));
@@ -159,6 +188,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 
 	@NotNull
 	@Override
+	/**
+	 * Formats {@code expected}. When condensing is on, uses the parser-diagnostics summary.
+	 * @param recognizer parser whose vocabulary names the tokens
+	 * @param expected token types to describe
+	 * @return the description
+	 */
 	protected String formatExpectedTokens(@NotNull Parser recognizer, @NotNull IntervalSet expected) {
 		return condenseExpectedRules
 			? ParserDiagnostics.formatExpectedSummary(recognizer, expected)
@@ -166,6 +201,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	@Override
+	/**
+	 * Consumes until {@code set} is seen at closer-stack depth 0, or until EOF.
+	 * Openers and closers change that depth.
+	 * @param recognizer parser whose input is consumed
+	 * @param set tokens that stop recovery when no closer is open
+	 */
 	protected void consumeUntil(@NotNull Parser recognizer, @NotNull IntervalSet set) {
 		StructuralTokens st = structuralTokens(recognizer);
 		TokenStream input = recognizer.getInputStream();
@@ -182,18 +223,33 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	@Override
+	/**
+	 * Clears the superclass recovery state and the recorded next-tokens index.
+	 * @param recognizer parser being reset
+	 */
 	public void reset(Parser recognizer) {
 		super.reset(recognizer);
 		nextTokensInputIndex = -1;
 	}
 
 	@Override
+	/**
+	 * Ends the superclass error condition and clears the recorded next-tokens index.
+	 * @param recognizer parser leaving recovery
+	 */
 	protected void endErrorCondition(Parser recognizer) {
 		super.endErrorCondition(recognizer);
 		nextTokensInputIndex = -1;
 	}
 
 	@Override
+	/**
+	 * Reports a missing separator at a star-loop back state when one is detected.
+	 * Otherwise forwards to {@link DefaultErrorStrategy#sync} and records the input index
+	 * when a next-tokens context is first established.
+	 * @param recognizer parser requesting a sync
+	 * @throws RecognitionException when the superclass sync throws
+	 */
 	public void sync(Parser recognizer) throws RecognitionException {
 		int missingSep = findMissingSeparatorOnSync(recognizer);
 		if (missingSep != Token.INVALID_TYPE) {
@@ -244,6 +300,11 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	@Override
+	/**
+	 * Reports {@code e} and, when a continuation set is available, appends the expected tokens.
+	 * @param recognizer parser that found no alternative
+	 * @param e exception being reported
+	 */
 	protected void reportNoViableAlternative(@NotNull Parser recognizer, @NotNull NoViableAltException e) {
 		TokenStream tokens = recognizer.getInputStream();
 		String input;
@@ -271,6 +332,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	}
 
 	@Override
+	/**
+	 * Reports a missing separator when the mismatch is at a star-loop state.
+	 * Otherwise forwards to {@link DefaultErrorStrategy#reportInputMismatch}.
+	 * @param recognizer parser that mismatched
+	 * @param e exception being reported
+	 */
 	protected void reportInputMismatch(@NotNull Parser recognizer, @NotNull InputMismatchException e) {
 		int missingSep = detectMissingSeparatorForMismatch(recognizer, e);
 		if (missingSep != Token.INVALID_TYPE) {

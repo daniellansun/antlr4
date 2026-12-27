@@ -54,6 +54,12 @@ public class ParserInterpreter extends Parser {
 
 	private static final ClassValue<Integer> INTERP_HOOK_FLAGS = new ClassValue<Integer>() {
 		@Override
+		/**
+		 * Returns which protected and public hooks {@code type} overrides.
+		 * {@link ParserInterpreter} itself returns 0.
+		 * @param type interpreter class to inspect
+		 * @return the hook bitmask
+		 */
 		protected Integer computeValue(Class<?> type) {
 			if (type == ParserInterpreter.class) {
 				return Integer.valueOf(0);
@@ -101,15 +107,30 @@ public class ParserInterpreter extends Parser {
 		}
 	}
 
+	/**
+	 * Grammar file name returned by {@link #getGrammarFileName()}.
+	 */
 	protected final String grammarFileName;
+
+	/**
+	 * Parser ATN returned by {@link #getATN()}.
+	 */
 	protected final ATN atn;
 	/** This identifies StarLoopEntryState's that begin the (...)*
 	 *  precedence loops of left recursive rules.
 	 */
 	protected final BitSet pushRecursionContextStates;
 
+	/**
+	 * Display names copied from the vocabulary.
+	 * @deprecated Use {@link #getVocabulary()} instead.
+	 */
 	@Deprecated
 	protected final String[] tokenNames;
+
+	/**
+	 * Rule names returned by {@link #getRuleNames()}.
+	 */
 	protected final String[] ruleNames;
 	@NotNull
 	private final Vocabulary vocabulary;
@@ -135,8 +156,19 @@ public class ParserInterpreter extends Parser {
 	 * ambiguous parse trees. Currently supports a single active override.
 	 */
 	protected int overrideDecision = -1;
+	/**
+	 * Input index at which {@link #overrideDecision} is forced. {@code -1} means unset.
+	 */
 	protected int overrideDecisionInputIndex = -1;
+
+	/**
+	 * Alternative forced by {@link #addDecisionOverride}. {@code -1} means unset.
+	 */
 	protected int overrideDecisionAlt = -1;
+
+	/**
+	 * Set after the override has been applied once.
+	 */
 	protected boolean overrideDecisionReached = false; // latch and only override once; error might trigger infinite loop
 
 	/** What is the current context when we override a decisions?  This tells
@@ -145,6 +177,9 @@ public class ParserInterpreter extends Parser {
 	 */
 	protected InterpreterRuleContext overrideDecisionRoot = null;
 
+	/**
+	 * Root context of the current parse, or {@code null} before parsing and after {@link #reset()}.
+	 */
 	protected InterpreterRuleContext rootContext;
 
 	/** Fine-grained virtual hook override bitmask cached via {@link #INTERP_HOOK_FLAGS}. */
@@ -177,6 +212,12 @@ public class ParserInterpreter extends Parser {
 	}
 
 	/**
+	 * Creates an interpreter from token display names.
+	 * @param grammarFileName grammar file name stored by this interpreter
+	 * @param tokenNames token names passed to {@link VocabularyImpl#fromTokenNames}
+	 * @param ruleNames parser rule names
+	 * @param atn parser ATN
+	 * @param input token stream to parse
 	 * @deprecated Use {@link #ParserInterpreter(String, Vocabulary, Collection, ATN, TokenStream)} instead.
 	 */
 	@Deprecated
@@ -185,6 +226,15 @@ public class ParserInterpreter extends Parser {
 		this(grammarFileName, VocabularyImpl.fromTokenNames(tokenNames.toArray(new String[0])), ruleNames, atn, input);
 	}
 
+	/**
+	 * Creates an interpreter for {@code atn} and {@code input}.
+	 * Star-loop entry states of precedence rules are recorded for left recursion.
+	 * @param grammarFileName grammar file name stored by this interpreter
+	 * @param vocabulary token vocabulary
+	 * @param ruleNames parser rule names
+	 * @param atn parser ATN
+	 * @param input token stream to parse
+	 */
 	public ParserInterpreter(String grammarFileName, @NotNull Vocabulary vocabulary,
 							 Collection<String> ruleNames, ATN atn, TokenStream input)
 	{
@@ -215,6 +265,9 @@ public class ParserInterpreter extends Parser {
 		setInterpreter(new ParserATNSimulator(this, atn));
 	}
 
+	/**
+	 * Clears the override latch, root context, and left-recursion parent stacks.
+	 */
 	@Override
 	public void reset() {
 		super.reset();
@@ -261,27 +314,48 @@ public class ParserInterpreter extends Parser {
 		}
 	}
 
+	/**
+	 * Returns {@link #atn}.
+	 * @return the parser ATN
+	 */
 	@Override
 	public ATN getATN() {
 		return atn;
 	}
 
+	/**
+	 * Returns {@link #tokenNames}.
+	 * @return the token display names
+	 * @deprecated Use {@link #getVocabulary()} instead.
+	 */
 	@Override
 	@Deprecated
 	public String[] getTokenNames() {
 		return tokenNames;
 	}
 
+	/**
+	 * Returns the vocabulary passed to the constructor.
+	 * @return the token vocabulary
+	 */
 	@Override
 	public Vocabulary getVocabulary() {
 		return vocabulary;
 	}
 
+	/**
+	 * Returns {@link #ruleNames}.
+	 * @return the parser rule names
+	 */
 	@Override
 	public String[] getRuleNames() {
 		return ruleNames;
 	}
 
+	/**
+	 * Returns {@link #grammarFileName}.
+	 * @return the grammar file name
+	 */
 	@Override
 	public String getGrammarFileName() {
 		return grammarFileName;
@@ -296,6 +370,9 @@ public class ParserInterpreter extends Parser {
 	 * {@link Tuple2} boxing on left-recursive rules, fast-forwards single-edge
 	 * epsilon chains, and enforces a visited-rule active-spine cycle guard
 	 * against zero-consumption indirect left-recursion cycles.</p>
+	 *
+	 * @param startRuleIndex rule index at which to start
+	 * @return the root context of the parse
 	 */
 	public ParserRuleContext parse(int startRuleIndex) {
 		final ATN atn = this.atn;
@@ -637,16 +714,31 @@ public class ParserInterpreter extends Parser {
 		}
 	}
 
+	/**
+	 * Records the parent context and invoking state, then enters the recursive rule.
+	 * @param localctx context for this recursive invocation
+	 * @param state invoking state
+	 * @param ruleIndex rule being entered
+	 * @param precedence precedence of this invocation
+	 */
 	@Override
 	public void enterRecursionRule(ParserRuleContext localctx, int state, int ruleIndex, int precedence) {
 		_parentContextStack.push(Tuple.create(_ctx, localctx.invokingState));
 		super.enterRecursionRule(localctx, state, ruleIndex, precedence);
 	}
 
+	/**
+	 * Returns the ATN state for {@link #getState()}.
+	 * @return the current ATN state
+	 */
 	protected ATNState getATNState() {
 		return atn.states.get(getState());
 	}
 
+	/**
+	 * Follows one transition out of {@code p}, predicting when {@code p} has more than one.
+	 * @param p state being visited
+	 */
 	protected void visitState(ATNState p) {
 		int predictedAlt = 1;
 		if (p.getNumberOfTransitions() > 1) {
@@ -704,6 +796,8 @@ public class ParserInterpreter extends Parser {
 	/** Method visitDecisionState() is called when the interpreter reaches
 	 *  a decision state (instance of DecisionState). It gives an opportunity
 	 *  for subclasses to track interesting things.
+	 * @param p decision state being visited
+	 * @return the predicted alternative, counting from 1
 	 */
 	protected int visitDecisionState(DecisionState p) {
 		int predictedAlt = 1;
@@ -714,8 +808,13 @@ public class ParserInterpreter extends Parser {
 		return predictedAlt;
 	}
 
-	/** Provide simple "factory" for InterpreterRuleContext's.
-	 *  @since 4.5.1
+	/**
+	 * Provide simple "factory" for InterpreterRuleContext's.
+	 * @param parent parent context
+	 * @param invokingStateNumber invoking ATN state
+	 * @param ruleIndex rule index stored on the context
+	 * @return a new interpreter context
+	 * @since 4.5.1
 	 */
 	protected InterpreterRuleContext createInterpreterRuleContext(
 		ParserRuleContext parent,
@@ -725,6 +824,11 @@ public class ParserInterpreter extends Parser {
 		return new InterpreterRuleContext(parent, invokingStateNumber, ruleIndex);
 	}
 
+	/**
+	 * Exits the rule that stopped at {@code p} and moves to the invoking follow state.
+	 * A precedence rule unrolls the recursion context instead.
+	 * @param p rule-stop state
+	 */
 	protected void visitRuleStopState(ATNState p) {
 		RuleStartState ruleStartState = atn.ruleToStartState[p.ruleIndex];
 		if (ruleStartState.isPrecedenceRule) {
@@ -778,7 +882,10 @@ public class ParserInterpreter extends Parser {
 	 *  Only parser interpreters can override decisions so as to avoid inserting
 	 *  override checking code in the critical ALL(*) prediction execution path.
 	 *
-	 *  @since 4.5
+	 * @param decision decision number to override
+	 * @param tokenIndex input index at which the override applies
+	 * @param forcedAlt alternative to force, counting from 1
+	 * @since 4.5
 	 */
 	public void addDecisionOverride(int decision, int tokenIndex, int forcedAlt) {
 		overrideDecision = decision;
@@ -786,6 +893,10 @@ public class ParserInterpreter extends Parser {
 		overrideDecisionAlt = forcedAlt;
 	}
 
+	/**
+	 * Returns the context that was current when the decision override was applied.
+	 * @return that context, or {@code null} when no override has been reached
+	 */
 	public InterpreterRuleContext getOverrideDecisionRoot() {
 		return overrideDecisionRoot;
 	}
@@ -793,6 +904,7 @@ public class ParserInterpreter extends Parser {
 	/** Rely on the error handler for this parser but, if no tokens are consumed
 	 *  to recover, add an error node. Otherwise, nothing is seen in the parse
 	 *  tree.
+	 * @param e exception being recovered from
 	 */
 	protected void recover(RecognitionException e) {
 		int i = _input.index();
@@ -822,6 +934,10 @@ public class ParserInterpreter extends Parser {
 		}
 	}
 
+	/**
+	 * Asks the error handler for an inline recovery token.
+	 * @return the token returned by the error handler
+	 */
 	protected Token recoverInline() {
 		return _errHandler.recoverInline(this);
 	}
@@ -832,6 +948,7 @@ public class ParserInterpreter extends Parser {
 	 *  that the root will not have any children if the start rule immediately
 	 *  called and left recursive rule that fails.
 	 *
+	 * @return {@link #rootContext}
 	 * @since 4.5.1
 	 */
 	public InterpreterRuleContext getRootContext() {

@@ -331,6 +331,7 @@ public class LexerActionExecutor {
 	 * Returns {@code true} iff this executor consists of a single built-in
 	 * {@link LexerSkipAction} (no custom or position-dependent actions).
 	 *
+	 * @return {@code true} when the fast path is a single skip
 	 * @since 4.13.2.20
 	 */
 	public final boolean isSingleSkip() {
@@ -342,6 +343,8 @@ public class LexerActionExecutor {
 	 * single built-in {@link LexerChannelAction} (no custom, compound, or
 	 * position-dependent actions), or {@code -1} otherwise.
 	 *
+	 * @return the channel, or {@code -1} when this executor is not a single
+	 * channel action
 	 * @since 4.13.2.24
 	 */
 	public final int getSingleChannel() {
@@ -471,11 +474,23 @@ public class LexerActionExecutor {
 		}
 	}
 
+	/**
+	 * Returns the hash code cached when this executor was constructed.
+	 *
+	 * @return the cached hash code
+	 */
 	@Override
 	public int hashCode() {
 		return this.hashCode;
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link LexerActionExecutor}
+	 * with the same hash code and the same action array.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when the executors carry equal actions
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {

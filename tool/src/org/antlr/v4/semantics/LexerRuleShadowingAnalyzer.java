@@ -34,13 +34,30 @@ import java.util.Set;
  * Token type constants and {@code .tokens} ABI are never mutated.</p>
  */
 final class LexerRuleShadowingAnalyzer implements PerfLintPass {
+	/**
+	 * MAX product states of this lexer rule shadowing analyzer.
+	 */
 	static final int MAX_PRODUCT_STATES = 4096;
 
+	/**
+	 * Returns whether {@code g} is a lexer grammar with an ATN and a mode table.
+	 *
+	 * @param g grammar being processed
+	 * @return {@code true} when {@code g} is a {@link org.antlr.v4.tool.LexerGrammar} with an ATN and modes
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public boolean appliesTo(Grammar g) {
 		return g instanceof LexerGrammar && g.atn != null && ((LexerGrammar) g).modes != null;
 	}
 
+	/**
+	 * Run.
+	 *
+	 * @param g grammar being processed
+	 * @param report the report
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void run(Grammar g, PerfLintReport report) {
 		LexerGrammar lg = (LexerGrammar) g;

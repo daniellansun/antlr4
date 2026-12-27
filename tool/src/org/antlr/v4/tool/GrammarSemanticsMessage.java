@@ -12,6 +12,14 @@ import org.antlr.runtime.Token;
  *  redefinition. Any msg where we can point to a location in the grammar.
  */
 public class GrammarSemanticsMessage extends ANTLRMessage {
+    /**
+     * Creates a grammar semantics message from {@code etype}, {@code fileName}, {@code offendingToken}, {@code args}.
+     *
+     * @param etype diagnostic kind
+     * @param fileName path of the file to read or write
+     * @param offendingToken token the diagnostic points at
+     * @param args command-line or template arguments
+     */
     public GrammarSemanticsMessage(ErrorType etype,
                                    String fileName,
                                    Token offendingToken,

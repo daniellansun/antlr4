@@ -24,6 +24,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 
+/**
+ * Writes a Swing component to an image file.
+ */
 public class GraphicsSupport {
 	/*
 	 * [The "BSD license"]
@@ -52,6 +55,14 @@ public class GraphicsSupport {
 	 * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 	 * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 	 * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+	 */
+	/**
+	 * Saves image.
+	 *
+	 * @param comp the comp
+	 * @param fileName path of the file to read or write
+	 * @throws IOException when a grammar or output file cannot be read or written
+	 * @throws PrintException when this operation fails with {@code PrintException}
 	 */
 	public static void saveImage(final JComponent comp, String fileName)
 		throws IOException, PrintException

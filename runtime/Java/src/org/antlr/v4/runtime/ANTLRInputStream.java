@@ -24,59 +24,128 @@ import java.util.Arrays;
  */
 @Deprecated
 public class ANTLRInputStream implements UnicodeCharStream, CharStream {
+	/**
+	 * Number of characters read from a {@link Reader} on each fill.
+	 */
     public static final int READ_BUFFER_SIZE = 1024;
+
+	/**
+	 * Length of the array allocated before the first read.
+	 */
    	public static final int INITIAL_BUFFER_SIZE = 1024;
 
-	/** The data being scanned */
+	/**
+	 * Characters available to this stream.
+	 */
 	protected char[] data;
 
-	/** How many characters are actually in the buffer */
+	/**
+	 * Number of valid characters in {@link #data}.
+	 */
 	protected int n;
 
-	/** 0..n-1 index into string of next char */
+	/**
+	 * Index in {@link #data} of the next character, in {@code 0..n-1}.
+	 */
 	protected int p=0;
 
-	/** What is name or source of this char stream? */
+	/**
+	 * Name returned by {@link #getSourceName()}, or {@code null} when unset.
+	 */
 	public String name;
 
+	/**
+	 * Creates an empty stream.
+	 */
     public ANTLRInputStream() { }
 
-	/** Copy data in string to a local char array */
+	/**
+	 * Copy data in string to a local char array.
+	 * @param input text to copy
+	 */
 	public ANTLRInputStream(String input) {
 		this.data = input.toCharArray();
 		this.n = input.length();
 	}
 
-	/** This is the preferred constructor for strings as no data is copied */
+	/**
+	 * This is the preferred constructor for strings as no data is copied.
+	 * @param data character buffer to scan
+	 * @param numberOfActualCharsInArray number of valid characters in {@code data}
+	 */
 	public ANTLRInputStream(char[] data, int numberOfActualCharsInArray) {
 		this.data = data;
 		this.n = numberOfActualCharsInArray;
 	}
 
+	/**
+	 * Reads all of {@code r} into memory.
+	 * @param r character source
+	 * @throws IOException when the reader cannot be read
+	 */
     public ANTLRInputStream(Reader r) throws IOException {
         this(r, INITIAL_BUFFER_SIZE, READ_BUFFER_SIZE);
     }
 
+	/**
+	 * Reads all of {@code r}, starting with an array of {@code initialSize}.
+	 * @param r character source
+	 * @param initialSize starting array length
+	 * @throws IOException when the reader cannot be read
+	 */
     public ANTLRInputStream(Reader r, int initialSize) throws IOException {
         this(r, initialSize, READ_BUFFER_SIZE);
     }
 
+	/**
+	 * Reads all of {@code r} in chunks of {@code readChunkSize}.
+	 * @param r character source
+	 * @param initialSize starting array length
+	 * @param readChunkSize characters requested on each read
+	 * @throws IOException when the reader cannot be read
+	 */
     public ANTLRInputStream(Reader r, int initialSize, int readChunkSize) throws IOException {
         load(r, initialSize, readChunkSize);
     }
 
+	/**
+	 * Reads all of {@code input} with the platform default charset.
+	 * @param input byte source
+	 * @throws IOException when the stream cannot be read
+	 */
 	public ANTLRInputStream(InputStream input) throws IOException {
 		this(new InputStreamReader(input), INITIAL_BUFFER_SIZE);
 	}
 
+	/**
+	 * Reads all of {@code input} with the platform default charset.
+	 * @param input byte source
+	 * @param initialSize starting array length
+	 * @throws IOException when the stream cannot be read
+	 */
 	public ANTLRInputStream(InputStream input, int initialSize) throws IOException {
 		this(new InputStreamReader(input), initialSize);
 	}
 
+	/**
+	 * Reads all of {@code input} with the platform default charset, in chunks of {@code readChunkSize}.
+	 * @param input byte source
+	 * @param initialSize starting array length
+	 * @param readChunkSize characters requested on each read
+	 * @throws IOException when the stream cannot be read
+	 */
 	public ANTLRInputStream(InputStream input, int initialSize, int readChunkSize) throws IOException {
 		this(new InputStreamReader(input), initialSize, readChunkSize);
 	}
 
+	/**
+	 * Replaces this stream's data with every character from {@code r}, then closes {@code r}.
+	 * A {@code null} reader leaves the current data unchanged.
+	 * @param r character source
+	 * @param size starting array length; a non-positive value uses {@link #INITIAL_BUFFER_SIZE}
+	 * @param readChunkSize characters requested on each read; a non-positive value uses {@link #READ_BUFFER_SIZE}
+	 * @throws IOException when the reader cannot be read
+	 */
 	public void load(Reader r, int size, int readChunkSize)
 		throws IOException
 	{
@@ -124,6 +193,10 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
 	}
 
     @Override
+	/**
+	 * Advances one character.
+	 * @throws IllegalStateException when the stream is already at EOF
+	 */
     public void consume() {
 		if (p >= n) {
 			assert LA(1) == IntStream.EOF;
@@ -138,6 +211,12 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
     }
 
     @Override
+	/**
+	 * Returns the character at lookahead {@code i}.
+	 * {@code 0} returns 0. An index before the start or at or past the end returns {@link IntStream#EOF}.
+	 * @param i lookahead offset
+	 * @return the character, or EOF
+	 */
     public int LA(int i) {
 		if ( i==0 ) {
 			return 0; // undefined
@@ -158,6 +237,11 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
 		return data[p+i-1];
     }
 
+	/**
+	 * Returns {@link #LA(int)}.
+	 * @param i lookahead offset
+	 * @return the character, or EOF
+	 */
 	public int LT(int i) {
 		return LA(i);
 	}
@@ -165,6 +249,7 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
 	/** Return the current input symbol index 0..n where n indicates the
      *  last symbol has been read.  The index is the index of char to
 	 *  be returned from LA(1).
+	 * @return {@link #p}
      */
     @Override
     public int index() {
@@ -172,22 +257,36 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
     }
 
 	@Override
+	/**
+	 * Returns the number of characters loaded.
+	 * @return {@link #n}
+	 */
 	public int size() {
 		return n;
 	}
 
     /** mark/release do nothing; we have entire buffer */
 	@Override
+	/**
+	 * Returns -1. The whole buffer is already loaded, so marks are not stored.
+	 * @return -1
+	 */
 	public int mark() {
 		return -1;
     }
 
 	@Override
+	/**
+	 * Does nothing. Marks are not stored.
+	 * @param marker marker returned by {@link #mark()}
+	 */
 	public void release(int marker) {
 	}
 
 	/** consume() ahead until p==index; can't just set p=index as we must
 	 *  update line and charPositionInLine. If we seek backwards, just set p
+	 * @param index character index to seek to
+	 * @throws IllegalArgumentException when {@code index} is negative
 	 */
 	@Override
 	public void seek(int index) {
@@ -206,6 +305,12 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
 	}
 
 	@Override
+	/**
+	 * Returns the characters in {@code interval}, clamped to the loaded data.
+	 * A start at or past the end returns an empty string.
+	 * @param interval character indexes
+	 * @return the text
+	 */
 	public String getText(Interval interval) {
 		int start = interval.a;
 		int stop = interval.b;
@@ -219,6 +324,10 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
 	}
 
 	@Override
+	/**
+	 * Returns {@link #name}, or {@link IntStream#UNKNOWN_SOURCE_NAME} when the name is missing.
+	 * @return the source name
+	 */
 	public String getSourceName() {
 		if (name == null || name.isEmpty()) {
 			return UNKNOWN_SOURCE_NAME;
@@ -228,10 +337,16 @@ public class ANTLRInputStream implements UnicodeCharStream, CharStream {
 	}
 
     @Override
+	/**
+	 * Returns the loaded characters as a string.
+	 * @return a copy of {@link #data}
+	 */
     public String toString() { return new String(data); }
 
 	/**
+	 * Returns {@code false}. This stream exposes UTF-16 code units.
 	 * {@inheritDoc}
+	 * @return {@code false}
 	 */
 	@Override
 	public boolean supportsUnicodeCodePoints() {

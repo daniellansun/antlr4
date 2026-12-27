@@ -16,6 +16,11 @@ import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
 
+/**
+ * Codegen AST node for a directly left-recursive rule method.
+ * The constructor stores {@code r} and redeclares labels on the
+ * left-recursive rule references that the transform removed.
+ */
 public class LeftRecursiveRuleFunction extends RuleFunction {
 	/**
 	 * Set by {@link org.antlr.v4.codegen.OutputModelController} when
@@ -37,6 +42,13 @@ public class LeftRecursiveRuleFunction extends RuleFunction {
 	 */
 	public StarBlock.DirectPrecSwitch directPrecSwitch;
 
+	/**
+	 * Stores the left-recursive rule and adds context declarations for
+	 * labels on its recursive rule references.
+	 *
+	 * @param factory output-model factory building this function
+	 * @param r left-recursive rule being generated
+	 */
 	public LeftRecursiveRuleFunction(OutputModelFactory factory, LeftRecursiveRule r) {
 		super(factory, r);
 

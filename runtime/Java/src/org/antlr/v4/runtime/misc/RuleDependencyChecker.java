@@ -27,6 +27,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
+ * Checks {@link RuleDependency} annotations against recognizer rule versions.
  *
  * @author Sam Harwell
  */
@@ -42,11 +43,20 @@ public class RuleDependencyChecker {
 	 */
 	private static final ClassValue<AtomicBoolean> checkedTypes = new ClassValue<AtomicBoolean>() {
 		@Override
+		/**
+		 * Returns a flag that starts unset for {@code type}.
+		 * @param type class whose check state is stored
+		 * @return a new flag set to {@code false}
+		 */
 		protected AtomicBoolean computeValue(Class<?> type) {
 			return new AtomicBoolean(false);
 		}
 	};
 
+	/**
+	 * Checks {@code dependentClass} and its declared classes when they have not already passed.
+	 * @param dependentClass class whose rule dependencies are checked
+	 */
 	public static void checkDependencies(Class<?> dependentClass) {
 		if (isChecked(dependentClass)) {
 			return;
@@ -187,6 +197,12 @@ public class RuleDependencyChecker {
 		return new String[0];
 	}
 
+	/**
+	 * Collects {@link RuleDependency} and {@link RuleDependencies} annotations on {@code clazz}.
+	 * Local variables and parameters are not collected; a message is printed for those targets.
+	 * @param clazz class to scan
+	 * @return the annotations paired with the element that carries them
+	 */
 	public static List<Tuple2<RuleDependency, AnnotatedElement>> getDependencies(Class<?> clazz) {
 		List<Tuple2<RuleDependency, AnnotatedElement>> result = new ArrayList<>();
 		ElementType[] supportedTarget = RuleDependency.class.getAnnotation(Target.class).value();

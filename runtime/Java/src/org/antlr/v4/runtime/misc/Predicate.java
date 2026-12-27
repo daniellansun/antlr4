@@ -7,11 +7,19 @@
 package org.antlr.v4.runtime.misc;
 
 /**
+ * A boolean test of one argument.
  *
  * @author Sam Harwell
+ * @param <T> the argument type
  */
 public interface Predicate<T> {
 
+	/**
+	 * Tests {@code arg}.
+	 *
+	 * @param arg the value to test
+	 * @return {@code true} when {@code arg} satisfies this predicate
+	 */
 	boolean eval(T arg);
 
 }

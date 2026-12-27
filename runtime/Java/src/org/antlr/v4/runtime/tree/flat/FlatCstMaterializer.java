@@ -34,6 +34,12 @@ final class FlatCstMaterializer {
 			this.ruleIndex = ruleIndex;
 		}
 
+		/**
+		 * Returns the rule index stored for this materialized context.
+		 *
+		 * @return the rule index
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public int getRuleIndex() {
 			return ruleIndex;

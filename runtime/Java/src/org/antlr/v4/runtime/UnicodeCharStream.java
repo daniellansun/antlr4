@@ -6,6 +6,10 @@
 
 package org.antlr.v4.runtime;
 
+/**
+ * A {@link CharStream} that can report whether it exposes Unicode code points
+ * or UTF-16 code units.
+ */
 public interface UnicodeCharStream extends CharStream {
 
 	/**

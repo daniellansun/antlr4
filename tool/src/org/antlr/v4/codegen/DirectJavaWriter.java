@@ -29,20 +29,45 @@ final class DirectJavaWriter {
 	private boolean atStartOfLine = true;
 	private int charPosition;
 
+	/**
+	 * Writes to {@code out} using the platform line separator.
+	 *
+	 * @param out character sink
+	 * @param lineWidth wrap width, or {@code -1} to disable wrapping
+	 */
 	DirectJavaWriter(Writer out, int lineWidth) {
 		this((Appendable) out, lineWidth);
 	}
 
+	/**
+	 * Writes to {@code out} using the platform line separator.
+	 *
+	 * @param out character sink
+	 * @param lineWidth wrap width, or {@code -1} to disable wrapping
+	 */
 	DirectJavaWriter(Appendable out, int lineWidth) {
 		this(out, System.lineSeparator(), lineWidth);
 	}
 
+	/**
+	 * Writes to {@code out} using {@code newline}.
+	 *
+	 * @param out character sink
+	 * @param newline line separator
+	 * @param lineWidth wrap width, or {@code -1} to disable wrapping
+	 */
 	DirectJavaWriter(Appendable out, String newline, int lineWidth) {
 		this.out = out;
 		this.newline = newline;
 		this.lineWidth = lineWidth;
 	}
 
+	/**
+	 * Pushes an indent string.
+	 *
+	 * @param indent indent to add
+	 * @return this writer
+	 */
 	DirectJavaWriter push(String indent) {
 		if (indentDepth == indents.length) {
 			indents = Arrays.copyOf(indents, indents.length << 1);
@@ -51,6 +76,11 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Pops one indent level.
+	 *
+	 * @return this writer
+	 */
 	DirectJavaWriter pop() {
 		if (indentDepth > 0) {
 			indents[--indentDepth] = null;
@@ -58,6 +88,11 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Returns the concatenation of the active indent strings.
+	 *
+	 * @return current indent, or an empty string
+	 */
 	String currentIndent() {
 		if (indentDepth == 0) {
 			return "";
@@ -74,14 +109,27 @@ final class DirectJavaWriter {
 		return sb.toString();
 	}
 
+	/**
+	 * Returns whether the next character starts a line.
+	 *
+	 * @return {@code true} at the start of a line
+	 */
 	boolean isAtStartOfLine() {
 		return atStartOfLine;
 	}
 
+	/**
+	 * Records that the next character is not at the start of a line.
+	 */
 	void markMidLine() {
 		atStartOfLine = false;
 	}
 
+	/**
+	 * Saves the current column for a later relative wrap.
+	 *
+	 * @return this writer
+	 */
 	DirectJavaWriter anchor() {
 		if (anchorSp + 1 == anchors.length) {
 			anchors = Arrays.copyOf(anchors, anchors.length << 1);
@@ -90,6 +138,11 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Discards the most recent column anchor.
+	 *
+	 * @return this writer
+	 */
 	DirectJavaWriter unanchor() {
 		if (anchorSp >= 0) {
 			anchorSp--;
@@ -102,6 +155,11 @@ final class DirectJavaWriter {
 	 * when {@code expr} is non-empty, writes {@code indent} + {@code expr};
 	 * when {@code expr} is empty/null, emits nothing so the indent is not
 	 * flushed onto the following token.
+	 *
+	 * @param indent indent pushed around {@code expr}
+	 * @param expr expression text, or {@code null}
+	 * @return this writer
+	 * @throws java.io.IOException when the writer cannot append
 	 */
 	DirectJavaWriter indentExpr(String indent, String expr) throws IOException {
 		if (expr != null && !expr.isEmpty()) {
@@ -112,7 +170,13 @@ final class DirectJavaWriter {
 		return this;
 	}
 
-	/** Writes an arbitrary (possibly multi-line) string. */
+	/**
+	 * Writes an arbitrary (possibly multi-line) string.
+	 *
+	 * @param str text to write, or {@code null}
+	 * @return this writer
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter w(String str) throws IOException {
 		if (str == null || str.isEmpty()) {
 			return this;
@@ -149,7 +213,13 @@ final class DirectJavaWriter {
 		return this;
 	}
 
-	/** Writes a single-line string containing no {@code '\r'} or {@code '\n'}. */
+	/**
+	 * Writes a single-line string containing no {@code '\r'} or {@code '\n'}.
+	 *
+	 * @param str text to write, or {@code null}
+	 * @return this writer
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter s(String str) throws IOException {
 		if (str == null || str.isEmpty()) {
 			return this;
@@ -163,6 +233,14 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Writes one character. A carriage return is ignored and a newline uses the configured separator.
+	 *
+	 * @param ch character to write
+	 * @return this writer
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter c(char ch) throws IOException {
 		if (ch == '\r') {
 			return this;
@@ -182,10 +260,25 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Writes the decimal form of {@code value}.
+	 *
+	 * @param value integer to write
+	 * @return this writer
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter i(int value) throws IOException {
 		return s(Integer.toString(value));
 	}
 
+	/**
+	 * Writes the configured line separator and marks the next character as starting a line.
+	 *
+	 * @return this writer
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter nl() throws IOException {
 		out.append(newline);
 		atStartOfLine = true;
@@ -193,11 +286,25 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Writes {@code singleLine} and a newline.
+	 *
+	 * @param singleLine text that contains no line break
+	 * @return this writer
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter ln(String singleLine) throws IOException {
 		return s(singleLine).nl();
 	}
 
-	/** Mirrors {@code AutoIndentWriter.writeWrap(wrap)}. */
+	/**
+	 * Mirrors {@code AutoIndentWriter.writeWrap(wrap)}.
+	 *
+	 * @param wrap text written when the line should wrap
+	 * @return this writer
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter wrap(String wrap) throws IOException {
 		if (lineWidth == -1 || wrap == null || atStartOfLine || charPosition < lineWidth) {
 			return this;
@@ -220,6 +327,13 @@ final class DirectJavaWriter {
 		return this;
 	}
 
+	/**
+	 * Starts a new indented line when the current column is past the line width.
+	 *
+	 * @return this writer
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	DirectJavaWriter wrapNl() throws IOException {
 		if (lineWidth == -1 || atStartOfLine || charPosition < lineWidth) {
 			return this;
@@ -252,7 +366,12 @@ final class DirectJavaWriter {
 		charPosition += n;
 	}
 
-	/** Mirrors {@code JavaTarget.JavaStringRenderer} {@code format="java-escape"}. */
+	/**
+	 * Mirrors {@code JavaTarget.JavaStringRenderer} {@code format="java-escape"}.
+	 *
+	 * @param s text to escape, or {@code null}
+	 * @return escaped text, or an empty string when {@code s} is {@code null}
+	 */
 	static String escapeJava(String s) {
 		if (s == null) {
 			return "";
@@ -260,7 +379,12 @@ final class DirectJavaWriter {
 		return s.indexOf("\\u") >= 0 ? s.replace("\\u", "\\u005Cu") : s;
 	}
 
-	/** Mirrors ST4 {@code StringRenderer} {@code format="cap"}. */
+	/**
+	 * Mirrors ST4 {@code StringRenderer} {@code format="cap"}.
+	 *
+	 * @param s text to capitalize, or {@code null}
+	 * @return text with an upper-case first character, or an empty string when {@code s} is empty
+	 */
 	static String capitalize(String s) {
 		if (s == null || s.isEmpty()) {
 			return "";

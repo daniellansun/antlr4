@@ -33,6 +33,23 @@ public final class DecisionDfaStats {
 	private final int predDecisionTreeStates;
 	private final long estimatedBytes;
 
+	/**
+	 * Stores one decision or lexer-mode snapshot.
+	 *
+	 * @param decision zero-based decision index, or lexer mode index
+	 * @param name rule or mode name, or {@code null} when unavailable
+	 * @param precedenceDfa {@code true} when this DFA is a precedence DFA
+	 * @param contextSensitive {@code true} when any state is context sensitive
+	 * @param stateCount number of states in the DFA
+	 * @param canonicalAcceptStates number of canonical accept flyweight states
+	 * @param shadowFullStates number of shadow full-context states
+	 * @param fullContextStates number of full-context states
+	 * @param acceptStates number of accept states
+	 * @param predicatedStates number of states with predicates
+	 * @param predDecisionTreeStates number of states backed by a predicate
+	 * decision tree
+	 * @param estimatedBytes estimated retained heap size in bytes
+	 */
 	DecisionDfaStats(int decision,
 					 @Nullable String name,
 					 boolean precedenceDfa,
@@ -169,6 +186,12 @@ public final class DecisionDfaStats {
 		return estimatedBytes;
 	}
 
+	/**
+	 * Returns the decision index, the optional name, and the state, accept,
+	 * full-context, predicate, and estimated-byte counts.
+	 *
+	 * @return a single-line summary of this snapshot
+	 */
 	@Override
 	@NotNull
 	public String toString() {

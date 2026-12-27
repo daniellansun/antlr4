@@ -29,6 +29,8 @@ public class Trees {
 	/** Print out a whole tree in LISP form. {@link #getNodeText} is used on the
 	 *  node payloads to get the text for the nodes.  Detect
 	 *  parse trees and extract data appropriately.
+	 * @param t tree to print
+	 * @return the LISP-style text
 	 */
 	public static String toStringTree(@NotNull Tree t) {
 		return toStringTree(t, (List<String>)null);
@@ -37,6 +39,9 @@ public class Trees {
 	/** Print out a whole tree in LISP form. {@link #getNodeText} is used on the
 	 *  node payloads to get the text for the nodes.  Detect
 	 *  parse trees and extract data appropriately.
+	 * @param t tree to print
+	 * @param recog parser whose rule names label rule nodes, or {@code null}
+	 * @return the LISP-style text
 	 */
 	public static String toStringTree(@NotNull Tree t, @Nullable Parser recog) {
 		String[] ruleNames = recog != null ? recog.getRuleNames() : null;
@@ -46,6 +51,9 @@ public class Trees {
 
 	/** Print out a whole tree in LISP form. {@link #getNodeText} is used on the
 	 *  node payloads to get the text for the nodes.
+	 * @param t tree to print
+	 * @param ruleNames rule names indexed by rule index, or {@code null}
+	 * @return the LISP-style text
 	 */
 	public static String toStringTree(@NotNull final Tree t, @Nullable final List<String> ruleNames) {
 		String s = Utils.escapeWhitespace(getNodeText(t, ruleNames), false);
@@ -63,12 +71,26 @@ public class Trees {
 		return buf.toString();
 	}
 
+	/**
+	 * Returns the text of {@code t} using {@code recog}'s rule names when it is not {@code null}.
+	 * @param t node to describe
+	 * @param recog parser whose rule names label rule nodes, or {@code null}
+	 * @return the node text
+	 */
 	public static String getNodeText(@NotNull Tree t, @Nullable Parser recog) {
 		String[] ruleNames = recog != null ? recog.getRuleNames() : null;
 		List<String> ruleNamesList = ruleNames != null ? Arrays.asList(ruleNames) : null;
 		return getNodeText(t, ruleNamesList);
 	}
 
+	/**
+	 * Returns the text of {@code t}.
+	 * A rule node is its rule name, plus {@code :alt} when an alternative number is stored.
+	 * A terminal is its symbol text. Otherwise the payload text is used.
+	 * @param t node to describe
+	 * @param ruleNames rule names indexed by rule index, or {@code null}
+	 * @return the node text
+	 */
 	public static String getNodeText(@NotNull Tree t, @Nullable List<String> ruleNames) {
 		if ( ruleNames!=null ) {
 			if ( t instanceof RuleNode ) {
@@ -100,7 +122,11 @@ public class Trees {
 		return t.getPayload().toString();
 	}
 
-	/** Return ordered list of all children of this node */
+	/**
+	 * Return ordered list of all children of this node.
+	 * @param t parent node
+	 * @return the children
+	 */
 	public static List<Tree> getChildren(Tree t) {
 		List<Tree> kids = new ArrayList<>();
 		for (int i=0; i<t.getChildCount(); i++) {
@@ -112,7 +138,9 @@ public class Trees {
 	/** Return a list of all ancestors of this node.  The first node of
 	 *  list is the root and the last is the parent of this node.
 	 *
-	 *  @since 4.5.1
+	 * @param t node whose ancestors are collected
+	 * @return the ancestors, or an empty list when {@code t} is the root
+	 * @since 4.5.1
 	 */
 	@NotNull
 	public static List<? extends Tree> getAncestors(@NotNull Tree t) {
@@ -129,7 +157,10 @@ public class Trees {
 	/** Return true if t is u's parent or a node on path to root from u.
 	 *  Use == not equals().
 	 *
-	 *  @since 4.5.1
+	 * @param t candidate ancestor
+	 * @param u node whose parents are walked
+	 * @return {@code true} when {@code t} is a parent of {@code u}
+	 * @since 4.5.1
 	 */
 	public static boolean isAncestorOf(Tree t, Tree u) {
 		if ( t==null || u==null || t.getParent()==null ) return false;
@@ -141,20 +172,46 @@ public class Trees {
 		return false;
 	}
 
+	/**
+	 * Returns every terminal under {@code t} whose token type is {@code ttype}.
+	 * @param t root of the search
+	 * @param ttype token type to find
+	 * @return the matching terminals
+	 */
 	public static Collection<ParseTree> findAllTokenNodes(ParseTree t, int ttype) {
 		return findAllNodes(t, ttype, true);
 	}
 
+	/**
+	 * Returns every rule node under {@code t} whose rule index is {@code ruleIndex}.
+	 * @param t root of the search
+	 * @param ruleIndex rule index to find
+	 * @return the matching rule nodes
+	 */
 	public static Collection<ParseTree> findAllRuleNodes(ParseTree t, int ruleIndex) {
 		return findAllNodes(t, ruleIndex, false);
 	}
 
+	/**
+	 * Returns every node under {@code t} of token type or rule index {@code index}.
+	 * @param t root of the search
+	 * @param index token type or rule index
+	 * @param findTokens {@code true} to match terminals, {@code false} to match rule nodes
+	 * @return the matching nodes
+	 */
 	public static List<ParseTree> findAllNodes(ParseTree t, int index, boolean findTokens) {
 		List<ParseTree> nodes = new ArrayList<>();
 		_findAllNodes(t, index, findTokens, nodes);
 		return nodes;
 	}
 
+	/**
+	 * Adds matching nodes under {@code t} to {@code nodes}, including {@code t} itself.
+	 * @param t node to test, then its children
+	 * @param index token type or rule index
+	 * @param findTokens {@code true} to match terminals, {@code false} to match rule nodes
+	 * @param nodes list that receives matches
+	 */
 	public static void _findAllNodes(ParseTree t, int index, boolean findTokens,
 									 List<? super ParseTree> nodes)
 	{
@@ -175,6 +232,8 @@ public class Trees {
 
 	/** Get all descendents; includes t itself.
 	 *
+	 * @param t root included in the result
+	 * @return {@code t} and every node under it
 	 * @since 4.5.1
  	 */
 	public static List<ParseTree> getDescendants(ParseTree t) {
@@ -203,7 +262,11 @@ public class Trees {
 	/** Find smallest subtree of t enclosing range startTokenIndex..stopTokenIndex
 	 *  inclusively using postorder traversal.  Recursive depth-first-search.
 	 *
-	 *  @since 4.5
+	 * @param t tree to search
+	 * @param startTokenIndex inclusive start token index
+	 * @param stopTokenIndex inclusive stop token index
+	 * @return the smallest enclosing rule context, or {@code null} when none contains the range
+	 * @since 4.5
 	 */
 	@Nullable
 	public static ParserRuleContext getRootOfSubtreeEnclosingRegion(@NotNull ParseTree t,
@@ -234,7 +297,11 @@ public class Trees {
 	 *
 	 *  WARNING: destructive to t.
 	 *
-	 *  @since 4.5.1
+	 * @param t parent whose children may be replaced
+	 * @param root subtree that must not be replaced
+	 * @param startIndex first token index of the kept range
+	 * @param stopIndex last token index of the kept range
+	 * @since 4.5.1
 	 */
 	public static void stripChildrenOutOfRange(ParserRuleContext t,
 											   ParserRuleContext root,
@@ -256,7 +323,10 @@ public class Trees {
 
 	/** Return first node satisfying the pred
 	 *
- 	 *  @since 4.5.1
+ 	 * @param t node to test, then its children
+	 * @param pred test applied to each node
+	 * @return the first node for which {@code pred} returns {@code true}, or {@code null}
+	 * @since 4.5.1
 	 */
 	public static Tree findNodeSuchThat(Tree t, Predicate<Tree> pred) {
 		if ( pred.eval(t) ) return t;

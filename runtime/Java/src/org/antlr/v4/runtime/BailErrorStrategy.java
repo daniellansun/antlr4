@@ -37,10 +37,18 @@ import org.antlr.v4.runtime.misc.ParseCancellationException;
  * @see Parser#setErrorHandler(ANTLRErrorStrategy)
  */
 public class BailErrorStrategy extends DefaultErrorStrategy {
-    /** Instead of recovering from exception {@code e}, re-throw it wrapped
-     *  in a {@link ParseCancellationException} so it is not caught by the
-     *  rule function catches.  Use {@link Exception#getCause()} to get the
-	 *  original {@link RecognitionException}.
+    /**
+     * Instead of recovering from exception {@code e}, re-throw it wrapped
+     * in a {@link ParseCancellationException} so it is not caught by the
+     * rule function catches.  Use {@link Exception#getCause()} to get the
+     * original {@link RecognitionException}.
+     *
+     * <p>Also stores {@code e} in {@link ParserRuleContext#exception} on
+     * {@code recognizer}'s context and each of its parents.</p>
+     *
+     * @param recognizer parser whose context chain is marked
+     * @param e exception that cancelled the parse
+     * @throws ParseCancellationException always, with {@code e} as its cause
      */
     @Override
     public void recover(Parser recognizer, RecognitionException e) {
@@ -51,8 +59,17 @@ public class BailErrorStrategy extends DefaultErrorStrategy {
         throw new ParseCancellationException(e);
     }
 
-    /** Make sure we don't attempt to recover inline; if the parser
-     *  successfully recovers, it won't throw an exception.
+    /**
+     * Make sure we don't attempt to recover inline; if the parser
+     * successfully recovers, it won't throw an exception.
+     *
+     * <p>Creates an {@link InputMismatchException}, stores it on
+     * {@code recognizer}'s context chain, and throws
+     * {@link ParseCancellationException}.</p>
+     *
+     * @param recognizer parser whose context chain is marked
+     * @return nothing; this method always throws
+     * @throws ParseCancellationException always
      */
     @Override
     public Token recoverInline(Parser recognizer)
@@ -66,7 +83,11 @@ public class BailErrorStrategy extends DefaultErrorStrategy {
         throw new ParseCancellationException(e);
     }
 
-    /** Make sure we don't attempt to recover from problems in subrules. */
+    /**
+     * Make sure we don't attempt to recover from problems in subrules.
+     *
+     * @param recognizer parser that requested a sync; ignored
+     */
     @Override
     public void sync(Parser recognizer) { }
 
@@ -77,6 +98,8 @@ public class BailErrorStrategy extends DefaultErrorStrategy {
 	 * the two-stage SLL / silent-validation path. Subclasses that override
 	 * {@link #sync} to do work must also override this method and return
 	 * {@code true}.</p>
+	 *
+	 * @return {@code false}
 	 */
 	@Override
 	public boolean isSyncRequired() {

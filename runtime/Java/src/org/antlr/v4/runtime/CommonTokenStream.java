@@ -96,12 +96,20 @@ public class CommonTokenStream extends BufferedTokenStream {
 			: null;
 	}
 
+	/**
+	 * Replaces the token source and refreshes the packed-lexer fast path.
+	 * @param tokenSource source that supplies later tokens
+	 */
 	@Override
 	public void setTokenSource(TokenSource tokenSource) {
 		super.setTokenSource(tokenSource);
 		refreshFastPackedLexer();
 	}
 
+	/**
+	 * Positions the cursor on the first on-channel token.
+	 * An empty base stream uses the cursor fast path.
+	 */
 	@Override
 	protected void setup() {
 		if (isBaseStream
@@ -152,6 +160,8 @@ public class CommonTokenStream extends BufferedTokenStream {
 	/**
 	 * Moves the stream cursor to the on-channel (or {@code EOF}) token at or after {@code index} without
 	 * materializing packed tokens; clears caches on move, or keeps {@link #cachedLT1} untouched when unchanged.
+	 * @param index absolute token index to seek to
+	 * @throws IllegalArgumentException when {@code index} is negative
 	 */
 	@Override
 	public void seek(int index) {
@@ -165,6 +175,10 @@ public class CommonTokenStream extends BufferedTokenStream {
 		super.seek(index);
 	}
 
+	/**
+	 * Advances to the next on-channel token.
+	 * @throws IllegalStateException when the current token is EOF
+	 */
 	@Override
 	public void consume() {
 		if (isBaseStream && tokens == fastTokens) {
@@ -243,11 +257,21 @@ public class CommonTokenStream extends BufferedTokenStream {
 		super.consume();
 	}
 
+	/**
+	 * Returns the next on-channel token index at or after {@code i}.
+	 * @param i index to adjust
+	 * @return the on-channel index
+	 */
 	@Override
 	protected int adjustSeekIndex(int i) {
 		return nextTokenOnChannel(i, channel);
 	}
 
+	/**
+	 * Returns the {@code k}-th on-channel token before the cursor.
+	 * @param k how many on-channel tokens to look back; {@code 0} returns {@code null}
+	 * @return that token, or {@code null} when fewer than {@code k} tokens precede the cursor
+	 */
     @Override
     protected Token LB(int k) {
         if ( k==0 || (p-k)<0 ) return null;
@@ -264,6 +288,12 @@ public class CommonTokenStream extends BufferedTokenStream {
         return tokenAt(i);
     }
 
+	/**
+	 * Returns the on-channel token at lookahead {@code k}.
+	 * {@code 1} returns {@link #cachedLT1} when it is set.
+	 * @param k lookahead offset
+	 * @return the token
+	 */
     @Override
     public Token LT(int k) {
 		// PERF: Keep LT(1) <= 35B (MaxInlineSize); split k==1 miss (ltOneSlow) and k!=1 (ltCommonSlow).
@@ -417,7 +447,11 @@ public class CommonTokenStream extends BufferedTokenStream {
 		return CommonTokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, next, sz);
 	}
 
-	/** Count EOF just once. */
+	/**
+	 * Count EOF just once.
+	 * Fills the buffer, then counts tokens on {@link #channel} up to and including the first EOF.
+	 * @return the number of on-channel tokens
+	 */
 	public int getNumberOfOnChannelTokens() {
 		int n = 0;
 		fill();

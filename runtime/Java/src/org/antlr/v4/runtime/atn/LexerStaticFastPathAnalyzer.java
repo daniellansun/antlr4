@@ -60,6 +60,17 @@ final class LexerStaticFastPathAnalyzer {
 		final int fastHiddenChannel;
 		final boolean fastHiddenCrSelfLoops;
 
+		/**
+		 * Copies the epoch and closure and unpacks {@code startSelfMasks} and {@code fastMasks}.
+		 *
+		 * @param structuralEpoch ATN epoch this snapshot belongs to
+		 * @param atnStartState mode start state, or {@code null}
+		 * @param startConfigs closure that keys the snapshot
+		 * @param startAcyclic whether the start state is statically acyclic
+		 * @param startSelfMasks two-word ASCII self-loop mask, or {@code null}
+		 * @param startSelfSealed whether that self-loop mask is complete
+		 * @param fastMasks five words: skip mask, skip CR flag, hidden mask, channel, hidden CR flag
+		 */
 		ModeStartSummary(int structuralEpoch,
 						 @Nullable ATNState atnStartState,
 						 @NotNull ATNConfigSet startConfigs,
@@ -82,10 +93,24 @@ final class LexerStaticFastPathAnalyzer {
 			this.fastHiddenCrSelfLoops = fastMasks[4] != 0L;
 		}
 
+		/**
+		 * Returns whether this snapshot is for {@code epoch}, {@code startState}, and {@code configs}.
+		 *
+		 * @param epoch ATN structural epoch
+		 * @param startState mode start state, or {@code null}
+		 * @param configs start closure to compare
+		 * @return {@code true} when epoch, state identity, and closure equality all match
+		 */
 		boolean matches(int epoch, @Nullable ATNState startState, @NotNull ATNConfigSet configs) {
 			return structuralEpoch == epoch && atnStartState == startState && startConfigs.equals(configs);
 		}
 
+		/**
+		 * Copies this snapshot's acyclic, self-loop, skip, and hidden masks onto {@code dfa} and {@code ds0}.
+		 *
+		 * @param dfa mode DFA that receives skip and hidden masks
+		 * @param ds0 start state that receives the acyclic or self-loop mark
+		 */
 		void applyTo(@NotNull DFA dfa, @NotNull DFAState ds0) {
 			if (startAcyclic) {
 				ds0.markStaticAcyclic();
@@ -110,6 +135,9 @@ final class LexerStaticFastPathAnalyzer {
 	 * installing static ASCII self-loop masks or marking the state statically
 	 * acyclic with respect to non-CR/LF ASCII self-loops ({@code (lo | hi) == 0L})
 	 * when zero bailouts prove no such self-loop can exist.
+	 *
+	 * @param sim lexer simulator that owns the ATN
+	 * @param state DFA state about to be published
 	 */
 	static void analyzeState(@NotNull LexerATNSimulator sim, @NotNull DFAState state) {
 		if (state.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
@@ -125,6 +153,10 @@ final class LexerStaticFastPathAnalyzer {
 	 * sealed {@code -> skip} / {@code -> channel(c)} leading whitespace masks.
 	 * Reuses the immutable per-mode {@link ATN#lexerModeStartSummaries} snapshot
 	 * in O(1) across {@link ATN#clearDFA()} cycles.
+	 *
+	 * @param sim lexer simulator that owns the mode
+	 * @param dfa mode DFA being published
+	 * @param ds0 mode start state
 	 */
 	static void analyzeStaticStartState(@NotNull LexerATNSimulator sim,
 										@NotNull DFA dfa,

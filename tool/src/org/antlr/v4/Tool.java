@@ -80,17 +80,46 @@ public class Tool {
 	public static final List<String> ALL_GRAMMAR_EXTENSIONS =
 		Collections.unmodifiableList(Arrays.asList(GRAMMAR_EXTENSION, LEGACY_GRAMMAR_EXTENSION));
 
-	public static enum OptionArgType { NONE, STRING } // NONE implies boolean
+	/**
+	 * Whether a command-line option takes an argument.
+	 */
+	public static enum OptionArgType { 
+		/**
+		 * The option takes no argument. The tool writes a boolean field.
+		 */
+		NONE, 
+		/**
+		 * The option takes one string argument.
+		 */
+		STRING } // NONE implies boolean
+	/**
+	 * One ANTLR command-line option and the {@link Tool} field it sets.
+	 */
 	public static class Option {
 		String fieldName;
 		String name;
 		OptionArgType argType;
 		String description;
 
+		/**
+		 * Creates a boolean option. A name starting with {@code -no-} writes false; any other writes true.
+		 *
+		 * @param fieldName name of the {@link Tool} field this option writes
+		 * @param name command-line spelling, including the leading dash
+		 * @param description help text printed for this option
+		 */
 		public Option(String fieldName, String name, String description) {
 			this(fieldName, name, OptionArgType.NONE, description);
 		}
 
+		/**
+		 * Creates an option named {@code name} with argument kind {@code argType} and help text {@code description}.
+		 *
+		 * @param fieldName name of the {@link Tool} field this option writes
+		 * @param name command-line spelling, including the leading dash
+		 * @param argType whether the option takes a string argument
+		 * @param description help text printed for this option
+		 */
 		public Option(String fieldName, String name, OptionArgType argType, String description) {
 			this.fieldName = fieldName;
 			this.name = name;
@@ -192,6 +221,11 @@ public class Tool {
 	 */
 	DefaultToolListener defaultListener = new DefaultToolListener(this);
 
+	/**
+	 * Parses the arguments and compiles every grammar file, then exits with status 1 when the run reported an error.
+	 *
+	 * @param args command-line arguments
+	 */
 	public static void main(String[] args) {
         Tool antlr = new Tool(args);
         if ( args.length == 0 ) { antlr.help(); antlr.exit(0); }
@@ -218,8 +252,16 @@ public class Tool {
 		antlr.exit(0);
 	}
 
+	/**
+	 * Creates a tool with no arguments and default options.
+	 */
 	public Tool() { this(null); }
 
+	/**
+	 * Creates a tool, installs its error manager, and applies {@code args}.
+	 *
+	 * @param args command-line arguments, or {@code null}
+	 */
 	public Tool(String[] args) {
 		this.args = args;
 		errMgr = new ErrorManager(this);
@@ -343,6 +385,9 @@ public class Tool {
 		}
 	}
 
+	/**
+	 * Orders grammars by {@code tokenVocab}, then prints dependencies or compiles each grammar.
+	 */
 	public void processGrammarsOnCommandLine() {
 		List<GrammarRootAST> sortedGrammars = sortGrammarByTokenVocab(grammarFiles);
 
@@ -413,6 +458,12 @@ public class Tool {
 		processNonCombinedGrammar(g, gencode);
 	}
 
+	/**
+	 * Runs semantic checks, ATN construction, analysis, and optional code generation for one lexer or parser grammar.
+	 *
+	 * @param g grammar being processed
+	 * @param gencode whether to emit target source after analysis
+	 */
 	public void processNonCombinedGrammar(Grammar g, boolean gencode) {
 		if ( g.ast==null || g.ast.hasErrors ) return;
 		if ( internalOption_PrintGrammarTree ) System.out.println(g.ast.toStringTree());
@@ -501,6 +552,12 @@ public class Tool {
 		return redefinition || badref;
 	}
 
+	/**
+	 * Parses the named grammars and returns them so a grammar is processed after the grammar named by its {@code tokenVocab} option.
+	 *
+	 * @param fileNames the file names
+	 * @return the resulting {@code List}
+	 */
 	public List<GrammarRootAST> sortGrammarByTokenVocab(List<String> fileNames) {
 //		System.out.println(fileNames);
 		Graph<String> g = new Graph<String>();

@@ -8,6 +8,15 @@ package org.antlr.v4.gui;
 
 import org.antlr.v4.runtime.tree.Tree;
 
+/**
+ * Supplies the label drawn for one parse-tree node.
+ */
 public interface TreeTextProvider {
+	/**
+	 * Returns the label to draw for {@code node}.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the label to draw for {@code node}
+	 */
 	String getText(Tree node);
 }

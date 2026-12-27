@@ -7,6 +7,8 @@
 package org.antlr.v4.runtime;
 
 /**
+ * Which rules related to a {@link RuleDependency#rule} an annotated element
+ * also depends on.
  *
  * @author Sam Harwell
  */

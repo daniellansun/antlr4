@@ -18,7 +18,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+/**
+ * Writes an {@link ATN} as the integer list consumed by {@link ATNDeserializer}.
+ */
 public class ATNSerializer {
+	/**
+	 * ATN being serialized.
+	 */
 	public ATN atn;
 	private final List<String> ruleNames;
 	private List<String> tokenNames;
@@ -143,12 +149,25 @@ public class ATNSerializer {
 		}
 	}
 
+	/**
+	 * Creates a serializer for {@code atn}. {@code atn.grammarType} must not be {@code null}.
+	 *
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names used when a left-factored variant is detected, or {@code null}
+	 */
 	public ATNSerializer(ATN atn, List<String> ruleNames) {
 		assert atn.grammarType != null;
 		this.atn = atn;
 		this.ruleNames = ruleNames;
 	}
 
+	/**
+	 * Creates a serializer that can name tokens while decoding.
+	 *
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names, or {@code null}
+	 * @param tokenNames token names used by {@link #getTokenName(int)}, or {@code null}
+	 */
 	public ATNSerializer(ATN atn, List<String> ruleNames, List<String> tokenNames) {
 		assert atn.grammarType != null;
 		this.atn = atn;
@@ -178,6 +197,8 @@ public class ATNSerializer {
 	 *      decision-0-start-state, decision-1-start-state, ...
 	 *
 	 *  Convenient to pack into unsigned shorts to make as Java string.
+	 *
+	 * @return the serialized integers, starting with {@link ATNDeserializer#SERIALIZED_VERSION}
 	 */
 	public IntegerList serialize() {
 		final List<ATNState> states = atn.states;
@@ -523,6 +544,13 @@ public class ATNSerializer {
 		}
 	}
 
+	/**
+	 * Decodes a character serialization into a readable dump. Each character after the version is reduced by 2.
+	 *
+	 * @param data serialized characters; the array is cloned before it is adjusted
+	 * @return the decoded text
+	 * @throws UnsupportedOperationException if the version is not {@link ATNDeserializer#SERIALIZED_VERSION}
+	 */
 	public String decode(char[] data) {
 		data = data.clone();
 		// don't adjust the first value since that's the version number
@@ -675,6 +703,12 @@ public class ATNSerializer {
 		return p;
 	}
 
+	/**
+	 * Returns a display name for token type {@code t}. Lexer characters in the BMP are quoted; other types use {@code tokenNames} when present.
+	 *
+	 * @param t token type, or {@code -1} for EOF
+	 * @return the display name
+	 */
 	public String getTokenName(int t) {
 		if ( t==-1 ) return "EOF";
 
@@ -716,19 +750,47 @@ public class ATNSerializer {
 		return String.valueOf(t);
 	}
 
-	/** Used by Java target to encode short/int array as chars in string. */
+	/**
+	 * Used by Java target to encode short/int array as chars in string.
+	 *
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names passed to the serializer, or {@code null}
+	 * @return the serialization as a string of encoded characters
+	 */
 	public static String getSerializedAsString(ATN atn, List<String> ruleNames) {
 		return new String(getSerializedAsChars(atn, ruleNames));
 	}
 
+	/**
+	 * Serializes {@code atn}.
+	 *
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names, or {@code null}
+	 * @return the integer serialization
+	 */
 	public static IntegerList getSerialized(ATN atn, List<String> ruleNames) {
 		return new ATNSerializer(atn, ruleNames).serialize();
 	}
 
+	/**
+	 * Serializes {@code atn} as the character array consumed by {@link ATNDeserializer}.
+	 *
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names, or {@code null}
+	 * @return the encoded characters
+	 */
 	public static char[] getSerializedAsChars(ATN atn, List<String> ruleNames) {
 		return Utils.toCharArray(getSerialized(atn, ruleNames));
 	}
 
+	/**
+	 * Serializes {@code atn} and returns the readable dump from {@link #decode(char[])}.
+	 *
+	 * @param atn ATN to serialize
+	 * @param ruleNames rule names, or {@code null}
+	 * @param tokenNames token names used in the dump, or {@code null}
+	 * @return the decoded text
+	 */
 	public static String getDecoded(ATN atn, List<String> ruleNames, List<String> tokenNames) {
 		IntegerList serialized = getSerialized(atn, ruleNames);
 		char[] data = Utils.toCharArray(serialized);
@@ -745,6 +807,12 @@ public class ATNSerializer {
 		serializeInt(data, (int)(value >> 32));
 	}
 
+	/**
+	 * Appends {@code value} as two characters, low 16 bits first.
+	 *
+	 * @param data list that receives the characters
+	 * @param value integer to encode
+	 */
 	static void serializeInt(IntegerList data, int value) {
 		data.add((char)value);
 		data.add((char)(value >> 16));

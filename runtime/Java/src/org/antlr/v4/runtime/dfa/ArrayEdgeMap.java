@@ -17,7 +17,15 @@ import java.util.NoSuchElementException;
 import java.util.Set;
 
 /**
+ * Dense {@link AbstractEdgeMap} indexed by {@code key - minIndex}.
  *
+ * <p>{@link #put(int, Object)} clones the backing array, writes one slot, and
+ * returns {@code this}. {@link #clear()} always returns a new
+ * {@link EmptyEdgeMap} with the same bounds and {@link #dfaBacked} mode, and
+ * does not modify {@code this}, even when this map is already empty. When
+ * {@link #dfaBacked} is {@code true} the array is a {@code DFAState[]}.</p>
+ *
+ * @param <T> the edge value type
  * @author Sam Harwell
  */
 public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
@@ -31,10 +39,32 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 	private volatile Object[] table;
 	private volatile int size;
 
+	/**
+	 * Creates an empty dense map for keys in {@code [minIndex, maxIndex]}
+	 * that is not DFA-backed.
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 * @throws IllegalArgumentException if the inclusive span is negative or
+	 * greater than {@link Integer#MAX_VALUE}
+	 */
 	public ArrayEdgeMap(int minIndex, int maxIndex) {
 		this(minIndex, maxIndex, false);
 	}
 
+	/**
+	 * Creates an empty dense map for keys in {@code [minIndex, maxIndex]}.
+	 *
+	 * <p>The table length is {@code maxIndex - minIndex + 1}. A DFA-backed
+	 * map allocates a {@code DFAState[]}; any other map allocates an
+	 * {@code Object[]}.</p>
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 * @param dfaBacked {@code true} to allocate a {@code DFAState[]} table
+	 * @throws IllegalArgumentException if the inclusive span is negative or
+	 * greater than {@link Integer#MAX_VALUE}
+	 */
 	ArrayEdgeMap(int minIndex, int maxIndex, boolean dfaBacked) {
 		super(minIndex, maxIndex, dfaBacked);
 		long len = (long) maxIndex - (long) minIndex + 1L;
@@ -55,6 +85,18 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * plus one additional entry. Because the new {@link ArrayEdgeMap} is not yet
 	 * published, slots are initialized with plain stores and {@link #size} is
 	 * written once, avoiding per-entry atomic RMW barriers.
+	 *
+	 * <p>A null {@code extraValue}, or an {@code extraKey} outside the source
+	 * range, does not add a slot. An extra key that replaces a copied value
+	 * does not increase the occupied count.</p>
+	 *
+	 * @param src source hash map whose occupied slots are copied
+	 * @param extraKey key written after the copy
+	 * @param extraValue value written at {@code extraKey}, or {@code null} to
+	 * skip that write
+	 * @return a dense map containing the copied entries and the extra entry
+	 * @throws IllegalArgumentException if the source index span is negative or
+	 * greater than {@link Integer#MAX_VALUE}
 	 */
 	static <T> ArrayEdgeMap<T> fromHash(HashEdgeMap<T> src, int extraKey, T extraValue) {
 		long lenLong = (long) src.maxIndex - (long) src.minIndex + 1L;
@@ -90,7 +132,14 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		return new ArrayEdgeMap<>(min, max, dst, count, dfaBacked);
 	}
 
-	/** Package-private snapshot accessor for tests and diagnostics. */
+	/**
+	 * Returns the current backing array.
+	 *
+	 * <p>The result is the live table reference, not a clone. Package-private;
+	 * used by tests and diagnostics.</p>
+	 *
+	 * @return the current table
+	 */
 	Object[] tableSnapshot() {
 		return table;
 	}
@@ -99,6 +148,9 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * Package-private zero-copy {@code DFAState[]} backing accessor for
 	 * {@link DFAState#setTarget}. Throws {@link IllegalStateException} when this
 	 * map is not DFA-backed.
+	 *
+	 * @return the live {@code DFAState[]} table
+	 * @throws IllegalStateException if {@link #dfaBacked} is {@code false}
 	 */
 	@NotNull
 	DFAState[] dfaTable() {
@@ -108,21 +160,46 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		return (DFAState[]) table;
 	}
 
+	/**
+	 * Returns the number of non-null slots in the backing array.
+	 *
+	 * @return the occupied-slot count
+	 */
 	@Override
 	public int size() {
 		return size;
 	}
 
+	/**
+	 * Returns {@code true} when {@link #size()} is {@code 0}.
+	 *
+	 * @return {@code true} when no slot holds a value
+	 */
 	@Override
 	public boolean isEmpty() {
 		return size == 0;
 	}
 
+	/**
+	 * Returns {@code true} when {@link #get(int)} of {@code key} is non-null.
+	 *
+	 * @param key edge key to test
+	 * @return {@code true} when that slot is occupied
+	 */
 	@Override
 	public boolean containsKey(int key) {
 		return get(key) != null;
 	}
 
+	/**
+	 * Returns the slot at {@code key - minIndex}, or {@code null} when
+	 * {@code key} is outside {@code [minIndex, maxIndex]}.
+	 *
+	 * <p>A null slot means the key is absent. The read does not lock.</p>
+	 *
+	 * @param key edge key to read
+	 * @return the stored value, or {@code null}
+	 */
 	@Override
 	@SuppressWarnings("unchecked")
 	public T get(int key) {
@@ -133,6 +210,22 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		return (T) table[key - minIndex];
 	}
 
+	/**
+	 * Writes {@code value} into the slot for {@code key} and returns
+	 * {@code this}.
+	 *
+	 * <p>An out-of-range key returns {@code this} unchanged. The same value
+	 * reference already in the slot also returns {@code this} without copying.
+	 * Otherwise, under {@code synchronized (this)}, the table is cloned, the
+	 * slot is replaced, and {@link #size()} gains one when a null slot becomes
+	 * non-null or loses one when a non-null slot becomes null. A null
+	 * {@code value} clears the slot. This method never returns a different
+	 * map.</p>
+	 *
+	 * @param key edge key to write
+	 * @param value value to store, or {@code null} to clear the slot
+	 * @return this map
+	 */
 	@Override
 	public ArrayEdgeMap<T> put(int key, T value) {
 		if (key < minIndex || key > maxIndex) {
@@ -147,6 +240,18 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 	}
 
+	/**
+	 * Writes {@code value} the way {@link #put(int, Object)} does, without
+	 * acquiring {@code synchronized (this)}.
+	 *
+	 * <p>The caller must already hold this map's monitor or the owning
+	 * {@link DFAState} monitor. The result is always {@code this}.</p>
+	 *
+	 * @param key edge key to write
+	 * @param value value to store, or {@code null} to clear the slot
+	 * @return this map
+	 * @since 4.13.2.25
+	 */
 	@Override
 	ArrayEdgeMap<T> putUnderOwnerLock(int key, T value) {
 		if (key < minIndex || key > maxIndex) {
@@ -176,11 +281,39 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		return this;
 	}
 
+	/**
+	 * Clears {@code key} by {@link #put(int, Object) putting} {@code null},
+	 * and returns {@code this}.
+	 *
+	 * <p>An absent or out-of-range key leaves the table unchanged.</p>
+	 *
+	 * @param key edge key to clear
+	 * @return this map
+	 */
 	@Override
 	public ArrayEdgeMap<T> remove(int key) {
 		return put(key, null);
 	}
 
+	/**
+	 * Copies non-null entries from {@code m} into this map and returns
+	 * {@code this}.
+	 *
+	 * <p>An empty source returns {@code this}. A {@link HashEdgeMap} or an
+	 * overlapping {@link ArrayEdgeMap} is merged under
+	 * {@code synchronized (this)}: each non-null in-range source value
+	 * replaces the destination slot, and a hole in the source does not clear
+	 * a key this map already holds. A {@link SingletonEdgeMap} is written
+	 * with {@link #put(int, Object)}. A {@link SparseEdgeMap} is read under
+	 * {@code synchronized (m)} and written with {@link #put(int, Object)}.
+	 * Any other implementation is rejected.</p>
+	 *
+	 * @param m source map; not {@code null}
+	 * @return this map
+	 * @throws UnsupportedOperationException if {@code m} is not empty and is
+	 * not a {@link HashEdgeMap}, {@link ArrayEdgeMap},
+	 * {@link SingletonEdgeMap}, or {@link SparseEdgeMap}
+	 */
 	@Override
 	@SuppressWarnings("deprecation")
 	public ArrayEdgeMap<T> putAll(EdgeMap<? extends T> m) {
@@ -261,11 +394,28 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 	}
 
+	/**
+	 * Returns a new {@link EmptyEdgeMap} with this map's bounds and
+	 * {@link #dfaBacked} mode.
+	 *
+	 * <p>This map's table is left unchanged, including when {@link #size()}
+	 * is already {@code 0}.</p>
+	 *
+	 * @return a new empty map
+	 */
 	@Override
 	public EmptyEdgeMap<T> clear() {
 		return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 	}
 
+	/**
+	 * Returns the non-null slots in ascending key order.
+	 *
+	 * <p>An empty map returns {@link Collections#emptyMap()}. Otherwise one
+	 * read of the backing array is copied into a {@link LinkedHashMap}.</p>
+	 *
+	 * @return the occupied entries in key order
+	 */
 	@Override
 	@SuppressWarnings("unchecked")
 	public Map<Integer, T> toMap() {
@@ -285,6 +435,16 @@ public final class ArrayEdgeMap<T> extends AbstractEdgeMap<T> {
 		return result;
 	}
 
+	/**
+	 * Returns a set of the non-null slots.
+	 *
+	 * <p>{@code contains} and {@code size} read the live map.
+	 * {@code iterator} walks the backing array captured when the iterator is
+	 * created and skips null slots. The iterator's {@code remove} operation
+	 * throws {@link UnsupportedOperationException}.</p>
+	 *
+	 * @return the entries of this map
+	 */
 	@Override
 	public Set<Map.Entry<Integer, T>> entrySet() {
 		return new EntrySet();

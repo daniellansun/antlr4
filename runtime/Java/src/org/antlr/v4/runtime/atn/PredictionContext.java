@@ -24,12 +24,27 @@ import java.util.concurrent.ConcurrentMap;
  * (or set of merged call stacks) for SLL and LL ATN prediction.
  */
 public abstract class PredictionContext {
+	/**
+	 * Shared empty context for SLL (local) prediction.
+	 */
 	@NotNull
 	public static final PredictionContext EMPTY_LOCAL = EmptyPredictionContext.LOCAL_CONTEXT;
+
+	/**
+	 * Shared empty context for LL (full) prediction.
+	 */
 	@NotNull
 	public static final PredictionContext EMPTY_FULL = EmptyPredictionContext.FULL_CONTEXT;
 
+	/**
+	 * Return-state sentinel for {@link #EMPTY_LOCAL}. Not an ATN state number.
+	 */
 	public static final int EMPTY_LOCAL_STATE_KEY = Integer.MIN_VALUE;
+
+	/**
+	 * Return-state sentinel for an empty full context inside a merged context.
+	 * Not an ATN state number.
+	 */
 	public static final int EMPTY_FULL_STATE_KEY = Integer.MAX_VALUE;
 
 	private static final int INITIAL_HASH = 1;

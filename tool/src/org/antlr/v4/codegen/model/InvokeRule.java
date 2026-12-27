@@ -23,12 +23,33 @@ import java.util.List;
 
 /** Output model operation emitting a call to another parser rule method. */
 public class InvokeRule extends RuleElement implements LabeledOp {
+	/**
+	 * Name of the invoked rule.
+	 */
 	public String name;
+	/**
+	 * Context declarations for labels on this invocation.
+	 */
 	public OrderedHashSet<Decl> labels = new OrderedHashSet<Decl>(); // TODO: should need just 1
+	/**
+	 * Context type name of the invoked rule.
+	 */
 	public String ctxName;
 
+	/**
+	 * Translated argument chunks, or {@code null} when the invocation has no arguments.
+	 */
 	@ModelElement public List<ActionChunk> argExprsChunks;
 
+	/**
+	 * Stores the invoked rule name and context type, declares a label when
+	 * {@code labelAST} is present or the rule name is referenced from an action,
+	 * and translates an argument action when the invocation has one.
+	 *
+	 * @param factory parser output-model factory
+	 * @param ast rule-reference element
+	 * @param labelAST label on the reference, or {@code null}
+	 */
 	public InvokeRule(ParserFactory factory, GrammarAST ast, GrammarAST labelAST) {
 		super(factory, ast);
 		if ( ast.atnState!=null ) {
@@ -73,6 +94,11 @@ public class InvokeRule extends RuleElement implements LabeledOp {
 		}
 	}
 
+	/**
+	 * Returns the labels attached to this rule invocation.
+	 *
+	 * @return elements of {@link #labels}
+	 */
 	@Override
 	public List<Decl> getLabels() {
 		return labels.elements();

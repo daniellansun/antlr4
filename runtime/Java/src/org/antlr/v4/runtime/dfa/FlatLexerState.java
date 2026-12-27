@@ -127,6 +127,13 @@ final class FlatLexerState extends FlatLexerStateFields {
 		q16, q17, q18, q19, q20, q21, q22, q23,
 		q24, q25, q26, q27, q28, q29, q30, q31;
 
+	/**
+	 * Counts one ASCII edge when batch probing is active.
+	 *
+	 * <p>The edge tick increments only while the sign bit of
+	 * {@code missesAndRebuilds} is set. Otherwise this method does
+	 * nothing.</p>
+	 */
 	void noteAsciiEdge() {
 		if (missesAndRebuilds < 0) {
 			EDGE_TICK_UPDATER.incrementAndGet(this);
@@ -155,6 +162,13 @@ final class FlatLexerState extends FlatLexerStateFields {
 		}
 	}
 
+	/**
+	 * Starts a new warmup epoch after {@link DFA#clear()}.
+	 *
+	 * <p>Under this monitor, the current edge tick becomes both the epoch
+	 * start and the last observed tick, and the stable-state and miss
+	 * counters are cleared.</p>
+	 */
 	synchronized void resetForClear() {
 		int tick = edgeTick;
 		epochStartEdgeTick = tick;
@@ -163,6 +177,15 @@ final class FlatLexerState extends FlatLexerStateFields {
 		missesAndRebuilds = 0;
 	}
 
+	/**
+	 * Records that {@code curStates} invalidated the published table.
+	 *
+	 * <p>The stable credit is cleared, the state key is clamped to 14 bits,
+	 * and the rebuild count increases by one until it saturates. The
+	 * probe-active flag stays set.</p>
+	 *
+	 * @param curStates current DFA state count; negative is treated as zero
+	 */
 	void resetAfterInvalidate(int curStates) {
 		int clamped = curStates > STATE_MASK ? STATE_MASK : Math.max(curStates, 0);
 		synchronized (this) {
@@ -180,16 +203,51 @@ final class FlatLexerState extends FlatLexerStateFields {
 		}
 	}
 
+	/**
+	 * Drops {@code expected} if it is still the published flat table.
+	 *
+	 * <p>A successful compare-and-set to {@code null} then calls
+	 * {@link #resetAfterInvalidate(int)} with {@code dfa}'s state count.
+	 * A lost race leaves the counters unchanged.</p>
+	 *
+	 * @param dfa DFA whose flat table is cleared; not {@code null}
+	 * @param expected table that must still be installed; not {@code null}
+	 */
 	void invalidateIfSame(@NotNull DFA dfa, @NotNull FlatLexerTable expected) {
 		if (dfa.casFlatLexer(expected, null)) {
 			resetAfterInvalidate(dfa.stateCount());
 		}
 	}
 
+	/**
+	 * Records warmup credit for clear epoch {@code 0}.
+	 *
+	 * @param curStates current DFA state count
+	 * @param tokensHint tokens to credit, or a non-positive value for one
+	 * token
+	 * @return {@code true} when the stability threshold has been reached
+	 */
 	boolean advanceStability(int curStates, int tokensHint) {
 		return advanceStability(curStates, tokensHint, 0);
 	}
 
+	/**
+	 * Returns whether the DFA has stayed unchanged long enough to build.
+	 *
+	 * <p>One or fewer states returns {@code false}. A change in the clamped
+	 * state count or the edge tick clears the credit and returns
+	 * {@code false}. Otherwise {@code tokensHint} credits are added, capped
+	 * at {@link #MAX_WARMUP_CREDIT_PER_PROBE}, or one credit when
+	 * {@code tokensHint} is not positive. The result is {@code true} only
+	 * when that credit reaches the threshold derived from the state count,
+	 * edges since the epoch, rebuild backoff, and {@code clearEpoch}.</p>
+	 *
+	 * @param curStates current DFA state count
+	 * @param tokensHint tokens observed by this probe
+	 * @param clearEpoch {@link DFA#getClearEpoch()}; a positive value raises
+	 * the credit required
+	 * @return {@code true} when a flat table may be built
+	 */
 	boolean advanceStability(int curStates, int tokensHint, int clearEpoch) {
 		if (curStates <= 1) {
 			return false;
@@ -235,6 +293,21 @@ final class FlatLexerState extends FlatLexerStateFields {
 		}
 	}
 
+	/**
+	 * Counts a flat-lexer miss and reports whether the table is stale.
+	 *
+	 * <p>Returns {@code false} while the miss count stays below the rebuild
+	 * threshold shifted by the current rebuild backoff. Once that threshold
+	 * is reached, returns {@code true} when {@code dfa}'s state count is
+	 * greater than {@code buildStateCount} or the edge tick differs from
+	 * {@code buildEdgeTick}. Otherwise the miss count is saturated and the
+	 * result is {@code false}.</p>
+	 *
+	 * @param dfa DFA whose growth is compared with the build; not {@code null}
+	 * @param buildStateCount state count captured when the table was built
+	 * @param buildEdgeTick edge tick captured when the table was built
+	 * @return {@code true} when the published table should be dropped
+	 */
 	boolean recordMissAndShouldInvalidate(@NotNull DFA dfa, int buildStateCount, int buildEdgeTick) {
 		for (;;) {
 			int packed = missesAndRebuilds;
@@ -263,6 +336,16 @@ final class FlatLexerState extends FlatLexerStateFields {
 		}
 	}
 
+	/**
+	 * Builds a flat table when {@link #advanceStability(int, int, int)} says
+	 * the DFA is stable for {@code dfa}'s clear epoch.
+	 *
+	 * @param dfa DFA to publish into; not {@code null}
+	 * @param ds0 start state the table must describe; not {@code null}
+	 * @param requested token credit forwarded to the stability check
+	 * @return the published table, or {@code null} when the DFA is not yet
+	 * stable or publication fails
+	 */
 	@Nullable
 	FlatLexerTable tryWarmupAndBuild(@NotNull DFA dfa, @NotNull DFAState ds0, int requested) {
 		return advanceStability(dfa.stateCount(), requested, dfa.getClearEpoch())
@@ -270,6 +353,19 @@ final class FlatLexerState extends FlatLexerStateFields {
 			: null;
 	}
 
+	/**
+	 * Publishes a flat table for {@code ds0} at the current clear epoch.
+	 *
+	 * <p>Returns the table already installed when it has the same epoch and
+	 * start state. Otherwise installs a null-start marker with
+	 * compare-and-set, builds, and replaces the marker. Returns {@code null}
+	 * when the epoch or start state changes, or when the final
+	 * compare-and-set fails. A failed build clears the marker.</p>
+	 *
+	 * @param dfa DFA that owns the flat table; not {@code null}
+	 * @param ds0 start state to compile; not {@code null}
+	 * @return the published table, or {@code null}
+	 */
 	@Nullable
 	FlatLexerTable buildAndPublish(@NotNull DFA dfa, @NotNull DFAState ds0) {
 		int epoch = dfa.getClearEpoch();
@@ -313,6 +409,18 @@ final class FlatLexerState extends FlatLexerStateFields {
 		}
 	}
 
+	/**
+	 * Records a miss against {@code expected}, unless the miss count is
+	 * already saturated for an unchanged DFA.
+	 *
+	 * <p>Returns immediately when the miss count is at the rebuild
+	 * threshold, the edge tick still equals {@code expected}'s build tick,
+	 * and {@code dfa}'s state count has not grown past the build count.
+	 * Otherwise the slow path may invalidate {@code expected}.</p>
+	 *
+	 * @param dfa DFA whose flat table may be dropped; not {@code null}
+	 * @param expected table the miss was recorded against; not {@code null}
+	 */
 	void recordMiss(@NotNull DFA dfa, @NotNull FlatLexerTable expected) {
 		int packed = missesAndRebuilds;
 		int cur = packed & MISSES_MASK;

@@ -97,6 +97,14 @@ public class CommonToken implements WritableToken, Serializable {
 		this.source = EMPTY_SOURCE;
 	}
 
+	/**
+	 * Constructs a token from {@code source}. Line and column are copied from the token source when it is not {@code null}; otherwise the column is -1.
+	 * @param source token source and character stream
+	 * @param type token type
+	 * @param channel token channel
+	 * @param start start character index
+	 * @param stop stop character index
+	 */
 	public CommonToken(@NotNull Tuple2<? extends TokenSource, CharStream> source, int type, int channel, int start, int stop) {
 		this.source = source;
 		this.type = type;
@@ -186,16 +194,28 @@ public class CommonToken implements WritableToken, Serializable {
 		}
 	}
 
+	/**
+	 * Returns the token type.
+	 * @return {@link #type}
+	 */
 	@Override
 	public int getType() {
 		return type;
 	}
 
+	/**
+	 * Sets the line number.
+	 * @param line line to store
+	 */
 	@Override
 	public void setLine(int line) {
 		this.line = line;
 	}
 
+	/**
+	 * Returns {@link #text} when it is set. Otherwise returns the text of {@link #start} through {@link #stop} from the input stream, or {@code null} when there is no stream.
+	 * @return the token text
+	 */
 	@Override
 	public String getText() {
 		String t = text;
@@ -418,79 +438,145 @@ public class CommonToken implements WritableToken, Serializable {
 		this.text = text;
 	}
 
+	/**
+	 * Returns the line number.
+	 * @return {@link #line}
+	 */
 	@Override
 	public int getLine() {
 		return line;
 	}
 
+	/**
+	 * Returns the character position in the line.
+	 * @return {@link #charPositionInLine}
+	 */
 	@Override
 	public int getCharPositionInLine() {
 		return charPositionInLine;
 	}
 
+	/**
+	 * Sets the character position in the line.
+	 * @param charPositionInLine position to store
+	 */
 	@Override
 	public void setCharPositionInLine(int charPositionInLine) {
 		this.charPositionInLine = charPositionInLine;
 	}
 
+	/**
+	 * Returns the channel.
+	 * @return {@link #channel}
+	 */
 	@Override
 	public int getChannel() {
 		return channel;
 	}
 
+	/**
+	 * Sets the channel.
+	 * @param channel channel to store
+	 */
 	@Override
 	public void setChannel(int channel) {
 		this.channel = channel;
 	}
 
+	/**
+	 * Sets the token type.
+	 * @param type token type to store
+	 */
 	@Override
 	public void setType(int type) {
 		this.type = type;
 	}
 
+	/**
+	 * Returns the start character index.
+	 * @return {@link #start}
+	 */
 	@Override
 	public int getStartIndex() {
 		return start;
 	}
 
+	/**
+	 * Sets the start character index.
+	 * @param start index to store
+	 */
 	public void setStartIndex(int start) {
 		this.start = start;
 	}
 
+	/**
+	 * Returns the stop character index.
+	 * @return {@link #stop}
+	 */
 	@Override
 	public int getStopIndex() {
 		return stop;
 	}
 
+	/**
+	 * Sets the stop character index.
+	 * @param stop index to store
+	 */
 	public void setStopIndex(int stop) {
 		this.stop = stop;
 	}
 
+	/**
+	 * Returns the token index.
+	 * @return {@link #index}
+	 */
 	@Override
 	public int getTokenIndex() {
 		return index;
 	}
 
+	/**
+	 * Sets the token index.
+	 * @param index index to store
+	 */
 	@Override
 	public void setTokenIndex(int index) {
 		this.index = index;
 	}
 
+	/**
+	 * Returns the token source from {@link #source}.
+	 * @return the first element of {@link #source}
+	 */
 	@Override
 	public TokenSource getTokenSource() {
 		return source.getItem1();
 	}
 
+	/**
+	 * Returns the character stream from {@link #source}.
+	 * @return the second element of {@link #source}
+	 */
 	@Override
 	public CharStream getInputStream() {
 		return source.getItem2();
 	}
 
+	/**
+	 * Returns {@link #toString(Recognizer)} with a {@code null} recognizer.
+	 * @return the token text
+	 */
 	@Override
 	public String toString() {
 		return toString(null);
 	}
 
+	/**
+	 * Returns the index, character range, text, type, channel, line, and column.
+	 * When {@code r} is not {@code null}, the type is the vocabulary display name.
+	 * @param r recognizer whose vocabulary names the type, or {@code null}
+	 * @return the token description
+	 */
 	public String toString(@Nullable Recognizer<?, ?> r) {
 		String channelStr = "";
 		if ( channel>0 ) {

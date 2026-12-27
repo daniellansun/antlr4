@@ -80,6 +80,10 @@ public class ParserRuleContext extends RuleContext {
 	 */
 //	public List<Integer> states;
 
+	/**
+	 * First token matched by this rule, and the last token matched by this rule.
+	 * Either field may be {@code null} before the rule sets it. The range is inclusive.
+	 */
 	public Token start, stop;
 
 	/**
@@ -88,8 +92,16 @@ public class ParserRuleContext extends RuleContext {
 	 */
 	public RecognitionException exception;
 
+	/**
+	 * Creates a context with no parent. {@link RuleContext#invokingState} stays {@code -1}.
+	 */
 	public ParserRuleContext() { }
 
+	/**
+	 * Returns the shared empty root context.
+	 *
+	 * @return {@link #EMPTY}
+	 */
 	public static ParserRuleContext emptyContext() {
 		return EMPTY;
 	}
@@ -106,6 +118,8 @@ public class ParserRuleContext extends RuleContext {
 	 * <p>If we do an error sync() at start of a rule, we might add error nodes
 	 * to the generic XContext so this function must copy those nodes to the
 	 * YContext as well else they are lost!</p>
+	 *
+	 * @param ctx context whose parent, invoking state, start, stop, and error leaves are copied
 	 */
 	public void copyFrom(ParserRuleContext ctx) {
 		this.parent = ctx.parent;
@@ -121,13 +135,31 @@ public class ParserRuleContext extends RuleContext {
 		}
 	}
 
+	/**
+	 * Creates a context invoked from {@code parent} at {@code invokingStateNumber}.
+	 *
+	 * @param parent invoking context, or {@code null} for a root
+	 * @param invokingStateNumber ATN state that invoked this rule
+	 */
 	public ParserRuleContext(@Nullable ParserRuleContext parent, int invokingStateNumber) {
 		super(parent, invokingStateNumber);
 	}
 
 	// Double dispatch methods for listeners
 
+	/**
+	 * Notifies {@code listener} that the parser is entering this rule.
+	 * The default implementation does nothing.
+	 *
+	 * @param listener listener receiving the event
+	 */
 	public void enterRule(ParseTreeListener listener) { }
+	/**
+	 * Notifies {@code listener} that the parser is exiting this rule.
+	 * The default implementation does nothing.
+	 *
+	 * @param listener listener receiving the event
+	 */
 	public void exitRule(ParseTreeListener listener) { }
 
 	/**
@@ -141,7 +173,10 @@ public class ParserRuleContext extends RuleContext {
 	 *  other add methods (such as {@link #addChild(TerminalNode)} and
 	 *  {@link #addErrorNode(ErrorNode)}) link parent pointers before calling this.
 	 *
-	 *  @since 4.7
+	 * @param t node to append
+	 * @param <T> type of the child
+	 * @return {@code t}
+	 * @since 4.7
 	 */
 	public <T extends ParseTree> T addAnyChild(T t) {
 		assertParentInvariant(t);
@@ -225,11 +260,20 @@ public class ParserRuleContext extends RuleContext {
 		return t.getParent() == null || t.getParent() == this;
 	}
 
+	/**
+	 * Appends a rule invocation as a child.
+	 *
+	 * @param ruleInvocation child context to append
+	 */
 	public void addChild(RuleContext ruleInvocation) {
 		addAnyChild(ruleInvocation);
 	}
 
-	/** Add a token leaf node child, linking its parent when it is a {@link TerminalNodeImpl}. */
+	/**
+	 * Appends a token leaf, linking its parent when it is a {@link TerminalNodeImpl}.
+	 *
+	 * @param t leaf to append
+	 */
 	public void addChild(TerminalNode t) {
 		if (t instanceof TerminalNodeImpl) {
 			((TerminalNodeImpl) t).setParent(this);
@@ -237,8 +281,11 @@ public class ParserRuleContext extends RuleContext {
 		addAnyChild(t);
 	}
 
-	/** Add an error node child, linking its parent when it is a {@link TerminalNodeImpl}.
+	/**
+	 * Appends an error node, linking its parent when it is a {@link TerminalNodeImpl}.
 	 *
+	 * @param errorNode error node to append
+	 * @return {@code errorNode}
 	 * @since 4.7
 	 */
 	public ErrorNode addErrorNode(ErrorNode errorNode) {
@@ -248,10 +295,13 @@ public class ParserRuleContext extends RuleContext {
 		return addAnyChild(errorNode);
 	}
 
-	/** Add a child to this node based upon matchedToken. It
-	 *  creates a TerminalNodeImpl rather than using
-	 *  {@link Parser#createTerminalNode(ParserRuleContext, Token)}. I'm leaving this
-     *  in for compatibility but the parser doesn't use this anymore.
+	/**
+	 * Adds a child for {@code matchedToken} by creating a {@link TerminalNodeImpl}.
+	 * The parser no longer calls this method.
+	 *
+	 * @param matchedToken token wrapped in a new {@link TerminalNodeImpl}
+	 * @return that leaf
+	 * @deprecated The parser builds leaves through {@link Parser#createTerminalNode} instead.
 	 */
 	@Deprecated
 	public TerminalNode addChild(Token matchedToken) {
@@ -261,10 +311,13 @@ public class ParserRuleContext extends RuleContext {
 		return t;
 	}
 
-	/** Add a child to this node based upon badToken.  It
-	 *  creates a ErrorNodeImpl rather than using
-	 *  {@link Parser#createErrorNode(ParserRuleContext, Token)}. I'm leaving this
-	 *  in for compatibility but the parser doesn't use this anymore.
+	/**
+	 * Adds a child for {@code badToken} by creating an {@link ErrorNodeImpl}.
+	 * The parser no longer calls this method.
+	 *
+	 * @param badToken token wrapped in a new {@link ErrorNodeImpl}
+	 * @return that error node
+	 * @deprecated The parser builds error nodes through {@link Parser#createErrorNode} instead.
 	 */
 	@Deprecated
 	public ErrorNode addErrorNode(Token badToken) {
@@ -336,11 +389,22 @@ public class ParserRuleContext extends RuleContext {
 	}
 
 	@Override
-	/** Override to make type more specific */
+	/**
+	 * Returns the invoking context as a {@link ParserRuleContext}.
+	 * {@inheritDoc}
+	 *
+	 * @return the parent context, or {@code null} at the root
+	 */
 	public ParserRuleContext getParent() {
 		return (ParserRuleContext)super.getParent();
 	}
 
+	/**
+	 * Returns the child at index {@code i}.
+	 *
+	 * @param i zero-based child index
+	 * @return that child, or {@code null} when {@code i} is out of range
+	 */
 	@Override
 	public ParseTree getChild(int i) {
 		List<ParseTree> c = children;
@@ -358,6 +422,14 @@ public class ParserRuleContext extends RuleContext {
 		return scl != null ? scl.rawGet(k, n) : c.get(k);
 	}
 
+	/**
+	 * Returns the {@code i}-th child that is an instance of {@code ctxType}.
+	 *
+	 * @param ctxType child type to match
+	 * @param i zero-based index among children of that type
+	 * @param <T> type of the child
+	 * @return that child, or {@code null} when no such child exists
+	 */
 	public <T extends ParseTree> T getChild(Class<? extends T> ctxType, int i) {
 		List<ParseTree> c = children;
 		if (c == null || i < 0) {
@@ -384,6 +456,13 @@ public class ParserRuleContext extends RuleContext {
 		return null;
 	}
 
+	/**
+	 * Returns the {@code i}-th token child whose token type is {@code ttype}.
+	 *
+	 * @param ttype token type to match
+	 * @param i zero-based index among tokens of that type
+	 * @return that token node, or {@code null} when no such token exists
+	 */
 	public TerminalNode getToken(int ttype, int i) {
 		List<ParseTree> c = children;
 		if (c == null || i < 0) {
@@ -413,6 +492,12 @@ public class ParserRuleContext extends RuleContext {
 		return null;
 	}
 
+	/**
+	 * Returns every token child whose token type is {@code ttype}.
+	 *
+	 * @param ttype token type to match
+	 * @return those token nodes, or an empty list when none match
+	 */
 	public List<? extends TerminalNode> getTokens(int ttype) {
 		List<ParseTree> c = children;
 		if (c == null) {
@@ -445,10 +530,25 @@ public class ParserRuleContext extends RuleContext {
 		return tokens == null ? Collections.emptyList() : tokens;
 	}
 
+	/**
+	 * Returns the {@code i}-th rule child of type {@code ctxType}.
+	 *
+	 * @param ctxType rule-context type to match
+	 * @param i zero-based index among children of that type
+	 * @param <T> type of the child context
+	 * @return that context, or {@code null} when no such child exists
+	 */
 	public <T extends ParserRuleContext> T getRuleContext(Class<? extends T> ctxType, int i) {
 		return getChild(ctxType, i);
 	}
 
+	/**
+	 * Returns every rule child of type {@code ctxType}.
+	 *
+	 * @param ctxType rule-context type to match
+	 * @param <T> type of the child contexts
+	 * @return those contexts, or an empty list when none match
+	 */
 	public <T extends ParserRuleContext> List<? extends T> getRuleContexts(Class<? extends T> ctxType) {
 		List<ParseTree> c = children;
 		if (c == null) {
@@ -469,6 +569,11 @@ public class ParserRuleContext extends RuleContext {
 		return contexts == null ? Collections.emptyList() : contexts;
 	}
 
+	/**
+	 * Returns the number of children.
+	 *
+	 * @return the child count, or {@code 0} when this context has no children
+	 */
 	@Override
 	public int getChildCount() {
 		List<ParseTree> c = children;
@@ -529,6 +634,13 @@ public class ParserRuleContext extends RuleContext {
 		}
 	}
 
+	/**
+	 * Returns the inclusive token interval from {@link #start} through {@link #stop}.
+	 * A missing start token yields {@link Interval#INVALID}. A missing stop token,
+	 * or a stop token that precedes the start token, yields an empty interval at the start token.
+	 *
+	 * @return that interval
+	 */
 	@Override
 	public Interval getSourceInterval() {
 		if ( start == null ) {
@@ -544,16 +656,25 @@ public class ParserRuleContext extends RuleContext {
 	 * Get the initial token in this context.
 	 * Note that the range from start to stop is inclusive, so for rules that do not consume anything
 	 * (for example, zero length or error productions) this token may exceed stop.
+	 *
+	 * @return {@link #start}
 	 */
 	public Token getStart() { return start; }
 	/**
 	 * Get the final token in this context.
 	 * Note that the range from start to stop is inclusive, so for rules that do not consume anything
 	 * (for example, zero length or error productions) this token may precede start.
+	 *
+	 * @return {@link #stop}
 	 */
 	public Token getStop() { return stop; }
 
-	/** Used for rule context info debugging during parse-time, not so much for ATN debugging */
+	/**
+	 * Returns a debug description of this context and the rule invocation stack.
+	 *
+	 * @param recognizer parser that supplies the rule invocation stack
+	 * @return text containing the reversed rule stack and the start and stop tokens
+	 */
 	public String toInfoString(Parser recognizer) {
 		List<String> rules = recognizer.getRuleInvocationStack(this);
 		Collections.reverse(rules);

@@ -32,6 +32,9 @@ final class StringIntCounterMap {
 	private int nullCount;
 	private boolean uncapped;
 
+	/**
+	 * Creates an empty map with the initial open-addressed capacity.
+	 */
 	StringIntCounterMap() {
 		this.keys = new String[INITIAL_CAPACITY];
 		this.counts = new int[INITIAL_CAPACITY];
@@ -46,14 +49,27 @@ final class StringIntCounterMap {
 		return h;
 	}
 
+	/**
+	 * Returns the number of stored keys, including a null key.
+	 *
+	 * @return number of keys
+	 */
 	int size() {
 		return size + (hasNullKey ? 1 : 0);
 	}
 
+	/**
+	 * Returns whether the map stores no keys.
+	 *
+	 * @return {@code true} when the map is empty
+	 */
 	boolean isEmpty() {
 		return size == 0 && !hasNullKey;
 	}
 
+	/**
+	 * Removes every key and count.
+	 */
 	void clear() {
 		if (size > 0) {
 			Arrays.fill(keys, null);
@@ -64,6 +80,12 @@ final class StringIntCounterMap {
 		uncapped = false;
 	}
 
+	/**
+	 * Returns the stored count for {@code key}.
+	 *
+	 * @param key key to look up; may be {@code null}
+	 * @return stored count, or {@code 0} when {@code key} is absent
+	 */
 	int count(String key) {
 		if (key == null) {
 			return hasNullKey ? nullCount : 0;
@@ -91,6 +113,9 @@ final class StringIntCounterMap {
 	 * already present, or reserves a fresh slot (rehashing first if at load
 	 * limit), writes {@code keys[slot] = key}, increments {@code size}, and
 	 * returns {@code ~slot} ({@code < 0}).
+	 *
+	 * @param key non-null key
+	 * @return existing slot, or the bitwise complement of a newly reserved slot
 	 */
 	private int probeOrReserve(String key) {
 		String[] ks = this.keys;
@@ -121,6 +146,12 @@ final class StringIntCounterMap {
 		return ~slot;
 	}
 
+	/**
+	 * Adds one to the count for {@code key}, creating the entry when needed.
+	 * Counts above 2 mark the map uncapped.
+	 *
+	 * @param key key to increment; may be {@code null}
+	 */
 	void increment(String key) {
 		if (key == null) {
 			hasNullKey = true;
@@ -142,6 +173,11 @@ final class StringIntCounterMap {
 		}
 	}
 
+	/**
+	 * Sets every stored count to {@code value}.
+	 *
+	 * @param value count assigned to each present key
+	 */
 	void setAllTo(int value) {
 		if (hasNullKey) {
 			nullCount = value;
@@ -158,6 +194,12 @@ final class StringIntCounterMap {
 		uncapped = value > 2;
 	}
 
+	/**
+	 * Adds {@code child}'s positive counts into this map and clips each sum at {@code clip}.
+	 *
+	 * @param child counts to add
+	 * @param clip maximum stored count
+	 */
 	void addAndClipInPlace(StringIntCounterMap child, int clip) {
 		if (uncapped || clip < 2) {
 			clipExisting(clip);
@@ -203,6 +245,11 @@ final class StringIntCounterMap {
 		uncapped = clip > 2;
 	}
 
+	/**
+	 * Stores the greater count for each key present in this map or {@code child}.
+	 *
+	 * @param child counts to merge
+	 */
 	void mergeMaxInPlace(StringIntCounterMap child) {
 		if (child.hasNullKey) {
 			int cur = hasNullKey ? nullCount : 0;
@@ -239,6 +286,12 @@ final class StringIntCounterMap {
 		}
 	}
 
+	/**
+	 * Lowers each of this map's positive counts to {@code child}'s count when that count is smaller.
+	 * Keys present only in {@code child} are not added.
+	 *
+	 * @param child counts that can lower this map
+	 */
 	void mergeMinInPlace(StringIntCounterMap child) {
 		if (hasNullKey) {
 			int c = child.hasNullKey ? child.nullCount : 0;
@@ -261,6 +314,11 @@ final class StringIntCounterMap {
 		}
 	}
 
+	/**
+	 * Copies positive counts into a {@link org.antlr.v4.misc.FrequencySet}.
+	 *
+	 * @return frequency set of counts greater than zero
+	 */
 	FrequencySet<String> toFrequencySet() {
 		FrequencySet<String> out = new FrequencySet<String>();
 		if (hasNullKey && nullCount > 0) {

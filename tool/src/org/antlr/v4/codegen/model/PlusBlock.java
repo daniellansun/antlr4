@@ -14,9 +14,23 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.util.List;
 
+/**
+ * Codegen AST node for a multi-alternative one-or-more ({@code +}) subrule.
+ */
 public class PlusBlock extends Loop {
+	/**
+	 * Exception operation used when the first iteration fails to match.
+	 */
 	@ModelElement public ThrowNoViableAlt error;
 
+	/**
+	 * Stores loop state numbers, the loop decision, and a no-viable-alternative
+	 * operation for {@code plusRoot}.
+	 *
+	 * @param factory output-model factory building this loop
+	 * @param plusRoot {@code +} subrule root
+	 * @param alts code blocks for the loop alternatives
+	 */
 	public PlusBlock(OutputModelFactory factory,
 					 GrammarAST plusRoot,
 					 List<CodeBlockForAlt> alts)

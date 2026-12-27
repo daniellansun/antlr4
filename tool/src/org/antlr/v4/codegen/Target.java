@@ -42,10 +42,18 @@ public abstract class Target {
 	 */
 	protected String[] targetCharValueEscape = new String[255];
 
+	/**
+	 * Code generator that owns this target.
+	 */
 	protected final CodeGenerator gen;
 	private final String language;
 	private STGroup templates;
 
+	/**
+	 * Stores the owning generator and language name, and installs the default character escapes.
+	 * @param gen code generator that owns this target
+	 * @param language grammar {@code language} option value
+	 */
 	protected Target(CodeGenerator gen, String language) {
 		targetCharValueEscape['\n'] = "\\n";
 		targetCharValueEscape['\r'] = "\\r";
@@ -59,14 +67,26 @@ public abstract class Target {
 		this.language = language;
 	}
 
+	/**
+	 * Returns the code generator that owns this target.
+	 * @return owning code generator
+	 */
 	public CodeGenerator getCodeGenerator() {
 		return gen;
 	}
 
+	/**
+	 * Returns the grammar language name this target implements.
+	 * @return language name passed to the constructor
+	 */
 	public String getLanguage() {
 		return language;
 	}
 
+	/**
+	 * Returns the target template group, loading it on first use.
+	 * @return code-generation templates
+	 */
 	@NotNull
 	public STGroup getTemplates() {
 		if (templates == null) {
@@ -76,6 +96,12 @@ public abstract class Target {
 		return templates;
 	}
 
+	/**
+	 * Writes one rendered template to {@code fileName}.
+	 * @param g grammar being generated
+	 * @param outputFileST rendered output template
+	 * @param fileName target file name
+	 */
 	protected void genFile(Grammar g, ST outputFileST, String fileName)
 	{
 		getCodeGenerator().write(outputFileST, fileName);
@@ -97,6 +123,12 @@ public abstract class Target {
 		return name;
 	}
 
+	/**
+	 * Returns a target label for each token type.
+	 * @param g grammar that names the token types
+	 * @param ttypes token types to label
+	 * @return labels parallel to {@code ttypes}
+	 */
 	public String[] getTokenTypesAsTargetLabels(Grammar g, int[] ttypes) {
 		String[] labels = new String[ttypes.length];
 		for (int i=0; i<ttypes.length; i++) {
@@ -163,6 +195,11 @@ public abstract class Target {
 	 */
 	abstract protected void appendUnicodeEscapedCodePoint(int codePoint, StringBuilder sb);
 
+	/**
+	 * Converts {@code s} to a quoted target string literal.
+	 * @param s text to convert; may be {@code null}
+	 * @return quoted literal, or {@code null} when {@code s} is {@code null}
+	 */
 	public String getTargetStringLiteralFromString(String s) {
 		return getTargetStringLiteralFromString(s, true);
 	}
@@ -175,6 +212,12 @@ public abstract class Target {
 		CodeGenerator generator,
 		String literal, boolean addQuotes);
 
+	/**
+	 * Returns whether {@code codePoint} must be Unicode-escaped inside a double-quoted string.
+	 * Control characters, backslash, and non-ASCII code points are escaped.
+	 * @param codePoint code point already excluded from the short-escape table
+	 * @return {@code true} when a Unicode escape is required
+	 */
 	protected boolean shouldUseUnicodeEscapeForCodePointInDoubleQuotedString(int codePoint) {
 		// We don't want anyone passing 0x0A (newline) or 0x22
 		// (double-quote) here because Java treats \\u000A as
@@ -191,20 +234,40 @@ public abstract class Target {
 	/** Assume 16-bit char */
 	public abstract String encodeIntAsCharEscape(int v);
 
+	/**
+	 * Returns a loop label derived from the token index of {@code ast}.
+	 * @param ast loop root
+	 * @return label such as {@code loop} plus the token index
+	 */
 	public String getLoopLabel(GrammarAST ast) {
 		return "loop"+ ast.token.getTokenIndex();
 	}
 
+	/**
+	 * Returns a loop-counter name derived from the token index of {@code ast}.
+	 * @param ast loop root
+	 * @return name such as {@code cnt} plus the token index
+	 */
 	public String getLoopCounter(GrammarAST ast) {
 		return "cnt"+ ast.token.getTokenIndex();
 	}
 
+	/**
+	 * Renders the {@code ListLabelName} template for {@code label}.
+	 * @param label element label
+	 * @return target list variable name
+	 */
 	public String getListLabel(String label) {
 		ST st = getTemplates().getInstanceOf("ListLabelName");
 		st.add("label", label);
 		return st.render();
 	}
 
+	/**
+	 * Returns the context type name for {@code r}, using the lexer or parser template suffix.
+	 * @param r rule whose context type is required
+	 * @return context type name
+	 */
 	public String getRuleFunctionContextStructName(Rule r) {
 		if ( r.g.isLexer() ) {
 			return getTemplates().getInstanceOf("LexerRuleContext").render();
@@ -214,6 +277,11 @@ public abstract class Target {
 		return Utils.capitalize(baseName)+getTemplates().getInstanceOf("RuleContextNameSuffix").render();
 	}
 
+	/**
+	 * Returns the context type name for an alternative label.
+	 * @param label alternative label
+	 * @return capitalized label plus the rule-context suffix
+	 */
 	public String getAltLabelContextStructName(String label) {
 		return Utils.capitalize(label)+getTemplates().getInstanceOf("RuleContextNameSuffix").render();
 	}
@@ -235,6 +303,12 @@ public abstract class Target {
 
 	// should be same for all refs to same token like ctx.ID within single rule function
 	// for literals like 'while', we gen _s<ttype>
+	/**
+	 * Returns the implicit label for an unlabeled token reference.
+	 * String literals use {@code s} plus the token type.
+	 * @param tokenName token name or literal
+	 * @return implicit label
+	 */
 	public String getImplicitTokenLabel(String tokenName) {
 		ST st = getTemplates().getInstanceOf("ImplicitTokenLabel");
 		int ttype = getCodeGenerator().g.getTokenType(tokenName);
@@ -247,24 +321,45 @@ public abstract class Target {
 	}
 
 	// x=(A|B)
+	/**
+	 * Returns the implicit label for an unlabeled set such as {@code x=(A|B)}.
+	 * @param id set identifier
+	 * @return rendered {@code ImplicitSetLabel} template
+	 */
 	public String getImplicitSetLabel(String id) {
 		ST st = getTemplates().getInstanceOf("ImplicitSetLabel");
 		st.add("id", id);
 		return st.render();
 	}
 
+	/**
+	 * Returns the implicit label for an unlabeled rule reference.
+	 * @param ruleName referenced rule
+	 * @return rendered {@code ImplicitRuleLabel} template
+	 */
 	public String getImplicitRuleLabel(String ruleName) {
 		ST st = getTemplates().getInstanceOf("ImplicitRuleLabel");
 		st.add("ruleName", ruleName);
 		return st.render();
 	}
 
+	/**
+	 * Returns the list name for element {@code name}.
+	 * @param name element name
+	 * @return rendered {@code ElementListName} template
+	 */
 	public String getElementListName(String name) {
 		ST st = getTemplates().getInstanceOf("ElementListName");
 		st.add("elemName", getElementName(name));
 		return st.render();
 	}
 
+	/**
+	 * Returns the target name for a wildcard, rule, or token element.
+	 * A wildcard becomes {@code _wild}.
+	 * @param name element text
+	 * @return target element name
+	 */
 	public String getElementName(String name) {
 		if (".".equals(name)) {
 			return "_wild";
@@ -347,6 +442,12 @@ public abstract class Target {
 		return 64;
 	}
 
+	/**
+	 * Returns whether {@code idNode} is a visible name that clashes in generated code.
+	 * Option names and lexer-command names are ignored.
+	 * @param idNode grammar identifier
+	 * @return {@code true} when the identifier must be avoided
+	 */
 	public boolean grammarSymbolCausesIssueInGeneratedCode(GrammarAST idNode) {
 		switch (idNode.getParent().getType()) {
 			case ANTLRParser.ASSIGN:
@@ -381,6 +482,11 @@ public abstract class Target {
 		return visibleGrammarSymbolCausesIssueInGeneratedCode(idNode);
 	}
 
+	/**
+	 * Returns whether a visible identifier clashes with a target reserved word.
+	 * @param idNode grammar identifier that is not an option or command name
+	 * @return {@code true} when the identifier clashes
+	 */
 	protected abstract boolean visibleGrammarSymbolCausesIssueInGeneratedCode(GrammarAST idNode);
 
 	/**
@@ -393,21 +499,37 @@ public abstract class Target {
 	@NotNull
 	protected STErrorListener createTemplateErrorListener() {
 		return new STErrorListener() {
+			/**
+			 * Forwards a StringTemplate compile-time error to the tool error manager.
+			 * @param msg template diagnostic
+			 */
 			@Override
 			public void compileTimeError(STMessage msg) {
 				reportError(msg);
 			}
 
+			/**
+			 * Forwards a StringTemplate run-time error to the tool error manager.
+			 * @param msg template diagnostic
+			 */
 			@Override
 			public void runTimeError(STMessage msg) {
 				reportError(msg);
 			}
 
+			/**
+			 * Forwards a StringTemplate I/O error to the tool error manager.
+			 * @param msg template diagnostic
+			 */
 			@Override
 			public void IOError(STMessage msg) {
 				reportError(msg);
 			}
 
+			/**
+			 * Forwards a StringTemplate internal error to the tool error manager.
+			 * @param msg template diagnostic
+			 */
 			@Override
 			public void internalError(STMessage msg) {
 				reportError(msg);
@@ -419,6 +541,10 @@ public abstract class Target {
 		};
 	}
 
+	/**
+	 * Loads {@code <language>.stg} and registers the default number and string renderers.
+	 * @return newly loaded template group
+	 */
 	@NotNull
 	protected STGroup loadTemplates() {
 		STGroup result = new STGroupFile(CodeGenerator.TEMPLATE_ROOT+"/"+getLanguage()+"/"+getLanguage()+STGroup.GROUP_FILE_EXTENSION);

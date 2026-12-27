@@ -37,6 +37,13 @@ public class RecognitionException extends RuntimeException {
 
 	private int offendingState = -1;
 
+	/**
+	 * Creates an exception raised by {@code lexer} while reading {@code input}.
+	 * The context is left unset.
+	 *
+	 * @param lexer lexer that failed, or {@code null}
+	 * @param input character stream being lexed
+	 */
 	public RecognitionException(@Nullable Lexer lexer,
 								CharStream input)
 	{
@@ -45,6 +52,14 @@ public class RecognitionException extends RuntimeException {
 		this.ctx = null;
 	}
 
+	/**
+	 * Creates an exception for {@code recognizer}. When {@code recognizer} is
+	 * not {@code null}, the offending state is {@code recognizer.getState()}.
+	 *
+	 * @param recognizer recognizer that failed, or {@code null}
+	 * @param input input stream at the failure
+	 * @param ctx parse context at the failure
+	 */
 	public RecognitionException(@Nullable Recognizer<Token, ?> recognizer,
 								@Nullable IntStream input,
 								@Nullable ParserRuleContext ctx)
@@ -55,6 +70,15 @@ public class RecognitionException extends RuntimeException {
 		if ( recognizer!=null ) this.offendingState = recognizer.getState();
 	}
 
+	/**
+	 * Creates an exception with {@code message}. When {@code recognizer} is
+	 * not {@code null}, the offending state is {@code recognizer.getState()}.
+	 *
+	 * @param message detail message
+	 * @param recognizer recognizer that failed, or {@code null}
+	 * @param input input stream at the failure
+	 * @param ctx parse context at the failure
+	 */
 	public RecognitionException(String message,
 								@Nullable Recognizer<Token, ?> recognizer,
 								@Nullable IntStream input,
@@ -75,11 +99,18 @@ public class RecognitionException extends RuntimeException {
 	 * edge we couldn't match.
 	 *
 	 * <p>If the state number is not known, this method returns -1.</p>
+	 *
+	 * @return the offending ATN state number, or -1 when it is not known
 	 */
 	public int getOffendingState() {
 		return offendingState;
 	}
 
+	/**
+	 * Stores the ATN state returned by {@link #getOffendingState}.
+	 *
+	 * @param offendingState ATN state number to store
+	 */
 	protected final void setOffendingState(int offendingState) {
 		this.offendingState = offendingState;
 	}
@@ -143,11 +174,23 @@ public class RecognitionException extends RuntimeException {
 		return input;
 	}
 
+	/**
+	 * Returns the token stored for this exception.
+	 *
+	 * @return the offending token, or {@code null} when none was stored
+	 */
 	@Nullable
 	public Token getOffendingToken() {
 		return offendingToken;
 	}
 
+	/**
+	 * Stores {@code offendingToken} when {@code recognizer} is the recognizer
+	 * passed to the constructor. Otherwise the stored token is left unchanged.
+	 *
+	 * @param recognizer recognizer that must match {@link #getRecognizer()}
+	 * @param offendingToken token to store
+	 */
 	protected final <Symbol extends Token> void setOffendingToken(Recognizer<Symbol, ?> recognizer, @Nullable Symbol offendingToken) {
 		if (recognizer == this.recognizer) {
 			this.offendingToken = offendingToken;
@@ -177,6 +220,14 @@ public class RecognitionException extends RuntimeException {
 		return recognizer;
 	}
 
+	/**
+	 * Returns the offending token when {@code recognizer} is the recognizer
+	 * stored by this exception, and {@code null} otherwise.
+	 *
+	 * @param recognizer recognizer to compare with {@link #getRecognizer()}
+	 * @param <T> token type expected by {@code recognizer}
+	 * @return the offending token, or {@code null} when {@code recognizer} does not match
+	 */
 	@SuppressWarnings("unchecked") // safe
 	public <T> T getOffendingToken(Recognizer<T, ?> recognizer) {
 		return this.recognizer == recognizer ? (T)offendingToken : null;

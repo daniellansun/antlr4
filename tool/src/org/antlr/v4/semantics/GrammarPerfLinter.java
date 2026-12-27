@@ -135,9 +135,19 @@ public final class GrammarPerfLinter {
 	 * semantics types across packages.
 	 */
 	private static final class JavaFastPathPassAdapter implements PerfLintPass {
+		/**
+		 * Creates an empty java fast path pass adapter.
+		 */
 		JavaFastPathPassAdapter() {
 		}
 
+		/**
+		 * Returns whether {@code g} is a parser grammar, with an ATN and rules, that targets Java.
+		 *
+		 * @param g grammar being processed
+		 * @return {@code true} when {@code g} is not a lexer, has an ATN and rules, and targets Java or sets no language
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public boolean appliesTo(Grammar g) {
 			if (g.isLexer() || g.atn == null || g.rules == null) {
@@ -147,6 +157,13 @@ public final class GrammarPerfLinter {
 			return lang == null || "Java".equals(lang);
 		}
 
+		/**
+		 * Run.
+		 *
+		 * @param g grammar being processed
+		 * @param report the report
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public void run(Grammar g, PerfLintReport report) {
 			List<JavaFastPathPerfLint.Finding> findings = JavaFastPathPerfLint.analyze(g);

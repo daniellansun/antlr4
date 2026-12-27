@@ -228,18 +228,42 @@ final class FlatLexerTable {
 		this.fastModes = 0;
 	}
 
+	/**
+	 * Returns whether skip edges were recorded as CR-free.
+	 *
+	 * @return {@code true} when the skip CR-free flag is set
+	 */
 	final boolean isFastSkipCrFree() {
 		return (tableFlags & TFLAG_SKIP_CR_FREE) != 0;
 	}
 
+	/**
+	 * Returns whether hidden-channel edges were recorded as CR-free.
+	 *
+	 * @return {@code true} when the hidden CR-free flag is set
+	 */
 	final boolean isFastHiddenCrFree() {
 		return (tableFlags & TFLAG_HIDDEN_CR_FREE) != 0;
 	}
 
+	/**
+	 * Returns whether any state uses {@link #KIND_PLAIN_KEYWORD}.
+	 *
+	 * @return {@code true} when a keyword state was present at construction
+	 * @since 4.13.2.25
+	 */
 	final boolean hasKeywords() {
 		return (tableFlags & TFLAG_HAS_KEYWORDS) != 0;
 	}
 
+	/**
+	 * Returns the mode keyword table when this table has keyword states
+	 * and its owner is still in {@code buildEpoch}.
+	 *
+	 * @return the keyword table, or {@code null} for a marker, a table
+	 * without keywords, or a stale clear epoch
+	 * @since 4.13.2.25
+	 */
 	@Nullable
 	final LexerKeywordTable resolveKeywordTable() {
 		return (tableFlags & TFLAG_HAS_KEYWORDS) != 0 ? resolveKeywordTableSlow() : null;
@@ -253,6 +277,18 @@ final class FlatLexerTable {
 		return LexerKeywordTable.getForModeStart(owner.atnStartState);
 	}
 
+	/**
+	 * Returns the fast-mode byte for {@code keepEnc}.
+	 *
+	 * <p>When {@code flags} has both skip and hidden eligibility, the byte
+	 * is selected from the precomputed mode word. Any other flags value is
+	 * computed from those flags and {@code keepEnc - 1}.</p>
+	 *
+	 * @param flags eligibility bits
+	 * @param keepEnc encoded keep channel, {@code keepChannel + 1}
+	 * @return the mode byte in the low eight bits
+	 * @since 4.13.2.25
+	 */
 	final int resolveFastModeByte(int flags, int keepEnc) {
 		return (flags == (FLAG_SKIP_ELIGIBLE | FLAG_HIDDEN_ELIGIBLE))
 			? ((fastModes >>> (keepEnc << 3)) & 0xFF)
@@ -280,11 +316,33 @@ final class FlatLexerTable {
 			| (emitHidden ? FM_EMIT_HIDDEN : 0));
 	}
 
+	/**
+	 * Returns a placeholder table for {@code epoch} whose start state is
+	 * null.
+	 *
+	 * <p>The placeholder is the compare-and-set marker installed while a
+	 * flat table is built.</p>
+	 *
+	 * @param epoch clear epoch stored on the marker
+	 * @return a marker with a null start state
+	 */
 	@NotNull
 	static FlatLexerTable newBuildingMarker(int epoch) {
 		return new FlatLexerTable(epoch);
 	}
 
+	/**
+	 * Packs a page window: {@code outOff} in 8 bits at bit 23,
+	 * {@code outLimit} in 9 bits at bit 14, {@code flags} in 2 bits at bit
+	 * 12, and {@code keepChannel + 1} when the channel is {@code -1} or
+	 * {@code 0}, otherwise {@code 0xFFF}.
+	 *
+	 * @param outOff first output slot
+	 * @param outLimit exclusive output limit
+	 * @param flags eligibility bits
+	 * @param keepChannel channel to keep, or {@code -1}
+	 * @return the packed page parameters
+	 */
 	static int packPageParams(int outOff, int outLimit, int flags, int keepChannel) {
 		int keepEnc = (keepChannel < -1 || keepChannel > 0) ? 0xFFF : (keepChannel + 1);
 		return ((outOff & 0xFF) << 23)
@@ -293,6 +351,19 @@ final class FlatLexerTable {
 			| keepEnc;
 	}
 
+	/**
+	 * Packs {@code pos}, {@code len}, {@code typePlus1AndCh}, and
+	 * {@code line} at {@link #COMPACT_START_SHIFT},
+	 * {@link #COMPACT_LEN_SHIFT}, {@link #COMPACT_CHANNEL_SHIFT}, and
+	 * {@link #COMPACT_LINE_SHIFT}, plus the low 10 bits of {@code col}.
+	 *
+	 * @param pos token start index
+	 * @param len token length
+	 * @param typePlus1AndCh packed type-plus-one and channel
+	 * @param line token line
+	 * @param col token column
+	 * @return the packed record
+	 */
 	static long packCompactRecord(int pos, int len, int typePlus1AndCh, int line, int col) {
 		return (((long) pos) << COMPACT_START_SHIFT)
 			| (((long) len) << COMPACT_LEN_SHIFT)
@@ -491,10 +562,26 @@ final class FlatLexerTable {
 	static final int CHUNK_HAS_EXT = 1 << 9;
 	static final int CHUNK_EMIT_HIDDEN = 1 << 8;
 
+	/**
+	 * Returns the one-character start dispatch table.
+	 *
+	 * @return {@code startTrans}, or {@code null} on a build marker
+	 */
 	final short[] startTransTable() {
 		return startTrans;
 	}
 
+	/**
+	 * Walks one single-line match from state {@code s}.
+	 *
+	 * @param direct {@code true} to call {@link #walkDirect}, {@code false}
+	 * to call {@link #walkCompressed}
+	 * @param data input text; not {@code null}
+	 * @param limit exclusive end index
+	 * @param pos start index
+	 * @param s start state id
+	 * @return the selected walker's result
+	 */
 	long walkFast(boolean direct, @NotNull String data, int limit, int pos, int s) {
 		return direct ? walkDirect(data, limit, pos, s) : walkCompressed(data, limit, pos, s);
 	}

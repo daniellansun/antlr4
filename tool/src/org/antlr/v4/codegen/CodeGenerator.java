@@ -35,34 +35,75 @@ import java.util.WeakHashMap;
 /** General controller for code gen.  Can instantiate sub generator(s).
  */
 public class CodeGenerator {
+	/**
+	 * Classpath root of the code-generation template groups.
+	 */
 	public static final String TEMPLATE_ROOT = "org/antlr/v4/tool/templates/codegen";
+	/**
+	 * File extension of the generated token-vocabulary file.
+	 */
 	public static final String VOCAB_FILE_EXTENSION = ".tokens";
+	/**
+	 * Language used when the grammar does not set {@code language}.
+	 */
 	public static final String DEFAULT_LANGUAGE = "Java";
+	/**
+	 * StringTemplate pattern that writes token names and literals as {@code name=type} lines.
+	 */
 	public static final String vocabFilePattern =
 		"<tokens.keys:{t | <t>=<tokens.(t)>\n}>" +
 		"<literals.keys:{t | <t>=<literals.(t)>\n}>";
 
+	/**
+	 * Grammar being generated.
+	 */
 	@NotNull
 	public final Grammar g;
+	/**
+	 * Tool that owns this generator and receives its diagnostics.
+	 */
 	@NotNull
 	public final Tool tool;
+	/**
+	 * Target language name, defaulting to {@link #DEFAULT_LANGUAGE}.
+	 */
 	@NotNull
 	public final String language;
 
 	private Target target;
 
+	/**
+	 * Preferred output line width. {@code 72} asks the target for its compact width.
+	 */
 	public int lineWidth = 72;
 
+	/**
+	 * Creates a generator for {@code g} using the grammar's {@code language} option.
+	 *
+	 * @param g grammar to generate
+	 */
 	public CodeGenerator(@NotNull Grammar g) {
 		this(g.tool, g, g.getOptionString("language"));
 	}
 
+	/**
+	 * Creates a generator for {@code g}. A null {@code language} becomes {@link #DEFAULT_LANGUAGE}.
+	 *
+	 * @param tool tool that owns this generator
+	 * @param g grammar to generate
+	 * @param language target language, or {@code null}
+	 */
 	public CodeGenerator(@NotNull Tool tool, @NotNull Grammar g, String language) {
 		this.g = g;
 		this.tool = tool;
 		this.language = language != null ? language : DEFAULT_LANGUAGE;
 	}
 
+	/**
+	 * Returns the target, loading it on first use.
+	 *
+	 * @return language target, or {@code null} when it cannot be created
+	 */
 	@Nullable
 	public Target getTarget() {
 		if (target == null) {
@@ -72,6 +113,11 @@ public class CodeGenerator {
 		return target;
 	}
 
+	/**
+	 * Returns the target template group.
+	 *
+	 * @return templates, or {@code null} when the target cannot be created
+	 */
 	@Nullable
 	public STGroup getTemplates() {
 		Target target = getTarget();
@@ -92,6 +138,12 @@ public class CodeGenerator {
 	private static final Map<ClassLoader, Map<String, WeakReference<Class<? extends TargetProvider>>>> TARGET_PROVIDER_CACHE =
 		new WeakHashMap<ClassLoader, Map<String, WeakReference<Class<? extends TargetProvider>>>>();
 
+	/**
+	 * Loads the {@link Target} for {@code language} from a {@link TargetProvider}
+	 * or from {@code org.antlr.v4.codegen.target.<language>Target}.
+	 *
+	 * @param language target language name
+	 */
 	protected void loadLanguageTarget(String language) {
 		String targetName = "org.antlr.v4.codegen.target." + language + "Target";
 		Class<? extends TargetProvider> providerClass = resolveTargetProviderClass(language);
@@ -239,6 +291,11 @@ public class CodeGenerator {
 		return controller;
 	}
 
+	/**
+	 * Returns a fresh parser controller for a split-parser model build.
+	 *
+	 * @return controller whose factory is a {@link ParserFactory}
+	 */
 	OutputModelController createControllerForSplit() {
 		return createController();
 	}
@@ -253,10 +310,36 @@ public class CodeGenerator {
 		return walker.walk(outputModel, header);
 	}
 
+	/**
+	 * Generates the lexer source template.
+	 *
+	 * @return populated lexer template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateLexer() { return generateLexer(false); }
+	/**
+	 * Generates the lexer header or source template.
+	 *
+	 * @param header {@code true} for the header view
+	 * @return populated lexer template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateLexer(boolean header) { return walk(createController().buildLexerOutputModel(header), header); }
 
+	/**
+	 * Generates the monolithic parser source template.
+	 *
+	 * @return populated parser template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateParser() { return generateParser(false); }
+	/**
+	 * Generates the parser header or monolithic source template.
+	 *
+	 * @param header {@code true} for the header view
+	 * @return populated parser template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateParser(boolean header) { return walk(createController().buildParserOutputModel(header), header); }
 
 	/**
@@ -282,24 +365,79 @@ public class CodeGenerator {
 		return SplitParserCodeGenSupport.walk(this, model, sourceType);
 	}
 
+	/**
+	 * Generates the listener source template.
+	 *
+	 * @return populated listener template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateListener() { return generateListener(false); }
+	/**
+	 * Generates the listener header or source template.
+	 *
+	 * @param header {@code true} for the header view
+	 * @return populated listener template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateListener(boolean header) { return walk(createController().buildListenerOutputModel(header), header); }
 
+	/**
+	 * Generates the base-listener source template.
+	 *
+	 * @return populated base-listener template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateBaseListener() { return generateBaseListener(false); }
+	/**
+	 * Generates the base-listener header or source template.
+	 *
+	 * @param header {@code true} for the header view
+	 * @return populated base-listener template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateBaseListener(boolean header) { return walk(createController().buildBaseListenerOutputModel(header), header); }
 
+	/**
+	 * Generates the visitor source template.
+	 *
+	 * @return populated visitor template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateVisitor() { return generateVisitor(false); }
+	/**
+	 * Generates the visitor header or source template.
+	 *
+	 * @param header {@code true} for the header view
+	 * @return populated visitor template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateVisitor(boolean header) { return walk(createController().buildVisitorOutputModel(header), header); }
 
+	/**
+	 * Generates the base-visitor source template.
+	 *
+	 * @return populated base-visitor template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateBaseVisitor() { return generateBaseVisitor(false); }
+	/**
+	 * Generates the base-visitor header or source template.
+	 *
+	 * @param header {@code true} for the header view
+	 * @return populated base-visitor template
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public ST generateBaseVisitor(boolean header) { return walk(createController().buildBaseVisitorOutputModel(header), header); }
 
-	/** Generate a token vocab file with all the token names/types.  For example:
-	 *  ID=7
-	 *  FOR=8
-	 *  'for'=8
+	/**
+	 * Generate a token vocab file with all the token names/types.  For example:
+	 * ID=7
+	 * FOR=8
+	 * 'for'=8
 	 *
-	 *  This is independent of the target language; used by antlr internally
+	 * This is independent of the target language; used by antlr internally.
+	 *
+	 * @return vocabulary template of user token names and literals
 	 */
 	ST getTokenVocabOutput() {
 		ST vocabFileST = new ST(vocabFilePattern);
@@ -326,6 +464,12 @@ public class CodeGenerator {
 		return vocabFileST;
 	}
 
+	/**
+	 * Writes a header or monolithic recognizer template.
+	 *
+	 * @param outputFileST rendered recognizer template
+	 * @param header {@code true} for a header file
+	 */
 	public void writeRecognizer(ST outputFileST, boolean header) {
 		writeRecognizer(outputFileST, header ? SourceType.HEADER : SourceType.SOURCE);
 	}
@@ -346,6 +490,13 @@ public class CodeGenerator {
 		target.genFile(g, outputFileST, getRecognizerFileName(sourceType));
 	}
 
+	/**
+	 * Writes a listener template to the listener file name.
+	 *
+	 * @param outputFileST rendered listener template
+	 * @param header {@code true} for a header file
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public void writeListener(ST outputFileST, boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -355,6 +506,13 @@ public class CodeGenerator {
 		target.genFile(g, outputFileST, getListenerFileName(header));
 	}
 
+	/**
+	 * Writes a base-listener template.
+	 *
+	 * @param outputFileST rendered base-listener template
+	 * @param header {@code true} for a header file
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public void writeBaseListener(ST outputFileST, boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -364,6 +522,13 @@ public class CodeGenerator {
 		target.genFile(g, outputFileST, getBaseListenerFileName(header));
 	}
 
+	/**
+	 * Writes a visitor template.
+	 *
+	 * @param outputFileST rendered visitor template
+	 * @param header {@code true} for a header file
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public void writeVisitor(ST outputFileST, boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -373,6 +538,13 @@ public class CodeGenerator {
 		target.genFile(g, outputFileST, getVisitorFileName(header));
 	}
 
+	/**
+	 * Writes a base-visitor template.
+	 *
+	 * @param outputFileST rendered base-visitor template
+	 * @param header {@code true} for a header file
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public void writeBaseVisitor(ST outputFileST, boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -382,6 +554,12 @@ public class CodeGenerator {
 		target.genFile(g, outputFileST, getBaseVisitorFileName(header));
 	}
 
+	/**
+	 * Writes the {@code .tokens} file. An exact Java {@link CodeGenerator}
+	 * writes it directly; other targets render {@link #getTokenVocabOutput}.
+	 *
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public void writeVocabFile() {
 		Target target = getTarget();
 		if (target == null) {
@@ -426,6 +604,13 @@ public class CodeGenerator {
 		}
 	}
 
+	/**
+	 * Renders {@code code} to {@code fileName} with the active line width.
+	 * An I/O failure is reported and not rethrown.
+	 *
+	 * @param code template to render
+	 * @param fileName output file name
+	 */
 	public void write(ST code, String fileName) {
 		try (Writer w = tool.getOutputFileWriter(g, fileName)) {
 			@SuppressWarnings("unused")
@@ -445,12 +630,49 @@ public class CodeGenerator {
 		}
 	}
 
+	/**
+	 * Returns the monolithic recognizer source file name.
+	 *
+	 * @return recognizer file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getRecognizerFileName() { return getRecognizerFileName(false); }
+	/**
+	 * Returns the listener source file name.
+	 *
+	 * @return listener file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getListenerFileName() { return getListenerFileName(false); }
+	/**
+	 * Returns the visitor source file name.
+	 *
+	 * @return visitor file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getVisitorFileName() { return getVisitorFileName(false); }
+	/**
+	 * Returns the base-listener source file name.
+	 *
+	 * @return base-listener file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getBaseListenerFileName() { return getBaseListenerFileName(false); }
+	/**
+	 * Returns the base-visitor source file name.
+	 *
+	 * @return base-visitor file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getBaseVisitorFileName() { return getBaseVisitorFileName(false); }
 
+	/**
+	 * Returns the header or monolithic recognizer file name.
+	 *
+	 * @param header {@code true} for a header file
+	 * @return recognizer file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getRecognizerFileName(boolean header) {
 		return getRecognizerFileName(header ? SourceType.HEADER : SourceType.SOURCE);
 	}
@@ -471,6 +693,13 @@ public class CodeGenerator {
 		return SplitParserCodeGenSupport.getFileName(target, g, sourceType);
 	}
 
+	/**
+	 * Returns the listener file name for the header or source view.
+	 *
+	 * @param header {@code true} for a header file
+	 * @return listener file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getListenerFileName(boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -480,6 +709,13 @@ public class CodeGenerator {
 		return target.getListenerFileName(header);
 	}
 
+	/**
+	 * Returns the visitor file name for the header or source view.
+	 *
+	 * @param header {@code true} for a header file
+	 * @return visitor file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getVisitorFileName(boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -489,6 +725,13 @@ public class CodeGenerator {
 		return target.getVisitorFileName(header);
 	}
 
+	/**
+	 * Returns the base-listener file name for the header or source view.
+	 *
+	 * @param header {@code true} for a header file
+	 * @return base-listener file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getBaseListenerFileName(boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -498,6 +741,13 @@ public class CodeGenerator {
 		return target.getBaseListenerFileName(header);
 	}
 
+	/**
+	 * Returns the base-visitor file name for the header or source view.
+	 *
+	 * @param header {@code true} for a header file
+	 * @return base-visitor file name
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getBaseVisitorFileName(boolean header) {
 		Target target = getTarget();
 		if (target == null) {
@@ -507,13 +757,22 @@ public class CodeGenerator {
 		return target.getBaseVisitorFileName(header);
 	}
 
-	/** What is the name of the vocab file generated for this grammar?
-	 *  Returns null if no .tokens file should be generated.
+	/**
+	 * Returns the vocabulary file name for this grammar.
+	 * The name is always {@code <grammar>.tokens}; callers skip the write when they have nothing to emit.
+	 *
+	 * @return vocabulary file name
 	 */
 	public String getVocabFileName() {
 		return g.name+VOCAB_FILE_EXTENSION;
 	}
 
+	/**
+	 * Returns the header file name from the target's {@code headerFileExtension} template.
+	 *
+	 * @return header file name, or {@code null} when the target has no header extension
+	 * @throws UnsupportedOperationException when no target is available
+	 */
 	public String getHeaderFileName() {
 		Target target = getTarget();
 		if (target == null) {

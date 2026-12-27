@@ -54,6 +54,12 @@ final class FlatCstOpEmitter {
 	private FlatCstOpEmitter() {
 	}
 
+	/**
+	 * Returns whether flat CST ignores {@code op} because it is empty, synthetic, or label bookkeeping.
+	 *
+	 * @param op operation to test, or {@code null}
+	 * @return {@code true} when the operation is not emitted
+	 */
 	static boolean isSkippedFlatOp(SrcOp op) {
 		if (op == null || op instanceof AddToLabelList || op instanceof CaptureNextToken) {
 			return true;
@@ -99,6 +105,12 @@ final class FlatCstOpEmitter {
 		return true;
 	}
 
+	/**
+	 * Returns whether {@code ops} contains an operation flat CST must emit.
+	 *
+	 * @param ops operations to test, or {@code null}
+	 * @return {@code true} when any operation is not skipped
+	 */
 	static boolean hasNonSkippedOps(List<? extends SrcOp> ops) {
 		if (ops == null || ops.isEmpty()) {
 			return false;
@@ -111,6 +123,17 @@ final class FlatCstOpEmitter {
 		return false;
 	}
 
+	/**
+	 * Writes the operations flat CST does not skip.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param ops operations to write, or {@code null}
+	 * @param separateWithNewline {@code true} to put each operation on its own line
+	 * @return {@code true} when any source was written
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static boolean emitSrcOps(DirectJavaWriter w, EmitContext ctx, List<? extends SrcOp> ops,
 							  boolean separateWithNewline) throws IOException {
 		if (ops == null) {
@@ -131,6 +154,15 @@ final class FlatCstOpEmitter {
 		return emitted;
 	}
 
+	/**
+	 * Writes one flat-CST operation.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param op operation to write
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSrcOp(DirectJavaWriter w, EmitContext ctx, SrcOp op) throws IOException {
 		if (isSkippedFlatOp(op)) {
 			return;
@@ -227,6 +259,16 @@ final class FlatCstOpEmitter {
 		}
 	}
 
+	/**
+	 * Writes one alternative body.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param alt alternative, or {@code null}
+	 * @return {@code true} when any source was written
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static boolean emitArmBody(DirectJavaWriter w, EmitContext ctx, CodeBlockForAlt alt) throws IOException {
 		if (alt == null) {
 			return false;
@@ -242,6 +284,15 @@ final class FlatCstOpEmitter {
 		return false;
 	}
 
+	/**
+	 * Writes a loop condition.
+	 *
+	 * @param w destination writer
+	 * @param ctx emission context
+	 * @param expr condition operation
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitConditionExpr(DirectJavaWriter w, EmitContext ctx, SrcOp expr) throws IOException {
 		if (expr instanceof TestSetInline) {
 			DirectJavaActionEmitter.emitTestSetInline(w, (TestSetInline) expr);

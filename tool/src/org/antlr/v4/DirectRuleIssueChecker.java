@@ -28,6 +28,14 @@ final class DirectRuleIssueChecker {
 	private DirectRuleIssueChecker() {
 	}
 
+	/**
+	 * Reports undefined rule references and parser-rule references inside lexer rules. Returns {@code true} when any such reference was found.
+	 *
+	 * @param g grammar being processed
+	 * @param ruleToAST map from rule name to the rule AST
+	 * @param errMgr error manager that receives diagnostics
+	 * @return {@code true} when any such reference was found
+	 */
 	static boolean hasUndefinedRefs(final Grammar g,
 									final Map<String, RuleAST> ruleToAST,
 									final ErrorManager errMgr)
@@ -57,6 +65,16 @@ final class DirectRuleIssueChecker {
 		}
 	}
 
+	/**
+	 * Checks a token reference in a lexer rule, ignoring {@code EOF}. Returns {@code true} when the reference is illegal.
+	 *
+	 * @param g grammar being processed
+	 * @param ruleToAST map from rule name to the rule AST
+	 * @param errMgr error manager that receives diagnostics
+	 * @param ref referencing AST node
+	 * @param currentRuleName name of the rule that contains the reference
+	 * @return {@code true} when the reference is illegal
+	 */
 	static boolean checkTokenRef(Grammar g,
 								 Map<String, RuleAST> ruleToAST,
 								 ErrorManager errMgr,
@@ -68,6 +86,15 @@ final class DirectRuleIssueChecker {
 			&& checkRuleRef(ruleToAST, errMgr, ref, currentRuleName);
 	}
 
+	/**
+	 * Reports a parser-rule reference used from a lexer rule, or a reference to a rule that was never defined.
+	 *
+	 * @param ruleToAST map from rule name to the rule AST
+	 * @param errMgr error manager that receives diagnostics
+	 * @param ref referencing AST node
+	 * @param currentRuleName name of the rule that contains the reference
+	 * @return {@code true} when the reference is reported
+	 */
 	static boolean checkRuleRef(Map<String, RuleAST> ruleToAST,
 								ErrorManager errMgr,
 								GrammarAST ref,
@@ -90,6 +117,14 @@ final class DirectRuleIssueChecker {
 	}
 
 	private static final class LegacyFallback {
+		/**
+		 * Runs the undefined-reference check with the legacy tree visitor.
+		 *
+		 * @param g grammar being processed
+		 * @param ruleToAST map from rule name to the rule AST
+		 * @param errMgr error manager that receives diagnostics
+		 * @return {@code true} when an undefined or illegal rule reference is found
+		 */
 		static boolean check(final Grammar g,
 							 final Map<String, RuleAST> ruleToAST,
 							 final ErrorManager errMgr)

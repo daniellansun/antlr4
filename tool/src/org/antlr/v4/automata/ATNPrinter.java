@@ -32,16 +32,39 @@ import java.util.Set;
 
 /** An ATN walker that knows how to dump them to serialized strings. */
 public class ATNPrinter {
+	/**
+	 * Work of this ATN printer.
+	 */
 	List<ATNState> work;
+	/**
+	 * Marked of this ATN printer.
+	 */
 	Set<ATNState> marked;
+	/**
+	 * G of this ATN printer.
+	 */
 	Grammar g;
+	/**
+	 * Start of this ATN printer.
+	 */
 	ATNState start;
 
+	/**
+	 * Creates a ATN printer from {@code g}, {@code start}.
+	 *
+	 * @param g grammar being processed
+	 * @param start the start
+	 */
 	public ATNPrinter(Grammar g, ATNState start) {
 		this.g = g;
 		this.start = start;
 	}
 
+	/**
+	 * Returns the printed form of the ATN.
+	 *
+	 * @return the printed form of the ATN
+	 */
 	public String asString() {
 		if ( start==null ) return null;
 		marked = new HashSet<ATNState>();
@@ -98,6 +121,12 @@ public class ATNPrinter {
 		return buf.toString();
 	}
 
+	/**
+	 * Returns the state string.
+	 *
+	 * @param s ATN state to visit
+	 * @return the state string
+	 */
 	String getStateString(ATNState s) {
 		int n = s.stateNumber;
 		String stateStr = "s"+n;

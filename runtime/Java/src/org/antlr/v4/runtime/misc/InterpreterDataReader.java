@@ -16,14 +16,38 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-// A class to read plain text interpreter data produced by ANTLR.
+/**
+ * Reads the plain-text interpreter data file produced by the ANTLR tool.
+ */
 public class InterpreterDataReader {
 
+	/**
+	 * ATN, vocabulary, and name lists loaded from one interpreter data file.
+	 */
 	public static class InterpreterData {
+	  /**
+	   * Deserialized ATN, or {@code null} when the file could not be read.
+	   */
 	  ATN atn;
+
+	  /**
+	   * Vocabulary built from the literal and symbolic name sections.
+	   */
 	  Vocabulary vocabulary;
+
+	  /**
+	   * Rule names, in rule-index order.
+	   */
 	  List<String> ruleNames;
+
+	  /**
+	   * Channel names. Set only for a lexer grammar.
+	   */
 	  List<String> channels; // Only valid for lexer grammars.
+
+	  /**
+	   * Mode names. Set only for a lexer grammar.
+	   */
 	  List<String> modes; // ditto
 	}
 
@@ -52,6 +76,11 @@ public class InterpreterDataReader {
 	 * <a single line with comma separated int values> enclosed in a pair of squared brackets.
 	 *
 	 * Data for a parser does not contain channel and mode names.
+	 *
+	 * @param fileName path of the interpreter data file
+	 * @return the parsed data; sections left unset when the file cannot be read
+	 * @throws RuntimeException when a section header is not the expected text
+	 * @throws IllegalArgumentException when an ATN element does not fit in a 16-bit char
 	 */
 	public static InterpreterData parseFile(String fileName) {
 		InterpreterData result = new InterpreterData();

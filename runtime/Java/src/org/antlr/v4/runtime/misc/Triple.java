@@ -18,8 +18,19 @@ import java.util.Objects;
  * @since 4.13.2.24
  */
 public class Triple<A, B, C> {
+	/**
+	 * The first element.
+	 */
 	public final A a;
+
+	/**
+	 * The second element.
+	 */
 	public final B b;
+
+	/**
+	 * The third element.
+	 */
 	public final C c;
 
 	/**
@@ -59,6 +70,12 @@ public class Triple<A, B, C> {
 		return new Tuple3<>(a, b, c);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@code Triple} with equal elements.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when all three elements are equal
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {
@@ -71,6 +88,11 @@ public class Triple<A, B, C> {
 		return Objects.equals(a, other.a) && Objects.equals(b, other.b) && Objects.equals(c, other.c);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link #a}, {@link #b}, and {@link #c}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -80,6 +102,11 @@ public class Triple<A, B, C> {
 		return MurmurHash.finish(hash, 3);
 	}
 
+	/**
+	 * Returns {@code (a, b, c)}.
+	 *
+	 * @return the formatted triple
+	 */
 	@Override
 	public String toString() {
 		return String.format("(%s, %s, %s)", a, b, c);

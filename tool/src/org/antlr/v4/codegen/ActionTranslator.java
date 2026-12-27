@@ -57,6 +57,10 @@ import java.util.Map;
 
 /** Translates raw grammar action code into structured output model {@link ActionChunk} trees. */
 public class ActionTranslator implements ActionSplitterListener {
+	/**
+	 * Maps an enclosing-rule property name ({@code start}, {@code stop}, {@code text},
+	 * {@code ctx}, {@code parser}) to its output-model class.
+	 */
 	public static final Map<String, Class<? extends RulePropertyRef>> thisRulePropToModelMap =
 		new HashMap<String, Class<? extends RulePropertyRef>>();
 	static {
@@ -67,6 +71,9 @@ public class ActionTranslator implements ActionSplitterListener {
 		thisRulePropToModelMap.put("parser",  ThisRulePropertyRef_parser.class);
 	}
 
+	/**
+	 * Maps a labeled-rule property name to its output-model class.
+	 */
 	public static final Map<String, Class<? extends RulePropertyRef>> rulePropToModelMap =
 		new HashMap<String, Class<? extends RulePropertyRef>>();
 	static {
@@ -77,6 +84,10 @@ public class ActionTranslator implements ActionSplitterListener {
 		rulePropToModelMap.put("parser",  RulePropertyRef_parser.class);
 	}
 
+	/**
+	 * Maps a token property name ({@code text}, {@code type}, {@code line}, {@code index},
+	 * {@code pos}, {@code channel}, {@code int}) to its output-model class.
+	 */
 	public static final Map<String, Class<? extends TokenPropertyRef>> tokenPropToModelMap =
 		new HashMap<String, Class<? extends TokenPropertyRef>>();
 	static {
@@ -89,25 +100,65 @@ public class ActionTranslator implements ActionSplitterListener {
 		tokenPropToModelMap.put("int",   TokenPropertyRef_int.class);
 	}
 
+	/**
+	 * Code generator that owns the factory.
+	 */
 	CodeGenerator gen;
+	/**
+	 * Action node whose text is being translated.
+	 */
 	ActionAST node;
+	/**
+	 * Rule function that contains the action.
+	 */
 	RuleFunction rf;
+	/**
+	 * Chunks produced while the action splitter walks the action text.
+	 */
 	List<ActionChunk> chunks = new ArrayList<ActionChunk>();
+	/**
+	 * Factory used to resolve labels and report errors.
+	 */
 	OutputModelFactory factory;
+	/**
+	 * Context that declares attributes visible to the action.
+	 */
 	StructDecl nodeContext;
 
+	/**
+	 * Stores the factory, the action node, and the factory's generator.
+	 *
+	 * @param factory output-model factory
+	 * @param node action being translated
+	 */
 	public ActionTranslator(OutputModelFactory factory, ActionAST node) {
 		this.factory = factory;
 		this.node = node;
 		this.gen = factory.getGenerator();
 	}
 
+	/**
+	 * Concatenates the {@code toString} text of {@code chunks}.
+	 *
+	 * @param chunks action chunks
+	 * @return concatenated chunk text
+	 */
 	public static String toString(List<ActionChunk> chunks) {
 		StringBuilder buf = new StringBuilder();
 		for (ActionChunk c : chunks) buf.append(c.toString());
 		return buf.toString();
 	}
 
+	/**
+	 * Strips one pair of surrounding braces from the action token and
+	 * translates the remaining text.
+	 *
+	 * @param factory output-model factory
+	 * @param rf rule that contains the action
+	 * @param tokenWithinAction token holding the raw action text
+	 * @param node action node used to resolve attributes
+	 * @return translated chunks
+	 */
 	public static List<ActionChunk> translateAction(OutputModelFactory factory,
 													RuleFunction rf,
 													Token tokenWithinAction,
@@ -124,6 +175,16 @@ public class ActionTranslator implements ActionSplitterListener {
 		return translateActionChunk(factory, rf, action, node);
 	}
 
+	/**
+	 * Translates {@code action} into chunks. Text with no {@code $} becomes
+	 * one literal chunk. Otherwise an action splitter fills a new translator.
+	 *
+	 * @param factory output-model factory
+	 * @param rf rule that contains the action, or {@code null}
+	 * @param action action text, or {@code null}
+	 * @param node action node used to resolve attributes
+	 * @return translated chunks, empty when {@code action} is empty
+	 */
 	public static List<ActionChunk> translateActionChunk(OutputModelFactory factory,
 														 RuleFunction rf,
 														 String action,
@@ -161,6 +222,13 @@ public class ActionTranslator implements ActionSplitterListener {
 		return translator.chunks;
 	}
 
+	/**
+	 * Appends the chunk for a simple {@code $x} reference: argument, return
+	 * value, local, predefined property, token, label, list label, or rule.
+	 *
+	 * @param expr matched attribute text
+	 * @param x attribute name token
+	 */
 	@Override
 	public void attr(String expr, Token x) {
 		if (gen.g.tool.log) gen.g.tool.log("action-translator", "attr "+x);
@@ -191,6 +259,14 @@ public class ActionTranslator implements ActionSplitterListener {
 		}
 	}
 
+	/**
+	 * Appends the chunk for {@code $x.y}. A predefined left-hand side is
+	 * emitted as that attribute plus a literal {@code .y}.
+	 *
+	 * @param expr matched qualified text
+	 * @param x left-hand name
+	 * @param y member name
+	 */
 	@Override
 	public void qualifiedAttr(String expr, Token x, Token y) {
 		if (gen.g.tool.log) gen.g.tool.log("action-translator", "qattr "+x+"."+y);
@@ -223,6 +299,13 @@ public class ActionTranslator implements ActionSplitterListener {
 		}
 	}
 
+	/**
+	 * Appends an assignment of the translated {@code rhs} to attribute {@code x}.
+	 *
+	 * @param expr matched assignment text
+	 * @param x attribute being assigned
+	 * @param rhs right-hand side token
+	 */
 	@Override
 	public void setAttr(String expr, Token x, Token rhs) {
 		if (gen.g.tool.log) gen.g.tool.log("action-translator", "setAttr "+x+" "+rhs);
@@ -231,6 +314,13 @@ public class ActionTranslator implements ActionSplitterListener {
 		chunks.add(s);
 	}
 
+	/**
+	 * Appends a reference to attribute {@code y} of rule {@code x}.
+	 *
+	 * @param expr matched non-local text
+	 * @param x rule name
+	 * @param y attribute name
+	 */
 	@Override
 	public void nonLocalAttr(String expr, Token x, Token y) {
 		if (gen.g.tool.log) gen.g.tool.log("action-translator", "nonLocalAttr "+x+"::"+y);
@@ -238,6 +328,14 @@ public class ActionTranslator implements ActionSplitterListener {
 		chunks.add(new NonLocalAttrRef(nodeContext, x.getText(), y.getText(), r.index));
 	}
 
+	/**
+	 * Appends an assignment to attribute {@code y} of rule {@code x}.
+	 *
+	 * @param expr matched assignment text
+	 * @param x rule name
+	 * @param y attribute name
+	 * @param rhs right-hand side token
+	 */
 	@Override
 	public void setNonLocalAttr(String expr, Token x, Token y, Token rhs) {
 		if (gen.g.tool.log) gen.g.tool.log("action-translator", "setNonLocalAttr "+x+"::"+y+"="+rhs);
@@ -247,11 +345,24 @@ public class ActionTranslator implements ActionSplitterListener {
 		chunks.add(s);
 	}
 
+	/**
+	 * Appends literal action text.
+	 *
+	 * @param text untranslated source text
+	 */
 	@Override
 	public void text(String text) {
 		chunks.add(new ActionText(nodeContext,text));
 	}
 
+	/**
+	 * Builds the token-property chunk for {@code $x.y}, or returns {@code null}
+	 * and reports an internal error when the property class cannot be constructed.
+	 *
+	 * @param x token label
+	 * @param y property name
+	 * @return property chunk, or {@code null}
+	 */
 	TokenPropertyRef getTokenPropertyRef(Token x, Token y) {
 		try {
 			Class<? extends TokenPropertyRef> c = tokenPropToModelMap.get(y.getText());
@@ -267,6 +378,12 @@ public class ActionTranslator implements ActionSplitterListener {
 	}
 
 	// $text
+	/**
+	 * Builds the enclosing-rule property chunk for {@code $prop}.
+	 *
+	 * @param prop property name
+	 * @return property chunk, or {@code null} when construction fails
+	 */
 	RulePropertyRef getRulePropertyRef(Token prop) {
 		try {
 			Class<? extends RulePropertyRef> c = thisRulePropToModelMap.get(prop.getText());
@@ -281,6 +398,13 @@ public class ActionTranslator implements ActionSplitterListener {
 		return null;
 	}
 
+	/**
+	 * Builds the labeled-rule property chunk for {@code $x.prop}.
+	 *
+	 * @param x rule label
+	 * @param prop property name
+	 * @return property chunk, or {@code null} when construction fails
+	 */
 	RulePropertyRef getRulePropertyRef(Token x, Token prop) {
 		Grammar g = factory.getGrammar();
 		try {
@@ -296,11 +420,23 @@ public class ActionTranslator implements ActionSplitterListener {
 		return null;
 	}
 
+	/**
+	 * Returns {@code x} when it is an explicit label, otherwise the target's implicit token label.
+	 *
+	 * @param x token name or label
+	 * @return label used in generated code
+	 */
 	public String getTokenLabel(String x) {
 		if ( node.resolver.resolvesToLabel(x, node) ) return x;
 		return factory.getTarget().getImplicitTokenLabel(x);
 	}
 
+	/**
+	 * Returns {@code x} when it is an explicit label, otherwise the target's implicit rule label.
+	 *
+	 * @param x rule name or label
+	 * @return label used in generated code
+	 */
 	public String getRuleLabel(String x) {
 		if ( node.resolver.resolvesToLabel(x, node) ) return x;
 		return factory.getTarget().getImplicitRuleLabel(x);

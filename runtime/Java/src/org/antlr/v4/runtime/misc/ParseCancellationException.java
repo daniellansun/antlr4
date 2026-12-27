@@ -22,17 +22,36 @@ import java.util.concurrent.CancellationException;
 public class ParseCancellationException extends CancellationException {
 	private static final long serialVersionUID = -3529552099366979683L;
 
+	/**
+	 * Creates an exception with no message.
+	 */
 	public ParseCancellationException() {
 	}
 
+	/**
+	 * Creates an exception with {@code message}.
+	 *
+	 * @param message detail message
+	 */
 	public ParseCancellationException(String message) {
 		super(message);
 	}
 
+	/**
+	 * Creates an exception whose cause is {@code cause}.
+	 *
+	 * @param cause the cause, stored with {@link #initCause}
+	 */
 	public ParseCancellationException(Throwable cause) {
 		initCause(cause);
 	}
 
+	/**
+	 * Creates an exception with {@code message} and cause {@code cause}.
+	 *
+	 * @param message detail message
+	 * @param cause the cause, stored with {@link #initCause}
+	 */
 	public ParseCancellationException(String message, Throwable cause) {
 		super(message);
 		initCause(cause);

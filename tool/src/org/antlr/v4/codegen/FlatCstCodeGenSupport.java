@@ -33,6 +33,9 @@ final class FlatCstCodeGenSupport {
 	 */
 	static final class UnsupportedFlatOp extends RuntimeException {
 		private static final long serialVersionUID = 1L;
+		/**
+		 * Shared signal that a flat-CST walk hit an operation it cannot lower.
+		 */
 		static final UnsupportedFlatOp INSTANCE = new UnsupportedFlatOp();
 
 		private UnsupportedFlatOp() {

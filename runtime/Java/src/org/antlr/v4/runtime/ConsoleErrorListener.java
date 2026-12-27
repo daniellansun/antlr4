@@ -6,6 +6,7 @@
 package org.antlr.v4.runtime;
 
 /**
+ * An error listener that prints syntax errors to {@link System#err}.
  *
  * @author Sam Harwell
  */
@@ -26,6 +27,13 @@ public class ConsoleErrorListener implements ANTLRErrorListener<Object> {
 	 * <pre>
 	 * line <em>line</em>:<em>charPositionInLine</em> <em>msg</em>
 	 * </pre>
+	 *
+	 * @param recognizer recognizer that reported the error; not printed
+	 * @param offendingSymbol offending symbol; not printed
+	 * @param line line number included in the message
+	 * @param charPositionInLine character position included in the message
+	 * @param msg error message included in the text
+	 * @param e recognition exception; not printed
 	 */
 	@Override
 	public <T> void syntaxError(Recognizer<T, ?> recognizer,

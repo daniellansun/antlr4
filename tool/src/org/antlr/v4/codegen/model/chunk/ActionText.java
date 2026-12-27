@@ -10,8 +10,18 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 /** Output action chunk holding literal untranslated source text. */
 public class ActionText extends ActionChunk {
+	/**
+	 * Literal action text copied into the output model without further
+	 * attribute translation.
+	 */
 	public String text;
 
+	/**
+	 * Stores the enclosing context and the literal action text.
+	 *
+	 * @param ctx context that defines attributes visible to this chunk
+	 * @param text untranslated source text from the grammar action
+	 */
 	public ActionText(StructDecl ctx, String text) {
 		super(ctx);
 		this.text = text;

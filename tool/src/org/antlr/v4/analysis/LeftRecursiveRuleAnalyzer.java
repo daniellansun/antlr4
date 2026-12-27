@@ -39,13 +39,42 @@ import java.util.Map;
  *  our pattern.
  */
 public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
-	public static enum ASSOC { left, right }
+	/**
+	 * Associativity of a left-recursive alternative.
+	 */
+	public static enum ASSOC { 
+		/**
+		 * The alternative associates to the left.
+		 */
+		left, 
+		/**
+		 * The alternative associates to the right.
+		 */
+		right }
 
+	/**
+	 * Tool of this left-recursive rule analyzer.
+	 */
 	public Tool tool;
+	/**
+	 * Rule name of this left-recursive rule analyzer.
+	 */
 	public String ruleName;
+	/**
+	 * Binary alts of this left-recursive rule analyzer.
+	 */
 	public LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> binaryAlts = new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>();
+	/**
+	 * Ternary alts of this left-recursive rule analyzer.
+	 */
 	public LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> ternaryAlts = new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>();
+	/**
+	 * Suffix alts of this left-recursive rule analyzer.
+	 */
 	public LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> suffixAlts = new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>();
+	/**
+	 * Prefix and other alts of this left-recursive rule analyzer.
+	 */
 	public List<LeftRecursiveRuleAltInfo> prefixAndOtherAlts = new ArrayList<LeftRecursiveRuleAltInfo>();
 
 	/** Pointer to ID node of ^(= ID element) */
@@ -55,22 +84,54 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	/** Tokens from which rule AST comes from */
 	public final TokenStream tokenStream;
 
+	/**
+	 * Retvals of this left-recursive rule analyzer.
+	 */
 	public GrammarAST retvals;
 
+	/**
+	 * Rec rule templates of this left-recursive rule analyzer.
+	 */
 	@NotNull
 	public STGroup recRuleTemplates;
+	/**
+	 * Codegen templates of this left-recursive rule analyzer.
+	 */
 	@NotNull
 	public STGroup codegenTemplates;
+	/**
+	 * Language of this left-recursive rule analyzer.
+	 */
 	public String language;
 
+	/**
+	 * Alt associativity of this left-recursive rule analyzer.
+	 */
 	public Map<Integer, ASSOC> altAssociativity = new HashMap<Integer, ASSOC>();
 
+	/**
+	 * Creates a left-recursive rule analyzer from {@code ruleAST}, {@code tool}, {@code ruleName}, {@code language}.
+	 *
+	 * @param ruleAST rule AST being entered or finished
+	 * @param tool tool that owns this run
+	 * @param ruleName name of the rule being matched or created
+	 * @param language target language name used to load templates
+	 */
 	public LeftRecursiveRuleAnalyzer(GrammarAST ruleAST,
 									 Tool tool, String ruleName, String language)
 	{
 		this(ruleAST, tool, ruleName, language, false);
 	}
 
+	/**
+	 * Creates a left-recursive rule analyzer from {@code ruleAST}, {@code tool}, {@code ruleName}, {@code language}, {@code deferTemplates}.
+	 *
+	 * @param ruleAST rule AST being entered or finished
+	 * @param tool tool that owns this run
+	 * @param ruleName name of the rule being matched or created
+	 * @param language target language name used to load templates
+	 * @param deferTemplates the defer templates
+	 */
 	LeftRecursiveRuleAnalyzer(GrammarAST ruleAST,
 							  Tool tool, String ruleName, String language,
 							  boolean deferTemplates)
@@ -111,6 +172,9 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		return group;
 	}
 
+	/**
+	 * Loads prec rule templates.
+	 */
 	public void loadPrecRuleTemplates() {
 		recRuleTemplates = getCachedRecRuleTemplates();
 		if ( !recRuleTemplates.isDefined("recRule") ) {
@@ -129,11 +193,22 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		codegenTemplates = templates;
 	}
 
+	/**
+	 * Sets {@code retvals}.
+	 *
+	 * @param t grammar AST node
+	 */
 	@Override
 	public void setReturnValues(GrammarAST t) {
 		retvals = t;
 	}
 
+	/**
+	 * Sets the alt assoc.
+	 *
+	 * @param t the {@code AltAST} value
+	 * @param alt alternative being built
+	 */
 	@Override
 	public void setAltAssoc(AltAST t, int alt) {
 		ASSOC assoc = ASSOC.left;
@@ -160,6 +235,12 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 //		System.out.println("setAltAssoc: op " + alt + ": " + t.getText()+", assoc="+assoc);
 	}
 
+	/**
+	 * Records the binary alternative alt.
+	 *
+	 * @param originalAltTree the original alt tree
+	 * @param alt alternative being built
+	 */
 	@Override
 	public void binaryAlt(AltAST originalAltTree, int alt) {
 		AltAST altTree = (AltAST)originalAltTree.dupTree();
@@ -190,6 +271,12 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		//System.out.println("binaryAlt " + alt + ": " + altText + ", rewrite=" + rewriteText);
 	}
 
+	/**
+	 * Records the prefix alternative alt.
+	 *
+	 * @param originalAltTree the original alt tree
+	 * @param alt alternative being built
+	 */
 	@Override
 	public void prefixAlt(AltAST originalAltTree, int alt) {
 		AltAST altTree = (AltAST)originalAltTree.dupTree();
@@ -208,6 +295,12 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		//System.out.println("prefixAlt " + alt + ": " + altText + ", rewrite=" + rewriteText);
 	}
 
+	/**
+	 * Records the suffix alternative alt.
+	 *
+	 * @param originalAltTree the original alt tree
+	 * @param alt alternative being built
+	 */
 	@Override
 	public void suffixAlt(AltAST originalAltTree, int alt) {
 		AltAST altTree = (AltAST)originalAltTree.dupTree();
@@ -230,6 +323,12 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 //		System.out.println("suffixAlt " + alt + ": " + altText + ", rewrite=" + rewriteText);
 	}
 
+	/**
+	 * Records an alternative that is not a direct left-recursive pattern.
+	 *
+	 * @param originalAltTree the original alt tree
+	 * @param alt alternative being built
+	 */
 	@Override
 	public void otherAlt(AltAST originalAltTree, int alt) {
 		AltAST altTree = (AltAST)originalAltTree.dupTree();
@@ -246,6 +345,11 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 
 	// --------- get transformed rules ----------------
 
+	/**
+	 * Returns the artificial op prec rule.
+	 *
+	 * @return the artificial op prec rule
+	 */
 	public String getArtificialOpPrecRule() {
 		if (recRuleTemplates == null && codegenTemplates == null) {
 			String rendered = renderJavaArtificialOpPrecRule();
@@ -323,6 +427,13 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		return sb.toString();
 	}
 
+	/**
+	 * Adds precedence arg to rules.
+	 *
+	 * @param t the {@code AltAST} value
+	 * @param prec the prec
+	 * @return the resulting {@code AltAST}
+	 */
 	public AltAST addPrecedenceArgToRules(AltAST t, int prec) {
 		if ( t==null ) return null;
 		// get all top-level rule refs from ALT
@@ -342,6 +453,10 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	/**
 	 * Match (RULE RULE_REF (BLOCK (ALT .*) (ALT RULE_REF[self] .*) (ALT .*)))
 	 * Match (RULE RULE_REF (BLOCK (ALT .*) (ALT (ASSIGN ID RULE_REF[self]) .*) (ALT .*)))
+	 *
+	 * @param t grammar AST node
+	 * @param ruleName name of the rule being matched or created
+	 * @return {@code true} when immediate recursive rule refs is present
 	 */
 	public static boolean hasImmediateRecursiveRuleRefs(GrammarAST t, String ruleName) {
 		if ( t==null ) return false;
@@ -368,6 +483,12 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	// TODO: this strips the tree properly, but since text()
 	// uses the start of stop token index and gets text from that
 	// ineffectively ignores this routine.
+	/**
+	 * Strips left recursion.
+	 *
+	 * @param altAST alternative AST to strip or relabel
+	 * @return the resulting {@code GrammarAST}
+	 */
 	public GrammarAST stripLeftRecursion(GrammarAST altAST) {
 		GrammarAST lrlabel=null;
 		GrammarAST first = (GrammarAST)altAST.getChild(0);
@@ -391,7 +512,10 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		return lrlabel;
 	}
 
-	/** Strip last 2 tokens if → label; alter indexes in altAST */
+	/** Strip last 2 tokens if → label; alter indexes in altAST
+	 *
+	 * @param altAST alternative AST to strip or relabel
+	 */
 	public void stripAltLabel(GrammarAST altAST) {
 		int start = altAST.getTokenStartIndex();
 		int stop = altAST.getTokenStopIndex();
@@ -404,6 +528,12 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		}
 	}
 
+	/**
+	 * Draws {@code text} at the given point.
+	 *
+	 * @param t grammar AST node
+	 * @return the resulting {@code String}
+	 */
 	public String text(GrammarAST t) {
 		if ( t==null ) return "";
 
@@ -518,17 +648,34 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		}
 	}
 
+	/**
+	 * Returns the precedence of alternative {@code alt}.
+	 *
+	 * @param alt alternative being built
+	 * @return the precedence of alternative {@code alt}
+	 */
 	public int precedence(int alt) {
 		return numAlts-alt+1;
 	}
 
 	// Assumes left assoc
+	/**
+	 * Returns the precedence passed to the next recursive call of alternative {@code alt}.
+	 *
+	 * @param alt alternative being built
+	 * @return the precedence passed to the next recursive call of alternative {@code alt}
+	 */
 	public int nextPrecedence(int alt) {
 		int p = precedence(alt);
 		if ( altAssociativity.get(alt)==ASSOC.right ) return p;
 		return p+1;
 	}
 
+	/**
+	 * Returns the debug text of this left-recursive rule analyzer.
+	 *
+	 * @return the debug text of this left-recursive rule analyzer
+	 */
 	@Override
 	public String toString() {
 		return "PrecRuleOperatorCollector{" +

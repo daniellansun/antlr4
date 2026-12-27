@@ -116,10 +116,22 @@ class MojoUtils {
         return parent == null ? "" : parent + File.separator;
     }
 
+    /**
+     * Returns the absolute, normalized path of {@code file}.
+     *
+     * @param file file whose path or digest is required
+     * @return the absolute, normalized path of {@code file}
+     */
     static Path normalizedPath(File file) {
         return file.toPath().toAbsolutePath().normalize();
     }
 
+    /**
+     * Returns the absolute, normalized path of {@code file}, or an empty string when {@code file} is {@code null}.
+     *
+     * @param file file whose path or digest is required
+     * @return the absolute, normalized path of {@code file}, or an empty string when {@code file} is {@code null}
+     */
     static String normalizedPathString(File file) {
         return file != null ? normalizedPath(file).toString() : "";
     }

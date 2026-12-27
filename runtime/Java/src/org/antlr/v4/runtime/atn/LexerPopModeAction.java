@@ -53,12 +53,19 @@ public final class LexerPopModeAction implements LexerAction {
 	 * {@inheritDoc}
 	 *
 	 * <p>This action is implemented by calling {@link Lexer#popMode}.</p>
+	 *
+	 * @param lexer lexer on which {@link Lexer#popMode} is called
 	 */
 	@Override
 	public void execute(@NotNull Lexer lexer) {
 		lexer.popMode();
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link LexerActionType#POP_MODE}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -66,12 +73,23 @@ public final class LexerPopModeAction implements LexerAction {
 		return MurmurHash.finish(hash, 1);
 	}
 
+	/**
+	 * Returns {@code true} only when {@code obj} is this singleton.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when {@code obj == this}
+	 */
 	@Override
 	@SuppressWarnings("EqualsWhichDoesntCheckParameterClass")
 	public boolean equals(Object obj) {
 		return obj == this;
 	}
 
+	/**
+	 * Returns the text {@code popMode}.
+	 *
+	 * @return {@code popMode}
+	 */
 	@Override
 	public String toString() {
 		return "popMode";

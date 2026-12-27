@@ -29,6 +29,8 @@ public interface TokenSource {
 	 * {@link CharStream}). Do not fail/return upon lexing error; keep chewing
 	 * on the characters until you get a good one; errors are not passed through
 	 * to the parser.
+	 *
+	 * @return the next token
 	 */
 	@NotNull
 	public Token nextToken();
@@ -66,6 +68,8 @@ public interface TokenSource {
 	 * Gets the name of the underlying input source. This method returns a
 	 * non-null, non-empty string. If such a name is not known, this method
 	 * returns {@link IntStream#UNKNOWN_SOURCE_NAME}.
+	 *
+	 * @return the input source name
 	 */
 	@NotNull
 	public String getSourceName();

@@ -10,8 +10,18 @@ import org.antlr.v4.codegen.OutputModelFactory;
 
 /** x=ID or implicit _tID label */
 public class TokenDecl extends Decl {
+	/**
+	 * {@code true} when the label was invented for an unlabeled token reference.
+	 */
 	public boolean isImplicit;
 
+	/**
+	 * Stores the token variable name. {@link #isImplicit} stays at its default
+	 * until a caller sets it.
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param varName target variable name
+	 */
 	public TokenDecl(OutputModelFactory factory, String varName) {
 		super(factory, varName);
 	}

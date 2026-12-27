@@ -33,6 +33,11 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 	private int[] usedSlots;
 	private int usedCount = -1;
 
+	/**
+	 * Creates an empty set sized for about {@code expectedElements} without resizing.
+	 *
+	 * @param expectedElements expected element count
+	 */
 	OpenAddressedHashSet(int expectedElements) {
 		int cap = OpenTableBase.capacityFor(expectedElements, false, OpenTableBase.MAX_CAPACITY);
 		this.keys = new Object[cap];
@@ -40,10 +45,21 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		this.resizeAt = OpenTableBase.resizeThreshold(cap, false);
 	}
 
+	/**
+	 * Returns the current table length, including empty slots.
+	 *
+	 * @return the table length
+	 */
 	int capacity() {
 		return keys.length;
 	}
 
+	/**
+	 * Adds {@code e} if no equal element is present. {@code null} is stored separately from the table.
+	 *
+	 * @param e element to add
+	 * @return {@code true} when the set changed
+	 */
 	@Override
 	public boolean add(E e) {
 		if (e == null) {
@@ -119,6 +135,12 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		this.usedCount = -1;
 	}
 
+	/**
+	 * Returns whether {@code o} is in the set, using identity or {@link Object#equals}.
+	 *
+	 * @param o element to find, or {@code null}
+	 * @return {@code true} when the set contains {@code o}
+	 */
 	@Override
 	public boolean contains(Object o) {
 		if (o == null) {
@@ -137,6 +159,12 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		return false;
 	}
 
+	/**
+	 * Removes {@code o} and repairs the open-addressed probe sequence.
+	 *
+	 * @param o element to remove, or {@code null}
+	 * @return {@code true} when the set contained {@code o}
+	 */
 	@Override
 	public boolean remove(Object o) {
 		if (o == null) {
@@ -175,6 +203,9 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		return false;
 	}
 
+	/**
+	 * Removes every element. A sparse occupancy list is cleared in place; a large table is replaced by the minimum capacity.
+	 */
 	@Override
 	public void clear() {
 		if (assigned == 0) {
@@ -220,11 +251,21 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		}
 	}
 
+	/**
+	 * Returns the number of elements, including a stored {@code null}.
+	 *
+	 * @return the element count
+	 */
 	@Override
 	public int size() {
 		return assigned + (hasNull ? 1 : 0);
 	}
 
+	/**
+	 * Returns whether the set has no elements and no stored {@code null}.
+	 *
+	 * @return {@code true} when the set is empty
+	 */
 	@Override
 	public boolean isEmpty() {
 		return assigned == 0 && !hasNull;
@@ -236,6 +277,8 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 	 * shifts later slots backwards) are never observed, so bulk
 	 * {@link java.util.Collection} operations inherited from
 	 * {@link AbstractSet} remain correct.
+	 *
+	 * @return an iterator over a snapshot of the current elements
 	 */
 	@Override
 	public Iterator<E> iterator() {
@@ -264,15 +307,31 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 		private E lastReturned;
 		private boolean canRemove;
 
+		/**
+		 * Iterates {@code elements} without reading the live table.
+		 *
+		 * @param elements snapshot taken by {@link OpenAddressedHashSet#iterator()}
+		 */
 		SnapshotIterator(Object[] elements) {
 			this.elements = elements;
 		}
 
+		/**
+		 * Returns whether {@link #next()} can return another snapshot element.
+		 *
+		 * @return {@code true} when the snapshot cursor has not reached the end
+		 */
 		@Override
 		public boolean hasNext() {
 			return index < elements.length;
 		}
 
+		/**
+		 * Returns the next snapshot element.
+		 *
+		 * @return the next element
+		 * @throws NoSuchElementException if the cursor is already at the end
+		 */
 		@Override
 		@SuppressWarnings("unchecked")
 		public E next() {
@@ -284,6 +343,11 @@ final class OpenAddressedHashSet<E> extends AbstractSet<E> {
 			return lastReturned;
 		}
 
+		/**
+		 * Removes the element most recently returned by {@link #next()} from the set.
+		 *
+		 * @throws IllegalStateException if {@link #next()} has not been called, or {@code remove} has already been called for that element
+		 */
 		@Override
 		public void remove() {
 			if (!canRemove) {

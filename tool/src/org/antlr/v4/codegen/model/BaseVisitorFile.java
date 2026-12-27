@@ -7,7 +7,17 @@ package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
 
+/**
+ * Codegen AST node for the generated base visitor source file.
+ * The constructor stores {@code fileName} on {@link VisitorFile}.
+ */
 public class BaseVisitorFile extends VisitorFile {
+	/**
+	 * Stores the output file name.
+	 *
+	 * @param factory output-model factory building this file
+	 * @param fileName target file name
+	 */
 	public BaseVisitorFile(OutputModelFactory factory, String fileName) {
 		super(factory, fileName);
 	}

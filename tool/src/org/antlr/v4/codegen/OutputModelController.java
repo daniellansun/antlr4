@@ -72,33 +72,78 @@ public class OutputModelController {
 
 	/** Context set by the SourceGenTriggers.g */
 	public int codeBlockLevel = -1;
+	/**
+	 * Reserved walk depth. No walker assigns this field, so it stays {@code -1}.
+	 */
 	public int treeLevel = -1;
+	/**
+	 * Root model being built, normally a parser file or a lexer file.
+	 */
 	public OutputModelObject root; // normally ParserFile, LexerFile, ...
+	/**
+	 * Stack of rule functions currently being built.
+	 */
 	public Stack<RuleFunction> currentRule = new Stack<RuleFunction>();
+	/**
+	 * Outermost alternative currently being built.
+	 */
 	public Alternative currentOuterMostAlt;
+	/**
+	 * Code block currently being filled.
+	 */
 	public CodeBlock currentBlock;
+	/**
+	 * Outermost alternative block currently being filled.
+	 */
 	public CodeBlockForOuterMostAlt currentOuterMostAlternativeBlock;
 	private final JavaOutputModelOptimizer optimizer = new JavaOutputModelOptimizer(this);
 	private boolean splitParserMode;
+	/**
+	 * {@code true} on a direct-Java controller, including listener and visitor builds.
+	 */
 	boolean directJavaMode;
 
+	/**
+	 * Stores {@code factory} as the delegate that builds model objects.
+	 *
+	 * @param factory factory that performs the element builds
+	 */
 	public OutputModelController(OutputModelFactory factory) {
 		this.delegate = factory;
 	}
 
+	/**
+	 * Returns whether the current build is a split-parser view.
+	 *
+	 * @return {@code true} when split-parser mode is set
+	 */
 	boolean isSplitParserMode() {
 		return splitParserMode;
 	}
 
+	/**
+	 * Sets whether later parser builds use a split-parser view.
+	 *
+	 * @param splitParserMode {@code true} to build a split-parser view
+	 */
 	void setSplitParserMode(boolean splitParserMode) {
 		this.splitParserMode = splitParserMode;
 	}
 
+	/**
+	 * Appends an extension that filters model objects after the delegate builds them.
+	 *
+	 * @param ext extension to run
+	 */
 	public void addExtension(CodeGeneratorExtension ext) { extensions.add(ext); }
 
-	/** Build a file with a parser containing rule functions. Use the
-	 *  controller as factory in SourceGenTriggers so it triggers codegen
-	 *  extensions too, not just the factory functions in this factory.
+	/**
+	 * Build a file with a parser containing rule functions. Use the
+	 * controller as factory in SourceGenTriggers so it triggers codegen
+	 * extensions too, not just the factory functions in this factory.
+	 *
+	 * @param header {@code true} to name the file as a header
+	 * @return parser file model
 	 */
 	public OutputModelObject buildParserOutputModel(boolean header) {
 		CodeGenerator gen = delegate.getGenerator();
@@ -135,6 +180,12 @@ public class OutputModelController {
 		return SplitParserCodeGenSupport.buildParserOutputModel(this, sourceType);
 	}
 
+	/**
+	 * Builds a lexer file and records each rule's actions and predicates.
+	 *
+	 * @param header {@code true} to name the file as a header
+	 * @return lexer file model
+	 */
 	public OutputModelObject buildLexerOutputModel(boolean header) {
 		CodeGenerator gen = delegate.getGenerator();
 		LexerFile file = lexerFile(gen.getRecognizerFileName(header));
@@ -151,48 +202,100 @@ public class OutputModelController {
 		return file;
 	}
 
+	/**
+	 * Builds the listener file model.
+	 *
+	 * @param header {@code true} to name the file as a header
+	 * @return listener file model
+	 */
 	public OutputModelObject buildListenerOutputModel(boolean header) {
 		CodeGenerator gen = delegate.getGenerator();
 		return new ListenerFile(delegate, gen.getListenerFileName(header));
 	}
 
+	/**
+	 * Builds the base-listener file model.
+	 *
+	 * @param header {@code true} to name the file as a header
+	 * @return base-listener file model
+	 */
 	public OutputModelObject buildBaseListenerOutputModel(boolean header) {
 		CodeGenerator gen = delegate.getGenerator();
 		return new BaseListenerFile(delegate, gen.getBaseListenerFileName(header));
 	}
 
+	/**
+	 * Builds the visitor file model.
+	 *
+	 * @param header {@code true} to name the file as a header
+	 * @return visitor file model
+	 */
 	public OutputModelObject buildVisitorOutputModel(boolean header) {
 		CodeGenerator gen = delegate.getGenerator();
 		return new VisitorFile(delegate, gen.getVisitorFileName(header));
 	}
 
+	/**
+	 * Builds the base-visitor file model.
+	 *
+	 * @param header {@code true} to name the file as a header
+	 * @return base-visitor file model
+	 */
 	public OutputModelObject buildBaseVisitorOutputModel(boolean header) {
 		CodeGenerator gen = delegate.getGenerator();
 		return new BaseVisitorFile(delegate, gen.getBaseVisitorFileName(header));
 	}
 
+	/**
+	 * Builds a parser file and passes it through each extension.
+	 *
+	 * @param fileName target file name
+	 * @return parser file model
+	 */
 	public ParserFile parserFile(String fileName) {
 		ParserFile f = delegate.parserFile(fileName);
 		for (CodeGeneratorExtension ext : extensions) f = ext.parserFile(f);
 		return f;
 	}
 
+	/**
+	 * Builds a parser model and passes it through each extension.
+	 *
+	 * @param file enclosing parser file
+	 * @return parser model
+	 */
 	public Parser parser(ParserFile file) {
 		Parser p = delegate.parser(file);
 		for (CodeGeneratorExtension ext : extensions) p = ext.parser(p);
 		return p;
 	}
 
+	/**
+	 * Builds a lexer file model. Extensions are not applied.
+	 *
+	 * @param fileName target file name
+	 * @return lexer file model
+	 */
 	public LexerFile lexerFile(String fileName) {
 		return new LexerFile(delegate, fileName);
 	}
 
+	/**
+	 * Builds a lexer model nested in {@code file}. Extensions are not applied.
+	 *
+	 * @param file enclosing lexer file
+	 * @return lexer model
+	 */
 	public Lexer lexer(LexerFile file) {
 		return new Lexer(delegate, file);
 	}
 
-	/** Create RuleFunction per rule and update sempreds,actions of parser
-	 *  output object with stuff found in r.
+	/**
+	 * Create RuleFunction per rule and update sempreds,actions of parser
+	 * output object with stuff found in r.
+	 *
+	 * @param parser parser that receives the function
+	 * @param r rule to build
 	 */
 	public void buildRuleFunction(Parser parser, Rule r) {
 		RuleFunction function = rule(r);
@@ -230,6 +333,13 @@ public class OutputModelController {
 		popCurrentRule();
 	}
 
+	/**
+	 * Builds {@code function} as a normal rule, then injects the start action
+	 * of each recursive alternative.
+	 *
+	 * @param r left-recursive rule
+	 * @param function function model for {@code r}
+	 */
 	public void buildLeftRecursiveRuleFunction(LeftRecursiveRule r, LeftRecursiveRuleFunction function) {
 		buildNormalRuleFunction(r, function);
 
@@ -438,6 +548,14 @@ public class OutputModelController {
 		}
 	}
 
+	/**
+	 * Walks the block of {@code r} into {@code function}, using the direct
+	 * walker and falling back to the legacy tree walker, then sets the context
+	 * type and postamble.
+	 *
+	 * @param r rule whose block is walked
+	 * @param function function that receives the operations
+	 */
 	public void buildNormalRuleFunction(Rule r, RuleFunction function) {
 		// TRIGGER factory functions for rule alts, elements
 		GrammarAST blk = (GrammarAST)r.ast.getFirstChildWithType(ANTLRParser.BLOCK);
@@ -470,6 +588,12 @@ public class OutputModelController {
 		function.postamble = rulePostamble(function, r);
 	}
 
+	/**
+	 * Records lexer actions and semantic predicates of {@code r} on {@code lexer}.
+	 *
+	 * @param lexer lexer that receives the actions
+	 * @param r lexer rule
+	 */
 	public void buildLexerRuleActions(Lexer lexer, final Rule r) {
 		if (r.actions.isEmpty()) {
 			return;
@@ -504,36 +628,84 @@ public class OutputModelController {
 		}
 	}
 
+	/**
+	 * Flags set while classifying action chunks for flat predicate dispatch.
+	 */
 	static final class ActionRefs {
+		/**
+		 * {@code true} when a chunk refers to the local rule context.
+		 */
 		boolean referencesLocalCtx;
+		/**
+		 * {@code true} when a chunk refers to the predicate index.
+		 */
 		boolean referencesPredIndex;
 
+		/**
+		 * Clears both reference flags.
+		 */
 		void reset() {
 			referencesLocalCtx = false;
 			referencesPredIndex = false;
 		}
 	}
 
+	/**
+	 * Classifies {@code chunks} into {@code refs}.
+	 *
+	 * @param chunks action chunks to inspect
+	 * @param refs flags updated by the classification
+	 */
 	static void analyzeActionChunks(List<ActionChunk> chunks, ActionRefs refs) {
 		JavaFlatDispatchOptimizer.analyzeActionChunks(chunks, refs);
 	}
 
+	/**
+	 * Builds the rule function and passes it through each extension.
+	 *
+	 * @param r grammar rule
+	 * @return rule function
+	 */
 	public RuleFunction rule(Rule r) {
 		RuleFunction rf = delegate.rule(r);
 		for (CodeGeneratorExtension ext : extensions) rf = ext.rule(rf);
 		return rf;
 	}
 
+	/**
+	 * Builds the rule postamble and passes it through each extension.
+	 *
+	 * @param function rule function being finished
+	 * @param r grammar rule
+	 * @return postamble operations
+	 */
 	public List<SrcOp> rulePostamble(RuleFunction function, Rule r) {
 		List<SrcOp> ops = delegate.rulePostamble(function, r);
 		for (CodeGeneratorExtension ext : extensions) ops = ext.rulePostamble(ops);
 		return ops;
 	}
 
+	/**
+	 * Returns the delegate grammar.
+	 *
+	 * @return grammar being generated
+	 */
 	public Grammar getGrammar() { return delegate.getGrammar(); }
 
+	/**
+	 * Returns the delegate generator.
+	 *
+	 * @return owning code generator
+	 */
 	public CodeGenerator getGenerator() { return delegate.getGenerator(); }
 
+	/**
+	 * Starts an alternative and, when it is outermost, records that block.
+	 *
+	 * @param alt grammar alternative
+	 * @param outerMost {@code true} for an outermost alternative
+	 * @return alternative block after extensions
+	 */
 	public CodeBlockForAlt alternative(Alternative alt, boolean outerMost) {
 		CodeBlockForAlt blk = delegate.alternative(alt, outerMost);
 		if ( outerMost ) {
@@ -543,6 +715,14 @@ public class OutputModelController {
 		return blk;
 	}
 
+	/**
+	 * Stores {@code ops} in {@code blk} and passes the block through each extension.
+	 *
+	 * @param blk alternative block
+	 * @param ops operations collected for the alternative
+	 * @param outerMost {@code true} when the block is outermost
+	 * @return finished block
+	 */
 	public CodeBlockForAlt finishAlternative(CodeBlockForAlt blk, List<SrcOp> ops,
 											 boolean outerMost)
 	{
@@ -551,6 +731,14 @@ public class OutputModelController {
 		return blk;
 	}
 
+	/**
+	 * Builds a rule reference and passes it through each extension.
+	 *
+	 * @param ID rule-reference node
+	 * @param label label, or {@code null}
+	 * @param args argument action, or {@code null}
+	 * @return rule-reference operations
+	 */
 	public List<SrcOp> ruleRef(GrammarAST ID, GrammarAST label, GrammarAST args) {
 		List<SrcOp> ops = delegate.ruleRef(ID, label, args);
 		for (CodeGeneratorExtension ext : extensions) {
@@ -559,6 +747,14 @@ public class OutputModelController {
 		return ops;
 	}
 
+	/**
+	 * Builds a token reference and passes it through each extension.
+	 *
+	 * @param ID token-reference node
+	 * @param label label, or {@code null}
+	 * @param args argument action, or {@code null}
+	 * @return token-reference operations
+	 */
 	public List<SrcOp> tokenRef(GrammarAST ID, GrammarAST label, GrammarAST args)
 	{
 		List<SrcOp> ops = delegate.tokenRef(ID, label, args);
@@ -568,6 +764,13 @@ public class OutputModelController {
 		return ops;
 	}
 
+	/**
+	 * Builds a string-literal reference and passes it through each extension.
+	 *
+	 * @param ID string-literal node
+	 * @param label label, or {@code null}
+	 * @return string-reference operations
+	 */
 	public List<SrcOp> stringRef(GrammarAST ID, GrammarAST label) {
 		List<SrcOp> ops = delegate.stringRef(ID, label);
 		for (CodeGeneratorExtension ext : extensions) {
@@ -576,7 +779,14 @@ public class OutputModelController {
 		return ops;
 	}
 
-	/** (A|B|C) possibly with ebnfRoot and label */
+	/**
+	 * Builds a set match, optionally complemented, and passes it through each extension.
+	 *
+	 * @param setAST set element
+	 * @param labelAST label, or {@code null}
+	 * @param invert {@code true} for a complemented set
+	 * @return set-match operations
+	 */
 	public List<SrcOp> set(GrammarAST setAST, GrammarAST labelAST, boolean invert) {
 		List<SrcOp> ops = delegate.set(setAST, labelAST, invert);
 		for (CodeGeneratorExtension ext : extensions) {
@@ -585,12 +795,26 @@ public class OutputModelController {
 		return ops;
 	}
 
+	/**
+	 * Builds an empty alternative and passes it through each extension.
+	 *
+	 * @param alt empty alternative
+	 * @param outerMost {@code true} when the alternative is outermost
+	 * @return alternative block
+	 */
 	public CodeBlockForAlt epsilon(Alternative alt, boolean outerMost) {
 		CodeBlockForAlt blk = delegate.epsilon(alt, outerMost);
 		for (CodeGeneratorExtension ext : extensions) blk = ext.epsilon(blk);
 		return blk;
 	}
 
+	/**
+	 * Builds a wildcard match and passes it through each extension.
+	 *
+	 * @param ast wildcard node
+	 * @param labelAST label, or {@code null}
+	 * @return wildcard operations
+	 */
 	public List<SrcOp> wildcard(GrammarAST ast, GrammarAST labelAST) {
 		List<SrcOp> ops = delegate.wildcard(ast, labelAST);
 		for (CodeGeneratorExtension ext : extensions) {
@@ -599,24 +823,52 @@ public class OutputModelController {
 		return ops;
 	}
 
+	/**
+	 * Builds an embedded action and passes it through each extension.
+	 *
+	 * @param ast action node
+	 * @return action operations
+	 */
 	public List<SrcOp> action(ActionAST ast) {
 		List<SrcOp> ops = delegate.action(ast);
 		for (CodeGeneratorExtension ext : extensions) ops = ext.action(ops);
 		return ops;
 	}
 
+	/**
+	 * Builds a semantic predicate and passes it through each extension.
+	 *
+	 * @param ast predicate action
+	 * @return predicate operations
+	 */
 	public List<SrcOp> sempred(ActionAST ast) {
 		List<SrcOp> ops = delegate.sempred(ast);
 		for (CodeGeneratorExtension ext : extensions) ops = ext.sempred(ops);
 		return ops;
 	}
 
+	/**
+	 * Builds an alternative-block choice and passes it through each extension.
+	 *
+	 * @param blkAST block node
+	 * @param alts alternative bodies
+	 * @param label label, or {@code null}
+	 * @return choice model
+	 */
 	public Choice getChoiceBlock(BlockAST blkAST, List<CodeBlockForAlt> alts, GrammarAST label) {
 		Choice c = delegate.getChoiceBlock(blkAST, alts, label);
 		for (CodeGeneratorExtension ext : extensions) c = ext.getChoiceBlock(c);
 		return c;
 	}
 
+	/**
+	 * Builds a subrule choice, passes it through each extension, and restores
+	 * a standard lookahead expression when a compact single-token form no longer applies.
+	 *
+	 * @param ebnfRoot subrule root
+	 * @param alts alternative bodies
+	 * @return subrule choice
+	 */
 	public Choice getEBNFBlock(GrammarAST ebnfRoot, List<CodeBlockForAlt> alts) {
 		Choice c = delegate.getEBNFBlock(ebnfRoot, alts);
 		for (CodeGeneratorExtension ext : extensions) c = ext.getEBNFBlock(c);
@@ -629,47 +881,109 @@ public class OutputModelController {
 		return c;
 	}
 
+	/**
+	 * Returns whether the delegate or any extension needs an implicit label.
+	 *
+	 * @param ID referenced element
+	 * @param op element operation
+	 * @return {@code true} when an implicit label is required
+	 */
 	public boolean needsImplicitLabel(GrammarAST ID, LabeledOp op) {
 		boolean needs = delegate.needsImplicitLabel(ID, op);
 		for (CodeGeneratorExtension ext : extensions) needs |= ext.needsImplicitLabel(ID, op);
 		return needs;
 	}
 
+	/**
+	 * Returns the root model.
+	 *
+	 * @return {@link #root}
+	 */
 	public OutputModelObject getRoot() { return root; }
 
+	/**
+	 * Stores the root model.
+	 *
+	 * @param root root output model
+	 */
 	public void setRoot(OutputModelObject root) { this.root = root; }
 
+	/**
+	 * Returns the rule function on top of {@link #currentRule}.
+	 *
+	 * @return current rule function, or {@code null} when the stack is empty
+	 */
 	public RuleFunction getCurrentRuleFunction() {
 		if ( !currentRule.isEmpty() )	return currentRule.peek();
 		return null;
 	}
 
+	/**
+	 * Pushes {@code r} as the rule function being built.
+	 *
+	 * @param r rule function
+	 */
 	public void pushCurrentRule(RuleFunction r) { currentRule.push(r); }
 
+	/**
+	 * Pops the current rule function.
+	 *
+	 * @return popped function, or {@code null} when the stack is empty
+	 */
 	public RuleFunction popCurrentRule() {
 		if ( !currentRule.isEmpty() ) return currentRule.pop();
 		return null;
 	}
 
+	/**
+	 * Returns the outermost alternative currently being built.
+	 *
+	 * @return {@link #currentOuterMostAlt}
+	 */
 	public Alternative getCurrentOuterMostAlt() { return currentOuterMostAlt; }
 
+	/**
+	 * Stores the outermost alternative currently being built.
+	 *
+	 * @param currentOuterMostAlt alternative, or {@code null}
+	 */
 	public void setCurrentOuterMostAlt(Alternative currentOuterMostAlt) { this.currentOuterMostAlt = currentOuterMostAlt; }
 
+	/**
+	 * Stores the code block currently being filled.
+	 * @param blk current block
+	 */
 	public void setCurrentBlock(CodeBlock blk) {
 		currentBlock = blk;
 	}
 
+	/**
+	 * Returns the code block currently being filled.
+	 * @return {@link #currentBlock}
+	 */
 	public CodeBlock getCurrentBlock() {
 		return currentBlock;
 	}
 
+	/**
+	 * Stores the outermost alternative block currently being filled.
+	 * @param currentOuterMostAlternativeBlock outermost block
+	 */
 	public void setCurrentOuterMostAlternativeBlock(CodeBlockForOuterMostAlt currentOuterMostAlternativeBlock) {
 		this.currentOuterMostAlternativeBlock = currentOuterMostAlternativeBlock;
 	}
 
+	/**
+	 * Returns the outermost alternative block currently being filled.
+	 * @return {@link #currentOuterMostAlternativeBlock}
+	 */
 	public CodeBlockForOuterMostAlt getCurrentOuterMostAlternativeBlock() {
 		return currentOuterMostAlternativeBlock;
 	}
 
+	/**
+	 * Returns the code-block nesting level.
+	 * @return {@link #codeBlockLevel}
+	 */
 	public int getCodeBlockLevel() { return codeBlockLevel; }
 }

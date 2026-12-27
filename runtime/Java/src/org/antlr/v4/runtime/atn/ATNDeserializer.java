@@ -22,10 +22,14 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
+ * Deserializes a serialized ATN into states, transitions, decisions, and lexer actions.
  *
  * @author Sam Harwell
  */
 public class ATNDeserializer {
+	/**
+	 * Serialized ATN format version. This value stays 3; later format changes use {@link #SERIALIZED_UUID}.
+	 */
 	public static final int SERIALIZED_VERSION;
 	static {
 		/* This value should never change. Updates following this version are
@@ -124,10 +128,18 @@ public class ATNDeserializer {
 	@NotNull
 	private final ATNDeserializationOptions deserializationOptions;
 
+	/**
+	 * Deserializes with {@link ATNDeserializationOptions#getDefaultOptions()}.
+	 */
 	public ATNDeserializer() {
 		this(ATNDeserializationOptions.getDefaultOptions());
 	}
 
+	/**
+	 * Deserializes with {@code deserializationOptions}, or the default options when the argument is {@code null}.
+	 *
+	 * @param deserializationOptions options controlling verification and optimization, or {@code null}
+	 */
 	public ATNDeserializer(@Nullable ATNDeserializationOptions deserializationOptions) {
 		if (deserializationOptions == null) {
 			deserializationOptions = ATNDeserializationOptions.getDefaultOptions();
@@ -740,6 +752,12 @@ public class ATNDeserializer {
 		}
 	}
 
+	/**
+	 * Checks block links, loop shape, and decision numbers in {@code atn}.
+	 *
+	 * @param atn ATN to check
+	 * @throws IllegalStateException if a checked condition fails
+	 */
 	protected void verifyATN(ATN atn) {
 		// verify assumptions
 		for (ATNState state : atn.states) {
@@ -802,10 +820,23 @@ public class ATNDeserializer {
 		}
 	}
 
+	/**
+	 * Requires {@code condition}.
+	 *
+	 * @param condition condition that must hold
+	 * @throws IllegalStateException if {@code condition} is false
+	 */
 	protected void checkCondition(boolean condition) {
 		checkCondition(condition, null);
 	}
 
+	/**
+	 * Requires {@code condition}, using {@code message} when it fails.
+	 *
+	 * @param condition condition that must hold
+	 * @param message exception message, or {@code null}
+	 * @throws IllegalStateException if {@code condition} is false
+	 */
 	protected void checkCondition(boolean condition, String message) {
 		if (!condition) {
 			throw new IllegalStateException(message);
@@ -816,15 +847,33 @@ public class ATNDeserializer {
 		return c;
 	}
 
+	/**
+	 * Reads a 32-bit value from two characters at {@code offset}.
+	 * @param data serialized characters
+	 * @param offset index of the low 16 bits; the next character is the high 16 bits
+	 * @return {@code data[offset] | (data[offset + 1] << 16)}
+	 */
 	protected static int toInt32(char[] data, int offset) {
 		return (int)data[offset] | ((int)data[offset + 1] << 16);
 	}
 
+	/**
+	 * Reads a 64-bit value from four characters at {@code offset}.
+	 * @param data serialized characters
+	 * @param offset index of the low 32 bits
+	 * @return the two {@link #toInt32} values combined into a long
+	 */
 	protected static long toLong(char[] data, int offset) {
 		long lowOrder = toInt32(data, offset) & 0x00000000FFFFFFFFL;
 		return lowOrder | ((long)toInt32(data, offset + 2) << 32);
 	}
 
+	/**
+	 * Reads a UUID from two longs at {@code offset}. The first long is the least-significant bits.
+	 * @param data serialized characters
+	 * @param offset index of the least-significant long
+	 * @return the decoded UUID
+	 */
 	protected static UUID toUUID(char[] data, int offset) {
 		long leastSigBits = toLong(data, offset);
 		long mostSigBits = toLong(data, offset + 4);

@@ -30,6 +30,8 @@ public interface SyntaxTree extends Tree {
 	 *
 	 * <p>As a weird special case, the source interval for rules matched after
 	 * EOF is unspecified.</p>
+	 *
+	 * @return the token-index interval covered by this subtree
 	 */
 	@NotNull
 	Interval getSourceInterval();

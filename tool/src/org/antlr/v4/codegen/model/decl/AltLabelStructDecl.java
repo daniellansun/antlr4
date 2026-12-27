@@ -16,7 +16,21 @@ import java.util.ArrayList;
 
 /** A StructDecl to handle a '#' label on alt */
 public class AltLabelStructDecl extends StructDecl {
+	/**
+	 * Name of the rule that owns the labeled alternative.
+	 */
 	public String parentRule;
+	/**
+	 * Builds an alternative-label context structure.
+	 *
+	 * <p>The context name is the target alt-label context name, not the
+	 * rule context name stored by {@link StructDecl}. {@link #parentRule}
+	 * receives {@code r.name} and {@code derivedFromName} receives {@code label}.</p>
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param r rule that contains the labeled alternative
+	 * @param label alternative label without a leading {@code #}
+	 */
 	public AltLabelStructDecl(OutputModelFactory factory, Rule r, String label)
 	{
 		super(factory, r);
@@ -26,6 +40,14 @@ public class AltLabelStructDecl extends StructDecl {
 		derivedFromName = label;
 	}
 
+	/**
+	 * Adds listener and visitor dispatch methods for this alt-label context
+	 * when the tool is generating those interfaces. Alt-label contexts always
+	 * receive enter and exit methods, unlike a rule context that delegates
+	 * dispatch to its labeled alternatives.
+	 *
+	 * @param r rule that owns the labeled alternative
+	 */
 	@Override
 	public void addDispatchMethods(Rule r) {
 		dispatchMethods = new ArrayList<DispatchMethod>();
@@ -38,11 +60,24 @@ public class AltLabelStructDecl extends StructDecl {
 		}
 	}
 
+	/**
+	 * Returns a hash code derived from the context {@link #name}.
+	 *
+	 * @return hash code of the alt-label context name
+	 */
 	@Override
 	public int hashCode() {
 		return name.hashCode();
 	}
 
+	/**
+	 * Returns whether {@code obj} is an alt-label context declaration
+	 * with the same {@link #name}.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when {@code obj} is an {@code AltLabelStructDecl}
+	 * with the same name
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if ( obj == this ) return true;

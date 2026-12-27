@@ -77,18 +77,39 @@ public class RuleContext implements RuleNode {
 	 */
 	public int invokingState = -1;
 
+	/**
+	 * Creates an empty context. {@link #invokingState} stays {@code -1}.
+	 */
 	public RuleContext() {}
 
+	/**
+	 * Creates a context invoked from {@code parent} at {@code invokingState}.
+	 *
+	 * @param parent invoking context
+	 * @param invokingState ATN state that invoked this rule
+	 */
 	public RuleContext(RuleContext parent, int invokingState) {
 		this.parent = parent;
 		//if ( parent!=null ) System.out.println("invoke "+stateNumber+" from "+parent);
 		this.invokingState = invokingState;
 	}
 
+	/**
+	 * Returns a new context whose parent is {@code parent}.
+	 *
+	 * @param parent invoking context
+	 * @param invokingState ATN state that invoked the child
+	 * @return the new child context
+	 */
 	public static RuleContext getChildContext(RuleContext parent, int invokingState) {
 		return new RuleContext(parent, invokingState);
 	}
 
+	/**
+	 * Returns the number of contexts from this node through the root, inclusive.
+	 *
+	 * @return the context depth
+	 */
 	public int depth() {
 		int n = 0;
 		RuleContext p = this;
@@ -101,6 +122,8 @@ public class RuleContext implements RuleNode {
 
 	/** A context is empty if there is no invoking state; meaning nobody called
 	 *  current context.
+	 *
+	 * @return {@code true} when {@link #invokingState} is {@code -1}
 	 */
 	public boolean isEmpty() {
 		return invokingState == -1;
@@ -108,17 +131,45 @@ public class RuleContext implements RuleNode {
 
 	// satisfy the ParseTree / SyntaxTree interface
 
+	/**
+	 * Returns {@link Interval#INVALID}. A bare rule context has no source interval.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return {@link Interval#INVALID}
+	 */
 	@Override
 	public Interval getSourceInterval() {
 		return Interval.INVALID;
 	}
 
+	/**
+	 * Returns this context.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return this context
+	 */
 	@Override
 	public RuleContext getRuleContext() { return this; }
 
+	/**
+	 * Returns {@link #parent}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return the invoking context
+	 */
 	@Override
 	public RuleContext getParent() { return parent; }
 
+	/**
+	 * Returns this context.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return this context
+	 */
 	@Override
 	public RuleContext getPayload() { return this; }
 
@@ -128,6 +179,8 @@ public class RuleContext implements RuleNode {
 	 *  Since tokens on hidden channels (e.g. whitespace or comments) are not
 	 *  added to the parse trees, they will not appear in the output of this
 	 *  method.
+	 *
+	 * @return the concatenated child text, or an empty string when there are no children
 	 */
 	@Override
 	public String getText() {
@@ -148,6 +201,11 @@ public class RuleContext implements RuleNode {
 		return builder.toString();
 	}
 
+	/**
+	 * Returns {@code -1}. Subclasses that know their rule override this method.
+	 *
+	 * @return {@code -1}
+	 */
 	public int getRuleIndex() { return -1; }
 
 	/** For rule associated with this parse tree internal node, return
@@ -158,6 +216,8 @@ public class RuleContext implements RuleNode {
 	 *  to set it.
 	 *
 	 *  @since 4.5.3
+	 *
+	 * @return {@link ATN#INVALID_ALT_NUMBER}
 	 */
 	public int getAltNumber() { return ATN.INVALID_ALT_NUMBER; }
 
@@ -168,24 +228,55 @@ public class RuleContext implements RuleNode {
      *  option contextSuperClass.
 	 *
 	 *  @since 4.5.3
+	 *
+	 * @param altNumber alternative number; ignored by this implementation
 	 */
 	public void setAltNumber(int altNumber) { }
 
-	/** @since 4.7. */
+	/**
+	 * Stores {@code parent} as {@link #parent}.
+	 *
+	 * @param parent the invoking context
+	 * @since 4.7
+	 */
 	public void setParent(RuleContext parent) {
 		this.parent = parent;
 	}
 
+	/**
+	 * Returns {@code null}. A bare rule context has no children.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param i child index; ignored
+	 * @return {@code null}
+	 */
 	@Override
 	public ParseTree getChild(int i) {
 		return null;
 	}
 
+	/**
+	 * Returns {@code 0}. A bare rule context has no children.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return {@code 0}
+	 */
 	@Override
 	public int getChildCount() {
 		return 0;
 	}
 
+	/**
+	 * Dispatches to {@link ParseTreeVisitor#visitChildren}.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @param visitor visitor to accept
+	 * @param <T> result type of {@code visitor}
+	 * @return the value returned by {@code visitor}
+	 */
 	@Override
 	public <T> T accept(ParseTreeVisitor<? extends T> visitor) {
 		return visitor.visitChildren(this);
@@ -194,6 +285,9 @@ public class RuleContext implements RuleNode {
 	/** Print out a whole tree, not just a node, in LISP format
 	 *  (root child1 .. childN). Print just a node if this is a leaf.
 	 *  We have to know the recognizer so we can get rule names.
+	 *
+	 * @param recog parser whose rule names are used, or {@code null}
+	 * @return the LISP-style text from {@link Trees#toStringTree(Tree, Parser)}
 	 */
 	@Override
 	public String toStringTree(@Nullable Parser recog) {
@@ -202,36 +296,80 @@ public class RuleContext implements RuleNode {
 
 	/** Print out a whole tree, not just a node, in LISP format
 	 *  (root child1 .. childN). Print just a node if this is a leaf.
+	 *
+	 * @param ruleNames rule names indexed by rule index, or {@code null}
+	 * @return the LISP-style text from {@link Trees#toStringTree(Tree, List)}
 	 */
 	public String toStringTree(@Nullable List<String> ruleNames) {
 		return Trees.toStringTree(this, ruleNames);
 	}
 
+	/**
+	 * Forwards to {@link #toStringTree(List)} with a {@code null} name list.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return the LISP-style text of this tree
+	 */
 	@Override
 	public String toStringTree() {
 		return toStringTree((List<String>)null);
 	}
 
+	/**
+	 * Forwards to {@link #toString(List, RuleContext)} with null arguments.
+	 *
+	 * @return the bracketed invocation text
+	 */
 	@Override
 	public String toString() {
 		return toString((List<String>)null, (RuleContext)null);
 	}
 
+	/**
+	 * Returns the invocation chain from this context up to, but not including,
+	 * {@link ParserRuleContext#emptyContext()}.
+	 *
+	 * @param recog recognizer whose rule names label the chain, or {@code null}
+	 * @return the bracketed invocation text
+	 */
 	public final String toString(@Nullable Recognizer<?, ?> recog) {
 		return toString(recog, ParserRuleContext.emptyContext());
 	}
 
+	/**
+	 * Returns the invocation chain from this context through the root.
+	 *
+	 * @param ruleNames rule names indexed by rule index, or {@code null} to print state numbers
+	 * @return the bracketed invocation text
+	 */
 	public final String toString(@Nullable List<String> ruleNames) {
 		return toString(ruleNames, null);
 	}
 
-	// recog null unless ParserRuleContext, in which case we use subclass toString(...)
+	/**
+	 * Returns the invocation chain from this context until {@code stop}.
+	 * Rule names come from {@code recog} when it is not {@code null}.
+	 *
+	 * @param recog recognizer whose rule names label the chain, or {@code null}
+	 * @param stop context at which the walk stops; that context is not included
+	 * @return the bracketed invocation text
+	 */
 	public String toString(@Nullable Recognizer<?,?> recog, @Nullable RuleContext stop) {
 		String[] ruleNames = recog != null ? recog.getRuleNames() : null;
 		List<String> ruleNamesList = ruleNames != null ? Arrays.asList(ruleNames) : null;
 		return toString(ruleNamesList, stop);
 	}
 
+	/**
+	 * Returns the invocation chain from this context until {@code stop}.
+	 * Each context is labeled with its rule name, or with its invoking state
+	 * when {@code ruleNames} is {@code null}.
+	 *
+	 * @param ruleNames rule names indexed by rule index, or {@code null}
+	 * @param stop context at which the walk stops; that context is not included
+	 * @return the bracketed invocation text
+	 */
 	public String toString(@Nullable List<String> ruleNames, @Nullable RuleContext stop) {
 		StringBuilder buf = new StringBuilder();
 		RuleContext p = this;

@@ -45,14 +45,36 @@ import java.util.Set;
  *  output model object that says how to create the corresponding template.
  */
 public class OutputModelWalker {
+	/**
+	 * Shared empty field array used when a model type has no {@code @ModelElement} fields.
+	 */
 	static final Field[] EMPTY_FIELDS = new Field[0];
+	/**
+	 * Shared empty name array paired with {@link #EMPTY_FIELDS}.
+	 */
 	static final String[] EMPTY_NAMES = new String[0];
 
 	private static final class ModelElementMeta {
+		/**
+		 * Simple class name, used as the template name.
+		 */
 		final String simpleName;
+		/**
+		 * {@code @ModelElement} fields, with {@code null} marking a shadowed name.
+		 */
 		final Field[] fields;
+		/**
+		 * Names parallel to {@link #fields}.
+		 */
 		final String[] fieldNames;
 
+		/**
+		 * Stores the template name and the nested model fields.
+		 *
+		 * @param simpleName simple class name
+		 * @param fields model-element fields
+		 * @param fieldNames names of those fields
+		 */
 		ModelElementMeta(String simpleName, Field[] fields, String[] fieldNames) {
 			this.simpleName = simpleName;
 			this.fields = fields;
@@ -61,6 +83,13 @@ public class OutputModelWalker {
 	}
 
 	private static final ClassValue<ModelElementMeta> MODEL_ELEMENT_CACHE = new ClassValue<ModelElementMeta>() {
+		/**
+		 * Collects public {@code @ModelElement} fields of {@code type}.
+		 * A repeated field name is recorded as {@code null} so the walk can report it.
+		 *
+		 * @param type output-model class
+		 * @return cached template name and nested fields
+		 */
 		@Override
 		protected ModelElementMeta computeValue(Class<?> type) {
 			String simpleName = type.getSimpleName();
@@ -88,10 +117,22 @@ public class OutputModelWalker {
 		}
 	};
 
+	/**
+	 * Tool that receives walker diagnostics.
+	 */
 	Tool tool;
+	/**
+	 * Template group whose template names match output-model class names.
+	 */
 	STGroup templates;
 	private Parser currentParser;
 
+	/**
+	 * Stores the tool and the template group used to render the model.
+	 *
+	 * @param tool tool that receives diagnostics
+	 * @param templates code-generation template group
+	 */
 	public OutputModelWalker(Tool tool,
 							 STGroup templates)
 	{
@@ -99,6 +140,13 @@ public class OutputModelWalker {
 		this.templates = templates;
 	}
 
+	/**
+	 * Walks {@code omo} as a header or monolithic source template.
+	 *
+	 * @param omo root output-model node
+	 * @param header {@code true} for the header view
+	 * @return populated template
+	 */
 	public ST walk(OutputModelObject omo, boolean header) {
 		return walk(omo, header ? SourceType.HEADER : SourceType.SOURCE);
 	}

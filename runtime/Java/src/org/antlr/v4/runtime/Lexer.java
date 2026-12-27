@@ -250,11 +250,19 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		this._tokenFactorySourcePair = CommonToken.EMPTY_SOURCE;
 	}
 
+	/**
+	 * Constructs a lexer that reads {@code input}.
+	 *
+	 * @param input character stream to tokenize
+	 */
 	public Lexer(CharStream input) {
 		this._input = input;
 		this._tokenFactorySourcePair = Tuple.create(this, input);
 	}
 
+	/**
+	 * Rewinds {@link #_input} to 0 and clears the token, mode, and text state.
+	 */
 	public void reset() {
 		// wack Lexer state variables
 		if ( _input !=null ) {
@@ -558,20 +566,39 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		_type = SKIP;
 	}
 
+	/**
+	 * Marks the current rule so the next rule continues the same token.
+	 */
 	public void more() {
 		_type = MORE;
 	}
 
+	/**
+	 * Sets the current lexer mode to {@code m}.
+	 *
+	 * @param m mode to make current
+	 */
 	public void mode(int m) {
 		_mode = m;
 	}
 
+	/**
+	 * Pushes the current mode and makes {@code m} current.
+	 *
+	 * @param m mode to push
+	 */
 	public void pushMode(int m) {
 		if ( LexerATNSimulator.debug ) System.out.println("pushMode "+m);
 		_modeStack.push(_mode);
 		mode(m);
 	}
 
+	/**
+	 * Pops a mode and makes it current.
+	 *
+	 * @return the mode now in effect
+	 * @throws EmptyStackException when the mode stack is empty
+	 */
 	public int popMode() {
 		if ( _modeStack.isEmpty() ) throw new EmptyStackException();
 		if ( LexerATNSimulator.debug ) System.out.println("popMode back to "+ _modeStack.peek());
@@ -579,11 +606,21 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return _mode;
 	}
 
+	/**
+	 * Returns {@link #_factory}.
+	 *
+	 * @return the token factory
+	 */
 	@Override
 	public TokenFactory getTokenFactory() {
 		return _factory;
 	}
 
+	/**
+	 * Stores {@code factory} as {@link #_factory}.
+	 *
+	 * @param factory factory used by {@link #emit()}
+	 */
 	@Override
 	public void setTokenFactory(TokenFactory factory) {
 		this._factory = factory;
@@ -612,11 +649,21 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		}
 	}
 
+	/**
+	 * Returns {@link CharStream#getSourceName()} of {@link #_input}.
+	 *
+	 * @return the input source name
+	 */
 	@Override
 	public String getSourceName() {
 		return _input.getSourceName();
 	}
 
+	/**
+	 * Returns {@link #_input}.
+	 *
+	 * @return the character stream
+	 */
 	@Override
 	public CharStream getInputStream() {
 		return _input;
@@ -662,6 +709,11 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return t;
 	}
 
+	/**
+	 * Builds an EOF token at the current position and passes it to {@link #emit(Token)}.
+	 *
+	 * @return the EOF token
+	 */
 	public Token emitEOF() {
 		int cpos = getCharPositionInLine();
 		int line = getLine();
@@ -679,20 +731,40 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return eof;
 	}
 
+	/**
+	 * Returns the line reported by the lexer interpreter.
+	 *
+	 * @return the current line
+	 */
 	@Override
 	public int getLine() {
 		return _interp.getLine();
 	}
 
+	/**
+	 * Returns the character position reported by the lexer interpreter.
+	 *
+	 * @return the character position in the line
+	 */
 	@Override
 	public int getCharPositionInLine() {
 		return _interp.getCharPositionInLine();
 	}
 
+	/**
+	 * Sets the interpreter line to {@code line}.
+	 *
+	 * @param line line number to store
+	 */
 	public void setLine(int line) {
 		_interp.setLine(line);
 	}
 
+	/**
+	 * Sets the interpreter character position to {@code charPositionInLine}.
+	 *
+	 * @param charPositionInLine character position in the line
+	 */
 	public void setCharPositionInLine(int charPositionInLine) {
 		_interp.setCharPositionInLine(charPositionInLine);
 	}
@@ -725,31 +797,66 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	/** Override if emitting multiple tokens. */
 	public Token getToken() { return _token; }
 
+	/**
+	 * Stores {@code _token} as the current token.
+	 *
+	 * @param _token token returned by {@link #getToken()}
+	 */
 	public void setToken(Token _token) {
 		this._token = _token;
 	}
 
+	/**
+	 * Sets the type of the token currently being matched.
+	 *
+	 * @param ttype token type to store
+	 */
 	public void setType(int ttype) {
 		_type = ttype;
 	}
 
+	/**
+	 * Returns the type of the token currently being matched.
+	 *
+	 * @return {@link #_type}
+	 */
 	public int getType() {
 		return _type;
 	}
 
+	/**
+	 * Sets the channel of the token currently being matched.
+	 *
+	 * @param channel channel to store
+	 */
 	public void setChannel(int channel) {
 		_channel = channel;
 	}
 
+	/**
+	 * Returns the channel of the token currently being matched.
+	 *
+	 * @return {@link #_channel}
+	 */
 	public int getChannel() {
 		return _channel;
 	}
 
+	/**
+	 * Returns channel names. This implementation returns {@code null}.
+	 *
+	 * @return {@code null}
+	 */
 	@Nullable
 	public String[] getChannelNames() {
 		return null;
 	}
 
+	/**
+	 * Returns mode names. This implementation returns {@code null}.
+	 *
+	 * @return {@code null}
+	 */
 	@Nullable
 	public String[] getModeNames() {
 		return null;
@@ -778,6 +885,10 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return tokens;
 	}
 
+	/**
+	 * Consumes one character after a lexer match failure, unless the input is at EOF.
+	 * @param e the match failure being recovered from
+	 */
 	public void recover(LexerNoViableAltException e) {
 		if (_input.LA(1) != IntStream.EOF) {
 			// skip a char and try again
@@ -785,6 +896,10 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		}
 	}
 
+	/**
+	 * Reports {@code e} to the error listeners with the text from the token start through the input index.
+	 * @param e the match failure to report
+	 */
 	public void notifyListeners(LexerNoViableAltException e) {
 		String text = _input.getText(Interval.of(_tokenStartCharIndex, _input.index()));
 		String msg = "token recognition error at: '"+ getErrorDisplay(text) + "'";
@@ -793,6 +908,11 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		listener.syntaxError(this, null, _tokenStartLine, _tokenStartCharPositionInLine, msg, e);
 	}
 
+	/**
+	 * Returns {@code s} with each character passed through {@link #getErrorDisplay(int)}.
+	 * @param s text to display
+	 * @return the escaped text
+	 */
 	public String getErrorDisplay(String s) {
 		StringBuilder buf = new StringBuilder();
 		for (char c : s.toCharArray()) {
@@ -801,6 +921,12 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return buf.toString();
 	}
 
+	/**
+	 * Returns a display form of {@code c}. EOF, newline, tab, and CR use {@code <EOF>}, {@code \\n}, {@code \\t}, and {@code \\r}.
+	 *
+	 * @param c character to display
+	 * @return the display text
+	 */
 	public String getErrorDisplay(int c) {
 		String s = String.valueOf((char)c);
 		switch ( c ) {
@@ -820,6 +946,12 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return s;
 	}
 
+	/**
+	 * Returns {@link #getErrorDisplay(int)} of {@code c} wrapped in single quotes.
+	 *
+	 * @param c character to display
+	 * @return the quoted display text
+	 */
 	public String getCharErrorDisplay(int c) {
 		String s = getErrorDisplay(c);
 		return "'"+s+"'";

@@ -57,6 +57,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Builds the lexer ATN, including character sets, ranges, literals, and lexer commands.
+ */
 public class LexerATNFactory extends ParserATNFactory {
 	@Nullable
 	public STGroup codegenTemplates;
@@ -93,6 +96,11 @@ public class LexerATNFactory extends ParserATNFactory {
 
 	private boolean codegenTemplatesLoaded;
 
+	/**
+	 * Creates a lexer ATN factory from {@code g}.
+	 *
+	 * @param g the {@code LexerGrammar} value
+	 */
 	public LexerATNFactory(LexerGrammar g) {
 		super(g);
 		String language = g.getOptionString("language");
@@ -119,6 +127,11 @@ public class LexerATNFactory extends ParserATNFactory {
 		return codegenTemplates;
 	}
 
+	/**
+	 * Returns the common constants.
+	 *
+	 * @return the common constants
+	 */
 	public static Set<String> getCommonConstants() {
 		return COMMON_CONSTANTS.keySet();
 	}
@@ -133,6 +146,11 @@ public class LexerATNFactory extends ParserATNFactory {
 		return true;
 	}
 
+	/**
+	 * Creates ATN.
+	 *
+	 * @return the resulting {@code ATN}
+	 */
 	@Override
 	public ATN createATN() {
 		// BUILD ALL START STATES (ONE PER MODE)
@@ -177,12 +195,26 @@ public class LexerATNFactory extends ParserATNFactory {
 		return atn;
 	}
 
+	/**
+	 * Builds the ATN fragment for one rule.
+	 *
+	 * @param ruleAST rule AST being entered or finished
+	 * @param name the name
+	 * @param blk ATN fragment for the rule body
+	 * @return the resulting {@code Handle}
+	 */
 	@Override
 	public Handle rule(GrammarAST ruleAST, String name, Handle blk) {
 		ruleCommands.clear();
 		return super.rule(ruleAST, name, blk);
 	}
 
+	/**
+	 * Builds the ATN fragment for an action.
+	 *
+	 * @param action action AST from the grammar
+	 * @return the resulting {@code Handle}
+	 */
 	@Override
 	public Handle action(ActionAST action) {
 		int ruleIndex = currentRule.index;
@@ -202,6 +234,12 @@ public class LexerATNFactory extends ParserATNFactory {
 		return lexerActionIndex;
 	}
 
+	/**
+	 * Builds the ATN fragment for an action.
+	 *
+	 * @param action action text; a blank string becomes an epsilon edge
+	 * @return the resulting {@code Handle}
+	 */
 	@Override
 	public Handle action(String action) {
 		if (action.trim().isEmpty()) {
@@ -230,6 +268,13 @@ public class LexerATNFactory extends ParserATNFactory {
 		return h;
 	}
 
+	/**
+	 * Builds the lexer construct alt commands.
+	 *
+	 * @param alt alternative being built
+	 * @param cmds lexer-command fragment to append
+	 * @return the resulting {@code Handle}
+	 */
 	@Override
 	public Handle lexerAltCommands(Handle alt, Handle cmds) {
 		if (alt == null) {
@@ -243,6 +288,13 @@ public class LexerATNFactory extends ParserATNFactory {
 		return h;
 	}
 
+	/**
+	 * Builds the lexer construct call command.
+	 *
+	 * @param ID the {@code GrammarAST} value
+	 * @param arg argument of a lexer command or rule reference
+	 * @return the resulting {@code Handle}
+	 */
 	@Override
 	public Handle lexerCallCommand(GrammarAST ID, GrammarAST arg) {
 		LexerAction lexerAction = createLexerAction(ID, arg);
@@ -476,9 +528,21 @@ public class LexerATNFactory extends ParserATNFactory {
 
 	private static class CharSetParseState {
 		enum Mode {
+			/**
+			 * No pending range endpoint, including after a finished range.
+			 */
 			NONE,
+			/**
+			 * The error constant.
+			 */
 			ERROR,
+			/**
+			 * The previous character-set atom was a code point, so a following range is possible.
+			 */
 			PREV_CODE_POINT,
+			/**
+			 * The previous character-set atom was a Unicode property.
+			 */
 			PREV_PROPERTY
 		}
 

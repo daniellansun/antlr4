@@ -13,6 +13,13 @@ package org.antlr.v4.codegen;
 public enum UnicodeEscapes {
 	;
 
+	/**
+	 * Appends {@code codePoint} to {@code sb} as one or two Java {@code \\u} escapes.
+	 * Supplementary code points are written as a surrogate pair.
+	 *
+	 * @param codePoint Unicode code point to escape
+	 * @param sb buffer that receives the escape
+	 */
 	public static void appendJavaStyleEscapedCodePoint(int codePoint, StringBuilder sb) {
 		if (Character.isSupplementaryCodePoint(codePoint)) {
 			// char is not an 'integral' type, so we have to explicitly convert
@@ -30,6 +37,12 @@ public enum UnicodeEscapes {
 			+ (Character.MIN_HIGH_SURROGATE - (Character.MIN_SUPPLEMENTARY_CODE_POINT >>> 10)));
 	}
 
+	/**
+	 * Returns the low UTF-16 surrogate for a supplementary {@code codePoint}.
+	 *
+	 * @param codePoint supplementary code point
+	 * @return low surrogate character
+	 */
 	public static char lowSurrogate(int codePoint) {
 		return (char) ((codePoint & 0x3ff) + Character.MIN_LOW_SURROGATE);
 	}

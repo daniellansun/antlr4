@@ -14,8 +14,14 @@ import org.antlr.v4.runtime.misc.NotNull;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * Base class of the lexer and parser ATN simulators. Holds the ATN and the
+ * shared dead DFA state {@link #ERROR}.
+ */
 public abstract class ATNSimulator {
 	/**
+	 * Serialized ATN version, copied from {@link ATNDeserializer#SERIALIZED_VERSION}.
+	 *
 	 * @deprecated Use {@link ATNDeserializer#SERIALIZED_VERSION} instead.
 	 */
 	@Deprecated
@@ -34,13 +40,33 @@ public abstract class ATNSimulator {
 		SERIALIZED_UUID = ATNDeserializer.SERIALIZED_UUID;
 	}
 
+	/**
+	 * Character {@code '$'} that separates a rule name from a left-factor variant
+	 * suffix.
+	 */
 	public static final char RULE_VARIANT_DELIMITER = '$';
+
+	/**
+	 * Marker {@code $lf$} embedded in the name of a left-factored rule variant.
+	 */
 	public static final String RULE_LF_VARIANT_MARKER =  "$lf$";
+
+	/**
+	 * Marker {@code $nolf$} embedded in the name of a variant that was not
+	 * left-factored.
+	 */
 	public static final String RULE_NOLF_VARIANT_MARKER = "$nolf$";
 
-	/** Must distinguish between missing edge and edge we know leads nowhere */
+	/**
+	 * DFA state for an edge that is known to lead nowhere. Its state number is
+	 * {@link Integer#MAX_VALUE}. A missing edge is a different condition.
+	 */
 	@NotNull
 	public static final DFAState ERROR;
+
+	/**
+	 * ATN walked by this simulator.
+	 */
 	@NotNull
 	public final ATN atn;
 
@@ -49,10 +75,19 @@ public abstract class ATNSimulator {
 		ERROR.stateNumber = Integer.MAX_VALUE;
 	}
 
+	/**
+	 * Creates a simulator for {@code atn}.
+	 *
+	 * @param atn ATN this simulator walks
+	 */
 	public ATNSimulator(@NotNull ATN atn) {
 		this.atn = atn;
 	}
 
+	/**
+	 * Clears simulator state so a new input can be processed. Subclasses define
+	 * what is cleared.
+	 */
 	public abstract void reset();
 
 	/**
@@ -71,6 +106,10 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Deserializes {@code data} with a new {@link ATNDeserializer}.
+	 *
+	 * @param data serialized ATN characters
+	 * @return the deserialized ATN
 	 * @deprecated Use {@link ATNDeserializer#deserialize} instead.
 	 */
 	@Deprecated
@@ -79,6 +118,9 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Forwards {@code condition} to {@link ATNDeserializer#checkCondition(boolean)}.
+	 *
+	 * @param condition condition that must hold
 	 * @deprecated Use {@link ATNDeserializer#checkCondition(boolean)} instead.
 	 */
 	@Deprecated
@@ -87,6 +129,11 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Forwards {@code condition} and {@code message} to
+	 * {@link ATNDeserializer#checkCondition(boolean, String)}.
+	 *
+	 * @param condition condition that must hold
+	 * @param message message used when {@code condition} is false
 	 * @deprecated Use {@link ATNDeserializer#checkCondition(boolean, String)} instead.
 	 */
 	@Deprecated
@@ -95,6 +142,10 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Converts one serialized character with {@link ATNDeserializer#toInt}.
+	 *
+	 * @param c serialized character
+	 * @return the integer value of {@code c}
 	 * @deprecated Use {@link ATNDeserializer#toInt} instead.
 	 */
 	@Deprecated
@@ -103,6 +154,12 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Reads a 32-bit integer from {@code data} at {@code offset} with
+	 * {@link ATNDeserializer#toInt32}.
+	 *
+	 * @param data serialized characters
+	 * @param offset index of the first character
+	 * @return the decoded integer
 	 * @deprecated Use {@link ATNDeserializer#toInt32} instead.
 	 */
 	@Deprecated
@@ -111,6 +168,12 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Reads a 64-bit integer from {@code data} at {@code offset} with
+	 * {@link ATNDeserializer#toLong}.
+	 *
+	 * @param data serialized characters
+	 * @param offset index of the first character
+	 * @return the decoded long
 	 * @deprecated Use {@link ATNDeserializer#toLong} instead.
 	 */
 	@Deprecated
@@ -119,6 +182,12 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Reads a UUID from {@code data} at {@code offset} with
+	 * {@link ATNDeserializer#toUUID}.
+	 *
+	 * @param data serialized characters
+	 * @param offset index of the first character
+	 * @return the decoded UUID
 	 * @deprecated Use {@link ATNDeserializer#toUUID} instead.
 	 */
 	@Deprecated
@@ -127,6 +196,17 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Builds one transition with {@link ATNDeserializer#edgeFactory}.
+	 *
+	 * @param atn ATN that owns the states
+	 * @param type serialization type code
+	 * @param src source state number
+	 * @param trg target state number
+	 * @param arg1 first type-specific argument
+	 * @param arg2 second type-specific argument
+	 * @param arg3 third type-specific argument
+	 * @param sets set labels referenced by set transitions
+	 * @return the constructed transition
 	 * @deprecated Use {@link ATNDeserializer#edgeFactory} instead.
 	 */
 	@Deprecated
@@ -140,6 +220,11 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Builds one ATN state with {@link ATNDeserializer#stateFactory}.
+	 *
+	 * @param type serialization state kind
+	 * @param ruleIndex rule that contains the state
+	 * @return the constructed state
 	 * @deprecated Use {@link ATNDeserializer#stateFactory} instead.
 	 */
 	@Deprecated

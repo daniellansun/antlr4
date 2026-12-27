@@ -12,7 +12,17 @@ import org.antlr.v4.codegen.OutputModelFactory;
  *  public XContext X(int i) { }}
  */
 public class ContextRuleListGetterDecl extends ContextGetterDecl {
+	/**
+	 * Context type name of each element in the list.
+	 */
 	public String ctxName;
+	/**
+	 * Stores the getter name and the element context type.
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param name getter name
+	 * @param ctxName context type of each list element
+	 */
 	public ContextRuleListGetterDecl(OutputModelFactory factory, String name, String ctxName) {
 		super(factory, name);
 		this.ctxName = ctxName;

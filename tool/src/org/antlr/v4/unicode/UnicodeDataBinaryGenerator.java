@@ -67,6 +67,11 @@ public final class UnicodeDataBinaryGenerator {
 		Files.write(output, bytes);
 	}
 
+	/**
+	 * Builds binary payload.
+	 *
+	 * @return the resulting {@code byte[]}
+	 */
 	static byte[] buildBinaryPayload() {
 		byte[] propsSection = buildPropertiesSection();
 		byte[] caseFoldSection = buildCaseFoldSection();

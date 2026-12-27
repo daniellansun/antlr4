@@ -20,6 +20,8 @@ public interface TokenStream extends IntStream {
 	 * are met, the return value is non-null and the value of
 	 * {@code LT(k).getType()==LA(k)}.
 	 *
+	 * @param k lookahead offset passed to {@link IntStream#LA}
+	 * @return the token at offset {@code k}
 	 * @see IntStream#LA
 	 */
 	@NotNull
@@ -39,6 +41,8 @@ public interface TokenStream extends IntStream {
 	 * of the stream. Unlike {@code seek()}, this method does not adjust
 	 * {@code index} to point to a non-ignored symbol.</p>
 	 *
+	 * @param i absolute token index to retrieve
+	 * @return the token at {@code i}
 	 * @throws IllegalArgumentException if {code index} is less than 0
 	 * @throws UnsupportedOperationException if the stream does not support
 	 * retrieving the token at the specified index
@@ -49,6 +53,8 @@ public interface TokenStream extends IntStream {
 	/**
 	 * Gets the underlying {@link TokenSource} which provides tokens for this
 	 * stream.
+	 *
+	 * @return the token source for this stream
 	 */
 	@NotNull
 	public TokenSource getTokenSource();

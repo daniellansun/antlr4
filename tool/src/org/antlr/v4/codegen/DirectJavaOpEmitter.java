@@ -56,6 +56,19 @@ final class DirectJavaOpEmitter {
 	private DirectJavaOpEmitter() {
 	}
 
+	/**
+	 * Writes a list of operations, or delegates to {@code children}.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param tokenLabelType token type name
+	 * @param attrName model attribute name used by the child emitter
+	 * @param ops operations to write
+	 * @param separateWithNewline {@code true} to put each operation on its own line
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitOpList(DirectJavaWriter w, Parser parser, String tokenLabelType,
 						   String attrName, List<? extends SrcOp> ops, boolean separateWithNewline,
 						   JavaChildEmitter children) throws IOException {
@@ -66,6 +79,19 @@ final class DirectJavaOpEmitter {
 		emitSrcOps(w, parser, ops, tokenLabelType, separateWithNewline);
 	}
 
+	/**
+	 * Writes the operation at {@code index}, or delegates to {@code children}.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param tokenLabelType token type name
+	 * @param attrName model attribute name used by the child emitter
+	 * @param ops operation list
+	 * @param index index to write
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitOpAt(DirectJavaWriter w, Parser parser, String tokenLabelType,
 						 String attrName, List<? extends SrcOp> ops, int index,
 						 JavaChildEmitter children) throws IOException {
@@ -76,6 +102,18 @@ final class DirectJavaOpEmitter {
 		emitSrcOp(w, parser, ops.get(index), tokenLabelType);
 	}
 
+	/**
+	 * Writes one operation, or delegates to {@code children}.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param tokenLabelType token type name
+	 * @param attrName model attribute name used by the child emitter
+	 * @param op operation to write
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSingleOp(DirectJavaWriter w, Parser parser, String tokenLabelType,
 							 String attrName, SrcOp op, JavaChildEmitter children) throws IOException {
 		if (children != null) {
@@ -85,6 +123,17 @@ final class DirectJavaOpEmitter {
 		emitSrcOp(w, parser, op, tokenLabelType);
 	}
 
+	/**
+	 * Writes {@code ops}, skipping null and empty actions.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param ops operations to write, or {@code null}
+	 * @param tokenLabelType token type name
+	 * @param separateWithNewline {@code true} to put each operation on its own line
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSrcOps(DirectJavaWriter w, Parser parser, List<? extends SrcOp> ops,
 						   String tokenLabelType, boolean separateWithNewline) throws IOException
 	{
@@ -111,6 +160,12 @@ final class DirectJavaOpEmitter {
 		}
 	}
 
+	/**
+	 * Returns whether {@code op} writes no source.
+	 *
+	 * @param op operation to test, or {@code null}
+	 * @return {@code true} for {@code null} or an action with no chunks
+	 */
 	static boolean isEmptyOp(SrcOp op) {
 		if (op == null) {
 			return true;
@@ -135,6 +190,16 @@ final class DirectJavaOpEmitter {
 		return false;
 	}
 
+	/**
+	 * Writes one operation.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param op operation to write, or {@code null}
+	 * @param tokenLabelType token type name
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitSrcOp(DirectJavaWriter w, Parser parser, SrcOp op, String tokenLabelType) throws IOException {
 		if (op == null) {
 			return;
@@ -341,6 +406,17 @@ final class DirectJavaOpEmitter {
 		w.s(");");
 	}
 
+	/**
+	 * Writes outlined set tests, switch-arm helpers, and bounded LL(2) helpers.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param rf rule that owns the helpers
+	 * @param tokenLabelType token type name
+	 * @param trailingNewline {@code true} when a newline already precedes the helpers
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitOutlinedHelpers(DirectJavaWriter w, Parser parser, RuleFunction rf,
 									String tokenLabelType, boolean trailingNewline) throws IOException
 	{
@@ -380,6 +456,14 @@ final class DirectJavaOpEmitter {
 		}
 	}
 
+	/**
+	 * Writes one bounded LL(2) prediction helper.
+	 *
+	 * @param w destination writer
+	 * @param s helper model
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitDirectLl2Switch(DirectJavaWriter w, DirectLL2Switch s) throws IOException {
 		w.s("private int ").s(s.helperName).ln("() {")
 			.ln("\tif (_canDirectPrecSwitch()) {")
@@ -410,6 +494,14 @@ final class DirectJavaOpEmitter {
 			.c('}');
 	}
 
+	/**
+	 * Writes the case labels and return of one LL(2) arm.
+	 *
+	 * @param w destination writer
+	 * @param c case arm
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitDirectLl2Case(DirectJavaWriter w, DirectLL2Switch.DirectCase c) throws IOException {
 		for (int i = 0; i < c.tokenNames.length; i++) {
 			if (i > 0) w.c(' ');

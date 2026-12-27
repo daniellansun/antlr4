@@ -59,12 +59,19 @@ public class LexerTypeAction implements LexerAction {
 	 *
 	 * <p>This action is implemented by calling {@link Lexer#setType} with the
 	 * value provided by {@link #getType}.</p>
+	 *
+	 * @param lexer lexer whose token type is set to {@link #getType()}
 	 */
 	@Override
 	public void execute(@NotNull Lexer lexer) {
 		lexer.setType(type);
 	}
 
+	/**
+	 * Returns a MurmurHash of {@link LexerActionType#TYPE} and {@link #getType()}.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
 		int hash = MurmurHash.initialize();
@@ -73,6 +80,13 @@ public class LexerTypeAction implements LexerAction {
 		return MurmurHash.finish(hash, 2);
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link LexerTypeAction} with
+	 * the same token type.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when both actions assign the same type
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) {
@@ -85,6 +99,11 @@ public class LexerTypeAction implements LexerAction {
 		return type == ((LexerTypeAction)obj).type;
 	}
 
+	/**
+	 * Returns {@code type(n)}, where {@code n} is {@link #getType()}.
+	 *
+	 * @return the action text
+	 */
 	@Override
 	public String toString() {
 		return String.format("type(%d)", type);

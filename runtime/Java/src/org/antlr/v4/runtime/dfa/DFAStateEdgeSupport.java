@@ -61,6 +61,17 @@ final class DFAStateEdgeSupport {
 	}
 
 	@SuppressWarnings("unchecked")
+	/**
+	 * Returns the DFA target stored for {@code symbol}.
+	 *
+	 * <p>A {@link SingletonEdgeMap} is read with {@code getDfa}. A
+	 * {@link HashEdgeMap} is read with {@code get}. Every other map uses
+	 * {@link EdgeMap#get(int)}.</p>
+	 *
+	 * @param map edge map to query; not {@code null}
+	 * @param symbol edge key
+	 * @return the target, or {@code null} when the key is absent
+	 */
 	static DFAState lookupEdge(@NotNull AbstractEdgeMap<DFAState> map, int symbol) {
 		if (map instanceof SingletonEdgeMap) {
 			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
@@ -271,6 +282,16 @@ final class DFAStateEdgeSupport {
 
 	@SuppressWarnings("unchecked")
 	@Nullable
+	/**
+	 * Returns the identity-indexed {@code DFAState[]} of a zero-based
+	 * {@link HashEdgeMap}, or {@code null} for any other map.
+	 *
+	 * @param edgeMap candidate edge map; not {@code null}
+	 * @return the direct table, or {@code null} when {@code edgeMap} is not
+	 * a direct-indexed hash map with {@code minIndex == 0}
+	 * @throws IllegalStateException if the map is identity-indexed but not
+	 * DFA-backed
+	 */
 	static DFAState[] directDfaTableOf(@NotNull AbstractEdgeMap<DFAState> edgeMap) {
 		if (edgeMap instanceof HashEdgeMap && edgeMap.minIndex == 0) {
 			HashEdgeMap<DFAState> hm = (HashEdgeMap<DFAState>) edgeMap;
@@ -281,6 +302,14 @@ final class DFAStateEdgeSupport {
 		return null;
 	}
 
+	/**
+	 * Returns whether every config in {@code configs} is a rule stop with
+	 * no optimized transitions.
+	 *
+	 * @param configs config set to test; {@code null}, a writable set, and
+	 * an empty set return {@code false}
+	 * @return {@code true} when every config is a terminal rule stop
+	 */
 	static boolean isAllTerminalRuleStop(@Nullable ATNConfigSet configs) {
 		if (configs == null || !configs.isReadOnly() || configs.size() == 0) {
 			return false;
@@ -425,6 +454,18 @@ final class DFAStateEdgeSupport {
 	}
 
 	@Nullable
+	/**
+	 * Returns a copy of {@code bits} with {@code mask} set in {@code word}.
+	 *
+	 * <p>Returns {@code null} when that bit is already set, including when
+	 * {@code bits} is long enough and the mask is present. A null or short
+	 * array is grown so that index {@code word} exists.</p>
+	 *
+	 * @param bits current bit vector, or {@code null}
+	 * @param word word index of the bit
+	 * @param mask bit to set inside that word
+	 * @return the updated vector, or {@code null} when the bit was present
+	 */
 	static long[] setContextBit(@Nullable long[] bits, int word, long mask) {
 		if (bits != null && word < bits.length && (bits[word] & mask) != 0L) {
 			return null;
@@ -435,6 +476,16 @@ final class DFAStateEdgeSupport {
 		return copy;
 	}
 
+	/**
+	 * Clears the sealed flag on {@code state}'s ASCII self-loop snapshot.
+	 *
+	 * <p>The check and the write both run under {@code state}'s monitor.
+	 * An already unsealed snapshot is left in place. A sealed snapshot
+	 * whose masks and self-loop flags are all clear becomes
+	 * {@link DFAState.AsciiSelfLoopSnapshot#EMPTY}.</p>
+	 *
+	 * @param state state whose snapshot is unsealed; not {@code null}
+	 */
 	static void unsealAsciiSnapshotLocked(@NotNull DFAState state) {
 		synchronized (state) {
 			DFAState.AsciiSelfLoopSnapshot cur = state.asciiSelfSnapshot;
@@ -445,6 +496,20 @@ final class DFAStateEdgeSupport {
 		}
 	}
 
+	/**
+	 * Installs the static ASCII self-loop masks when they differ from the
+	 * snapshot already on {@code state}.
+	 *
+	 * <p>A matching static mask and sealed flag returns without locking.
+	 * Otherwise the replacement snapshot is written under {@code state}'s
+	 * monitor.</p>
+	 *
+	 * @param state state to update; not {@code null}
+	 * @param lo low 64 ASCII self-loop bits; newline and carriage return
+	 * are stripped before they are stored
+	 * @param hi high ASCII self-loop bits
+	 * @param sealed whether the caller requested a sealed exit
+	 */
 	static void initStaticAsciiSelfLoopLocked(@NotNull DFAState state, long lo, long hi, boolean sealed) {
 		if (isNoOpStaticAsciiSelfLoop(state, state.asciiSelfSnapshot, lo, hi, sealed)) {
 			return;
@@ -459,6 +524,14 @@ final class DFAStateEdgeSupport {
 	}
 
 	@NotNull
+	/**
+	 * Returns {@code cur} with the sealed flag cleared.
+	 *
+	 * @param cur snapshot to unseal; not {@code null}
+	 * @return {@code cur} when it is already unsealed,
+	 * {@link DFAState.AsciiSelfLoopSnapshot#EMPTY} when every mask and
+	 * self-loop flag is clear, otherwise a copy with {@code sealed} false
+	 */
 	static DFAState.AsciiSelfLoopSnapshot unsealSnapshot(@NotNull DFAState.AsciiSelfLoopSnapshot cur) {
 		if (!cur.sealed) {
 			return cur;
@@ -490,6 +563,22 @@ final class DFAStateEdgeSupport {
 			&& cur.sealed == computeStaticSealed(state, cur, cleanLo, hi, sealed);
 	}
 
+	/**
+	 * Writes {@code acceptStateInfo} and the flags derived from it.
+	 *
+	 * <p>A non-null value stores its prediction and lexer executor, sets
+	 * the single-skip and local-exact-conflict flags when those conditions
+	 * hold, and chooses {@link #computeAcceptKind(DFAState)}. A null value
+	 * clears the prediction, executor, those flags, and accept kind, and
+	 * unseals the ASCII snapshot. The unconflicted prediction is the
+	 * prediction only for a read-only config set with no conflict info;
+	 * otherwise it is {@link ATN#INVALID_ALT_NUMBER}.</p>
+	 *
+	 * @param state state to update; not {@code null}
+	 * @param acceptStateInfo accept data to store, or {@code null} to clear
+	 * the accept state
+	 * @since 4.13.2.25
+	 */
 	static void setAcceptState(@NotNull DFAState state, @Nullable AcceptStateInfo acceptStateInfo) {
 		state.acceptStateInfo = acceptStateInfo;
 		if (acceptStateInfo != null) {
@@ -528,6 +617,17 @@ final class DFAStateEdgeSupport {
 		}
 	}
 
+	/**
+	 * Records {@code symbol} as a context-sensitive edge on {@code state}.
+	 *
+	 * <p>Requires {@code state} to already be context sensitive. A symbol
+	 * below {@code state.minEdgeIndex} is ignored. Otherwise the
+	 * corresponding bit is set under {@code state}'s monitor.</p>
+	 *
+	 * @param state context-sensitive state; not {@code null}
+	 * @param symbol edge symbol to mark
+	 * @since 4.13.2.25
+	 */
 	static void setContextSymbol(@NotNull DFAState state, int symbol) {
 		assert state.isContextSensitive();
 		long bit = (long) symbol - (long) state.minEdgeIndex;
@@ -544,6 +644,18 @@ final class DFAStateEdgeSupport {
 		}
 	}
 
+	/**
+	 * Returns {@link DFAState#ACCEPT_TERMINAL} for an empty wide-lexer
+	 * accept state whose configs are all terminal rule stops.
+	 *
+	 * <p>The edge map must span above {@code 0xFFFF}, be empty, and the
+	 * ASCII edge array must be an empty sentinel. Every other state returns
+	 * {@link DFAState#ACCEPT_CONTINUE}.</p>
+	 *
+	 * @param state accept state to classify; not {@code null}
+	 * @return {@link DFAState#ACCEPT_TERMINAL} or
+	 * {@link DFAState#ACCEPT_CONTINUE}
+	 */
 	static byte computeAcceptKind(@NotNull DFAState state) {
 		DFAState[] ascii = state.asciiEdges;
 		return (state.edges.minIndex == 0 && state.edges.maxIndex > 0xFFFF
@@ -554,6 +666,22 @@ final class DFAStateEdgeSupport {
 			: DFAState.ACCEPT_CONTINUE;
 	}
 
+	/**
+	 * Sets the context edge {@code invokingState -> target}.
+	 *
+	 * <p>{@link PredictionContext#EMPTY_FULL_STATE_KEY} is stored as
+	 * {@code -1}. The same target reference already in the map is left
+	 * unchanged. Otherwise the edge is written with
+	 * {@link AbstractEdgeMap#putUnderOwnerLock(int, Object)} under
+	 * {@code state}'s monitor, and {@code state.contextEdges} is replaced
+	 * when that call returns a different map.</p>
+	 *
+	 * @param state context-sensitive state; not {@code null}
+	 * @param invokingState context key, or
+	 * {@link PredictionContext#EMPTY_FULL_STATE_KEY}
+	 * @param target edge target, or {@code null} to clear the key
+	 * @throws IllegalStateException if {@code state} is not context sensitive
+	 */
 	static void setContextTarget(@NotNull DFAState state, int invokingState, @Nullable DFAState target) {
 		if (!state.isContextSensitive()) {
 			throw new IllegalStateException("The state is not context sensitive.");
@@ -594,6 +722,14 @@ final class DFAStateEdgeSupport {
 	}
 
 	@Nullable
+	/**
+	 * Returns the set of alternative numbers in {@code configs}.
+	 *
+	 * @param configs config set to read; {@code null} and an empty set
+	 * return {@code null}
+	 * @return a new set of alts, or {@code null} when there are none
+	 * @since 4.13.2.25
+	 */
 	static Set<Integer> collectAltSet(@Nullable ATNConfigSet configs) {
 		if (configs == null || configs.isEmpty()) {
 			return null;
@@ -605,6 +741,16 @@ final class DFAStateEdgeSupport {
 		return alts;
 	}
 
+	/**
+	 * Marks {@code state} context sensitive if it is not already marked.
+	 *
+	 * <p>Requires the config set not to be an outermost set. When
+	 * {@code contextSymbolBits} is null, it is set to
+	 * {@link DFAState#EMPTY_CONTEXT_BITS} under {@code state}'s monitor.</p>
+	 *
+	 * @param state state to mark; not {@code null}
+	 * @since 4.13.2.25
+	 */
 	static void setContextSensitive(@NotNull DFAState state) {
 		assert !state.configs.isOutermostConfigSet();
 		if (state.contextSymbolBits != null) {
@@ -621,6 +767,12 @@ final class DFAStateEdgeSupport {
 	 * Zero-boxing outgoing edge traversal over {@code state} restricted to
 	 * {@code [minSymbol, maxSymbol]} (inclusive), avoiding {@link DFAState#getEdgeMap()}
 	 * {@code TreeMap}/{@code Integer} allocations during flat DFA compilation.
+	 *
+	 * @param state state whose outgoing edges are visited; not {@code null}
+	 * @param minSymbol inclusive lowest symbol to report
+	 * @param maxSymbol inclusive highest symbol to report
+	 * @param consumer receiver for each occupied edge; not {@code null}
+	 * @since 4.13.2.25
 	 */
 	@SuppressWarnings("deprecation")
 	static void forEachEdge(@NotNull DFAState state,
@@ -726,6 +878,21 @@ final class DFAStateEdgeSupport {
 
 	@SuppressWarnings("unchecked")
 	@Nullable
+	/**
+	 * Returns the target of {@code symbol} without the singleton fast path.
+	 *
+	 * <p>A non-zero {@code minEdgeIndex} on a {@link HashEdgeMap} uses that
+	 * map's {@code get}. Otherwise {@link EdgeMap#get(int)} is used, and a
+	 * miss on a zero-based state falls back to {@code state.asciiEdges}
+	 * when {@code symbol} is inside that array.</p>
+	 *
+	 * @param state state that owns {@code map}; not {@code null}
+	 * @param map edge map to read; not {@code null}
+	 * @param symbol edge key
+	 * @return the target, or {@code null} when neither map nor the ASCII
+	 * array holds it
+	 * @since 4.13.2.25
+	 */
 	static DFAState lookupEdgeNonSingleton(@NotNull DFAState state,
 										   @NotNull AbstractEdgeMap<DFAState> map,
 										   int symbol)
@@ -742,6 +909,18 @@ final class DFAStateEdgeSupport {
 	}
 
 	@Nullable
+	/**
+	 * Returns the non-ASCII lexer target for {@code symbol}.
+	 *
+	 * <p>When {@code state.directValues} is non-null, the result is that
+	 * array's slot, or {@code null} when {@code symbol} is outside it.
+	 * Otherwise the edge map is read with {@link #lookupEdge}.</p>
+	 *
+	 * @param state lexer state to query; not {@code null}
+	 * @param symbol edge symbol
+	 * @return the target, or {@code null} when it is absent
+	 * @since 4.13.2.25
+	 */
 	static DFAState getLexerTargetNonAscii(@NotNull DFAState state, int symbol) {
 		DFAState[] direct = state.directValues;
 		if (direct != null) {
@@ -754,6 +933,13 @@ final class DFAStateEdgeSupport {
 	}
 
 	@NotNull
+	/**
+	 * Returns {@code stateNumber:configs}, appending {@code =>} and either
+	 * the predicates or the prediction when {@code state} accepts.
+	 *
+	 * @param state state to format; not {@code null}
+	 * @return the diagnostic state label
+	 */
 	static String formatState(@NotNull DFAState state) {
 		StringBuilder buf = new StringBuilder();
 		buf.append(state.stateNumber).append(":").append(state.configs);

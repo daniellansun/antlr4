@@ -13,8 +13,20 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.tool.ast.GrammarAST;
 
+/**
+ * Codegen AST node for a set match such as {@code (A|B|C)}.
+ * The constructor builds an inline set test from the ATN set transition
+ * and records compact two-token or bitmask forms when they apply.
+ * This class does not write source text.
+ */
 public class MatchSet extends MatchToken {
+	/**
+	 * Inline set test built from the ATN set transition.
+	 */
 	@ModelElement public TestSetInline expr;
+	/**
+	 * Capture of the lookahead type tested by {@link #expr}.
+	 */
 	@ModelElement public CaptureNextTokenType capture;
 
 	/**
@@ -24,13 +36,28 @@ public class MatchSet extends MatchToken {
 	 */
 	public final boolean setContainsEOF;
 
-	/** Compact 2-token non-EOF set operands for {@code _matchSet2(state, t1, t2)}. */
+	/**
+	 * First token label of a two-token non-EOF set, or {@code null}
+	 * when {@code _matchSet2} does not apply.
+	 */
 	public final String compactSetT1;
+	/**
+	 * Second token label of a two-token non-EOF set, or {@code null}
+	 * when {@code _matchSet2} does not apply.
+	 */
 	public final String compactSetT2;
 
 	/** Compact single-word bitmask non-EOF set for {@code _matchSetMask(state, shift, mask)}. */
 	public final TestSetInline.Bitset compactSetBitset;
 
+	/**
+	 * Builds the inline set test from the set transition on {@code ast},
+	 * records EOF and compact two-token or bitmask forms, and adds a
+	 * token-type local when neither compact form applies.
+	 *
+	 * @param factory output-model factory building this match
+	 * @param ast grammar node whose ATN transition is a set
+	 */
 	public MatchSet(OutputModelFactory factory, GrammarAST ast) {
 		super(factory, ast);
 		SetTransition st = (SetTransition)ast.atnState.transition(0);

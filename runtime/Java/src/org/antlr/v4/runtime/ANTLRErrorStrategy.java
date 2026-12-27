@@ -48,6 +48,7 @@ public interface ANTLRErrorStrategy {
 	 * for calling {@link Parser#notifyErrorListeners} as appropriate.</p>
 	 *
 	 * @param recognizer the parser instance
+	 * @return the token to treat as the successful match
 	 * @throws RecognitionException if the error strategy was not able to
 	 * recover from the unexpected input symbol
 	 */
@@ -103,6 +104,7 @@ public interface ANTLRErrorStrategy {
 	 * that overrides {@link #sync} to do work must also return {@code true}
 	 * here.</p>
 	 *
+	 * @return {@code true} when generated parsers must call {@link #sync}
 	 * @since 4.13.2.14
 	 */
 	default boolean isSyncRequired() {
@@ -138,6 +140,7 @@ public interface ANTLRErrorStrategy {
 	 * same way a {@link #sync} override must return {@code true} from
 	 * {@link #isSyncRequired}.</p>
 	 *
+	 * @return {@code true} when a successful match must call {@link #reportMatch}
 	 * @since 4.13.2.18
 	 */
 	default boolean isReportMatchRequired() {

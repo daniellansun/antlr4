@@ -8,11 +8,19 @@ import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.tool.Rule;
 
 /**
+ * Codegen AST node for a left-factoring variant rule whose name contains
+ * {@code $lf$}. The constructor stores {@code r} through {@link RuleFunction}.
  *
  * @author Sam Harwell
  */
 public class LeftFactoredRuleFunction extends RuleFunction {
 
+	/**
+	 * Stores the factored rule variant.
+	 *
+	 * @param factory output-model factory building this function
+	 * @param r rule variant whose name contains {@code $lf$}
+	 */
 	public LeftFactoredRuleFunction(OutputModelFactory factory, Rule r) {
 		super(factory, r);
 	}

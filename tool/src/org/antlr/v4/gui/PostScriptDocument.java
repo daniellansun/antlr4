@@ -11,9 +11,18 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
+/**
+ * PostScript page used to draw a parse tree.
+ */
 public class PostScriptDocument {
+	/**
+	 * Default font of this post script document.
+	 */
 	public static final String DEFAULT_FONT = "Courier New";
 
+	/**
+	 * Postscript font names of this post script document.
+	 */
 	public static final Map<String, String> POSTSCRIPT_FONT_NAMES;
 	static {
 		POSTSCRIPT_FONT_NAMES = new HashMap<String, String>();
@@ -31,32 +40,79 @@ public class PostScriptDocument {
 		POSTSCRIPT_FONT_NAMES.put(Font.MONOSPACED + ".bolditalic", "CourierNewPS-BoldItalicMT");
 	}
 
+	/**
+	 * Bounding box width of this post script document.
+	 */
 	protected int boundingBoxWidth;
+	/**
+	 * Bounding box height of this post script document.
+	 */
 	protected int boundingBoxHeight;
 
+	/**
+	 * Font metrics of this post script document.
+	 */
 	protected SystemFontMetrics fontMetrics;
+	/**
+	 * Font name of this post script document.
+	 */
 	protected String fontName;
+	/**
+	 * Font size of this post script document.
+	 */
 	protected int fontSize = 12;
+	/**
+	 * Line width of this post script document.
+	 */
 	protected double lineWidth = 0.3;
+	/**
+	 * Bounding box of this post script document.
+	 */
 	protected String boundingBox;
 
+	/**
+	 * Ps of this post script document.
+	 */
 	protected StringBuilder ps = new StringBuilder();
+	/**
+	 * Whether closed is enabled.
+	 */
 	protected boolean closed = false;
 
+	/**
+	 * Creates a post script document with default arguments.
+	 */
 	public PostScriptDocument() {
 		this(DEFAULT_FONT, 12);
 	}
 
+	/**
+	 * Creates a post script document from {@code fontName}, {@code fontSize}.
+	 *
+	 * @param fontName font family name to measure
+	 * @param fontSize font size in points
+	 */
 	public PostScriptDocument(String fontName, int fontSize) {
 		header();
 		setFont(fontName, fontSize);
 	}
 
+	/**
+	 * Returns the PS.
+	 *
+	 * @return the PS
+	 */
 	public String getPS() {
 		close();
 		return header()+ps.toString();
 	}
 
+	/**
+	 * Sets the page size, in points.
+	 *
+	 * @param w the {@code int} value
+	 * @param h the {@code int} value
+	 */
 	public void boundingBox(int w, int h) {
 		boundingBoxWidth = w;
 		boundingBoxHeight = h;
@@ -64,6 +120,9 @@ public class PostScriptDocument {
 									boundingBoxWidth,boundingBoxHeight);
 	}
 
+	/**
+	 * Finishes the document.
+	 */
 	public void close() {
 		if ( closed ) return;
 //		ps.append("showpage\n");
@@ -71,7 +130,10 @@ public class PostScriptDocument {
 		closed = true;
 	}
 
-	/** Compute the header separately because we need to wait for the bounding box */
+	/** Compute the header separately because we need to wait for the bounding box
+	 *
+	 * @return the PostScript header
+	 */
 	protected StringBuilder header() {
 		StringBuilder b = new StringBuilder();
 		b.append("%!PS-Adobe-3.0 EPSF-3.0\n");
@@ -101,6 +163,12 @@ public class PostScriptDocument {
 		return b;
 	}
 
+	/**
+	 * Sets the font.
+	 *
+	 * @param fontName font family name to measure
+	 * @param fontSize font size in points
+	 */
 	public void setFont(String fontName, int fontSize) {
 		this.fontMetrics = new SystemFontMetrics(fontName);
 		this.fontName = fontMetrics.getFont().getPSName();
@@ -114,24 +182,57 @@ public class PostScriptDocument {
 		ps.append(String.format(Locale.US, "/%s findfont %d scalefont setfont\n", psname, fontSize));
 	}
 
+	/**
+	 * Sets the stroke width.
+	 *
+	 * @param w the {@code double} value
+	 */
 	public void lineWidth(double w) {
 		lineWidth = w;
 		ps.append(w).append(" setlinewidth\n");
 	}
 
+	/**
+	 * Moves the pen to the given point.
+	 *
+	 * @param x the {@code double} value
+	 * @param y the {@code double} value
+	 */
 	public void move(double x, double y) {
 		ps.append(String.format(Locale.US, "%1.3f %1.3f moveto\n", x, y));
 	}
 
+	/**
+	 * Draws a line from the current point to the given point.
+	 *
+	 * @param x the {@code double} value
+	 * @param y the {@code double} value
+	 */
 	public void lineto(double x, double y) {
 		ps.append(String.format(Locale.US, "%1.3f %1.3f lineto\n", x, y));
 	}
 
+	/**
+	 * Draws a line between the two given points.
+	 *
+	 * @param x1 the {@code double} value
+	 * @param y1 the {@code double} value
+	 * @param x2 the {@code double} value
+	 * @param y2 the {@code double} value
+	 */
 	public void line(double x1, double y1, double x2, double y2) {
 		move(x1, y1);
 		lineto(x2, y2);
 	}
 
+	/**
+	 * Appends a rectangle to the current path.
+	 *
+	 * @param x the {@code double} value
+	 * @param y the {@code double} value
+	 * @param width the width
+	 * @param height the height
+	 */
 	public void rect(double x, double y, double width, double height) {
 		line(x, y, x, y + height);
 		line(x, y + height, x + width, y + height);
@@ -139,11 +240,20 @@ public class PostScriptDocument {
 		line(x + width, y, x, y);
 	}
 
-	/** Make red box */
+	/** Make red box
+	 *
+	 * @param x the {@code double} value
+	 * @param y the {@code double} value
+	 * @param width the width
+	 * @param height the height
+	 */
 	public void highlight(double x, double y, double width, double height) {
 		ps.append(String.format(Locale.US, "%1.3f %1.3f %1.3f %1.3f highlight\n", x, y, width, height));
 	}
 
+	/**
+	 * Strokes the current path.
+	 */
 	public void stroke() {
 		ps.append("stroke\n");
 	}
@@ -156,6 +266,13 @@ public class PostScriptDocument {
 //		ps.append(String.format(Locale.US, "%1.3f %1.3f darrow\n", x,y));
 //	}
 
+	/**
+	 * Draws {@code text} at the given point.
+	 *
+	 * @param s the text
+	 * @param x the {@code double} value
+	 * @param y the {@code double} value
+	 */
 	public void text(String s, double x, double y) {
 		StringBuilder buf = new StringBuilder();
 		// escape \, (, ): \\,  \(,  \)
@@ -179,10 +296,30 @@ public class PostScriptDocument {
 	}
 
 	// courier new: wid/hei 7.611979	10.0625
-	/** All chars are 600 thousands of an 'em' wide if courier */
+	/** All chars are 600 thousands of an 'em' wide if courier
+	 *
+	 * @param c character to measure
+	 * @return the width
+	 */
 	public double getWidth(char c) { return fontMetrics.getWidth(c, fontSize); }
+	/**
+	 * Returns the width.
+	 *
+	 * @param s the text
+	 * @return the width
+	 */
 	public double getWidth(String s) { return fontMetrics.getWidth(s, fontSize); }
+	/**
+	 * Returns the line height.
+	 *
+	 * @return the line height
+	 */
 	public double getLineHeight() { return fontMetrics.getLineHeight(fontSize); }
 
+	/**
+	 * Returns the font size.
+	 *
+	 * @return the font size
+	 */
 	public int getFontSize() { return fontSize; }
 }

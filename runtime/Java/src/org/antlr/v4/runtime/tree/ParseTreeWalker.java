@@ -26,6 +26,9 @@ import java.util.Arrays;
  * sharing a parse tree across threads.</p>
  */
 public class ParseTreeWalker {
+	/**
+	 * Shared walker. The instance has no mutable fields.
+	 */
 	public static final ParseTreeWalker DEFAULT = new ParseTreeWalker();
 
 	/**

@@ -104,6 +104,10 @@ public enum CharStreams {
 	 * encoded file on disk.
 	 *
 	 * Reads the entire contents of the file into the result before returning.
+	 *
+	 * @param file UTF-8 file to read
+	 * @return a stream of the decoded file
+	 * @throws IOException if an I/O error occurs reading {@code file}
 	 */
 	public static CharStream fromFile(File file) throws IOException {
 		return fromFile(file, StandardCharsets.UTF_8);
@@ -114,6 +118,12 @@ public enum CharStreams {
 	 * charset of the bytes contained in the file.
 	 *
 	 * Reads the entire contents of the file into the result before returning.
+	 *
+	 * @param file file to read
+	 * @param charset charset used to decode the file bytes
+	 * @return a stream of the decoded file
+	 * @throws IOException if an I/O error occurs reading {@code file}
+	 * @throws NullPointerException when {@code charset} is {@code null}
 	 */
 	public static CharStream fromFile(File file, Charset charset) throws IOException {
 		long size = file.length();
@@ -125,6 +135,10 @@ public enum CharStreams {
 	 * path to a UTF-8 file on disk.
 	 *
 	 * Reads the entire contents of the file into the result before returning.
+	 *
+	 * @param fileName path of a UTF-8 file
+	 * @return a stream of the decoded file
+	 * @throws IOException if an I/O error occurs reading {@code fileName}
 	 */
 	public static CharStream fromFileName(String fileName) throws IOException {
 		return fromFileName(fileName, StandardCharsets.UTF_8);
@@ -136,6 +150,12 @@ public enum CharStreams {
 	 * contained in the file.
 	 *
 	 * Reads the entire contents of the file into the result before returning.
+	 *
+	 * @param fileName path of the file
+	 * @param charset charset used to decode the file bytes
+	 * @return a stream of the decoded file
+	 * @throws IOException if an I/O error occurs reading {@code fileName}
+	 * @throws NullPointerException when {@code charset} is {@code null}
 	 */
 	public static CharStream fromFileName(String fileName, Charset charset) throws IOException {
 		return fromFile(new File(fileName), charset);
@@ -148,6 +168,10 @@ public enum CharStreams {
 	 *
 	 * Reads the entire contents of the {@code InputStream} into
 	 * the result before returning, then closes the {@code InputStream}.
+	 *
+	 * @param is UTF-8 stream to read and close
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code is}
 	 */
 	public static CharStream fromStream(InputStream is) throws IOException {
 		return fromStream(is, StandardCharsets.UTF_8);
@@ -159,6 +183,12 @@ public enum CharStreams {
 	 *
 	 * Reads the entire contents of the {@code InputStream} into
 	 * the result before returning, then closes the {@code InputStream}.
+	 *
+	 * @param is stream to read and close
+	 * @param charset charset used to decode the bytes
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code is}
+	 * @throws NullPointerException when {@code charset} is {@code null}
 	 */
 	public static CharStream fromStream(InputStream is, Charset charset) throws IOException {
 		return fromStream(is, charset, IntStream.UNKNOWN_SOURCE_NAME, -1);
@@ -180,6 +210,19 @@ public enum CharStreams {
 		return fromStream(is, charset, IntStream.UNKNOWN_SOURCE_NAME, inputSize);
 	}
 
+	/**
+	 * Reads {@code is} to completion, closes it, and names the result {@code sourceName}.
+	 * {@code inputSize} is a byte-count hint, or {@code -1} when the length is unknown.
+	 *
+	 * @param is stream to read and close
+	 * @param charset charset used to decode the bytes
+	 * @param sourceName name stored on the resulting stream
+	 * @param inputSize expected byte count, or {@code -1} when unknown
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code is}, or {@code inputSize} exceeds the largest Java array
+	 * @throws NullPointerException when {@code charset} is {@code null}
+	 * @throws IllegalArgumentException when {@code inputSize} is less than {@code -1}
+	 */
 	public static CharStream fromStream(InputStream is, Charset charset, String sourceName, long inputSize) throws IOException {
 		return fromStreamInternal(is, charset, sourceName, inputSize, false);
 	}
@@ -378,6 +421,10 @@ public enum CharStreams {
 	 *
 	 * Reads the entire contents of the {@code channel} into
 	 * the result before returning, then closes the {@code channel}.
+	 *
+	 * @param channel UTF-8 channel to read and close
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code channel}
 	 */
 	public static CharStream fromChannel(ReadableByteChannel channel) throws IOException {
 		return fromChannel(channel, StandardCharsets.UTF_8);
@@ -389,6 +436,12 @@ public enum CharStreams {
 	 *
 	 * Reads the entire contents of the {@code channel} into
 	 * the result before returning, then closes the {@code channel}.
+	 *
+	 * @param channel channel to read and close
+	 * @param charset charset used to decode the bytes
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code channel}
+	 * @throws NullPointerException when {@code charset} is {@code null}
 	 */
 	public static CharStream fromChannel(ReadableByteChannel channel, Charset charset) throws IOException {
 		return fromChannel(
@@ -403,6 +456,10 @@ public enum CharStreams {
 	/**
 	 * Creates a {@link CharStream} given a {@link Reader}. Closes
 	 * the reader before returning.
+	 *
+	 * @param r reader to read and close
+	 * @return a stream of the characters read
+	 * @throws IOException if an I/O error occurs reading {@code r}
 	 */
 	public static CodePointCharStream fromReader(Reader r) throws IOException {
 		return fromReader(r, IntStream.UNKNOWN_SOURCE_NAME);
@@ -411,6 +468,11 @@ public enum CharStreams {
 	/**
 	 * Creates a {@link CharStream} given a {@link Reader} and its
 	 * source name. Closes the reader before returning.
+	 *
+	 * @param r reader to read and close
+	 * @param sourceName name stored on the resulting stream
+	 * @return a stream of the characters read
+	 * @throws IOException if an I/O error occurs reading {@code r}
 	 */
 	public static CodePointCharStream fromReader(Reader r, String sourceName) throws IOException {
 		try {
@@ -431,6 +493,9 @@ public enum CharStreams {
 
 	/**
 	 * Creates a {@link CharStream} given a {@link String}.
+	 *
+	 * @param s source text
+	 * @return a stream of {@code s} named {@link IntStream#UNKNOWN_SOURCE_NAME}
 	 */
 	public static CodePointCharStream fromString(String s) {
 		return CodePointCharStream.fromString(s, IntStream.UNKNOWN_SOURCE_NAME);
@@ -443,6 +508,10 @@ public enum CharStreams {
 	 * <p>UTF-16 code units are converted directly into compact byte / char / int
 	 * storage via {@code CodePointCharStream} without allocating intermediate
 	 * {@link CodePointBuffer} or {@link CharBuffer} wrappers.</p>
+	 *
+	 * @param s source text
+	 * @param sourceName name stored on the resulting stream
+	 * @return a stream of {@code s}
 	 */
 	public static CodePointCharStream fromString(String s, String sourceName) {
 		return CodePointCharStream.fromString(s, sourceName);
@@ -454,6 +523,14 @@ public enum CharStreams {
 	 *
 	 * Reads the entire contents of the {@code channel} into
 	 * the result before returning, then closes the {@code channel}.
+	 *
+	 * @param channel UTF-8 channel to read and close
+	 * @param bufferSize decode buffer length in bytes; must be at least {@code 0}
+	 * @param decodingErrorAction action for malformed input and unmappable characters
+	 * @param sourceName name stored on the resulting stream
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code channel}
+	 * @throws IllegalArgumentException when {@code bufferSize} is negative or {@code decodingErrorAction} is {@code null}
 	 */
 	public static CodePointCharStream fromChannel(
 		ReadableByteChannel channel,
@@ -465,6 +542,21 @@ public enum CharStreams {
 		return fromChannel(channel, StandardCharsets.UTF_8, bufferSize, decodingErrorAction, sourceName, -1);
 	}
 
+	/**
+	 * Reads {@code channel} to completion, closes it, and names the result {@code sourceName}.
+	 * {@code inputSize} is a byte-count hint, or {@code -1} when the length is unknown.
+	 *
+	 * @param channel channel to read and close
+	 * @param charset charset used to decode the bytes
+	 * @param bufferSize decode buffer length in bytes; must be at least {@code 0}
+	 * @param decodingErrorAction action for malformed input and unmappable characters
+	 * @param sourceName name stored on the resulting stream
+	 * @param inputSize expected byte count, or {@code -1} when unknown
+	 * @return a stream of the decoded bytes
+	 * @throws IOException if an I/O error occurs reading {@code channel}, or {@code inputSize} exceeds the largest Java array
+	 * @throws NullPointerException when {@code charset} is {@code null}
+	 * @throws IllegalArgumentException when {@code bufferSize} is negative, {@code decodingErrorAction} is {@code null}, or {@code inputSize} is less than {@code -1}
+	 */
 	public static CodePointCharStream fromChannel(
 		ReadableByteChannel channel,
 		Charset charset,
@@ -478,6 +570,22 @@ public enum CharStreams {
 		return CodePointCharStream.fromBuffer(codePointBuffer, sourceName);
 	}
 
+	/**
+	 * Reads {@code channel} to completion, closes it, and returns the decoded code points.
+	 * {@code inputSize} is a byte-count hint, or {@code -1} when the length is unknown.
+	 * When {@code decodingErrorAction} is {@link CodingErrorAction#REPORT}, malformed input
+	 * fails with an {@link IOException}.
+	 *
+	 * @param channel channel to read and close
+	 * @param charset charset used to decode the bytes
+	 * @param bufferSize decode buffer length in bytes; must be at least {@code 0}
+	 * @param decodingErrorAction action for malformed input and unmappable characters
+	 * @param inputSize expected byte count, or {@code -1} when unknown
+	 * @return the decoded code points
+	 * @throws IOException if an I/O error occurs reading {@code channel}, decoding reports an error, or {@code inputSize} exceeds the largest Java array
+	 * @throws NullPointerException when {@code charset} is {@code null}
+	 * @throws IllegalArgumentException when {@code bufferSize} is negative, {@code decodingErrorAction} is {@code null}, or {@code inputSize} is less than {@code -1}
+	 */
 	public static CodePointBuffer bufferFromChannel(
 		ReadableByteChannel channel,
 		Charset charset,

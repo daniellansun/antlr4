@@ -40,15 +40,47 @@ import java.util.List;
  * and companion flat precedence, LL(2), and outlined-arm helpers.
  */
 final class FlatCstRuleEmitter {
+	/**
+	 * State shared while lowering one rule to flat CST source.
+	 */
 	static final class EmitContext {
+		/**
+		 * Parser model being lowered.
+		 */
 		final Parser parser;
+		/**
+		 * Grammar that owns the rule.
+		 */
 		final Grammar grammar;
+		/**
+		 * Name of the rule being lowered.
+		 */
 		final String ruleName;
+		/**
+		 * ATN start-state number of the rule.
+		 */
 		final int startState;
+		/**
+		 * {@code true} when the rule is directly left-recursive.
+		 */
 		final boolean inLeftRecRule;
+		/**
+		 * {@code true} when the outermost alternative wrapper should not be emitted again.
+		 */
 		boolean skipRootOuterAlt;
+		/**
+		 * Operation already proved by the surrounding flat decision, or {@code null}.
+		 */
 		SrcOp flatVerifiedOp;
 
+		/**
+		 * Copies the rule identity from {@code rf}.
+		 *
+		 * @param parser parser model
+		 * @param grammar owning grammar
+		 * @param rf rule function being lowered
+		 * @param inLeftRecRule {@code true} when the rule is directly left-recursive
+		 */
 		EmitContext(Parser parser, Grammar grammar, RuleFunction rf, boolean inLeftRecRule) {
 			this.parser = parser;
 			this.grammar = grammar;
@@ -59,13 +91,29 @@ final class FlatCstRuleEmitter {
 	}
 
 	private static final class LocalNeeds {
+		/**
+		 * {@code true} when the worker needs an {@code _la} local.
+		 */
 		boolean needsLa;
+		/**
+		 * {@code true} when the worker needs an {@code _alt} local.
+		 */
 		boolean needsAlt;
 	}
 
 	private FlatCstRuleEmitter() {
 	}
 
+	/**
+	 * Appends the public entry, private worker, and any flat helpers for {@code rf}.
+	 *
+	 * @param parser parser model
+	 * @param g owning grammar
+	 * @param rf rule function
+	 * @param out destination for rendered method source
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitRule(Parser parser, Grammar g, RuleFunction rf, List<String> out) throws IOException {
 		boolean isLeftRec = rf instanceof LeftRecursiveRuleFunction;
 		out.add(renderPublicEntry(rf, isLeftRec));

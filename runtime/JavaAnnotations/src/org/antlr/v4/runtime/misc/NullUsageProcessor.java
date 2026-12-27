@@ -59,15 +59,29 @@ import java.util.Set;
  */
 @SupportedAnnotationTypes({NullUsageProcessor.NotNullClassName, NullUsageProcessor.NullableClassName})
 public class NullUsageProcessor extends AbstractProcessor {
+	/**
+	 * Binary name of the {@code NotNull} annotation this processor checks.
+	 */
 	public static final String NotNullClassName = "org.antlr.v4.runtime.misc.NotNull";
+	/**
+	 * Binary name of the {@code Nullable} annotation this processor checks.
+	 */
 	public static final String NullableClassName = "org.antlr.v4.runtime.misc.Nullable";
 
 	private TypeElement notNullType;
 	private TypeElement nullableType;
 
+	/**
+	 * Creates a processor. Annotation types are resolved on the first round.
+	 */
 	public NullUsageProcessor() {
 	}
 
+	/**
+	 * Returns the newest Java source version this processor understands, capped at Java 8.
+	 *
+	 * @return the newest Java source version this processor understands, capped at Java 8
+	 */
 	@Override
 	public SourceVersion getSupportedSourceVersion() {
 		SourceVersion latestSupported = SourceVersion.latestSupported();
@@ -84,6 +98,13 @@ public class NullUsageProcessor extends AbstractProcessor {
 		}
 	}
 
+	/**
+	 * Checks {@code NotNull} and {@code Nullable} uses in this round and returns {@code true} so later processors do not see them.
+	 *
+	 * @param annotations annotations claimed by this processing round
+	 * @param roundEnv environment for the current annotation-processing round
+	 * @return {@code true} so later processors do not see these annotations
+	 */
 	@Override
 	public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
 		if (!checkClassNameConstants()) {

@@ -66,21 +66,62 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 	 * emission and the ST4 fragment bridge).
 	 */
 	public enum OuterAltEntryKind {
+		/**
+		 * Enter-outer-alt was merged into {@code _enter1}. Selects template {@code outerAltMerged1}.
+		 */
 		MERGED_ALT1("outerAltMerged1"),
+		/**
+		 * Deferred alt-block arm with fused direct entry and context swap. Selects template {@code outerAltDeferredAltFused}.
+		 */
 		DEFERRED_ALT_FUSED("outerAltDeferredAltFused"),
+		/**
+		 * Deferred labeled alt-block arm that still tests {@code _localctx == null}. Selects template {@code outerAltDeferredAltLabeledTernary}.
+		 */
 		DEFERRED_ALT_LABELED_TERNARY("outerAltDeferredAltLabeledTernary"),
+		/**
+		 * Deferred labeled alt-block arm. Selects template {@code outerAltDeferredAltLabeled}.
+		 */
 		DEFERRED_ALT_LABELED("outerAltDeferredAltLabeled"),
+		/**
+		 * Deferred unlabeled alt-block arm. Selects template {@code outerAltDeferredAltBase}.
+		 */
 		DEFERRED_ALT_BASE("outerAltDeferredAltBase"),
+		/**
+		 * Deferred left-recursive outermost alternative. Selects template {@code outerAltDeferredLeftRec}.
+		 */
 		DEFERRED_LEFT_REC("outerAltDeferredLeftRec"),
+		/**
+		 * Deferred sync arm with a fused entry. Selects template {@code outerAltDeferredSyncFused}.
+		 */
 		DEFERRED_SYNC_FUSED("outerAltDeferredSyncFused"),
+		/**
+		 * Deferred labeled sync arm with a fused entry. Selects template {@code outerAltDeferredSyncLabeledFused}.
+		 */
 		DEFERRED_SYNC_LABELED_FUSED("outerAltDeferredSyncLabeledFused"),
+		/**
+		 * Deferred base sync arm with a fused entry. Selects template {@code outerAltDeferredSyncBaseFused}.
+		 */
 		DEFERRED_SYNC_BASE_FUSED("outerAltDeferredSyncBaseFused"),
+		/**
+		 * Deferred sync arm using the unfused entry. Selects template {@code outerAltDeferredSyncLegacy}.
+		 */
 		DEFERRED_SYNC_LEGACY("outerAltDeferredSyncLegacy"),
+		/**
+		 * Outermost alternative whose context was built at rule entry. Selects template {@code outerAltDirectInit}.
+		 */
 		DIRECT_INIT("outerAltDirectInit"),
+		/**
+		 * Ordinary outermost alternative entry. Selects template {@code outerAltStandard}.
+		 */
 		STANDARD("outerAltStandard");
 
 		private final String templateName;
 
+		/**
+		 * Stores the legacy StringTemplate name for this entry strategy.
+		 *
+		 * @param templateName template selected for this kind
+		 */
 		OuterAltEntryKind(String templateName) {
 			this.templateName = templateName;
 		}
@@ -107,13 +148,23 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 	/** Entry codegen strategy for this outermost alternative. */
 	public OuterAltEntryKind entryKind = OuterAltEntryKind.STANDARD;
 
+	/**
+	 * Stores {@code alt} and copies its alternative label, if any.
+	 *
+	 * @param factory output-model factory building this block
+	 * @param alt grammar alternative this block implements
+	 */
 	public CodeBlockForOuterMostAlt(OutputModelFactory factory, Alternative alt) {
 		super(factory);
 		this.alt = alt;
 		altLabel = alt.ast.altLabel!=null ? alt.ast.altLabel.getText() : null;
 	}
 
-	/** Returns the target sub-template name corresponding to {@link #entryKind}. */
+	/**
+	 * Returns the target sub-template name corresponding to {@link #entryKind}.
+	 *
+	 * @return template name for the current entry kind, or the standard kind when unset
+	 */
 	public String getEntryTemplate() {
 		return (entryKind != null ? entryKind : OuterAltEntryKind.STANDARD).getTemplateName();
 	}

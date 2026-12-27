@@ -90,6 +90,14 @@ public final class DfaEvictionPolicy {
 		return lowWaterRatio;
 	}
 
+	/**
+	 * Returns {@code true} when {@code obj} is a {@link DfaEvictionPolicy} with
+	 * the same lexer protection, minimum state count, and low-water ratio.
+	 *
+	 * @param obj object to compare
+	 * @return {@code true} when all three policy fields are equal
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (this == obj) {
@@ -104,6 +112,13 @@ public final class DfaEvictionPolicy {
 			&& Float.compare(lowWaterRatio, other.lowWaterRatio) == 0;
 	}
 
+	/**
+	 * Mixes lexer protection, {@link #getMinStatesToEvict()}, and
+	 * {@link #getLowWaterRatio()} into a hash code.
+	 *
+	 * @return the policy hash code
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public int hashCode() {
 		int h = protectLexerDfas ? 1231 : 1237;
@@ -112,6 +127,12 @@ public final class DfaEvictionPolicy {
 		return h;
 	}
 
+	/**
+	 * Returns {@code DfaEvictionPolicy{protectLexerDfas=..., minStatesToEvict=..., lowWaterRatio=...}}.
+	 *
+	 * @return the policy text
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public String toString() {
 		return "DfaEvictionPolicy{protectLexerDfas=" + protectLexerDfas

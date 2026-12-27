@@ -10,6 +10,12 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 /** Action chunk referencing the {@code channel} property of a labeled token. */
 public class TokenPropertyRef_channel extends TokenPropertyRef {
+	/**
+	 * Stores the enclosing context and the token label.
+	 *
+	 * @param ctx context of the action that contains the reference
+	 * @param label token label whose property is referenced
+	 */
 	public TokenPropertyRef_channel(StructDecl ctx, String label) {
 		super(ctx, label);
 	}

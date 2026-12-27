@@ -40,6 +40,14 @@ public class AltBlock extends Choice {
 	 */
 	public DirectLL2Switch directLl2;
 
+	/**
+	 * Creates an alternative choice and stores the ATN decision number of
+	 * {@code blkOrEbnfRootAST}.
+	 *
+	 * @param factory output-model factory building this choice
+	 * @param blkOrEbnfRootAST block or subrule root whose ATN state holds the decision
+	 * @param alts code blocks for the alternatives
+	 */
 	public AltBlock(OutputModelFactory factory,
 					GrammarAST blkOrEbnfRootAST,
 					List<CodeBlockForAlt> alts)

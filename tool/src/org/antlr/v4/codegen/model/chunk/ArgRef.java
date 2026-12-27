@@ -10,6 +10,12 @@ import org.antlr.v4.codegen.model.decl.StructDecl;
 
 /** Action chunk referencing a rule parameter argument in target code. */
 public class ArgRef extends LocalRef {
+	/**
+	 * Stores the enclosing context and the parameter name on {@link LocalRef}.
+	 *
+	 * @param ctx context that defines the rule parameter
+	 * @param name parameter name referenced by the action
+	 */
 	public ArgRef(StructDecl ctx, String name) {
 		super(ctx, name);
 	}

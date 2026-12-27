@@ -19,17 +19,41 @@ import java.util.Set;
  */
 public class Graph<T> {
 
+	/**
+	 * Vertex in a dependency graph of grammar names.
+	 */
 	public static class Node<T> {
+		/**
+		 * Payload of this node.
+		 */
 		public T payload;
+		/**
+		 * Points at which nodes?.
+		 */
 		public List<Node<T>> edges = Collections.emptyList(); // points at which nodes?
 
+		/**
+		 * Creates a node from {@code payload}.
+		 *
+		 * @param payload the payload
+		 */
 		public Node(T payload) { this.payload = payload; }
 
+		/**
+		 * Adds edge.
+		 *
+		 * @param n the {@code Node} value
+		 */
 		public void addEdge(Node<T> n) {
 			if ( edges==Collections.EMPTY_LIST ) edges = new ArrayList<Node<T>>();
 			if ( !edges.contains(n) ) edges.add(n);
 		}
 
+		/**
+		 * Returns the debug text of this node.
+		 *
+		 * @return the debug text of this node
+		 */
 		@Override
 		public String toString() { return payload.toString(); }
 	}
@@ -37,6 +61,12 @@ public class Graph<T> {
 	/** Map from node payload to node containing it */
 	protected Map<T,Node<T>> nodes = new LinkedHashMap<T,Node<T>>();
 
+	/**
+	 * Adds edge.
+	 *
+	 * @param a the {@code T} value
+	 * @param b the {@code T} value
+	 */
 	public void addEdge(T a, T b) {
 		//System.out.println("add edge "+a+" to "+b);
 		Node<T> a_node = getNode(a);
@@ -44,6 +74,12 @@ public class Graph<T> {
 		a_node.addEdge(b_node);
 	}
 
+	/**
+	 * Returns the node.
+	 *
+	 * @param a the {@code T} value
+	 * @return the node
+	 */
 	public Node<T> getNode(T a) {
 		Node<T> existing = nodes.get(a);
 		if ( existing!=null ) return existing;
@@ -62,6 +98,8 @@ public class Graph<T> {
 	 *
 	 *  So if this gives nonreversed postorder traversal, I get the order
 	 *  I want.
+	 *
+	 * @return the nodes in an order that respects every edge
 	 */
 	public List<T> sort() {
 		int n = nodes.size();
@@ -78,6 +116,13 @@ public class Graph<T> {
 		return sorted;
 	}
 
+	/**
+	 * Visits {@code n} and then the nodes it reaches that are not yet in {@code visited}.
+	 *
+	 * @param n the {@code Node} value
+	 * @param visited state numbers already entered on this walk
+	 * @param sorted the sorted
+	 */
 	public void DFS(Node<T> n, Set<Node<T>> visited, ArrayList<T> sorted) {
 		if ( visited.contains(n) ) return;
 		visited.add(n);

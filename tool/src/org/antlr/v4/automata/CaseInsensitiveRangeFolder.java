@@ -51,13 +51,34 @@ final class CaseInsensitiveRangeFolder {
 	}
 
 	private static final class RunTables {
+		/**
+		 * Instance of this run tables.
+		 */
 		static final RunTables INSTANCE = load();
 
+		/**
+		 * Lower starts of this run tables.
+		 */
 		final int[] lowerStarts;
+		/**
+		 * Lower ends of this run tables.
+		 */
 		final int[] lowerEnds;
+		/**
+		 * Lower deltas of this run tables.
+		 */
 		final int[] lowerDeltas;
+		/**
+		 * Upper starts of this run tables.
+		 */
 		final int[] upperStarts;
+		/**
+		 * Upper ends of this run tables.
+		 */
 		final int[] upperEnds;
+		/**
+		 * Upper deltas of this run tables.
+		 */
 		final int[] upperDeltas;
 
 		private RunTables(int[] lowerStarts, int[] lowerEnds, int[] lowerDeltas,
@@ -109,6 +130,10 @@ final class CaseInsensitiveRangeFolder {
 	/**
 	 * Adds {@code [from..to]} and all Unicode 16.0 {@code toLowerCase}/{@code toUpperCase}
 	 * counterparts of code points in {@code [from..to]} into {@code out}.
+	 *
+	 * @param from start of an interval, or the dependency-graph source
+	 * @param to the {@code int} value
+	 * @param out the out
 	 */
 	static void foldRange(int from, int to, IntervalSet out) {
 		if (from > to) {
@@ -137,6 +162,9 @@ final class CaseInsensitiveRangeFolder {
 	/**
 	 * Adds {@code cp} and its Unicode 16.0 {@code toLowerCase}/{@code toUpperCase}
 	 * counterparts into {@code out}.
+	 *
+	 * @param cp the {@code int} value
+	 * @param out the out
 	 */
 	static void foldCodePoint(int cp, IntervalSet out) {
 		out.add(cp);
@@ -150,6 +178,12 @@ final class CaseInsensitiveRangeFolder {
 		}
 	}
 
+	/**
+	 * Returns lower for this case insensitive range folder.
+	 *
+	 * @param cp the {@code int} value
+	 * @return lower for this case insensitive range folder
+	 */
 	static int toLower(int cp) {
 		if (cp <= 0x7F) {
 			return (cp >= 'A' && cp <= 'Z') ? (cp + 32) : cp;
@@ -161,6 +195,12 @@ final class CaseInsensitiveRangeFolder {
 		return mapSingle(cp, tables.lowerStarts, tables.lowerEnds, tables.lowerDeltas);
 	}
 
+	/**
+	 * Returns upper for this case insensitive range folder.
+	 *
+	 * @param cp the {@code int} value
+	 * @return upper for this case insensitive range folder
+	 */
 	static int toUpper(int cp) {
 		if (cp <= 0x7F) {
 			return (cp >= 'a' && cp <= 'z') ? (cp - 32) : cp;
@@ -178,6 +218,10 @@ final class CaseInsensitiveRangeFolder {
 	 * code points (such as {@code [A-z]} spanning {@code [\]^_`}); returns {@code null}
 	 * otherwise (including pure-cased mixed ranges such as Cyrillic {@code [А-я]} or
 	 * Deseret, and titlecase/uncased endpoints such as {@code ǅ} or {@code ß}).
+	 *
+	 * @param from start of an interval, or the dependency-graph source
+	 * @param to the {@code int} value
+	 * @return a non-empty string of uncased interior characters when {@code [from..to]} mixes pure-lowercase and pure-uppercase endpoints and spans uncased interior code p...
 	 */
 	static String findUnimpliedCharacters(int from, int to) {
 		if (from >= to) {
@@ -218,6 +262,11 @@ final class CaseInsensitiveRangeFolder {
 	 * Returns the lowest code point in {@code [a..b]} already present in {@code set},
 	 * or {@code -1} if {@code set} does not intersect {@code [a..b]}. Runs in
 	 * {@code O(log I)} over {@code set.getIntervals()}.
+	 *
+	 * @param set the set
+	 * @param a the {@code int} value
+	 * @param b the {@code int} value
+	 * @return the lowest code point in {@code [a..b]} already present in {@code set}, or {@code -1} if {@code set} does not intersect {@code [a..b]}
 	 */
 	static int firstOverlapCodePoint(IntervalSet set, int a, int b) {
 		if (a > b || set == null || set.isNil()) {
@@ -245,6 +294,14 @@ final class CaseInsensitiveRangeFolder {
 		return iv.a <= b ? Math.max(a, iv.a) : -1;
 	}
 
+	/**
+	 * Returns whether interval overlap is present.
+	 *
+	 * @param set the set
+	 * @param a the {@code int} value
+	 * @param b the {@code int} value
+	 * @return {@code true} when interval overlap is present
+	 */
 	static boolean hasIntervalOverlap(IntervalSet set, int a, int b) {
 		return firstOverlapCodePoint(set, a, b) >= 0;
 	}
@@ -299,6 +356,9 @@ final class CaseInsensitiveRangeFolder {
 	 * Returns {@code 1} for pure lowercase ({@code toUpper != cp && toLower == cp}),
 	 * {@code 2} for pure uppercase ({@code toLower != cp && toUpper == cp}), and
 	 * {@code 0} for uncased or titlecase characters.
+	 *
+	 * @param cp the {@code int} value
+	 * @return {@code 1} for pure lowercase ({@code toUpper != cp && toLower == cp}), {@code 2} for pure uppercase ({@code toLower != cp && toUpper == cp}), and {@code 0} f...
 	 */
 	private static int classifyPureCase(int cp) {
 		int lo = toLower(cp);
@@ -316,6 +376,13 @@ final class CaseInsensitiveRangeFolder {
 		return toLower(cp) != cp || toUpper(cp) != cp;
 	}
 
+	/**
+	 * Creates set or range transition.
+	 *
+	 * @param target state whose lookahead is computed
+	 * @param set the set
+	 * @return the resulting {@code Transition}
+	 */
 	static Transition createSetOrRangeTransition(ATNState target, IntervalSet set) {
 		if (set.getIntervals().size() == 1) {
 			Interval interval = set.getIntervals().get(0);
@@ -324,6 +391,13 @@ final class CaseInsensitiveRangeFolder {
 		return new SetTransition(target, set);
 	}
 
+	/**
+	 * Creates case insensitive code point transition.
+	 *
+	 * @param target state whose lookahead is computed
+	 * @param codePoint Unicode code point, or an unused value when the escape is not a code point
+	 * @return the resulting {@code Transition}
+	 */
 	static Transition createCaseInsensitiveCodePointTransition(ATNState target, int codePoint) {
 		int lower = toLower(codePoint);
 		int upper = toUpper(codePoint);
@@ -341,6 +415,14 @@ final class CaseInsensitiveRangeFolder {
 		return createSetOrRangeTransition(target, set);
 	}
 
+	/**
+	 * Adds the case-folded form of the inclusive range {@code a} through {@code b} to {@code set}.
+	 *
+	 * @param set the set
+	 * @param a the {@code int} value
+	 * @param b the {@code int} value
+	 * @return {@code true} when that folded set already overlapped {@code set}
+	 */
 	static boolean addFoldedRangeCheckingOverlap(IntervalSet set, int a, int b) {
 		IntervalSet folded = new IntervalSet();
 		foldRange(a, b, folded);
@@ -349,6 +431,13 @@ final class CaseInsensitiveRangeFolder {
 		return collided;
 	}
 
+	/**
+	 * Adds {@code cp} and its simple case folds to {@code set}.
+	 *
+	 * @param set the set
+	 * @param cp the {@code int} value
+	 * @return {@code true} when {@code cp} or a fold was already in {@code set}
+	 */
 	static boolean addFoldedCodePointCheckingOverlap(IntervalSet set, int cp) {
 		int lower = toLower(cp);
 		int upper = toUpper(cp);
@@ -365,6 +454,12 @@ final class CaseInsensitiveRangeFolder {
 		return collided;
 	}
 
+	/**
+	 * Formats set collision text.
+	 *
+	 * @param ast grammar AST to convert or walk
+	 * @return the resulting {@code String}
+	 */
 	static String formatSetCollisionText(GrammarAST ast) {
 		if (ast.getChildren() == null) {
 			return ast.getText();

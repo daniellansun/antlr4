@@ -37,6 +37,7 @@ import java.util.TreeMap;
  * giving lock-free readers a single volatile load plus a plain array load with
  * full JMM happens-before on all CPUs.</p>
  *
+ * @param <T> the edge value type
  * @author Sam Harwell
  */
 public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
@@ -95,14 +96,46 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 */
 	private final boolean singleProbe;
 
+	/**
+	 * Creates an empty hashed map with a table length of 8 that is not
+	 * DFA-backed.
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 */
 	public HashEdgeMap(int minIndex, int maxIndex) {
 		this(minIndex, maxIndex, DEFAULT_MAX_SIZE, false);
 	}
 
+	/**
+	 * Creates an empty hashed map that is not DFA-backed.
+	 *
+	 * <p>The table length is {@code 1} when {@code maxSparseSize <= 1},
+	 * {@code 1 << 30} when {@code maxSparseSize} exceeds that value, and
+	 * otherwise the smallest power of two greater than or equal to
+	 * {@code maxSparseSize}.</p>
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 * @param maxSparseSize requested table length before rounding
+	 */
 	public HashEdgeMap(int minIndex, int maxIndex, int maxSparseSize) {
 		this(minIndex, maxIndex, maxSparseSize, false);
 	}
 
+	/**
+	 * Creates an empty hashed map.
+	 *
+	 * <p>The map is not identity-indexed. A single probe slot is used when
+	 * the inclusive key span is at most 4096. A DFA-backed map allocates a
+	 * {@code DFAState[]} value table. {@code maxSparseSize} is rounded the
+	 * same way as {@link #HashEdgeMap(int, int, int)}.</p>
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 * @param maxSparseSize requested table length before power-of-two rounding
+	 * @param dfaBacked {@code true} to allocate a {@code DFAState[]} table
+	 */
 	HashEdgeMap(int minIndex, int maxIndex, int maxSparseSize, boolean dfaBacked) {
 		super(minIndex, maxIndex, dfaBacked);
 		int cap = normalizePowerOfTwo(maxSparseSize);
@@ -127,6 +160,20 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * {@link DFAState}-backed maps (such as {@link DFA} precedence start
 	 * states, {@code minIndex == 0 && maxIndex <= 0xFFFF}), immediately
 	 * populating {@link DFAState#fastEdges} for O(1) lookup.
+	 *
+	 * <p>{@code key} is used as the slot index and is not checked against
+	 * {@code [minIndex, maxIndex]}. The map is DFA-backed, identity-indexed,
+	 * and reports {@link #size()} {@code 1} even when {@code value} is
+	 * {@code null}.</p>
+	 *
+	 * @param minIndex inclusive minimum key recorded on the map
+	 * @param maxIndex inclusive maximum key recorded on the map
+	 * @param key slot written in both the key and value arrays
+	 * @param value value stored at that slot; may be {@code null}
+	 * @param cap length of both arrays
+	 * @return a one-slot identity-indexed map
+	 * @throws ArrayIndexOutOfBoundsException if {@code key} is outside
+	 * {@code [0, cap)}
 	 */
 	static HashEdgeMap<DFAState> ofDirectSingle(int minIndex, int maxIndex, int key, @Nullable DFAState value, int cap) {
 		int[] ks = new int[cap];
@@ -140,11 +187,45 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * Fast unpublished 2-entry promotion from {@link SingletonEdgeMap#put},
 	 * avoiding intermediate lock acquisition and array cloning on the common
 	 * non-colliding case.
+	 *
+	 * <p>Calls {@link #ofTwo(int, int, int, Object, int, Object, boolean)}
+	 * with {@code dfaBacked} {@code false}.</p>
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 * @param k1 first key
+	 * @param v1 first value
+	 * @param k2 second key
+	 * @param v2 second value
+	 * @return the map holding the two entries
 	 */
 	static <T> AbstractEdgeMap<T> ofTwo(int minIndex, int maxIndex, int k1, T v1, int k2, T v2) {
 		return ofTwo(minIndex, maxIndex, k1, v1, k2, v2, false);
 	}
 
+	/**
+	 * Builds an unpublished map holding {@code k1 -> v1} and
+	 * {@code k2 -> v2}.
+	 *
+	 * <p>When the keys land in different slots of an 8-element table, both
+	 * pairs are stored as given and the size is {@code 2}, even if a key is
+	 * outside the index range or a value is {@code null}. When the slots
+	 * collide, both pairs are inserted with
+	 * {@link #putUnderOwnerLock(int, Object)}, which drops an out-of-range
+	 * key and may resize or promote the map.</p>
+	 *
+	 * @param minIndex inclusive minimum key
+	 * @param maxIndex inclusive maximum key
+	 * @param k1 first key
+	 * @param v1 first value
+	 * @param k2 second key
+	 * @param v2 second value
+	 * @param dfaBacked {@code true} to require each non-null value to be a
+	 * {@link DFAState} and to allocate a {@code DFAState[]} table
+	 * @return the map holding the entries that were stored
+	 * @throws ClassCastException if {@code dfaBacked} is {@code true} and
+	 * either non-null value is not a {@link DFAState}
+	 */
 	static <T> AbstractEdgeMap<T> ofTwo(int minIndex, int maxIndex, int k1, T v1, int k2, T v2, boolean dfaBacked) {
 		if (dfaBacked && ((v1 != null && !(v1 instanceof DFAState)) || (v2 != null && !(v2 instanceof DFAState)))) {
 			throw new ClassCastException("Non-DFAState value in dfaBacked edge map");
@@ -166,6 +247,14 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return result.putUnderOwnerLock(k2, v2);
 	}
 
+	/**
+	 * Rounds a requested table length up to a power of two.
+	 *
+	 * @param n requested length
+	 * @return {@code 1} when {@code n <= 1}, {@code 1 << 30} when {@code n}
+	 * exceeds that shift, otherwise the smallest power of two greater than
+	 * or equal to {@code n}
+	 */
 	static int normalizePowerOfTwo(int n) {
 		if (n <= 1) {
 			return 1;
@@ -190,6 +279,18 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * inserting {@code extraKey -> extraValue}). Caller must hold {@code src}'s
 	 * monitor or the owning {@link DFAState} monitor. Returns {@code null} if
 	 * the bounded probe window overflows at {@code capacity}.
+	 *
+	 * @param src map being copied
+	 * @param capacity length of the new table
+	 * @param allowDirect {@code true} to keep identity indexing when
+	 * {@code src.minIndex >= 0} and every retained key fits in
+	 * {@code [0, capacity)}
+	 * @param hasExclude {@code true} to omit {@code excludeKey}
+	 * @param excludeKey key skipped when {@code hasExclude} is {@code true}
+	 * @param hasExtra {@code true} to write one extra entry
+	 * @param extraKey key written when {@code hasExtra} is {@code true}
+	 * @param extraValue value written for {@code extraKey}
+	 * @return the new map, or {@code null} when the probe window overflows
 	 */
 	@SuppressWarnings("unchecked")
 	private static <T> HashEdgeMap<T> tryBuildCopy(@NotNull HashEdgeMap<T> src,
@@ -257,7 +358,18 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return false;
 	}
 
-	/** Returns 1 if newly inserted, 0 if replaced, or -1 on probe overflow. */
+	/**
+	 * Inserts or replaces {@code key} in an unpublished table.
+	 *
+	 * @param dstKeys key array being filled
+	 * @param dstVals value array being filled
+	 * @param mask bit mask for the table length, {@code dstVals.length - 1}
+	 * @param probeLimit number of slots to test, including the home slot
+	 * @param key key to insert or replace
+	 * @param value value to store
+	 * @return {@code 1} if newly inserted, {@code 0} if an existing key was
+	 * replaced, or {@code -1} when the probe window overflows
+	 */
 	private static int insertOrReplaceUnpublished(int[] dstKeys, Object[] dstVals,
 												  int mask, int probeLimit, int key, Object value) {
 		int base = key & mask;
@@ -277,22 +389,50 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return -1;
 	}
 
-	/** Identity-indexed layout. Package-private; not part of the public API. */
+	/**
+	 * Returns whether this map is identity-indexed.
+	 *
+	 * <p>Slot {@code i} then holds key {@code i}. Package-private; not part
+	 * of the public API.</p>
+	 *
+	 * @return {@code true} when {@link #getDirect(int)} is valid
+	 */
 	boolean isDirectIndex() {
 		return directIndex;
 	}
 
-	/** Table length. Package-private; used by tests and {@link ArrayEdgeMap}. */
+	/**
+	 * Returns the value-table length.
+	 *
+	 * <p>Package-private; used by tests and {@link ArrayEdgeMap}.</p>
+	 *
+	 * @return the current value-array length
+	 */
 	int tableLength() {
 		return fastValues.length;
 	}
 
-	/** Single volatile snapshot of {@link #fastValues} for lock-free bulk readers. */
+	/**
+	 * Returns the current value array.
+	 *
+	 * <p>Single volatile snapshot of {@link #fastValues} for lock-free bulk
+	 * readers. The result is that array reference, not a clone.</p>
+	 *
+	 * @return the current value array
+	 * @since 4.13.2.25
+	 */
 	Object[] fastValuesSnapshot() {
 		return fastValues;
 	}
 
-	/** Package-private slot reader for tests and diagnostics. */
+	/**
+	 * Returns the value at slot {@code i} of the current value array.
+	 *
+	 * <p>Package-private; used by tests and diagnostics.</p>
+	 *
+	 * @param i slot index in the current value array
+	 * @return the value at that slot, or {@code null} when it is empty
+	 */
 	@SuppressWarnings("unchecked")
 	T slotValue(int i) {
 		return (T) fastValues[i];
@@ -301,6 +441,9 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	/**
 	 * Backing snapshot array for an identity-indexed map, or {@code null} when
 	 * this map is hashed. Slot {@code i} holds key {@code i}. Package-private.
+	 *
+	 * @return the value array when {@link #isDirectIndex()} is {@code true};
+	 * otherwise {@code null}
 	 */
 	Object[] directTable() {
 		return directIndex ? fastValues : null;
@@ -310,6 +453,10 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * Zero-copy {@code DFAState[]} backing array for an identity-indexed
 	 * {@link DFAState} map. Throws {@link IllegalStateException} when this map
 	 * is not both DFA-backed and identity-indexed. Package-private.
+	 *
+	 * @return the live {@code DFAState[]} value array
+	 * @throws IllegalStateException if this map is not both DFA-backed and
+	 * identity-indexed
 	 */
 	@NotNull
 	DFAState[] directDfaTable() {
@@ -323,6 +470,10 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 	 * Identity lookup. Valid only when {@link #isDirectIndex()} is true.
 	 * Keys outside {@code [0, tableLength)} miss. Does not read the key word,
 	 * so a hashed map must not be queried through this method.
+	 *
+	 * @param key slot and key to load
+	 * @return the value at that slot, or {@code null} when {@code key} is
+	 * outside the table
 	 */
 	@SuppressWarnings("unchecked")
 	final T getDirect(int key) {
@@ -333,26 +484,65 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return null;
 	}
 
+	/**
+	 * Returns the backing key array, not a copy.
+	 *
+	 * <p>In a hashed map, {@code keys[i]} is meaningful when slot {@code i}
+	 * of the value array is non-null. In an identity-indexed map, slot
+	 * {@code i} holds key {@code i}.</p>
+	 *
+	 * @return the key array
+	 */
 	@NotNull
 	/*package*/ int[] getKeys() {
 		return keys;
 	}
 
+	/**
+	 * Returns the {@code size} field. {@code ofDirectSingle} and {@code ofTwo}
+	 * set that field even when a stored value is null.
+	 *
+	 * @return the {@code size} field
+	 */
 	@Override
 	public int size() {
 		return size;
 	}
 
+	/**
+	 * Returns {@code true} when {@link #size()} is {@code 0}.
+	 *
+	 * @return {@code true} when the {@code size} field is {@code 0}
+	 */
 	@Override
 	public boolean isEmpty() {
 		return size == 0;
 	}
 
+	/**
+	 * Returns {@code true} when {@link #get(int)} of {@code key} is non-null.
+	 *
+	 * @param key edge key to test
+	 * @return {@code true} when that key is occupied
+	 */
 	@Override
 	public boolean containsKey(int key) {
 		return get(key) != null;
 	}
 
+	/**
+	 * Returns the value stored for {@code key}, or {@code null} when it is
+	 * absent.
+	 *
+	 * <p>A single-probe map tests only the home slot and requires the stored
+	 * key word to match. An identity-indexed map loads slot {@code key} when
+	 * it lies inside the table. Otherwise the home slot is tested and then
+	 * further slots up to the probe limit. Keys outside the index range are
+	 * not rejected here; a key that was never stored misses.</p>
+	 *
+	 * @param key edge key to read
+	 * @return the stored value, or {@code null}
+	 */
 	@Override
 	public T get(int key) {
 		// Keep both get(int) (23 B) and getSingleProbe(int) (28 B) strictly
@@ -402,6 +592,26 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return null;
 	}
 
+	/**
+	 * Stores {@code value} at {@code key}, or removes {@code key} when
+	 * {@code value} is {@code null}.
+	 *
+	 * <p>An out-of-range key returns {@code this}. A null value returns
+	 * {@link #remove(int)}. Otherwise, under {@code synchronized (this)}, an
+	 * empty probe slot or an existing key replaces the value array, unless
+	 * the stored reference is already {@code value}, in which case this map
+	 * is returned unchanged. An identity-indexed map updates slot
+	 * {@code key} the same way when the key fits in the table. When the
+	 * probe window or the identity table cannot hold the key, the result is
+	 * a rebuilt {@code HashEdgeMap} or an {@link ArrayEdgeMap} produced by
+	 * {@link ArrayEdgeMap#fromHash(HashEdgeMap, int, Object)}.</p>
+	 *
+	 * @param key edge key to write
+	 * @param value value to store, or {@code null} to drop {@code key}
+	 * @return this map, a rebuilt hash map, or a dense map
+	 * @throws OutOfMemoryError if a rebuilt table would exceed {@code 1 << 30}
+	 * slots and the key range does not fit in an {@link ArrayEdgeMap}
+	 */
 	@Override
 	public AbstractEdgeMap<T> put(int key, T value) {
 		if (key < minIndex || key > maxIndex) {
@@ -417,6 +627,22 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 	}
 
+	/**
+	 * Stores {@code value} at {@code key} without acquiring
+	 * {@code synchronized (this)}.
+	 *
+	 * <p>The caller must already hold this map's monitor or the owning
+	 * {@link DFAState} monitor. A null value removes {@code key} on that
+	 * same path. The result matches {@link #put(int, Object)}: {@code this},
+	 * a rebuilt {@code HashEdgeMap}, or an {@link ArrayEdgeMap}.</p>
+	 *
+	 * @param key edge key to write
+	 * @param value value to store, or {@code null} to drop {@code key}
+	 * @return the map that holds the updated edges
+	 * @throws OutOfMemoryError if a rebuilt table would exceed {@code 1 << 30}
+	 * slots and the key range does not fit in an {@link ArrayEdgeMap}
+	 * @since 4.13.2.25
+	 */
 	@Override
 	AbstractEdgeMap<T> putUnderOwnerLock(int key, T value) {
 		if (key < minIndex || key > maxIndex) {
@@ -525,6 +751,20 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return nextCap >= range || currentSize >= (range >>> 2);
 	}
 
+	/**
+	 * Returns a new {@code HashEdgeMap} that omits {@code key}.
+	 *
+	 * <p>Returns {@code this} when {@link #get(int)} is {@code null}. A
+	 * present key is not cleared in place: under {@code synchronized (this)}
+	 * a replacement map is built without that entry, with the same bounds
+	 * and {@link #dfaBacked} mode. Removing the last entry still returns a
+	 * {@code HashEdgeMap}, not an {@link EmptyEdgeMap}.</p>
+	 *
+	 * @param key edge key to drop
+	 * @return this map when {@code key} is absent, otherwise a map without it
+	 * @throws OutOfMemoryError if the probe window still overflows at a table
+	 * of {@code 1 << 30} slots
+	 */
 	@Override
 	public HashEdgeMap<T> remove(int key) {
 		if (get(key) == null) {
@@ -554,6 +794,13 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		}
 	}
 
+	/**
+	 * Returns {@code this} when {@link #isEmpty()} is {@code true}; otherwise
+	 * a new {@link EmptyEdgeMap} with the same bounds and {@link #dfaBacked}
+	 * mode.
+	 *
+	 * @return an empty map
+	 */
 	@Override
 	public AbstractEdgeMap<T> clear() {
 		if (isEmpty()) {
@@ -563,6 +810,16 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return new EmptyEdgeMap<>(minIndex, maxIndex, dfaBacked);
 	}
 
+	/**
+	 * Returns the non-null entries in ascending key order.
+	 *
+	 * <p>An empty map returns {@link java.util.Collections#emptyMap()}.
+	 * Otherwise one read of the value array is copied into a
+	 * {@link java.util.TreeMap}, using the key word stored in the same slot,
+	 * so diagnostic dumps stay sorted.</p>
+	 *
+	 * @return the occupied entries sorted by key
+	 */
 	@Override
 	@SuppressWarnings("unchecked")
 	public Map<Integer, T> toMap() {
@@ -587,6 +844,12 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return result;
 	}
 
+	/**
+	 * Returns {@link #toMap()}'s entry set, a snapshot rather than a live
+	 * view of this map.
+	 *
+	 * @return the entries present when {@link #toMap()} was called
+	 */
 	@Override
 	public Set<Map.Entry<Integer, T>> entrySet() {
 		return toMap().entrySet();

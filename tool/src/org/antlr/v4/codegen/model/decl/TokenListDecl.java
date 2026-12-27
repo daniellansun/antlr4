@@ -10,6 +10,12 @@ import org.antlr.v4.codegen.OutputModelFactory;
 
 /** Declaration model for a list field collecting repeated labeled tokens. */
 public class TokenListDecl extends TokenDecl {
+	/**
+	 * Stores the list variable name on {@link TokenDecl}.
+	 *
+	 * @param factory output-model factory building this declaration
+	 * @param varName target list name
+	 */
 	public TokenListDecl(OutputModelFactory factory, String varName) {
 		super(factory, varName);
 	}

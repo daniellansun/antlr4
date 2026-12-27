@@ -31,23 +31,48 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 	 */
 	private static final FrequencySet<String> SENTINEL = new FrequencySet<String>();
 
+	/**
+	 * Grammar passed to the direct frequency walk.
+	 */
 	final Grammar grammar;
 	private final DirectElementFrequencies delegate;
 
+	/**
+	 * Stores {@code grammar} and creates the direct frequency delegate.
+	 * The legacy visitor still requires {@code input} for {@link org.antlr.v4.parse.GrammarTreeVisitor}.
+	 *
+	 * @param grammar grammar being measured
+	 * @param input tree stream required by the legacy visitor base
+	 */
 	public ElementFrequenciesVisitor(Grammar grammar, TreeNodeStream input) {
 		super(input);
 		this.grammar = grammar;
 		this.delegate = new DirectElementFrequencies(grammar);
 	}
 
+	/**
+	 * Returns the delegate frequency-stack depth.
+	 *
+	 * @return number of frames on the delegate stack
+	 */
 	int getFrequencyStackSize() {
 		return delegate.getFrequencyStackSize();
 	}
 
+	/**
+	 * Returns the delegate's current maximum frequencies.
+	 *
+	 * @return current maximum-frequency set
+	 */
 	FrequencySet<String> peekFrequencies() {
 		return delegate.peekFrequencies();
 	}
 
+	/**
+	 * Returns the delegate's outermost minimum frequencies.
+	 *
+	 * @return outermost minimum-frequency set
+	 */
 	FrequencySet<String> getMinFrequencies() {
 		return delegate.getMinFrequencies();
 	}
@@ -162,16 +187,32 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 		return result;
 	}
 
+	/**
+	 * Forwards the token reference to {@link DirectElementFrequencies}.
+	 *
+	 * @param ref token reference being visited
+	 */
 	@Override
 	public void tokenRef(TerminalAST ref) {
 		delegate.tokenRef(ref);
 	}
 
+	/**
+	 * Forwards the rule reference to {@link DirectElementFrequencies}.
+	 *
+	 * @param ref rule reference being visited
+	 * @param arg argument action
+	 */
 	@Override
 	public void ruleRef(GrammarAST ref, ActionAST arg) {
 		delegate.ruleRef(ref, arg);
 	}
 
+	/**
+	 * Forwards the string literal to {@link DirectElementFrequencies}.
+	 *
+	 * @param ref string literal being visited
+	 */
 	@Override
 	public void stringRef(TerminalAST ref) {
 		delegate.stringRef(ref);
@@ -181,36 +222,71 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 	 * Parser rules
 	 */
 
+	/**
+	 * Forwards alternative entry to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree alternative being entered
+	 */
 	@Override
 	protected void enterAlternative(AltAST tree) {
 		delegate.enterAlternative(tree);
 	}
 
+	/**
+	 * Forwards alternative exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree alternative being left
+	 */
 	@Override
 	protected void exitAlternative(AltAST tree) {
 		delegate.exitAlternative(tree);
 	}
 
+	/**
+	 * Forwards element entry to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree element being entered
+	 */
 	@Override
 	protected void enterElement(GrammarAST tree) {
 		delegate.enterElement(tree);
 	}
 
+	/**
+	 * Forwards element exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree element being left
+	 */
 	@Override
 	protected void exitElement(GrammarAST tree) {
 		delegate.exitElement(tree);
 	}
 
+	/**
+	 * Forwards block-set entry to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree block set being entered
+	 */
 	@Override
 	protected void enterBlockSet(GrammarAST tree) {
 		delegate.enterBlockSet(tree);
 	}
 
+	/**
+	 * Forwards block-set exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree block set being left
+	 */
 	@Override
 	protected void exitBlockSet(GrammarAST tree) {
 		delegate.exitBlockSet(tree);
 	}
 
+	/**
+	 * Forwards subrule exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree subrule being left
+	 */
 	@Override
 	protected void exitSubrule(GrammarAST tree) {
 		delegate.exitSubrule(tree);
@@ -220,26 +296,51 @@ public class ElementFrequenciesVisitor extends GrammarTreeVisitor {
 	 * Lexer rules
 	 */
 
+	/**
+	 * Forwards lexer alternative entry to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree lexer alternative being entered
+	 */
 	@Override
 	protected void enterLexerAlternative(GrammarAST tree) {
 		delegate.enterLexerAlternative(tree);
 	}
 
+	/**
+	 * Forwards lexer alternative exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree lexer alternative being left
+	 */
 	@Override
 	protected void exitLexerAlternative(GrammarAST tree) {
 		delegate.exitLexerAlternative(tree);
 	}
 
+	/**
+	 * Forwards lexer element entry to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree lexer element being entered
+	 */
 	@Override
 	protected void enterLexerElement(GrammarAST tree) {
 		delegate.enterLexerElement(tree);
 	}
 
+	/**
+	 * Forwards lexer element exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree lexer element being left
+	 */
 	@Override
 	protected void exitLexerElement(GrammarAST tree) {
 		delegate.exitLexerElement(tree);
 	}
 
+	/**
+	 * Forwards lexer subrule exit to {@link DirectElementFrequencies}.
+	 *
+	 * @param tree lexer subrule being left
+	 */
 	@Override
 	protected void exitLexerSubrule(GrammarAST tree) {
 		delegate.exitLexerSubrule(tree);

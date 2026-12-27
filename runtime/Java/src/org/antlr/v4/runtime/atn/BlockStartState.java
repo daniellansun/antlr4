@@ -6,7 +6,12 @@
 
 package org.antlr.v4.runtime.atn;
 
-/**  The start of a regular {@code (...)} block. */
+/**
+ * The start of a regular {@code (...)} block.
+ */
 public abstract class BlockStartState extends DecisionState {
+	/**
+	 * {@link BlockEndState} that closes this block.
+	 */
 	public BlockEndState endState;
 }

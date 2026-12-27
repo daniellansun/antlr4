@@ -94,6 +94,9 @@ public class LL1Analyzer {
 		}
 	}
 
+	/**
+	 * ATN whose lookahead this analyzer computes.
+	 */
 	@NotNull
 	public final ATN atn;
 
@@ -110,6 +113,12 @@ public class LL1Analyzer {
 	private BitSet scratchCalledRuleStack;
 	private boolean scratchInUse;
 
+	/**
+	 * Creates an analyzer for {@code atn} that allocates fresh scratch on every
+	 * call.
+	 *
+	 * @param atn ATN to analyze
+	 */
 	public LL1Analyzer(@NotNull ATN atn) {
 		this(atn, null);
 	}
@@ -266,6 +275,14 @@ public class LL1Analyzer {
 	 * specified {@code ctx} under {@code predicatePolicy}, adding
 	 * {@link Token#EOF} when the outermost rule completes.
 	 *
+	 * @param s state at which the look begins
+	 * @param stopState state at which the walk stops, or {@code null} to use
+	 * the ordinary end-of-rule test
+	 * @param ctx prediction context, or an empty context when rule-follow is
+	 * not required
+	 * @param predicatePolicy how predicate transitions are traversed
+	 * @return the lookahead tokens, including {@link Token#EOF} when the
+	 * outermost rule completes
 	 * @since 4.13.2.20
 	 */
 	@NotNull
@@ -281,6 +298,15 @@ public class LL1Analyzer {
 	 * Compute set of tokens that can follow {@code s} in the ATN in the
 	 * specified {@code ctx} under {@code predicatePolicy}.
 	 *
+	 * @param s state at which the look begins
+	 * @param stopState state at which the walk stops, or {@code null} to use
+	 * the ordinary end-of-rule test
+	 * @param ctx prediction context
+	 * @param predicatePolicy how predicate transitions are traversed
+	 * @param addEOF {@code true} to add {@link Token#EOF} when the outermost
+	 * rule completes
+	 * @return the lookahead tokens
+	 * @throws NullPointerException if {@code predicatePolicy} is {@code null}
 	 * @since 4.13.2.20
 	 */
 	@NotNull

@@ -24,13 +24,30 @@ import java.util.Set;
  * parser files.
  */
 public abstract class Recognizer extends OutputModelObject {
+	/**
+	 * Generated recognizer class name.
+	 */
 	public String name;
+	/**
+	 * Grammar name.
+	 */
 	public String grammarName;
+	/**
+	 * Grammar file name without directories.
+	 */
 	public String grammarFileName;
+	/**
+	 * Normalized {@code accessLevel} for the generated recognizer.
+	 */
 	public String accessLevel;
+	/**
+	 * Token name to token type for types greater than zero.
+	 */
 	public Map<String,Integer> tokens;
 
 	/**
+	 * Legacy combined token-name list kept for older code-generation targets.
+	 *
 	 * @deprecated This field is provided only for compatibility with code
 	 * generation targets which have not yet been updated to use
 	 * {@link #literalNames} and {@link #symbolicNames}.
@@ -38,15 +55,45 @@ public abstract class Recognizer extends OutputModelObject {
 	@Deprecated
 	public List<String> tokenNames;
 
+	/**
+	 * Target string literals for token literal names.
+	 */
 	public List<String> literalNames;
+	/**
+	 * Target string literals for token symbolic names.
+	 */
 	public List<String> symbolicNames;
+	/**
+	 * Rule names declared by the grammar.
+	 */
 	public Set<String> ruleNames;
+	/**
+	 * Packed rule-name table, or {@code null} when compact metadata tables are off.
+	 */
 	public String packedRuleNames;
+	/**
+	 * Packed literal-name table, or {@code null} when compact metadata tables are off.
+	 */
 	public String packedLiteralNames;
+	/**
+	 * Packed symbolic-name table, or {@code null} when compact metadata tables are off.
+	 */
 	public String packedSymbolicNames;
+	/**
+	 * {@code true} when the target emits packed name tables.
+	 */
 	public boolean compactMetadataTables;
+	/**
+	 * {@code true} when the target emits compact context classes.
+	 */
 	public boolean compactContextClasses;
+	/**
+	 * {@code true} when the target emits compact alternative blocks.
+	 */
 	public boolean compactAltBlocks;
+	/**
+	 * {@code true} when the target fuses {@code setState} with match calls.
+	 */
 	public boolean fusedStateMatch;
 	/** Whether compact synchronized lookahead helpers are enabled in the generated recognizer. */
 	public boolean compactSyncLa;
@@ -59,11 +106,26 @@ public abstract class Recognizer extends OutputModelObject {
 	 * @since 4.13.2.24
 	 */
 	public boolean compactControlFlow;
+	/**
+	 * Rules of the grammar.
+	 */
 	public Collection<Rule> rules;
+	/**
+	 * Translated {@code superClass} option, or {@code null}.
+	 */
 	@ModelElement public ActionChunk superClass;
+	/**
+	 * {@code true} when the grammar is abstract.
+	 */
 	public boolean abstractRecognizer;
 
+	/**
+	 * Serialized ATN, or {@code null} when this model omits ATN serialization.
+	 */
 	@ModelElement public SerializedATN atn;
+	/**
+	 * Per-rule semantic-predicate functions, in grammar order.
+	 */
 	@ModelElement public LinkedHashMap<Rule, RuleSempredFunction> sempredFuncs =
 		new LinkedHashMap<Rule, RuleSempredFunction>();
 
@@ -113,6 +175,11 @@ public abstract class Recognizer extends OutputModelObject {
 	 */
 	public List<SempredTextEntry> allowListedSempredTexts;
 
+	/**
+	 * Creates a recognizer model that includes ATN serialization.
+	 *
+	 * @param factory output-model factory for the current grammar
+	 */
 	public Recognizer(OutputModelFactory factory) {
 		this(factory, true);
 	}
@@ -189,6 +256,9 @@ public abstract class Recognizer extends OutputModelObject {
 	 * expression (wrapped across lines for readability) when safe and within
 	 * JVM constant-pool UTF-8 limits; otherwise returns {@code null} to fall
 	 * back to an array initializer.
+	 *
+	 * @param targetLiterals already target-quoted literals
+	 * @return packed Java string expression, or {@code null}
 	 */
 	private static String packTargetStringLiterals(List<String> targetLiterals) {
 		return packTargetStringLiterals(targetLiterals, DEFAULT_PACKED_LINE_LIMIT);
@@ -279,6 +349,14 @@ public abstract class Recognizer extends OutputModelObject {
 		return false;
 	}
 
+	/**
+	 * Translates each token display string into a target literal and drops
+	 * trailing {@code null} entries.
+	 *
+	 * @param tokenStrings token display strings from the grammar
+	 * @param factory output-model factory whose target performs the translation
+	 * @return translated literals without trailing nulls
+	 */
 	protected static List<String> translateTokenStringsToTarget(String[] tokenStrings, OutputModelFactory factory) {
 		String[] result = tokenStrings.clone();
 		for (int i = 0; i < tokenStrings.length; i++) {
@@ -297,6 +375,13 @@ public abstract class Recognizer extends OutputModelObject {
 		return Arrays.asList(result);
 	}
 
+	/**
+	 * Translates one token name or literal into a target string literal.
+	 *
+	 * @param tokenName token display string, or {@code null}
+	 * @param factory output-model factory whose target performs the translation
+	 * @return the target literal, or {@code null} when {@code tokenName} is {@code null}
+	 */
 	protected static String translateTokenStringToTarget(String tokenName, OutputModelFactory factory) {
 		if (tokenName == null) {
 			return null;

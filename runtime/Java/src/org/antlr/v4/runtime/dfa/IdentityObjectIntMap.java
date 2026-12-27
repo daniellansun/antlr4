@@ -13,6 +13,8 @@ import org.antlr.v4.runtime.misc.NotNull;
  * hash map ({@code 32 B} COOPS shallow layout) used by {@link FlatLexerTableBuilder}
  * to number reachable {@link DFAState}s without {@link Integer} boxing or
  * double lookups ({@code 0} denotes absence).
+ *
+ * @since 4.13.2.25
  */
 final class IdentityObjectIntMap {
 
@@ -25,6 +27,13 @@ final class IdentityObjectIntMap {
 	private int resizeAt;
 	private int size;
 
+	/**
+	 * Creates an empty map sized for about {@code expectedEntries} keys
+	 * before the table grows.
+	 *
+	 * @param expectedEntries expected number of keys; a small or negative
+	 * value still allocates the minimum table of length 16
+	 */
 	IdentityObjectIntMap(int expectedEntries) {
 		int cap = tableCapacity(expectedEntries);
 		this.keys = new Object[cap];
@@ -33,6 +42,15 @@ final class IdentityObjectIntMap {
 		this.resizeAt = cap >>> 1;
 	}
 
+	/**
+	 * Returns the power-of-two table length for {@code expectedEntries}.
+	 *
+	 * @param expectedEntries expected number of keys
+	 * @return {@code 16} when {@code expectedEntries} is at most 8,
+	 * {@code 1 << 30} when it is at least {@code 1 << 29}, otherwise the
+	 * smallest power of two greater than or equal to
+	 * {@code expectedEntries * 2}
+	 */
 	static int tableCapacity(int expectedEntries) {
 		if (expectedEntries <= (MIN_CAPACITY >>> 1)) {
 			return MIN_CAPACITY;
@@ -51,6 +69,11 @@ final class IdentityObjectIntMap {
 		return h;
 	}
 
+	/**
+	 * Returns the number of keys stored in this map.
+	 *
+	 * @return the occupied-key count
+	 */
 	int size() {
 		return size;
 	}
@@ -58,6 +81,9 @@ final class IdentityObjectIntMap {
 	/**
 	 * Returns the positive value mapped to {@code key} by reference identity,
 	 * or {@code 0} if absent.
+	 *
+	 * @param key identity key to read; not {@code null}
+	 * @return the stored value, or {@code 0} when {@code key} is absent
 	 */
 	int get(@NotNull Object key) {
 		final Object[] ks = this.keys;
@@ -79,6 +105,17 @@ final class IdentityObjectIntMap {
 	 * Single-probe identity insert-if-absent. Returns {@code true} iff
 	 * {@code key} was absent and inserted with {@code value}; {@code false} if
 	 * already present.
+	 *
+	 * <p>A stored {@code value} of {@code 0} cannot be distinguished from
+	 * absence by {@link #get(Object)}. The table grows when another key
+	 * would pass the current occupancy limit.</p>
+	 *
+	 * @param key identity key to insert; not {@code null}
+	 * @param value value stored when {@code key} is new
+	 * @return {@code true} when {@code key} was absent and is now mapped
+	 * to {@code value}
+	 * @throws OutOfMemoryError when the table is already at length
+	 * {@code 1 << 30} and cannot accept another key
 	 */
 	boolean putIfAbsent(@NotNull Object key, int value) {
 		Object[] ks = this.keys;

@@ -6,10 +6,21 @@
 
 package org.antlr.v4.runtime.atn;
 
-/** Mark the end of a * or + loop. */
+/**
+ * Mark the end of a * or + loop.
+ */
 public final class LoopEndState extends ATNState {
+	/**
+	 * State at which this loop continues.
+	 */
 	public ATNState loopBackState;
 
+	/**
+	 * Returns {@link ATNState#LOOP_END}, the state kind of a {@code *} or
+	 * {@code +} loop end.
+	 *
+	 * @return {@link ATNState#LOOP_END}
+	 */
 	@Override
 	public int getStateType() {
 		return LOOP_END;

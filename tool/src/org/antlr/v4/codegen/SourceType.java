@@ -35,6 +35,12 @@ public enum SourceType {
 	/** Suffix appended to top-level template names when walking specialized split views. */
 	public final String templateSuffix;
 
+	/**
+	 * Stores the file-name and template suffixes for this output flavor.
+	 *
+	 * @param fileNameSuffix suffix inserted before the source extension
+	 * @param templateSuffix suffix appended to top-level template names
+	 */
 	SourceType(String fileNameSuffix, String templateSuffix) {
 		this.fileNameSuffix = fileNameSuffix;
 		this.templateSuffix = templateSuffix;

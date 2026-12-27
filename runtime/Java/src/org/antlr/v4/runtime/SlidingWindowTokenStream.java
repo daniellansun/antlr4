@@ -185,33 +185,66 @@ public class SlidingWindowTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Returns the token source passed to the constructor.
+	 * @return the token source
+	 * @since 4.13.2.25
+	 */
 	public TokenSource getTokenSource() {
 		return tokenSource;
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the token source name, or {@link IntStream#UNKNOWN_SOURCE_NAME} when that name is missing.
+	 * @return the source name
+	 * @since 4.13.2.25
+	 */
 	public String getSourceName() {
 		String name = tokenSource.getSourceName();
 		return (name == null || name.isEmpty()) ? UNKNOWN_SOURCE_NAME : name;
 	}
 
 	@Override
+	/**
+	 * Returns the current absolute token index, or 0 before the first token is fetched.
+	 * @return the cursor index
+	 * @since 4.13.2.25
+	 */
 	public int index() {
 		return currentIndex < 0 ? 0 : currentIndex;
 	}
 
 	@Override
+	/**
+	 * This stream does not know the total number of tokens.
+	 * @return nothing; this method always throws
+	 * @throws UnsupportedOperationException always
+	 * @since 4.13.2.25
+	 */
 	public int size() {
 		throw new UnsupportedOperationException("SlidingWindowTokenStream cannot know its total size");
 	}
 
 	@Override
+	/**
+	 * Returns the type of {@link #LT(int)}.
+	 * @param i lookahead offset
+	 * @return the token type
+	 * @since 4.13.2.25
+	 */
 	public int LA(int i) {
 		return LT(i).getType();
 	}
 
 	@Override
+	/**
+	 * Returns the token at lookahead {@code k}. {@code 1} uses the cached token when it is set.
+	 * @param k lookahead offset
+	 * @return the token
+	 * @since 4.13.2.25
+	 */
 	public Token LT(int k) {
 		if (k == 1) {
 			Token t = cachedLT1;
@@ -268,6 +301,11 @@ public class SlidingWindowTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Advances to the next exposed token and drops pages that are no longer marked.
+	 * @throws IllegalStateException when the current token is EOF
+	 * @since 4.13.2.25
+	 */
 	public void consume() {
 		Token current = cachedLT1;
 		if (current == null) {
@@ -291,6 +329,11 @@ public class SlidingWindowTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Marks the current index so earlier pages are kept until {@link #release(int)}.
+	 * @return a negative marker equal to the new mark depth
+	 * @since 4.13.2.25
+	 */
 	public int mark() {
 		if (currentIndex < 0) {
 			lazyInit();
@@ -308,6 +351,12 @@ public class SlidingWindowTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Releases the most recent mark.
+	 * @param marker marker returned by {@link #mark()}
+	 * @throws IllegalStateException when {@code marker} is not the most recent mark
+	 * @since 4.13.2.25
+	 */
 	public void release(int marker) {
 		int depth = markDepth;
 		if (depth == 0 || marker != -depth) {
@@ -320,6 +369,14 @@ public class SlidingWindowTokenStream implements TokenStream {
 	}
 
 	@Override
+	/**
+	 * Moves the cursor to {@code index}, fetching forward when needed.
+	 * An index past the end is clamped to the last buffered token.
+	 * @param index absolute token index
+	 * @throws IllegalArgumentException when {@code index} is negative
+	 * @throws UnsupportedOperationException when {@code index} has been evicted
+	 * @since 4.13.2.25
+	 */
 	public void seek(int index) {
 		if (index < 0) {
 			throw new IllegalArgumentException("cannot seek to negative index " + index);
@@ -356,6 +413,15 @@ public class SlidingWindowTokenStream implements TokenStream {
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the retained token at absolute index {@code i}.
+	 * @param i absolute token index
+	 * @return the token
+	 * @throws IllegalArgumentException when {@code i} is negative
+	 * @throws UnsupportedOperationException when {@code i} has been evicted
+	 * @throws IndexOutOfBoundsException when {@code i} is past the buffered window
+	 * @since 4.13.2.25
+	 */
 	public Token get(int i) {
 		if (i < 0) {
 			throw new IllegalArgumentException("token index must be >= 0: " + i);
@@ -372,18 +438,37 @@ public class SlidingWindowTokenStream implements TokenStream {
 
 	@NotNull
 	@Override
+	/**
+	 * Returns an empty string. This stream does not retain the whole input.
+	 * @return an empty string
+	 * @since 4.13.2.25
+	 */
 	public String getText() {
 		return "";
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the text of {@code ctx}'s source interval when those tokens are still retained.
+	 * @param ctx context whose source interval is rendered
+	 * @return the concatenated token text
+	 * @since 4.13.2.25
+	 */
 	public String getText(@NotNull RuleContext ctx) {
 		return getText(ctx.getSourceInterval());
 	}
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the text from {@code start} through {@code stop} when both are tokens.
+	 * @param start first symbol
+	 * @param stop last symbol
+	 * @return the concatenated token text
+	 * @throws UnsupportedOperationException when either symbol is not a {@link Token}
+	 * @since 4.13.2.25
+	 */
 	public String getText(Object start, Object stop) {
 		if (start instanceof Token && stop instanceof Token) {
 			return getText(Interval.of(((Token) start).getTokenIndex(), ((Token) stop).getTokenIndex()));
@@ -393,6 +478,13 @@ public class SlidingWindowTokenStream implements TokenStream {
 
 	@NotNull
 	@Override
+	/**
+	 * Returns the text of tokens in {@code interval} that are still retained.
+	 * @param interval absolute token indexes
+	 * @return the concatenated token text
+	 * @throws NullPointerException when {@code interval} is {@code null}
+	 * @since 4.13.2.25
+	 */
 	public String getText(@NotNull Interval interval) {
 		return SlidingWindowTokenSupport.getTextInterval(this, Objects.requireNonNull(interval, "interval"));
 	}

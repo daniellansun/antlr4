@@ -16,6 +16,12 @@ import java.lang.reflect.Method;
  */
 @Deprecated
 public class TestRig {
+	/**
+	 * Loads {@code org.antlr.v4.gui.TestRig} and invokes its {@code main}.
+	 * Prints a warning when that class is missing or its {@code main} fails.
+	 *
+	 * @param args arguments forwarded to the tool {@code TestRig}
+	 */
 	public static void main(String[] args) {
 		try {
 			Class<?> testRigClass = Class.forName("org.antlr.v4.gui.TestRig");

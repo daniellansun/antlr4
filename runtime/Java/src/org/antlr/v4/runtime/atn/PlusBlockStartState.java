@@ -6,14 +6,24 @@
 
 package org.antlr.v4.runtime.atn;
 
-/** Start of {@code (A|B|...)+} loop. Technically a decision state, but
- *  we don't use for code generation; somebody might need it, so I'm defining
- *  it for completeness. In reality, the {@link PlusLoopbackState} node is the
- *  real decision-making note for {@code A+}.
+/**
+ * Start of {@code (A|B|...)+} loop. Technically a decision state, but
+ * we don't use for code generation; somebody might need it, so I'm defining
+ * it for completeness. In reality, the {@link PlusLoopbackState} node is the
+ * real decision-making note for {@code A+}.
  */
 public final class PlusBlockStartState extends BlockStartState {
+	/**
+	 * Loopback decision that returns to this plus block.
+	 */
 	public PlusLoopbackState loopBackState;
 
+	/**
+	 * Returns {@link ATNState#PLUS_BLOCK_START}, the state kind of a
+	 * {@code (A|B|...)+} block start.
+	 *
+	 * @return {@link ATNState#PLUS_BLOCK_START}
+	 */
 	@Override
 	public int getStateType() {
 		return PLUS_BLOCK_START;

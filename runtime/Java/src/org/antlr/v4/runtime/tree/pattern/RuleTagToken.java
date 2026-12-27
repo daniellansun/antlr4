@@ -93,6 +93,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>Rule tag tokens are always placed on the {@link #DEFAULT_CHANNEL}.</p>
+	 *
+	 * @return {@link #DEFAULT_CHANNEL}
 	 */
 	@Override
 	public int getChannel() {
@@ -104,6 +106,8 @@ public class RuleTagToken implements Token {
 	 *
 	 * <p>This method returns the rule tag formatted with {@code <} and {@code >}
 	 * delimiters.</p>
+	 *
+	 * @return {@code <label:ruleName>} when a label is present, otherwise {@code <ruleName>}
 	 */
 	@Override
 	public String getText() {
@@ -119,6 +123,8 @@ public class RuleTagToken implements Token {
 	 *
 	 * <p>Rule tag tokens have types assigned according to the rule bypass
 	 * transitions created during ATN deserialization.</p>
+	 *
+	 * @return the bypass token type
 	 */
 	@Override
 	public int getType() {
@@ -129,6 +135,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns 0.</p>
+	 *
+	 * @return {@code 0}
 	 */
 	@Override
 	public int getLine() {
@@ -139,6 +147,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns -1.</p>
+	 *
+	 * @return {@code -1}
 	 */
 	@Override
 	public int getCharPositionInLine() {
@@ -149,6 +159,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns -1.</p>
+	 *
+	 * @return {@code -1}
 	 */
 	@Override
 	public int getTokenIndex() {
@@ -159,6 +171,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns -1.</p>
+	 *
+	 * @return {@code -1}
 	 */
 	@Override
 	public int getStartIndex() {
@@ -169,6 +183,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns -1.</p>
+	 *
+	 * @return {@code -1}
 	 */
 	@Override
 	public int getStopIndex() {
@@ -179,6 +195,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns {@code null}.</p>
+	 *
+	 * @return {@code null}
 	 */
 	@Override
 	public TokenSource getTokenSource() {
@@ -189,6 +207,8 @@ public class RuleTagToken implements Token {
 	 * {@inheritDoc}
 	 *
 	 * <p>The implementation for {@link RuleTagToken} always returns {@code null}.</p>
+	 *
+	 * @return {@code null}
 	 */
 	@Override
 	public CharStream getInputStream() {
@@ -200,6 +220,8 @@ public class RuleTagToken implements Token {
 	 *
 	 * <p>The implementation for {@link RuleTagToken} returns a string of the form
 	 * {@code ruleName:bypassTokenType}.</p>
+	 *
+	 * @return {@code ruleName:bypassTokenType}
 	 */
 	@Override
 	public String toString() {

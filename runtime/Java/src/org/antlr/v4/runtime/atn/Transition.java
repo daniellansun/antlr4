@@ -35,19 +35,61 @@ public abstract class Transition {
 	 */
 	static final Transition[] EMPTY_ARRAY = new Transition[0];
 
-	// constants for serialization
+	/**
+	 * Serialization type code for {@link EpsilonTransition}.
+	 */
 	public static final int EPSILON			= 1;
+
+	/**
+	 * Serialization type code for {@link RangeTransition}.
+	 */
 	public static final int RANGE			= 2;
+
+	/**
+	 * Serialization type code for {@link RuleTransition}.
+	 */
 	public static final int RULE			= 3;
+
+	/**
+	 * Serialization type code for {@link PredicateTransition}.
+	 */
 	public static final int PREDICATE		= 4; // e.g., {isType(input.LT(1))}?
+
+	/**
+	 * Serialization type code for {@link AtomTransition}.
+	 */
 	public static final int ATOM			= 5;
+
+	/**
+	 * Serialization type code for {@link ActionTransition}.
+	 */
 	public static final int ACTION			= 6;
+
+	/**
+	 * Serialization type code for {@link SetTransition}.
+	 */
 	public static final int SET				= 7; // ~(A|B) or ~atom, wildcard, which convert to next 2
+
+	/**
+	 * Serialization type code for {@link NotSetTransition}.
+	 */
 	public static final int NOT_SET			= 8;
+
+	/**
+	 * Serialization type code for {@link WildcardTransition}.
+	 */
 	public static final int WILDCARD		= 9;
+
+	/**
+	 * Serialization type code for {@link PrecedencePredicateTransition}.
+	 */
 	public static final int PRECEDENCE		= 10;
 
 
+	/**
+	 * Names of the serialization type codes, indexed by those codes.
+	 * Index 0 is {@code INVALID}.
+	 */
 	public static final List<String> serializationNames =
 		Collections.unmodifiableList(Arrays.asList(
 			"INVALID",
@@ -63,6 +105,9 @@ public abstract class Transition {
 			"PRECEDENCE"
 		));
 
+	/**
+	 * Serialization type code for each concrete {@link Transition} class.
+	 */
 	@SuppressWarnings("serial")
 	public static final Map<Class<? extends Transition>, Integer> serializationTypes =
 		Collections.unmodifiableMap(new HashMap<Class<? extends Transition>, Integer>() {{
@@ -89,8 +134,20 @@ public abstract class Transition {
 	 * virtual dispatch inside epsilon-closure and reach loops.
 	 */
 	final int serializationType;
+
+	/**
+	 * Cached {@link #isEpsilon()} value. {@code true} when traversing this
+	 * transition does not consume an input symbol.
+	 */
 	final boolean epsilon;
 
+	/**
+	 * Creates a transition to {@code target} and caches
+	 * {@link #getSerializationType()} and {@link #isEpsilon()}.
+	 *
+	 * @param target destination state
+	 * @throws NullPointerException if {@code target} is {@code null}
+	 */
 	protected Transition(@NotNull ATNState target) {
 		if (target == null) {
 			throw new NullPointerException("target cannot be null.");
@@ -101,6 +158,14 @@ public abstract class Transition {
 		this.epsilon = isEpsilon();
 	}
 
+	/**
+	 * Returns the serialization type code of this transition.
+	 * Concrete subclasses return one of {@link #EPSILON}, {@link #RANGE},
+	 * {@link #RULE}, {@link #PREDICATE}, {@link #ATOM}, {@link #ACTION},
+	 * {@link #SET}, {@link #NOT_SET}, {@link #WILDCARD}, or {@link #PRECEDENCE}.
+	 *
+	 * @return the serialization type code
+	 */
 	public abstract int getSerializationType();
 
 	/**
@@ -116,8 +181,25 @@ public abstract class Transition {
 		return false;
 	}
 
+	/**
+	 * Returns the symbol set matched by this transition.
+	 * The default implementation matches nothing and returns {@code null}.
+	 *
+	 * @return the matched symbols, or {@code null} when this transition has no
+	 * symbol label
+	 */
 	@Nullable
 	public IntervalSet label() { return null; }
 
+	/**
+	 * Returns whether {@code symbol} takes this transition.
+	 *
+	 * @param symbol input symbol to test
+	 * @param minVocabSymbol lowest symbol in the vocabulary; used by transitions
+	 * whose match is bounded by the vocabulary
+	 * @param maxVocabSymbol highest symbol in the vocabulary; used by transitions
+	 * whose match is bounded by the vocabulary
+	 * @return {@code true} when {@code symbol} takes this transition
+	 */
 	public abstract boolean matches(int symbol, int minVocabSymbol, int maxVocabSymbol);
 }

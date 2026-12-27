@@ -64,11 +64,25 @@ final class LexerFastPathLint implements PerfLintPass {
 	private static final int[] FAST_SKIP_PROBES = { ' ', '\t', '\f' };
 	private static final int[] ALL_WS_CHARS = { ' ', '\t', '\f', '\r', '\n' };
 
+	/**
+	 * Returns whether {@code g} is a lexer grammar with an ATN and a mode table.
+	 *
+	 * @param g grammar being processed
+	 * @return {@code true} when {@code g} is a {@link org.antlr.v4.tool.LexerGrammar} with an ATN and modes
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public boolean appliesTo(Grammar g) {
 		return g instanceof LexerGrammar && g.atn != null && ((LexerGrammar) g).modes != null;
 	}
 
+	/**
+	 * Run.
+	 *
+	 * @param g grammar being processed
+	 * @param report the report
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void run(Grammar g, PerfLintReport report) {
 		LexerGrammar lg = (LexerGrammar) g;
@@ -198,6 +212,10 @@ final class LexerFastPathLint implements PerfLintPass {
 	 * Returns {@code true} if rule {@code ruleIndex} can reach a
 	 * {@link PredicateTransition} from its {@link RuleStartState} along pure
 	 * epsilon/fragment transitions without consuming any character.
+	 *
+	 * @param atn the ATN
+	 * @param ruleIndex the rule index
+	 * @return {@code true} if rule {@code ruleIndex} can reach a {@link PredicateTransition} from its {@link RuleStartState} along pure epsilon/fragment transitions withou...
 	 */
 	private static boolean hasLeadingPredicate(ATN atn, int ruleIndex) {
 		RuleStartState start = atn.ruleToStartState[ruleIndex];
@@ -352,12 +370,27 @@ final class LexerFastPathLint implements PerfLintPass {
 	}
 
 	private static final class ActionSummary {
+		/**
+		 * Creates an empty action summary.
+		 */
 		ActionSummary() {
 		}
 
+		/**
+		 * Whether has more is enabled.
+		 */
 		boolean hasMore;
+		/**
+		 * Whether has custom is enabled.
+		 */
 		boolean hasCustom;
+		/**
+		 * Whether has skip is enabled.
+		 */
 		boolean hasSkip;
+		/**
+		 * Whether has channel is enabled.
+		 */
 		boolean hasChannel;
 	}
 }

@@ -12,11 +12,23 @@ import org.antlr.v4.runtime.tree.Trees;
 import java.util.ArrayList;
 import java.util.Collection;
 
+/**
+ * Matches every descendant ({@code //*}). When {@link #invert} is set, matches nothing.
+ */
 public class XPathWildcardAnywhereElement extends XPathElement {
+	/**
+	 * Creates an anywhere-wildcard element.
+	 */
 	public XPathWildcardAnywhereElement() {
 		super(XPath.WILDCARD);
 	}
 
+	/**
+	 * Returns every descendant of {@code t}, or an empty list when {@link #invert} is set.
+	 *
+	 * @param t root of the search
+	 * @return descendants of {@code t}, or an empty collection when inverted
+	 */
 	@Override
 	public Collection<ParseTree> evaluate(ParseTree t) {
 		if ( invert ) return new ArrayList<>(); // !* is weird but valid (empty)

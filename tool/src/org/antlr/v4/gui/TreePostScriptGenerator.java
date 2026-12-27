@@ -20,14 +20,32 @@ import java.awt.*;
 import java.awt.geom.Rectangle2D;
 import java.util.List;
 
+/**
+ * Lays out a parse tree and writes it as PostScript.
+ */
 public class TreePostScriptGenerator {
+	/**
+	 * Supplies node width and height to the tree layouter.
+	 */
 	public class VariableExtentProvide implements NodeExtentProvider<Tree> {
+		/**
+		 * Returns the width.
+		 *
+		 * @param tree subtree the walker just entered or left
+		 * @return the width
+		 */
 		@Override
 		public double getWidth(Tree tree) {
 			String s = getText(tree);
 			return doc.getWidth(s) + nodeWidthPadding*2;
 		}
 
+		/**
+		 * Returns the height.
+		 *
+		 * @param tree subtree the walker just entered or left
+		 * @return the height
+		 */
 		@Override
 		public double getHeight(Tree tree) {
 			String s = getText(tree);
@@ -38,22 +56,63 @@ public class TreePostScriptGenerator {
 		}
 	}
 
+	/**
+	 * Gap between levels of this tree post script generator.
+	 */
 	protected double gapBetweenLevels = 17;
+	/**
+	 * Gap between nodes of this tree post script generator.
+	 */
 	protected double gapBetweenNodes = 7;
+	/**
+	 * Added to left/right.
+	 */
 	protected int nodeWidthPadding = 1;  // added to left/right
+	/**
+	 * Node height padding above of this tree post script generator.
+	 */
 	protected int nodeHeightPaddingAbove = 0;
+	/**
+	 * Node height padding below of this tree post script generator.
+	 */
 	protected int nodeHeightPaddingBelow = 5;
 
+	/**
+	 * Root of this tree post script generator.
+	 */
 	protected Tree root;
+	/**
+	 * Tree text provider of this tree post script generator.
+	 */
 	protected TreeTextProvider treeTextProvider;
+	/**
+	 * Tree layout of this tree post script generator.
+	 */
 	protected TreeLayout<Tree> treeLayout;
 
+	/**
+	 * Doc of this tree post script generator.
+	 */
 	protected PostScriptDocument doc;
 
+	/**
+	 * Creates a tree post script generator from {@code ruleNames}, {@code root}.
+	 *
+	 * @param ruleNames the rule names
+	 * @param root root of the grammar AST
+	 */
 	public TreePostScriptGenerator(@Nullable List<String> ruleNames, Tree root) {
 		this(ruleNames, root, PostScriptDocument.DEFAULT_FONT, 11);
 	}
 
+	/**
+	 * Creates a tree post script generator from {@code ruleNames}, {@code root}, {@code fontName}, {@code fontSize}.
+	 *
+	 * @param ruleNames the rule names
+	 * @param root root of the grammar AST
+	 * @param fontName font family name to measure
+	 * @param fontSize font size in points
+	 */
 	public TreePostScriptGenerator(@Nullable List<String> ruleNames, Tree root,
 								   String fontName, int fontSize)
 	{
@@ -71,11 +130,20 @@ public class TreePostScriptGenerator {
 	}
 
 	/** Get an adaptor for root that indicates how to walk ANTLR trees.
-	 *  Override to change the adapter from the default of {@link TreeLayoutAdaptor}  */
+	 *  Override to change the adapter from the default of {@link TreeLayoutAdaptor}
+	 *
+	 * @param root root of the grammar AST
+	 * @return the tree layout adaptor
+	 */
 	public TreeForTreeLayout<Tree> getTreeLayoutAdaptor(Tree root) {
 		return new TreeLayoutAdaptor(root);
 	}
 
+	/**
+	 * Returns the PS.
+	 *
+	 * @return the PS
+	 */
 	public String getPS() {
 		// generate the edges and boxes (with text)
 		generateEdges(getTree().getRoot());
@@ -89,6 +157,11 @@ public class TreePostScriptGenerator {
 		return doc.getPS();
 	}
 
+	/**
+	 * Generates edges.
+	 *
+	 * @param parent the parent
+	 */
 	protected void generateEdges(Tree parent) {
 		if (!getTree().isLeaf(parent)) {
 			Rectangle2D.Double parentBounds = getBoundsOfNode(parent);
@@ -106,6 +179,11 @@ public class TreePostScriptGenerator {
 		}
 	}
 
+	/**
+	 * Generates node.
+	 *
+	 * @param t the {@code Tree} value
+	 */
 	protected void generateNode(Tree t) {
 		// draw the text on top of the box (possibly multiple lines)
 		String[] lines = getText(t).split("\n");
@@ -124,28 +202,61 @@ public class TreePostScriptGenerator {
 		}
 	}
 
+	/**
+	 * Returns the tree.
+	 *
+	 * @return the tree
+	 */
 	protected TreeForTreeLayout<Tree> getTree() {
 		return treeLayout.getTree();
 	}
 
+	/**
+	 * Returns the children.
+	 *
+	 * @param parent the parent
+	 * @return the children
+	 */
 	protected Iterable<Tree> getChildren(Tree parent) {
 		return getTree().getChildren(parent);
 	}
 
+	/**
+	 * Returns the bounds of node.
+	 *
+	 * @param node grammar AST node for this construct
+	 * @return the bounds of node
+	 */
 	protected Rectangle2D.Double getBoundsOfNode(Tree node) {
 		return treeLayout.getNodeBounds().get(node);
 	}
 
+	/**
+	 * Returns the text.
+	 *
+	 * @param tree subtree the walker just entered or left
+	 * @return the text
+	 */
 	protected String getText(Tree tree) {
 		String s = treeTextProvider.getText(tree);
 		s = Utils.escapeWhitespace(s, false);
 		return s;
 	}
 
+	/**
+	 * Returns {@code treeTextProvider}.
+	 *
+	 * @return {@code treeTextProvider}
+	 */
 	public TreeTextProvider getTreeTextProvider() {
 		return treeTextProvider;
 	}
 
+	/**
+	 * Sets {@code treeTextProvider}.
+	 *
+	 * @param treeTextProvider the tree text provider
+	 */
 	public void setTreeTextProvider(TreeTextProvider treeTextProvider) {
 		this.treeTextProvider = treeTextProvider;
 	}

@@ -16,8 +16,19 @@ import java.util.Set;
  *  map; avoids mem creation.
  */
 public class DoubleKeyMap<Key1, Key2, Value> {
+	/**
+	 * Outer map from the first key to the map of second keys.
+	 */
 	Map<Key1, Map<Key2, Value>> data = new LinkedHashMap<>();
 
+	/**
+	 * Stores {@code v} under {@code k1} and {@code k2}.
+	 *
+	 * @param k1 first key
+	 * @param k2 second key
+	 * @param v value to store
+	 * @return the previous value for that pair, or {@code null} when none was stored
+	 */
 	public Value put(Key1 k1, Key2 k2, Value v) {
 		Map<Key2, Value> data2 = data.get(k1);
 		Value prev = null;
@@ -32,27 +43,54 @@ public class DoubleKeyMap<Key1, Key2, Value> {
 		return prev;
 	}
 
+	/**
+	 * Returns the value stored under {@code k1} and {@code k2}.
+	 *
+	 * @param k1 first key
+	 * @param k2 second key
+	 * @return the stored value, or {@code null} when the pair is absent
+	 */
 	public Value get(Key1 k1, Key2 k2) {
 		Map<Key2, Value> data2 = data.get(k1);
 		if ( data2==null ) return null;
 		return data2.get(k2);
 	}
 
+	/**
+	 * Returns the map of second keys stored under {@code k1}.
+	 *
+	 * @param k1 first key
+	 * @return the inner map, or {@code null} when {@code k1} is absent
+	 */
 	public Map<Key2, Value> get(Key1 k1) { return data.get(k1); }
 
-	/** Get all values associated with primary key */
+	/**
+	 * Get all values associated with primary key.
+	 *
+	 * @param k1 first key
+	 * @return the values stored under {@code k1}, or {@code null} when {@code k1} is absent
+	 */
 	public Collection<Value> values(Key1 k1) {
 		Map<Key2, Value> data2 = data.get(k1);
 		if ( data2==null ) return null;
 		return data2.values();
 	}
 
-	/** get all primary keys */
+	/**
+	 * Get all primary keys.
+	 *
+	 * @return the first-key set
+	 */
 	public Set<Key1> keySet() {
 		return data.keySet();
 	}
 
-	/** get all secondary keys associated with a primary key */
+	/**
+	 * Get all secondary keys associated with a primary key.
+	 *
+	 * @param k1 first key
+	 * @return the second-key set, or {@code null} when {@code k1} is absent
+	 */
 	public Set<Key2> keySet(Key1 k1) {
 		Map<Key2, Value> data2 = data.get(k1);
 		if ( data2==null ) return null;

@@ -30,15 +30,34 @@ public class Attribute {
 	/** Who contains us? */
 	public AttributeDict dict;
 
+    /**
+     * Creates an attribute with no name or declaration.
+     */
     public Attribute() {}
 
+    /**
+     * Creates an attribute named {@code name} with no declaration text.
+     *
+     * @param name the name
+     */
     public Attribute(String name) { this(name,null); }
 
+    /**
+     * Creates an attribute named {@code name} from the declaration text {@code decl}.
+     *
+     * @param name the name
+     * @param decl source text of the attribute declaration
+     */
     public Attribute(String name, String decl) {
         this.name = name;
         this.decl = decl;
     }
 
+    /**
+     * Returns {@code name:type=init}, omitting the pieces that were not set.
+     *
+     * @return {@code name:type=init}, omitting the pieces that were not set
+     */
     @Override
     public String toString() {
         if ( initValue!=null ) {

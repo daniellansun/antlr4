@@ -42,6 +42,17 @@ final class DirectJavaStructEmitter {
 	private DirectJavaStructEmitter() {
 	}
 
+	/**
+	 * Writes a rule context class. Interfaces and extension members are rejected.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param contextSuperClass context superclass chunk, or {@code null}
+	 * @param struct context structure
+	 * @param tokenLabelType token type name
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitStructDecl(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
 							   StructDecl struct, String tokenLabelType) throws IOException
 	{
@@ -214,6 +225,17 @@ final class DirectJavaStructEmitter {
 		w.c('}');
 	}
 
+	/**
+	 * Writes an alternative-label context class.
+	 *
+	 * @param w destination writer
+	 * @param parser parser being generated
+	 * @param currentRule rule that owns the label
+	 * @param struct alt-label structure
+	 * @param tokenLabelType token type name
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitAltLabelStructDecl(DirectJavaWriter w, Parser parser, RuleFunction currentRule,
 									   AltLabelStructDecl struct, String tokenLabelType) throws IOException
 	{
@@ -399,6 +421,19 @@ final class DirectJavaStructEmitter {
 		}
 	}
 
+	/**
+	 * Writes declarations separated by {@code sep}.
+	 *
+	 * @param w destination writer
+	 * @param attrName model attribute name used by the child emitter
+	 * @param decls declarations to write
+	 * @param sep separator between declarations
+	 * @param parser parser being generated
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitDeclList(DirectJavaWriter w, String attrName, Collection<? extends Decl> decls,
 							 String sep, Parser parser, String tokenLabelType,
 							 JavaChildEmitter children) throws IOException {
@@ -409,6 +444,19 @@ final class DirectJavaStructEmitter {
 		emitDirectDecls(w, decls, sep, false, parser, tokenLabelType);
 	}
 
+	/**
+	 * Writes declarations with {@code sep} before each one.
+	 *
+	 * @param w destination writer
+	 * @param attrName model attribute name used by the child emitter
+	 * @param decls declarations to write
+	 * @param sep separator written before each declaration
+	 * @param parser parser being generated
+	 * @param tokenLabelType token type name
+	 * @param children child emitter, or {@code null}
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitLeadingSepDeclList(DirectJavaWriter w, String attrName, Collection<? extends Decl> decls,
 									   String sep, Parser parser, String tokenLabelType,
 									   JavaChildEmitter children) throws IOException {
@@ -440,6 +488,16 @@ final class DirectJavaStructEmitter {
 		}
 	}
 
+	/**
+	 * Writes one context or local declaration.
+	 *
+	 * @param w destination writer
+	 * @param d declaration to write
+	 * @param parser parser being generated
+	 * @param tokenLabelType token type name
+	 *
+	 * @throws java.io.IOException when the writer cannot append
+	 */
 	static void emitDecl(DirectJavaWriter w, Decl d, Parser parser, String tokenLabelType) throws IOException {
 		String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
 		if (d instanceof TokenListDecl) {

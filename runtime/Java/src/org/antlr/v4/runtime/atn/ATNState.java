@@ -75,23 +75,80 @@ import java.util.Locale;
  * <embed src="images/OptionalNonGreedy.svg" type="image/svg+xml"/>
  */
 public abstract class ATNState {
+	/**
+	 * Initial capacity of {@link #transitions}.
+	 */
 	public static final int INITIAL_NUM_TRANSITIONS = 4;
 
-	// constants for serialization
+	/**
+	 * Serialization state kind {@code 0}. Not a real ATN state.
+	 */
 	public static final int INVALID_TYPE = 0;
+
+	/**
+	 * Serialization state kind of {@link BasicState}.
+	 */
 	public static final int BASIC = 1;
+
+	/**
+	 * Serialization state kind of {@link RuleStartState}.
+	 */
 	public static final int RULE_START = 2;
+
+	/**
+	 * Serialization state kind of {@link BasicBlockStartState}.
+	 */
 	public static final int BLOCK_START = 3;
+
+	/**
+	 * Serialization state kind of {@link PlusBlockStartState}.
+	 */
 	public static final int PLUS_BLOCK_START = 4;
+
+	/**
+	 * Serialization state kind of {@link StarBlockStartState}.
+	 */
 	public static final int STAR_BLOCK_START = 5;
+
+	/**
+	 * Serialization state kind of {@link TokensStartState}.
+	 */
 	public static final int TOKEN_START = 6;
+
+	/**
+	 * Serialization state kind of {@link RuleStopState}.
+	 */
 	public static final int RULE_STOP = 7;
+
+	/**
+	 * Serialization state kind of {@link BlockEndState}.
+	 */
 	public static final int BLOCK_END = 8;
+
+	/**
+	 * Serialization state kind of {@link StarLoopbackState}.
+	 */
 	public static final int STAR_LOOP_BACK = 9;
+
+	/**
+	 * Serialization state kind of {@link StarLoopEntryState}.
+	 */
 	public static final int STAR_LOOP_ENTRY = 10;
+
+	/**
+	 * Serialization state kind of {@link PlusLoopbackState}.
+	 */
 	public static final int PLUS_LOOP_BACK = 11;
+
+	/**
+	 * Serialization state kind of {@link LoopEndState}.
+	 */
 	public static final int LOOP_END = 12;
 
+	/**
+	 * Names of the serialization state kinds, indexed by those kinds.
+	 * Index 0 is {@code INVALID}.
+	 */
 	public static final List<String> serializationNames =
 		Collections.unmodifiableList(Arrays.asList(
 			"INVALID",
@@ -109,15 +166,32 @@ public abstract class ATNState {
 			"LOOP_END"
 		));
 
+	/**
+	 * State number used before {@link ATN#addState(ATNState)} assigns one.
+	 */
 	public static final int INVALID_STATE_NUMBER = -1;
 
-    /** Which ATN are we in? */
+	/**
+	 * ATN that contains this state, or {@code null} before the state is added.
+	 */
    	public ATN atn = null;
 
+	/**
+	 * Index of this state in {@link ATN#states}, or {@link #INVALID_STATE_NUMBER}
+	 * before the state is added.
+	 */
 	public int stateNumber = INVALID_STATE_NUMBER;
 
+	/**
+	 * Index of the rule that contains this state. No rule object is available
+	 * at runtime.
+	 */
 	public int ruleIndex; // at runtime, we don't have Rule objects
 
+	/**
+	 * {@code true} while every transition added to this state is an epsilon
+	 * transition. Cleared when an epsilon and a non-epsilon transition are mixed.
+	 */
 	public boolean epsilonOnlyTransitions = false;
 
 	/**
@@ -131,6 +205,10 @@ public abstract class ATNState {
 	protected final List<Transition> transitions =
 		new ArrayList<>(INITIAL_NUM_TRANSITIONS);
 
+	/**
+	 * Transitions walked by prediction. Aliases {@link #transitions} until
+	 * optimized edges are installed.
+	 */
 	protected List<Transition> optimizedTransitions = transitions;
 
 	/**
@@ -185,6 +263,9 @@ public abstract class ATNState {
 	 * Frozen optimized-transition array after {@link #freezeOptimizedTransitions()},
 	 * else {@code null}. Package-private so reach/closure can hoist the
 	 * snapshot once per state.
+	 *
+	 * @return the frozen array, or {@code null} when this state has not been
+	 * frozen since the last mutation
 	 */
 	final Transition[] frozenOptimizedTransitions() {
 		return optimizedTransitionsArray;
@@ -212,9 +293,23 @@ public abstract class ATNState {
 		return getStateNumber();
 	}
 
+	/**
+	 * Returns {@link #stateNumber}.
+	 *
+	 * @return the state number, which may be {@link #INVALID_STATE_NUMBER}
+	 */
 	@Override
 	public int hashCode() { return stateNumber; }
 
+	/**
+	 * Compares state numbers. Two {@link ATNState} instances are equal when
+	 * their {@link #stateNumber} values are equal, even if they are not the
+	 * same object.
+	 *
+	 * @param o object to compare
+	 * @return {@code true} when {@code o} is an {@link ATNState} with the same
+	 * state number
+	 */
 	@Override
 	public boolean equals(Object o) {
 		// are these states same object?
@@ -222,27 +317,64 @@ public abstract class ATNState {
 		return false;
 	}
 
+	/**
+	 * Returns whether this state is a non-greedy exit. This implementation
+	 * returns {@code false}.
+	 *
+	 * @return {@code false}
+	 */
 	public boolean isNonGreedyExitState() {
 		return false;
 	}
 
+	/**
+	 * Returns the decimal text of {@link #stateNumber}.
+	 *
+	 * @return the state number text
+	 */
 	@Override
 	public String toString() {
 		return String.valueOf(stateNumber);
 	}
 
+	/**
+	 * Returns a copy of {@link #transitions}.
+	 *
+	 * @return a new array containing the transitions in list order
+	 */
 	public Transition[] getTransitions() {
 		return transitions.toArray(new Transition[0]);
 	}
 
+	/**
+	 * Returns the number of transitions in {@link #transitions}.
+	 *
+	 * @return {@code transitions.size()}
+	 */
 	public int getNumberOfTransitions() {
 		return transitions.size();
 	}
 
+	/**
+	 * Appends {@code e} to {@link #transitions}.
+	 *
+	 * @param e transition to add
+	 */
 	public void addTransition(Transition e) {
 		addTransition(transitions.size(), e);
 	}
 
+	/**
+	 * Inserts {@code e} at {@code index}. The first transition sets
+	 * {@link #epsilonOnlyTransitions} from {@link Transition#isEpsilon()}.
+	 * A later transition of the other kind clears that flag and reports the
+	 * mixture on the standard error stream. Mutations invalidate a frozen
+	 * optimized snapshot when the optimized list still aliases
+	 * {@link #transitions}.
+	 *
+	 * @param index insertion index in {@link #transitions}
+	 * @param e transition to insert
+	 */
 	public void addTransition(int index, Transition e) {
 		if (transitions.isEmpty()) {
 			epsilonOnlyTransitions = e.isEpsilon();
@@ -256,15 +388,36 @@ public abstract class ATNState {
 		invalidateAfterTransitionMutation();
 	}
 
+	/**
+	 * Returns the transition at {@code i} in {@link #transitions}.
+	 *
+	 * @param i index in {@link #transitions}
+	 * @return the transition at that index
+	 */
 	public Transition transition(int i) {
 		return transitions.get(i);
 	}
 
+	/**
+	 * Replaces the transition at {@code i} and invalidates a frozen optimized
+	 * snapshot when the optimized list still aliases {@link #transitions}.
+	 *
+	 * @param i index in {@link #transitions}
+	 * @param e replacement transition
+	 */
 	public void setTransition(int i, Transition e) {
 		transitions.set(i, e);
 		invalidateAfterTransitionMutation();
 	}
 
+	/**
+	 * Removes and returns the transition at {@code index}. Invalidates a frozen
+	 * optimized snapshot when the optimized list still aliases
+	 * {@link #transitions}.
+	 *
+	 * @param index index in {@link #transitions}
+	 * @return the removed transition
+	 */
 	public Transition removeTransition(int index) {
 		Transition removed = transitions.remove(index);
 		invalidateAfterTransitionMutation();
@@ -286,18 +439,49 @@ public abstract class ATNState {
 		}
 	}
 
+	/**
+	 * Returns the serialization state kind implemented by this state.
+	 * Concrete subclasses return one of the kind constants, such as
+	 * {@link #BASIC} or {@link #RULE_STOP}.
+	 *
+	 * @return the state kind constant for this state
+	 */
 	public abstract int getStateType();
 
+	/**
+	 * Returns {@link #epsilonOnlyTransitions}.
+	 *
+	 * @return {@code true} when every transition added so far is an epsilon
+	 * transition
+	 */
 	public final boolean onlyHasEpsilonTransitions() {
 		return epsilonOnlyTransitions;
 	}
 
+	/**
+	 * Sets {@link #ruleIndex}.
+	 *
+	 * @param ruleIndex index of the rule that contains this state
+	 */
 	public void setRuleIndex(int ruleIndex) { this.ruleIndex = ruleIndex; }
 
+	/**
+	 * Returns whether prediction walks a list other than {@link #transitions}.
+	 *
+	 * @return {@code true} when {@link #optimizedTransitions} is not the same
+	 * list as {@link #transitions}
+	 */
 	public boolean isOptimized() {
 		return optimizedTransitions != transitions;
 	}
 
+	/**
+	 * Returns the number of optimized transitions. Uses the frozen array when
+	 * {@link #freezeOptimizedTransitions()} has published one.
+	 *
+	 * @return the frozen array length, or {@code optimizedTransitions.size()}
+	 * when no frozen array is present
+	 */
 	public int getNumberOfOptimizedTransitions() {
 		Transition[] arr = optimizedTransitionsArray;
 		if (arr != null) {
@@ -306,6 +490,13 @@ public abstract class ATNState {
 		return optimizedTransitions.size();
 	}
 
+	/**
+	 * Returns the optimized transition at {@code i}. Uses the frozen array when
+	 * one is present.
+	 *
+	 * @param i index in the optimized transitions
+	 * @return the transition at that index
+	 */
 	public Transition getOptimizedTransition(int i) {
 		Transition[] arr = optimizedTransitionsArray;
 		if (arr != null) {
@@ -314,6 +505,13 @@ public abstract class ATNState {
 		return optimizedTransitions.get(i);
 	}
 
+	/**
+	 * Adds an optimized transition. The first call replaces the alias of
+	 * {@link #transitions} with a new list containing only {@code e}. Later
+	 * calls append. Either call clears the frozen snapshot.
+	 *
+	 * @param e optimized transition to add
+	 */
 	public void addOptimizedTransition(Transition e) {
 		if (!isOptimized()) {
 			List<Transition> list = new ArrayList<>();
@@ -326,6 +524,15 @@ public abstract class ATNState {
 		invalidateOptimizedSnapshot();
 	}
 
+	/**
+	 * Replaces the optimized transition at {@code i} and clears the frozen
+	 * snapshot.
+	 *
+	 * @param i index in {@link #optimizedTransitions}
+	 * @param e replacement transition
+	 * @throws IllegalStateException if this state has no optimized list distinct
+	 * from {@link #transitions}
+	 */
 	public void setOptimizedTransition(int i, Transition e) {
 		if (!isOptimized()) {
 			throw new IllegalStateException();
@@ -335,6 +542,14 @@ public abstract class ATNState {
 		invalidateOptimizedSnapshot();
 	}
 
+	/**
+	 * Removes the optimized transition at {@code i} and clears the frozen
+	 * snapshot.
+	 *
+	 * @param i index in {@link #optimizedTransitions}
+	 * @throws IllegalStateException if this state has no optimized list distinct
+	 * from {@link #transitions}
+	 */
 	public void removeOptimizedTransition(int i) {
 		if (!isOptimized()) {
 			throw new IllegalStateException();

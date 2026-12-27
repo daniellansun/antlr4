@@ -41,10 +41,21 @@ final class PerfLintReport {
 	private final Grammar grammar;
 	private final List<Entry> entries = new ArrayList<Entry>();
 
+	/**
+	 * Creates a perf lint report from {@code grammar}.
+	 *
+	 * @param grammar grammar being processed
+	 */
 	PerfLintReport(Grammar grammar) {
 		this.grammar = grammar;
 	}
 
+	/**
+	 * Builds the ATN fragment for the rule location.
+	 *
+	 * @param r rule being checked
+	 * @return the resulting {@code GrammarAST}
+	 */
 	static GrammarAST ruleLocation(Rule r) {
 		return r != null && r.ast != null ? (GrammarAST) r.ast.getChild(0) : null;
 	}
@@ -90,12 +101,36 @@ final class PerfLintReport {
 	}
 
 	private static final class Entry {
+		/**
+		 * Sequence of this entry.
+		 */
 		final int sequence;
+		/**
+		 * Line of this entry.
+		 */
 		final int line;
+		/**
+		 * Column of this entry.
+		 */
 		final int column;
+		/**
+		 * Code of this entry.
+		 */
 		final String code;
+		/**
+		 * Message of this entry.
+		 */
 		final String message;
 
+		/**
+		 * Creates a entry from {@code sequence}, {@code line}, {@code column}, {@code code}, {@code message}.
+		 *
+		 * @param sequence the sequence
+		 * @param line the line
+		 * @param column the column
+		 * @param code the code
+		 * @param message text to log
+		 */
 		Entry(int sequence, int line, int column, String code, String message) {
 			this.sequence = sequence;
 			this.line = line;

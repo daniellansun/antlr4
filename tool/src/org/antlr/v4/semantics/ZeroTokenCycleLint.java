@@ -31,11 +31,25 @@ import java.util.List;
  */
 final class ZeroTokenCycleLint implements PerfLintPass {
 
+	/**
+	 * Returns whether {@code g} has rules and a built ATN for this lint to walk.
+	 *
+	 * @param g grammar being processed
+	 * @return {@code true} when {@code g} has rules and a built ATN
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public boolean appliesTo(Grammar g) {
 		return g.atn != null && g.atn.ruleToStartState != null && g.rules != null;
 	}
 
+	/**
+	 * Run.
+	 *
+	 * @param g grammar being processed
+	 * @param report the report
+	 * @since 4.13.2.25
+	 */
 	@Override
 	public void run(Grammar g, PerfLintReport report) {
 		ATN atn = g.atn;

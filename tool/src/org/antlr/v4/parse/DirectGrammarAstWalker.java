@@ -27,8 +27,17 @@ import java.util.List;
  * @since 4.13.2.25
  */
 public final class DirectGrammarAstWalker {
+	/**
+	 * Scope grammar of this direct grammar AST walker.
+	 */
 	static final int SCOPE_GRAMMAR = 0;
+	/**
+	 * Scope rule of this direct grammar AST walker.
+	 */
 	static final int SCOPE_RULE = 1;
+	/**
+	 * Scope block of this direct grammar AST walker.
+	 */
 	static final int SCOPE_BLOCK = 2;
 
 	/**
@@ -39,6 +48,10 @@ public final class DirectGrammarAstWalker {
 	 */
 	public static final class UnsupportedAstShape extends RuntimeException {
 		private static final long serialVersionUID = 1L;
+		/**
+		 * Instance of this unsupported AST shape.
+		 * @since 4.13.2.25
+		 */
 		public static final UnsupportedAstShape INSTANCE = new UnsupportedAstShape();
 
 		private UnsupportedAstShape() {
@@ -90,6 +103,13 @@ public final class DirectGrammarAstWalker {
 		new DirectGrammarBodyWalker(handler).outerAlternative(altAST);
 	}
 
+	/**
+	 * Walks options spec.
+	 *
+	 * @param handler the handler
+	 * @param node grammar AST node for this construct
+	 * @param scope scope of a named action, such as {@code header} or {@code members}
+	 */
 	static void walkOptionsSpec(DirectGrammarAstHandler handler, GrammarAST node, int scope) {
 		if (node.getType() != ANTLRParser.OPTIONS) {
 			throw UnsupportedAstShape.INSTANCE;
@@ -117,6 +137,12 @@ public final class DirectGrammarAstWalker {
 		}
 	}
 
+	/**
+	 * Returns whether option value.
+	 *
+	 * @param type token type or result kind
+	 * @return {@code true} when option value
+	 */
 	static boolean isOptionValue(int type) {
 		return type == ANTLRParser.ID
 			|| type == ANTLRParser.STRING_LITERAL

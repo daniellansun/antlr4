@@ -21,19 +21,58 @@ import org.antlr.v4.unicode.UnicodeData;
  *   \\P{Baz=Blech}
  */
 public abstract class EscapeSequenceParsing {
+	/**
+	 * One parsed escape: an invalid sequence, a code point, or a Unicode property set.
+	 */
 	public static class Result {
+		/**
+		 * Kind of value produced by parsing one escape sequence.
+		 */
 		public enum Type {
+			/**
+			 * The escape text is not a recognized sequence.
+			 */
 			INVALID,
+			/**
+			 * The escape denotes one Unicode code point.
+			 */
 			CODE_POINT,
+			/**
+			 * The escape denotes a Unicode property set.
+			 */
 			PROPERTY
 		};
 
+		/**
+		 * Whether parsing produced a code point, a property set, or an invalid escape.
+		 */
 		public final Type type;
+		/**
+		 * Code point when {@link #type} is {@code CODE_POINT}; otherwise unused.
+		 */
 		public final int codePoint;
+		/**
+		 * Code points matched when {@link #type} is {@code PROPERTY}; otherwise unused.
+		 */
 		public final IntervalSet propertyIntervalSet;
+		/**
+		 * Index in the source text where this escape began.
+		 */
 		public final int startOffset;
+		/**
+		 * Number of source characters consumed by this escape.
+		 */
 		public final int parseLength;
 
+		/**
+		 * Creates a escape-parse result from {@code type}, {@code codePoint}, {@code propertyIntervalSet}, {@code startOffset}, {@code parseLength}.
+		 *
+		 * @param type token type or result kind
+		 * @param codePoint Unicode code point, or an unused value when the escape is not a code point
+		 * @param propertyIntervalSet code points of a Unicode property, or {@code null}
+		 * @param startOffset index where the escape starts
+		 * @param parseLength number of characters consumed
+		 */
 		public Result(Type type, int codePoint, IntervalSet propertyIntervalSet, int startOffset, int parseLength) {
 			this.type = type;
 			this.codePoint = codePoint;
@@ -42,6 +81,11 @@ public abstract class EscapeSequenceParsing {
 			this.parseLength = parseLength;
 		}
 
+		/**
+		 * Returns the debug text of this escape-parse result.
+		 *
+		 * @return the debug text of this escape-parse result
+		 */
 		@Override
 		public String toString() {
 			return String.format(
@@ -53,6 +97,12 @@ public abstract class EscapeSequenceParsing {
 					parseLength);
 		}
 
+		/**
+		 * Returns whether {@code o} is equal to this escape-parse result.
+		 *
+		 * @param other value to compare with
+		 * @return {@code true} when {@code o} is equal to this escape-parse result
+		 */
 		@Override
 		public boolean equals(Object other) {
 			if (!(other instanceof Result)) {
@@ -68,6 +118,11 @@ public abstract class EscapeSequenceParsing {
 				org.antlr.v4.runtime.misc.Utils.equals(this.parseLength, that.parseLength);
 		}
 
+		/**
+		 * Returns a hash code for this escape-parse result.
+		 *
+		 * @return a hash code for this escape-parse result
+		 */
 		@Override
 		public int hashCode() {
 			int hash = MurmurHash.initialize();
@@ -83,6 +138,10 @@ public abstract class EscapeSequenceParsing {
 	 * Parses a single escape sequence starting at {@code startOff}.
 	 *
 	 * Returns a type of INVALID if no valid escape sequence was found, a Result otherwise.
+	 *
+	 * @param s the text
+	 * @param startOff the start off
+	 * @return the resulting {@code Result}
 	 */
 	public static Result parseEscape(String s, int startOff) {
 		int offset = startOff;

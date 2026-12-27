@@ -19,17 +19,40 @@ import java.io.IOException;
  */
 @Deprecated
 public class ANTLRFileStream extends ANTLRInputStream {
+	/**
+	 * Path passed to the constructor and returned by {@link #getSourceName()}.
+	 */
 	protected String fileName;
 
+	/**
+	 * Loads {@code fileName} using the platform default charset.
+	 *
+	 * @param fileName path of the file to read
+	 * @throws IOException when the file cannot be read
+	 */
 	public ANTLRFileStream(@NotNull String fileName) throws IOException {
 		this(fileName, null);
 	}
 
+	/**
+	 * Loads {@code fileName} using {@code encoding}.
+	 *
+	 * @param fileName path of the file to read
+	 * @param encoding charset name, or {@code null} for the platform default
+	 * @throws IOException when the file cannot be read
+	 */
 	public ANTLRFileStream(@NotNull String fileName, String encoding) throws IOException {
 		this.fileName = fileName;
 		load(fileName, encoding);
 	}
 
+	/**
+	 * Replaces this stream's data with the characters of {@code fileName}.
+	 *
+	 * @param fileName path of the file to read
+	 * @param encoding charset name, or {@code null} for the platform default
+	 * @throws IOException when the file cannot be read
+	 */
 	public void load(@NotNull String fileName, @Nullable String encoding)
 		throws IOException
 	{
@@ -37,6 +60,13 @@ public class ANTLRFileStream extends ANTLRInputStream {
 		this.n = data.length;
 	}
 
+	/**
+	 * Returns the file name passed to the constructor.
+	 *
+	 * {@inheritDoc}
+	 *
+	 * @return {@link #fileName}
+	 */
 	@Override
 	public String getSourceName() {
 		return fileName;

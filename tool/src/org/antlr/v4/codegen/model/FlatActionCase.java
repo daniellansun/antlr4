@@ -15,10 +15,28 @@ import org.antlr.v4.codegen.model.chunk.ActionText;
  * generated {@code Lexer.action(RuleContext, int, int)}.
  */
 public class FlatActionCase extends OutputModelObject {
+	/**
+	 * Global lexer action index used as the {@code case} label.
+	 */
 	public final int index;
+	/**
+	 * Action rendered as the body of this case.
+	 */
 	@ModelElement public final Action action;
+	/**
+	 * {@code true} when compact alt blocks are enabled and every chunk is
+	 * a single-line {@link org.antlr.v4.codegen.model.chunk.ActionText} without a comment.
+	 */
 	public final boolean singleLine;
 
+	/**
+	 * Stores the action index and action, and records whether the action
+	 * is safe to render on one line.
+	 *
+	 * @param factory output-model factory building this case
+	 * @param index global lexer action index
+	 * @param action action rendered for this case
+	 */
 	public FlatActionCase(OutputModelFactory factory, int index, Action action) {
 		super(factory);
 		this.index = index;

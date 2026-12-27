@@ -11,16 +11,23 @@ import javax.swing.JOptionPane;
 import java.io.File;
 
 /**
+ * File chooser that asks before replacing an existing file.
  *
  * @author Sam Harwell
  */
 @SuppressWarnings("serial")
 public class JFileChooserConfirmOverwrite extends JFileChooser {
 
+	/**
+	 * Creates a chooser that selects a single file.
+	 */
 	public JFileChooserConfirmOverwrite() {
 		setMultiSelectionEnabled(false);
 	}
 
+	/**
+	 * Asks before replacing an existing file, and approves the selection only when the user confirms or the file is new.
+	 */
 	@Override
 	public void approveSelection() {
 		File selectedFile = getSelectedFile();

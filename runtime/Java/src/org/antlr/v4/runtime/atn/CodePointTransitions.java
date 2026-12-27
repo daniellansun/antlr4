@@ -20,8 +20,13 @@ import org.antlr.v4.runtime.misc.IntervalSet;
  */
 public abstract class CodePointTransitions {
 	/**
-	 * If {@code codePoint} is <= U+FFFF, returns a new {@link AtomTransition}.
+	 * If {@code codePoint} is &lt;= U+FFFF, returns a new {@link AtomTransition}.
 	 * Otherwise, returns a new {@link SetTransition}.
+	 *
+	 * @param target destination state of the new transition
+	 * @param codePoint Unicode code point to match
+	 * @return an {@link AtomTransition} when {@code codePoint} is in the BMP;
+	 * otherwise a {@link SetTransition} containing that code point
 	 */
 	public static Transition createWithCodePoint(ATNState target, int codePoint) {
 		if (Character.isSupplementaryCodePoint(codePoint)) {
@@ -37,6 +42,11 @@ public abstract class CodePointTransitions {
 	 * {@link #createWithCodePoint(ATNState, int)}. Otherwise, if both
 	 * endpoints are {@code <= U+FFFF}, returns a new {@link RangeTransition};
 	 * else returns a new {@link SetTransition}.
+	 *
+	 * @param target destination state of the new transition
+	 * @param codePointFrom inclusive first code point
+	 * @param codePointTo inclusive last code point
+	 * @return an atom, range, or set transition as described above
 	 */
 	public static Transition createWithCodePointRange(
 			ATNState target,

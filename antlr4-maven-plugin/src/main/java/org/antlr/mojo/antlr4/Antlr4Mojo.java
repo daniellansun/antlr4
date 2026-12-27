@@ -220,18 +220,38 @@ public class Antlr4Mojo extends AbstractMojo {
 	@Inject
 	private BuildContext buildContext;
 
+    /**
+     * Returns the directory that holds the input grammars.
+     *
+     * @return the directory that holds the input grammars
+     */
     public File getSourceDirectory() {
         return sourceDirectory;
     }
 
+    /**
+     * Returns the directory where generated sources are written.
+     *
+     * @return the directory where generated sources are written
+     */
     public File getOutputDirectory() {
         return outputDirectory;
     }
 
+    /**
+     * Returns the directory of imported grammars and token files.
+     *
+     * @return the directory of imported grammars and token files
+     */
     public File getLibDirectory() {
         return libDirectory;
     }
 
+    /**
+     * Registers {@code outputDir} as a compile or test-compile source root, following {@code generateTestSources}.
+     *
+     * @param outputDir directory to register as a source root
+     */
     void addSourceRoot(File outputDir) {
 		if (generateTestSources) {
 			project.addTestCompileSourceRoot(outputDir.getPath());
@@ -528,6 +548,11 @@ public class Antlr4Mojo extends AbstractMojo {
         return Utils.join(parts.iterator(), ".");
     }
 
+    /**
+     * Returns the include patterns that select grammar files, using every {@code.g4} file when none were configured.
+     *
+     * @return the include patterns that select grammar files, using every {@code.g4} file when none were configured
+     */
     public Set<String> getIncludesPatterns() {
         return (includes == null || includes.isEmpty()) ? Collections.singleton("**/*.g4") : includes;
     }
@@ -604,11 +629,28 @@ public class Antlr4Mojo extends AbstractMojo {
 		private final File toolSourceDirectory;
 		private boolean capturingParsedAsts;
 
+		/**
+		 * Creates a custom tool from {@code args}, {@code dependencies}, {@code toolBuildContext}, {@code toolSourceDirectory}.
+		 *
+		 * @param args tool command-line arguments
+		 * @param dependencies the dependencies
+		 * @param toolBuildContext the tool build context
+		 * @param toolSourceDirectory the tool source directory
+		 */
 		CustomTool(String[] args, GrammarDependencies dependencies,
 				   BuildContext toolBuildContext, File toolSourceDirectory) {
 			this(args, dependencies, null, toolBuildContext, toolSourceDirectory);
 		}
 
+		/**
+		 * Creates a custom tool from {@code args}, {@code dependencies}, {@code parsedAstCache}, {@code toolBuildContext}, {@code toolSourceDirectory}.
+		 *
+		 * @param args tool command-line arguments
+		 * @param dependencies the dependencies
+		 * @param parsedAstCache the parsed AST cache
+		 * @param toolBuildContext the tool build context
+		 * @param toolSourceDirectory the tool source directory
+		 */
 		CustomTool(String[] args, GrammarDependencies dependencies,
 				   Map<String, GrammarRootAST> parsedAstCache,
 				   BuildContext toolBuildContext, File toolSourceDirectory) {
@@ -620,6 +662,11 @@ public class Antlr4Mojo extends AbstractMojo {
 			addListener(new Antlr4ErrorLog(this, toolBuildContext, getLog()));
 		}
 
+		/**
+		 * Sets {@code capturingParsedAsts}.
+		 *
+		 * @param capturing the capturing
+		 */
 		void setCapturingParsedAsts(boolean capturing) {
 			this.capturingParsedAsts = capturing;
 		}
@@ -634,6 +681,13 @@ public class Antlr4Mojo extends AbstractMojo {
 			return MojoUtils.normalizedPathString(resolveFile(base, fileName));
 		}
 
+		/**
+		 * Parses {@code fileName}. While capturing, stores a clean tree. After capturing, returns a stored tree when one remains.
+		 *
+		 * @param fileName path of the file to read or write
+		 * @return the resulting {@code GrammarRootAST}
+		 * @since 4.13.2.25
+		 */
 		@Override
 		public GrammarRootAST parseGrammar(String fileName) {
 			if (parsedAstCache == null || fileName == null) {
@@ -658,12 +712,26 @@ public class Antlr4Mojo extends AbstractMojo {
 			return super.parseGrammar(fileName);
 		}
 
+		/**
+		 * Compiles {@code g} for this Maven execution and records generated outputs.
+		 *
+		 * @param g grammar being processed
+		 * @param gencode whether to emit target source after analysis
+		 */
 		@Override
 		public void process(Grammar g, boolean gencode) {
 			getLog().info("Processing grammar: " + g.fileName);
 			super.process(g, gencode);
 		}
 
+		/**
+		 * Opens a writer for {@code fileName}. A null output directory returns an in-memory writer.
+		 *
+		 * @param g grammar being processed
+		 * @param fileName generated file name
+		 * @return the writer for that file
+		 * @throws IOException when the output file cannot be opened
+		 */
 		@Override
 		public Writer getOutputFileWriter(Grammar g, String fileName) throws IOException {
 			if (outputDirectory == null) {

@@ -20,12 +20,25 @@ final class LegacySemanticFallback {
 	private LegacySemanticFallback() {
 	}
 
+	/**
+	 * Collects rules.
+	 *
+	 * @param g grammar being processed
+	 * @param ast grammar AST to convert or walk
+	 * @return the resulting {@code RuleCollectorData}
+	 */
 	static RuleCollectorData collectRules(Grammar g, GrammarAST ast) {
 		RuleCollector legacy = new RuleCollector(g);
 		legacy.process(ast);
 		return new RuleCollectorData(g, legacy.rules, legacy.ruleToAltLabels, legacy.altLabelToRuleName);
 	}
 
+	/**
+	 * Checks basic semantics.
+	 *
+	 * @param g grammar being processed
+	 * @param ruleData the rule data
+	 */
 	static void checkBasicSemantics(Grammar g, RuleCollectorData ruleData) {
 		RuleCollector wrapper = new RuleCollector(g);
 		wrapper.rules = ruleData.rules;
@@ -35,6 +48,13 @@ final class LegacySemanticFallback {
 		basics.process();
 	}
 
+	/**
+	 * Collects symbols.
+	 *
+	 * @param g grammar being processed
+	 * @param ast grammar AST to convert or walk
+	 * @return the resulting {@code SymbolCollectorData}
+	 */
 	static SymbolCollectorData collectSymbols(Grammar g, GrammarAST ast) {
 		SymbolCollector legacy = new SymbolCollector(g);
 		legacy.process(ast);
@@ -44,6 +64,12 @@ final class LegacySemanticFallback {
 			legacy.channelDefs, legacy.namedActions);
 	}
 
+	/**
+	 * Checks transformed rule.
+	 *
+	 * @param g grammar being processed
+	 * @param ruleAST rule AST being entered or finished
+	 */
 	static void checkTransformedRule(Grammar g, RuleAST ruleAST) {
 		RuleCollector ruleCollector = new RuleCollector(g);
 		ruleCollector.visit(ruleAST, "rule");

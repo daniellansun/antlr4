@@ -11,13 +11,33 @@ import org.antlr.v4.tool.ast.GrammarAST;
 
 /** Base class for all code-generation output model objects rendered via StringTemplate. */
 public abstract class OutputModelObject {
+	/**
+	 * Factory that built this node, or {@code null} for a detached node.
+	 */
 	public OutputModelFactory factory;
+	/**
+	 * Grammar node this model object was built from, or {@code null}.
+	 */
 	public GrammarAST ast;
 
+	/**
+	 * Creates a detached node with no factory and no grammar AST.
+	 */
 	public OutputModelObject() {}
 
+	/**
+	 * Stores {@code factory} and leaves {@link #ast} unset.
+	 *
+	 * @param factory output-model factory building this node
+	 */
 	public OutputModelObject(OutputModelFactory factory) { this(factory, null); }
 
+	/**
+	 * Stores the factory and the grammar node.
+	 *
+	 * @param factory output-model factory building this node
+	 * @param ast grammar node, or {@code null}
+	 */
 	public OutputModelObject(OutputModelFactory factory, GrammarAST ast) {
 		this.factory = factory;
 		this.ast = ast;

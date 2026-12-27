@@ -90,12 +90,26 @@ import java.util.Map;
  * first example shows.</p>
  */
 public class TokenStreamRewriter {
+	/**
+	 * Name of the rewrite program used when no program name is given.
+	 */
 	public static final String DEFAULT_PROGRAM_NAME = "default";
+
+	/**
+	 * Initial capacity of a newly created rewrite-instruction list.
+	 */
 	public static final int PROGRAM_INIT_SIZE = 100;
+
+	/**
+	 * Instruction index that {@link #deleteProgram(String)} uses to drop every instruction.
+	 */
 	public static final int MIN_TOKEN_INDEX = 0;
 
 	// Define the rewrite operation hierarchy
 
+	/**
+	 * One lazy edit queued against a token index.
+	 */
 	public static class RewriteOperation {
 		protected final TokenStream tokens;
 		/** What index into rewrites List are we? */
@@ -114,8 +128,14 @@ public class TokenStreamRewriter {
 			this.index = index;
 			this.text = text;
 		}
-		/** Execute the rewrite operation by possibly adding to the buffer.
-		 *  Return the index of the next token to operate on.
+
+		/**
+		 * Execute the rewrite operation by possibly adding to the buffer.
+		 * Return the index of the next token to operate on.
+		 * This implementation does not write and returns {@link #index}.
+		 *
+		 * @param buf buffer that receives rewritten text
+		 * @return the next token index to visit
 		 */
 		public int execute(StringBuilder buf) {
 			return index;
@@ -195,6 +215,11 @@ public class TokenStreamRewriter {
 	/** Map String (program name) &rarr; Integer index */
 	protected final Map<String, Integer> lastRewriteTokenIndexes;
 
+	/**
+	 * Creates a rewriter for {@code tokens} with an empty default program.
+	 *
+	 * @param tokens token stream that supplies the original text
+	 */
 	public TokenStreamRewriter(TokenStream tokens) {
 		this.tokens = tokens;
 		programs = new HashMap<>(4);
@@ -203,10 +228,20 @@ public class TokenStreamRewriter {
 		lastRewriteTokenIndexes = new HashMap<>(4);
 	}
 
+	/**
+	 * Returns the token stream passed to the constructor.
+	 *
+	 * @return the source token stream
+	 */
 	public final TokenStream getTokenStream() {
 		return tokens;
 	}
 
+	/**
+	 * Rolls the default program back so {@code instructionIndex} is no longer included.
+	 *
+	 * @param instructionIndex first instruction index to discard
+	 */
 	public void rollback(int instructionIndex) {
 		rollback(DEFAULT_PROGRAM_NAME, instructionIndex);
 	}
@@ -215,6 +250,9 @@ public class TokenStreamRewriter {
 	 *  the indicated instruction (via instructionIndex) is no
 	 *  longer in the stream. The retained prefix is a copy; later inserts
 	 *  do not mutate the discarded tail.
+	 *
+	 * @param programName rewrite program to roll back
+	 * @param instructionIndex first instruction index to discard
 	 */
 	public void rollback(String programName, int instructionIndex) {
 		List<RewriteOperation> is = programs.get(programName);
@@ -224,27 +262,61 @@ public class TokenStreamRewriter {
 		}
 	}
 
+	/**
+	 * Drops every instruction in the default program.
+	 */
 	public void deleteProgram() {
 		deleteProgram(DEFAULT_PROGRAM_NAME);
 	}
 
-	/** Reset the program so that no instructions exist */
+	/**
+	 * Reset the program so that no instructions exist.
+	 *
+	 * @param programName rewrite program to clear
+	 */
 	public void deleteProgram(String programName) {
 		rollback(programName, MIN_TOKEN_INDEX);
 	}
 
+	/**
+	 * Queues {@code text} after {@code t} in the default program.
+	 *
+	 * @param t token after which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertAfter(Token t, Object text) {
 		insertAfter(DEFAULT_PROGRAM_NAME, t, text);
 	}
 
+	/**
+	 * Queues {@code text} after the token at {@code index} in the default program.
+	 *
+	 * @param index token index after which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertAfter(int index, Object text) {
 		insertAfter(DEFAULT_PROGRAM_NAME, index, text);
 	}
 
+	/**
+	 * Queues {@code text} after {@code t} in {@code programName}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param t token after which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertAfter(String programName, Token t, Object text) {
 		insertAfter(programName,t.getTokenIndex(), text);
 	}
 
+	/**
+	 * Queues an insert-after at {@code index} in {@code programName}.
+	 * Insert-after is stored as an insert before {@code index + 1}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param index token index after which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertAfter(String programName, int index, Object text) {
 		// to insert after, just insert before next index (even if past end)
 		RewriteOperation op = new InsertAfterOp(tokens, index, text);
@@ -253,18 +325,44 @@ public class TokenStreamRewriter {
 		rewrites.add(op);
 	}
 
+	/**
+	 * Queues {@code text} before {@code t} in the default program.
+	 *
+	 * @param t token before which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertBefore(Token t, Object text) {
 		insertBefore(DEFAULT_PROGRAM_NAME, t, text);
 	}
 
+	/**
+	 * Queues {@code text} before the token at {@code index} in the default program.
+	 *
+	 * @param index token index before which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertBefore(int index, Object text) {
 		insertBefore(DEFAULT_PROGRAM_NAME, index, text);
 	}
 
+	/**
+	 * Queues {@code text} before {@code t} in {@code programName}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param t token before which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertBefore(String programName, Token t, Object text) {
 		insertBefore(programName, t.getTokenIndex(), text);
 	}
 
+	/**
+	 * Queues an insert-before at {@code index} in {@code programName}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param index token index before which {@code text} is inserted
+	 * @param text text to insert
+	 */
 	public void insertBefore(String programName, int index, Object text) {
 		RewriteOperation op = new InsertBeforeOp(tokens,index,text);
 		List<RewriteOperation> rewrites = getProgram(programName);
@@ -272,22 +370,59 @@ public class TokenStreamRewriter {
 		rewrites.add(op);
 	}
 
+	/**
+	 * Replaces the single token at {@code index} in the default program.
+	 *
+	 * @param index token index to replace
+	 * @param text replacement text
+	 */
 	public void replace(int index, Object text) {
 		replace(DEFAULT_PROGRAM_NAME, index, index, text);
 	}
 
+	/**
+	 * Replaces tokens {@code from} through {@code to} in the default program.
+	 *
+	 * @param from first token index to replace
+	 * @param to last token index to replace
+	 * @param text replacement text
+	 */
 	public void replace(int from, int to, Object text) {
 		replace(DEFAULT_PROGRAM_NAME, from, to, text);
 	}
 
+	/**
+	 * Replaces {@code indexT} in the default program.
+	 *
+	 * @param indexT token to replace
+	 * @param text replacement text
+	 */
 	public void replace(Token indexT, Object text) {
 		replace(DEFAULT_PROGRAM_NAME, indexT, indexT, text);
 	}
 
+	/**
+	 * Replaces the tokens from {@code from} through {@code to} in the default program.
+	 *
+	 * @param from first token to replace
+	 * @param to last token to replace
+	 * @param text replacement text
+	 */
 	public void replace(Token from, Token to, Object text) {
 		replace(DEFAULT_PROGRAM_NAME, from, to, text);
 	}
 
+	/**
+	 * Queues a replacement of tokens {@code from} through {@code to} in {@code programName}.
+	 * A {@code null} {@code text} deletes that range.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param from first token index to replace
+	 * @param to last token index to replace
+	 * @param text replacement text, or {@code null} to delete the range
+	 * @throws IllegalArgumentException when {@code from} is greater than {@code to},
+	 * either index is negative, or {@code to} is past the last token
+	 */
 	public void replace(String programName, int from, int to, @Nullable Object text) {
 		if ( from > to || from<0 || to<0 || to >= tokens.size() ) {
 			throw new IllegalArgumentException("replace: range invalid: "+from+".."+to+"(size="+tokens.size()+")");
@@ -298,6 +433,14 @@ public class TokenStreamRewriter {
 		rewrites.add(op);
 	}
 
+	/**
+	 * Replaces the tokens from {@code from} through {@code to} in {@code programName}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param from first token to replace
+	 * @param to last token to replace
+	 * @param text replacement text, or {@code null} to delete the range
+	 */
 	public void replace(String programName, Token from, Token to, @Nullable Object text) {
 		replace(programName,
 				from.getTokenIndex(),
@@ -305,34 +448,81 @@ public class TokenStreamRewriter {
 				text);
 	}
 
+	/**
+	 * Deletes the token at {@code index} in the default program.
+	 *
+	 * @param index token index to delete
+	 */
 	public void delete(int index) {
 		delete(DEFAULT_PROGRAM_NAME, index, index);
 	}
 
+	/**
+	 * Deletes tokens {@code from} through {@code to} in the default program.
+	 *
+	 * @param from first token index to delete
+	 * @param to last token index to delete
+	 */
 	public void delete(int from, int to) {
 		delete(DEFAULT_PROGRAM_NAME, from, to);
 	}
 
+	/**
+	 * Deletes {@code indexT} in the default program.
+	 *
+	 * @param indexT token to delete
+	 */
 	public void delete(Token indexT) {
 		delete(DEFAULT_PROGRAM_NAME, indexT, indexT);
 	}
 
+	/**
+	 * Deletes the tokens from {@code from} through {@code to} in the default program.
+	 *
+	 * @param from first token to delete
+	 * @param to last token to delete
+	 */
 	public void delete(Token from, Token to) {
 		delete(DEFAULT_PROGRAM_NAME, from, to);
 	}
 
+	/**
+	 * Deletes tokens {@code from} through {@code to} in {@code programName}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param from first token index to delete
+	 * @param to last token index to delete
+	 */
 	public void delete(String programName, int from, int to) {
 		replace(programName,from,to,null);
 	}
 
+	/**
+	 * Deletes the tokens from {@code from} through {@code to} in {@code programName}.
+	 *
+	 * @param programName rewrite program that receives the instruction
+	 * @param from first token to delete
+	 * @param to last token to delete
+	 */
 	public void delete(String programName, Token from, Token to) {
 		replace(programName,from,to,null);
 	}
 
+	/**
+	 * Returns the last token index already rendered for the default program.
+	 *
+	 * @return that index, or {@code -1} when the default program has not been rendered
+	 */
 	public int getLastRewriteTokenIndex() {
 		return getLastRewriteTokenIndex(DEFAULT_PROGRAM_NAME);
 	}
 
+	/**
+	 * Returns the last token index already rendered for {@code programName}.
+	 *
+	 * @param programName rewrite program to query
+	 * @return that index, or {@code -1} when the program has not been rendered
+	 */
 	protected int getLastRewriteTokenIndex(String programName) {
 		Integer I = lastRewriteTokenIndexes.get(programName);
 		if ( I==null ) {
@@ -345,6 +535,12 @@ public class TokenStreamRewriter {
 		lastRewriteTokenIndexes.put(programName, i);
 	}
 
+	/**
+	 * Returns the instruction list for {@code name}, creating it when absent.
+	 *
+	 * @param name rewrite program name
+	 * @return the instruction list for that program
+	 */
 	protected List<RewriteOperation> getProgram(String name) {
 		List<RewriteOperation> is = programs.get(name);
 		if ( is==null ) {
@@ -361,6 +557,8 @@ public class TokenStreamRewriter {
 
 	/** Return the text from the original tokens altered per the
 	 *  instructions given to this rewriter.
+	 *
+	 * @return the rewritten text of the whole token stream
  	 */
 	public String getText() {
 		return getText(DEFAULT_PROGRAM_NAME, Interval.of(0,tokens.size()-1));
@@ -369,6 +567,8 @@ public class TokenStreamRewriter {
 	/** Return the text from the original tokens altered per the
 	 *  instructions given to this rewriter in programName.
 	 *
+	 * @param programName rewrite program to apply
+	 * @return the rewritten text of the whole token stream
 	 * @since 4.5
  	 */
 	public String getText(String programName) {
@@ -383,11 +583,23 @@ public class TokenStreamRewriter {
 	 *  to the first and last token in the interval. So, if you did an
 	 *  insertBefore on the first token, you would get that insertion.
 	 *  The same is true if you do an insertAfter the stop token.
+	 *
+	 * @param interval original token indexes to render
+	 * @return the rewritten text of {@code interval}
  	 */
 	public String getText(Interval interval) {
 		return getText(DEFAULT_PROGRAM_NAME, interval);
 	}
 
+	/**
+	 * Returns {@code interval} of the original stream with {@code programName} applied.
+	 * Indexes stay those of the original stream. The range is clamped to the buffer.
+	 *
+	 * @param programName rewrite program to apply
+	 * @param interval original token indexes to render
+	 * @return the rewritten text of {@code interval}
+	 * @throws IllegalArgumentException when queued replace ranges overlap
+	 */
 	public String getText(String programName, Interval interval) {
 		List<RewriteOperation> rewrites = programs.get(programName);
 		int start = interval.a;
@@ -597,6 +809,10 @@ public class TokenStreamRewriter {
 	 *  body, I think the stuff before the '{' you added should disappear too.
 	 *
 	 *  Return a map from token index to operation.
+	 *
+	 * @param rewrites instruction list; null entries are ignored
+	 * @return the surviving operation at each token index
+	 * @throws IllegalArgumentException when replace ranges overlap
 	 */
 	protected Map<Integer, RewriteOperation> reduceToSingleOperationPerIndex(List<RewriteOperation> rewrites) {
 		int surviving = reduceRewritesInPlace(rewrites);
@@ -747,7 +963,16 @@ public class TokenStreamRewriter {
 		return x+y;
 	}
 
-	/** Get all operations before an index of a particular kind */
+	/**
+	 * Get all operations before an index of a particular kind.
+	 * Null entries in {@code rewrites} are ignored.
+	 *
+	 * @param rewrites instruction list to scan
+	 * @param kind operation class to collect
+	 * @param before exclusive end index in {@code rewrites}
+	 * @param <T> operation type
+	 * @return the matching operations before {@code before}
+	 */
 	protected <T extends RewriteOperation> List<? extends T> getKindOfOps(List<? extends RewriteOperation> rewrites, Class<T> kind, int before) {
 		List<T> ops = new ArrayList<>();
 		for (int i=0; i<before && i<rewrites.size(); i++) {

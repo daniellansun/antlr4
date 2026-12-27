@@ -13,11 +13,29 @@ package org.antlr.v4.tool;
  * @author Jim Idle - Temporal Wave LLC (jimi@temporal-wave.com)
  */
 public enum ErrorSeverity {
+    /**
+     * Informational message that is not a fault.
+     */
     INFO    ("info"),
+	/**
+	 * Warning that does not stop the build.
+	 */
 	WARNING ("warning"),
+	/**
+	 * Warning counted once even if it is reported again.
+	 */
 	WARNING_ONE_OFF ("warning"),
+	/**
+	 * The error constant.
+	 */
 	ERROR   ("error"),
+	/**
+	 * Error counted once even if it is reported again.
+	 */
 	ERROR_ONE_OFF   ("error"),
+    /**
+     * Error that aborts the current phase.
+     */
     FATAL   ("fatal"),  // TODO: add fatal for which phase? sync with ErrorManager
     ;
 
