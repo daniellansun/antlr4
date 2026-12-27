@@ -6,7 +6,7 @@
 - When editing `runtime/Java/pom.xml`, keep `<antlr4.bootstrap.version>` strictly older than `${project.version}` to prevent a Maven reactor cycle.
 - When running the test suite, use `./test.sh` (or `mvn test -DENABLE_JACOCO=true` to run with `-ea` assertions and JaCoCo).
 - When running local `mvn install` without a GPG key, pass `-Dgpg.skip=true`; run authoritative full-reactor tests on OpenJDK 8 (on JDK 17/21+, pass `-Dmaven.compiler.release=8`, and add `-am -Dsurefire.failIfNoSpecifiedTests=false` for filtered `-pl runtime/Java` SNAPSHOT test runs; remove untracked `perf-testsuite/dependency-reduced-pom.xml` after `-Pjmh` shade builds; note `runtime/Java` tests are 100% portable across JDK 8/17/25 with `0` `--add-opens`, while `tool/test` `SecurityManager` and in-process `-source 1.8` `javac` tests require JDK 8, and `TreeViewer` live-dialog paths require non-headless AWT).
-- Treat `doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, and `doc/papers/` as historical archival directories: never edit them during routine living-doc refreshes; only update `doc/opt-plans/unified-comparative-optimization-plan-and-roadmap.md` (in idiomatic technical English, without spawning overlapping roadmaps) or add new timestamped/versioned reports when explicitly requested.
+- Treat `doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, `doc/papers/`, and `doc/lessons-learned/` as historical archival directories: never edit them during routine living-doc refreshes; only update `doc/opt-plans/unified-comparative-optimization-plan-and-roadmap.md` (in idiomatic technical English, without spawning overlapping roadmaps) or add new timestamped/versioned reports and archived learning/retrospective documents under `doc/lessons-learned/` (using repository-relative links so valuable artifacts survive ephemeral workstation reclamation) when explicitly requested or after `/learn` approval.
 
 ## Versioning & Release Hygiene
 - Before adding `@since` tags, version constants, or version labels in reports, compare the root `pom.xml` `<version>` with `git describe --tags --abbrev=0`; if the POM still equals the latest release tag, the branch is the next development line (`4.13.2.N+1-SNAPSHOT`), so bump the root and all 7 submodule POMs (or ask) before building.
@@ -31,7 +31,8 @@
 - After pushing, do not poll or monitor GitHub Actions unless asked; the user reports CI failures with a run/job link.
 
 ## Detailed Rules & Skills
-- `.agents/rules/runtime-hotspot-invariants.md` — C2 budgets, JOL/JMM layouts, and verified ANTLR 4 runtime traps (auto-loaded for `runtime/Java/**`).
+- `.agents/rules/runtime-hotspot-invariants.md` — HotSpot C2 budgets, JOL/JMM layouts, and concurrency invariants (auto-loaded for `runtime/Java/**`).
+- `.agents/rules/runtime-soundness-and-gc-invariants.md` — Verified ANTLR 4 runtime soundness traps, `ClassValue`/ClassLoader GC-pinning rules, ABI parity, and deterministic runtime test hygiene (auto-loaded for `runtime/Java/**`).
 - `.agents/rules/codegen-and-tool-invariants.md` — Codegen flags, template soundness, Tool startup, and Maven plugin rules (auto-loaded for `tool/**`, `antlr4-maven-plugin/**`).
 - `.agents/rules/opt-plans-and-benchmarks.md` — Roadmap formatting, clean-room spec boundaries, and benchmark isolation rules (auto-loaded for `doc/opt-plans/**`, `doc/perf-reports/**`, `perf-testsuite/**`).
 - `.agents/rules/living-docs-and-archives.md` — Archival directory boundaries, IEC binary units, version provenance, and source/bytecode fact-checking for living docs (auto-loaded for `README.md`, `CONTRIBUTING.md`, `doc/*.md`, `doc/faq/*.md`).

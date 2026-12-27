@@ -8,7 +8,7 @@ description: Synchronize non-archived living Markdown documentation (README.md, 
 Use this workflow to bring all non-archived project documentation (`README.md`, `CONTRIBUTING.md`, `doc/*.md`, and `doc/faq/*.md`) into exact factual alignment with the current repository `HEAD` while keeping all historical archives and agent configuration files untouched.
 
 ## Step 1: Lock Scope & Collect Live Ground Truth
-1. Confirm all 5 archival directories (`doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, `doc/papers/`) as well as agent rule/skill configs (`AGENTS.md` and `.agents/**`) are strictly out of scope for routine living-doc edits.
+1. Confirm all 6 archival directories (`doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, `doc/papers/`, `doc/lessons-learned/`) as well as agent rule/skill configs (`AGENTS.md` and `.agents/**`) are strictly out of scope for routine living-doc edits.
 2. Gather authoritative facts from the live workspace before editing a single line:
    - **Versioning & POMs:** Compare root `pom.xml` `<version>` with `git describe --tags --abbrev=0`, check plugin versions (`nexus-staging-maven-plugin`, `maven-gpg-plugin`, `maven-surefire-plugin`, `icu4j`, etc.), and inspect `<dependencySourceInclude>` filters in module POMs.
    - **Built Artifacts:** Read exact raw byte sizes and class counts of built `antlr4-runtime`, `antlr4`, and `antlr4-complete` JARs (or latest verified report), and convert to true IEC binary units (`bytes / 1024` for `KiB`, `bytes / 1048576` for `MiB`).
@@ -31,7 +31,7 @@ Fix every verified P0/P1/P2 defect before proceeding.
 
 ## Step 4: Automated Markdown Integrity & Archive-Boundary Gate
 Run a deterministic verification script across **all** living `.md` files (`README.md`, `CONTRIBUTING.md`, `doc/*.md`, `doc/faq/*.md`) and require zero defects:
-- `git status --porcelain` shows **0** modified or untracked files under `doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, `doc/papers/`, `AGENTS.md`, or `.agents/`.
+- `git status --porcelain` shows **0** modified or untracked files under `doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, `doc/papers/`, `doc/lessons-learned/`, `AGENTS.md`, or `.agents/`.
 - **0** broken relative file links (URL-decoding `%XX` paths before checking existence).
 - **0** broken `#anchor` links (matching GitHub slugger rules: preserving text inside backticked `<...>` tokens while stripping punctuation and explicit `<a id="...">` anchors).
 - **0** unclosed fenced code blocks and **0** Markdown table column-count mismatches.

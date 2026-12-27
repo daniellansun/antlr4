@@ -11,7 +11,7 @@ globs:
 # Living Documentation & Archival Boundaries
 
 ## Archival Scope & Historical Scorecards
-- Keep all five archival directories (`doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, and `doc/papers/`) strictly untouched during routine living-doc refreshes (`CONTRIBUTING.md`).
+- Keep all six archival directories (`doc/opt-plans/`, `doc/perf-reports/`, `doc/release-notes/`, `doc/code-reviews/`, `doc/papers/`, and `doc/lessons-learned/`) strictly untouched during routine living-doc refreshes (`CONTRIBUTING.md`).
 - Never alter measured historical release scorecards (e.g., the `4.13.2.22` three-way comparison tables and prose in `doc/antlr4-three-way-comparison.md`, `README.md`, `doc/optimized-fork.md`, and `doc/faq/general.md`); record newer tag or `-SNAPSHOT` deltas only in clearly separated "Later trees" / version-qualified callouts.
 - Write all living docs in idiomatic technical English, and use the typographic minus sign (`−`) consistently in percentage/byte deltas.
 

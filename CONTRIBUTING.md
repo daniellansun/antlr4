@@ -51,7 +51,7 @@ Contributions to this fork must uphold strict compatibility, encapsulation, and 
 
 * Keep documentation pull requests separate from code changes so reviews stay focused.
 * Update active guides under [`README.md`](README.md), [`doc/`](doc/index.md), and [`doc/faq/`](doc/faq/index.md) alongside any user-visible feature or API change.
-* Leave historical archival directories (`doc/perf-reports/`, `doc/code-reviews/`, `doc/opt-plans/`, `doc/release-notes/`, and `doc/papers/`) unmodified—add new timestamped/versioned reports or release notes rather than editing archived records.
+* Leave historical archival directories (`doc/perf-reports/`, `doc/code-reviews/`, `doc/opt-plans/`, `doc/release-notes/`, `doc/papers/`, and `doc/lessons-learned/`) unmodified—add new timestamped/versioned reports, release notes, or lessons-learned archives rather than editing archived records.
 
 ---
 

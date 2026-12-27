@@ -14,7 +14,7 @@ Use this workflow whenever researching an external codebase for clean-room takea
 
 ## Step 2: Partition & Forensically Verify Every Claim
 Partition proposals or review items by technical domain (e.g., ALL(\*) prediction/closure, Lexer/streams/IntervalSet, tables/concurrency/JOL/C2, codegen/ATN/Tool/Maven, provenance/numbers/gates). For every item:
-1. **Verify against live repository artifacts:** Check exact `file:line` in current source, `.class` bytecode via `javap -c -p`, live JOL object layouts (COOPS + non-COOPS) when layout is in question, and in-repo benchmark reports.
+1. **Verify against live repository artifacts:** Check exact `file:line` in current source, `.class` bytecode via `javap -c -p`, live JOL object layouts (COOPS + non-COOPS) when layout is in question, and in-repo benchmark reports. Before deferring or rejecting a hot-path proposal based on assumed existing-path coverage (e.g., `fastEdges` hit rates on warm parser DFAs), run a fast empirical live probe over benchmark corpora to measure actual coverage.
 2. **Never rubber-stamp or blindly reject:** Explicitly classify each review item or external mechanism as:
    - **`ACCEPT` / `PARTIALLY ACCEPT`:** State the exact defect or gap confirmed in the repo/doc and the precise technical remedy.
    - **`REJECT`:** Cite exact source lines, bytecode, JOL output, or benchmark proof refuting the claim or showing why the mechanism violates performance, soundness, C2, or ABI constraints.
