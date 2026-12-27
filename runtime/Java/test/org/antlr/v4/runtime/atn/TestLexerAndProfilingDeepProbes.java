@@ -351,7 +351,7 @@ public class TestLexerAndProfilingDeepProbes {
 		}
 		assertNotNull(sumAtn.lexerModeStartSummaries);
 
-		// 3. LexerPredEdgeTable: put/getRoot, putNonAscii, deep 2-pred start & 3-pred edge trees, putStart guards, ATNCacheSupport
+		// 3. LexerPredEdgeTable: put/getRoot, putNonAscii, deep 2-pred start & 3-pred edge trees, putStart guards, getOrCreate
 		DFA modeDfa = sumAtn.modeToDFA[0];
 		DFAState ds0 = new DFAState(modeDfa, new ATNConfigSet());
 		ds0.stateNumber = 0;
@@ -396,9 +396,9 @@ public class TestLexerAndProfilingDeepProbes {
 		guardTbl.putStart(new int[10], new int[10], new boolean[10], 9, stTrue);
 		assertNull(guardTbl.predStartRoot);
 		int ep = treeAtn.modeToDFA[0].getClearEpoch();
-		LexerPredEdgeTable c1 = ATNCacheSupport.getOrCreateLexerPredEdgeTable(treeAtn, 0, ds0, ep);
-		assertSame(c1, ATNCacheSupport.getOrCreateLexerPredEdgeTable(treeAtn, 0, ds0, ep));
-		assertNotSame(c1, ATNCacheSupport.getOrCreateLexerPredEdgeTable(treeAtn, 0, ds0, ep - 1));
+		LexerPredEdgeTable c1 = LexerPredEdgeTable.getOrCreate(treeAtn, 0, ds0, ep);
+		assertSame(c1, LexerPredEdgeTable.getOrCreate(treeAtn, 0, ds0, ep));
+		assertNotSame(c1, LexerPredEdgeTable.getOrCreate(treeAtn, 0, ds0, ep - 1));
 	}
 
 	private static ATNState chainPreds(AtnBuilder b, ATNState from, int... predIndices) {

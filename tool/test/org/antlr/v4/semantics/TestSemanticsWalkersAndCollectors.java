@@ -60,6 +60,7 @@ import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ToolMessage;
+import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.AltAST;
 import org.antlr.v4.tool.ast.BlockAST;
 import org.antlr.v4.tool.ast.GrammarAST;
@@ -71,6 +72,7 @@ import org.antlr.v4.tool.ast.TerminalAST;
 import org.antlr.v4.unicode.UnicodeData;
 import org.junit.Test;
 import org.stringtemplate.v4.STGroupString;
+import org.stringtemplate.v4.misc.MultiMap;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -318,7 +320,7 @@ public class TestSemanticsWalkersAndCollectors extends BaseTest {
 		eng.discoverLexerRule(new RuleAST(ANTLRParser.RULE), new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "LX")), null, null,
 			new BlockAST(ANTLRParser.BLOCK));
 		eng.discoverLexerRule(new RuleAST(ANTLRParser.RULE), new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "LX2")),
-			Collections.singletonList(new GrammarAST(new CommonToken(ANTLRParser.PUBLIC, "public"))), null, new BlockAST(ANTLRParser.BLOCK));
+			Collections.singletonList(new GrammarAST(new CommonToken(ANTLRParser.PUBLIC, "public"))), new BlockAST(ANTLRParser.BLOCK));
 		eng.finishRule(new RuleAST(ANTLRParser.RULE) {{ addChild(new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "LX"))); }},
 			new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "LX")), new BlockAST(ANTLRParser.BLOCK));
 		eng.checkAssocElementOption = false;
@@ -631,5 +633,187 @@ public class TestSemanticsWalkersAndCollectors extends BaseTest {
 		rootQual.tool.log = false;
 		sc.checkForQualifiedRuleIssues(rootQual, java.util.Arrays.asList(dotOk, dotMiss, dotNoG));
 		assertEquals(2, eqQual.errors.size());
+	}
+
+	@Test
+	public void testValidImportTypesLiveMutationReassignmentAndDefaultPairs() throws Exception {
+		mkdir(tmpdir);
+		File dir = new File(tmpdir);
+		ToolTestSupport.writeUtf8(dir, "ImpLexLive.g4", "lexer grammar ImpLexLive; A : 'a' ;");
+		File parImpLex = ToolTestSupport.writeUtf8(dir, "ParImpLexLive.g4",
+			"parser grammar ParImpLexLive; import ImpLexLive; r : A ;");
+
+		// 1. Default zero-allocation table path (externalImportTypes == null)
+		BasicSemanticCheckEngine.ImportTypesSupplier savedSupplier = BasicSemanticCheckEngine.externalImportTypes;
+		try {
+			BasicSemanticCheckEngine.externalImportTypes = null;
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.LEXER, ANTLRParser.LEXER));
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.LEXER, ANTLRParser.COMBINED));
+			assertFalse(BasicSemanticCheckEngine.isValidImport(ANTLRParser.LEXER, ANTLRParser.PARSER));
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.PARSER, ANTLRParser.PARSER));
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.PARSER, ANTLRParser.COMBINED));
+			assertFalse(BasicSemanticCheckEngine.isValidImport(ANTLRParser.PARSER, ANTLRParser.LEXER));
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.COMBINED, ANTLRParser.COMBINED));
+			assertFalse(BasicSemanticCheckEngine.isValidImport(ANTLRParser.COMBINED, ANTLRParser.PARSER));
+			assertTrue(BasicSemanticCheckEngine.isValidImport(9999, ANTLRParser.PARSER));
+		}
+		finally {
+			BasicSemanticCheckEngine.externalImportTypes = savedSupplier;
+		}
+
+		// 2. Ensure BasicSemanticChecks <clinit> registers the live hook
+		MultiMap<Integer, Integer> originalMap = BasicSemanticChecks.validImportTypes;
+		assertNotNull(BasicSemanticCheckEngine.externalImportTypes);
+		try {
+			// Default rejects parser importing lexer on both direct and legacy paths
+			assertTrue(hasMsg(runDirectImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+			assertTrue(hasMsg(runLegacyImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+
+			// In-place mutation of BasicSemanticChecks.validImportTypes
+			originalMap.map(ANTLRParser.LEXER, ANTLRParser.PARSER);
+			assertFalse(hasMsg(runDirectImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+			assertFalse(hasMsg(runLegacyImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+
+			// Full field reassignment to a restricted map
+			MultiMap<Integer, Integer> restricted = new MultiMap<Integer, Integer>();
+			restricted.map(ANTLRParser.LEXER, ANTLRParser.LEXER);
+			BasicSemanticChecks.validImportTypes = restricted;
+			assertTrue(hasMsg(runDirectImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+			assertTrue(hasMsg(runLegacyImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+
+			// Empty map (missing key -> validDelegators == null -> allowed)
+			BasicSemanticChecks.validImportTypes = new MultiMap<Integer, Integer>();
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.LEXER, ANTLRParser.PARSER));
+			assertFalse(hasMsg(runDirectImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+
+			// Null map -> allowed without NPE
+			BasicSemanticChecks.validImportTypes = null;
+			assertTrue(BasicSemanticCheckEngine.isValidImport(ANTLRParser.LEXER, ANTLRParser.PARSER));
+			assertFalse(hasMsg(runDirectImportCheck(dir, parImpLex).errors, ErrorType.INVALID_IMPORT));
+		}
+		finally {
+			List<Integer> lexerDelegators = originalMap.get(ANTLRParser.LEXER);
+			if (lexerDelegators != null) {
+				lexerDelegators.remove(Integer.valueOf(ANTLRParser.PARSER));
+			}
+			BasicSemanticChecks.validImportTypes = originalMap;
+		}
+	}
+
+	private static ErrorQueue runDirectImportCheck(File libDir, File grammarFile) {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq, "-lib", libDir.getAbsolutePath());
+		Grammar g = tool.loadGrammar(grammarFile.getAbsolutePath());
+		tool.process(g, false);
+		return eq;
+	}
+
+	private static ErrorQueue runLegacyImportCheck(File libDir, File grammarFile) {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq, "-lib", libDir.getAbsolutePath());
+		Grammar g = tool.loadGrammar(grammarFile.getAbsolutePath());
+		RuleCollector rc = new RuleCollector(g);
+		rc.process(g.ast);
+		new BasicSemanticChecks(g, rc).process();
+		return eq;
+	}
+
+	@Test
+	public void testNonFragmentRuleCountBindingNullElementOptionAndDirectRuleIssues() throws Exception {
+		ErrorQueue eq = new ErrorQueue();
+		Tool tool = ToolTestSupport.newQuietTool(eq);
+		GrammarRootAST root = tool.parseGrammarFromString("lexer grammar ModeSub; A : 'a' ;");
+		LexerGrammar lg = new LexerGrammar(tool, root);
+		RuleCollector rc = new RuleCollector(lg);
+		rc.process(root);
+
+		class TrackingSemanticChecks extends BasicSemanticChecks {
+			TrackingSemanticChecks(Grammar g, RuleCollector rc) { super(g, rc); }
+			int count() { return nonFragmentRuleCount; }
+			void setCount(int n) { nonFragmentRuleCount = n; }
+			void callEnterMode(GrammarAST m) { enterMode(m); }
+			void callExitMode(GrammarAST m) { exitMode(m); }
+			void callExitLexerRule(GrammarAST t) { exitLexerRule(t); }
+		}
+
+		TrackingSemanticChecks checks = new TrackingSemanticChecks(lg, rc);
+		GrammarAST modeM1 = new GrammarAST(ANTLRParser.MODE);
+		modeM1.addChild(new GrammarAST(new CommonToken(ANTLRParser.ID, "M1")));
+		RuleAST ruleAst = new RuleAST(ANTLRParser.RULE);
+		BlockAST blk = new BlockAST(ANTLRParser.BLOCK);
+		GrammarAST idTok = new GrammarAST(new CommonToken(ANTLRParser.TOKEN_REF, "T1"));
+		GrammarAST fragMod = new GrammarAST(new CommonToken(ANTLRParser.FRAGMENT, "fragment"));
+
+		// enterMode resets subclass field; non-fragment rule increments it directly
+		checks.setCount(7);
+		checks.callEnterMode(modeM1);
+		assertEquals(0, checks.count());
+		checks.discoverLexerRule(ruleAst, idTok, Collections.<GrammarAST>emptyList(), blk);
+		assertEquals(1, checks.count());
+		checks.callExitLexerRule(ruleAst);
+		checks.callExitMode(modeM1);
+		assertTrue(msgsOf(eq.errors, ErrorType.MODE_WITHOUT_RULES).isEmpty());
+
+		// Fragment rule leaves count 0, but subclass manual override to 1 is observed by exitMode
+		checks.callEnterMode(modeM1);
+		checks.discoverLexerRule(ruleAst, idTok, Collections.singletonList(fragMod), blk);
+		assertEquals(0, checks.count());
+		checks.callExitLexerRule(ruleAst);
+		checks.setCount(1);
+		checks.callExitMode(modeM1);
+		assertTrue(msgsOf(eq.errors, ErrorType.MODE_WITHOUT_RULES).isEmpty());
+
+		// Subclass manual override back to 0 triggers MODE_WITHOUT_RULES on exitMode
+		checks.callEnterMode(modeM1);
+		checks.discoverLexerRule(ruleAst, idTok, Collections.<GrammarAST>emptyList(), blk);
+		assertEquals(1, checks.count());
+		checks.callExitLexerRule(ruleAst);
+		checks.setCount(0);
+		checks.callExitMode(modeM1);
+		assertEquals(1, msgsOf(eq.errors, ErrorType.MODE_WITHOUT_RULES).size());
+
+		// BasicSemanticCheckEngine.checkElementOptions null ID guard + ACTION + ALT assoc
+		ErrorQueue optEq = new ErrorQueue();
+		Tool optTool = ToolTestSupport.newQuietTool(optEq);
+		GrammarRootAST optRoot = optTool.parseGrammarFromString("grammar OptG; r : ID ; ID : 'a' ;");
+		Grammar optG = new Grammar(optTool, optRoot);
+		RuleCollectorData optData = new RuleCollectorData(optG);
+		optData.processGrammar(optRoot);
+		BasicSemanticCheckEngine eng = new BasicSemanticCheckEngine(optG, optData);
+		eng.currentRuleName = "r";
+		org.antlr.runtime.CharStream cs = ((GrammarAST) optRoot.getChild(0)).getToken().getInputStream();
+		TerminalAST term = new TerminalAST(new CommonToken(cs, ANTLRParser.TOKEN_REF, 0, 0, 1));
+		term.token.setText("ID");
+		GrammarAST assocId = new GrammarAST(new CommonToken(cs, ANTLRParser.ID, 0, 0, 4));
+		assocId.token.setText("assoc");
+		GrammarAST valAst = new GrammarAST(new CommonToken(cs, ANTLRParser.ID, 0, 0, 4));
+		valAst.token.setText("right");
+		assertFalse(eng.checkElementOptions(term, null, valAst));
+		assertTrue(optEq.errors.isEmpty() && optEq.warnings.isEmpty());
+		ActionAST actAst = new ActionAST(new CommonToken(cs, ANTLRParser.ACTION, 0, 0, 2));
+		assertFalse(eng.checkElementOptions(actAst, valAst, valAst));
+		AltAST altAst = new AltAST(new CommonToken(cs, ANTLRParser.ALT, 0, 0, 2));
+		assertFalse(eng.checkElementOptions(altAst, assocId, valAst));
+		assertTrue(msgsOf(optEq.warnings, ErrorType.UNRECOGNIZED_ASSOC_OPTION).isEmpty());
+		assertTrue(eng.checkRuleRefOptions(assocId, null));
+		assertTrue(eng.checkTokenOptions(assocId, null));
+
+		// DirectRuleIssueChecker direct path with EOF, valid ref, missing ref, and parser ref in lexer
+		ErrorQueue directEq = new ErrorQueue();
+		Tool directTool = ToolTestSupport.newQuietTool(directEq);
+		GrammarRootAST cleanLex = directTool.parseGrammarFromString(
+			"lexer grammar DirectLexCheck; A : EOF | B ; fragment B : 'b' ;");
+		assertFalse(directTool.checkForRuleIssues(new LexerGrammar(directTool, cleanLex)));
+		GrammarRootAST badLex = directTool.parseGrammarFromString(
+			"lexer grammar DirectLexBad; A : EOF | MISSING ;");
+		assertTrue(directTool.checkForRuleIssues(new LexerGrammar(directTool, badLex)));
+		assertTrue(hasMsg(directEq.errors, ErrorType.UNDEFINED_RULE_REF));
+		ErrorQueue combEq = new ErrorQueue();
+		Tool combTool = ToolTestSupport.newQuietTool(combEq);
+		GrammarRootAST badComb = combTool.parseGrammarFromString(
+			"grammar DirectCombBad; start : ok missingRule EOF ; ok : ID ; ID : ok ;");
+		assertTrue(combTool.checkForRuleIssues(new Grammar(combTool, badComb)));
+		assertTrue(hasMsg(combEq.errors, ErrorType.UNDEFINED_RULE_REF));
+		assertTrue(hasMsg(combEq.errors, ErrorType.PARSER_RULE_REF_IN_LEXER_RULE));
 	}
 }

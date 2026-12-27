@@ -463,22 +463,26 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 			sim.scratch.activePool = null;
 		}
 
-		// 2. getOrInstallInSlot & allocateOrGrowAndGet stale epoch / detached array + 4-thread clear/getOrCreate race
+		// 2. getOrInstallInSlot & allocateOrGrowAndGet stale epoch / structuralEpoch / detached array + 4-thread clear/getOrCreate race
 		ATN ab = ATNTestHelpers.buildParserAorB();
 		DFA abDfa = ab.decisionToDFA[0];
 		int epoch = abDfa.getClearEpoch();
-		Class<?>[] allocT = new Class<?>[] { ATN.class, DFA.class, int.class, int.class };
-		Class<?>[] instT = new Class<?>[] { ATN.class, AtomicReferenceArray.class, DFA.class, int.class, int.class };
-		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch - 1));
-		ShadowFullDFA created = (ShadowFullDFA) ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch);
-		assertSame(created, ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch));
-		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, ab.shadowFullDfas, abDfa, 0, epoch - 1));
+		int sEpoch = ab.structuralEpoch();
+		Class<?>[] allocT = new Class<?>[] { ATN.class, DFA.class, int.class, int.class, int.class };
+		Class<?>[] instT = new Class<?>[] { ATN.class, AtomicReferenceArray.class, DFA.class, int.class, int.class, int.class };
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch - 1, sEpoch));
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch, sEpoch - 1));
+		ShadowFullDFA created = (ShadowFullDFA) ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch, sEpoch);
+		assertSame(created, ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch, sEpoch));
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, ab.shadowFullDfas, abDfa, 0, epoch - 1, sEpoch));
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, ab.shadowFullDfas, abDfa, 0, epoch, sEpoch - 1));
 		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot",
-			instT, ab, new AtomicReferenceArray<ShadowFullDFA>(1), abDfa, 0, epoch));
+			instT, ab, new AtomicReferenceArray<ShadowFullDFA>(1), abDfa, 0, epoch, sEpoch));
 
-		// Deterministic CAS-loss hook on getOrInstallInSlot (covers ShadowFullDFA:140-144 winner == epoch & winner != epoch)
+		// Deterministic CAS-loss & mid-build structural-epoch-bump hook on getOrInstallInSlot & allocateOrGrowAndGet
 		final AtomicReferenceArray<ShadowFullDFA> raceArr = new AtomicReferenceArray<ShadowFullDFA>(1);
 		final ShadowFullDFA[] injectWinner = new ShadowFullDFA[1];
+		final boolean[] bumpEpochInHook = new boolean[1];
 		ATNState hookState = new ATNState() {
 			@Override public int getStateType() { return BASIC; }
 			@Override
@@ -487,18 +491,32 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 					raceArr.set(0, injectWinner[0]);
 					injectWinner[0] = null;
 				}
+				if (bumpEpochInHook[0]) {
+					bumpEpochInHook[0] = false;
+					ab.bumpStructuralEpoch();
+				}
 				return super.getNumberOfTransitions();
 			}
 		};
 		ab.addState(hookState);
+		sEpoch = ab.structuralEpoch();
 		ab.shadowFullDfas = raceArr;
-		injectWinner[0] = created; // matching epoch -> returns winner
-		assertSame(created, ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, raceArr, abDfa, 0, epoch));
+		ShadowFullDFA freshWinner = ReflectTestSupport.newInstance(ShadowFullDFA.class,
+			new Class<?>[] { DFA.class, int.class, int.class, int[].class }, abDfa, epoch, sEpoch, created.invokingReturnStates);
+		injectWinner[0] = freshWinner; // matching clearEpoch & structuralEpoch -> returns winner
+		assertSame(freshWinner, ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, raceArr, abDfa, 0, epoch, sEpoch));
 		raceArr.set(0, null);
 		ShadowFullDFA staleWinner = ReflectTestSupport.newInstance(ShadowFullDFA.class,
-			new Class<?>[] { DFA.class, int.class, int[].class }, abDfa, epoch - 1, created.invokingReturnStates);
-		injectWinner[0] = staleWinner; // stale epoch -> returns null
-		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, raceArr, abDfa, 0, epoch));
+			new Class<?>[] { DFA.class, int.class, int.class, int[].class }, abDfa, epoch - 1, sEpoch, created.invokingReturnStates);
+		injectWinner[0] = staleWinner; // stale clearEpoch -> returns null
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, raceArr, abDfa, 0, epoch, sEpoch));
+		raceArr.set(0, null);
+		injectWinner[0] = created; // stale structuralEpoch (pre-addState) on CAS winner -> returns null
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "getOrInstallInSlot", instT, ab, raceArr, abDfa, 0, epoch, sEpoch));
+		ab.shadowFullDfas = null;
+		bumpEpochInHook[0] = true; // structural epoch changes during buildInvokingReturnStates inside allocateOrGrowAndGet
+		assertNull(ReflectTestSupport.invokeStatic(ShadowFullDFA.class, "allocateOrGrowAndGet", allocT, ab, abDfa, 0, epoch, sEpoch));
+		assertNull(ab.shadowFullDfas);
 
 		final PostEdgeFixture rfx = new PostEdgeFixture();
 		final DFA raceDfa = rfx.atn.decisionToDFA[0];
@@ -761,10 +779,10 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 		assertEquals(2, ShadowFullDFA.predict(linkSim, linkDfa, streamOf(5, 1, 3), 0, linkFx.ctxG1M(), false));
 		assertTrue(linkS1.isContextSensitive());
 
-		// ATNCacheSupport.createStaticNoViableAlt with staticSummary != null and out-of-range decision (ATNCacheSupport:48)
+		// ParserSimulatorColdSupport.createStaticNoViableAlt with staticSummary != null and out-of-range decision
 		satn.getStaticSummary();
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(sAsim, primedStream(2), satn.decisionToState.size(), null));
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(sAsim, primedStream(2), -1, null));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(sAsim, primedStream(2), satn.decisionToState.size(), null));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(sAsim, primedStream(2), -1, null));
 
 		// addDFAState when dfa.states transitions from empty -> non-empty during conflict detection (ParserATNSimulator:3251-3252)
 		final DFA lateDfa = new DFA(ambd, 0);

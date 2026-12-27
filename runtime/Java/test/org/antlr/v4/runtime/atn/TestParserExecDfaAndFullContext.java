@@ -550,12 +550,11 @@ public class TestParserExecDfaAndFullContext {
 		ATNConfigSet cB = singletonSet(oneAtn.states.get(1), 2, PredictionContext.EMPTY_FULL, cache);
 		ArrayList<DFAState> seenStates = new ArrayList<DFAState>();
 		ArrayList<ParserRuleContext> seenCtxs = new ArrayList<ParserRuleContext>();
-		Class<?>[] sig = new Class<?>[] { ArrayList.class, ArrayList.class, DFAState.class, ParserRuleContext.class, boolean.class };
-		assertFalse((Boolean) ReflectTestSupport.invokeStatic(ParserATNSimulator.class, "repeatedEof", sig,
+		assertFalse(ParserSimulatorColdSupport.repeatedEof(
 			seenStates, seenCtxs, new DFAState(dfaOne, cA.clone(true)), ParserRuleContext.EMPTY, false));
-		assertFalse((Boolean) ReflectTestSupport.invokeStatic(ParserATNSimulator.class, "repeatedEof", sig,
+		assertFalse(ParserSimulatorColdSupport.repeatedEof(
 			seenStates, seenCtxs, new DFAState(dfaOne, cB.clone(true)), ParserRuleContext.EMPTY, false));
-		assertTrue((Boolean) ReflectTestSupport.invokeStatic(ParserATNSimulator.class, "repeatedEof", sig,
+		assertTrue(ParserSimulatorColdSupport.repeatedEof(
 			seenStates, seenCtxs, new DFAState(dfaOne, cA.clone(true)), ParserRuleContext.EMPTY, false));
 
 		// Unseeded LL_EXACT_AMBIG, force_global_context+optimize_ll1, s0==null && s0full!=null,
@@ -734,9 +733,9 @@ public class TestParserExecDfaAndFullContext {
 			assertNotNull(expected);
 		}
 		parser.setState(blk.stateNumber);
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(sim, badCts, 0, null).getExpectedTokens());
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(sim, badCts, 99, ctx));
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(new ParserATNSimulator(parser, atn) { }, badCts, 0, ctx));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(sim, badCts, 0, null).getExpectedTokens());
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(sim, badCts, 99, ctx));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(new ParserATNSimulator(parser, atn) { }, badCts, 0, ctx));
 
 		ATNStaticSummary summary = atn.getStaticSummary();
 		IntervalSet nextToks = summary.getStateNextTokens(blk.stateNumber);

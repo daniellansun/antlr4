@@ -93,7 +93,7 @@ public final class LexerKeywordTable {
 				firstHi |= 1L << (first - 64);
 			}
 			lenMask |= 1L << len;
-			int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+			int sig = signature(len, first, mid, last);
 			int slot = (sig * HASH_MULT) >>> shift;
 			while (ss[slot] != 0) {
 				slot = (slot + 1) & mask;
@@ -276,7 +276,7 @@ public final class LexerKeywordTable {
 		if (((last | mid) & ~0x7F) != 0) {
 			return identifierType;
 		}
-		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int sig = signature(len, first, mid, last);
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
 		int slot = (sig * HASH_MULT) >>> hashShift;
@@ -317,7 +317,7 @@ public final class LexerKeywordTable {
 		if ((last | mid) < 0) {
 			return identifierType;
 		}
-		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int sig = signature(len, first, mid, last);
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
 		int slot = (sig * HASH_MULT) >>> hashShift;
@@ -358,7 +358,7 @@ public final class LexerKeywordTable {
 		if (((last | mid) & ~0x7F) != 0) {
 			return identifierType;
 		}
-		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int sig = signature(len, first, mid, last);
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
 		int slot = (sig * HASH_MULT) >>> hashShift;
@@ -400,7 +400,7 @@ public final class LexerKeywordTable {
 		if (((last | mid) & ~0x7F) != 0) {
 			return identifierType;
 		}
-		int sig = (len << 24) | (first << 16) | (mid << 8) | last;
+		int sig = signature(len, first, mid, last);
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
 		int slot = (sig * HASH_MULT) >>> hashShift;
@@ -429,6 +429,10 @@ public final class LexerKeywordTable {
 		}
 		String text = input.getText(Interval.of(start, end - 1));
 		return classify(text, 0, text.length());
+	}
+
+	private static int signature(int len, int first, int mid, int last) {
+		return (len << 24) | (first << 16) | (mid << 8) | last;
 	}
 
 	private static boolean matchesInnerString(byte[] pool, int off, String data, int start, int len) {

@@ -34,7 +34,6 @@ import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collection;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 
 /**
@@ -872,7 +871,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			else if (b != (byte) ATN.LL1_CHECK_PRECEDENCE) {
 				int decoded = ATN.Ll1Table.decode(b & 0xFF);
 				if (decoded > 0) return decoded;
-				throw ATNCacheSupport.createStaticNoViableAlt(this, input, decision, outerContext);
+				throw ParserSimulatorColdSupport.createStaticNoViableAlt(this, input, decision, outerContext);
 			}
 			else if (parser != null && (prec = parser._defaultPrecedence()) >= 0) {
 				int precAlt = atn.cachedPrecedenceAlt(decision, prec, la);
@@ -1034,7 +1033,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					if (ll1Alt > 0) {
 						return ll1Alt;
 					}
-					throw ATNCacheSupport.createStaticNoViableAlt(this, input, decision, outerContext);
+					throw ParserSimulatorColdSupport.createStaticNoViableAlt(this, input, decision, outerContext);
 				}
 			}
 			else if (parser != null) {
@@ -1692,7 +1691,7 @@ public class ParserATNSimulator extends ATNSimulator {
 					input.consume();
 					t = input.LA(1);
 				}
-				else if (ATNCacheSupport.repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
+				else if (ParserSimulatorColdSupport.repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
 						eofContexts = eofContexts == null ? new ArrayList<ParserRuleContext>() : eofContexts,
 						s, remainingOuterContext, useContext)) {
 					SimulatorState errorState = new SimulatorState(outerContext, s, useContext, remainingOuterContext);
@@ -1952,17 +1951,12 @@ public class ParserATNSimulator extends ATNSimulator {
 				input.consume();
 				t = input.LA(1);
 			}
-			else if (ATNCacheSupport.repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
+			else if (ParserSimulatorColdSupport.repeatedEof(eofStates = eofStates == null ? new ArrayList<DFAState>() : eofStates,
 					eofContexts = eofContexts == null ? new ArrayList<ParserRuleContext>() : eofContexts,
 					D, nextState.remainingOuterContext, useContext)) {
 				return handleNoViableAlt(input, startIndex, source);
 			}
 		}
-	}
-
-	private static boolean repeatedEof(ArrayList<DFAState> states, ArrayList<ParserRuleContext> contexts,
-			DFAState state, ParserRuleContext ctx, boolean useContext) {
-		return ATNCacheSupport.repeatedEof(states, contexts, state, ctx, useContext);
 	}
 
 	/**
@@ -3044,7 +3038,7 @@ public class ParserATNSimulator extends ATNSimulator {
 
 	@NotNull
 	public String getTokenName(int t) {
-		return ATNCacheSupport.getTokenName(parser, t);
+		return ParserSimulatorColdSupport.getTokenName(parser, t);
 	}
 
 	public String getLookaheadName(TokenStream input) {
@@ -3052,7 +3046,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	public void dumpDeadEndConfigs(@NotNull NoViableAltException nvae) {
-		ATNCacheSupport.dumpDeadEndConfigs(this, nvae);
+		ParserSimulatorColdSupport.dumpDeadEndConfigs(this, nvae);
 	}
 
 	@NotNull
@@ -3161,7 +3155,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	/** See comment on LexerInterpreter.addDFAState. */
 	@NotNull
 	protected DFAState addDFAContextState(@NotNull DFA dfa, @NotNull ATNConfigSet configs, int returnContext, PredictionContextCache contextCache) {
-		return ATNCacheSupport.addDFAContextState(this, dfa, configs, returnContext, contextCache);
+		return ColdDfaSupport.addDFAContextState(this, dfa, configs, returnContext, contextCache);
 	}
 
 	private static final AcceptStateInfo[] CACHED_ALT_ACCEPT = initCachedAltAccept();

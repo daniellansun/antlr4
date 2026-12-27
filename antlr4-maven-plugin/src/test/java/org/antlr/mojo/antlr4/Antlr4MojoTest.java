@@ -27,14 +27,21 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.sonatype.plexus.build.incremental.BuildContext;
+import org.sonatype.plexus.build.incremental.DefaultBuildContext;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.StringWriter;
+import java.io.UnsupportedEncodingException;
 import java.io.Writer;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Modifier;
 import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -180,12 +187,12 @@ public class Antlr4MojoTest {
 		File src = new File("src/main/antlr4");
 		setField(mojo, "sourceDirectory", src);
 		assertEquals(src, mojo.getSourceDirectory());
-		assertEquals(MojoUtils.class, new MojoUtils().getClass());
+		assertTrue(Modifier.isPrivate(MojoUtils.class.getDeclaredConstructor().getModifiers()));
 		assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", MojoUtils.sha256Hex("abc"));
 
 		setField(mojo, "libDirectory", new File("/no/such/antlr/imports"));
 		@SuppressWarnings("unchecked")
-		Set<File> imports = (Set<File>) invoke(mojo, "getImportFiles", new Class<?>[]{File.class}, new File("."));
+		Set<File> imports = (Set<File>) invoke(mojo, "getImportFiles", new Class<?>[0]);
 		assertTrue(imports.isEmpty());
 
 		assertEquals("org.example", invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "org/example"));
@@ -214,18 +221,44 @@ public class Antlr4MojoTest {
 		String fpEmpty = fingerprint(mojo);
 		assertEquals(64, fpEmpty.length());
 
-		setField(mojo, "outputDirectory", tmp.newFolder("out"));
-		setField(mojo, "libDirectory", tmp.newFolder("lib"));
+		File outDir = tmp.newFolder("out");
+		File libDir = tmp.newFolder("lib");
+		setField(mojo, "outputDirectory", outDir);
+		setField(mojo, "libDirectory", libDir);
 		setField(mojo, "inputEncoding", "UTF-8");
 		setField(mojo, "outputEncoding", "UTF-8");
-		setField(mojo, "arguments", new ArrayList<String>(Collections.singletonList("-Xexact-output-dir")));
+		setField(mojo, "atn", true);
+		setField(mojo, "listener", true);
+		setField(mojo, "visitor", true);
+		setField(mojo, "treatWarningsAsErrors", true);
+		setField(mojo, "forceATN", true);
+		setField(mojo, "exactOutputDir", true);
+		setField(mojo, "messageFormat", " gnu ");
+		setField(mojo, "longMessages", true);
+		setField(mojo, "splitParser", true);
+		setField(mojo, "arguments", new ArrayList<String>(Collections.singletonList("-Xlog")));
 		Map<String, String> opts = new LinkedHashMap<String, String>();
 		opts.put("superClass", "MyParser");
+		opts.put("language", "Java");
 		setField(mojo, "options", opts);
-		List<String> fullArgs = cmdArgs(mojo);
-		assertTrue(fullArgs.contains("-o") && fullArgs.contains("-lib") && fullArgs.contains("-encoding"));
+		assertEquals(Arrays.asList(
+			"-o", outDir.getAbsolutePath(),
+			"-lib", libDir.getAbsolutePath(),
+			"-encoding", "UTF-8",
+			"-atn", "-listener", "-visitor", "-Werror", "-Xforce-atn", "-Xexact-output-dir",
+			"-message-format", "gnu", "-long-messages", "-split-parser",
+			"-DsuperClass=MyParser", "-Dlanguage=Java", "-Xlog"), cmdArgs(mojo));
+		String expectedFp = MojoUtils.sha256Hex(
+			"version=" + Tool.VERSION + "\n"
+			+ "atn=true\nlistener=true\nvisitor=true\ntreatWarningsAsErrors=true\n"
+			+ "forceATN=true\nexactOutputDir=true\nmessageFormat=gnu\nlongMessages=true\n"
+			+ "splitParser=true\ninputEncoding=UTF-8\noutputEncoding=UTF-8\n"
+			+ "outputDir=" + MojoUtils.normalizedPathString(outDir) + "\n"
+			+ "libDir=" + MojoUtils.normalizedPathString(libDir) + "\n"
+			+ "opt:language=Java\nopt:superClass=MyParser\narg:-Xlog\n");
 		String fpFull = fingerprint(mojo);
-		assertTrue(fpFull.length() == 64 && !fpEmpty.equals(fpFull));
+		assertEquals(expectedFp, fpFull);
+		assertFalse(fpEmpty.equals(fpFull));
 	}
 
 	@Test
@@ -415,6 +448,76 @@ public class Antlr4MojoTest {
 				srcDir.setReadable(true);
 			}
 		}
+	}
+
+	@Test
+	public void testEncodingValidationAndOutputStreamClosedOnWriterError() throws Exception {
+		File missingSrc = new File(tmp.getRoot(), "missing-encoding-src");
+		File libDir = tmp.newFolder("encLib");
+		File outDir = tmp.newFolder("encOut");
+		File statusDir = tmp.newFolder("encStatus");
+		CapturingLog log = new CapturingLog(false, true);
+
+		// execute() validates non-empty inputEncoding (canonicalizing valid values and failing fast on invalid ones)
+		Antlr4Mojo validInputMojo = configuredMojo(missingSrc, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(validInputMojo, "inputEncoding", " utf-8 ");
+		validInputMojo.execute();
+		assertEquals("UTF-8", validInputMojo.inputEncoding);
+
+		Antlr4Mojo emptyInputMojo = configuredMojo(missingSrc, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(emptyInputMojo, "inputEncoding", "");
+		emptyInputMojo.execute();
+		assertEquals("", emptyInputMojo.inputEncoding);
+
+		Antlr4Mojo invalidInputMojo = configuredMojo(missingSrc, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(invalidInputMojo, "inputEncoding", "NO-SUCH-CHARSET-42");
+		assertThrows(UnsupportedCharsetException.class, invalidInputMojo::execute);
+
+		Antlr4Mojo blankInputMojo = configuredMojo(missingSrc, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(blankInputMojo, "inputEncoding", "   ");
+		assertThrows(IllegalCharsetNameException.class, blankInputMojo::execute);
+
+		Antlr4Mojo invalidOutputMojo = configuredMojo(missingSrc, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(invalidOutputMojo, "outputEncoding", "NO-SUCH-CHARSET-42");
+		assertThrows(UnsupportedCharsetException.class, invalidOutputMojo::execute);
+
+		// CustomTool.getOutputFileWriter closes the underlying OutputStream if OutputStreamWriter fails
+		final int[] closeCount = {0};
+		final boolean[] failOnClose = {false};
+		BuildContext trackingContext = new DefaultBuildContext() {
+			@Override
+			public OutputStream newFileOutputStream(File file) {
+				return new ByteArrayOutputStream() {
+					@Override
+					public void close() throws IOException {
+						closeCount[0]++;
+						if (failOnClose[0]) {
+							throw new IOException("close-failed");
+						}
+						super.close();
+					}
+				};
+			}
+		};
+
+		Antlr4Mojo writerMojo = configuredMojo(missingSrc, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(writerMojo, "outputEncoding", "NO-SUCH-CHARSET-42");
+		Tool customTool = newCustomTool(writerMojo, new String[]{"-o", outDir.getAbsolutePath()},
+			null, trackingContext, tmp.getRoot());
+		Grammar g = new Grammar("LeakCheck.g4", "grammar LeakCheck; s : 'a' ;");
+
+		UnsupportedEncodingException ex = assertThrows(UnsupportedEncodingException.class,
+			() -> customTool.getOutputFileWriter(g, "LeakCheckParser.java"));
+		assertEquals(1, closeCount[0]);
+		assertEquals(0, ex.getSuppressed().length);
+
+		failOnClose[0] = true;
+		UnsupportedEncodingException suppressedEx = assertThrows(UnsupportedEncodingException.class,
+			() -> customTool.getOutputFileWriter(g, "LeakCheckSuppressed.java"));
+		assertEquals(2, closeCount[0]);
+		assertEquals(1, suppressedEx.getSuppressed().length);
+		assertTrue(suppressedEx.getSuppressed()[0] instanceof IOException);
+		assertEquals("close-failed", suppressedEx.getSuppressed()[0].getMessage());
 	}
 
 	private void verifyImportLayout(File baseDir, File[] outputs, final MojoExecution exec, Object[][] steps) throws Throwable {

@@ -76,10 +76,10 @@ public <p.name>(TokenStream input) {
 }
 >>
 
-RuleFunctionLean(currentRule,args,code,locals,namedActions,finallyAction,postamble,exceptions,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches) ::= <<
+RuleFunctionLean(currentRule,args,code,locals,namedActions,finallyAction,postamble,exceptions,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches,_java) ::= <<
 <RuleFunction(ruleCtx=[], altLabelCtxs=[], ...)>
 >>
 
-LeftRecursiveRuleFunctionLean(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches) ::= <<
+LeftRecursiveRuleFunctionLean(currentRule,args,code,locals,namedActions,exceptions,finallyAction,postamble,outlinedInSetHelpers,outlinedAltHelpers,directLl2Switches,_java) ::= <<
 <LeftRecursiveRuleFunction(ruleCtx=[], altLabelCtxs=[], ...)>
 >>

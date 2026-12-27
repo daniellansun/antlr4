@@ -225,4 +225,47 @@ final class ColdDfaSupport {
 		}
 		return true;
 	}
+
+	/**
+	 * Cold full-context DFA state construction extracted from
+	 * {@link ParserATNSimulator#addDFAContextState}.
+	 */
+	@NotNull
+	static DFAState addDFAContextState(@NotNull ParserATNSimulator sim,
+									   @NotNull DFA dfa,
+									   @NotNull ATNConfigSet configs,
+									   int returnContext,
+									   PredictionContextCache contextCache)
+	{
+		if (returnContext != PredictionContext.EMPTY_FULL_STATE_KEY) {
+			final int n = configs.size();
+			final boolean reuse = sim.isBaseSimulator;
+			final ParserATNSimulator.SimulatorScratch sc = reuse ? sim.scratch() : null;
+			final ATNConfigSet contextConfigs;
+			if (reuse) {
+				if (sc.retainedContextConfigs == null) {
+					sc.retainedContextConfigs = new RetainedConfigSet(false);
+				}
+				contextConfigs = sc.retainedContextConfigs.obtain(n);
+			}
+			else {
+				contextConfigs = new ATNConfigSet(n);
+			}
+			try {
+				ShadowFullDFA.appendContextToConfigs(sim, configs, returnContext, contextCache, contextConfigs);
+				return sim.addDFAState(dfa, contextConfigs, contextCache);
+			}
+			finally {
+				if (reuse) {
+					sc.retainedContextConfigs.releaseAndTrim(ParserATNSimulator.MAX_POOLED_SCRATCH_CAPACITY);
+				}
+			}
+		}
+		else {
+			assert !configs.isOutermostConfigSet() : "Shouldn't be adding a duplicate edge.";
+			configs = configs.clone(true);
+			configs.setOutermostConfigSet(true);
+			return sim.addDFAState(dfa, configs, contextCache);
+		}
+	}
 }

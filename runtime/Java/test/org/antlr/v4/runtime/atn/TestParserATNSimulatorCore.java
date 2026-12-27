@@ -579,8 +579,8 @@ public class TestParserATNSimulatorCore {
 		precSummaryAtn.buildAndPublishStaticSummary();
 		precSummaryAtn.ensureStaticLl1Seeded();
 		precSummaryAtn.precedenceLL1 = null;
-		ATNCacheSupport.mergePrecedenceFromSummary(precSummaryAtn, precSummaryAtn.getStaticSummary());
-		ATNCacheSupport.mergePrecedenceFromSummary(precSummaryAtn, precSummaryAtn.getStaticSummary());
+		ATNLl1TableSupport.mergePrecedenceFromSummary(precSummaryAtn, precSummaryAtn.getStaticSummary());
+		ATNLl1TableSupport.mergePrecedenceFromSummary(precSummaryAtn, precSummaryAtn.getStaticSummary());
 
 		ATN precAtn = buildSimpleDecisionAtn(true, false);
 		ParserInterpreter pPrec = primedParser(precAtn, 1);

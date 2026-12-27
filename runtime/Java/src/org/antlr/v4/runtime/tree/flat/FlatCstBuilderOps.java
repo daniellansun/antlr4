@@ -254,7 +254,7 @@ final class FlatCstBuilderOps {
 	@NotNull
 	private static int[] growDeferredFrames(@NotNull FlatCstBuilder b, int minLen) {
 		int[] df = b.deferredFrames;
-		int cap = df == null ? Math.max(64, minLen) : Math.max(df.length << 1, minLen);
+		int cap = df == null ? Math.max(64, minLen) : doubledCapacity(df.length, minLen);
 		int[] grown = df == null ? new int[cap] : Arrays.copyOf(df, cap);
 		b.deferredFrames = grown;
 		return grown;
@@ -278,11 +278,11 @@ final class FlatCstBuilderOps {
 	 */
 	static void exitRuleSlow(@NotNull FlatCstBuilder b, boolean isUnroll, int recMark) {
 		if (isUnroll) {
-			if (b.parser != null) {
-				FlatCstParserSupport.popPrecedence(b.parser);
-			}
 			if (b.depth <= 0 || b.depth - 1 != recMark) {
 				throw new IllegalStateException("Mismatched unrollRecursion mark: " + recMark);
+			}
+			if (b.parser != null) {
+				FlatCstParserSupport.popPrecedence(b.parser);
 			}
 		}
 		else if (b.depth <= 0) {
@@ -312,7 +312,7 @@ final class FlatCstBuilderOps {
 				b.sparseStopTok = new int[8];
 			}
 			else if (spN == spNodes.length) {
-				int cap = spN << 1;
+				int cap = doubledCapacity(spN);
 				b.sparseRuleNodes = Arrays.copyOf(spNodes, cap);
 				b.sparseStartTok = Arrays.copyOf(b.sparseStartTok, cap);
 				b.sparseStopTok = Arrays.copyOf(b.sparseStopTok, cap);
@@ -641,7 +641,7 @@ final class FlatCstBuilderOps {
 			b.predictSpine = pool;
 		}
 		else if (d > pool.length) {
-			pool = Arrays.copyOf(pool, Math.max(pool.length << 1, d));
+			pool = Arrays.copyOf(pool, doubledCapacity(pool.length, d));
 			b.predictSpine = pool;
 		}
 		int[] fs = b.frameStack;
@@ -782,9 +782,28 @@ final class FlatCstBuilderOps {
 		b.nextSibling = Arrays.copyOf(b.nextSibling, newCap);
 	}
 
+	static int doubledCapacity(int oldCap) {
+		int newCap = oldCap << 1;
+		if (newCap <= oldCap) {
+			throw new OutOfMemoryError("FlatCstBuilder exceeded maximum array capacity");
+		}
+		return newCap;
+	}
+
+	static int doubledCapacity(int oldCap, int minCap) {
+		int newCap = oldCap << 1;
+		if (newCap < minCap) {
+			newCap = minCap;
+		}
+		if (minCap < 0 || newCap <= oldCap) {
+			throw new OutOfMemoryError("FlatCstBuilder exceeded maximum array capacity");
+		}
+		return newCap;
+	}
+
 	@NotNull
 	static int[] growStack(@NotNull FlatCstBuilder b) {
-		int newCap = b.frameStack.length << 1;
+		int newCap = doubledCapacity(b.frameStack.length);
 		int[] grown = Arrays.copyOf(b.frameStack, newCap);
 		b.frameStack = grown;
 		return grown;
@@ -799,7 +818,7 @@ final class FlatCstBuilderOps {
 			b.sparseStopTok = new int[8];
 		}
 		else if (n == nodes.length) {
-			int cap = n << 1;
+			int cap = doubledCapacity(n);
 			b.sparseRuleNodes = Arrays.copyOf(nodes, cap);
 			b.sparseStartTok = Arrays.copyOf(b.sparseStartTok, cap);
 			b.sparseStopTok = Arrays.copyOf(b.sparseStopTok, cap);
@@ -818,7 +837,7 @@ final class FlatCstBuilderOps {
 			b.syntheticTokens = arr;
 		}
 		else if (idx == arr.length) {
-			arr = Arrays.copyOf(arr, idx << 1);
+			arr = Arrays.copyOf(arr, doubledCapacity(idx));
 			b.syntheticTokens = arr;
 		}
 		arr[idx] = token;

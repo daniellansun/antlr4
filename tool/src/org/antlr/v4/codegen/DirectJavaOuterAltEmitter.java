@@ -9,12 +9,11 @@ package org.antlr.v4.codegen;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
 import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
 import org.antlr.v4.codegen.model.Parser;
-import org.antlr.v4.codegen.model.decl.Decl;
 
 import java.io.IOException;
 
 /**
- * Direct Java emitter for {@link CodeBlockForOuterMostAlt} (all 12
+ * Single-author Java emitter for {@link CodeBlockForOuterMostAlt} (all 12
  * outermost-alternative entry strategies) and {@link CodeBlockForAlt} blocks.
  */
 final class DirectJavaOuterAltEmitter {
@@ -24,7 +23,13 @@ final class DirectJavaOuterAltEmitter {
 	static void emitCodeBlockForOuterMostAlt(DirectJavaWriter w, Parser parser, CodeBlockForOuterMostAlt b,
 											 String tokenLabelType) throws IOException
 	{
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+		emitCodeBlockForOuterMostAlt(w, parser, b, tokenLabelType, null);
+	}
+
+	static void emitCodeBlockForOuterMostAlt(DirectJavaWriter w, Parser parser, CodeBlockForOuterMostAlt b,
+											 String tokenLabelType, JavaChildEmitter children) throws IOException
+	{
+		String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
 		CodeBlockForOuterMostAlt.OuterAltEntryKind kind =
 			b.entryKind != null ? b.entryKind : CodeBlockForOuterMostAlt.OuterAltEntryKind.STANDARD;
 		String capAlt = b.altLabel != null ? DirectJavaWriter.capitalize(b.altLabel) : null;
@@ -100,40 +105,40 @@ final class DirectJavaOuterAltEmitter {
 				w.s("enterOuterAlt(_localctx, ").i(b.alt.altNum).ln(");");
 				break;
 		}
-		emitCodeBlockForAlt(w, parser, b, tokenLabelType);
+		emitCodeBlockForAlt(w, parser, b, tokenLabelType, children);
 	}
 
 	static void emitCodeBlockForAlt(DirectJavaWriter w, Parser parser, CodeBlockForAlt blk, String tokenLabelType)
 			throws IOException {
+		emitCodeBlockForAlt(w, parser, blk, tokenLabelType, null);
+	}
+
+	static void emitCodeBlockForAlt(DirectJavaWriter w, Parser parser, CodeBlockForAlt blk,
+									String tokenLabelType, JavaChildEmitter children) throws IOException {
 		boolean hasLocals = blk.locals != null && !blk.locals.isEmpty();
 		boolean hasPreamble = blk.preamble != null && !blk.preamble.isEmpty();
 		boolean hasOps = blk.ops != null && !blk.ops.isEmpty();
 		if (blk.omitBraces && !hasLocals) {
 			if (hasPreamble) {
-				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.preamble, tokenLabelType, true);
+				DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "preamble", blk.preamble, true, children);
 				w.nl();
 			}
 			if (hasOps) {
-				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.ops, tokenLabelType, true);
+				DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "ops", blk.ops, true, children);
 			}
 		}
 		else {
 			w.ln("{");
 			if (hasLocals) {
-				boolean first = true;
-				for (Decl d : blk.locals) {
-					if (!first) w.nl();
-					first = false;
-					DirectJavaStructEmitter.emitDecl(w, d, parser, tokenLabelType);
-				}
+				DirectJavaStructEmitter.emitDeclList(w, "locals", blk.locals, "\n", parser, tokenLabelType, children);
 				w.nl();
 			}
 			if (hasPreamble) {
-				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.preamble, tokenLabelType, true);
+				DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "preamble", blk.preamble, true, children);
 				w.nl();
 			}
 			if (hasOps) {
-				DirectJavaOpEmitter.emitSrcOps(w, parser, blk.ops, tokenLabelType, true);
+				DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "ops", blk.ops, true, children);
 				w.nl();
 			}
 			w.c('}');

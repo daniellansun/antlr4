@@ -32,6 +32,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Single-source-of-truth basic semantic checker driven directly by
@@ -39,17 +40,41 @@ import java.util.Map;
  * {@link org.antlr.v4.parse.GrammarTreeVisitor} or ST4 {@code MultiMap}.
  * Shared by {@link SemanticPipeline} and legacy {@link BasicSemanticChecks}.
  */
-final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
-	static final MultiMap<Integer, Integer> VALID_IMPORT_TYPES = buildValidImportTypes();
+class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
+	static final int[] DEFAULT_IMPORT_PAIRS = {
+		ANTLRParser.LEXER, ANTLRParser.LEXER,
+		ANTLRParser.LEXER, ANTLRParser.COMBINED,
+		ANTLRParser.PARSER, ANTLRParser.PARSER,
+		ANTLRParser.PARSER, ANTLRParser.COMBINED,
+		ANTLRParser.COMBINED, ANTLRParser.COMBINED
+	};
 
-	private static MultiMap<Integer, Integer> buildValidImportTypes() {
-		MultiMap<Integer, Integer> m = new MultiMap<Integer, Integer>();
-		m.map(ANTLRParser.LEXER, ANTLRParser.LEXER);
-		m.map(ANTLRParser.LEXER, ANTLRParser.COMBINED);
-		m.map(ANTLRParser.PARSER, ANTLRParser.PARSER);
-		m.map(ANTLRParser.PARSER, ANTLRParser.COMBINED);
-		m.map(ANTLRParser.COMBINED, ANTLRParser.COMBINED);
-		return m;
+	interface ImportTypesSupplier {
+		Map<Integer, List<Integer>> get();
+	}
+
+	static volatile ImportTypesSupplier externalImportTypes;
+
+	static boolean isValidImport(int delegateType, int delegatorType) {
+		ImportTypesSupplier supplier = externalImportTypes;
+		if (supplier != null) {
+			Map<Integer, List<Integer>> map = supplier.get();
+			if (map == null) {
+				return true;
+			}
+			List<Integer> validDelegators = map.get(delegateType);
+			return validDelegators == null || validDelegators.contains(delegatorType);
+		}
+		boolean foundDelegate = false;
+		for (int i = 0; i < DEFAULT_IMPORT_PAIRS.length; i += 2) {
+			if (DEFAULT_IMPORT_PAIRS[i] == delegateType) {
+				foundDelegate = true;
+				if (DEFAULT_IMPORT_PAIRS[i + 1] == delegatorType) {
+					return true;
+				}
+			}
+		}
+		return !foundDelegate;
 	}
 
 	final Grammar g;
@@ -57,9 +82,17 @@ final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 	final Map<String, List<GrammarAST>> ruleToAltLabels;
 	final Map<String, String> altLabelToRuleName;
 	boolean checkAssocElementOption = true;
-	int nonFragmentRuleCount;
+	private int nonFragmentRuleCount;
 	private boolean inFragmentRule;
 	private final boolean grammarCaseInsensitive;
+
+	int getNonFragmentRuleCount() {
+		return nonFragmentRuleCount;
+	}
+
+	void setNonFragmentRuleCount(int count) {
+		this.nonFragmentRuleCount = count;
+	}
 
 	BasicSemanticCheckEngine(Grammar g, RuleCollectorData data) {
 		this(g, data.rules, data.ruleToAltLabels, data.altLabelToRuleName);
@@ -113,12 +146,12 @@ final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 
 	@Override
 	public void enterMode(GrammarAST tree) {
-		nonFragmentRuleCount = 0;
+		setNonFragmentRuleCount(0);
 	}
 
 	@Override
 	public void exitMode(GrammarAST tree) {
-		if (nonFragmentRuleCount == 0) {
+		if (getNonFragmentRuleCount() == 0) {
 			Token token = tree.getToken();
 			String name = "?";
 			if (tree.getChildCount() > 0) {
@@ -153,7 +186,7 @@ final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
-								  GrammarAST options, GrammarAST block)
+								  GrammarAST block)
 	{
 		checkInvalidRuleDef(ID.token);
 
@@ -166,7 +199,7 @@ final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		}
 
 		if (!inFragmentRule) {
-			nonFragmentRuleCount++;
+			setNonFragmentRuleCount(getNonFragmentRuleCount() + 1);
 		}
 	}
 
@@ -544,51 +577,43 @@ final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 	}
 
 	boolean checkElementOptions(GrammarASTWithOptions elem, GrammarAST ID, GrammarAST valueAST) {
-		if (checkAssocElementOption && ID != null && "assoc".equals(ID.getText())) {
-			if (elem.getType() != ANTLRParser.ALT) {
-				Token optionID = ID.token;
-				String fileName = optionID.getInputStream().getSourceName();
-				g.tool.errMgr.grammarError(ErrorType.UNRECOGNIZED_ASSOC_OPTION,
-										   fileName, optionID, currentRuleName);
-			}
+		if (ID == null) {
+			return false;
+		}
+		if (checkAssocElementOption && "assoc".equals(ID.getText()) && elem.getType() != ANTLRParser.ALT) {
+			Token optionID = ID.token;
+			String fileName = optionID.getInputStream().getSourceName();
+			g.tool.errMgr.grammarError(ErrorType.UNRECOGNIZED_ASSOC_OPTION,
+									   fileName, optionID, currentRuleName);
 		}
 
 		if ( elem instanceof RuleRefAST ) {
-			return checkRuleRefOptions((RuleRefAST)elem, ID, valueAST);
+			return checkRuleRefOptions(ID, valueAST);
 		}
 		if ( elem instanceof TerminalAST ) {
-			return checkTokenOptions((TerminalAST)elem, ID, valueAST);
+			return checkTokenOptions(ID, valueAST);
 		}
 		if ( elem.getType()==ANTLRParser.ACTION ) {
 			return false;
 		}
 		if ( elem.getType()==ANTLRParser.SEMPRED ) {
-			Token optionID = ID.token;
-			String fileName = optionID.getInputStream().getSourceName();
-			if ( valueAST!=null && !Grammar.semPredOptions.contains(optionID.getText()) ) {
-				g.tool.errMgr.grammarError(ErrorType.ILLEGAL_OPTION,
-										   fileName, optionID, optionID.getText());
-				return false;
-			}
+			checkOptionSet(Grammar.semPredOptions, ID, valueAST);
 		}
 		return false;
 	}
 
-	boolean checkRuleRefOptions(RuleRefAST elem, GrammarAST ID, GrammarAST valueAST) {
-		Token optionID = ID.token;
-		String fileName = optionID.getInputStream().getSourceName();
-		if ( valueAST!=null && !Grammar.ruleRefOptions.contains(optionID.getText()) ) {
-			g.tool.errMgr.grammarError(ErrorType.ILLEGAL_OPTION,
-									   fileName, optionID, optionID.getText());
-			return false;
-		}
-		return true;
+	boolean checkRuleRefOptions(GrammarAST ID, GrammarAST valueAST) {
+		return checkOptionSet(Grammar.ruleRefOptions, ID, valueAST);
 	}
 
-	boolean checkTokenOptions(TerminalAST elem, GrammarAST ID, GrammarAST valueAST) {
+	boolean checkTokenOptions(GrammarAST ID, GrammarAST valueAST) {
+		return checkOptionSet(Grammar.tokenOptions, ID, valueAST);
+	}
+
+	private boolean checkOptionSet(Set<String> allowed, GrammarAST ID, GrammarAST valueAST) {
 		Token optionID = ID.token;
 		String fileName = optionID.getInputStream().getSourceName();
-		if ( valueAST!=null && !Grammar.tokenOptions.contains(optionID.getText()) ) {
+		if ( valueAST!=null && !allowed.contains(optionID.getText()) ) {
 			g.tool.errMgr.grammarError(ErrorType.ILLEGAL_OPTION,
 									   fileName, optionID, optionID.getText());
 			return false;
@@ -610,8 +635,7 @@ final class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 	void checkImport(Token importID) {
 		Grammar delegate = g.getImportedGrammar(importID.getText());
 		if ( delegate==null ) return;
-		List<Integer> validDelegators = VALID_IMPORT_TYPES.get(delegate.getType());
-		if ( validDelegators!=null && !validDelegators.contains(g.getType()) ) {
+		if ( !isValidImport(delegate.getType(), g.getType()) ) {
 			g.tool.errMgr.grammarError(ErrorType.INVALID_IMPORT,
 									   g.fileName, importID, g, delegate);
 		}

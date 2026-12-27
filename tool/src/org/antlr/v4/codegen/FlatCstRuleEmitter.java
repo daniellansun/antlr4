@@ -32,7 +32,6 @@ import org.antlr.v4.tool.Grammar;
 
 import java.io.IOException;
 import java.io.StringWriter;
-import java.util.Collection;
 import java.util.List;
 
 /**
@@ -93,7 +92,7 @@ final class FlatCstRuleEmitter {
 	private static String renderPublicEntry(RuleFunction rf, boolean isLeftRec) throws IOException {
 		StringWriter sw = new StringWriter(256);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
-		emitModifiers(w, rf.modifiers, "public final ");
+		DirectJavaRuleEmitter.emitModifiers(w, rf.modifiers, "public final ");
 		w.s("FlatCst ").s(rf.name).ln("Flat() throws RecognitionException {")
 			.ln("\tFlatCstBuilder _fc = FlatCstBuilder.begin(this);")
 			.ln("\ttry {")
@@ -232,7 +231,7 @@ final class FlatCstRuleEmitter {
 		if (s.directCases != null && !s.directCases.isEmpty()) {
 			for (int i = 0, n = s.directCases.size(); i < n; i++) {
 				w.s("\t\t");
-				emitDirectLl2Case(w, s.directCases.get(i));
+				DirectJavaOpEmitter.emitDirectLl2Case(w, s.directCases.get(i));
 				w.nl();
 			}
 		}
@@ -242,7 +241,7 @@ final class FlatCstRuleEmitter {
 				.ln("\t\t\tswitch (_fc.la(2)) {");
 			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
 				w.s("\t\t\t");
-				emitDirectLl2Case(w, arm.innerCases.get(j));
+				DirectJavaOpEmitter.emitDirectLl2Case(w, arm.innerCases.get(j));
 				w.nl();
 			}
 			w.ln("\t\t\t}")
@@ -254,27 +253,6 @@ final class FlatCstRuleEmitter {
 			.s("\treturn _fc.syncPredict(").i(s.stateNumber).s(", ").i(s.decision).ln(");")
 			.c('}');
 		return sw.toString();
-	}
-
-	private static void emitDirectLl2Case(DirectJavaWriter w, DirectLL2Switch.DirectCase c) throws IOException {
-		for (int i = 0; i < c.tokenNames.length; i++) {
-			if (i > 0) {
-				w.c(' ');
-			}
-			w.s("case ").s(c.tokenNames[i]).c(':');
-		}
-		w.s(" return ").i(c.altNum).c(';');
-	}
-
-	private static void emitModifiers(DirectJavaWriter w, Collection<String> mods, String fallback) throws IOException {
-		if (mods != null && !mods.isEmpty()) {
-			for (String m : mods) {
-				w.s(m).c(' ');
-			}
-		}
-		else {
-			w.s(fallback);
-		}
 	}
 
 	private static void scanLocalNeeds(List<? extends SrcOp> ops, LocalNeeds needs) {

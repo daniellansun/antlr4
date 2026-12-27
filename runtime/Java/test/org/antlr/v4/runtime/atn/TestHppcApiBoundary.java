@@ -78,7 +78,10 @@ public class TestHppcApiBoundary {
 			ThreadScratchPool.class, ThreadScratchPool.ThreadScratch.class,
 			ClearableIntObjectHashMap.class, OpenLongHashSet.class, OpenLongObjectMap.class,
 			LexerClosureBusyMap.class, ConcurrentIntIntMapView.class, PrecedenceLL1Analyzer.class,
-			ATNCacheSupport.class, ParserPredicateSupport.class,
+			ATNCacheSupport.class, ATNLl1TableSupport.class, InvokingReturnStateSupport.class,
+			ParserSimulatorColdSupport.class, PredicateRuntimeSymbolResolver.class,
+			PredicateAllowListParser.class, ParserPredicateSupport.class,
+			Class.forName("org.antlr.v4.runtime.CodePointStringSupport"),
 			Class.forName("org.antlr.v4.runtime.ParserErrorDispatchSupport"),
 			Class.forName("org.antlr.v4.runtime.TokenListSupport"),
 		};

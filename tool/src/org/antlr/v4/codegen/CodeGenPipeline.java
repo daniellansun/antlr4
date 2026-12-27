@@ -47,7 +47,7 @@ public class CodeGenPipeline {
 		// after the first error is reported
 		int errorCount = g.tool.errMgr.getNumErrors();
 
-		if (DirectJavaCodeEmitter.tryProcess(this, gen, errorCount)) {
+		if (DirectJavaCodeEmitter.tryProcess(gen, errorCount)) {
 			return;
 		}
 

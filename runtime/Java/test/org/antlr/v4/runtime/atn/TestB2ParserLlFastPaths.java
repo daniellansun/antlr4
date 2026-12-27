@@ -48,7 +48,7 @@ import static org.junit.Assert.assertTrue;
  *       short-circuit (warm hit, mandatory pre-call {@code startIndex} seek,
  *       cold miss via {@code adaptivePredictSlowAfterWarmShadow}, and every
  *       guard bypass);</li>
- *   <li>Extracted cold helpers in {@link ATNCacheSupport} and
+ *   <li>Extracted cold helpers in {@link ParserSimulatorColdSupport} and
  *       {@link org.antlr.v4.runtime.dfa.DFAStateEdgeSupport}.</li>
  * </ul>
  */
@@ -561,14 +561,19 @@ public class TestB2ParserLlFastPaths {
 		ArrayList<ParserRuleContext> ctxs = new ArrayList<ParserRuleContext>();
 		ParserRuleContext ctx1 = new ParserRuleContext(ParserRuleContext.EMPTY, 1);
 		ParserRuleContext ctx2 = new ParserRuleContext(ParserRuleContext.EMPTY, 2);
-		assertFalse(ATNCacheSupport.repeatedEof(states, ctxs, d1, ctx1, true));
+		assertFalse(ParserSimulatorColdSupport.repeatedEof(states, ctxs, d1, ctx1, true));
 		assertFalse("different context is progress, not repeat",
-			ATNCacheSupport.repeatedEof(states, ctxs, d1, ctx2, true));
+			ParserSimulatorColdSupport.repeatedEof(states, ctxs, d1, ctx2, true));
 		assertTrue("same state and context is repeat",
-			ATNCacheSupport.repeatedEof(states, ctxs, d1, ctx1, true));
-		assertFalse(ATNCacheSupport.repeatedEof(states, null, dUninterned1, null, false));
+			ParserSimulatorColdSupport.repeatedEof(states, ctxs, d1, ctx1, true));
+		assertFalse(ParserSimulatorColdSupport.repeatedEof(states, null, dUninterned1, null, false));
 		assertTrue("non-interned equal configs must be detected as repeat",
-			ATNCacheSupport.repeatedEof(states, null, dUninterned2, null, false));
+			ParserSimulatorColdSupport.repeatedEof(states, null, dUninterned2, null, false));
+		ArrayList<DFAState> nullCtxStates = new ArrayList<DFAState>();
+		assertFalse("contexts == null with useContext == true must not throw NPE",
+			ParserSimulatorColdSupport.repeatedEof(nullCtxStates, null, d1, ctx1, true));
+		assertTrue("repeat detected cleanly when contexts == null and useContext == true",
+			ParserSimulatorColdSupport.repeatedEof(nullCtxStates, null, d1, ctx2, true));
 
 		// DFAState.setContextSymbol (negative offset no-op + valid symbol)
 		d1.setContextSensitive(atn);

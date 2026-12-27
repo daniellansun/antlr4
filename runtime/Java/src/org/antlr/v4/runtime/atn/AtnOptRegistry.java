@@ -19,10 +19,10 @@ import java.util.Arrays;
  * {@link ATN#getOptRegistry()} reference so new caches never add fields to
  * {@link ATN}, {@link DFA}, or {@link org.antlr.v4.runtime.dfa.DFAState}.
  *
- * <p><strong>Lifecycle.</strong> {@link ATNCacheSupport#getOrCreateOptRegistry}
+ * <p><strong>Lifecycle.</strong> {@link #getOrCreate(ATN)}
  * constructs and installs the registry under {@code ATN.shadowFullDfaLock};
  * {@link ATN#invalidateClosureTables()} detaches it under the same lock via
- * {@link ATNCacheSupport#dropOptRegistry}. Registry identity is therefore the
+ * {@link #drop(ATN)}. Registry identity is therefore the
  * staleness token: a slot build that started before a structural mutation
  * publishes only while {@link #isCurrent()} still holds, so an invalidated
  * registry can never repopulate the live {@link ATN}.</p>
@@ -163,6 +163,67 @@ final class AtnOptRegistry {
 	AtnOptRegistry(@NotNull ATN atn, int structuralEpoch) {
 		this.atn = atn;
 		this.structuralEpoch = structuralEpoch;
+	}
+
+	/**
+	 * Installs {@link ATN#optRegistry} under {@code shadowFullDfaLock} if absent
+	 * or stale. Construction happens under the lock with the epoch observed
+	 * there, rechecking {@link ATN#structuralEpoch()} both before and after
+	 * storing against concurrent {@link ATN#invalidateClosureTables()}, so a
+	 * registry is never installed twice nor survives a structural invalidation.
+	 *
+	 * @param atn the ATN
+	 * @return the current registry (or a non-published transient instance if an
+	 *         invalidation raced concurrently)
+	 */
+	@NotNull
+	static AtnOptRegistry getOrCreate(@NotNull ATN atn) {
+		AtnOptRegistry dropped;
+		AtnOptRegistry created;
+		boolean createdDetached = false;
+		synchronized (atn.shadowFullDfaLock) {
+			int epoch = atn.structuralEpoch();
+			AtnOptRegistry cur = atn.optRegistry;
+			if (cur != null && cur.structuralEpoch == epoch) {
+				return cur;
+			}
+			dropped = cur;
+			created = new AtnOptRegistry(atn, epoch);
+			if (atn.structuralEpoch() == epoch) {
+				atn.optRegistry = created;
+				if (atn.structuralEpoch() != epoch) {
+					atn.optRegistry = null;
+					createdDetached = true;
+				}
+			}
+			else {
+				atn.optRegistry = null;
+			}
+		}
+		if (dropped != null) {
+			dropped.resetKeywordModeDfas();
+		}
+		if (createdDetached) {
+			created.resetKeywordModeDfas();
+		}
+		return created;
+	}
+
+	/**
+	 * Detaches {@link ATN#optRegistry} after a structural mutation and clears
+	 * any lexer mode DFA built against one of its keyword tables.
+	 *
+	 * @param atn the ATN
+	 */
+	static void drop(@NotNull ATN atn) {
+		AtnOptRegistry dropped;
+		synchronized (atn.shadowFullDfaLock) {
+			dropped = atn.optRegistry;
+			atn.optRegistry = null;
+		}
+		if (dropped != null) {
+			dropped.resetKeywordModeDfas();
+		}
 	}
 
 	/**
@@ -550,16 +611,18 @@ final class AtnOptRegistry {
 			lexerModePredFree = null;
 			Object[] tables = modeKeywordTables;
 			DFA[] dfas = atn.modeToDFA;
-			Object m0 = mode0KeywordTable;
-			boolean cleared0 = false;
-			if (m0 != null && m0 != NO_KEYWORD_TABLE && dfas.length > 0 && dfas[0] != null) {
-				dfas[0].clear();
-				cleared0 = true;
-			}
-			for (int m = cleared0 ? 1 : 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
-				Object table = tables[m];
-				if (table != null && table != NO_KEYWORD_TABLE && dfas[m] != null) {
-					dfas[m].clear();
+			if (dfas != null) {
+				Object m0 = mode0KeywordTable;
+				boolean cleared0 = false;
+				if (m0 != null && m0 != NO_KEYWORD_TABLE && dfas.length > 0 && dfas[0] != null) {
+					dfas[0].clear();
+					cleared0 = true;
+				}
+				for (int m = cleared0 ? 1 : 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
+					Object table = tables[m];
+					if (table != null && table != NO_KEYWORD_TABLE && dfas[m] != null) {
+						dfas[m].clear();
+					}
 				}
 			}
 		}

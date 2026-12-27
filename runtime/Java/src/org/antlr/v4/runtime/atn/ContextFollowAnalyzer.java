@@ -75,7 +75,7 @@ final class ContextFollowAnalyzer {
 			if (dt == DecisionTable.EMPTY) {
 				return ATN.INVALID_ALT_NUMBER;
 			}
-			ParserRuleContext rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, invokingReturnStates, outerContext);
+			ParserRuleContext rem = InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, invokingReturnStates, outerContext);
 			int invState = rem.isEmpty() ? -1 : rem.invokingState;
 			return dt.get(invState, la);
 		}
@@ -382,7 +382,7 @@ final class ContextFollowAnalyzer {
 	 */
 	@NotNull
 	static ContextFollowTable createLazyTable(@NotNull ATN atn, @NotNull ATNStaticSummary summary) {
-		return new ContextFollowTable(ATNCacheSupport.buildInvokingReturnStates(atn), summary.ll1NumDecisions);
+		return new ContextFollowTable(InvokingReturnStateSupport.buildInvokingReturnStates(atn), summary.ll1NumDecisions);
 	}
 
 	/**

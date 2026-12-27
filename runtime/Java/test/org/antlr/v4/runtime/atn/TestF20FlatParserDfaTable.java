@@ -920,4 +920,72 @@ public class TestF20FlatParserDfaTable {
 		lexSt.forEachEdge(0, 0xFFFF, collector);
 		assertEquals(lexSt.getEdgeMap(), seen);
 	}
+
+	@Test
+	public void testWalkMultiDecodesOneTokenStartTransAcceptsAndSllConflicts() {
+		ATN atn = buildMultiTokenAtn();
+		DFA dfa = atn.decisionToDFA[0];
+		dfa.clear();
+
+		ATNConfigSet roEmpty = new ATNConfigSet().clone(true);
+		DFAState s0 = new DFAState(dfa, roEmpty);
+		DFAState s1 = new DFAState(dfa, roEmpty);
+
+		DFAState accPlain = new DFAState(dfa, roEmpty);
+		accPlain.setAcceptState(new AcceptStateInfo(1));
+
+		ATNConfigSet localExactCfg = new ATNConfigSet();
+		BitSet exactBits = new BitSet();
+		exactBits.set(2);
+		exactBits.set(4);
+		localExactCfg.setConflictInfo(new ConflictInfo(exactBits, true));
+		DFAState accLocalExact = new DFAState(dfa, localExactCfg.clone(true));
+		accLocalExact.setAcceptState(new AcceptStateInfo(2));
+		assertTrue(accLocalExact.isLocalExactConflict());
+
+		ATNConfigSet outerConflictCfg = new ATNConfigSet();
+		BitSet outerBits = new BitSet();
+		outerBits.set(3);
+		outerBits.set(5);
+		outerConflictCfg.setConflictInfo(new ConflictInfo(outerBits, false));
+		DFAState accSllConflict = new DFAState(dfa, outerConflictCfg.clone(true));
+		accSllConflict.setAcceptState(new AcceptStateInfo(3));
+
+		DFAState accPred = new DFAState(dfa, roEmpty);
+		accPred.setAcceptState(new AcceptStateInfo(1));
+		accPred.predicates = new DFAState.PredPrediction[] {
+			new DFAState.PredPrediction(new SemanticContext.Predicate(0, 0, false), 1)
+		};
+
+		// s0 has BOTH multi-token edge (TOK_A -> s1 -> accPlain) and 1-token accepts directly in startTrans!
+		s0.setTarget(TOK_A, s1);
+		s1.setTarget(TOK_B, accPlain);
+		s0.setTarget(TOK_B, accPlain);       // 1-token unconditional accept (alt 1)
+		s0.setTarget(TOK_C, accLocalExact);  // 1-token local-exact-conflict accept (alt 2)
+		s0.setTarget(TOK_D, accSllConflict); // 1-token SLL-only conflict accept (alt 3)
+		s0.setTarget(TOK_E, accPred);        // 1-token predicated accept -> EDGE_BAIL
+		dfa.s0.set(s0);
+
+		FlatParserDfaTable tbl = FlatParserDfaBuilder.build(atn, dfa, s0, 2);
+		assertNotNull(tbl);
+		assertTrue("1-token SLL conflict in startTrans must set hasSllConflicts=true", tbl.hasSllConflicts);
+
+		CommonTokenStream sB = tokensOf(TOK_B);
+		CommonTokenStream sC = tokensOf(TOK_C);
+		CommonTokenStream sD = tokensOf(TOK_D);
+		CommonTokenStream sE = tokensOf(TOK_E);
+		CommonTokenStream sF = tokensOf(TOK_F);
+
+		// Plain 1-token accept & local-exact-conflict accept decode cleanly in BOTH SLL and LL
+		assertEquals(1, tbl.walkMulti(sB, TOK_B, 0, true));
+		assertEquals(1, tbl.walkMulti(sB, TOK_B, 0, false));
+		assertEquals(2, tbl.walkMulti(sC, TOK_C, 0, true));
+		assertEquals(2, tbl.walkMulti(sC, TOK_C, 0, false));
+		// SLL-conflict 1-token accept decodes to alt 3 in SLL (true) and EDGE_BAIL (-1) in LL (false)
+		assertEquals(3, tbl.walkMulti(sD, TOK_D, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sD, TOK_D, 0, false));
+		// 1-token predicated accept -> EDGE_BAIL; unmaterialized edge -> EDGE_MISS
+		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sE, TOK_E, 0, true));
+		assertEquals(FlatParserDfaTable.EDGE_MISS, tbl.walkMulti(sF, TOK_F, 0, true));
+	}
 }

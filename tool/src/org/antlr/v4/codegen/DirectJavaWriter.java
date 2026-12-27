@@ -17,7 +17,7 @@ import java.util.Arrays;
  * classes.
  */
 final class DirectJavaWriter {
-	private final Writer out;
+	private final Appendable out;
 	private final String newline;
 	private final int lineWidth;
 
@@ -30,10 +30,14 @@ final class DirectJavaWriter {
 	private int charPosition;
 
 	DirectJavaWriter(Writer out, int lineWidth) {
+		this((Appendable) out, lineWidth);
+	}
+
+	DirectJavaWriter(Appendable out, int lineWidth) {
 		this(out, System.lineSeparator(), lineWidth);
 	}
 
-	DirectJavaWriter(Writer out, String newline, int lineWidth) {
+	DirectJavaWriter(Appendable out, String newline, int lineWidth) {
 		this.out = out;
 		this.newline = newline;
 		this.lineWidth = lineWidth;
@@ -52,6 +56,30 @@ final class DirectJavaWriter {
 			indents[--indentDepth] = null;
 		}
 		return this;
+	}
+
+	String currentIndent() {
+		if (indentDepth == 0) {
+			return "";
+		}
+		if (indentDepth == 1) {
+			return indents[0] != null ? indents[0] : "";
+		}
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < indentDepth; i++) {
+			if (indents[i] != null) {
+				sb.append(indents[i]);
+			}
+		}
+		return sb.toString();
+	}
+
+	boolean isAtStartOfLine() {
+		return atStartOfLine;
+	}
+
+	void markMidLine() {
+		atStartOfLine = false;
 	}
 
 	DirectJavaWriter anchor() {
@@ -99,12 +127,11 @@ final class DirectJavaWriter {
 						indent();
 						atStartOfLine = false;
 					}
-					int len = i - segStart;
-					out.write(str, segStart, len);
-					charPosition += len;
+					out.append(str, segStart, i);
+					charPosition += i - segStart;
 				}
 				if (c == '\n') {
-					out.write(newline);
+					out.append(newline);
 					atStartOfLine = true;
 					charPosition = 0;
 				}
@@ -116,9 +143,8 @@ final class DirectJavaWriter {
 				indent();
 				atStartOfLine = false;
 			}
-			int len = sl - segStart;
-			out.write(str, segStart, len);
-			charPosition += len;
+			out.append(str, segStart, sl);
+			charPosition += sl - segStart;
 		}
 		return this;
 	}
@@ -132,7 +158,7 @@ final class DirectJavaWriter {
 			indent();
 			atStartOfLine = false;
 		}
-		out.write(str);
+		out.append(str);
 		charPosition += str.length();
 		return this;
 	}
@@ -142,7 +168,7 @@ final class DirectJavaWriter {
 			return this;
 		}
 		if (ch == '\n') {
-			out.write(newline);
+			out.append(newline);
 			atStartOfLine = true;
 			charPosition = 0;
 			return this;
@@ -151,7 +177,7 @@ final class DirectJavaWriter {
 			indent();
 			atStartOfLine = false;
 		}
-		out.write(ch);
+		out.append(ch);
 		charPosition++;
 		return this;
 	}
@@ -161,7 +187,7 @@ final class DirectJavaWriter {
 	}
 
 	DirectJavaWriter nl() throws IOException {
-		out.write(newline);
+		out.append(newline);
 		atStartOfLine = true;
 		charPosition = 0;
 		return this;
@@ -182,12 +208,12 @@ final class DirectJavaWriter {
 				continue;
 			}
 			if (ch == '\n') {
-				out.write(newline);
+				out.append(newline);
 				charPosition = 0;
 				indent();
 			}
 			else {
-				out.write(ch);
+				out.append(ch);
 				charPosition++;
 			}
 		}
@@ -198,7 +224,7 @@ final class DirectJavaWriter {
 		if (lineWidth == -1 || atStartOfLine || charPosition < lineWidth) {
 			return this;
 		}
-		out.write(newline);
+		out.append(newline);
 		charPosition = 0;
 		indent();
 		return this;
@@ -209,7 +235,7 @@ final class DirectJavaWriter {
 		for (int idx = 0; idx < indentDepth; idx++) {
 			String ind = indents[idx];
 			if (ind != null && !ind.isEmpty()) {
-				out.write(ind);
+				out.append(ind);
 				n += ind.length();
 			}
 		}
@@ -218,7 +244,7 @@ final class DirectJavaWriter {
 			if (a > n) {
 				int spaces = a - n;
 				for (int k = 0; k < spaces; k++) {
-					out.write(' ');
+					out.append(' ');
 				}
 				n += spaces;
 			}

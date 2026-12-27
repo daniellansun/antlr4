@@ -36,28 +36,15 @@ final class DirectRuleIssueChecker {
 		DirectGrammarAstHandler checker = new DirectGrammarAstHandler() {
 			@Override
 			public void tokenRef(TerminalAST ref) {
-				if ("EOF".equals(ref.getText())) {
-					return;
-				}
-				if (g.isLexer()) {
-					ruleRef(ref, null);
+				if (checkTokenRef(g, ruleToAST, errMgr, ref, currentRuleName)) {
+					badref[0] = true;
 				}
 			}
 
 			@Override
 			public void ruleRef(GrammarAST ref, ActionAST arg) {
-				RuleAST ruleAST = ruleToAST.get(ref.getText());
-				String fileName = ref.getToken().getInputStream().getSourceName();
-				if (Character.isUpperCase(currentRuleName.charAt(0))
-						&& Character.isLowerCase(ref.getText().charAt(0))) {
+				if (checkRuleRef(ruleToAST, errMgr, ref, currentRuleName)) {
 					badref[0] = true;
-					errMgr.grammarError(ErrorType.PARSER_RULE_REF_IN_LEXER_RULE,
-										fileName, ref.getToken(), ref.getText(), currentRuleName);
-				}
-				else if (ruleAST == null) {
-					badref[0] = true;
-					errMgr.grammarError(ErrorType.UNDEFINED_RULE_REF,
-										fileName, ref.token, ref.getText());
 				}
 			}
 		};
@@ -70,6 +57,38 @@ final class DirectRuleIssueChecker {
 		}
 	}
 
+	static boolean checkTokenRef(Grammar g,
+								 Map<String, RuleAST> ruleToAST,
+								 ErrorManager errMgr,
+								 TerminalAST ref,
+								 String currentRuleName)
+	{
+		return !"EOF".equals(ref.getText())
+			&& g.isLexer()
+			&& checkRuleRef(ruleToAST, errMgr, ref, currentRuleName);
+	}
+
+	static boolean checkRuleRef(Map<String, RuleAST> ruleToAST,
+								ErrorManager errMgr,
+								GrammarAST ref,
+								String currentRuleName)
+	{
+		RuleAST ruleAST = ruleToAST.get(ref.getText());
+		String fileName = ref.getToken().getInputStream().getSourceName();
+		if (Character.isUpperCase(currentRuleName.charAt(0))
+				&& Character.isLowerCase(ref.getText().charAt(0))) {
+			errMgr.grammarError(ErrorType.PARSER_RULE_REF_IN_LEXER_RULE,
+								fileName, ref.getToken(), ref.getText(), currentRuleName);
+			return true;
+		}
+		if (ruleAST == null) {
+			errMgr.grammarError(ErrorType.UNDEFINED_RULE_REF,
+								fileName, ref.token, ref.getText());
+			return true;
+		}
+		return false;
+	}
+
 	private static final class LegacyFallback {
 		static boolean check(final Grammar g,
 							 final Map<String, RuleAST> ruleToAST,
@@ -79,28 +98,15 @@ final class DirectRuleIssueChecker {
 			GrammarTreeVisitor chk = new GrammarTreeVisitor() {
 				@Override
 				public void tokenRef(TerminalAST ref) {
-					if ("EOF".equals(ref.getText())) {
-						return;
-					}
-					if (g.isLexer()) {
-						ruleRef(ref, null);
+					if (checkTokenRef(g, ruleToAST, errMgr, ref, currentRuleName)) {
+						badref[0] = true;
 					}
 				}
 
 				@Override
 				public void ruleRef(GrammarAST ref, ActionAST arg) {
-					RuleAST ruleAST = ruleToAST.get(ref.getText());
-					String fileName = ref.getToken().getInputStream().getSourceName();
-					if (Character.isUpperCase(currentRuleName.charAt(0))
-							&& Character.isLowerCase(ref.getText().charAt(0))) {
+					if (checkRuleRef(ruleToAST, errMgr, ref, currentRuleName)) {
 						badref[0] = true;
-						errMgr.grammarError(ErrorType.PARSER_RULE_REF_IN_LEXER_RULE,
-											fileName, ref.getToken(), ref.getText(), currentRuleName);
-					}
-					else if (ruleAST == null) {
-						badref[0] = true;
-						errMgr.grammarError(ErrorType.UNDEFINED_RULE_REF,
-											fileName, ref.token, ref.getText());
 					}
 				}
 

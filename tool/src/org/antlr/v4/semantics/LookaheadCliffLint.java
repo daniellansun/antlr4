@@ -75,14 +75,17 @@ final class LookaheadCliffLint implements PerfLintPass {
 		GrammarAST[] stateToAst = indexStateToAst(g, atn);
 		List<List<RuleTransition>> callersByRule = indexCallersByRule(atn);
 		Map<Integer, PredAST> indexToPred = g.getIndexToPredicateMap();
+		GrammarPredicateAllowList allowList = (indexToPred != null && !indexToPred.isEmpty())
+			? GrammarPredicateAllowList.forGrammar(g)
+			: null;
 
 		for (DecisionState s : atn.decisionToState) {
 			if (s == null || s.decision < 0 || s.getNumberOfTransitions() < 2) {
 				continue;
 			}
 			checkDecisionLookahead(g, s, stateToAst, callersByRule, ll1, report);
-			if (indexToPred != null && !indexToPred.isEmpty()) {
-				checkDecisionPredicates(g, s, indexToPred, report);
+			if (allowList != null) {
+				checkDecisionPredicates(g, s, indexToPred, allowList, report);
 			}
 		}
 	}
@@ -358,6 +361,7 @@ final class LookaheadCliffLint implements PerfLintPass {
 	private static void checkDecisionPredicates(Grammar g,
 												DecisionState s,
 												Map<Integer, PredAST> indexToPred,
+												GrammarPredicateAllowList allowList,
 												PerfLintReport report)
 	{
 		int stateCount = g.atn.states.size();
@@ -399,7 +403,7 @@ final class LookaheadCliffLint implements PerfLintPass {
 								+ " uses context-dependent semantic predicate " + summarizePred(text)
 								+ "; context-dependent predicates cannot be memoized across SLL/LL failover");
 						}
-						else if (!isAllowListedInGrammar(g, text)) {
+						else if (!allowList.isAllowListed(text)) {
 							report.add("PL105", ast, "decision " + s.decision + " in rule " + decRuleName
 								+ " uses un-allow-listed semantic predicate " + summarizePred(text)
 								+ "; runtime predicate deduplication only accepts pure boolean combinations"
@@ -528,57 +532,6 @@ final class LookaheadCliffLint implements PerfLintPass {
 		}
 		sb.append(']');
 		return sb.toString();
-	}
-
-	private static boolean isAllowListedInGrammar(Grammar g, String text) {
-		if (text == null) {
-			return false;
-		}
-		Map<String, Integer> tokens = new HashMap<String, Integer>();
-		if (g.tokenNameToTypeMap != null) {
-			for (Map.Entry<String, Integer> e : g.tokenNameToTypeMap.entrySet()) {
-				String key = e.getKey();
-				Integer val = e.getValue();
-				if (key != null && !key.isEmpty() && val != null && Character.isJavaIdentifierStart(key.charAt(0))) {
-					boolean ok = true;
-					for (int i = 1; i < key.length(); i++) {
-						if (!Character.isJavaIdentifierPart(key.charAt(i))) {
-							ok = false;
-							break;
-						}
-					}
-					if (ok) {
-						tokens.put(key, val);
-					}
-				}
-			}
-		}
-		Map<String, Integer> channels = new HashMap<String, Integer>();
-		if (g.channelNameToValueMap != null) {
-			channels.putAll(g.channelNameToValueMap);
-		}
-		if (g.implicitLexer != null && g.implicitLexer.channelNameToValueMap != null) {
-			channels.putAll(g.implicitLexer.channelNameToValueMap);
-		}
-		Set<String> qualifiers = new HashSet<String>();
-		if (g.name != null && !g.name.isEmpty()) {
-			qualifiers.add(g.name);
-		}
-		String recogName = g.getRecognizerName();
-		if (recogName != null && !recogName.isEmpty()) {
-			qualifiers.add(recogName);
-		}
-		String tokenVocab = g.getOptionString("tokenVocab");
-		if (tokenVocab != null && !tokenVocab.isEmpty()) {
-			qualifiers.add(tokenVocab);
-		}
-		if (g.implicitLexer != null) {
-			String lexName = g.implicitLexer.getRecognizerName();
-			if (lexName != null && !lexName.isEmpty()) {
-				qualifiers.add(lexName);
-			}
-		}
-		return PredicateAllowListMatcher.isAllowListed(text, tokens, channels, qualifiers, tokenVocab);
 	}
 
 	private static String summarizePred(String text) {

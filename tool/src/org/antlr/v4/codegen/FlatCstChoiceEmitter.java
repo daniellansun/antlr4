@@ -25,8 +25,6 @@ import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.TestSetInline;
 import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
-import org.antlr.v4.tool.ast.GrammarAST;
-import org.antlr.v4.tool.ast.QuantifierAST;
 
 import java.io.IOException;
 import java.util.List;
@@ -163,7 +161,7 @@ final class FlatCstChoiceEmitter {
 
 	static void emitOptionalBlock(DirectJavaWriter w, EmitContext ctx, OptionalBlock c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
-		boolean greedy = isGreedy(c.ast);
+		boolean greedy = DirectJavaChoiceEmitter.isGreedy(c.ast);
 		if (single != null) {
 			w.s("_fc.matchOptPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
 				.s(", ").i(c.decision).s(", ").s(greedy ? "1" : "2").s(", ").s(single.name).s(");");
@@ -213,7 +211,7 @@ final class FlatCstChoiceEmitter {
 	}
 
 	static void emitPlusBlock(DirectJavaWriter w, EmitContext ctx, PlusBlock c) throws IOException {
-		boolean greedy = isGreedy(c.ast);
+		boolean greedy = DirectJavaChoiceEmitter.isGreedy(c.ast);
 		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");");
 		if (c.alts.size() > 1) {
 			w.s("_alt = ").i(c.continueAlt).ln(";");
@@ -380,9 +378,5 @@ final class FlatCstChoiceEmitter {
 			}
 			w.s("case ").s(ttypes[i]).c(':');
 		}
-	}
-
-	private static boolean isGreedy(GrammarAST ast) {
-		return !(ast instanceof QuantifierAST) || ((QuantifierAST) ast).isGreedy();
 	}
 }

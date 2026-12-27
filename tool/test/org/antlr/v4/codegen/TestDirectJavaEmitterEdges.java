@@ -21,6 +21,8 @@ import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.*;
 import org.junit.Test;
 import org.stringtemplate.v4.ST;
+import org.stringtemplate.v4.STGroup;
+import org.stringtemplate.v4.STGroupString;
 
 import java.io.*;
 import java.util.*;
@@ -68,8 +70,19 @@ public class TestDirectJavaEmitterEdges {
 		assertEquals("abcdef+\n>12345\nz", sw4.toString());
 
 		StringWriter sw5 = new StringWriter();
-		new DirectJavaWriter(sw5, "\n", 72).push("  ").push(null).push("").nl().s("x").pop().pop().pop();
-		assertEquals("\n  x", sw5.toString());
+		DirectJavaWriter w5 = new DirectJavaWriter(sw5, "\n", 72);
+		assertTrue(w5.isAtStartOfLine() && w5.currentIndent().isEmpty());
+		assertEquals("", w5.push(null).currentIndent());
+		assertEquals("\t", w5.pop().push("\t").currentIndent());
+		assertEquals("\t", w5.push(null).currentIndent());
+		assertEquals("\t\t", w5.push("\t").currentIndent());
+		w5.pop().pop().pop().push("  ").push(null).push("").nl().s("x");
+		assertFalse(w5.isAtStartOfLine());
+		assertTrue(w5.nl().isAtStartOfLine());
+		w5.markMidLine();
+		assertFalse(w5.isAtStartOfLine());
+		w5.pop().pop().pop();
+		assertEquals("\n  x\n", sw5.toString());
 
 		assertEquals("", DirectJavaWriter.escapeJava(null));
 		assertEquals("plain", DirectJavaWriter.escapeJava("plain"));
@@ -100,19 +113,298 @@ public class TestDirectJavaEmitterEdges {
 			Grammar fg = parseAndProcess(failingTool, "grammar FailG; s : A ; A : 'a' ;");
 			CodeGenerator failGen = new CodeGenerator(fg);
 			failGen.lineWidth = 100;
-			assertTrue(DirectJavaCodeEmitter.tryProcess(new CodeGenPipeline(fg), failGen, failingTool.errMgr.getNumErrors()));
+			assertTrue(DirectJavaCodeEmitter.tryProcess(failGen, failingTool.errMgr.getNumErrors()));
 			assertFalse(errors.isEmpty());
 
 			errors.clear();
 			Grammar flx = parseAndProcess(failingTool, "lexer grammar FailLex; A : 'a' ;");
 			assertTrue(DirectJavaCodeEmitter.tryProcess(
-				new CodeGenPipeline(flx), new CodeGenerator(flx), failingTool.errMgr.getNumErrors()));
+				new CodeGenerator(flx), failingTool.errMgr.getNumErrors()));
 			assertFalse(errors.isEmpty());
 
 			Grammar sg = buildGrammar("grammar ErrSplit; s : A ; A : 'a' ;", true, true, true);
-			assertTrue(DirectJavaCodeEmitter.tryProcess(new CodeGenPipeline(sg), new CodeGenerator(sg), -1));
-			assertFalse(DirectJavaCodeEmitter.tryProcess(null, new CodeGenerator(null, sg, "Java"), 0));
+			assertTrue(DirectJavaCodeEmitter.tryProcess(new CodeGenerator(sg), -1));
+			assertFalse(DirectJavaCodeEmitter.tryProcess(new CodeGenerator(null, sg, "Java"), 0));
+
+			CodeGenerator pExtGen = new CodeGenerator(sg);
+			OutputModelController pExtCtrl = createController(pExtGen, true);
+			pExtCtrl.addExtension(new CodeGeneratorExtension(pExtCtrl.delegate));
+			assertFalse(DirectJavaCodeEmitter.tryProcess(pExtGen, 0, pExtCtrl));
+
+			Grammar lxExtG = buildGrammar("lexer grammar LexExt; A : 'a' ;", false, false, false);
+			CodeGenerator lExtGen = new CodeGenerator(lxExtG);
+			assertTrue(DirectJavaCodeEmitter.tryProcess(lExtGen, -1));
+			OutputModelController lExtCtrl = createController(lExtGen, true);
+			lExtCtrl.addExtension(new CodeGeneratorExtension(lExtCtrl.delegate));
+			assertFalse(DirectJavaCodeEmitter.tryProcess(lExtGen, 0, lExtCtrl));
 		});
+	}
+
+	@Test
+	public void testSplitParserAtomicRollbackOnUnsupportedModelNode() throws Throwable {
+		withSt4DebugFlags(false, false, () -> {
+			Map<String, String> written = new LinkedHashMap<String, String>();
+			List<ANTLRMessage> errors = new ArrayList<ANTLRMessage>();
+			Tool memTool = memoryTool(written, errors);
+			memTool.gen_split_parser = true;
+			Grammar g = parseAndProcess(memTool, "grammar AtomicSplit; s : A ; A : 'a' ;");
+			CodeGenerator gen = new CodeGenerator(g);
+
+			OutputModelController ctrl = createController(gen, true);
+			ParserFile model = (ParserFile) ctrl.buildParserOutputModel(SourceType.SOURCE_LEAN);
+			// Inject an unsupported Sync op into rule body so SOURCE_DFA & SOURCE_CONTEXTS
+			// succeed in memory while SOURCE_LEAN signals UnsupportedModelNode.
+			RuleFunction sRf = model.parser.funcs.get(0);
+			sRf.code.add(new Sync(ctrl.delegate, g.getRule("s").ast, IntervalSet.of(1), 1, "s"));
+
+			assertFalse(DirectJavaCodeEmitter.renderSplitParserAndWrite(gen, memTool.errMgr.getNumErrors(), 220, model));
+			assertTrue("Must not open or write any split-parser output on fallback: " + written.keySet(), written.isEmpty());
+			assertTrue(errors.isEmpty());
+
+			// Also cover error short-circuit after first split file IOException
+			final int[] writeCalls = new int[1];
+			Tool failSecondTool = new Tool() {
+				@Override
+				public Writer getOutputFileWriter(Grammar gr, String fileName) throws IOException {
+					if (++writeCalls[0] == 1) {
+						throw new IOException("fail dfa");
+					}
+					return new StringWriter();
+				}
+			};
+			List<ANTLRMessage> failErrs = new ArrayList<ANTLRMessage>();
+			installQuietListener(failSecondTool, failErrs, null);
+			failSecondTool.gen_split_parser = true;
+			Grammar fg = parseAndProcess(failSecondTool, "grammar SplitIo; s : A ; A : 'a' ;");
+			CodeGenerator fgen = new CodeGenerator(fg);
+			ParserFile fmodel = (ParserFile) createController(fgen, true).buildParserOutputModel(SourceType.SOURCE_LEAN);
+			assertTrue(DirectJavaCodeEmitter.renderSplitParserAndWrite(fgen, failSecondTool.errMgr.getNumErrors(), 220, fmodel));
+			assertEquals(1, writeCalls[0]);
+			assertEquals(1, failErrs.size());
+
+			// And cover tryProcess fallback returning false on split-parser UnsupportedModelNode
+			sRf.code.remove(sRf.code.size() - 1);
+			OutputModelController badSplitCtrl = new OutputModelController(ctrl.delegate) {
+				@Override
+				public OutputModelObject buildParserOutputModel(SourceType st) {
+					ParserFile pf = (ParserFile) super.buildParserOutputModel(st);
+					pf.parser.funcs.get(0).code.add(new Sync(ctrl.delegate, g.getRule("s").ast, IntervalSet.of(1), 1, "s"));
+					return pf;
+				}
+			};
+			assertFalse(DirectJavaCodeEmitter.tryProcess(gen, memTool.errMgr.getNumErrors(), badSplitCtrl));
+			assertTrue(written.isEmpty());
+
+			// And cover non-split tryProcess fallback on UnsupportedModelNode
+			memTool.gen_split_parser = false;
+			OutputModelController badNonSplitCtrl = new OutputModelController(ctrl.delegate) {
+				@Override
+				public OutputModelObject buildParserOutputModel(boolean header) {
+					ParserFile pf = (ParserFile) super.buildParserOutputModel(header);
+					pf.parser.funcs.get(0).code.add(new Sync(ctrl.delegate, g.getRule("s").ast, IntervalSet.of(1), 1, "s"));
+					return pf;
+				}
+			};
+			assertFalse(DirectJavaCodeEmitter.tryProcess(gen, memTool.errMgr.getNumErrors(), badNonSplitCtrl));
+			assertTrue(written.isEmpty());
+		});
+	}
+
+	@Test
+	public void testRuleFunctionEntryKindAndSt4JavaFragmentBridgeOverrides() throws Throwable {
+		Grammar g = buildGrammar(
+			"grammar BridgeTest;\nplain : A ;\nsingleLbl : A # OnlyA ;\nll1Lbl : A # L1 | B # L2 ;\n" +
+			"altLbl : A A # A1 | A B # A2 ;\nstarR : (A A)* ;\nA:'a'; B:'b';",
+			false, false, false);
+		CodeGenerator gen = new CodeGenerator(g);
+		OutputModelController ctrl = createController(gen, false);
+		ParserFile pf = (ParserFile) ctrl.buildParserOutputModel(false);
+		Parser parser = pf.parser;
+		ParserFactory factory = (ParserFactory) ctrl.delegate;
+
+		// Verify optimizer stamps RuleFunction.entryKind atomically alongside legacy fields
+		assertEquals(RuleFunction.EntryKind.COMPACT_SINGLE_ALT_ENTRY, parser.funcs.get(0).entryKind);
+		assertFalse(parser.funcs.get(0).resolveEntryKind().isDeferred());
+		assertEquals(RuleFunction.EntryKind.DIRECT_ALT_LABEL, parser.funcs.get(1).entryKind);
+		assertEquals(RuleFunction.EntryKind.DEFERRED_LL1_BLOCK, parser.funcs.get(2).entryKind);
+		assertTrue(parser.funcs.get(2).resolveEntryKind().isDeferred());
+		assertEquals(RuleFunction.EntryKind.DEFERRED_ALT_BLOCK, parser.funcs.get(3).entryKind);
+		assertTrue(parser.funcs.get(3).resolveEntryKind().isDeferred());
+
+		// Verify resolveEntryKind() fallback precedence for legacy callers setting only legacy fields
+		Rule plainRule = g.getRule("plain");
+		RuleFunction synth = new RuleFunction(factory, plainRule);
+		assertEquals(RuleFunction.EntryKind.STANDARD, synth.resolveEntryKind());
+		synth.entryKind = null;
+		assertEquals(RuleFunction.EntryKind.STANDARD, synth.resolveEntryKind());
+		synth.compactRuleEntry = true;
+		assertEquals(RuleFunction.EntryKind.COMPACT_RULE_ENTRY, synth.resolveEntryKind());
+		synth.compactSingleAltEntry = true;
+		assertEquals(RuleFunction.EntryKind.COMPACT_SINGLE_ALT_ENTRY, synth.resolveEntryKind());
+		synth.directAltLabel = "OnlyA";
+		assertEquals(RuleFunction.EntryKind.DIRECT_ALT_LABEL, synth.resolveEntryKind());
+		GrammarAST blkAst = (GrammarAST) g.getRule("altLbl").ast.getFirstChildWithType(ANTLRParser.BLOCK);
+		synth.deferredAltBlock = new AltBlock(factory, blkAst, Collections.<CodeBlockForAlt>emptyList());
+		assertEquals(RuleFunction.EntryKind.DEFERRED_ALT_BLOCK, synth.resolveEntryKind());
+		synth.deferredLL1Block = new LL1AltBlock(factory, blkAst, Collections.<CodeBlockForAlt>emptyList());
+		assertEquals(RuleFunction.EntryKind.DEFERRED_LL1_BLOCK, synth.resolveEntryKind());
+		synth.entryKind = RuleFunction.EntryKind.COMPACT_RULE_ENTRY;
+		assertEquals(RuleFunction.EntryKind.COMPACT_RULE_ENTRY, synth.resolveEntryKind());
+
+		// Verify St4JavaFragmentBridge preserves custom Target MatchToken override & standalone walks
+		STGroup base = gen.getTarget().getTemplates();
+		STGroup custom = new STGroupString("MatchToken(m) ::= \"/*CUSTOM_MATCH:<m.name>*/\"\n");
+		custom.importTemplates(base);
+		String renderedCustom = new OutputModelWalker(g.tool, custom).walk(pf, false).render();
+		assertTrue(renderedCustom.contains("/*CUSTOM_MATCH:A*/") && renderedCustom.contains("/*CUSTOM_MATCH:B*/"));
+		STGroup standaloneGroup = new STGroupString("UnknownModel(o, _java) ::= \"OK:<_java>\"\n");
+		assertEquals("OK:", new OutputModelWalker(g.tool, standaloneGroup).walk(new UnknownModel(), false).render());
+
+		OutputModelWalker walker = new OutputModelWalker(g.tool, base);
+
+		// Multi-op emitOpList(..., false) under active indent -> exact Direct==ST4 parity, 0 mid-line tabs
+		GrammarAST starAst = (GrammarAST) g.getRule("starR").ast.getFirstDescendantWithType(ANTLRParser.CLOSURE);
+		CodeBlockForAlt starAlt = new CodeBlockForAlt(factory);
+		starAlt.addOp(new CaptureNextToken(factory, "bodyTok"));
+		StarBlock sb = new StarBlock(factory, starAst, Collections.singletonList(starAlt));
+		Action multiLineAct = new Action(factory, (ActionAST) null);
+		multiLineAct.chunks = Collections.<ActionChunk>singletonList(new ActionText(null, "m1();\nm2();"));
+		sb.iteration = Arrays.<SrcOp>asList(new CaptureNextToken(factory, "it1"), multiLineAct);
+		String sbSt4 = walker.walk(sb, false).render();
+		assertEquals(emitChoice(parser, sb), sbSt4);
+		assertTrue(sbSt4.contains("\tit1 = _input.LT(1);m1();\n\tm2();"));
+		assertFalse(sbSt4.contains("LT(1);\tm1()"));
+
+		RuleFunction defRf = parser.funcs.get(2);
+		Action emptyAct = new Action(factory, (ActionAST) null);
+		emptyAct.chunks = Collections.emptyList();
+		List<SrcOp> origDefCode = defRf.code;
+		defRf.code = Arrays.<SrcOp>asList(null, emptyAct, new CaptureNextToken(factory, "c1"), new CaptureNextTokenType(factory, "c2"));
+		String defSt4 = renderSt4(gen, pf, SourceType.SOURCE, 72);
+		assertEquals(DirectJavaCodeEmitter.renderToString(pf, SourceType.SOURCE, 72), defSt4);
+		assertTrue(defSt4.contains("\t\t\tc1 = _input.LT(1);c2 = _input.LA(1);"));
+		assertFalse(defSt4.contains("LT(1);\t"));
+		defRf.code = origDefCode;
+
+		// LeftFactoredRuleFunction, LeftUnfactoredRuleFunction & DirectLL2Switch via ST4 OutputModelWalker
+		LeftFactoredRuleFunction lf = new LeftFactoredRuleFunction(factory, plainRule);
+		lf.variantOf = "plain";
+		lf.code = Collections.<SrcOp>singletonList(new ThrowNoViableAlt(factory, plainRule.ast, null));
+		lf.locals = new OrderedHashSet<Decl>();
+		lf.locals.add(new TokenDecl(factory, "l1"));
+		lf.locals.add(new TokenDecl(factory, "l2"));
+		InSetHelper helper = new InSetHelper(factory, "_inSet_0", new TestSetInline(factory, plainRule.ast, IntervalSet.of(1), 1));
+		lf.outlinedInSetHelpers = Collections.singletonList(helper);
+		assertEquals(
+			emitDirect(w -> DirectJavaRuleEmitter.emitLeftFactoredOrUnfactoredRuleBody(w, parser, lf, "Token", null, true)),
+			walker.walk(lf, false).render());
+		LeftUnfactoredRuleFunction lu = new LeftUnfactoredRuleFunction(factory, plainRule);
+		lu.variantOf = "plain";
+		lu.code = Collections.<SrcOp>singletonList(new ThrowNoViableAlt(factory, plainRule.ast, null));
+		assertEquals(
+			emitDirect(w -> DirectJavaRuleEmitter.emitLeftFactoredOrUnfactoredRuleBody(w, parser, lu, "Token", null, false)),
+			walker.walk(lu, false).render());
+		DirectLL2Switch ll2Sw = new DirectLL2Switch(factory, 0, 1, "_ll2_0",
+			Collections.singletonList(new DirectLL2Switch.DirectCase(new String[]{"A", "B"}, 1)),
+			Collections.singletonList(new DirectLL2Switch.CollisionArm("A",
+				Collections.singletonList(new DirectLL2Switch.DirectCase(new String[]{"B"}, 2)))));
+		assertEquals(emitDirect(w -> DirectJavaOpEmitter.emitDirectLl2Switch(w, ll2Sw)), walker.walk(ll2Sw, false).render());
+		RuleFunction plainRf = parser.funcs.get(0);
+		plainRf.outlinedInSetHelpers = Collections.singletonList(helper);
+		assertTrue(walker.walk(plainRf, false).render().contains("private static boolean _inSet_0"));
+		plainRf.outlinedInSetHelpers = null;
+
+		// resolveParser edges: ParserFile(parser), root instanceof Parser, ParserFile(null parser), null root/controller/omo
+		OutputModelObject origRoot = ctrl.root;
+		CodeBlockForAlt cba = new CodeBlockForAlt(factory);
+		cba.addOp(new ThrowNoViableAlt(factory, plainRule.ast, null));
+		for (OutputModelObject root : Arrays.<OutputModelObject>asList(origRoot, parser, new ParserFile(factory, "Empty.java"))) {
+			ctrl.root = root;
+			assertTrue(walker.walk(cba, false).render().contains("throw new NoViableAltException(this);"));
+		}
+		ctrl.root = null;
+		GrammarAST ll1Ast = (GrammarAST) g.getRule("ll1Lbl").ast.getFirstChildWithType(ANTLRParser.BLOCK);
+		LL1OptionalBlock nullParserOpt = new LL1OptionalBlock(factory, ll1Ast, Collections.singletonList(cba));
+		nullParserOpt.altTests = null;
+		nullParserOpt.altLook = Collections.singletonList(new String[]{"A"});
+		assertTrue(walker.walk(nullParserOpt, false).render().contains("switch (_input.LA(1))"));
+		ctrl.root = origRoot;
+		CodeBlockForAlt noCtrlBlk = new CodeBlockForAlt(factory);
+		noCtrlBlk.factory = new ParserFactory(gen);
+		noCtrlBlk.addOp(new ThrowNoViableAlt(factory, plainRule.ast, null));
+		assertTrue(walker.walk(noCtrlBlk, false).render().contains("throw new NoViableAltException(this);"));
+		ST nullOmoSt = new ST("<_java>");
+		St4JavaFragmentBridge.populate(base, null, null, nullOmoSt);
+		assertEquals("", nullOmoSt.render());
+
+		// Custom STGroup omitting _ind1/_ind2/_ind3/_casesCompact -> graceful fallback, zero NPE
+		STGroup minimalGroup = new STGroupString(
+			"LL1AltBlock(choice, preamble, alts, error, altTests, defaultArmTest, defaultArmAlt, _java) ::= \"<_java>\"\n" +
+			"CodeBlockForAlt(currentAltCodeBlock, locals, preamble, ops, _java) ::= \"<_java>\"\n" +
+			"ThrowNoViableAlt(t) ::= \"throw new NoViableAltException(this);\"\n" +
+			"CaptureNextToken(c) ::= \"<c.varName> = _input.LT(1);\"\n");
+		LL1AltBlock ll1Mini = new LL1AltBlock(factory, ll1Ast, Collections.singletonList(starAlt));
+		ll1Mini.deferredSync = true;
+		ll1Mini.altTests = null;
+		ll1Mini.altLook = Collections.singletonList(new String[]{"A", "B"});
+		ll1Mini.error = new ThrowNoViableAlt(factory, ll1Ast, null);
+		String miniOut = new OutputModelWalker(g.tool, minimalGroup).walk(ll1Mini, false).render();
+		assertTrue(miniOut.contains("case A: case B:") && miniOut.contains("throw new NoViableAltException(this);"));
+
+		// Bridge edge guards: 4-tab wrapIndented, mid-line appendSt, isTabsOnly, null/empty/mismatched attrs
+		assertTrue(St4JavaFragmentBridge.isTabsOnly("\t\t"));
+		assertFalse(St4JavaFragmentBridge.isTabsOnly("\t "));
+		ST host = new ST(base, "<_java>");
+		host.add("single", new ST("S;"));
+		host.add("oneOp", new ST("O1;"));
+		host.add("twoOps", Arrays.asList(new ST("O1;"), new ST("O2;")));
+		for (String bad : new String[]{"badSt", "badList", "namedActions", "finallyAction"}) host.add(bad, "x");
+		St4JavaFragmentBridge br = new St4JavaFragmentBridge(base, host);
+		DirectJavaWriter bw = new DirectJavaWriter(br.sb, "\n", -1);
+		bw.nl().push("\t\t\t\t");
+		br.emitSingleOp(bw, "single", null);
+		bw.pop().nl().push("\t").s("mid ");
+		br.emitSingleOp(bw, "single", null);
+		bw.pop().nl().push("\t");
+		br.emitOpList(bw, "oneOp", Arrays.<SrcOp>asList(null, emptyAct), false);
+		br.emitOpList(bw, "oneOp", Arrays.<SrcOp>asList(new CaptureNextToken(factory, "x"), new CaptureNextToken(factory, "y")), false);
+		bw.pop().nl();
+		br.emitOpList(bw, "oneOp", null, false);
+		br.emitOpList(bw, "twoOps", Arrays.<SrcOp>asList(new CaptureNextToken(factory, "a"), new CaptureNextToken(factory, "b")), false);
+		br.emitOpList(bw, "oneOp", Arrays.<SrcOp>asList(null, emptyAct, new CaptureNextToken(factory, "a"), emptyAct, new CaptureNextToken(factory, "b")), true);
+		List<SrcOp> nullLeadOps = Arrays.<SrcOp>asList(null, new CaptureNextToken(factory, "a"), new CaptureNextToken(factory, "b"));
+		br.emitOpAt(bw, "oneOp", null, 0);
+		for (int idx : new int[]{-1, 3, 0, 2, 1}) br.emitOpAt(bw, "oneOp", nullLeadOps, idx);
+		br.emitSingleOp(bw, "badSt", null);
+		br.emitDecls(bw, "badList", null, ",", false);
+		br.emitDecls(bw, "twoOps", null, ",", true);
+		br.emitNamedAction(bw, null, "missing");
+		br.emitFinallyAction(bw, null);
+		br.flushText();
+		host.add("_java", br.parts);
+		String hostOut = host.render();
+		assertTrue(hostOut.contains("\t\t\t\tS;") && hostOut.contains("\tmid S;") && hostOut.contains("O1;O2;"));
+
+		// DirectJavaStructEmitter.emitDeclList & DirectJavaRuleEmitter null-parser / empty-locals / null-decl edges
+		assertEquals("\nToken d1\nToken d2", emitDirect(w -> {
+			DirectJavaStructEmitter.emitDeclList(w, "args", null, ",", null, "Token", null);
+			DirectJavaStructEmitter.emitDeclList(w, "args", Collections.<Decl>emptyList(), ",", null, "Token", null);
+			DirectJavaStructEmitter.emitLeadingSepDeclList(w, "locals",
+				Arrays.<Decl>asList(null, new TokenDecl(factory, "d1"), null, new TokenDecl(factory, "d2")),
+				"\n", null, "Token", null);
+		}));
+		RuleFunction nullParserRf = new RuleFunction(factory, plainRule);
+		nullParserRf.code = Collections.emptyList();
+		nullParserRf.locals = new OrderedHashSet<Decl>();
+		assertTrue(emitDirect(w -> DirectJavaRuleEmitter.emitNormalRuleBody(w, null, nullParserRf, "Token", null))
+			.contains("catch (RecognitionException re)"));
+		nullParserRf.entryKind = RuleFunction.EntryKind.DEFERRED_ALT_BLOCK;
+		assertTrue(emitDirect(w -> DirectJavaRuleEmitter.emitNormalRuleBody(w, null, nullParserRf, "Token", null))
+			.contains("if (_localctx == null)"));
+	}
+
+	private static final class UnknownModel extends OutputModelObject {
+		UnknownModel() { super(null); }
 	}
 
 	@Test
@@ -261,6 +553,7 @@ public class TestDirectJavaEmitterEdges {
 
 		sRf.deferredAltBlock = new AltBlock(factory,
 			(GrammarAST) sRule.ast.getFirstChildWithType(ANTLRParser.BLOCK), Collections.<CodeBlockForAlt>emptyList());
+		sRf.entryKind = RuleFunction.EntryKind.DEFERRED_ALT_BLOCK;
 		sRf.exceptions = null;
 		sRf.finallyAction = DirectJavaActionEmitter.createDirectTemplateAction(factory, null, "cleanup();");
 		parser.compactControlFlow = true;

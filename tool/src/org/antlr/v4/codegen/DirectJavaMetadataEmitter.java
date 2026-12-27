@@ -24,10 +24,8 @@ import java.util.Map;
 
 /**
  * Direct Java emitter for top-level file wrappers ({@link ParserFile},
- * {@link LexerFile}, {@link ListenerFile}, {@link BaseListenerFile},
- * {@link VisitorFile}, {@link BaseVisitorFile}), split-parser views
- * ({@code DFA}, {@code Contexts}, {@code Lean}), vocabulary/metadata tables,
- * and {@link SerializedATN}.
+ * {@link LexerFile}), split-parser views ({@code DFA}, {@code Contexts},
+ * {@code Lean}), vocabulary/metadata tables, and {@link SerializedATN}.
  */
 final class DirectJavaMetadataEmitter {
 	private DirectJavaMetadataEmitter() {
@@ -98,16 +96,11 @@ final class DirectJavaMetadataEmitter {
 		w.ln(" {");
 
 		if (p.tokens != null && !p.tokens.isEmpty()) {
-			w.ln("\tpublic static final int").push("\t\t");
-			emitWrappedTokenMap(w, p.tokens);
-			w.pop().ln(";");
+			emitWrappedIntDecl(w, p.tokens, null, null);
 		}
-		w.ln("\tpublic static final int").push("\t\t");
-		emitWrappedRuleConstants(w, p.rules);
-		w.pop().ln(";");
+		emitWrappedIntDecl(w, null, p.rules, null);
 
 		emitRuleNames(w, p);
-		// Java.stg:258-260: <endif>\n\n\t<vocabulary> emits no extra blank line after ruleNames.
 		w.push("\t");
 		emitVocabulary(w, p);
 		w.pop().nl().nl().nl();
@@ -124,10 +117,10 @@ final class DirectJavaMetadataEmitter {
 		else {
 			w.ln("\t@Override").s("\tpublic String getGrammarFileName() { return \"").s(DirectJavaWriter.escapeJava(p.grammarFileName)).ln("\"; }").nl()
 				.ln("\t@Override").ln("\tpublic String[] getRuleNames() { return ruleNames; }").nl()
-				.ln("\t@Override").s("\tpublic String getSerializedATN() { return ").s(atnExpr).ln("; }")
+				.ln("\t@Override").s("\tpublic String getSerializedATN() { return ").s(atnExpr).ln("; }").nl()
 				.ln("\t@NotNull").ln("\tprivate FailedPredicateException createFailedPredicateException() {").ln("\t\treturn createFailedPredicateException(null);").ln("\t}").nl()
 				.ln("\t@NotNull").ln("\tprivate FailedPredicateException createFailedPredicateException(@Nullable String predicate) {").ln("\t\treturn createFailedPredicateException(predicate, null);").ln("\t}").nl()
-				.ln("\t@NotNull").ln("\tprotected FailedPredicateException createFailedPredicateException(@Nullable String predicate, @Nullable String message) {").ln("\t\treturn new FailedPredicateException(this, predicate, message);").ln("\t}");
+				.ln("\t@NotNull").ln("\tprotected FailedPredicateException createFailedPredicateException(@Nullable String predicate, @Nullable String message) {").ln("\t\treturn new FailedPredicateException(this, predicate, message);").ln("\t}").nl();
 		}
 
 		Action members = file.namedActions != null ? file.namedActions.get("members") : null;
@@ -206,34 +199,22 @@ final class DirectJavaMetadataEmitter {
 		w.ln(" {");
 
 		if (lx.tokens != null && !lx.tokens.isEmpty()) {
-			w.ln("\tpublic static final int").push("\t\t");
-			emitWrappedTokenMap(w, lx.tokens);
-			w.pop().ln(";");
+			emitWrappedIntDecl(w, lx.tokens, null, null);
 		}
 		if (lx.channels != null && !lx.channels.isEmpty()) {
-			w.ln("\tpublic static final int").push("\t\t");
-			emitWrappedTokenMap(w, lx.channels);
-			w.pop().ln(";");
+			emitWrappedIntDecl(w, lx.channels, null, null);
 		}
 		if (lx.modes != null && lx.modes.size() > 1) {
-			w.ln("\tpublic static final int").push("\t\t");
-			emitWrappedModeConstants(w, lx.modes);
-			w.pop().ln(";");
+			emitWrappedIntDecl(w, null, null, lx.modes);
 		}
 
 		w.ln("\tpublic static String[] channelNames = {").s("\t\t\"DEFAULT_TOKEN_CHANNEL\", \"HIDDEN\"");
 		if (lx.channels != null && !lx.channels.isEmpty()) {
-			w.s(", ").anchor();
-			boolean first = true;
-			for (String ch : lx.channels.keySet()) {
-				if (!first) w.s(", ").wrapNl();
-				first = false;
-				w.c('"').s(ch).c('"');
-			}
-			w.unanchor();
+			w.s(", ");
+			emitWrappedStrings(w, lx.channels.keySet(), true);
 		}
 		w.nl().ln("\t};").nl().ln("\tpublic static String[] modeNames = {").push("\t\t");
-		emitWrappedQuotedStrings(w, lx.modes);
+		emitWrappedStrings(w, lx.modes, true);
 		w.pop().nl().ln("\t};").nl();
 
 		emitRuleNames(w, lx);
@@ -264,7 +245,7 @@ final class DirectJavaMetadataEmitter {
 				.ln("\t@Override").ln("\tpublic String[] getRuleNames() { return ruleNames; }").nl()
 				.ln("\t@Override").ln("\tpublic String getSerializedATN() { return _serializedATN; }").nl()
 				.ln("\t@Override").ln("\t@NotNull").ln("\tpublic String[] getChannelNames() { return channelNames; }").nl()
-				.ln("\t@Override").ln("\t@NotNull").ln("\tpublic String[] getModeNames() { return modeNames; }");
+				.ln("\t@Override").ln("\t@NotNull").ln("\tpublic String[] getModeNames() { return modeNames; }").nl();
 		}
 
 		boolean hasActionsOrPreds = (lx.flatActions != null && !lx.flatActions.isEmpty())
@@ -296,92 +277,81 @@ final class DirectJavaMetadataEmitter {
 		if (act != null) { DirectJavaActionEmitter.emitAction(w, act, ctxPrefix); w.nl(); }
 	}
 
-	private static void emitWrappedTokenMap(DirectJavaWriter w, Map<String, Integer> map) throws IOException {
-		w.anchor();
+	private static void emitWrappedIntDecl(DirectJavaWriter w, Map<String, Integer> map,
+										   Collection<Rule> rules, Collection<String> modes) throws IOException {
+		w.ln("\tpublic static final int").push("\t\t").anchor();
 		boolean first = true;
-		for (Map.Entry<String, Integer> e : map.entrySet()) {
-			if (!first) w.s(", ").wrapNl();
-			first = false;
-			w.s(e.getKey()).c('=').i(e.getValue().intValue());
+		if (map != null) {
+			for (Map.Entry<String, Integer> e : map.entrySet()) {
+				if (!first) w.s(", ").wrapNl();
+				first = false;
+				w.s(e.getKey()).c('=').i(e.getValue().intValue());
+			}
 		}
-		w.unanchor();
+		else if (rules != null) {
+			for (Rule r : rules) {
+				if (!first) w.s(", ").wrapNl();
+				first = false;
+				w.s("RULE_").s(r.name).s(" = ").i(r.index);
+			}
+		}
+		else if (modes != null) {
+			Iterator<String> it = modes.iterator();
+			if (it.hasNext()) it.next();
+			int idx = 1;
+			while (it.hasNext()) {
+				if (idx > 1) w.s(", ").wrapNl();
+				w.s(it.next()).c('=').i(idx++);
+			}
+		}
+		w.unanchor().pop().ln(";");
 	}
 
-	private static void emitWrappedRuleConstants(DirectJavaWriter w, Collection<Rule> rules) throws IOException {
-		w.anchor();
-		boolean first = true;
-		for (Rule r : rules) {
-			if (!first) w.s(", ").wrapNl();
-			first = false;
-			w.s("RULE_").s(r.name).s(" = ").i(r.index);
-		}
-		w.unanchor();
-	}
-
-	private static void emitWrappedModeConstants(DirectJavaWriter w, Collection<String> modes) throws IOException {
-		w.anchor();
-		Iterator<String> it = modes.iterator();
-		if (it.hasNext()) it.next();
-		int idx = 1;
-		while (it.hasNext()) {
-			if (idx > 1) w.s(", ").wrapNl();
-			w.s(it.next()).c('=').i(idx++);
-		}
-		w.unanchor();
-	}
-
-	private static void emitWrappedQuotedStrings(DirectJavaWriter w, Collection<String> items) throws IOException {
+	private static void emitWrappedStrings(DirectJavaWriter w, Collection<String> items, boolean quote)
+			throws IOException {
 		w.anchor();
 		boolean first = true;
 		for (String item : items) {
 			if (!first) w.s(", ").wrapNl();
 			first = false;
-			w.c('"').s(item).c('"');
+			if (quote) w.c('"').s(item).c('"');
+			else w.s(item != null ? item : "null");
 		}
 		w.unanchor();
 	}
 
-	private static void emitWrappedNullableItems(DirectJavaWriter w, List<String> items) throws IOException {
-		w.anchor();
-		for (int i = 0, n = items.size(); i < n; i++) {
-			if (i > 0) w.s(", ").wrapNl();
-			String item = items.get(i);
-			w.s(item != null ? item : "null");
+	private static void emitPackedOrMakeNameArray(DirectJavaWriter w, String indent, String modifiers,
+												  String fieldName, String methodName, String packed,
+												  Collection<String> items, boolean quote) throws IOException {
+		if (packed != null && !packed.isEmpty()) {
+			w.s(indent).s(modifiers).s(" String[] ").s(fieldName)
+				.s(" = org.antlr.v4.runtime.misc.Utils.unpackNames(").w(packed).ln(");");
 		}
-		w.unanchor();
+		else {
+			w.s(indent).s("private static String[] ").s(methodName).ln("() {")
+				.s(indent).ln("\treturn new String[] {").push(indent + "\t\t");
+			if (items != null && !items.isEmpty()) {
+				emitWrappedStrings(w, items, quote);
+				w.nl();
+			}
+			w.pop().s(indent).ln("\t};").s(indent).ln("}")
+				.s(indent).s(modifiers).s(" String[] ").s(fieldName).s(" = ").s(methodName).ln("();");
+		}
 	}
 
 	private static void emitRuleNames(DirectJavaWriter w, Recognizer recog) throws IOException {
-		if (recog.packedRuleNames != null && !recog.packedRuleNames.isEmpty()) {
-			w.s("\tpublic static final String[] ruleNames = org.antlr.v4.runtime.misc.Utils.unpackNames(")
-				.w(recog.packedRuleNames).ln(");");
-		}
-		else {
-			w.ln("\tprivate static String[] makeRuleNames() {").ln("\t\treturn new String[] {").push("\t\t\t");
-			emitWrappedQuotedStrings(w, recog.ruleNames);
-			w.pop().nl().ln("\t\t};").ln("\t}").ln("\tpublic static final String[] ruleNames = makeRuleNames();");
+		emitPackedOrMakeNameArray(w, "\t", "public static final", "ruleNames", "makeRuleNames",
+			recog.packedRuleNames, recog.ruleNames, true);
+		if (recog.packedRuleNames == null || recog.packedRuleNames.isEmpty()) {
+			w.nl();
 		}
 	}
 
 	private static void emitVocabulary(DirectJavaWriter w, Recognizer recog) throws IOException {
-		if (recog.packedLiteralNames != null && !recog.packedLiteralNames.isEmpty()) {
-			w.s("private static final String[] _LITERAL_NAMES = org.antlr.v4.runtime.misc.Utils.unpackNames(")
-				.w(recog.packedLiteralNames).ln(");");
-		}
-		else {
-			w.ln("private static String[] makeLiteralNames() {").ln("\treturn new String[] {").push("\t\t");
-			emitWrappedNullableItems(w, recog.literalNames);
-			w.pop().nl().ln("\t};").ln("}").ln("private static final String[] _LITERAL_NAMES = makeLiteralNames();");
-		}
-		if (recog.packedSymbolicNames != null && !recog.packedSymbolicNames.isEmpty()) {
-			w.s("private static final String[] _SYMBOLIC_NAMES = org.antlr.v4.runtime.misc.Utils.unpackNames(")
-				.w(recog.packedSymbolicNames).ln(");");
-		}
-		else {
-			w.ln("private static String[] makeSymbolicNames() {").ln("\treturn new String[] {").push("\t\t");
-			emitWrappedNullableItems(w, recog.symbolicNames);
-			w.pop().nl().ln("\t};").ln("}").ln("private static final String[] _SYMBOLIC_NAMES = makeSymbolicNames();");
-		}
+		emitPackedOrMakeNameArray(w, "", "private static final", "_LITERAL_NAMES", "makeLiteralNames",
+			recog.packedLiteralNames, recog.literalNames, false);
+		emitPackedOrMakeNameArray(w, "", "private static final", "_SYMBOLIC_NAMES", "makeSymbolicNames",
+			recog.packedSymbolicNames, recog.symbolicNames, false);
 		w.ln("public static final Vocabulary VOCABULARY = new VocabularyImpl(_LITERAL_NAMES, _SYMBOLIC_NAMES);").nl()
 			.ln("/**").ln(" * @deprecated Use {@link #VOCABULARY} instead.").ln(" */").ln("@Deprecated");
 		if (recog.compactMetadataTables) {
@@ -405,56 +375,68 @@ final class DirectJavaMetadataEmitter {
 	static void emitSerializedATN(DirectJavaWriter w, SerializedATN model) throws IOException {
 		List<String[]> compactSegments = model.getCompactSegments();
 		if (compactSegments != null && !compactSegments.isEmpty()) {
-			if (compactSegments.size() > 1) {
-				for (int s = 0, ns = compactSegments.size(); s < ns; s++) {
-					if (s > 0) w.nl();
-					w.s("private static final String _serializedATNSegment").i(s).ln(" =").push("\t");
-					emitQuotedLines(w, compactSegments.get(s));
-					w.pop().c(';');
-				}
-				w.nl().s("public static final String _serializedATN = Utils.join(new String[] { ");
-				for (int s = 0, ns = compactSegments.size(); s < ns; s++) {
-					if (s > 0) w.s(", ");
-					w.s("_serializedATNSegment").i(s);
-				}
-				w.ln(" }, \"\");");
-			}
-			else {
-				w.ln("public static final String _serializedATN =").push("\t");
-				emitQuotedLines(w, compactSegments.get(0));
-				w.pop().ln(";");
-			}
+			emitCompactSerializedATN(w, compactSegments);
 		}
 		else {
-			String[][] segments = model.getSegments();
-			if (segments.length > 1) {
-				for (int s = 0; s < segments.length; s++) {
-					if (s > 0) w.nl();
-					w.s("private static final String _serializedATNSegment").i(s).ln(" =").s("\t\"");
-					for (int i = 0; i < segments[s].length; i++) {
-						if (i > 0) w.wrap("\"+\n\t\"");
-						w.s(segments[s][i]);
-					}
-					w.s("\";");
-				}
-				w.nl().ln("public static final String _serializedATN = Utils.join(").ln("\tnew String[] {").push("\t\t");
-				for (int s = 0; s < segments.length; s++) {
-					if (s > 0) w.ln(",");
-					w.s("_serializedATNSegment").i(s);
-				}
-				w.pop().nl().ln("\t},").ln("\t\"\"").ln(");");
-			}
-			else {
-				w.ln("public static final String _serializedATN =").s("\t\"");
-				List<String> ser = model.serialized;
-				for (int i = 0, n = ser.size(); i < n; i++) {
-					if (i > 0) w.wrap("\"+\n\t\"");
-					w.s(ser.get(i));
-				}
-				w.ln("\";");
-			}
+			emitLegacySerializedATN(w, model);
 		}
 		w.ln("public static final ATN _ATN =").s("\tnew ATNDeserializer().deserialize(_serializedATN);");
+	}
+
+	private static void emitCompactSerializedATN(DirectJavaWriter w, List<String[]> compactSegments)
+			throws IOException {
+		int count = compactSegments.size();
+		if (count == 1) {
+			w.ln("public static final String _serializedATN =").push("\t");
+			emitQuotedLines(w, compactSegments.get(0));
+			w.pop().ln(";");
+			return;
+		}
+		for (int s = 0; s < count; s++) {
+			if (s > 0) w.nl();
+			w.s("private static final String _serializedATNSegment").i(s).ln(" =").push("\t");
+			emitQuotedLines(w, compactSegments.get(s));
+			w.pop().c(';');
+		}
+		w.nl().s("public static final String _serializedATN = Utils.join(new String[] { ");
+		for (int s = 0; s < count; s++) {
+			if (s > 0) w.s(", ");
+			w.s("_serializedATNSegment").i(s);
+		}
+		w.ln(" }, \"\");");
+	}
+
+	private static void emitLegacySerializedATN(DirectJavaWriter w, SerializedATN model) throws IOException {
+		String[][] segments = model.getSegments();
+		if (segments.length == 1) {
+			w.ln("public static final String _serializedATN =").s("\t\"");
+			List<String> ser = model.serialized;
+			for (int i = 0, n = ser.size(); i < n; i++) {
+				if (i > 0) w.wrap("\"+\n\t\"");
+				w.s(ser.get(i));
+			}
+			w.ln("\";");
+			return;
+		}
+		for (int s = 0; s < segments.length; s++) {
+			if (s > 0) w.nl();
+			w.s("private static final String _serializedATNSegment").i(s).ln(" =").s("\t\"");
+			emitWrappedSegmentChars(w, segments[s]);
+			w.s("\";");
+		}
+		w.nl().ln("public static final String _serializedATN = Utils.join(").ln("\tnew String[] {").push("\t\t");
+		for (int s = 0; s < segments.length; s++) {
+			if (s > 0) w.ln(",");
+			w.s("_serializedATNSegment").i(s);
+		}
+		w.pop().nl().ln("\t},").ln("\t\"\"").ln(");");
+	}
+
+	private static void emitWrappedSegmentChars(DirectJavaWriter w, String[] chars) throws IOException {
+		for (int i = 0; i < chars.length; i++) {
+			if (i > 0) w.wrap("\"+\n\t\"");
+			w.s(chars[i]);
+		}
 	}
 
 	private static void emitQuotedLines(DirectJavaWriter w, String[] lines) throws IOException {

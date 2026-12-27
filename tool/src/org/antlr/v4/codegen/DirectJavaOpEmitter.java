@@ -56,6 +56,35 @@ final class DirectJavaOpEmitter {
 	private DirectJavaOpEmitter() {
 	}
 
+	static void emitOpList(DirectJavaWriter w, Parser parser, String tokenLabelType,
+						   String attrName, List<? extends SrcOp> ops, boolean separateWithNewline,
+						   JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitOpList(w, attrName, ops, separateWithNewline);
+			return;
+		}
+		emitSrcOps(w, parser, ops, tokenLabelType, separateWithNewline);
+	}
+
+	static void emitOpAt(DirectJavaWriter w, Parser parser, String tokenLabelType,
+						 String attrName, List<? extends SrcOp> ops, int index,
+						 JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitOpAt(w, attrName, ops, index);
+			return;
+		}
+		emitSrcOp(w, parser, ops.get(index), tokenLabelType);
+	}
+
+	static void emitSingleOp(DirectJavaWriter w, Parser parser, String tokenLabelType,
+							 String attrName, SrcOp op, JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitSingleOp(w, attrName, op);
+			return;
+		}
+		emitSrcOp(w, parser, op, tokenLabelType);
+	}
+
 	static void emitSrcOps(DirectJavaWriter w, Parser parser, List<? extends SrcOp> ops,
 						   String tokenLabelType, boolean separateWithNewline) throws IOException
 	{
@@ -82,7 +111,7 @@ final class DirectJavaOpEmitter {
 		}
 	}
 
-	private static boolean isEmptyOp(SrcOp op) {
+	static boolean isEmptyOp(SrcOp op) {
 		if (op == null) {
 			return true;
 		}
@@ -131,37 +160,37 @@ final class DirectJavaOpEmitter {
 			}
 		}
 		else if (op instanceof CodeBlockForOuterMostAlt) {
-			DirectJavaOuterAltEmitter.emitCodeBlockForOuterMostAlt(w, parser, (CodeBlockForOuterMostAlt) op, tokenLabelType);
+			DirectJavaOuterAltEmitter.emitCodeBlockForOuterMostAlt(w, parser, (CodeBlockForOuterMostAlt) op, tokenLabelType, null);
 		}
 		else if (op instanceof CodeBlockForAlt) {
-			DirectJavaOuterAltEmitter.emitCodeBlockForAlt(w, parser, (CodeBlockForAlt) op, tokenLabelType);
+			DirectJavaOuterAltEmitter.emitCodeBlockForAlt(w, parser, (CodeBlockForAlt) op, tokenLabelType, null);
 		}
 		else if (op instanceof LL1OptionalBlock) {
-			DirectJavaChoiceEmitter.emitLL1OptionalBlock(w, parser, (LL1OptionalBlock) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitLL1OptionalBlock(w, parser, (LL1OptionalBlock) op, tokenLabelType, null);
 		}
 		else if (op instanceof LL1AltBlock) {
-			DirectJavaChoiceEmitter.emitLL1AltBlock(w, parser, (LL1AltBlock) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitLL1AltBlock(w, parser, (LL1AltBlock) op, tokenLabelType, null);
 		}
 		else if (op instanceof LL1OptionalBlockSingleAlt) {
-			DirectJavaChoiceEmitter.emitLL1OptionalBlockSingleAlt(w, parser, (LL1OptionalBlockSingleAlt) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitLL1OptionalBlockSingleAlt(w, parser, (LL1OptionalBlockSingleAlt) op, tokenLabelType, null);
 		}
 		else if (op instanceof LL1StarBlockSingleAlt) {
-			DirectJavaChoiceEmitter.emitLL1StarBlockSingleAlt(w, parser, (LL1StarBlockSingleAlt) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitLL1StarBlockSingleAlt(w, parser, (LL1StarBlockSingleAlt) op, tokenLabelType, null);
 		}
 		else if (op instanceof LL1PlusBlockSingleAlt) {
-			DirectJavaChoiceEmitter.emitLL1PlusBlockSingleAlt(w, parser, (LL1PlusBlockSingleAlt) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitLL1PlusBlockSingleAlt(w, parser, (LL1PlusBlockSingleAlt) op, tokenLabelType, null);
 		}
 		else if (op instanceof OptionalBlock) {
-			DirectJavaChoiceEmitter.emitOptionalBlock(w, parser, (OptionalBlock) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitOptionalBlock(w, parser, (OptionalBlock) op, tokenLabelType, null);
 		}
 		else if (op instanceof AltBlock) {
-			DirectJavaChoiceEmitter.emitAltBlock(w, parser, (AltBlock) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitAltBlock(w, parser, (AltBlock) op, tokenLabelType, null);
 		}
 		else if (op instanceof StarBlock) {
-			DirectJavaChoiceEmitter.emitStarBlock(w, parser, (StarBlock) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitStarBlock(w, parser, (StarBlock) op, tokenLabelType, null);
 		}
 		else if (op instanceof PlusBlock) {
-			DirectJavaChoiceEmitter.emitPlusBlock(w, parser, (PlusBlock) op, tokenLabelType);
+			DirectJavaChoiceEmitter.emitPlusBlock(w, parser, (PlusBlock) op, tokenLabelType, null);
 		}
 		else if (op instanceof SemPred) {
 			DirectJavaActionEmitter.emitSemPred(w, (SemPred) op, ctxPrefix);
@@ -266,14 +295,14 @@ final class DirectJavaOpEmitter {
 			w.s(" }");
 		}
 		else if (parser.fusedStateMatch) {
-			w.ln("{").s("\tToken _st = _lt1(").i(m.stateNumber).ln(");").ln("\t_la = _st.getType();").c('\t');
+			w.s("{Token _st = _lt1(").i(m.stateNumber).s(");_la = _st.getType();\t");
 			emitSetCall(w, m, invert, ctxPrefix);
-			w.nl().c('}');
+			w.c('}');
 		}
 		else {
-			w.s("setState(").i(m.stateNumber).ln(");").ln("{").ln("\tToken _st = _input.LT(1);").ln("\t_la = _st.getType();").c('\t');
+			w.s("setState(").i(m.stateNumber).s(");{Token _st = _input.LT(1);_la = _st.getType();\t");
 			emitSetCall(w, m, invert, ctxPrefix);
-			w.nl().c('}');
+			w.c('}');
 		}
 	}
 
@@ -351,7 +380,7 @@ final class DirectJavaOpEmitter {
 		}
 	}
 
-	private static void emitDirectLl2Switch(DirectJavaWriter w, DirectLL2Switch s) throws IOException {
+	static void emitDirectLl2Switch(DirectJavaWriter w, DirectLL2Switch s) throws IOException {
 		w.s("private int ").s(s.helperName).ln("() {")
 			.ln("\tif (_canDirectPrecSwitch()) {")
 			.s("\t\tswitch (_syncLa(").i(s.stateNumber).ln(")) {");
@@ -381,7 +410,7 @@ final class DirectJavaOpEmitter {
 			.c('}');
 	}
 
-	private static void emitDirectLl2Case(DirectJavaWriter w, DirectLL2Switch.DirectCase c) throws IOException {
+	static void emitDirectLl2Case(DirectJavaWriter w, DirectLL2Switch.DirectCase c) throws IOException {
 		for (int i = 0; i < c.tokenNames.length; i++) {
 			if (i > 0) w.c(' ');
 			w.s("case ").s(c.tokenNames[i]).c(':');

@@ -19,7 +19,6 @@ import org.antlr.v4.tool.Grammar;
 import org.stringtemplate.v4.STGroup;
 
 import java.io.IOException;
-import java.io.StringWriter;
 import java.io.Writer;
 
 /**
@@ -29,8 +28,11 @@ import java.io.Writer;
  * debug/inspection modes are inactive.
  *
  * <p>Produces output byte-for-byte identical to {@code Java.stg} and
- * {@code JavaSplitParser.stg}. Falls back cleanly to the standard ST4 pipeline
- * if any unrecognized custom model node or {@code ActionTemplate} is encountered.</p>
+ * {@code JavaSplitParser.stg}. Renders each recognizer file (and all three
+ * {@code -split-parser} views atomically) into memory before opening any output
+ * writer so an {@link UnsupportedModelNode} signal falls back cleanly to the
+ * standard ST4 pipeline with zero partial disk or {@code BuildContext}
+ * writes.</p>
  */
 final class DirectJavaCodeEmitter {
 	/**
@@ -74,8 +76,15 @@ final class DirectJavaCodeEmitter {
 	 * without loading ST4 templates. Returns {@code true} when completed
 	 * directly, or {@code false} if caller should fall back to ST4.
 	 */
-	static boolean tryProcess(CodeGenPipeline pipeline, CodeGenerator gen, int errorCount) {
+	static boolean tryProcess(CodeGenerator gen, int errorCount) {
 		if (!isEligible(gen)) {
+			return false;
+		}
+		return tryProcess(gen, errorCount, createDirectController(gen));
+	}
+
+	static boolean tryProcess(CodeGenerator gen, int errorCount, OutputModelController controller) {
+		if (!controller.extensions.isEmpty()) {
 			return false;
 		}
 		Grammar g = gen.g;
@@ -84,112 +93,136 @@ final class DirectJavaCodeEmitter {
 
 		try {
 			if (g.isLexer()) {
-				OutputModelController controller = createDirectController(gen);
-				if (!controller.extensions.isEmpty()) {
-					return false;
-				}
 				LexerFile model = (LexerFile) controller.buildLexerOutputModel(false);
 				if (g.tool.errMgr.getNumErrors() == errorCount) {
-					writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE);
+					writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE, 8192);
 				}
 			}
 			else {
 				boolean split = SplitParserCodeGenSupport.isSplitParser(target, g);
-				OutputModelController controller = createDirectController(gen);
-				if (!controller.extensions.isEmpty()) {
-					return false;
-				}
 				ParserFile model = split
 					? (ParserFile) controller.buildParserOutputModel(SourceType.SOURCE_LEAN)
 					: (ParserFile) controller.buildParserOutputModel(false);
 
-				if (split) {
-					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE_DFA), effectiveWidth, model, SourceType.SOURCE_DFA);
+				if (g.tool.errMgr.getNumErrors() == errorCount) {
+					if (split) {
+						if (!renderSplitParserAndWrite(gen, errorCount, effectiveWidth, model)) {
+							return false;
+						}
 					}
-					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE_CONTEXTS), effectiveWidth, model, SourceType.SOURCE_CONTEXTS);
-					}
-					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE_LEAN), effectiveWidth, model, SourceType.SOURCE_LEAN);
-					}
-				}
-				else {
-					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE);
+					else {
+						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE, 32768);
 					}
 				}
 
-				if (g.tool.gen_listener) {
+				if (g.tool.gen_listener && g.tool.errMgr.getNumErrors() == errorCount) {
 					ListenerFile listener = (ListenerFile) createDirectController(gen).buildListenerOutputModel(false);
 					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getListenerFileName(false), effectiveWidth, listener, SourceType.SOURCE);
+						writeDirect(gen, gen.getListenerFileName(false), effectiveWidth, listener, SourceType.SOURCE, 8192);
 					}
-					if (target.wantsBaseListener()) {
+					if (target.wantsBaseListener() && g.tool.errMgr.getNumErrors() == errorCount) {
 						BaseListenerFile baseListener = (BaseListenerFile) createDirectController(gen).buildBaseListenerOutputModel(false);
 						if (g.tool.errMgr.getNumErrors() == errorCount) {
-							writeDirect(gen, gen.getBaseListenerFileName(false), effectiveWidth, baseListener, SourceType.SOURCE);
+							writeDirect(gen, gen.getBaseListenerFileName(false), effectiveWidth, baseListener, SourceType.SOURCE, 8192);
 						}
 					}
 				}
 
-				if (g.tool.gen_visitor) {
+				if (g.tool.gen_visitor && g.tool.errMgr.getNumErrors() == errorCount) {
 					VisitorFile visitor = (VisitorFile) createDirectController(gen).buildVisitorOutputModel(false);
 					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getVisitorFileName(false), effectiveWidth, visitor, SourceType.SOURCE);
+						writeDirect(gen, gen.getVisitorFileName(false), effectiveWidth, visitor, SourceType.SOURCE, 8192);
 					}
-					if (target.wantsBaseVisitor()) {
+					if (target.wantsBaseVisitor() && g.tool.errMgr.getNumErrors() == errorCount) {
 						BaseVisitorFile baseVisitor = (BaseVisitorFile) createDirectController(gen).buildBaseVisitorOutputModel(false);
 						if (g.tool.errMgr.getNumErrors() == errorCount) {
-							writeDirect(gen, gen.getBaseVisitorFileName(false), effectiveWidth, baseVisitor, SourceType.SOURCE);
+							writeDirect(gen, gen.getBaseVisitorFileName(false), effectiveWidth, baseVisitor, SourceType.SOURCE, 8192);
 						}
 					}
 				}
 			}
-
-			if (g.tool.errMgr.getNumErrors() == errorCount) {
-				gen.writeVocabFile();
-			}
-			return true;
 		}
 		catch (UnsupportedModelNode fallback) {
 			return false;
 		}
+
+		if (g.tool.errMgr.getNumErrors() == errorCount) {
+			gen.writeVocabFile();
+		}
+		return true;
+	}
+
+	/**
+	 * Renders all three {@code -split-parser} views ({@code DFA},
+	 * {@code Contexts}, {@code Lean}) into memory before opening any output
+	 * writer so an {@link UnsupportedModelNode} in any view falls back cleanly
+	 * with zero partial writes.
+	 */
+	static boolean renderSplitParserAndWrite(CodeGenerator gen, int errorCount, int effectiveWidth, ParserFile model) {
+		final String dfaText;
+		final String ctxText;
+		final String leanText;
+		try {
+			dfaText = renderToString(model, SourceType.SOURCE_DFA, effectiveWidth, 4096);
+			ctxText = renderToString(model, SourceType.SOURCE_CONTEXTS, effectiveWidth, 16384);
+			leanText = renderToString(model, SourceType.SOURCE_LEAN, effectiveWidth, 32768);
+		}
+		catch (UnsupportedModelNode fallback) {
+			return false;
+		}
+		catch (IOException ex) {
+			gen.tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ex, gen.getRecognizerFileName(SourceType.SOURCE_LEAN));
+			return true;
+		}
+		Grammar g = gen.g;
+		writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_DFA), dfaText);
+		if (g.tool.errMgr.getNumErrors() == errorCount) {
+			writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_CONTEXTS), ctxText);
+		}
+		if (g.tool.errMgr.getNumErrors() == errorCount) {
+			writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_LEAN), leanText);
+		}
+		return true;
 	}
 
 	/** Package-private test helper rendering a model directly to a String. */
 	static String renderToString(OutputModelObject model, SourceType sourceType, int lineWidth) throws IOException {
-		StringWriter sw = new StringWriter(4096);
-		emitModel(new DirectJavaWriter(sw, lineWidth), model, sourceType);
-		return sw.toString();
+		return renderToString(model, sourceType, lineWidth, 4096);
+	}
+
+	private static String renderToString(OutputModelObject model, SourceType sourceType, int lineWidth, int initialCap)
+			throws IOException {
+		StringBuilder sb = new StringBuilder(initialCap);
+		emitModel(new DirectJavaWriter(sb, lineWidth), model, sourceType);
+		return sb.toString();
+	}
+
+	private static void writeDirect(CodeGenerator gen, String fileName, int effectiveWidth,
+									OutputModelObject model, SourceType sourceType, int initialCap) {
+		String content;
+		try {
+			content = renderToString(model, sourceType, effectiveWidth, initialCap);
+		}
+		catch (IOException ex) {
+			gen.tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ex, fileName);
+			return;
+		}
+		writeRendered(gen, fileName, content);
+	}
+
+	private static void writeRendered(CodeGenerator gen, String fileName, String content) {
+		try (Writer w = gen.tool.getOutputFileWriter(gen.g, fileName)) {
+			w.write(content);
+		}
+		catch (IOException ioe) {
+			gen.tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe, fileName);
+		}
 	}
 
 	private static OutputModelController createDirectController(CodeGenerator gen) {
 		OutputModelController controller = gen.createControllerForSplit();
 		controller.directJavaMode = true;
 		return controller;
-	}
-
-	private static void writeDirect(CodeGenerator gen,
-									String fileName,
-									int effectiveWidth,
-									OutputModelObject model,
-									SourceType sourceType)
-	{
-		StringWriter sw = new StringWriter(4096);
-		try {
-			emitModel(new DirectJavaWriter(sw, effectiveWidth), model, sourceType);
-		}
-		catch (IOException ex) {
-			gen.tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ex, fileName);
-			return;
-		}
-		try (Writer w = gen.tool.getOutputFileWriter(gen.g, fileName)) {
-			w.write(sw.toString());
-		}
-		catch (IOException ioe) {
-			gen.tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe, fileName);
-		}
 	}
 
 	private static void emitModel(DirectJavaWriter w, OutputModelObject model, SourceType sourceType)

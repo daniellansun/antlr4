@@ -547,4 +547,128 @@ final class TokenListSupport {
 		list.curOffset = off + 1;
 		list.size++;
 	}
+
+	/**
+	 * Cold {@link TokenList#set(int, Token)} implementation extracted to keep
+	 * {@link TokenList} well below the 1,000-LOC ceiling.
+	 */
+	static Token set(TokenList list, int index, Token element) {
+		if (index < 0 || index >= list.size) {
+			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + list.size);
+		}
+		int c = index >>> TokenList.CHUNK_SHIFT;
+		int slot = index & TokenList.CHUNK_MASK;
+		if (!list.packedMode) {
+			Token[] chunk = list.chunks[c];
+			Token old = chunk[slot];
+			chunk[slot] = element;
+			return old;
+		}
+		if (element == null) {
+			demoteToObjectMode(list);
+			Token[] chunk = list.chunks[c];
+			Token old = chunk[slot];
+			chunk[slot] = null;
+			return old;
+		}
+		Token old = list.getPackedFast(index);
+		list.chunks[c][slot] = element;
+		return old;
+	}
+
+	/**
+	 * Cold {@link TokenList#add(int, Token)} implementation extracted to keep
+	 * {@link TokenList} well below the 1,000-LOC ceiling.
+	 */
+	static void addAt(TokenList list, int index, Token element) {
+		if (index < 0 || index > list.size) {
+			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + list.size);
+		}
+		if (index == list.size) {
+			if (element == null && list.packedMode) {
+				demoteToObjectMode(list);
+			}
+			list.appendFast(element);
+			return;
+		}
+		if (list.packedMode) {
+			demoteToObjectMode(list);
+		}
+		// Append dummy slot at end (which bumps modCount), then shift right from index..size-2
+		list.appendFast(null);
+		shiftRightAcrossChunks(list.chunks, index, list.size - 1);
+		list.chunks[index >>> TokenList.CHUNK_SHIFT][index & TokenList.CHUNK_MASK] = element;
+	}
+
+	/**
+	 * Cold {@link TokenList#remove(int)} implementation extracted to keep
+	 * {@link TokenList} well below the 1,000-LOC ceiling.
+	 */
+	static Token removeAt(TokenList list, int index) {
+		if (index < 0 || index >= list.size) {
+			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + list.size);
+		}
+		if (list.packedMode) {
+			demoteToObjectMode(list);
+		}
+		list.bumpModCount();
+		Token old = list.chunks[index >>> TokenList.CHUNK_SHIFT][index & TokenList.CHUNK_MASK];
+		int last = list.size - 1;
+		shiftLeftAcrossChunks(list.chunks, index, last);
+		list.chunks[last >>> TokenList.CHUNK_SHIFT][last & TokenList.CHUNK_MASK] = null;
+		list.size = last;
+		if (list.size == 0) {
+			list.curChunkIndex = 0;
+			list.curChunk = list.chunks[0];
+			list.curOffset = 0;
+		}
+		else {
+			int tailIndex = (list.size - 1) >>> TokenList.CHUNK_SHIFT;
+			list.curChunkIndex = tailIndex;
+			list.curChunk = list.chunks[tailIndex];
+			list.curOffset = ((list.size - 1) & TokenList.CHUNK_MASK) + 1;
+		}
+		return old;
+	}
+
+	/**
+	 * Cold {@link TokenList#clear()} implementation extracted to keep
+	 * {@link TokenList} well below the 1,000-LOC ceiling.
+	 */
+	static void clear(TokenList list) {
+		list.bumpModCount();
+		if (list.packedMode) {
+			resetPackedState(list, true);
+			list.chunks = null;
+			list.curChunk = TokenList.EMPTY_CHUNK;
+			list.curChunkIndex = 0;
+			list.curOffset = TokenList.CHUNK_SIZE;
+			list.size = 0;
+			return;
+		}
+		if (list.chunks == null) {
+			list.size = 0;
+			return;
+		}
+		if (list.chunks.length > TokenList.INITIAL_CHUNK_DIR) {
+			list.chunks = null;
+			list.curChunk = TokenList.EMPTY_CHUNK;
+			list.curChunkIndex = 0;
+			list.curOffset = TokenList.CHUNK_SIZE;
+			list.size = 0;
+			return;
+		}
+		if (list.size > 0) {
+			int firstClear = Math.min(list.size, TokenList.CHUNK_SIZE);
+			Arrays.fill(list.chunks[0], 0, firstClear, null);
+			int usedChunks = (list.size + TokenList.CHUNK_SIZE - 1) >>> TokenList.CHUNK_SHIFT;
+			if (usedChunks > 1) {
+				Arrays.fill(list.chunks, 1, usedChunks, null);
+			}
+		}
+		list.size = 0;
+		list.curChunkIndex = 0;
+		list.curChunk = list.chunks[0];
+		list.curOffset = 0;
+	}
 }

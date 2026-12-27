@@ -7,7 +7,6 @@
 package org.antlr.v4.semantics;
 
 import org.antlr.runtime.Token;
-import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.GrammarTreeVisitor;
 import org.antlr.v4.tool.ErrorManager;
 import org.antlr.v4.tool.ErrorType;
@@ -22,6 +21,7 @@ import org.antlr.v4.tool.ast.TerminalAST;
 import org.stringtemplate.v4.misc.MultiMap;
 
 import java.util.List;
+import java.util.Map;
 
 /** No side-effects except for setting options into the appropriate node.
  *  Delegates checking logic to {@link BasicSemanticCheckEngine} while
@@ -29,19 +29,25 @@ import java.util.List;
  */
 public class BasicSemanticChecks extends GrammarTreeVisitor {
 	/** Set of valid imports. Maps delegate to set of delegator grammar types. */
-	@SuppressWarnings("serial")
-	public static MultiMap<Integer,Integer> validImportTypes =
-		new MultiMap<Integer,Integer>() {
-			{
-				map(ANTLRParser.LEXER, ANTLRParser.LEXER);
-				map(ANTLRParser.LEXER, ANTLRParser.COMBINED);
+	public static MultiMap<Integer,Integer> validImportTypes = createDefaultValidImportTypes();
 
-				map(ANTLRParser.PARSER, ANTLRParser.PARSER);
-				map(ANTLRParser.PARSER, ANTLRParser.COMBINED);
-
-				map(ANTLRParser.COMBINED, ANTLRParser.COMBINED);
+	static {
+		BasicSemanticCheckEngine.externalImportTypes = new BasicSemanticCheckEngine.ImportTypesSupplier() {
+			@Override
+			public Map<Integer, List<Integer>> get() {
+				return validImportTypes;
 			}
 		};
+	}
+
+	private static MultiMap<Integer, Integer> createDefaultValidImportTypes() {
+		MultiMap<Integer, Integer> m = new MultiMap<Integer, Integer>();
+		int[] pairs = BasicSemanticCheckEngine.DEFAULT_IMPORT_PAIRS;
+		for (int i = 0; i < pairs.length; i += 2) {
+			m.map(pairs[i], pairs[i + 1]);
+		}
+		return m;
+	}
 
 	public Grammar g;
 	public RuleCollector ruleCollector;
@@ -69,7 +75,17 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 		this.ruleCollector = ruleCollector;
 		this.errMgr = g.tool.errMgr;
 		this.engine = new BasicSemanticCheckEngine(
-			g, ruleCollector.rules, ruleCollector.ruleToAltLabels, ruleCollector.altLabelToRuleName);
+			g, ruleCollector.rules, ruleCollector.ruleToAltLabels, ruleCollector.altLabelToRuleName) {
+			@Override
+			int getNonFragmentRuleCount() {
+				return nonFragmentRuleCount;
+			}
+
+			@Override
+			void setNonFragmentRuleCount(int count) {
+				nonFragmentRuleCount = count;
+			}
+		};
 	}
 
 	@Override
@@ -80,7 +96,6 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 	private void syncEngineContext() {
 		engine.currentRuleName = currentRuleName;
 		engine.checkAssocElementOption = checkAssocElementOption;
-		engine.nonFragmentRuleCount = nonFragmentRuleCount;
 	}
 
 	@Override
@@ -105,13 +120,11 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 
 	@Override
 	protected void enterMode(GrammarAST tree) {
-		nonFragmentRuleCount = 0;
 		engine.enterMode(tree);
 	}
 
 	@Override
 	protected void exitMode(GrammarAST tree) {
-		engine.nonFragmentRuleCount = nonFragmentRuleCount;
 		engine.exitMode(tree);
 	}
 
@@ -135,9 +148,7 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
 								  GrammarAST block)
 	{
-		engine.nonFragmentRuleCount = nonFragmentRuleCount;
-		engine.discoverLexerRule(rule, ID, modifiers, null, block);
-		nonFragmentRuleCount = engine.nonFragmentRuleCount;
+		engine.discoverLexerRule(rule, ID, modifiers, block);
 	}
 
 	@Override
@@ -270,11 +281,11 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 	}
 
 	boolean checkRuleRefOptions(RuleRefAST elem, GrammarAST ID, GrammarAST valueAST) {
-		return engine.checkRuleRefOptions(elem, ID, valueAST);
+		return engine.checkRuleRefOptions(ID, valueAST);
 	}
 
 	boolean checkTokenOptions(TerminalAST elem, GrammarAST ID, GrammarAST valueAST) {
-		return engine.checkTokenOptions(elem, ID, valueAST);
+		return engine.checkTokenOptions(ID, valueAST);
 	}
 
 	boolean legalGrammarOption(String key) {

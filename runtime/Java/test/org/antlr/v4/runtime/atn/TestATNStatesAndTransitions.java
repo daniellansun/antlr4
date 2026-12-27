@@ -25,7 +25,8 @@ import static org.junit.Assert.*;
 /**
  * Consolidated tests for {@link ATNType}, {@link ATNState} subclasses,
  * {@link Transition} subclasses, {@link CodePointTransitions}, state/snapshot
- * freezing and epoch invalidation, {@link ATN} / {@link ATNCacheSupport},
+ * freezing and epoch invalidation, {@link ATN} / {@link ATNCacheSupport} /
+ * {@link ATNLl1TableSupport} / {@link InvokingReturnStateSupport} / {@link ParserSimulatorColdSupport},
  * {@link ReachConfigSource}, {@link ConcurrentContextInterner}, and
  * {@link PredictionContextCache} / {@link ArrayPredictionContext}.
  */
@@ -317,37 +318,29 @@ public class TestATNStatesAndTransitions {
 		rcs.appendContext(5, new PredictionContextCache());
 		assertEquals(0, rcs.size());
 
-		IntervalSet mat = ATNCacheSupport.materializeTokenIntervalSet(new long[] { (1L << 1) | (1L << 3) }, 0, 1, 64);
+		IntervalSet mat = ATNLl1TableSupport.materializeTokenIntervalSet(new long[] { (1L << 1) | (1L << 3) }, 0, 1, 64);
 		assertTrue(mat.contains(1) && mat.contains(3) && !mat.contains(2)
-			&& ATNCacheSupport.materializeTokenIntervalSet(new long[] { 1L << 1 }, 0, 1, -1).contains(1));
-		for (Method m : ATNCacheSupport.class.getDeclaredMethods()) {
-			if (m.getParameterTypes().length == 3 && m.getParameterTypes()[0] == IntervalSet.class) {
-				m.setAccessible(true);
-				long[] bits = new long[2];
-				m.invoke(null, null, bits, 0);
-				assertEquals(0L, bits[0]);
-			}
-		}
+			&& ATNLl1TableSupport.materializeTokenIntervalSet(new long[] { 1L << 1 }, 0, 1, -1).contains(1));
 
 		ATN pAtn = buildParserAorB();
 		int stride = pAtn.maxTokenType + 1;
 		ATN.PrecedenceTable pt = new ATN.PrecedenceTable(new byte[stride * 2], stride, 2, false);
 		pt.data[1] = 2;
 		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { pt };
-		ATNCacheSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
-		ATNCacheSupport.cachePrecedenceAlt(pAtn, 0, 5, 1, 2);
+		ATNLl1TableSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
+		ATNLl1TableSupport.cachePrecedenceAlt(pAtn, 0, 5, 1, 2);
 
 		ATN.PrecedenceTable ptShared = new ATN.PrecedenceTable(new byte[10], 5, 2, true);
 		ATNStaticSummary sameSum = summaryWithPrec(pAtn, 5, ptShared);
 		pAtn.precedenceLL1 = sameSum.sharedPrecedenceTemplates();
-		ATNCacheSupport.mergePrecedenceFromSummary(pAtn, sameSum);
+		ATNLl1TableSupport.mergePrecedenceFromSummary(pAtn, sameSum);
 		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { ptShared, null };
-		ATNCacheSupport.mergePrecedenceFromSummary(pAtn, summaryWithPrec(pAtn, 5, ptShared, null));
+		ATNLl1TableSupport.mergePrecedenceFromSummary(pAtn, summaryWithPrec(pAtn, 5, ptShared, null));
 		ptShared.data[1] = 2;
-		ATNCacheSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
+		ATNLl1TableSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
 
 		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { pt };
-		ATNCacheSupport.mergePrecedenceFromSummary(pAtn, summaryWithPrec(pAtn, stride,
+		ATNLl1TableSupport.mergePrecedenceFromSummary(pAtn, summaryWithPrec(pAtn, stride,
 			new ATN.PrecedenceTable(new byte[10], stride + 2, 2, true),
 			new ATN.PrecedenceTable(new byte[stride * 2], stride, 2, true)));
 		assertEquals(2, pAtn.precedenceLL1.length);
@@ -361,7 +354,7 @@ public class TestATNStatesAndTransitions {
 		call(cNull, rr0, 0, rr0.stopState).followState = null;
 		call(cNeg, rr0, 0, state(-1));
 		call(cMax, rr0, 0, state(Integer.MAX_VALUE));
-		int[] retTable = ATNCacheSupport.buildInvokingReturnStates(rb.buildRaw());
+		int[] retTable = InvokingReturnStateSupport.buildInvokingReturnStates(rb.buildRaw());
 		assertTrue(retTable[cNull.stateNumber] == Integer.MIN_VALUE
 			&& retTable[cNeg.stateNumber] == Integer.MIN_VALUE
 			&& retTable[cMax.stateNumber] == Integer.MIN_VALUE);
@@ -375,22 +368,22 @@ public class TestATNStatesAndTransitions {
 		ParserRuleContext oobCtx = new ParserRuleContext(ParserRuleContext.EMPTY, callSt.stateNumber);
 		int[] minRet = new int[callSt.stateNumber + 1];
 		Arrays.fill(minRet, Integer.MIN_VALUE);
-		assertTrue(ATNCacheSupport.skipOptimizedTailCallsFast(pSim, new int[1], ParserRuleContext.EMPTY) == ParserRuleContext.EMPTY
-			&& ATNCacheSupport.skipOptimizedTailCallsFast(pSim, new int[1], oobCtx) == oobCtx
-			&& ATNCacheSupport.skipOptimizedTailCallsFast(pSim, minRet, oobCtx) == oobCtx
-			&& ATNCacheSupport.resolveReturnStateSlow(pSim, new int[] { 5 }, new ParserRuleContext(ParserRuleContext.EMPTY, 0)) == 5
-			&& ATNCacheSupport.resolveReturnStateSlow(pSim, new int[] { 5 }, ParserRuleContext.EMPTY) == PredictionContext.EMPTY_FULL_STATE_KEY
-			&& ATNCacheSupport.resolveReturnStateSlow(pSim, minRet, oobCtx) == pAtn.ruleToStopState[0].stateNumber
-			&& ATNCacheSupport.resolveReturnStateSlow(pSim, new int[1], oobCtx) == pAtn.ruleToStopState[0].stateNumber);
+		assertTrue(InvokingReturnStateSupport.skipOptimizedTailCallsFast(pSim, new int[1], ParserRuleContext.EMPTY) == ParserRuleContext.EMPTY
+			&& InvokingReturnStateSupport.skipOptimizedTailCallsFast(pSim, new int[1], oobCtx) == oobCtx
+			&& InvokingReturnStateSupport.skipOptimizedTailCallsFast(pSim, minRet, oobCtx) == oobCtx
+			&& InvokingReturnStateSupport.resolveReturnStateSlow(pSim, new int[] { 5 }, new ParserRuleContext(ParserRuleContext.EMPTY, 0)) == 5
+			&& InvokingReturnStateSupport.resolveReturnStateSlow(pSim, new int[] { 5 }, ParserRuleContext.EMPTY) == PredictionContext.EMPTY_FULL_STATE_KEY
+			&& InvokingReturnStateSupport.resolveReturnStateSlow(pSim, minRet, oobCtx) == pAtn.ruleToStopState[0].stateNumber
+			&& InvokingReturnStateSupport.resolveReturnStateSlow(pSim, new int[1], oobCtx) == pAtn.ruleToStopState[0].stateNumber);
 
 		CommonTokenStream cts = primedStream(1);
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, -1, ParserRuleContext.EMPTY));
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, 99, ParserRuleContext.EMPTY));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(pSim, cts, -1, ParserRuleContext.EMPTY));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(pSim, cts, 99, ParserRuleContext.EMPTY));
 		assertNotNull(pAtn.getStaticSummary());
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, 0, ParserRuleContext.EMPTY));
-		assertNotNull(ATNCacheSupport.createStaticNoViableAlt(pSim, cts, 99, ParserRuleContext.EMPTY));
-		assertNotNull(ATNCacheSupport.initContextCache(pAtn));
-		assertNotNull(ATNCacheSupport.initContextCache(pAtn));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(pSim, cts, 0, ParserRuleContext.EMPTY));
+		assertNotNull(ParserSimulatorColdSupport.createStaticNoViableAlt(pSim, cts, 99, ParserRuleContext.EMPTY));
+		assertNotNull(ConcurrentContextInterner.initForATN(pAtn));
+		assertNotNull(ConcurrentContextInterner.initForATN(pAtn));
 
 		new ATN(ATNType.PARSER, 2).ensureStaticLl1Seeded();
 		AtnBuilder noDfaB = AtnBuilder.parser(2);
@@ -401,11 +394,11 @@ public class TestATNStatesAndTransitions {
 		ATN lexAtn = buildLexerMatchA();
 		DFAState dsA = new DFAState(lexAtn.modeToDFA[0], new ATNConfigSet().clone(true));
 		DFAState dsB = new DFAState(lexAtn.modeToDFA[0], new ATNConfigSet().clone(true));
-		assertTrue(ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, -1, dsA, 0) != null
-			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 0, dsA, 0) != null
-			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 0, dsB, 0) != null
-			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 0, dsB, 1) != null
-			&& ATNCacheSupport.getOrCreateLexerPredEdgeTable(lexAtn, 99, dsA, 0) != null
+		assertTrue(LexerPredEdgeTable.getOrCreate(lexAtn, -1, dsA, 0) != null
+			&& LexerPredEdgeTable.getOrCreate(lexAtn, 0, dsA, 0) != null
+			&& LexerPredEdgeTable.getOrCreate(lexAtn, 0, dsB, 0) != null
+			&& LexerPredEdgeTable.getOrCreate(lexAtn, 0, dsB, 1) != null
+			&& LexerPredEdgeTable.getOrCreate(lexAtn, 99, dsA, 0) != null
 			&& lexAtn.getLexerPredEdgeTable(-1, dsA, 0) == null
 			&& lexAtn.getLexerPredEdgeTable(150, dsA, 0) == null
 			&& lexAtn.getLexerPredEdgeTable(0, dsA, 999) == null);
@@ -426,7 +419,7 @@ public class TestATNStatesAndTransitions {
 			&& pAtn.getExpectedTokens(0, ParserRuleContext.EMPTY) != null
 			&& pAtn.nextTokens(state(999)) != null);
 
-		// Deterministic lock-handoffs hit double-checked returns in ATN.computeStaticSummarySlow & ATNCacheSupport.mergePrecedenceFromSummary
+		// Deterministic lock-handoffs hit double-checked returns & Dekker epoch guards in ATNLl1TableSupport
 		final ATN raceAtn = buildParserAorB();
 		final int rStride = raceAtn.maxTokenType + 1;
 		final ATNStaticSummary rSum = summaryWithPrec(raceAtn, rStride,
@@ -435,8 +428,21 @@ public class TestATNStatesAndTransitions {
 		final Field seededF = ReflectTestSupport.findField(ATN.class, "staticLl1Seeded");
 		runBehindLock(raceAtn.precedenceLL1Lock,
 			() -> raceAtn.precedenceLL1 = null,
-			() -> ATNCacheSupport.mergePrecedenceFromSummary(raceAtn, rSum),
-			() -> ATNCacheSupport.mergePrecedenceFromSummary(raceAtn, rSum));
+			() -> ATNLl1TableSupport.mergePrecedenceFromSummary(raceAtn, rSum),
+			() -> ATNLl1TableSupport.mergePrecedenceFromSummary(raceAtn, rSum));
+		// Stale epoch behind precedenceLL1Lock must NOT publish precedenceLL1 in mergePrecedenceFromSummary or cachePrecedenceAlt
+		runBehindLock(raceAtn.precedenceLL1Lock,
+			() -> raceAtn.precedenceLL1 = null,
+			() -> ATNLl1TableSupport.mergePrecedenceFromSummary(raceAtn, rSum),
+			() -> raceAtn.bumpStructuralEpoch());
+		assertNull("stale mergePrecedenceFromSummary must not publish after epoch bump", raceAtn.precedenceLL1);
+		ATNLl1TableSupport.mergePrecedenceFromSummary(raceAtn, rSum);
+		assertNull("summary with stale structuralEpoch must be rejected", raceAtn.precedenceLL1);
+		runBehindLock(raceAtn.precedenceLL1Lock,
+			() -> raceAtn.precedenceLL1 = null,
+			() -> ATNLl1TableSupport.cachePrecedenceAlt(raceAtn, 0, 0, 1, 2),
+			() -> raceAtn.bumpStructuralEpoch());
+		assertNull("stale cachePrecedenceAlt must not publish after epoch bump", raceAtn.precedenceLL1);
 		runBehindLock(raceAtn.ll1Lock,
 			raceAtn::invalidateClosureTables,
 			raceAtn::getStaticSummary,
@@ -452,7 +458,7 @@ public class TestATNStatesAndTransitions {
 				barrier.await();
 				assertNotNull(raceAtn.getStaticSummary());
 				raceAtn.ensureStaticLl1Seeded();
-				ATNCacheSupport.cachePrecedenceAlt(raceAtn, 0, 0, 1, 2);
+				ATNLl1TableSupport.cachePrecedenceAlt(raceAtn, 0, 0, 1, 2);
 				barrier.await();
 			}
 		});
@@ -602,5 +608,99 @@ public class TestATNStatesAndTransitions {
 			}
 		}
 		assertTrue(p1.toStrings(null, 0).length == 1 && PredictionContext.EMPTY_FULL.toStrings(null, 0).length == 1);
+	}
+
+	@Test
+	public void atnLl1StrideMismatchPublishPrecedenceTailCallNegativeAndLexerPredEdgeTableBranches() {
+		// 1. ATNLl1TableSupport: cur.stride != stride in cachePrecedenceAlt + publishPrecedenceLocked branches
+		ATN pAtn = buildParserAorB();
+		pAtn.ll1Table = new ATN.Ll1Table(new byte[8], 4, 2);
+		ATN.PrecedenceTable staleStride = new ATN.PrecedenceTable(new byte[6], 3, 2, false);
+		staleStride.data[1] = 1;
+		pAtn.precedenceLL1 = new ATN.PrecedenceTable[] { staleStride };
+		ATNLl1TableSupport.cachePrecedenceAlt(pAtn, 0, 0, 1, 2);
+		assertNotSame("mismatched stride table must be replaced", staleStride, pAtn.precedenceLL1[0]);
+		assertEquals(4, pAtn.precedenceLL1[0].stride);
+		assertEquals(2, pAtn.cachedPrecedenceAlt(0, 0, 1));
+
+		int liveEpoch = pAtn.structuralEpoch();
+		ATN.PrecedenceTable[] sentinel = new ATN.PrecedenceTable[] { new ATN.PrecedenceTable(new byte[4], 4, 1, true) };
+		synchronized (pAtn.precedenceLL1Lock) {
+			ATNLl1TableSupport.publishPrecedenceLocked(pAtn, sentinel, liveEpoch, false);
+			assertSame(sentinel, pAtn.precedenceLL1);
+			ATNLl1TableSupport.publishPrecedenceLocked(pAtn, new ATN.PrecedenceTable[0], liveEpoch - 1, false);
+			assertSame("clearOnMismatch=false must leave existing precedenceLL1 intact on stale epoch", sentinel, pAtn.precedenceLL1);
+			ATNLl1TableSupport.publishPrecedenceLocked(pAtn, new ATN.PrecedenceTable[0], liveEpoch - 1, true);
+			assertNull("clearOnMismatch=true must clear precedenceLL1 on stale epoch", pAtn.precedenceLL1);
+		}
+
+		// 2. InvokingReturnStateSupport: invokingState >= retTable.length, invokingState < 0, and orphan tail-call
+		AtnBuilder tb = AtnBuilder.parser(2);
+		RuleStartState tr0 = tb.rule(0);
+		BasicState tailCallSt = tb.basic(0);
+		RuleTransition optTail = call(tailCallSt, tr0, 0, tr0.stopState);
+		optTail.tailCall = true;
+		optTail.optimizedTailCall = true;
+		ATN tAtn = tb.build();
+		ParserATNSimulator tSim = new ParserATNSimulator(tAtn);
+		tSim.optimize_tail_calls = true;
+		int[] retTable = InvokingReturnStateSupport.buildInvokingReturnStates(tAtn);
+
+		// Orphan optimized tail-call context (parent == null) in direct skipOptimizedTailCalls -> EMPTY
+		ParserRuleContext orphanTail = new ParserRuleContext(null, tailCallSt.stateNumber);
+		assertSame(ParserRuleContext.EMPTY, InvokingReturnStateSupport.skipOptimizedTailCalls(tAtn, orphanTail, true));
+
+		// invokingState >= retTable.length
+		ParserRuleContext oobTail = new ParserRuleContext(ParserRuleContext.EMPTY, tailCallSt.stateNumber);
+		assertSame(ParserRuleContext.EMPTY, InvokingReturnStateSupport.skipOptimizedTailCallsFast(tSim, new int[1], oobTail));
+		assertEquals(tr0.stopState.stateNumber, InvokingReturnStateSupport.resolveReturnStateSlow(tSim, new int[1], oobTail));
+
+		// invokingState < 0 (non-empty: -2 != -1) hits inv < 0 fallback path in both skipOptimizedTailCallsFast & resolveReturnStateSlow
+		ParserRuleContext negCtx = new ParserRuleContext(ParserRuleContext.EMPTY, -2);
+		try {
+			InvokingReturnStateSupport.skipOptimizedTailCallsFast(tSim, retTable, negCtx);
+			fail("Expected IndexOutOfBoundsException for negative non-empty invokingState -2");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertNotNull(expected);
+		}
+		try {
+			InvokingReturnStateSupport.resolveReturnStateSlow(tSim, retTable, negCtx);
+			fail("Expected IndexOutOfBoundsException for negative non-empty invokingState -2");
+		}
+		catch (IndexOutOfBoundsException expected) {
+			assertNotNull(expected);
+		}
+
+		// 3. LexerPredEdgeTable.getOrCreate: mode >= modeToDFA.length, null modeToDFA[mode], stale dfaS0/clearEpoch, DCL hit
+		ATN lexAtn = buildLexerMatchA();
+		DFAState ds0 = new DFAState(lexAtn.modeToDFA[0], new ATNConfigSet().clone(true));
+		DFAState ds1 = new DFAState(lexAtn.modeToDFA[0], new ATNConfigSet().clone(true));
+		int m0Epoch = lexAtn.modeToDFA[0].getClearEpoch();
+
+		// mode >= modeToDFA.length: fresh install, DCL hit, stale dfaS0 replace, stale clearEpoch replace
+		LexerPredEdgeTable oob0 = LexerPredEdgeTable.getOrCreate(lexAtn, 2, ds0, 0);
+		assertSame(oob0, LexerPredEdgeTable.getOrCreate(lexAtn, 2, ds0, 0));
+		LexerPredEdgeTable oobStaleS0 = LexerPredEdgeTable.getOrCreate(lexAtn, 2, ds1, 0);
+		assertNotSame(oob0, oobStaleS0);
+		LexerPredEdgeTable oobStaleEpoch = LexerPredEdgeTable.getOrCreate(lexAtn, 2, ds1, 1);
+		assertNotSame(oobStaleS0, oobStaleEpoch);
+		// Empty slot 1 inside existing tables[0..2] -> installs into slot 1
+		assertNull(lexAtn.modeToPredEdges[1]);
+		LexerPredEdgeTable slot1 = LexerPredEdgeTable.getOrCreate(lexAtn, 1, ds0, 0);
+		assertSame(slot1, lexAtn.modeToPredEdges[1]);
+
+		// modeToDFA[0] non-null with mismatched clearEpoch -> returns uncached table without overwriting slot 0
+		LexerPredEdgeTable valid0 = LexerPredEdgeTable.getOrCreate(lexAtn, 0, ds0, m0Epoch);
+		assertSame(valid0, lexAtn.modeToPredEdges[0]);
+		LexerPredEdgeTable uncachedStale = LexerPredEdgeTable.getOrCreate(lexAtn, 0, ds0, m0Epoch + 1);
+		assertNotSame(valid0, uncachedStale);
+		assertSame("stale clearEpoch must not overwrite published modeToPredEdges[0]", valid0, lexAtn.modeToPredEdges[0]);
+
+		// modeToDFA[0] == null -> skips epoch mismatch guard and installs/replaces cleanly
+		lexAtn.modeToDFA[0] = null;
+		LexerPredEdgeTable nullDfaNew = LexerPredEdgeTable.getOrCreate(lexAtn, 0, ds0, m0Epoch + 5);
+		assertNotSame(valid0, nullDfaNew);
+		assertSame(nullDfaNew, lexAtn.modeToPredEdges[0]);
 	}
 }

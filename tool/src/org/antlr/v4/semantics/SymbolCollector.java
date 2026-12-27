@@ -99,7 +99,7 @@ public class SymbolCollector extends GrammarTreeVisitor {
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
 								  GrammarAST block)
 	{
-		delegate.discoverLexerRule(rule, ID, modifiers, null, block);
+		delegate.discoverLexerRule(rule, ID, modifiers, block);
 		currentRule = delegate.currentRule;
 	}
 

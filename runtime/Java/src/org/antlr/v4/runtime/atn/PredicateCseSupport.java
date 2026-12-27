@@ -14,15 +14,12 @@ import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserInterpreter;
 import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
-import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenSource;
 import org.antlr.v4.runtime.TokenStream;
-import org.antlr.v4.runtime.Vocabulary;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
@@ -61,6 +58,8 @@ final class PredicateCseSupport {
 
 	private static final int RULE_UNSEEN = -1;
 	private static final int RULE_COLLISION = -2;
+	private static final long SCAN_FLAG_HAS_ACTIONS = 1L << 32;
+	private static final long SCAN_FLAG_HAS_IMPURE = 1L << 33;
 
 	private PredicateCseSupport() {
 	}
@@ -134,7 +133,7 @@ final class PredicateCseSupport {
 		}
 
 		boolean isExpired() {
-			return atnRef.get() == null || (hasLexer && lexerClassRef.get() == null);
+			return atnRef.get() == null || (hasLexer && (lexerClassRef == null || lexerClassRef.get() == null));
 		}
 
 		boolean matchesIdentity(@NotNull ATN targetAtn, @Nullable Class<?> targetLexer) {
@@ -286,7 +285,7 @@ final class PredicateCseSupport {
 			return null;
 		}
 		Lexer lex = extractLexer(recognizer, null);
-		RuntimeSymbolResolver resolver = new RuntimeSymbolResolver(recognizer,
+		PredicateRuntimeSymbolResolver resolver = new PredicateRuntimeSymbolResolver(recognizer,
 			lex != null ? lex.getClass() : null, lex != null ? lex.getChannelNames() : null);
 		return PredicateAllowListMatcher.canonicalize(text, resolver);
 	}
@@ -360,7 +359,7 @@ final class PredicateCseSupport {
 		@Nullable private final int[] predRuleIndices;
 		@Nullable private final long[] overflowKeys;
 		@Nullable private final int[] overflowIds;
-		@Nullable private final RuntimeSymbolResolver adHocResolver;
+		@Nullable private final PredicateRuntimeSymbolResolver adHocResolver;
 		private int nextCanonId;
 		@Nullable private Map<String, Integer> adHocCanonToId;
 		@Nullable private Map<Long, Integer> adHocKeyToId;
@@ -372,7 +371,7 @@ final class PredicateCseSupport {
 						  @Nullable int[] predRuleIndices,
 						  @Nullable long[] overflowKeys,
 						  @Nullable int[] overflowIds,
-						  @Nullable RuntimeSymbolResolver adHocResolver,
+						  @Nullable PredicateRuntimeSymbolResolver adHocResolver,
 						  int nextCanonId)
 		{
 			this.hasPurePreds = hasPurePreds;
@@ -431,8 +430,11 @@ final class PredicateCseSupport {
 							return ov;
 						}
 					}
-					else if (r != RULE_UNSEEN) {
-						return resolveAdHoc(recognizer, pred);
+				}
+				else {
+					int ov = lookupOverflow(pred.ruleIndex, idx);
+					if (ov >= 0) {
+						return ov;
 					}
 				}
 			}
@@ -620,39 +622,18 @@ final class PredicateCseSupport {
 										@Nullable Class<?> lexerClass,
 										@Nullable String[] lexerChannels)
 	{
-		boolean hasActions = false;
-		boolean hasImpurePreds = false;
-		int maxPredIndex = -1;
-		for (int i = 0, n = atn.states.size(); i < n; i++) {
-			ATNState st = atn.states.get(i);
-			if (st == null) {
-				continue;
-			}
-			for (int j = 0, nt = st.getNumberOfTransitions(); j < nt; j++) {
-				Transition tr = st.transition(j);
-				int stype = tr.getSerializationType();
-				if (stype == Transition.ACTION) {
-					hasActions = true;
-				}
-				else if (stype == Transition.PREDICATE) {
-					PredicateTransition pt = (PredicateTransition) tr;
-					if (pt.isCtxDependent) {
-						hasImpurePreds = true;
-					}
-					else if (pt.predIndex > maxPredIndex) {
-						maxPredIndex = pt.predIndex;
-					}
-				}
-			}
-		}
+		long scanSummary = scanAtnPredicates(atn);
+		boolean hasActions = (scanSummary & SCAN_FLAG_HAS_ACTIONS) != 0L;
+		boolean hasImpurePreds = (scanSummary & SCAN_FLAG_HAS_IMPURE) != 0L;
+		int maxPredIndex = (int) scanSummary;
 
-		RuntimeSymbolResolver resolver = new RuntimeSymbolResolver(recognizer, lexerClass, lexerChannels);
+		PredicateRuntimeSymbolResolver resolver = new PredicateRuntimeSymbolResolver(recognizer, lexerClass, lexerChannels);
 		if (maxPredIndex < 0) {
 			// No context-independent ATN PredicateTransitions (still permit ad-hoc synthetic test predicates).
 			return new PredicateCseTable(false, hasActions, hasImpurePreds, null, null, null, null, resolver, 0);
 		}
 
-		int denseLen = Math.min(maxPredIndex + 1, 4096);
+		int denseLen = maxPredIndex >= 4095 ? 4096 : (maxPredIndex + 1);
 		int[] canonicalIds = new int[denseLen];
 		int[] predRuleIndices = new int[denseLen];
 		Arrays.fill(predRuleIndices, RULE_UNSEEN);
@@ -671,69 +652,133 @@ final class PredicateCseSupport {
 					continue;
 				}
 				PredicateTransition pt = (PredicateTransition) tr;
-				if (pt.isCtxDependent) {
+				if (pt.isCtxDependent || isPredRecorded(pt.ruleIndex, pt.predIndex, denseLen, predRuleIndices, overflowMap)) {
 					continue;
 				}
-				int ruleIdx = pt.ruleIndex;
-				int predIdx = pt.predIndex;
-				long packed = packKey(ruleIdx, predIdx);
-				if (predIdx >= 0 && predIdx < denseLen) {
-					int prevRule = predRuleIndices[predIdx];
-					if (prevRule == ruleIdx) {
-						continue;
-					}
-					if (prevRule == RULE_COLLISION && overflowMap != null && overflowMap.containsKey(Long.valueOf(packed))) {
-						continue;
-					}
+				int cid = assignCanonicalId(recognizer, resolver, pt.ruleIndex, pt.predIndex, canonToId, nextId);
+				if (cid > nextId) {
+					nextId = cid;
 				}
-				else if (overflowMap != null && overflowMap.containsKey(Long.valueOf(packed))) {
-					continue;
-				}
-
-				String text = recognizer.getSempredText(ruleIdx, predIdx);
-				String canon = text != null ? PredicateAllowListMatcher.canonicalize(text, resolver) : null;
-				int cid = 0;
-				if (canon != null) {
-					Integer existing = canonToId.get(canon);
-					if (existing != null) {
-						cid = existing.intValue();
-					}
-					else {
-						cid = ++nextId;
-						canonToId.put(canon, Integer.valueOf(cid));
-					}
-				}
-				else {
+				else if (cid == 0) {
 					hasImpurePreds = true;
 				}
-
-				if (predIdx >= 0 && predIdx < denseLen) {
-					int prevRule = predRuleIndices[predIdx];
-					if (prevRule == RULE_UNSEEN) {
-						predRuleIndices[predIdx] = ruleIdx;
-						canonicalIds[predIdx] = cid;
-					}
-					else {
-						if (overflowMap == null) {
-							overflowMap = new HashMap<Long, Integer>();
-						}
-						if (prevRule != RULE_COLLISION) {
-							overflowMap.put(Long.valueOf(packKey(prevRule, predIdx)), Integer.valueOf(canonicalIds[predIdx]));
-							predRuleIndices[predIdx] = RULE_COLLISION;
-							canonicalIds[predIdx] = 0;
-						}
-						overflowMap.put(Long.valueOf(packed), Integer.valueOf(cid));
-					}
-				}
-				else {
-					if (overflowMap == null) {
-						overflowMap = new HashMap<Long, Integer>();
-					}
-					overflowMap.put(Long.valueOf(packed), Integer.valueOf(cid));
-				}
+				overflowMap = recordPredEntry(pt.ruleIndex, pt.predIndex, cid, denseLen, predRuleIndices, canonicalIds, overflowMap);
 			}
 		}
 
+		return assembleTable(hasActions, hasImpurePreds, canonicalIds, predRuleIndices, overflowMap, canonToId, resolver, nextId);
+	}
+
+	private static long scanAtnPredicates(@NotNull ATN atn) {
+		long flags = 0L;
+		int maxPredIndex = -1;
+		for (int i = 0, n = atn.states.size(); i < n; i++) {
+			ATNState st = atn.states.get(i);
+			if (st == null) {
+				continue;
+			}
+			for (int j = 0, nt = st.getNumberOfTransitions(); j < nt; j++) {
+				Transition tr = st.transition(j);
+				int stype = tr.getSerializationType();
+				if (stype == Transition.ACTION) {
+					flags |= SCAN_FLAG_HAS_ACTIONS;
+				}
+				else if (stype == Transition.PREDICATE) {
+					PredicateTransition pt = (PredicateTransition) tr;
+					if (pt.isCtxDependent) {
+						flags |= SCAN_FLAG_HAS_IMPURE;
+					}
+					else if (pt.predIndex > maxPredIndex) {
+						maxPredIndex = pt.predIndex;
+					}
+				}
+			}
+		}
+		return flags | (maxPredIndex & 0xFFFFFFFFL);
+	}
+
+	private static boolean isPredRecorded(int ruleIdx,
+										  int predIdx,
+										  int denseLen,
+										  int[] predRuleIndices,
+										  @Nullable Map<Long, Integer> overflowMap)
+	{
+		if (predIdx >= 0 && predIdx < denseLen) {
+			int prevRule = predRuleIndices[predIdx];
+			if (prevRule == ruleIdx) {
+				return true;
+			}
+			return prevRule == RULE_COLLISION && overflowMap != null
+				&& overflowMap.containsKey(Long.valueOf(packKey(ruleIdx, predIdx)));
+		}
+		return overflowMap != null && overflowMap.containsKey(Long.valueOf(packKey(ruleIdx, predIdx)));
+	}
+
+	private static int assignCanonicalId(@NotNull Recognizer<?, ?> recognizer,
+										 @NotNull PredicateRuntimeSymbolResolver resolver,
+										 int ruleIdx,
+										 int predIdx,
+										 @NotNull Map<String, Integer> canonToId,
+										 int nextId)
+	{
+		String text = recognizer.getSempredText(ruleIdx, predIdx);
+		String canon = text != null ? PredicateAllowListMatcher.canonicalize(text, resolver) : null;
+		if (canon == null) {
+			return 0;
+		}
+		Integer existing = canonToId.get(canon);
+		if (existing != null) {
+			return existing.intValue();
+		}
+		int cid = nextId + 1;
+		canonToId.put(canon, Integer.valueOf(cid));
+		return cid;
+	}
+
+	@Nullable
+	private static Map<Long, Integer> recordPredEntry(int ruleIdx,
+													  int predIdx,
+													  int cid,
+													  int denseLen,
+													  int[] predRuleIndices,
+													  int[] canonicalIds,
+													  @Nullable Map<Long, Integer> overflowMap)
+	{
+		if (predIdx >= 0 && predIdx < denseLen) {
+			int prevRule = predRuleIndices[predIdx];
+			if (prevRule == RULE_UNSEEN) {
+				predRuleIndices[predIdx] = ruleIdx;
+				canonicalIds[predIdx] = cid;
+				return overflowMap;
+			}
+			if (overflowMap == null) {
+				overflowMap = new HashMap<Long, Integer>();
+			}
+			if (prevRule != RULE_COLLISION) {
+				overflowMap.put(Long.valueOf(packKey(prevRule, predIdx)), Integer.valueOf(canonicalIds[predIdx]));
+				predRuleIndices[predIdx] = RULE_COLLISION;
+				canonicalIds[predIdx] = 0;
+			}
+			overflowMap.put(Long.valueOf(packKey(ruleIdx, predIdx)), Integer.valueOf(cid));
+			return overflowMap;
+		}
+		if (overflowMap == null) {
+			overflowMap = new HashMap<Long, Integer>();
+		}
+		overflowMap.put(Long.valueOf(packKey(ruleIdx, predIdx)), Integer.valueOf(cid));
+		return overflowMap;
+	}
+
+	@NotNull
+	private static PredicateCseTable assembleTable(boolean hasActions,
+												   boolean hasImpurePreds,
+												   int[] canonicalIds,
+												   int[] predRuleIndices,
+												   @Nullable Map<Long, Integer> overflowMap,
+												   @NotNull Map<String, Integer> canonToId,
+												   @NotNull PredicateRuntimeSymbolResolver resolver,
+												   int nextId)
+	{
 		long[] ovKeys = null;
 		int[] ovIds = null;
 		if (overflowMap != null && !overflowMap.isEmpty()) {
@@ -758,183 +803,5 @@ final class PredicateCseSupport {
 
 	private static long packKey(int ruleIndex, int predIndex) {
 		return (((long) ruleIndex) << 32) | (predIndex & 0xFFFFFFFFL);
-	}
-
-	/**
-	 * Reflection-verified runtime symbol resolver for token and channel
-	 * constants. Rejects mutable or non-static fields (including user
-	 * {@code @members} fields shadowing {@code EOF} or channel names) and only
-	 * accepts qualified constants from {@code parserClass} or a verified
-	 * {@link Lexer} subclass.
-	 */
-	private static final class RuntimeSymbolResolver implements PredicateAllowListMatcher.SymbolResolver {
-		private final WeakReference<Class<?>> parserClassRef;
-		private final Map<String, Integer> vocabTokens;
-		@Nullable private final WeakReference<Class<?>> attachedLexerRef;
-		@Nullable private final String attachedLexerSimpleName;
-		@Nullable private final String[] attachedChannelNames;
-
-		RuntimeSymbolResolver(@NotNull Recognizer<?, ?> recognizer,
-							  @Nullable Class<?> lexerClass,
-							  @Nullable String[] attachedChannelNames)
-		{
-			this.parserClassRef = new WeakReference<Class<?>>(recognizer.getClass());
-			this.vocabTokens = buildSymbolicTokenMap(recognizer);
-			this.attachedLexerRef = lexerClass != null ? new WeakReference<Class<?>>(lexerClass) : null;
-			this.attachedLexerSimpleName = lexerClass != null ? lexerClass.getSimpleName() : null;
-			this.attachedChannelNames = attachedChannelNames;
-		}
-
-		private static Map<String, Integer> buildSymbolicTokenMap(@NotNull Recognizer<?, ?> recognizer) {
-			Map<String, Integer> map = new HashMap<String, Integer>();
-			Vocabulary vocab = recognizer.getVocabulary();
-			ATN atn = recognizer.getATN();
-			int maxType = atn != null ? atn.maxTokenType : 0;
-			for (int i = 1; i <= maxType; i++) {
-				String sym = vocab.getSymbolicName(i);
-				if (sym != null && !sym.isEmpty()) {
-					map.put(sym, Integer.valueOf(i));
-				}
-			}
-			map.put("EOF", Integer.valueOf(Token.EOF));
-			return map;
-		}
-
-		@Override
-		@Nullable
-		public Integer resolveToken(@Nullable String qualifier, @NotNull String name) {
-			if (PredicateAllowListMatcher.isReservedWord(name)) {
-				return null;
-			}
-			Integer expected = vocabTokens.get(name);
-			if (expected == null) {
-				return null;
-			}
-			Class<?> parserClass = parserClassRef.get();
-			if (parserClass == null) {
-				return null;
-			}
-			if (qualifier == null) {
-				return verifyUnshadowedField(parserClass, name, expected.intValue()) ? expected : null;
-			}
-			if (qualifier.equals(parserClass.getSimpleName())) {
-				return verifyStaticFinalIntField(parserClass, name, expected.intValue()) ? expected : null;
-			}
-			Class<?> lex = resolveLexerClass(parserClass, qualifier);
-			if (lex != null && verifyStaticFinalIntField(lex, name, expected.intValue())) {
-				return expected;
-			}
-			return null;
-		}
-
-		@Override
-		@Nullable
-		public Integer resolveChannel(@Nullable String qualifier, @NotNull String name) {
-			if (qualifier == null || PredicateAllowListMatcher.isReservedWord(name)) {
-				return null;
-			}
-			Class<?> lex = resolveLexerClass(parserClassRef.get(), qualifier);
-			if (lex == null) {
-				return null;
-			}
-			Integer fieldVal = readStaticFinalIntField(lex, name);
-			if (fieldVal == null || fieldVal.intValue() < 0) {
-				return null;
-			}
-			// Verify name is an authentic declared channel on this Lexer class (not a token/mode constant).
-			if (!isDeclaredLexerChannel(lex, name, fieldVal.intValue())) {
-				return null;
-			}
-			return fieldVal;
-		}
-
-		@Nullable
-		private Class<?> resolveLexerClass(@Nullable Class<?> parserClass, @NotNull String qualifier) {
-			if (attachedLexerSimpleName != null && attachedLexerSimpleName.equals(qualifier)) {
-				Class<?> c = attachedLexerRef != null ? attachedLexerRef.get() : null;
-				if (c != null && Lexer.class.isAssignableFrom(c)) {
-					return c;
-				}
-			}
-			if (parserClass == null) {
-				return null;
-			}
-			Package pkg = parserClass.getPackage();
-			String fqcn = (pkg != null && !pkg.getName().isEmpty())
-				? (pkg.getName() + "." + qualifier)
-				: qualifier;
-			try {
-				Class<?> loaded = Class.forName(fqcn, false, parserClass.getClassLoader());
-				return Lexer.class.isAssignableFrom(loaded) ? loaded : null;
-			}
-			catch (ClassNotFoundException | SecurityException | LinkageError e) {
-				return null;
-			}
-		}
-
-		private static boolean verifyUnshadowedField(@NotNull Class<?> cls, @NotNull String name, int expected) {
-			for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
-				try {
-					Field f = c.getDeclaredField(name);
-					int mods = f.getModifiers();
-					if (!Modifier.isStatic(mods) || !Modifier.isFinal(mods) || f.getType() != int.class) {
-						return false;
-					}
-					if (!Modifier.isPublic(mods)) {
-						return false;
-					}
-					return f.getInt(null) == expected;
-				}
-				catch (NoSuchFieldException ignored) {
-					// Walk up hierarchy; mock test subclasses without generated token fields return true below.
-				}
-				catch (IllegalAccessException | SecurityException | LinkageError e) {
-					return false;
-				}
-			}
-			return true;
-		}
-
-		private static boolean verifyStaticFinalIntField(@NotNull Class<?> cls, @NotNull String name, int expected) {
-			Integer val = readStaticFinalIntField(cls, name);
-			return val != null && val.intValue() == expected;
-		}
-
-		@Nullable
-		private static Integer readStaticFinalIntField(@NotNull Class<?> cls, @NotNull String name) {
-			try {
-				Field f = cls.getField(name);
-				int mods = f.getModifiers();
-				if (!Modifier.isStatic(mods) || !Modifier.isFinal(mods) || f.getType() != int.class) {
-					return null;
-				}
-				return Integer.valueOf(f.getInt(null));
-			}
-			catch (NoSuchFieldException | IllegalAccessException | SecurityException | LinkageError e) {
-				return null;
-			}
-		}
-
-		private boolean isDeclaredLexerChannel(@NotNull Class<?> lexClass, @NotNull String name, int value) {
-			if (attachedChannelNames != null && attachedLexerRef != null && attachedLexerRef.get() == lexClass) {
-				if (value >= 0 && value < attachedChannelNames.length && name.equals(attachedChannelNames[value])) {
-					return true;
-				}
-			}
-			try {
-				Field f = lexClass.getField("channelNames");
-				int mods = f.getModifiers();
-				if (Modifier.isStatic(mods) && f.getType() == String[].class) {
-					String[] names = (String[]) f.get(null);
-					if (names != null && value >= 0 && value < names.length && name.equals(names[value])) {
-						return true;
-					}
-				}
-			}
-			catch (NoSuchFieldException | IllegalAccessException | SecurityException | LinkageError ignored) {
-				// Fall through to false.
-			}
-			return false;
-		}
 	}
 }

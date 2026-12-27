@@ -132,10 +132,21 @@ public class TestDirectJavaEmitterParity {
 
 	@Test
 	public void testAllDefaultFlagsAndCliEndToEndByteIdentityMonolithicAndSplit() throws Throwable {
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, ALL_FLAGS, true, true, false, 220, true);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, ALL_FLAGS, false, false, false, 220, true);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, ALL_FLAGS, true, true, true, 220, true);
-		verifyLexerMatrix(MEGA_LEXER_GRAMMAR, ALL_FLAGS, 220, true);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, ALL_FLAGS, true, true, false, 220);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, ALL_FLAGS, false, false, false, 220);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, ALL_FLAGS, true, true, true, 220);
+		verifyLexerMatrix(MEGA_LEXER_GRAMMAR, ALL_FLAGS, 220);
+
+		// Opt-in -flat-cst parity (monolithic + split-parser)
+		String flatCstGrammar =
+			"grammar FlatParity;\n" +
+			"prog : stmt+ EOF ;\n" +
+			"stmt : ID '=' expr ';' | expr ';' ;\n" +
+			"expr : expr ('*'|'/') expr | expr ('+'|'-') expr | INT | ID | '(' expr ')' ;\n" +
+			"ID : [a-zA-Z]+ ; INT : [0-9]+ ; WS : [ \\t\\r\\n]+ -> skip ;\n";
+		File fcFile = writeUtf8(new File(tmp.newFolder("fc"), "FlatParity.g4"), flatCstGrammar);
+		assertCliByteIdenticalVsSt4(fcFile, false, "-flat-cst");
+		assertCliByteIdenticalVsSt4(fcFile, true, "-flat-cst");
 
 		// End-to-end CLI Tool parity on full action/attribute/dynamic-fail/list-label/tokenVocab/mode matrix
 		String kitchenSink =
@@ -188,16 +199,16 @@ public class TestDirectJavaEmitterParity {
 		Set<TargetFlag> noCompactCtrl = EnumSet.allOf(TargetFlag.class);
 		noCompactCtrl.remove(TargetFlag.COMPACT_CONTROL_FLOW);
 		noCompactCtrl.remove(TargetFlag.COMPACT_SYNC_LA);
-		verifyParserMatrix(optSwitch, noCompactCtrl, false, false, false, 72, true);
-		verifyParserMatrix(optSwitch, ALL_FLAGS, false, false, false, 220, true);
+		verifyParserMatrix(optSwitch, noCompactCtrl, false, false, false, 72);
+		verifyParserMatrix(optSwitch, ALL_FLAGS, false, false, false, 220);
 
-		// All legacy flags disabled
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, NO_FLAGS, true, true, false, 72, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, NO_FLAGS, false, false, false, 72, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, NO_FLAGS, true, true, true, 72, false);
-		verifyLexerMatrix(MEGA_LEXER_GRAMMAR, NO_FLAGS, 72, false);
+		// All legacy flags disabled (strict byte-for-byte parity)
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, NO_FLAGS, true, true, false, 72);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, NO_FLAGS, false, false, false, 72);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, NO_FLAGS, true, true, true, 72);
+		verifyLexerMatrix(MEGA_LEXER_GRAMMAR, NO_FLAGS, 72);
 
-		// Intermediate flag sets hitting every middle-tier emitter branch
+		// Intermediate flag sets hitting every middle-tier emitter branch (strict byte-for-byte parity)
 		Set<TargetFlag> mid1 = EnumSet.of(
 			TargetFlag.COMPACT_CONTEXT_CLASSES, TargetFlag.COMPACT_METADATA_TABLES, TargetFlag.COMPACT_BITMASK_TESTS,
 			TargetFlag.FUSED_STATE_MATCH, TargetFlag.COMPACT_ALT_BLOCKS, TargetFlag.DEFERRED_ALT_BLOCK_CONTEXT,
@@ -215,22 +226,22 @@ public class TestDirectJavaEmitterParity {
 			TargetFlag.FUSED_STATE_MATCH, TargetFlag.FAST_LEFT_RECURSIVE_RULE, TargetFlag.DIRECT_PRECEDENCE_CHECK,
 			TargetFlag.DIRECT_PRECEDENCE_SWITCH);
 
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid1, true, false, false, 72, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid1, false, false, false, 72, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid2, true, true, false, 220, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid2, false, false, false, 220, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid3, true, true, false, 72, false);
-		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid3, false, false, false, 72, false);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid1, true, false, false, 72);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid1, false, false, false, 72);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid2, true, true, false, 220);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid2, false, false, false, 220);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid3, true, true, false, 72);
+		verifyParserMatrix(MEGA_PARSER_GRAMMAR, mid3, false, false, false, 72);
 	}
 
 	@Test
 	public void testMultiSegmentAtnSuperClassLexerVariantsAndHighTokenBitsetShift() throws Exception {
 		String segG = "grammar SegG; s : (A | B | C | D)+ EOF ; A:'a'; B:'b'; C:'c'; D:'d';";
-		verifySegmentLimit(segG, ALL_FLAGS, 12, true, false);
-		verifySegmentLimit(segG, NO_FLAGS, 12, false, true);
+		verifySegmentLimit(segG, ALL_FLAGS, 12, false);
+		verifySegmentLimit(segG, NO_FLAGS, 12, true);
 		Set<TargetFlag> legacySingleSeg = EnumSet.allOf(TargetFlag.class);
 		legacySingleSeg.remove(TargetFlag.EXACT_UTF8_ATN_SEGMENTS);
-		verifySegmentLimit(segG, legacySingleSeg, 65535 / 3, true, false);
+		verifySegmentLimit(segG, legacySingleSeg, 65535 / 3, false);
 
 		String[] lexVariants = {
 			"lexer grammar PlainLex; options { superClass = org.antlr.v4.runtime.Lexer; } A:'a'; B:'b';",
@@ -238,26 +249,26 @@ public class TestDirectJavaEmitterParity {
 			"lexer grammar PredOnlyLex; @members { boolean p() { return true; } } A:{p()}? 'a'; B:{p()}? 'b';"
 		};
 		for (String lex : lexVariants) {
-			verifyLexerMatrix(lex, ALL_FLAGS, 220, true);
-			verifyLexerMatrix(lex, NO_FLAGS, 72, false);
+			verifyLexerMatrix(lex, ALL_FLAGS, 220);
+			verifyLexerMatrix(lex, NO_FLAGS, 72);
 		}
 
 		String simpleParser = "grammar PlainPar; options { superClass = org.antlr.v4.runtime.Parser; } s : A ; A:'a';";
-		verifyParserMatrix(simpleParser, ALL_FLAGS, false, false, false, 220, true);
-		verifyParserMatrix(simpleParser, ALL_FLAGS, false, false, true, 220, true);
-		verifyParserMatrix(simpleParser, NO_FLAGS, false, false, false, 72, false);
-		verifyParserMatrix(simpleParser, NO_FLAGS, false, false, true, 72, false);
+		verifyParserMatrix(simpleParser, ALL_FLAGS, false, false, false, 220);
+		verifyParserMatrix(simpleParser, ALL_FLAGS, false, false, true, 220);
+		verifyParserMatrix(simpleParser, NO_FLAGS, false, false, false, 72);
+		verifyParserMatrix(simpleParser, NO_FLAGS, false, false, true, 72);
 
 		// > 64 token types forces non-zero TestSetInline.Bitset.shift in compact, legacy, and fused-no-compact-mask paths
 		StringBuilder big = new StringBuilder("grammar BigToks;\ns : (T65 | T66 | T67 | T68) (T65 | T66 | T67 | T68)* (T65 | T66 | T67 | T68)? EOF ;\n");
 		for (int i = 1; i <= 70; i++) big.append('T').append(i).append(" : 'k").append(i).append("' ;\n");
 		String gText = big.toString();
-		verifyParserMatrix(gText, ALL_FLAGS, false, false, false, 220, true);
-		verifyParserMatrix(gText, NO_FLAGS, false, false, false, 72, false);
+		verifyParserMatrix(gText, ALL_FLAGS, false, false, false, 220);
+		verifyParserMatrix(gText, NO_FLAGS, false, false, false, 72);
 		Set<TargetFlag> fusedNoCompactMask = EnumSet.of(
 			TargetFlag.FUSED_STATE_MATCH, TargetFlag.COMPACT_CONTROL_FLOW,
 			TargetFlag.COMPACT_ALT_BLOCKS, TargetFlag.COMPACT_METADATA_TABLES);
-		verifyParserMatrix(gText, fusedNoCompactMask, false, false, false, 220, false);
+		verifyParserMatrix(gText, fusedNoCompactMask, false, false, false, 220);
 	}
 
 	@Test
@@ -299,28 +310,28 @@ public class TestDirectJavaEmitterParity {
 	}
 
 	private void verifySegmentLimit(String grammarText, final Set<TargetFlag> flags, final int segLimit,
-									boolean strictBytes, boolean expectMultiSeg) throws Exception {
+									boolean expectMultiSeg) throws Exception {
 		Grammar g = buildGrammar(grammarText, false, false, false);
 		CodeGenerator gen = configurableGen(g, flags, segLimit);
 		int width = flags.contains(TargetFlag.COMPACT_CONTROL_FLOW) ? 220 : 72;
-		String direct = checkModelParity(gen, SourceType.SOURCE, width, strictBytes);
-		checkModelParity(gen, SourceType.SOURCE_DFA, width, strictBytes);
+		String direct = checkModelParity(gen, SourceType.SOURCE, width);
+		checkModelParity(gen, SourceType.SOURCE_DFA, width);
 		if (expectMultiSeg) {
 			assertTrue(direct.contains("_serializedATNSegment0") && direct.contains("_serializedATNSegment1"));
 		}
 	}
 
 	private void verifyParserMatrix(String grammarText, Set<TargetFlag> flags, boolean genListener,
-									boolean genVisitor, boolean split, int lineWidth, boolean strictBytes) throws Exception {
+									boolean genVisitor, boolean split, int lineWidth) throws Exception {
 		Grammar g = buildGrammar(grammarText, genListener, genVisitor, split);
 		CodeGenerator gen = configurableGen(g, flags, -1);
 		if (split) {
-			checkModelParity(gen, SourceType.SOURCE_DFA, lineWidth, strictBytes);
-			checkModelParity(gen, SourceType.SOURCE_CONTEXTS, lineWidth, strictBytes);
-			checkModelParity(gen, SourceType.SOURCE_LEAN, lineWidth, strictBytes);
+			checkModelParity(gen, SourceType.SOURCE_DFA, lineWidth);
+			checkModelParity(gen, SourceType.SOURCE_CONTEXTS, lineWidth);
+			checkModelParity(gen, SourceType.SOURCE_LEAN, lineWidth);
 		}
 		else {
-			checkModelParity(gen, SourceType.SOURCE, lineWidth, strictBytes);
+			checkModelParity(gen, SourceType.SOURCE, lineWidth);
 		}
 		if (genListener) {
 			assertListenerVisitorParity(gen, "listener", lineWidth);
@@ -332,16 +343,16 @@ public class TestDirectJavaEmitterParity {
 		}
 	}
 
-	private void verifyLexerMatrix(String grammarText, Set<TargetFlag> flags, int lineWidth, boolean strictBytes) throws Exception {
+	private void verifyLexerMatrix(String grammarText, Set<TargetFlag> flags, int lineWidth) throws Exception {
 		Grammar g = buildGrammar(grammarText, false, false, false);
 		CodeGenerator gen = configurableGen(g, flags, -1);
 		LexerFile st4Model = (LexerFile) createController(gen, false).buildLexerOutputModel(false);
 		LexerFile dirModel = (LexerFile) createController(gen, true).buildLexerOutputModel(false);
-		assertOutputParity("Lexer flags=" + flags, renderSt4(gen, st4Model, SourceType.SOURCE, lineWidth),
-			DirectJavaCodeEmitter.renderToString(dirModel, SourceType.SOURCE, lineWidth), strictBytes);
+		assertEquals("Lexer flags=" + flags, renderSt4(gen, st4Model, SourceType.SOURCE, lineWidth),
+			DirectJavaCodeEmitter.renderToString(dirModel, SourceType.SOURCE, lineWidth));
 	}
 
-	private String checkModelParity(CodeGenerator gen, SourceType sourceType, int lineWidth, boolean strictBytes) throws Exception {
+	private String checkModelParity(CodeGenerator gen, SourceType sourceType, int lineWidth) throws Exception {
 		OutputModelController st4Ctrl = createController(gen, false);
 		OutputModelObject st4Model = sourceType.isSplitParserType()
 			? st4Ctrl.buildParserOutputModel(sourceType) : st4Ctrl.buildParserOutputModel(false);
@@ -349,7 +360,7 @@ public class TestDirectJavaEmitterParity {
 		OutputModelObject dirModel = sourceType.isSplitParserType()
 			? dirCtrl.buildParserOutputModel(sourceType) : dirCtrl.buildParserOutputModel(false);
 		String dirOut = DirectJavaCodeEmitter.renderToString(dirModel, sourceType, lineWidth);
-		assertOutputParity("Parser " + sourceType, renderSt4(gen, st4Model, sourceType, lineWidth), dirOut, strictBytes);
+		assertEquals("Parser " + sourceType, renderSt4(gen, st4Model, sourceType, lineWidth), dirOut);
 		assertFalse(dirOut.isEmpty());
 		return dirOut;
 	}
@@ -430,14 +441,5 @@ public class TestDirectJavaEmitterParity {
 				return holder[0];
 			}
 		};
-	}
-
-	private static void assertOutputParity(String label, String st4Out, String dirOut, boolean strictBytes) {
-		if (strictBytes) assertEquals(label, st4Out, dirOut);
-		else assertEquals(label, normalizeTokens(st4Out), normalizeTokens(dirOut));
-	}
-
-	private static String normalizeTokens(String s) {
-		return s.replaceAll("\\s+", " ").replaceAll("\\s*([{}();,])\\s*", "$1").trim();
 	}
 }

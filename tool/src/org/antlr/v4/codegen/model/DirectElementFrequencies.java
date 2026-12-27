@@ -38,7 +38,7 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 	private StringIntCounterMap[] freePool;
 	private int freeSize;
 
-	private DirectElementFrequencies(Grammar grammar) {
+	DirectElementFrequencies(Grammar grammar) {
 		this.grammar = grammar;
 		this.freqStack = new StringIntCounterMap[16];
 		this.freqStack[0] = new StringIntCounterMap();
@@ -47,6 +47,22 @@ final class DirectElementFrequencies extends DirectGrammarAstHandler {
 		this.top = 0;
 		this.freePool = new StringIntCounterMap[16];
 		this.freeSize = 0;
+	}
+
+	int getFrequencyStackSize() {
+		return top + 1;
+	}
+
+	FrequencySet<String> peekFrequencies() {
+		return freqStack[top].toFrequencySet();
+	}
+
+	FrequencySet<String> getMinFrequencies() {
+		assert top == 0;
+		assert minStack[0] != MIN_SENTINEL;
+		assert MIN_SENTINEL.isEmpty();
+
+		return minStack[0].toFrequencySet();
 	}
 
 	static Tuple2<FrequencySet<String>, FrequencySet<String>> computeForAlt(Grammar grammar, AltAST ast) {

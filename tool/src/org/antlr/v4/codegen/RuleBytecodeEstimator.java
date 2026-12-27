@@ -101,7 +101,7 @@ final class RuleBytecodeEstimator {
 		if (rf instanceof LeftRecursiveRuleFunction) {
 			total += 48;
 		}
-		else if (rf.deferredLL1Block != null || rf.deferredAltBlock != null) {
+		else if (rf.resolveEntryKind().isDeferred()) {
 			total += 36;
 		}
 		if (rf.exceptions != null) {
@@ -170,25 +170,15 @@ final class RuleBytecodeEstimator {
 
 	/**
 	 * Estimates Java 8 bytecode size of a {@link TestSetInline} boolean expression.
+	 * Delegates to {@link CompactSwitchOptimizer#estimateTestSetInline(TestSetInline)},
+	 * which owns the implementation so Cold Tool never loads this class unless
+	 * {@code -perf-lint} or huge-rule outlining runs.
 	 *
 	 * @param s inline test expression (may be {@code null})
 	 * @return estimated bytecode bytes
 	 */
 	static int estimateTestSetInline(TestSetInline s) {
-		if (s == null) return 0;
-		if (s.helperName != null) return 5;
-		int total = 0;
-		if (s.bitsets != null) {
-			for (int i = 0; i < s.bitsets.length; i++) {
-				TestSetInline.Bitset b = s.bitsets[i];
-				int count = b.ttypes.size();
-				if (count <= 2) total += count * 5;
-				else if (s.compactBitmaskTests) total += b.shift == 0 ? 9 : 11;
-				else total += 20 + count * 6;
-			}
-		}
-		if (s.ranges != null) total += s.ranges.length * 14;
-		return total;
+		return CompactSwitchOptimizer.estimateTestSetInline(s);
 	}
 
 	private static int estimateMatchSet(MatchSet m, boolean invert) {

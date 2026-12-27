@@ -126,12 +126,12 @@ public class TestStreamAndLexerWaveEdges {
 		for (int len : new int[] { 0, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65 }) {
 			StringBuilder sb = new StringBuilder(len);
 			for (int i = 0; i < len; i++) { sb.append((char) ('a' + (i % 26))); }
-			CodePointCharStream j8 = CodePointCharStream.fromStringJdk8Scan(sb.toString(), "l" + len);
+			CodePointCharStream j8 = CodePointStringSupport.fromStringJdk8Scan(sb.toString(), "l" + len);
 			assertEquals(len, j8.size());
 			assertEquals(sb.toString(), j8.getText(0, len - 1));
 		}
-		assertEquals("abcdefgh\u4E2D\u00E9ijklmnop", CodePointCharStream.fromStringJdk8Scan("abcdefgh\u4E2D\u00E9ijklmnop", "bmp").toString());
-		assertEquals(0x1F600, CodePointCharStream.fromStringJdk8Scan("01234567\uD83D\uDE0089abcdef", "supp").codePointAt(8));
+		assertEquals("abcdefgh\u4E2D\u00E9ijklmnop", CodePointStringSupport.fromStringJdk8Scan("abcdefgh\u4E2D\u00E9ijklmnop", "bmp").toString());
+		assertEquals(0x1F600, CodePointStringSupport.fromStringJdk8Scan("01234567\uD83D\uDE0089abcdef", "supp").codePointAt(8));
 
 		// 3. packLeadingMaskResult overflow + scanLeadingMask CRLF/CR-only/crFree parity across String/8-bit/16-bit
 		assertEquals(-1L, CodePointCharStream.packLeadingMaskResult('a', 1 << 28, 0, 0));

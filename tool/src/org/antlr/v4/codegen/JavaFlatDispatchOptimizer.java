@@ -29,18 +29,15 @@ import org.antlr.v4.codegen.model.chunk.ThisRulePropertyRef_parser;
 import org.antlr.v4.codegen.model.chunk.TokenPropertyRef;
 import org.antlr.v4.codegen.model.chunk.TokenRef;
 import org.antlr.v4.codegen.target.JavaTarget;
-import org.antlr.v4.runtime.atn.PredicateAllowListMatcher;
+import org.antlr.v4.semantics.GrammarPredicateAllowList;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.ActionAST;
 import org.antlr.v4.tool.ast.PredAST;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -138,10 +135,7 @@ final class JavaFlatDispatchOptimizer {
 		if (g == null || g.sempreds == null || g.sempreds.isEmpty()) {
 			return;
 		}
-		Map<String, Integer> symbolicTokens = buildSymbolicTokenMap(g);
-		Map<String, Integer> channels = buildChannelMap(g);
-		Set<String> qualifiers = buildAllowedQualifiers(g);
-		String tokenVocab = g.getOptionString("tokenVocab");
+		GrammarPredicateAllowList allowList = GrammarPredicateAllowList.forGrammar(g);
 
 		TreeMap<Integer, Recognizer.SempredTextEntry> entries = new TreeMap<Integer, Recognizer.SempredTextEntry>();
 		for (Rule r : g.rules.values()) {
@@ -153,8 +147,7 @@ final class JavaFlatDispatchOptimizer {
 					PredAST p = (PredAST) a;
 					Integer predIndex = g.sempreds.get(p);
 					String text = p.getText();
-					if (predIndex != null && text != null
-							&& PredicateAllowListMatcher.isAllowListed(text, symbolicTokens, channels, qualifiers, tokenVocab)) {
+					if (predIndex != null && allowList.isAllowListed(text)) {
 						String lit = target.getTargetStringLiteralFromString(text, true);
 						entries.put(predIndex, new Recognizer.SempredTextEntry(r.index, predIndex, lit));
 					}
@@ -164,65 +157,6 @@ final class JavaFlatDispatchOptimizer {
 		if (!entries.isEmpty()) {
 			recog.allowListedSempredTexts = new ArrayList<Recognizer.SempredTextEntry>(entries.values());
 		}
-	}
-
-	private static Map<String, Integer> buildSymbolicTokenMap(Grammar g) {
-		Map<String, Integer> map = new HashMap<String, Integer>();
-		if (g.tokenNameToTypeMap != null) {
-			for (Map.Entry<String, Integer> e : g.tokenNameToTypeMap.entrySet()) {
-				String key = e.getKey();
-				Integer val = e.getValue();
-				if (key != null && !key.isEmpty() && val != null && isValidJavaIdentifier(key)) {
-					map.put(key, val);
-				}
-			}
-		}
-		return map;
-	}
-
-	private static Map<String, Integer> buildChannelMap(Grammar g) {
-		Map<String, Integer> map = new HashMap<String, Integer>();
-		if (g.channelNameToValueMap != null) {
-			map.putAll(g.channelNameToValueMap);
-		}
-		if (g.implicitLexer != null && g.implicitLexer.channelNameToValueMap != null) {
-			map.putAll(g.implicitLexer.channelNameToValueMap);
-		}
-		return map;
-	}
-
-	private static Set<String> buildAllowedQualifiers(Grammar g) {
-		Set<String> qualifiers = new HashSet<String>();
-		if (g.name != null && !g.name.isEmpty()) {
-			qualifiers.add(g.name);
-		}
-		String recogName = g.getRecognizerName();
-		if (recogName != null && !recogName.isEmpty()) {
-			qualifiers.add(recogName);
-		}
-		String tokenVocab = g.getOptionString("tokenVocab");
-		if (tokenVocab != null && !tokenVocab.isEmpty()) {
-			qualifiers.add(tokenVocab);
-		}
-		if (g.implicitLexer != null) {
-			String lexName = g.implicitLexer.getRecognizerName();
-			if (lexName != null && !lexName.isEmpty()) {
-				qualifiers.add(lexName);
-			}
-		}
-		return qualifiers;
-	}
-
-	private static boolean isValidJavaIdentifier(String name) {
-		if (!Character.isJavaIdentifierStart(name.charAt(0))) {
-			return false;
-		}
-		for (int i = 1, n = name.length(); i < n; i++) {
-			if (!Character.isJavaIdentifierPart(name.charAt(i))) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	/**

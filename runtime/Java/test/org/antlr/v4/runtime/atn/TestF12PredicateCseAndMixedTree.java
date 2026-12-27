@@ -924,4 +924,59 @@ public class TestF12PredicateCseAndMixedTree {
 		// Running ctx-dependent pred also invalidates cross cache (and sees mutated token -> false)!
 		assertFalse(directCross.test(mutParser, new SemanticContext.Predicate(0, 0, true)));
 	}
+
+	@Test
+	public void testMaxIntPredIndexNoOverflowNullAdHocResolverGuardAndExpiredNullLexerRef() throws Exception {
+		// 1. maxPredIndex == Integer.MAX_VALUE must clamp denseLen to 4096 without integer overflow
+		ATN maxIdxAtn = new ATN(ATNType.PARSER, 2);
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
+		RuleStopState r0s = new RuleStopState(); r0s.ruleIndex = 0; r0.stopState = r0s;
+		maxIdxAtn.addState(r0);
+		maxIdxAtn.addState(r0s);
+		maxIdxAtn.ruleToStartState = new RuleStartState[] { r0 };
+		maxIdxAtn.ruleToStopState = new RuleStopState[] { r0s };
+		r0.addTransition(new PredicateTransition(r0s, 0, Integer.MAX_VALUE, false));
+		maxIdxAtn.freezeStatesSnapshot();
+
+		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(
+			Arrays.<Token>asList(new CommonToken(1, "a"))));
+		Parser maxIdxParser = new Parser(stream) {
+			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+			@Override public String getGrammarFileName() { return "MaxPredIdx.g4"; }
+			@Override public ATN getATN() { return maxIdxAtn; }
+			@Override public boolean sempred(RuleContext l, int r, int p) { return true; }
+			@Override public String getSempredText(int r, int p) {
+				return (p == Integer.MAX_VALUE || p == 0) ? "{true}?" : null;
+			}
+		};
+		PredicateCseSupport.PredicateCseTable maxTbl = PredicateCseSupport.buildTable(maxIdxParser, maxIdxAtn, null, null);
+		assertTrue(maxTbl.hasPurePreds);
+		SemanticContext.Predicate maxPred = new SemanticContext.Predicate(0, Integer.MAX_VALUE, false);
+		assertEquals(1, maxTbl.canonicalIdFast(maxPred));
+		assertEquals(1, maxTbl.canonicalId(maxIdxParser, maxPred));
+
+		// 2. canonicalId with adHocResolver == null must NOT bypass the null guard when r != pred.ruleIndex && r != RULE_UNSEEN
+		PredicateCseSupport.PredicateCseTable noResolverTbl = new PredicateCseSupport.PredicateCseTable(
+			true, false, false,
+			new int[] { 7 },
+			new int[] { 0 },
+			null, null, null, 7);
+		assertEquals(7, noResolverTbl.canonicalId(maxIdxParser, new SemanticContext.Predicate(0, 0, false)));
+		assertEquals("null adHocResolver must return 0 even when getSempredText returns allow-listed '{true}?'",
+			0, noResolverTbl.canonicalId(maxIdxParser, new SemanticContext.Predicate(1, 0, false)));
+
+		// 3. CachedEntry.isExpired() with hasLexer == true and lexerClassRef == null must return true without NPE
+		Class<?> entryCls = Class.forName("org.antlr.v4.runtime.atn.PredicateCseSupport$CachedEntry");
+		java.lang.reflect.Constructor<?> ctor = entryCls.getDeclaredConstructor(
+			ATN.class, int.class, Class.class, PredicateCseSupport.PredicateCseTable.class);
+		ctor.setAccessible(true);
+		Object entry = ctor.newInstance(maxIdxAtn, maxIdxAtn.structuralEpoch(), SampleVerifiedLexer.class, maxTbl);
+		java.lang.reflect.Field lexRefField = entryCls.getDeclaredField("lexerClassRef");
+		lexRefField.setAccessible(true);
+		lexRefField.set(entry, null);
+		java.lang.reflect.Method isExpired = entryCls.getDeclaredMethod("isExpired");
+		isExpired.setAccessible(true);
+		assertEquals(Boolean.TRUE, isExpired.invoke(entry));
+	}
 }

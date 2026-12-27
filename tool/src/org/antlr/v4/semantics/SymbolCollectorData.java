@@ -111,7 +111,7 @@ final class SymbolCollectorData extends DirectGrammarAstHandler {
 
 	@Override
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
-								  GrammarAST options, GrammarAST block)
+								  GrammarAST block)
 	{
 		currentRule = g.getRule(ID.getText());
 	}

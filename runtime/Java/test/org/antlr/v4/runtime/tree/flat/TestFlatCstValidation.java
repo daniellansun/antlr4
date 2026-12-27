@@ -267,6 +267,135 @@ public class TestFlatCstValidation {
 		assertEquals("matched EOF during active errorRecoveryMode must be KIND_ERROR", FlatCst.KIND_ERROR, recCst.getKind(2));
 	}
 
+	@Test
+	public void endAlwaysRestoresSessionAndReleasesScratchWhenDeferredFlushThrowsAndDoubledCapacityGuardsOverflow() {
+		// 1. Exception during flushDeferredSync inside end() must still execute endSession() and releaseScratch()
+		TestFlatCst.MiniParser p = new TestFlatCst.MiniParser(new CommonTokenStream(new TestFlatCst.MiniLexer("a")));
+		org.antlr.v4.runtime.ParserRuleContext prevCtx = new org.antlr.v4.runtime.ParserRuleContext(null, -1);
+		p.setContext(prevCtx);
+		p.setState(42);
+		int prevPrec = p.getPrecedence();
+
+		FlatCstBuilder b = FlatCstBuilder.begin(p);
+		b.enterRecursionRule(2, TestFlatCst.MiniParser.S_EXPR_START, -1, 7);
+		b.predictSpine = new org.antlr.v4.runtime.ParserRuleContext[1];
+		Object[] capturedSlot = b.poolSlot;
+		// Force a deterministic NullPointerException inside FlatCstBuilderOps.flushDeferredSync
+		b.deferredSyncState = 1;
+		b.deferredSyncDepth = 2;
+		b.deferredLivePrefix = 0;
+		b.deferredFrames = null;
+
+		try {
+			b.end();
+			fail("Expected NullPointerException from corrupted deferredFrames during flushDeferredSync");
+		}
+		catch (NullPointerException expected) {
+			assertNotNull(expected);
+		}
+		assertSame("endSession must restore prior ParserRuleContext even when flushDeferredSync throws", prevCtx, p.getContext());
+		assertEquals("endSession must restore prior ATN state", 42, p.getState());
+		assertEquals("endSession must unwind precedence stack", prevPrec, p.getPrecedence());
+		assertNull("outer finally must clear predictSpine", b.predictSpine);
+		assertNull("outer finally must release poolSlot", b.poolSlot);
+		assertNull("outer finally must release poolBundle", b.poolBundle);
+		if (capturedSlot != null) {
+			assertNotNull("released scratch bundle must be returned to thread pool slot", capturedSlot[0]);
+		}
+		// Subsequent end() call must remain safely idempotent
+		b.end();
+
+		// 2. Unbound FlatCstBuilder.adaptivePredict must fail fast via requireParser
+		final FlatCstBuilder unbound = FlatCstBuilder.create(null, null);
+		try {
+			unbound.adaptivePredict(0);
+			fail("Expected IllegalStateException on unbound FlatCstBuilder.adaptivePredict");
+		}
+		catch (IllegalStateException expected) {
+			assertNotNull(expected.getMessage());
+		}
+
+		// 3. FlatCstBuilderOps.doubledCapacity overflow guards (both 1-arg and 2-arg)
+		assertEquals(16, FlatCstBuilderOps.doubledCapacity(8));
+		assertEquals(16, FlatCstBuilderOps.doubledCapacity(8, 10));
+		assertEquals(200, FlatCstBuilderOps.doubledCapacity(64, 200));
+		assertEquals((1 << 30) + 1, FlatCstBuilderOps.doubledCapacity(1 << 30, (1 << 30) + 1));
+		for (int[] bad : new int[][] { { 1 << 30, 0 }, { Integer.MAX_VALUE, Integer.MIN_VALUE }, { 64, Integer.MIN_VALUE } }) {
+			try {
+				FlatCstBuilderOps.doubledCapacity(bad[0], bad[1]);
+				fail("Expected OutOfMemoryError on doubledCapacity(" + bad[0] + ", " + bad[1] + ")");
+			}
+			catch (OutOfMemoryError expected) {
+				assertNotNull(expected);
+			}
+		}
+		try {
+			FlatCstBuilderOps.doubledCapacity(1 << 30);
+			fail("Expected OutOfMemoryError on 1-arg doubling overflow");
+		}
+		catch (OutOfMemoryError expected) {
+			assertNotNull(expected);
+		}
+	}
+
+	@Test
+	public void badUnrollPreservesPrecedenceDoubleEndIdempotencyAndPushRecursionSparseSpanDoubling() {
+		// 1. exitRuleSlow: unrollRecursion(badMark) on bound parser must NOT pop or corrupt _precedenceStack
+		TestFlatCst.MiniParser p = new TestFlatCst.MiniParser(new CommonTokenStream(new TestFlatCst.MiniLexer("a")));
+		int basePrec = p.getPrecedence();
+		FlatCstBuilder b = FlatCstBuilder.begin(p);
+		try {
+			// depth == 0 bad unroll must throw without popping precedence
+			try {
+				b.unrollRecursion(0);
+				fail("Expected IllegalStateException on unrollRecursion with empty depth");
+			}
+			catch (IllegalStateException expected) {
+				assertEquals("precedence stack must not be popped when depth == 0", basePrec, p.getPrecedence());
+			}
+			int mark = b.enterRecursionRule(2, TestFlatCst.MiniParser.S_EXPR_START, -1, 9);
+			assertEquals(9, p.getPrecedence());
+			try {
+				b.unrollRecursion(mark + 1);
+				fail("Expected IllegalStateException on mismatched unrollRecursion mark");
+			}
+			catch (IllegalStateException expected) {
+				assertEquals("precedence stack must stay intact on mismatched unrollRecursion mark", 9, p.getPrecedence());
+			}
+			b.unrollRecursion(mark);
+			assertEquals("valid unrollRecursion must pop precedence back to base", basePrec, p.getPrecedence());
+		}
+		finally {
+			b.end();
+		}
+		// Double end() idempotency on a normally ended bound parser + standalone end()
+		p.setState(77);
+		b.end();
+		assertEquals("second end() must be a no-op and must not overwrite parser state", 77, p.getState());
+		assertEquals(basePrec, p.getPrecedence());
+		FlatCstBuilder.create(null, null).end();
+
+		// 2. > 8 sparse spans via pushRecursionSlow hitting recordSparseSpan 8 -> 16 doubling
+		CommonToken tok = new CommonToken(T_ID, "a");
+		tok.setTokenIndex(0);
+		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(tok)));
+		ts.fill();
+		FlatCstBuilder sb = FlatCstBuilder.create(ts, RULES);
+		sb.enterRule(0, 0);
+		for (int i = 0; i < 10; i++) {
+			CommonToken syn = new CommonToken(T_SEMI, "<missing ';'>");
+			syn.setTokenIndex(-1);
+			sb.addMissingToken(syn);
+			sb.pushRecursion(0, 1);
+		}
+		sb.exitRule();
+		assertTrue("pushRecursionSlow must record > 8 sparse spans and double backing array", sb.sparseSpanCount >= 10);
+		assertTrue("sparseRuleNodes must have doubled beyond initial capacity 8", sb.sparseRuleNodes.length >= 16);
+		FlatCst cst = sb.finish();
+		assertEquals(0, cst.getRuleStartTokenIndex(cst.getRootIndex()));
+		assertEquals(-1, cst.getRuleStopTokenIndex(cst.getRootIndex()));
+	}
+
 	private interface ThrowingAction {
 		void run() throws Exception;
 	}

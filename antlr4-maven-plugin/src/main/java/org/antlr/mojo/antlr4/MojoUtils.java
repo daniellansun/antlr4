@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -20,6 +21,9 @@ import java.security.NoSuchAlgorithmException;
 class MojoUtils {
     private static final String DIGEST_ALGORITHM = "SHA-256";
     private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+
+    private MojoUtils() {
+    }
 
     /**
      * Creates the SHA-256 digest for the given file.
@@ -34,9 +38,7 @@ class MojoUtils {
         try (InputStream in = Files.newInputStream(file.toPath())) {
             int n;
             while ((n = in.read(buffer)) != -1) {
-                if (n > 0) {
-                    digest.update(buffer, 0, n);
-                }
+                digest.update(buffer, 0, n);
             }
         }
         return digest.digest();
@@ -110,12 +112,15 @@ class MojoUtils {
                 " to be prefixed with " + sourceDirectory);
         }
 
-        File unprefixedGrammarFileName = new File(path.substring(srcPath.length()));
+        String parent = new File(path.substring(srcPath.length())).getParent();
+        return parent == null ? "" : parent + File.separator;
+    }
 
-        if (unprefixedGrammarFileName.getParent() == null) {
-            return "";
-        }
+    static Path normalizedPath(File file) {
+        return file.toPath().toAbsolutePath().normalize();
+    }
 
-        return unprefixedGrammarFileName.getParent() + File.separator;
+    static String normalizedPathString(File file) {
+        return file != null ? normalizedPath(file).toString() : "";
     }
 }

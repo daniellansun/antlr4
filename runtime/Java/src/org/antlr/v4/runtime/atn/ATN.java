@@ -399,7 +399,7 @@ public class ATN {
 		if (reg != null && reg.structuralEpoch == structuralEpoch) {
 			return reg;
 		}
-		return ATNCacheSupport.getOrCreateOptRegistry(this);
+		return AtnOptRegistry.getOrCreate(this);
 	}
 
 	/**
@@ -528,7 +528,7 @@ public class ATN {
 		if (summary != null && summary.structuralEpoch == structuralEpoch) {
 			return summary;
 		}
-		return ATNCacheSupport.computeStaticSummarySlow(this);
+		return ATNLl1TableSupport.computeStaticSummarySlow(this);
 	}
 
 	/**
@@ -568,7 +568,7 @@ public class ATN {
 	 */
 	final void ensureStaticLl1Seeded() {
 		if (!staticLl1Seeded) {
-			ATNCacheSupport.ensureStaticLl1Seeded(this);
+			ATNLl1TableSupport.ensureStaticLl1Seeded(this);
 		}
 	}
 
@@ -629,7 +629,7 @@ public class ATN {
 	@NotNull
 	LexerPredEdgeTable getOrCreateLexerPredEdgeTable(int mode, @Nullable DFAState ds0, int clearEpoch) {
 		LexerPredEdgeTable existing = getLexerPredEdgeTable(mode, ds0, clearEpoch);
-		return existing != null ? existing : ATNCacheSupport.getOrCreateLexerPredEdgeTable(this, mode, ds0, clearEpoch);
+		return existing != null ? existing : LexerPredEdgeTable.getOrCreate(this, mode, ds0, clearEpoch);
 	}
 
 	/**
@@ -654,7 +654,7 @@ public class ATN {
 	 * first alternative stored for a pair sticks.
 	 */
 	final void cachePrecedenceAlt(int decision, int precedence, int token, int alt) {
-		ATNCacheSupport.cachePrecedenceAlt(this, decision, precedence, token, alt);
+		ATNLl1TableSupport.cachePrecedenceAlt(this, decision, precedence, token, alt);
 	}
 
 	/**
@@ -729,7 +729,7 @@ public class ATN {
 
 	/** Cold fallback write to {@link #ll1Overflow} when a key/alt does not fit in {@link #ll1Table}. */
 	final void putLl1Overflow(int decision, int token, int alt) {
-		ATNCacheSupport.putLl1Overflow(this, decision, token, alt);
+		ATNLl1TableSupport.putLl1Overflow(this, decision, token, alt);
 	}
 
 	/**
@@ -740,17 +740,17 @@ public class ATN {
 	 * {@link #LL1_NO_VIABLE_ALT}).
 	 */
 	final void learnLl1Alt(int decision, int token, int alt) {
-		ATNCacheSupport.learnLl1Alt(this, decision, token, alt);
+		ATNLl1TableSupport.learnLl1Alt(this, decision, token, alt);
 	}
 
 	final void ensureLl1Dense(int decisionCount) {
-		ATNCacheSupport.ensureLl1Dense(this, decisionCount, false);
+		ATNLl1TableSupport.ensureLl1Dense(this, decisionCount, false);
 	}
 
 	@NotNull
 	final ConcurrentContextInterner getContextCache() {
 		ConcurrentContextInterner cc = contextCache;
-		return cc != null ? cc : ATNCacheSupport.initContextCache(this);
+		return cc != null ? cc : ConcurrentContextInterner.initForATN(this);
 	}
 
 	public int getContextCacheSize() {
@@ -923,7 +923,7 @@ public class ATN {
 	 */
 	@NotNull
 	public IntervalSet getExpectedTokens(int stateNumber, @Nullable RuleContext context) {
-		return ATNCacheSupport.getExpectedTokens(this, stateNumber, context);
+		return LL1Analyzer.getExpectedTokens(this, stateNumber, context);
 	}
 
 	/**

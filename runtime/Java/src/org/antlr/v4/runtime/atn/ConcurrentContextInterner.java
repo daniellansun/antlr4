@@ -102,6 +102,30 @@ final class ConcurrentContextInterner {
 	}
 
 	/**
+	 * Lazily creates and publishes {@link ATN#contextCache}, sizing shards and
+	 * the lock-free depth-1 {@code emptyChildren} cache from the ATN's state
+	 * count strictly before volatile publication so {@code Tool}-side ATNs pay
+	 * zero interner allocation and deserialized ATNs avoid double allocation.
+	 */
+	@NotNull
+	static ConcurrentContextInterner initForATN(@NotNull ATN atn) {
+		synchronized (atn.shadowFullDfaLock) {
+			ConcurrentContextInterner cur = atn.contextCache;
+			if (cur != null) {
+				return cur;
+			}
+			ATNState[] snap = atn.statesSnapshot;
+			int n = snap != null ? snap.length : atn.states.size();
+			ConcurrentContextInterner created = forATN(atn.grammarType, n);
+			if (n > 0) {
+				created.hintMaxState(n);
+			}
+			atn.contextCache = created;
+			return created;
+		}
+	}
+
+	/**
 	 * Sizes the fixed-length {@link AtomicReferenceArray} depth-1 store once the
 	 * ATN's final state count is known (e.g., at the end of deserialization).
 	 *

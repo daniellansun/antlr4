@@ -11,7 +11,6 @@ import org.antlr.v4.tool.ANTLRMessage;
 import org.antlr.v4.tool.ANTLRToolListener;
 import org.apache.maven.plugin.logging.Log;
 import org.sonatype.plexus.build.incremental.BuildContext;
-import org.stringtemplate.v4.ST;
 
 import java.io.File;
 
@@ -30,6 +29,8 @@ public class Antlr4ErrorLog implements ANTLRToolListener {
     /**
      * Creates an instance of {@link Antlr4ErrorLog}.
      *
+     * @param tool The ANTLR tool instance
+     * @param buildContext The incremental build context
      * @param log The Maven log
      */
     public Antlr4ErrorLog(@NotNull Tool tool, @NotNull BuildContext buildContext, @NotNull Log log) {
@@ -47,10 +48,7 @@ public class Antlr4ErrorLog implements ANTLRToolListener {
      */
     @Override
     public void info(String message) {
-        if (tool.errMgr.formatWantsSingleLineMessage()) {
-            message = message.replace('\n', ' ');
-        }
-        log.info(message);
+        log.info(formatMessage(message));
     }
 
     /**
@@ -62,18 +60,7 @@ public class Antlr4ErrorLog implements ANTLRToolListener {
      */
     @Override
     public void error(ANTLRMessage message) {
-        ST msgST = tool.errMgr.getMessageTemplate(message);
-        String outputMsg = msgST.render();
-        if (tool.errMgr.formatWantsSingleLineMessage()) {
-            outputMsg = outputMsg.replace('\n', ' ');
-        }
-
-        log.error(outputMsg);
-
-        if (message.fileName != null) {
-            String text = message.getMessageTemplate(false).render();
-            buildContext.addMessage(new File(message.fileName), message.line, message.charPosition, text, BuildContext.SEVERITY_ERROR, message.getCause());
-        }
+        reportMessage(message, BuildContext.SEVERITY_ERROR);
     }
 
     /**
@@ -81,21 +68,29 @@ public class Antlr4ErrorLog implements ANTLRToolListener {
      * <p>
      * This implementation passes the message to the Maven log.
      * </p>
-     * @param message
+     * @param message The message to send to Maven.
      */
     @Override
     public void warning(ANTLRMessage message) {
-        ST msgST = tool.errMgr.getMessageTemplate(message);
-        String outputMsg = msgST.render();
-        if (tool.errMgr.formatWantsSingleLineMessage()) {
-            outputMsg = outputMsg.replace('\n', ' ');
+        reportMessage(message, BuildContext.SEVERITY_WARNING);
+    }
+
+    private String formatMessage(String message) {
+        return tool.errMgr.formatWantsSingleLineMessage() ? message.replace('\n', ' ') : message;
+    }
+
+    private void reportMessage(ANTLRMessage message, int severity) {
+        String outputMsg = formatMessage(tool.errMgr.getMessageTemplate(message).render());
+        if (severity == BuildContext.SEVERITY_ERROR) {
+            log.error(outputMsg);
         }
-
-        log.warn(outputMsg);
-
+        else {
+            log.warn(outputMsg);
+        }
         if (message.fileName != null) {
             String text = message.getMessageTemplate(false).render();
-            buildContext.addMessage(new File(message.fileName), message.line, message.charPosition, text, BuildContext.SEVERITY_WARNING, message.getCause());
+            buildContext.addMessage(
+                new File(message.fileName), message.line, message.charPosition, text, severity, message.getCause());
         }
     }
 }

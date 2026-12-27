@@ -6,6 +6,7 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -535,5 +536,50 @@ public class LL1Analyzer {
 		else {
 			_LOOKInternal(target, stopState, ctx, look, lookBusy, calledRuleStack, predicatePolicy, addEOF, nextDepth);
 		}
+	}
+
+	/**
+	 * Cold body of {@link ATN#getExpectedTokens(int, RuleContext)}.
+	 *
+	 * @param atn the ATN
+	 * @param stateNumber the ATN state number
+	 * @param context the full parse context, or {@code null}
+	 * @return the set of potentially valid input symbols
+	 * @throws IllegalArgumentException if {@code stateNumber} is invalid
+	 */
+	@NotNull
+	static IntervalSet getExpectedTokens(@NotNull ATN atn, int stateNumber, @Nullable RuleContext context) {
+		if (stateNumber < 0 || stateNumber >= atn.states.size()) {
+			throw new IllegalArgumentException("Invalid state number.");
+		}
+		RuleContext ctx = context;
+		ATNState s = atn.getCachedState(stateNumber);
+		if (s == null) {
+			throw new IllegalArgumentException("Invalid state number.");
+		}
+		IntervalSet following = atn.nextTokens(s);
+		if (!following.contains(Token.EPSILON)) {
+			return following;
+		}
+		IntervalSet expected = new IntervalSet();
+		expected.addAll(following);
+		while (ctx != null && ctx.invokingState >= 0 && following.contains(Token.EPSILON)) {
+			if (ctx.invokingState >= atn.states.size()) {
+				break;
+			}
+			ATNState invokingState = atn.getCachedState(ctx.invokingState);
+			if (invokingState == null || invokingState.getNumberOfTransitions() == 0) {
+				break;
+			}
+			RuleTransition rt = (RuleTransition) invokingState.transition(0);
+			following = atn.nextTokens(rt.followState);
+			expected.addAll(following);
+			ctx = ctx.parent;
+		}
+		expected.remove(Token.EPSILON);
+		if (following.contains(Token.EPSILON)) {
+			expected.add(Token.EOF);
+		}
+		return expected;
 	}
 }

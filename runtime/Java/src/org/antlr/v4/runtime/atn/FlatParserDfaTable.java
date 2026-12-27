@@ -301,7 +301,7 @@ final class FlatParserDfaTable {
 	}
 
 	/**
-	 * Cursorless L1d multi-token flat walk ({@code <= 220 B <= 325 B}, 5 GPRs,
+	 * Cursorless L1d multi-token flat walk ({@code <= 260 B <= 325 B}, 5 GPRs,
 	 * {@code exc = 0}). Performs two primitive array loads and one branch per
 	 * extra lookahead token without mutating {@code cts}.
 	 *
@@ -320,6 +320,11 @@ final class FlatParserDfaTable {
 		}
 		int st = stArr[idx];
 		if (st <= 0) {
+			if (st <= -2) {
+				return st >= -SLL_CONFLICT_BIAS
+					? -(st + 1)
+					: (allowSllConflict ? -(st + SLL_CONFLICT_BIAS) : EDGE_BAIL);
+			}
 			return st;
 		}
 		final byte[] clsArr = tokenClass;

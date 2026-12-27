@@ -45,161 +45,163 @@ final class DirectJavaStructEmitter {
 	static void emitStructDecl(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
 							   StructDecl struct, String tokenLabelType) throws IOException
 	{
-		if ((struct.interfaces != null && !struct.interfaces.isEmpty())
-				|| (struct.extensionMembers != null && !struct.extensionMembers.isEmpty())) {
+		if (isNonEmpty(struct.interfaces) || isNonEmpty(struct.extensionMembers)) {
 			throw UnsupportedModelNode.INSTANCE;
 		}
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
-		boolean hasAttrs = struct.attrs != null && !struct.attrs.isEmpty();
-		boolean hasGetters = struct.getters != null && !struct.getters.isEmpty();
-		boolean hasCtorAttrs = struct.ctorAttrs != null && !struct.ctorAttrs.isEmpty();
-		boolean hasDispatch = struct.dispatchMethods != null && !struct.dispatchMethods.isEmpty();
-
+		String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
 		w.s("public static class ").s(struct.name).s(" extends ");
 		if (contextSuperClass != null) DirectJavaActionEmitter.emitChunk(w, contextSuperClass, ctxPrefix);
 		else w.s("ParserRuleContext");
 		w.s(" {");
 
 		if (parser.compactContextClasses && parser.compactControlFlow) {
-			w.c(' ');
-			if (hasAttrs) {
-				emitPublicAttrsWrapped(w, struct.attrs, parser, tokenLabelType);
-				w.c(' ');
-			}
-			w.s("public ").s(struct.name).s("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } ");
-			if (hasCtorAttrs) {
-				w.s("public ").s(struct.name).s("(ParserRuleContext parent, int invokingState");
-				emitCtorParams(w, struct.ctorAttrs, parser, tokenLabelType);
-				w.s(") { super(parent, invokingState); ");
-				emitCtorAssignments(w, struct.ctorAttrs, " ");
-				w.s(" } ");
-			}
-			w.s("@Override public int getRuleIndex() { return ").s(parser.ruleIndexPrefix)
-				.s("RULE_").s(struct.derivedFromName).s("; }");
-			if (struct.provideCopyFrom && !hasCtorAttrs && !hasAttrs) {
-				w.s(" public ").s(struct.name).s("() { } public void copyFrom(")
-					.s(struct.name).s(" ctx) { super.copyFrom(ctx); }");
-			}
-			if (struct.provideCopyFrom && (hasCtorAttrs || hasAttrs)) {
-				w.s(" public ").s(struct.name).s("() { } public void copyFrom(")
-					.s(struct.name).s(" ctx) { super.copyFrom(ctx); ");
-				emitCopyFromAssignments(w, struct.attrs, " ");
-				w.s(" }");
-			}
-			w.nl();
-			// Java.stg:1228-1229: literal "\t" after <if(...)>, NOT pushIndent, so wrapped lines use enclosing indent.
-			if (hasGetters) {
-				w.c('\t');
-				emitGettersWrapped(w, struct.getters, parser);
-				w.nl();
-			}
-			if (hasDispatch) {
-				w.c('\t');
-				emitDispatchMethods(w, struct.dispatchMethods, parser, struct, " ");
-				w.nl();
-			}
-			w.c('}');
+			emitCompactInlineStructBody(w, parser, struct, tokenLabelType);
 		}
 		else if (parser.compactContextClasses) {
-			w.nl();
-			if (hasAttrs) {
-				w.c('\t');
-				emitPublicAttrsWrapped(w, struct.attrs, parser, tokenLabelType);
-				w.nl();
-			}
-			if (hasGetters) {
-				w.c('\t');
-				emitGettersWrapped(w, struct.getters, parser);
-				w.nl();
-			}
-			if (hasCtorAttrs) {
-				w.s("\tpublic ").s(struct.name).ln("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); }");
-				w.s("\tpublic ").s(struct.name).s("(ParserRuleContext parent, int invokingState");
-				emitCtorParams(w, struct.ctorAttrs, parser, tokenLabelType);
-				w.ln(") {").ln("\t\tsuper(parent, invokingState);").push("\t\t");
-				emitCtorAssignments(w, struct.ctorAttrs, "\n");
-				w.pop().nl().ln("\t}");
-				w.s("\t@Override public int getRuleIndex() { return ").s(parser.ruleIndexPrefix)
-					.s("RULE_").s(struct.derivedFromName).ln("; }");
-			}
-			else {
-				w.s("\tpublic ").s(struct.name).s("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } @Override public int getRuleIndex() { return ")
-					.s(parser.ruleIndexPrefix).s("RULE_").s(struct.derivedFromName).s("; }");
-				if (struct.provideCopyFrom && !hasAttrs) {
-					w.s(" public ").s(struct.name).s("() { } public void copyFrom(")
-						.s(struct.name).s(" ctx) { super.copyFrom(ctx); }");
-				}
-				w.nl();
-			}
-			if (struct.provideCopyFrom && (hasCtorAttrs || hasAttrs)) {
-				w.s("\tpublic ").s(struct.name).ln("() { }");
-				if (!hasAttrs) {
-					w.s("\tpublic void copyFrom(").s(struct.name).ln(" ctx) { super.copyFrom(ctx); }");
-				}
-				else {
-					w.s("\tpublic void copyFrom(").s(struct.name).ln(" ctx) {").ln("\t\tsuper.copyFrom(ctx);").push("\t\t");
-					emitCopyFromAssignments(w, struct.attrs, "\n");
-					w.pop().nl().ln("\t}");
-				}
-			}
-			if (hasDispatch) {
-				w.c('\t');
-				emitDispatchMethods(w, struct.dispatchMethods, parser, struct, "\n");
-				w.nl();
-			}
-			w.c('}');
+			emitCompactStructBody(w, parser, struct, tokenLabelType);
 		}
 		else {
-			emitLegacyStructDeclBody(w, parser, struct, tokenLabelType, hasAttrs, hasGetters, hasCtorAttrs, hasDispatch);
+			emitLegacyStructDeclBody(w, parser, struct, tokenLabelType);
 		}
 	}
 
-	private static void emitLegacyStructDeclBody(DirectJavaWriter w, Parser parser, StructDecl struct,
-												 String tokenLabelType, boolean hasAttrs, boolean hasGetters,
-												 boolean hasCtorAttrs, boolean hasDispatch) throws IOException
+	private static void emitCompactInlineStructBody(DirectJavaWriter w, Parser parser, StructDecl struct,
+													String tokenLabelType) throws IOException
 	{
+		boolean hasAttrs = isNonEmpty(struct.attrs);
+		boolean hasGetters = isNonEmpty(struct.getters);
+		boolean hasCtorAttrs = isNonEmpty(struct.ctorAttrs);
+		boolean hasDispatch = isNonEmpty(struct.dispatchMethods);
+
+		w.c(' ');
+		if (hasAttrs) {
+			emitPublicAttrs(w, struct.attrs, parser, tokenLabelType, true);
+			w.c(' ');
+		}
+		emitSuperCtorInline(w, struct.name);
+		w.c(' ');
+		if (hasCtorAttrs) {
+			emitCtorSignature(w, struct.name, struct.ctorAttrs, parser, tokenLabelType);
+			w.s(") { super(parent, invokingState); ");
+			emitFieldAssignments(w, struct.ctorAttrs, "", " ");
+			w.s(" } ");
+		}
+		emitRuleIndexMethod(w, parser, struct.derivedFromName);
+		if (struct.provideCopyFrom) {
+			w.s(" public ").s(struct.name).s("() { } public void copyFrom(")
+				.s(struct.name).s(" ctx) { super.copyFrom(ctx);");
+			if (hasAttrs) {
+				w.c(' ');
+				emitFieldAssignments(w, struct.attrs, "ctx.", " ");
+			}
+			w.s(" }");
+		}
+		w.nl();
+		if (hasGetters) {
+			w.c('\t');
+			emitGetters(w, struct.getters, parser, true);
+			w.nl();
+		}
+		if (hasDispatch) {
+			w.c('\t');
+			emitDispatchMethods(w, struct.dispatchMethods, parser, struct, " ");
+			w.nl();
+		}
+		w.c('}');
+	}
+
+	private static void emitCompactStructBody(DirectJavaWriter w, Parser parser, StructDecl struct,
+											  String tokenLabelType) throws IOException
+	{
+		boolean hasAttrs = isNonEmpty(struct.attrs);
+		boolean hasGetters = isNonEmpty(struct.getters);
+		boolean hasCtorAttrs = isNonEmpty(struct.ctorAttrs);
+		boolean hasDispatch = isNonEmpty(struct.dispatchMethods);
+
 		w.nl();
 		if (hasAttrs) {
-			w.push("\t");
-			boolean first = true;
-			for (Decl a : struct.attrs) {
-				if (!first) w.nl();
-				first = false;
-				w.s("public ");
-				emitDecl(w, a, parser, tokenLabelType);
-				w.c(';');
-			}
-			w.pop().nl();
+			w.c('\t');
+			emitPublicAttrs(w, struct.attrs, parser, tokenLabelType, true);
+			w.nl();
 		}
 		if (hasGetters) {
-			w.push("\t");
-			boolean first = true;
-			for (Decl g : struct.getters) {
-				if (!first) w.nl();
-				first = false;
-				emitDecl(w, g, parser, tokenLabelType);
-			}
-			w.pop().nl();
+			w.c('\t');
+			emitGetters(w, struct.getters, parser, true);
+			w.nl();
 		}
 		if (hasCtorAttrs) {
-			w.s("\tpublic ").s(struct.name).ln("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); }");
+			w.c('\t');
+			emitSuperCtorInline(w, struct.name);
+			w.nl().c('\t');
+			emitCtorSignature(w, struct.name, struct.ctorAttrs, parser, tokenLabelType);
+			w.ln(") {").ln("\t\tsuper(parent, invokingState);").push("\t\t");
+			emitFieldAssignments(w, struct.ctorAttrs, "", "\n");
+			w.pop().nl().ln("\t}").c('\t');
+			emitRuleIndexMethod(w, parser, struct.derivedFromName);
+			w.nl();
 		}
-		w.s("\tpublic ").s(struct.name).s("(ParserRuleContext parent, int invokingState");
-		if (hasCtorAttrs) emitCtorParams(w, struct.ctorAttrs, parser, tokenLabelType);
+		else {
+			w.c('\t');
+			emitSuperCtorInline(w, struct.name);
+			w.c(' ');
+			emitRuleIndexMethod(w, parser, struct.derivedFromName);
+			if (struct.provideCopyFrom && !hasAttrs) {
+				w.s(" public ").s(struct.name).s("() { } public void copyFrom(")
+					.s(struct.name).s(" ctx) { super.copyFrom(ctx); }");
+			}
+			w.nl();
+		}
+		if (struct.provideCopyFrom && (hasCtorAttrs || hasAttrs)) {
+			w.s("\tpublic ").s(struct.name).ln("() { }");
+			if (!hasAttrs) {
+				w.s("\tpublic void copyFrom(").s(struct.name).ln(" ctx) { super.copyFrom(ctx); }");
+			}
+			else {
+				w.s("\tpublic void copyFrom(").s(struct.name).ln(" ctx) {").ln("\t\tsuper.copyFrom(ctx);").push("\t\t");
+				emitFieldAssignments(w, struct.attrs, "ctx.", "\n");
+				w.pop().nl().ln("\t}");
+			}
+		}
+		if (hasDispatch) {
+			w.c('\t');
+			emitDispatchMethods(w, struct.dispatchMethods, parser, struct, "\n");
+			w.nl();
+		}
+		w.c('}');
+	}
+
+	private static void emitLegacyStructDeclBody(DirectJavaWriter w, Parser parser, StructDecl struct,
+												 String tokenLabelType) throws IOException
+	{
+		boolean hasAttrs = isNonEmpty(struct.attrs);
+		boolean hasGetters = isNonEmpty(struct.getters);
+		boolean hasCtorAttrs = isNonEmpty(struct.ctorAttrs);
+		boolean hasDispatch = isNonEmpty(struct.dispatchMethods);
+
+		w.nl();
+		emitLegacyAttrsAndGetters(w, parser, struct.attrs, struct.getters, tokenLabelType, hasAttrs, hasGetters);
+		if (hasCtorAttrs) {
+			w.c('\t');
+			emitSuperCtorInline(w, struct.name);
+			w.nl();
+		}
+		w.c('\t');
+		emitCtorSignature(w, struct.name, hasCtorAttrs ? struct.ctorAttrs : null, parser, tokenLabelType);
 		w.ln(") {").ln("\t\tsuper(parent, invokingState);");
 		if (hasCtorAttrs) {
 			w.push("\t\t");
-			emitCtorAssignments(w, struct.ctorAttrs, "\n");
+			emitFieldAssignments(w, struct.ctorAttrs, "", "\n");
 			w.pop().nl();
 		}
-		w.ln("\t}").s("\t@Override public int getRuleIndex() { return ").s(parser.ruleIndexPrefix)
-			.s("RULE_").s(struct.derivedFromName).ln("; }");
+		w.ln("\t}").c('\t');
+		emitRuleIndexMethod(w, parser, struct.derivedFromName);
+		w.nl();
 		if (struct.provideCopyFrom) {
 			w.s("\tpublic ").s(struct.name).ln("() { }").s("\tpublic void copyFrom(").s(struct.name).ln(" ctx) {")
 				.ln("\t\tsuper.copyFrom(ctx);");
 			if (hasAttrs) {
 				w.push("\t\t");
-				emitCopyFromAssignments(w, struct.attrs, "\n");
+				emitFieldAssignments(w, struct.attrs, "ctx.", "\n");
 				w.pop().nl();
 			}
 			w.ln("\t}");
@@ -216,23 +218,23 @@ final class DirectJavaStructEmitter {
 									   AltLabelStructDecl struct, String tokenLabelType) throws IOException
 	{
 		String parentCtx = DirectJavaWriter.capitalize(currentRule.name) + "Context";
-		boolean hasAttrs = struct.attrs != null && !struct.attrs.isEmpty();
-		boolean hasGetters = struct.getters != null && !struct.getters.isEmpty();
-		boolean hasDispatch = struct.dispatchMethods != null && !struct.dispatchMethods.isEmpty();
+		boolean hasAttrs = isNonEmpty(struct.attrs);
+		boolean hasGetters = isNonEmpty(struct.getters);
+		boolean hasDispatch = isNonEmpty(struct.dispatchMethods);
 
 		w.s("public static class ").s(struct.name).s(" extends ").s(parentCtx).s(" {");
 
 		if (parser.compactContextClasses && parser.compactControlFlow) {
 			w.c(' ');
 			if (hasAttrs) {
-				emitPublicAttrsWrapped(w, struct.attrs, parser, tokenLabelType);
+				emitPublicAttrs(w, struct.attrs, parser, tokenLabelType, true);
 				w.c(' ');
 			}
-			w.s("public ").s(struct.name).s("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } public ")
-				.s(struct.name).c('(').s(parentCtx).s(" ctx) { copyFrom(ctx); }");
+			emitSuperCtorInline(w, struct.name);
+			w.s(" public ").s(struct.name).c('(').s(parentCtx).s(" ctx) { copyFrom(ctx); }");
 			if (hasGetters) {
 				w.nl().push("\t");
-				emitGettersWrapped(w, struct.getters, parser);
+				emitGetters(w, struct.getters, parser, true);
 				w.pop();
 			}
 			if (hasDispatch) {
@@ -246,16 +248,17 @@ final class DirectJavaStructEmitter {
 			w.nl();
 			if (hasAttrs) {
 				w.c('\t');
-				emitPublicAttrsWrapped(w, struct.attrs, parser, tokenLabelType);
+				emitPublicAttrs(w, struct.attrs, parser, tokenLabelType, true);
 				w.nl();
 			}
 			if (hasGetters) {
 				w.c('\t');
-				emitGettersWrapped(w, struct.getters, parser);
+				emitGetters(w, struct.getters, parser, true);
 				w.nl();
 			}
-			w.s("\tpublic ").s(struct.name).s("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); } public ")
-				.s(struct.name).c('(').s(parentCtx).ln(" ctx) { copyFrom(ctx); }");
+			w.c('\t');
+			emitSuperCtorInline(w, struct.name);
+			w.s(" public ").s(struct.name).c('(').s(parentCtx).ln(" ctx) { copyFrom(ctx); }");
 			if (hasDispatch) {
 				w.c('\t');
 				emitDispatchMethods(w, struct.dispatchMethods, parser, struct, "\n");
@@ -265,28 +268,7 @@ final class DirectJavaStructEmitter {
 		}
 		else {
 			w.nl();
-			if (hasAttrs) {
-				w.push("\t");
-				boolean first = true;
-				for (Decl a : struct.attrs) {
-					if (!first) w.nl();
-					first = false;
-					w.s("public ");
-					emitDecl(w, a, parser, tokenLabelType);
-					w.c(';');
-				}
-				w.pop().nl();
-			}
-			if (hasGetters) {
-				w.push("\t");
-				boolean first = true;
-				for (Decl g : struct.getters) {
-					if (!first) w.nl();
-					first = false;
-					emitDecl(w, g, parser, tokenLabelType);
-				}
-				w.pop().nl();
-			}
+			emitLegacyAttrsAndGetters(w, parser, struct.attrs, struct.getters, tokenLabelType, hasAttrs, hasGetters);
 			w.s("\tpublic ").s(struct.name).ln("(ParserRuleContext parent, int invokingState) {")
 				.ln("\t\tsuper(parent, invokingState);").ln("\t}")
 				.s("\tpublic ").s(struct.name).c('(').s(parentCtx).ln(" ctx) { copyFrom(ctx); }");
@@ -299,11 +281,50 @@ final class DirectJavaStructEmitter {
 		}
 	}
 
-	private static void emitPublicAttrsWrapped(DirectJavaWriter w, Collection<Decl> attrs,
-											   Parser parser, String tokenLabelType) throws IOException {
+	private static void emitLegacyAttrsAndGetters(DirectJavaWriter w, Parser parser, Collection<Decl> attrs,
+												  Collection<Decl> getters, String tokenLabelType,
+												  boolean hasAttrs, boolean hasGetters) throws IOException {
+		if (hasAttrs) {
+			w.push("\t");
+			emitPublicAttrs(w, attrs, parser, tokenLabelType, false);
+			w.pop().nl();
+		}
+		if (hasGetters) {
+			w.push("\t");
+			emitGetters(w, getters, parser, false);
+			w.pop().nl();
+		}
+	}
+
+	private static void emitSuperCtorInline(DirectJavaWriter w, String structName) throws IOException {
+		w.s("public ").s(structName).s("(ParserRuleContext parent, int invokingState) { super(parent, invokingState); }");
+	}
+
+	private static void emitCtorSignature(DirectJavaWriter w, String structName, Collection<AttributeDecl> ctorAttrs,
+										  Parser parser, String tokenLabelType) throws IOException {
+		w.s("public ").s(structName).s("(ParserRuleContext parent, int invokingState");
+		if (ctorAttrs != null) {
+			for (AttributeDecl a : ctorAttrs) {
+				w.s(", ");
+				emitDecl(w, a, parser, tokenLabelType);
+			}
+		}
+	}
+
+	private static void emitRuleIndexMethod(DirectJavaWriter w, Parser parser, String derivedFromName)
+			throws IOException {
+		w.s("@Override public int getRuleIndex() { return ").s(parser.ruleIndexPrefix)
+			.s("RULE_").s(derivedFromName).s("; }");
+	}
+
+	private static void emitPublicAttrs(DirectJavaWriter w, Collection<Decl> attrs, Parser parser,
+										String tokenLabelType, boolean wrap) throws IOException {
 		boolean first = true;
 		for (Decl a : attrs) {
-			if (!first) w.s(" ").wrapNl();
+			if (!first) {
+				if (wrap) w.s(" ").wrapNl();
+				else w.nl();
+			}
 			first = false;
 			w.s("public ");
 			emitDecl(w, a, parser, tokenLabelType);
@@ -311,40 +332,26 @@ final class DirectJavaStructEmitter {
 		}
 	}
 
-	private static void emitGettersWrapped(DirectJavaWriter w, Collection<Decl> getters, Parser parser) throws IOException {
+	private static void emitGetters(DirectJavaWriter w, Collection<Decl> getters, Parser parser, boolean wrap)
+			throws IOException {
 		boolean first = true;
 		for (Decl g : getters) {
-			if (!first) w.s(" ").wrapNl();
+			if (!first) {
+				if (wrap) w.s(" ").wrapNl();
+				else w.nl();
+			}
 			first = false;
 			emitDecl(w, g, parser, "Token");
 		}
 	}
 
-	private static void emitCtorParams(DirectJavaWriter w, Collection<AttributeDecl> ctorAttrs,
-									   Parser parser, String tokenLabelType) throws IOException {
-		for (AttributeDecl a : ctorAttrs) {
-			w.s(", ");
-			emitDecl(w, a, parser, tokenLabelType);
-		}
-	}
-
-	private static void emitCtorAssignments(DirectJavaWriter w, Collection<AttributeDecl> ctorAttrs, String sep)
-			throws IOException {
+	private static void emitFieldAssignments(DirectJavaWriter w, Collection<? extends Decl> fields,
+											 String rhsPrefix, String sep) throws IOException {
 		boolean first = true;
-		for (AttributeDecl a : ctorAttrs) {
+		for (Decl f : fields) {
 			if (!first) w.w(sep);
 			first = false;
-			w.s("this.").s(a.name).s(" = ").s(a.name).c(';');
-		}
-	}
-
-	private static void emitCopyFromAssignments(DirectJavaWriter w, Collection<Decl> attrs, String sep)
-			throws IOException {
-		boolean first = true;
-		for (Decl a : attrs) {
-			if (!first) w.w(sep);
-			first = false;
-			w.s("this.").s(a.name).s(" = ctx.").s(a.name).c(';');
+			w.s("this.").s(f.name).s(" = ").s(rhsPrefix).s(f.name).c(';');
 		}
 	}
 
@@ -392,8 +399,49 @@ final class DirectJavaStructEmitter {
 		}
 	}
 
+	static void emitDeclList(DirectJavaWriter w, String attrName, Collection<? extends Decl> decls,
+							 String sep, Parser parser, String tokenLabelType,
+							 JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitDecls(w, attrName, decls, sep, false);
+			return;
+		}
+		emitDirectDecls(w, decls, sep, false, parser, tokenLabelType);
+	}
+
+	static void emitLeadingSepDeclList(DirectJavaWriter w, String attrName, Collection<? extends Decl> decls,
+									   String sep, Parser parser, String tokenLabelType,
+									   JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitDecls(w, attrName, decls, sep, true);
+			return;
+		}
+		emitDirectDecls(w, decls, sep, true, parser, tokenLabelType);
+	}
+
+	private static void emitDirectDecls(DirectJavaWriter w, Collection<? extends Decl> decls,
+										String sep, boolean leadingSep, Parser parser,
+										String tokenLabelType) throws IOException {
+		if (decls == null || decls.isEmpty()) {
+			return;
+		}
+		boolean first = true;
+		boolean newlineSep = "\n".equals(sep);
+		for (Decl d : decls) {
+			if (d == null) {
+				continue;
+			}
+			if (!first || leadingSep) {
+				if (newlineSep) w.nl();
+				else w.s(sep);
+			}
+			first = false;
+			emitDecl(w, d, parser, tokenLabelType);
+		}
+	}
+
 	static void emitDecl(DirectJavaWriter w, Decl d, Parser parser, String tokenLabelType) throws IOException {
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+		String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
 		if (d instanceof TokenListDecl) {
 			w.s("List<Token> ").s(d.name).s(" = new ArrayList<Token>()");
 		}
@@ -417,14 +465,8 @@ final class DirectJavaStructEmitter {
 			if (a.initValue != null && !a.initValue.isEmpty()) w.s(" = ").w(a.initValue);
 		}
 		else if (d instanceof ContextTokenListIndexedGetterDecl) {
-			if (parser.compactContextClasses) {
-				w.s("public TerminalNode ").s(d.name).s("(int i) { return getToken(")
-					.s(parser.name).c('.').s(d.name).s(", i); }");
-			}
-			else {
-				w.s("public TerminalNode ").s(d.name).ln("(int i) {").s("\treturn getToken(")
-					.s(parser.name).c('.').s(d.name).ln(", i);").c('}');
-			}
+			emitSingleOrBlockGetter(w, parser.compactContextClasses, "TerminalNode", d.name + "(int i)",
+				"getToken(" + parser.name + "." + d.name + ", i);");
 		}
 		else if (d instanceof ContextTokenListGetterDecl) {
 			w.s("public List<? extends TerminalNode> ").s(d.name).s("() { return getTokens(")
@@ -436,38 +478,36 @@ final class DirectJavaStructEmitter {
 		}
 		else if (d instanceof ContextRuleListIndexedGetterDecl) {
 			ContextRuleListIndexedGetterDecl r = (ContextRuleListIndexedGetterDecl) d;
-			if (parser.compactContextClasses) {
-				w.s("public ").s(r.ctxName).c(' ').s(r.name).s("(int i) { return getRuleContext(").s(r.ctxName).s(".class,i); }");
-			}
-			else {
-				w.s("public ").s(r.ctxName).c(' ').s(r.name).ln("(int i) {")
-					.s("\treturn getRuleContext(").s(r.ctxName).ln(".class,i);").c('}');
-			}
+			emitSingleOrBlockGetter(w, parser.compactContextClasses, r.ctxName, r.name + "(int i)",
+				"getRuleContext(" + r.ctxName + ".class,i);");
 		}
 		else if (d instanceof ContextRuleListGetterDecl) {
 			ContextRuleListGetterDecl r = (ContextRuleListGetterDecl) d;
-			if (parser.compactContextClasses) {
-				w.s("public List<? extends ").s(r.ctxName).s("> ").s(r.name)
-					.s("() { return getRuleContexts(").s(r.ctxName).s(".class); }");
-			}
-			else {
-				w.s("public List<? extends ").s(r.ctxName).s("> ").s(r.name).ln("() {")
-					.s("\treturn getRuleContexts(").s(r.ctxName).ln(".class);").c('}');
-			}
+			emitSingleOrBlockGetter(w, parser.compactContextClasses, "List<? extends " + r.ctxName + ">",
+				r.name + "()", "getRuleContexts(" + r.ctxName + ".class);");
 		}
 		else if (d instanceof ContextRuleGetterDecl) {
 			ContextRuleGetterDecl r = (ContextRuleGetterDecl) d;
-			if (parser.compactContextClasses) {
-				w.s("public ").s(r.ctxName).c(' ').s(r.name)
-					.s("() { return getRuleContext(").s(r.ctxName).s(".class,0); }");
-			}
-			else {
-				w.s("public ").s(r.ctxName).c(' ').s(r.name).ln("() {")
-					.s("\treturn getRuleContext(").s(r.ctxName).ln(".class,0);").c('}');
-			}
+			emitSingleOrBlockGetter(w, parser.compactContextClasses, r.ctxName, r.name + "()",
+				"getRuleContext(" + r.ctxName + ".class,0);");
 		}
 		else {
 			throw UnsupportedModelNode.INSTANCE;
 		}
+	}
+
+	private static void emitSingleOrBlockGetter(DirectJavaWriter w, boolean compact, String returnType,
+												String signature, String returnExpr) throws IOException {
+		w.s("public ").s(returnType).c(' ').s(signature);
+		if (compact) {
+			w.s(" { return ").s(returnExpr).s(" }");
+		}
+		else {
+			w.ln(" {").s("\treturn ").ln(returnExpr).c('}');
+		}
+	}
+
+	private static boolean isNonEmpty(Collection<?> c) {
+		return c != null && !c.isEmpty();
 	}
 }

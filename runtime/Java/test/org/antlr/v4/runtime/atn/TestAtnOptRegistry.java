@@ -81,7 +81,7 @@ public class TestAtnOptRegistry {
 		assertSame(reg, atn.optRegistry);
 		assertSame(reg, atn.getOptRegistry());
 		assertSame("double-checked slow path returns existing current registry",
-			reg, ATNCacheSupport.getOrCreateOptRegistry(atn));
+			reg, AtnOptRegistry.getOrCreate(atn));
 		assertNull("direct non-positive lookup on registry returns null", reg.getFixedLiteral(0));
 		assertSame(atn, reg.atn);
 		assertEquals(atn.structuralEpoch(), reg.structuralEpoch);
@@ -148,8 +148,19 @@ public class TestAtnOptRegistry {
 		ATN atn = ATNTestHelpers.buildParserAB();
 		atn.invalidateClosureTables();
 		assertNull(atn.optRegistry);
-		ATNCacheSupport.dropOptRegistry(atn);
+		AtnOptRegistry.drop(atn);
 		assertNull(atn.optRegistry);
+	}
+
+	@Test
+	public void resetKeywordModeDfasToleratesNullModeToDfa() {
+		ATN atn = buildLexerAbX();
+		AtnOptRegistry reg = atn.getOptRegistry();
+		reg.publishKeywordTable(0, new Object());
+		atn.modeToDFA = null;
+		AtnOptRegistry.drop(atn);
+		assertNull(atn.optRegistry);
+		assertSame(AtnOptRegistry.NO_KEYWORD_TABLE, reg.publishKeywordTable(0, new Object()));
 	}
 
 	@Test

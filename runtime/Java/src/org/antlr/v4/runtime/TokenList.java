@@ -67,7 +67,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	static final int COMPACT_CHANNEL_SHIFT = 24;
 	static final int COMPACT_LINE_SHIFT = 10;
 
-	private static final Token[] EMPTY_CHUNK = new Token[0];
+	static final Token[] EMPTY_CHUNK = new Token[0];
 
 	Token[][] chunks;
 	Token[] curChunk = EMPTY_CHUNK;
@@ -565,7 +565,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return getPackedFast(index);
 	}
 
-	private Token getPackedFast(int index) {
+	Token getPackedFast(int index) {
 		Token existing = getExistingObject(index);
 		return existing != null ? existing : materializeAt(index);
 	}
@@ -837,14 +837,6 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		return -2L;
 	}
 
-	private void resetPackedState(boolean keepPage0) {
-		TokenListSupport.resetPackedState(this, keepPage0);
-	}
-
-	private void demoteToObjectMode() {
-		TokenListSupport.demoteToObjectMode(this);
-	}
-
 	@Override
 	public int size() {
 		return size;
@@ -865,33 +857,13 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	@Override
 	public Token set(int index, Token element) {
-		if (index < 0 || index >= size) {
-			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
-		}
-		int c = index >>> CHUNK_SHIFT;
-		int slot = index & CHUNK_MASK;
-		if (!packedMode) {
-			Token[] chunk = chunks[c];
-			Token old = chunk[slot];
-			chunk[slot] = element;
-			return old;
-		}
-		if (element == null) {
-			demoteToObjectMode();
-			Token[] chunk = chunks[c];
-			Token old = chunk[slot];
-			chunk[slot] = null;
-			return old;
-		}
-		Token old = getPackedFast(index);
-		chunks[c][slot] = element;
-		return old;
+		return TokenListSupport.set(this, index, element);
 	}
 
 	@Override
 	public boolean add(Token element) {
 		if (element == null && packedMode) {
-			demoteToObjectMode();
+			TokenListSupport.demoteToObjectMode(this);
 		}
 		appendFast(element);
 		return true;
@@ -899,88 +871,16 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 
 	@Override
 	public void add(int index, Token element) {
-		if (index < 0 || index > size) {
-			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
-		}
-		if (index == size) {
-			if (element == null && packedMode) {
-				demoteToObjectMode();
-			}
-			appendFast(element);
-			return;
-		}
-		if (packedMode) {
-			demoteToObjectMode();
-		}
-		// Append dummy slot at end (which bumps modCount), then shift right from index..size-2
-		appendFast(null);
-		TokenListSupport.shiftRightAcrossChunks(chunks, index, size - 1);
-		chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK] = element;
+		TokenListSupport.addAt(this, index, element);
 	}
 
 	@Override
 	public Token remove(int index) {
-		if (index < 0 || index >= size) {
-			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
-		}
-		if (packedMode) {
-			demoteToObjectMode();
-		}
-		modCount++;
-		Token old = chunks[index >>> CHUNK_SHIFT][index & CHUNK_MASK];
-		int last = size - 1;
-		TokenListSupport.shiftLeftAcrossChunks(chunks, index, last);
-		chunks[last >>> CHUNK_SHIFT][last & CHUNK_MASK] = null;
-		size = last;
-		if (size == 0) {
-			curChunkIndex = 0;
-			curChunk = chunks[0];
-			curOffset = 0;
-		}
-		else {
-			int tailIndex = (size - 1) >>> CHUNK_SHIFT;
-			curChunkIndex = tailIndex;
-			curChunk = chunks[tailIndex];
-			curOffset = ((size - 1) & CHUNK_MASK) + 1;
-		}
-		return old;
+		return TokenListSupport.removeAt(this, index);
 	}
 
 	@Override
 	public void clear() {
-		modCount++;
-		if (packedMode) {
-			resetPackedState(true);
-			chunks = null;
-			curChunk = EMPTY_CHUNK;
-			curChunkIndex = 0;
-			curOffset = CHUNK_SIZE;
-			size = 0;
-			return;
-		}
-		if (chunks == null) {
-			size = 0;
-			return;
-		}
-		if (chunks.length > INITIAL_CHUNK_DIR) {
-			chunks = null;
-			curChunk = EMPTY_CHUNK;
-			curChunkIndex = 0;
-			curOffset = CHUNK_SIZE;
-			size = 0;
-			return;
-		}
-		if (size > 0) {
-			int firstClear = Math.min(size, CHUNK_SIZE);
-			Arrays.fill(chunks[0], 0, firstClear, null);
-			int usedChunks = (size + CHUNK_SIZE - 1) >>> CHUNK_SHIFT;
-			if (usedChunks > 1) {
-				Arrays.fill(chunks, 1, usedChunks, null);
-			}
-		}
-		size = 0;
-		curChunkIndex = 0;
-		curChunk = chunks[0];
-		curOffset = 0;
+		TokenListSupport.clear(this);
 	}
 }

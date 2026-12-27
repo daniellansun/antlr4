@@ -32,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.atom;
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.bufferedStream;
@@ -52,7 +53,7 @@ import static org.junit.Assert.fail;
 /**
  * Core unit tests for {@link ShadowFullDFA}: warm/cold context-sensitive walks on
  * {@link CommonTokenStream} and generic {@link TokenStream}, tail-call skipping and
- * {@link ATNCacheSupport} invoking return tables, precedence and predicated accept states,
+ * {@link InvokingReturnStateSupport} invoking return tables, precedence and predicated accept states,
  * cap overflow, epoch invalidation, and concurrent multi-thread access.
  */
 public class TestShadowFullDFA {
@@ -191,11 +192,11 @@ public class TestShadowFullDFA {
 		DFA negDfa = new DFA(atn.decisionToDFA[0].atnStartState, -1);
 		assertNull(ShadowFullDFA.getOrCreate(atn, negDfa));
 		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(sim, negDfa, cts1, 0, ctx1, false));
-		assertSame(ctx1, ShadowFullDFA.skipOptimizedTailCalls(atn, ctx1, false));
-		assertEquals(fx.r0Call1, ShadowFullDFA.skipOptimizedTailCalls(atn, ctx1, true).invokingState);
+		assertSame(ctx1, InvokingReturnStateSupport.skipOptimizedTailCalls(atn, ctx1, false));
+		assertEquals(fx.r0Call1, InvokingReturnStateSupport.skipOptimizedTailCalls(atn, ctx1, true).invokingState);
 		ContextSensitiveFixture nonTail = new ContextSensitiveFixture(false);
 		ParserRuleContext nonTailCtx = nonTail.ctxR1Via1();
-		assertSame(nonTailCtx, ShadowFullDFA.skipOptimizedTailCalls(nonTail.atn, nonTailCtx, true));
+		assertSame(nonTailCtx, InvokingReturnStateSupport.skipOptimizedTailCalls(nonTail.atn, nonTailCtx, true));
 	}
 
 	@Test
@@ -299,7 +300,7 @@ public class TestShadowFullDFA {
 	}
 
 	@Test
-	public void testInvokingReturnStatesSharingSkipAndInvalidation() {
+	public void testInvokingReturnStatesSharingSkipAndInvalidation() throws Exception {
 		AtnBuilder b = AtnBuilder.parser(4);
 		RuleStartState r0 = b.rule(0);
 		BasicState invNorm = b.basic(0), folNorm = b.basic(0);
@@ -317,7 +318,7 @@ public class TestShadowFullDFA {
 		eps(nonRule, r0.stopState);
 		ATN atn = b.build();
 
-		int[] table = ATNCacheSupport.buildInvokingReturnStates(atn);
+		int[] table = InvokingReturnStateSupport.buildInvokingReturnStates(atn);
 		assertEquals(folNorm.stateNumber, table[invNorm.stateNumber]);
 		assertEquals(folNonOpt.stateNumber, table[invNonOpt.stateNumber]);
 		assertEquals(~folOpt.stateNumber, table[invOpt.stateNumber]);
@@ -334,24 +335,55 @@ public class TestShadowFullDFA {
 		ParserRuleContext ctxOrphan = new ParserRuleContext(null, invOpt.stateNumber);
 
 		sim.optimize_tail_calls = true;
-		assertSame(ctxNorm, ATNCacheSupport.skipOptimizedTailCallsFast(sim, table, ctxOptChain));
-		assertEquals(folNorm.stateNumber, ATNCacheSupport.resolveReturnStateSlow(sim, table, ctxNorm));
-		assertSame(ParserRuleContext.EMPTY, ATNCacheSupport.skipOptimizedTailCallsFast(sim, table, ctxOrphan));
+		assertSame(ctxNorm, InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, table, ctxOptChain));
+		assertEquals(folNorm.stateNumber, InvokingReturnStateSupport.resolveReturnStateSlow(sim, table, ctxNorm));
+		assertSame(ParserRuleContext.EMPTY, InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, table, ctxOrphan));
 		assertEquals(PredictionContext.EMPTY_FULL_STATE_KEY,
-			ATNCacheSupport.resolveReturnStateSlow(sim, table, ParserRuleContext.EMPTY));
+			InvokingReturnStateSupport.resolveReturnStateSlow(sim, table, ParserRuleContext.EMPTY));
 
 		sim.optimize_tail_calls = false;
-		assertSame(ctxOptChain, ATNCacheSupport.skipOptimizedTailCallsFast(sim, table, ctxOptChain));
-		assertEquals(folOpt.stateNumber, ATNCacheSupport.resolveReturnStateSlow(sim, table, ctxOptChain));
+		assertSame(ctxOptChain, InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, table, ctxOptChain));
+		assertEquals(folOpt.stateNumber, InvokingReturnStateSupport.resolveReturnStateSlow(sim, table, ctxOptChain));
 
 		sim.optimize_tail_calls = true;
 		int[] shortTable = new int[1];
-		assertSame(ctxNorm, ATNCacheSupport.skipOptimizedTailCallsFast(sim, shortTable, ctxNorm));
-		assertEquals(folNorm.stateNumber, ATNCacheSupport.resolveReturnStateSlow(sim, shortTable, ctxNorm));
+		assertSame(ctxNorm, InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, shortTable, ctxNorm));
+		assertEquals(folNorm.stateNumber, InvokingReturnStateSupport.resolveReturnStateSlow(sim, shortTable, ctxNorm));
 
 		atn.invalidateClosureTables();
 		assertNull(atn.shadowFullDfas);
 		assertNotNull(ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[0]));
+
+		// Deterministic structural-epoch race behind shadowFullDfaLock: stale getOrCreate must return null and leave shadowFullDfas null
+		atn.invalidateClosureTables();
+		final java.util.concurrent.atomic.AtomicReference<ShadowFullDFA> racedResult =
+			new java.util.concurrent.atomic.AtomicReference<ShadowFullDFA>();
+		final java.util.concurrent.atomic.AtomicReference<Throwable> racedError =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
+		Thread raceThread;
+		synchronized (atn.shadowFullDfaLock) {
+			raceThread = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						racedResult.set(ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[0]));
+					}
+					catch (Throwable t) {
+						racedError.set(t);
+					}
+				}
+			});
+			raceThread.start();
+			while (raceThread.getState() != Thread.State.BLOCKED && raceThread.isAlive()) {
+				Thread.yield();
+			}
+			atn.bumpStructuralEpoch();
+		}
+		raceThread.join(10_000L);
+		assertFalse(raceThread.isAlive());
+		assertNull(racedError.get());
+		assertNull("stale ShadowFullDFA.getOrCreate after epoch bump must return null", racedResult.get());
+		assertNull("stale ShadowFullDFA.getOrCreate must not publish shadowFullDfas", atn.shadowFullDfas);
 	}
 
 	@Test
@@ -435,5 +467,75 @@ public class TestShadowFullDFA {
 		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(
 			new ParserATNSimulator(dummyParser(eofFx.atn, empty), eofFx.atn),
 			eofFx.atn.decisionToDFA[1], empty, 0, ctx1, false));
+	}
+
+	@Test
+	public void testStaleStructuralEpochRejectionAcrossWarmInstallGrowAndReturnTable() {
+		ContextSensitiveFixture fx = new ContextSensitiveFixture(true);
+		ATN atn = fx.atn;
+		DFA dfa1 = atn.decisionToDFA[1];
+		ParserATNSimulator sim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn);
+		ParserRuleContext ctx1 = fx.ctxR1Via1();
+
+		// 1. Warm up ShadowFullDFA at epoch E, then bump structuralEpoch directly (simulating pre-clear window)
+		assertEquals(1, ShadowFullDFA.predict(sim, dfa1, primedStream(1, 2), 0, ctx1, false));
+		ShadowFullDFA staleShadow = ShadowFullDFA.getOrCreate(atn, dfa1);
+		assertNotNull(staleShadow);
+		int oldEpoch = atn.structuralEpoch();
+		assertEquals(oldEpoch, staleShadow.structuralEpoch);
+		assertEquals(1, ShadowFullDFA.tryWarmPredict(sim, dfa1, primedStream(1, 2), 0, ctx1, false));
+
+		atn.bumpStructuralEpoch();
+		int newEpoch = atn.structuralEpoch();
+		assertTrue(newEpoch != oldEpoch);
+
+		// tryWarmPredict MUST reject staleShadow immediately
+		assertEquals("tryWarmPredict must reject ShadowFullDFA from stale structuralEpoch",
+			ATN.INVALID_ALT_NUMBER, ShadowFullDFA.tryWarmPredict(sim, dfa1, primedStream(1, 2), 0, ctx1, false));
+
+		// resolveInvokingReturnStates MUST ignore stale entries and rebuild fresh table
+		AtomicReferenceArray<ShadowFullDFA> tables = atn.shadowFullDfas;
+		assertNotNull(tables);
+		int[] rebuilt = ShadowFullDFA.resolveInvokingReturnStates(atn, tables, newEpoch);
+		assertNotSame("resolveInvokingReturnStates must not reuse stale-epoch invokingReturnStates",
+			staleShadow.invokingReturnStates, rebuilt);
+		assertNotSame(staleShadow.invokingReturnStates, ShadowFullDFA.resolveInvokingReturnStates(atn, null, newEpoch));
+		assertNotSame(staleShadow.invokingReturnStates,
+			ShadowFullDFA.resolveInvokingReturnStates(atn, new AtomicReferenceArray<ShadowFullDFA>(2), newEpoch));
+
+		// getOrInstallInSlot (via getOrCreate) MUST NOT return staleShadow; replaces slot with fresh structuralEpoch
+		ShadowFullDFA refreshed = ShadowFullDFA.getOrCreate(atn, dfa1);
+		assertNotNull(refreshed);
+		assertNotSame(staleShadow, refreshed);
+		assertEquals(newEpoch, refreshed.structuralEpoch);
+		assertNotSame(staleShadow.invokingReturnStates, refreshed.invokingReturnStates);
+
+		// resolveInvokingReturnStates with mixed stale (slot 0) + fresh (slot 1) reuses slot 1's table
+		AtomicReferenceArray<ShadowFullDFA> mixed = new AtomicReferenceArray<ShadowFullDFA>(2);
+		mixed.set(0, staleShadow);
+		mixed.set(1, refreshed);
+		assertSame("resolveInvokingReturnStates must reuse matching-epoch table after skipping stale slot",
+			refreshed.invokingReturnStates, ShadowFullDFA.resolveInvokingReturnStates(atn, mixed, newEpoch));
+
+		// allocateOrGrowAndGet MUST drop stale slots while preserving fresh slots & reusing fresh invokingReturnStates
+		atn.shadowFullDfas = mixed;
+		DFA grownDfa = new DFA(atn.decisionToDFA[0].atnStartState, 4);
+		ShadowFullDFA grownEntry = ShadowFullDFA.getOrCreate(atn, grownDfa);
+		assertNotNull(grownEntry);
+		assertEquals(newEpoch, grownEntry.structuralEpoch);
+		assertEquals(5, atn.shadowFullDfas.length());
+		assertNull("stale slot 0 must be filtered out during allocateOrGrowAndGet", atn.shadowFullDfas.get(0));
+		assertSame("fresh slot 1 must be preserved during allocateOrGrowAndGet", refreshed, atn.shadowFullDfas.get(1));
+		assertSame("new slot must reuse fresh slot 1 invokingReturnStates",
+			refreshed.invokingReturnStates, grownEntry.invokingReturnStates);
+
+		// allocateOrGrowAndGet when ALL existing slots are stale must drop them & allocate fresh invokingReturnStates
+		AtomicReferenceArray<ShadowFullDFA> allStale = new AtomicReferenceArray<ShadowFullDFA>(2);
+		allStale.set(0, staleShadow);
+		atn.shadowFullDfas = allStale;
+		ShadowFullDFA grownFresh = ShadowFullDFA.getOrCreate(atn, new DFA(atn.decisionToDFA[0].atnStartState, 5));
+		assertNotNull(grownFresh);
+		assertNull(atn.shadowFullDfas.get(0));
+		assertNotSame(staleShadow.invokingReturnStates, grownFresh.invokingReturnStates);
 	}
 }

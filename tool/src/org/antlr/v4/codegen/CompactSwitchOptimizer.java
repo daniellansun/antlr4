@@ -179,7 +179,7 @@ final class CompactSwitchOptimizer {
 		long afterSwitchBytes = (remSpan + 5L <= 3L + 2L * remCases)
 			? (16L + 4L * remSpan)
 			: (12L + 8L * remCases);
-		long testOverheadBytes = estimateTestBytes(test) + 6L;
+		long testOverheadBytes = estimateTestSetInline(test) + 6L;
 		long savedBytes = lookupBytes - (afterSwitchBytes + testOverheadBytes);
 		if (savedBytes < MIN_SAVED_BYTES) {
 			return;
@@ -199,7 +199,19 @@ final class CompactSwitchOptimizer {
 		function.addLocalDecl(new TokenTypeDecl(factory, "_la"));
 	}
 
-	private static int estimateTestBytes(TestSetInline s) {
+	/**
+	 * Estimates Java 8 bytecode size of a {@link TestSetInline} boolean expression.
+	 *
+	 * <p>Owned here rather than on {@link RuleBytecodeEstimator} so Cold Tool
+	 * sparse-switch optimization never classloads {@code RuleBytecodeEstimator}
+	 * when {@code -perf-lint} and huge-rule outlining are inactive.</p>
+	 *
+	 * @param s inline test expression (may be {@code null})
+	 * @return estimated bytecode bytes
+	 */
+	static int estimateTestSetInline(TestSetInline s) {
+		if (s == null) return 0;
+		if (s.helperName != null) return 5;
 		int total = 0;
 		if (s.bitsets != null) {
 			for (int i = 0; i < s.bitsets.length; i++) {

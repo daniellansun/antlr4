@@ -19,12 +19,12 @@ import org.antlr.v4.codegen.model.decl.Decl;
 
 import java.io.IOException;
 import java.util.Collection;
-import java.util.Map;
 
 /**
- * Direct Java emitter for rule functions ({@link RuleFunction},
+ * Single-author Java emitter for rule functions ({@link RuleFunction},
  * {@link LeftRecursiveRuleFunction}, {@link LeftFactoredRuleFunction},
- * {@link LeftUnfactoredRuleFunction}) without ST4.
+ * {@link LeftUnfactoredRuleFunction}) shared by both the ST4-free direct path
+ * and the ST4 {@code Java.stg} bridge.
  */
 final class DirectJavaRuleEmitter {
 	private DirectJavaRuleEmitter() {
@@ -41,13 +41,7 @@ final class DirectJavaRuleEmitter {
 			w.nl();
 		}
 		if (rf.altLabelCtxs != null && !rf.altLabelCtxs.isEmpty()) {
-			boolean first = true;
-			for (AltLabelStructDecl altCtx : rf.altLabelCtxs.values()) {
-				if (!first) w.nl();
-				first = false;
-				DirectJavaStructEmitter.emitAltLabelStructDecl(w, parser, rf, altCtx, tokenLabelType);
-			}
-			w.nl();
+			emitAltLabelContexts(w, parser, rf, tokenLabelType);
 		}
 	}
 
@@ -55,13 +49,14 @@ final class DirectJavaRuleEmitter {
 								 RuleFunction rf, String tokenLabelType, boolean includeContexts) throws IOException
 	{
 		if (rf instanceof LeftRecursiveRuleFunction) {
-			emitLeftRecursiveRule(w, parser, contextSuperClass, (LeftRecursiveRuleFunction) rf, tokenLabelType, includeContexts);
+			emitLeftRecursiveRule(w, parser, contextSuperClass, (LeftRecursiveRuleFunction) rf,
+				tokenLabelType, includeContexts);
 		}
 		else if (rf instanceof LeftFactoredRuleFunction) {
-			emitLeftFactoredOrUnfactoredRule(w, parser, rf, tokenLabelType, true);
+			emitLeftFactoredOrUnfactoredRuleBody(w, parser, rf, tokenLabelType, null, true);
 		}
 		else if (rf instanceof LeftUnfactoredRuleFunction) {
-			emitLeftFactoredOrUnfactoredRule(w, parser, rf, tokenLabelType, false);
+			emitLeftFactoredOrUnfactoredRuleBody(w, parser, rf, tokenLabelType, null, false);
 		}
 		else {
 			emitNormalRule(w, parser, contextSuperClass, rf, tokenLabelType, includeContexts);
@@ -69,57 +64,59 @@ final class DirectJavaRuleEmitter {
 	}
 
 	private static void emitNormalRule(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
-									   RuleFunction rf, String tokenLabelType, boolean includeContexts) throws IOException
+									   RuleFunction rf, String tokenLabelType, boolean includeContexts)
+			throws IOException
 	{
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
-		if (!parser.compactControlFlow) w.nl();
+		if (!isCompactControlFlow(parser)) w.nl();
 		if (includeContexts) {
 			if (rf.ruleCtx != null) {
 				DirectJavaStructEmitter.emitStructDecl(w, parser, contextSuperClass, rf.ruleCtx, tokenLabelType);
 				w.nl();
 			}
 			if (rf.altLabelCtxs != null && !rf.altLabelCtxs.isEmpty()) {
-				boolean first = true;
-				for (AltLabelStructDecl altCtx : rf.altLabelCtxs.values()) {
-					if (!first) w.nl();
-					first = false;
-					DirectJavaStructEmitter.emitAltLabelStructDecl(w, parser, rf, altCtx, tokenLabelType);
-				}
-				w.nl();
+				emitAltLabelContexts(w, parser, rf, tokenLabelType);
 			}
 		}
-		if (!parser.compactControlFlow) w.nl();
-		emitRuleHeader(w, parser, rf, tokenLabelType, ",");
+		if (!isCompactControlFlow(parser)) w.nl();
+		emitNormalRuleBody(w, parser, rf, tokenLabelType, null);
+	}
 
-		if (rf.deferredLL1Block != null) {
-			emitDeferredLL1Body(w, parser, rf, tokenLabelType, ctxPrefix);
+	static void emitNormalRuleBody(DirectJavaWriter w, Parser parser, RuleFunction rf,
+								   String tokenLabelType, JavaChildEmitter children) throws IOException
+	{
+		String ctxPrefix = ctxPrefix(parser);
+		emitRuleHeader(w, parser, rf, tokenLabelType, children, ",");
+
+		RuleFunction.EntryKind entryKind = rf.resolveEntryKind();
+		if (entryKind == RuleFunction.EntryKind.DEFERRED_LL1_BLOCK) {
+			emitDeferredLL1Body(w, parser, rf, tokenLabelType, children, ctxPrefix);
 		}
-		else if (rf.deferredAltBlock != null) {
-			emitDeferredAltBody(w, parser, rf, tokenLabelType, ctxPrefix);
+		else if (entryKind == RuleFunction.EntryKind.DEFERRED_ALT_BLOCK) {
+			emitDeferredAltBody(w, parser, rf, tokenLabelType, children, ctxPrefix);
 		}
 		else {
-			emitStandardRulePreamble(w, parser, rf, ctxPrefix);
-			emitInitAndLocals(w, parser, rf, tokenLabelType);
+			emitStandardRulePreamble(w, entryKind, rf, ctxPrefix);
+			emitInitAndLocals(w, parser, rf, tokenLabelType, children, ctxPrefix);
 			w.ln("\ttry {");
 			if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
-			// Java.stg:606: <endif>\t\t<code> -> literal "\t\t" on first line only (NOT pushIndent).
 			w.s("\t\t");
-			DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
+			DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "code", rf.code, false, children);
 			w.nl();
-			emitPostambleAndAfter(w, parser, rf, tokenLabelType);
-			emitRuleTailStandard(w, parser, rf);
+			emitPostambleAndAfter(w, parser, rf, tokenLabelType, children, ctxPrefix);
+			emitRuleTailStandard(w, parser, rf, children, ctxPrefix);
 		}
 		w.nl();
-		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, true);
+		emitOutlinedHelpers(w, parser, rf, tokenLabelType, true, children);
 	}
 
 	private static void emitDeferredLL1Body(DirectJavaWriter w, Parser parser, RuleFunction rf,
-											String tokenLabelType, String ctxPrefix) throws IOException
+											String tokenLabelType, JavaChildEmitter children, String ctxPrefix)
+			throws IOException
 	{
 		String initExpr = rf.directAltHasListener
 			? ("_parseListeners != null ? new " + ctxPrefix + rf.ctxType + "(_ctx, _parentState) : null")
 			: "null";
-		if (parser.compactControlFlow) {
+		if (isCompactControlFlow(parser)) {
 			w.s("\tint _parentState = getState(); ").s(ctxPrefix).s(rf.ctxType).s(" _localctx = ")
 				.s(initExpr).ln("; boolean _synced = false;");
 			if (rf.directAltHasListener) {
@@ -137,21 +134,22 @@ final class DirectJavaRuleEmitter {
 					.ln("\t\t_synced = true;").ln("\t}");
 			}
 		}
-		emitLocalsDeferred(w, rf.locals, parser, tokenLabelType);
-		w.ln("try {");
+		emitLocalsDeferred(w, parser, rf, tokenLabelType, children);
+		w.ln("\ttry {");
 		if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
 		w.ln("\t\tfor (;;) {").push("\t\t\t");
-		DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
+		DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "code", rf.code, false, children);
 		w.pop().nl().ln("\t\t\tbreak;").ln("\t\t}");
-		emitPostambleAndAfter(w, parser, rf, tokenLabelType);
-		emitRuleTailDeferred(w, parser, rf);
+		emitPostambleAndAfter(w, parser, rf, tokenLabelType, children, ctxPrefix);
+		emitRuleTailDeferred(w, parser, rf, children, ctxPrefix);
 	}
 
 	private static void emitDeferredAltBody(DirectJavaWriter w, Parser parser, RuleFunction rf,
-											String tokenLabelType, String ctxPrefix) throws IOException
+											String tokenLabelType, JavaChildEmitter children, String ctxPrefix)
+			throws IOException
 	{
 		String init = "_parseListeners != null ? new " + ctxPrefix + rf.ctxType + "(_ctx, _parentState) : null;";
-		if (parser.compactControlFlow) {
+		if (isCompactControlFlow(parser)) {
 			w.s("\tint _parentState = getState(); ").s(ctxPrefix).s(rf.ctxType).s(" _localctx = ").ln(init);
 		}
 		else {
@@ -160,20 +158,19 @@ final class DirectJavaRuleEmitter {
 		}
 		w.s("\tif (_localctx != null) enterRule(_localctx, ").i(rf.startState.stateNumber)
 			.s(", RULE_").s(rf.name).ln(");");
-		emitLocalsDeferred(w, rf.locals, parser, tokenLabelType);
-		w.ln("try {");
+		emitLocalsDeferred(w, parser, rf, tokenLabelType, children);
+		w.ln("\ttry {");
 		if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
 		w.s("\t\t");
-		DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
+		DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "code", rf.code, false, children);
 		w.nl();
-		emitPostambleAndAfter(w, parser, rf, tokenLabelType);
-		emitRuleTailDeferred(w, parser, rf);
+		emitPostambleAndAfter(w, parser, rf, tokenLabelType, children, ctxPrefix);
+		emitRuleTailDeferred(w, parser, rf, children, ctxPrefix);
 	}
 
-	private static void emitStandardRulePreamble(DirectJavaWriter w, Parser parser, RuleFunction rf, String ctxPrefix)
-			throws IOException {
-		// Java.stg:592-600: \t<parser.ctxPrefix> uses ST4 INDENT-before-expr semantics.
-		if (rf.directAltLabel != null) {
+	private static void emitStandardRulePreamble(DirectJavaWriter w, RuleFunction.EntryKind entryKind,
+												 RuleFunction rf, String ctxPrefix) throws IOException {
+		if (entryKind == RuleFunction.EntryKind.DIRECT_ALT_LABEL) {
 			String capAlt = DirectJavaWriter.capitalize(rf.directAltLabel);
 			w.indentExpr("\t", ctxPrefix).s(rf.ctxType).s(" _localctx = ");
 			if (rf.directAltHasListener) {
@@ -185,13 +182,13 @@ final class DirectJavaRuleEmitter {
 			}
 			w.s("\tenterRule(_localctx, ").i(rf.startState.stateNumber).s(", RULE_").s(rf.name).ln(");");
 		}
-		else if (rf.compactSingleAltEntry) {
+		else if (entryKind == RuleFunction.EntryKind.COMPACT_SINGLE_ALT_ENTRY) {
 			w.indentExpr("\t", ctxPrefix).s(rf.ctxType).s(" _localctx = _enter1(new ").s(ctxPrefix).s(rf.ctxType)
 				.s("(_ctx, getState()");
 			emitRuleArgNames(w, rf.args);
 			w.s("), ").i(rf.startState.stateNumber).s(", RULE_").s(rf.name).ln(");");
 		}
-		else if (rf.compactRuleEntry) {
+		else if (entryKind == RuleFunction.EntryKind.COMPACT_RULE_ENTRY) {
 			w.indentExpr("\t", ctxPrefix).s(rf.ctxType).s(" _localctx = _enter(new ").s(ctxPrefix).s(rf.ctxType)
 				.s("(_ctx, getState()");
 			emitRuleArgNames(w, rf.args);
@@ -205,63 +202,65 @@ final class DirectJavaRuleEmitter {
 		}
 	}
 
-	private static void emitLeftFactoredOrUnfactoredRule(DirectJavaWriter w, Parser parser, RuleFunction rf,
-														 String tokenLabelType, boolean factored) throws IOException
+	static void emitLeftFactoredOrUnfactoredRuleBody(DirectJavaWriter w, Parser parser, RuleFunction rf,
+													 String tokenLabelType, JavaChildEmitter children,
+													 boolean factored) throws IOException
 	{
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+		String ctxPrefix = ctxPrefix(parser);
 		emitModifiers(w, rf.modifiers, "private final ");
 		w.s(ctxPrefix).s(rf.ctxType).c(' ').s(rf.name).c('(');
-		emitArgDecls(w, rf.args, parser, tokenLabelType, ",");
+		DirectJavaStructEmitter.emitDeclList(w, "args", rf.args, ",", parser, tokenLabelType, children);
 		w.ln(") throws RecognitionException {");
 		w.indentExpr("\t", ctxPrefix).s(rf.ctxType).s(" _localctx = new ").s(ctxPrefix).s(rf.ctxType)
 			.s("(_ctx, getState()");
 		emitRuleArgNames(w, rf.args);
 		w.ln(");").s(factored ? "\tenterLeftFactoredRule(_localctx, " : "\tenterRule(_localctx, ")
 			.i(rf.startState.stateNumber).s(", RULE_").s(rf.variantOf).ln(");");
-		emitInitAndLocals(w, parser, rf, tokenLabelType);
+		emitInitAndLocals(w, parser, rf, tokenLabelType, children, ctxPrefix);
 		w.ln("\ttry {");
 		if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
 		w.s("\t\t");
-		DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
+		DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "code", rf.code, false, children);
 		w.nl();
-		emitPostambleAndAfter(w, parser, rf, tokenLabelType);
-		emitRuleTailStandard(w, parser, rf);
-		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, false);
+		emitPostambleAndAfter(w, parser, rf, tokenLabelType, children, ctxPrefix);
+		emitRuleTailStandard(w, parser, rf, children, ctxPrefix);
+		emitOutlinedHelpers(w, parser, rf, tokenLabelType, false, children);
 	}
 
 	private static void emitLeftRecursiveRule(DirectJavaWriter w, Parser parser, ActionChunk contextSuperClass,
 											  LeftRecursiveRuleFunction rf, String tokenLabelType,
 											  boolean includeContexts) throws IOException
 	{
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
-		if (!parser.compactControlFlow) w.nl();
+		if (!isCompactControlFlow(parser)) w.nl();
 		if (includeContexts) {
 			if (rf.ruleCtx != null) {
 				DirectJavaStructEmitter.emitStructDecl(w, parser, contextSuperClass, rf.ruleCtx, tokenLabelType);
 			}
 			w.nl();
 			if (rf.altLabelCtxs != null && !rf.altLabelCtxs.isEmpty()) {
-				boolean first = true;
-				for (AltLabelStructDecl altCtx : rf.altLabelCtxs.values()) {
-					if (!first) w.nl();
-					first = false;
-					DirectJavaStructEmitter.emitAltLabelStructDecl(w, parser, rf, altCtx, tokenLabelType);
-				}
-				w.nl();
+				emitAltLabelContexts(w, parser, rf, tokenLabelType);
 			}
 		}
 		else {
 			w.nl();
 		}
-		if (!parser.compactControlFlow) w.nl();
+		if (!isCompactControlFlow(parser)) w.nl();
+		emitLeftRecursiveRuleBody(w, parser, rf, tokenLabelType, null);
+	}
+
+	static void emitLeftRecursiveRuleBody(DirectJavaWriter w, Parser parser, LeftRecursiveRuleFunction rf,
+										  String tokenLabelType, JavaChildEmitter children) throws IOException
+	{
+		String ctxPrefix = ctxPrefix(parser);
+		boolean compactCtrl = isCompactControlFlow(parser);
 		w.s("@RuleVersion(");
-		emitVersionAction(w, rf.namedActions, ctxPrefix);
-		w.c(')').c(parser.compactControlFlow ? ' ' : '\n');
+		emitVersionAction(w, rf, ctxPrefix, children);
+		w.c(')').c(compactCtrl ? ' ' : '\n');
 		emitModifiers(w, rf.modifiers, "public final ");
 		w.s(ctxPrefix).s(rf.ctxType).c(' ').s(rf.name).c('(');
-		emitArgDecls(w, rf.args, parser, tokenLabelType, ", ");
+		DirectJavaStructEmitter.emitDeclList(w, "args", rf.args, ", ", parser, tokenLabelType, children);
 		w.s(") throws RecognitionException {");
-		if (parser.compactControlFlow) {
+		if (compactCtrl) {
 			w.s(" return ").s(rf.name).s("(0");
 			emitRuleArgNames(w, rf.args);
 			w.s("); }");
@@ -273,15 +272,10 @@ final class DirectJavaRuleEmitter {
 		}
 
 		w.s("private ").s(ctxPrefix).s(rf.ctxType).c(' ').s(rf.name).s("(int _p");
-		if (rf.args != null && !rf.args.isEmpty()) {
-			for (Decl a : rf.args) {
-				w.s(", ");
-				DirectJavaStructEmitter.emitDecl(w, a, parser, tokenLabelType);
-			}
-		}
+		DirectJavaStructEmitter.emitLeadingSepDeclList(w, "args", rf.args, ", ", parser, tokenLabelType, children);
 		w.ln(") throws RecognitionException {");
 
-		if (parser.compactControlFlow) {
+		if (compactCtrl) {
 			w.s("\tParserRuleContext _parentctx = _ctx; int _parentState = getState(); int _startState = ")
 				.i(rf.startState.stateNumber).ln(";");
 			if (rf.deferredLeftRec) {
@@ -322,28 +316,30 @@ final class DirectJavaRuleEmitter {
 			}
 		}
 
-		emitInitAndLocals(w, parser, rf, tokenLabelType);
+		emitInitAndLocals(w, parser, rf, tokenLabelType, children, ctxPrefix);
 		w.ln("\ttry {");
 		if (rf.hasLookaheadBlock) w.ln("\t\tint _alt;");
 		w.s("\t\t");
-		DirectJavaOpEmitter.emitSrcOps(w, parser, rf.code, tokenLabelType, false);
+		DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "code", rf.code, false, children);
 		w.nl();
-		emitPostambleAndAfter(w, parser, rf, tokenLabelType);
-		emitLeftRecTail(w, parser, rf, ctxPrefix);
+		emitPostambleAndAfter(w, parser, rf, tokenLabelType, children, ctxPrefix);
+		emitLeftRecTail(w, parser, rf, children, ctxPrefix);
 		if (rf.directPrecSwitch != null) {
 			emitDirectPrecSwitchHelper(w, rf.directPrecSwitch);
 		}
-		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, false);
+		emitOutlinedHelpers(w, parser, rf, tokenLabelType, false, children);
 	}
 
-	private static void emitLeftRecTail(DirectJavaWriter w, Parser parser, LeftRecursiveRuleFunction rf, String ctxPrefix)
-			throws IOException {
+	private static void emitLeftRecTail(DirectJavaWriter w, Parser parser, LeftRecursiveRuleFunction rf,
+										JavaChildEmitter children, String ctxPrefix) throws IOException {
 		boolean hasExcs = rf.exceptions != null && !rf.exceptions.isEmpty();
 		boolean hasFinally = rf.finallyAction != null;
-		if (parser.compactControlFlow && !hasExcs && !hasFinally) {
+		boolean compactCtrl = isCompactControlFlow(parser);
+		boolean fusedDeferred = isFusedDeferredAltEntry(parser);
+		if (compactCtrl && !hasExcs && !hasFinally) {
 			w.s("\t} catch (RecognitionException re) { ");
 			if (rf.deferredLeftRec) {
-				if (parser.fusedDeferredAltEntry) {
+				if (fusedDeferred) {
 					w.s("if (_localctx == null) _localctx = _enterRecDeferredError(new ").s(ctxPrefix).s(rf.ctxType)
 						.s("(_parentctx, _parentState), ").i(rf.startState.stateNumber).s(", RULE_").s(rf.name).s("); ");
 				}
@@ -361,16 +357,13 @@ final class DirectJavaRuleEmitter {
 		w.ln("\t}");
 		if (hasExcs) {
 			w.push("\t");
-			for (int i = 0, n = rf.exceptions.size(); i < n; i++) {
-				if (i > 0) w.nl();
-				DirectJavaActionEmitter.emitExceptionClause(w, rf.exceptions.get(i), ctxPrefix);
-			}
+			DirectJavaActionEmitter.emitExceptions(w, rf.exceptions, ctxPrefix, children);
 			w.pop().nl();
 		}
 		else {
 			w.ln("\tcatch (RecognitionException re) {");
 			if (rf.deferredLeftRec) {
-				if (parser.fusedDeferredAltEntry) {
+				if (fusedDeferred) {
 					w.s("\t\tif (_localctx == null) _localctx = _enterRecDeferredError(new ").s(ctxPrefix).s(rf.ctxType)
 						.s("(_parentctx, _parentState), ").i(rf.startState.stateNumber).s(", RULE_").s(rf.name).ln(");");
 				}
@@ -386,7 +379,7 @@ final class DirectJavaRuleEmitter {
 		w.ln("\tfinally {");
 		if (hasFinally) {
 			w.push("\t\t");
-			DirectJavaActionEmitter.emitAction(w, rf.finallyAction, ctxPrefix);
+			DirectJavaActionEmitter.emitFinallyAction(w, rf.finallyAction, ctxPrefix, children);
 			w.pop().nl();
 		}
 		w.ln(rf.deferredLeftRec ? "\t\tif (_localctx != null) unrollRecursionContexts(_parentctx); else _unrollDeferredRec(_parentctx);" : "\t\tunrollRecursionContexts(_parentctx);");
@@ -410,18 +403,30 @@ final class DirectJavaRuleEmitter {
 	}
 
 	private static void emitRuleHeader(DirectJavaWriter w, Parser parser, RuleFunction rf,
-									   String tokenLabelType, String argSep) throws IOException {
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+									   String tokenLabelType, JavaChildEmitter children, String argSep)
+			throws IOException {
+		String ctxPrefix = ctxPrefix(parser);
 		w.s("@RuleVersion(");
-		emitVersionAction(w, rf.namedActions, ctxPrefix);
-		w.c(')').c(parser.compactControlFlow ? ' ' : '\n');
+		emitVersionAction(w, rf, ctxPrefix, children);
+		w.c(')').c(isCompactControlFlow(parser) ? ' ' : '\n');
 		emitModifiers(w, rf.modifiers, "public final ");
 		w.s(ctxPrefix).s(rf.ctxType).c(' ').s(rf.name).c('(');
-		emitArgDecls(w, rf.args, parser, tokenLabelType, argSep);
+		DirectJavaStructEmitter.emitDeclList(w, "args", rf.args, argSep, parser, tokenLabelType, children);
 		w.ln(") throws RecognitionException {");
 	}
 
-	private static void emitModifiers(DirectJavaWriter w, Collection<String> mods, String fallback) throws IOException {
+	private static void emitAltLabelContexts(DirectJavaWriter w, Parser parser, RuleFunction rf,
+											 String tokenLabelType) throws IOException {
+		boolean first = true;
+		for (AltLabelStructDecl altCtx : rf.altLabelCtxs.values()) {
+			if (!first) w.nl();
+			first = false;
+			DirectJavaStructEmitter.emitAltLabelStructDecl(w, parser, rf, altCtx, tokenLabelType);
+		}
+		w.nl();
+	}
+
+	static void emitModifiers(DirectJavaWriter w, Collection<String> mods, String fallback) throws IOException {
 		if (mods != null && !mods.isEmpty()) {
 			for (String m : mods) w.s(m).c(' ');
 		}
@@ -430,22 +435,11 @@ final class DirectJavaRuleEmitter {
 		}
 	}
 
-	private static void emitVersionAction(DirectJavaWriter w, Map<String, Action> namedActions, String ctxPrefix)
-			throws IOException {
-		Action ver = namedActions != null ? namedActions.get("version") : null;
-		if (ver != null) DirectJavaActionEmitter.emitAction(w, ver, ctxPrefix);
+	private static void emitVersionAction(DirectJavaWriter w, RuleFunction rf, String ctxPrefix,
+										  JavaChildEmitter children) throws IOException {
+		Action ver = rf.namedActions != null ? rf.namedActions.get("version") : null;
+		if (ver != null) DirectJavaActionEmitter.emitNamedAction(w, rf.namedActions, "version", ctxPrefix, children);
 		else w.c('0');
-	}
-
-	private static void emitArgDecls(DirectJavaWriter w, Collection<? extends Decl> args,
-									 Parser parser, String tokenLabelType, String sep) throws IOException {
-		if (args == null || args.isEmpty()) return;
-		boolean first = true;
-		for (Decl a : args) {
-			if (!first) w.s(sep);
-			first = false;
-			DirectJavaStructEmitter.emitDecl(w, a, parser, tokenLabelType);
-		}
 	}
 
 	private static void emitRuleArgNames(DirectJavaWriter w, Collection<? extends Decl> args) throws IOException {
@@ -453,103 +447,86 @@ final class DirectJavaRuleEmitter {
 		for (Decl a : args) w.s(", ").s(a.name);
 	}
 
-	private static void emitInitAndLocals(DirectJavaWriter w, Parser parser, RuleFunction rf, String tokenLabelType)
+	private static void emitInitAndLocals(DirectJavaWriter w, Parser parser, RuleFunction rf,
+										  String tokenLabelType, JavaChildEmitter children, String ctxPrefix)
 			throws IOException {
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
 		Action init = rf.namedActions != null ? rf.namedActions.get("init") : null;
 		if (init != null) {
 			w.c('\t');
-			DirectJavaActionEmitter.emitAction(w, init, ctxPrefix);
+			DirectJavaActionEmitter.emitNamedAction(w, rf.namedActions, "init", ctxPrefix, children);
 			w.nl();
 		}
 		if (rf.locals != null && !rf.locals.isEmpty()) {
 			w.c('\t');
-			boolean first = true;
-			for (Decl d : rf.locals) {
-				if (!first) w.nl();
-				first = false;
-				DirectJavaStructEmitter.emitDecl(w, d, parser, tokenLabelType);
-			}
+			DirectJavaStructEmitter.emitDeclList(w, "locals", rf.locals, "\n", parser, tokenLabelType, children);
 			w.nl();
 		}
 	}
 
-	private static void emitLocalsDeferred(DirectJavaWriter w, Collection<? extends Decl> locals,
-										   Parser parser, String tokenLabelType) throws IOException {
-		if (locals == null || locals.isEmpty()) return;
+	private static void emitLocalsDeferred(DirectJavaWriter w, Parser parser, RuleFunction rf,
+										   String tokenLabelType, JavaChildEmitter children) throws IOException {
+		if (rf.locals == null || rf.locals.isEmpty()) return;
 		w.push("\t");
-		boolean first = true;
-		for (Decl d : locals) {
-			if (!first) w.nl();
-			first = false;
-			DirectJavaStructEmitter.emitDecl(w, d, parser, tokenLabelType);
-		}
+		DirectJavaStructEmitter.emitDeclList(w, "locals", rf.locals, "\n", parser, tokenLabelType, children);
 		w.pop().nl();
 	}
 
-	private static void emitPostambleAndAfter(DirectJavaWriter w, Parser parser, RuleFunction rf, String tokenLabelType)
+	private static void emitPostambleAndAfter(DirectJavaWriter w, Parser parser, RuleFunction rf,
+											  String tokenLabelType, JavaChildEmitter children, String ctxPrefix)
 			throws IOException {
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
 		if (rf.postamble != null && !rf.postamble.isEmpty()) {
 			w.s("\t\t");
-			DirectJavaOpEmitter.emitSrcOps(w, parser, rf.postamble, tokenLabelType, true);
+			DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "postamble", rf.postamble, true, children);
 			w.nl();
 		}
 		Action after = rf.namedActions != null ? rf.namedActions.get("after") : null;
 		if (after != null) {
 			w.s("\t\t");
-			DirectJavaActionEmitter.emitAction(w, after, ctxPrefix);
+			DirectJavaActionEmitter.emitNamedAction(w, rf.namedActions, "after", ctxPrefix, children);
 			w.nl();
 		}
 	}
 
-	private static void emitRuleTailStandard(DirectJavaWriter w, Parser parser, RuleFunction rf) throws IOException {
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+	private static void emitRuleTailStandard(DirectJavaWriter w, Parser parser, RuleFunction rf,
+											 JavaChildEmitter children, String ctxPrefix) throws IOException {
 		boolean hasExcs = rf.exceptions != null && !rf.exceptions.isEmpty();
 		boolean hasFinally = rf.finallyAction != null;
-		if (parser.compactControlFlow && !hasExcs && !hasFinally) {
+		if (isCompactControlFlow(parser) && !hasExcs && !hasFinally) {
 			w.s("\t} catch (RecognitionException re) { _recover(_localctx, re); } finally { exitRule(); } return _localctx; }");
 			return;
 		}
-		// Java.stg:523-529 uses <% ... %> (strips newlines and leading indentation inside the template).
 		w.s("\t}");
 		if (hasExcs) {
-			for (int i = 0, n = rf.exceptions.size(); i < n; i++) {
-				if (i > 0) w.nl();
-				DirectJavaActionEmitter.emitExceptionClause(w, rf.exceptions.get(i), ctxPrefix);
-			}
+			DirectJavaActionEmitter.emitExceptions(w, rf.exceptions, ctxPrefix, children);
 		}
-		else if (parser.compactAltBlocks) {
+		else if (isCompactAltBlocks(parser)) {
 			w.s("catch (RecognitionException re) { _recover(_localctx, re); }");
 		}
 		else {
 			w.s("catch (RecognitionException re) {\t_recover(_localctx, re);}");
 		}
-		emitRuleFinally(w, parser, rf.finallyAction, false, ctxPrefix);
+		emitRuleFinally(w, parser, rf.finallyAction, false, ctxPrefix, children);
 		w.s("return _localctx;}");
 	}
 
-	private static void emitRuleTailDeferred(DirectJavaWriter w, Parser parser, RuleFunction rf) throws IOException {
-		String ctxPrefix = parser.ctxPrefix != null ? parser.ctxPrefix : "";
+	private static void emitRuleTailDeferred(DirectJavaWriter w, Parser parser, RuleFunction rf,
+											 JavaChildEmitter children, String ctxPrefix) throws IOException {
 		boolean hasExcs = rf.exceptions != null && !rf.exceptions.isEmpty();
 		boolean hasFinally = rf.finallyAction != null;
-		if (parser.compactControlFlow && !hasExcs && !hasFinally && parser.fusedDeferredAltEntry) {
+		boolean fusedDeferred = isFusedDeferredAltEntry(parser);
+		if (isCompactControlFlow(parser) && !hasExcs && !hasFinally && fusedDeferred) {
 			w.s("\t} catch (RecognitionException re) { if (_localctx == null) _localctx = _enterDeferredError(new ")
 				.s(ctxPrefix).s(rf.ctxType).s("(_ctx, _parentState), ").i(rf.startState.stateNumber)
 				.s(", RULE_").s(rf.name).s("); _recover(_localctx, re); } finally { if (_localctx != null) exitRule(); } return _localctx; }");
 			return;
 		}
-		// Java.stg:531-537 uses <% ... %>.
 		w.s("\t}");
 		if (hasExcs) {
-			for (int i = 0, n = rf.exceptions.size(); i < n; i++) {
-				if (i > 0) w.nl();
-				DirectJavaActionEmitter.emitExceptionClause(w, rf.exceptions.get(i), ctxPrefix);
-			}
+			DirectJavaActionEmitter.emitExceptions(w, rf.exceptions, ctxPrefix, children);
 		}
 		else {
 			w.s("catch (RecognitionException re) {");
-			if (parser.fusedDeferredAltEntry) {
+			if (fusedDeferred) {
 				w.s("\tif (_localctx == null) _localctx = _enterDeferredError(new ").s(ctxPrefix).s(rf.ctxType)
 					.s("(_ctx, _parentState), ").i(rf.startState.stateNumber).s(", RULE_").s(rf.name).s(");");
 			}
@@ -560,23 +537,50 @@ final class DirectJavaRuleEmitter {
 			}
 			w.s("\t_recover(_localctx, re);}");
 		}
-		emitRuleFinally(w, parser, rf.finallyAction, true, ctxPrefix);
+		emitRuleFinally(w, parser, rf.finallyAction, true, ctxPrefix, children);
 		w.s("return _localctx;}");
 	}
 
 	private static void emitRuleFinally(DirectJavaWriter w, Parser parser, Action finallyAction,
-										boolean guardNull, String ctxPrefix) throws IOException {
-		if (finallyAction == null && parser.compactAltBlocks) {
+										boolean guardNull, String ctxPrefix, JavaChildEmitter children)
+			throws IOException {
+		if (finallyAction == null && isCompactAltBlocks(parser)) {
 			w.s(guardNull ? "finally { if (_localctx != null) exitRule(); }" : "finally { exitRule(); }");
 		}
 		else {
 			w.s("finally {");
 			if (finallyAction != null) {
-				DirectJavaActionEmitter.emitAction(w, finallyAction, ctxPrefix);
+				DirectJavaActionEmitter.emitFinallyAction(w, finallyAction, ctxPrefix, children);
 			}
 			if (guardNull) w.s("\tif (_localctx != null) {\t\texitRule();\t}");
 			else w.s("\texitRule();");
 			w.c('}');
 		}
+	}
+
+	private static void emitOutlinedHelpers(DirectJavaWriter w, Parser parser, RuleFunction rf,
+											String tokenLabelType, boolean trailingNewline,
+											JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitOutlinedHelpers(w, rf, trailingNewline);
+			return;
+		}
+		DirectJavaOpEmitter.emitOutlinedHelpers(w, parser, rf, tokenLabelType, trailingNewline);
+	}
+
+	static String ctxPrefix(Parser parser) {
+		return parser != null ? parser.ctxPrefix : "";
+	}
+
+	static boolean isCompactControlFlow(Parser parser) {
+		return parser != null && parser.compactControlFlow;
+	}
+
+	private static boolean isCompactAltBlocks(Parser parser) {
+		return parser != null && parser.compactAltBlocks;
+	}
+
+	private static boolean isFusedDeferredAltEntry(Parser parser) {
+		return parser != null && parser.fusedDeferredAltEntry;
 	}
 }

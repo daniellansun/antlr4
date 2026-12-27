@@ -130,23 +130,31 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	 * @since 4.13.2.25
 	 */
 	public void end() {
-		FlatCstParserSupport.SessionState snap = sessionState;
-		if (parser != null && snap != null) {
-			sessionState = null;
-			if (deferredSyncState >= 0) {
-				if (!FlatCstParserSupport.isMatchedEOF(parser)) {
-					FlatCstBuilderOps.flushDeferredSync(this);
+		try {
+			FlatCstParserSupport.SessionState snap = sessionState;
+			if (parser != null && snap != null) {
+				sessionState = null;
+				try {
+					if (deferredSyncState >= 0) {
+						if (!FlatCstParserSupport.isMatchedEOF(parser)) {
+							FlatCstBuilderOps.flushDeferredSync(this);
+						}
+						else {
+							deferredSyncState = -1;
+							deferredLivePrefix = 0;
+						}
+					}
 				}
-				else {
-					deferredSyncState = -1;
-					deferredLivePrefix = 0;
+				finally {
+					FlatCstParserSupport.endSession(parser, snap);
 				}
 			}
-			FlatCstParserSupport.endSession(parser, snap);
 		}
-		predictSpine = null;
-		if (poolSlot != null) {
-			FlatCstBuilderOps.releaseScratch(this);
+		finally {
+			predictSpine = null;
+			if (poolSlot != null) {
+				FlatCstBuilderOps.releaseScratch(this);
+			}
 		}
 	}
 
@@ -504,7 +512,7 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	public int adaptivePredict(int decision) {
 		Parser p = parser;
 		if (p == null) {
-			FlatCstBuilderOps.requireParser(this);
+			p = FlatCstBuilderOps.requireParser(this);
 		}
 		int alt = FlatCstParserSupport.tryFastSll(p, decision);
 		return alt > 0 ? alt : FlatCstBuilderOps.predictSlow(this, decision);

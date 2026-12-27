@@ -12,6 +12,7 @@ import org.antlr.v4.runtime.misc.MultiMap;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Utils;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
@@ -24,7 +25,6 @@ import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.compiler.util.scan.InclusionScanException;
 import org.codehaus.plexus.compiler.util.scan.SimpleSourceInclusionScanner;
 import org.codehaus.plexus.compiler.util.scan.SourceInclusionScanner;
-import org.codehaus.plexus.compiler.util.scan.mapping.SourceMapping;
 import org.codehaus.plexus.compiler.util.scan.mapping.SuffixMapping;
 import org.sonatype.plexus.build.incremental.BuildContext;
 
@@ -36,13 +36,13 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.io.Writer;
-import java.net.URI;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -259,6 +259,9 @@ public class Antlr4Mojo extends AbstractMojo {
     public void execute() throws MojoExecutionException, MojoFailureException {
         Log log = getLog();
         outputEncoding = validateEncoding(outputEncoding);
+        if (inputEncoding != null && !inputEncoding.isEmpty()) {
+            inputEncoding = validateEncoding(inputEncoding);
+        }
         logDebugConfiguration(log);
 
         if (!sourceDirectory.isDirectory()) {
@@ -279,11 +282,11 @@ public class Antlr4Mojo extends AbstractMojo {
         Set<File> grammarFiles;
         Set<File> importGrammarFiles;
         List<List<String>> argumentSets;
-        Map<File, Set<String>> priorOutputs = new java.util.LinkedHashMap<File, Set<String>>();
+        Map<File, Set<String>> priorOutputs = new LinkedHashMap<File, Set<String>>();
         try {
-            grammarFiles = getGrammarFiles(sourceDirectory);
-            importGrammarFiles = getImportFiles(sourceDirectory);
-            argumentSets = processGrammarFiles(commandArgs, grammarFiles, dependencies, sourceDirectory, priorOutputs);
+            grammarFiles = getGrammarFiles();
+            importGrammarFiles = getImportFiles();
+            argumentSets = processGrammarFiles(commandArgs, grammarFiles, dependencies, priorOutputs);
         } catch (Exception e) {
             log.error(e);
             throw new MojoExecutionException("Fatal error occured while evaluating the names of the grammar files to analyze", e);
@@ -336,14 +339,11 @@ public class Antlr4Mojo extends AbstractMojo {
         }
     }
 
-    private void runToolArgumentSets(List<List<String>> argumentSets,
-                                     Set<File> grammarFiles,
-                                     Set<File> importGrammarFiles,
-                                     GrammarDependencies dependencies,
+    private void runToolArgumentSets(List<List<String>> argumentSets, Set<File> grammarFiles,
+                                     Set<File> importGrammarFiles, GrammarDependencies dependencies,
                                      Log log) throws MojoExecutionException, MojoFailureException {
         boolean analyzed = false;
-        Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache =
-            new HashMap<String, org.antlr.v4.tool.ast.GrammarRootAST>();
+        Map<String, GrammarRootAST> parsedAstCache = new HashMap<String, GrammarRootAST>();
         for (List<String> args : argumentSets) {
             CustomTool customTool = createToolInstance(args, dependencies, parsedAstCache, log);
             tool = customTool;
@@ -365,16 +365,14 @@ public class Antlr4Mojo extends AbstractMojo {
         }
     }
 
-    private Tool createToolInstance(List<String> args,
-                                    GrammarDependencies dependencies,
-                                    Log log) throws MojoFailureException {
+    private Tool createToolInstance(List<String> args, GrammarDependencies dependencies, Log log)
+            throws MojoFailureException {
         return createToolInstance(args, dependencies, null, log);
     }
 
-    private CustomTool createToolInstance(List<String> args,
-                                          GrammarDependencies dependencies,
-                                          Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache,
-                                          Log log) throws MojoFailureException {
+    private CustomTool createToolInstance(List<String> args, GrammarDependencies dependencies,
+                                          Map<String, GrammarRootAST> parsedAstCache, Log log)
+            throws MojoFailureException {
         try {
             return new CustomTool(args.toArray(EMPTY_STRING_ARRAY), dependencies, parsedAstCache, buildContext, sourceDirectory);
         } catch (Exception e) {
@@ -383,10 +381,8 @@ public class Antlr4Mojo extends AbstractMojo {
         }
     }
 
-    private void analyzeDependencies(GrammarDependencies dependencies,
-                                     Set<File> grammarFiles,
-                                     Set<File> importGrammarFiles,
-                                     Log log) throws MojoFailureException {
+    private void analyzeDependencies(GrammarDependencies dependencies, Set<File> grammarFiles,
+                                     Set<File> importGrammarFiles, Log log) throws MojoFailureException {
         try {
             dependencies.analyze(grammarFiles, importGrammarFiles, tool);
         } catch (Exception e) {
@@ -405,56 +401,50 @@ public class Antlr4Mojo extends AbstractMojo {
 
 	private List<String> getCommandArguments() {
 		List<String> args = new ArrayList<String>();
-		if (getOutputDirectory() != null) {
-			args.add("-o");
-			args.add(outputDirectory.getAbsolutePath());
+		File outputDir = getOutputDirectory();
+		if (outputDir != null) {
+			appendOption(args, "-o", outputDir.getAbsolutePath());
 		}
-		if (getLibDirectory() != null && getLibDirectory().isDirectory()) {
-			args.add("-lib");
-			args.add(libDirectory.getAbsolutePath());
+		File libDir = getLibDirectory();
+		if (libDir != null && libDir.isDirectory()) {
+			appendOption(args, "-lib", libDir.getAbsolutePath());
 		}
 		if (inputEncoding != null && !inputEncoding.isEmpty()) {
-			args.add("-encoding");
 			outputEncoding = inputEncoding;
-			args.add(inputEncoding);
+			appendOption(args, "-encoding", inputEncoding);
 		}
-		appendToolFlags(args);
+		appendFlag(args, atn, "-atn");
+		args.add(listener ? "-listener" : "-no-listener");
+		args.add(visitor ? "-visitor" : "-no-visitor");
+		appendFlag(args, treatWarningsAsErrors, "-Werror");
+		appendFlag(args, forceATN, "-Xforce-atn");
+		appendFlag(args, exactOutputDir, "-Xexact-output-dir");
+		String fmt = trimmedOrEmpty(messageFormat);
+		if (!fmt.isEmpty()) {
+			appendOption(args, "-message-format", fmt);
+		}
+		appendFlag(args, longMessages, "-long-messages");
+		appendFlag(args, splitParser, "-split-parser");
 		appendOptionsAndArguments(args);
 		return args;
 	}
 
-	private void appendToolFlags(List<String> args) {
-		if (atn) {
-			args.add("-atn");
+	private static void appendFlag(List<String> args, boolean enabled, String flag) {
+		if (enabled) {
+			args.add(flag);
 		}
-		args.add(listener ? "-listener" : "-no-listener");
-		args.add(visitor ? "-visitor" : "-no-visitor");
-		if (treatWarningsAsErrors) {
-			args.add("-Werror");
-		}
-		if (forceATN) {
-			args.add("-Xforce-atn");
-		}
-		if (exactOutputDir) {
-			args.add("-Xexact-output-dir");
-		}
-		if (messageFormat != null && !messageFormat.trim().isEmpty()) {
-			args.add("-message-format");
-			args.add(messageFormat.trim());
-		}
-		if (longMessages) {
-			args.add("-long-messages");
-		}
-		if (splitParser) {
-			args.add("-split-parser");
-		}
+	}
+
+	private static void appendOption(List<String> args, String flag, String value) {
+		args.add(flag);
+		args.add(value);
 	}
 
 	private void appendOptionsAndArguments(List<String> args) {
 		if (options != null) {
 			for (Map.Entry<String, String> option : options.entrySet()) {
 				if (option.getKey() != null) {
-					args.add(String.format("-D%s=%s", option.getKey(), option.getValue()));
+					args.add("-D" + option.getKey() + "=" + option.getValue());
 				}
 			}
 		}
@@ -463,175 +453,133 @@ public class Antlr4Mojo extends AbstractMojo {
 		}
 	}
 
-    /**
-     *
-     * @param sourceDirectory
-     * @exception InclusionScanException
-     */
     @NotNull
-    private List<List<String>> processGrammarFiles(
-        List<String> args,
-        Set<File> grammarFiles,
-        GrammarDependencies dependencies,
-        File sourceDirectory,
-        Map<File, Set<String>> priorOutputs) throws InclusionScanException, IOException {
-
-        // Determine which grammars must be processed based on configuration digest,
-        // SHA-256 content/dependency digests, and expected generated output presence.
-        Set<File> grammarFilesToProcess = new HashSet<File>();
+    private List<List<String>> processGrammarFiles(List<String> args, Set<File> grammarFiles,
+                                                   GrammarDependencies dependencies,
+                                                   Map<File, Set<String>> priorOutputs) throws IOException {
+        Set<File> toProcess = new HashSet<File>();
         boolean configChanged = dependencies.isConfigChanged();
-
         for (File grammarFile : grammarFiles) {
-            if (needsProcessing(grammarFile, dependencies, configChanged)) {
-                Set<String> prev = dependencies.snapshotRelativeOutputs(grammarFile);
-                if (!prev.isEmpty()) {
-                    priorOutputs.put(grammarFile, prev);
-                }
-                dependencies.clearGeneratedOutputs(grammarFile);
-                grammarFilesToProcess.add(grammarFile);
+            if (!needsProcessing(grammarFile, dependencies, configChanged)) {
+                continue;
             }
+            Set<String> prev = dependencies.snapshotRelativeOutputs(grammarFile);
+            if (!prev.isEmpty()) {
+                priorOutputs.put(grammarFile, prev);
+            }
+            dependencies.clearGeneratedOutputs(grammarFile);
+            toProcess.add(grammarFile);
         }
 
-        grammarFiles = grammarFilesToProcess;
-
-        if (grammarFiles.isEmpty()) {
+        if (toProcess.isEmpty()) {
             getLog().info("No grammars to process");
-			return Collections.emptyList();
-		}
+            return Collections.emptyList();
+        }
 
-		MultiMap<String, File> grammarFileByFolder = new MultiMap<String, File>();
-		// Iterate each grammar file we were given and add it into the tool's list of
-		// grammars to process.
-		for (File grammarFile : grammarFiles) {
-			buildContext.refresh(grammarFile);
-			buildContext.removeMessages(grammarFile);
+        MultiMap<String, File> grammarFileByFolder = new MultiMap<String, File>();
+        for (File grammarFile : toProcess) {
+            buildContext.refresh(grammarFile);
+            buildContext.removeMessages(grammarFile);
+            getLog().debug("Grammar file '" + grammarFile.getPath() + "' detected.");
+            String relPathBase = MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
+            getLog().debug("  ... relative path is: " + relPathBase + grammarFile.getName());
+            grammarFileByFolder.map(relPathBase, grammarFile);
+        }
 
-			getLog().debug("Grammar file '" + grammarFile.getPath() + "' detected.");
+        List<List<String>> result = new ArrayList<List<String>>();
+        for (Map.Entry<String, List<File>> entry : grammarFileByFolder.entrySet()) {
+            List<String> folderArgs = new ArrayList<String>(args);
+            if (!folderArgs.contains("-package") && !entry.getKey().isEmpty()) {
+                appendOption(folderArgs, "-package", getPackageName(entry.getKey()));
+            }
+            for (File file : entry.getValue()) {
+                folderArgs.add(entry.getKey() + file.getName());
+            }
+            result.add(folderArgs);
+        }
+        return result;
+    }
 
-			String relPathBase = MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
-			String relPath = relPathBase + grammarFile.getName();
-			getLog().debug("  ... relative path is: " + relPath);
-
-			grammarFileByFolder.map(relPathBase, grammarFile);
-		}
-
-		List<List<String>> result = new ArrayList<List<String>>();
-		for (Map.Entry<String, List<File>> entry : grammarFileByFolder.entrySet()) {
-			List<String> folderArgs = new ArrayList<String>(args);
-			if (!folderArgs.contains("-package") && !entry.getKey().isEmpty()) {
-				folderArgs.add("-package");
-				folderArgs.add(getPackageName(entry.getKey()));
-			}
-
-			for (File file : entry.getValue()) {
-				folderArgs.add(entry.getKey() + file.getName());
-			}
-
-			result.add(folderArgs);
-		}
-
-		return result;
-	}
-
-    private Set<File> getImportFiles(File sourceDirectory) throws InclusionScanException {
-        if (!libDirectory.exists()) return Collections.emptySet();
-
-        Set<String> includes = new HashSet<String>();
-        includes.add("*.g4");
-        includes.add("*.tokens");
-
-        SourceInclusionScanner scan = new SimpleSourceInclusionScanner(includes,
-                Collections.<String>emptySet());
+    private Set<File> getImportFiles() throws InclusionScanException {
+        if (!libDirectory.exists()) {
+            return Collections.emptySet();
+        }
+        Set<String> importIncludes = new HashSet<String>(Arrays.asList("*.g4", "*.tokens"));
+        SourceInclusionScanner scan = new SimpleSourceInclusionScanner(importIncludes, Collections.<String>emptySet());
         scan.addSourceMapping(new SuffixMapping("G4", "g4"));
-
         return scan.getIncludedSources(libDirectory, null);
     }
 
-	private Set<File> getGrammarFiles(File sourceDirectory) throws InclusionScanException
-	{
-		// Which files under the source set should we be looking for as grammar files
-		SourceMapping mapping = new SuffixMapping("g4", Collections.<String>emptySet());
+    private Set<File> getGrammarFiles() throws InclusionScanException {
+        // Copy injected excludes so shared/immutable Maven collections are never mutated.
+        Set<String> effectiveExcludes = excludes != null ? new HashSet<String>(excludes) : new HashSet<String>();
+        effectiveExcludes.add("imports/**");
+        SourceInclusionScanner scan = new SimpleSourceInclusionScanner(getIncludesPatterns(), effectiveExcludes);
+        scan.addSourceMapping(new SuffixMapping("g4", Collections.<String>emptySet()));
+        return scan.getIncludedSources(sourceDirectory, null);
+    }
 
-		// What are the sets of includes (defaulted or otherwise).
-		Set<String> includes = getIncludesPatterns();
-
-		// Copy injected excludes so shared/immutable Maven collections are never mutated.
-		Set<String> effectiveExcludes = excludes != null
-			? new HashSet<String>(excludes)
-			: new HashSet<String>();
-		effectiveExcludes.add("imports/**");
-
-		SourceInclusionScanner scan = new SimpleSourceInclusionScanner(includes, effectiveExcludes);
-		scan.addSourceMapping(mapping);
-
-		return scan.getIncludedSources(sourceDirectory, null);
-	}
-
-	private static String getPackageName(String relativeFolderPath) {
-		if (relativeFolderPath.contains("..")) {
-			throw new UnsupportedOperationException("Cannot handle relative paths containing '..'");
-		}
-
-		List<String> parts = new ArrayList<String>(Arrays.asList(relativeFolderPath.split("[/\\\\\\.]+")));
-		while (parts.remove("")) {
-			// intentionally blank
-		}
-
-		return Utils.join(parts.iterator(), ".");
-	}
+    private static String getPackageName(String relativeFolderPath) {
+        if (relativeFolderPath.contains("..")) {
+            throw new UnsupportedOperationException("Cannot handle relative paths containing '..'");
+        }
+        List<String> parts = new ArrayList<String>(Arrays.asList(relativeFolderPath.split("[/\\\\\\.]+")));
+        parts.removeAll(Collections.singleton(""));
+        return Utils.join(parts.iterator(), ".");
+    }
 
     public Set<String> getIncludesPatterns() {
-        if (includes == null || includes.isEmpty()) {
-            return Collections.singleton("**/*.g4");
-        }
-        return includes;
+        return (includes == null || includes.isEmpty()) ? Collections.singleton("**/*.g4") : includes;
     }
 
     private File getDependenciesStatusFile() {
-        File statusFile = new File(statusDirectory, "dependencies.properties");
-
-        if (!statusFile.getParentFile().exists()) {
-            statusFile.getParentFile().mkdirs();
+        if (!statusDirectory.exists()) {
+            statusDirectory.mkdirs();
         }
-
-        return statusFile;
+        return new File(statusDirectory, "dependencies.properties");
     }
 
 	private boolean needsProcessing(File grammarFile,
 									GrammarDependencies dependencies,
 									boolean configChanged) throws IOException {
-		if (configChanged
-				|| !dependencies.hasGrammarRecord(grammarFile)
-				|| dependencies.isDependencyChanged(grammarFile)) {
-			return true;
-		}
-		return dependencies.isGrammarChanged(grammarFile)
+		return configChanged
+			|| !dependencies.hasGrammarRecord(grammarFile)
+			|| dependencies.isDependencyChanged(grammarFile)
+			|| dependencies.isGrammarChanged(grammarFile)
 			|| dependencies.areExpectedOutputsMissing(grammarFile);
 	}
 
 	private String computeConfigFingerprint() throws IOException {
 		StringBuilder sb = new StringBuilder(256);
-		sb.append("version=").append(Tool.VERSION).append('\n');
-		sb.append("atn=").append(atn).append('\n');
-		sb.append("listener=").append(listener).append('\n');
-		sb.append("visitor=").append(visitor).append('\n');
-		sb.append("treatWarningsAsErrors=").append(treatWarningsAsErrors).append('\n');
-		sb.append("forceATN=").append(forceATN).append('\n');
-		sb.append("exactOutputDir=").append(exactOutputDir).append('\n');
-		sb.append("messageFormat=").append(messageFormat != null ? messageFormat.trim() : "").append('\n');
-		sb.append("longMessages=").append(longMessages).append('\n');
-		sb.append("splitParser=").append(splitParser).append('\n');
-		sb.append("inputEncoding=").append(inputEncoding != null ? inputEncoding.trim() : "").append('\n');
-		sb.append("outputEncoding=").append(outputEncoding != null ? outputEncoding.trim() : "").append('\n');
-		sb.append("outputDir=").append(normalizeDirPath(outputDirectory)).append('\n');
-		sb.append("libDir=").append(normalizeDirPath(libDirectory)).append('\n');
+		appendProperty(sb, "version", Tool.VERSION);
+		appendProperty(sb, "atn", atn);
+		appendProperty(sb, "listener", listener);
+		appendProperty(sb, "visitor", visitor);
+		appendProperty(sb, "treatWarningsAsErrors", treatWarningsAsErrors);
+		appendProperty(sb, "forceATN", forceATN);
+		appendProperty(sb, "exactOutputDir", exactOutputDir);
+		appendProperty(sb, "messageFormat", trimmedOrEmpty(messageFormat));
+		appendProperty(sb, "longMessages", longMessages);
+		appendProperty(sb, "splitParser", splitParser);
+		appendProperty(sb, "inputEncoding", trimmedOrEmpty(inputEncoding));
+		appendProperty(sb, "outputEncoding", trimmedOrEmpty(outputEncoding));
+		appendProperty(sb, "outputDir", MojoUtils.normalizedPathString(outputDirectory));
+		appendProperty(sb, "libDir", MojoUtils.normalizedPathString(libDirectory));
 		appendSortedOptions(sb);
-		if (arguments != null && !arguments.isEmpty()) {
+		if (arguments != null) {
 			for (String arg : arguments) {
 				sb.append("arg:").append(arg).append('\n');
 			}
 		}
 		return MojoUtils.sha256Hex(sb.toString());
+	}
+
+	private static void appendProperty(StringBuilder sb, String key, Object value) {
+		sb.append(key).append('=').append(value).append('\n');
+	}
+
+	private static String trimmedOrEmpty(String value) {
+		return value != null ? value.trim() : "";
 	}
 
 	private void appendSortedOptions(StringBuilder sb) {
@@ -645,33 +593,25 @@ public class Antlr4Mojo extends AbstractMojo {
 			}
 		}
 		for (Map.Entry<String, String> entry : sorted.entrySet()) {
-			sb.append("opt:").append(entry.getKey()).append('=').append(entry.getValue()).append('\n');
+			appendProperty(sb, "opt:" + entry.getKey(), entry.getValue());
 		}
-	}
-
-	private static String normalizeDirPath(File dir) {
-		return dir != null ? dir.toPath().toAbsolutePath().normalize().toString() : "";
 	}
 
 	private final class CustomTool extends Tool {
 		private final GrammarDependencies dependencies;
-		private final Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache;
+		private final Map<String, GrammarRootAST> parsedAstCache;
 		private final BuildContext toolBuildContext;
 		private final File toolSourceDirectory;
 		private boolean capturingParsedAsts;
 
-		CustomTool(String[] args,
-				   GrammarDependencies dependencies,
-				   BuildContext toolBuildContext,
-				   File toolSourceDirectory) {
+		CustomTool(String[] args, GrammarDependencies dependencies,
+				   BuildContext toolBuildContext, File toolSourceDirectory) {
 			this(args, dependencies, null, toolBuildContext, toolSourceDirectory);
 		}
 
-		CustomTool(String[] args,
-				   GrammarDependencies dependencies,
-				   Map<String, org.antlr.v4.tool.ast.GrammarRootAST> parsedAstCache,
-				   BuildContext toolBuildContext,
-				   File toolSourceDirectory) {
+		CustomTool(String[] args, GrammarDependencies dependencies,
+				   Map<String, GrammarRootAST> parsedAstCache,
+				   BuildContext toolBuildContext, File toolSourceDirectory) {
 			super(args);
 			this.dependencies = dependencies;
 			this.parsedAstCache = parsedAstCache;
@@ -684,34 +624,36 @@ public class Antlr4Mojo extends AbstractMojo {
 			this.capturingParsedAsts = capturing;
 		}
 
+		private File resolveFile(File base, String path) {
+			File file = new File(path);
+			return file.isAbsolute() ? file : new File(base, path);
+		}
+
 		private String normalizeGrammarKey(String fileName) {
-			File file = new File(fileName);
-			if (!file.isAbsolute()) {
-				File base = inputDirectory != null ? inputDirectory : toolSourceDirectory;
-				file = new File(base, fileName);
-			}
-			return file.toPath().toAbsolutePath().normalize().toString();
+			File base = inputDirectory != null ? inputDirectory : toolSourceDirectory;
+			return MojoUtils.normalizedPathString(resolveFile(base, fileName));
 		}
 
 		@Override
-		public org.antlr.v4.tool.ast.GrammarRootAST parseGrammar(String fileName) {
-			if (parsedAstCache != null && fileName != null) {
-				String key = normalizeGrammarKey(fileName);
-				if (capturingParsedAsts) {
-					int errorsBefore = getNumErrors();
-					org.antlr.v4.tool.ast.GrammarRootAST ast = super.parseGrammar(fileName);
-					if (ast != null && !ast.hasErrors && getNumErrors() == errorsBefore) {
-						parsedAstCache.put(key, ast);
-					}
-					return ast;
+		public GrammarRootAST parseGrammar(String fileName) {
+			if (parsedAstCache == null || fileName == null) {
+				return super.parseGrammar(fileName);
+			}
+			String key = normalizeGrammarKey(fileName);
+			if (capturingParsedAsts) {
+				int errorsBefore = getNumErrors();
+				GrammarRootAST ast = super.parseGrammar(fileName);
+				if (ast != null && !ast.hasErrors && getNumErrors() == errorsBefore) {
+					parsedAstCache.put(key, ast);
 				}
-				org.antlr.v4.tool.ast.GrammarRootAST cached = parsedAstCache.remove(key);
-				if (cached != null) {
-					if (grammarOptions != null) {
-						cached.cmdLineOptions = grammarOptions;
-					}
-					return cached;
+				return ast;
+			}
+			GrammarRootAST cached = parsedAstCache.remove(key);
+			if (cached != null) {
+				if (grammarOptions != null) {
+					cached.cmdLineOptions = grammarOptions;
 				}
+				return cached;
 			}
 			return super.parseGrammar(fileName);
 		}
@@ -727,19 +669,10 @@ public class Antlr4Mojo extends AbstractMojo {
 			if (outputDirectory == null) {
 				return new StringWriter();
 			}
-			// output directory is a function of where the grammar file lives
-			// for subdir/T.g4, you get subdir here.  Well, depends on -o etc...
-			// But, if this is a .tokens file, then we force the output to
-			// be the base output directory (or current directory if there is not a -o)
-			//
-			File outputDir;
-			if ( fileName.endsWith(CodeGenerator.VOCAB_FILE_EXTENSION) ) {
-				outputDir = new File(outputDirectory);
-			}
-			else {
-				outputDir = getOutputDirectory(g.fileName);
-			}
-
+			// Force .tokens files into the base output directory; other outputs follow grammar subdir.
+			File outputDir = fileName.endsWith(CodeGenerator.VOCAB_FILE_EXTENSION)
+				? new File(outputDirectory)
+				: getOutputDirectory(g.fileName);
 			File outputFile = new File(outputDir, fileName);
 			if (!outputDir.exists()) {
 				outputDir.mkdirs();
@@ -749,19 +682,27 @@ public class Antlr4Mojo extends AbstractMojo {
 				dependencies.invalidateDigestCache(outputFile);
 			}
 			if (parsedAstCache != null) {
-				parsedAstCache.remove(outputFile.toPath().toAbsolutePath().normalize().toString());
+				parsedAstCache.remove(MojoUtils.normalizedPathString(outputFile));
 			}
 			recordOutputForGrammar(g, outputFile);
 
-			URI relativePath = project.getBasedir().toURI().relativize(outputFile.toURI());
-			getLog().debug("  Writing file: " + relativePath);
-			OutputStream outputStream = toolBuildContext.newFileOutputStream(outputFile);
+			getLog().debug("  Writing file: " + project.getBasedir().toURI().relativize(outputFile.toURI()));
 			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
-			if ( outputEncoding!=null && !outputEncoding.isEmpty()) {
-				return new BufferedWriter(new OutputStreamWriter(outputStream, outputEncoding), bufSize);
+			OutputStream outputStream = toolBuildContext.newFileOutputStream(outputFile);
+			try {
+				OutputStreamWriter writer = (outputEncoding != null && !outputEncoding.isEmpty())
+					? new OutputStreamWriter(outputStream, outputEncoding)
+					: new OutputStreamWriter(outputStream);
+				return new BufferedWriter(writer, bufSize);
 			}
-			else {
-				return new BufferedWriter(new OutputStreamWriter(outputStream), bufSize);
+			catch (Throwable t) {
+				try {
+					outputStream.close();
+				}
+				catch (Throwable suppressed) {
+					t.addSuppressed(suppressed);
+				}
+				throw t;
 			}
 		}
 
@@ -770,21 +711,17 @@ public class Antlr4Mojo extends AbstractMojo {
 				return;
 			}
 			Grammar rootGrammar = g.originalGrammar != null ? g.originalGrammar : g;
-			if (rootGrammar.fileName == null) {
-				return;
+			if (rootGrammar.fileName != null) {
+				dependencies.recordGeneratedOutput(resolveFile(toolSourceDirectory, rootGrammar.fileName), outputFile);
 			}
-			File srcFile = new File(rootGrammar.fileName);
-			if (!srcFile.isAbsolute()) {
-				srcFile = new File(toolSourceDirectory, rootGrammar.fileName);
-			}
-			dependencies.recordGeneratedOutput(srcFile, outputFile);
 		}
 	}
 
 	/**
 	 * Validates the given encoding.
 	 *
-	 * @return  the validated encoding. If {@code null} was provided, returns the platform default encoding.
+	 * @param encoding the encoding name, or {@code null} for platform default
+	 * @return the validated encoding name
 	 */
 	private String validateEncoding(String encoding) {
 		return (encoding == null) ? Charset.defaultCharset().name() : Charset.forName(encoding.trim()).name();

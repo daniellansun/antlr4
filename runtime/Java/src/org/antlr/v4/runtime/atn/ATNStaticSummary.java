@@ -569,7 +569,7 @@ public final class ATNStaticSummary {
 			return IntervalSet.EMPTY_SET;
 		}
 		long[] nextBits = ensureStateNextBits();
-		return ATNCacheSupport.materializeTokenIntervalSet(nextBits, stateNumber * wordStride, wordStride, eofBit);
+		return ATNLl1TableSupport.materializeTokenIntervalSet(nextBits, stateNumber * wordStride, wordStride, eofBit);
 	}
 
 	/** Sentinel returned by {@link #getStaticLl1Alt} when a token is statically proven to have no viable alternative. */

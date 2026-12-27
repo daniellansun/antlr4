@@ -454,6 +454,44 @@ final class LexerPredEdgeTable {
 	}
 
 	/**
+	 * Publishes or returns the {@link LexerPredEdgeTable} for lexer {@code mode}
+	 * bound to {@code (ds0, clearEpoch)} under {@link ATN#modeToPredEdgesLock}.
+	 */
+	@NotNull
+	static LexerPredEdgeTable getOrCreate(@NotNull ATN atn,
+										  int mode,
+										  @Nullable DFAState ds0,
+										  int clearEpoch)
+	{
+		if (mode < 0) {
+			return new LexerPredEdgeTable(ds0, clearEpoch);
+		}
+		synchronized (atn.modeToPredEdgesLock) {
+			if (mode < atn.modeToDFA.length && atn.modeToDFA[mode] != null
+					&& atn.modeToDFA[mode].getClearEpoch() != clearEpoch) {
+				return new LexerPredEdgeTable(ds0, clearEpoch);
+			}
+			LexerPredEdgeTable[] tables = atn.modeToPredEdges;
+			if (tables != null && mode < tables.length) {
+				LexerPredEdgeTable current = tables[mode];
+				if (current != null && current.dfaS0 == ds0 && current.clearEpoch == clearEpoch) {
+					return current;
+				}
+			}
+			int modeCount = Math.max(atn.modeToDFA.length, mode + 1);
+			int nextLen = tables != null ? Math.max(tables.length, modeCount) : modeCount;
+			LexerPredEdgeTable[] next = new LexerPredEdgeTable[nextLen];
+			if (tables != null) {
+				System.arraycopy(tables, 0, next, 0, tables.length);
+			}
+			LexerPredEdgeTable table = new LexerPredEdgeTable(ds0, clearEpoch);
+			next[mode] = table;
+			atn.modeToPredEdges = next;
+			return table;
+		}
+	}
+
+	/**
 	 * Lock-free lookup of the predicate decision tree root for
 	 * {@code (stateNumber, asciiChar)}. Returns {@code null} if none is cached.
 	 */

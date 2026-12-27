@@ -31,7 +31,6 @@ public class TestParserATNSimulatorBranchesAndClosure {
 
 	private static final Class<?>[] TRY_FAST_SIG = { TokenStream.class, int.class, DFA.class, int.class };
 	private static final Class<?>[] TRY_LL1_SIG = { int.class, int.class };
-	private static final Class<?>[] REP_EOF_SIG = { ArrayList.class, ArrayList.class, DFAState.class, ParserRuleContext.class, boolean.class };
 	private static final Class<?>[] MATCH_SIG = { Transition.class, int.class, int.class };
 
 	private static class NoThrowParserSim extends ParserATNSimulator {
@@ -81,7 +80,7 @@ public class TestParserATNSimulatorBranchesAndClosure {
 	}
 
 	private static boolean isRepeatedEof(ArrayList<DFAState> ss, ArrayList<ParserRuleContext> cs, DFAState s, ParserRuleContext c, boolean useCtx) {
-		return (Boolean) ReflectTestSupport.invokeStatic(ParserATNSimulator.class, "repeatedEof", REP_EOF_SIG, ss, cs, s, c, useCtx);
+		return ParserSimulatorColdSupport.repeatedEof(ss, cs, s, c, useCtx);
 	}
 
 	private static Object matchDirect(Transition tr, int sym, int maxTok) {
@@ -237,7 +236,7 @@ public class TestParserATNSimulatorBranchesAndClosure {
 		assertThrows(NoViableAltException.class, () -> predict(warmSim, 1));
 
 		warmAtn.ll1Overflow = new ConcurrentHashMap<Integer, Integer>();
-		ATNCacheSupport.learnLl1Alt(warmAtn, 0, 1, 1);
+		ATNLl1TableSupport.learnLl1Alt(warmAtn, 0, 1, 1);
 		assertEquals(1, predict(warmSim, 1, 2));
 		assertThrows(NoViableAltException.class, () -> predict(warmSim, 99));
 		assertThrows(NoViableAltException.class, () -> predict(warmSim));

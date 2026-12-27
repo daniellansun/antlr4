@@ -9,6 +9,7 @@ package org.antlr.v4.codegen;
 import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.model.ModelElement;
 import org.antlr.v4.codegen.model.OutputModelObject;
+import org.antlr.v4.codegen.model.Parser;
 import org.antlr.v4.tool.ErrorType;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
@@ -89,6 +90,7 @@ public class OutputModelWalker {
 
 	Tool tool;
 	STGroup templates;
+	private Parser currentParser;
 
 	public OutputModelWalker(Tool tool,
 							 STGroup templates)
@@ -148,62 +150,77 @@ public class OutputModelWalker {
 		st.add(modelArgName, omo);
 
 		// COMPUTE STs FOR EACH NESTED MODEL OBJECT MARKED WITH @ModelElement AND MAKE ST ATTRIBUTE
-		Field[] fields = meta.fields;
-		String[] fieldNames = meta.fieldNames;
-		for (int i = 0; i < fields.length; i++) {
-			Field fi = fields[i];
-			String fieldName = fieldNames[i];
-			if (fi == null) {
-				tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "Model object " + meta.simpleName + " has multiple fields named '" + fieldName + "'");
-				continue;
-			}
-
-			// Just don't set @ModelElement fields w/o formal arg in target ST
-			if ( formalArgs.get(fieldName)==null ) continue;
-
-			try {
-				Object o = fi.get(omo);
-				if ( o instanceof OutputModelObject ) {  // SINGLE MODEL OBJECT?
-					OutputModelObject nestedOmo = (OutputModelObject)o;
-					ST nestedST = walk(nestedOmo, sourceType);
-					st.add(fieldName, nestedST);
+		Parser prevParser = currentParser;
+		boolean enteredParser = omo instanceof Parser;
+		if (enteredParser) {
+			currentParser = (Parser) omo;
+		}
+		try {
+			Field[] fields = meta.fields;
+			String[] fieldNames = meta.fieldNames;
+			for (int i = 0; i < fields.length; i++) {
+				Field fi = fields[i];
+				String fieldName = fieldNames[i];
+				if (fi == null) {
+					tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "Model object " + meta.simpleName + " has multiple fields named '" + fieldName + "'");
+					continue;
 				}
-				else if ( o instanceof Collection || o instanceof OutputModelObject[] ) {
-					// LIST OF MODEL OBJECTS?
-					if ( o instanceof OutputModelObject[] ) {
-						o = Arrays.asList((OutputModelObject[])o);
-					}
-					Collection<?> nestedOmos = (Collection<?>)o;
-					for (Object nestedOmo : nestedOmos) {
-						if ( nestedOmo==null ) continue;
-						ST nestedST = walk((OutputModelObject)nestedOmo, sourceType);
+
+				// Just don't set @ModelElement fields w/o formal arg in target ST
+				if ( formalArgs.get(fieldName)==null ) continue;
+
+				try {
+					Object o = fi.get(omo);
+					if ( o instanceof OutputModelObject ) {  // SINGLE MODEL OBJECT?
+						OutputModelObject nestedOmo = (OutputModelObject)o;
+						ST nestedST = walk(nestedOmo, sourceType);
 						st.add(fieldName, nestedST);
 					}
-				}
-				else if ( o instanceof Map<?, ?> ) {
-					Map<?, ?> nestedOmoMap = (Map<?, ?>)o;
-					int mapSize = nestedOmoMap.size();
-					if ( mapSize == 0 ) {
-						st.add(fieldName, Collections.emptyMap());
-					}
-					else {
-						Map<Object, ST> m = new LinkedHashMap<Object, ST>(Math.max(4, (mapSize * 4 + 2) / 3));
-						for (Map.Entry<?, ?> entry : nestedOmoMap.entrySet()) {
-							ST nestedST = walk((OutputModelObject)entry.getValue(), sourceType);
-							m.put(entry.getKey(), nestedST);
+					else if ( o instanceof Collection || o instanceof OutputModelObject[] ) {
+						// LIST OF MODEL OBJECTS?
+						if ( o instanceof OutputModelObject[] ) {
+							o = Arrays.asList((OutputModelObject[])o);
 						}
-						st.add(fieldName, m);
+						Collection<?> nestedOmos = (Collection<?>)o;
+						for (Object nestedOmo : nestedOmos) {
+							if ( nestedOmo==null ) continue;
+							ST nestedST = walk((OutputModelObject)nestedOmo, sourceType);
+							st.add(fieldName, nestedST);
+						}
+					}
+					else if ( o instanceof Map<?, ?> ) {
+						Map<?, ?> nestedOmoMap = (Map<?, ?>)o;
+						int mapSize = nestedOmoMap.size();
+						if ( mapSize == 0 ) {
+							st.add(fieldName, Collections.emptyMap());
+						}
+						else {
+							Map<Object, ST> m = new LinkedHashMap<Object, ST>(Math.max(4, (mapSize * 4 + 2) / 3));
+							for (Map.Entry<?, ?> entry : nestedOmoMap.entrySet()) {
+								ST nestedST = walk((OutputModelObject)entry.getValue(), sourceType);
+								m.put(entry.getKey(), nestedST);
+							}
+							st.add(fieldName, m);
+						}
+					}
+					else if ( o!=null ) {
+						tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "not recognized nested model element: "+fieldName);
 					}
 				}
-				else if ( o!=null ) {
-					tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, "not recognized nested model element: "+fieldName);
+				catch (IllegalAccessException iae) {
+					tool.errMgr.toolError(ErrorType.CODE_TEMPLATE_ARG_ISSUE, templateName, fieldName);
 				}
 			}
-			catch (IllegalAccessException iae) {
-				tool.errMgr.toolError(ErrorType.CODE_TEMPLATE_ARG_ISSUE, templateName, fieldName);
+			if (formalArgs.containsKey("_java")) {
+				St4JavaFragmentBridge.populate(templates, currentParser, omo, st);
+			}
+			return st;
+		}
+		finally {
+			if (enteredParser) {
+				currentParser = prevParser;
 			}
 		}
-		return st;
 	}
 
 }

@@ -77,6 +77,40 @@ public class RuleFunction extends OutputModelObject {
 	public String variantOf;
 
 	/**
+	 * Classification of normal parser rule entry strategy computed once by
+	 * {@code JavaOutputModelOptimizer}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public enum EntryKind {
+		STANDARD,
+		COMPACT_RULE_ENTRY,
+		COMPACT_SINGLE_ALT_ENTRY,
+		DIRECT_ALT_LABEL,
+		DEFERRED_LL1_BLOCK,
+		DEFERRED_ALT_BLOCK;
+
+		/**
+		 * Returns {@code true} if this entry strategy defers rule context
+		 * allocation into alternative arms.
+		 *
+		 * @return {@code true} for deferred LL(1) or LL(*) alt-block rules
+		 * @since 4.13.2.25
+		 */
+		public boolean isDeferred() {
+			return this == DEFERRED_LL1_BLOCK || this == DEFERRED_ALT_BLOCK;
+		}
+	}
+
+	/**
+	 * Entry codegen strategy for normal parser rules, computed by
+	 * {@code JavaOutputModelOptimizer}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public EntryKind entryKind = EntryKind.STANDARD;
+
+	/**
 	 * Tier 2a: non-null when a single-alternative labeled rule constructs its
 	 * concrete alt-label context directly at rule entry.
 	 */
@@ -153,11 +187,7 @@ public class RuleFunction extends OutputModelObject {
 		super(factory);
 		this.name = r.name;
 		this.rule = r;
-		if ( r.modifiers!=null && !r.modifiers.isEmpty() ) {
-			this.modifiers = new ArrayList<String>();
-			for (GrammarAST t : r.modifiers) modifiers.add(t.getText());
-		}
-		modifiers = Utils.nodesToStrings(r.modifiers);
+		this.modifiers = Utils.nodesToStrings(r.modifiers);
 
 		index = r.index;
 		int lfIndex = name.indexOf(ATNSimulator.RULE_VARIANT_DELIMITER);
@@ -197,6 +227,37 @@ public class RuleFunction extends OutputModelObject {
 		tokenLabels = r.getTokenRefs();
 
 		startState = factory.getGrammar().atn.ruleToStartState[r.index];
+	}
+
+	/**
+	 * Resolves the effective {@link EntryKind} for this rule function.
+	 * Returns {@link #entryKind} when explicitly set to a non-default
+	 * strategy, or derives it from the legacy {@code 4.13.2.24} public
+	 * fields in canonical precedence order.
+	 *
+	 * @return resolved non-null {@link EntryKind}
+	 * @since 4.13.2.25
+	 */
+	public EntryKind resolveEntryKind() {
+		if (entryKind != null && entryKind != EntryKind.STANDARD) {
+			return entryKind;
+		}
+		if (deferredLL1Block != null) {
+			return EntryKind.DEFERRED_LL1_BLOCK;
+		}
+		if (deferredAltBlock != null) {
+			return EntryKind.DEFERRED_ALT_BLOCK;
+		}
+		if (directAltLabel != null) {
+			return EntryKind.DIRECT_ALT_LABEL;
+		}
+		if (compactSingleAltEntry) {
+			return EntryKind.COMPACT_SINGLE_ALT_ENTRY;
+		}
+		if (compactRuleEntry) {
+			return EntryKind.COMPACT_RULE_ENTRY;
+		}
+		return EntryKind.STANDARD;
 	}
 
 	public StructDecl getEffectiveRuleContext(OutputModelController controller) {

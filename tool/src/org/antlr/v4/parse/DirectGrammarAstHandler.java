@@ -59,7 +59,11 @@ public abstract class DirectGrammarAstHandler {
 							 List<GrammarAST> actions, GrammarAST block) { }
 	public void finishRule(RuleAST rule, GrammarAST ID, GrammarAST block) { }
 	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
-								  GrammarAST options, GrammarAST block) { }
+								  GrammarAST block) { }
+	public void discoverLexerRule(RuleAST rule, GrammarAST ID, List<GrammarAST> modifiers,
+								  GrammarAST options, GrammarAST block) {
+		discoverLexerRule(rule, ID, modifiers, block);
+	}
 	public void finishLexerRule(RuleAST rule, GrammarAST ID, GrammarAST block) { }
 	public void exitLexerRule(GrammarAST tree) { }
 

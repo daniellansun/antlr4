@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -46,6 +47,10 @@ class GrammarDependencies {
     private static final String OUTPUT_DIR_KEY = "output.dir";
     private static final String DEP_COUNT_KEY = "dep.count";
     private static final String GRAMMAR_COUNT_KEY = "grammar.count";
+    private static final String PREFIX_LIB = "lib:";
+    private static final String PREFIX_SRC = "src:";
+    private static final String PREFIX_OUT = "out:";
+    private static final String PREFIX_ABS = "abs:";
 
     private final Graph<String> graph = new Graph<String>();
     private final File sourceDirectory;
@@ -65,13 +70,8 @@ class GrammarDependencies {
     private String loadedConfigFingerprint;
     private String loadedOutputDir;
 
-    GrammarDependencies(File sourceDirectory,
-                        File libDirectory,
-                        File outputDirectory,
-                        List<String> arguments,
-                        File status,
-                        String configFingerprint,
-                        Log log) {
+    GrammarDependencies(File sourceDirectory, File libDirectory, File outputDirectory,
+                        List<String> arguments, File status, String configFingerprint, Log log) {
         this.log = log;
         this.sourceDirectory = sourceDirectory;
         this.libDirectory = libDirectory;
@@ -86,11 +86,7 @@ class GrammarDependencies {
      * Backward-compatible constructor delegating with default output directory
      * and empty configuration fingerprint.
      */
-    GrammarDependencies(File sourceDirectory,
-                        File libDirectory,
-                        List<String> arguments,
-                        File status,
-                        Log log) {
+    GrammarDependencies(File sourceDirectory, File libDirectory, List<String> arguments, File status, Log log) {
         this(sourceDirectory, libDirectory, null, arguments, status, "", log);
     }
 
@@ -139,12 +135,12 @@ class GrammarDependencies {
      */
     public void invalidateDigestCache(File file) {
         if (file != null) {
-            sha256Cache.remove(normalizedDirPath(file));
+            sha256Cache.remove(MojoUtils.normalizedPathString(file));
         }
     }
 
     private String sha256HexCached(File file) throws IOException {
-        String key = normalizedDirPath(file);
+        String key = MojoUtils.normalizedPathString(file);
         long lastModified = file.lastModified();
         long length = file.length();
         DigestCacheEntry cached = sha256Cache.get(key);
@@ -187,11 +183,8 @@ class GrammarDependencies {
      */
     public boolean isGrammarChanged(File grammarFile) throws IOException {
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
-        if (record == null || record.sha256 == null || !grammarFile.exists()) {
-            return true;
-        }
-        String current = sha256HexCached(grammarFile);
-        return !current.equals(record.sha256);
+        return record == null || record.sha256 == null || !grammarFile.exists()
+            || !sha256HexCached(grammarFile).equals(record.sha256);
     }
 
     /**
@@ -218,8 +211,7 @@ class GrammarDependencies {
      * re-processed so stale output references are not retained.
      */
     public void clearGeneratedOutputs(File grammarFile) {
-        String key = getRelativePath(grammarFile);
-        GrammarRecord record = grammarRecords.get(key);
+        GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
         if (record != null) {
             record.expectedOutputs.clear();
         }
@@ -243,7 +235,7 @@ class GrammarDependencies {
         }
         Set<String> snapshot = new LinkedHashSet<String>();
         for (String ref : record.expectedOutputs) {
-            if (ref.startsWith("out:")) {
+            if (ref.startsWith(PREFIX_OUT)) {
                 snapshot.add(ref);
             }
         }
@@ -271,57 +263,60 @@ class GrammarDependencies {
             log.warn("Could not resolve output directory real path for stale output cleanup (" + ex + ")");
             return Collections.emptyList();
         }
-        String key = getRelativePath(grammarFile);
-        GrammarRecord record = grammarRecords.get(key);
+        GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
         Set<String> currentOutputs = record != null ? record.expectedOutputs : Collections.<String>emptySet();
         List<File> deleted = new ArrayList<File>();
         for (String ref : priorRelOutputs) {
-            if (!ref.startsWith("out:") || currentOutputs.contains(ref)) {
+            if (!ref.startsWith(PREFIX_OUT) || currentOutputs.contains(ref)) {
                 continue;
             }
-            Path candidate;
-            try {
-                candidate = resolveWithinBase(outputDirectory, ref.substring(4), ref).toPath();
-            }
-            catch (IllegalArgumentException ex) {
-                log.warn("Skipping stale output outside outputDirectory: " + ref);
-                continue;
-            }
-            if (!Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                    || Files.isDirectory(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                    || Files.isSymbolicLink(candidate)) {
-                continue;
-            }
-            try {
-                Path realTarget = candidate.toRealPath();
-                if (!realTarget.startsWith(outputDirReal)) {
-                    log.warn("Refusing to delete stale output resolving outside outputDirectory: " + candidate);
-                    continue;
-                }
-                if (Files.deleteIfExists(candidate)) {
-                    invalidateDigestCache(candidate.toFile());
-                    log.debug("  Deleted stale generated output: " + candidate);
-                    deleted.add(candidate.toFile());
-                }
-            }
-            catch (IOException ex) {
-                log.warn("Could not delete stale generated output " + candidate + " (" + ex + ")");
-                if (record != null) {
-                    record.expectedOutputs.add(ref);
-                }
+            File removed = pruneSingleStaleOutput(ref, outputDirReal, record);
+            if (removed != null) {
+                deleted.add(removed);
             }
         }
         return deleted;
     }
 
+    private File pruneSingleStaleOutput(String ref, Path outputDirReal, GrammarRecord record) {
+        Path candidate;
+        try {
+            candidate = resolveWithinBase(outputDirectory, ref.substring(PREFIX_OUT.length()), ref).toPath();
+        }
+        catch (IllegalArgumentException ex) {
+            log.warn("Skipping stale output outside outputDirectory: " + ref);
+            return null;
+        }
+        if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)
+                || Files.isDirectory(candidate, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(candidate)) {
+            return null;
+        }
+        File removed = null;
+        try {
+            if (!candidate.toRealPath().startsWith(outputDirReal)) {
+                log.warn("Refusing to delete stale output resolving outside outputDirectory: " + candidate);
+                return null;
+            }
+            if (Files.deleteIfExists(candidate)) {
+                removed = candidate.toFile();
+                invalidateDigestCache(removed);
+                log.debug("  Deleted stale generated output: " + candidate);
+            }
+        }
+        catch (IOException ex) {
+            log.warn("Could not delete stale generated output " + candidate + " (" + ex + ")");
+            if (record != null) {
+                record.expectedOutputs.add(ref);
+            }
+        }
+        return removed;
+    }
+
     private boolean isSameOutputDirectory() {
         return outputDirectory != null
             && loadedOutputDir != null
-            && loadedOutputDir.equals(normalizedDirPath(outputDirectory));
-    }
-
-    private static String normalizedDirPath(File dir) {
-        return dir.toPath().toAbsolutePath().normalize().toString();
+            && loadedOutputDir.equals(MojoUtils.normalizedPathString(outputDirectory));
     }
 
     /**
@@ -333,15 +328,18 @@ class GrammarDependencies {
             return;
         }
         String key = safeRelativePath(grammarFile);
-        if (key == null) {
-            return;
+        if (key != null) {
+            getOrCreateGrammarRecord(key).expectedOutputs.add(encodeOutputPath(outputFile));
         }
+    }
+
+    private GrammarRecord getOrCreateGrammarRecord(String key) {
         GrammarRecord record = grammarRecords.get(key);
         if (record == null) {
             record = new GrammarRecord("");
             grammarRecords.put(key, record);
         }
-        record.expectedOutputs.add(encodeOutputPath(outputFile));
+        return record;
     }
 
     public void save() throws IOException {
@@ -358,53 +356,40 @@ class GrammarDependencies {
         props.setProperty(FORMAT_VERSION_KEY, FORMAT_VERSION);
         props.setProperty(CONFIG_SHA256_KEY, configFingerprint);
         if (outputDirectory != null) {
-            props.setProperty(OUTPUT_DIR_KEY, normalizedDirPath(outputDirectory));
+            props.setProperty(OUTPUT_DIR_KEY, MojoUtils.normalizedPathString(outputDirectory));
         }
 
-        writeDependencyProperties(props);
-        writeGrammarProperties(props);
+        int depIdx = 0;
+        for (Map.Entry<File, DependencyRecord> entry : dependencyRecords.entrySet()) {
+            writeRecord(props, "dep." + depIdx++ + ".", "file", encodeDependencyFile(entry.getKey()),
+                entry.getValue().sha256, "usages", entry.getValue().usages);
+        }
+        props.setProperty(DEP_COUNT_KEY, Integer.toString(depIdx));
+
+        int grammarIdx = 0;
+        for (Map.Entry<String, GrammarRecord> entry : grammarRecords.entrySet()) {
+            GrammarRecord rec = entry.getValue();
+            if (rec.sha256 != null && !rec.sha256.isEmpty()) {
+                writeRecord(props, "grammar." + grammarIdx++ + ".", "path", entry.getKey(),
+                    rec.sha256, "outputs", rec.expectedOutputs);
+            }
+        }
+        props.setProperty(GRAMMAR_COUNT_KEY, Integer.toString(grammarIdx));
 
         try (BufferedWriter writer = Files.newBufferedWriter(statusFile.toPath(), StandardCharsets.UTF_8)) {
             props.store(writer, "ANTLR 4 Maven Plugin incremental build state (SHA-256)");
         }
     }
 
-    private void writeDependencyProperties(Properties props) {
+    private static void writeRecord(Properties props, String prefix, String idKey, String idValue,
+                                    String sha256, String listName, Collection<String> items) {
+        props.setProperty(prefix + idKey, idValue);
+        props.setProperty(prefix + "sha256", sha256);
         int idx = 0;
-        for (Map.Entry<File, DependencyRecord> entry : dependencyRecords.entrySet()) {
-            String prefix = "dep." + idx + ".";
-            props.setProperty(prefix + "file", encodeDependencyFile(entry.getKey()));
-            props.setProperty(prefix + "sha256", entry.getValue().sha256);
-            int uIdx = 0;
-            for (String usage : entry.getValue().usages) {
-                props.setProperty(prefix + "usages." + uIdx, usage);
-                uIdx++;
-            }
-            props.setProperty(prefix + "usages.count", Integer.toString(uIdx));
-            idx++;
+        for (String item : items) {
+            props.setProperty(prefix + listName + "." + idx++, item);
         }
-        props.setProperty(DEP_COUNT_KEY, Integer.toString(idx));
-    }
-
-    private void writeGrammarProperties(Properties props) {
-        int idx = 0;
-        for (Map.Entry<String, GrammarRecord> entry : grammarRecords.entrySet()) {
-            GrammarRecord rec = entry.getValue();
-            if (rec.sha256 == null || rec.sha256.isEmpty()) {
-                continue;
-            }
-            String prefix = "grammar." + idx + ".";
-            props.setProperty(prefix + "path", entry.getKey());
-            props.setProperty(prefix + "sha256", rec.sha256);
-            int oIdx = 0;
-            for (String outRef : rec.expectedOutputs) {
-                props.setProperty(prefix + "outputs." + oIdx, outRef);
-                oIdx++;
-            }
-            props.setProperty(prefix + "outputs.count", Integer.toString(oIdx));
-            idx++;
-        }
-        props.setProperty(GRAMMAR_COUNT_KEY, Integer.toString(idx));
+        props.setProperty(prefix + listName + ".count", Integer.toString(idx));
     }
 
     /**
@@ -438,34 +423,28 @@ class GrammarDependencies {
             String relPath = getRelativePath(grammarFile);
             activeGrammarPaths.add(relPath);
             String digest = sha256HexCached(grammarFile);
-            GrammarRecord rec = grammarRecords.get(relPath);
-            if (rec == null) {
-                rec = new GrammarRecord(digest);
-                grammarRecords.put(relPath, rec);
-            }
-            else {
-                rec.sha256 = digest;
-            }
-
-            Collection<String> usages = findUsages(relPath);
-            if (!usages.isEmpty()) {
-                dependencyRecords.put(grammarFile, new DependencyRecord(digest, usages));
-                log.debug("  " + relPath + " used by " + usages);
-            }
+            getOrCreateGrammarRecord(relPath).sha256 = digest;
+            recordDependencyIfUsed(grammarFile, relPath, digest, "used by");
         }
         grammarRecords.keySet().retainAll(activeGrammarPaths);
 
         for (File importFile : importGrammarFiles) {
-            Collection<String> usages = findUsages(importFile.getName());
-            if (!usages.isEmpty()) {
-                dependencyRecords.put(importFile, new DependencyRecord(sha256HexCached(importFile), usages));
-                log.debug("  " + importFile.getName() + " imported by " + usages);
-            }
+            recordDependencyIfUsed(importFile, importFile.getName(), null, "imported by");
         }
 
         stateLoaded = true;
         loadedConfigFingerprint = configFingerprint;
         return this;
+    }
+
+    private void recordDependencyIfUsed(File file, String graphKey, String precomputedDigest, String relation)
+            throws IOException {
+        Collection<String> usages = findUsages(graphKey);
+        if (!usages.isEmpty()) {
+            String digest = precomputedDigest != null ? precomputedDigest : sha256HexCached(file);
+            dependencyRecords.put(file, new DependencyRecord(digest, usages));
+            log.debug("  " + graphKey + " " + relation + " " + usages);
+        }
     }
 
     /**
@@ -482,12 +461,10 @@ class GrammarDependencies {
         for (Map.Entry<File, DependencyRecord> e : dependencyRecords.entrySet()) {
             File depGrammarFile = e.getKey();
             DependencyRecord rec = e.getValue();
-
-            if (rec.usages.contains(grammarPath)) {
-                if (!depGrammarFile.exists() || !sha256HexCached(depGrammarFile).equals(rec.sha256)) {
-                    log.debug("  " + grammarPath + ": dependency " + depGrammarFile.getName() + " changed");
-                    return true;
-                }
+            if (rec.usages.contains(grammarPath)
+                    && (!depGrammarFile.exists() || !sha256HexCached(depGrammarFile).equals(rec.sha256))) {
+                log.debug("  " + grammarPath + ": dependency " + depGrammarFile.getName() + " changed");
+                return true;
             }
         }
 
@@ -498,11 +475,8 @@ class GrammarDependencies {
         if (libDirectory != null && isInsideDirectory(libDirectory, grammarFile)) {
             return grammarFile.getName();
         }
-        if (packageName != null) {
-            return packageName + grammarFile.getName();
-        }
-        String path = MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
-        return path + grammarFile.getName();
+        String prefix = packageName != null ? packageName : MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
+        return prefix + grammarFile.getName();
     }
 
     private String safeRelativePath(File grammarFile) {
@@ -515,8 +489,7 @@ class GrammarDependencies {
     }
 
     private static boolean isInsideDirectory(File dir, File candidate) {
-        return candidate.toPath().toAbsolutePath().normalize()
-            .startsWith(dir.toPath().toAbsolutePath().normalize());
+        return MojoUtils.normalizedPath(candidate).startsWith(MojoUtils.normalizedPath(dir));
     }
 
     /**
@@ -568,21 +541,13 @@ class GrammarDependencies {
         for (GrammarAST options : grammar.getAllChildrenWithType(ANTLRParser.OPTIONS)) {
             for (int i = 0, count = options.getChildCount(); i < count; i++) {
                 Tree option = options.getChild(i);
-                if (option.getType() != ANTLRParser.ASSIGN) {
+                if (option.getType() != ANTLRParser.ASSIGN || !"tokenVocab".equals(option.getChild(0).getText())) {
                     continue;
                 }
-                String key = option.getChild(0).getText();
-                if (!"tokenVocab".equals(key)) {
-                    continue;
-                }
-                String name = stripQuotes(option.getChild(1).getText());
-                String grammarName = stripPath(name);
                 String grammarPath = MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
-                File depGrammarFile = resolve(grammarName, grammarPath);
-                if (packageName != null) {
-                    grammarPath = packageName;
-                }
-                graph.addEdge(getRelativePath(depGrammarFile), grammarPath + grammarFile.getName());
+                File depGrammarFile = resolve(stripPath(stripQuotes(option.getChild(1).getText())), grammarPath);
+                String targetPath = packageName != null ? packageName : grammarPath;
+                graph.addEdge(getRelativePath(depGrammarFile), targetPath + grammarFile.getName());
             }
         }
     }
@@ -593,10 +558,7 @@ class GrammarDependencies {
             return file;
         }
         file = new File(libDirectory, name + ".g4");
-        if (file.exists()) {
-            return file;
-        }
-        return new File(libDirectory, name + ".tokens");
+        return file.exists() ? file : new File(libDirectory, name + ".tokens");
     }
 
     private void loadStatus(File file) {
@@ -609,7 +571,7 @@ class GrammarDependencies {
             props.load(reader);
         }
         catch (Exception ex) {
-            log.warn("Could not load grammar dependency status information (" + ex + "); forcing rebuild");
+            warnRebuild("Could not load", ex);
             return;
         }
 
@@ -634,58 +596,64 @@ class GrammarDependencies {
             grammarRecords.clear();
             loadedOutputDir = null;
             stateLoaded = false;
-            log.warn("Corrupt grammar dependency status information (" + ex + "); forcing rebuild");
+            warnRebuild("Corrupt", ex);
         }
     }
 
+    private void warnRebuild(String reason, Exception ex) {
+        log.warn(reason + " grammar dependency status information (" + ex + "); forcing rebuild");
+    }
+
     private void loadDependencyProperties(Properties props) {
-        int maxCount = props.size();
-        int depCount = parseBoundedNonNegativeInt(props.getProperty(DEP_COUNT_KEY, "0"), maxCount);
+        int depCount = parseCount(props, DEP_COUNT_KEY);
         for (int i = 0; i < depCount; i++) {
             String prefix = "dep." + i + ".";
-            String encodedFile = props.getProperty(prefix + "file");
-            String sha = props.getProperty(prefix + "sha256");
-            if (encodedFile == null || sha == null) {
-                throw new IllegalArgumentException("Missing dependency entry " + i);
-            }
-            int uCount = parseBoundedNonNegativeInt(props.getProperty(prefix + "usages.count", "0"), maxCount);
-            List<String> usages = new ArrayList<String>();
-            for (int j = 0; j < uCount; j++) {
-                String u = props.getProperty(prefix + "usages." + j);
-                if (u != null) {
-                    usages.add(u);
-                }
-            }
+            String encodedFile = requireProperty(props, prefix + "file", "dependency", i);
+            String sha = requireProperty(props, prefix + "sha256", "dependency", i);
+            List<String> usages = readIndexedList(props, prefix + "usages.", false);
             dependencyRecords.put(decodeDependencyFile(encodedFile), new DependencyRecord(sha, usages));
         }
     }
 
     private void loadGrammarProperties(Properties props) {
-        int maxCount = props.size();
-        int grammarCount = parseBoundedNonNegativeInt(props.getProperty(GRAMMAR_COUNT_KEY, "0"), maxCount);
+        int grammarCount = parseCount(props, GRAMMAR_COUNT_KEY);
         for (int i = 0; i < grammarCount; i++) {
             String prefix = "grammar." + i + ".";
-            String relPath = props.getProperty(prefix + "path");
-            String sha = props.getProperty(prefix + "sha256");
-            if (relPath == null || sha == null) {
-                throw new IllegalArgumentException("Missing grammar entry " + i);
-            }
+            String relPath = requireProperty(props, prefix + "path", "grammar", i);
+            String sha = requireProperty(props, prefix + "sha256", "grammar", i);
             GrammarRecord rec = new GrammarRecord(sha);
-            int oCount = parseBoundedNonNegativeInt(props.getProperty(prefix + "outputs.count", "0"), maxCount);
-            for (int j = 0; j < oCount; j++) {
-                String outRef = props.getProperty(prefix + "outputs." + j);
-                if (outRef != null && !outRef.isEmpty()) {
-                    // Validate path containment eagerly so poisoned entries trigger full rebuild on load.
-                    resolveRecordedOutput(outRef);
-                    rec.expectedOutputs.add(outRef);
-                }
+            for (String outRef : readIndexedList(props, prefix + "outputs.", true)) {
+                // Validate path containment eagerly so poisoned entries trigger full rebuild on load.
+                resolveRecordedOutput(outRef);
+                rec.expectedOutputs.add(outRef);
             }
             grammarRecords.put(relPath, rec);
         }
     }
 
-    private static int parseBoundedNonNegativeInt(String value, int maxCount) {
-        int parsed = Integer.parseInt(value.trim());
+    private static List<String> readIndexedList(Properties props, String listPrefix, boolean skipEmpty) {
+        int count = parseCount(props, listPrefix + "count");
+        List<String> items = new ArrayList<String>(count);
+        for (int j = 0; j < count; j++) {
+            String value = props.getProperty(listPrefix + j);
+            if (value != null && (!skipEmpty || !value.isEmpty())) {
+                items.add(value);
+            }
+        }
+        return items;
+    }
+
+    private static String requireProperty(Properties props, String key, String label, int index) {
+        String value = props.getProperty(key);
+        if (value == null) {
+            throw new IllegalArgumentException("Missing " + label + " entry " + index);
+        }
+        return value;
+    }
+
+    private static int parseCount(Properties props, String key) {
+        int parsed = Integer.parseInt(props.getProperty(key, "0").trim());
+        int maxCount = props.size();
         if (parsed < 0 || parsed > maxCount) {
             throw new IllegalArgumentException("Out-of-bounds count: " + parsed + " (max " + maxCount + ")");
         }
@@ -693,63 +661,59 @@ class GrammarDependencies {
     }
 
     private String encodeDependencyFile(File file) {
-        if (libDirectory != null && isInsideDirectory(libDirectory, file)) {
-            return "lib:" + relativize(libDirectory, file);
-        }
-        if (sourceDirectory != null && isInsideDirectory(sourceDirectory, file)) {
-            return "src:" + relativize(sourceDirectory, file);
-        }
-        return "abs:" + file.getPath();
+        return encodePath(file, libDirectory, PREFIX_LIB, sourceDirectory, PREFIX_SRC);
     }
 
     private File decodeDependencyFile(String encoded) {
-        if (encoded.startsWith("lib:") && libDirectory != null) {
-            return resolveWithinBase(libDirectory, encoded.substring(4), encoded);
-        }
-        if (encoded.startsWith("src:") && sourceDirectory != null) {
-            return resolveWithinBase(sourceDirectory, encoded.substring(4), encoded);
-        }
-        if (encoded.startsWith("abs:")) {
-            return new File(encoded.substring(4));
-        }
-        return new File(encoded);
+        return decodePath(encoded, libDirectory, PREFIX_LIB, sourceDirectory, PREFIX_SRC, null);
     }
 
     private String encodeOutputPath(File outputFile) {
-        if (outputDirectory != null) {
-            Path base = outputDirectory.toPath().toAbsolutePath().normalize();
-            Path target = outputFile.toPath().toAbsolutePath().normalize();
-            if (target.startsWith(base)) {
-                return "out:" + base.relativize(target).toString();
-            }
-        }
-        return "abs:" + outputFile.getPath();
+        return encodePath(outputFile, outputDirectory, PREFIX_OUT, null, null);
     }
 
     private File resolveRecordedOutput(String encoded) {
-        if (encoded.startsWith("out:") && outputDirectory != null) {
-            return resolveWithinBase(outputDirectory, encoded.substring(4), encoded);
+        return decodePath(encoded, outputDirectory, PREFIX_OUT, null, null, outputDirectory);
+    }
+
+    private static String encodePath(File file, File base1, String prefix1, File base2, String prefix2) {
+        Path target = MojoUtils.normalizedPath(file);
+        String encoded = tryEncodeRelative(target, base1, prefix1);
+        if (encoded == null) {
+            encoded = tryEncodeRelative(target, base2, prefix2);
         }
-        if (encoded.startsWith("abs:")) {
-            return new File(encoded.substring(4));
+        return encoded != null ? encoded : PREFIX_ABS + file.getPath();
+    }
+
+    private static String tryEncodeRelative(Path target, File baseDir, String prefix) {
+        if (baseDir == null) {
+            return null;
         }
-        return outputDirectory != null
-            ? resolveWithinBase(outputDirectory, encoded, encoded)
-            : new File(encoded);
+        Path base = MojoUtils.normalizedPath(baseDir);
+        return target.startsWith(base) ? prefix + base.relativize(target) : null;
+    }
+
+    private static File decodePath(String encoded, File base1, String prefix1,
+                                   File base2, String prefix2, File defaultBase) {
+        if (base1 != null && encoded.startsWith(prefix1)) {
+            return resolveWithinBase(base1, encoded.substring(prefix1.length()), encoded);
+        }
+        if (base2 != null && encoded.startsWith(prefix2)) {
+            return resolveWithinBase(base2, encoded.substring(prefix2.length()), encoded);
+        }
+        if (encoded.startsWith(PREFIX_ABS)) {
+            return new File(encoded.substring(PREFIX_ABS.length()));
+        }
+        return defaultBase != null ? resolveWithinBase(defaultBase, encoded, encoded) : new File(encoded);
     }
 
     private static File resolveWithinBase(File baseDir, String relativePath, String encoded) {
-        Path base = baseDir.toPath().toAbsolutePath().normalize();
+        Path base = MojoUtils.normalizedPath(baseDir);
         Path resolved = base.resolve(relativePath).normalize();
         if (!resolved.startsWith(base)) {
             throw new IllegalArgumentException("Status path escapes base directory: " + encoded);
         }
         return resolved.toFile();
-    }
-
-    private static String relativize(File baseDir, File file) {
-        return baseDir.toPath().toAbsolutePath().normalize()
-            .relativize(file.toPath().toAbsolutePath().normalize()).toString();
     }
 
     /** Package-private test helper for seeding cyclic edges in unit tests. */

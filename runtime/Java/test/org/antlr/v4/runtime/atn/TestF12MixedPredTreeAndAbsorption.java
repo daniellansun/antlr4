@@ -6,9 +6,11 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonToken;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.ListTokenSource;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
@@ -16,10 +18,15 @@ import org.antlr.v4.runtime.Recognizer;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.Vocabulary;
+import org.antlr.v4.runtime.VocabularyImpl;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.dfa.PredDecisionTree;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -487,5 +494,368 @@ public class TestF12MixedPredTreeAndAbsorption {
 		PredicateAllowListMatcher.SymbolResolver symRes = (PredicateAllowListMatcher.SymbolResolver) resolver;
 		assertNull(symRes.resolveToken(null, "A"));
 		assertNull(symRes.resolveChannel("F12TopLevelTestLexer", "COMMENTS"));
+	}
+
+	/** Base parser for runtime symbol-resolution edge cases & default-package subclassing. */
+	public static class BaseSymbolTestParser extends Parser {
+		public static final int OK_TOK = 1;
+		public static final int WRONG_VAL = 99;
+		public static int NON_FINAL = 3;
+		public final int NON_STATIC = 4;
+		public static final long LONG_TOK = 5L;
+		static final int PKG_PRIVATE = 6;
+		private final ATN customAtn;
+		private final Vocabulary customVocab;
+
+		public BaseSymbolTestParser() {
+			this(new ATN(ATNType.PARSER, 8), new VocabularyImpl(
+				new String[] { null },
+				new String[] { null, "OK_TOK", "WRONG_VAL", "NON_FINAL", "NON_STATIC", "LONG_TOK", "PKG_PRIVATE", "", "MISSING_FIELD" }));
+		}
+
+		public BaseSymbolTestParser(ATN customAtn, Vocabulary customVocab) {
+			super(null);
+			this.customAtn = customAtn;
+			this.customVocab = customVocab;
+		}
+
+		@Override @Deprecated public String[] getTokenNames() { return null; }
+		@Override public Vocabulary getVocabulary() { return customVocab; }
+		@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+		@Override public String getGrammarFileName() { return "SymTest.g4"; }
+		@Override public ATN getATN() { return customAtn; }
+	}
+
+	/** Base lexer for channel & token field verification edge cases. */
+	public static class BaseSymbolTestLexer extends Lexer {
+		public static final int OK_TOK = 1;
+		public static final int WRONG_VAL = 77;
+		public static final int NEG_CH = -1;
+		public static final int CUSTOM_CH = 2;
+		public static final int OOB_CH = 9;
+		public static final int WRONG_NAME_CH = 1;
+		public static int NON_FINAL_CH = 2;
+		public final int NON_STATIC_CH = 2;
+		public static final long LONG_CH = 2L;
+		public static String[] channelNames = { "DEFAULT_TOKEN_CHANNEL", "HIDDEN", "CUSTOM_CH" };
+
+		public BaseSymbolTestLexer() { super(null); }
+		public BaseSymbolTestLexer(CharStream input) { super(input); }
+		@Override public String[] getRuleNames() { return new String[] { "A" }; }
+		@Override public String getGrammarFileName() { return "SymLex.g4"; }
+		@Override public ATN getATN() { return new ATN(ATNType.LEXER, 2); }
+	}
+
+	public static final class NullChannelNamesLexer extends Lexer {
+		public static final int CH = 2;
+		public static String[] channelNames = null;
+		public NullChannelNamesLexer() { super(null); }
+		@Override public String[] getRuleNames() { return new String[] { "A" }; }
+		@Override public String getGrammarFileName() { return "NullCh.g4"; }
+		@Override public ATN getATN() { return new ATN(ATNType.LEXER, 1); }
+	}
+
+	public static final class InstanceChannelNamesLexer extends Lexer {
+		public static final int CH = 2;
+		public String[] channelNames = { "DEFAULT", "HIDDEN", "CH" };
+		public InstanceChannelNamesLexer() { super(null); }
+		@Override public String[] getRuleNames() { return new String[] { "A" }; }
+		@Override public String getGrammarFileName() { return "InstCh.g4"; }
+		@Override public ATN getATN() { return new ATN(ATNType.LEXER, 1); }
+	}
+
+	public static final class WrongTypeChannelNamesLexer extends Lexer {
+		public static final int CH = 2;
+		public static final int channelNames = 2;
+		public WrongTypeChannelNamesLexer() { super(null); }
+		@Override public String[] getRuleNames() { return new String[] { "A" }; }
+		@Override public String getGrammarFileName() { return "WrongTypeCh.g4"; }
+		@Override public ATN getATN() { return new ATN(ATNType.LEXER, 1); }
+	}
+
+	public static final class NoChannelNamesLexer extends Lexer {
+		public static final int CH = 2;
+		public NoChannelNamesLexer() { super(null); }
+		@Override public String[] getRuleNames() { return new String[] { "A" }; }
+		@Override public String getGrammarFileName() { return "NoCh.g4"; }
+		@Override public ATN getATN() { return new ATN(ATNType.LEXER, 1); }
+	}
+
+	/** Emits minimal Java 8 bytecode for {@code public class <name> extends <superInternal> { public <name>() { super(); } }}. */
+	private static byte[] buildDefaultPkgSubclassBytes(String simpleName, String superInternalName) throws IOException {
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		DataOutputStream out = new DataOutputStream(baos);
+		out.writeInt(0xCAFEBABE);
+		out.writeShort(0);
+		out.writeShort(52); // Java 8 classfile
+		out.writeShort(10); // cp_count = 9 entries + 1
+		out.writeByte(1); out.writeUTF(simpleName);              // #1
+		out.writeByte(7); out.writeShort(1);                     // #2 Class this
+		out.writeByte(1); out.writeUTF(superInternalName);       // #3
+		out.writeByte(7); out.writeShort(3);                     // #4 Class super
+		out.writeByte(1); out.writeUTF("<init>");                // #5
+		out.writeByte(1); out.writeUTF("()V");                   // #6
+		out.writeByte(12); out.writeShort(5); out.writeShort(6); // #7 NameAndType
+		out.writeByte(10); out.writeShort(4); out.writeShort(7); // #8 Methodref super.<init>()V
+		out.writeByte(1); out.writeUTF("Code");                  // #9
+		out.writeShort(0x0021); // ACC_PUBLIC | ACC_SUPER
+		out.writeShort(2); // this_class
+		out.writeShort(4); // super_class
+		out.writeShort(0); // interfaces
+		out.writeShort(0); // fields
+		out.writeShort(1); // methods
+		out.writeShort(0x0001); // ACC_PUBLIC
+		out.writeShort(5); // <init>
+		out.writeShort(6); // ()V
+		out.writeShort(1); // attributes: Code
+		out.writeShort(9); // Code
+		out.writeInt(17); // attr_len = 2+2+4+5+2+2
+		out.writeShort(1); // max_stack
+		out.writeShort(1); // max_locals
+		out.writeInt(5); // code_len
+		out.writeByte(0x2A); // aload_0
+		out.writeByte(0xB7); out.writeShort(8); // invokespecial #8
+		out.writeByte(0xB1); // return
+		out.writeShort(0); // exception_table
+		out.writeShort(0); // code attributes
+		out.writeShort(0); // class attributes
+		out.flush();
+		return baos.toByteArray();
+	}
+
+	@Test
+	public void testPredicateRuntimeSymbolResolverAllEdgeCases() throws Exception {
+		// 1. atn == null recognizer -> only EOF mapped, non-EOF unknown
+		BaseSymbolTestParser nullAtnP = new BaseSymbolTestParser(null, new VocabularyImpl(
+			new String[] { null }, new String[] { null, "OK_TOK" }));
+		PredicateRuntimeSymbolResolver nullAtnRes = new PredicateRuntimeSymbolResolver(nullAtnP, null, null);
+		assertEquals(Integer.valueOf(Token.EOF), nullAtnRes.resolveToken(null, "EOF"));
+		assertNull(nullAtnRes.resolveToken(null, "OK_TOK"));
+
+		// 2. Empty symbolic name, null symbolic name, unqualified shadowing, qualified parser & lexer mismatches
+		BaseSymbolTestParser p = new BaseSymbolTestParser();
+		PredicateRuntimeSymbolResolver res = new PredicateRuntimeSymbolResolver(
+			p, BaseSymbolTestLexer.class, new String[] { "DEFAULT_TOKEN_CHANNEL", "HIDDEN", "CUSTOM_CH" });
+		assertNull(res.resolveToken(null, ""));
+		assertNull(res.resolveToken(null, "true"));
+		assertNull(res.resolveToken(null, "UNKNOWN_TOK"));
+		assertEquals(Integer.valueOf(1), res.resolveToken(null, "OK_TOK"));
+		assertEquals(Integer.valueOf(8), res.resolveToken(null, "MISSING_FIELD"));
+		assertNull("wrong int value must fail", res.resolveToken(null, "WRONG_VAL"));
+		assertNull("non-final static shadowing must fail", res.resolveToken(null, "NON_FINAL"));
+		assertNull("non-static shadowing must fail", res.resolveToken(null, "NON_STATIC"));
+		assertNull("long shadowing must fail", res.resolveToken(null, "LONG_TOK"));
+		assertNull("package-private field shadowing must fail", res.resolveToken(null, "PKG_PRIVATE"));
+
+		// Qualified parser match & mismatches
+		String pQual = BaseSymbolTestParser.class.getSimpleName();
+		assertEquals(Integer.valueOf(1), res.resolveToken(pQual, "OK_TOK"));
+		assertNull(res.resolveToken(pQual, "WRONG_VAL"));
+		assertNull(res.resolveToken(pQual, "NON_FINAL"));
+		assertNull(res.resolveToken(pQual, "NON_STATIC"));
+		assertNull(res.resolveToken(pQual, "LONG_TOK"));
+		assertNull(res.resolveToken(pQual, "PKG_PRIVATE"));
+		assertNull(res.resolveToken(pQual, "MISSING_FIELD"));
+
+		// Qualified lexer match & mismatches (lex != null) + non-Lexer class in same package + missing class
+		String lQual = BaseSymbolTestLexer.class.getSimpleName();
+		assertEquals(Integer.valueOf(1), res.resolveToken(lQual, "OK_TOK"));
+		assertNull("lex != null wrong int value must fail", res.resolveToken(lQual, "WRONG_VAL"));
+		assertNull("lex != null missing field must fail", res.resolveToken(lQual, "MISSING_FIELD"));
+		assertNull("non-Lexer class in same package must fail",
+			res.resolveToken(TestF12MixedPredTreeAndAbsorption.class.getSimpleName(), "OK_TOK"));
+		assertNull(res.resolveToken("NonExistentLexerClassName", "OK_TOK"));
+
+		// 3. resolveChannel edge cases: null, reserved, negative, non-static/non-final/long, missing, channelNames variants
+		assertNull(res.resolveChannel(null, "CUSTOM_CH"));
+		assertNull(res.resolveChannel(lQual, "true"));
+		assertNull(res.resolveChannel("NonExistentLexerClassName", "CUSTOM_CH"));
+		assertNull(res.resolveChannel(lQual, "NEG_CH"));
+		assertNull(res.resolveChannel(lQual, "NON_FINAL_CH"));
+		assertNull(res.resolveChannel(lQual, "NON_STATIC_CH"));
+		assertNull(res.resolveChannel(lQual, "LONG_CH"));
+		assertNull(res.resolveChannel(lQual, "MISSING_CH"));
+		assertNull(res.resolveChannel(lQual, "OOB_CH"));
+		assertNull(res.resolveChannel(lQual, "WRONG_NAME_CH"));
+		assertEquals(Integer.valueOf(2), res.resolveChannel(lQual, "CUSTOM_CH"));
+
+		// Non-attached lexer channelNames variants (using nested class simple names via attachedLexerRef or sibling top-level)
+		// Pass each lexer as attachedLexer with null attachedChannelNames so isDeclaredLexerChannel hits static field lookup!
+		assertEquals(Integer.valueOf(2),
+			new PredicateRuntimeSymbolResolver(p, BaseSymbolTestLexer.class, null).resolveChannel(lQual, "CUSTOM_CH"));
+		// Attached channelNames shorter / mismatched falls through to static channelNames
+		assertEquals(Integer.valueOf(2),
+			new PredicateRuntimeSymbolResolver(p, BaseSymbolTestLexer.class, new String[] { "DEFAULT" }).resolveChannel(lQual, "CUSTOM_CH"));
+		assertEquals(Integer.valueOf(2),
+			new PredicateRuntimeSymbolResolver(p, BaseSymbolTestLexer.class, new String[] { "DEFAULT", "HIDDEN", "OTHER" })
+				.resolveChannel(lQual, "CUSTOM_CH"));
+		// Non-attached top-level sibling lexer resolves via Class.forName + static channelNames
+		assertEquals(Integer.valueOf(2),
+			new PredicateRuntimeSymbolResolver(p, null, null).resolveChannel("F12TopLevelTestLexer", "COMMENTS"));
+		// Attached non-Lexer class (e.g., String.class) fails Lexer.isAssignableFrom check in resolveLexerClass
+		assertNull(new PredicateRuntimeSymbolResolver(p, String.class, null).resolveChannel("String", "CH"));
+		// Static channelNames == null, non-static, wrong type, and missing field all return null cleanly
+		assertNull(new PredicateRuntimeSymbolResolver(p, NullChannelNamesLexer.class, null)
+			.resolveChannel(NullChannelNamesLexer.class.getSimpleName(), "CH"));
+		assertNull(new PredicateRuntimeSymbolResolver(p, InstanceChannelNamesLexer.class, null)
+			.resolveChannel(InstanceChannelNamesLexer.class.getSimpleName(), "CH"));
+		assertNull(new PredicateRuntimeSymbolResolver(p, WrongTypeChannelNamesLexer.class, null)
+			.resolveChannel(WrongTypeChannelNamesLexer.class.getSimpleName(), "CH"));
+		assertNull(new PredicateRuntimeSymbolResolver(p, NoChannelNamesLexer.class, null)
+			.resolveChannel(NoChannelNamesLexer.class.getSimpleName(), "CH"));
+
+		// Cleared attachedLexerRef falls through safely
+		PredicateRuntimeSymbolResolver clearedLexRes = new PredicateRuntimeSymbolResolver(p, BaseSymbolTestLexer.class, null);
+		Field attLexField = PredicateRuntimeSymbolResolver.class.getDeclaredField("attachedLexerRef");
+		attLexField.setAccessible(true);
+		((WeakReference<?>) attLexField.get(clearedLexRes)).clear();
+		assertNull(clearedLexRes.resolveChannel(lQual, "CUSTOM_CH"));
+
+		// 4. Default-package parser (getPackage() == null or empty name) resolving default-package lexer
+		final String superParserInternal = BaseSymbolTestParser.class.getName().replace('.', '/');
+		final String superLexerInternal = BaseSymbolTestLexer.class.getName().replace('.', '/');
+		final byte[] defParserBytes = buildDefaultPkgSubclassBytes("DefPkgSymParser", superParserInternal);
+		final byte[] defLexerBytes = buildDefaultPkgSubclassBytes("DefPkgSymLexer", superLexerInternal);
+		ClassLoader defCl = new ClassLoader(TestF12MixedPredTreeAndAbsorption.class.getClassLoader()) {
+			@Override
+			protected Class<?> findClass(String name) throws ClassNotFoundException {
+				if ("DefPkgSymParser".equals(name)) {
+					return defineClass(name, defParserBytes, 0, defParserBytes.length);
+				}
+				if ("DefPkgSymLexer".equals(name)) {
+					return defineClass(name, defLexerBytes, 0, defLexerBytes.length);
+				}
+				throw new ClassNotFoundException(name);
+			}
+		};
+		Parser defParser = (Parser) defCl.loadClass("DefPkgSymParser").getConstructor().newInstance();
+		PredicateRuntimeSymbolResolver defRes = new PredicateRuntimeSymbolResolver(defParser, null, null);
+		assertEquals("default-package parser must resolve default-package lexer token",
+			Integer.valueOf(1), defRes.resolveToken("DefPkgSymLexer", "OK_TOK"));
+		assertEquals("default-package parser must resolve default-package lexer channel",
+			Integer.valueOf(2), defRes.resolveChannel("DefPkgSymLexer", "CUSTOM_CH"));
+		assertNull(defRes.resolveToken("MissingDefPkgLexer", "OK_TOK"));
+	}
+
+	@Test
+	public void testPredicateCseSupportNullStatesRuleCollisionAndOverflowFastHit() {
+		// ATN with null state slot, 3+ colliding rules sharing predIndex=0 (plus duplicate + impure),
+		// and duplicate/distinct predIndex >= 4096 overflow entries
+		ATN atn = new ATN(ATNType.PARSER, 3);
+		atn.addState(null); // null slot in atn.states (exercises null-skip in scanAtnPredicates & buildTable)
+		RuleStartState r0 = new RuleStartState(); r0.ruleIndex = 0;
+		RuleStopState r0s = new RuleStopState(); r0s.ruleIndex = 0; r0.stopState = r0s;
+		BasicState mid = new BasicState(); mid.ruleIndex = 0;
+		atn.addState(r0); atn.addState(r0s); atn.addState(mid);
+		atn.ruleToStartState = new RuleStartState[] { r0 };
+		atn.ruleToStopState = new RuleStopState[] { r0s };
+
+		// 3+ PredicateTransitions sharing predIndex=0 across rules 0, 1, 2, 4 + duplicate (1, 0)
+		r0.addTransition(new PredicateTransition(mid, 0, 0, false));
+		r0.addTransition(new PredicateTransition(mid, 1, 0, false));
+		r0.addTransition(new PredicateTransition(mid, 1, 0, false)); // duplicate on RULE_COLLISION
+		r0.addTransition(new PredicateTransition(mid, 2, 0, false)); // 3rd rule on RULE_COLLISION
+		r0.addTransition(new PredicateTransition(mid, 4, 0, false)); // impure entry on RULE_COLLISION
+		// Duplicate & distinct predIndex >= 4096 overflow transitions
+		mid.addTransition(new PredicateTransition(r0s, 0, 5000, false));
+		mid.addTransition(new PredicateTransition(r0s, 0, 5000, false)); // duplicate >= 4096
+		mid.addTransition(new PredicateTransition(r0s, 1, 5000, false)); // second rule >= 4096
+		mid.addTransition(new PredicateTransition(r0s, 0, -5, false));   // negative predIndex in overflow
+
+		final int[] textCalls = new int[1];
+		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
+		Parser spyParser = new Parser(ts) {
+			@Override @Deprecated public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
+			@Override public String getGrammarFileName() { return "CollOv.g4"; }
+			@Override public ATN getATN() { return atn; }
+			@Override public boolean sempred(RuleContext l, int r, int p) { return true; }
+			@Override public String getSempredText(int r, int p) {
+				textCalls[0]++;
+				if (r == 0 && p == 0) return "{_input.LA(1) == 1}?";
+				if (r == 1 && p == 0) return "{_input.LA(1) == 2}?";
+				if (r == 2 && p == 0) return "{_input.LA(1) == 1}?";
+				if (r == 4 && p == 0) return null; // impure
+				if (r == 0 && p == 5000) return "{_input.LA(1) == 1}?";
+				if (r == 1 && p == 5000) return "{_input.LA(1) == 2}?";
+				if (r == 0 && p == -5) return "{_input.LA(1) == 1}?";
+				if (r == 3 && p == 0) return "{_input.LA(1) == 1}?";
+				if (r == 0 && p == 5001) return "{_input.LA(1) == 2}?";
+				return null;
+			}
+		};
+
+		PredicateCseSupport.PredicateCseTable tbl = PredicateCseSupport.buildTable(spyParser, atn, null, null);
+		assertTrue(tbl.hasPurePreds);
+		assertTrue(tbl.hasImpurePreds);
+
+		// Reset spy counter: overflow fast-hits MUST NOT invoke getSempredText / resolveAdHoc!
+		textCalls[0] = 0;
+		int idR0P0 = tbl.canonicalId(spyParser, new SemanticContext.Predicate(0, 0, false));
+		int idR1P0 = tbl.canonicalId(spyParser, new SemanticContext.Predicate(1, 0, false));
+		int idR2P0 = tbl.canonicalId(spyParser, new SemanticContext.Predicate(2, 0, false));
+		int idR4P0 = tbl.canonicalId(spyParser, new SemanticContext.Predicate(4, 0, false));
+		int idOv0 = tbl.canonicalId(spyParser, new SemanticContext.Predicate(0, 5000, false));
+		int idOv1 = tbl.canonicalId(spyParser, new SemanticContext.Predicate(1, 5000, false));
+		int idNeg = tbl.canonicalId(spyParser, new SemanticContext.Predicate(0, -5, false));
+		assertEquals("All recorded RULE_COLLISION and >=4096/<0 overflow entries must hit lock-free without resolveAdHoc",
+			0, textCalls[0]);
+		assertTrue(idR0P0 > 0 && idR1P0 > 0 && idR0P0 != idR1P0);
+		assertEquals(idR0P0, idR2P0);
+		assertEquals(0, idR4P0);
+		assertEquals(idR0P0, idOv0);
+		assertEquals(idR1P0, idOv1);
+		assertEquals(idR0P0, idNeg);
+
+		// Verify canonicalIdFast agrees on hits and returns 0 on misses (including RULE_UNSEEN dense slot)
+		assertEquals(idR0P0, tbl.canonicalIdFast(new SemanticContext.Predicate(0, 0, false)));
+		assertEquals(idR1P0, tbl.canonicalIdFast(new SemanticContext.Predicate(1, 5000, false)));
+		assertEquals(0, tbl.canonicalIdFast(new SemanticContext.Predicate(4, 0, false)));
+		assertEquals(0, tbl.canonicalIdFast(new SemanticContext.Predicate(3, 0, false)));
+		assertEquals(0, tbl.canonicalIdFast(new SemanticContext.Predicate(0, 1, false)));
+		assertEquals(0, tbl.canonicalIdFast(new SemanticContext.Predicate(0, 5001, false)));
+
+		// Overflow misses fall back to resolveAdHoc and unify with existing canonical IDs
+		assertEquals(idR0P0, tbl.canonicalId(spyParser, new SemanticContext.Predicate(3, 0, false)));
+		assertEquals(idR1P0, tbl.canonicalId(spyParser, new SemanticContext.Predicate(0, 5001, false)));
+		assertEquals(2, textCalls[0]);
+	}
+
+	@Test
+	public void testPredicateAllowListParserChainsNullResolverAndMalformedIgnorables() {
+		// 1. resolver == null on non-builtin channel & token constants
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LT(1).getChannel() == MyLexer.COMMENTS"));
+		assertFalse(PredicateAllowListMatcher.isAllowListed("_input.LA(1) == SEMI"));
+		assertNull(PredicateAllowListMatcher.canonicalize("_input.LT(1).getChannel() == MyLexer.COMMENTS", null));
+
+		// 2. 3-term || and && chains (hits sb != null on subsequent iterations)
+		assertEquals("true||false||LA(1)==1",
+			PredicateAllowListMatcher.canonicalize("true || false || _input.LA(1) == 1", null));
+		assertEquals("true&&false&&LA(1)==1",
+			PredicateAllowListMatcher.canonicalize("true && false && _input.LA(1) == 1", null));
+		assertEquals("true&&(false||LA(1)==1)&&!false",
+			PredicateAllowListMatcher.canonicalize("true && (false || _input.LA(1) == 1) && !false", null));
+
+		// 3. Malformed '\' and unterminated '/*' inside getText().equals(...), "lit".equals(...), and logical chains
+		String[] malformed = new String[] {
+			"_input.LT(1).getText( /* unterminated",
+			"_input.LT(1).getText() \\ .equals(\"a\")",
+			"_input.LT(1).getText(). /* unterminated",
+			"_input.LT(1).getText().equals( /* unterminated",
+			"_input.LT(1).getText().equals(\"a\" /* unterminated",
+			"_input.LT(1).getText().equals(\"a\" \\ )",
+			"\"a\" /* unterminated",
+			"\"a\".equals( /* unterminated",
+			"\"a\".equals(_input.LT(1).getText( /* unterminated",
+			"\"a\".equals(_input.LT(1).getText() \\ )",
+			"true && false /* unterminated",
+			"true && false \\",
+			"true // \\ \n && false",
+			"true /* \\ */ && false"
+		};
+		for (String expr : malformed) {
+			assertFalse("Expected rejection for malformed ignorable: " + expr,
+				PredicateAllowListMatcher.isAllowListed(expr));
+		}
 	}
 }

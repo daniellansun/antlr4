@@ -8,6 +8,10 @@ package org.antlr.v4.semantics;
 
 import org.antlr.v4.Tool;
 import org.antlr.v4.automata.ParserATNFactory;
+import org.antlr.v4.codegen.CodeGenerator;
+import org.antlr.v4.codegen.OutputModelController;
+import org.antlr.v4.codegen.ParserFactory;
+import org.antlr.v4.codegen.model.ParserFile;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNType;
 import org.antlr.v4.runtime.atn.AtomTransition;
@@ -17,16 +21,20 @@ import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarRootAST;
+import org.antlr.v4.tool.ast.PredAST;
 import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -173,6 +181,121 @@ public class TestPerfLintPassesAndHook {
 			acyclic, Collections.<PerfLintPass>singletonList(new ZeroTokenCycleLint()));
 		assertEquals(2, syntheticOut.size());
 		assertTrue(syntheticOut.get(0).contains("PL104"));
+	}
+
+	@Test
+	public void testGrammarPredicateAllowListAndLookaheadCliffLintCaching() throws Exception {
+		// 1. Null-safe GrammarPredicateAllowList behavior
+		GrammarPredicateAllowList nullCtx = GrammarPredicateAllowList.forGrammar(null);
+		assertFalse(nullCtx.isAllowListed(null));
+		assertTrue(nullCtx.isAllowListed("_input.LA(1) == 1"));
+		assertFalse(nullCtx.isAllowListed("customHelper()"));
+
+		// 2. Grammar with multiple decisions & mix of allow-listed symbolic/qualified
+		//    and un-allow-listed predicates + non-identifier string-literal tokens
+		Grammar g = buildAnalyzedGrammar(
+			"grammar PredAllowDemo;\n" +
+			"s : d1 | d2 ;\n" +
+			"d1 : {_input.LA(1) == ID}? ID '+' | {_input.LA(1) == PredAllowDemoParser.INT}? INT | {unlistedA()}? ID ;\n" +
+			"d2 : {_input.LT(1).getType() == PredAllowDemoLexer.ID}? ID | {unlistedB()}? INT ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"INT : [0-9]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n");
+		// Exercise custom channel & non-identifier token key paths on GrammarPredicateAllowList
+		g.channelNameToValueMap.put("COMMENTS", 2);
+		g.tokenNameToTypeMap.put("1bad", 99);
+		g.tokenNameToTypeMap.put("bad-key", 100);
+		GrammarPredicateAllowList allowList = GrammarPredicateAllowList.forGrammar(g);
+		assertTrue(allowList.isAllowListed("_input.LA(1) == ID"));
+		assertTrue(allowList.isAllowListed("_input.LT(1).getChannel() == PredAllowDemoLexer.COMMENTS"));
+		assertTrue(allowList.isAllowListed("_input.LA(1) == PredAllowDemoParser.INT"));
+		assertTrue(allowList.isAllowListed("_input.LT(1).getType() == PredAllowDemoLexer.ID"));
+		assertFalse(allowList.isAllowListed("unlistedA()"));
+		assertFalse(allowList.isAllowListed(null));
+
+		// LookaheadCliffLint builds GrammarPredicateAllowList once per grammar and flags only unlisted predicates
+		List<String> lines = GrammarPerfLinter.analyze(
+			g, Collections.<PerfLintPass>singletonList(new LookaheadCliffLint()));
+		String joined = lines.toString();
+		assertTrue("Expected PL105 for unlistedA(): " + joined, joined.contains("unlistedA()"));
+		assertTrue("Expected PL105 for unlistedB(): " + joined, joined.contains("unlistedB()"));
+		assertFalse("Allow-listed symbolic predicate must not trigger PL105: " + joined,
+			joined.contains("_input.LA(1) == ID"));
+		assertFalse("Allow-listed qualified parser predicate must not trigger PL105: " + joined,
+			joined.contains("PredAllowDemoParser.INT"));
+		assertFalse("Allow-listed qualified lexer predicate must not trigger PL105: " + joined,
+			joined.contains("PredAllowDemoLexer.ID"));
+
+		// JavaFlatDispatchOptimizer shares GrammarPredicateAllowList and populates only the 3 allow-listed sempreds
+		CodeGenerator gen = new CodeGenerator(g);
+		ParserFactory pf = new ParserFactory(gen);
+		OutputModelController ctrl = new OutputModelController(pf);
+		pf.setController(ctrl);
+		ParserFile file = (ParserFile) ctrl.buildParserOutputModel(false);
+		assertNotNull(file.parser.allowListedSempredTexts);
+		assertEquals(3, file.parser.allowListedSempredTexts.size());
+
+		// 3. Edge branches on GrammarPredicateAllowList & LookaheadCliffLint:
+		//    empty tokenVocab="", null/empty token map key/value, null/empty name/recognizerName,
+		//    and LookaheadCliffLint with empty and null predicate maps.
+		Tool tool = new Tool();
+		GrammarRootAST pRoot = tool.parseGrammarFromString("parser grammar EdgeP; tokens { TOK } s : TOK ;");
+		GrammarRootAST lRoot = tool.parseGrammarFromString("lexer grammar EdgeL; TOK : 't' ;");
+
+		Grammar stubEmpty = new Grammar(tool, pRoot) {
+			@Override public String getOptionString(String key) {
+				return "tokenVocab".equals(key) ? "" : super.getOptionString(key);
+			}
+			@Override public String getRecognizerName() { return null; }
+		};
+		stubEmpty.name = null;
+		stubEmpty.channelNameToValueMap.clear();
+		stubEmpty.tokenNameToTypeMap.put(null, 10);
+		stubEmpty.tokenNameToTypeMap.put("", 11);
+		stubEmpty.tokenNameToTypeMap.put("NULL_VAL", null);
+		stubEmpty.tokenNameToTypeMap.put("TOK", 5);
+		stubEmpty.implicitLexer = new LexerGrammar(tool, lRoot) {
+			@Override public String getRecognizerName() { return null; }
+		};
+		stubEmpty.implicitLexer.channelNameToValueMap.clear();
+		GrammarPredicateAllowList emptyAllow = GrammarPredicateAllowList.forGrammar(stubEmpty);
+		assertTrue(emptyAllow.isAllowListed("_input.LA(1) == TOK"));
+		assertFalse(emptyAllow.isAllowListed("_input.LA(1) == EdgeP.TOK"));
+
+		Grammar stubVocab = new Grammar(tool, pRoot) {
+			@Override public String getOptionString(String key) {
+				return "tokenVocab".equals(key) ? "MyVocab" : super.getOptionString(key);
+			}
+			@Override public String getRecognizerName() { return ""; }
+		};
+		stubVocab.name = "";
+		stubVocab.tokenNameToTypeMap.clear();
+		stubVocab.implicitLexer = new LexerGrammar(tool, lRoot) {
+			@Override public String getRecognizerName() { return ""; }
+		};
+		stubVocab.implicitLexer.channelNameToValueMap.put("CH_LEX", 3);
+		GrammarPredicateAllowList vocabAllow = GrammarPredicateAllowList.forGrammar(stubVocab);
+		assertTrue(vocabAllow.isAllowListed("_input.LT(1).getChannel() == MyVocab.CH_LEX"));
+
+		// Pure parser grammar (implicitLexer == null) with no predicates (indexToPred.isEmpty())
+		Grammar pureParser = buildAnalyzedGrammar(
+			"parser grammar PureNoPred;\ntokens { A, B }\ns : A A | A B ;\n");
+		assertTrue(GrammarPredicateAllowList.forGrammar(pureParser).isAllowListed("_input.LA(1) == PureNoPred.A"));
+		List<String> noPredLines = GrammarPerfLinter.analyze(
+			pureParser, Collections.<PerfLintPass>singletonList(new LookaheadCliffLint()));
+		assertTrue(noPredLines.toString().contains("PL101"));
+		assertFalse(noPredLines.toString().contains("PL105"));
+
+		// LookaheadCliffLint with null getIndexToPredicateMap()
+		Grammar nullPredMapGrammar = new Grammar(tool, tool.parseGrammarFromString(
+			"parser grammar NullPredG;\ntokens { A, B }\ns : A A | A B ;\n")) {
+			@Override public LinkedHashMap<Integer, PredAST> getIndexToPredicateMap() { return null; }
+		};
+		nullPredMapGrammar.fileName = "NullPredG.g4";
+		tool.process(nullPredMapGrammar, false);
+		List<String> nullPredOut = GrammarPerfLinter.analyze(
+			nullPredMapGrammar, Collections.<PerfLintPass>singletonList(new LookaheadCliffLint()));
+		assertFalse(nullPredOut.toString().contains("PL105"));
 	}
 
 	private static Grammar buildAnalyzedGrammar(String text) {

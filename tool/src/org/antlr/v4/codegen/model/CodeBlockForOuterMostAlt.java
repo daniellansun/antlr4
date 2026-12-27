@@ -61,8 +61,9 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 
 	/**
 	 * Classification of outermost-alternative entry codegen strategy computed
-	 * once by {@code JavaOutputModelOptimizer}, replacing nested conditional
-	 * chains in target templates with direct sub-template dispatch.
+	 * once by {@code JavaOutputModelOptimizer} and dispatched by the
+	 * single-author {@code DirectJavaOuterAltEmitter} (for both direct Java
+	 * emission and the ST4 fragment bridge).
 	 */
 	public enum OuterAltEntryKind {
 		MERGED_ALT1("outerAltMerged1"),
@@ -84,7 +85,12 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 			this.templateName = templateName;
 		}
 
-		/** Returns the StringTemplate name selected for this alternative entry strategy. */
+		/**
+		 * Returns the legacy StringTemplate name associated with this alternative
+		 * entry strategy.
+		 *
+		 * @return the template name associated with this entry kind
+		 */
 		public String getTemplateName() {
 			return templateName;
 		}

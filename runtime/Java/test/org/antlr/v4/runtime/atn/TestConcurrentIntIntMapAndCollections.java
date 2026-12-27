@@ -564,7 +564,7 @@ public class TestConcurrentIntIntMapAndCollections {
 	}
 
 	private static boolean oneAlt(ATNConfigSet s) { return PredictionMode.hasStateAssociatedWithOneAlt(s); }
-	private static IntervalSet mat(long[] w, int off, int stride, int eof) { return ATNCacheSupport.materializeTokenIntervalSet(w, off, stride, eof); }
+	private static IntervalSet mat(long[] w, int off, int stride, int eof) { return ATNLl1TableSupport.materializeTokenIntervalSet(w, off, stride, eof); }
 	private static Map.Entry<Integer, Integer> entry(int k, int v) { return new AbstractMap.SimpleEntry<Integer, Integer>(k, v); }
 	private static ATNConfig cfg(ATNState s, PredictionContext c) { return ATNConfig.create(s, 1, c); }
 	private static ATNConfig cfg(ATNState s, int alt, PredictionContext c) { return ATNConfig.create(s, alt, c); }

@@ -45,12 +45,18 @@ final class ShadowFullDFA {
 
 	final DFA shadowDfa;
 	final int clearEpoch;
+	final int structuralEpoch;
 	final int[] invokingReturnStates;
 	volatile boolean capped;
 
-	private ShadowFullDFA(@NotNull DFA dfa, int clearEpoch, @NotNull int[] invokingReturnStates) {
+	private ShadowFullDFA(@NotNull DFA dfa,
+						  int clearEpoch,
+						  int structuralEpoch,
+						  @NotNull int[] invokingReturnStates)
+	{
 		this.shadowDfa = new DFA(dfa.atnStartState, dfa.decision);
 		this.clearEpoch = clearEpoch;
+		this.structuralEpoch = structuralEpoch;
 		this.invokingReturnStates = invokingReturnStates;
 	}
 
@@ -115,11 +121,33 @@ final class ShadowFullDFA {
 			return null;
 		}
 		int epoch = dfa.getClearEpoch();
+		int structuralEpoch = atn.structuralEpoch();
 		AtomicReferenceArray<ShadowFullDFA> tables = atn.shadowFullDfas;
 		if (tables != null && decision < tables.length()) {
-			return getOrInstallInSlot(atn, tables, dfa, decision, epoch);
+			return getOrInstallInSlot(atn, tables, dfa, decision, epoch, structuralEpoch);
 		}
-		return allocateOrGrowAndGet(atn, dfa, decision, epoch);
+		return allocateOrGrowAndGet(atn, dfa, decision, epoch, structuralEpoch);
+	}
+
+	/**
+	 * Reuses the shared flat invoking-return-state table from any existing
+	 * {@link ShadowFullDFA} in {@code tables} matching {@code structuralEpoch},
+	 * or builds a fresh table once per {@link ATN} structural epoch.
+	 */
+	@NotNull
+	static int[] resolveInvokingReturnStates(@NotNull ATN atn,
+											 @Nullable AtomicReferenceArray<ShadowFullDFA> tables,
+											 int structuralEpoch)
+	{
+		if (tables != null) {
+			for (int i = 0, n = tables.length(); i < n; i++) {
+				ShadowFullDFA existing = tables.get(i);
+				if (existing != null && existing.structuralEpoch == structuralEpoch) {
+					return existing.invokingReturnStates;
+				}
+			}
+		}
+		return InvokingReturnStateSupport.buildInvokingReturnStates(atn);
 	}
 
 	@Nullable
@@ -127,43 +155,71 @@ final class ShadowFullDFA {
 													@NotNull AtomicReferenceArray<ShadowFullDFA> tables,
 													@NotNull DFA dfa,
 													int decision,
-													int epoch)
+													int epoch,
+													int structuralEpoch)
 	{
 		ShadowFullDFA existing = tables.get(decision);
-		if (existing != null && existing.clearEpoch == epoch) {
+		if (existing != null && existing.clearEpoch == epoch && existing.structuralEpoch == structuralEpoch) {
 			return existing;
 		}
-		ShadowFullDFA created = new ShadowFullDFA(dfa, epoch, ATNCacheSupport.resolveInvokingReturnStates(atn, tables));
-		if (dfa.getClearEpoch() != epoch || atn.shadowFullDfas != tables) {
+		ShadowFullDFA created = new ShadowFullDFA(dfa, epoch, structuralEpoch,
+			resolveInvokingReturnStates(atn, tables, structuralEpoch));
+		if (dfa.getClearEpoch() != epoch || atn.structuralEpoch() != structuralEpoch || atn.shadowFullDfas != tables) {
 			return null;
 		}
 		if (tables.compareAndSet(decision, existing, created)) {
+			if (atn.structuralEpoch() != structuralEpoch) {
+				synchronized (atn.shadowFullDfaLock) {
+					if (atn.shadowFullDfas == tables) {
+						atn.shadowFullDfas = null;
+					}
+				}
+				return null;
+			}
 			return created;
 		}
 		ShadowFullDFA winner = tables.get(decision);
-		return (winner != null && winner.clearEpoch == epoch) ? winner : null;
+		return (winner != null && winner.clearEpoch == epoch
+			&& winner.structuralEpoch == structuralEpoch
+			&& atn.structuralEpoch() == structuralEpoch) ? winner : null;
 	}
 
 	@Nullable
-	private static ShadowFullDFA allocateOrGrowAndGet(@NotNull ATN atn, @NotNull DFA dfa, int decision, int epoch) {
+	private static ShadowFullDFA allocateOrGrowAndGet(@NotNull ATN atn,
+													  @NotNull DFA dfa,
+													  int decision,
+													  int epoch,
+													  int structuralEpoch)
+	{
 		synchronized (atn.shadowFullDfaLock) {
-			if (dfa.getClearEpoch() != epoch) {
+			if (dfa.getClearEpoch() != epoch || atn.structuralEpoch() != structuralEpoch) {
 				return null;
 			}
 			AtomicReferenceArray<ShadowFullDFA> tables = atn.shadowFullDfas;
 			if (tables != null && decision < tables.length()) {
-				return getOrInstallInSlot(atn, tables, dfa, decision, epoch);
+				return getOrInstallInSlot(atn, tables, dfa, decision, epoch, structuralEpoch);
 			}
 			int count = Math.max(atn.decisionToDFA.length, decision + 1);
 			AtomicReferenceArray<ShadowFullDFA> grown = new AtomicReferenceArray<ShadowFullDFA>(count);
 			if (tables != null) {
 				for (int i = 0, n = tables.length(); i < n; i++) {
-					grown.lazySet(i, tables.get(i));
+					ShadowFullDFA e = tables.get(i);
+					if (e != null && e.structuralEpoch == structuralEpoch) {
+						grown.lazySet(i, e);
+					}
 				}
 			}
-			ShadowFullDFA created = new ShadowFullDFA(dfa, epoch, ATNCacheSupport.resolveInvokingReturnStates(atn, tables));
+			ShadowFullDFA created = new ShadowFullDFA(dfa, epoch, structuralEpoch,
+				resolveInvokingReturnStates(atn, tables, structuralEpoch));
+			if (dfa.getClearEpoch() != epoch || atn.structuralEpoch() != structuralEpoch) {
+				return null;
+			}
 			grown.lazySet(decision, created);
 			atn.shadowFullDfas = grown;
+			if (atn.structuralEpoch() != structuralEpoch) {
+				atn.shadowFullDfas = null;
+				return null;
+			}
 			return created;
 		}
 	}
@@ -196,7 +252,8 @@ final class ShadowFullDFA {
 			return ATN.INVALID_ALT_NUMBER;
 		}
 		ShadowFullDFA shadow = tables.get(decision);
-		if (shadow == null || shadow.clearEpoch != dfa.getClearEpoch()) {
+		if (shadow == null || shadow.clearEpoch != dfa.getClearEpoch()
+			|| shadow.structuralEpoch != sim.atn.structuralEpoch()) {
 			return ATN.INVALID_ALT_NUMBER;
 		}
 		int prec = NON_PRECEDENCE;
@@ -302,8 +359,8 @@ final class ShadowFullDFA {
 		while (rem != null && s.isContextSensitive()) {
 			int rs = fastReturnStateOrNeg(retTable, rem);
 			if (rs < 0) {
-				rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
-				rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
+				rem = InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+				rs = InvokingReturnStateSupport.resolveReturnStateSlow(sim, retTable, rem);
 			}
 			s = s.getContextTarget(rs);
 			if (s == null) return ATN.INVALID_ALT_NUMBER;
@@ -321,8 +378,8 @@ final class ShadowFullDFA {
 					if (rem == null) return ATN.INVALID_ALT_NUMBER;
 					int rs = fastReturnStateOrNeg(retTable, rem);
 					if (rs < 0) {
-						rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
-						rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
+						rem = InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+						rs = InvokingReturnStateSupport.resolveReturnStateSlow(sim, retTable, rem);
 					}
 					DFAState next = s.getContextTarget(rs);
 					if (next == null) return ATN.INVALID_ALT_NUMBER;
@@ -357,8 +414,8 @@ final class ShadowFullDFA {
 		while (rem != null && s.isContextSensitive()) {
 			int rs = fastReturnStateOrNeg(retTable, rem);
 			if (rs < 0) {
-				rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
-				rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
+				rem = InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+				rs = InvokingReturnStateSupport.resolveReturnStateSlow(sim, retTable, rem);
 			}
 			s = s.getContextTarget(rs);
 			if (s == null) return ATN.INVALID_ALT_NUMBER;
@@ -375,8 +432,8 @@ final class ShadowFullDFA {
 					if (rem == null) return ATN.INVALID_ALT_NUMBER;
 					int rs = fastReturnStateOrNeg(retTable, rem);
 					if (rs < 0) {
-						rem = ATNCacheSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
-						rs = ATNCacheSupport.resolveReturnStateSlow(sim, retTable, rem);
+						rem = InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, retTable, rem);
+						rs = InvokingReturnStateSupport.resolveReturnStateSlow(sim, retTable, rem);
 					}
 					DFAState next = s.getContextTarget(rs);
 					if (next == null) return ATN.INVALID_ALT_NUMBER;
@@ -473,7 +530,7 @@ final class ShadowFullDFA {
 					if (ex.rem == null) {
 						return ATN.INVALID_ALT_NUMBER;
 					}
-					ex.rem = skipOptimizedTailCalls(sim.atn, ex.rem, sim.optimize_tail_calls);
+					ex.rem = InvokingReturnStateSupport.skipOptimizedTailCalls(sim.atn, ex.rem, sim.optimize_tail_calls);
 					DFAState next = s.getContextTarget(sim.getReturnState(ex.rem));
 					if (next == null) {
 						needContextStep = true;
@@ -550,7 +607,7 @@ final class ShadowFullDFA {
 		boolean sawMissingEdge = false;
 
 		while (rem != null && s != null && s.isContextSensitive()) {
-			rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
+			rem = InvokingReturnStateSupport.skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
 			int retState = sim.getReturnState(rem);
 			DFAState next = s.getContextTarget(retState);
 			if (next == null) {
@@ -634,7 +691,7 @@ final class ShadowFullDFA {
 			if (!stepIntoGlobal) {
 				break;
 			}
-			rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
+			rem = InvokingReturnStateSupport.skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
 			int nextCtxElem = sim.getReturnState(rem);
 			rem = rem.isEmpty() ? null : rem.getParent();
 			if (nextCtxElem != PredictionContext.EMPTY_FULL_STATE_KEY) {
@@ -656,7 +713,7 @@ final class ShadowFullDFA {
 		PredictionContext ctx = PredictionContext.EMPTY_FULL;
 		ParserRuleContext cur = globalContext;
 		for (int i = 0; i < consumedFrames && cur != null; i++) {
-			cur = skipOptimizedTailCalls(sim.atn, cur, sim.optimize_tail_calls);
+			cur = InvokingReturnStateSupport.skipOptimizedTailCalls(sim.atn, cur, sim.optimize_tail_calls);
 			int r = sim.getReturnState(cur);
 			if (r != PredictionContext.EMPTY_FULL_STATE_KEY) {
 				ctx = ctx.appendContext(r, contextCache);
@@ -704,7 +761,7 @@ final class ShadowFullDFA {
 				}
 				stepIntoGlobal = result.getDipsIntoOuterContext();
 				if (stepIntoGlobal) {
-					rem = skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
+					rem = InvokingReturnStateSupport.skipOptimizedTailCalls(sim.atn, rem, sim.optimize_tail_calls);
 					int nextCtxElem = sim.getReturnState(rem);
 					rem = rem.isEmpty() ? null : rem.getParent();
 					contextElements.add(nextCtxElem);
@@ -884,37 +941,5 @@ final class ShadowFullDFA {
 			sim.predicateDFAState(newState, configs, ds.getNumberOfTransitions());
 		}
 		return sdfa.addState(newState);
-	}
-
-	/**
-	 * Skips tail-call frames strictly matching {@link ParserATNSimulator#buildFullContextInitial}:
-	 * only when {@code optimizeTailCalls && transition.tailCall && transition.optimizedTailCall}.
-	 *
-	 * @param atn parser ATN providing invoking-state lookup
-	 * @param context starting rule context
-	 * @param optimizeTailCalls whether tail-call frame elision is enabled
-	 * @return the first non-elidable enclosing context, or {@link ParserRuleContext#EMPTY}
-	 */
-	@NotNull
-	static ParserRuleContext skipOptimizedTailCalls(@NotNull ATN atn,
-													@NotNull ParserRuleContext context,
-													boolean optimizeTailCalls)
-	{
-		if (!optimizeTailCalls) {
-			return context;
-		}
-		while (!context.isEmpty()) {
-			ATNState state = atn.getCachedState(context.invokingState);
-			RuleTransition transition = (RuleTransition) state.transition(0);
-			if (!transition.tailCall || !transition.optimizedTailCall) {
-				break;
-			}
-			ParserRuleContext parent = context.getParent();
-			if (parent == null) {
-				return ParserRuleContext.EMPTY;
-			}
-			context = parent;
-		}
-		return context;
 	}
 }

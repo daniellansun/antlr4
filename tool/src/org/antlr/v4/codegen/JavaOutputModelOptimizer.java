@@ -155,10 +155,9 @@ final class JavaOutputModelOptimizer {
 		optimizeLabeledAltRule(r, function);
 		if (target().supportsCompactRuleEntry()
 				&& function.getClass() == RuleFunction.class
-				&& function.deferredLL1Block == null
-				&& function.deferredAltBlock == null
-				&& function.directAltLabel == null) {
+				&& function.entryKind == RuleFunction.EntryKind.STANDARD) {
 			function.compactRuleEntry = true;
+			function.entryKind = RuleFunction.EntryKind.COMPACT_RULE_ENTRY;
 			if ((function.namedActions == null || !function.namedActions.containsKey("init"))
 					&& function.code != null && function.code.size() == 1
 					&& function.code.get(0) instanceof CodeBlockForOuterMostAlt) {
@@ -170,6 +169,7 @@ final class JavaOutputModelOptimizer {
 						&& !outer.deferredLeftRec
 						&& !outer.directInit) {
 					function.compactSingleAltEntry = true;
+					function.entryKind = RuleFunction.EntryKind.COMPACT_SINGLE_ALT_ENTRY;
 					outer.mergedOuterAlt1 = true;
 				}
 			}
@@ -203,6 +203,7 @@ final class JavaOutputModelOptimizer {
 			if (alt.altLabel != null && altLabelCtxs.containsKey(alt.altLabel)) {
 				function.directAltLabel = alt.altLabel;
 				function.directAltHasListener = hasListener;
+				function.entryKind = RuleFunction.EntryKind.DIRECT_ALT_LABEL;
 				alt.directInit = true;
 				alt.directInitHasListener = hasListener;
 			}
@@ -213,6 +214,7 @@ final class JavaOutputModelOptimizer {
 			if (canDeferAltBlock(blk, altLabelCtxs)) {
 				function.deferredLL1Block = blk;
 				function.directAltHasListener = hasListener;
+				function.entryKind = RuleFunction.EntryKind.DEFERRED_LL1_BLOCK;
 				blk.deferredRule = function;
 				stampDeferredOuterAlts(blk, function, false);
 			}
@@ -224,6 +226,7 @@ final class JavaOutputModelOptimizer {
 			AltBlock blk = (AltBlock) rootOp;
 			if (canDeferAltBlock(blk, altLabelCtxs)) {
 				function.deferredAltBlock = blk;
+				function.entryKind = RuleFunction.EntryKind.DEFERRED_ALT_BLOCK;
 				blk.deferredRule = function;
 				stampDeferredOuterAlts(blk, function, true);
 			}

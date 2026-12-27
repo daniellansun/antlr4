@@ -335,6 +335,36 @@ final class DirectJavaActionEmitter {
 		w.pop().nl().c('}');
 	}
 
+	static void emitNamedAction(DirectJavaWriter w, Map<String, Action> namedActions, String key,
+								String ctxPrefix, JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitNamedAction(w, namedActions, key);
+			return;
+		}
+		emitAction(w, namedActions.get(key), ctxPrefix);
+	}
+
+	static void emitExceptions(DirectJavaWriter w, List<ExceptionClause> exceptions,
+							   String ctxPrefix, JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitExceptions(w, exceptions);
+			return;
+		}
+		for (int i = 0, n = exceptions.size(); i < n; i++) {
+			if (i > 0) w.nl();
+			emitExceptionClause(w, exceptions.get(i), ctxPrefix);
+		}
+	}
+
+	static void emitFinallyAction(DirectJavaWriter w, Action finallyAction,
+								  String ctxPrefix, JavaChildEmitter children) throws IOException {
+		if (children != null) {
+			children.emitFinallyAction(w, finallyAction);
+			return;
+		}
+		emitAction(w, finallyAction, ctxPrefix);
+	}
+
 	static void emitTestSetInline(DirectJavaWriter w, TestSetInline s) throws IOException {
 		if (s.helperName != null) {
 			w.s(s.helperName).c('(').s(s.varName).c(')');
