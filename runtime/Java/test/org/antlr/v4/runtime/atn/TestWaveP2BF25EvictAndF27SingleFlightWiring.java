@@ -421,13 +421,15 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 				}
 			});
 			for (Future<Integer> f : workers) {
-				assertEquals(Integer.valueOf(400), f.get());
+				assertEquals(Integer.valueOf(400), f.get(30, java.util.concurrent.TimeUnit.SECONDS));
 			}
 			stop.set(true);
-			clearer.get();
+			clearer.get(10, java.util.concurrent.TimeUnit.SECONDS);
 		}
 		finally {
+			stop.set(true);
 			pool.shutdownNow();
+			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
 		}
 		raceAtn.clearDFA();
 		assertNull(raceAtn.decisionToDFA[0].s0.get());
@@ -608,11 +610,12 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 				}));
 			}
 			for (Future<Integer> f : futs) {
-				assertEquals(Integer.valueOf(5), f.get());
+				assertEquals(Integer.valueOf(5), f.get(30, java.util.concurrent.TimeUnit.SECONDS));
 			}
 		}
 		finally {
 			pool.shutdownNow();
+			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
 		}
 		assertTrue("8-thread parser cold burst must keep ColdEdgeSingleFlight active",
 			parAtn.optRegistry.singleFlight.isMultiThreadActive());
@@ -769,11 +772,12 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 				}));
 			}
 			for (Future<Integer> f : futs) {
-				assertEquals(Integer.valueOf(9), f.get());
+				assertEquals(Integer.valueOf(9), f.get(30, java.util.concurrent.TimeUnit.SECONDS));
 			}
 		}
 		finally {
 			pool.shutdownNow();
+			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
 		}
 	}
 }

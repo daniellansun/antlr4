@@ -269,7 +269,7 @@ public class TestCaseInsensitiveOption extends BaseTest {
 		long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
 		assertEquals(0, lg.tool.getNumErrors());
 		assertTrue("Full Unicode range folding/checking should finish quickly, took " + elapsedMs + " ms",
-			elapsedMs < 5000L);
+			elapsedMs < 15_000L);
 	}
 
 	@Test

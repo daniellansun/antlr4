@@ -433,16 +433,25 @@ public class TestF12MixedPredTreeAndAbsorption {
 		return a;
 	}
 
-	@Test
-	public void testClassPredPolicyDoesNotPinAtnOrParserClassAndReloadStaysCached() throws Exception {
-		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
+	private static Object[] resolveCollectableAtn(CommonTokenStream ts) {
 		ATN atn1 = buildSinglePurePredAtn();
 		GcCollectableAtnStyleParser p1 = new GcCollectableAtnStyleParser(ts, atn1, new int[5]);
-
 		PredicateCseSupport.PredicateCseTable t1 = PredicateCseSupport.resolveForRecognizer(p1);
 		PredicateCseSupport.PredicateCseTable t1Again = PredicateCseSupport.resolveForRecognizer(p1);
 		assertTrue(t1.hasPurePreds);
 		assertSame("First ATN must be cached in ClassPredPolicy", t1, t1Again);
+		return new Object[] { t1, new WeakReference<ATN>(atn1) };
+	}
+
+	@Test
+	public void testClassPredPolicyDoesNotPinAtnOrParserClassAndReloadStaysCached() throws Exception {
+		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
+		// Allocate ATN and Parser inside a separate frame so neither can linger in a local slot during System.gc().
+		Object[] resolved = resolveCollectableAtn(ts);
+		PredicateCseSupport.PredicateCseTable t1 = (PredicateCseSupport.PredicateCseTable) resolved[0];
+		@SuppressWarnings("unchecked")
+		WeakReference<ATN> weakAtn1 = (WeakReference<ATN>) resolved[1];
+		resolved = null;
 
 		// Verify RuntimeSymbolResolver holds parserClass via WeakReference (prevents JDK-8136353 ClassValue leak)
 		// and fails safely to null when parserClassRef is cleared.
@@ -455,11 +464,8 @@ public class TestF12MixedPredTreeAndAbsorption {
 		Object refObj = parserRefField.get(resolver);
 		assertTrue("RuntimeSymbolResolver must retain parserClass via WeakReference", refObj instanceof WeakReference);
 
-		// Drop strong references to ATN and Parser while keeping t1 alive: ATN must still be GC-collectable!
-		WeakReference<ATN> weakAtn1 = new WeakReference<ATN>(atn1);
-		atn1 = null;
-		p1 = null;
-		for (int i = 0; i < 30 && weakAtn1.get() != null; i++) {
+		// With strong references to ATN and Parser out of scope while keeping t1 alive, ATN must be GC-collectable!
+		for (int i = 0; i < 40 && weakAtn1.get() != null; i++) {
 			System.gc();
 			if (weakAtn1.get() != null) {
 				Thread.sleep(15L);

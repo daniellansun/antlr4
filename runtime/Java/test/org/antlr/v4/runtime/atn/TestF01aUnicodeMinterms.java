@@ -744,9 +744,16 @@ public class TestF01aUnicodeMinterms {
 			workers[w].start();
 		}
 		clearer.start();
-		clearer.join();
+		try {
+			clearer.join(10_000L);
+			assertFalse("clearer thread must terminate", clearer.isAlive());
+		}
+		finally {
+			stop.set(true);
+		}
 		for (Thread t : workers) {
-			t.join();
+			t.join(10_000L);
+			assertFalse("worker thread must terminate", t.isAlive());
 		}
 		if (err.get() != null) {
 			throw new AssertionError("Concurrent F01a clear stress failed", err.get());

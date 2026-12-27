@@ -131,10 +131,14 @@ public abstract class BaseTest {
 		}
 	};
 
+	private static final java.util.concurrent.atomic.AtomicLong TEST_DIR_SEQ =
+		new java.util.concurrent.atomic.AtomicLong();
+
 	@Before
 	public void setUp() throws Exception {
 		if (CREATE_PER_TEST_DIRECTORIES) {
-			String testDirectory = getClass().getSimpleName() + "-" + System.currentTimeMillis();
+			String testDirectory = getClass().getSimpleName() + "-" + System.currentTimeMillis()
+				+ "-" + TEST_DIR_SEQ.incrementAndGet();
 			tmpdir = new File(BASE_TEST_DIR, testDirectory).getAbsolutePath();
 		}
 		else {

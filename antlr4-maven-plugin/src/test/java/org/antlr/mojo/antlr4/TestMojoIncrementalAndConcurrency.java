@@ -230,25 +230,27 @@ public class TestMojoIncrementalAndConcurrency {
 			copyTree(template, copy);
 			dirs.add(copy);
 		}
+		// Configure each Antlr4Mojo sequentially on the test thread so we exercise concurrent
+		// Antlr4Mojo.execute()/Tool/DOTGenerator/GrammarDependencies without racing inside
+		// Takari's TestMavenRuntime Plexus container lookup.
+		List<Antlr4Mojo> mojos = new ArrayList<Antlr4Mojo>(threads);
+		for (File baseDir : dirs) {
+			MavenProject project = maven.readMavenProject(baseDir);
+			MavenSession session = maven.newMavenSession(project);
+			MojoExecution exec = maven.newMojoExecution("antlr4", newParameter(paramName, "true"));
+			mojos.add((Antlr4Mojo) maven.lookupConfiguredMojo(session, exec));
+		}
 		final CountDownLatch ready = new CountDownLatch(threads), start = new CountDownLatch(1);
 		ExecutorService pool = Executors.newFixedThreadPool(threads);
 		try {
 			List<Future<String>> futures = new ArrayList<Future<String>>();
-			for (final File baseDir : dirs) {
+			for (int i = 0; i < threads; i++) {
+				final File baseDir = dirs.get(i);
+				final Antlr4Mojo mojo = mojos.get(i);
 				futures.add(pool.submit(() -> {
-					MavenProject project;
-					MavenSession session;
-					MojoExecution exec;
-					try {
-						project = maven.readMavenProject(baseDir);
-						session = maven.newMavenSession(project);
-						exec = maven.newMojoExecution("antlr4", newParameter(paramName, "true"));
-					}
-					finally {
-						ready.countDown();
-					}
+					ready.countDown();
 					assertTrue("worker timed out waiting for start latch", start.await(30, TimeUnit.SECONDS));
-					maven.executeMojo(session, project, exec);
+					mojo.execute();
 					File genDir = new File(baseDir, "target/generated-sources/antlr4/test");
 					File p = new File(genDir, "TestParser.java");
 					assertTrue(p.isFile());

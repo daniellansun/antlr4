@@ -671,13 +671,15 @@ public class TestF20FlatParserDfaTable {
 				}
 			});
 			for (Future<Integer> f : futures) {
-				assertEquals(Integer.valueOf(400), f.get());
+				assertEquals(Integer.valueOf(400), f.get(30, java.util.concurrent.TimeUnit.SECONDS));
 			}
 			stop.set(true);
-			clearer.get();
+			clearer.get(10, java.util.concurrent.TimeUnit.SECONDS);
 		}
 		finally {
+			stop.set(true);
 			pool.shutdownNow();
+			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
 		}
 		// Verify invalidateClosureTables clears flatParserState cleanly
 		raceAtn.invalidateClosureTables();
@@ -772,15 +774,17 @@ public class TestF20FlatParserDfaTable {
 			}));
 
 			// Wait for the 2 finite reader/builder workers, then stop background stress threads.
-			assertEquals(Integer.valueOf(600), tasks.get(0).get());
-			assertEquals(Integer.valueOf(600), tasks.get(1).get());
+			assertEquals(Integer.valueOf(600), tasks.get(0).get(30, java.util.concurrent.TimeUnit.SECONDS));
+			assertEquals(Integer.valueOf(600), tasks.get(1).get(30, java.util.concurrent.TimeUnit.SECONDS));
 			stop.set(true);
 			for (int i = 2; i < tasks.size(); i++) {
-				tasks.get(i).get();
+				tasks.get(i).get(10, java.util.concurrent.TimeUnit.SECONDS);
 			}
 		}
 		finally {
+			stop.set(true);
 			pool.shutdownNow();
+			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
 		}
 
 		// After final DFA.clear(), state must NOT be stuck in STATE_BUILDING or STATE_DISABLED!
