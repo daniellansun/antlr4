@@ -23,25 +23,45 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04]
-        java: ["8.0.232"]
+        java: ["8", "11", "17", "21", "25"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v2
-      - name: Set up JDK
-        uses: actions/setup-java@v2
+      - uses: actions/checkout@v4
+      - name: Set up Test JDK (${{ matrix.java }})
+        id: setup-test-java
+        if: matrix.java != '8'
+        uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: ${{ matrix.java }}
           check-latest: true
-      - name: Install maven
+      - name: Set up Build JDK (8)
+        id: setup-build-java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '8'
+          check-latest: true
+          cache: 'maven'
+      - name: Install Maven
         # maven-surefire-plugin 3.7.0 refuses Maven older than 3.9.0.
         # 3.9.16 is the current 3.9 line and still runs on JDK 8.
         run: |
-          wget https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip
-          unzip -qq apache-maven-3.9.16-bin.zip
+          wget -q -O "$RUNNER_TEMP/apache-maven-3.9.16-bin.zip" https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip
+          unzip -qq "$RUNNER_TEMP/apache-maven-3.9.16-bin.zip" -d "$RUNNER_TEMP"
           # Persist across subsequent steps (export in a step does not)
-          echo "$PWD/apache-maven-3.9.16/bin" >> "$GITHUB_PATH"
-      - name: Test with Maven
+          echo "$RUNNER_TEMP/apache-maven-3.9.16/bin" >> "$GITHUB_PATH"
+      - name: Verify Build and Test JDKs
+        run: |
+          echo "=== Build JDK (Maven / javac) ==="
+          java -version
+          mvn -version
+          if [ "${{ matrix.java }}" != "8" ]; then
+            echo "=== Test JDK (Surefire fork) ==="
+            "${{ steps.setup-test-java.outputs.path }}/bin/java" -version
+          fi
+      - name: Test with Maven (JDK 8 + JaCoCo)
+        if: matrix.java == '8'
         env:
           # JVM opts for Maven + surefire forks; headless avoids AWT crashes on CI runners
           MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
@@ -56,7 +76,24 @@ jobs:
           -DJDK_SOURCE_ROOT=../runtime/Java/src
           -Dperformance.package=
         timeout-minutes: 60
+      - name: Test with Maven (Built with JDK 8, Run on JDK ${{ matrix.java }})
+        if: matrix.java != '8'
+        env:
+          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+          TEST_JVM: ${{ steps.setup-test-java.outputs.path }}/bin/java
+        # Maven compiles and packages with JDK 8 (major 52), while Surefire forks
+        # the target JDK (11/17/21/25) via -Djvm to execute all reactor unit tests.
+        run: >
+          mvn test
+          -Djvm="$TEST_JVM"
+          -DargLine="-ea -Djava.awt.headless=true"
+          -Dantlr.testinprocess=true
+          -Djava.awt.headless=true
+          -DJDK_SOURCE_ROOT=../runtime/Java/src
+          -Dperformance.package=
+        timeout-minutes: 60
       - name: Upload coverage to Codecov
+        if: matrix.java == '8'
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

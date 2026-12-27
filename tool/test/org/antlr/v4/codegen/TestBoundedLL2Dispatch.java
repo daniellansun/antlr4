@@ -592,7 +592,7 @@ public class TestBoundedLL2Dispatch {
 			Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromFiles(files);
 			List<String> opts = Arrays.asList(
 				"-source", "1.8", "-target", "1.8",
-				"-Xlint:all", "-Xlint:-serial", "-Werror", "-proc:none",
+				"-Xlint:all", "-Xlint:-serial", "-Xlint:-options", "-Werror", "-proc:none",
 				"-classpath", System.getProperty("java.class.path"),
 				"-d", dir.getAbsolutePath());
 			Boolean ok = compiler.getTask(null, fm, diags, opts, null, units).call();

@@ -257,7 +257,7 @@ public abstract class BaseTest {
 
 	public List<String> getCompileOptions() {
 		List<String> opts = new ArrayList<String>();
-		Collections.addAll(opts, "-g", "-source", "1.6", "-target", "1.6", "-implicit:class", "-Xlint:-options");
+		Collections.addAll(opts, "-g", "-source", "1.8", "-target", "1.8", "-implicit:class", "-Xlint:-options");
 		String bootclasspath = getBootClassPath();
 		if (bootclasspath != null) {
 			Collections.addAll(opts, "-bootclasspath", bootclasspath);

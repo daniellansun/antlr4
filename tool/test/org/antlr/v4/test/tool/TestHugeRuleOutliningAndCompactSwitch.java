@@ -560,7 +560,7 @@ public class TestHugeRuleOutliningAndCompactSwitch extends BaseTest {
 			Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromFiles(javaFiles);
 			List<String> opts = Arrays.asList(
 				"-source", "1.8", "-target", "1.8",
-				"-Xlint:all", "-Xlint:-serial", "-Werror", "-proc:none",
+				"-Xlint:all", "-Xlint:-serial", "-Xlint:-options", "-Werror", "-proc:none",
 				"-cp", System.getProperty("java.class.path"),
 				"-d", dir.getAbsolutePath()
 			);

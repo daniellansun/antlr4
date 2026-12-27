@@ -79,14 +79,17 @@ public class TestToolGrammarPipelinesAndPackaging extends BaseTest {
 		assertEquals("Unexpected CONSTANT_InvokeDynamic: " + offenders, Collections.<String>emptyList(), offenders);
 		assertEquals(0, countInvokeDynamic(readClassBytes(ATNSerializer.class)));
 
-		// 2. Cold JVM startup on JavaLR.g4 loads zero LambdaMetafactory / ASM / java.time
+		// 2. Cold JVM startup on JavaLR.g4 loads zero java.time (and on JDK 8 zero LambdaMetafactory / ASM;
+		//    on JDK 9+, java.base internals themselves load LambdaMetafactory from CDS while step 1 above
+		//    still enforces zero CONSTANT_InvokeDynamic across all non-GUI tool bytecode).
+		boolean isJdk8 = System.getProperty("java.specification.version", "").startsWith("1.");
 		File javaBin = new File(System.getProperty("java.home"), "bin/java");
 		File grammarFile = new File("test/org/antlr/v4/test/tool/JavaLR.g4");
 		if (!grammarFile.isFile()) grammarFile = new File("tool/test/org/antlr/v4/test/tool/JavaLR.g4");
 		assertTrue("Missing JavaLR.g4: " + grammarFile.getAbsolutePath(), grammarFile.isFile());
 		File outDir = Files.createTempDirectory("antlr4-cold-").toFile();
 		try {
-			ProcessBuilder pb = new ProcessBuilder(javaBin.getAbsolutePath(), "-XX:+TraceClassLoading",
+			ProcessBuilder pb = new ProcessBuilder(javaBin.getAbsolutePath(), "-verbose:class",
 				"-cp", System.getProperty("java.class.path"), "org.antlr.v4.Tool",
 				"-visitor", "-listener", "-Xexact-output-dir", "-o", outDir.getAbsolutePath(), grammarFile.getAbsolutePath());
 			pb.redirectErrorStream(true);
@@ -96,7 +99,8 @@ public class TestToolGrammarPipelinesAndPackaging extends BaseTest {
 			try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
 				String line;
 				while ((line = br.readLine()) != null) {
-					if (line.contains("LambdaMetafactory") || line.contains("objectweb.asm") || line.contains("java.time.")) {
+					if (line.contains("java.time.")
+						|| (isJdk8 && (line.contains("LambdaMetafactory") || line.contains("objectweb.asm")))) {
 						forbidden.add(line);
 					}
 					if (tail.length() > 4000) tail.delete(0, 2000);
