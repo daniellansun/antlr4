@@ -181,6 +181,7 @@ $ grun foo.Count list
 
 In addition to standard ANTLR 4 grammar syntax, this optimized fork supports:
 
+* **`options { caseInsensitive=true; }`** (`@since 4.13.2.25`) on `lexer grammar`, combined `grammar`, or individual lexer rules for Unicode 16.0 case-insensitive lexing ([options.md](options.md#grammar-options), [case-insensitive-lexing.md](case-insensitive-lexing.md)).
 * **`options { baseContext=otherRule; }`** on parser rules to share one `ParserRuleContext` class across syntactic variants ([options.md](options.md#rule-options), [optimized-fork.md](optimized-fork.md#base-context)).
 * **`@leftfactor{ruleName}`** on parser rules for parse-tree-preserving automated left factoring ([optimized-fork.md](optimized-fork.md#automated-left-factoring)).
 * **`@version{N}`** on parser rules to emit `@RuleVersion(N)` for compile-time and runtime rule-dependency verification ([optimized-fork.md](optimized-fork.md#rule-versioning)).

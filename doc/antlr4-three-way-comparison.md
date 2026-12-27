@@ -8,7 +8,7 @@
 >
 > Every static, bytecode, object-layout (live JOL `0.17`), API, and benchmark figure in this document was directly measured against the exact Maven Central JARs, generated parsers compiled on OpenJDK 8, and the unmodified OpenJDK 8 standard-library source archive (`src.zip`, 17,690 `.java` files, 181.46 MiB). All memory, heap-allocation, and throughput figures consistently use IEC binary units (`KiB` = 2¹⁰ B, `MiB` = 2²⁰ B, `GiB` = 2³⁰ B).
 >
-> **Later trees.** All figures below measure the published **`4.13.2.24`** Maven Central artifacts. Branch `opt` currently builds `4.13.2.25-SNAPSHOT`, which adds only Maven plugin descriptor/JSR-330 `@Inject` hygiene and cleaner test-log capture on top of `4.13.2.24` (zero runtime or codegen changes). For cross-JDK (`8 / 17 / 25`) vertical comparisons against `4.13.2.23`, see the [4.13.2.24 release notes](release-notes/4.13.2.24.md) and the [Wave 6 cross-JDK 8/17/25 verification report](perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md).
+> **Later trees.** All figures below measure the published **`4.13.2.24`** Maven Central modular artifacts. Branch `opt` currently builds **`4.13.2.25-SNAPSHOT`**, which substantially extends `4.13.2.24` with upstream Java parity Waves A–C (native Unicode 16.0 `options { caseInsensitive = true; }`, compact binary `unicodedata.bin` shrinking the compressed Unicode payload by `−87.6%` and yielding a net `−16.8%` `antlr4` JAR reduction vs. `4.13.2.24` after Swarm/Frontier additions, zero-`javac` `org.antlr.v4.gui.Interpreter`, opt-in `-split-parser`, build-generated compile-time `RuntimeMetaData.VERSION`, zero-field `SemanticContext.NONE`, and `ParserRuleContext.addChild(TerminalNode)` parent linking), Clean-Room Collections + Swarm optimizations (`FlatLexerByteScanner`, binary `PrecompiledSTGroup`, `DirectJavaCodeEmitter`, `SmallChildListWalker`, `ConcurrentContextInterner` `MOVED`-sentinel migration), and the 20/20 Frontier Automatic Optimization Wave (ATN-verified `LexerKeywordTable`, zero-copy fixed literals in `CommonToken.getText()` + `TokenTextCache`, `FlatParserDfaTable`, `LexerModeMinterms`, `FlatLexerHopcroftMinimizer`, `ContextFollowAnalyzer`, `PredicateCseSupport`, `ColdEdgeSingleFlight`, opt-in `ATN.setMaxDfaStates`/`DfaEvictionPolicy`, `Parser.parseTwoStage`, `SlidingWindowTokenStream`, `-perf-lint`, `HugeRuleOutliner`, `CompactSwitchOptimizer`, `BoundedLL2Optimizer`, `LexerQuantifierSimplifier`, and opt-in `-flat-cst` SoA CST). For cross-JDK (`8 / 17 / 25`) vertical comparisons, see [4.13.2.25-SNAPSHOT Frontier Wave (2026-12-26)](perf-reports/performance-verification-report-4.13.2.25-frontier-vs-8549e9f6f-jdk8-17-25-20261226.md), [Swarm DirectJava & Runtime Wave (2026-12-25)](perf-reports/performance-verification-report-swarm-vs-082209cfd-jdk8-17-25-20261225.md), [4.13.2.25-SNAPSHOT vs. `4.13.2.24` (2026-12-25)](perf-reports/performance-verification-report-4.13.2.25-snapshot-vs-5624432-jdk8-17-25-20261225.md), [4.13.2.24 release notes](release-notes/4.13.2.24.md), and the [Wave 6 cross-JDK 8/17/25 verification report](perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md).
 
 ---
 
@@ -27,7 +27,7 @@ Evaluating these three published Maven Central distributions reveals a decisive 
 | **Maintenance Status** | Active upstream (2024-08-03) | Unmaintained (2020-12-28) | **Active** (2026-12-22) |
 | **Min JVM: Tool / Runtime** | **Java 11** (`55`) / Java 8 (`52`) | **Java 6** (`50`) / **Java 6** (`50`) | **Java 8** (`52`) / **Java 8** (`52`) |
 | **Runtime JAR / Tool Classpath** | **318.7 KiB** / 15.75 MiB | 418.2 KiB / **1.91 MiB** | 880.5 KiB (**0 shaded/external deps**) / 2.71 MiB (5 JARs) |
-| **JPMS `Automatic-Module-Name`** | Runtime only (`org.antlr.antlr4.runtime`) | None | **All 7 JAR modules** (`org.antlr.antlr4.*`) + `:complete` |
+| **JPMS `Automatic-Module-Name`** | Runtime only (`org.antlr.antlr4.runtime`) | None | **All 7 JAR modules** (`org.antlr.antlr4.*`) + local/CLI `:complete` |
 | **Built-In Language Targets** | **10** (Java, C++, C#, Go, JS, TS, Py3, PHP, Dart, Swift) | 1 (Java + reflective `Target`) | 1 (Java + JPMS **`TargetProvider` SPI** & reflective `Target`) |
 | **Unicode / ATN Format** | Unicode 15.0 / **ATN v4** | Unicode 9.0 / ATN v3 (UUID) | **Unicode 16.0** (ICU 77.1 `provided`) / ATN v3 (UUID) |
 | **`JavaParser` LOC / Bytecode / `>325 B`** | 10,268 / 36,992 B / 36 | 10,023 / 36,869 B / 36 | **2,873 (−72.0%) / 20,474 B (−44.7%) / 5 (−86.1%)** |
@@ -62,7 +62,7 @@ All six primary modular JARs were resolved directly from Maven Central and verif
 | `me.sunlan:antlr4-runtime:4.13.2.24` | 2026-12-22 | 901,630 B (880.5 KiB) | 378 (**0**) | `52` (Java 8) | `Automatic-Module-Name: org.antlr.antlr4.runtime`; OSGi `Bundle-SymbolicName: me.sunlan.antlr4-runtime` |
 | `me.sunlan:antlr4:4.13.2.24` | 2026-12-22 | 1,491,677 B (1,456.7 KiB) | 447 (**0**) | `52` (Java 8) | `Automatic-Module-Name: org.antlr.antlr4`; `Main-Class: org.antlr.v4.Tool` |
 
-*(Verified SHA-256 digests—including `me.sunlan:antlr4-annotations:4.13.2.24`, `me.sunlan:antlr4-maven-plugin:4.13.2.24`, and `me.sunlan:antlr4:4.13.2.24:complete`—are listed in the Appendix for exact artifact pinning.)*
+*(Verified SHA-256 digests—including `me.sunlan:antlr4-annotations:4.13.2.24`, `me.sunlan:antlr4-maven-plugin:4.13.2.24`, and the local/CLI shaded `antlr4-4.13.2.24-complete.jar`—are listed in the Appendix for exact artifact pinning.)*
 
 ### 2.2 Critical Toolchain & Packaging Findings
 
@@ -85,7 +85,7 @@ All six primary modular JARs were resolved directly from Maven Central and verif
 
 4. **JPMS `Automatic-Module-Name`, Executable Uber-JARs, and Non-Java Targets.**
    - **`me.sunlan:4.13.2.24`** declares upstream-aligned JPMS `Automatic-Module-Name` manifest headers across **all 7 JAR-producing reactor modules** (`org.antlr.antlr4.runtime` matching upstream `org.antlr:antlr4-runtime`, `org.antlr.antlr4`, `org.antlr.antlr4.annotations`, `org.antlr.antlr4.maven.plugin`, plus the three testsuite/plugin modules) and keeps `antlr4-annotations` `<optional>true</optional>` so `--module-path` consumers suffer zero split-package errors on `org.antlr.v4.runtime.misc`. `org.antlr:4.13.2` declares `Automatic-Module-Name` only on `antlr4-runtime`; `tvl:4.9.0` declares none.
-   - Standard Maven/Gradle consumers should depend on the modular `me.sunlan:antlr4`, `me.sunlan:antlr4-runtime`, and `me.sunlan:antlr4-maven-plugin` artifacts. All three distributions also have standalone executable `antlr4-<version>-complete.jar` artifacts on Maven Central (`me.sunlan:antlr4:4.13.2.24:complete` is `2,853,678 B` = `2.72 MiB`, `1,088` classes, `Main-Class: org.antlr.v4.Tool`, `Automatic-Module-Name: org.antlr.antlr4.complete`, zero HPPC, zero ICU4J).
+   - Standard Maven/Gradle consumers should depend on the modular `me.sunlan:antlr4`, `me.sunlan:antlr4-runtime`, and `me.sunlan:antlr4-maven-plugin` artifacts published to Maven Central. For standalone CLI usage, `tool`'s local build also assembles the shaded executable `antlr4-4.13.2.24-complete.jar` (`2,853,678 B` = `2.72 MiB`, `1,088` classes, `Main-Class: org.antlr.v4.Tool`, `Automatic-Module-Name: org.antlr.antlr4.complete`, zero HPPC, zero ICU4J; Maven Central publishes modular JARs only).
    - `org.antlr:4.13.2` bundles **10** code-generation targets (`CSharp`, `Cpp`, `Dart`, `Go`, `Java`, `JavaScript`, `PHP`, `Python3`, `Swift`, `TypeScript`). Both `tvl:4.9.0` and `me.sunlan:4.13.2.24` bundle only `JavaTarget`, while `me.sunlan:4.13.2.24` adds a JPMS-safe `org.antlr.v4.codegen.TargetProvider` SPI (`ServiceLoader`, `@since 4.13.2.24`) ahead of legacy reflective `Class.forName("org.antlr.v4.codegen.target." + language + "Target")` loading in `CodeGenerator.loadLanguageTarget`.
 
 ---
@@ -533,7 +533,7 @@ Choosing the right ANTLR 4 distribution depends on your project's target languag
 
 ## Appendix: Reproducibility & Artifact Manifest
 
-### Locked Maven Central Artifact SHA-256 Checksums
+### Locked Artifact SHA-256 Checksums
 
 | Artifact | Size | SHA-256 |
 | :--- | ---: | :--- |
@@ -545,7 +545,7 @@ Choosing the right ANTLR 4 distribution depends on your project's target languag
 | `me.sunlan:antlr4:4.13.2.24` | 1,491,677 B | `4fdddb199abbe8277dc428b740b91716cd750ef39510ed8c99a6f5feabb72d1d` |
 | `me.sunlan:antlr4-annotations:4.13.2.24` | 10,858 B | `8a99de876f83c7c454ff922b561b75310517eb5291711d4fe8328b1292a19e89` |
 | `me.sunlan:antlr4-maven-plugin:4.13.2.24` | 41,589 B | `025d1d52493e266bf8d351491dd3940773bd1a7aa510ff394d4c97203ffb2814` |
-| `me.sunlan:antlr4:4.13.2.24:complete` | 2,853,678 B | `02fde669581713bc668f68a82b65b3a71a10bd077ccbb009d8ec6977a9dddfcb` |
+| `antlr4-4.13.2.24-complete.jar` *(local/CLI shaded)* | 2,853,678 B | `02fde669581713bc668f68a82b65b3a71a10bd077ccbb009d8ec6977a9dddfcb` |
 
 ### Exact Benchmark Inputs & Configuration
 

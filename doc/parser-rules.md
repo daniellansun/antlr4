@@ -130,7 +130,7 @@ s : field
   ;
 ```
 
-> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` in `me.sunlan:4.13.2.24` transparently uses package-private **monomorphic 32-byte `SmallChildList`** (vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`), storing up to 3 children inline with zero backing array allocation, storing matched terminal leaves in place as raw `Token` references, and lazily materializing `TerminalNodeImpl` wrappers on first access (eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden; cold tail/insert growth outlined to `SmallChildListOps`). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) and [Optimized Fork Technical Reference](optimized-fork.md#parser-runtime-parse-trees-and-error-handling).
+> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` in `me.sunlan:4.13.2.24` transparently uses package-private **monomorphic 32-byte `SmallChildList`** (vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`), storing up to 3 children inline with zero backing array allocation (`INITIAL_TAIL_CAPACITY = 6` on `4.13.2.25-SNAPSHOT`, holding up to 8 children in a 40-byte tail array), storing matched terminal leaves in place as raw `Token` references, and lazily materializing `TerminalNodeImpl` wrappers on first access (eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden; cold tail/insert growth outlined to `SmallChildListOps`). On `4.13.2.25-SNAPSHOT`, pure grammars can also opt into **`-flat-cst`** for a 4-column SoA flat-array CST (`FlatCst` / `FlatCstCursor`, `−74.6%` parse alloc, `−57.1%` CST heap). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) and [Optimized Fork Technical Reference](optimized-fork.md#parser-runtime-parse-trees-and-error-handling).
 
 ---
 
@@ -270,7 +270,7 @@ rulename[args] returns [retvals] locals [localvars] : ... ;
 add[int x] returns [int result] : '+=' INT { $result = $x + $INT.int; } ;
 ```
 
-For the bundled Java target, `[...]` declarations use Java `Type name` syntax (optionally with initializers such as `[int x = 32, Map<String, String> m]`), parsed by [`ScopeParser.java`](../tool/src/org/antlr/v4/parse/ScopeParser.java) (see [`TestScopeParsing.java`](../tool/test/org/antlr/v4/test/tool/TestScopeParsing.java) for supported declaration shapes across targets).
+For the bundled Java target, `[...]` declarations use Java `Type name` syntax (optionally with initializers such as `[int x = 32, Map<String, String> m]`), parsed by [`ScopeParser.java`](../tool/src/org/antlr/v4/parse/ScopeParser.java) (see [`TestToolFeaturesAndOptimizations.java`](../tool/test/org/antlr/v4/tool/TestToolFeaturesAndOptimizations.java) and [`TestToolLegacyWavesAndParity.java`](../tool/test/org/antlr/v4/test/tool/TestToolLegacyWavesAndParity.java) for declaration parsing tests).
 
 ### Rule-Level Named Actions and Fork Annotations
 

@@ -1,6 +1,6 @@
 # Frequently Asked Questions (FAQ)
 
-Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, release **`4.13.2.24`**, **Java 8+**). For full fork internals and comparisons, see [README.md](../../README.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.24 Release Notes](../release-notes/4.13.2.24.md).
+Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`, branch `opt`, Maven group `me.sunlan`, latest release **`4.13.2.24`**, source line **`4.13.2.25-SNAPSHOT`**, **Java 8+**). For full fork internals and comparisons, see [README.md](../../README.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Optimized Fork Technical Reference](../optimized-fork.md), and [4.13.2.24 Release Notes](../release-notes/4.13.2.24.md).
 
 > *To improve this FAQ, fork [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch), update the relevant file(s) under `doc/faq/`, and submit a [pull request](https://docs.github.com/en/pull-requests). Please keep FAQ updates separate from code changes in the same pull request, and sign [`contributors.txt`](../../contributors.txt) (see [CONTRIBUTING.md](../../CONTRIBUTING.md)) if you have not done so before.*
 
@@ -34,7 +34,7 @@ Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`,
 
 * [How can I parse non-ASCII text and use characters in token rules?](lexical.md#how-can-i-parse-non-ascii-text-and-use-characters-in-token-rules)
 * [How do I replace escape characters in string tokens?](lexical.md#how-do-i-replace-escape-characters-in-string-tokens)
-* [How do I do case-insensitive lexing (and why did `options { caseInsensitive=true; }` emit Warning 83)?](lexical.md#how-do-i-do-case-insensitive-lexing-and-why-did-options--caseinsensitivetrue--emit-warning-83)
+* [How do I do case-insensitive lexing (`options { caseInsensitive=true; }` in `4.13.2.25-SNAPSHOT` vs. `4.13.2.24`)?](lexical.md#how-do-i-do-case-insensitive-lexing-and-why-did-options--caseinsensitivetrue--emit-warning-83)
 * [Why are my keywords treated as identifiers?](lexical.md#why-are-my-keywords-treated-as-identifiers)
 * [Why are there no whitespace tokens in the token stream?](lexical.md#why-are-there-no-whitespace-tokens-in-the-token-stream)
 * [How does this fork handle bare carriage-return (`\r`) line endings?](lexical.md#how-does-this-fork-handle-bare-carriage-return-r-line-endings)

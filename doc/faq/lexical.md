@@ -4,7 +4,7 @@
 
 ANTLR 4 supports the full Unicode code-point range (`U+0000..U+10FFFF`), `\uXXXX` / `\u{XXXXXX}` escapes, and `\p{...}` / `\P{...}` Unicode properties (`me.sunlan:4.13.2.24` generates them from **Unicode 16.0** via build-time ICU4J `77.1` `<scope>provided</scope>`; `org.antlr:4.13.2` uses **Unicode 15.0** via compile-scope ICU4J `72.1`; `com.tunnelvisionlabs:4.9.0` uses **Unicode 9.0** via ICU4J `58.2`). See [Lexers and Unicode Text](../unicode.md), [Three-Way Distribution Comparison](../antlr4-three-way-comparison.md), [Lexer Rules](../lexer-rules.md#lexer-rule-elements), and [this Stack Overflow discussion](https://stackoverflow.com/questions/28126507/antlr4-using-non-ascii-characters-in-token-rules/28129510#28129510).
 
-Always construct input streams using `CharStreams` (`fromString`, `fromPath` [`@since 4.13.2.24`], `fromFileName`, `fromFile`, `fromStream`, `fromReader`, `fromChannel`) rather than `@Deprecated` `ANTLRInputStream` / `ANTLRFileStream` (which are limited to 16-bit BMP characters). In this fork, `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—O(1) for Latin-1 strings, O(N) for non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic—or a reverse 8-char 2-accumulator scan `fromStringJdk8Scan` on JDK 8) and upgrades to 32-bit storage only when supplementary code points are present; see [optimized-fork.md](../optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
+Always construct input streams using `CharStreams` (`fromString`, `fromPath` [`@since 4.13.2.24`], `fromFileName`, `fromFile`, `fromStream`, `fromReader`, `fromChannel`) rather than `@Deprecated` `ANTLRInputStream` / `ANTLRFileStream` (which are limited to 16-bit BMP characters). In this fork, `CharStreams.fromString` wraps BMP strings in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—O(1) for Latin-1 strings, O(N) for non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic—or SIMD Latin-1 `fromStringJdk8Latin1Fast` [`@since 4.13.2.25`] / reverse 8-char 2-accumulator `fromStringJdk8Scan` on JDK 8) and upgrades to 32-bit storage only when supplementary code points are present; see [optimized-fork.md](../optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
 
 ---
 
@@ -51,14 +51,14 @@ STR : '"' ( '\\' [rnt\\"] | ~[\\"] )* '"'
 
 ---
 
-## How do I do case-insensitive lexing (and why did `options { caseInsensitive=true; }` emit Warning 83)?
+<a id="how-do-i-do-case-insensitive-lexing-and-why-did-options--caseinsensitivetrue--emit-warning-83"></a>
 
-`org.antlr:4.13.2` (since upstream ANTLR 4.10) supports `options { caseInsensitive = true; }` at the grammar and lexer-rule levels, but that option is **not** implemented in this fork (`me.sunlan:4.13.2.24`) or `com.tunnelvisionlabs:4.9.0` (using it emits `warning(83): unsupported option 'caseInsensitive'`).
+## How do I do case-insensitive lexing (`options { caseInsensitive=true; }` in `4.13.2.25-SNAPSHOT` vs. `4.13.2.24`)?
 
-Instead, use one of the two supported strategies in [Case-Insensitive Lexing](../case-insensitive-lexing.md):
-
-1. **Recommended (full speed):** Define reusable ASCII character-set fragments (`fragment A : [aA] ; ...`) and spell keywords with them (`K_UPDATE : U P D A T E ;`). This keeps lexing 100% on `FlatLexerTable`, `CodePointLexerRunner`, `AsciiSelfLoopSnapshot`, and direct packed `TokenList` emission.
-2. **Custom `UnicodeCharStream` wrapper:** Wrap your input stream with [`doc/resources/CaseChangingCharStream.java`](../resources/CaseChangingCharStream.java) (note that custom stream wrappers bypass `FlatLexerTable`, `CodePointLexerRunner`, and direct packed `TokenList` emission).
+* **On `4.13.2.25-SNAPSHOT` and later (recommended):** Native Unicode 16.0 **`options { caseInsensitive = true; }`** is supported at both the grammar level (`lexer grammar` and combined `grammar`, plus `-DcaseInsensitive=true`) and individual lexer-rule level (with `warning(185)` for mixed-case ranges and `warning(187)` for redundant rule overrides; rejected with `warning(83)` on pure `parser grammar`), keeping lexing 100% on `FlatLexerTable`, `FlatLexerByteScanner`, `CodePointLexerRunner`, and direct packed `TokenList` emission.
+* **On published tag `me.sunlan:4.13.2.24` (and `com.tunnelvisionlabs:4.9.0`):** `caseInsensitive` is not yet implemented and emits `warning(83): unsupported option 'caseInsensitive'`. Use one of the two portable strategies in [Case-Insensitive Lexing](../case-insensitive-lexing.md):
+  1. **Recommended (full speed):** Define reusable ASCII character-set fragments (`fragment A : [aA] ; ...`) and spell keywords with them (`K_UPDATE : U P D A T E ;`).
+  2. **Custom `UnicodeCharStream` wrapper:** Wrap your input stream with [`doc/resources/CaseChangingCharStream.java`](../resources/CaseChangingCharStream.java) (note that custom stream wrappers bypass `FlatLexerTable`, `CodePointLexerRunner`, and direct packed `TokenList` emission).
 
 ---
 

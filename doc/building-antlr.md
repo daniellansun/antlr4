@@ -22,14 +22,14 @@ cd antlr4
 
 ## Reactor Modules
 
-Root `pom.xml` (Maven group `me.sunlan`, version `4.13.2.24-SNAPSHOT`; latest published tag `4.13.2.23`) coordinates **8 Maven projects** (1 parent POM + 7 submodules):
+Root `pom.xml` (Maven group `me.sunlan`, version **`4.13.2.25-SNAPSHOT`**; latest published tag **`4.13.2.24`**) coordinates **8 Maven projects** (1 parent POM + 7 submodules):
 
 | Module Path | Maven Artifact | Purpose |
 | --- | --- | --- |
 | `.` | `me.sunlan:antlr4-master` | Parent POM |
 | `runtime/JavaAnnotations` | `me.sunlan:antlr4-annotations` | `@NotNull`/`@Nullable` annotations and `NullUsageProcessor` |
-| `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime. This source line packages no HPPC classes; `verify-runtime-jar` fails the build if any remain. |
-| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, and `JavaTarget` code generator. The default `package` phase also attaches `antlr4-<version>-complete.jar`. |
+| `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime (`0` HPPC/shaded classes; `verify-runtime-jar` fails the build if any remain) |
+| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, `Interpreter`, and `JavaTarget` code generator. Local `package` builds also assemble the standalone CLI shaded artifact `antlr4-<version>-complete.jar` (Maven Central publishes modular JARs only). |
 | `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Maven plugin for user projects |
 | `antlr4-testgen-maven-plugin` | `me.sunlan:antlr4-testgen-maven-plugin` | Generates Java runtime JUnit tests from `.stg` templates |
 | `runtime-testsuite` | `me.sunlan:runtime-testsuite` | Language-agnostic `.stg` runtime test templates & `TestGenerator` |
@@ -61,11 +61,11 @@ Once the version's internal plugins exist in `~/.m2/repository/me/sunlan/`, a si
 mvn clean install -DskipTests -Dgpg.skip=true
 ```
 
-Local artifacts are installed under `~/.m2/repository/me/sunlan/` (for example, `antlr4-runtime/4.13.2.24-SNAPSHOT/antlr4-runtime-4.13.2.24-SNAPSHOT.jar` and `antlr4/4.13.2.24-SNAPSHOT/antlr4-4.13.2.24-SNAPSHOT.jar`, plus `antlr4-4.13.2.24-SNAPSHOT-complete.jar`). Depend on tag `4.13.2.23` from Maven Central when you are not building this tree.
+Local artifacts are installed under `~/.m2/repository/me/sunlan/` (for example, `antlr4-runtime/4.13.2.25-SNAPSHOT/antlr4-runtime-4.13.2.25-SNAPSHOT.jar` and `antlr4/4.13.2.25-SNAPSHOT/antlr4-4.13.2.25-SNAPSHOT.jar`, plus the local CLI shaded `antlr4-4.13.2.25-SNAPSHOT-complete.jar`). Depend on published tag **`4.13.2.24`** from Maven Central when you are not building this tree. *(Warning: never run `mvn install` while POMs carry an already-published release version, as it would overwrite cached Maven Central release artifacts in `~/.m2/repository/me/sunlan/`.)*
 
 ### Optional: Build the JMH Microbenchmark JAR
 
-After running the local bootstrap install above (so `me.sunlan:antlr4-maven-plugin:${project.version}` is installed in `~/.m2/repository`), package and run the JMH microbenchmark JAR (the shaded benchmark JAR itself can be executed on JDK 8 or higher, such as OpenJDK 25):
+After running the local bootstrap install above (so `me.sunlan:antlr4-maven-plugin:${project.version}` is installed in `~/.m2/repository`), package and run the JMH microbenchmark JAR (the shaded benchmark JAR itself can be executed on JDK 8 or higher, such as OpenJDK 17 or OpenJDK 25; remove untracked `perf-testsuite/dependency-reduced-pom.xml` afterwards if generated):
 
 ```bash
 mvn -pl perf-testsuite -am package -DskipTests -Pjmh
@@ -76,10 +76,10 @@ java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar Runtim
 
 ## How Bootstrapping Works
 
-ANTLR 4 uses earlier tools to compile its own internal grammars during the build:
+ANTLR 4 uses earlier tools to compile its own internal grammars and build-time binary resources:
 
-* `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3` and generates `UnicodeData.java` using `com.webguys:string-template-maven-plugin:1.1` + `com.ibm.icu:icu4j:77.1` (Unicode 16.0, `<scope>provided</scope>`). Tag `4.13.2.23` generated those tables from `icu4j:58.3` (Unicode 9.0).
-* `runtime/Java/pom.xml` compiles `XPathLexer.g4` using `me.sunlan:antlr4-maven-plugin:${antlr4.bootstrap.version}` (currently `4.13.2.23`, the latest published tag, pinned strictly prior to `${project.version}` to avoid a Maven reactor cycle).
+* `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3` and, during `process-classes` (`maven-antrun-plugin`), runs `UnicodeDataBinaryGenerator` (with `com.ibm.icu:icu4j:77.1`, **Unicode 16.0**, `<scope>provided</scope>`) to emit `unicodedata.bin` and `PrecompiledSTGroupGenerator` to precompile `Java.stg`, `JavaSplitParser.stg`, and `LeftRecursiveRules.stg` into binary `.stg.bin` resources (replacing `4.13.2.24`'s `string-template-maven-plugin` / generated `UnicodeData.java`).
+* `runtime/Java/pom.xml` generates `RuntimeVersion.java` (`RuntimeMetaData.VERSION`) from `${project.version}` via `templating-maven-plugin:3.2.1` and compiles `XPathLexer.g4` using `me.sunlan:antlr4-maven-plugin:${antlr4.bootstrap.version}` (currently `4.13.2.23`, strictly prior to `${project.version}` to avoid a Maven reactor cycle).
 * `tool/pom.xml` generates its 16 Java runtime JUnit test classes using `me.sunlan:antlr4-testgen-maven-plugin:${project.version}`.
 * `perf-testsuite/pom.xml` compiles benchmark grammars using `me.sunlan:antlr4-maven-plugin:${project.version}`.
 
@@ -88,4 +88,4 @@ ANTLR 4 uses earlier tools to compile its own internal grammars during the build
 ## Running Tests & IDE Import
 
 * **Unit tests & JaCoCo coverage:** See [ANTLR Project Unit Tests](antlr-project-testing.md) (or run `./test.sh`).
-* **IntelliJ IDEA:** Open the root `pom.xml` via *File → Open* (import as Maven project). Run the bootstrap `mvn install ... -Dgpg.skip=true` (or *Generate Sources and Update Folders*) once so generated sources (`tool/target/generated-sources/antlr3`, `tool/target/generated-sources/tool/src`, `tool/target/generated-test-sources/antlr4-tests`, `runtime/Java/target/generated-sources/antlr4`, `runtime/Java/target/generated-sources/java-templates`, `perf-testsuite/target/generated-sources/antlr4`) are populated for IDE indexing (do not manually mark `runtime/Java/src-templates` as a Sources Root).
+* **IntelliJ IDEA:** Open the root `pom.xml` via *File → Open* (import as Maven project). Run the bootstrap `mvn install ... -Dgpg.skip=true` (or *Generate Sources and Update Folders*) once so generated sources (`tool/target/generated-sources/antlr3`, `tool/target/generated-test-sources/antlr4-tests`, `runtime/Java/target/generated-sources/antlr4`, `runtime/Java/target/generated-sources/java-templates`, `perf-testsuite/target/generated-sources/antlr4`) and `process-classes` binary resources (`unicodedata.bin`, `*.stg.bin`) are populated for IDE indexing (do not manually mark `runtime/Java/src-templates` as a Sources Root).

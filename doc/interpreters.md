@@ -2,12 +2,13 @@
 
 ANTLR 4 can parse input directly from a grammar's ATN without generating or compiling target-language source files. This is ideal for rapid grammar prototyping, dynamic grammars, IDE tooling, and interactive ambiguity diagnosis.
 
-This optimized fork (`4.13.2.23` / `4.13.2.24-SNAPSHOT`, `me.sunlan`) provides **four** interpreter capabilities on Java 8+:
+This optimized fork (`me.sunlan`, latest tag **`4.13.2.24`**, source line **`4.13.2.25-SNAPSHOT`**) provides **five** interpreter capabilities on Java 8+:
 
 1. **`LexerInterpreter` & `ParserInterpreter`** (`org.antlr.v4.runtime`) — Fast single-stack ATN interpreters using ANTLR's ALL(\*) simulator.
 2. **`GrammarParserInterpreter`** (`org.antlr.v4.tool`) — Tool-side subclass that records outer alternative numbers and supports ambiguous-tree extraction.
-3. **`MSLLParserInterpreter` & `TestRig -msll`** (`org.antlr.v4.runtime.msll`, opt-in) — Copy-free, arena-backed multi-stack interpreter for exploring all parse trees of ambiguous grammars and inspecting `ConflictDeathTrace` failure diagnostics without running `javac`.
-4. **`PureSemanticSpec<V>`** (`org.antlr.v4.runtime.tree`, opt-in) — Side-effect-free bottom-up post-parse semantic evaluation and validation via `parseAndEvaluate(...)` on both `ParserInterpreter` and `MSLLParserInterpreter`.
+3. **`org.antlr.v4.gui.Interpreter`** (`@since 4.13.2.25`) — Zero-`javac` command-line grammar interpreter for combined `.g4` grammars or split `<Parser.g4> <Lexer.g4>` pairs (auto-swapping when the first file ends with `lexer.g4`), supporting `-tokens`, `-tree`, `-gui`, `-trace`, `-encoding`, and `-profile <filename.csv>`.
+4. **`MSLLParserInterpreter` & `TestRig -msll`** (`org.antlr.v4.runtime.msll`, opt-in) — Copy-free, arena-backed multi-stack interpreter for exploring all parse trees of ambiguous grammars and inspecting `ConflictDeathTrace` failure diagnostics without running `javac`.
+5. **`PureSemanticSpec<V>`** (`org.antlr.v4.runtime.tree`, opt-in) — Side-effect-free bottom-up post-parse semantic evaluation and validation via `parseAndEvaluate(...)` on both `ParserInterpreter` and `MSLLParserInterpreter`.
 
 ---
 
@@ -95,6 +96,24 @@ public static ParseTree parseCombined(String inputFileName,
 
 ---
 
+## Command-Line Grammar Interpreter (`org.antlr.v4.gui.Interpreter`, `@since 4.13.2.25`)
+
+On `4.13.2.25-SNAPSHOT`, `org.antlr.v4.gui.Interpreter` runs `LexerInterpreter` + `GrammarParserInterpreter` directly from the command line without generating or compiling Java sources—supporting both combined `.g4` grammars and split `[XParser.g4 XLexer.g4]` pairs (auto-swapping when the first filename ends with `lexer.g4` case-insensitively, and wiring the split parser directly to the in-memory lexer vocabulary without needing a pre-generated `.tokens` file):
+
+```bash
+# Combined grammar
+java -cp "$ANTLR4_CP" org.antlr.v4.gui.Interpreter \
+  Hello.g4 r -tokens -tree -trace input.txt
+
+# Split parser + lexer grammars with CSV profiling
+java -cp "$ANTLR4_CP" org.antlr.v4.gui.Interpreter \
+  MyParser.g4 MyLexer.g4 prog -encoding UTF-8 -profile profile.csv input.txt
+```
+
+Supported flags: `-tokens`, `-tree`, `-gui`, `-encoding <name>`, `-trace`, and `-profile <filename.csv>` (using `Interpreter.profilerColumnNames`). Omitting `input-filename` reads from `stdin`.
+
+---
+
 ## `MSLLParserInterpreter` and `TestRig -msll`
 
 *Opt-in fork feature (introduced in `4.13.2.22`)*
@@ -103,7 +122,7 @@ public static ParseTree parseCombined(String inputFileName,
 
 ### Interactive CLI Usage (`TestRig -msll`)
 
-Pass `-msll` together with a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`) to `org.antlr.v4.gui.TestRig` (`grun`) to parse input directly without generating or compiling Java sources (using `$ANTLR4_CP` containing `me.sunlan:antlr4:4.13.2.23` and its Maven dependencies; see [getting-started.md](getting-started.md#command-line-setup-organtlrv4tool-and-testrig)):
+Pass `-msll` together with a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`) to `org.antlr.v4.gui.TestRig` (`grun`) to parse input directly without generating or compiling Java sources (using `$ANTLR4_CP` containing `me.sunlan:antlr4:4.13.2.24` and its Maven dependencies; see [getting-started.md](getting-started.md#command-line-setup-organtlrv4tool-and-testrig)):
 
 ```bash
 java -cp "$ANTLR4_CP" \
@@ -177,13 +196,13 @@ Override `PureSemanticSpec.validateAlt(int ruleIndex, int altNum, List<V> childV
 
 * **`altNum` is `0` (`ATN.INVALID_ALT_NUMBER`) on plain interpreters:** Both `ParserInterpreter` and `MSLLParserInterpreter` build plain `InterpreterRuleContext` nodes whose `getAltNumber()` returns `0`. Only `GrammarParserInterpreter` (which creates `GrammarInterpreterRuleContext` recording `outerAltNum`) or a custom `ParserInterpreter` subclass overriding `createInterpreterRuleContext` populates a non-zero `altNum`. Dispatch on `ruleIndex`, `childValues`, and `tokens` when targeting `ParserInterpreter` or `MSLLParserInterpreter`.
 * **Different `validateAlt(...) == false` behaviors:** `ParserInterpreter.parseAndEvaluate` **throws `IllegalStateException`**, whereas `MSLLParserInterpreter.parseAndEvaluate` **filters out** the rejected tree from `getTrees()` / `getValues()` and records a `ConflictDeathTrace` (`"PureSemanticSpec.validateAlt rejected"`)—leaving `isSuccess() == false` (while `isInputExhausted()` stays `true`) if every candidate tree is rejected.
-* **Traversal order:** `evaluatePureTree` walks the materialized tree recursively. On this source line, `ParseTreeWalker.DEFAULT` recurses to depth 64 and then spills to `walkIterative`, and `IterativeParseTreeWalker` (`@since 4.13.2.24`) always uses that heap stack. Tag `4.13.2.23` walks `ParseTreeWalker.DEFAULT` entirely on an `ArrayDeque` and does not ship `IterativeParseTreeWalker`.
+* **Traversal order:** `evaluatePureTree` walks the materialized tree recursively. Since `4.13.2.24`, `ParseTreeWalker.DEFAULT` recurses to depth 64 and then spills to `walkIterative` (backed by `SmallChildListWalker` on `4.13.2.25-SNAPSHOT`), and `IterativeParseTreeWalker` (`@since 4.13.2.24`) always uses the iterative heap stack. Tag `4.13.2.23` walked `ParseTreeWalker.DEFAULT` entirely on an `ArrayDeque` and did not ship `IterativeParseTreeWalker`.
 
 ---
 
 ## Interpreter Data Files (`.interp`)
 
-Whenever `org.antlr.v4.Tool` generates code for a grammar, it also emits `<Grammar>.interp` (and `<Grammar>Lexer.interp` for combined grammars) containing token literals, symbolic names, rule names, and the serialized ATN (plus channel names and lexer modes for lexer `.interp` files).
+Whenever `org.antlr.v4.Tool` generates code for a grammar (or when `Tool.generateInterpreterData(Grammar)` is invoked programmatically `@since 4.13.2.25`), it also emits `<Grammar>.interp` (and `<Grammar>Lexer.interp` for combined grammars) containing token literals, symbolic names, rule names, and the serialized ATN (plus channel names and lexer modes for lexer `.interp` files).
 
 * External/non-Java runtimes without the Java `tool` JAR can load `.interp` files directly to construct `LexerInterpreter` and `ParserInterpreter`.
 * In this Java runtime, `org.antlr.v4.runtime.misc.InterpreterDataReader` parses `.interp` files into `InterpreterDataReader.InterpreterData` (note: its fields are currently package-private to `org.antlr.v4.runtime.misc`; Java applications typically either depend on `me.sunlan:antlr4` to load grammars via `Grammar.load(...)` or pass an existing recognizer's `Vocabulary`, `ruleNames`, and `ATN` directly to `new ParserInterpreter(...)` / `new MSLLParserInterpreter(...)`).

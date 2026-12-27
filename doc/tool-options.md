@@ -1,10 +1,10 @@
 # ANTLR Tool Command-Line Options
 
-Invoking `org.antlr.v4.Tool` without arguments prints the built-in usage summary. A JAR built from this tree prints `4.13.2.24-SNAPSHOT` (manifest `Implementation-Version`). Tag `4.13.2.23` prints `4.13.2.23`. A class loaded without that manifest entry prints `4.x`.
+Invoking `org.antlr.v4.Tool` without arguments prints the built-in usage summary. A JAR built from this tree prints `4.13.2.25-SNAPSHOT` (manifest `Implementation-Version`). Tag `4.13.2.24` prints `4.13.2.24`. When loaded outside a JAR (no manifest entry), `Tool.VERSION` falls back to `RuntimeMetaData.getRuntimeVersion()`.
 
 ```text
 $ antlr4
-ANTLR Parser Generator  Version 4.13.2.24-SNAPSHOT
+ANTLR Parser Generator  Version 4.13.2.25-SNAPSHOT
  -o ___              specify output directory where all output is generated
  -lib ___            specify location of grammars, tokens files
  -atn                generate rule augmented transition network diagrams
@@ -15,6 +15,9 @@ ANTLR Parser Generator  Version 4.13.2.24-SNAPSHOT
  -no-listener        don't generate parse tree listener
  -visitor            generate parse tree visitor
  -no-visitor         don't generate parse tree visitor (default)
+ -split-parser       split generated parser into parser, contexts, and DFA files
+ -flat-cst           generate opt-in flat-array CST parse entry for eligible pure grammars
+ -perf-lint          emit performance optimization advisories for the grammar
  -package ___        specify a package/namespace for the generated code
  -depend             generate file dependencies
  -D<option>=value    set/override a grammar-level option
@@ -114,6 +117,22 @@ Controls parse-tree listener generation (`<Grammar>Listener.java` and `<Grammar>
 
 Controls parse-tree visitor generation (`<Grammar>Visitor.java` and `<Grammar>BaseVisitor.java`). `-no-visitor` is the default; pass `-visitor` to enable visitor generation. Listeners and visitors are independent and may both be generated.
 
+## `-split-parser`
+
+*Opt-in fork flag (`@since 4.13.2.25`, gated by `Target.supportsSplitParser()`).* Splits a generated Java parser in a single pass into three source files—`<P>.java` (rule methods), `<P>Contexts.java` (nested `*Context` classes), and `<P>DFA.java` (serialized ATN, `_decisionToDFA`, and `_sharedContextCache`)—improving incremental `javac` compilation and IDE responsiveness on very large grammars without changing generated runtime semantics. Also supported directly in `me.sunlan:antlr4-maven-plugin` via `<splitParser>true</splitParser>` (`-Dantlr4.splitParser=true`).
+
+## `-flat-cst`
+
+*Opt-in fork flag (`@since 4.13.2.25`, gated by `Target.supportsFlatCst()`).* For statically verified eligible grammars (checked by `FlatCstEligibilityAnalyzer`: context-independent semantic predicates and context/label-free actions are allowed, whereas context-dependent predicates, actions referencing `$`/context/labels/`return`/reserved flat locals, `@init`/`@after`, `catch`/`finally`, rule args/returns/locals, custom `contextSuperClass`, `@leftfactor`, `> 65,536` rules / `> 16,383` alts, or `<name>Flat` rule-name collisions disqualify), generates a parallel data-oriented flat-array parse entry (`FlatCst` / `FlatCstBuilder` / `FlatCstCursor` / `FlatNodeView`) alongside the standard `ParserRuleContext` rule methods (`0`-byte diff on default builds when omitted). Pass `-perf-lint` together with `-flat-cst` to inspect `PL204` eligibility reasons if a grammar does not qualify.
+
+## `-perf-lint`
+
+*Opt-in fork flag (`@since 4.13.2.25`).* Runs `GrammarPerfLinter` and emits structured performance advisories to standard output (`stdout`, via `ErrorManager.info` / `DefaultToolListener.info`) without failing `-Werror`:
+
+* **`PL101`–`PL105`** (Lookahead & structural cliffs): non-LL(1) ambiguity/lookahead cliffs (`PL101`), right-recursive rules (`PL102`), ambiguous nested closures in parser rules (`PL103`), zero-token rule-call cycles (`PL104`), and context-dependent or un-allow-listed semantic predicates in multi-alternative decisions (`PL105`).
+* **`PL201`–`PL204`** (Java fast-path & bytecode advisories via `JavaFastPathPerfLint` + `RuleBytecodeEstimator`): disqualifiers preventing direct precedence operator switches (`JavaPrecedenceSwitchOptimizer`, `PL201`) or deferred labeled-alt entry (`PL202`), estimated rule bytecode sizes approaching or exceeding HotSpot's `8,000 B` `DontCompileHugeMethods` limit (`>= 6,000 B` approaching / `>= 8,000 B` huge, `PL203`), and `-flat-cst` eligibility disqualifiers (`PL204`).
+* **`PL301`–`PL304`** (Lexer fast-path & shadowing advisories): `FlatLexerTable` / leading-skip disqualifiers (`PL301`), redundant nested lexer quantifiers (`PL302`), unused lexer `fragment` rules (`PL303`), and sound minterm-DFA lexer rule shadowing (`PL304` via `LexerRuleShadowingAnalyzer`).
+
 ## `-package name`
 
 Specifies the Java package (or target namespace) for generated files. Prefer `-package` (or Maven's automatic directory-to-package mapping in `antlr4-maven-plugin`) over embedding `package ...;` inside `@header { ... }`. If both `-package` and `@header { package ...; }` are used, the generated file will contain duplicate `package` statements.
@@ -137,19 +156,20 @@ Paths respect both `-lib` (e.g., `T.g4: libdir/A.tokens`) and `-o` (e.g., `outdi
 
 ## `-D<option>=value`
 
-Sets or overrides a grammar-level option from the command line (see [options.md](options.md); note that in combined grammars, CLI `-D` overrides apply to both the parser and the implicit lexer):
+Sets or overrides a grammar-level option from the command line (see [options.md](options.md); note that in combined grammars, CLI `-D` overrides apply to both the parser and the implicit lexer—for example `-DcaseInsensitive=true` `@since 4.13.2.25`):
 
 ```text
 $ antlr4 -Dlanguage=Java T.g4   # default
 $ antlr4 -Dlanguage=C T.g4
-error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.24-SNAPSHOT
+error(31):  ANTLR cannot generate 'org.antlr.v4.codegen.target.CTarget' code as of version 4.13.2.25-SNAPSHOT
 ```
 
 ## `-Werror`
 
-Treats all grammar warnings as errors, causing `org.antlr.v4.Tool` to exit with a non-zero status code when any warning is emitted.
+Treats all grammar warnings as errors, causing `org.antlr.v4.Tool` to exit with a non-zero status code when any warning is emitted (advisories emitted by `-perf-lint` are informational and do **not** trigger `-Werror`).
 
-> **Fork note:** In this optimized fork, `-Werror` also enforces two static predicate diagnostics:
+> **Fork note:** In this optimized fork, `-Werror` also enforces:
+> * **Warnings `185` and `187`** (`@since 4.13.2.25`) — `caseInsensitive` mixed-case character-range warning (`RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS`) and redundant lexer-rule `caseInsensitive` override warning (`REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION`).
 > * **Warning `206`** (`PREDICATE_AFTER_TOKEN_OR_ACTION_IN_DECISION`, via `PredicatePurityAnalyzer`) — flags semantic predicates that appear after token consumption, a non-nullable rule reference, or an embedded action inside a multi-alternative decision (where ALL(\*) prediction cannot consult them).
 > * **Warning `207`** (`RAW_JAVA_CONTEXT_IN_PREDICATE`, Java-only, via `UseDefAnalyzer`) — flags non-context-dependent parser semantic predicates (`isCtxDependent == false`) that reference raw Java context identifiers (`_ctx`, `_localctx`, `getContext`, `getRuleContext`, `getInvokingContext`) without ANTLR `$`-attribute syntax, or return `INCONCLUSIVE` from `JavaIdentifierScanner` (specifically: a raw backslash `\` outside literals/comments, `\u` inside `//` or `/* */` comments, delimiter-decoding or malformed `\u` escapes inside string/character literals, or Java 15+ text blocks `"""`).
 >
@@ -172,7 +192,7 @@ Used with `-XdbgST`; blocks the ANTLR tool until the `STViz` inspector window is
 Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. In this optimized fork, `-Xforce-atn` (`Tool.force_atn`) also disables Java LL(1) and deferred-context code-generation rewrites so raw `adaptivePredict` loops and branches remain intact for debugging:
 
 * Tier 2a/2b/2c labeled-alternative and deferred-context allocation (`JavaOutputModelOptimizer`) and left-recursive primary deferral (`OutputModelController`)
-* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, and direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`)
+* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`), bounded strong-SLL(2) dispatch (`BoundedLL2Optimizer`, `@since 4.13.2.25`), and flat-CST LL(1) choice lowering (`FlatCstChoiceEmitter`, `@since 4.13.2.25`)
 * Single-token `*` / `?` helper lowering (`StarBlock` / `OptionalBlock`)
 
 ### `-Xlog`

@@ -79,7 +79,7 @@ Backed by package-private `StructuralTokens` (a lock-free weak cache deriving de
 5. **Continuation-token `reportNoViableAlternative` diagnostics (`@since 4.13.2.24`):** Appends expected continuations computed from static `0xFF` certificates or predicate-filtered dead-end ATN configurations.
 6. **ATN-inferred missing-separator diagnostics (`@since 4.13.2.24`):** Recognizes missing separators in greedy non-precedence `(SEP elem)*` loops in `sync` / `reportInputMismatch` and emits `"missing <SEP> before <tok>"`.
 
-For lexer errors and zero-table source-line caret formatting with full Unicode code-point escaping, `4.13.2.24-SNAPSHOT` also provides opt-in **`org.antlr.v4.runtime.LexerDiagnostics`** (`formatLexerError`, `escapeCodePoint`, `escapeText`, `getSourceLine`, `formatSourceCaret` — `0.00%` happy-path cost, leaving default `Lexer.notifyListeners` unchanged). See [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling) for documented limitations and non-contractual opt-in status.
+For lexer errors and zero-table source-line caret formatting with full Unicode code-point escaping, `me.sunlan:4.13.2.24` (and later) also provides opt-in **`org.antlr.v4.runtime.LexerDiagnostics`** (`formatLexerError`, `escapeCodePoint`, `escapeText`, `getSourceLine`, `formatSourceCaret` — `0.00%` happy-path cost, leaving default `Lexer.notifyListeners` unchanged). See [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling) for documented limitations and non-contractual opt-in status.
 
 ---
 

@@ -27,9 +27,9 @@ mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:ja
 ```
 
 Confirm:
-* Zero test failures/errors across all modules on OpenJDK 8 (`3,311` tests across `runtime/Java`, `tool`, `antlr4-maven-plugin`, and `perf-testsuite`), plus portable `runtime/Java` test passes (`1,558` tests with `-Dmaven.compiler.release=8`) on OpenJDK 17 and OpenJDK 25.
+* Zero test failures/errors across all modules on OpenJDK 8 (`1,588` tests across `226` suites in `runtime/Java`, `tool`, `antlr4-maven-plugin`, and `perf-testsuite`), plus 100% portable `runtime/Java` test passes (`474 / 474` tests across `102` suites, `0` skips, `0` `--add-opens`, with `-Dmaven.compiler.release=8`) on OpenJDK 17 and OpenJDK 25.
 * `TestHppcApiBoundary` and `verify-runtime-jar` pass. The runtime JAR declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, contains zero `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entries, and exposes no HPPC type on a `public` or `protected` API.
-* All 7 JAR-producing reactor modules (plus `antlr4-<version>-complete.jar` with `org.antlr.antlr4.complete`) declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
+* All 7 JAR-producing reactor modules (plus the local/CLI shaded `antlr4-<version>-complete.jar` with `org.antlr.antlr4.complete`) declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
 * Compiled `.class` files carry major version `52` (`0x34`, Java 8).
 * Downstream compatibility tests (such as `daniellansun/groovy-parser` on OpenJDK 8 and `apache/groovy` on OpenJDK 25) pass against the locally installed artifacts.
 
@@ -106,7 +106,7 @@ Run the repository release script from the root directory on JDK 8:
 * **Linux / macOS:** `./release.sh`
 * **Windows:** `release.bat` (`verify-runtime-jar` is pure Ant and does not need `bash` or `grep`)
 
-Both scripts execute:
+`release.bat` executes (and `release.sh` additionally exports `TZ=UTC LC_ALL=C.UTF-8` and passes `-Dfile.encoding=UTF-8 -Duser.timezone=UTC`):
 
 ```bash
 mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.enabled=false
@@ -115,7 +115,7 @@ mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.e
 * **Reactor scope:** This deploys all **8** Maven reactor modules (`antlr4-master`, `antlr4-annotations`, `antlr4-runtime`, `antlr4`, `antlr4-maven-plugin`, `runtime-testsuite`, `antlr4-testgen-maven-plugin`, and `antlr4-perf-testsuite`), not only the 4 core Java artifacts.
 * `-Dmaven.build.cache.enabled=false` guarantees freshly built, cleanly signed release artifacts.
 * `-Dmaven.test.skip=true` skips test compilation and `-tests.jar` creation; standard `.jar`, `-sources.jar`, `-javadoc.jar`, and `.pom` artifacts (plus `.asc` signatures) are published.
-* `tool`'s `maven-shade-plugin` execution is bound to the default `package` phase, so `release.sh` / `release.bat` upload `antlr4-<version>-complete.jar` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded) together with the modular tool JAR. The runtime `complete` classifier stays inside the `sonatype-oss-release` profile and is not built by those scripts.
+* **Modular Maven Central distribution & local CLI shaded JAR:** Consumers should depend on the published modular JARs (`me.sunlan:antlr4-runtime`, `me.sunlan:antlr4`, `me.sunlan:antlr4-annotations`, `me.sunlan:antlr4-maven-plugin`). During `package`, `tool`'s `maven-shade-plugin` execution also assembles the standalone zero-ICU CLI shaded artifact `antlr4-<version>-complete.jar` (`Automatic-Module-Name: org.antlr.antlr4.complete`, ICU excluded) for local/CLI usage; Maven Central release documentation should always present the modular JARs as the published coordinates (the runtime `complete` classifier stays inside the legacy `sonatype-oss-release` profile and is not built by `release.sh` / `release.bat`).
 * `nexus-staging-maven-plugin` automatically closes and releases the staging repository (`<autoReleaseAfterClose>true</autoReleaseAfterClose>`).
 * *(Warning: avoid `mvn release:prepare` / `mvn release:perform` or activating `-Psonatype-oss-release` without first auditing that legacy profile in `pom.xml`, `tool/pom.xml`, and `runtime/Java/pom.xml`—it still references `${env.JAVA6_HOME}/lib/rt.jar`, Graphviz `dot`, a stale `org.antlr:*` `dependencySourceInclude` filter in `runtime/Java/pom.xml` [`tool/pom.xml` already uses `me.sunlan:antlr4-*`], and `<tagNameFormat>@{project.version}-opt</tagNameFormat>`.)*
 
@@ -123,10 +123,10 @@ mvn clean deploy -Dmaven.test.skip=true -Duser.language=en -Dmaven.build.cache.e
 
 ## 5. Tag & Publish GitHub Release
 
-1. Create an annotated git tag on the release commit. The next release from `4.13.2.24-SNAPSHOT` is `4.13.2.24` (the latest tag on this line is `4.13.2.23`). Push both `opt` and the tag:
+1. Create an annotated git tag on the release commit. The next release from `4.13.2.25-SNAPSHOT` is `4.13.2.25` (the latest published tag on this line is `4.13.2.24`). Push both `opt` and the tag:
    ```bash
-   git tag -a 4.13.2.24 -m "Release 4.13.2.24"
-   git push origin opt 4.13.2.24
+   git tag -a 4.13.2.25 -m "Release 4.13.2.25"
+   git push origin opt 4.13.2.25
    ```
 2. Verify the published artifacts on [Maven Central (`me.sunlan:antlr4`)](https://central.sonatype.com/artifact/me.sunlan/antlr4) and [repo1.maven.org/maven2/me/sunlan/](https://repo1.maven.org/maven2/me/sunlan/).
 3. Publish the corresponding GitHub Release at [`daniellansun/antlr4/releases`](https://github.com/daniellansun/antlr4/releases) using the contents of `doc/release-notes/<version>.md`.

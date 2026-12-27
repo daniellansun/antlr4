@@ -20,12 +20,13 @@ Two free excerpts from *The Definitive ANTLR 4 Reference* are available on the p
 ## Optimized Fork Documentation
 
 * [Three-Way Distribution Comparison (`me.sunlan:4.13.2.24` vs. `com.tunnelvisionlabs:4.9.0` vs. `org.antlr:4.13.2`)](antlr4-three-way-comparison.md) — Measured scorecard for `4.13.2.24`, plus the API migration matrix
-* [Optimized Fork Technical Reference](optimized-fork.md) — Architecture, runtime optimizations, `22` opt-in Java codegen passes, and API contracts
+* [Optimized Fork Technical Reference](optimized-fork.md) — Architecture, runtime optimizations, `27` opt-in Java codegen flags (`22` on tag `4.13.2.24`), and API contracts
 * [Release Notes](release-notes/) — Per-release summaries (latest tag: [4.13.2.24](release-notes/4.13.2.24.md))
-* [Performance Verification Reports](perf-reports/) — Isolated-JVM cross-JDK (`8 / 17 / 25`) benchmarks (latest vertical report: [`4.13.2.24` Wave 6 vs. `4.13.2.23`](perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md))
-* [Optimization Plans & Architectural Blueprint](opt-plans/) — Comparative optimization roadmap, Phase 0 / Phase 1 blueprint, and post-OOPSLA-2014 ALL(\*) plans
+* [Performance Verification Reports](perf-reports/) — Isolated-JVM cross-JDK (`8 / 17 / 25`) benchmarks (latest reports: [`4.13.2.25-SNAPSHOT` Frontier Wave](perf-reports/performance-verification-report-4.13.2.25-frontier-vs-8549e9f6f-jdk8-17-25-20261226.md), [Swarm DirectJava & Runtime Wave](perf-reports/performance-verification-report-swarm-vs-082209cfd-jdk8-17-25-20261225.md), [`4.13.2.25-SNAPSHOT` vs. `4.13.2.24`](perf-reports/performance-verification-report-4.13.2.25-snapshot-vs-5624432-jdk8-17-25-20261225.md), and [`4.13.2.24` Wave 6 vs. `4.13.2.23`](perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md))
+* [Optimization Plans & Architectural Blueprint](opt-plans/) — Comparative optimization roadmap, Frontier automatic optimization plan, Phase 0 / Phase 1 blueprint, and post-OOPSLA-2014 ALL(\*) plans
 * [Reference ALL(\*) Research Papers](papers/) — The OOPSLA 2014 ALL(\*) paper plus seven post-2014 parsing papers (8 archived) grounding the fork's algorithms and soundness guarantees
 * [Structural Code Reviews](code-reviews/) — Architectural review records and remediations
+* [Lessons Learned](lessons-learned/) — Archived engineering retrospectives and optimization wave takeaways
 
 ---
 
@@ -62,7 +63,7 @@ Two free excerpts from *The Definitive ANTLR 4 Reference* are available on the p
 * [Unicode (`U+0000..U+10FFFF`) Character Streams](unicode.md)
 * [Parsing Binary Streams](parsing-binary-files.md)
 * [Case-Insensitive Lexing](case-insensitive-lexing.md)
-* [Parser and Lexer Interpreters (including `MSLLParserInterpreter`)](interpreters.md)
+* [Parser and Lexer Interpreters (including `Interpreter` and `MSLLParserInterpreter`)](interpreters.md)
 
 ---
 

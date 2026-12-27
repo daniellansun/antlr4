@@ -1,19 +1,43 @@
 # Case-Insensitive Lexing
 
-In languages with case-insensitive keywords (such as SQL, where `BeGiN`, `begin`, and `BEGIN` denote the same keyword), ANTLR 4 supports two clean strategies:
+In languages with case-insensitive keywords (such as SQL, where `BeGiN`, `begin`, and `BEGIN` denote the same keyword), this optimized fork supports three clean strategies:
 
-1. **Case-insensitive lexer rules (recommended for this optimized fork):** Spell keywords using case-insensitive character-set fragments (`fragment A : [aA];`).
-   * **Advantages:** Self-contained in the grammar; keeps selective case sensitivity for string literals/identifiers; **stays 100% on this fork's fastest lexing path** (`CodePointStringCharStream` + `CodePointLexerRunner` + `AsciiSelfLoopSnapshot` + direct packed `TokenList` emission).
+1. **Native `options { caseInsensitive = true; }` (recommended on `4.13.2.25-SNAPSHOT`+):** Set `caseInsensitive = true` at the grammar level, per lexer rule, or via `-DcaseInsensitive=true`.
+   * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`), full Unicode 16.0 simple case folding (`CaseInsensitiveRangeFolder`), per-rule override (`options { caseInsensitive = false; }` for case-sensitive tokens), and **100% full speed** on `FlatLexerTable` / `FlatLexerByteScanner` / `CodePointLexerRunner` / direct packed `TokenList` emission.
+   * **Version note:** Introduced `@since 4.13.2.25` (branch `opt`). Published tag `me.sunlan:4.13.2.24` (and `com.tunnelvisionlabs:4.9.0`) do not support `caseInsensitive` and emit `warning(83)`.
+2. **Case-insensitive lexer fragments (recommended when targeting `me.sunlan:4.13.2.24` or earlier):** Spell keywords using case-insensitive character-set fragments (`fragment A : [aA];`).
+   * **Advantages:** Self-contained in the grammar across all versions; keeps selective case sensitivity for string literals/identifiers; **stays 100% on this fork's fastest lexing path** (`CodePointStringCharStream` + `CodePointLexerRunner` + `FlatLexerTable` + `AsciiSelfLoopSnapshot` + direct packed `TokenList` emission).
    * **Disadvantage:** Keyword rules are slightly more verbose (`K_UPDATE : U P D A T E ;`).
-2. **Custom case-normalizing `CharStream` wrapper:** Define lexer rules in all uppercase (or all lowercase) and wrap the input stream in a `UnicodeCharStream` whose `LA(int)` returns case-folded characters while `getText(Interval)` preserves the original input text.
-   * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate.
-   * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom stream (which cannot extend `CodePointCharStream` outside `org.antlr.v4.runtime` because its constructors are package-private) bypasses `CodePointLexerRunner`'s zero-copy fast path and disables direct packed `TokenList` emission (`Lexer.isDirectPackedTokenEligible()`), falling back to generic `LexerATNSimulator.match` and eager `CommonToken` allocation.**
-
-> **Note on `options { caseInsensitive = true; }`:** `org.antlr:4.13.2` (since upstream ANTLR 4.10) supports a `caseInsensitive` grammar and lexer-rule option. That option is **not** implemented in this fork (`me.sunlan:4.13.2.24`) or in `com.tunnelvisionlabs:4.9.0` (using it emits warning `83`). Use one of the two strategies below instead, or see [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for a full feature matrix.
+3. **Custom case-normalizing `CharStream` wrapper:** Define lexer rules in all uppercase (or all lowercase) and wrap the input stream in a `UnicodeCharStream` whose `LA(int)` returns case-folded characters while `getText(Interval)` preserves the original input text.
+   * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate on pre-`4.13.2.25` releases.
+   * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom stream (which cannot extend `CodePointCharStream` outside `org.antlr.v4.runtime` because its constructors are package-private) bypasses `FlatLexerTable` and `CodePointLexerRunner`'s zero-copy fast paths and disables direct packed `TokenList` emission (`Lexer.isDirectPackedTokenEligible()`), falling back to generic `LexerATNSimulator.match` and eager `CommonToken` allocation.**
 
 ---
 
-## Approach 1: Case-Insensitive Grammar Fragments (Recommended)
+## Approach 1: Native `options { caseInsensitive = true; }` (`@since 4.13.2.25`)
+
+On `4.13.2.25-SNAPSHOT` and later, declare `caseInsensitive = true` at the grammar level (for `lexer grammar` or combined `grammar` files—forwarded automatically to the implicit lexer, and rejected with `warning(83)` on pure `parser grammar` files), or override it on individual lexer rules:
+
+```antlr
+lexer grammar SearchLexer;
+
+options { caseInsensitive = true; }
+
+SELECT     : 'select' ;
+FROM       : 'from' ;
+CASE_ID    options { caseInsensitive = false; } : [a-z][a-z0-9_]* ;
+WS         : [ \t\r\n]+ -> skip ;
+```
+
+You can also toggle it from the command line with `-DcaseInsensitive=true`. At ATN construction time, `CaseInsensitiveRangeFolder` expands literals, character sets, and ranges using Unicode 16.0 case mappings (with a zero-classload short-circuit over `0xD800..0xF8FF`), so runtime lexing runs at full native `FlatLexerTable` / `CodePointLexerRunner` speed with zero extra per-character work.
+
+* **Diagnostics:** Mixed-case character ranges such as `'A'..'z'` (which include non-letter punctuation like `'['..'`'`) emit **`warning(185)`** (`RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS`), and setting a rule-level `caseInsensitive` value equal to the grammar-level default emits **`warning(187)`** (`REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION`).
+
+---
+
+<a id="approach-1-case-insensitive-grammar-fragments-recommended"></a>
+
+## Approach 2: Case-Insensitive Grammar Fragments (Portable to `4.13.2.24` and Earlier)
 
 Define reusable ASCII letter fragments and compose case-insensitive keywords from them:
 
@@ -52,7 +76,9 @@ No custom stream wrapper is required, and `CharStreams.fromString` / `CharStream
 
 ---
 
-## Approach 2: Custom `CaseChangingCharStream` Wrapper
+<a id="approach-2-custom-casechangingcharstream-wrapper"></a>
+
+## Approach 3: Custom `CaseChangingCharStream` Wrapper
 
 Write uppercase (or lowercase) keyword literals in the lexer grammar:
 
@@ -72,4 +98,4 @@ Because `CaseChangingCharStream.getText(Interval)` delegates to the underlying `
 
 * **`UnicodeCharStream` contract:** Any custom `CharStream` wrapper in this fork should implement `org.antlr.v4.runtime.UnicodeCharStream` (delegating `supportsUnicodeCodePoints()` to the wrapped stream) so `Lexer.validateInputStream(...)` accepts it on grammars containing supplementary Unicode transitions (`> U+FFFF`, `\p{Letter}`, `\p{Emoji}`, `\P{...}`). `doc/resources/CaseChangingCharStream.java` already implements `UnicodeCharStream`.
 * **Packaging & Unicode mapping notes:** When copying `CaseChangingCharStream.java` into your project, move it from `package org.antlr.v4.runtime;` into your own application package to avoid split packages on JDK 9+ module paths. Note also that `Character.toUpperCase(int)` / `Character.toLowerCase(int)` perform 1:1 simple Unicode case mapping (not 1-to-many expansions such as `'ß' → "SS"` or locale-specific Turkish dotted/dotless `'i'` rules).
-* *(Upstream ANTLR 4.10+ superseded `CaseChangingCharStream` wrappers with `options { caseInsensitive = true; }`; this fork retains [`doc/resources/CaseChangingCharStream.java`](resources/CaseChangingCharStream.java) for Java 8+ callers who prefer Approach 2.)*
+* *(Both upstream ANTLR 4.10+ and `me.sunlan:4.13.2.25-SNAPSHOT`+ supersede `CaseChangingCharStream` wrappers with native `options { caseInsensitive = true; }`; this fork retains [`doc/resources/CaseChangingCharStream.java`](resources/CaseChangingCharStream.java) for Java 8+ callers targeting `4.13.2.24` or preferring a runtime stream wrapper.)*

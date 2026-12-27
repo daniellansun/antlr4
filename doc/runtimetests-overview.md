@@ -2,7 +2,7 @@
 
 ANTLR 4's test suite spans two complementary kinds of tests:
 
-* **Direct Java unit tests** for runtime internals ([`runtime/Java/test/org/antlr/v4/runtime/`](../runtime/Java/test/org/antlr/v4/runtime/)) and tool internals ([`tool/test/org/antlr/v4/`](../tool/test/org/antlr/v4/): `test/tool/`, `codegen/`, `misc/`, `semantics/`), plus plugin and performance-equivalence tests in `antlr4-maven-plugin` and `perf-testsuite`.
+* **Direct Java unit tests** for runtime internals ([`runtime/Java/test/org/antlr/v4/runtime/`](../runtime/Java/test/org/antlr/v4/runtime/)) and tool internals ([`tool/test/org/antlr/v4/`](../tool/test/org/antlr/v4/): `analysis/`, `automata/`, `codegen/`, `gui/`, `misc/`, `parse/`, `semantics/`, `test/tool/`, `tool/`, and `unicode/`), plus plugin and performance-equivalence tests in `antlr4-maven-plugin` and `perf-testsuite`.
 * **Template-generated runtime tests** generated from language-agnostic StringTemplate (`.stg`) test definitions in [`runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/`](../runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/) and executed inside the `tool` module against the Java target.
 
 ---
@@ -13,7 +13,7 @@ This repository (`daniellansun/antlr4`, branch `opt`) builds and executes **Java
 
 1. **Test templates (`runtime-testsuite`):** [`TestGenerator.java`](../runtime-testsuite/src/org/antlr/v4/testgen/TestGenerator.java) reads the 16 test categories indexed in [`Index.stg`](../runtime-testsuite/resources/org/antlr/v4/test/runtime/templates/Index.stg) alongside a target-specific template file—for Java, [`tool/test/org/antlr/v4/test/runtime/java/Java.test.stg`](../tool/test/org/antlr/v4/test/runtime/java/Java.test.stg).
 2. **Automatic test generation (`tool`):** `tool/pom.xml` binds [`me.sunlan:antlr4-testgen-maven-plugin`](../antlr4-testgen-maven-plugin/pom.xml) (`antlr4.testgen` goal) directly to the `generate-test-sources` lifecycle phase—no special Maven profile is needed. Running `mvn -pl tool generate-test-sources` or `mvn test` emits 16 `Test*.java` classes under `tool/target/generated-test-sources/antlr4-tests/org/antlr/v4/test/runtime/`.
-3. **Reactor execution order:** During `mvn test`, Maven executes `runtime/Java`'s runtime unit tests first, then runs `tool` (which generates and runs both the 16 `org.antlr.v4.test.runtime.Test*` suites and the hand-written `test/tool/`, `codegen/`, `misc/`, and `semantics/` suites in the same Surefire execution), followed by `antlr4-maven-plugin` and `perf-testsuite`. *(Note: `runtime/JavaAnnotations`, `runtime-testsuite`, and `antlr4-testgen-maven-plugin` run no JUnit tests.)*
+3. **Reactor execution order:** During `mvn test`, Maven executes `runtime/Java`'s runtime unit tests first, then runs `tool` (which generates and runs both the 16 `org.antlr.v4.test.runtime.Test*` suites and the hand-written `analysis/`, `automata/`, `codegen/`, `gui/`, `misc/`, `parse/`, `semantics/`, `test/tool/`, `tool/`, and `unicode/` suites in the same Surefire execution), followed by `antlr4-maven-plugin` and `perf-testsuite`. *(Note: `runtime/JavaAnnotations`, `runtime-testsuite`, and `antlr4-testgen-maven-plugin` run no JUnit tests.)*
 4. **Updating `.stg` templates:** If you edit any file under `runtime-testsuite/resources/...`, reinstall `runtime-testsuite` before re-running `tool` tests so `antlr4-testgen-maven-plugin` sees the updated templates:
    ```bash
    mvn install -pl runtime-testsuite -Dgpg.skip=true

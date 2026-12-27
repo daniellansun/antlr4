@@ -14,7 +14,7 @@ Option values may be identifiers, qualified identifiers (such as `org.example.My
 
 Grammar options can be set inside the grammar file via `options { ... }` or overridden on the command line via `-D<option>=<value>` (see [ANTLR Tool Command-Line Options](tool-options.md#-doptionvalue)).
 
-In a **combined grammar**, `options { ... }` declarations for `superClass`, `TokenLabelType`, `abstract`, and `tokenVocab` apply only to the generated parser (filtered by `Grammar.doNotCopyOptionsToLexer`), whereas `language`, `contextSuperClass`, `accessLevel`, and `exportMacro` are forwarded to the implicit lexer as well. **Important:** Command-line `-D<option>=<value>` overrides bypass `doNotCopyOptionsToLexer` and apply to **both** the parser and the implicit lexer in combined grammars.
+In a **combined grammar**, `options { ... }` declarations for `superClass`, `TokenLabelType`, `abstract`, and `tokenVocab` apply only to the generated parser (filtered by `Grammar.doNotCopyOptionsToLexer`), whereas `language`, `contextSuperClass`, `accessLevel`, `exportMacro`, and (`@since 4.13.2.25`) `caseInsensitive` are forwarded to the implicit lexer as well. **Important:** Command-line `-D<option>=<value>` overrides bypass `doNotCopyOptionsToLexer` and apply to **both** the parser and the implicit lexer in combined grammars.
 
 * **`superClass`** — Sets the superclass of the generated parser or lexer (parser only when declared inside `options { ... }` of a combined grammar; both parser and implicit lexer if passed via `-DsuperClass=...`):
   ```text
@@ -52,14 +52,13 @@ In a **combined grammar**, `options { ... }` declarations for `superClass`, `Tok
 * **`abstract`** *(boolean, default `false`)* — When `true`, generates an `abstract` recognizer class **prefixed with `Abstract`** (e.g., `grammar Foo; options { abstract=true; }` emits `AbstractFooParser.java` declaring `public abstract class AbstractFooParser`, with listeners/visitors referencing `AbstractFooParser`), useful when abstract helper methods are declared inside `@members`. Not copied to the implicit lexer when declared in a combined grammar's `options { ... }` block (though `-Dabstract=true` on the CLI applies to both `AbstractFooParser` and `AbstractFooLexer`).
 * **`accessLevel`** — Controls the top-level visibility modifier of generated recognizer, listener, and visitor types (default: `public`). Since `4.13.2.24` (via `Target.normalizeAccessLevel`), `JavaTarget` accepts `'public'` (quoted inside `.g4` `options { ... }` because `public` is an ANTLR rule-modifier keyword, or `-DaccessLevel=public` on the CLI; emits `public`), and `package`, `'package-private'`, or `''` (emits package-private declarations with no modifier, enabling encapsulated parsers/lexers inside JPMS modules), and propagates the option to implicit split lexers; unsupported modifiers (such as `internal`, `'private'`, or `'protected'`) fail code generation with `error(35)`.
 * **`exportMacro`** — Accepted grammar option exposed to pluggable external code-generation targets (e.g., C++ DLL export macros); unused by `JavaTarget`.
-
-> **Note on `caseInsensitive`:** `org.antlr:4.13.2` (since upstream ANTLR 4.10) supports a `caseInsensitive` grammar and lexer-rule option. That option is **not** implemented in this fork (`me.sunlan:4.13.2.24`) or in `com.tunnelvisionlabs:4.9.0` (using it emits warning `83`). See [Case-Insensitive Lexing](case-insensitive-lexing.md) for the supported techniques and [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) for the full feature matrix.
+* **`caseInsensitive`** *(boolean, default `false`, `@since 4.13.2.25`)* — Enables Unicode 16.0 case-insensitive lexical matching in `lexer grammar` and combined `grammar` files (forwarded to the implicit lexer and also settable via `-DcaseInsensitive=true`). Rejected on pure `parser grammar` files (`warning(83)`). Mixed-case ranges such as `'A'..'z'` emit `warning(185)` (`RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS`). See [Case-Insensitive Lexing](case-insensitive-lexing.md). *(Note: published tag `4.13.2.24` and `com.tunnelvisionlabs:4.9.0` do not implement `caseInsensitive` and emit `warning(83)`.)*
 
 ---
 
 ## Rule Options
 
-In this optimized fork, parser rules support the **`baseContext`** option:
+In this optimized fork, parser rules support **`baseContext`**, and lexer rules (`@since 4.13.2.25`) support **`caseInsensitive`**:
 
 ```antlr
 primitiveType
@@ -72,9 +71,13 @@ options { baseContext=primitiveType; }
     : numericType
     | 'boolean'
     ;
+
+// Lexer-rule-level case-insensitivity override (@since 4.13.2.25):
+SELECT options { caseInsensitive=true; } : 'select' ;
 ```
 
-* **`baseContext`** *(fork feature)* — Instructs a parser rule to reuse another rule's `ParserRuleContext` class rather than generating a distinct context subclass, avoiding duplicated visitor/listener logic across syntactic rule variants (validated by semantic errors `165`–`168`, including `error(165)` requiring all-or-none alternative labeling across the entire `baseContext` group). Rules specifying `baseContext` pointing to another rule cannot declare `args`, `returns`, or `locals` (doing so throws `UnsupportedOperationException` during code generation). See [optimized-fork.md](optimized-fork.md#base-context).
+* **`baseContext`** *(fork feature, parser rules only)* — Instructs a parser rule to reuse another rule's `ParserRuleContext` class rather than generating a distinct context subclass, avoiding duplicated visitor/listener logic across syntactic rule variants (validated by semantic errors `165`–`168`, including `error(165)` requiring all-or-none alternative labeling across the entire `baseContext` group). Rules specifying `baseContext` pointing to another rule cannot declare `args`, `returns`, or `locals` (doing so throws `UnsupportedOperationException` during code generation). See [optimized-fork.md](optimized-fork.md#base-context).
+* **`caseInsensitive`** *(boolean, lexer rules only, `@since 4.13.2.25`)* — Overrides the grammar-level `caseInsensitive` setting for a single lexer rule (emitting `warning(187)` `REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION` if set to the same value as the enclosing grammar's global `caseInsensitive` option). See [case-insensitive-lexing.md](case-insensitive-lexing.md).
 
 ---
 

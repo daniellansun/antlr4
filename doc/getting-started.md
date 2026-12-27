@@ -8,8 +8,8 @@ Welcome to **ANTLR 4 (Optimized Fork)** (`daniellansun/antlr4`, Maven group `me.
 
 ANTLR consists of two main pieces:
 
-1. **The ANTLR Tool (`me.sunlan:antlr4`):** compiles `.g4` grammars into Java lexer/parser source files and provides `org.antlr.v4.gui.TestRig` (`grun`) for interactive testing.
-2. **The Runtime Library (`me.sunlan:antlr4-runtime`):** pure-Java, zero-dependency runtime library (`880.5 KiB`, `901,630 B`, `378` classes, `0` HPPC or shaded external classes) required at compile time and runtime by generated recognizers.
+1. **The ANTLR Tool (`me.sunlan:antlr4`):** compiles `.g4` grammars into Java lexer/parser source files and provides `org.antlr.v4.gui.TestRig` (`grun`) and (`@since 4.13.2.25`) `org.antlr.v4.gui.Interpreter` for interactive testing.
+2. **The Runtime Library (`me.sunlan:antlr4-runtime`):** pure-Java, zero-dependency runtime library (`880.5 KiB`, `901,630 B`, `378` classes on `4.13.2.24`; `1,143.4 KiB`, `1,170,887 B`, `465` classes on `4.13.2.25-SNAPSHOT`; `0` HPPC or shaded external classes) required at compile time and runtime by generated recognizers.
 
 For Maven, Gradle, and IDE setup (IntelliJ IDEA, Eclipse, NetBeans), see [Java Target, Maven, and Gradle Guide](java-target.md) and [Integrating ANTLR into IDEs and Build Systems](IDEs.md).
 
@@ -22,7 +22,7 @@ Most JVM projects consume ANTLR 4 directly from Maven Central (`me.sunlan`, Java
 
 ### Command-Line Setup (`org.antlr.v4.Tool` and `TestRig`)
 
-Unlike `org.antlr:antlr4:4.13.2`—whose Tool JAR requires **JDK 11+** (classfile major `55`) and pulls `icu4j-72.1.jar` (`13.72 MiB`) at compile scope (`15.75 MiB` total tool classpath)—`me.sunlan:antlr4:4.13.2.24` runs natively on **Java 8+** with a **`2.71 MiB` 5-JAR** tool classpath (`antlr4`, `antlr4-runtime`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`; `icu4j:77.1` / Unicode 16.0 is `provided` and `antlr4-annotations` is `optional`). Maven Central also publishes executable zero-ICU classifier `complete` (`antlr4-4.13.2.24-complete.jar`, `2.72 MiB`, `2,853,678 B`, `Automatic-Module-Name: org.antlr.antlr4.complete`). To run `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig` directly from the shell, place the modular JARs in a local library directory—for example, using Maven's `dependency:copy-dependencies -DincludeScope=runtime` against a minimal POM declaring `me.sunlan:antlr4:4.13.2.24`—or invoke them via `mvn exec:java`.
+Unlike `org.antlr:antlr4:4.13.2`—whose Tool JAR requires **JDK 11+** (classfile major `55`) and pulls `icu4j-72.1.jar` (`13.72 MiB`) at compile scope (`15.75 MiB` total tool classpath)—`me.sunlan:antlr4:4.13.2.24` runs natively on **Java 8+** with a **`2.71 MiB` 5-JAR** tool classpath (`antlr4`, `antlr4-runtime`, `antlr-runtime:3.5.3`, `ST4:4.3.4`, `org.abego.treelayout.core:1.0.3`; `2.73 MiB` on `4.13.2.25-SNAPSHOT`; `icu4j:77.1` / Unicode 16.0 is `provided` and `antlr4-annotations` is `optional`). Maven Central publishes modular JARs only; if you build locally from source, `tool`'s `package` phase also assembles the standalone zero-ICU CLI shaded artifact `antlr4-<version>-complete.jar` (`2.74 MiB`, `2,874,296 B`, `Automatic-Module-Name: org.antlr.antlr4.complete` on `4.13.2.25-SNAPSHOT`). To run `org.antlr.v4.Tool` or `org.antlr.v4.gui.TestRig` directly from the shell using Maven Central artifacts, place the modular JARs in a local library directory—for example, using Maven's `dependency:copy-dependencies -DincludeScope=runtime` against a minimal POM declaring `me.sunlan:antlr4:4.13.2.24`—or invoke them via `mvn exec:java`.
 
 #### Linux / macOS (Unix)
 
@@ -115,19 +115,22 @@ hello parrt
 
 ![Parse tree for hello parrt](images/hello-parrt.png)
 
-### Instant Zero-Compile Testing (`TestRig -msll`)
+### Instant Zero-Compile Testing (`TestRig -msll` and `Interpreter`)
 
-This optimized fork also ships an opt-in multi-stack interpreter (`MSLLParserInterpreter`) accessible directly from `TestRig` via `-msll`. Pass a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`, without semantic predicates or embedded actions) directly to test input and inspect ambiguities or failure traces **without** running `antlr4` or `javac`:
+This optimized fork supports instant grammar testing without running `antlr4` or `javac`:
 
-```text
-$ grun Hello.g4 r -msll -tree -diagnostics
-hello parrt
-^D
-(r hello parrt)
-MSLL: trees=1, forks=0, peakStacks=1, arenaEvents=4, success=true, truncated=false
-```
+* **`TestRig -msll`:** Pass a **combined `.g4` grammar** (or a standalone lexer `.g4` grammar with start rule `tokens`, without semantic predicates or embedded actions) to `TestRig` with `-msll` to invoke `MSLLParserInterpreter` and inspect ambiguities or failure traces:
+  ```text
+  $ grun Hello.g4 r -msll -tree -diagnostics
+  hello parrt
+  ^D
+  (r hello parrt)
+  MSLL: trees=1, forks=0, peakStacks=1, arenaEvents=4, success=true, truncated=false
+  ```
+  *(The `MSLL: ...` summary is printed to `stderr` when `-diagnostics` is passed.)*
+* **`org.antlr.v4.gui.Interpreter` (`@since 4.13.2.25`):** On `4.13.2.25-SNAPSHOT`, you can also run a single-stack grammar interpreter directly over either a combined `.g4` file or a split `<Parser.g4> <Lexer.g4>` pair (auto-swapping when the first filename ends with `lexer.g4`) with `-tokens`, `-tree`, `-gui`, `-trace`, `-encoding`, and `-profile <file.csv>`.
 
-*(The `MSLL: ...` summary is printed to `stderr` when `-diagnostics` is passed.)* See [Parser and Lexer Interpreters](interpreters.md#msllparserinterpreter-and-testrig--msll) for supported flags and programmatic split-grammar usage.
+See [Parser and Lexer Interpreters](interpreters.md) for supported flags and programmatic usage.
 
 ---
 

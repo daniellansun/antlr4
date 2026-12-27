@@ -6,7 +6,8 @@ Specialized abstract syntax trees (ASTs) omit syntactic punctuation (representin
 
 In this optimized fork:
 
-* **`SmallChildList`** (monomorphic 32-byte inline + in-place lazy terminal storage on `4.13.2.24-SNAPSHOT`, unifying `4.13.2.23`'s `SmallChildList` and `LazyTerminalChildList`) drastically cuts the memory cost of building an intermediate parse tree before lowering to a domain AST or IR (see [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling)).
+* **`SmallChildList`** (monomorphic 32-byte inline + in-place lazy terminal storage introduced in `4.13.2.24`, unifying `4.13.2.23`'s `SmallChildList` and `LazyTerminalChildList`) drastically cuts the memory cost of building an intermediate parse tree before lowering to a domain AST or IR (see [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling)).
+* **`-flat-cst` (`FlatCst`, `@since 4.13.2.25`)** provides an opt-in 4-column SoA flat-array CST for eligible grammars, cutting parse allocation by `−74.6%`, shrinking retained CST heap by `−57.1%`, and accelerating cursor traversal `2.98×–4.44×`.
 * **`options { baseContext=otherRule; }`** lets syntactic rule variants share a single `ParserRuleContext` class so translator/lowering logic does not duplicate context types.
 * **`parser.setBuildParseTree(false)`** remains available for streaming, action-driven translation where no tree is needed.
 
