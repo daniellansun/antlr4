@@ -10,557 +10,107 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 
-/*
-	 cover these cases:
-	    dead end
-	    single alt
-	    single alt + preds
-	    conflict
-	    conflict + preds
-
- */
+/** Data-driven full-context SLL/LL parsing, global context DFA, and ambiguity/context-sensitivity diagnostic tests. */
 public class TestFullContextParsing extends BaseTest {
-	@Test public void testAmbigYieldsCtxSensitiveDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s" +
-			"@init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"@after {dumpDFA();}\n" +
-			"    : ID | ID {;} ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   "abc", true);
-		String expecting =
-			"Decision 0:\n" +
-			"s0-ID->:s1=>1\n"; // ctx sensitive
-		assertEquals(expecting, result);
-		assertEquals("line 1:0 reportAmbiguity d=0 (s): ambigAlts={1, 2}, input='abc'\n",
-					 this.stderrDuringParse);
-	}
 
-	public String testCtxSensitiveWithoutDFA(String input) {
-		String grammar =
-			"grammar T;\n"+
-			"s @after {dumpDFA();}\n" +
-			"  : '$' a | '@' b ;\n" +
-			"a : e ID ;\n" +
-			"b : e INT ID ;\n" +
-			"e : INT | ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"INT : '0'..'9'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		return execParser("T.g4", grammar, "TParser", "TLexer", "s", input, true);
+	private static final String ID_INT_WS = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+ ;\nWS : (' '|'\\t'|'\\n')+ -> skip ;\n";
+	private static final String ID_WS = "ID : 'a'..'z'+ ;\nWS : (' '|'\\t'|'\\n')+ -> skip ;\n";
+
+	private void check(String grammar, String start, String input, String expOut, String expErr) {
+		assertEquals(expOut, execParser("T.g4", grammar, "TParser", "TLexer", start, input, true));
+		assertEquals(expErr, stderrDuringParse);
 	}
 
 	@Test
-	public void  testCtxSensitiveWithoutDFA1() {
-		String result = testCtxSensitiveWithoutDFA("$ 34 abc");
-		String expecting =
-			"Decision 1:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\n" +
-					 "line 1:2 reportContextSensitivity d=1 (e), input='34'\n",
-					 this.stderrDuringParse);
+	public void testFullContextAndGlobalDfaMatrix() {
+		String ctxBase = "a : e ID ;\nb : e INT ID ;\ne : INT | ;\n" + ID_INT_WS;
+		String ctxNoDfa = "grammar T;\ns @after {dumpDFA();} : '$' a | '@' b ;\n" + ctxBase;
+		String ctxWithDfa = "grammar T;\ns @init{getInterpreter().enable_global_context_dfa = true;} @after {dumpDFA();} : '$' a | '@' b ;\n" + ctxBase;
+		String ifBody = " : '{' stat* '}' ;\nstat: 'if' ID 'then' stat ('else' ID)? | 'return' ;\n" + ID_WS;
+		String ifNoDfa = "grammar T;\ns @init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} @after {dumpDFA();}" + ifBody;
+		String ifWithDfa = "grammar T;\ns @init {getInterpreter().enable_global_context_dfa = true; " +
+			"_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} @after {dumpDFA();}" + ifBody;
+		String exprG = "grammar T;\ns @init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} : expr[0] " +
+			"{System.out.println($expr.ctx.toStringTree(this));} ;\n" +
+			"expr[int _p] : ID ( {5 >= $_p}? '*' expr[6] | {4 >= $_p}? '+' expr[5] )* ;\nID : [a-zA-Z]+ ;\nWS : [ \\t\\r\\n]+ -> skip ;\n";
+
+		String[][] cases = {
+			// { grammar, start, input, expectedOut, expectedErr }
+			{ "grammar T;\ns @init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} @after {dumpDFA();} : ID | ID {;} ;\n" + ID_WS,
+				"s", "abc", "Decision 0:\ns0-ID->:s1=>1\n", "line 1:0 reportAmbiguity d=0 (s): ambigAlts={1, 2}, input='abc'\n" },
+			{ ctxNoDfa, "s", "$ 34 abc", "Decision 1:\ns0-INT->s1\ns1-ID->:s2=>1\n",
+				"line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\nline 1:2 reportContextSensitivity d=1 (e), input='34'\n" },
+			{ ctxNoDfa, "s", "@ 34 abc", "Decision 1:\ns0-INT->s1\ns1-ID->:s2=>1\n",
+				"line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\nline 1:5 reportContextSensitivity d=1 (e), input='34abc'\n" },
+			{ ctxWithDfa, "s", "$ 34 abc", "Decision 1:\ns0-INT->s1\ns1-ID->:s2=>1\ns3**-ctx:15(a)->s4\ns4-INT->:s5=>1\n",
+				"line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\nline 1:2 reportContextSensitivity d=1 (e), input='34'\n" },
+			{ ctxWithDfa, "s", "@ 34 abc", "Decision 1:\ns0-INT->s1\ns1-ID->:s2=>1\ns3**-ctx:18(b)->s4\ns4-INT->s5\ns5-ID->:s6=>2\n",
+				"line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\nline 1:5 reportContextSensitivity d=1 (e), input='34abc'\n" },
+			{ "grammar T;\ns @after {dumpDFA();} : ('$' a | '@' b)+ ;\n" + ctxBase, "s", "$ 34 abc @ 34 abc", "Decision 2:\ns0-INT->s1\ns1-ID->:s2=>1\n",
+				"line 1:5 reportAttemptingFullContext d=2 (e), input='34abc'\nline 1:2 reportContextSensitivity d=2 (e), input='34'\nline 1:14 " +
+					"reportAttemptingFullContext d=2 (e), input='34abc'\nline 1:14 reportContextSensitivity d=2 (e), input='34abc'\n" },
+			{ "grammar T;\ns @init{getInterpreter().enable_global_context_dfa = true;} @after {dumpDFA();} : ('$' a | '@' b)+ ;\n" + ctxBase, "s",
+				"$ 34 abc @ 34 abc",
+				"Decision 2:\ns0-INT->s1\ns1-ID->:s2=>1\ns3**-ctx:17(a)->s4\ns3**-ctx:20(b)->s6\ns4-INT->:s5=>1\ns6-INT->s7\ns7-ID->:s8=>2\n",
+				"line 1:5 reportAttemptingFullContext d=2 (e), input='34abc'\nline 1:2 reportContextSensitivity d=2 (e), input='34'\nline 1:14 " +
+					"reportAttemptingFullContext d=2 (e), input='34abc'\nline 1:14 reportContextSensitivity d=2 (e), input='34abc'\n" },
+			{ "grammar T;\ns @after {dumpDFA();} : a ;\n" + ctxBase, "s", "34 abc", "Decision 0:\ns0-INT->s1\ns1-ID->:s2=>1\n",
+				"line 1:3 reportAttemptingFullContext d=0 (e), input='34abc'\nline 1:0 reportContextSensitivity d=0 (e), input='34'\n" },
+			{ "grammar T;\ns @init{getInterpreter().enable_global_context_dfa = true;} @after {dumpDFA();} : a ;\n" + ctxBase, "s", "34 abc",
+				"Decision 0:\ns0-INT->s1\ns1-ID->:s2=>1\ns3**-ctx:11(a)->s4\ns4-INT->:s5=>1\n",
+				"line 1:3 reportAttemptingFullContext d=0 (e), input='34abc'\nline 1:0 reportContextSensitivity d=0 (e), input='34'\n" },
+			// IF-THEN-ELSE without global context DFA
+			{ ifNoDfa, "s", "{ if x then return }", "Decision 1:\ns0-'}'->:s1=>2\n", null },
+			{ ifNoDfa, "s", "{ if x then return else foo }", "Decision 1:\ns0-'else'->:s1=>1\n",
+				"line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:19 reportContextSensitivity d=1 (stat), input='else'\n" },
+			{ ifNoDfa, "s", "{ if x then if y then return else foo }", "Decision 1:\ns0-'}'->:s2=>2\ns0-'else'->:s1=>1\n",
+				"line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:38 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n" },
+			{ ifNoDfa, "s", "{ if x then if y then return else foo else bar }", "Decision 1:\ns0-'else'->:s1=>1\n",
+				"line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:38 reportContextSensitivity d=1 (stat), " +
+					"input='elsefooelse'\nline 1:38 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:38 reportContextSensitivity " +
+					"d=1 (stat), input='else'\n" },
+			{ ifNoDfa, "s", "{ if x then return else foo\nif x then if y then return else foo }", "Decision 1:\ns0-'}'->:s2=>2\ns0-'else'->:s1=>1\n",
+				"line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:19 reportContextSensitivity d=1 (stat), input='else'\n" +
+					"line 2:27 reportAttemptingFullContext d=1 (stat), input='else'\nline 2:36 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, " +
+					"input='elsefoo}'\n" },
+			// IF-THEN-ELSE with global context DFA
+			{ ifWithDfa, "s", "{ if x then return }", "Decision 1:\ns0-'}'->:s1=>2\n", null },
+			{ ifWithDfa, "s", "{ if x then return else foo }", "Decision 1:\ns0-'else'->:s1=>1\ns2**-ctx:7(s)->s3\ns3-'else'->:s4=>1\n",
+				"line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:19 reportContextSensitivity d=1 (stat), input='else'\n" },
+			{ ifWithDfa, "s", "{ if x then if y then return else foo }",
+				"Decision 1:\ns0-'}'->:s8=>2\ns0-'else'->:s1=>1\ns2**-ctx:19(stat)->s3**\ns3**-ctx:7(s)->s4\ns4-'else'->s5\ns5-ID->:s6=>1\n:s6=>1-'}'->:s7=>1\n",
+				"line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:38 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n" },
+			{ ifWithDfa, "s", "{ if x then if y then return else foo else bar }",
+				"Decision 1:\ns0-'else'->:s1=>1\ns2**-ctx:7(s)->s8\ns2**-ctx:19(stat)->s3**\ns3**-ctx:7(s)->s4\ns4-'else'->s5\ns5-ID->:s6=>1\n" +
+					":s6=>1-'else'->:s7=>1\ns8-'else'->:s7=>1\n",
+				"line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:38 reportContextSensitivity d=1 (stat), " +
+					"input='elsefooelse'\nline 1:38 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:38 reportContextSensitivity " +
+					"d=1 (stat), input='else'\n" },
+			{ ifWithDfa, "s", "{ if x then return else foo\nif x then if y then return else foo }",
+				"Decision 1:\ns0-'}'->:s10=>2\ns0-'else'->:s1=>1\ns2**-ctx:7(s)->s3\ns2**-ctx:19(stat)->s5**\ns3-'else'->:s4=>1\n" +
+					"s5**-ctx:7(s)->s6\ns6-'else'->s7\ns7-ID->:s8=>1\n:s8=>1-'}'->:s9=>1\n",
+				"line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\nline 1:19 reportContextSensitivity d=1 (stat), input='else'\n" +
+					"line 2:27 reportAttemptingFullContext d=1 (stat), input='else'\nline 2:36 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, " +
+					"input='elsefoo}'\n" },
+			// Loops simulating tail recursion, ambiguity without loop, and expr ambiguity
+			{ "grammar T;\nprog @init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} : expr_or_assign*;\nexpr_or_assign " +
+				": expr '++' {System.out.println(\"fail.\");} | expr {System.out.println(\"pass: \"+$expr.text);} ;\nexpr: expr_primary ('<-' " +
+				"ID)? ;\nexpr_primary : '(' ID ')' | ID '(' ID ')' | ID ;\nID : [a-z]+ ;\n",
+				"prog", "a(i)<-x", "pass: a(i)<-x\n",
+				"line 1:3 reportAttemptingFullContext d=3 (expr_primary), input='a(i)'\nline 1:7 reportAmbiguity d=3 (expr_primary): " +
+					"ambigAlts={2, 3}, input='a(i)<-x'\n" },
+			{ "grammar T;\nprog @init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} : expr expr " +
+				"{System.out.println(\"alt 1\");} | expr ;\nexpr: '@' | ID '@' | ID ;\nID : [a-z]+ ;\nWS : [ \\r\\n\\t]+ -> skip ;\n",
+				"prog", "a@", "alt 1\n",
+				"line 1:1 reportAttemptingFullContext d=0 (prog), input='a@'\nline 1:2 reportAmbiguity d=0 (prog): ambigAlts={1, 2}, " +
+					"input='a@'\nline 1:1 reportAttemptingFullContext d=1 (expr), input='a@'\nline 1:2 reportContextSensitivity d=1 (expr), " +
+					"input='a@'\n" },
+			{ exprG, "s", "a+b", "(expr a + (expr b))\n",
+				"line 1:1 reportAttemptingFullContext d=1 (expr), input='+'\nline 1:2 reportContextSensitivity d=1 (expr), input='+b'\n" },
+			{ exprG, "s", "a+b*c", "(expr a + (expr b * (expr c)))\n",
+				"line 1:1 reportAttemptingFullContext d=1 (expr), input='+'\nline 1:2 reportContextSensitivity d=1 (expr), input='+b'\nline " +
+					"1:3 reportAttemptingFullContext d=1 (expr), input='*'\nline 1:5 reportAmbiguity d=1 (expr): ambigAlts={1, 2}, input='*c'\n" },
+		};
+		for (String[] c : cases) check(c[0], c[1], c[2], c[3], c[4]);
 	}
-
-	@Test
-	public void  testCtxSensitiveWithoutDFA2() {
-		String result = testCtxSensitiveWithoutDFA("@ 34 abc");
-		String expecting =
-			"Decision 1:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\n" +
-					 "line 1:5 reportContextSensitivity d=1 (e), input='34abc'\n",
-					 this.stderrDuringParse);
-	}
-
-	public String testCtxSensitiveWithDFA(String input) {
-		String grammar =
-			"grammar T;\n"+
-			"s @init{getInterpreter().enable_global_context_dfa = true;} @after {dumpDFA();}\n" +
-			"  : '$' a | '@' b ;\n" +
-			"a : e ID ;\n" +
-			"b : e INT ID ;\n" +
-			"e : INT | ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"INT : '0'..'9'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		return execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   input, true);
-	}
-
-	@Test
-	public void  testCtxSensitiveWithDFA1() {
-		String result = testCtxSensitiveWithDFA("$ 34 abc");
-		String expecting =
-			"Decision 1:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n" +
-			"s3**-ctx:15(a)->s4\n" +
-			"s4-INT->:s5=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\n" +
-					 "line 1:2 reportContextSensitivity d=1 (e), input='34'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test
-	public void  testCtxSensitiveWithDFA2() {
-		String result = testCtxSensitiveWithDFA("@ 34 abc");
-		String expecting =
-			"Decision 1:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n" +
-			"s3**-ctx:18(b)->s4\n" +
-			"s4-INT->s5\n" +
-			"s5-ID->:s6=>2\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:5 reportAttemptingFullContext d=1 (e), input='34abc'\n" +
-					 "line 1:5 reportContextSensitivity d=1 (e), input='34abc'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test public void testCtxSensitiveDFATwoDiffInputWithoutDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s @after {dumpDFA();}\n" +
-			"  : ('$' a | '@' b)+ ;\n" +
-			"a : e ID ;\n" +
-			"b : e INT ID ;\n" +
-			"e : INT | ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"INT : '0'..'9'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   "$ 34 abc @ 34 abc", true);
-		String expecting =
-			"Decision 2:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:5 reportAttemptingFullContext d=2 (e), input='34abc'\n" +
-					 "line 1:2 reportContextSensitivity d=2 (e), input='34'\n" +
-					 "line 1:14 reportAttemptingFullContext d=2 (e), input='34abc'\n" +
-					 "line 1:14 reportContextSensitivity d=2 (e), input='34abc'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test public void testCtxSensitiveDFATwoDiffInputWithDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s @init{getInterpreter().enable_global_context_dfa = true;} @after {dumpDFA();}\n" +
-			"  : ('$' a | '@' b)+ ;\n" +
-			"a : e ID ;\n" +
-			"b : e INT ID ;\n" +
-			"e : INT | ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"INT : '0'..'9'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   "$ 34 abc @ 34 abc", true);
-		String expecting =
-			"Decision 2:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n" +
-			"s3**-ctx:17(a)->s4\n" +
-			"s3**-ctx:20(b)->s6\n" +
-			"s4-INT->:s5=>1\n" +
-			"s6-INT->s7\n" +
-			"s7-ID->:s8=>2\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:5 reportAttemptingFullContext d=2 (e), input='34abc'\n" +
-					 "line 1:2 reportContextSensitivity d=2 (e), input='34'\n" +
-					 "line 1:14 reportAttemptingFullContext d=2 (e), input='34abc'\n" +
-					 "line 1:14 reportContextSensitivity d=2 (e), input='34abc'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test
-	public void testSLLSeesEOFInLLGrammarWithoutDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s @after {dumpDFA();}\n" +
-			"  : a ;\n" +
-			"a : e ID ;\n" +
-			"b : e INT ID ;\n" +
-			"e : INT | ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"INT : '0'..'9'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   "34 abc", true);
-		String expecting =
-			"Decision 0:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n"; // Must point at accept state
-		assertEquals(expecting, result);
-		assertEquals("line 1:3 reportAttemptingFullContext d=0 (e), input='34abc'\n" +
-					 "line 1:0 reportContextSensitivity d=0 (e), input='34'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test
-	public void testSLLSeesEOFInLLGrammarWithDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s @init{getInterpreter().enable_global_context_dfa = true;} @after {dumpDFA();}\n" +
-			"  : a ;\n" +
-			"a : e ID ;\n" +
-			"b : e INT ID ;\n" +
-			"e : INT | ;\n" +
-			"ID : 'a'..'z'+ ;\n"+
-			"INT : '0'..'9'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   "34 abc", true);
-		String expecting =
-			"Decision 0:\n" +
-			"s0-INT->s1\n" +
-			"s1-ID->:s2=>1\n" +
-			"s3**-ctx:11(a)->s4\n" +
-			"s4-INT->:s5=>1\n"; // Must point at accept state
-		assertEquals(expecting, result);
-		assertEquals("line 1:3 reportAttemptingFullContext d=0 (e), input='34abc'\n" +
-					 "line 1:0 reportContextSensitivity d=0 (e), input='34'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test public void testFullContextIF_THEN_ELSEParseWithoutDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s" +
-			"@init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"@after {dumpDFA();}\n" +
-			"    : '{' stat* '}'" +
-			"    ;\n" +
-			"stat: 'if' ID 'then' stat ('else' ID)?\n" +
-			"    | 'return'\n" +
-			"    ;" +
-			"ID : 'a'..'z'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String input = "{ if x then return }";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   input, true);
-		String expecting =
-			"Decision 1:\n" +
-			"s0-'}'->:s1=>2\n";
-		assertEquals(expecting, result);
-		assertEquals(null, this.stderrDuringParse);
-
-		input = "{ if x then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'else'->:s1=>1\n";
-		assertEquals(expecting, result);
-		// Technically, this input sequence is not ambiguous because else
-		// uniquely predicts going into the optional subrule. else cannot
-		// be matched by exiting stat since that would only match '}' or
-		// the start of a stat. But, we are using the theory that
-		// SLL(1)=LL(1) and so we are avoiding full context parsing
-		// by declaring all else clause parsing to be ambiguous.
-		assertEquals("line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:19 reportContextSensitivity d=1 (stat), input='else'\n",
-					 this.stderrDuringParse);
-
-		input =
-			"{ if x then if y then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'}'->:s2=>2\n" +
-			"s0-'else'->:s1=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:38 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n",
-					 this.stderrDuringParse);
-
-		// should not be ambiguous because the second 'else bar' clearly
-		// indicates that the first else should match to the innermost if.
-		// LL_EXACT_AMBIG_DETECTION makes us keep going to resolve
-
-		input =
-			"{ if x then if y then return else foo else bar }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'else'->:s1=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:38 reportContextSensitivity d=1 (stat), input='elsefooelse'\n" +
-					 "line 1:38 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:38 reportContextSensitivity d=1 (stat), input='else'\n",
-					 this.stderrDuringParse);
-
-		input =
-			"{ if x then return else foo\n" +
-			"if x then if y then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'}'->:s2=>2\n" +
-			"s0-'else'->:s1=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:19 reportContextSensitivity d=1 (stat), input='else'\n" +
-					 "line 2:27 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 2:36 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n",
-					 this.stderrDuringParse);
-
-		input =
-			"{ if x then return else foo\n" +
-			"if x then if y then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-				"Decision 1:\n" +
-				"s0-'}'->:s2=>2\n" +
-				"s0-'else'->:s1=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:19 reportContextSensitivity d=1 (stat), input='else'\n" +
-					 "line 2:27 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 2:36 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test public void testFullContextIF_THEN_ELSEParseWithDFA() {
-		String grammar =
-			"grammar T;\n"+
-			"s" +
-			"@init {getInterpreter().enable_global_context_dfa = true; _interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"@after {dumpDFA();}\n" +
-			"    : '{' stat* '}'" +
-			"    ;\n" +
-			"stat: 'if' ID 'then' stat ('else' ID)?\n" +
-			"    | 'return'\n" +
-			"    ;" +
-			"ID : 'a'..'z'+ ;\n"+
-			"WS : (' '|'\\t'|'\\n')+ -> skip ;\n";
-		String input = "{ if x then return }";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								   input, true);
-		String expecting =
-			"Decision 1:\n" +
-			"s0-'}'->:s1=>2\n";
-		assertEquals(expecting, result);
-		assertEquals(null, this.stderrDuringParse);
-
-		input = "{ if x then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'else'->:s1=>1\n" +
-			"s2**-ctx:7(s)->s3\n" +
-			"s3-'else'->:s4=>1\n";
-		assertEquals(expecting, result);
-		// Technically, this input sequence is not ambiguous because else
-		// uniquely predicts going into the optional subrule. else cannot
-		// be matched by exiting stat since that would only match '}' or
-		// the start of a stat. But, we are using the theory that
-		// SLL(1)=LL(1) and so we are avoiding full context parsing
-		// by declaring all else clause parsing to be ambiguous.
-		assertEquals("line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:19 reportContextSensitivity d=1 (stat), input='else'\n",
-					 this.stderrDuringParse);
-
-		input =
-			"{ if x then if y then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'}'->:s8=>2\n" +
-			"s0-'else'->:s1=>1\n" +
-			"s2**-ctx:19(stat)->s3**\n" +
-			"s3**-ctx:7(s)->s4\n" +
-			"s4-'else'->s5\n" +
-			"s5-ID->:s6=>1\n" +
-			":s6=>1-'}'->:s7=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:38 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n",
-					 this.stderrDuringParse);
-
-		// should not be ambiguous because the second 'else bar' clearly
-		// indicates that the first else should match to the innermost if.
-		// LL_EXACT_AMBIG_DETECTION makes us keep going to resolve
-
-		input =
-			"{ if x then if y then return else foo else bar }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'else'->:s1=>1\n" +
-			"s2**-ctx:7(s)->s8\n" +
-			"s2**-ctx:19(stat)->s3**\n" +
-			"s3**-ctx:7(s)->s4\n" +
-			"s4-'else'->s5\n" +
-			"s5-ID->:s6=>1\n" +
-			":s6=>1-'else'->:s7=>1\n" +
-			"s8-'else'->:s7=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:29 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:38 reportContextSensitivity d=1 (stat), input='elsefooelse'\n" +
-					 "line 1:38 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:38 reportContextSensitivity d=1 (stat), input='else'\n",
-					 this.stderrDuringParse);
-
-		input =
-			"{ if x then return else foo\n" +
-			"if x then if y then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-			"Decision 1:\n" +
-			"s0-'}'->:s10=>2\n" +
-			"s0-'else'->:s1=>1\n" +
-			"s2**-ctx:7(s)->s3\n" +
-			"s2**-ctx:19(stat)->s5**\n" +
-			"s3-'else'->:s4=>1\n" +
-			"s5**-ctx:7(s)->s6\n" +
-			"s6-'else'->s7\n" +
-			"s7-ID->:s8=>1\n" +
-			":s8=>1-'}'->:s9=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:19 reportContextSensitivity d=1 (stat), input='else'\n" +
-					 "line 2:27 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 2:36 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n",
-					 this.stderrDuringParse);
-
-		input =
-			"{ if x then return else foo\n" +
-			"if x then if y then return else foo }";
-		result = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-							input, true);
-		expecting =
-				"Decision 1:\n" +
-				"s0-'}'->:s10=>2\n" +
-				"s0-'else'->:s1=>1\n" +
-				"s2**-ctx:7(s)->s3\n" +
-				"s2**-ctx:19(stat)->s5**\n" +
-				"s3-'else'->:s4=>1\n" +
-				"s5**-ctx:7(s)->s6\n" +
-				"s6-'else'->s7\n" +
-				"s7-ID->:s8=>1\n" +
-				":s8=>1-'}'->:s9=>1\n";
-		assertEquals(expecting, result);
-		assertEquals("line 1:19 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 1:19 reportContextSensitivity d=1 (stat), input='else'\n" +
-					 "line 2:27 reportAttemptingFullContext d=1 (stat), input='else'\n" +
-					 "line 2:36 reportAmbiguity d=1 (stat): ambigAlts={1, 2}, input='elsefoo}'\n",
-					 this.stderrDuringParse);
-	}
-
-	/**
-	 *  Tests predictions for the following case involving closures.
-	 *  http://www.antlr.org/wiki/display/~admin/2011/12/29/Flaw+in+ANTLR+v3+LL(*)+analysis+algorithm
-	 */
-	@Test
-	public void testLoopsSimulateTailRecursion() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"prog\n" +
-			"@init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"    : expr_or_assign*;\n" +
-			"expr_or_assign\n" +
-			"    :   expr '++' {System.out.println(\"fail.\");}\n" +
-			"    |   expr {System.out.println(\"pass: \"+$expr.text);}\n" +
-			"    ;\n" +
-			"expr: expr_primary ('<-' ID)? ;\n" +
-			"expr_primary\n" +
-			"    : '(' ID ')'\n" +
-			"    | ID '(' ID ')'\n" +
-			"    | ID\n" +
-			"    ;\n" +
-			"ID  : [a-z]+ ;\n" +
-			"";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "prog", "a(i)<-x", true);
-		assertEquals("pass: a(i)<-x\n", found);
-
-		String expecting =
-			"line 1:3 reportAttemptingFullContext d=3 (expr_primary), input='a(i)'\n" +
-			"line 1:7 reportAmbiguity d=3 (expr_primary): ambigAlts={2, 3}, input='a(i)<-x'\n";
-		assertEquals(expecting, this.stderrDuringParse);
-	}
-
-	@Test
-	public void testAmbiguityNoLoop() throws Exception {
-		// simpler version of testLoopsSimulateTailRecursion, no loops
-		String grammar =
-			"grammar T;\n" +
-			"prog\n" +
-			"@init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"    : expr expr {System.out.println(\"alt 1\");}\n" +
-			"    | expr\n" +
-			"    ;\n" +
-			"expr: '@'\n" +
-			"    | ID '@'\n" +
-			"    | ID\n" +
-			"    ;\n" +
-			"ID  : [a-z]+ ;\n" +
-			"WS  : [ \\r\\n\\t]+ -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "prog", "a@", true);
-		assertEquals("alt 1\n", found);
-
-		String expecting =
-			"line 1:1 reportAttemptingFullContext d=0 (prog), input='a@'\n" +
-			"line 1:2 reportAmbiguity d=0 (prog): ambigAlts={1, 2}, input='a@'\n" +
-			"line 1:1 reportAttemptingFullContext d=1 (expr), input='a@'\n" +
-			"line 1:2 reportContextSensitivity d=1 (expr), input='a@'\n";
-		assertEquals(expecting, this.stderrDuringParse);
-	}
-
-	@Test
-	public void testExprAmbiguity() throws Exception {
-		// translated left-recursive expr rule to test ambig detection
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"    :   expr[0] {System.out.println($expr.ctx.toStringTree(this));} ;\n" +
-			"\n" +
-			"expr[int _p]\n" +
-			"    :   ID\n" +
-			"        ( {5 >= $_p}? '*' expr[6]\n" +
-			"        | {4 >= $_p}? '+' expr[5]\n" +
-			"        )*\n" +
-			"    ;\n" +
-			"\n" +
-			"ID  :   [a-zA-Z]+ ;      // match identifiers\n" +
-			"WS  :   [ \\t\\r\\n]+ -> skip ; // toss out whitespace\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s", "a+b", true);
-		assertEquals("(expr a + (expr b))\n", found);
-
-		String expecting =
-			"line 1:1 reportAttemptingFullContext d=1 (expr), input='+'\n" +
-			"line 1:2 reportContextSensitivity d=1 (expr), input='+b'\n";
-		assertEquals(expecting, this.stderrDuringParse);
-
-		found = execParser("T.g4", grammar, "TParser", "TLexer", "s", "a+b*c", true);
-		assertEquals("(expr a + (expr b * (expr c)))\n", found);
-
-		expecting =
-			"line 1:1 reportAttemptingFullContext d=1 (expr), input='+'\n" +
-			"line 1:2 reportContextSensitivity d=1 (expr), input='+b'\n" +
-			"line 1:3 reportAttemptingFullContext d=1 (expr), input='*'\n" +
-			"line 1:5 reportAmbiguity d=1 (expr): ambigAlts={1, 2}, input='*c'\n";
-		assertEquals(expecting, this.stderrDuringParse);
-	}
-
 }

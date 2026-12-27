@@ -8,409 +8,478 @@ package org.antlr.mojo.antlr4;
 
 import io.takari.maven.testing.TestMavenRuntime;
 import io.takari.maven.testing.TestResources;
-import org.antlr.v4.runtime.misc.Utils;
+import org.antlr.mojo.antlr4.MojoTestSupport.CapturingLog;
+import org.antlr.mojo.antlr4.MojoTestSupport.RecordingBuildContext;
+import org.antlr.v4.Tool;
+import org.antlr.v4.tool.ANTLRMessage;
+import org.antlr.v4.tool.ANTLRToolListener;
+import org.antlr.v4.tool.ErrorType;
+import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
+import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.plugin.logging.Log;
 import org.apache.maven.project.MavenProject;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.junit.Rule;
 import org.junit.Test;
-import org.junit.function.ThrowingRunnable;
+import org.junit.rules.TemporaryFolder;
+import org.sonatype.plexus.build.incremental.BuildContext;
 
-import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.StringWriter;
+import java.io.Writer;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
+import static io.takari.maven.testing.TestMavenRuntime.newParameter;
+import static org.antlr.mojo.antlr4.MojoTestSupport.configuredMojo;
+import static org.antlr.mojo.antlr4.MojoTestSupport.containsText;
+import static org.antlr.mojo.antlr4.MojoTestSupport.invoke;
+import static org.antlr.mojo.antlr4.MojoTestSupport.invokeStatic;
+import static org.antlr.mojo.antlr4.MojoTestSupport.setField;
+import static org.antlr.mojo.antlr4.MojoTestSupport.withFileSuffix;
+import static org.antlr.mojo.antlr4.MojoTestSupport.writeUtf8;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
+/**
+ * Core integration and unit tests for {@link Antlr4Mojo}, {@code CustomTool},
+ * and {@link Antlr4ErrorLog}: standard/custom import layouts, dependency
+ * removal, configuration/encoding/argument assembly, error handling, and
+ * unreadable source recovery.
+ */
 public class Antlr4MojoTest {
-    @Rule
-    public final TestResources resources = new TestResources();
 
-    @Rule
-    public final TestMavenRuntime maven = new TestMavenRuntime();
-
-    @Test
-    public void importTokens() throws Exception {
-        File baseDir = resources.getBasedir("importTokens");
-        File antlrDir = new File(baseDir, "src/main/antlr4");
-        File generatedSources = new File(baseDir, "target/generated-sources/antlr4");
-
-        File genParser = new File(generatedSources, "test/SimpleParser.java");
-        File tokens = new File(antlrDir, "imports/SimpleLexer.tokens");
-
-        MavenProject project = maven.readMavenProject(baseDir);
-        MavenSession session = maven.newMavenSession(project);
-        MojoExecution exec = maven.newMojoExecution("antlr4");
-
-        ////////////////////////////////////////////////////////////////////////
-        // 1st - all grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        assertFalse(genParser.exists());
-
-        maven.executeMojo(session, project, exec);
-
-        assertTrue(genParser.isFile());
-
-        ////////////////////////////////////////////////////////////////////////
-        // 2nd - nothing has been modified, no grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        {
-            byte[] sum = checksum(genParser);
-
-            maven.executeMojo(session, project, exec);
-
-            assertTrue(Arrays.equals(sum, checksum(genParser)));
-        }
-
-        ////////////////////////////////////////////////////////////////////////
-        // 3rd - the imported grammar changed, every dependency has to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-		Change change = Change.of(tokens, "DOT=4");
-        try {
-            byte[] sum = checksum(genParser);
-
-            maven.executeMojo(session, project, exec);
-
-            assertFalse(Arrays.equals(sum, checksum(genParser)));
-        } finally {
-			change.close();
-		}
-    }
-
-    @Test
-    public void importsCustomLayout() throws Exception {
-        File baseDir = resources.getBasedir("importsCustom");
-        File antlrDir = new File(baseDir, "src/main/antlr4");
-        File generatedSources = new File(baseDir, "src/main/java");
-
-        File genTestLexer = new File(generatedSources, "foo/TestLexer.java");
-        File genTestParser = new File(generatedSources, "foo/TestParser.java");
-        File genHello = new File(generatedSources, "foo/HelloParser.java");
-
-        File baseGrammar = new File(antlrDir, "imports/TestBaseLexer.g4");
-        File lexerGrammar = new File(antlrDir, "TestLexer.g4");
-        File parserGrammar = new File(antlrDir, "TestParser.g4");
-
-        Xpp3Dom outputDirectory = TestMavenRuntime.newParameter("outputDirectory",
-                "src/main/java/foo");
-        Xpp3Dom arguments = new Xpp3Dom("arguments");
-        arguments.addChild(TestMavenRuntime.newParameter("argument", "-package"));
-        arguments.addChild(TestMavenRuntime.newParameter("argument", "foo"));
-
-        MavenProject project = maven.readMavenProject(baseDir);
-        MavenSession session = maven.newMavenSession(project);
-        MojoExecution exec = maven.newMojoExecution("antlr4", outputDirectory, arguments);
-
-        ////////////////////////////////////////////////////////////////////////
-        // 1st - all grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        assertFalse(genHello.exists());
-        assertFalse(genTestParser.exists());
-		assertFalse(genTestLexer.exists());
-
-        maven.executeMojo(session, project, exec);
-
-        assertTrue(genHello.isFile());
-        assertTrue(genTestParser.isFile());
-        assertTrue(genTestLexer.isFile());
-
-        ////////////////////////////////////////////////////////////////////////
-        // 2nd - nothing has been modified, no grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        {
-            byte[] testLexerSum = checksum(genTestLexer);
-            byte[] testParserSum = checksum(genTestParser);
-            byte[] helloSum = checksum(genHello);
-
-            maven.executeMojo(session, project, exec);
-
-            assertTrue(Arrays.equals(testLexerSum, checksum(genTestLexer)));
-            assertTrue(Arrays.equals(testParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(helloSum, checksum(genHello)));
-        }
-
-        ////////////////////////////////////////////////////////////////////////
-        // 3rd - the imported grammar changed, every dependency has to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-		Change change = Change.of(baseGrammar, "DOT: '.' ;");
-        try {
-            byte[] testLexerSum = checksum(genTestLexer);
-            byte[] testParserSum = checksum(genTestParser);
-            byte[] helloSum = checksum(genHello);
-
-            maven.executeMojo(session, project, exec);
-
-            assertFalse(Arrays.equals(testLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(testParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(helloSum, checksum(genHello)));
-        } finally {
-			change.close();
-		}
-
-        ////////////////////////////////////////////////////////////////////////
-        // 4th - the lexer grammar changed, the parser grammar has to be processed as well
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-		change = Change.of(lexerGrammar, "fragment DOT : '.';");
-        try {
-            byte[] testLexerSum = checksum(genTestLexer);
-            byte[] testParserSum = checksum(genTestParser);
-            byte[] helloSum = checksum(genHello);
-
-            maven.executeMojo(session, project, exec);
-
-            assertFalse(Arrays.equals(testLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(testParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(helloSum, checksum(genHello)));
-        } finally {
-			change.close();
-		}
-
-        ////////////////////////////////////////////////////////////////////////
-        // 5th - the parser grammar changed, no other grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-		change = Change.of(parserGrammar, " t : WS* ;");
-        try {
-            byte[] testLexerSum = checksum(genTestLexer);
-            byte[] testParserSum = checksum(genTestParser);
-            byte[] helloSum = checksum(genHello);
-
-            maven.executeMojo(session, project, exec);
-
-            assumeTrue(Arrays.equals(testLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(testParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(helloSum, checksum(genHello)));
-        } finally {
-			change.close();
-		}
-    }
-
-    @Test
-    public void importsStandardLayout() throws Exception {
-        File baseDir = resources.getBasedir("importsStandard");
-        File antlrDir = new File(baseDir, "src/main/antlr4");
-        File generatedSources = new File(baseDir, "target/generated-sources/antlr4");
-
-        File genTestLexer = new File(generatedSources, "test/TestLexer.java");
-        File genTestParser = new File(generatedSources, "test/TestParser.java");
-        File genHello = new File(generatedSources, "test/HelloParser.java");
-
-        File baseGrammar = new File(antlrDir, "imports/TestBaseLexer.g4");
-        File baseGrammar2 = new File(antlrDir, "imports/TestBaseLexer2.g4");
-        File lexerGrammar = new File(antlrDir, "test/TestLexer.g4");
-        File parserGrammar = new File(antlrDir, "test/TestParser.g4");
-
-        MavenProject project = maven.readMavenProject(baseDir);
-        MavenSession session = maven.newMavenSession(project);
-        MojoExecution exec = maven.newMojoExecution("antlr4");
-
-        ////////////////////////////////////////////////////////////////////////
-        // 1st - all grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        assertFalse(genHello.exists());
-        assertFalse(genTestParser.exists());
-        assertFalse(genTestLexer.exists());
-
-        maven.executeMojo(session, project, exec);
-
-        assertTrue(genHello.isFile());
-        assertTrue(genTestParser.isFile());
-        assertTrue(genTestLexer.isFile());
-        byte[] origTestLexerSum = checksum(genTestLexer);
-        byte[] origTestParserSum = checksum(genTestParser);
-        byte[] origHelloSum = checksum(genHello);
-
-        ////////////////////////////////////////////////////////////////////////
-        // 2nd - nothing has been modified, no grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        {
-            maven.executeMojo(session, project, exec);
-
-            assertTrue(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-            assertTrue(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-        }
-
-        ////////////////////////////////////////////////////////////////////////
-        // 3rd - the imported grammar changed, every dependency has to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-        Change change = Change.of(baseGrammar, "DOT: '.' ;");
-        try {
-            maven.executeMojo(session, project, exec);
-
-            assertFalse(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-        }
-        finally {
-            change.close();
-        }
-        // Restore file and confirm it was restored.
-        maven.executeMojo(session, project, exec);
-        assertTrue(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-        assertTrue(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-        assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-
-        ////////////////////////////////////////////////////////////////////////
-        // 4th - the second imported grammar changed, every dependency has to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-        change = Change.of(baseGrammar2, "BANG: '!' ;");
-        try {
-            maven.executeMojo(session, project, exec);
-
-            assertFalse(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-        }
-        finally {
-            change.close();
-        }
-        // Restore file and confirm it was restored.
-        maven.executeMojo(session, project, exec);
-        assertTrue(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-        assertTrue(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-        assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-
-        ////////////////////////////////////////////////////////////////////////
-        // 5th - the lexer grammar changed, the parser grammar has to be processed as well
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-        change = Change.of(lexerGrammar, "FOO: 'foo' ;");
-        try {
-            maven.executeMojo(session, project, exec);
-
-            assertFalse(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-        }
-        finally {
-            change.close();
-        }
-        // Restore file and confirm it was restored.
-        maven.executeMojo(session, project, exec);
-        assertTrue(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-        assertTrue(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-        assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-
-        ////////////////////////////////////////////////////////////////////////
-        // 6th - the parser grammar changed, no other grammars have to be processed
-        ////////////////////////////////////////////////////////////////////////
-
-        // modify the grammar to make checksum comparison detect a change
-        change = Change.of(parserGrammar, " t : WS* ;");
-        try {
-            maven.executeMojo(session, project, exec);
-
-            assertTrue(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-            assertFalse(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-            assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-        }
-        finally {
-            change.close();
-        }
-        // Restore file and confirm it was restored.
-        maven.executeMojo(session, project, exec);
-        assertTrue(Arrays.equals(origTestLexerSum, checksum(genTestLexer)));
-        assertTrue(Arrays.equals(origTestParserSum, checksum(genTestParser)));
-        assertTrue(Arrays.equals(origHelloSum, checksum(genHello)));
-    }
-
-    @Test
-    public void processWhenDependencyRemoved() throws Exception {
-        File baseDir = resources.getBasedir("dependencyRemoved");
-        File antlrDir = new File(baseDir, "src/main/antlr4");
-
-        File baseGrammar = new File(antlrDir, "imports/HelloBase.g4");
-
-        final MavenProject project = maven.readMavenProject(baseDir);
-        final MavenSession session = maven.newMavenSession(project);
-        final MojoExecution exec = maven.newMojoExecution("antlr4");
-
-        maven.executeMojo(session, project, exec);
-
-		Change temp = Change.of(baseGrammar);
-        try {
-            // if the base grammar no longer exists, processing must be performed
-			assertTrue(baseGrammar.delete());
-
-			Throwable t = assertThrows(MojoExecutionException.class, new ThrowingRunnable() {
-				@Override
-				public void run() throws Throwable {
-					maven.executeMojo(session, project, exec);
-				}
+	private static final Class<?>[] CREATE_TOOL_3 = {List.class, GrammarDependencies.class, Log.class};
+	private static final Class<?>[] CREATE_TOOL_4 = {List.class, GrammarDependencies.class, Map.class, Log.class};
+
+	@Rule public final TestResources resources = new TestResources();
+	@Rule public final TestMavenRuntime maven = new TestMavenRuntime();
+	@Rule public final TemporaryFolder tmp = new TemporaryFolder();
+
+	@Test
+	public void importTokens() throws Throwable {
+		File baseDir = resources.getBasedir("importTokens");
+		final File genParser = new File(baseDir, "target/generated-sources/antlr4/test/SimpleParser.java");
+		final MavenProject project = maven.readMavenProject(baseDir);
+		final MavenSession session = maven.newMavenSession(project);
+		final MojoExecution exec = maven.newMojoExecution("antlr4");
+
+		assertFalse(genParser.exists());
+		maven.executeMojo(session, project, exec);
+		assertTrue(genParser.isFile());
+
+		final byte[] sum = MojoUtils.checksum(genParser);
+		maven.executeMojo(session, project, exec);
+		assertTrue(Arrays.equals(sum, MojoUtils.checksum(genParser)));
+
+		withFileSuffix(new File(baseDir, "src/main/antlr4/imports/SimpleLexer.tokens"), "DOT=4", () -> {
+			maven.executeMojo(session, project, exec);
+			assertFalse(Arrays.equals(sum, MojoUtils.checksum(genParser)));
+		});
+	}
+
+	@Test
+	public void importsCustomLayout() throws Throwable {
+		File baseDir = resources.getBasedir("importsCustom");
+		File antlrDir = new File(baseDir, "src/main/antlr4"), genDir = new File(baseDir, "src/main/java/foo");
+		File[] outputs = {new File(genDir, "TestLexer.java"), new File(genDir, "TestParser.java"), new File(genDir, "HelloParser.java")};
+		verifyImportLayout(baseDir, outputs, maven.newMojoExecution("antlr4",
+			newParameter("outputDirectory", "src/main/java/foo"), domList("arguments", "argument", "-package", "foo")),
+			new Object[][]{
+				{new File(antlrDir, "imports/TestBaseLexer.g4"), "DOT: '.' ;", new boolean[]{true, true, false}, false, false},
+				{new File(antlrDir, "TestLexer.g4"), "fragment DOT : '.';", new boolean[]{true, true, false}, false, false},
+				{new File(antlrDir, "TestParser.g4"), " t : WS* ;", new boolean[]{false, true, false}, false, true}
 			});
+	}
 
+	@Test
+	public void importsStandardLayout() throws Throwable {
+		File baseDir = resources.getBasedir("importsStandard");
+		File antlrDir = new File(baseDir, "src/main/antlr4"), genDir = new File(baseDir, "target/generated-sources/antlr4/test");
+		File[] outputs = {new File(genDir, "TestLexer.java"), new File(genDir, "TestParser.java"), new File(genDir, "HelloParser.java")};
+		verifyImportLayout(baseDir, outputs, maven.newMojoExecution("antlr4"),
+			new Object[][]{
+				{new File(antlrDir, "imports/TestBaseLexer.g4"), "DOT: '.' ;", new boolean[]{true, true, false}, true, false},
+				{new File(antlrDir, "imports/TestBaseLexer2.g4"), "BANG: '!' ;", new boolean[]{true, true, false}, true, false},
+				{new File(antlrDir, "test/TestLexer.g4"), "FOO: 'foo' ;", new boolean[]{true, true, false}, true, false},
+				{new File(antlrDir, "test/TestParser.g4"), " t : WS* ;", new boolean[]{false, true, false}, true, false}
+			});
+	}
+
+	@Test
+	public void processWhenDependencyRemoved() throws Throwable {
+		File baseDir = resources.getBasedir("dependencyRemoved");
+		final File baseGrammar = new File(baseDir, "src/main/antlr4/imports/HelloBase.g4");
+		final MavenProject project = maven.readMavenProject(baseDir);
+		final MavenSession session = maven.newMavenSession(project);
+		final MojoExecution exec = maven.newMojoExecution("antlr4");
+
+		maven.executeMojo(session, project, exec);
+		withFileSuffix(baseGrammar, "\n", () -> {
+			assertTrue(baseGrammar.delete());
+			Throwable t = assertThrows(MojoExecutionException.class, () -> maven.executeMojo(session, project, exec));
 			assertEquals("ANTLR 4 caught 1 build errors.", t.getMessage());
-        } finally {
-			temp.close();
+		});
+	}
+
+	@Test
+	public void testSourceDirsTestRootsIncludesExcludesAndDebugLogging() throws Exception {
+		File baseDir = resources.getBasedir("importTokens");
+		MavenProject project = maven.readMavenProject(baseDir);
+		MavenSession session = maven.newMavenSession(project);
+		maven.executeMojo(session, project, maven.newMojoExecution("antlr4",
+			newParameter("sourceDirectory", new File(baseDir, "does-not-exist").getAbsolutePath())));
+		File generated = new File(baseDir, "target/generated-sources/antlr4/test/SimpleParser.java");
+		assertFalse(generated.exists());
+
+		maven.executeMojo(session, project, maven.newMojoExecution("antlr4",
+			newParameter("generateTestSources", "true"), newParameter("inputEncoding", "UTF-8"),
+			newParameter("outputEncoding", "UTF-8"), domList("arguments", "argument", "-listener")));
+		assertTrue(generated.isFile() && containsText(project.getTestCompileSourceRoots(), "generated-sources/antlr4"));
+
+		Antlr4Mojo mojo = (Antlr4Mojo) maven.lookupConfiguredMojo(session, maven.newMojoExecution("antlr4",
+			domList("includes", "include", "**/*.g4"), domList("excludes", "exclude", "**/Skip.g4")));
+		CapturingLog log = new CapturingLog();
+		mojo.setLog(log);
+		mojo.execute();
+		assertTrue(containsText(log.debugs, "ANTLR: Include:") && containsText(log.debugs, "ANTLR: Exclude:"));
+
+		Antlr4Mojo fresh = new Antlr4Mojo();
+		assertEquals(Collections.singleton("**/*.g4"), fresh.getIncludesPatterns());
+		setField(fresh, "includes", new LinkedHashSet<String>());
+		assertEquals(Collections.singleton("**/*.g4"), fresh.getIncludesPatterns());
+		Set<String> custom = new LinkedHashSet<String>(Collections.singleton("**/*.g"));
+		setField(fresh, "includes", custom);
+		assertEquals(custom, fresh.getIncludesPatterns());
+	}
+
+	@Test
+	public void testAccessorsArgumentsFingerprintPackageNameAndEncoding() throws Exception {
+		Antlr4Mojo mojo = new Antlr4Mojo();
+		File src = new File("src/main/antlr4");
+		setField(mojo, "sourceDirectory", src);
+		assertEquals(src, mojo.getSourceDirectory());
+		assertEquals(MojoUtils.class, new MojoUtils().getClass());
+		assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", MojoUtils.sha256Hex("abc"));
+
+		setField(mojo, "libDirectory", new File("/no/such/antlr/imports"));
+		@SuppressWarnings("unchecked")
+		Set<File> imports = (Set<File>) invoke(mojo, "getImportFiles", new Class<?>[]{File.class}, new File("."));
+		assertTrue(imports.isEmpty());
+
+		assertEquals("org.example", invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "org/example"));
+		assertEquals("org.example", invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "/org//example/"));
+		InvocationTargetException ite = assertThrows(InvocationTargetException.class,
+			() -> invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "org/../example"));
+		assertTrue(ite.getCause() instanceof UnsupportedOperationException && ite.getCause().getMessage().contains(".."));
+		assertEquals(Charset.defaultCharset().name(),
+			invoke(mojo, "validateEncoding", new Class<?>[]{String.class}, new Object[]{null}));
+		assertEquals("UTF-8", invoke(mojo, "validateEncoding", new Class<?>[]{String.class}, " UTF-8 "));
+
+		setField(mojo, "outputDirectory", null);
+		setField(mojo, "libDirectory", tmp.newFile("lib-file"));
+		setField(mojo, "inputEncoding", "");
+		setField(mojo, "outputEncoding", null);
+		setField(mojo, "arguments", null);
+		setField(mojo, "options", null);
+		assertFalse(cmdArgs(mojo).contains("-o") || cmdArgs(mojo).contains("-lib") || cmdArgs(mojo).contains("-encoding"));
+		assertEquals(64, fingerprint(mojo).length());
+
+		setField(mojo, "libDirectory", null);
+		setField(mojo, "inputEncoding", null);
+		setField(mojo, "arguments", Collections.<String>emptyList());
+		setField(mojo, "options", Collections.<String, String>emptyMap());
+		assertFalse(cmdArgs(mojo).contains("-lib") || cmdArgs(mojo).contains("-encoding"));
+		String fpEmpty = fingerprint(mojo);
+		assertEquals(64, fpEmpty.length());
+
+		setField(mojo, "outputDirectory", tmp.newFolder("out"));
+		setField(mojo, "libDirectory", tmp.newFolder("lib"));
+		setField(mojo, "inputEncoding", "UTF-8");
+		setField(mojo, "outputEncoding", "UTF-8");
+		setField(mojo, "arguments", new ArrayList<String>(Collections.singletonList("-Xexact-output-dir")));
+		Map<String, String> opts = new LinkedHashMap<String, String>();
+		opts.put("superClass", "MyParser");
+		setField(mojo, "options", opts);
+		List<String> fullArgs = cmdArgs(mojo);
+		assertTrue(fullArgs.contains("-o") && fullArgs.contains("-lib") && fullArgs.contains("-encoding"));
+		String fpFull = fingerprint(mojo);
+		assertTrue(fpFull.length() == 64 && !fpEmpty.equals(fpFull));
+	}
+
+	@Test
+	public void testProjectNullSubdirPackagingRootGrammarAndCustomToolBranches() throws Exception {
+		File srcDir = tmp.newFolder("mSrc"), libDir = tmp.newFolder("mLib");
+		File outDir = tmp.newFolder("mOut"), statusDir = tmp.newFolder("mStatus");
+		File subA = writeUtf8(new File(srcDir, "pkg/a/GA.g4"), "grammar GA; a : 'a' ;");
+		writeUtf8(new File(srcDir, "pkg/b/GB.g4"), "grammar GB; b : 'b' ;");
+		File rootG = writeUtf8(new File(srcDir, "RootG.g4"), "grammar RootG; s : 'a' ;");
+		File badG = writeUtf8(new File(tmp.getRoot(), "Bad.g4"), "grammar Bad; s : ;;;");
+		final CapturingLog log = new CapturingLog(false, false);
+
+		final Antlr4Mojo mojo = configuredMojo(srcDir, libDir, outDir, statusDir, tmp.getRoot(), log);
+		mojo.execute();
+		assertTrue(new File(outDir, "pkg/a/GAParser.java").isFile()
+			&& new File(outDir, "pkg/b/GBParser.java").isFile() && new File(outDir, "RootGParser.java").isFile());
+
+		File outDir2 = tmp.newFolder("mOut2");
+		setField(mojo, "outputDirectory", outDir2);
+		setField(mojo, "statusDirectory", tmp.newFolder("mStatus2"));
+		setField(mojo, "arguments", Arrays.asList("-package", "custom.override"));
+		mojo.execute();
+		assertTrue(new File(outDir2, "pkg/a/GAParser.java").isFile());
+
+		configuredMojo(tmp.newFolder("emptySrc"), libDir, outDir, statusDir, null, log).execute();
+
+		GrammarDependencies freshDeps = new GrammarDependencies(
+			srcDir, libDir, outDir, Collections.<String>emptyList(), null, "cfg", log);
+		assertTrue((Boolean) invoke(mojo, "needsProcessing",
+			new Class<?>[]{File.class, GrammarDependencies.class, boolean.class}, subA, freshDeps, false));
+
+		InvocationTargetException ctErr = assertThrows(InvocationTargetException.class,
+			() -> invoke(mojo, "createToolInstance", CREATE_TOOL_3, null, null, log));
+		assertTrue(ctErr.getCause() instanceof MojoFailureException || ctErr.getCause() instanceof RuntimeException);
+		List<String> validArgs = Arrays.asList("-o", outDir.getAbsolutePath());
+		assertNotNull(invoke(mojo, "createToolInstance", CREATE_TOOL_3, validArgs, null, log));
+
+		Tool ctNull = (Tool) invoke(mojo, "createToolInstance", CREATE_TOOL_4, validArgs, null, null, log);
+		assertNotNull(ctNull.parseGrammar(subA.getAbsolutePath()));
+		Grammar gObj = ctNull.createGrammar(ctNull.parseGrammarFromString("grammar M; s : 'a' ;"));
+		gObj.fileName = subA.getAbsolutePath();
+		try (Writer w = ctNull.getOutputFileWriter(gObj, "MOut.java")) { w.write("// ok"); }
+		assertTrue(new File(outDir, "MOut.java").isFile());
+
+		Map<String, GrammarRootAST> cache = new HashMap<String, GrammarRootAST>();
+		final Tool ct = (Tool) invoke(mojo, "createToolInstance", CREATE_TOOL_4, validArgs, null, cache, log);
+		final List<ANTLRMessage> errs = new ArrayList<ANTLRMessage>();
+		ct.removeListeners();
+		ct.addListener(new ANTLRToolListener() {
+			@Override public void info(String msg) { }
+			@Override public void warning(ANTLRMessage msg) { }
+			@Override public void error(ANTLRMessage msg) { errs.add(msg); }
+		});
+		invoke(ct, "setCapturingParsedAsts", new Class<?>[]{boolean.class}, Boolean.TRUE);
+		assertNotNull(ct.parseGrammar(subA.getAbsolutePath()));
+		assertEquals(1, cache.size());
+		assertNotNull(ct.parseGrammar(subA.getAbsolutePath()));
+		ct.parseGrammar(badG.getAbsolutePath());
+		assertEquals(1, cache.size());
+		invoke(ct, "setCapturingParsedAsts", new Class<?>[]{boolean.class}, Boolean.FALSE);
+		ct.inputDirectory = null;
+		assertNotNull(ct.parseGrammar("pkg/a/GA.g4"));
+		invoke(ct, "setCapturingParsedAsts", new Class<?>[]{boolean.class}, Boolean.TRUE);
+		assertNull(ct.parseGrammar("pkg/a/DoesNotExist.g4"));
+		assertFalse(errs.isEmpty());
+		ct.errMgr.toolError(ErrorType.INTERNAL_ERROR, "pre-existing");
+		assertNotNull(ct.parseGrammar(rootG.getAbsolutePath()));
+		assertThrows(NullPointerException.class, () -> ct.parseGrammar(null));
+
+		File ctOut = tmp.newFolder("ctOut");
+		setField(mojo, "outputDirectory", ctOut);
+		setField(mojo, "outputEncoding", "");
+		GrammarDependencies ctDeps = new GrammarDependencies(tmp.getRoot(), tmp.getRoot(), ctOut,
+			Collections.<String>emptyList(), new File(tmp.getRoot(), "ctStatus.properties"), "fp", log);
+		Tool custom = newCustomTool(mojo, new String[]{"-o", ctOut.getAbsolutePath()},
+			ctDeps, new RecordingBuildContext(), tmp.getRoot());
+		Grammar gT = new Grammar("T.g4", "grammar T; s:A; A:'a';");
+		try (Writer w = custom.getOutputFileWriter(gT, "TParser.java")) { w.write("class TParser {}"); }
+		assertTrue(new File(ctOut, "TParser.java").isFile());
+		Class<?>[] recTypes = {Grammar.class, File.class};
+		invoke(custom, "recordOutputForGrammar", recTypes, null, new File(ctOut, "TParser.java"));
+		invoke(custom, "recordOutputForGrammar", recTypes, gT, new File(ctOut, "TParser.java"));
+		setField(mojo, "outputEncoding", null);
+		Grammar gNoName = new Grammar("grammar T; s:A; A:'a';");
+		gNoName.fileName = null;
+		try (Writer w = custom.getOutputFileWriter(gNoName, "NoName.java")) { w.write("class NoName {}"); }
+		File absG = tmp.newFile("Abs.g4");
+		Grammar gAbs = new Grammar(absG.getAbsolutePath(), "grammar Abs; s:A; A:'a';");
+		gAbs.fileName = absG.getAbsolutePath();
+		invoke(custom, "recordOutputForGrammar", recTypes, gAbs, new File(ctOut, "AbsParser.java"));
+
+		setField(mojo, "outputDirectory", null);
+		assertNull(mojo.getOutputDirectory());
+		Tool nullOutTool = newCustomTool(mojo, new String[0], null, new RecordingBuildContext(), tmp.getRoot());
+		nullOutTool.outputDirectory = null;
+		Writer sw = nullOutTool.getOutputFileWriter(gT, "TParser.java");
+		assertTrue(sw instanceof StringWriter);
+		sw.write("ok");
+		assertTrue(sw.toString().contains("ok"));
+	}
+
+	@Test
+	public void testErrorLogAndFailureModes() throws Exception {
+		CapturingLog log = new CapturingLog();
+		Tool tool = new Tool(new String[0]);
+		RecordingBuildContext buildContext = new RecordingBuildContext();
+		Antlr4ErrorLog errorLog = new Antlr4ErrorLog(tool, buildContext, log);
+
+		errorLog.info("plain info");
+		assertEquals("plain info", log.infos.get(0));
+		tool.errMgr.setFormat("gnu");
+		errorLog.info("line1\nline2");
+		assertEquals("line1 line2", log.infos.get(1));
+
+		ANTLRMessage warning = new ANTLRMessage(ErrorType.ILLEGAL_OPTION, null, "foo");
+		warning.fileName = "T.g4";
+		warning.line = 3;
+		warning.charPosition = 1;
+		errorLog.warning(warning);
+		ANTLRMessage gnuErr = new ANTLRMessage(ErrorType.SYNTAX_ERROR, null, "boom\nagain");
+		gnuErr.fileName = "T.g4";
+		errorLog.error(gnuErr);
+		assertFalse(log.errors.get(0).contains("\n"));
+
+		tool.errMgr.setFormat("antlr");
+		errorLog.warning(new ANTLRMessage(ErrorType.ILLEGAL_OPTION, null, "bar"));
+		assertTrue(log.warns.get(log.warns.size() - 1).contains("bar"));
+		errorLog.error(new ANTLRMessage(ErrorType.SYNTAX_ERROR, null, "nofile"));
+		assertEquals(2, buildContext.messages.size());
+
+		File baseDir = resources.getBasedir("importTokens");
+		File blockedStatusDir = tmp.newFolder("blockedStatus");
+		assertTrue(new File(blockedStatusDir, "dependencies.properties").mkdir());
+		MavenProject project = maven.readMavenProject(baseDir);
+		MavenSession session = maven.newMavenSession(project);
+		Antlr4Mojo statusMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(session, maven.newMojoExecution("antlr4",
+			newParameter("statusDirectory", blockedStatusDir.getAbsolutePath())));
+		CapturingLog statusLog = new CapturingLog();
+		statusMojo.setLog(statusLog);
+		statusMojo.execute();
+		assertTrue(new File(baseDir, "target/generated-sources/antlr4/test/SimpleParser.java").isFile()
+			&& containsText(statusLog.warns, "Could not save grammar dependency status"));
+
+		File notDir = tmp.newFile("not-a-directory");
+		File notDirOut = new File(tmp.getRoot(), "notDirOut");
+		Antlr4Mojo notDirMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(session, maven.newMojoExecution("antlr4",
+			newParameter("sourceDirectory", notDir.getAbsolutePath()),
+			newParameter("outputDirectory", notDirOut.getAbsolutePath())));
+		CapturingLog notDirLog = new CapturingLog();
+		notDirMojo.setLog(notDirLog);
+		notDirMojo.execute();
+		assertTrue(containsText(notDirLog.infos, "No ANTLR 4 grammars to compile in"));
+		assertFalse(notDirOut.exists());
+
+		// Populate default status first so unreadable grammar hits processGrammarFiles catch
+		maven.executeMojo(maven.newMavenSession(project), project, maven.newMojoExecution("antlr4"));
+		File grammar = new File(baseDir, "src/main/antlr4/test/SimpleParser.g4");
+		if (grammar.setReadable(false) && !Files.isReadable(grammar.toPath())) {
+			try {
+				MojoExecutionException scanErr = assertThrows(MojoExecutionException.class,
+					() -> maven.executeMojo(maven.newMavenSession(project), project, maven.newMojoExecution("antlr4")));
+				assertTrue(scanErr.getMessage().contains(
+					"Fatal error occured while evaluating the names of the grammar files to analyze"));
+				File freshStatus = tmp.newFolder("freshUnreadableStatus");
+				MojoFailureException depErr = assertThrows(MojoFailureException.class,
+					() -> maven.executeMojo(maven.newMavenSession(project), project, maven.newMojoExecution("antlr4",
+						newParameter("statusDirectory", freshStatus.getAbsolutePath()))));
+				assertTrue(depErr.getMessage().contains("Dependency analysis failed."));
+			}
+			finally {
+				grammar.setReadable(true);
+			}
 		}
-    }
 
-    private byte[] checksum(File path) throws IOException {
-        return MojoUtils.checksum(path);
-    }
-
-    private static class Change implements Closeable {
-        final File file;
-        final char[] original;
-
-        public Change(File file, String change) {
-            this.file = file;
-
-            try {
-                original = Utils.readFile(file.getAbsolutePath(), "UTF-8");
-            } catch (IOException ex) {
-                throw new RuntimeException("Could not read file " + file);
-            }
-
-            String text = new String(original) + change;
-
+		File srcDir = new File(baseDir, "src/main/antlr4");
+		if (srcDir.setReadable(false) && srcDir.setExecutable(false) && !Files.isReadable(srcDir.toPath())) {
 			try {
-				Utils.writeFile(file.getAbsolutePath(), text, "UTF-8");
-			} catch (IOException ex) {
-				throw new RuntimeException("Could not write file " + file);
+				Antlr4Mojo dirMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(
+					maven.newMavenSession(project), maven.newMojoExecution("antlr4"));
+				CapturingLog dirLog = new CapturingLog();
+				dirMojo.setLog(dirLog);
+				dirMojo.execute();
+				assertTrue(containsText(dirLog.infos, "No grammars to process"));
 			}
-        }
-
-        public static Change of(File file, String change) {
-            return new Change(file, change);
-        }
-
-        public static Change of(File file) {
-            return new Change(file, "\n");
-        }
-
-        @Override
-        public void close() {
-			try {
-				Utils.writeFile(file.getAbsolutePath(), new String(original), "UTF-8");
-			} catch (IOException ex) {
-				throw new RuntimeException("Could not restore file " + file);
+			finally {
+				srcDir.setExecutable(true);
+				srcDir.setReadable(true);
 			}
-        }
-    }
+		}
+	}
+
+	private void verifyImportLayout(File baseDir, File[] outputs, final MojoExecution exec, Object[][] steps) throws Throwable {
+		final MavenProject project = maven.readMavenProject(baseDir);
+		final MavenSession session = maven.newMavenSession(project);
+		for (File out : outputs) assertFalse(out.exists());
+		maven.executeMojo(session, project, exec);
+		byte[][] origSums = checksums(outputs);
+		maven.executeMojo(session, project, exec);
+		assertChecksumDeltas(outputs, origSums, new boolean[]{false, false, false}, false);
+
+		for (Object[] step : steps) {
+			final boolean[] expect = (boolean[]) step[2];
+			final boolean verifyRestore = (Boolean) step[3], assumeFirst = (Boolean) step[4];
+			final byte[][] before = checksums(outputs);
+			withFileSuffix((File) step[0], (String) step[1], () -> {
+				maven.executeMojo(session, project, exec);
+				assertChecksumDeltas(outputs, before, expect, assumeFirst);
+			});
+			if (verifyRestore) {
+				maven.executeMojo(session, project, exec);
+				assertChecksumDeltas(outputs, before, new boolean[]{false, false, false}, false);
+			}
+		}
+	}
+
+	private static Tool newCustomTool(Antlr4Mojo mojo, String[] args, GrammarDependencies deps,
+									  BuildContext ctx, File srcDir) throws Exception {
+		Constructor<?> ctor = Class.forName("org.antlr.mojo.antlr4.Antlr4Mojo$CustomTool")
+			.getDeclaredConstructor(Antlr4Mojo.class, String[].class, GrammarDependencies.class, BuildContext.class, File.class);
+		ctor.setAccessible(true);
+		return (Tool) ctor.newInstance(mojo, args, deps, ctx, srcDir);
+	}
+
+	private static Xpp3Dom domList(String parent, String child, String... values) {
+		Xpp3Dom node = new Xpp3Dom(parent);
+		for (String v : values) node.addChild(newParameter(child, v));
+		return node;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static List<String> cmdArgs(Antlr4Mojo mojo) throws Exception {
+		return (List<String>) invoke(mojo, "getCommandArguments", new Class<?>[0]);
+	}
+
+	private static String fingerprint(Antlr4Mojo mojo) throws Exception {
+		return (String) invoke(mojo, "computeConfigFingerprint", new Class<?>[0]);
+	}
+
+	private static byte[][] checksums(File[] files) throws IOException {
+		byte[][] res = new byte[files.length][];
+		for (int i = 0; i < files.length; i++) {
+			assertTrue(files[i].isFile());
+			res[i] = MojoUtils.checksum(files[i]);
+		}
+		return res;
+	}
+
+	private static void assertChecksumDeltas(File[] files, byte[][] baseline, boolean[] expectChanged,
+											 boolean assumeFirstUnchanged) throws IOException {
+		for (int i = 0; i < files.length; i++) {
+			boolean same = Arrays.equals(baseline[i], MojoUtils.checksum(files[i]));
+			if (i == 0 && assumeFirstUnchanged && !expectChanged[i]) assumeTrue(same);
+			else if (expectChanged[i]) assertFalse("Expected change in " + files[i].getName(), same);
+			else assertTrue("Expected no change in " + files[i].getName(), same);
+		}
+	}
 }

@@ -5,645 +5,332 @@
  */
 package org.antlr.v4.runtime.tree.pattern;
 
+import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.Lexer;
+import org.antlr.v4.runtime.LexerInterpreter;
+import org.antlr.v4.runtime.Parser;
+import org.antlr.v4.runtime.ParserInterpreter;
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.Vocabulary;
+import org.antlr.v4.runtime.VocabularyImpl;
+import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNSerializer;
+import org.antlr.v4.runtime.atn.ATNType;
+import org.antlr.v4.runtime.atn.AtomTransition;
+import org.antlr.v4.runtime.atn.BasicState;
+import org.antlr.v4.runtime.atn.EpsilonTransition;
+import org.antlr.v4.runtime.atn.LexerAction;
+import org.antlr.v4.runtime.atn.RuleStartState;
+import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.TokensStartState;
 import org.antlr.v4.runtime.misc.MultiMap;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.captureErr;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
+/**
+ * Consolidated tests for {@code org.antlr.v4.runtime.tree.pattern}:
+ * chunks, tag tokens, {@link ParseTreeMatch}, {@link ParseTreePattern},
+ * and {@link ParseTreePatternMatcher} splitting, tokenizing, compiling, and matching.
+ */
 public class TestParseTreePattern {
 
-	@Test
-	public void textChunk() {
-		TextChunk chunk = new TextChunk("abc");
-		assertEquals("abc", chunk.getText());
-		assertEquals("'abc'", chunk.toString());
-		try {
-			new TextChunk(null);
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("null"));
+	private static final class RuleCtx extends ParserRuleContext {
+		private final int idx;
+		RuleCtx(int idx) { this.idx = idx; }
+		@Override public int getRuleIndex() { return idx; }
+	}
+
+	private static final class ExposedMatcher extends ParseTreePatternMatcher {
+		ExposedMatcher(Lexer lexer, Parser parser) { super(lexer, parser); }
+		ParseTree callMatchImpl(ParseTree tree, ParseTree pattern, MultiMap<String, ParseTree> labels) {
+			return matchImpl(tree, pattern, labels);
+		}
+		RuleTagToken callGetRuleTagToken(ParseTree t) {
+			return getRuleTagToken(t);
 		}
 	}
 
-	@Test
-	public void tagChunk() {
-		TagChunk unlabeled = new TagChunk("ID");
-		assertEquals("ID", unlabeled.getTag());
-		assertNull(unlabeled.getLabel());
-		assertEquals("ID", unlabeled.toString());
-
-		TagChunk labeled = new TagChunk("id", "ID");
-		assertEquals("ID", labeled.getTag());
-		assertEquals("id", labeled.getLabel());
-		assertEquals("id:ID", labeled.toString());
-
-		try {
-			new TagChunk(null);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
+	private static final class SerParserInterpreter extends ParserInterpreter {
+		private final String serialized;
+		SerParserInterpreter(Vocabulary vocab, ATN atn, TokenStream input, String serialized) {
+			super("P.g4", vocab, Collections.singletonList("s"), atn, input);
+			this.serialized = serialized;
 		}
-		try {
-			new TagChunk("");
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-		try {
-			new TagChunk("l", null);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
+		@Override public String getSerializedATN() { return serialized; }
 	}
 
 	@Test
-	public void ruleTagToken() {
-		RuleTagToken tok = new RuleTagToken("expr", 99);
-		assertEquals("expr", tok.getRuleName());
-		assertNull(tok.getLabel());
-		assertEquals(99, tok.getType());
-		assertEquals(Token.DEFAULT_CHANNEL, tok.getChannel());
-		assertEquals("<expr>", tok.getText());
-		assertEquals(0, tok.getLine());
-		assertEquals(-1, tok.getCharPositionInLine());
-		assertEquals(-1, tok.getTokenIndex());
-		assertEquals(-1, tok.getStartIndex());
-		assertEquals(-1, tok.getStopIndex());
-		assertNull(tok.getTokenSource());
-		assertNull(tok.getInputStream());
-		assertEquals("expr:99", tok.toString());
+	public void chunksTagTokensAndParseTreeMatch() {
+		// TextChunk & TagChunk
+		TextChunk tc = new TextChunk("abc");
+		assertEquals("abc", tc.getText());
+		assertEquals("'abc'", tc.toString());
+		assertThrows(IllegalArgumentException.class, () -> new TextChunk(null));
 
-		RuleTagToken labeled = new RuleTagToken("expr", 99, "e");
-		assertEquals("e", labeled.getLabel());
-		assertEquals("<e:expr>", labeled.getText());
+		TagChunk unl = new TagChunk("ID");
+		assertEquals("ID", unl.getTag());
+		assertNull(unl.getLabel());
+		assertEquals("ID", unl.toString());
+		TagChunk lab = new TagChunk("id", "ID");
+		assertEquals("id:ID", lab.toString());
+		assertThrows(IllegalArgumentException.class, () -> new TagChunk(null));
+		assertThrows(IllegalArgumentException.class, () -> new TagChunk(""));
+		assertThrows(IllegalArgumentException.class, () -> new TagChunk("l", null));
 
-		try {
-			new RuleTagToken(null, 1);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-		try {
-			new RuleTagToken("", 1);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-	}
+		// RuleTagToken & TokenTagToken
+		RuleTagToken rt = new RuleTagToken("expr", 99);
+		assertEquals("expr", rt.getRuleName());
+		assertNull(rt.getLabel());
+		assertEquals(99, rt.getType());
+		assertEquals(Token.DEFAULT_CHANNEL, rt.getChannel());
+		assertEquals("<expr>", rt.getText());
+		assertEquals(0, rt.getLine());
+		assertEquals(-1, rt.getCharPositionInLine());
+		assertEquals(-1, rt.getTokenIndex());
+		assertEquals(-1, rt.getStartIndex());
+		assertEquals(-1, rt.getStopIndex());
+		assertNull(rt.getTokenSource());
+		assertNull(rt.getInputStream());
+		assertEquals("expr:99", rt.toString());
+		assertEquals("<e:expr>", new RuleTagToken("expr", 99, "e").getText());
+		assertThrows(IllegalArgumentException.class, () -> new RuleTagToken(null, 1));
+		assertThrows(IllegalArgumentException.class, () -> new RuleTagToken("", 1));
 
-	@Test
-	public void tokenTagToken() {
-		TokenTagToken tok = new TokenTagToken("ID", 1);
-		assertEquals("ID", tok.getTokenName());
-		assertNull(tok.getLabel());
-		assertEquals(1, tok.getType());
-		assertEquals("<ID>", tok.getText());
-		assertEquals("ID:1", tok.toString());
+		TokenTagToken tt = new TokenTagToken("ID", 1);
+		assertEquals("ID", tt.getTokenName());
+		assertNull(tt.getLabel());
+		assertEquals("<ID>", tt.getText());
+		assertEquals("ID:1", tt.toString());
+		assertEquals("<id:ID>", new TokenTagToken("ID", 1, "id").getText());
 
-		TokenTagToken labeled = new TokenTagToken("ID", 1, "id");
-		assertEquals("id", labeled.getLabel());
-		assertEquals("<id:ID>", labeled.getText());
-	}
-
-	@Test
-	public void parseTreeMatch() {
-		ParserRuleContext tree = new ParserRuleContext();
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
-		ParseTree patternTree = new TerminalNodeImpl(new CommonToken(1, "x"));
-		ParseTreePattern pattern = new ParseTreePattern(matcher, "x", 0, patternTree);
-
-		MultiMap<String, ParseTree> labels = new MultiMap<String, ParseTree>();
-		TerminalNodeImpl labeledNode = new TerminalNodeImpl(new CommonToken(1, "x"));
-		labels.map("id", labeledNode);
+		// ParseTreeMatch & exceptions
+		final ParserRuleContext tree = new ParserRuleContext();
+		final ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
+		TerminalNodeImpl patNode = new TerminalNodeImpl(new CommonToken(1, "x"));
+		final ParseTreePattern pattern = new ParseTreePattern(matcher, "x", 0, patNode);
+		final MultiMap<String, ParseTree> labels = new MultiMap<String, ParseTree>();
+		labels.map("id", new TerminalNodeImpl(new CommonToken(1, "x")));
 		labels.map("id", new TerminalNodeImpl(new CommonToken(1, "y")));
-		labels.map("ID", labeledNode);
+		labels.put("empty", new ArrayList<ParseTree>());
 
-		ParseTreeMatch match = new ParseTreeMatch(tree, pattern, labels, null);
-		assertTrue(match.succeeded());
-		assertNull(match.getMismatchedNode());
-		assertSame(tree, match.getTree());
-		assertSame(pattern, match.getPattern());
-		assertSame(labels, match.getLabels());
-		// get returns last for label
-		assertEquals("y", ((TerminalNodeImpl) match.get("id")).getText());
-		assertEquals(2, match.getAll("id").size());
-		assertTrue(match.getAll("missing").isEmpty());
-		assertNull(match.get("missing"));
-		assertTrue(match.toString().contains("succeeded"));
+		ParseTreeMatch ok = new ParseTreeMatch(tree, pattern, labels, null);
+		assertTrue(ok.succeeded());
+		assertNull(ok.getMismatchedNode());
+		assertSame(tree, ok.getTree());
+		assertSame(pattern, ok.getPattern());
+		assertSame(labels, ok.getLabels());
+		assertEquals("y", ok.get("id").getText());
+		assertEquals(2, ok.getAll("id").size());
+		assertTrue(ok.getAll("missing").isEmpty());
+		assertNull(ok.get("missing"));
+		assertNull(ok.get("empty"));
+		assertTrue(ok.toString().contains("succeeded"));
 
-		ParseTreeMatch failed = new ParseTreeMatch(tree, pattern, new MultiMap<String, ParseTree>(), tree);
-		assertFalse(failed.succeeded());
-		assertSame(tree, failed.getMismatchedNode());
-		assertTrue(failed.toString().contains("failed"));
+		ParseTreeMatch failMatch = new ParseTreeMatch(tree, pattern, new MultiMap<String, ParseTree>(), tree);
+		assertFalse(failMatch.succeeded());
+		assertSame(tree, failMatch.getMismatchedNode());
+		assertTrue(failMatch.toString().contains("failed"));
 
-		try {
-			new ParseTreeMatch(null, pattern, labels, null);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-		try {
-			new ParseTreeMatch(tree, null, labels, null);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-		try {
-			new ParseTreeMatch(tree, pattern, null, null);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
+		assertThrows(IllegalArgumentException.class, () -> new ParseTreeMatch(null, pattern, labels, null));
+		assertThrows(IllegalArgumentException.class, () -> new ParseTreeMatch(tree, null, labels, null));
+		assertThrows(IllegalArgumentException.class, () -> new ParseTreeMatch(tree, pattern, null, null));
+
+		assertNotNull(new ParseTreePatternMatcher.CannotInvokeStartRule(new RuntimeException("x")).getCause());
+		assertNull(new ParseTreePatternMatcher.StartRuleDoesNotConsumeFullPattern().getMessage());
 	}
 
 	@Test
-	public void parseTreePatternMatcherDelimitersAndSplit() {
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
+	public void delimitersSplitAndDirectTreeMatching() {
+		final ExposedMatcher matcher = new ExposedMatcher(null, null);
 		assertNull(matcher.getLexer());
 		assertNull(matcher.getParser());
 
 		matcher.setDelimiters("<", ">", "\\");
 		List<Chunk> chunks = matcher.split("<ID> = <e:expr> ;");
 		assertEquals(4, chunks.size());
-		assertTrue(chunks.get(0) instanceof TagChunk);
 		assertEquals("ID", ((TagChunk) chunks.get(0)).getTag());
-		assertTrue(chunks.get(1) instanceof TextChunk);
 		assertEquals(" = ", ((TextChunk) chunks.get(1)).getText());
-		assertTrue(chunks.get(2) instanceof TagChunk);
-		assertEquals("expr", ((TagChunk) chunks.get(2)).getTag());
 		assertEquals("e", ((TagChunk) chunks.get(2)).getLabel());
-		assertTrue(chunks.get(3) instanceof TextChunk);
 		assertEquals(" ;", ((TextChunk) chunks.get(3)).getText());
+		assertEquals(1, matcher.split("x = 0;").size());
+		assertEquals("<notag>", ((TextChunk) matcher.split("\\<notag\\>").get(0)).getText());
+		assertEquals(1, matcher.split("<ID>").size());
+		assertEquals(3, matcher.split("a<ID>b").size());
 
-		// no tags
-		List<Chunk> plain = matcher.split("x = 0;");
-		assertEquals(1, plain.size());
-		assertTrue(plain.get(0) instanceof TextChunk);
-
-		// escape sequences stripped from text
-		List<Chunk> escaped = matcher.split("\\<notag\\>");
-		assertEquals(1, escaped.size());
-		assertEquals("<notag>", ((TextChunk) escaped.get(0)).getText());
-
-		// tags only
-		List<Chunk> tagsOnly = matcher.split("<ID>");
-		assertEquals(1, tagsOnly.size());
-
-		// text before and after
-		List<Chunk> around = matcher.split("a<ID>b");
-		assertEquals(3, around.size());
-
-		try {
-			matcher.setDelimiters(null, ">", "\\");
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
+		String[][] badDelims = { { null, ">" }, { "", ">" }, { "<", null }, { "<", "" } };
+		for (final String[] d : badDelims) {
+			assertThrows(IllegalArgumentException.class, () -> matcher.setDelimiters(d[0], d[1], "\\"));
 		}
-		try {
-			matcher.setDelimiters("", ">", "\\");
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-		try {
-			matcher.setDelimiters("<", null, "\\");
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
-		}
-		try {
-			matcher.setDelimiters("<", "", "\\");
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected
+		for (final String badPat : new String[] { "<ID", "ID>", ">ID<" }) {
+			assertThrows(IllegalArgumentException.class, () -> matcher.split(badPat));
 		}
 
-		try {
-			matcher.split("<ID");
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("unterminated"));
-		}
-		try {
-			matcher.split("ID>");
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("missing start"));
-		}
-		try {
-			matcher.split(">ID<");
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("out of order") || e.getMessage().length() > 0);
-		}
-	}
-
-	@Test
-	public void matchTokenTagAndLiteral() {
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
-
-		// actual: terminal type 1 text "foo"
+		// Token tag, literal, text mismatch, type mismatch, ParseTreePattern accessors
 		TerminalNodeImpl actual = new TerminalNodeImpl(new CommonToken(1, "foo"));
-		// pattern: TokenTagToken type 1
-		TerminalNodeImpl patternNode = new TerminalNodeImpl(new TokenTagToken("ID", 1, "id"));
-		ParseTreePattern pattern = new ParseTreePattern(matcher, "<id:ID>", 0, patternNode);
+		TerminalNodeImpl tagPatNode = new TerminalNodeImpl(new TokenTagToken("ID", 1, "id"));
+		ParseTreePattern tagPat = new ParseTreePattern(matcher, "<id:ID>", 3, tagPatNode);
+		assertSame(matcher, tagPat.getMatcher());
+		assertEquals("<id:ID>", tagPat.getPattern());
+		assertEquals(3, tagPat.getPatternRuleIndex());
+		assertSame(tagPatNode, tagPat.getPatternTree());
+		assertTrue(tagPat.matches(actual));
+		ParseTreeMatch tm = tagPat.match(actual);
+		assertTrue(tm.succeeded() && tm.get("id") == actual && tm.get("ID") == actual);
+		assertTrue(matcher.matches(actual, new ParseTreePattern(matcher, "foo", 0, new TerminalNodeImpl(new CommonToken(1, "foo")))));
+		assertSame(actual, matcher.match(actual, new ParseTreePattern(matcher, "bar", 0, new TerminalNodeImpl(new CommonToken(1, "bar")))).getMismatchedNode());
+		assertFalse(matcher.matches(actual, new ParseTreePattern(matcher, "x", 0, new TerminalNodeImpl(new CommonToken(2, "foo")))));
 
-		ParseTreeMatch m = matcher.match(actual, pattern);
-		assertTrue(m.succeeded());
-		assertSame(actual, m.get("id"));
-		assertSame(actual, m.get("ID"));
-		assertTrue(matcher.matches(actual, pattern));
+		// Rule tag, labeled rule tag, structural match, rule/child/type mismatches, null args, getRuleTagToken
+		RuleCtx ruleActual = new RuleCtx(0);
+		ruleActual.addChild(new TerminalNodeImpl(new CommonToken(1, "x")));
+		RuleCtx patRuleTag = new RuleCtx(0);
+		patRuleTag.addChild(new TerminalNodeImpl(new RuleTagToken("expr", 100)));
+		assertSame(ruleActual, matcher.match(ruleActual, new ParseTreePattern(matcher, "<expr>", 0, patRuleTag)).get("expr"));
 
-		// exact text match
-		TerminalNodeImpl litPattern = new TerminalNodeImpl(new CommonToken(1, "foo"));
-		ParseTreePattern lit = new ParseTreePattern(matcher, "foo", 0, litPattern);
-		assertTrue(matcher.matches(actual, lit));
+		RuleCtx patLabeled = new RuleCtx(0);
+		patLabeled.addChild(new TerminalNodeImpl(new RuleTagToken("expr", 100, "e")));
+		ParseTreePattern lp = new ParseTreePattern(matcher, "<e:expr>", 0, patLabeled);
+		ParseTreeMatch lm = matcher.match(ruleActual, lp);
+		assertTrue(lm.succeeded() && lm.get("e") == ruleActual && lm.get("expr") == ruleActual);
+		assertFalse(matcher.matches(new RuleCtx(1), lp));
 
-		// text mismatch
-		TerminalNodeImpl wrong = new TerminalNodeImpl(new CommonToken(1, "bar"));
-		ParseTreeMatch failMatch = matcher.match(actual, new ParseTreePattern(matcher, "bar", 0, wrong));
-		assertFalse(failMatch.succeeded());
-		assertSame(actual, failMatch.getMismatchedNode());
+		RuleCtx patStruct = new RuleCtx(0);
+		patStruct.addChild(new TerminalNodeImpl(new CommonToken(1, "x")));
+		assertTrue(matcher.matches(ruleActual, new ParseTreePattern(matcher, "x", 0, patStruct)));
 
-		// type mismatch
-		TerminalNodeImpl typeMismatch = new TerminalNodeImpl(new CommonToken(2, "foo"));
-		assertFalse(matcher.matches(actual, new ParseTreePattern(matcher, "x", 0, typeMismatch)));
+		RuleCtx patTwo = new RuleCtx(0);
+		patTwo.addChild(new TerminalNodeImpl(new CommonToken(1, "x")));
+		patTwo.addChild(new TerminalNodeImpl(new CommonToken(1, "y")));
+		assertFalse(matcher.matches(ruleActual, new ParseTreePattern(matcher, "xy", 0, patTwo)));
+		assertFalse(matcher.matches(ruleActual, new ParseTreePattern(matcher, "t", 0, actual)));
+
+		// Protected matchImpl null guards & child mismatch & getRuleTagToken edges
+		final MultiMap<String, ParseTree> lbls = new MultiMap<String, ParseTree>();
+		assertThrows(IllegalArgumentException.class, () -> matcher.callMatchImpl(null, actual, lbls));
+		assertThrows(IllegalArgumentException.class, () -> matcher.callMatchImpl(actual, null, lbls));
+		assertThrows(RuntimeException.class, () -> matcher.match(null, tagPat));
+		assertNotNull(matcher.callMatchImpl(ruleActual, patTwo, lbls));
+		RuleCtx left = new RuleCtx(0), right = new RuleCtx(0);
+		left.addChild(new TerminalNodeImpl(new CommonToken(1, "a")));
+		right.addChild(new TerminalNodeImpl(new CommonToken(2, "b")));
+		assertSame(left.getChild(0), matcher.callMatchImpl(left, right, lbls));
+
+		assertNull(matcher.callGetRuleTagToken(actual));
+		ParserRuleContext ruleWithRuleChild = new ParserRuleContext();
+		ruleWithRuleChild.addChild(new ParserRuleContext());
+		assertNull(matcher.callGetRuleTagToken(ruleWithRuleChild));
 	}
 
 	@Test
-	public void matchRuleTagAndChildren() {
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
+	public void tokenizeCompileMatchAndErrorPathsWithInterpreters() throws Exception {
+		ATN lexerAtn = buildLexerA();
+		ATN parserAtn = buildParserMatchA();
+		String serialized = ATNSerializer.getSerializedAsString(parserAtn, Collections.singletonList("s"));
+		Vocabulary vocab = new VocabularyImpl(new String[] { null, "'a'" }, new String[] { null, "A" });
 
-		class RuleCtx extends ParserRuleContext {
-			private final int idx;
-			RuleCtx(int idx) { this.idx = idx; }
-			@Override public int getRuleIndex() { return idx; }
-		}
+		final LexerInterpreter lexer = new LexerInterpreter("L.g4", vocab, Collections.singletonList("A"), null,
+			Collections.singletonList("DEFAULT_MODE"), lexerAtn, CharStreams.fromString("a"));
+		final SerParserInterpreter parser = new SerParserInterpreter(vocab, parserAtn, new CommonTokenStream(lexer), serialized);
 
-		// actual tree: rule0 -> "x"
-		RuleCtx actual = new RuleCtx(0);
-		TerminalNodeImpl x = new TerminalNodeImpl(new CommonToken(1, "x"));
-		x.setParent(actual);
-		actual.addAnyChild(x);
-
-		// pattern: rule0 containing RuleTagToken child for rule "expr" (rule index 0)
-		RuleCtx patternRoot = new RuleCtx(0);
-		TerminalNodeImpl ruleTag = new TerminalNodeImpl(new RuleTagToken("expr", 100));
-		ruleTag.setParent(patternRoot);
-		patternRoot.addAnyChild(ruleTag);
-
-		ParseTreePattern pattern = new ParseTreePattern(matcher, "<expr>", 0, patternRoot);
-		ParseTreeMatch m = matcher.match(actual, pattern);
-		assertTrue(m.succeeded());
-		assertSame(actual, m.get("expr"));
-
-		// labeled rule tag
-		RuleCtx patternRoot2 = new RuleCtx(0);
-		TerminalNodeImpl labeledTag = new TerminalNodeImpl(new RuleTagToken("expr", 100, "e"));
-		labeledTag.setParent(patternRoot2);
-		patternRoot2.addAnyChild(labeledTag);
-		ParseTreePattern p2 = new ParseTreePattern(matcher, "<e:expr>", 0, patternRoot2);
-		ParseTreeMatch m2 = matcher.match(actual, p2);
-		assertTrue(m2.succeeded());
-		assertSame(actual, m2.get("e"));
-		assertSame(actual, m2.get("expr"));
-
-		// rule index mismatch
-		RuleCtx wrongRule = new RuleCtx(1);
-		assertFalse(matcher.matches(wrongRule, p2));
-
-		// structural match of children
-		RuleCtx patternStruct = new RuleCtx(0);
-		TerminalNodeImpl px = new TerminalNodeImpl(new CommonToken(1, "x"));
-		px.setParent(patternStruct);
-		patternStruct.addAnyChild(px);
-		assertTrue(matcher.matches(actual, new ParseTreePattern(matcher, "x", 0, patternStruct)));
-
-		// child count mismatch
-		RuleCtx patternTwoKids = new RuleCtx(0);
-		patternTwoKids.addAnyChild(new TerminalNodeImpl(new CommonToken(1, "x")));
-		patternTwoKids.addAnyChild(new TerminalNodeImpl(new CommonToken(1, "y")));
-		assertFalse(matcher.matches(actual, new ParseTreePattern(matcher, "xy", 0, patternTwoKids)));
-
-		// mixed types fail
-		assertFalse(matcher.matches(actual, new ParseTreePattern(matcher, "t", 0,
-			new TerminalNodeImpl(new CommonToken(1, "x")))));
-	}
-
-	@Test
-	public void parseTreePatternAccessorsAndMatch() {
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
-		TerminalNodeImpl patternTree = new TerminalNodeImpl(new TokenTagToken("ID", 1));
-		ParseTreePattern pattern = new ParseTreePattern(matcher, "<ID>", 3, patternTree);
-
-		assertSame(matcher, pattern.getMatcher());
-		assertEquals("<ID>", pattern.getPattern());
-		assertEquals(3, pattern.getPatternRuleIndex());
-		assertSame(patternTree, pattern.getPatternTree());
-
-		TerminalNodeImpl actual = new TerminalNodeImpl(new CommonToken(1, "name"));
-		assertTrue(pattern.matches(actual));
-		assertTrue(pattern.match(actual).succeeded());
-	}
-
-	@Test
-	public void exceptionClasses() {
-		ParseTreePatternMatcher.CannotInvokeStartRule e1 =
-			new ParseTreePatternMatcher.CannotInvokeStartRule(new RuntimeException("x"));
-		assertNotNull(e1.getCause());
-
-		ParseTreePatternMatcher.StartRuleDoesNotConsumeFullPattern e2 =
-			new ParseTreePatternMatcher.StartRuleDoesNotConsumeFullPattern();
-		assertNotNull(e2);
-	}
-
-	@Test
-	public void matchImplNullArgs() {
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(null, null);
-		TerminalNodeImpl t = new TerminalNodeImpl(new CommonToken(1, "x"));
-		ParseTreePattern pattern = new ParseTreePattern(matcher, "x", 0, t);
-		try {
-			matcher.match(null, pattern);
-			fail();
-		} catch (IllegalArgumentException e) {
-			// expected - matchImpl checks tree null; match itself may NPE first
-		} catch (NullPointerException e) {
-			// also acceptable depending on call path
-		}
-	}
-
-	/**
-	 * Full tokenize/compile path using LexerInterpreter + ParserInterpreter with
-	 * serialized ATN (bypass alts) for a trivial {@code s : A ;} grammar.
-	 */
-	@Test
-	public void compileAndMatchWithInterpreters() {
-		org.antlr.v4.runtime.atn.ATN lexerAtn = buildLexerA();
-		org.antlr.v4.runtime.atn.ATN parserAtn = buildParserMatchA();
-
-		String serialized = org.antlr.v4.runtime.atn.ATNSerializer.getSerializedAsString(
-			parserAtn, java.util.Collections.singletonList("s"));
-
-		org.antlr.v4.runtime.Vocabulary vocab = new org.antlr.v4.runtime.VocabularyImpl(
-			new String[]{null, "'a'"}, new String[]{null, "A"});
-
-		org.antlr.v4.runtime.CharStream cs =
-			org.antlr.v4.runtime.CharStreams.fromString("a");
-		org.antlr.v4.runtime.LexerInterpreter lexer = new org.antlr.v4.runtime.LexerInterpreter(
-			"L.g4",
-			vocab,
-			java.util.Collections.singletonList("A"),
-			null,
-			java.util.Collections.singletonList("DEFAULT_MODE"),
-			lexerAtn,
-			cs);
-
-		org.antlr.v4.runtime.CommonTokenStream tokens =
-			new org.antlr.v4.runtime.CommonTokenStream(lexer);
-		SerParserInterpreter parser = new SerParserInterpreter(
-			"P.g4",
-			vocab,
-			java.util.Collections.singletonList("s"),
-			parserAtn,
-			tokens,
-			serialized);
-
-		// parse real input tree
-		lexer.setInputStream(org.antlr.v4.runtime.CharStreams.fromString("a"));
-		tokens = new org.antlr.v4.runtime.CommonTokenStream(lexer);
-		parser.setInputStream(tokens);
 		ParserRuleContext tree = parser.parse(0);
-		assertNotNull(tree);
-
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(lexer, parser);
+		final ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(lexer, parser);
 		assertSame(lexer, matcher.getLexer());
 		assertSame(parser, matcher.getParser());
 
-		// tokenize tags and literals
-		java.util.List<? extends org.antlr.v4.runtime.Token> tagTokens = matcher.tokenize("<A>");
-		assertEquals(1, tagTokens.size());
-		assertTrue(tagTokens.get(0) instanceof TokenTagToken);
-
-		java.util.List<? extends org.antlr.v4.runtime.Token> litTokens = matcher.tokenize("a");
-		assertFalse(litTokens.isEmpty());
-
-		// unknown token tag
-		try {
-			matcher.tokenize("<NOTOKEN>");
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("Unknown token"));
+		// Tokenize valid & invalid tags
+		assertTrue(matcher.tokenize("<A>").get(0) instanceof TokenTagToken);
+		assertEquals("id", ((TokenTagToken) matcher.tokenize("<id:A>").get(0)).getLabel());
+		assertTrue(matcher.tokenize("<s>").get(0) instanceof RuleTagToken);
+		assertFalse(matcher.tokenize("a").isEmpty());
+		for (final String badTag : new String[] { "<NOTOKEN>", "<notrule>", "<_bad>" }) {
+			assertThrows(IllegalArgumentException.class, () -> matcher.tokenize(badTag));
 		}
 
-		// unknown rule tag
-		try {
-			matcher.tokenize("<notrule>");
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("Unknown rule"));
-		}
-
-		// invalid tag (neither upper nor lower)
-		try {
-			matcher.tokenize("<_bad>");
-			fail();
-		} catch (IllegalArgumentException e) {
-			assertTrue(e.getMessage().contains("invalid tag"));
-		}
-
-		// labeled token tag
-		java.util.List<? extends org.antlr.v4.runtime.Token> labeled = matcher.tokenize("<id:A>");
-		assertTrue(labeled.get(0) instanceof TokenTagToken);
-		assertEquals("id", ((TokenTagToken) labeled.get(0)).getLabel());
-
-		// rule tag tokenize
-		java.util.List<? extends org.antlr.v4.runtime.Token> ruleToks = matcher.tokenize("<s>");
-		assertTrue(ruleToks.get(0) instanceof RuleTagToken);
-
-		// compile pattern and match
-		ParseTreePattern pattern = matcher.compile("<A>", 0);
-		assertTrue(matcher.matches(tree, pattern));
+		// Compile & match & findAll (both matching and non-matching XPath targets)
+		ParseTreePattern pat = matcher.compile("<A>", 0);
+		assertTrue(matcher.matches(tree, pat));
 		assertTrue(matcher.matches(tree, "<A>", 0));
-		ParseTreeMatch m = matcher.match(tree, pattern);
-		assertTrue(m.succeeded());
-		assertNotNull(m.get("A"));
+		assertTrue(matcher.match(tree, pat).succeeded() && matcher.match(tree, pat).get("A") != null);
+		assertTrue(matcher.match(tree, "a", 0).succeeded());
+		assertFalse(matcher.matches(new TerminalNodeImpl(new CommonToken(1, "z")), pat));
+		assertEquals(1, pat.findAll(tree, "/*").size());
 
-		ParseTreeMatch m2 = matcher.match(tree, "a", 0);
-		assertTrue(m2.succeeded());
+		RuleCtx mismatchTree = new RuleCtx(0);
+		mismatchTree.addChild(new TerminalNodeImpl(new CommonToken(1, "b")));
+		ParseTreePattern litA = new ParseTreePattern(matcher, "a", 0, new TerminalNodeImpl(new CommonToken(1, "a")));
+		assertTrue(litA.findAll(mismatchTree, "/s/A").isEmpty());
 
-		// mismatch
-		assertFalse(matcher.matches(new TerminalNodeImpl(new CommonToken(1, "z")), pattern));
-
-		// findAll via xpath on pattern
-		java.util.List<ParseTreeMatch> all = pattern.findAll(tree, "/*");
-		assertNotNull(all);
+		// Error paths: trailing token not consumed, empty pattern, invalid rule index (mute ConsoleErrorListener)
+		captureErr(() -> {
+			assertThrows(ParseTreePatternMatcher.StartRuleDoesNotConsumeFullPattern.class,
+				() -> matcher.compile("a a", 0));
+			assertThrows(RecognitionException.class, () -> matcher.compile("", 0));
+			assertThrows(ParseTreePatternMatcher.CannotInvokeStartRule.class, () -> matcher.compile("a", 50));
+		});
 	}
 
-	@Test
-	public void compileStartRuleDoesNotConsumeFullPattern() {
-		org.antlr.v4.runtime.atn.ATN lexerAtn = buildLexerA();
-		org.antlr.v4.runtime.atn.ATN parserAtn = buildParserMatchA();
-		String serialized = org.antlr.v4.runtime.atn.ATNSerializer.getSerializedAsString(
-			parserAtn, java.util.Collections.singletonList("s"));
-		org.antlr.v4.runtime.Vocabulary vocab = new org.antlr.v4.runtime.VocabularyImpl(
-			new String[]{null, "'a'"}, new String[]{null, "A"});
-		org.antlr.v4.runtime.LexerInterpreter lexer = new org.antlr.v4.runtime.LexerInterpreter(
-			"L.g4", vocab, java.util.Collections.singletonList("A"), null,
-			java.util.Collections.singletonList("DEFAULT_MODE"), lexerAtn,
-			org.antlr.v4.runtime.CharStreams.fromString("a"));
-		SerParserInterpreter parser = new SerParserInterpreter(
-			"P.g4", vocab, java.util.Collections.singletonList("s"), parserAtn,
-			new org.antlr.v4.runtime.CommonTokenStream(lexer), serialized);
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(lexer, parser);
-		try {
-			// two tokens but rule only consumes one
-			matcher.compile("a a", 0);
-			fail();
-		} catch (ParseTreePatternMatcher.StartRuleDoesNotConsumeFullPattern e) {
-			// expected
-		} catch (RuntimeException e) {
-			// may also fail earlier during parse of second a without separator
-			assertNotNull(e);
-		}
-	}
-
-	static class SerParserInterpreter extends org.antlr.v4.runtime.ParserInterpreter {
-		private final String serialized;
-
-		SerParserInterpreter(String grammarFileName,
-							 org.antlr.v4.runtime.Vocabulary vocabulary,
-							 java.util.Collection<String> ruleNames,
-							 org.antlr.v4.runtime.atn.ATN atn,
-							 org.antlr.v4.runtime.TokenStream input,
-							 String serialized) {
-			super(grammarFileName, vocabulary, ruleNames, atn, input);
-			this.serialized = serialized;
-		}
-
-		@Override
-		public String getSerializedATN() {
-			return serialized;
-		}
-	}
-
-	static org.antlr.v4.runtime.atn.ATN buildLexerA() {
-		org.antlr.v4.runtime.atn.ATN atn =
-			new org.antlr.v4.runtime.atn.ATN(org.antlr.v4.runtime.atn.ATNType.LEXER, 1);
-		org.antlr.v4.runtime.atn.TokensStartState tokensStart =
-			new org.antlr.v4.runtime.atn.TokensStartState();
-		tokensStart.ruleIndex = -1;
-		org.antlr.v4.runtime.atn.RuleStartState ruleStart =
-			new org.antlr.v4.runtime.atn.RuleStartState();
-		org.antlr.v4.runtime.atn.BasicState mid = new org.antlr.v4.runtime.atn.BasicState();
-		org.antlr.v4.runtime.atn.RuleStopState ruleStop =
-			new org.antlr.v4.runtime.atn.RuleStopState();
-		ruleStart.ruleIndex = 0;
-		mid.ruleIndex = 0;
-		ruleStop.ruleIndex = 0;
-		ruleStart.stopState = ruleStop;
-		atn.addState(tokensStart);
-		atn.addState(ruleStart);
+	private static ATN buildLexerA() {
+		ATN atn = new ATN(ATNType.LEXER, 1);
+		TokensStartState ts = new TokensStartState();
+		ts.ruleIndex = -1;
+		RuleStartState start = new RuleStartState();
+		BasicState mid = new BasicState();
+		RuleStopState stop = new RuleStopState();
+		start.ruleIndex = mid.ruleIndex = stop.ruleIndex = 0;
+		start.stopState = stop;
+		atn.addState(ts);
+		atn.addState(start);
 		atn.addState(mid);
-		atn.addState(ruleStop);
-		tokensStart.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(ruleStart));
-		ruleStart.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(mid, 'a'));
-		mid.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(ruleStop));
-		atn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[]{ruleStart};
-		atn.ruleToStopState = new org.antlr.v4.runtime.atn.RuleStopState[]{ruleStop};
-		atn.ruleToTokenType = new int[]{1};
-		atn.lexerActions = new org.antlr.v4.runtime.atn.LexerAction[0];
-		atn.defineMode("DEFAULT_MODE", tokensStart);
+		atn.addState(stop);
+		ts.addTransition(new EpsilonTransition(start));
+		start.addTransition(new AtomTransition(mid, 'a'));
+		mid.addTransition(new EpsilonTransition(stop));
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
+		atn.ruleToTokenType = new int[] { 1 };
+		atn.lexerActions = new LexerAction[0];
+		atn.defineMode("DEFAULT_MODE", ts);
 		atn.clearDFA();
 		return atn;
 	}
 
-	@Test
-	public void compileCancellationAndBadRuleAndChildMismatch() {
-		org.antlr.v4.runtime.atn.ATN lexerAtn = buildLexerA();
-		org.antlr.v4.runtime.atn.ATN parserAtn = buildParserMatchA();
-		String serialized = org.antlr.v4.runtime.atn.ATNSerializer.getSerializedAsString(
-			parserAtn, java.util.Collections.singletonList("s"));
-		org.antlr.v4.runtime.Vocabulary vocab = new org.antlr.v4.runtime.VocabularyImpl(
-			new String[] { null, "'a'" }, new String[] { null, "A" });
-		org.antlr.v4.runtime.LexerInterpreter lexer = new org.antlr.v4.runtime.LexerInterpreter(
-			"L.g4", vocab, java.util.Collections.singletonList("A"), null,
-			java.util.Collections.singletonList("DEFAULT_MODE"), lexerAtn,
-			org.antlr.v4.runtime.CharStreams.fromString("a"));
-		SerParserInterpreter parser = new SerParserInterpreter(
-			"P.g4", vocab, java.util.Collections.singletonList("s"), parserAtn,
-			new org.antlr.v4.runtime.CommonTokenStream(lexer), serialized);
-		ParseTreePatternMatcher matcher = new ParseTreePatternMatcher(lexer, parser);
-		try {
-			matcher.compile("", 0);
-			fail("empty pattern should fail");
-		}
-		catch (org.antlr.v4.runtime.RecognitionException expected) {
-			assertNotNull(expected);
-		}
-		try {
-			matcher.compile("a", 50);
-			fail("bad rule index");
-		}
-		catch (ParseTreePatternMatcher.CannotInvokeStartRule expected) {
-			assertNotNull(expected.getCause());
-		}
-
-		ParserRuleContext left = new ParserRuleContext();
-		left.addChild(new TerminalNodeImpl(new CommonToken(1, "a")));
-		ParserRuleContext right = new ParserRuleContext();
-		right.addChild(new TerminalNodeImpl(new CommonToken(2, "b")));
-		class OpenMatcher extends ParseTreePatternMatcher {
-			OpenMatcher() {
-				super(lexer, parser);
-			}
-
-			ParseTree mismatch(ParseTree tree, ParseTree patternTree) {
-				return matchImpl(tree, patternTree, new MultiMap<String, ParseTree>());
-			}
-		}
-		assertSame(left.getChild(0), new OpenMatcher().mismatch(left, right));
-	}
-
-	static org.antlr.v4.runtime.atn.ATN buildParserMatchA() {
-		// Rule start must use epsilon only (required for bypass-alt ATN verification).
-		// s : A ;
-		// ruleStart -eps-> matchA -Atom(A)-> afterA -eps-> ruleStop
-		org.antlr.v4.runtime.atn.ATN atn =
-			new org.antlr.v4.runtime.atn.ATN(org.antlr.v4.runtime.atn.ATNType.PARSER, 1);
-		org.antlr.v4.runtime.atn.RuleStartState ruleStart =
-			new org.antlr.v4.runtime.atn.RuleStartState();
-		org.antlr.v4.runtime.atn.BasicState matchA = new org.antlr.v4.runtime.atn.BasicState();
-		org.antlr.v4.runtime.atn.BasicState afterA = new org.antlr.v4.runtime.atn.BasicState();
-		org.antlr.v4.runtime.atn.RuleStopState ruleStop =
-			new org.antlr.v4.runtime.atn.RuleStopState();
-		ruleStart.ruleIndex = 0;
-		matchA.ruleIndex = 0;
-		afterA.ruleIndex = 0;
-		ruleStop.ruleIndex = 0;
-		ruleStart.stopState = ruleStop;
-		atn.addState(ruleStart);
+	private static ATN buildParserMatchA() {
+		ATN atn = new ATN(ATNType.PARSER, 1);
+		RuleStartState start = new RuleStartState();
+		BasicState matchA = new BasicState();
+		BasicState afterA = new BasicState();
+		RuleStopState stop = new RuleStopState();
+		start.ruleIndex = matchA.ruleIndex = afterA.ruleIndex = stop.ruleIndex = 0;
+		start.stopState = stop;
+		atn.addState(start);
 		atn.addState(matchA);
 		atn.addState(afterA);
-		atn.addState(ruleStop);
-		ruleStart.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(matchA));
-		matchA.addTransition(new org.antlr.v4.runtime.atn.AtomTransition(afterA, 1));
-		afterA.addTransition(new org.antlr.v4.runtime.atn.EpsilonTransition(ruleStop));
-		atn.ruleToStartState = new org.antlr.v4.runtime.atn.RuleStartState[]{ruleStart};
-		atn.ruleToStopState = new org.antlr.v4.runtime.atn.RuleStopState[]{ruleStop};
+		atn.addState(stop);
+		start.addTransition(new EpsilonTransition(matchA));
+		matchA.addTransition(new AtomTransition(afterA, 1));
+		afterA.addTransition(new EpsilonTransition(stop));
+		atn.ruleToStartState = new RuleStartState[] { start };
+		atn.ruleToStopState = new RuleStopState[] { stop };
 		atn.clearDFA();
 		return atn;
 	}

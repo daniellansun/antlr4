@@ -10,16 +10,31 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.ListTokenSource;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.RuleContext;
+import org.antlr.v4.runtime.RuleDependency;
+import org.antlr.v4.runtime.RuleVersion;
+import org.antlr.v4.runtime.RuntimeCoreTestSupport.LogCheckAction;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.Vocabulary;
+import org.antlr.v4.runtime.VocabularyImpl;
+import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNType;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.Predicate;
+import org.antlr.v4.runtime.misc.RuleDependencyChecker;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.assertThrowsContaining;
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.withQuietLogger;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -27,25 +42,28 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+/**
+ * Consolidated tests for {@link TerminalNodeImpl}, {@link ErrorNodeImpl},
+ * {@link ParseTreeProperty}, {@link ParseTreeWalker}, {@link IterativeParseTreeWalker},
+ * {@link AbstractParseTreeVisitor}, {@link Trees}, and cross-package
+ * {@link RuleDependencyChecker} illegal-access warning handling.
+ */
 public class TestTreesAndNodes {
 
-	/** Rule context with a fixed rule index for Trees.findAllRuleNodes etc. */
 	static class IndexedRuleContext extends ParserRuleContext {
 		private final int ruleIndex;
-
-		IndexedRuleContext(int ruleIndex) {
-			this.ruleIndex = ruleIndex;
-		}
-
+		IndexedRuleContext(int ruleIndex) { this.ruleIndex = ruleIndex; }
 		IndexedRuleContext(ParserRuleContext parent, int invokingState, int ruleIndex) {
 			super(parent, invokingState);
 			this.ruleIndex = ruleIndex;
 		}
+		@Override public int getRuleIndex() { return ruleIndex; }
+	}
 
-		@Override
-		public int getRuleIndex() {
-			return ruleIndex;
-		}
+	private static CommonToken tok(int type, String text, int index) {
+		CommonToken t = new CommonToken(type, text);
+		t.setTokenIndex(index);
+		return t;
 	}
 
 	private static TerminalNodeImpl term(int type, String text) {
@@ -56,52 +74,39 @@ public class TestTreesAndNodes {
 		return new ErrorNodeImpl(new CommonToken(type, text));
 	}
 
-	/** Build: root(rule0) -> child(rule1) -> ID("x"), INT("1"); root also has err node and EOF */
+	private static Parser stubParser(final String[] ruleNames, final Vocabulary vocab) {
+		TokenStream ts = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		return new Parser(ts) {
+			@Override @SuppressWarnings("deprecation") public String[] getTokenNames() { return new String[0]; }
+			@Override public Vocabulary getVocabulary() { return vocab; }
+			@Override public String[] getRuleNames() { return ruleNames; }
+			@Override public String getGrammarFileName() { return "Stub.g4"; }
+			@Override public ATN getATN() { return new ATN(ATNType.PARSER, 1); }
+		};
+	}
+
+	/** Builds: root(rule0) -> child(rule1) -> ID("x"), INT("1"); root also has ErrorNode("bad") and EOF. */
 	private static IndexedRuleContext sampleTree() {
 		IndexedRuleContext root = new IndexedRuleContext(0);
 		IndexedRuleContext child = new IndexedRuleContext(root, 0, 1);
 		child.setParent(root);
-
-		TerminalNodeImpl id = term(1, "x");
-		id.setParent(child);
-		child.addAnyChild(id);
-
-		TerminalNodeImpl num = term(2, "1");
-		num.setParent(child);
-		child.addAnyChild(num);
-
-		CommonToken start = new CommonToken(1, "x");
-		start.setTokenIndex(0);
-		CommonToken stop = new CommonToken(2, "1");
-		stop.setTokenIndex(1);
-		child.start = start;
-		child.stop = stop;
+		child.addChild(term(1, "x"));
+		child.addChild(term(2, "1"));
+		child.start = tok(1, "x", 0);
+		child.stop = tok(2, "1", 1);
 
 		root.addAnyChild(child);
-		ErrorNodeImpl error = err(3, "bad");
-		error.setParent(root);
-		root.addAnyChild(error);
-
-		TerminalNodeImpl eof = new TerminalNodeImpl(new CommonToken(Token.EOF, "<EOF>"));
-		eof.setParent(root);
-		root.addAnyChild(eof);
-
-		CommonToken rootStart = new CommonToken(1, "x");
-		rootStart.setTokenIndex(0);
-		CommonToken rootStop = new CommonToken(Token.EOF);
-		rootStop.setTokenIndex(2);
-		root.start = rootStart;
-		root.stop = rootStop;
-
+		root.addErrorNode(err(3, "bad"));
+		root.addChild(new TerminalNodeImpl(new CommonToken(Token.EOF, "<EOF>")));
+		root.start = tok(1, "x", 0);
+		root.stop = tok(Token.EOF, "<EOF>", 2);
 		return root;
 	}
 
 	@Test
-	public void terminalNodeImplBasics() {
-		CommonToken t = new CommonToken(5, "hello");
-		t.setTokenIndex(3);
+	public void terminalErrorNodesAndParseTreeProperty() {
+		CommonToken t = tok(5, "hello", 3);
 		TerminalNodeImpl node = new TerminalNodeImpl(t);
-
 		assertSame(t, node.getSymbol());
 		assertSame(t, node.getPayload());
 		assertEquals("hello", node.getText());
@@ -116,380 +121,294 @@ public class TestTreesAndNodes {
 		ParserRuleContext parent = new ParserRuleContext();
 		node.setParent(parent);
 		assertSame(parent, node.getParent());
-	}
 
-	@Test
-	public void terminalNodeImplEofAndNullSymbol() {
-		TerminalNodeImpl eof = new TerminalNodeImpl(new CommonToken(Token.EOF));
-		assertEquals("<EOF>", eof.toString());
-
+		assertEquals("<EOF>", new TerminalNodeImpl(new CommonToken(Token.EOF)).toString());
 		TerminalNodeImpl nullSym = new TerminalNodeImpl(null);
 		assertEquals("<null>", nullSym.toString());
 		assertNull(nullSym.getText());
 		assertEquals(Interval.INVALID, nullSym.getSourceInterval());
-	}
 
-	@Test
-	public void errorNodeImplAccept() {
-		ErrorNodeImpl node = err(9, "oops");
-		final boolean[] visited = {false};
-		AbstractParseTreeVisitor<Integer> visitor = new AbstractParseTreeVisitor<Integer>() {
-			@Override
-			public Integer visitErrorNode(ErrorNode errorNode) {
-				visited[0] = true;
-				return 42;
-			}
-		};
-		assertEquals(Integer.valueOf(42), node.accept(visitor));
-		assertTrue(visited[0]);
-	}
+		ErrorNodeImpl e = err(9, "oops");
+		assertEquals(Integer.valueOf(42), e.accept(new AbstractParseTreeVisitor<Integer>() {
+			@Override public Integer visitErrorNode(ErrorNode errorNode) { return 42; }
+		}));
+		assertEquals("x", term(1, "x").accept(new AbstractParseTreeVisitor<String>() {
+			@Override public String visitTerminal(TerminalNode terminalNode) { return terminalNode.getText(); }
+		}));
 
-	@Test
-	public void terminalAccept() {
-		TerminalNodeImpl node = term(1, "x");
-		final boolean[] visited = {false};
-		AbstractParseTreeVisitor<String> visitor = new AbstractParseTreeVisitor<String>() {
-			@Override
-			public String visitTerminal(TerminalNode terminalNode) {
-				visited[0] = true;
-				return terminalNode.getText();
-			}
-		};
-		assertEquals("x", node.accept(visitor));
-		assertTrue(visited[0]);
-	}
-
-	@Test
-	public void parseTreeProperty() {
 		ParseTreeProperty<Integer> props = new ParseTreeProperty<Integer>();
-		ParserRuleContext tree = new ParserRuleContext();
-		assertNull(props.get(tree));
-		props.put(tree, 36);
-		assertEquals(Integer.valueOf(36), props.get(tree));
-		assertEquals(Integer.valueOf(36), props.removeFrom(tree));
-		assertNull(props.get(tree));
+		assertNull(props.get(parent));
+		props.put(parent, 36);
+		assertEquals(Integer.valueOf(36), props.get(parent));
+		assertEquals(Integer.valueOf(36), props.removeFrom(parent));
+		assertNull(props.get(parent));
 	}
 
 	@Test
-	public void parseTreeWalker() {
+	public void walkerIterativeGrowthAndAbstractVisitor() {
 		IndexedRuleContext root = sampleTree();
 		final List<String> events = new ArrayList<String>();
-		ParseTreeListener listener = new ParseTreeListener() {
-			@Override
-			public void visitTerminal(TerminalNode node) {
-				events.add("term:" + node.getText());
-			}
-
-			@Override
-			public void visitErrorNode(ErrorNode node) {
-				events.add("err:" + node.getText());
-			}
-
-			@Override
-			public void enterEveryRule(ParserRuleContext ctx) {
-				events.add("enter:" + ctx.getRuleIndex());
-			}
-
-			@Override
-			public void exitEveryRule(ParserRuleContext ctx) {
-				events.add("exit:" + ctx.getRuleIndex());
-			}
-		};
-
-		ParseTreeWalker.DEFAULT.walk(listener, root);
-
-		assertTrue(events.contains("enter:0"));
-		assertTrue(events.contains("enter:1"));
-		assertTrue(events.contains("exit:0"));
-		assertTrue(events.contains("exit:1"));
-		assertTrue(events.contains("term:x"));
-		assertTrue(events.contains("term:1"));
-		assertTrue(events.contains("err:bad"));
-		assertTrue(events.contains("term:<EOF>") || events.contains("term:null")
-			|| events.stream().anyMatch(s -> s.startsWith("term:")));
-		// enter before exit for root
+		ParseTreeWalker.DEFAULT.walk(new ParseTreeListener() {
+			@Override public void visitTerminal(TerminalNode n) { events.add("term:" + n.getText()); }
+			@Override public void visitErrorNode(ErrorNode n) { events.add("err:" + n.getText()); }
+			@Override public void enterEveryRule(ParserRuleContext ctx) { events.add("enter:" + ctx.getRuleIndex()); }
+			@Override public void exitEveryRule(ParserRuleContext ctx) { events.add("exit:" + ctx.getRuleIndex()); }
+		}, root);
+		assertTrue(events.contains("enter:0") && events.contains("enter:1"));
+		assertTrue(events.contains("exit:0") && events.contains("exit:1"));
+		assertTrue(events.contains("term:x") && events.contains("term:1") && events.contains("err:bad"));
 		assertTrue(events.indexOf("enter:0") < events.indexOf("exit:0"));
-	}
 
-	@Test
-	public void abstractParseTreeVisitorChildren() {
-		IndexedRuleContext root = sampleTree();
-		AbstractParseTreeVisitor<String> visitor = new AbstractParseTreeVisitor<String>() {
-			@Override
-			public String visitTerminal(TerminalNode node) {
-				return node.getText() == null ? "" : node.getText();
-			}
+		// Deep chain (> 64) on IterativeParseTreeWalker subclass forces stack resize
+		ParserRuleContext deepRoot = new ParserRuleContext();
+		ParserRuleContext cur = deepRoot;
+		for (int i = 0; i < 70; i++) {
+			ParserRuleContext next = new ParserRuleContext(cur, -1);
+			cur.addChild(next);
+			cur = next;
+		}
+		cur.addChild(new TerminalNodeImpl(tok(1, "leaf", 0)));
+		final int[] counts = new int[3];
+		new IterativeParseTreeWalker() {}.walk(new ParseTreeListener() {
+			@Override public void visitTerminal(TerminalNode n) { counts[0]++; }
+			@Override public void visitErrorNode(ErrorNode n) {}
+			@Override public void enterEveryRule(ParserRuleContext ctx) { counts[1]++; }
+			@Override public void exitEveryRule(ParserRuleContext ctx) { counts[2]++; }
+		}, deepRoot);
+		assertEquals(1, counts[0]);
+		assertEquals(71, counts[1]);
+		assertEquals(71, counts[2]);
 
-			@Override
-			public String visitErrorNode(ErrorNode node) {
-				return "ERR";
-			}
-
-			@Override
-			protected String defaultResult() {
-				return "";
-			}
-
-			@Override
-			protected String aggregateResult(String aggregate, String nextResult) {
-				if (aggregate.isEmpty()) {
-					return nextResult;
-				}
-				return aggregate + "," + nextResult;
-			}
-		};
-
-		String result = visitor.visit(root);
-		assertNotNull(result);
-		assertTrue(result.contains("x"));
-		assertTrue(result.contains("1") || result.contains("ERR"));
-	}
-
-	@Test
-	public void abstractParseTreeVisitorDefaultMethods() {
-		// Subclass that does NOT override visitTerminal/visitErrorNode/defaultResult/aggregateResult
-		// so the AbstractParseTreeVisitor defaults execute.
-		AbstractParseTreeVisitor<Object> visitor = new AbstractParseTreeVisitor<Object>() {
-		};
-		TerminalNodeImpl term = term(1, "x");
-		ErrorNodeImpl error = err(2, "bad");
-		assertNull(visitor.visitTerminal(term));
-		assertNull(visitor.visitErrorNode(error));
-
+		// AbstractParseTreeVisitor default methods, aggregation, and short-circuit on RuleNode & CustomRuleNode
+		AbstractParseTreeVisitor<Object> defaults = new AbstractParseTreeVisitor<Object>() {};
+		assertNull(defaults.visitTerminal(term(1, "x")));
+		assertNull(defaults.visitErrorNode(err(2, "bad")));
 		IndexedRuleContext leafParent = new IndexedRuleContext(0);
-		leafParent.addAnyChild(term);
-		// visitChildren uses defaultResult()=null and aggregateResult returning nextResult
-		assertNull(visitor.visitChildren(leafParent));
-		assertNull(visitor.visit(term));
+		leafParent.addAnyChild(term(1, "x"));
+		assertNull(defaults.visitChildren(leafParent));
+		assertNull(defaults.visit(term(1, "x")));
+
+		String agg = new AbstractParseTreeVisitor<String>() {
+			@Override public String visitTerminal(TerminalNode n) { return n.getText() == null ? "" : n.getText(); }
+			@Override public String visitErrorNode(ErrorNode n) { return "ERR"; }
+			@Override protected String defaultResult() { return ""; }
+			@Override protected String aggregateResult(String a, String b) { return a.isEmpty() ? b : a + "," + b; }
+		}.visit(root);
+		assertTrue(agg.contains("x") && agg.contains("1") && agg.contains("ERR"));
+
+		IndexedRuleContext three = new IndexedRuleContext(0);
+		three.addAnyChild(term(1, "a"));
+		three.addAnyChild(term(1, "b"));
+		three.addAnyChild(term(1, "c"));
+		assertEquals("a", new AbstractParseTreeVisitor<String>() {
+			@Override public String visitTerminal(TerminalNode n) { return n.getText(); }
+			@Override protected boolean shouldVisitNextChild(RuleNode n, String res) { return res == null; }
+		}.visitChildren(three));
+
+		// Custom non-ParserRuleContext RuleNode short-circuit
+		CustomRuleNode custom = new CustomRuleNode(0, Arrays.<ParseTree>asList(term(1, "a"), term(1, "b")));
+		final List<String> visited = new ArrayList<String>();
+		assertEquals("a", new AbstractParseTreeVisitor<String>() {
+			@Override protected boolean shouldVisitNextChild(RuleNode n, String r) { return visited.isEmpty(); }
+			@Override public String visitTerminal(TerminalNode n) {
+				visited.add(n.getText());
+				return n.getText();
+			}
+		}.visit(custom));
+		assertEquals(Collections.singletonList("a"), visited);
 	}
 
 	@Test
-	public void abstractParseTreeVisitorShortCircuit() {
-		IndexedRuleContext root = new IndexedRuleContext(0);
-		root.addAnyChild(term(1, "a"));
-		root.addAnyChild(term(1, "b"));
-		root.addAnyChild(term(1, "c"));
-
-		AbstractParseTreeVisitor<String> visitor = new AbstractParseTreeVisitor<String>() {
-			@Override
-			public String visitTerminal(TerminalNode node) {
-				return node.getText();
-			}
-
-			@Override
-			protected String defaultResult() {
-				return null;
-			}
-
-			@Override
-			protected boolean shouldVisitNextChild(RuleNode node, String currentResult) {
-				return currentResult == null;
-			}
-		};
-
-		// visits first child only, aggregate returns last child result by default
-		assertEquals("a", visitor.visitChildren(root));
-	}
-
-	@Test
-	public void treesToStringTreeAndGetNodeText() {
+	public void treesFormattingQueriesAncestorsAndStripChildren() {
 		IndexedRuleContext root = sampleTree();
 		List<String> ruleNames = Arrays.asList("prog", "stat");
+		Vocabulary vocab = new VocabularyImpl(new String[] { null, "'a'" }, new String[] { null, "ID" });
 
 		String lisp = Trees.toStringTree(root, ruleNames);
-		assertTrue(lisp.startsWith("("));
-		assertTrue(lisp.contains("prog") || lisp.contains("stat") || lisp.contains("x"));
+		assertTrue(lisp.startsWith("(") && lisp.contains("prog") && lisp.contains("stat") && lisp.contains("x"));
+		assertEquals(Trees.toStringTree(root), Trees.toStringTree(root, (List<String>) null));
+		assertNotNull(Trees.getNodeText(root, (List<String>) null));
+		assertEquals("prog", Trees.getNodeText(root, ruleNames));
+		assertNotNull(Trees.getNodeText(root, (Parser) null));
+		assertNotNull(Trees.toStringTree(root, (Parser) null));
+		assertEquals("id", Trees.getNodeText(term(1, "id"), ruleNames));
+		assertEquals("id", Trees.getNodeText(term(1, "id"), (List<String>) null));
+		assertEquals("bad", Trees.getNodeText(err(1, "bad"), ruleNames));
 
-		// without rule names list, toStringTree still works
-		String noRuleNames = Trees.toStringTree(root);
-		assertNotNull(noRuleNames);
-		assertEquals(noRuleNames, Trees.toStringTree(root, (List<String>) null));
+		IndexedRuleContext withAlt = new IndexedRuleContext(0) {
+			@Override public int getAltNumber() { return 2; }
+		};
+		assertEquals("r:2", Trees.getNodeText(withAlt, Collections.singletonList("r")));
 
-		// without rule names, uses payload (RuleContext.toString for rule nodes)
-		String noNames = Trees.getNodeText(root, (List<String>) null);
-		assertNotNull(noNames);
+		Parser nullRulesParser = stubParser(null, vocab);
+		Parser validRulesParser = stubParser(new String[] { "r0", "r1" }, vocab);
+		assertEquals("x", Trees.getNodeText(term(1, "x"), nullRulesParser));
+		assertNotNull(Trees.toStringTree(root, nullRulesParser));
+		assertTrue(Trees.toStringTree(root, validRulesParser).contains("r0"));
+		assertNull(Trees.findNodeSuchThat(null, new Predicate<Tree>() {
+			@Override public boolean eval(Tree t) { return false; }
+		}));
+		PlainTree plain = new PlainTree();
+		assertEquals("plain-payload", Trees.getNodeText(plain, nullRulesParser));
+		assertEquals("plain-payload", Trees.getNodeText(plain, validRulesParser));
+		assertEquals("null-sym-payload", Trees.getNodeText(new NullSymbolTerminal(), Collections.singletonList("r0")));
 
-		String withNames = Trees.getNodeText(root, ruleNames);
-		assertEquals("prog", withNames);
+		TerminalNodeImpl pureLeaf = term(1, "42");
+		PureSemanticSpec<String> spec = new PureSemanticSpec<String>() {
+			@Override public String onTerminal(Token token) { return token.getText(); }
+			@Override public String reduceAlt(int ruleIndex, int altNum, List<String> childValues, List<Token> tokens) {
+				return "r" + ruleIndex + ":" + childValues.get(0);
+			}
+		};
+		assertEquals("42", Trees.evaluatePureTree(pureLeaf, spec));
+		List<String> pureOut = new ArrayList<String>();
+		assertTrue(Trees.tryEvaluatePureTree(pureLeaf, spec, pureOut));
+		assertEquals(Collections.singletonList("42"), pureOut);
+		assertEquals("r3:42", Trees.evaluatePureTree(new CustomRuleNode(3, Collections.<ParseTree>singletonList(pureLeaf)), spec));
 
-		// also exercise Parser overload with null recog
-		assertNotNull(Trees.getNodeText(root, (org.antlr.v4.runtime.Parser) null));
-		assertNotNull(Trees.toStringTree(root, (org.antlr.v4.runtime.Parser) null));
-
-		TerminalNodeImpl t = term(1, "id");
-		assertEquals("id", Trees.getNodeText(t, ruleNames));
-
-		ErrorNodeImpl e = err(1, "bad");
-		assertEquals(e.toString(), Trees.getNodeText(e, ruleNames));
-
-		// token payload path
-		assertEquals("id", Trees.getNodeText(t, (List<String>) null));
-	}
-
-	@Test
-	public void treesGetChildrenAndAncestors() {
-		IndexedRuleContext root = sampleTree();
-		List<Tree> kids = Trees.getChildren(root);
-		assertEquals(3, kids.size());
-
-		ParseTree child = root.getChild(0); // stat
-		ParseTree grandchild = child.getChild(0); // ID
-		List<? extends Tree> ancestors = Trees.getAncestors(grandchild);
-		assertEquals(2, ancestors.size());
-		assertSame(root, ancestors.get(0));
-		assertSame(child, ancestors.get(1));
-
+		// Children, ancestors, isAncestorOf, findAll, descendants, findNodeSuchThat
+		assertEquals(3, Trees.getChildren(root).size());
+		ParseTree child = root.getChild(0);
+		ParseTree grandchild = child.getChild(0);
+		assertEquals(Arrays.<Tree>asList(root, child), Trees.getAncestors(grandchild));
 		assertTrue(Trees.getAncestors(root).isEmpty());
-		// isAncestorOf requires t.getParent()!=null (root fails that check)
 		assertTrue(Trees.isAncestorOf(child, grandchild));
-		assertFalse(Trees.isAncestorOf(grandchild, child));
-		assertFalse(Trees.isAncestorOf(null, child));
-		assertFalse(Trees.isAncestorOf(root, null));
-		assertFalse(Trees.isAncestorOf(root, grandchild)); // root has null parent
-	}
+		assertFalse(Trees.isAncestorOf(grandchild, child) || Trees.isAncestorOf(null, child)
+			|| Trees.isAncestorOf(root, null) || Trees.isAncestorOf(root, grandchild));
 
-	@Test
-	public void treesFindAllAndDescendants() {
-		IndexedRuleContext root = sampleTree();
-
-		Collection<ParseTree> tokens = Trees.findAllTokenNodes(root, 1);
-		assertEquals(1, tokens.size());
-		assertEquals("x", ((TerminalNode) tokens.iterator().next()).getText());
-
-		Collection<ParseTree> rules = Trees.findAllRuleNodes(root, 1);
-		assertEquals(1, rules.size());
-
-		List<ParseTree> descendants = Trees.getDescendants(root);
-		assertTrue(descendants.size() >= 5);
-		assertSame(root, descendants.get(0));
-
+		Collection<ParseTree> toks = Trees.findAllTokenNodes(root, 1);
+		assertEquals(1, toks.size());
+		assertEquals("x", ((TerminalNode) toks.iterator().next()).getText());
+		assertEquals(1, Trees.findAllRuleNodes(root, 1).size());
+		List<ParseTree> desc = Trees.getDescendants(root);
+		assertTrue(desc.size() >= 5 && desc.get(0) == root);
 		@SuppressWarnings("deprecation")
-		List<ParseTree> deprecated = Trees.descendants(root);
-		assertEquals(descendants.size(), deprecated.size());
+		List<ParseTree> depDesc = Trees.descendants(root);
+		assertEquals(desc.size(), depDesc.size());
+
+		Tree found = Trees.findNodeSuchThat(root, new Predicate<Tree>() {
+			@Override public boolean eval(Tree t) { return t instanceof TerminalNode && "1".equals(((TerminalNode) t).getText()); }
+		});
+		assertEquals("1", ((TerminalNode) found).getText());
+		assertNull(Trees.findNodeSuchThat(root, t -> false));
+
+		// getRootOfSubtreeEnclosingRegion
+		assertEquals(1, Trees.getRootOfSubtreeEnclosingRegion(root, 0, 1).getRuleIndex());
+		assertNull(Trees.getRootOfSubtreeEnclosingRegion(term(1, "x"), 0, 0));
+		ParserRuleContext noStop = new ParserRuleContext();
+		noStop.start = tok(1, "a", 2);
+		assertSame(noStop, Trees.getRootOfSubtreeEnclosingRegion(noStop, 2, 10));
+		assertNull(Trees.getRootOfSubtreeEnclosingRegion(noStop, 1, 10));
+		ParserRuleContext bounded = new ParserRuleContext();
+		bounded.start = tok(1, "a", 2);
+		bounded.stop = tok(1, "b", 5);
+		assertSame(bounded, Trees.getRootOfSubtreeEnclosingRegion(bounded, 2, 5));
+		assertNull(Trees.getRootOfSubtreeEnclosingRegion(bounded, 2, 6));
+
+		// stripChildrenOutOfRange (null guard, sibling untouched, ancestor out-of-range replaced with "...")
+		Trees.stripChildrenOutOfRange(null, bounded, 0, 1);
+		ParserRuleContext parent = new ParserRuleContext();
+		parent.start = tok(1, "s", 0);
+		parent.stop = tok(1, "e", 20);
+		TerminalNodeImpl termChild = new TerminalNodeImpl(tok(1, "t", 0));
+		ParserRuleContext leftChild = rangeCtx(parent, 1, 2);
+		ParserRuleContext midChild = rangeCtx(parent, 5, 7);
+		ParserRuleContext rightChild = rangeCtx(parent, 15, 18);
+		ParserRuleContext rootChild = rangeCtx(parent, 19, 20);
+		ParserRuleContext gc = new ParserRuleContext(rootChild, -1);
+		rootChild.addChild(gc);
+		parent.addChild(termChild);
+		parent.addChild(leftChild);
+		parent.addChild(midChild);
+		parent.addChild(rightChild);
+		parent.addChild(rootChild);
+
+		Trees.stripChildrenOutOfRange(parent, gc, 4, 10);
+		assertSame(termChild, parent.getChild(0));
+		assertSame(leftChild, parent.getChild(1));
+		assertSame(midChild, parent.getChild(2));
+		assertEquals("...", parent.getChild(4).getText());
+	}
+
+	private static ParserRuleContext rangeCtx(ParserRuleContext parent, int start, int stop) {
+		ParserRuleContext c = new ParserRuleContext(parent, -1);
+		c.start = tok(1, "x", start);
+		c.stop = tok(1, "x", stop);
+		return c;
+	}
+
+	// Cross-package inaccessible recognizer in org.antlr.v4.runtime.tree triggers IllegalAccessException
+	// inside RuleDependencyChecker (which lives in org.antlr.v4.runtime.misc).
+	abstract static class CrossPkgHiddenRecognizer extends Parser {
+		public static final String[] ruleNames = { "alpha" };
+		public static final int RULE_alpha = 0;
+		CrossPkgHiddenRecognizer(TokenStream input) { super(input); }
+		@RuleVersion(1) public void alpha() {}
+	}
+
+	@RuleDependency(recognizer = CrossPkgHiddenRecognizer.class, rule = 0, version = 0)
+	public static class CrossPkgHiddenDependent {
 	}
 
 	@Test
-	public void treesFindNodeSuchThat() {
-		IndexedRuleContext root = sampleTree();
-		Tree found = Trees.findNodeSuchThat(root, new Predicate<Tree>() {
+	public void crossPackageInaccessibleRecognizerTriggersIllegalAccessWarning() throws Exception {
+		withQuietLogger(RuleDependencyChecker.class.getName(), new LogCheckAction() {
 			@Override
-			public boolean eval(Tree t) {
-				return t instanceof TerminalNode
-					&& "1".equals(((TerminalNode) t).getText());
+			public void run(List<LogRecord> records) {
+				assertThrowsContaining(IllegalStateException.class, "unknown rule 0@0", () -> RuleDependencyChecker.checkDependencies(CrossPkgHiddenDependent.class));
+				int illegalAccessCount = 0;
+				for (LogRecord r : records) {
+					if (r.getLevel() == Level.WARNING && r.getThrown() instanceof IllegalAccessException) {
+						illegalAccessCount++;
+					}
+				}
+				assertTrue("Expected >= 2 WARNING logs with IllegalAccessException", illegalAccessCount >= 2);
 			}
 		});
-		assertNotNull(found);
-		assertEquals("1", ((TerminalNode) found).getText());
-
-		assertNull(Trees.findNodeSuchThat(root, new Predicate<Tree>() {
-			@Override
-			public boolean eval(Tree t) {
-				return false;
-			}
-		}));
 	}
 
-	@Test
-	public void treesGetRootOfSubtreeEnclosingRegion() {
-		IndexedRuleContext root = sampleTree();
-		ParserRuleContext found = Trees.getRootOfSubtreeEnclosingRegion(root, 0, 1);
-		assertNotNull(found);
-		// child rule spans 0..1
-		assertEquals(1, found.getRuleIndex());
-
-		assertNull(Trees.getRootOfSubtreeEnclosingRegion(term(1, "x"), 0, 0));
+	private static final class CustomRuleNode implements RuleNode {
+		private final RuleContext ctx;
+		private final List<ParseTree> children;
+		private RuleNode parent;
+		CustomRuleNode(final int ruleIndex, List<ParseTree> children) {
+			this.ctx = new RuleContext(null, -1) {
+				@Override public int getRuleIndex() { return ruleIndex; }
+			};
+			this.children = children;
+		}
+		@Override public RuleContext getRuleContext() { return ctx; }
+		@Override public RuleNode getParent() { return parent; }
+		@Override public void setParent(RuleContext p) { this.parent = p; }
+		@Override public Object getPayload() { return ctx; }
+		@Override public ParseTree getChild(int i) { return children.get(i); }
+		@Override public int getChildCount() { return children.size(); }
+		@Override public String toStringTree() { return "custom"; }
+		@Override public String toStringTree(Parser p) { return "custom"; }
+		@Override public String getText() { return "custom"; }
+		@Override public Interval getSourceInterval() { return Interval.INVALID; }
+		@Override public <T> T accept(ParseTreeVisitor<? extends T> v) { return v.visitChildren(this); }
 	}
 
-	@Test
-	public void treesStripChildrenOutOfRange() {
-		IndexedRuleContext root = new IndexedRuleContext(0);
-		CommonToken rootStart = new CommonToken(1, "a");
-		rootStart.setTokenIndex(0);
-		CommonToken rootStop = new CommonToken(1, "z");
-		rootStop.setTokenIndex(10);
-		root.start = rootStart;
-		root.stop = rootStop;
-
-		IndexedRuleContext left = new IndexedRuleContext(root, 0, 1);
-		left.setParent(root);
-		CommonToken ls = new CommonToken(1, "L");
-		ls.setTokenIndex(0);
-		CommonToken le = new CommonToken(1, "L");
-		le.setTokenIndex(1);
-		left.start = ls;
-		left.stop = le;
-		root.addAnyChild(left);
-
-		IndexedRuleContext mid = new IndexedRuleContext(root, 0, 2);
-		mid.setParent(root);
-		CommonToken ms = new CommonToken(1, "M");
-		ms.setTokenIndex(4);
-		CommonToken me = new CommonToken(1, "M");
-		me.setTokenIndex(5);
-		mid.start = ms;
-		mid.stop = me;
-		root.addAnyChild(mid);
-
-		// strip relative to mid as displayed root, range covering mid only
-		Trees.stripChildrenOutOfRange(root, mid, 4, 5);
-		// left is completely outside range and is ancestor path to mid? left is sibling, not ancestor of mid
-		// so left should NOT be replaced (isAncestorOf(left, mid) is false)
-		assertTrue(root.getChild(0) instanceof IndexedRuleContext);
-
-		// when root itself is parent of displayed root and left is not ancestor of mid - still not replaced
-		// Make nested: root -> outer -> mid; strip on outer with mid as root display
-		IndexedRuleContext outer = new IndexedRuleContext(0);
-		IndexedRuleContext side = new IndexedRuleContext(outer, 0, 3);
-		side.setParent(outer);
-		CommonToken ss = new CommonToken(1, "S");
-		ss.setTokenIndex(0);
-		CommonToken se = new CommonToken(1, "S");
-		se.setTokenIndex(0);
-		side.start = ss;
-		side.stop = se;
-		outer.addAnyChild(side);
-
-		IndexedRuleContext keep = new IndexedRuleContext(outer, 0, 4);
-		keep.setParent(outer);
-		CommonToken ks = new CommonToken(1, "K");
-		ks.setTokenIndex(5);
-		CommonToken ke = new CommonToken(1, "K");
-		ke.setTokenIndex(5);
-		keep.start = ks;
-		keep.stop = ke;
-		outer.addAnyChild(keep);
-
-		// side is not ancestor of keep, so no replace
-		Trees.stripChildrenOutOfRange(outer, keep, 5, 5);
-		assertTrue(outer.getChild(0) instanceof IndexedRuleContext);
-
-		// null is no-op
-		Trees.stripChildrenOutOfRange(null, keep, 0, 1);
+	private static final class PlainTree implements Tree {
+		@Override public Tree getParent() { return null; }
+		@Override public Object getPayload() { return "plain-payload"; }
+		@Override public Tree getChild(int i) { return null; }
+		@Override public int getChildCount() { return 0; }
+		@Override public String toStringTree() { return "plain"; }
 	}
 
-	@Test
-	public void treesGetNodeTextWithAltNumber() {
-		IndexedRuleContext ctx = new IndexedRuleContext(0) {
-			@Override
-			public int getAltNumber() {
-				return 2;
-			}
-		};
-		assertEquals("r:2", Trees.getNodeText(ctx, Arrays.asList("r")));
-	}
-
-	@Test
-	public void getNodeTextWhenParserReportsNoRuleNames() {
-		Parser parser = new Parser(new CommonTokenStream(new ListTokenSource(
-			java.util.Collections.singletonList(new CommonToken(1, "x"))))) {
-			@Override public String[] getTokenNames() { return new String[0]; }
-			@Override public String[] getRuleNames() { return null; }
-			@Override public String getGrammarFileName() { return "t.g4"; }
-			@Override public org.antlr.v4.runtime.atn.ATN getATN() {
-				return new org.antlr.v4.runtime.atn.ATN(
-					org.antlr.v4.runtime.atn.ATNType.PARSER, 1);
-			}
-		};
-		assertEquals("x", Trees.getNodeText(new TerminalNodeImpl(new CommonToken(1, "x")), parser));
+	private static final class NullSymbolTerminal implements TerminalNode {
+		@Override public Token getSymbol() { return null; }
+		@Override public RuleNode getParent() { return null; }
+		@Override public void setParent(RuleContext p) {}
+		@Override public Object getPayload() { return "null-sym-payload"; }
+		@Override public ParseTree getChild(int i) { return null; }
+		@Override public int getChildCount() { return 0; }
+		@Override public String toStringTree() { return "null-sym"; }
+		@Override public String toStringTree(Parser p) { return "null-sym"; }
+		@Override public String getText() { return "null-sym"; }
+		@Override public Interval getSourceInterval() { return Interval.INVALID; }
+		@Override public <T> T accept(ParseTreeVisitor<? extends T> v) { return v.visitTerminal(this); }
 	}
 }

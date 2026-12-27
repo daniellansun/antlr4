@@ -16,6 +16,9 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.atn.ATNTestHelpers.AtnBuilder;
+import org.antlr.v4.runtime.atn.StubRecognizers.StubParser;
+import org.antlr.v4.runtime.dfa.AcceptStateInfo;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.junit.Test;
@@ -30,6 +33,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.atom;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.bufferedStream;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.call;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.eps;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.pred;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.primedStream;
+import static org.antlr.v4.runtime.atn.ATNTestHelpers.vocabOf;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -40,305 +50,184 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Unit tests for {@link ShadowFullDFA}: warm cursorless {@link CommonTokenStream}
- * and generic {@link TokenStream} walks, cold context-sensitive expansion
- * (at start and mid-lookahead), tail-call skipping, precedence DFAs, predicated
- * accept states including {@link NoViableAltException}, cap overflow fallback,
- * {@link ATN#clearDFA()} epoch invalidation, and concurrent multi-thread safety.
+ * Core unit tests for {@link ShadowFullDFA}: warm/cold context-sensitive walks on
+ * {@link CommonTokenStream} and generic {@link TokenStream}, tail-call skipping and
+ * {@link ATNCacheSupport} invoking return tables, precedence and predicated accept states,
+ * cap overflow, epoch invalidation, and concurrent multi-thread access.
  */
 public class TestShadowFullDFA {
 
-	// Grammar:
-	//   r0: r1 A | r2 B ;    (invoking states distinguish caller context of shared rule d)
-	//   r1: d ;              (optional optimized tail call)
-	//   r2: d ;
-	//   d : X Y | X Z | X ;  (when seeing X followed by caller's A or B -> dips into outer context!)
-	private static ATN buildContextSensitiveAtn(boolean markTailCall) {
-		// Tokens: 1=X, 2=A, 3=B, 4=Y
-		ATN atn = new ATN(ATNType.PARSER, 4);
-		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
-		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0;
-		r0Start.stopState = r0Stop;
+	/**
+	 * r0 : r1 A | r1 B ; r1 : d ; d : X | X B ; d2 : eps | A ;
+	 * Tokens: 1=X, 2=A, 3=B, 4=Y.
+	 */
+	static final class ContextSensitiveFixture {
+		final ATN atn;
+		final int r0Call1;
+		final int r0Call2;
+		final int r1CallD;
 
-		RuleStartState r1Start = new RuleStartState(); r1Start.ruleIndex = 1;
-		RuleStopState r1Stop = new RuleStopState(); r1Stop.ruleIndex = 1;
-		r1Start.stopState = r1Stop;
+		ContextSensitiveFixture(boolean markTailCall) {
+			AtnBuilder b = AtnBuilder.parser(4);
+			RuleStartState r0 = b.rule(0), r1 = b.rule(1), d = b.rule(2), d2 = b.rule(3);
 
-		RuleStartState dStart = new RuleStartState(); dStart.ruleIndex = 2;
-		RuleStopState dStop = new RuleStopState(); dStop.ruleIndex = 2;
-		dStart.stopState = dStop;
+			BasicBlockStartState r0Dec = b.block(0);
+			BasicState c1 = b.basic(0), after1 = b.basic(0), c2 = b.basic(0), after2 = b.basic(0);
+			eps(r0, r0Dec);
+			eps(r0Dec, c1);
+			eps(r0Dec, c2);
+			call(c1, r1, 0, after1);
+			atom(after1, r0Dec.endState, 2);
+			call(c2, r1, 0, after2);
+			atom(after2, r0Dec.endState, 3);
+			eps(r0Dec.endState, r0.stopState);
 
-		BasicBlockStartState r0Dec = new BasicBlockStartState(); r0Dec.ruleIndex = 0;
-		BlockEndState r0End = new BlockEndState(); r0End.ruleIndex = 0; r0Dec.endState = r0End;
-		BasicState r0Call1 = new BasicState(); r0Call1.ruleIndex = 0;
-		BasicState r0After1 = new BasicState(); r0After1.ruleIndex = 0;
-		BasicState r0Call2 = new BasicState(); r0Call2.ruleIndex = 0;
-		BasicState r0After2 = new BasicState(); r0After2.ruleIndex = 0;
+			BasicState r1Call = b.basic(1), r1After = b.basic(1);
+			eps(r1, r1Call);
+			RuleTransition rt = call(r1Call, d, 0, r1After);
+			if (markTailCall) {
+				rt.tailCall = true;
+				rt.optimizedTailCall = true;
+			}
+			eps(r1After, r1.stopState);
 
-		BasicState r1CallD = new BasicState(); r1CallD.ruleIndex = 1;
-		BasicState r1AfterD = new BasicState(); r1AfterD.ruleIndex = 1;
+			BasicBlockStartState dDec = b.block(2);
+			BasicState dA1 = b.basic(2), dA2 = b.basic(2);
+			eps(d, dDec);
+			eps(dDec, dA1);
+			eps(dDec, dA2);
+			atom(dA1, dDec.endState, 1);
+			b.chainAtoms(2, dA2, dDec.endState, 1, 3);
+			eps(dDec.endState, d.stopState);
+			eps(d.stopState, r1After);
+			eps(r1.stopState, after1);
+			eps(r1.stopState, after2);
 
-		// d: X A | X ;  (on input X B: alt1 fails on B, alt2 matches X then exits d -> follows r0 caller!)
-		// Actually make d: X | X ; where alt1 returns to caller (which expects A), alt2 matches X then Y:
-		// Better:
-		//   r0 : r1 A | r1 B ;   wait -> to distinguish callers, use TWO callers r0Call1 (followed by A) and r0Call2 (followed by B)
-		//   d  : X    | X Y ;    on input [X, A] -> alt 1 (dip into outer context sees A -> alt 1!)
-		//                        on input [X, Y] -> alt 2 (no dip needed -> alt 2!)
-		//   And make alt1 vs alt2 BOTH require outer context:
-		//   d  : X    | X B ;    on [X, A] -> alt1 dips to r0Call1 follow A; on [X, B] in r0Call1 -> alt2!
-		//                        on [X, B] in r0Call2 -> conflict between alt1 (dip -> B) and alt2 (X B -> EOF)!
-		//   And for start-state dip into outer context:
-		//   d2 : /* empty */ | A ;  (alt1 immediately reaches dStop -> start state dips into outer context!)
-		BasicBlockStartState dDec = new BasicBlockStartState(); dDec.ruleIndex = 2;
-		BlockEndState dEnd = new BlockEndState(); dEnd.ruleIndex = 2; dDec.endState = dEnd;
-		BasicState dAlt1 = new BasicState(); dAlt1.ruleIndex = 2;
-		BasicState dAlt1Done = new BasicState(); dAlt1Done.ruleIndex = 2;
-		BasicState dAlt2 = new BasicState(); dAlt2.ruleIndex = 2;
-		BasicState dAlt2Mid = new BasicState(); dAlt2Mid.ruleIndex = 2;
-		BasicState dAlt2Done = new BasicState(); dAlt2Done.ruleIndex = 2;
+			BasicBlockStartState d2Dec = b.block(3);
+			BasicState d2A1 = b.basic(3), d2A2 = b.basic(3);
+			eps(d2, d2Dec);
+			eps(d2Dec, d2A1);
+			eps(d2Dec, d2A2);
+			eps(d2A1, d2Dec.endState);
+			atom(d2A2, d2Dec.endState, 2);
+			eps(d2Dec.endState, d2.stopState);
+			eps(d2.stopState, after1);
+			eps(d2.stopState, after2);
 
-		RuleStartState d2Start = new RuleStartState(); d2Start.ruleIndex = 3;
-		RuleStopState d2Stop = new RuleStopState(); d2Stop.ruleIndex = 3;
-		d2Start.stopState = d2Stop;
-		BasicBlockStartState d2Dec = new BasicBlockStartState(); d2Dec.ruleIndex = 3;
-		BlockEndState d2End = new BlockEndState(); d2End.ruleIndex = 3; d2Dec.endState = d2End;
-		BasicState d2Alt1 = new BasicState(); d2Alt1.ruleIndex = 3;
-		BasicState d2Alt2 = new BasicState(); d2Alt2.ruleIndex = 3;
-		BasicState d2Alt2Done = new BasicState(); d2Alt2Done.ruleIndex = 3;
-
-		ATNState[] all = new ATNState[] {
-			r0Start, r0Stop, r1Start, r1Stop, dStart, dStop,
-			r0Dec, r0End, r0Call1, r0After1, r0Call2, r0After2,
-			r1CallD, r1AfterD,
-			dDec, dEnd, dAlt1, dAlt1Done, dAlt2, dAlt2Mid, dAlt2Done,
-			d2Start, d2Stop, d2Dec, d2End, d2Alt1, d2Alt2, d2Alt2Done
-		};
-		for (ATNState st : all) {
-			atn.addState(st);
+			this.atn = b.build();
+			this.r0Call1 = c1.stateNumber;
+			this.r0Call2 = c2.stateNumber;
+			this.r1CallD = r1Call.stateNumber;
 		}
-		atn.ruleToStartState = new RuleStartState[] { r0Start, r1Start, dStart, d2Start };
-		atn.ruleToStopState = new RuleStopState[] { r0Stop, r1Stop, dStop, d2Stop };
 
-		// r0: r1 A | r1 B
-		r0Start.addTransition(new EpsilonTransition(r0Dec));
-		r0Dec.addTransition(new EpsilonTransition(r0Call1));
-		r0Dec.addTransition(new EpsilonTransition(r0Call2));
-		r0Call1.addTransition(new RuleTransition(r1Start, 1, 0, r0After1));
-		r0After1.addTransition(new AtomTransition(r0End, 2)); // A
-		r0Call2.addTransition(new RuleTransition(r1Start, 1, 0, r0After2));
-		r0After2.addTransition(new AtomTransition(r0End, 3)); // B
-		r0End.addTransition(new EpsilonTransition(r0Stop));
-
-		// r1: d (optionally optimized tail call)
-		r1Start.addTransition(new EpsilonTransition(r1CallD));
-		RuleTransition r1ToD = new RuleTransition(dStart, 2, 0, r1AfterD);
-		if (markTailCall) {
-			r1ToD.tailCall = true;
-			r1ToD.optimizedTailCall = true;
-		}
-		r1CallD.addTransition(r1ToD);
-		r1AfterD.addTransition(new EpsilonTransition(r1Stop));
-
-		// d: X | X B
-		dStart.addTransition(new EpsilonTransition(dDec));
-		dDec.addTransition(new EpsilonTransition(dAlt1));
-		dDec.addTransition(new EpsilonTransition(dAlt2));
-		dAlt1.addTransition(new AtomTransition(dAlt1Done, 1)); // X
-		dAlt1Done.addTransition(new EpsilonTransition(dEnd));
-		dAlt2.addTransition(new AtomTransition(dAlt2Mid, 1)); // X
-		dAlt2Mid.addTransition(new AtomTransition(dAlt2Done, 3)); // B
-		dAlt2Done.addTransition(new EpsilonTransition(dEnd));
-		dEnd.addTransition(new EpsilonTransition(dStop));
-		// RuleStopState follow transitions (matching ATNDeserializer's rule-stop wiring)
-		dStop.addTransition(new EpsilonTransition(r1AfterD));
-		r1Stop.addTransition(new EpsilonTransition(r0After1));
-		r1Stop.addTransition(new EpsilonTransition(r0After2));
-
-		// d2: eps | A  (start state dips into outer context!)
-		d2Start.addTransition(new EpsilonTransition(d2Dec));
-		d2Dec.addTransition(new EpsilonTransition(d2Alt1));
-		d2Dec.addTransition(new EpsilonTransition(d2Alt2));
-		d2Alt1.addTransition(new EpsilonTransition(d2End));
-		d2Alt2.addTransition(new AtomTransition(d2Alt2Done, 2)); // A
-		d2Alt2Done.addTransition(new EpsilonTransition(d2End));
-		d2End.addTransition(new EpsilonTransition(d2Stop));
-		d2Stop.addTransition(new EpsilonTransition(r0After1));
-		d2Stop.addTransition(new EpsilonTransition(r0After2));
-
-		atn.defineDecisionState(r0Dec); // dec 0
-		atn.defineDecisionState(dDec);  // dec 1
-		atn.defineDecisionState(d2Dec); // dec 2
-		atn.decisionToDFA = new DFA[] {
-			new DFA(r0Dec, 0),
-			new DFA(dDec, 1),
-			new DFA(d2Dec, 2)
-		};
-		return atn;
+		ParserRuleContext ctxR0Call1() { return new ParserRuleContext(ParserRuleContext.EMPTY, r0Call1); }
+		ParserRuleContext ctxR0Call2() { return new ParserRuleContext(ParserRuleContext.EMPTY, r0Call2); }
+		ParserRuleContext ctxR1Via1() { return new ParserRuleContext(ctxR0Call1(), r1CallD); }
+		ParserRuleContext ctxR1Via2() { return new ParserRuleContext(ctxR0Call2(), r1CallD); }
 	}
 
-	private static Parser newDummyParser(final ATN atn, TokenStream input) {
-		return new Parser(input) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "X", "A", "B", "Y" }; }
-			@Override public String[] getRuleNames() { return new String[] { "r0", "r1", "d", "d2" }; }
-			@Override public String getGrammarFileName() { return "Shadow.g4"; }
-			@Override public ATN getATN() { return atn; }
-		};
-	}
-
-	private static TokenStream commonStream(int... types) {
-		List<Token> toks = new ArrayList<Token>(types.length);
-		for (int t : types) {
-			toks.add(new CommonToken(t, "t" + t));
-		}
-		CommonTokenStream s = new CommonTokenStream(new ListTokenSource(toks));
-		s.LA(1);
-		return s;
-	}
-
-	private static TokenStream genericStream(int... types) {
-		List<Token> toks = new ArrayList<Token>(types.length);
-		for (int t : types) {
-			toks.add(new CommonToken(t, "t" + t));
-		}
-		BufferedTokenStream s = new BufferedTokenStream(new ListTokenSource(toks));
-		s.LA(1);
-		return s;
+	static StubParser dummyParser(ATN atn, TokenStream input) {
+		return new StubParser(atn, input, vocabOf("X", "A", "B", "Y"), "r0", "r1", "d", "d2");
 	}
 
 	@Test
-	public void testShadowFullDFAWarmColdContextDipTailCallAndClearEpoch() {
-		ATN atn = buildContextSensitiveAtn(true);
-		Parser parser = newDummyParser(atn, commonStream(1, 2));
-		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
+	public void testWarmColdContextDipTailCallAndClearEpoch() {
+		ContextSensitiveFixture fx = new ContextSensitiveFixture(true);
+		ATN atn = fx.atn;
+		ParserATNSimulator sim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn);
 		assertFalse(sim.enable_global_context_dfa);
+		ParserRuleContext ctx1 = fx.ctxR1Via1(), ctx2 = fx.ctxR1Via2();
 
-		// Calling chain: EMPTY -> r0Call1 (invokingState=8, follow A) -> r1CallD (invokingState=12, tailCall)
-		ParserRuleContext ctxR0Call1 = new ParserRuleContext(ParserRuleContext.EMPTY, 8);
-		ParserRuleContext ctxR1Via1 = new ParserRuleContext(ctxR0Call1, 12);
-		ParserRuleContext ctxR0Call2 = new ParserRuleContext(ParserRuleContext.EMPTY, 10);
-		ParserRuleContext ctxR1Via2 = new ParserRuleContext(ctxR0Call2, 12);
-
-		// 1. Mid-lookahead context dip (decision 1): [X, A] in caller1 -> alt 1
-		TokenStream cts1 = commonStream(1, 2);
-		int alt1Cold = ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts1, 0, ctxR1Via1, false);
-		assertEquals(1, alt1Cold);
+		// 1. Mid-lookahead context dip (decision 1): cold, warm Common, warm Generic
+		TokenStream cts1 = primedStream(1, 2);
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts1, 0, ctx1, false));
 		assertEquals(0, cts1.index());
-		// Public DFA untouched!
 		assertTrue(atn.decisionToDFA[1].states.isEmpty());
 		assertNull(atn.decisionToDFA[1].s0full.get());
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts1, 0, ctx1, false));
 
-		// Warm hit on CommonTokenStream
-		int alt1Warm = ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts1, 0, ctxR1Via1, false);
-		assertEquals(1, alt1Warm);
-		assertEquals(0, cts1.index());
-
-		// Warm hit on generic BufferedTokenStream (exercises cts == null path)
-		TokenStream gen1 = genericStream(1, 2);
-		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], gen1, 0, ctxR1Via1, false));
+		TokenStream gen1 = bufferedStream(1, 2);
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], gen1, 0, ctx1, false));
 		assertEquals(0, gen1.index());
 
-		// Second caller context [X, B] in caller1 -> alt 2; in caller2 -> alt 1 (conflict picks lowest alt 1)
-		TokenStream cts2 = commonStream(1, 3, 2);
-		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts2, 0, ctxR1Via1, false));
-		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts2, 0, ctxR1Via1, false));
-		TokenStream cts3 = commonStream(1, 3);
-		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts3, 0, ctxR1Via2, false));
-		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts3, 0, ctxR1Via2, false));
+		TokenStream cts2 = primedStream(1, 3, 2);
+		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts2, 0, ctx1, false));
+		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts2, 0, ctx1, false));
+		TokenStream cts3 = primedStream(1, 3);
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts3, 0, ctx2, false));
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts3, 0, ctx2, false));
 
-		// Empty context (EMPTY_FULL_STATE_KEY path) with EOF
-		TokenStream ctsEof = commonStream(1);
+		// Empty context with EOF + syntax error input [Y]
+		TokenStream ctsEof = primedStream(1);
 		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], ctsEof, 0, ParserRuleContext.EMPTY, false));
 		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], ctsEof, 0, ParserRuleContext.EMPTY, false));
-		TokenStream genEof = genericStream(1);
+		TokenStream genEof = bufferedStream(1);
 		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], genEof, 0, ParserRuleContext.EMPTY, false));
 		assertEquals(0, genEof.index());
-
-		// Syntax error input [Y]: empty reach -> returns INVALID_ALT_NUMBER and restores index
-		TokenStream bad = commonStream(4);
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], bad, 0, ctxR1Via1, false));
+		TokenStream bad = primedStream(4);
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], bad, 0, ctx1, false));
 		assertEquals(0, bad.index());
 
 		// 2. Start-state context dip (decision 2: d2 -> eps | A)
-		// Under caller1 (follow A) with input [A, A] -> alt 2; under caller2 (follow B) with input [B] -> alt 1
-		TokenStream d2In1 = commonStream(2, 2);
-		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In1, 0, ctxR0Call1, false));
-		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In1, 0, ctxR0Call1, false));
-		TokenStream d2In2 = commonStream(3);
-		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In2, 0, ctxR0Call2, false));
-		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In2, 0, ctxR0Call2, false));
-		// With EMPTY context (hits prefix rebuild + EMPTY_FULL_STATE_KEY at start)
-		TokenStream d2Empty = commonStream();
+		TokenStream d2In1 = primedStream(2, 2);
+		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In1, 0, fx.ctxR0Call1(), false));
+		assertEquals(2, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In1, 0, fx.ctxR0Call1(), false));
+		TokenStream d2In2 = primedStream(3);
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In2, 0, fx.ctxR0Call2(), false));
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2In2, 0, fx.ctxR0Call2(), false));
+		TokenStream d2Empty = primedStream();
 		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2Empty, 0, ParserRuleContext.EMPTY, false));
 		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[2], d2Empty, 0, ParserRuleContext.EMPTY, false));
 
-		// 3. Epoch invalidation on clearDFA()
+		// 3. Epoch invalidation on clearDFA() + negative decision + tail-call skipping
 		ShadowFullDFA beforeClear = ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[1]);
 		assertNotNull(beforeClear);
 		atn.clearDFA();
 		assertNull(atn.shadowFullDfas);
 		ShadowFullDFA afterClear = ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[1]);
-		assertNotNull(afterClear);
 		assertNotSame(beforeClear, afterClear);
-		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts1, 0, ctxR1Via1, false));
+		assertEquals(1, ShadowFullDFA.predict(sim, atn.decisionToDFA[1], cts1, 0, ctx1, false));
 
-		// 4. Negative decision guard & tail-call disabled branch
 		DFA negDfa = new DFA(atn.decisionToDFA[0].atnStartState, -1);
 		assertNull(ShadowFullDFA.getOrCreate(atn, negDfa));
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(sim, negDfa, cts1, 0, ctxR1Via1, false));
-		assertSame(ctxR1Via1, ShadowFullDFA.skipOptimizedTailCalls(atn, ctxR1Via1, false));
-		assertSame(ctxR0Call1, ShadowFullDFA.skipOptimizedTailCalls(atn, ctxR1Via1, true));
-		// Non-tail-call rule transition stops skip loop
-		ATN nonTailAtn = buildContextSensitiveAtn(false);
-		assertSame(ctxR1Via1, ShadowFullDFA.skipOptimizedTailCalls(nonTailAtn, ctxR1Via1, true));
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(sim, negDfa, cts1, 0, ctx1, false));
+		assertSame(ctx1, ShadowFullDFA.skipOptimizedTailCalls(atn, ctx1, false));
+		assertEquals(fx.r0Call1, ShadowFullDFA.skipOptimizedTailCalls(atn, ctx1, true).invokingState);
+		ContextSensitiveFixture nonTail = new ContextSensitiveFixture(false);
+		ParserRuleContext nonTailCtx = nonTail.ctxR1Via1();
+		assertSame(nonTailCtx, ShadowFullDFA.skipOptimizedTailCalls(nonTail.atn, nonTailCtx, true));
 	}
 
 	@Test
-	public void testShadowFullDFAPredicateNoViableAltPrecedenceAndCapOverflow() {
-		// Predicated decision: alt1 = {p0}? X | alt2 = {p1}? X
-		ATN atn = new ATN(ATNType.PARSER, 2);
-		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
-		r0Start.isPrecedenceRule = true;
-		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0;
-		r0Start.stopState = r0Stop;
-		StarLoopEntryState precDec = new StarLoopEntryState(); precDec.ruleIndex = 0;
+	public void testPredicateNoViableAltPrecedenceStartDipAndCapOverflow() {
+		// Predicated precedence decision: {p0}? X | {p1}? X
+		AtnBuilder b = AtnBuilder.parser(2);
+		RuleStartState r0 = b.precRule(0);
+		StarLoopEntryState precDec = b.add(new StarLoopEntryState(), 0);
 		precDec.precedenceRuleDecision = true;
-		BasicState a1 = new BasicState(); a1.ruleIndex = 0;
-		BasicState a1p = new BasicState(); a1p.ruleIndex = 0;
-		BasicState a2 = new BasicState(); a2.ruleIndex = 0;
-		BasicState a2p = new BasicState(); a2p.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { r0Start, r0Stop, precDec, a1, a1p, a2, a2p }) {
-			atn.addState(st);
-		}
-		atn.ruleToStartState = new RuleStartState[] { r0Start };
-		atn.ruleToStopState = new RuleStopState[] { r0Stop };
-		r0Start.addTransition(new EpsilonTransition(precDec));
-		precDec.addTransition(new EpsilonTransition(a1));
-		precDec.addTransition(new EpsilonTransition(a2));
-		a1.addTransition(new PredicateTransition(a1p, 0, 0, false));
-		a1p.addTransition(new AtomTransition(r0Stop, 1));
-		a2.addTransition(new PredicateTransition(a2p, 0, 1, false));
-		a2p.addTransition(new AtomTransition(r0Stop, 1));
-		atn.defineDecisionState(precDec);
-		DFA dfa = new DFA(precDec, 0);
-		atn.decisionToDFA = new DFA[] { dfa };
+		b.atn.defineDecisionState(precDec);
+		BasicState a1 = b.basic(0), a1p = b.basic(0), a2 = b.basic(0), a2p = b.basic(0);
+		eps(r0, precDec);
+		eps(precDec, a1);
+		eps(precDec, a2);
+		pred(a1, a1p, 0, 0, false);
+		atom(a1p, r0.stopState, 1);
+		pred(a2, a2p, 0, 1, false);
+		atom(a2p, r0.stopState, 1);
+		ATN atn = b.build();
+		DFA dfa = atn.decisionToDFA[0];
 
 		final boolean[] preds = new boolean[] { false, true };
-		TokenStream cts = commonStream(1);
-		Parser parser = new Parser(cts) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "X", "Y" }; }
-			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
-			@Override public String getGrammarFileName() { return "Pred.g4"; }
-			@Override public ATN getATN() { return atn; }
-			@Override public boolean sempred(RuleContext localctx, int ruleIndex, int predIndex) { return preds[predIndex]; }
+		TokenStream cts = primedStream(1);
+		StubParser parser = dummyParser(atn, cts);
+		parser.sempredFn = new StubRecognizers.SempredFn() {
+			@Override public boolean eval(RuleContext ctx, int r, int p) { return preds[p]; }
 		};
 		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
 
-		// Precedence start state (prec=0) cold + warm
 		assertEquals(2, ShadowFullDFA.predict(sim, dfa, cts, 0, ParserRuleContext.EMPTY, true));
 		assertEquals(2, ShadowFullDFA.predict(sim, dfa, cts, 0, ParserRuleContext.EMPTY, true));
 
-		// All predicates false -> throws NoViableAltException directly on warm hit without double fallback
-		preds[0] = false;
 		preds[1] = false;
 		try {
 			ShadowFullDFA.predict(sim, dfa, cts, 0, ParserRuleContext.EMPTY, true);
@@ -348,18 +237,16 @@ public class TestShadowFullDFA {
 			assertEquals(0, cts.index());
 		}
 
-		// Negative precedence / null parser returns INVALID_ALT_NUMBER
-		ParserATNSimulator nullParserSim = new ParserATNSimulator(null, atn);
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(nullParserSim, dfa, cts, 0, ParserRuleContext.EMPTY, true));
+		assertEquals(ATN.INVALID_ALT_NUMBER,
+			ShadowFullDFA.predict(new ParserATNSimulator(null, atn), dfa, cts, 0, ParserRuleContext.EMPTY, true));
+		assertEquals(ATN.INVALID_ALT_NUMBER,
+			ShadowFullDFA.predict(sim, dfa, cts, -1, ParserRuleContext.EMPTY, true));
 
-		// Cap overflow: fill shadow states past MAX_SHADOW_STATES on a fresh non-precedence DFA,
-		// verify capped flag & fallback to INVALID_ALT_NUMBER.
-		ATN capAtn = buildContextSensitiveAtn(true);
-		Parser capParser = newDummyParser(capAtn, commonStream(1, 2));
-		ParserATNSimulator capSim = new ParserATNSimulator(capParser, capAtn);
-		DFA capDfa = capAtn.decisionToDFA[1];
-		ShadowFullDFA shadow = ShadowFullDFA.getOrCreate(capAtn, capDfa);
-		assertNotNull(shadow);
+		// Cap overflow on non-precedence DFA + shadowFullDfas AtomicReferenceArray growth
+		ContextSensitiveFixture capFx = new ContextSensitiveFixture(true);
+		ParserATNSimulator capSim = new ParserATNSimulator(dummyParser(capFx.atn, primedStream(1, 2)), capFx.atn);
+		DFA capDfa = capFx.atn.decisionToDFA[1];
+		ShadowFullDFA shadow = ShadowFullDFA.getOrCreate(capFx.atn, capDfa);
 		for (int i = 0; i < ShadowFullDFA.MAX_SHADOW_STATES; i++) {
 			ATNConfigSet cs = new ATNConfigSet(1);
 			BasicState dummy = new BasicState();
@@ -367,78 +254,113 @@ public class TestShadowFullDFA {
 			cs.add(ATNConfig.create(dummy, 1, PredictionContext.EMPTY_LOCAL));
 			shadow.shadowDfa.addState(new DFAState(shadow.shadowDfa, cs.clone(true)));
 		}
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(capSim, capDfa, commonStream(1, 2), 0, ParserRuleContext.EMPTY, false));
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(capSim, capDfa, primedStream(1, 2), 0, ParserRuleContext.EMPTY, false));
 		assertTrue(shadow.capped);
-		// Subsequent calls short-circuit on shadow.capped
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(capSim, capDfa, commonStream(1, 2), 0, ParserRuleContext.EMPTY, false));
-		// Growing shadowFullDfas AtomicReferenceArray beyond initial decisionToDFA.length
-		DFA extraDfa = new DFA(precDec, 5);
-		ShadowFullDFA extraShadow = ShadowFullDFA.getOrCreate(atn, extraDfa);
-		assertNotNull(extraShadow);
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(capSim, capDfa, primedStream(1, 2), 0, ParserRuleContext.EMPTY, false));
+
+		ShadowFullDFA extra = ShadowFullDFA.getOrCreate(atn, new DFA(precDec, 5));
+		assertNotNull(extra);
 		assertEquals(6, atn.shadowFullDfas.length());
 
-		// BLOCKER #5: startIndex < 0 returns INVALID_ALT_NUMBER without duplicating LA(1)
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(sim, dfa, cts, -1, ParserRuleContext.EMPTY, true));
-
-		// BLOCKER #1: start-dipping precedence decision under EMPTY must preserve outermostConfigSet=true
-		// (no self-loop on s0full and no RetainedConfigSet leak).
-		ATN dipPrecAtn = new ATN(ATNType.PARSER, 2);
-		RuleStartState dpStart = new RuleStartState(); dpStart.ruleIndex = 0; dpStart.isPrecedenceRule = true;
-		RuleStopState dpStop = new RuleStopState(); dpStop.ruleIndex = 0; dpStart.stopState = dpStop;
-		StarLoopEntryState dpDec = new StarLoopEntryState(); dpDec.ruleIndex = 0; dpDec.precedenceRuleDecision = true;
-		BasicState dpAlt1 = new BasicState(); dpAlt1.ruleIndex = 0;
-		BasicState dpAlt2 = new BasicState(); dpAlt2.ruleIndex = 0;
-		BasicState dpFollow = new BasicState(); dpFollow.ruleIndex = 0;
-		BasicState dpCall = new BasicState(); dpCall.ruleIndex = 0;
-		BasicState dpEpsFollow = new BasicState(); dpEpsFollow.ruleIndex = 0;
-		BasicState dpEpsCall = new BasicState(); dpEpsCall.ruleIndex = 0;
-		for (ATNState st : new ATNState[] { dpStart, dpStop, dpDec, dpAlt1, dpAlt2, dpFollow, dpCall, dpEpsFollow, dpEpsCall }) {
-			dipPrecAtn.addState(st);
-		}
-		dipPrecAtn.ruleToStartState = new RuleStartState[] { dpStart };
-		dipPrecAtn.ruleToStopState = new RuleStopState[] { dpStop };
-		dpStart.addTransition(new EpsilonTransition(dpDec));
-		dpDec.addTransition(new EpsilonTransition(dpAlt1));
-		dpDec.addTransition(new EpsilonTransition(dpAlt2));
-		dpAlt1.addTransition(new EpsilonTransition(dpStop)); // dips into outer context at start!
-		dpAlt2.addTransition(new AtomTransition(dpStop, 1)); // X
-		dpStop.addTransition(new EpsilonTransition(dpFollow));
-		dpFollow.addTransition(new AtomTransition(dpStop, 2)); // Y
-		dpCall.addTransition(new RuleTransition(dpStart, 0, 0, dpFollow));
-		dpEpsFollow.addTransition(new EpsilonTransition(dpStop));
-		dpEpsCall.addTransition(new RuleTransition(dpStart, 0, 0, dpEpsFollow));
-		dipPrecAtn.defineDecisionState(dpDec);
-		DFA dpDfa = new DFA(dpDec, 0);
-		dipPrecAtn.decisionToDFA = new DFA[] { dpDfa };
-		TokenStream dpStream = commonStream(1);
-		Parser dpParser = newDummyParser(dipPrecAtn, dpStream);
-		ParserATNSimulator dpSim = new ParserATNSimulator(dpParser, dipPrecAtn);
-		assertEquals(2, ShadowFullDFA.predict(dpSim, dpDfa, dpStream, 0, ParserRuleContext.EMPTY, true));
-		assertEquals(2, ShadowFullDFA.predict(dpSim, dpDfa, dpStream, 0, ParserRuleContext.EMPTY, true));
-		ShadowFullDFA dpShadow = ShadowFullDFA.getOrCreate(dipPrecAtn, dpDfa);
-		DFAState dpS0 = dpShadow.shadowDfa.getPrecedenceStartState(0, true);
-		assertNotNull(dpS0);
+		// Start-dipping precedence decision under EMPTY preserves outermostConfigSet=true & handles orphan caller
+		AtnBuilder dp = AtnBuilder.parser(2);
+		RuleStartState dpStart = dp.precRule(0);
+		StarLoopEntryState dpDec = dp.add(new StarLoopEntryState(), 0);
+		dpDec.precedenceRuleDecision = true;
+		dp.atn.defineDecisionState(dpDec);
+		BasicState dpA1 = dp.basic(0), dpA2 = dp.basic(0), dpFollow = dp.basic(0), dpCall = dp.basic(0);
+		BasicState dpEpsFollow = dp.basic(0), dpEpsCall = dp.basic(0);
+		eps(dpStart, dpDec);
+		eps(dpDec, dpA1);
+		eps(dpDec, dpA2);
+		eps(dpA1, dpStart.stopState);
+		atom(dpA2, dpStart.stopState, 1);
+		eps(dpStart.stopState, dpFollow);
+		atom(dpFollow, dpStart.stopState, 2);
+		call(dpCall, dpStart, 0, dpFollow);
+		eps(dpEpsFollow, dpStart.stopState);
+		call(dpEpsCall, dpStart, 0, dpEpsFollow);
+		ATN dpAtn = dp.build();
+		DFA dpDfa = dpAtn.decisionToDFA[0];
+		ParserATNSimulator dpSim = new ParserATNSimulator(dummyParser(dpAtn, primedStream(1)), dpAtn);
+		assertEquals(2, ShadowFullDFA.predict(dpSim, dpDfa, primedStream(1), 0, ParserRuleContext.EMPTY, true));
+		assertEquals(2, ShadowFullDFA.predict(dpSim, dpDfa, primedStream(1), 0, ParserRuleContext.EMPTY, true));
+		DFAState dpS0 = ShadowFullDFA.getOrCreate(dpAtn, dpDfa).shadowDfa.getPrecedenceStartState(0, true);
 		assertTrue(dpS0.isContextSensitive());
 		DFAState dpOuter = dpS0.getContextTarget(PredictionContext.EMPTY_FULL_STATE_KEY);
-		assertNotNull(dpOuter);
-		assertNotSame("Precedence start state must not self-loop on EMPTY_FULL", dpS0, dpOuter);
+		assertNotSame(dpS0, dpOuter);
 		assertTrue(dpOuter.configs.isOutermostConfigSet());
 
-		// BLOCKER #2: non-empty context with parent == null exhausting rem while still on context-sensitive state
 		ParserRuleContext validCaller = new ParserRuleContext(ParserRuleContext.EMPTY, dpEpsCall.stateNumber);
-		assertEquals(2, ShadowFullDFA.predict(dpSim, dpDfa, commonStream(1), 0, validCaller, true));
-		DFAState dpChild = dpS0.getContextTarget(dpEpsFollow.stateNumber);
-		assertNotNull(dpChild);
-		assertTrue(dpChild.isContextSensitive());
+		assertEquals(2, ShadowFullDFA.predict(dpSim, dpDfa, primedStream(1), 0, validCaller, true));
+		assertTrue(dpS0.getContextTarget(dpEpsFollow.stateNumber).isContextSensitive());
 		ParserRuleContext orphan = new ParserRuleContext(null, dpEpsCall.stateNumber);
-		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(dpSim, dpDfa, commonStream(2), 0, orphan, true));
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(dpSim, dpDfa, primedStream(2), 0, orphan, true));
 	}
 
 	@Test
-	public void testShadowFullDFAConcurrentAccess() throws Exception {
-		final ATN atn = buildContextSensitiveAtn(true);
-		final ParserRuleContext ctx1 = new ParserRuleContext(new ParserRuleContext(ParserRuleContext.EMPTY, 8), 12);
-		final ParserRuleContext ctx2 = new ParserRuleContext(new ParserRuleContext(ParserRuleContext.EMPTY, 10), 12);
+	public void testInvokingReturnStatesSharingSkipAndInvalidation() {
+		AtnBuilder b = AtnBuilder.parser(4);
+		RuleStartState r0 = b.rule(0);
+		BasicState invNorm = b.basic(0), folNorm = b.basic(0);
+		BasicState invNonOpt = b.basic(0), folNonOpt = b.basic(0);
+		BasicState invOpt = b.basic(0), folOpt = b.basic(0);
+		BasicState nonRule = b.basic(0);
+		BasicBlockStartState dec0 = b.block(0), dec1 = b.block(0);
+		call(invNorm, r0, 0, folNorm);
+		RuleTransition rtNonOpt = call(invNonOpt, r0, 0, folNonOpt);
+		rtNonOpt.tailCall = true;
+		rtNonOpt.optimizedTailCall = false;
+		RuleTransition rtOpt = call(invOpt, r0, 0, folOpt);
+		rtOpt.tailCall = true;
+		rtOpt.optimizedTailCall = true;
+		eps(nonRule, r0.stopState);
+		ATN atn = b.build();
+
+		int[] table = ATNCacheSupport.buildInvokingReturnStates(atn);
+		assertEquals(folNorm.stateNumber, table[invNorm.stateNumber]);
+		assertEquals(folNonOpt.stateNumber, table[invNonOpt.stateNumber]);
+		assertEquals(~folOpt.stateNumber, table[invOpt.stateNumber]);
+		assertEquals(Integer.MIN_VALUE, table[nonRule.stateNumber]);
+		assertEquals(Integer.MIN_VALUE, table[r0.stopState.stateNumber]);
+
+		ShadowFullDFA sh0 = ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[dec0.decision]);
+		ShadowFullDFA sh1 = ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[dec1.decision]);
+		assertSame(sh0.invokingReturnStates, sh1.invokingReturnStates);
+
+		ParserATNSimulator sim = new ParserATNSimulator(atn);
+		ParserRuleContext ctxNorm = new ParserRuleContext(ParserRuleContext.EMPTY, invNorm.stateNumber);
+		ParserRuleContext ctxOptChain = new ParserRuleContext(ctxNorm, invOpt.stateNumber);
+		ParserRuleContext ctxOrphan = new ParserRuleContext(null, invOpt.stateNumber);
+
+		sim.optimize_tail_calls = true;
+		assertSame(ctxNorm, ATNCacheSupport.skipOptimizedTailCallsFast(sim, table, ctxOptChain));
+		assertEquals(folNorm.stateNumber, ATNCacheSupport.resolveReturnStateSlow(sim, table, ctxNorm));
+		assertSame(ParserRuleContext.EMPTY, ATNCacheSupport.skipOptimizedTailCallsFast(sim, table, ctxOrphan));
+		assertEquals(PredictionContext.EMPTY_FULL_STATE_KEY,
+			ATNCacheSupport.resolveReturnStateSlow(sim, table, ParserRuleContext.EMPTY));
+
+		sim.optimize_tail_calls = false;
+		assertSame(ctxOptChain, ATNCacheSupport.skipOptimizedTailCallsFast(sim, table, ctxOptChain));
+		assertEquals(folOpt.stateNumber, ATNCacheSupport.resolveReturnStateSlow(sim, table, ctxOptChain));
+
+		sim.optimize_tail_calls = true;
+		int[] shortTable = new int[1];
+		assertSame(ctxNorm, ATNCacheSupport.skipOptimizedTailCallsFast(sim, shortTable, ctxNorm));
+		assertEquals(folNorm.stateNumber, ATNCacheSupport.resolveReturnStateSlow(sim, shortTable, ctxNorm));
+
+		atn.invalidateClosureTables();
+		assertNull(atn.shadowFullDfas);
+		assertNotNull(ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[0]));
+	}
+
+	@Test
+	public void testConcurrentAccessAndWarmCustomStreamOrphanAndEofGuards() throws Exception {
+		final ContextSensitiveFixture fx = new ContextSensitiveFixture(true);
+		final ATN atn = fx.atn;
+		final ParserRuleContext ctx1 = fx.ctxR1Via1(), ctx2 = fx.ctxR1Via2();
+
+		// 4-thread concurrent cold+warm prediction stress
 		ExecutorService exec = Executors.newFixedThreadPool(4);
 		try {
 			final CountDownLatch start = new CountDownLatch(1);
@@ -449,17 +371,15 @@ public class TestShadowFullDFA {
 					@Override
 					public Integer call() throws Exception {
 						start.await();
-						Parser p = newDummyParser(atn, commonStream(1, 2));
-						ParserATNSimulator sim = new ParserATNSimulator(p, atn);
+						ParserATNSimulator localSim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn);
 						int sum = 0;
 						for (int i = 0; i < 100; i++) {
-							boolean useCtx1 = (tid & 1) == 0;
-							TokenStream in = useCtx1
-								? ((i & 1) == 0 ? commonStream(1, 2) : commonStream(1, 3, 2))
-								: ((i & 1) == 0 ? commonStream(1, 3) : commonStream(1, 3, 3));
+							boolean use1 = (tid & 1) == 0;
+							TokenStream in = use1
+								? ((i & 1) == 0 ? primedStream(1, 2) : primedStream(1, 3, 2))
+								: ((i & 1) == 0 ? primedStream(1, 3) : primedStream(1, 3, 3));
 							int expected = (i & 1) == 0 ? 1 : 2;
-							ParserRuleContext c = useCtx1 ? ctx1 : ctx2;
-							int alt = ShadowFullDFA.predict(sim, atn.decisionToDFA[1], in, 0, c, false);
+							int alt = ShadowFullDFA.predict(localSim, atn.decisionToDFA[1], in, 0, use1 ? ctx1 : ctx2, false);
 							if (alt != expected) {
 								throw new AssertionError("Expected " + expected + " but got " + alt);
 							}
@@ -477,70 +397,43 @@ public class TestShadowFullDFA {
 		finally {
 			exec.shutdownNow();
 		}
-	}
 
-	@Test
-	public void testShadowFullDFAExecWarmMidContextEofAndCustomStreamFallbacks() {
-		ATN atn = buildContextSensitiveAtn(true);
+		// Orphan frames, BufferedTokenStream, custom CommonToken subclass bailout, immediate accept, EOF loop
 		DFA dfa = atn.decisionToDFA[1];
-		ParserRuleContext ctx1 = new ParserRuleContext(new ParserRuleContext(ParserRuleContext.EMPTY, 8), 12);
-		ParserRuleContext ctx2 = new ParserRuleContext(new ParserRuleContext(ParserRuleContext.EMPTY, 10), 12);
-		Parser p = newDummyParser(atn, commonStream(1, 2));
-		ParserATNSimulator sim = new ParserATNSimulator(p, atn);
-
-		// 1. Warm mid-decision context transitions (s.contextSymbolAfterEdge(t)) with CommonTokenStream AND BufferedTokenStream
-		assertEquals(1, ShadowFullDFA.predict(sim, dfa, commonStream(1, 2), 0, ctx1, false));
-		assertEquals(1, ShadowFullDFA.predict(sim, dfa, commonStream(1, 2), 0, ctx1, false));
-		BufferedTokenStream bts = new BufferedTokenStream(new ListTokenSource(Arrays.<Token>asList(
-			new CommonToken(1, "a"), new CommonToken(2, "b"))));
+		ParserATNSimulator sim = new ParserATNSimulator(dummyParser(atn, primedStream(1, 2)), atn);
+		BufferedTokenStream bts = bufferedStream(1, 2);
 		bts.fill();
 		assertEquals(1, ShadowFullDFA.predict(sim, dfa, bts, 0, ctx1, false));
 		assertEquals(0, bts.index());
 
-		// 2. Warm miss on missing mid-context target (ctx2 on (1,2) before ctx2 expanded, then expanded)
-		assertEquals(1, ShadowFullDFA.predict(sim, dfa, commonStream(1, 3), 0, ctx2, false));
-		assertEquals(1, ShadowFullDFA.predict(sim, dfa, commonStream(1, 3), 0, ctx2, false));
+		assertEquals(1, ShadowFullDFA.predict(sim, dfa, primedStream(1, 2), 0, new ParserRuleContext(null, fx.r1CallD), false));
+		assertEquals(1, ShadowFullDFA.predict(sim, dfa, primedStream(1, 2), 0, new ParserRuleContext(null, fx.r0Call1), false));
 
-		// 3. Orphan tail-call frame (parent == null) must not throw NPE in skipOptimizedTailCalls
-		//    and matches ParserATNSimulator.buildFullContextInitial (EMPTY_FULL)
-		ParserRuleContext orphanTail = new ParserRuleContext(null, 12);
-		assertEquals(1, ShadowFullDFA.predict(sim, dfa, commonStream(1, 2), 0, orphanTail, false));
-		ParserRuleContext orphanNonTail = new ParserRuleContext(null, 8);
-		assertEquals(1, ShadowFullDFA.predict(sim, dfa, commonStream(1, 2), 0, orphanNonTail, false));
-
-		// 4. Custom non-CommonToken inside CommonTokenStream triggers packed < 0L bailout in warm loop
 		Token customTok = new CommonToken(1, "a") { };
 		CommonTokenStream customCts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(
 			new CommonToken(1, "a"), customTok)));
 		customCts.fill();
-		// Exercise execShadowFullDFA directly via warm path (falls back cleanly to cold builder -> resolves alt)
 		int altCustom = ShadowFullDFA.predict(sim, dfa, customCts, 0, ctx1, false);
-		assertTrue(altCustom == ATN.INVALID_ALT_NUMBER || altCustom >= 1);
+		assertEquals(ATN.INVALID_ALT_NUMBER, altCustom);
 
-		// 5. Immediate accept start state & repeated EOF guard in warm shadow exec
-		ShadowFullDFA existingShadow = ShadowFullDFA.getOrCreate(atn, dfa);
-		assertNotNull(existingShadow.shadowDfa.s0full.get());
+		ContextSensitiveFixture accFx = new ContextSensitiveFixture(true);
+		ShadowFullDFA accSh = ShadowFullDFA.getOrCreate(accFx.atn, accFx.atn.decisionToDFA[1]);
+		DFAState immediateAccept = new DFAState(accSh.shadowDfa, new ATNConfigSet());
+		immediateAccept.setAcceptState(new AcceptStateInfo(1));
+		accSh.shadowDfa.s0full.set(immediateAccept);
+		assertEquals(1, ShadowFullDFA.predict(
+			new ParserATNSimulator(dummyParser(accFx.atn, primedStream(1)), accFx.atn),
+			accFx.atn.decisionToDFA[1], primedStream(1), 0, ctx1, false));
 
-		ATN acceptAtn = buildContextSensitiveAtn(true);
-		DFA acceptDfa = acceptAtn.decisionToDFA[1];
-		ShadowFullDFA acceptShadow = ShadowFullDFA.getOrCreate(acceptAtn, acceptDfa);
-		DFAState immediateAccept = new DFAState(acceptShadow.shadowDfa, new ATNConfigSet());
-		immediateAccept.setAcceptState(new org.antlr.v4.runtime.dfa.AcceptStateInfo(1));
-		acceptShadow.shadowDfa.s0full.set(immediateAccept);
-		assertEquals(1, ShadowFullDFA.predict(new ParserATNSimulator(newDummyParser(acceptAtn, commonStream(1)), acceptAtn),
-			acceptDfa, commonStream(1), 0, ctx1, false));
-
-		// Loop on EOF (sawEof == true -> INVALID_ALT_NUMBER)
-		ATN eofAtn = buildContextSensitiveAtn(true);
-		DFA eofDfa = eofAtn.decisionToDFA[1];
-		ShadowFullDFA eofShadow = ShadowFullDFA.getOrCreate(eofAtn, eofDfa);
-		DFAState eofS0 = new DFAState(eofShadow.shadowDfa, new ATNConfigSet());
+		ContextSensitiveFixture eofFx = new ContextSensitiveFixture(true);
+		ShadowFullDFA eofSh = ShadowFullDFA.getOrCreate(eofFx.atn, eofFx.atn.decisionToDFA[1]);
+		DFAState eofS0 = new DFAState(eofSh.shadowDfa, new ATNConfigSet());
 		eofS0.setTarget(Token.EOF, eofS0);
-		eofShadow.shadowDfa.s0full.set(eofS0);
-		CommonTokenStream emptyStream = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
-		emptyStream.fill();
-		int eofAlt = ShadowFullDFA.predict(new ParserATNSimulator(newDummyParser(eofAtn, emptyStream), eofAtn),
-			eofDfa, emptyStream, 0, ctx1, false);
-		assertEquals(ATN.INVALID_ALT_NUMBER, eofAlt);
+		eofSh.shadowDfa.s0full.set(eofS0);
+		CommonTokenStream empty = new CommonTokenStream(new ListTokenSource(Collections.<Token>emptyList()));
+		empty.fill();
+		assertEquals(ATN.INVALID_ALT_NUMBER, ShadowFullDFA.predict(
+			new ParserATNSimulator(dummyParser(eofFx.atn, empty), eofFx.atn),
+			eofFx.atn.decisionToDFA[1], empty, 0, ctx1, false));
 	}
 }

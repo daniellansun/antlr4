@@ -692,8 +692,8 @@ public class ParserATNSimulator extends ATNSimulator {
 				}
 				else if (raw != ATN.LL1_CHECK_CTX_FOLLOW) {
 					int decoded = ATN.Ll1Table.decode(raw);
-					if (decoded > 0) {
-						return decoded;
+					if (decoded != 0) {
+						return decoded > 0 ? decoded : 0;
 					}
 				}
 			}

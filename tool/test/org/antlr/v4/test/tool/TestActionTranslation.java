@@ -134,7 +134,8 @@ public class TestActionTranslation extends BaseTest {
 
     @Test public void testTokenRefs() throws Exception {
 		String action = "$id; $ID; $id.text; $id.getText(); $id.line;";
-		String expected = "_localctx.id; _localctx.ID; (_localctx.id!=null?_localctx.id.getText():null); _localctx.id.getText(); (_localctx.id!=null?_localctx.id.getLine():0);";
+		String expected = "_localctx.id; _localctx.ID; (_localctx.id!=null?_localctx.id.getText():null); _localctx.id.getText(); " +
+			"(_localctx.id!=null?_localctx.id.getLine():0);";
 		testActions(attributeTemplate, "inline", action, expected);
     }
 

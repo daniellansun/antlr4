@@ -11,598 +11,100 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+/** Data-driven parser semantic predicate evaluation tests (validating, disambiguating, context-dependent, global FOLLOW). */
 public class TestSemPredEvalParser extends BaseTest {
-	// TEST VALIDATING PREDS
 
-	@Test public void testSimpleValidate() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-				"s : a ;\n" +
-				"a : {false}? ID  {System.out.println(\"alt 1\");}\n" +
-				"  | {true}?  INT {System.out.println(\"alt 2\");}\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		/*String found = */execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x", false);
-
-		String expecting = "line 1:0 no viable alternative at input 'x'\n";
-		assertEquals(expecting, stderrDuringParse);
-	}
-
-	@Test public void testSimpleValidate2() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-				"s : a a a;\n" +
-				"a : {false}? ID  {System.out.println(\"alt 1\");}\n" +
-				"  | {true}?  INT {System.out.println(\"alt 2\");}\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "3 4 x", false);
-		String expecting =
-			"alt 2\n" +
-			"alt 2\n";
-		assertEquals(expecting, found);
-
-		expecting = "line 1:4 no viable alternative at input 'x'\n";
-		assertEquals(expecting, stderrDuringParse);
-	}
-
-	/**
-	 * This is a regression test for antlr/antlr4#196
-	 * "element+ in expression grammar doesn't parse properly"
-	 * https://github.com/antlr/antlr4/issues/196
-	 */
-	@Test public void testAtomWithClosureInTranslatedLRRule() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"start : e[0] EOF;\n" +
-			"e[int _p]\n" +
-			"    :   ( 'a'\n" +
-			"        | 'b'+\n" +
-			"        )\n" +
-			"        ( {3 >= $_p}? '+' e[4]\n" +
-			"        )*\n" +
-			"    ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "start",
-								  "a+b+a", false);
-		String expecting = "";
-		assertEquals(expecting, found);
-		assertNull(stderrDuringParse);
-	}
-
-	@Test public void testValidateInDFA() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-				"s : a ';' a;\n" +
-				// ';' helps us to resynchronize without consuming
-				// 2nd 'a' reference. We our testing that the DFA also
-				// throws an exception if the validating predicate fails
-				"a : {false}? ID  {System.out.println(\"alt 1\");}\n" +
-				"  | {true}?  INT {System.out.println(\"alt 2\");}\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x ; y", false);
-		String expecting = "";
-		assertEquals(expecting, found);
-
-		expecting =
-			"line 1:0 no viable alternative at input 'x'\n" +
-			"line 1:4 no viable alternative at input 'y'\n";
-		assertEquals(expecting, stderrDuringParse);
-	}
-
-	// TEST DISAMBIG PREDS
-
-	@Test public void testSimple() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-				"s : a a a;\n" + // do 3x: once in ATN, next in DFA then INT in ATN
-				"a : {false}? ID {System.out.println(\"alt 1\");}\n" +
-				"  | {true}?  ID {System.out.println(\"alt 2\");}\n" +
-				"  | INT         {System.out.println(\"alt 3\");}\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x y 3", false);
-		String expecting =
-			"alt 2\n" +
-				"alt 2\n" +
-				"alt 3\n";
-		assertEquals(expecting, found);
-	}
-
-	@Test public void testOrder() throws Exception {
-		// Under new predicate ordering rules (see antlr/antlr4#29), the first
-		// alt with an acceptable config (unpredicated, or predicated and evaluates
-		// to true) is chosen.
-		String grammar =
-			"grammar T;\n" +
-				"s : a {} a;\n" + // do 2x: once in ATN, next in DFA;
-								  // action blocks lookahead from falling off of 'a'
-								  // and looking into 2nd 'a' ref. !ctx dependent pred
-				"a :          ID {System.out.println(\"alt 1\");}\n" +
-				"  | {true}?  ID {System.out.println(\"alt 2\");}\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x y", false);
-		String expecting =
-			"alt 1\n" +
-			"alt 1\n";
-		assertEquals(expecting, found);
-	}
-
-	@Test public void test2UnpredicatedAlts() throws Exception {
-		// We have n-2 predicates for n alternatives. pick first alt
-		String grammar =
-			"grammar T;\n" +
-			"@header {" +
-			"import java.util.*;" +
-			"}" +
-			"s : {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"    a ';' a;\n" + // do 2x: once in ATN, next in DFA
-			"a :          ID {System.out.println(\"alt 1\");}\n" +
-			"  |          ID {System.out.println(\"alt 2\");}\n" +
-			"  | {false}? ID {System.out.println(\"alt 3\");}\n" +
-			"  ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x; y", true);
-		String expecting =
-			"alt 1\n" +
-			"alt 1\n";
-		assertEquals(expecting, found);
-		assertEquals("line 1:0 reportAttemptingFullContext d=0 (a), input='x'\n" +
-					 "line 1:0 reportAmbiguity d=0 (a): ambigAlts={1, 2}, input='x'\n" +
-					 "line 1:3 reportAttemptingFullContext d=0 (a), input='y'\n" +
-					 "line 1:3 reportAmbiguity d=0 (a): ambigAlts={1, 2}, input='y'\n",
-                     this.stderrDuringParse);
-	}
-
-	@Test public void test2UnpredicatedAltsAndOneOrthogonalAlt() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"@header {" +
-			"import java.util.*;" +
-			"}" +
-			"s : {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);}\n" +
-			"    a ';' a ';' a;\n" +
-			"a : INT         {System.out.println(\"alt 1\");}\n" +
-			"  |          ID {System.out.println(\"alt 2\");}\n" + // must pick this one for ID since pred is false
-			"  |          ID {System.out.println(\"alt 3\");}\n" +
-			"  | {false}? ID {System.out.println(\"alt 4\");}\n" +
-			"  ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "34; x; y", true);
-		String expecting =
-			"alt 1\n" +
-			"alt 2\n" +
-			"alt 2\n";
-		assertEquals(expecting, found);
-		assertEquals("line 1:4 reportAttemptingFullContext d=0 (a), input='x'\n" +
-					 "line 1:4 reportAmbiguity d=0 (a): ambigAlts={2, 3}, input='x'\n" +
-					 "line 1:7 reportAttemptingFullContext d=0 (a), input='y'\n" +
-					 "line 1:7 reportAmbiguity d=0 (a): ambigAlts={2, 3}, input='y'\n",
-					 this.stderrDuringParse);
-	}
-
-	@Test public void testRewindBeforePredEval() throws Exception {
-		// The parser consumes ID and moves to the 2nd token INT.
-		// To properly evaluate the predicates after matching ID INT,
-		// we must correctly see come back to starting index so LT(1) works
-		String grammar =
-			"grammar T;\n" +
-				"s : a a;\n" +
-				"a : {_input.LT(1).getText().equals(\"x\")}? ID INT {System.out.println(\"alt 1\");}\n" +
-				"  | {_input.LT(1).getText().equals(\"y\")}? ID INT {System.out.println(\"alt 2\");}\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "y 3 x 4", false);
-		String expecting =
-			"alt 2\n" +
-			"alt 1\n";
-		assertEquals(expecting, found);
-	}
-
-	@Test public void testNoTruePredsThrowsNoViableAlt() throws Exception {
-		// checks that we throw exception if all alts
-		// are covered with a predicate and none succeeds
-		String grammar =
-			"grammar T;\n" +
-			"s : a a;\n" +
-			"a : {false}? ID INT {System.out.println(\"alt 1\");}\n" +
-			"  | {false}? ID INT {System.out.println(\"alt 2\");}\n" +
-			"  ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		execParser("T.g4", grammar, "TParser", "TLexer", "s",
-				   "y 3 x 4", false);
-		String expecting = "line 1:0 no viable alternative at input 'y'\n";
-		String result = stderrDuringParse;
-		assertEquals(expecting, result);
-	}
-
-	@Test public void testToLeft() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-				"s : a+ ;\n" +
-   			"a : {false}? ID {System.out.println(\"alt 1\");}\n" +
-   			"  | {true}?  ID {System.out.println(\"alt 2\");}\n" +
-   			"  ;\n" +
-   			"ID : 'a'..'z'+ ;\n" +
-   			"INT : '0'..'9'+;\n" +
-   			"WS : (' '|'\\n') -> skip ;\n";
-
-   		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-   								  "x x y", false);
-   		String expecting =
-   			"alt 2\n" +
-   			"alt 2\n" +
-   			"alt 2\n";
-   		assertEquals(expecting, found);
-   	}
+	private static final String LEX = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+;\nWS : (' '|'\\n') -> skip ;\n";
+	private static final String P_MEMBERS = "@parser::members {void f(Object s) {System.out.println(s);}\nboolean p(boolean v) " +
+		"{System.out.println(\"eval=\"+v); return v;}}\n";
 
 	@Test
-	public void testUnpredicatedPathsInAlt() throws Exception{
-		String grammar =
-			"grammar T;\n" +
-				"s : a {System.out.println(\"alt 1\");}\n" +
-				"  | b {System.out.println(\"alt 2\");}\n" +
-				"  ;\n" +
-				"a : {false}? ID INT\n" +
-				"  | ID INT\n" +
-				"  ;\n" +
-				"b : ID ID\n" +
-				"  ;\n" +
-				"ID : 'a'..'z'+ ;\n" +
-				"INT : '0'..'9'+;\n" +
-				"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x 4", false);
-		String expecting =
-			"alt 1\n";
-		assertEquals(expecting, found);
-
-		expecting = null;
-		assertEquals(expecting, stderrDuringParse);
+	public void testSemPredEvalParserMatrix() {
+		String enumG = "grammar T;\n@parser::members {boolean enumKeyword = true;}\nprimary : ID {System.out.println(\"ID \"+$ID.text);} | " +
+			"{!enumKeyword}? 'enum' {System.out.println(\"enum\");} ;\nID : [a-z]+ ;\nWS : [ \\t\\n\\r]+ -> skip ;\n";
+		Object[][] cases = {
+			// { grammar, start, input, expectedOut, expectedErr, debug, checkOut, checkErr }
+			{ "grammar T;\ns : a ;\na : {false}? ID {System.out.println(\"alt 1\");} | {true}? INT {System.out.println(\"alt 2\");} ;\n" + LEX, "s", "x",
+				null, "line 1:0 no viable alternative at input 'x'\n", false, false, true },
+			{ "grammar T;\ns : a a a;\na : {false}? ID {System.out.println(\"alt 1\");} | {true}? INT {System.out.println(\"alt 2\");} ;\n" + LEX, "s",
+				"3 4 x", "alt 2\nalt 2\n", "line 1:4 no viable alternative at input 'x'\n", false, true, true },
+			{ "grammar T;\nstart : e[0] EOF;\ne[int _p] : ( 'a' | 'b'+ ) ( {3 >= $_p}? '+' e[4] )* ;\n", "start", "a+b+a", "", null, false, true, true },
+			{ "grammar T;\ns : a ';' a;\na : {false}? ID {System.out.println(\"alt 1\");} | {true}? INT {System.out.println(\"alt 2\");} ;\n" + LEX, "s",
+				"x ; y", "", "line 1:0 no viable alternative at input 'x'\nline 1:4 no viable alternative at input 'y'\n", false, true, true },
+			{ "grammar T;\ns : a a a;\na : {false}? ID {System.out.println(\"alt 1\");} | {true}? ID {System.out.println(\"alt 2\");} | INT " +
+				"{System.out.println(\"alt 3\");} ;\n" + LEX,
+				"s", "x y 3", "alt 2\nalt 2\nalt 3\n", null, false, true, false },
+			{ "grammar T;\ns : a {} a;\na : ID {System.out.println(\"alt 1\");} | {true}? ID {System.out.println(\"alt 2\");} ;\n" + LEX, "s", "x y",
+				"alt 1\nalt 1\n", null, false, true, false },
+			{ "grammar T;\n@header {import java.util.*;}\ns : {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} a ';' a;\n" +
+				"a : ID {System.out.println(\"alt 1\");} | ID {System.out.println(\"alt 2\");} | {false}? ID {System.out.println(\"alt 3\");} ;" +
+				"\n" + LEX,
+				"s", "x; y", "alt 1\nalt 1\n",
+				"line 1:0 reportAttemptingFullContext d=0 (a), input='x'\nline 1:0 reportAmbiguity d=0 (a): ambigAlts={1, 2}, input='x'\nline " +
+					"1:3 reportAttemptingFullContext d=0 (a), input='y'\nline 1:3 reportAmbiguity d=0 (a): ambigAlts={1, 2}, input='y'\n",
+				true, true, true },
+			{ "grammar T;\n@header {import java.util.*;}\ns : {_interp.setPredictionMode(PredictionMode.LL_EXACT_AMBIG_DETECTION);} a ';' a ';" +
+				"' a;\na : INT {System.out.println(\"alt 1\");} | ID {System.out.println(\"alt 2\");} | ID {System.out.println(\"alt 3\");} | " +
+				"{false}? ID {System.out.println(\"alt 4\");} ;\n" + LEX,
+				"s", "34; x; y", "alt 1\nalt 2\nalt 2\n",
+				"line 1:4 reportAttemptingFullContext d=0 (a), input='x'\nline 1:4 reportAmbiguity d=0 (a): ambigAlts={2, 3}, input='x'\nline " +
+					"1:7 reportAttemptingFullContext d=0 (a), input='y'\nline 1:7 reportAmbiguity d=0 (a): ambigAlts={2, 3}, input='y'\n",
+				true, true, true },
+			{ "grammar T;\ns : a a;\na : {_input.LT(1).getText().equals(\"x\")}? ID INT {System.out.println(\"alt 1\");} | " +
+				"{_input.LT(1).getText().equals(\"y\")}? ID INT {System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "y 3 x 4", "alt 2\nalt 1\n", null, false, true, false },
+			{ "grammar T;\ns : a a;\na : {false}? ID INT {System.out.println(\"alt 1\");} | {false}? ID INT {System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "y 3 x 4", null, "line 1:0 no viable alternative at input 'y'\n", false, false, true },
+			{ "grammar T;\ns : a+ ;\na : {false}? ID {System.out.println(\"alt 1\");} | {true}? ID {System.out.println(\"alt 2\");} ;\n" + LEX, "s",
+				"x x y", "alt 2\nalt 2\nalt 2\n", null, false, true, false },
+			{ "grammar T;\ns : a {System.out.println(\"alt 1\");} | b {System.out.println(\"alt 2\");} ;\na : {false}? ID INT | ID INT ;\nb : ID ID ;\n" + LEX,
+				"s", "x 4", "alt 1\n", null, false, true, true },
+			{ "grammar T;\n@parser::members {int i;}\ns : a+ ;\na : {i=1;} ID {i==1}? {System.out.println(\"alt 1\");} | {i=2;} ID {i==2}? " +
+				"{System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "x x y", "alt 1\nalt 1\nalt 1\n", null, false, true, false },
+			{ "grammar T;\n@parser::members {int i=0;}\ns : ({i++; System.out.println(\"i=\"+i);} a)+ ;\na : {i % 2 == 0}? ID " +
+				"{System.out.println(\"alt 1\");} | {i % 2 != 0}? ID {System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "x x y", "i=1\nalt 2\ni=2\nalt 1\ni=3\nalt 2\n", null, false, true, false },
+			{ "grammar T;\n@parser::members {int i=0;}\ns : a[2] a[1];\na[int i] : {$i==1}? ID {System.out.println(\"alt 1\");} | {$i==2}? ID " +
+				"{System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "a b", "alt 2\nalt 1\n", null, false, true, false },
+			{ "grammar T;\ns : a[2] a[1];\na[int i] : {$i==1}? ID | {$i==2}? ID ;\n" + LEX, "s", "a b", "", null, false, true, false },
+			{ "grammar T;\ns : b[2] ';' | b[2] '.' ;\nb[int i] : a[i] ;\na[int i] : {$i==1}? ID {System.out.println(\"alt 1\");} | {$i==2}? ID " +
+				"{System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "a;", "alt 2\n", null, false, true, false },
+			{ "grammar T;\ns : b ';' | b '.' ;\nb : a ;\na : {false}? ID {System.out.println(\"alt 1\");} | {true}? ID {System.out.println(\"alt 2\");} ;\n" + LEX,
+				"s", "a;", "alt 2\n", null, false, true, false },
+			{ "grammar T;\n" + P_MEMBERS + "s : e {p(true)}? {f(\"parse\");} '!' ;\nt : e {p(false)}? ID ;\ne : ID | ;\n" + LEX, "s", "a!",
+				"eval=false\neval=true\nparse\n", null, false, true, false },
+			{ "grammar T;\n" + P_MEMBERS + "s : a[99] ;\na[int i] : e {p($i==99)}? {f(\"parse\");} '!' ;\nb[int i] : e {p($i==99)}? ID ;\ne : ID | ;\n" + LEX,
+				"s", "a!", "eval=true\nparse\n", null, false, true, false },
+			{ "grammar T;\n" + P_MEMBERS + "s : e {} {p(true)}? {f(\"parse\");} '!' ;\nt : e {} {p(false)}? ID ;\ne : ID | ;\n" + LEX, "s", "a!",
+				"eval=true\nparse\n", null, false, true, false },
+			{ enumG, "primary", "abc", "ID abc\n", null, false, true, false },
+			{ enumG, "primary", "enum", null, "line 1:0 no viable alternative at input 'enum'\n", false, false, true },
+		};
+		for (Object[] c : cases) {
+			String found = execParser("T.g4", (String) c[0], "TParser", "TLexer", (String) c[1], (String) c[2], (Boolean) c[5]);
+			if ((Boolean) c[6]) assertEquals((String) c[3], found);
+			if ((Boolean) c[7]) assertEquals((String) c[4], stderrDuringParse);
+		}
 	}
 
-	@Test public void testActionHidesPreds() throws Exception {
-		// can't see preds, resolves to first alt found (1 in this case)
-		String grammar =
-			"grammar T;\n" +
-			"@parser::members {int i;}\n" +
-			"s : a+ ;\n" +
-			"a : {i=1;} ID {i==1}? {System.out.println(\"alt 1\");}\n" +
-			"  | {i=2;} ID {i==2}? {System.out.println(\"alt 2\");}\n" +
-			"  ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x x y", false);
-		String expecting =
-			"alt 1\n" +
-			"alt 1\n" +
-			"alt 1\n";
-		assertEquals(expecting, found);
-	}
-
-	/** In this case, we use predicates that depend on global information
-	 *  like we would do for a symbol table. We simply execute
-	 *  the predicates assuming that all necessary information is available.
-	 *  The i++ action is done outside of the prediction and so it is executed.
-	 */
-	@Test public void testToLeftWithVaryingPredicate() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"@parser::members {int i=0;}\n" +
-			"s : ({i++; System.out.println(\"i=\"+i);} a)+ ;\n" +
-			"a : {i % 2 == 0}? ID {System.out.println(\"alt 1\");}\n" +
-			"  | {i % 2 != 0}? ID {System.out.println(\"alt 2\");}\n" +
-			"  ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "x x y", false);
-		String expecting =
-			"i=1\n" +
-			"alt 2\n" +
-			"i=2\n" +
-			"alt 1\n" +
-			"i=3\n" +
-			"alt 2\n";
-		assertEquals(expecting, found);
-	}
-
-	/**
-	 * In this case, we're passing a parameter into a rule that uses that
-	 * information to predict the alternatives. This is the special case
-	 * where we know exactly which context we are in. The context stack
-	 * is empty and we have not dipped into the outer context to make a decision.
-	 */
-	@Test public void testPredicateDependentOnArg() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"@parser::members {int i=0;}\n" +
-			"s : a[2] a[1];\n" +
-			"a[int i]" +
-			"  : {$i==1}? ID {System.out.println(\"alt 1\");}\n" +
-			"  | {$i==2}? ID {System.out.println(\"alt 2\");}\n" +
-			"  ;\n" +
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "a b", false);
-		String expecting =
-			"alt 2\n" +
-			"alt 1\n";
-		assertEquals(expecting, found);
-	}
-
-	/** In this case, we have to ensure that the predicates are not
-	 tested during the closure after recognizing the 1st ID. The
-	 closure will fall off the end of 'a' 1st time and reach into the
-	 a[1] rule invocation. It should not execute predicates because it
-	 does not know what the parameter is. The context stack will not
-	 be empty and so they should be ignored. It will not affect
-	 recognition, however. We are really making sure the ATN
-     simulation doesn't crash with context object issues when it
-     encounters preds during FOLLOW.
-     */
-    @Test public void testPredicateDependentOnArg2() throws Exception {
-        String grammar =
-            "grammar T;\n" +
-            "s : a[2] a[1];\n" +
-            "a[int i]" +
-            "  : {$i==1}? ID\n" +
-            "  | {$i==2}? ID\n" +
-            "  ;\n" +
-            "ID : 'a'..'z'+ ;\n" +
-            "INT : '0'..'9'+;\n" +
-            "WS : (' '|'\\n') -> skip ;\n";
-
-        String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-                                  "a b", false);
-        String expecting =
-        "";
-        assertEquals(expecting, found);
-    }
-
-    @Test public void testDependentPredNotInOuterCtxShouldBeIgnored() throws Exception {
-        // uses ID ';' or ID '.' lookahead to solve s. preds not tested.
-        String grammar =
-            "grammar T;\n" +
-            "s : b[2] ';' |  b[2] '.' ;\n" + // decision in s drills down to ctx-dependent pred in a;
-            "b[int i] : a[i] ;\n" +
-            "a[int i]" +
-            "  : {$i==1}? ID {System.out.println(\"alt 1\");}\n" +
-            "  | {$i==2}? ID {System.out.println(\"alt 2\");}\n" +
-            "  ;" +
-            "ID : 'a'..'z'+ ;\n" +
-            "INT : '0'..'9'+;\n" +
-            "WS : (' '|'\\n') -> skip ;\n";
-
-        String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-                                  "a;", false);
-        String expecting =
-            "alt 2\n";
-        assertEquals(expecting, found);
-    }
-
-    @Test public void testIndependentPredNotPassedOuterCtxToAvoidCastException() throws Exception {
-        String grammar =
-            "grammar T;\n" +
-            "s : b ';' |  b '.' ;\n" +
-            "b : a ;\n" +
-            "a" +
-            "  : {false}? ID {System.out.println(\"alt 1\");}\n" +
-            "  | {true}? ID {System.out.println(\"alt 2\");}\n" +
-            "  ;" +
-            "ID : 'a'..'z'+ ;\n" +
-            "INT : '0'..'9'+;\n" +
-            "WS : (' '|'\\n') -> skip ;\n";
-
-        String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-                                  "a;", false);
-        String expecting =
-            "alt 2\n";
-        assertEquals(expecting, found);
-    }
-
-    /** During a global follow operation, we still collect semantic
-     *  predicates as long as they are not dependent on local context
-     */
-    @Test public void testPredsInGlobalFOLLOW() throws Exception {
-        String grammar =
-        "grammar T;\n" +
-        "@parser::members {" +
-        "void f(Object s) {System.out.println(s);}\n" +
-        "boolean p(boolean v) {System.out.println(\"eval=\"+v); return v;}\n" +
-        "}\n" +
-        "s : e {p(true)}? {f(\"parse\");} '!' ;\n" +
-        "t : e {p(false)}? ID ;\n" +
-        "e : ID | ;\n" + // non-LL(1) so we use ATN
-        "ID : 'a'..'z'+ ;\n" +
-        "INT : '0'..'9'+;\n" +
-        "WS : (' '|'\\n') -> skip ;\n";
-
-   		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-   								  "a!", false);
-   		String expecting =
-   			"eval=false\n" +
-   			"eval=true\n" +
-   			"parse\n";
-   		assertEquals(expecting, found);
-   	}
-
-   	/** We cannot collect predicates that are dependent on local context if
-   	 *  we are doing a global follow. They appear as if they were not there at all.
-   	 */
-   	@Test public void testDepedentPredsInGlobalFOLLOW() throws Exception {
-   		String grammar =
-   			"grammar T;\n" +
-   			"@parser::members {" +
-   			"void f(Object s) {System.out.println(s);}\n" +
-   			"boolean p(boolean v) {System.out.println(\"eval=\"+v); return v;}\n" +
-   			"}\n" +
-   			"s : a[99] ;\n" +
-   			"a[int i] : e {p($i==99)}? {f(\"parse\");} '!' ;\n" +
-   			"b[int i] : e {p($i==99)}? ID ;\n" +
-   			"e : ID | ;\n" + // non-LL(1) so we use ATN
-   			"ID : 'a'..'z'+ ;\n" +
-   			"INT : '0'..'9'+;\n" +
-   			"WS : (' '|'\\n') -> skip ;\n";
-
-   		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-   								  "a!", false);
-   		String expecting =
-   			"eval=true\n" +
-   			"parse\n";
-   		assertEquals(expecting, found);
-   	}
-
-	/** Regular non-forced actions can create side effects used by semantic
-	 *  predicates and so we cannot evaluate any semantic predicate
-	 *  encountered after having seen a regular action. This includes
-	 *  during global follow operations.
-	 */
-	@Test public void testActionsHidePredsInGlobalFOLLOW() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"@parser::members {" +
-			"void f(Object s) {System.out.println(s);}\n" +
-			"boolean p(boolean v) {System.out.println(\"eval=\"+v); return v;}\n" +
-			"}\n" +
-			"s : e {} {p(true)}? {f(\"parse\");} '!' ;\n" +
-			"t : e {} {p(false)}? ID ;\n" +
-			"e : ID | ;\n" + // non-LL(1) so we use ATN
-			"ID : 'a'..'z'+ ;\n" +
-			"INT : '0'..'9'+;\n" +
-			"WS : (' '|'\\n') -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "s",
-								  "a!", false);
-		String expecting =
-			"eval=true\n" +
-			"parse\n";
-		assertEquals(expecting, found);
-	}
-
-	@Test public void testPredTestedEvenWhenUnAmbig() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"\n" +
-			"@parser::members {boolean enumKeyword = true;}\n" +
-			"\n" +
-			"primary\n" +
-			"    :   ID                       {System.out.println(\"ID \"+$ID.text);}\n" +
-			"    |   {!enumKeyword}? 'enum'   {System.out.println(\"enum\");}\n" +
-			"    ;\n" +
-			"\n" +
-			"ID : [a-z]+ ;\n" +
-			"\n" +
-			"WS : [ \\t\\n\\r]+ -> skip ;\n";
-
-		String found = execParser("T.g4", grammar, "TParser", "TLexer", "primary",
-								  "abc", false);
-		assertEquals("ID abc\n", found);
-
-		execParser("T.g4", grammar, "TParser", "TLexer", "primary",
-				   "enum", false);
-		assertEquals("line 1:0 no viable alternative at input 'enum'\n", stderrDuringParse);
-	}
-
-	/**
-	 * This is a regression test for antlr/antlr4#218 "ANTLR4 EOF Related Bug".
-	 * https://github.com/antlr/antlr4/issues/218
-	 */
-	@Test public void testDisabledAlternative() {
-		String grammar =
-			"grammar AnnotProcessor;\n" +
-			"\n" +
-			"cppCompilationUnit : content+ EOF;\n" +
-			"\n" +
-			"content: anything | {false}? .;\n" +
-			"\n" +
-			"anything: ANY_CHAR;\n" +
-			"\n" +
-			"ANY_CHAR: [_a-zA-Z0-9];\n";
-
-		String input = "hello";
-		String found = execParser("AnnotProcessor.g4", grammar, "AnnotProcessorParser", "AnnotProcessorLexer", "cppCompilationUnit",
-								  input, false);
-		assertEquals("", found);
+	@Test
+	public void testDisabledAlternativeAndLoopBackPredicate() {
+		// antlr4#218
+		String g218 = "grammar AnnotProcessor;\ncppCompilationUnit : content+ EOF;\ncontent: anything | {false}? .;\nanything: ANY_CHAR;\nANY_CHAR: [_a-zA-Z0-9];\n";
+		assertEquals("", execParser("AnnotProcessor.g4", g218, "AnnotProcessorParser", "AnnotProcessorLexer", "cppCompilationUnit", "hello", false));
 		assertNull(stderrDuringParse);
-	}
 
-	/**
-	 * This is a regression test for antlr/antlr4#529 "Heuristic to improve
-	 * error messages did not evaluate predicates and could choose an invalid
-	 * alternative.".
-	 * https://github.com/antlr/antlr4/issues/529
-	 */
-	@Test public void testPredFromAltTestedInLoopBack() {
-		String grammar =
-			"grammar T2;\n" +
-			"\n" +
-			"file\n" +
-			"@after {System.out.println($ctx.toStringTree(this));}\n" +
-			"  : para para EOF ;" +
-			"para: paraContent NL NL ;\n"+
-			"paraContent : ('s'|'x'|{_input.LA(2)!=NL}? NL)+ ;\n"+
-			"NL : '\\n' ;\n"+
-			"S : 's' ;\n"+
-			"X : 'x' ;\n";
-
-		String input = "s\n\n\nx\n";
-		String found = execParser("T2.g4", grammar, "T2Parser", "T2Lexer", "file",
-								  input, true);
-		assertEquals("(file (para (paraContent s) \\n \\n) (para (paraContent \\n x \\n)) <EOF>)\n", found);
+		// antlr4#529
+		String g529 = "grammar T2;\nfile @after {System.out.println($ctx.toStringTree(this));} : para para EOF ;para: paraContent NL NL ;\n" +
+			"paraContent : ('s'|'x'|{_input.LA(2)!=NL}? NL)+ ;\nNL : '\\n' ;\nS : 's' ;\nX : 'x' ;\n";
+		assertEquals("(file (para (paraContent s) \\n \\n) (para (paraContent \\n x \\n)) <EOF>)\n",
+			execParser("T2.g4", g529, "T2Parser", "T2Lexer", "file", "s\n\n\nx\n", true));
 		assertEquals("line 5:0 mismatched input '<EOF>' expecting {'\n', 's', 'x'}\n", stderrDuringParse);
-
-		input = "s\n\n\nx\n\n";
-		found = execParser("T2.g4", grammar, "T2Parser", "T2Lexer", "file",
-								  input, true);
-		assertEquals("(file (para (paraContent s) \\n \\n) (para (paraContent \\n x) \\n \\n) <EOF>)\n", found);
-
+		assertEquals("(file (para (paraContent s) \\n \\n) (para (paraContent \\n x) \\n \\n) <EOF>)\n",
+			execParser("T2.g4", g529, "T2Parser", "T2Lexer", "file", "s\n\n\nx\n\n", true));
 		assertNull(stderrDuringParse);
 	}
 }

@@ -487,7 +487,7 @@ public class TestSlidingWindowTokenStream {
 		toks.add(on1);
 		toks.add(new CommonToken(3, "ON2"));
 		SlidingWindowTokenStream s = new SlidingWindowTokenStream(
-			new MockTokenSource(toks.toArray(new Token[0])), Token.DEFAULT_CHANNEL, false);
+			new ListTokenSource(toks), Token.DEFAULT_CHANNEL, false);
 
 		assertSame(on0, s.LT(1));
 		assertEquals(300, s.index());
@@ -538,12 +538,12 @@ public class TestSlidingWindowTokenStream {
 
 		// Retain mode starting at base==0: backward lookbehind before start returns null, in-window succeeds
 		SlidingWindowTokenStream sSmall = new SlidingWindowTokenStream(
-			new MockTokenSource(
+			new ListTokenSource(Arrays.<Token>asList(
 				new CommonToken(1, "A"),
 				hiddenToken("H1"),
 				new CommonToken(2, "B"),
 				hiddenToken("H2"),
-				new CommonToken(3, "C")),
+				new CommonToken(3, "C"))),
 			Token.DEFAULT_CHANNEL, false);
 		assertEquals("A", sSmall.LT(1).getText());
 		sSmall.consume();
@@ -593,7 +593,7 @@ public class TestSlidingWindowTokenStream {
 	public void emptyStreamEofGetAndGetTextContracts() {
 		// Empty stream in both discard=true and discard=false
 		for (boolean discard : new boolean[] { true, false }) {
-			SlidingWindowTokenStream empty = new SlidingWindowTokenStream(new MockTokenSource(), 0, discard);
+			SlidingWindowTokenStream empty = new SlidingWindowTokenStream(new ListTokenSource(Collections.<Token>emptyList()), 0, discard);
 			assertEquals(Token.EOF, empty.LA(1));
 			assertEquals(Token.EOF, empty.LT(5).getType());
 			assertNull(empty.LT(-1));
@@ -718,7 +718,7 @@ public class TestSlidingWindowTokenStream {
 			@Override public TokenSource getTokenSource() { return null; }
 			@Override public CharStream getInputStream() { return null; }
 		};
-		SlidingWindowTokenStream ro = new SlidingWindowTokenStream(new MockTokenSource(nonWritable));
+		SlidingWindowTokenStream ro = new SlidingWindowTokenStream(new ListTokenSource(Collections.singletonList(nonWritable)));
 		assertSame(nonWritable, ro.LT(1));
 		ro.consume();
 		assertEquals(Token.EOF, ro.LA(1));

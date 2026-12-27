@@ -9,11 +9,10 @@ import org.antlr.v4.runtime.Dependents;
 import org.antlr.v4.runtime.RuleDependencies;
 import org.antlr.v4.runtime.RuleDependency;
 import org.antlr.v4.runtime.RuleVersion;
+import org.antlr.v4.runtime.RuntimeCoreTestSupport;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNSerializer;
-import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNType;
-import org.antlr.v4.runtime.atn.AtomTransition;
 import org.antlr.v4.runtime.atn.BasicState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
 import org.antlr.v4.runtime.atn.RuleStartState;
@@ -31,6 +30,8 @@ import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
+import javax.lang.model.element.Name;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
@@ -48,23 +49,29 @@ import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.lang.annotation.AnnotationTypeMismatchException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
+import java.lang.reflect.Array;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.UNHANDLED;
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.getField;
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.invoke;
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.invokeStatic;
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.newInstance;
+import static org.antlr.v4.runtime.RuntimeCoreTestSupport.proxy;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -73,380 +80,345 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /**
- * Coverage for {@link RuleDependencyProcessor}, including a full
- * {@link JavaCompiler} annotation-processing round against a hand-built ATN.
+ * Consolidated tests for {@link RuleDependencyProcessor}, covering metadata,
+ * {@code RuleRelations}, stubbed mirror edge cases, cyclic graph bounds, and
+ * end-to-end {@link JavaCompiler} annotation-processing rounds.
  */
 public class TestRuleDependencyProcessor {
+
 	@Test
-	public void classNameConstants() {
+	public void metadataConstantsAndRuleRelationsGraph() throws Exception {
 		assertEquals("org.antlr.v4.runtime.RuleDependency", RuleDependencyProcessor.RuleDependencyClassName);
 		assertEquals("org.antlr.v4.runtime.RuleDependencies", RuleDependencyProcessor.RuleDependenciesClassName);
 		assertEquals("org.antlr.v4.runtime.RuleVersion", RuleDependencyProcessor.RuleVersionClassName);
-	}
 
-	@Test
-	public void constructAndSupportedSourceVersion() {
-		RuleDependencyProcessor processor = new RuleDependencyProcessor();
-		SourceVersion version = processor.getSupportedSourceVersion();
-		assertNotNull(version);
-		assertTrue(version.ordinal() >= SourceVersion.RELEASE_6.ordinal());
-		// on modern JDKs the processor caps at RELEASE_8
-		assertTrue(version.ordinal() <= SourceVersion.RELEASE_8.ordinal()
-			|| version == SourceVersion.latestSupported());
-	}
+		RuleDependencyProcessor proc = new RuleDependencyProcessor();
+		SourceVersion sv = proc.getSupportedSourceVersion();
+		assertNotNull(sv);
+		assertTrue(sv.ordinal() >= SourceVersion.RELEASE_6.ordinal());
+		assertTrue(proc.getSupportedAnnotationTypes().contains(RuleDependencyProcessor.RuleDependencyClassName));
 
-	@Test
-	public void supportedAnnotationTypes() {
-		RuleDependencyProcessor processor = new RuleDependencyProcessor();
-		Set<String> types = processor.getSupportedAnnotationTypes();
-		assertNotNull(types);
-		assertTrue(types.contains(RuleDependencyProcessor.RuleDependencyClassName)
-			|| types.contains("org.antlr.v4.runtime.RuleDependency")
-			|| !types.isEmpty());
-	}
-
-	@Test
-	public void ruleDependencyPropertyEnum() {
-		RuleDependencyProcessor.RuleDependencyProperty[] values =
+		RuleDependencyProcessor.RuleDependencyProperty[] props =
 			RuleDependencyProcessor.RuleDependencyProperty.values();
-		assertEquals(4, values.length);
-		assertEquals(RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER,
-			RuleDependencyProcessor.RuleDependencyProperty.valueOf("RECOGNIZER"));
-		assertEquals(RuleDependencyProcessor.RuleDependencyProperty.RULE,
-			RuleDependencyProcessor.RuleDependencyProperty.valueOf("RULE"));
-		assertEquals(RuleDependencyProcessor.RuleDependencyProperty.VERSION,
-			RuleDependencyProcessor.RuleDependencyProperty.valueOf("VERSION"));
-		assertEquals(RuleDependencyProcessor.RuleDependencyProperty.DEPENDENTS,
-			RuleDependencyProcessor.RuleDependencyProperty.valueOf("DEPENDENTS"));
-		for (RuleDependencyProcessor.RuleDependencyProperty p : values) {
-			assertNotNull(p.name());
-			assertTrue(p.ordinal() >= 0);
+		assertEquals(4, props.length);
+		for (String name : new String[] { "RECOGNIZER", "RULE", "VERSION", "DEPENDENTS" }) {
+			assertEquals(name, RuleDependencyProcessor.RuleDependencyProperty.valueOf(name).name());
 		}
+
+		// RuleRelations graph: 0 -> 1 -> 2 -> 3 and 0 -> 2
+		Class<?> rrClass = Class.forName("org.antlr.v4.runtime.misc.RuleDependencyProcessor$RuleRelations");
+		Object rel = newInstance(rrClass, new Class<?>[] { int.class }, 4);
+		Class<?>[] twoInts = { int.class, int.class };
+		assertEquals(Boolean.FALSE, invoke(rel, rrClass, "addRuleInvocation", twoInts, -1, 0));
+		assertEquals(Boolean.TRUE, invoke(rel, rrClass, "addRuleInvocation", twoInts, 0, 1));
+		assertEquals(Boolean.FALSE, invoke(rel, rrClass, "addRuleInvocation", twoInts, 0, 1));
+		assertEquals(Boolean.TRUE, invoke(rel, rrClass, "addRuleInvocation", twoInts, 1, 2));
+		assertEquals(Boolean.TRUE, invoke(rel, rrClass, "addRuleInvocation", twoInts, 0, 2));
+		assertEquals(Boolean.TRUE, invoke(rel, rrClass, "addRuleInvocation", twoInts, 2, 3));
+
+		BitSet[] parents = (BitSet[]) getField(rel, rrClass, "parents");
+		BitSet[] children = (BitSet[]) getField(rel, rrClass, "children");
+		assertTrue(parents[1].get(0) && parents[2].get(1) && parents[2].get(0));
+		assertTrue(children[0].get(1) && children[0].get(2));
+
+		BitSet anc3 = invoke(rel, rrClass, "getAncestors", new Class<?>[] { int.class }, 3);
+		assertTrue(anc3.get(0) && anc3.get(1) && anc3.get(2));
+		assertEquals(0, ((BitSet) invoke(rel, rrClass, "getAncestors", new Class<?>[] { int.class }, 0)).cardinality());
+
+		BitSet desc0 = invoke(rel, rrClass, "getDescendants", new Class<?>[] { int.class }, 0);
+		assertTrue(desc0.get(1) && desc0.get(2) && desc0.get(3));
+		assertEquals(0, ((BitSet) invoke(rel, rrClass, "getDescendants", new Class<?>[] { int.class }, 3)).cardinality());
+
+		MockProcEnv env = new MockProcEnv();
+		proc.init(env.processingEnv());
+		assertEquals(Boolean.FALSE, invoke(proc, RuleDependencyProcessor.class, "checkClassNameConstant",
+			new Class<?>[] { String.class, Class.class }, "not.the.real.Name", RuleDependency.class));
+		assertFalse(env.messages.isEmpty());
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
-	public void ruleRelationsGraph() throws Exception {
-		Class<?> rrClass = Class.forName(
-			"org.antlr.v4.runtime.misc.RuleDependencyProcessor$RuleRelations");
-		Constructor<?> ctor = rrClass.getDeclaredConstructor(int.class);
-		ctor.setAccessible(true);
-		Object relations = ctor.newInstance(4);
+	public void getDependenciesAndRecognizerTypeReflection() throws Exception {
+		MockProcEnv env = new MockProcEnv();
+		RuleDependencyProcessor proc = env.initProcessor();
 
-		Method add = rrClass.getDeclaredMethod("addRuleInvocation", int.class, int.class);
-		add.setAccessible(true);
-		assertEquals(Boolean.FALSE, add.invoke(relations, -1, 0));
-		assertEquals(Boolean.TRUE, add.invoke(relations, 0, 1));
-		assertEquals(Boolean.FALSE, add.invoke(relations, 0, 1));
-		assertEquals(Boolean.TRUE, add.invoke(relations, 1, 2));
-		assertEquals(Boolean.TRUE, add.invoke(relations, 0, 2));
-		assertEquals(Boolean.TRUE, add.invoke(relations, 2, 3));
+		RoundEnvironment emptyRound = env.roundEnv(Collections.<Element>emptySet(), Collections.<Element>emptySet(), true);
+		assertTrue(proc.process(Collections.<TypeElement>emptySet(), emptyRound));
+		assertTrue(RuleDependencyProcessor.getDependencies(emptyRound).isEmpty());
 
-		Field parentsField = rrClass.getDeclaredField("parents");
-		parentsField.setAccessible(true);
-		BitSet[] parents = (BitSet[]) parentsField.get(relations);
-		assertTrue(parents[1].get(0));
-		assertTrue(parents[2].get(1));
-		assertTrue(parents[2].get(0));
+		RuleDependency singleDep = DependentSample.class.getDeclaredFields()[0].getAnnotation(RuleDependency.class);
+		RuleDependencies multiDeps = DependentSample.class.getDeclaredFields()[1].getAnnotation(RuleDependencies.class);
+		RoundEnvironment populated = env.roundEnv(
+			Collections.singleton(env.element("single", singleDep, null, Collections.<AnnotationMirror>emptyList())),
+			Collections.singleton(env.element("multi", null, multiDeps, Collections.<AnnotationMirror>emptyList())),
+			false);
+		List<Tuple2<RuleDependency, Element>> found = RuleDependencyProcessor.getDependencies(populated);
+		assertEquals(2, found.size());
+		assertEquals(0, found.get(0).getItem1().rule());
 
-		Field childrenField = rrClass.getDeclaredField("children");
-		childrenField.setAccessible(true);
-		BitSet[] children = (BitSet[]) childrenField.get(relations);
-		assertTrue(children[0].get(1));
-		assertTrue(children[0].get(2));
+		RoundEnvironment nullAnn = env.roundEnv(
+			Collections.singleton(env.element("n1", null, null, Collections.<AnnotationMirror>emptyList())),
+			new HashSet<Element>(Arrays.asList(
+				env.element("n2", null, null, Collections.<AnnotationMirror>emptyList()),
+				env.element("n3", null, env.nullRuleDependencies(), Collections.<AnnotationMirror>emptyList()))),
+			false);
+		assertTrue(RuleDependencyProcessor.getDependencies(nullAnn).isEmpty());
 
-		Method getAncestors = rrClass.getDeclaredMethod("getAncestors", int.class);
-		getAncestors.setAccessible(true);
-		BitSet ancestors = (BitSet) getAncestors.invoke(relations, 3);
-		assertTrue(ancestors.get(2));
-		assertTrue(ancestors.get(1));
-		assertTrue(ancestors.get(0));
-
-		Method getDescendants = rrClass.getDeclaredMethod("getDescendants", int.class);
-		getDescendants.setAccessible(true);
-		BitSet descendants = (BitSet) getDescendants.invoke(relations, 0);
-		assertTrue(descendants.get(1));
-		assertTrue(descendants.get(2));
-		assertTrue(descendants.get(3));
-
-		BitSet empty = (BitSet) getDescendants.invoke(relations, 3);
-		assertEquals(0, empty.cardinality());
-		BitSet noAnc = (BitSet) getAncestors.invoke(relations, 0);
-		assertEquals(0, noAnc.cardinality());
-	}
-
-	@Test
-	public void processEmptyRoundWithStubEnv() throws Exception {
-		RuleDependencyProcessor processor = new RuleDependencyProcessor();
-		ProcessingEnvironment env = new StubProcessingEnvironment();
-		processor.init(env);
-
-		RoundEnvironment round = new RoundEnvironment() {
-			@Override public boolean processingOver() { return true; }
-			@Override public boolean errorRaised() { return false; }
-			@Override public Set<? extends Element> getRootElements() { return Collections.emptySet(); }
-			@Override public Set<? extends Element> getElementsAnnotatedWith(TypeElement a) {
-				return Collections.emptySet();
-			}
-			@Override public Set<? extends Element> getElementsAnnotatedWith(
-				Class<? extends java.lang.annotation.Annotation> a) {
-				return Collections.emptySet();
-			}
-		};
-
-		assertTrue(processor.process(Collections.<TypeElement>emptySet(), round));
-		List<Tuple2<RuleDependency, Element>> deps = RuleDependencyProcessor.getDependencies(round);
-		assertNotNull(deps);
-		assertTrue(deps.isEmpty());
-	}
-
-	@Test
-	public void getDependenciesFindsAnnotationsViaRoundEnv() {
-		List<Tuple2<RuleDependency, Element>> deps = RuleDependencyProcessor.getDependencies(
-			new AnnotationRoundEnv());
-		assertTrue(deps.size() >= 2);
-		assertEquals(0, deps.get(0).getItem1().rule());
-	}
-
-	@Test
-	public void getDependenciesSkipsNullAnnotations() {
-		RoundEnvironment round = new RoundEnvironment() {
-			@Override public boolean processingOver() { return false; }
-			@Override public boolean errorRaised() { return false; }
-			@Override public Set<? extends Element> getRootElements() { return Collections.emptySet(); }
-			@Override public Set<? extends Element> getElementsAnnotatedWith(TypeElement a) {
-				return Collections.emptySet();
-			}
-			@Override public Set<? extends Element> getElementsAnnotatedWith(
-				Class<? extends java.lang.annotation.Annotation> a) {
-				// Element whose getAnnotation returns null (covers continue branches)
-				return Collections.singleton(new AnnotationBearingElement(null));
-			}
-		};
-		List<Tuple2<RuleDependency, Element>> deps = RuleDependencyProcessor.getDependencies(round);
-		assertNotNull(deps);
-		assertTrue(deps.isEmpty());
-	}
-
-	@Test
-	public void getRecognizerTypeThrowsWhenNoMirroredTypeException() throws Exception {
-		// Runtime annotation proxies return Class from recognizer() without MirroredTypeException.
-		// That path throws UnsupportedOperationException inside getRecognizerType.
-		RuleDependency dep = DependentSample.class.getDeclaredFields()[0]
-			.getAnnotation(RuleDependency.class);
-		assertNotNull(dep);
-		Method m = RuleDependencyProcessor.class.getDeclaredMethod(
-			"getRecognizerType", RuleDependency.class);
-		m.setAccessible(true);
 		try {
-			m.invoke(null, dep);
-			fail("expected UnsupportedOperationException via InvocationTargetException");
+			invokeStatic(RuleDependencyProcessor.class, "getRecognizerType",
+				new Class<?>[] { RuleDependency.class }, singleDep);
+			fail("expected UnsupportedOperationException");
 		}
-		catch (java.lang.reflect.InvocationTargetException ex) {
-			assertTrue(ex.getCause() instanceof UnsupportedOperationException
-				|| ex.getCause() instanceof javax.lang.model.type.MirroredTypeException);
+		catch (UnsupportedOperationException expected) {
+			assertNotNull(expected);
 		}
 	}
 
-	/**
-	 * Full annotation-processing round: multi-rule ATN with rule invocations,
-	 * version mismatches, unknown rules, unimplemented dependents, and
-	 * {@link RuleDependencies} containers so {@code findRuleDependencyProperty}
-	 * and {@code checkDependencies} execute end-to-end.
-	 */
 	@Test
-	public void annotationProcessorValidatesDependenciesViaJavaCompiler() throws Exception {
+	public void stubbedMirrorsAndMalformedProperties() throws Exception {
+		MockProcEnv env = new MockProcEnv();
+		RuleDependencyProcessor proc = env.initProcessor();
+		Class<?>[] checkSig = { List.class, TypeMirror.class };
+		Class<?>[] findSig = { Tuple2.class, RuleDependencyProcessor.RuleDependencyProperty.class };
+		Class<?>[] innerSig = { Tuple2.class, AnnotationMirror.class, RuleDependencyProcessor.RuleDependencyProperty.class };
+
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.depTuple(env.otherType, 0, 0, Dependents.SELF)), env.recType);
+
+		env.messages.clear();
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.depTuple(env.recType, 99, 0, Dependents.SELF)), env.recType);
+		assertTrue(containsMsg(env.messages, "unknown rule"));
+
+		env.messages.clear();
+		env.installBasicRules(buildWideInvocationAtn(), 0, false);
+		env.members.add(env.field("RULE_f", true, Integer.valueOf(5)));
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.depTuple(env.recType, 0, 0, Dependents.PARENTS, Dependents.CHILDREN)),
+			env.recType);
+
+		env.messages.clear();
+		env.installBasicRules(null, 0, false);
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.depTuple(env.recType, 0, 5, Dependents.SELF)), env.recType);
+		assertTrue(containsMsg(env.messages, "maximum dependency version"));
+
+		env.messages.clear();
+		env.installBasicRules(null, 2, false);
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.depTuple(env.recType, 0, 0, Dependents.SELF)), env.recType);
+		assertTrue(containsMsg(env.messages, "has version"));
+
+		env.messages.clear();
+		env.installBasicRules(null, 0, false);
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.depTuple(env.recType, 0, 0, Dependents.SIBLINGS)), env.recType);
+		assertTrue(containsMsg(env.messages, "Cannot validate"));
+
+		env.messages.clear();
+		invoke(proc, RuleDependencyProcessor.class, "checkDependencies", checkSig,
+			Collections.singletonList(env.mismatchingDepTuple()), env.recType);
+		assertTrue(containsMsg(env.messages, "Could not validate"));
+
+		// getRuleVersions with null @RuleVersion value + throwing getAnnotation
+		env.messages.clear();
+		env.members = Arrays.<Element>asList(
+			env.field("RULE_a", true, 0),
+			env.field("RULE_b", true, 1),
+			env.method("a", Collections.singletonList(env.mirror(env.ruleVerType, null)), null, false),
+			env.method("b", Collections.singletonList(env.mirror(env.ruleVerType, null)), null, true));
+		invoke(proc, RuleDependencyProcessor.class, "getRuleVersions",
+			new Class<?>[] { TypeMirror.class, String[].class }, env.recType, new String[] { "a", "b" });
+		assertTrue(containsMsg(env.messages, "Exception occurred"));
+
+		// hasRuleVersionAnnotation: missing RuleVersion type, then non-RuleVersion mirror
+		env.hideRuleVersion = true;
+		assertFalse((Boolean) invoke(proc, RuleDependencyProcessor.class, "hasRuleVersionAnnotation",
+			new Class<?>[] { ExecutableElement.class },
+			env.method("a", Collections.singletonList(env.mirror(env.ruleVerType, null)), null, false)));
+		env.hideRuleVersion = false;
+		assertFalse((Boolean) invoke(proc, RuleDependencyProcessor.class, "hasRuleVersionAnnotation",
+			new Class<?>[] { ExecutableElement.class },
+			env.method("a", Collections.singletonList(env.mirror(env.ruleDepType, null)), null, false)));
+
+		// Outer container & inner findRuleDependencyProperty malformed cases
+		Tuple2<RuleDependency, Element> dep = env.depTuple(env.recType, 1, 1, Dependents.SELF);
+		Object[][] outerCases = {
+			{ "value()", env.annVal("nope"), "Expected array" },
+			{ "value()", env.annVal(Collections.singletonList("x")), "Expected RuleDependency annotation mirror" },
+			{ "other()", env.annVal(1), "Unexpected annotation property" },
+			{ "value()", env.annVal(Collections.singletonList(env.namedMirror(env.ruleDepType, "rule()", "bad"))), null }
+		};
+		for (Object[] c : outerCases) {
+			env.messages.clear();
+			AnnotationMirror container = env.namedMirror(env.ruleDepsType, (String) c[0], c[1]);
+			Tuple2<RuleDependency, Element> wrapped = Tuple.create(dep.getItem1(),
+				env.element("w", null, null, Collections.singletonList(container)));
+			assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", findSig,
+				wrapped, RuleDependencyProcessor.RuleDependencyProperty.RULE));
+			if (c[2] != null) {
+				assertTrue("Missing " + c[2] + " in " + env.messages, containsMsg(env.messages, (String) c[2]));
+			}
+		}
+
+		RuleDependencyProcessor.RuleDependencyProperty RULE = RuleDependencyProcessor.RuleDependencyProperty.RULE;
+		RuleDependencyProcessor.RuleDependencyProperty REC = RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER;
+		RuleDependencyProcessor.RuleDependencyProperty VER = RuleDependencyProcessor.RuleDependencyProperty.VERSION;
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "rule()", "no"), RULE));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "recognizer()", "no"), REC));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.otherType), REC));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "version()", "no"), VER));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "version()", 9), VER));
+		assertNotNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.recType), REC));
+
+		env.messages.clear();
+		AnnotationMirror emptyMirror = env.mirror(env.ruleDepType, null);
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig, dep, emptyMirror, VER));
+		assertTrue(containsMsg(env.messages, "recognizer()") && containsMsg(env.messages, "rule()")
+			&& containsMsg(env.messages, "version()"));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig, dep, emptyMirror, REC));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig, dep, emptyMirror, RULE));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.recType, "version()", 1), VER));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.recType, "rule()", 1), VER));
+	}
+
+	@Test
+	public void cyclicGraphBoundsAndFieldMethodEdges() {
+		String cyclicAtn = buildCyclicThreeRuleSerializedAtn();
+		MockProcEnv env = new MockProcEnv();
+		AnnotationMirror verMirror = env.mirror(env.ruleVerType, null);
+		AnnotationMirror otherMirror = env.mirror(env.otherAnnType, null);
+
+		// Scenario A: only RULE_r0 declared so relation indices >= ruleVersions.length
+		env.members = Arrays.<Element>asList(
+			env.field("RULE_", true, 0),
+			env.field("RULE_Upper", true, 0),
+			env.field("RULE_neg", true, -1),
+			env.field("RULE_r0", true, 0),
+			env.field("OTHER_STR", true, "ignored"),
+			env.field("_serializedATN", false, "nonstatic"),
+			env.field("_serializedATN", true, 123),
+			env.field("_serializedATN", true, cyclicAtn),
+			env.method("r0", Collections.<AnnotationMirror>emptyList(), null, false),
+			env.method("r0", Collections.singletonList(verMirror), env.ruleVersion(1), false));
+
+		AnnotationMirror depMirror = env.namedMirror(env.ruleDepType,
+			"recognizer()", env.recType, "rule()", -1, "version()", 1);
+		Set<Element> elsA = new HashSet<Element>(Arrays.asList(
+			env.element("elAll", env.ruleDep(env.recType, 0, 1,
+				Dependents.PARENTS, Dependents.CHILDREN, Dependents.ANCESTORS, Dependents.DESCENDANTS),
+				null, Collections.<AnnotationMirror>emptyList()),
+			env.element("elNeg", env.ruleDep(env.recType, -1, 1, Dependents.SELF),
+				null, Arrays.asList(otherMirror, depMirror)),
+			env.element("elOob", env.ruleDep(env.recType, 5, 1, Dependents.SELF),
+				null, Collections.<AnnotationMirror>emptyList())));
+
+		RuleDependencyProcessor proc = env.initProcessor();
+		assertTrue(proc.process(Collections.<TypeElement>emptySet(),
+			env.roundEnv(elsA, Collections.<Element>emptySet(), false)));
+		assertTrue(containsMsg(env.messages, "unknown rule -1@1"));
+		assertTrue(containsMsg(env.messages, "unknown rule 5@1"));
+		assertTrue(containsMsg(env.messages, "Rule index -1"));
+
+		// Scenario B: all 3 rules declared -> checked.get(...) == true + SIBLINGS warning
+		env.messages.clear();
+		env.members = Arrays.<Element>asList(
+			env.field("RULE_r0", true, 0),
+			env.field("RULE_r1", true, 1),
+			env.field("RULE_r2", true, 2),
+			env.field("_serializedATN", true, cyclicAtn),
+			env.method("r0", Collections.singletonList(verMirror), env.ruleVersion(1), false),
+			env.method("r1", Collections.singletonList(verMirror), env.ruleVersion(1), false),
+			env.method("r2", Collections.singletonList(verMirror), env.ruleVersion(1), false));
+		Element elCycle = env.element("elCycle", env.ruleDep(env.recType, 0, 1,
+			Dependents.PARENTS, Dependents.CHILDREN, Dependents.ANCESTORS, Dependents.DESCENDANTS, Dependents.SIBLINGS),
+			null, Collections.<AnnotationMirror>emptyList());
+		assertTrue(proc.process(Collections.<TypeElement>emptySet(),
+			env.roundEnv(Collections.singleton(elCycle), Collections.<Element>emptySet(), false)));
+		assertTrue(containsMsg(env.messages, "WARNING:Cannot validate the following dependents"));
+	}
+
+	@Test
+	public void annotationProcessorEndToEndViaJavaCompiler() throws Exception {
 		JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
 		if (compiler == null) {
-			return; // no JDK compiler in this environment
+			return;
 		}
+		ATN atn = RuntimeCoreTestSupport.buildChainInvocationAtn(3);
+		String serLiteral = toJavaStringLiteral(ATNSerializer.getSerializedAsString(atn, Arrays.asList("a", "b", "c")));
 
-		ATN atn = buildRuleInvocationAtn();
-		String serialized = ATNSerializer.getSerializedAsString(atn, Arrays.asList("a", "b", "c"));
-
-		File tmp = Files.createTempDirectory("rdp-test").toFile();
+		File tmp = Files.createTempDirectory("rdp-e2e").toFile();
 		tmp.deleteOnExit();
-		File srcDir = new File(tmp, "src");
-		File pkg = new File(srcDir, "proc");
-		pkg.mkdirs();
 		File out = new File(tmp, "classes");
 		out.mkdirs();
 
-		String recognizerSrc =
-			"package proc;\n" +
-			"import org.antlr.v4.runtime.*;\n" +
-			"import org.antlr.v4.runtime.atn.*;\n" +
+		File pkg1 = new File(tmp, "src/proc");
+		pkg1.mkdirs();
+		File pJava = new File(pkg1, "P.java");
+		File uJava = new File(pkg1, "U.java");
+		writeFile(pJava,
+			"package proc;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
 			"public class P extends Recognizer<Token, ATNSimulator> {\n" +
-			"  public static final int RULE_a = 0;\n" +
-			"  public static final int RULE_b = 1;\n" +
-			"  public static final int RULE_c = 2;\n" +
-			"  public static final int RULE_Bad = 3;\n" + // uppercase after RULE_ => skipped
-			"  public static final int RULE_a$variant = 0;\n" + // left-factored pseudo-rule
-			"  public static final int RULE_d = 3;\n" + // no @RuleVersion method
-			"  public static final int RULE_neg = -1;\n" + // negative index skipped / oob
-			"  public static final String[] ruleNames = new String[]{\"a\",\"b\",\"c\",\"d\"};\n" +
-			"  public static final String _serializedATN = " + toJavaStringLiteral(serialized) + ";\n" +
+			"  public static final int RULE_a = 0, RULE_b = 1, RULE_c = 2, RULE_Bad = 3, RULE_a$variant = 0, RULE_d = 3, RULE_neg = -1;\n" +
+			"  public static final String[] ruleNames = {\"a\",\"b\",\"c\",\"d\"};\n" +
+			"  public static final String _serializedATN = " + serLiteral + ";\n" +
 			"  @RuleVersion(1) public void a() {}\n" +
 			"  @RuleVersion(2) public void b() {}\n" +
 			"  @RuleVersion(0) public void c() {}\n" +
-			// method without @RuleVersion so hasRuleVersionAnnotation returns false for name match
 			"  public void notARule() {}\n" +
 			"  public String[] getTokenNames() { return new String[0]; }\n" +
 			"  public String[] getRuleNames() { return ruleNames; }\n" +
 			"  public String getGrammarFileName() { return \"P.g4\"; }\n" +
 			"  public IntStream getInputStream() { return null; }\n" +
-			"}\n";
+			"}\n");
+		writeFile(uJava,
+			"package proc;\nimport org.antlr.v4.runtime.*;\npublic class U {\n" +
+			"  @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.SELF,Dependents.CHILDREN,\n" +
+			"    Dependents.PARENTS,Dependents.ANCESTORS,Dependents.DESCENDANTS,Dependents.SIBLINGS}) int full;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=99, version=0) int unknown;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=1, version=0, dependents={Dependents.SELF,Dependents.PARENTS,\n" +
+			"    Dependents.CHILDREN,Dependents.ANCESTORS,Dependents.DESCENDANTS}) int lowVer;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=2, version=5) int highDec;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=1, version=0, dependents={Dependents.PARENTS}) int parMis;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=2, version=0, dependents={Dependents.ANCESTORS}) int ancOnly;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=0, version=0, dependents={Dependents.DESCENDANTS}) int descOnly;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=0, version=0, dependents={Dependents.CHILDREN}) int chOnly;\n" +
+			"  @RuleDependencies({@RuleDependency(recognizer=P.class, rule=0, version=2), @RuleDependency(recognizer=P.class, rule=77, version=1)}) int multi;\n" +
+			"  @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.CHILDREN,Dependents.DESCENDANTS}) int okCh;\n" +
+			"}\n");
 
-		String userSrc =
-			"package proc;\n" +
-			"import org.antlr.v4.runtime.*;\n" +
-			"public class U {\n" +
-			// full dependent set including unimplemented SIBLINGS
-			"  @RuleDependency(recognizer = P.class, rule = 0, version = 2,\n" +
-			"    dependents = {Dependents.SELF, Dependents.CHILDREN, Dependents.PARENTS,\n" +
-			"      Dependents.ANCESTORS, Dependents.DESCENDANTS, Dependents.SIBLINGS})\n" +
-			"  int full;\n" +
-			// unknown rule index
-			"  @RuleDependency(recognizer = P.class, rule = 99, version = 0)\n" +
-			"  int unknown;\n" +
-			// actual version of b is 2 > declared 0 (self + relations)
-			"  @RuleDependency(recognizer = P.class, rule = 1, version = 0,\n" +
-			"    dependents = {Dependents.SELF, Dependents.PARENTS, Dependents.CHILDREN,\n" +
-			"      Dependents.ANCESTORS, Dependents.DESCENDANTS})\n" +
-			"  int lowVersion;\n" +
-			// declared version higher than any related rule version
-			"  @RuleDependency(recognizer = P.class, rule = 2, version = 5)\n" +
-			"  int highDeclared;\n" +
-			// relation-focused dependency that still mismatches on parent (a@1)
-			"  @RuleDependency(recognizer = P.class, rule = 1, version = 0,\n" +
-			"    dependents = {Dependents.PARENTS})\n" +
-			"  int parentMismatch;\n" +
-			// ANCESTORS only (no PARENTS) so ancestor loop body runs, not skipped via checked
-			"  @RuleDependency(recognizer = P.class, rule = 2, version = 0,\n" +
-			"    dependents = {Dependents.ANCESTORS})\n" +
-			"  int ancestorsOnly;\n" +
-			// DESCENDANTS only
-			"  @RuleDependency(recognizer = P.class, rule = 0, version = 0,\n" +
-			"    dependents = {Dependents.DESCENDANTS})\n" +
-			"  int descendantsOnly;\n" +
-			// CHILDREN only with version mismatch on child
-			"  @RuleDependency(recognizer = P.class, rule = 0, version = 0,\n" +
-			"    dependents = {Dependents.CHILDREN})\n" +
-			"  int childrenOnly;\n" +
-			// RuleDependencies container — force error so findRuleDependencyProperty walks value()
-			"  @RuleDependencies({\n" +
-			"    @RuleDependency(recognizer = P.class, rule = 0, version = 2),\n" +
-			"    @RuleDependency(recognizer = P.class, rule = 77, version = 1)\n" +
-			"  })\n" +
-			"  int multi;\n" +
-			// valid dependency exercising children/descendants without error
-			"  @RuleDependency(recognizer = P.class, rule = 0, version = 2,\n" +
-			"    dependents = {Dependents.CHILDREN, Dependents.DESCENDANTS})\n" +
-			"  int okChildren;\n" +
-			"}\n";
-
-		write(new File(pkg, "P.java"), recognizerSrc);
-		write(new File(pkg, "U.java"), userSrc);
-
-		// Second compilation unit: missing _serializedATN exercises extractRuleRelations null path
-		// (process may NPE on default PARENTS — isolated so main coverage above is unaffected)
-		String noAtnSrc =
-			"package proc2;\n" +
-			"import org.antlr.v4.runtime.*;\n" +
-			"import org.antlr.v4.runtime.atn.*;\n" +
+		File pkg2 = new File(tmp, "src/proc2");
+		pkg2.mkdirs();
+		File qJava = new File(pkg2, "Q.java");
+		writeFile(qJava,
+			"package proc2;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
 			"public class Q extends Recognizer<Token, ATNSimulator> {\n" +
 			"  public static final int RULE_r = 0;\n" +
-			"  public static final String[] ruleNames = new String[]{\"r\"};\n" +
+			"  public static final String[] ruleNames = {\"r\"};\n" +
 			"  @RuleVersion(0) public void r() {}\n" +
 			"  public String[] getTokenNames() { return new String[0]; }\n" +
 			"  public String[] getRuleNames() { return ruleNames; }\n" +
 			"  public String getGrammarFileName() { return \"Q.g4\"; }\n" +
 			"  public IntStream getInputStream() { return null; }\n" +
 			"}\n" +
-			"class QUser {\n" +
-			"  @RuleDependency(recognizer = Q.class, rule = 0, version = 0)\n" +
-			"  int x;\n" +
-			"}\n";
-		File pkg2 = new File(srcDir, "proc2");
-		pkg2.mkdirs();
-		write(new File(pkg2, "Q.java"), noAtnSrc);
+			"class QUser { @RuleDependency(recognizer=Q.class, rule=0, version=0) int x; }\n");
 
-		String cp = buildClasspath();
-		DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<JavaFileObject>();
-		StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8);
-		try {
-			Iterable<? extends JavaFileObject> units = fm.getJavaFileObjects(
-				new File(pkg, "P.java"), new File(pkg, "U.java"));
-
-			StringWriter compilerOut = new StringWriter();
-			List<String> options = Arrays.asList(
-				"-classpath", cp,
-				"-d", out.getAbsolutePath(),
-				"-processor", RuleDependencyProcessor.class.getName(),
-				"-proc:only"
-			);
-
-			JavaCompiler.CompilationTask task = compiler.getTask(
-				compilerOut, fm, diagnostics, options, null, units);
-			Boolean ok = task.call();
-			assertNotNull(ok);
-
-			String allMsgs = messagesOf(diagnostics) + compilerOut;
-			// Processor ran and validated
-			assertTrue("expected validation note, got: " + allMsgs,
-				allMsgs.contains("Validating") || allMsgs.contains("ANTLR 4")
-					|| allMsgs.contains("Rule dependency") || allMsgs.contains("unknown rule")
-					|| allMsgs.contains("dependents"));
-			assertTrue("expected unknown-rule diagnostic, got: " + allMsgs,
-				allMsgs.contains("unknown rule") || allMsgs.contains("99"));
-			assertTrue("expected version mismatch, got: " + allMsgs,
-				allMsgs.contains("version mismatch") || allMsgs.contains("expected"));
-			assertTrue("expected unimplemented dependents warning, got: " + allMsgs,
-				allMsgs.contains("SIBLINGS") || allMsgs.contains("dependents")
-					|| allMsgs.contains("Cannot validate"));
-
-			// Missing-ATN compile: tolerate NPE from null RuleRelations
-			diagnostics = new DiagnosticCollector<JavaFileObject>();
-			Iterable<? extends JavaFileObject> units2 = fm.getJavaFileObjects(new File(pkg2, "Q.java"));
-			try {
-				compiler.getTask(new StringWriter(), fm, diagnostics, options, null, units2).call();
-			}
-			catch (RuntimeException expected) {
-				assertNotNull(expected);
-			}
-		}
-		finally {
-			fm.close();
-		}
-	}
-
-	@Test
-	public void annotationProcessorCompatibleDependencyOnly() throws Exception {
-		JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-		if (compiler == null) {
-			return;
-		}
-
-		ATN atn = buildRuleInvocationAtn();
-		String serialized = ATNSerializer.getSerializedAsString(atn, Arrays.asList("a", "b", "c"));
-
-		File tmp = Files.createTempDirectory("rdp-ok").toFile();
-		tmp.deleteOnExit();
-		File pkg = new File(tmp, "src/ok");
-		pkg.mkdirs();
-		File out = new File(tmp, "classes");
-		out.mkdirs();
-
-		String src =
-			"package ok;\n" +
-			"import org.antlr.v4.runtime.*;\n" +
-			"import org.antlr.v4.runtime.atn.*;\n" +
+		File pkg3 = new File(tmp, "src/ok");
+		pkg3.mkdirs();
+		File rJava = new File(pkg3, "R.java");
+		writeFile(rJava,
+			"package ok;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
 			"class R extends Recognizer<Token, ATNSimulator> {\n" +
-			"  public static final int RULE_a = 0;\n" +
-			"  public static final int RULE_b = 1;\n" +
-			"  public static final int RULE_c = 2;\n" +
-			"  public static final String[] ruleNames = new String[]{\"a\",\"b\",\"c\"};\n" +
-			"  public static final String _serializedATN = " + toJavaStringLiteral(serialized) + ";\n" +
+			"  public static final int RULE_a = 0, RULE_b = 1, RULE_c = 2;\n" +
+			"  public static final String[] ruleNames = {\"a\",\"b\",\"c\"};\n" +
+			"  public static final String _serializedATN = " + serLiteral + ";\n" +
 			"  @RuleVersion(1) public void a() {}\n" +
 			"  @RuleVersion(2) public void b() {}\n" +
 			"  @RuleVersion(0) public void c() {}\n" +
@@ -456,270 +428,51 @@ public class TestRuleDependencyProcessor {
 			"  public IntStream getInputStream() { return null; }\n" +
 			"}\n" +
 			"class User {\n" +
-			"  @RuleDependency(recognizer = R.class, rule = 0, version = 2,\n" +
-			"    dependents = {Dependents.SELF, Dependents.CHILDREN, Dependents.DESCENDANTS,\n" +
-			"      Dependents.PARENTS, Dependents.ANCESTORS})\n" +
-			"  int ok;\n" +
-			"  @RuleDependencies({@RuleDependency(recognizer = R.class, rule = 2, version = 0)})\n" +
-			"  int multiOk;\n" +
-			"}\n";
-		write(new File(pkg, "R.java"), src);
+			"  @RuleDependency(recognizer=R.class, rule=0, version=2, dependents={Dependents.SELF,Dependents.CHILDREN,\n" +
+			"    Dependents.DESCENDANTS,Dependents.PARENTS,Dependents.ANCESTORS}) int ok;\n" +
+			"  @RuleDependencies({@RuleDependency(recognizer=R.class, rule=2, version=2)}) int multiOk;\n" +
+			"}\n");
 
-		DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<JavaFileObject>();
-		StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8);
+		List<String> opts = Arrays.asList("-classpath", buildClasspath(), "-d", out.getAbsolutePath(),
+			"-processor", RuleDependencyProcessor.class.getName(), "-proc:only");
+		DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<JavaFileObject>();
+		StandardJavaFileManager fm = compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8);
 		try {
-			List<String> options = Arrays.asList(
-				"-classpath", buildClasspath(),
-				"-d", out.getAbsolutePath(),
-				"-processor", RuleDependencyProcessor.class.getName(),
-				"-proc:only"
-			);
-			Boolean ok = compiler.getTask(new StringWriter(), fm, diagnostics, options, null,
-				fm.getJavaFileObjects(new File(pkg, "R.java"))).call();
-			assertNotNull(ok);
-			String msgs = messagesOf(diagnostics);
-			assertTrue(msgs.contains("Validating") || msgs.isEmpty() || ok);
+			StringWriter sw = new StringWriter();
+			assertNotNull(compiler.getTask(sw, fm, diags, opts, null, fm.getJavaFileObjects(pJava, uJava)).call());
+			String all = diagText(diags) + sw;
+			assertTrue(all, all.contains("unknown rule"));
+			assertTrue(all, all.contains("version mismatch") || all.contains("expected"));
+			assertTrue(all, all.contains("SIBLINGS") || all.contains("Cannot validate"));
+
+			diags = new DiagnosticCollector<JavaFileObject>();
+			Boolean qOk = compiler.getTask(new StringWriter(), fm, diags, opts, null, fm.getJavaFileObjects(qJava)).call();
+			assertEquals(Boolean.FALSE, qOk);
+			assertTrue(diagText(diags), diagText(diags).contains("Could not retrieve serialized ATN from grammar."));
+
+			diags = new DiagnosticCollector<JavaFileObject>();
+			Boolean ok = compiler.getTask(new StringWriter(), fm, diags, opts, null, fm.getJavaFileObjects(rJava)).call();
+			assertEquals(Boolean.TRUE, ok);
+			assertTrue(diagText(diags), diagText(diags).contains("Validating"));
+			for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+				assertTrue("unexpected error on rJava: " + d, d.getKind() != Diagnostic.Kind.ERROR);
+			}
 		}
 		finally {
 			fm.close();
 		}
 	}
 
-	@Test
-	public void stubbedMirrorsCoverUncheckedBranches() throws Exception {
-		DepEnv env = new DepEnv();
-		RuleDependencyProcessor processor = env.processor();
-
-		// recognizer type is not assignable to the grouped type
-		env.invokeCheck(processor, Collections.singletonList(
-			env.dependency(env.otherType, 0, 0, new Dependents[] { Dependents.SELF })),
-			env.recognizerType);
-
-		// unknown rule, no annotation mirror for the property
-		env.messages.clear();
-		env.invokeCheck(processor, Collections.singletonList(
-			env.dependency(env.recognizerType, 99, 0, new Dependents[] { Dependents.SELF })),
-			env.recognizerType);
-		assertTrue(env.messages.toString(), contains(env.messages, "unknown rule"));
-
-		// child 5 is also a parent, and the RULE_ table includes index 5 so the
-		// already-checked continue (not the out-of-range jump) runs
-		env.messages.clear();
-		env.installRules(buildWideInvocationAtn(), 0, false);
-		env.members.add(env.fieldPublic("RULE_f", Integer.valueOf(5)));
-		env.invokeCheck(processor, Collections.singletonList(
-			env.dependency(env.recognizerType, 0, 0,
-				new Dependents[] { Dependents.PARENTS, Dependents.CHILDREN })),
-			env.recognizerType);
-
-		// declared version above every actual version, mirror missing
-		env.messages.clear();
-		env.installRules(null, 0, false);
-		env.invokeCheck(processor, Collections.singletonList(
-			env.dependency(env.recognizerType, 0, 5, new Dependents[] { Dependents.SELF })),
-			env.recognizerType);
-		assertTrue(env.messages.toString(), contains(env.messages, "maximum dependency version"));
-
-		// actual version above the declaration, mirror missing
-		env.messages.clear();
-		env.installRules(null, 2, false);
-		env.invokeCheck(processor, Collections.singletonList(
-			env.dependency(env.recognizerType, 0, 0, new Dependents[] { Dependents.SELF })),
-			env.recognizerType);
-		assertTrue(env.messages.toString(), contains(env.messages, "has version"));
-
-		// unimplemented SIBLINGS and no dependents mirror
-		env.messages.clear();
-		env.installRules(null, 0, false);
-		env.invokeCheck(processor, Collections.singletonList(
-			env.dependency(env.recognizerType, 0, 0, new Dependents[] { Dependents.SIBLINGS })),
-			env.recognizerType);
-		assertTrue(env.messages.toString(), contains(env.messages, "Cannot validate"));
-
-		// annotation member type does not match
-		env.messages.clear();
-		env.invokeCheck(processor, Collections.singletonList(env.mismatchingDependency()), env.recognizerType);
-		assertTrue(env.messages.toString(), contains(env.messages, "Could not validate"));
-
-		// @RuleVersion mirror present but runtime value is null, then getAnnotation throws
-		env.messages.clear();
-		env.installSplitRules();
-		env.invokeGetRuleVersions(processor);
-		assertTrue(env.messages.toString(), contains(env.messages, "Exception occurred"));
-
-		// RuleVersion type missing, then a mirror that is not RuleVersion
-		processor = env.processor();
-		env.hideRuleVersion = true;
-		assertFalse(env.invokeHasRuleVersion(processor, env.method("a", null, true)));
-		env.hideRuleVersion = false;
-		assertFalse(env.invokeHasRuleVersion(processor, env.method("a", null, false)));
-
-		// RuleDependencies.value() is null
-		List<Tuple2<RuleDependency, Element>> none = RuleDependencyProcessor.getDependencies(env.nullValueRound());
-		assertTrue(none.isEmpty());
-
-		// malformed mirrors inside findRuleDependencyProperty
-		env.messages.clear();
-		processor = env.processor();
-		Tuple2<RuleDependency, Element> dep = env.dependency(
-			env.recognizerType, 1, 1, new Dependents[] { Dependents.SELF });
-		assertNull(env.invokeFind(processor, dep, env.mirrorWith("value()", annotationValue("nope")),
-			RuleDependencyProcessor.RuleDependencyProperty.RULE));
-		assertTrue(contains(env.messages, "Expected array"));
-
-		env.messages.clear();
-		assertNull(env.invokeFind(processor, dep, env.mirrorWith("value()", annotationValue(Collections.singletonList("x"))),
-			RuleDependencyProcessor.RuleDependencyProperty.RULE));
-		assertTrue(contains(env.messages, "Expected RuleDependency annotation mirror"));
-
-		env.messages.clear();
-		assertNull(env.invokeFind(processor, dep, env.mirrorWith("other()", annotationValue(1)),
-			RuleDependencyProcessor.RuleDependencyProperty.RULE));
-		assertTrue(contains(env.messages, "Unexpected annotation property"));
-
-		AnnotationMirror inner = env.ruleMirror(Collections.singletonMap("rule()", annotationValue("bad")));
-		env.messages.clear();
-		assertNull(env.invokeFind(processor, dep,
-			env.mirrorWith("value()", annotationValue(Collections.singletonList(inner))),
-			RuleDependencyProcessor.RuleDependencyProperty.RULE));
-
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.singletonMap("rule()", annotationValue("no"))),
-			RuleDependencyProcessor.RuleDependencyProperty.RULE));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.singletonMap("recognizer()", annotationValue("no"))),
-			RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.singletonMap("recognizer()", annotationValue(env.otherType))),
-			RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.singletonMap("version()", annotationValue("no"))),
-			RuleDependencyProcessor.RuleDependencyProperty.VERSION));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.singletonMap("version()", annotationValue(9))),
-			RuleDependencyProcessor.RuleDependencyProperty.VERSION));
-		assertNotNull(env.invokeInner(processor, dep,
-			env.ruleMirror(Collections.singletonMap("recognizer()", annotationValue(env.recognizerType))),
-			RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER));
-
-		env.messages.clear();
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.<String, AnnotationValue>emptyMap()),
-			RuleDependencyProcessor.RuleDependencyProperty.VERSION));
-		assertTrue(env.messages.toString(), contains(env.messages, "recognizer()"));
-		assertTrue(contains(env.messages, "rule()"));
-		assertTrue(contains(env.messages, "version()"));
-
-		env.messages.clear();
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.<String, AnnotationValue>emptyMap()),
-			RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(Collections.<String, AnnotationValue>emptyMap()),
-			RuleDependencyProcessor.RuleDependencyProperty.RULE));
-
-		// recognizer present, rule absent, version present: fall out of the early return
-		java.util.Map<String, AnnotationValue> recognizerAndVersion = new java.util.LinkedHashMap<String, AnnotationValue>();
-		recognizerAndVersion.put("recognizer()", annotationValue(env.recognizerType));
-		recognizerAndVersion.put("version()", annotationValue(Integer.valueOf(1)));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(recognizerAndVersion),
-			RuleDependencyProcessor.RuleDependencyProperty.VERSION));
-
-		java.util.Map<String, AnnotationValue> recognizerAndRule = new java.util.LinkedHashMap<String, AnnotationValue>();
-		recognizerAndRule.put("recognizer()", annotationValue(env.recognizerType));
-		recognizerAndRule.put("rule()", annotationValue(Integer.valueOf(1)));
-		assertNull(env.invokeInner(processor, dep, env.ruleMirror(recognizerAndRule),
-			RuleDependencyProcessor.RuleDependencyProperty.VERSION));
-	}
-
-	static boolean contains(List<String> messages, String fragment) {
-		for (String message : messages) {
-			if (message.contains(fragment)) {
+	private static boolean containsMsg(List<String> messages, String fragment) {
+		for (String m : messages) {
+			if (m.contains(fragment)) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	static AnnotationValue annotationValue(final Object value) {
-		return (AnnotationValue) Proxy.newProxyInstance(AnnotationValue.class.getClassLoader(),
-			new Class<?>[] { AnnotationValue.class },
-			new InvocationHandler() {
-				@Override
-				public Object invoke(Object proxy, Method method, Object[] args) {
-					if ("getValue".equals(method.getName())) {
-						return value;
-					}
-					if ("toString".equals(method.getName())) {
-						return String.valueOf(value);
-					}
-					if ("hashCode".equals(method.getName())) {
-						return System.identityHashCode(proxy);
-					}
-					if ("equals".equals(method.getName())) {
-						return proxy == args[0];
-					}
-					return null;
-				}
-			});
-	}
-
-	// ---------- helpers ----------
-
-	/**
-	 * Parser ATN: {@code a -> b -> c}; {@code c} matches token type 1.
-	 * Rule transitions sit on epsilon-only states so {@code extractRuleRelations} sees them.
-	 */
-	static ATN buildRuleInvocationAtn() {
-		ATN atn = new ATN(ATNType.PARSER, 1);
-
-		RuleStartState aStart = new RuleStartState();
-		aStart.ruleIndex = 0;
-		BasicState aCall = new BasicState();
-		aCall.ruleIndex = 0;
-		BasicState aFollow = new BasicState();
-		aFollow.ruleIndex = 0;
-		RuleStopState aStop = new RuleStopState();
-		aStop.ruleIndex = 0;
-		aStart.stopState = aStop;
-
-		RuleStartState bStart = new RuleStartState();
-		bStart.ruleIndex = 1;
-		BasicState bCall = new BasicState();
-		bCall.ruleIndex = 1;
-		BasicState bFollow = new BasicState();
-		bFollow.ruleIndex = 1;
-		RuleStopState bStop = new RuleStopState();
-		bStop.ruleIndex = 1;
-		bStart.stopState = bStop;
-
-		RuleStartState cStart = new RuleStartState();
-		cStart.ruleIndex = 2;
-		BasicState cMid = new BasicState();
-		cMid.ruleIndex = 2;
-		RuleStopState cStop = new RuleStopState();
-		cStop.ruleIndex = 2;
-		cStart.stopState = cStop;
-
-		for (ATNState s : new ATNState[] {
-			aStart, aCall, aFollow, aStop,
-			bStart, bCall, bFollow, bStop,
-			cStart, cMid, cStop
-		}) {
-			atn.addState(s);
-		}
-
-		aStart.addTransition(new EpsilonTransition(aCall));
-		aCall.addTransition(new RuleTransition(bStart, 1, 0, aFollow));
-		aFollow.addTransition(new EpsilonTransition(aStop));
-
-		bStart.addTransition(new EpsilonTransition(bCall));
-		bCall.addTransition(new RuleTransition(cStart, 2, 0, bFollow));
-		bFollow.addTransition(new EpsilonTransition(bStop));
-
-		cStart.addTransition(new AtomTransition(cMid, 1));
-		cMid.addTransition(new EpsilonTransition(cStop));
-
-		atn.ruleToStartState = new RuleStartState[] { aStart, bStart, cStart };
-		atn.ruleToStopState = new RuleStopState[] { aStop, bStop, cStop };
-		atn.clearDFA();
-		return atn;
-	}
-
-	/** Rule 0 calls rule 5 and rule 5 calls rule 0, so relation bits sit outside a 1-slot RULE_ table. */
-	static ATN buildWideInvocationAtn() {
+	private static ATN buildWideInvocationAtn() {
 		ATN atn = new ATN(ATNType.PARSER, 1);
 		RuleStartState[] starts = new RuleStartState[6];
 		RuleStopState[] stops = new RuleStopState[6];
@@ -735,72 +488,77 @@ public class TestRuleDependencyProcessor {
 				starts[i].addTransition(new EpsilonTransition(stops[i]));
 			}
 		}
-		BasicState call0 = new BasicState();
-		BasicState follow0 = new BasicState();
-		call0.ruleIndex = 0;
-		follow0.ruleIndex = 0;
-		atn.addState(call0);
-		atn.addState(follow0);
-		starts[0].addTransition(new EpsilonTransition(call0));
-		call0.addTransition(new RuleTransition(starts[5], 5, 0, follow0));
-		follow0.addTransition(new EpsilonTransition(stops[0]));
-
-		BasicState call5 = new BasicState();
-		BasicState follow5 = new BasicState();
-		call5.ruleIndex = 5;
-		follow5.ruleIndex = 5;
-		atn.addState(call5);
-		atn.addState(follow5);
-		starts[5].addTransition(new EpsilonTransition(call5));
-		call5.addTransition(new RuleTransition(starts[0], 0, 0, follow5));
-		follow5.addTransition(new EpsilonTransition(stops[5]));
-
+		addRuleCall(atn, starts, stops, 0, 5);
+		addRuleCall(atn, starts, stops, 5, 0);
 		atn.ruleToStartState = starts;
 		atn.ruleToStopState = stops;
 		atn.clearDFA();
 		return atn;
 	}
 
-	/**
-	 * Escape a string as a Java source literal. Avoids bare {@code \\u000a}/{@code \\u000d}
-	 * which the Java lexer would turn into real newlines before string lexing.
-	 */
-	static String toJavaStringLiteral(String s) {
-		StringBuilder sb = new StringBuilder(s.length() * 6 + 2);
-		sb.append('"');
-		for (int i = 0; i < s.length(); i++) {
-			char c = s.charAt(i);
-			switch (c) {
-				case '\b': sb.append("\\b"); break;
-				case '\t': sb.append("\\t"); break;
-				case '\n': sb.append("\\n"); break;
-				case '\f': sb.append("\\f"); break;
-				case '\r': sb.append("\\r"); break;
-				case '\"': sb.append("\\\""); break;
-				case '\\': sb.append("\\\\"); break;
-				default:
-					if (c < 0x20 || c > 0x7e) {
-						sb.append(String.format("\\u%04x", (int) c));
-					}
-					else {
-						sb.append(c);
-					}
-			}
-		}
-		sb.append('"');
-		return sb.toString();
+	private static void addRuleCall(ATN atn, RuleStartState[] starts, RuleStopState[] stops, int from, int to) {
+		BasicState call = new BasicState();
+		BasicState follow = new BasicState();
+		call.ruleIndex = from;
+		follow.ruleIndex = from;
+		atn.addState(call);
+		atn.addState(follow);
+		starts[from].addTransition(new EpsilonTransition(call));
+		call.addTransition(new RuleTransition(starts[to], to, 0, follow));
+		follow.addTransition(new EpsilonTransition(stops[from]));
 	}
 
-	static String buildClasspath() {
+	private static String buildCyclicThreeRuleSerializedAtn() {
+		ATN atn = new ATN(ATNType.PARSER, 1);
+		RuleStartState[] starts = new RuleStartState[3];
+		RuleStopState[] stops = new RuleStopState[3];
+		for (int i = 0; i < 3; i++) {
+			starts[i] = new RuleStartState();
+			stops[i] = new RuleStopState();
+			starts[i].ruleIndex = i;
+			stops[i].ruleIndex = i;
+			starts[i].stopState = stops[i];
+			atn.addState(starts[i]);
+			atn.addState(stops[i]);
+		}
+		atn.ruleToStartState = starts;
+		atn.ruleToStopState = stops;
+		addRuleCall(atn, starts, stops, 0, 1);
+		BasicState f1a = new BasicState();
+		BasicState f1b = new BasicState();
+		f1a.ruleIndex = 1;
+		f1b.ruleIndex = 1;
+		atn.addState(f1a);
+		atn.addState(f1b);
+		starts[1].addTransition(new RuleTransition(starts[2], 2, 0, f1a));
+		f1a.addTransition(new RuleTransition(starts[0], 0, 0, f1b));
+		f1b.addTransition(new EpsilonTransition(stops[1]));
+		addRuleCall(atn, starts, stops, 2, 0);
+		return new String(ATNSerializer.getSerializedAsChars(atn, Arrays.asList("r0", "r1", "r2")));
+	}
+
+	private static String toJavaStringLiteral(String s) {
+		StringBuilder sb = new StringBuilder(s.length() * 6 + 2).append('"');
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c == '\n') sb.append("\\n");
+			else if (c == '\r') sb.append("\\r");
+			else if (c == '\"') sb.append("\\\"");
+			else if (c == '\\') sb.append("\\\\");
+			else if (c < 0x20 || c > 0x7e) sb.append(String.format("\\u%04x", (int) c));
+			else sb.append(c);
+		}
+		return sb.append('"').toString();
+	}
+
+	private static String buildClasspath() {
 		StringBuilder cp = new StringBuilder();
-		String sep = File.pathSeparator;
-		// runtime classes under test
 		File classes = new File("target/classes");
 		if (!classes.isDirectory()) {
 			classes = new File("runtime/Java/target/classes");
 		}
 		if (classes.isDirectory()) {
-			cp.append(classes.getAbsolutePath()).append(sep);
+			cp.append(classes.getAbsolutePath()).append(File.pathSeparator);
 		}
 		String sys = System.getProperty("java.class.path");
 		if (sys != null) {
@@ -809,696 +567,300 @@ public class TestRuleDependencyProcessor {
 		return cp.toString();
 	}
 
-	static String messagesOf(DiagnosticCollector<JavaFileObject> diagnostics) {
+	private static String diagText(DiagnosticCollector<JavaFileObject> diags) {
 		StringBuilder sb = new StringBuilder();
-		for (Diagnostic<? extends JavaFileObject> d : diagnostics.getDiagnostics()) {
+		for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
 			sb.append(d.getKind()).append(':').append(d.getMessage(null)).append('\n');
 		}
 		return sb.toString();
 	}
 
-	private static void write(File f, String content) throws IOException {
+	private static void writeFile(File f, String content) throws IOException {
 		Files.write(f.toPath(), content.getBytes(StandardCharsets.UTF_8));
 	}
 
-	// ---------- stubs for lightweight unit tests ----------
-
-	static class AnnotationRoundEnv implements RoundEnvironment {
-		@Override public boolean processingOver() { return false; }
-		@Override public boolean errorRaised() { return false; }
-		@Override public Set<? extends Element> getRootElements() { return Collections.emptySet(); }
-		@Override public Set<? extends Element> getElementsAnnotatedWith(TypeElement a) {
-			return Collections.emptySet();
-		}
-		@Override
-		public Set<? extends Element> getElementsAnnotatedWith(
-			Class<? extends java.lang.annotation.Annotation> a) {
-			Set<Element> set = new HashSet<Element>();
-			if (a == RuleDependency.class) {
-				set.add(new AnnotationBearingElement(
-					DependentSample.class.getDeclaredFields()[0].getAnnotation(RuleDependency.class)));
-			}
-			if (a == RuleDependencies.class) {
-				set.add(new AnnotationBearingElement(null) {
-					@Override
-					@SuppressWarnings("unchecked")
-					public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> annotationType) {
-						if (annotationType == RuleDependencies.class) {
-							return (A) DependentSample.class.getDeclaredFields()[1]
-								.getAnnotation(RuleDependencies.class);
-						}
-						return null;
-					}
-				});
-			}
-			return set;
-		}
-	}
-
-	static class AnnotationBearingElement implements Element {
-		private final RuleDependency dep;
-
-		AnnotationBearingElement(RuleDependency dep) {
-			this.dep = dep;
-		}
-
-		@Override
-		@SuppressWarnings("unchecked")
-		public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> annotationType) {
-			if (annotationType == RuleDependency.class) {
-				return (A) dep;
-			}
-			return null;
-		}
-
-		@Override public ElementKind getKind() { return ElementKind.FIELD; }
-		@Override public Set<javax.lang.model.element.Modifier> getModifiers() {
-			return Collections.emptySet();
-		}
-		@Override public javax.lang.model.element.Name getSimpleName() { return new SimpleName("x"); }
-		@Override public Element getEnclosingElement() { return null; }
-		@Override public List<? extends Element> getEnclosedElements() { return Collections.emptyList(); }
-		@Override public boolean equals(Object obj) { return this == obj; }
-		@Override public int hashCode() { return System.identityHashCode(this); }
-		@Override public javax.lang.model.type.TypeMirror asType() { return null; }
-		@Override public List<? extends AnnotationMirror> getAnnotationMirrors() {
-			return Collections.emptyList();
-		}
-		@Override public <R, P> R accept(javax.lang.model.element.ElementVisitor<R, P> v, P p) {
-			return null;
-		}
-		@Override
-		@SuppressWarnings("unchecked")
-		public <A extends java.lang.annotation.Annotation> A[] getAnnotationsByType(Class<A> a) {
-			return (A[]) java.lang.reflect.Array.newInstance(a, 0);
-		}
-	}
-
-	static class SimpleName implements javax.lang.model.element.Name {
-		private final String s;
-		SimpleName(String s) { this.s = s; }
-		@Override public int length() { return s.length(); }
-		@Override public char charAt(int index) { return s.charAt(index); }
-		@Override public CharSequence subSequence(int start, int end) { return s.subSequence(start, end); }
-		@Override public boolean contentEquals(CharSequence cs) { return s.contentEquals(cs); }
-		@Override public String toString() { return s; }
-	}
-
-	static class StubMessager implements Messager {
-		final List<String> messages = new ArrayList<String>();
-		@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg) {
-			messages.add(kind + ":" + msg);
-		}
-		@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg, Element e) {
-			printMessage(kind, msg);
-		}
-		@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg, Element e,
-										   AnnotationMirror a) {
-			printMessage(kind, msg);
-		}
-		@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg, Element e,
-										   AnnotationMirror a,
-										   javax.lang.model.element.AnnotationValue v) {
-			printMessage(kind, msg);
-		}
-	}
-
-	static class StubProcessingEnvironment implements ProcessingEnvironment {
-		final StubMessager messager = new StubMessager();
-		@Override public Map<String, String> getOptions() { return Collections.emptyMap(); }
-		@Override public Messager getMessager() { return messager; }
-		@Override public Filer getFiler() { return null; }
-		@Override public Elements getElementUtils() { return null; }
-		@Override public Types getTypeUtils() { return null; }
-		@Override public SourceVersion getSourceVersion() { return SourceVersion.RELEASE_8; }
-		@Override public Locale getLocale() { return Locale.US; }
-	}
-
-	public static class MiniRecognizer
-		extends org.antlr.v4.runtime.Recognizer<org.antlr.v4.runtime.Token, org.antlr.v4.runtime.atn.ATNSimulator> {
-		public static final int RULE_a = 0;
-		public static final int RULE_b = 1;
-		public static final String[] ruleNames = new String[] { "a", "b" };
-
-		@RuleVersion(1)
-		public void a() {}
-
-		@RuleVersion(0)
-		public void b() {}
-
-		@Override public String[] getTokenNames() { return new String[0]; }
-		@Override public String[] getRuleNames() { return ruleNames; }
-		@Override public String getGrammarFileName() { return "Mini.g4"; }
-		@Override public org.antlr.v4.runtime.IntStream getInputStream() { return null; }
-	}
-
 	static class DependentSample {
-		@RuleDependency(recognizer = MiniRecognizer.class, rule = 0, version = 1,
-			dependents = {Dependents.SELF, Dependents.CHILDREN, Dependents.PARENTS,
-				Dependents.ANCESTORS, Dependents.DESCENDANTS, Dependents.SIBLINGS})
+		@RuleDependency(recognizer = TestRuleDependencyChecker.FakeRecognizer.class, rule = 0, version = 1,
+			dependents = { Dependents.SELF, Dependents.CHILDREN, Dependents.PARENTS,
+				Dependents.ANCESTORS, Dependents.DESCENDANTS, Dependents.SIBLINGS })
 		int single;
-
-		@RuleDependencies({
-			@RuleDependency(recognizer = MiniRecognizer.class, rule = 1, version = 0)
-		})
+		@RuleDependencies({ @RuleDependency(recognizer = TestRuleDependencyChecker.FakeRecognizer.class, rule = 1, version = 0) })
 		int multi;
 	}
 
-	/**
-	 * Hand-built annotation-processing environment. Runtime {@link RuleDependency}
-	 * proxies throw {@link MirroredTypeException} the way javac mirrors do, and
-	 * element mirrors are omitted or malformed on purpose.
-	 */
-	static final class DepEnv {
+	/** Compact proxy-based annotation-processing environment for mirror/bounds unit tests. */
+	private static final class MockProcEnv {
 		final List<String> messages = new ArrayList<String>();
-		final TypeMirror recognizerType = typeMirror();
-		final TypeMirror otherType = typeMirror();
-		final DeclaredType ruleDepType = declared();
-		final DeclaredType ruleDepsType = declared();
-		final DeclaredType ruleVerType = declared();
-		final TypeElement ruleDepElement = typeElement(ruleDepType);
-		final TypeElement ruleDepsElement = typeElement(ruleDepsType);
-		final TypeElement ruleVerElement = typeElement(ruleVerType);
+		final DeclaredType recType = declared("Rec");
+		final DeclaredType otherType = declared("Other");
+		final DeclaredType ruleDepType = declared("RuleDependency");
+		final DeclaredType ruleDepsType = declared("RuleDependencies");
+		final DeclaredType ruleVerType = declared("RuleVersion");
+		final DeclaredType otherAnnType = declared("OtherAnnotation");
+		final TypeElement recEl = typeEl("Rec", recType);
+		final TypeElement ruleDepEl = typeEl("RuleDependency", ruleDepType);
+		final TypeElement ruleDepsEl = typeEl("RuleDependencies", ruleDepsType);
+		final TypeElement ruleVerEl = typeEl("RuleVersion", ruleVerType);
 		boolean hideRuleVersion;
 		List<Element> members = new ArrayList<Element>();
-		String serialized;
 
-		RuleDependencyProcessor processor() {
-			RuleDependencyProcessor processor = new RuleDependencyProcessor();
-			processor.init(environment());
-			return processor;
+		RuleDependencyProcessor initProcessor() {
+			RuleDependencyProcessor p = new RuleDependencyProcessor();
+			p.init(processingEnv());
+			return p;
 		}
 
-		void installRules(ATN atn, final int version, final boolean versionIsNull) {
+		void installBasicRules(ATN atn, int version, boolean nullVersion) {
 			members = new ArrayList<Element>();
-			members.add(field("RULE_a", Integer.valueOf(0), true));
+			members.add(field("RULE_a", true, 0));
 			if (atn != null) {
-				serialized = ATNSerializer.getSerializedAsString(atn, Arrays.asList("a", "b", "c", "d", "e", "f"));
-				members.add(field("_serializedATN", serialized, true));
+				members.add(field("_serializedATN", true,
+					ATNSerializer.getSerializedAsString(atn, Arrays.asList("a", "b", "c", "d", "e", "f"))));
 			}
-			members.add(method("a", versionIsNull ? null : Integer.valueOf(version), true));
+			members.add(method("a", Collections.singletonList(mirror(ruleVerType, null)),
+				nullVersion ? null : ruleVersion(version), false));
 		}
 
-		void installSplitRules() {
-			members = new ArrayList<Element>();
-			members.add(field("RULE_a", Integer.valueOf(0), true));
-			members.add(field("RULE_b", Integer.valueOf(1), true));
-			members.add(method("a", null, true));
-			members.add(throwingMethod("b"));
-		}
-
-		Tuple2<RuleDependency, Element> dependency(final TypeMirror type, final int rule, final int version,
-													final Dependents[] dependents) {
-			RuleDependency dep = (RuleDependency) Proxy.newProxyInstance(RuleDependency.class.getClassLoader(),
-				new Class<?>[] { RuleDependency.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						String name = method.getName();
-						if ("recognizer".equals(name)) {
-							throw new MirroredTypeException(type);
-						}
-						if ("rule".equals(name)) {
-							return Integer.valueOf(rule);
-						}
-						if ("version".equals(name)) {
-							return Integer.valueOf(version);
-						}
-						if ("dependents".equals(name)) {
-							return dependents;
-						}
-						if ("annotationType".equals(name)) {
-							return RuleDependency.class;
-						}
-						if ("toString".equals(name)) {
-							return "dep";
-						}
-						if ("hashCode".equals(name)) {
-							return System.identityHashCode(proxy);
-						}
-						if ("equals".equals(name)) {
-							return proxy == args[0];
-						}
-						return null;
-					}
-				});
-			return Tuple.create(dep, elementWithMirrors(Collections.<AnnotationMirror>emptyList()));
-		}
-
-		Tuple2<RuleDependency, Element> mismatchingDependency() {
-			final Method ruleMethod = RuleDependency.class.getDeclaredMethods()[0];
-			RuleDependency dep = (RuleDependency) Proxy.newProxyInstance(RuleDependency.class.getClassLoader(),
-				new Class<?>[] { RuleDependency.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						String name = method.getName();
-						if ("recognizer".equals(name)) {
-							throw new MirroredTypeException(recognizerType);
-						}
-						if ("rule".equals(name) || "version".equals(name) || "dependents".equals(name)) {
-							throw new AnnotationTypeMismatchException(ruleMethod, "bad");
-						}
-						if ("annotationType".equals(name)) {
-							return RuleDependency.class;
-						}
-						if ("hashCode".equals(name)) {
-							return System.identityHashCode(proxy);
-						}
-						if ("equals".equals(name)) {
-							return proxy == args[0];
-						}
-						if ("toString".equals(name)) {
-							return "bad";
-						}
-						return null;
-					}
-				});
-			return Tuple.create(dep, elementWithMirrors(Collections.<AnnotationMirror>emptyList()));
-		}
-
-		void invokeCheck(RuleDependencyProcessor processor, List<Tuple2<RuleDependency, Element>> deps, TypeMirror type)
-			throws Exception {
-			Method method = RuleDependencyProcessor.class.getDeclaredMethod("checkDependencies", List.class, TypeMirror.class);
-			method.setAccessible(true);
-			method.invoke(processor, deps, type);
-		}
-
-		void invokeGetRuleVersions(RuleDependencyProcessor processor) throws Exception {
-			Method method = RuleDependencyProcessor.class.getDeclaredMethod("getRuleVersions", TypeMirror.class, String[].class);
-			method.setAccessible(true);
-			method.invoke(processor, recognizerType, new String[] { "a", "b" });
-		}
-
-		boolean invokeHasRuleVersion(RuleDependencyProcessor processor, ExecutableElement executable) throws Exception {
-			Method method = RuleDependencyProcessor.class.getDeclaredMethod("hasRuleVersionAnnotation", ExecutableElement.class);
-			method.setAccessible(true);
-			return (Boolean) method.invoke(processor, executable);
-		}
-
-		RoundEnvironment nullValueRound() {
-			final Element element = elementWithMirrors(Collections.<AnnotationMirror>emptyList());
-			return new RoundEnvironment() {
-				@Override public boolean processingOver() { return false; }
-				@Override public boolean errorRaised() { return false; }
-				@Override public Set<? extends Element> getRootElements() { return Collections.emptySet(); }
-				@Override public Set<? extends Element> getElementsAnnotatedWith(TypeElement a) {
-					return Collections.emptySet();
-				}
-				@Override
-				public Set<? extends Element> getElementsAnnotatedWith(Class<? extends java.lang.annotation.Annotation> a) {
-					if (a == RuleDependencies.class) {
-						return Collections.singleton(new Element() {
-							@Override
-							@SuppressWarnings("unchecked")
-							public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> annotationType) {
-								if (annotationType == RuleDependencies.class) {
-									return (A) nullDependencies();
-								}
-								return null;
-							}
-							@Override public ElementKind getKind() { return ElementKind.FIELD; }
-							@Override public Set<javax.lang.model.element.Modifier> getModifiers() { return Collections.emptySet(); }
-							@Override public javax.lang.model.element.Name getSimpleName() { return new SimpleName("x"); }
-							@Override public Element getEnclosingElement() { return null; }
-							@Override public List<? extends Element> getEnclosedElements() { return Collections.emptyList(); }
-							@Override public boolean equals(Object obj) { return this == obj; }
-							@Override public int hashCode() { return System.identityHashCode(this); }
-							@Override public TypeMirror asType() { return null; }
-							@Override public List<? extends AnnotationMirror> getAnnotationMirrors() { return Collections.emptyList(); }
-							@Override public <R, P> R accept(javax.lang.model.element.ElementVisitor<R, P> v, P p) { return null; }
-							@Override
-							@SuppressWarnings("unchecked")
-							public <A extends java.lang.annotation.Annotation> A[] getAnnotationsByType(Class<A> annotationType) {
-								return (A[]) java.lang.reflect.Array.newInstance(annotationType, 0);
-							}
-						});
-					}
-					return Collections.emptySet();
-				}
+		ProcessingEnvironment processingEnv() {
+			final Messager messager = new Messager() {
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m) { messages.add(k + ":" + m); }
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m, Element e) { printMessage(k, m); }
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m, Element e, AnnotationMirror a) { printMessage(k, m); }
+				@Override public void printMessage(Diagnostic.Kind k, CharSequence m, Element e, AnnotationMirror a, AnnotationValue v) { printMessage(k, m); }
 			};
-		}
-
-		AnnotationMirror mirrorWith(final String key, final AnnotationValue value) {
-			Map<ExecutableElement, AnnotationValue> values = new java.util.LinkedHashMap<ExecutableElement, AnnotationValue>();
-			values.put(keyElement(key), value);
-			return depsMirror(values);
-		}
-
-		AnnotationMirror ruleMirror(Map<String, AnnotationValue> named) {
-			Map<ExecutableElement, AnnotationValue> values = new java.util.LinkedHashMap<ExecutableElement, AnnotationValue>();
-			for (Map.Entry<String, AnnotationValue> entry : named.entrySet()) {
-				values.put(keyElement(entry.getKey()), entry.getValue());
-			}
-			return dependencyAnnotation(values);
-		}
-
-		Object invokeFind(RuleDependencyProcessor processor, Tuple2<RuleDependency, Element> dep,
-						  AnnotationMirror mirror, RuleDependencyProcessor.RuleDependencyProperty property) throws Exception {
-			// attach the mirror to the dependency element by wrapping
-			Tuple2<RuleDependency, Element> wrapped = Tuple.create(dep.getItem1(), elementWithMirrors(Collections.singletonList(mirror)));
-			Method method = RuleDependencyProcessor.class.getDeclaredMethod(
-				"findRuleDependencyProperty", Tuple2.class, RuleDependencyProcessor.RuleDependencyProperty.class);
-			method.setAccessible(true);
-			return method.invoke(processor, wrapped, property);
-		}
-
-		Object invokeInner(RuleDependencyProcessor processor, Tuple2<RuleDependency, Element> dep,
-						   AnnotationMirror mirror, RuleDependencyProcessor.RuleDependencyProperty property) throws Exception {
-			Method method = RuleDependencyProcessor.class.getDeclaredMethod(
-				"findRuleDependencyProperty", Tuple2.class, AnnotationMirror.class,
-				RuleDependencyProcessor.RuleDependencyProperty.class);
-			method.setAccessible(true);
-			return method.invoke(processor, dep, mirror, property);
-		}
-
-		ExecutableElement method(String name, Integer version, boolean versionMirror) {
-			return methodElement(name, version, versionMirror, false);
-		}
-
-		private RuleDependencies nullDependencies() {
-			return (RuleDependencies) Proxy.newProxyInstance(RuleDependencies.class.getClassLoader(),
-				new Class<?>[] { RuleDependencies.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("value".equals(method.getName())) {
-							return null;
-						}
-						if ("annotationType".equals(method.getName())) {
-							return RuleDependencies.class;
-						}
-						if ("hashCode".equals(method.getName())) {
-							return System.identityHashCode(proxy);
-						}
-						if ("equals".equals(method.getName())) {
-							return proxy == args[0];
-						}
-						if ("toString".equals(method.getName())) {
-							return "deps";
-						}
+			final Elements elements = proxy(Elements.class, "elements", new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("getAllMembers".equals(m.getName())) return members;
+					if ("getTypeElement".equals(m.getName())) {
+						String name = a[0].toString();
+						if (RuleDependencyProcessor.RuleDependencyClassName.equals(name)) return ruleDepEl;
+						if (RuleDependencyProcessor.RuleDependenciesClassName.equals(name)) return ruleDepsEl;
+						if (RuleDependencyProcessor.RuleVersionClassName.equals(name)) return hideRuleVersion ? null : ruleVerEl;
 						return null;
 					}
-				});
-		}
-
-		private ProcessingEnvironment environment() {
+					return UNHANDLED;
+				}
+			});
+			final Types types = proxy(Types.class, "types", new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("isAssignable".equals(m.getName()) || "isSameType".equals(m.getName())) return a[0] == a[1];
+					if ("asElement".equals(m.getName())) return recEl;
+					return UNHANDLED;
+				}
+			});
 			return new ProcessingEnvironment() {
 				@Override public Map<String, String> getOptions() { return Collections.emptyMap(); }
-				@Override public Messager getMessager() {
-					return new Messager() {
-						@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg) {
-							messages.add(kind + ":" + msg);
-						}
-						@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg, Element e) {
-							printMessage(kind, msg);
-						}
-						@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg, Element e, AnnotationMirror a) {
-							printMessage(kind, msg);
-						}
-						@Override public void printMessage(Diagnostic.Kind kind, CharSequence msg, Element e, AnnotationMirror a, AnnotationValue v) {
-							printMessage(kind, msg);
-						}
-					};
-				}
+				@Override public Messager getMessager() { return messager; }
 				@Override public Filer getFiler() { return null; }
-				@Override public Elements getElementUtils() {
-					return (Elements) Proxy.newProxyInstance(Elements.class.getClassLoader(),
-						new Class<?>[] { Elements.class },
-						new InvocationHandler() {
-							@Override
-							public Object invoke(Object proxy, Method method, Object[] args) {
-								if ("getAllMembers".equals(method.getName())) {
-									return members;
-								}
-								if ("getTypeElement".equals(method.getName())) {
-									String name = args[0].toString();
-									if (RuleDependencyProcessor.RuleDependencyClassName.equals(name)) {
-										return ruleDepElement;
-									}
-									if (RuleDependencyProcessor.RuleDependenciesClassName.equals(name)) {
-										return ruleDepsElement;
-									}
-									if (RuleDependencyProcessor.RuleVersionClassName.equals(name)) {
-										return hideRuleVersion ? null : ruleVerElement;
-									}
-									return null;
-								}
-								if ("hashCode".equals(method.getName())) {
-									return System.identityHashCode(proxy);
-								}
-								if ("equals".equals(method.getName())) {
-									return proxy == args[0];
-								}
-								if ("toString".equals(method.getName())) {
-									return "elements";
-								}
-								throw new UnsupportedOperationException(method.getName());
-							}
-						});
-				}
-				@Override public javax.lang.model.util.Types getTypeUtils() {
-					return (javax.lang.model.util.Types) Proxy.newProxyInstance(
-						javax.lang.model.util.Types.class.getClassLoader(),
-						new Class<?>[] { javax.lang.model.util.Types.class },
-						new InvocationHandler() {
-							@Override
-							public Object invoke(Object proxy, Method method, Object[] args) {
-								String name = method.getName();
-								if ("isAssignable".equals(name) || "isSameType".equals(name)) {
-									return args[0] == args[1];
-								}
-								if ("asElement".equals(name)) {
-									return ruleDepElement;
-								}
-								if ("hashCode".equals(name)) {
-									return System.identityHashCode(proxy);
-								}
-								if ("equals".equals(name)) {
-									return proxy == args[0];
-								}
-								if ("toString".equals(name)) {
-									return "types";
-								}
-								throw new UnsupportedOperationException(name);
-							}
-						});
-				}
+				@Override public Elements getElementUtils() { return elements; }
+				@Override public Types getTypeUtils() { return types; }
 				@Override public SourceVersion getSourceVersion() { return SourceVersion.RELEASE_8; }
-				@Override public java.util.Locale getLocale() { return java.util.Locale.US; }
+				@Override public Locale getLocale() { return Locale.US; }
 			};
 		}
 
-		Element fieldPublic(String name, Object constant) {
-			return field(name, constant, true);
-		}
-
-		private Element field(final String name, final Object constant, final boolean stat) {
-			return (VariableElement) Proxy.newProxyInstance(VariableElement.class.getClassLoader(),
-				new Class<?>[] { VariableElement.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-						String n = method.getName();
-						if ("getKind".equals(n)) return ElementKind.FIELD;
-						if ("getModifiers".equals(n)) {
-							return stat
-								? java.util.EnumSet.of(javax.lang.model.element.Modifier.STATIC)
-								: java.util.EnumSet.noneOf(javax.lang.model.element.Modifier.class);
-						}
-						if ("getConstantValue".equals(n)) return constant;
-						if ("getSimpleName".equals(n)) return new SimpleName(name);
-						if ("getAnnotationMirrors".equals(n)) return Collections.emptyList();
-						if ("getAnnotation".equals(n)) return null;
-						if ("toString".equals(n)) return name;
-						if ("hashCode".equals(n)) return System.identityHashCode(proxy);
-						if ("equals".equals(n)) return proxy == args[0];
-						if ("getEnclosedElements".equals(n)) return Collections.emptyList();
-						if ("getAnnotationsByType".equals(n)) {
-							Class<?> c = (Class<?>) args[0];
-							return java.lang.reflect.Array.newInstance(c, 0);
-						}
-						return null;
-					}
-				});
-		}
-
-		private ExecutableElement throwingMethod(String name) {
-			return methodElement(name, null, true, true);
-		}
-
-		private ExecutableElement methodElement(final String name, final Integer version, final boolean versionMirror,
-												final boolean explode) {
-			final List<AnnotationMirror> mirrors = new ArrayList<AnnotationMirror>();
-			if (versionMirror) {
-				mirrors.add(ruleVerMirror());
-			}
-			else {
-				mirrors.add(dependencyAnnotation(Collections.<ExecutableElement, AnnotationValue>emptyMap()));
-			}
-			return (ExecutableElement) Proxy.newProxyInstance(ExecutableElement.class.getClassLoader(),
-				new Class<?>[] { ExecutableElement.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						String n = method.getName();
-						if ("getKind".equals(n)) return ElementKind.METHOD;
-						if ("getSimpleName".equals(n)) return new SimpleName(name);
-						if ("getAnnotationMirrors".equals(n)) return mirrors;
-						if ("getAnnotation".equals(n)) {
-							if (explode) {
-								throw new IllegalArgumentException("boom");
-							}
-							if (version == null) {
-								return null;
-							}
-							return ruleVersion(version.intValue());
-						}
-						if ("contentEquals".equals(n)) return name.contentEquals((CharSequence) args[0]);
-						if ("toString".equals(n)) return name;
-						if ("hashCode".equals(n)) return System.identityHashCode(proxy);
-						if ("equals".equals(n)) return proxy == args[0];
-						if ("getModifiers".equals(n)) return Collections.emptySet();
-						if ("getEnclosedElements".equals(n)) return Collections.emptyList();
-						if ("getAnnotationsByType".equals(n)) {
-							Class<?> c = (Class<?>) args[0];
-							return java.lang.reflect.Array.newInstance(c, 0);
-						}
-						return null;
-					}
-				});
-		}
-
-		private AnnotationMirror ruleVerMirror() {
-			return (AnnotationMirror) Proxy.newProxyInstance(AnnotationMirror.class.getClassLoader(),
-				new Class<?>[] { AnnotationMirror.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("getAnnotationType".equals(method.getName())) return ruleVerType;
-						if ("getElementValues".equals(method.getName())) return Collections.emptyMap();
-						if ("toString".equals(method.getName())) return "@RuleVersion";
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						return null;
-					}
-				});
-		}
-
-		private AnnotationMirror dependencyAnnotation(final Map<ExecutableElement, AnnotationValue> values) {
-			return (AnnotationMirror) Proxy.newProxyInstance(AnnotationMirror.class.getClassLoader(),
-				new Class<?>[] { AnnotationMirror.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("getAnnotationType".equals(method.getName())) return ruleDepType;
-						if ("getElementValues".equals(method.getName())) return values;
-						if ("toString".equals(method.getName())) return "@RuleDependency";
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						return null;
-					}
-				});
-		}
-
-		private AnnotationMirror depsMirror(final Map<ExecutableElement, AnnotationValue> values) {
-			return (AnnotationMirror) Proxy.newProxyInstance(AnnotationMirror.class.getClassLoader(),
-				new Class<?>[] { AnnotationMirror.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("getAnnotationType".equals(method.getName())) return ruleDepsType;
-						if ("getElementValues".equals(method.getName())) return values;
-						if ("toString".equals(method.getName())) return "@RuleDependencies";
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						return null;
-					}
-				});
-		}
-
-		private ExecutableElement keyElement(final String text) {
-			return (ExecutableElement) Proxy.newProxyInstance(ExecutableElement.class.getClassLoader(),
-				new Class<?>[] { ExecutableElement.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("toString".equals(method.getName())) return text;
-						if ("getSimpleName".equals(method.getName())) return new SimpleName(text);
-						if ("hashCode".equals(method.getName())) return text.hashCode();
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						return null;
-					}
-				});
-		}
-
-		private RuleVersion ruleVersion(final int value) {
-			return (RuleVersion) Proxy.newProxyInstance(RuleVersion.class.getClassLoader(),
-				new Class<?>[] { RuleVersion.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("value".equals(method.getName())) return Integer.valueOf(value);
-						if ("annotationType".equals(method.getName())) return RuleVersion.class;
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						if ("toString".equals(method.getName())) return "@RuleVersion";
-						return null;
-					}
-				});
-		}
-
-		private Element elementWithMirrors(final List<? extends AnnotationMirror> mirrors) {
-			return new AnnotationBearingElement(null) {
+		RoundEnvironment roundEnv(final Set<Element> depEls, final Set<Element> depsEls, final boolean over) {
+			return proxy(RoundEnvironment.class, "round", new InvocationHandler() {
 				@Override
-				public List<? extends AnnotationMirror> getAnnotationMirrors() {
-					return mirrors;
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("processingOver".equals(m.getName())) return over;
+					if ("getRootElements".equals(m.getName())) return Collections.emptySet();
+					if ("getElementsAnnotatedWith".equals(m.getName())) {
+						if (a[0] == RuleDependency.class) return depEls;
+						if (a[0] == RuleDependencies.class) return depsEls;
+						return Collections.emptySet();
+					}
+					return UNHANDLED;
 				}
-			};
+			});
 		}
 
-		private static TypeMirror typeMirror() {
-			return (TypeMirror) Proxy.newProxyInstance(TypeMirror.class.getClassLoader(),
-				new Class<?>[] { TypeMirror.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("toString".equals(method.getName())) return "type";
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						return null;
-					}
-				});
+		Name name(final String text) {
+			return proxy(Name.class, text, new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("contentEquals".equals(m.getName())) return text.contentEquals((CharSequence) a[0]);
+					if ("length".equals(m.getName())) return text.length();
+					if ("charAt".equals(m.getName())) return text.charAt((Integer) a[0]);
+					if ("subSequence".equals(m.getName())) return text.subSequence((Integer) a[0], (Integer) a[1]);
+					return UNHANDLED;
+				}
+			});
 		}
 
-		private static DeclaredType declared() {
-			return (DeclaredType) Proxy.newProxyInstance(DeclaredType.class.getClassLoader(),
-				new Class<?>[] { DeclaredType.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("toString".equals(method.getName())) return "declared";
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						return null;
-					}
-				});
+		DeclaredType declared(String label) {
+			return proxy(DeclaredType.class, label, new InvocationHandler() {
+				@Override public Object invoke(Object p, Method m, Object[] a) { return UNHANDLED; }
+			});
 		}
 
-		private static TypeElement typeElement(final DeclaredType type) {
-			return (TypeElement) Proxy.newProxyInstance(TypeElement.class.getClassLoader(),
-				new Class<?>[] { TypeElement.class },
-				new InvocationHandler() {
-					@Override
-					public Object invoke(Object proxy, Method method, Object[] args) {
-						if ("asType".equals(method.getName())) return type;
-						if ("toString".equals(method.getName())) return "element";
-						if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
-						if ("equals".equals(method.getName())) return proxy == args[0];
-						if ("getKind".equals(method.getName())) return ElementKind.ANNOTATION_TYPE;
+		TypeElement typeEl(final String label, final DeclaredType type) {
+			return proxy(TypeElement.class, label, new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("asType".equals(m.getName())) return type;
+					if ("getSimpleName".equals(m.getName())) return name(label);
+					if ("getKind".equals(m.getName())) return ElementKind.ANNOTATION_TYPE;
+					return UNHANDLED;
+				}
+			});
+		}
+
+		VariableElement field(final String n, final boolean stat, final Object constant) {
+			final Set<Modifier> mods = stat
+				? EnumSet.of(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+				: EnumSet.of(Modifier.PUBLIC);
+			return proxy(VariableElement.class, n, new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					String mn = m.getName();
+					if ("getKind".equals(mn)) return ElementKind.FIELD;
+					if ("getModifiers".equals(mn)) return mods;
+					if ("getConstantValue".equals(mn)) return constant;
+					if ("getSimpleName".equals(mn)) return name(n);
+					if ("getAnnotationMirrors".equals(mn) || "getEnclosedElements".equals(mn)) return Collections.emptyList();
+					if ("getAnnotationsByType".equals(mn)) return Array.newInstance((Class<?>) a[0], 0);
+					return UNHANDLED;
+				}
+			});
+		}
+
+		ExecutableElement method(final String n, final List<AnnotationMirror> mirrors,
+				final RuleVersion ver, final boolean explode) {
+			return proxy(ExecutableElement.class, n, new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					String mn = m.getName();
+					if ("getKind".equals(mn)) return ElementKind.METHOD;
+					if ("getSimpleName".equals(mn)) return name(n);
+					if ("getAnnotationMirrors".equals(mn)) return mirrors;
+					if ("getAnnotation".equals(mn)) {
+						if (explode) throw new IllegalArgumentException("boom");
+						return a[0] == RuleVersion.class ? ver : null;
+					}
+					if ("getModifiers".equals(mn)) return Collections.emptySet();
+					if ("getEnclosedElements".equals(mn)) return Collections.emptyList();
+					if ("getAnnotationsByType".equals(mn)) return Array.newInstance((Class<?>) a[0], 0);
+					return UNHANDLED;
+				}
+			});
+		}
+
+		Element element(final String label, final RuleDependency dep, final RuleDependencies deps,
+				final List<AnnotationMirror> mirrors) {
+			return proxy(Element.class, label, new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					String mn = m.getName();
+					if ("getKind".equals(mn)) return ElementKind.FIELD;
+					if ("getSimpleName".equals(mn)) return name(label);
+					if ("getAnnotation".equals(mn)) {
+						if (a[0] == RuleDependency.class) return dep;
+						if (a[0] == RuleDependencies.class) return deps;
 						return null;
 					}
-				});
+					if ("getAnnotationMirrors".equals(mn)) return mirrors;
+					if ("getModifiers".equals(mn)) return Collections.emptySet();
+					if ("getEnclosedElements".equals(mn)) return Collections.emptyList();
+					if ("getAnnotationsByType".equals(mn)) return Array.newInstance((Class<?>) a[0], 0);
+					return UNHANDLED;
+				}
+			});
+		}
+
+		AnnotationValue annVal(final Object v) {
+			if (v instanceof AnnotationValue) {
+				return (AnnotationValue) v;
+			}
+			return proxy(AnnotationValue.class, String.valueOf(v), new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					return "getValue".equals(m.getName()) ? v : UNHANDLED;
+				}
+			});
+		}
+
+		AnnotationMirror mirror(final DeclaredType type, final Map<ExecutableElement, AnnotationValue> vals) {
+			final Map<ExecutableElement, AnnotationValue> map = vals != null
+				? vals : Collections.<ExecutableElement, AnnotationValue>emptyMap();
+			return proxy(AnnotationMirror.class, "@" + type, new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("getAnnotationType".equals(m.getName())) return type;
+					if ("getElementValues".equals(m.getName())) return map;
+					return UNHANDLED;
+				}
+			});
+		}
+
+		AnnotationMirror namedMirror(DeclaredType type, Object... kvPairs) {
+			Map<ExecutableElement, AnnotationValue> map = new LinkedHashMap<ExecutableElement, AnnotationValue>();
+			for (int i = 0; i < kvPairs.length; i += 2) {
+				map.put(method((String) kvPairs[i], Collections.<AnnotationMirror>emptyList(), null, false),
+					annVal(kvPairs[i + 1]));
+			}
+			return mirror(type, map);
+		}
+
+		RuleVersion ruleVersion(final int val) {
+			return proxy(RuleVersion.class, "@RuleVersion(" + val + ")", new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("value".equals(m.getName())) return val;
+					if ("annotationType".equals(m.getName())) return RuleVersion.class;
+					return UNHANDLED;
+				}
+			});
+		}
+
+		RuleDependency ruleDep(final TypeMirror type, final int rule, final int ver, final Dependents... deps) {
+			return proxy(RuleDependency.class, "dep", new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					String mn = m.getName();
+					if ("recognizer".equals(mn)) throw new MirroredTypeException(type);
+					if ("rule".equals(mn)) return rule;
+					if ("version".equals(mn)) return ver;
+					if ("dependents".equals(mn)) return deps;
+					if ("annotationType".equals(mn)) return RuleDependency.class;
+					return UNHANDLED;
+				}
+			});
+		}
+
+		Tuple2<RuleDependency, Element> depTuple(TypeMirror type, int rule, int ver, Dependents... deps) {
+			return Tuple.create(ruleDep(type, rule, ver, deps),
+				element("depEl", null, null, Collections.<AnnotationMirror>emptyList()));
+		}
+
+		Tuple2<RuleDependency, Element> mismatchingDepTuple() {
+			final Method rm = RuleDependency.class.getDeclaredMethods()[0];
+			RuleDependency bad = proxy(RuleDependency.class, "bad", new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					String mn = m.getName();
+					if ("recognizer".equals(mn)) throw new MirroredTypeException(recType);
+					if ("rule".equals(mn) || "version".equals(mn) || "dependents".equals(mn)) {
+						throw new AnnotationTypeMismatchException(rm, "bad");
+					}
+					if ("annotationType".equals(mn)) return RuleDependency.class;
+					return UNHANDLED;
+				}
+			});
+			return Tuple.create(bad, element("badEl", null, null, Collections.<AnnotationMirror>emptyList()));
+		}
+
+		RuleDependencies nullRuleDependencies() {
+			return proxy(RuleDependencies.class, "nullDeps", new InvocationHandler() {
+				@Override
+				public Object invoke(Object p, Method m, Object[] a) {
+					if ("value".equals(m.getName())) return null;
+					if ("annotationType".equals(m.getName())) return RuleDependencies.class;
+					return UNHANDLED;
+				}
+			});
 		}
 	}
 }

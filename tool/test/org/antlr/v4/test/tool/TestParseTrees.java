@@ -11,120 +11,44 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
 public class TestParseTrees extends BaseTest {
-	@Test public void testTokenAndRuleContextString() throws Exception {
+
+	private void assertTree(String rules, String input, String expected) {
 		String grammar =
 			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  :r=a ;\n" +
-			"a : 'x' {System.out.println(getRuleInvocationStack());} ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "x", false);
-		String expecting = "[a, s]\n(a x)\n";
-		assertEquals(expecting, result);
+			"s @init {setBuildParseTree(true);} @after {System.out.println($r.ctx.toStringTree(this));} : r=a ;\n" +
+			rules + "\n";
+		assertEquals(expected, execParser("T.g4", grammar, "TParser", "TLexer", "s", input, false));
 	}
 
-	@Test public void testToken2() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  :r=a ;\n" +
-			"a : 'x' 'y'\n" +
-			"  ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "xy", false);
-		String expecting = "(a x y)\n";
-		assertEquals(expecting, result);
+	@Test public void testTokenAndRuleContextString() {
+		assertTree("a : 'x' {System.out.println(getRuleInvocationStack());} ;", "x", "[a, s]\n(a x)\n");
 	}
 
-	@Test public void test2Alts() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  :r=a ;\n" +
-			"a : 'x' | 'y'\n" +
-			"  ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "y", false);
-		String expecting = "(a y)\n";
-		assertEquals(expecting, result);
+	@Test public void testToken2() {
+		assertTree("a : 'x' 'y' ;", "xy", "(a x y)\n");
 	}
 
-	@Test public void test2AltLoop() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  :r=a ;\n" +
-			"a : ('x' | 'y')* 'z'\n" +
-			"  ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "xyyxyxz", false);
-		String expecting = "(a x y y x y x z)\n";
-		assertEquals(expecting, result);
+	@Test public void test2Alts() {
+		assertTree("a : 'x' | 'y' ;", "y", "(a y)\n");
 	}
 
-	@Test public void testRuleRef() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  : r=a ;\n" +
-			"a : b 'x'\n" +
-			"  ;\n" +
-			"b : 'y' ;\n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "yx", false);
-		String expecting = "(a (b y) x)\n";
-		assertEquals(expecting, result);
+	@Test public void test2AltLoop() {
+		assertTree("a : ('x' | 'y')* 'z' ;", "xyyxyxz", "(a x y y x y x z)\n");
 	}
 
-	// ERRORS
-
-	@Test public void testExtraToken() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  : r=a ;\n" +
-			"a : 'x' 'y'\n" +
-			"  ;\n" +
-			"Z : 'z'; \n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "xzy", false);
-		String expecting = "(a x z y)\n"; // ERRORs not shown. z is colored red in tree view
-		assertEquals(expecting, result);
+	@Test public void testRuleRef() {
+		assertTree("a : b 'x' ;\nb : 'y' ;", "yx", "(a (b y) x)\n");
 	}
 
-	@Test public void testNoViableAlt() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  : r=a ;\n" +
-			"a : 'x' | 'y'\n" +
-			"  ;\n" +
-			"Z : 'z'; \n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "z", false);
-		String expecting = "(a z)\n";
-		assertEquals(expecting, result);
+	@Test public void testExtraToken() {
+		assertTree("a : 'x' 'y' ;\nZ : 'z';", "xzy", "(a x z y)\n");
 	}
 
-	@Test public void testSync() throws Exception {
-		String grammar =
-			"grammar T;\n" +
-			"s\n" +
-			"@init {setBuildParseTree(true);}\n" +
-			"@after {System.out.println($r.ctx.toStringTree(this));}\n" +
-			"  : r=a ;\n" +
-			"a : 'x' 'y'* '!'\n" +
-			"  ;\n" +
-			"Z : 'z'; \n";
-		String result = execParser("T.g4", grammar, "TParser", "TLexer", "s", "xzyy!", false);
-		String expecting = "(a x z y y !)\n";
-		assertEquals(expecting, result);
+	@Test public void testNoViableAlt() {
+		assertTree("a : 'x' | 'y' ;\nZ : 'z';", "z", "(a z)\n");
+	}
+
+	@Test public void testSync() {
+		assertTree("a : 'x' 'y'* '!' ;\nZ : 'z';", "xzyy!", "(a x z y y !)\n");
 	}
 }

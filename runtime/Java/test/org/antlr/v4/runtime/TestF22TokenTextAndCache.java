@@ -222,7 +222,7 @@ public class TestF22TokenTextAndCache {
 		assertNull(CommonToken.fixedLiteral(lex, 0, cs, 3, 4)); // type <= 0
 		assertNull(CommonToken.fixedLiteral(lex, 1, cs, 3, cs.size())); // stop >= size
 		assertNull(CommonToken.fixedLiteral(null, 1, cs, 3, 4)); // null source
-		assertNull(CommonToken.fixedLiteral(new MockTokenSource(), 1, cs, 3, 4)); // non-Lexer source
+		assertNull(CommonToken.fixedLiteral(new ListTokenSource(Collections.<Token>emptyList()), 1, cs, 3, 4)); // non-Lexer source
 
 		// Lexer with null _interp and Lexer with null atn inside _interp
 		Lexer nullInterpLexer = new Lexer(cs) {
@@ -593,7 +593,7 @@ public class TestF22TokenTextAndCache {
 
 			// Non-positive type, non-Lexer source, null _interp, null ATN inside resolveMultiOrNonAsciiText
 			assertEquals(name, "public", new CommonToken(Tuple.create(lex, cs), 0, 0, iPub, iPub + 5).getText());
-			assertEquals(name, "public", new CommonToken(Tuple.create(new MockTokenSource(), cs), 1, 0, iPub, iPub + 5).getText());
+			assertEquals(name, "public", new CommonToken(Tuple.create(new ListTokenSource(Collections.<Token>emptyList()), cs), 1, 0, iPub, iPub + 5).getText());
 			Lexer nullInterp = new Lexer(cs) {
 				@Override public String[] getRuleNames() { return new String[0]; }
 				@Override public String getGrammarFileName() { return "NullInterp2.g4"; }
