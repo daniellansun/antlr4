@@ -32,5 +32,11 @@ Surefire reports are overwritten each iteration, so read the assertion message f
 
 ## Step 4: Fix the Root Cause, Then Prove Stability
 - Fix the race or shared-state bug in the test or code itself. Never just add retries or `@Ignore`.
+- **Sweep sibling tests before closing a flake:** When a failure stems from 2-vCPU scheduling, JaCoCo instrumentation slowdown, or GC retention, audit sibling tests across `runtime/Java/test`, `tool/test`, and `antlr4-maven-plugin/src/test` for the same antipatterns before finishing:
+  - Fixed `Thread.sleep(...)` synchronization or short timeout windows shared across non-timeout sub-tests (replace with `LockSupport.getBlocker(...)` polling and isolated timeout fixtures).
+  - Same-frame `local = null; System.gc()` `WeakReference` checks (move allocation into a separate static helper frame under Zulu 8 + JaCoCo).
+  - Background stress threads lacking `try/finally` stop flags, bounded `join(...)`, `assertFalse(t.isAlive())`, or `AtomicReference<Throwable>` propagation.
+  - Concurrent Takari `TestMavenRuntime` `lookupConfiguredMojo` calls (configure `Antlr4Mojo` sequentially on the test thread, then run `mojo.execute()` concurrently).
+  - `System.currentTimeMillis()`-only temp directories (add a monotonic `AtomicLong` suffix) or tight `< 5 s` wall-clock assertions under JaCoCo (widen to `>= 10–15 s`).
 - Re-run the single test on 2 CPUs `>= 20` times (`mvn -q -o -pl <module> test -Dtest='Class#method'` in a loop), then the full module suite with JaCoCo.
 - Commit/push only on explicit instruction, then stop: do not poll CI afterwards (the user reports new failures).
