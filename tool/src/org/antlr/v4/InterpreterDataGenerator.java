@@ -8,9 +8,12 @@ package org.antlr.v4;
 
 import org.antlr.v4.runtime.misc.IntegerList;
 import org.antlr.v4.tool.ATNSerializationCache;
+import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LexerGrammar;
 
+import java.io.IOException;
+import java.io.Writer;
 import java.util.Arrays;
 
 /**
@@ -22,10 +25,27 @@ final class InterpreterDataGenerator {
 	}
 
 	/**
-	 * Returns the {@code.interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN.
+	 * Generates and writes the {@code .interp} metadata file for {@code g}
+	 * through {@link Tool#getOutputFileWriter(Grammar, String)}.
+	 *
+	 * @param tool active tool instance
+	 * @param g grammar being processed
+	 */
+	static void write(Tool tool, Grammar g) {
+		String content = Tool.generateInterpreterData(g);
+		try (Writer fw = tool.getOutputFileWriter(g, g.name + ".interp")) {
+			fw.write(content);
+		}
+		catch (IOException ioe) {
+			tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe);
+		}
+	}
+
+	/**
+	 * Returns the {@code .interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN.
 	 *
 	 * @param g grammar being processed
-	 * @return the {@code.interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN
+	 * @return the {@code .interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN
 	 */
 	static String generate(Grammar g) {
 		StringBuilder content = new StringBuilder();

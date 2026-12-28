@@ -7,6 +7,7 @@
 package org.antlr.v4.misc;
 
 import org.antlr.v4.runtime.misc.Func1;
+import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Predicate;
 import org.antlr.v4.tool.ast.GrammarAST;
 
@@ -41,6 +42,70 @@ public class Utils {
         if ( lastDot<0 ) return name;
         return name.substring(0, lastDot);
     }
+
+	/**
+	 * Extracts the final file or directory name component from {@code path}
+	 * independently of the host operating system.
+	 *
+	 * <p>Handles both {@code '/'} and {@code '\\'} separators and Windows drive
+	 * prefixes (such as {@code "C:Expr.g4"} and {@code "C:\\dir\\Expr.g4"}).
+	 * Returns {@code ""} for empty strings and root-only paths ({@code "/"},
+	 * {@code "\\"}, {@code "//"}, {@code "C:"}, {@code "C:/"}, {@code "C:\\"}).</p>
+	 *
+	 * @param path path string to extract the leaf name from, or {@code null}
+	 * @return the leaf file/directory name, {@code ""} for root-only/empty
+	 *         paths, or {@code null} when {@code path} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static String extractFileName(@Nullable String path) {
+		if (path == null) {
+			return null;
+		}
+		int end = path.length();
+		while (end > 0 && isPathSeparator(path.charAt(end - 1))) {
+			end--;
+		}
+		if (end == 0) {
+			return "";
+		}
+		int start = 0;
+		if (hasAsciiDrivePrefix(path, end)) {
+			if (end == 2) {
+				return "";
+			}
+			start = 2;
+		}
+		int lastSep = lastPathSeparator(path, start, end);
+		if (lastSep >= start) {
+			return path.substring(lastSep + 1, end);
+		}
+		if (start == 0 && end == path.length()) {
+			return path;
+		}
+		return path.substring(start, end);
+	}
+
+	private static boolean isPathSeparator(char c) {
+		return c == '/' || c == '\\';
+	}
+
+	private static boolean hasAsciiDrivePrefix(String path, int end) {
+		if (end < 2 || path.charAt(1) != ':') {
+			return false;
+		}
+		char c = path.charAt(0);
+		return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+	}
+
+	private static int lastPathSeparator(String path, int start, int end) {
+		for (int i = end - 1; i >= start; i--) {
+			if (isPathSeparator(path.charAt(i))) {
+				return i;
+			}
+		}
+		return -1;
+	}
 
 	/**
 	 * Joins the values, separated by {@code separator}.

@@ -17,7 +17,6 @@ import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
-import org.stringtemplate.v4.STWriter;
 
 import java.io.IOException;
 import java.io.Writer;
@@ -612,16 +611,13 @@ public class CodeGenerator {
 	 * @param fileName output file name
 	 */
 	public void write(ST code, String fileName) {
-		try (Writer w = tool.getOutputFileWriter(g, fileName)) {
-			@SuppressWarnings("unused")
-			long start = System.currentTimeMillis();
-			STWriter wr = new FastAutoIndentWriter(w);
+		try {
 			Target target = getTarget();
 			int effectiveWidth = (lineWidth == 72 && target != null) ? target.getCompactLineWidth() : lineWidth;
-			wr.setLineWidth(effectiveWidth);
-			code.write(wr);
-			@SuppressWarnings("unused")
-			long stop = System.currentTimeMillis();
+			String rendered = FastAutoIndentWriter.render(code, effectiveWidth);
+			try (Writer w = tool.getOutputFileWriter(g, fileName)) {
+				w.write(rendered);
+			}
 		}
 		catch (IOException ioe) {
 			tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE,

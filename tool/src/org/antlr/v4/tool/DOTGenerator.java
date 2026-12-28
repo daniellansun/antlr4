@@ -33,6 +33,7 @@ import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.STGroupFile;
 
+import java.lang.ref.SoftReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -60,19 +61,24 @@ public class DOTGenerator {
 
 	private static final String DOT_TEMPLATES_PATH = "org/antlr/v4/tool/templates/dot/graphs.stg";
 	private static final STGroup DEFAULT_STLIB = new STGroupFile(DOT_TEMPLATES_PATH);
-	private static final ThreadLocal<STGroup> THREAD_STLIB = new ThreadLocal<STGroup>() {
-		@Override
-		protected STGroup initialValue() {
-			return new STGroupFile(DOT_TEMPLATES_PATH);
-		}
-	};
+	private static final ThreadLocal<SoftReference<STGroup>> THREAD_STLIB =
+		new ThreadLocal<SoftReference<STGroup>>();
 
 	/** Library of output templates; use {@code <attrname>} format. */
     public static volatile STGroup stlib = DEFAULT_STLIB;
 
 	private static STGroup templates() {
 		STGroup current = stlib;
-		return current == DEFAULT_STLIB ? THREAD_STLIB.get() : current;
+		if (current != DEFAULT_STLIB) {
+			return current;
+		}
+		SoftReference<STGroup> ref = THREAD_STLIB.get();
+		STGroup cached = ref != null ? ref.get() : null;
+		if (cached == null) {
+			cached = new STGroupFile(DOT_TEMPLATES_PATH);
+			THREAD_STLIB.set(new SoftReference<STGroup>(cached));
+		}
+		return cached;
 	}
 
     /**

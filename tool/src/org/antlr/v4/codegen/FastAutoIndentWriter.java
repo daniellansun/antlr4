@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen;
 
 import org.stringtemplate.v4.AutoIndentWriter;
+import org.stringtemplate.v4.ST;
 
 import java.io.IOException;
 import java.io.Writer;
@@ -25,6 +26,33 @@ import java.io.Writer;
  * @since 4.13.2.24
  */
 public final class FastAutoIndentWriter extends AutoIndentWriter {
+
+	private static final int DEFAULT_RENDER_CAPACITY = 16384;
+
+	/**
+	 * Pre-renders {@code code} into an unsynchronized {@link StringBuilder}
+	 * using {@link FastAutoIndentWriter} with {@code lineWidth}.
+	 *
+	 * <p>Hosted here (rather than inline in {@link CodeGenerator}) so
+	 * {@link CodeGenerator}'s verifier descriptor remains exact
+	 * {@code (Lorg/stringtemplate/v4/ST;I)Ljava/lang/String;} and never loads
+	 * {@code FastAutoIndentWriter} or {@code StringBuilderWriter} during
+	 * default Cold Tool execution under JVMS §4.10.1.2.</p>
+	 *
+	 * @param code template to render
+	 * @param lineWidth effective ST4 line-wrapping width
+	 * @return rendered template content
+	 * @throws IOException if template rendering throws an I/O error
+	 */
+	static String render(ST code, int lineWidth) throws IOException {
+		StringBuilder sb = new StringBuilder(DEFAULT_RENDER_CAPACITY);
+		try (StringBuilderWriter out = new StringBuilderWriter(sb)) {
+			FastAutoIndentWriter wr = new FastAutoIndentWriter(out);
+			wr.setLineWidth(lineWidth);
+			code.write(wr);
+		}
+		return sb.toString();
+	}
 
 	/**
 	 * Constructs a slice-writing {@link AutoIndentWriter} using the platform
@@ -92,5 +120,44 @@ public final class FastAutoIndentWriter extends AutoIndentWriter {
 			charIndex += len;
 		}
 		return n;
+	}
+
+	/** Unsynchronized {@link Writer} backed by a {@link StringBuilder}. */
+	private static final class StringBuilderWriter extends Writer {
+		private final StringBuilder sb;
+
+		StringBuilderWriter(StringBuilder sb) {
+			this.sb = sb;
+		}
+
+		@Override
+		public void write(int c) {
+			sb.append((char) c);
+		}
+
+		@Override
+		public void write(char[] cbuf, int off, int len) {
+			sb.append(cbuf, off, len);
+		}
+
+		@Override
+		public void write(String str) {
+			sb.append(str);
+		}
+
+		@Override
+		public void write(String str, int off, int len) {
+			sb.append(str, off, off + len);
+		}
+
+		@Override
+		public void flush() {
+			// No-op for in-memory StringBuilder destination.
+		}
+
+		@Override
+		public void close() {
+			// No-op for in-memory StringBuilder destination.
+		}
 	}
 }

@@ -193,6 +193,18 @@ public class Antlr4Mojo extends AbstractMojo {
 	@Parameter(property = "antlr4.generateTestSources", defaultValue = "false")
 	private boolean generateTestSources;
 
+	/**
+	 * When {@code true}, buffers regenerated output files in memory and skips
+	 * writing through {@link BuildContext#newFileOutputStream(File)} whenever
+	 * the destination already exists as a regular file with byte-identical
+	 * content, preserving modification timestamps for downstream incremental
+	 * builds.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.preserveUnchangedOutputs", defaultValue = "false")
+	protected boolean preserveUnchangedOutputs;
+
     /**
      * The directory where the ANTLR grammar files ({@code *.g4}) are located.
      */
@@ -742,6 +754,16 @@ public class Antlr4Mojo extends AbstractMojo {
 				? new File(outputDirectory)
 				: getOutputDirectory(g.fileName);
 			File outputFile = new File(outputDir, fileName);
+
+			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
+			if (preserveUnchangedOutputs) {
+				Writer writer = ContentPreservingOutputWriter.open(
+					outputFile, outputEncoding, toolBuildContext, dependencies, parsedAstCache, bufSize);
+				recordOutputForGrammar(g, outputFile);
+				logWritingFile(outputFile);
+				return writer;
+			}
+
 			if (!outputDir.exists()) {
 				outputDir.mkdirs();
 			}
@@ -753,9 +775,8 @@ public class Antlr4Mojo extends AbstractMojo {
 				parsedAstCache.remove(MojoUtils.normalizedPathString(outputFile));
 			}
 			recordOutputForGrammar(g, outputFile);
+			logWritingFile(outputFile);
 
-			getLog().debug("  Writing file: " + project.getBasedir().toURI().relativize(outputFile.toURI()));
-			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
 			OutputStream outputStream = toolBuildContext.newFileOutputStream(outputFile);
 			try {
 				OutputStreamWriter writer = (outputEncoding != null && !outputEncoding.isEmpty())
@@ -772,6 +793,16 @@ public class Antlr4Mojo extends AbstractMojo {
 				}
 				throw t;
 			}
+		}
+
+		private void logWritingFile(File outputFile) {
+			if (!getLog().isDebugEnabled()) {
+				return;
+			}
+			Object display = (project != null && project.getBasedir() != null)
+				? (Object) project.getBasedir().toURI().relativize(outputFile.toURI())
+				: outputFile.getPath();
+			getLog().debug("  Writing file: " + display);
 		}
 
 		private void recordOutputForGrammar(Grammar g, File outputFile) {

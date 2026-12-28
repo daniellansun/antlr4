@@ -8,10 +8,10 @@ package org.antlr.v4.codegen.model;
 import org.antlr.v4.codegen.OutputModelFactory;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
 import org.antlr.v4.codegen.model.chunk.ActionText;
+import org.antlr.v4.misc.Utils;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 
-import java.io.File;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -197,7 +197,7 @@ public abstract class Recognizer extends OutputModelObject {
 
 		Grammar g = factory.getGrammar();
 		String normalizedFileName = OutputFile.normalizeGrammarFileName(g.fileName);
-		grammarFileName = normalizedFileName != null ? new File(normalizedFileName).getName() : null;
+		grammarFileName = Utils.extractFileName(normalizedFileName);
 		grammarName = g.name;
 		name = g.getRecognizerName();
 		accessLevel = factory.getTarget().normalizeAccessLevel(g, g.getOptionString("accessLevel"));

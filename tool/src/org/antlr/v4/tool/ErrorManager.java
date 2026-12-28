@@ -7,6 +7,7 @@
 package org.antlr.v4.tool;
 
 import org.antlr.v4.Tool;
+import org.antlr.v4.misc.Utils;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.STGroupFile;
@@ -101,22 +102,7 @@ public class ErrorManager {
 			locationValid = true;
 		}
 		if (msg.fileName != null) {
-			String displayFileName = msg.fileName;
-			if ("antlr".equals(formatName)) {
-				// Don't show path to file in messages in ANTLR format;
-				// they're too long.
-				File f = new File(msg.fileName);
-				if ( f.exists() ) {
-					displayFileName = f.getName();
-				}
-			}
-			else {
-				// For other message formats, use the full filename in the
-				// message.  This assumes that these formats are intended to
-				// be parsed by IDEs, and so they need the full path to
-				// resolve correctly.
-			}
-			locationST.add("file", displayFileName);
+			locationST.add("file", resolveDisplayFileName(msg.fileName));
 			locationValid = true;
 		}
 
@@ -125,9 +111,26 @@ public class ErrorManager {
 
 		if (locationValid) reportST.add("location", locationST);
 		reportST.add("message", messageFormatST);
-		//((DebugST)reportST).inspect();
-//		reportST.impl.dump();
 		return reportST;
+	}
+
+	private String resolveDisplayFileName(String fileName) {
+		if (!"antlr".equals(formatName)) {
+			return fileName;
+		}
+		if (tool.hasFileSystem()) {
+			ToolFileSystem fs = tool.getFileSystem();
+			try {
+				if (fs.exists(fileName)) {
+					return fs.fileName(fileName);
+				}
+			}
+			catch (IllegalArgumentException ignored) {
+				// Non-path tokens such as "<string>" keep their literal display name.
+			}
+			return fileName;
+		}
+		return new File(fileName).exists() ? Utils.extractFileName(fileName) : fileName;
 	}
 
     /**

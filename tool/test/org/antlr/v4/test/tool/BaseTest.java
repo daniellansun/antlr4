@@ -121,6 +121,8 @@ public abstract class BaseTest {
 	/** Stderr collected during recognizer execution; does not capture ANTLR Tool errors. */
 	protected String stderrDuringParse;
 
+	private BaseTestInMemorySupport inMemory;
+
 	@org.junit.Rule
 	public final TestRule testWatcher = new TestWatcher() {
 		@Override
@@ -136,6 +138,7 @@ public abstract class BaseTest {
 
 	@Before
 	public void setUp() throws Exception {
+		inMemory = null;
 		if (CREATE_PER_TEST_DIRECTORIES) {
 			String testDirectory = getClass().getSimpleName() + "-" + System.currentTimeMillis()
 				+ "-" + TEST_DIR_SEQ.incrementAndGet();
@@ -150,6 +153,25 @@ public abstract class BaseTest {
 	}
 
 	protected boolean testInSameProcess() { return TEST_IN_SAME_PROCESS; }
+
+	/**
+	 * Opt-in hook enabling zero-disk {@link org.antlr.v4.tool.OverlayToolFileSystem}
+	 * + single-pass in-memory {@link JavaCompiler} execution for eligible
+	 * {@link BaseTest} suites. Defaults to {@code false} and is always disabled
+	 * when running out-of-process or preserving temp directories.
+	 */
+	protected boolean useInMemoryPipeline() { return false; }
+
+	private boolean isInMemoryActive() {
+		return useInMemoryPipeline() && testInSameProcess() && !PRESERVE_TEST_DIR && CREATE_PER_TEST_DIRECTORIES;
+	}
+
+	private BaseTestInMemorySupport inMemory() {
+		if (inMemory == null) {
+			inMemory = new BaseTestInMemorySupport();
+		}
+		return inMemory;
+	}
 
 	protected Tool newTool(String[] args) { return new Tool(args); }
 
@@ -235,6 +257,9 @@ public abstract class BaseTest {
 	}
 
 	protected boolean compile(String... fileNames) {
+		if (isInMemoryActive()) {
+			return inMemory().compile(tmpdir, pathSep, getCompileOptions(), fileNames);
+		}
 		List<File> files = new ArrayList<File>(fileNames.length);
 		for (String fileName : fileNames) {
 			files.add(new File(tmpdir, fileName));
@@ -282,6 +307,9 @@ public abstract class BaseTest {
 	}
 
 	protected ErrorQueue antlr(String grammarFileName, boolean defaultListener, String... extraOptions) {
+		if (isInMemoryActive()) {
+			return inMemory().runAntlr(tmpdir, grammarFileName, defaultListener, extraOptions);
+		}
 		List<String> options = new ArrayList<String>();
 		Collections.addAll(options, extraOptions);
 		if (!options.contains("-o")) {
@@ -306,6 +334,10 @@ public abstract class BaseTest {
 	}
 
 	protected ErrorQueue antlr(String grammarFileName, String grammarStr, boolean defaultListener, String... extraOptions) {
+		if (isInMemoryActive()) {
+			inMemory().putGrammarText(grammarFileName, grammarStr);
+			return antlr(grammarFileName, defaultListener, extraOptions);
+		}
 		mkdir(tmpdir);
 		writeFile(tmpdir, grammarFileName, grammarStr);
 		return antlr(grammarFileName, defaultListener, extraOptions);
@@ -316,6 +348,14 @@ public abstract class BaseTest {
 	}
 
 	protected String execLexer(String grammarFileName, String grammarStr, String lexerName, String input, boolean showDFA) {
+		if (isInMemoryActive()) {
+			ErrorQueue equeue = antlr(grammarFileName, grammarStr, false);
+			assertTrue("ANTLR errors: " + equeue.errors, equeue.errors.isEmpty());
+			inMemory().setInputText(input);
+			inMemory().putLexerTestFile(lexerName, showDFA);
+			assertTrue(compile(lexerName + ".java", "Test.java"));
+			return execClass("Test");
+		}
 		assertTrue(rawGenerateAndBuildRecognizer(grammarFileName, grammarStr, null, lexerName));
 		writeFile(tmpdir, "input", input);
 		writeLexerTestFile(lexerName, showDFA);
@@ -352,6 +392,9 @@ public abstract class BaseTest {
 	}
 
 	public Class<?> loadClassFromTempDir(String name) throws Exception {
+		if (isInMemoryActive() && inMemory != null && inMemory.hasCompiledClass(name)) {
+			return inMemory.loadClass(name);
+		}
 		ClassLoader loader = new URLClassLoader(
 			new URL[] { new File(tmpdir).toURI().toURL() }, ClassLoader.getSystemClassLoader());
 		return loader.loadClass(name);
@@ -374,6 +417,14 @@ public abstract class BaseTest {
 	protected String execParser(String grammarFileName, String grammarStr, String parserName,
 								String lexerName, String startRuleName, String input, boolean debug, boolean profile)
 	{
+		if (isInMemoryActive()) {
+			ErrorQueue equeue = antlr(grammarFileName, grammarStr, false, "-visitor");
+			assertTrue("ANTLR errors: " + equeue.errors, equeue.errors.isEmpty());
+			inMemory().setInputText(input);
+			inMemory().putParserTestFile(parserName, lexerName, startRuleName, debug, profile);
+			assertTrue(compile(inMemory().collectParserSourceFiles(grammarFileName, parserName, lexerName)));
+			return execClass("Test");
+		}
 		assertTrue(rawGenerateAndBuildRecognizer(grammarFileName, grammarStr, parserName, lexerName, "-visitor"));
 		writeFile(tmpdir, "input", input);
 		return rawExecRecognizer(parserName, lexerName, startRuleName, debug, profile);
@@ -417,6 +468,16 @@ public abstract class BaseTest {
 									   String parserStartRuleName, boolean debug, boolean profile)
 	{
 		this.stderrDuringParse = null;
+		if (isInMemoryActive()) {
+			if (parserName == null) {
+				inMemory().putLexerTestFile(lexerName, false);
+			}
+			else {
+				inMemory().putParserTestFile(parserName, lexerName, parserStartRuleName, debug, profile);
+			}
+			compile("Test.java");
+			return execClass("Test");
+		}
 		if (parserName == null) {
 			writeLexerTestFile(lexerName, false);
 		}
@@ -430,6 +491,20 @@ public abstract class BaseTest {
 	public String execRecognizer() { return execClass("Test"); }
 
 	public String execClass(String className) {
+		if (isInMemoryActive()) {
+			this.stderrDuringParse = null;
+			try {
+				InMemoryJavaCompilerSupport.CapturedOutput out = inMemory().execClass(className);
+				if (!out.stderr.isEmpty()) {
+					this.stderrDuringParse = out.stderr;
+				}
+				return out.stdout;
+			}
+			catch (Exception ex) {
+				LOGGER.log(Level.SEVERE, null, ex);
+				throw new RuntimeException(ex);
+			}
+		}
 		if (testInSameProcess()) {
 			try {
 				ClassLoader loader = new URLClassLoader(

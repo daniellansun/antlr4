@@ -6,6 +6,7 @@
 
 package org.antlr.v4;
 
+import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.DirectGrammarAstHandler;
 import org.antlr.v4.parse.DirectGrammarAstWalker;
 import org.antlr.v4.parse.GrammarTreeVisitor;
@@ -17,15 +18,57 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.RuleAST;
 import org.antlr.v4.tool.ast.TerminalAST;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
- * Direct AST checker for undefined rule references in {@link Tool#checkForRuleIssues},
- * replacing the anonymous {@link GrammarTreeVisitor} subclass without classloading
- * ANTLR 3's 57-class visitor hierarchy on valid grammar trees.
+ * Direct AST checker for rule redefinitions and undefined rule references in
+ * {@link Tool#checkForRuleIssues}, replacing the anonymous
+ * {@link GrammarTreeVisitor} subclass without classloading ANTLR 3's 57-class
+ * visitor hierarchy on valid grammar trees.
  */
 final class DirectRuleIssueChecker {
 	private DirectRuleIssueChecker() {
+	}
+
+	/**
+	 * Checks {@code g} for redefined rules and undefined or illegal rule references.
+	 *
+	 * @param g grammar being processed
+	 * @param errMgr tool error manager for undefined-reference diagnostics
+	 * @return {@code true} when any redefinition or undefined/illegal reference was found
+	 */
+	static boolean checkForRuleIssues(final Grammar g, final ErrorManager errMgr) {
+		GrammarAST rulesNode = (GrammarAST) g.ast.getFirstChildWithType(ANTLRParser.RULES);
+		List<GrammarAST> rules = new ArrayList<GrammarAST>(rulesNode.getAllChildrenWithType(ANTLRParser.RULE));
+		for (GrammarAST mode : g.ast.getAllChildrenWithType(ANTLRParser.MODE)) {
+			rules.addAll(mode.getAllChildrenWithType(ANTLRParser.RULE));
+		}
+
+		boolean redefinition = false;
+		final Map<String, RuleAST> ruleToAST = new HashMap<String, RuleAST>();
+		for (GrammarAST r : rules) {
+			RuleAST ruleAST = (RuleAST) r;
+			GrammarAST idNode = (GrammarAST) ruleAST.getChild(0);
+			String ruleName = idNode.getText();
+			RuleAST prev = ruleToAST.get(ruleName);
+			if (prev != null) {
+				GrammarAST prevChild = (GrammarAST) prev.getChild(0);
+				g.tool.errMgr.grammarError(ErrorType.RULE_REDEFINITION,
+										   g.fileName,
+										   idNode.getToken(),
+										   ruleName,
+										   prevChild.getToken().getLine());
+				redefinition = true;
+				continue;
+			}
+			ruleToAST.put(ruleName, ruleAST);
+		}
+
+		boolean badref = hasUndefinedRefs(g, ruleToAST, errMgr);
+		return redefinition || badref;
 	}
 
 	/**

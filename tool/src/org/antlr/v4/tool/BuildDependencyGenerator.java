@@ -199,6 +199,9 @@ public class BuildDependencyGenerator {
 	 * @return the output file
 	 */
 	public File getOutputFile(String fileName) {
+		if (tool.hasFileSystem()) {
+			return getVirtualOutputFile(fileName);
+		}
 		File outputDir = tool.getOutputDirectory(g.fileName);
 		if ( outputDir.toString().equals(".") ) {
 			// pay attention to -o then
@@ -218,6 +221,33 @@ public class BuildDependencyGenerator {
 			outputDir = new File(escSpaces);
 		}
 		return new File(outputDir, fileName);
+	}
+
+	private File getVirtualOutputFile(String fileName) {
+		ToolFileSystem fs = tool.getFileSystem();
+		File outputDir = tool.getOutputDirectory(g.fileName);
+		String dirPath = outputDir != null ? outputDir.getPath().replace('\\', '/') : ".";
+		if (".".equals(dirPath)) {
+			File fallback = tool.getOutputDirectory(fileName);
+			dirPath = fallback != null ? fallback.getPath().replace('\\', '/') : ".";
+		}
+		if (".".equals(dirPath)) {
+			return new File(fileName);
+		}
+		if (dirPath.endsWith("/.")) {
+			dirPath = dirPath.substring(0, dirPath.length() - 2);
+			if (dirPath.isEmpty()) {
+				dirPath = "/";
+			}
+		}
+		if (fs.isAbsolute(fileName)) {
+			return new File(fileName);
+		}
+		String resolved = fs.resolve(dirPath, fileName);
+		if (fs.fileName(dirPath).indexOf(' ') >= 0) {
+			resolved = escapeVirtualDirSpaces(fs, resolved);
+		}
+		return new File(resolved);
 	}
 
     /**
@@ -263,7 +293,10 @@ public class BuildDependencyGenerator {
 			String fileName =
 				tokenVocab + CodeGenerator.VOCAB_FILE_EXTENSION;
 			File vocabFile;
-			if ( tool.libDirectory.equals(".") ) {
+			if (tool.hasFileSystem()) {
+				vocabFile = new File(tool.getFileSystem().resolve(tool.libDirectory, fileName));
+			}
+			else if ( tool.libDirectory.equals(".") ) {
 				vocabFile = new File(fileName);
 			}
 			else {
@@ -315,6 +348,14 @@ public class BuildDependencyGenerator {
      * @return the resulting {@code String}
      */
     public String groomQualifiedFileName(String outputDir, String fileName) {
+        if (tool.hasFileSystem()) {
+            ToolFileSystem fs = tool.getFileSystem();
+            if (fs.isAbsolute(fileName) || ".".equals(outputDir)) {
+                return fileName;
+            }
+            String resolved = fs.resolve(outputDir, fileName);
+            return outputDir.indexOf(' ') >= 0 ? escapeVirtualDirSpaces(fs, resolved) : resolved;
+        }
         if (outputDir.equals(".")) {
             return fileName;
         }
@@ -325,5 +366,13 @@ public class BuildDependencyGenerator {
 		else {
             return outputDir + File.separator + fileName;
         }
+    }
+
+    private static String escapeVirtualDirSpaces(ToolFileSystem fs, String resolved) {
+        String resolvedParent = fs.parent(resolved);
+        if (resolvedParent != null && !"/".equals(resolvedParent)) {
+            return resolvedParent.replace(" ", "\\ ") + "/" + fs.fileName(resolved);
+        }
+        return resolved;
     }
 }

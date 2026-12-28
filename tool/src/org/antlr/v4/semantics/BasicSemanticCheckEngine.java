@@ -28,7 +28,6 @@ import org.antlr.v4.tool.ast.RuleAST;
 import org.antlr.v4.tool.ast.RuleRefAST;
 import org.antlr.v4.tool.ast.TerminalAST;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -598,8 +597,7 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 		if (fullyQualifiedName == null) {
 			return;
 		}
-		File f = new File(fullyQualifiedName);
-		String fileName = f.getName();
+		String fileName = Utils.extractFileName(fullyQualifiedName);
 		if ( g.originalGrammar!=null ) return;
 		if ( !Utils.stripFileExtension(fileName).equals(nameToken.getText()) &&
 		     !fileName.equals(Grammar.GRAMMAR_FROM_STRING_NAME)) {

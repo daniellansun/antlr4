@@ -11,6 +11,7 @@ import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.ToolFileSystem;
 import org.antlr.v4.tool.ast.GrammarAST;
 
 import java.io.BufferedReader;
@@ -18,6 +19,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -44,115 +46,124 @@ public class TokenVocabParser {
 	 */
 	public Map<String,Integer> load() {
 		Map<String,Integer> tokens = new LinkedHashMap<String,Integer>();
-		int maxTokenType = -1;
-		File fullFile = getImportedVocabFile();
-		FileInputStream fis = null;
-		BufferedReader br = null;
 		Tool tool = g.tool;
 		String vocabName = g.getOptionString("tokenVocab");
+		boolean useVfs = tool.hasFileSystem();
+		File fullFile = useVfs ? null : getImportedVocabFile();
+		Object errorFileArg = useVfs
+			? (vocabName + CodeGenerator.VOCAB_FILE_EXTENSION)
+			: fullFile;
 		try {
-			fis = new FileInputStream(fullFile);
-			InputStreamReader isr;
-			if (tool.grammarEncoding != null) {
-				isr = new InputStreamReader(fis, tool.grammarEncoding);
+			InputStream rawStream;
+			if (useVfs) {
+				ToolFileSystem fs = tool.getFileSystem();
+				String vocabPath = resolveVirtualVocabPathForLoad(fs);
+				errorFileArg = vocabPath;
+				rawStream = fs.openInputStream(vocabPath);
 			}
 			else {
-				isr = new InputStreamReader(fis);
+				rawStream = new FileInputStream(fullFile);
 			}
-
-			br = new BufferedReader(isr);
-			String tokenDef = br.readLine();
-			int lineNum = 1;
-			while ( tokenDef!=null ) {
-				int eq = tokenDef.lastIndexOf('=');
-				int idEnd = 0;
-				int valStart = 0;
-				int valEnd = 0;
-				boolean validLine = false;
-				if (eq > 0) {
-					idEnd = eq;
-					while (idEnd > 0 && (tokenDef.charAt(idEnd - 1) == ' ' || tokenDef.charAt(idEnd - 1) == '\t')) {
-						idEnd--;
-					}
-					valStart = eq + 1;
-					int len = tokenDef.length();
-					while (valStart < len && (tokenDef.charAt(valStart) == ' ' || tokenDef.charAt(valStart) == '\t')) {
-						valStart++;
-					}
-					valEnd = valStart;
-					while (valEnd < len && tokenDef.charAt(valEnd) >= '0' && tokenDef.charAt(valEnd) <= '9') {
-						valEnd++;
-					}
-					int tail = valEnd;
-					while (tail < len && (tokenDef.charAt(tail) == ' ' || tokenDef.charAt(tail) == '\t')) {
-						tail++;
-					}
-					validLine = idEnd > 0 && valEnd > valStart && tail == len;
-				}
-				if ( validLine ) {
-					String tokenID = tokenDef.substring(0, idEnd);
-					String tokenTypeS = tokenDef.substring(valStart, valEnd);
-					int tokenType;
-					try {
-						tokenType = Integer.parseInt(tokenTypeS);
-					}
-					catch (NumberFormatException nfe) {
-						tool.errMgr.toolError(ErrorType.TOKENS_FILE_SYNTAX_ERROR,
-											  vocabName + CodeGenerator.VOCAB_FILE_EXTENSION,
-											  " bad token type: "+tokenTypeS,
-											  lineNum);
-						tokenType = Token.INVALID_TOKEN_TYPE;
-					}
-					if (tool.log) tool.log("grammar", "import "+tokenID+"="+tokenType);
-					tokens.put(tokenID, tokenType);
-					maxTokenType = Math.max(maxTokenType,tokenType);
-				}
-				else {
-					if ( tokenDef.length()>0 ) { // ignore blank lines
-						tool.errMgr.toolError(ErrorType.TOKENS_FILE_SYNTAX_ERROR,
-											  vocabName + CodeGenerator.VOCAB_FILE_EXTENSION,
-											  " bad token def: " + tokenDef,
-											  lineNum);
-					}
-				}
-				lineNum++;
-				tokenDef = br.readLine();
+			try (InputStream is = rawStream;
+				 InputStreamReader isr = (tool.grammarEncoding != null)
+					? new InputStreamReader(is, tool.grammarEncoding)
+					: new InputStreamReader(is);
+				 BufferedReader br = new BufferedReader(isr)) {
+				readTokensFromReader(br, tool, vocabName, tokens);
 			}
 		}
 		catch (FileNotFoundException fnfe) {
-			GrammarAST inTree = g.ast.getOptionAST("tokenVocab");
-			String inTreeValue = inTree.getToken().getText();
-			if ( vocabName.equals(inTreeValue) ) {
-				tool.errMgr.grammarError(ErrorType.CANNOT_FIND_TOKENS_FILE_REFD_IN_GRAMMAR,
-										 g.fileName,
-										 inTree.getToken(),
-										 fullFile);
-			}
-			else { // must be from -D option on cmd-line not token in tree
-				tool.errMgr.toolError(ErrorType.CANNOT_FIND_TOKENS_FILE_GIVEN_ON_CMDLINE,
-									  fullFile,
-									  g.name);
-			}
+			reportMissingTokensFile(tool, vocabName, errorFileArg);
 		}
 		catch (Exception e) {
-			tool.errMgr.toolError(ErrorType.ERROR_READING_TOKENS_FILE,
-								  e,
-								  fullFile,
-								  e.getMessage());
-		}
-		finally {
-			try {
-				if ( br!=null ) br.close();
-				else if ( fis!=null ) fis.close();
-			}
-			catch (IOException ioe) {
-				tool.errMgr.toolError(ErrorType.ERROR_READING_TOKENS_FILE,
-									  ioe,
-									  fullFile,
-									  ioe.getMessage());
-			}
+			tool.errMgr.toolError(ErrorType.ERROR_READING_TOKENS_FILE, e, errorFileArg, e.getMessage());
 		}
 		return tokens;
+	}
+
+	private void readTokensFromReader(BufferedReader br,
+									  Tool tool,
+									  String vocabName,
+									  Map<String, Integer> tokens) throws IOException {
+		String tokenDef = br.readLine();
+		int lineNum = 1;
+		while (tokenDef != null) {
+			parseTokenLine(tokenDef, lineNum, tool, vocabName, tokens);
+			lineNum++;
+			tokenDef = br.readLine();
+		}
+	}
+
+	private void parseTokenLine(String tokenDef,
+								int lineNum,
+								Tool tool,
+								String vocabName,
+								Map<String, Integer> tokens) {
+		int eq = tokenDef.lastIndexOf('=');
+		int idEnd = eq;
+		while (idEnd > 0 && isHorizontalSpace(tokenDef.charAt(idEnd - 1))) {
+			idEnd--;
+		}
+		int len = tokenDef.length();
+		int valStart = eq + 1;
+		while (eq > 0 && valStart < len && isHorizontalSpace(tokenDef.charAt(valStart))) {
+			valStart++;
+		}
+		int valEnd = valStart;
+		while (eq > 0 && valEnd < len && tokenDef.charAt(valEnd) >= '0' && tokenDef.charAt(valEnd) <= '9') {
+			valEnd++;
+		}
+		int tail = valEnd;
+		while (eq > 0 && tail < len && isHorizontalSpace(tokenDef.charAt(tail))) {
+			tail++;
+		}
+		boolean validLine = eq > 0 && idEnd > 0 && valEnd > valStart && tail == len;
+		if (!validLine) {
+			if (len > 0) {
+				tool.errMgr.toolError(ErrorType.TOKENS_FILE_SYNTAX_ERROR,
+									  vocabName + CodeGenerator.VOCAB_FILE_EXTENSION,
+									  " bad token def: " + tokenDef,
+									  lineNum);
+			}
+			return;
+		}
+		String tokenID = tokenDef.substring(0, idEnd);
+		String tokenTypeS = tokenDef.substring(valStart, valEnd);
+		int tokenType;
+		try {
+			tokenType = Integer.parseInt(tokenTypeS);
+		}
+		catch (NumberFormatException nfe) {
+			tool.errMgr.toolError(ErrorType.TOKENS_FILE_SYNTAX_ERROR,
+								  vocabName + CodeGenerator.VOCAB_FILE_EXTENSION,
+								  " bad token type: " + tokenTypeS,
+								  lineNum);
+			tokenType = Token.INVALID_TOKEN_TYPE;
+		}
+		if (tool.log) {
+			tool.log("grammar", "import " + tokenID + "=" + tokenType);
+		}
+		tokens.put(tokenID, tokenType);
+	}
+
+	private static boolean isHorizontalSpace(char c) {
+		return c == ' ' || c == '\t';
+	}
+
+	private void reportMissingTokensFile(Tool tool, String vocabName, Object errorFileArg) {
+		GrammarAST inTree = g.ast.getOptionAST("tokenVocab");
+		String inTreeValue = inTree.getToken().getText();
+		if (vocabName.equals(inTreeValue)) {
+			tool.errMgr.grammarError(ErrorType.CANNOT_FIND_TOKENS_FILE_REFD_IN_GRAMMAR,
+									 g.fileName,
+									 inTree.getToken(),
+									 errorFileArg);
+		}
+		else {
+			tool.errMgr.toolError(ErrorType.CANNOT_FIND_TOKENS_FILE_GIVEN_ON_CMDLINE,
+								  errorFileArg,
+								  g.name);
+		}
 	}
 
 	/** Return a File descriptor for vocab file.  Look in library or
@@ -167,6 +178,9 @@ public class TokenVocabParser {
 	 * @return a File descriptor for vocab file
 	 */
 	public File getImportedVocabFile() {
+		if (g.tool.hasFileSystem()) {
+			return new File(resolveVirtualVocabPath(g.tool.getFileSystem()));
+		}
 		String vocabName = g.getOptionString("tokenVocab");
 		File f = new File(g.tool.libDirectory,
 						  File.separator +
@@ -198,5 +212,28 @@ public class TokenVocabParser {
 			fileDirectory = g.fileName.substring(0, g.fileName.lastIndexOf(File.separatorChar));
 		}
 		return new File(fileDirectory, vocabName + CodeGenerator.VOCAB_FILE_EXTENSION);
+	}
+
+	private String resolveVirtualVocabPathForLoad(ToolFileSystem fs) {
+		if (getClass() == TokenVocabParser.class) {
+			return resolveVirtualVocabPath(fs);
+		}
+		File custom = getImportedVocabFile();
+		return custom != null ? fs.toAbsolutePath(custom.getPath()) : resolveVirtualVocabPath(fs);
+	}
+
+	private String resolveVirtualVocabPath(ToolFileSystem fs) {
+		String vocabFileName = g.getOptionString("tokenVocab") + CodeGenerator.VOCAB_FILE_EXTENSION;
+		String candidate = fs.resolve(g.tool.libDirectory, vocabFileName);
+		if (fs.exists(candidate)) {
+			return fs.toAbsolutePath(candidate);
+		}
+		candidate = fs.resolve(g.tool.outputDirectory, vocabFileName);
+		if (fs.exists(candidate)) {
+			return fs.toAbsolutePath(candidate);
+		}
+		String parentDir = g.fileName != null ? fs.parent(g.fileName) : null;
+		candidate = fs.resolve(parentDir != null ? parentDir : ".", vocabFileName);
+		return fs.toAbsolutePath(candidate);
 	}
 }

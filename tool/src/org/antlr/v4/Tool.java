@@ -18,9 +18,9 @@ import org.antlr.v4.automata.LexerATNFactory;
 import org.antlr.v4.automata.ParserATNFactory;
 import org.antlr.v4.codegen.CodeGenPipeline;
 import org.antlr.v4.misc.Graph;
+import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.GrammarASTAdaptor;
-import org.antlr.v4.parse.GrammarTreeVisitor;
 import org.antlr.v4.parse.ToolANTLRLexer;
 import org.antlr.v4.parse.ToolANTLRParser;
 import org.antlr.v4.runtime.RuntimeMetaData;
@@ -30,7 +30,6 @@ import org.antlr.v4.semantics.SemanticPipeline;
 import org.antlr.v4.tool.ANTLRMessage;
 import org.antlr.v4.tool.ANTLRToolListener;
 import org.antlr.v4.tool.BuildDependencyGenerator;
-import org.antlr.v4.tool.DOTGenerator;
 import org.antlr.v4.tool.DefaultToolListener;
 import org.antlr.v4.tool.ErrorManager;
 import org.antlr.v4.tool.ErrorType;
@@ -38,12 +37,10 @@ import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.GrammarTransformPipeline;
 import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.Rule;
-import org.antlr.v4.tool.ast.ActionAST;
+import org.antlr.v4.tool.ToolFileSystem;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTErrorNode;
 import org.antlr.v4.tool.ast.GrammarRootAST;
-import org.antlr.v4.tool.ast.RuleAST;
-import org.antlr.v4.tool.ast.TerminalAST;
 import org.stringtemplate.v4.STGroup;
 
 import java.io.BufferedWriter;
@@ -52,8 +49,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.StringWriter;
+import java.io.UnsupportedEncodingException;
 import java.io.Writer;
 import java.lang.reflect.Field;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -221,6 +220,11 @@ public class Tool {
 	 */
 	DefaultToolListener defaultListener = new DefaultToolListener(this);
 
+	private static final int SMALL_OUTPUT_BUFFER_SIZE = 8192;
+	private static final int DEFAULT_OUTPUT_BUFFER_SIZE = 16384;
+
+	private ToolFileSystem fileSystem;
+
 	/**
 	 * Parses the arguments and compiles every grammar file, then exits with status 1 when the run reported an error.
 	 *
@@ -236,7 +240,7 @@ public class Tool {
         finally {
             if ( antlr.log ) {
                 try {
-                    String logname = antlr.logMgr.save();
+                    String logname = antlr.saveLogFile();
                     System.out.println("wrote "+logname);
                 }
                 catch (IOException ioe) {
@@ -255,21 +259,88 @@ public class Tool {
 	/**
 	 * Creates a tool with no arguments and default options.
 	 */
-	public Tool() { this(null); }
+	public Tool() { this(null, null); }
 
 	/**
 	 * Creates a tool, installs its error manager, and applies {@code args}.
 	 *
 	 * @param args command-line arguments, or {@code null}
 	 */
-	public Tool(String[] args) {
+	public Tool(String[] args) { this(args, null); }
+
+	/**
+	 * Creates a tool with an optional {@link ToolFileSystem}, installs its error
+	 * manager, and applies {@code args} against {@code fileSystem} (or host disk
+	 * when {@code fileSystem} is {@code null}).
+	 *
+	 * @param args command-line arguments, or {@code null}
+	 * @param fileSystem virtual filesystem abstraction, or {@code null} for host disk I/O
+	 * @since 4.13.2.25
+	 */
+	public Tool(@Nullable String[] args, @Nullable ToolFileSystem fileSystem) {
 		this.args = args;
+		this.fileSystem = fileSystem;
 		errMgr = new ErrorManager(this);
 		// We have to use the default message format until we have
 		// parsed the -message-format command line option.
 		errMgr.setFormat("antlr");
 		handleArgs();
 		errMgr.setFormat(msgFormat);
+	}
+
+	/**
+	 * Returns the active {@link ToolFileSystem}, or {@code null} when using
+	 * default host disk I/O.
+	 *
+	 * @return the configured virtual filesystem, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public ToolFileSystem getFileSystem() {
+		return fileSystem;
+	}
+
+	/**
+	 * Configures the {@link ToolFileSystem} for programmatic {@code new Tool()}
+	 * usage prior to grammar processing.
+	 *
+	 * <p>This setter does not re-run {@link #handleArgs()}; callers passing
+	 * {@code -o} or {@code -lib} should use {@link #Tool(String[], ToolFileSystem)}.
+	 * Passing {@code null} reverts subsequent I/O to host disk; cached imported
+	 * grammars are not cleared.</p>
+	 *
+	 * @param fileSystem virtual filesystem abstraction, or {@code null} for host disk I/O
+	 * @since 4.13.2.25
+	 */
+	public void setFileSystem(@Nullable ToolFileSystem fileSystem) {
+		this.fileSystem = fileSystem;
+	}
+
+	/**
+	 * Returns {@code true} when this tool is configured with a non-{@code null}
+	 * {@link ToolFileSystem}.
+	 *
+	 * @return {@code true} if a virtual filesystem is active
+	 * @since 4.13.2.25
+	 */
+	public boolean hasFileSystem() {
+		return fileSystem != null;
+	}
+
+	/**
+	 * Persists {@link #logMgr} entries to a timestamped {@code antlr-*.log}
+	 * file in the active {@link ToolFileSystem}, or delegates to
+	 * {@link LogManager#save()} on host disk when no virtual filesystem is set.
+	 *
+	 * @return the created log file name
+	 * @throws IOException if writing the log file fails
+	 * @since 4.13.2.25
+	 */
+	public String saveLogFile() throws IOException {
+		if (fileSystem != null) {
+			return ToolIoSupport.saveLogFile(this, fileSystem);
+		}
+		return logMgr.save();
 	}
 
 	protected void handleArgs() {
@@ -322,35 +393,34 @@ public class Tool {
 				errMgr.toolError(ErrorType.INVALID_CMDLINE_ARG, arg);
 			}
 		}
-		if ( outputDirectory!=null ) {
-			if (outputDirectory.endsWith("/") ||
-				outputDirectory.endsWith("\\")) {
-				outputDirectory =
-					outputDirectory.substring(0, outputDirectory.length() - 1);
+		if (fileSystem != null) {
+			ToolIoSupport.validateOutputDirectory(this, fileSystem);
+			ToolIoSupport.validateLibDirectory(this, fileSystem);
+		}
+		else {
+			if ( outputDirectory!=null ) {
+				outputDirectory = stripTrailingSeparator(outputDirectory);
+				File outDir = new File(outputDirectory);
+				haveOutputDir = true;
+				if (outDir.exists() && !outDir.isDirectory()) {
+					errMgr.toolError(ErrorType.OUTPUT_DIR_IS_FILE, outputDirectory);
+					outputDirectory = ".";
+				}
 			}
-			File outDir = new File(outputDirectory);
-			haveOutputDir = true;
-			if (outDir.exists() && !outDir.isDirectory()) {
-				errMgr.toolError(ErrorType.OUTPUT_DIR_IS_FILE, outputDirectory);
+			else {
 				outputDirectory = ".";
 			}
-		}
-		else {
-			outputDirectory = ".";
-		}
-		if ( libDirectory!=null ) {
-			if (libDirectory.endsWith("/") ||
-				libDirectory.endsWith("\\")) {
-				libDirectory = libDirectory.substring(0, libDirectory.length() - 1);
+			if ( libDirectory!=null ) {
+				libDirectory = stripTrailingSeparator(libDirectory);
+				File outDir = new File(libDirectory);
+				if (!outDir.exists()) {
+					errMgr.toolError(ErrorType.DIR_NOT_FOUND, libDirectory);
+					libDirectory = ".";
+				}
 			}
-			File outDir = new File(libDirectory);
-			if (!outDir.exists()) {
-				errMgr.toolError(ErrorType.DIR_NOT_FOUND, libDirectory);
+			else {
 				libDirectory = ".";
 			}
-		}
-		else {
-			libDirectory = ".";
 		}
 		if ( launch_ST_inspector ) {
 			STGroup.trackCreationEvents = true;
@@ -358,31 +428,26 @@ public class Tool {
 		}
 	}
 
+	static String stripTrailingSeparator(String dir) {
+		int len = dir.length();
+		if (len <= 1) {
+			return dir;
+		}
+		char last = dir.charAt(len - 1);
+		if (last != '/' && last != '\\') {
+			return dir;
+		}
+		if (len == 3 && dir.charAt(1) == ':') {
+			char c0 = dir.charAt(0);
+			if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
+				return dir;
+			}
+		}
+		return dir.substring(0, len - 1);
+	}
+
 	protected void handleOptionSetArg(String arg) {
-		int eq = arg.indexOf('=');
-		if ( eq>0 && arg.length()>3 ) {
-			String option = arg.substring("-D".length(), eq);
-			String value = arg.substring(eq+1);
-			if ( value.length()==0 ) {
-				errMgr.toolError(ErrorType.BAD_OPTION_SET_SYNTAX, arg);
-				return;
-			}
-			if ( Grammar.parserOptions.contains(option) ||
-				 Grammar.lexerOptions.contains(option) )
-			{
-				if ( grammarOptions==null ) grammarOptions = new HashMap<String, String>();
-				grammarOptions.put(option, value);
-			}
-			else {
-				errMgr.grammarError(ErrorType.ILLEGAL_OPTION,
-									null,
-									null,
-									option);
-			}
-		}
-		else {
-			errMgr.toolError(ErrorType.BAD_OPTION_SET_SYNTAX, arg);
-		}
+		ToolIoSupport.handleOptionSetArg(this, arg);
 	}
 
 	/**
@@ -397,14 +462,7 @@ public class Tool {
 			if ( gen_dependencies ) {
 				BuildDependencyGenerator dep =
 					new BuildDependencyGenerator(this, g);
-				/*
-					List outputFiles = dep.getGeneratedFileList();
-					List dependents = dep.getDependenciesFileList();
-					System.out.println("output: "+outputFiles);
-					System.out.println("dependents: "+dependents);
-					 */
 				System.out.println(dep.getDependencies().render());
-
 			}
 			else {
 				// A syntax error in an earlier file must not hide a later grammar.
@@ -448,13 +506,9 @@ public class Tool {
 					return;
 				}
 
-//				System.out.println("lexer tokens="+lexerg.tokenNameToTypeMap);
-//				System.out.println("lexer strings="+lexerg.stringLiteralToTypeMap);
 			}
 		}
 		if ( g.implicitLexer!=null ) g.importVocab(g.implicitLexer);
-//		System.out.println("tokens="+g.tokenNameToTypeMap);
-//		System.out.println("strings="+g.stringLiteralToTypeMap);
 		processNonCombinedGrammar(g, gencode);
 	}
 
@@ -486,7 +540,7 @@ public class Tool {
 
 		if ( generate_ATN_dot ) generateATNs(g);
 
-		if (gencode && errMgr.getNumErrors()==prevErrors ) writeInterpreterData(g);
+		if (gencode && errMgr.getNumErrors()==prevErrors ) InterpreterDataGenerator.write(this, g);
 
 		// PERFORM GRAMMAR ANALYSIS ON ATN: BUILD DECISION DFAs
 		AnalysisPipeline anal = new AnalysisPipeline(g);
@@ -495,8 +549,6 @@ public class Tool {
 		if ( !g.isLexer() && g.tool.getNumErrors()==prevErrors ) {
 			org.antlr.v4.semantics.PredicatePurityAnalyzer.check(g);
 		}
-
-		//if ( generate_DFA_dot ) generateDFAs(g);
 
 		if ( g.tool.getNumErrors()>prevErrors ) return;
 
@@ -519,37 +571,7 @@ public class Tool {
 	 * parser rule ref in lexer rule.
 	 */
 	public boolean checkForRuleIssues(final Grammar g) {
-		// check for redefined rules
-		GrammarAST RULES = (GrammarAST)g.ast.getFirstChildWithType(ANTLRParser.RULES);
-		List<GrammarAST> rules = new ArrayList<GrammarAST>(RULES.getAllChildrenWithType(ANTLRParser.RULE));
-		for (GrammarAST mode : g.ast.getAllChildrenWithType(ANTLRParser.MODE)) {
-			rules.addAll(mode.getAllChildrenWithType(ANTLRParser.RULE));
-		}
-
-		boolean redefinition = false;
-		final Map<String, RuleAST> ruleToAST = new HashMap<String, RuleAST>();
-		for (GrammarAST r : rules) {
-			RuleAST ruleAST = (RuleAST)r;
-			GrammarAST ID = (GrammarAST)ruleAST.getChild(0);
-			String ruleName = ID.getText();
-			RuleAST prev = ruleToAST.get(ruleName);
-			if ( prev !=null ) {
-				GrammarAST prevChild = (GrammarAST)prev.getChild(0);
-				g.tool.errMgr.grammarError(ErrorType.RULE_REDEFINITION,
-										   g.fileName,
-										   ID.getToken(),
-										   ruleName,
-										   prevChild.getToken().getLine());
-				redefinition = true;
-				continue;
-			}
-			ruleToAST.put(ruleName, ruleAST);
-		}
-
-		// check for undefined rules
-		boolean badref = DirectRuleIssueChecker.hasUndefinedRefs(g, ruleToAST, errMgr);
-
-		return redefinition || badref;
+		return DirectRuleIssueChecker.checkForRuleIssues(g, errMgr);
 	}
 
 	/**
@@ -559,7 +581,6 @@ public class Tool {
 	 * @return the resulting {@code List}
 	 */
 	public List<GrammarRootAST> sortGrammarByTokenVocab(List<String> fileNames) {
-//		System.out.println(fileNames);
 		Graph<String> g = new Graph<String>();
 		List<GrammarRootAST> roots = new ArrayList<GrammarRootAST>();
 		for (String fileName : fileNames) {
@@ -587,12 +608,8 @@ public class Tool {
 				if (len >= 2 && firstChar == '\'' && lastChar == '\'') {
 					vocabName = vocabName.substring(1, len-1);
 				}
-				// If the name contains a path delimited by forward slashes,
-				// use only the part after the last slash as the name
-				int lastSlash = vocabName.lastIndexOf('/');
-				if (lastSlash >= 0) {
-					vocabName = vocabName.substring(lastSlash + 1);
-				}
+				// Use only the leaf filename portion across '/' and '\' separators
+				vocabName = Utils.extractFileName(vocabName);
 				g.addEdge(grammarName, vocabName);
 			}
 			// add cycle to graph so we always process a grammar if no error
@@ -601,7 +618,6 @@ public class Tool {
 		}
 
 		List<String> sortedGrammarNames = g.sort();
-//		System.out.println("sortedGrammarNames="+sortedGrammarNames);
 
 		List<GrammarRootAST> sortedRoots = new ArrayList<GrammarRootAST>();
 		for (String grammarName : sortedGrammarNames) {
@@ -650,6 +666,9 @@ public class Tool {
 	}
 
 	public GrammarRootAST parseGrammar(String fileName) {
+		if (fileSystem != null) {
+			return ToolIoSupport.parseGrammar(this, fileSystem, fileName);
+		}
 		try {
 			File file = new File(fileName);
 			if (!file.isAbsolute()) {
@@ -679,7 +698,7 @@ public class Tool {
 		return g;
 	}
 
-	private final Map<String, Grammar> importedGrammars = new HashMap<String, Grammar>();
+	final Map<String, Grammar> importedGrammars = new HashMap<String, Grammar>();
 
 	/**
 	 * Try current dir then dir of g then lib dir
@@ -687,6 +706,9 @@ public class Tool {
 	 * @param nameNode The node associated with the imported grammar name.
 	 */
 	public Grammar loadImportedGrammar(Grammar g, GrammarAST nameNode) throws IOException {
+		if (fileSystem != null) {
+			return ToolIoSupport.loadImportedGrammar(this, fileSystem, g, nameNode);
+		}
 		String name = nameNode.getText();
 		Grammar imported = importedGrammars.get(name);
 		if (imported == null) {
@@ -694,29 +716,21 @@ public class Tool {
 			File importedFile = null;
 			for (String extension : ALL_GRAMMAR_EXTENSIONS) {
 				importedFile = getImportedGrammarFile(g, name + extension);
-				if (importedFile != null) {
-					break;
-				}
+				if (importedFile != null) break;
 			}
-
-			if ( importedFile==null ) {
+			if (importedFile == null) {
 				errMgr.grammarError(ErrorType.CANNOT_FIND_IMPORTED_GRAMMAR, g.fileName, nameNode.getToken(), name);
 				return null;
 			}
-
 			String absolutePath = importedFile.getAbsolutePath();
 			ANTLRFileStream in = new ANTLRFileStream(absolutePath, grammarEncoding);
 			int errorsBefore = errMgr.getNumErrors();
 			GrammarRootAST root = parse(g.fileName, in);
-			if (root == null || root.hasErrors || errMgr.getNumErrors() > errorsBefore) {
-				return null;
-			}
-
+			if (root == null || root.hasErrors || errMgr.getNumErrors() > errorsBefore) return null;
 			imported = createGrammar(root);
 			imported.fileName = absolutePath;
 			importedGrammars.put(root.getGrammarName(), imported);
 		}
-
 		return imported;
 	}
 
@@ -752,24 +766,7 @@ public class Tool {
 	}
 
 	public void generateATNs(Grammar g) {
-		DOTGenerator dotGenerator = new DOTGenerator(g);
-		List<Grammar> grammars = new ArrayList<Grammar>();
-		grammars.add(g);
-		List<Grammar> imported = g.getAllImportedGrammars();
-		if ( imported!=null ) grammars.addAll(imported);
-		for (Grammar ig : grammars) {
-			for (Rule r : ig.rules.values()) {
-				try {
-					String dot = dotGenerator.getDOT(g.atn.ruleToStartState[r.index], g.isLexer());
-					if (dot != null) {
-						writeDOTFile(g, r, dot);
-					}
-				}
-                catch (IOException ioe) {
-					errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe);
-				}
-			}
-		}
+		ToolIoSupport.generateATNs(this, g);
 	}
 
 	/**
@@ -782,18 +779,6 @@ public class Tool {
 	 */
 	public static String generateInterpreterData(Grammar g) {
 		return InterpreterDataGenerator.generate(g);
-	}
-
-	private void writeInterpreterData(Grammar g) {
-		String content = generateInterpreterData(g);
-		try {
-			try (Writer fw = getOutputFileWriter(g, g.name + ".interp")) {
-				fw.write(content);
-			}
-		}
-		catch (IOException ioe) {
-			errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe);
-		}
 	}
 
 	/** This method is used by all code generators to create new output
@@ -814,40 +799,64 @@ public class Tool {
 	 *  If outputDirectory==null then write a String.
 	 */
 	public Writer getOutputFileWriter(Grammar g, String fileName) throws IOException {
+		if (fileSystem != null) {
+			return ToolIoSupport.getOutputFileWriter(this, fileSystem, g, fileName);
+		}
 		if (outputDirectory == null) {
 			return new StringWriter();
 		}
-		// output directory is a function of where the grammar file lives
-		// for subdir/T.g4, you get subdir here.  Well, depends on -o etc...
+		Charset charset = resolveCharset(grammarEncoding);
 		File outputDir = getOutputDirectory(g.fileName);
 		File outputFile = new File(outputDir, fileName);
-
 		if (!outputDir.exists()) {
 			outputDir.mkdirs();
 		}
 		FileOutputStream fos = new FileOutputStream(outputFile);
-		OutputStreamWriter osw;
-		if ( grammarEncoding!=null ) {
-			osw = new OutputStreamWriter(fos, grammarEncoding);
+		try {
+			OutputStreamWriter osw = (charset != null)
+				? new OutputStreamWriter(fos, charset)
+				: new OutputStreamWriter(fos);
+			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp"))
+				? SMALL_OUTPUT_BUFFER_SIZE : DEFAULT_OUTPUT_BUFFER_SIZE;
+			return new BufferedWriter(osw, bufSize);
 		}
-		else {
-			osw = new OutputStreamWriter(fos);
+		catch (RuntimeException ex) {
+			try {
+				fos.close();
+			}
+			catch (Exception closeEx) {
+				ex.addSuppressed(closeEx);
+			}
+			throw ex;
 		}
-		int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
-		return new BufferedWriter(osw, bufSize);
+	}
+
+	@Nullable
+	static Charset resolveCharset(@Nullable String encoding) throws UnsupportedEncodingException {
+		if (encoding == null) {
+			return null;
+		}
+		try {
+			return Charset.forName(encoding);
+		}
+		catch (IllegalArgumentException ex) {
+			UnsupportedEncodingException uee = new UnsupportedEncodingException(encoding);
+			uee.initCause(ex);
+			throw uee;
+		}
 	}
 
 	public File getImportedGrammarFile(Grammar g, String fileName) {
+		if (fileSystem != null) {
+			return ToolIoSupport.getImportedGrammarFile(this, fileSystem, g, fileName);
+		}
 		File importedFile = new File(inputDirectory, fileName);
-		if ( !importedFile.exists() ) {
-			File gfile = new File(g.fileName);
-			String parentDir = gfile.getParent();
+		if (!importedFile.exists()) {
+			String parentDir = new File(g.fileName).getParent();
 			importedFile = new File(parentDir, fileName);
-			if ( !importedFile.exists() ) { // try in lib dir
+			if (!importedFile.exists()) {
 				importedFile = new File(libDirectory, fileName);
-				if ( !importedFile.exists() ) {
-					return null;
-				}
+				if (!importedFile.exists()) return null;
 			}
 		}
 		return importedFile;
@@ -862,62 +871,20 @@ public class Tool {
 	 * @param fileNameWithPath path to input source
 	 */
 	public File getOutputDirectory(String fileNameWithPath) {
-		File outputDir;
-		String fileDirectory;
-
-		// Some files are given to us without a PATH but should should
-		// still be written to the output directory in the relative path of
-		// the output directory. The file directory is either the set of sub directories
-		// or just or the relative path recorded for the parent grammar. This means
-		// that when we write the tokens files, or the .java files for imported grammars
-		// taht we will write them in the correct place.
-		if ((fileNameWithPath == null) || (fileNameWithPath.lastIndexOf(File.separatorChar) == -1)) {
-			// No path is included in the file name, so make the file
-			// directory the same as the parent grammar (which might sitll be just ""
-			// but when it is not, we will write the file in the correct place.
-			fileDirectory = ".";
-
+		if (fileSystem != null) {
+			return ToolIoSupport.getOutputDirectory(this, fileSystem, fileNameWithPath);
 		}
-		else {
-			fileDirectory = fileNameWithPath.substring(0, fileNameWithPath.lastIndexOf(File.separatorChar));
+		int lastSep = fileNameWithPath != null ? fileNameWithPath.lastIndexOf(File.separatorChar) : -1;
+		String fileDirectory = lastSep == -1 ? "." : fileNameWithPath.substring(0, lastSep);
+		if (!haveOutputDir) {
+			return new File(fileDirectory);
 		}
-		if ( haveOutputDir ) {
-			if (exact_output_dir) {
-				// -o /tmp /var/lib/t.g4 => /tmp/T.java
-				// -o subdir/output /usr/lib/t.g4 => subdir/output/T.java
-				// -o . /usr/lib/t.g4 => ./T.java
-				// -o /tmp subdir/t.g4 => /tmp/T.java
-				outputDir = new File(outputDirectory);
-			}
-			else if (fileDirectory != null &&
-				(new File(fileDirectory).isAbsolute() ||
-					fileDirectory.startsWith("~"))) { // isAbsolute doesn't count this :(
-
-				// -o /tmp /var/lib/t.g4 => /tmp/T.java
-				// -o subdir/output /usr/lib/t.g4 => subdir/output/T.java
-				// -o . /usr/lib/t.g4 => ./T.java
-
-				// somebody set the dir, it takes precendence; write new file there
-				outputDir = new File(outputDirectory);
-			}
-			else {
-				// -o /tmp subdir/t.g4 => /tmp/subdir/T.java
-				if (fileDirectory != null) {
-					outputDir = new File(outputDirectory, fileDirectory);
-				}
-				else {
-					outputDir = new File(outputDirectory);
-				}
-			}
+		if (exact_output_dir
+			|| new File(fileDirectory).isAbsolute()
+			|| fileDirectory.startsWith("~")) {
+			return new File(outputDirectory);
 		}
-		else {
-			// they didn't specify a -o dir so just write to location
-			// where grammar is, absolute or relative, this will only happen
-			// with command line invocation as build tools will always
-			// supply an output directory.
-			outputDir = new File(fileDirectory);
-		}
-		return outputDir;
+		return new File(outputDirectory, fileDirectory);
 	}
 
 	protected void writeDOTFile(Grammar g, Rule r, String dot) throws IOException {
@@ -931,12 +898,7 @@ public class Tool {
 	}
 
 	public void help() {
-		info("ANTLR Parser Generator  Version " + Tool.VERSION);
-		for (Option o : optionDefs) {
-			String name = o.name + (o.argType!=OptionArgType.NONE? " ___" : "");
-			String s = String.format(" %-19s %s", name, o.description);
-			info(s);
-		}
+		ToolIoSupport.printHelp(this);
 	}
 
     public void log(@Nullable String component, String msg) { logMgr.log(component, msg); }
