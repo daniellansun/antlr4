@@ -6,7 +6,7 @@ Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.
 
 ## Prerequisites
 
-* **JDK 8** to build the repository and run the authoritative full-reactor test suite (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-g -source 1.8 -target 1.8 -implicit:class -Xlint:-options`, and `tool/test` relies on JDK 8 `SecurityManager` and in-process `javac` APIs). CI ([`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml)) builds with Zulu **JDK 8** + Maven `3.9.16` and runs Surefire across **JDK 8, 11, 17, 21, and 25** (forking Surefire onto JDK 11/17/21/25 via `-Djvm`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+**; portable `runtime/Java` and `antlr4-maven-plugin` tests also compile and run directly on JDK 17/25 with `-Dmaven.compiler.release=8`.
+* **JDK 8** to build the repository and run the authoritative full-reactor test suite (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-g -source 1.8 -target 1.8 -implicit:class -Xlint:-options`, and `tool/test` relies on JDK 8 `SecurityManager` and in-process `javac` APIs). CI ([`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml)) builds with Zulu **JDK 8** + Maven `3.9.16` and runs Surefire across **JDK 8, 11, 17, 21, and 25** (forking Surefire onto JDK 11/17/21/25 via `-Djvm`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+**; portable `runtime/Java` and `antlr4-maven-plugin` tests also compile and run directly on JDK 11, 17, 21, and 25 with `-Dmaven.compiler.release=8` (`0` `--add-opens`).
 * **Apache Maven 3.9 or newer** (`MAVEN_OPTS="-Xmx1g"` is recommended; CI uses `3.9.16`). `maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older. `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ---
@@ -65,7 +65,7 @@ Local artifacts are installed under `~/.m2/repository/me/sunlan/` (for example, 
 
 ### Optional: Build the JMH Microbenchmark JAR
 
-After running the local bootstrap install above (so `me.sunlan:antlr4-maven-plugin:${project.version}` is installed in `~/.m2/repository`), package and run the JMH microbenchmark JAR (the shaded benchmark JAR itself can be executed on JDK 8 or higher, such as OpenJDK 17 or OpenJDK 25; remove untracked `perf-testsuite/dependency-reduced-pom.xml` afterwards if generated):
+After running the local bootstrap install above (so `me.sunlan:antlr4-maven-plugin:${project.version}` is installed in `~/.m2/repository`), package and run the JMH microbenchmark JAR (the shaded benchmark JAR itself can be executed on JDK 8 or higher, including JDK 11, 17, 21, and 25; remove untracked `perf-testsuite/dependency-reduced-pom.xml` afterwards if generated):
 
 ```bash
 mvn -pl perf-testsuite -am package -DskipTests -Pjmh

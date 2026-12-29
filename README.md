@@ -48,7 +48,7 @@ Also in the same 9-scenario suite: **`1.68×`** faster parse + full `ParseTreeWa
 | Factor | `me.sunlan:4.13.2.24` | `org.antlr:4.13.2` |
 | :--- | :--- | :--- |
 | **Target languages** | **Java** bundled (+ JPMS `TargetProvider` SPI for external targets) | **10 bundled targets** (Java, C++, C#, Go, Py3, JS, TS, Dart, PHP, Swift) |
-| **Min JVM (Tool / Runtime)** | **Java 8 / Java 8** (verified on OpenJDK 8, 17, 25) | Java 11 / Java 8 |
+| **Min JVM (Tool / Runtime)** | **Java 8 / Java 8** (verified on JDK 8, 11, 17, 21, 25) | Java 11 / Java 8 |
 | **Tool classpath / Runtime JAR** | **`2.71 MiB`** (5 JARs, `0` ICU) / `880.5 KiB` (`901,630 B`, `0` deps) | `15.75 MiB` (`13.72 MiB` `icu4j`) / **`318.7 KiB`** |
 | **Unicode & JPMS** | **Unicode 16.0** · `Automatic-Module-Name` on all 7 reactor JAR modules | Unicode 15.0 · Runtime JPMS only |
 | **Grammar & ATN format** | ATN v3 · `baseContext`, `@leftfactor`, `@version` *(`caseInsensitive` in unreleased `4.13.2.25-SNAPSHOT`)* | **ATN v4** · native `options { caseInsensitive = true; }` |

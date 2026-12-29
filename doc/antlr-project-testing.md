@@ -16,7 +16,7 @@ Unit tests are organized across four Maven modules:
 | `antlr4-maven-plugin` | [`antlr4-maven-plugin/src/test/`](../antlr4-maven-plugin/src/test/) | Maven plugin integration, incremental-cache, content-preserving output, AOT static DFA, and stale-output pruning tests (`34` tests across `7` suites: `Antlr4MojoTest` with `1` skipped, `TestContentPreservingOutput`, `TestGrammarDependencies`, `TestHelpMojo`, `TestMojoIncrementalAndConcurrency`, `TestStaleOutputPrunerEf10`, and `TestStaticDfaMojoEf9`). |
 | `perf-testsuite` | [`perf-testsuite/test/`](../perf-testsuite/test/) | Serial & parallel Groovy and Java parse-equivalence tests (`TestGroovySerialParallelParse`, `TestJavaSerialParallelParse`, `10` tests across `2` suites). |
 
-> **Note:** `runtime-testsuite` itself contains **no** JUnit tests—it packages `TestGenerator` and the `.stg` test definitions consumed by `antlr4-testgen-maven-plugin` when `tool` builds (see [Runtime Test Generation Overview](runtimetests-overview.md)). Across all four test modules on OpenJDK 8, the current reactor executes **`1,660` tests across `241` suites** (`508` across `111` suites in `runtime/Java`, `1,108` across `121` suites in `tool`—`379` in the `16` generated runtime suites and `729` in `105` hand-written suites—`34` across `7` suites in `antlr4-maven-plugin`, and `10` across `2` suites in `perf-testsuite`), delivering **`97.92%` line / `91.89%` branch** combined JaCoCo coverage across `runtime/Java` (`97.99%` / `92.47%`), `tool` (`97.84%` / `91.10%`), and `antlr4-maven-plugin` (`98.34%` / `95.36%`). Surefire reports `9` skipped tool tests when `-DJDK_SOURCE_ROOT=...` is set (`10` without it) and `1` skipped plugin test. On OpenJDK 17 and OpenJDK 25 (`-Dmaven.compiler.release=8`), all **`508 / 508`** `runtime/Java` tests (`111` suites) pass with `0` skips and `0` `--add-opens` flags.
+> **Note:** `runtime-testsuite` itself contains **no** JUnit tests—it packages `TestGenerator` and the `.stg` test definitions consumed by `antlr4-testgen-maven-plugin` when `tool` builds (see [Runtime Test Generation Overview](runtimetests-overview.md)). Across all four test modules on OpenJDK 8, the current reactor executes **`1,660` tests across `241` suites** (`508` across `111` suites in `runtime/Java`, `1,108` across `121` suites in `tool`—`379` in the `16` generated runtime suites and `729` in `105` hand-written suites—`34` across `7` suites in `antlr4-maven-plugin`, and `10` across `2` suites in `perf-testsuite`), delivering **`97.92%` line / `91.89%` branch** combined JaCoCo coverage across `runtime/Java` (`97.99%` / `92.47%`), `tool` (`97.84%` / `91.10%`), and `antlr4-maven-plugin` (`98.34%` / `95.36%`). Surefire reports `9` skipped tool tests when `-DJDK_SOURCE_ROOT=...` is set (`10` without it) and `1` skipped plugin test. Across the 5-JDK CI matrix (JDK 8, 11, 17, 21, and 25) and direct modern-JDK runs (`-Dmaven.compiler.release=8` on JDK 11, 17, 21, and 25), all **`508 / 508`** `runtime/Java` tests (`111` suites) pass with `0` skips and `0` `--add-opens` flags.
 
 ---
 
@@ -56,7 +56,6 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
   -Djvm="/path/to/jdk-25/bin/java" \
   -DargLine="-ea -Djava.awt.headless=true" \
   -Dantlr.testinprocess=true \
-  -Djava.awt.headless=true \
   -DJDK_SOURCE_ROOT=../runtime/Java/src \
   -Dperformance.package=
 ```
