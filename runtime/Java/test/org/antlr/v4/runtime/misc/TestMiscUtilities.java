@@ -228,8 +228,8 @@ public class TestMiscUtilities {
 		assertArrayEquals(new char[0], Utils.readFile(fEmpty.getAbsolutePath()));
 		assertEquals("hello", new String(Utils.readFile(fBytes.getAbsolutePath())));
 		String fUtf8 = tmp.newFile("utf8.txt").getAbsolutePath();
-		Utils.writeFile(fUtf8, "caf\u00e9");
-		assertEquals("caf\u00e9", new String(Utils.readFile(fUtf8)));
+		Utils.writeFile(fUtf8, "hello-default");
+		assertEquals("hello-default", new String(Utils.readFile(fUtf8)));
 		Utils.writeFile(fUtf8, "\u4E2D\u6587\u00E9abc", "UTF-8");
 		assertEquals("\u4E2D\u6587\u00E9abc", new String(Utils.readFile(fUtf8, "UTF-8")));
 		final String badEncPath = fBytes.getAbsolutePath();

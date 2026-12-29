@@ -145,8 +145,8 @@ public class TestRuleDependencyProcessor {
 		assertTrue(proc.process(Collections.<TypeElement>emptySet(), emptyRound));
 		assertTrue(RuleDependencyProcessor.getDependencies(emptyRound).isEmpty());
 
-		RuleDependency singleDep = DependentSample.class.getDeclaredFields()[0].getAnnotation(RuleDependency.class);
-		RuleDependencies multiDeps = DependentSample.class.getDeclaredFields()[1].getAnnotation(RuleDependencies.class);
+		RuleDependency singleDep = DependentSample.class.getDeclaredField("single").getAnnotation(RuleDependency.class);
+		RuleDependencies multiDeps = DependentSample.class.getDeclaredField("multi").getAnnotation(RuleDependencies.class);
 		RoundEnvironment populated = env.roundEnv(
 			Collections.singleton(env.element("single", singleDep, null, Collections.<AnnotationMirror>emptyList())),
 			Collections.singleton(env.element("multi", null, multiDeps, Collections.<AnnotationMirror>emptyList())),
@@ -836,7 +836,12 @@ public class TestRuleDependencyProcessor {
 		}
 
 		Tuple2<RuleDependency, Element> mismatchingDepTuple() {
-			final Method rm = RuleDependency.class.getDeclaredMethods()[0];
+			final Method rm;
+			try {
+				rm = RuleDependency.class.getDeclaredMethod("rule");
+			} catch (NoSuchMethodException e) {
+				throw new AssertionError(e);
+			}
 			RuleDependency bad = proxy(RuleDependency.class, "bad", new InvocationHandler() {
 				@Override
 				public Object invoke(Object p, Method m, Object[] a) {

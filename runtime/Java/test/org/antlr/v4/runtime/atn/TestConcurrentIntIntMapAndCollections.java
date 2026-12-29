@@ -316,9 +316,9 @@ public class TestConcurrentIntIntMapAndCollections {
 				failure.compareAndSet(null, t);
 			}
 		});
-		writer.start();
-		assertTrue(started.await(10, TimeUnit.SECONDS));
 		try {
+			writer.start();
+			assertTrue(started.await(15, TimeUnit.SECONDS));
 			Parser pA = newStubParser(atn, 1), pB = newStubParser(atn, 2), pC = newStubParser(atn, 3);
 			ParserATNSimulator simA = pA.getInterpreter(), simB = pB.getInterpreter(), simC = pC.getInterpreter();
 			for (int iter = 0; iter < 5000; iter++) {
@@ -335,8 +335,8 @@ public class TestConcurrentIntIntMapAndCollections {
 		}
 		finally {
 			stop.set(true);
-			writer.join(10_000L);
-			assertFalse(writer.isAlive());
+			writer.join(15_000L);
+			assertFalse("writer thread hung", writer.isAlive());
 		}
 		if (failure.get() != null) {
 			throw new AssertionError("Concurrent LL(1) stress failed", failure.get());

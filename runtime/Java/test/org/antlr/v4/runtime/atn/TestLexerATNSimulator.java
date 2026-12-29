@@ -699,22 +699,33 @@ public class TestLexerATNSimulator {
 		final ATN dclAtn = buildLexerMatchA();
 		dclAtn.lexerAcyclicRules = null;
 		final boolean[][] workerRes = new boolean[1][];
+		final java.util.concurrent.atomic.AtomicReference<Throwable> waiterErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread waiter = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				workerRes[0] = LexerAcyclicRuleAnalyzer.getAcyclicLexerStates(dclAtn);
+				try {
+					workerRes[0] = LexerAcyclicRuleAnalyzer.getAcyclicLexerStates(dclAtn);
+				}
+				catch (Throwable t) {
+					waiterErr.set(t);
+				}
 			}
 		});
 		boolean[] mainRes;
 		synchronized (dclAtn.modeToPredEdgesLock) {
 			waiter.start();
-			long deadline = System.nanoTime() + 5_000_000_000L;
-			while (waiter.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+			while (waiter.getState() != Thread.State.BLOCKED && waiter.isAlive() && System.nanoTime() - deadline < 0L) {
 				Thread.yield();
 			}
 			mainRes = LexerAcyclicRuleAnalyzer.getAcyclicLexerStates(dclAtn);
 		}
-		waiter.join(5000L);
+		waiter.join(15_000L);
+		assertFalse("DCL waiter thread hung", waiter.isAlive());
+		if (waiterErr.get() != null) {
+			throw new AssertionError("DCL waiter failed", waiterErr.get());
+		}
 		assertSame(mainRes, workerRes[0]);
 	}
 
@@ -733,16 +744,16 @@ public class TestLexerATNSimulator {
 					dfa.s0.set(null);
 					atn.lexerAcyclicRules = null;
 				}
-				barrier.await();
+				barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 				assertEquals(1, localSim.match(cs("a"), 0));
-				barrier.await();
+				barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 				if (alsoResolveFast) {
 					if (idx == 0) {
 						dfa.s0.set(null);
 					}
-					barrier.await();
+					barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 					assertNotNull(LexerPredEdgeTable.resolveFastStartState(recogSim, cs("a"), 0));
-					barrier.await();
+					barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 				}
 			}
 			return null;

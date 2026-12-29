@@ -181,7 +181,7 @@ public class TestRuntimeAtnCompatibility {
 					public void run() {
 						try {
 							Class<?> semClass = Class.forName("org.antlr.v4.runtime.atn.SemanticContext", false, cl);
-							barrier.await(5, TimeUnit.SECONDS);
+							barrier.await(15, TimeUnit.SECONDS);
 							Field noneField = semClass.getField("NONE");
 							assertNotNull(noneField.get(null));
 						}
@@ -196,7 +196,7 @@ public class TestRuntimeAtnCompatibility {
 					public void run() {
 						try {
 							Class<?> predClass = Class.forName("org.antlr.v4.runtime.atn.SemanticContext$Predicate", false, cl);
-							barrier.await(5, TimeUnit.SECONDS);
+							barrier.await(15, TimeUnit.SECONDS);
 							Object pred = predClass.getConstructor(int.class, int.class, boolean.class)
 								.newInstance(0, 0, Boolean.FALSE);
 							assertNotNull(pred);
@@ -209,12 +209,14 @@ public class TestRuntimeAtnCompatibility {
 
 				t1.start();
 				t2.start();
-				t1.join(5000L);
-				t2.join(5000L);
+				t1.join(15_000L);
+				t2.join(15_000L);
 				if (t1.isAlive() || t2.isAlive()) {
 					long[] deadlocked = threadBean.findDeadlockedThreads();
 					t1.interrupt();
 					t2.interrupt();
+					t1.join(5_000L);
+					t2.join(5_000L);
 					fail("SemanticContext <clinit> deadlock on iter " + iter
 						+ " (deadlocked=" + (deadlocked != null ? deadlocked.length : 0) + ")");
 				}

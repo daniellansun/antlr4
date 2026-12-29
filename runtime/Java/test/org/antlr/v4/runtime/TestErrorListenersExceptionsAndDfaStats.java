@@ -594,7 +594,7 @@ public class TestErrorListenersExceptionsAndDfaStats {
 				@Override
 				public void run() {
 					try {
-						go.await();
+						assertTrue(go.await(15, java.util.concurrent.TimeUnit.SECONDS));
 						for (int i = 0; i < 40; i++) {
 							ATNConfigSet set = new ATNConfigSet();
 							set.add(ATNConfig.create(cStart, tid * 100 + i + 1, PredictionContext.EMPTY_LOCAL));
@@ -615,7 +615,7 @@ public class TestErrorListenersExceptionsAndDfaStats {
 				@Override
 				public void run() {
 					try {
-						go.await();
+						assertTrue(go.await(15, java.util.concurrent.TimeUnit.SECONDS));
 						for (int i = 0; i < 120; i++) {
 							DfaStats snap = concAtn.getDfaStats(new String[] { "r0" });
 							assertNotNull(snap.toSummaryString());
@@ -628,9 +628,32 @@ public class TestErrorListenersExceptionsAndDfaStats {
 				}
 			});
 		}
-		for (Thread th : threads) th.start();
-		go.countDown();
-		for (Thread th : threads) th.join(10_000L);
+		try {
+			for (Thread th : threads) th.start();
+			go.countDown();
+			for (Thread th : threads) {
+				th.join(15_000L);
+				assertFalse("DfaStats worker thread hung", th.isAlive());
+			}
+		}
+		finally {
+			go.countDown();
+			boolean interrupted = false;
+			for (Thread th : threads) {
+				if (th != null && th.isAlive()) th.interrupt();
+			}
+			for (Thread th : threads) {
+				if (th != null) {
+					try {
+						th.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
+		}
 		assertNull(failure.get());
 		assertEquals(120 + sharedStates.length, concAtn.getDfaStats().getTotalDfaStates());
 	}

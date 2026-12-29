@@ -308,7 +308,7 @@ public class TestLexerActionsAndPredEdges {
 		final AtomicInteger nextId = new AtomicInteger();
 		runPool(4, () -> {
 			int tid = nextId.getAndIncrement();
-			barrier.await();
+			barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 			for (int i = 0; i < 100; i++) {
 				LexerPredEdgeTable tbl = atn.getOrCreateLexerPredEdgeTable(0, s0);
 				tbl.put(tid * 8 + (i & 7), 'a' + (i & 15), r0, r0, new boolean[] { (i & 1) == 0 }, 1, tTrue);

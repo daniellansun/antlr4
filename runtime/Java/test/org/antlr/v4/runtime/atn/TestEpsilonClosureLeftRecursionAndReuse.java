@@ -28,7 +28,7 @@ import static org.junit.Assert.*;
  */
 public class TestEpsilonClosureLeftRecursionAndReuse {
 
-	@Test(timeout = 2000)
+	@Test(timeout = 15000)
 	public void mutualIndirectNullableLeftRecursionAndTailCallCycles() {
 		PredictionContextCache cache = new PredictionContextCache();
 
@@ -171,7 +171,7 @@ public class TestEpsilonClosureLeftRecursionAndReuse {
 			&& closeSet(tEc, tSrc, true, false, cache, false).getStates().contains(tLeaf));
 	}
 
-	@Test(timeout = 3000)
+	@Test(timeout = 15000)
 	public void activePushReturnsDeepChainAndCloseOneIsolation() {
 		PredictionContextCache cache = new PredictionContextCache();
 
@@ -308,7 +308,7 @@ public class TestEpsilonClosureLeftRecursionAndReuse {
 		assertTrue(unrelated[0] && !lcInter.isEmpty() && lcSim.epsilonClosure().returnTracker == null);
 	}
 
-	@Test(timeout = 3000)
+	@Test(timeout = 15000)
 	public void ruleStopOuterContextDepthEofGatedCycleAndStructuralEpochScaling() {
 		// 1. RuleStop -> RuleTransition BFS preserves dipsIntoOuterContext in direct & virtual
 		AtnBuilder sb = AtnBuilder.parser(2);

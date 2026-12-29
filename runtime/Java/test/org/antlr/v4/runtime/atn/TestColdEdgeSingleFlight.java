@@ -123,7 +123,9 @@ public class TestColdEdgeSingleFlight {
 
 	@Test
 	public void eightThreadThunderingHerdDeduplicatesToSingleLeader() throws Exception {
-		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(5));
+		// Keep waitNanos strictly larger than the 15 s awaitParkedOn budget so early followers
+		// can never time out while the leader legitimately awaits slow stragglers under 2-vCPU + JaCoCo.
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(30));
 		final DFA dfa = newParserDfa(0);
 		final DFAState from = newState(dfa, 1);
 		final DFAState target = newState(dfa, 2);
@@ -140,7 +142,7 @@ public class TestColdEdgeSingleFlight {
 			workers[i] = new Thread(new Runnable() {
 				@Override public void run() {
 					try {
-						barrier.await(5, TimeUnit.SECONDS);
+						barrier.await(15, TimeUnit.SECONDS);
 						results[idx] = sf.execute(dfa, from, 7, dfa.getClearEpoch(), new ColdEdgeSingleFlight.EdgeComputation() {
 							@Override public DFAState compute() {
 								computeCount.incrementAndGet();
@@ -149,7 +151,7 @@ public class TestColdEdgeSingleFlight {
 								Thread self = Thread.currentThread();
 								for (Thread w : workers) {
 									if (w != self) {
-										awaitParkedOn(w, null, 5_000L);
+										awaitParkedOn(w, null, 15_000L);
 									}
 								}
 								return target;
@@ -165,9 +167,28 @@ public class TestColdEdgeSingleFlight {
 		for (Thread w : workers) {
 			w.start();
 		}
-		for (Thread w : workers) {
-			w.join(10_000L);
-			assertFalse("worker must terminate", w.isAlive());
+		try {
+			for (Thread w : workers) {
+				w.join(20_000L);
+				assertFalse("worker must terminate", w.isAlive());
+			}
+		}
+		finally {
+			boolean interrupted = false;
+			for (Thread peer : workers) {
+				if (peer != null && peer.isAlive()) peer.interrupt();
+			}
+			for (Thread peer : workers) {
+				if (peer != null) {
+					try {
+						peer.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 		if (failure.get() != null) {
 			throw new AssertionError("Thundering herd worker failed", failure.get());
@@ -180,7 +201,7 @@ public class TestColdEdgeSingleFlight {
 
 	@Test
 	public void hashCollisionAndReEntrancyBypassWithoutDeadlock() throws Exception {
-		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(2));
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(15));
 		final DFA dfa1 = newParserDfa(0);
 		final DFA dfa2 = newParserDfa(1);
 		final DFAState s1 = newState(dfa1, 1);
@@ -216,7 +237,7 @@ public class TestColdEdgeSingleFlight {
 				}
 			});
 			t.start();
-			t.join(10_000L);
+			t.join(15_000L);
 			assertFalse("collision thread must terminate", t.isAlive());
 			assertNull("hash collision must bypass immediately", otherRes.get());
 
@@ -235,10 +256,10 @@ public class TestColdEdgeSingleFlight {
 
 	@Test
 	public void leaderExceptionNullResultTimeoutInterruptAndEpochRaceFallBackCleanly() throws Exception {
-		// Use a generous 5 s wait budget for deterministic parked-waiter tests (#1, #3, #4)
+		// Use a generous 30 s wait budget for deterministic parked-waiter tests (#1, #3, #4)
 		// and a dedicated 40 ms instance strictly for the timeout test (#2) so 2-vCPU CI pauses
 		// can never cause premature timeouts before deterministic signaling completes.
-		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(5));
+		final ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight(TimeUnit.SECONDS.toNanos(30));
 		final ColdEdgeSingleFlight timeoutSf = new ColdEdgeSingleFlight(TimeUnit.MILLISECONDS.toNanos(40));
 		final DFA dfa = newParserDfa(0);
 		final DFAState from = newState(dfa, 1);
@@ -257,7 +278,7 @@ public class TestColdEdgeSingleFlight {
 						@Override public DFAState compute() {
 							leaderIn.countDown();
 							try {
-								releaseThrow.await(5, TimeUnit.SECONDS);
+								releaseThrow.await(15, TimeUnit.SECONDS);
 							}
 							catch (InterruptedException e) {
 								Thread.currentThread().interrupt();
@@ -271,8 +292,6 @@ public class TestColdEdgeSingleFlight {
 				}
 			}
 		}, "sf-leader-throw");
-		leader.start();
-		assertTrue(leaderIn.await(5, TimeUnit.SECONDS));
 		final AtomicReference<DFAState> waiterOut = new AtomicReference<>();
 		Thread waiter = new Thread(new Runnable() {
 			@Override public void run() {
@@ -283,11 +302,29 @@ public class TestColdEdgeSingleFlight {
 				}));
 			}
 		}, "sf-waiter-throw");
-		waiter.start();
-		awaitParkedOn(waiter, null, 5_000L);
-		releaseThrow.countDown();
-		leader.join(10_000L);
-		waiter.join(10_000L);
+		try {
+			leader.start();
+			assertTrue(leaderIn.await(15, TimeUnit.SECONDS));
+			waiter.start();
+			awaitParkedOn(waiter, null, 15_000L);
+		}
+		finally {
+			releaseThrow.countDown();
+			boolean interrupted = false;
+			try {
+				leader.join(15_000L);
+			}
+			catch (InterruptedException ie) {
+				interrupted = true;
+			}
+			try {
+				waiter.join(15_000L);
+			}
+			catch (InterruptedException ie) {
+				interrupted = true;
+			}
+			if (interrupted) Thread.currentThread().interrupt();
+		}
 		assertFalse(leader.isAlive() || waiter.isAlive());
 		assertTrue(leaderThrew.get());
 		assertSame(fallbackState, waiterOut.get());
@@ -302,11 +339,15 @@ public class TestColdEdgeSingleFlight {
 				timedOut.set(timeoutSf.enterOrJoin(dfa, from, 11, dfa.getClearEpoch()));
 			}
 		}, "sf-waiter-timeout");
-		tWait.start();
-		tWait.join(10_000L);
-		assertFalse(tWait.isAlive());
-		assertNull("timed-out waiter must fall back (null)", timedOut.get());
-		timeoutSf.complete(stalled, fallbackState);
+		try {
+			tWait.start();
+			tWait.join(15_000L);
+			assertFalse(tWait.isAlive());
+			assertNull("timed-out waiter must fall back (null)", timedOut.get());
+		}
+		finally {
+			timeoutSf.complete(stalled, fallbackState);
+		}
 
 		// 3. Interrupt preservation (both parked interrupt AND pre-interrupted thread)
 		Object tok2 = sf.enterOrJoin(dfa, from, 12, dfa.getClearEpoch());
@@ -320,29 +361,35 @@ public class TestColdEdgeSingleFlight {
 				preservedParked.set(Thread.currentThread().isInterrupted());
 			}
 		}, "sf-waiter-interrupt");
-		intParked.start();
-		awaitParkedOn(intParked, held, 5_000L);
-		intParked.interrupt();
-		intParked.join(10_000L);
-		assertFalse(intParked.isAlive());
-		assertNull(parkedRes.get());
-		assertTrue("interrupt flag must be preserved after parked interruption", preservedParked.get());
+		try {
+			intParked.start();
+			awaitParkedOn(intParked, held, 15_000L);
+			intParked.interrupt();
+			intParked.join(15_000L);
+			assertFalse(intParked.isAlive());
+			assertNull(parkedRes.get());
+			assertTrue("interrupt flag must be preserved after parked interruption", preservedParked.get());
 
-		final AtomicBoolean preservedPre = new AtomicBoolean();
-		final AtomicReference<Object> preRes = new AtomicReference<Object>("UNSET");
-		Thread intPre = new Thread(new Runnable() {
-			@Override public void run() {
-				Thread.currentThread().interrupt();
-				preRes.set(sf.enterOrJoin(dfa, from, 12, dfa.getClearEpoch()));
-				preservedPre.set(Thread.currentThread().isInterrupted());
-			}
-		}, "sf-waiter-pre-interrupt");
-		intPre.start();
-		intPre.join(10_000L);
-		assertFalse(intPre.isAlive());
-		assertNull(preRes.get());
-		assertTrue("interrupt flag must be preserved on pre-interrupted join", preservedPre.get());
-		sf.complete(held, fallbackState);
+			final AtomicBoolean preservedPre = new AtomicBoolean();
+			final AtomicReference<Object> preRes = new AtomicReference<Object>("UNSET");
+			Thread intPre = new Thread(new Runnable() {
+				@Override public void run() {
+					Thread.currentThread().interrupt();
+					preRes.set(sf.enterOrJoin(dfa, from, 12, dfa.getClearEpoch()));
+					preservedPre.set(Thread.currentThread().isInterrupted());
+				}
+			}, "sf-waiter-pre-interrupt");
+			intPre.start();
+			intPre.join(15_000L);
+			assertFalse(intPre.isAlive());
+			assertNull(preRes.get());
+			assertTrue("interrupt flag must be preserved on pre-interrupted join", preservedPre.get());
+		}
+		finally {
+			sf.complete(held, fallbackState);
+			intParked.interrupt();
+			intParked.join(5_000L);
+		}
 
 		// 4. Epoch race: dfa.clear() bumps clearEpoch before leader finishes -> waiter gets null!
 		final int epochBefore = dfa.getClearEpoch();
@@ -355,14 +402,18 @@ public class TestColdEdgeSingleFlight {
 				racedRes.set(sf.enterOrJoin(dfa, from, 13, epochBefore));
 			}
 		}, "sf-waiter-epoch");
-		epochWaiter.start();
-		awaitParkedOn(epochWaiter, raced, 5_000L);
-		dfa.clear();
-		sf.complete(raced, fallbackState);
-		// Second complete() call must be a safe no-op that preserves the published result
-		sf.complete(raced, null);
+		try {
+			epochWaiter.start();
+			awaitParkedOn(epochWaiter, raced, 15_000L);
+			dfa.clear();
+		}
+		finally {
+			sf.complete(raced, fallbackState);
+			// Second complete() call must be a safe no-op that preserves the published result
+			sf.complete(raced, null);
+			epochWaiter.join(15_000L);
+		}
 		assertSame(fallbackState, raced.result);
-		epochWaiter.join(10_000L);
 		assertFalse(epochWaiter.isAlive());
 		assertNull("stale-epoch result must be rejected (null)", racedRes.get());
 	}
@@ -383,7 +434,7 @@ public class TestColdEdgeSingleFlight {
 				futures.add(pool.submit(new Runnable() {
 					@Override public void run() {
 						try {
-							start.await(5, TimeUnit.SECONDS);
+							start.await(15, TimeUnit.SECONDS);
 						}
 						catch (Exception e) {
 							throw new RuntimeException(e);
@@ -410,7 +461,7 @@ public class TestColdEdgeSingleFlight {
 		}
 		finally {
 			pool.shutdownNow();
-			assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+			assertTrue(pool.awaitTermination(15, TimeUnit.SECONDS));
 		}
 		assertTrue(sf.isMultiThreadActive());
 	}
@@ -434,7 +485,7 @@ public class TestColdEdgeSingleFlight {
 			}
 		});
 		spinTimeoutThread.start();
-		spinTimeoutThread.join(10_000L);
+		spinTimeoutThread.join(15_000L);
 		assertFalse(spinTimeoutThread.isAlive());
 		assertNull("sub-spin timeout must return null", spinTimeoutRes.get());
 		if (Runtime.getRuntime().availableProcessors() > 1) {
@@ -468,7 +519,7 @@ public class TestColdEdgeSingleFlight {
 			@Override public void run() {
 				try {
 					for (int round = 0; round < 50; round++) {
-						barrier.await(5, TimeUnit.SECONDS);
+						barrier.await(15, TimeUnit.SECONDS);
 						followerOut.set(fastSf.execute(dfa, from, 41 + round, dfa.getClearEpoch(), fastComp));
 					}
 				}
@@ -478,13 +529,40 @@ public class TestColdEdgeSingleFlight {
 			}
 		}, "sf-spin-follower");
 		follower.start();
-		for (int round = 0; round < 50; round++) {
-			barrier.await(5, TimeUnit.SECONDS);
-			DFAState res = fastSf.execute(dfa, from, 41 + round, dfa.getClearEpoch(), fastComp);
-			assertSame(fastResult, res);
+		boolean completed = false;
+		boolean followerHung = false;
+		try {
+			for (int round = 0; round < 50; round++) {
+				barrier.await(15, TimeUnit.SECONDS);
+				DFAState res = fastSf.execute(dfa, from, 41 + round, dfa.getClearEpoch(), fastComp);
+				assertSame(fastResult, res);
+			}
+			completed = true;
 		}
-		follower.join(10_000L);
-		assertFalse(follower.isAlive());
+		finally {
+			boolean interrupted = false;
+			if (!completed && follower.isAlive()) {
+				follower.interrupt();
+			}
+			try {
+				follower.join(completed ? 15_000L : 5_000L);
+			}
+			catch (InterruptedException ie) {
+				interrupted = true;
+			}
+			if (follower.isAlive()) {
+				followerHung = true;
+				follower.interrupt();
+				try {
+					follower.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					interrupted = true;
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
+		}
+		assertFalse("spin follower hung", followerHung || follower.isAlive());
 		if (followerErr.get() != null) {
 			throw new AssertionError("Spin follower failed", followerErr.get());
 		}

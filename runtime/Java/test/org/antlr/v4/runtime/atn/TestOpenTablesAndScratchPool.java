@@ -532,16 +532,24 @@ public class TestOpenTablesAndScratchPool {
 
 	static <T> List<T> runPool(int threads, Callable<T> task) throws Exception {
 		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		List<T> out = new ArrayList<T>(threads);
+		boolean terminated = false;
 		try {
-			List<T> out = new ArrayList<T>(threads);
-			for (Future<T> f : pool.invokeAll(Collections.nCopies(threads, task))) {
-				out.add(f.get());
+			for (Future<T> f : pool.invokeAll(Collections.nCopies(threads, task), 30, java.util.concurrent.TimeUnit.SECONDS)) {
+				out.add(f.get(30, java.util.concurrent.TimeUnit.SECONDS));
 			}
-			return out;
 		}
 		finally {
 			pool.shutdownNow();
+			try {
+				terminated = pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
+		assertTrue("pool failed to terminate", terminated);
+		return out;
 	}
 
 	private static int findEmptyLongSlot(OpenLongHashSet set, long key) {

@@ -189,6 +189,7 @@ public class TestConcurrentContextInterner {
 		final ConcurrentContextInterner shared = new ConcurrentContextInterner(4, 16);
 		final int keys = 1000;
 		ExecutorService pool = Executors.newFixedThreadPool(4);
+		boolean poolTerminated = false;
 		try {
 			List<Callable<PredictionContext[]>> tasks = new ArrayList<Callable<PredictionContext[]>>();
 			for (int t = 0; t < 4; t++) {
@@ -202,10 +203,10 @@ public class TestConcurrentContextInterner {
 					return out;
 				});
 			}
-			List<Future<PredictionContext[]>> futs = pool.invokeAll(tasks);
-			PredictionContext[] ref = futs.get(0).get();
+			List<Future<PredictionContext[]>> futs = pool.invokeAll(tasks, 30, java.util.concurrent.TimeUnit.SECONDS);
+			PredictionContext[] ref = futs.get(0).get(30, java.util.concurrent.TimeUnit.SECONDS);
 			for (int t = 1; t < 4; t++) {
-				PredictionContext[] cur = futs.get(t).get();
+				PredictionContext[] cur = futs.get(t).get(30, java.util.concurrent.TimeUnit.SECONDS);
 				for (int i = 0; i < keys; i++) {
 					assertSame("Canonical mismatch for key " + i, ref[i], cur[i]);
 				}
@@ -229,20 +230,27 @@ public class TestConcurrentContextInterner {
 				for (int t = 0; t < 4; t++) {
 					final int tid = t;
 					roundFuts.add(pool.submit(() -> {
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						SingletonPredictionContext cand = new SingletonPredictionContext(depth1, 100 + r);
 						return (tid & 1) == 0 ? interner.intern(cand) : interner.internAfterMiss(cand);
 					}));
 				}
 				Set<PredictionContext> distinct = Collections.newSetFromMap(new IdentityHashMap<PredictionContext, Boolean>());
 				for (Future<PredictionContext> f : roundFuts) {
-					distinct.add(f.get());
+					distinct.add(f.get(30, java.util.concurrent.TimeUnit.SECONDS));
 				}
 				assertEquals("Round " + round + " produced duplicate canonical instances", 1, distinct.size());
 			}
 		} finally {
 			pool.shutdownNow();
+			try {
+				poolTerminated = pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
+		assertTrue("pool failed to terminate", poolTerminated);
 
 		// 3. 4-thread x 30-round barrier race across hintMaxState/clear/getEmptyChildFast/intern/internAfterMiss
 		final ConcurrentContextInterner raceInterner = new ConcurrentContextInterner(2, 16);
@@ -254,7 +262,7 @@ public class TestConcurrentContextInterner {
 			workers[ti] = new Thread(() -> {
 				try {
 					for (int round = 0; round < 30; round++) {
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						if (idx == 0) {
 							raceInterner.hintMaxState(16 + (round & 3) * 16);
 							if ((round & 7) == 7) {
@@ -272,7 +280,7 @@ public class TestConcurrentContextInterner {
 								}
 							}
 						}
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 					}
 				} catch (Throwable t) {
 					errors[idx] = t;
@@ -280,12 +288,30 @@ public class TestConcurrentContextInterner {
 			});
 			workers[ti].start();
 		}
-		for (int ti = 0; ti < 4; ti++) {
-			workers[ti].join(10_000L);
-			assertFalse(workers[ti].isAlive());
-			if (errors[ti] != null) {
-				throw new AssertionError("ConcurrentContextInterner race failed", errors[ti]);
+		try {
+			for (int ti = 0; ti < 4; ti++) {
+				workers[ti].join(15_000L);
+				assertFalse("ConcurrentContextInterner race thread hung", workers[ti].isAlive());
+				if (errors[ti] != null) {
+					throw new AssertionError("ConcurrentContextInterner race failed", errors[ti]);
+				}
 			}
+		} finally {
+			boolean interrupted = false;
+			for (Thread t : workers) {
+				if (t != null && t.isAlive()) t.interrupt();
+			}
+			for (Thread t : workers) {
+				if (t != null) {
+					try {
+						t.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 	}
 

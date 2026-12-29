@@ -356,6 +356,7 @@ public class TestShadowFullDFA {
 
 		// Deterministic structural-epoch race behind shadowFullDfaLock: stale getOrCreate must return null and leave shadowFullDfas null
 		atn.invalidateClosureTables();
+		final java.util.concurrent.CountDownLatch raceStarted = new java.util.concurrent.CountDownLatch(1);
 		final java.util.concurrent.atomic.AtomicReference<ShadowFullDFA> racedResult =
 			new java.util.concurrent.atomic.AtomicReference<ShadowFullDFA>();
 		final java.util.concurrent.atomic.AtomicReference<Throwable> racedError =
@@ -366,6 +367,7 @@ public class TestShadowFullDFA {
 				@Override
 				public void run() {
 					try {
+						raceStarted.countDown();
 						racedResult.set(ShadowFullDFA.getOrCreate(atn, atn.decisionToDFA[0]));
 					}
 					catch (Throwable t) {
@@ -374,13 +376,15 @@ public class TestShadowFullDFA {
 				}
 			});
 			raceThread.start();
-			while (raceThread.getState() != Thread.State.BLOCKED && raceThread.isAlive()) {
+			assertTrue(raceStarted.await(15, java.util.concurrent.TimeUnit.SECONDS));
+			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+			while (raceThread.getState() != Thread.State.BLOCKED && raceThread.isAlive() && System.nanoTime() - deadline < 0L) {
 				Thread.yield();
 			}
 			atn.bumpStructuralEpoch();
 		}
-		raceThread.join(10_000L);
-		assertFalse(raceThread.isAlive());
+		raceThread.join(15_000L);
+		assertFalse("raceThread hung", raceThread.isAlive());
 		assertNull(racedError.get());
 		assertNull("stale ShadowFullDFA.getOrCreate after epoch bump must return null", racedResult.get());
 		assertNull("stale ShadowFullDFA.getOrCreate must not publish shadowFullDfas", atn.shadowFullDfas);

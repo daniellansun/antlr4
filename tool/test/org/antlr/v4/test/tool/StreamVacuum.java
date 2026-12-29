@@ -33,7 +33,20 @@ public final class StreamVacuum implements Runnable {
 	}
 	/** wait for the thread to finish */
 	public void join() throws InterruptedException {
-		sucker.join();
+		if (sucker != null) {
+			sucker.join();
+		}
+	}
+	/** wait up to {@code millis} for the thread to finish */
+	public void join(long millis) throws InterruptedException {
+		if (sucker == null) {
+			return;
+		}
+		sucker.join(millis);
+		if (sucker.isAlive()) {
+			sucker.interrupt();
+			sucker.join(1_000L);
+		}
 	}
 	@Override
 	public String toString() {

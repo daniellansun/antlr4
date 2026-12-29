@@ -737,6 +737,7 @@ public class TestDfaAndEdgeMaps {
 			}
 		}
 		ExecutorService pool = Executors.newFixedThreadPool(4);
+		boolean poolTerminated = false;
 		try {
 			List<Callable<Void>> tasks = new ArrayList<Callable<Void>>();
 			for (int t = 0; t < 4; t++) {
@@ -766,8 +767,8 @@ public class TestDfaAndEdgeMaps {
 					return null;
 				});
 			}
-			for (Future<Void> f : pool.invokeAll(tasks)) {
-				f.get();
+			for (Future<Void> f : pool.invokeAll(tasks, 30, java.util.concurrent.TimeUnit.SECONDS)) {
+				f.get(30, java.util.concurrent.TimeUnit.SECONDS);
 			}
 			for (int i = 0; i < pTargets.length; i++) {
 				assertSame(pTargets[i], concParser.getTarget(i));
@@ -775,7 +776,14 @@ public class TestDfaAndEdgeMaps {
 		}
 		finally {
 			pool.shutdownNow();
+			try {
+				poolTerminated = pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
+		assertTrue("pool failed to terminate", poolTerminated);
 
 		// Concurrency 3: 4-thread CyclicBarrier setContextSensitive locked double-check race
 		final DFAState raceCtx = new DFAState(parseDfa, new ATNConfigSet().clone(true));
@@ -790,9 +798,9 @@ public class TestDfaAndEdgeMaps {
 						if (idx == 0) {
 							setField(raceCtx, "contextSymbolBits", null);
 						}
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						raceCtx.setContextSensitive(parseAtn);
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 					}
 				}
 				catch (Throwable t) {
@@ -801,12 +809,31 @@ public class TestDfaAndEdgeMaps {
 			});
 			threads[ti].start();
 		}
-		for (int ti = 0; ti < 4; ti++) {
-			threads[ti].join(10_000L);
-			assertFalse(threads[ti].isAlive());
-			if (errs[ti] != null) {
-				throw new AssertionError("setContextSensitive race failed", errs[ti]);
+		try {
+			for (int ti = 0; ti < 4; ti++) {
+				threads[ti].join(15_000L);
+				assertFalse("setContextSensitive race thread hung", threads[ti].isAlive());
+				if (errs[ti] != null) {
+					throw new AssertionError("setContextSensitive race failed", errs[ti]);
+				}
 			}
+		}
+		finally {
+			boolean interrupted = false;
+			for (Thread t : threads) {
+				if (t != null && t.isAlive()) t.interrupt();
+			}
+			for (Thread t : threads) {
+				if (t != null) {
+					try {
+						t.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 	}
 

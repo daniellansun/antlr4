@@ -601,8 +601,8 @@ public class TestWave3Ef9StaticDfaCodegen {
 		return tree.toStringTree(parser);
 	}
 
-	private WeakReference<ClassLoader> runAndReleaseInIsolatedClassLoader(File dir, ReferenceQueue<ClassLoader> q) throws Exception {
-		URLClassLoader cl = new URLClassLoader(new URL[] { dir.toURI().toURL() }, getClass().getClassLoader());
+	private static WeakReference<ClassLoader> runAndReleaseInIsolatedClassLoader(File dir, ReferenceQueue<ClassLoader> q) throws Exception {
+		URLClassLoader cl = new URLClassLoader(new URL[] { dir.toURI().toURL() }, TestWave3Ef9StaticDfaCodegen.class.getClassLoader());
 		try {
 			String tree = parseTree(cl, "Ef9SampleLexer", "Ef9SampleParser", "let a = 1 + 2 * 3;", PredictionMode.LL, false);
 			assertTrue(tree.contains("prog"));
@@ -654,8 +654,8 @@ public class TestWave3Ef9StaticDfaCodegen {
 		assertNotNull("JDK compiler required", compiler);
 		try (StandardJavaFileManager fm = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
 			Iterable<? extends JavaFileObject> units = fm.getJavaFileObjects(javaFiles);
-			List<String> opts = Arrays.asList("-source", "1.8", "-target", "1.8", "-cp", System.getProperty("java.class.path"),
-				"-d", outDir.getAbsolutePath());
+			List<String> opts = Arrays.asList("-source", "1.8", "-target", "1.8", "-Xlint:-options",
+				"-cp", System.getProperty("java.class.path"), "-d", outDir.getAbsolutePath());
 			assertTrue("javac failed for " + outDir, compiler.getTask(null, fm, null, opts, null, units).call());
 		}
 	}

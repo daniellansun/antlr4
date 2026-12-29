@@ -343,31 +343,44 @@ public class TestDfaEvictor {
 		final CountDownLatch start = new CountDownLatch(1);
 		final AtomicInteger seedGen = new AtomicInteger(1);
 		List<Future<?>> futures = new ArrayList<>();
-		for (int t = 0; t < 4; t++) {
-			final int tid = t;
-			futures.add(pool.submit(new Runnable() {
-				@Override public void run() {
-					try {
-						start.await(5, TimeUnit.SECONDS);
+		boolean terminated = false;
+		try {
+			for (int t = 0; t < 4; t++) {
+				final int tid = t;
+				futures.add(pool.submit(new Runnable() {
+					@Override public void run() {
+						try {
+							assertTrue("start latch timed out", start.await(15, TimeUnit.SECONDS));
+						}
+						catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+							throw new RuntimeException(e);
+						}
+						for (int i = 0; i < 2000; i++) {
+							int d = (i + tid * 5) % 24;
+							DFA dfa = concAtn.decisionToDFA[d];
+							addFakeState(concAtn, dfa, seedGen.getAndIncrement());
+							concEvictor.recordStateAdded(concAtn, d);
+						}
 					}
-					catch (InterruptedException e) {
-						Thread.currentThread().interrupt();
-						return;
-					}
-					for (int i = 0; i < 2000; i++) {
-						int d = (i + tid * 5) % 24;
-						DFA dfa = concAtn.decisionToDFA[d];
-						addFakeState(concAtn, dfa, seedGen.getAndIncrement());
-						concEvictor.recordStateAdded(concAtn, d);
-					}
-				}
-			}));
+				}));
+			}
+			start.countDown();
+			for (Future<?> f : futures) {
+				f.get(30, TimeUnit.SECONDS);
+			}
 		}
-		start.countDown();
-		for (Future<?> f : futures) {
-			f.get(30, TimeUnit.SECONDS);
+		finally {
+			start.countDown();
+			pool.shutdownNow();
+			try {
+				terminated = pool.awaitTermination(15, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
-		pool.shutdownNow();
+		assertTrue("pool failed to terminate", terminated);
 		assertTrue(concEvictor.getEvictionRounds() > 0);
 	}
 }

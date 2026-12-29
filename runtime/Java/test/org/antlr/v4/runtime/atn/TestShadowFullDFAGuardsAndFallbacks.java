@@ -541,7 +541,7 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 									raceDfa.clear();
 								}
 							}
-							barrier.await();
+							barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 							ShadowFullDFA cur = ShadowFullDFA.getOrCreate(rfx.atn, raceDfa);
 							if (cur != null && (r & 15) == 0) {
 								int alt = ShadowFullDFA.predict(lsim, raceDfa, streamOf(5, 1, 3), 0, rfx.ctxG1M(), false);
@@ -549,7 +549,7 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 									throw new AssertionError("Unexpected alt: " + alt);
 								}
 							}
-							barrier.await();
+							barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						}
 					}
 					catch (Throwable t) {
@@ -559,10 +559,29 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 			});
 			workers[ti].start();
 		}
-		for (int ti = 0; ti < threads; ti++) {
-			workers[ti].join(10_000L);
-			assertFalse(workers[ti].isAlive());
-			if (errs[ti] != null) throw new AssertionError("Race thread failed", errs[ti]);
+		try {
+			for (int ti = 0; ti < threads; ti++) {
+				workers[ti].join(15_000L);
+				assertFalse("ShadowFullDFA race thread hung", workers[ti].isAlive());
+				if (errs[ti] != null) throw new AssertionError("Race thread failed", errs[ti]);
+			}
+		}
+		finally {
+			boolean interrupted = false;
+			for (Thread t : workers) {
+				if (t != null && t.isAlive()) t.interrupt();
+			}
+			for (Thread t : workers) {
+				if (t != null) {
+					try {
+						t.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 	}
 
@@ -718,22 +737,31 @@ public class TestShadowFullDFAGuardsAndFallbacks {
 		// Deterministic ATN.ensureStaticLl1Seeded double-checked lock hit (ATN:465-466)
 		final ATN dclSeedAtn = ATNTestHelpers.buildParserAorB();
 		dclSeedAtn.staticLl1Seeded = false;
+		final java.util.concurrent.atomic.AtomicReference<Throwable> seedErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread seedWaiter = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				dclSeedAtn.ensureStaticLl1Seeded();
+				try {
+					dclSeedAtn.ensureStaticLl1Seeded();
+				}
+				catch (Throwable t) {
+					seedErr.set(t);
+				}
 			}
 		});
 		Object ll1Lock = ReflectTestSupport.getField(dclSeedAtn, "ll1Lock");
 		synchronized (ll1Lock) {
 			seedWaiter.start();
-			long deadline = System.nanoTime() + 5_000_000_000L;
-			while (seedWaiter.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+			while (seedWaiter.getState() != Thread.State.BLOCKED && seedWaiter.isAlive() && System.nanoTime() - deadline < 0L) {
 				Thread.yield();
 			}
 			dclSeedAtn.ensureStaticLl1Seeded();
 		}
-		seedWaiter.join(5000L);
+		seedWaiter.join(15_000L);
+		assertFalse("seedWaiter thread hung", seedWaiter.isAlive());
+		assertNull(seedErr.get());
 		assertTrue(dclSeedAtn.staticLl1Seeded);
 
 		// Deterministic ShadowFullDFA.s0full CAS-loss in resolveOrBuildStart (ShadowFullDFA:618-621)

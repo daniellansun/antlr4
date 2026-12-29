@@ -817,22 +817,30 @@ public class TestFlatLexerTableAndBuilder {
 		final DFAState dclS0 = newStart(dclDfa, df);
 		dclS0.setTarget('a', df.addLexerState(dclDfa, 1, null, true));
 		final FlatLexerTable[] lockedOut = new FlatLexerTable[1];
+		final AtomicReference<Throwable> blockedErr = new AtomicReference<Throwable>();
 		Thread blocked = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				lockedOut[0] = dclDfa.buildAndPublishFlatLexer(dclS0);
+				try {
+					lockedOut[0] = dclDfa.buildAndPublishFlatLexer(dclS0);
+				}
+				catch (Throwable t) {
+					blockedErr.compareAndSet(null, t);
+				}
 			}
 		});
 		Object flatLock = org.antlr.v4.runtime.atn.ReflectTestSupport.getField(dclDfa, "flatState");
 		synchronized (flatLock) {
 			blocked.start();
-			long deadline = System.nanoTime() + 5_000_000_000L;
-			while (blocked.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15L);
+			while (blocked.getState() != Thread.State.BLOCKED && blocked.isAlive() && System.nanoTime() - deadline < 0L) {
 				Thread.yield();
 			}
 			dclDfa.clear();
 		}
-		blocked.join(5000L);
+		blocked.join(15_000L);
+		assertFalse("blocked worker must terminate", blocked.isAlive());
+		assertNull(blockedErr.get());
 		assertNull(lockedOut[0]);
 
 		// Swapped s0 != ds0 after build (L301 false branch)
@@ -851,48 +859,76 @@ public class TestFlatLexerTableAndBuilder {
 		final AtomicBoolean stop = new AtomicBoolean(false);
 		final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
 		Thread[] mutators = new Thread[workers];
-		for (int i = 0; i < workers; i++) {
-			mutators[i] = new Thread(new Runnable() {
-				@Override
-				public void run() {
-					ready.countDown();
-					try {
-						int n = 0;
-						while (!stop.get()) {
-							fs.missesAndRebuilds = (1 << 31) | ((n++ & 0x7FFF) + 1);
-							if ((n & 0x3FFF) == 0) {
-								Thread.yield();
+		int rounds = 0;
+		boolean anyHung = false;
+		try {
+			for (int i = 0; i < workers; i++) {
+				mutators[i] = new Thread(new Runnable() {
+					@Override
+					public void run() {
+						ready.countDown();
+						try {
+							int n = 0;
+							while (!stop.get()) {
+								fs.missesAndRebuilds = (1 << 31) | ((n++ & 0x7FFF) + 1);
+								if ((n & 0x3FFF) == 0) {
+									Thread.yield();
+								}
 							}
 						}
+						catch (Throwable t) {
+							err.compareAndSet(null, t);
+						}
 					}
-					catch (Throwable t) {
-						err.compareAndSet(null, t);
-					}
-				}
-			});
-			mutators[i].start();
-		}
+				});
+				mutators[i].start();
+			}
 
-		assertTrue(ready.await(5, TimeUnit.SECONDS));
-		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300L);
-		int rounds = 0;
-		int overlaps = 0;
-		try {
-			while (overlaps < 25 && System.nanoTime() < deadline) {
+			assertTrue(ready.await(15, TimeUnit.SECONDS));
+			long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_000L);
+			int overlaps = 0;
+			do {
 				fs.resetAfterInvalidate(10);
 				rounds++;
 				if ((fs.missesAndRebuilds & 0xFFFF) != 0) {
 					overlaps++;
 				}
-			}
+			} while (overlaps < 25 && System.nanoTime() - deadline < 0L);
 		}
 		finally {
 			stop.set(true);
+			boolean interrupted = false;
+			for (Thread t : mutators) {
+				if (t != null) {
+					try {
+						t.join(15_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+					if (t.isAlive()) {
+						anyHung = true;
+						t.interrupt();
+					}
+				}
+			}
+			if (anyHung) {
+				for (Thread t : mutators) {
+					if (t != null && t.isAlive()) {
+						try {
+							t.join(5_000L);
+						}
+						catch (InterruptedException ie) {
+							interrupted = true;
+						}
+					}
+				}
+			}
+			if (interrupted) {
+				Thread.currentThread().interrupt();
+			}
 		}
-		for (Thread t : mutators) {
-			t.join(5_000L);
-			assertFalse(t.isAlive());
-		}
+		assertFalse("mutator thread must terminate", anyHung);
 		assertNull(err.get());
 		assertTrue(rounds > 0);
 	}

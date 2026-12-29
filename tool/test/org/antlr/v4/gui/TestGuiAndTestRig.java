@@ -645,12 +645,9 @@ public class TestGuiAndTestRig extends BaseTest {
 					}
 				}
 			};
-			if (headless) {
-				chooserChecks.run();
-			}
-			else {
-				javax.swing.SwingUtilities.invokeAndWait(chooserChecks);
-			}
+			// Always run Swing JFileChooser creation/navigation on the EDT, even in headless mode,
+			// so BasicDirectoryModel$FilesLoader updates cannot race with BasicListUI.updateLayoutState.
+			javax.swing.SwingUtilities.invokeAndWait(chooserChecks);
 			if (edtFailure[0] != null) {
 				throw edtFailure[0];
 			}
@@ -676,14 +673,22 @@ public class TestGuiAndTestRig extends BaseTest {
 		final Method genSvg = TreeViewer.class.getDeclaredMethod("generateSVGFile", TreeViewer.class, javax.swing.JDialog.class);
 		genSvg.setAccessible(true);
 		if (headless) {
-			try {
-				genSvg.invoke(null, viewer, null);
-				fail("Expected HeadlessException in headless SVG export");
-			}
-			catch (java.lang.reflect.InvocationTargetException expected) {
-				assertTrue("Expected HeadlessException in cause chain, got: " + expected.getCause(),
-					ToolTestSupport.hasCause(expected, java.awt.HeadlessException.class));
-			}
+			// Run generateSVGFile on EDT too: it instantiates JFileChooserConfirmOverwrite before showSaveDialog throws HeadlessException.
+			final Throwable[] svgHeadlessErr = new Throwable[1];
+			javax.swing.SwingUtilities.invokeAndWait(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						genSvg.invoke(null, viewer, null);
+					}
+					catch (Throwable ex) {
+						svgHeadlessErr[0] = ex;
+					}
+				}
+			});
+			assertTrue("Expected InvocationTargetException(HeadlessException) in headless SVG export, got: " + svgHeadlessErr[0],
+				svgHeadlessErr[0] instanceof java.lang.reflect.InvocationTargetException
+					&& ToolTestSupport.hasCause(svgHeadlessErr[0], java.awt.HeadlessException.class));
 		}
 		else {
 			final Throwable[] svgErr = new Throwable[1];

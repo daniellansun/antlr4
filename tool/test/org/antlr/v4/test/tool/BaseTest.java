@@ -506,9 +506,8 @@ public abstract class BaseTest {
 			}
 		}
 		if (testInSameProcess()) {
-			try {
-				ClassLoader loader = new URLClassLoader(
-					new URL[] { new File(tmpdir).toURI().toURL() }, ClassLoader.getSystemClassLoader());
+			try (URLClassLoader loader = new URLClassLoader(
+					new URL[] { new File(tmpdir).toURI().toURL() }, ClassLoader.getSystemClassLoader())) {
 				Method mainMethod = loader.loadClass(className).getDeclaredMethod("main", String[].class);
 				PipedInputStream stdoutIn = new PipedInputStream();
 				PipedInputStream stderrIn = new PipedInputStream();
@@ -519,21 +518,58 @@ public abstract class BaseTest {
 
 				PrintStream originalOut = System.out;
 				PrintStream originalErr = System.err;
-				System.setOut(new PrintStream(stdoutOut, false, "UTF-8"));
-				System.setErr(new PrintStream(stderrOut, false, "UTF-8"));
+				PrintStream capturedOut = new PrintStream(stdoutOut, false, "UTF-8");
+				PrintStream capturedErr = new PrintStream(stderrOut, false, "UTF-8");
+				System.setOut(capturedOut);
+				System.setErr(capturedErr);
+				Throwable primary = null;
 				try {
 					stdoutVacuum.start();
 					stderrVacuum.start();
 					mainMethod.invoke(null, (Object) new String[] { new File(tmpdir, "input").getAbsolutePath() });
 				}
+				catch (Throwable t) {
+					primary = t;
+					throw t;
+				}
 				finally {
 					System.setErr(originalErr);
 					System.setOut(originalOut);
+					capturedOut.close();
+					capturedErr.close();
+					boolean interrupted = Thread.interrupted();
+					try {
+						try {
+							stdoutVacuum.join(15_000L);
+						}
+						catch (InterruptedException ie) {
+							interrupted = true;
+						}
+						try {
+							stderrVacuum.join(15_000L);
+						}
+						catch (InterruptedException ie) {
+							interrupted = true;
+						}
+						try {
+							stdoutIn.close();
+						}
+						catch (IOException ioe) {
+							if (primary != null) primary.addSuppressed(ioe);
+						}
+						try {
+							stderrIn.close();
+						}
+						catch (IOException ioe) {
+							if (primary != null) primary.addSuppressed(ioe);
+						}
+					}
+					finally {
+						if (interrupted) {
+							Thread.currentThread().interrupt();
+						}
+					}
 				}
-				stdoutOut.close();
-				stderrOut.close();
-				stdoutVacuum.join();
-				stderrVacuum.join();
 				if (stderrVacuum.toString().length() > 0) {
 					this.stderrDuringParse = stderrVacuum.toString();
 				}

@@ -527,23 +527,34 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		final ATN parLexAtn = buildThreeModeLexerAtn();
 		// Deterministically activate multi-thread mode on two distinct threads before the 8-thread race so
 		// fast OS scheduling on warm JVMs cannot let Thread 0 finish before Threads 1..7 pass the barrier.
+		final java.util.concurrent.atomic.AtomicReference<Throwable> tActivateErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread tActivate = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				CommonTokenStream p1 = streamOf(1, 1, 39);
-				TestParser p = makeParser(parAtn, p1);
-				ParserATNSimulator sim = new ParserATNSimulator(p, parAtn);
-				p.setInterpreter(sim);
-				assertEquals(1, sim.adaptivePredict(p1, 0, ParserRuleContext.emptyContext()));
-				CharStream cs = CharStreams.fromString("abc");
-				Lexer lex = makeLexer(parLexAtn, cs);
-				LexerATNSimulator lsim = new LexerATNSimulator(lex, parLexAtn);
-				lex.setInterpreter(lsim);
-				assertTrue(lsim.match(cs, 0) != Token.EOF);
+				try {
+					CommonTokenStream p1 = streamOf(1, 1, 39);
+					TestParser p = makeParser(parAtn, p1);
+					ParserATNSimulator sim = new ParserATNSimulator(p, parAtn);
+					p.setInterpreter(sim);
+					assertEquals(1, sim.adaptivePredict(p1, 0, ParserRuleContext.emptyContext()));
+					CharStream cs = CharStreams.fromString("abc");
+					Lexer lex = makeLexer(parLexAtn, cs);
+					LexerATNSimulator lsim = new LexerATNSimulator(lex, parLexAtn);
+					lex.setInterpreter(lsim);
+					assertTrue(lsim.match(cs, 0) != Token.EOF);
+				}
+				catch (Throwable t) {
+					tActivateErr.set(t);
+				}
 			}
 		});
 		tActivate.start();
-		tActivate.join();
+		tActivate.join(15_000L);
+		assertFalse("tActivate thread hung", tActivate.isAlive());
+		if (tActivateErr.get() != null) {
+			throw new AssertionError("tActivate failed", tActivateErr.get());
+		}
 		parAtn.decisionToDFA[0].clear();
 		parLexAtn.modeToDFA[0].clear();
 		// Second distinct thread (test thread) enters cold start -> deterministically flips multiThreadActive.
@@ -571,6 +582,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		final int threads = 8;
 		final CyclicBarrier barrier = new CyclicBarrier(threads);
 		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		boolean poolTerminated = false;
 		try {
 			List<Future<Integer>> futs = new ArrayList<Future<Integer>>();
 			for (int t = 0; t < threads; t++) {
@@ -590,7 +602,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 						LexerATNSimulator lsim = new LexerATNSimulator(lex, parLexAtn);
 						lex.setInterpreter(lsim);
 
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						assertEquals(1, sim.adaptivePredict(p1, 0, ParserRuleContext.emptyContext()));
 						assertEquals(2, sim.adaptivePredict(p2, 0, ParserRuleContext.emptyContext()));
 						assertEquals(1, sim.adaptivePredict(p1, 1, ParserRuleContext.emptyContext()));
@@ -615,8 +627,14 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		}
 		finally {
 			pool.shutdownNow();
-			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+			try {
+				poolTerminated = pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
+		assertTrue("pool failed to terminate", poolTerminated);
 		assertTrue("8-thread parser cold burst must keep ColdEdgeSingleFlight active",
 			parAtn.optRegistry.singleFlight.isMultiThreadActive());
 		assertTrue("8-thread deterministic lexer cold burst must keep ColdEdgeSingleFlight active",
@@ -627,11 +645,25 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		DFA d0 = parAtn.decisionToDFA[0];
 		int epBefore = d0.getClearEpoch();
 		// Force multi-thread activation via a helper thread
+		final java.util.concurrent.atomic.AtomicReference<Throwable> activatorErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread activator = new Thread(new Runnable() {
-			@Override public void run() { sfEpochTest.enterOrJoin(d0, null, -1, epBefore); }
+			@Override
+			public void run() {
+				try {
+					sfEpochTest.enterOrJoin(d0, null, -1, epBefore);
+				}
+				catch (Throwable t) {
+					activatorErr.set(t);
+				}
+			}
 		});
 		activator.start();
-		activator.join();
+		activator.join(15_000L);
+		assertFalse("activator thread hung", activator.isAlive());
+		if (activatorErr.get() != null) {
+			throw new AssertionError("activator failed", activatorErr.get());
+		}
 		Object lead = sfEpochTest.enterOrJoin(d0, null, -1, epBefore);
 		assertTrue(lead instanceof ColdEdgeSingleFlight.InFlight);
 		ColdEdgeSingleFlight.InFlight inflight = (ColdEdgeSingleFlight.InFlight) lead;
@@ -702,17 +734,28 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 			smallS0.configs.size() < ColdDfaSupport.MIN_SF_PARSER_EDGE_CONFIGS);
 		assertFalse(smallAtn.optRegistry.singleFlight.isMultiThreadActive());
 
+		final java.util.concurrent.atomic.AtomicReference<Throwable> smallWorkerErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread smallWorker = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				CommonTokenStream s2 = streamOf(2, 40); // cold edge t=2 from already-built small s0
-				TestParser p = makeParser(smallAtn, s2);
-				ParserATNSimulator sim = new ParserATNSimulator(p, smallAtn);
-				assertEquals(2, sim.adaptivePredict(s2, 0, ParserRuleContext.emptyContext()));
+				try {
+					CommonTokenStream s2 = streamOf(2, 40); // cold edge t=2 from already-built small s0
+					TestParser p = makeParser(smallAtn, s2);
+					ParserATNSimulator sim = new ParserATNSimulator(p, smallAtn);
+					assertEquals(2, sim.adaptivePredict(s2, 0, ParserRuleContext.emptyContext()));
+				}
+				catch (Throwable t) {
+					smallWorkerErr.set(t);
+				}
 			}
 		});
 		smallWorker.start();
-		smallWorker.join();
+		smallWorker.join(15_000L);
+		assertFalse("smallWorker thread hung", smallWorker.isAlive());
+		if (smallWorkerErr.get() != null) {
+			throw new AssertionError("smallWorker failed", smallWorkerErr.get());
+		}
 		assertFalse("Cold edge below MIN_SF_PARSER_EDGE_CONFIGS must bypass single-flight",
 			smallAtn.optRegistry.singleFlight.isMultiThreadActive());
 
@@ -731,23 +774,35 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 			heavyS0.configs.size() >= ColdDfaSupport.MIN_SF_PARSER_EDGE_CONFIGS);
 		assertFalse(heavyAtn.optRegistry.singleFlight.isMultiThreadActive());
 
+		final java.util.concurrent.atomic.AtomicReference<Throwable> heavyActivatorErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread heavyActivator = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				CommonTokenStream s2 = streamOf(2, 40); // cold edge t=2 from heavy s0
-				TestParser p = makeParser(heavyAtn, s2);
-				ParserATNSimulator sim = new ParserATNSimulator(p, heavyAtn);
-				assertEquals(2, sim.adaptivePredict(s2, 0, ParserRuleContext.emptyContext()));
+				try {
+					CommonTokenStream s2 = streamOf(2, 40); // cold edge t=2 from heavy s0
+					TestParser p = makeParser(heavyAtn, s2);
+					ParserATNSimulator sim = new ParserATNSimulator(p, heavyAtn);
+					assertEquals(2, sim.adaptivePredict(s2, 0, ParserRuleContext.emptyContext()));
+				}
+				catch (Throwable t) {
+					heavyActivatorErr.set(t);
+				}
 			}
 		});
 		heavyActivator.start();
-		heavyActivator.join();
+		heavyActivator.join(15_000L);
+		assertFalse("heavyActivator thread hung", heavyActivator.isAlive());
+		if (heavyActivatorErr.get() != null) {
+			throw new AssertionError("heavyActivator failed", heavyActivatorErr.get());
+		}
 		assertTrue("Cold edge at >= MIN_SF_PARSER_EDGE_CONFIGS must engage single-flight",
 			heavyAtn.optRegistry.singleFlight.isMultiThreadActive());
 
 		final int threads = 8;
 		final CyclicBarrier barrier = new CyclicBarrier(threads);
 		ExecutorService pool = Executors.newFixedThreadPool(threads);
+		boolean poolTerminated = false;
 		try {
 			List<Future<Integer>> futs = new ArrayList<Future<Integer>>();
 			for (int i = 0; i < threads; i++) {
@@ -760,7 +815,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 						}
 						TestParser p = makeParser(heavyAtn, streams[0]);
 						ParserATNSimulator sim = new ParserATNSimulator(p, heavyAtn);
-						barrier.await();
+						barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						int sum = 0;
 						for (int k = 0; k < 6; k++) {
 							int alt = sim.adaptivePredict(streams[k], 0, ParserRuleContext.emptyContext());
@@ -777,7 +832,13 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 		}
 		finally {
 			pool.shutdownNow();
-			assertTrue(pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+			try {
+				poolTerminated = pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
+		assertTrue("pool failed to terminate", poolTerminated);
 	}
 }

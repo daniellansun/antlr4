@@ -95,11 +95,31 @@ public class TestATNStatesAndTransitions {
 			});
 			pool[i].start();
 		}
-		for (int i = 0; i < threads; i++) {
-			pool[i].join();
-			if (errs[i] != null) {
-				throw new AssertionError("Concurrent test failed on thread " + i, errs[i]);
+		try {
+			for (int i = 0; i < threads; i++) {
+				pool[i].join(15_000L);
+				assertFalse("Concurrent test thread " + i + " hung", pool[i].isAlive());
+				if (errs[i] != null) {
+					throw new AssertionError("Concurrent test failed on thread " + i, errs[i]);
+				}
 			}
+		}
+		finally {
+			boolean interrupted = false;
+			for (Thread t : pool) {
+				if (t != null && t.isAlive()) t.interrupt();
+			}
+			for (Thread t : pool) {
+				if (t != null) {
+					try {
+						t.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 	}
 
@@ -455,28 +475,41 @@ public class TestATNStatesAndTransitions {
 					rMutablePt.data[1] = 0;
 					raceAtn.precedenceLL1 = new ATN.PrecedenceTable[] { rMutablePt };
 				}
-				barrier.await();
+				barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 				assertNotNull(raceAtn.getStaticSummary());
 				raceAtn.ensureStaticLl1Seeded();
 				ATNLl1TableSupport.cachePrecedenceAlt(raceAtn, 0, 0, 1, 2);
-				barrier.await();
+				barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 			}
 		});
 	}
 
 	private static void runBehindLock(Object lock, Runnable prepare, Runnable blockedTask, Runnable publish) throws Exception {
+		final java.util.concurrent.atomic.AtomicReference<Throwable> workerErr =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
 		Thread worker;
 		synchronized (lock) {
 			prepare.run();
-			worker = new Thread(blockedTask);
+			worker = new Thread(() -> {
+				try {
+					blockedTask.run();
+				}
+				catch (Throwable t) {
+					workerErr.set(t);
+				}
+			});
 			worker.start();
-			while (worker.getState() != Thread.State.BLOCKED && worker.isAlive()) {
+			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+			while (worker.getState() != Thread.State.BLOCKED && worker.isAlive() && System.nanoTime() - deadline < 0L) {
 				Thread.yield();
 			}
 			publish.run();
 		}
-		worker.join(5000);
-		assertFalse(worker.isAlive());
+		worker.join(15_000L);
+		assertFalse("runBehindLock worker hung", worker.isAlive());
+		if (workerErr.get() != null) {
+			throw new AssertionError("runBehindLock worker failed", workerErr.get());
+		}
 	}
 
 	@Test
@@ -514,7 +547,7 @@ public class TestATNStatesAndTransitions {
 					raceSlot0.clear();
 					raceSlot0.hintMaxState(8);
 				}
-				barrier.await();
+				barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 				if (idx == 0) {
 					if ((r & 1) == 0) {
 						raceSlot0.hintMaxState(16);
@@ -527,7 +560,7 @@ public class TestATNStatesAndTransitions {
 					PredictionContext lw = raceSlot0.intern(sc(PredictionContext.EMPTY_LOCAL, (idx == 1) ? (r & 7) : 0));
 					assertNotNull(raceSlot0.intern(sc(lw, 100 + (r & 7))));
 				}
-				barrier.await();
+				barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 			}
 		});
 

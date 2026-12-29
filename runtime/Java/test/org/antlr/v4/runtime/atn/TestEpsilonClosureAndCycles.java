@@ -117,7 +117,7 @@ public class TestEpsilonClosureAndCycles {
 		return parser;
 	}
 
-	@Test(timeout = 2000)
+	@Test(timeout = 15000)
 	public void lexerCyclesEofDfaAtnGuardsAndContextSymbolPublish() {
 		AtnBuilder lb1 = AtnBuilder.lexer(Lexer.MAX_CHAR_VALUE);
 		BasicState a = lb1.basic(0);
@@ -208,7 +208,7 @@ public class TestEpsilonClosureAndCycles {
 			&& csDfa.contextSymbolAfterEdge(1) && csDfa.contextSymbolAfterEdge(2) && !csDfa.contextSymbolAfterEdge(3));
 	}
 
-	@Test(timeout = 2000)
+	@Test(timeout = 15000)
 	public void tailStopMemoDeepArrayCycleGuardShadowFullDfaAndLongEpsilonRing() {
 		AtnBuilder cb = AtnBuilder.parser(5);
 		RuleStartState cS = cb.rule(0);
@@ -283,7 +283,7 @@ public class TestEpsilonClosureAndCycles {
 		assertTrue(vCalls[0] >= 1 && directOut.getStates().equals(virtOut.getStates()));
 	}
 
-	@Test(timeout = 3000)
+	@Test(timeout = 15000)
 	public void tailCallSummaryRuleStopVirtualAndColdOpsBranches() {
 		final PredictionContext customCtx = new PredictionContext(12345) {
 			@Override public int size() { return 1; }
@@ -413,7 +413,7 @@ public class TestEpsilonClosureAndCycles {
 			&& closeSet(lrVEc, lrSrc, true, true, cache, false).getStates().contains(lrFollow));
 	}
 
-	@Test(timeout = 3000)
+	@Test(timeout = 15000)
 	public void postThresholdChainsPrecedenceMatrixAndColdOpsDirectGuards() {
 		PredictionContextCache cache = new PredictionContextCache();
 

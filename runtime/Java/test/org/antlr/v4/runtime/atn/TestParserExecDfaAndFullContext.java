@@ -354,7 +354,7 @@ public class TestParserExecDfaAndFullContext {
 		final DFA raceDfa = raceAtn.decisionToDFA[0];
 		final CyclicBarrier barrier = new CyclicBarrier(4);
 		final Throwable[] errs = new Throwable[4];
-		Thread[] pool = new Thread[4];
+		final Thread[] pool = new Thread[4];
 		for (int ti = 0; ti < 4; ti++) {
 			final int idx = ti;
 			pool[ti] = new Thread(new Runnable() {
@@ -365,9 +365,9 @@ public class TestParserExecDfaAndFullContext {
 					try {
 						for (int r = 0; r < 50; r++) {
 							if (idx == 0) raceDfa.clear();
-							barrier.await();
+							barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 							assertEquals(1, localSim.adaptivePredict(primedStream(1), 0, ParserRuleContext.EMPTY));
-							barrier.await();
+							barrier.await(15, java.util.concurrent.TimeUnit.SECONDS);
 						}
 					}
 					catch (Throwable t) {
@@ -377,9 +377,29 @@ public class TestParserExecDfaAndFullContext {
 			});
 			pool[ti].start();
 		}
-		for (int ti = 0; ti < 4; ti++) {
-			pool[ti].join();
-			if (errs[ti] != null) throw new AssertionError("computeStartState race failed", errs[ti]);
+		try {
+			for (int ti = 0; ti < 4; ti++) {
+				pool[ti].join(15_000L);
+				assertFalse("computeStartState race thread hung", pool[ti].isAlive());
+				if (errs[ti] != null) throw new AssertionError("computeStartState race failed", errs[ti]);
+			}
+		}
+		finally {
+			boolean interrupted = false;
+			for (Thread t : pool) {
+				if (t != null && t.isAlive()) t.interrupt();
+			}
+			for (Thread t : pool) {
+				if (t != null) {
+					try {
+						t.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 	}
 

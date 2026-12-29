@@ -63,6 +63,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestHugeRuleOutliningAndCompactSwitch extends BaseTest {
 
+	private static final java.util.concurrent.atomic.AtomicLong DIR_SEQ =
+		new java.util.concurrent.atomic.AtomicLong();
+
 	@Test
 	public void testRealGrammarsZeroByteDiffAndCalibrationWithin15Percent() throws Exception {
 		File perfJava = findRepoFile("perf-testsuite/src/org/antlr/v4/test/runtime/java/api/Java.g4");
@@ -389,7 +392,7 @@ public class TestHugeRuleOutliningAndCompactSwitch extends BaseTest {
 	}
 
 	private void assertCalibrationWithin15Percent(File grammarFile) throws Exception {
-		File outDir = new File(tmpdir, "calib-" + grammarFile.getName() + "-" + System.nanoTime());
+		File outDir = new File(tmpdir, "calib-" + grammarFile.getName() + "-" + System.nanoTime() + "-" + DIR_SEQ.incrementAndGet());
 		assertTrue(outDir.mkdirs());
 		Tool tool = new Tool(new String[]{
 			"-o", outDir.getAbsolutePath(), "-Xexact-output-dir", grammarFile.getAbsolutePath()
@@ -474,7 +477,7 @@ public class TestHugeRuleOutliningAndCompactSwitch extends BaseTest {
 														final boolean compactSwitch, final boolean compactControlFlow)
 		throws Exception
 	{
-		File dir = new File(tmpdir, "out-" + System.nanoTime());
+		File dir = new File(tmpdir, "out-" + System.nanoTime() + "-" + DIR_SEQ.incrementAndGet());
 		assertTrue(dir.mkdirs());
 		boolean prevTrack = STGroup.trackCreationEvents;
 		STGroup.trackCreationEvents = forceSt4;
@@ -543,7 +546,7 @@ public class TestHugeRuleOutliningAndCompactSwitch extends BaseTest {
 	}
 
 	private File compileStrict(Map<String, String> sources) throws Exception {
-		File dir = new File(tmpdir, "cls-" + System.nanoTime());
+		File dir = new File(tmpdir, "cls-" + System.nanoTime() + "-" + DIR_SEQ.incrementAndGet());
 		assertTrue(dir.mkdirs());
 		List<File> javaFiles = new ArrayList<File>();
 		for (Map.Entry<String, String> e : sources.entrySet()) {

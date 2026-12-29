@@ -711,49 +711,79 @@ public class TestF01aUnicodeMinterms {
 		Thread clearer = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				for (int i = 0; i < 40 && err.get() == null; i++) {
-					if ((i & 1) == 0) {
-						atn.clearDFA();
+				try {
+					for (int i = 0; i < 40 && err.get() == null; i++) {
+						if ((i & 1) == 0) {
+							atn.clearDFA();
+						}
+						else {
+							atn.modeToDFA[0].clear();
+						}
+						Thread.yield();
 					}
-					else {
-						atn.modeToDFA[0].clear();
-					}
-					Thread.yield();
 				}
-				stop.set(true);
+				catch (Throwable t) {
+					err.compareAndSet(null, t);
+				}
+				finally {
+					stop.set(true);
+				}
 			}
 		});
 		Thread[] workers = new Thread[3];
-		for (int w = 0; w < workers.length; w++) {
-			workers[w] = new Thread(new Runnable() {
-				@Override
-				public void run() {
-					try {
-						while (!stop.get() && err.get() == null) {
-							String got = lexDigest(atn, CharStreams.fromString(sample), 0, false, false);
-							if (!expected.equals(got)) {
-								err.compareAndSet(null, new AssertionError("Digest mismatch during concurrent clear"));
+		try {
+			for (int w = 0; w < workers.length; w++) {
+				workers[w] = new Thread(new Runnable() {
+					@Override
+					public void run() {
+						try {
+							while (!stop.get() && err.get() == null) {
+								String got = lexDigest(atn, CharStreams.fromString(sample), 0, false, false);
+								if (!expected.equals(got)) {
+									err.compareAndSet(null, new AssertionError("Digest mismatch during concurrent clear"));
+								}
 							}
 						}
+						catch (Throwable t) {
+							err.compareAndSet(null, t);
+						}
 					}
-					catch (Throwable t) {
-						err.compareAndSet(null, t);
-					}
-				}
-			});
-			workers[w].start();
-		}
-		clearer.start();
-		try {
-			clearer.join(10_000L);
+				});
+				workers[w].start();
+			}
+			clearer.start();
+			clearer.join(15_000L);
 			assertFalse("clearer thread must terminate", clearer.isAlive());
+			stop.set(true);
+			for (Thread t : workers) {
+				t.join(15_000L);
+				assertFalse("worker thread must terminate", t.isAlive());
+			}
 		}
 		finally {
 			stop.set(true);
-		}
-		for (Thread t : workers) {
-			t.join(10_000L);
-			assertFalse("worker thread must terminate", t.isAlive());
+			boolean interrupted = false;
+			if (clearer.isAlive()) {
+				clearer.interrupt();
+				try {
+					clearer.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					interrupted = true;
+				}
+			}
+			for (Thread t : workers) {
+				if (t != null && t.isAlive()) {
+					t.interrupt();
+					try {
+						t.join(5_000L);
+					}
+					catch (InterruptedException ie) {
+						interrupted = true;
+					}
+				}
+			}
+			if (interrupted) Thread.currentThread().interrupt();
 		}
 		if (err.get() != null) {
 			throw new AssertionError("Concurrent F01a clear stress failed", err.get());

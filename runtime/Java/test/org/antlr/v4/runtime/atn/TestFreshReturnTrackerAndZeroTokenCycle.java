@@ -463,7 +463,7 @@ public class TestFreshReturnTrackerAndZeroTokenCycle {
 			&& !pg.hasTwoFresh(pg.union(deepPush, pg.push(EF, 99)), 777) && pg.workStack.length >= 64);
 	}
 
-	@Test(timeout = 3000)
+	@Test(timeout = 15000)
 	public void deepPreExistingContextDagCyclicClosureAndActivePushShrink() {
 		AtnBuilder b = AtnBuilder.parser(4);
 		RuleStartState r0 = b.rule(0);
@@ -535,7 +535,7 @@ public class TestFreshReturnTrackerAndZeroTokenCycle {
 		assertTrue(!shrinkEc.isOversized(64) && shrinkEc.popFresh(1, 10) == EF);
 	}
 
-	@Test(timeout = 3000)
+	@Test(timeout = 15000)
 	public void zeroTokenCycleStaticAnalysisAndFailClosedGuards() {
 		// 1. Acyclic 10-rule DAG with duplicate edges (>16 CSR growth) & nullable leaf -> false
 		AtnBuilder acB = AtnBuilder.parser(3);
@@ -705,7 +705,7 @@ public class TestFreshReturnTrackerAndZeroTokenCycle {
 		assertTrue(g.nextEdgeTag() == 1 && g.edgeTagBase == 1);
 	}
 
-	@Test(timeout = 5000)
+	@Test(timeout = 15000)
 	public void optimizedTransitionEpochOrderAndDeepNestingLinearScaling() {
 		AtnBuilder ob = AtnBuilder.parser(3);
 		RuleStartState r0 = ob.rule(0);

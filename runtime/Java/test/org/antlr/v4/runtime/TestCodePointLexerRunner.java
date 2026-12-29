@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -369,14 +370,21 @@ public class TestCodePointLexerRunner {
 			Thread writer = new Thread(new Runnable() {
 				@Override
 				public void run() {
-					idState.setTarget(demoted, altState);
-					latch.countDown();
+					try {
+						idState.setTarget(demoted, altState);
+					}
+					catch (Throwable t) {
+						failRef.compareAndSet(null, t);
+					}
+					finally {
+						latch.countDown();
+					}
 				}
 			});
 			Thread reader = new Thread(new Runnable() {
 				@Override public void run() {
 					try {
-						latch.await();
+						assertTrue("writer latch timed out", latch.await(15, TimeUnit.SECONDS));
 						CodePointCharStream cs = useBuffered ? bytesStream(sample) : CharStreams.fromString(sample);
 						TestLexer rx = new TestLexer(atn, cs);
 						Token t1 = rx.nextToken();
@@ -388,14 +396,41 @@ public class TestCodePointLexerRunner {
 						assertEquals(Token.EOF, rx.nextToken().getType());
 					}
 					catch (Throwable t) {
-						failRef.set(t);
+						failRef.compareAndSet(null, t);
 					}
 				}
 			});
-			reader.start();
-			writer.start();
-			writer.join(5000);
-			reader.join(5000);
+			boolean writerHung = false;
+			boolean readerHung = false;
+			try {
+				reader.start();
+				writer.start();
+				writer.join(15_000L);
+				reader.join(15_000L);
+				writerHung = writer.isAlive();
+				readerHung = reader.isAlive();
+			}
+			finally {
+				latch.countDown();
+				boolean interrupted = false;
+				if (writer.isAlive()) writer.interrupt();
+				if (reader.isAlive()) reader.interrupt();
+				try {
+					writer.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					interrupted = true;
+				}
+				try {
+					reader.join(5_000L);
+				}
+				catch (InterruptedException ie) {
+					interrupted = true;
+				}
+				if (interrupted) Thread.currentThread().interrupt();
+			}
+			assertFalse("writer must terminate on cycle " + c, writerHung || writer.isAlive());
+			assertFalse("reader must terminate on cycle " + c, readerHung || reader.isAlive());
 			if (failRef.get() != null) {
 				throw new AssertionError("Concurrent demotion failed on cycle " + c, failRef.get());
 			}
@@ -406,19 +441,27 @@ public class TestCodePointLexerRunner {
 		final AtomicReference<Throwable> hammerErr = new AtomicReference<Throwable>();
 		Thread hw = new Thread(new Runnable() {
 			@Override public void run() {
-				for (int i = 0; i < 2000; i++) {
-					idState.setTarget('a', idState);
-					idState.setTarget('0', idState);
-					idState.setTarget('a', altState);
-					idState.setTarget('0', altState);
-					idState.setTarget('a', null);
+				try {
+					for (int i = 0; i < 2000; i++) {
+						idState.setTarget('a', idState);
+						idState.setTarget('0', idState);
+						idState.setTarget('a', altState);
+						idState.setTarget('0', altState);
+						idState.setTarget('a', null);
+					}
 				}
-				running.set(false);
+				catch (Throwable t) {
+					hammerErr.compareAndSet(null, t);
+				}
+				finally {
+					running.set(false);
+				}
 			}
 		});
 		Thread hr = new Thread(new Runnable() {
 			@Override public void run() {
 				try {
+					int spins = 0;
 					while (running.get()) {
 						DFAState.AsciiSelfLoopSnapshot snap = idState.getAsciiSelfLoopSnapshot();
 						assertEquals(snap.isActive(), (snap.lo | snap.hi) != 0L);
@@ -427,17 +470,48 @@ public class TestCodePointLexerRunner {
 							assertTrue(snap.isSealedExit(' '));
 							assertTrue(snap.isSealedExit(IntStream.EOF));
 						}
+						if ((++spins & 0xFF) == 0) {
+							Thread.yield();
+						}
 					}
 				}
 				catch (Throwable t) {
-					hammerErr.set(t);
+					hammerErr.compareAndSet(null, t);
 				}
 			}
 		});
-		hr.start();
-		hw.start();
-		hw.join(5000);
-		hr.join(5000);
+		boolean hwHung = false;
+		boolean hrHung = false;
+		try {
+			hr.start();
+			hw.start();
+			hw.join(15_000L);
+			hwHung = hw.isAlive();
+			running.set(false);
+			hr.join(15_000L);
+			hrHung = hr.isAlive();
+		}
+		finally {
+			running.set(false);
+			boolean interrupted = false;
+			if (hw.isAlive()) hw.interrupt();
+			if (hr.isAlive()) hr.interrupt();
+			try {
+				hw.join(5_000L);
+			}
+			catch (InterruptedException ie) {
+				interrupted = true;
+			}
+			try {
+				hr.join(5_000L);
+			}
+			catch (InterruptedException ie) {
+				interrupted = true;
+			}
+			if (interrupted) Thread.currentThread().interrupt();
+		}
+		assertFalse("writer must terminate", hwHung || hw.isAlive());
+		assertFalse("reader must terminate", hrHung || hr.isAlive());
 		if (hammerErr.get() != null) {
 			throw new AssertionError("Snapshot invariant violated", hammerErr.get());
 		}

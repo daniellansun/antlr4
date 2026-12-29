@@ -207,9 +207,11 @@ public class TestLL1AndStaticAnalyzers {
 		assertEquals(Integer.valueOf(6), raced.replace(5, 6));
 		ExecutorService pool = Executors.newFixedThreadPool(8);
 		final AtomicInteger ops = new AtomicInteger();
+		java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<java.util.concurrent.Future<?>>(8);
+		boolean terminated = false;
 		try {
 			for (int t = 0; t < 8; t++) {
-				pool.submit(() -> {
+				futures.add(pool.submit(() -> {
 					for (int i = 0; i < 2000; i++) {
 						raced.put(1, 7);
 						raced.put(1, 7);
@@ -222,13 +224,22 @@ public class TestLL1AndStaticAnalyzers {
 						raced.replace(3, 10);
 						ops.incrementAndGet();
 					}
-				});
+				}));
+			}
+			for (java.util.concurrent.Future<?> f : futures) {
+				f.get(30, TimeUnit.SECONDS);
 			}
 		} finally {
-			pool.shutdown();
-			assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
+			pool.shutdownNow();
+			try {
+				terminated = pool.awaitTermination(30, TimeUnit.SECONDS);
+			}
+			catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+			}
 		}
-		assertTrue(ops.get() > 0);
+		assertTrue("pool failed to terminate", terminated);
+		assertEquals(8 * 2000, ops.get());
 	}
 
 	@Test
