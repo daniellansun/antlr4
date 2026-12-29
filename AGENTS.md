@@ -47,4 +47,4 @@
 - `.agents/skills/multi-iteration-perf-optimization/SKILL.md` — Roofline-bounded, JFR-driven multi-iteration optimization loop with disjoint ownership, independent peer review, and single-slice ablation/rollback.
 - `.agents/skills/multi-iteration-jacoco-coverage/SKILL.md` — Multi-iteration project-wide JaCoCo line and branch coverage campaign with ceiling stratification, disjoint domain tests, and strict zero-regression review.
 - `.agents/skills/refactor-and-compact-unit-tests/SKILL.md` — Zero-production-edit, zero-coverage-regression multi-iteration unit test refactoring and compaction workflow with honesty metrics and dual independent peer review.
-- `.agents/skills/multi-expert-feature-delivery-and-review/SKILL.md` — End-to-end spec implementation, cross-JDK zero-regression gating, and 5-expert independent review panel sign-off workflow.
+- `.agents/skills/multi-expert-feature-delivery-and-review/SKILL.md` — End-to-end spec implementation, cross-JDK zero-regression gating, and 5-to-8-expert multi-round independent review panel sign-off workflow.
