@@ -171,6 +171,20 @@ public class Tool {
 	 * @since 4.13.2.25
 	 */
 	public boolean gen_flat_cst = false;
+	/**
+	 * When {@code true} and supported by the active target, emit opt-in AOT
+	 * bounded static ASCII lexer DFA tables ({@code -static-lexer-dfa}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_static_lexer_dfa = false;
+	/**
+	 * When {@code true} and supported by the active target, emit opt-in AOT
+	 * bounded hybrid parser SLL DFA tables ({@code -static-parser-dfa}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_static_parser_dfa = false;
 
     public static Option[] optionDefs = {
 		new Option("outputDirectory",             "-o", OptionArgType.STRING, "specify output directory where all output is generated"),
@@ -185,6 +199,8 @@ public class Tool {
 		new Option("gen_visitor",                 "-no-visitor", "don't generate parse tree visitor (default)"),
 		new Option("gen_split_parser",            "-split-parser", "split generated parser into parser, contexts, and DFA files"),
 		new Option("gen_flat_cst",                "-flat-cst", "generate opt-in flat-array CST parse entry for eligible pure grammars"),
+		new Option("gen_static_lexer_dfa",        "-static-lexer-dfa", "generate opt-in AOT bounded static lexer DFA tables"),
+		new Option("gen_static_parser_dfa",       "-static-parser-dfa", "generate opt-in AOT bounded hybrid parser SLL DFA tables"),
 		new Option("perf_lint",                   "-perf-lint", "emit performance optimization advisories for the grammar"),
 		new Option("genPackage",                  "-package", OptionArgType.STRING, "specify a package/namespace for the generated code"),
 		new Option("gen_dependencies",            "-depend", "generate file dependencies"),

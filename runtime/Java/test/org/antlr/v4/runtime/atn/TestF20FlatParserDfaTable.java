@@ -6,15 +6,12 @@
 
 package org.antlr.v4.runtime.atn;
 
-import org.antlr.v4.runtime.ANTLRErrorListener;
-import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.BufferedTokenStream;
 import org.antlr.v4.runtime.CommonToken;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.ListTokenSource;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
-import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.dfa.AbstractEdgeMap;
@@ -66,7 +63,7 @@ public class TestF20FlatParserDfaTable {
 	 * {@link FlatParserDfaBuilder#MIN_FLAT_STATES} reachable non-terminal states
 	 * (via shared prefixes {@code 10..25} plus {@code A B C | A B D | A E | A B F}).
 	 */
-	private static ATN buildMultiTokenAtn() {
+	static ATN buildMultiTokenAtn() {
 		ATN atn = new ATN(ATNType.PARSER, 28);
 		RuleStartState r0Start = new RuleStartState(); r0Start.ruleIndex = 0;
 		RuleStopState r0Stop = new RuleStopState(); r0Stop.ruleIndex = 0; r0Start.stopState = r0Stop;
@@ -179,7 +176,7 @@ public class TestF20FlatParserDfaTable {
 		return atn;
 	}
 
-	private static CommonTokenStream tokensOf(int... types) {
+	static CommonTokenStream tokensOf(int... types) {
 		List<Token> list = new ArrayList<Token>(types.length);
 		for (int i = 0; i < types.length; i++) {
 			list.add(new CommonToken(types[i], "t" + types[i]));
@@ -189,7 +186,7 @@ public class TestF20FlatParserDfaTable {
 		return cts;
 	}
 
-	private static Parser dummyParser(final ATN atn, TokenStream stream) {
+	static Parser dummyParser(final ATN atn, TokenStream stream) {
 		return new Parser(stream) {
 			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C", "D", "E", "F" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
@@ -454,9 +451,9 @@ public class TestF20FlatParserDfaTable {
 		assertEquals(1, tbl.walkMulti(sAB, TOK_A, 0, true));
 		assertEquals(2, tbl.walkMulti(sAC, TOK_A, 0, false));
 		assertEquals(2, tbl.walkMulti(sAC, TOK_A, 0, true));
-		// SLL-only conflict accepts in SLL (true) and returns EDGE_BAIL (-1) in LL (false)!
+		// SLL-only conflict accepts in SLL (true) and returns WALK_SLL_CONFLICT (-2) in LL (false)!
 		assertEquals(3, tbl.walkMulti(sAD, TOK_A, 0, true));
-		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAD, TOK_A, 0, false));
+		assertEquals(FlatParserDfaTable.WALK_SLL_CONFLICT, tbl.walkMulti(sAD, TOK_A, 0, false));
 		// Predicates, ERROR, >MAX_DIRECT_ALT, out-of-range la/token -> EDGE_BAIL (-1)!
 		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAE, TOK_A, 0, true));
 		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(sAF, TOK_A, 0, true));
@@ -473,19 +470,19 @@ public class TestF20FlatParserDfaTable {
 		subStream.fill();
 		assertEquals(FlatParserDfaTable.EDGE_BAIL, tbl.walkMulti(subStream, TOK_A, 0, false));
 
-		// Verify ZERO thrashing on repeated EDGE_BAIL and instant LL skip when hasSllConflicts=true!
+		// Verify ZERO thrashing on repeated EDGE_BAIL and direct WALK_SLL_CONFLICT in LL when hasSllConflicts=true!
 		AtnOptRegistry reg = atn.getOptRegistry();
 		FlatParserDfaTable.FlatParserState fp = reg.getOrCreateFlatParserState();
 		reg.publishFlatTable(0, tbl);
 		for (int i = 0; i < 30; i++) {
-			// LL mode (allowSllConflict=false) skips immediately before walking (returns 0, not EDGE_BAIL)
-			assertEquals(0, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, false));
+			// LL mode (allowSllConflict=false) walks flat table directly and returns WALK_SLL_CONFLICT (-2)
+			assertEquals(FlatParserDfaTable.WALK_SLL_CONFLICT, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, false));
 			// SLL mode (allowSllConflict=true) accepts SLL conflict directly (3) and bails on pred without missCount
 			assertEquals(3, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAD, TOK_A, 0, true));
 			assertEquals(FlatParserDfaTable.EDGE_BAIL, FlatParserDfaTable.tryWalkMulti(atn, dfa, sAE, TOK_A, 0, true));
 		}
-		assertSame("EDGE_BAIL must NEVER invalidate flat table", tbl, reg.getFlatParserDfa(0));
-		assertNull("EDGE_BAIL must NEVER allocate DecisionSlot or increment missCount", fp.getSlot(0));
+		assertSame("EDGE_BAIL and WALK_SLL_CONFLICT must NEVER invalidate flat table", tbl, reg.getFlatParserDfa(0));
+		assertNull("EDGE_BAIL and WALK_SLL_CONFLICT must NEVER allocate DecisionSlot or increment missCount", fp.getSlot(0));
 		// Exercise clearDecision/clearAll when flatTables[0] is non-null with null slot, and out-of-range guards
 		assertNull(fp.getOrCreateSlot(-1));
 		fp.clearDecision(reg, -1);

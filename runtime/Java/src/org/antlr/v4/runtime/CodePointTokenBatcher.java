@@ -54,6 +54,9 @@ final class CodePointTokenBatcher {
 		CodePointCharStream input = (CodePointCharStream) rawInput;
 		LexerATNSimulator interp = recog._interp;
 		final int keepChannel = discardOffChannel ? targetChannel : -1;
+		if (sink.lineFreeState == 0) {
+			initLineFreeState(recog, input, interp, sink);
+		}
 		int appended = 0;
 		boolean flatEnabled = true;
 		while (appended < n) {
@@ -74,7 +77,7 @@ final class CodePointTokenBatcher {
 					&& tryScanColdPacked(recog, input, interp, sink, keepChannel)) {
 				appended++;
 				if ((appended & 0xFF) == 0) {
-					flatEnabled = canReenableFlat(input, interp);
+					flatEnabled = canReenableFlat(input, interp, sink);
 				}
 				continue;
 			}
@@ -83,7 +86,7 @@ final class CodePointTokenBatcher {
 				int type = recog._type;
 				int ch = recog._channel;
 				if (!discardOffChannel || type == Token.EOF || ch == targetChannel) {
-					if (input.position - recog._tokenStartCharIndex >= 256) {
+					if (input.position - recog._tokenStartCharIndex >= 256 || sink.lineFreeState > 0) {
 						emitMatchedPackedAfterFlat(recog, input, sink, type, ch);
 					}
 					else {
@@ -95,7 +98,7 @@ final class CodePointTokenBatcher {
 						return appended;
 					}
 					if (!flatEnabled && (appended & 0xFF) == 0) {
-						flatEnabled = canReenableFlat(input, interp);
+						flatEnabled = canReenableFlat(input, interp, sink);
 					}
 				}
 			}
@@ -137,7 +140,7 @@ final class CodePointTokenBatcher {
 					recog, (CodePointCharStream.CodePointStringCharStream) input, ds0, keepChannel, false) == null) {
 			return false;
 		}
-		if (input.position - recog._tokenStartCharIndex >= 256) {
+		if (input.position - recog._tokenStartCharIndex >= 256 || sink.lineFreeState > 0) {
 			emitMatchedPackedAfterFlat(recog, input, sink, recog._type, Token.DEFAULT_CHANNEL);
 		}
 		else {
@@ -166,31 +169,77 @@ final class CodePointTokenBatcher {
 	{
 		int start = recog._tokenStartCharIndex;
 		int stop = input.position - 1;
+		String text = recog._text;
+		if (sink.lineFreeState > 0 && text == null
+				&& !recog._interp.isLineManuallyMutated() && recog.isDefaultLinePosEligible()) {
+			sink.appendPackedLineFree(recog._tokenFactorySourcePair, type, ch, start, stop);
+			return;
+		}
 		int line = recog._tokenStartLine;
 		int col = recog._tokenStartCharPositionInLine;
-		String text = recog._text;
-		if (text == null
-				&& !TokenListSupport.fitsCompact(start, stop - start + 1, type, ch, line, col)
-				&& sink.tryAppendCompactOverflowToken(
+		if (text == null && !TokenListSupport.fitsCompact(start, stop - start + 1, type, ch, line, col)) {
+			if (sink.tryAppendCompactOverflowToken(
 					recog._tokenFactorySourcePair,
 					(((long) type) << 32) | (ch & 0xFFFFFFFFL),
 					(((long) start) << 32) | (stop & 0xFFFFFFFFL),
 					(((long) line) << 32) | (col & 0xFFFFFFFFL))) {
-			return;
+				return;
+			}
 		}
 		sink.appendPacked(recog._tokenFactorySourcePair, type, ch, start, stop, line, col, text);
 	}
 
-	private static boolean canReenableFlat(@NotNull CodePointCharStream input, @NotNull LexerATNSimulator interp) {
+	private static void initLineFreeState(@NotNull Lexer recog,
+										  @NotNull CodePointCharStream input,
+										  @NotNull LexerATNSimulator interp,
+										  @NotNull TokenList sink)
+	{
+		boolean ok = input.position == 0 && sink.size == 0
+			&& recog.isDefaultLinePosEligible()
+			&& interp.isLineFreeStartEligible();
+		sink.lineFreeState = ok ? (byte) 1 : (byte) -1;
+	}
+
+	private static boolean canReenableFlat(@NotNull CodePointCharStream input,
+										   @NotNull LexerATNSimulator interp,
+										   @NotNull TokenList sink)
+	{
 		return input.supportsFlatScan()
-			&& input.position < (1 << 19)
-			&& interp.getLine() < (1 << 14);
+			&& (sink.lineFreeState > 0
+				|| (input.position < (1 << 19)
+					&& interp.getLine() < (1 << 14)
+					&& interp.getCharPositionInLine() < (1 << 10)));
 	}
 
 	private static int buildFlatKeepBits(@NotNull Lexer recog, int keepChannel) {
 		return (recog.isDefaultSkipEligible() ? 0x1000 : 0)
 			| (recog.isFastHiddenChannelEligible() ? 0x2000 : 0)
 			| ((keepChannel + 1) & 0xFFF);
+	}
+
+	/**
+	 * Compact helper ({@code <= 325 B FreqInlineSize}) combining
+	 * {@link #buildFlatKeepBits} with bit 31 ({@code Integer.MIN_VALUE}) when
+	 * line-free flat scanning is active, or returning {@code -1} (never a valid
+	 * keep-bits encoding) when eager-line bounds are exceeded.
+	 */
+	private static int resolveFlatModeBits(@NotNull Lexer recog,
+										   @NotNull CodePointCharStream input,
+										   @NotNull LexerATNSimulator interp,
+										   @NotNull TokenList sink,
+										   int keepChannel)
+	{
+		int base = buildFlatKeepBits(recog, keepChannel);
+		if (sink.lineFreeState > 0 && !interp.isLineManuallyMutated() && recog.isDefaultLinePosEligible()) {
+			return base | Integer.MIN_VALUE;
+		}
+		if (sink.lineFreeState > 0) {
+			sink.lineFreeState = -1;
+		}
+		return (input.position >= (1 << 19)
+				|| interp.getLine() >= (1 << 14)
+				|| interp.getCharPositionInLine() >= (1 << 10))
+			? -1 : base;
 	}
 
 	private static int tryAppendFlatStringPages(@NotNull Lexer recog,
@@ -239,12 +288,13 @@ final class CodePointTokenBatcher {
 			return 0;
 		}
 		final DFA dfa = interp.atn.modeToDFA[recog._mode];
-		if (pos >= (1 << 19) || interp.getLine() >= (1 << 14) || !dfa.ensureFlatLexerReady(remaining)) {
+		final int keepBits = resolveFlatModeBits(recog, input, interp, sink, keepChannel);
+		if (keepBits == -1 || !dfa.ensureFlatLexerReady(remaining)) {
 			return -1;
 		}
-		final int keepBits = buildFlatKeepBits(recog, keepChannel);
 		int totalWritten = 0;
-		long lastRecord = -1L;
+		long lastRecord = 0L;
+		int stopReason = 0;
 		boolean disableFlat = false;
 
 		while (totalWritten < remaining && pos < limit) {
@@ -268,11 +318,13 @@ final class CodePointTokenBatcher {
 				sink.commitBatchPage(pOff, written);
 				totalWritten += written;
 			}
-			if (((res >>> 16) & 0xFL) != 0L) {
+			stopReason = (int) ((res >>> 16) & 0xFL);
+			if (stopReason != 0) {
 				break;
 			}
 		}
-		return finishFlatScan(recog, input, interp, pos, disableFlat ? ~totalWritten : totalWritten, lastRecord);
+		return finishFlatScan(recog, input, interp, pos,
+			disableFlat ? ~totalWritten : totalWritten, lastRecord, (keepBits < 0 ? 0x10 : 0) | stopReason);
 	}
 
 	/**
@@ -293,13 +345,14 @@ final class CodePointTokenBatcher {
 			return 0;
 		}
 		final DFA dfa = interp.atn.modeToDFA[recog._mode];
-		if (pos >= (1 << 19) || interp.getLine() >= (1 << 14) || !dfa.ensureFlatLexerReady(remaining)) {
+		final int keepBits = resolveFlatModeBits(recog, input, interp, sink, keepChannel);
+		if (keepBits == -1 || !dfa.ensureFlatLexerReady(remaining)) {
 			return -1;
 		}
-		final int keepBits = buildFlatKeepBits(recog, keepChannel);
 		final long limitBits = ((long) limit) << 32;
 		int totalWritten = 0;
-		long lastRecord = -1L;
+		long lastRecord = 0L;
+		int stopReason = 0;
 		boolean disableFlat = false;
 
 		while (totalWritten < remaining && pos < limit) {
@@ -323,11 +376,13 @@ final class CodePointTokenBatcher {
 				sink.commitBatchPage(pOff, written);
 				totalWritten += written;
 			}
-			if (((res >>> 16) & 0xFL) != 0L) {
+			stopReason = (int) ((res >>> 16) & 0xFL);
+			if (stopReason != 0) {
 				break;
 			}
 		}
-		return finishFlatScan(recog, input, interp, pos, disableFlat ? ~totalWritten : totalWritten, lastRecord);
+		return finishFlatScan(recog, input, interp, pos,
+			disableFlat ? ~totalWritten : totalWritten, lastRecord, (keepBits < 0 ? 0x10 : 0) | stopReason);
 	}
 
 	private static int finishFlatScan(@NotNull Lexer recog,
@@ -335,22 +390,51 @@ final class CodePointTokenBatcher {
 									  @NotNull LexerATNSimulator interp,
 									  int pos,
 									  int writtenOrDisabled,
-									  long lastRecord)
+									  long lastRecord,
+									  int modeAndStop)
 	{
+		if ((modeAndStop & 0x10) != 0) {
+			return finishFlatScanLineFree(recog, input, interp, pos, writtenOrDisabled, lastRecord, modeAndStop & 0xF);
+		}
 		boolean disableFlat = writtenOrDisabled < 0;
 		int totalWritten = disableFlat ? ~writtenOrDisabled : writtenOrDisabled;
 		if (totalWritten > 0 || pos != input.position) {
 			input.position = pos;
-			int startIndex = lastRecord >= 0L ? (int) (lastRecord >>> TokenList.COMPACT_START_SHIFT) : pos;
+			int startIndex = totalWritten > 0 ? TokenListSupport.compactRecordStart(lastRecord) : pos;
 			interp.syncFastState(recog._mode, startIndex, interp.getLine(), interp.getCharPositionInLine());
-			if (lastRecord >= 0L) {
+			if (totalWritten > 0) {
 				syncLexerFromCompactRecord(recog, lastRecord);
 				if (pos >= input.size) {
 					recog._hitEOF = true;
 				}
 			}
 		}
-		return (disableFlat || pos >= (1 << 19) || interp.getLine() >= (1 << 14)) ? ~totalWritten : totalWritten;
+		return (disableFlat || pos >= (1 << 19) || interp.getLine() >= (1 << 14)
+			|| interp.getCharPositionInLine() >= (1 << 10)) ? ~totalWritten : totalWritten;
+	}
+
+	private static int finishFlatScanLineFree(@NotNull Lexer recog,
+											  @NotNull CodePointCharStream input,
+											  @NotNull LexerATNSimulator interp,
+											  int pos,
+											  int writtenOrDisabled,
+											  long lastRecord,
+											  int stopReason)
+	{
+		boolean disableFlat = writtenOrDisabled < 0;
+		int totalWritten = disableFlat ? ~writtenOrDisabled : writtenOrDisabled;
+		if (totalWritten > 0 || pos != input.position) {
+			input.position = pos;
+			int startIndex = totalWritten > 0 ? TokenListSupport.compactRecordStart(lastRecord) : pos;
+			interp.markLazyLineDirty(recog._mode, startIndex);
+			if (totalWritten > 0) {
+				syncLexerFromCompactRecord(recog, lastRecord);
+			}
+			if (pos >= input.size && (totalWritten > 0 || stopReason == 1)) {
+				recog._hitEOF = true;
+			}
+		}
+		return disableFlat ? ~totalWritten : totalWritten;
 	}
 
 	private static void syncLexerFromCompactRecord(@NotNull Lexer recog, long rec) {
@@ -362,9 +446,14 @@ final class CodePointTokenBatcher {
 		}
 		recog._type = TokenListSupport.compactType(rec);
 		recog._channel = TokenListSupport.compactChannel(rec);
-		recog._tokenStartCharIndex = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
-		recog._tokenStartLine = (int) ((rec >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
-		recog._tokenStartCharPositionInLine = (int) (rec & 0x3FFL);
+		if (rec < 0L) {
+			recog._tokenStartCharIndex = TokenListSupport.lineFreeStart(rec);
+		}
+		else {
+			recog._tokenStartCharIndex = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
+			recog._tokenStartLine = (int) ((rec >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
+			recog._tokenStartCharPositionInLine = (int) (rec & 0x3FFL);
+		}
 	}
 
 	private static boolean isBatchStateMutated(@NotNull Lexer recog,
@@ -406,8 +495,13 @@ final class CodePointTokenBatcher {
 	{
 		if (res == CodePointLexerRunner.HIT_EOF) {
 			int pos = input.position;
-			sink.appendPacked(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL,
-				pos, pos - 1, recog.getLine(), recog.getCharPositionInLine(), null);
+			if (sink.lineFreeState > 0 && !interp.isLineManuallyMutated() && recog.isDefaultLinePosEligible()) {
+				sink.appendPackedLineFree(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL, pos, pos - 1);
+			}
+			else {
+				sink.appendPacked(recog._tokenFactorySourcePair, Token.EOF, Token.DEFAULT_CHANNEL,
+					pos, pos - 1, recog.getLine(), recog.getCharPositionInLine(), null);
+			}
 			s.fetchedEOF = true;
 			return ~(appended + 1);
 		}

@@ -463,7 +463,7 @@ public class TestFlatLexerTableAndBuilder {
 		assertBatch(dirDfa, "a\n" + repeatChar('a', 2100) + ";", out, cur, -1, 3, 0, FlatLexerTable.STOP_SLOW);
 		String manyLf = "#" + repeatChar('\n', 16390) + ";";
 		assertBatch(dirDfa, manyLf, out, cur, -1, 3, 0, FlatLexerTable.STOP_SLOW);
-		assertEquals(-1L, FlatLexerTableSupport.scanLeadingRun(manyLf, manyLf.length(), 1, (1L << '\n'), true));
+		assertEquals(-1L, FlatLexerLineBreakWalker.scanLeadingRun(manyLf, manyLf.length(), 1, (1L << '\n'), true));
 
 		// Tab inside multi-char token stays on line 1; leading hidden ld==0 and ld!=0
 		DFA tabDfa = createLexerDfa(1025);
@@ -662,7 +662,7 @@ public class TestFlatLexerTableAndBuilder {
 		}
 
 		long wsMask = (1L << ' ') | (1L << '\t') | (1L << '\r') | (1L << '\n');
-		long packed = FlatLexerTableSupport.scanLeadingRun("  \r\n\t  abc", 10, 0, wsMask, true);
+		long packed = FlatLexerLineBreakWalker.scanLeadingRun("  \r\n\t  abc", 10, 0, wsMask, true);
 		assertEquals(7, (int) (packed & 0xFFFFFL));
 		assertEquals(1, (int) ((packed >>> 40) & 0x3FFFL));
 		assertEquals(4, (int) ((packed >>> 20) & 0xFFFFFL));

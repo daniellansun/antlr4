@@ -14,6 +14,7 @@ import org.antlr.v4.runtime.misc.Utils;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.apache.maven.plugin.AbstractMojo;
+import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugin.logging.Log;
@@ -150,6 +151,24 @@ public class Antlr4Mojo extends AbstractMojo {
 	protected boolean splitParser;
 
 	/**
+	 * When {@code true}, passes {@code -static-lexer-dfa} to the ANTLR tool so
+	 * Java lexers embed lazily decoded AOT static ASCII DFA tables.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.staticLexerDfa", defaultValue = "false")
+	protected boolean staticLexerDfa;
+
+	/**
+	 * When {@code true}, passes {@code -static-parser-dfa} to the ANTLR tool so
+	 * Java parsers embed lazily decoded AOT bounded hybrid SLL DFA tables.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.staticParserDfa", defaultValue = "false")
+	protected boolean staticParserDfa;
+
+	/**
 	 * A list of additional command line arguments to pass to the ANTLR tool.
 	 */
 	@Parameter
@@ -228,6 +247,13 @@ public class Antlr4Mojo extends AbstractMojo {
      */
     @Parameter(defaultValue = "${project.build.directory}/maven-status/antlr4", readonly=true)
     private File statusDirectory;
+
+    /**
+     * The current Maven Mojo execution, used to isolate incremental status
+     * files across multiple {@code <execution>} blocks sharing a build directory.
+     */
+    @Parameter(defaultValue = "${mojoExecution}", readonly = true)
+    private MojoExecution mojoExecution;
 
 	@Inject
 	private BuildContext buildContext;
@@ -315,8 +341,10 @@ public class Antlr4Mojo extends AbstractMojo {
         Set<File> importGrammarFiles;
         List<List<String>> argumentSets;
         Map<File, Set<String>> priorOutputs = new LinkedHashMap<File, Set<String>>();
+        Map<String, StaleOutputPruner.DeletedGrammarSnapshot> deletedSnapshots;
         try {
             grammarFiles = getGrammarFiles();
+            deletedSnapshots = dependencies.snapshotDeletedGrammars(grammarFiles);
             importGrammarFiles = getImportFiles();
             argumentSets = processGrammarFiles(commandArgs, grammarFiles, dependencies, priorOutputs);
         } catch (Exception e) {
@@ -333,13 +361,18 @@ public class Antlr4Mojo extends AbstractMojo {
                 buildContext.refresh(stale);
             }
         }
+        StaleOutputPruner.PruneResult deletedPrune =
+            dependencies.pruneDeletedGrammars(deletedSnapshots, !argumentSets.isEmpty());
+        for (File stale : deletedPrune.deletedFiles) {
+            buildContext.refresh(stale);
+        }
 
         if (project != null) {
             // Tell Maven that there are some new source files underneath the output directory.
             addSourceRoot(this.getOutputDirectory());
         }
 
-        if (!argumentSets.isEmpty()) {
+        if (!argumentSets.isEmpty() || deletedPrune.stateDirty) {
             saveDependencyStatus(dependencies, log);
         }
     }
@@ -457,6 +490,8 @@ public class Antlr4Mojo extends AbstractMojo {
 		}
 		appendFlag(args, longMessages, "-long-messages");
 		appendFlag(args, splitParser, "-split-parser");
+		appendFlag(args, staticLexerDfa, "-static-lexer-dfa");
+		appendFlag(args, staticParserDfa, "-static-parser-dfa");
 		appendOptionsAndArguments(args);
 		return args;
 	}
@@ -561,9 +596,9 @@ public class Antlr4Mojo extends AbstractMojo {
     }
 
     /**
-     * Returns the include patterns that select grammar files, using every {@code.g4} file when none were configured.
+     * Returns the include patterns that select grammar files, using every {@code .g4} file when none were configured.
      *
-     * @return the include patterns that select grammar files, using every {@code.g4} file when none were configured
+     * @return the include patterns that select grammar files, using every {@code .g4} file when none were configured
      */
     public Set<String> getIncludesPatterns() {
         return (includes == null || includes.isEmpty()) ? Collections.singleton("**/*.g4") : includes;
@@ -573,7 +608,7 @@ public class Antlr4Mojo extends AbstractMojo {
         if (!statusDirectory.exists()) {
             statusDirectory.mkdirs();
         }
-        return new File(statusDirectory, "dependencies.properties");
+        return new File(statusDirectory, StaleOutputPruner.statusFileName(mojoExecution));
     }
 
 	private boolean needsProcessing(File grammarFile,
@@ -598,6 +633,12 @@ public class Antlr4Mojo extends AbstractMojo {
 		appendProperty(sb, "messageFormat", trimmedOrEmpty(messageFormat));
 		appendProperty(sb, "longMessages", longMessages);
 		appendProperty(sb, "splitParser", splitParser);
+		if (staticLexerDfa) {
+			appendProperty(sb, "staticLexerDfa", true);
+		}
+		if (staticParserDfa) {
+			appendProperty(sb, "staticParserDfa", true);
+		}
 		appendProperty(sb, "inputEncoding", trimmedOrEmpty(inputEncoding));
 		appendProperty(sb, "outputEncoding", trimmedOrEmpty(outputEncoding));
 		appendProperty(sb, "outputDir", MojoUtils.normalizedPathString(outputDirectory));

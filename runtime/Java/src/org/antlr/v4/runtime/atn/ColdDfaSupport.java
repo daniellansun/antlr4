@@ -227,6 +227,159 @@ final class ColdDfaSupport {
 	}
 
 	/**
+	 * Statically proves whether every mode of lexer {@code atn} is free of
+	 * semantic predicates and custom/position-dependent lexer actions, enabling
+	 * line-free packed {@code TokenList} scanning ({@code EF3}).
+	 */
+	static boolean computeLexerAllModesLineFree(@NotNull ATN atn) {
+		if (atn.grammarType != ATNType.LEXER || atn.modeToStartState.isEmpty() || atn.maxTokenType > 1022) {
+			return false;
+		}
+		LexerAction[] actions = atn.lexerActions;
+		if (actions != null) {
+			for (int i = 0; i < actions.length; i++) {
+				LexerAction a = actions[i];
+				if (a != null && (a.isPositionDependent()
+						|| a instanceof LexerCustomAction
+						|| a instanceof LexerIndexedCustomAction
+						|| a.getActionType() == LexerActionType.CUSTOM)) {
+					return false;
+				}
+			}
+		}
+		for (int m = 0, n = atn.modeToStartState.size(); m < n; m++) {
+			if (!computeLexerModePredFree(atn, m)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static final int MAX_BMP_SPLIT_POINTS = 128;
+
+	/**
+	 * Statically proves at the DFA-state level that every BMP non-ASCII code
+	 * point {@code [128..0xFFFF]} self-loops back to {@code state} with zero
+	 * semantic predicates or position-dependent lexer actions ({@code EF2}).
+	 */
+	static boolean isBmpNonAsciiSelfLoop(@NotNull DFA dfa, @NotNull DFAState state) {
+		ATNConfigSet src = state.configs;
+		if (dfa.atnStartState == null || dfa.atnStartState.atn == null
+				|| state.predicates != null || src == null || !src.isReadOnly()
+				|| src.isEmpty() || src.hasSemanticContext()) {
+			return false;
+		}
+		final int nConfigs = src.size();
+		int[] pts = new int[MAX_BMP_SPLIT_POINTS];
+		int ptCount = 0;
+		pts[ptCount++] = 128;
+		pts[ptCount++] = 0x10000;
+		for (int ci = 0; ci < nConfigs; ci++) {
+			ATNConfig c = src.get(ci);
+			if (c.getSemanticContext() != SemanticContext.NONE) {
+				return false;
+			}
+			LexerActionExecutor exec = c.getLexerActionExecutor();
+			if (exec != null && exec.fixOffsetBeforeMatch(0) != exec) {
+				return false;
+			}
+			ATNState st = c.getState();
+			if (st.noNonEpsilonOptimizedTransitions) {
+				continue;
+			}
+			Transition[] frozen = st.frozenOptimizedTransitions();
+			int tn = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
+			for (int ti = 0; ti < tn; ti++) {
+				Transition tr = frozen != null ? frozen[ti] : st.getOptimizedTransition(ti);
+				if (tr.epsilon) {
+					continue;
+				}
+				ptCount = collectBmpSplitPoints(tr, pts, ptCount);
+				if (ptCount < 0) {
+					return false;
+				}
+			}
+		}
+		java.util.Arrays.sort(pts, 0, ptCount);
+		int uniq = 1;
+		for (int i = 1; i < ptCount; i++) {
+			if (pts[i] != pts[uniq - 1]) {
+				pts[uniq++] = pts[i];
+			}
+		}
+		if (uniq < 2 || pts[0] != 128 || pts[uniq - 1] != 0x10000) {
+			return false;
+		}
+		LexerATNSimulator sim = new LexerATNSimulator(dfa.atnStartState.atn);
+		OrderedATNConfigSet reach = new OrderedATNConfigSet(Math.max(4, nConfigs));
+		for (int i = 0; i < uniq - 1; i++) {
+			reach.clear();
+			if (!LexerStaticFastPathAnalyzer.computeStaticReachNoPred(sim, src, pts[i], reach)
+					|| !reach.equals(src)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static int collectBmpSplitPoints(@NotNull Transition tr, @NotNull int[] pts, int ptCount) {
+		switch (tr.serializationType) {
+		case Transition.ATOM: {
+			int a = ((AtomTransition) tr).label;
+			return addBmpInterval(a, a, pts, ptCount);
+		}
+		case Transition.RANGE: {
+			RangeTransition rt = (RangeTransition) tr;
+			return addBmpInterval(rt.from, rt.to, pts, ptCount);
+		}
+		case Transition.SET:
+		case Transition.NOT_SET: {
+			org.antlr.v4.runtime.misc.IntervalSet set = ((SetTransition) tr).set;
+			if (set == null || set.isNil()) {
+				return ptCount;
+			}
+			java.util.List<org.antlr.v4.runtime.misc.Interval> ivs = set.getIntervals();
+			for (int i = 0, n = ivs.size(); i < n; i++) {
+				org.antlr.v4.runtime.misc.Interval iv = ivs.get(i);
+				if (iv.a > 0xFFFF) {
+					break;
+				}
+				ptCount = addBmpInterval(iv.a, iv.b, pts, ptCount);
+				if (ptCount < 0) {
+					return -1;
+				}
+			}
+			return ptCount;
+		}
+		case Transition.WILDCARD:
+			return ptCount;
+		default:
+			return -1;
+		}
+	}
+
+	private static int addBmpInterval(int from, int to, @NotNull int[] pts, int ptCount) {
+		if (to < 128 || from > 0xFFFF) {
+			return ptCount;
+		}
+		int lo = from < 128 ? 128 : from;
+		int hi = to > 0xFFFF ? 0xFFFF : to;
+		if (lo > 128) {
+			if (ptCount >= pts.length) {
+				return -1;
+			}
+			pts[ptCount++] = lo;
+		}
+		if (hi < 0xFFFF) {
+			if (ptCount >= pts.length) {
+				return -1;
+			}
+			pts[ptCount++] = hi + 1;
+		}
+		return ptCount;
+	}
+
+	/**
 	 * Cold full-context DFA state construction extracted from
 	 * {@link ParserATNSimulator#addDFAContextState}.
 	 */

@@ -236,7 +236,17 @@ public final class LexerKeywordTable {
 		return identifierType;
 	}
 
-	boolean isSuppressedAlt(int altIndex) {
+	/**
+	 * Returns {@code true} iff transition {@code altIndex} (0-based index into
+	 * the mode {@link TokensStartState}'s transitions) is a factored keyword
+	 * rule suppressed from the mode DFA and classified post-maximal-munch by
+	 * this table.
+	 *
+	 * @param altIndex 0-based mode start-state transition index
+	 * @return {@code true} if {@code altIndex} is suppressed by keyword factoring
+	 * @since 4.13.2.25
+	 */
+	public boolean isSuppressedAlt(int altIndex) {
 		int word = altIndex >>> 6;
 		return altIndex >= 0 && word < suppressedAltBits.length
 			&& ((suppressedAltBits[word] >>> altIndex) & 1L) != 0L;

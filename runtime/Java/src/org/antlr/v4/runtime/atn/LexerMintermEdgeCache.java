@@ -131,30 +131,39 @@ public final class LexerMintermEdgeCache {
 		return sp != null ? sp.get(new LexerModeMinterms.SparseKey(s, m)) : null;
 	}
 
+	static final int PUT_FAILED = 0;
+	static final int PUT_EXISTING = 1;
+	static final int PUT_INSERTED = 2;
+
 	boolean put(@NotNull DFAState s, int t, @NotNull DFAState target) {
+		return putStatus(s, t, target) != PUT_FAILED;
+	}
+
+	int putStatus(@NotNull DFAState s, int t, @NotNull DFAState target) {
 		int sn = s.stateNumber;
 		if (sn < 0 || sn == Integer.MAX_VALUE || t < 128 || t > LexerModeMinterms.MAX_CODE_POINT) {
-			return false;
+			return PUT_FAILED;
 		}
 		int m = minterms.mintermOf(t);
 		if (mintermCount <= MAX_DENSE_MINTERMS && sn < MAX_DENSE_STATES) {
 			synchronized (this) {
 				if (dfa.getClearEpoch() != clearEpoch || dfa.s0.get() != dfaS0) {
-					return false;
+					return PUT_FAILED;
 				}
 				DFAState[][] r = this.rows;
 				DFAState[] prev = (r != null && sn < r.length) ? r[sn] : null;
 				if (prev != null) {
 					if (prev[mintermCount] != s) {
-						return false;
+						return PUT_FAILED;
 					}
 					if (prev[m] == target) {
-						return true;
+						return PUT_EXISTING;
 					}
 				}
 				else if (dfa.states.get(s) != s) {
-					return false;
+					return PUT_FAILED;
 				}
+				boolean inserted = (prev == null || prev[m] == null);
 				DFAState[] next = prev != null ? prev.clone() : new DFAState[mintermCount + 1];
 				next[mintermCount] = s;
 				next[m] = target;
@@ -168,10 +177,10 @@ public final class LexerMintermEdgeCache {
 				DFAState[][] nextRows = r != null ? Arrays.copyOf(r, newLen) : new DFAState[newLen][];
 				nextRows[sn] = next;
 				this.rows = nextRows;
-				return true;
+				return inserted ? PUT_INSERTED : PUT_EXISTING;
 			}
 		}
-		return LexerModeMinterms.putSparseEdge(this, s, m, target);
+		return LexerModeMinterms.putSparseEdgeStatus(this, s, m, target);
 	}
 
 	@Nullable
@@ -291,5 +300,316 @@ public final class LexerMintermEdgeCache {
 			}
 		}
 		return pos;
+	}
+
+	/**
+	 * Statically proves whether every BMP non-ASCII code point
+	 * ({@code 0x0080..0xFFFF}) self-loops on {@code state} without semantic
+	 * predicates or position-dependent lexer actions.
+	 *
+	 * @param dfa owning lexer mode DFA
+	 * @param state DFA state to check
+	 * @return {@code true} when all BMP non-ASCII code points provably self-loop on {@code state}
+	 * @since 4.13.2.25
+	 */
+	public static boolean isBmpNonAsciiSelfLoop(@NotNull DFA dfa, @NotNull DFAState state) {
+		return ColdDfaSupport.isBmpNonAsciiSelfLoop(dfa, state);
+	}
+
+	/**
+	 * Internal runtime bridge: resolves the lexer mode index owning {@code dfa}
+	 * via {@code dfa.atnStartState}, probing {@code dfa.decision} as a validated
+	 * O(1) hint before falling back to scanning {@code atn.modeToStartState}.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @return 0-based lexer mode index, or {@code -1} if not a registered lexer mode DFA
+	 * @since 4.13.2.25
+	 */
+	public static int resolveMode(@NotNull DFA dfa) {
+		ATNState start = dfa.atnStartState;
+		if (!(start instanceof TokensStartState) || start.atn == null) {
+			return -1;
+		}
+		ATN atn = start.atn;
+		if (atn.grammarType != ATNType.LEXER || atn.modeToStartState == null) {
+			return -1;
+		}
+		int n = atn.modeToStartState.size();
+		int hint = dfa.decision;
+		if (hint >= 0 && hint < n && atn.modeToStartState.get(hint) == start) {
+			return hint;
+		}
+		for (int m = 0; m < n; m++) {
+			if (atn.modeToStartState.get(m) == start) {
+				return m;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Internal runtime bridge: returns the already-created active minterm edge
+	 * cache bound to {@code (dfa, ds0, clearEpoch)} without constructing one on
+	 * pure-ASCII lexers.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @param ds0 start DFA state
+	 * @param clearEpoch expected clear epoch
+	 * @return active minterm edge cache if already populated, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static LexerMintermEdgeCache getForFlatBuild(@NotNull DFA dfa, @NotNull DFAState ds0, int clearEpoch) {
+		int mode = resolveMode(dfa);
+		if (mode < 0) {
+			return null;
+		}
+		AtnOptRegistry reg = dfa.atnStartState.atn.optRegistry;
+		if (reg == null) {
+			return null;
+		}
+		return reg.getMintermEdgeCache(mode, dfa, ds0, clearEpoch);
+	}
+
+	/**
+	 * Returns the number of Unicode minterm equivalence classes in this mode's partition.
+	 *
+	 * @return minterm class count
+	 * @since 4.13.2.25
+	 */
+	public int getMintermCount() {
+		return this.mintermCount;
+	}
+
+	/**
+	 * Returns {@code true} if at least one non-ASCII minterm transition has
+	 * been recorded in this cache.
+	 *
+	 * @return {@code true} when materialized non-ASCII transitions exist
+	 * @since 4.13.2.25
+	 */
+	public boolean hasMaterializedNonAsciiEdges() {
+		return this.rows != null || this.sparse != null;
+	}
+
+	/**
+	 * Maps a BMP code point ({@code 0..0xFFFF}) to its minterm equivalence class ID.
+	 *
+	 * @param cp BMP code point
+	 * @return minterm class ID in {@code [0, getMintermCount())}, or {@code -1} if out of range
+	 * @since 4.13.2.25
+	 */
+	public int mintermOfBmp(int cp) {
+		byte[] bp = this.bmpPagesByte;
+		if ((cp >>> 16) == 0 && bp != null) {
+			return bp[this.bmpPageBase[cp >>> 8] | (cp & 0xFF)] & 0xFF;
+		}
+		return this.minterms.mintermOf(cp);
+	}
+
+	/**
+	 * Looks up the cached non-ASCII target state for {@code (state, mintermId)}
+	 * without exposing internal backing arrays.
+	 *
+	 * @param state source DFA state
+	 * @param mintermId minterm class ID in {@code [0, getMintermCount())}
+	 * @return cached target {@link DFAState} (which may be {@link ATNSimulator#ERROR}), or {@code null} on miss
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public DFAState getByMinterm(@NotNull DFAState state, int mintermId) {
+		int sn = state.stateNumber;
+		if (sn < 0 || sn == Integer.MAX_VALUE || mintermId < 0 || mintermId >= this.mintermCount) {
+			return null;
+		}
+		if (this.mintermCount <= MAX_DENSE_MINTERMS && sn < MAX_DENSE_STATES) {
+			DFAState[][] r = this.rows;
+			DFAState[] row = (r != null && sn < r.length) ? r[sn] : null;
+			return (row != null && row[this.mintermCount] == state) ? row[mintermId] : null;
+		}
+		ConcurrentHashMap<LexerModeMinterms.SparseKey, DFAState> sp = this.sparse;
+		return sp != null ? sp.get(new LexerModeMinterms.SparseKey(state, mintermId)) : null;
+	}
+
+	/**
+	 * Internal runtime bridge: lock-free read of the opaque non-ASCII flat-lexer
+	 * sidecar registered for {@code dfa}'s lexer mode.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @return opaque sidecar instance, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static Object getNonAsciiSidecar(@NotNull DFA dfa) {
+		int mode = resolveMode(dfa);
+		AtnOptRegistry reg;
+		return (mode >= 0 && (reg = dfa.atnStartState.atn.optRegistry) != null)
+			? reg.getNonAsciiSidecar(mode) : null;
+	}
+
+	/**
+	 * Internal runtime bridge: publishes an opaque non-ASCII flat-lexer sidecar
+	 * for {@code dfa}'s lexer mode into its owning {@code AtnOptRegistry}.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @param sidecar opaque immutable sidecar, or {@code null} to clear
+	 * @return {@code true} if published into a current registry
+	 * @since 4.13.2.25
+	 */
+	public static boolean publishNonAsciiSidecar(@NotNull DFA dfa, @Nullable Object sidecar) {
+		int mode = resolveMode(dfa);
+		if (mode < 0) {
+			return false;
+		}
+		AtnOptRegistry reg = dfa.atnStartState.atn.optRegistry;
+		return reg != null && reg.publishNonAsciiSidecar(mode, sidecar);
+	}
+
+	/**
+	 * Internal runtime bridge: clears the non-ASCII flat-lexer sidecar for
+	 * {@code dfa}'s lexer mode iff it currently equals {@code expected}.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @param expected expected sidecar instance
+	 * @since 4.13.2.25
+	 */
+	public static void compareAndClearNonAsciiSidecar(@NotNull DFA dfa, @NotNull Object expected) {
+		int mode = resolveMode(dfa);
+		if (mode < 0) {
+			return;
+		}
+		AtnOptRegistry reg = dfa.atnStartState.atn.optRegistry;
+		if (reg != null) {
+			reg.compareAndClearNonAsciiSidecar(mode, expected);
+		}
+	}
+
+	/**
+	 * Internal runtime bridge: clears any registered non-ASCII flat-lexer
+	 * sidecar for {@code dfa}'s lexer mode on direct {@link DFA#clear()}.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @since 4.13.2.25
+	 */
+	public static void clearNonAsciiSidecar(@NotNull DFA dfa) {
+		int mode = resolveMode(dfa);
+		if (mode < 0) {
+			return;
+		}
+		AtnOptRegistry reg = dfa.atnStartState.atn.optRegistry;
+		if (reg != null) {
+			reg.clearNonAsciiSidecar(mode);
+		}
+	}
+
+	/** Fast-gate remaining {@code false} when no grammar registered an opt-in AOT lexer. */
+	private static volatile boolean anyAotLexerRegistered;
+
+	/**
+	 * Internal runtime bridge: registers an opt-in {@code EF9} AOT lexer
+	 * {@link org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.BlobSource} on
+	 * {@code atn}'s {@code AtnOptRegistry} without decoding it eagerly during
+	 * recognizer {@code <clinit>}.
+	 *
+	 * @param atn lexer ATN
+	 * @param source {@link org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.BlobSource} instance
+	 * @since 4.13.2.25
+	 */
+	public static void registerAotLexerSource(@NotNull ATN atn, @NotNull Object source) {
+		if (atn == null || atn.grammarType != ATNType.LEXER
+				|| !(source instanceof org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.BlobSource)) {
+			return;
+		}
+		atn.getOptRegistry().registerAotLexerSource(source);
+		anyAotLexerRegistered = true;
+	}
+
+	/**
+	 * Internal runtime bridge: lock-free {@code <= 35 B} check for whether the
+	 * lexer {@link ATN} owning {@code atnStartState} has an opt-in {@code EF9}
+	 * AOT lexer source registered.
+	 *
+	 * @param atnStartState lexer mode start state
+	 * @return {@code true} iff an AOT lexer source is registered on the owning ATN
+	 * @since 4.13.2.25
+	 */
+	public static boolean hasAotLexer(@Nullable ATNState atnStartState) {
+		return anyAotLexerRegistered && hasAotLexerSlow(atnStartState);
+	}
+
+	private static boolean hasAotLexerSlow(@Nullable ATNState atnStartState) {
+		ATN atn;
+		AtnOptRegistry reg;
+		return atnStartState != null && (atn = atnStartState.atn) != null
+			&& (reg = atn.optRegistry) != null && reg.aotLexerRegistered;
+	}
+
+	/**
+	 * Internal runtime bridge: returns the registered opaque {@code EF9} AOT
+	 * lexer blob source for {@code dfa}'s ATN, or {@code null} when disabled.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @return opaque blob source, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static Object getAotLexerSource(@NotNull DFA dfa) {
+		ATN atn = dfa.atnStartState != null ? dfa.atnStartState.atn : null;
+		AtnOptRegistry reg = atn != null ? atn.optRegistry : null;
+		return reg != null ? reg.aotLexerSource : null;
+	}
+
+	/**
+	 * Internal runtime bridge: lock-free read of the cached decoded AOT lexer
+	 * table for {@code dfa}'s mode ({@code null} if not yet decoded, sentinel
+	 * if mode is ineligible, or the immutable {@code FlatLexerTable}).
+	 *
+	 * @param dfa lexer mode DFA
+	 * @return cached slot value, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static Object getAotLexerTable(@NotNull DFA dfa) {
+		int mode = resolveMode(dfa);
+		if (mode < 0) {
+			return null;
+		}
+		AtnOptRegistry reg = dfa.atnStartState.atn.optRegistry;
+		return reg != null ? reg.getAotLexerTable(mode) : null;
+	}
+
+	/**
+	 * Internal runtime bridge: publishes the decoded AOT lexer table for
+	 * {@code modeIndex} into {@code dfa}'s {@code AtnOptRegistry} and returns
+	 * the canonical slot value.
+	 *
+	 * @param dfa lexer mode DFA
+	 * @param modeIndex resolved mode index
+	 * @param table decoded {@code FlatLexerTable} for {@code modeIndex}, or {@code null} if ineligible
+	 * @return canonical published slot value for {@code modeIndex}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static Object publishAotLexerTable(@NotNull DFA dfa, int modeIndex, @Nullable Object table) {
+		if (dfa == null || (table != null && (!"org.antlr.v4.runtime.dfa.FlatLexerTable".equals(table.getClass().getName())
+				|| table.getClass().getClassLoader() != LexerMintermEdgeCache.class.getClassLoader()))) {
+			return null;
+		}
+		ATN atn = dfa.atnStartState != null ? dfa.atnStartState.atn : null;
+		AtnOptRegistry reg = atn != null ? atn.optRegistry : null;
+		return reg != null ? reg.publishAotLexerTable(modeIndex, table) : null;
+	}
+
+	/**
+	 * Internal runtime bridge: returns {@code true} iff {@code slot} is the
+	 * negative sentinel marking a lexer mode ineligible for AOT flat lexing.
+	 *
+	 * @param slot value returned by {@link #getAotLexerTable(DFA)} or
+	 *             {@link #publishAotLexerTable(DFA, int, Object)}
+	 * @return {@code true} when {@code slot} is the ineligible sentinel
+	 * @since 4.13.2.25
+	 */
+	public static boolean isNoAotLexerTable(@Nullable Object slot) {
+		return slot == AtnOptRegistry.NO_AOT_LEXER_TABLE;
 	}
 }

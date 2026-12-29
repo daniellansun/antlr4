@@ -783,6 +783,28 @@ public class JavaTarget extends Target {
 	}
 
 	/**
+	 * Returns whether opt-in AOT static lexer DFA generation is enabled on the tool.
+	 *
+	 * @return {@code true} when the grammar tool has {@code gen_static_lexer_dfa} set
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsStaticLexerDfa() {
+		return gen != null && gen.g != null && gen.g.tool != null && gen.g.tool.gen_static_lexer_dfa;
+	}
+
+	/**
+	 * Returns whether opt-in AOT bounded hybrid parser SLL DFA generation is enabled on the tool.
+	 *
+	 * @return {@code true} when the grammar tool has {@code gen_static_parser_dfa} set
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsStaticParserDfa() {
+		return gen != null && gen.g != null && gen.g.tool != null && gen.g.tool.gen_static_parser_dfa;
+	}
+
+	/**
 	 * Returns the list-label name. An exact {@code JavaTarget} keeps {@code label};
 	 * a subclass uses the superclass spelling.
 	 *

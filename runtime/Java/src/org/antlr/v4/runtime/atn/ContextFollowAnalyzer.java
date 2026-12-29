@@ -75,9 +75,45 @@ final class ContextFollowAnalyzer {
 			if (dt == DecisionTable.EMPTY) {
 				return ATN.INVALID_ALT_NUMBER;
 			}
-			ParserRuleContext rem = InvokingReturnStateSupport.skipOptimizedTailCallsFast(sim, invokingReturnStates, outerContext);
+			ParserRuleContext rem = skipTailCallsSafe(invokingReturnStates, outerContext, sim.optimize_tail_calls);
+			if (rem == null) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
 			int invState = rem.isEmpty() ? -1 : rem.invokingState;
-			return dt.get(invState, la);
+			int oneHop = dt.get(invState, la);
+			if (oneHop != ATN.INVALID_ALT_NUMBER) {
+				return oneHop;
+			}
+			MultiHopContextGuard guard = dt.getMultiHopGuard(la);
+			return guard != null ? guard.eval(sim, invokingReturnStates, rem) : ATN.INVALID_ALT_NUMBER;
+		}
+
+		@Nullable
+		private static ParserRuleContext skipTailCallsSafe(@NotNull int[] retTable,
+														   @NotNull ParserRuleContext context,
+														   boolean optimizeTailCalls)
+		{
+			final int len = retTable.length;
+			ParserRuleContext rem = context;
+			int skips = 0;
+			while (rem != null && !rem.isEmpty()) {
+				int inv = rem.invokingState;
+				if (inv < 0 || inv >= len) {
+					return null;
+				}
+				int entry = retTable[inv];
+				if (entry == Integer.MIN_VALUE) {
+					return null;
+				}
+				if (!optimizeTailCalls || entry >= 0) {
+					return rem;
+				}
+				if (++skips > MultiHopContextGuard.MAX_TAIL_SKIPS) {
+					return null;
+				}
+				rem = rem.getParent();
+			}
+			return rem != null ? rem : ParserRuleContext.EMPTY;
 		}
 
 		@NotNull
@@ -131,11 +167,7 @@ final class ContextFollowAnalyzer {
 			final long[][] followOver = summary.ruleFollowOver;
 
 			// Transient caller index & predicate check (all GC-reclaimed on return; 0 B retained).
-			int[] callerHead = new int[nRules];
-			Arrays.fill(callerHead, -1);
-			int[] callerInv = new int[Math.max(16, nRules * 2)];
-			int[] callerNext = new int[callerInv.length];
-			int callerCount = 0;
+			MultiHopContextGuard.CallerIndex callers = new MultiHopContextGuard.CallerIndex(states, nRules);
 			boolean hasPred = false;
 			for (int sn = 0; sn < nStates; sn++) {
 				ATNState s = states[sn];
@@ -143,26 +175,15 @@ final class ContextFollowAnalyzer {
 					continue;
 				}
 				int nt = s.getNumberOfTransitions();
-				if (nt == 1 && s.transition(0) instanceof RuleTransition) {
-					RuleTransition rt = (RuleTransition) s.transition(0);
-					int callee = rt.ruleIndex;
-					if (callee >= 0 && callee < nRules && rt.followState != null) {
-						if (callerCount == callerInv.length) {
-							int cap = callerCount << 1;
-							callerInv = Arrays.copyOf(callerInv, cap);
-							callerNext = Arrays.copyOf(callerNext, cap);
-						}
-						callerInv[callerCount] = sn;
-						callerNext[callerCount] = callerHead[callee];
-						callerHead[callee] = callerCount++;
-					}
-				}
-				else if (!hasPred) {
+				if (!(nt == 1 && s.transition(0) instanceof RuleTransition)) {
 					for (int i = 0; i < nt; i++) {
 						if (s.transition(i) instanceof AbstractPredicateTransition) {
 							hasPred = true;
 							break;
 						}
+					}
+					if (hasPred) {
+						break;
 					}
 				}
 			}
@@ -232,8 +253,8 @@ final class ContextFollowAnalyzer {
 			ruleQueue[rqTail++] = ruleIdx;
 			while (rqHead < rqTail) {
 				int r = ruleQueue[rqHead++];
-				for (int e = callerHead[r]; e != -1; e = callerNext[e]) {
-					int invSn = callerInv[e];
+				for (int e = callers.head[r]; e != -1; e = callers.next[e]) {
+					int invSn = callers.inv[e];
 					if (invSeen[invSn]) continue;
 					invSeen[invSn] = true;
 					if (invCount == invList.length) invList = Arrays.copyOf(invList, invCount << 1);
@@ -255,17 +276,19 @@ final class ContextFollowAnalyzer {
 			long[] rawKeys = new long[16];
 			byte[] rawAlts = new byte[16];
 			int entryCount = 0;
+			boolean[] unresolvedForSomePassCaller = new boolean[candCount];
 			for (int ci = 0; ci < invCount; ci++) {
 				int invSn = invList[ci];
 				long[] cfOver = null;
 				long[] cfUnder = null;
+				boolean invPassesToOuter = false;
 				if (invSn >= 0) {
 					Arrays.fill(cfOverBuf, 0L);
 					Arrays.fill(cfUnderBuf, 0L);
 					RuleTransition rt = (RuleTransition) states[invSn].transition(0);
 					int callerRule = states[invSn].ruleIndex;
 					long[] callerFollowOver = (callerRule >= 0 && callerRule < nRules) ? followOver[callerRule] : null;
-					analyzer.walkFresh(rt.followState, true, StaticLL1Analyzer.DEPTH_CALLER,
+					invPassesToOuter = analyzer.walkFresh(rt.followState, true, StaticLL1Analyzer.DEPTH_CALLER,
 						firstOver, nullOver, callerFollowOver, cfOverBuf, -1);
 					analyzer.walkFresh(rt.followState, false, StaticLL1Analyzer.DEPTH_CALLER,
 						firstUnder, nullUnder, null, cfUnderBuf, -1);
@@ -285,10 +308,20 @@ final class ContextFollowAnalyzer {
 							else { winAlt = -1; break; }
 						}
 					}
-					if (winAlt <= 0) continue;
+					if (winAlt <= 0) {
+						if (invPassesToOuter) {
+							unresolvedForSomePassCaller[ti] = true;
+						}
+						continue;
+					}
 					int aIdx = winAlt - 1;
 					boolean inCfUnder = cfUnder != null && (cfUnder[w] & mask) != 0L;
-					if (((localUnder[aIdx][w] & mask) == 0L) && !(stopUnder[aIdx] && inCfUnder)) continue;
+					if (((localUnder[aIdx][w] & mask) == 0L) && !(stopUnder[aIdx] && inCfUnder)) {
+						if (invPassesToOuter) {
+							unresolvedForSomePassCaller[ti] = true;
+						}
+						continue;
+					}
 					if (entryCount == rawKeys.length) {
 						int nextCap = entryCount << 1;
 						rawKeys = Arrays.copyOf(rawKeys, nextCap);
@@ -300,51 +333,147 @@ final class ContextFollowAnalyzer {
 				}
 			}
 
-			return entryCount == 0 ? DecisionTable.EMPTY : new DecisionTable(rawKeys, rawAlts, entryCount);
+			// EF7: Build multi-hop stack guards for candidate tokens unresolved at 1-hop because a pass caller
+			// inherited global followOver[callerRule], where a unique local alternative satisfies dual Over/Under.
+			int[] guardToks = null;
+			MultiHopContextGuard[] guards = null;
+			int guardCount = 0;
+			for (int ti = 0; ti < candCount; ti++) {
+				if (!unresolvedForSomePassCaller[ti]) {
+					continue;
+				}
+				int tok = candToks[ti];
+				int w = tok >>> 6;
+				long mask = 1L << tok;
+				int localWin = 0;
+				boolean competingExits = false;
+				for (int a = 0; a < nAlts; a++) {
+					if ((localOver[a][w] & mask) != 0L) {
+						if (localWin == 0) {
+							localWin = a + 1;
+						}
+						else {
+							localWin = -1;
+							break;
+						}
+					}
+					else if (stopOver[a]) {
+						competingExits = true;
+					}
+				}
+				if (localWin <= 0 || !competingExits || (localUnder[localWin - 1][w] & mask) == 0L) {
+					continue;
+				}
+				MultiHopContextGuard g = MultiHopContextGuard.buildForToken(
+					summary, analyzer, callers, ruleIdx, localWin, tok);
+				if (g != null) {
+					if (guardToks == null) {
+						guardToks = new int[4];
+						guards = new MultiHopContextGuard[4];
+					}
+					else if (guardCount == guardToks.length) {
+						int nextCap = guardCount << 1;
+						guardToks = Arrays.copyOf(guardToks, nextCap);
+						guards = Arrays.copyOf(guards, nextCap);
+					}
+					guardToks[guardCount] = tok;
+					guards[guardCount] = g;
+					guardCount++;
+				}
+			}
+
+			if (entryCount == 0 && guardCount == 0) {
+				return DecisionTable.EMPTY;
+			}
+			return new DecisionTable(rawKeys, rawAlts, entryCount, guardToks, guards, guardCount);
 		}
 	}
 
 	/**
 	 * Compact power-of-2 open-addressed primitive hash table mapping
-	 * {@code (invokingState, token)} to a unique alternative ({@code 1..252}).
+	 * {@code (invokingState, token)} to a unique alternative ({@code 1..252}),
+	 * with optional {@code EF7} multi-hop stack guards for tokens unresolved at 1-hop.
 	 */
 	static final class DecisionTable {
 		private static final long EMPTY_KEY = Long.MIN_VALUE;
+		private static final int EMPTY_GUARD_TOK = Integer.MIN_VALUE;
 
-		/** Shared zero-footprint sentinel for probed decisions with no qualifying 1-hop entries. */
+		/** Shared zero-footprint sentinel for probed decisions with no qualifying entries. */
 		static final DecisionTable EMPTY = new DecisionTable();
 
 		final long[] keys;
 		final byte[] alts;
 		final int mask;
+		@Nullable final int[] guardToks;
+		@Nullable final MultiHopContextGuard[] guards;
+		final int guardMask;
 
 		private DecisionTable() {
 			this.keys = new long[0];
 			this.alts = new byte[0];
 			this.mask = 0;
+			this.guardToks = null;
+			this.guards = null;
+			this.guardMask = 0;
 		}
 
-		DecisionTable(@NotNull long[] rawKeys, @NotNull byte[] rawAlts, int count) {
-			int cap = 4;
-			while (cap < count * 2) {
-				cap <<= 1;
+		DecisionTable(@NotNull long[] rawKeys, @NotNull byte[] rawAlts, int count,
+					  @Nullable int[] rawGuardToks, @Nullable MultiHopContextGuard[] rawGuards, int guardCount)
+		{
+			if (count == 0) {
+				this.keys = new long[0];
+				this.alts = new byte[0];
+				this.mask = 0;
 			}
-			long[] k = new long[cap];
-			byte[] a = new byte[cap];
-			Arrays.fill(k, EMPTY_KEY);
-			int m = cap - 1;
-			for (int i = 0; i < count; i++) {
-				long key = rawKeys[i];
-				int idx = mixHash(key) & m;
-				while (k[idx] != EMPTY_KEY) {
-					idx = (idx + 1) & m;
+			else {
+				int cap = 4;
+				while (cap < count * 2) {
+					cap <<= 1;
 				}
-				k[idx] = key;
-				a[idx] = rawAlts[i];
+				long[] k = new long[cap];
+				byte[] a = new byte[cap];
+				Arrays.fill(k, EMPTY_KEY);
+				int m = cap - 1;
+				for (int i = 0; i < count; i++) {
+					long key = rawKeys[i];
+					int idx = mixHash(key) & m;
+					while (k[idx] != EMPTY_KEY) {
+						idx = (idx + 1) & m;
+					}
+					k[idx] = key;
+					a[idx] = rawAlts[i];
+				}
+				this.keys = k;
+				this.alts = a;
+				this.mask = m;
 			}
-			this.keys = k;
-			this.alts = a;
-			this.mask = m;
+			if (guardCount == 0 || rawGuardToks == null || rawGuards == null) {
+				this.guardToks = null;
+				this.guards = null;
+				this.guardMask = 0;
+			}
+			else {
+				int gCap = 4;
+				while (gCap < guardCount * 2) {
+					gCap <<= 1;
+				}
+				int[] gt = new int[gCap];
+				MultiHopContextGuard[] gs = new MultiHopContextGuard[gCap];
+				Arrays.fill(gt, EMPTY_GUARD_TOK);
+				int gm = gCap - 1;
+				for (int i = 0; i < guardCount; i++) {
+					int tok = rawGuardToks[i];
+					int idx = (tok * 0x9E3779B9) & gm;
+					while (gt[idx] != EMPTY_GUARD_TOK) {
+						idx = (idx + 1) & gm;
+					}
+					gt[idx] = tok;
+					gs[idx] = rawGuards[i];
+				}
+				this.guardToks = gt;
+				this.guards = gs;
+				this.guardMask = gm;
+			}
 		}
 
 		int get(int invState, int token) {
@@ -362,6 +491,26 @@ final class ContextFollowAnalyzer {
 					return ATN.INVALID_ALT_NUMBER;
 				}
 				idx = (idx + 1) & mask;
+			}
+		}
+
+		@Nullable
+		MultiHopContextGuard getMultiHopGuard(int token) {
+			int[] gt = this.guardToks;
+			if (gt == null) {
+				return null;
+			}
+			int gm = this.guardMask;
+			int idx = (token * 0x9E3779B9) & gm;
+			while (true) {
+				int cur = gt[idx];
+				if (cur == token) {
+					return this.guards[idx];
+				}
+				if (cur == EMPTY_GUARD_TOK) {
+					return null;
+				}
+				idx = (idx + 1) & gm;
 			}
 		}
 

@@ -19,13 +19,11 @@ import org.antlr.v4.runtime.dfa.DFA;
 import org.junit.Test;
 
 import java.util.Arrays;
-import java.util.BitSet;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
 
 /**
  * Exhaustive soundness, sentinel, tail-call, and runtime-guard tests for Phase
@@ -237,9 +235,12 @@ public class TestF07ContextFollowSpecialization {
 		ParserRuleContext ctxTailConf = new ParserRuleContext(ctxGpConf, fx.invTailInParent);
 		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ctxTailConf, TOK_A));
 
-		// 4. With optimize_tail_calls=false, invTail is NOT skipped -> falls back cleanly (no wrong alt)!
+		// 4. With optimize_tail_calls=false, invTail is NOT skipped by tail-call unwrapping,
+		//    and EF7 multi-hop guard walks through pass frame invTail -> invGrandparent -> alt 1
+		//    while conflicting grandparent (invGrandparentConflict) still defers cleanly (0)!
 		sim.optimize_tail_calls = false;
-		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ctxTail, TOK_A));
+		assertEquals(1, ContextFollowAnalyzer.probe(sim, 0, ctxTail, TOK_A));
+		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ctxTailConf, TOK_A));
 		sim.optimize_tail_calls = true;
 
 		// 5. Conflicting caller (callerConflict -> sub A) & predCaller ({pred}? A) MUST miss 0xFD!

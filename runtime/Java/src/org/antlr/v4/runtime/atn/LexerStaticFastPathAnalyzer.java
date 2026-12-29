@@ -803,10 +803,10 @@ final class LexerStaticFastPathAnalyzer {
 		return new long[] { excLo, excHi };
 	}
 
-	private static boolean computeStaticReachNoPred(@NotNull LexerATNSimulator sim,
-													@NotNull ATNConfigSet source,
-													int ch,
-													@NotNull OrderedATNConfigSet reach)
+	static boolean computeStaticReachNoPred(@NotNull LexerATNSimulator sim,
+											@NotNull ATNConfigSet source,
+											int ch,
+											@NotNull OrderedATNConfigSet reach)
 	{
 		int skipAlt = ATN.INVALID_ALT_NUMBER;
 		for (int ci = 0, cn = source.size(); ci < cn; ci++) {

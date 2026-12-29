@@ -20,8 +20,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -45,6 +46,7 @@ class GrammarDependencies {
     private static final String FORMAT_VERSION = "2";
     private static final String CONFIG_SHA256_KEY = "config.sha256";
     private static final String OUTPUT_DIR_KEY = "output.dir";
+    private static final String SOURCE_DIR_KEY = "source.dir";
     private static final String DEP_COUNT_KEY = "dep.count";
     private static final String GRAMMAR_COUNT_KEY = "grammar.count";
     private static final String PREFIX_LIB = "lib:";
@@ -69,6 +71,7 @@ class GrammarDependencies {
     private boolean stateLoaded;
     private String loadedConfigFingerprint;
     private String loadedOutputDir;
+    private String loadedSourceDir;
 
     /**
      * Loads dependency state for one Maven execution from {@code status}.
@@ -253,7 +256,7 @@ class GrammarDependencies {
      */
     public boolean isGrammarChanged(File grammarFile) throws IOException {
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
-        return record == null || record.sha256 == null || !grammarFile.exists()
+        return record == null || record.sha256 == null || !Files.isRegularFile(grammarFile.toPath())
             || !sha256HexCached(grammarFile).equals(record.sha256);
     }
 
@@ -294,14 +297,14 @@ class GrammarDependencies {
 
     /**
      * Snapshots previously recorded {@code out:}-relative output refs for
-     * {@code grammarFile} when the configured output directory matches the
-     * directory stored in the status file (never returning {@code abs:} refs).
+     * {@code grammarFile} when both configured output and source directories
+     * match the directories stored in the status file (never returning {@code abs:} refs).
      *
      * @param grammarFile grammar about to be re-processed
      * @return immutable snapshot of prior {@code out:} relative output refs
      */
     Set<String> snapshotRelativeOutputs(File grammarFile) {
-        if (!isSameOutputDirectory()) {
+        if (!isSameOutputDirectory() || !isSameSourceDirectory()) {
             return Collections.emptySet();
         }
         GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
@@ -327,71 +330,44 @@ class GrammarDependencies {
      * @return list of stale files removed from disk
      */
     List<File> pruneStaleOutputs(File grammarFile, Set<String> priorRelOutputs) {
-        if (priorRelOutputs == null || priorRelOutputs.isEmpty() || !isSameOutputDirectory()) {
-            return Collections.emptyList();
-        }
-        Path outputDirReal;
-        try {
-            outputDirReal = outputDirectory.toPath().toRealPath();
-        }
-        catch (IOException ex) {
-            log.warn("Could not resolve output directory real path for stale output cleanup (" + ex + ")");
-            return Collections.emptyList();
-        }
-        GrammarRecord record = grammarRecords.get(getRelativePath(grammarFile));
-        Set<String> currentOutputs = record != null ? record.expectedOutputs : Collections.<String>emptySet();
-        List<File> deleted = new ArrayList<File>();
-        for (String ref : priorRelOutputs) {
-            if (!ref.startsWith(PREFIX_OUT) || currentOutputs.contains(ref)) {
-                continue;
-            }
-            File removed = pruneSingleStaleOutput(ref, outputDirReal, record);
-            if (removed != null) {
-                deleted.add(removed);
-            }
-        }
-        return deleted;
+        return StaleOutputPruner.pruneStaleOutputs(this, grammarFile, priorRelOutputs);
     }
 
-    private File pruneSingleStaleOutput(String ref, Path outputDirReal, GrammarRecord record) {
-        Path candidate;
-        try {
-            candidate = resolveWithinBase(outputDirectory, ref.substring(PREFIX_OUT.length()), ref).toPath();
-        }
-        catch (IllegalArgumentException ex) {
-            log.warn("Skipping stale output outside outputDirectory: " + ref);
-            return null;
-        }
-        if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)
-                || Files.isDirectory(candidate, LinkOption.NOFOLLOW_LINKS)
-                || Files.isSymbolicLink(candidate)) {
-            return null;
-        }
-        File removed = null;
-        try {
-            if (!candidate.toRealPath().startsWith(outputDirReal)) {
-                log.warn("Refusing to delete stale output resolving outside outputDirectory: " + candidate);
-                return null;
-            }
-            if (Files.deleteIfExists(candidate)) {
-                removed = candidate.toFile();
-                invalidateDigestCache(removed);
-                log.debug("  Deleted stale generated output: " + candidate);
-            }
-        }
-        catch (IOException ex) {
-            log.warn("Could not delete stale generated output " + candidate + " (" + ex + ")");
-            if (record != null) {
-                record.expectedOutputs.add(ref);
-            }
-        }
-        return removed;
+    Map<String, StaleOutputPruner.DeletedGrammarSnapshot> snapshotDeletedGrammars(Collection<File> activeGrammarFiles) {
+        return StaleOutputPruner.snapshotDeletedGrammars(this, activeGrammarFiles);
     }
 
-    private boolean isSameOutputDirectory() {
+    StaleOutputPruner.PruneResult pruneDeletedGrammars(Map<String, StaleOutputPruner.DeletedGrammarSnapshot> deletedSnapshots,
+                                                       boolean analyzedThisRun) {
+        return StaleOutputPruner.pruneDeletedGrammars(this, deletedSnapshots, analyzedThisRun);
+    }
+
+    boolean isSameOutputDirectory() {
         return outputDirectory != null
             && loadedOutputDir != null
             && loadedOutputDir.equals(MojoUtils.normalizedPathString(outputDirectory));
+    }
+
+    boolean isSameSourceDirectory() {
+        return sourceDirectory != null
+            && loadedSourceDir != null
+            && loadedSourceDir.equals(MojoUtils.normalizedPathString(sourceDirectory));
+    }
+
+    File getOutputDirectory() {
+        return outputDirectory;
+    }
+
+    Log getLog() {
+        return log;
+    }
+
+    Map<String, GrammarRecord> getGrammarRecords() {
+        return grammarRecords;
+    }
+
+    Map<File, DependencyRecord> getDependencyRecords() {
+        return dependencyRecords;
     }
 
     /**
@@ -422,11 +398,15 @@ class GrammarDependencies {
 
     /**
      * Writes the dependency graph, grammar digests, and expected outputs to the status file.
+     * Deletes {@code statusFile} if no grammar or dependency records remain.
      *
      * @throws IOException when a grammar or output file cannot be read or written
      */
     public void save() throws IOException {
         if (dependencyRecords.isEmpty() && grammarRecords.isEmpty()) {
+            if (statusFile != null) {
+                Files.deleteIfExists(statusFile.toPath());
+            }
             return;
         }
         log.debug("Persisting grammars dependency status: " + statusFile);
@@ -440,6 +420,9 @@ class GrammarDependencies {
         props.setProperty(CONFIG_SHA256_KEY, configFingerprint);
         if (outputDirectory != null) {
             props.setProperty(OUTPUT_DIR_KEY, MojoUtils.normalizedPathString(outputDirectory));
+        }
+        if (sourceDirectory != null) {
+            props.setProperty(SOURCE_DIR_KEY, MojoUtils.normalizedPathString(sourceDirectory));
         }
 
         int depIdx = 0;
@@ -545,7 +528,8 @@ class GrammarDependencies {
             File depGrammarFile = e.getKey();
             DependencyRecord rec = e.getValue();
             if (rec.usages.contains(grammarPath)
-                    && (!depGrammarFile.exists() || !sha256HexCached(depGrammarFile).equals(rec.sha256))) {
+                    && (!Files.isRegularFile(depGrammarFile.toPath())
+                        || !sha256HexCached(depGrammarFile).equals(rec.sha256))) {
                 log.debug("  " + grammarPath + ": dependency " + depGrammarFile.getName() + " changed");
                 return true;
             }
@@ -554,7 +538,7 @@ class GrammarDependencies {
         return false;
     }
 
-    private String getRelativePath(File grammarFile) {
+    String getRelativePath(File grammarFile) {
         if (libDirectory != null && isInsideDirectory(libDirectory, grammarFile)) {
             return grammarFile.getName();
         }
@@ -675,12 +659,14 @@ class GrammarDependencies {
             loadGrammarProperties(props);
             loadedConfigFingerprint = savedConfig;
             loadedOutputDir = props.getProperty(OUTPUT_DIR_KEY);
+            loadedSourceDir = props.getProperty(SOURCE_DIR_KEY);
             stateLoaded = true;
         }
         catch (RuntimeException ex) {
             dependencyRecords.clear();
             grammarRecords.clear();
             loadedOutputDir = null;
+            loadedSourceDir = null;
             stateLoaded = false;
             warnRebuild("Corrupt", ex);
         }
@@ -719,7 +705,7 @@ class GrammarDependencies {
 
     private static List<String> readIndexedList(Properties props, String listPrefix, boolean skipEmpty) {
         int count = parseCount(props, listPrefix + "count");
-        List<String> items = new ArrayList<String>(count);
+        List<String> items = new ArrayList<String>(Math.min(count, 64));
         for (int j = 0; j < count; j++) {
             String value = props.getProperty(listPrefix + j);
             if (value != null && (!skipEmpty || !value.isEmpty())) {
@@ -793,10 +779,23 @@ class GrammarDependencies {
         return defaultBase != null ? resolveWithinBase(defaultBase, encoded, encoded) : new File(encoded);
     }
 
-    private static File resolveWithinBase(File baseDir, String relativePath, String encoded) {
+    static File resolveWithinBase(File baseDir, String relativePath, String encoded) {
+        if (relativePath == null || relativePath.isEmpty()) {
+            throw new IllegalArgumentException("Empty status path: " + encoded);
+        }
+        Path rel;
+        try {
+            rel = Paths.get(relativePath);
+        }
+        catch (InvalidPathException ex) {
+            throw new IllegalArgumentException("Invalid status path: " + encoded, ex);
+        }
+        if (rel.isAbsolute()) {
+            throw new IllegalArgumentException("Absolute status path escapes base directory: " + encoded);
+        }
         Path base = MojoUtils.normalizedPath(baseDir);
-        Path resolved = base.resolve(relativePath).normalize();
-        if (!resolved.startsWith(base)) {
+        Path resolved = base.resolve(rel).normalize();
+        if (!resolved.startsWith(base) || resolved.equals(base)) {
             throw new IllegalArgumentException("Status path escapes base directory: " + encoded);
         }
         return resolved.toFile();

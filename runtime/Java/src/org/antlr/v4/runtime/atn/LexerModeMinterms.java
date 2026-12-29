@@ -191,7 +191,14 @@ final class LexerModeMinterms {
 			return false;
 		}
 		LexerMintermEdgeCache cache = getOrCreateEdgeCache(sim.atn, mode, dfa, dfa.s0.get(), dfa.getClearEpoch());
-		return cache != null && cache.put(p, t, q);
+		if (cache == null) {
+			return false;
+		}
+		int status = cache.putStatus(p, t, q);
+		if (status == LexerMintermEdgeCache.PUT_INSERTED) {
+			dfa.onLexerAsciiEdgeAdded();
+		}
+		return status != LexerMintermEdgeCache.PUT_FAILED;
 	}
 
 	static final class SparseKey {
@@ -224,14 +231,18 @@ final class LexerModeMinterms {
 	}
 
 	static boolean putSparseEdge(@NotNull LexerMintermEdgeCache cache, @NotNull DFAState s, int m, @NotNull DFAState target) {
+		return putSparseEdgeStatus(cache, s, m, target) != LexerMintermEdgeCache.PUT_FAILED;
+	}
+
+	static int putSparseEdgeStatus(@NotNull LexerMintermEdgeCache cache, @NotNull DFAState s, int m, @NotNull DFAState target) {
 		if (cache.dfa.getClearEpoch() != cache.clearEpoch || cache.dfa.s0.get() != cache.dfaS0 || cache.dfa.states.get(s) != s) {
-			return false;
+			return LexerMintermEdgeCache.PUT_FAILED;
 		}
 		ConcurrentHashMap<SparseKey, DFAState> sp = cache.sparse;
 		if (sp == null) {
 			synchronized (cache) {
 				if (cache.dfa.getClearEpoch() != cache.clearEpoch || cache.dfa.s0.get() != cache.dfaS0) {
-					return false;
+					return LexerMintermEdgeCache.PUT_FAILED;
 				}
 				sp = cache.sparse;
 				if (sp == null) {
@@ -241,10 +252,14 @@ final class LexerModeMinterms {
 			}
 		}
 		SparseKey key = new SparseKey(s, m);
-		if (sp.containsKey(key) || sp.size() < LexerMintermEdgeCache.MAX_SPARSE_ENTRIES) {
-			sp.putIfAbsent(key, target);
-			return true;
+		if (sp.containsKey(key)) {
+			return LexerMintermEdgeCache.PUT_EXISTING;
 		}
-		return false;
+		if (sp.size() < LexerMintermEdgeCache.MAX_SPARSE_ENTRIES) {
+			return sp.putIfAbsent(key, target) == null
+				? LexerMintermEdgeCache.PUT_INSERTED
+				: LexerMintermEdgeCache.PUT_EXISTING;
+		}
+		return LexerMintermEdgeCache.PUT_FAILED;
 	}
 }

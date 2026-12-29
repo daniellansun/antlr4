@@ -178,6 +178,16 @@ final class FlatLexerState extends FlatLexerStateFields {
 	}
 
 	/**
+	 * Starts a new warmup epoch after {@link DFA#clear()} and clears any
+	 * {@code EF8} non-ASCII flat-lexer sidecar strictly AFTER releasing this
+	 * monitor so lock order {@code reg -> flatState} is never inverted.
+	 */
+	void resetForClear(@NotNull DFA owner) {
+		resetForClear();
+		org.antlr.v4.runtime.atn.LexerMintermEdgeCache.clearNonAsciiSidecar(owner);
+	}
+
+	/**
 	 * Records that {@code curStates} invalidated the published table.
 	 *
 	 * <p>The stable credit is cleared, the state key is clamped to 14 bits,
@@ -393,10 +403,18 @@ final class FlatLexerState extends FlatLexerStateFields {
 				activateProbing();
 				startEdgeTick = edgeTick;
 			}
-			FlatLexerTable built = FlatLexerTableBuilder.build(dfa, ds0, epoch, startEdgeTick);
-			if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == ds0) {
+			FlatLexerTableBuilder.BuildResult builtRes = FlatLexerTableBuilder.buildWithSidecar(dfa, ds0, epoch, startEdgeTick);
+			if (builtRes != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == ds0) {
+				FlatLexerTable built = builtRes.table;
 				published = dfa.casFlatLexer(marker, built);
 				if (published) {
+					Object sidecar = builtRes.nonAsciiSidecar;
+					if (sidecar != null) {
+						if (org.antlr.v4.runtime.atn.LexerMintermEdgeCache.publishNonAsciiSidecar(dfa, sidecar)
+								&& (dfa.getClearEpoch() != epoch || dfa.rawFlatLexer() != built)) {
+							org.antlr.v4.runtime.atn.LexerMintermEdgeCache.compareAndClearNonAsciiSidecar(dfa, sidecar);
+						}
+					}
 					return built;
 				}
 			}

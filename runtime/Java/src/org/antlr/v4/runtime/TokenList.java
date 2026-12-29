@@ -97,8 +97,27 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	long[] curPackedA;
 	long[] curPackedB;
 	int packedSize;
+	LineIndex lineIndex;
+	/** {@code 0} undecided, {@code 1} active line-free packed stream, {@code -1} eager-line stream ({@code EF3}). */
+	byte lineFreeState;
 
 	TokenList() {
+	}
+
+	long resolveLineAndCharPos(CharStream stream, int charIndex) {
+		if (packedSource != null && stream != packedSource.getItem2()) {
+			return LineIndex.build(stream).lineAndCharPos(charIndex);
+		}
+		LineIndex li = this.lineIndex;
+		if (li == null) {
+			li = LineIndex.build(stream);
+			this.lineIndex = li;
+		}
+		return li.lineAndCharPos(charIndex);
+	}
+
+	long resolveLineAndCharPos(int charIndex) {
+		return resolveLineAndCharPos(packedSource.getItem2(), charIndex);
 	}
 
 	/**
@@ -156,6 +175,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	{
 		boolean canPack = textOverride == null
 			&& (!packedMode || sourcePair == packedSource)
+			&& start >= 0
 			&& type >= -1 && type <= 65533
 			&& (channel & ~0xFFFF) == 0
 			&& (line & ~0xFFFFF) == 0
@@ -308,9 +328,54 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		appendFast(ct);
 	}
 
-	private void appendPackedBoundary(Tuple2<? extends TokenSource, CharStream> sourcePair,
-									  int type, int channel, int start, int stop,
-									  int line, int charPos, boolean compact) {
+	void appendPackedLineFree(Tuple2<? extends TokenSource, CharStream> sourcePair,
+							  int type,
+							  int channel,
+							  int start,
+							  int stop)
+	{
+		boolean canPack = (!packedMode || sourcePair == packedSource)
+			&& start >= 0
+			&& type >= -1 && type <= 65533
+			&& (channel & ~0xFFFF) == 0;
+		if (!canPack) {
+			long lc = resolveLineAndCharPos(sourcePair.getItem2(), Math.max(0, start));
+			appendUnpackable(sourcePair, type, channel, start, stop, (int) (lc >>> 32), (int) lc, null);
+			return;
+		}
+		int len = stop - start + 1;
+		boolean compact = (start >>> 27) == 0 && (len >>> 24) == 0 && type <= 1022 && (channel & ~3) == 0;
+		int off = curOffset;
+		int pIdx = packedSize;
+		int pOff = pIdx & PACKED_MASK;
+		if (off < CHUNK_SIZE && curChunkIdentityPacked && pOff != 0 && curPackedB == null && compact) {
+			modCount++;
+			curPackedA[pOff] = TokenListSupport.packCompactLineFree(start, len, type, channel);
+			packedSize = pIdx + 1;
+			curOffset = off + 1;
+			size++;
+			return;
+		}
+		int slotOff = preparePackedSlot(sourcePair, compact);
+		int curPIdx = packedSize;
+		int curPOff = curPIdx & PACKED_MASK;
+		if (curPackedB == null && compact) {
+			curPackedA[curPOff] = TokenListSupport.packCompactLineFree(start, len, type, channel);
+		}
+		else {
+			if (curPackedB == null) {
+				promoteCurrentPageToWide(curPIdx >>> PACKED_SHIFT, curPOff);
+			}
+			curPackedA[curPOff] = Long.MIN_VALUE | (((long) start) << 32)
+				| (((long) (type + 1)) << 16) | (channel & 0xFFFFL);
+			curPackedB[curPOff] = ((long) stop) << 32;
+		}
+		packedSize = curPIdx + 1;
+		curOffset = slotOff + 1;
+		size++;
+	}
+
+	private int preparePackedSlot(Tuple2<? extends TokenSource, CharStream> sourcePair, boolean compact) {
 		if (!packedMode) {
 			packedMode = true;
 			packedSource = sourcePair;
@@ -347,18 +412,23 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		}
 		int pOff = pIdx & PACKED_MASK;
 		int pageIdx = pIdx >>> PACKED_SHIFT;
-		long[] mA;
 		if (pOff == 0) {
-			mA = advancePackedPage(pageIdx, !compact);
+			advancePackedPage(pageIdx, !compact);
 		}
-		else {
-			mA = curPackedA;
-			if (curPackedB == null && !compact) {
-				promoteCurrentPageToWide(pageIdx, pOff);
-			}
+		else if (curPackedB == null && !compact) {
+			promoteCurrentPageToWide(pageIdx, pOff);
 		}
+		return off;
+	}
+
+	private void appendPackedBoundary(Tuple2<? extends TokenSource, CharStream> sourcePair,
+									  int type, int channel, int start, int stop,
+									  int line, int charPos, boolean compact) {
+		int off = preparePackedSlot(sourcePair, compact);
+		int pIdx = packedSize;
+		int pOff = pIdx & PACKED_MASK;
 		if (curPackedB == null && compact) {
-			mA[pOff] = TokenListSupport.packCompact(start, stop - start + 1, type, channel, line, charPos);
+			curPackedA[pOff] = TokenListSupport.packCompact(start, stop - start + 1, type, channel, line, charPos);
 		}
 		else {
 			writeWidePackedSlot(pIdx, pOff, start, stop, type, channel, line, charPos);
@@ -579,8 +649,8 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		long mA = packedMetaA[page][pOff];
 		long[] pageB = packedMetaB[page];
 		CommonToken ct = pageB == null
-			? TokenListSupport.unpackCompactToken(packedSource, mA, index)
-			: TokenListSupport.unpackWideToken(packedSource, mA, pageB[pOff], index);
+			? TokenListSupport.unpackCompactToken(this, mA, index)
+			: TokenListSupport.unpackWideToken(this, mA, pageB[pOff], index);
 		Token[] tc = ensureTokenChunk(c);
 		tc[off] = ct;
 		if (c == curChunkIndex && curChunk == EMPTY_CHUNK && !curChunkIdentityPacked) {
@@ -742,7 +812,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 								if (TokenListSupport.compactChannel(mA) == targetChannel
 										|| TokenListSupport.compactType(mA) == Token.EOF) {
 									int idx = baseIdx | off;
-									CommonToken ct = TokenListSupport.unpackCompactToken(packedSource, mA, idx);
+									CommonToken ct = TokenListSupport.unpackCompactToken(this, mA, idx);
 									if (tokChunk == null) {
 										tokChunk = ensureTokenChunk(c);
 										if (c == curChunkIndex && curChunk == EMPTY_CHUNK && !curChunkIdentityPacked) {

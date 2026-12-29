@@ -39,6 +39,7 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	private static final int FLAG_DEFAULT_SKIP = 1;
 	private static final int FLAG_DEFAULT_PACKED = 2;
 	private static final int FLAG_DEFAULT_CHANNEL = 4;
+	private static final int FLAG_DEFAULT_LINE_POS = 8;
 
 	/**
 	 * Cached per-{@link Lexer} subclass capability bitmask:
@@ -49,10 +50,14 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	 *       {@link #emit(Token)}, {@link #emitEOF()}, and {@link #getCharIndex()}
 	 *       are inherited unmodified from {@link Lexer}, allowing
 	 *       {@link BufferedTokenStream} / {@link CommonTokenStream} to emit
-	 *       16-byte packed SoA token metadata directly into {@link TokenList}.</li>
+	 *       packed SoA token metadata directly into {@link TokenList}.</li>
 	 *   <li>{@link #FLAG_DEFAULT_CHANNEL}: {@link #setChannel(int)} is inherited
 	 *       unmodified from {@link Lexer}, allowing discarded off-channel
 	 *       {@code -> channel(c)} fast-skip and in-place advancement.</li>
+	 *   <li>{@link #FLAG_DEFAULT_LINE_POS}: {@link #getLine()}, {@link #setLine(int)},
+	 *       {@link #getCharPositionInLine()}, and {@link #setCharPositionInLine(int)}
+	 *       are inherited unmodified from {@link Lexer}, allowing lazy line-free
+	 *       packed scanning.</li>
 	 * </ul>
 	 */
 	private static final ClassValue<Integer> LEXER_FAST_FLAGS = new ClassValue<Integer>() {
@@ -73,6 +78,12 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 				if (type.getMethod("setChannel", int.class).getDeclaringClass() == Lexer.class) {
 					flags |= FLAG_DEFAULT_CHANNEL;
 				}
+				if (type.getMethod("getLine").getDeclaringClass() == Lexer.class
+					&& type.getMethod("setLine", int.class).getDeclaringClass() == Lexer.class
+					&& type.getMethod("getCharPositionInLine").getDeclaringClass() == Lexer.class
+					&& type.getMethod("setCharPositionInLine", int.class).getDeclaringClass() == Lexer.class) {
+					flags |= FLAG_DEFAULT_LINE_POS;
+				}
 			}
 			catch (NoSuchMethodException | SecurityException | LinkageError ignored) {
 				// Conservatively leave bits unset.
@@ -84,13 +95,9 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	/** Per-instance cached fast-path bitmask for this concrete {@link Lexer} subclass. */
 	private final int lexerFastFlags = LEXER_FAST_FLAGS.get(getClass()).intValue();
 
-	final boolean isDefaultSkipEligible() {
-		return (lexerFastFlags & FLAG_DEFAULT_SKIP) != 0;
-	}
-
-	final boolean isDefaultChannelEligible() {
-		return (lexerFastFlags & FLAG_DEFAULT_CHANNEL) != 0;
-	}
+	final boolean isDefaultSkipEligible() { return (lexerFastFlags & FLAG_DEFAULT_SKIP) != 0; }
+	final boolean isDefaultChannelEligible() { return (lexerFastFlags & FLAG_DEFAULT_CHANNEL) != 0; }
+	final boolean isDefaultLinePosEligible() { return (lexerFastFlags & FLAG_DEFAULT_LINE_POS) != 0; }
 
 	/**
 	 * Compact (&lt;= 35 B {@code MaxInlineSize}) guard for in-place leading

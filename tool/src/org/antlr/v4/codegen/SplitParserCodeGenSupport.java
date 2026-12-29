@@ -176,6 +176,9 @@ public final class SplitParserCodeGenSupport {
 				ParserFile file = controller.parserFile(fileName);
 				controller.setRoot(file);
 				file.parser = controller.parser(file);
+				if (target.supportsStaticParserDfa()) {
+					StaticDfaCodeGenSupport.populateStaticParserDfa(gen.g, file.parser);
+				}
 				return file;
 			}
 			if (sourceType == SourceType.SOURCE_CONTEXTS) {

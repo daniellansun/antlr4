@@ -12,7 +12,6 @@ import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.NotNull;
-import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
@@ -22,7 +21,6 @@ import org.stringtemplate.v4.STErrorListener;
 import org.stringtemplate.v4.STGroup;
 import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.StringRenderer;
-import org.stringtemplate.v4.misc.STMessage;
 
 /**
  * Abstract target language backend defining code-generation escaping, typing,
@@ -498,47 +496,7 @@ public abstract class Target {
 	 */
 	@NotNull
 	protected STErrorListener createTemplateErrorListener() {
-		return new STErrorListener() {
-			/**
-			 * Forwards a StringTemplate compile-time error to the tool error manager.
-			 * @param msg template diagnostic
-			 */
-			@Override
-			public void compileTimeError(STMessage msg) {
-				reportError(msg);
-			}
-
-			/**
-			 * Forwards a StringTemplate run-time error to the tool error manager.
-			 * @param msg template diagnostic
-			 */
-			@Override
-			public void runTimeError(STMessage msg) {
-				reportError(msg);
-			}
-
-			/**
-			 * Forwards a StringTemplate I/O error to the tool error manager.
-			 * @param msg template diagnostic
-			 */
-			@Override
-			public void IOError(STMessage msg) {
-				reportError(msg);
-			}
-
-			/**
-			 * Forwards a StringTemplate internal error to the tool error manager.
-			 * @param msg template diagnostic
-			 */
-			@Override
-			public void internalError(STMessage msg) {
-				reportError(msg);
-			}
-
-			private void reportError(STMessage msg) {
-				getCodeGenerator().tool.errMgr.toolError(ErrorType.STRING_TEMPLATE_WARNING, msg.cause, msg.toString());
-			}
-		};
+		return TargetTemplateSupport.createErrorListener(this);
 	}
 
 	/**
@@ -949,6 +907,31 @@ public abstract class Target {
 	 * @since 4.13.2.25
 	 */
 	public boolean supportsFlatCst() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target supports opt-in AOT static lexer DFA
+	 * generation ({@code -static-lexer-dfa}). Defaults to {@code false} so
+	 * non-Java targets and default Java builds remain byte-identical.
+	 *
+	 * @return {@code true} when static lexer DFA code generation is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsStaticLexerDfa() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target supports opt-in AOT bounded hybrid
+	 * parser SLL DFA generation ({@code -static-parser-dfa}). Defaults to
+	 * {@code false} so non-Java targets and default Java builds remain
+	 * byte-identical.
+	 *
+	 * @return {@code true} when static parser DFA code generation is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsStaticParserDfa() {
 		return false;
 	}
 

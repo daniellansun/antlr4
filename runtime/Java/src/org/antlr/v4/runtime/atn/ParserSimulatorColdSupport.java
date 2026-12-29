@@ -6,6 +6,8 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.NoViableAltException;
 import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
@@ -13,6 +15,7 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.Vocabulary;
 import org.antlr.v4.runtime.VocabularyImpl;
+import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -21,12 +24,114 @@ import org.antlr.v4.runtime.misc.Nullable;
 import java.util.ArrayList;
 
 /**
- * Package-private cold diagnostics, static no-viable-alt construction, and
- * repeated-EOF cycle detection helpers extracted from {@link ParserATNSimulator}.
+ * Package-private cold diagnostics, static no-viable-alt construction, flat
+ * SLL-conflict full-context handoff, and repeated-EOF cycle detection helpers
+ * extracted from {@link ParserATNSimulator}.
  */
 final class ParserSimulatorColdSupport {
 
 	private ParserSimulatorColdSupport() {
+	}
+
+	/**
+	 * Out-of-line ({@code > 325 B FreqInlineSize}) full-context conflict handoff
+	 * invoked when {@link FlatParserDfaTable#walkOrWarm} returns
+	 * {@link FlatParserDfaTable#WALK_SLL_CONFLICT} or an {@code EF7} guard slot
+	 * code ({@code <= -FlatParserDfaTable.GUARD_RETURN_BASE}) in
+	 * {@link PredictionMode#LL} mode. Hosts the identity-checked {@code EF7}
+	 * guard evaluation, fast {@link ShadowFullDFA} warm hit, cold LL
+	 * escalation, and guard-failed live {@link DFAState} fallback so its
+	 * {@code try/finally} handlers never inline into
+	 * {@link ParserATNSimulator#execDFASllWarmMulti}.
+	 *
+	 * @param sim active parser simulator
+	 * @param dfa decision DFA
+	 * @param flat exact {@link FlatParserDfaTable} instance walked for this call
+	 * @param input token stream positioned at the decision start index
+	 * @param outerContext non-null outer rule context
+	 * @param flatAlt conflict or guarded return code from {@link FlatParserDfaTable#walkOrWarm}
+	 * @return final predicted alternative
+	 */
+	static int handleFlatSllConflict(@NotNull ParserATNSimulator sim,
+									 @NotNull DFA dfa,
+									 @Nullable FlatParserDfaTable flat,
+									 @NotNull CommonTokenStream input,
+									 @NotNull ParserRuleContext outerContext,
+									 int flatAlt)
+	{
+		if (!sim.userWantsCtxSensitive) {
+			sim.userWantsCtxSensitive = true;
+		}
+		final int startIndex = input.index();
+		if (sim.isBaseSimulator && !ParserATNSimulator.debug && !ParserATNSimulator.dfa_debug
+				&& !sim.enable_global_context_dfa && !sim.reportAmbiguities
+				&& !(sim.treat_sllk1_conflict_as_ambiguity && input.LA(1) == IntStream.EOF)
+				&& dfa.s0full.get() == null && dfa.atnStartState instanceof DecisionState) {
+			if (flat != null && flatAlt <= -FlatParserDfaTable.GUARD_RETURN_BASE
+					&& sim.tail_call_preserves_sll
+					&& !ReachComputation.needsContextSensitivityReport(sim)) {
+				AtnOptRegistry reg = sim.atn.optRegistry;
+				if (reg != null) {
+					MultiHopContextGuard.FlatGuardSet gs = reg.getFlatParserGuardSet(dfa.decision);
+					int slot = -flatAlt - FlatParserDfaTable.GUARD_RETURN_BASE;
+					if (gs != null && gs.ownerToken == flat
+							&& slot >= 0 && slot < gs.guards.length) {
+						int guardAlt = gs.guards[slot].eval(sim, gs.invokingReturnStates, outerContext);
+						if (guardAlt != ATN.INVALID_ALT_NUMBER) {
+							return guardAlt;
+						}
+					}
+				}
+			}
+			if (input.index() != startIndex) {
+				input.seek(startIndex);
+			}
+			if (sim.atn.shadowFullDfas != null) {
+				final DFA prevDfa = sim.dfa;
+				sim.dfa = dfa;
+				int warmAlt;
+				try {
+					warmAlt = ShadowFullDFA.tryWarmPredict(sim, dfa, input, startIndex, outerContext, false);
+				}
+				finally {
+					sim.dfa = prevDfa;
+				}
+				if (warmAlt != ATN.INVALID_ALT_NUMBER) {
+					sim.publishStaticLl1Seeds();
+					return warmAlt;
+				}
+			}
+			return sim.adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, true, false, false);
+		}
+		// Guard failed (custom subclass, debug, global-context DFA, s0full != null, or reportAmbiguities):
+		// replay through the live DFAState walker identically to execDFASllWarmSlow(kind == 1).
+		DFAState s0 = dfa.s0.get();
+		if (s0 == null) {
+			return sim.adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, false, false, false);
+		}
+		final int m = input.mark();
+		final int idx = input.index();
+		final DFA prevDfa = sim.dfa;
+		sim.dfa = dfa;
+		final byte poolMode = sim.enterPoolSession();
+		ParserATNSimulator.PurePredicateMemo pushedMemo = null;
+		try {
+			if (sim.isBaseSimulator && !ParserATNSimulator.debug && !ParserATNSimulator.dfa_debug && sim.parser != null) {
+				pushedMemo = sim.pushPredMemoFrame(idx);
+			}
+			return sim.execDFA(dfa, input, idx, outerContext, s0, false, outerContext);
+		}
+		finally {
+			if (pushedMemo != null) {
+				sim.popPredMemoFrame(pushedMemo);
+			}
+			sim.dfa = prevDfa;
+			sim.exitPoolSession(poolMode);
+			if (input.index() != idx) {
+				input.seek(idx);
+			}
+			input.release(m);
+		}
 	}
 
 	@NotNull

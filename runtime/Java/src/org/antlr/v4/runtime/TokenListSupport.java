@@ -42,26 +42,70 @@ final class TokenListSupport {
 			| (charPos & 0x3FFL);
 	}
 
-	static CommonToken unpackCompactToken(Tuple2<? extends TokenSource, CharStream> source, long rec, int index) {
+	static long packCompactLineFree(int start, int len, int type, int channel) {
+		return Long.MIN_VALUE
+			| (((long) start) << 36)
+			| (((long) (type + 1)) << TokenList.COMPACT_TYPE_SHIFT)
+			| (((long) channel) << TokenList.COMPACT_CHANNEL_SHIFT)
+			| (len & 0xFFFFFFL);
+	}
+
+	static int lineFreeStart(long rec) {
+		return (int) ((rec >>> 36) & 0x7FFFFFFL);
+	}
+
+	static int lineFreeLen(long rec) {
+		return (int) (rec & 0xFFFFFFL);
+	}
+
+	static int compactRecordStart(long rec) {
+		return rec < 0L ? lineFreeStart(rec) : (int) (rec >>> TokenList.COMPACT_START_SHIFT);
+	}
+
+	static CommonToken unpackCompactToken(TokenList list, long rec, int index) {
+		if (rec < 0L) {
+			return unpackCompactLineFreeToken(list, rec, index);
+		}
 		int start = (int) (rec >>> TokenList.COMPACT_START_SHIFT);
 		int len = (int) ((rec >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
 		int type = ((int) ((rec >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
 		int channel = (int) ((rec >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L);
 		int line = (int) ((rec >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
 		int charPos = (int) (rec & 0x3FFL);
-		CommonToken ct = new CommonToken(source, type, channel, start, start + len - 1, line, charPos);
+		CommonToken ct = new CommonToken(list.packedSource, type, channel, start, start + len - 1, line, charPos);
 		ct.index = index;
 		return ct;
 	}
 
-	static CommonToken unpackWideToken(Tuple2<? extends TokenSource, CharStream> source, long mA, long mB, int index) {
-		int start = (int) (mA >>> 32);
+	private static CommonToken unpackCompactLineFreeToken(TokenList list, long rec, int index) {
+		int start = lineFreeStart(rec);
+		int len = lineFreeLen(rec);
+		int type = compactType(rec);
+		int channel = compactChannel(rec);
+		long lc = list.resolveLineAndCharPos(start);
+		CommonToken ct = new CommonToken(list.packedSource, type, channel, start, start + len - 1,
+			(int) (lc >>> 32), (int) lc);
+		ct.index = index;
+		return ct;
+	}
+
+	static CommonToken unpackWideToken(TokenList list, long mA, long mB, int index) {
+		int start = (int) (mA >>> 32) & 0x7FFFFFFF;
 		int type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
 		int channel = (int) (mA & 0xFFFFL);
 		int stop = (int) (mB >>> 32);
-		int line = (int) ((mB >>> 12) & 0xFFFFFL);
-		int charPos = (int) (mB & 0xFFFL);
-		CommonToken ct = new CommonToken(source, type, channel, start, stop, line, charPos);
+		int line;
+		int charPos;
+		if (mA < 0L) {
+			long lc = list.resolveLineAndCharPos(start);
+			line = (int) (lc >>> 32);
+			charPos = (int) lc;
+		}
+		else {
+			line = (int) ((mB >>> 12) & 0xFFFFFL);
+			charPos = (int) (mB & 0xFFFL);
+		}
+		CommonToken ct = new CommonToken(list.packedSource, type, channel, start, stop, line, charPos);
 		ct.index = index;
 		return ct;
 	}
@@ -74,8 +118,9 @@ final class TokenListSupport {
 
 	/**
 	 * Expands {@code count} compact 1-long records in {@code pageA[from .. from + count)}
-	 * in-place into wide 2-long records across {@code (pageA, pageB)}, allowing
-	 * flat batch scanning to continue cleanly across already-wide pages.
+	 * in-place into wide 2-long records across {@code (pageA, pageB)}, preserving
+	 * bit-63 line-free records without eager {@link LineIndex} materialization
+	 * or coordinate truncation.
 	 *
 	 * @param pageA backing low/compact page array
 	 * @param pageB backing wide-coordinate page array
@@ -85,14 +130,22 @@ final class TokenListSupport {
 	static void expandCompactRangeToWide(long[] pageA, long[] pageB, int from, int count) {
 		for (int i = from, end = from + count; i < end; i++) {
 			long c = pageA[i];
-			int st = (int) (c >>> TokenList.COMPACT_START_SHIFT);
-			int ln = (int) ((c >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
 			int tp1 = (int) ((c >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL);
 			int ch = (int) ((c >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L);
-			int li = (int) ((c >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
-			int cp = (int) (c & 0x3FFL);
-			pageA[i] = (((long) st) << 32) | (((long) tp1) << 16) | (ch & 0xFFFFL);
-			pageB[i] = (((long) (st + ln - 1)) << 32) | (((long) li) << 12) | (cp & 0xFFFL);
+			if (c < 0L) {
+				int st = lineFreeStart(c);
+				int ln = lineFreeLen(c);
+				pageA[i] = Long.MIN_VALUE | (((long) st) << 32) | (((long) tp1) << 16) | (ch & 0xFFFFL);
+				pageB[i] = ((long) (st + ln - 1)) << 32;
+			}
+			else {
+				int st = (int) (c >>> TokenList.COMPACT_START_SHIFT);
+				int ln = (int) ((c >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
+				int li = (int) ((c >>> TokenList.COMPACT_LINE_SHIFT) & 0x3FFFL);
+				int cp = (int) (c & 0x3FFL);
+				pageA[i] = (((long) st) << 32) | (((long) tp1) << 16) | (ch & 0xFFFFL);
+				pageB[i] = (((long) (st + ln - 1)) << 32) | (((long) li) << 12) | (cp & 0xFFFL);
+			}
 		}
 	}
 
@@ -422,6 +475,8 @@ final class TokenListSupport {
 		list.curPackedA = null;
 		list.curPackedB = null;
 		list.packedSize = 0;
+		list.lineIndex = null;
+		list.lineFreeState = 0;
 		if (keepPage0 && list.packedMetaA != null && list.packedMetaA[0] != null) {
 			if (list.packedMetaA.length > TokenList.MAX_REUSABLE_PACKED_DIR) {
 				list.packedMetaA = Arrays.copyOf(list.packedMetaA, TokenList.MAX_REUSABLE_PACKED_DIR);

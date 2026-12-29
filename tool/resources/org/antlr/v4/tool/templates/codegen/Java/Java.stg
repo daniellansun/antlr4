@@ -342,6 +342,10 @@ case <f.ruleIndex>:
 <endif>
 
 	<atn>
+<if(!parser.splitParser && parser.staticDfaSegments)>
+
+	<StaticDfaSupport(parser.staticDfaSegments, "org.antlr.v4.runtime.atn.StaticParserDfaSupport")>
+<endif>
 }
 >>
 
@@ -985,7 +989,28 @@ Lexer(lexer, atn, actionFuncs, sempredFuncs, flatActions, flatSempreds, flatSemp
 	<dumpActions(lexer, "", actionFuncs, sempredFuncs, flatActions, flatSempreds, flatSempredHelpers)>
 
 	<atn>
+<if(lexer.staticDfaSegments)>
+
+	<StaticDfaSupport(lexer.staticDfaSegments, "org.antlr.v4.runtime.dfa.StaticLexerDfaSupport")>
+<endif>
 }
+>>
+
+StaticDfaSupport(segments, supportClass) ::= <<
+private static final class StaticDfaHolder {
+	<segments:{s | private static final String _S<i0> = "<s>";}; separator="\n">
+	static String get(int index) {
+		switch (index) {
+			<segments:{s | case <i0>: return _S<i0>;}; separator="\n">
+			default: return null;
+		}
+	}
+}
+private static final class StaticDfaSource extends <supportClass>.BlobSource {
+	@Override public int getSegmentCount() { return <length(segments)>; }
+	@Override public String getSegment(int index) { return StaticDfaHolder.get(index); }
+}
+static { <supportClass>.register(_ATN, new StaticDfaSource()); }
 >>
 
 SerializedATN(model) ::= <<

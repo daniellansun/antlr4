@@ -65,14 +65,49 @@ final class CodePointFrontierScanner {
 		if (targetChannel != Token.DEFAULT_CHANNEL) {
 			return null;
 		}
-		final DFAState ds0 = recog._interp.atn.modeToDFA[recog._mode].s0.get();
+		final DFA dfa = recog._interp.atn.modeToDFA[recog._mode];
+		final DFAState ds0 = dfa.s0.get();
 		if (ds0 == null) {
-			return null;
+			return nextAotStringToken(recog, input, dfa, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, tokenIndex);
 		}
 		CommonToken ct = scanAsciiToken(recog, input, ds0, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, true);
 		if (ct != null) {
 			ct.index = tokenIndex;
 		}
+		return ct;
+	}
+
+	@Nullable
+	private static CommonToken nextAotStringToken(@NotNull Lexer recog,
+												  @NotNull CodePointCharStream.CodePointStringCharStream input,
+												  @NotNull DFA dfa,
+												  int keepChannel,
+												  int tokenIndex)
+	{
+		if (!org.antlr.v4.runtime.atn.LexerMintermEdgeCache.hasAotLexer(dfa.atnStartState)
+				|| recog._hitEOF || recog._token != null || recog._text != null
+				|| !recog._interp.isFastStringReady() || LexerATNSimulator.debug) {
+			return null;
+		}
+		int flags = (recog.isDefaultSkipEligible() ? 1 : 0) | (recog.isFastHiddenChannelEligible() ? 2 : 0);
+		int flagsAndKeep = (flags << 12) | ((keepChannel + 1) & 0xFFF);
+		long res = org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.scanAotSingleStringToken(
+			dfa, recog, input.str, input.size, input.position, flagsAndKeep);
+		if (res == Long.MIN_VALUE) {
+			return null;
+		}
+		int acceptPos = (int) (res >>> 32);
+		int type = (int) ((res >>> 16) & 0xFFFFL);
+		int channel = (int) (res & 0xFFFFL);
+		input.position = acceptPos;
+		if (acceptPos >= input.size) {
+			recog._hitEOF = true;
+		}
+		recog._type = type;
+		recog._channel = channel;
+		CommonToken ct = new CommonToken(recog._tokenFactorySourcePair, type, channel,
+			recog._tokenStartCharIndex, acceptPos - 1, recog._tokenStartLine, recog._tokenStartCharPositionInLine);
+		ct.index = tokenIndex;
 		return ct;
 	}
 

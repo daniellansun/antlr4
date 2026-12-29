@@ -16,7 +16,6 @@ import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Predicate;
-import org.antlr.v4.runtime.misc.Utils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,6 +25,8 @@ import java.util.List;
 
 /** A set of utility routines useful for all kinds of ANTLR trees. */
 public class Trees {
+	private static final int INITIAL_STACK_CAPACITY = 32;
+
 	/** Print out a whole tree in LISP form. {@link #getNodeText} is used on the
 	 *  node payloads to get the text for the nodes.  Detect
 	 *  parse trees and extract data appropriately.
@@ -56,19 +57,105 @@ public class Trees {
 	 * @return the LISP-style text
 	 */
 	public static String toStringTree(@NotNull final Tree t, @Nullable final List<String> ruleNames) {
-		String s = Utils.escapeWhitespace(getNodeText(t, ruleNames), false);
-		if ( t.getChildCount()==0 ) return s;
-		StringBuilder buf = new StringBuilder();
-		buf.append("(");
-		s = Utils.escapeWhitespace(getNodeText(t, ruleNames), false);
-		buf.append(s);
-		buf.append(' ');
-		for (int i = 0; i<t.getChildCount(); i++) {
-			if ( i>0 ) buf.append(' ');
-			buf.append(toStringTree(t.getChild(i), ruleNames));
+		String rootText = getNodeText(t, ruleNames);
+		int rootChildCount = t.getChildCount();
+		if (rootChildCount <= 0) {
+			return escapeWhitespaceFast(rootText);
 		}
-		buf.append(")");
+		StringBuilder buf = new StringBuilder(64);
+		buf.append('(');
+		appendEscapedWhitespace(buf, rootText);
+		Tree[] nodeStack = new Tree[INITIAL_STACK_CAPACITY];
+		int[] idxStack = new int[INITIAL_STACK_CAPACITY];
+		int[] countStack = new int[INITIAL_STACK_CAPACITY];
+		int top = 0;
+		nodeStack[0] = t;
+		idxStack[0] = 0;
+		countStack[0] = rootChildCount;
+		while (top >= 0) {
+			int idx = idxStack[top];
+			int count = countStack[top];
+			if (idx >= count) {
+				buf.append(')');
+				nodeStack[top] = null;
+				top--;
+				continue;
+			}
+			idxStack[top] = idx + 1;
+			Tree child = nodeStack[top].getChild(idx);
+			buf.append(' ');
+			String childText = getNodeText(child, ruleNames);
+			int childCount = child.getChildCount();
+			if (childCount <= 0) {
+				appendEscapedWhitespace(buf, childText);
+			}
+			else {
+				buf.append('(');
+				appendEscapedWhitespace(buf, childText);
+				top++;
+				if (top == nodeStack.length) {
+					int nextCap = doubledStackCapacity(nodeStack.length, 1);
+					nodeStack = Arrays.copyOf(nodeStack, nextCap);
+					idxStack = Arrays.copyOf(idxStack, nextCap);
+					countStack = Arrays.copyOf(countStack, nextCap);
+				}
+				nodeStack[top] = child;
+				idxStack[top] = 0;
+				countStack[top] = childCount;
+			}
+		}
 		return buf.toString();
+	}
+
+	private static String escapeWhitespaceFast(String s) {
+		int len = s.length();
+		for (int i = 0; i < len; i++) {
+			char c = s.charAt(i);
+			if (c == '\t' || c == '\n' || c == '\r') {
+				int cap = len > Integer.MAX_VALUE - 8 ? Integer.MAX_VALUE : (len + 8);
+				StringBuilder buf = new StringBuilder(cap);
+				buf.append(s, 0, i);
+				appendEscapedFrom(buf, s, i, len);
+				return buf.toString();
+			}
+		}
+		return s;
+	}
+
+	private static void appendEscapedWhitespace(StringBuilder buf, String s) {
+		int len = s.length();
+		appendEscapedFrom(buf, s, 0, len);
+	}
+
+	private static void appendEscapedFrom(StringBuilder buf, String s, int from, int len) {
+		int start = from;
+		for (int i = from; i < len; i++) {
+			char c = s.charAt(i);
+			if (c == '\t') {
+				buf.append(s, start, i).append("\\t");
+				start = i + 1;
+			}
+			else if (c == '\n') {
+				buf.append(s, start, i).append("\\n");
+				start = i + 1;
+			}
+			else if (c == '\r') {
+				buf.append(s, start, i).append("\\r");
+				start = i + 1;
+			}
+		}
+		if (start < len) {
+			buf.append(s, start, len);
+		}
+	}
+
+	private static int doubledStackCapacity(int currentLen, int neededExtra) {
+		if (neededExtra > Integer.MAX_VALUE - currentLen) {
+			throw new OutOfMemoryError("Tree traversal stack size overflow");
+		}
+		int minCap = currentLen + neededExtra;
+		int doubled = currentLen >= (Integer.MAX_VALUE >>> 1) ? Integer.MAX_VALUE : (currentLen << 1);
+		return Math.max(doubled, minCap);
 	}
 
 	/**
@@ -148,9 +235,10 @@ public class Trees {
 		List<Tree> ancestors = new ArrayList<>();
 		t = t.getParent();
 		while ( t!=null ) {
-			ancestors.add(0, t); // insert at start
+			ancestors.add(t);
 			t = t.getParent();
 		}
+		Collections.reverse(ancestors);
 		return ancestors;
 	}
 
@@ -215,18 +303,40 @@ public class Trees {
 	public static void _findAllNodes(ParseTree t, int index, boolean findTokens,
 									 List<? super ParseTree> nodes)
 	{
-		// check this node (the root) first
-		if ( findTokens && t instanceof TerminalNode ) {
-			TerminalNode tnode = (TerminalNode)t;
-			if ( tnode.getSymbol().getType()==index ) nodes.add(t);
+		if (t == null) {
+			return;
 		}
-		else if ( !findTokens && t instanceof ParserRuleContext ) {
-			ParserRuleContext ctx = (ParserRuleContext)t;
-			if ( ctx.getRuleIndex() == index ) nodes.add(t);
-		}
-		// check children
-		for (int i = 0; i < t.getChildCount(); i++){
-			_findAllNodes(t.getChild(i), index, findTokens, nodes);
+		ParseTree[] stack = new ParseTree[INITIAL_STACK_CAPACITY];
+		int top = 0;
+		stack[0] = t;
+		while (top >= 0) {
+			ParseTree cur = stack[top];
+			stack[top] = null;
+			top--;
+			if (findTokens && cur instanceof TerminalNode) {
+				TerminalNode tnode = (TerminalNode) cur;
+				if (tnode.getSymbol().getType() == index) {
+					nodes.add(cur);
+				}
+			}
+			else if (!findTokens && cur instanceof ParserRuleContext) {
+				ParserRuleContext ctx = (ParserRuleContext) cur;
+				if (ctx.getRuleIndex() == index) {
+					nodes.add(cur);
+				}
+			}
+			int n = cur.getChildCount();
+			if (n > 0) {
+				if (n > stack.length - (top + 1)) {
+					stack = Arrays.copyOf(stack, doubledStackCapacity(stack.length, n - (stack.length - (top + 1))));
+				}
+				for (int i = n - 1; i >= 0; i--) {
+					ParseTree child = cur.getChild(i);
+					if (child != null) {
+						stack[++top] = child;
+					}
+				}
+			}
 		}
 	}
 
@@ -235,14 +345,32 @@ public class Trees {
 	 * @param t root included in the result
 	 * @return {@code t} and every node under it
 	 * @since 4.5.1
- 	 */
+	 */
 	public static List<ParseTree> getDescendants(ParseTree t) {
 		List<ParseTree> nodes = new ArrayList<>();
-		nodes.add(t);
-
-		int n = t.getChildCount();
-		for (int i = 0 ; i < n ; i++){
-			nodes.addAll(getDescendants(t.getChild(i)));
+		if (t == null) {
+			return nodes;
+		}
+		ParseTree[] stack = new ParseTree[INITIAL_STACK_CAPACITY];
+		int top = 0;
+		stack[0] = t;
+		while (top >= 0) {
+			ParseTree cur = stack[top];
+			stack[top] = null;
+			top--;
+			nodes.add(cur);
+			int n = cur.getChildCount();
+			if (n > 0) {
+				if (n > stack.length - (top + 1)) {
+					stack = Arrays.copyOf(stack, doubledStackCapacity(stack.length, n - (stack.length - (top + 1))));
+				}
+				for (int i = n - 1; i >= 0; i--) {
+					ParseTree child = cur.getChild(i);
+					if (child != null) {
+						stack[++top] = child;
+					}
+				}
+			}
 		}
 		return nodes;
 	}
@@ -260,7 +388,7 @@ public class Trees {
 	}
 
 	/** Find smallest subtree of t enclosing range startTokenIndex..stopTokenIndex
-	 *  inclusively using postorder traversal.  Recursive depth-first-search.
+	 *  inclusively using iterative postorder depth-first search.
 	 *
 	 * @param t tree to search
 	 * @param startTokenIndex inclusive start token index
@@ -273,19 +401,43 @@ public class Trees {
 																	int startTokenIndex, // inclusive
 																	int stopTokenIndex)  // inclusive
 	{
-		int n = t.getChildCount();
-		for (int i = 0; i<n; i++) {
-			ParseTree child = t.getChild(i);
-			ParserRuleContext r = getRootOfSubtreeEnclosingRegion(child, startTokenIndex, stopTokenIndex);
-			if ( r!=null ) return r;
-		}
-		if ( t instanceof ParserRuleContext ) {
-			ParserRuleContext r = (ParserRuleContext) t;
-			if ( startTokenIndex>=r.getStart().getTokenIndex() && // is range fully contained in t?
-				 (r.getStop()==null || stopTokenIndex<=r.getStop().getTokenIndex()) )
-			{
-				// note: r.getStop()==null likely implies that we bailed out of parser and there's nothing to the right
-				return r;
+		ParseTree[] nodeStack = new ParseTree[INITIAL_STACK_CAPACITY];
+		int[] idxStack = new int[INITIAL_STACK_CAPACITY];
+		int[] countStack = new int[INITIAL_STACK_CAPACITY];
+		int top = 0;
+		nodeStack[0] = t;
+		idxStack[0] = 0;
+		countStack[0] = t.getChildCount();
+		while (top >= 0) {
+			int idx = idxStack[top];
+			int count = countStack[top];
+			if (idx < count) {
+				idxStack[top] = idx + 1;
+				ParseTree child = nodeStack[top].getChild(idx);
+				if (child != null) {
+					top++;
+					if (top == nodeStack.length) {
+						int nextCap = doubledStackCapacity(nodeStack.length, 1);
+						nodeStack = Arrays.copyOf(nodeStack, nextCap);
+						idxStack = Arrays.copyOf(idxStack, nextCap);
+						countStack = Arrays.copyOf(countStack, nextCap);
+					}
+					nodeStack[top] = child;
+					idxStack[top] = 0;
+					countStack[top] = child.getChildCount();
+				}
+				continue;
+			}
+			ParseTree cur = nodeStack[top];
+			nodeStack[top] = null;
+			top--;
+			if (cur instanceof ParserRuleContext) {
+				ParserRuleContext r = (ParserRuleContext) cur;
+				if (startTokenIndex >= r.getStart().getTokenIndex()
+						&& (r.getStop() == null || stopTokenIndex <= r.getStop().getTokenIndex())) {
+					// note: r.getStop()==null likely implies that we bailed out of parser and there's nothing to the right
+					return r;
+				}
 			}
 		}
 		return null;
@@ -323,20 +475,49 @@ public class Trees {
 
 	/** Return first node satisfying the pred
 	 *
- 	 * @param t node to test, then its children
+	 * @param t node to test, then its children
 	 * @param pred test applied to each node
 	 * @return the first node for which {@code pred} returns {@code true}, or {@code null}
 	 * @since 4.5.1
 	 */
 	public static Tree findNodeSuchThat(Tree t, Predicate<Tree> pred) {
-		if ( pred.eval(t) ) return t;
-
-		if ( t==null ) return null;
-
-		int n = t.getChildCount();
-		for (int i = 0 ; i < n ; i++){
-			Tree u = findNodeSuchThat(t.getChild(i), pred);
-			if ( u!=null ) return u;
+		if (pred.eval(t)) {
+			return t;
+		}
+		if (t == null) {
+			return null;
+		}
+		int rootCount = t.getChildCount();
+		if (rootCount == 0) {
+			return null;
+		}
+		Tree[] stack = new Tree[Math.max(INITIAL_STACK_CAPACITY, rootCount)];
+		int top = -1;
+		for (int i = rootCount - 1; i >= 0; i--) {
+			stack[++top] = t.getChild(i);
+		}
+		while (top >= 0) {
+			Tree cur = stack[top];
+			stack[top] = null;
+			top--;
+			if (pred.eval(cur)) {
+				if (cur != null) {
+					return cur;
+				}
+				continue;
+			}
+			if (cur == null) {
+				continue;
+			}
+			int n = cur.getChildCount();
+			if (n > 0) {
+				if (n > stack.length - (top + 1)) {
+					stack = Arrays.copyOf(stack, doubledStackCapacity(stack.length, n - (stack.length - (top + 1))));
+				}
+				for (int i = n - 1; i >= 0; i--) {
+					stack[++top] = cur.getChild(i);
+				}
+			}
 		}
 		return null;
 	}
@@ -386,6 +567,21 @@ public class Trees {
 		return true;
 	}
 
+	private static final class PureEvalFrame<V> {
+		final RuleNode ruleNode;
+		final int childCount;
+		final List<V> childValues;
+		List<Token> tokens;
+		int nextChild;
+
+		PureEvalFrame(RuleNode ruleNode) {
+			this.ruleNode = ruleNode;
+			int count = ruleNode.getChildCount();
+			this.childCount = count;
+			this.childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
+		}
+	}
+
 	@SuppressWarnings("unchecked")
 	private static <V> Object evaluatePureTreeInternal(@NotNull ParseTree node,
 													   @NotNull PureSemanticSpec<V> spec,
@@ -393,39 +589,54 @@ public class Trees {
 		if (node instanceof TerminalNode) {
 			return spec.onTerminal(((TerminalNode) node).getSymbol());
 		}
-		RuleNode ruleNode = (RuleNode) node;
-		RuleContext ctx = ruleNode.getRuleContext();
-		int count = ruleNode.getChildCount();
-		List<V> childValues = count == 0 ? Collections.<V>emptyList() : new ArrayList<V>(count);
-		List<Token> tokens = null;
-		for (int i = 0; i < count; i++) {
-			ParseTree child = ruleNode.getChild(i);
-			if (child instanceof TerminalNode) {
-				Token tok = ((TerminalNode) child).getSymbol();
-				if (tokens == null) {
-					tokens = new ArrayList<Token>(count);
+		PureEvalFrame<V>[] stack = (PureEvalFrame<V>[]) new PureEvalFrame<?>[INITIAL_STACK_CAPACITY];
+		int top = 0;
+		stack[0] = new PureEvalFrame<V>((RuleNode) node);
+		while (true) {
+			PureEvalFrame<V> frame = stack[top];
+			if (frame.nextChild < frame.childCount) {
+				ParseTree child = frame.ruleNode.getChild(frame.nextChild++);
+				if (child instanceof TerminalNode) {
+					Token tok = ((TerminalNode) child).getSymbol();
+					if (frame.tokens == null) {
+						frame.tokens = new ArrayList<Token>(frame.childCount);
+					}
+					frame.tokens.add(tok);
+					frame.childValues.add(spec.onTerminal(tok));
 				}
-				tokens.add(tok);
-				childValues.add(spec.onTerminal(tok));
-			}
-			else {
-				Object childVal = evaluatePureTreeInternal(child, spec, throwOnReject);
-				if (childVal == PURE_SEMANTIC_REJECTED) {
-					return PURE_SEMANTIC_REJECTED;
+				else {
+					top++;
+					if (top == stack.length) {
+						stack = Arrays.copyOf(stack, doubledStackCapacity(stack.length, 1));
+					}
+					stack[top] = new PureEvalFrame<V>((RuleNode) child);
 				}
-				childValues.add((V) childVal);
+				continue;
 			}
+			Object reduced = reducePureFrame(frame, spec, throwOnReject);
+			stack[top] = null;
+			top--;
+			if (reduced == PURE_SEMANTIC_REJECTED || top < 0) {
+				return reduced;
+			}
+			stack[top].childValues.add((V) reduced);
 		}
-		List<Token> tokenList = tokens != null ? tokens : Collections.<Token>emptyList();
+	}
+
+	private static <V> Object reducePureFrame(PureEvalFrame<V> frame,
+											  PureSemanticSpec<V> spec,
+											  boolean throwOnReject) {
+		RuleContext ctx = frame.ruleNode.getRuleContext();
+		List<Token> tokenList = frame.tokens != null ? frame.tokens : Collections.<Token>emptyList();
 		int ruleIndex = ctx.getRuleIndex();
 		int altNum = ctx.getAltNumber();
-		if (!spec.validateAlt(ruleIndex, altNum, childValues, tokenList)) {
+		if (!spec.validateAlt(ruleIndex, altNum, frame.childValues, tokenList)) {
 			if (throwOnReject) {
 				throw new IllegalStateException("PureSemanticSpec rejected rule " + ruleIndex + " alt " + altNum);
 			}
 			return PURE_SEMANTIC_REJECTED;
 		}
-		return spec.reduceAlt(ruleIndex, altNum, childValues, tokenList);
+		return spec.reduceAlt(ruleIndex, altNum, frame.childValues, tokenList);
 	}
 
 	private Trees() {

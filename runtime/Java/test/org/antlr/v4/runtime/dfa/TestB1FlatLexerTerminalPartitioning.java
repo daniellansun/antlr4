@@ -345,7 +345,14 @@ public class TestB1FlatLexerTerminalPartitioning {
 				for (int i = 1 << tbl.classShift; i < tbl.trans.length; i++) {
 					int edge = tbl.trans[i];
 					if (edge > 0) {
-						assertTrue("Positive compact edge must stay in 1..numNonTerminal", edge <= nonTermStates);
+						int targetId = edge & FlatLexerTable.STATE_ID_MASK;
+						assertTrue("Positive compact edge must stay in 1..numNonTerminal",
+							targetId >= 1 && targetId <= nonTermStates);
+						boolean stamped = (edge & FlatLexerTable.NEEDS_META_BIT) != 0;
+						boolean expected = (tbl.stateMeta[targetId]
+							& (FlatLexerTable.FLAG_HAS_SELF_LOOP
+								| (FlatLexerTable.META_KIND_MASK << FlatLexerTable.META_KIND_SHIFT))) != 0;
+						assertEquals("NEEDS_META_BIT must match accept/self-loop metadata", expected, stamped);
 					}
 					else if (edge <= -2) {
 						int tId = -edge - 1;
@@ -728,16 +735,17 @@ public class TestB1FlatLexerTerminalPartitioning {
 		long ovfB = FlatLexerByteScanner.scanPage(tbl2, ovfBytes, ((long) ovfBytes.length) << 32, out, sim,
 			FlatLexerTable.packPageParams(0, 64, 3, 0));
 		assertEquals(FlatLexerTable.STOP_OVERFLOW, (int) ((ovfB >>> 16) & 0xFL));
-		// Verify byte[] handleComplexToken directly on stale epoch (kwTable == null -> -STOP_SLOW)
+		// Verify byte[] handleComplexToken directly on stale epoch (kwTable == null -> STOP_SLOW << 16)
 		dfa.clear();
 		assertFalse(tbl2.resolveKeywordTable() != null);
 		java.lang.reflect.Method byteComplex = FlatLexerByteScanner.class.getDeclaredMethod(
-			"handleComplexToken", FlatLexerTable.class, byte[].class, long.class, LexerATNSimulator.class, int.class, long.class);
+			"handleComplexToken", FlatLexerTable.class, byte[].class, long[].class,
+			LexerATNSimulator.class, long.class, int.class, long.class);
 		byteComplex.setAccessible(true);
 		long staleByteComplex = ((Long) byteComplex.invoke(null, tbl2, "$ ".getBytes(StandardCharsets.ISO_8859_1),
-			(2L << 32), sim, FlatLexerTable.packPageParams(0, 64, 3, 0),
+			out, sim, (2L << 32), FlatLexerTable.packPageParams(0, 64, 3, 0),
 			FlatLexerTableSupport.encodeComplexInput(tbl2.startTransTable()['$'], FlatLexerTable.WALK_LINE_BREAK))).longValue();
-		assertEquals(-FlatLexerTable.STOP_SLOW, staleByteComplex);
+		assertEquals(((long) FlatLexerTable.STOP_SLOW) << 16, staleByteComplex);
 	}
 
 	@Test

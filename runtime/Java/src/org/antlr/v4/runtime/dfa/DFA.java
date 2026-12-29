@@ -21,7 +21,6 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -275,9 +274,13 @@ public class DFA {
 		fastSkipFlags = 0;
 		fastHiddenFlags = 0;
 		fastHiddenChannel = -1;
-		flatLexer = null;
+		FlatLexerTable curFlat = flatLexer;
+		if (curFlat == null || !curFlat.isAot()
+				|| !org.antlr.v4.runtime.atn.LexerMintermEdgeCache.hasAotLexer(atnStartState)) {
+			flatLexer = null;
+		}
 		if (flatState != null) {
-			flatState.resetForClear();
+			flatState.resetForClear(this);
 		}
 		states.clear();
 		nextStateNumber.set(0);
@@ -314,14 +317,11 @@ public class DFA {
 	 */
 	public final boolean ensureFlatLexerReady(int tokensHint) {
 		DFAState ds0 = s0.get();
-		if (ds0 == null) {
-			FlatLexerState fs = flatState;
-			if (fs != null && fs.missesAndRebuilds >= 0) {
-				fs.armProbing();
-			}
-			return false;
+		FlatLexerTable tbl = flatLexer;
+		if (tbl != null && (tbl.isAot() || (ds0 != null && tbl.startState == ds0 && tbl.buildEpoch == clearEpoch))) {
+			return true;
 		}
-		return getOrBuildFlatLexer(ds0, tokensHint) != null;
+		return DfaFlatSupport.getOrBuildFlatLexer(this, ds0, tokensHint) != null;
 	}
 
 	/**
@@ -346,10 +346,18 @@ public class DFA {
 										 @NotNull LexerATNSimulator interp,
 										 int packedParams)
 	{
-		DFAState ds0 = s0.get();
 		FlatLexerTable tbl = flatLexer;
-		if (ds0 == null || tbl == null || tbl.startState != ds0 || tbl.buildEpoch != clearEpoch) {
-			return -1L;
+		if (tbl == null) {
+			if (!org.antlr.v4.runtime.atn.LexerMintermEdgeCache.hasAotLexer(atnStartState)
+					|| (tbl = DfaFlatSupport.tryAttachAotLexer(this)) == null) {
+				return -1L;
+			}
+		}
+		else if (!tbl.isAot()) {
+			DFAState ds0 = s0.get();
+			if (ds0 == null || tbl.startState != ds0 || tbl.buildEpoch != clearEpoch) {
+				return -1L;
+			}
 		}
 		return tbl.scanPage(data, outCompact, pos, interp, packedParams);
 	}
@@ -378,10 +386,18 @@ public class DFA {
 		if (pos < 0 || limit < 0 || limit > data.length) {
 			return (((long) Math.max(0, pos)) << 32) | (((long) FlatLexerTable.STOP_SLOW) << 16);
 		}
-		DFAState ds0 = s0.get();
 		FlatLexerTable tbl = flatLexer;
-		if (ds0 == null || tbl == null || tbl.startState != ds0 || tbl.buildEpoch != clearEpoch) {
-			return -1L;
+		if (tbl == null) {
+			if (!org.antlr.v4.runtime.atn.LexerMintermEdgeCache.hasAotLexer(atnStartState)
+					|| (tbl = DfaFlatSupport.tryAttachAotLexer(this)) == null) {
+				return -1L;
+			}
+		}
+		else if (!tbl.isAot()) {
+			DFAState ds0 = s0.get();
+			if (ds0 == null || tbl.startState != ds0 || tbl.buildEpoch != clearEpoch) {
+				return -1L;
+			}
 		}
 		return FlatLexerByteScanner.scanPage(tbl, data, posAndLimit, outCompact, interp, packedParams);
 	}
@@ -424,31 +440,8 @@ public class DFA {
 										 int outLimit,
 										 @NotNull int[] cursor)
 	{
-		DFAState ds0 = s0.get();
-		if (ds0 == null) {
-			FlatLexerState fs = flatState;
-			if (fs != null && fs.missesAndRebuilds >= 0) {
-				fs.armProbing();
-			}
-			return -1;
-		}
-		FlatLexerTable tbl = getOrBuildFlatLexer(ds0, outLimit - cursor[5]);
+		FlatLexerTable tbl = DfaFlatSupport.getOrBuildFlatLexer(this, s0.get(), outLimit - cursor[5]);
 		return tbl != null ? tbl.scanBatch(data, limit, outCompact, outLimit, cursor) : -1;
-	}
-
-	@Nullable
-	private FlatLexerTable getOrBuildFlatLexer(@NotNull DFAState ds0, int requested) {
-		FlatLexerTable tbl = flatLexer;
-		if (tbl != null && tbl.buildEpoch == clearEpoch) {
-			if (tbl.startState == ds0) {
-				return tbl;
-			}
-			if (tbl.startState == null) {
-				return null;
-			}
-		}
-		FlatLexerState fs = flatState;
-		return fs != null ? fs.tryWarmupAndBuild(this, ds0, requested) : null;
 	}
 
 	int stateCount() {
@@ -458,6 +451,11 @@ public class DFA {
 	@Nullable
 	FlatLexerTable rawFlatLexer() {
 		return flatLexer;
+	}
+
+	@Nullable
+	FlatLexerState rawFlatState() {
+		return flatState;
 	}
 
 	boolean casFlatLexer(@Nullable FlatLexerTable expect, @Nullable FlatLexerTable update) {
@@ -471,6 +469,9 @@ public class DFA {
 	}
 
 	void recordFlatMiss(@NotNull FlatLexerTable expected) {
+		if (expected.isAot()) {
+			return;
+		}
 		FlatLexerState fs = flatState;
 		if (fs != null) {
 			fs.recordMiss(this, expected);

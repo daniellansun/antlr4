@@ -427,4 +427,242 @@ final class ParserPredicateSupport {
 		}
 		return containsPredicate ? pairs.toArray(new DFAState.PredPrediction[0]) : null;
 	}
+
+	/**
+	 * Resolves a dead-end {@link SimulatorState} by recovering an alternative
+	 * that dipped into outer context or reached a {@link RuleStopState}, using
+	 * a zero-allocation ascending-alternative predicate path when eligible.
+	 *
+	 * @param sim active parser simulator
+	 * @param input token stream
+	 * @param startIndex decision start token index
+	 * @param previous last viable simulator state before the dead end
+	 * @return winning recovered alternative
+	 */
+	static int handleNoViableAlt(@NotNull ParserATNSimulator sim,
+								 @NotNull TokenStream input,
+								 int startIndex,
+								 @NotNull SimulatorState previous)
+	{
+		if (previous.s0 != null) {
+			ATNConfigSet configs = previous.s0.configs;
+			ATNConfig[] arr = configs.elementsArray();
+			int size = configs.size();
+			long altMask = 0L;
+			int minAlt = Integer.MAX_VALUE;
+			int maxAlt = 0;
+			int minUnpredicatedOuterAlt = Integer.MAX_VALUE;
+			boolean hasHighAlt = false;
+			int outerCount = 0;
+
+			for (int i = 0; i < size; i++) {
+				ATNConfig config = arr[i];
+				if (isOuterConfig(config)) {
+					int alt = config.getAlt();
+					outerCount++;
+					if (alt < minAlt) {
+						minAlt = alt;
+					}
+					if (alt > maxAlt) {
+						maxAlt = alt;
+					}
+					if (alt >= 0 && alt < 64) {
+						altMask |= (1L << alt);
+					}
+					else {
+						hasHighAlt = true;
+					}
+					if (config.getSemanticContext() == SemanticContext.NONE && alt < minUnpredicatedOuterAlt) {
+						minUnpredicatedOuterAlt = alt;
+					}
+				}
+			}
+
+			if (outerCount > 0) {
+				if ((!hasHighAlt && (altMask & (altMask - 1L)) == 0L) || !configs.hasSemanticContext()) {
+					return minAlt;
+				}
+				if (isEligibleForZeroAllocFallback(sim, hasHighAlt, minAlt, maxAlt, outerCount)) {
+					if (minUnpredicatedOuterAlt == minAlt) {
+						return minAlt;
+					}
+					long candMask = minUnpredicatedOuterAlt < 64
+						? (altMask & ((1L << minUnpredicatedOuterAlt) - 1L))
+						: altMask;
+					if (canEvalWithoutAbsorption(arr, size, candMask)) {
+						int fallbackAlt = minUnpredicatedOuterAlt != Integer.MAX_VALUE
+							? minUnpredicatedOuterAlt
+							: minAlt;
+						return evalPredicatedNoViableAltFast(sim, input, startIndex, previous, candMask, fallbackAlt);
+					}
+				}
+				return evalPredicatedNoViableAltSlow(sim, input, startIndex, previous, arr, size, maxAlt);
+			}
+		}
+
+		throw sim.noViableAlt(input, previous.outerContext,
+			previous.s0 != null ? previous.s0.configs : new ATNConfigSet(), startIndex);
+	}
+
+	private static boolean isEligibleForZeroAllocFallback(ParserATNSimulator sim,
+														  boolean hasHighAlt,
+														  int minAlt,
+														  int maxAlt,
+														  int outerCount)
+	{
+		return sim.isBaseSimulator
+			&& !ParserATNSimulator.debug
+			&& !ParserATNSimulator.dfa_debug
+			&& !hasHighAlt
+			&& minAlt >= 1
+			&& maxAlt < 64
+			&& outerCount <= 64;
+	}
+
+	private static boolean isOuterConfig(ATNConfig config) {
+		return config.getReachesIntoOuterContext() || config.getState() instanceof RuleStopState;
+	}
+
+	private static boolean canEvalWithoutAbsorption(ATNConfig[] arr, int size, long candMask) {
+		for (long m = candMask; m != 0L; m &= (m - 1L)) {
+			if (!isAltSafeWithoutAbsorption(arr, size, Long.numberOfTrailingZeros(m))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean isAltSafeWithoutAbsorption(ATNConfig[] arr, int size, int alt) {
+		int distinctCount = 0;
+		int distinctPrecCount = 0;
+		boolean hasOperator = false;
+		for (int i = 0; i < size; i++) {
+			ATNConfig config = arr[i];
+			if (config.getAlt() != alt || !isOuterConfig(config)) {
+				continue;
+			}
+			SemanticContext sc = config.getSemanticContext();
+			if (sc == null) {
+				return false;
+			}
+			if (isDuplicatePredForAlt(arr, i, alt, sc)) {
+				continue;
+			}
+			distinctCount++;
+			if (sc instanceof SemanticContext.Operator) {
+				hasOperator = true;
+			}
+			else if (sc instanceof SemanticContext.PrecedencePredicate) {
+				distinctPrecCount++;
+			}
+			if ((hasOperator && distinctCount >= 2) || distinctPrecCount >= 2) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean isDuplicatePredForAlt(ATNConfig[] arr, int limitIdx, int alt, SemanticContext sc) {
+		for (int j = 0; j < limitIdx; j++) {
+			ATNConfig prev = arr[j];
+			if (prev.getAlt() == alt && isOuterConfig(prev)) {
+				SemanticContext prevSc = prev.getSemanticContext();
+				if (prevSc == sc || (prevSc != null && prevSc.equals(sc))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static int evalPredicatedNoViableAltFast(ParserATNSimulator sim,
+													 TokenStream input,
+													 int startIndex,
+													 SimulatorState previous,
+													 long candMask,
+													 int fallbackAlt)
+	{
+		ATNConfigSet configs = previous.s0.configs;
+		ATNConfig[] arr = configs.elementsArray();
+		int size = configs.size();
+		int stopIndex = input.index();
+		try {
+			input.seek(startIndex);
+			for (long m = candMask; m != 0L; m &= (m - 1L)) {
+				int alt = Long.numberOfTrailingZeros(m);
+				if (evalAltPredicates(sim, arr, size, alt, previous.outerContext)) {
+					return alt;
+				}
+			}
+		}
+		finally {
+			input.seek(stopIndex);
+		}
+		return fallbackAlt;
+	}
+
+	private static boolean evalAltPredicates(ParserATNSimulator sim,
+											 ATNConfig[] arr,
+											 int size,
+											 int alt,
+											 ParserRuleContext outerContext)
+	{
+		for (int i = 0; i < size; i++) {
+			ATNConfig config = arr[i];
+			if (config.getAlt() != alt || !isOuterConfig(config)) {
+				continue;
+			}
+			SemanticContext sc = config.getSemanticContext();
+			if (isDuplicatePredForAlt(arr, i, alt, sc)) {
+				continue;
+			}
+			if (sim.evalSemanticContext(sc, outerContext, alt)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static int evalPredicatedNoViableAltSlow(ParserATNSimulator sim,
+													 TokenStream input,
+													 int startIndex,
+													 SimulatorState previous,
+													 ATNConfig[] arr,
+													 int size,
+													 int maxAlt)
+	{
+		BitSet alts = new BitSet(maxAlt + 1);
+		ATNConfigSet filteredConfigs = new ATNConfigSet();
+		for (int i = 0; i < size; i++) {
+			ATNConfig config = arr[i];
+			if (isOuterConfig(config)) {
+				alts.set(config.getAlt());
+				filteredConfigs.add(config);
+			}
+		}
+
+		if (alts.cardinality() == 1) {
+			return alts.nextSetBit(0);
+		}
+
+		SemanticContext[] altToPred = sim.getPredsForAmbigAlts(alts, filteredConfigs, maxAlt);
+		if (altToPred != null) {
+			DFAState.PredPrediction[] predicates = sim.getPredicatePredictions(alts, altToPred);
+			if (predicates != null) {
+				int stopIndex = input.index();
+				try {
+					input.seek(startIndex);
+					BitSet filteredAlts = sim.evalSemanticContext(predicates, previous.outerContext, false);
+					if (!filteredAlts.isEmpty()) {
+						return filteredAlts.nextSetBit(0);
+					}
+				}
+				finally {
+					input.seek(stopIndex);
+				}
+			}
+		}
+
+		return alts.nextSetBit(0);
+	}
 }

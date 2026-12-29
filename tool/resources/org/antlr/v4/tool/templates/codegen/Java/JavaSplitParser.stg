@@ -23,6 +23,10 @@ ParserDFA(parser, atn) ::= <<
 	<atn>
 
 	static String getSerializedATN() { return _serializedATN; }
+<if(parser.staticDfaSegments)>
+
+	<StaticDfaSupport(parser.staticDfaSegments, "org.antlr.v4.runtime.atn.StaticParserDfaSupport")>
+<endif>
 }
 >>
 

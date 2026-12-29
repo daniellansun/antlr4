@@ -118,6 +118,14 @@ public abstract class Recognizer extends OutputModelObject {
 	 * {@code true} when the grammar is abstract.
 	 */
 	public boolean abstractRecognizer;
+	/**
+	 * Optional 4-aligned {@code 65,532}-byte Base64 segments for opt-in
+	 * {@code -static-lexer-dfa} or {@code -static-parser-dfa} AOT tables, or
+	 * {@code null} when disabled or ineligible.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public List<String> staticDfaSegments;
 
 	/**
 	 * Serialized ATN, or {@code null} when this model omits ATN serialization.

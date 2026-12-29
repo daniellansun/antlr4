@@ -56,15 +56,23 @@ final class FlatLexerTableBuilder {
 	}
 
 	/**
-	 * Snapshots all reachable ASCII states of lexer mode {@code dfa} rooted at
-	 * {@code ds0} into an immutable {@link FlatLexerTable}, or returns
-	 * {@code null} when {@code ds0} is not eligible for flat execution.
-	 *
-	 * @param dfa lexer mode DFA being snapshotted
-	 * @param ds0 start {@link DFAState} for the lexer mode
-	 * @param epoch current clear epoch recorded for staleness checks
-	 * @param startEdgeTick monotonic ASCII edge tick captured prior to BFS
-	 * @return an immutable {@link FlatLexerTable}, or {@code null} if ineligible
+	 * Pair of a compiled immutable {@link FlatLexerTable} and its optional
+	 * identity-bound {@code EF8} {@link FlatLexerNonAsciiWalker.NonAsciiSidecar}.
+	 */
+	static final class BuildResult {
+		@NotNull final FlatLexerTable table;
+		@Nullable final Object nonAsciiSidecar;
+
+		BuildResult(@NotNull FlatLexerTable table, @Nullable Object nonAsciiSidecar) {
+			this.table = table;
+			this.nonAsciiSidecar = nonAsciiSidecar;
+		}
+	}
+
+	/**
+	 * Snapshots all reachable ASCII (and any materialized non-ASCII minterm)
+	 * states of lexer mode {@code dfa} rooted at {@code ds0} into an immutable
+	 * {@link FlatLexerTable}, or returns {@code null} when ineligible.
 	 */
 	@Nullable
 	static FlatLexerTable build(@NotNull DFA dfa,
@@ -72,13 +80,37 @@ final class FlatLexerTableBuilder {
 								int epoch,
 								int startEdgeTick)
 	{
+		BuildResult res = buildWithSidecar(dfa, ds0, epoch, startEdgeTick);
+		return res != null ? res.table : null;
+	}
+
+	/**
+	 * Builds an immutable {@link FlatLexerTable} together with its optional
+	 * identity-bound {@code EF8} non-ASCII minterm sidecar (built strictly when
+	 * materialized non-ASCII edges already exist in {@link org.antlr.v4.runtime.atn.LexerMintermEdgeCache}).
+	 */
+	@Nullable
+	static BuildResult buildWithSidecar(@NotNull DFA dfa,
+										@NotNull DFAState ds0,
+										int epoch,
+										int startEdgeTick)
+	{
 		if (ds0.isAcceptState() || ds0.predicates != null || !ds0.isStaticLexerStart()) {
 			return null;
 		}
+		final org.antlr.v4.runtime.atn.LexerMintermEdgeCache mintermCache =
+			org.antlr.v4.runtime.atn.LexerMintermEdgeCache.getForFlatBuild(dfa, ds0, epoch);
+		final int numMinterms = (mintermCache != null
+				&& mintermCache.hasMaterializedNonAsciiEdges()
+				&& mintermCache.getMintermCount() > 0
+				&& mintermCache.getMintermCount() <= FlatLexerNonAsciiWalker.MAX_FLAT_NON_ASCII_MINTERMS)
+			? mintermCache.getMintermCount()
+			: 0;
+
 		final int stateSnapshot = dfa.stateCount();
 		final IdentityObjectIntMap idMap = new IdentityObjectIntMap(
 			Math.max(16, Math.min(stateSnapshot, FlatLexerTable.MAX_FLAT_STATES)));
-		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap);
+		final DFAState[] queue = collectReachableStates(ds0, stateSnapshot, idMap, numMinterms > 0 ? mintermCache : null, numMinterms);
 		int numStates = idMap.size();
 
 		final LexerKeywordTable kwTable = LexerKeywordTable.getForModeStart(dfa.atnStartState);
@@ -127,18 +159,26 @@ final class FlatLexerTableBuilder {
 
 		long[] selfMasks = new long[(numNonTerminal + 1) << 1];
 		short[] raw = buildRawTransitions(nonTermStates, numNonTerminal, idMap, remap, meta, selfMasks);
+		short[] rawHi = numMinterms > 0
+			? buildRawHiTransitions(nonTermStates, numNonTerminal, idMap, remap, mintermCache, numMinterms)
+			: null;
+		boolean[] nonAsciiSelfLoops = FlatLexerExclusionScanner.proveNonAsciiSelfLoops(
+			dfa, nonTermStates, numNonTerminal, meta, selfMasks);
 		if (numNonTerminal > FlatLexerHopcroftMinimizer.MINIMIZE_MIN_NON_TERMINAL) {
-			FlatLexerHopcroftMinimizer.Result min =
-				FlatLexerHopcroftMinimizer.minimize(raw, meta, numNonTerminal, numStates);
+			FlatLexerHopcroftMinimizer.Result min = FlatLexerHopcroftMinimizer.minimize(
+				raw, meta, numNonTerminal, numStates, nonAsciiSelfLoops, rawHi, rawHi != null ? numMinterms : 0);
 			if (min != null) {
 				raw = min.raw;
 				meta = min.meta;
 				selfMasks = min.selfMasks;
 				numNonTerminal = min.numNonTerminal;
 				numStates = min.numStates;
+				nonAsciiSelfLoops = min.nonAsciiSelfLoops;
+				rawHi = min.rawHi;
 			}
 		}
-		final short[] startTrans = buildStartDispatch(raw, meta);
+		selfMasks = FlatLexerExclusionScanner.tagExclusionStates(numNonTerminal, meta, selfMasks, nonAsciiSelfLoops);
+		final short[] startTrans = buildStartDispatch(raw, meta, selfMasks);
 
 		final int atnRules = dfa.atnStartState.atn.ruleToStartState != null
 			? dfa.atnStartState.atn.ruleToStartState.length
@@ -162,7 +202,7 @@ final class FlatLexerTableBuilder {
 			directTrans = null;
 			cClass = new byte[128];
 			int[] shiftOut = new int[1];
-			compactTrans = compressTransitions(raw, numNonTerminal, cClass, shiftOut);
+			compactTrans = compressTransitions(raw, meta, numNonTerminal, cClass, shiftOut);
 			shift = shiftOut[0];
 		}
 
@@ -176,11 +216,17 @@ final class FlatLexerTableBuilder {
 		}
 		int hiddenCh = dfa.getFastHiddenChannel();
 		int hiddenEmitWord = resolveFastHiddenEmitWord(raw, meta, hiddenLo, hiddenCh);
-		return new FlatLexerTable(
+		final boolean hasNonAscii = rawHi != null && numMinterms > 0;
+		FlatLexerTable table = new FlatLexerTable(
 			dfa, ds0, epoch, stateSnapshot, startEdgeTick,
 			startTrans, directTrans, cClass, shift, compactTrans, meta, selfMasks,
 			skipLo, dfa.isFastSkipCrFree(), ds0.hasFastSkipSpaceTabOnly(),
-			hiddenLo, hiddenCh, dfa.isFastHiddenCrFree(), hiddenEmitWord);
+			hiddenLo, hiddenCh, dfa.isFastHiddenCrFree(), hiddenEmitWord,
+			hasNonAscii ? FlatLexerTable.TFLAG_HAS_NON_ASCII : (byte) 0);
+		Object sidecar = hasNonAscii
+			? FlatLexerNonAsciiWalker.buildSidecar(table, mintermCache, rawHi, numNonTerminal, numMinterms)
+			: null;
+		return new BuildResult(table, sidecar);
 	}
 
 	/**
@@ -232,7 +278,9 @@ final class FlatLexerTableBuilder {
 
 	private static DFAState[] collectReachableStates(@NotNull DFAState ds0,
 													 int stateSnapshot,
-													 @NotNull IdentityObjectIntMap idMap)
+													 @NotNull IdentityObjectIntMap idMap,
+													 @Nullable org.antlr.v4.runtime.atn.LexerMintermEdgeCache mintermCache,
+													 int numMinterms)
 	{
 		DFAState[] queue = new DFAState[Math.min(Math.max(32, stateSnapshot + 8), FlatLexerTable.MAX_FLAT_STATES + 1)];
 		int numStates = 1;
@@ -255,8 +303,56 @@ final class FlatLexerTableBuilder {
 					queue[nextId] = target;
 				}
 			}
+			if (mintermCache != null) {
+				for (int m = 0; m < numMinterms; m++) {
+					DFAState target = mintermCache.getByMinterm(s, m);
+					if (target == null || target == ATNSimulator.ERROR || target.predicates != null) {
+						continue;
+					}
+					if (numStates < FlatLexerTable.MAX_FLAT_STATES && idMap.putIfAbsent(target, numStates + 1)) {
+						int nextId = ++numStates;
+						if (nextId >= queue.length) {
+							queue = Arrays.copyOf(queue, Math.min(FlatLexerTable.MAX_FLAT_STATES + 1, queue.length << 1));
+						}
+						queue[nextId] = target;
+					}
+				}
+			}
 		}
 		return queue;
+	}
+
+	@Nullable
+	private static short[] buildRawHiTransitions(@NotNull DFAState[] nonTermStates,
+												 int numNonTerminal,
+												 @NotNull IdentityObjectIntMap idMap,
+												 @NotNull int[] remap,
+												 @NotNull org.antlr.v4.runtime.atn.LexerMintermEdgeCache mintermCache,
+												 int numMinterms)
+	{
+		final short[] rawHi = new short[(numNonTerminal + 1) * numMinterms];
+		Arrays.fill(rawHi, FlatLexerTable.EDGE_MISS);
+		boolean anyMaterialized = false;
+		for (int id = 1; id <= numNonTerminal; id++) {
+			DFAState s = nonTermStates[id];
+			int row = id * numMinterms;
+			for (int m = 0; m < numMinterms; m++) {
+				DFAState target = mintermCache.getByMinterm(s, m);
+				if (target == ATNSimulator.ERROR) {
+					rawHi[row + m] = FlatLexerTable.EDGE_ERROR;
+					anyMaterialized = true;
+				}
+				else if (target != null && target.predicates == null) {
+					int bfsId = idMap.get(target);
+					if (bfsId != 0) {
+						int tId = remap[bfsId];
+						rawHi[row + m] = tId > numNonTerminal ? (short) -(tId + 1) : (short) tId;
+						anyMaterialized = true;
+					}
+				}
+			}
+		}
+		return anyMaterialized ? rawHi : null;
 	}
 
 	private static short[] buildRawTransitions(@NotNull DFAState[] nonTermStates,
@@ -370,7 +466,7 @@ final class FlatLexerTableBuilder {
 	 *       {@code s + START_SELF_LOOP_BASE} ({@code 4097..8192}).</li>
 	 * </ul>
 	 */
-	private static short[] buildStartDispatch(@NotNull short[] raw, @NotNull int[] meta) {
+	private static short[] buildStartDispatch(@NotNull short[] raw, @NotNull int[] meta, @NotNull long[] selfMasks) {
 		final short[] start = new short[128];
 		final int row = 1 << 7;
 		final int sealedPlainMask = FlatLexerTable.FLAG_HAS_SELF_LOOP
@@ -402,6 +498,7 @@ final class FlatLexerTableBuilder {
 				int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
 				if ((kind == FlatLexerTable.KIND_PLAIN || kind == FlatLexerTable.KIND_PLAIN_KEYWORD)
 						&& (m & sealedPlainMask) == sealedPlainWant
+						&& (selfMasks[edge << 1] & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) == 0L
 						&& raw[(edge << 7) | '\r'] == FlatLexerTable.EDGE_ERROR) {
 					start[c] = (short) (edge + FlatLexerTable.START_SELF_LOOP_BASE);
 				}
@@ -426,6 +523,7 @@ final class FlatLexerTableBuilder {
 	}
 
 	private static short[] compressTransitions(@NotNull short[] raw,
+											   @NotNull int[] meta,
 											   int numNonTerminal,
 											   @NotNull byte[] cClass,
 											   @NotNull int[] shiftOut)
@@ -461,12 +559,18 @@ final class FlatLexerTableBuilder {
 			shift++;
 		}
 		shiftOut[0] = shift;
+		final int needsMetaMask = FlatLexerTable.FLAG_HAS_SELF_LOOP
+			| (FlatLexerTable.META_KIND_MASK << FlatLexerTable.META_KIND_SHIFT);
 		final short[] compactTrans = new short[(numNonTerminal + 1) << shift];
 		for (int id = 1; id <= numNonTerminal; id++) {
 			int dstRow = id << shift;
 			int srcRow = id << 7;
 			for (int cls = 0; cls < numClasses; cls++) {
-				compactTrans[dstRow | cls] = raw[srcRow | repChar[cls]];
+				short edge = raw[srcRow | repChar[cls]];
+				if (edge > 0 && (meta[edge] & needsMetaMask) != 0) {
+					edge = (short) (edge | FlatLexerTable.NEEDS_META_BIT);
+				}
+				compactTrans[dstRow | cls] = edge;
 			}
 		}
 		return compactTrans;

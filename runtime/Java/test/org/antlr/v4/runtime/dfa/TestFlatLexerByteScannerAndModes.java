@@ -394,17 +394,18 @@ public class TestFlatLexerByteScannerAndModes {
 
 		long maskCrNoLf = (1L << '\r') | (1L << ' ');
 		for (String s : new String[] { "\r\np", " \r\np", "\rp", " \rp" }) {
-			assertTrue(FlatLexerTableSupport.scanLeadingRun(s, s.length(), 0, maskCrNoLf, true) >= 0L);
+			assertTrue(FlatLexerLineBreakWalker.scanLeadingRun(s, s.length(), 0, maskCrNoLf, true) >= 0L);
 		}
-		assertEquals(-1L, FlatLexerTableSupport.scanLeadingRun(repeatChar('\n', 16395) + "p", 16396, 0, (1L << '\n'), true));
+		assertEquals(-1L, FlatLexerLineBreakWalker.scanLeadingRun(repeatChar('\n', 16395) + "p", 16396, 0, (1L << '\n'), true));
 
+		long[] scratch = new long[1];
 		int baseBoth = ((FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE) << 12) | 1;
 		int baseNoSkip = (FlatLexerTable.FLAG_HIDDEN_ELIGIBLE << 12) | 1;
-		assertEquals(-1L, FlatLexerTableSupport.packNonPlain(metaSkip(0), baseNoSkip, 0, 2, 5, 1L << 32));
-		assertEquals(-1L, FlatLexerTableSupport.packNonPlain(metaSkip(0), baseBoth, 0, 5, 5, 1L << 32));
-		assertEquals(-1L, FlatLexerTableSupport.packNonPlain(metaChannel(6, 1, 0), baseBoth, 0, 5, 5, 1L << 32));
-		assertTrue(FlatLexerTableSupport.packNonPlain(metaChannel(6, 0, 0), baseBoth, 0, 2, 5, 1L << 32) >= 0L);
-		assertFalse(FlatLexerTableSupport.isLineBreak("a", 1, 0, 'a'));
+		assertEquals(-FlatLexerTable.STOP_SLOW, FlatLexerTableSupport.packNonPlain(scratch, metaSkip(0), baseNoSkip, (2L << 32), 5, 1L << 32));
+		assertEquals(-FlatLexerTable.STOP_SLOW, FlatLexerTableSupport.packNonPlain(scratch, metaSkip(0), baseBoth, (5L << 32), 5, 1L << 32));
+		assertEquals(-FlatLexerTable.STOP_SLOW, FlatLexerTableSupport.packNonPlain(scratch, metaChannel(6, 1, 0), baseBoth, (5L << 32), 5, 1L << 32));
+		assertEquals(1, FlatLexerTableSupport.packNonPlain(scratch, metaChannel(6, 0, 0), baseBoth, (2L << 32), 5, 1L << 32));
+		assertFalse(FlatLexerLineBreakWalker.isLineBreak("a", 1, 0, 'a'));
 		assertFalse((Boolean) invokeStatic(FlatLexerByteScanner.class, "isLineBreak",
 			new Class<?>[] { byte[].class, int.class, int.class, int.class }, new byte[] { 'a' }, 1, 0, (int) 'a'));
 

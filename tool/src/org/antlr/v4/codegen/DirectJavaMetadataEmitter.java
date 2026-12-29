@@ -71,7 +71,11 @@ final class DirectJavaMetadataEmitter {
 		w.s(p.accessLevel).s("final class ").s(p.name).ln("DFA {")
 			.s("\tprivate ").s(p.name).ln("DFA() { }").nl().push("\t");
 		emitSerializedATN(w, p.atn);
-		w.pop().nl().nl().ln("\tstatic String getSerializedATN() { return _serializedATN; }").c('}');
+		w.pop().nl().nl().ln("\tstatic String getSerializedATN() { return _serializedATN; }");
+		if (p.staticDfaSegments != null && !p.staticDfaSegments.isEmpty()) {
+			DirectJavaStaticDfaEmitter.emitStaticDfaBlock(w, p.staticDfaSegments, false);
+		}
+		w.c('}');
 	}
 
 	private static void emitParserFileContexts(DirectJavaWriter w, ParserFile file) throws IOException {
@@ -185,6 +189,9 @@ final class DirectJavaMetadataEmitter {
 			w.push("\t");
 			emitSerializedATN(w, p.atn);
 			w.pop().nl();
+			if (!p.splitParser && p.staticDfaSegments != null && !p.staticDfaSegments.isEmpty()) {
+				DirectJavaStaticDfaEmitter.emitStaticDfaBlock(w, p.staticDfaSegments, false);
+			}
 		}
 		else if (!hasSempreds && !hasAllowListed) {
 			w.nl();
@@ -280,7 +287,11 @@ final class DirectJavaMetadataEmitter {
 
 		w.push("\t");
 		emitSerializedATN(w, lx.atn);
-		w.pop().nl().c('}');
+		w.pop().nl();
+		if (lx.staticDfaSegments != null && !lx.staticDfaSegments.isEmpty()) {
+			DirectJavaStaticDfaEmitter.emitStaticDfaBlock(w, lx.staticDfaSegments, true);
+		}
+		w.c('}');
 	}
 
 	/**

@@ -159,6 +159,9 @@ public class OutputModelController {
 		if (delegate.getTarget().supportsFlatCst()) {
 			FlatCstCodeGenSupport.populateFlatCst(delegate, g, file.parser);
 		}
+		if (delegate.getTarget().supportsStaticParserDfa()) {
+			StaticDfaCodeGenSupport.populateStaticParserDfa(g, file.parser);
+		}
 
 		return file;
 	}
@@ -198,6 +201,9 @@ public class OutputModelController {
 		}
 		JavaFlatDispatchOptimizer.populateFlatActions(delegate, file.lexer);
 		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.lexer, true);
+		if (delegate.getTarget().supportsStaticLexerDfa()) {
+			StaticDfaCodeGenSupport.populateStaticLexerDfa(g, file.lexer);
+		}
 
 		return file;
 	}

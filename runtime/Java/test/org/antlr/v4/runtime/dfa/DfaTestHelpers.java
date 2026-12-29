@@ -199,8 +199,18 @@ final class DfaTestHelpers {
 		for (int c = 0; c < 128; c++) {
 			charClass[c] = (byte) c;
 		}
+		final int needsMetaMask = FlatLexerTable.FLAG_HAS_SELF_LOOP
+			| (FlatLexerTable.META_KIND_MASK << FlatLexerTable.META_KIND_SHIFT);
+		short[] stamped = new short[raw.length];
+		for (int i = 0; i < raw.length; i++) {
+			short e = raw[i];
+			if (e > 0 && e < meta.length && (meta[e] & needsMetaMask) != 0) {
+				e = (short) (e | FlatLexerTable.NEEDS_META_BIT);
+			}
+			stamped[i] = e;
+		}
 		return new FlatLexerTable(dfa, s0, dfa.getClearEpoch(), stateCount, 0,
-			startTrans, null, charClass, 7, raw, meta, selfMasks,
+			startTrans, null, charClass, 7, stamped, meta, selfMasks,
 			skipLo, skipCrFree, spaceTabOnly, hidLo, hidCh, hidCrFree, hidEmitWord);
 	}
 

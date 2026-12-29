@@ -161,6 +161,28 @@ final class FlatParserDfaBuilder {
 		}
 	}
 
+	static final class BuildOutput {
+		@NotNull final FlatParserDfaTable table;
+		@Nullable final MultiHopContextGuard[] guards;
+		@Nullable final int[] invokingReturnStates;
+
+		BuildOutput(@NotNull FlatParserDfaTable table,
+					@Nullable MultiHopContextGuard[] guards,
+					@Nullable int[] invokingReturnStates)
+		{
+			this.table = table;
+			this.guards = guards;
+			this.invokingReturnStates = invokingReturnStates;
+		}
+
+		@Nullable
+		MultiHopContextGuard.FlatGuardSet toGuardSet() {
+			return guards != null && invokingReturnStates != null
+				? new MultiHopContextGuard.FlatGuardSet(table, guards, invokingReturnStates)
+				: null;
+		}
+	}
+
 	private static void tryBuildAndPublish(@NotNull AtnOptRegistry reg,
 										   @NotNull FlatParserDfaTable.DecisionSlot slot,
 										   @NotNull DFA dfa, int d, int expectedTick) {
@@ -176,10 +198,10 @@ final class FlatParserDfaBuilder {
 			slot.buildState = STATE_BUILDING;
 		}
 		DFAState s0 = dfa.s0.get();
-		FlatParserDfaTable built = null;
+		BuildOutput built = null;
 		try {
 			if (s0 != null && !s0.isAcceptState() && !dfa.isPrecedenceDfa()) {
-				built = build(reg.atn, dfa, s0);
+				built = buildWithGuards(reg.atn, dfa, s0, MIN_FLAT_STATES);
 			}
 		}
 		finally {
@@ -189,9 +211,11 @@ final class FlatParserDfaBuilder {
 				if (built != null && dfa.getClearEpoch() == epoch && dfa.s0.get() == s0
 					&& reg.isCurrent() && slot.edgeTick == expectedTick) {
 					slot.missCount = 0;
-					reg.publishFlatTable(d, built);
+					reg.publishFlatTableWithGuards(d, built.table, built.toGuardSet());
 					slot.buildState = STATE_WARMING;
-					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) reg.compareAndClearFlatTable(d, built);
+					if (dfa.getClearEpoch() != epoch || !reg.isCurrent()) {
+						reg.compareAndClearFlatTable(d, built.table);
+					}
 				}
 				else if (built == null && dfa.getClearEpoch() == epoch && slot.edgeTick == expectedTick) {
 					slot.observedEdgeTick = expectedTick;
@@ -219,6 +243,26 @@ final class FlatParserDfaBuilder {
 
 	@Nullable
 	static FlatParserDfaTable build(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0, int minNonTerm) {
+		BuildOutput out = buildWithGuards(atn, dfa, s0, minNonTerm);
+		return out != null ? out.table : null;
+	}
+
+	/**
+	 * Builds and publishes a flat table plus any {@code EF7} multi-hop guards
+	 * directly into {@link AtnOptRegistry} for unit testing and controlled wiring.
+	 */
+	@Nullable
+	static FlatParserDfaTable buildAndPublishForTest(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0, int minNonTerm) {
+		BuildOutput out = buildWithGuards(atn, dfa, s0, minNonTerm);
+		if (out == null) {
+			return null;
+		}
+		atn.getOptRegistry().publishFlatTableWithGuards(dfa.decision, out.table, out.toGuardSet());
+		return out.table;
+	}
+
+	@Nullable
+	static BuildOutput buildWithGuards(@NotNull ATN atn, @NotNull DFA dfa, @NotNull DFAState s0, int minNonTerm) {
 		final int maxTok = atn.maxTokenType;
 		if (dfa.isPrecedenceDfa() || s0.isAcceptState() || maxTok < 0 || maxTok > MAX_SUPPORTED_TOKEN_TYPE) return null;
 		final int alphaLen = maxTok + 2; // [-1..maxTok] shifted by +1
@@ -231,6 +275,7 @@ final class FlatParserDfaBuilder {
 		stateToId.put(s0, Integer.valueOf(1));
 		nonTerms[1] = s0;
 		int numNonTerm = 1;
+		boolean bfsTruncated = false;
 		for (int q = 1; q <= numNonTerm; q++) {
 			int start = edges.count;
 			edgeBounds[q] = start;
@@ -240,24 +285,87 @@ final class FlatParserDfaBuilder {
 			DFAState[] targets = edges.targets;
 			for (int e = start; e < end; e++) {
 				DFAState target = targets[e];
-				if (target != ATNSimulator.ERROR && !target.isAcceptState()
-					&& !stateToId.containsKey(target) && numNonTerm < MAX_FLAT_STATES) {
-					int id = ++numNonTerm;
-					if (id >= nonTerms.length) {
-						int nextLen = Math.min(MAX_FLAT_STATES + 1, nonTerms.length << 1);
-						nonTerms = Arrays.copyOf(nonTerms, nextLen);
-						edgeBounds = Arrays.copyOf(edgeBounds, nextLen + 1);
+				if (target != ATNSimulator.ERROR && !target.isAcceptState() && !stateToId.containsKey(target)) {
+					if (numNonTerm < MAX_FLAT_STATES) {
+						int id = ++numNonTerm;
+						if (id >= nonTerms.length) {
+							int nextLen = Math.min(MAX_FLAT_STATES + 1, nonTerms.length << 1);
+							nonTerms = Arrays.copyOf(nonTerms, nextLen);
+							edgeBounds = Arrays.copyOf(edgeBounds, nextLen + 1);
+						}
+						stateToId.put(target, Integer.valueOf(id));
+						nonTerms[id] = target;
 					}
-					stateToId.put(target, Integer.valueOf(id));
-					nonTerms[id] = target;
+					else {
+						bfsTruncated = true;
+					}
 				}
 			}
 		}
 		if (numNonTerm < minNonTerm) return null;
 
-		// 2. O(E log E) sparse partition refinement over columns [0..alphaLen-1] into <= 256 equivalence classes.
 		final int[] edgeSyms = edges.syms;
 		final DFAState[] edgeTargets = edges.targets;
+
+		// 1b. EF7: For untruncated non-precedence greedy non-SLL decisions, attempt to build k >= 2 multi-hop guards
+		//     for SLL-conflict accept states reachable at depth >= 2 (trans[] only, never startTrans[]).
+		IdentityHashMap<DFAState, Short> guardedCells = null;
+		MultiHopContextGuard[] builtGuards = null;
+		int guardCount = 0;
+		if (!bfsTruncated && dfa.atnStartState instanceof DecisionState) {
+			DecisionState ds = (DecisionState) dfa.atnStartState;
+			ATNStaticSummary summary = atn.staticSummary;
+			if (!ds.nonGreedy && !ds.sll && summary != null && summary.structuralEpoch == atn.structuralEpoch()
+					&& ds.ruleIndex >= 0 && ds.ruleIndex < summary.ruleCount) {
+				IdentityHashMap<DFAState, Boolean> probed = null;
+				StaticLL1Analyzer analyzer = null;
+				MultiHopContextGuard.CallerIndex callers = null;
+				for (int st = 2; st <= numNonTerm && guardCount < FlatParserDfaTable.MAX_FLAT_GUARDS; st++) {
+					for (int e = edgeBounds[st], end = edgeBounds[st + 1]; e < end; e++) {
+						DFAState target = edgeTargets[e];
+						short baseEnc = encodeTarget(target, stateToId, null);
+						if (baseEnc >= -FlatParserDfaTable.SLL_CONFLICT_BIAS) {
+							continue;
+						}
+						int sllAlt = -(baseEnc + FlatParserDfaTable.SLL_CONFLICT_BIAS);
+						if (sllAlt <= 0 || sllAlt > FlatParserDfaTable.MAX_GUARD_SLL_ALT) {
+							continue;
+						}
+						if (probed == null) {
+							probed = new IdentityHashMap<DFAState, Boolean>(8);
+						}
+						if (probed.put(target, Boolean.TRUE) != null) {
+							continue;
+						}
+						if (analyzer == null) {
+							analyzer = StaticLL1Analyzer.createForSummary(summary);
+							callers = new MultiHopContextGuard.CallerIndex(summary.statesSnapshot, summary.ruleCount);
+						}
+						MultiHopContextGuard g = MultiHopContextGuard.tryBuildForFlatConflict(
+							summary, analyzer, callers, ds.ruleIndex, target, nonTerms, numNonTerm,
+							stateToId, edgeBounds, edgeSyms, edgeTargets);
+						if (g != null) {
+							int slotId = guardCount++;
+							if (builtGuards == null) {
+								builtGuards = new MultiHopContextGuard[4];
+								guardedCells = new IdentityHashMap<DFAState, Short>(8);
+							}
+							else if (slotId == builtGuards.length) {
+								builtGuards = Arrays.copyOf(builtGuards, Math.min(FlatParserDfaTable.MAX_FLAT_GUARDS, slotId << 1));
+							}
+							builtGuards[slotId] = g;
+							short cell = (short) -(FlatParserDfaTable.GUARD_CELL_BIAS + ((slotId << 7) | sllAlt));
+							guardedCells.put(target, Short.valueOf(cell));
+							if (guardCount >= FlatParserDfaTable.MAX_FLAT_GUARDS) {
+								break;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 2. O(E log E) sparse partition refinement over columns [0..alphaLen-1] into <= 256 equivalence classes.
 		final int[] colClass = new int[alphaLen];
 		int[] classSize = new int[16];
 		classSize[0] = alphaLen;
@@ -267,8 +375,9 @@ final class FlatParserDfaBuilder {
 			int start = edgeBounds[st], end = edgeBounds[st + 1];
 			if (start == end) continue;
 			int m = 0;
+			IdentityHashMap<DFAState, Short> rowGuards = (st >= 2) ? guardedCells : null;
 			for (int e = start; e < end; e++) {
-				short enc = encodeTarget(edgeTargets[e], stateToId);
+				short enc = encodeTarget(edgeTargets[e], stateToId, rowGuards);
 				if (enc == FlatParserDfaTable.EDGE_MISS) continue;
 				int col = edgeSyms[e] + 1;
 				if (m == sortBuf.length) sortBuf = Arrays.copyOf(sortBuf, m << 1);
@@ -291,20 +400,29 @@ final class FlatParserDfaBuilder {
 		boolean hasSllConflicts = false;
 		final short[] startTrans = new short[alphaLen];
 		for (int e = edgeBounds[1], end = edgeBounds[2]; e < end; e++) {
-			short enc = encodeTarget(edgeTargets[e], stateToId);
+			short enc = encodeTarget(edgeTargets[e], stateToId, null);
 			if (enc < -FlatParserDfaTable.SLL_CONFLICT_BIAS) hasSllConflicts = true;
 			startTrans[edgeSyms[e] + 1] = enc;
 		}
 		final short[] trans = new short[(numNonTerm + 1) << classShift];
 		for (int st = 1; st <= numNonTerm; st++) {
 			int rowBase = st << classShift;
+			IdentityHashMap<DFAState, Short> rowGuards = (st >= 2) ? guardedCells : null;
 			for (int e = edgeBounds[st], end = edgeBounds[st + 1]; e < end; e++) {
-				short enc = encodeTarget(edgeTargets[e], stateToId);
+				short enc = encodeTarget(edgeTargets[e], stateToId, rowGuards);
 				if (enc < -FlatParserDfaTable.SLL_CONFLICT_BIAS) hasSllConflicts = true;
 				if (enc != FlatParserDfaTable.EDGE_MISS) trans[rowBase | (tokenClass[edgeSyms[e] + 1] & 0xFF)] = enc;
 			}
 		}
-		return new FlatParserDfaTable(tokenClass, startTrans, trans, classShift, numNonTerm, numClasses, hasSllConflicts);
+		FlatParserDfaTable table = new FlatParserDfaTable(tokenClass, startTrans, trans, classShift, numNonTerm, numClasses, hasSllConflicts);
+		if (guardCount > 0) {
+			MultiHopContextGuard[] trimmed = Arrays.copyOf(builtGuards, guardCount);
+			ATNStaticSummary summary = atn.staticSummary;
+			ContextFollowAnalyzer.ContextFollowTable cft = summary != null ? summary.contextFollowTable : null;
+			int[] retTable = cft != null ? cft.invokingReturnStates : InvokingReturnStateSupport.buildInvokingReturnStates(atn);
+			return new BuildOutput(table, trimmed, retTable);
+		}
+		return new BuildOutput(table, null, null);
 	}
 
 	private static int refineClasses(long[] sortBuf, int m, int[] colClass, int[] classSize, int numClasses) {
@@ -333,18 +451,37 @@ final class FlatParserDfaBuilder {
 		return numClasses;
 	}
 
-	private static short encodeTarget(@Nullable DFAState target, @NotNull IdentityHashMap<DFAState, Integer> stateToId) {
+	private static short encodeTarget(@Nullable DFAState target,
+									  @NotNull IdentityHashMap<DFAState, Integer> stateToId,
+									  @Nullable IdentityHashMap<DFAState, Short> guardedCells)
+	{
 		if (target == null) return FlatParserDfaTable.EDGE_MISS;
 		if (target == ATNSimulator.ERROR) return FlatParserDfaTable.EDGE_BAIL;
 		if (!target.isAcceptState()) {
 			Integer id = stateToId.get(target);
 			return id != null ? (short) id.intValue() : FlatParserDfaTable.EDGE_BAIL;
 		}
+		if (guardedCells != null) {
+			Short gCell = guardedCells.get(target);
+			if (gCell != null) {
+				return gCell.shortValue();
+			}
+		}
 		if (target.predicates != null) return FlatParserDfaTable.EDGE_BAIL;
+		ATNConfigSet configs = target.configs;
+		if (configs == null || !configs.isReadOnly()) return FlatParserDfaTable.EDGE_BAIL;
 		int unconf = target.getUnconflictedPrediction();
 		if (unconf > 0) return unconf <= FlatParserDfaTable.MAX_DIRECT_ALT ? (short) (-(unconf + 1)) : FlatParserDfaTable.EDGE_BAIL;
+		if (configs.getConflictInfo() == null) return FlatParserDfaTable.EDGE_BAIL;
 		int pred = target.getPrediction();
 		if (pred <= 0 || pred > FlatParserDfaTable.MAX_DIRECT_ALT) return FlatParserDfaTable.EDGE_BAIL;
-		return target.isLocalExactConflict() ? (short) (-(pred + 1)) : (short) (-(pred + FlatParserDfaTable.SLL_CONFLICT_BIAS));
+		boolean localExact = target.isLocalExactConflict()
+			|| (!configs.getDipsIntoOuterContext() && configs.isExactConflict());
+		if (localExact) {
+			return (short) (-(pred + 1));
+		}
+		return pred <= FlatParserDfaTable.MAX_SLL_CONFLICT_ALT
+			? (short) (-(pred + FlatParserDfaTable.SLL_CONFLICT_BIAS))
+			: FlatParserDfaTable.EDGE_BAIL;
 	}
 }

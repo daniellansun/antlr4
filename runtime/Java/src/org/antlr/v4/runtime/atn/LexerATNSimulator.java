@@ -12,7 +12,6 @@ import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.LexerNoViableAltException;
 import org.antlr.v4.runtime.Token;
-import org.antlr.v4.runtime.dfa.AcceptStateInfo;
 import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.misc.Interval;
@@ -105,9 +104,11 @@ public class LexerATNSimulator extends ATNSimulator {
 	 */
 	private final boolean useFastExec;
 
-	private static boolean hasNoHookOverrides(Class<?> actual) {
-		return LexerSimulatorHooks.hasNoHookOverrides(actual);
-	}
+	/** Set while line-free flat scanning deferred {@link #line}/{@link #charPositionInLine} updates ({@code EF3}). */
+	boolean lazyLineDirty;
+
+	/** Set once {@link #setLine(int)} or {@link #setCharPositionInLine(int)} is called explicitly. */
+	boolean lineManuallyMutated;
 
 	private static String packageName(Class<?> c) {
 		return LexerSimulatorHooks.packageName(c);
@@ -134,7 +135,7 @@ public class LexerATNSimulator extends ATNSimulator {
 		Class<? extends LexerATNSimulator> actual = getClass();
 		Class<? extends LexerATNSimulator> eligible = fastDfaEligibleClass();
 		this.useFastExec = (actual == eligible)
-			|| (eligible == LexerATNSimulator.class && hasNoHookOverrides(actual));
+			|| (eligible == LexerATNSimulator.class && LexerSimulatorHooks.hasNoHookOverrides(actual));
 	}
 
 	/**
@@ -177,6 +178,60 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	/**
+	 * Returns {@code true} iff this simulator and its lexer ATN satisfy all
+	 * static and initial-coordinate preconditions for lazy line-free packed
+	 * batch scanning ({@code EF3}).
+	 *
+	 * @return {@code true} when line-free packed scanning may activate at stream start
+	 * @since 4.13.2.25
+	 */
+	public final boolean isLineFreeStartEligible() {
+		return useFastExec && !lineManuallyMutated && !lazyLineDirty
+			&& line == 1 && charPositionInLine == 0
+			&& atn.maxTokenType <= 1022
+			&& atn.getOptRegistry().isLexerAllModesLineFree();
+	}
+
+	/**
+	 * Returns whether {@link #setLine(int)} or {@link #setCharPositionInLine(int)}
+	 * has been invoked explicitly since construction or the last {@link #reset()}.
+	 *
+	 * @return {@code true} if line/column coordinates were manually mutated
+	 * @since 4.13.2.25
+	 */
+	public final boolean isLineManuallyMutated() {
+		return lineManuallyMutated;
+	}
+
+	/**
+	 * Updates mode and token start index after a line-free flat batch scan and
+	 * marks {@code line}/{@code charPositionInLine} for lazy synchronization.
+	 *
+	 * @param mode active lexer mode
+	 * @param startIndex token start character index
+	 * @since 4.13.2.25
+	 */
+	public final void markLazyLineDirty(int mode, int startIndex) {
+		this.mode = mode;
+		this.startIndex = startIndex;
+		this.lazyLineDirty = true;
+	}
+
+	/**
+	 * Synchronizes internal fast-scanner line and column coordinates without
+	 * marking them manually mutated.
+	 *
+	 * @param line 1-based line number
+	 * @param charPos 0-based character position in line
+	 * @since 4.13.2.25
+	 */
+	public final void syncFastLinePos(int line, int charPos) {
+		this.lazyLineDirty = false;
+		this.line = line;
+		this.charPositionInLine = charPos;
+	}
+
+	/**
 	 * Synchronizes simulator mode, token start index, line, and column from a
 	 * register-resident fast DFA loop before action execution, skip fusion, or
 	 * predicate resolution.
@@ -184,6 +239,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	 * @since 4.13.2.20
 	 */
 	public final void syncFastState(int mode, int startIndex, int line, int charPos) {
+		this.lazyLineDirty = false;
 		this.mode = mode;
 		this.startIndex = startIndex;
 		this.line = line;
@@ -255,13 +311,18 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	public void copyState(@NotNull LexerATNSimulator simulator) {
-		this.charPositionInLine = simulator.charPositionInLine;
-		this.line = simulator.line;
+		this.charPositionInLine = simulator.getCharPositionInLine();
+		this.line = simulator.getLine();
 		this.mode = simulator.mode;
 		this.startIndex = simulator.startIndex;
+		this.lazyLineDirty = false;
+		this.lineManuallyMutated = simulator.lineManuallyMutated;
 	}
 
 	public int match(@NotNull CharStream input, int mode) {
+		if (lazyLineDirty) {
+			LexerSimulatorHooks.syncLazyLinePos(this);
+		}
 		this.mode = mode;
 		int mark = input.mark();
 		try {
@@ -301,6 +362,8 @@ public class LexerATNSimulator extends ATNSimulator {
 		startIndex = -1;
 		line = 1;
 		charPositionInLine = 0;
+		lazyLineDirty = false;
+		lineManuallyMutated = false;
 		mode = Lexer.DEFAULT_MODE;
 		if (closureBusy != null && !closureBusy.isEmpty()) {
 			closureBusy.clear();
@@ -351,30 +414,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	protected int matchATN(@NotNull CharStream input) {
-		final DFA dfa = atn.modeToDFA[mode];
-		final int startEpoch = dfa.getClearEpoch();
-		ATNState startState = atn.modeToStartState.get(mode);
-		ATNConfigSet s0_closure = computeStartState(input, startState);
-		boolean suppressEdge = s0_closure.hasSemanticContext();
-		if (suppressEdge) {
-			s0_closure.clearExplicitSemanticContext();
-		}
-
-		DFAState next;
-		if (!suppressEdge && useFastExec) {
-			next = addStaticStartDFAState(s0_closure);
-		}
-		else {
-			next = addDFAState(s0_closure);
-			if (!suppressEdge) {
-				next.markStaticLexerStart();
-			}
-		}
-		if (!suppressEdge) {
-			next = ColdDfaSupport.publishStartState(dfa, false, next, startEpoch);
-		}
-
-		return execATN(input, next);
+		return LexerSimulatorHooks.matchATN(this, input);
 	}
 
 	protected int execATN(@NotNull CharStream input, @NotNull DFAState ds0) {
@@ -424,6 +464,9 @@ public class LexerATNSimulator extends ATNSimulator {
 
 			if (target.isAcceptState()) {
 				captureSimState(prevAccept, input, target);
+				if (useFastExec && target.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
+					break;
+				}
 			}
 			if (t == IntStream.EOF) {
 				break;
@@ -857,43 +900,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	 * {@code true}.
 	 */
 	protected boolean evaluatePredicate(@NotNull CharStream input, int ruleIndex, int predIndex, boolean speculative) {
-		// assume true if no recognizer was provided
-		if (recog == null) {
-			return true;
-		}
-
-		if (!speculative) {
-			return recog.sempred(null, ruleIndex, predIndex);
-		}
-
-		int savedCharPositionInLine = charPositionInLine;
-		int savedLine = line;
-		if (useFastExec && input instanceof CodePointCharStream) {
-			CodePointCharStream cs = (CodePointCharStream) input;
-			int index = cs.index();
-			try {
-				consume(cs, cs.LA(1));
-				return recog.sempred(null, ruleIndex, predIndex);
-			}
-			finally {
-				charPositionInLine = savedCharPositionInLine;
-				line = savedLine;
-				cs.seek(index);
-			}
-		}
-
-		int index = input.index();
-		int marker = input.mark();
-		try {
-			consume(input);
-			return recog.sempred(null, ruleIndex, predIndex);
-		}
-		finally {
-			charPositionInLine = savedCharPositionInLine;
-			line = savedLine;
-			input.seek(index);
-			input.release(marker);
-		}
+		return LexerSimulatorHooks.evaluatePredicate(this, input, ruleIndex, predIndex, speculative);
 	}
 
 	protected void captureSimState(@NotNull SimState settings,
@@ -966,58 +973,7 @@ public class LexerATNSimulator extends ATNSimulator {
 
 	@NotNull
 	private DFAState addDFAState(@NotNull ATNConfigSet configs, boolean staticStart) {
-		/* the lexer evaluates predicates on-the-fly; by this point configs
-		 * should not contain any configurations with unevaluated predicates.
-		 */
-		assert !configs.hasSemanticContext();
-
-		final DFA dfa = atn.modeToDFA[mode];
-		if (!dfa.states.isEmpty()) {
-			DFAState proposed = new DFAState(dfa, configs);
-			DFAState existing = dfa.states.get(proposed);
-			if (existing != null) {
-				if (staticStart && !existing.isStaticLexerStart()) {
-					existing.markStaticLexerStart();
-					LexerStaticFastPathAnalyzer.computeStaticFastSkipAndHidden(this, dfa, existing);
-				}
-				return existing;
-			}
-		}
-
-		configs.optimizeConfigs(this);
-		DFAState newState = new DFAState(dfa, configs.clone(true));
-
-		ATNConfig firstConfigWithRuleStopState = null;
-		for (int i = 0, n = configs.size(); i < n; i++) {
-			ATNConfig c = configs.get(i);
-			if (c.getState().stateType == ATNState.RULE_STOP) {
-				firstConfigWithRuleStopState = c;
-				break;
-			}
-		}
-
-		if (firstConfigWithRuleStopState != null) {
-			int prediction = atn.ruleToTokenType[firstConfigWithRuleStopState.getState().ruleIndex];
-			LexerActionExecutor lexerActionExecutor = firstConfigWithRuleStopState.getLexerActionExecutor();
-			newState.setAcceptState(new AcceptStateInfo(prediction, lexerActionExecutor));
-			if (lexerActionExecutor == null) {
-				LexerKeywordTable.markIfKeywordAccept(atn, mode, newState, prediction);
-			}
-		}
-
-		newState.initStaticAsciiSelfLoop(0L, 0L, false);
-		if (staticStart) {
-			newState.markStaticLexerStart();
-			LexerStaticFastPathAnalyzer.analyzeStaticStartState(this, dfa, newState);
-		}
-		else if (useFastExec) {
-			LexerStaticFastPathAnalyzer.analyzeState(this, newState);
-		}
-		else if (newState.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
-			newState.markStaticAcyclic();
-		}
-
-		return dfa.addState(newState);
+		return LexerSimulatorHooks.addDFAState(this, configs, staticStart);
 	}
 
 	@NotNull
@@ -1037,18 +993,32 @@ public class LexerATNSimulator extends ATNSimulator {
 	}
 
 	public int getLine() {
+		if (lazyLineDirty) {
+			LexerSimulatorHooks.syncLazyLinePos(this);
+		}
 		return line;
 	}
 
 	public void setLine(int line) {
+		if (lazyLineDirty) {
+			LexerSimulatorHooks.syncLazyLinePos(this);
+		}
+		this.lineManuallyMutated = true;
 		this.line = line;
 	}
 
 	public int getCharPositionInLine() {
+		if (lazyLineDirty) {
+			LexerSimulatorHooks.syncLazyLinePos(this);
+		}
 		return charPositionInLine;
 	}
 
 	public void setCharPositionInLine(int charPositionInLine) {
+		if (lazyLineDirty) {
+			LexerSimulatorHooks.syncLazyLinePos(this);
+		}
+		this.lineManuallyMutated = true;
 		this.charPositionInLine = charPositionInLine;
 	}
 
@@ -1067,6 +1037,9 @@ public class LexerATNSimulator extends ATNSimulator {
 	 * return.</p>
 	 */
 	public void consume(@NotNull CharStream input) {
+		if (lazyLineDirty) {
+			LexerSimulatorHooks.syncLazyLinePos(this);
+		}
 		consume(input, input.LA(1));
 	}
 
