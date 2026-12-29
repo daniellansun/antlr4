@@ -36,6 +36,7 @@
 - `.agents/rules/codegen-and-tool-invariants.md` — Codegen flags, template soundness, Tool startup, and Maven plugin rules (auto-loaded for `tool/**`, `antlr4-maven-plugin/**`).
 - `.agents/rules/opt-plans-and-benchmarks.md` — Roadmap formatting, clean-room spec boundaries, and benchmark isolation rules (auto-loaded for `doc/opt-plans/**`, `doc/perf-reports/**`, `perf-testsuite/**`).
 - `.agents/rules/living-docs-and-archives.md` — Archival directory boundaries, IEC binary units, version provenance, and source/bytecode fact-checking for living docs (auto-loaded for `README.md`, `CONTRIBUTING.md`, `doc/*.md`, `doc/faq/*.md`).
+- `.agents/rules/ci-workflow-invariants.md` — GitHub Actions Maven multi-CDN/SHA-512 caching, Node 24 action verification, and Surefire flag hygiene (auto-loaded for `.github/workflows/*.yml`).
 - `.agents/skills/grok-code-review/SKILL.md` — Strict structural maintainability review.
 - `.agents/skills/adjudicate-and-integrate-opt-plan/SKILL.md` — Comparative study / review adjudication and roadmap integration workflow.
 - `.agents/skills/hotspot-jol-bytecode-audit/SKILL.md` — Multi-mode JOL 0.17 and HotSpot C2 bytecode/inlining audit workflow.
