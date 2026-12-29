@@ -22,7 +22,7 @@ Thank you for your interest in contributing to **`daniellansun/antlr4`** (defaul
      -DJDK_SOURCE_ROOT=../runtime/Java/src \
      -Dperformance.package=
    ```
-   *(Matches [`.github/workflows/build-test.yml`](.github/workflows/build-test.yml) with JVM `-ea` assertions and JaCoCo coverage enabled.)*
+   *(Matches [`.github/workflows/build-test.yml`](.github/workflows/build-test.yml) on JDK 8 with JVM `-ea` assertions and JaCoCo coverage enabled; CI also builds with JDK 8 + Maven `3.9.16` and forks Surefire across JDK 11, 17, 21, and 25 via `-Djvm`.)*
 5. **Sign [`contributors.txt`](contributors.txt)** if you have not done so previously (see [Contributor Certificate of Origin](#contributor-certificate-of-origin) below).
 6. **Open a [pull request](https://docs.github.com/en/pull-requests)** targeting the **`opt`** branch with a clear description of the motivation, behavioral impact, and verification performed.
 
@@ -32,7 +32,7 @@ Thank you for your interest in contributing to **`daniellansun/antlr4`** (defaul
 
 Contributions to this fork must uphold strict compatibility, encapsulation, and performance contracts (see [doc/optimized-fork.md](doc/optimized-fork.md#api-compatibility-and-subclass-contracts)):
 
-* **Java 8 bytecode & nullability contracts:** All shipped JARs target **Java 8+** (classfile major `52`) and must compile cleanly under `NullUsageProcessor` (`@NotNull` / `@Nullable` annotations from `runtime/JavaAnnotations`).
+* **Java 8 bytecode, nullability & Javadoc contracts:** All shipped JARs target **Java 8+** (classfile major `52`), must compile cleanly under `-Xlint -Xlint:-serial` and `NullUsageProcessor` (`@NotNull` / `@Nullable` annotations from `runtime/JavaAnnotations`), and maintain complete, readable multi-line production Javadoc (`@param`/`@return`/`@since`, passing `mvn javadoc:javadoc -Dmaven.javadoc.failOnError=true`).
 * **Strict API compatibility & zero HPPC leakage:**
   * Preserve source and binary compatibility across `me.sunlan:4.13.2.x` (and strict public-type superset compatibility with `com.tunnelvisionlabs:4.9.0`).
   * **Never** expose `com.carrotsearch.hppc.*`, relocated `org.antlr.v4.runtime.shaded.*`, or fastutil types in any `public` or `protected` class, field, method, constructor, generic signature, or annotation—program against standard JDK interfaces on public/protected boundaries. `TestHppcApiBoundary` scans those signatures. `verify-runtime-jar` fails the build if the runtime JAR contains any such entry.
@@ -43,7 +43,7 @@ Contributions to this fork must uphold strict compatibility, encapsulation, and 
 * **Performance & correctness verification:**
   * Hot-path runtime and codegen changes should include reproducible benchmark evidence (e.g., `perf-testsuite` JMH `1.37` benchmarks via `mvn -pl perf-testsuite -am package -DskipTests -Pjmh` and corpus benchmarks) and respect HotSpot C2 inlining thresholds (`<= 35 B` `MaxInlineSize` on leaf hot hooks; `<= 325 B` `FreqInlineSize` on hot generated parser rule methods).
   * Keep observable parse semantics and default error recovery (`DefaultErrorStrategy`) unchanged unless an explicit opt-in API is introduced.
-* **Maintainability & structural hygiene:** Follow the review standards codified in [`.agents/skills/grok-code-review/SKILL.md`](.agents/skills/grok-code-review/SKILL.md)—prefer structural simplification and direct, maintainable code over thin wrappers, avoid pushing files past `1,000` LOC without a compelling reason by extracting cohesive components (such as `FreshReturnTracker`, `TokenStreamCursor`, `CommonTokenStreamCursor`, `SmallChildListOps`, and `FlatLexerTable`), prevent ad-hoc branching sprawl, reuse canonical helpers within clean package and type boundaries, and avoid non-atomic partial state updates.
+* **Maintainability & structural hygiene:** Follow the repository's [structural review checklist](.agents/skills/grok-code-review/SKILL.md)—prefer structural simplification and direct, maintainable code over thin wrappers, avoid pushing files past `1,000` LOC without a compelling reason by extracting cohesive components (such as `FreshReturnTracker`, `TokenStreamCursor`, `CommonTokenStreamCursor`, `SmallChildListOps`, and `FlatLexerTable`), prevent ad-hoc branching sprawl, reuse canonical helpers within clean package and type boundaries, and avoid non-atomic partial state updates.
 
 ---
 

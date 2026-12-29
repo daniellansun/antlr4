@@ -3,7 +3,7 @@
 This repository (`daniellansun/antlr4`, Maven group `me.sunlan`, latest release **`4.13.2.24`**, source line **`4.13.2.25-SNAPSHOT`**, **Java 8+**) ships the optimized **Java** target (`runtime/Java`, `runtime/JavaAnnotations`, `tool`, and `antlr4-maven-plugin`).
 
 * **Java Build Systems & IDEs:** See [Java Target, Maven, and Gradle Guide](java-target.md) for complete setup instructions covering:
-  * **Maven** (`me.sunlan:antlr4-maven-plugin:4.13.2.24` + `me.sunlan:antlr4-runtime:4.13.2.24`)
+  * **Maven** (`me.sunlan:antlr4-maven-plugin:4.13.2.24` + `me.sunlan:antlr4-runtime:4.13.2.24`; on `4.13.2.25-SNAPSHOT`, adds opt-in `splitParser`, `preserveUnchangedOutputs` to preserve `mtime` for incremental `javac`/IDE builds, `staticLexerDfa`/`staticParserDfa`, and automatic stale/deleted-grammar output pruning via `StaleOutputPruner`)
   * **Gradle** (`plugins { id 'antlr' }` with `antlr "me.sunlan:antlr4:4.13.2.24"` and `implementation "me.sunlan:antlr4-runtime:4.13.2.24"`)
   * **Nullability Validation** (`me.sunlan:antlr4-annotations:4.13.2.24` with `NullUsageProcessor`)
   * **IDEs** (IntelliJ IDEA ANTLR v4 plugin, VS Code ANTLR4 extension, plus legacy Eclipse / ANTLRWorks 2 tools)

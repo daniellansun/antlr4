@@ -6,8 +6,8 @@ Most users consume ANTLR 4 directly from Maven Central (`me.sunlan:antlr4`, `me.
 
 ## Prerequisites
 
-* **JDK 8** to build and test this repository from source (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-source 1.6 -target 1.6`, which JDK 12+ rejects, and CI builds on Zulu JDK `8.0.232`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+** (verified on OpenJDK 8, OpenJDK 17, and OpenJDK 25; portable `runtime/Java` tests can also run on JDK 17/25 with `-Dmaven.compiler.release=8`).
-* **Apache Maven 3.9 or newer** (`MAVEN_OPTS="-Xmx1g"` is recommended; CI uses 3.9.16). `maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older. `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
+* **JDK 8** to build the repository and run the authoritative full-reactor test suite (`BaseTest.getCompileOptions()` compiles generated test recognizers with `-g -source 1.8 -target 1.8 -implicit:class -Xlint:-options`, and `tool/test` relies on JDK 8 `SecurityManager` and in-process `javac` APIs). CI ([`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml)) builds with Zulu **JDK 8** + Maven `3.9.16` and runs Surefire across **JDK 8, 11, 17, 21, and 25** (forking Surefire onto JDK 11/17/21/25 via `-Djvm`). Published JARs compile to Java 8 bytecode (`<source>1.8</source>` / `<target>1.8</target>`, classfile major `52`) and run on **Java 8+**; portable `runtime/Java` and `antlr4-maven-plugin` tests also compile and run directly on JDK 17/25 with `-Dmaven.compiler.release=8`.
+* **Apache Maven 3.9 or newer** (`MAVEN_OPTS="-Xmx1g"` is recommended; CI uses `3.9.16`). `maven-surefire-plugin` 3.7.0 refuses Maven 3.8 and older. `runtime/Java`'s `verify-runtime-jar` gate is pure Ant. It runs during `verify`/`install`, requires `Automatic-Module-Name: org.antlr.antlr4.runtime`, and fails if the runtime JAR contains any `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entry.
 
 ---
 
@@ -29,8 +29,8 @@ Root `pom.xml` (Maven group `me.sunlan`, version **`4.13.2.25-SNAPSHOT`**; lates
 | `.` | `me.sunlan:antlr4-master` | Parent POM |
 | `runtime/JavaAnnotations` | `me.sunlan:antlr4-annotations` | `@NotNull`/`@Nullable` annotations and `NullUsageProcessor` |
 | `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime (`0` HPPC/shaded classes; `verify-runtime-jar` fails the build if any remain) |
-| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, `Interpreter`, and `JavaTarget` code generator. Local `package` builds also assemble the standalone CLI shaded artifact `antlr4-<version>-complete.jar` (Maven Central publishes modular JARs only). |
-| `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Maven plugin for user projects |
+| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, `Interpreter`, `ToolFileSystem` VFS SPI, opt-in AOT static DFA builders, and `JavaTarget` code generator. Local `package` builds also assemble the standalone CLI shaded artifact `antlr4-<version>-complete.jar` (Maven Central publishes modular JARs only). |
+| `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Parallel-safe (`threadSafe = true`) Maven plugin with SHA-256 incremental builds, opt-in `splitParser`, `staticLexerDfa`/`staticParserDfa`, `preserveUnchangedOutputs`, and automatic stale-output pruning |
 | `antlr4-testgen-maven-plugin` | `me.sunlan:antlr4-testgen-maven-plugin` | Generates Java runtime JUnit tests from `.stg` templates |
 | `runtime-testsuite` | `me.sunlan:runtime-testsuite` | Language-agnostic `.stg` runtime test templates & `TestGenerator` |
 | `perf-testsuite` | `me.sunlan:antlr4-perf-testsuite` | Serial/parallel Groovy & Java checks and JMH `1.37` benchmarks |

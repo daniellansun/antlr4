@@ -17,6 +17,8 @@ ANTLR Parser Generator  Version 4.13.2.25-SNAPSHOT
  -no-visitor         don't generate parse tree visitor (default)
  -split-parser       split generated parser into parser, contexts, and DFA files
  -flat-cst           generate opt-in flat-array CST parse entry for eligible pure grammars
+ -static-lexer-dfa   generate opt-in AOT bounded static lexer DFA tables
+ -static-parser-dfa  generate opt-in AOT bounded hybrid parser SLL DFA tables
  -perf-lint          emit performance optimization advisories for the grammar
  -package ___        specify a package/namespace for the generated code
  -depend             generate file dependencies
@@ -125,6 +127,14 @@ Controls parse-tree visitor generation (`<Grammar>Visitor.java` and `<Grammar>Ba
 
 *Opt-in fork flag (`@since 4.13.2.25`, gated by `Target.supportsFlatCst()`).* For statically verified eligible grammars (checked by `FlatCstEligibilityAnalyzer`: context-independent semantic predicates and context/label-free actions are allowed, whereas context-dependent predicates, actions referencing `$`/context/labels/`return`/reserved flat locals, `@init`/`@after`, `catch`/`finally`, rule args/returns/locals, custom `contextSuperClass`, `@leftfactor`, `> 65,536` rules / `> 16,383` alts, or `<name>Flat` rule-name collisions disqualify), generates a parallel data-oriented flat-array parse entry (`FlatCst` / `FlatCstBuilder` / `FlatCstCursor` / `FlatNodeView`) alongside the standard `ParserRuleContext` rule methods (`0`-byte diff on default builds when omitted). Pass `-perf-lint` together with `-flat-cst` to inspect `PL204` eligibility reasons if a grammar does not qualify.
 
+## `-static-lexer-dfa`
+
+*Opt-in fork flag (`@since 4.13.2.25`, gated by `Target.supportsStaticLexerDfa()`).* Precomputes bounded ASCII (`0..127`) lexer DFA tables at code-generation time (`StaticLexerDfaBuilder` + Hopcroft `StaticLexerDfaMinimizer`, factoring keywords via `LexerKeywordTable` before subset construction, capped at `4,096` states per mode and `128 KiB` encoded payload) and embeds 4-aligned `65,532`-char Base64 segments in a lazily initialized `StaticDfaHolder` (`DirectJavaStaticDfaEmitter`, byte-identical to `Java.stg`). At runtime, `StaticLexerDfaSupport` / `StaticLexerDfaDecoder` decodes the table once on first cold lexing directly into `FlatLexerTable` (`0%` overhead when disabled). Semantic predicates, recursive fragments, non-ASCII transitions, and budget overflows emit `EDGE_MISS (-1)` to fall back seamlessly to dynamic ATN/DFA execution. Decoded immutable AOT tables survive `ATN.clearDFA()` (released strictly on `ATN.invalidateClosureTables()`), and `dumpDFA()` shows only dynamically materialized escape states. Also supported in `me.sunlan:antlr4-maven-plugin` via `<staticLexerDfa>true</staticLexerDfa>` (`-Dantlr4.staticLexerDfa=true`).
+
+## `-static-parser-dfa`
+
+*Opt-in fork flag (`@since 4.13.2.25`, gated by `Target.supportsStaticParserDfa()`).* Precomputes bounded column-compressed SLL parser prediction tables and precedence cutoff-class tables at code-generation time (`StaticParserDfaBuilder` + `StaticPrecedenceDfaBuilder`, covering non-LL(1), non-predicated, greedy decisions up to `512` states—or falling back to a BFS-bounded hybrid prefix table with `depth <= 4`, `states <= 64`, and `>= 10%` start coverage—within a `128 KiB` encoded payload) and embeds lazy Base64 segments decoded on first cold prediction via `StaticParserDfaSupport` / `StaticParserDfaDecoder` directly into `FlatParserDfaTable` (`0%` overhead when disabled, compatible with `-split-parser` and `-flat-cst`). All error dead ends, `Token.EOF` lookahead edges, truncated BFS frontiers, and widening-tainted ambiguities encode `EDGE_BAIL (-1)` so `NoViableAltException.getDeadEndConfigs()`, `ProfilingATNSimulator`, `reportAmbiguities`, and `PredictionMode.LL_EXACT_AMBIG_DETECTION` preserve 100% parity. Decoded immutable AOT tables survive `ATN.clearDFA()`. Also supported in `me.sunlan:antlr4-maven-plugin` via `<staticParserDfa>true</staticParserDfa>` (`-Dantlr4.staticParserDfa=true`).
+
 ## `-perf-lint`
 
 *Opt-in fork flag (`@since 4.13.2.25`).* Runs `GrammarPerfLinter` and emits structured performance advisories to standard output (`stdout`, via `ErrorManager.info` / `DefaultToolListener.info`) without failing `-Werror`:
@@ -192,7 +202,7 @@ Used with `-XdbgST`; blocks the ANTLR tool until the `STViz` inspector window is
 Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. In this optimized fork, `-Xforce-atn` (`Tool.force_atn`) also disables Java LL(1) and deferred-context code-generation rewrites so raw `adaptivePredict` loops and branches remain intact for debugging:
 
 * Tier 2a/2b/2c labeled-alternative and deferred-context allocation (`JavaOutputModelOptimizer`) and left-recursive primary deferral (`OutputModelController`)
-* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`), bounded strong-SLL(2) dispatch (`BoundedLL2Optimizer`, `@since 4.13.2.25`), and flat-CST LL(1) choice lowering (`FlatCstChoiceEmitter`, `@since 4.13.2.25`)
+* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`), and on `4.13.2.25-SNAPSHOT`: compact switch lowering (`CompactSwitchOptimizer`), bounded strong-SLL(2) dispatch (`BoundedLL2Optimizer`), and flat-CST LL(1) choice lowering (`FlatCstChoiceEmitter`)
 * Single-token `*` / `?` helper lowering (`StarBlock` / `OptionalBlock`)
 
 ### `-Xlog`
@@ -212,3 +222,13 @@ Controls how `-o` combines with relative paths on input grammar arguments:
   antlr4 -Xexact-output-dir -package pkg -o /tmp/build src/pkg/A.g4  =>  /tmp/build/AParser.java, ...
   ```
   The generated `.java` files still contain `package pkg;` when `-package pkg` is supplied.
+
+---
+
+## Programmatic Virtual Filesystem SPI (`ToolFileSystem`, `@since 4.13.2.25`)
+
+Embedded callers (language servers, IDEs, build tools, and in-memory test harnesses) can run `org.antlr.v4.Tool` without touching host disk by passing a [`ToolFileSystem`](../tool/src/org/antlr/v4/tool/ToolFileSystem.java) via `new Tool(args, fileSystem)` or `tool.setFileSystem(fileSystem)` (inspectable via `getFileSystem()` / `hasFileSystem()`; passing `null` keeps the zero-overhead default host-disk path without classloading `ToolIoSupport`):
+
+* **`MemoryToolFileSystem`:** Thread-safe in-memory store with lock-free reads (`ConcurrentHashMap` + immutable `MemoryEntry`), configurable quotas (`64 MiB` total / `32 MiB` per file / `16,384` entries by default), optional case-insensitive root folding, zero-copy UTF-8 text staging, `snapshotText()` / `snapshotBytes()`, and `asReadOnlySnapshot()`.
+* **`OverlayToolFileSystem`:** Copy-on-write layer pairing a writable `MemoryToolFileSystem` upper tier over any read-only `ToolFileSystem` lower tier with whiteout/opaque-directory tracking (`lower` is never mutated).
+* **`NioToolFileSystem`:** `java.nio.file.FileSystem` adapter (`hostDefault()`, `of(...)`, `chrooted(...)`, `chrootedReadOnly(...)`, `openZipArchive(Path)`) rejecting path traversal, NUL bytes, Windows drive/UNC prefixes, and escaping/dangling symlinks, with optional temp-file atomic writes (`NioAtomicOutputStream`).

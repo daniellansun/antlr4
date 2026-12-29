@@ -9,7 +9,7 @@ In languages with case-insensitive keywords (such as SQL, where `BeGiN`, `begin`
    * **Advantages:** Self-contained in the grammar across all versions; keeps selective case sensitivity for string literals/identifiers; **stays 100% on this fork's fastest lexing path** (`CodePointStringCharStream` + `CodePointLexerRunner` + `FlatLexerTable` + `AsciiSelfLoopSnapshot` + direct packed `TokenList` emission).
    * **Disadvantage:** Keyword rules are slightly more verbose (`K_UPDATE : U P D A T E ;`).
 3. **Custom case-normalizing `CharStream` wrapper:** Define lexer rules in all uppercase (or all lowercase) and wrap the input stream in a `UnicodeCharStream` whose `LA(int)` returns case-folded characters while `getText(Interval)` preserves the original input text.
-   * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate on pre-`4.13.2.25` releases.
+   * **Advantages:** Concise grammar rules (`K_UPDATE : 'UPDATE' ;`) with no fragment boilerplate on `4.13.2.24` and earlier releases.
    * **Disadvantages:** Couples grammar and runtime stream; folds *every* character seen by the lexer (requiring care if some tokens are case-sensitive); **in this fork, wrapping a `CodePointCharStream` in a custom stream (which cannot extend `CodePointCharStream` outside `org.antlr.v4.runtime` because its constructors are package-private) bypasses `FlatLexerTable` and `CodePointLexerRunner`'s zero-copy fast paths and disables direct packed `TokenList` emission (`Lexer.isDirectPackedTokenEligible()`), falling back to generic `LexerATNSimulator.match` and eager `CommonToken` allocation.**
 
 ---

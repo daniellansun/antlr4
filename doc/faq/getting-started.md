@@ -13,7 +13,7 @@ For JVM projects on **Java 8+**, add the `me.sunlan` Maven Central modular artif
   java -cp "$ANTLR4_CP" \
     org.antlr.v4.gui.TestRig Hello.g4 r -msll -tree -diagnostics input.txt
   ```
-  *(On `4.13.2.25-SNAPSHOT`, `org.antlr.v4.gui.Interpreter` also supports single-stack zero-compile testing of combined or split `<Parser.g4> <Lexer.g4>` grammars [auto-swapping when the first filename ends with `lexer.g4`] with `-tokens`, `-tree`, `-gui`, `-trace`, and `-profile <file.csv>`; for split grammars with `MSLLParserInterpreter`, see [interpreters.md](../interpreters.md).)*
+  *(On `4.13.2.25-SNAPSHOT`, `org.antlr.v4.gui.Interpreter` also supports single-stack zero-compile testing of combined or split `<Parser.g4> <Lexer.g4>` grammars [auto-swapping when the first filename ends with `lexer.g4`] with `-tokens`, `-tree`, `-gui`, `-trace`, `-encoding`, and `-profile <file.csv>`; for split grammars with `MSLLParserInterpreter`, see [interpreters.md](../interpreters.md).)*
 
 ## Why does my parser test program hang?
 

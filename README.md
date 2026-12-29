@@ -10,14 +10,14 @@
 
 Actively maintained under Maven group `me.sunlan` (`daniellansun/antlr4`, branch `opt`) as the continuation of Sam Harwell's optimized ANTLR 4 fork, release **`4.13.2.24`** delivers a **`2.39×` geometric-mean speedup** and **`−78.5%` heap allocation** vs. `org.antlr:4.13.2` across a 9-scenario OpenJDK 8 benchmark suite while producing **100% SHA-256 bit-identical** token streams and parse trees.
 
-> **Latest Maven Central release:** [`4.13.2.24`](doc/release-notes/4.13.2.24.md) · **Active branch (`opt`):** `4.13.2.25-SNAPSHOT` · **Verified on:** OpenJDK 8, 17, 25
+> **Latest Maven Central release:** [`4.13.2.24`](doc/release-notes/4.13.2.24.md) · **Active branch (`opt`):** `4.13.2.25-SNAPSHOT` · **CI tested on:** Java 8, 11, 17, 21, 25
 
 ---
 
 ## Highlights
 
 * **`2.39×` geomean (`1.20×–33.03×`) faster, `−78.5%` heap allocation (`4.13.2.24`):** Sweeps `29/29` isolated-JVM rounds against both `org.antlr:4.13.2` (`2.39×` geomean, `−78.5%` alloc) and `com.tunnelvisionlabs:4.9.0` (`tvl:4.9.0`; `2.87×`, `−83.6%`), delivering **`4.01×` faster default `LL(*)` parsing** (`−90.2%` alloc) and **`49.2%` smaller retained DFA heap**.
-* **Compact, JIT-friendly generated Java code:** Java codegen passes (`22` automatic on `4.13.2.24`; `24` automatic + `3` opt-in on `4.13.2.25-SNAPSHOT`) shrink generated parser and lexer `.java` LOC (**`−71.7%` to `−93.3%`**; `−72.0%` on `JavaParser`) and parser bytecode (**`−37.6%` to `−44.7%`**), helping HotSpot C2 inlining and **`1.86×` faster cold-start parsing** (`−75.4%` alloc).
+* **Compact, JIT-friendly generated Java code:** Java codegen passes (`22` automatic on `4.13.2.24`; `24` automatic + `4` CLI-gated opt-in in `JavaTarget`, out of `29` fork `Target` hooks, on `4.13.2.25-SNAPSHOT`) shrink generated parser and lexer `.java` LOC (**`−71.7%` to `−93.3%`**; `−72.0%` on `JavaParser`) and parser bytecode (**`−37.6%` to `−44.7%`**), helping HotSpot C2 inlining and **`1.86×` faster cold-start parsing** (`−75.4%` alloc).
 * **Native Java 8+ end-to-end & zero runtime dependencies:** Both Tool and Runtime ship Java 8 bytecode (`major 52`, unlike `org.antlr:4.13.2`'s Java 11+ Tool), with **`0` external or shaded runtime dependencies**, a lean **`2.71 MiB`** `4.13.2.24` tool classpath (no runtime `icu4j`), **Unicode 16.0**, and JPMS `Automatic-Module-Name` headers across all 7 reactor JAR modules.
 * **Production grammar & runtime ergonomics:** Adds shared rule contexts (`baseContext`), automated left factoring (`@leftfactor`), rule versioning (`@version`), stack-safe tree walking, pull-based DFA telemetry (`getDfaStats()`), opt-in `ResilientErrorStrategy`, a parallel-safe incremental Maven plugin, and zero-`javac` interactive testing (`TestRig -msll`).
 * **Near drop-in upgrade from `tvl:4.9.0`, smooth migration from `org.antlr:4.13.2`:** **100% strict public-type superset** of `com.tunnelvisionlabs:4.9.0` on Java 8+ (`0` removed types) plus an additive API bridge for `org.antlr:4.13.2` (`LexerATNConfig` is the sole absent top-level runtime type).
@@ -39,7 +39,7 @@ Measured on OpenJDK 8 across 9 isolated-JVM Latin-square scenarios parsing the u
 
 Also in the same 9-scenario suite: **`1.68×`** faster parse + full `ParseTreeWalker` (`−40.7%` alloc), **`−46.0%`** full JDK 8 parse allocation (`4,912.9 → 2,652.0 MiB`), and opt-in off-channel token discarding reaching **`2.57×`** lexing (`118.42 MiB/s`) and **`1.71×`** parsing (`32.30 MiB/s`).
 
-**Full evidence:** [Three-Way Distribution Comparison](doc/antlr4-three-way-comparison.md) · **Cross-JDK (`8 / 17 / 25`) verification:** [Wave 6 Report](doc/perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md)
+**Full evidence:** [Three-Way Distribution Comparison](doc/antlr4-three-way-comparison.md) · **Cross-JDK (`8 / 17 / 25`) verification:** [4.13.2.24 Cross-JDK Report](doc/perf-reports/performance-verification-report-wave6-vs-ce8c34f-jdk8-17-25-20261222.md)
 
 ---
 
@@ -156,7 +156,7 @@ configurations.matching { it.name == "api" || it.name == "implementation" }.conf
 <details>
 <summary>Migrating from <code>org.antlr:4.13.2</code> or <code>com.tunnelvisionlabs:4.9.0</code></summary>
 
-* **From `com.tunnelvisionlabs:4.9.0` (Java 8+):** Near drop-in—100% strict public-type superset (`193 → 208` public top-level types on `4.13.2.24`, `219` on `4.13.2.25-SNAPSHOT`, `0` removed). Switch `groupId` to `me.sunlan` and regenerate parsers.
+* **From `com.tunnelvisionlabs:4.9.0` (Java 8+):** Near drop-in—100% strict public-type superset (`193 → 208` public top-level types on `4.13.2.24`, `221` on `4.13.2.25-SNAPSHOT`, `0` removed). Switch `groupId` to `me.sunlan` and regenerate parsers.
 * **From `org.antlr:4.13.2`:** Most mechanical APIs are bridged (`CharStreams.fromPath`, `RuntimeMetaData`, `IterativeParseTreeWalker`, `Parser.getTokenStream()`, `RecognitionException.getCtx()`, `Pair`/`Triple`, etc.; see [API Compatibility](doc/optimized-fork.md#api-compatibility-and-subclass-contracts)). Remaining compile-time-checked differences come from the `tunnelvisionlabs` lineage (generic `ANTLRErrorListener<Symbol>`, parser-only `BaseErrorListener`, covariant `List<? extends T>` context getters, non-generic `TokenFactory` & `UnbufferedTokenStream`, 2-arg simulator constructors, `Predicate.eval(T)`); see the [Migration Friction Matrix](doc/antlr4-three-way-comparison.md#52-migration-friction-matrix).
 
 </details>
@@ -167,14 +167,14 @@ For CLI setup (`org.antlr.v4.Tool`, `TestRig`), zero-compile grammar testing (`T
 
 ## What's Coming in `4.13.2.25-SNAPSHOT` *(Unreleased on `opt`)*
 
-> Looking for the stable Maven Central release? Use **`4.13.2.24`** above. Active development on `opt` adds the following verified improvements (tested across OpenJDK 8, 17, and 25):
+> Looking for the stable Maven Central release? Use **`4.13.2.24`** above. Active development on `opt` adds the following verified improvements (CI tested across JDK 8, 11, 17, 21, and 25; benchmarked across OpenJDK 8, 17, and 25):
 
-* **Upstream Java parity:** Native Unicode 16.0 **`options { caseInsensitive = true; }`** (grammar-level, lexer-rule-level, and `-DcaseInsensitive=...`) and zero-`javac` **`org.antlr.v4.gui.Interpreter`**.
-* **Faster, leaner `Tool` builds:** Compact binary Unicode tables (**`−16.8%`** net tool JAR vs. `4.13.2.24`), precompiled templates (**`1.24×–1.31×`** faster cold `Tool` vs. `4.13.2.24`), and direct Java code emission (**`1.45×–1.60×`** additional modular-classpath cold `Tool` speedup in the subsequent direct-emitter wave).
-* **Further runtime speed & memory gains:** Vs. `4.13.2.24`, **`1.63×–1.81×`** faster 8-bit CRLF lexing (`−43.7%` alloc) and **`1.18×–2.25×`** faster iterative tree walking; subsequent frontier passes add **`−41.6%`** Java lexer DFA heap via automatic keyword factoring, zero-copy fixed literals in `CommonToken.getText()` (with opt-in `TokenTextCache`), `Parser.parseTwoStage`, `SlidingWindowTokenStream`, and opt-in bounded DFA eviction (`ATN.setMaxDfaStates`).
-* **New opt-in tools for large & high-throughput grammars:** **`-flat-cst`** data-oriented flat parse tree (CST; in the frontier wave: `1.03×–1.14×` faster parse-only, `−74.6%` parse alloc, `−57.1%` CST heap, `2.98×–4.44×` faster cursor walk, 100% SHA-256 parity), single-pass **`-split-parser`** (`<P>.java`, `<P>Contexts.java`, `<P>DFA.java`), and **`-perf-lint`** static performance advisories.
+* **Upstream Java parity & complete Javadoc:** Native Unicode 16.0 **`options { caseInsensitive = true; }`** (grammar-level, lexer-rule-level, and `-DcaseInsensitive=...`), zero-`javac` **`org.antlr.v4.gui.Interpreter`**, and complete production Javadoc across runtime, tool, and Maven plugin modules.
+* **Faster, leaner `Tool` builds, virtual filesystem SPI & Maven upgrades:** Compact binary Unicode tables (**`−9.0%`** net `antlr4` JAR vs. `4.13.2.24`), precompiled templates (**`1.24×–1.31×`** faster cold `Tool` vs. `4.13.2.24`), direct Java code emission (**`1.45×–1.60×`** additional modular-classpath cold `Tool` speedup vs. pre-direct-emitter `4.13.2.25-SNAPSHOT`), a zero-overhead **`ToolFileSystem`** virtual filesystem SPI (in-memory, overlay, and chrooted/ZIP NIO backends), plus Maven **`preserveUnchangedOutputs`** and automatic stale-output pruning.
+* **Further runtime speed, memory & stack-safety gains:** Vs. `4.13.2.24`, **`1.63×–1.81×`** faster 8-bit CRLF lexing (`−43.7%` alloc) and **`1.18×–2.25×`** faster iterative tree walking; automatic keyword factoring (**`−41.6%`** Java lexer DFA heap vs. unfactored lexer DFA), zero-copy fixed literals (`CommonToken.getText()` + opt-in `TokenTextCache`), flat SLL→LL parser tables, exclusion/line-free/non-ASCII flat-lexer scanners, iterative stack-safe `Trees`, `Parser.parseTwoStage`, `SlidingWindowTokenStream`, and opt-in `ATN.setMaxDfaStates`.
+* **New opt-in tools for large, cold-start & high-throughput grammars:** **`-static-lexer-dfa` / `-static-parser-dfa`** bounded AOT static DFA code generation (CLI and Maven plugin, `0%` overhead when off), **`-flat-cst`** flat-array parse tree (**`1.03×–1.14×`** faster parse-only, `−74.6%` parse alloc, `−57.1%` CST heap, and **`2.98×–4.44×`** faster cursor walk vs. default `ParserRuleContext`, 100% SHA-256 parity), single-pass **`-split-parser`**, and **`-perf-lint`** static performance advisories.
 
-Full architecture details live in [Optimized Fork Technical Reference](doc/optimized-fork.md), with cross-JDK (`8 / 17 / 25`) measurements in [Core `4.13.2.25-SNAPSHOT` vs. `4.13.2.24`](doc/perf-reports/performance-verification-report-4.13.2.25-snapshot-vs-5624432-jdk8-17-25-20261225.md), [Direct Java Emitter & Runtime Report](doc/perf-reports/performance-verification-report-swarm-vs-082209cfd-jdk8-17-25-20261225.md), and [Frontier Automatic Optimizations Report](doc/perf-reports/performance-verification-report-4.13.2.25-frontier-vs-8549e9f6f-jdk8-17-25-20261226.md).
+Full architecture details live in [Optimized Fork Technical Reference](doc/optimized-fork.md), with cross-JDK (`8 / 17 / 25`) measurements in [Core `4.13.2.25-SNAPSHOT` vs. `4.13.2.24`](doc/perf-reports/performance-verification-report-4.13.2.25-snapshot-vs-5624432-jdk8-17-25-20261225.md), [Direct Java Emitter & Runtime Report](doc/perf-reports/performance-verification-report-swarm-vs-082209cfd-jdk8-17-25-20261225.md), [Automatic Runtime & Codegen Optimizations Report](doc/perf-reports/performance-verification-report-4.13.2.25-frontier-vs-8549e9f6f-jdk8-17-25-20261226.md), and [Structural Refactor & Codegen Unification Report](doc/perf-reports/performance-verification-report-4.13.2.25-grok-review-refactor-vs-96be174ac-jdk8-17-25-20261227.md).
 
 ---
 
@@ -193,7 +193,7 @@ Full architecture details live in [Optimized Fork Technical Reference](doc/optim
 
 ## Building and Testing from Source
 
-Requires **JDK 8** and **Maven 3.9+** (`MAVEN_OPTS="-Xmx1g"` recommended; published JARs run on **Java 8+**, verified on OpenJDK 8, 17, and 25):
+Requires **JDK 8** and **Maven 3.9+** (`MAVEN_OPTS="-Xmx1g"` recommended; published JARs run on **Java 8+**, CI tested on JDK 8, 11, 17, 21, and 25):
 
 ```bash
 # After first-time version bootstrap (see doc/building-antlr.md)

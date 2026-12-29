@@ -62,7 +62,7 @@ CharStream bytesAsChar = CodePointCharStream.fromBuffer(
     CodePointBuffer.withBytes(ByteBuffer.wrap(WriteBinaryFile.bytes)));
 ```
 
-Both options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop.
+Both options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop and—on `4.13.2.25-SNAPSHOT` once the lexer DFA stabilizes—promote automatically to the byte-level `FlatLexerByteScanner` (with exclusion self-loop and lazy non-ASCII fast paths).
 
 ### Extracting Unsigned Octets in a Listener
 
