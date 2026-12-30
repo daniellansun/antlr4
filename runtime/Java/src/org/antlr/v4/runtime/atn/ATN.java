@@ -248,7 +248,7 @@ public class ATN {
 	 * {@link #ll1Table} (e.g., before dense allocation, out-of-range keys,
 	 * {@code alt <= 0}, or {@code alt > MAX_LL1_DENSE_ALT}).
 	 */
-	volatile ConcurrentHashMap<Integer, Integer> ll1Overflow;
+	volatile ConcurrentHashMap<Long, Integer> ll1Overflow;
 
 	/**
 	 * Unified immutable static analysis summary (monotone {@code FIRST}/{@code FOLLOW},
@@ -725,11 +725,11 @@ public class ATN {
 
 	/** Cold fallback read from {@link #ll1Overflow}. */
 	final int getLl1Overflow(int decision, int token) {
-		ConcurrentHashMap<Integer, Integer> overflow = ll1Overflow;
+		ConcurrentHashMap<Long, Integer> overflow = ll1Overflow;
 		if (overflow == null) {
 			return INVALID_ALT_NUMBER;
 		}
-		Integer v = overflow.get((decision << 16) + token);
+		Integer v = overflow.get(Long.valueOf(ATNLl1TableSupport.packLl1Key(decision, token)));
 		int alt;
 		return (v != null && (alt = v.intValue()) > 0) ? alt : INVALID_ALT_NUMBER;
 	}

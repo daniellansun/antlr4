@@ -235,7 +235,7 @@ public class TestParserATNSimulatorBranchesAndClosure {
 		warmSim.setPredictionMode(PredictionMode.LL);
 		assertThrows(NoViableAltException.class, () -> predict(warmSim, 1));
 
-		warmAtn.ll1Overflow = new ConcurrentHashMap<Integer, Integer>();
+		warmAtn.ll1Overflow = new ConcurrentHashMap<Long, Integer>();
 		ATNLl1TableSupport.learnLl1Alt(warmAtn, 0, 1, 1);
 		assertEquals(1, predict(warmSim, 1, 2));
 		assertThrows(NoViableAltException.class, () -> predict(warmSim, 99));

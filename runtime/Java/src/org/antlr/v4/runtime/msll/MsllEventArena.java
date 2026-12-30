@@ -88,6 +88,9 @@ final class MsllEventArena {
 	}
 
 	int appendTreeEvent(int prevEvent, int kind, int payload, int w2) {
+		if ((payload & ~0x0FFFFFFF) != 0) {
+			throw new IllegalArgumentException("MSLL event payload exceeds 28-bit limit: " + payload);
+		}
 		int idx = treeEventCount;
 		int off = idx * EVENT_STRIDE;
 		if (off < 0 || off + EVENT_STRIDE > treeEventArena.length) {

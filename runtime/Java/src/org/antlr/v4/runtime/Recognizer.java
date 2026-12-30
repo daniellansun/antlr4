@@ -191,7 +191,8 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 			result = tokenTypeMapCache.get(vocabulary);
 			if (result == null) {
 				result = new HashMap<>();
-				for (int i = 0; i <= getATN().maxTokenType; i++) {
+				int maxTokenType = Math.min(Math.min(getATN().maxTokenType, vocabulary.getMaxTokenType()), 1 << 20);
+				for (int i = 0; i <= maxTokenType; i++) {
 					String literalName = vocabulary.getLiteralName(i);
 					if (literalName != null) {
 						result.put(literalName, i);

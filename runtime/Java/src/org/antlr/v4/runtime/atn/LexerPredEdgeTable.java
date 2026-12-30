@@ -46,6 +46,9 @@ final class LexerPredEdgeTable {
 	/** Hard upper bound on lazily cached BMP non-ASCII {@code (stateNumber, codePoint)} roots. */
 	static final int MAX_NON_ASCII_ENTRIES = 1024;
 
+	/** Hard upper bound on dense ASCII predicate rows indexed by DFA state number. */
+	static final int MAX_DENSE_STATES = 4096;
+
 	/** Maximum retained {@link ATNConfigSet} capacity kept in {@link #LEXER_REACH_POOL}. */
 	private static final int MAX_POOLED_LEXER_REACH_CAPACITY = 1024;
 
@@ -595,7 +598,8 @@ final class LexerPredEdgeTable {
 						  boolean[] results,
 						  int length,
 						  @NotNull DFAState target) {
-		if (stateNumber < 0 || length <= 0 || length > MAX_PRED_DEPTH || (asciiChar & ~0x7F) != 0) {
+		if (stateNumber < 0 || stateNumber >= MAX_DENSE_STATES
+			|| length <= 0 || length > MAX_PRED_DEPTH || (asciiChar & ~0x7F) != 0) {
 			return;
 		}
 

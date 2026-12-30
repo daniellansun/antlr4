@@ -118,11 +118,25 @@ final class ConcurrentContextInterner {
 			int n = snap != null ? snap.length : atn.states.size();
 			ConcurrentContextInterner created = forATN(atn.grammarType, n);
 			if (n > 0) {
-				created.hintMaxState(n);
+				created.initEmptyChildrenUnpublished(n);
 			}
 			atn.contextCache = created;
 			return created;
 		}
+	}
+
+	/**
+	 * Initializes {@link #emptyChildren} on a freshly constructed, unpublished
+	 * interner prior to volatile publication in {@link #initForATN(ATN)}.
+	 * Must never be invoked after the interner is reachable by another thread.
+	 */
+	private void initEmptyChildrenUnpublished(int stateCount) {
+		if (stateCount <= 0) {
+			return;
+		}
+		int half = Math.min(stateCount, MAX_EMPTY_CHILDREN_CACHE);
+		this.emptyHalfLen = half;
+		this.emptyChildren = new AtomicReferenceArray<>(half << 1);
 	}
 
 	/**

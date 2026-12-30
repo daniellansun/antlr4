@@ -724,7 +724,7 @@ public final class ATNStaticSummary {
 	@NotNull
 	byte[] mergeLl1TemplateCopy(@NotNull byte[] curDense,
 								int stride,
-								@Nullable java.util.concurrent.ConcurrentHashMap<Integer, Integer> overflow)
+								@Nullable java.util.concurrent.ConcurrentHashMap<Long, Integer> overflow)
 	{
 		byte[] next = curDense.clone();
 		byte[] tmpl = ll1SeedTemplate;
@@ -738,7 +738,7 @@ public final class ATNStaticSummary {
 				if (checkOverflow) {
 					int d = i / stride;
 					int tok = i - d * stride;
-					if (overflow.containsKey((d << 16) + tok)) {
+					if (overflow.containsKey(ATNLl1TableSupport.packLl1Key(d, tok))) {
 						continue;
 					}
 				}

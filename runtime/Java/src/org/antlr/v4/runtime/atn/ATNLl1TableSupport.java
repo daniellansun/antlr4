@@ -220,8 +220,8 @@ final class ATNLl1TableSupport {
 					int idx = decision * table.stride + token;
 					if (idx >= 0 && idx < table.dense.length) {
 						if (table.dense[idx] == 0) {
-							ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
-							if (overflow == null || !overflow.containsKey((decision << 16) + token)) {
+							ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+							if (overflow == null || !overflow.containsKey(Long.valueOf(packLl1Key(decision, token)))) {
 								table.dense[idx] = (byte) alt;
 							}
 						}
@@ -238,17 +238,22 @@ final class ATNLl1TableSupport {
 		}
 	}
 
+	static long packLl1Key(int decision, int token) {
+		return (((long) decision) << 32) | (token & 0xFFFFFFFFL);
+	}
+
 	/**
 	 * Cold miss path of {@link ATN#getStaticSummary()}: rebuilds and publishes
 	 * the summary under {@code ll1Lock} when it is absent or stale.
 	 *
 	 * @param atn the ATN
-	 * @return the current summary, or {@code null} for non-parser ATNs or when
-	 *         a concurrent structural mutation invalidated the rebuilt summary
+	 * @return the current summary, or {@code null} for non-parser ATNs, ATNs
+	 *         exceeding static-summary memory budgets, or when a concurrent
+	 *         structural mutation invalidated the rebuilt summary
 	 */
 	@Nullable
 	static ATNStaticSummary computeStaticSummarySlow(@NotNull ATN atn) {
-		if (atn.grammarType != ATNType.PARSER) {
+		if (!StaticLL1Analyzer.isWithinBudget(atn)) {
 			return null;
 		}
 		synchronized (atn.ll1Lock) {
@@ -271,31 +276,34 @@ final class ATNLl1TableSupport {
 			return;
 		}
 		synchronized (atn.ll1Lock) {
-			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+			ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 			if (overflow == null) {
 				overflow = new ConcurrentHashMap<>();
 				atn.ll1Overflow = overflow;
 			}
-			overflow.put((decision << 16) + token, Integer.valueOf(alt));
+			overflow.put(Long.valueOf(packLl1Key(decision, token)), Integer.valueOf(alt));
 		}
 	}
 
 	private static void putLl1OverflowIfAbsentLocked(@NotNull ATN atn, int decision, int token, int alt) {
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 		if (overflow == null) {
 			overflow = new ConcurrentHashMap<>();
 			atn.ll1Overflow = overflow;
 		}
-		overflow.putIfAbsent((decision << 16) + token, Integer.valueOf(alt));
+		overflow.putIfAbsent(Long.valueOf(packLl1Key(decision, token)), Integer.valueOf(alt));
 	}
 
 	static void ensureLl1Dense(@NotNull ATN atn, int decisionCount, boolean clearShadow) {
-		int stride = atn.maxTokenType + 1;
-		if (stride < 1) {
-			stride = 1;
+		long strideL = atn.maxTokenType >= 0 ? (long) atn.maxTokenType + 1L : 1L;
+		int stride = strideL <= Integer.MAX_VALUE ? (int) strideL : 0;
+		int need = 0;
+		if (decisionCount > 0 && strideL <= ATN.MAX_LL1_DENSE_SLOTS) {
+			long needL = (long) decisionCount * strideL;
+			if (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS) {
+				need = (int) needL;
+			}
 		}
-		long needL = decisionCount > 0 ? (long) decisionCount * (long) stride : 0L;
-		int need = (needL > 0L && needL <= ATN.MAX_LL1_DENSE_SLOTS) ? (int) needL : 0;
 		if (clearShadow) {
 			synchronized (atn.shadowFullDfaLock) {
 				atn.shadowFullDfas = null;
@@ -303,7 +311,7 @@ final class ATNLl1TableSupport {
 		}
 		synchronized (atn.ll1Lock) {
 			atn.staticLl1Seeded = false;
-			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+			ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 			if (overflow != null) {
 				overflow.clear();
 			}

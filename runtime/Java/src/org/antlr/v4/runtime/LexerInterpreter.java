@@ -110,16 +110,32 @@ public class LexerInterpreter extends Lexer {
 
 		this.grammarFileName = grammarFileName;
 		this.atn = atn;
-		this.tokenNames = new String[atn.maxTokenType];
-		for (int i = 0; i < tokenNames.length; i++) {
-			tokenNames[i] = vocabulary.getDisplayName(i);
-		}
+		this.tokenNames = buildLegacyTokenNames(atn, vocabulary);
 
 		this.ruleNames = ruleNames.toArray(new String[0]);
 		this.channelNames = channelNames != null ? channelNames.toArray(new String[0]) : null;
 		this.modeNames = modeNames.toArray(new String[0]);
 		this.vocabulary = vocabulary;
 		this._interp = new LexerATNSimulator(this,atn);
+	}
+
+	static String[] buildLegacyTokenNames(@NotNull ATN atn, @NotNull Vocabulary vocabulary) {
+		int tokenNameCount;
+		if (atn.maxTokenType <= 0) {
+			tokenNameCount = 0;
+		}
+		else if (atn.maxTokenType <= 0xFFFF) {
+			tokenNameCount = atn.maxTokenType;
+		}
+		else {
+			int vocabBound = Math.min(Math.max(0, vocabulary.getMaxTokenType()), (1 << 20) - 1) + 1;
+			tokenNameCount = Math.min(atn.maxTokenType, vocabBound);
+		}
+		String[] names = new String[tokenNameCount];
+		for (int i = 0; i < names.length; i++) {
+			names[i] = vocabulary.getDisplayName(i);
+		}
+		return names;
 	}
 
 	/**

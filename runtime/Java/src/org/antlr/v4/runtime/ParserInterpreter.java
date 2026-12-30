@@ -241,10 +241,7 @@ public class ParserInterpreter extends Parser {
 		super(input);
 		this.grammarFileName = grammarFileName;
 		this.atn = atn;
-		this.tokenNames = new String[atn.maxTokenType];
-		for (int i = 0; i < tokenNames.length; i++) {
-			tokenNames[i] = vocabulary.getDisplayName(i);
-		}
+		this.tokenNames = LexerInterpreter.buildLegacyTokenNames(atn, vocabulary);
 
 		this.ruleNames = ruleNames.toArray(new String[0]);
 		this.vocabulary = vocabulary;
@@ -377,7 +374,7 @@ public class ParserInterpreter extends Parser {
 	public ParserRuleContext parse(int startRuleIndex) {
 		final ATN atn = this.atn;
 		final RuleStartState startRuleStartState = atn.ruleToStartState[startRuleIndex];
-		final int maxSym = atn.maxTokenType > 0 ? atn.maxTokenType : 65535;
+		final int maxSym = atn.maxTokenType > 0 ? atn.maxTokenType : Integer.MAX_VALUE;
 		final int flags = this.hookFlags;
 		final boolean directLoop = (flags & (HOOK_VISIT_STATE | HOOK_VISIT_STOP | HOOK_ENTER_REC)) == 0;
 		final boolean customCreateCtx = (flags & HOOK_CREATE_CTX) != 0;
@@ -762,7 +759,7 @@ public class ParserInterpreter extends Parser {
 				break;
 
 			default:
-				applyCommonTransition(transition, atn.maxTokenType > 0 ? atn.maxTokenType : 65535);
+				applyCommonTransition(transition, atn.maxTokenType > 0 ? atn.maxTokenType : Integer.MAX_VALUE);
 				break;
 		}
 

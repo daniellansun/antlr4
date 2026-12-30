@@ -80,7 +80,7 @@ public class InterpreterDataReader {
 	 * @param fileName path of the interpreter data file
 	 * @return the parsed data; sections left unset when the file cannot be read
 	 * @throws RuntimeException when a section header is not the expected text
-	 * @throws IllegalArgumentException when an ATN element does not fit in a 16-bit char
+	 * @throws IllegalArgumentException when a v3 ATN element does not fit in a 16-bit char or the ATN payload is malformed
 	 */
 	public static InterpreterData parseFile(String fileName) {
 		InterpreterData result = new InterpreterData();
@@ -152,29 +152,38 @@ public class InterpreterDataReader {
 			line = br.readLine();
 			if (line == null)
 				throw new RuntimeException("Unexpected data entry");
-			String payload = line.trim();
-			if (payload.startsWith("[") && payload.endsWith("]")) {
-				payload = payload.substring(1, payload.length() - 1).trim();
-			}
-			String[] elements = payload.isEmpty() ? new String[0] : payload.split(",");
-			char[] serializedATN = new char[elements.length];
-
-			for (int i = 0; i < elements.length; ++i) {
-				int val = Integer.parseInt(elements[i].trim());
-				if (val < 0 || val > 0xFFFF) {
-					throw new IllegalArgumentException("ATN data element out of 16-bit char range: " + val);
-				}
-				serializedATN[i] = (char) val;
-			}
-
-			ATNDeserializer deserializer = new ATNDeserializer();
-			result.atn = deserializer.deserialize(serializedATN);
+			result.atn = parseSerializedAtn(line);
 		} catch (IOException e) {
 			// We just swallow the error and return empty objects instead.
 		}
 		// We just swallow the error and return empty objects instead.
 
 		return result;
+	}
+
+	private static ATN parseSerializedAtn(String line) {
+		String payload = line.trim();
+		if (payload.startsWith("[") && payload.endsWith("]")) {
+			payload = payload.substring(1, payload.length() - 1).trim();
+		}
+		String[] elements = payload.isEmpty() ? new String[0] : payload.split(",");
+		ATNDeserializer deserializer = new ATNDeserializer();
+		if (elements.length > 0 && "4".equals(elements[0].trim())) {
+			int[] serializedATN = new int[elements.length];
+			for (int i = 0; i < elements.length; ++i) {
+				serializedATN[i] = Integer.parseInt(elements[i].trim());
+			}
+			return deserializer.deserialize(serializedATN);
+		}
+		char[] serializedATN = new char[elements.length];
+		for (int i = 0; i < elements.length; ++i) {
+			int val = Integer.parseInt(elements[i].trim());
+			if (val < 0 || val > 0xFFFF) {
+				throw new IllegalArgumentException("ATN data element out of 16-bit char range: " + val);
+			}
+			serializedATN[i] = (char) val;
+		}
+		return deserializer.deserialize(serializedATN);
 	}
 
 }

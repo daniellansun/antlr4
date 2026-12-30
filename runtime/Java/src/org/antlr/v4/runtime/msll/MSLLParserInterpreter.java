@@ -190,7 +190,7 @@ public class MSLLParserInterpreter {
 		this.ruleNames = ruleNames.toArray(new String[0]);
 		this.atn = atn;
 		this.input = input;
-		this.maxSym = atn.maxTokenType > 0 ? atn.maxTokenType : 65535;
+		this.maxSym = atn.maxTokenType > 0 ? atn.maxTokenType : Integer.MAX_VALUE;
 		this.pushRecursionContextStates = new BitSet(atn.states.size());
 		for (ATNState state : atn.states) {
 			if (state instanceof StarLoopEntryState && ((StarLoopEntryState) state).precedenceRuleDecision) {

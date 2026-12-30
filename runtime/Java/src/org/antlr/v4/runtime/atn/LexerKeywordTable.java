@@ -98,9 +98,14 @@ public final class LexerKeywordTable {
 			while (ss[slot] != 0) {
 				slot = (slot + 1) & mask;
 			}
+			int tokenType = tokenTypes[i];
+			if (tokenType < 0 || tokenType > Short.MAX_VALUE) {
+				throw new IllegalArgumentException(
+					"LexerKeywordTable token type out of 15-bit range: " + tokenType);
+			}
 			ss[slot] = sig;
 			offs[slot] = poolPos;
-			ts[slot] = (short) tokenTypes[i];
+			ts[slot] = (short) tokenType;
 			for (int j = 0; j < len; j++) {
 				pool[poolPos++] = (byte) w.charAt(j);
 			}

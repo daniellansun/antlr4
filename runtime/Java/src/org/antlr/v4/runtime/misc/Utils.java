@@ -47,7 +47,40 @@ public class Utils {
 	 * @return the joined text
 	 */
 	public static <T> String join(T[] array, String separator) {
-		return join(Arrays.asList(array), separator);
+		int len = array.length;
+		if (len == 0) {
+			return "";
+		}
+		if (array instanceof String[]) {
+			return joinStrings((String[]) array, separator);
+		}
+		StringBuilder buf = new StringBuilder();
+		buf.append(array[0]);
+		for (int i = 1; i < len; i++) {
+			buf.append(separator);
+			buf.append(array[i]);
+		}
+		return buf.toString();
+	}
+
+	private static String joinStrings(String[] sa, String separator) {
+		int len = sa.length;
+		if (len == 1) {
+			return sa[0] != null ? sa[0] : "null";
+		}
+		int sepLen = separator != null ? separator.length() : 4;
+		long totalLen = (long) (len - 1) * sepLen;
+		for (int i = 0; i < len && totalLen <= MAX_ARRAY_SIZE; i++) {
+			String s = sa[i];
+			totalLen += s != null ? s.length() : 4;
+		}
+		StringBuilder buf = new StringBuilder(totalLen <= MAX_ARRAY_SIZE ? (int) totalLen : 16);
+		buf.append(sa[0]);
+		for (int i = 1; i < len; i++) {
+			buf.append(separator);
+			buf.append(sa[i]);
+		}
+		return buf.toString();
 	}
 
     // Seriously: why isn't this built in to java? ugh!

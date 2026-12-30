@@ -60,8 +60,20 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		}
 	}
 
-	private ConcurrentHashMap<Integer, Integer> ensureOverflow() {
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+	private static Long toOverflowKey(int packedKey) {
+		return Long.valueOf(ATNLl1TableSupport.packLl1Key(packedKey >>> 16, packedKey & 0xFFFF));
+	}
+
+	private static boolean fitsLegacyPackedKey(long key) {
+		return (key & ~0x0000FFFF_0000FFFFL) == 0L;
+	}
+
+	private static int unpackLegacyPackedKey(long key) {
+		return (((int) (key >>> 32)) << 16) | ((int) key & 0xFFFF);
+	}
+
+	private ConcurrentHashMap<Long, Integer> ensureOverflow() {
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 		if (overflow == null) {
 			overflow = new ConcurrentHashMap<>();
 			atn.ll1Overflow = overflow;
@@ -78,8 +90,8 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 				return Integer.valueOf(v);
 			}
 		}
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
-		return overflow != null ? overflow.get(Integer.valueOf(k)) : null;
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+		return overflow != null ? overflow.get(toOverflowKey(k)) : null;
 	}
 
 	private void publishDenseUpdateLocked(@NotNull ATN.Ll1Table table, int idx, byte newVal) {
@@ -96,13 +108,13 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		int idx = ATN.denseIndexForPacked(k, table);
 		if (idx >= 0 && v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
 			publishDenseUpdateLocked(table, idx, (byte) v);
-			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+			ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 			if (overflow != null) {
-				overflow.remove(Integer.valueOf(k));
+				overflow.remove(toOverflowKey(k));
 			}
 		}
 		else {
-			ensureOverflow().put(Integer.valueOf(k), Integer.valueOf(v));
+			ensureOverflow().put(toOverflowKey(k), Integer.valueOf(v));
 			if (idx >= 0) {
 				publishDenseUpdateLocked(table, idx, (byte) 0);
 			}
@@ -115,9 +127,9 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 		if (idx >= 0) {
 			publishDenseUpdateLocked(table, idx, (byte) 0);
 		}
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 		if (overflow != null) {
-			overflow.remove(Integer.valueOf(k));
+			overflow.remove(toOverflowKey(k));
 		}
 	}
 
@@ -141,8 +153,8 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 				return Integer.valueOf(v);
 			}
 		}
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
-		return overflow != null ? overflow.get(key) : null;
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+		return overflow != null ? overflow.get(toOverflowKey(k)) : null;
 	}
 
 	/**
@@ -196,7 +208,7 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 			if (table != null && table.dense.length > 0) {
 				atn.ll1Table = new ATN.Ll1Table(new byte[table.dense.length], table.stride, table.decisionCount);
 			}
-			ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+			ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 			if (overflow != null) {
 				overflow.clear();
 			}
@@ -204,52 +216,89 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 	}
 
 	/**
-	 * Counts dense alternatives in range and the overflow entries.
+	 * Counts dense alternatives in range and legacy-representable overflow entries.
 	 *
 	 * @return the number of stored alternatives
 	 */
 	@Override
 	public int size() {
+		int count = countDenseLegacyEntries(atn.ll1Table);
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+		if (overflow != null) {
+			for (Long key : overflow.keySet()) {
+				if (fitsLegacyPackedKey(key.longValue())) {
+					count++;
+				}
+			}
+		}
+		return count;
+	}
+
+	private static int countDenseLegacyEntries(ATN.Ll1Table table) {
+		if (table == null || table.stride <= 0 || table.dense.length == 0) {
+			return 0;
+		}
+		byte[] dense = table.dense;
+		int stride = table.stride;
+		int maxDec = Math.min(table.safeRows, 0x10000);
+		int maxTok = Math.min(stride, 0x10000);
 		int count = 0;
-		ATN.Ll1Table table = atn.ll1Table;
-		if (table != null) {
-			byte[] dense = table.dense;
-			for (int i = 0; i < dense.length; i++) {
-				int v = dense[i] & 0xFF;
+		for (int d = 0; d < maxDec; d++) {
+			long baseL = (long) d * stride;
+			if (baseL >= dense.length) {
+				break;
+			}
+			int end = (int) Math.min(baseL + maxTok, dense.length);
+			for (int idx = (int) baseL; idx < end; idx++) {
+				int v = dense[idx] & 0xFF;
 				if (v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
 					count++;
 				}
 			}
 		}
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
-		if (overflow != null) {
-			count += overflow.size();
-		}
 		return count;
 	}
 
 	/**
-	 * Returns whether neither the dense table nor the overflow map holds an alternative.
+	 * Returns whether neither the dense table nor the overflow map holds a legacy-representable alternative.
 	 *
 	 * @return {@code true} when no alternative is stored
 	 */
 	@Override
 	public boolean isEmpty() {
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
 		if (overflow != null && !overflow.isEmpty()) {
-			return false;
-		}
-		ATN.Ll1Table table = atn.ll1Table;
-		if (table != null) {
-			byte[] dense = table.dense;
-			for (int i = 0; i < dense.length; i++) {
-				int v = dense[i] & 0xFF;
-				if (v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
+			for (Long key : overflow.keySet()) {
+				if (fitsLegacyPackedKey(key.longValue())) {
 					return false;
 				}
 			}
 		}
-		return true;
+		return !hasDenseLegacyEntry(atn.ll1Table);
+	}
+
+	private static boolean hasDenseLegacyEntry(ATN.Ll1Table table) {
+		if (table == null || table.stride <= 0 || table.dense.length == 0) {
+			return false;
+		}
+		byte[] dense = table.dense;
+		int stride = table.stride;
+		int maxDec = Math.min(table.safeRows, 0x10000);
+		int maxTok = Math.min(stride, 0x10000);
+		for (int d = 0; d < maxDec; d++) {
+			long baseL = (long) d * stride;
+			if (baseL >= dense.length) {
+				break;
+			}
+			int end = (int) Math.min(baseL + maxTok, dense.length);
+			for (int idx = (int) baseL; idx < end; idx++) {
+				int v = dense[idx] & 0xFF;
+				if (v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -264,7 +313,7 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 	}
 
 	/**
-	 * Returns whether {@code value} is stored in a dense slot or the overflow map.
+	 * Returns whether {@code value} is stored in a legacy-representable dense slot or overflow entry.
 	 *
 	 * @param value alternative to find
 	 * @return {@code true} when that alternative is present
@@ -275,20 +324,41 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 			return false;
 		}
 		int target = ((Integer) value).intValue();
-		if (target > 0 && target <= ATN.MAX_LL1_DENSE_ALT) {
-			ATN.Ll1Table table = atn.ll1Table;
-			if (table != null) {
-				byte[] dense = table.dense;
-				byte targetByte = (byte) target;
-				for (int i = 0; i < dense.length; i++) {
-					if (dense[i] == targetByte) {
-						return true;
-					}
+		if (target > 0 && target <= ATN.MAX_LL1_DENSE_ALT && denseContainsLegacyValue(atn.ll1Table, (byte) target)) {
+			return true;
+		}
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+		if (overflow != null) {
+			for (Map.Entry<Long, Integer> e : overflow.entrySet()) {
+				if (fitsLegacyPackedKey(e.getKey().longValue()) && value.equals(e.getValue())) {
+					return true;
 				}
 			}
 		}
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
-		return overflow != null && overflow.containsValue(value);
+		return false;
+	}
+
+	private static boolean denseContainsLegacyValue(ATN.Ll1Table table, byte targetByte) {
+		if (table == null || table.stride <= 0 || table.dense.length == 0) {
+			return false;
+		}
+		byte[] dense = table.dense;
+		int stride = table.stride;
+		int maxDec = Math.min(table.safeRows, 0x10000);
+		int maxTok = Math.min(stride, 0x10000);
+		for (int d = 0; d < maxDec; d++) {
+			long baseL = (long) d * stride;
+			if (baseL >= dense.length) {
+				break;
+			}
+			int end = (int) Math.min(baseL + maxTok, dense.length);
+			for (int idx = (int) baseL; idx < end; idx++) {
+				if (dense[idx] == targetByte) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -400,26 +470,41 @@ final class ConcurrentIntIntMapView extends AbstractMap<Integer, Integer>
 
 	private List<Entry<Integer, Integer>> snapshotEntries() {
 		List<Entry<Integer, Integer>> list = new ArrayList<>();
-		ATN.Ll1Table table = atn.ll1Table;
-		if (table != null && table.stride > 0) {
-			byte[] dense = table.dense;
-			int stride = table.stride;
-			for (int i = 0; i < dense.length; i++) {
-				int v = dense[i] & 0xFF;
-				if (v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
-					int decision = i / stride;
-					int token = i - decision * stride;
-					list.add(new LiveEntry((decision << 16) + token, v));
+		appendDenseLegacyEntries(list, atn.ll1Table);
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+		if (overflow != null) {
+			for (Map.Entry<Long, Integer> e : overflow.entrySet()) {
+				long key = e.getKey().longValue();
+				if (fitsLegacyPackedKey(key)) {
+					list.add(new LiveEntry(unpackLegacyPackedKey(key), e.getValue().intValue()));
 				}
 			}
 		}
-		ConcurrentHashMap<Integer, Integer> overflow = atn.ll1Overflow;
-		if (overflow != null) {
-			for (Map.Entry<Integer, Integer> e : overflow.entrySet()) {
-				list.add(new LiveEntry(e.getKey().intValue(), e.getValue().intValue()));
+		return list;
+	}
+
+	private void appendDenseLegacyEntries(List<Entry<Integer, Integer>> list, ATN.Ll1Table table) {
+		if (table == null || table.stride <= 0 || table.dense.length == 0) {
+			return;
+		}
+		byte[] dense = table.dense;
+		int stride = table.stride;
+		int maxDec = Math.min(table.safeRows, 0x10000);
+		int maxTok = Math.min(stride, 0x10000);
+		for (int d = 0; d < maxDec; d++) {
+			long baseL = (long) d * stride;
+			if (baseL >= dense.length) {
+				break;
+			}
+			int base = (int) baseL;
+			int end = (int) Math.min(baseL + maxTok, dense.length);
+			for (int idx = base; idx < end; idx++) {
+				int v = dense[idx] & 0xFF;
+				if (v > 0 && v <= ATN.MAX_LL1_DENSE_ALT) {
+					list.add(new LiveEntry((d << 16) + (idx - base), v));
+				}
 			}
 		}
-		return list;
 	}
 
 	private final class EntrySet extends AbstractSet<Entry<Integer, Integer>> {

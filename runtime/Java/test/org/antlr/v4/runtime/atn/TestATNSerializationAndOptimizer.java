@@ -163,14 +163,28 @@ public class TestATNSerializationAndOptimizer {
 		((BlockStartState) noEnd.decisionToState.get(0)).endState = null;
 		assertThrows(RuntimeException.class, () -> ser(noEnd, "s"));
 
+		// BC-1: > 65,535 maxTokenType & atom labels now auto-promote to ADDED_VARINT32_ENCODING and round-trip losslessly
 		ATN bigLex = buildLexerWithModesAndActions();
-		assertThrows(UnsupportedOperationException.class, () -> ATNSerializer.getSerializedAsChars(bigLex, Collections.<String>emptyList()));
-		assertThrows(UnsupportedOperationException.class, () -> ATNSerializer.getDecoded(bigLex, Arrays.asList("A", "WS", "B"), Arrays.asList("EOF", "A", "B")));
+		char[] bigChars = ATNSerializer.getSerializedAsChars(bigLex, Collections.<String>emptyList());
+		ATN bigRestored = new ATNDeserializer(opts(false, false, false)).deserialize(bigChars);
+		assertEquals(Character.MAX_CODE_POINT, bigRestored.maxTokenType);
+		assertTrue(ATNSerializer.getDecoded(bigLex, Arrays.asList("A", "WS", "B"), Arrays.asList("EOF", "A", "B")).contains("max type " + Character.MAX_CODE_POINT));
 
 		AtnBuilder ob = AtnBuilder.parser(2);
 		RuleStartState or0 = ob.rule(0);
 		atom(or0, or0.stopState, 70000);
-		assertThrows(UnsupportedOperationException.class, () -> ATNSerializer.getSerializedAsChars(ob.buildRaw(), Collections.<String>emptyList()));
+		ATN restored70k = new ATNDeserializer(opts(false, false, false))
+			.deserialize(ATNSerializer.getSerializedAsChars(ob.buildRaw(), Collections.<String>emptyList()));
+		assertEquals(70000, ((AtomTransition) restored70k.ruleToStartState[0].transition(0)).label);
+
+		// Truly invalid negative values still throw UnsupportedOperationException
+		AtnBuilder negMax = AtnBuilder.parser(-1);
+		negMax.rule(0);
+		assertThrows(UnsupportedOperationException.class, () -> ATNSerializer.getSerializedAsChars(negMax.buildRaw(), Collections.<String>emptyList()));
+		AtnBuilder negAtom = AtnBuilder.parser(2);
+		RuleStartState nar0 = negAtom.rule(0);
+		atom(nar0, nar0.stopState, -2);
+		assertThrows(UnsupportedOperationException.class, () -> ATNSerializer.getSerializedAsChars(negAtom.buildRaw(), Collections.<String>emptyList()));
 
 		ATN badAction = buildLexerMatchA();
 		badAction.lexerActions = new LexerAction[] {

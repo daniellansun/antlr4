@@ -81,6 +81,8 @@ public class TestHppcApiBoundary {
 			ATNCacheSupport.class, ATNLl1TableSupport.class, InvokingReturnStateSupport.class,
 			ParserSimulatorColdSupport.class, PredicateRuntimeSymbolResolver.class,
 			PredicateAllowListParser.class, ParserPredicateSupport.class,
+			ATNDeserializationColdSupport.class, ATNVarint32Deserializer.class,
+			ATNVarint32Serializer.class, ATNv4Deserializer.class,
 			Class.forName("org.antlr.v4.runtime.CodePointStringSupport"),
 			Class.forName("org.antlr.v4.runtime.ParserErrorDispatchSupport"),
 			Class.forName("org.antlr.v4.runtime.TokenListSupport"),

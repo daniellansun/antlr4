@@ -7,6 +7,7 @@
 package org.antlr.v4.runtime;
 
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -78,8 +79,9 @@ final class StructuralTokens {
 	 * Derives fresh structural delimiter and anchor bitsets directly from {@code vocab}.
 	 */
 	@NotNull
-	static StructuralTokens fromVocabulary(@NotNull Vocabulary vocab, int maxTokenType) {
-		int maxTok = Math.max(0, maxTokenType);
+	static StructuralTokens fromVocabulary(@Nullable Vocabulary vocab, int maxTokenType) {
+		int vocabMax = vocab != null ? Math.max(0, vocab.getMaxTokenType()) : 0;
+		int maxTok = Math.min(Math.min(Math.max(0, maxTokenType), vocabMax), 0xFFFF);
 		int words = ((maxTok + 1) >>> 6) + 1;
 		long[] anchors = new long[words];
 		long[] openers = new long[words];
@@ -92,42 +94,44 @@ final class StructuralTokens {
 		int rBrace = Token.INVALID_TYPE;
 		int lBrack = Token.INVALID_TYPE;
 		int rBrack = Token.INVALID_TYPE;
-		for (int t = Token.MIN_USER_TOKEN_TYPE; t <= maxTok; t++) {
-			String lit = vocab.getLiteralName(t);
-			if (lit == null || lit.length() < 3 || lit.charAt(0) != '\'' || lit.charAt(lit.length() - 1) != '\'') {
-				continue;
-			}
-			int len = lit.length();
-			if (len == 3) {
-				char ch = lit.charAt(1);
-				switch (ch) {
-				case '(':
-					if (lParen == Token.INVALID_TYPE) lParen = t;
-					break;
-				case ')':
-					if (rParen == Token.INVALID_TYPE) rParen = t;
-					break;
-				case '{':
-					if (lBrace == Token.INVALID_TYPE) lBrace = t;
-					break;
-				case '}':
-					if (rBrace == Token.INVALID_TYPE) rBrace = t;
-					break;
-				case '[':
-					if (lBrack == Token.INVALID_TYPE) lBrack = t;
-					break;
-				case ']':
-					if (rBrack == Token.INVALID_TYPE) rBrack = t;
-					break;
-				case ';':
-					anchors[t >>> 6] |= 1L << t;
-					break;
-				default:
-					break;
+		if (vocab != null) {
+			for (int t = Token.MIN_USER_TOKEN_TYPE; t <= maxTok; t++) {
+				String lit = vocab.getLiteralName(t);
+				if (lit == null || lit.length() < 3 || lit.charAt(0) != '\'' || lit.charAt(lit.length() - 1) != '\'') {
+					continue;
 				}
-			}
-			else if (isStructuralAnchorLiteral(lit.substring(1, len - 1))) {
-				anchors[t >>> 6] |= 1L << t;
+				int len = lit.length();
+				if (len == 3) {
+					char ch = lit.charAt(1);
+					switch (ch) {
+					case '(':
+						if (lParen == Token.INVALID_TYPE) lParen = t;
+						break;
+					case ')':
+						if (rParen == Token.INVALID_TYPE) rParen = t;
+						break;
+					case '{':
+						if (lBrace == Token.INVALID_TYPE) lBrace = t;
+						break;
+					case '}':
+						if (rBrace == Token.INVALID_TYPE) rBrace = t;
+						break;
+					case '[':
+						if (lBrack == Token.INVALID_TYPE) lBrack = t;
+						break;
+					case ']':
+						if (rBrack == Token.INVALID_TYPE) rBrack = t;
+						break;
+					case ';':
+						anchors[t >>> 6] |= 1L << t;
+						break;
+					default:
+						break;
+					}
+				}
+				else if (isStructuralAnchorLiteral(lit.substring(1, len - 1))) {
+					anchors[t >>> 6] |= 1L << t;
+				}
 			}
 		}
 		pairDelimiters(lParen, rParen, openers, closers, closerFor, openerFor);

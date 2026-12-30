@@ -52,11 +52,13 @@ final class PredicateRuntimeSymbolResolver implements PredicateAllowListMatcher.
 		Map<String, Integer> map = new HashMap<String, Integer>();
 		Vocabulary vocab = recognizer.getVocabulary();
 		ATN atn = recognizer.getATN();
-		int maxType = atn != null ? atn.maxTokenType : 0;
-		for (int i = 1; i <= maxType; i++) {
-			String sym = vocab.getSymbolicName(i);
-			if (sym != null && !sym.isEmpty()) {
-				map.put(sym, Integer.valueOf(i));
+		if (vocab != null && atn != null) {
+			int maxType = Math.min(Math.min(Math.max(0, atn.maxTokenType), Math.max(0, vocab.getMaxTokenType())), 1 << 20);
+			for (int i = 1; i <= maxType; i++) {
+				String sym = vocab.getSymbolicName(i);
+				if (sym != null && !sym.isEmpty()) {
+					map.put(sym, Integer.valueOf(i));
+				}
 			}
 		}
 		map.put("EOF", Integer.valueOf(Token.EOF));

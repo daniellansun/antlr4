@@ -40,6 +40,10 @@ final class StaticLL1Analyzer {
 	static final int DEPTH_ZERO = 0;
 	static final int DEPTH_CALLEE = 1;
 	static final int DEPTH_CALLER = -1;
+	static final int MAX_STATIC_SUMMARY_TOKEN_TYPE = 65_535;
+	private static final long MAX_SUMMARY_RULE_WORDS = 512L * 1024L;
+	private static final long MAX_STATE_NEXT_WORDS = 2L * 1024L * 1024L;
+	private static final long MAX_SUMMARY_TOTAL_WORDS = 3L * 1024L * 1024L;
 
 	final ATNState[] states;
 	final int maxTok;
@@ -65,13 +69,39 @@ final class StaticLL1Analyzer {
 		this.negScratch = new long[words];
 	}
 
+	static boolean isWithinBudgetCounts(int nRules, int nStates, int maxTok) {
+		if (nRules <= 0 || nStates <= 0 || maxTok < 0 || maxTok > MAX_STATIC_SUMMARY_TOKEN_TYPE) {
+			return false;
+		}
+		long wordsL = (((long) maxTok + 1L) + 64L) >>> 6;
+		long ruleWords = (long) nRules * wordsL;
+		long stateWords = (long) nStates * wordsL;
+		return ruleWords <= MAX_SUMMARY_RULE_WORDS
+			&& stateWords <= MAX_STATE_NEXT_WORDS
+			&& (4L * ruleWords + stateWords) <= MAX_SUMMARY_TOTAL_WORDS;
+	}
+
+	static boolean isWithinBudget(@NotNull ATN atn) {
+		if (atn.grammarType != ATNType.PARSER) {
+			return false;
+		}
+		RuleStartState[] ruleStarts = atn.ruleToStartState;
+		RuleStopState[] ruleStops = atn.ruleToStopState;
+		if (ruleStarts == null || ruleStops == null
+			|| ruleStarts.length == 0 || ruleStops.length != ruleStarts.length) {
+			return false;
+		}
+		int nStates = atn.states.size();
+		return isWithinBudgetCounts(ruleStarts.length, nStates, atn.maxTokenType);
+	}
+
 	/**
 	 * Builds the complete immutable {@link ATNStaticSummary} for a parser
-	 * {@link ATN}, or returns {@code null} for lexer/empty/invalid ATNs.
+	 * {@link ATN}, or returns {@code null} for lexer/empty/invalid/over-budget ATNs.
 	 */
 	@Nullable
 	static ATNStaticSummary buildSummary(@NotNull ATN atn) {
-		if (atn.grammarType != ATNType.PARSER) {
+		if (!isWithinBudget(atn)) {
 			return null;
 		}
 		final RuleStartState[] ruleStarts = atn.ruleToStartState;
@@ -81,12 +111,9 @@ final class StaticLL1Analyzer {
 			return null;
 		}
 		final int maxTok = atn.maxTokenType;
-		if (maxTok < 0) {
-			return null;
-		}
 		final int epoch = atn.structuralEpoch();
 		final ATNState[] states = snapshotStates(atn);
-		if (states.length == 0) {
+		if (!isWithinBudgetCounts(ruleStarts.length, states.length, maxTok)) {
 			return null;
 		}
 		return new StaticLL1Analyzer(states, maxTok).build(atn, ruleStarts, ruleStops, epoch);
@@ -97,7 +124,7 @@ final class StaticLL1Analyzer {
 	 * entries into a caller-supplied {@code dense} buffer (used by unit tests).
 	 */
 	static void seed(@NotNull ATN atn, @NotNull byte[] dense, int stride) {
-		if (atn.grammarType != ATNType.PARSER) {
+		if (!isWithinBudget(atn)) {
 			return;
 		}
 		final RuleStartState[] ruleStarts = atn.ruleToStartState;
@@ -112,7 +139,7 @@ final class StaticLL1Analyzer {
 			return;
 		}
 		final ATNState[] states = snapshotStates(atn);
-		if (states.length == 0) {
+		if (!isWithinBudgetCounts(ruleStarts.length, states.length, maxTok)) {
 			return;
 		}
 		new StaticLL1Analyzer(states, maxTok).runSeedOnly(atn, ruleStarts, ruleStops, dense, stride);
@@ -226,6 +253,12 @@ final class StaticLL1Analyzer {
 									   @NotNull long[][] firstOver,
 									   @NotNull boolean[] nullOver)
 	{
+		if (maxTok < 0 || maxTok > MAX_STATIC_SUMMARY_TOKEN_TYPE
+			|| (long) statesSnapshot.length * ((((long) maxTok + 1L) + 64L) >>> 6) > MAX_STATE_NEXT_WORDS) {
+			throw new IllegalArgumentException(
+				"StaticLL1Analyzer stateNextBits exceeds budget (nStates="
+					+ statesSnapshot.length + ", maxTok=" + maxTok + ").");
+		}
 		return new StaticLL1Analyzer(statesSnapshot, maxTok)
 			.computeStateNextBits(statesSnapshot.length, firstOver, nullOver);
 	}
