@@ -23,11 +23,11 @@ MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn test \
 mvn clean install -DskipTests -Dgpg.skip=true
 # Note: production sources carry complete Javadoc (4.13.2.25-SNAPSHOT), while root pom.xml
 # keeps doclint none and maven.javadoc.failOnError=false by default; pass failOnError=true here.
-mvn -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin javadoc:javadoc -Dmaven.javadoc.failOnError=true
+mvn compile javadoc:javadoc -pl runtime/JavaAnnotations,runtime/Java,tool,antlr4-maven-plugin -am -DskipTests -Dmaven.javadoc.failOnError=true
 ```
 
 Confirm:
-* Zero test failures/errors across all modules on OpenJDK 8 (`1,660` tests across `241` suites in `runtime/Java`, `tool`, `antlr4-maven-plugin`, and `perf-testsuite`), green CI across the 5-JDK matrix (`8, 11, 17, 21, 25`), plus 100% portable `runtime/Java` test passes (`508 / 508` tests across `111` suites, `0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (with `-Dmaven.compiler.release=8` when compiling directly on JDK 11+).
+* Zero test failures/errors across all modules on OpenJDK 8 (`1,714` tests across `254` suites in `runtime/Java`, `tool`, `antlr4-maven-plugin`, and `perf-testsuite`), green CI across the 5-JDK matrix (`8, 11, 17, 21, 25`), plus 100% portable `runtime/Java` test passes (`539 / 539` tests across `118` suites, `0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (with `-Dmaven.compiler.release=8` when compiling directly on JDK 11+).
 * `TestHppcApiBoundary` and `verify-runtime-jar` pass. The runtime JAR declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, contains zero `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, or `it/unimi/dsi/fastutil/**` entries, and exposes no HPPC type on a `public` or `protected` API.
 * All 7 JAR-producing reactor modules (plus the local/CLI shaded `antlr4-<version>-complete.jar` with `org.antlr.antlr4.complete`) declare their expected `Automatic-Module-Name` (`org.antlr.antlr4.*`) and `Implementation-Version` manifest entries (while `-sources.jar`, `-javadoc.jar`, and `-tests.jar` omit `Automatic-Module-Name`), and `me.sunlan:antlr4-annotations` stays `<optional>true</optional>` so `--module-path` resolution with `antlr4-runtime` has zero split packages.
 * Compiled `.class` files carry major version `52` (`0x34`, Java 8).

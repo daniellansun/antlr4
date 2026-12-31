@@ -28,7 +28,7 @@ Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`,
 
 ## Grammar Syntax
 
-* [Grammar Structure](../grammars.md), [Parser Rules](../parser-rules.md), [Left-Recursive Rules](../left-recursion.md), [Options](../options.md) (including [`sll=true`](../options.md#block-options)), and [Fork Grammar Features (`baseContext`, `@leftfactor`, `@version`)](../optimized-fork.md#grammar-and-runtime-features)
+* [Grammar Structure](../grammars.md), [Parser Rules](../parser-rules.md), [Left-Recursive Rules](../left-recursion.md), [Options](../options.md) (including [`sll=true`](../options.md#block-options), [`<text='...'>`](../options.md#contextual-soft-keyword-text-since-413225), [`stdMacros`](../options.md#grammar-options), and [`inline`](../options.md#rule-options)), and [Fork Grammar Features (`baseContext`, `@leftfactor`, `@version`, soft keywords, parameterized rules)](../optimized-fork.md#grammar-and-runtime-features)
 
 ## Lexical Analysis
 
@@ -61,6 +61,6 @@ Welcome to the FAQ for the **optimized fork of ANTLR 4** (`daniellansun/antlr4`,
 
 * [How do I write a custom error listener for a `Parser` vs. a `Lexer` in this fork?](error-handling.md#how-do-i-write-a-custom-error-listener-for-a-parser-vs-a-lexer-in-this-fork)
 * [How do I perform semantic checking with ANTLR?](error-handling.md#how-do-i-perform-semantic-checking-with-antlr)
-* [How do I reduce error cascades on broken input (`ResilientErrorStrategy`)?](error-handling.md#how-do-i-reduce-error-cascades-on-broken-input-resilienterrorstrategy)
+* [How do I reduce error cascades on broken input (`ResilientErrorStrategy` & `BoundedRepairErrorStrategy`)?](error-handling.md#how-do-i-reduce-error-cascades-on-broken-input-resilienterrorstrategy--boundedrepairerrorstrategy)
 * [What is `NoViableAltException.getStaticExpectedTokens()`?](error-handling.md#what-is-noviablealtexceptiongetstaticexpectedtokens)
 * [What should custom `ANTLRErrorStrategy` subclasses override in this fork?](error-handling.md#what-should-custom-antlrerrorstrategy-subclasses-override-in-this-fork)

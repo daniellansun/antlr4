@@ -17,7 +17,7 @@ decl : type ID ';'
      ;
 ```
 
-> **Tip:** To keep grammars target-independent and reusable, prefer [Parse Tree Listeners](listeners.md) or visitors over embedded actions. When using `ParserInterpreter` or `MSLLParserInterpreter`, see [`PureSemanticSpec<V>`](interpreters.md#post-parse-evaluation-with-puresemanticspecv) for pure post-parse bottom-up evaluation. Also note that placing an embedded action before a semantic predicate inside a multi-alternative parser decision prevents ALL(\*) prediction from consulting that predicate (flagged by fork **Warning `206`**; see [predicates.md](predicates.md#finding-visible-predicates-and-fork-warning-206)).
+> **Tip:** To keep grammars target-independent and reusable, prefer [Parse Tree Listeners](listeners.md) or visitors over embedded actions. When using `ParserInterpreter` or `MSLLParserInterpreter`, see [`PureSemanticSpec<V>`](interpreters.md#post-parse-evaluation-with-puresemanticspecv) for pure post-parse bottom-up evaluation. Also note that placing an embedded action before a semantic predicate inside a multi-alternative parser decision prevents ALL(\*) prediction from consulting that predicate (flagged by fork **Warning `206`**; see [predicates.md](predicates.md#finding-visible-predicates-and-fork-warning-206)), and on `4.13.2.25-SNAPSHOT` opt-in `-perf-lint` adds `ActionPredicatePurityLint` (`PL108` for innermost non-LL(1) conflicting arms calling callee rules with post-token/post-action predicates; `PL109` for action-mutated semantic predicates and conservative `Parser.parseTwoStage()` / SLL DFA invariance hazards); while `-flat-cst` broadens support to context-free actions and hybrid islands (`FlatCstBroadEligibilityHelper`), opt-in incremental `-green-cst` requires action-free pure rules.
 
 ---
 
@@ -73,7 +73,7 @@ returnStat : 'return' expr { System.out.println("first token " + $start.getText(
 | `ctx` | `ParserRuleContext` | Rule context object for the invocation (e.g., `$ctx.start` is equivalent to `$start`). |
 | `parser` | `Parser` | The enclosing parser instance (`this`). Example: `$parser` or `$r.parser`. |
 
-For rule-level named actions (`@init`, `@after`, plus this fork's `@version{N}` and `@leftfactor{ruleName}`), see [Parser Rules](parser-rules.md#rule-level-named-actions-and-fork-annotations). For grammar-level `@header` and `@members`, see [Grammar Structure](grammars.md#actions-at-the-grammar-level).
+For rule-level named actions (`@init`, `@after`, plus this fork's `@version{N}`, `@leftfactor{ruleName}`, and `@since 4.13.2.25` `@inline` on parameterized template rules), see [Parser Rules](parser-rules.md#rule-level-named-actions-and-fork-annotations). For grammar-level `@header` and `@members`, see [Grammar Structure](grammars.md#actions-at-the-grammar-level).
 
 ---
 

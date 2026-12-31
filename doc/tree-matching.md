@@ -127,6 +127,6 @@ List<ParseTreeMatch> matches = p.findAll(tree, xpath);
 System.out.println(matches);
 ```
 
-> **Fork note:** Both `ParseTreePatternMatcher` and `XPath` operate transparently over this fork's `SmallChildList` child storage (which unified `4.13.2.23`'s `LazyTerminalChildList` into in-place lazy `TerminalNodeImpl` materialization in `4.13.2.24`), and `XPath.split` uses zero-copy `CharStreams.fromString(...)`.
+> **Fork note:** Both `ParseTreePatternMatcher` and `XPath` operate transparently over this fork's `SmallChildList` child storage (which unified `4.13.2.23`'s `LazyTerminalChildList` into in-place lazy `TerminalNodeImpl` materialization in `4.13.2.24`), and `XPath.split` uses zero-copy `CharStreams.fromString(...)`. On `4.13.2.25-SNAPSHOT`, grammars opting into `-flat-cst` or `-green-cst` can traverse CSTs directly via zero-allocation `FlatCstCursor` or `RedCursor` (or materialize standard `ParserRuleContext` trees from `FlatCst` via `FlatCst.materializeParseTree()` when interoperating with `XPath` or `ParseTreePatternMatcher`).
 
 See [`TestXPath.java`](../tool/test/org/antlr/v4/test/tool/TestXPath.java).

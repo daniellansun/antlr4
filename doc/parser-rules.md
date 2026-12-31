@@ -130,7 +130,7 @@ s : field
   ;
 ```
 
-> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` in `me.sunlan:4.13.2.24` transparently uses package-private **monomorphic 32-byte `SmallChildList`** (vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`), storing up to 3 children inline with zero backing array allocation (`INITIAL_TAIL_CAPACITY = 6` on `4.13.2.25-SNAPSHOT`, holding up to 8 children in a 40-byte tail array), storing matched terminal leaves in place as raw `Token` references, and lazily materializing `TerminalNodeImpl` wrappers on first access (eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden; cold tail/insert growth outlined to `SmallChildListOps`). On `4.13.2.25-SNAPSHOT`, pure grammars can also opt into **`-flat-cst`** for a 4-column SoA flat-array CST (`FlatCst` / `FlatCstCursor`, `−74.6%` parse alloc and `−57.1%` CST heap vs. default `ParserRuleContext` / `treeOn`). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) and [Optimized Fork Technical Reference](optimized-fork.md#parser-runtime-parse-trees-and-error-handling).
+> **Compact & lazy parse-tree children in this fork:** Behind `public List<ParseTree> children`, `ParserRuleContext` in `me.sunlan:4.13.2.24` transparently uses package-private **monomorphic 32-byte `SmallChildList`** (vs. 80 B minimum for `new ArrayList<>()` in both `org.antlr:4.13.2` and `com.tunnelvisionlabs:4.9.0`), storing up to 3 children inline with zero backing array allocation (`INITIAL_TAIL_CAPACITY = 6` on `4.13.2.25-SNAPSHOT`, holding up to 8 children in a 40-byte tail array), storing matched terminal leaves in place as raw `Token` references, and lazily materializing `TerminalNodeImpl` wrappers on first access (eager when parse listeners are attached, `setTrimParseTree(true)` is enabled, or `createTerminalNode` is overridden; cold tail/insert growth outlined to `SmallChildListOps`). On `4.13.2.25-SNAPSHOT`, grammars can also opt into **`-flat-cst`** (broadened to support non-escaping locals, args, context-free hooks, read-only token labels, and hybrid islands via `FlatCstBroadEligibilityHelper` + `FlatCstHybridSupport`, plus on-demand lossless `FlatCstTriviaIndex`, cutting parse allocation by `74.6%` and CST heap by `57.1%` vs. default `ParserRuleContext` / `treeOn`), **`-green-cst`** (incremental lossless `GreenCst` / `RedNode` / `RedCursor`), and **`-gen-ast` / `-ast-spec`** (immutable typed `<Grammar>Ast` + iterative `<Grammar>AstProjector`). See [Three-Way Distribution Comparison](antlr4-three-way-comparison.md) and [Optimized Fork Technical Reference](optimized-fork.md#parser-runtime-parse-trees-and-error-handling).
 
 ---
 
@@ -178,16 +178,18 @@ public static class ElistContext extends ParserRuleContext {
 | Syntax | Description |
 | --- | --- |
 | `T` | Match token `T` at the current input position. Token names begin with an uppercase letter. |
+| `T<text='...'>` | *(Fork feature, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* Match token `T` as a contextual soft keyword whose text equals the single-quoted literal without reserving it globally in the lexer (lowers to `_matchKw` or allow-listed `_kw`). |
 | `'literal'` | Match the fixed string-literal token at the current input position. |
 | `r` | Invoke parser rule `r` at the current input position. Parser rule names begin with a non-uppercase `NameStartChar` (typically a lowercase letter or caseless Unicode letter; see [lexicon.md](lexicon.md#identifiers)). |
-| `r[args]` | Invoke parser rule `r` with target-language arguments. |
+| `r[args]` | Invoke parser rule `r` with target-language runtime arguments. |
+| `r<A1, A2>` | *(Fork feature, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* Instantiate compile-time parameterized template rule `r` (or a `stdMacros` macro such as `separatedList<',', expr>`) with grammar arguments before ATN construction. |
 | `{action}` | Execute an embedded target-language action at this point in the alternative, translating ANTLR attribute references such as `$x` and `$x.y`. |
 | `{p}?` | Evaluate semantic predicate `p`. During prediction, `false` disables the surrounding alternative; during parsing, `false` throws `FailedPredicateException`. |
 | `.` | Match any single token other than `EOF` (the wildcard operator). |
 
 Use `~` to match any single token outside a token set: `~INT`, `~','`, or `~(INT|ID)`.
 
-Alternatives, parser blocks, and semantic predicates also accept options (`<assoc=right>`, `options { sll=true; }`, `{...}?<fail='...'>`). See [Options](options.md).
+Alternatives, parser blocks, token references, and semantic predicates also accept options (`<assoc=right>`, `options { sll=true; }`, `ID<text='...'>`, `{...}?<fail='...'>`). See [Options](options.md).
 
 ---
 
@@ -243,7 +245,8 @@ r : ...
 
 * **`DefaultErrorStrategy`** (default) — Preserves standard ANTLR 4 recovery behavior while accelerating sync and panic-mode recovery with precomputed `ATNStaticSummary` bit vectors.
 * **`BailErrorStrategy`** — Aborts parsing immediately by throwing `ParseCancellationException` (commonly used in Stage 1 of two-stage `SLL` → `LL` parsing; its `isSyncRequired()` returns `false`, skipping virtual `sync` on hot paths).
-* **`ResilientErrorStrategy`** *(opt-in fork feature)* — Reduces error cascades on broken source files using structural anchors, an O(n) opener-stack delimiter-scoped recovery set, top-frame balanced `consumeUntil`, and optional rule-condensed expected-token summaries. See [optimized-fork.md](optimized-fork.md#parser-runtime-parse-trees-and-error-handling) and [faq/error-handling.md](faq/error-handling.md).
+* **`ResilientErrorStrategy`** *(opt-in fork feature)* — Reduces error cascades on broken source files using customizable/cached `DelimiterRecoveryTable` (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`) structural anchors and panic-stop boundaries, an O(n) opener-stack delimiter-scoped recovery set, top-frame balanced `consumeUntil`, optional rule-condensed expected-token summaries, optional `minErrorDistance` cascade suppression, and optional compiled `ErrorMessageCatalog` (`.messages` workflow). Shares `Parser`'s zero-overhead `fastErrorHandler` sync fast path on `4.13.2.25-SNAPSHOT` (gated behind `anyResilientHandlerConstructed`).
+* **`BoundedRepairErrorStrategy`** *(opt-in fork feature, `extends ResilientErrorStrategy`, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* — Bounded minimum-cost multi-token repair search inspired by CPCT+ (`DEFAULT_MAX_EDITS = 3`, `DEFAULT_SHIFT_HORIZON = 3`, `DEFAULT_MAX_EXPANDED_NODES = 256`, `DEFAULT_MAX_TOTAL_REPAIR_NODES_PER_PARSE = 16,384`) that finds minimal insert/delete/shift repair sequences within strict per-error and per-parse budgets before falling back to `ResilientErrorStrategy`. See [optimized-fork.md](optimized-fork.md#parser-runtime-parse-trees-and-error-handling) and [faq/error-handling.md](faq/error-handling.md).
 
 ### Exception Hierarchy
 
@@ -274,12 +277,13 @@ For the bundled Java target, `[...]` declarations use Java `Type name` syntax (o
 
 ### Rule-Level Named Actions and Fork Annotations
 
-Rules accept the following named actions after `args` / `returns` / `locals`:
+Rules accept the following named actions and annotations after `args` / `returns` / `locals`:
 
 * **`@init { ... }`** — Runs immediately before matching the rule body.
 * **`@after { ... }`** — Runs immediately after a normal match (before `finally` / `exitRule()`).
 * **`@version{N}`** *(fork feature)* — Emits `@RuleVersion(N)` on the generated rule method for compile-time (`RuleDependencyProcessor`) and runtime (`RuleDependencyChecker`) validation of `@RuleDependency` listeners/visitors.
 * **`@leftfactor{ruleName}`** *(fork feature)* — Automatically left-factors a single common leading rule reference across alternatives while preserving valid-input parse trees (see [optimized-fork.md](optimized-fork.md#automated-left-factoring)).
+* **`rule<P1, P2>` / `@inline` / `options { inline=true; }`** *(fork feature, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* — Declares a compile-time parameterized parser rule template expanded by `ParameterizedRuleExpander` before ATN construction (either synthesizing a mangled helper rule or inlining at each call site when marked `@inline` / `options { inline=true; }`, capped at `4,500 B` caller bytecode; see [options.md](options.md#rule-options)).
 * **`options { baseContext=otherRule; }`** *(fork feature)* — Shares `otherRule`'s `ParserRuleContext` class across syntactic rule variants (see [options.md](options.md#rule-options)).
 
 ```antlr

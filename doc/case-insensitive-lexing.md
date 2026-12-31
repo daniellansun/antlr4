@@ -31,7 +31,7 @@ WS         : [ \t\r\n]+ -> skip ;
 
 You can also toggle it from the command line with `-DcaseInsensitive=true`. At ATN construction time, `CaseInsensitiveRangeFolder` expands literals, character sets, and ranges using Unicode 16.0 case mappings (with a zero-classload short-circuit over `0xD800..0xF8FF`), so runtime lexing runs at full native `FlatLexerTable` / `CodePointLexerRunner` speed with zero extra per-character work.
 
-* **Diagnostics:** Mixed-case character ranges such as `'A'..'z'` (which include non-letter punctuation like `'['..'`'`) emit **`warning(185)`** (`RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS`), and setting a rule-level `caseInsensitive` value equal to the grammar-level default emits **`warning(187)`** (`REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION`).
+* **Diagnostics:** Mixed-case character ranges such as `'A'..'z'` (which include non-letter punctuation like `` '['..'`' ``) emit **`warning(185)`** (`RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS`), and setting a rule-level `caseInsensitive` value equal to the grammar-level default emits **`warning(187)`** (`REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION`).
 
 ---
 

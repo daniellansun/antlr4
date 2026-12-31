@@ -53,7 +53,7 @@ Use nongreedy subrules sparingly because they change how the lexer resolves matc
    ```
 4. **First-match-wins after crossing a nongreedy loop:** Once a lexer rule passes through a nongreedy subrule, subsequent choices inside that rule use first-match-wins rather than longest-match. For example, in `.*? ('a' | 'ab')`, the `'ab'` alternative is unreachable dead code because `'a'` succeeds immediately on `'a'`.
 
-*(Fork note: remember that this fork's `LexerATNSimulator` and `CodePointLexerRunner` treat standalone bare `\r` as a line break when `.` or negated sets span line endings; see [lexer-rules.md](lexer-rules.md#line-ending-handling-bare-r-support).)*
+*(Fork note: remember that this fork's `LexerATNSimulator`, `CodePointLexerRunner`, `FlatLexerTable`, and [`4.13.2.25-SNAPSHOT`] `FlatLexerByteScanner`, `FlatLexerLineBreakWalker`, and lazy `LineIndex` treat standalone bare `\r` as a line break when `.` or negated sets span line endings; see [lexer-rules.md](lexer-rules.md#line-ending-handling-bare-r-support).)*
 
 ### Avoiding Accidental Matches Inside Wildcards
 

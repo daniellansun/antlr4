@@ -7,7 +7,9 @@ Specialized abstract syntax trees (ASTs) omit syntactic punctuation (representin
 In this optimized fork:
 
 * **`SmallChildList`** (monomorphic 32-byte inline + in-place lazy terminal storage introduced in `4.13.2.24`, unifying `4.13.2.23`'s `SmallChildList` and `LazyTerminalChildList`) drastically cuts the memory cost of building an intermediate parse tree before lowering to a domain AST or IR (see [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling)).
-* **`-flat-cst` (`FlatCst`, `@since 4.13.2.25`, `4.13.2.25-SNAPSHOT`)** provides an opt-in 4-column SoA flat-array CST for eligible grammars, cutting parse allocation by `74.6%`, shrinking retained CST heap by `57.1%`, and accelerating cursor traversal `2.98×–4.44×` vs. default `ParserRuleContext` (`treeOn`).
+* **`-flat-cst` & `FlatCstTriviaIndex` (`@since 4.13.2.25`, `4.13.2.25-SNAPSHOT`)** provide an opt-in 4-column SoA flat-array CST for eligible grammars (broadened with hybrid island bridges via `FlatCstBroadEligibilityHelper`), cutting parse allocation by `74.6%`, shrinking retained CST heap by `57.1%`, accelerating cursor traversal `2.98×–4.44×` vs. default `ParserRuleContext` (`treeOn`), and attaching lossless trivia on demand at `8 B / syntax-token`.
+* **`-green-cst` (`GreenCst` / `RedNode` / `RedCursor`, `@since 4.13.2.25`, `4.13.2.25-SNAPSHOT`)** provides opt-in lossless incremental parsing for IDE/LSP formatters and refactoring tools.
+* **`-gen-ast` / `-ast-spec` (`@since 4.13.2.25`, `4.13.2.25-SNAPSHOT`)** generates immutable typed `<Grammar>Ast.java` hierarchies and iterative stack-safe `<Grammar>AstProjector.java` converters directly from either `ParserRuleContext` or `FlatCst` without hand-writing listener/visitor boilerplate.
 * **`options { baseContext=otherRule; }`** lets syntactic rule variants share a single `ParserRuleContext` class so translator/lowering logic does not duplicate context types.
 * **`parser.setBuildParseTree(false)`** remains available for streaming, action-driven translation where no tree is needed.
 

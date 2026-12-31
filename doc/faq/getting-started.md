@@ -4,7 +4,7 @@
 
 See [Getting Started with ANTLR 4](../getting-started.md) and [Maven Artifacts and Quick Start](../../README.md#maven-artifacts-and-quick-start).
 
-For JVM projects on **Java 8+**, add the `me.sunlan` Maven Central modular artifacts (latest release **`4.13.2.24`**):
+For JVM projects on **Java 8+** (CI-verified across JDK 8, 11, 17, 21, and 25 with `0` `--add-opens`), add the `me.sunlan` Maven Central modular artifacts (latest release **`4.13.2.24`**):
 
 * **Maven:** `me.sunlan:antlr4-runtime:4.13.2.24` + `me.sunlan:antlr4-maven-plugin:4.13.2.24` (see [java-target.md](../java-target.md#maven))
 * **Gradle:** `plugins { id 'antlr' }` with `antlr "me.sunlan:antlr4:4.13.2.24"` and `implementation "me.sunlan:antlr4-runtime:4.13.2.24"` (see [java-target.md](../java-target.md#gradle))

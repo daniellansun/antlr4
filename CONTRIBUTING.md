@@ -32,7 +32,7 @@ Thank you for your interest in contributing to **`daniellansun/antlr4`** (defaul
 
 Contributions to this fork must uphold strict compatibility, encapsulation, and performance contracts (see [doc/optimized-fork.md](doc/optimized-fork.md#api-compatibility-and-subclass-contracts)):
 
-* **Java 8 bytecode, nullability & Javadoc contracts:** All shipped JARs target **Java 8+** (classfile major `52`), must compile cleanly under `-Xlint -Xlint:-serial` and `NullUsageProcessor` (`@NotNull` / `@Nullable` annotations from `runtime/JavaAnnotations`), and maintain complete, readable multi-line production Javadoc (`@param`/`@return`/`@since`, passing `mvn javadoc:javadoc -Dmaven.javadoc.failOnError=true`).
+* **Java 8 bytecode, nullability & Javadoc contracts:** All shipped JARs target **Java 8+** (classfile major `52`), must compile cleanly under `-Xlint -Xlint:-serial` and `NullUsageProcessor` (`@NotNull` / `@Nullable` annotations from `runtime/JavaAnnotations`), and maintain complete, readable multi-line production Javadoc (`@param`/`@return`/`@since`, passing single-reactor `mvn compile javadoc:javadoc -DskipTests -Dmaven.javadoc.failOnError=true`).
 * **Strict API compatibility & zero HPPC leakage:**
   * Preserve source and binary compatibility across `me.sunlan:4.13.2.x` (and strict public-type superset compatibility with `com.tunnelvisionlabs:4.9.0`).
   * **Never** expose `com.carrotsearch.hppc.*`, relocated `org.antlr.v4.runtime.shaded.*`, or fastutil types in any `public` or `protected` class, field, method, constructor, generic signature, or annotation—program against standard JDK interfaces on public/protected boundaries. `TestHppcApiBoundary` scans those signatures. `verify-runtime-jar` fails the build if the runtime JAR contains any such entry.

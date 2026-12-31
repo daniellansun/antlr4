@@ -14,7 +14,7 @@ Option values may be identifiers, qualified identifiers (such as `org.example.My
 
 Grammar options can be set inside the grammar file via `options { ... }` or overridden on the command line via `-D<option>=<value>` (see [ANTLR Tool Command-Line Options](tool-options.md#-doptionvalue)).
 
-In a **combined grammar**, `options { ... }` declarations for `superClass`, `TokenLabelType`, `abstract`, and `tokenVocab` apply only to the generated parser (filtered by `Grammar.doNotCopyOptionsToLexer`), whereas `language`, `contextSuperClass`, `accessLevel`, `exportMacro`, and (`@since 4.13.2.25`) `caseInsensitive` are forwarded to the implicit lexer as well. **Important:** Command-line `-D<option>=<value>` overrides bypass `doNotCopyOptionsToLexer` and apply to **both** the parser and the implicit lexer in combined grammars.
+In a **combined grammar**, `options { ... }` declarations for `superClass`, `TokenLabelType`, `abstract`, `tokenVocab`, and (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`) `stdMacros` apply only to the generated parser (filtered by `Grammar.doNotCopyOptionsToLexer`), whereas `language`, `contextSuperClass`, `accessLevel`, `exportMacro`, and (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`) `caseInsensitive` are forwarded to the implicit lexer as well. **Important:** Command-line `-D<option>=<value>` overrides bypass `doNotCopyOptionsToLexer` and apply to **both** the parser and the implicit lexer in combined grammars (though `stdMacros` is a parser-only grammar option ignored on lexer grammars).
 
 * **`superClass`** — Sets the superclass of the generated parser or lexer (parser only when declared inside `options { ... }` of a combined grammar; both parser and implicit lexer if passed via `-DsuperClass=...`):
   ```text
@@ -48,17 +48,18 @@ In a **combined grammar**, `options { ... }` declarations for `superClass`, `Tok
   a : ID ;
   ```
 * **`TokenLabelType`** — Changes the declared field type of single-token labels (`x=ID`) from `Token` to a custom type (list labels remain `List<Token>` and context token accessors remain `TerminalNode` / `List<? extends TerminalNode>`). **Java target limitation:** in this fork (`me.sunlan:4.13.2.24` and `4.13.2.25-SNAPSHOT`), both `Java.stg` and `DirectJavaCodeEmitter` assign the `protected final Token` return value of `Parser._match*` / `Parser._consume*` directly to the labeled field without a cast, so compiling a Java grammar with a non-`Token` `TokenLabelType` fails `javac` unless a custom `Target` subclass overrides template emission. For custom `Token` subclasses in Java, prefer keeping default `Token` labels and casting in your listener, visitor, or action helper.
-* **`contextSuperClass`** — Sets the superclass of generated parse-tree context classes (default: `ParserRuleContext`; must ultimately derive from `RuleContext`). For Java, `contextSuperClass=org.antlr.v4.runtime.RuleContextWithAltNum` adds an `altNumber` field recording the matched outer alternative. *(Note: in this optimized fork, setting a custom `contextSuperClass` automatically disables fused deferred-swap optimization in `JavaOutputModelOptimizer` so custom `copyFrom` contracts remain intact.)*
+* **`contextSuperClass`** — Sets the superclass of generated parse-tree context classes (default: `ParserRuleContext`; must ultimately derive from `RuleContext`). For Java, `contextSuperClass=org.antlr.v4.runtime.RuleContextWithAltNum` adds an `altNumber` field recording the matched outer alternative. *(Note: in this optimized fork, setting a custom `contextSuperClass` automatically disables fused deferred-swap optimization in `JavaOutputModelOptimizer` so custom `copyFrom` contracts remain intact, and disqualifies `-flat-cst` with advisory `PL204`.)*
 * **`abstract`** *(boolean, default `false`)* — When `true`, generates an `abstract` recognizer class **prefixed with `Abstract`** (e.g., `grammar Foo; options { abstract=true; }` emits `AbstractFooParser.java` declaring `public abstract class AbstractFooParser`, with listeners/visitors referencing `AbstractFooParser`), useful when abstract helper methods are declared inside `@members`. Not copied to the implicit lexer when declared in a combined grammar's `options { ... }` block (though `-Dabstract=true` on the CLI applies to both `AbstractFooParser` and `AbstractFooLexer`).
-* **`accessLevel`** — Controls the top-level visibility modifier of generated recognizer, listener, and visitor types (default: `public`). Since `4.13.2.24` (via `Target.normalizeAccessLevel`), `JavaTarget` accepts `'public'` (quoted inside `.g4` `options { ... }` because `public` is an ANTLR rule-modifier keyword, or `-DaccessLevel=public` on the CLI; emits `public`), and `package`, `'package-private'`, or `''` (emits package-private declarations with no modifier, enabling encapsulated parsers/lexers inside JPMS modules), and propagates the option to implicit split lexers; unsupported modifiers (such as `internal`, `'private'`, or `'protected'`) fail code generation with `error(35)`.
+* **`accessLevel`** — Controls the top-level visibility modifier of generated recognizer, listener, and visitor types (default: `public`). Since `4.13.2.24` (via `Target.normalizeAccessLevel`), `JavaTarget` accepts `public` / `'public'` (on `4.13.2.25-SNAPSHOT`, `public` is no longer a reserved ANTLR lexer keyword so unquoted `accessLevel=public` parses directly; quoting `'public'` remains accepted and is required on `<= 4.13.2.24`; `-DaccessLevel=public` also works on the CLI), and `package`, `'package-private'`, or `''` (emits package-private declarations with no modifier, enabling encapsulated parsers/lexers inside JPMS modules), and propagates the option to implicit split lexers; unsupported modifiers (such as `internal`, `'private'`, or `'protected'`) fail code generation with `error(35)`.
 * **`exportMacro`** — Accepted grammar option exposed to pluggable external code-generation targets (e.g., C++ DLL export macros); unused by `JavaTarget`.
 * **`caseInsensitive`** *(boolean, default `false`, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* — Enables Unicode 16.0 case-insensitive lexical matching in `lexer grammar` and combined `grammar` files (forwarded to the implicit lexer and also settable via `-DcaseInsensitive=true`). Rejected on pure `parser grammar` files (`warning(83)`). Mixed-case ranges such as `'A'..'z'` emit `warning(185)` (`RANGE_PROBABLY_CONTAINS_NOT_IMPLIED_CHARACTERS`). See [Case-Insensitive Lexing](case-insensitive-lexing.md). *(Note: published tag `4.13.2.24` and `com.tunnelvisionlabs:4.9.0` do not implement `caseInsensitive` and emit `warning(83)`.)*
+* **`stdMacros`** *(boolean, default `false`, parser/combined grammars only, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* — Enables the five built-in `@inline` compile-time parameterized template macros from `ParameterizedStdMacros` (`delimited<OPEN, X, CLOSE>`, `separatedNonEmptyList<SEP, X>`, `separatedList<SEP, X>`, `optTrailingNonEmptyList<SEP, X>`, `optTrailingList<SEP, X>`), expanded before ATN construction by `ParameterizedRuleExpander` (user-defined rules with the same names always take precedence). Also settable via `-DstdMacros=true`; filtered out of implicit lexers via `doNotCopyOptionsToLexer` and rejected on pure `lexer grammar` files (`warning(83)`).
 
 ---
 
 ## Rule Options
 
-In this optimized fork, parser rules support **`baseContext`**, and lexer rules (`@since 4.13.2.25`) support **`caseInsensitive`**:
+In this optimized fork, parser rules support **`baseContext`** and (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`) **`inline`**, and lexer rules (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`) support **`caseInsensitive`**:
 
 ```antlr
 primitiveType
@@ -72,12 +73,19 @@ options { baseContext=primitiveType; }
     | 'boolean'
     ;
 
-// Lexer-rule-level case-insensitivity override (@since 4.13.2.25):
+// Parameterized inline template rule (4.13.2.25-SNAPSHOT, @since 4.13.2.25; shorthand: @inline):
+sepList<SEP, X>
+options { inline=true; }
+    : X (SEP X)*
+    ;
+
+// Lexer-rule-level case-insensitivity override (4.13.2.25-SNAPSHOT, @since 4.13.2.25):
 SELECT options { caseInsensitive=true; } : 'select' ;
 ```
 
 * **`baseContext`** *(fork feature, parser rules only)* — Instructs a parser rule to reuse another rule's `ParserRuleContext` class rather than generating a distinct context subclass, avoiding duplicated visitor/listener logic across syntactic rule variants (validated by semantic errors `165`–`168`, including `error(165)` requiring all-or-none alternative labeling across the entire `baseContext` group). Rules specifying `baseContext` pointing to another rule cannot declare `args`, `returns`, or `locals` (doing so throws `UnsupportedOperationException` during code generation). See [optimized-fork.md](optimized-fork.md#base-context).
-* **`caseInsensitive`** *(boolean, lexer rules only, `@since 4.13.2.25`)* — Overrides the grammar-level `caseInsensitive` setting for a single lexer rule (emitting `warning(187)` `REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION` if set to the same value as the enclosing grammar's global `caseInsensitive` option). See [case-insensitive-lexing.md](case-insensitive-lexing.md).
+* **`inline`** *(boolean, parser parameterized template rules only, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* — Equivalent to the `@inline` rule modifier on parameterized template declarations (`rule<P1, P2> @inline : ... ;` or `options { inline=true; }`). Expands the template body inline at each call site instead of synthesizing a separate mangled rule, subject to a hard `4,500 B` caller bytecode estimate cap (`ParameterizedRuleExpander.MAX_INLINE_CALLER_BYTECODE`, reporting an explicit compile error rather than silently demoting).
+* **`caseInsensitive`** *(boolean, lexer rules only, `4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`)* — Overrides the grammar-level `caseInsensitive` setting for a single lexer rule (emitting `warning(187)` `REDUNDANT_CASE_INSENSITIVE_LEXER_RULE_OPTION` if set to the same value as the enclosing grammar's global `caseInsensitive` option). See [case-insensitive-lexing.md](case-insensitive-lexing.md).
 
 ---
 
@@ -116,6 +124,16 @@ WS  : [ \t\r\n]+ -> skip ;
 
 > **Note:** Placing `<assoc=right>` on an operator token (such as `expr '^'<assoc=right> expr`) is obsolete, emits **Warning `157`** (`UNRECOGNIZED_ASSOC_OPTION`), and is ignored.
 
+### Contextual Soft Keyword (`<text='...'>`, `@since 4.13.2.25`)
+
+On `4.13.2.25-SNAPSHOT` (unreleased, parser rules only, gated by `Target.supportsSoftKeywords()`, enabled by default in `JavaTarget`), a token reference may declare `<text='literal'>` to match a contextual soft keyword without reserving that identifier globally in the lexer:
+
+```antlr
+varDecl : ID<text='var'> name=ID '=' expr ';' ;
+```
+
+`SoftKeywordLowerer` lowers committed (non-competing) sites directly to `Parser._matchKw(state, tokenType, literal)` with zero ATN predicate overhead, competing `k == 1` sites to an allow-listed context-independent `_kw(1, literal)` `PredicateTransition` ahead of the token match, and competing `k >= 2` sites to a hoisted `_kw(k, literal)` guard whenever the soft keyword post-dominates the arm at exact constant offset `k - 1` with zero intervening actions (otherwise reporting a compile-time error). Validated against lexer rules, non-`TOKEN_REF` elements, and empty/non-string values. See [optimized-fork.md](optimized-fork.md#native-case-insensitive-lexing-soft-keywords-parameterized-rules--two-stage-helper-413225-snapshot-since-413225).
+
 ### Semantic Predicate Failure Message (`<fail=...>`)
 
 Parser semantic predicates accept a **`fail`** element option (silently ignored on lexer semantic predicates) supplying either a **single-quoted** ANTLR string literal (`{...}?<fail='custom message'>`) or a target-language action expression (`{...}?<fail={...}>`) that evaluates to a `String` message for `FailedPredicateException`:
@@ -127,4 +145,4 @@ locals [int i=1]
     ;
 ```
 
-The action form may call any helper returning a `String`: `{...}?<fail={formatFailureMessage()}>`. See [predicates.md](predicates.md) for full details on semantic predicates and this fork's static predicate diagnostics (warnings `206` and `207`).
+The action form may call any helper returning a `String`: `{...}?<fail={formatFailureMessage()}>`. See [predicates.md](predicates.md) for full details on semantic predicates and this fork's static predicate diagnostics (warnings `206` and `207`, plus opt-in `-perf-lint` advisories `PL105` and `PL108`–`PL109` and `-diag-ambiguity` `PL106`–`PL107`).

@@ -60,24 +60,37 @@ Report semantic errors through your application's diagnostic collector, or via t
 
 ---
 
-## How do I reduce error cascades on broken input (`ResilientErrorStrategy`)?
+<a id="how-do-i-reduce-error-cascades-on-broken-input-resilienterrorstrategy"></a>
 
-`DefaultErrorStrategy` remains the default error strategy with frozen ANTLR 4 observable recovery semantics. For IDE, language-server, or compiler workloads where missing delimiters can otherwise trigger cascading syntax errors, this fork provides opt-in **`org.antlr.v4.runtime.ResilientErrorStrategy`** (never installed by default):
+## How do I reduce error cascades on broken input (`ResilientErrorStrategy` & `BoundedRepairErrorStrategy`)?
+
+`DefaultErrorStrategy` remains the default error strategy with frozen ANTLR 4 observable recovery semantics. For IDE, language-server, or compiler workloads where missing delimiters or localized typos can otherwise trigger cascading syntax errors, this fork provides two opt-in strategies (never installed by default):
 
 ```java
+// Structural delimiter-aware recovery:
 parser.setErrorHandler(new ResilientErrorStrategy());
-// Or pass `true` for rule-condensed expected-token summaries:
-parser.setErrorHandler(new ResilientErrorStrategy(true));
+// Or rule-condensed expected-token summaries + custom DelimiterRecoveryTable + compiled ErrorMessageCatalog (@since 4.13.2.25):
+ResilientErrorStrategy resilient = new ResilientErrorStrategy(true, myDelimiterTable, myCatalog);
+resilient.setMinErrorDistance(2); // optional cascade suppression
+parser.setErrorHandler(resilient);
+
+// Or bounded minimum-cost multi-token repair search (@since 4.13.2.25):
+parser.setErrorHandler(new BoundedRepairErrorStrategy(true, myDelimiterTable, myCatalog));
 ```
 
-Backed by package-private `StructuralTokens` (a lock-free weak cache deriving delimiter pairs and anchors once per vocabulary), `ResilientErrorStrategy` adds targeted overrides over `DefaultErrorStrategy`:
+Backed on `4.13.2.25-SNAPSHOT` by customizable or auto-cached **`DelimiterRecoveryTable`** (`@since 4.13.2.25`, with `DelimiterRecoveryTable.getCached(Vocabulary, int)` owning a 16-slot lock-free weak cache deriving defaults via package-private `StructuralTokens.fromVocabulary(...)`), `ResilientErrorStrategy` adds seven targeted overrides over `DefaultErrorStrategy`:
 
-1. Protects fixed literal anchors (`;`, `then`, `else`, `elif`, `elsif`, `elseif`, `end`, `catch`, `finally`, `do`, `fi`, `done`) and closing delimiters (`)`, `}`, `]`) with an unclosed matching opener on an active rule frame from `singleTokenDeletion`.
+1. Protects fixed/registered anchors (`;`, `then`, `else`, `elif`, `elsif`, `elseif`, `end`, `catch`, `finally`, `do`, `fi`, `done`, or custom `DelimiterRecoveryTable` anchors) and closing delimiters (`)`, `}`, `]`, or custom pairs) with an unclosed matching opener on an active rule frame from `singleTokenDeletion`.
 2. Computes a single-pass O(n) opener-stack delimiter-scoped `getErrorRecoverySet`.
-3. Uses top-frame-only balanced `consumeUntil` (popping depth only when a closer matches the top expected closer).
-4. Optionally emits rule-condensed expected-token summaries when constructed with `new ResilientErrorStrategy(true)`.
+3. Uses top-frame-only balanced `consumeUntil` (popping depth only when a closer matches the top expected closer, and honoring `DelimiterRecoveryTable.isPanicStopAnchor(int)`).
+4. Optionally emits rule-condensed expected-token summaries (`condenseExpectedRules = true`), enforces `minErrorDistance`, and consults a compiled/custom `ErrorMessageCatalog` (`ErrorMessageContext`, `@since 4.13.2.25`).
 5. **Continuation-token `reportNoViableAlternative` diagnostics (`@since 4.13.2.24`):** Appends expected continuations computed from static `0xFF` certificates or predicate-filtered dead-end ATN configurations.
 6. **ATN-inferred missing-separator diagnostics (`@since 4.13.2.24`):** Recognizes missing separators in greedy non-precedence `(SEP elem)*` loops in `sync` / `reportInputMismatch` and emits `"missing <SEP> before <tok>"`.
+7. **Non-precedence `STAR_LOOP_ENTRY` loop-stay recovery (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`):** When a non-nullable star-loop entry encounters multiple extraneous tokens before a loop element or follow token, `tryStarLoopEntryStay` synchronizes inside the loop rather than aborting the enclosing rule.
+
+**`BoundedRepairErrorStrategy`** (`extends ResilientErrorStrategy`, `@since 4.13.2.25`) adds a bounded CPCT+-inspired minimum-cost multi-token repair search (`DEFAULT_MAX_EDITS = 3`, `DEFAULT_SHIFT_HORIZON = 3`, `DEFAULT_MAX_EXPANDED_NODES = 256`, `DEFAULT_MAX_TOTAL_REPAIR_NODES_PER_PARSE = 16,384`, configurable via setters) before falling back to `ResilientErrorStrategy`. On `4.13.2.25-SNAPSHOT`, exact `ResilientErrorStrategy` and `BoundedRepairErrorStrategy` instances also share `Parser`'s zero-overhead `fastErrorHandler` sync fast path on valid inputs (lazily gated behind `anyResilientHandlerConstructed` so neither class loads on default parses).
+
+For declarative human-written syntax error messages, `4.13.2.25-SNAPSHOT` provides a Menhir-inspired `.messages` workflow (`-gen-error-messages <file>`, `-check-error-messages <file>` with optional `-require-full-coverage`, and `-compile-error-messages <file>` generating `<Grammar>ErrorMessages.java` implementing `ErrorMessageCatalog`; also supported via `antlr4-maven-plugin` parameters `<compileErrorMessages>`, `<checkErrorMessages>`, and `<requireFullCoverage>` — see [tool-options.md](../tool-options.md#-gen-error-messages--check-error-messages--compile-error-messages-and--require-full-coverage)).
 
 For lexer errors and zero-table source-line caret formatting with full Unicode code-point escaping, `me.sunlan:4.13.2.24` (and later) also provides opt-in **`org.antlr.v4.runtime.LexerDiagnostics`** (`formatLexerError`, `escapeCodePoint`, `escapeText`, `getSourceLine`, `formatSourceCaret` — `0.00%` happy-path cost, leaving default `Lexer.notifyListeners` unchanged). See [optimized-fork.md](../optimized-fork.md#parser-runtime-parse-trees-and-error-handling) for documented limitations and non-contractual opt-in status.
 
@@ -96,6 +109,6 @@ Base `DefaultErrorStrategy` accelerates sync and panic-mode recovery with precom
 * Custom implementations directly implementing `ANTLRErrorStrategy` automatically inherit `true` for both and need no changes.
 * Subclasses of **`DefaultErrorStrategy`** that override `reportMatch` or `inErrorRecoveryMode` to run logic on every successful match should override `isReportMatchRequired()` to return `true` (and if overriding `beginErrorCondition` / `endErrorCondition`, still delegate to `super` so `DefaultErrorStrategy`'s recovery-mode state and `Parser`'s fast-path checks stay in sync).
 * Subclasses of **`BailErrorStrategy`** that override `sync` should override `isSyncRequired()` to return `true`.
-* **Always install strategies via `parser.setErrorHandler(...)`:** Never assign `protected ANTLRErrorStrategy _errHandler` directly in a `Parser` subclass, because `setErrorHandler(...)` updates the cached fast-path flags read by `errorSyncEnabled()` and `ParserInterpreter`.
+* **Always install strategies via `parser.setErrorHandler(...)`:** Never assign `protected ANTLRErrorStrategy _errHandler` directly in a `Parser` subclass, because `setErrorHandler(...)` updates the cached fast-path flags (`fastErrorHandler`, `errorSyncEnabled`, `reportMatchRequired`) read by `Parser` and `ParserInterpreter`.
 
-See [API Compatibility and Subclass Contracts](../optimized-fork.md#api-compatibility-and-subclass-contracts). For diagnosing tricky ambiguities or parse failures on `.g4` grammars directly, see [`MSLLParserInterpreter` and `TestRig -msll`](../interpreters.md#msllparserinterpreter-and-testrig--msll) (`ConflictDeathTrace` / `getFarthestDeathTrace()`).
+See [API Compatibility and Subclass Contracts](../optimized-fork.md#api-compatibility-and-subclass-contracts). For diagnosing tricky ambiguities or parse failures on `.g4` grammars directly, see [`MSLLParserInterpreter` and `TestRig -msll`](../interpreters.md#msllparserinterpreter-and-testrig--msll) (`ConflictDeathTrace` / `getFarthestDeathTrace()`), or run `org.antlr.v4.Tool -diag-ambiguity` (`@since 4.13.2.25`) for static ambiguity and SLL→LL counterexample witnesses.

@@ -29,8 +29,8 @@ Root `pom.xml` (Maven group `me.sunlan`, version **`4.13.2.25-SNAPSHOT`**; lates
 | `.` | `me.sunlan:antlr4-master` | Parent POM |
 | `runtime/JavaAnnotations` | `me.sunlan:antlr4-annotations` | `@NotNull`/`@Nullable` annotations and `NullUsageProcessor` |
 | `runtime/Java` | `me.sunlan:antlr4-runtime` | Optimized Java 8 runtime (`0` HPPC/shaded classes; `verify-runtime-jar` fails the build if any remain) |
-| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, `Interpreter`, `ToolFileSystem` VFS SPI, opt-in AOT static DFA builders, and `JavaTarget` code generator. Local `package` builds also assemble the standalone CLI shaded artifact `antlr4-<version>-complete.jar` (Maven Central publishes modular JARs only). |
-| `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Parallel-safe (`threadSafe = true`) Maven plugin with SHA-256 incremental builds, opt-in `splitParser`, `staticLexerDfa`/`staticParserDfa`, `preserveUnchangedOutputs`, and automatic stale-output pruning |
+| `tool` | `me.sunlan:antlr4` | Grammar compiler, `TestRig`, `Interpreter`, zero-reflection `ToolOptionDispatcher` & bundled GraalVM `native-image` metadata (`META-INF/native-image/me.sunlan/antlr4/*`), `ToolFileSystem` VFS SPI, opt-in AOT static DFA builders, `.messages`/AST/CST/incremental codegen, static lints, and `JavaTarget` code generator. Local `package` builds also assemble the standalone CLI shaded artifact `antlr4-<version>-complete.jar` (Maven Central publishes modular JARs only). |
+| `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Parallel-safe (`threadSafe = true`) Maven plugin with SHA-256 incremental builds & spec tracking, opt-in `splitParser`, `flatCst`, `greenCst`, `staticLexerDfa`/`staticParserDfa`, `boundedLl2`, `perfLint`, `diagAmbiguity`, `compileErrorMessages`/`checkErrorMessages`/`requireFullCoverage`, `genAst`/`astSpec`, `preserveUnchangedOutputs`, and automatic stale-output pruning |
 | `antlr4-testgen-maven-plugin` | `me.sunlan:antlr4-testgen-maven-plugin` | Generates Java runtime JUnit tests from `.stg` templates |
 | `runtime-testsuite` | `me.sunlan:runtime-testsuite` | Language-agnostic `.stg` runtime test templates & `TestGenerator` |
 | `perf-testsuite` | `me.sunlan:antlr4-perf-testsuite` | Serial/parallel Groovy & Java checks and JMH `1.37` benchmarks |
@@ -70,6 +70,14 @@ After running the local bootstrap install above (so `me.sunlan:antlr4-maven-plug
 ```bash
 mvn -pl perf-testsuite -am package -DskipTests -Pjmh
 java -Xms1g -Xmx2g -XX:+UseG1GC -jar perf-testsuite/target/benchmarks.jar RuntimeHotPathJmhBenchmark -prof gc
+```
+
+### Optional: Build a GraalVM Native Image CLI (`-Pnative-image`, `4.13.2.25-SNAPSHOT`)
+
+`tool` bundles reachability metadata under `tool/resources/META-INF/native-image/me.sunlan/antlr4/` (`native-image.properties`, `reflect-config.json`, `resource-config.json`) paired with zero-reflection CLI dispatch (`ToolOptionDispatcher`) and an optional `-Pnative-image` profile in `tool/pom.xml`. With GraalVM `native-image` on `PATH`, compile the standalone native binary `tool/target/antlr4` from the local shaded `-complete.jar`:
+
+```bash
+mvn -pl tool -am verify -DskipTests -Dgpg.skip=true -Pnative-image
 ```
 
 ---

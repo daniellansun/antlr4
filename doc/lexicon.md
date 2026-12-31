@@ -96,7 +96,7 @@ a : '外' ;
 
 Generated Java recognizers operate over the full Unicode code-point range (`0x0000..0x10FFFF`). Construct input streams using the `CharStreams` factory methods (`fromString`, `fromPath` [`@since 4.13.2.24`, absent on `4.13.2.23`], `fromFileName`, `fromFile`, `fromStream`, `fromChannel`, `fromReader`—defaulting to UTF-8 for byte sources; `ANTLRInputStream`/`ANTLRFileStream` are `@Deprecated`).
 
-In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic in O(N)—or SIMD Latin-1 `CodePointStringSupport.fromStringJdk8Latin1Fast` [`@since 4.13.2.25`] / reverse 8-char 2-accumulator `CodePointStringSupport.fromStringJdk8Scan` on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
+In this fork, `CharStreams.fromString(...)` wraps BMP `String` inputs in zero-copy `CodePointStringCharStream` (calling `String.codePointCount(0, len)` on JDK 9+ Compact Strings JVMs—which HotSpot C2 folds into an O(1) Latin-1 coder check for Latin-1 strings while scanning non-Latin-1 UTF-16 BMP strings such as CJK or Cyrillic in O(N)—or SIMD Latin-1 `CodePointStringSupport.fromStringJdk8Latin1Fast` [`@since 4.13.2.25`] / reverse 8-char 2-accumulator `CodePointStringSupport.fromStringJdk8Scan` on JDK 8), falling back to 32-bit `CodePoint32BitCharStream` only when supplementary code points are present. On `4.13.2.25-SNAPSHOT`, `CharStreams.fromFile` / `fromFileName` stream via `FileInputStream` (and `fromPath` via `Files.newInputStream`) with adaptive `8 KiB → 128 KiB` ASCII chunk ramping (`ASCII_READ_CHUNK_SIZE = 8192`, ramping to `131,072 B`). See [unicode.md](unicode.md) and [optimized-fork.md](optimized-fork.md#zero-copy-codepointstringcharstream-codepointcharstream-and-codepointlexerrunner).
 
 ---
 
@@ -107,11 +107,11 @@ Actions are target-language code blocks enclosed in `{ ... }`. Balanced nested `
 Embedded code may appear in:
 
 * Grammar-level named actions (`@header`, `@members`)
-* Parser-rule-level named actions (`@init`, `@after`, plus fork annotations `@version` and `@leftfactor`; not permitted on lexer rules)
+* Parser-rule-level named actions (`@init`, `@after`, plus fork annotations `@version`, `@leftfactor`, and [`@since 4.13.2.25`] `@inline` on parameterized template rules `rule<P1, P2>`; not permitted on lexer rules)
 * Embedded parser and lexer actions and semantic predicates (`{...}`, `{...}?`)
 * Parser rule parameter, return, and local attribute sections (`[...]`)
 * Parser rule `catch[...]` and `finally { ... }` blocks
-* Parser semantic predicate `<fail={...}>` element options
+* Parser semantic predicate `<fail={...}>` element options (alongside fork `<text='...'>` contextual soft keywords on `TOKEN_REF` and compile-time template arguments `r<A, B>` `@since 4.13.2.25`)
 
 In parser actions, ANTLR translates `$`-prefixed grammar attribute references (see [Actions and Attributes](actions.md)). In lexer actions, referencing `$x` attributes is a compile error (`error(128)` `ATTRIBUTE_IN_LEXER_ACTION`).
 
@@ -119,11 +119,11 @@ In parser actions, ANTLR translates `$`-prefixed grammar attribute references (s
 
 ## Keywords and Reserved Names
 
-Reserved keywords in ANTLR 4 grammar syntax:
+Reserved keywords in ANTLR 4 grammar syntax (`4.13.2.25-SNAPSHOT`; `protected`, `public`, and `private` were also reserved lexer keywords on `<= 4.13.2.24`):
 
 ```text
 import, fragment, lexer, parser, grammar, returns, locals, throws,
-catch, finally, mode, protected, public, private
+catch, finally, mode
 ```
 
 Contextual section keywords (recognized as keywords when followed by `{`):
@@ -139,6 +139,6 @@ EOF, HIDDEN, DEFAULT_TOKEN_CHANNEL, DEFAULT_MODE, SKIP, MORE,
 MAX_CHAR_VALUE, MIN_CHAR_VALUE
 ```
 
-*(On `4.13.2.25-SNAPSHOT`, `tree` is no longer reserved as a dedicated `TREE_GRAMMAR` token so grammars can use `tree` as a rule or label identifier; `ErrorType.V3_TREE_GRAMMAR` (`200`) is `@Deprecated` and retained for enum ABI parity.)*
+*(On `4.13.2.25-SNAPSHOT`, `protected`, `public`, `private`, and `tree` are no longer reserved as ANTLR lexer keywords in `ANTLRLexer.g`—retained only as imaginary tokens for parser/token ABI parity—so `options { accessLevel=public; }` parses unquoted and non-Java targets can use `tree` as a rule or label identifier; `ErrorType.V3_TREE_GRAMMAR` (`200`) is `@Deprecated` and retained for enum ABI parity.)*
 
-For the **Java target**, `JavaTarget` additionally rejects `rule`, `parserRule`, and all Java language keywords (including `true`, `false`, and `null`) as grammar, imported-grammar, rule, token, label, alternative-label, channel, or mode names (`error(134)` `USE_OF_BAD_WORD`).
+For the **Java target**, `JavaTarget` additionally rejects `rule`, `parserRule`, and all Java language keywords (including `protected`, `public`, `private`, `true`, `false`, and `null`) as grammar, imported-grammar, rule, token, label, alternative-label, channel, or mode names (`error(134)` `USE_OF_BAD_WORD`).

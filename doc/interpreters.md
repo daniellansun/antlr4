@@ -2,13 +2,14 @@
 
 ANTLR 4 can parse input directly from a grammar's ATN without generating or compiling target-language source files. This is ideal for rapid grammar prototyping, dynamic grammars, IDE tooling, and interactive ambiguity diagnosis.
 
-This optimized fork (`me.sunlan`, latest tag **`4.13.2.24`**, source line **`4.13.2.25-SNAPSHOT`**) provides **five** interpreter capabilities on Java 8+:
+This optimized fork (`me.sunlan`, latest tag **`4.13.2.24`**, source line **`4.13.2.25-SNAPSHOT`**) provides **six** interpreter capabilities on Java 8+:
 
 1. **`LexerInterpreter` & `ParserInterpreter`** (`org.antlr.v4.runtime`) — Fast single-stack ATN interpreters using ANTLR's ALL(\*) simulator.
 2. **`GrammarParserInterpreter`** (`org.antlr.v4.tool`) — Tool-side subclass that records outer alternative numbers and supports ambiguous-tree extraction.
 3. **`org.antlr.v4.gui.Interpreter`** (`@since 4.13.2.25`) — Zero-`javac` command-line grammar interpreter for combined `.g4` grammars or split `<Parser.g4> <Lexer.g4>` pairs (auto-swapping when the first file ends with `lexer.g4`), supporting `-tokens`, `-tree`, `-gui`, `-trace`, `-encoding`, and `-profile <filename.csv>`.
-4. **`MSLLParserInterpreter` & `TestRig -msll`** (`org.antlr.v4.runtime.msll`, opt-in) — Copy-free, arena-backed multi-stack interpreter for exploring all parse trees of ambiguous grammars and inspecting `ConflictDeathTrace` failure diagnostics without running `javac`.
-5. **`PureSemanticSpec<V>`** (`org.antlr.v4.runtime.tree`, opt-in) — Side-effect-free bottom-up post-parse semantic evaluation and validation via `parseAndEvaluate(...)` on both `ParserInterpreter` and `MSLLParserInterpreter`.
+4. **`IncrementalParserInterpreter`** (`org.antlr.v4.runtime.incremental`, opt-in, `@since 4.13.2.25`) — Lossless incremental `GreenCst` interpreter pairing `IncrementalLexerSession` + `IncrementalParseSession` (`parseInitial`, `applyEdits`, `parseFresh`) for live IDE/LSP re-parsing without regenerating or compiling Java parser classes.
+5. **`MSLLParserInterpreter` & `TestRig -msll`** (`org.antlr.v4.runtime.msll`, opt-in) — Copy-free, arena-backed multi-stack interpreter for exploring all parse trees of ambiguous grammars and inspecting `ConflictDeathTrace` failure diagnostics without running `javac`.
+6. **`PureSemanticSpec<V>`** (`org.antlr.v4.runtime.tree`, opt-in) — Side-effect-free bottom-up post-parse semantic evaluation and validation via `parseAndEvaluate(...)` on both `ParserInterpreter` and `MSLLParserInterpreter`.
 
 ---
 
@@ -200,12 +201,21 @@ Override `PureSemanticSpec.validateAlt(int ruleIndex, int altNum, List<V> childV
 
 ---
 
+## Incremental `GreenCst` Interpreter (`IncrementalParserInterpreter`, `@since 4.13.2.25`)
+
+*Opt-in fork feature (`org.antlr.v4.runtime.incremental`, `@since 4.13.2.25`)*
+
+`IncrementalParserInterpreter` pairs an `IncrementalLexerSession` and an `IncrementalParseSession` over a `Lexer` (for example, `LexerInterpreter`) and a parser `ATN` to construct and incrementally re-parse lossless [`GreenCst`](../runtime/Java/src/org/antlr/v4/runtime/tree/green/GreenCst.java) trees (`parseInitial(CharStream, int)`, `applyEdits(CharStream, EditMap, int)`, and `parseFresh(CharStream, int)`) without running `javac`. Callers can traverse immutable `GreenCst` nodes via `RedNode` / `RedCursor` with full leading/trailing trivia preserved, or use generated `-green-cst` parser entries (`GreenCstParserDriver`) for compiled recognizers.
+
+---
+
 ## Interpreter Data Files (`.interp`)
 
 Whenever `org.antlr.v4.Tool` generates code for a grammar (or when `Tool.generateInterpreterData(Grammar)` is invoked programmatically `@since 4.13.2.25`), it also emits `<Grammar>.interp` (and `<Grammar>Lexer.interp` for combined grammars) containing token literals, symbolic names, rule names, and the serialized ATN (plus channel names and lexer modes for lexer `.interp` files).
 
 * External/non-Java runtimes without the Java `tool` JAR can load `.interp` files directly to construct `LexerInterpreter` and `ParserInterpreter`.
 * In this Java runtime, `org.antlr.v4.runtime.misc.InterpreterDataReader` parses `.interp` files into `InterpreterDataReader.InterpreterData` (note: its fields are currently package-private to `org.antlr.v4.runtime.misc`; Java applications typically either depend on `me.sunlan:antlr4` to load grammars via `Grammar.load(...)` or pass an existing recognizer's `Vocabulary`, `ruleNames`, and `ATN` directly to `new ParserInterpreter(...)` / `new MSLLParserInterpreter(...)`).
+* **ATN `varint32` auto-promotion and read-only ATN v4 `.interp` auto-detection (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`):** Grammars exceeding 16-bit ATN v3 integer limits (`> 65,535` non-sentinel counts/slots such as states, rules, modes, decisions, token types, edges, or sets; or `>= 65,535` / max `65,534` for sentinel-aliased fields such as `ruleIndex`, `ruleToTokenType`, `actionIndex`, and lexer action args) automatically promote to the zero-`\u0000` 31-bit `varint32` ATN v3 extension (`ADDED_VARINT32_ENCODING`), preserving 100% byte-identical v3 `.interp` output for all standard-sized grammars. `InterpreterDataReader` and `ATNDeserializer` (`deserialize(int[])`, `decodeIntsEncodedAs16BitWords`, `encodeIntsWith16BitWords`) also auto-detect and read upstream `org.antlr:4.13.2` ATN v4 `.interp` files and `int[]` streams read-only without changing this fork's default v3 emitter.
 
 ---
 

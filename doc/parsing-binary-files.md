@@ -42,7 +42,7 @@ public class WriteBinaryFile {
 
 ### Option 1: From a File (`StandardCharsets.ISO_8859_1`)
 
-`ISO-8859-1` maps every byte `0x00..0xFF` 1:1 to code points `U+0000..U+00FF`, which `CharStreams` stores compactly in an 8-bit `byte[]`-backed `CodePoint8BitCharStream`:
+`ISO-8859-1` maps every byte `0x00..0xFF` 1:1 to code points `U+0000..U+00FF`, which `CharStreams` stores compactly in an 8-bit `byte[]`-backed `CodePoint8BitCharStream` (on `4.13.2.25-SNAPSHOT`, `CharStreams.fromFile` / `fromFileName` stream via `FileInputStream` straight into `readIso88591Stream` with zero charset-decoder allocation):
 
 ```java
 CharStream bytesAsChar = CharStreams.fromFileName("/tmp/ips", StandardCharsets.ISO_8859_1);
@@ -62,7 +62,7 @@ CharStream bytesAsChar = CodePointCharStream.fromBuffer(
     CodePointBuffer.withBytes(ByteBuffer.wrap(WriteBinaryFile.bytes)));
 ```
 
-Both options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop and—on `4.13.2.25-SNAPSHOT` once the lexer DFA stabilizes—promote automatically to the byte-level `FlatLexerByteScanner` (with exclusion self-loop and lazy non-ASCII fast paths).
+Both options execute on this fork's fast `CodePointLexerRunner.execBuffered` loop and—on `4.13.2.25-SNAPSHOT` once the lexer DFA stabilizes—promote automatically to the byte-level `FlatLexerByteScanner` (with `scanSelfLoopOrExclBytes`, vectorized-scalar `DESC_CTRL_RANGE` exclusion scanning, `O(n)` ASCII CRLF multiline scanning, and lazy non-ASCII fast paths).
 
 ### Extracting Unsigned Octets in a Listener
 
