@@ -185,4 +185,57 @@ public class TestNg3ControlRangeAndMultiline {
 		assertEquals(crlfFlood.length() - 1, pos);
 		assertEquals('*', crlfFlood.charAt(pos));
 	}
+
+	@Test
+	public void scanExclMultilineBytesCoversSingleStopCrlfNonAsciiAndOverflow() {
+		// 1. Guards: DESC_CTRL_RANGE, non-ASCII absent, unsupported stopCount
+		long ctrlMultiline = packCtrlDesc(1, true, false, 0x08, '*', 0, 0, 0);
+		byte[] sampleCtrl = new byte[] { 'a', 'b', 'c', 0x01, '*', 'd', 'e', 'f' };
+		assertEquals(-2L, FlatLexerLineBreakWalker.scanExclMultilineBytes(sampleCtrl, sampleCtrl.length, 0, ctrlMultiline, true));
+		long noNonAscii = 1L | (((long) '*') << 8);
+		assertEquals(-2L, FlatLexerLineBreakWalker.scanExclMultilineBytes(sampleCtrl, sampleCtrl.length, 0, noNonAscii, true));
+		long unsupportedThree = 3L | FlatLexerExclusionScanner.DESC_NON_ASCII
+			| (((long) '*') << 8) | (((long) '/') << 16) | (((long) '"') << 24);
+		assertEquals(-2L, FlatLexerLineBreakWalker.scanExclMultilineBytes(sampleCtrl, sampleCtrl.length, 0, unsupportedThree, true));
+		long singleNoCr = 1L | FlatLexerExclusionScanner.DESC_NON_ASCII | (((long) '*') << 8);
+		assertEquals(-2L, FlatLexerLineBreakWalker.scanExclMultilineBytes(sampleCtrl, sampleCtrl.length, 0, singleNoCr, false));
+
+		// 2. stopCount == 1 && crLoop == true (block comment body /* ... */ with LF, CRLF, bare CR, and Latin-1 non-ASCII 0xC3/0xA9/0xFF)
+		long starDesc = 1L | FlatLexerExclusionScanner.DESC_NON_ASCII | (((long) '*') << 8);
+		byte[] blockBytes = new byte[] {
+			'l', '1', '\n',
+			'l', '2', '\r', '\n',
+			'l', '3', '\r',
+			(byte) 0xC3, (byte) 0xA9, (byte) 0xFF, 'x', '*', '/'
+		};
+		long r1 = FlatLexerLineBreakWalker.scanExclMultilineBytes(blockBytes, blockBytes.length, 0, starDesc, true);
+		assertEquals(14, (int) (r1 & 0xFFFFFL));
+		assertEquals(3, (int) (r1 >>> 40));
+		assertEquals(10, (int) ((r1 >>> 20) & 0xFFFFFL));
+
+		// Reaching limit without hitting stopChar returns limit cleanly
+		byte[] noStop = new byte[] { 'a', '\n', (byte) 0xE9, 'b' };
+		long rEof = FlatLexerLineBreakWalker.scanExclMultilineBytes(noStop, noStop.length, 0, starDesc, true);
+		assertEquals(noStop.length, (int) (rEof & 0xFFFFFL));
+		assertEquals(1, (int) (rEof >>> 40));
+		assertEquals(2, (int) ((rEof >>> 20) & 0xFFFFFL));
+
+		// 3. stopCount == 2 && !crLoop && a == '\r', b == '*' (stops on both '\r' and '*')
+		long crStarDesc = 2L | FlatLexerExclusionScanner.DESC_NON_ASCII
+			| (((long) '\r') << 8) | (((long) '*') << 16);
+		byte[] mixed = "line1\nline2\r\nline3*".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+		long rCr = FlatLexerLineBreakWalker.scanExclMultilineBytes(mixed, mixed.length, 0, crStarDesc, false);
+		assertEquals(11, (int) (rCr & 0xFFFFFL)); // stops at '\r'
+		assertEquals(1, (int) (rCr >>> 40));
+		assertEquals(6, (int) ((rCr >>> 20) & 0xFFFFFL));
+		long rStar = FlatLexerLineBreakWalker.scanExclMultilineBytes(mixed, mixed.length, 13, crStarDesc, false);
+		assertEquals(18, (int) (rStar & 0xFFFFFL)); // stops at '*'
+		assertEquals(0, (int) (rStar >>> 40));
+
+		// 4. Overflow guard: lineDelta >= (1 << 14) returns -1L
+		byte[] manyLf = new byte[(1 << 14) + 2];
+		java.util.Arrays.fill(manyLf, 0, (1 << 14) + 1, (byte) '\n');
+		manyLf[manyLf.length - 1] = '*';
+		assertEquals(-1L, FlatLexerLineBreakWalker.scanExclMultilineBytes(manyLf, manyLf.length, 0, starDesc, true));
+	}
 }

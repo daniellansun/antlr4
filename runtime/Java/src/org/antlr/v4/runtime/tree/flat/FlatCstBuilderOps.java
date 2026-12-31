@@ -398,6 +398,8 @@ final class FlatCstBuilderOps {
 			p.setState(state);
 		}
 		boolean matched;
+		// Standard ANTLR 4 contract: single-token/EOF/wildcard misses record synthetic missing tokens
+		// (Parser._matchRecover), whereas set misses omit them (Parser._matchSet* -> _recoverInline).
 		boolean recordMissingAsError = true;
 		switch (op) {
 		case OP_MATCH:
@@ -519,6 +521,9 @@ final class FlatCstBuilderOps {
 		throws RecognitionException
 	{
 		if (op == FLUSH_DEFERRED) {
+			// Reads FlatCstBuilder's inline stride-8 frameStack/kindAndPayload directly (unlike
+			// GreenCstDriverSupport.DeferredSyncTracker's parallel stacks) and finishes at
+			// FlatCstParserSupport.installDeferredNextTokens.
 			int latState = b.deferredSyncState;
 			if (latState >= 0) {
 				b.deferredSyncState = -1;

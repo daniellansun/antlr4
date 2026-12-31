@@ -99,6 +99,9 @@ public class TestHppcApiBoundary {
 			Class.forName("org.antlr.v4.runtime.incremental.GreenCstDriverSupport"),
 			Class.forName("org.antlr.v4.runtime.incremental.GreenTriviaPacker"),
 			Class.forName("org.antlr.v4.runtime.dfa.DfaByteEstimator"),
+			Class.forName("org.antlr.v4.runtime.dfa.FlatLexerByteLineFreeScanner"),
+			Class.forName("org.antlr.v4.runtime.dfa.FlatLexerByteTableSupport"),
+			Class.forName("org.antlr.v4.runtime.dfa.StaticLexerDfaDecoder"),
 			Class.forName("org.antlr.v4.runtime.dfa.StaticLexerDfaV2Decoder"),
 		};
 		for (Class<?> c : internalTypes) {

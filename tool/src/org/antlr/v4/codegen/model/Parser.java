@@ -46,16 +46,21 @@ public class Parser extends Recognizer {
 	public final String ruleIndexPrefix;
 
 	/**
-	 * {@code true} when opt-in {@code FlatCst} entry generation is active and
-	 * this grammar passed static eligibility analysis.
+	 * {@code true} when opt-in {@code -flat-cst} entry generation is active and
+	 * this grammar passed static eligibility analysis. Gates emitting the
+	 * {@code FlatCst}/{@code FlatCstBuilder} imports (remains {@code false} when
+	 * only {@code -green-cst} is enabled, since green methods use fully-qualified
+	 * runtime types).
 	 *
 	 * @since 4.13.2.25
 	 */
 	public boolean flatCstEnabled;
 
 	/**
-	 * Pre-rendered opt-in {@code FlatCst} entry and private recursive rule
-	 * method declarations, or {@code null} when {@link #flatCstEnabled} is
+	 * Pre-rendered opt-in CST entry, private recursive worker, and helper method
+	 * declarations populated by {@code -flat-cst} and/or {@code -green-cst}, or
+	 * {@code null} when neither pass emitted methods. When only {@code -green-cst}
+	 * is enabled, this list is non-null while {@link #flatCstEnabled} stays
 	 * {@code false}.
 	 *
 	 * @since 4.13.2.25

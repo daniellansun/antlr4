@@ -143,8 +143,74 @@ public class TestWave3Ef9StaticLexerRuntime {
 		out.write((int) cur);
 	}
 
+	private static void writeRleBytes(ByteArrayOutputStream out, byte[] data) {
+		int i = 0;
+		while (i < data.length) {
+			int run = 1;
+			while (i + run < data.length && data[i + run] == data[i]) {
+				run++;
+			}
+			if (run >= 3) {
+				writeUInt(out, (run - 1) << 1);
+				out.write(data[i] & 0xFF);
+				i += run;
+			}
+			else {
+				int start = i;
+				int lit = 0;
+				while (i < data.length) {
+					int ahead = 1;
+					while (i + ahead < data.length && data[i + ahead] == data[i]) {
+						ahead++;
+					}
+					if (ahead >= 3 && lit > 0) {
+						break;
+					}
+					i++;
+					lit++;
+				}
+				writeUInt(out, ((lit - 1) << 1) | 1);
+				out.write(data, start, lit);
+			}
+		}
+	}
+
+	private static void writeRleShorts(ByteArrayOutputStream out, short[] data) {
+		int i = 0;
+		while (i < data.length) {
+			int run = 1;
+			while (i + run < data.length && data[i + run] == data[i]) {
+				run++;
+			}
+			if (run >= 3) {
+				writeUInt(out, (run - 1) << 1);
+				writeSInt(out, data[i]);
+				i += run;
+			}
+			else {
+				int start = i;
+				int lit = 0;
+				while (i < data.length) {
+					int ahead = 1;
+					while (i + ahead < data.length && data[i + ahead] == data[i]) {
+						ahead++;
+					}
+					if (ahead >= 3 && lit > 0) {
+						break;
+					}
+					i++;
+					lit++;
+				}
+				writeUInt(out, ((lit - 1) << 1) | 1);
+				for (int k = 0; k < lit; k++) {
+					writeSInt(out, data[start + k]);
+				}
+			}
+		}
+	}
+
 	/**
-	 * Builds a valid AOT lexer blob with 2 modes (mode 0 present, mode 1 absent):
+	 * Builds a valid Format v2 AOT lexer blob with 2 modes (mode 0 present, mode 1 absent):
 	 * states: 1=start, 2=ID([a-z]+ sealed self-loop), 3=WS([ \t\n]+ skip), 4=HID('#' channel 1),
 	 * 5=terminal SEMI(';'), 6=terminal NL('\n' plain).
 	 */
@@ -152,7 +218,7 @@ public class TestWave3Ef9StaticLexerRuntime {
 		ByteArrayOutputStream out = new ByteArrayOutputStream(512);
 		out.write(StaticLexerDfaDecoder.MAGIC_0);
 		out.write(StaticLexerDfaDecoder.MAGIC_1);
-		out.write(StaticLexerDfaDecoder.FORMAT_VERSION);
+		out.write(StaticLexerDfaDecoder.FORMAT_VERSION_V2);
 		writeUInt(out, 2); // numModes = 2
 		out.write(1);      // mode 0 present
 
@@ -191,6 +257,7 @@ public class TestWave3Ef9StaticLexerRuntime {
 		writeULong(out, 0L); writeULong(out, idHi);            // state 2
 		writeULong(out, (1L << ' ') | (1L << '\t')); writeULong(out, 0L); // state 3
 		writeULong(out, hidLo); writeULong(out, 0L);           // state 4
+		writeUInt(out, 0); // ef2Count = 0
 
 		short[] startTrans = new short[128];
 		for (int c = 'a'; c <= 'z'; c++) startTrans[c] = (short) (2 + FlatLexerTable.START_SELF_LOOP_BASE);
@@ -199,48 +266,29 @@ public class TestWave3Ef9StaticLexerRuntime {
 		startTrans[';'] = (short) -(TOK_SEMI + 2);
 		startTrans['!'] = (short) -(FlatLexerTable.TERM_NON_PLAIN_BASE + 5);
 		startTrans['?'] = FlatLexerTable.EDGE_MISS;
-		for (int c = 0; c < 128; c++) {
-			writeSInt(out, startTrans[c]);
-		}
+		writeRleShorts(out, startTrans);
 
-		if (direct) {
-			out.write(1);
-			byte[] d = new byte[numNonTerm << 7];
-			for (int c = 'a'; c <= 'z'; c++) {
-				d[c] = 2;
-				d[(1 << 7) | c] = 2;
-			}
-			d[' '] = 3; d['\t'] = 3; d['\n'] = 3;
-			d[(2 << 7) | ' '] = 3; d[(2 << 7) | '\t'] = 3; d[(2 << 7) | '\n'] = 3;
-			d['#'] = 4; d[(3 << 7) | '#'] = 4;
-			d[';'] = (byte) -(5 + 1);
-			out.write(d, 0, d.length);
-		}
-		else {
-			out.write(0);
-			int numClasses = 5; // 0=other, 1=[a-z], 2=[ \t\n], 3='#', 4=';'
-			int shift = 3;
-			writeUInt(out, shift);
-			writeUInt(out, numClasses);
-			byte[] cc = new byte[128];
-			for (int c = 'a'; c <= 'z'; c++) cc[c] = 1;
-			cc[' '] = 2; cc['\t'] = 2; cc['\n'] = 2;
-			cc['#'] = 3;
-			cc[';'] = 4;
-			out.write(cc, 0, 128);
-			// rows 1..4 x classes 0..4
-			short[][] rows = {
-				{ 0, 2, 3, 4, (short) -(5 + 1) },
-				{ 0, 2, 0, 0, 0 },
-				{ 0, 0, 3, 0, 0 },
-				{ 0, 0, 0, 4, 0 }
-			};
-			for (int s = 0; s < numNonTerm; s++) {
-				for (int k = 0; k < numClasses; k++) {
-					writeSInt(out, rows[s][k]);
-				}
-			}
-		}
+		out.write(direct ? 1 : 0);
+		int numClasses = 5; // 0=other, 1=[a-z], 2=[ \t\n], 3='#', 4=';'
+		int shift = 3;
+		writeUInt(out, shift);
+		writeUInt(out, numClasses);
+		byte[] cc = new byte[128];
+		for (int c = 'a'; c <= 'z'; c++) cc[c] = 1;
+		cc[' '] = 2; cc['\t'] = 2; cc['\n'] = 2;
+		cc['#'] = 3;
+		cc[';'] = 4;
+		writeRleBytes(out, cc);
+		writeUInt(out, numNonTerm); // numUniqueRows = 4
+		writeRleShorts(out, new short[] { 0, 1, 2, 3 });
+		short[] uniqueRows = {
+			0, 2, 3, 4, (short) -(5 + 1),
+			0, 2, 0, 0, 0,
+			0, 0, 3, 0, 0,
+			0, 0, 0, 4, 0
+		};
+		writeRleShorts(out, uniqueRows);
+		out.write(0); // hasEf8 = 0
 		out.write(0); // mode 1 absent
 		return out.toByteArray();
 	}
@@ -254,7 +302,7 @@ public class TestWave3Ef9StaticLexerRuntime {
 	}
 
 	private static StaticLexerDfaSupport.BlobSource multiSegment(byte[] raw) {
-		final int split = (raw.length / 6) * 3; // 3-byte aligned -> 4-aligned Base64!
+		final int split = Math.max(3, (raw.length / 6) * 3); // 3-byte aligned -> 4-aligned Base64!
 		byte[] p0 = new byte[split];
 		byte[] p1 = new byte[raw.length - split];
 		System.arraycopy(raw, 0, p0, 0, split);
@@ -335,18 +383,31 @@ public class TestWave3Ef9StaticLexerRuntime {
 	}
 
 	@Test
+	public void testLegacyFormatV1BlobFailsClosed() {
+		byte[] legacyV1 = buildValidLexerBlob(true);
+		legacyV1[2] = 1; // legacy Format v1 header is retired -> must fail closed and fall back to dynamic DFA
+		ATN atn = buildSimpleLexerAtn(2);
+		StaticLexerDfaSupport.register(atn, singleSegment(legacyV1));
+		assertNull("Retired Format v1 blob must fail closed",
+			DfaFlatSupport.tryAttachAotLexer(atn.modeToDFA[0]));
+		assertNull("Retired Format v1 must publish all modes absent",
+			DfaFlatSupport.tryAttachAotLexer(atn.modeToDFA[1]));
+	}
+
+	@Test
 	public void testMalformedAndTruncatedLexerBlobsDegradeGracefully() {
 		byte[][] badBlobs = new byte[][] {
 			new byte[0],
-			new byte[] { 0x00, 0x4C, 1, 1 },                         // bad magic
-			new byte[] { 0x41, 0x4C, 9, 1 },                         // bad version
-			new byte[] { 0x41, 0x4C, 1, 99 },                        // numModes > actualModes
-			new byte[] { 0x41, 0x4C, 1, 1 },                         // truncated before present flag
-			new byte[] { 0x41, 0x4C, 1, 1, 2 },                      // invalid present byte (2)
-			new byte[] { 0x41, 0x4C, 1, 1, 1, 0, 1 },                // numNonTerm == 0
-			new byte[] { 0x41, 0x4C, 1, 1, 1, 2, 1 },                // numStates < numNonTerm
-			new byte[] { 0x41, 0x4C, 1, 1, 1, 1, 1 },                // truncated before flags
-			new byte[] { 0x41, 0x4C, 1, 1, 1, 1, 1, 0, 0, 0, 0 },    // truncated in header/meta
+			new byte[] { 0x00, 0x4C, 2, 1 },                         // bad magic
+			new byte[] { 0x41, 0x4C, 1, 1 },                         // retired v1 version
+			new byte[] { 0x41, 0x4C, 9, 1 },                         // bad future version
+			new byte[] { 0x41, 0x4C, 2, 99 },                        // numModes > actualModes
+			new byte[] { 0x41, 0x4C, 2, 1 },                         // truncated before present flag
+			new byte[] { 0x41, 0x4C, 2, 1, 2 },                      // invalid present byte (2)
+			new byte[] { 0x41, 0x4C, 2, 1, 1, 0, 1 },                // numNonTerm == 0
+			new byte[] { 0x41, 0x4C, 2, 1, 1, 2, 1 },                // numStates < numNonTerm
+			new byte[] { 0x41, 0x4C, 2, 1, 1, 1, 1 },                // truncated before flags
+			new byte[] { 0x41, 0x4C, 2, 1, 1, 1, 1, 0, 0, 0, 0 },    // truncated in header/meta
 		};
 		for (byte[] bad : badBlobs) {
 			ATN atn = buildSimpleLexerAtn(1);
@@ -367,10 +428,10 @@ public class TestWave3Ef9StaticLexerRuntime {
 			@Override public int getSegmentCount() { return 1; }
 			@Override public String getSegment(int index) { return "!!!invalid!!!"; }
 		}));
-		// Truncated valid direct and compressed payloads at multiple cut points
+		// Truncated valid direct and compressed v2 payloads at multiple proportional cut points
 		for (boolean direct : new boolean[] { true, false }) {
 			byte[] valid = buildValidLexerBlob(direct);
-			for (int cut : new int[] { 12, 24, 60, valid.length - 5 }) {
+			for (int cut : new int[] { 12, valid.length / 3, (valid.length * 2) / 3, valid.length - 3 }) {
 				byte[] trunc = new byte[cut];
 				System.arraycopy(valid, 0, trunc, 0, cut);
 				ATN tAtn = buildSimpleLexerAtn(1);
@@ -412,7 +473,7 @@ public class TestWave3Ef9StaticLexerRuntime {
 				@Override public String getSegment(int index) { return hugeSeg; }
 			}));
 
-		// Targeted corrupted field tests on valid direct blob builder
+		// Targeted corrupted field tests on valid direct Format v2 blob builder
 		assertNull("directTrans out-of-range positive byte must be rejected",
 			decodeCustomLexerBlob(buildCustomLexerBlob(0, 2, 0L, 0, 127)));
 		assertNull("directTrans out-of-range negative terminal byte must be rejected",
@@ -437,6 +498,33 @@ public class TestWave3Ef9StaticLexerRuntime {
 				FlatLexerTable.FLAG_EOF_ERROR,
 				FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_SEALED_EXIT | FlatLexerTable.FLAG_EOF_ERROR | 0xFFFF,
 				0L, FlatLexerTable.START_SELF_LOOP_BASE + 2, 0, 0)));
+		assertNull("Normal start edge targeting KIND_NONE with FLAG_SEALED_EXIT must be rejected",
+			decodeCustomLexerBlob(buildCustomLexerBlobFull(
+				FlatLexerTable.FLAG_EOF_ERROR,
+				FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_SEALED_EXIT | FlatLexerTable.FLAG_EOF_ERROR,
+				0L, 2, 0, 0)));
+		assertNull("FLAG_LF_SELF_LOOP without FLAG_HAS_SELF_LOOP must be rejected",
+			decodeCustomLexerBlob(buildCustomLexerBlobFull(
+				FlatLexerTable.FLAG_EOF_ERROR | FlatLexerTable.FLAG_LF_SELF_LOOP,
+				(FlatLexerTable.KIND_PLAIN << FlatLexerTable.META_KIND_SHIFT) | TOK_ID
+					| FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR,
+				0L, 2, 0, 0)));
+		assertNull("FLAG_CR_SELF_LOOP without FLAG_HAS_SELF_LOOP must be rejected",
+			decodeCustomLexerBlob(buildCustomLexerBlobFull(
+				FlatLexerTable.FLAG_EOF_ERROR | FlatLexerTable.FLAG_CR_SELF_LOOP,
+				(FlatLexerTable.KIND_PLAIN << FlatLexerTable.META_KIND_SHIFT) | TOK_ID
+					| FlatLexerTable.FLAG_HAS_SELF_LOOP | FlatLexerTable.FLAG_EOF_ERROR,
+				0L, 2, 0, 0)));
+		assertFalse("Terminal state with FLAG_LF_SELF_LOOP must be rejected",
+			StaticLexerDfaDecoder.isValidStateMeta(
+				(FlatLexerTable.KIND_PLAIN << FlatLexerTable.META_KIND_SHIFT) | TOK_ID
+					| FlatLexerTable.FLAG_LF_SELF_LOOP,
+				false, TOK_HID));
+		assertFalse("Terminal state with FLAG_CR_SELF_LOOP must be rejected",
+			StaticLexerDfaDecoder.isValidStateMeta(
+				(FlatLexerTable.KIND_PLAIN << FlatLexerTable.META_KIND_SHIFT) | TOK_ID
+					| FlatLexerTable.FLAG_CR_SELF_LOOP,
+				false, TOK_HID));
 		assertNull("START_SELF_LOOP_BASE targeting KIND_SKIP must be rejected",
 			decodeCustomLexerBlob(buildCustomLexerBlobFull(
 				FlatLexerTable.FLAG_EOF_ERROR,
@@ -498,7 +586,7 @@ public class TestWave3Ef9StaticLexerRuntime {
 		ByteArrayOutputStream out = new ByteArrayOutputStream(512);
 		out.write(StaticLexerDfaDecoder.MAGIC_0);
 		out.write(StaticLexerDfaDecoder.MAGIC_1);
-		out.write(StaticLexerDfaDecoder.FORMAT_VERSION);
+		out.write(StaticLexerDfaDecoder.FORMAT_VERSION_V2);
 		writeUInt(out, 1); // numModes = 1
 		out.write(1);      // mode 0 present
 		writeUInt(out, 2); // numNonTerm = 2
@@ -513,15 +601,22 @@ public class TestWave3Ef9StaticLexerRuntime {
 		// selfMasks for state 2
 		writeULong(out, selfMask2Lo);
 		writeULong(out, 1L << ('a' - 64));
+		writeUInt(out, 0); // ef2Count = 0
 		// startTrans[0..127]
-		for (int c = 0; c < 128; c++) {
-			writeSInt(out, c == '!' ? customStartEdge : 0);
-		}
-		// directTrans (2 << 7 = 256 bytes)
-		out.write(1);
-		byte[] d = new byte[2 << 7];
-		d['x'] = (byte) customDirectByte;
-		out.write(d, 0, d.length);
+		short[] startTrans = new short[128];
+		startTrans['!'] = (short) customStartEdge;
+		writeRleShorts(out, startTrans);
+		// Format v2 directTrans encoded with 2 char classes (0=other, 1='x')
+		out.write(1); // useDirect = 1
+		writeUInt(out, 1); // classShift = 1
+		writeUInt(out, 2); // numClasses = 2
+		byte[] cc = new byte[128];
+		cc['x'] = 1;
+		writeRleBytes(out, cc);
+		writeUInt(out, 2); // numUniqueRows = 2
+		writeRleShorts(out, new short[] { 0, 1 });
+		writeRleShorts(out, new short[] { 0, (short) customDirectByte, 0, 0 });
+		out.write(0); // hasEf8 = 0
 		return out.toByteArray();
 	}
 }

@@ -787,11 +787,17 @@ public final class FlatCstParserSupport {
 	 * Runs {@link ANTLRErrorStrategy#recoverInline} with {@code spine} and
 	 * drains recovered leaves into {@code sink}.
 	 *
+	 * <p>Callers mirror compiled {@link Parser} semantics: pass {@code true} for
+	 * single-token, EOF, and wildcard misses ({@code Parser._matchRecover()}) and
+	 * {@code false} for token-set misses ({@link Parser#_matchSet} /
+	 * {@code _recoverInline()}, which do not attach synthetic missing error nodes).</p>
+	 *
 	 * @param parser active parser
 	 * @param spine materialized spine
 	 * @param sink leaf receiver
 	 * @param recordMissingAsError whether to record {@code tokenIndex == -1}
-	 *        as a missing error node
+	 *        as a missing error node ({@code true} for single-token/EOF/wildcard,
+	 *        {@code false} for set misses)
 	 * @return last real consumed token index, or {@code -1}
 	 * @throws RecognitionException if inline recovery fails
 	 * @since 4.13.2.25

@@ -9,11 +9,14 @@ package org.antlr.v4.runtime.dfa;
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.misc.NotNull;
+import org.antlr.v4.runtime.misc.Nullable;
 
 /**
- * Package-private cold multi-line walker, leading-run scanner, and cursor-array
- * batch bridge extracted from {@link FlatLexerTableSupport} so each flat-lexer
- * collaborator stays focused and well under the 1,000-LOC ceiling.
+ * Package-private cold multi-line walker, leading-run scanners (both BMP
+ * {@link String} and 8-bit Latin-1 {@code byte[]}), and cursor-array batch
+ * bridge extracted from {@link FlatLexerTableSupport} and
+ * {@link FlatLexerByteScanner} so each flat-lexer collaborator stays focused
+ * and well under the 1,000-LOC ceiling.
  */
 final class FlatLexerLineBreakWalker {
 
@@ -95,10 +98,16 @@ final class FlatLexerLineBreakWalker {
 	}
 
 	/**
-	 * Cold multi-line DFA walk supporting both direct {@code byte[]} and
-	 * compressed {@code short[]} transition tables with zero heap allocation.
-	 * Returns packed {@code (lineDelta << 44) | (acceptCol << 33) | (acceptPos << 13) | acceptState}
-	 * ({@code >= 0L}), or {@link FlatLexerTable#WALK_MISS}/{@link FlatLexerTable#WALK_SLOW}.
+	 * Forwarding overload for BMP {@link String} inputs into the unified
+	 * {@link #walkWithLineBreaks(FlatLexerTable, String, byte[], int, int, int)}.
+	 *
+	 * @param tbl active flat lexer table
+	 * @param data BMP input string
+	 * @param limit exclusive end index in {@code data}
+	 * @param tokenStart start index of the token in {@code data}
+	 * @param startEdge positive non-terminal DFA state reached after {@code data.charAt(tokenStart)}
+	 * @return packed accept coordinates ({@code >= 0L}), or {@link FlatLexerTable#WALK_MISS}
+	 *         / {@link FlatLexerTable#WALK_SLOW}
 	 */
 	static long walkWithLineBreaks(@NotNull FlatLexerTable tbl,
 								   @NotNull String data,
@@ -106,6 +115,31 @@ final class FlatLexerLineBreakWalker {
 								   int tokenStart,
 								   int startEdge)
 	{
+		return walkWithLineBreaks(tbl, data, null, limit, tokenStart, startEdge);
+	}
+
+	/**
+	 * Unified cold multi-line DFA walk supporting both BMP {@link String} and
+	 * 8-bit Latin-1 {@code byte[]} inputs over direct {@code byte[]} and
+	 * compressed {@code short[]} transition tables with zero heap allocation.
+	 *
+	 * @param tbl active flat lexer table
+	 * @param strData BMP input string, or {@code null} when scanning {@code byteData}
+	 * @param byteData Latin-1 input bytes, or {@code null} when scanning {@code strData}
+	 * @param limit exclusive end index in the active input
+	 * @param tokenStart start index of the token
+	 * @param startEdge positive non-terminal DFA state reached after the first character
+	 * @return packed {@code (lineDelta << 44) | (acceptCol << 33) | (acceptPos << 13) | acceptState}
+	 *         ({@code >= 0L}), or {@link FlatLexerTable#WALK_MISS}/{@link FlatLexerTable#WALK_SLOW}
+	 */
+	static long walkWithLineBreaks(@NotNull FlatLexerTable tbl,
+								   @Nullable String strData,
+								   @Nullable byte[] byteData,
+								   int limit,
+								   int tokenStart,
+								   int startEdge)
+	{
+		final boolean isBytes = byteData != null;
 		final byte[] btr = tbl.directTrans;
 		final byte[] cc = tbl.charClass;
 		final short[] tr = tbl.trans;
@@ -114,7 +148,7 @@ final class FlatLexerLineBreakWalker {
 		final long[] sm = tbl.selfMasks;
 
 		int pos = tokenStart;
-		int t = data.charAt(pos);
+		int t = isBytes ? (byteData[pos] & 0xFF) : strData.charAt(pos);
 		int lineDelta = 0;
 		int lineStartPos = 0;
 		int acceptState = 0;
@@ -125,7 +159,9 @@ final class FlatLexerLineBreakWalker {
 
 		while (true) {
 			pos++;
-			if ((t == '\n' || t == '\r') && isLineBreak(data, limit, pos, t)) {
+			if ((t == '\n' || t == '\r')
+					&& (isBytes ? FlatLexerByteScanner.isLineBreak(byteData, limit, pos, t)
+								: isLineBreak(strData, limit, pos, t))) {
 				lineDelta++;
 				lineStartPos = pos;
 			}
@@ -134,11 +170,15 @@ final class FlatLexerLineBreakWalker {
 				long rawLo = sm[s << 1];
 				long lo = rawLo & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS;
 				long hi = sm[(s << 1) | 1];
-				long ex = ((rawLo & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) != 0L
-						&& (m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0)
-					? scanExclMultiline(data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s),
-						(m & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0)
-					: -2L;
+				long ex = -2L;
+				if ((rawLo & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) != 0L
+						&& (m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0) {
+					long desc = FlatLexerExclusionScanner.descriptorOf(sm, s);
+					boolean crLoop = (m & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0;
+					ex = isBytes
+						? scanExclMultilineBytes(byteData, limit, pos, desc, crLoop)
+						: scanExclMultiline(strData, limit, pos, desc, crLoop);
+				}
 				if (ex == -1L) {
 					return FlatLexerTable.WALK_SLOW;
 				}
@@ -149,15 +189,19 @@ final class FlatLexerLineBreakWalker {
 						lineDelta += exLd;
 						lineStartPos = (int) ((ex >>> 20) & 0xFFFFFL);
 					}
-					t = pos < limit ? data.charAt(pos) : IntStream.EOF;
+					t = charAtOrEof(strData, byteData, limit, pos);
 				}
 				else {
-					long sl = FlatLexerTable.scanSelfLoop(data, limit, pos, lo, hi);
+					long sl = isBytes
+						? FlatLexerByteScanner.scanSelfLoopMasks(byteData, limit, pos, lo, hi)
+						: FlatLexerTable.scanSelfLoop(strData, limit, pos, lo, hi);
 					pos = (int) sl;
 					t = (int) (sl >>> 32);
 					if ((m & (FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP)) != 0
 							&& (t == '\n' || t == '\r')) {
-						long lr = advanceLineSelfLoop(data, limit, pos, lo, hi, m);
+						long lr = isBytes
+							? advanceLineSelfLoopBytes(byteData, limit, pos, lo, hi, m)
+							: advanceLineSelfLoop(strData, limit, pos, lo, hi, m);
 						if (lr == -1L) {
 							return FlatLexerTable.WALK_SLOW;
 						}
@@ -165,7 +209,7 @@ final class FlatLexerLineBreakWalker {
 							pos = (int) (lr & 0xFFFFFL);
 							lineDelta += (int) (lr >>> 40);
 							lineStartPos = (int) ((lr >>> 20) & 0xFFFFFL);
-							t = pos < limit ? data.charAt(pos) : IntStream.EOF;
+							t = charAtOrEof(strData, byteData, limit, pos);
 						}
 					}
 				}
@@ -174,7 +218,9 @@ final class FlatLexerLineBreakWalker {
 					acceptPos = pos;
 					acceptLineDelta = lineDelta;
 					acceptLineStart = lineStartPos;
-					if ((m & FlatLexerTable.FLAG_SEALED_EXIT) != 0 && t < 128 && t != '\r') {
+					// FLAG_SEALED_EXIT guarantees !lfLoop && !crLoop && raw['\r'] == EDGE_ERROR
+					// && raw['\n'] == EDGE_ERROR && FLAG_EOF_ERROR; lookahead '\r' is unconsumed.
+					if ((m & FlatLexerTable.FLAG_SEALED_EXIT) != 0 && t < 128) {
 						break;
 					}
 				}
@@ -186,7 +232,7 @@ final class FlatLexerLineBreakWalker {
 					acceptLineDelta = lineDelta;
 					acceptLineStart = lineStartPos;
 				}
-				t = pos < limit ? data.charAt(pos) : IntStream.EOF;
+				t = charAtOrEof(strData, byteData, limit, pos);
 			}
 
 			if (t < 0) {
@@ -209,7 +255,9 @@ final class FlatLexerLineBreakWalker {
 			if (next <= -2) {
 				acceptState = -next - 1;
 				pos++;
-				if ((t == '\n' || t == '\r') && isLineBreak(data, limit, pos, t)) {
+				if ((t == '\n' || t == '\r')
+						&& (isBytes ? FlatLexerByteScanner.isLineBreak(byteData, limit, pos, t)
+									: isLineBreak(strData, limit, pos, t))) {
 					lineDelta++;
 					lineStartPos = pos;
 				}
@@ -232,6 +280,13 @@ final class FlatLexerLineBreakWalker {
 			| (((long) acceptCol) << 33)
 			| (((long) acceptPos) << 13)
 			| (acceptState & 0x1FFFL);
+	}
+
+	private static int charAtOrEof(@Nullable String strData, @Nullable byte[] byteData, int limit, int pos) {
+		if (pos >= limit) {
+			return IntStream.EOF;
+		}
+		return byteData != null ? (byteData[pos] & 0xFF) : strData.charAt(pos);
 	}
 
 	static long scanExclMultiline(@NotNull String data, int limit, int pos, long desc, boolean crLoop) {
@@ -275,6 +330,68 @@ final class FlatLexerLineBreakWalker {
 						break;
 					}
 					if (p + 1 < limit && data.charAt(p + 1) == '\n') {
+						p++;
+					}
+					lineDelta++;
+					lineStartPos = p + 1;
+				}
+			}
+		}
+		if (endPos >= (1 << 20) || lineDelta >= (1 << 14)) {
+			return -1L;
+		}
+		return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | endPos;
+	}
+
+	/**
+	 * Single-pass {@code O(n)} multiline exclusion scanner for 8-bit Latin-1
+	 * {@code byte[]} inputs (5 GPRs, {@code <= 325 B}).
+	 *
+	 * @param data Latin-1 input bytes
+	 * @param limit exclusive end index in {@code data}
+	 * @param pos starting byte index
+	 * @param desc exclusion descriptor from {@link FlatLexerExclusionScanner#descriptorOf}
+	 * @param crLoop whether {@code '\r'} belongs to the state's self-loop
+	 * @return packed {@code (lineDelta << 40) | (lineStartPos << 20) | endPos} ({@code >= 0L}),
+	 *         {@code -1L} on coordinate overflow, or {@code -2L} if ineligible
+	 */
+	static long scanExclMultilineBytes(@NotNull byte[] data, int limit, int pos, long desc, boolean crLoop) {
+		if ((desc & (FlatLexerExclusionScanner.DESC_NON_ASCII | FlatLexerExclusionScanner.DESC_CTRL_RANGE))
+				!= FlatLexerExclusionScanner.DESC_NON_ASCII) {
+			return -2L;
+		}
+		int stopCount = (int) (desc & 7L);
+		int a = (int) ((desc >>> 8) & 0x7FL);
+		int stopChar;
+		if (stopCount == 1 && crLoop) {
+			stopChar = a;
+		}
+		else if (stopCount == 2 && !crLoop && a == '\r') {
+			stopChar = (int) ((desc >>> 16) & 0x7FL);
+		}
+		else {
+			return -2L;
+		}
+		int endPos = limit;
+		int lineDelta = 0;
+		int lineStartPos = 0;
+		for (int p = pos; p < limit; p++) {
+			int c = data[p] & 0xFF;
+			if (c == stopChar) {
+				endPos = p;
+				break;
+			}
+			if (c <= '\r') {
+				if (c == '\n') {
+					lineDelta++;
+					lineStartPos = p + 1;
+				}
+				else if (c == '\r') {
+					if (!crLoop) {
+						endPos = p;
+						break;
+					}
+					if (p + 1 < limit && data[p + 1] == '\n') {
 						p++;
 					}
 					lineDelta++;
@@ -335,6 +452,53 @@ final class FlatLexerLineBreakWalker {
 		return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | pos;
 	}
 
+	private static long advanceLineSelfLoopBytes(@NotNull byte[] data, int limit, int pos, long lo, long hi, int meta) {
+		final boolean lfLoop = (meta & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0;
+		final boolean crLoop = (meta & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0;
+		int lineDelta = 0;
+		int lineStartPos = 0;
+		int nextT = data[pos] & 0xFF;
+		while (true) {
+			if (nextT == '\n') {
+				if (!lfLoop) {
+					break;
+				}
+				pos++;
+				lineDelta++;
+				lineStartPos = pos;
+			}
+			else if (nextT == '\r') {
+				if (!crLoop) {
+					break;
+				}
+				if (pos + 1 < limit && data[pos + 1] == '\n') {
+					if (!lfLoop) {
+						break;
+					}
+					pos += 2;
+				}
+				else {
+					pos++;
+				}
+				lineDelta++;
+				lineStartPos = pos;
+			}
+			else {
+				break;
+			}
+			long sl = FlatLexerByteScanner.scanSelfLoopMasks(data, limit, pos, lo, hi);
+			pos = (int) sl;
+			nextT = (int) (sl >>> 32);
+		}
+		if (lineDelta == 0) {
+			return -2L;
+		}
+		if (pos >= (1 << 20) || lineDelta >= (1 << 14)) {
+			return -1L;
+		}
+		return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | pos;
+	}
+
 	/**
 	 * Line-free leading whitespace/hidden run scanner returning packed
 	 * {@code (((long) nextChar) << 32) | endPos} ({@code nextChar == -1} at
@@ -348,6 +512,33 @@ final class FlatLexerLineBreakWalker {
 			int c = data.charAt(p);
 			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
 				return (c < 128 && (c != '\r' || crFree)) ? ((((long) c) << 32) | p) : Long.MIN_VALUE;
+			}
+			p++;
+		}
+		return eofError ? ((-1L << 32) | limit) : Long.MIN_VALUE;
+	}
+
+	/**
+	 * Line-free leading whitespace/hidden run scanner for 8-bit Latin-1
+	 * {@code byte[]} inputs.
+	 *
+	 * @param data Latin-1 input bytes
+	 * @param limit exclusive end index in {@code data}
+	 * @param pos start byte index of the leading run
+	 * @param maskLo 64-bit ASCII mask of skipped or hidden bytes in {@code 0..63}
+	 * @param crFree whether {@code '\r'} can terminate the run cleanly
+	 * @param eofError whether EOF immediately terminates cleanly without slow fallback
+	 * @return packed {@code (((long) nextChar) << 32) | endPos} ({@code nextChar == -1} at EOF),
+	 *         or {@link Long#MIN_VALUE} on bailout
+	 */
+	static long scanLeadingRunLineFreeBytes(@NotNull byte[] data, int limit, int pos, long maskLo,
+											boolean crFree, boolean eofError)
+	{
+		int p = pos + 1;
+		while (p < limit) {
+			int c = data[p];
+			if (c < 0 || c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+				return (c >= 0 && (c != '\r' || crFree)) ? ((((long) c) << 32) | p) : Long.MIN_VALUE;
 			}
 			p++;
 		}
@@ -407,6 +598,54 @@ final class FlatLexerLineBreakWalker {
 			}
 		}
 		return -1L;
+	}
+
+	/**
+	 * Zero-allocation leading multi-line skip/hidden run scanner for 8-bit
+	 * Latin-1 {@code byte[]} inputs.
+	 *
+	 * @param data Latin-1 input bytes
+	 * @param limit exclusive end index in {@code data}
+	 * @param pos start byte index of the leading run
+	 * @param maskLo 64-bit ASCII mask of skipped or hidden bytes in {@code 0..63}
+	 * @param crFree whether {@code '\r'} can terminate the run cleanly
+	 * @return packed {@code (nextChar << 54) | (lineDelta << 40) | (lineStartPos << 20) | pos}
+	 *         ({@code >= 0L}), or {@code -1L} on EOF, non-ASCII, non-CR-free {@code '\r'}, or overflow
+	 */
+	static long scanLeadingRunBytes(@NotNull byte[] data, int limit, int pos, long maskLo, boolean crFree) {
+		int p = pos;
+		int c = data[p] & 0xFF;
+		int lineDelta = 0;
+		int lineStartPos = 0;
+		while (true) {
+			p++;
+			if (c <= '\r') {
+				if (c == '\n') {
+					lineDelta++;
+					lineStartPos = p;
+				}
+				else if (c == '\r') {
+					boolean crlf = p < limit && data[p] == '\n';
+					if (!crlf || ((maskLo >>> '\n') & 1L) != 0L) {
+						if (crlf) {
+							p++;
+						}
+						lineDelta++;
+						lineStartPos = p;
+					}
+				}
+			}
+			if (p >= limit) {
+				return -1L;
+			}
+			c = data[p];
+			if (c < 0 || c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
+				if (c >= 0 && (c != '\r' || crFree) && p < (1 << 20) && lineDelta < (1 << 14)) {
+					return (((long) c) << 54) | (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | p;
+				}
+				return -1L;
+			}
+		}
 	}
 
 	private static int crLineBreakStep(@NotNull String data, int limit, int nextPos, long maskLo) {

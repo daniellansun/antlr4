@@ -83,6 +83,7 @@ final class GreenCstDriverSupport {
 				return;
 			}
 		}
+		FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 		int idx = d.tokens.index();
 		boolean err = FlatCstParserSupport.isInErrorRecoveryMode(d.parser);
 		if (err) {
@@ -90,7 +91,6 @@ final class GreenCstDriverSupport {
 		}
 		appendLeaf(d, idx, err);
 		d.tokens.consume();
-		FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 	}
 
 	static void match(@NotNull GreenCstParserDriver d, int state, int ttype) throws RecognitionException {
@@ -106,6 +106,7 @@ final class GreenCstDriverSupport {
 			if (ttype == Token.EOF) {
 				FlatCstParserSupport.markMatchedEOF(d.parser);
 			}
+			FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 			int idx = d.tokens.index();
 			boolean err = FlatCstParserSupport.isInErrorRecoveryMode(d.parser);
 			if (err) {
@@ -115,10 +116,10 @@ final class GreenCstDriverSupport {
 			if (ttype != Token.EOF) {
 				d.tokens.consume();
 			}
-			FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 			return;
 		}
-		recoverInlineAt(d, state);
+		// Mirrors Parser._match/_matchEOF -> _matchRecover(): record synthetic missing token as error leaf.
+		recoverInlineAt(d, state, true);
 	}
 
 	static void matchKw(@NotNull GreenCstParserDriver d, int state, int ttype, @NotNull String literal)
@@ -135,6 +136,7 @@ final class GreenCstDriverSupport {
 		if (d.la1() == ttype) {
 			Token t = d.tokens.LT(1);
 			if (t != null && literal.equals(t.getText())) {
+				FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 				int idx = d.tokens.index();
 				boolean err = FlatCstParserSupport.isInErrorRecoveryMode(d.parser);
 				if (err) {
@@ -142,7 +144,6 @@ final class GreenCstDriverSupport {
 				}
 				appendLeaf(d, idx, err);
 				d.tokens.consume();
-				FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 				return;
 			}
 		}
@@ -185,7 +186,8 @@ final class GreenCstDriverSupport {
 			consume(d, state);
 			return;
 		}
-		recoverInlineAt(d, state);
+		// Mirrors Parser._matchSet* -> _recoverInline() and FlatCstBuilderOps: omit synthetic missing token.
+		recoverInlineAt(d, state, false);
 	}
 
 	static void matchSetEOF(@NotNull GreenCstParserDriver d, int state, boolean matched) throws RecognitionException {
@@ -193,19 +195,20 @@ final class GreenCstDriverSupport {
 		if (matched) {
 			if (d.la1() == Token.EOF) {
 				FlatCstParserSupport.markMatchedEOF(d.parser);
+				FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 				int idx = d.tokens.index();
 				boolean err = FlatCstParserSupport.isInErrorRecoveryMode(d.parser);
 				if (err) {
 					d.builder.markError();
 				}
 				appendLeaf(d, idx, err);
-				FlatCstParserSupport.reportMatchIfNeeded(d.parser);
 				return;
 			}
 			consume(d, state);
 			return;
 		}
-		recoverInlineAt(d, state);
+		// Mirrors Parser._matchSetEOF -> _recoverInline() and FlatCstBuilderOps: omit synthetic missing token.
+		recoverInlineAt(d, state, false);
 	}
 
 	static int syncLaSlow(@NotNull GreenCstParserDriver d, int state) throws RecognitionException {
@@ -226,6 +229,8 @@ final class GreenCstDriverSupport {
 			return FlatCstParserSupport.adaptivePredictWithSpine(
 				d.parser, decision, buildSpine(d.ruleStack, d.invStateStack, d.depth));
 		}
+		// P-4 incremental invariant: when IncrementalParserATNSimulator is installed, bypass tryFastSll
+		// and always pass the physical caller spine so full-context popped frame depth is recorded accurately.
 		int alt = FlatCstParserSupport.adaptivePredictWithSpine(
 			d.parser, decision, buildSpine(d.ruleStack, d.invStateStack, d.depth));
 		if (d.incSim.wasLastPredictionFullContext()) {
@@ -234,12 +239,16 @@ final class GreenCstDriverSupport {
 		return alt;
 	}
 
-	static void recoverInlineAt(@NotNull GreenCstParserDriver d, int state) throws RecognitionException {
+	static void recoverInlineAt(@NotNull GreenCstParserDriver d,
+								int state,
+								boolean recordMissingAsError)
+		throws RecognitionException
+	{
 		d.deferred.flush(d.parser, d.ruleStack, d.invStateStack);
 		d.builder.markError();
 		d.parser.setState(state);
 		FlatCstParserSupport.recoverInlineAndDrain(
-			d.parser, buildSpine(d.ruleStack, d.invStateStack, d.depth), d, true);
+			d.parser, buildSpine(d.ruleStack, d.invStateStack, d.depth), d, recordMissingAsError);
 	}
 
 	static void end(@NotNull GreenCstParserDriver d) {
@@ -382,14 +391,18 @@ final class GreenCstDriverSupport {
 	static ParserRuleContext buildSpine(int[] ruleStack, int[] invStateStack, int depth) {
 		ParserRuleContext cur = null;
 		for (int i = 0; i < depth; i++) {
-			cur = new DriverSpineContext(ruleStack[i], cur, invStateStack[i]);
+			cur = FlatCstParserSupport.createSpineContext(ruleStack[i], cur, invStateStack[i]);
 		}
-		return cur != null ? cur : new DriverSpineContext(0, null, -1);
+		return cur != null ? cur : FlatCstParserSupport.createSpineContext(0, null, -1);
 	}
 
 	/**
 	 * Tracks deferred epsilon {@code nextTokensContext} latching with zero
 	 * heap allocation on valid parses.
+	 *
+	 * <p>Reads parallel {@code ruleStack}/{@code invStateStack} arrays rather than
+	 * {@code FlatCstBuilder}'s stride-8 packed {@code frameStack}, terminating at
+	 * the shared {@link FlatCstParserSupport#installDeferredNextTokens} entry.</p>
 	 */
 	static final class DeferredSyncTracker {
 		private int state = -1;
@@ -451,7 +464,7 @@ final class GreenCstDriverSupport {
 					ruleIdx = df[off];
 					invState = df[off + 1];
 				}
-				cur = new DriverSpineContext(ruleIdx, cur, invState);
+				cur = FlatCstParserSupport.createSpineContext(ruleIdx, cur, invState);
 			}
 			FlatCstParserSupport.installDeferredNextTokens(parser, latState, cur);
 		}
@@ -470,20 +483,6 @@ final class GreenCstDriverSupport {
 			df[off] = ruleIdx;
 			df[off + 1] = invState;
 			livePrefix = frameIdx;
-		}
-	}
-
-	static final class DriverSpineContext extends ParserRuleContext {
-		private final int ruleIdx;
-
-		DriverSpineContext(int ruleIdx, @Nullable ParserRuleContext parent, int invState) {
-			super(parent, invState);
-			this.ruleIdx = ruleIdx;
-		}
-
-		@Override
-		public int getRuleIndex() {
-			return ruleIdx;
 		}
 	}
 }

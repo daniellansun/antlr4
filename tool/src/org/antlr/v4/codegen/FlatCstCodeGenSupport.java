@@ -61,17 +61,40 @@ final class FlatCstCodeGenSupport {
 		FlatCstEligibilityAnalyzer.Result eligibility = FlatCstEligibilityAnalyzer.analyze(g);
 		FlatCstBroadEligibilityHelper.Plan plan = null;
 		if (!eligibility.eligible) {
-			plan = FlatCstBroadEligibilityHelper.analyze(g, parser.funcs);
-			if (!plan.hasAnyEntry()) {
-				if (g.tool != null && !eligibility.reasons.isEmpty()) {
-					FlatCstEligibilityAnalyzer.Reason first = eligibility.reasons.get(0);
-					String where = first.ruleName != null ? ("rule " + first.ruleName + ": ") : "";
-					g.tool.info("Skipping -flat-cst for grammar " + g.name + " (" + where + first.detail + ")");
-				}
+			plan = resolveBroadPlan(g, parser, eligibility);
+			if (plan == null) {
 				return;
 			}
 		}
+		List<String> methods = emitFlatCstMethods(g, parser, plan);
+		if (methods != null && !methods.isEmpty()) {
+			appendFlatCstMethods(parser, methods);
+		}
+	}
 
+	private static FlatCstBroadEligibilityHelper.Plan resolveBroadPlan(Grammar g,
+																	   Parser parser,
+																	   FlatCstEligibilityAnalyzer.Result eligibility)
+	{
+		FlatCstBroadEligibilityHelper.Plan plan = FlatCstBroadEligibilityHelper.analyze(g, parser.funcs);
+		if (plan.hasAnyEntry()) {
+			return plan;
+		}
+		logSkipReason(g, eligibility);
+		return null;
+	}
+
+	private static void logSkipReason(Grammar g, FlatCstEligibilityAnalyzer.Result eligibility) {
+		if (g.tool != null && !eligibility.reasons.isEmpty()) {
+			FlatCstEligibilityAnalyzer.Reason first = eligibility.reasons.get(0);
+			String where = first.ruleName != null ? ("rule " + first.ruleName + ": ") : "";
+			g.tool.info("Skipping -flat-cst for grammar " + g.name + " (" + where + first.detail + ")");
+		}
+	}
+
+	private static List<String> emitFlatCstMethods(Grammar g, Parser parser,
+												   FlatCstBroadEligibilityHelper.Plan plan)
+	{
 		List<String> methods = new ArrayList<String>(parser.funcs.size() * 2);
 		try {
 			for (int i = 0, n = parser.funcs.size(); i < n; i++) {
@@ -83,20 +106,26 @@ final class FlatCstCodeGenSupport {
 					FlatCstRuleEmitter.emitRule(parser, g, rf, plan, methods);
 				}
 			}
+			return methods;
 		}
 		catch (UnsupportedFlatOp ex) {
 			if (g.tool != null) {
 				g.tool.info("Skipping -flat-cst for grammar " + g.name + " (unsupported custom codegen operation)");
 			}
-			return;
+			return null;
 		}
 		catch (IOException ex) {
 			throw new IllegalStateException("Unexpected IOException rendering FlatCst methods", ex);
 		}
+	}
 
-		if (!methods.isEmpty()) {
-			parser.flatCstEnabled = true;
+	private static void appendFlatCstMethods(Parser parser, List<String> methods) {
+		parser.flatCstEnabled = true;
+		if (parser.flatCstMethods == null) {
 			parser.flatCstMethods = methods;
+		}
+		else {
+			parser.flatCstMethods.addAll(methods);
 		}
 	}
 }

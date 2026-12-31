@@ -35,13 +35,17 @@ import java.io.StringWriter;
 import java.util.List;
 
 /**
- * Renders opt-in {@code FlatCst} entry points ({@code <rule>Flat()}),
- * private recursive workers ({@code _<rule>_flat(FlatCstBuilder _fc, int _inv[, int _p])}),
- * and companion flat precedence, LL(2), and outlined-arm helpers.
+ * Renders opt-in {@code FlatCst} entry points ({@code <rule>Flat()}) and shared
+ * private recursive workers ({@code _<rule>_flat} / {@code _<rule>_green}) plus
+ * companion precedence, LL(2), and outlined-arm helpers parameterized by
+ * {@link EmitContext} for both {@code -flat-cst} and {@code -green-cst}.
  */
 final class FlatCstRuleEmitter {
+	static final String FLAT_DRIVER_TYPE = "FlatCstBuilder";
+	static final String GREEN_DRIVER_TYPE = "org.antlr.v4.runtime.incremental.GreenCstParserDriver";
+
 	/**
-	 * State shared while lowering one rule to flat CST source.
+	 * State shared while lowering one rule to compiled flat or green CST source.
 	 */
 	static final class EmitContext {
 		/**
@@ -73,13 +77,13 @@ final class FlatCstRuleEmitter {
 		 */
 		final java.util.Set<String> readOnlyTokenLabels;
 		/**
-		 * {@code true} when the outermost alternative wrapper should not be emitted again.
+		 * {@code true} when emitting incremental {@code GreenCst} worker/helper methods.
 		 */
-		boolean skipRootOuterAlt;
+		final boolean greenMode;
 		/**
-		 * Operation already proved by the surrounding flat decision, or {@code null}.
+		 * Driver parameter type name ({@value #FLAT_DRIVER_TYPE} or {@value #GREEN_DRIVER_TYPE}).
 		 */
-		SrcOp flatVerifiedOp;
+		final String driverTypeName;
 		/**
 		 * Local driver variable name ({@code "_fc"} for flat CST, {@code "_gc"} for green CST).
 		 */
@@ -92,6 +96,14 @@ final class FlatCstRuleEmitter {
 		 * Prefix for direct precedence switch helpers ({@code "_precSwitchFlat"} or {@code "_precSwitchGreen"}).
 		 */
 		final String precPrefix;
+		/**
+		 * {@code true} when the outermost alternative wrapper should not be emitted again.
+		 */
+		boolean skipRootOuterAlt;
+		/**
+		 * Operation already proved by the surrounding flat decision, or {@code null}.
+		 */
+		SrcOp flatVerifiedOp;
 
 		EmitContext(Parser parser, Grammar grammar, RuleFunction rf, boolean inLeftRecRule) {
 			this(parser, grammar, rf, inLeftRecRule, null, false);
@@ -111,9 +123,35 @@ final class FlatCstRuleEmitter {
 			this.inLeftRecRule = inLeftRecRule;
 			this.plan = plan;
 			this.readOnlyTokenLabels = plan != null ? plan.readOnlyTokenLabels.get(rf.name) : null;
+			this.greenMode = greenMode;
+			this.driverTypeName = greenMode ? GREEN_DRIVER_TYPE : FLAT_DRIVER_TYPE;
 			this.driverVar = greenMode ? "_gc" : "_fc";
 			this.workerSuffix = greenMode ? "_green" : "_flat";
 			this.precPrefix = greenMode ? "_precSwitchGreen" : "_precSwitchFlat";
+		}
+
+		/**
+		 * Returns a fresh copy with transient per-method state reset for outlined helpers.
+		 *
+		 * @return cloned {@link EmitContext} with transient per-method fields cleared
+		 */
+		EmitContext copyForHelper() {
+			return new EmitContext(this);
+		}
+
+		private EmitContext(EmitContext src) {
+			this.parser = src.parser;
+			this.grammar = src.grammar;
+			this.ruleName = src.ruleName;
+			this.startState = src.startState;
+			this.inLeftRecRule = src.inLeftRecRule;
+			this.plan = src.plan;
+			this.readOnlyTokenLabels = src.readOnlyTokenLabels;
+			this.greenMode = src.greenMode;
+			this.driverTypeName = src.driverTypeName;
+			this.driverVar = src.driverVar;
+			this.workerSuffix = src.workerSuffix;
+			this.precPrefix = src.precPrefix;
 		}
 	}
 
@@ -135,22 +173,35 @@ final class FlatCstRuleEmitter {
 		if (plan == null || plan.entryEligible.contains(rf.name)) {
 			out.add(renderPublicEntry(rf, isLeftRec, plan));
 		}
-		out.add(renderPrivateWorker(parser, g, rf, isLeftRec, plan));
+		EmitContext ctx = new EmitContext(parser, g, rf, isLeftRec, plan, false);
+		emitWorkerAndHelpers(ctx, rf, out);
+	}
 
-		if (isLeftRec) {
+	/**
+	 * Renders the shared private worker and any direct precedence switch,
+	 * outlined-alternative, and direct LL(2) helpers for either flat or green CST mode.
+	 *
+	 * @param ctx mode-parameterized rule emission context
+	 * @param rf rule function model being lowered
+	 * @param out destination list receiving rendered Java method declarations
+	 * @throws IOException if writing to the underlying buffer fails
+	 */
+	static void emitWorkerAndHelpers(EmitContext ctx, RuleFunction rf, List<String> out) throws IOException {
+		out.add(renderPrivateWorker(ctx, rf));
+		if (ctx.inLeftRecRule) {
 			StarBlock.DirectPrecSwitch dps = ((LeftRecursiveRuleFunction) rf).directPrecSwitch;
 			if (dps != null) {
-				out.add(renderDirectPrecSwitchFlat(dps));
+				out.add(renderDirectPrecSwitch(ctx, dps));
 			}
 		}
 		if (rf.outlinedAltHelpers != null && !rf.outlinedAltHelpers.isEmpty()) {
 			for (int i = 0, n = rf.outlinedAltHelpers.size(); i < n; i++) {
-				out.add(renderOutlinedAltHelperFlat(parser, g, rf, isLeftRec, plan, rf.outlinedAltHelpers.get(i)));
+				out.add(renderOutlinedAltHelper(ctx.copyForHelper(), rf.outlinedAltHelpers.get(i)));
 			}
 		}
 		if (rf.directLl2Switches != null && !rf.directLl2Switches.isEmpty()) {
 			for (int i = 0, n = rf.directLl2Switches.size(); i < n; i++) {
-				out.add(renderDirectLl2SwitchFlat(rf.directLl2Switches.get(i)));
+				out.add(renderDirectLl2Switch(ctx, rf.directLl2Switches.get(i)));
 			}
 		}
 	}
@@ -178,44 +229,87 @@ final class FlatCstRuleEmitter {
 		return sw.toString();
 	}
 
-	private static String renderPrivateWorker(Parser parser, Grammar g, RuleFunction rf,
-											  boolean isLeftRec, FlatCstBroadEligibilityHelper.Plan plan)
-			throws IOException {
+	private static String renderPrivateWorker(EmitContext ctx, RuleFunction rf) throws IOException {
 		StringWriter sw = new StringWriter(512);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
-		EmitContext ctx = new EmitContext(parser, g, rf, isLeftRec, plan);
 		LocalNeeds locals = new LocalNeeds();
 		scanLocalNeeds(rf.code, locals);
 
-		String worker = plan != null ? plan.workerName(rf.name) : rf.name;
-		w.s("private void _").s(worker).s("_flat(FlatCstBuilder _fc, int _inv");
-		if (isLeftRec) {
+		String worker = ctx.plan != null ? ctx.plan.workerName(rf.name) : rf.name;
+		w.s("private void _").s(worker).s(ctx.workerSuffix)
+			.s("(").s(ctx.driverTypeName).s(" ").s(ctx.driverVar).s(", int _inv");
+		if (ctx.inLeftRecRule) {
 			w.s(", int _p");
 		}
-		if (plan != null && rf.rule != null && rf.rule.args != null) {
-			for (org.antlr.v4.tool.Attribute a : rf.rule.args.attributes.values()) {
-				w.s(", ").s(a.decl);
-			}
-		}
+		emitBroadArgs(w, ctx, rf);
 		w.ln(") throws RecognitionException {");
 
-		if (isLeftRec) {
-			w.s("\tint _recMark = _fc.enterRecursionRule(RULE_").s(rf.name).s(", ")
+		emitWorkerEntry(w, ctx, rf);
+		emitBroadLocals(w, ctx, rf);
+
+		w.ln("\ttry {");
+		if (locals.needsLa) {
+			w.ln("\t\tint _la;");
+		}
+		if (locals.needsAlt) {
+			w.ln("\t\tint _alt;");
+		}
+		emitNamedAction(w, ctx, rf, "init");
+		w.push("\t\t");
+		boolean emitted = FlatCstOpEmitter.emitSrcOps(w, ctx, rf.code, true);
+		w.pop();
+		if (emitted) {
+			w.nl();
+		}
+		emitNamedAction(w, ctx, rf, "after");
+		w.ln("\t}");
+		emitCatchBlock(w, ctx, rf);
+		w.ln("\tfinally {");
+		if (ctx.plan != null && rf.finallyAction != null && !FlatCstOpEmitter.isSkippedFlatOp(rf.finallyAction)) {
+			w.push("\t\t");
+			FlatCstBroadEligibilityHelper.emitFlatChunks(w, rf.finallyAction.chunks);
+			w.pop().nl();
+		}
+		w.s("\t\t").s(ctx.driverVar)
+			.ln(ctx.inLeftRecRule ? ".unrollRecursion(_recMark);" : ".exitRule();")
+			.ln("\t}")
+			.c('}');
+		return sw.toString();
+	}
+
+	private static void emitWorkerEntry(DirectJavaWriter w, EmitContext ctx, RuleFunction rf) throws IOException {
+		String dv = ctx.driverVar;
+		if (ctx.greenMode) {
+			w.s("\tif (").s(dv).s(".tryReuseRule(RULE_").s(rf.name)
+				.ln(ctx.inLeftRecRule ? ", _inv, _p)) return;" : ", _inv)) return;");
+		}
+		if (ctx.inLeftRecRule) {
+			w.s("\tint _recMark = ").s(dv).s(".enterRecursionRule(RULE_").s(rf.name).s(", ")
 				.i(rf.startState.stateNumber).ln(", _inv, _p);");
 		}
 		else if (rf.code != null && rf.code.size() == 1 && rf.code.get(0) instanceof CodeBlockForOuterMostAlt) {
 			CodeBlockForOuterMostAlt soleOuter = (CodeBlockForOuterMostAlt) rf.code.get(0);
 			int altNum = soleOuter.alt != null ? soleOuter.alt.altNum : 1;
-			w.s("\t_fc.enterRule(RULE_").s(rf.name).s(", ").i(altNum).s(", ")
+			w.s("\t").s(dv).s(".enterRule(RULE_").s(rf.name).s(", ").i(altNum).s(", ")
 				.i(rf.startState.stateNumber).ln(", _inv);");
 			ctx.skipRootOuterAlt = true;
 		}
 		else {
-			w.s("\t_fc.enterRule(RULE_").s(rf.name).s(", ")
+			w.s("\t").s(dv).s(".enterRule(RULE_").s(rf.name).s(", ")
 				.i(rf.startState.stateNumber).ln(", _inv);");
 		}
+	}
 
-		if (plan != null && rf.rule != null && rf.rule.locals != null) {
+	private static void emitBroadArgs(DirectJavaWriter w, EmitContext ctx, RuleFunction rf) throws IOException {
+		if (ctx.plan != null && rf.rule != null && rf.rule.args != null) {
+			for (org.antlr.v4.tool.Attribute a : rf.rule.args.attributes.values()) {
+				w.s(", ").s(a.decl);
+			}
+		}
+	}
+
+	private static void emitBroadLocals(DirectJavaWriter w, EmitContext ctx, RuleFunction rf) throws IOException {
+		if (ctx.plan != null && rf.rule != null && rf.rule.locals != null) {
 			for (org.antlr.v4.tool.Attribute a : rf.rule.locals.attributes.values()) {
 				w.s("\t").s(a.decl);
 				if (a.initValue == null) {
@@ -229,61 +323,38 @@ final class FlatCstRuleEmitter {
 				w.s("\tint _lbl_").s(lbl).ln(" = -1;");
 			}
 		}
+	}
 
-		w.ln("\ttry {");
-		if (locals.needsLa) {
-			w.ln("\t\tint _la;");
-		}
-		if (locals.needsAlt) {
-			w.ln("\t\tint _alt;");
-		}
-		org.antlr.v4.codegen.model.Action initAct = (plan != null && rf.namedActions != null)
-			? rf.namedActions.get("init") : null;
-		if (initAct != null && !FlatCstOpEmitter.isSkippedFlatOp(initAct)) {
+	private static void emitNamedAction(DirectJavaWriter w, EmitContext ctx, RuleFunction rf, String name)
+		throws IOException
+	{
+		org.antlr.v4.codegen.model.Action act = (ctx.plan != null && rf.namedActions != null)
+			? rf.namedActions.get(name) : null;
+		if (act != null && !FlatCstOpEmitter.isSkippedFlatOp(act)) {
 			w.push("\t\t");
-			FlatCstBroadEligibilityHelper.emitFlatChunks(w, initAct.chunks);
+			FlatCstBroadEligibilityHelper.emitFlatChunks(w, act.chunks);
 			w.pop().nl();
 		}
-		w.push("\t\t");
-		boolean emitted = FlatCstOpEmitter.emitSrcOps(w, ctx, rf.code, true);
-		w.pop();
-		if (emitted) {
-			w.nl();
-		}
-		org.antlr.v4.codegen.model.Action afterAct = (plan != null && rf.namedActions != null)
-			? rf.namedActions.get("after") : null;
-		if (afterAct != null && !FlatCstOpEmitter.isSkippedFlatOp(afterAct)) {
-			w.push("\t\t");
-			FlatCstBroadEligibilityHelper.emitFlatChunks(w, afterAct.chunks);
-			w.pop().nl();
-		}
-		w.ln("\t}");
-		if (plan != null && rf.exceptions != null && !rf.exceptions.isEmpty()) {
+	}
+
+	private static void emitCatchBlock(DirectJavaWriter w, EmitContext ctx, RuleFunction rf) throws IOException {
+		if (ctx.plan != null && rf.exceptions != null && !rf.exceptions.isEmpty()) {
 			for (int i = 0, n = rf.exceptions.size(); i < n; i++) {
 				org.antlr.v4.codegen.model.ExceptionClause ec = rf.exceptions.get(i);
-				if (ec == null) continue;
+				if (ec == null) {
+					continue;
+				}
 				w.s("\tcatch (");
 				FlatCstBroadEligibilityHelper.emitFlatChunks(w, ec.catchArg.chunks);
 				w.ln(") {").push("\t\t");
 				FlatCstBroadEligibilityHelper.emitFlatChunks(w, ec.catchAction.chunks);
 				w.pop().nl().ln("\t}");
 			}
+			return;
 		}
-		else {
-			w.ln("\tcatch (RecognitionException re) {")
-				.ln("\t\t_fc.recover(re);")
-				.ln("\t}");
-		}
-		w.ln("\tfinally {");
-		if (plan != null && rf.finallyAction != null && !FlatCstOpEmitter.isSkippedFlatOp(rf.finallyAction)) {
-			w.push("\t\t");
-			FlatCstBroadEligibilityHelper.emitFlatChunks(w, rf.finallyAction.chunks);
-			w.pop().nl();
-		}
-		w.ln(isLeftRec ? "\t\t_fc.unrollRecursion(_recMark);" : "\t\t_fc.exitRule();")
-			.ln("\t}")
-			.c('}');
-		return sw.toString();
+		w.ln("\tcatch (RecognitionException re) {")
+			.s("\t\t").s(ctx.driverVar).ln(".recover(re);")
+			.ln("\t}");
 	}
 
 	private static String defaultZeroExpr(String type) {
@@ -296,13 +367,14 @@ final class FlatCstRuleEmitter {
 		return "null";
 	}
 
-	private static String renderDirectPrecSwitchFlat(StarBlock.DirectPrecSwitch dps) throws IOException {
+	private static String renderDirectPrecSwitch(EmitContext ctx, StarBlock.DirectPrecSwitch dps) throws IOException {
 		StringWriter sw = new StringWriter(256);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
-		w.s("private int _precSwitchFlat").i(dps.outerDecision)
-			.ln("(FlatCstBuilder _fc, int _p, int _pstate) throws RecognitionException {")
-			.ln("\tif (_fc.canDirectPrecSwitch()) {")
-			.ln("\t\tswitch (_fc.syncLa(_pstate)) {").push("\t\t");
+		String dv = ctx.driverVar;
+		w.s("private int ").s(ctx.precPrefix).i(dps.outerDecision)
+			.s("(").s(ctx.driverTypeName).s(" ").s(dv).ln(", int _p, int _pstate) throws RecognitionException {")
+			.s("\tif (").s(dv).ln(".canDirectPrecSwitch()) {")
+			.s("\t\tswitch (").s(dv).ln(".syncLa(_pstate)) {").push("\t\t");
 		for (int i = 0, n = dps.cases.size(); i < n; i++) {
 			if (i > 0) {
 				w.nl();
@@ -320,25 +392,20 @@ final class FlatCstRuleEmitter {
 			.ln("\t\tdefault: return 0;")
 			.ln("\t\t}")
 			.ln("\t}")
-			.s("\treturn _fc.syncPredict(_pstate, ").i(dps.outerDecision)
+			.s("\treturn ").s(dv).s(".syncPredict(_pstate, ").i(dps.outerDecision)
 			.s(") == ").i(dps.continueAlt).ln(" ? -1 : 0;")
 			.c('}');
 		return sw.toString();
 	}
 
-	private static String renderOutlinedAltHelperFlat(Parser parser,
-													  Grammar g,
-													  RuleFunction rf,
-													  boolean isLeftRec,
-													  FlatCstBroadEligibilityHelper.Plan plan,
-													  OutlinedAltHelper h) throws IOException {
+	private static String renderOutlinedAltHelper(EmitContext ctx, OutlinedAltHelper h) throws IOException {
 		StringWriter sw = new StringWriter(256);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
-		EmitContext ctx = new EmitContext(parser, g, rf, isLeftRec, plan);
 		LocalNeeds locals = new LocalNeeds();
 		scanLocalNeeds(h.ops, locals);
 
-		w.s("private final void ").s(h.helperName).s("_flat(FlatCstBuilder _fc");
+		w.s("private final void ").s(h.helperName).s(ctx.workerSuffix)
+			.s("(").s(ctx.driverTypeName).s(" ").s(ctx.driverVar);
 		if (h.needsPrecParam) {
 			w.s(", int _p");
 		}
@@ -359,18 +426,21 @@ final class FlatCstRuleEmitter {
 		return sw.toString();
 	}
 
-	private static String renderDirectLl2SwitchFlat(DirectLL2Switch s) throws IOException {
+	private static String renderDirectLl2Switch(EmitContext ctx, DirectLL2Switch s) throws IOException {
 		StringWriter sw = new StringWriter(256);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
+		String dv = ctx.driverVar;
 		if (s.parameterizedState) {
-			w.s("private int ").s(s.helperName).ln("_flat(FlatCstBuilder _fc, int _s) throws RecognitionException {")
-				.ln("\tif (_fc.canDirectPrecSwitch()) {")
-				.ln("\t\tswitch (_fc.syncLa(_s)) {");
+			w.s("private int ").s(s.helperName).s(ctx.workerSuffix)
+				.s("(").s(ctx.driverTypeName).s(" ").s(dv).ln(", int _s) throws RecognitionException {")
+				.s("\tif (").s(dv).ln(".canDirectPrecSwitch()) {")
+				.s("\t\tswitch (").s(dv).ln(".syncLa(_s)) {");
 		}
 		else {
-			w.s("private int ").s(s.helperName).ln("_flat(FlatCstBuilder _fc) throws RecognitionException {")
-				.ln("\tif (_fc.canDirectPrecSwitch()) {")
-				.s("\t\tswitch (_fc.syncLa(").i(s.stateNumber).ln(")) {");
+			w.s("private int ").s(s.helperName).s(ctx.workerSuffix)
+				.s("(").s(ctx.driverTypeName).s(" ").s(dv).ln(") throws RecognitionException {")
+				.s("\tif (").s(dv).ln(".canDirectPrecSwitch()) {")
+				.s("\t\tswitch (").s(dv).s(".syncLa(").i(s.stateNumber).ln(")) {");
 		}
 		if (s.directCases != null && !s.directCases.isEmpty()) {
 			for (int i = 0, n = s.directCases.size(); i < n; i++) {
@@ -382,7 +452,7 @@ final class FlatCstRuleEmitter {
 		for (int i = 0, n = s.collisionArms.size(); i < n; i++) {
 			DirectLL2Switch.CollisionArm arm = s.collisionArms.get(i);
 			w.s("\t\tcase ").s(arm.tokenName).ln(":")
-				.ln("\t\t\tswitch (_fc.la(2)) {");
+				.s("\t\t\tswitch (").s(dv).ln(".la(2)) {");
 			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
 				w.s("\t\t\t");
 				DirectJavaOpEmitter.emitDirectLl2Case(w, arm.innerCases.get(j));
@@ -392,13 +462,13 @@ final class FlatCstRuleEmitter {
 				.ln("\t\t\tbreak;");
 		}
 		w.ln("\t\t}")
-			.s("\t\treturn _fc.adaptivePredict(").i(s.decision).ln(");")
+			.s("\t\treturn ").s(dv).s(".adaptivePredict(").i(s.decision).ln(");")
 			.ln("\t}");
 		if (s.parameterizedState) {
-			w.s("\treturn _fc.syncPredict(_s, ").i(s.decision).ln(");").c('}');
+			w.s("\treturn ").s(dv).s(".syncPredict(_s, ").i(s.decision).ln(");").c('}');
 		}
 		else {
-			w.s("\treturn _fc.syncPredict(").i(s.stateNumber).s(", ").i(s.decision).ln(");").c('}');
+			w.s("\treturn ").s(dv).s(".syncPredict(").i(s.stateNumber).s(", ").i(s.decision).ln(");").c('}');
 		}
 		return sw.toString();
 	}
@@ -437,50 +507,66 @@ final class FlatCstRuleEmitter {
 			scanLocalNeeds(blk.ops, needs);
 		}
 		else if (op instanceof Choice) {
-			Choice c = (Choice) op;
-			scanLocalNeeds(c.preamble, needs);
-			if (c instanceof LL1AltBlock) {
-				LL1AltBlock ll1 = (LL1AltBlock) c;
-				if ((ll1.altTests != null && !ll1.altTests.isEmpty()) || ll1.defaultArmTest != null) {
-					needs.needsLa = true;
-				}
-				if (ll1.defaultArmAlt != null) {
-					scanOpNeeds(ll1.defaultArmAlt, needs);
-				}
-			}
-			else if (c instanceof LL1OptionalBlock) {
-				LL1OptionalBlock opt = (LL1OptionalBlock) c;
-				if (opt.altTests != null && !opt.altTests.isEmpty()) {
-					needs.needsLa = true;
-				}
-			}
-			else if (c instanceof LL1OptionalBlockSingleAlt) {
-				if (((LL1OptionalBlockSingleAlt) c).getSingleTokenMatch() == null) {
-					needs.needsLa = true;
-				}
-			}
-			else if (c instanceof LL1StarBlockSingleAlt) {
-				if (((LL1StarBlockSingleAlt) c).getSingleTokenMatch() == null) {
-					needs.needsLa = true;
-				}
-			}
-			else if (c instanceof LL1PlusBlockSingleAlt) {
+			scanChoiceNeeds((Choice) op, needs);
+		}
+	}
+
+	private static void scanChoiceNeeds(Choice c, LocalNeeds needs) {
+		scanLocalNeeds(c.preamble, needs);
+		if (!scanLl1ChoiceNeeds(c, needs)) {
+			scanGeneralChoiceNeeds(c, needs);
+		}
+		scanLocalNeeds(c.alts, needs);
+	}
+
+	private static boolean scanLl1ChoiceNeeds(Choice c, LocalNeeds needs) {
+		if (c instanceof LL1AltBlock) {
+			scanLl1AltBlockNeeds((LL1AltBlock) c, needs);
+			return true;
+		}
+		if (c instanceof LL1OptionalBlock) {
+			if (hasNonEmpty(((LL1OptionalBlock) c).altTests)) {
 				needs.needsLa = true;
 			}
-			else if (c instanceof AltBlock && !(c instanceof OptionalBlock)) {
-				if (((AltBlock) c).compactTwoAlt) {
-					needs.needsAlt = true;
-				}
-			}
-			else if (c instanceof StarBlock) {
-				if (((StarBlock) c).getSingleTokenMatch() == null) {
-					needs.needsAlt = true;
-				}
-			}
-			else if (c instanceof PlusBlock) {
-				needs.needsAlt = true;
-			}
-			scanLocalNeeds(c.alts, needs);
+			return true;
+		}
+		if (c instanceof LL1OptionalBlockSingleAlt) {
+			needs.needsLa |= ((LL1OptionalBlockSingleAlt) c).getSingleTokenMatch() == null;
+			return true;
+		}
+		if (c instanceof LL1StarBlockSingleAlt) {
+			needs.needsLa |= ((LL1StarBlockSingleAlt) c).getSingleTokenMatch() == null;
+			return true;
+		}
+		if (c instanceof LL1PlusBlockSingleAlt) {
+			needs.needsLa = true;
+			return true;
+		}
+		return false;
+	}
+
+	private static void scanLl1AltBlockNeeds(LL1AltBlock ll1, LocalNeeds needs) {
+		if (hasNonEmpty(ll1.altTests) || ll1.defaultArmTest != null) {
+			needs.needsLa = true;
+		}
+		if (ll1.defaultArmAlt != null) {
+			scanOpNeeds(ll1.defaultArmAlt, needs);
+		}
+	}
+
+	private static boolean hasNonEmpty(List<?> list) {
+		return list != null && !list.isEmpty();
+	}
+
+	private static void scanGeneralChoiceNeeds(Choice c, LocalNeeds needs) {
+		if (c instanceof AltBlock && !(c instanceof OptionalBlock)) {
+			needs.needsAlt |= ((AltBlock) c).compactTwoAlt;
+		}
+		else if (c instanceof StarBlock) {
+			needs.needsAlt |= ((StarBlock) c).getSingleTokenMatch() == null;
+		}
+		else if (c instanceof PlusBlock) {
+			needs.needsAlt = true;
 		}
 	}
 }

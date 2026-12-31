@@ -72,11 +72,11 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestFlatLexerByteScannerAndModes {
 
-	private static final int NL_START_PLAIN = 0;
+	static final int NL_START_PLAIN = 0;
 	private static final int NL_NON_PLAIN_TERM = 1;
-	private static final int NL_TO_SKIP_STATE = 2;
+	static final int NL_TO_SKIP_STATE = 2;
 
-	private static final class SynthEnv {
+	static final class SynthEnv {
 		final ATN atn;
 		final DFA dfa;
 		final DFAState s0;
@@ -119,10 +119,10 @@ public class TestFlatLexerByteScannerAndModes {
 		}
 	}
 
-	private static FlatLexerTable buildSynth(SynthEnv env, boolean direct,
-											 long skipLo, boolean skipCrFree, boolean spaceTabOnly,
-											 long hidLo, int hidCh, boolean hidCrFree, int hidEmitWord,
-											 int nlMode) {
+	static FlatLexerTable buildSynth(SynthEnv env, boolean direct,
+									 long skipLo, boolean skipCrFree, boolean spaceTabOnly,
+									 long hidLo, int hidCh, boolean hidCrFree, int hidEmitWord,
+									 int nlMode) {
 		int numStates = 16;
 		int[] meta = new int[numStates + 1];
 		long[] selfMasks = new long[(numStates + 1) << 1];
@@ -225,7 +225,7 @@ public class TestFlatLexerByteScannerAndModes {
 			skipLo, skipCrFree, spaceTabOnly, hidLo, hidCh, hidCrFree, hidEmitWord);
 	}
 
-	private static byte[] iso(String s) {
+	static byte[] iso(String s) {
 		return s.getBytes(StandardCharsets.ISO_8859_1);
 	}
 
@@ -691,7 +691,7 @@ public class TestFlatLexerByteScannerAndModes {
 		b.chainAtoms(idx, r, r.stopState, chars);
 	}
 
-	private static void addRangeLoopRule(AtnBuilder b, TokensStartState ts, int idx, int type, int lo, int hi) {
+	static void addRangeLoopRule(AtnBuilder b, TokensStartState ts, int idx, int type, int lo, int hi) {
 		java.io.PrintStream origErr = org.antlr.v4.runtime.atn.ATNTestHelpers.muteErr();
 		try {
 			RuleStartState r = b.lexerRule(idx, type);
@@ -706,7 +706,7 @@ public class TestFlatLexerByteScannerAndModes {
 		}
 	}
 
-	private static void addSetActionLoopRule(AtnBuilder b, TokensStartState ts, int idx, int type, IntervalSet chars, int actIdx) {
+	static void addSetActionLoopRule(AtnBuilder b, TokensStartState ts, int idx, int type, IntervalSet chars, int actIdx) {
 		java.io.PrintStream origErr = org.antlr.v4.runtime.atn.ATNTestHelpers.muteErr();
 		try {
 			RuleStartState r = b.lexerRule(idx, type);
@@ -723,7 +723,7 @@ public class TestFlatLexerByteScannerAndModes {
 		}
 	}
 
-	private static void addSlashCommentRule(AtnBuilder b, TokensStartState ts, int idx, int type, int actIdx) {
+	static void addSlashCommentRule(AtnBuilder b, TokensStartState ts, int idx, int type, int actIdx) {
 		java.io.PrintStream origErr = org.antlr.v4.runtime.atn.ATNTestHelpers.muteErr();
 		try {
 			RuleStartState r = b.lexerRule(idx, type);
@@ -810,7 +810,7 @@ public class TestFlatLexerByteScannerAndModes {
 		return atn;
 	}
 
-	private static CommonTokenStream fillDirect(ATN atn, String text) {
+	static CommonTokenStream fillDirect(ATN atn, String text) {
 		CommonTokenStream cts = new CommonTokenStream(newDirectLexer(atn, text, true));
 		cts.fill();
 		return cts;

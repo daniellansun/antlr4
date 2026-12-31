@@ -288,7 +288,8 @@ public final class GreenCstParserDriver implements FlatCstParserSupport.LeafSink
 			GreenCstDriverSupport.consume(this, state);
 			return;
 		}
-		GreenCstDriverSupport.recoverInlineAt(this, state);
+		// Mirrors Parser.matchWildcard() -> _matchRecover(): record synthetic missing token as error leaf.
+		GreenCstDriverSupport.recoverInlineAt(this, state, true);
 	}
 
 	/**

@@ -491,6 +491,208 @@ public class TestNgPhase3Tool {
 		compileJavaFiles(collDir);
 	}
 
+	@Test
+	public void ng11FourWaySetMissParityAndCombinedFlatGreenCodegen() throws Exception {
+		// Grammar covering match, matchSet2, matchSetMask, matchNotSet, matchSetEOF, matchWildcard, LL(2),
+		// left-rec prec switch, and extraneous/missing token recovery across all 4 engines.
+		String setGrammar =
+			"grammar SetParity;\n"
+			+ "prog : item+ EOF ;\n"
+			+ "item : 'm' ID ';'\n"
+			+ "     | 's2' ('a' | 'b') ';'\n"
+			+ "     | 'sm' ('a' | 'b' | 'c' | 'd') ';'\n"
+			+ "     | 'ns' ~('a' | ';') ';'\n"
+			+ "     | 'se' ('a' | EOF)\n"
+			+ "     | 'w' .\n"
+			+ "     | 'll' (ID ':' INT | ID ';' | INT ';')\n"
+			+ "     | 'e' expr ';'\n"
+			+ "     ;\n"
+			+ "expr : expr '*' expr | expr '+' expr | INT | ID ;\n"
+			+ "ID : [a-z]+ ;\n"
+			+ "INT : [0-9]+ ;\n"
+			+ "WS : [ \\t\\r\\n]+ -> channel(HIDDEN) ;\n";
+
+		// 1. Combined -flat-cst -green-cst -bounded-ll2 emits BOTH <rule>Flat() and <rule>Green() and matches ST4.
+		MemoryToolFileSystem fsComb = MemoryToolFileSystem.create();
+		fsComb.putText("/in/SetParity.g4", setGrammar);
+		Tool tComb = new Tool(new String[] { "-o", "/out", "-flat-cst", "-green-cst", "-bounded-ll2", "/in/SetParity.g4" });
+		tComb.setFileSystem(fsComb);
+		tComb.processGrammarsOnCommandLine();
+		assertEquals(0, tComb.getNumErrors());
+		String combParserSrc = fsComb.readText("/out/SetParityParser.java");
+		assertTrue("Combined build must emit progFlat()", combParserSrc.contains("progFlat("));
+		assertTrue("Combined build must emit progGreen()", combParserSrc.contains("progGreen("));
+		assertTrue("Combined build must emit progGreen(IncrementalParseSession)", combParserSrc.contains("IncrementalParseSession"));
+
+		String prevProp = System.getProperty("antlr.directJavaEmitter");
+		System.setProperty("antlr.directJavaEmitter", "false");
+		try {
+			MemoryToolFileSystem fsSt4 = MemoryToolFileSystem.create();
+			fsSt4.putText("/in/SetParity.g4", setGrammar);
+			Tool tSt4 = new Tool(new String[] { "-o", "/out", "-flat-cst", "-green-cst", "-bounded-ll2", "/in/SetParity.g4" });
+			tSt4.setFileSystem(fsSt4);
+			tSt4.processGrammarsOnCommandLine();
+			assertEquals(0, tSt4.getNumErrors());
+			assertEquals("DirectJava and ST4 combined -flat-cst -green-cst -bounded-ll2 must be byte-identical",
+				fsSt4.readText("/out/SetParityParser.java"), combParserSrc);
+		}
+		finally {
+			if (prevProp == null) System.clearProperty("antlr.directJavaEmitter");
+			else System.setProperty("antlr.directJavaEmitter", prevProp);
+		}
+
+		// Also verify -flat-cst -green-cst -split-parser generates cleanly without errors.
+		MemoryToolFileSystem fsSplit = MemoryToolFileSystem.create();
+		fsSplit.putText("/in/SetParity.g4", setGrammar);
+		Tool tSplit = new Tool(new String[] { "-o", "/out", "-flat-cst", "-green-cst", "-split-parser", "/in/SetParity.g4" });
+		tSplit.setFileSystem(fsSplit);
+		tSplit.processGrammarsOnCommandLine();
+		assertEquals(0, tSplit.getNumErrors());
+		String splitSrc = fsSplit.readText("/out/SetParityParser.java");
+		assertTrue(splitSrc.contains("progFlat("));
+		assertTrue(splitSrc.contains("progGreen("));
+
+		// 2. Compile combined SetParityLexer + SetParityParser and verify exact 4-way error-leaf parity!
+		File dir = tmp.newFolder("set_parity_4way");
+		writeFile(new File(dir, "SetParityLexer.java"), fsComb.readText("/out/SetParityLexer.java"));
+		writeFile(new File(dir, "SetParityParser.java"), combParserSrc);
+		writeFile(new File(dir, "SetParityListener.java"), fsComb.readText("/out/SetParityListener.java"));
+		writeFile(new File(dir, "SetParityBaseListener.java"), fsComb.readText("/out/SetParityBaseListener.java"));
+		compileJavaFiles(dir);
+
+		try (URLClassLoader cl = new URLClassLoader(new URL[] { dir.toURI().toURL() }, getClass().getClassLoader())) {
+			Class<?> lexCls = cl.loadClass("SetParityLexer");
+			Class<?> parCls = cl.loadClass("SetParityParser");
+			Method progStd = parCls.getMethod("prog");
+			Method progFlat = parCls.getMethod("progFlat");
+			Method progGreen = parCls.getMethod("progGreen");
+
+			// Case A: Missing token on single-atom match ('m ;') -> synthetic missing ErrorNode emitted by ALL 4 engines!
+			// Case B: Missing token on matchSet2 ('s2 ;') -> NO synthetic missing ErrorNode on ANY engine, FLAG_HAS_ERROR set!
+			// Case C: Missing token on matchSetMask ('sm ;') -> NO synthetic missing ErrorNode on ANY engine, FLAG_HAS_ERROR set!
+			// Case D: Missing token on MatchNotSet ('ns ;') -> NO synthetic missing ErrorNode on ANY engine, FLAG_HAS_ERROR set!
+			// Case E: Missing token on matchSetEOF ('se m x ;') -> NO synthetic missing ErrorNode on ANY engine, FLAG_HAS_ERROR set!
+			// Case F: Missing token on matchWildcard ('w') -> synthetic missing ErrorNode emitted by ALL 4 engines!
+			// Case G: Extraneous token before set ('s2 99 a ;') -> extraneous error leaf recorded by ALL 4 engines!
+			// Case H: Valid complex input incl. MatchNotSet & matchSetEOF ('se' at EOF) -> 0 error leaves, lossless!
+			String[] inputs = {
+				"m ;",
+				"s2 ;",
+				"sm ;",
+				"ns ;",
+				"se m x ;",
+				"w",
+				"s2 99 a ;",
+				"m x ; s2 a ; sm d ; ns b ; se a w 1 ll x : 2 e 1 + 2 * 3 ; se"
+			};
+			int[] expectedSynthErrors = { 1, 0, 0, 0, 0, 1, 0, 0 };
+			int[] expectedRealErrors  = { 0, 0, 0, 0, 0, 0, 1, 0 };
+			boolean[] expectedHasErr  = { true, true, true, true, true, true, true, false };
+
+			for (int idx = 0; idx < inputs.length; idx++) {
+				String src = inputs[idx];
+
+				// Engine 1: Standard compiled Parser
+				Lexer l1 = (Lexer) lexCls.getConstructor(CharStream.class).newInstance(CharStreams.fromString(src));
+				Parser p1 = (Parser) parCls.getConstructor(TokenStream.class).newInstance(new CommonTokenStream(l1));
+				p1.removeErrorListeners();
+				ParserRuleContext tree1 = (ParserRuleContext) progStd.invoke(p1);
+				int[] stdCounts = countParseTreeErrors(tree1);
+
+				// Engine 2: Compiled FlatCst
+				Lexer l2 = (Lexer) lexCls.getConstructor(CharStream.class).newInstance(CharStreams.fromString(src));
+				Parser p2 = (Parser) parCls.getConstructor(TokenStream.class).newInstance(new CommonTokenStream(l2));
+				p2.removeErrorListeners();
+				org.antlr.v4.runtime.tree.flat.FlatCst flat = (org.antlr.v4.runtime.tree.flat.FlatCst) progFlat.invoke(p2);
+				int[] flatCounts = countFlatCstErrors(flat);
+
+				// Engine 3: Compiled GreenCst
+				Lexer l3 = (Lexer) lexCls.getConstructor(CharStream.class).newInstance(CharStreams.fromString(src));
+				Parser p3 = (Parser) parCls.getConstructor(TokenStream.class).newInstance(new CommonTokenStream(l3));
+				p3.removeErrorListeners();
+				GreenCst green = (GreenCst) progGreen.invoke(p3);
+				int[] greenCounts = countGreenCstErrors(green);
+
+				// Engine 4: IncrementalParserInterpreter
+				Lexer l4 = (Lexer) lexCls.getConstructor(CharStream.class).newInstance(CharStreams.fromString(""));
+				l4.removeErrorListeners();
+				IncrementalParserInterpreter interp = new IncrementalParserInterpreter(
+					"SetParity.g4", p1.getVocabulary(), p1.getRuleNames(), p1.getATN(), l4);
+				GreenCst interpGreen = interp.parseFresh(CharStreams.fromString(src), 0);
+				int[] interpCounts = countGreenCstErrors(interpGreen);
+
+				assertEquals("Standard Parser synthetic errors mismatch for [" + src + "]", expectedSynthErrors[idx], stdCounts[0]);
+				assertEquals("Standard Parser real error leaves mismatch for [" + src + "]", expectedRealErrors[idx], stdCounts[1]);
+				assertEquals("FlatCst synthetic errors mismatch for [" + src + "]", stdCounts[0], flatCounts[0]);
+				assertEquals("FlatCst real error leaves mismatch for [" + src + "]", stdCounts[1], flatCounts[1]);
+				assertEquals("GreenCst synthetic errors mismatch for [" + src + "]", stdCounts[0], greenCounts[0]);
+				assertEquals("GreenCst real error leaves mismatch for [" + src + "]", stdCounts[1], greenCounts[1]);
+				assertEquals("IncrementalParserInterpreter synthetic errors mismatch for [" + src + "]", stdCounts[0], interpCounts[0]);
+				assertEquals("IncrementalParserInterpreter real error leaves mismatch for [" + src + "]", stdCounts[1], interpCounts[1]);
+
+				// Verify FLAG_HAS_ERROR propagation and 100% lossless full-text round-trip on GreenCst & Interpreter!
+				assertEquals("GreenCst root FLAG_HAS_ERROR mismatch for [" + src + "]",
+					expectedHasErr[idx], green.getRootSlab().hasFlag(green.getRootIndex(), GreenSlab.FLAG_HAS_ERROR));
+				assertEquals("Interpreter root FLAG_HAS_ERROR mismatch for [" + src + "]",
+					expectedHasErr[idx], interpGreen.getRootSlab().hasFlag(interpGreen.getRootIndex(), GreenSlab.FLAG_HAS_ERROR));
+				assertEquals("GreenCst lossless getText mismatch for [" + src + "]",
+					src, green.getRootRedNode().getText());
+				assertEquals("Interpreter lossless getText mismatch for [" + src + "]",
+					src, interpGreen.getRootRedNode().getText());
+			}
+		}
+	}
+
+	private static int[] countParseTreeErrors(org.antlr.v4.runtime.tree.ParseTree node) {
+		int[] counts = new int[2]; // [0]=synthetic (tokenIndex<0), [1]=real error token (tokenIndex>=0)
+		collectParseTreeErrors(node, counts);
+		return counts;
+	}
+
+	private static void collectParseTreeErrors(org.antlr.v4.runtime.tree.ParseTree node, int[] counts) {
+		if (node instanceof org.antlr.v4.runtime.tree.ErrorNode) {
+			org.antlr.v4.runtime.Token sym = ((org.antlr.v4.runtime.tree.ErrorNode) node).getSymbol();
+			if (sym != null && sym.getTokenIndex() < 0) counts[0]++;
+			else counts[1]++;
+			return;
+		}
+		for (int i = 0; i < node.getChildCount(); i++) {
+			collectParseTreeErrors(node.getChild(i), counts);
+		}
+	}
+
+	private static int[] countFlatCstErrors(org.antlr.v4.runtime.tree.flat.FlatCst flat) {
+		int[] counts = new int[2];
+		for (int i = 0, n = flat.getNodeCount(); i < n; i++) {
+			int k = flat.getKind(i);
+			if (k == org.antlr.v4.runtime.tree.flat.FlatCst.KIND_SYNTHETIC) counts[0]++;
+			else if (k == org.antlr.v4.runtime.tree.flat.FlatCst.KIND_ERROR) counts[1]++;
+		}
+		return counts;
+	}
+
+	private static int[] countGreenCstErrors(GreenCst cst) {
+		int[] counts = new int[2];
+		collectGreenErrors(cst.getRootRedNode(), counts);
+		return counts;
+	}
+
+	private static void collectGreenErrors(RedNode node, int[] counts) {
+		if (node == null) return;
+		int k = node.getKind();
+		if (k == GreenSlab.KIND_SYNTHETIC) {
+			counts[0]++;
+			return;
+		}
+		if (k == GreenSlab.KIND_ERROR) {
+			counts[1]++;
+			return;
+		}
+		for (int i = 0, c = node.getChildCount(); i < c; i++) {
+			collectGreenErrors(node.getChild(i), counts);
+		}
+	}
+
 	private static String canonicalDump(GreenCst cst) {
 		StringBuilder sb = new StringBuilder(512);
 		dumpNode(cst.getRootRedNode(), sb);

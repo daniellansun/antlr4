@@ -26,6 +26,7 @@ import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
 import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.Transition;
+import org.antlr.v4.runtime.atn.WildcardTransition;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.tree.green.GreenCst;
@@ -327,7 +328,11 @@ public final class IncrementalParserInterpreter {
 		int recIdx = recovered.getTokenIndex();
 		if (recIdx < 0) {
 			drainErrorTokens(builder, stream, input, beforeIdx, stream.index(), nextUnattachedRaw, triviaScratch);
-			builder.appendSynthetic(recovered);
+			// Mirrors Parser._matchRecover() vs _recoverInline(): record synthetic missing tokens on
+			// atom/wildcard misses, while omitting them on set/not-set/range misses.
+			if (t instanceof AtomTransition || t instanceof WildcardTransition) {
+				builder.appendSynthetic(recovered);
+			}
 		}
 		else {
 			drainErrorTokens(builder, stream, input, beforeIdx, recIdx, nextUnattachedRaw, triviaScratch);
