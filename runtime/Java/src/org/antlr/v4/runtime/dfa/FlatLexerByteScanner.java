@@ -343,7 +343,7 @@ final class FlatLexerByteScanner {
 		}
 		else if (walkedOrEdge <= -FlatLexerTable.COMPLEX_LINE_BREAK_OFFSET) {
 			int startEdge = (int) (-walkedOrEdge - FlatLexerTable.COMPLEX_LINE_BREAK_OFFSET);
-			long ml = FlatLexerLineBreakWalker.walkWithLineBreaks(tbl, null, data, limit, tokenStart, startEdge);
+			long ml = FlatLexerLineBreakWalker.walkWithLineBreaks(tbl, data, limit, tokenStart, startEdge);
 			if (ml < 0L) {
 				if (ml == FlatLexerTable.WALK_MISS) {
 					tbl.owner.recordFlatMiss(tbl);

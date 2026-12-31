@@ -99,7 +99,7 @@ final class FlatLexerLineBreakWalker {
 
 	/**
 	 * Forwarding overload for BMP {@link String} inputs into the unified
-	 * {@link #walkWithLineBreaks(FlatLexerTable, String, byte[], int, int, int)}.
+	 * multi-line DFA walker.
 	 *
 	 * @param tbl active flat lexer table
 	 * @param data BMP input string
@@ -119,9 +119,34 @@ final class FlatLexerLineBreakWalker {
 	}
 
 	/**
+	 * Forwarding overload for 8-bit Latin-1 {@code byte[]} inputs into the
+	 * unified multi-line DFA walker.
+	 *
+	 * @param tbl active flat lexer table
+	 * @param data Latin-1 input bytes
+	 * @param limit exclusive end index in {@code data}
+	 * @param tokenStart start index of the token in {@code data}
+	 * @param startEdge positive non-terminal DFA state reached after {@code data[tokenStart] & 0xFF}
+	 * @return packed accept coordinates ({@code >= 0L}), or {@link FlatLexerTable#WALK_MISS}
+	 *         / {@link FlatLexerTable#WALK_SLOW}
+	 */
+	static long walkWithLineBreaks(@NotNull FlatLexerTable tbl,
+								   @NotNull byte[] data,
+								   int limit,
+								   int tokenStart,
+								   int startEdge)
+	{
+		return walkWithLineBreaks(tbl, null, data, limit, tokenStart, startEdge);
+	}
+
+	/**
 	 * Unified cold multi-line DFA walk supporting both BMP {@link String} and
 	 * 8-bit Latin-1 {@code byte[]} inputs over direct {@code byte[]} and
 	 * compressed {@code short[]} transition tables with zero heap allocation.
+	 *
+	 * <p>Kept {@code private} so callers must enter through the type-safe
+	 * {@code String} or {@code byte[]} 5-argument overloads, guaranteeing
+	 * exactly one non-null input buffer.</p>
 	 *
 	 * @param tbl active flat lexer table
 	 * @param strData BMP input string, or {@code null} when scanning {@code byteData}
@@ -132,12 +157,12 @@ final class FlatLexerLineBreakWalker {
 	 * @return packed {@code (lineDelta << 44) | (acceptCol << 33) | (acceptPos << 13) | acceptState}
 	 *         ({@code >= 0L}), or {@link FlatLexerTable#WALK_MISS}/{@link FlatLexerTable#WALK_SLOW}
 	 */
-	static long walkWithLineBreaks(@NotNull FlatLexerTable tbl,
-								   @Nullable String strData,
-								   @Nullable byte[] byteData,
-								   int limit,
-								   int tokenStart,
-								   int startEdge)
+	private static long walkWithLineBreaks(@NotNull FlatLexerTable tbl,
+										   @Nullable String strData,
+										   @Nullable byte[] byteData,
+										   int limit,
+										   int tokenStart,
+										   int startEdge)
 	{
 		final boolean isBytes = byteData != null;
 		final byte[] btr = tbl.directTrans;
@@ -199,9 +224,8 @@ final class FlatLexerLineBreakWalker {
 					t = (int) (sl >>> 32);
 					if ((m & (FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP)) != 0
 							&& (t == '\n' || t == '\r')) {
-						long lr = isBytes
-							? advanceLineSelfLoopBytes(byteData, limit, pos, lo, hi, m)
-							: advanceLineSelfLoop(strData, limit, pos, lo, hi, m);
+						long lr = advanceLineSelfLoop(strData, byteData,
+							(((long) limit) << 32) | (pos & 0xFFFFFFFFL), lo, hi, m);
 						if (lr == -1L) {
 							return FlatLexerTable.WALK_SLOW;
 						}
@@ -405,41 +429,29 @@ final class FlatLexerLineBreakWalker {
 		return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | endPos;
 	}
 
-	private static long advanceLineSelfLoop(@NotNull String data, int limit, int pos, long lo, long hi, int meta) {
-		final boolean lfLoop = (meta & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0;
-		final boolean crLoop = (meta & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0;
+	private static long advanceLineSelfLoop(@Nullable String strData,
+											@Nullable byte[] byteData,
+											long posAndLimit,
+											long lo,
+											long hi,
+											int meta)
+	{
+		final int limit = (int) (posAndLimit >>> 32);
+		int pos = (int) posAndLimit;
 		int lineDelta = 0;
 		int lineStartPos = 0;
-		int nextT = data.charAt(pos);
+		int nextT = charAtOrEof(strData, byteData, limit, pos);
 		while (true) {
-			if (nextT == '\n') {
-				if (!lfLoop) {
-					break;
-				}
-				pos++;
-				lineDelta++;
-				lineStartPos = pos;
-			}
-			else if (nextT == '\r') {
-				if (!crLoop) {
-					break;
-				}
-				if (pos + 1 < limit && data.charAt(pos + 1) == '\n') {
-					if (!lfLoop) {
-						break;
-					}
-					pos += 2;
-				}
-				else {
-					pos++;
-				}
-				lineDelta++;
-				lineStartPos = pos;
-			}
-			else {
+			int step = lineSelfLoopStep(strData, byteData, limit, pos, nextT, meta);
+			if (step == 0) {
 				break;
 			}
-			long sl = FlatLexerTable.scanSelfLoop(data, limit, pos, lo, hi);
+			pos += step;
+			lineDelta++;
+			lineStartPos = pos;
+			long sl = byteData != null
+				? FlatLexerByteScanner.scanSelfLoopMasks(byteData, limit, pos, lo, hi)
+				: FlatLexerTable.scanSelfLoop(strData, limit, pos, lo, hi);
 			pos = (int) sl;
 			nextT = (int) (sl >>> 32);
 		}
@@ -452,51 +464,24 @@ final class FlatLexerLineBreakWalker {
 		return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | pos;
 	}
 
-	private static long advanceLineSelfLoopBytes(@NotNull byte[] data, int limit, int pos, long lo, long hi, int meta) {
+	private static int lineSelfLoopStep(@Nullable String strData,
+										@Nullable byte[] byteData,
+										int limit,
+										int pos,
+										int ch,
+										int meta)
+	{
 		final boolean lfLoop = (meta & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0;
-		final boolean crLoop = (meta & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0;
-		int lineDelta = 0;
-		int lineStartPos = 0;
-		int nextT = data[pos] & 0xFF;
-		while (true) {
-			if (nextT == '\n') {
-				if (!lfLoop) {
-					break;
-				}
-				pos++;
-				lineDelta++;
-				lineStartPos = pos;
-			}
-			else if (nextT == '\r') {
-				if (!crLoop) {
-					break;
-				}
-				if (pos + 1 < limit && data[pos + 1] == '\n') {
-					if (!lfLoop) {
-						break;
-					}
-					pos += 2;
-				}
-				else {
-					pos++;
-				}
-				lineDelta++;
-				lineStartPos = pos;
-			}
-			else {
-				break;
-			}
-			long sl = FlatLexerByteScanner.scanSelfLoopMasks(data, limit, pos, lo, hi);
-			pos = (int) sl;
-			nextT = (int) (sl >>> 32);
+		if (ch == '\n') {
+			return lfLoop ? 1 : 0;
 		}
-		if (lineDelta == 0) {
-			return -2L;
+		if (ch != '\r' || (meta & FlatLexerTable.FLAG_CR_SELF_LOOP) == 0) {
+			return 0;
 		}
-		if (pos >= (1 << 20) || lineDelta >= (1 << 14)) {
-			return -1L;
+		if (charAtOrEof(strData, byteData, limit, pos + 1) == '\n') {
+			return lfLoop ? 2 : 0;
 		}
-		return (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | pos;
+		return 1;
 	}
 
 	/**

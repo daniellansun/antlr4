@@ -20,12 +20,17 @@ import org.antlr.v4.runtime.dfa.TestFlatLexerByteScannerAndModes.SynthEnv;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.junit.Test;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
+
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.action;
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.atom;
 import static org.antlr.v4.runtime.atn.ATNTestHelpers.eps;
 import static org.antlr.v4.runtime.dfa.DfaTestHelpers.charsOf;
 import static org.antlr.v4.runtime.dfa.DfaTestHelpers.countOf;
 import static org.antlr.v4.runtime.dfa.DfaTestHelpers.freezeOptimized;
+import static org.antlr.v4.runtime.dfa.DfaTestHelpers.repeatChar;
 import static org.antlr.v4.runtime.dfa.DfaTestHelpers.stopOf;
 import static org.antlr.v4.runtime.dfa.TestFlatLexerByteScannerAndModes.NL_START_PLAIN;
 import static org.antlr.v4.runtime.dfa.TestFlatLexerByteScannerAndModes.NL_TO_SKIP_STATE;
@@ -36,7 +41,9 @@ import static org.antlr.v4.runtime.dfa.TestFlatLexerByteScannerAndModes.buildSyn
 import static org.antlr.v4.runtime.dfa.TestFlatLexerByteScannerAndModes.fillDirect;
 import static org.antlr.v4.runtime.dfa.TestFlatLexerByteScannerAndModes.iso;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Focused unit and end-to-end tests for {@link FlatLexerByteLineFreeScanner},
@@ -180,5 +187,85 @@ public class TestFlatLexerByteLineFreeScanner {
 		for (int i = 0; i < countOf(rCmtSL); i++) {
 			assertEquals("Multiline line-free record " + i + " mismatch", cSL[i], cBL[i]);
 		}
+	}
+
+	@Test
+	public void testWalkWithLineBreaksOverloadsAndLineSelfLoopStepParity() throws Exception {
+		SynthEnv env = new SynthEnv();
+		long stMask = (1L << ' ') | (1L << '\t');
+		FlatLexerTable directTbl = buildSynth(env, true, stMask, true, true, 0L, -1, true, 0, NL_TO_SKIP_STATE);
+		FlatLexerTable compTbl = buildSynth(env, false, stMask, true, true, 0L, -1, true, 0, NL_TO_SKIP_STATE);
+
+		for (FlatLexerTable tbl : new FlatLexerTable[] { directTbl, compTbl }) {
+			// State 5 ('l'): LF-only self-loop
+			assertWalkParity(tbl, "l\nl\np", 5, 2, 0, 4, 5);
+			assertWalkParity(tbl, "l\nl", 5, 1, 1, 3, 5);
+			assertWalkParity(tbl, "l\rp", 5, 0, 0, 1, 5);
+			assertWalkParity(tbl, "l\r\nl", 5, 0, 0, 1, 5);
+			assertWalkParity(tbl, "l\n\rp", 5, 1, 0, 2, 5);
+
+			// State 6 ('r'): CR-only self-loop (including trailing CR at EOF and CRLF without LF loop)
+			assertWalkParity(tbl, "r\rr\rp", 6, 2, 0, 4, 6);
+			assertWalkParity(tbl, "r\r", 6, 1, 0, 2, 6);
+			assertWalkParity(tbl, "r\nr", 6, 0, 0, 1, 6);
+			assertWalkParity(tbl, "r\r\nr", 6, 0, 0, 2, 6);
+
+			// State 7 ('b'): LF + CR self-loop (LF, bare CR, CRLF, trailing CR/CRLF, and lineDelta overflow)
+			assertWalkParity(tbl, "b\nb\rb\r\nbp", 7, 3, 1, 8, 7);
+			assertWalkParity(tbl, "b\r", 7, 1, 0, 2, 7);
+			assertWalkParity(tbl, "b\r\n", 7, 1, 0, 3, 7);
+
+			String overflowLines = "b" + repeatChar('\n', 16390);
+			byte[] overflowLineBytes = iso(overflowLines);
+			assertEquals(FlatLexerTable.WALK_SLOW,
+				FlatLexerLineBreakWalker.walkWithLineBreaks(tbl, overflowLines, overflowLines.length(), 0, 7));
+			assertEquals(FlatLexerTable.WALK_SLOW,
+				FlatLexerLineBreakWalker.walkWithLineBreaks(tbl, overflowLineBytes, overflowLineBytes.length, 0, 7));
+		}
+
+		// Position overflow (pos >= 1 << 20) inside unified advanceLineSelfLoop
+		int base = (1 << 20) - 2;
+		char[] hiChars = new char[base + 4];
+		byte[] hiBytes = new byte[base + 4];
+		Arrays.fill(hiChars, 0, base, ' ');
+		Arrays.fill(hiBytes, 0, base, (byte) ' ');
+		char[] tail = { 'b', '\n', 'b', 'p' };
+		for (int i = 0; i < tail.length; i++) {
+			hiChars[base + i] = tail[i];
+			hiBytes[base + i] = (byte) tail[i];
+		}
+		String hiStr = new String(hiChars);
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerLineBreakWalker.walkWithLineBreaks(directTbl, hiStr, hiStr.length(), base, 7));
+		assertEquals(FlatLexerTable.WALK_SLOW,
+			FlatLexerLineBreakWalker.walkWithLineBreaks(directTbl, hiBytes, hiBytes.length, base, 7));
+
+		// Encapsulation: 6-arg core is private, both 5-arg overloads are package-private, byte twin deleted
+		Method core = FlatLexerLineBreakWalker.class.getDeclaredMethod("walkWithLineBreaks",
+			FlatLexerTable.class, String.class, byte[].class, int.class, int.class, int.class);
+		assertTrue("6-arg walkWithLineBreaks must be private", Modifier.isPrivate(core.getModifiers()));
+		Method strOverload = FlatLexerLineBreakWalker.class.getDeclaredMethod("walkWithLineBreaks",
+			FlatLexerTable.class, String.class, int.class, int.class, int.class);
+		Method byteOverload = FlatLexerLineBreakWalker.class.getDeclaredMethod("walkWithLineBreaks",
+			FlatLexerTable.class, byte[].class, int.class, int.class, int.class);
+		assertFalse(Modifier.isPrivate(strOverload.getModifiers()) || Modifier.isPublic(strOverload.getModifiers()));
+		assertFalse(Modifier.isPrivate(byteOverload.getModifiers()) || Modifier.isPublic(byteOverload.getModifiers()));
+		for (Method m : FlatLexerLineBreakWalker.class.getDeclaredMethods()) {
+			assertFalse("advanceLineSelfLoopBytes twin must remain deleted",
+				"advanceLineSelfLoopBytes".equals(m.getName()));
+		}
+	}
+
+	private static void assertWalkParity(FlatLexerTable tbl, String input, int startEdge,
+										 int expLineDelta, int expCol, int expPos, int expState) {
+		long expected = (((long) expLineDelta) << 44)
+			| (((long) expCol) << 33)
+			| (((long) expPos) << 13)
+			| (expState & 0x1FFFL);
+		byte[] bytes = iso(input);
+		long strRes = FlatLexerLineBreakWalker.walkWithLineBreaks(tbl, input, input.length(), 0, startEdge);
+		long byteRes = FlatLexerLineBreakWalker.walkWithLineBreaks(tbl, bytes, bytes.length, 0, startEdge);
+		assertEquals("String walkWithLineBreaks mismatch on [" + input + "]", expected, strRes);
+		assertEquals("byte[] walkWithLineBreaks mismatch on [" + input + "]", expected, byteRes);
 	}
 }
