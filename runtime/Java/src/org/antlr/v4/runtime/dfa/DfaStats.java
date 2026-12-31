@@ -346,6 +346,32 @@ public final class DfaStats {
 	}
 
 	/**
+	 * Estimates the retained heap footprint in bytes for a single {@link DFA}
+	 * without acquiring locks or mutating state, excluding shared static empty
+	 * edge arrays ({@code NG1}).
+	 *
+	 * @param dfa the DFA to estimate, or {@code null}
+	 * @return estimated retained bytes ({@code >= 0})
+	 * @since 4.13.2.25
+	 */
+	public static long estimateBytes(@Nullable DFA dfa) {
+		return DfaByteEstimator.estimateDfaBytes(dfa);
+	}
+
+	/**
+	 * Estimates evictable retained heap bytes strictly for live
+	 * {@link DFAState} entries in {@code dfa} (excluding the permanent empty
+	 * {@link DFA} shell, returning {@code 0} when empty) ({@code NG1}).
+	 *
+	 * @param dfa the DFA to estimate, or {@code null}
+	 * @return estimated evictable live-state bytes ({@code >= 0})
+	 * @since 4.13.2.25
+	 */
+	public static long estimateLiveStateBytes(@Nullable DFA dfa) {
+		return DfaByteEstimator.estimateLiveStateBytes(dfa);
+	}
+
+	/**
 	 * Returns {@link #toSummaryString()}.
 	 *
 	 * @return the telemetry summary

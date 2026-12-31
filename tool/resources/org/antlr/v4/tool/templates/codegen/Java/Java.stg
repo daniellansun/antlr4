@@ -622,7 +622,7 @@ InvokeRule(r, argExprsChunks) ::= <<
 >>
 
 MatchToken(m) ::= <<
-<if(m.verifiedLL1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_consumeVerified(<m.stateNumber>, <m.name>);<elseif(parser.fusedStateMatch)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(m.isEOF)>_matchEOF(<m.stateNumber>)<else>_match(<m.stateNumber>, <m.name>)<endif>;<else>setState(<m.stateNumber>);
+<if(m.softKeywordText)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_matchKw(<m.stateNumber>, <m.name>, <m.softKeywordText>);<elseif(m.verifiedLL1)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif>_consumeVerified(<m.stateNumber>, <m.name>);<elseif(parser.fusedStateMatch)><if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(m.isEOF)>_matchEOF(<m.stateNumber>)<else>_match(<m.stateNumber>, <m.name>)<endif>;<else>setState(<m.stateNumber>);
 <if(m.labels)><m.labels:{l | <labelref(l)> = }><endif><if(m.isEOF)>_matchEOF()<else>_match(<m.name>)<endif>;<endif>
 >>
 

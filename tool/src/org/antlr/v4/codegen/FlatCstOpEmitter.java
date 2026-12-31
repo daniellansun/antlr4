@@ -169,7 +169,7 @@ final class FlatCstOpEmitter {
 		}
 		if (op instanceof MatchToken) {
 			if (op instanceof Wildcard) {
-				w.s("_fc.matchWildcard(").i(((Wildcard) op).stateNumber).s(");");
+				w.s(ctx.driverVar).s(".matchWildcard(").i(((Wildcard) op).stateNumber).s(");");
 			}
 			else if (op instanceof MatchSet) {
 				emitMatchSet(w, ctx, (MatchSet) op, op instanceof MatchNotSet);
@@ -177,6 +177,7 @@ final class FlatCstOpEmitter {
 			else {
 				emitMatchToken(w, ctx, (MatchToken) op);
 			}
+			FlatCstBroadEligibilityHelper.emitLabelCaptureIfNeeded(w, ctx, (MatchToken) op);
 		}
 		else if (op instanceof InvokeRule) {
 			emitInvokeRule(w, ctx, (InvokeRule) op);
@@ -230,25 +231,30 @@ final class FlatCstOpEmitter {
 			FlatCstChoiceEmitter.emitPlusBlock(w, ctx, (PlusBlock) op);
 		}
 		else if (op instanceof SemPred) {
-			emitSemPred(w, (SemPred) op);
+			emitSemPred(w, ctx, (SemPred) op);
 		}
 		else if (op instanceof Action) {
-			DirectJavaActionEmitter.emitChunks(w, ((Action) op).chunks, "");
+			if (ctx.plan != null) {
+				FlatCstBroadEligibilityHelper.emitFlatChunks(w, ((Action) op).chunks);
+			}
+			else {
+				DirectJavaActionEmitter.emitChunks(w, ((Action) op).chunks, "");
+			}
 		}
 		else if (op instanceof CaptureNextTokenType) {
-			w.s(((CaptureNextTokenType) op).varName).s(" = _fc.la1();");
+			w.s(((CaptureNextTokenType) op).varName).s(" = ").s(ctx.driverVar).s(".la1();");
 		}
 		else if (op instanceof ThrowNoViableAlt) {
 			if (op.ast != null && op.ast.atnState != null) {
-				w.s("_fc.throwNoViableAlt(").i(op.ast.atnState.stateNumber).s(");");
+				w.s(ctx.driverVar).s(".throwNoViableAlt(").i(op.ast.atnState.stateNumber).s(");");
 			}
 			else {
-				w.s("_fc.throwNoViableAlt(getState());");
+				w.s(ctx.driverVar).s(".throwNoViableAlt(getState());");
 			}
 		}
 		else if (op instanceof OutlinedAltCall) {
 			OutlinedAltCall call = (OutlinedAltCall) op;
-			w.s(call.helperName).s("_flat(_fc");
+			w.s(call.helperName).s(ctx.workerSuffix).s("(").s(ctx.driverVar);
 			if (call.argExprs != null && call.argExprs.size() > 1) {
 				w.s(", _p");
 			}
@@ -310,7 +316,7 @@ final class FlatCstOpEmitter {
 		}
 		boolean emittedAlt = false;
 		if (!skipAlt && b.alt != null) {
-			w.s("_fc.setAlt(").i(b.alt.altNum).s(");");
+			w.s(ctx.driverVar).s(".setAlt(").i(b.alt.altNum).s(");");
 			emittedAlt = true;
 		}
 		boolean hasBody = !b.omitBraces || b.flatRecPrimaryAltNum > 0 || b.flatRecOpAltNum > 0
@@ -356,16 +362,21 @@ final class FlatCstOpEmitter {
 	private static void emitLeftRecHeader(DirectJavaWriter w, EmitContext ctx, CodeBlockForAlt blk)
 			throws IOException {
 		if (blk.flatRecPrimaryAltNum > 0) {
-			w.s("_fc.setAlt(").i(blk.flatRecPrimaryAltNum).s(");");
+			w.s(ctx.driverVar).s(".setAlt(").i(blk.flatRecPrimaryAltNum).s(");");
 		}
 		else if (blk.flatRecOpAltNum > 0) {
-			w.s("_fc.pushRecursion(RULE_").s(ctx.ruleName).s(", ").i(blk.flatRecOpAltNum)
+			w.s(ctx.driverVar).s(".pushRecursion(RULE_").s(ctx.ruleName).s(", ").i(blk.flatRecOpAltNum)
 				.s(", ").i(ctx.startState).s(");");
 		}
 	}
 
 	private static void emitInvokeRule(DirectJavaWriter w, EmitContext ctx, InvokeRule r) throws IOException {
-		w.s("_").s(r.name).s("_flat(_fc, ").i(r.stateNumber);
+		if (ctx.plan != null && ctx.plan.bridgeableIslands.contains(r.name)) {
+			FlatCstBroadEligibilityHelper.emitHybridIslandCall(w, r.name, r.stateNumber);
+			return;
+		}
+		String worker = ctx.plan != null ? ctx.plan.workerName(r.name) : r.name;
+		w.s("_").s(worker).s(ctx.workerSuffix).s("(").s(ctx.driverVar).s(", ").i(r.stateNumber);
 		String precOpt = r.ast instanceof GrammarASTWithOptions
 			? ((GrammarASTWithOptions) r.ast).getOptionString("p")
 			: null;
@@ -378,22 +389,29 @@ final class FlatCstOpEmitter {
 				w.s(", 0");
 			}
 		}
+		if (ctx.plan != null && r.argExprsChunks != null && !r.argExprsChunks.isEmpty()) {
+			w.s(", ");
+			FlatCstBroadEligibilityHelper.emitFlatChunks(w, r.argExprsChunks);
+		}
 		w.s(");");
 	}
 
 	private static void emitMatchToken(DirectJavaWriter w, EmitContext ctx, MatchToken m) throws IOException {
-		boolean verified = m.verifiedLL1 || ctx.flatVerifiedOp == m;
+		boolean verified = m.softKeywordText == null && (m.verifiedLL1 || ctx.flatVerifiedOp == m);
 		if (ctx.flatVerifiedOp == m) {
 			ctx.flatVerifiedOp = null;
 		}
-		if (verified) {
-			w.s("_fc.consume(").i(m.stateNumber).s(");");
+		if (m.softKeywordText != null) {
+			w.s(ctx.driverVar).s(".matchKw(").i(m.stateNumber).s(", ").s(m.name).s(", ").s(m.softKeywordText).s(");");
+		}
+		else if (verified) {
+			w.s(ctx.driverVar).s(".consume(").i(m.stateNumber).s(");");
 		}
 		else if (m.isEOF) {
-			w.s("_fc.matchEOF(").i(m.stateNumber).s(");");
+			w.s(ctx.driverVar).s(".matchEOF(").i(m.stateNumber).s(");");
 		}
 		else {
-			w.s("_fc.match(").i(m.stateNumber).s(", ").s(m.name).s(");");
+			w.s(ctx.driverVar).s(".match(").i(m.stateNumber).s(", ").s(m.name).s(");");
 		}
 	}
 
@@ -403,17 +421,18 @@ final class FlatCstOpEmitter {
 			ctx.flatVerifiedOp = null;
 		}
 		if (verified) {
-			w.s("_fc.consume(").i(m.stateNumber).s(");");
+			w.s(ctx.driverVar).s(".consume(").i(m.stateNumber).s(");");
 		}
 		else if (!invert && m.compactSetT1 != null) {
-			w.s("_fc.matchSet2(").i(m.stateNumber).s(", ").s(m.compactSetT1).s(", ").s(m.compactSetT2).s(");");
+			w.s(ctx.driverVar).s(".matchSet2(").i(m.stateNumber).s(", ").s(m.compactSetT1).s(", ").s(m.compactSetT2).s(");");
 		}
 		else if (!invert && m.compactSetBitset != null) {
-			w.s("_fc.matchSetMask(").i(m.stateNumber).s(", ").i(m.compactSetBitset.shift).s(", ")
+			w.s(ctx.driverVar).s(".matchSetMask(").i(m.stateNumber).s(", ").i(m.compactSetBitset.shift).s(", ")
 				.s(m.compactSetBitset.getHexMask()).s(");");
 		}
 		else {
-			w.s("_la = _fc.la1(); _fc.").s((!invert && m.setContainsEOF) ? "matchSetEOF(" : "matchSet(")
+			w.s("_la = ").s(ctx.driverVar).s(".la1(); ").s(ctx.driverVar).s(".")
+				.s((!invert && m.setContainsEOF) ? "matchSetEOF(" : "matchSet(")
 				.i(m.stateNumber).s(", ");
 			if (invert) {
 				w.s("_la > 0 && !(");
@@ -427,22 +446,23 @@ final class FlatCstOpEmitter {
 		}
 	}
 
-	private static void emitSemPred(DirectJavaWriter w, SemPred p) throws IOException {
+	private static void emitSemPred(DirectJavaWriter w, EmitContext ctx, SemPred p) throws IOException {
 		if (p.hasDirectPrecedence) {
 			if (!p.deferSetState) {
 				w.s("setState(").i(p.stateNumber).s("); ");
 			}
-			w.s("if (_p > ").i(p.directPrecedence).s(") _fc.throwFailedPredicate(").i(p.stateNumber).s(", ");
+			w.s("if (_p > ").i(p.directPrecedence).s(") ").s(ctx.driverVar)
+				.s(".throwFailedPredicate(").i(p.stateNumber).s(", ");
 		}
 		else if (JavaLeftRecursiveSafetyAnalyzer.isSyntheticPrecedencePred(p.ast)) {
 			int prec = ((PrecedencePredicateTransition) p.ast.atnState.transition(0)).precedence;
-			w.s("setState(").i(p.stateNumber).s("); if (!_fc.precpred(").i(prec)
-				.s(")) _fc.throwFailedPredicate(").i(p.stateNumber).s(", ");
+			w.s("setState(").i(p.stateNumber).s("); if (!").s(ctx.driverVar).s(".precpred(").i(prec)
+				.s(")) ").s(ctx.driverVar).s(".throwFailedPredicate(").i(p.stateNumber).s(", ");
 		}
 		else {
 			w.s("setState(").i(p.stateNumber).s("); if (!(");
 			DirectJavaActionEmitter.emitChunks(w, p.chunks, "");
-			w.s(")) _fc.throwFailedPredicate(").i(p.stateNumber).s(", ");
+			w.s(")) ").s(ctx.driverVar).s(".throwFailedPredicate(").i(p.stateNumber).s(", ");
 		}
 		w.w(p.predicate);
 		if (p.failChunks != null && !p.failChunks.isEmpty()) {

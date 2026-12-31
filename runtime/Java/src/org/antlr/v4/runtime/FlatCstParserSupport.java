@@ -113,13 +113,7 @@ public final class FlatCstParserSupport {
 	 */
 	@NotNull
 	public static SessionState beginSession(@NotNull Parser parser) {
-		SessionState snap = new SessionState(
-			parser._ctx, parser.lastConsumed, parser.matchedEOF,
-			parser._buildParseTrees, parser.getState(), parser._precedenceStack.size());
-		parser._ctx = null;
-		parser.matchedEOF = false;
-		parser.lastConsumed = null;
-		return snap;
+		return FlatCstRecoverySupport.beginSession(parser);
 	}
 
 	/**
@@ -130,14 +124,7 @@ public final class FlatCstParserSupport {
 	 * @since 4.13.2.25
 	 */
 	public static void endSession(@NotNull Parser parser, @NotNull SessionState state) {
-		parser._ctx = state.prevCtx;
-		parser.lastConsumed = state.prevLastConsumed;
-		parser.matchedEOF = state.prevMatchedEOF;
-		parser._buildParseTrees = state.prevBuildParseTrees;
-		parser.setState(state.prevState);
-		while (parser._precedenceStack.size() > state.prevPrecedenceDepth) {
-			parser._precedenceStack.pop();
-		}
+		FlatCstRecoverySupport.endSession(parser, state);
 	}
 
 	/**
@@ -540,6 +527,30 @@ public final class FlatCstParserSupport {
 	}
 
 	/**
+	 * Returns whether {@code parser} currently has any registered parse listeners
+	 * without allocating or calling through an interface wrapper.
+	 *
+	 * @param parser active parser
+	 * @return {@code true} if one or more parse listeners are attached
+	 * @since 4.13.2.25
+	 */
+	public static boolean hasParseListeners(@NotNull Parser parser) {
+		return parser._parseListeners != null && !parser._parseListeners.isEmpty();
+	}
+
+	/**
+	 * Returns whether {@code parser}'s listener and error-handler state allows
+	 * direct precedence switch dispatch (paired with a simulator eligibility check).
+	 *
+	 * @param parser active parser
+	 * @return {@code true} when parser-level direct precedence preconditions hold
+	 * @since 4.13.2.25
+	 */
+	public static boolean isDirectPrecParserEligible(@NotNull Parser parser) {
+		return parser._parseListeners == null && parser._errHandler == parser.fastDirectPrecHandler;
+	}
+
+	/**
 	 * Records that {@code parser} matched {@link Token#EOF}.
 	 *
 	 * @param parser active parser
@@ -849,5 +860,60 @@ public final class FlatCstParserSupport {
 		throws FailedPredicateException
 	{
 		FlatCstRecoverySupport.throwFailedPredicate(parser, state, predicate, message, spine);
+	}
+
+	/**
+	 * Fused happy-path soft-keyword match and packed consumption verifying both
+	 * token type and exact text without allocating a {@link CommonToken} or
+	 * {@link String} slice.
+	 *
+	 * @param parser active parser
+	 * @param cts eligible {@link CommonTokenStream}
+	 * @param ttype expected non-EOF token type
+	 * @param literal expected soft-keyword surface text
+	 * @return consumed token stream index ({@code >= 0}), or {@code -1} on miss/slow path
+	 * @since 4.13.2.25
+	 */
+	public static int tryMatchKwPacked(@NotNull Parser parser,
+									   @NotNull CommonTokenStream cts,
+									   int ttype,
+									   @NotNull String literal)
+	{
+		if (ttype <= 0 || parser._errHandler != parser.fastNoReportMatchHandler || parser.errorRecoveryMode) {
+			return -1;
+		}
+		int cur = cts.p;
+		TokenList list = cts.fastTokens;
+		if ((cur & ~0x3FFFFFFF) != 0 || cur >= list.size
+			|| list.typeAtFast(cur) != ttype
+			|| !TokenListSupport.textEqualsAt(list, cur, literal)) {
+			return -1;
+		}
+		return advancePackedAt(cts, list, cur);
+	}
+
+	/**
+	 * Cold soft-keyword match and error recovery bridge draining matched, error,
+	 * or missing tokens into {@code sink}.
+	 *
+	 * @param parser active parser
+	 * @param state ATN state number
+	 * @param ttype expected token type
+	 * @param literal expected soft-keyword text
+	 * @param spine materialized active spine
+	 * @param sink flat-CST leaf sink
+	 * @return last real non-EOF token index consumed, or {@code -1}
+	 * @throws RecognitionException on unrecoverable mismatch
+	 * @since 4.13.2.25
+	 */
+	public static int matchKwAndDrain(@NotNull Parser parser,
+									  int state,
+									  int ttype,
+									  @NotNull String literal,
+									  @NotNull ParserRuleContext spine,
+									  @NotNull LeafSink sink)
+		throws RecognitionException
+	{
+		return FlatCstRecoverySupport.matchKwAndDrain(parser, state, ttype, literal, spine, sink);
 	}
 }

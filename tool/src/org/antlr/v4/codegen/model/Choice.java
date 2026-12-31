@@ -46,6 +46,15 @@ public abstract class Choice extends RuleElement {
 	@ModelElement public List<SrcOp> preamble = new ArrayList<SrcOp>();
 
 	/**
+	 * Non-null when {@code BoundedLL2Optimizer} proved this choice to be
+	 * bounded strong-{@code SLL(2)} and generated a private
+	 * {@code _ll2Predict_*} dispatch helper.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public DirectLL2Switch directLl2;
+
+	/**
 	 * Stores the block AST and the alternative code blocks.
 	 *
 	 * @param factory output-model factory building this choice
@@ -174,6 +183,7 @@ public abstract class Choice extends RuleElement {
 		if (cur != null && cur.getClass() == MatchToken.class) {
 			MatchToken mt = (MatchToken) cur;
 			if ((mt.labels == null || mt.labels.isEmpty()) && !mt.isEOF
+					&& mt.softKeywordText == null
 					&& mt.name != null && mt.ttype > 0) {
 				return mt;
 			}

@@ -35,8 +35,11 @@ final class PredicateAllowListParser {
 	private final String src;
 	private final int end;
 	@Nullable private final PredicateAllowListMatcher.SymbolResolver resolver;
+	private final boolean allowSoftKeyword;
 	int pos;
 	boolean inconclusive;
+	boolean hasSoftKeyword;
+	boolean hasNonPositiveLookahead;
 
 	String lastCanon;
 	int lastPrec;
@@ -49,11 +52,15 @@ final class PredicateAllowListParser {
 	String lastConstName;
 	boolean lastConstIsInt;
 
-	PredicateAllowListParser(String src, int start, int end, @Nullable PredicateAllowListMatcher.SymbolResolver resolver) {
+	PredicateAllowListParser(String src, int start, int end,
+							 @Nullable PredicateAllowListMatcher.SymbolResolver resolver,
+							 boolean allowSoftKeyword)
+	{
 		this.src = src;
 		this.pos = start;
 		this.end = end;
 		this.resolver = resolver;
+		this.allowSoftKeyword = allowSoftKeyword;
 	}
 
 	boolean skipIgnorable() {
@@ -221,6 +228,9 @@ final class PredicateAllowListParser {
 			lastPrec = PREC_ATOM;
 			return true;
 		}
+		if (peekKeyword("_kw")) {
+			return parseSoftKeywordCall();
+		}
 		if (pos < end && src.charAt(pos) == '"') {
 			return parseStringEqualsLtText();
 		}
@@ -228,6 +238,26 @@ final class PredicateAllowListParser {
 			return parseInputLedPrimary();
 		}
 		return parseConstantLedPrimary();
+	}
+
+	private boolean parseSoftKeywordCall() {
+		if (!allowSoftKeyword || !matchKeyword("_kw") || !skipIgnorable() || !matchChar('(')
+			|| !parseSignedDecimalInt()) {
+			return false;
+		}
+		int k = lastInt;
+		if (k <= 0) {
+			hasNonPositiveLookahead = true;
+		}
+		if (!skipIgnorable() || !matchChar(',') || !skipIgnorable()
+			|| !parseStringLiteral(true) || !skipIgnorable() || !matchChar(')')) {
+			return false;
+		}
+		hasSoftKeyword = true;
+		String lit = lastString;
+		lastCanon = "KW(" + k + "," + lit.length() + ":" + lit + ")";
+		lastPrec = PREC_ATOM;
+		return true;
 	}
 
 	private boolean parseStringEqualsLtText() {
@@ -243,6 +273,9 @@ final class PredicateAllowListParser {
 			return false;
 		}
 		int k = lastInt;
+		if (k <= 0) {
+			hasNonPositiveLookahead = true;
+		}
 		if (!skipIgnorable() || !matchChar(')') || !skipIgnorable() || !matchChar('.')
 			|| !skipIgnorable() || !matchKeyword("getText") || !skipIgnorable() || !matchChar('(')
 			|| !skipIgnorable() || !matchChar(')') || !skipIgnorable() || !matchChar(')')) {
@@ -325,6 +358,9 @@ final class PredicateAllowListParser {
 				|| !skipIgnorable() || !matchChar(')')) {
 				return false;
 			}
+			if (lastInt <= 0) {
+				hasNonPositiveLookahead = true;
+			}
 			lastCallKind = CALL_LA;
 			lastCallArg = lastInt;
 			return true;
@@ -333,6 +369,9 @@ final class PredicateAllowListParser {
 			return false;
 		}
 		int k = lastInt;
+		if (k <= 0) {
+			hasNonPositiveLookahead = true;
+		}
 		if (!skipIgnorable() || !matchChar(')') || !skipIgnorable() || !matchChar('.') || !skipIgnorable()) {
 			return false;
 		}
@@ -471,6 +510,10 @@ final class PredicateAllowListParser {
 	}
 
 	private boolean parseStringLiteral() {
+		return parseStringLiteral(false);
+	}
+
+	private boolean parseStringLiteral(boolean allowNonAsciiUnicode) {
 		if (pos >= end || src.charAt(pos) != '"') {
 			return false;
 		}
@@ -501,6 +544,19 @@ final class PredicateAllowListParser {
 				case 't': sb.append('\t'); break;
 				case 'b': sb.append('\b'); break;
 				case 'f': sb.append('\f'); break;
+				case 'u':
+					if (!allowNonAsciiUnicode || pos + 4 > end) {
+						inconclusive = true;
+						return false;
+					}
+					int codeUnit = parseHex4(src, pos);
+					if (codeUnit < 0x0080) {
+						inconclusive = true;
+						return false;
+					}
+					pos += 4;
+					sb.append((char) codeUnit);
+					break;
 				default:
 					inconclusive = true;
 					return false;
@@ -512,6 +568,20 @@ final class PredicateAllowListParser {
 		}
 		inconclusive = true;
 		return false;
+	}
+
+	private static int parseHex4(String s, int offset) {
+		int v = 0;
+		for (int i = 0; i < 4; i++) {
+			char h = s.charAt(offset + i);
+			int d;
+			if (h >= '0' && h <= '9') d = h - '0';
+			else if (h >= 'a' && h <= 'f') d = h - 'a' + 10;
+			else if (h >= 'A' && h <= 'F') d = h - 'A' + 10;
+			else return -1;
+			v = (v << 4) | d;
+		}
+		return v;
 	}
 
 	private boolean parseSignedDecimalInt() {

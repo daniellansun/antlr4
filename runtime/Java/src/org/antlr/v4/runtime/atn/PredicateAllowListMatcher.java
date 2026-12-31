@@ -8,6 +8,8 @@ package org.antlr.v4.runtime.atn;
 
 import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -15,10 +17,11 @@ import java.util.Collection;
 import java.util.Map;
 
 /**
- * Closed allow-list matcher and canonicalizer governing whether a
- * context-independent semantic predicate may be deduplicated across a
- * decision's SLL-to-LL failover and (under strict action/listener-free guards)
- * across decisions at the same token index inside {@link ParserATNSimulator}.
+ * Closed allow-list matcher, canonicalizer, and read-only evaluator governing
+ * whether a context-independent semantic predicate may be deduplicated across a
+ * decision's SLL-to-LL failover, cached across decisions at the same token
+ * index inside {@link ParserATNSimulator}, treated as forward-only for
+ * incremental reuse, or evaluated statically against a witness token stream.
  *
  * <p>After skipping ASCII whitespace and ordinary {@code //} and
  * {@code /* ... *}{@code /} comments, only the following closed grammar is
@@ -38,8 +41,10 @@ import java.util.Map;
  *       {@code Lexer.DEFAULT_TOKEN_CHANNEL}, {@code Lexer.HIDDEN}, or a
  *       resolved grammar channel constant qualified by an allowed lexer
  *       qualifier;</li>
- *   <li>{@code _input.LT(<decimal int>).getText().equals("<lit>")} and
- *       {@code "<lit>".equals(_input.LT(<decimal int>).getText())}.</li>
+ *   <li>{@code _input.LT(<decimal int>).getText().equals("<lit>")},
+ *       {@code "<lit>".equals(_input.LT(<decimal int>).getText())}, and
+ *       (for {@link org.antlr.v4.runtime.Parser} recognizers)
+ *       {@code _kw(<decimal int>, "<lit>")}.</li>
  * </ul>
  *
  * <p>Token and channel symbol domains are strictly disjoint. Canonicalization
@@ -147,12 +152,101 @@ public final class PredicateAllowListMatcher {
 	/**
 	 * Returns {@code true} iff {@code pred} is context-independent and the
 	 * recognizer supplies predicate text matching the closed allow-list.
+	 *
+	 * @param recognizer active recognizer supplying predicate metadata, or {@code null}
+	 * @param pred semantic predicate to inspect
+	 * @return {@code true} if {@code pred} is statically allow-listed as pure
+	 * @since 4.13.2.25
 	 */
-	static boolean isAllowListed(@Nullable Recognizer<?, ?> recognizer, @NotNull SemanticContext.Predicate pred) {
+	public static boolean isAllowListed(@Nullable Recognizer<?, ?> recognizer, @NotNull SemanticContext.Predicate pred) {
 		if (recognizer == null || pred.isCtxDependent) {
 			return false;
 		}
 		return PredicateCseSupport.canonicalizeForRecognizer(recognizer, pred) != null;
+	}
+
+	/**
+	 * Returns {@code true} iff {@code pred} is context-independent, matches the
+	 * closed allow-list for {@code recognizer}, and exclusively inspects strictly
+	 * forward lookahead ({@code k >= 1}) with zero lookbehind ({@code k <= 0}).
+	 *
+	 * @param recognizer active recognizer supplying predicate metadata, or {@code null}
+	 * @param pred semantic predicate to inspect
+	 * @return {@code true} if {@code pred} is pure and strictly forward-only
+	 * @since 4.13.2.25
+	 */
+	public static boolean isForwardOnlyAllowListed(@Nullable Recognizer<?, ?> recognizer,
+												   @NotNull SemanticContext.Predicate pred)
+	{
+		if (recognizer == null || pred.isCtxDependent) {
+			return false;
+		}
+		return PredicateCseSupport.isForwardOnlyForRecognizer(recognizer, pred);
+	}
+
+	/**
+	 * Returns {@code true} iff {@code predicateText} matches the closed
+	 * allow-list under the supplied grammar symbol maps and exclusively inspects
+	 * strictly forward lookahead ({@code k >= 1}) with zero lookbehind
+	 * ({@code k <= 0}).
+	 *
+	 * @param predicateText Java semantic predicate source fragment
+	 * @param tokenTypes optional map of symbolic token names to token types
+	 * @param channelValues optional map of custom channel names to channel numbers
+	 * @param allowedQualifiers optional collection of allowed qualifier simple names
+	 * @param tokenVocabQualifier optional {@code tokenVocab} lexer qualifier
+	 * @return {@code true} if {@code predicateText} is allow-listed and strictly forward-only
+	 * @since 4.13.2.25
+	 */
+	public static boolean isForwardOnlyAllowListed(@Nullable String predicateText,
+												   @Nullable Map<String, Integer> tokenTypes,
+												   @Nullable Map<String, Integer> channelValues,
+												   @Nullable Collection<String> allowedQualifiers,
+												   @Nullable String tokenVocabQualifier)
+	{
+		SymbolResolver resolver = (tokenTypes == null && channelValues == null
+			&& allowedQualifiers == null && tokenVocabQualifier == null)
+			? null
+			: new MapSymbolResolver(tokenTypes, channelValues, allowedQualifiers, tokenVocabQualifier);
+		return canonicalize(predicateText, resolver, true, true) != null;
+	}
+
+	/**
+	 * Evaluates an allow-listed context-independent semantic predicate directly
+	 * against {@code input} without compiling or executing arbitrary user code.
+	 *
+	 * <p>Returns {@link Boolean#TRUE} or {@link Boolean#FALSE} when the predicate
+	 * parses cleanly under the closed allow-list (with all token/channel symbols
+	 * resolved) and evaluates without null/bounds traps; returns {@code null}
+	 * whenever the predicate is outside the allow-list, references unresolved
+	 * symbols, or would trap on {@code input}.</p>
+	 *
+	 * @param predicateText Java semantic predicate source fragment
+	 * @param tokenTypes optional map of symbolic token names to token types
+	 * @param channelValues optional map of custom channel names to channel numbers
+	 * @param allowedQualifiers optional collection of allowed qualifier simple names
+	 * @param input token stream positioned at the evaluation point
+	 * @return {@link Boolean#TRUE}, {@link Boolean#FALSE}, or {@code null} if indeterminate
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static Boolean evaluateAllowListed(@Nullable String predicateText,
+											  @Nullable Map<String, Integer> tokenTypes,
+											  @Nullable Map<String, Integer> channelValues,
+											  @Nullable Collection<String> allowedQualifiers,
+											  @Nullable TokenStream input)
+	{
+		if (input == null) {
+			return null;
+		}
+		SymbolResolver resolver = (tokenTypes == null && channelValues == null && allowedQualifiers == null)
+			? null
+			: new MapSymbolResolver(tokenTypes, channelValues, allowedQualifiers, null);
+		String canon = canonicalize(predicateText, resolver, true, false);
+		if (canon == null) {
+			return null;
+		}
+		return new CanonicalEvaluator(canon, input).eval();
 	}
 
 	/**
@@ -161,6 +255,23 @@ public final class PredicateAllowListMatcher {
 	 */
 	@Nullable
 	static String canonicalize(@Nullable String predicateText, @Nullable SymbolResolver resolver) {
+		return canonicalize(predicateText, resolver, true, false);
+	}
+
+	@Nullable
+	static String canonicalize(@Nullable String predicateText,
+							   @Nullable SymbolResolver resolver,
+							   boolean allowSoftKeyword)
+	{
+		return canonicalize(predicateText, resolver, allowSoftKeyword, false);
+	}
+
+	@Nullable
+	static String canonicalize(@Nullable String predicateText,
+							   @Nullable SymbolResolver resolver,
+							   boolean allowSoftKeyword,
+							   boolean requireForwardOnly)
+	{
 		if (predicateText == null) {
 			return null;
 		}
@@ -189,8 +300,12 @@ public final class PredicateAllowListMatcher {
 				return null;
 			}
 		}
-		PredicateAllowListParser parser = new PredicateAllowListParser(predicateText, start, end, resolver);
+		PredicateAllowListParser parser = new PredicateAllowListParser(
+			predicateText, start, end, resolver, allowSoftKeyword);
 		if (!parser.parseOr(0) || !parser.skipIgnorable() || parser.pos != end) {
+			return null;
+		}
+		if (requireForwardOnly && parser.hasNonPositiveLookahead) {
 			return null;
 		}
 		return parser.lastCanon;
@@ -256,6 +371,231 @@ public final class PredicateAllowListMatcher {
 				return Integer.valueOf(Lexer.MIN_CHAR_VALUE + 2);
 			}
 			return null;
+		}
+	}
+
+	private static final class CanonicalEvaluator {
+		private final String canon;
+		private final TokenStream input;
+		private int pos;
+		private boolean failed;
+
+		CanonicalEvaluator(@NotNull String canon, @NotNull TokenStream input) {
+			this.canon = canon;
+			this.input = input;
+		}
+
+		@Nullable
+		Boolean eval() {
+			boolean res = evalOr(true);
+			if (failed || pos != canon.length()) {
+				return null;
+			}
+			return Boolean.valueOf(res);
+		}
+
+		private boolean evalOr(boolean exec) {
+			boolean left = evalAnd(exec);
+			while (!failed && match("||")) {
+				boolean right = evalAnd(exec && !left);
+				left = left || right;
+			}
+			return left;
+		}
+
+		private boolean evalAnd(boolean exec) {
+			boolean left = evalUnary(exec);
+			while (!failed && match("&&")) {
+				boolean right = evalUnary(exec && left);
+				left = left && right;
+			}
+			return left;
+		}
+
+		private boolean evalUnary(boolean exec) {
+			if (failed || pos >= canon.length()) {
+				failed = true;
+				return false;
+			}
+			char c = canon.charAt(pos);
+			if (c == '!') {
+				pos++;
+				return !evalUnary(exec);
+			}
+			if (c == '(') {
+				pos++;
+				boolean v = evalOr(exec);
+				if (!matchChar(')')) {
+					failed = true;
+					return false;
+				}
+				return v;
+			}
+			return evalAtom(exec);
+		}
+
+		private boolean evalAtom(boolean exec) {
+			if (match("true")) {
+				return true;
+			}
+			if (match("false")) {
+				return false;
+			}
+			if (match("KW(")) {
+				return evalTextAtom(exec, 0);
+			}
+			if (match("ELTX(")) {
+				return evalTextAtom(exec, 1);
+			}
+			if (match("LTXE(")) {
+				return evalTextAtom(exec, 2);
+			}
+			if (match("LA(")) {
+				return evalIntAtom(exec, 0);
+			}
+			if (match("LTT(")) {
+				return evalIntAtom(exec, 1);
+			}
+			if (match("LTC(")) {
+				return evalIntAtom(exec, 2);
+			}
+			failed = true;
+			return false;
+		}
+
+		private boolean evalTextAtom(boolean exec, int mode) {
+			int k = parseInt();
+			if (failed || !matchChar(',')) {
+				failed = true;
+				return false;
+			}
+			int litLen = parseInt();
+			if (failed || litLen < 0 || !matchChar(':') || pos + litLen > canon.length()) {
+				failed = true;
+				return false;
+			}
+			String lit = canon.substring(pos, pos + litLen);
+			pos += litLen;
+			if (!matchChar(')')) {
+				failed = true;
+				return false;
+			}
+			if (!exec) {
+				return false;
+			}
+			if (mode == 0 && k == 0) {
+				return false;
+			}
+			Token t;
+			try {
+				t = input.LT(k);
+			}
+			catch (RuntimeException ex) {
+				failed = true;
+				return false;
+			}
+			if (t == null) {
+				if (mode == 0) {
+					return false;
+				}
+				failed = true;
+				return false;
+			}
+			String text = t.getText();
+			if (mode == 2 && text == null) {
+				failed = true;
+				return false;
+			}
+			return lit.equals(text);
+		}
+
+		private boolean evalIntAtom(boolean exec, int mode) {
+			int k = parseInt();
+			if (failed || !matchChar(')')) {
+				failed = true;
+				return false;
+			}
+			boolean eq;
+			if (match("==")) {
+				eq = true;
+			}
+			else if (match("!=")) {
+				eq = false;
+			}
+			else {
+				failed = true;
+				return false;
+			}
+			int expected = parseInt();
+			if (failed || !exec) {
+				return false;
+			}
+			try {
+				int actual;
+				if (mode == 0) {
+					actual = input.LA(k);
+				}
+				else {
+					Token t = input.LT(k);
+					if (t == null) {
+						failed = true;
+						return false;
+					}
+					actual = (mode == 1) ? t.getType() : t.getChannel();
+				}
+				return eq ? (actual == expected) : (actual != expected);
+			}
+			catch (RuntimeException ex) {
+				failed = true;
+				return false;
+			}
+		}
+
+		private int parseInt() {
+			if (pos >= canon.length()) {
+				failed = true;
+				return 0;
+			}
+			int start = pos;
+			if (canon.charAt(pos) == '-') {
+				pos++;
+			}
+			int digitStart = pos;
+			while (pos < canon.length()) {
+				char c = canon.charAt(pos);
+				if (c < '0' || c > '9') {
+					break;
+				}
+				pos++;
+			}
+			if (pos == digitStart) {
+				failed = true;
+				return 0;
+			}
+			try {
+				return Integer.parseInt(canon.substring(start, pos));
+			}
+			catch (NumberFormatException ex) {
+				failed = true;
+				return 0;
+			}
+		}
+
+		private boolean match(@NotNull String token) {
+			int len = token.length();
+			if (pos + len <= canon.length() && canon.regionMatches(pos, token, 0, len)) {
+				pos += len;
+				return true;
+			}
+			return false;
+		}
+
+		private boolean matchChar(char expected) {
+			if (pos < canon.length() && canon.charAt(pos) == expected) {
+				pos++;
+				return true;
+			}
+			return false;
 		}
 	}
 }

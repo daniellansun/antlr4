@@ -496,6 +496,7 @@ rule
 }
 	:   ^(	RULE RULE_REF {currentRuleName=$RULE_REF.text; currentRuleAST=$RULE;}
 			(^(RULEMODIFIERS (m=ruleModifier{mods.add($m.start);})+))?
+			(^(RULE_PARAMS ID+))?
 			ARG_ACTION?
       		ret=ruleReturns?
       		thr=throwsSpec?
@@ -580,7 +581,7 @@ ruleAction
 @after {
 	exitRuleAction($start);
 }
-	:	^(AT ID ACTION)
+	:	^(AT ID ACTION?)
 	;
 
 ruleModifier
@@ -927,7 +928,7 @@ ruleref
 @after {
 	exitRuleref($start);
 }
-    :	^(RULE_REF arg=ARG_ACTION? elementOptions?)
+    :	^(RULE_REF (^(TEMPLATE_ARGS .*))? arg=ARG_ACTION? elementOptions?)
     	{
     	ruleRef($RULE_REF, (ActionAST)$ARG_ACTION);
     	if ( $arg!=null ) actionInAlt((ActionAST)$arg);

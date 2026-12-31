@@ -366,14 +366,30 @@ public class ActionTranslator implements ActionSplitterListener {
 	TokenPropertyRef getTokenPropertyRef(Token x, Token y) {
 		try {
 			Class<? extends TokenPropertyRef> c = tokenPropToModelMap.get(y.getText());
+			String label = getTokenLabel(x.getText());
+			TokenPropertyRef direct = instantiateBuiltInTokenPropRef(c, nodeContext, label);
+			if (direct != null) {
+				return direct;
+			}
 			Constructor<? extends TokenPropertyRef> ctor = c.getConstructor(StructDecl.class, String.class);
-			TokenPropertyRef ref =
-				ctor.newInstance(nodeContext, getTokenLabel(x.getText()));
-			return ref;
+			return ctor.newInstance(nodeContext, label);
 		}
 		catch (Exception e) {
 			factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, e);
 		}
+		return null;
+	}
+
+	private static TokenPropertyRef instantiateBuiltInTokenPropRef(
+		Class<? extends TokenPropertyRef> c, StructDecl ctx, String label)
+	{
+		if (c == TokenPropertyRef_text.class) { return new TokenPropertyRef_text(ctx, label); }
+		if (c == TokenPropertyRef_type.class) { return new TokenPropertyRef_type(ctx, label); }
+		if (c == TokenPropertyRef_line.class) { return new TokenPropertyRef_line(ctx, label); }
+		if (c == TokenPropertyRef_index.class) { return new TokenPropertyRef_index(ctx, label); }
+		if (c == TokenPropertyRef_pos.class) { return new TokenPropertyRef_pos(ctx, label); }
+		if (c == TokenPropertyRef_channel.class) { return new TokenPropertyRef_channel(ctx, label); }
+		if (c == TokenPropertyRef_int.class) { return new TokenPropertyRef_int(ctx, label); }
 		return null;
 	}
 
@@ -387,10 +403,13 @@ public class ActionTranslator implements ActionSplitterListener {
 	RulePropertyRef getRulePropertyRef(Token prop) {
 		try {
 			Class<? extends RulePropertyRef> c = thisRulePropToModelMap.get(prop.getText());
+			String label = getRuleLabel(prop.getText());
+			RulePropertyRef direct = instantiateBuiltInRulePropRef(c, nodeContext, label);
+			if (direct != null) {
+				return direct;
+			}
 			Constructor<? extends RulePropertyRef> ctor = c.getConstructor(StructDecl.class, String.class);
-			RulePropertyRef ref =
-				ctor.newInstance(nodeContext, getRuleLabel(prop.getText()));
-			return ref;
+			return ctor.newInstance(nodeContext, label);
 		}
 		catch (Exception e) {
 			factory.getGrammar().tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, e);
@@ -409,14 +428,33 @@ public class ActionTranslator implements ActionSplitterListener {
 		Grammar g = factory.getGrammar();
 		try {
 			Class<? extends RulePropertyRef> c = rulePropToModelMap.get(prop.getText());
+			String label = getRuleLabel(x.getText());
+			RulePropertyRef direct = instantiateBuiltInRulePropRef(c, nodeContext, label);
+			if (direct != null) {
+				return direct;
+			}
 			Constructor<? extends RulePropertyRef> ctor = c.getConstructor(StructDecl.class, String.class);
-			RulePropertyRef ref =
-				ctor.newInstance(nodeContext, getRuleLabel(x.getText()));
-			return ref;
+			return ctor.newInstance(nodeContext, label);
 		}
 		catch (Exception e) {
 			g.tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, e, prop.getText());
 		}
+		return null;
+	}
+
+	private static RulePropertyRef instantiateBuiltInRulePropRef(
+		Class<? extends RulePropertyRef> c, StructDecl ctx, String label)
+	{
+		if (c == ThisRulePropertyRef_start.class) { return new ThisRulePropertyRef_start(ctx, label); }
+		if (c == ThisRulePropertyRef_stop.class) { return new ThisRulePropertyRef_stop(ctx, label); }
+		if (c == ThisRulePropertyRef_text.class) { return new ThisRulePropertyRef_text(ctx, label); }
+		if (c == ThisRulePropertyRef_ctx.class) { return new ThisRulePropertyRef_ctx(ctx, label); }
+		if (c == ThisRulePropertyRef_parser.class) { return new ThisRulePropertyRef_parser(ctx, label); }
+		if (c == RulePropertyRef_start.class) { return new RulePropertyRef_start(ctx, label); }
+		if (c == RulePropertyRef_stop.class) { return new RulePropertyRef_stop(ctx, label); }
+		if (c == RulePropertyRef_text.class) { return new RulePropertyRef_text(ctx, label); }
+		if (c == RulePropertyRef_ctx.class) { return new RulePropertyRef_ctx(ctx, label); }
+		if (c == RulePropertyRef_parser.class) { return new RulePropertyRef_parser(ctx, label); }
 		return null;
 	}
 

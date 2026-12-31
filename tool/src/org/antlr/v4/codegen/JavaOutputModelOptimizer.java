@@ -680,7 +680,7 @@ final class JavaOutputModelOptimizer {
 		}
 		if (cur.getClass() == MatchToken.class) {
 			MatchToken mt = (MatchToken) cur;
-			if (!mt.isEOF && mt.ttype > 0
+			if (!mt.isEOF && mt.ttype > 0 && mt.softKeywordText == null
 					&& verifiedLook.size() == 1
 					&& verifiedLook.getMinElement() == mt.ttype) {
 				mt.verifiedLL1 = true;

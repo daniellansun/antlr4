@@ -103,15 +103,15 @@ public final class StaticLexerDfaBuilder {
 		}
 	}
 
-	private static final class ClosureBudget {
+	static final class ClosureBudget {
 		int steps;
 		boolean escaped;
 	}
 
 	/**
-	 * Builds and Base64-encodes AOT static ASCII lexer DFA tables for all
-	 * eligible modes of {@code atn}, or returns {@code null} if no mode is
-	 * eligible or fits within {@link StaticDfaEncoder#MAX_BLOB_BYTES}.
+	 * Builds and Base64-encodes AOT static ASCII lexer DFA tables (Format v2)
+	 * for all eligible modes of {@code atn}, or returns {@code null} if no mode
+	 * is eligible or fits within {@link StaticDfaEncoder#MAX_BLOB_BYTES}.
 	 *
 	 * @param atn deserialized runtime lexer ATN
 	 * @return Base64-encoded segments within {@link StaticDfaEncoder#MAX_BLOB_BYTES}, or {@code null}
@@ -139,7 +139,7 @@ public final class StaticLexerDfaBuilder {
 		StaticDfaEncoder enc = new StaticDfaEncoder(4096);
 		enc.writeByte(0x41); // 'A'
 		enc.writeByte(0x4C); // 'L'
-		enc.writeByte(1);    // version 1
+		enc.writeByte(StaticLexerDfaV2Encoder.FORMAT_VERSION_V2);
 		enc.writeUInt(numModes);
 		for (int m = 0; m < numModes; m++) {
 			if (modePayloads[m] == null) {
@@ -250,9 +250,12 @@ public final class StaticLexerDfaBuilder {
 		int[] meta = new int[total + 1];
 		int[] actionSigs = new int[total + 1];
 		boolean[] nonAsciiAllErr = new boolean[numNonTerm + 1];
+		ATNConfigSet[] nonTermConfigs = new ATNConfigSet[numNonTerm + 1];
+		Map<ATNConfigSet, Integer> configToRemappedId = new HashMap<ATNConfigSet, Integer>(total * 2);
 		for (int i = 0; i < total; i++) {
 			BuildState st = stateList.get(i);
 			int nid = remap[st.id];
+			configToRemappedId.put(st.configs, Integer.valueOf(nid));
 			int m = st.meta;
 			if (st.eofError) {
 				m |= FLAG_EOF_ERROR;
@@ -261,6 +264,7 @@ public final class StaticLexerDfaBuilder {
 			actionSigs[nid] = st.actionSig;
 			if (!st.terminal) {
 				nonAsciiAllErr[nid] = st.nonAsciiAllError;
+				nonTermConfigs[nid] = st.configs;
 				int dstRow = nid << 7;
 				for (int c = 0; c < ALPHA; c++) {
 					short e = st.edges[c];
@@ -274,6 +278,10 @@ public final class StaticLexerDfaBuilder {
 				}
 			}
 		}
+
+		int origNumNonTerm = numNonTerm;
+		StaticLexerDfaV2Encoder.PreMinNonAscii preNonAscii = StaticLexerDfaV2Encoder.prepareNonAscii(
+			atn, mode, nonTermConfigs, nonAsciiAllErr, actionSigs, numNonTerm, configToRemappedId);
 
 		// Hopcroft minimize
 		StaticLexerDfaMinimizer.Result min = StaticLexerDfaMinimizer.minimize(
@@ -331,62 +339,16 @@ public final class StaticLexerDfaBuilder {
 		int fastHiddenEmitWord = (int) fastInfo[5];
 
 		short[] startTrans = buildStartDispatch(raw, meta);
-
-		// Encode mode payload
-		StaticDfaEncoder enc = new StaticDfaEncoder(1024);
-		enc.writeUInt(numNonTerm);
-		enc.writeUInt(total);
-		int flagsByte = (fastSkipCrFree ? 1 : 0) | (fastSkipSpaceTabOnly ? 2 : 0) | (fastHiddenCrFree ? 4 : 0);
-		enc.writeByte(flagsByte);
-		enc.writeSInt(fastHiddenChannel);
-		enc.writeUInt(fastHiddenEmitWord);
-		enc.writeULong(fastSkipLo);
-		enc.writeULong(fastHiddenLo);
-		for (int s = 1; s <= total; s++) {
-			enc.writeUInt(meta[s]);
-		}
-		for (int s = 1; s <= numNonTerm; s++) {
-			if ((meta[s] & FLAG_HAS_SELF_LOOP) != 0) {
-				enc.writeULong(selfMasks[s << 1]);
-				enc.writeULong(selfMasks[(s << 1) | 1]);
-			}
-		}
-		for (int c = 0; c < ALPHA; c++) {
-			enc.writeSInt(startTrans[c]);
-		}
 		boolean useDirect = numNonTerm <= MAX_DIRECT_STATES && total <= MAX_DIRECT_STATES;
-		if (useDirect) {
-			enc.writeByte(1);
-			byte[] direct = new byte[numNonTerm << 7];
-			for (int s = 1; s <= numNonTerm; s++) {
-				int src = s << 7;
-				int dst = (s - 1) << 7;
-				for (int c = 0; c < ALPHA; c++) {
-					direct[dst | c] = (byte) raw[src | c];
-				}
-			}
-			enc.writeBytes(direct, 0, direct.length);
-		}
-		else {
-			enc.writeByte(0);
-			byte[] cClass = new byte[ALPHA];
-			int[] repChar = new int[ALPHA];
-			int numClasses = compressColumns(raw, numNonTerm, cClass, repChar);
-			int shift = 0;
-			while ((1 << shift) < numClasses) {
-				shift++;
-			}
-			enc.writeUInt(shift);
-			enc.writeUInt(numClasses);
-			enc.writeBytes(cClass, 0, ALPHA);
-			for (int s = 1; s <= numNonTerm; s++) {
-				int src = s << 7;
-				for (int cls = 0; cls < numClasses; cls++) {
-					enc.writeSInt(raw[src | repChar[cls]]);
-				}
-			}
-		}
-		return enc.toByteArray();
+		return StaticLexerDfaV2Encoder.encodeModePayload(
+			raw, meta, selfMasks, startTrans, numNonTerm, total,
+			fastSkipCrFree, fastSkipSpaceTabOnly, fastHiddenCrFree,
+			fastHiddenChannel, fastHiddenEmitWord, fastSkipLo, fastHiddenLo,
+			useDirect, preNonAscii, min.stateRemap, origNumNonTerm);
+	}
+
+	static ATNConfigSet computeReachableForV2(ATN atn, ATNConfigSet source, int ch, ClosureBudget budget) {
+		return computeReachable(atn, source, ch, budget);
 	}
 
 	private static ATNConfigSet computeStartConfigs(ATN atn, TokensStartState start,
@@ -823,42 +785,5 @@ public final class StaticLexerDfaBuilder {
 			}
 		}
 		return start;
-	}
-
-	private static int compressColumns(short[] raw, int numNonTerm, byte[] cClass, int[] repChar) {
-		int[] colHash = new int[ALPHA];
-		Arrays.fill(colHash, 1);
-		for (int s = 1; s <= numNonTerm; s++) {
-			int row = s << 7;
-			for (int c = 0; c < ALPHA; c++) {
-				colHash[c] = 31 * colHash[c] + raw[row | c];
-			}
-		}
-		int numClasses = 0;
-		for (int c = 0; c < ALPHA; c++) {
-			int h = colHash[c];
-			int found = -1;
-			for (int cls = 0; cls < numClasses; cls++) {
-				int rep = repChar[cls];
-				if (colHash[rep] == h && rawColsEqual(raw, numNonTerm, rep, c)) {
-					found = cls;
-					break;
-				}
-			}
-			if (found < 0) {
-				found = numClasses;
-				repChar[numClasses++] = c;
-			}
-			cClass[c] = (byte) found;
-		}
-		return numClasses;
-	}
-
-	private static boolean rawColsEqual(short[] raw, int numNonTerm, int c1, int c2) {
-		for (int s = 1; s <= numNonTerm; s++) {
-			int row = s << 7;
-			if (raw[row | c1] != raw[row | c2]) return false;
-		}
-		return true;
 	}
 }

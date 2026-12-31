@@ -59,20 +59,29 @@ final class FlatCstCodeGenSupport {
 			return;
 		}
 		FlatCstEligibilityAnalyzer.Result eligibility = FlatCstEligibilityAnalyzer.analyze(g);
+		FlatCstBroadEligibilityHelper.Plan plan = null;
 		if (!eligibility.eligible) {
-			if (g.tool != null && !eligibility.reasons.isEmpty()) {
-				FlatCstEligibilityAnalyzer.Reason first = eligibility.reasons.get(0);
-				String where = first.ruleName != null ? ("rule " + first.ruleName + ": ") : "";
-				g.tool.info("Skipping -flat-cst for grammar " + g.name + " (" + where + first.detail + ")");
+			plan = FlatCstBroadEligibilityHelper.analyze(g, parser.funcs);
+			if (!plan.hasAnyEntry()) {
+				if (g.tool != null && !eligibility.reasons.isEmpty()) {
+					FlatCstEligibilityAnalyzer.Reason first = eligibility.reasons.get(0);
+					String where = first.ruleName != null ? ("rule " + first.ruleName + ": ") : "";
+					g.tool.info("Skipping -flat-cst for grammar " + g.name + " (" + where + first.detail + ")");
+				}
+				return;
 			}
-			return;
 		}
 
 		List<String> methods = new ArrayList<String>(parser.funcs.size() * 2);
 		try {
 			for (int i = 0, n = parser.funcs.size(); i < n; i++) {
 				RuleFunction rf = parser.funcs.get(i);
-				FlatCstRuleEmitter.emitRule(parser, g, rf, methods);
+				if (plan == null) {
+					FlatCstRuleEmitter.emitRule(parser, g, rf, methods);
+				}
+				else if (plan.reachableWorkers.contains(rf.name)) {
+					FlatCstRuleEmitter.emitRule(parser, g, rf, plan, methods);
+				}
 			}
 		}
 		catch (UnsupportedFlatOp ex) {

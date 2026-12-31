@@ -233,6 +233,44 @@ public class CommonToken implements WritableToken, Serializable {
 		return getGenericStreamText(input);
 	}
 
+	/**
+	 * Compares this token's text with {@code expected} without allocating a
+	 * {@link String} slice when backed by a {@link CodePointCharStream}.
+	 *
+	 * <p>Returns the exact same result as
+	 * {@code java.util.Objects.equals(getText(), expected)} across explicit
+	 * {@link #setText(String)} overrides, {@code null}, empty tokens,
+	 * {@code "<EOF>"}, BMP characters, and supplementary Unicode code points.</p>
+	 *
+	 * @param expected candidate string to compare against, or {@code null}
+	 * @return {@code true} if this token's text equals {@code expected}
+	 * @since 4.13.2.25
+	 */
+	public boolean textEquals(@Nullable String expected) {
+		if (expected == null) {
+			return textEqualsNull();
+		}
+		String t = text;
+		if (t != null) {
+			return t.equals(expected);
+		}
+		return SoftKeywordSupport.textEqualsFromStream(this, expected);
+	}
+
+	private boolean textEqualsNull() {
+		if (text != null) {
+			return false;
+		}
+		CharStream input = getInputStream();
+		if (input == null) {
+			return true;
+		}
+		if (input instanceof CodePointCharStream) {
+			return false;
+		}
+		return getGenericStreamText(input) == null;
+	}
+
 	private String getCodePointText(CodePointCharStream cs) {
 		int s = start;
 		int e = stop;

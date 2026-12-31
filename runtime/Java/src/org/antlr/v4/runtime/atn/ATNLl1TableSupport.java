@@ -242,6 +242,16 @@ final class ATNLl1TableSupport {
 		return (((long) decision) << 32) | (token & 0xFFFFFFFFL);
 	}
 
+	static int getLl1Overflow(@NotNull ATN atn, int decision, int token) {
+		ConcurrentHashMap<Long, Integer> overflow = atn.ll1Overflow;
+		if (overflow == null) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		Integer v = overflow.get(Long.valueOf(packLl1Key(decision, token)));
+		int alt;
+		return (v != null && (alt = v.intValue()) > 0) ? alt : ATN.INVALID_ALT_NUMBER;
+	}
+
 	/**
 	 * Cold miss path of {@link ATN#getStaticSummary()}: rebuilds and publishes
 	 * the summary under {@code ll1Lock} when it is absent or stale.

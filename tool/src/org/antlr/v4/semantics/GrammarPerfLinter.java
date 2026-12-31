@@ -26,11 +26,14 @@ import java.util.List;
  *
  * <p>Diagnostic families:</p>
  * <ul>
- *   <li>{@code PL101}&ndash;{@code PL105}: non-LL(1) decisions with colliding
+ *   <li>{@code PL101}&ndash;{@code PL109}: non-LL(1) decisions with colliding
  *       token witnesses ({@code SLL(2)}-resolvable, shared-prefix
  *       {@code @leftfactor} candidates, or unbounded ALL(*)), right-recursive
  *       list rules, ambiguous nested closures, zero-token rule-call cycles,
- *       and un-allow-listed semantic predicates in multi-alt decisions;</li>
+ *       un-allow-listed semantic predicates in multi-alt decisions, verified
+ *       static ambiguity / SLL-to-LL counterexamples ({@code PL106}/{@code PL107}),
+ *       and CoStar++ inter-procedural post-predicate / action-mutated
+ *       predicate diagnostics ({@code PL108}/{@code PL109});</li>
  *   <li>{@code PL201}&ndash;{@code PL204}: Java code generation fast-path
  *       disqualification reasons ({@code JavaPrecedenceSwitchOptimizer},
  *       {@code deferredAltBlock}), rules approaching HotSpot's
@@ -123,6 +126,8 @@ public final class GrammarPerfLinter {
 			new StructuralCliffLint(),
 			new LookaheadCliffLint(),
 			new ZeroTokenCycleLint(),
+			new ActionPredicatePurityLint(),
+			new AmbiguityCounterexampleLint(),
 			new JavaFastPathPassAdapter(),
 			new LexerFastPathLint(),
 			new LexerRuleShadowingAnalyzer()

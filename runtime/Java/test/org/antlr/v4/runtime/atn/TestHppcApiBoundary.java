@@ -83,9 +83,23 @@ public class TestHppcApiBoundary {
 			PredicateAllowListParser.class, ParserPredicateSupport.class,
 			ATNDeserializationColdSupport.class, ATNVarint32Deserializer.class,
 			ATNVarint32Serializer.class, ATNv4Deserializer.class,
+			AtnAotRegistrySupport.class,
 			Class.forName("org.antlr.v4.runtime.CodePointStringSupport"),
 			Class.forName("org.antlr.v4.runtime.ParserErrorDispatchSupport"),
 			Class.forName("org.antlr.v4.runtime.TokenListSupport"),
+			Class.forName("org.antlr.v4.runtime.SoftKeywordSupport"),
+			Class.forName("org.antlr.v4.runtime.FlatCstTriviaBridge"),
+			Class.forName("org.antlr.v4.runtime.AtnRepairSimulator"),
+			Class.forName("org.antlr.v4.runtime.AtnRepairSearchTable"),
+			Class.forName("org.antlr.v4.runtime.tree.green.GreenCstBuilderOps"),
+			Class.forName("org.antlr.v4.runtime.tree.green.GreenCstBuilderScratch"),
+			Class.forName("org.antlr.v4.runtime.tree.green.GreenSlabOps"),
+			Class.forName("org.antlr.v4.runtime.incremental.IncrementalLexerWalker"),
+			Class.forName("org.antlr.v4.runtime.incremental.IncrementalLexerStateTable"),
+			Class.forName("org.antlr.v4.runtime.incremental.GreenCstDriverSupport"),
+			Class.forName("org.antlr.v4.runtime.incremental.GreenTriviaPacker"),
+			Class.forName("org.antlr.v4.runtime.dfa.DfaByteEstimator"),
+			Class.forName("org.antlr.v4.runtime.dfa.StaticLexerDfaV2Decoder"),
 		};
 		for (Class<?> c : internalTypes) {
 			assertTrue("Expected package-private collaborator: " + c.getName(), !isExported(c.getModifiers()));

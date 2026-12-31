@@ -143,7 +143,8 @@ final class RuleBytecodeEstimator {
 		Class<?> cls = op.getClass();
 		if (cls == MatchToken.class) {
 			MatchToken m = (MatchToken) op;
-			return (m.isEOF ? 7 : (m.verifiedLL1 ? 8 : 9)) + labelCost(m.labels);
+			int base = m.softKeywordText != null ? 11 : (m.isEOF ? 7 : (m.verifiedLL1 ? 8 : 9));
+			return base + labelCost(m.labels);
 		}
 		if (cls == Wildcard.class) return 8 + labelCost(((Wildcard) op).labels);
 		if (op instanceof MatchSet) return estimateMatchSet((MatchSet) op, op instanceof MatchNotSet);
@@ -226,6 +227,7 @@ final class RuleBytecodeEstimator {
 			if (star.getSingleTokenMatch() != null) return 16;
 			int header = star.directPrecSwitch != null
 				? 38 + star.alts.size() * 7 : 28 + estimateOps(star.iteration, g);
+			if (star.directLl2 != null) header -= 6;
 			return header + estimateOps(star.alts, g);
 		}
 		if (choice instanceof PlusBlock) {

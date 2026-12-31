@@ -6,6 +6,7 @@
 
 package org.antlr.v4.semantics;
 
+import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.atn.PredicateAllowListMatcher;
 import org.antlr.v4.tool.Grammar;
 
@@ -16,7 +17,7 @@ import java.util.Set;
 
 /**
  * Immutable per-grammar symbol, channel, and qualifier lookup context for
- * evaluating {@link PredicateAllowListMatcher#isAllowListed(String, Map, Map, java.util.Collection, String)}
+ * evaluating {@link PredicateAllowListMatcher} allow-list predicates
  * across code generation and {@code -perf-lint} passes without rebuilding
  * lookup tables per predicate.
  *
@@ -66,6 +67,40 @@ public final class GrammarPredicateAllowList {
 		return predicateText != null
 			&& PredicateAllowListMatcher.isAllowListed(
 				predicateText, symbolicTokens, channels, qualifiers, tokenVocab);
+	}
+
+	/**
+	 * Returns {@code true} if {@code predicateText} matches the runtime's
+	 * closed allow-list and exclusively inspects strictly forward lookahead
+	 * ({@code k >= 1}) with zero lookbehind ({@code k <= 0}).
+	 *
+	 * @param predicateText semantic predicate source text, or {@code null}
+	 * @return {@code true} if {@code predicateText} is allow-listed and strictly forward-only
+	 * @since 4.13.2.25
+	 */
+	public boolean isForwardOnlyAllowListed(String predicateText) {
+		return predicateText != null
+			&& PredicateAllowListMatcher.isForwardOnlyAllowListed(
+				predicateText, symbolicTokens, channels, qualifiers, tokenVocab);
+	}
+
+	/**
+	 * Evaluates an allow-listed semantic predicate read-only against
+	 * {@code stream} within this grammar's resolved symbol and channel scope.
+	 *
+	 * @param predicateText semantic predicate source text, or {@code null}
+	 * @param stream token stream positioned at the current lookahead point
+	 * @return {@link Boolean#TRUE} or {@link Boolean#FALSE} when allow-listed
+	 *         and statically evaluable, or {@code null} when un-allow-listed
+	 *         or unevaluable
+	 * @since 4.13.2.25
+	 */
+	public Boolean evaluate(String predicateText, TokenStream stream) {
+		if (predicateText == null || stream == null) {
+			return null;
+		}
+		return PredicateAllowListMatcher.evaluateAllowListed(
+			predicateText, symbolicTokens, channels, qualifiers, stream);
 	}
 
 	private static Map<String, Integer> buildSymbolicTokenMap(Grammar g) {

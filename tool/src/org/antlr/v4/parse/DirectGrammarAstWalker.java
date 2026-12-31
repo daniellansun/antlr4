@@ -411,6 +411,9 @@ public final class DirectGrammarAstWalker {
 				mods.add(m);
 			}
 		}
+		if (idx < n && node.getChild(idx).getType() == ANTLRParser.RULE_PARAMS) {
+			idx++;
+		}
 		if (idx < n && node.getChild(idx).getType() == ANTLRParser.ARG_ACTION) {
 			GrammarAST a = (GrammarAST) node.getChild(idx++);
 			if (!(a instanceof ActionAST)) {
@@ -446,11 +449,17 @@ public final class DirectGrammarAstWalker {
 			}
 			else if (t == ANTLRParser.AT) {
 				GrammarAST a = (GrammarAST) node.getChild(idx++);
-				if (a.getChildCount() != 2 || a.getChild(0).getType() != ANTLRParser.ID
-						|| a.getChild(1).getType() != ANTLRParser.ACTION) {
+				if (a.getChildCount() == 1 && a.getChild(0).getType() == ANTLRParser.ID
+						&& "inline".equals(a.getChild(0).getText())) {
+					actions.add(a);
+				}
+				else if (a.getChildCount() == 2 && a.getChild(0).getType() == ANTLRParser.ID
+						&& a.getChild(1).getType() == ANTLRParser.ACTION) {
+					actions.add(a);
+				}
+				else {
 					throw UnsupportedAstShape.INSTANCE;
 				}
-				actions.add(a);
 			}
 			else {
 				break;

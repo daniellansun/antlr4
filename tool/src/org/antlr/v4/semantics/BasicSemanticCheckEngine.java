@@ -69,6 +69,8 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 	 */
 	static volatile ImportTypesSupplier externalImportTypes;
 
+	boolean hasSoftKeywords;
+
 	/**
 	 * Returns whether valid import.
 	 *
@@ -312,6 +314,17 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 							 List<GrammarAST> actions, GrammarAST block)
 	{
 		checkInvalidRuleDef(ID.token);
+		if (actions != null) {
+			for (GrammarAST a : actions) {
+				if (a != null && (a.getChildCount() < 2 || !(a.getChild(1) instanceof ActionAST))) {
+					GrammarAST nameAst = a.getChildCount() > 0 ? (GrammarAST) a.getChild(0) : a;
+					String actionName = nameAst != null ? nameAst.getText() : "inline";
+					g.tool.errMgr.grammarError(ErrorType.SYNTAX_ERROR, g.fileName,
+						nameAst != null ? nameAst.token : a.token,
+						"'@" + actionName + "' without action block is only allowed on parameterized rules");
+				}
+			}
+		}
 	}
 
 	/**
@@ -883,6 +896,10 @@ class BasicSemanticCheckEngine extends DirectGrammarAstHandler {
 			return checkRuleRefOptions(ID, valueAST);
 		}
 		if ( elem instanceof TerminalAST ) {
+			if ( "text".equals(ID.getText()) ) {
+				hasSoftKeywords = true;
+				return SoftKeywordLowerer.validateOption(g, currentRuleName, elem, ID, valueAST);
+			}
 			return checkTokenOptions(ID, valueAST);
 		}
 		if ( elem.getType()==ANTLRParser.ACTION ) {

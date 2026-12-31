@@ -23,7 +23,6 @@ import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import org.antlr.v4.runtime.tree.pattern.ParseTreePattern;
 
 import java.io.PrintStream;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
@@ -31,55 +30,18 @@ import java.util.function.Supplier;
 /** This is all the parsing support code essentially; most of it is error recovery stuff. */
 public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	public class TraceListener implements ParseTreeListener {
-		@Override
-		public void enterEveryRule(ParserRuleContext ctx) {
-			System.out.println("enter   " + getRuleNames()[ctx.getRuleIndex()] +
-							   ", LT(1)=" + _input.LT(1).getText());
-		}
-
-		@Override
-		public void exitEveryRule(ParserRuleContext ctx) {
-			System.out.println("exit    "+getRuleNames()[ctx.getRuleIndex()]+
-							   ", LT(1)="+_input.LT(1).getText());
-		}
-
-		@Override
-		public void visitErrorNode(ErrorNode node) {
-		}
-
-		@Override
-		public void visitTerminal(TerminalNode node) {
-			ParserRuleContext parent = (ParserRuleContext)node.getParent().getRuleContext();
-			Token token = node.getSymbol();
-			System.out.println("consume "+token+" rule "+
-							   getRuleNames()[parent.getRuleIndex()]);
-		}
+		@Override public void enterEveryRule(ParserRuleContext ctx) { ParserErrorDispatchSupport.traceEnter(Parser.this, ctx); }
+		@Override public void exitEveryRule(ParserRuleContext ctx) { ParserErrorDispatchSupport.traceExit(Parser.this, ctx); }
+		@Override public void visitErrorNode(ErrorNode node) {}
+		@Override public void visitTerminal(TerminalNode node) { ParserErrorDispatchSupport.traceTerminal(Parser.this, node); }
 	}
 
 	public static class TrimToSizeListener implements ParseTreeListener {
 		public static final TrimToSizeListener INSTANCE = new TrimToSizeListener();
-
-		@Override
-		public void visitTerminal(TerminalNode node) {
-		}
-
-		@Override
-		public void visitErrorNode(ErrorNode node) {
-		}
-
-		@Override
-		public void enterEveryRule(ParserRuleContext ctx) {
-		}
-
-		@Override
-		public void exitEveryRule(ParserRuleContext ctx) {
-			if (ctx.children instanceof SmallChildList) {
-				((SmallChildList) ctx.children).trimToSize();
-			}
-			else if (ctx.children instanceof ArrayList) {
-				((ArrayList<?>)ctx.children).trimToSize();
-			}
-		}
+		@Override public void visitTerminal(TerminalNode node) {}
+		@Override public void visitErrorNode(ErrorNode node) {}
+		@Override public void enterEveryRule(ParserRuleContext ctx) {}
+		@Override public void exitEveryRule(ParserRuleContext ctx) { ParserErrorDispatchSupport.trimChildren(ctx); }
 	}
 
 	final int parserFastFlags = ParserErrorDispatchSupport.PARSER_FAST_FLAGS.get(getClass());
@@ -498,7 +460,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 		return consume(t);
 	}
 
-	private void _reportMatchSlow() {
+	final void _reportMatchSlow() {
 		ensureErrorHandlerSynced();
 		if (reportMatchRequired || errorRecoveryMode) {
 			_errHandler.reportMatch(this);
@@ -518,12 +480,42 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	}
 
 	@NotNull
-	private Token _matchRecover() throws RecognitionException {
+	final Token _matchRecover() throws RecognitionException {
 		Token t = _errHandler.recoverInline(this);
 		if (_buildParseTrees && t.getTokenIndex() == -1) {
 			_ctx.addErrorNode(createErrorNode(_ctx, t));
 		}
 		return t;
+	}
+
+	/**
+	 * Internal generated-parser hook: zero-allocation soft-keyword lookahead
+	 * test comparing {@code LT(k)} text against {@code literal} ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param k token lookahead offset ({@code >= 1} for forward lookahead)
+	 * @param literal expected soft-keyword surface text
+	 * @return {@code true} if the token at {@code LT(k)} equals {@code literal}
+	 * @since 4.13.2.25
+	 */
+	protected final boolean _kw(int k, @NotNull String literal) {
+		return SoftKeywordSupport.kw(this, k, literal);
+	}
+
+	/**
+	 * Internal generated-parser hook: fused {@link #setState} + soft-keyword
+	 * terminal match verifying both {@code tokenType} and exact {@code literal}
+	 * text without allocating a {@link String} slice ({@code <= 35 B MaxInlineSize}).
+	 *
+	 * @param state ATN state number
+	 * @param tokenType expected lexer token type
+	 * @param literal expected soft-keyword surface text
+	 * @return the matched (or recovered) token
+	 * @throws RecognitionException on unrecoverable mismatch
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	protected final Token _matchKw(int state, int tokenType, @NotNull String literal) throws RecognitionException {
+		return SoftKeywordSupport.matchKw(this, state, tokenType, literal);
 	}
 
 	/**

@@ -457,7 +457,9 @@ public class ATNDeserializer {
 		requireCountRemaining(data.length, p, nmodes, 1, "modes");
 		for (int i = 0; i < nmodes; i++) {
 			int s = toInt(data[p++]);
-			atn.modeToStartState.add(requireStateOfType(atn, s, TokensStartState.class));
+			TokensStartState modeStart = requireStateOfType(atn, s, TokensStartState.class);
+			modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
+			atn.modeToStartState.add(modeStart);
 		}
 
 		atn.modeToDFA = new DFA[nmodes];

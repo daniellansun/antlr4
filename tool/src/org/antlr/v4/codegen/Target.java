@@ -8,19 +8,15 @@ package org.antlr.v4.codegen;
 
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.SerializedATN;
-import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
-import org.stringtemplate.v4.NumberRenderer;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STErrorListener;
 import org.stringtemplate.v4.STGroup;
-import org.stringtemplate.v4.STGroupFile;
-import org.stringtemplate.v4.StringRenderer;
 
 /**
  * Abstract target language backend defining code-generation escaping, typing,
@@ -256,9 +252,7 @@ public abstract class Target {
 	 * @return target list variable name
 	 */
 	public String getListLabel(String label) {
-		ST st = getTemplates().getInstanceOf("ListLabelName");
-		st.add("label", label);
-		return st.render();
+		return TargetTemplateSupport.getListLabel(this, label);
 	}
 
 	/**
@@ -267,12 +261,7 @@ public abstract class Target {
 	 * @return context type name
 	 */
 	public String getRuleFunctionContextStructName(Rule r) {
-		if ( r.g.isLexer() ) {
-			return getTemplates().getInstanceOf("LexerRuleContext").render();
-		}
-
-		String baseName = r.getBaseContext();
-		return Utils.capitalize(baseName)+getTemplates().getInstanceOf("RuleContextNameSuffix").render();
+		return TargetTemplateSupport.getRuleFunctionContextStructName(this, r);
 	}
 
 	/**
@@ -281,7 +270,7 @@ public abstract class Target {
 	 * @return capitalized label plus the rule-context suffix
 	 */
 	public String getAltLabelContextStructName(String label) {
-		return Utils.capitalize(label)+getTemplates().getInstanceOf("RuleContextNameSuffix").render();
+		return TargetTemplateSupport.getAltLabelContextStructName(this, label);
 	}
 
 	/** If we know which actual function, we can provide the actual ctx type.
@@ -290,13 +279,7 @@ public abstract class Target {
 	 *  like args, locals, explicit labels, etc...
 	 */
 	public String getRuleFunctionContextStructName(RuleFunction function) {
-		Rule r = function.rule;
-		if ( r.g.isLexer() ) {
-			return getTemplates().getInstanceOf("LexerRuleContext").render();
-		}
-
-		String baseName = r.getBaseContext();
-		return Utils.capitalize(baseName)+getTemplates().getInstanceOf("RuleContextNameSuffix").render();
+		return TargetTemplateSupport.getRuleFunctionContextStructName(this, function);
 	}
 
 	// should be same for all refs to same token like ctx.ID within single rule function
@@ -308,14 +291,7 @@ public abstract class Target {
 	 * @return implicit label
 	 */
 	public String getImplicitTokenLabel(String tokenName) {
-		ST st = getTemplates().getInstanceOf("ImplicitTokenLabel");
-		int ttype = getCodeGenerator().g.getTokenType(tokenName);
-		if ( tokenName.startsWith("'") ) {
-			return "s"+ttype;
-		}
-		String text = getTokenTypeAsTargetLabel(getCodeGenerator().g, ttype);
-		st.add("tokenName", text);
-		return st.render();
+		return TargetTemplateSupport.getImplicitTokenLabel(this, tokenName);
 	}
 
 	// x=(A|B)
@@ -325,9 +301,7 @@ public abstract class Target {
 	 * @return rendered {@code ImplicitSetLabel} template
 	 */
 	public String getImplicitSetLabel(String id) {
-		ST st = getTemplates().getInstanceOf("ImplicitSetLabel");
-		st.add("id", id);
-		return st.render();
+		return TargetTemplateSupport.getImplicitSetLabel(this, id);
 	}
 
 	/**
@@ -336,9 +310,7 @@ public abstract class Target {
 	 * @return rendered {@code ImplicitRuleLabel} template
 	 */
 	public String getImplicitRuleLabel(String ruleName) {
-		ST st = getTemplates().getInstanceOf("ImplicitRuleLabel");
-		st.add("ruleName", ruleName);
-		return st.render();
+		return TargetTemplateSupport.getImplicitRuleLabel(this, ruleName);
 	}
 
 	/**
@@ -373,9 +345,7 @@ public abstract class Target {
 	 *  just use T.java as output regardless of type.
 	 */
 	public String getRecognizerFileName(boolean header) {
-		ST extST = getTemplates().getInstanceOf("codeFileExtension");
-		String recognizerName = gen.g.getRecognizerName();
-		return recognizerName+extST.render();
+		return TargetTemplateSupport.getFileName(this, gen.g.getRecognizerName());
 	}
 
 	/** A given grammar T, return the listener name such as
@@ -383,9 +353,7 @@ public abstract class Target {
  	 */
 	public String getListenerFileName(boolean header) {
 		assert gen.g.name != null;
-		ST extST = getTemplates().getInstanceOf("codeFileExtension");
-		String listenerName = gen.g.name + "Listener";
-		return listenerName+extST.render();
+		return TargetTemplateSupport.getFileName(this, gen.g.name + "Listener");
 	}
 
 	/** A given grammar T, return the visitor name such as
@@ -393,9 +361,7 @@ public abstract class Target {
  	 */
 	public String getVisitorFileName(boolean header) {
 		assert gen.g.name != null;
-		ST extST = getTemplates().getInstanceOf("codeFileExtension");
-		String listenerName = gen.g.name + "Visitor";
-		return listenerName+extST.render();
+		return TargetTemplateSupport.getFileName(this, gen.g.name + "Visitor");
 	}
 
 	/** A given grammar T, return a blank listener implementation
@@ -403,9 +369,7 @@ public abstract class Target {
  	 */
 	public String getBaseListenerFileName(boolean header) {
 		assert gen.g.name != null;
-		ST extST = getTemplates().getInstanceOf("codeFileExtension");
-		String listenerName = gen.g.name + "BaseListener";
-		return listenerName+extST.render();
+		return TargetTemplateSupport.getFileName(this, gen.g.name + "BaseListener");
 	}
 
 	/** A given grammar T, return a blank listener implementation
@@ -413,9 +377,7 @@ public abstract class Target {
  	 */
 	public String getBaseVisitorFileName(boolean header) {
 		assert gen.g.name != null;
-		ST extST = getTemplates().getInstanceOf("codeFileExtension");
-		String listenerName = gen.g.name + "BaseVisitor";
-		return listenerName+extST.render();
+		return TargetTemplateSupport.getFileName(this, gen.g.name + "BaseVisitor");
 	}
 
 	/**
@@ -505,12 +467,7 @@ public abstract class Target {
 	 */
 	@NotNull
 	protected STGroup loadTemplates() {
-		STGroup result = new STGroupFile(CodeGenerator.TEMPLATE_ROOT+"/"+getLanguage()+"/"+getLanguage()+STGroup.GROUP_FILE_EXTENSION);
-		result.registerRenderer(Integer.class, new NumberRenderer());
-		result.registerRenderer(String.class, new StringRenderer());
-		result.setListener(createTemplateErrorListener());
-
-		return result;
+		return TargetTemplateSupport.loadTemplates(this);
 	}
 
 	/**
@@ -932,6 +889,42 @@ public abstract class Target {
 	 * @since 4.13.2.25
 	 */
 	public boolean supportsStaticParserDfa() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target supports first-class zero-allocation
+	 * contextual/soft keywords ({@code TOKEN_REF<text='...'>}). Defaults to
+	 * {@code false} so non-Java targets reject unsupported soft-keyword options
+	 * cleanly.
+	 *
+	 * @return {@code true} when soft-keyword code generation is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsSoftKeywords() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target supports opt-in declarative typed AST
+	 * projection ({@code -gen-ast} / {@code -ast-spec}). Defaults to {@code false}.
+	 *
+	 * @return {@code true} when typed AST projection code generation is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsAstProjection() {
+		return false;
+	}
+
+	/**
+	 * Returns {@code true} if this target supports opt-in compiled incremental
+	 * {@code GreenCst} parser methods ({@code -green-cst}). Defaults to
+	 * {@code false} so default builds remain byte-identical.
+	 *
+	 * @return {@code true} when {@code GreenCst} code generation is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsGreenCst() {
 		return false;
 	}
 

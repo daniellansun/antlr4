@@ -56,9 +56,15 @@ final class ParserSimulatorColdSupport {
 									 @NotNull DFA dfa,
 									 @Nullable FlatParserDfaTable flat,
 									 @NotNull CommonTokenStream input,
-									 @NotNull ParserRuleContext outerContext,
+									 @Nullable ParserRuleContext outerContext,
 									 int flatAlt)
 	{
+		if (outerContext == null) {
+			outerContext = ParserRuleContext.emptyContext();
+		}
+		if (ATN.anyEvictorActive) {
+			DfaEvictor.touchDecisionIfActive(sim.atn, dfa.decision);
+		}
 		if (!sim.userWantsCtxSensitive) {
 			sim.userWantsCtxSensitive = true;
 		}

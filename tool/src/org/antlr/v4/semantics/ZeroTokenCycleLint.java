@@ -8,22 +8,30 @@ package org.antlr.v4.semantics;
 
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.RuleStartState;
 import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
+import org.antlr.v4.runtime.atn.StarLoopbackState;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.List;
 
 /**
  * Read-only {@code -perf-lint} pass detecting zero-token rule-call cycles
  * ({@code PL104}) using the same over-approximate monotone nullability
- * fixed-point and Kahn topological-sort algorithm as runtime
- * {@code ZeroTokenCycleAnalyzer}, while identifying the exact cyclic rules.
+ * fixed-point algorithm as runtime {@code ZeroTokenCycleAnalyzer}, paired with
+ * iterative Tarjan SCC decomposition to identify the exact cyclic rules while
+ * excluding non-SCC bridge nodes between disjoint cycles.
  *
  * <p>A zero-token rule cycle disables the runtime direct-BFS
  * {@code FreshReturnTracker} fast path inside {@code EpsilonClosure},
@@ -44,10 +52,10 @@ final class ZeroTokenCycleLint implements PerfLintPass {
 	}
 
 	/**
-	 * Run.
+	 * Runs the zero-token cycle lint over {@code g}.
 	 *
 	 * @param g grammar being processed
-	 * @param report the report
+	 * @param report diagnostic report receiving any {@code PL104} finding
 	 * @since 4.13.2.25
 	 */
 	@Override
@@ -58,8 +66,44 @@ final class ZeroTokenCycleLint implements PerfLintPass {
 		if (nRules == 0) {
 			return;
 		}
-		int nStates = atn.states.size();
 		boolean[] nullable = new boolean[nRules];
+		boolean[] selfCycle = new boolean[nRules];
+		List<List<Integer>> edges = buildZeroTokenCallGraph(atn, starts, nullable, selfCycle);
+
+		boolean[] inCycle = findCyclicRulesTarjan(nRules, edges, selfCycle);
+		List<String> cycleNames = new ArrayList<String>();
+		List<String> lrNullableCycles = new ArrayList<String>();
+		GrammarAST firstLoc = null;
+		for (int r = 0; r < nRules; r++) {
+			if (!inCycle[r]) {
+				continue;
+			}
+			Rule rule = g.getRule(r);
+			String name = rule != null ? rule.name : ("#" + r);
+			cycleNames.add(name);
+			if (rule instanceof LeftRecursiveRule && hasNullablePrecedenceLoop(atn, r, nullable)) {
+				lrNullableCycles.add(name);
+			}
+			if (firstLoc == null && rule != null && rule.ast != null && rule.ast.getChildCount() > 0) {
+				firstLoc = (GrammarAST) rule.ast.getChild(0);
+			}
+		}
+		if (cycleNames.isEmpty()) {
+			return;
+		}
+		String lrDetail = lrNullableCycles.isEmpty() ? ""
+			: " (includes precedence-rewritten nullable left-recursive loop in " + lrNullableCycles + ")";
+		report.add("PL104", firstLoc, "zero-token rule-call cycle involving rule(s) " + cycleNames + lrDetail
+			+ ": disables the runtime EpsilonClosure direct-BFS fast path and risks non-terminating closures");
+	}
+
+	private static List<List<Integer>> buildZeroTokenCallGraph(ATN atn,
+															   RuleStartState[] starts,
+															   boolean[] nullable,
+															   boolean[] selfCycle)
+	{
+		int nRules = starts.length;
+		int nStates = atn.states.size();
 		int[] visited = new int[nStates];
 		int[] workStack = new int[Math.max(16, nStates)];
 		int stamp = 0;
@@ -68,7 +112,6 @@ final class ZeroTokenCycleLint implements PerfLintPass {
 		for (int r = 0; r < nRules; r++) {
 			edges.add(null);
 		}
-		boolean[] selfCycle = new boolean[nRules];
 		int[] edgeStamp = new int[nRules];
 		int curEdgeTag = 0;
 
@@ -139,107 +182,144 @@ final class ZeroTokenCycleLint implements PerfLintPass {
 				}
 			}
 		}
+		return edges;
+	}
 
-		// Kahn topological peel over the converged zero-token rule-call graph.
-		int[] inDegree = new int[nRules];
-		for (int r = 0; r < nRules; r++) {
-			List<Integer> out = edges.get(r);
-			if (out != null) {
-				for (int i = 0, n = out.size(); i < n; i++) {
-					inDegree[out.get(i)]++;
-				}
-			}
-		}
-		int[] queue = new int[nRules];
-		int qHead = 0;
-		int qTail = 0;
-		for (int r = 0; r < nRules; r++) {
-			if (!selfCycle[r] && inDegree[r] == 0) {
-				queue[qTail++] = r;
-			}
-		}
-		while (qHead < qTail) {
-			int u = queue[qHead++];
-			List<Integer> out = edges.get(u);
-			if (out != null) {
-				for (int i = 0, n = out.size(); i < n; i++) {
-					int v = out.get(i);
-					if (!selfCycle[v] && --inDegree[v] == 0) {
-						queue[qTail++] = v;
-					}
-				}
-			}
-		}
-		if (qTail == nRules) {
-			return;
-		}
+	/**
+	 * Iterative Tarjan SCC algorithm marking exactly those rules participating
+	 * in a self-cycle or a strongly connected component of size {@code >= 2},
+	 * excluding non-cyclic bridge rules connecting two disjoint cycles.
+	 */
+	private static boolean[] findCyclicRulesTarjan(int nRules, List<List<Integer>> edges, boolean[] selfCycle) {
+		boolean[] inCycle = new boolean[nRules];
+		int[] index = new int[nRules];
+		int[] lowlink = new int[nRules];
+		boolean[] onStack = new boolean[nRules];
+		Arrays.fill(index, -1);
 
-		boolean[] pruned = new boolean[nRules];
-		for (int i = 0; i < qTail; i++) {
-			pruned[queue[i]] = true;
-		}
-		// Reverse-peel sink nodes (zero out-degree among unpruned nodes) so
-		// downstream non-cyclic callees are excluded from the reported cycle.
-		int[] outDegree = new int[nRules];
-		List<List<Integer>> revEdges = new ArrayList<List<Integer>>(nRules);
-		for (int r = 0; r < nRules; r++) {
-			revEdges.add(null);
-		}
-		for (int u = 0; u < nRules; u++) {
-			if (pruned[u]) {
+		int[] tarjanStack = new int[nRules];
+		int tarjanTop = 0;
+		int[] callNode = new int[nRules];
+		int[] callEdgeIdx = new int[nRules];
+		int nextIndex = 0;
+
+		for (int start = 0; start < nRules; start++) {
+			if (selfCycle[start]) {
+				inCycle[start] = true;
+			}
+			if (index[start] != -1) {
 				continue;
 			}
-			List<Integer> out = edges.get(u);
-			if (out != null) {
-				for (int i = 0, n = out.size(); i < n; i++) {
-					int v = out.get(i);
-					if (!pruned[v]) {
-						outDegree[u]++;
-						List<Integer> rev = revEdges.get(v);
-						if (rev == null) {
-							rev = new ArrayList<Integer>(4);
-							revEdges.set(v, rev);
-						}
-						rev.add(u);
-					}
-				}
-			}
-		}
-		qHead = 0;
-		qTail = 0;
-		for (int r = 0; r < nRules; r++) {
-			if (!pruned[r] && !selfCycle[r] && outDegree[r] == 0) {
-				pruned[r] = true;
-				queue[qTail++] = r;
-			}
-		}
-		while (qHead < qTail) {
-			int v = queue[qHead++];
-			List<Integer> preds = revEdges.get(v);
-			if (preds != null) {
-				for (int i = 0, n = preds.size(); i < n; i++) {
-					int u = preds.get(i);
-					if (!pruned[u] && !selfCycle[u] && --outDegree[u] == 0) {
-						pruned[u] = true;
-						queue[qTail++] = u;
-					}
-				}
-			}
-		}
+			int sp = 0;
+			callNode[sp] = start;
+			callEdgeIdx[sp] = 0;
+			sp++;
+			index[start] = nextIndex;
+			lowlink[start] = nextIndex;
+			nextIndex++;
+			tarjanStack[tarjanTop++] = start;
+			onStack[start] = true;
 
-		List<String> cycleNames = new ArrayList<String>();
-		GrammarAST firstLoc = null;
-		for (int r = 0; r < nRules; r++) {
-			if (!pruned[r]) {
-				Rule rule = g.getRule(r);
-				String name = rule != null ? rule.name : ("#" + r);
-				cycleNames.add(name);
-				if (firstLoc == null && rule != null && rule.ast != null && rule.ast.getChildCount() > 0) {
-					firstLoc = (GrammarAST) rule.ast.getChild(0);
+			while (sp > 0) {
+				int u = callNode[sp - 1];
+				int ei = callEdgeIdx[sp - 1];
+				List<Integer> out = edges.get(u);
+				if (out != null && ei < out.size()) {
+					callEdgeIdx[sp - 1] = ei + 1;
+					int v = out.get(ei).intValue();
+					if (index[v] == -1) {
+						index[v] = nextIndex;
+						lowlink[v] = nextIndex;
+						nextIndex++;
+						tarjanStack[tarjanTop++] = v;
+						onStack[v] = true;
+						callNode[sp] = v;
+						callEdgeIdx[sp] = 0;
+						sp++;
+					}
+					else if (onStack[v] && index[v] < lowlink[u]) {
+						lowlink[u] = index[v];
+					}
+				}
+				else {
+					sp--;
+					if (lowlink[u] == index[u]) {
+						int sccStart = tarjanTop;
+						while (true) {
+							int w = tarjanStack[--tarjanTop];
+							onStack[w] = false;
+							if (w == u) {
+								break;
+							}
+						}
+						if (sccStart - tarjanTop >= 2) {
+							for (int k = tarjanTop; k < sccStart; k++) {
+								inCycle[tarjanStack[k]] = true;
+							}
+						}
+					}
+					if (sp > 0) {
+						int parent = callNode[sp - 1];
+						if (lowlink[u] < lowlink[parent]) {
+							lowlink[parent] = lowlink[u];
+						}
+					}
 				}
 			}
 		}
-		report.add("PL104", firstLoc, "zero-token rule-call cycle involving rule(s) " + cycleNames
-			+ ": disables the runtime EpsilonClosure direct-BFS fast path and risks non-terminating closures");
+		return inCycle;
+	}
+
+	private static boolean hasNullablePrecedenceLoop(ATN atn, int ruleIndex, boolean[] nullable) {
+		for (int d = 0, n = atn.decisionToState.size(); d < n; d++) {
+			DecisionState ds = atn.decisionToState.get(d);
+			if (ds instanceof StarLoopEntryState
+					&& ds.ruleIndex == ruleIndex
+					&& ((StarLoopEntryState) ds).precedenceRuleDecision
+					&& ds.getNumberOfTransitions() > 0
+					&& canReachLoopBackWithZeroTokens(atn, ds.transition(0).target, ds, nullable)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean canReachLoopBackWithZeroTokens(ATN atn, ATNState start, ATNState loopEntry, boolean[] nullable) {
+		BitSet visited = new BitSet(atn.states.size());
+		ArrayDeque<ATNState> work = new ArrayDeque<ATNState>(16);
+		visited.set(start.stateNumber);
+		work.add(start);
+		while (!work.isEmpty()) {
+			ATNState s = work.poll();
+			if (s instanceof StarLoopbackState) {
+				for (int i = 0, nt = s.getNumberOfTransitions(); i < nt; i++) {
+					if (s.transition(i).target == loopEntry) {
+						return true;
+					}
+				}
+			}
+			for (int i = 0, nt = s.getNumberOfTransitions(); i < nt; i++) {
+				Transition tr = s.transition(i);
+				if (!tr.isEpsilon()) {
+					continue;
+				}
+				ATNState next;
+				if (tr instanceof RuleTransition) {
+					int callee = tr.target.ruleIndex;
+					if (callee < 0 || callee >= nullable.length || !nullable[callee]) {
+						continue;
+					}
+					next = ((RuleTransition) tr).followState;
+				}
+				else {
+					next = tr.target;
+				}
+				if (next != null && next != loopEntry && !visited.get(next.stateNumber)) {
+					visited.set(next.stateNumber);
+					work.add(next);
+				}
+			}
+		}
+		return false;
 	}
 }

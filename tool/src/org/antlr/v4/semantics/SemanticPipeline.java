@@ -58,6 +58,14 @@ public class SemanticPipeline {
 	public Grammar g;
 
 	/**
+	 * {@code true} if any terminal in {@link #g} declares a {@code text}
+	 * soft-keyword option.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean hasSoftKeywords;
+
+	/**
 	 * Creates a semantic pipeline from {@code g}.
 	 *
 	 * @param g grammar being processed
@@ -88,7 +96,7 @@ public class SemanticPipeline {
 
 		// DO BASIC / EASY SEMANTIC CHECKS
 		int prevErrors = g.tool.errMgr.getNumErrors();
-		runBasicSemanticChecks(g, ruleCollector);
+		hasSoftKeywords = runBasicSemanticChecks(g, ruleCollector);
 		if ( g.tool.errMgr.getNumErrors()>prevErrors ) return;
 
 		// TRANSFORM LEFT-RECURSIVE RULES
@@ -194,13 +202,14 @@ public class SemanticPipeline {
 		}
 	}
 
-	private static void runBasicSemanticChecks(Grammar g, RuleCollectorData ruleCollector) {
+	private static boolean runBasicSemanticChecks(Grammar g, RuleCollectorData ruleCollector) {
 		try {
 			BasicSemanticCheckEngine basics = new BasicSemanticCheckEngine(g, ruleCollector);
 			basics.processGrammar(g.ast);
+			return basics.hasSoftKeywords;
 		}
 		catch (DirectGrammarAstWalker.UnsupportedAstShape fallback) {
-			LegacySemanticFallback.checkBasicSemantics(g, ruleCollector);
+			return LegacySemanticFallback.checkBasicSemantics(g, ruleCollector);
 		}
 	}
 

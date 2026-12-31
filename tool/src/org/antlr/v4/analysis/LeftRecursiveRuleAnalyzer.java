@@ -24,6 +24,7 @@ import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.ast.AltAST;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTWithOptions;
+import org.antlr.v4.tool.ast.QuantifierAST;
 import org.antlr.v4.tool.ast.RuleRefAST;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
@@ -519,6 +520,9 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	public void stripAltLabel(GrammarAST altAST) {
 		int start = altAST.getTokenStartIndex();
 		int stop = altAST.getTokenStopIndex();
+		if (start < 0 || stop < start) {
+			return;
+		}
 		// find =>
 		for (int i=stop; i>=start; i--) {
 			if ( tokenStream.get(i).getType()==POUND ) {
@@ -539,6 +543,11 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 
 		int tokenStartIndex = t.getTokenStartIndex();
 		int tokenStopIndex = t.getTokenStopIndex();
+		if ( tokenStartIndex < 0 || tokenStopIndex < tokenStartIndex ) {
+			StringBuilder sb = new StringBuilder(64);
+			renderSynthesizedAst(t, sb);
+			return sb.toString();
+		}
 
 		// Single-pass preorder DFS collecting ELEMENT_OPTIONS ignore ranges,
 		// label no-option indices, and first-occurrence tokenIndex -> GrammarAST mapping.
@@ -669,6 +678,141 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		int p = precedence(alt);
 		if ( altAssociativity.get(alt)==ASSOC.right ) return p;
 		return p+1;
+	}
+
+	private static void renderSynthesizedAst(GrammarAST node, StringBuilder sb) {
+		if (node == null) {
+			return;
+		}
+		int t = node.getType();
+		switch (t) {
+			case EPSILON:
+				return;
+			case ALT:
+				renderSynthesizedAlt(node, sb);
+				return;
+			case BLOCK:
+				renderSynthesizedBlock(node, sb);
+				return;
+			case OPTIONAL:
+			case CLOSURE:
+			case POSITIVE_CLOSURE:
+				renderSynthesizedQuantifier(node, t, sb);
+				return;
+			case NOT:
+				sb.append('~');
+				if (node.getChildCount() > 0) {
+					renderSynthesizedAst((GrammarAST) node.getChild(0), sb);
+				}
+				return;
+			case ASSIGN:
+			case PLUS_ASSIGN:
+				if (node.getChildCount() == 2) {
+					sb.append(node.getChild(0).getText()).append(t == ASSIGN ? '=' : "+=");
+					renderSynthesizedAst((GrammarAST) node.getChild(1), sb);
+				}
+				return;
+			case SET:
+				renderSynthesizedSet(node, sb);
+				return;
+			case RULE_REF:
+			case TOKEN_REF:
+			case STRING_LITERAL:
+			case WILDCARD:
+				renderSynthesizedAtom(node, t, sb);
+				return;
+			case ACTION:
+			case SEMPRED:
+				sb.append(node.getText());
+				if (t == SEMPRED) {
+					sb.append('?');
+				}
+				return;
+			default:
+				if (node.getText() != null) {
+					sb.append(node.getText());
+				}
+				return;
+		}
+	}
+
+	private static void renderSynthesizedAlt(GrammarAST node, StringBuilder sb) {
+		for (int i = 0, n = node.getChildCount(); i < n; i++) {
+			GrammarAST c = (GrammarAST) node.getChild(i);
+			if (c == null || c.getType() == ELEMENT_OPTIONS || c.getType() == EPSILON) {
+				continue;
+			}
+			if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ' && sb.charAt(sb.length() - 1) != '(') {
+				sb.append(' ');
+			}
+			renderSynthesizedAst(c, sb);
+		}
+	}
+
+	private static void renderSynthesizedBlock(GrammarAST node, StringBuilder sb) {
+		sb.append('(');
+		boolean firstAlt = true;
+		for (int i = 0, n = node.getChildCount(); i < n; i++) {
+			GrammarAST c = (GrammarAST) node.getChild(i);
+			if (c == null || c.getType() == OPTIONS) {
+				continue;
+			}
+			if (!firstAlt) {
+				sb.append(" | ");
+			}
+			firstAlt = false;
+			renderSynthesizedAst(c, sb);
+		}
+		sb.append(')');
+	}
+
+	private static void renderSynthesizedQuantifier(GrammarAST node, int t, StringBuilder sb) {
+		if (node.getChildCount() > 0) {
+			renderSynthesizedAst((GrammarAST) node.getChild(0), sb);
+		}
+		sb.append(t == OPTIONAL ? '?' : (t == CLOSURE ? '*' : '+'));
+		if (node instanceof QuantifierAST && !((QuantifierAST) node).isGreedy()) {
+			sb.append('?');
+		}
+	}
+
+	private static void renderSynthesizedSet(GrammarAST node, StringBuilder sb) {
+		sb.append('(');
+		for (int i = 0, n = node.getChildCount(); i < n; i++) {
+			if (i > 0) {
+				sb.append(" | ");
+			}
+			renderSynthesizedAst((GrammarAST) node.getChild(i), sb);
+		}
+		sb.append(')');
+	}
+
+	private static void renderSynthesizedAtom(GrammarAST node, int t, StringBuilder sb) {
+		sb.append(node.getText());
+		if (t == RULE_REF) {
+			GrammarAST arg = (GrammarAST) node.getFirstChildWithType(ARG_ACTION);
+			if (arg != null) {
+				sb.append('[').append(arg.getText()).append(']');
+			}
+		}
+		if (node instanceof GrammarASTWithOptions) {
+			Map<String, GrammarAST> opts = ((GrammarASTWithOptions) node).getOptions();
+			if (opts != null && !opts.isEmpty()) {
+				sb.append('<');
+				boolean first = true;
+				for (Map.Entry<String, GrammarAST> e : opts.entrySet()) {
+					if (!first) {
+						sb.append(',');
+					}
+					first = false;
+					sb.append(e.getKey());
+					if (e.getValue() != null) {
+						sb.append('=').append(e.getValue().getText());
+					}
+				}
+				sb.append('>');
+			}
+		}
 	}
 
 	/**

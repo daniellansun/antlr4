@@ -1,0 +1,13 @@
+{
+  "resources": {
+    "includes": [
+      { "pattern": "\\Qorg/antlr/v4/unicode/unicodedata.bin\\E" },
+      { "pattern": "\\QMETA-INF/services/org.antlr.v4.codegen.TargetProvider\\E" },
+      { "pattern": "org/antlr/v4/tool/templates/LeftRecursiveRules\\.stg(\\.bin)?" },
+      { "pattern": "org/antlr/v4/tool/templates/codegen/Java/Java(SplitParser)?\\.stg(\\.bin)?" },
+      { "pattern": "org/antlr/v4/tool/templates/messages/formats/(antlr|gnu|vs2005)\\.stg" },
+      { "pattern": "\\Qorg/antlr/v4/tool/templates/depend.stg\\E" },
+      { "pattern": "\\Qorg/antlr/v4/tool/templates/dot/graphs.stg\\E" }
+    ]
+  }
+}

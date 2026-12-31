@@ -158,17 +158,40 @@ final class FlatCstRecoverySupport {
 		return consumed;
 	}
 
+	@NotNull
+	static FlatCstParserSupport.SessionState beginSession(@NotNull Parser parser) {
+		FlatCstParserSupport.SessionState snap = new FlatCstParserSupport.SessionState(
+			parser._ctx, parser.lastConsumed, parser.matchedEOF,
+			parser._buildParseTrees, parser.getState(), parser._precedenceStack.size());
+		parser._ctx = null;
+		parser.matchedEOF = false;
+		parser.lastConsumed = null;
+		return snap;
+	}
+
+	static void endSession(@NotNull Parser parser, @NotNull FlatCstParserSupport.SessionState state) {
+		parser._ctx = state.prevCtx;
+		parser.lastConsumed = state.prevLastConsumed;
+		parser.matchedEOF = state.prevMatchedEOF;
+		parser._buildParseTrees = state.prevBuildParseTrees;
+		parser.setState(state.prevState);
+		while (parser._precedenceStack.size() > state.prevPrecedenceDepth) {
+			parser._precedenceStack.pop();
+		}
+	}
+
 	static int syncAndDrain(@NotNull Parser parser,
 							@NotNull ParserRuleContext spine,
 							@NotNull FlatCstParserSupport.LeafSink sink)
 		throws RecognitionException
 	{
 		boolean prevBuild = parser._buildParseTrees;
+		int base = spine.getChildCount();
 		parser._ctx = spine;
 		parser._buildParseTrees = true;
 		try {
 			parser._errHandler.sync(parser);
-			return drainChildren(spine, sink);
+			return drainChildren(spine, base, sink);
 		}
 		finally {
 			parser._buildParseTrees = prevBuild;
@@ -182,12 +205,13 @@ final class FlatCstRecoverySupport {
 		throws RecognitionException
 	{
 		boolean prevBuild = parser._buildParseTrees;
+		int base = spine.getChildCount();
 		parser._ctx = spine;
 		parser._buildParseTrees = true;
 		parser.lastConsumed = null;
 		try {
 			boolean recovered = parser._syncChoiceMiss();
-			drainChildren(spine, sink);
+			drainChildren(spine, base, sink);
 			return recovered;
 		}
 		finally {
@@ -203,11 +227,12 @@ final class FlatCstRecoverySupport {
 		throws RecognitionException
 	{
 		boolean prevBuild = parser._buildParseTrees;
+		int base = spine.getChildCount();
 		parser._ctx = spine;
 		parser._buildParseTrees = true;
 		try {
 			Token t = parser._errHandler.recoverInline(parser);
-			int lastIdx = drainChildren(spine, sink);
+			int lastIdx = drainChildren(spine, base, sink);
 			if (recordMissingAsError && t != null && t.getTokenIndex() == -1) {
 				sink.acceptMissingToken(t);
 			}
@@ -231,13 +256,14 @@ final class FlatCstRecoverySupport {
 										@NotNull FlatCstParserSupport.LeafSink sink)
 	{
 		boolean prevBuild = parser._buildParseTrees;
+		int base = spine.getChildCount();
 		parser._ctx = spine;
 		spine.exception = re;
 		parser._buildParseTrees = true;
 		try {
 			parser._errHandler.reportError(parser, re);
 			parser._errHandler.recover(parser, re);
-			return drainChildren(spine, sink);
+			return drainChildren(spine, base, sink);
 		}
 		finally {
 			parser._buildParseTrees = prevBuild;
@@ -277,12 +303,57 @@ final class FlatCstRecoverySupport {
 		}
 	}
 
+	static int matchKwAndDrain(@NotNull Parser parser,
+							   int state,
+							   int ttype,
+							   @NotNull String literal,
+							   @NotNull ParserRuleContext spine,
+							   @NotNull FlatCstParserSupport.LeafSink sink)
+		throws RecognitionException
+	{
+		boolean prevBuild = parser._buildParseTrees;
+		int base = spine.getChildCount();
+		parser._ctx = spine;
+		parser._buildParseTrees = true;
+		try {
+			SoftKeywordSupport.matchKw(parser, state, ttype, literal);
+			return drainChildren(spine, base, sink);
+		}
+		finally {
+			parser._buildParseTrees = prevBuild;
+			parser._ctx = null;
+		}
+	}
+
+	static void drainSpineErrors(@NotNull ParserRuleContext spine,
+								 int startChildIndex,
+								 @NotNull FlatCstParserSupport.LeafSink sink)
+	{
+		int n = spine.getChildCount();
+		for (int i = Math.max(0, startChildIndex); i < n; i++) {
+			ParseTree child = spine.getChild(i);
+			if (child instanceof ErrorNode) {
+				Token tok = ((ErrorNode) child).getSymbol();
+				if (tok != null) {
+					int idx = tok.getTokenIndex();
+					if (idx >= 0) {
+						sink.acceptErrorToken(idx);
+					}
+					else {
+						sink.acceptMissingToken(tok);
+					}
+				}
+			}
+		}
+	}
+
 	private static int drainChildren(@NotNull ParserRuleContext spine,
+									 int startChildIndex,
 									 @NotNull FlatCstParserSupport.LeafSink sink)
 	{
 		int n = spine.getChildCount();
 		int lastReal = -1;
-		for (int i = 0; i < n; i++) {
+		for (int i = Math.max(0, startChildIndex); i < n; i++) {
 			ParseTree child = spine.getChild(i);
 			if (child instanceof ErrorNode) {
 				Token tok = ((ErrorNode) child).getSymbol();

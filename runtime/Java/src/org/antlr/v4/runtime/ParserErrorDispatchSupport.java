@@ -200,6 +200,13 @@ final class ParserErrorDispatchSupport {
 		return mask;
 	}
 
+	/**
+	 * Process-wide volatile latch remaining {@code false} until a
+	 * {@link ResilientErrorStrategy} (or subclass) is actually constructed,
+	 * guaranteeing zero resilient-class loading on default and two-stage parses.
+	 */
+	static volatile boolean anyResilientHandlerConstructed;
+
 	static void setErrorHandler(@NotNull Parser parser, @NotNull ANTLRErrorStrategy handler) {
 		parser._errHandler = handler;
 		parser.cachedErrorHandler = handler;
@@ -210,12 +217,31 @@ final class ParserErrorDispatchSupport {
 		parser.fastRawLeafHandler = (!parser.reportMatchRequired && parser.defaultTerminalFactory)
 			? handler : Parser.HANDLER_SLOW_SENTINEL;
 		parser.errorRecoveryMode = !parser.reportMatchRequired && handler.inErrorRecoveryMode(parser);
-		parser.fastErrorHandler = handler.getClass() == DefaultErrorStrategy.class
+		boolean exactDefault = handler.getClass() == DefaultErrorStrategy.class;
+		parser.fastErrorHandler = exactDefault
 			? (DefaultErrorStrategy) handler
 			: Parser.NO_FAST_DES;
-		parser.fastDirectPrecHandler = (!parser.errorSyncEnabled
-			|| handler.getClass() == DefaultErrorStrategy.class)
+		boolean directPrecOk = !parser.errorSyncEnabled || exactDefault
+			|| (anyResilientHandlerConstructed && isExactResilientOrBounded(handler));
+		parser.fastDirectPrecHandler = directPrecOk
 			? handler : Parser.HANDLER_SLOW_SENTINEL;
+	}
+
+	private static boolean isExactResilientOrBounded(@NotNull ANTLRErrorStrategy handler) {
+		Class<?> c = handler.getClass();
+		return c == ResilientErrorStrategy.class || c == BoundedRepairErrorStrategy.class;
+	}
+
+	/**
+	 * Cold helper keeping {@link ResilientErrorStrategy} class resolution off
+	 * default and two-stage parsing paths until a resilient handler exists.
+	 */
+	private static int tryResilientSyncFast(@NotNull Parser parser) {
+		ANTLRErrorStrategy h = parser._errHandler;
+		if (h != null && isExactResilientOrBounded(h)) {
+			return ((ResilientErrorStrategy) h).syncResilientFast(parser);
+		}
+		return Integer.MIN_VALUE;
 	}
 
 	static boolean tryFastSync(@NotNull Parser parser, int decState) {
@@ -250,6 +276,9 @@ final class ParserErrorDispatchSupport {
 				des.syncFast(parser);
 			}
 		}
+		else if (anyResilientHandlerConstructed && tryResilientSyncFast(parser) != Integer.MIN_VALUE) {
+			return;
+		}
 		else {
 			parser._errHandler.sync(parser);
 		}
@@ -265,6 +294,12 @@ final class ParserErrorDispatchSupport {
 			return parser.errorRecoveryMode
 				? parser._input.LA(1)
 				: des.syncFast(parser);
+		}
+		if (anyResilientHandlerConstructed) {
+			int la = tryResilientSyncFast(parser);
+			if (la != Integer.MIN_VALUE) {
+				return la;
+			}
 		}
 		parser._errHandler.sync(parser);
 		return parser._input.LA(1);
@@ -464,6 +499,31 @@ final class ParserErrorDispatchSupport {
 		@Override
 		public Token recoverInline(Parser recognizer) throws RecognitionException {
 			throw new TwoStageBailException();
+		}
+	}
+
+	static void traceEnter(@NotNull Parser parser, @NotNull ParserRuleContext ctx) {
+		System.out.println("enter   " + parser.getRuleNames()[ctx.getRuleIndex()]
+			+ ", LT(1)=" + parser._input.LT(1).getText());
+	}
+
+	static void traceExit(@NotNull Parser parser, @NotNull ParserRuleContext ctx) {
+		System.out.println("exit    " + parser.getRuleNames()[ctx.getRuleIndex()]
+			+ ", LT(1)=" + parser._input.LT(1).getText());
+	}
+
+	static void traceTerminal(@NotNull Parser parser, @NotNull org.antlr.v4.runtime.tree.TerminalNode node) {
+		ParserRuleContext parent = (ParserRuleContext) node.getParent().getRuleContext();
+		System.out.println("consume " + node.getSymbol() + " rule "
+			+ parser.getRuleNames()[parent.getRuleIndex()]);
+	}
+
+	static void trimChildren(@NotNull ParserRuleContext ctx) {
+		if (ctx.children instanceof SmallChildList) {
+			((SmallChildList) ctx.children).trimToSize();
+		}
+		else if (ctx.children instanceof java.util.ArrayList) {
+			((java.util.ArrayList<?>) ctx.children).trimToSize();
 		}
 	}
 }

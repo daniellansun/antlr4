@@ -257,4 +257,52 @@ final class DfaFlatSupport {
 		}
 		return Long.MIN_VALUE;
 	}
+
+	private static final class StateNumberComparator implements java.util.Comparator<DFAState> {
+		static final StateNumberComparator INSTANCE = new StateNumberComparator();
+
+		StateNumberComparator() {
+		}
+
+		@Override
+		public int compare(DFAState o1, DFAState o2) {
+			return Integer.compare(o1.stateNumber, o2.stateNumber);
+		}
+	}
+
+	@NotNull
+	static java.util.List<DFAState> getSortedStates(@NotNull DFA dfa) {
+		java.util.List<DFAState> result = new java.util.ArrayList<>(dfa.states.values());
+		result.sort(StateNumberComparator.INSTANCE);
+		return result;
+	}
+
+	@SuppressWarnings("deprecation")
+	static String formatDfa(@NotNull DFA dfa, @Nullable String[] tokenNames, @Nullable String[] ruleNames, boolean withRules) {
+		if (dfa.s0.get() == null) {
+			return "";
+		}
+		DFASerializer serializer = withRules
+			? new DFASerializer(dfa, tokenNames, ruleNames, dfa.atnStartState.atn)
+			: new DFASerializer(dfa, tokenNames);
+		return serializer.toString();
+	}
+
+	static String formatDfa(@NotNull DFA dfa, @NotNull org.antlr.v4.runtime.Vocabulary vocabulary,
+							@Nullable String[] ruleNames, boolean withRules) {
+		if (dfa.s0.get() == null) {
+			return "";
+		}
+		DFASerializer serializer = withRules
+			? new DFASerializer(dfa, vocabulary, ruleNames, dfa.atnStartState.atn)
+			: new DFASerializer(dfa, vocabulary);
+		return serializer.toString();
+	}
+
+	static String formatLexerDfa(@NotNull DFA dfa) {
+		if (dfa.s0.get() == null) {
+			return "";
+		}
+		return new LexerDFASerializer(dfa).toString();
+	}
 }

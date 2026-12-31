@@ -458,19 +458,7 @@ final class LookaheadCliffLint implements PerfLintPass {
 	}
 
 	private static boolean isSyntheticPrecedenceStar(Grammar g, DecisionState s) {
-		if (!(s instanceof StarLoopEntryState) || s.getNumberOfTransitions() != 2) {
-			return false;
-		}
-		Rule r = g.getRule(s.ruleIndex);
-		if (!(r instanceof LeftRecursiveRule)) {
-			return false;
-		}
-		ATNState exit = s.transition(1).target;
-		return exit instanceof LoopEndState
-			&& exit.epsilonOnlyTransitions
-			&& exit.getNumberOfTransitions() == 1
-			&& exit.transition(0).getClass() == EpsilonTransition.class
-			&& exit.transition(0).target instanceof RuleStopState;
+		return org.antlr.v4.analysis.MinDerivationTable.isSyntheticPrecedenceStar(g, s);
 	}
 
 	private static GrammarAST[] indexStateToAst(Grammar g, ATN atn) {

@@ -278,4 +278,31 @@ final class LineIndex {
 		this.lastLineIdx = lo;
 		return (((long) (lo + 1)) << 32) | ((charIndex - starts[lo]) & 0xFFFFFFFFL);
 	}
+
+	/**
+	 * Thread-safe stateless variant of {@link #lineAndCharPos(int)} performing
+	 * a pure binary search over immutable {@link #lineStarts} without mutating
+	 * {@link #lastLineIdx}.
+	 *
+	 * @param charIndex 0-based character index in the stream
+	 * @return packed {@code (line, charPositionInLine)} coordinate
+	 */
+	long lineAndCharPosStateless(int charIndex) {
+		if (charIndex <= 0) {
+			return 1L << 32;
+		}
+		final int[] starts = this.lineStarts;
+		int lo = 0;
+		int hi = this.lineCount - 1;
+		while (lo < hi) {
+			int mid = (lo + hi + 1) >>> 1;
+			if (starts[mid] <= charIndex) {
+				lo = mid;
+			}
+			else {
+				hi = mid - 1;
+			}
+		}
+		return (((long) (lo + 1)) << 32) | ((charIndex - starts[lo]) & 0xFFFFFFFFL);
+	}
 }

@@ -47,7 +47,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 
 /**
  * Parses ANTLR 4 grammar files {@code *.g4} and transforms them into Java
@@ -167,6 +166,95 @@ public class Antlr4Mojo extends AbstractMojo {
 	 */
 	@Parameter(property = "antlr4.staticParserDfa", defaultValue = "false")
 	protected boolean staticParserDfa;
+
+	/**
+	 * When {@code true}, passes {@code -bounded-ll2} to the ANTLR tool so Java
+	 * parsers emit opt-in bounded strong-{@code SLL(2)} dispatch helpers.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.boundedLl2", defaultValue = "false")
+	protected boolean boundedLl2;
+
+	/**
+	 * When {@code true}, passes {@code -diag-ambiguity} to the ANTLR tool to
+	 * emit verified static ambiguity and SLL-to-LL counterexample witnesses.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.diagAmbiguity", defaultValue = "false")
+	protected boolean diagAmbiguity;
+
+	/**
+	 * Optional {@code .messages} file compiled into
+	 * {@code <Grammar>ErrorMessages.java} via {@code -compile-error-messages}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.compileErrorMessages")
+	protected File compileErrorMessages;
+
+	/**
+	 * Optional {@code .messages} file validated via {@code -check-error-messages}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.checkErrorMessages")
+	protected File checkErrorMessages;
+
+	/**
+	 * When {@code true}, passes {@code -require-full-coverage} alongside
+	 * {@code -check-error-messages}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.requireFullCoverage", defaultValue = "false")
+	protected boolean requireFullCoverage;
+
+	/**
+	 * When {@code true}, passes {@code -gen-ast} to generate opt-in typed Java 8
+	 * AST hierarchies and iterative projectors.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.genAst", defaultValue = "false")
+	protected boolean genAst;
+
+	/**
+	 * Optional companion {@code .ast} projection specification passed via
+	 * {@code -ast-spec}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.astSpec")
+	protected File astSpec;
+
+	/**
+	 * When {@code true}, passes {@code -flat-cst} to emit opt-in zero-allocation
+	 * {@code FlatCst} parser methods.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.flatCst", defaultValue = "false")
+	protected boolean flatCst;
+
+	/**
+	 * When {@code true}, passes {@code -perf-lint} to run deterministic static
+	 * grammar performance lints (zero-token cycles, predicate purity, unbounded lookahead).
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.perfLint", defaultValue = "false")
+	protected boolean perfLint;
+
+	/**
+	 * When {@code true}, passes {@code -green-cst} to emit opt-in compiled
+	 * incremental {@code GreenCst} parser methods.
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Parameter(property = "antlr4.greenCst", defaultValue = "false")
+	protected boolean greenCst;
 
 	/**
 	 * A list of additional command line arguments to pass to the ANTLR tool.
@@ -465,151 +553,99 @@ public class Antlr4Mojo extends AbstractMojo {
     }
 
 	private List<String> getCommandArguments() {
-		List<String> args = new ArrayList<String>();
-		File outputDir = getOutputDirectory();
-		if (outputDir != null) {
-			appendOption(args, "-o", outputDir.getAbsolutePath());
-		}
-		File libDir = getLibDirectory();
-		if (libDir != null && libDir.isDirectory()) {
-			appendOption(args, "-lib", libDir.getAbsolutePath());
-		}
-		if (inputEncoding != null && !inputEncoding.isEmpty()) {
-			outputEncoding = inputEncoding;
-			appendOption(args, "-encoding", inputEncoding);
-		}
-		appendFlag(args, atn, "-atn");
-		args.add(listener ? "-listener" : "-no-listener");
-		args.add(visitor ? "-visitor" : "-no-visitor");
-		appendFlag(args, treatWarningsAsErrors, "-Werror");
-		appendFlag(args, forceATN, "-Xforce-atn");
-		appendFlag(args, exactOutputDir, "-Xexact-output-dir");
-		String fmt = trimmedOrEmpty(messageFormat);
-		if (!fmt.isEmpty()) {
-			appendOption(args, "-message-format", fmt);
-		}
-		appendFlag(args, longMessages, "-long-messages");
-		appendFlag(args, splitParser, "-split-parser");
-		appendFlag(args, staticLexerDfa, "-static-lexer-dfa");
-		appendFlag(args, staticParserDfa, "-static-parser-dfa");
-		appendOptionsAndArguments(args);
-		return args;
+		return Antlr4MojoArgsBuilder.buildCommandArguments(this);
 	}
 
-	private static void appendFlag(List<String> args, boolean enabled, String flag) {
-		if (enabled) {
-			args.add(flag);
-		}
-	}
-
-	private static void appendOption(List<String> args, String flag, String value) {
-		args.add(flag);
-		args.add(value);
-	}
-
-	private void appendOptionsAndArguments(List<String> args) {
-		if (options != null) {
-			for (Map.Entry<String, String> option : options.entrySet()) {
-				if (option.getKey() != null) {
-					args.add("-D" + option.getKey() + "=" + option.getValue());
-				}
+	@NotNull
+	private List<List<String>> processGrammarFiles(List<String> args, Set<File> grammarFiles,
+												   GrammarDependencies dependencies,
+												   Map<File, Set<String>> priorOutputs) throws IOException {
+		Set<File> toProcess = new HashSet<File>();
+		boolean configChanged = dependencies.isConfigChanged();
+		for (File grammarFile : grammarFiles) {
+			if (!needsProcessing(grammarFile, dependencies, configChanged)) {
+				continue;
 			}
+			Set<String> prev = dependencies.snapshotRelativeOutputs(grammarFile);
+			if (!prev.isEmpty()) {
+				priorOutputs.put(grammarFile, prev);
+			}
+			dependencies.clearGeneratedOutputs(grammarFile);
+			toProcess.add(grammarFile);
 		}
-		if (arguments != null) {
-			args.addAll(arguments);
+
+		if (toProcess.isEmpty()) {
+			getLog().info("No grammars to process");
+			return Collections.emptyList();
 		}
+
+		MultiMap<String, File> grammarFileByFolder = new MultiMap<String, File>();
+		for (File grammarFile : toProcess) {
+			buildContext.refresh(grammarFile);
+			buildContext.removeMessages(grammarFile);
+			getLog().debug("Grammar file '" + grammarFile.getPath() + "' detected.");
+			String relPathBase = MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
+			getLog().debug("  ... relative path is: " + relPathBase + grammarFile.getName());
+			grammarFileByFolder.map(relPathBase, grammarFile);
+		}
+
+		List<List<String>> result = new ArrayList<List<String>>();
+		for (Map.Entry<String, List<File>> entry : grammarFileByFolder.entrySet()) {
+			List<String> folderArgs = new ArrayList<String>(args);
+			if (!folderArgs.contains("-package") && !entry.getKey().isEmpty()) {
+				Antlr4MojoArgsBuilder.appendOption(folderArgs, "-package", getPackageName(entry.getKey()));
+			}
+			for (File file : entry.getValue()) {
+				folderArgs.add(entry.getKey() + file.getName());
+			}
+			result.add(folderArgs);
+		}
+		return result;
 	}
 
-    @NotNull
-    private List<List<String>> processGrammarFiles(List<String> args, Set<File> grammarFiles,
-                                                   GrammarDependencies dependencies,
-                                                   Map<File, Set<String>> priorOutputs) throws IOException {
-        Set<File> toProcess = new HashSet<File>();
-        boolean configChanged = dependencies.isConfigChanged();
-        for (File grammarFile : grammarFiles) {
-            if (!needsProcessing(grammarFile, dependencies, configChanged)) {
-                continue;
-            }
-            Set<String> prev = dependencies.snapshotRelativeOutputs(grammarFile);
-            if (!prev.isEmpty()) {
-                priorOutputs.put(grammarFile, prev);
-            }
-            dependencies.clearGeneratedOutputs(grammarFile);
-            toProcess.add(grammarFile);
-        }
+	private Set<File> getImportFiles() throws InclusionScanException {
+		if (!libDirectory.exists()) {
+			return Collections.emptySet();
+		}
+		Set<String> importIncludes = new HashSet<String>(Arrays.asList("*.g4", "*.tokens"));
+		SourceInclusionScanner scan = new SimpleSourceInclusionScanner(importIncludes, Collections.<String>emptySet());
+		scan.addSourceMapping(new SuffixMapping("G4", "g4"));
+		return scan.getIncludedSources(libDirectory, null);
+	}
 
-        if (toProcess.isEmpty()) {
-            getLog().info("No grammars to process");
-            return Collections.emptyList();
-        }
+	private Set<File> getGrammarFiles() throws InclusionScanException {
+		// Copy injected excludes so shared/immutable Maven collections are never mutated.
+		Set<String> effectiveExcludes = excludes != null ? new HashSet<String>(excludes) : new HashSet<String>();
+		effectiveExcludes.add("imports/**");
+		SourceInclusionScanner scan = new SimpleSourceInclusionScanner(getIncludesPatterns(), effectiveExcludes);
+		scan.addSourceMapping(new SuffixMapping("g4", Collections.<String>emptySet()));
+		return scan.getIncludedSources(sourceDirectory, null);
+	}
 
-        MultiMap<String, File> grammarFileByFolder = new MultiMap<String, File>();
-        for (File grammarFile : toProcess) {
-            buildContext.refresh(grammarFile);
-            buildContext.removeMessages(grammarFile);
-            getLog().debug("Grammar file '" + grammarFile.getPath() + "' detected.");
-            String relPathBase = MojoUtils.findSourceSubdir(sourceDirectory, grammarFile);
-            getLog().debug("  ... relative path is: " + relPathBase + grammarFile.getName());
-            grammarFileByFolder.map(relPathBase, grammarFile);
-        }
+	private static String getPackageName(String relativeFolderPath) {
+		if (relativeFolderPath.contains("..")) {
+			throw new UnsupportedOperationException("Cannot handle relative paths containing '..'");
+		}
+		List<String> parts = new ArrayList<String>(Arrays.asList(relativeFolderPath.split("[/\\\\\\.]+")));
+		parts.removeAll(Collections.singleton(""));
+		return Utils.join(parts.iterator(), ".");
+	}
 
-        List<List<String>> result = new ArrayList<List<String>>();
-        for (Map.Entry<String, List<File>> entry : grammarFileByFolder.entrySet()) {
-            List<String> folderArgs = new ArrayList<String>(args);
-            if (!folderArgs.contains("-package") && !entry.getKey().isEmpty()) {
-                appendOption(folderArgs, "-package", getPackageName(entry.getKey()));
-            }
-            for (File file : entry.getValue()) {
-                folderArgs.add(entry.getKey() + file.getName());
-            }
-            result.add(folderArgs);
-        }
-        return result;
-    }
+	/**
+	 * Returns the include patterns that select grammar files, using every {@code .g4} file when none were configured.
+	 *
+	 * @return the include patterns that select grammar files, using every {@code .g4} file when none were configured
+	 */
+	public Set<String> getIncludesPatterns() {
+		return (includes == null || includes.isEmpty()) ? Collections.singleton("**/*.g4") : includes;
+	}
 
-    private Set<File> getImportFiles() throws InclusionScanException {
-        if (!libDirectory.exists()) {
-            return Collections.emptySet();
-        }
-        Set<String> importIncludes = new HashSet<String>(Arrays.asList("*.g4", "*.tokens"));
-        SourceInclusionScanner scan = new SimpleSourceInclusionScanner(importIncludes, Collections.<String>emptySet());
-        scan.addSourceMapping(new SuffixMapping("G4", "g4"));
-        return scan.getIncludedSources(libDirectory, null);
-    }
-
-    private Set<File> getGrammarFiles() throws InclusionScanException {
-        // Copy injected excludes so shared/immutable Maven collections are never mutated.
-        Set<String> effectiveExcludes = excludes != null ? new HashSet<String>(excludes) : new HashSet<String>();
-        effectiveExcludes.add("imports/**");
-        SourceInclusionScanner scan = new SimpleSourceInclusionScanner(getIncludesPatterns(), effectiveExcludes);
-        scan.addSourceMapping(new SuffixMapping("g4", Collections.<String>emptySet()));
-        return scan.getIncludedSources(sourceDirectory, null);
-    }
-
-    private static String getPackageName(String relativeFolderPath) {
-        if (relativeFolderPath.contains("..")) {
-            throw new UnsupportedOperationException("Cannot handle relative paths containing '..'");
-        }
-        List<String> parts = new ArrayList<String>(Arrays.asList(relativeFolderPath.split("[/\\\\\\.]+")));
-        parts.removeAll(Collections.singleton(""));
-        return Utils.join(parts.iterator(), ".");
-    }
-
-    /**
-     * Returns the include patterns that select grammar files, using every {@code .g4} file when none were configured.
-     *
-     * @return the include patterns that select grammar files, using every {@code .g4} file when none were configured
-     */
-    public Set<String> getIncludesPatterns() {
-        return (includes == null || includes.isEmpty()) ? Collections.singleton("**/*.g4") : includes;
-    }
-
-    private File getDependenciesStatusFile() {
-        if (!statusDirectory.exists()) {
-            statusDirectory.mkdirs();
-        }
-        return new File(statusDirectory, StaleOutputPruner.statusFileName(mojoExecution));
-    }
+	private File getDependenciesStatusFile() {
+		if (!statusDirectory.exists()) {
+			statusDirectory.mkdirs();
+		}
+		return new File(statusDirectory, StaleOutputPruner.statusFileName(mojoExecution));
+	}
 
 	private boolean needsProcessing(File grammarFile,
 									GrammarDependencies dependencies,
@@ -622,57 +658,7 @@ public class Antlr4Mojo extends AbstractMojo {
 	}
 
 	private String computeConfigFingerprint() throws IOException {
-		StringBuilder sb = new StringBuilder(256);
-		appendProperty(sb, "version", Tool.VERSION);
-		appendProperty(sb, "atn", atn);
-		appendProperty(sb, "listener", listener);
-		appendProperty(sb, "visitor", visitor);
-		appendProperty(sb, "treatWarningsAsErrors", treatWarningsAsErrors);
-		appendProperty(sb, "forceATN", forceATN);
-		appendProperty(sb, "exactOutputDir", exactOutputDir);
-		appendProperty(sb, "messageFormat", trimmedOrEmpty(messageFormat));
-		appendProperty(sb, "longMessages", longMessages);
-		appendProperty(sb, "splitParser", splitParser);
-		if (staticLexerDfa) {
-			appendProperty(sb, "staticLexerDfa", true);
-		}
-		if (staticParserDfa) {
-			appendProperty(sb, "staticParserDfa", true);
-		}
-		appendProperty(sb, "inputEncoding", trimmedOrEmpty(inputEncoding));
-		appendProperty(sb, "outputEncoding", trimmedOrEmpty(outputEncoding));
-		appendProperty(sb, "outputDir", MojoUtils.normalizedPathString(outputDirectory));
-		appendProperty(sb, "libDir", MojoUtils.normalizedPathString(libDirectory));
-		appendSortedOptions(sb);
-		if (arguments != null) {
-			for (String arg : arguments) {
-				sb.append("arg:").append(arg).append('\n');
-			}
-		}
-		return MojoUtils.sha256Hex(sb.toString());
-	}
-
-	private static void appendProperty(StringBuilder sb, String key, Object value) {
-		sb.append(key).append('=').append(value).append('\n');
-	}
-
-	private static String trimmedOrEmpty(String value) {
-		return value != null ? value.trim() : "";
-	}
-
-	private void appendSortedOptions(StringBuilder sb) {
-		if (options == null || options.isEmpty()) {
-			return;
-		}
-		Map<String, String> sorted = new TreeMap<String, String>();
-		for (Map.Entry<String, String> entry : options.entrySet()) {
-			if (entry.getKey() != null) {
-				sorted.put(entry.getKey(), entry.getValue());
-			}
-		}
-		for (Map.Entry<String, String> entry : sorted.entrySet()) {
-			appendProperty(sb, "opt:" + entry.getKey(), entry.getValue());
-		}
+		return Antlr4MojoConfigFingerprint.compute(this);
 	}
 
 	private final class CustomTool extends Tool {

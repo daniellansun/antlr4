@@ -44,7 +44,17 @@ public class DirectLL2Switch extends OutputModelObject {
 	public final List<CollisionArm> collisionArms;
 
 	/**
-	 * Creates a bounded strong-{@code SLL(2)} dispatch helper model.
+	 * When {@code true} (used for {@link StarBlock}), the helper accepts
+	 * {@code int _s} so entry passes {@code stateNumber} and loop-back passes
+	 * {@code loopBackStateNumber}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final boolean parameterizedState;
+
+	/**
+	 * Creates a bounded strong-{@code SLL(2)} dispatch helper model with fixed
+	 * {@code stateNumber}.
 	 *
 	 * @param factory active output-model factory
 	 * @param decision ATN decision index
@@ -60,6 +70,29 @@ public class DirectLL2Switch extends OutputModelObject {
 						   List<DirectCase> directCases,
 						   List<CollisionArm> collisionArms)
 	{
+		this(factory, decision, stateNumber, helperName, directCases, collisionArms, false);
+	}
+
+	/**
+	 * Creates a bounded strong-{@code SLL(2)} dispatch helper model.
+	 *
+	 * @param factory active output-model factory
+	 * @param decision ATN decision index
+	 * @param stateNumber ATN decision state number
+	 * @param helperName collision-proof Java helper method name
+	 * @param directCases non-colliding {@code LA(1)} fast-return arms
+	 * @param collisionArms colliding {@code LA(1)} arms with {@code LA(2)} dispatches
+	 * @param parameterizedState {@code true} when callers pass the active ATN state number
+	 * @since 4.13.2.25
+	 */
+	public DirectLL2Switch(OutputModelFactory factory,
+						   int decision,
+						   int stateNumber,
+						   String helperName,
+						   List<DirectCase> directCases,
+						   List<CollisionArm> collisionArms,
+						   boolean parameterizedState)
+	{
 		super(factory);
 		this.decision = decision;
 		this.stateNumber = stateNumber;
@@ -68,6 +101,7 @@ public class DirectLL2Switch extends OutputModelObject {
 			? Collections.<DirectCase>emptyList()
 			: Collections.unmodifiableList(directCases);
 		this.collisionArms = Collections.unmodifiableList(collisionArms);
+		this.parameterizedState = parameterizedState;
 	}
 
 	/**

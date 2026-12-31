@@ -248,12 +248,13 @@ final class JavaCompactLayoutOptimizer {
 		Class<?> cls = op.getClass();
 		if (cls == MatchToken.class) {
 			MatchToken m = (MatchToken) op;
-			if (!m.verifiedLL1 && !target.supportsFusedStateMatch()) {
+			if (m.softKeywordText == null && !m.verifiedLL1 && !target.supportsFusedStateMatch()) {
 				return 0;
 			}
 			int labelLen = (m.labels != null && !m.labels.isEmpty()) ? 24 * m.labels.size() : 0;
 			int nameLen = m.name != null ? m.name.length() : 8;
-			return 22 + nameLen + labelLen;
+			int kwLen = m.softKeywordText != null ? m.softKeywordText.length() + 4 : 0;
+			return 22 + nameLen + labelLen + kwLen;
 		}
 		if (cls == Wildcard.class) {
 			return target.supportsFusedStateMatch() ? 28 : 0;
@@ -389,6 +390,12 @@ final class JavaCompactLayoutOptimizer {
 						&& c.label == null && (c.preamble == null || c.preamble.isEmpty())
 						&& ((AltBlock) c).deferredRule == null && ((AltBlock) c).deferredLeftRecRule == null
 						&& (cls != OptionalBlock.class || ((OptionalBlock) c).getSingleTokenMatch() == null)) {
+					return true;
+				}
+				if (cls == StarBlock.class
+						&& c.label == null && (c.preamble == null || c.preamble.isEmpty())
+						&& ((StarBlock) c).getSingleTokenMatch() == null
+						&& ((StarBlock) c).directPrecSwitch == null) {
 					return true;
 				}
 				if (c instanceof LL1AltBlock && ((LL1AltBlock) c).defaultArmAlt != null

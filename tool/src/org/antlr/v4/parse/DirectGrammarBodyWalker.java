@@ -443,6 +443,9 @@ final class DirectGrammarBodyWalker {
 		int n = node.getChildCount();
 		int idx = 0;
 		ActionAST arg = null;
+		if (idx < n && node.getChild(idx).getType() == ANTLRParser.TEMPLATE_ARGS) {
+			idx++;
+		}
 		if (idx < n && node.getChild(idx).getType() == ANTLRParser.ARG_ACTION) {
 			GrammarAST a = (GrammarAST) node.getChild(idx++);
 			if (!(a instanceof ActionAST)) {

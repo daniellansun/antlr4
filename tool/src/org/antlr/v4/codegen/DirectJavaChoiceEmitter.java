@@ -400,7 +400,7 @@ final class DirectJavaChoiceEmitter {
 		}
 		else if (c.compactTwoAlt) {
 			w.s("if ((_alt = ");
-			emitLl2OrSyncPredict(w, c);
+			emitChoicePredict(w, c);
 			w.ln(") == 1) {").push("\t");
 			DirectJavaOpEmitter.emitOpAt(w, parser, tokenLabelType, "alts", c.alts, 0, children);
 			w.pop().nl().c('}');
@@ -408,7 +408,7 @@ final class DirectJavaChoiceEmitter {
 		}
 		else if (c.label == null && !hasPreamble) {
 			w.s("switch ( ");
-			emitLl2OrSyncPredict(w, c);
+			emitChoicePredict(w, c);
 			w.ln(" ) {");
 			emitNumberedSwitchArms(w, parser, c.alts, true, tokenLabelType, children);
 			w.nl().c('}');
@@ -421,6 +421,11 @@ final class DirectJavaChoiceEmitter {
 			emitNumberedSwitchArms(w, parser, c.alts, true, tokenLabelType, children);
 			w.nl().c('}');
 		}
+	}
+
+	private static void emitChoicePredict(DirectJavaWriter w, org.antlr.v4.codegen.model.Choice c) throws IOException {
+		if (c.directLl2 != null) { w.s(c.directLl2.helperName).s("()"); }
+		else { w.s("_syncPredict(").i(c.stateNumber).s(", ").i(c.decision).c(')'); }
 	}
 
 	private static void emitAltDispatch(DirectJavaWriter w, Parser parser, AltBlock c,
@@ -489,31 +494,22 @@ final class DirectJavaChoiceEmitter {
 		}
 		else if (c.alts.size() <= 1) {
 			w.s("if ( ");
-			emitLl2OrSyncPredict(w, c);
+			emitChoicePredict(w, c);
 			w.s("==").s(greedy ? "1" : "2").ln(" ) {").push("\t");
 			DirectJavaOpEmitter.emitOpAt(w, parser, tokenLabelType, "alts", c.alts, 0, children);
 			w.pop().nl().c('}');
 		}
 		else {
 			w.s("switch ( ");
-			emitLl2OrSyncPredict(w, c);
+			emitChoicePredict(w, c);
 			w.ln(" ) {");
 			emitNumberedSwitchArms(w, parser, c.alts, greedy, tokenLabelType, children);
 			w.nl().c('}');
 		}
 	}
 
-	private static void emitLl2OrSyncPredict(DirectJavaWriter w, AltBlock c) throws IOException {
-		if (c.directLl2 != null) {
-			w.s(c.directLl2.helperName).s("()");
-		}
-		else {
-			w.s("_syncPredict(").i(c.stateNumber).s(", ").i(c.decision).c(')');
-		}
-	}
-
 	/**
-	 * Writes a full-ATN star loop, including a direct precedence switch when one is attached.
+	 * Writes a full-ATN star loop, including a direct precedence or LL(2) switch when attached.
 	 *
 	 * @param w destination writer
 	 * @param parser parser being generated
@@ -548,6 +544,10 @@ final class DirectJavaChoiceEmitter {
 				w.pop().nl().s("\t\tbreak;");
 			}
 			w.pop().nl().ln("\t}").c('}');
+			return;
+		}
+		if (c.directLl2 != null) {
+			DirectJavaLl2ChoiceSupport.emitStarBlockLl2(w, parser, c, tokenLabelType, children);
 			return;
 		}
 		w.s("_alt = _syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(");")

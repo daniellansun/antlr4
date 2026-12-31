@@ -38,14 +38,16 @@ final class LegacySemanticFallback {
 	 *
 	 * @param g grammar being processed
 	 * @param ruleData the rule data
+	 * @return {@code true} when any soft-keyword {@code <text='...'>} option was observed
 	 */
-	static void checkBasicSemantics(Grammar g, RuleCollectorData ruleData) {
+	static boolean checkBasicSemantics(Grammar g, RuleCollectorData ruleData) {
 		RuleCollector wrapper = new RuleCollector(g);
 		wrapper.rules = ruleData.rules;
 		wrapper.ruleToAltLabels.putAll(ruleData.ruleToAltLabels);
 		wrapper.altLabelToRuleName = ruleData.altLabelToRuleName;
 		BasicSemanticChecks basics = new BasicSemanticChecks(g, wrapper);
 		basics.process();
+		return basics.hasSoftKeywords();
 	}
 
 	/**

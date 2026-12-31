@@ -76,6 +76,10 @@ tokens {
     PRIVATE;
     PROTECTED;
     TREE_GRAMMAR;
+
+    // Parameterized grammar rules (NG12)
+    RULE_PARAMS;
+    TEMPLATE_ARGS;
 }
 
 // Include the copyright in this source and also the generated source
@@ -326,6 +330,7 @@ parserRule
 	  // reject any rules that make no sense, such as lexer rules in
 	  // a pure parser or tree parser.
 	  RULE_REF
+	  ruleTypeParams?
 
 	  // Immediately following the rulename, there may be a specification
 	  // of input parameters for the rule. We do not do anything with the
@@ -366,9 +371,13 @@ parserRule
 
       exceptionGroup
 
-      -> ^( RULE<RuleAST> RULE_REF ARG_ACTION<ActionAST>?
+      -> ^( RULE<RuleAST> RULE_REF ruleTypeParams? ARG_ACTION<ActionAST>?
       		ruleReturns? throwsSpec? localsSpec? rulePrequels? ruleBlock exceptionGroup*
       	  )
+    ;
+
+ruleTypeParams
+    : LT id (COMMA id)* GT -> ^(RULE_PARAMS[$LT,"RULE_PARAMS"] id+)
     ;
 
 // Many language targets support exceptions and the rule will
@@ -441,9 +450,12 @@ localsSpec : LOCALS^ ARG_ACTION<ActionAST> ;
 // an @declarations {} section, where local variables are declared
 // in order that the generated code is C89 copmliant.
 //
-/** Match stuff like @init {int i;} */
+/** Match stuff like @init {int i;} or @inline */
 ruleAction
-	:	AT id ACTION -> ^(AT id ACTION<ActionAST>)
+	:	AT id
+		(	{"inline".equals($id.text)}?=> (ACTION -> ^(AT id ACTION<ActionAST>) | -> ^(AT id))
+		|	ACTION -> ^(AT id ACTION<ActionAST>)
+		)
 	;
 
 // A set of alts, rewritten as a BLOCK for generic processing
@@ -819,9 +831,33 @@ if ( options!=null ) {
 	Grammar.setNodeOptions($tree, options);
 }
 }
-    :	RULE_REF ARG_ACTION? elementOptions? -> ^(RULE_REF<RuleRefAST> ARG_ACTION<ActionAST>? elementOptions?)
+    :	RULE_REF
+    	(	(LT templateArgList GT)=> templateArgs ARG_ACTION? elementOptions?
+    		-> ^(RULE_REF<RuleRefAST> templateArgs ARG_ACTION<ActionAST>? elementOptions?)
+    	|	ARG_ACTION? elementOptions?
+    		-> ^(RULE_REF<RuleRefAST> ARG_ACTION<ActionAST>? elementOptions?)
+    	)
     ;
     catch [RecognitionException re] { throw re; } // pass upwards to element
+
+templateArgs
+    :	LT templateArgList GT -> ^(TEMPLATE_ARGS[$LT,"TEMPLATE_ARGS"] templateArgList)
+    ;
+
+templateArgList
+    :	templateArg (COMMA templateArg)* -> templateArg+
+    ;
+
+templateArg
+    :	RULE_REF
+    	(	(LT templateArgList GT)=> templateArgs -> ^(RULE_REF<RuleRefAST> templateArgs)
+    	|	-> ^(RULE_REF<RuleRefAST>)
+    	)
+    |	TOKEN_REF      -> ^(TOKEN_REF<TerminalAST>)
+    |	STRING_LITERAL -> ^(STRING_LITERAL<TerminalAST>)
+    |	notSet
+    |	block
+    ;
 
 // ---------------
 // Character Range

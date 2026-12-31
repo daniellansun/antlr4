@@ -287,7 +287,27 @@ final class PredicateCseSupport {
 		Lexer lex = extractLexer(recognizer, null);
 		PredicateRuntimeSymbolResolver resolver = new PredicateRuntimeSymbolResolver(recognizer,
 			lex != null ? lex.getClass() : null, lex != null ? lex.getChannelNames() : null);
-		return PredicateAllowListMatcher.canonicalize(text, resolver);
+		return PredicateAllowListMatcher.canonicalize(text, resolver, recognizer instanceof Parser);
+	}
+
+	static boolean isForwardOnlyForRecognizer(@NotNull Recognizer<?, ?> recognizer,
+											  @NotNull SemanticContext.Predicate pred)
+	{
+		if (pred.isCtxDependent) {
+			return false;
+		}
+		ClassPredPolicy policy = CLASS_POLICY.get(recognizer.getClass());
+		if (!policy.eligible) {
+			return false;
+		}
+		String text = recognizer.getSempredText(pred.ruleIndex, pred.predIndex);
+		if (text == null) {
+			return false;
+		}
+		Lexer lex = extractLexer(recognizer, null);
+		PredicateRuntimeSymbolResolver resolver = new PredicateRuntimeSymbolResolver(recognizer,
+			lex != null ? lex.getClass() : null, lex != null ? lex.getChannelNames() : null);
+		return PredicateAllowListMatcher.canonicalize(text, resolver, recognizer instanceof Parser, true) != null;
 	}
 
 	/**
@@ -469,7 +489,8 @@ final class PredicateCseSupport {
 				}
 			}
 			String text = recognizer.getSempredText(pred.ruleIndex, pred.predIndex);
-			String canon = text != null ? PredicateAllowListMatcher.canonicalize(text, adHocResolver) : null;
+			String canon = text != null
+				? PredicateAllowListMatcher.canonicalize(text, adHocResolver, recognizer instanceof Parser) : null;
 			int assigned = 0;
 			if (canon != null) {
 				if (adHocCanonToId == null) {
@@ -722,7 +743,8 @@ final class PredicateCseSupport {
 										 int nextId)
 	{
 		String text = recognizer.getSempredText(ruleIdx, predIdx);
-		String canon = text != null ? PredicateAllowListMatcher.canonicalize(text, resolver) : null;
+		String canon = text != null
+			? PredicateAllowListMatcher.canonicalize(text, resolver, recognizer instanceof Parser) : null;
 		if (canon == null) {
 			return 0;
 		}

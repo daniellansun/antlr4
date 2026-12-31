@@ -251,6 +251,53 @@ final class TokenListSupport {
 	}
 
 	/**
+	 * Compares the text of the token at {@code index} against {@code expected}
+	 * without materializing a {@link CommonToken} or slicing a {@link String}
+	 * when the slot is stored in packed SoA form.
+	 *
+	 * @param list backing token list
+	 * @param index valid token index in {@code [0, list.size)}
+	 * @param expected expected text (may be {@code null})
+	 * @return {@code true} iff the token text equals {@code expected}
+	 */
+	static boolean textEqualsAt(TokenList list, int index, String expected) {
+		if (!list.packedMode) {
+			return SoftKeywordSupport.tokenTextEquals(list.getObjectFast(index), expected);
+		}
+		Token existing = list.getExistingObject(index);
+		if (existing != null) {
+			return SoftKeywordSupport.tokenTextEquals(existing, expected);
+		}
+		int c = index >>> TokenList.CHUNK_SHIFT;
+		int off = index & TokenList.CHUNK_MASK;
+		byte[][] deltas = list.packedDeltaChunks;
+		byte[] delta = (deltas != null && c < deltas.length) ? deltas[c] : null;
+		int pIdx = list.chunkPackedBase[c] + (delta == null ? off : (delta[off] & 0xFF));
+		int page = pIdx >>> TokenList.PACKED_SHIFT;
+		int pOff = pIdx & TokenList.PACKED_MASK;
+		long mA = list.packedMetaA[page][pOff];
+		long[] pageB = list.packedMetaB[page];
+		int start;
+		int stop;
+		if (pageB == null) {
+			if (mA < 0L) {
+				start = lineFreeStart(mA);
+				stop = start + lineFreeLen(mA) - 1;
+			}
+			else {
+				start = (int) (mA >>> TokenList.COMPACT_START_SHIFT);
+				stop = start + ((int) ((mA >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL)) - 1;
+			}
+		}
+		else {
+			start = (int) (mA >>> 32) & 0x7FFFFFFF;
+			stop = (int) (pageB[pOff] >>> 32);
+		}
+		CharStream input = list.packedSource != null ? list.packedSource.getItem2() : null;
+		return SoftKeywordSupport.textEqualsStreamRange(input, start, stop, expected);
+	}
+
+	/**
 	 * Scans a pure-packed chunk (no materialized {@link Token} objects) in
 	 * {@code [off, end)} for the first slot matching {@code targetChannel} or
 	 * {@link Token#EOF}.

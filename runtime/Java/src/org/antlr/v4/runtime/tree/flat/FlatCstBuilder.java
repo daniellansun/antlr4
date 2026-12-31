@@ -94,8 +94,14 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	@NotNull
 	public static FlatCstBuilder begin(@NotNull Parser parser) {
 		Objects.requireNonNull(parser, "parser");
-		return new FlatCstBuilder(parser, parser.getInputStream(), parser.getRuleNames(),
-			FlatCstParserSupport.beginSession(parser), true);
+		FlatCstParserSupport.SessionState state = FlatCstParserSupport.beginSession(parser);
+		try {
+			return new FlatCstBuilder(parser, parser.getInputStream(), parser.getRuleNames(), state, true);
+		}
+		catch (RuntimeException | Error ex) {
+			FlatCstParserSupport.endSession(parser, state);
+			throw ex;
+		}
 	}
 
 	/**
@@ -606,6 +612,30 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 			}
 		}
 		FlatCstBuilderOps.matchSlowDispatch(this, FlatCstBuilderOps.OP_MATCH_STATE, state, ttype, 0, 0L);
+	}
+
+	/**
+	 * Sets {@code state} and matches soft-keyword {@code ttype} with exact text
+	 * {@code literal} using zero-allocation packed verification on the happy path.
+	 *
+	 * @param state ATN state
+	 * @param ttype expected token type
+	 * @param literal expected soft-keyword surface text
+	 * @throws RecognitionException on unrecoverable mismatch
+	 * @since 4.13.2.25
+	 */
+	public void matchKw(int state, int ttype, @NotNull String literal) throws RecognitionException {
+		Parser p = parser;
+		CommonTokenStream cts = fastCommon;
+		if (p != null && cts != null) {
+			p.setState(state);
+			int tokIdx = FlatCstParserSupport.tryMatchKwPacked(p, cts, ttype, literal);
+			if (tokIdx >= 0) {
+				appendTerminalFast(tokIdx);
+				return;
+			}
+		}
+		FlatCstBuilderOps.matchKwSlow(this, state, ttype, literal);
 	}
 
 	/**

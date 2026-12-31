@@ -81,6 +81,76 @@ final class LexerModeMinterms {
 	}
 
 	/**
+	 * Builds an immutable {@link LexerModeMinterms} partition directly from
+	 * validated strictly-ascending AOT v2 non-ASCII boundaries
+	 * ({@code boundaries[0] == 128}, {@code 1 <= boundaries.length <= 128},
+	 * {@code boundaries[k] <= MAX_CODE_POINT}).
+	 */
+	@NotNull
+	static LexerModeMinterms fromAotBoundaries(@NotNull int[] boundaries) {
+		final int mCount = boundaries.length;
+		final char[] pageBase = new char[BMP_PAGES];
+		final byte[] scratchPages = new byte[BMP_PAGES * PAGE_SIZE];
+		int uniquePages = 0;
+		final byte[] pageBuf = new byte[PAGE_SIZE];
+		int bIdx = 0;
+		for (int p = 0; p < BMP_PAGES; p++) {
+			int cpBase = p << 8;
+			for (int off = 0; off < PAGE_SIZE; off++) {
+				int cp = cpBase | off;
+				if (cp < 128) {
+					pageBuf[off] = 0;
+				}
+				else {
+					while (bIdx + 1 < mCount && boundaries[bIdx + 1] <= cp) {
+						bIdx++;
+					}
+					pageBuf[off] = (byte) bIdx;
+				}
+			}
+			int found = -1;
+			for (int u = 0; u < uniquePages; u++) {
+				int uBase = u << 8;
+				boolean eq = true;
+				for (int off = 0; off < PAGE_SIZE; off++) {
+					if (scratchPages[uBase | off] != pageBuf[off]) {
+						eq = false;
+						break;
+					}
+				}
+				if (eq) {
+					found = u;
+					break;
+				}
+			}
+			if (found < 0) {
+				found = uniquePages++;
+				System.arraycopy(pageBuf, 0, scratchPages, found << 8, PAGE_SIZE);
+			}
+			pageBase[p] = (char) (found << 8);
+		}
+		final byte[] bmpBytes = java.util.Arrays.copyOf(scratchPages, uniquePages << 8);
+		while (bIdx + 1 < mCount && boundaries[bIdx + 1] <= BMP_LIMIT) {
+			bIdx++;
+		}
+		if (bIdx == mCount - 1) {
+			return new LexerModeMinterms(mCount, uniquePages, pageBase, bmpBytes, null, bIdx, new int[0]);
+		}
+		int smpStart = bIdx;
+		int count = mCount - smpStart;
+		int[] smp = new int[count * 3];
+		for (int k = 0; k < count; k++) {
+			int idx = smpStart + k;
+			int lo = Math.max(BMP_LIMIT, boundaries[idx]);
+			int hi = (idx + 1 < mCount) ? boundaries[idx + 1] - 1 : MAX_CODE_POINT;
+			smp[k * 3] = lo;
+			smp[k * 3 + 1] = hi;
+			smp[k * 3 + 2] = idx;
+		}
+		return new LexerModeMinterms(mCount, uniquePages, pageBase, bmpBytes, null, -1, smp);
+	}
+
+	/**
 	 * Returns the cached minterm partition for lexer {@code mode}, computing
 	 * and publishing it lazily inside {@link AtnOptRegistry} on first access.
 	 */

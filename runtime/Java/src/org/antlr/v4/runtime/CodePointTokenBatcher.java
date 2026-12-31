@@ -53,6 +53,7 @@ final class CodePointTokenBatcher {
 		}
 		CodePointCharStream input = (CodePointCharStream) rawInput;
 		LexerATNSimulator interp = recog._interp;
+		interp.atn.onLexerModeAccessed(recog._mode);
 		final int keepChannel = discardOffChannel ? targetChannel : -1;
 		if (sink.lineFreeState == 0) {
 			initLineFreeState(recog, input, interp, sink);

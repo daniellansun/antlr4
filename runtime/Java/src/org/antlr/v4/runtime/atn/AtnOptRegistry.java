@@ -56,8 +56,8 @@ final class AtnOptRegistry {
 	/** Published minterm-table slot value for modes proven ineligible. */
 	static final Object NO_MINTERMS = new Object();
 
-	private static final Object[] EMPTY_SLOTS = new Object[0];
-	private static final LexerMintermEdgeCache[] EMPTY_MINTERM_EDGES = new LexerMintermEdgeCache[0];
+	static final Object[] EMPTY_SLOTS = new Object[0];
+	static final LexerMintermEdgeCache[] EMPTY_MINTERM_EDGES = new LexerMintermEdgeCache[0];
 
 	@NotNull
 	final ATN atn;
@@ -202,6 +202,10 @@ final class AtnOptRegistry {
 	@Nullable
 	volatile Object[] aotLexerTables;
 
+	/** Immutable per-mode AOT {@code EF8} non-ASCII sidecars retained across {@link ATN#clearDFA()}. */
+	@Nullable
+	volatile Object[] aotNonAsciiSidecars;
+
 	/** Registered lazy {@code EF9} AOT parser blob source, or {@code null} when disabled. */
 	@Nullable
 	volatile Object aotParserSource;
@@ -223,7 +227,7 @@ final class AtnOptRegistry {
 	volatile StaticParserDfaDecoder.PrecedenceAotEntry[] aotPrecedenceTables;
 
 	/** Set under {@code synchronized (this)} once {@link #resetKeywordModeDfas()} has detached this registry. */
-	private boolean dropped;
+	boolean dropped;
 
 	AtnOptRegistry(@NotNull ATN atn, int structuralEpoch) {
 		this.atn = atn;
@@ -477,6 +481,21 @@ final class AtnOptRegistry {
 	}
 
 	/**
+	 * Copy-on-write removal of {@code modeMintermEdges[mode]} during lexer mode
+	 * eviction ({@code NG1}), serialized with {@link #publishMintermEdgeCache}
+	 * so concurrent readers never observe torn updates.
+	 */
+	synchronized void clearMintermEdgeCache(int mode) {
+		LexerMintermEdgeCache[] cur = modeMintermEdges;
+		if (mode < 0 || mode >= cur.length || cur[mode] == null) {
+			return;
+		}
+		LexerMintermEdgeCache[] next = Arrays.copyOf(cur, cur.length);
+		next[mode] = null;
+		modeMintermEdges = next;
+	}
+
+	/**
 	 * Returns the published {@link FlatParserDfaTable} for {@code decision},
 	 * or {@code null} if not compiled or skipped (lock-free).
 	 */
@@ -594,19 +613,24 @@ final class AtnOptRegistry {
 		}
 	}
 
-	/** Clears {@code nonAsciiTables[mode]} unconditionally on direct lexer {@link DFA#clear()}. */
+	/** Clears {@code nonAsciiTables[mode]} on direct lexer {@link DFA#clear()}, preserving any AOT {@code EF8} sidecar. */
 	void clearNonAsciiSidecar(int mode) {
 		Object[] cur = nonAsciiTables;
-		if (mode < 0 || mode >= cur.length || cur[mode] == null) {
+		Object[] aot = aotNonAsciiSidecars;
+		Object seed = (aot != null && mode >= 0 && mode < aot.length) ? aot[mode] : null;
+		if (mode < 0 || (mode >= cur.length && seed == null) || (mode < cur.length && cur[mode] == seed)) {
 			return;
 		}
 		synchronized (this) {
 			cur = nonAsciiTables;
-			if (mode < cur.length && cur[mode] != null) {
-				Object[] next = Arrays.copyOf(cur, cur.length);
-				next[mode] = null;
-				nonAsciiTables = next;
+			aot = aotNonAsciiSidecars;
+			seed = (aot != null && mode < aot.length) ? aot[mode] : null;
+			if (seed == null && (mode >= cur.length || cur[mode] == null)) {
+				return;
 			}
+			Object[] next = Arrays.copyOf(cur, Math.max(cur.length, mode + 1));
+			next[mode] = seed;
+			nonAsciiTables = next;
 		}
 	}
 
@@ -645,16 +669,27 @@ final class AtnOptRegistry {
 		if (st != null) {
 			st.clearDecision(this, decision);
 		}
-		else if (flatTables != null || flatParserGuards != null) {
-			publishFlatTable(decision, null);
+		else if (flatTables != null || flatParserGuards != null || aotParserTables != null) {
+			clearAndReseedFlatTable(decision);
 		}
 	}
 
-	/** Installs or clears the opt-in {@link DfaEvictor} ({@code F25-EVICT}). */
-	synchronized void setDfaEvictor(@Nullable DfaEvictor evictor) {
-		if (!dropped && isCurrent()) {
-			dfaEvictor = evictor;
+	/** Leaf-locked clear + AOT re-seed for {@code decision} preserving {@code slot -> reg} order ({@code NG4}). */
+	synchronized void clearAndReseedFlatTable(int decision) {
+		FlatParserDfaTable[] aot = aotParserTables;
+		FlatParserDfaTable seed = (aot != null && decision >= 0 && decision < aot.length) ? aot[decision] : null;
+		publishFlatTableWithGuards(decision, seed, null);
+	}
+
+	/** Installs or clears the opt-in {@link DfaEvictor} ({@code F25-EVICT} / {@code NG1}). */
+	synchronized boolean setDfaEvictor(@Nullable DfaEvictor evictor) {
+		if (dropped || !isCurrent()) {
+			return false;
 		}
+		boolean wasActive = dfaEvictor != null;
+		dfaEvictor = evictor;
+		DfaEvictor.updateActiveEvictorCount(wasActive, evictor != null);
+		return true;
 	}
 
 	/** Cold-only {@code DFA.addState} hook forwarding to {@link #dfaEvictor} when configured ({@code <= 35 B}). */
@@ -662,6 +697,49 @@ final class AtnOptRegistry {
 		DfaEvictor ev = dfaEvictor;
 		if (ev != null) {
 			ev.recordStateAdded(atn, decision, null);
+		}
+	}
+
+	/** Cold-only {@code DFA.addState} hook resolving lexer {@link TokensStartState#modeIndex} ({@code NG1}). */
+	void onDfaStateAdded(@NotNull DFA dfa) {
+		DfaEvictor ev = dfaEvictor;
+		if (ev == null) {
+			return;
+		}
+		int id;
+		if (dfa.atnStartState instanceof TokensStartState) {
+			int mode = ((TokensStartState) dfa.atnStartState).modeIndex;
+			if (mode < 0) {
+				mode = resolveModeFallback(dfa);
+			}
+			if (mode < 0) {
+				return;
+			}
+			id = -(mode + 1);
+		}
+		else {
+			id = dfa.decision;
+		}
+		ev.recordStateAdded(atn, id, null);
+	}
+
+	private int resolveModeFallback(@NotNull DFA dfa) {
+		DFA[] modes = atn.modeToDFA;
+		if (modes != null) {
+			for (int i = 0; i < modes.length; i++) {
+				if (modes[i] == dfa) {
+					return i;
+				}
+			}
+		}
+		return -1;
+	}
+
+	/** Check-before-write lexer mode warm touch ({@code <= 35 B}). */
+	void touchLexerMode(int mode) {
+		DfaEvictor ev = dfaEvictor;
+		if (ev != null) {
+			ev.recordModeWarmTouch(mode);
 		}
 	}
 
@@ -757,12 +835,17 @@ final class AtnOptRegistry {
 			if (modeMintermEdges.length != 0) {
 				modeMintermEdges = EMPTY_MINTERM_EDGES;
 			}
-			if (nonAsciiTables.length != 0) {
+			if (aotNonAsciiSidecars != null) {
+				nonAsciiTables = AtnAotRegistrySupport.seedNonAsciiSidecarsFromAot(aotNonAsciiSidecars);
+			}
+			else if (nonAsciiTables.length != 0) {
 				nonAsciiTables = EMPTY_SLOTS;
 			}
 			flatAtnQuiescent = false;
 			flatGlobalWarmHits = 0;
-			flatTables = null;
+			flatTables = aotParserTables != null
+				? AtnAotRegistrySupport.seedFlatTablesFromAot(aotParserTables, null)
+				: null;
 			flatParserGuards = null;
 			fp = flatParserState;
 			ev = dfaEvictor;
@@ -781,6 +864,8 @@ final class AtnOptRegistry {
 				return;
 			}
 			this.aotLexerSource = source;
+			this.aotLexerTables = null;
+			this.aotNonAsciiSidecars = null;
 			this.aotLexerRegistered = true;
 		}
 	}
@@ -793,24 +878,7 @@ final class AtnOptRegistry {
 
 	@Nullable
 	Object publishAotLexerTable(int mode, @Nullable Object table) {
-		if (mode < 0) {
-			return null;
-		}
-		Object value = table != null ? table : NO_AOT_LEXER_TABLE;
-		synchronized (this) {
-			if (dropped || !isCurrent()) {
-				return null;
-			}
-			Object[] cur = this.aotLexerTables;
-			if (cur != null && mode < cur.length && cur[mode] != null) {
-				return cur[mode];
-			}
-			int newLen = Math.max(mode + 1, cur != null ? cur.length : atn.modeToStartState.size());
-			Object[] next = cur != null ? Arrays.copyOf(cur, newLen) : new Object[newLen];
-			next[mode] = value;
-			this.aotLexerTables = next;
-			return value;
-		}
+		return AtnAotRegistrySupport.publishAotLexerTableAndSidecar(this, mode, table, null);
 	}
 
 	/** Fast-gate remaining {@code false} when no grammar registered an opt-in AOT parser. */
@@ -822,6 +890,8 @@ final class AtnOptRegistry {
 				return;
 			}
 			this.aotParserSource = source;
+			this.aotParserTables = null;
+			this.aotPrecedenceTables = null;
 			this.aotParserRegistered = true;
 			anyAotParserRegistered = true;
 		}
@@ -859,33 +929,14 @@ final class AtnOptRegistry {
 		return (arr != null && decision < arr.length) ? arr[decision] : null;
 	}
 
-	private synchronized void ensureAotParserDecoded() {
-		if (this.aotParserTables != null || dropped || !isCurrent()) {
-			return;
-		}
-		Object src = this.aotParserSource;
-		this.aotParserSource = null;
-		if (!(src instanceof StaticParserDfaSupport.BlobSource)) {
-			this.aotPrecedenceTables = new StaticParserDfaDecoder.PrecedenceAotEntry[0];
-			this.aotParserTables = new FlatParserDfaTable[0];
-			this.aotParserRegistered = false;
-			return;
-		}
-		StaticParserDfaDecoder.DecodedParserBundle bundle =
-			StaticParserDfaDecoder.decode(atn, (StaticParserDfaSupport.BlobSource) src);
-		if (dropped || !isCurrent()) {
-			return;
-		}
-		if (bundle == null) {
-			this.aotPrecedenceTables = new StaticParserDfaDecoder.PrecedenceAotEntry[0];
-			this.aotParserTables = new FlatParserDfaTable[0];
-			this.aotParserRegistered = false;
-			return;
-		}
-		// Always publish aotPrecedenceTables before aotParserTables so readers seeing
-		// non-null aotParserTables are guaranteed a non-null aotPrecedenceTables.
-		this.aotPrecedenceTables = bundle.precedenceEntries;
-		this.aotParserTables = bundle.nonPrecTables;
+	static void configureMaxDfaStates(@NotNull ATN atn, int maxStates, @NotNull DfaEvictionPolicy policy) {
+		DfaEvictor.configureMaxDfaStates(atn, maxStates, policy);
+	}
+	static void configureMaxDfaBytes(@NotNull ATN atn, long maxBytes, @NotNull DfaEvictionPolicy policy) {
+		DfaEvictor.configureMaxDfaBytes(atn, maxBytes, policy);
+	}
+	private void ensureAotParserDecoded() {
+		AtnAotRegistrySupport.ensureAotParserDecoded(this);
 	}
 
 	/**
@@ -898,58 +949,6 @@ final class AtnOptRegistry {
 	 * returns {@link #NO_KEYWORD_TABLE}.
 	 */
 	void resetKeywordModeDfas() {
-		FlatParserDfaTable.FlatParserState fp;
-		synchronized (this) {
-			dropped = true;
-			modeMintermEdges = EMPTY_MINTERM_EDGES;
-			nonAsciiTables = EMPTY_SLOTS;
-			flatAtnQuiescent = false;
-			flatGlobalWarmHits = 0;
-			flatTables = null;
-			flatParserGuards = null;
-			fp = flatParserState;
-			flatParserState = null;
-			dfaEvictor = null;
-			singleFlight = null;
-			lexerModePredFree = null;
-			lexerAllModesLineFree = 0;
-			Object[] prevAotLexers = aotLexerTables;
-			aotLexerRegistered = false;
-			aotParserRegistered = false;
-			aotLexerSource = null;
-			aotLexerTables = null;
-			aotParserSource = null;
-			aotParserTables = null;
-			aotPrecedenceTables = null;
-			Object[] tables = modeKeywordTables;
-			DFA[] dfas = atn.modeToDFA;
-			if (dfas != null) {
-				boolean[] cleared = new boolean[dfas.length];
-				Object m0 = mode0KeywordTable;
-				if (m0 != null && m0 != NO_KEYWORD_TABLE && dfas.length > 0 && dfas[0] != null) {
-					dfas[0].clear();
-					cleared[0] = true;
-				}
-				for (int m = 0, n = Math.min(tables.length, dfas.length); m < n; m++) {
-					Object table = tables[m];
-					if (!cleared[m] && table != null && table != NO_KEYWORD_TABLE && dfas[m] != null) {
-						dfas[m].clear();
-						cleared[m] = true;
-					}
-				}
-				if (prevAotLexers != null) {
-					for (int m = 0, n = Math.min(prevAotLexers.length, dfas.length); m < n; m++) {
-						Object t = prevAotLexers[m];
-						if (!cleared[m] && t != null && t != NO_AOT_LEXER_TABLE && dfas[m] != null) {
-							dfas[m].clear();
-							cleared[m] = true;
-						}
-					}
-				}
-			}
-		}
-		if (fp != null) {
-			fp.clearAll();
-		}
+		AtnAotRegistrySupport.resetKeywordModeDfas(this);
 	}
 }

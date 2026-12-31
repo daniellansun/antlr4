@@ -603,7 +603,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 			&& packedMetaB[pageIndex] == null;
 	}
 
-	private int packedIndexOf(int c, int off) {
+	int packedIndexOf(int c, int off) {
 		byte[][] deltas = packedDeltaChunks;
 		byte[] delta = (deltas != null && c < deltas.length) ? deltas[c] : null;
 		return chunkPackedBase[c] + (delta == null ? off : (delta[off] & 0xFF));

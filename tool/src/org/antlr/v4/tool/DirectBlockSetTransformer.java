@@ -199,7 +199,14 @@ final class DirectBlockSetTransformer {
 			if (inLexer) {
 				return false;
 			}
-			return cc == 0 || (cc == 1 && isValidElementOptions((GrammarAST) elem.getChild(0)));
+			if (cc == 0) {
+				return true;
+			}
+			if (cc == 1) {
+				GrammarAST opts = (GrammarAST) elem.getChild(0);
+				return isValidElementOptions(opts) && !hasOptionNamed(opts, "text");
+			}
+			return false;
 		}
 		if (type == ANTLRParser.RANGE) {
 			if (!inLexer || cc != 2) {
@@ -249,5 +256,22 @@ final class DirectBlockSetTransformer {
 			}
 		}
 		return true;
+	}
+
+	private static boolean hasOptionNamed(GrammarAST opts, String name) {
+		if (opts == null || opts.getType() != ANTLRParser.ELEMENT_OPTIONS) {
+			return false;
+		}
+		int n = opts.getChildCount();
+		for (int i = 0; i < n; i++) {
+			GrammarAST opt = (GrammarAST) opts.getChild(i);
+			if (opt != null && opt.getType() == ANTLRParser.ASSIGN && opt.getChildCount() == 2) {
+				GrammarAST k = (GrammarAST) opt.getChild(0);
+				if (k != null && name.equals(k.getText())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 }

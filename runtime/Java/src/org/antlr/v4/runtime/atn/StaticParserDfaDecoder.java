@@ -148,6 +148,49 @@ final class StaticParserDfaDecoder {
 	}
 
 	/**
+	 * Warm-DFA cold-edge AOT hook called from cold
+	 * {@link ParserATNSimulator#execDFASllWarmSlow} strictly when
+	 * {@code target == null} and {@link AtnOptRegistry#anyAotParserRegistered}
+	 * is {@code true}. Eliminates the cold-edge continuity cliff on both
+	 * non-precedence and precedence decisions after an initial AOT bailout.
+	 */
+	static int tryPredictWarmMiss(@NotNull ParserATNSimulator sim,
+								  @NotNull DFA dfa,
+								  @NotNull TokenStream input,
+								  @Nullable ParserRuleContext outerContext,
+								  boolean ctxSensitive)
+	{
+		AtnOptRegistry reg = sim.atn.optRegistry;
+		if (reg == null || !reg.aotParserRegistered) {
+			return 0;
+		}
+		if (!sim.isBaseSimulator || sim.enable_global_context_dfa || sim.reportAmbiguities
+				|| ParserATNSimulator.debug || ParserATNSimulator.dfa_debug
+				|| sim.predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION) {
+			return 0;
+		}
+		final FlatParserDfaTable tbl;
+		if (!dfa.isPrecedenceDfa()) {
+			tbl = reg.getOrDecodeAotParserTable(dfa.decision);
+		}
+		else {
+			if (sim.parser == null || outerContext == null || outerContext.isEmpty() || outerContext.getParent() == null) {
+				return 0;
+			}
+			int prec = sim.parser._defaultPrecedence();
+			if (prec < 0) {
+				return 0;
+			}
+			PrecedenceAotEntry entry = reg.getOrDecodeAotPrecedenceEntry(dfa.decision);
+			tbl = entry != null ? entry.lookupForPrecedence(prec) : null;
+		}
+		if (tbl == null || tbl == FlatParserDfaTable.SKIP) {
+			return 0;
+		}
+		return walkTable(tbl, input, input.LA(1), !ctxSensitive || sim.predictionMode == PredictionMode.SLL || dfa.isSllDecision());
+	}
+
+	/**
 	 * Cold-entry AOT fast-SLL hook for {@code tryFastSll} / {@code -flat-cst}
 	 * when {@code s0 == null} (non-precedence decisions only, since
 	 * {@code tryFastSll} has no {@code outerContext} for precedence entry-frame
@@ -322,7 +365,7 @@ final class StaticParserDfaDecoder {
 			return null;
 		}
 		return new FlatParserDfaTable(tokenClass, startTrans, trans, classShift,
-			numNonTerm, numClasses, hasConflictsByte == 1);
+			numNonTerm, numClasses, hasConflictsByte == 1, true);
 	}
 
 	@Nullable

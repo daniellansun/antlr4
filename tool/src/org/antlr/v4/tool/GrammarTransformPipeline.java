@@ -65,10 +65,32 @@ public class GrammarTransformPipeline {
 		if ( root==null ) return;
 		if (tool.log) tool.log("grammar", "before: "+root.toStringTree());
 
-        integrateImportedGrammars(g);
+		integrateImportedGrammars(g);
+		if (!g.isLexer() && hasParameterizedConstruct(root)) {
+			ParameterizedRuleExpander.expand(g);
+		}
 		reduceBlocksToSets(root);
 
 		if (tool.log) tool.log("grammar", "after: "+root.toStringTree());
+	}
+
+	private static boolean hasParameterizedConstruct(GrammarRootAST root) {
+		GrammarAST rulesNode = (GrammarAST) root.getFirstChildWithType(ANTLRParser.RULES);
+		return rulesNode != null && rulesNode.getChildCount() > 0 && containsParameterizedConstruct(rulesNode);
+	}
+
+	private static boolean containsParameterizedConstruct(GrammarAST node) {
+		int t = node.getType();
+		if (t == ANTLRParser.RULE_PARAMS || t == ANTLRParser.TEMPLATE_ARGS) {
+			return true;
+		}
+		for (int i = 0, n = node.getChildCount(); i < n; i++) {
+			GrammarAST c = (GrammarAST) node.getChild(i);
+			if (c != null && containsParameterizedConstruct(c)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

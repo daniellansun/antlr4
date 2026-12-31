@@ -312,7 +312,11 @@ final class DirectJavaOpEmitter {
 
 	private static void emitMatchToken(DirectJavaWriter w, Parser parser, MatchToken m, String ctxPrefix)
 			throws IOException {
-		if (m.verifiedLL1) {
+		if (m.softKeywordText != null) {
+			emitLabelAssignments(w, m.labels, ctxPrefix);
+			w.s("_matchKw(").i(m.stateNumber).s(", ").s(m.name).s(", ").s(m.softKeywordText).s(");");
+		}
+		else if (m.verifiedLL1) {
 			emitLabelAssignments(w, m.labels, ctxPrefix);
 			w.s("_consumeVerified(").i(m.stateNumber).s(", ").s(m.name).s(");");
 		}
@@ -465,33 +469,7 @@ final class DirectJavaOpEmitter {
 	 * @throws java.io.IOException when the writer cannot append
 	 */
 	static void emitDirectLl2Switch(DirectJavaWriter w, DirectLL2Switch s) throws IOException {
-		w.s("private int ").s(s.helperName).ln("() {")
-			.ln("\tif (_canDirectPrecSwitch()) {")
-			.s("\t\tswitch (_syncLa(").i(s.stateNumber).ln(")) {");
-		if (s.directCases != null && !s.directCases.isEmpty()) {
-			for (int i = 0, n = s.directCases.size(); i < n; i++) {
-				w.s("\t\t");
-				emitDirectLl2Case(w, s.directCases.get(i));
-				w.nl();
-			}
-		}
-		for (int i = 0, n = s.collisionArms.size(); i < n; i++) {
-			DirectLL2Switch.CollisionArm arm = s.collisionArms.get(i);
-			w.s("\t\tcase ").s(arm.tokenName).ln(":")
-				.ln("\t\t\tswitch (_input.LA(2)) {");
-			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
-				w.s("\t\t\t");
-				emitDirectLl2Case(w, arm.innerCases.get(j));
-				w.nl();
-			}
-			w.ln("\t\t\t}")
-				.ln("\t\t\tbreak;");
-		}
-		w.ln("\t\t}")
-			.s("\t\treturn _adaptivePredict(").i(s.decision).ln(");")
-			.ln("\t}")
-			.s("\treturn _syncPredict(").i(s.stateNumber).s(", ").i(s.decision).ln(");")
-			.c('}');
+		DirectJavaLl2ChoiceSupport.emitDirectLl2Switch(w, s);
 	}
 
 	/**

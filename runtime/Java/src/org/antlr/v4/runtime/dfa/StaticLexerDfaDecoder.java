@@ -31,17 +31,28 @@ final class StaticLexerDfaDecoder {
 	static final byte MAGIC_0 = 0x41; // 'A'
 	static final byte MAGIC_1 = 0x4C; // 'L'
 	static final byte FORMAT_VERSION = 1;
+	static final byte FORMAT_VERSION_V2 = 2;
 
 	private static final int MAX_DECODED_BYTES = 8 * 1024 * 1024;
+	private static final long MAX_EXPANDED_TABLE_BYTES = 16L * 1024L * 1024L;
 	private static final int MAX_SEGMENTS = 256;
 	private static final int MAX_SINGLE_SEGMENT_BASE64_CHARS = ((MAX_DECODED_BYTES / 3) + 2) * 4;
 
-	private final byte[] buf;
-	private int pos;
+	final byte[] buf;
+	int pos;
+	private long expandedBytes;
 
-	private StaticLexerDfaDecoder(@NotNull byte[] buf) {
+	StaticLexerDfaDecoder(@NotNull byte[] buf) {
 		this.buf = buf;
 		this.pos = 0;
+	}
+
+	private boolean reserveExpanded(long bytes) {
+		if (bytes < 0L || bytes > MAX_EXPANDED_TABLE_BYTES - expandedBytes) {
+			return false;
+		}
+		expandedBytes += bytes;
+		return true;
 	}
 
 	/**
@@ -60,7 +71,15 @@ final class StaticLexerDfaDecoder {
 			return null;
 		}
 		byte[] raw = decodeBase64Segments(source);
-		if (raw == null || raw.length < 4 || raw[0] != MAGIC_0 || raw[1] != MAGIC_1 || raw[2] != FORMAT_VERSION) {
+		if (raw == null || raw.length < 4 || raw[0] != MAGIC_0 || raw[1] != MAGIC_1) {
+			publishAllAbsent(atn, dfa);
+			return null;
+		}
+		byte ver = raw[2];
+		if (ver == FORMAT_VERSION_V2) {
+			return StaticLexerDfaV2Decoder.decodeAndPublishAllV2(dfa, atn, targetMode, raw);
+		}
+		if (ver != FORMAT_VERSION) {
 			publishAllAbsent(atn, dfa);
 			return null;
 		}
@@ -112,7 +131,7 @@ final class StaticLexerDfaDecoder {
 		return result;
 	}
 
-	private static void publishAllAbsent(@NotNull ATN atn, @NotNull DFA dfa) {
+	static void publishAllAbsent(@NotNull ATN atn, @NotNull DFA dfa) {
 		int n = atn.modeToDFA != null ? atn.modeToDFA.length : 0;
 		for (int m = 0; m < n; m++) {
 			LexerMintermEdgeCache.publishAotLexerTable(dfa, m, null);
@@ -150,6 +169,9 @@ final class StaticLexerDfaDecoder {
 		}
 		if (fastHiddenLo != 0L && (fastHiddenChannel < 0 || fastHiddenChannel > 3
 				|| (fastHiddenEmitWord != 0 && (fastHiddenEmitWord & 3) != fastHiddenChannel))) {
+			return null;
+		}
+		if (!reserveExpanded(((long) numStates + 1L) * 4L + ((long) (numNonTerminal + 1) << 1) * 8L + 256L)) {
 			return null;
 		}
 		int[] stateMeta = new int[numStates + 1];
@@ -195,7 +217,7 @@ final class StaticLexerDfaDecoder {
 			}
 			int total = (numNonTerminal + 1) << 7;
 			int payloadLen = numNonTerminal << 7;
-			if (payloadLen > buf.length - pos) {
+			if (payloadLen > buf.length - pos || !reserveExpanded(total)) {
 				return null;
 			}
 			directTrans = new byte[total];
@@ -219,10 +241,12 @@ final class StaticLexerDfaDecoder {
 		else if (isDirect == 0) {
 			classShift = readUInt();
 			int numClasses = readUInt();
-			if (classShift < 0 || classShift > 7 || numClasses < 1 || numClasses > (1 << classShift)) {
+			if (classShift < 0 || classShift > 7 || numClasses < 1 || numClasses > (1 << classShift)
+					|| (classShift > 0 && numClasses <= (1 << (classShift - 1)))) {
 				return null;
 			}
-			if (128 > buf.length - pos) {
+			if (128 > buf.length - pos
+					|| !reserveExpanded(128L + (((long) (numNonTerminal + 1) << classShift) * 2L))) {
 				return null;
 			}
 			charClass = new byte[128];
@@ -273,7 +297,7 @@ final class StaticLexerDfaDecoder {
 			FlatLexerTable.TFLAG_AOT);
 	}
 
-	private static boolean isValidStateMeta(int m, boolean nonTerminal, int maxType) {
+	static boolean isValidStateMeta(int m, boolean nonTerminal, int maxType) {
 		int kind = (m >>> FlatLexerTable.META_KIND_SHIFT) & FlatLexerTable.META_KIND_MASK;
 		if (kind > FlatLexerTable.KIND_PLAIN_KEYWORD) {
 			return false;
@@ -300,12 +324,12 @@ final class StaticLexerDfaDecoder {
 		return true;
 	}
 
-	private static boolean isValidStartEdge(int v,
-											int numNonTerminal,
-											int numStates,
-											int maxType,
-											@NotNull int[] stateMeta,
-											@NotNull long[] selfMasks)
+	static boolean isValidStartEdge(int v,
+									int numNonTerminal,
+									int numStates,
+									int maxType,
+									@NotNull int[] stateMeta,
+									@NotNull long[] selfMasks)
 	{
 		if (v < Short.MIN_VALUE || v > Short.MAX_VALUE) {
 			return false;
@@ -380,11 +404,11 @@ final class StaticLexerDfaDecoder {
 		}
 	}
 
-	private int readByte() {
+	int readByte() {
 		return pos < buf.length ? (buf[pos++] & 0xFF) : -1;
 	}
 
-	private int readUInt() {
+	int readUInt() {
 		int result = 0;
 		int shift = 0;
 		while (shift < 35) {
@@ -403,12 +427,12 @@ final class StaticLexerDfaDecoder {
 		return -1;
 	}
 
-	private int readSInt() {
+	int readSInt() {
 		int u = readUInt();
 		return (u >>> 1) ^ -(u & 1);
 	}
 
-	private long readULong() {
+	long readULong() {
 		long result = 0L;
 		int shift = 0;
 		while (shift < 70) {

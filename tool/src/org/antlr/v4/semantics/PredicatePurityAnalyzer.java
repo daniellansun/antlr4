@@ -275,6 +275,123 @@ public final class PredicatePurityAnalyzer {
 		return count;
 	}
 
+	/**
+	 * Computes, in {@code O(V + E)}, which parser rules directly or transitively
+	 * reach a semantic predicate strictly after consuming a token, non-nullable
+	 * rule call, or embedded action ({@code PL108}, {@code NG6} Part B).
+	 */
+	static boolean[] computeRuleReachesPostPred(Grammar g) {
+		int numRules = (g != null && g.atn != null && g.atn.ruleToStartState != null)
+			? g.atn.ruleToStartState.length : 0;
+		boolean[] reaches = new boolean[numRules];
+		if (numRules == 0 || g.isLexer() || g.sempreds == null || g.sempreds.isEmpty()) {
+			return reaches;
+		}
+		ATN atn = g.atn;
+		TraversalScratch scratch = new TraversalScratch(atn);
+		boolean[] pureEpsilonNullable = computePureEpsilonNullableRules(atn, scratch);
+
+		for (int r = 0; r < numRules; r++) {
+			RuleStartState start = atn.ruleToStartState[r];
+			if (start != null && ruleContainsDirectPostPred(r, start, numRules, pureEpsilonNullable, scratch)) {
+				reaches[r] = true;
+			}
+		}
+		propagateReachesTransitively(atn, numRules, reaches);
+		return reaches;
+	}
+
+	private static boolean ruleContainsDirectPostPred(int ruleIndex,
+													  RuleStartState start,
+													  int numRules,
+													  boolean[] pureEpsilonNullable,
+													  TraversalScratch scratch)
+	{
+		scratch.beginDecision();
+		scratch.enqueueBefore(start.stateNumber);
+		while (scratch.beforeHead < scratch.beforeTail) {
+			ATNState s = scratch.states.get(scratch.qBefore[scratch.beforeHead++]);
+			if (s instanceof RuleStopState) {
+				continue;
+			}
+			enqueueBeforeTransitions(s, numRules, pureEpsilonNullable, scratch);
+		}
+		while (scratch.afterHead < scratch.afterTail) {
+			ATNState s = scratch.states.get(scratch.qAfter[scratch.afterHead++]);
+			if (s instanceof RuleStopState) {
+				continue;
+			}
+			for (int i = 0, nt = s.getNumberOfTransitions(); i < nt; i++) {
+				Transition tr = s.transition(i);
+				if (tr instanceof PredicateTransition && !scratch.depthZeroPreds.contains(tr)) {
+					return true;
+				}
+				ATNState next = tr instanceof RuleTransition ? ((RuleTransition) tr).followState : tr.target;
+				if (next != null && next.ruleIndex == ruleIndex) {
+					scratch.enqueueAfter(next.stateNumber);
+				}
+			}
+		}
+		return false;
+	}
+
+	private static void enqueueBeforeTransitions(ATNState s,
+												 int numRules,
+												 boolean[] pureEpsilonNullable,
+												 TraversalScratch scratch)
+	{
+		for (int i = 0, nt = s.getNumberOfTransitions(); i < nt; i++) {
+			Transition tr = s.transition(i);
+			if (tr instanceof PredicateTransition) {
+				scratch.depthZeroPreds.add((PredicateTransition) tr);
+				scratch.enqueueBefore(tr.target.stateNumber);
+			}
+			else if (tr instanceof ActionTransition) {
+				scratch.enqueueAfter(tr.target.stateNumber);
+			}
+			else if (tr instanceof RuleTransition) {
+				RuleTransition rt = (RuleTransition) tr;
+				int callee = rt.target.ruleIndex;
+				if (callee >= 0 && callee < numRules && pureEpsilonNullable[callee]) {
+					scratch.enqueueBefore(rt.followState.stateNumber);
+				}
+				else {
+					scratch.enqueueAfter(rt.followState.stateNumber);
+				}
+			}
+			else if (tr.isEpsilon()) {
+				scratch.enqueueBefore(tr.target.stateNumber);
+			}
+			else {
+				scratch.enqueueAfter(tr.target.stateNumber);
+			}
+		}
+	}
+
+	private static void propagateReachesTransitively(ATN atn, int numRules, boolean[] reaches) {
+		boolean changed = true;
+		while (changed) {
+			changed = false;
+			for (int i = 0, n = atn.states.size(); i < n; i++) {
+				ATNState s = atn.states.get(i);
+				if (s == null || s.ruleIndex < 0 || s.ruleIndex >= numRules || reaches[s.ruleIndex]) {
+					continue;
+				}
+				for (int ti = 0, nt = s.getNumberOfTransitions(); ti < nt; ti++) {
+					Transition tr = s.transition(ti);
+					if (tr instanceof RuleTransition) {
+						int callee = tr.target.ruleIndex;
+						if (callee >= 0 && callee < numRules && reaches[callee]) {
+							reaches[s.ruleIndex] = true;
+							changed = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+
 	private static ATNState findStopBoundary(ATN atn, DecisionState ds) {
 		if (ds instanceof BlockStartState) {
 			return ((BlockStartState) ds).endState;

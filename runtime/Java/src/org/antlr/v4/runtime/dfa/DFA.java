@@ -20,8 +20,6 @@ import org.antlr.v4.runtime.atn.TokensStartState;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -276,7 +274,7 @@ public class DFA {
 		fastHiddenChannel = -1;
 		FlatLexerTable curFlat = flatLexer;
 		if (curFlat == null || !curFlat.isAot()
-				|| !org.antlr.v4.runtime.atn.LexerMintermEdgeCache.hasAotLexer(atnStartState)) {
+				|| org.antlr.v4.runtime.atn.LexerMintermEdgeCache.getAotLexerTable(this) != curFlat) {
 			flatLexer = null;
 		}
 		if (flatState != null) {
@@ -917,21 +915,9 @@ public class DFA {
 		}
 		ATN ownerAtn = atnStartState.atn;
 		if (ownerAtn != null) {
-			ownerAtn.onDfaStateAdded(decision);
+			ownerAtn.onDfaStateAdded(this);
 		}
 		return state;
-	}
-
-	private static final class StateNumberComparator implements Comparator<DFAState> {
-		static final StateNumberComparator INSTANCE = new StateNumberComparator();
-
-		StateNumberComparator() {
-		}
-
-		@Override
-		public int compare(DFAState o1, DFAState o2) {
-			return Integer.compare(o1.stateNumber, o2.stateNumber);
-		}
 	}
 
 	/**
@@ -942,9 +928,7 @@ public class DFA {
 	 */
 	@NotNull
 	public List<DFAState> getStates() {
-		List<DFAState> result = new ArrayList<>(states.values());
-		result.sort(StateNumberComparator.INSTANCE);
-		return result;
+		return DfaFlatSupport.getSortedStates(this);
 	}
 
 	@Override
@@ -955,18 +939,11 @@ public class DFA {
 	 */
 	@Deprecated
 	public String toString(@Nullable String[] tokenNames) {
-		if ( s0.get()==null ) return "";
-		DFASerializer serializer = new DFASerializer(this,tokenNames);
-		return serializer.toString();
+		return DfaFlatSupport.formatDfa(this, tokenNames, null, false);
 	}
 
 	public String toString(@NotNull Vocabulary vocabulary) {
-		if (s0.get() == null) {
-			return "";
-		}
-
-		DFASerializer serializer = new DFASerializer(this, vocabulary);
-		return serializer.toString();
+		return DfaFlatSupport.formatDfa(this, vocabulary, null, false);
 	}
 
 	/**
@@ -974,24 +951,15 @@ public class DFA {
 	 */
 	@Deprecated
 	public String toString(@Nullable String[] tokenNames, @Nullable String[] ruleNames) {
-		if ( s0.get()==null ) return "";
-		DFASerializer serializer = new DFASerializer(this,tokenNames,ruleNames,atnStartState.atn);
-		return serializer.toString();
+		return DfaFlatSupport.formatDfa(this, tokenNames, ruleNames, true);
 	}
 
 	public String toString(@NotNull Vocabulary vocabulary, @Nullable String[] ruleNames) {
-		if (s0.get() == null) {
-			return "";
-		}
-
-		DFASerializer serializer = new DFASerializer(this, vocabulary, ruleNames, atnStartState.atn);
-		return serializer.toString();
+		return DfaFlatSupport.formatDfa(this, vocabulary, ruleNames, true);
 	}
 
 	public String toLexerString() {
-		if ( s0.get()==null ) return "";
-		DFASerializer serializer = new LexerDFASerializer(this);
-		return serializer.toString();
+		return DfaFlatSupport.formatLexerDfa(this);
 	}
 
 }

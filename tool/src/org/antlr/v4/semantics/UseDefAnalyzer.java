@@ -64,7 +64,7 @@ public class UseDefAnalyzer {
 	 * context-dependent.</p>
 	 *
 	 * @param actionAST the action AST
-	 * @return {@code true} when {@code actionAST} references rule attributes via ANTLR {@code $}-attribute syntax ({@link ActionSplitter} is the sole writer of {@code PredicateTransition
+	 * @return {@code true} when {@code actionAST} references rule attributes via ANTLR {@code $}-attribute syntax ({@link ActionSplitter} is the sole writer of {@code PredicateTransition.isCtxDependent})
 	 */
 	public static boolean actionIsContextDependent(ActionAST actionAST) {
 		String text = actionAST.token.getText();

@@ -18,11 +18,13 @@ import org.antlr.v4.codegen.model.LL1AltBlock;
 import org.antlr.v4.codegen.model.OptionalBlock;
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.SrcOp;
+import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.BasicBlockStartState;
 import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.PredictionContext;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
@@ -38,13 +40,14 @@ import java.util.Set;
  * Strictly bounded sparse strong-{@code SLL(2)} codegen optimizer
  * ({@link Target#supportsBoundedLL2Dispatch()}).
  *
- * <p>Rewrites eligible non-LL(1) {@link AltBlock} and {@link OptionalBlock}
- * decisions into private {@code int _ll2Predict_<D>()} helpers that dispatch
- * non-colliding {@code LA(1)} tokens directly and inspect {@code _input.LA(2)}
- * lazily only inside colliding non-EOF {@code case} arms. Delegates ATN
- * lookahead soundness checks to {@link BoundedLL2Lookahead} and enforces
- * {@code 1 <= |C| <= 8}, {@code <= 24} inner cases, and HotSpot C2
- * {@code FreqInlineSize} ({@code <= 325 B}) protection.</p>
+ * <p>Rewrites eligible non-LL(1) {@link AltBlock}, {@link OptionalBlock}, and
+ * greedy non-precedence {@link StarBlock} decisions into private
+ * {@code int _ll2Predict_<D>(...)} helpers that dispatch non-colliding
+ * {@code LA(1)} tokens directly and inspect {@code _input.LA(2)} lazily only
+ * inside colliding non-EOF {@code case} arms. Delegates ATN lookahead soundness
+ * checks to {@link BoundedLL2Lookahead} and enforces {@code 1 <= |C| <= 8},
+ * {@code <= 24} inner cases, and HotSpot C2 {@code FreqInlineSize}
+ * ({@code <= 325 B}) protection.</p>
  */
 final class BoundedLL2Optimizer {
 	static final int MAX_COLLISION_TOKENS = 8;
@@ -56,8 +59,9 @@ final class BoundedLL2Optimizer {
 	}
 
 	/**
-	 * Analyzes eligible {@link AltBlock} and {@link OptionalBlock} choices in
-	 * {@code rf} and attaches proven {@link DirectLL2Switch} helpers.
+	 * Analyzes eligible {@link AltBlock}, {@link OptionalBlock}, and
+	 * {@link StarBlock} choices in {@code rf} and attaches proven
+	 * {@link DirectLL2Switch} helpers.
 	 *
 	 * @param rf post-optimizer rule output model
 	 * @param factory active output-model factory
@@ -68,7 +72,7 @@ final class BoundedLL2Optimizer {
 				|| g.tool.force_atn || g.getOptionString("superClass") != null) {
 			return;
 		}
-		List<AltBlock> candidates = new ArrayList<AltBlock>();
+		List<Choice> candidates = new ArrayList<Choice>();
 		collectCandidates(rf.code, g, candidates);
 		if (candidates.isEmpty()) {
 			return;
@@ -80,8 +84,8 @@ final class BoundedLL2Optimizer {
 		Set<String> reserved = null;
 
 		for (int i = 0, n = candidates.size(); i < n; i++) {
-			AltBlock ab = candidates.get(i);
-			DecisionState ds = g.atn.decisionToState.get(ab.decision);
+			Choice choice = candidates.get(i);
+			DecisionState ds = g.atn.decisionToState.get(choice.decision);
 			AnalysisResult res = analyzeStrongSll2(g, ds, target);
 			if (res == null || res.helperEst > FREQ_INLINE_SIZE) {
 				continue;
@@ -98,10 +102,11 @@ final class BoundedLL2Optimizer {
 			if (reserved == null) {
 				reserved = HugeRuleArmScanner.buildReservedNames(g);
 			}
-			String helperName = allocateHelperName(ab.decision, reserved, g);
+			String helperName = allocateHelperName(choice.decision, reserved, g);
 			DirectLL2Switch spec = new DirectLL2Switch(
-				factory, ab.decision, ab.stateNumber, helperName, res.directCases, res.collisionArms);
-			ab.directLl2 = spec;
+				factory, choice.decision, choice.stateNumber, helperName,
+				res.directCases, res.collisionArms, choice instanceof StarBlock);
+			choice.directLl2 = spec;
 			if (rf.directLl2Switches == null) {
 				rf.directLl2Switches = new ArrayList<DirectLL2Switch>(2);
 			}
@@ -110,7 +115,7 @@ final class BoundedLL2Optimizer {
 		}
 	}
 
-	private static void collectCandidates(List<? extends SrcOp> ops, Grammar g, List<AltBlock> out) {
+	private static void collectCandidates(List<? extends SrcOp> ops, Grammar g, List<Choice> out) {
 		if (ops == null) {
 			return;
 		}
@@ -125,7 +130,7 @@ final class BoundedLL2Optimizer {
 			else if (op instanceof Choice) {
 				Choice c = (Choice) op;
 				if (isStructuralCandidate(c, g)) {
-					out.add((AltBlock) c);
+					out.add(c);
 				}
 				if (c instanceof LL1AltBlock && ((LL1AltBlock) c).defaultArmAlt != null) {
 					collectCandidates(((LL1AltBlock) c).defaultArmAlt.ops, g, out);
@@ -144,18 +149,11 @@ final class BoundedLL2Optimizer {
 
 	private static boolean isStructuralCandidate(Choice c, Grammar g) {
 		Class<?> cls = c.getClass();
-		if (cls != AltBlock.class && cls != OptionalBlock.class) {
+		if (cls != AltBlock.class && cls != OptionalBlock.class && cls != StarBlock.class) {
 			return false;
 		}
 		if (c.label != null || (c.preamble != null && !c.preamble.isEmpty())
-				|| c.alts == null || c.alts.isEmpty()) {
-			return false;
-		}
-		AltBlock ab = (AltBlock) c;
-		if (ab.deferredRule != null || ab.deferredLeftRecRule != null || ab.directLl2 != null) {
-			return false;
-		}
-		if (cls == OptionalBlock.class && ((OptionalBlock) c).getSingleTokenMatch() != null) {
+				|| c.alts == null || c.alts.isEmpty() || c.directLl2 != null) {
 			return false;
 		}
 		if (c.ast instanceof QuantifierAST && !((QuantifierAST) c.ast).isGreedy()) {
@@ -165,7 +163,26 @@ final class BoundedLL2Optimizer {
 			return false;
 		}
 		DecisionState ds = g.atn.decisionToState.get(c.decision);
-		if (!(ds instanceof BasicBlockStartState) || ds.nonGreedy || ds.stateNumber != c.stateNumber) {
+		if (ds == null || ds.nonGreedy || ds.stateNumber != c.stateNumber) {
+			return false;
+		}
+		if (cls == StarBlock.class) {
+			StarBlock sb = (StarBlock) c;
+			if (sb.getSingleTokenMatch() != null || sb.directPrecSwitch != null) {
+				return false;
+			}
+			return ds instanceof StarLoopEntryState
+				&& !((StarLoopEntryState) ds).precedenceRuleDecision
+				&& ds.getNumberOfTransitions() == 2;
+		}
+		AltBlock ab = (AltBlock) c;
+		if (ab.deferredRule != null || ab.deferredLeftRecRule != null) {
+			return false;
+		}
+		if (cls == OptionalBlock.class && ((OptionalBlock) c).getSingleTokenMatch() != null) {
+			return false;
+		}
+		if (!(ds instanceof BasicBlockStartState)) {
 			return false;
 		}
 		int nAlts = ds.getNumberOfTransitions();

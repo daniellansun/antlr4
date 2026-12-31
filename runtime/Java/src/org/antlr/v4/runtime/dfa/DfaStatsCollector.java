@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime.dfa;
 
-import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -16,20 +15,11 @@ import org.antlr.v4.runtime.misc.Nullable;
  */
 final class DfaStatsCollector {
 
-	// JOL-calibrated 64-bit COOPS shallow object sizes (bytes)
-	private static final long DFA_SHALLOW_BYTES = 80L;
-	private static final long CHM_BASE_BYTES = 128L;
-	private static final long CHM_NODE_BYTES = 32L;
-	private static final long DFA_STATE_SHALLOW_BYTES = 80L;
-	private static final long ASCII_EDGE_TABLE_BYTES = 528L; // 16 + 128 * 4
-	private static final long SINGLETON_EDGE_MAP_BYTES = 40L;
-	private static final long HASH_EDGE_MAP_SHALLOW_BYTES = 40L;
-	private static final long ARRAY_EDGE_MAP_SHALLOW_BYTES = 32L;
-	private static final long PRED_PREDICTION_BYTES = 24L;
-	private static final long PRED_TREE_ESTIMATE_BYTES = 64L;
-	private static final long CONFIG_SET_SHALLOW_BYTES = 48L;
-	private static final long CONFIG_ENTRY_ESTIMATE_BYTES = 40L;
-	private static final long CONTEXT_CACHE_ENTRY_BYTES = 40L;
+	// JOL-calibrated shallow object sizes aligned with DfaByteEstimator (COOPS and non-COOPS)
+	private static final long DFA_SHALLOW_BYTES = DfaByteEstimator.DFA_SHALLOW_BYTES;
+	private static final long CHM_BASE_BYTES = DfaByteEstimator.CHM_BASE_BYTES;
+	private static final long CHM_NODE_BYTES = DfaByteEstimator.CHM_NODE_BYTES;
+	private static final long CONTEXT_CACHE_ENTRY_BYTES = DfaByteEstimator.NON_COOPS ? 56L : 40L;
 
 	private static final DecisionDfaStats[] EMPTY_DECISIONS = new DecisionDfaStats[0];
 
@@ -161,68 +151,6 @@ final class DfaStatsCollector {
 	}
 
 	private static long estimateStateBytes(@NotNull DFAState s) {
-		long bytes = DFA_STATE_SHALLOW_BYTES;
-		DFAState[] ascii = s.asciiEdges;
-		if (ascii != DFAState.EMPTY_FAST_EDGES && ascii != DFAState.EMPTY_ASCII_EDGES) {
-			bytes += ASCII_EDGE_TABLE_BYTES;
-		}
-		AbstractEdgeMap<DFAState> edgeMap = s.edges;
-		bytes += estimateEdgeMapBytes(edgeMap);
-		DFAState[] fast = s.fastEdges;
-		if (fast != null && !isAliasedFastTable(edgeMap, fast)) {
-			bytes += arrayRefBytes(fast.length);
-		}
-		bytes += estimateEdgeMapBytes(s.contextEdges);
-
-		DFAState.PredPrediction[] preds = s.predicates;
-		if (preds != null) {
-			bytes += arrayRefBytes(preds.length) + preds.length * PRED_PREDICTION_BYTES;
-		}
-		if (s.getPredTree() != null) {
-			bytes += PRED_TREE_ESTIMATE_BYTES;
-		}
-		ATNConfigSet configs = s.configs;
-		if (configs != null) {
-			int sz = configs.size();
-			bytes += CONFIG_SET_SHALLOW_BYTES + arrayRefBytes(sz) + sz * CONFIG_ENTRY_ESTIMATE_BYTES;
-		}
-		return bytes;
-	}
-
-	private static boolean isAliasedFastTable(@Nullable AbstractEdgeMap<DFAState> map, @NotNull DFAState[] fast) {
-		if (map instanceof ArrayEdgeMap) {
-			return ((ArrayEdgeMap<DFAState>) map).tableSnapshot() == fast;
-		}
-		if (map instanceof HashEdgeMap) {
-			return ((HashEdgeMap<DFAState>) map).directTable() == fast;
-		}
-		return false;
-	}
-
-	private static long estimateEdgeMapBytes(@Nullable AbstractEdgeMap<DFAState> map) {
-		if (map == null || map instanceof EmptyEdgeMap) {
-			return 0L;
-		}
-		if (map instanceof SingletonEdgeMap) {
-			return SINGLETON_EDGE_MAP_BYTES;
-		}
-		if (map instanceof HashEdgeMap) {
-			int len = ((HashEdgeMap<DFAState>) map).tableLength();
-			// keys int[] + fastValues Object[]
-			return HASH_EDGE_MAP_SHALLOW_BYTES + arrayRefBytes(len) * 2L;
-		}
-		if (map instanceof ArrayEdgeMap) {
-			int len = ((ArrayEdgeMap<DFAState>) map).tableSnapshot().length;
-			return ARRAY_EDGE_MAP_SHALLOW_BYTES + arrayRefBytes(len);
-		}
-		return SINGLETON_EDGE_MAP_BYTES + arrayRefBytes(map.size());
-	}
-
-	private static long arrayRefBytes(int length) {
-		return align8(16L + (long) length * 4L);
-	}
-
-	private static long align8(long bytes) {
-		return (bytes + 7L) & ~7L;
+		return DfaByteEstimator.estimateStateBytes(s);
 	}
 }

@@ -107,6 +107,7 @@ final class FlatParserDfaTable {
 	final int numNonTerminal;
 	final int numClasses;
 	final boolean hasSllConflicts;
+	final boolean isAot;
 
 	private FlatParserDfaTable() {
 		this.tokenClass = new byte[0];
@@ -116,6 +117,7 @@ final class FlatParserDfaTable {
 		this.numNonTerminal = 0;
 		this.numClasses = 0;
 		this.hasSllConflicts = false;
+		this.isAot = false;
 	}
 
 	FlatParserDfaTable(@NotNull byte[] tokenClass,
@@ -126,6 +128,18 @@ final class FlatParserDfaTable {
 					   int numClasses,
 					   boolean hasSllConflicts)
 	{
+		this(tokenClass, startTrans, trans, classShift, numNonTerminal, numClasses, hasSllConflicts, false);
+	}
+
+	FlatParserDfaTable(@NotNull byte[] tokenClass,
+					   @NotNull short[] startTrans,
+					   @NotNull short[] trans,
+					   int classShift,
+					   int numNonTerminal,
+					   int numClasses,
+					   boolean hasSllConflicts,
+					   boolean isAot)
+	{
 		this.tokenClass = tokenClass;
 		this.startTrans = startTrans;
 		this.trans = trans;
@@ -133,6 +147,15 @@ final class FlatParserDfaTable {
 		this.numNonTerminal = numNonTerminal;
 		this.numClasses = numClasses;
 		this.hasSllConflicts = hasSllConflicts;
+		this.isAot = isAot;
+	}
+
+	boolean hasSllConflicts() {
+		return hasSllConflicts;
+	}
+
+	boolean isAot() {
+		return isAot;
 	}
 
 	/**
@@ -152,10 +175,18 @@ final class FlatParserDfaTable {
 		return null;
 	}
 
+	long estimateRetainedBytes() {
+		return 40L
+			+ ((16L + tokenClass.length + 7L) & ~7L)
+			+ ((16L + (long) startTrans.length * 2L + 7L) & ~7L)
+			+ ((16L + (long) trans.length * 2L + 7L) & ~7L);
+	}
+
 	/**
 	 * Walks an eligible published {@link FlatParserDfaTable} (recording
-	 * {@link #EDGE_MISS} fallback), or advances quiescence warmup when
-	 * {@code flat == null}. Callers pre-gate {@link #SKIP} before invoking
+	 * {@link #EDGE_MISS} fallback, or {@link #EDGE_BAIL} on AOT tables to allow
+	 * dynamic {@code EF7} upgrades once warm), or advances quiescence warmup
+	 * when {@code flat == null}. Callers pre-gate {@link #SKIP} before invoking
 	 * this method.
 	 *
 	 * @param ctxSensitive {@code true} in LL mode ({@code k >= 2} SLL-only
@@ -169,9 +200,15 @@ final class FlatParserDfaTable {
 						  int startIndex,
 						  boolean ctxSensitive)
 	{
+		if (ATN.anyEvictorActive) {
+			DfaEvictor.touchDecisionIfActive(atn, dfa.decision);
+		}
 		if (flat != null) {
 			int res = flat.walkMulti(cts, la, startIndex, !ctxSensitive);
-			if (res != EDGE_MISS) {
+			if (res > 0) {
+				return res;
+			}
+			if (res != EDGE_MISS && (res != EDGE_BAIL || !flat.isAot())) {
 				return res;
 			}
 			FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
@@ -184,6 +221,7 @@ final class FlatParserDfaTable {
 		FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
 		return 0;
 	}
+
 
 	/**
 	 * Combined probe-and-walk entry point retained for direct tests and callers.
@@ -272,12 +310,12 @@ final class FlatParserDfaTable {
 			DecisionSlot slot = slots.get(decision);
 			if (slot != null) {
 				synchronized (slot) {
-					reg.publishFlatTable(decision, null);
+					reg.clearAndReseedFlatTable(decision);
 					resetSlotLocked(slot);
 				}
 			}
 			else {
-				reg.publishFlatTable(decision, null);
+				reg.clearAndReseedFlatTable(decision);
 			}
 		}
 

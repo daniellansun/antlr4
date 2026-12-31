@@ -92,24 +92,20 @@ public class Grammar implements AttributeResolver {
 
 	public static final Set<String> parserOptions = new HashSet<String>();
 	static {
-		parserOptions.add("superClass");
-		parserOptions.add("contextSuperClass");
-		parserOptions.add("TokenLabelType");
-		parserOptions.add("abstract");
-		parserOptions.add("tokenVocab");
-		parserOptions.add("language");
-		parserOptions.add("accessLevel");
-		parserOptions.add("exportMacro");
+		java.util.Collections.addAll(parserOptions,
+			"superClass", "contextSuperClass", "TokenLabelType", "abstract",
+			"tokenVocab", "language", "accessLevel", "exportMacro", "stdMacros");
 	}
 
 	public static final Set<String> lexerOptions = new HashSet<String>(parserOptions);
 	static {
+		lexerOptions.remove("stdMacros");
 		lexerOptions.add(CASE_INSENSITIVE_OPTION_NAME);
 	}
 
 	public static final Set<String> ruleOptions = new HashSet<String>();
 	static {
-		ruleOptions.add("baseContext");
+		java.util.Collections.addAll(ruleOptions, "baseContext", "inline");
 	}
 
 	/**
@@ -136,11 +132,10 @@ public class Grammar implements AttributeResolver {
 		ruleRefOptions.add(LeftRecursiveRuleTransformer.TOKENINDEX_OPTION_NAME);
 	}
 
-	/** Legal options for terminal refs like ID&lt;assoc=right&gt; */
+	/** Legal options for terminal refs like ID&lt;assoc=right&gt; or ID&lt;text='var'&gt; */
 	public static final Set<String> tokenOptions = new HashSet<String>();
 	static {
-		tokenOptions.add("assoc");
-		tokenOptions.add(LeftRecursiveRuleTransformer.TOKENINDEX_OPTION_NAME);
+		java.util.Collections.addAll(tokenOptions, "assoc", LeftRecursiveRuleTransformer.TOKENINDEX_OPTION_NAME, "text");
 	}
 
 	public static final Set<String> actionOptions = new HashSet<String>();
@@ -153,10 +148,8 @@ public class Grammar implements AttributeResolver {
 
 	public static final Set<String> doNotCopyOptionsToLexer = new HashSet<String>();
 	static {
-		doNotCopyOptionsToLexer.add("superClass");
-		doNotCopyOptionsToLexer.add("TokenLabelType");
-		doNotCopyOptionsToLexer.add("abstract");
-		doNotCopyOptionsToLexer.add("tokenVocab");
+		java.util.Collections.addAll(doNotCopyOptionsToLexer,
+			"superClass", "TokenLabelType", "abstract", "tokenVocab", "stdMacros");
 	}
 
 	public static final Map<String, AttributeDict> grammarAndLabelRefTypeToScope =

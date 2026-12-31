@@ -457,12 +457,21 @@ public final class LexerMintermEdgeCache {
 	 * @since 4.13.2.25
 	 */
 	public static boolean publishNonAsciiSidecar(@NotNull DFA dfa, @Nullable Object sidecar) {
+		if (!isValidNonAsciiSidecar(sidecar)) {
+			return false;
+		}
 		int mode = resolveMode(dfa);
 		if (mode < 0) {
 			return false;
 		}
 		AtnOptRegistry reg = dfa.atnStartState.atn.optRegistry;
 		return reg != null && reg.publishNonAsciiSidecar(mode, sidecar);
+	}
+
+	private static boolean isValidNonAsciiSidecar(@Nullable Object sidecar) {
+		return sidecar == null
+			|| ("org.antlr.v4.runtime.dfa.FlatLexerNonAsciiWalker$NonAsciiSidecar".equals(sidecar.getClass().getName())
+				&& sidecar.getClass().getClassLoader() == LexerMintermEdgeCache.class.getClassLoader());
 	}
 
 	/**
@@ -611,5 +620,82 @@ public final class LexerMintermEdgeCache {
 	 */
 	public static boolean isNoAotLexerTable(@Nullable Object slot) {
 		return slot == AtnOptRegistry.NO_AOT_LEXER_TABLE;
+	}
+
+	/**
+	 * Internal runtime bridge: creates a read-only {@link LexerMintermEdgeCache}
+	 * from validated strictly-ascending AOT v2 non-ASCII minterm boundaries
+	 * ({@code NG4}).
+	 *
+	 * @param dfa owning lexer mode DFA
+	 * @param boundaries strictly ascending minterm starts with {@code boundaries[0] == 128}
+	 * @return read-only minterm cache backed by compact BMP page tables
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public static LexerMintermEdgeCache createAotMintermCache(@NotNull DFA dfa, @NotNull int[] boundaries) {
+		if (dfa == null) {
+			throw new IllegalArgumentException("dfa must not be null");
+		}
+		if (boundaries == null || boundaries.length < 1 || boundaries.length > 256 || boundaries[0] != 128) {
+			throw new IllegalArgumentException("invalid AOT minterm boundaries");
+		}
+		for (int i = 0; i < boundaries.length; i++) {
+			int b = boundaries[i];
+			if (b < 128 || b > Character.MAX_CODE_POINT || (i > 0 && b <= boundaries[i - 1])) {
+				throw new IllegalArgumentException("AOT minterm boundaries must be strictly ascending in [128..0x10FFFF]");
+			}
+		}
+		LexerModeMinterms minterms = LexerModeMinterms.fromAotBoundaries(boundaries);
+		return new LexerMintermEdgeCache(minterms, dfa, null, 0);
+	}
+
+	/**
+	 * Internal runtime bridge: publishes an immutable AOT v2 {@code EF8}
+	 * non-ASCII sidecar for {@code modeIndex} so it survives
+	 * {@link ATN#clearDFA()} ({@code NG4}).
+	 *
+	 * @param dfa lexer mode DFA
+	 * @param modeIndex resolved lexer mode index
+	 * @param sidecar immutable {@code NonAsciiSidecar} instance
+	 * @return {@code true} if published into a current registry
+	 * @since 4.13.2.25
+	 */
+	public static boolean publishAotNonAsciiSidecar(@NotNull DFA dfa, int modeIndex, @Nullable Object sidecar) {
+		if (!isValidNonAsciiSidecar(sidecar)) {
+			return false;
+		}
+		ATN atn = dfa != null && dfa.atnStartState != null ? dfa.atnStartState.atn : null;
+		AtnOptRegistry reg = atn != null ? atn.optRegistry : null;
+		return reg != null && AtnAotRegistrySupport.publishAotNonAsciiSidecar(reg, modeIndex, sidecar);
+	}
+
+	/**
+	 * Internal runtime bridge: atomically publishes a decoded AOT v2
+	 * {@code FlatLexerTable} and its optional {@code EF8} non-ASCII sidecar
+	 * under a single registry lock so concurrent readers never observe the
+	 * table before its sidecar ({@code NG4}).
+	 *
+	 * @param dfa lexer mode DFA
+	 * @param modeIndex resolved lexer mode index
+	 * @param table decoded {@code FlatLexerTable}, or {@code null} if ineligible
+	 * @param sidecar immutable {@code NonAsciiSidecar}, or {@code null}
+	 * @return canonical published slot value for {@code modeIndex}
+	 * @since 4.13.2.25
+	 */
+	@Nullable
+	public static Object publishAotLexerTableAndSidecar(@NotNull DFA dfa,
+														int modeIndex,
+														@Nullable Object table,
+														@Nullable Object sidecar)
+	{
+		if (dfa == null || !isValidNonAsciiSidecar(sidecar)
+				|| (table != null && (!"org.antlr.v4.runtime.dfa.FlatLexerTable".equals(table.getClass().getName())
+					|| table.getClass().getClassLoader() != LexerMintermEdgeCache.class.getClassLoader()))) {
+			return null;
+		}
+		ATN atn = dfa.atnStartState != null ? dfa.atnStartState.atn : null;
+		AtnOptRegistry reg = atn != null ? atn.optRegistry : null;
+		return reg != null ? AtnAotRegistrySupport.publishAotLexerTableAndSidecar(reg, modeIndex, table, sidecar) : null;
 	}
 }

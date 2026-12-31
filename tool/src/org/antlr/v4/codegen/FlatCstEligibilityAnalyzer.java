@@ -198,6 +198,9 @@ public final class FlatCstEligibilityAnalyzer {
 		if (r.finallyAction != null || (r.namedActions != null && r.namedActions.get("finally") != null)) {
 			details.add("has a finally action");
 		}
+		if (r.ast != null && r.ast.getFirstChildWithType(org.antlr.v4.parse.ANTLRParser.THROWS) != null) {
+			details.add("declares a throws clause");
+		}
 
 		boolean hasCtxPred = r.index >= 0 && r.index < ruleHasCtxDepPred.length && ruleHasCtxDepPred[r.index];
 		boolean hasCtxAction = false;

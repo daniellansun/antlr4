@@ -94,10 +94,11 @@ final class FlatLexerByteScanner {
 		final int idx = s << 1;
 		final long rawLo = sm[idx];
 		final boolean excl = (rawLo & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) != 0L;
-		final int scanLimit = (excl && (limit - pos) > FlatLexerExclusionScanner.PEEL_LEN)
+		final int scanLimit = (excl && (limit - pos) > FlatLexerExclusionScanner.PEEL_LEN
+				&& (rawLo & FlatLexerExclusionScanner.EXCLUSION_CTRL_RANGE_TAG_BIT) == 0L)
 			? (pos + FlatLexerExclusionScanner.PEEL_LEN)
 			: limit;
-		long sl = scanSelfLoopMasks(data, scanLimit, pos, rawLo & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BIT, sm[idx | 1]);
+		long sl = scanSelfLoopMasks(data, scanLimit, pos, rawLo & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS, sm[idx | 1]);
 		if (excl) {
 			int p = (int) sl;
 			int c = (int) (sl >>> 32);
@@ -300,7 +301,7 @@ final class FlatLexerByteScanner {
 			}
 			int m = metaArr[s];
 			if ((m & FlatLexerTable.FLAG_HAS_SELF_LOOP) != 0) {
-				long lo = sm[s << 1] & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BIT;
+				long lo = sm[s << 1] & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS;
 				long hi = sm[(s << 1) | 1];
 				long sl = scanSelfLoopMasks(data, limit, pos, lo, hi);
 				pos = (int) sl;

@@ -174,6 +174,14 @@ public class BuildDependencyGenerator {
           files.add(getOutputFile(generator.getBaseVisitorFileName(false)));
         }
 
+        if ( !g.isLexer() && g.tool.compile_error_messages != null && "Java".equals(target.getLanguage()) ) {
+          files.add(getOutputFile(g.name + "ErrorMessages.java"));
+        }
+
+        if ( !g.isLexer() && target.supportsAstProjection() ) {
+          files.add(getOutputFile(g.name + "Ast.java"));
+          files.add(getOutputFile(g.name + "AstProjector.java"));
+        }
 
 		// handle generated files for imported grammars
 		List<Grammar> imports = g.getAllImportedGrammars();
@@ -304,6 +312,14 @@ public class BuildDependencyGenerator {
 			}
 			files.add(vocabFile);
 		}
+        if (!g.isLexer()) {
+            if (tool.compile_error_messages != null) {
+                files.add(new File(tool.compile_error_messages));
+            }
+            if (tool.ast_spec != null) {
+                files.add(new File(tool.ast_spec));
+            }
+        }
 
         return files;
     }

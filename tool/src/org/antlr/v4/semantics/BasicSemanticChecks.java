@@ -116,6 +116,10 @@ public class BasicSemanticChecks extends GrammarTreeVisitor {
 	 */
 	public void process() { visitGrammar(g.ast); }
 
+	boolean hasSoftKeywords() {
+		return engine.hasSoftKeywords;
+	}
+
 	private void syncEngineContext() {
 		engine.currentRuleName = currentRuleName;
 		engine.checkAssocElementOption = checkAssocElementOption;

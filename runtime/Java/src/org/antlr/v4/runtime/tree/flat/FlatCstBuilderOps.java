@@ -15,9 +15,6 @@ import org.antlr.v4.runtime.TokenStream;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.lang.ref.SoftReference;
 import java.util.Arrays;
 import java.util.Objects;
@@ -66,40 +63,11 @@ final class FlatCstBuilderOps {
 		}
 	};
 
-	private static final class VirtualThreadDetector {
-		@Nullable
-		static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
-
-		@Nullable
-		private static MethodHandle resolveIsVirtualHandle() {
-			try {
-				return MethodHandles.publicLookup().findVirtual(
-					Thread.class, "isVirtual", MethodType.methodType(boolean.class));
-			}
-			catch (NoSuchMethodException | IllegalAccessException e) {
-				return null;
-			}
-		}
-	}
-
 	private FlatCstBuilderOps() {
 	}
 
 	static boolean isCurrentThreadVirtual() {
-		Thread current = Thread.currentThread();
-		if (current.getClass() == Thread.class) {
-			return false;
-		}
-		MethodHandle mh = VirtualThreadDetector.IS_VIRTUAL_MH;
-		if (mh == null) {
-			return false;
-		}
-		try {
-			return (boolean) mh.invokeExact(current);
-		}
-		catch (Throwable t) {
-			return false;
-		}
+		return org.antlr.v4.runtime.RuntimeTreeSupport.isCurrentThreadVirtual();
 	}
 
 	@SuppressWarnings("unchecked")
@@ -155,13 +123,19 @@ final class FlatCstBuilderOps {
 		if (slot == null || bundle == null) {
 			return;
 		}
-		if (b.kindAndPayload.length <= MAX_POOLED_NODE_CAP) {
-			bundle[0] = b.kindAndPayload;
-			bundle[1] = b.parentIdx;
-			bundle[2] = b.firstChild;
-			bundle[3] = b.nextSibling;
+		int[] kp = b.kindAndPayload;
+		int[] par = b.parentIdx;
+		int[] fc = b.firstChild;
+		int[] ns = b.nextSibling;
+		if (kp != null && par != null && fc != null && ns != null
+				&& kp.length <= MAX_POOLED_NODE_CAP
+				&& par.length == kp.length && fc.length == kp.length && ns.length == kp.length) {
+			bundle[0] = kp;
+			bundle[1] = par;
+			bundle[2] = fc;
+			bundle[3] = ns;
 		}
-		if (b.frameStack.length <= MAX_POOLED_STACK_INTS) {
+		if (b.frameStack != null && b.frameStack.length <= MAX_POOLED_STACK_INTS) {
 			bundle[4] = b.frameStack;
 		}
 		if (b.deferredFrames != null && b.deferredFrames.length <= MAX_POOLED_DEFERRED_INTS) {
@@ -509,6 +483,17 @@ final class FlatCstBuilderOps {
 		consumeMatchedNonEof(b, p);
 	}
 
+	static void matchKwSlow(@NotNull FlatCstBuilder b, int state, int ttype, @NotNull String literal)
+		throws RecognitionException
+	{
+		Parser p = requireParser(b);
+		flushDeferredSync(b);
+		int lastReal = FlatCstParserSupport.matchKwAndDrain(p, state, ttype, literal, materializeActiveSpine(b), b);
+		if (lastReal >= 0) {
+			b.lastConsumedTokIdx = lastReal;
+		}
+	}
+
 	private static void consumeMatchedNonEof(@NotNull FlatCstBuilder b, @NotNull Parser p) {
 		FlatCstParserSupport.reportMatchIfNeeded(p);
 		int tokIdx = b.fastCommon != null
@@ -672,11 +657,17 @@ final class FlatCstBuilderOps {
 		}
 		int[] fs = b.frameStack;
 		int[] kp = b.kindAndPayload;
+		boolean attachOpeners = org.antlr.v4.runtime.RuntimeTreeSupport.isResilientErrorHandler(b.parser) && b.tokens != null;
 		ParserRuleContext cur = null;
 		for (int i = 0; i < d; i++) {
 			int base = i << FlatCstBuilder.FRAME_SHIFT;
-			int ruleIdx = (kp[fs[base + FlatCstBuilder.OFF_NODE]] & FlatCst.PAYLOAD_MASK) >>> FlatCst.RULE_INDEX_SHIFT;
+			int frameNode = fs[base + FlatCstBuilder.OFF_NODE];
+			int ruleIdx = (kp[frameNode] & FlatCst.PAYLOAD_MASK) >>> FlatCst.RULE_INDEX_SHIFT;
 			cur = FlatCstParserSupport.createSpineContext(ruleIdx, cur, fs[base + FlatCstBuilder.OFF_INV_STATE]);
+			if (attachOpeners) {
+				org.antlr.v4.runtime.RuntimeTreeSupport.attachDelimiterOpenersToSpine(
+					b.parser, cur, b.tokens, kp, b.firstChild[frameNode], b.nextSibling);
+			}
 		}
 		return cur;
 	}
@@ -776,10 +767,14 @@ final class FlatCstBuilderOps {
 		if (newCap <= oldCap) {
 			throw new OutOfMemoryError("FlatCstBuilder exceeded maximum node capacity");
 		}
-		b.kindAndPayload = Arrays.copyOf(b.kindAndPayload, newCap);
-		b.parentIdx = Arrays.copyOf(b.parentIdx, newCap);
-		b.firstChild = Arrays.copyOf(b.firstChild, newCap);
-		b.nextSibling = Arrays.copyOf(b.nextSibling, newCap);
+		int[] kp = Arrays.copyOf(b.kindAndPayload, newCap);
+		int[] par = Arrays.copyOf(b.parentIdx, newCap);
+		int[] fc = Arrays.copyOf(b.firstChild, newCap);
+		int[] ns = Arrays.copyOf(b.nextSibling, newCap);
+		b.kindAndPayload = kp;
+		b.parentIdx = par;
+		b.firstChild = fc;
+		b.nextSibling = ns;
 	}
 
 	static int doubledCapacity(int oldCap) {

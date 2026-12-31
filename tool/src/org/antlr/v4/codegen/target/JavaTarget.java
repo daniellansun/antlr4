@@ -7,19 +7,16 @@
 package org.antlr.v4.codegen.target;
 
 import org.antlr.v4.codegen.CodeGenerator;
-import org.antlr.v4.codegen.PrecompiledSTGroup;
 import org.antlr.v4.codegen.Target;
 import org.antlr.v4.codegen.UnicodeEscapes;
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.misc.CharSupport;
 import org.antlr.v4.misc.Utils;
-import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ast.GrammarAST;
-import org.stringtemplate.v4.NumberRenderer;
+import org.stringtemplate.v4.STErrorListener;
 import org.stringtemplate.v4.STGroup;
-import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.StringRenderer;
 
 import java.lang.ref.SoftReference;
@@ -35,10 +32,6 @@ import java.util.Set;
  * @author Sam Harwell
  */
 public class JavaTarget extends Target {
-	private static final String JAVA_TEMPLATES_BIN =
-		CodeGenerator.TEMPLATE_ROOT + "/Java/Java" + STGroup.GROUP_FILE_EXTENSION + ".bin";
-	private static final String JAVA_SPLIT_TEMPLATES_BIN =
-		CodeGenerator.TEMPLATE_ROOT + "/Java/JavaSplitParser" + STGroup.GROUP_FILE_EXTENSION + ".bin";
 	private static final char[] LOWER_HEX = "0123456789abcdef".toCharArray();
 	private static final String[] ASCII_CHAR_ESCAPES = buildAsciiCharEscapes();
 
@@ -294,33 +287,15 @@ public class JavaTarget extends Target {
 	 */
 	@Override
 	protected STGroup loadTemplates() {
-		boolean isBaseJava = getClass() == JavaTarget.class;
-		boolean debugTemplates = STGroup.trackCreationEvents || STGroup.verbose;
-		if (isBaseJava && !debugTemplates) {
-			SoftReference<STGroup> ref = targetTemplates.get();
-			STGroup cached = ref != null ? ref.get() : null;
-			if (cached != null) {
-				cached.setListener(createTemplateErrorListener());
-				return cached;
-			}
-			PrecompiledSTGroup precompiled = PrecompiledSTGroup.loadResource(JAVA_TEMPLATES_BIN);
-			if (precompiled != null) {
-				precompiled.registerRenderer(Integer.class, new NumberRenderer());
-				precompiled.registerRenderer(String.class, new JavaStringRenderer(), true);
-				precompiled.setListener(createTemplateErrorListener());
-				targetTemplates.set(new SoftReference<STGroup>(precompiled));
-				return precompiled;
-			}
-		}
-		STGroup result = super.loadTemplates();
-		result.registerRenderer(String.class, new JavaStringRenderer(), true);
-		if (isBaseJava) {
-			PrecompiledSTGroup.registerFastAdaptor(result);
-			if (!debugTemplates) {
-				targetTemplates.set(new SoftReference<STGroup>(result));
-			}
-		}
-		return result;
+		return JavaTargetSupport.loadJavaTemplates(this, targetTemplates);
+	}
+
+	STErrorListener createTemplateErrorListenerBridge() {
+		return createTemplateErrorListener();
+	}
+
+	STGroup loadSuperTemplatesBridge() {
+		return super.loadTemplates();
 	}
 
 	/**
@@ -347,36 +322,7 @@ public class JavaTarget extends Target {
 		if (!supportsSplitParser()) {
 			return super.getSplitTemplates();
 		}
-		boolean isBaseJava = getClass() == JavaTarget.class;
-		boolean debugTemplates = STGroup.trackCreationEvents || STGroup.verbose;
-		if (isBaseJava && !debugTemplates) {
-			SoftReference<STGroup> ref = targetSplitTemplates.get();
-			STGroup cached = ref != null ? ref.get() : null;
-			if (cached != null) {
-				return cached;
-			}
-		}
-		STGroup base = getTemplates();
-		STGroup split = null;
-		if (isBaseJava && !debugTemplates) {
-			split = PrecompiledSTGroup.loadResource(JAVA_SPLIT_TEMPLATES_BIN);
-		}
-		if (split == null) {
-			split = new STGroupFile(
-				CodeGenerator.TEMPLATE_ROOT + "/Java/JavaSplitParser" + STGroup.GROUP_FILE_EXTENSION);
-			if (isBaseJava) {
-				PrecompiledSTGroup.registerFastAdaptor(split);
-			}
-		}
-		split.setListener(base.getListener());
-		split.registerRenderer(Integer.class, new NumberRenderer());
-		split.registerRenderer(String.class, new JavaStringRenderer(), true);
-		split.importTemplates(base);
-		split.load();
-		if (isBaseJava && !debugTemplates) {
-			targetSplitTemplates.set(new SoftReference<STGroup>(split));
-		}
-		return split;
+		return JavaTargetSupport.loadSplitTemplates(this, targetSplitTemplates);
 	}
 
 	/**
@@ -555,18 +501,7 @@ public class JavaTarget extends Target {
 			return;
 		}
 		reportedInvalidAccessLevel = true;
-		GrammarAST optionAST = (g.ast != null) ? g.ast.getOptionAST("accessLevel") : null;
-		boolean fromCmdLine = g.ast != null && g.ast.cmdLineOptions != null
-			&& g.ast.cmdLineOptions.containsKey("accessLevel");
-		if (!fromCmdLine && optionAST != null && optionAST.getToken() != null) {
-			g.tool.errMgr.grammarError(ErrorType.INVALID_TARGET_OPTION_VALUE,
-									   g.fileName, optionAST.getToken(),
-									   "accessLevel", accessLevel, getLanguage());
-		}
-		else {
-			g.tool.errMgr.toolError(ErrorType.INVALID_TARGET_OPTION_VALUE,
-									"accessLevel", accessLevel, getLanguage());
-		}
+		JavaTargetSupport.reportInvalidAccessLevel(this, g, accessLevel);
 	}
 
 	/**
@@ -976,5 +911,45 @@ public class JavaTarget extends Target {
 		}
 		assert gen.g.name != null;
 		return gen.g.name + "BaseVisitor.java";
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsSoftKeywords() {
+		return true;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsBoundedLL2Dispatch() {
+		return gen != null && gen.tool != null && gen.tool.gen_bounded_ll2;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsAstProjection() {
+		return gen != null && gen.tool != null && (gen.tool.gen_ast || gen.tool.ast_spec != null);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsGreenCst() {
+		return gen != null && gen.tool != null && gen.tool.gen_green_cst;
 	}
 }

@@ -60,6 +60,14 @@ final class ShadowFullDFA {
 		this.invokingReturnStates = invokingReturnStates;
 	}
 
+	int stateCount() {
+		return shadowDfa.states.size();
+	}
+
+	long estimateRetainedBytes() {
+		return 32L + org.antlr.v4.runtime.dfa.DfaStats.estimateBytes(shadowDfa);
+	}
+
 	/**
 	 * Cold-path scratch container keeping {@code expand} and {@code stepAndLink}
 	 * within HotSpot's 6-register-argument budget. Pooled via
@@ -257,6 +265,9 @@ final class ShadowFullDFA {
 							  @NotNull ParserRuleContext outerContext,
 							  boolean precedence)
 	{
+		if (ATN.anyEvictorActive) {
+			DfaEvictor.touchDecisionIfActive(sim.atn, dfa.decision);
+		}
 		if (sim.enable_global_context_dfa || !sim.isBaseSimulator
 			|| ParserATNSimulator.debug || ParserATNSimulator.dfa_debug || sim.snapshotStartState()
 			|| input.getClass() != CommonTokenStream.class

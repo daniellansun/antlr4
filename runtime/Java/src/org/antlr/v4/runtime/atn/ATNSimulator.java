@@ -106,6 +106,18 @@ public abstract class ATNSimulator {
 	}
 
 	/**
+	 * Returns the current monotonic structural mutation epoch of {@code atn}
+	 * without triggering lazy ATN summary construction.
+	 *
+	 * @param atn ATN to inspect
+	 * @return monotonic structural epoch counter
+	 * @since 4.13.2.25
+	 */
+	public static int getStructuralEpoch(@NotNull ATN atn) {
+		return atn.structuralEpoch();
+	}
+
+	/**
 	 * Deserializes {@code data} with a new {@link ATNDeserializer}.
 	 *
 	 * @param data serialized ATN characters

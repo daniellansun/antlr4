@@ -890,15 +890,22 @@ public abstract class CodePointCharStream implements UnicodeCharStream, CharStre
 
 		@Override
 		boolean matchesExact(int start, String expected) {
-			int len = expected.length();
-			if (start < 0 || len > size - start) {
+			if (start < 0 || start > size) {
 				return false;
 			}
 			final int[] arr = this.intArray;
-			for (int i = 0; i < len; i++) {
-				if (arr[start + i] != expected.charAt(i)) {
+			final int utf16Len = expected.length();
+			int pos = start;
+			int i = 0;
+			while (i < utf16Len) {
+				if (pos >= size) {
 					return false;
 				}
+				int cp = Character.codePointAt(expected, i);
+				if (arr[pos++] != cp) {
+					return false;
+				}
+				i += Character.charCount(cp);
 			}
 			return true;
 		}

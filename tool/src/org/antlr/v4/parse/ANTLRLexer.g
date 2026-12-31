@@ -143,6 +143,7 @@ import org.antlr.v4.runtime.misc.Interval;
 		int n = tokens.size();
 		if ( i>=n ) i = n-1; // seems index == n as we lex
 		boolean withinOptionsBlock = false;
+		int angleDepth = 0;
 		while ( i>=0 && i<n ) {
 			int ttype = tokens.get(i).getType();
 			if ( withinOptionsBlock ) {
@@ -153,7 +154,16 @@ import org.antlr.v4.runtime.misc.Interval;
 			else if ( ttype == RBRACE ) {
 				withinOptionsBlock = true;
 			}
-			else if ( ttype == LPAREN || ttype == TOKEN_REF || ttype == RULE_REF ) {
+			else if ( ttype == SEMI ) {
+				return null;
+			}
+			else if ( ttype == GT ) {
+				angleDepth++;
+			}
+			else if ( ttype == LT ) {
+				if ( angleDepth > 0 ) angleDepth--;
+			}
+			else if ( angleDepth == 0 && (ttype == LPAREN || ttype == TOKEN_REF || ttype == RULE_REF) ) {
 				return tokens.get(i);
 			}
 			i--;

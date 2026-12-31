@@ -509,8 +509,9 @@ final class FlatLexerTable {
 		long hi = sm[idx | 1];
 		int lim = limit;
 		if ((((int) lo) & (1 << '\n')) != 0) {
-			lo ^= FlatLexerExclusionScanner.EXCLUSION_TAG_BIT;
-			if (limit - pos > FlatLexerExclusionScanner.PEEL_LEN) {
+			boolean noCtrl = (((int) lo) & (1 << '\r')) == 0;
+			lo &= ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS;
+			if (limit - pos > FlatLexerExclusionScanner.PEEL_LEN && noCtrl) {
 				lim = pos + FlatLexerExclusionScanner.PEEL_LEN;
 			}
 		}

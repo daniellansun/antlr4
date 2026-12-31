@@ -17,8 +17,6 @@ import org.antlr.v4.automata.ATNFactory;
 import org.antlr.v4.automata.LexerATNFactory;
 import org.antlr.v4.automata.ParserATNFactory;
 import org.antlr.v4.codegen.CodeGenPipeline;
-import org.antlr.v4.misc.Graph;
-import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.parse.ToolANTLRLexer;
@@ -39,7 +37,6 @@ import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ToolFileSystem;
 import org.antlr.v4.tool.ast.GrammarAST;
-import org.antlr.v4.tool.ast.GrammarASTErrorNode;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.stringtemplate.v4.STGroup;
 
@@ -51,7 +48,6 @@ import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.io.UnsupportedEncodingException;
 import java.io.Writer;
-import java.lang.reflect.Field;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -185,6 +181,70 @@ public class Tool {
 	 * @since 4.13.2.25
 	 */
 	public boolean gen_static_parser_dfa = false;
+	/**
+	 * When {@code true} and supported by the active target, emit opt-in bounded
+	 * strong-{@code SLL(2)} private dispatch helpers ({@code -bounded-ll2}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_bounded_ll2 = false;
+	/**
+	 * When {@code true}, run opt-in static ambiguity and SLL-to-LL
+	 * counterexample generation ({@code -diag-ambiguity}) after analysis and
+	 * emit verified witness diagnostics via {@link ErrorManager#info(String)}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean diag_ambiguity = false;
+	/**
+	 * Optional output path for {@code -gen-error-messages <file>} declarative
+	 * {@code .messages} template generation.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String gen_error_messages = null;
+	/**
+	 * Optional path for {@code -check-error-messages <file>} validation and
+	 * witness verification.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String check_error_messages = null;
+	/**
+	 * Optional path for {@code -compile-error-messages <file>} compilation into
+	 * pure Java 8 {@code <Grammar>ErrorMessages.java}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String compile_error_messages = null;
+	/**
+	 * When {@code true}, {@code -check-error-messages} fails the build if any
+	 * reachable parser error site is uncovered ({@code -require-full-coverage}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean require_full_coverage = false;
+	/**
+	 * When {@code true} and supported by the active target, emit opt-in typed
+	 * Java 8 AST types and iterative projectors ({@code -gen-ast}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_ast = false;
+	/**
+	 * Optional path to a companion {@code .ast} projection specification
+	 * ({@code -ast-spec <file>}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String ast_spec = null;
+	/**
+	 * When {@code true} and supported by the active target, emit opt-in
+	 * incremental {@code GreenCst} parser methods ({@code -green-cst}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean gen_green_cst = false;
 
     public static Option[] optionDefs = {
 		new Option("outputDirectory",             "-o", OptionArgType.STRING, "specify output directory where all output is generated"),
@@ -199,9 +259,18 @@ public class Tool {
 		new Option("gen_visitor",                 "-no-visitor", "don't generate parse tree visitor (default)"),
 		new Option("gen_split_parser",            "-split-parser", "split generated parser into parser, contexts, and DFA files"),
 		new Option("gen_flat_cst",                "-flat-cst", "generate opt-in flat-array CST parse entry for eligible pure grammars"),
+		new Option("gen_green_cst",               "-green-cst", "generate opt-in incremental GreenCst parse entries for eligible pure grammars"),
 		new Option("gen_static_lexer_dfa",        "-static-lexer-dfa", "generate opt-in AOT bounded static lexer DFA tables"),
 		new Option("gen_static_parser_dfa",       "-static-parser-dfa", "generate opt-in AOT bounded hybrid parser SLL DFA tables"),
+		new Option("gen_bounded_ll2",             "-bounded-ll2", "generate opt-in bounded strong-SLL(2) direct dispatch helpers"),
 		new Option("perf_lint",                   "-perf-lint", "emit performance optimization advisories for the grammar"),
+		new Option("diag_ambiguity",              "-diag-ambiguity", "emit verified static ambiguity and SLL-to-LL counterexample witnesses"),
+		new Option("gen_error_messages",          "-gen-error-messages", OptionArgType.STRING, "generate a declarative .messages error catalog template"),
+		new Option("check_error_messages",        "-check-error-messages", OptionArgType.STRING, "validate a declarative .messages catalog and verify witnesses"),
+		new Option("compile_error_messages",      "-compile-error-messages", OptionArgType.STRING, "compile a .messages catalog into <Grammar>ErrorMessages.java"),
+		new Option("require_full_coverage",       "-require-full-coverage", "fail -check-error-messages unless 100% of reachable error sites are covered"),
+		new Option("gen_ast",                     "-gen-ast", "generate opt-in immutable typed AST hierarchy and iterative projectors"),
+		new Option("ast_spec",                    "-ast-spec", OptionArgType.STRING, "specify a companion .ast declarative AST projection file"),
 		new Option("genPackage",                  "-package", OptionArgType.STRING, "specify a package/namespace for the generated code"),
 		new Option("gen_dependencies",            "-depend", "generate file dependencies"),
 		new Option("",                            "-D<option>=value", "set/override a grammar-level option"),
@@ -360,87 +429,10 @@ public class Tool {
 	}
 
 	protected void handleArgs() {
-		int i=0;
-		while ( args!=null && i<args.length ) {
-			String arg = args[i];
-			i++;
-			if ( arg.startsWith("-D") ) { // -Dlanguage=Java syntax
-				handleOptionSetArg(arg);
-				continue;
-			}
-			if ( arg.isEmpty() ) {
-				errMgr.toolError(ErrorType.INVALID_CMDLINE_ARG, arg);
-				continue;
-			}
-			if ( arg.charAt(0)!='-' ) { // file name
-				if ( !grammarFiles.contains(arg) ) grammarFiles.add(arg);
-				continue;
-			}
-			boolean found = false;
-			for (Option o : optionDefs) {
-				if ( arg.equals(o.name) ) {
-					found = true;
-					String argValue = null;
-					if ( o.argType==OptionArgType.STRING ) {
-						if ( i>=args.length ) {
-							errMgr.toolError(ErrorType.INVALID_CMDLINE_ARG, arg);
-							// Leave the field unset so the defaults below still run.
-							continue;
-						}
-						argValue = args[i];
-						i++;
-					}
-					// use reflection to set field
-					Class<? extends Tool> c = this.getClass();
-					try {
-						Field f = c.getField(o.fieldName);
-						if ( argValue==null ) {
-							if ( arg.startsWith("-no-") ) f.setBoolean(this, false);
-							else f.setBoolean(this, true);
-						}
-						else f.set(this, argValue);
-					}
-					catch (Exception e) {
-						errMgr.toolError(ErrorType.INTERNAL_ERROR, "can't access field "+o.fieldName);
-					}
-				}
-			}
-			if ( !found ) {
-				errMgr.toolError(ErrorType.INVALID_CMDLINE_ARG, arg);
-			}
-		}
+		ToolOptionDispatcher.handleArgs(this, fileSystem != null);
 		if (fileSystem != null) {
 			ToolIoSupport.validateOutputDirectory(this, fileSystem);
 			ToolIoSupport.validateLibDirectory(this, fileSystem);
-		}
-		else {
-			if ( outputDirectory!=null ) {
-				outputDirectory = stripTrailingSeparator(outputDirectory);
-				File outDir = new File(outputDirectory);
-				haveOutputDir = true;
-				if (outDir.exists() && !outDir.isDirectory()) {
-					errMgr.toolError(ErrorType.OUTPUT_DIR_IS_FILE, outputDirectory);
-					outputDirectory = ".";
-				}
-			}
-			else {
-				outputDirectory = ".";
-			}
-			if ( libDirectory!=null ) {
-				libDirectory = stripTrailingSeparator(libDirectory);
-				File outDir = new File(libDirectory);
-				if (!outDir.exists()) {
-					errMgr.toolError(ErrorType.DIR_NOT_FOUND, libDirectory);
-					libDirectory = ".";
-				}
-			}
-			else {
-				libDirectory = ".";
-			}
-		}
-		if ( launch_ST_inspector ) {
-			STGroup.trackCreationEvents = true;
-			return_dont_exit = true;
 		}
 	}
 
@@ -554,6 +546,11 @@ public class Tool {
 		else factory = new ParserATNFactory(g);
 		g.atn = factory.createATN();
 
+		if ( !g.isLexer() && sem.hasSoftKeywords ) {
+			org.antlr.v4.semantics.SoftKeywordLowerer.lower(g);
+			if ( errMgr.getNumErrors()>prevErrors ) return;
+		}
+
 		if ( generate_ATN_dot ) generateATNs(g);
 
 		if (gencode && errMgr.getNumErrors()==prevErrors ) InterpreterDataGenerator.write(this, g);
@@ -570,6 +567,14 @@ public class Tool {
 
 		if ( perf_lint ) {
 			org.antlr.v4.semantics.GrammarPerfLinter.lint(g);
+		}
+
+		if ( diag_ambiguity && !g.isLexer() ) {
+			org.antlr.v4.semantics.AmbiguityCounterexampleLint.diagnose(g);
+		}
+
+		if ( (gen_error_messages != null || check_error_messages != null) && !g.isLexer() ) {
+			org.antlr.v4.codegen.ErrorMessagesCompiler.processAnalysisCommands(g);
 		}
 
 		// GENERATE CODE
@@ -597,55 +602,7 @@ public class Tool {
 	 * @return the resulting {@code List}
 	 */
 	public List<GrammarRootAST> sortGrammarByTokenVocab(List<String> fileNames) {
-		Graph<String> g = new Graph<String>();
-		List<GrammarRootAST> roots = new ArrayList<GrammarRootAST>();
-		for (String fileName : fileNames) {
-			int errorsBefore = errMgr.getNumErrors();
-			GrammarAST t = parseGrammar(fileName);
-			if ( t==null || t instanceof GrammarASTErrorNode) continue; // came back as error node
-			if ( ((GrammarRootAST)t).hasErrors ) continue;
-			// A syntax diagnostic can be reported without hasErrors, for example
-			// an unterminated string. Building an ATN from that tree crashes.
-			// A later file that parsed cleanly is still processed.
-			if ( errMgr.getNumErrors() > errorsBefore ) continue;
-			GrammarRootAST root = (GrammarRootAST)t;
-			roots.add(root);
-			root.fileName = fileName;
-			String grammarName = root.getChild(0).getText();
-
-			GrammarAST tokenVocabNode = findOptionValueAST(root, "tokenVocab");
-			// Make grammars depend on any tokenVocab options
-			if ( tokenVocabNode!=null ) {
-				String vocabName = tokenVocabNode.getText();
-				// Strip quote characters if any
-				int len = vocabName.length();
-				int firstChar = vocabName.charAt(0);
-				int lastChar = vocabName.charAt(len - 1);
-				if (len >= 2 && firstChar == '\'' && lastChar == '\'') {
-					vocabName = vocabName.substring(1, len-1);
-				}
-				// Use only the leaf filename portion across '/' and '\' separators
-				vocabName = Utils.extractFileName(vocabName);
-				g.addEdge(grammarName, vocabName);
-			}
-			// add cycle to graph so we always process a grammar if no error
-			// even if no dependency
-			g.addEdge(grammarName, grammarName);
-		}
-
-		List<String> sortedGrammarNames = g.sort();
-
-		List<GrammarRootAST> sortedRoots = new ArrayList<GrammarRootAST>();
-		for (String grammarName : sortedGrammarNames) {
-			for (GrammarRootAST root : roots) {
-				if ( root.getGrammarName().equals(grammarName) ) {
-					sortedRoots.add(root);
-					break;
-				}
-			}
-		}
-
-		return sortedRoots;
+		return ToolOptionDispatcher.sortGrammarByTokenVocab(this, fileNames);
 	}
 
 	/** Manually get option node from tree; return null if no defined. */

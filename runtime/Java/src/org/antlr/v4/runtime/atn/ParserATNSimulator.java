@@ -942,7 +942,6 @@ public class ParserATNSimulator extends ATNSimulator {
 									@NotNull DFAState s, int t) {
 		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
 		final boolean ctxSensitive = allowConflictMask == 0;
-		final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 		if (input.getClass() == CommonTokenStream.class) {
 			final CommonTokenStream cts = (CommonTokenStream) input;
 			final int startIndex = cts.index();
@@ -952,10 +951,11 @@ public class ParserATNSimulator extends ATNSimulator {
 					int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, startIndex, ctxSensitive);
 					if (flatAlt > 0) return flatAlt;
 					if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) {
-						return ParserSimulatorColdSupport.handleFlatSllConflict(this, dfa, flat, cts, ctx, flatAlt);
+						return ParserSimulatorColdSupport.handleFlatSllConflict(this, dfa, flat, cts, outerContext, flatAlt);
 					}
 				}
 			}
+			if (ATN.anyEvictorActive) DfaEvictor.touch(atn, dfa);
 			int bufIdx = startIndex;
 			boolean sawEof = false;
 			while (true) {
@@ -969,23 +969,30 @@ public class ParserATNSimulator extends ATNSimulator {
 				else sawEof = true;
 				DFAState target = s.getTarget(t);
 				if (target == null || target == ERROR) {
-					return execDFASllWarmSlow(dfa, cts, ctx, s, target, startIndex, bufIdx, ctxSensitive, 2);
+					return execDFASllWarmSlow(dfa, cts, outerContext, s, target, startIndex, bufIdx, ctxSensitive, 2);
 				}
 				s = target;
 				if (s.isAcceptState()) {
 					int fastAlt = acceptWarmSll(s, allowConflictMask);
 					if (fastAlt > 0) return fastAlt;
-					return completeAccept(dfa, cts, ctx, ctx, s, startIndex, bufIdx, false, ctxSensitive, true);
+					return completeWarmMultiAccept(dfa, cts, outerContext, s, startIndex, bufIdx, ctxSensitive);
 				}
 			}
 		}
-		return fallbackWarmStart(dfa, input, ctx, ctxSensitive);
+		return fallbackWarmStart(dfa, input, outerContext, ctxSensitive);
+	}
+
+	private int completeWarmMultiAccept(@NotNull DFA dfa, @NotNull CommonTokenStream cts,
+										@Nullable ParserRuleContext outerContext, @NotNull DFAState s,
+										int startIndex, int bufIdx, boolean ctxSensitive) {
+		ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
+		return completeAccept(dfa, cts, ctx, ctx, s, startIndex, bufIdx, false, ctxSensitive, true);
 	}
 
 	private int fallbackWarmStart(@NotNull DFA dfa, @NotNull TokenStream input,
-								  @NotNull ParserRuleContext ctx, boolean ctxSensitive) {
+								  @Nullable ParserRuleContext outerContext, boolean ctxSensitive) {
 		DFAState s0 = dfa.isPrecedenceDfa() ? getWarmPrecedenceStartState(dfa, Integer.MIN_VALUE) : dfa.s0.get();
-		return execDFASllWarmSlow(dfa, input, ctx, s0, null, -1, -1, ctxSensitive, 1);
+		return execDFASllWarmSlow(dfa, input, outerContext, s0, null, -1, -1, ctxSensitive, 1);
 	}
 
 	private int execDFASllWarm(@NotNull DFA dfa, @NotNull TokenStream input, @Nullable ParserRuleContext outerContext,
@@ -1103,7 +1110,7 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (outerContext == null) {
 			outerContext = ParserRuleContext.emptyContext();
 		}
-		if (useContext && atn.shadowFullDfas != null) {
+		if (useContext && isBaseSimulator && atn.shadowFullDfas != null) {
 			final DFA prevDfa = this.dfa;
 			this.dfa = dfa;
 			try {
@@ -1255,7 +1262,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 */
 	private int execDFASllWarmSlow(@NotNull DFA dfa,
 								   @NotNull TokenStream input,
-								   @NotNull ParserRuleContext outerContext,
+								   @Nullable ParserRuleContext outerContext,
 								   @Nullable DFAState s,
 								   @Nullable DFAState target,
 								   int startIndex,
@@ -1263,6 +1270,9 @@ public class ParserATNSimulator extends ATNSimulator {
 								   boolean ctxSensitive,
 								   int kind)
 	{
+		if (outerContext == null) {
+			outerContext = ParserRuleContext.emptyContext();
+		}
 		if (userWantsCtxSensitive != ctxSensitive) {
 			userWantsCtxSensitive = ctxSensitive;
 		}
@@ -1278,9 +1288,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			return completeAccept(dfa, input, outerContext, outerContext, s, idx, idx, false, ctxSensitive, true);
 		}
 		if (kind == 1) {
-			if (s == null) {
-				return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, false, dfa.isPrecedenceDfa(), false);
-			}
+			if (s == null) return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, false, dfa.isPrecedenceDfa(), false);
 			final int m = input.mark();
 			final int idx = input.index();
 			final DFA prevDfa = this.dfa;
@@ -1288,22 +1296,20 @@ public class ParserATNSimulator extends ATNSimulator {
 			final byte poolMode = enterPoolSession();
 			PurePredicateMemo pushedMemo = null;
 			try {
-				if (parser != null) {
-					pushedMemo = pushPredMemoFrame(idx);
-				}
+				if (parser != null) pushedMemo = pushPredMemoFrame(idx);
 				return execDFA(dfa, input, idx, outerContext, s, false, outerContext);
 			}
 			finally {
-				if (pushedMemo != null) {
-					popPredMemoFrame(pushedMemo);
-				}
+				if (pushedMemo != null) popPredMemoFrame(pushedMemo);
 				this.dfa = prevDfa;
 				exitPoolSession(poolMode);
-				if (input.index() != idx) {
-					input.seek(idx);
-				}
+				if (input.index() != idx) input.seek(idx);
 				input.release(m);
 			}
+		}
+		if (AtnOptRegistry.anyAotParserRegistered && target == null) {
+			int aotAlt = StaticParserDfaDecoder.tryPredictWarmMiss(this, dfa, input, outerContext, ctxSensitive);
+			if (aotAlt > 0) return aotAlt;
 		}
 		final int m = input.mark();
 		final DFA prevDfa = this.dfa;
@@ -1311,27 +1317,17 @@ public class ParserATNSimulator extends ATNSimulator {
 		final byte poolMode = enterPoolSession();
 		PurePredicateMemo pushedMemo = null;
 		try {
-			if (parser != null) {
-				pushedMemo = pushPredMemoFrame(startIndex);
-			}
-			if (bufIdx != startIndex) {
-				input.seek(bufIdx);
-			}
+			if (parser != null) pushedMemo = pushPredMemoFrame(startIndex);
+			if (bufIdx != startIndex) input.seek(bufIdx);
 			SimulatorState simState = new SimulatorState(outerContext, s, false, outerContext);
-			if (target == null) {
-				return execATN(dfa, input, startIndex, simState);
-			}
+			if (target == null) return execATN(dfa, input, startIndex, simState);
 			return handleNoViableAlt(input, startIndex, simState);
 		}
 		finally {
-			if (pushedMemo != null) {
-				popPredMemoFrame(pushedMemo);
-			}
+			if (pushedMemo != null) popPredMemoFrame(pushedMemo);
 			this.dfa = prevDfa;
 			exitPoolSession(poolMode);
-			if (input.index() != startIndex) {
-				input.seek(startIndex);
-			}
+			if (input.index() != startIndex) input.seek(startIndex);
 			input.release(m);
 		}
 	}
@@ -1608,6 +1604,7 @@ public class ParserATNSimulator extends ATNSimulator {
 											" exec LA(1)=="+ getLookaheadName(input) +
 											", outerContext="+outerContext.toString(parser));
 		if ( dfa_debug ) System.out.print(dfa.toString(parser.getVocabulary(), parser.getRuleNames()));
+		if (ATN.anyEvictorActive) DfaEvictor.touchDecisionIfActive(atn, dfa.decision);
 		DFAState s = s0;
 
 		int t = input.LA(1);

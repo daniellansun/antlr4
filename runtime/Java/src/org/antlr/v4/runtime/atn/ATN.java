@@ -450,45 +450,32 @@ public class ATN {
 		setMaxDfaStates(maxStates, DfaEvictionPolicy.DEFAULT);
 	}
 
+	/** Fast process-wide gate remaining {@code false} until any ATN enables bounded DFA eviction ({@code NG1}). */
+	static volatile boolean anyEvictorActive;
+
 	/**
 	 * Configures an opt-in soft ceiling on total cached {@link DFAState}
-	 * instances across {@link #decisionToDFA} using {@code policy}
-	 * ({@code F25-EVICT}). Passing {@code 0} disables bounded eviction and
-	 * restores the unbounded default with zero warm-path overhead.
+	 * instances across {@link #decisionToDFA} (and {@link #modeToDFA} when
+	 * {@code !policy.isProtectLexerDfas()}) using {@code policy}
+	 * ({@code F25-EVICT} / {@code NG1}). Passing {@code 0} disables state-count
+	 * eviction (preserving any active byte ceiling).
 	 *
 	 * @param maxStates maximum retained DFA states ({@code > 0}), or {@code 0}
-	 *                  for unbounded caching
+	 *                  to disable state-count eviction
 	 * @param policy    immutable eviction tuning policy (must not be {@code null})
 	 * @throws IllegalArgumentException if {@code maxStates < 0}
 	 * @throws NullPointerException     if {@code policy} is {@code null}
 	 * @since 4.13.2.25
 	 */
 	public final void setMaxDfaStates(int maxStates, @NotNull DfaEvictionPolicy policy) {
-		if (maxStates < 0) {
-			throw new IllegalArgumentException("maxStates must be >= 0: " + maxStates);
-		}
-		if (policy == null) {
-			throw new NullPointerException("policy");
-		}
-		if (maxStates == 0) {
-			AtnOptRegistry reg = optRegistry;
-			if (reg != null) {
-				reg.setDfaEvictor(null);
-			}
-			return;
-		}
-		AtnOptRegistry reg = getOptRegistry();
-		int decisionCount = Math.max(decisionToDFA != null ? decisionToDFA.length : 0, decisionToState.size());
-		DfaEvictor evictor = new DfaEvictor(maxStates, policy, decisionCount);
-		reg.setDfaEvictor(evictor);
-		evictor.tryEvict(this, null);
+		AtnOptRegistry.configureMaxDfaStates(this, maxStates, policy);
 	}
 
 	/**
 	 * Returns the configured soft ceiling on total cached {@link DFAState}
-	 * instances, or {@code 0} when bounded DFA eviction is disabled.
+	 * instances, or {@code 0} when state-count DFA eviction is disabled.
 	 *
-	 * @return configured maximum DFA states ({@code > 0}), or {@code 0} if unbounded
+	 * @return configured maximum DFA states ({@code > 0}), or {@code 0} if disabled
 	 * @since 4.13.2.25
 	 */
 	public final int getMaxDfaStates() {
@@ -498,7 +485,48 @@ public class ATN {
 	}
 
 	/**
-	 * Internal runtime bridge: cold-only notification invoked strictly when
+	 * Configures an opt-in soft ceiling on estimated retained DFA heap bytes
+	 * using {@link DfaEvictionPolicy#DEFAULT} ({@code NG1}). Passing {@code 0}
+	 * disables byte-budgeted eviction.
+	 *
+	 * @param maxBytes maximum retained DFA bytes ({@code > 0}), or {@code 0} to disable
+	 * @throws IllegalArgumentException if {@code maxBytes < 0}
+	 * @since 4.13.2.25
+	 */
+	public final void setMaxDfaBytes(long maxBytes) {
+		setMaxDfaBytes(maxBytes, DfaEvictionPolicy.DEFAULT);
+	}
+
+	/**
+	 * Configures an opt-in soft ceiling on estimated retained DFA heap bytes
+	 * using {@code policy} ({@code NG1}). Passing {@code 0} disables
+	 * byte-budgeted eviction (preserving any active state-count ceiling).
+	 *
+	 * @param maxBytes maximum retained DFA bytes ({@code > 0}), or {@code 0} to disable
+	 * @param policy   immutable eviction tuning policy (must not be {@code null})
+	 * @throws IllegalArgumentException if {@code maxBytes < 0}
+	 * @throws NullPointerException     if {@code policy} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public final void setMaxDfaBytes(long maxBytes, @NotNull DfaEvictionPolicy policy) {
+		AtnOptRegistry.configureMaxDfaBytes(this, maxBytes, policy);
+	}
+
+	/**
+	 * Returns the configured soft ceiling on estimated retained DFA heap bytes,
+	 * or {@code 0} when byte-budgeted DFA eviction is disabled ({@code NG1}).
+	 *
+	 * @return configured maximum DFA bytes ({@code > 0}), or {@code 0} if disabled
+	 * @since 4.13.2.25
+	 */
+	public final long getMaxDfaBytes() {
+		AtnOptRegistry reg = optRegistry;
+		DfaEvictor ev = reg != null ? reg.dfaEvictor : null;
+		return ev != null ? ev.getMaxDfaBytes() : 0L;
+	}
+
+	/**
+	 * Internal runtime bridge: cold-only notification invoked when
 	 * {@link DFA#addState(org.antlr.v4.runtime.dfa.DFAState)} inserts a new
 	 * state ({@code <= 35 B MaxInlineSize}).
 	 *
@@ -506,9 +534,46 @@ public class ATN {
 	 * @since 4.13.2.25
 	 */
 	public final void onDfaStateAdded(int decision) {
-		AtnOptRegistry reg = optRegistry;
-		if (reg != null) {
-			reg.onDfaStateAdded(decision);
+		if (anyEvictorActive) {
+			AtnOptRegistry reg = optRegistry;
+			if (reg != null) {
+				reg.onDfaStateAdded(decision);
+			}
+		}
+	}
+
+	/**
+	 * Internal runtime bridge: cold-only notification invoked by
+	 * {@link DFA#addState(org.antlr.v4.runtime.dfa.DFAState)} for both parser
+	 * decision DFAs and lexer mode DFAs ({@code <= 35 B MaxInlineSize},
+	 * {@code NG1}).
+	 *
+	 * @param dfa the DFA that gained a state
+	 * @since 4.13.2.25
+	 */
+	public final void onDfaStateAdded(@NotNull DFA dfa) {
+		if (anyEvictorActive) {
+			AtnOptRegistry reg = optRegistry;
+			if (reg != null) {
+				reg.onDfaStateAdded(dfa);
+			}
+		}
+	}
+
+	/**
+	 * Internal runtime bridge: stamps lexer mode warm recency strictly at
+	 * page/buffer boundaries when bounded eviction is active
+	 * ({@code <= 35 B MaxInlineSize}, {@code NG1}).
+	 *
+	 * @param mode lexer mode index
+	 * @since 4.13.2.25
+	 */
+	public final void onLexerModeAccessed(int mode) {
+		if (anyEvictorActive) {
+			AtnOptRegistry reg = optRegistry;
+			if (reg != null) {
+				reg.touchLexerMode(mode);
+			}
 		}
 	}
 
@@ -541,20 +606,7 @@ public class ATN {
 	 * {@link #ensureStaticLl1Seeded()}.
 	 */
 	final void buildAndPublishStaticSummary() {
-		if (grammarType != ATNType.PARSER) {
-			return;
-		}
-		ATNStaticSummary summary = getStaticSummary();
-		if (summary != null) {
-			seedPrecedenceFromSummary(summary);
-		}
-	}
-
-	private void seedPrecedenceFromSummary(@NotNull ATNStaticSummary summary) {
-		PrecedenceTable[] precShared = summary.sharedPrecedenceTemplates();
-		synchronized (precedenceLL1Lock) {
-			precedenceLL1 = precShared;
-		}
+		ATNCacheSupport.buildAndPublishStaticSummary(this);
 	}
 
 	/**
@@ -671,17 +723,7 @@ public class ATN {
 	 * {@link List#get}.
 	 */
 	final void freezeStatesSnapshot() {
-		int n = states.size();
-		ATNState[] snap = new ATNState[n];
-		for (int i = 0; i < n; i++) {
-			snap[i] = states.get(i);
-		}
-		statesSnapshot = snap;
-		invalidateClosureTables();
-		ConcurrentContextInterner cur = contextCache;
-		if (cur != null) {
-			cur.hintMaxState(n);
-		}
+		ATNCacheSupport.freezeStatesSnapshot(this);
 	}
 
 	/**
@@ -698,40 +740,29 @@ public class ATN {
 		return states.get(stateNumber);
 	}
 
-	/**
-	 * Computes the dense slot index for a packed {@code (decision << 16) | token}
-	 * key against {@code table}, or {@code -1} if out of range.
-	 */
 	static int denseIndexForPacked(int packedKey, @Nullable Ll1Table table) {
 		return table != null ? denseIndexForPacked(packedKey, table.dense, table.stride) : -1;
 	}
 
-	/**
-	 * Computes the dense slot index for a packed {@code (decision << 16) | token}
-	 * key against {@code dense} and {@code stride}, or {@code -1} if out of range.
-	 */
 	static int denseIndexForPacked(int packedKey, byte[] dense, int stride) {
 		if (dense == null || stride <= 0) {
 			return -1;
 		}
+		int decision = packedKey >>> 16;
 		int token = packedKey & 0xFFFF;
-		if (token >= stride) {
+		if (token == 0xFFFF) {
+			token = 0;
+		}
+		else if (token < 1 || token >= stride) {
 			return -1;
 		}
-		int decision = packedKey >>> 16;
-		long idx = (long) decision * stride + token;
-		return idx >= 0L && idx < dense.length ? (int) idx : -1;
+		int idx = decision * stride + token;
+		return (idx >= 0 && idx < dense.length) ? idx : -1;
 	}
 
 	/** Cold fallback read from {@link #ll1Overflow}. */
 	final int getLl1Overflow(int decision, int token) {
-		ConcurrentHashMap<Long, Integer> overflow = ll1Overflow;
-		if (overflow == null) {
-			return INVALID_ALT_NUMBER;
-		}
-		Integer v = overflow.get(Long.valueOf(ATNLl1TableSupport.packLl1Key(decision, token)));
-		int alt;
-		return (v != null && (alt = v.intValue()) > 0) ? alt : INVALID_ALT_NUMBER;
+		return ATNLl1TableSupport.getLl1Overflow(this, decision, token);
 	}
 
 	/** Cold fallback write to {@link #ll1Overflow} when a key/alt does not fit in {@link #ll1Table}. */
@@ -739,13 +770,6 @@ public class ATN {
 		ATNLl1TableSupport.putLl1Overflow(this, decision, token, alt);
 	}
 
-	/**
-	 * Slow-path check-and-set learning for an SLL LL(1) alternative.
-	 * Strictly transitions a {@code 0} slot under {@link #ll1Lock} when no
-	 * existing {@link #ll1Overflow} entry exists (never overwriting a non-zero
-	 * slot, including {@link #LL1_CHECK_PRECEDENCE} and
-	 * {@link #LL1_NO_VIABLE_ALT}).
-	 */
 	final void learnLl1Alt(int decision, int token, int alt) {
 		ATNLl1TableSupport.learnLl1Alt(this, decision, token, alt);
 	}
@@ -775,16 +799,9 @@ public class ATN {
 			return fast;
 		}
 		PredictionContext existing = cc.getFromShard(context);
-		if (existing != null) {
-			return existing;
-		}
-		return PredictionContext.getCachedContextInternal(context, cc);
+		return existing != null ? existing : PredictionContext.getCachedContextInternal(context, cc, null);
 	}
 
-	/**
-	 * Package-private variant sharing a caller-owned {@link ContextIdentityMap}
-	 * across sibling configurations during {@link ATNConfigSet#optimizeConfigs}.
-	 */
 	PredictionContext getCachedContext(PredictionContext context, @Nullable ContextIdentityMap sharedVisited) {
 		if (context.isEmpty()) {
 			return context;
@@ -815,77 +832,52 @@ public class ATN {
 		return decisionToDFA;
 	}
 
-	/** Compute the set of valid tokens that can occur starting in state {@code s}.
-	 *  If {@code ctx} is {@link PredictionContext#EMPTY_LOCAL}, the set of tokens will not include what can follow
-	 *  the rule surrounding {@code s}. In other words, the set will be
-	 *  restricted to tokens reachable staying within {@code s}'s rule.
+	/**
+	 * Compute the set of valid tokens that can occur starting in state {@code s}.
 	 *
 	 * @param s state at which the look begins
-	 * @param ctx context that supplies rule-follow symbols;
-	 * {@link PredictionContext#EMPTY_LOCAL} does not leave the rule of {@code s}
+	 * @param ctx context that supplies rule-follow symbols
 	 * @return the token set from {@link LL1Analyzer#LOOK(ATNState, PredictionContext)}
 	 */
 	@NotNull
 	public IntervalSet nextTokens(ATNState s, @NotNull PredictionContext ctx) {
 		Args.notNull("ctx", ctx);
-		LL1Analyzer anal = new LL1Analyzer(this);
-		IntervalSet next = anal.LOOK(s, ctx);
-		return next;
+		return new LL1Analyzer(this).LOOK(s, ctx);
 	}
 
-    /**
-	 * Compute the set of valid tokens that can occur starting in {@code s} and
-	 * staying in same rule. {@link Token#EPSILON} is in set if we reach end of
-	 * rule.
+	/**
+	 * Compute the set of valid tokens that can occur starting in state {@code s}
+	 * and staying in the same rule.
 	 *
 	 * @param s state at which the look begins
 	 * @return the in-rule token set, cached on {@code s} after the first call
-     */
+	 */
 	@NotNull
-    public IntervalSet nextTokens(@NotNull ATNState s) {
-        IntervalSet existing = s.nextTokenWithinRule;
-        if ( existing != null ) return existing;
-        IntervalSet next = nextTokens(s, PredictionContext.EMPTY_LOCAL);
-        next.setReadonly(true);
-        s.nextTokenWithinRule = next;
-        return next;
-    }
+	public IntervalSet nextTokens(@NotNull ATNState s) {
+		IntervalSet existing = s.nextTokenWithinRule;
+		if (existing != null) {
+			return existing;
+		}
+		IntervalSet next = nextTokens(s, PredictionContext.EMPTY_LOCAL);
+		next.setReadonly(true);
+		s.nextTokenWithinRule = next;
+		return next;
+	}
 
 	public void addState(@Nullable ATNState state) {
-		if (state != null) {
-			state.atn = this;
-			state.stateNumber = states.size();
-		}
-
-		states.add(state);
-		statesSnapshot = null;
-		invalidateClosureTables();
+		ATNCacheSupport.addState(this, state);
 	}
 
 	public void removeState(@NotNull ATNState state) {
-		states.set(state.stateNumber, null); // just free mem, don't shift states in list
-		ATNState[] snap = statesSnapshot;
-		if (snap != null && state.stateNumber >= 0 && state.stateNumber < snap.length) {
-			snap[state.stateNumber] = null;
-		}
-		invalidateClosureTables();
+		ATNCacheSupport.removeState(this, state);
 	}
 
 	public void defineMode(@NotNull String name, @NotNull TokensStartState s) {
-		modeNameToStartState.put(name, s);
-		modeToStartState.add(s);
-		modeToDFA = Arrays.copyOf(modeToDFA, modeToStartState.size());
-		modeToDFA[modeToDFA.length - 1] = new DFA(s);
-		defineDecisionState(s);
+		ATNCacheSupport.defineMode(this, name, s);
 	}
 
 	public int defineDecisionState(@NotNull DecisionState s) {
-		decisionToState.add(s);
-		s.decision = decisionToState.size()-1;
-		decisionToDFA = Arrays.copyOf(decisionToDFA, decisionToState.size());
-		decisionToDFA[decisionToDFA.length - 1] = new DFA(s, s.decision);
-		invalidateClosureTables();
-		return s.decision;
+		return ATNCacheSupport.defineDecisionState(this, s);
 	}
 
     public DecisionState getDecisionState(int decision) {

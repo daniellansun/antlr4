@@ -48,10 +48,11 @@ final class FlatCstChoiceEmitter {
 	 */
 	static void emitLL1AltBlock(DirectJavaWriter w, EmitContext ctx, LL1AltBlock c) throws IOException {
 		boolean deferred = c.deferredSync;
-		String fetchCall = deferred ? ("_fc.laAt(" + c.stateNumber + ")") : ("_fc.syncLa(" + c.stateNumber + ")");
+		String dv = ctx.driverVar;
+		String fetchCall = deferred ? (dv + ".laAt(" + c.stateNumber + ")") : (dv + ".syncLa(" + c.stateNumber + ")");
 		String missStmt = deferred
-			? ("if (_fc.syncChoiceMiss()) continue; _fc.throwNoViableAlt(" + c.stateNumber + ");")
-			: ("_fc.throwNoViableAlt(" + c.stateNumber + ");");
+			? ("if (" + dv + ".syncChoiceMiss()) continue; " + dv + ".throwNoViableAlt(" + c.stateNumber + ");")
+			: (dv + ".throwNoViableAlt(" + c.stateNumber + ");");
 		IntervalSet[] altLookSets = getFlatVerifiedLookSets(ctx, c, c.defaultArmTest != null);
 
 		if (deferred) {
@@ -99,11 +100,11 @@ final class FlatCstChoiceEmitter {
 	static void emitLL1OptionalBlock(DirectJavaWriter w, EmitContext ctx, LL1OptionalBlock c) throws IOException {
 		IntervalSet[] altLookSets = getFlatVerifiedLookSets(ctx, c, false);
 		if (c.altTests != null && !c.altTests.isEmpty()) {
-			w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");");
+			w.s("_la = ").s(ctx.driverVar).s(".syncLa(").i(c.stateNumber).ln(");");
 			emitTestIfChain(w, ctx, c.altTests, c.alts, altLookSets, null);
 		}
 		else {
-			w.s("switch (_fc.syncLa(").i(c.stateNumber).ln(")) {");
+			w.s("switch (").s(ctx.driverVar).s(".syncLa(").i(c.stateNumber).ln(")) {");
 			emitLL1SwitchArms(w, ctx, c.altLook, c.alts, altLookSets);
 			w.nl().c('}');
 		}
@@ -122,11 +123,11 @@ final class FlatCstChoiceEmitter {
 											  LL1OptionalBlockSingleAlt c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
-			w.s("_fc.matchOpt(").i(c.stateNumber).s(", ").i(single.stateNumber)
+			w.s(ctx.driverVar).s(".matchOpt(").i(c.stateNumber).s(", ").i(single.stateNumber)
 				.s(", ").s(single.name).s(");");
 			return;
 		}
-		w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");").s("if (");
+		w.s("_la = ").s(ctx.driverVar).s(".syncLa(").i(c.stateNumber).ln(");").s("if (");
 		FlatCstOpEmitter.emitConditionExpr(w, ctx, c.expr);
 		w.ln(") {").push("\t");
 		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
@@ -148,13 +149,13 @@ final class FlatCstChoiceEmitter {
 										  LL1StarBlockSingleAlt c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
-			w.s("_fc.matchStar(").i(c.stateNumber).s(", ").i(single.stateNumber)
+			w.s(ctx.driverVar).s(".matchStar(").i(c.stateNumber).s(", ").i(single.stateNumber)
 				.s(", ").i(c.loopBackStateNumber).s(", ").s(single.name).s(");");
 			return;
 		}
-		w.s("for (_la = _fc.syncLa(").i(c.stateNumber).s("); ");
+		w.s("for (_la = ").s(ctx.driverVar).s(".syncLa(").i(c.stateNumber).s("); ");
 		FlatCstOpEmitter.emitConditionExpr(w, ctx, (SrcOp) c.loopExpr);
-		w.s("; _la = _fc.syncLa(").i(c.loopBackStateNumber).ln(")) {").push("\t");
+		w.s("; _la = ").s(ctx.driverVar).s(".syncLa(").i(c.loopBackStateNumber).ln(")) {").push("\t");
 		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
 			w.nl();
 		}
@@ -172,11 +173,11 @@ final class FlatCstChoiceEmitter {
 	 */
 	static void emitLL1PlusBlockSingleAlt(DirectJavaWriter w, EmitContext ctx,
 										  LL1PlusBlockSingleAlt c) throws IOException {
-		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");").ln("do {").push("\t");
+		w.s(ctx.driverVar).s(".sync(").i(c.blockStartStateNumber).ln(");").ln("do {").push("\t");
 		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
 			w.nl();
 		}
-		w.s("_la = _fc.syncLa(").i(c.stateNumber).ln(");").pop().s("} while (");
+		w.s("_la = ").s(ctx.driverVar).s(".syncLa(").i(c.stateNumber).ln(");").pop().s("} while (");
 		FlatCstOpEmitter.emitConditionExpr(w, ctx, (SrcOp) c.loopExpr);
 		w.s(");");
 	}
@@ -193,7 +194,7 @@ final class FlatCstChoiceEmitter {
 	static void emitAltBlock(DirectJavaWriter w, EmitContext ctx, AltBlock c) throws IOException {
 		if (c.compactTwoAlt) {
 			w.s("if ((_alt = ");
-			emitPredictExpr(w, c);
+			emitPredictExpr(w, ctx, c);
 			w.ln(") == 1) {").push("\t");
 			if (FlatCstOpEmitter.emitArmBody(w, ctx, c.alts.get(0))) {
 				w.nl();
@@ -206,7 +207,7 @@ final class FlatCstChoiceEmitter {
 		}
 		else {
 			w.s("switch (");
-			emitPredictExpr(w, c);
+			emitPredictExpr(w, ctx, c);
 			w.ln(") {");
 			emitNumberedSwitchArms(w, ctx, c.alts, true);
 			w.nl().c('}');
@@ -226,12 +227,12 @@ final class FlatCstChoiceEmitter {
 		MatchToken single = c.getSingleTokenMatch();
 		boolean greedy = DirectJavaChoiceEmitter.isGreedy(c.ast);
 		if (single != null) {
-			w.s("_fc.matchOptPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
+			w.s(ctx.driverVar).s(".matchOptPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
 				.s(", ").i(c.decision).s(", ").s(greedy ? "1" : "2").s(", ").s(single.name).s(");");
 		}
 		else if (c.alts.size() <= 1) {
 			w.s("if (");
-			emitPredictExpr(w, c);
+			emitPredictExpr(w, ctx, c);
 			w.s(" == ").s(greedy ? "1" : "2").ln(") {").push("\t");
 			if (FlatCstOpEmitter.emitArmBody(w, ctx, c.alts.get(0))) {
 				w.nl();
@@ -240,7 +241,7 @@ final class FlatCstChoiceEmitter {
 		}
 		else {
 			w.s("switch (");
-			emitPredictExpr(w, c);
+			emitPredictExpr(w, ctx, c);
 			w.ln(") {");
 			emitNumberedSwitchArms(w, ctx, c.alts, greedy);
 			w.nl().c('}');
@@ -259,26 +260,37 @@ final class FlatCstChoiceEmitter {
 	static void emitStarBlock(DirectJavaWriter w, EmitContext ctx, StarBlock c) throws IOException {
 		MatchToken single = c.getSingleTokenMatch();
 		if (single != null) {
-			w.s("_fc.matchStarPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
+			w.s(ctx.driverVar).s(".matchStarPredict(").i(c.stateNumber).s(", ").i(single.stateNumber)
 				.s(", ").i(c.loopBackStateNumber).s(", ").i(c.decision)
 				.s(", ").i(c.continueAlt).s(", ").s(single.name).s(");");
 			return;
 		}
 		if (c.directPrecSwitch != null) {
-			w.s("for (int _pstate = ").i(c.stateNumber).s("; (_alt = _precSwitchFlat").i(c.decision)
-				.s("(_fc, _p, _pstate)) != 0; _pstate = ").i(c.loopBackStateNumber).ln(") {")
-				.s("\tswitch (_alt > 0 ? _alt : _fc.syncPredict(").i(c.directPrecSwitch.innerStateNumber)
+			w.s("for (int _pstate = ").i(c.stateNumber).s("; (_alt = ").s(ctx.precPrefix).i(c.decision)
+				.s("(").s(ctx.driverVar).s(", _p, _pstate)) != 0; _pstate = ").i(c.loopBackStateNumber).ln(") {")
+				.s("\tswitch (_alt > 0 ? _alt : ").s(ctx.driverVar).s(".syncPredict(").i(c.directPrecSwitch.innerStateNumber)
 				.s(", ").i(c.directPrecSwitch.innerDecision).ln(")) {").push("\t");
 			emitNumberedSwitchArms(w, ctx, c.alts, true);
 			w.pop().nl().ln("\t}").c('}');
 			return;
 		}
-		w.s("_alt = _fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(");")
+		if (c.directLl2 != null) {
+			String helper = c.directLl2.helperName;
+			w.s("_alt = ").s(helper).s(ctx.workerSuffix).s("(").s(ctx.driverVar).s(", ").i(c.stateNumber).ln(");")
+				.s("while (_alt == ").i(c.continueAlt).ln(") {").push("\t");
+			if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
+				w.nl();
+			}
+			w.s("_alt = ").s(helper).s(ctx.workerSuffix).s("(").s(ctx.driverVar).s(", ").i(c.loopBackStateNumber).ln(");")
+				.pop().c('}');
+			return;
+		}
+		w.s("_alt = ").s(ctx.driverVar).s(".syncPredict(").i(c.stateNumber).s(", ").i(c.decision).ln(");")
 			.s("while (_alt == ").i(c.continueAlt).ln(") {").push("\t");
 		if (FlatCstOpEmitter.emitSrcOps(w, ctx, c.alts, true)) {
 			w.nl();
 		}
-		w.s("_alt = _fc.syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");")
+		w.s("_alt = ").s(ctx.driverVar).s(".syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");")
 			.pop().c('}');
 	}
 
@@ -293,7 +305,7 @@ final class FlatCstChoiceEmitter {
 	 */
 	static void emitPlusBlock(DirectJavaWriter w, EmitContext ctx, PlusBlock c) throws IOException {
 		boolean greedy = DirectJavaChoiceEmitter.isGreedy(c.ast);
-		w.s("_fc.sync(").i(c.blockStartStateNumber).ln(");");
+		w.s(ctx.driverVar).s(".sync(").i(c.blockStartStateNumber).ln(");");
 		if (c.alts.size() > 1) {
 			w.s("_alt = ").i(c.continueAlt).ln(";");
 		}
@@ -302,7 +314,7 @@ final class FlatCstChoiceEmitter {
 			w.ln("\tswitch (_alt) {").push("\t");
 			emitNumberedSwitchArms(w, ctx, c.alts, greedy);
 			w.pop().nl()
-				.s("\tdefault: _fc.throwNoViableAlt(").i(c.blockStartStateNumber).ln(");")
+				.s("\tdefault: ").s(ctx.driverVar).s(".throwNoViableAlt(").i(c.blockStartStateNumber).ln(");")
 				.ln("\t}");
 		}
 		else {
@@ -312,7 +324,7 @@ final class FlatCstChoiceEmitter {
 			}
 			w.pop();
 		}
-		w.s("\t_alt = _fc.syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");")
+		w.s("\t_alt = ").s(ctx.driverVar).s(".syncPredict(").i(c.loopBackStateNumber).s(", ").i(c.decision).ln(");")
 			.s("} while (_alt == ").i(c.continueAlt).s(");");
 	}
 
@@ -337,12 +349,12 @@ final class FlatCstChoiceEmitter {
 		}
 	}
 
-	private static void emitPredictExpr(DirectJavaWriter w, AltBlock c) throws IOException {
+	private static void emitPredictExpr(DirectJavaWriter w, EmitContext ctx, AltBlock c) throws IOException {
 		if (c.directLl2 != null) {
-			w.s(c.directLl2.helperName).s("_flat(_fc)");
+			w.s(c.directLl2.helperName).s(ctx.workerSuffix).s("(").s(ctx.driverVar).c(')');
 		}
 		else {
-			w.s("_fc.syncPredict(").i(c.stateNumber).s(", ").i(c.decision).c(')');
+			w.s(ctx.driverVar).s(".syncPredict(").i(c.stateNumber).s(", ").i(c.decision).c(')');
 		}
 	}
 
@@ -420,7 +432,8 @@ final class FlatCstChoiceEmitter {
 		}
 		if (cur.getClass() == MatchToken.class) {
 			MatchToken mt = (MatchToken) cur;
-			if (!mt.isEOF && mt.ttype > 0 && verifiedLook.size() == 1 && verifiedLook.getMinElement() == mt.ttype) {
+			if (!mt.isEOF && mt.ttype > 0 && mt.softKeywordText == null
+					&& verifiedLook.size() == 1 && verifiedLook.getMinElement() == mt.ttype) {
 				return mt;
 			}
 		}

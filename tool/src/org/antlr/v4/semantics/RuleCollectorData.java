@@ -155,9 +155,11 @@ final class RuleCollectorData extends DirectGrammarAstHandler {
 		}
 
 		for (GrammarAST a : actions) {
-			ActionAST action = (ActionAST) a.getChild(1);
-			r.namedActions.put(a.getChild(0).getText(), action);
-			action.resolver = r;
+			if (a.getChildCount() >= 2 && a.getChild(1) instanceof ActionAST) {
+				ActionAST action = (ActionAST) a.getChild(1);
+				r.namedActions.put(a.getChild(0).getText(), action);
+				action.resolver = r;
+			}
 		}
 	}
 

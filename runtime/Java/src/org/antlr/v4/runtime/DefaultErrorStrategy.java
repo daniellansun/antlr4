@@ -272,7 +272,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * @return the post-sync {@code LA(1)} token type
 	 * @throws RecognitionException if synchronization fails
 	 */
-	int syncFast(Parser recognizer) throws RecognitionException {
+	final int syncFast(Parser recognizer) throws RecognitionException {
 		if (errorRecoveryMode) {
 			return recognizer._input.LA(1);
 		}

@@ -126,16 +126,23 @@ final class FlatParserDfaBuilder {
 	}
 
 	/**
-	 * Records an {@link FlatParserDfaTable#EDGE_MISS} fallback, invalidating
+	 * Records an {@link FlatParserDfaTable#EDGE_MISS} fallback (or
+	 * {@link FlatParserDfaTable#EDGE_BAIL} on a warm AOT table), invalidating
 	 * the stale flat table after {@link #MISS_REBUILD_THRESHOLD} misses so it
-	 * can re-pass quiescence and rebuild (capped at {@link #MAX_REBUILDS} per
-	 * {@link DFA#clear()} cycle). Never invoked for {@code EDGE_BAIL}.
+	 * can re-pass quiescence and rebuild with dynamic {@code EF7} guards
+	 * (capped at {@link #MAX_REBUILDS} per {@link DFA#clear()} cycle).
 	 */
 	static void onFlatMiss(@NotNull ATN atn, @NotNull DFA dfa, @NotNull FlatParserDfaTable expected) {
 		AtnOptRegistry reg = atn.optRegistry;
-		FlatParserDfaTable.FlatParserState st = reg != null ? reg.flatParserState : null;
+		if (reg == null) return;
+		FlatParserDfaTable.FlatParserState st = reg.flatParserState;
 		FlatParserDfaTable.DecisionSlot slot = st != null ? st.getSlot(dfa.decision) : null;
-		if (slot == null) return;
+		if (slot == null) {
+			if (!expected.isAot() || dfa.s0.get() == null) return;
+			st = reg.getOrCreateFlatParserState();
+			slot = st.getOrCreateSlot(dfa.decision);
+			if (slot == null) return;
+		}
 		int misses = slot.missCount + 1;
 		slot.missCount = misses;
 		if (misses >= MISS_REBUILD_THRESHOLD) invalidateOnMiss(reg, slot, dfa.decision, expected);

@@ -34,14 +34,24 @@ final class StaticLexerDfaMinimizer {
 		final boolean[] nonAsciiAllError;
 		final int numNonTerminal;
 		final int numStates;
+		final int[] stateRemap;
 
-		Result(short[] raw, int[] meta, boolean[] nonAsciiAllError, int numNonTerminal, int numStates) {
+		Result(short[] raw, int[] meta, boolean[] nonAsciiAllError, int numNonTerminal, int numStates, int[] stateRemap) {
 			this.raw = raw;
 			this.meta = meta;
 			this.nonAsciiAllError = nonAsciiAllError;
 			this.numNonTerminal = numNonTerminal;
 			this.numStates = numStates;
+			this.stateRemap = stateRemap;
 		}
+	}
+
+	private static int[] identityRemap(int numStates) {
+		int[] id = new int[numStates + 1];
+		for (int i = 1; i <= numStates; i++) {
+			id[i] = i;
+		}
+		return id;
 	}
 
 	/**
@@ -65,7 +75,7 @@ final class StaticLexerDfaMinimizer {
 						   int numStates)
 	{
 		if (numNonTerminal <= 2) {
-			return new Result(raw, meta, nonAsciiAllError, numNonTerminal, numStates);
+			return new Result(raw, meta, nonAsciiAllError, numNonTerminal, numStates, identityRemap(numStates));
 		}
 
 		// 1. Canonicalize identical terminal states by (meta, actionSig)
@@ -143,7 +153,7 @@ final class StaticLexerDfaMinimizer {
 		}
 
 		if (numBlocks == numNonTerminal && uniqTermCount == numTerm) {
-			return new Result(raw, meta, nonAsciiAllError, numNonTerminal, numStates);
+			return new Result(raw, meta, nonAsciiAllError, numNonTerminal, numStates, identityRemap(numStates));
 		}
 
 		// 4. Build inverse CSR for positive transitions (target v -> packed (u << 16) | sym)
@@ -305,7 +315,7 @@ final class StaticLexerDfaMinimizer {
 		}
 
 		if (numBlocks == numNonTerminal && uniqTermCount == numTerm) {
-			return new Result(raw, meta, nonAsciiAllError, numNonTerminal, numStates);
+			return new Result(raw, meta, nonAsciiAllError, numNonTerminal, numStates, identityRemap(numStates));
 		}
 
 		// 6. Remap blocks ensuring start state 1 maps to new ID 1
@@ -321,6 +331,13 @@ final class StaticLexerDfaMinimizer {
 
 		int newNonTerm = numBlocks;
 		int newTotal = newNonTerm + uniqTermCount;
+		int[] stateRemap = new int[numStates + 1];
+		for (int s = 1; s <= numNonTerminal; s++) {
+			stateRemap[s] = blockToNewId[blockOf[s]];
+		}
+		for (int t = numNonTerminal + 1; t <= numStates; t++) {
+			stateRemap[t] = newNonTerm + termRemap[t];
+		}
 		short[] newRaw = new short[(newNonTerm + 1) << 7];
 		int[] newMeta = new int[newTotal + 1];
 		boolean[] newNonAsciiErr = new boolean[newNonTerm + 1];
@@ -348,7 +365,7 @@ final class StaticLexerDfaMinimizer {
 		for (int t = 1; t <= uniqTermCount; t++) {
 			newMeta[newNonTerm + t] = uniqTermMeta[t];
 		}
-		return new Result(newRaw, newMeta, newNonAsciiErr, newNonTerm, newTotal);
+		return new Result(newRaw, newMeta, newNonAsciiErr, newNonTerm, newTotal, stateRemap);
 	}
 
 	private static boolean colsEqual(short[] raw, int[] termRemap, int numNonTerminal, int c1, int c2) {

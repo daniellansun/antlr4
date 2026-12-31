@@ -40,6 +40,13 @@ public class MatchToken extends RuleElement implements LabeledOp {
 	 */
 	public boolean verifiedLL1;
 	/**
+	 * Target-escaped string literal for soft keywords ({@code ID<text='...'>}),
+	 * or {@code null} for ordinary token matches.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String softKeywordText;
+	/**
 	 * Labels attached to this token match.
 	 */
 	public List<Decl> labels = new ArrayList<Decl>();
@@ -56,6 +63,12 @@ public class MatchToken extends RuleElement implements LabeledOp {
 		ttype = g.getTokenType(ast.getText());
 		isEOF = (ttype == Token.EOF);
 		name = factory.getTarget().getTokenTypeAsTargetLabel(g, ttype);
+		if (factory.getTarget().supportsSoftKeywords()) {
+			String decodedSoft = ast.getOptionString("text");
+			if (decodedSoft != null && !decodedSoft.isEmpty() && !isEOF) {
+				softKeywordText = factory.getTarget().getTargetStringLiteralFromString(decodedSoft, true);
+			}
+		}
 	}
 
 	/**

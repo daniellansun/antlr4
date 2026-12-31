@@ -212,15 +212,15 @@ public class TestDfaStatsSerializerAndMsllEdges {
 		DFAState sNullCfg = new DFAState(parseDfa0, (ATNConfigSet) null);
 		HashEdgeMap<DFAState> directHm = HashEdgeMap.ofDirectSingle(0, 32, 2, sNullCfg, 16);
 		Class<?>[] aliasSig = new Class<?>[] { AbstractEdgeMap.class, DFAState[].class };
-		assertTrue((Boolean) invokeStatic(DfaStatsCollector.class, "isAliasedFastTable", aliasSig, directHm, directHm.directTable()));
-		assertFalse((Boolean) invokeStatic(DfaStatsCollector.class, "isAliasedFastTable", aliasSig, directHm, new DFAState[1]));
-		assertFalse((Boolean) invokeStatic(DfaStatsCollector.class, "isAliasedFastTable", aliasSig, sSing.edges, sSing.fastEdges));
+		assertTrue((Boolean) invokeStatic(DfaByteEstimator.class, "isAliasedFastTable", aliasSig, directHm, directHm.directTable()));
+		assertFalse((Boolean) invokeStatic(DfaByteEstimator.class, "isAliasedFastTable", aliasSig, directHm, new DFAState[1]));
+		assertFalse((Boolean) invokeStatic(DfaByteEstimator.class, "isAliasedFastTable", aliasSig, sSing.edges, sSing.fastEdges));
 
 		Class<?>[] bytesSig = new Class<?>[] { AbstractEdgeMap.class };
-		assertEquals(0L, ((Long) invokeStatic(DfaStatsCollector.class, "estimateEdgeMapBytes", bytesSig, new Object[] { null })).longValue());
+		assertEquals(0L, ((Long) invokeStatic(DfaByteEstimator.class, "estimateEdgeMapBytes", bytesSig, new Object[] { null })).longValue());
 		SparseEdgeMap<DFAState> spEdge = new SparseEdgeMap<DFAState>(0, 10, 4);
 		spEdge.put(1, sA);
-		assertTrue(((Long) invokeStatic(DfaStatsCollector.class, "estimateEdgeMapBytes", bytesSig, spEdge)).longValue() > 0L);
+		assertTrue(((Long) invokeStatic(DfaByteEstimator.class, "estimateEdgeMapBytes", bytesSig, spEdge)).longValue() > 0L);
 
 		DfaStats collected = DfaStatsCollector.collect(new DFA[] { parseDfa0, parseDfa1 }, false, new String[0], 0, 0L, 0L);
 		assertEquals(2, collected.getDecisions().size());

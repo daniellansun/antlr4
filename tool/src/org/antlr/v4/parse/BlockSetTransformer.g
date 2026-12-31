@@ -96,7 +96,7 @@ setElement[boolean inLexer]
 }
 	:	(	^(a=STRING_LITERAL elementOptions) {!inLexer || CharSupport.getCharValueFromGrammarCharLiteral($a.getText())!=-1}?
 		|	  a=STRING_LITERAL {!inLexer || CharSupport.getCharValueFromGrammarCharLiteral($a.getText())!=-1}?
-		|	{!inLexer}?=> ^(TOKEN_REF elementOptions)
+		|	{!inLexer}?=> ^(t=TOKEN_REF elementOptions) {((org.antlr.v4.tool.ast.GrammarASTWithOptions)$t).getOptionString("text")==null}?
 		|	{!inLexer}?=>   TOKEN_REF
 		|	{inLexer}?=>  ^(RANGE a=STRING_LITERAL b=STRING_LITERAL)
 			{CharSupport.getCharValueFromGrammarCharLiteral($a.getText())!=-1 &&

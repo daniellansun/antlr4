@@ -11,7 +11,6 @@ import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.stringtemplate.v4.ST;
-import org.stringtemplate.v4.gui.STViz;
 
 import java.util.List;
 
@@ -65,6 +64,7 @@ public class CodeGenPipeline {
 		int errorCount = g.tool.errMgr.getNumErrors();
 
 		if (DirectJavaCodeEmitter.tryProcess(gen, errorCount)) {
+			runOptInPostCodeGen(target, errorCount);
 			return;
 		}
 
@@ -150,6 +150,19 @@ public class CodeGenPipeline {
 		}
 		if (g.tool.errMgr.getNumErrors() == errorCount) {
 			gen.writeVocabFile();
+			runOptInPostCodeGen(target, errorCount);
+		}
+	}
+
+	private void runOptInPostCodeGen(Target target, int errorCount) {
+		if (g.isLexer() || g.tool.errMgr.getNumErrors() != errorCount) {
+			return;
+		}
+		if (g.tool.compile_error_messages != null) {
+			ErrorMessagesCompiler.compileMessagesIfRequested(g);
+		}
+		if ((g.tool.gen_ast || g.tool.ast_spec != null) && g.tool.errMgr.getNumErrors() == errorCount) {
+			AstProjectionCodeGen.generateIfRequested(g, target, errorCount);
 		}
 	}
 
@@ -165,8 +178,9 @@ public class CodeGenPipeline {
 	}
 
 	/**
-	 * Optionally inspects {@code template} with {@link STViz} and writes it as
-	 * the recognizer output for {@code sourceType}.
+	 * Optionally inspects {@code template} with {@code STViz} (loaded lazily via
+	 * {@code StVizBridge} so headless builds keep AWT/Swing unreachable) and
+	 * writes it as the recognizer output for {@code sourceType}.
 	 *
 	 * @param template rendered recognizer template
 	 * @param gen active code generator
@@ -174,16 +188,25 @@ public class CodeGenPipeline {
 	 * @since 4.13.2.25
 	 */
 	protected void writeRecognizer(ST template, CodeGenerator gen, SourceType sourceType) {
-		if ( g.tool.launch_ST_inspector ) {
-			STViz viz = template.inspect();
-			if (g.tool.ST_inspector_wait_for_close) {
-				try {
-					viz.waitForClose();
+		if (g.tool.launch_ST_inspector) {
+			try {
+				Class<?> bridge = Class.forName("org.antlr.v4.codegen.StVizBridge");
+				java.lang.reflect.Method inspect = bridge.getMethod(
+					"inspect", ST.class, boolean.class, org.antlr.v4.tool.ErrorManager.class);
+				inspect.invoke(null, template, g.tool.ST_inspector_wait_for_close, g.tool.errMgr);
+			}
+			catch (java.lang.reflect.InvocationTargetException ex) {
+				Throwable cause = ex.getCause();
+				if (cause instanceof Error) {
+					throw (Error) cause;
 				}
-				catch (InterruptedException ex) {
-					Thread.currentThread().interrupt();
-					g.tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, ex);
+				if (cause instanceof RuntimeException) {
+					throw (RuntimeException) cause;
 				}
+				g.tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, cause != null ? cause : ex);
+			}
+			catch (Exception ex) {
+				g.tool.errMgr.toolError(ErrorType.INTERNAL_ERROR, ex);
 			}
 		}
 

@@ -74,19 +74,23 @@ final class ATNCacheSupport {
 		final int modeCount = atn.modeToStartState.size();
 		if (atn.modeToDFA != null && atn.modeToDFA.length == modeCount) {
 			for (int i = 0; i < modeCount; i++) {
+				TokensStartState modeStart = atn.modeToStartState.get(i);
+				modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
 				DFA dfa = atn.modeToDFA[i];
 				if (dfa != null) {
 					dfa.clear();
 				}
 				else {
-					atn.modeToDFA[i] = new DFA(atn.modeToStartState.get(i));
+					atn.modeToDFA[i] = new DFA(modeStart);
 				}
 			}
 		}
 		else {
 			atn.modeToDFA = new DFA[modeCount];
 			for (int i = 0; i < modeCount; i++) {
-				atn.modeToDFA[i] = new DFA(atn.modeToStartState.get(i));
+				TokensStartState modeStart = atn.modeToStartState.get(i);
+				modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
+				atn.modeToDFA[i] = new DFA(modeStart);
 			}
 		}
 
@@ -118,5 +122,70 @@ final class ATNCacheSupport {
 				atn.precedenceLL1 = null;
 			}
 		}
+	}
+
+	static void freezeStatesSnapshot(@NotNull ATN atn) {
+		int n = atn.states.size();
+		ATNState[] snap = new ATNState[n];
+		for (int i = 0; i < n; i++) {
+			snap[i] = atn.states.get(i);
+		}
+		atn.statesSnapshot = snap;
+		atn.invalidateClosureTables();
+		ConcurrentContextInterner cur = atn.contextCache;
+		if (cur != null) {
+			cur.hintMaxState(n);
+		}
+	}
+
+	static void buildAndPublishStaticSummary(@NotNull ATN atn) {
+		if (atn.grammarType != ATNType.PARSER) {
+			return;
+		}
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary != null) {
+			ATN.PrecedenceTable[] precShared = summary.sharedPrecedenceTemplates();
+			synchronized (atn.precedenceLL1Lock) {
+				atn.precedenceLL1 = precShared;
+			}
+		}
+	}
+
+	static void addState(@NotNull ATN atn, @org.antlr.v4.runtime.misc.Nullable ATNState state) {
+		if (state != null) {
+			state.atn = atn;
+			state.stateNumber = atn.states.size();
+		}
+		atn.states.add(state);
+		atn.statesSnapshot = null;
+		atn.invalidateClosureTables();
+	}
+
+	static void removeState(@NotNull ATN atn, @NotNull ATNState state) {
+		atn.states.set(state.stateNumber, null);
+		ATNState[] snap = atn.statesSnapshot;
+		if (snap != null && state.stateNumber >= 0 && state.stateNumber < snap.length) {
+			snap[state.stateNumber] = null;
+		}
+		atn.invalidateClosureTables();
+	}
+
+	static void defineMode(@NotNull ATN atn, @NotNull String name, @NotNull TokensStartState s) {
+		atn.modeNameToStartState.put(name, s);
+		int modeIdx = atn.modeToStartState.size();
+		s.modeIndex = (short) (modeIdx < Short.MAX_VALUE ? modeIdx : -1);
+		atn.modeToStartState.add(s);
+		atn.modeToDFA = java.util.Arrays.copyOf(atn.modeToDFA, atn.modeToStartState.size());
+		atn.modeToDFA[atn.modeToDFA.length - 1] = new DFA(s);
+		atn.defineDecisionState(s);
+	}
+
+	static int defineDecisionState(@NotNull ATN atn, @NotNull DecisionState s) {
+		atn.decisionToState.add(s);
+		s.decision = atn.decisionToState.size() - 1;
+		atn.decisionToDFA = java.util.Arrays.copyOf(atn.decisionToDFA, atn.decisionToState.size());
+		atn.decisionToDFA[atn.decisionToDFA.length - 1] = new DFA(s, s.decision);
+		atn.invalidateClosureTables();
+		return s.decision;
 	}
 }

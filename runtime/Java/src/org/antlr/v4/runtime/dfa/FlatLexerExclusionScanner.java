@@ -40,11 +40,31 @@ final class FlatLexerExclusionScanner {
 	/** Bit 10 ({@code 1L << '\n'}) marking an exclusion-tagged state in {@code selfMasks[s << 1]}. */
 	static final long EXCLUSION_TAG_BIT = 1L << '\n';
 
+	/**
+	 * Bit 13 ({@code 1L << '\r'}) mirroring {@link #DESC_CTRL_RANGE} inside
+	 * {@code selfMasks[s << 1]} (bit 13 is always {@code 0} in eager positive
+	 * self-loop masks), letting hot peel guards skip {@code PEEL_LEN} clamping
+	 * in 1 register test without loading the tail descriptor.
+	 */
+	static final long EXCLUSION_CTRL_RANGE_TAG_BIT = 1L << '\r';
+
+	/** Combined exclusion tag bits stored in {@code selfMasks[s << 1]}. */
+	static final long EXCLUSION_TAG_BITS = EXCLUSION_TAG_BIT | EXCLUSION_CTRL_RANGE_TAG_BIT;
+
 	/** Descriptor bit 3: state provably self-loops on every BMP non-ASCII code point {@code [128..0xFFFF]}. */
 	static final long DESC_NON_ASCII = 1L << 3;
 
 	/** Descriptor bit 4: both {@code '\n'} and {@code '\r'} are already among the 1–4 stop bytes. */
 	static final long DESC_STOPS_ON_CRLF = 1L << 4;
+
+	/** Descriptor bit 5: contiguous low control bytes {@code [0..lowStopMax]} are also stopping characters ({@code NG3}). */
+	static final long DESC_CTRL_RANGE = 1L << 5;
+
+	/** Bit shift of inclusive {@code lowStopMax} ({@code 0..32}) stored in bits {@code 40..47} when {@link #DESC_CTRL_RANGE} is set. */
+	static final int DESC_LOW_STOP_MAX_SHIFT = 40;
+
+	/** Maximum inclusive low control byte supported by {@link #DESC_CTRL_RANGE} (keeps {@code lowStopMax + 1 <= 33 < 64}). */
+	static final int MAX_LOW_STOP_MAX = 32;
 
 	/** Scalar prefix threshold peeled inline before out-of-line exclusion / {@link String#indexOf(int, int)} dispatch. */
 	static final int PEEL_LEN = 24;
@@ -53,13 +73,13 @@ final class FlatLexerExclusionScanner {
 	}
 
 	/**
-	 * Returns the 40-bit exclusion descriptor for an exclusion-tagged state
-	 * {@code s} stored in the tail region of {@code selfMasks} while leaving
+	 * Returns the exclusion descriptor for an exclusion-tagged state {@code s}
+	 * stored in the tail region of {@code selfMasks} while leaving
 	 * {@code selfMasks[(s << 1) | 1]} as the untouched high-ASCII self-loop mask.
 	 *
 	 * @param selfMasks table's {@code selfMasks} array (expanded when any state is tagged)
 	 * @param s non-terminal state ID ({@code >= 1})
-	 * @return 40-bit exclusion descriptor for state {@code s}
+	 * @return 48-bit exclusion descriptor for state {@code s}
 	 */
 	static long descriptorOf(@NotNull long[] selfMasks, int s) {
 		return selfMasks[selfMasks.length - 1 - s];
@@ -67,9 +87,9 @@ final class FlatLexerExclusionScanner {
 
 	/**
 	 * Reconstructs the exact eager-line positive high-ASCII ({@code 64..127})
-	 * self-loop bitmap from a 40-bit exclusion descriptor in 4 branchless shifts.
+	 * self-loop bitmap from an exclusion descriptor in 4 branchless shifts.
 	 *
-	 * @param desc 40-bit exclusion descriptor
+	 * @param desc exclusion descriptor
 	 * @return high-ASCII self-loop mask for characters {@code 64..127}
 	 */
 	static long reconstructHi(long desc) {
@@ -82,9 +102,90 @@ final class FlatLexerExclusionScanner {
 	}
 
 	/**
+	 * Extracts the canonical {@code 1..4} stopping bytes (plus optional
+	 * contiguous low control range {@code [0..lowStopMax]} with
+	 * {@code lowStopMax <= 32}) from a state's full 128-bit ASCII self-loop
+	 * complement. Shared by both {@link #proveNonAsciiSelfLoops} and
+	 * {@link #tagExclusionStates} so JSON/HTTP/CSV control-range string rules
+	 * receive both {@link #DESC_CTRL_RANGE} and {@link #DESC_NON_ASCII}.
+	 *
+	 * @param fullLo low-ASCII ({@code 0..63}) self-loop mask including LF/CR bits
+	 * @param hi high-ASCII ({@code 64..127}) self-loop mask
+	 * @return partial descriptor carrying {@code stopCount}, optional
+	 *         {@link #DESC_CTRL_RANGE} + {@code lowStopMax}, and packed stop
+	 *         bytes {@code a..d}; or {@code 0L} when ineligible
+	 */
+	static long extractExclusionStops(long fullLo, long hi) {
+		long stopLo = ~fullLo;
+		long stopHi = ~hi;
+		int stopCount = Long.bitCount(stopLo) + Long.bitCount(stopHi);
+		if (stopCount < 1) {
+			return 0L;
+		}
+		boolean ctrlRange = false;
+		int lowStopMax = 0;
+		if (stopCount > 4) {
+			int runLen = Long.numberOfTrailingZeros(~stopLo);
+			if (runLen == 0) {
+				return 0L;
+			}
+			if (runLen > MAX_LOW_STOP_MAX + 1) {
+				runLen = MAX_LOW_STOP_MAX + 1;
+			}
+			long remLo = stopLo & ~((1L << runLen) - 1L);
+			int remCount = Long.bitCount(remLo) + Long.bitCount(stopHi);
+			if (remCount == 0 && runLen >= 2) {
+				// Keep the top byte of the contiguous low run as explicit stop 'a' so stopCount == 1.
+				runLen--;
+				remLo = 1L << runLen;
+				remCount = 1;
+			}
+			if (remCount < 1 || remCount > 4) {
+				return 0L;
+			}
+			stopLo = remLo;
+			stopCount = remCount;
+			ctrlRange = true;
+			lowStopMax = runLen - 1;
+		}
+		int a = 0;
+		int b = 0;
+		int c = 0;
+		int d = 0;
+		int k = 0;
+		while (stopLo != 0L) {
+			int ch = Long.numberOfTrailingZeros(stopLo);
+			stopLo &= stopLo - 1L;
+			if (k == 0) { a = ch; }
+			else if (k == 1) { b = ch; }
+			else if (k == 2) { c = ch; }
+			else { d = ch; }
+			k++;
+		}
+		while (stopHi != 0L) {
+			int ch = 64 + Long.numberOfTrailingZeros(stopHi);
+			stopHi &= stopHi - 1L;
+			if (k == 0) { a = ch; }
+			else if (k == 1) { b = ch; }
+			else if (k == 2) { c = ch; }
+			else { d = ch; }
+			k++;
+		}
+		if (stopCount < 2) { b = a; }
+		if (stopCount < 3) { c = a; }
+		if (stopCount < 4) { d = a; }
+		return stopCount
+			| (ctrlRange ? (DESC_CTRL_RANGE | (((long) lowStopMax) << DESC_LOW_STOP_MAX_SHIFT)) : 0L)
+			| (((long) a) << 8)
+			| (((long) b) << 16)
+			| (((long) c) << 24)
+			| (((long) d) << 32);
+	}
+
+	/**
 	 * Computes DFA-level BMP non-ASCII ({@code [128..0xFFFF]}) self-loop proofs
-	 * strictly for candidate non-terminal states whose full 128-bit ASCII
-	 * self-loop complement has cardinality {@code 1..4}.
+	 * strictly for candidate non-terminal states accepted by
+	 * {@link #extractExclusionStops}.
 	 *
 	 * @param dfa owning lexer mode DFA
 	 * @param nonTermStates non-terminal DFA states indexed {@code 1..numNonTerminal}
@@ -110,8 +211,7 @@ final class FlatLexerExclusionScanner {
 				| ((m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0 ? (1L << '\n') : 0L)
 				| ((m & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0 ? (1L << '\r') : 0L);
 			long hi = selfMasks[(id << 1) | 1];
-			int stopCount = Long.bitCount(~fullLo) + Long.bitCount(~hi);
-			if (stopCount < 1 || stopCount > 4) {
+			if (extractExclusionStops(fullLo, hi) == 0L) {
 				continue;
 			}
 			DFAState s = nonTermStates[id];
@@ -126,12 +226,11 @@ final class FlatLexerExclusionScanner {
 	}
 
 	/**
-	 * Tags all post-minimization non-terminal states whose full 128-bit ASCII
-	 * self-loop complement has {@code 1..4} stopping characters using bit 10 of
-	 * {@code selfMasks[id << 1]} while preserving the exact original high-ASCII
-	 * mask in {@code selfMasks[(id << 1) | 1]} (zero {@code reconstructHi} loops
-	 * in hot inline peels and multiline walkers) and storing each 40-bit
-	 * descriptor at {@code result[result.length - 1 - id]}.
+	 * Tags all post-minimization non-terminal states accepted by
+	 * {@link #extractExclusionStops} using bit 10 of {@code selfMasks[id << 1]}
+	 * while preserving the exact original high-ASCII mask in
+	 * {@code selfMasks[(id << 1) | 1]} and storing each 48-bit descriptor at
+	 * {@code result[result.length - 1 - id]}.
 	 *
 	 * @param numNonTerminal number of minimized non-terminal states
 	 * @param meta minimized per-state metadata
@@ -157,50 +256,19 @@ final class FlatLexerExclusionScanner {
 			boolean lfLoop = (m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0;
 			boolean crLoop = (m & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0;
 			long fullLo = lo | (lfLoop ? (1L << '\n') : 0L) | (crLoop ? (1L << '\r') : 0L);
-			long stopLo = ~fullLo;
-			long stopHi = ~hi;
-			int stopCount = Long.bitCount(stopLo) + Long.bitCount(stopHi);
-			if (stopCount < 1 || stopCount > 4) {
+			long baseDesc = extractExclusionStops(fullLo, hi);
+			if (baseDesc == 0L) {
 				continue;
 			}
-			int a = 0;
-			int b = 0;
-			int c = 0;
-			int d = 0;
-			int k = 0;
-			while (stopLo != 0L) {
-				int ch = Long.numberOfTrailingZeros(stopLo);
-				stopLo &= stopLo - 1L;
-				if (k == 0) { a = ch; }
-				else if (k == 1) { b = ch; }
-				else if (k == 2) { c = ch; }
-				else { d = ch; }
-				k++;
-			}
-			while (stopHi != 0L) {
-				int ch = 64 + Long.numberOfTrailingZeros(stopHi);
-				stopHi &= stopHi - 1L;
-				if (k == 0) { a = ch; }
-				else if (k == 1) { b = ch; }
-				else if (k == 2) { c = ch; }
-				else { d = ch; }
-				k++;
-			}
-			if (stopCount < 2) { b = a; }
-			if (stopCount < 3) { c = a; }
-			if (stopCount < 4) { d = a; }
 			boolean nonAscii = nonAsciiSelfLoops != null && id < nonAsciiSelfLoops.length && nonAsciiSelfLoops[id];
-			long desc = stopCount
+			long desc = baseDesc
 				| (nonAscii ? DESC_NON_ASCII : 0L)
-				| ((!lfLoop && !crLoop) ? DESC_STOPS_ON_CRLF : 0L)
-				| (((long) a) << 8)
-				| (((long) b) << 16)
-				| (((long) c) << 24)
-				| (((long) d) << 32);
+				| ((!lfLoop && !crLoop) ? DESC_STOPS_ON_CRLF : 0L);
 			if (out == selfMasks) {
 				out = Arrays.copyOf(selfMasks, baseLen + numNonTerminal + 1);
 			}
-			out[id << 1] = lo | EXCLUSION_TAG_BIT;
+			out[id << 1] = lo | EXCLUSION_TAG_BIT
+				| ((desc & DESC_CTRL_RANGE) != 0L ? EXCLUSION_CTRL_RANGE_TAG_BIT : 0L);
 			out[out.length - 1 - id] = desc;
 		}
 		return out;
@@ -211,26 +279,19 @@ final class FlatLexerExclusionScanner {
 	 * {@link String} input invoked strictly after inline prefix peeling exceeds
 	 * {@link #PEEL_LEN} characters (or encounters non-ASCII / line-free CRLF).
 	 *
-	 * <p>Intentionally sized above HotSpot C2's {@code FreqInlineSize} (325 B)
-	 * so {@link FlatLexerTable#walkDirect}, {@link FlatLexerTable#walkCompressed},
-	 * {@link FlatLexerLineFreeScanner}, and {@link FlatLexerNonAsciiWalker}
-	 * invoke it cleanly out of line without inflating hot ASCII walkers past
-	 * {@code InlineSmallCode}. Uses {@link String#indexOf(int, int)} for 1-stop
-	 * BMP loops and counted {@code maxStop} bitmask loops for 2–4-stop and
-	 * eager-line loops.</p>
-	 *
 	 * @param data BMP input string
 	 * @param limit exclusive end index
 	 * @param pos starting index
-	 * @param desc 40-bit exclusion descriptor from {@link #descriptorOf}
+	 * @param desc 48-bit exclusion descriptor from {@link #descriptorOf}
 	 * @param lineFree {@code true} in line-free mode
 	 * @return packed {@code (((long) nextChar) << 32) | nextPos} ({@code nextChar == -1} at EOF)
 	 */
 	static long scanString(@NotNull String data, int limit, int pos, long desc, boolean lineFree) {
 		final int stopCount = (int) (desc & 7L);
 		final boolean nonAscii = (desc & DESC_NON_ASCII) != 0L;
+		final boolean hasCtrlRange = (desc & DESC_CTRL_RANGE) != 0L;
 		final int a = (int) ((desc >>> 8) & 0x7FL);
-		if (stopCount == 1 && (lineFree || (desc & DESC_STOPS_ON_CRLF) != 0L)) {
+		if (stopCount == 1 && !hasCtrlRange && (lineFree || (desc & DESC_STOPS_ON_CRLF) != 0L)) {
 			if (nonAscii) {
 				int idx = data.indexOf(a, pos);
 				return (idx < 0 || idx >= limit)
@@ -250,6 +311,10 @@ final class FlatLexerExclusionScanner {
 		final int c = (int) ((desc >>> 24) & 0x7FL);
 		final int d = (int) ((desc >>> 32) & 0x7FL);
 		long stopLo = lineFree ? 0L : ((1L << '\n') | (1L << '\r'));
+		if (hasCtrlRange) {
+			int lowStopMax = (int) ((desc >>> DESC_LOW_STOP_MAX_SHIFT) & 0xFFL);
+			stopLo |= (1L << (lowStopMax + 1)) - 1L;
+		}
 		long stopHi = 0L;
 		if (a < 64) { stopLo |= 1L << a; } else { stopHi |= 1L << (a - 64); }
 		if (b < 64) { stopLo |= 1L << b; } else { stopHi |= 1L << (b - 64); }
@@ -278,12 +343,13 @@ final class FlatLexerExclusionScanner {
 
 	/**
 	 * Out-of-line ({@code > 325 B}) exclusion self-loop scanner on 8-bit Latin-1
-	 * {@code byte[]} input.
+	 * {@code byte[]} input with dedicated 4-way unrolled {@code stopHi == 0L} and
+	 * {@code stopHi != 0L} loops and {@link #DESC_CTRL_RANGE} mask support.
 	 *
 	 * @param data Latin-1 byte array
 	 * @param limit exclusive end index
 	 * @param pos starting index
-	 * @param desc 40-bit exclusion descriptor from {@link #descriptorOf}
+	 * @param desc 48-bit exclusion descriptor from {@link #descriptorOf}
 	 * @param lineFree {@code true} in line-free mode
 	 * @return packed {@code (((long) nextByte) << 32) | nextPos} ({@code nextByte == -1} at EOF)
 	 */
@@ -294,6 +360,10 @@ final class FlatLexerExclusionScanner {
 		final int c = (int) ((desc >>> 24) & 0x7FL);
 		final int d = (int) ((desc >>> 32) & 0x7FL);
 		long stopLo = lineFree ? 0L : ((1L << '\n') | (1L << '\r'));
+		if ((desc & DESC_CTRL_RANGE) != 0L) {
+			int lowStopMax = (int) ((desc >>> DESC_LOW_STOP_MAX_SHIFT) & 0xFFL);
+			stopLo |= (1L << (lowStopMax + 1)) - 1L;
+		}
 		long stopHi = 0L;
 		if (a < 64) { stopLo |= 1L << a; } else { stopHi |= 1L << (a - 64); }
 		if (b < 64) { stopLo |= 1L << b; } else { stopHi |= 1L << (b - 64); }

@@ -132,7 +132,7 @@ final class FlatLexerLineBreakWalker {
 			int m = metaArr[s];
 			if ((m & FlatLexerTable.FLAG_HAS_SELF_LOOP) != 0) {
 				long rawLo = sm[s << 1];
-				long lo = rawLo & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BIT;
+				long lo = rawLo & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS;
 				long hi = sm[(s << 1) | 1];
 				long ex = ((rawLo & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) != 0L
 						&& (m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0)
@@ -234,23 +234,36 @@ final class FlatLexerLineBreakWalker {
 			| (acceptState & 0x1FFFL);
 	}
 
-	private static long scanExclMultiline(@NotNull String data, int limit, int pos, long desc, boolean crLoop) {
-		if ((desc & FlatLexerExclusionScanner.DESC_NON_ASCII) == 0L) {
+	static long scanExclMultiline(@NotNull String data, int limit, int pos, long desc, boolean crLoop) {
+		if ((desc & (FlatLexerExclusionScanner.DESC_NON_ASCII | FlatLexerExclusionScanner.DESC_CTRL_RANGE))
+				!= FlatLexerExclusionScanner.DESC_NON_ASCII) {
 			return -2L;
 		}
 		int stopCount = (int) (desc & 7L);
 		int a = (int) ((desc >>> 8) & 0x7FL);
-		int stopChar = (stopCount == 1 && crLoop) ? a
-			: (stopCount == 2 && !crLoop && a == '\r') ? (int) ((desc >>> 16) & 0x7FL) : -1;
-		if (stopChar < 0) {
+		int endPos;
+		int stopChar;
+		if (stopCount == 1 && crLoop) {
+			int idx = data.indexOf(a, pos);
+			endPos = (idx < 0 || idx >= limit) ? limit : idx;
+			stopChar = -1;
+		}
+		else if (stopCount == 2 && !crLoop && a == '\r') {
+			// Single linear pass: avoids O(n^2) indexOf rescans on CRLF or '\r' runs in Java 8.
+			endPos = limit;
+			stopChar = (int) ((desc >>> 16) & 0x7FL);
+		}
+		else {
 			return -2L;
 		}
-		int idx = data.indexOf(stopChar, pos);
-		int endPos = (idx < 0 || idx >= limit) ? limit : idx;
 		int lineDelta = 0;
 		int lineStartPos = 0;
 		for (int p = pos; p < endPos; p++) {
 			char c = data.charAt(p);
+			if (c == stopChar) {
+				endPos = p;
+				break;
+			}
 			if (c <= '\r') {
 				if (c == '\n') {
 					lineDelta++;
