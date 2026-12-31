@@ -450,8 +450,8 @@ public class ATN {
 		setMaxDfaStates(maxStates, DfaEvictionPolicy.DEFAULT);
 	}
 
-	/** Fast process-wide gate remaining {@code false} until any ATN enables bounded DFA eviction ({@code NG1}). */
-	static volatile boolean anyEvictorActive;
+	/** Per-ATN fast gate remaining {@code false} until bounded DFA eviction is enabled on this ATN ({@code NG1}, {@code +0 B} JOL). */
+	volatile boolean evictorActive;
 
 	/**
 	 * Configures an opt-in soft ceiling on total cached {@link DFAState}
@@ -534,7 +534,7 @@ public class ATN {
 	 * @since 4.13.2.25
 	 */
 	public final void onDfaStateAdded(int decision) {
-		if (anyEvictorActive) {
+		if (evictorActive) {
 			AtnOptRegistry reg = optRegistry;
 			if (reg != null) {
 				reg.onDfaStateAdded(decision);
@@ -552,7 +552,7 @@ public class ATN {
 	 * @since 4.13.2.25
 	 */
 	public final void onDfaStateAdded(@NotNull DFA dfa) {
-		if (anyEvictorActive) {
+		if (evictorActive) {
 			AtnOptRegistry reg = optRegistry;
 			if (reg != null) {
 				reg.onDfaStateAdded(dfa);
@@ -569,7 +569,7 @@ public class ATN {
 	 * @since 4.13.2.25
 	 */
 	public final void onLexerModeAccessed(int mode) {
-		if (anyEvictorActive) {
+		if (evictorActive) {
 			AtnOptRegistry reg = optRegistry;
 			if (reg != null) {
 				reg.touchLexerMode(mode);

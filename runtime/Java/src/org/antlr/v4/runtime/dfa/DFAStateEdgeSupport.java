@@ -893,13 +893,20 @@ final class DFAStateEdgeSupport {
 	 * array holds it
 	 * @since 4.13.2.25
 	 */
-	static DFAState lookupEdgeNonSingleton(@NotNull DFAState state,
+	static DFAState lookupEdgeHashOrSlow(@NotNull DFAState state,
+										 @NotNull AbstractEdgeMap<DFAState> map,
+										 int symbol)
+	{
+		return (state.minEdgeIndex != 0 && map instanceof HashEdgeMap)
+			? ((HashEdgeMap<DFAState>) map).getDfa(symbol)
+			: lookupEdgeSlow(state, map, symbol);
+	}
+
+	@Nullable
+	private static DFAState lookupEdgeSlow(@NotNull DFAState state,
 										   @NotNull AbstractEdgeMap<DFAState> map,
 										   int symbol)
 	{
-		if (state.minEdgeIndex != 0 && map instanceof HashEdgeMap) {
-			return ((HashEdgeMap<DFAState>) map).get(symbol);
-		}
 		DFAState t = map.get(symbol);
 		if (t != null || state.minEdgeIndex != 0) {
 			return t;

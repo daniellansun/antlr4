@@ -101,17 +101,67 @@ import java.util.Deque;
 
 @members {
 Deque<String> paraphrases = new ArrayDeque<String>();
+private boolean hasParameterizedConstructs;
 public void grammarError(ErrorType etype, org.antlr.runtime.Token token, Object... args) { }
+
+private boolean isTemplateArgsAhead() {
+	return input.LA(1) == LT && scanTemplateArgs(1, 0) > 0;
+}
+
+private int scanTemplateArgs(int k, int depth) {
+	if (depth > 64 || input.LA(k) != LT) return -1;
+	k++;
+	while (true) {
+		k = scanTemplateArg(k, depth);
+		if (k < 0) return -1;
+		int la = input.LA(k);
+		if (la == COMMA) { k++; continue; }
+		return la == GT ? (k + 1) : -1;
+	}
+}
+
+private int scanTemplateArg(int k, int depth) {
+	int la = input.LA(k);
+	if (la == RULE_REF) return input.LA(k + 1) == LT ? scanTemplateArgs(k + 1, depth + 1) : (k + 1);
+	if (la == TOKEN_REF || la == STRING_LITERAL) return k + 1;
+	if (la == LPAREN) return scanBalanced(k, LPAREN, RPAREN);
+	if (la != NOT) return -1;
+	int next = input.LA(k + 1);
+	if (next == LPAREN) return scanBalanced(k + 1, LPAREN, RPAREN);
+	if (next == STRING_LITERAL && input.LA(k + 2) == RANGE && input.LA(k + 3) == STRING_LITERAL) return k + 4;
+	if (next == TOKEN_REF || next == STRING_LITERAL) return input.LA(k + 2) == LT ? scanBalanced(k + 2, LT, GT) : (k + 2);
+	return next == LEXER_CHAR_SET ? (k + 2) : -1;
+}
+
+private int scanBalanced(int k, int openTok, int closeTok) {
+	if (input.LA(k) != openTok) return -1;
+	int depth = 1;
+	k++;
+	while (depth > 0) {
+		int la = input.LA(k);
+		if (la == org.antlr.runtime.Token.EOF) return -1;
+		if (la == openTok) depth++;
+		else if (la == closeTok) depth--;
+		k++;
+	}
+	return k;
+}
 }
 
 // The main entry point for parsing a V3 grammar from top to toe. This is
 // the method call from whence to obtain the AST for the parse.
 //
 grammarSpec
+@init { hasParameterizedConstructs = false; }
 @after {
 GrammarAST options = (GrammarAST)$tree.getFirstChildWithType(ANTLRParser.OPTIONS);
 if ( options!=null ) {
 	Grammar.setNodeOptions($tree, options);
+}
+if ( $tree instanceof GrammarRootAST ) {
+	((GrammarRootAST)$tree).parameterizedState = hasParameterizedConstructs
+		? GrammarRootAST.PARAM_PRESENT
+		: GrammarRootAST.PARAM_ABSENT;
 }
 }
     : // First we should see the type and name of the grammar file that
@@ -330,7 +380,7 @@ parserRule
 	  // reject any rules that make no sense, such as lexer rules in
 	  // a pure parser or tree parser.
 	  RULE_REF
-	  ruleTypeParams?
+	  ( lp=LT tp+=id (COMMA tp+=id)* GT { hasParameterizedConstructs = true; } )?
 
 	  // Immediately following the rulename, there may be a specification
 	  // of input parameters for the rule. We do not do anything with the
@@ -371,13 +421,9 @@ parserRule
 
       exceptionGroup
 
-      -> ^( RULE<RuleAST> RULE_REF ruleTypeParams? ARG_ACTION<ActionAST>?
+      -> ^( RULE<RuleAST> RULE_REF ^(RULE_PARAMS[$lp,"RULE_PARAMS"] $tp+)? ARG_ACTION<ActionAST>?
       		ruleReturns? throwsSpec? localsSpec? rulePrequels? ruleBlock exceptionGroup*
       	  )
-    ;
-
-ruleTypeParams
-    : LT id (COMMA id)* GT -> ^(RULE_PARAMS[$LT,"RULE_PARAMS"] id+)
     ;
 
 // Many language targets support exceptions and the rule will
@@ -453,7 +499,10 @@ localsSpec : LOCALS^ ARG_ACTION<ActionAST> ;
 /** Match stuff like @init {int i;} or @inline */
 ruleAction
 	:	AT id
-		(	{"inline".equals($id.text)}?=> (ACTION -> ^(AT id ACTION<ActionAST>) | -> ^(AT id))
+		(	{"inline".equals($id.text)}?=>
+			(	ACTION -> ^(AT id ACTION<ActionAST>)
+			|	-> ^(AT id)
+			)
 		|	ACTION -> ^(AT id ACTION<ActionAST>)
 		)
 	;
@@ -832,27 +881,21 @@ if ( options!=null ) {
 }
 }
     :	RULE_REF
-    	(	(LT templateArgList GT)=> templateArgs ARG_ACTION? elementOptions?
-    		-> ^(RULE_REF<RuleRefAST> templateArgs ARG_ACTION<ActionAST>? elementOptions?)
-    	|	ARG_ACTION? elementOptions?
-    		-> ^(RULE_REF<RuleRefAST> ARG_ACTION<ActionAST>? elementOptions?)
-    	)
+    	( {isTemplateArgsAhead()}? templateArgs )?
+    	ARG_ACTION? elementOptions?
+    	-> ^(RULE_REF<RuleRefAST> templateArgs? ARG_ACTION<ActionAST>? elementOptions?)
     ;
     catch [RecognitionException re] { throw re; } // pass upwards to element
 
 templateArgs
-    :	LT templateArgList GT -> ^(TEMPLATE_ARGS[$LT,"TEMPLATE_ARGS"] templateArgList)
-    ;
-
-templateArgList
-    :	templateArg (COMMA templateArg)* -> templateArg+
+@after { hasParameterizedConstructs = true; }
+    :	LT templateArg (COMMA templateArg)* GT -> ^(TEMPLATE_ARGS[$LT,"TEMPLATE_ARGS"] templateArg+)
     ;
 
 templateArg
     :	RULE_REF
-    	(	(LT templateArgList GT)=> templateArgs -> ^(RULE_REF<RuleRefAST> templateArgs)
-    	|	-> ^(RULE_REF<RuleRefAST>)
-    	)
+    	( {isTemplateArgsAhead()}? templateArgs )?
+    	-> ^(RULE_REF<RuleRefAST> templateArgs?)
     |	TOKEN_REF      -> ^(TOKEN_REF<TerminalAST>)
     |	STRING_LITERAL -> ^(STRING_LITERAL<TerminalAST>)
     |	notSet

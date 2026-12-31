@@ -314,8 +314,9 @@ public class TestWave3Ef9StaticDfaCodegen {
 			// Verify AOT parser table was lazily decoded, survives clearDFA(), and releases on invalidateClosureTables()
 			ATN aotParseAtn = (ATN) aotParserCls.getField("_ATN").get(null);
 			Object reg = invokeNoArg(aotParseAtn, "getOptRegistry");
-			Object[] nonPrecArr = (Object[]) readField(reg, "aotParserTables");
-			Object[] precArr = (Object[]) readField(reg, "aotPrecedenceTables");
+			Object aotState = readField(reg, "aotState");
+			Object[] nonPrecArr = aotState != null ? (Object[]) readField(aotState, "aotParserTables") : null;
+			Object[] precArr = aotState != null ? (Object[]) readField(aotState, "aotPrecedenceTables") : null;
 			boolean hadAnyFlat = false;
 			if (nonPrecArr != null) {
 				for (Object o : nonPrecArr) {
@@ -329,8 +330,9 @@ public class TestWave3Ef9StaticDfaCodegen {
 			}
 			assertTrue("At least one AOT parser flat/precedence table must be decoded", hadAnyFlat);
 			aotParseAtn.clearDFA();
+			Object postAotState = readField(reg, "aotState");
 			assertSame("ATN.clearDFA() must retain decoded AOT parser tables without re-decoding",
-				nonPrecArr, readField(reg, "aotParserTables"));
+				nonPrecArr, postAotState != null ? readField(postAotState, "aotParserTables") : null);
 			assertEquals("Post-clearDFA parse must remain bit-identical",
 				parseTree(defCl, "Ef9SampleLexer", "Ef9SampleParser", validInput, PredictionMode.LL, false),
 				parseTree(aotCl, "Ef9SampleLexer", "Ef9SampleParser", validInput, PredictionMode.LL, false));
@@ -397,7 +399,8 @@ public class TestWave3Ef9StaticDfaCodegen {
 			Class<?> aotParserCls = Class.forName("Ef9PrecParser", true, aotCl);
 			ATN aotParseAtn = (ATN) aotParserCls.getField("_ATN").get(null);
 			Object reg = invokeNoArg(aotParseAtn, "getOptRegistry");
-			Object[] precArr = (Object[]) readField(reg, "aotPrecedenceTables");
+			Object aotState = readField(reg, "aotState");
+			Object[] precArr = aotState != null ? (Object[]) readField(aotState, "aotPrecedenceTables") : null;
 			assertNotNull("Expected decoded aotPrecedenceTables array", precArr);
 			boolean foundPrecEntry = false;
 			for (Object o : precArr) {

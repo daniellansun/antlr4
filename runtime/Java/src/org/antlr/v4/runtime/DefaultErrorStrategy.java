@@ -58,7 +58,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * {@code true} iff this instance is an exact {@link DefaultErrorStrategy}
 	 * (not a subclass that may override recovery hooks).
 	 */
-	private final boolean isBaseStrategy = getClass() == DefaultErrorStrategy.class;
+	final boolean isBaseStrategy = getClass() == DefaultErrorStrategy.class;
 
 	/**
 	 * Reusable per-strategy follow-set bitmask used during {@link #recover} and
@@ -258,13 +258,14 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		if (inErrorRecoveryMode(recognizer)) {
 			return;
 		}
-		syncCore(recognizer, recognizer._input);
+		syncCore(recognizer, recognizer._input, false);
 	}
 
 	/**
 	 * Package-private monomorphic fast path invoked by {@link Parser#_syncSlow}
-	 * and {@link Parser#_syncLaSlow} when an exact {@link DefaultErrorStrategy}
-	 * is installed. Performs a single {@code LA(1)} lookup and returns the
+	 * and {@link Parser#_syncLaSlow} when an exact {@link DefaultErrorStrategy},
+	 * {@link ResilientErrorStrategy}, or {@link BoundedRepairErrorStrategy} is
+	 * installed. Performs a single {@code LA(1)} lookup and returns the
 	 * post-sync {@code LA(1)} symbol so callers like {@link Parser#_syncLa}
 	 * avoid probing the token stream twice.
 	 *
@@ -276,7 +277,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		if (errorRecoveryMode) {
 			return recognizer._input.LA(1);
 		}
-		return syncCore(recognizer, recognizer._input);
+		return syncCore(recognizer, recognizer._input, true);
 	}
 
 	/**
@@ -285,7 +286,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * {@link Parser#_syncPredict}, {@link Parser#_matchStar}, and direct
 	 * precedence switches stay below {@code InlineSmallCode} ({@code 2000 B}).
 	 */
-	private int syncCore(Parser recognizer, TokenStream tokens) throws RecognitionException {
+	private int syncCore(Parser recognizer, TokenStream tokens, boolean fromSyncFast) throws RecognitionException {
 		int la = tokens.LA(1);
 		ATN atn = recognizer.getATN();
 		int state = recognizer.getState();
@@ -299,8 +300,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 			}
 			if (probe == 0) {
 				if (nextTokensContext == null) {
-					nextTokensContext = recognizer.getContext();
-					nextTokensState = state;
+					latchNextTokensContext(recognizer, state);
 				}
 				return la;
 			}
@@ -315,11 +315,15 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 			}
 			if (nextTokens.contains(Token.EPSILON)) {
 				if (nextTokensContext == null) {
-					nextTokensContext = recognizer.getContext();
-					nextTokensState = state;
+					latchNextTokensContext(recognizer, state);
 				}
 				return la;
 			}
+		}
+
+		if (fromSyncFast && !isBaseStrategy) {
+			this.sync(recognizer);
+			return tokens.LA(1);
 		}
 
 		switch (s.getStateType()) {
@@ -356,10 +360,29 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 		return tokens.LA(1);
 	}
 
-	private void clearNextTokensContext() {
+	private void latchNextTokensContext(Parser recognizer, int state) {
+		nextTokensContext = recognizer.getContext();
+		nextTokensState = state;
+		if (!isBaseStrategy) {
+			onLatchNextTokens(recognizer);
+		}
+	}
+
+	/** Package-private subclass hook invoked only when clearing a non-null {@link #nextTokensContext}. */
+	void onClearNextTokens() {
+	}
+
+	/** Package-private subclass hook invoked only when latching a fresh {@link #nextTokensContext}. */
+	void onLatchNextTokens(@NotNull Parser recognizer) {
+	}
+
+	final void clearNextTokensContext() {
 		if (nextTokensContext != null) {
 			nextTokensContext = null;
 			nextTokensState = ATNState.INVALID_STATE_NUMBER;
+			if (!isBaseStrategy) {
+				onClearNextTokens();
+			}
 		}
 	}
 
@@ -373,7 +396,7 @@ public class DefaultErrorStrategy implements ANTLRErrorStrategy {
 	 * @param decState the ATN decision state to check
 	 * @return {@code true} if {@code sync} is guaranteed to be a no-op
 	 */
-	boolean tryFastSync(Parser recognizer, int decState) {
+	final boolean tryFastSync(Parser recognizer, int decState) {
 		if (errorRecoveryMode) {
 			return true;
 		}

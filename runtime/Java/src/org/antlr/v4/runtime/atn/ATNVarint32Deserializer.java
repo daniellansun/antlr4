@@ -283,7 +283,6 @@ final class ATNVarint32Deserializer {
 		for (int i = 0; i < nmodes; i++) {
 			int s = r.readNonNegative("mode startState");
 			TokensStartState modeStart = ATNDeserializer.requireStateOfType(atn, s, TokensStartState.class);
-			modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
 			atn.modeToStartState.add(modeStart);
 		}
 		atn.modeToDFA = new DFA[nmodes];

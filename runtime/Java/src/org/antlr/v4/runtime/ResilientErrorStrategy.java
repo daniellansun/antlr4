@@ -58,6 +58,10 @@ import java.util.List;
 public class ResilientErrorStrategy extends DefaultErrorStrategy {
 	private static final int MAX_SUBRULE_SCAN_CHILDREN = 8;
 
+	static {
+		ParserErrorDispatchSupport.anyResilientHandlerConstructed = true;
+	}
+
 	private final boolean condenseExpectedRules;
 	@Nullable
 	private final DelimiterRecoveryTable customDelimiterTable;
@@ -116,7 +120,6 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 								  @Nullable DelimiterRecoveryTable delimiterTable,
 								  @Nullable ErrorMessageCatalog messageCatalog)
 	{
-		ParserErrorDispatchSupport.anyResilientHandlerConstructed = true;
 		this.condenseExpectedRules = condenseExpectedRules;
 		this.customDelimiterTable = delimiterTable;
 		this.messageCatalog = messageCatalog;
@@ -322,9 +325,15 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		nextTokensInputIndex = -1;
 	}
 
-	void onLatchNextTokens(@NotNull Parser recognizer) {
+	@Override
+	final void onLatchNextTokens(@NotNull Parser recognizer) {
 		TokenStream in = recognizer._input;
 		nextTokensInputIndex = in != null ? in.index() : -1;
+	}
+
+	@Override
+	final void onClearNextTokens() {
+		nextTokensInputIndex = -1;
 	}
 
 	final void clearResilientNextTokensContext() {
@@ -333,38 +342,6 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 			nextTokensState = ATNState.INVALID_STATE_NUMBER;
 			nextTokensInputIndex = -1;
 		}
-	}
-
-	final int syncResilientFast(Parser recognizer) throws RecognitionException {
-		if (errorRecoveryMode) {
-			return recognizer._input.LA(1);
-		}
-		TokenStream input = recognizer._input;
-		int la = input.LA(1);
-		ATN atn = recognizer.getATN();
-		ATNStaticSummary summary = atn != null ? atn.getStaticSummary() : null;
-		if (summary != null) {
-			int state = recognizer.getState();
-			int probe = summary.probeStateSync(state, la);
-			if (probe > 0) {
-				if (nextTokensContext != null) {
-					nextTokensContext = null;
-					nextTokensState = ATNState.INVALID_STATE_NUMBER;
-					nextTokensInputIndex = -1;
-				}
-				return la;
-			}
-			if (probe == 0) {
-				if (nextTokensContext == null) {
-					nextTokensContext = recognizer.getContext();
-					nextTokensState = state;
-					nextTokensInputIndex = input.index();
-				}
-				return la;
-			}
-		}
-		this.sync(recognizer);
-		return input.LA(1);
 	}
 
 	@Override

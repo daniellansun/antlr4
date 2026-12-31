@@ -195,7 +195,7 @@ public final class PrecompiledSTGroup extends STGroup {
 			throw new IllegalStateException("Precompiled ST4 template group no longer available: " + resourcePath);
 		}
 		try {
-			DataInputStream dis = new DataInputStream(new BufferedInputStream(raw, 8192));
+			DataInputStream dis = new DataInputStream(new BufferedInputStream(raw, 32768));
 			readHeader(dis);
 			dis.readUTF(); // groupName
 			dis.readUTF(); // fileName
@@ -249,7 +249,7 @@ public final class PrecompiledSTGroup extends STGroup {
 	}
 
 	private static PrecompiledSTGroup readFromStream(InputStream in, String resourcePath) throws IOException {
-		DataInputStream dis = new DataInputStream(new BufferedInputStream(in, 8192));
+		DataInputStream dis = new DataInputStream(new BufferedInputStream(in, 32768));
 		readHeader(dis);
 		String gName = dis.readUTF();
 		String fName = dis.readUTF();

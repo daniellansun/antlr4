@@ -255,6 +255,30 @@ public class JavaTarget extends Target {
 		return new String(buf);
 	}
 
+	@Override
+	public void appendIntAsCharEscape(StringBuilder out, int v) {
+		if (getClass() != JavaTarget.class) {
+			super.appendIntAsCharEscape(out, v);
+			return;
+		}
+		if (v < Character.MIN_VALUE || v > Character.MAX_VALUE) {
+			throw new IllegalArgumentException(String.format("Cannot encode the specified value: %d", v));
+		}
+		if (v < targetCharValueEscape.length && targetCharValueEscape[v] != null) {
+			out.append(targetCharValueEscape[v]);
+			return;
+		}
+		if (v <= 127) {
+			out.append(ASCII_CHAR_ESCAPES[v]);
+			return;
+		}
+		out.append("\\u")
+			.append(LOWER_HEX[(v >>> 12) & 0xF])
+			.append(LOWER_HEX[(v >>> 8) & 0xF])
+			.append(LOWER_HEX[(v >>> 4) & 0xF])
+			.append(LOWER_HEX[v & 0xF]);
+	}
+
 	/**
 	 * Returns how many serialized ATN values fit in one Java string constant.
 	 * The limit is the UTF-8 class-file maximum divided by the widest BMP encoding.

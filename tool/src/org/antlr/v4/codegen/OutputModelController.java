@@ -7,7 +7,9 @@
 package org.antlr.v4.codegen;
 
 import org.antlr.runtime.tree.CommonTreeNodeStream;
+import org.antlr.v4.analysis.LeftRecursiveRuleAltInfo;
 import org.antlr.v4.codegen.model.Action;
+import org.antlr.v4.codegen.model.AltBlock;
 import org.antlr.v4.codegen.model.BaseListenerFile;
 import org.antlr.v4.codegen.model.BaseVisitorFile;
 import org.antlr.v4.codegen.model.Choice;
@@ -27,10 +29,13 @@ import org.antlr.v4.codegen.model.RuleActionFunction;
 import org.antlr.v4.codegen.model.RuleFunction;
 import org.antlr.v4.codegen.model.RuleSempredFunction;
 import org.antlr.v4.codegen.model.SrcOp;
+import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.VisitorFile;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
+import org.antlr.v4.codegen.model.decl.AltLabelStructDecl;
 import org.antlr.v4.codegen.model.decl.CodeBlock;
 import org.antlr.v4.codegen.model.decl.StructDecl;
+import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.tool.Alternative;
@@ -147,7 +152,10 @@ public class OutputModelController {
 		for (Rule r : g.rules.values()) {
 			buildRuleFunction(file.parser, r);
 		}
-		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.parser, false);
+		if ((g.sempreds != null && !g.sempreds.isEmpty())
+				|| (file.parser.sempredFuncs != null && !file.parser.sempredFuncs.isEmpty())) {
+			JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.parser, false);
+		}
 		if (delegate.getTarget().supportsFlatCst()) {
 			FlatCstCodeGenSupport.populateFlatCst(delegate, g, file.parser);
 		}
@@ -194,8 +202,12 @@ public class OutputModelController {
 		for (Rule r : g.rules.values()) {
 			buildLexerRuleActions(file.lexer, r);
 		}
-		JavaFlatDispatchOptimizer.populateFlatActions(delegate, file.lexer);
-		JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.lexer, true);
+		if (file.lexer.actionFuncs != null && !file.lexer.actionFuncs.isEmpty()) {
+			JavaFlatDispatchOptimizer.populateFlatActions(delegate, file.lexer);
+		}
+		if (file.lexer.sempredFuncs != null && !file.lexer.sempredFuncs.isEmpty()) {
+			JavaFlatDispatchOptimizer.populateFlatSempreds(delegate, g, file.lexer, true);
+		}
 		if (delegate.getTarget().supportsStaticLexerDfa()) {
 			StaticDfaCodeGenSupport.populateStaticLexerDfa(g, file.lexer);
 		}
@@ -342,7 +354,153 @@ public class OutputModelController {
 	 * @param function function model for {@code r}
 	 */
 	public void buildLeftRecursiveRuleFunction(LeftRecursiveRule r, LeftRecursiveRuleFunction function) {
-		LeftRecursiveOutputModelSupport.buildLeftRecursiveRuleFunction(this, r, function);
+		if (!directJavaMode) {
+			LeftRecursiveOutputModelSupport.buildLeftRecursiveRuleFunction(this, r, function);
+			return;
+		}
+		buildNormalRuleFunction(r, function);
+		StructDecl ruleCtx = function.getEffectiveRuleContext(this);
+		Map<String, AltLabelStructDecl> altLabelCtxs = function.getEffectiveAltLabelContexts(this);
+		Target target = delegate.getTarget();
+		String ctxPrefix = SplitParserCodeGenSupport.getContextPrefix(delegate);
+
+		CodeBlockForOuterMostAlt outerAlt = (CodeBlockForOuterMostAlt) function.code.get(0);
+		SrcOp primaryStuff = outerAlt.ops.get(0);
+		List<CodeBlockForAlt> primaryAltsCode = collectPrimaryAlts(primaryStuff, r);
+
+		StarBlock opAltStarBlock = (StarBlock) outerAlt.ops.get(1);
+		List<CodeBlockForAlt> opAltsCode = collectOpAlts(opAltStarBlock, r);
+
+		if (canDeferDirectLeftRec(target, r, primaryStuff, primaryAltsCode, altLabelCtxs)) {
+			outerAlt.deferredLeftRec = true;
+			injectDirectDeferredPrimaryAlts(
+				r, function, (AltBlock) primaryStuff, primaryAltsCode, ruleCtx, altLabelCtxs, ctxPrefix);
+		}
+		else {
+			injectDirectStandardPrimaryAlts(r, primaryAltsCode, altLabelCtxs, ctxPrefix);
+		}
+
+		outerAlt.insertOp(1, DirectJavaActionEmitter.buildRecRuleSetStopToken(
+			delegate, ruleCtx, optimizer.canUseFastRecStop(r)));
+		boolean omitPrevCtx = optimizer.canOmitPrevCtx(r, function);
+		function.omitPrevCtx = omitPrevCtx;
+		opAltStarBlock.addIterationOp(DirectJavaActionEmitter.buildRecRuleSetPrevCtx(delegate, ruleCtx, omitPrevCtx));
+
+		injectDirectOpAlts(target, r, function, opAltsCode, altLabelCtxs, ctxPrefix);
+	}
+
+	private static List<CodeBlockForAlt> collectPrimaryAlts(SrcOp primaryStuff, LeftRecursiveRule r) {
+		List<CodeBlockForAlt> primaryAltsCode = new ArrayList<CodeBlockForAlt>();
+		if (primaryStuff instanceof Choice) {
+			primaryAltsCode.addAll(((Choice) primaryStuff).alts);
+		}
+		else {
+			primaryAltsCode.add((CodeBlockForAlt) primaryStuff);
+		}
+		for (int i = 0; i < primaryAltsCode.size(); i++) {
+			primaryAltsCode.get(i).flatRecPrimaryAltNum = r.recPrimaryAlts.get(i).altNum;
+		}
+		return primaryAltsCode;
+	}
+
+	private static List<CodeBlockForAlt> collectOpAlts(StarBlock opAltStarBlock, LeftRecursiveRule r) {
+		List<CodeBlockForAlt> opAltsCode = new ArrayList<CodeBlockForAlt>();
+		SrcOp opStuff = opAltStarBlock.alts.get(0).ops.get(0);
+		if (opStuff instanceof AltBlock) {
+			opAltsCode.addAll(((AltBlock) opStuff).alts);
+		}
+		else {
+			opAltsCode.add((CodeBlockForAlt) opStuff);
+		}
+		for (int i = 0; i < opAltsCode.size(); i++) {
+			opAltsCode.get(i).flatRecOpAltNum = r.recOpAlts.getElement(i).altNum;
+		}
+		return opAltsCode;
+	}
+
+	private void injectDirectDeferredPrimaryAlts(LeftRecursiveRule r, LeftRecursiveRuleFunction function,
+												 AltBlock primaryAltBlock, List<CodeBlockForAlt> primaryAltsCode,
+												 StructDecl ruleCtx, Map<String, AltLabelStructDecl> altLabelCtxs,
+												 String ctxPrefix) {
+		function.deferredLeftRec = true;
+		primaryAltBlock.deferredLeftRecRule = function;
+		boolean useFusedRecAlt = optimizer.canFuseDeferredSwap(ruleCtx);
+		for (int i = 0; i < primaryAltsCode.size(); i++) {
+			LeftRecursiveRuleAltInfo altInfo = r.recPrimaryAlts.get(i);
+			boolean hasLabel = altInfo.altLabel != null;
+			String ctxName = hasLabel ? Utils.capitalize(altInfo.altLabel) + "Context" : function.ctxType;
+			StructDecl targetCtx = hasLabel ? altLabelCtxs.get(altInfo.altLabel) : ruleCtx;
+			primaryAltsCode.get(i).insertOp(0, DirectJavaActionEmitter.buildRecRuleDeferredAltInit(
+				delegate, targetCtx, ctxPrefix, ctxName, primaryAltBlock.stateNumber, hasLabel, useFusedRecAlt));
+		}
+	}
+
+	private void injectDirectStandardPrimaryAlts(LeftRecursiveRule r, List<CodeBlockForAlt> primaryAltsCode,
+												 Map<String, AltLabelStructDecl> altLabelCtxs, String ctxPrefix) {
+		for (int i = 0; i < primaryAltsCode.size(); i++) {
+			LeftRecursiveRuleAltInfo altInfo = r.recPrimaryAlts.get(i);
+			if (altInfo.altLabel != null) {
+				primaryAltsCode.get(i).insertOp(0, DirectJavaActionEmitter.buildRecRuleReplaceContext(
+					delegate, altLabelCtxs.get(altInfo.altLabel), ctxPrefix, Utils.capitalize(altInfo.altLabel)));
+			}
+		}
+	}
+
+	private void injectDirectOpAlts(Target target, LeftRecursiveRule r, LeftRecursiveRuleFunction function,
+									List<CodeBlockForAlt> opAltsCode, Map<String, AltLabelStructDecl> altLabelCtxs,
+									String ctxPrefix) {
+		for (int i = 0; i < opAltsCode.size(); i++) {
+			LeftRecursiveRuleAltInfo altInfo = r.recOpAlts.getElement(i);
+			StructDecl targetCtx = altLabelCtxs.get(altInfo.altLabel);
+			Action altAction = (altInfo.altLabel != null)
+				? DirectJavaActionEmitter.buildRecRuleLabeledAltStartAction(
+					delegate, targetCtx, ctxPrefix, r.name, altInfo.altLabel,
+					altInfo.leftRecursiveRuleRefLabel, altInfo.isListLabel)
+				: DirectJavaActionEmitter.buildRecRuleAltStartAction(
+					delegate, targetCtx, ctxPrefix, r.name,
+					target.getRuleFunctionContextStructName(function),
+					altInfo.leftRecursiveRuleRefLabel, altInfo.isListLabel);
+			opAltsCode.get(i).insertOp(0, altAction);
+		}
+	}
+
+	private boolean canDeferDirectLeftRec(Target target, LeftRecursiveRule r, SrcOp primaryStuff,
+										  List<CodeBlockForAlt> primaryAltsCode,
+										  Map<String, AltLabelStructDecl> altLabelCtxs) {
+		if (!isDeferrableDirectLeftRecRule(target, r, primaryStuff, altLabelCtxs)) {
+			return false;
+		}
+		boolean anyLabeled = false;
+		for (int i = 0; i < primaryAltsCode.size(); i++) {
+			String lbl = r.recPrimaryAlts.get(i).altLabel;
+			if (lbl != null) {
+				if (!altLabelCtxs.containsKey(lbl)) {
+					return false;
+				}
+				anyLabeled = true;
+			}
+		}
+		return anyLabeled;
+	}
+
+	private boolean isDeferrableDirectLeftRecRule(Target target, LeftRecursiveRule r, SrcOp primaryStuff,
+												  Map<String, AltLabelStructDecl> altLabelCtxs) {
+		if (!target.supportsDeferredAltBlockContext() || getGrammar().tool.force_atn
+				|| optimizer.hasGrammarRawCtxPredicates() || !r.name.equals(r.getBaseContext())
+				|| altLabelCtxs == null || altLabelCtxs.isEmpty()) {
+			return false;
+		}
+		if (r.args != null || r.locals != null || r.retvals != null
+				|| r.namedActions.get("init") != null || r.finallyAction != null
+				|| (r.exceptions != null && !r.exceptions.isEmpty())) {
+			return false;
+		}
+		if (primaryStuff.getClass() != AltBlock.class) {
+			return false;
+		}
+		AltBlock primaryAltBlock = (AltBlock) primaryStuff;
+		return primaryAltBlock.label == null
+			&& (primaryAltBlock.preamble == null || primaryAltBlock.preamble.isEmpty());
 	}
 
 	/**

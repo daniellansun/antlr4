@@ -63,7 +63,7 @@ public class MatchToken extends RuleElement implements LabeledOp {
 		ttype = g.getTokenType(ast.getText());
 		isEOF = (ttype == Token.EOF);
 		name = factory.getTarget().getTokenTypeAsTargetLabel(g, ttype);
-		if (factory.getTarget().supportsSoftKeywords()) {
+		if (ast.getOptions() != null && factory.getTarget().supportsSoftKeywords()) {
 			String decodedSoft = ast.getOptionString("text");
 			if (decodedSoft != null && !decodedSoft.isEmpty() && !isEOF) {
 				softKeywordText = factory.getTarget().getTargetStringLiteralFromString(decodedSoft, true);

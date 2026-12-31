@@ -458,7 +458,6 @@ public class ATNDeserializer {
 		for (int i = 0; i < nmodes; i++) {
 			int s = toInt(data[p++]);
 			TokensStartState modeStart = requireStateOfType(atn, s, TokensStartState.class);
-			modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
 			atn.modeToStartState.add(modeStart);
 		}
 

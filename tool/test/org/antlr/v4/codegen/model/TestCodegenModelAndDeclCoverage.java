@@ -383,30 +383,28 @@ public class TestCodegenModelAndDeclCoverage {
 		}
 
 		// SerializedATN.buildExactUtf8Segments (all UTF-8 widths, empty, exact 10, exact split at line.length()==0 and >0)
-		Class<?>[] segArgs = {int[].class, List.class};
-		assertEquals(1, ((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs, new int[0], Collections.emptyList())).size());
+		Class<?>[] segArgs = {int[].class, Target.class};
+		Target target = factory.getTarget();
+		assertEquals(1, ((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs, new int[0], target)).size());
 		assertEquals(1, ((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs,
-			new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, Arrays.asList("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))).size());
+			new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, target)).size());
 
 		int[] mixed = new int[23000];
-		List<String> encMixed = new ArrayList<String>(mixed.length);
 		for (int i = 0; i < mixed.length; i++) {
 			mixed[i] = (i == 0) ? 0 : (i == 1 ? 0x41 : (i == 2 ? 0x100 : (i == 3 ? -1 : 0x1000)));
-			encMixed.add("x");
 		}
-		assertTrue(((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs, mixed, encMixed)).size() >= 2);
+		assertTrue(((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs, mixed, target)).size() >= 2);
 
 		int[] exactBoundary = new int[21846];
 		Arrays.fill(exactBoundary, 0x1000);
 		assertEquals(2, ((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs,
-			exactBoundary, Collections.nCopies(exactBoundary.length, "x"))).size());
+			exactBoundary, target)).size());
 
-		// 8*1B + 21842*3B = 65534B -> index 21850 (%10 == 0, line.length()==0) triggers split!
 		int[] exactEmptyLine = new int[21851];
 		Arrays.fill(exactEmptyLine, 0, 8, 0x41);
 		Arrays.fill(exactEmptyLine, 8, exactEmptyLine.length, 0x1000);
 		assertEquals(2, ((List<?>) invokeStatic(SerializedATN.class, "buildExactUtf8Segments", segArgs,
-			exactEmptyLine, Collections.nCopies(exactEmptyLine.length, "b"))).size());
+			exactEmptyLine, target)).size());
 
 		// StructDecl, AltLabelStructDecl, ContextGetterDecl, Decl, CodeBlock, SrcOp, Action
 		AltLabelStructDecl a1 = new AltLabelStructDecl(factory, sRule, "AltOne");
@@ -522,6 +520,38 @@ public class TestCodegenModelAndDeclCoverage {
 		Decl decl = new Decl(bf, "myDecl");
 		assertEquals("myDecl", decl.name);
 		assertNull(decl.decl);
+	}
+
+	@Test
+	public void testJavaTargetSubclassEncodeOverrideHonoredBySerializedATN() throws Exception {
+		Grammar g = buildGrammar("grammar SubEsc; s : 'a' ;");
+		CodeGenerator gen = new CodeGenerator(g);
+		final org.antlr.v4.codegen.target.JavaTarget customTarget = new org.antlr.v4.codegen.target.JavaTarget(gen) {
+			@Override
+			public String encodeIntAsCharEscape(int v) {
+				return "<" + v + ">";
+			}
+		};
+		CodeGenerator customGen = new CodeGenerator(g) {
+			@Override public Target getTarget() { return customTarget; }
+		};
+		OutputModelController ctrl = createController(customGen, false);
+		SerializedATN satn = new SerializedATN(ctrl.delegate, g.atn, Arrays.asList(g.getRuleNames()));
+		List<String[]> segments = satn.getCompactSegments();
+		assertNotNull(segments);
+		assertFalse(segments.isEmpty());
+		StringBuilder joined = new StringBuilder();
+		for (String[] seg : segments) {
+			for (String line : seg) {
+				joined.append(line);
+			}
+		}
+		assertTrue(joined.toString().startsWith("<"));
+		StringBuilder serJoined = new StringBuilder();
+		for (String entry : satn.serialized) {
+			serJoined.append(entry);
+		}
+		assertEquals(serJoined.toString(), joined.toString());
 	}
 
 	private static ParserFactory pf(ParserFactory f) { return f; }

@@ -189,39 +189,37 @@ final class FlatParserDfaTable {
 	 * when {@code flat == null}. Callers pre-gate {@link #SKIP} before invoking
 	 * this method.
 	 *
-	 * @param ctxSensitive {@code true} in LL mode ({@code k >= 2} SLL-only
-	 *                     conflicts return {@link #WALK_SLL_CONFLICT})
+	 * @param startAndCtx non-negative start index with bit 31 set iff
+	 *                    {@code ctxSensitive} ({@code k >= 2} SLL-only conflicts
+	 *                    return {@link #WALK_SLL_CONFLICT})
 	 */
 	static int walkOrWarm(@NotNull ATN atn,
 						  @NotNull DFA dfa,
 						  @Nullable FlatParserDfaTable flat,
 						  @NotNull CommonTokenStream cts,
 						  int la,
-						  int startIndex,
-						  boolean ctxSensitive)
+						  int startAndCtx)
 	{
-		if (ATN.anyEvictorActive) {
-			DfaEvictor.touchDecisionIfActive(atn, dfa.decision);
-		}
 		if (flat != null) {
-			int res = flat.walkMulti(cts, la, startIndex, !ctxSensitive);
+			int res = flat.walkMulti(cts, la, startAndCtx & Integer.MAX_VALUE, startAndCtx >= 0);
 			if (res > 0) {
 				return res;
 			}
-			if (res != EDGE_MISS && (res != EDGE_BAIL || !flat.isAot())) {
+			if (res != EDGE_MISS && (res != EDGE_BAIL || !flat.isAot)) {
 				return res;
 			}
 			FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
 			return 0;
 		}
 		AtnOptRegistry reg = atn.optRegistry;
-		if (reg != null && !reg.flatAtnQuiescent && ++reg.flatGlobalWarmHits < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS) {
-			return 0;
+		if (reg != null && !reg.flatAtnQuiescent) {
+			if (++reg.flatGlobalWarmHits < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS) {
+				return 0;
+			}
 		}
 		FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
 		return 0;
 	}
-
 
 	/**
 	 * Combined probe-and-walk entry point retained for direct tests and callers.
@@ -238,7 +236,7 @@ final class FlatParserDfaTable {
 	{
 		FlatParserDfaTable flat = lookup(atn, dfa.decision);
 		return flat != SKIP
-			? walkOrWarm(atn, dfa, flat, cts, la, startIndex, !allowSllConflict)
+			? walkOrWarm(atn, dfa, flat, cts, la, allowSllConflict ? startIndex : (startIndex | Integer.MIN_VALUE))
 			: 0;
 	}
 

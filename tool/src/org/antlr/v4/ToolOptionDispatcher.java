@@ -8,6 +8,7 @@ package org.antlr.v4;
 
 import org.antlr.v4.misc.Graph;
 import org.antlr.v4.misc.Utils;
+import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTErrorNode;
@@ -309,5 +310,20 @@ final class ToolOptionDispatcher {
 		}
 
 		return sortedRoots;
+	}
+
+	/** Manually get option node from tree; return {@code null} if not defined. */
+	static GrammarAST findOptionValueAST(GrammarRootAST root, String option) {
+		GrammarAST options = (GrammarAST) root.getFirstChildWithType(ANTLRParser.OPTIONS);
+		if (options != null && options.getChildCount() > 0) {
+			for (Object o : options.getChildren()) {
+				GrammarAST c = (GrammarAST) o;
+				if (c.getType() == ANTLRParser.ASSIGN
+						&& c.getChild(0).getText().equals(option)) {
+					return (GrammarAST) c.getChild(1);
+				}
+			}
+		}
+		return null;
 	}
 }

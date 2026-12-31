@@ -218,30 +218,18 @@ final class ParserErrorDispatchSupport {
 			? handler : Parser.HANDLER_SLOW_SENTINEL;
 		parser.errorRecoveryMode = !parser.reportMatchRequired && handler.inErrorRecoveryMode(parser);
 		boolean exactDefault = handler.getClass() == DefaultErrorStrategy.class;
-		parser.fastErrorHandler = exactDefault
+		boolean exactFast = exactDefault
+			|| (anyResilientHandlerConstructed && isExactResilientOrBounded(handler));
+		parser.fastErrorHandler = exactFast
 			? (DefaultErrorStrategy) handler
 			: Parser.NO_FAST_DES;
-		boolean directPrecOk = !parser.errorSyncEnabled || exactDefault
-			|| (anyResilientHandlerConstructed && isExactResilientOrBounded(handler));
-		parser.fastDirectPrecHandler = directPrecOk
+		parser.fastDirectPrecHandler = (!parser.errorSyncEnabled || exactFast)
 			? handler : Parser.HANDLER_SLOW_SENTINEL;
 	}
 
 	private static boolean isExactResilientOrBounded(@NotNull ANTLRErrorStrategy handler) {
 		Class<?> c = handler.getClass();
 		return c == ResilientErrorStrategy.class || c == BoundedRepairErrorStrategy.class;
-	}
-
-	/**
-	 * Cold helper keeping {@link ResilientErrorStrategy} class resolution off
-	 * default and two-stage parsing paths until a resilient handler exists.
-	 */
-	private static int tryResilientSyncFast(@NotNull Parser parser) {
-		ANTLRErrorStrategy h = parser._errHandler;
-		if (h != null && isExactResilientOrBounded(h)) {
-			return ((ResilientErrorStrategy) h).syncResilientFast(parser);
-		}
-		return Integer.MIN_VALUE;
 	}
 
 	static boolean tryFastSync(@NotNull Parser parser, int decState) {
@@ -276,9 +264,6 @@ final class ParserErrorDispatchSupport {
 				des.syncFast(parser);
 			}
 		}
-		else if (anyResilientHandlerConstructed && tryResilientSyncFast(parser) != Integer.MIN_VALUE) {
-			return;
-		}
 		else {
 			parser._errHandler.sync(parser);
 		}
@@ -294,12 +279,6 @@ final class ParserErrorDispatchSupport {
 			return parser.errorRecoveryMode
 				? parser._input.LA(1)
 				: des.syncFast(parser);
-		}
-		if (anyResilientHandlerConstructed) {
-			int la = tryResilientSyncFast(parser);
-			if (la != Integer.MIN_VALUE) {
-				return la;
-			}
 		}
 		parser._errHandler.sync(parser);
 		return parser._input.LA(1);

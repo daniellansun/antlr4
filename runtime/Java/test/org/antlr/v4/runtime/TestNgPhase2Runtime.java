@@ -236,8 +236,8 @@ public class TestNgPhase2Runtime {
 			new CommonToken(T_EQ, "="), new CommonToken(T_INT, "42"), new CommonToken(T_SEMI, ";"));
 		MiniParser p1 = new MiniParser(ts1, atn, errs1);
 		p1.setErrorHandler(strat);
-		assertSame("BoundedRepairErrorStrategy must bypass raw DES fastErrorHandler (uses fastDirectPrecHandler + sync)",
-			Parser.NO_FAST_DES, p1.fastErrorHandler);
+		assertSame("Exact BoundedRepairErrorStrategy must share fastErrorHandler for valid-input neutrality",
+			strat, p1.fastErrorHandler);
 		assertSame("BoundedRepairErrorStrategy must remain eligible for fastDirectPrecHandler",
 			strat, p1.fastDirectPrecHandler);
 		ParserRuleContext root1 = new ParserRuleContext();

@@ -48,25 +48,28 @@ final class InterpreterDataGenerator {
 	 * @return the {@code .interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN
 	 */
 	static String generate(Grammar g) {
-		StringBuilder content = new StringBuilder();
+		String[] litNames = g.getTokenLiteralNames();
+		String[] symNames = g.getTokenSymbolicNames();
+		String[] ruleNames = g.getRuleNames();
+		IntegerList serializedATN = ATNSerializationCache.getSerialized(g, g.atn, Arrays.asList(ruleNames));
+		int atnSize = serializedATN.size();
+		int initCap = 128 + (litNames.length + symNames.length + ruleNames.length) * 16 + atnSize * 5;
+		StringBuilder content = new StringBuilder(initCap);
 
 		content.append("token literal names:\n");
-		String[] names = g.getTokenLiteralNames();
-		for (String name : names) {
+		for (String name : litNames) {
 			content.append(name).append('\n');
 		}
 		content.append('\n');
 
 		content.append("token symbolic names:\n");
-		names = g.getTokenSymbolicNames();
-		for (String name : names) {
+		for (String name : symNames) {
 			content.append(name).append('\n');
 		}
 		content.append('\n');
 
 		content.append("rule names:\n");
-		names = g.getRuleNames();
-		for (String name : names) {
+		for (String name : ruleNames) {
 			content.append(name).append('\n');
 		}
 		content.append('\n');
@@ -88,9 +91,17 @@ final class InterpreterDataGenerator {
 		}
 		content.append('\n');
 
-		IntegerList serializedATN = ATNSerializationCache.getSerialized(g, g.atn, Arrays.asList(g.getRuleNames()));
 		content.append("atn:\n");
-		content.append(serializedATN.toString());
+		if (atnSize == 0) {
+			content.append("[]");
+		}
+		else {
+			content.append('[').append(serializedATN.get(0));
+			for (int i = 1; i < atnSize; i++) {
+				content.append(", ").append(serializedATN.get(i));
+			}
+			content.append(']');
+		}
 		return content.toString();
 	}
 }

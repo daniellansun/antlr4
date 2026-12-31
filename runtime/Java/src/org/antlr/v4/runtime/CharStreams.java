@@ -127,7 +127,7 @@ public enum CharStreams {
 	 */
 	public static CharStream fromFile(File file, Charset charset) throws IOException {
 		long size = file.length();
-		return fromStreamInternal(Files.newInputStream(file.toPath()), charset, file.toString(), size, true);
+		return fromStreamInternal(new FileInputStream(file), charset, file.toString(), size, true);
 	}
 
 	/**
@@ -298,6 +298,7 @@ public enum CharStreams {
 	private static CodePointBuffer readAsciiFastStream(InputStream is, Charset charset, int initialSize) throws IOException {
 		byte[] buf = initialSize == 0 ? EMPTY_BYTES : new byte[initialSize];
 		int pos = 0;
+		int chunkLimit = ASCII_READ_CHUNK_SIZE;
 		while (true) {
 			if (pos == buf.length) {
 				int nextByte = is.read();
@@ -314,7 +315,7 @@ public enum CharStreams {
 				buf[pos++] = (byte) nextByte;
 				continue;
 			}
-			int maxChunk = Math.min(buf.length - pos, ASCII_READ_CHUNK_SIZE);
+			int maxChunk = Math.min(buf.length - pos, chunkLimit);
 			int n = is.read(buf, pos, maxChunk);
 			if (n == -1) {
 				return CodePointBuffer.withBytes(ByteBuffer.wrap(buf, 0, pos));
@@ -331,6 +332,9 @@ public enum CharStreams {
 					is, charset, inBytes, tailLen, CodePointBuffer.Builder.fromAsciiPrefix(buf, nonAsciiIdx));
 			}
 			pos += n;
+			if (n >= chunkLimit && chunkLimit < 131072) {
+				chunkLimit <<= 1;
+			}
 		}
 	}
 

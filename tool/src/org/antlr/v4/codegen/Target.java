@@ -229,6 +229,19 @@ public abstract class Target {
 	public abstract String encodeIntAsCharEscape(int v);
 
 	/**
+	 * Appends the target character escape for {@code v} directly into
+	 * {@code out} without allocating an intermediate {@link String} when
+	 * overridden by a target implementation.
+	 *
+	 * @param out destination buffer
+	 * @param v 16-bit serialized ATN value ({@code 0..65535})
+	 * @since 4.13.2.25
+	 */
+	public void appendIntAsCharEscape(StringBuilder out, int v) {
+		out.append(encodeIntAsCharEscape(v));
+	}
+
+	/**
 	 * Returns a loop label derived from the token index of {@code ast}.
 	 * @param ast loop root
 	 * @return label such as {@code loop} plus the token index

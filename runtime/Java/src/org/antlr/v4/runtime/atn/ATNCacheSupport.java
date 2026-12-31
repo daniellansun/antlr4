@@ -52,6 +52,10 @@ final class ATNCacheSupport {
 	 * {@link ATN} stays below 1,000 LOC.
 	 */
 	static void clearDFA(@NotNull ATN atn) {
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg != null) {
+			reg.onClearDFA();
+		}
 		final int decisionCount = atn.decisionToState.size();
 		if (atn.decisionToDFA != null && atn.decisionToDFA.length == decisionCount) {
 			for (int i = 0; i < decisionCount; i++) {
@@ -75,7 +79,6 @@ final class ATNCacheSupport {
 		if (atn.modeToDFA != null && atn.modeToDFA.length == modeCount) {
 			for (int i = 0; i < modeCount; i++) {
 				TokensStartState modeStart = atn.modeToStartState.get(i);
-				modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
 				DFA dfa = atn.modeToDFA[i];
 				if (dfa != null) {
 					dfa.clear();
@@ -89,7 +92,6 @@ final class ATNCacheSupport {
 			atn.modeToDFA = new DFA[modeCount];
 			for (int i = 0; i < modeCount; i++) {
 				TokensStartState modeStart = atn.modeToStartState.get(i);
-				modeStart.modeIndex = (short) (i < Short.MAX_VALUE ? i : -1);
 				atn.modeToDFA[i] = new DFA(modeStart);
 			}
 		}
@@ -103,9 +105,9 @@ final class ATNCacheSupport {
 				atn.modeToPredEdges = null;
 			}
 		}
-		AtnOptRegistry reg = atn.optRegistry;
-		if (reg != null) {
-			reg.onClearDFA();
+		AtnOptRegistry postReg = atn.optRegistry;
+		if (postReg != null) {
+			postReg.onPostClearDFA();
 		}
 		ATNLl1TableSupport.ensureLl1Dense(atn, decisionCount, true);
 		if (atn.grammarType == ATNType.PARSER) {
@@ -172,8 +174,6 @@ final class ATNCacheSupport {
 
 	static void defineMode(@NotNull ATN atn, @NotNull String name, @NotNull TokensStartState s) {
 		atn.modeNameToStartState.put(name, s);
-		int modeIdx = atn.modeToStartState.size();
-		s.modeIndex = (short) (modeIdx < Short.MAX_VALUE ? modeIdx : -1);
 		atn.modeToStartState.add(s);
 		atn.modeToDFA = java.util.Arrays.copyOf(atn.modeToDFA, atn.modeToStartState.size());
 		atn.modeToDFA[atn.modeToDFA.length - 1] = new DFA(s);

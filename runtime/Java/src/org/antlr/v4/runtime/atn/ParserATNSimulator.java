@@ -821,11 +821,13 @@ public class ParserATNSimulator extends ATNSimulator {
 									  int t,
 									  boolean ctxSensitive)
 	{
+		final ATN atn = this.atn;
+		if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
 		int bufIdx = cts.index();
 		if (!dfa.isPrecedenceDfa()) {
 			FlatParserDfaTable flat = FlatParserDfaTable.lookup(atn, dfa.decision);
 			if (flat != FlatParserDfaTable.SKIP) {
-				int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, bufIdx, ctxSensitive);
+				int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, ctxSensitive ? (bufIdx | Integer.MIN_VALUE) : bufIdx);
 				if (flatAlt > 0) return flatAlt;
 				if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) return 0;
 			}
@@ -834,15 +836,11 @@ public class ParserATNSimulator extends ATNSimulator {
 		while (true) {
 			if (t != IntStream.EOF) {
 				long packed = cts.nextOnChannelIndexAndType(bufIdx);
-				if (packed < 0L) {
-					return 0;
-				}
+				if (packed < 0L) return 0;
 				bufIdx = (int) (packed >>> 32);
 				t = (int) packed;
 			}
-			else if (sawEof) {
-				return 0;
-			}
+			else if (sawEof) return 0;
 			else {
 				sawEof = true;
 			}
@@ -945,17 +943,16 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (input.getClass() == CommonTokenStream.class) {
 			final CommonTokenStream cts = (CommonTokenStream) input;
 			final int startIndex = cts.index();
+			final ATN atn = this.atn;
+			if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
 			if (canUseFlatParserDfa(dfa)) {
 				FlatParserDfaTable flat = FlatParserDfaTable.lookup(atn, dfa.decision);
 				if (flat != FlatParserDfaTable.SKIP) {
-					int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, startIndex, ctxSensitive);
+					int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, startIndex | (~allowConflictMask & Integer.MIN_VALUE));
 					if (flatAlt > 0) return flatAlt;
-					if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) {
-						return ParserSimulatorColdSupport.handleFlatSllConflict(this, dfa, flat, cts, outerContext, flatAlt);
-					}
+					if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) return ParserSimulatorColdSupport.handleFlatSllConflict(this, dfa, flat, cts, outerContext, flatAlt);
 				}
 			}
-			if (ATN.anyEvictorActive) DfaEvictor.touch(atn, dfa);
 			int bufIdx = startIndex;
 			boolean sawEof = false;
 			while (true) {
@@ -1604,7 +1601,7 @@ public class ParserATNSimulator extends ATNSimulator {
 											" exec LA(1)=="+ getLookaheadName(input) +
 											", outerContext="+outerContext.toString(parser));
 		if ( dfa_debug ) System.out.print(dfa.toString(parser.getVocabulary(), parser.getRuleNames()));
-		if (ATN.anyEvictorActive) DfaEvictor.touchDecisionIfActive(atn, dfa.decision);
+		if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
 		DFAState s = s0;
 
 		int t = input.LA(1);

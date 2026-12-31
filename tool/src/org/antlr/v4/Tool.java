@@ -37,16 +37,17 @@ import org.antlr.v4.tool.LexerGrammar;
 import org.antlr.v4.tool.Rule;
 import org.antlr.v4.tool.ToolFileSystem;
 import org.antlr.v4.tool.ast.GrammarAST;
+import org.antlr.v4.tool.ast.GrammarASTErrorNode;
 import org.antlr.v4.tool.ast.GrammarRootAST;
-import org.stringtemplate.v4.STGroup;
 
+import java.io.BufferedOutputStream;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.StringWriter;
-import java.io.UnsupportedEncodingException;
 import java.io.Writer;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -306,9 +307,10 @@ public class Tool {
 	DefaultToolListener defaultListener = new DefaultToolListener(this);
 
 	private static final int SMALL_OUTPUT_BUFFER_SIZE = 8192;
-	private static final int DEFAULT_OUTPUT_BUFFER_SIZE = 16384;
+	private static final int DEFAULT_OUTPUT_BUFFER_SIZE = 32768;
 
 	private ToolFileSystem fileSystem;
+	private volatile File lastVerifiedOutputDir;
 
 	/**
 	 * Parses the arguments and compiles every grammar file, then exits with status 1 when the run reported an error.
@@ -429,6 +431,9 @@ public class Tool {
 	}
 
 	protected void handleArgs() {
+		if (fileSystem == null && tryHandleCommonArgsFast()) {
+			return;
+		}
 		ToolOptionDispatcher.handleArgs(this, fileSystem != null);
 		if (fileSystem != null) {
 			ToolIoSupport.validateOutputDirectory(this, fileSystem);
@@ -436,20 +441,85 @@ public class Tool {
 		}
 	}
 
+	private boolean tryHandleCommonArgsFast() {
+		String[] a = this.args;
+		if (a != null) {
+			if (!areCommonArgsOnly(a)) {
+				return false;
+			}
+			applyCommonArgs(a);
+		}
+		outputDirectory = validateHostDir(outputDirectory, true);
+		libDirectory = validateHostDir(libDirectory, false);
+		return true;
+	}
+
+	private static boolean areCommonArgsOnly(String[] a) {
+		for (int i = 0; i < a.length; i++) {
+			String arg = a[i];
+			if (arg.isEmpty()) return false;
+			if (arg.charAt(0) != '-') continue;
+			switch (arg) {
+				case "-o": case "-package": case "-lib": case "-encoding":
+					if (++i >= a.length) return false;
+					break;
+				case "-visitor": case "-no-visitor": case "-listener": case "-no-listener":
+				case "-Xexact-output-dir":
+					break;
+				default:
+					return false;
+			}
+		}
+		return true;
+	}
+
+	private void applyCommonArgs(String[] a) {
+		for (int i = 0; i < a.length; i++) {
+			String arg = a[i];
+			if (arg.charAt(0) != '-') {
+				if (!grammarFiles.contains(arg)) grammarFiles.add(arg);
+				continue;
+			}
+			switch (arg) {
+				case "-o": outputDirectory = a[++i]; break;
+				case "-package": genPackage = a[++i]; break;
+				case "-lib": libDirectory = a[++i]; break;
+				case "-encoding": grammarEncoding = a[++i]; break;
+				case "-visitor": gen_visitor = true; break;
+				case "-no-visitor": gen_visitor = false; break;
+				case "-listener": gen_listener = true; break;
+				case "-no-listener": gen_listener = false; break;
+				default: exact_output_dir = true; break;
+			}
+		}
+	}
+
+	private String validateHostDir(String dir, boolean isOut) {
+		if (dir == null) return ".";
+		dir = stripTrailingSeparator(dir);
+		File f = new File(dir);
+		if (isOut) {
+			haveOutputDir = true;
+			if (f.exists() && !f.isDirectory()) {
+				errMgr.toolError(ErrorType.OUTPUT_DIR_IS_FILE, dir);
+				return ".";
+			}
+		}
+		else if (!f.exists()) {
+			errMgr.toolError(ErrorType.DIR_NOT_FOUND, dir);
+			return ".";
+		}
+		return dir;
+	}
+
 	static String stripTrailingSeparator(String dir) {
 		int len = dir.length();
-		if (len <= 1) {
-			return dir;
-		}
+		if (len <= 1) return dir;
 		char last = dir.charAt(len - 1);
-		if (last != '/' && last != '\\') {
+		if (last != '/' && last != '\\') return dir;
+		char drive = dir.charAt(0);
+		if (len == 3 && dir.charAt(1) == ':' && ((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z'))) {
 			return dir;
-		}
-		if (len == 3 && dir.charAt(1) == ':') {
-			char c0 = dir.charAt(0);
-			if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) {
-				return dir;
-			}
 		}
 		return dir.substring(0, len - 1);
 	}
@@ -559,7 +629,7 @@ public class Tool {
 		AnalysisPipeline anal = new AnalysisPipeline(g);
 		anal.process();
 
-		if ( !g.isLexer() && g.tool.getNumErrors()==prevErrors ) {
+		if ( !g.isLexer() && g.sempreds != null && !g.sempreds.isEmpty() && g.tool.getNumErrors()==prevErrors ) {
 			org.antlr.v4.semantics.PredicatePurityAnalyzer.check(g);
 		}
 
@@ -602,23 +672,29 @@ public class Tool {
 	 * @return the resulting {@code List}
 	 */
 	public List<GrammarRootAST> sortGrammarByTokenVocab(List<String> fileNames) {
+		if (fileNames == null || fileNames.isEmpty()) {
+			return new ArrayList<GrammarRootAST>(0);
+		}
+		if (fileNames.size() == 1) {
+			String fileName = fileNames.get(0);
+			int errorsBefore = errMgr.getNumErrors();
+			GrammarAST t = parseGrammar(fileName);
+			if (t == null || t instanceof GrammarASTErrorNode
+					|| ((GrammarRootAST) t).hasErrors || errMgr.getNumErrors() > errorsBefore) {
+				return new ArrayList<GrammarRootAST>(0);
+			}
+			GrammarRootAST root = (GrammarRootAST) t;
+			root.fileName = fileName;
+			List<GrammarRootAST> single = new ArrayList<GrammarRootAST>(1);
+			single.add(root);
+			return single;
+		}
 		return ToolOptionDispatcher.sortGrammarByTokenVocab(this, fileNames);
 	}
 
 	/** Manually get option node from tree; return null if no defined. */
 	public static GrammarAST findOptionValueAST(GrammarRootAST root, String option) {
-		GrammarAST options = (GrammarAST)root.getFirstChildWithType(ANTLRParser.OPTIONS);
-		if ( options!=null && options.getChildCount() > 0 ) {
-			for (Object o : options.getChildren()) {
-				GrammarAST c = (GrammarAST)o;
-				if ( c.getType() == ANTLRParser.ASSIGN &&
-					 c.getChild(0).getText().equals(option) )
-				{
-					return (GrammarAST)c.getChild(1);
-				}
-			}
-		}
-		return null;
+		return ToolOptionDispatcher.findOptionValueAST(root, option);
 	}
 
 
@@ -778,45 +854,43 @@ public class Tool {
 		if (outputDirectory == null) {
 			return new StringWriter();
 		}
-		Charset charset = resolveCharset(grammarEncoding);
+		Charset charset = grammarEncoding != null ? ToolIoSupport.resolveCharset(grammarEncoding) : null;
 		File outputDir = getOutputDirectory(g.fileName);
 		File outputFile = new File(outputDir, fileName);
-		if (!outputDir.exists()) {
-			outputDir.mkdirs();
-		}
-		FileOutputStream fos = new FileOutputStream(outputFile);
+		FileOutputStream fos = openOutputFileStream(outputDir, outputFile);
 		try {
-			OutputStreamWriter osw = (charset != null)
-				? new OutputStreamWriter(fos, charset)
-				: new OutputStreamWriter(fos);
 			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp"))
 				? SMALL_OUTPUT_BUFFER_SIZE : DEFAULT_OUTPUT_BUFFER_SIZE;
-			return new BufferedWriter(osw, bufSize);
+			BufferedOutputStream bos = new BufferedOutputStream(fos, bufSize);
+			OutputStreamWriter osw = (charset != null)
+				? new OutputStreamWriter(bos, charset) : new OutputStreamWriter(bos);
+			return new BufferedWriter(osw, 8192);
 		}
 		catch (RuntimeException ex) {
-			try {
-				fos.close();
-			}
-			catch (Exception closeEx) {
-				ex.addSuppressed(closeEx);
-			}
+			try { fos.close(); } catch (Exception closeEx) { ex.addSuppressed(closeEx); }
 			throw ex;
 		}
 	}
 
-	@Nullable
-	static Charset resolveCharset(@Nullable String encoding) throws UnsupportedEncodingException {
-		if (encoding == null) {
-			return null;
+	private FileOutputStream openOutputFileStream(File outputDir, File outputFile) throws IOException {
+		if (outputDir.equals(lastVerifiedOutputDir)) {
+			try {
+				return new FileOutputStream(outputFile);
+			}
+			catch (FileNotFoundException fnfe) {
+				lastVerifiedOutputDir = null;
+				if (!outputDir.exists() && outputDir.mkdirs()) {
+					FileOutputStream fos = new FileOutputStream(outputFile);
+					lastVerifiedOutputDir = outputDir;
+					return fos;
+				}
+				throw fnfe;
+			}
 		}
-		try {
-			return Charset.forName(encoding);
-		}
-		catch (IllegalArgumentException ex) {
-			UnsupportedEncodingException uee = new UnsupportedEncodingException(encoding);
-			uee.initCause(ex);
-			throw uee;
-		}
+		if (!outputDir.exists()) outputDir.mkdirs();
+		FileOutputStream fos = new FileOutputStream(outputFile);
+		lastVerifiedOutputDir = outputDir;
+		return fos;
 	}
 
 	public File getImportedGrammarFile(Grammar g, String fileName) {

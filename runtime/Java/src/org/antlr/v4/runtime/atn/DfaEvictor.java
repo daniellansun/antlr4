@@ -52,24 +52,12 @@ final class DfaEvictor {
 	private static final long INITIAL_AVG_STATE_BYTES = 512L;
 	private static final long MIN_AVG_STATE_BYTES = 128L;
 	private static final long MIN_BYTE_BACKOFF = 4096L;
-	private static final Object EVICTOR_COUNT_LOCK = new Object();
-	private static int activeEvictorCount;
-
-	/** Atomically refcounts active evictors and publishes {@link ATN#anyEvictorActive} under a global leaf lock. */
-	static void updateActiveEvictorCount(boolean wasActive, boolean nowActive) {
-		if (wasActive == nowActive) {
-			return;
-		}
-		synchronized (EVICTOR_COUNT_LOCK) {
-			activeEvictorCount = Math.max(0, activeEvictorCount + (nowActive ? 1 : -1));
-			ATN.anyEvictorActive = activeEvictorCount > 0;
-		}
-	}
 
 	private final int maxDfaStates;
 	private final int lowWaterStates;
 	private final long maxDfaBytes;
 	private final long lowWaterBytes;
+	private final int sumCheckMask;
 	@NotNull
 	private final DfaEvictionPolicy policy;
 
@@ -80,13 +68,14 @@ final class DfaEvictor {
 	private final LongAdder evictedDecisions = new LongAdder();
 
 	volatile int currentEvictGen;
+	private int stateAddTicks;
 	private volatile long nextEvictThreshold;
 	private volatile long nextByteThreshold;
 	private volatile long avgStateBytes = INITIAL_AVG_STATE_BYTES;
 	private volatile int[] lastGrowthGen;
 	private volatile int[] modeLastGrowthGen;
-	volatile int[] lastTouchGen;
-	volatile int[] modeLastTouchGen;
+	final int[] lastTouchGen;
+	final int[] modeLastTouchGen;
 
 	DfaEvictor(int maxDfaStates, @NotNull DfaEvictionPolicy policy, int decisionCount) {
 		this(maxDfaStates, 0L, policy, decisionCount, 0);
@@ -104,6 +93,8 @@ final class DfaEvictor {
 		}
 		this.maxDfaStates = maxDfaStates;
 		this.maxDfaBytes = maxDfaBytes;
+		this.sumCheckMask = ((maxDfaStates > 0 && maxDfaStates < 1024)
+			|| (maxDfaBytes > 0L && maxDfaBytes < 524288L)) ? 0 : 15;
 		this.policy = Objects.requireNonNull(policy, "policy");
 		if (maxDfaStates > 0) {
 			int low = (int) (maxDfaStates * (double) policy.getLowWaterRatio());
@@ -307,8 +298,9 @@ final class DfaEvictor {
 				}
 			}
 		}
-		if ((maxDfaStates > 0 && approxTotalStates.sum() > nextEvictThreshold)
-				|| (maxDfaBytes > 0L && approxTotalBytes.sum() > nextByteThreshold)) {
+		if ((sumCheckMask == 0 || ((++stateAddTicks) & sumCheckMask) == 0)
+				&& ((maxDfaStates > 0 && approxTotalStates.sum() > nextEvictThreshold)
+					|| (maxDfaBytes > 0L && approxTotalBytes.sum() > nextByteThreshold))) {
 			tryEvict(atn, callback);
 		}
 	}

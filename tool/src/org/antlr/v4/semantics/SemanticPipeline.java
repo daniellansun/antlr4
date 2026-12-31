@@ -99,15 +99,17 @@ public class SemanticPipeline {
 		hasSoftKeywords = runBasicSemanticChecks(g, ruleCollector);
 		if ( g.tool.errMgr.getNumErrors()>prevErrors ) return;
 
-		// TRANSFORM LEFT-RECURSIVE RULES
-		prevErrors = g.tool.errMgr.getNumErrors();
-		LeftRecursiveRuleTransformer lrtrans =
-			new LeftRecursiveRuleTransformer(g.ast, ruleCollector.rules.values(), g);
-		lrtrans.translateLeftRecursiveRules();
+		// TRANSFORM LEFT-RECURSIVE RULES (parser grammars only)
+		if ( !g.isLexer() ) {
+			prevErrors = g.tool.errMgr.getNumErrors();
+			LeftRecursiveRuleTransformer lrtrans =
+				new LeftRecursiveRuleTransformer(g.ast, ruleCollector.rules.values(), g);
+			lrtrans.translateLeftRecursiveRules();
 
-		// don't continue if we got errors during left-recursion elimination
-		if ( g.tool.errMgr.getNumErrors()>prevErrors ) {
-			return;
+			// don't continue if we got errors during left-recursion elimination
+			if ( g.tool.errMgr.getNumErrors()>prevErrors ) {
+				return;
+			}
 		}
 
 		// AUTO LEFT FACTORING (skip transformer classload and JUL initialization when unused)
@@ -162,10 +164,57 @@ public class SemanticPipeline {
 		// don't continue if this grammar got symbol errors
 		if ( g.tool.getNumErrors()>errorsAtStart ) return;
 
-		// CHECK ATTRIBUTE EXPRESSIONS FOR SEMANTIC VALIDITY
-		AttributeChecks.checkAllAttributeExpressions(g);
+		// CHECK ATTRIBUTE EXPRESSIONS FOR SEMANTIC VALIDITY (skip classloads when no action/pred contains '$')
+		if ( hasAnyDollarAction(g) ) {
+			AttributeChecks.checkAllAttributeExpressions(g);
+			UseDefAnalyzer.trackTokenRuleRefsInActions(g);
+		}
+	}
 
-		UseDefAnalyzer.trackTokenRuleRefsInActions(g);
+	private static boolean hasDollar(ActionAST a) {
+		if ( a == null || a.token == null ) {
+			return false;
+		}
+		String text = a.token.getText();
+		return text != null && text.indexOf('$') >= 0;
+	}
+
+	private static boolean hasAnyDollarAction(Grammar g) {
+		for (ActionAST a : g.namedActions.values()) {
+			if ( hasDollar(a) ) {
+				return true;
+			}
+		}
+		for (Rule r : g.rules.values()) {
+			if ( ruleHasDollarAction(r) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean ruleHasDollarAction(Rule r) {
+		if ( hasDollar(r.finallyAction) ) {
+			return true;
+		}
+		for (ActionAST a : r.namedActions.values()) {
+			if ( hasDollar(a) ) {
+				return true;
+			}
+		}
+		for (int i = 1; i <= r.numberOfAlts; i++) {
+			for (ActionAST a : r.alt[i].actions) {
+				if ( hasDollar(a) ) {
+					return true;
+				}
+			}
+		}
+		for (GrammarAST e : r.exceptions) {
+			if ( hasDollar((ActionAST) e.getChild(1)) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

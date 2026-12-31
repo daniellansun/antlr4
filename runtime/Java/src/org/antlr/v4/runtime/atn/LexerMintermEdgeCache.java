@@ -550,7 +550,7 @@ public final class LexerMintermEdgeCache {
 		ATN atn;
 		AtnOptRegistry reg;
 		return atnStartState != null && (atn = atnStartState.atn) != null
-			&& (reg = atn.optRegistry) != null && reg.aotLexerRegistered;
+			&& (reg = atn.optRegistry) != null && reg.isAotLexerRegistered();
 	}
 
 	/**
@@ -565,7 +565,7 @@ public final class LexerMintermEdgeCache {
 	public static Object getAotLexerSource(@NotNull DFA dfa) {
 		ATN atn = dfa.atnStartState != null ? dfa.atnStartState.atn : null;
 		AtnOptRegistry reg = atn != null ? atn.optRegistry : null;
-		return reg != null ? reg.aotLexerSource : null;
+		return reg != null ? reg.getAotLexerSource() : null;
 	}
 
 	/**

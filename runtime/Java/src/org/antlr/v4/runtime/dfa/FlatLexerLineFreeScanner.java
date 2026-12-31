@@ -38,29 +38,28 @@ final class FlatLexerLineFreeScanner {
 		long lo = sm[idx];
 		long hi = sm[idx | 1];
 		int lim = limit;
+		int exclFlags = 0;
 		if ((((int) lo) & (1 << '\n')) != 0) {
 			boolean noCtrl = (((int) lo) & (1 << '\r')) == 0;
 			lo &= ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS;
 			if (limit - pos > FlatLexerExclusionScanner.PEEL_LEN && noCtrl) {
 				lim = pos + FlatLexerExclusionScanner.PEEL_LEN;
 			}
+			exclFlags = (m & (FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP)) | 1;
 		}
 		while (pos < lim) {
 			int c = data.charAt(pos);
 			if ((c & ~0x7F) != 0) {
-				if ((((int) sm[idx]) & (1 << '\n')) != 0) {
-					return FlatLexerExclusionScanner.scanString(
-						data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s), true);
+				if (exclFlags != 0) {
+					break;
 				}
 				return (((long) c) << 32) | pos;
 			}
 			if ((((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
-				if (c <= '\r'
-						&& ((c == '\n' && (m & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0)
-							|| (c == '\r' && (m & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0))
-						&& ((((int) sm[idx]) & (1 << '\n')) != 0)) {
-					return FlatLexerExclusionScanner.scanString(
-						data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s), true);
+				if (exclFlags > 1
+						&& ((c == '\n' && (exclFlags & FlatLexerTable.FLAG_LF_SELF_LOOP) != 0)
+							|| (c == '\r' && (exclFlags & FlatLexerTable.FLAG_CR_SELF_LOOP) != 0))) {
+					break;
 				}
 				return (((long) c) << 32) | pos;
 			}

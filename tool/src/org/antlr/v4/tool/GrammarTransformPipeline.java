@@ -75,6 +75,12 @@ public class GrammarTransformPipeline {
 	}
 
 	private static boolean hasParameterizedConstruct(GrammarRootAST root) {
+		if (root.parameterizedState == GrammarRootAST.PARAM_ABSENT) {
+			return false;
+		}
+		if (root.parameterizedState == GrammarRootAST.PARAM_PRESENT) {
+			return true;
+		}
 		GrammarAST rulesNode = (GrammarAST) root.getFirstChildWithType(ANTLRParser.RULES);
 		return rulesNode != null && rulesNode.getChildCount() > 0 && containsParameterizedConstruct(rulesNode);
 	}
@@ -274,6 +280,14 @@ public class GrammarTransformPipeline {
 		List<GrammarAST> addedModes = new ArrayList<GrammarAST>();
 
 		for (Grammar imp : imports) {
+			if (imp.ast != null && imp.ast.parameterizedState != GrammarRootAST.PARAM_ABSENT) {
+				if (imp.ast.parameterizedState == GrammarRootAST.PARAM_PRESENT) {
+					rootGrammar.ast.parameterizedState = GrammarRootAST.PARAM_PRESENT;
+				}
+				else if (rootGrammar.ast.parameterizedState == GrammarRootAST.PARAM_ABSENT) {
+					rootGrammar.ast.parameterizedState = GrammarRootAST.PARAM_UNKNOWN;
+				}
+			}
 			// COPY CHANNELS
 			GrammarAST imp_channelRoot = (GrammarAST)imp.ast.getFirstChildWithType(ANTLRParser.CHANNELS);
 			if ( imp_channelRoot != null) {

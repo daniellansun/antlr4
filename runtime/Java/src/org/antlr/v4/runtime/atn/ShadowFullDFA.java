@@ -265,9 +265,6 @@ final class ShadowFullDFA {
 							  @NotNull ParserRuleContext outerContext,
 							  boolean precedence)
 	{
-		if (ATN.anyEvictorActive) {
-			DfaEvictor.touchDecisionIfActive(sim.atn, dfa.decision);
-		}
 		if (sim.enable_global_context_dfa || !sim.isBaseSimulator
 			|| ParserATNSimulator.debug || ParserATNSimulator.dfa_debug || sim.snapshotStartState()
 			|| input.getClass() != CommonTokenStream.class
@@ -287,6 +284,9 @@ final class ShadowFullDFA {
 		if (shadow == null || shadow.clearEpoch != dfa.getClearEpoch()
 			|| shadow.structuralEpoch != sim.atn.structuralEpoch()) {
 			return ATN.INVALID_ALT_NUMBER;
+		}
+		if (sim.atn.evictorActive) {
+			DfaEvictor.touch(sim.atn, dfa);
 		}
 		int prec = NON_PRECEDENCE;
 		if (precedence) {

@@ -600,4 +600,66 @@ public class TestToolApiCliAndErrorManager extends BaseTest {
 		assertNotNull(UnicodeData.getPropertyCodePoints("Lu"));
 	}
 
+	@Test
+	public void testOutputDirCacheRecoveryAndSortMutability() throws Exception {
+		mkdir(tmpdir);
+		File outDir = new File(tmpdir, "gen_out");
+		File grammarFile = new File(tmpdir, "DirRecov.g4");
+		writeFile(tmpdir, "DirRecov.g4", "grammar DirRecov; s : 'a' ;");
+		Tool tool = new Tool(new String[] { "-o", outDir.getAbsolutePath(), grammarFile.getAbsolutePath() });
+		Grammar g = new Grammar("grammar DirRecov; s : 'a' ;", SILENT);
+		g.fileName = grammarFile.getAbsolutePath();
+
+		// First write creates outDir and caches it; deleting outDir must recover on next write.
+		try (java.io.Writer w1 = tool.getOutputFileWriter(g, "A.java")) {
+			w1.write("// a");
+		}
+		File fileA = new File(outDir, "A.java");
+		assertTrue(fileA.isFile());
+		assertTrue(fileA.delete());
+		assertTrue(outDir.delete());
+		assertFalse(outDir.exists());
+
+		try (java.io.Writer w2 = tool.getOutputFileWriter(g, "B.java")) {
+			w2.write("// b");
+		}
+		assertTrue(new File(outDir, "B.java").isFile());
+
+		// Failed mkdirs() (parent is a regular file) must throw IOException without poisoning cache.
+		File blocker = new File(tmpdir, "blocker_file");
+		writeFile(tmpdir, "blocker_file", "x");
+		File blockedOut = new File(blocker, "sub");
+		Tool blockedTool = new Tool(new String[] { "-o", blockedOut.getAbsolutePath(), grammarFile.getAbsolutePath() });
+		try {
+			blockedTool.getOutputFileWriter(g, "C.java").close();
+			fail("Expected IOException when outputDir parent is a file");
+		}
+		catch (IOException expected) {
+			// expected
+		}
+		assertTrue(blocker.delete());
+		try (java.io.Writer w3 = blockedTool.getOutputFileWriter(g, "C.java")) {
+			w3.write("// c");
+		}
+		assertTrue(new File(blockedOut, "C.java").isFile());
+
+		// sortGrammarByTokenVocab returns mutable Lists for 0 and 1 files.
+		List<GrammarRootAST> emptySorted = tool.sortGrammarByTokenVocab(Collections.<String>emptyList());
+		assertTrue(emptySorted.isEmpty());
+		emptySorted.add(null);
+		assertEquals(1, emptySorted.size());
+
+		List<GrammarRootAST> singleSorted = tool.sortGrammarByTokenVocab(
+			Collections.singletonList(grammarFile.getAbsolutePath()));
+		assertEquals(1, singleSorted.size());
+		singleSorted.clear();
+		assertTrue(singleSorted.isEmpty());
+
+		// Drive-letter preservation applies strictly to ASCII letters.
+		Tool asciiDrive = new Tool(new String[] { "-o", "C:/" });
+		assertEquals("C:/", asciiDrive.outputDirectory);
+		Tool nonAsciiDrive = new Tool(new String[] { "-o", "\u00c4:/" });
+		assertEquals("\u00c4:", nonAsciiDrive.outputDirectory);
+	}
+
 }

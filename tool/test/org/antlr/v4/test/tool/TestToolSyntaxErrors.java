@@ -289,7 +289,39 @@ public class TestToolSyntaxErrors extends BaseTest {
 
 			"grammar T;\na:  'A'..'Z' ;\n",
 			err(ErrorType.TOKEN_RANGE_IN_PARSER, "T.g4:2:4: token ranges not allowed in parser: 'A'..'Z'"),
+
+			"grammar A;\na @init bad { int x; } : ID ;\n",
+			err(ErrorType.SYNTAX_ERROR, "A.g4:2:8: syntax error: extraneous input 'bad' expecting ACTION while matching rule preamble"),
+
+			"grammar A;\na @init ; : ID ;\n",
+			err(ErrorType.SYNTAX_ERROR, "A.g4:2:8: syntax error: mismatched input ';' expecting ACTION while matching rule preamble"),
 		};
 		super.testErrors(cases, true);
+	}
+
+	@Test
+	public void testAntlrParserReuseResetsParameterizedConstructFlag() throws Exception {
+		Tool tool = new Tool();
+		org.antlr.runtime.ANTLRStringStream s1 = new org.antlr.runtime.ANTLRStringStream(
+			"grammar P;\np<X> : X ;\nr : p<ID> ;\nID : 'a' ;\n");
+		org.antlr.v4.parse.ToolANTLRLexer lex1 = new org.antlr.v4.parse.ToolANTLRLexer(s1, tool);
+		org.antlr.runtime.CommonTokenStream tok1 = new org.antlr.runtime.CommonTokenStream(lex1);
+		lex1.tokens = tok1;
+		org.antlr.v4.parse.ToolANTLRParser parser = new org.antlr.v4.parse.ToolANTLRParser(tok1, tool);
+		parser.setTreeAdaptor(new org.antlr.v4.parse.GrammarASTAdaptor(s1));
+		org.antlr.v4.tool.ast.GrammarRootAST root1 =
+			(org.antlr.v4.tool.ast.GrammarRootAST) parser.grammarSpec().getTree();
+		Assert.assertEquals(org.antlr.v4.tool.ast.GrammarRootAST.PARAM_PRESENT, root1.parameterizedState);
+
+		org.antlr.runtime.ANTLRStringStream s2 = new org.antlr.runtime.ANTLRStringStream(
+			"grammar Plain;\nr : ID ;\nID : 'a' ;\n");
+		org.antlr.v4.parse.ToolANTLRLexer lex2 = new org.antlr.v4.parse.ToolANTLRLexer(s2, tool);
+		org.antlr.runtime.CommonTokenStream tok2 = new org.antlr.runtime.CommonTokenStream(lex2);
+		lex2.tokens = tok2;
+		parser.setTokenStream(tok2);
+		parser.setTreeAdaptor(new org.antlr.v4.parse.GrammarASTAdaptor(s2));
+		org.antlr.v4.tool.ast.GrammarRootAST root2 =
+			(org.antlr.v4.tool.ast.GrammarRootAST) parser.grammarSpec().getTree();
+		Assert.assertEquals(org.antlr.v4.tool.ast.GrammarRootAST.PARAM_ABSENT, root2.parameterizedState);
 	}
 }

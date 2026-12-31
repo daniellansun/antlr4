@@ -552,6 +552,15 @@ public final class HashEdgeMap<T> extends AbstractEdgeMap<T> {
 		return singleProbe ? getSingleProbe(key) : getGeneral(fastValues, key);
 	}
 
+	/**
+	 * Typed {@link DFAState} read counterpart to {@link #get(int)} avoiding an
+	 * extra caller {@code checkcast} so {@code DFAStateEdgeSupport.lookupEdgeHashOrSlow}
+	 * stays strictly under HotSpot's 35-byte {@code MaxInlineSize}.
+	 */
+	final DFAState getDfa(int key) {
+		return (DFAState) (singleProbe ? getSingleProbe(key) : getGeneral(fastValues, key));
+	}
+
 	@SuppressWarnings("unchecked")
 	private T getSingleProbe(int key) {
 		final Object[] vals = fastValues;

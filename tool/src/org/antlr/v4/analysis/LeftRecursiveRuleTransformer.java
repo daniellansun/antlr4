@@ -132,13 +132,26 @@ public class LeftRecursiveRuleTransformer {
 		}
 	}
 
+	private String cachedDeferLanguage;
+	private Boolean cachedDeferJavaTemplates;
+
 	private boolean canDeferJavaTemplates(String language) {
+		if (cachedDeferJavaTemplates != null
+				&& (language == cachedDeferLanguage || (language != null && language.equals(cachedDeferLanguage)))) {
+			return cachedDeferJavaTemplates.booleanValue();
+		}
+		boolean result;
 		if ((language != null && !CodeGenerator.DEFAULT_LANGUAGE.equals(language))
 				|| STGroup.trackCreationEvents || STGroup.verbose) {
-			return false;
+			result = false;
 		}
-		Target target = new CodeGenerator(tool, null, CodeGenerator.DEFAULT_LANGUAGE).getTarget();
-		return target != null && target.getClass() == JavaTarget.class;
+		else {
+			Target target = new CodeGenerator(tool, null, CodeGenerator.DEFAULT_LANGUAGE).getTarget();
+			result = target != null && target.getClass() == JavaTarget.class;
+		}
+		cachedDeferLanguage = language;
+		cachedDeferJavaTemplates = Boolean.valueOf(result);
+		return result;
 	}
 
 	/** Return true if successful

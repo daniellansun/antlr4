@@ -328,7 +328,7 @@ final class ColdEdgeSingleFlight {
 		}
 		AtomicReferenceArray<InFlight> table = slots;
 		if (table == null) {
-			AtomicReferenceArray<InFlight> created = new AtomicReferenceArray<>(SLOT_COUNT);
+			AtomicReferenceArray<InFlight> created = new AtomicReferenceArray<>(SLOT_COUNT << 4);
 			table = SLOTS_UPDATER.compareAndSet(this, null, created) ? created : slots;
 		}
 		return table;
@@ -342,7 +342,7 @@ final class ColdEdgeSingleFlight {
 		h ^= (h >>> 16);
 		h *= 0x85EBCA6B;
 		h ^= (h >>> 13);
-		return h & SLOT_MASK;
+		return (h & SLOT_MASK) << 4;
 	}
 
 	@SuppressWarnings("deprecation")

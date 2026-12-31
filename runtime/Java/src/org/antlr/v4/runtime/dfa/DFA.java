@@ -77,7 +77,7 @@ public class DFA {
 	private static final AtomicReferenceFieldUpdater<DFA, FlatLexerTable> FLAT_LEXER_UPDATER =
 		AtomicReferenceFieldUpdater.newUpdater(DFA.class, FlatLexerTable.class, "flatLexer");
 
-	private final AtomicInteger nextStateNumber = new AtomicInteger();
+	private final AtomicInteger nextStateNumber;
 
 	/** Monotonic counter incremented on {@link #clear()} to invalidate auxiliary caches. */
 	private volatile int clearEpoch;
@@ -246,6 +246,8 @@ public class DFA {
 
 		this.precedenceDfa = isPrecedenceDfa;
 		this.sllDecision = atnStartState instanceof DecisionState && ((DecisionState) atnStartState).sll;
+		// Allocate mutated state-number counter after read-mostly DFA/s0/flatState objects to reduce TLAB cache-line adjacency.
+		this.nextStateNumber = new AtomicInteger();
 	}
 
 	/**

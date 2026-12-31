@@ -118,7 +118,7 @@ final class StaticParserDfaDecoder {
 							  int prec)
 	{
 		AtnOptRegistry reg = sim.atn.optRegistry;
-		if (reg == null || !reg.aotParserRegistered) {
+		if (reg == null || !reg.isAotParserRegistered()) {
 			return 0;
 		}
 		if (!sim.isBaseSimulator || sim.enable_global_context_dfa || sim.reportAmbiguities
@@ -161,7 +161,7 @@ final class StaticParserDfaDecoder {
 								  boolean ctxSensitive)
 	{
 		AtnOptRegistry reg = sim.atn.optRegistry;
-		if (reg == null || !reg.aotParserRegistered) {
+		if (reg == null || !reg.isAotParserRegistered()) {
 			return 0;
 		}
 		if (!sim.isBaseSimulator || sim.enable_global_context_dfa || sim.reportAmbiguities
@@ -202,7 +202,7 @@ final class StaticParserDfaDecoder {
 							  int la)
 	{
 		AtnOptRegistry reg = sim.atn.optRegistry;
-		if (reg == null || !reg.aotParserRegistered || dfa.isPrecedenceDfa()) {
+		if (reg == null || !reg.isAotParserRegistered() || dfa.isPrecedenceDfa()) {
 			return 0;
 		}
 		if (!sim.isBaseSimulator || sim.enable_global_context_dfa || sim.reportAmbiguities

@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime;
 
-import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.ATNStaticSummary;
 import org.antlr.v4.runtime.atn.ParserATNSimulator;
 import org.antlr.v4.runtime.misc.NotNull;
@@ -647,14 +646,11 @@ public final class FlatCstParserSupport {
 			if (summary != null) {
 				int probe = summary.probeStateSync(state, la);
 				if (probe > 0) {
-					if (des.nextTokensContext != null) {
-						des.nextTokensContext = null;
-						des.nextTokensState = ATNState.INVALID_STATE_NUMBER;
-					}
+					des.clearNextTokensContext();
 					return 1;
 				}
 				if (probe == 0) {
-					return des.nextTokensContext == null ? 0 : 2;
+					return des.nextTokensContext != null ? 2 : (des.isBaseStrategy ? 0 : -1);
 				}
 			}
 		}
@@ -678,6 +674,9 @@ public final class FlatCstParserSupport {
 		if (des != null && parser._errHandler == des && des.nextTokensContext == null) {
 			des.nextTokensContext = spine;
 			des.nextTokensState = state;
+			if (!des.isBaseStrategy) {
+				des.onLatchNextTokens(parser);
+			}
 		}
 	}
 

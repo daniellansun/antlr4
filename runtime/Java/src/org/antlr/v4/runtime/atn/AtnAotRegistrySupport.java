@@ -16,20 +16,163 @@ import org.antlr.v4.runtime.dfa.DFA;
  */
 final class AtnAotRegistrySupport {
 
+	/**
+	 * Lazily allocated cold holder for opt-in {@code EF9} AOT lexer/parser
+	 * sources and decoded tables. Keeps default {@link AtnOptRegistry}
+	 * instances compact ({@code 80 B} COOPS) and loads zero AOT classes when
+	 * AOT static DFAs are disabled.
+	 */
+	static final class AotState {
+		volatile boolean aotLexerRegistered;
+		volatile boolean aotParserRegistered;
+		volatile Object aotLexerSource;
+		volatile Object[] aotLexerTables;
+		volatile Object[] aotNonAsciiSidecars;
+		volatile Object aotParserSource;
+		volatile FlatParserDfaTable[] aotParserTables;
+		volatile StaticParserDfaDecoder.PrecedenceAotEntry[] aotPrecedenceTables;
+	}
+
 	private AtnAotRegistrySupport() {
+	}
+
+	private static AotState getOrCreateAotStateLocked(AtnOptRegistry reg) {
+		Object cur = reg.aotState;
+		if (cur instanceof AotState) {
+			return (AotState) cur;
+		}
+		AotState created = new AotState();
+		reg.aotState = created;
+		return created;
+	}
+
+	static boolean isAotLexerRegistered(Object aotStateObj) {
+		return aotStateObj instanceof AotState && ((AotState) aotStateObj).aotLexerRegistered;
+	}
+
+	static boolean isAotParserRegistered(Object aotStateObj) {
+		return aotStateObj instanceof AotState && ((AotState) aotStateObj).aotParserRegistered;
+	}
+
+	static Object getAotLexerSource(Object aotStateObj) {
+		return aotStateObj instanceof AotState ? ((AotState) aotStateObj).aotLexerSource : null;
+	}
+
+	static Object getAotLexerTable(Object aotStateObj, int mode) {
+		if (!(aotStateObj instanceof AotState)) {
+			return null;
+		}
+		Object[] arr = ((AotState) aotStateObj).aotLexerTables;
+		return (arr != null && mode >= 0 && mode < arr.length) ? arr[mode] : null;
+	}
+
+	static Object getAotNonAsciiSidecar(Object aotStateObj, int mode) {
+		if (!(aotStateObj instanceof AotState)) {
+			return null;
+		}
+		Object[] arr = ((AotState) aotStateObj).aotNonAsciiSidecars;
+		return (arr != null && mode >= 0 && mode < arr.length) ? arr[mode] : null;
+	}
+
+	static FlatParserDfaTable getAotParserTable(Object aotStateObj, int decision) {
+		if (!(aotStateObj instanceof AotState)) {
+			return null;
+		}
+		FlatParserDfaTable[] arr = ((AotState) aotStateObj).aotParserTables;
+		return (arr != null && decision >= 0 && decision < arr.length) ? arr[decision] : null;
+	}
+
+	static Object[] seedNonAsciiOnClear(Object aotStateObj) {
+		if (!(aotStateObj instanceof AotState)) {
+			return null;
+		}
+		Object[] aot = ((AotState) aotStateObj).aotNonAsciiSidecars;
+		return aot != null ? seedNonAsciiSidecarsFromAot(aot) : null;
+	}
+
+	static FlatParserDfaTable[] seedFlatTablesOnClear(Object aotStateObj) {
+		if (!(aotStateObj instanceof AotState)) {
+			return null;
+		}
+		FlatParserDfaTable[] aot = ((AotState) aotStateObj).aotParserTables;
+		return aot != null ? seedFlatTablesFromAot(aot, null) : null;
+	}
+
+	static void registerAotLexerSource(AtnOptRegistry reg, Object source) {
+		synchronized (reg) {
+			if (reg.dropped || !reg.isCurrent()) {
+				return;
+			}
+			AotState st = getOrCreateAotStateLocked(reg);
+			st.aotLexerSource = source;
+			st.aotLexerTables = null;
+			st.aotNonAsciiSidecars = null;
+			st.aotLexerRegistered = true;
+		}
+	}
+
+	static void registerAotParserSource(AtnOptRegistry reg, Object source) {
+		synchronized (reg) {
+			if (reg.dropped || !reg.isCurrent()) {
+				return;
+			}
+			AotState st = getOrCreateAotStateLocked(reg);
+			st.aotParserSource = source;
+			st.aotParserTables = null;
+			st.aotPrecedenceTables = null;
+			st.aotParserRegistered = true;
+			AtnOptRegistry.anyAotParserRegistered = true;
+		}
+	}
+
+	static FlatParserDfaTable getOrDecodeAotParserTable(AtnOptRegistry reg, Object stObj, int decision) {
+		if (decision < 0 || !(stObj instanceof AotState)) {
+			return null;
+		}
+		AotState st = (AotState) stObj;
+		FlatParserDfaTable[] arr = st.aotParserTables;
+		if (arr == null) {
+			if (!st.aotParserRegistered) {
+				return null;
+			}
+			ensureAotParserDecoded(reg);
+			arr = st.aotParserTables;
+		}
+		return (arr != null && decision < arr.length) ? arr[decision] : null;
+	}
+
+	static StaticParserDfaDecoder.PrecedenceAotEntry getOrDecodeAotPrecedenceEntry(
+			AtnOptRegistry reg, Object stObj, int decision) {
+		if (decision < 0 || !(stObj instanceof AotState)) {
+			return null;
+		}
+		AotState st = (AotState) stObj;
+		StaticParserDfaDecoder.PrecedenceAotEntry[] arr = st.aotPrecedenceTables;
+		if (arr == null) {
+			if (!st.aotParserRegistered) {
+				return null;
+			}
+			ensureAotParserDecoded(reg);
+			arr = st.aotPrecedenceTables;
+		}
+		return (arr != null && decision < arr.length) ? arr[decision] : null;
 	}
 
 	static void ensureAotParserDecoded(AtnOptRegistry reg) {
 		synchronized (reg) {
-			if (reg.aotParserTables != null || reg.dropped || !reg.isCurrent()) {
+			if (!(reg.aotState instanceof AotState) || reg.dropped || !reg.isCurrent()) {
 				return;
 			}
-			Object src = reg.aotParserSource;
-			reg.aotParserSource = null;
+			AotState st = (AotState) reg.aotState;
+			if (st.aotParserTables != null) {
+				return;
+			}
+			Object src = st.aotParserSource;
+			st.aotParserSource = null;
 			if (!(src instanceof StaticParserDfaSupport.BlobSource)) {
-				reg.aotPrecedenceTables = new StaticParserDfaDecoder.PrecedenceAotEntry[0];
-				reg.aotParserTables = new FlatParserDfaTable[0];
-				reg.aotParserRegistered = false;
+				st.aotPrecedenceTables = new StaticParserDfaDecoder.PrecedenceAotEntry[0];
+				st.aotParserTables = new FlatParserDfaTable[0];
+				st.aotParserRegistered = false;
 				return;
 			}
 			StaticParserDfaDecoder.DecodedParserBundle bundle =
@@ -38,15 +181,15 @@ final class AtnAotRegistrySupport {
 				return;
 			}
 			if (bundle == null) {
-				reg.aotPrecedenceTables = new StaticParserDfaDecoder.PrecedenceAotEntry[0];
-				reg.aotParserTables = new FlatParserDfaTable[0];
-				reg.aotParserRegistered = false;
+				st.aotPrecedenceTables = new StaticParserDfaDecoder.PrecedenceAotEntry[0];
+				st.aotParserTables = new FlatParserDfaTable[0];
+				st.aotParserRegistered = false;
 				return;
 			}
 			// Always publish aotPrecedenceTables before aotParserTables so readers seeing
 			// non-null aotParserTables are guaranteed a non-null aotPrecedenceTables.
-			reg.aotPrecedenceTables = bundle.precedenceEntries;
-			reg.aotParserTables = bundle.nonPrecTables;
+			st.aotPrecedenceTables = bundle.precedenceEntries;
+			st.aotParserTables = bundle.nonPrecTables;
 			reg.flatTables = seedFlatTablesFromAot(bundle.nonPrecTables, reg.flatTables);
 		}
 	}
@@ -88,12 +231,13 @@ final class AtnAotRegistrySupport {
 	}
 
 	private static boolean publishAotNonAsciiSidecarLocked(AtnOptRegistry reg, int mode, Object sidecar) {
-		Object[] cur = reg.aotNonAsciiSidecars;
+		AotState st = getOrCreateAotStateLocked(reg);
+		Object[] cur = st.aotNonAsciiSidecars;
 		int n = Math.max(cur != null ? cur.length : 0,
 			Math.max(mode + 1, reg.atn.modeToDFA != null ? reg.atn.modeToDFA.length : 0));
 		Object[] next = cur != null ? java.util.Arrays.copyOf(cur, n) : new Object[n];
 		next[mode] = sidecar;
-		reg.aotNonAsciiSidecars = next;
+		st.aotNonAsciiSidecars = next;
 		return reg.publishNonAsciiSidecar(mode, sidecar);
 	}
 
@@ -106,7 +250,8 @@ final class AtnAotRegistrySupport {
 			if (reg.dropped || !reg.isCurrent()) {
 				return null;
 			}
-			Object[] cur = reg.aotLexerTables;
+			AotState st = getOrCreateAotStateLocked(reg);
+			Object[] cur = st.aotLexerTables;
 			if (cur != null && mode < cur.length && cur[mode] != null) {
 				return cur[mode];
 			}
@@ -118,7 +263,7 @@ final class AtnAotRegistrySupport {
 			int newLen = Math.max(mode + 1, cur != null ? cur.length : reg.atn.modeToStartState.size());
 			Object[] next = cur != null ? java.util.Arrays.copyOf(cur, newLen) : new Object[newLen];
 			next[mode] = value;
-			reg.aotLexerTables = next;
+			st.aotLexerTables = next;
 			return value;
 		}
 	}
@@ -136,28 +281,31 @@ final class AtnAotRegistrySupport {
 			reg.dropped = true;
 			reg.modeMintermEdges = AtnOptRegistry.EMPTY_MINTERM_EDGES;
 			reg.nonAsciiTables = AtnOptRegistry.EMPTY_SLOTS;
-			reg.aotNonAsciiSidecars = null;
 			reg.flatAtnQuiescent = false;
 			reg.flatGlobalWarmHits = 0;
 			reg.flatTables = null;
 			reg.flatParserGuards = null;
 			fp = reg.flatParserState;
 			reg.flatParserState = null;
-			if (reg.dfaEvictor != null) {
-				reg.dfaEvictor = null;
-				DfaEvictor.updateActiveEvictorCount(true, false);
-			}
+			reg.dfaEvictor = null;
 			reg.singleFlight = null;
 			reg.lexerModePredFree = null;
 			reg.lexerAllModesLineFree = 0;
-			Object[] prevAotLexers = reg.aotLexerTables;
-			reg.aotLexerRegistered = false;
-			reg.aotParserRegistered = false;
-			reg.aotLexerSource = null;
-			reg.aotLexerTables = null;
-			reg.aotParserSource = null;
-			reg.aotParserTables = null;
-			reg.aotPrecedenceTables = null;
+			Object[] prevAotLexers = null;
+			Object stObj = reg.aotState;
+			reg.aotState = null;
+			if (stObj instanceof AotState) {
+				AotState st = (AotState) stObj;
+				prevAotLexers = st.aotLexerTables;
+				st.aotLexerRegistered = false;
+				st.aotParserRegistered = false;
+				st.aotLexerSource = null;
+				st.aotLexerTables = null;
+				st.aotNonAsciiSidecars = null;
+				st.aotParserSource = null;
+				st.aotParserTables = null;
+				st.aotPrecedenceTables = null;
+			}
 			clearModeDfas(reg, prevAotLexers);
 		}
 		if (fp != null) {

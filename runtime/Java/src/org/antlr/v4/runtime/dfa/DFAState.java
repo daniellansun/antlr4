@@ -693,7 +693,7 @@ public class DFAState {
 		if (map instanceof SingletonEdgeMap) {
 			return ((SingletonEdgeMap<DFAState>) map).getDfa(symbol);
 		}
-		return DFAStateEdgeSupport.lookupEdgeNonSingleton(this, map, symbol);
+		return DFAStateEdgeSupport.lookupEdgeHashOrSlow(this, map, symbol);
 	}
 
 	/**

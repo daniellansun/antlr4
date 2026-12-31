@@ -21,7 +21,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.StringWriter;
+import java.io.UnsupportedEncodingException;
 import java.io.Writer;
+import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -128,7 +130,7 @@ final class ToolIoSupport {
 		if (tool.outputDirectory == null) {
 			return new StringWriter();
 		}
-		Tool.resolveCharset(tool.grammarEncoding);
+		resolveCharset(tool.grammarEncoding);
 		String outputDir;
 		if (tool.getClass() == Tool.class) {
 			outputDir = computeOutputDirectoryPath(tool, fs, g.fileName);
@@ -143,6 +145,21 @@ final class ToolIoSupport {
 		}
 		String targetPath = fs.resolve(absOutputDir, fileName);
 		return fs.openWriter(targetPath, tool.grammarEncoding);
+	}
+
+	@Nullable
+	static Charset resolveCharset(@Nullable String encoding) throws UnsupportedEncodingException {
+		if (encoding == null) {
+			return null;
+		}
+		try {
+			return Charset.forName(encoding);
+		}
+		catch (IllegalArgumentException ex) {
+			UnsupportedEncodingException uee = new UnsupportedEncodingException(encoding);
+			uee.initCause(ex);
+			throw uee;
+		}
 	}
 
 	/** Probes for an imported grammar file in {@code fs}. */

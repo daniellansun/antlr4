@@ -377,6 +377,24 @@ public class TestAtnOptRegistry {
 		assertEquals(1, atn.getLl1Overflow(0, 2));
 	}
 
+	@Test
+	public void aotStateSnapshotSurvivesConcurrentDropWithoutNpe() {
+		ATN atn = ATNTestHelpers.buildParserAorB();
+		AtnOptRegistry reg = atn.getOptRegistry();
+		reg.registerAotParserSource("stub-source");
+		Object snapshot = reg.aotState;
+		assertNotNull(snapshot);
+
+		// Simulate concurrent drop / resetKeywordModeDfas nulling reg.aotState after caller snapshotted it.
+		AtnOptRegistry.drop(atn);
+		assertNull(reg.aotState);
+
+		assertNull(AtnAotRegistrySupport.getOrDecodeAotParserTable(reg, snapshot, 0));
+		assertNull(AtnAotRegistrySupport.getOrDecodeAotPrecedenceEntry(reg, snapshot, 0));
+		assertNull(AtnAotRegistrySupport.getOrDecodeAotParserTable(reg, null, 0));
+		assertNull(AtnAotRegistrySupport.getOrDecodeAotPrecedenceEntry(reg, null, 0));
+	}
+
 	private static void lexAll(ATN atn, String input, int mode) {
 		LexerInterpreter lexer = ATNTestHelpers.createLexer(atn, input);
 		lexer.mode(mode);

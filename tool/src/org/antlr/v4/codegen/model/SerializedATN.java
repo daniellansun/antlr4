@@ -43,20 +43,43 @@ public class SerializedATN extends OutputModelObject {
 	public SerializedATN(OutputModelFactory factory, ATN atn, List<String> ruleNames) {
 		super(factory);
 		int[] raw = ATNSerializationCache.getSerializedArray(factory != null ? factory.getGrammar() : null, atn, ruleNames);
-		serialized = new ArrayList<String>(raw.length);
-		for (int c : raw) {
-			String encoded = factory.getTarget().encodeIntAsCharEscape(c == -1 ? Character.MAX_VALUE : c);
-			serialized.add(encoded);
-		}
-		if (factory.getTarget().supportsExactUtf8ATNSegments()) {
-			compactSegments = buildExactUtf8Segments(raw, serialized);
+		org.antlr.v4.codegen.Target target = factory.getTarget();
+		if (target.supportsExactUtf8ATNSegments()) {
+			compactSegments = buildExactUtf8Segments(raw, target);
+			serialized = new LazyEncodedATNList(raw, target);
 		}
 		else {
+			List<String> encoded = new ArrayList<String>(raw.length);
+			for (int c : raw) {
+				encoded.add(target.encodeIntAsCharEscape(c == -1 ? Character.MAX_VALUE : c));
+			}
+			serialized = encoded;
 			compactSegments = null;
 		}
 	}
 
-	private static List<String[]> buildExactUtf8Segments(int[] raw, List<String> encoded) {
+	private static final class LazyEncodedATNList extends java.util.AbstractList<String> implements java.util.RandomAccess {
+		private final int[] raw;
+		private final org.antlr.v4.codegen.Target target;
+
+		LazyEncodedATNList(int[] raw, org.antlr.v4.codegen.Target target) {
+			this.raw = raw;
+			this.target = target;
+		}
+
+		@Override
+		public String get(int index) {
+			int c = raw[index];
+			return target.encodeIntAsCharEscape(c == -1 ? Character.MAX_VALUE : c);
+		}
+
+		@Override
+		public int size() {
+			return raw.length;
+		}
+	}
+
+	private static List<String[]> buildExactUtf8Segments(int[] raw, org.antlr.v4.codegen.Target target) {
 		List<String[]> segments = new ArrayList<String[]>();
 		List<String> lines = new ArrayList<String>();
 		StringBuilder line = new StringBuilder(COMPACT_LINE_CHARS + 16);
@@ -74,12 +97,15 @@ public class SerializedATN extends OutputModelObject {
 				lines.clear();
 				utf8Bytes = 0;
 			}
-			String esc = encoded.get(i);
-			if (line.length() > 0 && line.length() + esc.length() > COMPACT_LINE_CHARS) {
+			int beforeLen = line.length();
+			target.appendIntAsCharEscape(line, v);
+			if (beforeLen > 0 && line.length() > COMPACT_LINE_CHARS) {
+				String esc = line.substring(beforeLen);
+				line.setLength(beforeLen);
 				lines.add(line.toString());
 				line.setLength(0);
+				line.append(esc);
 			}
-			line.append(esc);
 			utf8Bytes += charBytes;
 		}
 		if (line.length() > 0 || lines.isEmpty()) {

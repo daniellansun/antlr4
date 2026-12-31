@@ -92,22 +92,39 @@ final class FlatLexerByteScanner {
 	{
 		final long[] sm = tbl.selfMasks;
 		final int idx = s << 1;
-		final long rawLo = sm[idx];
-		final boolean excl = (rawLo & FlatLexerExclusionScanner.EXCLUSION_TAG_BIT) != 0L;
-		final int scanLimit = (excl && (limit - pos) > FlatLexerExclusionScanner.PEEL_LEN
-				&& (rawLo & FlatLexerExclusionScanner.EXCLUSION_CTRL_RANGE_TAG_BIT) == 0L)
-			? (pos + FlatLexerExclusionScanner.PEEL_LEN)
-			: limit;
-		long sl = scanSelfLoopMasks(data, scanLimit, pos, rawLo & ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS, sm[idx | 1]);
-		if (excl) {
-			int p = (int) sl;
-			int c = (int) (sl >>> 32);
-			if (p < limit && (c < 0 || c >= 128 || (lineFree && (c == '\n' || c == '\r')))) {
-				return FlatLexerExclusionScanner.scanBytes(
-					data, limit, p, FlatLexerExclusionScanner.descriptorOf(sm, s), lineFree);
+		long lo = sm[idx];
+		final long hi = sm[idx | 1];
+		int lim = limit;
+		if ((((int) lo) & (1 << '\n')) != 0) {
+			boolean noCtrl = (((int) lo) & (1 << '\r')) == 0;
+			lo &= ~FlatLexerExclusionScanner.EXCLUSION_TAG_BITS;
+			if (limit - pos > FlatLexerExclusionScanner.PEEL_LEN && noCtrl) {
+				lim = pos + FlatLexerExclusionScanner.PEEL_LEN;
 			}
 		}
-		return sl;
+		while (pos < lim) {
+			int c = data[pos];
+			if (c < 0) {
+				if ((((int) sm[idx]) & (1 << '\n')) != 0) {
+					return FlatLexerExclusionScanner.scanBytes(
+						data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s), lineFree);
+				}
+				return (((long) (c & 0xFF)) << 32) | pos;
+			}
+			if ((((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
+				if (lineFree && (c == '\n' || c == '\r') && ((((int) sm[idx]) & (1 << '\n')) != 0)) {
+					return FlatLexerExclusionScanner.scanBytes(
+						data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s), true);
+				}
+				return (((long) c) << 32) | pos;
+			}
+			pos++;
+		}
+		if (pos < limit) {
+			return FlatLexerExclusionScanner.scanBytes(
+				data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s), lineFree);
+		}
+		return (-1L << 32) | pos;
 	}
 
 	private static long walkDirect(@NotNull FlatLexerTable tbl, @NotNull byte[] data,

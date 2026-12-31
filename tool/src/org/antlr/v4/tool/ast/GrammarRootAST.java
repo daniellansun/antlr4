@@ -48,6 +48,36 @@ public class GrammarRootAST extends GrammarASTWithOptions {
 	public String fileName;
 
 	/**
+	 * Parameterized-construct presence state is unknown (for example, a
+	 * hand-constructed AST not produced by {@code ANTLRParser}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final byte PARAM_UNKNOWN = 0;
+	/**
+	 * Confirmed during parsing that the grammar contains neither
+	 * {@code RULE_PARAMS} nor {@code TEMPLATE_ARGS}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final byte PARAM_ABSENT = 1;
+	/**
+	 * Confirmed during parsing that the grammar contains at least one
+	 * {@code RULE_PARAMS} or {@code TEMPLATE_ARGS} node.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final byte PARAM_PRESENT = 2;
+	/**
+	 * Tri-state cache indicating whether this grammar tree contains any
+	 * parameterized rule definitions or template invocations ({@link #PARAM_UNKNOWN},
+	 * {@link #PARAM_ABSENT}, or {@link #PARAM_PRESENT}).
+	 *
+	 * @since 4.13.2.25
+	 */
+	public byte parameterizedState;
+
+	/**
 	 * Copies {@code node}, including its grammar type, error flag, and token stream.
 	 *
 	 * @param node grammar AST node for this construct
@@ -57,6 +87,7 @@ public class GrammarRootAST extends GrammarASTWithOptions {
 		this.grammarType = node.grammarType;
 		this.hasErrors = node.hasErrors;
 		this.tokenStream = node.tokenStream;
+		this.parameterizedState = node.parameterizedState;
 	}
 
 	/**

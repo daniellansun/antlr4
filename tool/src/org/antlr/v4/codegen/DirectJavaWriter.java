@@ -18,6 +18,7 @@ import java.util.Arrays;
  */
 final class DirectJavaWriter {
 	private final Appendable out;
+	private final StringBuilder sb;
 	private final String newline;
 	private final int lineWidth;
 
@@ -58,6 +59,7 @@ final class DirectJavaWriter {
 	 */
 	DirectJavaWriter(Appendable out, String newline, int lineWidth) {
 		this.out = out;
+		this.sb = (out instanceof StringBuilder) ? (StringBuilder) out : null;
 		this.newline = newline;
 		this.lineWidth = lineWidth;
 	}
@@ -182,6 +184,7 @@ final class DirectJavaWriter {
 			return this;
 		}
 		final int sl = str.length();
+		final StringBuilder b = this.sb;
 		int segStart = 0;
 		for (int i = 0; i < sl; i++) {
 			char c = str.charAt(i);
@@ -191,11 +194,11 @@ final class DirectJavaWriter {
 						indent();
 						atStartOfLine = false;
 					}
-					out.append(str, segStart, i);
+					if (b != null) { b.append(str, segStart, i); } else { out.append(str, segStart, i); }
 					charPosition += i - segStart;
 				}
 				if (c == '\n') {
-					out.append(newline);
+					if (b != null) { b.append(newline); } else { out.append(newline); }
 					atStartOfLine = true;
 					charPosition = 0;
 				}
@@ -207,7 +210,7 @@ final class DirectJavaWriter {
 				indent();
 				atStartOfLine = false;
 			}
-			out.append(str, segStart, sl);
+			if (b != null) { b.append(str, segStart, sl); } else { out.append(str, segStart, sl); }
 			charPosition += sl - segStart;
 		}
 		return this;
@@ -228,7 +231,12 @@ final class DirectJavaWriter {
 			indent();
 			atStartOfLine = false;
 		}
-		out.append(str);
+		if (sb != null) {
+			sb.append(str);
+		}
+		else {
+			out.append(str);
+		}
 		charPosition += str.length();
 		return this;
 	}
@@ -246,7 +254,7 @@ final class DirectJavaWriter {
 			return this;
 		}
 		if (ch == '\n') {
-			out.append(newline);
+			if (sb != null) { sb.append(newline); } else { out.append(newline); }
 			atStartOfLine = true;
 			charPosition = 0;
 			return this;
@@ -255,7 +263,7 @@ final class DirectJavaWriter {
 			indent();
 			atStartOfLine = false;
 		}
-		out.append(ch);
+		if (sb != null) { sb.append(ch); } else { out.append(ch); }
 		charPosition++;
 		return this;
 	}
@@ -269,6 +277,16 @@ final class DirectJavaWriter {
 	 * @throws java.io.IOException when the writer cannot append
 	 */
 	DirectJavaWriter i(int value) throws IOException {
+		if (sb != null) {
+			if (atStartOfLine) {
+				indent();
+				atStartOfLine = false;
+			}
+			int before = sb.length();
+			sb.append(value);
+			charPosition += sb.length() - before;
+			return this;
+		}
 		return s(Integer.toString(value));
 	}
 
@@ -280,7 +298,7 @@ final class DirectJavaWriter {
 	 * @throws java.io.IOException when the writer cannot append
 	 */
 	DirectJavaWriter nl() throws IOException {
-		out.append(newline);
+		if (sb != null) { sb.append(newline); } else { out.append(newline); }
 		atStartOfLine = true;
 		charPosition = 0;
 		return this;
@@ -309,18 +327,19 @@ final class DirectJavaWriter {
 		if (lineWidth == -1 || wrap == null || atStartOfLine || charPosition < lineWidth) {
 			return this;
 		}
+		final StringBuilder b = this.sb;
 		for (int idx = 0, len = wrap.length(); idx < len; idx++) {
 			char ch = wrap.charAt(idx);
 			if (ch == '\r') {
 				continue;
 			}
 			if (ch == '\n') {
-				out.append(newline);
+				if (b != null) { b.append(newline); } else { out.append(newline); }
 				charPosition = 0;
 				indent();
 			}
 			else {
-				out.append(ch);
+				if (b != null) { b.append(ch); } else { out.append(ch); }
 				charPosition++;
 			}
 		}
@@ -338,7 +357,7 @@ final class DirectJavaWriter {
 		if (lineWidth == -1 || atStartOfLine || charPosition < lineWidth) {
 			return this;
 		}
-		out.append(newline);
+		if (sb != null) { sb.append(newline); } else { out.append(newline); }
 		charPosition = 0;
 		indent();
 		return this;
@@ -346,10 +365,11 @@ final class DirectJavaWriter {
 
 	private void indent() throws IOException {
 		int n = 0;
+		final StringBuilder b = this.sb;
 		for (int idx = 0; idx < indentDepth; idx++) {
 			String ind = indents[idx];
 			if (ind != null && !ind.isEmpty()) {
-				out.append(ind);
+				if (b != null) { b.append(ind); } else { out.append(ind); }
 				n += ind.length();
 			}
 		}
@@ -358,7 +378,7 @@ final class DirectJavaWriter {
 			if (a > n) {
 				int spaces = a - n;
 				for (int k = 0; k < spaces; k++) {
-					out.append(' ');
+					if (b != null) { b.append(' '); } else { out.append(' '); }
 				}
 				n += spaces;
 			}

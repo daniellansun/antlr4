@@ -519,8 +519,7 @@ final class FlatLexerTable {
 			int c = data.charAt(pos);
 			if ((c & ~0x7F) != 0) {
 				if ((((int) sm[idx]) & (1 << '\n')) != 0) {
-					return FlatLexerExclusionScanner.scanString(
-						data, limit, pos, FlatLexerExclusionScanner.descriptorOf(sm, s), false);
+					break;
 				}
 				return (((long) c) << 32) | pos;
 			}
