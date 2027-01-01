@@ -175,6 +175,10 @@ jobs:
         uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          # Download the Codecov CLI into a temp dir and remove it on exit so
+          # untracked codecov/SHA256SUM files do not dirty the working tree
+          # before downstream release.sh clean-tree guard checks.
+          cleanup: true
           # Comma-separated: v5+ + disable_search treats a YAML block as one
           # path (including the newline), finds nothing, exits 0, and Codecov
           # keeps the previous 47% commit (8cfd017 is 404 on the API).
@@ -212,6 +216,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "ERROR: Working tree was dirtied by a prior CI step before release.sh checks:" >&2
+            git status --short >&2
+            exit 1
+          fi
           PROJECT_VER="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.version)"
           OUTPUT_TS="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.build.outputTimestamp)"
           HEAD_DATE="$(git show -s --format=%cs HEAD 2>/dev/null || true)"
