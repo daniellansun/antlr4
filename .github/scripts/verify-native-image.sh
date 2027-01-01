@@ -427,6 +427,13 @@ for fmt in antlr gnu vs2005; do
       exit 1
       ;;
   esac
+  case "${ERR_OUT}" in
+    *"STNoSuchPropertyException"*|*"warning(22)"*)
+      echo "ERROR: Unexpected template reflection error in -message-format ${fmt} output:" >&2
+      printf '%s\n' "${ERR_OUT}" >&2
+      exit 1
+      ;;
+  esac
   case "${fmt}" in
     antlr)
       case "${ERR_OUT}" in
@@ -460,5 +467,31 @@ for fmt in antlr gnu vs2005; do
       ;;
   esac
 done
-echo "Error formatting OK (antlr, gnu, vs2005)."
+cat > "${WORK_DIR}/EmptyLexer.g4" <<'EOF'
+lexer grammar EmptyLexer;
+EOF
+set +e
+LEX_ERR_OUT="$("${CLI_BIN}" -message-format antlr -Xexact-output-dir -o "${HOST_WORK}/out-err" "${HOST_WORK}/EmptyLexer.g4" 2>&1)"
+LEX_ERR_RC=$?
+set -e
+if [ "${LEX_ERR_RC}" -eq 0 ]; then
+  echo "ERROR: Expected non-zero exit code for EmptyLexer.g4" >&2
+  exit 1
+fi
+case "${LEX_ERR_OUT}" in
+  *"STNoSuchPropertyException"*|*"warning(22)"*)
+    echo "ERROR: Unexpected template reflection error on EmptyLexer.g4 diagnostic:" >&2
+    printf '%s\n' "${LEX_ERR_OUT}" >&2
+    exit 1
+    ;;
+esac
+case "${LEX_ERR_OUT}" in
+  *"error(99): "*"grammar 'EmptyLexer' has no rules"*) ;;
+  *)
+    echo "ERROR: Missing expected error(99) LexerGrammar diagnostic:" >&2
+    printf '%s\n' "${LEX_ERR_OUT}" >&2
+    exit 1
+    ;;
+esac
+echo "Error formatting OK (antlr, gnu, vs2005, LexerGrammar)."
 echo "ALL GraalVM Native Image CLI checks PASSED."

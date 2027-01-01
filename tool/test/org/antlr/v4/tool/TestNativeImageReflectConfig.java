@@ -6,8 +6,20 @@
 
 package org.antlr.v4.tool;
 
+import org.antlr.v4.Tool;
+import org.antlr.v4.analysis.LeftRecursiveRuleAltInfo;
+import org.antlr.v4.codegen.CodeGenerator;
+import org.antlr.v4.codegen.PrecompiledSTGroup;
 import org.antlr.v4.codegen.model.OutputModelObject;
+import org.antlr.v4.codegen.target.JavaTarget;
+import org.antlr.v4.tool.ast.GrammarAST;
 import org.junit.Test;
+import org.stringtemplate.v4.Interpreter;
+import org.stringtemplate.v4.ModelAdaptor;
+import org.stringtemplate.v4.ST;
+import org.stringtemplate.v4.STGroup;
+import org.stringtemplate.v4.misc.ObjectModelAdaptor;
+import org.stringtemplate.v4.misc.STNoSuchPropertyException;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -22,6 +34,8 @@ import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -32,12 +46,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -46,9 +63,10 @@ import static org.junit.Assert.fail;
 
 /**
  * Verifies that GraalVM Native Image {@code reflect-config.json} stays free of
- * deleted-class drift and covers every template-rendered
- * {@link OutputModelObject} subclass and ST4-referenced model inner type under
- * {@code org.antlr.v4.codegen.model}.
+ * deleted-class drift, covers every template-rendered {@link OutputModelObject},
+ * {@link GrammarAST}, {@link Grammar}, {@link Rule}, and {@link ANTLRMessage}
+ * subclass, registers ST4 writer constructors, and covers every concrete class
+ * accessed through ST4 reflection at runtime.
  */
 public class TestNativeImageReflectConfig {
 
@@ -56,6 +74,8 @@ public class TestNativeImageReflectConfig {
 		"/META-INF/native-image/me.sunlan/antlr4/reflect-config.json";
 	private static final String MODEL_PACKAGE_PREFIX = "org.antlr.v4.codegen.model.";
 	private static final String MODEL_PATH_PREFIX = "org/antlr/v4/codegen/model/";
+	private static final String AST_PATH_PREFIX = "org/antlr/v4/tool/ast/";
+	private static final String TOOL_PATH_PREFIX = "org/antlr/v4/tool/";
 
 	/** Non-template marker/helper OutputModelObject subclasses intentionally omitted from ST4 reflection metadata. */
 	private static final Set<String> NON_TEMPLATE_EXCLUSIONS =
@@ -67,11 +87,13 @@ public class TestNativeImageReflectConfig {
 
 	private static final class ReflectEntry {
 		final String name;
+		final boolean allPublicConstructors;
 		final boolean allPublicFields;
 		final boolean allPublicMethods;
 
-		ReflectEntry(String name, boolean allPublicFields, boolean allPublicMethods) {
+		ReflectEntry(String name, boolean allPublicConstructors, boolean allPublicFields, boolean allPublicMethods) {
 			this.name = name;
+			this.allPublicConstructors = allPublicConstructors;
 			this.allPublicFields = allPublicFields;
 			this.allPublicMethods = allPublicMethods;
 		}
@@ -96,10 +118,14 @@ public class TestNativeImageReflectConfig {
 			fail("reflect-config.json references nonexistent class(es): " + missing);
 		}
 
-		ReflectEntry maskCase = entries.get("org.antlr.v4.codegen.model.DirectLL2Switch$MaskCase");
-		assertNotNull("DirectLL2Switch$MaskCase must be registered in reflect-config.json", maskCase);
-		assertTrue("DirectLL2Switch$MaskCase must enable allPublicFields", maskCase.allPublicFields);
-		assertTrue("DirectLL2Switch$MaskCase must enable allPublicMethods", maskCase.allPublicMethods);
+		assertPublicMembers(entries, "org.antlr.v4.codegen.model.DirectLL2Switch$MaskCase");
+		assertPublicMembers(entries, "org.antlr.v4.tool.LexerGrammar");
+		assertPublicMembers(entries, "org.antlr.v4.tool.ast.GrammarASTWithOptions");
+		assertPublicMembers(entries, "org.antlr.v4.tool.ast.RuleRefAST");
+
+		assertPublicConstructors(entries, "org.antlr.v4.codegen.FastAutoIndentWriter");
+		assertPublicConstructors(entries, "org.stringtemplate.v4.AutoIndentWriter");
+		assertPublicConstructors(entries, "org.stringtemplate.v4.NoIndentWriter");
 
 		assertNull("Deleted StarBlock$PrecMaskCase must not be registered",
 			entries.get("org.antlr.v4.codegen.model.StarBlock$PrecMaskCase"));
@@ -111,7 +137,7 @@ public class TestNativeImageReflectConfig {
 	public void allTemplateRenderedModelClassesAndInnerTypesAreRegistered() throws Exception {
 		Map<String, ReflectEntry> entries = loadReflectConfig();
 		ClassLoader loader = OutputModelObject.class.getClassLoader();
-		Set<String> discoveredNames = discoverModelClasses();
+		Set<String> discoveredNames = discoverClassesUnder(OutputModelObject.class, MODEL_PATH_PREFIX, true);
 		assertTrue("Expected >= 100 classes under org.antlr.v4.codegen.model, found " + discoveredNames.size(),
 			discoveredNames.size() >= 100);
 
@@ -177,6 +203,322 @@ public class TestNativeImageReflectConfig {
 		}
 	}
 
+	@Test
+	public void allAstAndDiagnosticSubclassesAreRegistered() throws Exception {
+		Map<String, ReflectEntry> entries = loadReflectConfig();
+		ClassLoader loader = GrammarAST.class.getClassLoader();
+
+		Set<Class<?>> required = new HashSet<Class<?>>();
+		Set<String> astNames = discoverClassesUnder(GrammarAST.class, AST_PATH_PREFIX, false);
+		for (String className : astNames) {
+			Class<?> cls = Class.forName(className, false, loader);
+			if (isEligibleTemplateModelClass(cls) && GrammarAST.class.isAssignableFrom(cls)) {
+				required.add(cls);
+			}
+		}
+		assertTrue("Expected >= 17 GrammarAST classes under org.antlr.v4.tool.ast, found " + required.size(),
+			required.size() >= 17);
+
+		int toolHierarchyCount = 0;
+		Set<String> toolNames = discoverClassesUnder(Grammar.class, TOOL_PATH_PREFIX, false);
+		for (String className : toolNames) {
+			Class<?> cls = Class.forName(className, false, loader);
+			if (isEligibleTemplateModelClass(cls)
+				&& (Grammar.class.isAssignableFrom(cls)
+					|| Rule.class.isAssignableFrom(cls)
+					|| ANTLRMessage.class.isAssignableFrom(cls)))
+			{
+				if (required.add(cls)) {
+					toolHierarchyCount++;
+				}
+			}
+		}
+		assertTrue("Expected >= 9 Grammar/Rule/ANTLRMessage classes under org.antlr.v4.tool, found "
+			+ toolHierarchyCount, toolHierarchyCount >= 9);
+
+		Set<String> missing = new TreeSet<String>();
+		Set<String> incompleteFlags = new TreeSet<String>();
+		for (Class<?> cls : required) {
+			String name = cls.getName();
+			ReflectEntry entry = entries.get(name);
+			if (entry == null) {
+				missing.add(name);
+			}
+			else if (!entry.allPublicFields || !entry.allPublicMethods) {
+				incompleteFlags.add(name);
+			}
+		}
+
+		if (!missing.isEmpty() || !incompleteFlags.isEmpty()) {
+			fail("reflect-config.json AST/diagnostic coverage gap — missing: " + missing
+				+ ", missing allPublicFields/allPublicMethods: " + incompleteFlags);
+		}
+	}
+
+	@Test(timeout = 30000)
+	public void allRuntimeSt4ReflectedClassesAreRegistered() throws Exception {
+		final Map<String, ReflectEntry> entries = loadReflectConfig();
+		final Map<String, Set<String>> accessed = new TreeMap<String, Set<String>>();
+		final AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
+
+		// Run on an isolated worker thread so JavaTarget's ThreadLocal STGroup cache
+		// never retains the recording ModelAdaptor on the JUnit test thread.
+		Thread worker = new Thread(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					runLiveSt4ReflectionAudit(accessed);
+				}
+				catch (Throwable t) {
+					failure.set(t);
+				}
+			}
+		}, "native-image-st4-reflect-audit");
+		worker.setDaemon(true);
+		worker.start();
+
+		boolean workerFinished = false;
+		try {
+			worker.join(25000L);
+			workerFinished = !worker.isAlive();
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			fail("Interrupted waiting for ST4 reflection audit worker");
+		}
+		if (!workerFinished) {
+			worker.interrupt();
+			fail("ST4 reflection audit worker did not complete within 25 seconds");
+		}
+		Throwable thrown = failure.get();
+		if (thrown != null) {
+			if (thrown instanceof AssertionError) {
+				throw (AssertionError) thrown;
+			}
+			if (thrown instanceof Exception) {
+				throw (Exception) thrown;
+			}
+			throw new AssertionError("ST4 reflection audit worker failed", thrown);
+		}
+
+		assertTrue("Audit must exercise RuleRefAST.options (InvokeRule)",
+			accessed.containsKey("org.antlr.v4.tool.ast.RuleRefAST")
+				&& accessed.get("org.antlr.v4.tool.ast.RuleRefAST").contains("options"));
+		assertTrue("Audit must exercise LexerGrammar diagnostic properties",
+			accessed.containsKey("org.antlr.v4.tool.LexerGrammar"));
+		assertTrue("Audit must exercise LeftRecursiveRuleAltInfo",
+			accessed.containsKey("org.antlr.v4.analysis.LeftRecursiveRuleAltInfo"));
+
+		List<String> unregistered = new ArrayList<String>();
+		for (Map.Entry<String, Set<String>> entry : accessed.entrySet()) {
+			String className = entry.getKey();
+			ReflectEntry reg = entries.get(className);
+			if (reg == null) {
+				unregistered.add(className + " (properties=" + entry.getValue() + ")");
+			}
+			else if (!reg.allPublicMethods || (!"java.io.File".equals(className) && !reg.allPublicFields)) {
+				unregistered.add(className + " (incomplete flags, properties=" + entry.getValue() + ")");
+			}
+		}
+		if (!unregistered.isEmpty()) {
+			fail("Runtime ST4 reflection accessed class(es) not fully registered in reflect-config.json: "
+				+ unregistered);
+		}
+	}
+
+	private static void runLiveSt4ReflectionAudit(final Map<String, Set<String>> accessed) throws Exception {
+		final ModelAdaptor<Object> recorder = new ModelAdaptor<Object>() {
+			private final ObjectModelAdaptor<Object> delegate = new ObjectModelAdaptor<Object>();
+
+			@Override
+			public Object getProperty(Interpreter interp, ST self, Object o, Object property, String propertyName)
+				throws STNoSuchPropertyException
+			{
+				if (o != null) {
+					String name = o.getClass().getName();
+					Set<String> props = accessed.get(name);
+					if (props == null) {
+						props = new TreeSet<String>();
+						accessed.put(name, props);
+					}
+					props.add(propertyName);
+				}
+				return delegate.getProperty(interp, self, o, property, propertyName);
+			}
+		};
+
+		Path dir = Files.createTempDirectory("antlr4-ni-reflect-audit-");
+		final ModelAdaptor<? super Object> prevDefaultAdaptor = STGroup.defaultGroup.getModelAdaptor(Object.class);
+		STGroup.defaultGroup.registerModelAdaptor(Object.class, recorder);
+		try {
+			String actionGrammar =
+				"grammar AuditActions;\n"
+				+ "@header { package org.example.audit; }\n"
+				+ "@members { boolean ok() { return true; } }\n"
+				+ "prog returns [int out]\n"
+				+ "locals [int loc = 0]\n"
+				+ "@init { $loc = 1; }\n"
+				+ "@after { $out = $loc; }\n"
+				+ "  : stmts+=stmt+ EOF { String s = $text; }\n"
+				+ "  ;\n"
+				+ "  catch [RuntimeException re] { throw re; }\n"
+				+ "  finally { $loc++; }\n"
+				+ "stmt : ID<text='let'> name=ID '=' e=expr ';' { String a = $name.text; int b = $name.line; "
+				+ "int c = $name.pos; int d = $name.type; int ch = $name.channel; int idx = $name.index; "
+				+ "int iv = $name.int; String rs = $e.text; Object st = $e.start; Object sp = $e.stop; "
+				+ "Object rc = $e.ctx; int rv = $e.v; }\n"
+				+ "     | {ok()}? 'print' a=argRule[1] (~ID | .) ';'\n"
+				+ "     ;\n"
+				+ "argRule[int p] returns [int v] : INT { $v = $p; } ;\n"
+				+ "expr returns [int v]\n"
+				+ "  : a=expr op=('*' | '/') b=expr # MulDiv\n"
+				+ "  | <assoc=right> a=expr '^' b=expr # Pow\n"
+				+ "  | a=expr op=('+' | '-') b=expr # AddSub\n"
+				+ "  | INT # Lit\n"
+				+ "  | ID # Var\n"
+				+ "  | '(' expr ')' # Parens\n"
+				+ "  ;\n"
+				+ "ID : [a-zA-Z_][a-zA-Z0-9_]* ;\n"
+				+ "INT : [0-9]+ ;\n"
+				+ "WS : [ \\t\\r\\n]+ -> channel(HIDDEN) ;\n";
+
+			String pureGrammar =
+				"grammar AuditPure;\n"
+				+ "prog : stmt+ EOF ;\n"
+				+ "stmt : ID<text='let'> name=ID '=' expr ';' | 'if' expr 'then' stmt ('else' stmt)? ;\n"
+				+ "expr : expr op=('*' | '/') expr | expr op=('+' | '-') expr | INT | ID | '(' expr ')' ;\n"
+				+ "ID : [a-zA-Z_][a-zA-Z0-9_]* ;\n"
+				+ "INT : [0-9]+ ;\n"
+				+ "WS : [ \\t\\r\\n]+ -> channel(HIDDEN) ;\n";
+
+			String lexerGrammar =
+				"lexer grammar AuditLex;\n"
+				+ "channels { CH1 }\n"
+				+ "A : 'a' { int x = 1; } -> channel(CH1), pushMode(M1) ;\n"
+				+ "B : {true}? 'b' ;\n"
+				+ "mode M1;\n"
+				+ "C : 'c' -> popMode ;\n";
+
+			Path actionFile = dir.resolve("AuditActions.g4");
+			Path pureFile = dir.resolve("AuditPure.g4");
+			Path lexerFile = dir.resolve("AuditLex.g4");
+			Files.write(actionFile, actionGrammar.getBytes(StandardCharsets.UTF_8));
+			Files.write(pureFile, pureGrammar.getBytes(StandardCharsets.UTF_8));
+			Files.write(lexerFile, lexerGrammar.getBytes(StandardCharsets.UTF_8));
+
+			// Install recorder onto this worker thread's cached Java & split ST4 template groups.
+			Tool bootstrap = new Tool();
+			CodeGenerator bootstrapGen = new CodeGenerator(bootstrap, null, "Java");
+			bootstrapGen.getTemplates().registerModelAdaptor(Object.class, recorder);
+			((JavaTarget) bootstrapGen.getTarget()).getSplitTemplates().registerModelAdaptor(Object.class, recorder);
+
+			// Exercise LeftRecursiveRules.stg.bin directly with recorder.
+			PrecompiledSTGroup lrGroup =
+				PrecompiledSTGroup.loadResource("org/antlr/v4/tool/templates/LeftRecursiveRules.stg.bin");
+			assertNotNull("Expected precompiled LeftRecursiveRules.stg.bin", lrGroup);
+			lrGroup.registerModelAdaptor(Object.class, recorder);
+			ST lrAlt = lrGroup.getInstanceOf("recRuleAlt");
+			lrAlt.add("alt", new LeftRecursiveRuleAltInfo(1, "INT"));
+			lrAlt.add("precOption", "p");
+			lrAlt.add("opPrec", 1);
+			lrAlt.add("pred", "precpred(_ctx, 1)");
+			assertTrue(lrAlt.render().contains("INT"));
+
+			// 1. Monolithic ST4 codegen with actions, labels, options, left recursion, visitor, listener.
+			runToolWithAssertions(new String[] {
+				"-XdbgSTWait", "-Werror", "-visitor", "-listener", "-bounded-ll2",
+				"-Xexact-output-dir", "-o", dir.resolve("out-actions").toString(), actionFile.toString()
+			});
+
+			// 2. Opt-in split-parser + static DFA + FlatCst + GreenCst ST4 codegen.
+			runToolWithAssertions(new String[] {
+				"-XdbgSTWait", "-Werror", "-visitor", "-listener",
+				"-split-parser", "-static-lexer-dfa", "-static-parser-dfa",
+				"-flat-cst", "-green-cst", "-bounded-ll2",
+				"-Xexact-output-dir", "-o", dir.resolve("out-pure").toString(), pureFile.toString()
+			});
+
+			// 3. Separate lexer grammar ST4 codegen.
+			runToolWithAssertions(new String[] {
+				"-XdbgSTWait", "-Werror", "-static-lexer-dfa",
+				"-Xexact-output-dir", "-o", dir.resolve("out-lex").toString(), lexerFile.toString()
+			});
+
+			// 4. BuildDependencyGenerator (depend.stg) + DOTGenerator (graphs.stg).
+			Tool depTool = new Tool(new String[] {
+				"-Xexact-output-dir", "-o", dir.resolve("out-dep").toString(), pureFile.toString()
+			});
+			Grammar pureG = depTool.loadGrammar(pureFile.toString());
+			BuildDependencyGenerator depGen = new BuildDependencyGenerator(depTool, pureG);
+			depGen.loadDependencyTemplates();
+			ST depSt = depGen.getDependencies();
+			depSt.groupThatCreatedThisInstance.registerModelAdaptor(Object.class, recorder);
+			assertTrue(depSt.render().contains("AuditPureParser.java"));
+			assertNotNull(new DOTGenerator(pureG).getDOT(pureG.atn.ruleToStartState[0]));
+
+			// 5. ErrorManager diagnostics exercising LexerGrammar, Grammar, Rule, Throwable across all 3 formats.
+			Tool lexLoadTool = new Tool();
+			Grammar lg = lexLoadTool.loadGrammar(lexerFile.toString());
+			assertTrue("Expected LexerGrammar instance", lg instanceof LexerGrammar);
+
+			Tool errTool = new Tool();
+			errTool.longMessages = true;
+			Rule sampleRule = new Rule(lg, "r1", null, 0);
+			for (String fmt : new String[] { "antlr", "gnu", "vs2005" }) {
+				errTool.errMgr.setFormat(fmt);
+				assertNotNull(errTool.errMgr.getMessageTemplate(
+					new GrammarSemanticsMessage(ErrorType.NO_RULES, "AuditLex.g4", null, "AuditLex", lg)).render());
+				assertNotNull(errTool.errMgr.getMessageTemplate(
+					new GrammarSemanticsMessage(ErrorType.INVALID_IMPORT, "AuditLex.g4", null, lg, pureG)).render());
+				assertNotNull(errTool.errMgr.getMessageTemplate(
+					new GrammarSemanticsMessage(ErrorType.IMPORT_NAME_CLASH, "AuditLex.g4", null, pureG, lg)).render());
+				assertNotNull(errTool.errMgr.getMessageTemplate(
+					new LeftRecursionCyclesMessage(
+						"AuditPure.g4",
+						Collections.singletonList(Collections.singletonList(sampleRule)))).render());
+				assertNotNull(errTool.errMgr.getMessageTemplate(
+					new ToolMessage(ErrorType.INTERNAL_ERROR, new RuntimeException("audit"), "a", "b")).render());
+			}
+		}
+		finally {
+			STGroup.defaultGroup.registerModelAdaptor(Object.class, prevDefaultAdaptor);
+			deleteRecursively(dir.toFile());
+		}
+	}
+
+	private static void runToolWithAssertions(String[] args) {
+		Tool tool = new Tool(args);
+		tool.processGrammarsOnCommandLine();
+		assertEquals("Unexpected tool errors for args " + java.util.Arrays.toString(args),
+			0, tool.errMgr.getNumErrors());
+	}
+
+	private static void deleteRecursively(File target) {
+		if (target == null || !target.exists()) {
+			return;
+		}
+		File[] children = target.listFiles();
+		if (children != null) {
+			for (File child : children) {
+				deleteRecursively(child);
+			}
+		}
+		target.delete();
+	}
+
+	private static void assertPublicMembers(Map<String, ReflectEntry> entries, String className) {
+		ReflectEntry entry = entries.get(className);
+		assertNotNull(className + " must be registered in reflect-config.json", entry);
+		assertTrue(className + " must enable allPublicFields", entry.allPublicFields);
+		assertTrue(className + " must enable allPublicMethods", entry.allPublicMethods);
+	}
+
+	private static void assertPublicConstructors(Map<String, ReflectEntry> entries, String className) {
+		ReflectEntry entry = entries.get(className);
+		assertNotNull(className + " must be registered in reflect-config.json", entry);
+		assertTrue(className + " must enable allPublicConstructors", entry.allPublicConstructors);
+	}
+
 	private static boolean isEligibleTemplateModelClass(Class<?> cls) {
 		return Modifier.isPublic(cls.getModifiers())
 			&& !cls.isInterface()
@@ -223,24 +565,29 @@ public class TestNativeImageReflectConfig {
 		}
 	}
 
-	private static Set<String> discoverModelClasses() throws Exception {
-		URL codeSource = OutputModelObject.class.getProtectionDomain().getCodeSource().getLocation();
-		assertNotNull("Unable to locate code source for OutputModelObject", codeSource);
+	private static Set<String> discoverClassesUnder(Class<?> anchor, String pathPrefix, boolean recursive)
+		throws Exception
+	{
+		URL codeSource = anchor.getProtectionDomain().getCodeSource().getLocation();
+		assertNotNull("Unable to locate code source for " + anchor.getName(), codeSource);
 		File location = new File(codeSource.toURI());
 		Set<String> classNames = new TreeSet<String>();
 		if (location.isDirectory()) {
-			File modelDir = new File(location, MODEL_PATH_PREFIX);
-			assertTrue("Expected compiled model directory: " + modelDir.getAbsolutePath(), modelDir.isDirectory());
-			collectClassesFromDirectory(location, modelDir, classNames);
+			File pkgDir = new File(location, pathPrefix);
+			assertTrue("Expected compiled directory: " + pkgDir.getAbsolutePath(), pkgDir.isDirectory());
+			collectClassesFromDirectory(location, pkgDir, recursive, classNames);
 		}
 		else {
-			assertTrue("Expected compiled model JAR: " + location.getAbsolutePath(), location.isFile());
+			assertTrue("Expected compiled JAR: " + location.getAbsolutePath(), location.isFile());
 			try (JarFile jar = new JarFile(location)) {
 				Enumeration<JarEntry> entries = jar.entries();
 				while (entries.hasMoreElements()) {
 					String name = entries.nextElement().getName();
-					if (name.startsWith(MODEL_PATH_PREFIX) && name.endsWith(".class")) {
-						classNames.add(name.substring(0, name.length() - 6).replace('/', '.'));
+					if (name.startsWith(pathPrefix) && name.endsWith(".class")) {
+						String suffix = name.substring(pathPrefix.length());
+						if (recursive || suffix.indexOf('/') < 0) {
+							classNames.add(name.substring(0, name.length() - 6).replace('/', '.'));
+						}
 					}
 				}
 			}
@@ -248,14 +595,16 @@ public class TestNativeImageReflectConfig {
 		return classNames;
 	}
 
-	private static void collectClassesFromDirectory(File root, File dir, Set<String> out) {
+	private static void collectClassesFromDirectory(File root, File dir, boolean recursive, Set<String> out) {
 		File[] children = dir.listFiles();
 		if (children == null) {
 			return;
 		}
 		for (File child : children) {
 			if (child.isDirectory()) {
-				collectClassesFromDirectory(root, child, out);
+				if (recursive) {
+					collectClassesFromDirectory(root, child, true, out);
+				}
 			}
 			else if (child.getName().endsWith(".class")) {
 				String rel = root.toPath().relativize(child.toPath()).toString().replace('\\', '/');
@@ -285,6 +634,7 @@ public class TestNativeImageReflectConfig {
 		while (objMatcher.find()) {
 			String body = objMatcher.group(1);
 			String name = null;
+			boolean allPublicConstructors = false;
 			boolean allPublicFields = false;
 			boolean allPublicMethods = false;
 			Matcher pairMatcher = PAIR_PATTERN.matcher(body);
@@ -294,6 +644,9 @@ public class TestNativeImageReflectConfig {
 				String boolVal = pairMatcher.group(3);
 				if ("name".equals(key)) {
 					name = strVal;
+				}
+				else if ("allPublicConstructors".equals(key)) {
+					allPublicConstructors = "true".equals(boolVal);
 				}
 				else if ("allPublicFields".equals(key)) {
 					allPublicFields = "true".equals(boolVal);
@@ -305,7 +658,7 @@ public class TestNativeImageReflectConfig {
 			assertNotNull("reflect-config.json object missing \"name\": " + body, name);
 			assertFalse("reflect-config.json entry has empty \"name\"", name.trim().isEmpty());
 			assertNull("Duplicate reflect-config.json entry for " + name,
-				entries.put(name, new ReflectEntry(name, allPublicFields, allPublicMethods)));
+				entries.put(name, new ReflectEntry(name, allPublicConstructors, allPublicFields, allPublicMethods)));
 		}
 		return entries;
 	}
