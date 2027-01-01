@@ -11,10 +11,11 @@ Run this workflow to validate that all published artifacts, POM metadata, OSGi/J
 1. Confirm OpenJDK 8 and Apache Maven `>= 3.9.2` are active, and confirm root `pom.xml` `<version>` is a `-SNAPSHOT` before running any local `install` (never overwrite an already-published version in `~/.m2`).
 2. Run the full reactor verification including Enforcer, Surefire unit tests, `runtime/Java` Failsafe OSGi/packaging ITs (`RuntimePackagingManifestIT`, `RuntimeOsgiResolutionIT`), and `tool` Failsafe packaging IT (`ToolPackagingIT`):
    ```sh
-   mvn clean verify -DENABLE_JACOCO=true
+   ./mvnw clean verify -DENABLE_JACOCO=true
    ```
-3. Audit Maven build logs across default local install (`mvn install -DskipTests -DskipITs`), release packaging (`mvn verify -Prelease -Dgpg.skip=true -DskipTests -DskipITs`), and JMH packaging (`mvn -pl perf-testsuite package -Pjmh -DskipTests`) for:
+3. Audit Maven build logs across dependency analysis (`./mvnw -B dependency:analyze-only`), default local install (`./mvnw install -DskipTests -DskipITs`), release packaging (`./mvnw verify -Prelease -Dgpg.skip=true -Dmaven.test.skip=true`), and JMH packaging (`./mvnw -pl perf-testsuite package -Pjmh -Dmaven.test.skip=true`) for:
    - `0` `[WARNING]` lines originating from project POMs, Enforcer, Bnd, Surefire, shade, or Javadoc.
+   - `0` used-undeclared / unused-declared warnings in `dependency:analyze-only`, `0` unclosed `{@code`/`{@link` leaks in generated `*-javadoc.jar` `index-all.html` files, and `0` `Tool`/`ST4`/`treelayout` classes in `perf-testsuite/target/benchmarks.jar`.
    - `0` untracked `dependency-reduced-pom.xml` files in `git status`.
    - `0` leftover temp directories leaked into `/tmp` by tests or Felix ITs.
 
@@ -27,8 +28,7 @@ Run this workflow to validate that all published artifacts, POM metadata, OSGi/J
 ## Step 3: Cross-JDK `javac -Werror` AP & JPMS `--module-path` Portability (Gate G4)
 Across all installed JDKs (`8`, `11`, `17`, `21`, `25`):
 1. Run portable `runtime/Java` unit & packaging ITs with `-Djvm=<jdk>/bin/java` (`0` `--add-opens`, `0` failures/errors/skips).
-2. Compile a synthetic scratch consumer against `antlr4-runtime.jar` with `-Xlint:all -Werror` (without `-proc:none`, passing `-proc:full` on JDK 21+) covering both valid `@RuleDependency` sources and intentionally unresolved/broken-type `ErrorType` inputs, verifying `0` `RELEASE_8` warnings, `0` processor crashes, and exact `RuleDependencyProcessor` diagnostics.
-3. On JDK 11+, compile and run a named JPMS `module-info.java` (`requires org.antlr.antlr4.runtime;`) with both `antlr4-runtime.jar` and `antlr4.jar` on `--module-path`, verifying `0` split-package or module-resolution errors.
+2. Execute `MATRIX_JAVA=<ver> TEST_JAVA_HOME=<jdk> bash .github/scripts/verify-gate-g4.sh` (which compiles synthetic valid, invalid-rule, and unresolved `ErrorType` `@RuleDependency` consumers with `-Xlint:all -Werror` and `-proc:full` on JDK 21+, and on JDK 11+ compiles and runs a named JPMS `module-info.java` with both `antlr4-runtime.jar` and `antlr4.jar` on `--module-path`).
 
 ## Step 4: Reproducible Builds Across Time Zones (Gate G5)
 Using a `-SNAPSHOT` version (or `-Dmaven.repo.local=<scratch>/m2`):
@@ -45,7 +45,7 @@ Verify `artifact:compare` reports `0` differences across every published JAR, `-
 In a disposable scratch directory `<scratch>/gradle-reloc/`, run Gradle resolving `me.sunlan:antlr4-annotations:<SNAPSHOT_VERSION>` from `mavenLocal()` (asserting `runtimeClasspath` resolves to `antlr4-runtime-<SNAPSHOT_VERSION>.jar` without requiring an `antlr4-annotations` JAR and compiles a consumer referencing `@NotNull` and `@Nullable` cleanly).
 
 ## Step 6: Disposable Non-SNAPSHOT Zero-Bootstrap Release Dry-Run & Script Audit (Gate G6)
-1. Validate `bash -n release.sh` and inspect `release.bat` for `DisableDelayedExpansion` safety (zero `%VAR%` reads of mutated variables inside parenthesized `if (...)` blocks).
+1. Validate `bash -n release.sh .github/scripts/*.sh`, verify `release.sh` negative guards (nonexistent/non-JDK-8 `JAVA_HOME`, stale `outputTimestamp`, `RequireReleaseVersion` SNAPSHOT refusal on real deploy), and inspect `release.bat` for CRLF + `DisableDelayedExpansion` safety (single `:run_mvn`, zero `%VAR%` reads of mutated variables inside parenthesized `if (...)` blocks).
 2. Copy the repository into `<scratch>/repo` using **root-anchored** `rsync` exclusions (never bare `--exclude='target'`, which deletes the Java package `tool/src/org/antlr/v4/codegen/target/`):
    ```sh
    rsync -a --exclude='/.git' --exclude='/target' --exclude='/*/target' --exclude='/*/*/target' ./ <scratch>/repo/
@@ -55,7 +55,7 @@ In a disposable scratch directory `<scratch>/gradle-reloc/`, run Gradle resolvin
    ./release.sh --dry-run -Dgpg.skip=true -Dmaven.test.skip=true -Dmaven.install.skip=true
    ```
 4. Inspect `target/central-staging/` and `target/central-publishing/central-bundle.zip` to confirm:
-   - Exact expected count of published modules, artifacts, `.sha1`/`.md5`/`.sha256`/`.sha512` checksums, and zero internal-module files.
+   - Exact expected count of published modules (`5`), artifacts (`15` primaries / `75` files with `.md5`/`.sha1`/`.sha256`/`.sha512` checksums), and zero internal-module or retired `antlr4-testgen-maven-plugin` files.
    - `${HOME}/.m2/repository/me/sunlan/*/<TEST_RELEASE_VER>` does **not** exist (`0` `~/.m2` pollution).
 
 ## Step 7: Cleanup & Success Criteria
