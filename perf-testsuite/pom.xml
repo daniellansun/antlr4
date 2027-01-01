@@ -193,6 +193,7 @@
                                           classpathref="maven.compile.classpath"
                                           fork="true"
                                           failonerror="true">
+                                        <arg value="-Werror"/>
                                         <arg value="-encoding"/>
                                         <arg value="UTF-8"/>
                                         <arg value="-Xexact-output-dir"/>
@@ -207,6 +208,7 @@
                                           classpathref="maven.compile.classpath"
                                           fork="true"
                                           failonerror="true">
+                                        <arg value="-Werror"/>
                                         <arg value="-encoding"/>
                                         <arg value="UTF-8"/>
                                         <arg value="-Xexact-output-dir"/>
