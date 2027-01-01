@@ -20,7 +20,6 @@ import org.antlr.v4.runtime.dfa.DFA;
 import org.antlr.v4.runtime.dfa.DFAState;
 import org.antlr.v4.runtime.dfa.DfaEdgeConsumer;
 import org.antlr.v4.runtime.dfa.EmptyEdgeMap;
-import org.antlr.v4.runtime.dfa.SparseEdgeMap;
 import org.junit.Test;
 
 import java.util.HashMap;
@@ -188,7 +187,7 @@ public class TestF20FlatParserDfaTable {
 
 	static Parser dummyParser(final ATN atn, TokenStream stream) {
 		return new Parser(stream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C", "D", "E", "F" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C", "D", "E", "F" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "F20Test.g4"; }
 			@Override public ATN getATN() { return atn; }
@@ -865,9 +864,9 @@ public class TestF20FlatParserDfaTable {
 		assertEquals(direct.getEdgeMap(), seen);
 
 		// SparseEdgeMap (deprecated fallback)
-		SparseEdgeMap<DFAState> sp = new SparseEdgeMap<DFAState>(-1, 16);
-		sp = (SparseEdgeMap<DFAState>) sp.put(2, target1);
-		sp = (SparseEdgeMap<DFAState>) sp.put(5, target2);
+		org.antlr.v4.runtime.dfa.SparseEdgeMap<DFAState> sp = new org.antlr.v4.runtime.dfa.SparseEdgeMap<DFAState>(-1, 16);
+		sp = (org.antlr.v4.runtime.dfa.SparseEdgeMap<DFAState>) sp.put(2, target1);
+		sp = (org.antlr.v4.runtime.dfa.SparseEdgeMap<DFAState>) sp.put(5, target2);
 		DFAState sparseSt = new DFAState(dfa, ro);
 		try {
 			java.lang.reflect.Field ef = DFAState.class.getDeclaredField("edges");

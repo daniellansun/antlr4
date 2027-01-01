@@ -16,7 +16,16 @@
     <artifactId>antlr4-perf-testsuite</artifactId>
 
     <name>ANTLR 4 Performance Tests</name>
-    <description>The ANTLR 4 grammar compiler.</description>
+    <description>Performance and microbenchmark test suite for ANTLR 4.</description>
+
+    <properties>
+        <!-- Internal benchmark harness: excluded from sources, Javadoc, GPG, and Central Portal. -->
+        <maven.source.skip>true</maven.source.skip>
+        <maven.javadoc.skip>true</maven.javadoc.skip>
+        <gpg.skip>true</gpg.skip>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <central.skipPublishing>true</central.skipPublishing>
+    </properties>
 
     <dependencies>
         <dependency>
@@ -35,13 +44,6 @@
             <artifactId>antlr4-runtime</artifactId>
             <version>${project.version}</version>
             <scope>compile</scope>
-        </dependency>
-        <dependency>
-            <groupId>me.sunlan</groupId>
-            <artifactId>antlr4-annotations</artifactId>
-            <version>${project.version}</version>
-            <scope>compile</scope>
-            <optional>true</optional>
         </dependency>
         <dependency>
             <groupId>org.openjdk.jol</groupId>
@@ -86,7 +88,6 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-shade-plugin</artifactId>
-                        <version>3.6.2</version>
                         <executions>
                             <execution>
                                 <phase>package</phase>
@@ -95,7 +96,9 @@
                                 </goals>
                                 <configuration>
                                     <finalName>benchmarks</finalName>
+                                    <createDependencyReducedPom>false</createDependencyReducedPom>
                                     <transformers>
+                                        <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                                         <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                             <mainClass>org.openjdk.jmh.Main</mainClass>
                                         </transformer>
@@ -104,9 +107,32 @@
                                         <filter>
                                             <artifact>*:*</artifact>
                                             <excludes>
+                                                <exclude>META-INF/MANIFEST.MF</exclude>
                                                 <exclude>META-INF/*.SF</exclude>
                                                 <exclude>META-INF/*.DSA</exclude>
                                                 <exclude>META-INF/*.RSA</exclude>
+                                                <exclude>META-INF/*.EC</exclude>
+                                                <exclude>module-info.class</exclude>
+                                                <exclude>META-INF/versions/*/module-info.class</exclude>
+                                            </excludes>
+                                        </filter>
+                                        <filter>
+                                            <artifact>me.sunlan:antlr4-runtime</artifact>
+                                            <excludes>
+                                                <exclude>META-INF/LICENSE.txt</exclude>
+                                            </excludes>
+                                        </filter>
+                                        <filter>
+                                            <artifact>org.apache.commons:commons-math3</artifact>
+                                            <excludes>
+                                                <exclude>META-INF/LICENSE.txt</exclude>
+                                            </excludes>
+                                        </filter>
+                                        <filter>
+                                            <artifact>org.openjdk.jol:jol-core</artifact>
+                                            <excludes>
+                                                <exclude>LICENSE</exclude>
+                                                <exclude>THIRD-PARTY</exclude>
                                             </excludes>
                                         </filter>
                                     </filters>
@@ -143,24 +169,83 @@
 
         <plugins>
             <plugin>
-                <groupId>me.sunlan</groupId>
-                <artifactId>antlr4-maven-plugin</artifactId>
-                <version>${project.version}</version>
-                <configuration>
-                    <sourceDirectory>src</sourceDirectory>
-                </configuration>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
                 <executions>
+                    <!--
+                      Invoke freshly built org.antlr.v4.Tool directly via fork="true" (safe across
+                      JDK 8-25 even after JEP 486 removed SecurityManager) without binding
+                      antlr4-maven-plugin:${project.version} (MNG-1911).
+                    -->
                     <execution>
+                        <id>generate-perf-grammars</id>
+                        <phase>generate-sources</phase>
                         <goals>
-                            <goal>antlr4</goal>
+                            <goal>run</goal>
                         </goals>
+                        <configuration>
+                            <target>
+                                <mkdir dir="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api"/>
+                                <mkdir dir="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf"/>
+                                <java classname="org.antlr.v4.Tool"
+                                      classpathref="maven.compile.classpath"
+                                      fork="true"
+                                      failonerror="true">
+                                    <arg value="-encoding"/>
+                                    <arg value="UTF-8"/>
+                                    <arg value="-Xexact-output-dir"/>
+                                    <arg value="-package"/>
+                                    <arg value="org.antlr.v4.test.runtime.java.api"/>
+                                    <arg value="-o"/>
+                                    <arg value="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api"/>
+                                    <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/Java.g4"/>
+                                    <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/GroovyLike.g4"/>
+                                </java>
+                                <java classname="org.antlr.v4.Tool"
+                                      classpathref="maven.compile.classpath"
+                                      fork="true"
+                                      failonerror="true">
+                                    <arg value="-encoding"/>
+                                    <arg value="UTF-8"/>
+                                    <arg value="-Xexact-output-dir"/>
+                                    <arg value="-package"/>
+                                    <arg value="org.antlr.v4.test.runtime.java.api.perf"/>
+                                    <arg value="-o"/>
+                                    <arg value="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf"/>
+                                    <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/perf/graphemes.g4"/>
+                                </java>
+                            </target>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
+
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>add-generated-perf-sources</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>add-source</goal>
+                        </goals>
+                        <configuration>
+                            <sources>
+                                <source>${project.build.directory}/generated-sources/antlr4</source>
+                            </sources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
+                    <compilerArgs combine.children="append">
+                        <arg>-Xlint:-processing</arg>
+                    </compilerArgs>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.openjdk.jmh</groupId>

@@ -316,7 +316,7 @@ public class TestNgPhase1Runtime {
 	}
 
 	private static CommonTokenStream buildPackedLosslessStream(String source, int[][] tokenSpecs) {
-		final CodePointCharStream cs = (CodePointCharStream) CharStreams.fromString(source);
+		final CodePointCharStream cs = CharStreams.fromString(source);
 		final Lexer fakeLexer = new Lexer(cs) {
 			@Override public String[] getRuleNames() { return new String[] { "T" }; }
 			@Override public String getGrammarFileName() { return "Fake.g4"; }
@@ -465,6 +465,7 @@ public class TestNgPhase1Runtime {
 	}
 
 	@Test
+	@SuppressWarnings("deprecation")
 	public void ng5FlatCstHybridSupportSpliceSubtreeAndSyntheticResolution() {
 		CommonTokenStream cts = buildPackedLosslessStream("ab", new int[][] {
 			{ 1, Token.DEFAULT_CHANNEL, 0, 0 },

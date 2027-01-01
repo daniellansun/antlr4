@@ -24,9 +24,9 @@
     <url>https://github.com/daniellansun/antlr4</url>
 
     <prerequisites>
-        <maven>3.1.0</maven>
+        <maven>3.6.3</maven>
     </prerequisites>
-    
+
     <!-- Ancilliary information for completeness
       -->
     <inceptionYear>2009</inceptionYear>
@@ -95,14 +95,6 @@
             <version>${project.version}</version>
         </dependency>
 
-        <dependency>
-            <groupId>me.sunlan</groupId>
-            <artifactId>antlr4-annotations</artifactId>
-            <version>${project.version}</version>
-            <scope>compile</scope>
-            <optional>true</optional>
-        </dependency>
-
         <!--
           Testing requirements...
           -->
@@ -162,99 +154,20 @@
 
     </dependencies>
 
-    <profiles>
-        <profile>
-            <id>maven-plugin-no-tests</id>
-            <activation>
-                <jdk>1.6</jdk>
-            </activation>
-            <properties>
-                <skipTests>true</skipTests>
-            </properties>
-        </profile>
-
-        <profile>
-            <id>maven-plugin-tests</id>
-            <activation>
-                <jdk>!1.6</jdk>
-            </activation>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>io.takari.maven.plugins</groupId>
-                        <artifactId>takari-lifecycle-plugin</artifactId>
-                        <version>1.13.10</version>
-                        <executions>
-                            <execution>
-                                <id>testProperties</id>
-                                <phase>process-test-resources</phase>
-                                <goals>
-                                    <goal>testProperties</goal>
-                                </goals>
-                            </execution>
-                        </executions>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-
-        <profile>
-            <id>jacoco</id>
-            <activation>
-                <property>
-                    <name>ENABLE_JACOCO</name>
-                    <value>true</value>
-                </property>
-            </activation>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.jacoco</groupId>
-                        <artifactId>jacoco-maven-plugin</artifactId>
-                        <version>0.8.16</version>
-                        <executions>
-                            <execution>
-                                <goals>
-                                    <goal>prepare-agent</goal>
-                                </goals>
-                            </execution>
-                            <execution>
-                                <id>report</id>
-                                <phase>test</phase>
-                                <goals>
-                                    <goal>report</goal>
-                                </goals>
-                                <configuration>
-                                    <excludes>
-                                        <exclude>**/Test*.class</exclude>
-                                        <exclude>**/*Test.class</exclude>
-                                    </excludes>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-surefire-plugin</artifactId>
-                        <configuration>
-                            <!-- @{argLine} is the JaCoCo agent. -ea executes assert statements. -->
-                            <argLine>@{argLine} -ea</argLine>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-    </profiles>
-
     <build>
-
-        <defaultGoal>install</defaultGoal>
 
         <testSourceDirectory>src/test/java</testSourceDirectory>
 
         <resources>
             <resource>
                 <directory>resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/..</directory>
+                <includes>
+                    <include>LICENSE.txt</include>
+                </includes>
+                <targetPath>META-INF</targetPath>
             </resource>
         </resources>
 
@@ -265,11 +178,32 @@
         </testResources>
 
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <proc>none</proc>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>io.takari.maven.plugins</groupId>
+                <artifactId>takari-lifecycle-plugin</artifactId>
+                <version>1.13.10</version>
+                <executions>
+                    <execution>
+                        <id>testProperties</id>
+                        <phase>process-test-resources</phase>
+                        <goals>
+                            <goal>testProperties</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-plugin-plugin</artifactId>
-                <version>3.16.0</version>
                 <executions>
                     <execution>
                         <id>help-goal</id>
@@ -283,7 +217,6 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-site-plugin</artifactId>
-                <version>3.22.0</version>
             </plugin>
 
             <plugin>

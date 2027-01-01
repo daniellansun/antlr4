@@ -693,7 +693,7 @@ public class ATNConfig {
 	 *
 	 * @return A Graphviz graph representing the current {@link ATNConfig}.
 	 *
-	 * @see http://www.graphviz.org/
+	 * @see <a href="https://www.graphviz.org/">Graphviz</a>
 	 */
 	public String toDotString() {
 		StringBuilder builder = new StringBuilder();

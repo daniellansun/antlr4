@@ -215,7 +215,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 			this.ruleNames = new String[atn.ruleToStartState.length];
 		}
 
-		@Override public String[] getTokenNames() { return new String[MAX_TOK + 1]; }
+		@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[MAX_TOK + 1]; }
 		@Override public String[] getRuleNames() { return ruleNames; }
 		@Override public String getGrammarFileName() { return "WaveP2B.g4"; }
 		@Override public ATN getATN() { return atn; }
@@ -438,6 +438,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 	}
 
 	@Test
+	@SuppressWarnings("deprecation")
 	public void testSingleFlight1TBypass8TDedupAndStrictEligibilityExclusions() throws Exception {
 		// 1. Single-thread cold build must NEVER activate multi-thread single-flight slots
 		ATN singleAtn = buildMultiDecisionParserAtn(1, true);
@@ -491,7 +492,7 @@ public class TestWaveP2BF25EvictAndF27SingleFlightWiring {
 
 		// Custom precpred override -> _defaultPrecedence() == MIN_VALUE -> precedence start bypass
 		Parser customPrecParser = new Parser(streamOf(1, 2)) {
-			@Override public String[] getTokenNames() { return new String[MAX_TOK + 1]; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[MAX_TOK + 1]; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "CustomPrec.g4"; }
 			@Override public ATN getATN() { return exclAtn; }

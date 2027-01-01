@@ -171,7 +171,7 @@ public class TestF07ContextFollowSpecialization {
 
 	private static Parser makeParser(final ATN atn, TokenStream stream) {
 		return new Parser(stream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C", "D", "E" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B", "C", "D", "E" }; }
 			@Override public String[] getRuleNames() { return new String[] { "sub", "c1", "c2", "c3", "c4", "c5" }; }
 			@Override public String getGrammarFileName() { return "F07.g4"; }
 			@Override public ATN getATN() { return atn; }

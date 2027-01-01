@@ -36,6 +36,7 @@ import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.MirroredTypeException;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
@@ -88,14 +89,12 @@ public class TestRuleDependencyProcessor {
 
 	@Test
 	public void metadataConstantsAndRuleRelationsGraph() throws Exception {
-		assertEquals("org.antlr.v4.runtime.RuleDependency", RuleDependencyProcessor.RuleDependencyClassName);
-		assertEquals("org.antlr.v4.runtime.RuleDependencies", RuleDependencyProcessor.RuleDependenciesClassName);
-		assertEquals("org.antlr.v4.runtime.RuleVersion", RuleDependencyProcessor.RuleVersionClassName);
+		assertEquals(RuleDependency.class.getCanonicalName(), RuleDependencyProcessor.RuleDependencyClassName);
+		assertEquals(RuleDependencies.class.getCanonicalName(), RuleDependencyProcessor.RuleDependenciesClassName);
+		assertEquals(RuleVersion.class.getCanonicalName(), RuleDependencyProcessor.RuleVersionClassName);
 
 		RuleDependencyProcessor proc = new RuleDependencyProcessor();
-		SourceVersion sv = proc.getSupportedSourceVersion();
-		assertNotNull(sv);
-		assertTrue(sv.ordinal() >= SourceVersion.RELEASE_6.ordinal());
+		assertEquals(SourceVersion.latestSupported(), proc.getSupportedSourceVersion());
 		assertTrue(proc.getSupportedAnnotationTypes().contains(RuleDependencyProcessor.RuleDependencyClassName));
 
 		RuleDependencyProcessor.RuleDependencyProperty[] props =
@@ -128,12 +127,6 @@ public class TestRuleDependencyProcessor {
 		BitSet desc0 = invoke(rel, rrClass, "getDescendants", new Class<?>[] { int.class }, 0);
 		assertTrue(desc0.get(1) && desc0.get(2) && desc0.get(3));
 		assertEquals(0, ((BitSet) invoke(rel, rrClass, "getDescendants", new Class<?>[] { int.class }, 3)).cardinality());
-
-		MockProcEnv env = new MockProcEnv();
-		proc.init(env.processingEnv());
-		assertEquals(Boolean.FALSE, invoke(proc, RuleDependencyProcessor.class, "checkClassNameConstant",
-			new Class<?>[] { String.class, Class.class }, "not.the.real.Name", RuleDependency.class));
-		assertFalse(env.messages.isEmpty());
 	}
 
 	@Test
@@ -142,8 +135,26 @@ public class TestRuleDependencyProcessor {
 		RuleDependencyProcessor proc = env.initProcessor();
 
 		RoundEnvironment emptyRound = env.roundEnv(Collections.<Element>emptySet(), Collections.<Element>emptySet(), true);
-		assertTrue(proc.process(Collections.<TypeElement>emptySet(), emptyRound));
+		assertFalse(proc.process(Collections.singleton(env.ruleDepEl), emptyRound));
+		assertFalse(proc.process(Collections.<TypeElement>emptySet(),
+			env.roundEnv(Collections.<Element>emptySet(), Collections.<Element>emptySet(), false)));
 		assertTrue(RuleDependencyProcessor.getDependencies(emptyRound).isEmpty());
+
+		// Non-TypeElement / null recognizer guard (unresolved ErrorType)
+		env.returnNullRecognizerElement = true;
+		Element errorRecEl = env.element("errRec", env.ruleDep(env.recType, 0, 1, Dependents.SELF),
+			null, Collections.<AnnotationMirror>emptyList());
+		assertTrue(proc.process(Collections.singleton(env.ruleDepEl),
+			env.roundEnv(Collections.singleton(errorRecEl), Collections.<Element>emptySet(), false)));
+		assertEquals(0, ((String[]) invoke(proc, RuleDependencyProcessor.class, "getRuleNames",
+			new Class<?>[] { TypeMirror.class }, env.recType)).length);
+		assertEquals(1, ((int[]) invoke(proc, RuleDependencyProcessor.class, "getRuleVersions",
+			new Class<?>[] { TypeMirror.class, String[].class }, env.recType, new String[] { "a" })).length);
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "getRuleMethod",
+			new Class<?>[] { TypeMirror.class, String.class }, env.recType, "a"));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "getSerializedATN",
+			new Class<?>[] { TypeMirror.class }, env.recType));
+		env.returnNullRecognizerElement = false;
 
 		RuleDependency singleDep = DependentSample.class.getDeclaredField("single").getAnnotation(RuleDependency.class);
 		RuleDependencies multiDeps = DependentSample.class.getDeclaredField("multi").getAnnotation(RuleDependencies.class);
@@ -240,13 +251,31 @@ public class TestRuleDependencyProcessor {
 			new Class<?>[] { ExecutableElement.class },
 			env.method("a", Collections.singletonList(env.mirror(env.ruleDepType, null)), null, false)));
 
-		// Outer container & inner findRuleDependencyProperty malformed cases
-		Tuple2<RuleDependency, Element> dep = env.depTuple(env.recType, 1, 1, Dependents.SELF);
+		// Outer container & inner findRuleDependencyProperty malformed + ECJ AnnotationValue wrapper cases
+		Tuple2<RuleDependency, Element> dep = env.depTuple(env.recType, 1, 1, Dependents.SELF, Dependents.PARENTS);
+		AnnotationMirror ecjNested = env.namedMirror(env.ruleDepType, "recognizer", env.recType, "rule", 1, "version", 1);
+		AnnotationMirror ecjContainer = env.namedMirror(env.ruleDepsType, "value", Collections.singletonList(env.annVal(ecjNested)));
+		assertNotNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", findSig,
+			Tuple.create(dep.getItem1(), env.element("ecj", null, null, Collections.singletonList(ecjContainer))),
+			RuleDependencyProcessor.RuleDependencyProperty.RULE));
+
+		// OpenJDK javac semantics: isSameType(ErrorType, X) == true and asElement(ErrorType) != null
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "asTypeElement", new Class<?>[] { TypeMirror.class }, env.errorType));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "asTypeElement", new Class<?>[] { TypeMirror.class }, new Object[] { null }));
+		assertFalse((Boolean) invoke(proc, RuleDependencyProcessor.class, "hasRuleVersionAnnotation",
+			new Class<?>[] { ExecutableElement.class },
+			env.method("a", Collections.singletonList(env.mirror(env.errorType, null)), null, false)));
+		env.messages.clear();
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", findSig,
+			Tuple.create(dep.getItem1(), env.element("errAnn", null, null, Collections.singletonList(env.mirror(env.errorType, null)))),
+			RuleDependencyProcessor.RuleDependencyProperty.RULE));
+		assertTrue("ErrorType annotation mirror must not match @RuleDependency: " + env.messages, env.messages.isEmpty());
+
 		Object[][] outerCases = {
-			{ "value()", env.annVal("nope"), "Expected array" },
-			{ "value()", env.annVal(Collections.singletonList("x")), "Expected RuleDependency annotation mirror" },
-			{ "other()", env.annVal(1), "Unexpected annotation property" },
-			{ "value()", env.annVal(Collections.singletonList(env.namedMirror(env.ruleDepType, "rule()", "bad"))), null }
+			{ "value", env.annVal("nope"), "Expected array" },
+			{ "value", env.annVal(Collections.singletonList("x")), "Expected RuleDependency annotation mirror" },
+			{ "other", env.annVal(1), "Unexpected annotation property" },
+			{ "value", env.annVal(Collections.singletonList(env.namedMirror(env.ruleDepType, "rule", "bad"))), null }
 		};
 		for (Object[] c : outerCases) {
 			env.messages.clear();
@@ -260,21 +289,59 @@ public class TestRuleDependencyProcessor {
 			}
 		}
 
+		// Null TypeElement guards for RuleDependency / RuleDependencies
+		env.hideRuleDependencyTypes = true;
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", findSig,
+			Tuple.create(dep.getItem1(), env.element("w", null, null, Collections.singletonList(env.mirror(env.ruleDepType, null)))),
+			RuleDependencyProcessor.RuleDependencyProperty.RULE));
+		env.hideRuleDependencyTypes = false;
+
 		RuleDependencyProcessor.RuleDependencyProperty RULE = RuleDependencyProcessor.RuleDependencyProperty.RULE;
 		RuleDependencyProcessor.RuleDependencyProperty REC = RuleDependencyProcessor.RuleDependencyProperty.RECOGNIZER;
 		RuleDependencyProcessor.RuleDependencyProperty VER = RuleDependencyProcessor.RuleDependencyProperty.VERSION;
+		RuleDependencyProcessor.RuleDependencyProperty DEPS = RuleDependencyProcessor.RuleDependencyProperty.DEPENDENTS;
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "rule()", "no"), RULE));
+			dep, env.namedMirror(env.ruleDepType, "rule", "no"), RULE));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "recognizer()", "no"), REC));
+			dep, env.namedMirror(env.ruleDepType, "recognizer", "no"), REC));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.otherType), REC));
+			dep, env.namedMirror(env.ruleDepType, "recognizer", env.otherType), REC));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "version()", "no"), VER));
+			dep, env.namedMirror(env.ruleDepType, "recognizer", env.errorType), REC));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "version()", 9), VER));
+			dep, env.namedMirror(env.ruleDepType, "version", "no"), VER));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "version", 9), VER));
 		assertNotNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.recType), REC));
+			dep, env.namedMirror(env.ruleDepType, "recognizer", env.recType), REC));
+
+		// Dependents member matching, empty dependents={}, disambiguation, and malformed values
+		Tuple2<RuleDependency, Element> emptyDep = env.depTuple(env.recType, 1, 1);
+		AnnotationMirror emptyDepsMirror = env.namedMirror(env.ruleDepType,
+			"recognizer", env.recType, "rule", 1, "version", 1, "dependents", Collections.emptyList());
+		assertNotNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			emptyDep, emptyDepsMirror, DEPS));
+		Tuple2<RuleDependency, Element> siblingsDep = env.depTuple(env.recType, 1, 1, Dependents.SIBLINGS);
+		AnnotationMirror siblingsMirror = env.namedMirror(env.ruleDepType,
+			"recognizer", env.recType, "rule", 1, "version", 1,
+			"dependents", Collections.singletonList(env.annVal(env.field("SIBLINGS", true, null))));
+		AnnotationMirror parentsMirror = env.namedMirror(env.ruleDepType,
+			"recognizer", env.recType, "rule", 1, "version", 1,
+			"dependents", Collections.singletonList(env.annVal(env.field("PARENTS", true, null))));
+		assertNotNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			siblingsDep, siblingsMirror, DEPS));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			siblingsDep, parentsMirror, DEPS));
+		// Malformed dependents values: non-list, non-VariableElement, unknown enum constant
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			siblingsDep, env.namedMirror(env.ruleDepType, "recognizer", env.recType, "rule", 1, "version", 1, "dependents", "bad"), DEPS));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			siblingsDep, env.namedMirror(env.ruleDepType, "recognizer", env.recType, "rule", 1, "version", 1, "dependents", Collections.singletonList("bad")), DEPS));
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			siblingsDep, env.namedMirror(env.ruleDepType, "recognizer", env.recType, "rule", 1, "version", 1, "dependents", Collections.singletonList(env.annVal(env.field("UNKNOWN_DEP", true, null)))), DEPS));
+		// Omitted dependents matches default {SELF, PARENTS} and returns null for DEPENDENTS (allowing RULE fallback)
+		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
+			dep, env.namedMirror(env.ruleDepType, "recognizer", env.recType, "rule", 1, "version", 1), DEPS));
 
 		env.messages.clear();
 		AnnotationMirror emptyMirror = env.mirror(env.ruleDepType, null);
@@ -284,9 +351,9 @@ public class TestRuleDependencyProcessor {
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig, dep, emptyMirror, REC));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig, dep, emptyMirror, RULE));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.recType, "version()", 1), VER));
+			dep, env.namedMirror(env.ruleDepType, "recognizer", env.recType, "version", 1), VER));
 		assertNull(invoke(proc, RuleDependencyProcessor.class, "findRuleDependencyProperty", innerSig,
-			dep, env.namedMirror(env.ruleDepType, "recognizer()", env.recType, "rule()", 1), VER));
+			dep, env.namedMirror(env.ruleDepType, "recognizer", env.recType, "rule", 1), VER));
 	}
 
 	@Test
@@ -310,18 +377,18 @@ public class TestRuleDependencyProcessor {
 			env.method("r0", Collections.singletonList(verMirror), env.ruleVersion(1), false));
 
 		AnnotationMirror depMirror = env.namedMirror(env.ruleDepType,
-			"recognizer()", env.recType, "rule()", -1, "version()", 1);
+			"recognizer", env.recType, "rule", -1, "version", 1);
 		Set<Element> elsA = new HashSet<Element>(Arrays.asList(
 			env.element("elAll", env.ruleDep(env.recType, 0, 1,
 				Dependents.PARENTS, Dependents.CHILDREN, Dependents.ANCESTORS, Dependents.DESCENDANTS),
 				null, Collections.<AnnotationMirror>emptyList()),
-			env.element("elNeg", env.ruleDep(env.recType, -1, 1, Dependents.SELF),
+			env.element("elNeg", env.ruleDep(env.recType, -1, 1, Dependents.SELF, Dependents.PARENTS),
 				null, Arrays.asList(otherMirror, depMirror)),
 			env.element("elOob", env.ruleDep(env.recType, 5, 1, Dependents.SELF),
 				null, Collections.<AnnotationMirror>emptyList())));
 
 		RuleDependencyProcessor proc = env.initProcessor();
-		assertTrue(proc.process(Collections.<TypeElement>emptySet(),
+		assertTrue(proc.process(Collections.singleton(env.ruleDepEl),
 			env.roundEnv(elsA, Collections.<Element>emptySet(), false)));
 		assertTrue(containsMsg(env.messages, "unknown rule -1@1"));
 		assertTrue(containsMsg(env.messages, "unknown rule 5@1"));
@@ -340,7 +407,7 @@ public class TestRuleDependencyProcessor {
 		Element elCycle = env.element("elCycle", env.ruleDep(env.recType, 0, 1,
 			Dependents.PARENTS, Dependents.CHILDREN, Dependents.ANCESTORS, Dependents.DESCENDANTS, Dependents.SIBLINGS),
 			null, Collections.<AnnotationMirror>emptyList());
-		assertTrue(proc.process(Collections.<TypeElement>emptySet(),
+		assertTrue(proc.process(Collections.singleton(env.ruleDepEl),
 			env.roundEnv(Collections.singleton(elCycle), Collections.<Element>emptySet(), false)));
 		assertTrue(containsMsg(env.messages, "WARNING:Cannot validate the following dependents"));
 	}
@@ -355,111 +422,133 @@ public class TestRuleDependencyProcessor {
 		String serLiteral = toJavaStringLiteral(ATNSerializer.getSerializedAsString(atn, Arrays.asList("a", "b", "c")));
 
 		File tmp = Files.createTempDirectory("rdp-e2e").toFile();
-		tmp.deleteOnExit();
-		File out = new File(tmp, "classes");
-		out.mkdirs();
-
-		File pkg1 = new File(tmp, "src/proc");
-		pkg1.mkdirs();
-		File pJava = new File(pkg1, "P.java");
-		File uJava = new File(pkg1, "U.java");
-		writeFile(pJava,
-			"package proc;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
-			"public class P extends Recognizer<Token, ATNSimulator> {\n" +
-			"  public static final int RULE_a = 0, RULE_b = 1, RULE_c = 2, RULE_Bad = 3, RULE_a$variant = 0, RULE_d = 3, RULE_neg = -1;\n" +
-			"  public static final String[] ruleNames = {\"a\",\"b\",\"c\",\"d\"};\n" +
-			"  public static final String _serializedATN = " + serLiteral + ";\n" +
-			"  @RuleVersion(1) public void a() {}\n" +
-			"  @RuleVersion(2) public void b() {}\n" +
-			"  @RuleVersion(0) public void c() {}\n" +
-			"  public void notARule() {}\n" +
-			"  public String[] getTokenNames() { return new String[0]; }\n" +
-			"  public String[] getRuleNames() { return ruleNames; }\n" +
-			"  public String getGrammarFileName() { return \"P.g4\"; }\n" +
-			"  public IntStream getInputStream() { return null; }\n" +
-			"}\n");
-		writeFile(uJava,
-			"package proc;\nimport org.antlr.v4.runtime.*;\npublic class U {\n" +
-			"  @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.SELF,Dependents.CHILDREN,\n" +
-			"    Dependents.PARENTS,Dependents.ANCESTORS,Dependents.DESCENDANTS,Dependents.SIBLINGS}) int full;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=99, version=0) int unknown;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=1, version=0, dependents={Dependents.SELF,Dependents.PARENTS,\n" +
-			"    Dependents.CHILDREN,Dependents.ANCESTORS,Dependents.DESCENDANTS}) int lowVer;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=2, version=5) int highDec;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=1, version=0, dependents={Dependents.PARENTS}) int parMis;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=2, version=0, dependents={Dependents.ANCESTORS}) int ancOnly;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=0, version=0, dependents={Dependents.DESCENDANTS}) int descOnly;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=0, version=0, dependents={Dependents.CHILDREN}) int chOnly;\n" +
-			"  @RuleDependencies({@RuleDependency(recognizer=P.class, rule=0, version=2), @RuleDependency(recognizer=P.class, rule=77, version=1)}) int multi;\n" +
-			"  @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.CHILDREN,Dependents.DESCENDANTS}) int okCh;\n" +
-			"}\n");
-
-		File pkg2 = new File(tmp, "src/proc2");
-		pkg2.mkdirs();
-		File qJava = new File(pkg2, "Q.java");
-		writeFile(qJava,
-			"package proc2;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
-			"public class Q extends Recognizer<Token, ATNSimulator> {\n" +
-			"  public static final int RULE_r = 0;\n" +
-			"  public static final String[] ruleNames = {\"r\"};\n" +
-			"  @RuleVersion(0) public void r() {}\n" +
-			"  public String[] getTokenNames() { return new String[0]; }\n" +
-			"  public String[] getRuleNames() { return ruleNames; }\n" +
-			"  public String getGrammarFileName() { return \"Q.g4\"; }\n" +
-			"  public IntStream getInputStream() { return null; }\n" +
-			"}\n" +
-			"class QUser { @RuleDependency(recognizer=Q.class, rule=0, version=0) int x; }\n");
-
-		File pkg3 = new File(tmp, "src/ok");
-		pkg3.mkdirs();
-		File rJava = new File(pkg3, "R.java");
-		writeFile(rJava,
-			"package ok;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
-			"class R extends Recognizer<Token, ATNSimulator> {\n" +
-			"  public static final int RULE_a = 0, RULE_b = 1, RULE_c = 2;\n" +
-			"  public static final String[] ruleNames = {\"a\",\"b\",\"c\"};\n" +
-			"  public static final String _serializedATN = " + serLiteral + ";\n" +
-			"  @RuleVersion(1) public void a() {}\n" +
-			"  @RuleVersion(2) public void b() {}\n" +
-			"  @RuleVersion(0) public void c() {}\n" +
-			"  public String[] getTokenNames() { return new String[0]; }\n" +
-			"  public String[] getRuleNames() { return ruleNames; }\n" +
-			"  public String getGrammarFileName() { return \"R.g4\"; }\n" +
-			"  public IntStream getInputStream() { return null; }\n" +
-			"}\n" +
-			"class User {\n" +
-			"  @RuleDependency(recognizer=R.class, rule=0, version=2, dependents={Dependents.SELF,Dependents.CHILDREN,\n" +
-			"    Dependents.DESCENDANTS,Dependents.PARENTS,Dependents.ANCESTORS}) int ok;\n" +
-			"  @RuleDependencies({@RuleDependency(recognizer=R.class, rule=2, version=2)}) int multiOk;\n" +
-			"}\n");
-
-		List<String> opts = Arrays.asList("-classpath", buildClasspath(), "-d", out.getAbsolutePath(),
-			"-processor", RuleDependencyProcessor.class.getName(), "-proc:only");
-		DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<JavaFileObject>();
-		StandardJavaFileManager fm = compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8);
 		try {
-			StringWriter sw = new StringWriter();
-			assertNotNull(compiler.getTask(sw, fm, diags, opts, null, fm.getJavaFileObjects(pJava, uJava)).call());
-			String all = diagText(diags) + sw;
-			assertTrue(all, all.contains("unknown rule"));
-			assertTrue(all, all.contains("version mismatch") || all.contains("expected"));
-			assertTrue(all, all.contains("SIBLINGS") || all.contains("Cannot validate"));
+			File out = new File(tmp, "classes");
+			Files.createDirectories(out.toPath());
 
-			diags = new DiagnosticCollector<JavaFileObject>();
-			Boolean qOk = compiler.getTask(new StringWriter(), fm, diags, opts, null, fm.getJavaFileObjects(qJava)).call();
-			assertEquals(Boolean.FALSE, qOk);
-			assertTrue(diagText(diags), diagText(diags).contains("Could not retrieve serialized ATN from grammar."));
+			File pkg1 = new File(tmp, "src/proc");
+			Files.createDirectories(pkg1.toPath());
+			File pJava = new File(pkg1, "P.java");
+			File uJava = new File(pkg1, "U.java");
+			writeFile(pJava,
+				"package proc;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
+				"public class P extends Recognizer<Token, ATNSimulator> {\n" +
+				"  public static final int RULE_a = 0, RULE_b = 1, RULE_c = 2, RULE_Bad = 3, RULE_a$variant = 0, RULE_d = 3, RULE_neg = -1;\n" +
+				"  public static final String[] ruleNames = {\"a\",\"b\",\"c\",\"d\"};\n" +
+				"  public static final String _serializedATN = " + serLiteral + ";\n" +
+				"  @RuleVersion(1) public void a() {}\n" +
+				"  @RuleVersion(2) public void b() {}\n" +
+				"  @RuleVersion(0) public void c() {}\n" +
+				"  public void notARule() {}\n" +
+				"  public String[] getTokenNames() { return new String[0]; }\n" +
+				"  public String[] getRuleNames() { return ruleNames; }\n" +
+				"  public String getGrammarFileName() { return \"P.g4\"; }\n" +
+				"  public IntStream getInputStream() { return null; }\n" +
+				"}\n");
+			writeFile(uJava,
+				"package proc;\nimport org.antlr.v4.runtime.*;\npublic class U {\n" +
+				"  @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.SELF,Dependents.CHILDREN,\n" +
+				"    Dependents.PARENTS,Dependents.ANCESTORS,Dependents.DESCENDANTS,Dependents.SIBLINGS}) int full;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=99, version=0) int unknown;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=1, version=0, dependents={Dependents.SELF,Dependents.PARENTS,\n" +
+				"    Dependents.CHILDREN,Dependents.ANCESTORS,Dependents.DESCENDANTS}) int lowVer;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=2, version=5) int highDec;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=1, version=0, dependents={Dependents.PARENTS}) int parMis;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=2, version=0, dependents={Dependents.ANCESTORS}) int ancOnly;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=0, version=0, dependents={Dependents.DESCENDANTS}) int descOnly;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=0, version=0, dependents={Dependents.CHILDREN}) int chOnly;\n" +
+				"  @RuleDependencies({@RuleDependency(recognizer=P.class, rule=0, version=2), @RuleDependency(recognizer=P.class, rule=77, version=1)}) int multi;\n" +
+				"  @RuleDependencies({@RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.SELF}),\n" +
+				"    @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.SIBLINGS})}) int disambigDeps;\n" +
+				"  @RuleDependency(recognizer=P.class, rule=0, version=2, dependents={Dependents.CHILDREN,Dependents.DESCENDANTS}) int okCh;\n" +
+				"}\n");
 
-			diags = new DiagnosticCollector<JavaFileObject>();
-			Boolean ok = compiler.getTask(new StringWriter(), fm, diags, opts, null, fm.getJavaFileObjects(rJava)).call();
-			assertEquals(Boolean.TRUE, ok);
-			assertTrue(diagText(diags), diagText(diags).contains("Validating"));
-			for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
-				assertTrue("unexpected error on rJava: " + d, d.getKind() != Diagnostic.Kind.ERROR);
+			File pkg2 = new File(tmp, "src/proc2");
+			Files.createDirectories(pkg2.toPath());
+			File qJava = new File(pkg2, "Q.java");
+			writeFile(qJava,
+				"package proc2;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
+				"public class Q extends Recognizer<Token, ATNSimulator> {\n" +
+				"  public static final int RULE_r = 0;\n" +
+				"  public static final String[] ruleNames = {\"r\"};\n" +
+				"  @RuleVersion(0) public void r() {}\n" +
+				"  public String[] getTokenNames() { return new String[0]; }\n" +
+				"  public String[] getRuleNames() { return ruleNames; }\n" +
+				"  public String getGrammarFileName() { return \"Q.g4\"; }\n" +
+				"  public IntStream getInputStream() { return null; }\n" +
+				"}\n" +
+				"class QUser { @RuleDependency(recognizer=Q.class, rule=0, version=0) int x; }\n");
+
+			File pkg3 = new File(tmp, "src/ok");
+			Files.createDirectories(pkg3.toPath());
+			File rJava = new File(pkg3, "R.java");
+			writeFile(rJava,
+				"package ok;\nimport org.antlr.v4.runtime.*;\nimport org.antlr.v4.runtime.atn.*;\n" +
+				"class R extends Recognizer<Token, ATNSimulator> {\n" +
+				"  public static final int RULE_a = 0, RULE_b = 1, RULE_c = 2;\n" +
+				"  public static final String[] ruleNames = {\"a\",\"b\",\"c\"};\n" +
+				"  public static final String _serializedATN = " + serLiteral + ";\n" +
+				"  @RuleVersion(1) public void a() {}\n" +
+				"  @RuleVersion(2) public void b() {}\n" +
+				"  @RuleVersion(0) public void c() {}\n" +
+				"  @SuppressWarnings(\"deprecation\") @Override public String[] getTokenNames() { return new String[0]; }\n" +
+				"  @Override public String[] getRuleNames() { return ruleNames; }\n" +
+				"  @Override public String getGrammarFileName() { return \"R.g4\"; }\n" +
+				"  @Override public IntStream getInputStream() { return null; }\n" +
+				"}\n" +
+				"class User {\n" +
+				"  @RuleDependency(recognizer=R.class, rule=0, version=2, dependents={Dependents.SELF,Dependents.CHILDREN,\n" +
+				"    Dependents.DESCENDANTS,Dependents.PARENTS,Dependents.ANCESTORS}) int ok;\n" +
+				"  @RuleDependencies({@RuleDependency(recognizer=R.class, rule=2, version=2)}) int multiOk;\n" +
+				"}\n");
+
+			List<String> opts = Arrays.asList("-classpath", buildClasspath(), "-d", out.getAbsolutePath(),
+				"-processor", RuleDependencyProcessor.class.getName(), "-proc:only");
+			List<String> strictOpts = Arrays.asList("-classpath", buildClasspath(), "-d", out.getAbsolutePath(),
+				"-processor", RuleDependencyProcessor.class.getName(), "-Xlint:all", "-Werror");
+			DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<JavaFileObject>();
+			try (StandardJavaFileManager fm = compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8)) {
+				StringWriter sw = new StringWriter();
+				assertNotNull(compiler.getTask(sw, fm, diags, opts, null, fm.getJavaFileObjects(pJava, uJava)).call());
+				String all = diagText(diags) + sw;
+				assertTrue(all, all.contains("unknown rule"));
+				assertTrue(all, all.contains("version mismatch") || all.contains("expected"));
+				assertTrue(all, all.contains("SIBLINGS") || all.contains("Cannot validate"));
+				int siblingWarnings = 0;
+				for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+					if (d.getKind() == Diagnostic.Kind.WARNING && d.getMessage(Locale.ROOT).contains("Cannot validate the following dependents")) {
+						siblingWarnings++;
+					}
+				}
+				assertEquals("Expected exact SIBLINGS warnings for both full and disambigDeps", 2, siblingWarnings);
+
+				diags = new DiagnosticCollector<JavaFileObject>();
+				Boolean qOk = compiler.getTask(new StringWriter(), fm, diags, opts, null, fm.getJavaFileObjects(qJava)).call();
+				assertEquals(Boolean.FALSE, qOk);
+				assertTrue(diagText(diags), diagText(diags).contains("Could not retrieve serialized ATN from grammar."));
+
+				// Verify -Xlint:all -Werror and Locale.ROOT ASCII digit formatting under Arabic-Indic default locale
+				Locale prevLocale = Locale.getDefault();
+				Locale.setDefault(Locale.forLanguageTag("ar-SA-u-nu-arab"));
+				try {
+					diags = new DiagnosticCollector<JavaFileObject>();
+					Boolean ok = compiler.getTask(new StringWriter(), fm, diags, strictOpts, null, fm.getJavaFileObjects(rJava)).call();
+					String rDiag = diagText(diags);
+					assertEquals("Expected clean -Xlint:all -Werror compile on rJava: " + rDiag, Boolean.TRUE, ok);
+					assertTrue("Expected ASCII digit formatting under Arabic-Indic locale: " + rDiag,
+						rDiag.contains("Validating 2 dependencies"));
+					for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+						assertTrue("unexpected error/warning on rJava: " + d,
+							d.getKind() != Diagnostic.Kind.ERROR && d.getKind() != Diagnostic.Kind.WARNING);
+					}
+				}
+				finally {
+					Locale.setDefault(prevLocale);
+				}
 			}
 		}
 		finally {
-			fm.close();
+			RuntimeCoreTestSupport.deleteRecursively(tmp.toPath());
 		}
 	}
 
@@ -591,17 +680,20 @@ public class TestRuleDependencyProcessor {
 	/** Compact proxy-based annotation-processing environment for mirror/bounds unit tests. */
 	private static final class MockProcEnv {
 		final List<String> messages = new ArrayList<String>();
-		final DeclaredType recType = declared("Rec");
-		final DeclaredType otherType = declared("Other");
-		final DeclaredType ruleDepType = declared("RuleDependency");
-		final DeclaredType ruleDepsType = declared("RuleDependencies");
-		final DeclaredType ruleVerType = declared("RuleVersion");
-		final DeclaredType otherAnnType = declared("OtherAnnotation");
+		final DeclaredType recType = declared("Rec", TypeKind.DECLARED);
+		final DeclaredType otherType = declared("Other", TypeKind.DECLARED);
+		final DeclaredType ruleDepType = declared("RuleDependency", TypeKind.DECLARED);
+		final DeclaredType ruleDepsType = declared("RuleDependencies", TypeKind.DECLARED);
+		final DeclaredType ruleVerType = declared("RuleVersion", TypeKind.DECLARED);
+		final DeclaredType otherAnnType = declared("OtherAnnotation", TypeKind.DECLARED);
+		final DeclaredType errorType = declared("ErrorType", TypeKind.ERROR);
 		final TypeElement recEl = typeEl("Rec", recType);
 		final TypeElement ruleDepEl = typeEl("RuleDependency", ruleDepType);
 		final TypeElement ruleDepsEl = typeEl("RuleDependencies", ruleDepsType);
 		final TypeElement ruleVerEl = typeEl("RuleVersion", ruleVerType);
 		boolean hideRuleVersion;
+		boolean hideRuleDependencyTypes;
+		boolean returnNullRecognizerElement;
 		List<Element> members = new ArrayList<Element>();
 
 		RuleDependencyProcessor initProcessor() {
@@ -634,8 +726,8 @@ public class TestRuleDependencyProcessor {
 					if ("getAllMembers".equals(m.getName())) return members;
 					if ("getTypeElement".equals(m.getName())) {
 						String name = a[0].toString();
-						if (RuleDependencyProcessor.RuleDependencyClassName.equals(name)) return ruleDepEl;
-						if (RuleDependencyProcessor.RuleDependenciesClassName.equals(name)) return ruleDepsEl;
+						if (RuleDependencyProcessor.RuleDependencyClassName.equals(name)) return hideRuleDependencyTypes ? null : ruleDepEl;
+						if (RuleDependencyProcessor.RuleDependenciesClassName.equals(name)) return hideRuleDependencyTypes ? null : ruleDepsEl;
 						if (RuleDependencyProcessor.RuleVersionClassName.equals(name)) return hideRuleVersion ? null : ruleVerEl;
 						return null;
 					}
@@ -645,8 +737,16 @@ public class TestRuleDependencyProcessor {
 			final Types types = proxy(Types.class, "types", new InvocationHandler() {
 				@Override
 				public Object invoke(Object p, Method m, Object[] a) {
-					if ("isAssignable".equals(m.getName()) || "isSameType".equals(m.getName())) return a[0] == a[1];
-					if ("asElement".equals(m.getName())) return recEl;
+					if ("isSameType".equals(m.getName())) {
+						TypeMirror t1 = (TypeMirror) a[0];
+						TypeMirror t2 = (TypeMirror) a[1];
+						// Mirror OpenJDK SameTypeVisitor.visitErrorType returning true for ErrorType
+						if (t1.getKind() == TypeKind.ERROR || t2.getKind() == TypeKind.ERROR) return Boolean.TRUE;
+						return t1 == t2;
+					}
+					if ("isAssignable".equals(m.getName())) return a[0] == a[1];
+					// Mirror OpenJDK JavacTypes.asElement(ErrorType) returning non-null ClassSymbol
+					if ("asElement".equals(m.getName())) return returnNullRecognizerElement ? null : recEl;
 					return UNHANDLED;
 				}
 			});
@@ -690,9 +790,11 @@ public class TestRuleDependencyProcessor {
 			});
 		}
 
-		DeclaredType declared(String label) {
+		DeclaredType declared(String label, final TypeKind kind) {
 			return proxy(DeclaredType.class, label, new InvocationHandler() {
-				@Override public Object invoke(Object p, Method m, Object[] a) { return UNHANDLED; }
+				@Override public Object invoke(Object p, Method m, Object[] a) {
+					return "getKind".equals(m.getName()) ? kind : UNHANDLED;
+				}
 			});
 		}
 

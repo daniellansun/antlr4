@@ -20,8 +20,17 @@
     <url>https://github.com/daniellansun/antlr4</url>
 
     <prerequisites>
-        <maven>3.0</maven>
+        <maven>3.6.3</maven>
     </prerequisites>
+
+    <properties>
+        <!-- Internal build-only test generator plugin: excluded from sources, Javadoc, GPG, and Central Portal. -->
+        <maven.source.skip>true</maven.source.skip>
+        <maven.javadoc.skip>true</maven.javadoc.skip>
+        <gpg.skip>true</gpg.skip>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <central.skipPublishing>true</central.skipPublishing>
+    </properties>
 
     <!-- Ancilliary information for completeness
       -->
@@ -115,10 +124,9 @@
         </dependency>
 
     </dependencies>
-    
+
     <build>
 
-        <defaultGoal>install</defaultGoal>
         <resources>
             <resource>
                 <directory>resources</directory>
@@ -126,11 +134,17 @@
         </resources>
 
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <proc>none</proc>
+                </configuration>
+            </plugin>
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-plugin-plugin</artifactId>
-                <version>3.16.0</version>
                 <executions>
                     <execution>
                         <id>help-goal</id>
@@ -144,7 +158,6 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-site-plugin</artifactId>
-                <version>3.22.0</version>
             </plugin>
 
             <plugin>

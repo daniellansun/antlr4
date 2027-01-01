@@ -6,7 +6,7 @@ This guide explains how to build a code-generation target for a new language *X*
 
 ## Pluggable Target Architecture
 
-In this repository, only the **Java** target (`JavaTarget`, `Java.stg`, `runtime/Java`, `runtime/JavaAnnotations`) is bundled. Non-Java targets are developed as **independent repositories** (see [targets.md](targets.md)) that depend on `me.sunlan:antlr4`, `me.sunlan:runtime-testsuite`, and `me.sunlan:antlr4-testgen-maven-plugin`.
+In this repository, only the **Java** target (`JavaTarget`, `Java.stg`, `runtime/Java`) is bundled (`runtime/JavaAnnotations` is kept solely as a transitional Maven POM-only relocation to `me.sunlan:antlr4-runtime` on `4.13.2.25-SNAPSHOT`). Non-Java targets are developed as **independent repositories** (see [targets.md](targets.md)) that depend on `me.sunlan:antlr4` and reuse the language-agnostic `.stg` test definitions from `runtime-testsuite`.
 
 When invoked with `-Dlanguage=<X>` (or `options { language=<X>; }`), `org.antlr.v4.codegen.CodeGenerator.loadLanguageTarget(String)` resolves the target as follows:
 
@@ -55,9 +55,9 @@ Provide a runtime library implementing the ANTLR 4 ATN/DFA simulation, streams, 
 
 ### 4. Wire the Cross-Runtime Test Suite (`runtime-testsuite`)
 
-Rather than writing runtime tests from scratch, reuse the language-agnostic `.stg` test definitions published by this repository:
+Rather than writing runtime tests from scratch, reuse the language-agnostic `.stg` test definitions maintained in this repository (`runtime-testsuite` and `antlr4-testgen-maven-plugin` are internal reactor modules excluded from Maven Central publishing starting with `4.13.2.25`; external targets can build/install them locally from source, invoke `org.antlr.v4.testgen.TestGenerator.main` directly, or pin published `<= 4.13.2.24` coordinates):
 
-1. Configure `me.sunlan:antlr4-testgen-maven-plugin` (`antlr4.testgen` goal, bound to `generate-test-sources`; the plugin already declares `me.sunlan:runtime-testsuite` as a dependency) in your target's build, pointing `<runtimeTemplates>` at your target's `<X>.test.stg`.
+1. Invoke `org.antlr.v4.testgen.TestGenerator.main` directly (as `tool/pom.xml` does via `maven-antrun-plugin` + `build-helper-maven-plugin` during `generate-test-sources`) or configure a locally installed `me.sunlan:antlr4-testgen-maven-plugin` (`antlr4.testgen` goal), pointing `<runtimeTemplates>` at your target's `<X>.test.stg`.
 2. Author `<X>.test.stg` (modeled on [`tool/test/org/antlr/v4/test/runtime/java/Java.test.stg`](../tool/test/org/antlr/v4/test/runtime/java/Java.test.stg)) mapping language-neutral test primitives (such as `writeln`, `write`, `InitIntMember`, `TestFile`, and `IgnoredTests`) to language *X*.
 3. Provide the JUnit base runner class referenced by `<X>.test.stg` to compile and execute each generated grammar test against your runtime.
 
@@ -65,7 +65,7 @@ See [antlr-project-testing.md](antlr-project-testing.md) and [runtimetests-overv
 
 ### 5. Set Up CI
 
-For reference CI configuration on this repository, see [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) (GitHub Actions on Ubuntu 22.04 building with Zulu JDK 8 and Maven `3.9.16`, and running Surefire across **JDK 8, 11, 17, 21, and 25**).
+For reference CI configuration on this repository, see [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) (GitHub Actions on Ubuntu 22.04 building with Zulu JDK 8 and Maven `3.9.16`, running `mvn verify`—Surefire unit tests + Failsafe OSGi/packaging ITs—across **JDK 8, 11, 17, 21, and 25**, and verifying cross-timezone reproducible builds via `maven-artifact-plugin:3.7.0`).
 
 ---
 
@@ -74,5 +74,5 @@ For reference CI configuration on this repository, see [`.github/workflows/build
 If your target needs enhancements to the core `tool` module:
 
 1. Fork [`daniellansun/antlr4`](https://github.com/daniellansun/antlr4) (`opt` branch) and clone your fork.
-2. Build and install locally with `-Dgpg.skip=true` (see [building-antlr.md](building-antlr.md) for the first-build bootstrap order) and verify all tests pass with `./test.sh`.
+2. Build and install locally with `mvn clean install -DskipTests` (see [building-antlr.md](building-antlr.md#installing-locally)) and verify all unit & integration tests pass with `mvn verify` (or `./test.sh`).
 3. Open a [pull request](https://docs.github.com/en/pull-requests) against `daniellansun/antlr4` (`opt`).

@@ -172,7 +172,7 @@ public class TestWave0Ef4Ef5 {
 			super(input);
 		}
 
-		@Override public String[] getTokenNames() { return new String[0]; }
+		@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[0]; }
 		@Override public String[] getRuleNames() { return new String[] { "r" }; }
 		@Override public String getGrammarFileName() { return "Recording.g4"; }
 		@Override public ATN getATN() { return new ATN(ATNType.PARSER, 10); }

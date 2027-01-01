@@ -29,15 +29,19 @@ import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.MirroredTypeException;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic;
 
 import java.lang.annotation.AnnotationTypeMismatchException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.EnumSet;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -63,6 +67,8 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 	 */
 	public static final String RuleVersionClassName = "org.antlr.v4.runtime.RuleVersion";
 
+	private static final Set<Dependents> DEFAULT_DEPENDENTS = Collections.unmodifiableSet(EnumSet.of(Dependents.SELF, Dependents.PARENTS));
+
 	/**
 	 * Creates a processor for service discovery.
 	 */
@@ -70,84 +76,80 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 	}
 
 	/**
-	 * Returns the newest source version this processor claims to support.
-	 * Versions through {@link SourceVersion#RELEASE_6} report {@code RELEASE_6}.
-	 * Java 7 and 8 report {@link SourceVersion#latestSupported()}.
-	 * Later releases report {@link SourceVersion#RELEASE_8}.
+	 * Returns the newest source version supported by the running compiler.
 	 *
-	 * @return that source version
+	 * @return {@link SourceVersion#latestSupported()}
 	 */
 	@Override
 	public SourceVersion getSupportedSourceVersion() {
-		SourceVersion latestSupported = SourceVersion.latestSupported();
-
-		if (latestSupported.ordinal() <= 6) {
-			return SourceVersion.RELEASE_6;
-		}
-		else if (latestSupported.ordinal() <= 8) {
-			return latestSupported;
-		}
-		else {
-			// this annotation processor is tested through Java 8
-			return SourceVersion.values()[8];
-		}
+		return SourceVersion.latestSupported();
 	}
 
 	/**
 	 * Validates {@link RuleDependency} annotations found in this round.
-	 * Both the early class-name check and the completed check return {@code true},
-	 * which claims the annotations.
+	 * Returns {@code false} when processing is over or {@code annotations} is empty,
+	 * and {@code true} on active rounds so these annotations are claimed without
+	 * triggering {@code -Xlint:processing} warnings.
 	 *
 	 * @param annotations annotations requested for this round
 	 * @param roundEnv round that contains the annotated elements
-	 * @return {@code true}
+	 * @return {@code true} on active rounds, or {@code false} when no work is performed
 	 */
 	@Override
 	public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
-		if (!checkClassNameConstants()) {
-			return true;
-		}
-
-		List<Tuple2<RuleDependency, Element>> dependencies = getDependencies(roundEnv);
-		Map<TypeMirror, List<Tuple2<RuleDependency, Element>>> recognizerDependencies
-			= new HashMap<>();
-		for (Tuple2<RuleDependency, Element> dependency : dependencies) {
-			TypeMirror recognizerType = getRecognizerType(dependency.getItem1());
-			List<Tuple2<RuleDependency, Element>> list =
-					recognizerDependencies.computeIfAbsent(recognizerType, k -> new ArrayList<>());
-			list.add(dependency);
-		}
-
-		for (Map.Entry<TypeMirror, List<Tuple2<RuleDependency, Element>>> entry : recognizerDependencies.entrySet()) {
-			processingEnv.getMessager().printMessage(Diagnostic.Kind.NOTE, String.format("ANTLR 4: Validating %d dependencies on rules in %s.", entry.getValue().size(), entry.getKey().toString()));
-			checkDependencies(entry.getValue(), entry.getKey());
-		}
-
-		return true;
-	}
-
-	private boolean checkClassNameConstants() {
-		boolean success = checkClassNameConstant(RuleDependencyClassName, RuleDependency.class);
-		success &= checkClassNameConstant(RuleDependenciesClassName, RuleDependencies.class);
-		success &= checkClassNameConstant(RuleVersionClassName, RuleVersion.class);
-		return success;
-	}
-
-	private boolean checkClassNameConstant(String className, Class<?> clazz) {
-		Args.notNull("className", className);
-		Args.notNull("clazz", clazz);
-		if (!className.equals(clazz.getCanonicalName())) {
-			processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, String.format("Unable to process rule dependencies due to class name mismatch: %s != %s", className, clazz.getCanonicalName()));
+		if (roundEnv.processingOver() || annotations.isEmpty()) {
 			return false;
 		}
 
+		List<Tuple2<RuleDependency, Element>> dependencies = getDependencies(roundEnv);
+		Map<TypeElement, Tuple2<TypeMirror, List<Tuple2<RuleDependency, Element>>>> recognizerDependencies
+			= new LinkedHashMap<TypeElement, Tuple2<TypeMirror, List<Tuple2<RuleDependency, Element>>>>();
+		for (Tuple2<RuleDependency, Element> dependency : dependencies) {
+			TypeMirror recognizerType = getRecognizerType(dependency.getItem1());
+			TypeElement recognizerElement = asTypeElement(recognizerType);
+			if (recognizerElement == null) {
+				continue;
+			}
+
+			Tuple2<TypeMirror, List<Tuple2<RuleDependency, Element>>> bucket = recognizerDependencies.get(recognizerElement);
+			if (bucket == null) {
+				List<Tuple2<RuleDependency, Element>> list = new ArrayList<Tuple2<RuleDependency, Element>>();
+				bucket = Tuple.create(recognizerType, list);
+				recognizerDependencies.put(recognizerElement, bucket);
+			}
+			bucket.getItem2().add(dependency);
+		}
+
+		for (Map.Entry<TypeElement, Tuple2<TypeMirror, List<Tuple2<RuleDependency, Element>>>> entry : recognizerDependencies.entrySet()) {
+			TypeMirror recognizerType = entry.getValue().getItem1();
+			List<Tuple2<RuleDependency, Element>> list = entry.getValue().getItem2();
+			processingEnv.getMessager().printMessage(Diagnostic.Kind.NOTE,
+				String.format(Locale.ROOT, "ANTLR 4: Validating %d dependencies on rules in %s.", list.size(), recognizerType.toString()));
+			checkDependencies(list, recognizerType);
+		}
+
 		return true;
+	}
+
+	@Nullable
+	private TypeElement asTypeElement(@Nullable TypeMirror type) {
+		if (type == null || type.getKind() == TypeKind.ERROR) {
+			return null;
+		}
+		Element element = processingEnv.getTypeUtils().asElement(type);
+		return element instanceof TypeElement ? (TypeElement)element : null;
+	}
+
+	private boolean isSameResolvedType(@Nullable TypeMirror a, @Nullable TypeMirror b) {
+		return a != null && b != null
+			&& a.getKind() != TypeKind.ERROR && b.getKind() != TypeKind.ERROR
+			&& processingEnv.getTypeUtils().isSameType(a, b);
 	}
 
 	private static TypeMirror getRecognizerType(RuleDependency dependency) {
 		try {
 			dependency.recognizer();
-			String message = String.format("Expected %s to get the %s.", MirroredTypeException.class.getSimpleName(), TypeMirror.class.getSimpleName());
+			String message = String.format(Locale.ROOT, "Expected %s to get the %s.", MirroredTypeException.class.getSimpleName(), TypeMirror.class.getSimpleName());
 			throw new UnsupportedOperationException(message);
 		}
 		catch (MirroredTypeException ex) {
@@ -170,7 +172,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 				int effectiveRule = dependency.getItem1().rule();
 				if (effectiveRule < 0 || effectiveRule >= ruleVersions.length) {
 					Tuple2<AnnotationMirror, AnnotationValue> ruleReferenceElement = findRuleDependencyProperty(dependency, RuleDependencyProperty.RULE);
-					String message = String.format("Rule dependency on unknown rule %d@%d in %s",
+					String message = String.format(Locale.ROOT, "Rule dependency on unknown rule %d@%d in %s",
 												   dependency.getItem1().rule(),
 												   dependency.getItem1().version(),
 												   getRecognizerType(dependency.getItem1()).toString());
@@ -253,7 +255,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 				int declaredVersion = dependency.getItem1().version();
 				if (declaredVersion > highestRequiredDependency) {
 					Tuple2<AnnotationMirror, AnnotationValue> versionElement = findRuleDependencyProperty(dependency, RuleDependencyProperty.VERSION);
-					String message = String.format("Rule dependency version mismatch: %s has maximum dependency version %d (expected %d) in %s",
+					String message = String.format(Locale.ROOT, "Rule dependency version mismatch: %s has maximum dependency version %d (expected %d) in %s",
 												   ruleNames[dependency.getItem1().rule()],
 												   highestRequiredDependency,
 												   declaredVersion,
@@ -270,7 +272,8 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 				}
 			}
 			catch (AnnotationTypeMismatchException ex) {
-				processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, String.format("Could not validate rule dependencies for element %s", dependency.getItem2().toString()),
+				processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING,
+														 String.format(Locale.ROOT, "Could not validate rule dependencies for element %s", dependency.getItem2().toString()),
 														 dependency.getItem2());
 			}
 		}
@@ -287,7 +290,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 				dependentsElement = findRuleDependencyProperty(dependency, RuleDependencyProperty.RULE);
 			}
 
-			String message = String.format("Cannot validate the following dependents of rule %d: %s",
+			String message = String.format(Locale.ROOT, "Cannot validate the following dependents of rule %d: %s",
 										   dependency.getItem1().rule(),
 										   unimplemented);
 
@@ -310,14 +313,14 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		}
 		else {
 			String mismatchedRuleName = ruleNames[relatedRule];
-			path = String.format("rule %s (%s of %s)", mismatchedRuleName, relation, ruleName);
+			path = String.format(Locale.ROOT, "rule %s (%s of %s)", mismatchedRuleName, relation, ruleName);
 		}
 
 		int declaredVersion = dependency.getItem1().version();
 		int actualVersion = ruleVersions[relatedRule];
 		if (actualVersion > declaredVersion) {
 			Tuple2<AnnotationMirror, AnnotationValue> versionElement = findRuleDependencyProperty(dependency, RuleDependencyProperty.VERSION);
-			String message = String.format("Rule dependency version mismatch: %s has version %d (expected <= %d) in %s",
+			String message = String.format(Locale.ROOT, "Rule dependency version mismatch: %s has version %d (expected <= %d) in %s",
 										   path,
 										   actualVersion,
 										   declaredVersion,
@@ -338,8 +341,12 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 
 	private int[] getRuleVersions(TypeMirror recognizerClass, String[] ruleNames) {
 		int[] versions = new int[ruleNames.length];
+		TypeElement recognizerElement = asTypeElement(recognizerClass);
+		if (recognizerElement == null) {
+			return versions;
+		}
 
-		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers((TypeElement)processingEnv.getTypeUtils().asElement(recognizerClass));
+		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers(recognizerElement);
 		for (Element element : elements) {
 			if (element.getKind() != ElementKind.FIELD) {
 				continue;
@@ -359,7 +366,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 
 					int index = (Integer)constantValue;
 					if (index < 0 || index >= versions.length) {
-						String message = String.format("Rule index %d for rule '%s' out of bounds for recognizer %s.", index, name, recognizerClass.toString());
+						String message = String.format(Locale.ROOT, "Rule index %d for rule '%s' out of bounds for recognizer %s.", index, name, recognizerClass.toString());
 						processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, message, element);
 						continue;
 					}
@@ -371,7 +378,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 
 					ExecutableElement ruleMethod = getRuleMethod(recognizerClass, name);
 					if (ruleMethod == null) {
-						String message = String.format("Could not find rule method for rule '%s' in recognizer %s.", name, recognizerClass.toString());
+						String message = String.format(Locale.ROOT, "Could not find rule method for rule '%s' in recognizer %s.", name, recognizerClass.toString());
 						processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, message, element);
 						continue;
 					}
@@ -389,7 +396,12 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 	}
 
 	private ExecutableElement getRuleMethod(TypeMirror recognizerClass, String name) {
-		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers((TypeElement)processingEnv.getTypeUtils().asElement(recognizerClass));
+		TypeElement recognizerElement = asTypeElement(recognizerClass);
+		if (recognizerElement == null) {
+			return null;
+		}
+
+		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers(recognizerElement);
 		for (Element element : elements) {
 			if (element.getKind() != ElementKind.METHOD) {
 				continue;
@@ -411,7 +423,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		}
 
 		for (AnnotationMirror annotation : method.getAnnotationMirrors()) {
-			if (processingEnv.getTypeUtils().isSameType(annotation.getAnnotationType(), ruleVersionAnnotationElement.asType())) {
+			if (isSameResolvedType(annotation.getAnnotationType(), ruleVersionAnnotationElement.asType())) {
 				return true;
 			}
 		}
@@ -420,9 +432,13 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 	}
 
 	private String[] getRuleNames(TypeMirror recognizerClass) {
-		List<String> result = new ArrayList<>();
+		TypeElement recognizerElement = asTypeElement(recognizerClass);
+		if (recognizerElement == null) {
+			return new String[0];
+		}
 
-		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers((TypeElement)processingEnv.getTypeUtils().asElement(recognizerClass));
+		List<String> result = new ArrayList<String>();
+		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers(recognizerElement);
 		for (Element element : elements) {
 			if (element.getKind() != ElementKind.FIELD) {
 				continue;
@@ -467,7 +483,7 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 	 * @return each dependency paired with the element that declared it
 	 */
 	public static List<Tuple2<RuleDependency, Element>> getDependencies(RoundEnvironment roundEnv) {
-		List<Tuple2<RuleDependency, Element>> result = new ArrayList<>();
+		List<Tuple2<RuleDependency, Element>> result = new ArrayList<Tuple2<RuleDependency, Element>>();
 		Set<? extends Element> elements = roundEnv.getElementsAnnotatedWith(RuleDependency.class);
 		for (Element element : elements) {
 			RuleDependency dependency = element.getAnnotation(RuleDependency.class);
@@ -521,16 +537,18 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		TypeElement ruleDependenciesTypeElement = processingEnv.getElementUtils().getTypeElement(RuleDependenciesClassName);
 		List<? extends AnnotationMirror> mirrors = dependency.getItem2().getAnnotationMirrors();
 		for (AnnotationMirror annotationMirror : mirrors) {
-			if (processingEnv.getTypeUtils().isSameType(ruleDependencyTypeElement.asType(), annotationMirror.getAnnotationType())) {
+			if (ruleDependencyTypeElement != null
+					&& isSameResolvedType(ruleDependencyTypeElement.asType(), annotationMirror.getAnnotationType())) {
 				AnnotationValue element = findRuleDependencyProperty(dependency, annotationMirror, property);
 				if (element != null) {
 					return Tuple.create(annotationMirror, element);
 				}
 			}
-			else if (processingEnv.getTypeUtils().isSameType(ruleDependenciesTypeElement.asType(), annotationMirror.getAnnotationType())) {
+			else if (ruleDependenciesTypeElement != null
+					&& isSameResolvedType(ruleDependenciesTypeElement.asType(), annotationMirror.getAnnotationType())) {
 				Map<? extends ExecutableElement, ? extends AnnotationValue> values = annotationMirror.getElementValues();
 				for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> value : values.entrySet()) {
-					if ("value()".equals(value.getKey().toString())) {
+					if (value.getKey().getSimpleName().contentEquals("value")) {
 						AnnotationValue annotationValue = value.getValue();
 						if (!(annotationValue.getValue() instanceof List)) {
 							processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected array of RuleDependency annotations for annotation property 'value()'.", dependency.getItem2(), annotationMirror, annotationValue);
@@ -539,19 +557,21 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 
 						List<?> annotationValueList = (List<?>)annotationValue.getValue();
 						for (Object obj : annotationValueList) {
-							if (!(obj instanceof AnnotationMirror)) {
+							Object raw = obj instanceof AnnotationValue ? ((AnnotationValue)obj).getValue() : obj;
+							if (!(raw instanceof AnnotationMirror)) {
 								processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected RuleDependency annotation mirror for element of property 'value()'.", dependency.getItem2(), annotationMirror, annotationValue);
 								break;
 							}
 
-							AnnotationValue element = findRuleDependencyProperty(dependency, (AnnotationMirror)obj, property);
+							AnnotationMirror nested = (AnnotationMirror)raw;
+							AnnotationValue element = findRuleDependencyProperty(dependency, nested, property);
 							if (element != null) {
-								return Tuple.create((AnnotationMirror)obj, element);
+								return Tuple.create(nested, element);
 							}
 						}
 					}
 					else {
-						processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, String.format("Unexpected annotation property %s.", value.getKey().toString()), dependency.getItem2(), annotationMirror, value.getValue());
+						processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, String.format(Locale.ROOT, "Unexpected annotation property %s.", value.getKey().toString()), dependency.getItem2(), annotationMirror, value.getValue());
 					}
 				}
 			}
@@ -566,90 +586,132 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 		AnnotationValue ruleValue = null;
 		AnnotationValue versionValue = null;
 		AnnotationValue dependentsValue = null;
+		EnumSet<Dependents> mirrorDependents = null;
 
 		Map<? extends ExecutableElement, ? extends AnnotationValue> values = annotationMirror.getElementValues();
 		for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> value : values.entrySet()) {
 			AnnotationValue annotationValue = value.getValue();
-			if ("rule()".equals(value.getKey().toString())) {
+			boolean matched = true;
+			if (value.getKey().getSimpleName().contentEquals("rule")) {
 				ruleValue = annotationValue;
-				if (!(annotationValue.getValue() instanceof Integer)) {
-					processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected int constant for annotation property 'rule()'.", dependency.getItem2(), annotationMirror, annotationValue);
-					return null;
-				}
-
-				if ((Integer)annotationValue.getValue() != dependency.getItem1().rule()) {
-					// this is a valid dependency annotation, but not the one we're looking for
-					return null;
-				}
+				matched = matchesIntProperty(dependency.getItem2(), annotationMirror, annotationValue, "rule", dependency.getItem1().rule());
 			}
-			else if ("recognizer()".equals(value.getKey().toString())) {
+			else if (value.getKey().getSimpleName().contentEquals("recognizer")) {
 				recognizerValue = annotationValue;
-				if (!(annotationValue.getValue() instanceof TypeMirror)) {
-					processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected Class constant for annotation property 'recognizer()'.", dependency.getItem2(), annotationMirror, annotationValue);
-					return null;
-				}
-
-				TypeMirror annotationRecognizer = (TypeMirror)annotationValue.getValue();
-				TypeMirror expectedRecognizer = getRecognizerType(dependency.getItem1());
-				if (!processingEnv.getTypeUtils().isSameType(expectedRecognizer, annotationRecognizer)) {
-					// this is a valid dependency annotation, but not the one we're looking for
-					return null;
-				}
+				matched = matchesRecognizerProperty(dependency, annotationMirror, annotationValue);
 			}
-			else if ("version()".equals(value.getKey().toString())) {
+			else if (value.getKey().getSimpleName().contentEquals("version")) {
 				versionValue = annotationValue;
-				if (!(annotationValue.getValue() instanceof Integer)) {
-					processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected int constant for annotation property 'version()'.", dependency.getItem2(), annotationMirror, annotationValue);
-					return null;
-				}
-
-				if ((Integer)annotationValue.getValue() != dependency.getItem1().version()) {
-					// this is a valid dependency annotation, but not the one we're looking for
-					return null;
-				}
+				matched = matchesIntProperty(dependency.getItem2(), annotationMirror, annotationValue, "version", dependency.getItem1().version());
+			}
+			else if (value.getKey().getSimpleName().contentEquals("dependents")) {
+				dependentsValue = annotationValue;
+				mirrorDependents = parseDependentsAnnotationValue(dependency.getItem2(), annotationMirror, annotationValue);
+				matched = mirrorDependents != null;
+			}
+			if (!matched) {
+				return null;
 			}
 		}
 
-		if (recognizerValue != null) {
-			if (property == RuleDependencyProperty.RECOGNIZER) {
-				return recognizerValue;
-			}
-			else if (ruleValue != null) {
-				if (property == RuleDependencyProperty.RULE) {
-					return ruleValue;
-				}
-				else if (versionValue != null) {
-					if (property == RuleDependencyProperty.VERSION) {
-						return versionValue;
-					}
-					else if (property == RuleDependencyProperty.DEPENDENTS) {
-						return dependentsValue;
-					}
-				}
-			}
+		if (!matchesExpectedDependents(dependency.getItem1(), mirrorDependents)) {
+			return null;
 		}
 
+		return selectMatchedPropertyValue(dependency, annotationMirror, property,
+			recognizerValue, ruleValue, versionValue, dependentsValue);
+	}
+
+	private boolean matchesIntProperty(Element element, AnnotationMirror annotationMirror, AnnotationValue annotationValue, String propertyName, int expectedValue) {
+		if (!(annotationValue.getValue() instanceof Integer)) {
+			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING,
+				String.format(Locale.ROOT, "Expected int constant for annotation property '%s()'.", propertyName),
+				element, annotationMirror, annotationValue);
+			return false;
+		}
+
+		return (Integer)annotationValue.getValue() == expectedValue;
+	}
+
+	private boolean matchesRecognizerProperty(Tuple2<RuleDependency, Element> dependency, AnnotationMirror annotationMirror, AnnotationValue annotationValue) {
+		if (!(annotationValue.getValue() instanceof TypeMirror)) {
+			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected Class constant for annotation property 'recognizer()'.", dependency.getItem2(), annotationMirror, annotationValue);
+			return false;
+		}
+
+		TypeMirror annotationRecognizer = (TypeMirror)annotationValue.getValue();
+		TypeMirror expectedRecognizer = getRecognizerType(dependency.getItem1());
+		return isSameResolvedType(expectedRecognizer, annotationRecognizer);
+	}
+
+	private static boolean matchesExpectedDependents(RuleDependency dependency, @Nullable EnumSet<Dependents> mirrorDependents) {
+		Set<Dependents> actualDependents = mirrorDependents != null ? mirrorDependents : DEFAULT_DEPENDENTS;
+		Dependents[] expectedArray = dependency.dependents();
+		EnumSet<Dependents> expectedDependents = (expectedArray == null || expectedArray.length == 0)
+			? EnumSet.noneOf(Dependents.class)
+			: EnumSet.copyOf(Arrays.asList(expectedArray));
+		return expectedDependents.equals(actualDependents);
+	}
+
+	@Nullable
+	private AnnotationValue selectMatchedPropertyValue(
+			Tuple2<RuleDependency, Element> dependency,
+			AnnotationMirror annotationMirror,
+			RuleDependencyProperty property,
+			@Nullable AnnotationValue recognizerValue,
+			@Nullable AnnotationValue ruleValue,
+			@Nullable AnnotationValue versionValue,
+			@Nullable AnnotationValue dependentsValue) {
 		if (recognizerValue == null) {
 			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Could not find 'recognizer()' element in annotation.", dependency.getItem2(), annotationMirror);
 		}
-
 		if (property == RuleDependencyProperty.RECOGNIZER) {
-			return null;
+			return recognizerValue;
 		}
-
 		if (ruleValue == null) {
 			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Could not find 'rule()' element in annotation.", dependency.getItem2(), annotationMirror);
 		}
-
 		if (property == RuleDependencyProperty.RULE) {
-			return null;
+			return recognizerValue != null ? ruleValue : null;
 		}
-
 		if (versionValue == null) {
 			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Could not find 'version()' element in annotation.", dependency.getItem2(), annotationMirror);
 		}
+		if (recognizerValue == null || ruleValue == null || versionValue == null) {
+			return null;
+		}
+		return property == RuleDependencyProperty.VERSION ? versionValue : dependentsValue;
+	}
 
-		return null;
+	@Nullable
+	private EnumSet<Dependents> parseDependentsAnnotationValue(Element element, AnnotationMirror annotationMirror, AnnotationValue annotationValue) {
+		if (!(annotationValue.getValue() instanceof List)) {
+			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected array of Dependents enum constants for annotation property 'dependents()'.", element, annotationMirror, annotationValue);
+			return null;
+		}
+
+		EnumSet<Dependents> result = EnumSet.noneOf(Dependents.class);
+		List<?> items = (List<?>)annotationValue.getValue();
+		for (Object item : items) {
+			Object raw = item instanceof AnnotationValue ? ((AnnotationValue)item).getValue() : item;
+			if (!(raw instanceof VariableElement)) {
+				processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, "Expected Dependents enum constant for element of property 'dependents()'.", element, annotationMirror, annotationValue);
+				return null;
+			}
+
+			String enumName = ((VariableElement)raw).getSimpleName().toString();
+			try {
+				result.add(Dependents.valueOf(enumName));
+			}
+			catch (IllegalArgumentException ex) {
+				processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING,
+					String.format(Locale.ROOT, "Unknown Dependents enum constant '%s' for annotation property 'dependents()'.", enumName),
+					element, annotationMirror, annotationValue);
+				return null;
+			}
+		}
+
+		return result;
 	}
 
 	private RuleRelations extractRuleRelations(TypeMirror recognizer) {
@@ -679,7 +741,12 @@ public class RuleDependencyProcessor extends AbstractProcessor {
 	}
 
 	private String getSerializedATN(TypeMirror recognizerClass) {
-		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers((TypeElement)processingEnv.getTypeUtils().asElement(recognizerClass));
+		TypeElement recognizerElement = asTypeElement(recognizerClass);
+		if (recognizerElement == null) {
+			return null;
+		}
+
+		List<? extends Element> elements = processingEnv.getElementUtils().getAllMembers(recognizerElement);
 		for (Element element : elements) {
 			if (element.getKind() != ElementKind.FIELD) {
 				continue;

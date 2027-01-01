@@ -60,7 +60,7 @@ Also in the same 9-scenario suite: **`1.68×`** faster parse + full `ParseTreeWa
 
 ## Maven Artifacts and Quick Start
 
-Published modular artifacts are available on Maven Central under group ID `me.sunlan` (latest tag **`4.13.2.24`**; Maven Central publishes modular JARs only—standalone `-complete.jar` is a local/CLI shaded artifact). See [GitHub Releases](https://github.com/daniellansun/antlr4/releases) for release history.
+Published artifacts are available on Maven Central under group ID `me.sunlan` (latest tag **`4.13.2.24`**; prefer the modular JARs for library/build-tool dependencies—a standalone CLI classified artifact `me.sunlan:antlr4:<version>:complete` is also published alongside them, matching upstream `org.antlr:antlr4:<version>:complete`). See [GitHub Releases](https://github.com/daniellansun/antlr4/releases) for release history.
 
 ### Maven
 
@@ -193,15 +193,14 @@ Full architecture details live in [Optimized Fork Technical Reference](doc/optim
 
 ## Building and Testing from Source
 
-Requires **JDK 8** and **Maven 3.9+** (`MAVEN_OPTS="-Xmx1g"` recommended; published JARs run on **Java 8+**, CI tested on JDK 8, 11, 17, 21, and 25):
+Requires **JDK 8** and **Maven 3.9.2+** (`MAVEN_OPTS="-Xmx1g"` recommended; published JARs run on **Java 8+**, CI tested on JDK 8, 11, 17, 21, and 25):
 
 ```bash
-# After first-time version bootstrap (see doc/building-antlr.md)
-mvn clean install -DskipTests -Dgpg.skip=true
+mvn clean install -DskipTests
 ./test.sh
 ```
 
-For first-time version bootstrap order, repository module layout, CI/JaCoCo flags, JMH microbenchmarks, and contribution guidelines, see [Building ANTLR from Source](doc/building-antlr.md), [Project Unit Tests](doc/antlr-project-testing.md), [Releasing ANTLR](doc/releasing-antlr.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
+For repository module layout, `-Prelease` verification, CI/JaCoCo flags, JMH microbenchmarks, and contribution guidelines, see [Building ANTLR from Source](doc/building-antlr.md), [Project Unit Tests](doc/antlr-project-testing.md), [Releasing ANTLR](doc/releasing-antlr.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

@@ -125,7 +125,7 @@ public class TestFlatCstPolishOpt {
 			atn.defineDecisionState(starBody);
 
 			rProg.addTransition(new EpsilonTransition(callOpt));
-			callOpt.addTransition(new RuleTransition(rOpt, 0, afterOpt));
+			callOpt.addTransition(new RuleTransition(rOpt, 0, 0, afterOpt));
 			afterOpt.addTransition(new EpsilonTransition(starEntry));
 			starEntry.addTransition(new EpsilonTransition(starBody));
 			starEntry.addTransition(new EpsilonTransition(semiSt));
@@ -137,7 +137,7 @@ public class TestFlatCstPolishOpt {
 			eofSt.addTransition(new AtomTransition(rProgStop, Token.EOF));
 
 			// wrap : optPart ;
-			rWrap.addTransition(new RuleTransition(rOpt, 0, rWrapStop));
+			rWrap.addTransition(new RuleTransition(rOpt, 0, 0, rWrapStop));
 
 			sStarStart = starEntry.stateNumber;
 			sStarTok = starTok.stateNumber;

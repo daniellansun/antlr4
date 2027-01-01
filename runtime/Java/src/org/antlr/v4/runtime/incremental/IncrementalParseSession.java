@@ -30,7 +30,7 @@ import java.util.Objects;
 /**
  * Formally sound incremental {@code ALL(*)} parse-session coordinator enforcing
  * Invariants {@code P-1}–{@code P-7} via a zero-allocation monotonic
- * {@link OldTreeCursor} over the previous {@link GreenCst} ({@code NG11}).
+ * {@code OldTreeCursor} over the previous {@link GreenCst} ({@code NG11}).
  *
  * @since 4.13.2.25
  */

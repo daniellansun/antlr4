@@ -267,7 +267,7 @@ public class TestF12PredicateCseAndMixedTree {
 			this.customAtn = atn;
 			this.calls = calls;
 		}
-		@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+		@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 		@Override public Vocabulary getVocabulary() { return VOCAB; }
 		@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 		@Override public String getGrammarFileName() { return "GeneratedStyle.g4"; }
@@ -344,7 +344,7 @@ public class TestF12PredicateCseAndMixedTree {
 			super(input);
 			this.atn = atn;
 		}
-		@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+		@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 		@Override public String[] getRuleNames() { return new String[] { "r0" }; }
 		@Override public String getGrammarFileName() { return "ShadowEof.g4"; }
 		@Override public ATN getATN() { return atn; }
@@ -549,7 +549,7 @@ public class TestF12PredicateCseAndMixedTree {
 		// resolves F12TopLevelTestLexer.A (token), F12TopLevelTestLexer.COMMENTS (static channelNames),
 		// rejects F12TopLevelTestLexer.NOT_A_CHANNEL and non-Lexer class ATN.A!
 		Parser topLevelRefParser = new Parser(subStream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
 			@Override public String getGrammarFileName() { return "TopLexRef.g4"; }
 			@Override public ATN getATN() { return new ATN(ATNType.PARSER, 2); } // 0 ATN predicates -> maxPredIndex < 0 + ad-hoc!
@@ -611,7 +611,7 @@ public class TestF12PredicateCseAndMixedTree {
 		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(
 			Arrays.<Token>asList(new CommonToken(1, "a"))));
 		Parser p = new Parser(stream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "Col.g4"; }
 			@Override public ATN getATN() { return atn; }
@@ -769,7 +769,7 @@ public class TestF12PredicateCseAndMixedTree {
 		final PredicateCseSupport.PredicateCseTable[] reentCseRef = new PredicateCseSupport.PredicateCseTable[1];
 		final int[] reentCalls = new int[1];
 		Parser reentParser = new Parser(stream3) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "ReentCross.g4"; }
 			@Override public ATN getATN() { return atn; }
@@ -824,7 +824,7 @@ public class TestF12PredicateCseAndMixedTree {
 		final int[] npeCalls = new int[1];
 		CommonTokenStream npeStream = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
 		Parser npeParser = new Parser(npeStream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "Npe.g4"; }
 			@Override public ATN getATN() { return excAtn; }
@@ -859,7 +859,7 @@ public class TestF12PredicateCseAndMixedTree {
 		CommonTokenStream mutStream = new CommonTokenStream(new ListTokenSource(
 			Arrays.<Token>asList(mutableTok, new CommonToken(2, "b"))));
 		Parser mutParser = new Parser(mutStream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "Mut.g4"; }
 			@Override public ATN getATN() { return mutAtn; }
@@ -891,7 +891,7 @@ public class TestF12PredicateCseAndMixedTree {
 		ctxPredAtn.addState(ctxSt);
 		ctxSt.addTransition(new PredicateTransition(ctxPredAtn.ruleToStopState[1], 1, 9, true));
 		Parser ctxParser = new Parser(mutStream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0", "r1" }; }
 			@Override public String getGrammarFileName() { return "CtxPred.g4"; }
 			@Override public ATN getATN() { return ctxPredAtn; }
@@ -941,7 +941,7 @@ public class TestF12PredicateCseAndMixedTree {
 		CommonTokenStream stream = new CommonTokenStream(new ListTokenSource(
 			Arrays.<Token>asList(new CommonToken(1, "a"))));
 		Parser maxIdxParser = new Parser(stream) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
 			@Override public String getGrammarFileName() { return "MaxPredIdx.g4"; }
 			@Override public ATN getATN() { return maxIdxAtn; }

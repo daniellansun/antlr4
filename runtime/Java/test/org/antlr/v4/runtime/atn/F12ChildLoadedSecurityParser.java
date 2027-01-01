@@ -37,7 +37,7 @@ public final class F12ChildLoadedSecurityParser extends Parser {
 		this.atn = a;
 	}
 
-	@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A" }; }
+	@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A" }; }
 	@Override public Vocabulary getVocabulary() { return VOCAB; }
 	@Override public String[] getRuleNames() { return new String[] { "r0" }; }
 	@Override public String getGrammarFileName() { return "ChildSec.g4"; }

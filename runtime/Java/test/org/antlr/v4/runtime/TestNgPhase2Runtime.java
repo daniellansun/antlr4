@@ -335,9 +335,9 @@ public class TestNgPhase2Runtime {
 		ParserRuleContext outer = new ParserRuleContext();
 		ParserRuleContext wide = new ParserRuleContext(outer, 0);
 		for (int i = 0; i < 10; i++) {
-			wide.addChild(new CommonToken(T_ID, "k" + i));
+			wide.addChild(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_ID, "k" + i)));
 		}
-		wide.addChild(new CommonToken(T_BEGIN, "begin")); // child #10 (> 8)
+		wide.addChild(new org.antlr.v4.runtime.tree.TerminalNodeImpl(new CommonToken(T_BEGIN, "begin"))); // child #10 (> 8)
 		outer.addChild(wide);
 		p._ctx = outer;
 		assertEquals("Opener beyond child index 8 in subrule must still protect matching closer",

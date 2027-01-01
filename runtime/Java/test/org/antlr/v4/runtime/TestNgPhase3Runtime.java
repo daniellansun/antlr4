@@ -384,7 +384,7 @@ public class TestNgPhase3Runtime {
 		loopEntry.addTransition(new EpsilonTransition(afterLoop));
 		BasicState callStmt = addState(atn, new BasicState(), 0);
 		loopBlk.addTransition(new EpsilonTransition(callStmt));
-		callStmt.addTransition(new RuleTransition(stmtStart, 1, loopEnd));
+		callStmt.addTransition(new RuleTransition(stmtStart, 1, 0, loopEnd));
 		loopEnd.addTransition(new EpsilonTransition(loopBack));
 		loopBack.addTransition(new EpsilonTransition(loopEntry));
 		afterLoop.addTransition(new EpsilonTransition(beforeEof));

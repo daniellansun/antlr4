@@ -64,7 +64,8 @@ jobs:
           path: ~/.cache/apache-maven-${{ env.MAVEN_VERSION }}
           key: maven-bin-${{ runner.os }}-${{ runner.arch }}-${{ env.MAVEN_VERSION }}-${{ env.MAVEN_SHA512 }}
       - name: Install Maven (${{ env.MAVEN_VERSION }})
-        # maven-surefire-plugin 3.7.0 refuses Maven older than 3.9.0.
+        # central-publishing-maven-plugin 0.12.0 enforces Maven >= 3.9.2 (via maven-enforcer-plugin);
+        # maven-surefire-plugin 3.7.0 also requires Maven >= 3.9.0.
         # 3.9.16 is the current 3.9 line and still runs on JDK 8.
         # Download CDN-first (Maven Central -> Apache CDN -> Archive fallback) with SHA-512 verification.
         shell: bash
@@ -129,31 +130,31 @@ jobs:
             echo "=== Test JDK (Surefire fork) ==="
             "${{ steps.setup-test-java.outputs.path }}/bin/java" -version
           fi
-      - name: Test with Maven (JDK 8 + JaCoCo)
+      - name: Verify with Maven (JDK 8 + JaCoCo)
         if: matrix.java == '8'
         env:
-          # JVM opts for Maven + surefire forks; headless avoids AWT crashes on CI runners
+          # JVM opts for Maven + surefire/failsafe forks; headless avoids AWT crashes on CI runners
           MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
         # ENABLE_JACOCO must be a Maven property (profile activation), not only a JVM flag.
         # JDK_SOURCE_ROOT is resolved relative to each module's basedir (tool/ -> ../runtime/Java/src).
         # performance.package= keeps TestPerformance from scanning a large package tree.
         run: >
-          mvn test
+          mvn verify
           -DENABLE_JACOCO=true
           -Dantlr.testinprocess=true
           -Djava.awt.headless=true
           -DJDK_SOURCE_ROOT=../runtime/Java/src
           -Dperformance.package=
         timeout-minutes: 60
-      - name: Test with Maven (Built with JDK 8, Run on JDK ${{ matrix.java }})
+      - name: Verify with Maven (Built with JDK 8, Run on JDK ${{ matrix.java }})
         if: matrix.java != '8'
         env:
           MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
           TEST_JVM: ${{ steps.setup-test-java.outputs.path }}/bin/java
-        # Maven compiles and packages with JDK 8 (major 52), while Surefire forks
-        # the target JDK (11/17/21/25) via -Djvm to execute all reactor unit tests.
+        # Maven compiles and packages with JDK 8 (major 52), while Surefire/Failsafe fork
+        # the target JDK (11/17/21/25) via -Djvm to execute all reactor unit & OSGi/packaging ITs.
         run: >
-          mvn test
+          mvn verify
           -Djvm="$TEST_JVM"
           -DargLine="-ea -Djava.awt.headless=true"
           -Dantlr.testinprocess=true
@@ -172,3 +173,23 @@ jobs:
           files: runtime/Java/target/site/jacoco/jacoco.xml,tool/target/site/jacoco/jacoco.xml
           fail_ci_if_error: true
           verbose: true
+      - name: Verify Reproducible Builds & Release Packaging (Gate G5 / -Prelease)
+        if: matrix.java == '8'
+        shell: bash
+        env:
+          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+        run: |
+          set -euo pipefail
+          PROJECT_VER="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.version)"
+          cleanup_non_snapshot() {
+            if [[ "${PROJECT_VER}" != *-SNAPSHOT ]]; then
+              rm -rf "${HOME}/.m2/repository/me/sunlan"/*/"${PROJECT_VER}"
+            fi
+          }
+          trap cleanup_non_snapshot EXIT
+          mvn artifact:check-buildplan
+          TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -DskipTests -DskipITs
+          TZ=America/Los_Angeles mvn clean verify artifact:compare -Prelease -Dgpg.skip=true \
+            -Dtest=NonExistentUnitTest -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dbuildinfo.ignoreJavadoc=false
+        timeout-minutes: 30

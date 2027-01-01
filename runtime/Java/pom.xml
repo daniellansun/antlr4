@@ -18,11 +18,9 @@
 
     <name>ANTLR 4 Runtime (Optimized)</name>
     <description>The ANTLR 4 Runtime (Optimized)</description>
-    <packaging>bundle</packaging>
+    <packaging>jar</packaging>
 
     <properties>
-        <!-- Assumes dot is in the system path, or specified for the build. -->
-        <dot.path>dot</dot.path>
         <!--
           Previously released me.sunlan:antlr4-maven-plugin used to generate
           XPathLexer.g4. Must stay strictly prior to ${project.version} so
@@ -34,139 +32,51 @@
 
     <dependencies>
         <dependency>
-            <groupId>me.sunlan</groupId>
-            <artifactId>antlr4-annotations</artifactId>
-            <version>${project.version}</version>
-            <scope>compile</scope>
-            <optional>true</optional>
-        </dependency>
-
-        <dependency>
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.felix</groupId>
+            <artifactId>org.apache.felix.framework</artifactId>
+            <version>7.0.5</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
 
     <profiles>
         <profile>
-            <id>jacoco</id>
+            <id>jdk9plus-null-processor</id>
             <activation>
-                <property>
-                    <name>ENABLE_JACOCO</name>
-                    <value>true</value>
-                </property>
+                <jdk>[9,)</jdk>
             </activation>
             <build>
                 <plugins>
                     <plugin>
-                        <groupId>org.jacoco</groupId>
-                        <artifactId>jacoco-maven-plugin</artifactId>
-                        <version>0.8.16</version>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
                         <executions>
                             <execution>
+                                <id>compile-null-processor</id>
+                                <phase>process-sources</phase>
                                 <goals>
-                                    <goal>prepare-agent</goal>
+                                    <goal>run</goal>
                                 </goals>
-                            </execution>
-                            <execution>
-                                <id>report</id>
-                                <phase>test</phase>
-                                <goals>
-                                    <goal>report</goal>
-                                </goals>
-                                <configuration>
-                                    <!-- Tests live in the same packages as main (Test*.java). -->
-                                    <excludes>
-                                        <exclude>**/Test*.class</exclude>
-                                        <exclude>**/*Test.class</exclude>
-                                    </excludes>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-surefire-plugin</artifactId>
-                        <configuration>
-                            <!-- @{argLine} is the JaCoCo agent. -ea executes assert statements. -->
-                            <argLine>@{argLine} -ea</argLine>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-        <profile>
-            <id>sonatype-oss-release</id>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>us.bryon</groupId>
-                        <artifactId>graphviz-maven-plugin</artifactId>
-                        <version>1.0</version>
-                        <executions>
-                            <execution>
-                                <goals>
-                                    <goal>dot</goal>
-                                </goals>
-                                <configuration>
-                                    <dot>${dot.path}</dot>
-                                    <destdir>${project.build.directory}/apidocs</destdir>
-                                    <output>svg</output>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-javadoc-plugin</artifactId>
-                        <configuration>
-                            <includeDependencySources>true</includeDependencySources>
-                            <dependencySourceIncludes>
-                                <dependencySourceInclude>org.antlr:*</dependencySourceInclude>
-                            </dependencySourceIncludes>
-                        </configuration>
-                    </plugin>
-
-                    <!--
-                      Complete classifier: embed optional annotations into the
-                      self-contained runtime artifact.
-                    -->
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-shade-plugin</artifactId>
-                        <version>3.6.2</version>
-                        <inherited>false</inherited>
-                        <executions>
-                            <execution>
-                                <id>shade-complete</id>
-                                <phase>package</phase>
-                                <goals>
-                                    <goal>shade</goal>
-                                </goals>
-                                <configuration>
-                                    <minimizeJar>false</minimizeJar>
-                                    <createDependencyReducedPom>false</createDependencyReducedPom>
-                                    <shadedArtifactAttached>true</shadedArtifactAttached>
-                                    <createSourcesJar>true</createSourcesJar>
-                                    <shadedClassifierName>complete</shadedClassifierName>
-                                    <artifactSet>
-                                        <includes>
-                                            <include>me.sunlan:antlr4-annotations</include>
-                                        </includes>
-                                    </artifactSet>
-                                    <filters>
-                                        <filter>
-                                            <artifact>me.sunlan:antlr4-annotations</artifact>
-                                            <excludes>
-                                                <exclude>META-INF/MANIFEST.MF</exclude>
-                                            </excludes>
-                                        </filter>
-                                    </filters>
-                                    <transformers>
-                                        <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
-                                    </transformers>
+                                <configuration combine.self="override">
+                                    <target>
+                                        <mkdir dir="${project.build.directory}/null-processor-classes"/>
+                                        <javac srcdir="${project.basedir}/src"
+                                               destdir="${project.build.directory}/null-processor-classes"
+                                               fork="true"
+                                               includeantruntime="false"
+                                               release="8"
+                                               encoding="UTF-8">
+                                            <include name="org/antlr/v4/runtime/misc/NotNull.java"/>
+                                            <include name="org/antlr/v4/runtime/misc/Nullable.java"/>
+                                            <include name="org/antlr/v4/runtime/misc/NullUsageProcessor.java"/>
+                                            <compilerarg value="-proc:none"/>
+                                        </javac>
+                                    </target>
                                 </configuration>
                             </execution>
                         </executions>
@@ -193,6 +103,13 @@
                     <include>META-INF/antlr4-runtime.properties</include>
                 </includes>
             </resource>
+            <resource>
+                <directory>${project.basedir}/../..</directory>
+                <includes>
+                    <include>LICENSE.txt</include>
+                </includes>
+                <targetPath>META-INF</targetPath>
+            </resource>
         </resources>
 
         <testSourceDirectory>test</testSourceDirectory>
@@ -206,12 +123,44 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <compilerArgs>
-                        <compilerArg>-processor</compilerArg>
-                        <compilerArg>org.antlr.v4.runtime.misc.NullUsageProcessor</compilerArg>
-                    </compilerArgs>
-                </configuration>
+                <executions>
+                    <execution>
+                        <id>default-compile</id>
+                        <phase>compile</phase>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
+                        <configuration>
+                            <!--
+                              combine.children="append" preserves root -Xlint/-Xlint:-serial while running
+                              Pass 2 with the Pass 1 NullUsageProcessor. -Xlint:-processing silences the
+                              unavoidable unclaimed SupportedAnnotationTypes notice on the two processors.
+                            -->
+                            <compilerArgs combine.children="append">
+                                <arg>-processorpath</arg>
+                                <arg>${project.build.directory}/null-processor-classes</arg>
+                                <arg>-processor</arg>
+                                <arg>org.antlr.v4.runtime.misc.NullUsageProcessor</arg>
+                                <arg>-Xlint:-processing</arg>
+                            </compilerArgs>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>default-testCompile</id>
+                        <phase>test-compile</phase>
+                        <goals>
+                            <goal>testCompile</goal>
+                        </goals>
+                        <configuration>
+                            <!--
+                              Prevents JDK 8-22 SPI auto-discovery of RuleDependencyProcessor from failing
+                              on intentionally broken @RuleDependency fixtures and avoids -Xlint:processing
+                              warnings on JUnit annotations.
+                            -->
+                            <proc>none</proc>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
 
             <plugin>
@@ -253,12 +202,38 @@
                 </executions>
             </plugin>
 
-            <!-- Fail the build if the runtime jar lacks JPMS Automatic-Module-Name or includes any HPPC/shaded entries. -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-antrun-plugin</artifactId>
-                <version>3.2.0</version>
                 <executions>
+                    <!-- Pass 1: compile the 3 self-contained null-annotation sources into an isolated staging dir. -->
+                    <execution>
+                        <id>compile-null-processor</id>
+                        <phase>process-sources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <mkdir dir="${project.build.directory}/null-processor-classes"/>
+                                <javac srcdir="${project.basedir}/src"
+                                       destdir="${project.build.directory}/null-processor-classes"
+                                       fork="true"
+                                       includeantruntime="false"
+                                       source="1.8"
+                                       target="1.8"
+                                       encoding="UTF-8">
+                                    <include name="org/antlr/v4/runtime/misc/NotNull.java"/>
+                                    <include name="org/antlr/v4/runtime/misc/Nullable.java"/>
+                                    <include name="org/antlr/v4/runtime/misc/NullUsageProcessor.java"/>
+                                    <compilerarg value="-proc:none"/>
+                                    <compilerarg value="-Xlint:-options"/>
+                                </javac>
+                            </target>
+                        </configuration>
+                    </execution>
+
+                    <!-- Fail the build if the runtime jar lacks JPMS Automatic-Module-Name or includes any HPPC/shaded entries. -->
                     <execution>
                         <id>verify-runtime-jar</id>
                         <phase>verify</phase>
@@ -310,12 +285,81 @@
             <plugin>
                 <groupId>org.apache.felix</groupId>
                 <artifactId>maven-bundle-plugin</artifactId>
-                <configuration>
-                    <instructions>
-                        <Automatic-Module-Name>org.antlr.antlr4.runtime</Automatic-Module-Name>
-                        <_removeheaders>Bnd-LastModified,Built-By</_removeheaders>
-                    </instructions>
-                </configuration>
+                <executions>
+                    <execution>
+                        <id>bundle-manifest</id>
+                        <phase>process-classes</phase>
+                        <goals>
+                            <goal>manifest</goal>
+                        </goals>
+                        <configuration>
+                            <manifestLocation>${project.build.directory}/osgi</manifestLocation>
+                            <instructions>
+                                <Automatic-Module-Name>org.antlr.antlr4.runtime</Automatic-Module-Name>
+                                <Bundle-SymbolicName>me.sunlan.antlr4-runtime</Bundle-SymbolicName>
+                                <Export-Package>
+                                    org.antlr.v4.runtime;-noimport:=true,
+                                    org.antlr.v4.runtime.*;-noimport:=true
+                                </Export-Package>
+                                <!--
+                                  Trailing '*' is a Bnd catch-all instruction (never emitted literally);
+                                  kept mandatory so accidental non-java.* deps fail Gates G1 & G2.
+                                -->
+                                <Import-Package>
+                                    org.antlr.v4.gui;resolution:=optional,
+                                    javax.annotation.processing;resolution:=optional,
+                                    javax.lang.model;resolution:=optional,
+                                    javax.lang.model.*;resolution:=optional,
+                                    javax.tools;resolution:=optional,
+                                    *
+                                </Import-Package>
+                                <!--
+                                  Use Bnd's $(...) macro syntax (not ${...}) so Maven POM interpolation
+                                  never intercepts Bundle-Version.
+                                -->
+                                <Provide-Capability>
+                                    me.sunlan.antlr4.runtime;version:Version="$(Bundle-Version)"
+                                </Provide-Capability>
+                                <_removeheaders>Include-Resource,Private-Package,Ignore-Package,Bnd-LastModified,Built-By,Build-Jdk</_removeheaders>
+                            </instructions>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-jar</id>
+                        <configuration>
+                            <archive>
+                                <manifestFile>${project.build.directory}/osgi/MANIFEST.MF</manifestFile>
+                            </archive>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                        <configuration>
+                            <systemPropertyVariables>
+                                <antlr4.runtime.jar>${project.build.directory}/${project.build.finalName}.jar</antlr4.runtime.jar>
+                                <antlr4.project.version>${project.version}</antlr4.project.version>
+                                <antlr4.output.timestamp>${project.build.outputTimestamp}</antlr4.output.timestamp>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

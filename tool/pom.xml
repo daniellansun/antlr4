@@ -31,13 +31,6 @@
             <scope>compile</scope>
         </dependency>
         <dependency>
-            <groupId>me.sunlan</groupId>
-            <artifactId>antlr4-annotations</artifactId>
-            <version>${project.version}</version>
-            <scope>compile</scope>
-            <optional>true</optional>
-        </dependency>
-        <dependency>
             <groupId>org.antlr</groupId>
             <artifactId>antlr-runtime</artifactId>
             <version>3.5.3</version>
@@ -65,65 +58,52 @@
 
     <profiles>
         <profile>
-            <id>sonatype-oss-release</id>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-javadoc-plugin</artifactId>
-                        <configuration>
-                            <includeDependencySources>true</includeDependencySources>
-                            <dependencySourceIncludes>
-                                <dependencySourceInclude>me.sunlan:antlr4-*</dependencySourceInclude>
-                            </dependencySourceIncludes>
-                        </configuration>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-
-        <profile>
-            <id>jacoco</id>
+            <id>jdk9plus-testgen</id>
             <activation>
-                <property>
-                    <name>ENABLE_JACOCO</name>
-                    <value>true</value>
-                </property>
+                <jdk>[9,)</jdk>
             </activation>
             <build>
                 <plugins>
                     <plugin>
-                        <groupId>org.jacoco</groupId>
-                        <artifactId>jacoco-maven-plugin</artifactId>
-                        <version>0.8.16</version>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
                         <executions>
                             <execution>
+                                <id>generate-runtime-tests</id>
+                                <phase>generate-test-sources</phase>
                                 <goals>
-                                    <goal>prepare-agent</goal>
+                                    <goal>run</goal>
                                 </goals>
-                            </execution>
-                            <execution>
-                                <id>report</id>
-                                <phase>test</phase>
-                                <goals>
-                                    <goal>report</goal>
-                                </goals>
-                                <configuration>
-                                    <excludes>
-                                        <exclude>**/Test*.class</exclude>
-                                        <exclude>**/*Test.class</exclude>
-                                    </excludes>
+                                <configuration combine.self="override">
+                                    <skip>${maven.test.skip}</skip>
+                                    <target>
+                                        <mkdir dir="${project.build.directory}/testgen-classes"/>
+                                        <javac srcdir="${project.basedir}/../runtime-testsuite/src"
+                                               destdir="${project.build.directory}/testgen-classes"
+                                               classpathref="maven.compile.classpath"
+                                               fork="true"
+                                               includeantruntime="false"
+                                               release="8"
+                                               encoding="UTF-8">
+                                            <compilerarg value="-proc:none"/>
+                                        </javac>
+                                        <java classname="org.antlr.v4.testgen.TestGenerator"
+                                              fork="true"
+                                              failonerror="true">
+                                            <classpath>
+                                                <pathelement location="${project.build.directory}/testgen-classes"/>
+                                                <pathelement location="${project.basedir}/../runtime-testsuite/resources"/>
+                                                <path refid="maven.compile.classpath"/>
+                                            </classpath>
+                                            <arg value="${project.build.sourceEncoding}"/>
+                                            <arg value="${project.basedir}/test/org/antlr/v4/test/runtime/java/Java.test.stg"/>
+                                            <arg value="${project.build.directory}/generated-test-sources/antlr4-tests"/>
+                                            <arg value="false"/>
+                                        </java>
+                                    </target>
                                 </configuration>
                             </execution>
                         </executions>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-surefire-plugin</artifactId>
-                        <configuration>
-                            <!-- @{argLine} is the JaCoCo agent. -ea executes assert statements. -->
-                            <argLine>@{argLine} -ea</argLine>
-                        </configuration>
                     </plugin>
                 </plugins>
             </build>
@@ -167,6 +147,17 @@
         <resources>
             <resource>
                 <directory>resources</directory>
+                <excludes>
+                    <!-- Bundled exclusively into antlr4-complete.jar via maven-shade-plugin. -->
+                    <exclude>META-INF/THIRD-PARTY-LICENSES.txt</exclude>
+                </excludes>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/..</directory>
+                <includes>
+                    <include>LICENSE.txt</include>
+                </includes>
+                <targetPath>META-INF</targetPath>
             </resource>
         </resources>
 
@@ -178,6 +169,14 @@
         </testResources>
 
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <proc>none</proc>
+                </configuration>
+            </plugin>
+
             <plugin>
                 <groupId>org.antlr</groupId>
                 <artifactId>antlr3-maven-plugin</artifactId>
@@ -198,7 +197,6 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-antrun-plugin</artifactId>
-                <version>3.2.0</version>
                 <executions>
                     <execution>
                         <id>normalize-generated-sources</id>
@@ -258,20 +256,64 @@
                             </target>
                         </configuration>
                     </execution>
+                    <!--
+                      Compile and invoke runtime-testsuite's 5-file TestGenerator directly without
+                      declaring an unpublished <dependency> or ${project.version} Maven plugin (MNG-1911).
+                    -->
+                    <execution>
+                        <id>generate-runtime-tests</id>
+                        <phase>generate-test-sources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${maven.test.skip}</skip>
+                            <target>
+                                <mkdir dir="${project.build.directory}/testgen-classes"/>
+                                <javac srcdir="${project.basedir}/../runtime-testsuite/src"
+                                       destdir="${project.build.directory}/testgen-classes"
+                                       classpathref="maven.compile.classpath"
+                                       fork="true"
+                                       includeantruntime="false"
+                                       source="1.8"
+                                       target="1.8"
+                                       encoding="UTF-8">
+                                    <compilerarg value="-proc:none"/>
+                                    <compilerarg value="-Xlint:-options"/>
+                                </javac>
+                                <java classname="org.antlr.v4.testgen.TestGenerator"
+                                      fork="true"
+                                      failonerror="true">
+                                    <classpath>
+                                        <pathelement location="${project.build.directory}/testgen-classes"/>
+                                        <pathelement location="${project.basedir}/../runtime-testsuite/resources"/>
+                                        <path refid="maven.compile.classpath"/>
+                                    </classpath>
+                                    <arg value="${project.build.sourceEncoding}"/>
+                                    <arg value="${project.basedir}/test/org/antlr/v4/test/runtime/java/Java.test.stg"/>
+                                    <arg value="${project.build.directory}/generated-test-sources/antlr4-tests"/>
+                                    <arg value="false"/>
+                                </java>
+                            </target>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
 
             <plugin>
-                <groupId>me.sunlan</groupId>
-                <artifactId>antlr4-testgen-maven-plugin</artifactId>
-                <version>${project.version}</version>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
                 <executions>
                     <execution>
+                        <id>add-generated-runtime-tests</id>
+                        <phase>generate-test-sources</phase>
                         <goals>
-                            <goal>antlr4.testgen</goal>
+                            <goal>add-test-source</goal>
                         </goals>
                         <configuration>
-                            <runtimeTemplates>test/org/antlr/v4/test/runtime/java/Java.test.stg</runtimeTemplates>
+                            <sources>
+                                <source>${project.build.directory}/generated-test-sources/antlr4-tests</source>
+                            </sources>
                         </configuration>
                     </execution>
                 </executions>
@@ -294,18 +336,12 @@
                             </archive>
                         </configuration>
                     </execution>
-                    <execution>
-                        <goals>
-                            <goal>test-jar</goal>
-                        </goals>
-                    </execution>
                 </executions>
             </plugin>
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.6.2</version>
                 <inherited>false</inherited>
                 <executions>
                     <execution>
@@ -327,16 +363,28 @@
                                 <filter>
                                     <artifact>*:*</artifact>
                                     <excludes>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
                                         <exclude>META-INF/*.SF</exclude>
                                         <exclude>META-INF/*.DSA</exclude>
                                         <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/*.EC</exclude>
                                         <exclude>module-info.class</exclude>
                                         <exclude>META-INF/versions/*/module-info.class</exclude>
+                                    </excludes>
+                                </filter>
+                                <filter>
+                                    <artifact>me.sunlan:antlr4-runtime</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/LICENSE.txt</exclude>
                                     </excludes>
                                 </filter>
                             </filters>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/THIRD-PARTY-LICENSES.txt</resource>
+                                    <file>${project.basedir}/resources/META-INF/THIRD-PARTY-LICENSES.txt</file>
+                                </transformer>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>org.antlr.v4.Tool</mainClass>
                                     <manifestEntries>

@@ -287,7 +287,7 @@ public class TestB2ParserLlFastPaths {
 		CommonTokenStream predTokens = streamOf(1);
 		final boolean[] predVals = { false, true };
 		Parser predParser = new Parser(predTokens) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A", "B" }; }
 			@Override public String[] getRuleNames() { return new String[] { "s" }; }
 			@Override public String getGrammarFileName() { return "PredTest.g4"; }
 			@Override public ATN getATN() { return predAtn; }

@@ -61,7 +61,7 @@ public class TestNgPhase0Runtime {
 
 		// 2. All 4 CodePointCharStream implementations (String, 8-bit, 16-bit, 32-bit SMP)
 		String bmp = "var\u00E9_let";
-		CodePointCharStream strStream = (CodePointCharStream) CharStreams.fromString(bmp);
+		CodePointCharStream strStream = CharStreams.fromString(bmp);
 		CodePointCharStream byteStream = CodePointCharStream.fromBuffer(
 			CodePointBuffer.withBytes(ByteBuffer.wrap(bmp.getBytes(StandardCharsets.ISO_8859_1))));
 		CodePointCharStream charStream = CodePointCharStream.fromBuffer(
@@ -133,7 +133,7 @@ public class TestNgPhase0Runtime {
 
 	@Test
 	public void ng2PackedTokenListTextEqualsZeroMaterialization() {
-		CodePointCharStream cs = (CodePointCharStream) CharStreams.fromString("var record yield");
+		CodePointCharStream cs = CharStreams.fromString("var record yield");
 		Tuple2<TokenSource, CharStream> src = Tuple.<TokenSource, CharStream>create(null, cs);
 		TokenList list = new TokenList();
 		// Compact line-tracked record

@@ -20,9 +20,14 @@
     <description>A collection of tests for ANTLR 4 Runtime libraries.</description>
     <url>https://github.com/daniellansun/antlr4</url>
 
-    <prerequisites>
-        <maven>3.0</maven>
-    </prerequisites>
+    <properties>
+        <!-- Internal runtime test templates and generator: excluded from sources, Javadoc, GPG, and Central Portal. -->
+        <maven.source.skip>true</maven.source.skip>
+        <maven.javadoc.skip>true</maven.javadoc.skip>
+        <gpg.skip>true</gpg.skip>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <central.skipPublishing>true</central.skipPublishing>
+    </properties>
 
     <inceptionYear>2009</inceptionYear>
 
@@ -41,7 +46,7 @@
         </dependency>
 
     </dependencies>
-    
+
     <build>
         <sourceDirectory>src</sourceDirectory>
         <resources>
@@ -50,6 +55,13 @@
             </resource>
         </resources>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <proc>none</proc>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>

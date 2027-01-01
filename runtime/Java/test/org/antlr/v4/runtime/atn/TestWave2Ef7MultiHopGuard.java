@@ -42,7 +42,7 @@ public class TestWave2Ef7MultiHopGuard {
 
 	private static Parser dummyParser(ATN atn, TokenStream input) {
 		return new Parser(input) {
-			@Override public String[] getTokenNames() { return new String[0]; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[0]; }
 			@Override public String[] getRuleNames() {
 				String[] names = new String[atn.ruleToStartState.length];
 				for (int i = 0; i < names.length; i++) {

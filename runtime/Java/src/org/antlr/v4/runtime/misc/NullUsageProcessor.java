@@ -14,6 +14,7 @@ import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.NoType;
@@ -24,11 +25,12 @@ import javax.tools.Diagnostic;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -39,7 +41,7 @@ import java.util.Set;
  *
  * <ul>
  * <li><strong>Error</strong>: an element is annotated with both {@link NotNull} and {@link Nullable}.</li>
- * <li><strong>Error</strong>: an method which returns {@code void} is annotated with {@link NotNull} or {@link Nullable}.</li>
+ * <li><strong>Error</strong>: a method which returns {@code void} is annotated with {@link NotNull} or {@link Nullable}.</li>
  * <li><strong>Error</strong>: an element with a primitive type is annotated with {@link Nullable}.</li>
  * <li><strong>Error</strong>: a parameter is annotated with {@link NotNull}, but the method overrides or implements a method where the parameter is annotated {@link Nullable}.</li>
  * <li><strong>Error</strong>: a method is annotated with {@link Nullable}, but the method overrides or implements a method that is annotated with {@link NotNull}.</li>
@@ -52,7 +54,7 @@ import java.util.Set;
  *
  * <ul>
  * <li><strong>Warning</strong>: a parameter is not annotated, but the method overrides or implements a method where the parameter is annotated with {@link NotNull} or {@link Nullable}.</li>
- * <li><strong>Warning</strong>: a method is not annotated, but the method overrides or implements a method that is annotated with with {@link NotNull} or {@link Nullable}.</li>
+ * <li><strong>Warning</strong>: a method is not annotated, but the method overrides or implements a method that is annotated with {@link NotNull} or {@link Nullable}.</li>
  * </ul>
  *
  * @author Sam Harwell
@@ -72,55 +74,55 @@ public class NullUsageProcessor extends AbstractProcessor {
 	private TypeElement nullableType;
 
 	/**
-	 * Creates a processor. Annotation types are resolved on the first round.
+	 * Creates a processor. Annotation types are resolved on each active round.
 	 */
 	public NullUsageProcessor() {
 	}
 
 	/**
-	 * Returns the newest Java source version this processor understands, capped at Java 8.
+	 * Returns the newest Java source version supported by the running compiler.
 	 *
-	 * @return the newest Java source version this processor understands, capped at Java 8
+	 * @return {@link SourceVersion#latestSupported()}
 	 */
 	@Override
 	public SourceVersion getSupportedSourceVersion() {
-		SourceVersion latestSupported = SourceVersion.latestSupported();
-
-		if (latestSupported.ordinal() <= 6) {
-			return SourceVersion.RELEASE_6;
-		}
-		else if (latestSupported.ordinal() <= 8) {
-			return latestSupported;
-		}
-		else {
-			// this annotation processor is tested through Java 8
-			return SourceVersion.values()[8];
-		}
+		return SourceVersion.latestSupported();
 	}
 
 	/**
-	 * Checks {@code NotNull} and {@code Nullable} uses in this round and returns {@code true} so later processors do not see them.
+	 * Checks {@code NotNull} and {@code Nullable} uses in this round.
+	 * Returns {@code false} when processing is over or {@code annotations} is empty,
+	 * and {@code true} on active rounds so these annotations are claimed without
+	 * triggering {@code -Xlint:processing} warnings.
 	 *
-	 * @param annotations annotations claimed by this processing round
+	 * @param annotations annotations requested for this processing round
 	 * @param roundEnv environment for the current annotation-processing round
-	 * @return {@code true} so later processors do not see these annotations
+	 * @return {@code true} on active rounds, or {@code false} when no work is performed
 	 */
 	@Override
 	public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
-		if (!checkClassNameConstants()) {
-			return true;
+		if (roundEnv.processingOver() || annotations.isEmpty()) {
+			return false;
 		}
 
 		notNullType = processingEnv.getElementUtils().getTypeElement(NotNullClassName);
 		nullableType = processingEnv.getElementUtils().getTypeElement(NullableClassName);
-		Set<? extends Element> notNullElements = roundEnv.getElementsAnnotatedWith(notNullType);
-		Set<? extends Element> nullableElements = roundEnv.getElementsAnnotatedWith(nullableType);
+		Set<? extends Element> notNullElements = notNullType != null
+			? roundEnv.getElementsAnnotatedWith(notNullType)
+			: Collections.<Element>emptySet();
+		Set<? extends Element> nullableElements = nullableType != null
+			? roundEnv.getElementsAnnotatedWith(nullableType)
+			: Collections.<Element>emptySet();
 
-		Set<Element> intersection = new HashSet<Element>(notNullElements);
-		intersection.retainAll(nullableElements);
-		for (Element element : intersection) {
-			String error = String.format("%s cannot be annotated with both %s and %s", element.getKind().toString().replace('_', ' ').toLowerCase(), notNullType.getSimpleName(), nullableType.getSimpleName());
-			processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, error, element);
+		if (notNullType != null && nullableType != null && !notNullElements.isEmpty() && !nullableElements.isEmpty()) {
+			Set<Element> intersection = new LinkedHashSet<Element>(notNullElements);
+			intersection.retainAll(nullableElements);
+			for (Element element : intersection) {
+				String error = String.format(Locale.ROOT, "%s cannot be annotated with both %s and %s",
+					element.getKind().toString().replace('_', ' ').toLowerCase(Locale.ROOT),
+					notNullType.getSimpleName(), nullableType.getSimpleName());
+				processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, error, element);
+			}
 		}
 
 		checkVoidMethodAnnotations(notNullElements, notNullType);
@@ -129,45 +131,22 @@ public class NullUsageProcessor extends AbstractProcessor {
 		checkPrimitiveTypeAnnotations(nullableElements, Diagnostic.Kind.ERROR, nullableType);
 		checkPrimitiveTypeAnnotations(notNullElements, Diagnostic.Kind.WARNING, notNullType);
 
-		// method name -> method -> annotated elements of method
-		Map<String, Map<ExecutableElement, List<Element>>> namedMethodMap =
-			new HashMap<String, Map<ExecutableElement, List<Element>>>();
-		addElementsToNamedMethodMap(notNullElements, namedMethodMap);
-		addElementsToNamedMethodMap(nullableElements, namedMethodMap);
+		Set<ExecutableElement> methods = new LinkedHashSet<ExecutableElement>();
+		addAnnotatedMethods(notNullElements, methods);
+		addAnnotatedMethods(nullableElements, methods);
 
-		for (Map.Entry<String, Map<ExecutableElement, List<Element>>> entry : namedMethodMap.entrySet()) {
-			for (Map.Entry<ExecutableElement, List<Element>> subentry : entry.getValue().entrySet()) {
-				checkOverriddenMethods(subentry.getKey());
-			}
-		}
-
-		return true;
-	}
-
-	private boolean checkClassNameConstants() {
-		boolean success = checkClassNameConstant(NotNullClassName, NotNull.class);
-		success &= checkClassNameConstant(NullableClassName, Nullable.class);
-		return success;
-	}
-
-	private boolean checkClassNameConstant(String className, Class<?> clazz) {
-		if (className == null) {
-			throw new NullPointerException("className");
-		}
-
-		if (clazz == null) {
-			throw new NullPointerException("clazz");
-		}
-
-		if (!className.equals(clazz.getCanonicalName())) {
-			processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, String.format("Unable to process null usage annotations due to class name mismatch: %s != %s", className, clazz.getCanonicalName()));
-			return false;
+		for (ExecutableElement method : methods) {
+			checkOverriddenMethods(method);
 		}
 
 		return true;
 	}
 
 	private void checkVoidMethodAnnotations(Set<? extends Element> elements, TypeElement annotationType) {
+		if (annotationType == null) {
+			return;
+		}
+
 		for (Element element : elements) {
 			if (element.getKind() != ElementKind.METHOD) {
 				continue;
@@ -176,13 +155,17 @@ public class NullUsageProcessor extends AbstractProcessor {
 			ExecutableElement executableElement = (ExecutableElement)element;
 			TypeMirror returnType = executableElement.getReturnType();
 			if (returnType instanceof NoType && returnType.getKind() == TypeKind.VOID) {
-				String error = String.format("void method cannot be annotated with %s", annotationType.getSimpleName());
+				String error = String.format(Locale.ROOT, "void method cannot be annotated with %s", annotationType.getSimpleName());
 				processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, error, element, getAnnotationMirror(element, annotationType));
 			}
 		}
 	}
 
 	private void checkPrimitiveTypeAnnotations(Set<? extends Element> elements, Diagnostic.Kind kind, TypeElement annotationType) {
+		if (annotationType == null) {
+			return;
+		}
+
 		for (Element element : elements) {
 			TypeMirror typeToCheck;
 			switch (element.getKind()) {
@@ -205,19 +188,25 @@ public class NullUsageProcessor extends AbstractProcessor {
 			}
 
 			if (typeToCheck instanceof PrimitiveType && typeToCheck.getKind().isPrimitive()) {
-				String error = String.format("%s with a primitive type %s be annotated with %s", element.getKind().toString().replace('_', ' ').toLowerCase(), kind == Diagnostic.Kind.ERROR ? "cannot" : "should not", annotationType.getSimpleName());
+				String error = String.format(Locale.ROOT, "%s with a primitive type %s be annotated with %s",
+					element.getKind().toString().replace('_', ' ').toLowerCase(Locale.ROOT),
+					kind == Diagnostic.Kind.ERROR ? "cannot" : "should not",
+					annotationType.getSimpleName());
 				processingEnv.getMessager().printMessage(kind, error, element, getAnnotationMirror(element, annotationType));
 			}
 		}
 	}
 
-	private void addElementsToNamedMethodMap(Set<? extends Element> elements, Map<String, Map<ExecutableElement, List<Element>>> namedMethodMap) {
+	private void addAnnotatedMethods(Set<? extends Element> elements, Set<ExecutableElement> methods) {
 		for (Element element : elements) {
 			ExecutableElement method;
 			switch (element.getKind()) {
 			case PARAMETER:
-				method = (ExecutableElement)element.getEnclosingElement();
-				assert method.getKind() == ElementKind.METHOD;
+				Element enclosing = element.getEnclosingElement();
+				if (enclosing == null || enclosing.getKind() != ElementKind.METHOD) {
+					continue;
+				}
+				method = (ExecutableElement)enclosing;
 				break;
 
 			case METHOD:
@@ -228,75 +217,87 @@ public class NullUsageProcessor extends AbstractProcessor {
 				continue;
 			}
 
-			Map<ExecutableElement, List<Element>> annotatedMethodWithName =
-				namedMethodMap.get(method.getSimpleName().toString());
-			if (annotatedMethodWithName == null) {
-				annotatedMethodWithName = new HashMap<ExecutableElement, List<Element>>();
-				namedMethodMap.put(method.getSimpleName().toString(), annotatedMethodWithName);
+			Set<Modifier> modifiers = method.getModifiers();
+			if (modifiers.contains(Modifier.PRIVATE) || modifiers.contains(Modifier.STATIC)) {
+				continue;
 			}
 
-			List<Element> annotatedElementsOfMethod = annotatedMethodWithName.get(method);
-			if (annotatedElementsOfMethod == null) {
-				annotatedElementsOfMethod = new ArrayList<Element>();
-				annotatedMethodWithName.put(method, annotatedElementsOfMethod);
-			}
-
-			annotatedElementsOfMethod.add(element);
+			methods.add(method);
 		}
 	}
 
 	private void checkOverriddenMethods(ExecutableElement method) {
-		TypeElement declaringType = (TypeElement)method.getEnclosingElement();
+		Element enclosing = method.getEnclosingElement();
+		if (!(enclosing instanceof TypeElement)) {
+			return;
+		}
+
+		TypeElement declaringType = (TypeElement)enclosing;
 		Set<Element> errorElements = new HashSet<Element>();
 		Set<Element> warnedElements = new HashSet<Element>();
-		typeLoop:
-		for (TypeMirror supertypeMirror : getAllSupertypes(processingEnv.getTypeUtils().getDeclaredType(declaringType))) {
-			for (Element element : ((TypeElement)processingEnv.getTypeUtils().asElement(supertypeMirror)).getEnclosedElements()) {
-				if (element instanceof ExecutableElement) {
-					if (processingEnv.getElementUtils().overrides(method, (ExecutableElement)element, declaringType)) {
-						checkOverriddenMethod(method, (ExecutableElement)element, errorElements, warnedElements);
-						continue typeLoop;
-					}
+		for (TypeElement supertype : getAllSupertypes(declaringType.asType())) {
+			for (Element element : supertype.getEnclosedElements()) {
+				if (element.getKind() == ElementKind.METHOD
+						&& processingEnv.getElementUtils().overrides(method, (ExecutableElement)element, declaringType)) {
+					checkOverriddenMethod(method, (ExecutableElement)element, errorElements, warnedElements);
+					break;
 				}
 			}
 		}
 	}
 
-	private List<? extends TypeMirror> getAllSupertypes(TypeMirror type) {
-		Set<TypeMirror> supertypes = new HashSet<TypeMirror>();
+	private List<TypeElement> getAllSupertypes(TypeMirror type) {
+		if (type == null || type.getKind() == TypeKind.ERROR) {
+			return Collections.emptyList();
+		}
+
+		Set<TypeElement> supertypes = new LinkedHashSet<TypeElement>();
 		Deque<TypeMirror> worklist = new ArrayDeque<TypeMirror>();
 		worklist.add(type);
 		while (!worklist.isEmpty()) {
-			List<? extends TypeMirror> next = processingEnv.getTypeUtils().directSupertypes(worklist.poll());
-			if (supertypes.addAll(next)) {
-				worklist.addAll(next);
+			TypeMirror current = worklist.poll();
+			for (TypeMirror supertypeMirror : processingEnv.getTypeUtils().directSupertypes(current)) {
+				if (supertypeMirror == null || supertypeMirror.getKind() == TypeKind.ERROR) {
+					continue;
+				}
+				Element supertypeElement = processingEnv.getTypeUtils().asElement(supertypeMirror);
+				if (supertypeElement instanceof TypeElement && supertypes.add((TypeElement)supertypeElement)) {
+					worklist.add(supertypeMirror);
+				}
 			}
 		}
 
-		return new ArrayList<TypeMirror>(supertypes);
+		return new ArrayList<TypeElement>(supertypes);
 	}
 
 	private void checkOverriddenMethod(ExecutableElement overrider, ExecutableElement overridden, Set<Element> errorElements, Set<Element> warnedElements) {
 		// check method annotation
 		if (isNullable(overrider) && isNotNull(overridden) && errorElements.add(overrider)) {
-			String error = String.format("method annotated with %s cannot override or implement a method annotated with %s", nullableType.getSimpleName(), notNullType.getSimpleName());
+			String error = String.format(Locale.ROOT, "method annotated with %s cannot override or implement a method annotated with %s",
+				nullableType.getSimpleName(), notNullType.getSimpleName());
 			processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, error, overrider, getNullableAnnotationMirror(overrider));
 		}
 		else if (isNullable(overrider) && !(isNullable(overridden) || isNotNull(overridden)) && !errorElements.contains(overrider) && warnedElements.add(overrider)) {
-			String error = String.format("method annotated with %s overrides a method that is not annotated", nullableType.getSimpleName());
+			String error = String.format(Locale.ROOT, "method annotated with %s overrides a method that is not annotated",
+				nullableType.getSimpleName());
 			processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, error, overrider, getNullableAnnotationMirror(overrider));
 		}
 
 		List<? extends VariableElement> overriderParameters = overrider.getParameters();
 		List<? extends VariableElement> overriddenParameters = overridden.getParameters();
-		for (int i = 0; i < overriderParameters.size(); i++) {
-			if (isNotNull(overriderParameters.get(i)) && isNullable(overriddenParameters.get(i)) && errorElements.add(overriderParameters.get(i))) {
-				String error = String.format("parameter %s annotated with %s cannot override or implement a parameter annotated with %s", overriderParameters.get(i).getSimpleName(), notNullType.getSimpleName(), nullableType.getSimpleName());
-				processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, error, overriderParameters.get(i), getNotNullAnnotationMirror(overriderParameters.get(i)));
+		int paramCount = Math.min(overriderParameters.size(), overriddenParameters.size());
+		for (int i = 0; i < paramCount; i++) {
+			VariableElement overriderParam = overriderParameters.get(i);
+			VariableElement overriddenParam = overriddenParameters.get(i);
+			if (isNotNull(overriderParam) && isNullable(overriddenParam) && errorElements.add(overriderParam)) {
+				String error = String.format(Locale.ROOT, "parameter %s annotated with %s cannot override or implement a parameter annotated with %s",
+					overriderParam.getSimpleName(), notNullType.getSimpleName(), nullableType.getSimpleName());
+				processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, error, overriderParam, getNotNullAnnotationMirror(overriderParam));
 			}
-			else if (isNotNull(overriderParameters.get(i)) && !(isNullable(overriddenParameters.get(i)) || isNotNull(overriddenParameters.get(i))) && !errorElements.contains(overriderParameters.get(i)) && warnedElements.add(overriderParameters.get(i))) {
-				String error = String.format("parameter %s annotated with %s overrides a parameter that is not annotated", overriderParameters.get(i).getSimpleName(), notNullType.getSimpleName());
-				processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, error, overriderParameters.get(i), getNotNullAnnotationMirror(overriderParameters.get(i)));
+			else if (isNotNull(overriderParam) && !(isNullable(overriddenParam) || isNotNull(overriddenParam)) && !errorElements.contains(overriderParam) && warnedElements.add(overriderParam)) {
+				String error = String.format(Locale.ROOT, "parameter %s annotated with %s overrides a parameter that is not annotated",
+					overriderParam.getSimpleName(), notNullType.getSimpleName());
+				processingEnv.getMessager().printMessage(Diagnostic.Kind.WARNING, error, overriderParam, getNotNullAnnotationMirror(overriderParam));
 			}
 		}
 	}
@@ -318,8 +319,19 @@ public class NullUsageProcessor extends AbstractProcessor {
 	}
 
 	private AnnotationMirror getAnnotationMirror(Element element, TypeElement annotationType) {
+		if (annotationType == null) {
+			return null;
+		}
+
+		TypeMirror targetType = annotationType.asType();
+		if (targetType == null || targetType.getKind() == TypeKind.ERROR) {
+			return null;
+		}
+
 		for (AnnotationMirror annotationMirror : element.getAnnotationMirrors()) {
-			if (annotationMirror.getAnnotationType().asElement() == annotationType) {
+			TypeMirror mirrorType = annotationMirror.getAnnotationType();
+			if (mirrorType != null && mirrorType.getKind() != TypeKind.ERROR
+					&& processingEnv.getTypeUtils().isSameType(mirrorType, targetType)) {
 				return annotationMirror;
 			}
 		}

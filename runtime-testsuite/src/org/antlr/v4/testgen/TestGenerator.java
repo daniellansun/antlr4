@@ -16,6 +16,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.UnsupportedCharsetException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -34,6 +37,8 @@ public class TestGenerator {
 
 	private final boolean visualize;
 
+	private int errorCount;
+
 	public TestGenerator(String encoding, File runtimeTemplates, File outputDirectory, boolean visualize) {
 		this.encoding = encoding;
 		this.runtimeTemplates = runtimeTemplates;
@@ -41,7 +46,70 @@ public class TestGenerator {
 		this.visualize = visualize;
 	}
 
+	/**
+	 * Command-line entry point for generating ANTLR 4 runtime test sources.
+	 *
+	 * @param args three or four arguments: {@code <encoding> <runtimeTemplates> <outputDirectory> [visualize]}
+	 * @throws IllegalArgumentException if arguments are missing, invalid, or the template file does not exist
+	 * @throws IllegalStateException if template rendering or output writing reports errors
+	 * @since 4.13.2.25
+	 */
+	public static void main(String[] args) {
+		if (args == null || args.length < 3 || args.length > 4) {
+			throw new IllegalArgumentException(
+				"Usage: TestGenerator <encoding> <runtimeTemplates> <outputDirectory> [visualize]");
+		}
+
+		String encoding = args[0];
+		if (encoding == null || encoding.trim().isEmpty()) {
+			throw new IllegalArgumentException("Encoding must be non-empty.");
+		}
+		try {
+			Charset.forName(encoding);
+		}
+		catch (IllegalCharsetNameException | UnsupportedCharsetException ex) {
+			throw new IllegalArgumentException("Unsupported encoding: " + encoding, ex);
+		}
+
+		if (args[1] == null || args[1].trim().isEmpty()) {
+			throw new IllegalArgumentException("Runtime templates path must be non-empty.");
+		}
+		File runtimeTemplates = new File(args[1]);
+		if (!runtimeTemplates.isFile()) {
+			throw new IllegalArgumentException(
+				"Runtime templates file does not exist: " + runtimeTemplates.getPath());
+		}
+
+		if (args[2] == null || args[2].trim().isEmpty()) {
+			throw new IllegalArgumentException("Output directory path must be non-empty.");
+		}
+		File outputDirectory = new File(args[2]);
+		if (outputDirectory.exists() && !outputDirectory.isDirectory()) {
+			throw new IllegalArgumentException(
+				"Output path exists and is not a directory: " + outputDirectory.getPath());
+		}
+
+		boolean visualize = false;
+		if (args.length == 4) {
+			if ("true".equalsIgnoreCase(args[3])) {
+				visualize = true;
+			}
+			else if (!"false".equalsIgnoreCase(args[3])) {
+				throw new IllegalArgumentException(
+					"Invalid visualize flag (expected 'true' or 'false'): " + args[3]);
+			}
+		}
+
+		TestGenerator generator = new TestGenerator(encoding, runtimeTemplates, outputDirectory, visualize);
+		generator.execute();
+		if (generator.errorCount > 0) {
+			throw new IllegalStateException(
+				"Test generation failed with " + generator.errorCount + " error(s).");
+		}
+	}
+
 	public void execute() {
+		errorCount = 0;
 		STGroup targetGroup = new STGroupFile(runtimeTemplates.getPath());
 		targetGroup.registerModelAdaptor(STGroup.class, new STGroupModelAdaptor());
 		targetGroup.registerRenderer(String.class, new StringRenderer(), true);
@@ -118,17 +186,21 @@ public class TestGenerator {
 			try {
 				viz.waitForClose();
 			}
-			catch (InterruptedException ex) { }
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+			}
 		}
 
 		try {
 			String output = testFileTemplate.render();
-			if ( errors.errors.size()>0 ) {
-				System.err.println("errors in "+targetGroup.getName()+": "+errors);
+			if ( !errors.errors.isEmpty() ) {
+				errorCount += errors.errors.size();
+				error("errors in " + targetGroup.getName() + ": " + errors, null);
 			}
 			writeFile(targetFile, output);
 		}
 		catch (IOException ex) {
+			errorCount++;
 			error(String.format("Failed to write output file: %s", targetFile), ex);
 		}
 	}
@@ -157,15 +229,15 @@ public class TestGenerator {
 	}
 
 	public void writeFile(File file, String content) throws IOException {
-		file.getParentFile().mkdirs();
-
-		FileOutputStream fos = new FileOutputStream(file);
-		OutputStreamWriter osw = new OutputStreamWriter(fos, encoding != null ? encoding : "UTF-8");
-		try {
-			osw.write(content);
+		File parent = file.getParentFile();
+		if (parent != null) {
+			parent.mkdirs();
 		}
-		finally {
-			osw.close();
+
+		String charsetName = encoding != null ? encoding : "UTF-8";
+		try (FileOutputStream fos = new FileOutputStream(file);
+			 OutputStreamWriter osw = new OutputStreamWriter(fos, charsetName)) {
+			osw.write(content);
 		}
 	}
 
@@ -183,5 +255,8 @@ public class TestGenerator {
 
 	protected void error(String message, Throwable throwable) {
 		System.err.println("ERROR: " + message);
+		if (throwable != null) {
+			throwable.printStackTrace(System.err);
+		}
 	}
 }

@@ -1,4 +1,8 @@
-
+<!--
+  ~ Copyright (c) 2012 The ANTLR Project. All rights reserved.
+  ~ Use of this file is governed by the BSD-3-Clause license that
+  ~ can be found in the LICENSE.txt file in the project root.
+  -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
@@ -10,41 +14,21 @@
     </parent>
 
     <artifactId>antlr4-annotations</artifactId>
+    <packaging>pom</packaging>
 
-    <name>ANTLR 4 Runtime Annotations</name>
-    <description>A set of annotations used within the ANTLR 4 Runtime</description>
-    <packaging>bundle</packaging>
+    <name>ANTLR 4 Runtime Annotations (Relocated)</name>
+    <description>Relocated to me.sunlan:antlr4-runtime. NotNull, Nullable, and NullUsageProcessor now live directly in me.sunlan:antlr4-runtime.</description>
 
-    <build>
-        <sourceDirectory>src</sourceDirectory>
-        <resources>
-            <resource>
-                <directory>resources</directory>
-            </resource>
-        </resources>
-
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <compilerArgs>
-                        <compilerArg>-proc:none</compilerArg>
-                    </compilerArgs>
-                </configuration>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.felix</groupId>
-                <artifactId>maven-bundle-plugin</artifactId>
-                <configuration>
-                    <instructions>
-                        <Automatic-Module-Name>org.antlr.antlr4.annotations</Automatic-Module-Name>
-                        <_removeheaders>Bnd-LastModified,Built-By</_removeheaders>
-                    </instructions>
-                </configuration>
-            </plugin>
-        </plugins>
-    </build>
+    <distributionManagement>
+        <relocation>
+            <groupId>me.sunlan</groupId>
+            <artifactId>antlr4-runtime</artifactId>
+            <!--
+              Omit <version> intentionally: Maven inherits the POM's own version,
+              avoiding uninterpolated ${project.version} failures in Gradle <= 8.10.x (gradle/gradle#30468).
+            -->
+            <message>NotNull, Nullable, and NullUsageProcessor now live directly in me.sunlan:antlr4-runtime. Remove the me.sunlan:antlr4-annotations dependency; to run NullUsageProcessor explicitly (no longer SPI auto-discovered), put me.sunlan:antlr4-runtime on the processor path and pass -processor org.antlr.v4.runtime.misc.NullUsageProcessor (comma-listing any other active processors).</message>
+        </relocation>
+    </distributionManagement>
 
 </project>

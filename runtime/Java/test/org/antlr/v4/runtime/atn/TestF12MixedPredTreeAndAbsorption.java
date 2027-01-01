@@ -86,7 +86,7 @@ public class TestF12MixedPredTreeAndAbsorption {
 						_precedenceStack.clear();
 						_precedenceStack.push(precVal);
 					}
-					@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A" }; }
+					@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A" }; }
 					@Override public String[] getRuleNames() { return new String[] { "r0" }; }
 					@Override public String getGrammarFileName() { return "Mixed.g4"; }
 					@Override public ATN getATN() { return dummyAtn; }
@@ -122,7 +122,7 @@ public class TestF12MixedPredTreeAndAbsorption {
 		// 2. Overridden precpred -> EVAL_BAIL, and ParserPredicateSupport falls back cleanly!
 		CommonTokenStream ts = new CommonTokenStream(new ListTokenSource(Arrays.<Token>asList(new CommonToken(1, "a"))));
 		Parser customPrecParser = new Parser(ts) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A" }; }
+			@SuppressWarnings("deprecation") @Override public String[] getTokenNames() { return new String[] { "<INVALID>", "A" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r0" }; }
 			@Override public String getGrammarFileName() { return "CustPrec.g4"; }
 			@Override public ATN getATN() { return dummyAtn; }
