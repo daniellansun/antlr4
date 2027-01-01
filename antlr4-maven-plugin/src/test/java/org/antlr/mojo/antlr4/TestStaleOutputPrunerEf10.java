@@ -74,7 +74,10 @@ public class TestStaleOutputPrunerEf10 {
 
         String traversal = StaleOutputPruner.statusFileName(new MojoExecution(desc, "../escape/id"));
         assertTrue(traversal.startsWith("dependencies-h-") && traversal.endsWith(".properties"));
-        assertFalse(traversal.contains("/") || traversal.contains(".."));
+        assertFalse(traversal.contains("/") || traversal.contains("\\") || traversal.contains(".."));
+        String winTraversal = StaleOutputPruner.statusFileName(new MojoExecution(desc, "..\\escape\\id"));
+        assertTrue(winTraversal.startsWith("dependencies-h-") && winTraversal.endsWith(".properties"));
+        assertFalse(winTraversal.contains("/") || winTraversal.contains("\\") || winTraversal.contains(".."));
 
         String hPrefixed = StaleOutputPruner.statusFileName(new MojoExecution(desc, "h-1234"));
         assertTrue(hPrefixed.startsWith("dependencies-h-") && !hPrefixed.equals("dependencies-h-1234.properties"));

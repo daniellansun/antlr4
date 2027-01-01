@@ -156,6 +156,13 @@ final class MojoTestSupport {
 		return false;
 	}
 
+	static boolean containsPath(List<String> paths, String slashFragment) {
+		for (String path : paths) {
+			if (path != null && path.replace('\\', '/').contains(slashFragment)) return true;
+		}
+		return false;
+	}
+
 	/** Public static subclass reloaded child-first to override {@code plugin-help.xml}. */
 	public static class HelpMojoChildStub extends HelpMojo { }
 

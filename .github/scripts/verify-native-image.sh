@@ -119,7 +119,7 @@ case "${USAGE_OUT}" in
     exit 1
     ;;
 esac
-printf '%s\n' "${USAGE_OUT}" | head -n 3
+printf '%s\n' "${USAGE_OUT}" | sed -n '1,3p'
 
 cat > "${WORK_DIR}/NativeSmoke.g4" <<'EOF'
 grammar NativeSmoke;

@@ -22,7 +22,7 @@ endlocal & exit /b 1
 if not "%ALLOW_NON_JDK8%"=="0" goto after_jdk8_check
 set "JAVA_BIN=java"
 if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_BIN=%JAVA_HOME%\bin\java.exe"
-"%JAVA_BIN%" -version 2>&1 | findstr /C:"version \"1.8." >nul
+"%JAVA_BIN%" -version 2>&1 | "%SystemRoot%\System32\findstr.exe" /R /C:"version [^0-9]1\.8\." >nul
 if not errorlevel 1 goto after_jdk8_check
 echo ERROR: Release builds require OpenJDK 8 (or pass -Dmaven.compiler.release=8 -Drelease.java.version.range=[1.8,)). 1>&2
 "%JAVA_BIN%" -version 1>&2
@@ -40,7 +40,7 @@ set MAVEN_OPTS=%MAVEN_OPTS_EXTRA%
 
 :after_maven_opts
 if "%DRY_RUN%"=="0" goto run_direct
-if /I "%~1"=="--dry-run" if "%~2"=="" if "%2"=="" goto run_dry_only
+if /I "%~1"=="--dry-run" if [%2]==[] goto run_dry_only
 
 if "%HAS_QUOTES%"=="1" goto dry_run_quotes_error
 
@@ -68,7 +68,7 @@ echo ERROR: On Windows, pass -Dcentral.skipUpload=true instead of --dry-run when
 endlocal & exit /b 1
 
 :scan_flags
-if "%~1"=="" if "%1"=="" goto :eof
+if [%1]==[] goto :eof
 if "%~1"==%1 set "HAS_QUOTES=1"
 if /I "%~1"=="--dry-run" set "DRY_RUN=1"
 if /I "%~1"=="-Drelease.java.version.range" set "ALLOW_NON_JDK8=1"

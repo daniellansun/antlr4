@@ -790,7 +790,7 @@ class GrammarDependencies {
         catch (InvalidPathException ex) {
             throw new IllegalArgumentException("Invalid status path: " + encoded, ex);
         }
-        if (rel.isAbsolute()) {
+        if (rel.getRoot() != null) {
             throw new IllegalArgumentException("Absolute status path escapes base directory: " + encoded);
         }
         Path base = MojoUtils.normalizedPath(baseDir);

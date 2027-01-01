@@ -55,6 +55,7 @@ import java.util.Set;
 
 import static io.takari.maven.testing.TestMavenRuntime.newParameter;
 import static org.antlr.mojo.antlr4.MojoTestSupport.configuredMojo;
+import static org.antlr.mojo.antlr4.MojoTestSupport.containsPath;
 import static org.antlr.mojo.antlr4.MojoTestSupport.containsText;
 import static org.antlr.mojo.antlr4.MojoTestSupport.invoke;
 import static org.antlr.mojo.antlr4.MojoTestSupport.invokeStatic;
@@ -163,7 +164,13 @@ public class Antlr4MojoTest {
 		maven.executeMojo(session, project, maven.newMojoExecution("antlr4",
 			newParameter("generateTestSources", "true"), newParameter("inputEncoding", "UTF-8"),
 			newParameter("outputEncoding", "UTF-8"), domList("arguments", "argument", "-listener")));
-		assertTrue(generated.isFile() && containsText(project.getTestCompileSourceRoots(), "generated-sources/antlr4"));
+		assertTrue(generated.isFile());
+		assertTrue("Expected test compile source root containing generated-sources/antlr4, got: "
+			+ project.getTestCompileSourceRoots(),
+			containsPath(project.getTestCompileSourceRoots(), "generated-sources/antlr4"));
+		assertTrue(containsPath(
+			Collections.singletonList("D:\\a\\antlr4\\target\\generated-sources\\antlr4"),
+			"generated-sources/antlr4"));
 
 		Antlr4Mojo mojo = (Antlr4Mojo) maven.lookupConfiguredMojo(session, maven.newMojoExecution("antlr4",
 			domList("includes", "include", "**/*.g4"), domList("excludes", "exclude", "**/Skip.g4")));
@@ -196,6 +203,7 @@ public class Antlr4MojoTest {
 		assertTrue(imports.isEmpty());
 
 		assertEquals("org.example", invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "org/example"));
+		assertEquals("org.example", invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "org\\example\\"));
 		assertEquals("org.example", invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "/org//example/"));
 		InvocationTargetException ite = assertThrows(InvocationTargetException.class,
 			() -> invokeStatic(Antlr4Mojo.class, "getPackageName", new Class<?>[]{String.class}, "org/../example"));
