@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.net.URL;
+import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -94,7 +95,12 @@ final class TargetProviderDiscovery {
 		if (!"file".equals(proto) && !"jar".equals(proto)) {
 			return -1;
 		}
-		try (InputStream in = url.openStream()) {
+		URLConnection conn = url.openConnection();
+		// Disable URLConnection caching so JarURLConnection closes its underlying
+		// JarFile immediately on stream close instead of pinning handles in
+		// JarFileFactory (which blocks temp-JAR deletion on Windows).
+		conn.setUseCaches(false);
+		try (InputStream in = conn.getInputStream()) {
 			byte[] data = readBounded(in, buf);
 			return data == null ? -1 : parseServiceFile(data);
 		}

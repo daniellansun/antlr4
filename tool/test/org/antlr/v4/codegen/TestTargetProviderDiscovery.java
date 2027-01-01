@@ -108,10 +108,28 @@ public class TestTargetProviderDiscovery {
 			assertNotNull(jarRes);
 			assertSame(JavaTargetProvider.class, jarRes.get(CodeGenerator.DEFAULT_LANGUAGE).get());
 		}
+		assertTrue("Inspected JAR must not retain cached JarURLConnection handles after close", okJar.delete());
 
-		// 6. Non-file/jar protocol URL (e.g., jrt: or custom handler) and null URL fail closed
+		// 6. Non-file/jar protocol URL (e.g., jrt: or custom handler), null URL, and setUseCaches(false) guard
 		byte[] buf = new byte[128];
 		assertEquals(-1, TargetProviderDiscovery.inspectServiceUrl(null, buf));
+		final boolean[] usedCaches = new boolean[] { true };
+		URL cacheProbe = new URL("file", "", -1, "/synthetic/META-INF/services/org.antlr.v4.codegen.TargetProvider",
+			new URLStreamHandler() {
+				@Override
+				protected URLConnection openConnection(URL u) {
+					return new URLConnection(u) {
+						@Override public void connect() { }
+						@Override public InputStream getInputStream() {
+							usedCaches[0] = getUseCaches();
+							return new ByteArrayInputStream(
+								TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS.getBytes(StandardCharsets.UTF_8));
+						}
+					};
+				}
+			});
+		assertEquals(1, TargetProviderDiscovery.inspectServiceUrl(cacheProbe, buf));
+		assertFalse("inspectServiceUrl must disable URLConnection caches to avoid Windows JAR locks", usedCaches[0]);
 		URL jrtLike = new URL("jrt", "", -1, "/mod/META-INF/services/org.antlr.v4.codegen.TargetProvider",
 			new URLStreamHandler() {
 				@Override
