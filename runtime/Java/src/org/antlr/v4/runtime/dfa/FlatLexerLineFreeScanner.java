@@ -345,12 +345,12 @@ final class FlatLexerLineFreeScanner {
 		return (((long) pos) << 32) | (((long) (stopReason & 0xF)) << 16) | ((outOff - startOutOff) & 0xFFFFL);
 	}
 
-	private static long scanPageCompressedExt(@NotNull FlatLexerTable tbl,
-											  @NotNull String data,
-											  @NotNull long[] outCompact,
-											  int pos,
-											  @NotNull LexerATNSimulator interp,
-											  int pageHeader)
+	static long scanPageCompressedExtDirect(@NotNull FlatLexerTable tbl,
+											@NotNull String data,
+											@NotNull long[] outCompact,
+											int pos,
+											@NotNull LexerATNSimulator interp,
+											int pageHeader)
 	{
 		final int startOutOff = (pageHeader >>> 23) & 0xFF;
 		final int outLimit = (pageHeader >>> 14) & 0x1FF;
@@ -371,12 +371,24 @@ final class FlatLexerLineFreeScanner {
 		return (((long) pos) << 32) | (((long) (stopReason & 0xF)) << 16) | ((outOff - startOutOff) & 0xFFFFL);
 	}
 
-	private static long scanChunkCompressedExt(@NotNull FlatLexerTable tbl,
-											   @NotNull String data,
-											   @NotNull long[] outCompact,
-											   int pos,
-											   @NotNull LexerATNSimulator interp,
-											   int packedParams)
+	private static long scanPageCompressedExt(@NotNull FlatLexerTable tbl,
+											  @NotNull String data,
+											  @NotNull long[] outCompact,
+											  int pos,
+											  @NotNull LexerATNSimulator interp,
+											  int pageHeader)
+	{
+		return FlatLexerCharChunkScanner.USE_CHAR_CHUNK
+			? FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(tbl, data, outCompact, pos, interp, pageHeader)
+			: scanPageCompressedExtDirect(tbl, data, outCompact, pos, interp, pageHeader);
+	}
+
+	static long scanChunkCompressedExt(@NotNull FlatLexerTable tbl,
+									   @NotNull String data,
+									   @NotNull long[] outCompact,
+									   int pos,
+									   @NotNull LexerATNSimulator interp,
+									   int packedParams)
 	{
 		final int limit = data.length();
 		final int startOutOff = (packedParams >>> 23) & 0xFF;

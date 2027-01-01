@@ -9,18 +9,14 @@ package org.antlr.v4;
 import org.antlr.runtime.ANTLRFileStream;
 import org.antlr.runtime.ANTLRStringStream;
 import org.antlr.runtime.CharStream;
-import org.antlr.runtime.CommonTokenStream;
-import org.antlr.runtime.ParserRuleReturnScope;
-import org.antlr.runtime.RecognitionException;
 import org.antlr.v4.analysis.AnalysisPipeline;
 import org.antlr.v4.automata.ATNFactory;
 import org.antlr.v4.automata.LexerATNFactory;
 import org.antlr.v4.automata.ParserATNFactory;
 import org.antlr.v4.codegen.CodeGenPipeline;
 import org.antlr.v4.parse.ANTLRParser;
-import org.antlr.v4.parse.GrammarASTAdaptor;
-import org.antlr.v4.parse.ToolANTLRLexer;
-import org.antlr.v4.parse.ToolANTLRParser;
+import org.antlr.v4.parse.Antlr3GrammarParserFallback;
+import org.antlr.v4.parse.DirectG4Parser;
 import org.antlr.v4.runtime.RuntimeMetaData;
 import org.antlr.v4.runtime.misc.LogManager;
 import org.antlr.v4.runtime.misc.Nullable;
@@ -311,6 +307,7 @@ public class Tool {
 
 	private ToolFileSystem fileSystem;
 	private volatile File lastVerifiedOutputDir;
+	private boolean assumeUnmodifiedStGroupDefaults;
 
 	/**
 	 * Parses the arguments and compiles every grammar file, then exits with status 1 when the run reported an error.
@@ -319,6 +316,9 @@ public class Tool {
 	 */
 	public static void main(String[] args) {
         Tool antlr = new Tool(args);
+		if (StGroupDebugState.tryClaimDirectCliMain(antlr)) {
+			antlr.assumeUnmodifiedStGroupDefaults = true;
+		}
         if ( args.length == 0 ) { antlr.help(); antlr.exit(0); }
 
         try {
@@ -412,6 +412,23 @@ public class Tool {
 	 */
 	public boolean hasFileSystem() {
 		return fileSystem != null;
+	}
+
+	/**
+	 * Returns whether StringTemplate debug inspection, creation tracking, or
+	 * verbose template logging is active for this tool invocation.
+	 *
+	 * @return {@code true} when ST4 debug or inspection features are enabled
+	 * @since 4.13.2.25
+	 */
+	public boolean isStGroupDebugActive() {
+		if (launch_ST_inspector || ST_inspector_wait_for_close) {
+			return true;
+		}
+		if (assumeUnmodifiedStGroupDefaults) {
+			return false;
+		}
+		return StGroupDebugState.isDebugEnabled();
 	}
 
 	/**
@@ -788,30 +805,11 @@ public class Tool {
 	}
 
 	public GrammarRootAST parse(String fileName, CharStream in) {
-		try {
-			GrammarASTAdaptor adaptor = new GrammarASTAdaptor(in);
-			ToolANTLRLexer lexer = new ToolANTLRLexer(in, this);
-			CommonTokenStream tokens = new CommonTokenStream(lexer);
-			lexer.tokens = tokens;
-			ToolANTLRParser p = new ToolANTLRParser(tokens, this);
-			p.setTreeAdaptor(adaptor);
-			ParserRuleReturnScope r = p.grammarSpec();
-			GrammarAST root = (GrammarAST)r.getTree();
-			if ( root instanceof GrammarRootAST) {
-				((GrammarRootAST)root).hasErrors = lexer.getNumberOfSyntaxErrors()>0 || p.getNumberOfSyntaxErrors()>0;
-				assert ((GrammarRootAST)root).tokenStream == tokens;
-				if ( grammarOptions!=null ) {
-					((GrammarRootAST)root).cmdLineOptions = grammarOptions;
-				}
-				return ((GrammarRootAST)root);
-			}
-			return null;
+		GrammarRootAST fast = DirectG4Parser.tryParse(this, in);
+		if (fast != null) {
+			return fast;
 		}
-		catch (RecognitionException re) {
-			// TODO: do we gen errors now?
-			ErrorManager.internalError("can't generate this message at moment; antlr recovers");
-		}
-		return null;
+		return Antlr3GrammarParserFallback.parse(this, fileName, in);
 	}
 
 	public void generateATNs(Grammar g) {

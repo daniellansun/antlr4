@@ -114,7 +114,7 @@ Specifies the character encoding used both to **read** grammar / `.tokens` files
 
 ## `-message-format format`
 
-Selects the StringTemplate message-formatting group from `tool/resources/org/antlr/v4/tool/templates/messages/formats/`. Built-in formats are `antlr` (default), `gnu` (Emacs-style), and `vs2005` (Visual Studio-style). To define a custom format `X`, place `org/antlr/v4/tool/templates/messages/formats/X.stg` on the classpath.
+Selects the StringTemplate message-formatting group from `tool/resources/org/antlr/v4/tool/templates/messages/formats/`. Built-in formats are `antlr` (default), `gnu` (Emacs-style), and `vs2005` (Visual Studio-style). To define a custom format `X`, place `org/antlr/v4/tool/templates/messages/formats/X.stg` on the classpath. On `4.13.2.25-SNAPSHOT`, `ErrorFormatLoader` isolates `STGroupFile` / `ErrorBuffer` loading from `ErrorManager` so error-free direct-Java runs avoid classloading ST4 at `Tool` startup while still loading `<format>.stg` lazily on the first formatted diagnostic.
 
 ## `-long-messages`
 
@@ -150,7 +150,7 @@ Controls parse-tree visitor generation (`<Grammar>Visitor.java` and `<Grammar>Ba
 
 ## `-bounded-ll2`
 
-*Opt-in fork flag (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`, gated by `Target.supportsBoundedLL2Dispatch()`).* Enables `BoundedLL2Optimizer` to lower eligible non-LL(1) parser decisions with provably disjoint strong-SLL(2) lookahead pairs into direct 2-token Java dispatch helpers instead of invoking `adaptivePredict` (`0`-byte diff on default builds when omitted; disabled automatically under `-Xforce-atn`). Also supported in `me.sunlan:antlr4-maven-plugin` via `<boundedLl2>true</boundedLl2>` (`-Dantlr4.boundedLl2=true`).
+*Opt-in fork flag (`4.13.2.25-SNAPSHOT`, `@since 4.13.2.25`, gated by `Target.supportsBoundedLL2Dispatch()`).* Enables `BoundedLL2Optimizer` (using `DirectLL2Switch.MaskCase` bitmask switches) to lower eligible non-LL(1) parser decisions with provably disjoint strong-SLL(2) lookahead pairs into direct 2-token Java dispatch helpers, and enables `BoundedLL2PrecedenceOptimizer` (`StarBlock.PrecMaskCase`, `StarBlock.PrecLl2Arm`, and `DirectPrecSwitch` `short[]` lookup tables up to `512` token types) to lower left-recursive precedence loops with `> 24` operator tokens and/or up to `8` `LA(1)` colliding operators resolvable by strictly positive `LA(2)` helpers instead of invoking `adaptivePredict` (`0`-byte diff on default builds when omitted; disabled automatically under `-Xforce-atn`). Also supported in `me.sunlan:antlr4-maven-plugin` via `<boundedLl2>true</boundedLl2>` (`-Dantlr4.boundedLl2=true`).
 
 ## `-perf-lint`
 
@@ -245,7 +245,7 @@ Used with `-XdbgST`; blocks the ANTLR tool until the `STViz` inspector window is
 Forces ANTLR to use adaptive ATN prediction (`adaptivePredict`) even for decisions where a single token of static LL(1) lookahead would normally emit a direct `switch` or `if` statement. In this optimized fork, `-Xforce-atn` (`Tool.force_atn`) also disables Java LL(1) and deferred-context code-generation rewrites so raw `adaptivePredict` loops and branches remain intact for debugging:
 
 * Tier 2a/2b/2c labeled-alternative and deferred-context allocation (`JavaOutputModelOptimizer`) and left-recursive primary deferral (`OutputModelController`)
-* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`), and on `4.13.2.25-SNAPSHOT`: compact switch lowering (`CompactSwitchOptimizer`), bounded strong-SLL(2) dispatch (`BoundedLL2Optimizer`), and flat-CST LL(1) choice lowering (`FlatCstChoiceEmitter`)
+* Verified LL(1) consumes (`_consumeVerified` / `_consume`), deferred choice sync, 2-alt `if / else if` lowering, direct precedence operator switches (`supportsDirectPrecedenceSwitch` / `JavaPrecedenceSwitchOptimizer`, `@since 4.13.2.24`), and on `4.13.2.25-SNAPSHOT`: compact switch lowering (`CompactSwitchOptimizer`), bounded strong-SLL(2) dispatch (`BoundedLL2Optimizer` and `BoundedLL2PrecedenceOptimizer`), and flat-CST LL(1) choice lowering (`FlatCstChoiceEmitter`)
 * Single-token `*` / `?` helper lowering (`StarBlock` / `OptionalBlock`)
 
 ### `-Xlog`

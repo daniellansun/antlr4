@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -188,6 +189,9 @@ class GrammarDependencies {
 
     /** Per-execution SHA-256 cache (strictly instance-scoped; never shared across Mojo runs). */
     private final Map<String, DigestCacheEntry> sha256Cache = new HashMap<String, DigestCacheEntry>();
+    /** Strictly instance-scoped reusable digest & read buffer (never static or ThreadLocal). */
+    private MessageDigest sha256Digest;
+    private byte[] sha256Buffer;
 
     /**
      * Evicts any cached SHA-256 digest for {@code file}. Must be invoked when
@@ -212,7 +216,11 @@ class GrammarDependencies {
         if (cached != null && cached.lastModified == lastModified && cached.length == length) {
             return cached.sha256;
         }
-        String digest = MojoUtils.sha256Hex(file);
+        if (sha256Digest == null) {
+            sha256Digest = MojoUtils.newSha256Digest(file.toString());
+            sha256Buffer = new byte[8192];
+        }
+        String digest = MojoUtils.sha256Hex(file, sha256Digest, sha256Buffer);
         sha256Cache.put(key, new DigestCacheEntry(lastModified, length, digest));
         return digest;
     }

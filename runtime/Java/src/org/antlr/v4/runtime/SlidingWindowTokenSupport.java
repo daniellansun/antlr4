@@ -9,6 +9,7 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 
 /**
  * Package-private collaborator for {@link SlidingWindowTokenStream} hosting
@@ -22,12 +23,29 @@ final class SlidingWindowTokenSupport {
 	}
 
 	static void fetchNext(@NotNull SlidingWindowTokenStream s) {
+		int cap = s.maxBufferedTokens;
+		if (cap > 0 && s.getBufferedTokenCount() >= cap) {
+			s.evictIfReady();
+			if (s.getBufferedTokenCount() >= cap) {
+				throw new ParseCancellationException(
+					"SlidingWindowTokenStream exceeded maxBufferedTokens=" + cap);
+			}
+		}
 		Lexer lex = s.fastPackedLexer;
 		if (lex != null && lex.isDirectPackedRuntimeReady()) {
 			CharStream rawInput = lex._input;
 			if (rawInput instanceof CodePointCharStream.CodePointStringCharStream) {
 				CommonToken ct = CodePointFrontierScanner.nextStringToken(
 					lex, (CodePointCharStream.CodePointStringCharStream) rawInput,
+					s.channel, s.discardOffChannelTokens, s.size);
+				if (ct != null) {
+					s.appendFetched(ct, false);
+					return;
+				}
+			}
+			else if (rawInput instanceof CodePointCharStream.CodePoint8BitCharStream) {
+				CommonToken ct = CodePointByteFrontierScanner.nextByteToken(
+					lex, (CodePointCharStream.CodePoint8BitCharStream) rawInput,
 					s.channel, s.discardOffChannelTokens, s.size);
 				if (ct != null) {
 					s.appendFetched(ct, false);

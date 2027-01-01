@@ -325,10 +325,10 @@ public class TestBoundedLL2Dispatch {
 		RuleFunction near325 = findRule(model, "near325");
 		RuleFunction over325 = findRule(model, "over325");
 
-		assertNotNull("smallOk (ruleEst + helperEst <= 325) must be optimized", smallOk.directLl2Switches);
+		assertNotNull("smallOk (helperEst <= 325) must be optimized", smallOk.directLl2Switches);
 		assertEquals("Collision with @members _ll2Predict_0 must disambiguate within decision namespace",
 			"_ll2Predict_0_1", smallOk.directLl2Switches.get(0).helperName);
-		assertNull("near325 (ruleEst <= 325 && ruleEst + helperEst > 325) must be protected", near325.directLl2Switches);
+		assertNotNull("near325 (separate helper <= 325 B shrinks caller call site) must be optimized", near325.directLl2Switches);
 		assertNotNull("over325 (325 < ruleEst < 6000) must be optimized", over325.directLl2Switches);
 
 		// Verify strict compile succeeds despite @members _ll2Predict_0 collision!
@@ -424,8 +424,8 @@ public class TestBoundedLL2Dispatch {
 		assertNotNull("subDroppedPred must be optimized", findRule(m, "subDroppedPred").directLl2Switches);
 		assertNotNull("subDepth2Act must be optimized", findRule(m, "subDepth2Act").directLl2Switches);
 		assertNotNull("diamond must be optimized", findRule(m, "diamond").directLl2Switches);
-		assertEquals("multiInRule cumulative <= 325 B budget allows 1 helper",
-			1, findRule(m, "multiInRule").directLl2Switches.size());
+		assertEquals("multiInRule emits both <= 325 B separate helpers",
+			2, findRule(m, "multiInRule").directLl2Switches.size());
 		assertEquals("multiOver325 (> 325 B) emits both helpers",
 			2, findRule(m, "multiOver325").directLl2Switches.size());
 		assertNull("deepChain (> MAX_WALK_DEPTH) must bail out", findRule(m, "deepChain").directLl2Switches);
@@ -469,6 +469,184 @@ public class TestBoundedLL2Dispatch {
 		assertNull("Decision containing zero-token rule cycle must bail out of BoundedLL2Optimizer",
 			BoundedLL2Optimizer.analyzeStrongSll2(cycG, cycG.atn.decisionToState.get(0),
 				new Ll2JavaTarget(new CodeGenerator(cycG))));
+	}
+
+	@Test
+	public void testAsymmetricMaskResidualLa2AndDirectMaskPartialLl1Parity() throws Exception {
+		// 1. Asymmetric inner _inMask (Java statement-style: ID ':' vs ID + 26-token expr tail)
+		// 2. Residual LA(2) positive-match fallback (Java primary-style: ID vs qtype '.' 'class' colliding on '.')
+		// 3. Direct-only partial-LL(1) positive _inMask (Groovy postfix-style star loop colliding on '(')
+		String grammar =
+			"grammar MaskAndResidual;\n" +
+			"prog : (stmt | primStmt | postStmt)+ EOF ;\n" +
+			"stmt : 'S' (ID ':' INT | ID ('o1'|'o2'|'o3'|'o4'|'o5'|'o6'|'o7'|'o8'|'o9'|'o10'|'o11'|'o12'|'o13'|'o14'|'o15'|'o16'|'o17'|'o18'|'o19'|'o20'|'o21'|'o22'|'o23'|'o24'|'o25'|'o26') INT) ';' ;\n" +
+			"primStmt : 'P' prim ('.' ID | ';' | ',' | '+' | '-' | '*' | '/') ;\n" +
+			"prim : '(' INT ')' | 'this' | INT | ID | qtype '.' 'class' ;\n" +
+			"qtype : ID ('.' ID)* ;\n" +
+			"postStmt : 'G' postfix ('t1'|'t2'|'t3'|'t4'|'t5'|'t6'|'t7'|'t8'|'t9'|'(' ID ')') ';' ;\n" +
+			"postfix : ID ('.' ID | '(' INT ')')* ;\n" +
+			"ID : [a-z]+ ;\n" +
+			"INT : [0-9]+ ;\n" +
+			"WS : [ \\t\\r\\n]+ -> skip ;\n";
+
+		GeneratedPair pair = generateAndVerifyParity("MaskAndResidual", grammar, false);
+		assertTrue("Expected positive _inMask in asymmetric/residual/direct LL(2) helpers:\n" + pair.onParserCode,
+			pair.onParserCode.contains("_inMask("));
+		assertFalse("Baseline must not emit _ll2Predict helpers", pair.offParserCode.contains("_ll2Predict_"));
+		// Split-parser 0-byte ST4 vs DirectJava parity
+		generateAndVerifyParity("MaskAndResidual", grammar, true);
+
+		File offDir = tmp.newFolder("mr-off");
+		File onDir = tmp.newFolder("mr-on");
+		compileStrict(offDir, "MaskAndResidual", pair.lexerCode, pair.offParserCode);
+		compileStrict(onDir, "MaskAndResidual", pair.lexerCode, pair.onParserCode);
+
+		String[] validInputs = new String[] {
+			"S x:1; S y o1 2; S z o26 3;",
+			"P x; P x, P x+ P x.y P a.class; P a.b.class; P (7); P this; P 9;",
+			"G x t1; G x.y(1).z t9; G x(2)(3) (a);"
+		};
+		String[] errorInputs = new String[] {
+			"S x ;",
+			"P x 'bad'",
+			"P a.b;",
+			"G x ;"
+		};
+
+		try (URLClassLoader offCl = new URLClassLoader(new URL[]{ offDir.toURI().toURL() }, getClass().getClassLoader());
+			 URLClassLoader onCl = new URLClassLoader(new URL[]{ onDir.toURI().toURL() }, getClass().getClassLoader())) {
+			for (String input : validInputs) {
+				ParseOutcome offOut = runParse(offCl, "MaskAndResidual", "prog", input, RunMode.DEFAULT);
+				ParseOutcome onOut = runParse(onCl, "MaskAndResidual", "prog", input, RunMode.DEFAULT);
+				assertEquals("Valid error count mismatch on: " + input, 0, offOut.errorCount);
+				assertEquals("Valid error count mismatch on: " + input, 0, onOut.errorCount);
+				assertEquals("Valid parse tree mismatch on: " + input, offOut.tree, onOut.tree);
+			}
+			for (String input : errorInputs) {
+				ParseOutcome offOut = runParse(offCl, "MaskAndResidual", "prog", input, RunMode.DEFAULT);
+				ParseOutcome onOut = runParse(onCl, "MaskAndResidual", "prog", input, RunMode.DEFAULT);
+				assertEquals("Error count mismatch on: " + input, offOut.errorCount, onOut.errorCount);
+				assertEquals("Error recovery tree mismatch on: " + input, offOut.tree, onOut.tree);
+			}
+		}
+
+		// Also verify -bounded-ll2 + -flat-cst compiles strictly with -Xlint:all -Xlint:-serial -Werror
+		File flatDir = tmp.newFolder("mr-flat");
+		File gFile = new File(flatDir, "MaskAndResidual.g4");
+		Files.write(gFile.toPath(), grammar.getBytes(StandardCharsets.UTF_8));
+		Tool flatTool = new Tool(new String[] { "-no-listener", "-bounded-ll2", "-flat-cst", "-o", flatDir.getAbsolutePath(), gFile.getAbsolutePath() });
+		flatTool.processGrammarsOnCommandLine();
+		assertEquals(0, flatTool.getNumErrors());
+		String flatParser = new String(Files.readAllBytes(new File(flatDir, "MaskAndResidualParser.java").toPath()), StandardCharsets.UTF_8);
+		String flatLexer = new String(Files.readAllBytes(new File(flatDir, "MaskAndResidualLexer.java").toPath()), StandardCharsets.UTF_8);
+		assertTrue("Expected _flat LL(2) helpers with _inMask", flatParser.contains("_flat(") && flatParser.contains("_inMask("));
+		compileStrict(tmp.newFolder("mr-flat-cls"), "MaskAndResidual", flatLexer, flatParser);
+	}
+
+	@Test
+	public void testClosedWorldLl2PrecedenceSwitchAndFlatCstParity() throws Exception {
+		String grammar =
+			"grammar PrecLl2;\n"
+			+ "prog : expr EOF ;\n"
+			+ "expr\n"
+			+ "    : primary\n"
+			+ "    | expr '.' ID\n"
+			+ "    | expr '.' 'this'\n"
+			+ "    | expr '.' 'new' ID\n"
+			+ "    | expr '.' 'super' ID\n"
+			+ "    | expr '.' '<' ID '>' ID\n"
+			+ "    | expr '[' expr ']'\n"
+			+ "    | expr '(' expr? ')'\n"
+			+ "    | expr ('++' | '--')\n"
+			+ "    | ('+' | '-' | '~' | '!') expr\n"
+			+ "    | expr ('*' | '/' | '%') expr\n"
+			+ "    | expr ('+' | '-') expr\n"
+			+ "    | expr ('<' '<' | '>' '>' '>' | '>' '>') expr\n"
+			+ "    | expr ('<=' | '>=' | '>' | '<') expr\n"
+			+ "    | expr ('==' | '!=') expr\n"
+			+ "    | expr '&' expr\n"
+			+ "    | expr '^' expr\n"
+			+ "    | expr '|' expr\n"
+			+ "    | expr '&&' expr\n"
+			+ "    | expr '||' expr\n"
+			+ "    | <assoc=right> expr ('=' | '+=' | '-=' | '*=' | '/=' | '&=' | '|=' | '^=' | '%=') expr\n"
+			+ "    ;\n"
+			+ "primary\n"
+			+ "    : ID\n"
+			+ "    | INT\n"
+			+ "    | 'true'\n"
+			+ "    | 'false'\n"
+			+ "    | 'null'\n"
+			+ "    | '(' expr ')'\n"
+			+ "    | '<' ID '>' ID\n"
+			+ "    ;\n"
+			+ "ID  : [a-zA-Z_][a-zA-Z_0-9]* ;\n"
+			+ "INT : [0-9]+ ;\n"
+			+ "WS  : [ \\t\\r\\n]+ -> skip ;\n";
+
+		GeneratedPair mono = generateAndVerifyParity("PrecLl2", grammar, false);
+		assertFalse("Default mode must not emit _PREC_TBL_", mono.offParserCode.contains("_PREC_TBL_"));
+		assertTrue("Opt-in mode must emit closed-world _PREC_TBL_", mono.onParserCode.contains("_PREC_TBL_"));
+		assertTrue("Opt-in mode must emit positive _precSwitchLl2_", mono.onParserCode.contains("_precSwitchLl2_"));
+		assertTrue("Opt-in mode must bounds-check _la before table lookup",
+			mono.onParserCode.contains("_la >= 0 && _la < _PREC_TBL_"));
+		assertTrue("Opt-in mode must emit positive _inMask guard in _precSwitchLl2_",
+			mono.onParserCode.contains("_inMask(_la2,"));
+
+		// Verify split-parser DirectJava == ST4 parity as well
+		GeneratedPair split = generateAndVerifyParity("PrecLl2", grammar, true);
+		assertTrue("Split parser must emit _PREC_TBL_", split.onParserCode.contains("_PREC_TBL_"));
+		assertTrue("Split parser must emit _precSwitchLl2_", split.onParserCode.contains("_precSwitchLl2_"));
+
+		File offDir = tmp.newFolder("prec-ll2-off");
+		File onDir = tmp.newFolder("prec-ll2-on");
+		compileStrict(offDir, "PrecLl2", mono.lexerCode, mono.offParserCode);
+		compileStrict(onDir, "PrecLl2", mono.lexerCode, mono.onParserCode);
+
+		String[] inputs = new String[] {
+			"a.b.this.new C.super d.<T>m(1 + 2 * 3)",
+			"a << b",
+			"a < b",
+			"a < <T>x",
+			"a >> b",
+			"a >>> b",
+			"a > b",
+			"a[0]++ + b-- == c && d != e || f = g += 1",
+			"a . )",
+			"a > )",
+			"a < )",
+			"a .",
+			"a +"
+		};
+
+		try (URLClassLoader offCl = new URLClassLoader(new URL[]{ offDir.toURI().toURL() }, getClass().getClassLoader());
+			 URLClassLoader onCl = new URLClassLoader(new URL[]{ onDir.toURI().toURL() }, getClass().getClassLoader())) {
+			for (String in : inputs) {
+				for (RunMode mode : RunMode.values()) {
+					ParseOutcome offRes = runParse(offCl, "PrecLl2", "prog", in, mode);
+					ParseOutcome onRes = runParse(onCl, "PrecLl2", "prog", in, mode);
+					assertEquals("Tree mismatch for [" + in + "] mode=" + mode, offRes.tree, onRes.tree);
+					assertEquals("Error count mismatch for [" + in + "] mode=" + mode, offRes.errorCount, onRes.errorCount);
+					assertEquals("Listener count mismatch for [" + in + "] mode=" + mode, offRes.listenerEvents, onRes.listenerEvents);
+					assertEquals("Bail mismatch for [" + in + "] mode=" + mode, offRes.threwBail, onRes.threwBail);
+				}
+			}
+		}
+
+		// Verify -bounded-ll2 -flat-cst compiles strictly with shared _PREC_TBL_ and _precSwitchFlatLl2_
+		File flatSrcDir = tmp.newFolder("prec-ll2-flat-src");
+		File flatOutDir = tmp.newFolder("prec-ll2-flat-out");
+		File gFile = new File(flatSrcDir, "PrecLl2.g4");
+		Files.write(gFile.toPath(), grammar.getBytes(StandardCharsets.UTF_8));
+		Tool flatTool = new Tool(new String[]{
+			"-bounded-ll2", "-flat-cst", "-no-listener", "-o", flatOutDir.getAbsolutePath(), gFile.getAbsolutePath()
+		});
+		flatTool.processGrammarsOnCommandLine();
+		assertEquals("Unexpected errors in -bounded-ll2 -flat-cst", 0, flatTool.getNumErrors());
+		String flatLexer = new String(Files.readAllBytes(new File(flatOutDir, "PrecLl2Lexer.java").toPath()), StandardCharsets.UTF_8);
+		String flatParser = new String(Files.readAllBytes(new File(flatOutDir, "PrecLl2Parser.java").toPath()), StandardCharsets.UTF_8);
+		assertTrue("Expected _precSwitchFlatLl2_ helper in -flat-cst", flatParser.contains("_precSwitchFlatLl2_"));
+		compileStrict(tmp.newFolder("prec-ll2-flat-cls"), "PrecLl2", flatLexer, flatParser);
 	}
 
 	private static RuleFunction findRule(ParserFile model, String name) {

@@ -10,7 +10,6 @@ import org.antlr.v4.Tool;
 import org.antlr.v4.misc.Utils;
 import org.stringtemplate.v4.ST;
 import org.stringtemplate.v4.STGroup;
-import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.misc.ErrorBuffer;
 
 import java.io.File;
@@ -59,9 +58,11 @@ public class ErrorManager {
     private volatile boolean pendingDefaultAntlrFormat;
 
     /**
-     * Init StringTemplate listener of this error manager.
+     * Init StringTemplate listener of this error manager (lazily instantiated
+     * on first message-format template load to avoid classloading ST4 on
+     * error-free direct-Java builds).
      */
-    ErrorBuffer initSTListener = new ErrorBuffer();
+    ErrorBuffer initSTListener;
 
 	/**
 	 * Creates a error manager from {@code tool}.
@@ -181,7 +182,7 @@ public class ErrorManager {
             f = format;
             if (f == null && pendingDefaultAntlrFormat) {
                 pendingDefaultAntlrFormat = false;
-                String fileName = FORMATS_DIR + "antlr" + STGroup.GROUP_FILE_EXTENSION;
+                String fileName = FORMATS_DIR + "antlr" + ErrorFormatLoader.GROUP_FILE_EXTENSION;
                 URL url = resolveFormatResource(fileName);
                 if (url == null) {
                     rawError("ANTLR installation corrupted; cannot find ANTLR messages format file " + fileName);
@@ -383,7 +384,7 @@ public class ErrorManager {
                 this.pendingDefaultAntlrFormat = true;
                 return;
             }
-            String fileName = FORMATS_DIR + formatName + STGroup.GROUP_FILE_EXTENSION;
+            String fileName = FORMATS_DIR + formatName + ErrorFormatLoader.GROUP_FILE_EXTENSION;
             URL url = resolveFormatResource(fileName);
             if ( url==null ) {
                 rawError("no such message format file "+fileName+" retrying with default ANTLR format");
@@ -406,10 +407,9 @@ public class ErrorManager {
 
     private void loadFormatGroup(URL url) {
         this.pendingDefaultAntlrFormat = false;
-        format = new STGroupFile(url, "UTF-8", '<', '>');
-        format.load();
+        format = ErrorFormatLoader.loadFormatGroup(this, url);
 
-        if ( !initSTListener.errors.isEmpty() ) {
+        if ( ErrorFormatLoader.hasInitErrors(this) ) {
             rawError("ANTLR installation corrupted; can't load messages format file:\n"+
                      initSTListener.toString());
             panic();

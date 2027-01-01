@@ -89,6 +89,11 @@ final class ParameterizedAstCloner {
 			}
 		}
 
+		// Preserve option blocks verbatim without treating key=value ASSIGN nodes as rule labels.
+		if (t == ANTLRParser.ELEMENT_OPTIONS || t == ANTLRParser.OPTIONS) {
+			return deepCloneAst(node);
+		}
+
 		// Validate ~P and x=P substitution targets before recursing.
 		if (t == ANTLRParser.NOT && node.getChildCount() == 1) {
 			GrammarAST inner = (GrammarAST) node.getChild(0);

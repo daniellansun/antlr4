@@ -251,12 +251,12 @@ final class FlatLexerTableSupport {
 		return (((long) pos) << 32) | (((long) (stopReason & 0xF)) << 16) | ((outOff - startOutOff) & 0xFFFFL);
 	}
 
-	private static long scanChunkCompressedExt(@NotNull FlatLexerTable tbl,
-											   @NotNull String data,
-											   @NotNull long[] outCompact,
-											   int pos,
-											   @NotNull LexerATNSimulator interp,
-											   int packedParams)
+	static long scanChunkCompressedExt(@NotNull FlatLexerTable tbl,
+									   @NotNull String data,
+									   @NotNull long[] outCompact,
+									   int pos,
+									   @NotNull LexerATNSimulator interp,
+									   int packedParams)
 	{
 		final int limit = data.length();
 		final int startPos = pos;

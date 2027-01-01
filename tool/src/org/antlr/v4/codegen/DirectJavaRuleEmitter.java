@@ -444,19 +444,8 @@ final class DirectJavaRuleEmitter {
 	}
 
 	private static void emitDirectPrecSwitchHelper(DirectJavaWriter w, StarBlock.DirectPrecSwitch dps) throws IOException {
-		w.nl().s("private int _precSwitch").i(dps.outerDecision).ln("(int _p, int _pstate) {")
-			.ln("\tif (_canDirectPrecSwitch()) {").ln("\t\tswitch (_syncLa(_pstate)) {").push("\t\t");
-		for (int i = 0, n = dps.cases.size(); i < n; i++) {
-			if (i > 0) w.nl();
-			StarBlock.PrecCase c = dps.cases.get(i);
-			for (int j = 0, m = c.tokenNames.size(); j < m; j++) {
-				if (j > 0) w.c(' ');
-				w.s("case ").s(c.tokenNames.get(j)).c(':');
-			}
-			w.s(" return _p <= ").i(c.prec).s(" ? ").i(c.altNum).s(" : 0;");
-		}
-		w.pop().nl().ln("\t\tdefault: return 0;").ln("\t\t}").ln("\t}")
-			.s("\treturn _syncPredict(_pstate, ").i(dps.outerDecision).s(") == ").i(dps.continueAlt).ln(" ? -1 : 0;").c('}');
+		w.nl();
+		DirectJavaLl2ChoiceSupport.emitDirectPrecSwitch(w, dps);
 	}
 
 	private static void emitRuleHeader(DirectJavaWriter w, Parser parser, RuleFunction rf,

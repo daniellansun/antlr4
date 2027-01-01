@@ -6,6 +6,7 @@
 
 package org.antlr.v4.tool;
 
+import org.antlr.runtime.CommonToken;
 import org.antlr.v4.misc.CharSupport;
 import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.tool.ast.AltAST;
@@ -72,8 +73,8 @@ final class DirectBlockSetTransformer {
 					GrammarAST blk = (GrammarAST) child.getChild(0);
 					GrammarAST reducedSet = tryReduceBlockToSet(g, blk, false, inLexer);
 					if (reducedSet != null) {
-						BlockAST newBlk = new BlockAST(ANTLRParser.BLOCK);
-						AltAST newAlt = new AltAST(ANTLRParser.ALT);
+						BlockAST newBlk = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+						AltAST newAlt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
 						newAlt.addChild(reducedSet);
 						newBlk.addChild(newAlt);
 						GrammarTransformPipeline.setGrammarPtr(g, newBlk);

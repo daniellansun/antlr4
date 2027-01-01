@@ -69,6 +69,12 @@ public final class FlatCstParserSupport {
 		final boolean prevBuildParseTrees;
 		final int prevState;
 		final int prevPrecedenceDepth;
+		@Nullable TokenList cursorList;
+		@Nullable long[] curPageA;
+		int curPageBase;
+		int curPageLimit;
+		int curPackedSize;
+		int curModCount;
 
 		SessionState(@Nullable ParserRuleContext prevCtx,
 					 @Nullable Token prevLastConsumed,
@@ -920,5 +926,61 @@ public final class FlatCstParserSupport {
 		throws RecognitionException
 	{
 		return FlatCstRecoverySupport.matchKwAndDrain(parser, state, ttype, literal, spine, sink);
+	}
+
+	/**
+	 * Cached active-page {@code LA(1)} lookup backed by {@code state}.
+	 *
+	 * @param cts eligible {@link CommonTokenStream}
+	 * @param state active session state holding the cached packed page
+	 * @return {@code LA(1)} token type
+	 * @since 4.13.2.25
+	 */
+	public static int fastLa1(@NotNull CommonTokenStream cts, @NotNull SessionState state) {
+		return FlatCstPackedCursor.fastLa1(cts, state);
+	}
+
+	/**
+	 * Cached active-page packed token match and advance backed by {@code state}.
+	 *
+	 * @param parser active parser
+	 * @param cts eligible {@link CommonTokenStream}
+	 * @param state active session state holding the cached packed page
+	 * @param ttype expected non-EOF token type
+	 * @return consumed token index ({@code >= 0}), or {@code -1} on miss/slow path
+	 * @since 4.13.2.25
+	 */
+	public static int tryMatchPacked(@NotNull Parser parser,
+									 @NotNull CommonTokenStream cts,
+									 @NotNull SessionState state,
+									 int ttype)
+	{
+		return FlatCstPackedCursor.tryMatchPacked(parser, cts, state, ttype);
+	}
+
+	/**
+	 * Cached active-page packed token consume backed by {@code state}.
+	 *
+	 * @param parser active parser
+	 * @param cts eligible {@link CommonTokenStream}
+	 * @param state active session state holding the cached packed page
+	 * @return consumed token index ({@code >= 0}), or {@code -1} on slow path
+	 * @since 4.13.2.25
+	 */
+	public static int tryConsumePacked(@NotNull Parser parser,
+									   @NotNull CommonTokenStream cts,
+									   @NotNull SessionState state)
+	{
+		return FlatCstPackedCursor.tryConsumePacked(parser, cts, state);
+	}
+
+	/**
+	 * Invalidates any cached active packed page on {@code state}.
+	 *
+	 * @param state active session state, or {@code null}
+	 * @since 4.13.2.25
+	 */
+	public static void invalidateCursor(@Nullable SessionState state) {
+		FlatCstPackedCursor.invalidate(state);
 	}
 }

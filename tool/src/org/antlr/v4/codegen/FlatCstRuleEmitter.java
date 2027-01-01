@@ -370,31 +370,7 @@ final class FlatCstRuleEmitter {
 	private static String renderDirectPrecSwitch(EmitContext ctx, StarBlock.DirectPrecSwitch dps) throws IOException {
 		StringWriter sw = new StringWriter(256);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
-		String dv = ctx.driverVar;
-		w.s("private int ").s(ctx.precPrefix).i(dps.outerDecision)
-			.s("(").s(ctx.driverTypeName).s(" ").s(dv).ln(", int _p, int _pstate) throws RecognitionException {")
-			.s("\tif (").s(dv).ln(".canDirectPrecSwitch()) {")
-			.s("\t\tswitch (").s(dv).ln(".syncLa(_pstate)) {").push("\t\t");
-		for (int i = 0, n = dps.cases.size(); i < n; i++) {
-			if (i > 0) {
-				w.nl();
-			}
-			StarBlock.PrecCase c = dps.cases.get(i);
-			for (int j = 0, m = c.tokenNames.size(); j < m; j++) {
-				if (j > 0) {
-					w.c(' ');
-				}
-				w.s("case ").s(c.tokenNames.get(j)).c(':');
-			}
-			w.s(" return _p <= ").i(c.prec).s(" ? ").i(c.altNum).s(" : 0;");
-		}
-		w.pop().nl()
-			.ln("\t\tdefault: return 0;")
-			.ln("\t\t}")
-			.ln("\t}")
-			.s("\treturn ").s(dv).s(".syncPredict(_pstate, ").i(dps.outerDecision)
-			.s(") == ").i(dps.continueAlt).ln(" ? -1 : 0;")
-			.c('}');
+		DirectJavaLl2ChoiceSupport.emitDirectPrecSwitch(w, dps, ctx.driverTypeName, ctx.driverVar, ctx.precPrefix, false);
 		return sw.toString();
 	}
 
@@ -429,47 +405,7 @@ final class FlatCstRuleEmitter {
 	private static String renderDirectLl2Switch(EmitContext ctx, DirectLL2Switch s) throws IOException {
 		StringWriter sw = new StringWriter(256);
 		DirectJavaWriter w = new DirectJavaWriter(sw, "\n", -1);
-		String dv = ctx.driverVar;
-		if (s.parameterizedState) {
-			w.s("private int ").s(s.helperName).s(ctx.workerSuffix)
-				.s("(").s(ctx.driverTypeName).s(" ").s(dv).ln(", int _s) throws RecognitionException {")
-				.s("\tif (").s(dv).ln(".canDirectPrecSwitch()) {")
-				.s("\t\tswitch (").s(dv).ln(".syncLa(_s)) {");
-		}
-		else {
-			w.s("private int ").s(s.helperName).s(ctx.workerSuffix)
-				.s("(").s(ctx.driverTypeName).s(" ").s(dv).ln(") throws RecognitionException {")
-				.s("\tif (").s(dv).ln(".canDirectPrecSwitch()) {")
-				.s("\t\tswitch (").s(dv).s(".syncLa(").i(s.stateNumber).ln(")) {");
-		}
-		if (s.directCases != null && !s.directCases.isEmpty()) {
-			for (int i = 0, n = s.directCases.size(); i < n; i++) {
-				w.s("\t\t");
-				DirectJavaOpEmitter.emitDirectLl2Case(w, s.directCases.get(i));
-				w.nl();
-			}
-		}
-		for (int i = 0, n = s.collisionArms.size(); i < n; i++) {
-			DirectLL2Switch.CollisionArm arm = s.collisionArms.get(i);
-			w.s("\t\tcase ").s(arm.tokenName).ln(":")
-				.s("\t\t\tswitch (").s(dv).ln(".la(2)) {");
-			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
-				w.s("\t\t\t");
-				DirectJavaOpEmitter.emitDirectLl2Case(w, arm.innerCases.get(j));
-				w.nl();
-			}
-			w.ln("\t\t\t}")
-				.ln("\t\t\tbreak;");
-		}
-		w.ln("\t\t}")
-			.s("\t\treturn ").s(dv).s(".adaptivePredict(").i(s.decision).ln(");")
-			.ln("\t}");
-		if (s.parameterizedState) {
-			w.s("\treturn ").s(dv).s(".syncPredict(_s, ").i(s.decision).ln(");").c('}');
-		}
-		else {
-			w.s("\treturn ").s(dv).s(".syncPredict(").i(s.stateNumber).s(", ").i(s.decision).ln(");").c('}');
-		}
+		DirectJavaLl2ChoiceSupport.emitDirectLl2Switch(w, s, ctx.driverTypeName, ctx.driverVar, ctx.workerSuffix);
 		return sw.toString();
 	}
 

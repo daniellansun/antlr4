@@ -51,6 +51,7 @@ final class LexerStaticFastPathAnalyzer {
 		final ATNState atnStartState;
 		final ATNConfigSet startConfigs;
 		final boolean startAcyclic;
+		final boolean startEofError;
 		final long startSelfLo;
 		final long startSelfHi;
 		final boolean startSelfSealed;
@@ -83,11 +84,12 @@ final class LexerStaticFastPathAnalyzer {
 			this.atnStartState = atnStartState;
 			this.startConfigs = startConfigs;
 			this.startAcyclic = startAcyclic;
+			this.startEofError = (fastMasks[1] & 2L) != 0L;
 			this.startSelfLo = startSelfMasks != null ? startSelfMasks[0] : 0L;
 			this.startSelfHi = startSelfMasks != null ? startSelfMasks[1] : 0L;
 			this.startSelfSealed = startSelfSealed;
 			this.fastSkipPublishLo = fastMasks[0];
-			this.fastSkipCrSelfLoops = fastMasks[1] != 0L;
+			this.fastSkipCrSelfLoops = (fastMasks[1] & 1L) != 0L;
 			this.fastHiddenPublishLo = fastMasks[2];
 			this.fastHiddenChannel = (int) fastMasks[3];
 			this.fastHiddenCrSelfLoops = fastMasks[4] != 0L;
@@ -112,6 +114,9 @@ final class LexerStaticFastPathAnalyzer {
 		 * @param ds0 start state that receives the acyclic or self-loop mark
 		 */
 		void applyTo(@NotNull DFA dfa, @NotNull DFAState ds0) {
+			if (startEofError) {
+				ds0.markStaticEofError();
+			}
 			if (startAcyclic) {
 				ds0.markStaticAcyclic();
 			}
@@ -142,7 +147,11 @@ final class LexerStaticFastPathAnalyzer {
 	static void analyzeState(@NotNull LexerATNSimulator sim, @NotNull DFAState state) {
 		if (state.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
 			state.markStaticAcyclic();
+			state.markStaticEofError();
 			return;
+		}
+		if (ColdDfaSupport.isStaticEofError(state)) {
+			state.markStaticEofError();
 		}
 		computeStaticAsciiSelfLoop(sim, state, false, true);
 	}
@@ -176,13 +185,20 @@ final class LexerStaticFastPathAnalyzer {
 		long[] startSelfMasks = null;
 		if (ds0.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
 			ds0.markStaticAcyclic();
+			ds0.markStaticEofError();
 		}
 		else {
+			if (ColdDfaSupport.isStaticEofError(ds0)) {
+				ds0.markStaticEofError();
+			}
 			startSelfMasks = computeStaticAsciiSelfLoop(sim, ds0, false, true);
 		}
 		long[] fastMasks = new long[] { 0L, 0L, 0L, -1L, 0L };
 		computeStaticFastSkipAndHidden(sim, dfa, ds0, fastMasks);
 		if (mode >= 0 && mode < atn.modeToStartState.size() && !ds0.configs.isEmpty()) {
+			if (ds0.isStaticEofError()) {
+				fastMasks[1] |= 2L;
+			}
 			publishModeStartSummary(atn, mode, new ModeStartSummary(
 				epoch, dfa.atnStartState, ds0.configs,
 				ds0.isStaticAcyclic(), startSelfMasks, ds0.isAsciiSelfComplete(), fastMasks));

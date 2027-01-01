@@ -393,6 +393,7 @@ final class FlatCstBuilderOps {
 	static void matchSlowDispatch(@NotNull FlatCstBuilder b, int op, int state, int a1, int a2, long mask)
 		throws RecognitionException
 	{
+		FlatCstParserSupport.invalidateCursor(b.sessionState);
 		Parser p = requireParser(b);
 		if (state >= 0) {
 			p.setState(state);
@@ -459,10 +460,15 @@ final class FlatCstBuilderOps {
 		}
 		if (!matched) {
 			flushDeferredSync(b);
-			int lastReal = FlatCstParserSupport.recoverInlineAndDrain(
-				p, materializeActiveSpine(b), b, recordMissingAsError);
-			if (lastReal >= 0) {
-				b.lastConsumedTokIdx = lastReal;
+			try {
+				int lastReal = FlatCstParserSupport.recoverInlineAndDrain(
+					p, materializeActiveSpine(b), b, recordMissingAsError);
+				if (lastReal >= 0) {
+					b.lastConsumedTokIdx = lastReal;
+				}
+			}
+			finally {
+				FlatCstParserSupport.invalidateCursor(b.sessionState);
 			}
 			return;
 		}
@@ -480,19 +486,27 @@ final class FlatCstBuilderOps {
 	}
 
 	static void consumeSlow(@NotNull FlatCstBuilder b, int state) {
+		FlatCstParserSupport.invalidateCursor(b.sessionState);
 		Parser p = requireParser(b);
 		p.setState(state);
 		consumeMatchedNonEof(b, p);
+		FlatCstParserSupport.invalidateCursor(b.sessionState);
 	}
 
 	static void matchKwSlow(@NotNull FlatCstBuilder b, int state, int ttype, @NotNull String literal)
 		throws RecognitionException
 	{
+		FlatCstParserSupport.invalidateCursor(b.sessionState);
 		Parser p = requireParser(b);
 		flushDeferredSync(b);
-		int lastReal = FlatCstParserSupport.matchKwAndDrain(p, state, ttype, literal, materializeActiveSpine(b), b);
-		if (lastReal >= 0) {
-			b.lastConsumedTokIdx = lastReal;
+		try {
+			int lastReal = FlatCstParserSupport.matchKwAndDrain(p, state, ttype, literal, materializeActiveSpine(b), b);
+			if (lastReal >= 0) {
+				b.lastConsumedTokIdx = lastReal;
+			}
+		}
+		finally {
+			FlatCstParserSupport.invalidateCursor(b.sessionState);
 		}
 	}
 
@@ -558,22 +572,34 @@ final class FlatCstBuilderOps {
 		}
 		Parser p = requireParser(b);
 		if (op == RECOVER_EXCEPTION) {
+			FlatCstParserSupport.invalidateCursor(b.sessionState);
 			flushDeferredSync(b);
-			int lastReal = FlatCstParserSupport.recoverExceptionAndDrain(
-				p, Objects.requireNonNull(re, "re"), materializeActiveSpine(b), b);
-			if (lastReal >= 0) {
-				b.lastConsumedTokIdx = lastReal;
+			try {
+				int lastReal = FlatCstParserSupport.recoverExceptionAndDrain(
+					p, Objects.requireNonNull(re, "re"), materializeActiveSpine(b), b);
+				if (lastReal >= 0) {
+					b.lastConsumedTokIdx = lastReal;
+				}
+			}
+			finally {
+				FlatCstParserSupport.invalidateCursor(b.sessionState);
 			}
 			return 0;
 		}
 		if (op == SYNC_CHOICE_MISS) {
+			FlatCstParserSupport.invalidateCursor(b.sessionState);
 			flushDeferredSync(b);
-			boolean recovered = FlatCstParserSupport.syncChoiceMissAndDrain(p, materializeActiveSpine(b), b);
-			int lastReal = FlatCstParserSupport.lastConsumedTokenIndex(p);
-			if (lastReal >= 0) {
-				b.lastConsumedTokIdx = lastReal;
+			try {
+				boolean recovered = FlatCstParserSupport.syncChoiceMissAndDrain(p, materializeActiveSpine(b), b);
+				int lastReal = FlatCstParserSupport.lastConsumedTokenIndex(p);
+				if (lastReal >= 0) {
+					b.lastConsumedTokIdx = lastReal;
+				}
+				return recovered ? 1 : 0;
 			}
-			return recovered ? 1 : 0;
+			finally {
+				FlatCstParserSupport.invalidateCursor(b.sessionState);
+			}
 		}
 		p.setState(state);
 		int la = b.la1();
@@ -595,9 +621,15 @@ final class FlatCstBuilderOps {
 		}
 		flushDeferredSync(b);
 		if (!FlatCstParserSupport.tryFastSyncNoOp(p, state)) {
-			int lastReal = FlatCstParserSupport.syncAndDrain(p, materializeActiveSpine(b), b);
-			if (lastReal >= 0) {
-				b.lastConsumedTokIdx = lastReal;
+			FlatCstParserSupport.invalidateCursor(b.sessionState);
+			try {
+				int lastReal = FlatCstParserSupport.syncAndDrain(p, materializeActiveSpine(b), b);
+				if (lastReal >= 0) {
+					b.lastConsumedTokIdx = lastReal;
+				}
+			}
+			finally {
+				FlatCstParserSupport.invalidateCursor(b.sessionState);
 			}
 			return b.la1();
 		}
@@ -606,17 +638,23 @@ final class FlatCstBuilderOps {
 
 	static int predictSlow(@NotNull FlatCstBuilder b, int decision) {
 		Parser p = requireParser(b);
-		if (FlatCstParserSupport.canReusePredictSpine(p)) {
-			ParserRuleContext spine = prepareReusablePredictSpine(b);
-			try {
-				return FlatCstParserSupport.adaptivePredictWithSpine(p, decision, spine);
+		FlatCstParserSupport.invalidateCursor(b.sessionState);
+		try {
+			if (FlatCstParserSupport.canReusePredictSpine(p)) {
+				ParserRuleContext spine = prepareReusablePredictSpine(b);
+				try {
+					return FlatCstParserSupport.adaptivePredictWithSpine(p, decision, spine);
+				}
+				catch (RuntimeException ex) {
+					b.predictSpine = null;
+					throw ex;
+				}
 			}
-			catch (RuntimeException ex) {
-				b.predictSpine = null;
-				throw ex;
-			}
+			return FlatCstParserSupport.adaptivePredictWithSpine(p, decision, materializeActiveSpine(b));
 		}
-		return FlatCstParserSupport.adaptivePredictWithSpine(p, decision, materializeActiveSpine(b));
+		finally {
+			FlatCstParserSupport.invalidateCursor(b.sessionState);
+		}
 	}
 
 	@NotNull

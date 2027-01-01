@@ -32,11 +32,14 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * <p>{@link StaticLL1Analyzer} stamps candidate unresolved {@code FOLLOW(R)}
  * slots with {@link ATN#LL1_CHECK_CTX_FOLLOW} ({@code 0xFD}) at zero heap cost,
  * while {@link ContextFollowTable} and each per-decision {@link DecisionTable}
- * are built lazily on the first {@code PredictionMode.LL} {@code 0xFD} probe
- * reaching that decision. Cold SLL builds and unprobed decisions allocate
- * {@code 0 B}; {@link ContextFollowTable} retains zero cold-analysis scratch
- * arrays; warm probes are strictly lock-free and epoch-checked against
- * {@link ATN#invalidateClosureTables()}.</p>
+ * are built lazily on the first {@code PredictionMode.LL} full-context
+ * {@code 0xFD} probe reaching that decision (strictly after SLL conflict when
+ * {@code always_try_local_context} is {@code true}, or on direct full-context
+ * entry when {@code force_global_context} / {@code !always_try_local_context},
+ * so unambiguous SLL predictions are never preempted). Cold SLL builds and
+ * unprobed decisions allocate {@code 0 B}; {@link ContextFollowTable} retains
+ * zero cold-analysis scratch arrays; warm probes are strictly lock-free and
+ * epoch-checked against {@link ATN#invalidateClosureTables()}.</p>
  */
 final class ContextFollowAnalyzer {
 
@@ -535,8 +538,48 @@ final class ContextFollowAnalyzer {
 	}
 
 	/**
-	 * Runtime entry point called strictly when {@code ll1Table} yields
-	 * {@link ATN#LL1_CHECK_CTX_FOLLOW} ({@code 0xFD}). Enforces all mandatory
+	 * Post-SLL-conflict / full-context LL entry point for {@code F07-1Hop}
+	 * caller-context {@code FOLLOW} specialization. Returns a positive
+	 * alternative strictly when the simulator permits static LL(1)
+	 * specialization, {@link ATNStaticSummary#ll1SeedTemplate} marks
+	 * {@code (decision, la)} as {@link ATN#LL1_CHECK_CTX_FOLLOW} ({@code 0xFD}),
+	 * and {@link #probe} proves a unique caller-context alternative at
+	 * {@code k = 1}. Invoked strictly upon full-context LL escalation (never
+	 * before SLL when {@code always_try_local_context} is {@code true}), so
+	 * unambiguous SLL predictions and syntax-error localization remain exact.
+	 *
+	 * @param sim active parser simulator
+	 * @param decision parser decision index
+	 * @param outerContext caller rule context, or {@code null}
+	 * @param la lookahead token type at the decision start index
+	 * @return predicted alternative ({@code > 0}), or {@link ATN#INVALID_ALT_NUMBER}
+	 */
+	static int probeOnFullContext(@NotNull ParserATNSimulator sim,
+								  int decision,
+								  @Nullable ParserRuleContext outerContext,
+								  int la)
+	{
+		if (!sim.isBaseSimulator || !sim.optimize_ll1 || sim.enable_global_context_dfa
+			|| ParserATNSimulator.debug || ParserATNSimulator.dfa_debug) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		ATNStaticSummary summary = sim.atn.staticSummary;
+		if (summary == null || summary.ll1SeedTemplate == null
+			|| decision < 0 || decision >= summary.ll1NumDecisions
+			|| la <= 0 || la >= summary.ll1Stride
+			|| summary.ll1SeedTemplate[decision * summary.ll1Stride + la] != (byte) ATN.LL1_CHECK_CTX_FOLLOW) {
+			return ATN.INVALID_ALT_NUMBER;
+		}
+		int alt = probe(sim, decision, outerContext, la);
+		if (alt > 0) {
+			sim.publishStaticLl1Seeds();
+		}
+		return alt;
+	}
+
+	/**
+	 * Runtime entry point called on {@link ATN#LL1_CHECK_CTX_FOLLOW}
+	 * ({@code 0xFD}) full-context probes. Enforces all mandatory
 	 * {@code LL}-only / non-reporting guards before consulting (and lazily
 	 * populating) {@link ATNStaticSummary#contextFollowTable}.
 	 */

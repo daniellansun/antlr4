@@ -6,12 +6,16 @@
 
 package org.antlr.v4.codegen;
 
+import java.util.Locale;
+
 /**
  * Utility class to escape Unicode code points using various
  * languages' syntaxes.
  */
 public enum UnicodeEscapes {
 	;
+
+	private static final char[] UPPER_HEX = "0123456789ABCDEF".toCharArray();
 
 	/**
 	 * Appends {@code codePoint} to {@code sb} as one or two Java {@code \\u} escapes.
@@ -22,14 +26,23 @@ public enum UnicodeEscapes {
 	 */
 	public static void appendJavaStyleEscapedCodePoint(int codePoint, StringBuilder sb) {
 		if (Character.isSupplementaryCodePoint(codePoint)) {
-			// char is not an 'integral' type, so we have to explicitly convert
-			// to int before passing to the %X formatter or else it throws.
-			sb.append(String.format("\\u%04X", (int)highSurrogate(codePoint)));
-			sb.append(String.format("\\u%04X", (int)lowSurrogate(codePoint)));
+			appendBmpEscape(highSurrogate(codePoint), sb);
+			appendBmpEscape(lowSurrogate(codePoint), sb);
+		}
+		else if ((codePoint & ~0xFFFF) == 0) {
+			appendBmpEscape(codePoint, sb);
 		}
 		else {
-			sb.append(String.format("\\u%04X", codePoint));
+			sb.append("\\u").append(Integer.toHexString(codePoint).toUpperCase(Locale.ROOT));
 		}
+	}
+
+	private static void appendBmpEscape(int value, StringBuilder sb) {
+		sb.append("\\u")
+			.append(UPPER_HEX[(value >>> 12) & 0xF])
+			.append(UPPER_HEX[(value >>> 8) & 0xF])
+			.append(UPPER_HEX[(value >>> 4) & 0xF])
+			.append(UPPER_HEX[value & 0xF]);
 	}
 
 	private static char highSurrogate(int codePoint) {

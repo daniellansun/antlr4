@@ -144,7 +144,7 @@ final class JavaPrecedenceSwitchOptimizer {
 		star.alts = inner.alts;
 	}
 
-	private static int findUniqueOwnerAlt(IntervalSet[] altFirst, int tokenType) {
+	static int findUniqueOwnerAlt(IntervalSet[] altFirst, int tokenType) {
 		int owner = -1;
 		for (int a = 0; a < altFirst.length; a++) {
 			if (altFirst[a].contains(tokenType)) {
@@ -157,7 +157,7 @@ final class JavaPrecedenceSwitchOptimizer {
 		return owner;
 	}
 
-	private static StarBlock findEligibleStar(List<SrcOp> ops, int ruleIndex) {
+	static StarBlock findEligibleStar(List<SrcOp> ops, int ruleIndex) {
 		if (ops == null) {
 			return null;
 		}
@@ -197,7 +197,7 @@ final class JavaPrecedenceSwitchOptimizer {
 			&& exitTarget.transition(0).target instanceof RuleStopState;
 	}
 
-	private static AltBlock extractEligibleInnerAlt(CodeBlockForAlt wrapper) {
+	static AltBlock extractEligibleInnerAlt(CodeBlockForAlt wrapper) {
 		if ((wrapper.locals != null && !wrapper.locals.isEmpty())
 				|| (wrapper.preamble != null && !wrapper.preamble.isEmpty())
 				|| wrapper.ops == null || wrapper.ops.size() != 1

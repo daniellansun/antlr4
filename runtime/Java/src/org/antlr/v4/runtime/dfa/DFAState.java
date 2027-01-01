@@ -62,17 +62,17 @@ public class DFAState {
 	 */
 	static final DFAState[] EMPTY_ASCII_EDGES = new DFAState[128];
 
-	private static final byte FLAG_FAST_HIDDEN_SPACE_TAB_ONLY = 1;
-	private static final byte FLAG_FAST_HIDDEN_ANY = 2;
-	private static final byte FLAG_FAST_SKIP_ANY = 4;
-	private static final byte FLAG_FAST_SKIP_SPACE_TAB_ONLY = 8;
-	private static final byte FLAG_STATIC_LEXER_START = 16;
-	private static final byte FLAG_FAST_SKIP_ABOVE_SPACE = 32;
-	private static final byte FLAG_FAST_HIDDEN_ABOVE_SPACE = 64;
+	static final byte FLAG_FAST_HIDDEN_SPACE_TAB_ONLY = 1;
+	static final byte FLAG_FAST_HIDDEN_ANY = 2;
+	static final byte FLAG_FAST_SKIP_ANY = 4;
+	static final byte FLAG_FAST_SKIP_SPACE_TAB_ONLY = 8;
+	static final byte FLAG_STATIC_LEXER_START = 16;
+	static final byte FLAG_FAST_SKIP_ABOVE_SPACE = 32;
+	static final byte FLAG_FAST_HIDDEN_ABOVE_SPACE = 64;
 	/** Sign bit (bit 7): mirror of {@code (flags & MASK_LEADING_ABOVE_SPACE) != 0} for 1-instruction {@code f < 0} test. */
 	static final int FLAG_LEADING_ABOVE_SPACE = 0x80;
-	private static final int MASK_FAST_SKIP_FLAGS = FLAG_FAST_SKIP_ANY | FLAG_FAST_SKIP_SPACE_TAB_ONLY | FLAG_FAST_SKIP_ABOVE_SPACE;
-	private static final int MASK_FAST_HIDDEN_FLAGS = FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY | FLAG_FAST_HIDDEN_ABOVE_SPACE;
+	static final int MASK_FAST_SKIP_FLAGS = FLAG_FAST_SKIP_ANY | FLAG_FAST_SKIP_SPACE_TAB_ONLY | FLAG_FAST_SKIP_ABOVE_SPACE;
+	static final int MASK_FAST_HIDDEN_FLAGS = FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY | FLAG_FAST_HIDDEN_ABOVE_SPACE;
 	static final int MASK_LEADING_ABOVE_SPACE = FLAG_FAST_SKIP_ABOVE_SPACE | FLAG_FAST_HIDDEN_ABOVE_SPACE;
 	private static final int MASK_MAY_SKIP_EXTENDED = FLAG_FAST_SKIP_ANY | FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY;
 	private static final int MASK_MAY_SKIP_HIDDEN = FLAG_FAST_HIDDEN_SPACE_TAB_ONLY | FLAG_FAST_HIDDEN_ANY;
@@ -81,6 +81,7 @@ public class DFAState {
 	private static final byte FLAG_STATIC_ACYCLIC = 2;
 	static final byte FLAG_LOCAL_EXACT_CONFLICT = 4;
 	static final byte FLAG_KEYWORD_CHECK = 8;
+	private static final byte FLAG_STATIC_EOF_ERROR = 16;
 
 	/**
 	 * Accept kind: state is not an accept state.
@@ -561,6 +562,28 @@ public class DFAState {
 	}
 
 	/**
+	 * Marks this lexer DFA state as statically proven to transition to
+	 * {@link ATNSimulator#ERROR} on {@link org.antlr.v4.runtime.IntStream#EOF}
+	 * prior to safe DFA publication.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public final void markStaticEofError() {
+		prePubFlags = (byte) (prePubFlags | FLAG_STATIC_EOF_ERROR);
+	}
+
+	/**
+	 * Returns {@code true} iff this lexer DFA state was statically proven prior
+	 * to publication to have no outgoing {@code EOF} transition.
+	 *
+	 * @return {@code true} if {@code EOF} always transitions to {@code ERROR}
+	 * @since 4.13.2.25
+	 */
+	public final boolean isStaticEofError() {
+		return (prePubFlags & FLAG_STATIC_EOF_ERROR) != 0;
+	}
+
+	/**
 	 * Returns {@code true} if this state was published as a non-predicated
 	 * lexer mode start state ({@link DFA#s0}).
 	 *
@@ -577,12 +600,7 @@ public class DFAState {
 	 * @since 4.13.2.20
 	 */
 	public final void markStaticLexerStart() {
-		if ((staticLexerStartFlags & FLAG_STATIC_LEXER_START) != 0) {
-			return;
-		}
-		synchronized (this) {
-			staticLexerStartFlags = (byte) (staticLexerStartFlags | FLAG_STATIC_LEXER_START);
-		}
+		DFAStateEdgeSupport.markStaticLexerStart(this);
 	}
 
 	/**
@@ -646,16 +664,6 @@ public class DFAState {
 		int f = staticLexerStartFlags;
 		return (t <= ' ' || f < 0)
 			&& (f & MASK_MAY_SKIP_EXTENDED) > ((keepChannel >> 31) & MASK_MAY_SKIP_HIDDEN);
-	}
-
-	void syncFastSkipFlags(long fastSkipLo, boolean crFree) {
-		DFAStateEdgeSupport.syncStartMaskFlags(this, fastSkipLo, crFree, MASK_FAST_SKIP_FLAGS,
-			FLAG_FAST_SKIP_SPACE_TAB_ONLY, FLAG_FAST_SKIP_ANY, FLAG_FAST_SKIP_ABOVE_SPACE);
-	}
-
-	void syncFastHiddenFlags(long fastHiddenLo, boolean crFree) {
-		DFAStateEdgeSupport.syncStartMaskFlags(this, fastHiddenLo, crFree, MASK_FAST_HIDDEN_FLAGS,
-			FLAG_FAST_HIDDEN_SPACE_TAB_ONLY, FLAG_FAST_HIDDEN_ANY, FLAG_FAST_HIDDEN_ABOVE_SPACE);
 	}
 
 	public final int getPrediction() {
@@ -928,11 +936,7 @@ public class DFAState {
 	}
 
 	public Map<Integer, DFAState> getEdgeMap() {
-		DFAState[] ascii = asciiEdges;
-		if (ascii != EMPTY_FAST_EDGES && ascii != EMPTY_ASCII_EDGES) {
-			return DFAStateEdgeSupport.buildAsciiEdgeMap(ascii, edges);
-		}
-		return edges.toMap();
+		return DFAStateEdgeSupport.getEdgeMap(this);
 	}
 
 	/**

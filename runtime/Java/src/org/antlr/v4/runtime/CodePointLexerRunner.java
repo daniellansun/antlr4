@@ -216,6 +216,9 @@ final class CodePointLexerRunner {
 		}
 		input.position = pos;
 		interp.syncFastState(mode, startIndex, curLine, pos - lineStartPos);
+		if (t == IntStream.EOF && s.isStaticEofError()) {
+			return ATNSimulator.ERROR;
+		}
 		return interp.resolveFastTarget(input, ds0, s, t);
 	}
 

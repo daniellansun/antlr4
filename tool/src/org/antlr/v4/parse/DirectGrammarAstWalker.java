@@ -13,6 +13,7 @@ import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.antlr.v4.tool.ast.RuleAST;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -346,7 +347,7 @@ public final class DirectGrammarAstWalker {
 		handler.currentRuleName = id.getText();
 		handler.currentRuleAST = node;
 
-		List<GrammarAST> mods = new ArrayList<GrammarAST>();
+		List<GrammarAST> mods = Collections.emptyList();
 		int n = node.getChildCount();
 		int idx = 1;
 		if (idx < n && node.getChild(idx).getType() == ANTLRParser.RULEMODIFIERS) {
@@ -354,6 +355,7 @@ public final class DirectGrammarAstWalker {
 			if (rm.getChildCount() != 1 || rm.getChild(0).getType() != ANTLRParser.FRAGMENT) {
 				throw UnsupportedAstShape.INSTANCE;
 			}
+			mods = new ArrayList<GrammarAST>(1);
 			mods.add((GrammarAST) rm.getChild(0));
 		}
 		GrammarAST lastOpts = null;
@@ -385,8 +387,8 @@ public final class DirectGrammarAstWalker {
 		handler.currentRuleName = id.getText();
 		handler.currentRuleAST = node;
 
-		List<GrammarAST> mods = new ArrayList<GrammarAST>();
-		List<GrammarAST> actions = new ArrayList<GrammarAST>();
+		List<GrammarAST> mods = Collections.emptyList();
+		List<GrammarAST> actions = Collections.emptyList();
 		ActionAST arg = null;
 		ActionAST ret = null;
 		GrammarAST thr = null;
@@ -401,6 +403,7 @@ public final class DirectGrammarAstWalker {
 			if (mn == 0) {
 				throw UnsupportedAstShape.INSTANCE;
 			}
+			mods = new ArrayList<GrammarAST>(mn);
 			for (int i = 0; i < mn; i++) {
 				GrammarAST m = (GrammarAST) rm.getChild(i);
 				int mt = m.getType();
@@ -451,10 +454,16 @@ public final class DirectGrammarAstWalker {
 				GrammarAST a = (GrammarAST) node.getChild(idx++);
 				if (a.getChildCount() == 1 && a.getChild(0).getType() == ANTLRParser.ID
 						&& "inline".equals(a.getChild(0).getText())) {
+					if (actions.isEmpty()) {
+						actions = new ArrayList<GrammarAST>(2);
+					}
 					actions.add(a);
 				}
 				else if (a.getChildCount() == 2 && a.getChild(0).getType() == ANTLRParser.ID
 						&& a.getChild(1).getType() == ANTLRParser.ACTION) {
+					if (actions.isEmpty()) {
+						actions = new ArrayList<GrammarAST>(2);
+					}
 					actions.add(a);
 				}
 				else {

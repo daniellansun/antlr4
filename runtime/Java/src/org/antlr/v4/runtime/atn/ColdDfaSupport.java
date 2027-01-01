@@ -255,6 +255,43 @@ final class ColdDfaSupport {
 		return true;
 	}
 
+	/**
+	 * Statically proves that lexer {@link DFAState} {@code s} cannot transition
+	 * on {@link org.antlr.v4.runtime.IntStream#EOF} by inspecting its already
+	 * epsilon-closed, read-only {@link ATNConfigSet}.
+	 *
+	 * @param s lexer DFA state being published
+	 * @return {@code true} iff {@code EOF} is guaranteed to reach {@link ATNSimulator#ERROR}
+	 */
+	static boolean isStaticEofError(@NotNull DFAState s) {
+		ATNConfigSet configs = s.configs;
+		if (configs == null || !configs.isReadOnly() || configs.isEmpty() || configs.hasSemanticContext()) {
+			return false;
+		}
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig cfg = configs.get(i);
+			if (cfg.getSemanticContext() != SemanticContext.NONE) {
+				return false;
+			}
+			ATNState st = cfg.getState();
+			if (st.noNonEpsilonOptimizedTransitions) {
+				continue;
+			}
+			Transition[] frozen = st.frozenOptimizedTransitions();
+			int m = frozen != null ? frozen.length : st.getNumberOfOptimizedTransitions();
+			for (int j = 0; j < m; j++) {
+				Transition t = frozen != null ? frozen[j] : st.getOptimizedTransition(j);
+				if (t.serializationType == Transition.PREDICATE
+						|| t.matches(org.antlr.v4.runtime.IntStream.EOF,
+							org.antlr.v4.runtime.Lexer.MIN_CHAR_VALUE,
+							org.antlr.v4.runtime.Lexer.MAX_CHAR_VALUE)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 	private static final int MAX_BMP_SPLIT_POINTS = 128;
 
 	/**

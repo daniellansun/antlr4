@@ -721,7 +721,9 @@ final class FlatLexerTable {
 			return scanPageDirectSpaceTab(data, outCompact, pos, interp, pageHeader);
 		}
 		if (dispatch == 2) {
-			return FlatLexerTableSupport.scanPageCompressedExt(this, data, outCompact, pos, interp, pageHeader);
+			return FlatLexerCharChunkScanner.USE_CHAR_CHUNK
+				? FlatLexerCharChunkScanner.scanPageCompressedExt(this, data, outCompact, pos, interp, pageHeader)
+				: FlatLexerTableSupport.scanPageCompressedExt(this, data, outCompact, pos, interp, pageHeader);
 		}
 		return FlatLexerTableSupport.scanPageGeneral(this, data, outCompact, pos, interp, pageHeader);
 	}

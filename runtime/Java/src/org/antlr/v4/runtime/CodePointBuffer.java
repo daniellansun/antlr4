@@ -8,6 +8,7 @@ package org.antlr.v4.runtime;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.IntBuffer;
+import java.util.Objects;
 
 /**
  * Wrapper for {@link ByteBuffer} / {@link CharBuffer} / {@link IntBuffer}.
@@ -195,6 +196,7 @@ public class CodePointBuffer {
 		private CharBuffer charBuffer;
 		private IntBuffer intBuffer;
 		private int prevHighSurrogate;
+		int utf8Pending;
 
 		private Builder(int initialBufferSize) {
 			type = Type.BYTE;
@@ -240,15 +242,15 @@ public class CodePointBuffer {
 		}
 
 		/**
-		 * Flips the active buffer and returns it. A pending high surrogate is appended first.
+		 * Flips the active buffer and returns it. Any pending incomplete UTF-8
+		 * sequence (via {@link #appendUtf8(ByteBuffer)}) or trailing high
+		 * surrogate is flushed first.
+		 *
 		 * @return the finished buffer
 		 */
 		public CodePointBuffer build() {
-			if (prevHighSurrogate != -1 && type == Type.INT) {
-				ensureRemaining(1);
-				intBuffer.put(prevHighSurrogate & 0xFFFF);
-				prevHighSurrogate = -1;
-			}
+			finishUtf8();
+			flushPendingHighSurrogate();
 			switch (type) {
 				case BYTE:
 					byteBuffer.flip();
@@ -261,6 +263,14 @@ public class CodePointBuffer {
 					break;
 			}
 			return new CodePointBuffer(type, byteBuffer, charBuffer, intBuffer);
+		}
+
+		private void flushPendingHighSurrogate() {
+			if (prevHighSurrogate != -1 && type == Type.INT) {
+				ensureRemaining(1);
+				intBuffer.put(prevHighSurrogate & 0xFFFF);
+				prevHighSurrogate = -1;
+			}
 		}
 
 		static int computeNewCapacity(int currentCapacity, int currentPosition, int remainingNeeded) {
@@ -343,6 +353,7 @@ public class CodePointBuffer {
 		 * @param utf16In input buffer containing UTF-16 code units to append
 		 */
 		public void append(CharBuffer utf16In) {
+			finishUtf8();
 			int remaining = utf16In.remaining();
 			ensureRemaining(remaining);
 			if (utf16In.hasArray()) {
@@ -374,6 +385,7 @@ public class CodePointBuffer {
 		 * @param utf16In input string containing UTF-16 code units to append
 		 */
 		void append(String utf16In) {
+			finishUtf8();
 			int len = utf16In.length();
 			ensureRemaining(len);
 			if (len == 0) {
@@ -397,11 +409,119 @@ public class CodePointBuffer {
 		 * buffers are never corrupted into lone surrogates.
 		 */
 		void appendChunk(char[] in, int offset, int length) {
+			finishUtf8();
 			if (length <= 0) {
 				return;
 			}
 			ensureRemaining(length + (prevHighSurrogate != -1 ? 1 : 0));
 			appendArray(in, offset, offset + length, false);
+		}
+
+		/**
+		 * Incrementally decodes and appends UTF-8 bytes from {@code utf8In}
+		 * without blocking, advancing {@code utf8In.position()} to
+		 * {@code utf8In.limit()}.
+		 *
+		 * <p>Supports heap, sliced, read-only, and direct off-heap
+		 * {@link ByteBuffer} instances. Multi-byte UTF-8 sequences split across
+		 * chunk boundaries (including 1-byte chunks) are carried seamlessly
+		 * into subsequent calls; call {@link #finishUtf8()} or {@link #build()}
+		 * at end-of-stream to flush any truncated trailing sequence as
+		 * {@code U+FFFD}. Pure-ASCII and Latin-1 ({@code U+0000..U+00FF}) code
+		 * points remain in compact {@link Type#BYTE} storage, upgrading to
+		 * {@link Type#CHAR} or {@link Type#INT} only when higher code points
+		 * appear.</p>
+		 *
+		 * @param utf8In non-null buffer supplying the next UTF-8 byte chunk
+		 * @throws NullPointerException if {@code utf8In} is {@code null}
+		 * @throws OutOfMemoryError if appending exceeds the maximum buffer size
+		 * @since 4.13.2.25
+		 */
+		public void appendUtf8(ByteBuffer utf8In) {
+			Objects.requireNonNull(utf8In, "utf8In");
+			flushPendingHighSurrogate();
+			CodePointUtf8ChunkDecoder.appendUtf8(this, utf8In);
+		}
+
+		/**
+		 * Flushes any incomplete trailing UTF-8 byte sequence accumulated by
+		 * {@link #appendUtf8(ByteBuffer)} as a single {@code U+FFFD}
+		 * replacement character and resets the UTF-8 chunk decoder state.
+		 *
+		 * <p>Idempotent when no partial UTF-8 sequence is pending; invoked
+		 * automatically by {@link #build()}.</p>
+		 *
+		 * @since 4.13.2.25
+		 */
+		public void finishUtf8() {
+			CodePointUtf8ChunkDecoder.finishUtf8(this);
+		}
+
+		void appendAsciiBytes(byte[] src, int off, int len) {
+			if (len <= 0) {
+				return;
+			}
+			ensureRemaining(len);
+			switch (type) {
+				case BYTE: {
+					byte[] dst = byteBuffer.array();
+					int dstOff = byteBuffer.arrayOffset() + byteBuffer.position();
+					System.arraycopy(src, off, dst, dstOff, len);
+					byteBuffer.position(byteBuffer.position() + len);
+					break;
+				}
+				case CHAR: {
+					char[] dst = charBuffer.array();
+					int dstOff = charBuffer.arrayOffset() + charBuffer.position();
+					for (int i = 0; i < len; i++) {
+						dst[dstOff + i] = (char) (src[off + i] & 0x7F);
+					}
+					charBuffer.position(charBuffer.position() + len);
+					break;
+				}
+				case INT: {
+					int[] dst = intBuffer.array();
+					int dstOff = intBuffer.arrayOffset() + intBuffer.position();
+					for (int i = 0; i < len; i++) {
+						dst[dstOff + i] = src[off + i] & 0x7F;
+					}
+					intBuffer.position(intBuffer.position() + len);
+					break;
+				}
+			}
+		}
+
+		void appendCodePoint(int cp) {
+			switch (type) {
+				case BYTE:
+					if (cp <= 0xFF) {
+						ensureRemaining(1);
+						byteBuffer.put((byte) cp);
+					}
+					else if (cp <= 0xFFFF) {
+						byteToCharBuffer(1);
+						charBuffer.put((char) cp);
+					}
+					else {
+						byteToIntBuffer(1);
+						intBuffer.put(cp);
+					}
+					break;
+				case CHAR:
+					if (cp <= 0xFFFF) {
+						ensureRemaining(1);
+						charBuffer.put((char) cp);
+					}
+					else {
+						charToIntBuffer(1);
+						intBuffer.put(cp);
+					}
+					break;
+				case INT:
+					ensureRemaining(1);
+					intBuffer.put(cp);
+					break;
+			}
 		}
 
 		private void appendArray(char[] in, int offset, int limit, boolean flushTrailing) {

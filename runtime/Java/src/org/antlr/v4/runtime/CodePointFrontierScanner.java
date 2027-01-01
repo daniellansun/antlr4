@@ -77,6 +77,53 @@ final class CodePointFrontierScanner {
 		return ct;
 	}
 
+	/**
+	 * Direct frontier entry for {@link Lexer#nextToken()} supporting both BMP
+	 * {@link String} and 8-bit Latin-1 {@code byte[]} streams. Stamps all six
+	 * public {@link Lexer} token-state fields while preserving
+	 * {@code ct.index == -1} and exact fallback parity on EOF, off-channel
+	 * tokens, non-ASCII characters, or lexer actions.
+	 *
+	 * @param recog active lexer (caller verified {@link Lexer#isDefaultPackedSubclass()}
+	 *              and {@link Lexer#isDirectPackedRuntimeReady()})
+	 * @param input active {@link CodePointCharStream}
+	 * @return emitted {@link CommonToken}, or {@code null} for standard fallback
+	 */
+	@Nullable
+	static CommonToken nextLexerToken(@NotNull Lexer recog, @NotNull CodePointCharStream input) {
+		if (recog._hitEOF) {
+			return null;
+		}
+		final DFAState ds0 = recog._interp.atn.modeToDFA[recog._mode].s0.get();
+		if (ds0 == null) {
+			return null;
+		}
+		recog._token = null;
+		if (recog._text != null) {
+			recog._text = null;
+		}
+		final CommonToken ct;
+		if (input.getClass() == CodePointCharStream.CodePointStringCharStream.class) {
+			ct = scanAsciiToken(recog, (CodePointCharStream.CodePointStringCharStream) input, ds0, -1, true);
+		}
+		else if (input.getClass() == CodePointCharStream.CodePoint8BitCharStream.class) {
+			ct = CodePointByteFrontierScanner.scanAsciiBytesToken(
+				recog, (CodePointCharStream.CodePoint8BitCharStream) input, ds0, -1, true);
+		}
+		else {
+			return null;
+		}
+		if (ct != null) {
+			recog._tokenStartCharIndex = ct.start;
+			recog._tokenStartLine = ct.line;
+			recog._tokenStartCharPositionInLine = ct.charPositionInLine;
+			recog._type = ct.type;
+			recog._channel = ct.channel;
+			recog._token = ct;
+		}
+		return ct;
+	}
+
 	@Nullable
 	private static CommonToken nextAotStringToken(@NotNull Lexer recog,
 												  @NotNull CodePointCharStream.CodePointStringCharStream input,
@@ -157,30 +204,20 @@ final class CodePointFrontierScanner {
 			return null;
 		}
 		final int mode = recog._mode;
-		final DFA dfa = interp.atn.modeToDFA[mode];
 		int curLine = interp.getLine();
 		int lineStartPos = pos - interp.getCharPositionInLine();
 		int t = data.charAt(pos);
 
 		while (true) {
 			if (t <= ' ') {
+				long skipped = -1L;
 				if (ds0.hasFastSkipSpaceTabOnly()) {
 					if ((t == ' ' || t == '\t') && recog.isDefaultSkipEligible()) {
-						int p = pos + 1;
-						while (p < limit) {
-							int c = data.charAt(p);
-							if (c != ' ' && c != '\t') {
-								if (c < 128) {
-									pos = p;
-									t = c;
-								}
-								break;
-							}
-							p++;
-						}
+						skipped = skipSpaceTabRun(data, limit, pos);
 					}
 				}
 				else if (ds0.hasFastSkipAny() && recog.isDefaultSkipEligible()) {
+					DFA dfa = interp.atn.modeToDFA[mode];
 					long skipLo = dfa.getFastSkipLoWithLf();
 					int p = pos + 1;
 					int c;
@@ -191,35 +228,30 @@ final class CodePointFrontierScanner {
 						t = c;
 					}
 					else {
-						long skipped = skipLeadingExtended(recog, dfa, ds0, data, pos, keepChannel);
-						if (skipped >= 0L) {
-							pos = (int) (skipped & 0xFFFFFL);
-							int runLd = (int) ((skipped >>> 40) & 0x3FFFL);
-							if (runLd != 0) {
-								curLine += runLd;
-								lineStartPos = (int) ((skipped >>> 20) & 0xFFFFFL);
-							}
-							t = (int) (skipped >>> 54);
+						if (dfa.hasFastSkipCrSelfLoops()) {
+							skipLo |= (1L << '\r');
 						}
-						else if (skipped == -2L) {
-							return null;
-						}
+						skipped = (skipLo >= 0L && ((skipLo >>> t) & 1L) != 0L)
+							? skipLeadingRun(data, limit, pos, skipLo, dfa.isFastSkipCrFree())
+							: (keepChannel >= 0 && ds0.maySkipExtended(t, keepChannel)
+								? skipLeadingExtended(recog, dfa, ds0, data, pos, keepChannel)
+								: -1L);
 					}
 				}
 				else if (keepChannel >= 0 && ds0.maySkipExtended(t, keepChannel)) {
-					long skipped = skipLeadingExtended(recog, dfa, ds0, data, pos, keepChannel);
-					if (skipped >= 0L) {
-						pos = (int) (skipped & 0xFFFFFL);
-						int runLd = (int) ((skipped >>> 40) & 0x3FFFL);
-						if (runLd != 0) {
-							curLine += runLd;
-							lineStartPos = (int) ((skipped >>> 20) & 0xFFFFFL);
-						}
-						t = (int) (skipped >>> 54);
+					skipped = skipLeadingExtended(recog, interp.atn.modeToDFA[mode], ds0, data, pos, keepChannel);
+				}
+				if (skipped >= 0L) {
+					pos = (int) (skipped & 0xFFFFFL);
+					int runLd = (int) ((skipped >>> 40) & 0x3FFFL);
+					if (runLd != 0) {
+						curLine += runLd;
+						lineStartPos = (int) ((skipped >>> 20) & 0xFFFFFL);
 					}
-					else if (skipped == -2L) {
-						return null;
-					}
+					t = (int) (skipped >>> 54);
+				}
+				else if (skipped == -2L) {
+					return null;
 				}
 			}
 
@@ -234,9 +266,7 @@ final class CodePointFrontierScanner {
 			// without entering the DFA loop or touching getRunnerAsciiSelfLoopSnapshot().
 			DFAState target = ds0.getLexerTarget(t);
 			if (target == null) {
-				recog._tokenStartCharIndex = startIndex;
-				recog._tokenStartLine = tokenStartLine;
-				recog._tokenStartCharPositionInLine = startIndex - tokenStartLineStart;
+				stampColdStart(recog, startIndex, tokenStartLine, tokenStartLineStart);
 				target = resolveColdEdge(recog, input, ds0, ds0,
 					(((long) t) << 32) | (pos & 0xFFFFFFFFL),
 					(((long) curLine) << 32) | ((pos - lineStartPos) & 0xFFFFFFFFL));
@@ -320,12 +350,13 @@ final class CodePointFrontierScanner {
 					if (t >= 128 || t == '\r') {
 						return null;
 					}
+					if (t == IntStream.EOF && target.isStaticEofError()) {
+						break;
+					}
 					DFAState s = target;
 					target = s.getLexerTarget(t);
 					if (target == null) {
-						recog._tokenStartCharIndex = startIndex;
-						recog._tokenStartLine = tokenStartLine;
-						recog._tokenStartCharPositionInLine = startIndex - tokenStartLineStart;
+						stampColdStart(recog, startIndex, tokenStartLine, tokenStartLineStart);
 						target = resolveColdEdge(recog, input, ds0, s,
 							(((long) t) << 32) | (pos & 0xFFFFFFFFL),
 							(((long) curLine) << 32) | ((pos - lineStartPos) & 0xFFFFFFFFL));
@@ -376,6 +407,12 @@ final class CodePointFrontierScanner {
 		}
 	}
 
+	static void stampColdStart(@NotNull Lexer recog, int startIndex, int startLine, int startLineStart) {
+		recog._tokenStartCharIndex = startIndex;
+		recog._tokenStartLine = startLine;
+		recog._tokenStartCharPositionInLine = startIndex - startLineStart;
+	}
+
 	/**
 	 * Cold 6-GPR out-of-line helper resolving a missing ASCII DFA edge in place
 	 * while saving and restoring {@code input.position}, {@code interp}, and
@@ -386,12 +423,12 @@ final class CodePointFrontierScanner {
 	 * loop.
 	 */
 	@Nullable
-	private static DFAState resolveColdEdge(@NotNull Lexer recog,
-											@NotNull CodePointCharStream.CodePointStringCharStream input,
-											@NotNull DFAState ds0,
-											@NotNull DFAState s,
-											long tAndPos,
-											long curLineAndCol)
+	static DFAState resolveColdEdge(@NotNull Lexer recog,
+									@NotNull CodePointCharStream input,
+									@NotNull DFAState ds0,
+									@NotNull DFAState s,
+									long tAndPos,
+									long curLineAndCol)
 	{
 		final int t = (int) (tAndPos >>> 32);
 		final int pos = (int) tAndPos;
@@ -447,27 +484,29 @@ final class CodePointFrontierScanner {
 		}
 	}
 
-	/**
-	 * 6-GPR multi-char/multi-line extended skip &amp; hidden-discard run scanner
-	 * returning packed {@code (nextChar << 54) | (lineDelta << 40) | (lineStartPos << 20) | pos}
-	 * ({@code >= 0L}), {@code -2L} on EOF, or {@code -1L} when no pre-skip applies.
-	 */
-	private static long skipLeadingExtended(@NotNull Lexer recog,
-											@NotNull DFA dfa,
-											@NotNull DFAState ds0,
-											@NotNull String data,
-											int pos,
-											int keepChannel)
-	{
-		final int limit = data.length();
-		int c = data.charAt(pos);
-		long maskWithCrFree = resolveLeadingMask(recog, dfa, ds0, keepChannel, c);
-		if (maskWithCrFree == 0L) {
-			return -1L;
+	private static long skipSpaceTabRun(@NotNull String data, int limit, int pos) {
+		int p = pos + 1;
+		while (p < limit) {
+			int c = data.charAt(p);
+			if (c != ' ' && c != '\t') {
+				return (c < 128 && p < (1 << 20)) ? ((((long) c) << 54) | p) : -1L;
+			}
+			p++;
 		}
-		final boolean crFree = maskWithCrFree < 0L;
-		final long maskLo = maskWithCrFree & Long.MAX_VALUE;
+		return -1L;
+	}
+
+	/**
+	 * Unified 5-GPR multi-char/multi-line leading skip &amp; hidden-discard run
+	 * scanner handling {@code ' '}, {@code '\t'}, {@code '\n'}, {@code "\r\n"},
+	 * and bare {@code '\r'} in one loop ({@code <= 325 B}).
+	 *
+	 * @return packed {@code (nextChar << 54) | (lineDelta << 40) | (lineStartPos << 20) | pos}
+	 *         ({@code >= 0L}), {@code -2L} on EOF, or {@code -1L} on non-ASCII/overflow/bailout
+	 */
+	private static long skipLeadingRun(@NotNull String data, int limit, int pos, long maskLo, boolean crFree) {
 		int p = pos;
+		int c = data.charAt(p);
 		int lineDelta = 0;
 		int lineStartPos = 0;
 		while (true) {
@@ -501,11 +540,29 @@ final class CodePointFrontierScanner {
 		}
 	}
 
-	private static long resolveLeadingMask(@NotNull Lexer recog,
-										   @NotNull DFA dfa,
-										   @NotNull DFAState ds0,
-										   int keepChannel,
-										   int c)
+	/**
+	 * Resolves the extended skip/hidden mask via {@link #resolveLeadingMask}
+	 * and delegates directly to {@link #skipLeadingRun}.
+	 */
+	private static long skipLeadingExtended(@NotNull Lexer recog,
+											@NotNull DFA dfa,
+											@NotNull DFAState ds0,
+											@NotNull String data,
+											int pos,
+											int keepChannel)
+	{
+		long maskWithCrFree = resolveLeadingMask(recog, dfa, ds0, keepChannel, data.charAt(pos));
+		if (maskWithCrFree == 0L) {
+			return -1L;
+		}
+		return skipLeadingRun(data, data.length(), pos, maskWithCrFree & Long.MAX_VALUE, maskWithCrFree < 0L);
+	}
+
+	static long resolveLeadingMask(@NotNull Lexer recog,
+								   @NotNull DFA dfa,
+								   @NotNull DFAState ds0,
+								   int keepChannel,
+								   int c)
 	{
 		if (ds0.hasFastSkipAny() && recog.isDefaultSkipEligible()) {
 			long skipLo = dfa.getFastSkipLoWithLf();
@@ -531,10 +588,10 @@ final class CodePointFrontierScanner {
 		return 0L;
 	}
 
-	private static boolean isSimpleDiscardableAction(@NotNull Lexer recog,
-													 @NotNull DFAState acceptState,
-													 @NotNull LexerActionExecutor exec,
-													 int keepChannel)
+	static boolean isSimpleDiscardableAction(@NotNull Lexer recog,
+											 @NotNull DFAState acceptState,
+											 @NotNull LexerActionExecutor exec,
+											 int keepChannel)
 	{
 		if (acceptState.isSingleSkipAccept()) {
 			return recog.isDefaultSkipEligible();
@@ -554,6 +611,17 @@ final class CodePointFrontierScanner {
 									   int startIndex,
 									   int acceptIndex,
 									   int defaultType)
+	{
+		LexerKeywordTable kwTable = LexerKeywordTable.get(atn, mode);
+		return kwTable != null ? kwTable.classify(data, startIndex, acceptIndex) : defaultType;
+	}
+
+	static int classifyKeywordBytes(@NotNull ATN atn,
+									int mode,
+									@NotNull byte[] data,
+									int startIndex,
+									int acceptIndex,
+									int defaultType)
 	{
 		LexerKeywordTable kwTable = LexerKeywordTable.get(atn, mode);
 		return kwTable != null ? kwTable.classify(data, startIndex, acceptIndex) : defaultType;

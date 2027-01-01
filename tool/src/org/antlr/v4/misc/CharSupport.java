@@ -11,9 +11,11 @@ import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
 
 import java.util.Iterator;
+import java.util.Locale;
 
 /** Character and literal unescaping utilities for ANTLR grammar processing. */
 public class CharSupport {
+	private static final char[] UPPER_HEX = "0123456789ABCDEF".toCharArray();
 	/** When converting ANTLR char and string literals, here is the
 	 *  value set of escape chars.
 	 */
@@ -56,9 +58,7 @@ public class CharSupport {
 			if (charValueEscape != null) {
 				result = charValueEscape;
 			}
-			else if (c <= 0xFFFF
-					&& Character.UnicodeBlock.of(c) == Character.UnicodeBlock.BASIC_LATIN
-					&& !Character.isISOControl(c)) {
+			else if (c >= 0x20 && c <= 0x7E) {
 				if (c == '\\') {
 					result = "\\\\";
 				}
@@ -70,12 +70,41 @@ public class CharSupport {
 				}
 			}
 			else if (c <= 0xFFFF) {
-				result = String.format("\\u%04X", c);
+				result = formatBmpUnicodeEscape(c);
 			} else {
-				result = String.format("\\u{%06X}", c);
+				result = formatExtendedUnicodeEscape(c);
 			}
 		}
 		return '\'' + result + '\'';
+	}
+
+	private static String formatBmpUnicodeEscape(int c) {
+		char[] buf = new char[6];
+		buf[0] = '\\';
+		buf[1] = 'u';
+		buf[2] = UPPER_HEX[(c >>> 12) & 0xF];
+		buf[3] = UPPER_HEX[(c >>> 8) & 0xF];
+		buf[4] = UPPER_HEX[(c >>> 4) & 0xF];
+		buf[5] = UPPER_HEX[c & 0xF];
+		return new String(buf);
+	}
+
+	private static String formatExtendedUnicodeEscape(int c) {
+		if (c <= 0xFFFFFF) {
+			char[] buf = new char[10];
+			buf[0] = '\\';
+			buf[1] = 'u';
+			buf[2] = '{';
+			buf[3] = UPPER_HEX[(c >>> 20) & 0xF];
+			buf[4] = UPPER_HEX[(c >>> 16) & 0xF];
+			buf[5] = UPPER_HEX[(c >>> 12) & 0xF];
+			buf[6] = UPPER_HEX[(c >>> 8) & 0xF];
+			buf[7] = UPPER_HEX[(c >>> 4) & 0xF];
+			buf[8] = UPPER_HEX[c & 0xF];
+			buf[9] = '}';
+			return new String(buf);
+		}
+		return "\\u{" + Integer.toHexString(c).toUpperCase(Locale.ROOT) + '}';
 	}
 
 	/** Given a literal like (the 3 char sequence with single quotes) 'a',

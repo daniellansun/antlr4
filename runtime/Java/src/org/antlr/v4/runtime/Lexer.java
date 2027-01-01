@@ -299,6 +299,12 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	public Token nextToken() {
 		final CharStream input = _input;
 		if (input instanceof CodePointCharStream) {
+			if (isDefaultPackedSubclass() && isDirectPackedRuntimeReady()) {
+				Token fast = CodePointFrontierScanner.nextLexerToken(this, (CodePointCharStream) input);
+				if (fast != null) {
+					return fast;
+				}
+			}
 			int res = CodePointLexerRunner.matchAndPrepare(this, (CodePointCharStream) input, -1);
 			if (res == CodePointLexerRunner.NEEDS_EMIT) {
 				emit();
@@ -935,22 +941,18 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 	 * @return the display text
 	 */
 	public String getErrorDisplay(int c) {
-		String s = String.valueOf((char)c);
 		switch ( c ) {
 			case Token.EOF :
-				s = "<EOF>";
-				break;
+				return "<EOF>";
 			case '\n' :
-				s = "\\n";
-				break;
+				return "\\n";
 			case '\t' :
-				s = "\\t";
-				break;
+				return "\\t";
 			case '\r' :
-				s = "\\r";
-				break;
+				return "\\r";
+			default :
+				return String.valueOf((char)c);
 		}
-		return s;
 	}
 
 	/**
@@ -964,11 +966,6 @@ public abstract class Lexer extends Recognizer<Integer, LexerATNSimulator>
 		return "'"+s+"'";
 	}
 
-	/** Lexers can normally match any char in it's vocabulary after matching
-	 *  a token, so do the easy thing and just kill a character and hope
-	 *  it all works out.  You can instead use the rule invocation stack
-	 *  to do sophisticated error recovery if you are in a fragment rule.
-	 */
 	/**
 	 * Consume one character and resync. Uses
 	 * {@link LexerATNSimulator#consume(CharStream)} so line and column advance

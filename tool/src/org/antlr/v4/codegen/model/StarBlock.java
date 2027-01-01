@@ -72,6 +72,78 @@ public class StarBlock extends Loop {
 	}
 
 	/**
+	 * Metadata for a strictly positive {@code _inMask} lookahead arm inside a
+	 * bounded {@code LL(2)} precedence-switch collision handler.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final class PrecMaskCase {
+		/**
+		 * Positive bitmask test evaluated against {@code _la2}.
+		 */
+		public final TestSetInline test;
+		/**
+		 * Minimum operator precedence required to enter {@link #altNum}.
+		 */
+		public final int prec;
+		/**
+		 * 1-based inner alternative number selected when {@link #test} matches.
+		 */
+		public final int altNum;
+
+		/**
+		 * Creates a strictly positive {@code _inMask} precedence arm descriptor.
+		 *
+		 * @param test positive {@code _inMask} lookahead test over {@code _la2}
+		 * @param prec minimum operator precedence required to enter {@code altNum}
+		 * @param altNum 1-based inner alternative number selected on match
+		 */
+		public PrecMaskCase(TestSetInline test, int prec, int altNum) {
+			this.test = test;
+			this.prec = prec;
+			this.altNum = altNum;
+		}
+	}
+
+	/**
+	 * Metadata for a single colliding {@code LA(1)} operator token disambiguated
+	 * by strictly positive {@code LA(2)} cases and/or {@code _inMask} guards
+	 * inside a bounded {@code LL(2)} precedence switch.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public static final class PrecLl2Arm {
+		/**
+		 * Target-formatted label of the colliding {@code LA(1)} operator token.
+		 */
+		public final String tokenName;
+		/**
+		 * Ordered exact {@code LA(2)} precedence cases for this colliding token.
+		 */
+		public final List<PrecCase> innerCases;
+		/**
+		 * Ordered strictly positive {@code LA(2)} {@code _inMask} precedence guards.
+		 */
+		public final List<PrecMaskCase> innerMaskCases;
+
+		/**
+		 * Creates a colliding-operator {@code LA(2)} dispatch arm.
+		 *
+		 * @param tokenName target-formatted colliding {@code LA(1)} token label
+		 * @param innerCases exact {@code LA(2)} precedence cases
+		 * @param innerMaskCases strictly positive {@code LA(2)} {@code _inMask} cases
+		 */
+		public PrecLl2Arm(String tokenName,
+						  List<PrecCase> innerCases,
+						  List<PrecMaskCase> innerMaskCases)
+		{
+			this.tokenName = tokenName;
+			this.innerCases = Collections.unmodifiableList(new ArrayList<PrecCase>(innerCases));
+			this.innerMaskCases = Collections.unmodifiableList(new ArrayList<PrecMaskCase>(innerMaskCases));
+		}
+	}
+
+	/**
 	 * Descriptor for a statically proven left-recursive direct precedence
 	 * switch replacing paired {@code _syncPredict} calls on the hot path.
 	 *
@@ -98,6 +170,14 @@ public class StarBlock extends Loop {
 		 * Ordered case arms mapping disjoint operator tokens to precedence guards.
 		 */
 		public final List<PrecCase> cases;
+		private final short[] ll1Table;
+		/**
+		 * Ordered colliding-operator {@code LA(2)} arms for table-backed bounded
+		 * {@code LL(2)} precedence switches (empty for standard {@code LL(1)} switches).
+		 *
+		 * @since 4.13.2.25
+		 */
+		public final List<PrecLl2Arm> ll2Arms;
 
 		/**
 		 * Creates a direct precedence-switch descriptor for an eligible
@@ -115,11 +195,75 @@ public class StarBlock extends Loop {
 								int innerDecision,
 								List<PrecCase> cases)
 		{
+			this(outerDecision, continueAlt, innerStateNumber, innerDecision,
+				cases, null, Collections.<PrecLl2Arm>emptyList());
+		}
+
+		/**
+		 * Creates a closed-world table-backed direct precedence-switch descriptor
+		 * with optional strictly positive {@code LA(2)} collision handlers.
+		 *
+		 * @param outerDecision ATN decision index of the enclosing precedence star loop
+		 * @param continueAlt continue alternative number of the star loop
+		 * @param innerStateNumber ATN state number of the inner operator {@link AltBlock}
+		 * @param innerDecision ATN decision index of the inner operator {@link AltBlock}
+		 * @param cases ordered case arms (empty when {@code ll1Table} is supplied)
+		 * @param ll1Table closed-world packed table ({@code (prec << 8) | altNum},
+		 *                 {@code 0} for non-operators, {@code -1} for {@code LA(2)} collisions),
+		 *                 or {@code null} for switch-based emission
+		 * @param ll2Arms strictly positive {@code LA(2)} handlers for {@code -1} entries
+		 * @since 4.13.2.25
+		 */
+		public DirectPrecSwitch(int outerDecision,
+								int continueAlt,
+								int innerStateNumber,
+								int innerDecision,
+								List<PrecCase> cases,
+								short[] ll1Table,
+								List<PrecLl2Arm> ll2Arms)
+		{
 			this.outerDecision = outerDecision;
 			this.continueAlt = continueAlt;
 			this.innerStateNumber = innerStateNumber;
 			this.innerDecision = innerDecision;
 			this.cases = Collections.unmodifiableList(new ArrayList<PrecCase>(cases));
+			this.ll1Table = ll1Table != null ? ll1Table.clone() : null;
+			this.ll2Arms = ll2Arms != null && !ll2Arms.isEmpty()
+				? Collections.unmodifiableList(new ArrayList<PrecLl2Arm>(ll2Arms))
+				: Collections.<PrecLl2Arm>emptyList();
+		}
+
+		/**
+		 * Returns {@code true} when this descriptor emits a closed-world static
+		 * {@code short[]} lookup table rather than an inline {@code switch}.
+		 *
+		 * @return {@code true} when table-backed dispatch is enabled
+		 * @since 4.13.2.25
+		 */
+		public boolean hasLl1Table() {
+			return ll1Table != null;
+		}
+
+		/**
+		 * Returns the length of the closed-world {@code short[]} lookup table,
+		 * or {@code 0} when switch-based emission is used.
+		 *
+		 * @return table length in entries
+		 * @since 4.13.2.25
+		 */
+		public int getLl1TableLength() {
+			return ll1Table != null ? ll1Table.length : 0;
+		}
+
+		/**
+		 * Returns the packed table entry for token type {@code index}.
+		 *
+		 * @param index non-negative token type index
+		 * @return packed {@code (prec << 8) | altNum}, {@code 0}, or {@code -1}
+		 * @since 4.13.2.25
+		 */
+		public short getLl1TableEntry(int index) {
+			return ll1Table[index];
 		}
 	}
 

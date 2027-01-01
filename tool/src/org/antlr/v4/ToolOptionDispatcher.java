@@ -13,7 +13,6 @@ import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTErrorNode;
 import org.antlr.v4.tool.ast.GrammarRootAST;
-import org.stringtemplate.v4.STGroup;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -86,7 +85,7 @@ final class ToolOptionDispatcher {
 			validateHostDirectories(tool);
 		}
 		if (tool.launch_ST_inspector) {
-			STGroup.trackCreationEvents = true;
+			StGroupDebugState.enableCreationTracking();
 			tool.return_dont_exit = true;
 		}
 	}

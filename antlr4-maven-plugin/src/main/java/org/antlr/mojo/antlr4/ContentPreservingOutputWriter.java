@@ -15,7 +15,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.io.Writer;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CoderResult;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
@@ -29,14 +35,24 @@ import java.util.Objects;
  * {@link BuildContext#newFileOutputStream(File)} when the destination already
  * exists as a regular file with byte-identical content.
  *
- * <p>Preserves unmodified file {@code mtime} so downstream incremental
- * compilers (such as {@code javac} and Eclipse m2e) avoid unnecessary
- * recompilation while maintaining full {@link BuildContext} compliance and
- * post-write digest cache invalidation on actual writes.</p>
+ * <p>Uses a one-pass chunked ASCII comparison and write fast path for
+ * ASCII-compatible charsets ({@code UTF-8}, {@code US-ASCII},
+ * {@code ISO-8859-1}), falling back cleanly to an array-backed streaming
+ * {@link CharsetEncoder} (configured with {@link CodingErrorAction#REPLACE}
+ * for exact {@link String#getBytes(Charset)} parity) on non-ASCII characters
+ * or other charsets. Neither unchanged-file comparison nor writes materialize
+ * a duplicate full-file {@code String} or {@code byte[]}. Preserves unmodified
+ * file {@code mtime} so downstream incremental compilers (such as {@code javac}
+ * and Eclipse m2e) avoid unnecessary recompilation while maintaining full
+ * {@link BuildContext} compliance and post-write digest cache invalidation on
+ * actual writes.</p>
  */
 final class ContentPreservingOutputWriter extends Writer {
 
 	private static final int COMPARE_CHUNK_BYTES = 8192;
+	private static final int ASCII_MATCH = 1;
+	private static final int ASCII_MISMATCH = 0;
+	private static final int ASCII_FALLBACK_ENCODER = -1;
 	private static final LinkOption[] NOFOLLOW = new LinkOption[] { LinkOption.NOFOLLOW_LINKS };
 	private static final OpenOption[] NO_OPEN_OPTIONS = new OpenOption[0];
 
@@ -167,24 +183,23 @@ final class ContentPreservingOutputWriter extends Writer {
 			return;
 		}
 		closed = true;
-		String content = takeContent();
+		CharSequence content = takeContent();
 		if (content == null) {
 			return;
 		}
-		byte[] newBytes = content.getBytes(charset);
-		if (isIdenticalRegularFile(outputFile.toPath(), newBytes)) {
+		if (isIdenticalRegularFile(outputFile.toPath(), content, charset)) {
 			return;
 		}
-		writeAndInvalidate(newBytes);
+		writeAndInvalidate(content);
 	}
 
-	private String takeContent() {
+	private CharSequence takeContent() {
 		try {
 			if (failed) {
 				return null;
 			}
 			if (buffer != null) {
-				return buffer.toString();
+				return buffer;
 			}
 			return singleWrite != null ? singleWrite : "";
 		}
@@ -194,7 +209,7 @@ final class ContentPreservingOutputWriter extends Writer {
 		}
 	}
 
-	private void writeAndInvalidate(byte[] newBytes) throws IOException {
+	private void writeAndInvalidate(CharSequence content) throws IOException {
 		File parent = outputFile.getParentFile();
 		if (parent != null && !parent.exists()) {
 			Files.createDirectories(parent.toPath());
@@ -202,7 +217,7 @@ final class ContentPreservingOutputWriter extends Writer {
 		boolean opened = false;
 		try (OutputStream out = buildContext.newFileOutputStream(outputFile)) {
 			opened = true;
-			out.write(newBytes);
+			streamEncoded(content, charset, out);
 		}
 		finally {
 			if (opened) {
@@ -212,6 +227,112 @@ final class ContentPreservingOutputWriter extends Writer {
 				if (parsedAstCache != null) {
 					parsedAstCache.remove(MojoUtils.normalizedPathString(outputFile));
 				}
+			}
+		}
+	}
+
+	private static boolean isAsciiCompatible(Charset charset) {
+		return StandardCharsets.UTF_8.equals(charset)
+			|| StandardCharsets.US_ASCII.equals(charset)
+			|| StandardCharsets.ISO_8859_1.equals(charset);
+	}
+
+	private static void copyChars(CharSequence content, int srcBegin, int srcEnd, char[] dst, int dstBegin) {
+		if (content instanceof String) {
+			((String) content).getChars(srcBegin, srcEnd, dst, dstBegin);
+		}
+		else if (content instanceof StringBuilder) {
+			((StringBuilder) content).getChars(srcBegin, srcEnd, dst, dstBegin);
+		}
+		else {
+			for (int i = srcBegin; i < srcEnd; i++) {
+				dst[dstBegin + (i - srcBegin)] = content.charAt(i);
+			}
+		}
+	}
+
+	private static CharsetEncoder newReplacingEncoder(Charset charset) {
+		return charset.newEncoder()
+			.onMalformedInput(CodingErrorAction.REPLACE)
+			.onUnmappableCharacter(CodingErrorAction.REPLACE);
+	}
+
+	private static void streamEncoded(CharSequence content, Charset charset, OutputStream out) throws IOException {
+		int len = content.length();
+		if (len == 0) {
+			return;
+		}
+		int chunkCap = Math.min(COMPARE_CHUNK_BYTES, Math.max(64, len));
+		char[] charBuf = new char[chunkCap];
+		byte[] encoded = new byte[COMPARE_CHUNK_BYTES];
+		if (isAsciiCompatible(charset)) {
+			int pos = 0;
+			while (pos < len) {
+				int chunk = Math.min(chunkCap, len - pos);
+				copyChars(content, pos, pos + chunk, charBuf, 0);
+				int asciiEnd = 0;
+				while (asciiEnd < chunk) {
+					char c = charBuf[asciiEnd];
+					if ((c & ~0x7F) != 0) {
+						break;
+					}
+					encoded[asciiEnd] = (byte) c;
+					asciiEnd++;
+				}
+				if (asciiEnd > 0) {
+					out.write(encoded, 0, asciiEnd);
+				}
+				if (asciiEnd < chunk) {
+					streamEncodedViaEncoder(content, pos + asciiEnd, charset, out, charBuf, encoded);
+					return;
+				}
+				pos += chunk;
+			}
+			return;
+		}
+		streamEncodedViaEncoder(content, 0, charset, out, charBuf, encoded);
+	}
+
+	private static void streamEncodedViaEncoder(CharSequence content, int startPos, Charset charset,
+												OutputStream out, char[] charBuf, byte[] encoded) throws IOException {
+		int len = content.length();
+		CharsetEncoder encoder = newReplacingEncoder(charset);
+		CharBuffer inBuf = CharBuffer.wrap(charBuf);
+		inBuf.limit(0);
+		ByteBuffer outBuf = ByteBuffer.wrap(encoded);
+		int srcPos = startPos;
+		while (true) {
+			inBuf.compact();
+			int toCopy = Math.min(inBuf.remaining(), len - srcPos);
+			if (toCopy > 0) {
+				copyChars(content, srcPos, srcPos + toCopy, charBuf, inBuf.position());
+				inBuf.position(inBuf.position() + toCopy);
+				srcPos += toCopy;
+			}
+			inBuf.flip();
+			boolean endOfInput = (srcPos == len);
+			while (true) {
+				CoderResult cr = encoder.encode(inBuf, outBuf, endOfInput);
+				if (outBuf.position() > 0) {
+					out.write(encoded, 0, outBuf.position());
+					outBuf.clear();
+				}
+				if (cr.isUnderflow()) {
+					break;
+				}
+			}
+			if (endOfInput) {
+				break;
+			}
+		}
+		while (true) {
+			CoderResult cr = encoder.flush(outBuf);
+			if (outBuf.position() > 0) {
+				out.write(encoded, 0, outBuf.position());
+				outBuf.clear();
+			}
+			if (cr.isUnderflow()) {
+				break;
 			}
 		}
 	}
@@ -245,35 +366,135 @@ final class ContentPreservingOutputWriter extends Writer {
 		return buffer;
 	}
 
-	private static boolean isIdenticalRegularFile(Path path, byte[] expected) {
+	private static boolean isIdenticalRegularFile(Path path, CharSequence content, Charset charset) {
 		try {
 			BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW);
-			if (!attrs.isRegularFile() || attrs.size() != expected.length) {
+			if (!attrs.isRegularFile()) {
 				return false;
 			}
-			if (expected.length == 0) {
-				return true;
+			long fileSize = attrs.size();
+			int contentLen = content.length();
+			if (contentLen == 0) {
+				return fileSize == 0L;
 			}
-			byte[] chunk = new byte[Math.min(COMPARE_CHUNK_BYTES, expected.length)];
-			int offset = 0;
-			try (InputStream in = Files.newInputStream(path, NO_OPEN_OPTIONS)) {
-				int read;
-				while ((read = in.read(chunk)) != -1) {
-					if (offset + read > expected.length) {
-						return false;
-					}
-					for (int i = 0; i < read; i++) {
-						if (chunk[i] != expected[offset + i]) {
-							return false;
-						}
-					}
-					offset += read;
+			if (fileSize == contentLen && isAsciiCompatible(charset)) {
+				int status = compareAsciiChunked(path, content, contentLen);
+				if (status != ASCII_FALLBACK_ENCODER) {
+					return status == ASCII_MATCH;
 				}
 			}
-			return offset == expected.length;
+			return isIdenticalViaEncoder(path, fileSize, content, charset);
 		}
 		catch (IOException ex) {
 			return false;
 		}
+	}
+
+	private static int compareAsciiChunked(Path path, CharSequence content, int contentLen) throws IOException {
+		int bufCap = Math.min(COMPARE_CHUNK_BYTES, Math.max(64, contentLen));
+		char[] charBuf = new char[bufCap];
+		byte[] fileChunk = new byte[bufCap];
+		int pos = 0;
+		try (InputStream fis = Files.newInputStream(path, NO_OPEN_OPTIONS)) {
+			while (pos < contentLen) {
+				int chunk = Math.min(bufCap, contentLen - pos);
+				copyChars(content, pos, pos + chunk, charBuf, 0);
+				int off = 0;
+				while (off < chunk) {
+					int read = fis.read(fileChunk, 0, chunk - off);
+					if (read == -1) {
+						return ASCII_MISMATCH;
+					}
+					for (int i = 0; i < read; i++) {
+						char c = charBuf[off + i];
+						if (c != fileChunk[i]) {
+							return (c & ~0x7F) != 0 ? ASCII_FALLBACK_ENCODER : ASCII_MISMATCH;
+						}
+					}
+					off += read;
+				}
+				pos += chunk;
+			}
+			return fis.read() == -1 ? ASCII_MATCH : ASCII_MISMATCH;
+		}
+	}
+
+	private static boolean isIdenticalViaEncoder(Path path, long fileSize, CharSequence content, Charset charset)
+			throws IOException {
+		int contentLen = content.length();
+		int charBufCap = Math.min(COMPARE_CHUNK_BYTES, Math.max(64, contentLen));
+		char[] charBuf = new char[charBufCap];
+		CharBuffer inBuf = CharBuffer.wrap(charBuf);
+		inBuf.limit(0);
+		int bufCap = (int) Math.min(COMPARE_CHUNK_BYTES, Math.max(64L, fileSize));
+		byte[] encoded = new byte[bufCap];
+		byte[] fileChunk = new byte[bufCap];
+		ByteBuffer outBuf = ByteBuffer.wrap(encoded);
+		CharsetEncoder encoder = newReplacingEncoder(charset);
+		int srcPos = 0;
+		long matchedBytes = 0L;
+		try (InputStream fis = Files.newInputStream(path, NO_OPEN_OPTIONS)) {
+			while (true) {
+				inBuf.compact();
+				int toCopy = Math.min(inBuf.remaining(), contentLen - srcPos);
+				if (toCopy > 0) {
+					copyChars(content, srcPos, srcPos + toCopy, charBuf, inBuf.position());
+					inBuf.position(inBuf.position() + toCopy);
+					srcPos += toCopy;
+				}
+				inBuf.flip();
+				boolean endOfInput = (srcPos == contentLen);
+				while (true) {
+					CoderResult cr = encoder.encode(inBuf, outBuf, endOfInput);
+					int n = outBuf.position();
+					if (n > 0) {
+						matchedBytes += n;
+						if (matchedBytes > fileSize || !matchesNextBytes(fis, encoded, n, fileChunk)) {
+							return false;
+						}
+						outBuf.clear();
+					}
+					if (cr.isUnderflow()) {
+						break;
+					}
+				}
+				if (endOfInput) {
+					break;
+				}
+			}
+			while (true) {
+				CoderResult cr = encoder.flush(outBuf);
+				int n = outBuf.position();
+				if (n > 0) {
+					matchedBytes += n;
+					if (matchedBytes > fileSize || !matchesNextBytes(fis, encoded, n, fileChunk)) {
+						return false;
+					}
+					outBuf.clear();
+				}
+				if (cr.isUnderflow()) {
+					break;
+				}
+			}
+			return matchedBytes == fileSize && fis.read() == -1;
+		}
+	}
+
+	private static boolean matchesNextBytes(InputStream fis, byte[] expected, int len, byte[] fileChunk)
+			throws IOException {
+		int off = 0;
+		while (off < len) {
+			int read = fis.read(fileChunk, 0, len - off);
+			if (read == -1) {
+				return false;
+			}
+			for (int i = 0; i < read; i++) {
+				if (fileChunk[i] != expected[off + i]) {
+					return false;
+				}
+			}
+			off += read;
+		}
+		return true;
 	}
 }

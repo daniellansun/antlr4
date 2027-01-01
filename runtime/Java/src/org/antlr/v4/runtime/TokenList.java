@@ -147,6 +147,10 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 		modCount++;
 	}
 
+	int modCountFast() {
+		return modCount;
+	}
+
 	/**
 	 * Zero-object packed append for standard {@link Lexer} +
 	 * {@link CommonTokenFactory#DEFAULT} pipelines. Stores compact 8-byte

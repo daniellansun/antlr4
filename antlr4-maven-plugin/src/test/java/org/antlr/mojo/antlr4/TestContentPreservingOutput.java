@@ -436,6 +436,257 @@ public class TestContentPreservingOutput {
 		}
 	}
 
+	@Test
+	public void testStreamingCharsetParitySurrogatesUnmappableAndTruncation() throws Exception {
+		File outDir = tmp.newFolder("charset-out");
+		final AtomicInteger opens = new AtomicInteger();
+		BuildContext ctx = new DefaultBuildContext() {
+			@Override
+			public OutputStream newFileOutputStream(File file) throws IOException {
+				opens.incrementAndGet();
+				return new FileOutputStream(file);
+			}
+		};
+
+		// Build a > 16 KiB string placing a UTF-16 surrogate pair directly across the 8192-byte boundary,
+		// plus lone high/low surrogates and non-Latin1 Unicode characters.
+		StringBuilder complex = new StringBuilder(17000);
+		for (int i = 0; i < 8191; i++) {
+			complex.append('x');
+		}
+		complex.append("\uD83D\uDE00"); // supplementary emoji split across 8192 chunk edge
+		complex.append("loneHigh:\uD800;loneLow:\uDC00;snow:\u2603;latin:\u00E9;");
+		for (int i = 0; i < 8200; i++) {
+			complex.append((char) ('a' + (i % 26)));
+		}
+		String payload = complex.toString();
+
+		java.nio.charset.Charset[] charsets = new java.nio.charset.Charset[] {
+			StandardCharsets.UTF_8,
+			StandardCharsets.US_ASCII,
+			StandardCharsets.ISO_8859_1,
+			StandardCharsets.UTF_16,
+			StandardCharsets.UTF_16BE,
+			StandardCharsets.UTF_16LE
+		};
+
+		for (int ci = 0; ci < charsets.length; ci++) {
+			java.nio.charset.Charset cs = charsets[ci];
+			byte[] expected = payload.getBytes(cs);
+			File f = new File(outDir, "enc-" + ci + ".txt");
+
+			// 1. Fresh streaming write must be bit-identical to String.getBytes(cs)
+			opens.set(0);
+			try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+				w.write(payload.substring(0, 100));
+				w.write(payload.substring(100));
+			}
+			assertEquals("Initial write must open output stream for " + cs, 1, opens.get());
+			org.junit.Assert.assertArrayEquals("Bit-identity mismatch for " + cs, expected, Files.readAllBytes(f.toPath()));
+
+			// 2. Identical streaming comparison must skip write completely
+			opens.set(0);
+			try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+				w.write(payload.substring(0, 100));
+				w.write(payload.substring(100));
+			}
+			assertEquals("Identical streaming content must skip write for " + cs, 0, opens.get());
+
+			// 3. Existing file with trailing extra byte must trigger rewrite
+			byte[] withExtra = new byte[expected.length + 1];
+			System.arraycopy(expected, 0, withExtra, 0, expected.length);
+			withExtra[expected.length] = (byte) 'Z';
+			Files.write(f.toPath(), withExtra);
+			opens.set(0);
+			try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+				w.write(payload);
+			}
+			assertEquals("Extra trailing byte must trigger rewrite for " + cs, 1, opens.get());
+			org.junit.Assert.assertArrayEquals(expected, Files.readAllBytes(f.toPath()));
+
+			// 4. Truncating non-empty file to empty must trigger write
+			opens.set(0);
+			try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+				// write nothing -> empty content
+			}
+			assertEquals("Truncating non-empty file must open stream for " + cs, 1, opens.get());
+			assertEquals(0L, f.length());
+		}
+	}
+
+	@Test
+	public void testAsciiFastPathAndChunkBoundarySurrogateFallbackParity() throws Exception {
+		File dir = tmp.newFolder("ascii-fast-surrogates");
+		final AtomicInteger opens = new AtomicInteger();
+		BuildContext ctx = new DefaultBuildContext() {
+			@Override
+			public OutputStream newFileOutputStream(File file) throws IOException {
+				opens.incrementAndGet();
+				return super.newFileOutputStream(file);
+			}
+		};
+
+		// Pure ASCII > 2 chunks (20 KiB) via StringBuilder (multi-write) and single-write String
+		StringBuilder asciiSb = new StringBuilder(20_000);
+		for (int i = 0; i < 20_000; i++) {
+			asciiSb.append((char) (' ' + (i % 95)));
+		}
+		String pureAscii = asciiSb.toString();
+
+		// 10 KiB ASCII prefix + ISO-8859-1 / US-ASCII / UTF-8 non-ASCII tail (tests fileSize == len AND != len)
+		StringBuilder midNonAscii = new StringBuilder(10_500);
+		for (int i = 0; i < 10_000; i++) {
+			midNonAscii.append((char) ('a' + (i % 26)));
+		}
+		midNonAscii.append("\u00E9\u00FC\u00F1-tail-\u2603-\uD83D\uDE80");
+
+		// Surrogate pair straddling exact 8191/8192 char[] chunk boundary
+		StringBuilder splitPair = new StringBuilder(8210);
+		for (int i = 0; i < 8191; i++) {
+			splitPair.append('A');
+		}
+		splitPair.append("\uD83D\uDE00tail");
+
+		// Lone high surrogate at exact index 8191 (end of first chunk, followed by ASCII)
+		StringBuilder loneAt8191 = new StringBuilder(8200);
+		for (int i = 0; i < 8191; i++) {
+			loneAt8191.append('B');
+		}
+		loneAt8191.append('\uD800').append("after");
+
+		// Lone high surrogate at exact index 8191 as final char of input (length == 8192)
+		StringBuilder loneFinal8191 = new StringBuilder(8192);
+		for (int i = 0; i < 8191; i++) {
+			loneFinal8191.append('C');
+		}
+		loneFinal8191.append('\uD800');
+
+		// Lone high surrogate at exact index 8192 (start of second chunk)
+		StringBuilder loneAt8192 = new StringBuilder(8193);
+		for (int i = 0; i < 8192; i++) {
+			loneAt8192.append('D');
+		}
+		loneAt8192.append('\uD800');
+
+		// Same-byte-length ISO-8859-1 / US-ASCII file with non-ASCII chars (triggers fileSize == contentLen fallback!)
+		StringBuilder sameLenNonAscii = new StringBuilder(9000);
+		for (int i = 0; i < 8500; i++) {
+			sameLenNonAscii.append('E');
+		}
+		sameLenNonAscii.append("\u00E9\u00FF\u00A9end");
+
+		String[] payloads = new String[] {
+			pureAscii,
+			midNonAscii.toString(),
+			splitPair.toString(),
+			loneAt8191.toString(),
+			loneFinal8191.toString(),
+			loneAt8192.toString(),
+			sameLenNonAscii.toString()
+		};
+		java.nio.charset.Charset[] charsets = new java.nio.charset.Charset[] {
+			StandardCharsets.UTF_8,
+			StandardCharsets.US_ASCII,
+			StandardCharsets.ISO_8859_1,
+			StandardCharsets.UTF_16,
+			StandardCharsets.UTF_16BE,
+			StandardCharsets.UTF_16LE
+		};
+
+		for (int p = 0; p < payloads.length; p++) {
+			String payload = payloads[p];
+			for (java.nio.charset.Charset cs : charsets) {
+				byte[] expected = payload.getBytes(cs);
+				File f = new File(dir, "case-" + p + "-" + cs.name() + ".txt");
+
+				// Write via multi-write StringBuilder path
+				opens.set(0);
+				try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+					w.write(payload.substring(0, 64));
+					w.write(payload.substring(64));
+				}
+				assertEquals("Initial write must open stream: case " + p + " " + cs, 1, opens.get());
+				org.junit.Assert.assertArrayEquals("Write parity mismatch: case " + p + " " + cs,
+					expected, Files.readAllBytes(f.toPath()));
+
+				// Re-write identical via multi-write -> must skip write
+				opens.set(0);
+				try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+					w.write(payload.substring(0, 64));
+					w.write(payload.substring(64));
+				}
+				assertEquals("Identical content must skip write: case " + p + " " + cs, 0, opens.get());
+
+				// Mutate last byte on disk -> must detect mismatch and rewrite cleanly
+				byte[] mutated = expected.clone();
+				mutated[mutated.length - 1] = (byte) (mutated[mutated.length - 1] ^ 0x01);
+				Files.write(f.toPath(), mutated);
+				opens.set(0);
+				try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
+					w.write(payload);
+				}
+				assertEquals("Single-bit tail diff must rewrite: case " + p + " " + cs, 1, opens.get());
+				org.junit.Assert.assertArrayEquals("Rewrite parity mismatch: case " + p + " " + cs,
+					expected, Files.readAllBytes(f.toPath()));
+			}
+		}
+	}
+
+	@Test
+	public void testConcurrentGrammarDependenciesInstanceScopedDigestReuse() throws Exception {
+		final int threads = 8;
+		final int iterations = 15;
+		final File root = tmp.newFolder("conc-deps");
+		final File[] files = new File[threads];
+		final String[] expectedDigests = new String[threads];
+		for (int t = 0; t < threads; t++) {
+			String content = "grammar G" + t + ";\nr" + t + " : 'tok" + t + "' EOF ;\n";
+			files[t] = writeUtf8(new File(root, "G" + t + ".g4"), content);
+			expectedDigests[t] = MojoUtils.sha256Hex(files[t]);
+		}
+
+		final java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+		final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+			new java.util.concurrent.atomic.AtomicReference<Throwable>();
+		Thread[] workers = new Thread[threads];
+		for (int t = 0; t < threads; t++) {
+			final int tid = t;
+			workers[t] = new Thread(new Runnable() {
+				@Override
+				public void run() {
+					try {
+						start.await();
+						for (int it = 0; it < iterations; it++) {
+							File status = new File(root, "status-" + tid + "-" + it + ".properties");
+							GrammarDependencies deps = new GrammarDependencies(
+								root, root, root, java.util.Collections.<String>emptyList(),
+								status, "fp-" + tid, new QuietDebugLog());
+							java.util.Set<File> gSet = new java.util.HashSet<File>();
+							gSet.add(files[tid]);
+							gSet.add(files[(tid + 1) % threads]);
+							deps.analyze(gSet, java.util.Collections.<File>emptySet(), new Tool());
+							assertFalse(deps.isGrammarChanged(files[tid]));
+							assertFalse(deps.isGrammarChanged(files[(tid + 1) % threads]));
+							assertEquals(expectedDigests[tid], MojoUtils.sha256Hex(files[tid]));
+						}
+					}
+					catch (Throwable ex) {
+						failure.compareAndSet(null, ex);
+					}
+				}
+			});
+			workers[t].start();
+		}
+		start.countDown();
+		for (int t = 0; t < threads; t++) {
+			workers[t].join(30_000L);
+			assertFalse("Worker thread timed out", workers[t].isAlive());
+		}
+		if (failure.get() != null) {
+			throw new AssertionError("Concurrent GrammarDependencies failure", failure.get());
+		}
+	}
+
 	private static Antlr4Mojo configuredMojo(File srcDir, File libDir, File outDir, File statusDir,
 											 File baseDir, BuildContext ctx,
 											 boolean preserveUnchanged, boolean splitParser) throws Exception {

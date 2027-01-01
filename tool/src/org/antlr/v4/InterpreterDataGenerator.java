@@ -21,6 +21,8 @@ import java.util.Arrays;
  * metadata files while keeping {@link Tool} focused and below 1,000 LOC.
  */
 final class InterpreterDataGenerator {
+	private static final int WRITE_CHUNK_CHARS = 8192;
+
 	private InterpreterDataGenerator() {
 	}
 
@@ -32,9 +34,19 @@ final class InterpreterDataGenerator {
 	 * @param g grammar being processed
 	 */
 	static void write(Tool tool, Grammar g) {
-		String content = Tool.generateInterpreterData(g);
+		StringBuilder content = buildContent(g);
 		try (Writer fw = tool.getOutputFileWriter(g, g.name + ".interp")) {
-			fw.write(content);
+			int len = content.length();
+			if (len > 0) {
+				char[] buf = new char[Math.min(len, WRITE_CHUNK_CHARS)];
+				int pos = 0;
+				while (pos < len) {
+					int chunk = Math.min(buf.length, len - pos);
+					content.getChars(pos, pos + chunk, buf, 0);
+					fw.write(buf, 0, chunk);
+					pos += chunk;
+				}
+			}
 		}
 		catch (IOException ioe) {
 			tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ioe);
@@ -48,6 +60,10 @@ final class InterpreterDataGenerator {
 	 * @return the {@code .interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN
 	 */
 	static String generate(Grammar g) {
+		return buildContent(g).toString();
+	}
+
+	private static StringBuilder buildContent(Grammar g) {
 		String[] litNames = g.getTokenLiteralNames();
 		String[] symNames = g.getTokenSymbolicNames();
 		String[] ruleNames = g.getRuleNames();
@@ -102,6 +118,6 @@ final class InterpreterDataGenerator {
 			}
 			content.append(']');
 		}
-		return content.toString();
+		return content;
 	}
 }

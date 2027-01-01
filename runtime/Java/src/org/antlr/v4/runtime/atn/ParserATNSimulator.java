@@ -868,18 +868,16 @@ public class ParserATNSimulator extends ATNSimulator {
 										@Nullable ParserRuleContext outerContext, int la) {
 		int prec = Integer.MIN_VALUE;
 		if (b < 0) {
-			if (b == (byte) ATN.LL1_CHECK_CTX_FOLLOW) {
-				int ctxAlt = ContextFollowAnalyzer.probe(this, decision, outerContext, la);
-				if (ctxAlt > 0) return ctxAlt;
+			if (b == (byte) ATN.LL1_CHECK_PRECEDENCE) {
+				if (parser != null && (prec = parser._defaultPrecedence()) >= 0) {
+					int precAlt = atn.cachedPrecedenceAlt(decision, prec, la);
+					if (precAlt > 0) return precAlt;
+				}
 			}
-			else if (b != (byte) ATN.LL1_CHECK_PRECEDENCE) {
+			else if (b != (byte) ATN.LL1_CHECK_CTX_FOLLOW) {
 				int decoded = ATN.Ll1Table.decode(b & 0xFF);
 				if (decoded > 0) return decoded;
 				throw ParserSimulatorColdSupport.createStaticNoViableAlt(this, input, decision, outerContext);
-			}
-			else if (parser != null && (prec = parser._defaultPrecedence()) >= 0) {
-				int precAlt = atn.cachedPrecedenceAlt(decision, prec, la);
-				if (precAlt > 0) return precAlt;
 			}
 		}
 		DFA dfa = atn.decisionToDFA[decision];
@@ -1107,18 +1105,10 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (outerContext == null) {
 			outerContext = ParserRuleContext.emptyContext();
 		}
-		if (useContext && isBaseSimulator && atn.shadowFullDfas != null) {
-			final DFA prevDfa = this.dfa;
-			this.dfa = dfa;
-			try {
-				int warmAlt = ShadowFullDFA.tryWarmPredict(this, dfa, input, input.index(), outerContext, precedence);
-				if (warmAlt != ATN.INVALID_ALT_NUMBER) {
-					publishStaticLl1Seeds();
-					return warmAlt;
-				}
-			}
-			finally {
-				this.dfa = prevDfa;
+		if (useContext && isBaseSimulator) {
+			int fastAlt = ParserSimulatorColdSupport.tryFastFullContext(this, dfa, input, input.index(), outerContext, precedence);
+			if (fastAlt != ATN.INVALID_ALT_NUMBER) {
+				return fastAlt;
 			}
 		}
 		return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, useContext, precedence, inheritMemoFrame);
@@ -1358,25 +1348,15 @@ public class ParserATNSimulator extends ATNSimulator {
 				if ((s.configs.getDipsIntoOuterContext() || !s.configs.isExactConflict())
 					&& (!treat_sllk1_conflict_as_ambiguity || stopIndex != startIndex)) {
 					DFAState.PredPrediction[] predicates = s.predicates;
-					if (fastPreds && !enable_global_context_dfa && atn.shadowFullDfas != null
-						&& dfa.s0full.get() == null && predicates == null && !reportAmbiguities
-						&& outerContext != null) {
+					if (fastPreds && !enable_global_context_dfa && dfa.s0full.get() == null
+						&& predicates == null && !reportAmbiguities && outerContext != null) {
 						if (input.index() != startIndex) {
 							input.seek(startIndex);
 						}
 						final boolean precedence = dfa.isPrecedenceDfa();
-						final DFA prevDfa = this.dfa;
-						this.dfa = dfa;
-						int warmAlt;
-						try {
-							warmAlt = ShadowFullDFA.tryWarmPredict(this, dfa, input, startIndex, outerContext, precedence);
-						}
-						finally {
-							this.dfa = prevDfa;
-						}
-						if (warmAlt != ATN.INVALID_ALT_NUMBER) {
-							publishStaticLl1Seeds();
-							return warmAlt;
+						int fastAlt = ParserSimulatorColdSupport.tryFastFullContext(this, dfa, input, startIndex, outerContext, precedence);
+						if (fastAlt != ATN.INVALID_ALT_NUMBER) {
+							return fastAlt;
 						}
 						return adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, true, precedence, false);
 					}
@@ -1934,6 +1914,10 @@ public class ParserATNSimulator extends ATNSimulator {
 								reportAttemptingFullContext(dfa, conflictingAlts, nextState, startIndex, input.index());
 							}
 							input.seek(startIndex);
+							if (D.predicates == null) {
+								int ctxAlt = ContextFollowAnalyzer.probeOnFullContext(this, dfa.decision, outerContext, input.LA(1));
+								if (ctxAlt > 0) return ctxAlt;
+							}
 							return reachComputation().execTransientFullContextLL(dfa, input, startIndex, outerContext, dfa.isPrecedenceDfa());
 						}
 					}

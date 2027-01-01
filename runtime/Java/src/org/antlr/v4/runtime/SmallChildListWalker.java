@@ -100,8 +100,8 @@ final class SmallChildListWalker {
 	}
 
 	static void walkIterative(ParseTreeListener listener, ParserRuleContext root) {
-		Object[] slot = WALK_POOL.get();
-		Object[] bundle = borrowBundle(slot);
+		Object[] slot = FlatCstTriviaBridge.isCurrentThreadVirtual() ? null : WALK_POOL.get();
+		Object[] bundle = slot != null ? borrowBundle(slot) : newBundle(false);
 		Class<?>[] cache = (Class<?>[]) bundle[4];
 		int[] dirty = (int[]) bundle[5];
 		dirty[0] = 0;
@@ -109,7 +109,9 @@ final class SmallChildListWalker {
 			runIterative(listener, root, bundle, cache, dirty);
 		}
 		finally {
-			clearCacheAndRelease(slot, bundle, cache, dirty);
+			if (slot != null) {
+				clearCacheAndRelease(slot, bundle, cache, dirty);
+			}
 		}
 	}
 
@@ -121,7 +123,11 @@ final class SmallChildListWalker {
 			slot[0] = null;
 			return bundle;
 		}
-		bundle = new Object[] {
+		return newBundle(true);
+	}
+
+	private static Object[] newBundle(boolean pooled) {
+		Object[] bundle = new Object[] {
 			new Object[INITIAL_STACK_CAPACITY],
 			new int[INITIAL_STACK_CAPACITY],
 			new Object[INITIAL_STACK_CAPACITY],
@@ -130,7 +136,9 @@ final class SmallChildListWalker {
 			new int[CACHE_SIZE + 1],
 			null
 		};
-		bundle[6] = new SoftReference<>(bundle);
+		if (pooled) {
+			bundle[6] = new SoftReference<>(bundle);
+		}
 		return bundle;
 	}
 

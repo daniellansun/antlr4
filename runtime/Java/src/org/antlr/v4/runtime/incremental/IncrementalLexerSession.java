@@ -359,6 +359,7 @@ public final class IncrementalLexerSession {
 		}
 
 		if (batch.stackOverflow) {
+			newInput.seek(0);
 			return lexInitial(newInput);
 		}
 

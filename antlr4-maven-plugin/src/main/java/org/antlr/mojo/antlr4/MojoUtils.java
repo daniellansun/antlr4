@@ -33,15 +33,32 @@ class MojoUtils {
      * @throws IOException if reading the file or initializing SHA-256 fails
      */
     public static byte[] checksum(File file) throws IOException {
-        MessageDigest digest = newSha256Digest(file.toString());
-        byte[] buffer = new byte[8192];
+        return checksum(file, newSha256Digest(file.toString()), new byte[8192]);
+    }
+
+    /**
+     * Computes the SHA-256 digest of {@code file} using caller-owned reusable
+     * {@code digest} and {@code buffer} instances (strictly instance-scoped by
+     * the caller; never shared across threads).
+     *
+     * @param file the file to hash
+     * @param digest caller-owned SHA-256 {@link MessageDigest} instance
+     * @param buffer caller-owned read buffer
+     * @return the raw SHA-256 digest bytes
+     * @throws IOException if reading the file fails
+     */
+    static byte[] checksum(File file, MessageDigest digest, byte[] buffer) throws IOException {
+        digest.reset();
         try (InputStream in = Files.newInputStream(file.toPath())) {
             int n;
             while ((n = in.read(buffer)) != -1) {
                 digest.update(buffer, 0, n);
             }
+            return digest.digest();
         }
-        return digest.digest();
+        finally {
+            digest.reset();
+        }
     }
 
     /**
@@ -53,6 +70,20 @@ class MojoUtils {
      */
     public static String sha256Hex(File file) throws IOException {
         return toHex(checksum(file));
+    }
+
+    /**
+     * Computes the lowercase hexadecimal SHA-256 digest for {@code file} using
+     * caller-owned reusable {@code digest} and {@code buffer} instances.
+     *
+     * @param file the file to hash
+     * @param digest caller-owned SHA-256 {@link MessageDigest} instance
+     * @param buffer caller-owned read buffer
+     * @return the 64-character lowercase hex SHA-256 digest
+     * @throws IOException if reading the file fails
+     */
+    static String sha256Hex(File file, MessageDigest digest, byte[] buffer) throws IOException {
+        return toHex(checksum(file, digest, buffer));
     }
 
     /**
@@ -84,7 +115,7 @@ class MojoUtils {
         return new String(out);
     }
 
-    private static MessageDigest newSha256Digest(String target) throws IOException {
+    static MessageDigest newSha256Digest(String target) throws IOException {
         try {
             return MessageDigest.getInstance(DIGEST_ALGORITHM);
         }

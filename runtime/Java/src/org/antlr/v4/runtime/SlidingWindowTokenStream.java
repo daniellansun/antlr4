@@ -9,6 +9,7 @@ package org.antlr.v4.runtime;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 
 import java.util.Arrays;
 import java.util.Objects;
@@ -66,6 +67,7 @@ public class SlidingWindowTokenStream implements TokenStream {
 	int headPage;
 	int size;
 	int currentIndex = -1;
+	int maxBufferedTokens;
 	@Nullable
 	private Token cachedLT1;
 	@Nullable
@@ -178,6 +180,37 @@ public class SlidingWindowTokenStream implements TokenStream {
 	 */
 	public int getBufferedTokenCount() {
 		return size - (basePage << PAGE_SHIFT);
+	}
+
+	/**
+	 * Returns the maximum number of live buffered tokens permitted before
+	 * failing fast with {@link ParseCancellationException}, or {@code 0} when
+	 * unbounded.
+	 *
+	 * @return maximum buffered token cap ({@code >= 0}), or {@code 0} for unbounded
+	 * @since 4.13.2.25
+	 */
+	public int getMaxBufferedTokens() {
+		return maxBufferedTokens;
+	}
+
+	/**
+	 * Configures an explicit backpressure cap on live buffered tokens retained
+	 * in the sliding window. When set to a positive value, any fetch that would
+	 * cause {@link #getBufferedTokenCount()} to exceed {@code maxBufferedTokens}
+	 * throws {@link ParseCancellationException} strictly before allocating a
+	 * new token page. Setting {@code 0} disables the cap (unbounded).
+	 *
+	 * @param maxBufferedTokens maximum live buffered tokens ({@code >= 0};
+	 *        {@code 0} disables backpressure limiting)
+	 * @throws IllegalArgumentException if {@code maxBufferedTokens < 0}
+	 * @since 4.13.2.25
+	 */
+	public void setMaxBufferedTokens(int maxBufferedTokens) {
+		if (maxBufferedTokens < 0) {
+			throw new IllegalArgumentException("maxBufferedTokens must be >= 0: " + maxBufferedTokens);
+		}
+		this.maxBufferedTokens = maxBufferedTokens;
 	}
 
 	int ringCapacity() {
@@ -525,6 +558,11 @@ public class SlidingWindowTokenStream implements TokenStream {
 
 	void appendFetched(@NotNull Token t, boolean isEof) {
 		int idx = size;
+		int cap = maxBufferedTokens;
+		if (cap > 0 && (idx - (basePage << PAGE_SHIFT)) >= cap) {
+			throw new ParseCancellationException(
+				"SlidingWindowTokenStream exceeded maxBufferedTokens=" + cap);
+		}
 		int pageIdx = idx >>> PAGE_SHIFT;
 		Token[][] dir = ring;
 		if (pageIdx >= headPage) {
@@ -547,7 +585,7 @@ public class SlidingWindowTokenStream implements TokenStream {
 		return dir[(absIndex >>> PAGE_SHIFT) & (dir.length - 1)][absIndex & PAGE_MASK];
 	}
 
-	private void evictIfReady() {
+	void evictIfReady() {
 		if (basePage < headPage && ((long) (basePage + 1) << PAGE_SHIFT) <= currentIndex) {
 			SlidingWindowTokenSupport.evictPagesSlow(this);
 		}

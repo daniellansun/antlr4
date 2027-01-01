@@ -156,6 +156,9 @@ final class LexerPredEdgeTable {
 								@NotNull DFAState s,
 								int t)
 	{
+		if (t == org.antlr.v4.runtime.IntStream.EOF && s.isStaticEofError()) {
+			return ATNSimulator.ERROR;
+		}
 		if (sim.recog == null || !sim.optimize_tail_calls || (t & ~0xFFFF) != 0
 			|| s.stateNumber < 0 || s.stateNumber == Integer.MAX_VALUE) {
 			return sim.computeTargetState(input, s, t);

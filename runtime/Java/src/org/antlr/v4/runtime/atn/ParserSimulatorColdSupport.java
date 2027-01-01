@@ -89,20 +89,9 @@ final class ParserSimulatorColdSupport {
 			if (input.index() != startIndex) {
 				input.seek(startIndex);
 			}
-			if (sim.atn.shadowFullDfas != null) {
-				final DFA prevDfa = sim.dfa;
-				sim.dfa = dfa;
-				int warmAlt;
-				try {
-					warmAlt = ShadowFullDFA.tryWarmPredict(sim, dfa, input, startIndex, outerContext, false);
-				}
-				finally {
-					sim.dfa = prevDfa;
-				}
-				if (warmAlt != ATN.INVALID_ALT_NUMBER) {
-					sim.publishStaticLl1Seeds();
-					return warmAlt;
-				}
+			int fastAlt = tryFastFullContext(sim, dfa, input, startIndex, outerContext, false);
+			if (fastAlt != ATN.INVALID_ALT_NUMBER) {
+				return fastAlt;
 			}
 			return sim.adaptivePredictSlowAfterWarmShadow(dfa, input, outerContext, true, false, false);
 		}
@@ -135,6 +124,52 @@ final class ParserSimulatorColdSupport {
 			}
 			input.release(m);
 		}
+	}
+
+	/**
+	 * Attempts fast full-context LL resolution at {@code startIndex} without
+	 * building a full-context ATN closure: first via post-SLL {@code F07-1Hop}
+	 * ({@link ContextFollowAnalyzer#probeOnFullContext}) on non-precedence
+	 * decisions with no {@code s0full}, then via a warm {@link ShadowFullDFA}
+	 * probe when {@link ATN#shadowFullDfas} is initialized.
+	 *
+	 * @param sim active parser simulator
+	 * @param dfa decision DFA
+	 * @param input token stream positioned at {@code startIndex}
+	 * @param startIndex token index where prediction began
+	 * @param outerContext non-null outer rule context
+	 * @param precedence whether {@code dfa} is a precedence decision DFA
+	 * @return predicted alternative ({@code > 0}), or {@link ATN#INVALID_ALT_NUMBER}
+	 *         on miss
+	 */
+	static int tryFastFullContext(@NotNull ParserATNSimulator sim,
+								  @NotNull DFA dfa,
+								  @NotNull TokenStream input,
+								  int startIndex,
+								  @NotNull ParserRuleContext outerContext,
+								  boolean precedence)
+	{
+		if (!precedence && dfa.s0full.get() == null) {
+			int ctxAlt = ContextFollowAnalyzer.probeOnFullContext(sim, dfa.decision, outerContext, input.LA(1));
+			if (ctxAlt > 0) {
+				return ctxAlt;
+			}
+		}
+		if (sim.atn.shadowFullDfas != null) {
+			final DFA prevDfa = sim.dfa;
+			sim.dfa = dfa;
+			try {
+				int warmAlt = ShadowFullDFA.tryWarmPredict(sim, dfa, input, startIndex, outerContext, precedence);
+				if (warmAlt != ATN.INVALID_ALT_NUMBER) {
+					sim.publishStaticLl1Seeds();
+					return warmAlt;
+				}
+			}
+			finally {
+				sim.dfa = prevDfa;
+			}
+		}
+		return ATN.INVALID_ALT_NUMBER;
 	}
 
 	@NotNull

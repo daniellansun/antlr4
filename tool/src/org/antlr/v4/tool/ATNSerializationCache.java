@@ -11,6 +11,7 @@ import org.antlr.v4.runtime.atn.ATNSerializer;
 import org.antlr.v4.runtime.misc.IntegerList;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
+import org.antlr.v4.runtime.misc.Utils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -84,6 +85,24 @@ public final class ATNSerializationCache {
 										   @NotNull ATN atn,
 										   @Nullable List<String> ruleNames) {
 		return getOrCompute(g, atn, ruleNames).toArray();
+	}
+
+	/**
+	 * Returns a fresh {@code char[]} containing the serialized ATN for
+	 * {@code atn} and {@code ruleNames}, memoizing the result when
+	 * {@code g != null && g.atn == atn}.
+	 *
+	 * @param g the owning grammar, or {@code null} to bypass caching
+	 * @param atn the ATN to serialize
+	 * @param ruleNames the rule names passed to {@link ATNSerializer}
+	 * @return a fresh {@code char[]} containing the serialized ATN
+	 * @since 4.13.2.25
+	 */
+	@NotNull
+	public static char[] getSerializedChars(@Nullable Grammar g,
+											@NotNull ATN atn,
+											@Nullable List<String> ruleNames) {
+		return Utils.toCharArray(getOrCompute(g, atn, ruleNames));
 	}
 
 	@NotNull

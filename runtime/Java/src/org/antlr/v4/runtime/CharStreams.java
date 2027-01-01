@@ -522,6 +522,124 @@ public enum CharStreams {
 	}
 
 	/**
+	 * Creates a {@link CodePointCharStream} from the remaining UTF-8 bytes of
+	 * {@code buffer}, advancing {@code buffer.position()} to
+	 * {@code buffer.limit()}.
+	 *
+	 * <p>Supports heap, sliced, read-only, and direct off-heap
+	 * {@link ByteBuffer} instances. Input bytes are always copied into owned
+	 * stream storage so subsequent reuse or mutation of {@code buffer} by a
+	 * caller or reactive I/O pool can never corrupt the returned stream.</p>
+	 *
+	 * @param buffer non-null UTF-8 byte buffer to consume
+	 * @return a stream named {@link IntStream#UNKNOWN_SOURCE_NAME}
+	 * @throws NullPointerException if {@code buffer} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public static CodePointCharStream fromByteBuffer(ByteBuffer buffer) {
+		return fromByteBuffer(buffer, StandardCharsets.UTF_8, IntStream.UNKNOWN_SOURCE_NAME);
+	}
+
+	/**
+	 * Creates a {@link CodePointCharStream} from the remaining bytes of
+	 * {@code buffer} decoded with {@code charset}, advancing
+	 * {@code buffer.position()} to {@code buffer.limit()}.
+	 *
+	 * @param buffer non-null byte buffer to consume
+	 * @param charset non-null charset used to decode the bytes
+	 * @return a stream named {@link IntStream#UNKNOWN_SOURCE_NAME}
+	 * @throws NullPointerException if {@code buffer} or {@code charset} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public static CodePointCharStream fromByteBuffer(ByteBuffer buffer, Charset charset) {
+		return fromByteBuffer(buffer, charset, IntStream.UNKNOWN_SOURCE_NAME);
+	}
+
+	/**
+	 * Creates a {@link CodePointCharStream} from the remaining bytes of
+	 * {@code buffer} decoded with {@code charset} and tagged with
+	 * {@code sourceName}, advancing {@code buffer.position()} to
+	 * {@code buffer.limit()}.
+	 *
+	 * <p>Supports heap, sliced, read-only, and direct off-heap
+	 * {@link ByteBuffer} instances. Malformed or unmappable byte sequences are
+	 * replaced with the charset's replacement character (matching
+	 * {@link #fromStream(InputStream, Charset)}). Input bytes are always copied
+	 * into owned storage and never alias {@code buffer}'s backing array.</p>
+	 *
+	 * @param buffer non-null byte buffer to consume
+	 * @param charset non-null charset used to decode the bytes
+	 * @param sourceName name stored on the resulting stream
+	 * @return a stream of the decoded characters
+	 * @throws NullPointerException if {@code buffer} or {@code charset} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public static CodePointCharStream fromByteBuffer(ByteBuffer buffer, Charset charset, String sourceName) {
+		Objects.requireNonNull(buffer, "buffer");
+		Objects.requireNonNull(charset, "charset");
+		int remaining = buffer.remaining();
+		if (remaining == 0) {
+			return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(EMPTY_BYTES)), sourceName);
+		}
+		if (charset.equals(StandardCharsets.ISO_8859_1)) {
+			byte[] copy = new byte[remaining];
+			buffer.get(copy);
+			return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
+		}
+		if (charset.equals(StandardCharsets.UTF_8)) {
+			if (buffer.hasArray()) {
+				byte[] arr = buffer.array();
+				int off = buffer.arrayOffset() + buffer.position();
+				if (findFirstNonAscii(arr, off, off + remaining) < 0) {
+					byte[] copy = new byte[remaining];
+					System.arraycopy(arr, off, copy, 0, remaining);
+					buffer.position(buffer.limit());
+					return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
+				}
+			}
+			CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
+			builder.appendUtf8(buffer);
+			return CodePointCharStream.fromBuffer(builder.build(), sourceName);
+		}
+		if (charset.equals(StandardCharsets.US_ASCII) && buffer.hasArray()) {
+			byte[] arr = buffer.array();
+			int off = buffer.arrayOffset() + buffer.position();
+			if (findFirstNonAscii(arr, off, off + remaining) < 0) {
+				byte[] copy = new byte[remaining];
+				System.arraycopy(arr, off, copy, 0, remaining);
+				buffer.position(buffer.limit());
+				return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
+			}
+		}
+		return CodePointCharStream.fromBuffer(decodeByteBufferWithCharset(buffer, charset, remaining), sourceName);
+	}
+
+	private static CodePointBuffer decodeByteBufferWithCharset(ByteBuffer buffer, Charset charset, int remaining) {
+		CharsetDecoder decoder = charset
+			.newDecoder()
+			.onMalformedInput(CodingErrorAction.REPLACE)
+			.onUnmappableCharacter(CodingErrorAction.REPLACE);
+		CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
+		char[] outChars = new char[Math.min(Math.max(remaining, 16), DEFAULT_BUFFER_SIZE)];
+		CharBuffer outBuf = CharBuffer.wrap(outChars);
+		CoderResult result;
+		do {
+			result = decoder.decode(buffer, outBuf, true);
+			outBuf.flip();
+			builder.appendChunk(outChars, 0, outBuf.remaining());
+			outBuf.clear();
+		} while (result.isOverflow());
+		CoderResult flushResult;
+		do {
+			flushResult = decoder.flush(outBuf);
+			outBuf.flip();
+			builder.appendChunk(outChars, 0, outBuf.remaining());
+			outBuf.clear();
+		} while (flushResult.isOverflow());
+		return builder.build();
+	}
+
+	/**
 	 * Creates a {@link CharStream} given an opened {@link ReadableByteChannel}
 	 * containing UTF-8 bytes.
 	 *

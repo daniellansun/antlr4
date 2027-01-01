@@ -103,14 +103,42 @@ public class GrammarToken extends CommonToken {
 		}
 		String txt = getText();
 		if ( txt!=null ) {
-			txt = txt.replaceAll("\n","\\\\n");
-			txt = txt.replaceAll("\r","\\\\r");
-			txt = txt.replaceAll("\t","\\\\t");
+			txt = escapeControlChars(txt);
 		}
 		else {
 			txt = "<no text>";
 		}
 		return "[@"+getTokenIndex()+","+getStartIndex()+":"+getStopIndex()+
 			   "='"+txt+"',<"+getType()+">"+channelStr+","+getLine()+":"+getCharPositionInLine()+"]";
+	}
+
+	private static String escapeControlChars(String txt) {
+		int len = txt.length();
+		StringBuilder sb = null;
+		for (int i = 0; i < len; i++) {
+			char c = txt.charAt(i);
+			String esc;
+			if (c == '\n') {
+				esc = "\\n";
+			}
+			else if (c == '\r') {
+				esc = "\\r";
+			}
+			else if (c == '\t') {
+				esc = "\\t";
+			}
+			else {
+				if (sb != null) {
+					sb.append(c);
+				}
+				continue;
+			}
+			if (sb == null) {
+				sb = new StringBuilder(len + 8);
+				sb.append(txt, 0, i);
+			}
+			sb.append(esc);
+		}
+		return sb != null ? sb.toString() : txt;
 	}
 }

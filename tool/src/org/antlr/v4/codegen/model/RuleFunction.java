@@ -26,7 +26,6 @@ import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.GrammarASTAdaptor;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.ATNState;
-import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.misc.OrderedHashSet;
 import org.antlr.v4.runtime.misc.Tuple;
 import org.antlr.v4.runtime.misc.Tuple2;
@@ -40,8 +39,10 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.PredAST;
 import org.antlr.v4.tool.ast.RuleAST;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -57,14 +58,6 @@ import static org.antlr.v4.parse.ANTLRParser.TOKEN_REF;
 
 /** Output model representing a generated parser rule method and its local declarations. */
 public class RuleFunction extends OutputModelObject {
-	private static final IntervalSet REF_TYPES;
-
-	static {
-		IntervalSet set = new IntervalSet(RULE_REF, TOKEN_REF, STRING_LITERAL);
-		set.setReadonly(true);
-		REF_TYPES = set;
-	}
-
 	/**
 	 * Rule name, including any left-factoring variant marker.
 	 */
@@ -488,15 +481,19 @@ public class RuleFunction extends OutputModelObject {
 		Set<String> nonOptional = new HashSet<String>();
 		Set<String> suppress = new HashSet<String>();
 		List<GrammarAST> allRefs = new ArrayList<GrammarAST>();
+		List<String> allLabels = new ArrayList<String>();
+		Deque<GrammarAST> bfsQueue = new ArrayDeque<GrammarAST>();
 		boolean firstAlt = true;
 		for (AltAST ast : altASTs) {
-			List<GrammarAST> refs = getRuleTokens(ast.getNodesWithType(REF_TYPES));
-			allRefs.addAll(refs);
+			int startIdx = allRefs.size();
+			collectNonPredRefsBfs(ast, bfsQueue, allRefs);
 			Tuple2<FrequencySet<String>, FrequencySet<String>> minAndAltFreq = getElementFrequenciesForAlt(ast);
 			FrequencySet<String> minFreq = minAndAltFreq.getItem1();
 			FrequencySet<String> altFreq = minAndAltFreq.getItem2();
-			for (GrammarAST t : refs) {
+			for (int i = startIdx, n = allRefs.size(); i < n; i++) {
+				GrammarAST t = allRefs.get(i);
 				String refLabelName = getLabelName(rule.g, t);
+				allLabels.add(refLabelName);
 				if (refLabelName != null) {
 					int altCount = altFreq.count(refLabelName);
 					if (altCount == 0) {
@@ -521,10 +518,24 @@ public class RuleFunction extends OutputModelObject {
 			firstAlt = false;
 		}
 		Set<Decl> decls = new LinkedHashSet<Decl>();
-		for (GrammarAST t : allRefs) {
-			String refLabelName = getLabelName(rule.g, t);
+		boolean canDedup = getClass() == RuleFunction.class || getClass() == LeftRecursiveRuleFunction.class;
+		Set<String> seenRuleRefs = canDedup ? new HashSet<String>() : null;
+		Set<String> seenTokenLabels = canDedup ? new HashSet<String>() : null;
+		for (int i = 0, n = allRefs.size(); i < n; i++) {
+			String refLabelName = allLabels.get(i);
 			if (refLabelName == null || suppress.contains(refLabelName)) {
 				continue;
+			}
+			GrammarAST t = allRefs.get(i);
+			if (canDedup) {
+				if (t.getType() == RULE_REF) {
+					if (!seenRuleRefs.add(t.getText())) {
+						continue;
+					}
+				}
+				else if (!seenTokenLabels.add(refLabelName)) {
+					continue;
+				}
 			}
 
 			List<Decl> d = getDeclForAltElement(t,
@@ -536,27 +547,36 @@ public class RuleFunction extends OutputModelObject {
 		return decls;
 	}
 
-	private List<GrammarAST> getRuleTokens(List<GrammarAST> refs) {
-		List<GrammarAST> result = new ArrayList<GrammarAST>(refs.size());
-		for (GrammarAST ref : refs) {
-			CommonTree r = ref;
-
-			boolean ignore = false;
-			while (r != null) {
-				// Ignore string literals in predicates
-				if (r instanceof PredAST) {
-					ignore = true;
-					break;
-				}
-				r = r.parent;
-			}
-
-			if (!ignore) {
-				result.add(ref);
+	/**
+	 * Collects {@code RULE_REF}, {@code TOKEN_REF}, and {@code STRING_LITERAL}
+	 * descendants in exact {@link GrammarAST#getNodesWithType} BFS order while
+	 * pruning {@link PredAST} subtrees in a single pass.
+	 */
+	private static void collectNonPredRefsBfs(AltAST ast, Deque<GrammarAST> work, List<GrammarAST> out) {
+		for (CommonTree p = ast; p != null; p = p.parent) {
+			if (p instanceof PredAST) {
+				return;
 			}
 		}
-
-		return result;
+		work.clear();
+		work.add(ast);
+		while (!work.isEmpty()) {
+			GrammarAST t = work.poll();
+			if (t instanceof PredAST) {
+				continue;
+			}
+			int tt = t.getType();
+			if (tt == RULE_REF || tt == TOKEN_REF || tt == STRING_LITERAL) {
+				out.add(t);
+			}
+			int childCount = t.getChildCount();
+			for (int i = 0; i < childCount; i++) {
+				GrammarAST child = (GrammarAST) t.getChild(i);
+				if (child != null && !(child instanceof PredAST)) {
+					work.add(child);
+				}
+			}
+		}
 	}
 
 	/**

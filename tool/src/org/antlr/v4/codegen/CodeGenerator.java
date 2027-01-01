@@ -23,12 +23,8 @@ import java.io.Writer;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
-import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.ServiceConfigurationError;
-import java.util.ServiceLoader;
 import java.util.WeakHashMap;
 
 /** General controller for code gen.  Can instantiate sub generator(s).
@@ -127,7 +123,6 @@ public class CodeGenerator {
 		return target.getTemplates();
 	}
 
-	private static final int MAX_CONSECUTIVE_SPI_ERRORS = 64;
 	/**
 	 * Weakly caches discovered {@link TargetProvider} implementation classes
 	 * per {@link ClassLoader}. Values hold {@link WeakReference}s to break the
@@ -240,33 +235,11 @@ public class CodeGenerator {
 	}
 
 	private static Map<String, WeakReference<Class<? extends TargetProvider>>> discoverTargetProviders(@Nullable ClassLoader cl) {
-		Map<String, WeakReference<Class<? extends TargetProvider>>> providers =
-			new LinkedHashMap<String, WeakReference<Class<? extends TargetProvider>>>();
-		ServiceLoader<TargetProvider> loader = cl != null
-			? ServiceLoader.load(TargetProvider.class, cl)
-			: ServiceLoader.load(TargetProvider.class);
-		Iterator<TargetProvider> it = loader.iterator();
-		int consecutiveErrors = 0;
-		while (consecutiveErrors < MAX_CONSECUTIVE_SPI_ERRORS) {
-			try {
-				if (!it.hasNext()) {
-					break;
-				}
-				TargetProvider provider = it.next();
-				consecutiveErrors = 0;
-				registerProvider(providers, provider);
-			}
-			catch (ServiceConfigurationError | LinkageError | RuntimeException ignored) {
-				consecutiveErrors++;
-			}
-		}
-		return providers.isEmpty()
-			? Collections.<String, WeakReference<Class<? extends TargetProvider>>>emptyMap()
-			: Collections.unmodifiableMap(providers);
+		return TargetProviderDiscovery.discover(cl);
 	}
 
-	private static void registerProvider(Map<String, WeakReference<Class<? extends TargetProvider>>> providers,
-										 @Nullable TargetProvider provider) {
+	static void registerProvider(Map<String, WeakReference<Class<? extends TargetProvider>>> providers,
+								 @Nullable TargetProvider provider) {
 		if (provider == null) {
 			return;
 		}

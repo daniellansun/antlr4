@@ -6,7 +6,7 @@
 
 package org.antlr.v4.semantics;
 
-import org.antlr.v4.analysis.LeftRecursiveRuleAnalyzer;
+import org.antlr.v4.analysis.DirectLeftRecursiveRuleAnalyzer;
 import org.antlr.v4.misc.OrderedHashMap;
 import org.antlr.v4.misc.Utils;
 import org.antlr.v4.parse.DirectGrammarAstHandler;
@@ -127,7 +127,7 @@ final class RuleCollectorData extends DirectGrammarAstHandler {
 	{
 		int numAlts = block.getChildCount();
 		Rule r;
-		if ( LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(rule, ID.getText()) ) {
+		if ( DirectLeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(rule, ID.getText()) ) {
 			r = new LeftRecursiveRule(g, ID.getText(), rule);
 		}
 		else {

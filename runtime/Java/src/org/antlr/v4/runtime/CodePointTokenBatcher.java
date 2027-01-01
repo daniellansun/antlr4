@@ -644,6 +644,21 @@ final class CodePointTokenBatcher {
 													   int targetChannel,
 													   boolean discardOffChannel)
 	{
+		if (targetChannel == Token.DEFAULT_CHANNEL
+				&& rawInput != null
+				&& rawInput.getClass() == CodePointCharStream.CodePoint8BitCharStream.class) {
+			org.antlr.v4.runtime.dfa.DFAState ds0 = recog._interp.atn.modeToDFA[recog._mode].s0.get();
+			if (ds0 != null) {
+				CommonToken ct = CodePointByteFrontierScanner.scanAsciiBytesToken(
+					recog, (CodePointCharStream.CodePoint8BitCharStream) rawInput,
+					ds0, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, true);
+				if (ct != null) {
+					ct.index = sink.size;
+					sink.appendFast(ct);
+					return ct;
+				}
+			}
+		}
 		if (!(rawInput instanceof CodePointCharStream)) {
 			return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
 		}

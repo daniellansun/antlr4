@@ -292,8 +292,12 @@ final class JavaOutputModelOptimizer {
 		optimizeOps(function.code, function, g, doVerifiedLl1, doDeferredSync, doCompactTwoAlt, fusedDeferred, doDirectPrec);
 		if (doDirectPrec && allowLl1Opts && t.supportsDirectPrecedenceSwitch()
 				&& t.supportsCompactSyncLa() && g.atn != null) {
-			JavaPrecedenceSwitchOptimizer.optimize(
-				(LeftRecursiveRuleFunction) function, g, t, getLl1Analyzer(g.atn));
+			LeftRecursiveRuleFunction lr = (LeftRecursiveRuleFunction) function;
+			LL1Analyzer ll1 = getLl1Analyzer(g.atn);
+			JavaPrecedenceSwitchOptimizer.optimize(lr, g, t, ll1);
+			if (lr.directPrecSwitch == null && t.supportsBoundedLL2Dispatch()) {
+				BoundedLL2PrecedenceOptimizer.optimize(lr, controller.delegate, g, t, ll1);
+			}
 		}
 		if (t.supportsCompactAltBlocks()) {
 			markCompactAltBlocks(function);

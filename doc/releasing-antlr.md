@@ -30,14 +30,14 @@ TZ=America/Los_Angeles mvn clean package artifact:compare -Prelease -Dgpg.skip=t
 ```
 
 Confirm:
-* Zero test failures/errors across all reactor modules on OpenJDK 8, green CI across the 5-JDK matrix (`8, 11, 17, 21, 25`), plus 100% portable `runtime/Java` tests (`0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (with `-Dmaven.compiler.release=8` when compiling directly on JDK 11+).
+* Zero test failures/errors across all reactor modules on OpenJDK 8 (`2,154` tests across `394` suites: `804` Surefire + `5` Failsafe ITs in `runtime/Java`, `1,289` in `tool`, `46` in `antlr4-maven-plugin`, `10` in `perf-testsuite`), green CI across the 5-JDK matrix (`8, 11, 17, 21, 25`), plus 100% portable `runtime/Java` unit & Failsafe packaging/OSGi test passes (`809 / 809` tests across `197` suites, `0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (with `-Dmaven.compiler.release=8` when compiling directly on JDK 11+).
 * Maven Enforcer (`maven-enforcer-plugin:3.6.2` + `extra-enforcer-rules:1.11.0`) passes `requireMavenVersion [3.9.2,)`, `requireJavaVersion`, `requirePluginVersions` (`banSnapshots=true`), `compile`/`runtime`-scoped `banDuplicateClasses`, `enforceBytecodeVersion 1.8`, and `-Prelease` `requireReleaseDeps` (`onlyWhenRelease=true`).
 * `TestHppcApiBoundary`, `verify-runtime-jar`, `RuntimePackagingManifestIT` (Gate G1), and `RuntimeOsgiResolutionIT` (Gate G2, embedded Apache Felix `7.0.5`) all pass:
   * `antlr4-runtime` declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, `Bundle-SymbolicName: me.sunlan.antlr4-runtime`, `Provide-Capability: me.sunlan.antlr4.runtime`, `-noimport:=true` across all 11 exported runtime packages, optional-only `Import-Package` (`org.antlr.v4.gui`, `javax.*`), `META-INF/LICENSE.txt`, and `META-INF/gradle/incremental.annotation.processors`.
   * `NotNull`, `Nullable`, and `NullUsageProcessor` live solely in `antlr4-runtime` with 100% parity across `.jar`, `-sources.jar`, and `-javadoc.jar`; `antlr4-annotations` is a POM-only Maven `<relocation>` (zero duplicate classes, zero JPMS/OSGi split packages).
   * `0` `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, `it/unimi/dsi/fastutil/**`, or `com/ibm/icu/**` entries in `antlr4-runtime`.
 * Compiled `.class` files carry major version `52` (`0x34`, Java 8).
-* Downstream compatibility tests (`daniellansun/groovy-parser` on OpenJDK 8 and `apache/groovy` on OpenJDK 25) pass against the locally installed SNAPSHOT artifacts.
+* Downstream compatibility tests (`daniellansun/groovy-parser` on OpenJDK 8: `10,516 / 10,516` passed, `0` failures; `apache/groovy` on OpenJDK 25: `30,210 / 30,599` passed, `389` skipped, `0` failures) pass against the locally installed SNAPSHOT artifacts.
 
 ---
 

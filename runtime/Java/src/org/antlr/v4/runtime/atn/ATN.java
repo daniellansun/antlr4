@@ -129,9 +129,10 @@ public class ATN {
 
 	/**
 	 * Static 1-hop caller-context {@code FOLLOW} routing sentinel stored in
-	 * {@link #ll1Table} whenever {@link ATNStaticSummary#contextFollowTable}
-	 * disambiguates {@code (decision, invokingState, token)} in {@code LL}
-	 * mode ({@code F07-1Hop}). Decoded to {@code 0} (miss) by
+	 * {@link #ll1Table} and {@link ATNStaticSummary#ll1SeedTemplate} whenever
+	 * {@link ATNStaticSummary#contextFollowTable} may disambiguate
+	 * {@code (decision, invokingState, token)} upon full-context {@code LL}
+	 * escalation ({@code F07-1Hop}). Decoded to {@code 0} (miss) by
 	 * {@link Ll1Table#decode(int)} and hidden from {@link #LL1Table}.
 	 */
 	static final int LL1_CHECK_CTX_FOLLOW = 0xFD;

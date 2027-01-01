@@ -212,25 +212,40 @@ public class TestF07ContextFollowSpecialization {
 		assertNull("SLL-only paths must never allocate ContextFollowTable", summary.contextFollowTable);
 		sim.setPredictionMode(PredictionMode.LL);
 
-		// 1. Disambiguated caller (callerDisambig -> sub B) on TOK_A hits 0xFD -> lazily builds dec 0 -> alt 1 with ZERO DFA build!
+		// 1. Direct full-context (force_global_context=true) on disambiguated caller (callerDisambig -> sub B)
+		//    hits 0xFD -> lazily builds dec 0 -> alt 1 with ZERO SLL/full DFA or ShadowFullDFA build!
 		ParserRuleContext ctxDisambig = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invDisambig);
+		sim.force_global_context = true;
 		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxDisambig));
-		assertNotNull("First LL 0xFD probe must lazily initialize ContextFollowTable", summary.contextFollowTable);
+		assertNotNull("First LL full-context 0xFD probe must lazily initialize ContextFollowTable", summary.contextFollowTable);
 		assertNotNull(summary.contextFollowTable.byDecision.get(0));
-		assertNull("0xFD hit in LL mode must bypass DFA construction (dumpDFA visibility shift)",
+		assertNull("force_global_context=true 0xFD hit must bypass DFA construction",
 			atn.decisionToDFA[0].s0.get());
+		assertNull(atn.decisionToDFA[0].s0full.get());
+		assertNull(atn.shadowFullDfas);
 
-		// 2. Root call (EMPTY, invokingState == -1) on TOK_A hits 0xFD -> alt 1 with ZERO DFA build!
+		// 2. Root call (EMPTY, invokingState == -1) with force_global_context=true hits 0xFD -> alt 1 with ZERO DFA build!
 		assertEquals(1, sim.adaptivePredict(sAB, 0, ParserRuleContext.EMPTY));
 		assertNull(atn.decisionToDFA[0].s0.get());
 
 		// 3. Optimized tail-call chain (grandparent -> tailWrapper -> sub):
 		//    with optimize_tail_calls=true, skipOptimizedTailCallsFast unwraps invTail -> invGrandparent -> alt 1!
-		//    And conflicting grandparent (tailWrapper A) unwraps invTail -> invGrandparentConflict -> 0 (miss)!
+		//    First verify force_global_context=true (zero DFA build), then default always_try_local_context=true
+		//    (runs SLL first, conflicts on TOK_A, then resolves via post-SLL 0xFD without ShadowFullDFA or s0full!).
 		ParserRuleContext ctxGp = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invGrandparent);
 		ParserRuleContext ctxTail = new ParserRuleContext(ctxGp, fx.invTailInParent);
 		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxTail));
-		assertNull("Tail-call unwrapped 0xFD hit must bypass DFA construction", atn.decisionToDFA[0].s0.get());
+		assertNull("force_global_context=true tail-call unwrapped 0xFD hit must bypass DFA construction",
+			atn.decisionToDFA[0].s0.get());
+		sim.force_global_context = false;
+		// Default always_try_local_context=true: cold SLL runs first (builds s0), conflicts on TOK_A,
+		// and post-SLL 0xFD resolves alt 1 in execATN (cold) and completeAccept (warm) with ZERO ShadowFullDFA!
+		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxDisambig));
+		assertNotNull("always_try_local_context=true must run SLL first", atn.decisionToDFA[0].s0.get());
+		assertNull("Post-SLL 0xFD hit must avoid ShadowFullDFA allocation", atn.shadowFullDfas);
+		assertNull("Post-SLL 0xFD hit must avoid s0full allocation", atn.decisionToDFA[0].s0full.get());
+		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxTail));
+		assertNull("Warm post-SLL 0xFD hit must avoid ShadowFullDFA allocation", atn.shadowFullDfas);
 		ParserRuleContext ctxGpConf = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invGrandparentConflict);
 		ParserRuleContext ctxTailConf = new ParserRuleContext(ctxGpConf, fx.invTailInParent);
 		assertEquals(0, ContextFollowAnalyzer.probe(sim, 0, ctxTailConf, TOK_A));
@@ -551,5 +566,196 @@ public class TestF07ContextFollowSpecialization {
 		assertEquals("computeDecision must return EMPTY and not cache on stale structuralEpoch",
 			ContextFollowAnalyzer.DecisionTable.EMPTY, staleTbl.computeDecision(fx2.atn, freshSum, 0));
 		assertNull("Stale computeDecision must not populate byDecision slot", staleTbl.byDecision.get(0));
+	}
+
+	/**
+	 * Regression test for Groovy {@code class C extends ArrayList<> { }}
+	 * ({@code GenericsUsageTest#testFriendlyErrorMessageForGenericsErrors}):
+	 * proves that an unambiguous multi-token SLL prediction on invalid
+	 * lookahead ({@code [LT, GT]}) is NEVER preempted by a {@code k = 1}
+	 * {@code 0xFD} {@link ContextFollowAnalyzer} hit when
+	 * {@code always_try_local_context == true}, while genuine SLL conflicts
+	 * (cold {@code execATN}, warm {@code completeAccept}, and flat
+	 * {@code handleFlatSllConflict}) and direct full-context modes
+	 * ({@code force_global_context}, {@code !always_try_local_context}) still
+	 * resolve via {@link ContextFollowAnalyzer#probeOnFullContext} before
+	 * {@link ShadowFullDFA} or full-context ATN simulation.
+	 */
+	@Test
+	public void testUnambiguousSllOnInvalidLookaheadNeverPreemptedAndFullContextGuards() {
+		// Tokens: TOK_A = LT ('<'), TOK_B = IDENT, TOK_C = GT ('>'), TOK_D = LBRACE ('{')
+		// Rule 0 (classOrInterfaceType): dec 0 = (alt 1: LT IDENT GT | alt 2: eps) -> stop[0]
+		// Rule 1 (superClassClause):     rule0 LBRACE        (caller FOLLOW={LBRACE}; LT -> alt 1 at k=1)
+		// Rule 2 (exprCompareLtGt):      rule0 LT GT         (global FOLLOW allows LT GT -> SLL picks alt 2 on [LT, GT]!)
+		// Rule 3 (exprCompareLtIdent):   rule0 LT IDENT      (global FOLLOW allows LT IDENT -> SLL conflicts on [LT, IDENT, GT]!)
+		ATN atn = new ATN(ATNType.PARSER, 5);
+		RuleStartState[] starts = new RuleStartState[4];
+		RuleStopState[] stops = new RuleStopState[4];
+		for (int r = 0; r < 4; r++) {
+			starts[r] = new RuleStartState(); starts[r].ruleIndex = r;
+			stops[r] = new RuleStopState(); stops[r].ruleIndex = r;
+			starts[r].stopState = stops[r];
+			atn.addState(starts[r]); atn.addState(stops[r]);
+		}
+		atn.ruleToStartState = starts;
+		atn.ruleToStopState = stops;
+
+		// Rule 0: dec 0 = alt 1: LT IDENT GT -> stop[0] | alt 2: eps -> stop[0]
+		BasicBlockStartState d0 = new BasicBlockStartState(); d0.ruleIndex = 0;
+		BlockEndState d0End = new BlockEndState(); d0End.ruleIndex = 0; d0.endState = d0End;
+		BasicState a1s0 = new BasicState(); a1s0.ruleIndex = 0;
+		BasicState a1s1 = new BasicState(); a1s1.ruleIndex = 0;
+		BasicState a1s2 = new BasicState(); a1s2.ruleIndex = 0;
+		BasicState a2s0 = new BasicState(); a2s0.ruleIndex = 0;
+		atn.addState(d0); atn.addState(d0End);
+		atn.addState(a1s0); atn.addState(a1s1); atn.addState(a1s2); atn.addState(a2s0);
+		atn.defineDecisionState(d0);
+		starts[0].addTransition(new EpsilonTransition(d0));
+		d0.addTransition(new EpsilonTransition(a1s0));
+		d0.addTransition(new EpsilonTransition(a2s0));
+		a1s0.addTransition(new AtomTransition(a1s1, TOK_A)); // LT
+		a1s1.addTransition(new AtomTransition(a1s2, TOK_B)); // IDENT
+		a1s2.addTransition(new AtomTransition(d0End, TOK_C)); // GT
+		a2s0.addTransition(new EpsilonTransition(d0End));
+		d0End.addTransition(new EpsilonTransition(stops[0]));
+
+		// Rule 1 (superClassClause): rule0 LBRACE
+		BasicState invSuper = new BasicState(); invSuper.ruleIndex = 1;
+		BasicState folSuper = new BasicState(); folSuper.ruleIndex = 1;
+		atn.addState(invSuper); atn.addState(folSuper);
+		starts[1].addTransition(new EpsilonTransition(invSuper));
+		invSuper.addTransition(new RuleTransition(starts[0], 0, 0, folSuper));
+		folSuper.addTransition(new AtomTransition(stops[1], TOK_D));
+		stops[0].addTransition(new EpsilonTransition(folSuper));
+
+		// Rule 2 (exprCompareLtGt): rule0 LT GT
+		BasicState invLtGt = new BasicState(); invLtGt.ruleIndex = 2;
+		BasicState folLtGt1 = new BasicState(); folLtGt1.ruleIndex = 2;
+		BasicState folLtGt2 = new BasicState(); folLtGt2.ruleIndex = 2;
+		atn.addState(invLtGt); atn.addState(folLtGt1); atn.addState(folLtGt2);
+		starts[2].addTransition(new EpsilonTransition(invLtGt));
+		invLtGt.addTransition(new RuleTransition(starts[0], 0, 0, folLtGt1));
+		folLtGt1.addTransition(new AtomTransition(folLtGt2, TOK_A));
+		folLtGt2.addTransition(new AtomTransition(stops[2], TOK_C));
+		stops[0].addTransition(new EpsilonTransition(folLtGt1));
+
+		// Rule 3 (exprCompareLtIdent): rule0 LT IDENT
+		BasicState invLtId = new BasicState(); invLtId.ruleIndex = 3;
+		BasicState folLtId1 = new BasicState(); folLtId1.ruleIndex = 3;
+		BasicState folLtId2 = new BasicState(); folLtId2.ruleIndex = 3;
+		atn.addState(invLtId); atn.addState(folLtId1); atn.addState(folLtId2);
+		starts[3].addTransition(new EpsilonTransition(invLtId));
+		invLtId.addTransition(new RuleTransition(starts[0], 0, 0, folLtId1));
+		folLtId1.addTransition(new AtomTransition(folLtId2, TOK_A));
+		folLtId2.addTransition(new AtomTransition(stops[3], TOK_B));
+		stops[0].addTransition(new EpsilonTransition(folLtId1));
+
+		atn.freezeStatesSnapshot();
+		atn.clearDFA();
+		ATNStaticSummary summary = atn.getStaticSummary();
+		assertNotNull(summary);
+		assertEquals("LT must carry 0xFD sentinel",
+			ATN.LL1_CHECK_CTX_FOLLOW, summary.ll1SeedTemplate[TOK_A] & 0xFF);
+		atn.ensureStaticLl1Seeded();
+
+		CommonTokenStream invalidLtGt = streamOf(TOK_A, TOK_C, TOK_D);
+		CommonTokenStream validLtIdGt = streamOf(TOK_A, TOK_B, TOK_C, TOK_D);
+		Parser parser = makeParser(atn, invalidLtGt);
+		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
+		parser.setInterpreter(sim);
+		sim.setPredictionMode(PredictionMode.LL);
+		ParserRuleContext ctxSuper = new ParserRuleContext(ParserRuleContext.EMPTY, invSuper.stateNumber);
+		ParserRuleContext ctxLtId = new ParserRuleContext(ParserRuleContext.EMPTY, invLtId.stateNumber);
+
+		// Confirm k=1 ContextFollowAnalyzer WOULD predict alt 1 for LT under superClassClause!
+		assertEquals(1, ContextFollowAnalyzer.probe(sim, 0, ctxSuper, TOK_A));
+
+		// 1. Invalid [LT, GT] under superClassClause in default LL (always_try_local_context=true):
+		//    SLL unambiguously picks alt 2 (alt 1 dies on GT, alt 2 matches global FOLLOW LT GT).
+		//    Must return alt 2 on BOTH cold and warm calls (never preempted by 0xFD)!
+		assertEquals("Cold LL must not preempt unambiguous SLL alt 2 on invalid [LT, GT]",
+			2, sim.adaptivePredict(invalidLtGt, 0, ctxSuper));
+		assertEquals("Warm LL must not preempt unambiguous SLL alt 2 on invalid [LT, GT]",
+			2, sim.adaptivePredict(invalidLtGt, 0, ctxSuper));
+
+		// 2. Valid [LT, IDENT, GT] under superClassClause: SLL conflicts at k=2 (alt 1 matches LT IDENT,
+		//    alt 2 matches global FOLLOW LT IDENT), then post-SLL 0xFD resolves alt 1 at startIndex (LA(1)=LT)
+		//    in cold execATN and warm completeAccept with ZERO ShadowFullDFA allocation!
+		assertEquals(1, sim.adaptivePredict(validLtIdGt, 0, ctxSuper));
+		assertEquals(1, sim.adaptivePredict(validLtIdGt, 0, ctxSuper));
+		assertNull("Post-SLL conflict resolved by 0xFD must not allocate ShadowFullDFA", atn.shadowFullDfas);
+		// Flat parser DFA conflict path (ParserSimulatorColdSupport.handleFlatSllConflict):
+		DFA dfa0 = atn.decisionToDFA[0];
+		FlatParserDfaTable flat = FlatParserDfaBuilder.buildAndPublishForTest(atn, dfa0, dfa0.s0.get(), 1);
+		assertNotNull(flat);
+		assertEquals("Flat SLL must preserve unambiguous alt 2 on invalid [LT, GT]",
+			2, sim.adaptivePredict(invalidLtGt, 0, ctxSuper));
+		assertEquals("Flat SLL conflict must resolve alt 1 via post-SLL 0xFD",
+			1, sim.adaptivePredict(validLtIdGt, 0, ctxSuper));
+		assertNull("Flat SLL conflict resolved by 0xFD must not allocate ShadowFullDFA", atn.shadowFullDfas);
+		// Conflicting caller (exprCompareLtIdent) on [LT, IDENT, LBRACE] misses 0xFD and falls through to full LL!
+		assertEquals(2, sim.adaptivePredict(streamOf(TOK_A, TOK_B, TOK_D), 0, ctxLtId));
+		// Once ShadowFullDFA exists, warm shadow hit still works for conflicting caller while 0xFD still wins for ctxSuper!
+		assertEquals(2, sim.adaptivePredict(streamOf(TOK_A, TOK_B, TOK_D), 0, ctxLtId));
+		assertEquals(1, sim.adaptivePredict(validLtIdGt, 0, ctxSuper));
+		// Direct handleFlatSllConflict with WALK_SLL_CONFLICT hits tryFastFullContext -> probeOnFullContext!
+		assertEquals(1, ParserSimulatorColdSupport.handleFlatSllConflict(
+			sim, dfa0, flat, validLtIdGt, ctxSuper, FlatParserDfaTable.WALK_SLL_CONFLICT));
+
+		// 3. Direct full-context modes (force_global_context=true / adaptivePredict(..., true)):
+		//    bypass SLL and immediately resolve alt 1 via probeOnFullContext (matching upstream full-context LL at k=1)!
+		assertEquals(1, sim.adaptivePredict(invalidLtGt, 0, ctxSuper, true));
+		sim.force_global_context = true;
+		assertEquals(1, sim.adaptivePredict(invalidLtGt, 0, ctxSuper));
+		sim.force_global_context = false;
+		// With !always_try_local_context and s0full == null, dfa.isContextSensitive() is false so SLL still runs:
+		sim.always_try_local_context = false;
+		assertEquals(2, sim.adaptivePredict(invalidLtGt, 0, ctxSuper));
+		assertEquals(1, sim.adaptivePredict(validLtIdGt, 0, ctxSuper));
+		sim.always_try_local_context = true;
+
+		// 4. Exhaustive probeOnFullContext & tryFastFullContext guard branch coverage:
+		ParserATNSimulator subSim = new ParserATNSimulator(parser, atn) { };
+		subSim.setPredictionMode(PredictionMode.LL);
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(subSim, 0, ctxSuper, TOK_A));
+		sim.optimize_ll1 = false;
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, TOK_A));
+		sim.optimize_ll1 = true;
+		sim.enable_global_context_dfa = true;
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, TOK_A));
+		sim.enable_global_context_dfa = false;
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, -1, ctxSuper, TOK_A));
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 99, ctxSuper, TOK_A));
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, 0));
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, Token.EOF));
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, 99));
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, TOK_D));
+		// tryFastFullContext with precedence=true and with non-null s0full:
+		assertEquals(0, ParserSimulatorColdSupport.tryFastFullContext(sim, dfa0, validLtIdGt, 0, ctxSuper, true));
+		dfa0.s0full.set(dfa0.s0.get());
+		try {
+			assertEquals(0, ParserSimulatorColdSupport.tryFastFullContext(sim, dfa0, validLtIdGt, 0, ctxSuper, false));
+		}
+		finally {
+			dfa0.s0full.set(null);
+		}
+		// probeOnFullContext when staticSummary is null or ll1SeedTemplate is null:
+		ATN rawAtn = new ATN(ATNType.PARSER, 0);
+		rawAtn.decisionToDFA = new DFA[0];
+		ParserATNSimulator rawSim = new ParserATNSimulator(null, rawAtn);
+		rawSim.setPredictionMode(PredictionMode.LL);
+		assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(rawSim, 0, ctxSuper, TOK_A));
+		ATNStaticSummary savedSum = atn.staticSummary;
+		atn.staticSummary = new ATNStaticSummary(
+			savedSum.structuralEpoch, savedSum.maxTokenType, savedSum.eofBit, savedSum.wordStride,
+			savedSum.stateCount, savedSum.ruleCount, savedSum.nullableRuleCount, 0, 0,
+			savedSum.statesSnapshot, savedSum.ruleFirstOver, savedSum.ruleFollowOver,
+			savedSum.nullableRules, savedSum.hasZeroTokenRuleCycle, null, null);
+		try {
+			assertEquals(0, ContextFollowAnalyzer.probeOnFullContext(sim, 0, ctxSuper, TOK_A));
+		}
+		finally {
+			atn.staticSummary = savedSum;
+		}
 	}
 }

@@ -544,7 +544,7 @@ public class DFA {
 		this.fastSkipLo = masked;
 		DFAState start = s0.get();
 		if (start != null) {
-			start.syncFastSkipFlags(masked, crFree);
+			DFAStateEdgeSupport.syncFastSkipFlags(start, masked, crFree);
 		}
 	}
 
@@ -639,7 +639,7 @@ public class DFA {
 		this.fastHiddenLo = masked;
 		DFAState start = s0.get();
 		if (start != null) {
-			start.syncFastHiddenFlags(masked, crFree);
+			DFAStateEdgeSupport.syncFastHiddenFlags(start, masked, crFree);
 		}
 	}
 
@@ -895,10 +895,10 @@ public class DFA {
 			hidden = fastHiddenLo;
 			hiddenCrFree = (fastHiddenFlags & FLAG_CR_FREE) != 0;
 			if (skip != 0L) {
-				state.syncFastSkipFlags(skip, skipCrFree);
+				DFAStateEdgeSupport.syncFastSkipFlags(state, skip, skipCrFree);
 			}
 			if (hidden != 0L) {
-				state.syncFastHiddenFlags(hidden, hiddenCrFree);
+				DFAStateEdgeSupport.syncFastHiddenFlags(state, hidden, hiddenCrFree);
 			}
 		}
 		state.stateNumber = nextStateNumber.getAndIncrement();
@@ -907,10 +907,10 @@ public class DFA {
 			if (syncLexerStart) {
 				existing.markStaticLexerStart();
 				if (skip != 0L) {
-					existing.syncFastSkipFlags(skip, skipCrFree);
+					DFAStateEdgeSupport.syncFastSkipFlags(existing, skip, skipCrFree);
 				}
 				if (hidden != 0L) {
-					existing.syncFastHiddenFlags(hidden, hiddenCrFree);
+					DFAStateEdgeSupport.syncFastHiddenFlags(existing, hidden, hiddenCrFree);
 				}
 			}
 			return existing;

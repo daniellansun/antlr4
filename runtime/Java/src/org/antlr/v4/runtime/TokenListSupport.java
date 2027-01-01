@@ -214,6 +214,9 @@ final class TokenListSupport {
 	}
 
 	static int nextDirLen(int curLen, int needIdx) {
+		if (curLen <= 0 || needIdx >= (1 << 30)) {
+			throw new OutOfMemoryError();
+		}
 		int len = curLen;
 		while (len <= needIdx) {
 			len <<= 1;

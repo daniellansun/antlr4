@@ -251,12 +251,23 @@ public class TestWave2Ef7MultiHopGuard {
 		p.setInterpreter(sim);
 		sim.setPredictionMode(PredictionMode.LL);
 
-		// 1. 3-hop safe chain: r3 -> r2 -> r1 -> r0 resolves alt 1 with ZERO DFA construction!
+		// 1. 3-hop safe chain: r3 -> r2 -> r1 -> r0 resolves alt 1 via EF7 guard:
+		//    with force_global_context=true resolves with ZERO DFA construction, and with default
+		//    always_try_local_context=true runs SLL first then resolves post-SLL with ZERO ShadowFullDFA!
 		ParserRuleContext ctxR3 = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invSafeRoot);
 		ParserRuleContext ctxR2Safe = new ParserRuleContext(ctxR3, fx.invPass2);
 		ParserRuleContext ctxR1Safe = new ParserRuleContext(ctxR2Safe, fx.invPass1);
+		sim.force_global_context = true;
 		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxR1Safe));
-		assertNull("3-hop EF7 guard must resolve without building DFA", fx.atn.decisionToDFA[0].s0.get());
+		assertNull("force_global_context=true 3-hop EF7 guard must resolve without building DFA",
+			fx.atn.decisionToDFA[0].s0.get());
+		sim.force_global_context = false;
+		assertEquals(1, sim.adaptivePredict(sAB, 0, ctxR1Safe));
+		assertNotNull("Default always_try_local_context=true must run SLL first",
+			fx.atn.decisionToDFA[0].s0.get());
+		assertNull("Post-SLL 3-hop EF7 guard must resolve without ShadowFullDFA",
+			fx.atn.shadowFullDfas);
+		assertNull(fx.atn.decisionToDFA[0].s0full.get());
 
 		// 2. 3-hop dangerous chain: r4 -> r2 -> r1 -> r0 MUST defer (probe == 0)!
 		ParserRuleContext ctxR4 = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invDangerRoot);

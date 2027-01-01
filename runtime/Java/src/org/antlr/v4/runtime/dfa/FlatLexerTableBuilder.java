@@ -426,7 +426,7 @@ final class FlatLexerTableBuilder {
 			selfMasks[id << 1] = lo;
 			selfMasks[(id << 1) | 1] = hi;
 			int m = meta[id];
-			if (sealed || isStaticEofError(s)) {
+			if (s.isStaticEofError() || sealed || isStaticEofError(s)) {
 				m |= FlatLexerTable.FLAG_EOF_ERROR;
 			}
 			if ((lo | hi) != 0L || lfLoop || crLoop) {
@@ -607,6 +607,9 @@ final class FlatLexerTableBuilder {
 		}
 		for (int i = 0, n = configs.size(); i < n; i++) {
 			ATNConfig cfg = configs.get(i);
+			if (cfg.getSemanticContext() != org.antlr.v4.runtime.atn.SemanticContext.NONE) {
+				return false;
+			}
 			ATNState st = cfg.getState();
 			for (int j = 0, m = st.getNumberOfOptimizedTransitions(); j < m; j++) {
 				Transition t = st.getOptimizedTransition(j);

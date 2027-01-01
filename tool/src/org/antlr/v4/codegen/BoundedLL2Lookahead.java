@@ -23,6 +23,9 @@ import org.antlr.v4.runtime.atn.SetTransition;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.atn.WildcardTransition;
 import org.antlr.v4.runtime.misc.IntervalSet;
+import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LeftRecursiveRule;
+import org.antlr.v4.tool.Rule;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -46,9 +49,36 @@ import java.util.Set;
  */
 final class BoundedLL2Lookahead {
 	private static final int MAX_WALK_DEPTH = 16;
-	private static final int MAX_WALK_VISITED = 256;
+	private static final int MAX_WALK_VISITED = 1024;
 
 	private BoundedLL2Lookahead() {
+	}
+
+	/**
+	 * Builds the bitset of {@link LeftRecursiveRule} indices in {@code g} whose
+	 * only rule-level actions are synthetic empty {@code {}} anchors inserted
+	 * by {@code LeftRecursiveRuleTransformer}. Returns {@code null} when no
+	 * such rules exist.
+	 *
+	 * @param g owning parser grammar
+	 * @return bitset of eligible rule indices, or {@code null}
+	 */
+	static BitSet buildSyntheticEmptyActionRules(Grammar g) {
+		if (g == null || g.rules == null || g.rules.isEmpty()) {
+			return null;
+		}
+		BitSet eligible = null;
+		for (Rule r : g.rules.values()) {
+			if (r instanceof LeftRecursiveRule
+					&& r.index >= 0
+					&& BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(r)) {
+				if (eligible == null) {
+					eligible = new BitSet(g.rules.size());
+				}
+				eligible.set(r.index);
+			}
+		}
+		return eligible;
 	}
 
 	/**
@@ -64,10 +94,19 @@ final class BoundedLL2Lookahead {
 	 * @return reachable lookahead token set, or {@code null} if unsafe/inconclusive
 	 */
 	static IntervalSet computeLook(ATN atn, ATNState start, PredictionContext startCtx, int startDepth) {
+		return computeLook(atn, start, startCtx, startDepth, (BitSet) null);
+	}
+
+	static IntervalSet computeLook(ATN atn,
+								   ATNState start,
+								   PredictionContext startCtx,
+								   int startDepth,
+								   BitSet allowedSyntheticActionRules)
+	{
 		IntervalSet look = new IntervalSet();
 		Set<StepNode> visited = new HashSet<StepNode>();
 		BitSet calledRules = new BitSet();
-		if (!walkLook(atn, start, startCtx, startDepth, look, visited, calledRules)) {
+		if (!walkLook(atn, start, startCtx, startDepth, allowedSyntheticActionRules, look, visited, calledRules)) {
 			return null;
 		}
 		return look;
@@ -85,6 +124,14 @@ final class BoundedLL2Lookahead {
 	 * @return post-step-1 nodes, or {@code null} if unsafe/inconclusive
 	 */
 	static List<StepNode> collectAfterToken(ATN atn, ATNState start, int tokenType) {
+		return collectAfterToken(atn, start, tokenType, null);
+	}
+
+	static List<StepNode> collectAfterToken(ATN atn,
+											ATNState start,
+											int tokenType,
+											BitSet allowedSyntheticActionRules)
+	{
 		Deque<StepNode> stack = new ArrayDeque<StepNode>();
 		Set<StepNode> visited = new HashSet<StepNode>();
 		List<StepNode> matched = new ArrayList<StepNode>(4);
@@ -123,7 +170,8 @@ final class BoundedLL2Lookahead {
 					}
 				}
 				else if (t instanceof ActionTransition) {
-					if (edgeDepth == 0 || edgeDepth == 1) {
+					if ((edgeDepth == 0 || edgeDepth == 1)
+							&& !isAllowedSyntheticAction((ActionTransition) t, allowedSyntheticActionRules)) {
 						return null;
 					}
 					StepNode next = new StepNode(t.target, cur.ctx, edgeDepth);
@@ -160,6 +208,7 @@ final class BoundedLL2Lookahead {
 									ATNState s,
 									PredictionContext ctx,
 									int depth,
+									BitSet allowedSyntheticActionRules,
 									IntervalSet look,
 									Set<StepNode> visited,
 									BitSet calledRules)
@@ -187,7 +236,8 @@ final class BoundedLL2Lookahead {
 				try {
 					for (int i = 0, n = ctx.size(); i < n; i++) {
 						int retNum = ctx.getReturnState(i);
-						if (!walkLook(atn, atn.states.get(retNum), ctx.getParent(i), poppedDepth, look, visited, calledRules)) {
+						if (!walkLook(atn, atn.states.get(retNum), ctx.getParent(i), poppedDepth,
+								allowedSyntheticActionRules, look, visited, calledRules)) {
 							return false;
 						}
 					}
@@ -215,7 +265,8 @@ final class BoundedLL2Lookahead {
 					calledRules.set(rt.ruleIndex);
 				}
 				try {
-					if (!walkLook(atn, rt.target, pushed, pushedDepth, look, visited, calledRules)) {
+					if (!walkLook(atn, rt.target, pushed, pushedDepth,
+							allowedSyntheticActionRules, look, visited, calledRules)) {
 						return false;
 					}
 				}
@@ -229,20 +280,24 @@ final class BoundedLL2Lookahead {
 				if (isBlockedPredicate(t, edgeDepth)) {
 					return false;
 				}
-				if (!walkLook(atn, t.target, ctx, edgeDepth, look, visited, calledRules)) {
+				if (!walkLook(atn, t.target, ctx, edgeDepth,
+						allowedSyntheticActionRules, look, visited, calledRules)) {
 					return false;
 				}
 			}
 			else if (t instanceof ActionTransition) {
-				if (edgeDepth == 0 || edgeDepth == 1) {
+				if ((edgeDepth == 0 || edgeDepth == 1)
+						&& !isAllowedSyntheticAction((ActionTransition) t, allowedSyntheticActionRules)) {
 					return false;
 				}
-				if (!walkLook(atn, t.target, ctx, edgeDepth, look, visited, calledRules)) {
+				if (!walkLook(atn, t.target, ctx, edgeDepth,
+						allowedSyntheticActionRules, look, visited, calledRules)) {
 					return false;
 				}
 			}
 			else if (t.isEpsilon()) {
-				if (!walkLook(atn, t.target, ctx, edgeDepth, look, visited, calledRules)) {
+				if (!walkLook(atn, t.target, ctx, edgeDepth,
+						allowedSyntheticActionRules, look, visited, calledRules)) {
 					return false;
 				}
 			}
@@ -251,6 +306,13 @@ final class BoundedLL2Lookahead {
 			}
 		}
 		return true;
+	}
+
+	private static boolean isAllowedSyntheticAction(ActionTransition at, BitSet allowedSyntheticActionRules) {
+		return allowedSyntheticActionRules != null
+			&& at.actionIndex < 0
+			&& at.ruleIndex >= 0
+			&& allowedSyntheticActionRules.get(at.ruleIndex);
 	}
 
 	private static boolean isBlockedPredicate(Transition t, int depth) {

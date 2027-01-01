@@ -37,6 +37,33 @@ final class DFAStateEdgeSupport {
 	private DFAStateEdgeSupport() {
 	}
 
+	static void markStaticLexerStart(@NotNull DFAState state) {
+		if ((state.staticLexerStartFlags & DFAState.FLAG_STATIC_LEXER_START) != 0) {
+			return;
+		}
+		synchronized (state) {
+			state.staticLexerStartFlags = (byte) (state.staticLexerStartFlags | DFAState.FLAG_STATIC_LEXER_START);
+		}
+	}
+
+	static void syncFastSkipFlags(@NotNull DFAState state, long fastSkipLo, boolean crFree) {
+		syncStartMaskFlags(state, fastSkipLo, crFree, DFAState.MASK_FAST_SKIP_FLAGS,
+			DFAState.FLAG_FAST_SKIP_SPACE_TAB_ONLY, DFAState.FLAG_FAST_SKIP_ANY, DFAState.FLAG_FAST_SKIP_ABOVE_SPACE);
+	}
+
+	static void syncFastHiddenFlags(@NotNull DFAState state, long fastHiddenLo, boolean crFree) {
+		syncStartMaskFlags(state, fastHiddenLo, crFree, DFAState.MASK_FAST_HIDDEN_FLAGS,
+			DFAState.FLAG_FAST_HIDDEN_SPACE_TAB_ONLY, DFAState.FLAG_FAST_HIDDEN_ANY, DFAState.FLAG_FAST_HIDDEN_ABOVE_SPACE);
+	}
+
+	static Map<Integer, DFAState> getEdgeMap(@NotNull DFAState state) {
+		DFAState[] ascii = state.asciiEdges;
+		if (ascii != DFAState.EMPTY_FAST_EDGES && ascii != DFAState.EMPTY_ASCII_EDGES) {
+			return buildAsciiEdgeMap(ascii, state.edges);
+		}
+		return state.edges.toMap();
+	}
+
 	static void syncStartMaskFlags(@NotNull DFAState state, long maskLo, boolean crFree, int clearMask,
 								   int spaceTabFlag, int anyFlag, int aboveSpaceFlag) {
 		synchronized (state) {

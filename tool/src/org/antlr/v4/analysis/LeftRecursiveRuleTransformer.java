@@ -6,21 +6,17 @@
 
 package org.antlr.v4.analysis;
 
-import org.antlr.runtime.ANTLRStringStream;
-import org.antlr.runtime.CommonTokenStream;
-import org.antlr.runtime.ParserRuleReturnScope;
+import org.antlr.runtime.CommonToken;
 import org.antlr.runtime.RecognitionException;
-import org.antlr.runtime.Token;
 import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.Target;
 import org.antlr.v4.codegen.target.JavaTarget;
 import org.antlr.v4.misc.OrderedHashMap;
-import org.antlr.v4.parse.ANTLRLexer;
 import org.antlr.v4.parse.ANTLRParser;
-import org.antlr.v4.parse.GrammarASTAdaptor;
+import org.antlr.v4.parse.Antlr3GrammarParserFallback;
+import org.antlr.v4.parse.DirectG4Parser;
 import org.antlr.v4.parse.ScopeParser;
-import org.antlr.v4.parse.ToolANTLRParser;
 import org.antlr.v4.runtime.misc.Tuple2;
 import org.antlr.v4.semantics.SemanticPipeline;
 import org.antlr.v4.tool.AttributeDict;
@@ -37,11 +33,12 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTWithOptions;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 import org.antlr.v4.tool.ast.RuleAST;
-import org.stringtemplate.v4.STGroup;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Set;
 
 /** Remove left-recursive rule refs, add precedence args to recursive rule refs.
@@ -99,7 +96,7 @@ public class LeftRecursiveRuleTransformer {
 		Set<String> leftRecursiveRuleNames = null;
 		for (Rule r : rules) {
 			if ( !Grammar.isTokenName(r.name) ) {
-				if ( LeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(r.ast, r.name) ) {
+				if ( DirectLeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(r.ast, r.name) ) {
 					boolean fitsPattern = translateLeftRecursiveRule(ast, (LeftRecursiveRule)r, language);
 					if ( fitsPattern ) {
 						if ( leftRecursiveRuleNames == null ) {
@@ -121,13 +118,12 @@ public class LeftRecursiveRuleTransformer {
 		}
 
 		// update all refs to recursive rules to have [0] argument
-		GrammarASTAdaptor adaptor = new GrammarASTAdaptor();
 		for (GrammarAST r : ast.getNodesWithType(ANTLRParser.RULE_REF)) {
 			if ( r.getParent().getType()==ANTLRParser.RULE ) continue; // must be rule def
 			if ( ((GrammarASTWithOptions)r).getOptionString(PRECEDENCE_OPTION_NAME) != null ) continue; // already has arg; must be in rewritten rule
 			if ( leftRecursiveRuleNames.contains(r.getText()) ) {
 				// found ref to recursive rule not already rewritten with arg
-				((GrammarASTWithOptions)r).setOption(PRECEDENCE_OPTION_NAME, adaptor.create(ANTLRParser.INT, "0"));
+				((GrammarASTWithOptions)r).setOption(PRECEDENCE_OPTION_NAME, new GrammarAST(new CommonToken(ANTLRParser.INT, "0")));
 			}
 		}
 	}
@@ -142,7 +138,7 @@ public class LeftRecursiveRuleTransformer {
 		}
 		boolean result;
 		if ((language != null && !CodeGenerator.DEFAULT_LANGUAGE.equals(language))
-				|| STGroup.trackCreationEvents || STGroup.verbose) {
+				|| tool == null || tool.isStGroupDebugActive()) {
 			result = false;
 		}
 		else {
@@ -168,25 +164,50 @@ public class LeftRecursiveRuleTransformer {
 		//tool.log("grammar", ruleAST.toStringTree());
 		GrammarAST prevRuleAST = r.ast;
 		String ruleName = prevRuleAST.getChild(0).getText();
-		LeftRecursiveRuleAnalyzer leftRecursiveRuleWalker =
-			new LeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName, language, canDeferJavaTemplates(language));
-		boolean isLeftRec;
-		try {
-//			System.out.println("TESTING ---------------\n"+
-//							   leftRecursiveRuleWalker.text(ruleAST));
-			isLeftRec = leftRecursiveRuleWalker.rec_rule();
+		boolean deferJava = canDeferJavaTemplates(language);
+		final String newRuleText;
+		final List<LeftRecursiveRuleAltInfo> primaryAlts;
+		final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> binAlts;
+		final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> ternAlts;
+		final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> sufAlts;
+		final List<Tuple2<GrammarAST, String>> lrLabels;
+		if (deferJava) {
+			DirectLeftRecursiveRuleAnalyzer direct =
+				new DirectLeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName);
+			if (!direct.analyzeRule(prevRuleAST)) {
+				return false;
+			}
+			newRuleText = direct.renderJavaArtificialOpPrecRule();
+			primaryAlts = direct.prefixAndOtherAlts;
+			binAlts = direct.binaryAlts;
+			ternAlts = direct.ternaryAlts;
+			sufAlts = direct.suffixAlts;
+			lrLabels = direct.leftRecursiveRuleRefLabels;
 		}
-		catch (RecognitionException re) {
-			isLeftRec = false; // didn't match; oh well
+		else {
+			LeftRecursiveRuleAnalyzer leftRecursiveRuleWalker =
+				new LeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName, language, false);
+			boolean isLeftRec;
+			try {
+				isLeftRec = leftRecursiveRuleWalker.rec_rule();
+			}
+			catch (RecognitionException re) {
+				isLeftRec = false; // didn't match; oh well
+			}
+			if ( !isLeftRec ) return false;
+			newRuleText = leftRecursiveRuleWalker.getArtificialOpPrecRule();
+			primaryAlts = leftRecursiveRuleWalker.prefixAndOtherAlts;
+			binAlts = leftRecursiveRuleWalker.binaryAlts;
+			ternAlts = leftRecursiveRuleWalker.ternaryAlts;
+			sufAlts = leftRecursiveRuleWalker.suffixAlts;
+			lrLabels = leftRecursiveRuleWalker.leftRecursiveRuleRefLabels;
 		}
-		if ( !isLeftRec ) return false;
 
 		// Before replacing the AST, make sure to preserve the baseContext option
 		r.setBaseContext(r.getBaseContext());
 
 		// replace old rule's AST; first create text of altered rule
 		GrammarAST RULES = (GrammarAST)ast.getFirstChildWithType(ANTLRParser.RULES);
-		String newRuleText = leftRecursiveRuleWalker.getArtificialOpPrecRule();
 //		System.out.println("created: "+newRuleText);
 		// now parse within the context of the grammar that originally created
 		// the AST we are transforming. This could be an imported grammar so
@@ -214,15 +235,15 @@ public class LeftRecursiveRuleTransformer {
 
 		// track recursive alt info for codegen
 		r.recPrimaryAlts = new ArrayList<LeftRecursiveRuleAltInfo>();
-		r.recPrimaryAlts.addAll(leftRecursiveRuleWalker.prefixAndOtherAlts);
+		r.recPrimaryAlts.addAll(primaryAlts);
 		if (r.recPrimaryAlts.isEmpty()) {
 			tool.errMgr.grammarError(ErrorType.NO_NON_LR_ALTS, g.fileName, ((GrammarAST)r.ast.getChild(0)).getToken(), r.name);
 		}
 
 		r.recOpAlts = new OrderedHashMap<Integer, LeftRecursiveRuleAltInfo>();
-		r.recOpAlts.putAll(leftRecursiveRuleWalker.binaryAlts);
-		r.recOpAlts.putAll(leftRecursiveRuleWalker.ternaryAlts);
-		r.recOpAlts.putAll(leftRecursiveRuleWalker.suffixAlts);
+		r.recOpAlts.putAll(binAlts);
+		r.recOpAlts.putAll(ternAlts);
+		r.recOpAlts.putAll(sufAlts);
 
 		// walk alt info records and set their altAST to point to appropriate ALT subtree
 		// from freshly created AST
@@ -239,7 +260,7 @@ public class LeftRecursiveRuleTransformer {
 
 		// define labels on recursive rule refs we delete; they don't point to nodes of course
 		// these are so $label in action translation works
-		for (Tuple2<GrammarAST,String> pair : leftRecursiveRuleWalker.leftRecursiveRuleRefLabels) {
+		for (Tuple2<GrammarAST,String> pair : lrLabels) {
 			GrammarAST labelNode = pair.getItem1();
 			GrammarAST labelOpNode = (GrammarAST)labelNode.getParent();
 			GrammarAST elementNode = (GrammarAST)labelOpNode.getChild(1);
@@ -247,7 +268,7 @@ public class LeftRecursiveRuleTransformer {
 			r.alt[1].labelDefs.map(labelNode.getText(), lp);
 		}
 		// copy to rule from walker
-		r.leftRecursiveRuleRefLabels = leftRecursiveRuleWalker.leftRecursiveRuleRefLabels;
+		r.leftRecursiveRuleRefLabels = lrLabels;
 
 		if (tool.log) {
 			tool.log("grammar", "added: "+t.toStringTree());
@@ -278,28 +299,13 @@ public class LeftRecursiveRuleTransformer {
 	 * @return the resulting {@code RuleAST}
 	 */
 	public RuleAST parseArtificialRule(final Grammar g, String ruleText) {
-		ANTLRLexer lexer = new ANTLRLexer(new ANTLRStringStream(ruleText));
-		GrammarASTAdaptor adaptor = new GrammarASTAdaptor(lexer.getCharStream());
-		CommonTokenStream tokens = new CommonTokenStream(lexer);
-		lexer.tokens = tokens;
-		ToolANTLRParser p = new ToolANTLRParser(tokens, tool);
-		p.setTreeAdaptor(adaptor);
-		Token ruleStart = null;
-		try {
-			ParserRuleReturnScope r = p.rule();
-			RuleAST tree = (RuleAST)r.getTree();
-			ruleStart = (Token)r.getStart();
-			GrammarTransformPipeline.setGrammarPtr(g, tree);
-			GrammarTransformPipeline.augmentTokensWithOriginalPosition(g, tree);
-			return tree;
+		RuleAST fast = DirectG4Parser.tryParseRule(ruleText);
+		if (fast != null) {
+			GrammarTransformPipeline.setGrammarPtr(g, fast);
+			GrammarTransformPipeline.augmentTokensWithOriginalPosition(g, fast);
+			return fast;
 		}
-		catch (Exception e) {
-			tool.errMgr.toolError(ErrorType.INTERNAL_ERROR,
-								  e,
-								  ruleStart,
-								  "error parsing rule created during left-recursion detection: "+ruleText);
-		}
-		return null;
+		return Antlr3GrammarParserFallback.parseArtificialRule(tool, g, ruleText);
 	}
 
 	/**

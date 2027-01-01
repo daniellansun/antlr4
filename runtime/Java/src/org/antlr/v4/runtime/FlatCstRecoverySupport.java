@@ -170,6 +170,7 @@ final class FlatCstRecoverySupport {
 	}
 
 	static void endSession(@NotNull Parser parser, @NotNull FlatCstParserSupport.SessionState state) {
+		FlatCstPackedCursor.clear(state);
 		parser._ctx = state.prevCtx;
 		parser.lastConsumed = state.prevLastConsumed;
 		parser.matchedEOF = state.prevMatchedEOF;

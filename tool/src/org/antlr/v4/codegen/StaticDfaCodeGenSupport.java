@@ -12,9 +12,10 @@ import org.antlr.v4.codegen.staticdfa.StaticLexerDfaBuilder;
 import org.antlr.v4.codegen.staticdfa.StaticParserDfaBuilder;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNDeserializer;
-import org.antlr.v4.runtime.atn.ATNSerializer;
+import org.antlr.v4.tool.ATNSerializationCache;
 import org.antlr.v4.tool.Grammar;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -37,7 +38,7 @@ final class StaticDfaCodeGenSupport {
 	}
 
 	private static ATN toRuntimeAtn(Grammar g) {
-		char[] serialized = ATNSerializer.getSerializedAsChars(g.atn, null);
+		char[] serialized = ATNSerializationCache.getSerializedChars(g, g.atn, Arrays.asList(g.getRuleNames()));
 		return new ATNDeserializer().deserialize(serialized);
 	}
 

@@ -596,9 +596,9 @@ public class GrammarTransformPipeline {
 			// create for each literal: (RULE <uniquename> (BLOCK (ALT <lit>))
 			String rname = combinedGrammar.getStringLiteralLexerRuleName(lit);
 			// can't use wizard; need special node types
-			GrammarAST litRule = new RuleAST(ANTLRParser.RULE);
-			BlockAST blk = new BlockAST(ANTLRParser.BLOCK);
-			AltAST alt = new AltAST(ANTLRParser.ALT);
+			GrammarAST litRule = new RuleAST(new CommonToken(ANTLRParser.RULE, "RULE"));
+			BlockAST blk = new BlockAST(new CommonToken(ANTLRParser.BLOCK, "BLOCK"));
+			AltAST alt = new AltAST(new CommonToken(ANTLRParser.ALT, "ALT"));
 			TerminalAST slit = new TerminalAST(new CommonToken(ANTLRParser.STRING_LITERAL, lit));
 			alt.addChild(slit);
 			blk.addChild(alt);

@@ -44,7 +44,7 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	@Nullable final TokenStream tokens;
 	@Nullable final CommonTokenStream fastCommon;
 	@Nullable final String[] ruleNames;
-	@Nullable private FlatCstParserSupport.SessionState sessionState;
+	@Nullable FlatCstParserSupport.SessionState sessionState;
 	@Nullable Object[] poolSlot;
 	@Nullable Object[] poolBundle;
 
@@ -418,7 +418,11 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	 */
 	public int la1() {
 		CommonTokenStream cts = fastCommon;
-		return cts != null ? FlatCstParserSupport.fastLa1(cts) : FlatCstBuilderOps.la1Generic(this);
+		if (cts != null) {
+			FlatCstParserSupport.SessionState st = sessionState;
+			return st != null ? FlatCstParserSupport.fastLa1(cts, st) : FlatCstParserSupport.fastLa1(cts);
+		}
+		return FlatCstBuilderOps.la1Generic(this);
 	}
 
 	/**
@@ -455,9 +459,10 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	public int syncLa(int state) throws RecognitionException {
 		Parser p = parser;
 		CommonTokenStream cts = fastCommon;
-		if (p != null && cts != null) {
+		FlatCstParserSupport.SessionState st = sessionState;
+		if (p != null && cts != null && st != null) {
 			p.setState(state);
-			int la = FlatCstParserSupport.fastLa1(cts);
+			int la = FlatCstParserSupport.fastLa1(cts, st);
 			int res = FlatCstParserSupport.fastSyncProbe(p, state, la);
 			if (res > 0) {
 				if (res == 1) {
@@ -489,9 +494,10 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	public int laAt(int state) throws RecognitionException {
 		Parser p = parser;
 		CommonTokenStream cts = fastCommon;
-		if (p != null && cts != null && deferredSyncState < 0 && FlatCstParserSupport.canDeferSyncLa(p)) {
+		FlatCstParserSupport.SessionState st = sessionState;
+		if (p != null && cts != null && st != null && deferredSyncState < 0 && FlatCstParserSupport.canDeferSyncLa(p)) {
 			p.setState(state);
-			return FlatCstParserSupport.fastLa1(cts);
+			return FlatCstParserSupport.fastLa1(cts, st);
 		}
 		return syncLa(state);
 	}
@@ -582,8 +588,9 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	public void match(int ttype) throws RecognitionException {
 		Parser p = parser;
 		CommonTokenStream cts = fastCommon;
-		if (p != null && cts != null) {
-			int tokIdx = FlatCstParserSupport.tryMatchPacked(p, cts, ttype);
+		FlatCstParserSupport.SessionState st = sessionState;
+		if (p != null && cts != null && st != null) {
+			int tokIdx = FlatCstParserSupport.tryMatchPacked(p, cts, st, ttype);
 			if (tokIdx >= 0) {
 				appendTerminalFast(tokIdx);
 				return;
@@ -603,9 +610,10 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	public void match(int state, int ttype) throws RecognitionException {
 		Parser p = parser;
 		CommonTokenStream cts = fastCommon;
-		if (p != null && cts != null) {
+		FlatCstParserSupport.SessionState st = sessionState;
+		if (p != null && cts != null && st != null) {
 			p.setState(state);
-			int tokIdx = FlatCstParserSupport.tryMatchPacked(p, cts, ttype);
+			int tokIdx = FlatCstParserSupport.tryMatchPacked(p, cts, st, ttype);
 			if (tokIdx >= 0) {
 				appendTerminalFast(tokIdx);
 				return;
@@ -669,9 +677,10 @@ public final class FlatCstBuilder implements FlatCstParserSupport.LeafSink {
 	public void consume(int state) {
 		Parser p = parser;
 		CommonTokenStream cts = fastCommon;
-		if (p != null && cts != null) {
+		FlatCstParserSupport.SessionState st = sessionState;
+		if (p != null && cts != null && st != null) {
 			p.setState(state);
-			int tokIdx = FlatCstParserSupport.tryConsumePacked(p, cts);
+			int tokIdx = FlatCstParserSupport.tryConsumePacked(p, cts, st);
 			if (tokIdx >= 0) {
 				appendTerminalFast(tokIdx);
 				return;
