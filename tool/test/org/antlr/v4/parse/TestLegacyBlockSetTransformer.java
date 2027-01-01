@@ -65,7 +65,7 @@ public class TestLegacyBlockSetTransformer {
 			QuietBlockSetTransformer legacy = new QuietBlockSetTransformer(streamOf(root1), g, null);
 			assertNotNull(legacy.downup(root1));
 			assertNotNull(legacy.getTokenNames());
-			assertEquals("org/antlr/v4/parse/BlockSetTransformer.g", legacy.getGrammarFileName());
+			assertEquals("org/antlr/v4/parse/BlockSetTransformer.g", legacy.getGrammarFileName().replace('\\', '/'));
 			new GrammarTransformPipeline(g, tool).reduceBlocksToSets(root2);
 			assertEquals(root1.toStringTree(), root2.toStringTree());
 		}

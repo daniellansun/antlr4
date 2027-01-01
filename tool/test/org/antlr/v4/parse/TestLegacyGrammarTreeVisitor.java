@@ -175,7 +175,7 @@ public class TestLegacyGrammarTreeVisitor {
 		};
 		assertNull(raw.getErrorManager());
 		assertNotNull(raw.getTokenNames());
-		assertEquals("org/antlr/v4/parse/GrammarTreeVisitor.g", raw.getGrammarFileName());
+		assertEquals("org/antlr/v4/parse/GrammarTreeVisitor.g", raw.getGrammarFileName().replace('\\', '/'));
 		raw.visitGrammar(combinedAst);
 		raw.visitGrammar(lexAst);
 		assertTrue(events.contains("g:FullVisit") && events.contains("lc:channel") && events.contains("cmd:skip"));

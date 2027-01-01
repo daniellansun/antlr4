@@ -167,33 +167,42 @@ public class TestPrecompiledSTGroupAndFastAdaptor {
 			"tiny(x) ::= \"<x>\"\naliasTiny ::= tiny\n" +
 			"withDefault(items, fmt={<items:{it|[<it>!<dict.(it)>]}; separator=\",\">}) ::= \"<fmt>\"\n" +
 			"outer(name) ::= \"<@hdr()>/<@box>BOX:<name><@end>\"\n@outer.hdr() ::= \"EXPLICIT:<name>\"\n";
-		File stgFile = writeUtf8(new File(tmp.getRoot(), "RichFeatures.stg"), richStg);
+		File relBase = new File("target").isDirectory() ? new File("target") : new File(".");
+		java.nio.file.Path stgTempDir = Files.createTempDirectory(relBase.toPath(), "stgen-test-");
 		final File outDir = tmp.newFolder("gen-out");
-		PrecompiledSTGroupGenerator.main(new String[]{outDir.getAbsolutePath(), stgFile.getAbsolutePath()});
-		File binFile = new File(outDir, stgFile.getAbsolutePath() + ".bin");
-		assertTrue(binFile.isFile());
+		try {
+			File stgFile = writeUtf8(stgTempDir.resolve("RichFeatures.stg").toFile(), richStg);
+			String relStgPath = stgFile.getPath().replace('\\', '/');
+			PrecompiledSTGroupGenerator.main(new String[]{outDir.getAbsolutePath(), relStgPath});
+			File binFile = new File(outDir, relStgPath + ".bin");
+			assertTrue(binFile.isFile());
 
-		STGroupFile textGroup = new STGroupFile(stgFile.getAbsolutePath());
-		PrecompiledSTGroup binGroup;
-		try (FileInputStream fis = new FileInputStream(binFile)) { binGroup = PrecompiledSTGroup.readFromStream(fis); }
-		assertEquals(textGroup.getName(), binGroup.getName());
-		assertEquals(textGroup.getFileName(), binGroup.getFileName());
+			STGroupFile textGroup = new STGroupFile(relStgPath);
+			PrecompiledSTGroup binGroup;
+			try (FileInputStream fis = new FileInputStream(binFile)) { binGroup = PrecompiledSTGroup.readFromStream(fis); }
+			assertEquals(textGroup.getName(), binGroup.getName());
+			assertEquals(textGroup.getFileName(), binGroup.getFileName());
 
-		ST t1 = textGroup.getInstanceOf("aliasTiny"), b1 = binGroup.getInstanceOf("aliasTiny");
-		t1.add("x", "abc");
-		b1.add("x", "abc");
-		assertEquals(t1.render(), b1.render());
-		ST t2 = textGroup.getInstanceOf("withDefault"), b2 = binGroup.getInstanceOf("withDefault");
-		List<String> items = Arrays.asList("str", "flag", "empty", "fallbackKey");
-		t2.add("items", items);
-		b2.add("items", items);
-		assertEquals("[str!hello],[flag!true],[empty!],[fallbackKey!fallbackKey]", b2.render());
-		assertEquals(t2.render(), b2.render());
-		ST t3 = textGroup.getInstanceOf("outer"), b3 = binGroup.getInstanceOf("outer");
-		t3.add("name", "world");
-		b3.add("name", "world");
-		assertEquals("EXPLICIT:world/BOX:world", b3.render());
-		assertEquals(t3.render(), b3.render());
+			ST t1 = textGroup.getInstanceOf("aliasTiny"), b1 = binGroup.getInstanceOf("aliasTiny");
+			t1.add("x", "abc");
+			b1.add("x", "abc");
+			assertEquals(t1.render(), b1.render());
+			ST t2 = textGroup.getInstanceOf("withDefault"), b2 = binGroup.getInstanceOf("withDefault");
+			List<String> items = Arrays.asList("str", "flag", "empty", "fallbackKey");
+			t2.add("items", items);
+			b2.add("items", items);
+			assertEquals("[str!hello],[flag!true],[empty!],[fallbackKey!fallbackKey]", b2.render());
+			assertEquals(t2.render(), b2.render());
+			ST t3 = textGroup.getInstanceOf("outer"), b3 = binGroup.getInstanceOf("outer");
+			t3.add("name", "world");
+			b3.add("name", "world");
+			assertEquals("EXPLICIT:world/BOX:world", b3.render());
+			assertEquals(t3.render(), b3.render());
+		}
+		finally {
+			Files.deleteIfExists(stgTempDir.resolve("RichFeatures.stg"));
+			Files.deleteIfExists(stgTempDir);
+		}
 
 		final File badStg = writeUtf8(new File(tmp.getRoot(), "Broken.stg"), "broken( ::= << unclosed");
 		assertThrows(IOException.class, () -> PrecompiledSTGroupGenerator.main(new String[]{outDir.getAbsolutePath(), badStg.getAbsolutePath()}));

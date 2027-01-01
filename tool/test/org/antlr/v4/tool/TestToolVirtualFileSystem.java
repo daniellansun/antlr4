@@ -857,7 +857,7 @@ public class TestToolVirtualFileSystem {
 		assertFalse(NioSandboxSupport.endsWithNonRootSeparator("/"));
 		assertTrue(NioSandboxSupport.endsWithNonRootSeparator("a\\"));
 		assertTrue(NioSandboxSupport.wrapReadOnly("/ro", new java.nio.file.ReadOnlyFileSystemException()) instanceof AccessDeniedException);
-		assertEquals(rootDir, NioSandboxSupport.resolveRealOrNormalized(rootDir));
+		assertEquals(rootDir.toRealPath(), NioSandboxSupport.resolveRealOrNormalized(rootDir));
 	}
 
 	@Test

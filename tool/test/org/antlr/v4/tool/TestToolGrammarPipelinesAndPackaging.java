@@ -230,7 +230,7 @@ public class TestToolGrammarPipelinesAndPackaging extends BaseTest {
 		assertEquals(new File(tmpdir).getPath(), ot.getOutputDirectory("/var/lib/t.g4").getPath());
 		ot.exact_output_dir = false;
 		assertEquals(new File(tmpdir).getPath(), ot.getOutputDirectory("~/lib/t.g4").getPath());
-		assertEquals(new File(tmpdir).getPath(), ot.getOutputDirectory("/var/lib/t.g4").getPath());
+		assertEquals(new File(tmpdir).getPath(), ot.getOutputDirectory(new File(tmpdir, "var" + File.separator + "lib" + File.separator + "t.g4").getAbsolutePath()).getPath());
 		ot.grammarEncoding = "UTF-8";
 		Writer w1 = ot.getOutputFileWriter(gW, "U1.java");
 		w1.close();

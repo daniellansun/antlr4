@@ -113,7 +113,10 @@ final class BaseTestInMemorySupport {
 		ClassLoader loader = InMemoryJavaCompilerSupport.newClassLoader(
 			classes, ClassLoader.getSystemClassLoader());
 		String[] args = new String[] { inputText != null ? inputText : "" };
-		return InMemoryJavaCompilerSupport.runMainCaptured(loader, className, args);
+		InMemoryJavaCompilerSupport.CapturedOutput raw =
+			InMemoryJavaCompilerSupport.runMainCaptured(loader, className, args);
+		return new InMemoryJavaCompilerSupport.CapturedOutput(
+			raw.stdout.replace("\r\n", "\n"), raw.stderr.replace("\r\n", "\n"));
 	}
 
 	void putParserTestFile(String parserName, String lexerName, String parserStartRuleName,

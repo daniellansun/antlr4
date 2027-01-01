@@ -144,7 +144,7 @@ public class TestLegacyLeftRecRuleWalker {
 		assertTrue(walker.events.contains("other:5") && walker.events.contains("other:6"));
 		assertTrue(walker.events.contains("returns:int v"));
 		assertNotNull(walker.getTokenNames());
-		assertEquals("org/antlr/v4/parse/LeftRecursiveRuleWalker.g", walker.getGrammarFileName());
+		assertEquals("org/antlr/v4/parse/LeftRecursiveRuleWalker.g", walker.getGrammarFileName().replace('\\', '/'));
 
 		// Non-left-recursive rule returns false
 		GrammarRootAST plainRoot = tool.parseGrammarFromString("grammar Plain; s : ID ; ID : 'a' ;");

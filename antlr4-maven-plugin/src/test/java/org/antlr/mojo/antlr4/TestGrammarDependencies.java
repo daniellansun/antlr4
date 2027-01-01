@@ -158,7 +158,7 @@ public class TestGrammarDependencies {
 			.getExpectedOutputsForTest(gFile).size());
 
 		writeUtf8(status,
-			"format.version=2\nconfig.sha256=cfg\noutput.dir=" + outDir.getAbsolutePath() + "\n"
+			"format.version=2\nconfig.sha256=cfg\noutput.dir=" + outDir.getAbsolutePath().replace("\\", "\\\\") + "\n"
 			+ "grammar.count=1\ngrammar.0.path=G.g4\ngrammar.0.sha256=\ngrammar.0.outputs.count=1\n");
 		GrammarDependencies emptySha = new GrammarDependencies(srcDir, libDir, outDir, null, status, "cfg", log);
 		assertFalse(emptySha.hasGrammarRecord(gFile));

@@ -921,7 +921,7 @@ public class Tool {
 		if (fileSystem != null) {
 			return ToolIoSupport.getOutputDirectory(this, fileSystem, fileNameWithPath);
 		}
-		int lastSep = fileNameWithPath != null ? fileNameWithPath.lastIndexOf(File.separatorChar) : -1;
+		int lastSep = fileNameWithPath != null ? Math.max(fileNameWithPath.lastIndexOf(File.separatorChar), fileNameWithPath.lastIndexOf('/')) : -1;
 		String fileDirectory = lastSep == -1 ? "." : fileNameWithPath.substring(0, lastSep);
 		if (!haveOutputDir) {
 			return new File(fileDirectory);

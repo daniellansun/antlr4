@@ -376,7 +376,7 @@ public class TestLegacyActionSplitter {
 		// Base ActionSplitter metadata, getActionTokens catch/recover, slash non-comment, mTEXT bt=0 '$', SET_EXPR char boundaries
 		ActionSplitter bare = new ActionSplitter(new ANTLRStringStream("/ text $x=a; $y=<;"));
 		assertEquals(0, bare.getDelegates().length);
-		assertEquals("org/antlr/v4/parse/ActionSplitter.g", bare.getGrammarFileName());
+		assertEquals("org/antlr/v4/parse/ActionSplitter.g", bare.getGrammarFileName().replace('\\', '/'));
 		ActionSplitter throwing = new ActionSplitter(new ANTLRStringStream("$a")) {
 			private boolean fired;
 			@Override public void mTokens() throws RecognitionException {

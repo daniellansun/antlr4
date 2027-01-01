@@ -152,7 +152,7 @@ public class TestToolVfsIntegrationAndConcurrency {
 		Tool spaceTool = new Tool(new String[] { "-o", "/out dir" }, depFs);
 		Grammar simpleG = spaceTool.loadGrammar("/Simple.g4");
 		BuildDependencyGenerator spaceDep = new BuildDependencyGenerator(spaceTool, simpleG);
-		assertEquals("/out\\ dir/SimpleParser.java",
+		assertEquals(File.separator + "out\\ dir" + File.separator + "SimpleParser.java",
 			spaceDep.getOutputFile("SimpleParser.java").getPath());
 		Tool dotOutTool = new Tool(new String[0], depFs) {
 			@Override

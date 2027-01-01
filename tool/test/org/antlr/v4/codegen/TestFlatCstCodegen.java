@@ -184,9 +184,13 @@ public class TestFlatCstCodegen {
 		assertFalse("Flat rule invocations must pass _inv directly instead of setState(...); _*_flat",
 			monoParser.contains("); _expr_flat("));
 		// EOF arm in LL(1) choice must never be promoted to _fc.consume(...)
+		String nl = System.lineSeparator();
 		int eofRuleStart = monoParser.indexOf("private void _eofOrSemi_flat(");
 		assertTrue(eofRuleStart > 0);
-		String eofRuleSrc = monoParser.substring(eofRuleStart, monoParser.indexOf("\n\t}\n", eofRuleStart) + 4);
+		String eofRuleEndMarker = nl + "\t}" + nl;
+		int eofRuleEnd = monoParser.indexOf(eofRuleEndMarker, eofRuleStart);
+		assertTrue("Expected end of _eofOrSemi_flat", eofRuleEnd > eofRuleStart);
+		String eofRuleSrc = monoParser.substring(eofRuleStart, eofRuleEnd + eofRuleEndMarker.length());
 		assertTrue("EOF arm must keep _fc.matchEOF", eofRuleSrc.contains("_fc.matchEOF("));
 		assertTrue("Non-EOF arm in eofOrSemi must promote to _fc.consume", eofRuleSrc.contains("_fc.consume("));
 		assertFalse("Contexts file must not import FlatCst",
@@ -200,6 +204,7 @@ public class TestFlatCstCodegen {
 
 	@Test
 	public void testJavaAndGroovyLikeFlatParityDefaultInvarianceAndStrictCompile() throws Exception {
+		String nl = System.lineSeparator();
 		for (String rel : new String[]{
 			"perf-testsuite/src/org/antlr/v4/test/runtime/java/api/Java.g4",
 			"perf-testsuite/src/org/antlr/v4/test/runtime/java/api/GroovyLike.g4"
@@ -221,7 +226,7 @@ public class TestFlatCstCodegen {
 			// Default rule methods must remain 100% character-for-character untouched
 			String defSrc = defFiles.get(parserFile);
 			String flatSrc = flatMono.get(parserFile);
-			int firstFlatIdx = flatSrc.indexOf("\n\tpublic final FlatCst ");
+			int firstFlatIdx = flatSrc.indexOf(nl + "\tpublic final FlatCst ");
 			assertTrue("Expected FlatCst entries in " + parserFile, firstFlatIdx > 0);
 			if ("JavaParser.java".equals(parserFile)) {
 				assertTrue("Expected _fc.matchOpt in JavaParser flat methods",
@@ -233,8 +238,8 @@ public class TestFlatCstCodegen {
 			}
 			String defWithoutImport = defSrc;
 			String flatPrefixStripped = flatSrc.substring(0, firstFlatIdx)
-				.replace("import org.antlr.v4.runtime.tree.flat.FlatCst;\n", "")
-				.replace("import org.antlr.v4.runtime.tree.flat.FlatCstBuilder;\n", "");
+				.replace("import org.antlr.v4.runtime.tree.flat.FlatCst;" + nl, "")
+				.replace("import org.antlr.v4.runtime.tree.flat.FlatCstBuilder;" + nl, "");
 			assertTrue("Every default rule method before flat entries must be untouched in " + parserFile,
 				defWithoutImport.startsWith(flatPrefixStripped));
 

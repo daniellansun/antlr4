@@ -514,7 +514,7 @@ public class TestF04AndF14CodegenUnits {
 		ncPf.setController(ncCtrl);
 		ParserFile ncModel = (ParserFile) ncCtrl.buildParserOutputModel(false);
 		StringWriter directSw = new StringWriter();
-		DirectJavaMetadataEmitter.emitParserFile(new DirectJavaWriter(directSw, "\n", 80), ncModel,
+		DirectJavaMetadataEmitter.emitParserFile(new DirectJavaWriter(directSw, 80), ncModel,
 			SourceType.SOURCE);
 		assertEquals("Non-compact giant-arm ST4 vs DirectJava mismatch", expected, directSw.toString());
 		assertTrue(directSw.toString().contains("if (_syncChoiceMiss()) continue;"));

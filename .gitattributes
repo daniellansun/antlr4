@@ -1,4 +1,5 @@
 # This rule applies to all files which don't match another line below
 * text=auto
 *.sh text eol=lf
+*.stg text eol=lf
 *.bat text eol=crlf

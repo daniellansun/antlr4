@@ -101,7 +101,7 @@ public class TestLegacyATNBuilderAndSourceGen {
 		bDummy.dummy();
 		assertTrue(bDummy.errors.isEmpty());
 		assertNotNull(bDummy.getTokenNames());
-		assertEquals("org/antlr/v4/parse/ATNBuilder.g", bDummy.getGrammarFileName());
+		assertEquals("org/antlr/v4/parse/ATNBuilder.g", bDummy.getGrammarFileName().replace('\\', '/'));
 
 		// astOperand: atom & ^(NOT blockSet) with optioned/plain elements
 		assertNotNull(new QuietATNBuilder(streamOf(term(ANTLRParser.TOKEN_REF, "ID")), pf).astOperand());

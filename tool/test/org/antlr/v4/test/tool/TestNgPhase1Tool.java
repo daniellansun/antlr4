@@ -162,7 +162,7 @@ public class TestNgPhase1Tool extends BaseTest {
 
 	private static String renderWithWidth(org.stringtemplate.v4.ST st, int lineWidth) throws Exception {
 		java.io.StringWriter sw = new java.io.StringWriter(4096);
-		org.stringtemplate.v4.AutoIndentWriter wr = new org.stringtemplate.v4.AutoIndentWriter(sw, "\n");
+		org.stringtemplate.v4.AutoIndentWriter wr = new org.stringtemplate.v4.AutoIndentWriter(sw);
 		wr.setLineWidth(lineWidth);
 		st.write(wr);
 		return sw.toString();

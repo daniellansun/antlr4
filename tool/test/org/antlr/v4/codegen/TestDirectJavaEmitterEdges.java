@@ -270,7 +270,7 @@ public class TestDirectJavaEmitterEdges {
 		Action multiLineAct = new Action(factory, (ActionAST) null);
 		multiLineAct.chunks = Collections.<ActionChunk>singletonList(new ActionText(null, "m1();\nm2();"));
 		sb.iteration = Arrays.<SrcOp>asList(new CaptureNextToken(factory, "it1"), multiLineAct);
-		String sbSt4 = walker.walk(sb, false).render();
+		String sbSt4 = walker.walk(sb, false).render().replace("\r\n", "\n");
 		assertEquals(emitChoice(parser, sb), sbSt4);
 		assertTrue(sbSt4.contains("\tit1 = _input.LT(1);m1();\n\tm2();"));
 		assertFalse(sbSt4.contains("LT(1);\tm1()"));
@@ -297,18 +297,18 @@ public class TestDirectJavaEmitterEdges {
 		lf.outlinedInSetHelpers = Collections.singletonList(helper);
 		assertEquals(
 			emitDirect(w -> DirectJavaRuleEmitter.emitLeftFactoredOrUnfactoredRuleBody(w, parser, lf, "Token", null, true)),
-			walker.walk(lf, false).render());
+			walker.walk(lf, false).render().replace("\r\n", "\n"));
 		LeftUnfactoredRuleFunction lu = new LeftUnfactoredRuleFunction(factory, plainRule);
 		lu.variantOf = "plain";
 		lu.code = Collections.<SrcOp>singletonList(new ThrowNoViableAlt(factory, plainRule.ast, null));
 		assertEquals(
 			emitDirect(w -> DirectJavaRuleEmitter.emitLeftFactoredOrUnfactoredRuleBody(w, parser, lu, "Token", null, false)),
-			walker.walk(lu, false).render());
+			walker.walk(lu, false).render().replace("\r\n", "\n"));
 		DirectLL2Switch ll2Sw = new DirectLL2Switch(factory, 0, 1, "_ll2_0",
 			Collections.singletonList(new DirectLL2Switch.DirectCase(new String[]{"A", "B"}, 1)),
 			Collections.singletonList(new DirectLL2Switch.CollisionArm("A",
 				Collections.singletonList(new DirectLL2Switch.DirectCase(new String[]{"B"}, 2)))));
-		assertEquals(emitDirect(w -> DirectJavaOpEmitter.emitDirectLl2Switch(w, ll2Sw)), walker.walk(ll2Sw, false).render());
+		assertEquals(emitDirect(w -> DirectJavaOpEmitter.emitDirectLl2Switch(w, ll2Sw)), walker.walk(ll2Sw, false).render().replace("\r\n", "\n"));
 		RuleFunction plainRf = parser.funcs.get(0);
 		plainRf.outlinedInSetHelpers = Collections.singletonList(helper);
 		assertTrue(walker.walk(plainRf, false).render().contains("private static boolean _inSet_0"));
