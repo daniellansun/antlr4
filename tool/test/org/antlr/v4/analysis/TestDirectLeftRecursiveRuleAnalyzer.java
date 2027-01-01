@@ -106,12 +106,14 @@ public class TestDirectLeftRecursiveRuleAnalyzer {
 		assertTrue("Empty options {} must be accepted by DirectLeftRecursiveRuleAnalyzer", optDirect.analyzeRule(optRule));
 
 		// §2: Shared static ST4 render path handles non-Java/ST-debug, tool==null, and legacy ternaryAlts safely
+		// ST4's AutoIndentWriter emits System.lineSeparator() ("\r\n" on Windows), whereas
+		// renderJavaArtificialOpPrecRule() emits deterministic '\n'; normalize CRLF before exact parity comparison.
 		String stRendered = LeftRecursiveRuleAnalyzer.renderArtificialOpPrecRule(optDirect, "Java");
-		assertEquals(optDirect.renderJavaArtificialOpPrecRule(), stRendered);
+		assertEquals(optDirect.renderJavaArtificialOpPrecRule(), stRendered.replace("\r\n", "\n"));
 		DirectLeftRecursiveRuleAnalyzer nullToolDirect = new DirectLeftRecursiveRuleAnalyzer(optRule, null, "e");
 		assertTrue(nullToolDirect.analyzeRule(optRule));
 		assertEquals(optDirect.renderJavaArtificialOpPrecRule(),
-			LeftRecursiveRuleAnalyzer.renderArtificialOpPrecRule(nullToolDirect, "Java"));
+			LeftRecursiveRuleAnalyzer.renderArtificialOpPrecRule(nullToolDirect, "Java").replace("\r\n", "\n"));
 		assertEquals(optDirect.renderJavaArtificialOpPrecRule(), nullToolDirect.renderJavaArtificialOpPrecRule());
 
 		LeftRecursiveRuleAnalyzer legacyAnalyzer = new LeftRecursiveRuleAnalyzer(optRule, optTool, "e", "Java");
