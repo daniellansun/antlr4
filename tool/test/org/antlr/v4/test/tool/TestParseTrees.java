@@ -10,12 +10,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 
-public class TestParseTrees extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestParseTrees extends InMemoryToolTest {
 
 	private void assertTree(String rules, String input, String expected) {
 		String grammar =

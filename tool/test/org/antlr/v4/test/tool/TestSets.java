@@ -12,13 +12,8 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
 /** Test the set stuff in lexer and parser */
-public class TestSets extends BaseTest {
+public class TestSets extends InMemoryToolTest {
 	protected boolean debug = false;
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
 
 	/** Public default constructor used by TestRig */
 	public TestSets() {

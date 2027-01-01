@@ -11,12 +11,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
 /** Data-driven lexer execution tests covering greedy/non-greedy, charsets, actions, modes, and large lexers. */
-public class TestLexerExec extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestLexerExec extends InMemoryToolTest {
 
 	@Test
 	public void testLexerExecutionMatrix() throws Exception {

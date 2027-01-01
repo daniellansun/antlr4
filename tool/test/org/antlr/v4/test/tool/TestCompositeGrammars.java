@@ -18,13 +18,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-public class TestCompositeGrammars extends BaseTest {
+public class TestCompositeGrammars extends InMemoryToolTest {
 	protected boolean debug = false;
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
 
 	private static final String SLAVE_SA = "parser grammar S;\na : B {System.out.println(\"S.a\");} ;\n";
 	private static final String MASTER_S = "grammar M;\nimport S;\ns : a ;\nB : 'b' ;WS : (' '|'\\n') -> skip ;\n";

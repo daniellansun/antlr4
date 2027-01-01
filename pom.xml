@@ -98,6 +98,7 @@
         <surefire.forkCount>1C</surefire.forkCount>
         <maven.test.skip>false</maven.test.skip>
         <release.java.version.range>[1.8,1.9)</release.java.version.range>
+        <release.allowSnapshot>true</release.allowSnapshot>
         <release.arguments/>
 
         <central.serverId>central</central.serverId>
@@ -458,6 +459,21 @@
                                         <requireReleaseDeps>
                                             <onlyWhenRelease>true</onlyWhenRelease>
                                         </requireReleaseDeps>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>enforce-release-version</id>
+                                <phase>validate</phase>
+                                <goals>
+                                    <goal>enforce</goal>
+                                </goals>
+                                <configuration>
+                                    <skip>${release.allowSnapshot}</skip>
+                                    <rules>
+                                        <requireReleaseVersion>
+                                            <message>Refusing real release deploy of SNAPSHOT version. Bump POM versions first, pass --dry-run, or override with -Drelease.allowSnapshot=true.</message>
+                                        </requireReleaseVersion>
                                     </rules>
                                 </configuration>
                             </execution>

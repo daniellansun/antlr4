@@ -11,12 +11,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-public class TestDollarParser extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestDollarParser extends InMemoryToolTest {
 
 	@Test
 	public void testSimpleCall() throws Exception {

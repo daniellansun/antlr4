@@ -6,6 +6,7 @@
 
 package org.antlr.v4.codegen;
 
+import org.antlr.v4.misc.Utils;
 import org.stringtemplate.v4.STErrorListener;
 import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.compiler.CompiledST;
@@ -15,10 +16,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -110,17 +108,6 @@ public final class PrecompiledSTGroupGenerator {
 			dos.flush();
 		}
 		byte[] bytes = baos.toByteArray();
-		File outFile = new File(outDir, resourcePath + ".bin");
-		Path outPath = outFile.toPath();
-		if (Files.isRegularFile(outPath)
-				&& Files.size(outPath) == bytes.length
-				&& Arrays.equals(Files.readAllBytes(outPath), bytes)) {
-			return;
-		}
-		File parent = outFile.getParentFile();
-		if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
-			throw new IOException("Failed to create output directory: " + parent);
-		}
-		Files.write(outPath, bytes);
+		Utils.writeIfChanged(new File(outDir, resourcePath + ".bin").toPath(), bytes);
 	}
 }

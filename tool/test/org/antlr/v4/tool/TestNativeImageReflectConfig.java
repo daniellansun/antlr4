@@ -12,6 +12,7 @@ import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.PrecompiledSTGroup;
 import org.antlr.v4.codegen.model.OutputModelObject;
 import org.antlr.v4.codegen.target.JavaTarget;
+import org.antlr.v4.tool.ReflectConfigJsonParser.ReflectEntry;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.junit.Test;
 import org.stringtemplate.v4.Interpreter;
@@ -41,7 +42,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -51,8 +51,6 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -65,8 +63,8 @@ import static org.junit.Assert.fail;
  * Verifies that GraalVM Native Image {@code reflect-config.json} stays free of
  * deleted-class drift, covers every template-rendered {@link OutputModelObject},
  * {@link GrammarAST}, {@link Grammar}, {@link Rule}, and {@link ANTLRMessage}
- * subclass, registers ST4 writer constructors, and covers every concrete class
- * accessed through ST4 reflection at runtime.
+ * subclass, registers ST4 writer constructors and runtime declared methods, and
+ * covers every concrete class accessed through ST4 reflection at runtime.
  */
 public class TestNativeImageReflectConfig {
 
@@ -77,27 +75,29 @@ public class TestNativeImageReflectConfig {
 	private static final String AST_PATH_PREFIX = "org/antlr/v4/tool/ast/";
 	private static final String TOOL_PATH_PREFIX = "org/antlr/v4/tool/";
 
+	private static final String FLAG_ALL_PUBLIC_CONSTRUCTORS = "allPublicConstructors";
+	private static final String FLAG_ALL_DECLARED_CONSTRUCTORS = "allDeclaredConstructors";
+	private static final String FLAG_ALL_PUBLIC_FIELDS = "allPublicFields";
+	private static final String FLAG_ALL_PUBLIC_METHODS = "allPublicMethods";
+	private static final String FLAG_ALL_DECLARED_METHODS = "allDeclaredMethods";
+
 	/** Non-template marker/helper OutputModelObject subclasses intentionally omitted from ST4 reflection metadata. */
 	private static final Set<String> NON_TEMPLATE_EXCLUSIONS =
 		Collections.singleton("org.antlr.v4.codegen.model.dbg");
 
-	private static final Pattern OBJECT_PATTERN = Pattern.compile("\\{([^{}]*)\\}");
-	private static final Pattern PAIR_PATTERN =
-		Pattern.compile("\"([^\"]+)\"\\s*:\\s*(?:\"([^\"]*)\"|(true|false))");
-
-	private static final class ReflectEntry {
-		final String name;
-		final boolean allPublicConstructors;
-		final boolean allPublicFields;
-		final boolean allPublicMethods;
-
-		ReflectEntry(String name, boolean allPublicConstructors, boolean allPublicFields, boolean allPublicMethods) {
-			this.name = name;
-			this.allPublicConstructors = allPublicConstructors;
-			this.allPublicFields = allPublicFields;
-			this.allPublicMethods = allPublicMethods;
-		}
-	}
+	/** Runtime and interpreter types whose non-public methods must remain reflectively accessible in Native Image. */
+	private static final String[] DECLARED_METHOD_RUNTIME_CLASSES = {
+		"org.antlr.v4.tool.GrammarParserInterpreter",
+		"org.antlr.v4.runtime.msll.MSLLParserInterpreter",
+		"org.antlr.v4.runtime.ParserInterpreter",
+		"org.antlr.v4.runtime.Parser",
+		"org.antlr.v4.runtime.Lexer",
+		"org.antlr.v4.runtime.LexerInterpreter",
+		"org.antlr.v4.runtime.ParserRuleContext",
+		"org.antlr.v4.runtime.RuleContext",
+		"org.antlr.v4.runtime.atn.LexerATNSimulator",
+		"org.antlr.v4.runtime.atn.ParserATNSimulator"
+	};
 
 	@Test
 	public void everyRegisteredClassExistsAndNoDeletedClassesRemain() throws Exception {
@@ -123,9 +123,17 @@ public class TestNativeImageReflectConfig {
 		assertPublicMembers(entries, "org.antlr.v4.tool.ast.GrammarASTWithOptions");
 		assertPublicMembers(entries, "org.antlr.v4.tool.ast.RuleRefAST");
 
-		assertPublicConstructors(entries, "org.antlr.v4.codegen.FastAutoIndentWriter");
-		assertPublicConstructors(entries, "org.stringtemplate.v4.AutoIndentWriter");
-		assertPublicConstructors(entries, "org.stringtemplate.v4.NoIndentWriter");
+		assertFlag(entries, "org.antlr.v4.codegen.target.JavaTargetProvider", FLAG_ALL_PUBLIC_CONSTRUCTORS);
+		assertFlag(entries, "org.antlr.v4.codegen.target.JavaTarget", FLAG_ALL_PUBLIC_CONSTRUCTORS);
+		assertFlag(entries, "org.antlr.v4.codegen.FastAutoIndentWriter", FLAG_ALL_PUBLIC_CONSTRUCTORS);
+		assertFlag(entries, "org.antlr.v4.codegen.FastAutoIndentWriter", FLAG_ALL_DECLARED_CONSTRUCTORS);
+		assertFlag(entries, "org.stringtemplate.v4.AutoIndentWriter", FLAG_ALL_PUBLIC_CONSTRUCTORS);
+		assertFlag(entries, "org.stringtemplate.v4.NoIndentWriter", FLAG_ALL_PUBLIC_CONSTRUCTORS);
+
+		for (String runtimeClass : DECLARED_METHOD_RUNTIME_CLASSES) {
+			assertFlag(entries, runtimeClass, FLAG_ALL_PUBLIC_METHODS);
+			assertFlag(entries, runtimeClass, FLAG_ALL_DECLARED_METHODS);
+		}
 
 		assertNull("Deleted StarBlock$PrecMaskCase must not be registered",
 			entries.get("org.antlr.v4.codegen.model.StarBlock$PrecMaskCase"));
@@ -192,7 +200,7 @@ public class TestNativeImageReflectConfig {
 			if (entry == null) {
 				missing.add(name);
 			}
-			else if (!entry.allPublicFields || !entry.allPublicMethods) {
+			else if (!entry.hasFlag(FLAG_ALL_PUBLIC_FIELDS) || !entry.hasFlag(FLAG_ALL_PUBLIC_METHODS)) {
 				incompleteFlags.add(name);
 			}
 		}
@@ -244,7 +252,7 @@ public class TestNativeImageReflectConfig {
 			if (entry == null) {
 				missing.add(name);
 			}
-			else if (!entry.allPublicFields || !entry.allPublicMethods) {
+			else if (!entry.hasFlag(FLAG_ALL_PUBLIC_FIELDS) || !entry.hasFlag(FLAG_ALL_PUBLIC_METHODS)) {
 				incompleteFlags.add(name);
 			}
 		}
@@ -316,7 +324,9 @@ public class TestNativeImageReflectConfig {
 			if (reg == null) {
 				unregistered.add(className + " (properties=" + entry.getValue() + ")");
 			}
-			else if (!reg.allPublicMethods || (!"java.io.File".equals(className) && !reg.allPublicFields)) {
+			else if (!reg.hasFlag(FLAG_ALL_PUBLIC_METHODS)
+				|| (!"java.io.File".equals(className) && !reg.hasFlag(FLAG_ALL_PUBLIC_FIELDS)))
+			{
 				unregistered.add(className + " (incomplete flags, properties=" + entry.getValue() + ")");
 			}
 		}
@@ -506,17 +516,101 @@ public class TestNativeImageReflectConfig {
 		target.delete();
 	}
 
-	private static void assertPublicMembers(Map<String, ReflectEntry> entries, String className) {
-		ReflectEntry entry = entries.get(className);
-		assertNotNull(className + " must be registered in reflect-config.json", entry);
-		assertTrue(className + " must enable allPublicFields", entry.allPublicFields);
-		assertTrue(className + " must enable allPublicMethods", entry.allPublicMethods);
+	@Test
+	public void reflectConfigParserCapturesAllBooleanFlagsAndRejectsMalformedJson() {
+		assertTrue("Empty JSON array must parse to empty map",
+			ReflectConfigJsonParser.parse(" [ \n\t ] ").isEmpty());
+
+		String valid =
+			"[\n"
+			+ "  { \"name\": \"com.example.Writer$Inner\\u0024\\u004A\\u006a\", "
+			+ "\"allPublicConstructors\": true, \"allDeclaredConstructors\": true, \"allPublicFields\": false },\n"
+			+ "  { \"allDeclaredMethods\": true, \"allDeclaredFields\": true, "
+			+ "\"name\": \"com.example.Runtime\", \"allPublicMethods\": true },\n"
+			+ "  { \"name\": \"com.example.Escaped\\\"\\\\\\/\\b\\f\\n\\r\\t\" }\n"
+			+ "]";
+		Map<String, ReflectEntry> parsed = ReflectConfigJsonParser.parse(valid);
+		assertEquals(3, parsed.size());
+
+		ReflectEntry writer = parsed.get("com.example.Writer$Inner$Jj");
+		assertNotNull(writer);
+		assertTrue(writer.hasFlag(FLAG_ALL_PUBLIC_CONSTRUCTORS));
+		assertTrue(writer.hasFlag(FLAG_ALL_DECLARED_CONSTRUCTORS));
+		assertFalse(writer.hasFlag(FLAG_ALL_PUBLIC_FIELDS));
+		assertEquals(Boolean.FALSE, writer.flags.get(FLAG_ALL_PUBLIC_FIELDS));
+		assertFalse(writer.hasFlag(FLAG_ALL_DECLARED_METHODS));
+
+		ReflectEntry rt = parsed.get("com.example.Runtime");
+		assertNotNull(rt);
+		assertTrue(rt.hasFlag(FLAG_ALL_DECLARED_METHODS));
+		assertTrue(rt.hasFlag("allDeclaredFields"));
+		assertTrue(rt.hasFlag(FLAG_ALL_PUBLIC_METHODS));
+
+		ReflectEntry escaped = parsed.get("com.example.Escaped\"\\/\b\f\n\r\t");
+		assertNotNull(escaped);
+		assertTrue(escaped.flags.isEmpty());
+
+		assertParserRejects(null, "null");
+		assertParserRejects("", "array");
+		assertParserRejects("{}", "array");
+		assertParserRejects("\"not-array\"", "array");
+		assertParserRejects("[123]", "object");
+		assertParserRejects("[\"Foo\"]", "object");
+		assertParserRejects("[{\"name\":\"A\"}] trailing", "trailing");
+		assertParserRejects("[{\"name\":\"A\"}][]", "trailing");
+		assertParserRejects("[{\"name\":\"A\"},]", "object");
+		assertParserRejects("[{\"name\":\"A\",}]", "string");
+		assertParserRejects("[{\"name\":\"A\" \"allPublicMethods\":true}]", "Expected ',' or '}'");
+		assertParserRejects("[{\"name\" \"A\"}]", "Expected ':'");
+		assertParserRejects("[{\"name\":\"A\",\"condition\":{\"typeReachable\":\"B\"}}]", "nested JSON object");
+		assertParserRejects("[{\"name\":\"A\",\"methods\":[{\"name\":\"m\"}]}]", "nested JSON array");
+		assertParserRejects("[{\"name\":{}}]", "nested JSON object");
+		assertParserRejects("[{\"name\":[]}]", "nested JSON array");
+		assertParserRejects("[{\"name\":\"A\",\"allPublicMethods\":true,\"allPublicMethods\":false}]", "Duplicate key");
+		assertParserRejects("[{\"name\":\"A\",\"name\":\"B\"}]", "Duplicate key");
+		assertParserRejects("[{\"name\":\"A\"},{\"name\":\"A\"}]", "Duplicate reflect-config.json entry");
+		assertParserRejects("[{\"name\":\"A\",\"allPublicMethods\":\"true\"}]", "boolean");
+		assertParserRejects("[{\"name\":\"A\",\"allPublicMethods\":1}]", "boolean");
+		assertParserRejects("[{\"name\":\"A\",\"allPublicMethods\":null}]", "boolean");
+		assertParserRejects("[{\"name\":\"A\",\"allPublicMethods\":true1}]", "boolean");
+		assertParserRejects("[{\"name\":\"A\",\"allPublicMethods\":tru}]", "boolean");
+		assertParserRejects("[{\"name\":true}]", "string value for \"name\"");
+		assertParserRejects("[{\"name\":null}]", "string value for \"name\"");
+		assertParserRejects("[{\"allPublicMethods\":true}]", "missing \"name\"");
+		assertParserRejects("[{}]", "missing \"name\"");
+		assertParserRejects("[{\"name\":\"   \"}]", "empty \"name\"");
+		assertParserRejects("[{\"name\":\"unterminated", "Unterminated JSON string");
+		assertParserRejects("[{\"name\":\"bad\\", "Unterminated escape");
+		assertParserRejects("[{\"name\":\"bad\\x\"}]", "Invalid escape");
+		assertParserRejects("[{\"name\":\"bad\\u123g\"}]", "Invalid hex");
+		assertParserRejects("[{\"name\":\"bad\\u12\"}]", "Invalid hex");
+		assertParserRejects("[{\"name\":\"bad\\u\uFF10041\"}]", "Invalid hex");
+		assertParserRejects("[{\"name\":\"bad\\u\u0660041\"}]", "Invalid hex");
+		assertParserRejects("[{\"name\":\"bad\\u12", "Incomplete \\uXXXX");
+		assertParserRejects("[{\"name\":\"line\nbreak\"}]", "Unescaped control");
+		assertParserRejects("[{\"name\":\"A\"}", "Expected ',' or ']'");
 	}
 
-	private static void assertPublicConstructors(Map<String, ReflectEntry> entries, String className) {
+	private static void assertParserRejects(String json, String expectedMessageFragment) {
+		try {
+			ReflectConfigJsonParser.parse(json);
+			fail("Expected ReflectConfigJsonParser to reject invalid JSON: " + json);
+		}
+		catch (IllegalArgumentException ex) {
+			assertTrue("Expected failure message containing <" + expectedMessageFragment + "> but got: "
+				+ ex.getMessage(), ex.getMessage() != null && ex.getMessage().contains(expectedMessageFragment));
+		}
+	}
+
+	private static void assertPublicMembers(Map<String, ReflectEntry> entries, String className) {
+		assertFlag(entries, className, FLAG_ALL_PUBLIC_FIELDS);
+		assertFlag(entries, className, FLAG_ALL_PUBLIC_METHODS);
+	}
+
+	private static void assertFlag(Map<String, ReflectEntry> entries, String className, String flagName) {
 		ReflectEntry entry = entries.get(className);
 		assertNotNull(className + " must be registered in reflect-config.json", entry);
-		assertTrue(className + " must enable allPublicConstructors", entry.allPublicConstructors);
+		assertTrue(className + " must enable " + flagName, entry.hasFlag(flagName));
 	}
 
 	private static boolean isEligibleTemplateModelClass(Class<?> cls) {
@@ -625,41 +719,6 @@ public class TestNativeImageReflectConfig {
 			}
 			json = new String(out.toByteArray(), StandardCharsets.UTF_8);
 		}
-
-		String trimmed = json.trim();
-		assertTrue("reflect-config.json must be a JSON array", trimmed.startsWith("[") && trimmed.endsWith("]"));
-
-		Map<String, ReflectEntry> entries = new LinkedHashMap<String, ReflectEntry>();
-		Matcher objMatcher = OBJECT_PATTERN.matcher(trimmed);
-		while (objMatcher.find()) {
-			String body = objMatcher.group(1);
-			String name = null;
-			boolean allPublicConstructors = false;
-			boolean allPublicFields = false;
-			boolean allPublicMethods = false;
-			Matcher pairMatcher = PAIR_PATTERN.matcher(body);
-			while (pairMatcher.find()) {
-				String key = pairMatcher.group(1);
-				String strVal = pairMatcher.group(2);
-				String boolVal = pairMatcher.group(3);
-				if ("name".equals(key)) {
-					name = strVal;
-				}
-				else if ("allPublicConstructors".equals(key)) {
-					allPublicConstructors = "true".equals(boolVal);
-				}
-				else if ("allPublicFields".equals(key)) {
-					allPublicFields = "true".equals(boolVal);
-				}
-				else if ("allPublicMethods".equals(key)) {
-					allPublicMethods = "true".equals(boolVal);
-				}
-			}
-			assertNotNull("reflect-config.json object missing \"name\": " + body, name);
-			assertFalse("reflect-config.json entry has empty \"name\"", name.trim().isEmpty());
-			assertNull("Duplicate reflect-config.json entry for " + name,
-				entries.put(name, new ReflectEntry(name, allPublicConstructors, allPublicFields, allPublicMethods)));
-		}
-		return entries;
+		return ReflectConfigJsonParser.parse(json);
 	}
 }

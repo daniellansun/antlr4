@@ -12,12 +12,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
 /** Data-driven parser semantic predicate evaluation tests (validating, disambiguating, context-dependent, global FOLLOW). */
-public class TestSemPredEvalParser extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestSemPredEvalParser extends InMemoryToolTest {
 
 	private static final String LEX = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+;\nWS : (' '|'\\n') -> skip ;\n";
 	private static final String P_MEMBERS = "@parser::members {void f(Object s) {System.out.println(s);}\nboolean p(boolean v) " +

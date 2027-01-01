@@ -29,10 +29,21 @@ import java.util.TreeMap;
  * dependencies.
  *
  * <p>All pattern and relative-path matching operates on {@code '/'}-normalized
- * path segments so globs such as <code>**&#47;*.g4</code>, {@code imports/**},
- * {@code *.g4}, and {@code *.tokens} behave identically across POSIX and
- * Windows filesystems, with {@code excludes} always taking precedence over
- * {@code includes} and results returned in deterministic lexicographic order.</p>
+ * path segments with strictly case-sensitive character comparison across all
+ * operating systems (matching Plexus {@code SimpleSourceInclusionScanner} /
+ * {@code DirectoryScanner}, where {@code AbstractScanner.isCaseSensitive}
+ * defaults to {@code true} on both POSIX and Windows). Globs such as
+ * <code>**&#47;*.g4</code>, {@code imports/**}, {@code *.g4}, and
+ * {@code *.tokens} therefore behave identically across platforms (for example,
+ * {@code *.g4} does not match {@code Foo.G4}), with {@code excludes} always
+ * taking precedence over {@code includes} and results returned in
+ * deterministic lexicographic order.</p>
+ *
+ * <p>Directory traversal follows symbolic links ({@link FileVisitOption#FOLLOW_LINKS})
+ * and fails fast by propagating {@link IOException} on unreadable files or
+ * directories, directory iteration errors, broken or unresolvable symbolic
+ * links, and symbolic link cycles ({@link java.nio.file.FileSystemLoopException})
+ * rather than silently returning a partial grammar set.</p>
  */
 final class GrammarFileScanner {
 	private static final String[] EMPTY_SEGMENTS = new String[0];
@@ -44,13 +55,15 @@ final class GrammarFileScanner {
 	/**
 	 * Scans {@code baseDir} for regular files matching at least one pattern in
 	 * {@code includes} (defaulting to {@code **} when {@code null} or empty)
-	 * and matching no pattern in {@code excludes}.
+	 * and matching no pattern in {@code excludes}. Pattern matching is strictly
+	 * case-sensitive on all platforms.
 	 *
 	 * @param baseDir root directory to scan (missing or non-directory yields an empty set)
 	 * @param includes Ant-style inclusion globs, or {@code null}/empty to include all files
 	 * @param excludes Ant-style exclusion globs taking precedence over {@code includes}
 	 * @return deterministically ordered set of matching {@link File}s rooted under {@code baseDir}
-	 * @throws IOException if walking {@code baseDir} fails unexpectedly
+	 * @throws IOException if walking {@code baseDir} fails (for example, an unreadable
+	 *     directory, broken symbolic link, or {@link java.nio.file.FileSystemLoopException})
 	 */
 	static Set<File> scan(final File baseDir, Set<String> includes, Set<String> excludes) throws IOException {
 		if (baseDir == null || !baseDir.isDirectory()) {
@@ -66,8 +79,14 @@ final class GrammarFileScanner {
 
 		Files.walkFileTree(rootPath, FOLLOW_LINKS, Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
 			@Override
-			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-				if (attrs != null && attrs.isRegularFile()) {
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+				if (attrs.isSymbolicLink()) {
+					// Under FOLLOW_LINKS, FileTreeWalker falls back to NOFOLLOW_LINKS only when
+					// reading the target failed (broken symlink, permission error, or symlink loop).
+					// Re-stat following links so the underlying IOException fails the scan.
+					attrs = Files.readAttributes(file, BasicFileAttributes.class);
+				}
+				if (attrs.isRegularFile()) {
 					Path relative = rootPath.relativize(file);
 					String[] segments = pathSegments(relative);
 					if (segments.length > 0 && matchesAny(compiledIncludes, segments)
@@ -77,16 +96,8 @@ final class GrammarFileScanner {
 				}
 				return FileVisitResult.CONTINUE;
 			}
-
-			@Override
-			public FileVisitResult visitFileFailed(Path file, IOException exc) {
-				return FileVisitResult.CONTINUE;
-			}
-
-			@Override
-			public FileVisitResult postVisitDirectory(Path dir, IOException exc) {
-				return FileVisitResult.CONTINUE;
-			}
+			// Inherit SimpleFileVisitor's fail-closed visitFileFailed and postVisitDirectory
+			// so unreadable entries/directories, I/O errors, and FileSystemLoopException propagate.
 		});
 
 		return matched.isEmpty() ? Collections.<File>emptySet() : new LinkedHashSet<File>(matched.values());
@@ -94,8 +105,8 @@ final class GrammarFileScanner {
 
 	/**
 	 * Tests whether {@code relativePath} matches Ant-style glob {@code pattern},
-	 * normalizing both {@code '/'} and {@code '\'} separators before segment
-	 * matching.
+	 * normalizing both {@code '/'} and {@code '\'} separators before strictly
+	 * case-sensitive segment matching across all platforms.
 	 *
 	 * @param pattern Ant-style glob pattern
 	 * @param relativePath relative file path using {@code '/'} or {@code '\'} separators

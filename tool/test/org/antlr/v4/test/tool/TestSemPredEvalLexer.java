@@ -10,12 +10,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 
-public class TestSemPredEvalLexer extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestSemPredEvalLexer extends InMemoryToolTest {
 
 	@Test public void testDisableRule() throws Exception {
 		String grammar =

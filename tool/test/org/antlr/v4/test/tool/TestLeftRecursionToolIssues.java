@@ -13,13 +13,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-public class TestLeftRecursionToolIssues extends BaseTest {
+public class TestLeftRecursionToolIssues extends InMemoryToolTest {
 	protected boolean debug = false;
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
 
 	private static final String TREE_S = "s @after {System.out.println($ctx.toStringTree(this));} : ";
 	private static final String ID_WS = "ID : 'a'..'z'+ ;\nWS : (' '|'\\n') -> skip ;\n";

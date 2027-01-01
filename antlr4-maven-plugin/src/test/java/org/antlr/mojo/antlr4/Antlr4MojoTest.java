@@ -43,7 +43,9 @@ import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -75,7 +77,7 @@ import static org.junit.Assume.assumeTrue;
  * Core integration and unit tests for {@link Antlr4Mojo}, {@code CustomTool},
  * and {@link Antlr4ErrorLog}: standard/custom import layouts, dependency
  * removal, configuration/encoding/argument assembly, error handling, and
- * unreadable source recovery.
+ * fail-fast unreadable source and symlink-loop handling.
  */
 public class Antlr4MojoTest {
 
@@ -425,8 +427,8 @@ public class Antlr4MojoTest {
 		// Populate default status first so unreadable grammar hits processGrammarFiles catch
 		maven.executeMojo(maven.newMavenSession(project), project, maven.newMojoExecution("antlr4"));
 		File grammar = new File(baseDir, "src/main/antlr4/test/SimpleParser.g4");
-		if (grammar.setReadable(false) && !Files.isReadable(grammar.toPath())) {
-			try {
+		try {
+			if (grammar.setReadable(false) && !Files.isReadable(grammar.toPath())) {
 				MojoExecutionException scanErr = assertThrows(MojoExecutionException.class,
 					() -> maven.executeMojo(maven.newMavenSession(project), project, maven.newMojoExecution("antlr4")));
 				assertTrue(scanErr.getMessage().contains(
@@ -437,25 +439,72 @@ public class Antlr4MojoTest {
 						newParameter("statusDirectory", freshStatus.getAbsolutePath()))));
 				assertTrue(depErr.getMessage().contains("Dependency analysis failed."));
 			}
-			finally {
-				grammar.setReadable(true);
-			}
+		}
+		finally {
+			grammar.setReadable(true);
 		}
 
 		File srcDir = new File(baseDir, "src/main/antlr4");
-		if (srcDir.setReadable(false) && srcDir.setExecutable(false) && !Files.isReadable(srcDir.toPath())) {
-			try {
+		try {
+			if (srcDir.setReadable(false) && srcDir.setExecutable(false) && !Files.isReadable(srcDir.toPath())) {
 				Antlr4Mojo dirMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(
 					maven.newMavenSession(project), maven.newMojoExecution("antlr4"));
 				CapturingLog dirLog = new CapturingLog();
 				dirMojo.setLog(dirLog);
-				dirMojo.execute();
-				assertTrue(containsText(dirLog.infos, "No grammars to process"));
+				MojoExecutionException dirErr = assertThrows(MojoExecutionException.class, dirMojo::execute);
+				assertTrue(dirErr.getMessage().contains(
+					"Fatal error occured while evaluating the names of the grammar files to analyze"));
+				assertTrue("Expected IOException cause for unreadable sourceDirectory, got: " + dirErr.getCause(),
+					dirErr.getCause() instanceof IOException);
+				assertFalse(dirLog.errors.isEmpty());
 			}
-			finally {
-				srcDir.setExecutable(true);
-				srcDir.setReadable(true);
+		}
+		finally {
+			srcDir.setExecutable(true);
+			srcDir.setReadable(true);
+		}
+
+		// Symlink cycles in sourceDirectory (getGrammarFiles) and libDirectory (getImportFiles) fail fast
+		File loopSrcDir = tmp.newFolder("loop-src");
+		writeUtf8(new File(loopSrcDir, "Good.g4"), "grammar Good; g : 'g';");
+		Path srcLoop = new File(loopSrcDir, "loop").toPath();
+		File loopLibDir = tmp.newFolder("loop-lib");
+		Path libLoop = new File(loopLibDir, "loop").toPath();
+		try {
+			boolean loopsCreated = false;
+			try {
+				Files.createSymbolicLink(srcLoop, loopSrcDir.toPath());
+				Files.createSymbolicLink(libLoop, loopLibDir.toPath());
+				loopsCreated = true;
 			}
+			catch (UnsupportedOperationException | IOException ignored) {
+				// Filesystem or OS privilege policy does not allow symlink creation
+			}
+			if (loopsCreated) {
+				Antlr4Mojo srcLoopMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(
+					maven.newMavenSession(project), maven.newMojoExecution("antlr4",
+						newParameter("sourceDirectory", loopSrcDir.getAbsolutePath())));
+				CapturingLog srcLoopLog = new CapturingLog();
+				srcLoopMojo.setLog(srcLoopLog);
+				MojoExecutionException srcLoopErr = assertThrows(MojoExecutionException.class, srcLoopMojo::execute);
+				assertTrue("Expected FileSystemLoopException cause from getGrammarFiles, got: " + srcLoopErr.getCause(),
+					srcLoopErr.getCause() instanceof FileSystemLoopException);
+				assertFalse(srcLoopLog.errors.isEmpty());
+
+				Antlr4Mojo libLoopMojo = (Antlr4Mojo) maven.lookupConfiguredMojo(
+					maven.newMavenSession(project), maven.newMojoExecution("antlr4",
+						newParameter("libDirectory", loopLibDir.getAbsolutePath())));
+				CapturingLog libLoopLog = new CapturingLog();
+				libLoopMojo.setLog(libLoopLog);
+				MojoExecutionException libLoopErr = assertThrows(MojoExecutionException.class, libLoopMojo::execute);
+				assertTrue("Expected FileSystemLoopException cause from getImportFiles, got: " + libLoopErr.getCause(),
+					libLoopErr.getCause() instanceof FileSystemLoopException);
+				assertFalse(libLoopLog.errors.isEmpty());
+			}
+		}
+		finally {
+			Files.deleteIfExists(libLoop);
+			Files.deleteIfExists(srcLoop);
 		}
 	}
 

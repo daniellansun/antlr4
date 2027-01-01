@@ -12,7 +12,9 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -26,14 +28,17 @@ import static org.antlr.mojo.antlr4.MojoTestSupport.writeUtf8;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
  * Cross-OS unit tests for {@link GrammarFileScanner}: Ant-style glob parity
  * (<code>**&#47;*.g4</code>, {@code imports/**}, {@code *.g4}, {@code *.tokens},
  * {@code sub/*.g4}), {@code '/'} and {@code '\'} separator normalization,
- * exclude precedence, empty include defaults, deterministic ordering, and
- * filesystem edge cases.
+ * strictly case-sensitive cross-OS matching, exclude precedence, empty include
+ * defaults, deterministic ordering, valid symlink following, and fail-fast
+ * {@link IOException} propagation on unreadable directories, broken symlinks,
+ * and symlink cycles.
  */
 public class TestGrammarFileScanner {
 
@@ -42,7 +47,7 @@ public class TestGrammarFileScanner {
 
 	@Test
 	public void testGlobParityAcrossPosixAndWindowsSeparators() {
-		// **/*.g4 matches root-level AND nested files across / and \ separators
+		// **/*.g4 matches root-level AND nested files across / and \ separators (strictly case-sensitive)
 		for (String pattern : new String[] { "**/*.g4", "**\\*.g4", "./**/*.g4", "**/**/**/*.g4" }) {
 			assertTrue(pattern + " -> Foo.g4", GrammarFileScanner.matches(pattern, "Foo.g4"));
 			assertTrue(pattern + " -> sub/Foo.g4", GrammarFileScanner.matches(pattern, "sub/Foo.g4"));
@@ -50,6 +55,9 @@ public class TestGrammarFileScanner {
 			assertTrue(pattern + " -> sub\\Foo.g4", GrammarFileScanner.matches(pattern, "sub\\Foo.g4"));
 			assertTrue(pattern + " -> a\\b\\c\\Foo.g4", GrammarFileScanner.matches(pattern, "a\\b\\c\\Foo.g4"));
 			assertTrue(pattern + " -> a/Foo.g4/Bar.g4", GrammarFileScanner.matches(pattern, "a/Foo.g4/Bar.g4"));
+			assertFalse(pattern + " -> Foo.G4", GrammarFileScanner.matches(pattern, "Foo.G4"));
+			assertFalse(pattern + " -> sub/Foo.G4", GrammarFileScanner.matches(pattern, "sub/Foo.G4"));
+			assertFalse(pattern + " -> sub\\Foo.G4", GrammarFileScanner.matches(pattern, "sub\\Foo.G4"));
 			assertFalse(pattern + " -> Foo.txt", GrammarFileScanner.matches(pattern, "Foo.txt"));
 			assertFalse(pattern + " -> a/Foo.g4/Bar.txt", GrammarFileScanner.matches(pattern, "a/Foo.g4/Bar.txt"));
 		}
@@ -65,18 +73,24 @@ public class TestGrammarFileScanner {
 			assertFalse(pattern + " -> imports.g4", GrammarFileScanner.matches(pattern, "imports.g4"));
 		}
 
-		// *.g4 and *.tokens match root-level files only
+		// *.g4 and *.tokens match root-level files only and are strictly case-sensitive
 		assertTrue(GrammarFileScanner.matches("*.g4", "Root.g4"));
+		assertFalse(GrammarFileScanner.matches("*.g4", "Foo.G4"));
+		assertTrue(GrammarFileScanner.matches("*.G4", "Foo.G4"));
+		assertFalse(GrammarFileScanner.matches("*.G4", "Foo.g4"));
 		assertFalse(GrammarFileScanner.matches("*.g4", "sub/Root.g4"));
 		assertFalse(GrammarFileScanner.matches("*.g4", "sub\\Root.g4"));
 		assertTrue(GrammarFileScanner.matches("*.tokens", "SimpleLexer.tokens"));
+		assertFalse(GrammarFileScanner.matches("*.tokens", "SimpleLexer.TOKENS"));
 		assertFalse(GrammarFileScanner.matches("*.tokens", "imports/SimpleLexer.tokens"));
 		assertFalse(GrammarFileScanner.matches("*.tokens", "imports\\SimpleLexer.tokens"));
 
-		// sub/*.g4 matches direct children of sub only
+		// sub/*.g4 matches direct children of sub only (strictly case-sensitive)
 		for (String pattern : new String[] { "sub/*.g4", "sub\\*.g4" }) {
 			assertTrue(GrammarFileScanner.matches(pattern, "sub/Only.g4"));
 			assertTrue(GrammarFileScanner.matches(pattern, "sub\\Only.g4"));
+			assertFalse(GrammarFileScanner.matches(pattern, "sub/Foo.G4"));
+			assertFalse(GrammarFileScanner.matches(pattern, "SUB/Only.g4"));
 			assertFalse(GrammarFileScanner.matches(pattern, "Only.g4"));
 			assertFalse(GrammarFileScanner.matches(pattern, "sub/deep/Only.g4"));
 		}
@@ -107,6 +121,7 @@ public class TestGrammarFileScanner {
 		File root = tmp.newFolder("scan-root");
 		writeUtf8(new File(root, "ZRoot.g4"), "grammar ZRoot; s : 'z';");
 		writeUtf8(new File(root, "ARoot.g4"), "grammar ARoot; s : 'a';");
+		writeUtf8(new File(root, "Foo.G4"), "grammar Foo; s : 'f';");
 		writeUtf8(new File(root, "Root.tokens"), "A=1\n");
 		writeUtf8(new File(root, "README.txt"), "readme");
 		writeUtf8(new File(root, "sub/BSub.g4"), "grammar BSub; s : 'b';");
@@ -121,7 +136,7 @@ public class TestGrammarFileScanner {
 		writeUtf8(new File(root, "a/ignored/No.g4"), "grammar No; x : 'x';");
 		writeUtf8(new File(root, "ignored/TopNo.g4"), "grammar TopNo; x : 'x';");
 
-		// 1. Standard grammar scan: **/*.g4 excluding imports/**, **/Skip.g4, **/ignored/**
+		// 1. Standard grammar scan: **/*.g4 excluding imports/**, **/Skip.g4, **/ignored/** (Foo.G4 excluded by case)
 		Set<String> excludes = new LinkedHashSet<String>(Arrays.asList("imports/**", "**/Skip.g4", "**/ignored/**"));
 		Set<File> grammars = GrammarFileScanner.scan(root, Collections.singleton("**/*.g4"), excludes);
 		assertEquals(
@@ -136,6 +151,14 @@ public class TestGrammarFileScanner {
 		for (File grammar : grammars) {
 			assertNotNull(MojoUtils.findSourceSubdir(root, grammar));
 		}
+
+		// 1b. Case-sensitive root-level *.g4 vs *.G4 contract on disk
+		assertEquals(
+			Arrays.asList("ARoot.g4", "ZRoot.g4"),
+			relativePaths(root, GrammarFileScanner.scan(root, Collections.singleton("*.g4"), excludes)));
+		assertEquals(
+			Collections.singletonList("Foo.G4"),
+			relativePaths(root, GrammarFileScanner.scan(root, Collections.singleton("*.G4"), excludes)));
 
 		// 2. Import directory scan: *.g4 and *.tokens at root level only
 		File importsDir = new File(root, "imports");
@@ -160,7 +183,7 @@ public class TestGrammarFileScanner {
 		Set<File> allViaEmpty = GrammarFileScanner.scan(
 			root, Collections.<String>emptySet(), Collections.singleton("imports/**"));
 		assertEquals(relativePaths(root, allViaNull), relativePaths(root, allViaEmpty));
-		assertEquals(12, allViaNull.size());
+		assertEquals(13, allViaNull.size());
 		assertFalse(relativePaths(root, allViaNull).contains("imports/Base.g4"));
 
 		// 6. Non-empty includes containing only empty/null entries matches nothing
@@ -169,7 +192,7 @@ public class TestGrammarFileScanner {
 	}
 
 	@Test
-	public void testScanMissingEmptyNonDirRelativeBaseUnreadableAndSymlinks() throws Exception {
+	public void testScanMissingEmptyNonDirRelativeBaseAndValidSymlinks() throws Exception {
 		assertTrue(GrammarFileScanner.scan(null, Collections.singleton("**/*.g4"), null).isEmpty());
 		assertTrue(GrammarFileScanner.scan(
 			new File(tmp.getRoot(), "does-not-exist"), Collections.singleton("**/*.g4"), null).isEmpty());
@@ -193,39 +216,115 @@ public class TestGrammarFileScanner {
 			// Different drive roots on Windows cannot be relativized; covered by absolute tests above.
 		}
 
-		// Unreadable directory returns empty set cleanly instead of aborting walk
-		File unreadableDir = tmp.newFolder("unreadable-dir");
-		writeUtf8(new File(unreadableDir, "Hidden.g4"), "grammar Hidden; h : 'h';");
-		if (unreadableDir.setReadable(false) && unreadableDir.setExecutable(false)
-				&& !Files.isReadable(unreadableDir.toPath())) {
+		// Valid file and directory symlinks are followed cleanly
+		File symRoot = tmp.newFolder("sym-valid");
+		File externalTarget = writeUtf8(new File(tmp.getRoot(), "External.g4"), "grammar External; e : 'e';");
+		File externalDir = tmp.newFolder("external-dir");
+		writeUtf8(new File(externalDir, "FromDirLink.g4"), "grammar FromDirLink; d : 'd';");
+		Path validFileLink = new File(symRoot, "Linked.g4").toPath();
+		Path validDirLink = new File(symRoot, "linked-dir").toPath();
+		try {
+			boolean symlinksSupported = false;
 			try {
-				assertTrue(GrammarFileScanner.scan(unreadableDir, Collections.singleton("**/*.g4"), null).isEmpty());
+				Files.createSymbolicLink(validFileLink, externalTarget.toPath());
+				Files.createSymbolicLink(validDirLink, externalDir.toPath());
+				symlinksSupported = true;
 			}
-			finally {
-				unreadableDir.setExecutable(true);
-				unreadableDir.setReadable(true);
+			catch (UnsupportedOperationException | IOException ignored) {
+				// Filesystem or OS privilege policy does not allow symlink creation
+			}
+			if (symlinksSupported) {
+				Set<File> symFiles = GrammarFileScanner.scan(symRoot, Collections.singleton("**/*.g4"), null);
+				assertEquals(
+					Arrays.asList("Linked.g4", "linked-dir/FromDirLink.g4"),
+					relativePaths(symRoot, symFiles));
 			}
 		}
+		finally {
+			Files.deleteIfExists(validDirLink);
+			Files.deleteIfExists(validFileLink);
+		}
+	}
 
-		// Symlink following, broken symlink tolerance, and symlink cycle resilience
-		File symRoot = tmp.newFolder("sym-root");
-		File externalTarget = writeUtf8(new File(tmp.getRoot(), "External.g4"), "grammar External; e : 'e';");
-		Path validLink = new File(symRoot, "Linked.g4").toPath();
-		Path brokenLink = new File(symRoot, "Broken.g4").toPath();
-		Path cycleLink = new File(symRoot, "loop").toPath();
-		boolean symlinksSupported = false;
+	@Test
+	public void testScanFailsFastOnUnreadableDirectoriesBrokenSymlinksAndCycles() throws Exception {
+		// 1. Unreadable root directory propagates IOException instead of returning empty set
+		File unreadableDir = tmp.newFolder("unreadable-dir");
+		writeUtf8(new File(unreadableDir, "Hidden.g4"), "grammar Hidden; h : 'h';");
 		try {
-			Files.createSymbolicLink(validLink, externalTarget.toPath());
+			if (unreadableDir.setReadable(false) && unreadableDir.setExecutable(false)
+					&& !Files.isReadable(unreadableDir.toPath())) {
+				assertThrows(IOException.class,
+					() -> GrammarFileScanner.scan(unreadableDir, Collections.singleton("**/*.g4"), null));
+			}
+		}
+		finally {
+			unreadableDir.setExecutable(true);
+			unreadableDir.setReadable(true);
+		}
+
+		// 2. Unreadable subdirectory beside a readable grammar fails fast instead of returning a partial set
+		File partialRoot = tmp.newFolder("partial-unreadable-root");
+		writeUtf8(new File(partialRoot, "Good.g4"), "grammar Good; g : 'g';");
+		File blockedSub = new File(partialRoot, "blocked");
+		writeUtf8(new File(blockedSub, "HiddenSub.g4"), "grammar HiddenSub; h : 'h';");
+		try {
+			if (blockedSub.setReadable(false) && blockedSub.setExecutable(false)
+					&& !Files.isReadable(blockedSub.toPath())) {
+				assertThrows(IOException.class,
+					() -> GrammarFileScanner.scan(partialRoot, Collections.singleton("**/*.g4"), null));
+			}
+		}
+		finally {
+			blockedSub.setExecutable(true);
+			blockedSub.setReadable(true);
+		}
+
+		// 3. Broken symlink fails fast with NoSuchFileException (IOException)
+		File brokenRoot = tmp.newFolder("sym-broken");
+		writeUtf8(new File(brokenRoot, "Good.g4"), "grammar Good; g : 'g';");
+		Path brokenLink = new File(brokenRoot, "Broken.g4").toPath();
+		boolean brokenLinkCreated = false;
+		try {
 			Files.createSymbolicLink(brokenLink, new File(tmp.getRoot(), "no-such-target.g4").toPath());
-			Files.createSymbolicLink(cycleLink, symRoot.toPath());
-			symlinksSupported = true;
+			brokenLinkCreated = true;
 		}
 		catch (UnsupportedOperationException | IOException ignored) {
 			// Filesystem or OS privilege policy does not allow symlink creation
 		}
-		if (symlinksSupported) {
-			Set<File> symFiles = GrammarFileScanner.scan(symRoot, Collections.singleton("**/*.g4"), null);
-			assertEquals(Collections.singletonList("Linked.g4"), relativePaths(symRoot, symFiles));
+		if (brokenLinkCreated) {
+			try {
+				IOException brokenEx = assertThrows(IOException.class,
+					() -> GrammarFileScanner.scan(brokenRoot, Collections.singleton("**/*.g4"), null));
+				assertTrue("Expected NoSuchFileException for dangling symlink, got: " + brokenEx,
+					brokenEx instanceof NoSuchFileException);
+			}
+			finally {
+				Files.deleteIfExists(brokenLink);
+			}
+		}
+
+		// 4. Symlink cycle fails fast with FileSystemLoopException
+		File cycleRoot = tmp.newFolder("sym-cycle");
+		writeUtf8(new File(cycleRoot, "Good.g4"), "grammar Good; g : 'g';");
+		Path cycleLink = new File(cycleRoot, "loop").toPath();
+		boolean cycleLinkCreated = false;
+		try {
+			Files.createSymbolicLink(cycleLink, cycleRoot.toPath());
+			cycleLinkCreated = true;
+		}
+		catch (UnsupportedOperationException | IOException ignored) {
+			// Filesystem or OS privilege policy does not allow symlink creation
+		}
+		if (cycleLinkCreated) {
+			try {
+				FileSystemLoopException loopEx = assertThrows(FileSystemLoopException.class,
+					() -> GrammarFileScanner.scan(cycleRoot, Collections.singleton("**/*.g4"), null));
+				assertNotNull(loopEx.getFile());
+			}
+			finally {
+				Files.deleteIfExists(cycleLink);
+			}
 		}
 	}
 

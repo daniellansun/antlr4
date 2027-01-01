@@ -11,11 +11,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
-public class TestLexerErrors extends BaseTest {
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestLexerErrors extends InMemoryToolTest {
 	// TEST DETECTION
 	@Test public void testInvalidCharAtStart() throws Exception {
 		String grammar =

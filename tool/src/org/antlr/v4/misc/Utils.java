@@ -11,11 +11,15 @@ import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Predicate;
 import org.antlr.v4.tool.ast.GrammarAST;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** General collection, file, string, and reflection utility helpers for the ANTLR tool. */
@@ -300,6 +304,40 @@ public class Utils {
 			map.put(key, set);
 		}
 		return set;
+	}
+
+	/**
+	 * Writes {@code bytes} to {@code output} only if {@code output} does not
+	 * already exist as a regular file with byte-identical contents, creating
+	 * any missing parent directories before writing.
+	 *
+	 * <p>Skipping byte-identical rewrites preserves the target file's existing
+	 * modification timestamp so downstream incremental build checks avoid
+	 * unnecessary rebuilds.</p>
+	 *
+	 * @param output target file path to write
+	 * @param bytes byte payload to persist
+	 * @return {@code true} if the file was written, or {@code false} if an
+	 *         existing regular file already contained identical bytes
+	 * @throws IOException if inspecting the existing file, creating parent
+	 *         directories, or writing {@code output} fails
+	 * @throws NullPointerException if {@code output} or {@code bytes} is {@code null}
+	 * @since 4.13.2.25
+	 */
+	public static boolean writeIfChanged(Path output, byte[] bytes) throws IOException {
+		Objects.requireNonNull(output, "output");
+		Objects.requireNonNull(bytes, "bytes");
+		if (Files.isRegularFile(output)
+				&& Files.size(output) == bytes.length
+				&& Arrays.equals(Files.readAllBytes(output), bytes)) {
+			return false;
+		}
+		Path parent = output.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
+		Files.write(output, bytes);
+		return true;
 	}
 
 }

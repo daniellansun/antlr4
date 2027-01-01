@@ -6,8 +6,8 @@ cd "${SCRIPT_DIR}"
 
 DRY_RUN=0
 ALLOW_NON_JDK8=0
-ALLOW_SNAPSHOT=0
 ALLOW_TAGGED_HEAD=0
+ALLOW_STALE_TIMESTAMP=0
 PASS_ARGS=()
 for arg in "$@"; do
   if [ "${arg}" = "--dry-run" ]; then
@@ -15,58 +15,12 @@ for arg in "$@"; do
   else
     case "${arg}" in
       -Drelease.java.version.range=*) ALLOW_NON_JDK8=1 ;;
-      -Drelease.allowSnapshot=true) ALLOW_SNAPSHOT=1 ;;
       -Drelease.allowTaggedHead=true) ALLOW_TAGGED_HEAD=1 ;;
+      -Drelease.allowStaleTimestamp=true) ALLOW_STALE_TIMESTAMP=1 ;;
     esac
     PASS_ARGS+=("${arg}")
   fi
 done
-
-PROJECT_VERSION=""
-OUTPUT_TIMESTAMP=""
-if [ -f "pom.xml" ]; then
-  PROJECT_VERSION="$(awk '/<version>/{ sub(/.*<version>/, ""); sub(/<\/version>.*/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' pom.xml)"
-  OUTPUT_TIMESTAMP="$(awk '/<project\.build\.outputTimestamp>/{ sub(/.*<project\.build\.outputTimestamp>/, ""); sub(/<\/project\.build\.outputTimestamp>.*/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' pom.xml)"
-fi
-
-if [ "${DRY_RUN}" -eq 0 ]; then
-  if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    if [ -n "$(git status --porcelain)" ]; then
-      echo "ERROR: Working tree has uncommitted changes. Commit or stash before cutting a release (or pass --dry-run)." >&2
-      exit 1
-    fi
-    if [ "${ALLOW_TAGGED_HEAD}" -eq 0 ]; then
-      EXISTING_TAGS="$(git tag --points-at HEAD 2>/dev/null || true)"
-      if [ -n "${EXISTING_TAGS}" ]; then
-        echo "ERROR: HEAD is already tagged (${EXISTING_TAGS//$'\n'/, }). Refusing duplicate release deploy (pass --dry-run or -Drelease.allowTaggedHead=true to override)." >&2
-        exit 1
-      fi
-    fi
-  fi
-  if [ "${ALLOW_SNAPSHOT}" -eq 0 ]; then
-    case "${PROJECT_VERSION}" in
-      *-SNAPSHOT)
-        echo "ERROR: Refusing real release deploy of SNAPSHOT version '${PROJECT_VERSION}'. Bump POM versions first, pass --dry-run, or override with -Drelease.allowSnapshot=true." >&2
-        exit 1
-        ;;
-    esac
-  fi
-  if [ -n "${OUTPUT_TIMESTAMP}" ]; then
-    TS_DATE="${OUTPUT_TIMESTAMP%%T*}"
-    HEAD_DATE=""
-    if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      HEAD_DATE="$(git show -s --format=%cs HEAD 2>/dev/null || true)"
-    fi
-    TODAY_UTC="$(date -u +%Y-%m-%d 2>/dev/null || true)"
-    REF_DATE="${HEAD_DATE:-${TODAY_UTC}}"
-    if [ -n "${REF_DATE}" ] && [[ "${TS_DATE}" < "${REF_DATE}" ]]; then
-      echo "WARNING: pom.xml <project.build.outputTimestamp> (${OUTPUT_TIMESTAMP}) predates ${REF_DATE}. Update it before cutting a release." >&2
-    fi
-  fi
-else
-  # Single --dry-run rule: always append after caller args so Maven's last -D wins.
-  PASS_ARGS+=("-Dcentral.skipUpload=true")
-fi
 
 if [ -n "${JAVA_HOME:-}" ]; then
   if [ -x "${JAVA_HOME}/bin/java" ]; then
@@ -105,9 +59,45 @@ else
 fi
 export MAVEN_OPTS="${MAVEN_OPTS:+${MAVEN_OPTS} }-Dfile.encoding=UTF-8 -Duser.language=en -Duser.timezone=UTC -Djava.awt.headless=true"
 
+MVN_ARGS=()
+if [ "${DRY_RUN}" -eq 0 ]; then
+  HEAD_DATE=""
+  if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if [ -n "$(git status --porcelain)" ]; then
+      echo "ERROR: Working tree has uncommitted changes. Commit or stash before cutting a release (or pass --dry-run)." >&2
+      exit 1
+    fi
+    if [ "${ALLOW_TAGGED_HEAD}" -eq 0 ]; then
+      EXISTING_TAGS="$(git tag --points-at HEAD 2>/dev/null || true)"
+      if [ -n "${EXISTING_TAGS}" ]; then
+        echo "ERROR: HEAD is already tagged (${EXISTING_TAGS//$'\n'/, }). Refusing duplicate release deploy (pass --dry-run or -Drelease.allowTaggedHead=true to override)." >&2
+        exit 1
+      fi
+    fi
+    HEAD_DATE="$(git show -s --format=%cs HEAD 2>/dev/null || true)"
+  fi
+  if [ "${ALLOW_STALE_TIMESTAMP}" -eq 0 ] && [ -n "${HEAD_DATE}" ] && [ -f "pom.xml" ]; then
+    OUTPUT_TIMESTAMP="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.build.outputTimestamp 2>/dev/null || true)"
+    case "${OUTPUT_TIMESTAMP}" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*)
+        TS_DATE="${OUTPUT_TIMESTAMP:0:10}"
+        if [[ "${TS_DATE}" < "${HEAD_DATE}" ]]; then
+          echo "ERROR: pom.xml <project.build.outputTimestamp> (${OUTPUT_TIMESTAMP}) predates HEAD commit date (${HEAD_DATE}). Update it before cutting a release (pass --dry-run or -Drelease.allowStaleTimestamp=true to override)." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  fi
+  # Enforce -Prelease RequireReleaseVersion before caller args so -Drelease.allowSnapshot=true overrides.
+  MVN_ARGS=("-Drelease.allowSnapshot=false" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"})
+else
+  # Single --dry-run rule: always append after caller args so Maven's last -D wins.
+  MVN_ARGS=(${PASS_ARGS[@]+"${PASS_ARGS[@]}"} "-Dcentral.skipUpload=true")
+fi
+
 mvn clean deploy -Prelease \
   -Dmaven.build.cache.enabled=false \
   -Dantlr.testinprocess=true \
   -DJDK_SOURCE_ROOT=../runtime/Java/src \
   -Dperformance.package= \
-  ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+  "${MVN_ARGS[@]}"

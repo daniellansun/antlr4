@@ -4,6 +4,10 @@ set -euo pipefail
 # End-to-end verification for the GraalVM Native Image ANTLR 4 Tool CLI.
 # Works on both Linux and Windows (Git Bash / MSYS2).
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib-artifacts.sh
+source "${SCRIPT_DIR}/lib-artifacts.sh"
+
 IS_WINDOWS=0
 if [ "${RUNNER_OS:-}" = "Windows" ]; then
   IS_WINDOWS=1
@@ -21,25 +25,6 @@ to_host_path() {
   fi
 }
 
-find_single_file() {
-  local dir="$1"
-  local pattern="$2"
-  local found=""
-  local count=0
-  local candidate
-  for candidate in "${dir}"/${pattern}; do
-    if [ -f "${candidate}" ]; then
-      found="${candidate}"
-      count=$((count + 1))
-    fi
-  done
-  if [ "${count}" -ne 1 ]; then
-    echo "ERROR: Expected exactly 1 file matching ${dir}/${pattern}, found ${count}" >&2
-    exit 1
-  fi
-  printf '%s' "${found}"
-}
-
 if [ -n "${NATIVE_BIN:-}" ]; then
   CLI_BIN="${NATIVE_BIN}"
 elif [ "${IS_WINDOWS}" -eq 1 ]; then
@@ -53,22 +38,8 @@ if [ ! -f "${CLI_BIN}" ] || [ ! -x "${CLI_BIN}" ]; then
   exit 1
 fi
 
-COMPLETE_JAR="$(find_single_file "tool/target" "antlr4-*-complete.jar")"
-RUNTIME_JAR=""
-RUNTIME_COUNT=0
-for candidate in runtime/Java/target/antlr4-runtime-*.jar; do
-  case "${candidate}" in
-    *-sources.jar|*-javadoc.jar|*-tests.jar) continue ;;
-  esac
-  if [ -f "${candidate}" ]; then
-    RUNTIME_JAR="${candidate}"
-    RUNTIME_COUNT=$((RUNTIME_COUNT + 1))
-  fi
-done
-if [ "${RUNTIME_COUNT}" -ne 1 ]; then
-  echo "ERROR: Expected exactly 1 packaged antlr4-runtime JAR under runtime/Java/target/, found ${RUNTIME_COUNT}" >&2
-  exit 1
-fi
+COMPLETE_JAR="$(find_complete_jar)"
+RUNTIME_JAR="$(find_runtime_jar)"
 
 if [ -n "${GRAALVM_HOME:-}" ]; then
   GRAAL_PREFIX="$(to_host_path "${GRAALVM_HOME}")"

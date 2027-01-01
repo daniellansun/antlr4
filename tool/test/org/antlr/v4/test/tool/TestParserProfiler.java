@@ -21,13 +21,8 @@ import java.util.Arrays;
 
 import static org.junit.Assert.assertEquals;
 
-public class TestParserProfiler extends BaseTest {
+public class TestParserProfiler extends InMemoryToolTest {
 	LexerGrammar lg;
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
 
 	@Override
 	public void setUp() throws Exception {

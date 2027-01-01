@@ -11,11 +11,22 @@ import org.antlr.v4.runtime.misc.Func1;
 import org.antlr.v4.runtime.misc.Predicate;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 
 public class UtilsTest {
+
+	@Rule
+	public final TemporaryFolder tmp = new TemporaryFolder();
 
 	@Test
 	public void testStripFileExtension() {
@@ -133,5 +144,62 @@ public class UtilsTest {
 
 		Utils.setSize(strings, 4);
 		Assert.assertEquals(4, strings.size());
+	}
+
+	@Test
+	public void testWriteIfChanged() throws IOException {
+		Path target = tmp.getRoot().toPath().resolve("sub").resolve("nested").resolve("payload.bin");
+		byte[] v1 = "alpha".getBytes(StandardCharsets.UTF_8);
+		Assert.assertTrue("First write should create missing parents and return true",
+			Utils.writeIfChanged(target, v1));
+		Assert.assertArrayEquals(v1, Files.readAllBytes(target));
+
+		// Backdate mtime by 10s so 1-second timestamp granularity cannot false-pass.
+		FileTime backdated = FileTime.fromMillis(Math.max(1000L, System.currentTimeMillis() - 10_000L));
+		Files.setLastModifiedTime(target, backdated);
+		FileTime beforeSkip = Files.getLastModifiedTime(target);
+		Assert.assertFalse("Byte-identical rewrite must return false",
+			Utils.writeIfChanged(target, v1.clone()));
+		Assert.assertEquals("Byte-identical rewrite must preserve mtime",
+			beforeSkip, Files.getLastModifiedTime(target));
+
+		// Same length, different content -> must overwrite.
+		byte[] v2SameLen = "omega".getBytes(StandardCharsets.UTF_8);
+		Assert.assertTrue("Same-length changed bytes must rewrite",
+			Utils.writeIfChanged(target, v2SameLen));
+		Assert.assertArrayEquals(v2SameLen, Files.readAllBytes(target));
+
+		// Different length -> must overwrite.
+		byte[] v3DiffLen = "longer-payload".getBytes(StandardCharsets.UTF_8);
+		Assert.assertTrue("Different-length bytes must rewrite",
+			Utils.writeIfChanged(target, v3DiffLen));
+		Assert.assertArrayEquals(v3DiffLen, Files.readAllBytes(target));
+
+		// Blocked parent directory (regular file in ancestor path) -> IOException.
+		File blocker = tmp.newFile("blocker.file");
+		Path blocked = blocker.toPath().resolve("child").resolve("out.bin");
+		try {
+			Utils.writeIfChanged(blocked, v1);
+			Assert.fail("Expected IOException when parent path is blocked by a regular file");
+		}
+		catch (IOException expected) {
+			// expected
+		}
+
+		// Null arguments -> NullPointerException.
+		try {
+			Utils.writeIfChanged(null, v1);
+			Assert.fail("Expected NullPointerException for null output");
+		}
+		catch (NullPointerException expected) {
+			// expected
+		}
+		try {
+			Utils.writeIfChanged(target, null);
+			Assert.fail("Expected NullPointerException for null bytes");
+		}
+		catch (NullPointerException expected) {
+			// expected
+		}
 	}
 }

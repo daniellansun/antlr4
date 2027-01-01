@@ -31,12 +31,7 @@ import static org.junit.Assert.assertTrue;
  * combined grammars, fragments, negation, Unicode properties, diagnostics (180/185/187),
  * and zero-overhead default behavior.
  */
-public class TestCaseInsensitiveOption extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestCaseInsensitiveOption extends InMemoryToolTest {
 
 	private static List<String> lexTokenNames(LexerGrammar lg, String input) {
 		LexerInterpreter lexer = lg.createLexerInterpreter(CharStreams.fromString(input));

@@ -17,12 +17,7 @@ import static org.junit.Assert.assertTrue;
  * Test parser execution (labels, closures, greedy/non-greedy loops, EOF handling,
  * mode tags, attribute init, and generated match helpers).
  */
-public class TestParserExec extends BaseTest {
-
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestParserExec extends InMemoryToolTest {
 
 	private static final String ID_INT_WS = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+;\nWS : (' '|'\\n') -> skip ;\n";
 	private static final String ID_WS = "ID : 'a'..'z'+ ;\nWS : (' '|'\\n') -> skip ;\n";

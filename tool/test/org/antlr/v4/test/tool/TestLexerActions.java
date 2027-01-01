@@ -10,11 +10,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 
-public class TestLexerActions extends BaseTest {
-	@Override
-	protected boolean useInMemoryPipeline() {
-		return true;
-	}
+public class TestLexerActions extends InMemoryToolTest {
 	// ----- ACTIONS --------------------------------------------------------
 
 	@Test public void testActionExecutedInDFA() throws Exception {
