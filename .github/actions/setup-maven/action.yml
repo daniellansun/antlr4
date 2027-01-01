@@ -73,9 +73,37 @@ runs:
             exit 1
           fi
 
-          unzip -qq "${TMP_ZIP}" -d "${STAGE_DIR}"
-          if [ ! -x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn" ]; then
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -qq "${TMP_ZIP}" -d "${STAGE_DIR}"
+          elif command -v pwsh >/dev/null 2>&1; then
+            WIN_ZIP="$(cygpath -w "${TMP_ZIP}")"
+            WIN_STAGE="$(cygpath -w "${STAGE_DIR}")"
+            WIN_ZIP="${WIN_ZIP}" WIN_STAGE="${WIN_STAGE}" pwsh -NoProfile -NonInteractive -Command \
+              'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:WIN_ZIP, $env:WIN_STAGE)'
+          elif command -v powershell.exe >/dev/null 2>&1; then
+            WIN_ZIP="$(cygpath -w "${TMP_ZIP}")"
+            WIN_STAGE="$(cygpath -w "${STAGE_DIR}")"
+            WIN_ZIP="${WIN_ZIP}" WIN_STAGE="${WIN_STAGE}" powershell.exe -NoProfile -NonInteractive -Command \
+              'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:WIN_ZIP, $env:WIN_STAGE)'
+          elif [ -n "${JAVA_HOME:-}" ]; then
+            JAVA_HOME_POSIX="${JAVA_HOME}"
+            TMP_ZIP_HOST="${TMP_ZIP}"
+            if command -v cygpath >/dev/null 2>&1; then
+              JAVA_HOME_POSIX="$(cygpath -u "${JAVA_HOME}")"
+              TMP_ZIP_HOST="$(cygpath -m "${TMP_ZIP}")"
+            fi
+            (cd "${STAGE_DIR}" && "${JAVA_HOME_POSIX}/bin/jar" xf "${TMP_ZIP_HOST}")
+          else
+            echo "::error::No ZIP extractor available (unzip, pwsh, powershell.exe, or jar)" >&2
+            exit 1
+          fi
+          if [ ! -f "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn" ]; then
             echo "::error::Extracted archive missing apache-maven-${MAVEN_VERSION}/bin/mvn" >&2
+            exit 1
+          fi
+          chmod +x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn"
+          if [ ! -x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn" ]; then
+            echo "::error::Extracted apache-maven-${MAVEN_VERSION}/bin/mvn is not executable" >&2
             exit 1
           fi
           if [ "${RUNNER_OS:-Linux}" = "Windows" ] && [ ! -f "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" ]; then
