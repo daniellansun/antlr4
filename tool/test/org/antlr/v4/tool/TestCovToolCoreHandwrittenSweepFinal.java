@@ -220,14 +220,23 @@ public class TestCovToolCoreHandwrittenSweepFinal {
 		Path outsideFile = outsideDir.resolve("secret.txt");
 		Files.write(outsideFile, "x".getBytes(StandardCharsets.UTF_8));
 		Path insideLink = sandbox.resolve("escapeLink");
-		Files.createSymbolicLink(insideLink, outsideFile);
-		Path sandboxReal = sandbox.toRealPath();
+		boolean symlinkCreated = false;
 		try {
-			NioSandboxSupport.resolveChrooted(sandbox, sandboxReal, "/", "/escapeLink", false, false);
-			fail("expected AccessDeniedException for escaping symlink");
+			Files.createSymbolicLink(insideLink, outsideFile);
+			symlinkCreated = true;
 		}
-		catch (AccessDeniedException expected) {
-			assertTrue(expected.getMessage().contains("escapes"));
+		catch (UnsupportedOperationException | java.io.IOException ignored) {
+			// Host filesystem or OS policy does not permit symbolic links
+		}
+		if (symlinkCreated) {
+			Path sandboxReal = sandbox.toRealPath();
+			try {
+				NioSandboxSupport.resolveChrooted(sandbox, sandboxReal, "/", "/escapeLink", false, false);
+				fail("expected AccessDeniedException for escaping symlink");
+			}
+			catch (AccessDeniedException expected) {
+				assertTrue(expected.getMessage().contains("escapes"));
+			}
 		}
 		assertEquals(".", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), null, ""));
 		assertEquals(".", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), "", ""));

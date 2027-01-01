@@ -369,7 +369,8 @@ public class TestCovToolCorePipelineAndNio {
 			catch (Error expected) {
 				assertEquals("ANTLR ErrorManager panic", expected.getMessage());
 			}
-			assertTrue(cap.err().contains("panic detail line2"));
+			assertTrue(cap.err().replace("\r", "").contains("panic detail line2"));
+			assertFalse(cap.err().contains("panic detail\nline2"));
 
 			// Custom incomplete .stg format via TCCL exercises verifyFormat() missing location/message/report + fallback to antlr
 			ClassLoader prevCl = Thread.currentThread().getContextClassLoader();

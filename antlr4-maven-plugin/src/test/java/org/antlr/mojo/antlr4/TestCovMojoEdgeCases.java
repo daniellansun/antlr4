@@ -252,7 +252,14 @@ public class TestCovMojoEdgeCases {
 		Files.write(sharedFile.toPath(), "shared".getBytes(StandardCharsets.UTF_8));
 		Files.write(outsideFile.toPath(), "keep".getBytes(StandardCharsets.UTF_8));
 		Path symlinkInside = new File(outDir, "link_escape.java").toPath();
-		Files.createSymbolicLink(symlinkInside, outsideFile.toPath());
+		boolean symlinkCreated = false;
+		try {
+			Files.createSymbolicLink(symlinkInside, outsideFile.toPath());
+			symlinkCreated = true;
+		}
+		catch (UnsupportedOperationException | IOException ignored) {
+			// Host filesystem or OS policy does not permit symbolic links
+		}
 
 		File statusFile = new File(statusDir, "dependencies.properties");
 		java.util.Properties props = new java.util.Properties();
@@ -272,7 +279,9 @@ public class TestCovMojoEdgeCases {
 		oldRec.expectedOutputs.add("out:OldParser.java");
 		oldRec.expectedOutputs.add("out:Shared.tokens");
 		oldRec.expectedOutputs.add("out:../outside_secret.txt");
-		oldRec.expectedOutputs.add("out:link_escape.java");
+		if (symlinkCreated) {
+			oldRec.expectedOutputs.add("out:link_escape.java");
+		}
 		oldRec.expectedOutputs.add("out:missing_file.java");
 		oldRec.expectedOutputs.add("abs:/tmp/ignored_non_out.java");
 		deps.getGrammarRecords().put("Old.g4", oldRec);

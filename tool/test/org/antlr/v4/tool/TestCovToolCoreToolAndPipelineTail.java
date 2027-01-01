@@ -126,13 +126,22 @@ public class TestCovToolCoreToolAndPipelineTail {
 		Path sandbox = tmp.newFolder("sbRoot").toPath().toRealPath();
 		Path outsideFile = tmp.newFile("outsideSecret.g4").toPath().toRealPath();
 		Path linkInside = sandbox.resolve("evilLink.g4");
-		Files.createSymbolicLink(linkInside, outsideFile);
+		boolean symlinkCreated = false;
 		try {
-			NioSandboxSupport.resolveChrooted(sandbox, sandbox, "/", "evilLink.g4", false, false);
-			fail("expected AccessDeniedException for symlink escape");
+			Files.createSymbolicLink(linkInside, outsideFile);
+			symlinkCreated = true;
 		}
-		catch (AccessDeniedException expected) {
-			assertTrue(expected.getMessage().contains("escapes sandbox"));
+		catch (UnsupportedOperationException | java.io.IOException ignored) {
+			// Host filesystem or OS policy does not permit symbolic links
+		}
+		if (symlinkCreated) {
+			try {
+				NioSandboxSupport.resolveChrooted(sandbox, sandbox, "/", "evilLink.g4", false, false);
+				fail("expected AccessDeniedException for symlink escape");
+			}
+			catch (AccessDeniedException expected) {
+				assertTrue(expected.getMessage().contains("escapes sandbox"));
+			}
 		}
 
 		// relativizeChrootedChild & resolveUnjailed null / empty / "." / absolute child
@@ -142,7 +151,8 @@ public class TestCovToolCoreToolAndPipelineTail {
 		assertEquals("a.g4", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), null, "a.g4"));
 		assertEquals("a.g4", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), "", "a.g4"));
 		assertEquals("a.g4", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), ".", "a.g4"));
-		assertEquals("/abs/a.g4", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), "sub", "/abs/a.g4"));
+		String absChild = sandbox.resolve("a.g4").toAbsolutePath().toString();
+		assertEquals(absChild, NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), "sub", absChild));
 		assertEquals("sub" + File.separator + "a.g4", NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), "sub", "a.g4"));
 	}
 

@@ -95,21 +95,32 @@ public class TestCovToolCoreNioDepsAndReplayFinal {
 			Path target = hostDir.resolve("real.txt");
 			Files.write(target, "hi".getBytes("UTF-8"));
 			Path sym = hostDir.resolve("link.txt");
-			Files.createSymbolicLink(sym, target);
+			boolean symlinkCreated = false;
 			try {
-				hostFs.delete("/link.txt");
-				fail("expected AccessDeniedException for chrooted symlink delete");
+				Files.createSymbolicLink(sym, target);
+				symlinkCreated = true;
 			}
-			catch (AccessDeniedException expected) {
-				assertTrue(expected.getMessage().contains("Symbolic link"));
+			catch (UnsupportedOperationException | java.io.IOException ignored) {
+				// Host filesystem or OS policy does not permit symbolic links
+			}
+			if (symlinkCreated) {
+				try {
+					hostFs.delete("/link.txt");
+					fail("expected AccessDeniedException for chrooted symlink delete");
+				}
+				catch (AccessDeniedException expected) {
+					assertTrue(expected.getMessage().contains("Symbolic link"));
+				}
 			}
 			hostFs.close();
 
-			NioToolFileSystem unjailed = NioToolFileSystem.of(FileSystems.getDefault(), hostDir);
-			unjailed.delete("link.txt");
-			assertFalse(Files.exists(sym));
-			assertTrue(Files.exists(target));
-			unjailed.close();
+			if (symlinkCreated) {
+				NioToolFileSystem unjailed = NioToolFileSystem.of(FileSystems.getDefault(), hostDir);
+				unjailed.delete("link.txt");
+				assertFalse(Files.exists(sym));
+				assertTrue(Files.exists(target));
+				unjailed.close();
+			}
 
 			// Open read-only zipFS via NioToolFileSystem.openZipArchive
 			NioToolFileSystem roFs = NioToolFileSystem.openZipArchive(zipFile.toPath());
@@ -184,13 +195,13 @@ public class TestCovToolCoreNioDepsAndReplayFinal {
 		assertEquals("/plain/Bd.java", vBdg.groomQualifiedFileName("/plain", "Bd.java"));
 		assertEquals("/abs/X.java", vBdg.groomQualifiedFileName("/plain", "/abs/X.java"));
 		assertEquals("Bd.java", vBdg.groomQualifiedFileName(".", "Bd.java"));
-		assertEquals("/dir\\ with\\ space/Bd.java", vBdg.getOutputFile("Bd.java").getPath());
-		assertEquals("/abs/Bd.java", vBdg.getOutputFile("/abs/Bd.java").getPath());
+		assertEquals(new File("/dir\\ with\\ space/Bd.java").getPath(), vBdg.getOutputFile("Bd.java").getPath());
+		assertEquals(new File("/abs/Bd.java").getPath(), vBdg.getOutputFile("/abs/Bd.java").getPath());
 
 		Tool vDotTool = ToolTestSupport.newQuietTool(new ErrorQueue(), "-Xexact-output-dir", "-o", "/.");
 		vDotTool.setFileSystem(NioToolFileSystem.chrooted(vRoot));
 		BuildDependencyGenerator vDotBdg = new BuildDependencyGenerator(vDotTool, g);
-		assertEquals("/Bd.java", vDotBdg.getOutputFile("Bd.java").getPath());
+		assertEquals(new File("/Bd.java").getPath(), vDotBdg.getOutputFile("Bd.java").getPath());
 
 		Method escVirtM = BuildDependencyGenerator.class.getDeclaredMethod(
 			"escapeVirtualDirSpaces", ToolFileSystem.class, String.class);

@@ -40,7 +40,7 @@ public class TestCovAtnConcurrencyLocksIter5 {
 
 	private static void awaitBlocked(Thread t) {
 		long deadline = System.nanoTime() + WAIT_NANOS;
-		while (t.getState() != Thread.State.BLOCKED && t.isAlive() && System.nanoTime() < deadline) {
+		while (t.getState() != Thread.State.BLOCKED && t.isAlive() && System.nanoTime() - deadline < 0L) {
 			Thread.yield();
 		}
 		assertEquals("Expected worker thread to block on monitor", Thread.State.BLOCKED, t.getState());

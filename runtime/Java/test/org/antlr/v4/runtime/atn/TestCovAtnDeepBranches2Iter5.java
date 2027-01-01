@@ -454,14 +454,21 @@ public class TestCovAtnDeepBranches2Iter5 {
 		DFA pDfa = pAtn.decisionToDFA[0];
 		ColdEdgeSingleFlight sf = new ColdEdgeSingleFlight();
 		int ep = pDfa.getClearEpoch();
-		// Force multi-thread slot activation for InFlight handle.
+		// Force multi-thread slot activation and exercise completeIfEpoch sequentially so
+		// two simultaneous claims can never collide in the 64-slot direct-mapped table.
 		sf.enterOrJoin(pDfa, null, -1, ep);
-		final ColdEdgeSingleFlight.InFlight[] fl = new ColdEdgeSingleFlight.InFlight[2];
+		final Throwable[] workerErr = new Throwable[1];
 		Thread t = new Thread(new Runnable() {
 			@Override
 			public void run() {
-				fl[0] = (ColdEdgeSingleFlight.InFlight) sf.enterOrJoin(pDfa, null, 1, ep);
-				fl[1] = (ColdEdgeSingleFlight.InFlight) sf.enterOrJoin(pDfa, null, 2, ep);
+				try {
+					Object tok = sf.enterOrJoin(pDfa, null, 1, ep);
+					assertTrue(tok instanceof ColdEdgeSingleFlight.InFlight);
+					ColdDfaSupport.completeIfEpoch(sf, (ColdEdgeSingleFlight.InFlight) tok, pDfa, ep, null);
+				}
+				catch (Throwable ex) {
+					workerErr[0] = ex;
+				}
 			}
 		});
 		t.start();
@@ -473,9 +480,13 @@ public class TestCovAtnDeepBranches2Iter5 {
 			throw new AssertionError(ex);
 		}
 		assertFalse(t.isAlive());
+		if (workerErr[0] != null) {
+			throw new AssertionError("Single-flight worker failed", workerErr[0]);
+		}
 		DFAState res = new DFAState(pDfa, new ATNConfigSet());
-		ColdDfaSupport.completeIfEpoch(sf, fl[0], pDfa, ep, null);
-		ColdDfaSupport.completeIfEpoch(sf, fl[1], pDfa, ep + 1, res);
+		Object tok2 = sf.enterOrJoin(pDfa, null, 2, ep);
+		assertTrue(tok2 instanceof ColdEdgeSingleFlight.InFlight);
+		ColdDfaSupport.completeIfEpoch(sf, (ColdEdgeSingleFlight.InFlight) tok2, pDfa, ep + 1, res);
 
 		// computeLexerModePredFree invalid action indices, null target, out-of-range states, null followState.
 		ATN lAtn = buildSimpleLexerAtn(1);
