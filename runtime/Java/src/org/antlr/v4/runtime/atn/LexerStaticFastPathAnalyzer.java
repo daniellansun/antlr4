@@ -612,7 +612,7 @@ final class LexerStaticFastPathAnalyzer {
 
 	/**
 	 * Scans non-epsilon transitions of {@code st}, returning
-	 * {@code (anyLoopCandidate ? 0x100 : 0) | totalTrans}, or {@code -1} on >64 bailout.
+	 * {@code (anyLoopCandidate ? 0x100 : 0) | totalTrans}, or {@code -1} on {@code > 64} bailout.
 	 */
 	private static int scanStateTransitions(@NotNull ATNConfigSet src,
 											int nConfigs,

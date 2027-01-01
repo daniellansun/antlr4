@@ -73,7 +73,7 @@ public class InterpreterDataReader {
 	 * ...
 	 *
 	 * atn:
-	 * <a single line with comma separated int values> enclosed in a pair of squared brackets.
+	 * {@code <a single line with comma separated int values>} enclosed in a pair of squared brackets.
 	 *
 	 * Data for a parser does not contain channel and mode names.
 	 *

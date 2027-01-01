@@ -4,7 +4,7 @@
   ~ can be found in the LICENSE.txt file in the project root.
   -->
 
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
@@ -27,7 +27,7 @@
           Maven resolves it from the repository rather than introducing a
           reactor cycle (antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime).
         -->
-        <antlr4.bootstrap.version>4.13.2.23</antlr4.bootstrap.version>
+        <antlr4.bootstrap.version>4.13.2.24</antlr4.bootstrap.version>
     </properties>
 
     <dependencies>
@@ -39,7 +39,6 @@
         <dependency>
             <groupId>org.apache.felix</groupId>
             <artifactId>org.apache.felix.framework</artifactId>
-            <version>7.0.5</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -75,6 +74,7 @@
                                             <include name="org/antlr/v4/runtime/misc/Nullable.java"/>
                                             <include name="org/antlr/v4/runtime/misc/NullUsageProcessor.java"/>
                                             <compilerarg value="-proc:none"/>
+                                            <compilerarg value="-Xlint:-options"/>
                                         </javac>
                                     </target>
                                 </configuration>
@@ -113,17 +113,16 @@
         </resources>
 
         <testSourceDirectory>test</testSourceDirectory>
-        <testResources>
-            <testResource>
-                <directory>test</directory>
-            </testResource>
-        </testResources>
 
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <executions>
+                    <!--
+                      default-testCompile inherits root <proc>none</proc>, preventing JDK 8-22 SPI
+                      auto-discovery of RuleDependencyProcessor on intentionally broken fixtures.
+                    -->
                     <execution>
                         <id>default-compile</id>
                         <phase>compile</phase>
@@ -132,10 +131,12 @@
                         </goals>
                         <configuration>
                             <!--
-                              combine.children="append" preserves root -Xlint/-Xlint:-serial while running
-                              Pass 2 with the Pass 1 NullUsageProcessor. -Xlint:-processing silences the
+                              Clear inherited <proc>none</proc> on Pass 2 so NullUsageProcessor runs;
+                              combine.children="append" preserves root -Xlint/-Xlint:-serial (and
+                              jdk9plus-release -Xlint:-options), while -Xlint:-processing silences the
                               unavoidable unclaimed SupportedAnnotationTypes notice on the two processors.
                             -->
+                            <proc combine.self="override"/>
                             <compilerArgs combine.children="append">
                                 <arg>-processorpath</arg>
                                 <arg>${project.build.directory}/null-processor-classes</arg>
@@ -145,28 +146,12 @@
                             </compilerArgs>
                         </configuration>
                     </execution>
-                    <execution>
-                        <id>default-testCompile</id>
-                        <phase>test-compile</phase>
-                        <goals>
-                            <goal>testCompile</goal>
-                        </goals>
-                        <configuration>
-                            <!--
-                              Prevents JDK 8-22 SPI auto-discovery of RuleDependencyProcessor from failing
-                              on intentionally broken @RuleDependency fixtures and avoids -Xlint:processing
-                              warnings on JUnit annotations.
-                            -->
-                            <proc>none</proc>
-                        </configuration>
-                    </execution>
                 </executions>
             </plugin>
 
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>templating-maven-plugin</artifactId>
-                <version>3.2.1</version>
                 <configuration>
                     <sourceDirectory>${project.basedir}/src-templates</sourceDirectory>
                     <outputDirectory>${project.build.directory}/generated-sources/java-templates</outputDirectory>
@@ -191,7 +176,7 @@
                 <artifactId>antlr4-maven-plugin</artifactId>
                 <version>${antlr4.bootstrap.version}</version>
                 <configuration>
-                    <sourceDirectory>src</sourceDirectory>
+                    <sourceDirectory>${project.basedir}/src</sourceDirectory>
                 </configuration>
                 <executions>
                     <execution>
@@ -233,7 +218,7 @@
                         </configuration>
                     </execution>
 
-                    <!-- Fail the build if the runtime jar lacks JPMS Automatic-Module-Name or includes any HPPC/shaded entries. -->
+                    <!-- Fail the build if the runtime jar lacks JPMS Automatic-Module-Name, META-INF/LICENSE.txt, or includes any forbidden entries. -->
                     <execution>
                         <id>verify-runtime-jar</id>
                         <phase>verify</phase>
@@ -262,17 +247,30 @@
                                         </not>
                                     </condition>
                                 </fail>
-                                <resourcecount property="forbidden.hppc.count">
+                                <resourcecount property="runtime.license.count">
+                                    <zipfileset src="${runtime.jar}">
+                                        <include name="META-INF/LICENSE.txt"/>
+                                    </zipfileset>
+                                </resourcecount>
+                                <fail message="Runtime jar must contain exactly one META-INF/LICENSE.txt entry (count=${runtime.license.count})">
+                                    <condition>
+                                        <not>
+                                            <equals arg1="${runtime.license.count}" arg2="1"/>
+                                        </not>
+                                    </condition>
+                                </fail>
+                                <resourcecount property="forbidden.entries.count">
                                     <zipfileset src="${runtime.jar}">
                                         <include name="com/carrotsearch/**"/>
                                         <include name="org/antlr/v4/runtime/shaded/**"/>
                                         <include name="it/unimi/dsi/fastutil/**"/>
+                                        <include name="com/ibm/icu/**"/>
                                     </zipfileset>
                                 </resourcecount>
-                                <fail message="Runtime jar contains forbidden HPPC or shaded entries (count=${forbidden.hppc.count})">
+                                <fail message="Runtime jar contains forbidden HPPC, ICU4J, fastutil, or shaded entries (count=${forbidden.entries.count})">
                                     <condition>
                                         <not>
-                                            <equals arg1="${forbidden.hppc.count}" arg2="0"/>
+                                            <equals arg1="${forbidden.entries.count}" arg2="0"/>
                                         </not>
                                     </condition>
                                 </fail>
@@ -344,20 +342,29 @@
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <forkCount>${surefire.forkCount}</forkCount>
+                    <reuseForks>true</reuseForks>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <antlr4.runtime.jar>${project.build.directory}/${project.build.finalName}.jar</antlr4.runtime.jar>
+                        <antlr4.project.version>${project.version}</antlr4.project.version>
+                        <antlr4.output.timestamp>${project.build.outputTimestamp}</antlr4.output.timestamp>
+                    </systemPropertyVariables>
+                </configuration>
                 <executions>
                     <execution>
                         <goals>
                             <goal>integration-test</goal>
                             <goal>verify</goal>
                         </goals>
-                        <configuration>
-                            <systemPropertyVariables>
-                                <antlr4.runtime.jar>${project.build.directory}/${project.build.finalName}.jar</antlr4.runtime.jar>
-                                <antlr4.project.version>${project.version}</antlr4.project.version>
-                                <antlr4.output.timestamp>${project.build.outputTimestamp}</antlr4.output.timestamp>
-                            </systemPropertyVariables>
-                        </configuration>
                     </execution>
                 </executions>
             </plugin>

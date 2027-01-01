@@ -29,22 +29,78 @@ env:
   MAVEN_SHA512: 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3'
 
 jobs:
+  changes:
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          CHANGED=""
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA:-}" ]; then
+            CHANGED="$(git diff --name-only "${PR_BASE_SHA}...HEAD" 2>/dev/null || true)"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] \
+              && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only "${PUSH_BEFORE}" HEAD 2>/dev/null || true)"
+          fi
+
+          CODE_CHANGED="false"
+          if [ -z "${CHANGED}" ]; then
+            # Fail-safe: initial/tag/force push or unknown diff range always runs full CI.
+            CODE_CHANGED="true"
+          else
+            while IFS= read -r path; do
+              [ -z "${path}" ] && continue
+              # Only pure documentation and agent metadata paths are skippable.
+              # LICENSE.txt is intentionally NOT skipped because it is packaged into published JARs.
+              case "${path}" in
+                doc/*|.agents/*|README.md|CONTRIBUTING.md)
+                  ;;
+                *)
+                  if [[ "${path}" != */* && "${path}" == *.md ]]; then
+                    :
+                  else
+                    CODE_CHANGED="true"
+                    break
+                  fi
+                  ;;
+              esac
+            done <<< "${CHANGED}"
+          fi
+          echo "code=${CODE_CHANGED}" >> "${GITHUB_OUTPUT}"
+          echo "Path classification result: code=${CODE_CHANGED}"
+          printf '%s\n' "${CHANGED:-<fallback: full build>}"
+
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-24.04, windows-2025]
         java: ["8", "11", "17", "21", "25"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Test JDK (${{ matrix.java }})
         id: setup-test-java
         if: matrix.java != '8'
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: ${{ matrix.java }}
@@ -52,7 +108,7 @@ jobs:
           cache-jdk: true
       - name: Set up Build JDK (8)
         id: setup-build-java
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: '8'
@@ -83,42 +139,25 @@ jobs:
             "${TEST_JVM}" -version
           fi
       - name: Verify with Maven (Linux JDK 8 + JaCoCo)
-        if: matrix.os == 'ubuntu-22.04' && matrix.java == '8'
+        if: runner.os == 'Linux' && matrix.java == '8'
         shell: bash
-        env:
-          # JVM opts for Maven + surefire/failsafe forks; headless avoids AWT crashes on CI runners
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
-        # ENABLE_JACOCO must be a Maven property (profile activation), not only a JVM flag.
-        # JDK_SOURCE_ROOT is resolved relative to each module's basedir (tool/ -> ../runtime/Java/src).
-        # performance.package= keeps TestPerformance from scanning a large package tree.
-        run: >
-          mvn verify
-          -DENABLE_JACOCO=true
-          -Dantlr.testinprocess=true
-          -Djava.awt.headless=true
-          -DJDK_SOURCE_ROOT=../runtime/Java/src
-          -Dperformance.package=
+        # .mvn/jvm.config supplies -Xmx1g -Djava.awt.headless=true for Maven;
+        # root pom.xml supplies -ea -Djava.awt.headless=true, antlr.testinprocess=true,
+        # JDK_SOURCE_ROOT, and performance.package= to Surefire/Failsafe forks.
+        run: mvn verify -DENABLE_JACOCO=true
         timeout-minutes: 60
       - name: Verify with Maven (Windows JDK 8)
-        if: matrix.os != 'ubuntu-22.04' && matrix.java == '8'
+        if: runner.os == 'Windows' && matrix.java == '8'
         shell: bash
-        env:
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
-        run: >
-          mvn verify
-          -DargLine="-ea -Djava.awt.headless=true"
-          -Dantlr.testinprocess=true
-          -DJDK_SOURCE_ROOT=../runtime/Java/src
-          -Dperformance.package=
+        run: mvn verify
         timeout-minutes: 60
       - name: Verify with Maven (Built with JDK 8, Run on JDK ${{ matrix.java }})
         if: matrix.java != '8'
         shell: bash
         env:
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
           TEST_JAVA_HOME: ${{ steps.setup-test-java.outputs.path }}
         # Maven compiles and packages with JDK 8 (major 52), while Surefire/Failsafe fork
-        # the target JDK (11/17/21/25) via -Djvm to execute all reactor unit & OSGi/packaging ITs.
+        # the target JDK (11/17/21/25) via -Djvm with -ea and headless from root pom.xml.
         run: |
           set -euo pipefail
           if [ "${RUNNER_OS}" = "Windows" ]; then
@@ -126,73 +165,383 @@ jobs:
           else
             TEST_JVM="${TEST_JAVA_HOME}/bin/java"
           fi
-          mvn verify \
-            -Djvm="${TEST_JVM}" \
-            -DargLine="-ea -Djava.awt.headless=true" \
-            -Dantlr.testinprocess=true \
-            -DJDK_SOURCE_ROOT=../runtime/Java/src \
-            -Dperformance.package=
+          mvn verify -Djvm="${TEST_JVM}"
         timeout-minutes: 60
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-22.04' && matrix.java == '8'
-        uses: codecov/codecov-action@v7
+        if: >-
+          runner.os == 'Linux' && matrix.java == '8' &&
+          github.repository == 'daniellansun/antlr4' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           # Comma-separated: v5+ + disable_search treats a YAML block as one
           # path (including the newline), finds nothing, exits 0, and Codecov
           # keeps the previous 47% commit (8cfd017 is 404 on the API).
           disable_search: true
-          files: runtime/Java/target/site/jacoco/jacoco.xml,tool/target/site/jacoco/jacoco.xml
+          files: runtime/Java/target/site/jacoco/jacoco.xml,tool/target/site/jacoco/jacoco.xml,antlr4-maven-plugin/target/site/jacoco/jacoco.xml
           fail_ci_if_error: true
           verbose: true
-      - name: Verify Reproducible Builds & Release Packaging (Gate G5 / -Prelease)
-        if: matrix.os == 'ubuntu-22.04' && matrix.java == '8'
+      - name: Verify Gate G4 Consumer AP & JPMS (--module-path) on JDK ${{ matrix.java }}
+        if: runner.os == 'Linux'
         shell: bash
         env:
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+          MATRIX_JAVA: ${{ matrix.java }}
+          TEST_JAVA_HOME: ${{ steps.setup-test-java.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [ "${MATRIX_JAVA}" = "8" ]; then
+            TARGET_JAVA="${JAVA_HOME}/bin/java"
+            TARGET_JAVAC="${JAVA_HOME}/bin/javac"
+          else
+            TARGET_JAVA="${TEST_JAVA_HOME}/bin/java"
+            TARGET_JAVAC="${TEST_JAVA_HOME}/bin/javac"
+          fi
+
+          RUNTIME_JAR=""
+          RUNTIME_COUNT=0
+          for f in runtime/Java/target/antlr4-runtime-*.jar; do
+            case "${f}" in *-sources.jar|*-javadoc.jar|*-tests.jar) continue ;; esac
+            if [ -f "${f}" ]; then
+              RUNTIME_JAR="${f}"
+              RUNTIME_COUNT=$((RUNTIME_COUNT + 1))
+            fi
+          done
+          if [ "${RUNTIME_COUNT}" -ne 1 ]; then
+            echo "ERROR: Expected 1 antlr4-runtime JAR, found ${RUNTIME_COUNT}" >&2
+            exit 1
+          fi
+
+          TOOL_JAR=""
+          TOOL_COUNT=0
+          for f in tool/target/antlr4-*.jar; do
+            case "${f}" in *-complete.jar|*-sources.jar|*-javadoc.jar|*-tests.jar) continue ;; esac
+            if [ -f "${f}" ]; then
+              TOOL_JAR="${f}"
+              TOOL_COUNT=$((TOOL_COUNT + 1))
+            fi
+          done
+          if [ "${TOOL_COUNT}" -ne 1 ]; then
+            echo "ERROR: Expected 1 modular antlr4 JAR, found ${TOOL_COUNT}" >&2
+            exit 1
+          fi
+
+          COMPLETE_JAR=""
+          COMPLETE_COUNT=0
+          for f in tool/target/antlr4-*-complete.jar; do
+            if [ -f "${f}" ]; then
+              COMPLETE_JAR="${f}"
+              COMPLETE_COUNT=$((COMPLETE_COUNT + 1))
+            fi
+          done
+          if [ "${COMPLETE_COUNT}" -ne 1 ]; then
+            echo "ERROR: Expected 1 antlr4 complete JAR, found ${COMPLETE_COUNT}" >&2
+            exit 1
+          fi
+
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/antlr4-gate-g4-XXXXXX")"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+          mkdir -p "${WORK_DIR}/gen" "${WORK_DIR}/rec" "${WORK_DIR}/ap-valid" "${WORK_DIR}/ap-bad" "${WORK_DIR}/ap-err"
+
+          cat > "${WORK_DIR}/G4Smoke.g4" <<'EOF'
+          grammar G4Smoke;
+          prog : ID EOF ;
+          ID : [a-z]+ ;
+          EOF
+          "${TARGET_JAVA}" -jar "${COMPLETE_JAR}" -no-listener -package g4smoke -Xexact-output-dir \
+            -o "${WORK_DIR}/gen" "${WORK_DIR}/G4Smoke.g4"
+          "${TARGET_JAVAC}" -encoding UTF-8 -proc:none -cp "${RUNTIME_JAR}" -d "${WORK_DIR}/rec" \
+            "${WORK_DIR}/gen/G4SmokeLexer.java" "${WORK_DIR}/gen/G4SmokeParser.java"
+
+          AP_PROC_ARGS=()
+          JAVAC_HELP="$("${TARGET_JAVAC}" --help 2>&1 || true)"
+          case "${JAVAC_HELP}" in
+            *"-proc:{none,only,full}"*) AP_PROC_ARGS=("-proc:full") ;;
+          esac
+
+          # 1. Valid @RuleDependency consumer compiled with -Xlint:all -Werror (SPI AP discovery)
+          cat > "${WORK_DIR}/ValidConsumer.java" <<'EOF'
+          package g4smoke;
+          import org.antlr.v4.runtime.Dependents;
+          import org.antlr.v4.runtime.RuleDependency;
+          public final class ValidConsumer {
+              @RuleDependency(recognizer = G4SmokeParser.class, rule = G4SmokeParser.RULE_prog, version = 0,
+                  dependents = { Dependents.SELF, Dependents.PARENTS })
+              public int ok;
+          }
+          EOF
+          VALID_OUT="$("${TARGET_JAVAC}" -encoding UTF-8 -Xlint:all -Werror \
+            ${AP_PROC_ARGS[@]+"${AP_PROC_ARGS[@]}"} \
+            -cp "${RUNTIME_JAR}:${WORK_DIR}/rec" -d "${WORK_DIR}/ap-valid" \
+            "${WORK_DIR}/ValidConsumer.java" 2>&1)"
+          case "${VALID_OUT}" in
+            *"Validating 1 dependencies on rules in g4smoke.G4SmokeParser"*) ;;
+            *)
+              echo "ERROR: Expected RuleDependencyProcessor NOTE diagnostic:" >&2
+              printf '%s\n' "${VALID_OUT}" >&2
+              exit 1
+              ;;
+          esac
+
+          # 2. Broken @RuleDependency (unknown rule index) must emit exact processor error
+          cat > "${WORK_DIR}/BadRuleConsumer.java" <<'EOF'
+          package g4smoke;
+          import org.antlr.v4.runtime.RuleDependency;
+          public final class BadRuleConsumer {
+              @RuleDependency(recognizer = G4SmokeParser.class, rule = 99, version = 0)
+              public int bad;
+          }
+          EOF
+          set +e
+          BAD_OUT="$("${TARGET_JAVAC}" -encoding UTF-8 -Xlint:all -Werror \
+            ${AP_PROC_ARGS[@]+"${AP_PROC_ARGS[@]}"} \
+            -cp "${RUNTIME_JAR}:${WORK_DIR}/rec" -d "${WORK_DIR}/ap-bad" \
+            "${WORK_DIR}/BadRuleConsumer.java" 2>&1)"
+          BAD_RC=$?
+          set -e
+          if [ "${BAD_RC}" -eq 0 ]; then
+            echo "ERROR: Expected compilation failure for unknown rule index 99" >&2
+            exit 1
+          fi
+          case "${BAD_OUT}" in
+            *"Rule dependency on unknown rule 99@0"*) ;;
+            *)
+              echo "ERROR: Missing expected RuleDependencyProcessor error:" >&2
+              printf '%s\n' "${BAD_OUT}" >&2
+              exit 1
+              ;;
+          esac
+
+          # 3. Unresolved recognizer ErrorType must fail cleanly with zero processor crash
+          cat > "${WORK_DIR}/UnresolvedConsumer.java" <<'EOF'
+          package g4smoke;
+          import org.antlr.v4.runtime.RuleDependency;
+          public final class UnresolvedConsumer {
+              @RuleDependency(recognizer = MissingRecognizer.class, rule = 0, version = 0)
+              public int broken;
+          }
+          EOF
+          set +e
+          ERR_OUT="$("${TARGET_JAVAC}" -encoding UTF-8 \
+            ${AP_PROC_ARGS[@]+"${AP_PROC_ARGS[@]}"} \
+            -cp "${RUNTIME_JAR}:${WORK_DIR}/rec" -d "${WORK_DIR}/ap-err" \
+            "${WORK_DIR}/UnresolvedConsumer.java" 2>&1)"
+          ERR_RC=$?
+          set -e
+          if [ "${ERR_RC}" -eq 0 ]; then
+            echo "ERROR: Expected compilation failure for unresolved MissingRecognizer" >&2
+            exit 1
+          fi
+          case "${ERR_OUT}" in
+            *"NullPointerException"*|*"ClassCastException"*|*"Annotation processing got disabled"*)
+              echo "ERROR: RuleDependencyProcessor crashed on unresolved ErrorType:" >&2
+              printf '%s\n' "${ERR_OUT}" >&2
+              exit 1
+              ;;
+          esac
+          echo "Gate G4 consumer AP check PASSED on JDK ${MATRIX_JAVA}."
+
+          # 4. JPMS --module-path smoke check on JDK 11+
+          if [ "${MATRIX_JAVA}" != "8" ]; then
+            mkdir -p "${WORK_DIR}/jpms/smoke" "${WORK_DIR}/mods"
+            cat > "${WORK_DIR}/jpms/module-info.java" <<'EOF'
+          module antlr4.jpms.smoke {
+              requires org.antlr.antlr4.runtime;
+          }
+          EOF
+            cat > "${WORK_DIR}/jpms/smoke/JpmsSmoke.java" <<'EOF'
+          package smoke;
+          import org.antlr.v4.runtime.CharStreams;
+          import org.antlr.v4.runtime.RuntimeMetaData;
+          import org.antlr.v4.runtime.misc.NotNull;
+          import org.antlr.v4.runtime.misc.Nullable;
+          public final class JpmsSmoke {
+              @Nullable
+              private static String echo(@NotNull String value) { return value; }
+              public static void main(String[] args) {
+                  String text = echo(CharStreams.fromString("jpms:" + RuntimeMetaData.VERSION).toString());
+                  if (text == null || !text.startsWith("jpms:")) {
+                      throw new AssertionError("Unexpected JPMS smoke output: " + text);
+                  }
+                  System.out.println("JPMS module-path OK: " + text);
+              }
+          }
+          EOF
+            "${TARGET_JAVAC}" -encoding UTF-8 -proc:none \
+              --module-path "${RUNTIME_JAR}:${TOOL_JAR}" \
+              -d "${WORK_DIR}/mods" \
+              "${WORK_DIR}/jpms/module-info.java" \
+              "${WORK_DIR}/jpms/smoke/JpmsSmoke.java"
+            "${TARGET_JAVA}" -ea \
+              --module-path "${WORK_DIR}/mods:${RUNTIME_JAR}:${TOOL_JAR}" \
+              --module antlr4.jpms.smoke/smoke.JpmsSmoke
+          fi
+        timeout-minutes: 10
+      - name: Verify Reproducible Builds & Release Packaging (Gate G5 / -Prelease)
+        if: runner.os == 'Linux' && matrix.java == '8'
+        shell: bash
         run: |
           set -euo pipefail
           PROJECT_VER="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.version)"
-          cleanup_non_snapshot() {
-            if [[ "${PROJECT_VER}" != *-SNAPSHOT ]]; then
-              rm -rf "${HOME}/.m2/repository/me/sunlan"/*/"${PROJECT_VER}"
-            fi
+          cleanup_local_repo() {
+            rm -rf "${HOME}/.m2/repository/me/sunlan"/*/"${PROJECT_VER}"
           }
-          trap cleanup_non_snapshot EXIT
+          trap cleanup_local_repo EXIT
           mvn artifact:check-buildplan
-          TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -DskipTests -DskipITs
+          TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -Dmaven.test.skip=true
           TZ=America/Los_Angeles mvn clean verify artifact:compare -Prelease -Dgpg.skip=true \
-            -Dtest=NonExistentUnitTest -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dbuildinfo.ignoreJavadoc=false
+            -Dmaven.test.skip=true -Dbuildinfo.ignoreJavadoc=false
+          # Mandatory Pass-2 non-UTC IT verification using hoisted runtime/Java Failsafe config (MB-20)
+          TZ=America/Los_Angeles mvn -pl runtime/Java test-compile failsafe:integration-test failsafe:verify
         timeout-minutes: 30
-      - name: Verify Windows Release Script (release.bat --dry-run)
-        if: matrix.os != 'ubuntu-22.04' && matrix.java == '8'
+      - name: Verify Linux Release Script (release.sh --dry-run & Guards)
+        if: runner.os == 'Linux' && matrix.java == '8'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_VER="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.version)"
+          FAKE_JDK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/antlr4-fake-jdk25-XXXXXX")"
+          trap 'rm -rf "${FAKE_JDK}"' EXIT
+          mkdir -p "${FAKE_JDK}/bin"
+          cat > "${FAKE_JDK}/bin/java" <<'EOF'
+          #!/usr/bin/env bash
+          echo 'openjdk version "25.0.5" 2026-01-01' >&2
+          EOF
+          chmod +x "${FAKE_JDK}/bin/java"
+
+          if JAVA_HOME=/nonexistent-jdk-path ./release.sh --dry-run >/dev/null 2>&1; then
+            echo "ERROR: release.sh should fail fast when JAVA_HOME does not exist" >&2
+            exit 1
+          fi
+          if JAVA_HOME="${FAKE_JDK}" ./release.sh --dry-run >/dev/null 2>&1; then
+            echo "ERROR: release.sh should reject non-JDK-8 JAVA_HOME by default" >&2
+            exit 1
+          fi
+          case "${PROJECT_VER}" in
+            *-SNAPSHOT)
+              if ./release.sh -Dgpg.skip=true -Dmaven.test.skip=true -Dmaven.install.skip=true >/dev/null 2>&1; then
+                echo "ERROR: release.sh should refuse real deploy of SNAPSHOT version" >&2
+                exit 1
+              fi
+              ;;
+          esac
+          ./release.sh --dry-run -Dgpg.skip=true -Dmaven.test.skip=true -Dmaven.install.skip=true
+          if compgen -G "${HOME}/.m2/repository/me/sunlan/*/${PROJECT_VER}" >/dev/null; then
+            echo "ERROR: release.sh --dry-run -Dmaven.install.skip=true polluted ~/.m2" >&2
+            exit 1
+          fi
+        timeout-minutes: 25
+      - name: Verify Windows Release Script (release.bat --dry-run & Guards)
+        if: runner.os == 'Windows' && matrix.java == '8'
         shell: cmd
-        env:
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
         run: |
           call release.bat --dry-run "-Dquoted=reject" >nul 2>&1
           if not errorlevel 1 (
             echo ERROR: release.bat should reject --dry-run combined with quoted arguments 1>&2
             exit /b 1
           )
-          call release.bat --dry-run -Dgpg.skip=true -DskipTests -DskipITs -Dmaven.install.skip=true
+          set "ORIG_JAVA_HOME=%JAVA_HOME%"
+          set "JAVA_HOME=C:\nonexistent-jdk-path"
+          call release.bat --dry-run >nul 2>&1
+          if not errorlevel 1 (
+            echo ERROR: release.bat should fail fast when JAVA_HOME does not exist 1>&2
+            exit /b 1
+          )
+          set "JAVA_HOME=%ORIG_JAVA_HOME%"
+          call release.bat --dry-run -Dgpg.skip=true -Dmaven.test.skip=true -Dmaven.install.skip=true
         timeout-minutes: 25
+      - name: Verify Gradle Relocation (antlr4-annotations -> antlr4-runtime)
+        if: runner.os == 'Linux' && matrix.java == '21'
+        shell: bash
+        env:
+          TEST_JAVA_HOME: ${{ steps.setup-test-java.outputs.path }}
+        run: |
+          set -euo pipefail
+          PROJECT_VER="$(mvn -q -N -DforceStdout help:evaluate -Dexpression=project.version)"
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/antlr4-gradle-reloc-XXXXXX")"
+          cleanup_reloc() {
+            rm -rf "${WORK_DIR}" "${HOME}/.m2/repository/me/sunlan"/*/"${PROJECT_VER}"
+          }
+          trap cleanup_reloc EXIT
+
+          mvn -pl runtime/Java,runtime/JavaAnnotations -am install -Dmaven.test.skip=true
+
+          mkdir -p "${WORK_DIR}/src/main/java/reloc"
+          cat > "${WORK_DIR}/settings.gradle" <<'EOF'
+          rootProject.name = 'antlr4-reloc-smoke'
+          EOF
+          cat > "${WORK_DIR}/build.gradle" <<EOF
+          plugins {
+              id 'java'
+          }
+          repositories {
+              mavenLocal()
+          }
+          dependencies {
+              implementation 'me.sunlan:antlr4-annotations:${PROJECT_VER}'
+          }
+          tasks.register('checkRelocation') {
+              doLast {
+                  def files = configurations.runtimeClasspath.files
+                  def names = files.collect { it.name }
+                  if (!names.contains('antlr4-runtime-${PROJECT_VER}.jar')) {
+                      throw new GradleException("Expected antlr4-runtime-${PROJECT_VER}.jar, got: " + names)
+                  }
+                  if (names.any { it.contains('antlr4-annotations') }) {
+                      throw new GradleException("Unexpected antlr4-annotations JAR in runtimeClasspath: " + names)
+                  }
+                  println("Gradle relocation OK: " + names)
+              }
+          }
+          EOF
+          cat > "${WORK_DIR}/src/main/java/reloc/RelocConsumer.java" <<'EOF'
+          package reloc;
+          import org.antlr.v4.runtime.misc.NotNull;
+          import org.antlr.v4.runtime.misc.Nullable;
+          public final class RelocConsumer {
+              @Nullable
+              public String identity(@NotNull String s) { return s; }
+          }
+          EOF
+          (
+            cd "${WORK_DIR}"
+            JAVA_HOME="${TEST_JAVA_HOME}" PATH="${TEST_JAVA_HOME}/bin:${PATH}" \
+              gradle --no-daemon --console=plain checkRelocation compileJava
+          )
+        timeout-minutes: 15
+      - name: Verify Build-JDK 25 (--release 8 Compilation & Runtime Verify)
+        if: runner.os == 'Linux' && matrix.java == '25'
+        shell: bash
+        env:
+          TEST_JAVA_HOME: ${{ steps.setup-test-java.outputs.path }}
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${TEST_JAVA_HOME}"
+          export PATH="${JAVA_HOME}/bin:${PATH}"
+          java -version
+          mvn -version
+          # Exercises root jdk9plus-release (--release 8 + -Xlint:-options), jdk9plus-null-processor,
+          # jdk9plus-testgen, and <failOnWarning>true</failOnWarning> when Maven itself runs on JDK 25.
+          mvn clean test-compile -pl runtime/Java,tool -am
+          mvn verify -pl runtime/Java -am
+        timeout-minutes: 20
 
   graalvm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-24.04, windows-2025]
         java: ["25"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up GraalVM Community (${{ matrix.java }})
-        uses: graalvm/setup-graalvm@v1
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
         with:
           distribution: 'graalvm-community'
           java-version: ${{ matrix.java }}
@@ -201,7 +550,7 @@ jobs:
           native-image-job-reports: 'true'
           github-token: ${{ github.token }}
       - name: Set up Build JDK (8)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: '8'
@@ -228,10 +577,8 @@ jobs:
             "${GRAALVM_HOME}/bin/java" --version
             native-image --version
           fi
-      - name: Verify Full Reactor on GraalVM JVM (${{ matrix.java }})
+      - name: Verify Full Reactor on GraalVM JVM & Build Native Image CLI (${{ matrix.java }})
         shell: bash
-        env:
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
         run: |
           set -euo pipefail
           if [ "${RUNNER_OS}" = "Windows" ]; then
@@ -239,22 +586,41 @@ jobs:
           else
             GRAALVM_JAVA="${GRAALVM_HOME}/bin/java"
           fi
-          mvn verify \
-            -Djvm="${GRAALVM_JAVA}" \
-            -DargLine="-ea -Djava.awt.headless=true" \
-            -Dantlr.testinprocess=true \
-            -DJDK_SOURCE_ROOT=../runtime/Java/src \
-            -Dperformance.package=
-        timeout-minutes: 45
-      - name: Build GraalVM Native Image CLI (-Pnative-image)
-        shell: bash
-        env:
-          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
-        run: |
-          set -euo pipefail
-          mvn -pl tool -am verify -DskipTests -DskipITs -Pnative-image
-        timeout-minutes: 25
+          mvn verify -Djvm="${GRAALVM_JAVA}" -Pnative-image
+        timeout-minutes: 60
       - name: Verify GraalVM Native Image CLI (Codegen, Parity & Execution)
         shell: bash
         run: bash .github/scripts/verify-native-image.sh
         timeout-minutes: 10
+
+  build-gate:
+    needs: [changes, test, graalvm]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce Required Build Gate
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          GRAALVM_RESULT: ${{ needs.graalvm.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=${CHANGES_RESULT} test=${TEST_RESULT} graalvm=${GRAALVM_RESULT}"
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::Preflight job 'changes' did not succeed (${CHANGES_RESULT})" >&2
+            exit 1
+          fi
+          for pair in "test:${TEST_RESULT}" "graalvm:${GRAALVM_RESULT}"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            case "${res}" in
+              success|skipped) ;;
+              *)
+                echo "::error::Job '${job}' failed gate with result '${res}'" >&2
+                exit 1
+                ;;
+            esac
+          done
+          echo "Build gate PASSED."

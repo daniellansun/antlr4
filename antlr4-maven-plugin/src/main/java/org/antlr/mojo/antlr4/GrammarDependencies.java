@@ -189,7 +189,7 @@ class GrammarDependencies {
 
     /** Per-execution SHA-256 cache (strictly instance-scoped; never shared across Mojo runs). */
     private final Map<String, DigestCacheEntry> sha256Cache = new HashMap<String, DigestCacheEntry>();
-    /** Strictly instance-scoped reusable digest & read buffer (never static or ThreadLocal). */
+    /** Strictly instance-scoped reusable digest &amp; read buffer (never static or ThreadLocal). */
     private MessageDigest sha256Digest;
     private byte[] sha256Buffer;
 

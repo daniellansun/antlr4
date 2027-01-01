@@ -4,7 +4,7 @@
   ~ can be found in the LICENSE.txt file in the project root.
   -->
 
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
@@ -33,22 +33,20 @@
             <artifactId>junit</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Provided scope keeps org.antlr.v4.Tool on maven.compile.classpath for antrun without shading Tool into -Pjmh benchmarks.jar. -->
         <dependency>
             <groupId>me.sunlan</groupId>
             <artifactId>antlr4</artifactId>
-            <version>${project.version}</version>
-            <scope>compile</scope>
+            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>me.sunlan</groupId>
             <artifactId>antlr4-runtime</artifactId>
-            <version>${project.version}</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>org.openjdk.jol</groupId>
             <artifactId>jol-core</artifactId>
-            <version>0.17</version>
             <scope>compile</scope>
         </dependency>
         <!--
@@ -59,19 +57,11 @@
         <dependency>
             <groupId>com.carrotsearch</groupId>
             <artifactId>hppc</artifactId>
-            <version>0.9.1</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>org.openjdk.jmh</groupId>
             <artifactId>jmh-core</artifactId>
-            <version>1.37</version>
-        </dependency>
-        <dependency>
-            <groupId>org.openjdk.jmh</groupId>
-            <artifactId>jmh-generator-annprocess</artifactId>
-            <version>1.37</version>
-            <scope>provided</scope>
         </dependency>
     </dependencies>
 
@@ -151,9 +141,12 @@
         <resources>
             <resource>
                 <directory>src</directory>
+                <excludes>
+                    <exclude>**/*.java</exclude>
+                </excludes>
             </resource>
             <resource>
-                <directory>../runtime</directory>
+                <directory>${project.basedir}/../runtime</directory>
                 <includes>
                     <include>Java/src/**</include>
                 </includes>
@@ -161,11 +154,6 @@
         </resources>
 
         <testSourceDirectory>test</testSourceDirectory>
-        <testResources>
-            <testResource>
-                <directory>test</directory>
-            </testResource>
-        </testResources>
 
         <plugins>
             <plugin>
@@ -184,36 +172,52 @@
                             <goal>run</goal>
                         </goals>
                         <configuration>
-                            <target>
-                                <mkdir dir="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api"/>
-                                <mkdir dir="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf"/>
-                                <java classname="org.antlr.v4.Tool"
-                                      classpathref="maven.compile.classpath"
-                                      fork="true"
-                                      failonerror="true">
-                                    <arg value="-encoding"/>
-                                    <arg value="UTF-8"/>
-                                    <arg value="-Xexact-output-dir"/>
-                                    <arg value="-package"/>
-                                    <arg value="org.antlr.v4.test.runtime.java.api"/>
-                                    <arg value="-o"/>
-                                    <arg value="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api"/>
-                                    <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/Java.g4"/>
-                                    <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/GroovyLike.g4"/>
-                                </java>
-                                <java classname="org.antlr.v4.Tool"
-                                      classpathref="maven.compile.classpath"
-                                      fork="true"
-                                      failonerror="true">
-                                    <arg value="-encoding"/>
-                                    <arg value="UTF-8"/>
-                                    <arg value="-Xexact-output-dir"/>
-                                    <arg value="-package"/>
-                                    <arg value="org.antlr.v4.test.runtime.java.api.perf"/>
-                                    <arg value="-o"/>
-                                    <arg value="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf"/>
-                                    <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/perf/graphemes.g4"/>
-                                </java>
+                            <target xmlns:unless="ant:unless">
+                                <condition property="perf.grammars.uptodate">
+                                    <and>
+                                        <available file="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/JavaParser.java"/>
+                                        <available file="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/GroovyLikeParser.java"/>
+                                        <available file="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf/graphemesParser.java"/>
+                                        <uptodate targetfile="${project.build.directory}/perf-grammars.stamp">
+                                            <srcfiles dir="${project.basedir}/src/org/antlr/v4/test/runtime/java/api" includes="Java.g4,GroovyLike.g4,perf/graphemes.g4"/>
+                                            <srcfiles dir="${project.basedir}/../tool/target/classes" includes="**/*.class,**/*.stg,**/*.bin" erroronmissingdir="false"/>
+                                            <srcfiles dir="${project.basedir}" includes="pom.xml"/>
+                                            <srcfiles dir="${project.basedir}/.." includes="pom.xml"/>
+                                        </uptodate>
+                                    </and>
+                                </condition>
+                                <sequential unless:set="perf.grammars.uptodate">
+                                    <mkdir dir="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api"/>
+                                    <mkdir dir="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf"/>
+                                    <java classname="org.antlr.v4.Tool"
+                                          classpathref="maven.compile.classpath"
+                                          fork="true"
+                                          failonerror="true">
+                                        <arg value="-encoding"/>
+                                        <arg value="UTF-8"/>
+                                        <arg value="-Xexact-output-dir"/>
+                                        <arg value="-package"/>
+                                        <arg value="org.antlr.v4.test.runtime.java.api"/>
+                                        <arg value="-o"/>
+                                        <arg value="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api"/>
+                                        <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/Java.g4"/>
+                                        <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/GroovyLike.g4"/>
+                                    </java>
+                                    <java classname="org.antlr.v4.Tool"
+                                          classpathref="maven.compile.classpath"
+                                          fork="true"
+                                          failonerror="true">
+                                        <arg value="-encoding"/>
+                                        <arg value="UTF-8"/>
+                                        <arg value="-Xexact-output-dir"/>
+                                        <arg value="-package"/>
+                                        <arg value="org.antlr.v4.test.runtime.java.api.perf"/>
+                                        <arg value="-o"/>
+                                        <arg value="${project.build.directory}/generated-sources/antlr4/org/antlr/v4/test/runtime/java/api/perf"/>
+                                        <arg value="${project.basedir}/src/org/antlr/v4/test/runtime/java/api/perf/graphemes.g4"/>
+                                    </java>
+                                    <touch file="${project.build.directory}/perf-grammars.stamp"/>
+                                </sequential>
                             </target>
                         </configuration>
                     </execution>
@@ -242,23 +246,33 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <compilerArgs combine.children="append">
-                        <arg>-Xlint:-processing</arg>
-                    </compilerArgs>
-                    <annotationProcessorPaths>
-                        <path>
-                            <groupId>org.openjdk.jmh</groupId>
-                            <artifactId>jmh-generator-annprocess</artifactId>
-                            <version>1.37</version>
-                        </path>
-                    </annotationProcessorPaths>
-                </configuration>
+                <executions>
+                    <!-- Scope JMH annotation processing strictly to default-compile; default-testCompile inherits root <proc>none</proc>. -->
+                    <execution>
+                        <id>default-compile</id>
+                        <phase>compile</phase>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
+                        <configuration>
+                            <proc combine.self="override"/>
+                            <compilerArgs combine.children="append">
+                                <arg>-Xlint:-processing</arg>
+                            </compilerArgs>
+                            <annotationProcessorPaths>
+                                <path>
+                                    <groupId>org.openjdk.jmh</groupId>
+                                    <artifactId>jmh-generator-annprocess</artifactId>
+                                    <version>${jmh.version}</version>
+                                </path>
+                            </annotationProcessorPaths>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
-                <version>3.8.0</version>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -275,6 +289,16 @@
                         </configuration>
                     </execution>
                 </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <configuration>
+                    <ignoredUnusedDeclaredDependencies>
+                        <!-- Consumed via maven.compile.classpath in antrun:generate-perf-grammars. -->
+                        <ignoredUnusedDeclaredDependency>me.sunlan:antlr4</ignoredUnusedDeclaredDependency>
+                    </ignoredUnusedDeclaredDependencies>
+                </configuration>
             </plugin>
         </plugins>
     </build>

@@ -12,7 +12,7 @@ runs:
   steps:
     - name: Cache Maven (${{ inputs.maven-version }})
       id: cache-maven
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/apache-maven-${{ inputs.maven-version }}
         key: maven-bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.maven-version }}-${{ inputs.maven-sha512 }}
@@ -26,8 +26,17 @@ runs:
         MAVEN_DIR="${HOME}/.cache/apache-maven-${MAVEN_VERSION}"
         CACHE_VALID=0
         if [ -x "${MAVEN_DIR}/bin/mvn" ] && "${MAVEN_DIR}/bin/mvn" --version >/dev/null 2>&1; then
-          if [ "${RUNNER_OS:-Linux}" != "Windows" ] || [ -f "${MAVEN_DIR}/bin/mvn.cmd" ]; then
+          if [ "${RUNNER_OS:-Linux}" != "Windows" ]; then
             CACHE_VALID=1
+          elif [ -s "${MAVEN_DIR}/bin/mvn.cmd" ]; then
+            if command -v cygpath >/dev/null 2>&1 && command -v cmd >/dev/null 2>&1; then
+              MAVEN_CMD_WIN="$(cygpath -w "${MAVEN_DIR}/bin/mvn.cmd")"
+              if cmd //c "${MAVEN_CMD_WIN}" --version >/dev/null 2>&1; then
+                CACHE_VALID=1
+              fi
+            else
+              CACHE_VALID=1
+            fi
           fi
         fi
 
@@ -76,11 +85,16 @@ runs:
           if command -v unzip >/dev/null 2>&1; then
             unzip -qq "${TMP_ZIP}" -d "${STAGE_DIR}"
           elif command -v pwsh >/dev/null 2>&1; then
-            WIN_ZIP="$(cygpath -w "${TMP_ZIP}")"
-            WIN_STAGE="$(cygpath -w "${STAGE_DIR}")"
+            if command -v cygpath >/dev/null 2>&1; then
+              WIN_ZIP="$(cygpath -w "${TMP_ZIP}")"
+              WIN_STAGE="$(cygpath -w "${STAGE_DIR}")"
+            else
+              WIN_ZIP="${TMP_ZIP}"
+              WIN_STAGE="${STAGE_DIR}"
+            fi
             WIN_ZIP="${WIN_ZIP}" WIN_STAGE="${WIN_STAGE}" pwsh -NoProfile -NonInteractive -Command \
               'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:WIN_ZIP, $env:WIN_STAGE)'
-          elif command -v powershell.exe >/dev/null 2>&1; then
+          elif command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
             WIN_ZIP="$(cygpath -w "${TMP_ZIP}")"
             WIN_STAGE="$(cygpath -w "${STAGE_DIR}")"
             WIN_ZIP="${WIN_ZIP}" WIN_STAGE="${WIN_STAGE}" powershell.exe -NoProfile -NonInteractive -Command \
@@ -92,7 +106,15 @@ runs:
               JAVA_HOME_POSIX="$(cygpath -u "${JAVA_HOME}")"
               TMP_ZIP_HOST="$(cygpath -m "${TMP_ZIP}")"
             fi
-            (cd "${STAGE_DIR}" && "${JAVA_HOME_POSIX}/bin/jar" xf "${TMP_ZIP_HOST}")
+            if [ -x "${JAVA_HOME_POSIX}/bin/jar" ]; then
+              JAR_BIN="${JAVA_HOME_POSIX}/bin/jar"
+            elif [ -x "${JAVA_HOME_POSIX}/bin/jar.exe" ]; then
+              JAR_BIN="${JAVA_HOME_POSIX}/bin/jar.exe"
+            else
+              echo "::error::JAVA_HOME is set, but ${JAVA_HOME_POSIX}/bin/jar is missing or not executable" >&2
+              exit 1
+            fi
+            (cd "${STAGE_DIR}" && "${JAR_BIN}" xf "${TMP_ZIP_HOST}")
           else
             echo "::error::No ZIP extractor available (unzip, pwsh, powershell.exe, or jar)" >&2
             exit 1
@@ -101,13 +123,13 @@ runs:
             echo "::error::Extracted archive missing apache-maven-${MAVEN_VERSION}/bin/mvn" >&2
             exit 1
           fi
-          chmod +x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn"
+          chmod +x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn"*
           if [ ! -x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn" ]; then
             echo "::error::Extracted apache-maven-${MAVEN_VERSION}/bin/mvn is not executable" >&2
             exit 1
           fi
-          if [ "${RUNNER_OS:-Linux}" = "Windows" ] && [ ! -f "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" ]; then
-            echo "::error::Extracted archive missing apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" >&2
+          if [ "${RUNNER_OS:-Linux}" = "Windows" ] && [ ! -s "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" ]; then
+            echo "::error::Extracted archive missing or empty apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" >&2
             exit 1
           fi
           rm -rf "${MAVEN_DIR}"
@@ -115,8 +137,14 @@ runs:
         fi
 
         # Persist across subsequent steps in both POSIX shells and Windows cmd/pwsh
+        MAVEN_HOME_HOST="${MAVEN_DIR}"
         MAVEN_BIN_DIR="${MAVEN_DIR}/bin"
         if command -v cygpath >/dev/null 2>&1; then
+          MAVEN_HOME_HOST="$(cygpath -w "${MAVEN_HOME_HOST}")"
           MAVEN_BIN_DIR="$(cygpath -w "${MAVEN_BIN_DIR}")"
         fi
         printf '%s\n' "${MAVEN_BIN_DIR}" >> "${GITHUB_PATH}"
+        {
+          printf 'MAVEN_HOME=%s\n' "${MAVEN_HOME_HOST}"
+          printf 'M2_HOME=%s\n' "${MAVEN_HOME_HOST}"
+        } >> "${GITHUB_ENV}"

@@ -15,7 +15,7 @@ package org.antlr.v4.runtime;
  * tail-array allocation, {@link System#arraycopy}, and {@link OutOfMemoryError}
  * paths into {@link SmallChildList#addFast(Object)},
  * {@link ParserRuleContext#addAnyChild}, or
- * {@link ParserDiagnostics#attachConsumedToken}, eliminating JDK 8
+ * {@link ParserRuleContext#addRawTokenChild}, eliminating JDK 8
  * {@code InlineSmallCode} ({@code 2,000 B}) rejections on tree-building hot
  * paths while keeping {@link SmallChildList} well below the 1,000-LOC
  * maintainability ceiling.</p>

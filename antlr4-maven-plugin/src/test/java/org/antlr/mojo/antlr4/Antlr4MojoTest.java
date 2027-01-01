@@ -41,6 +41,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Modifier;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -526,6 +527,94 @@ public class Antlr4MojoTest {
 		assertEquals(1, suppressedEx.getSuppressed().length);
 		assertTrue(suppressedEx.getSuppressed()[0] instanceof IOException);
 		assertEquals("close-failed", suppressedEx.getSuppressed()[0].getMessage());
+	}
+
+	@Test
+	public void testIndependentInputAndOutputEncodingsAndFallback() throws Exception {
+		// 1. Args builder preserves explicit distinct outputEncoding without clobbering
+		Antlr4Mojo distinctArgsMojo = new Antlr4Mojo();
+		distinctArgsMojo.inputEncoding = "ISO-8859-1";
+		distinctArgsMojo.outputEncoding = "UTF-8";
+		List<String> distinctArgs = Antlr4MojoArgsBuilder.buildCommandArguments(distinctArgsMojo);
+		int encIdx = distinctArgs.indexOf("-encoding");
+		assertTrue(encIdx >= 0 && encIdx + 1 < distinctArgs.size());
+		assertEquals("ISO-8859-1", distinctArgs.get(encIdx + 1));
+		assertEquals("UTF-8", distinctArgsMojo.outputEncoding);
+
+		// 2. Args builder falls back outputEncoding to inputEncoding when null or empty
+		Antlr4Mojo nullOutMojo = new Antlr4Mojo();
+		nullOutMojo.inputEncoding = "ISO-8859-1";
+		nullOutMojo.outputEncoding = null;
+		Antlr4MojoArgsBuilder.buildCommandArguments(nullOutMojo);
+		assertEquals("ISO-8859-1", nullOutMojo.outputEncoding);
+
+		Antlr4Mojo emptyOutMojo = new Antlr4Mojo();
+		emptyOutMojo.inputEncoding = "UTF-16BE";
+		emptyOutMojo.outputEncoding = "";
+		Antlr4MojoArgsBuilder.buildCommandArguments(emptyOutMojo);
+		assertEquals("UTF-16BE", emptyOutMojo.outputEncoding);
+
+		// 3. End-to-end execute(): read ISO-8859-1 grammar, emit UTF-8 and UTF-16BE outputs independently
+		File srcDir = tmp.newFolder("indepEncSrc");
+		File libDir = tmp.newFolder("indepEncLib");
+		File outDir = tmp.newFolder("indepEncOut");
+		File statusDir = tmp.newFolder("indepEncStatus");
+		File grammar = new File(srcDir, "EncDemo.g4");
+		String grammarSrc = "grammar EncDemo;\n@header { /* caf\u00E9 */ }\ns : 'a' ;\n";
+		Files.write(grammar.toPath(), grammarSrc.getBytes(StandardCharsets.ISO_8859_1));
+		CapturingLog log = new CapturingLog(false, false);
+
+		Antlr4Mojo utf8Mojo = configuredMojo(srcDir, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(utf8Mojo, "inputEncoding", "ISO-8859-1");
+		setField(utf8Mojo, "outputEncoding", "UTF-8");
+		utf8Mojo.execute();
+		assertEquals("ISO-8859-1", utf8Mojo.inputEncoding);
+		assertEquals("UTF-8", utf8Mojo.outputEncoding);
+		File parserFile = new File(outDir, "EncDemoParser.java");
+		assertTrue(parserFile.isFile());
+		byte[] utf8Bytes = Files.readAllBytes(parserFile.toPath());
+		assertTrue("Expected UTF-8 encoded output bytes",
+			containsBytes(utf8Bytes, "caf\u00E9".getBytes(StandardCharsets.UTF_8)));
+		assertFalse("Output must not be clobbered to ISO-8859-1",
+			containsBytes(utf8Bytes, "caf\u00E9".getBytes(StandardCharsets.ISO_8859_1)));
+
+		// Changing only outputEncoding invalidates config fingerprint and re-encodes output
+		Antlr4Mojo utf16Mojo = configuredMojo(srcDir, libDir, outDir, statusDir, tmp.getRoot(), log);
+		setField(utf16Mojo, "inputEncoding", "ISO-8859-1");
+		setField(utf16Mojo, "outputEncoding", "UTF-16BE");
+		utf16Mojo.execute();
+		assertEquals("UTF-16BE", utf16Mojo.outputEncoding);
+		assertTrue(new String(Files.readAllBytes(parserFile.toPath()), StandardCharsets.UTF_16BE).contains("caf\u00E9"));
+
+		// 4. End-to-end execute(): unset (null) or empty outputEncoding falls back to inputEncoding
+		for (String unsetOutput : new String[] { null, "" }) {
+			File fallbackOut = tmp.newFolder(unsetOutput == null ? "fbNullOut" : "fbEmptyOut");
+			File fallbackStatus = tmp.newFolder(unsetOutput == null ? "fbNullStatus" : "fbEmptyStatus");
+			Antlr4Mojo fbMojo = configuredMojo(srcDir, libDir, fallbackOut, fallbackStatus, tmp.getRoot(), log);
+			setField(fbMojo, "inputEncoding", "ISO-8859-1");
+			setField(fbMojo, "outputEncoding", unsetOutput);
+			fbMojo.execute();
+			assertEquals("ISO-8859-1", fbMojo.outputEncoding);
+			byte[] fbBytes = Files.readAllBytes(new File(fallbackOut, "EncDemoParser.java").toPath());
+			assertTrue("Unset outputEncoding must fall back to inputEncoding",
+				containsBytes(fbBytes, "caf\u00E9".getBytes(StandardCharsets.ISO_8859_1)));
+		}
+	}
+
+	private static boolean containsBytes(byte[] haystack, byte[] needle) {
+		for (int i = 0, limit = haystack.length - needle.length; i <= limit; i++) {
+			boolean match = true;
+			for (int j = 0; j < needle.length; j++) {
+				if (haystack[i + j] != needle[j]) {
+					match = false;
+					break;
+				}
+			}
+			if (match) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private void verifyImportLayout(File baseDir, File[] outputs, final MojoExecution exec, Object[][] steps) throws Throwable {

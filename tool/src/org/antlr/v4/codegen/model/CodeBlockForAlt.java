@@ -13,7 +13,7 @@ import org.antlr.v4.codegen.model.decl.CodeBlock;
 public class CodeBlockForAlt extends CodeBlock {
 	/**
 	 * {@code true} when Java codegen can safely omit the redundant outer
-	 * {@code { ... }} braces around this alternative block (already enclosed
+	 * {@code {}} braces around this alternative block (already enclosed
 	 * by a braced construct or provably local-variable-free inside a switch).
 	 */
 	public boolean omitBraces;

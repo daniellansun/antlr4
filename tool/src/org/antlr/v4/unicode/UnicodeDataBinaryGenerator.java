@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -59,11 +60,16 @@ public final class UnicodeDataBinaryGenerator {
 			throw new IllegalArgumentException("Usage: UnicodeDataBinaryGenerator <output-unicodedata.bin>");
 		}
 		Path output = Paths.get(args[0]);
+		byte[] bytes = buildBinaryPayload();
+		if (Files.isRegularFile(output)
+				&& Files.size(output) == bytes.length
+				&& Arrays.equals(Files.readAllBytes(output), bytes)) {
+			return;
+		}
 		Path parent = output.getParent();
 		if (parent != null) {
 			Files.createDirectories(parent);
 		}
-		byte[] bytes = buildBinaryPayload();
 		Files.write(output, bytes);
 	}
 

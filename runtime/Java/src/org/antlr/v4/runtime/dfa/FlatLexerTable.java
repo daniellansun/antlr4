@@ -684,7 +684,7 @@ final class FlatLexerTable {
 
 	/**
 	 * Zero-cursor 6-GPR batch page scanner filling compact 64-bit records into
-	 * {@code outCompact[outOff .. outLimit)}. Delegates line-free ({@code EF3},
+	 * {@code outCompact[outOff, outLimit)}. Delegates line-free ({@code EF3},
 	 * {@code packedParams < 0}) pages directly to
 	 * {@link FlatLexerLineFreeScanner#scanPage} so eager-line chunk loops
 	 * retain zero line-free branch overhead.

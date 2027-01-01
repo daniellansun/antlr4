@@ -12,6 +12,11 @@ import static org.junit.Assert.assertEquals;
 
 public class TestListeners extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	private static final String LEXER_RULES =
 		"MULT: '*' ; ADD : '+' ; INT : [0-9]+ ; ID : [a-z]+ ; WS : [ \\t\\n]+ -> skip ;\n";
 

@@ -30,6 +30,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class TestParseTreeMatcher extends BaseTest {
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
 	@Test public void testChunking() throws Exception {
 		ParseTreePatternMatcher m = new ParseTreePatternMatcher(null, null);
 		assertEquals("[ID, ' = ', expr, ' ;']", m.split("<ID> = <expr> ;").toString());

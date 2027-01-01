@@ -55,9 +55,9 @@ Provide a runtime library implementing the ANTLR 4 ATN/DFA simulation, streams, 
 
 ### 4. Wire the Cross-Runtime Test Suite (`runtime-testsuite`)
 
-Rather than writing runtime tests from scratch, reuse the language-agnostic `.stg` test definitions maintained in this repository (`runtime-testsuite` and `antlr4-testgen-maven-plugin` are internal reactor modules excluded from Maven Central publishing starting with `4.13.2.25`; external targets can build/install them locally from source, invoke `org.antlr.v4.testgen.TestGenerator.main` directly, or pin published `<= 4.13.2.24` coordinates):
+Rather than writing runtime tests from scratch, reuse the language-agnostic `.stg` test definitions maintained in this repository (`runtime-testsuite` is an internal reactor module excluded from Maven Central publishing starting with `4.13.2.25`, and legacy `antlr4-testgen-maven-plugin` was retired from the reactor in `4.13.2.25-SNAPSHOT`; external targets can build/install `runtime-testsuite` locally from source, invoke `org.antlr.v4.testgen.TestGenerator.main` directly, or pin published `<= 4.13.2.24` coordinates):
 
-1. Invoke `org.antlr.v4.testgen.TestGenerator.main` directly (as `tool/pom.xml` does via `maven-antrun-plugin` + `build-helper-maven-plugin` during `generate-test-sources`) or configure a locally installed `me.sunlan:antlr4-testgen-maven-plugin` (`antlr4.testgen` goal), pointing `<runtimeTemplates>` at your target's `<X>.test.stg`.
+1. Invoke `org.antlr.v4.testgen.TestGenerator.main` directly (as `tool/pom.xml` does via `maven-antrun-plugin` + `build-helper-maven-plugin` during `generate-test-sources`), pointing it at your target's `<X>.test.stg` (external targets pinning a published `<= 4.13.2.24` `me.sunlan:antlr4-testgen-maven-plugin` coordinate may continue configuring its `antlr4.testgen` goal).
 2. Author `<X>.test.stg` (modeled on [`tool/test/org/antlr/v4/test/runtime/java/Java.test.stg`](../tool/test/org/antlr/v4/test/runtime/java/Java.test.stg)) mapping language-neutral test primitives (such as `writeln`, `write`, `InitIntMember`, `TestFile`, and `IgnoredTests`) to language *X*.
 3. Provide the JUnit base runner class referenced by `<X>.test.stg` to compile and execute each generated grammar test against your runtime.
 
@@ -65,7 +65,7 @@ See [antlr-project-testing.md](antlr-project-testing.md) and [runtimetests-overv
 
 ### 5. Set Up CI
 
-For reference CI configuration on this repository, see [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) (GitHub Actions on Ubuntu 22.04 building with Zulu JDK 8 and Maven `3.9.16`, running `mvn verify`—Surefire unit tests + Failsafe OSGi/packaging ITs—across **JDK 8, 11, 17, 21, and 25**, and verifying cross-timezone reproducible builds via `maven-artifact-plugin:3.7.0`).
+For reference CI configuration on this repository, see [`.github/workflows/build-test.yml`](../.github/workflows/build-test.yml) (GitHub Actions on Ubuntu 24.04 and Windows 2025 building with Zulu JDK 8 and Maven `3.9.16`, running `mvn verify`—Surefire unit tests + Failsafe OSGi/packaging ITs—across **JDK 8, 11, 17, 21, and 25** plus GraalVM Community 25 JVM & Native Image CLI, and verifying cross-timezone reproducible builds via `maven-artifact-plugin:3.7.0`).
 
 ---
 

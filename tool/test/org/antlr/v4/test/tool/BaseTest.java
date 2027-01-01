@@ -135,12 +135,16 @@ public abstract class BaseTest {
 
 	private static final java.util.concurrent.atomic.AtomicLong TEST_DIR_SEQ =
 		new java.util.concurrent.atomic.AtomicLong();
+	private static final String FORK_TAG =
+		"f" + System.getProperty("surefire.forkNumber", "0")
+		+ "-" + Long.toString(System.nanoTime() & 0xFFFFFFFL, 36);
 
 	@Before
 	public void setUp() throws Exception {
 		inMemory = null;
 		if (CREATE_PER_TEST_DIRECTORIES) {
-			String testDirectory = getClass().getSimpleName() + "-" + System.currentTimeMillis()
+			String testDirectory = getClass().getSimpleName() + "-" + FORK_TAG
+				+ "-" + System.currentTimeMillis()
 				+ "-" + TEST_DIR_SEQ.incrementAndGet();
 			tmpdir = new File(BASE_TEST_DIR, testDirectory).getAbsolutePath();
 		}
@@ -494,7 +498,7 @@ public abstract class BaseTest {
 		if (isInMemoryActive()) {
 			this.stderrDuringParse = null;
 			try {
-				InMemoryJavaCompilerSupport.CapturedOutput out = inMemory().execClass(className);
+				InMemoryJavaCompilerSupport.CapturedOutput out = inMemory().execClass(tmpdir, className);
 				if (!out.stderr.isEmpty()) {
 					this.stderrDuringParse = out.stderr;
 				}
@@ -791,9 +795,35 @@ public abstract class BaseTest {
 		writeFile(tmpdir, "Test.java", outputFileST.render());
 	}
 
+	/**
+	 * Feeds {@code input} to subsequent {@link #execRecognizer()} invocations,
+	 * storing it in memory when the in-memory pipeline is active or writing
+	 * {@code tmpdir/input} on disk otherwise.
+	 *
+	 * @param input recognizer input text
+	 */
+	protected void writeInputFile(String input) {
+		if (isInMemoryActive()) {
+			inMemory().setInputText(input);
+			return;
+		}
+		mkdir(tmpdir);
+		writeFile(tmpdir, "input", input);
+	}
+
 	public void writeRecognizerAndCompile(String parserName, String lexerName,
 										  String parserStartRuleName, boolean debug, boolean profile)
 	{
+		if (isInMemoryActive()) {
+			if (parserName == null) {
+				inMemory().putLexerTestFile(lexerName, debug);
+			}
+			else {
+				inMemory().putParserTestFile(parserName, lexerName, parserStartRuleName, debug, profile);
+			}
+			assertTrue(compile("Test.java"));
+			return;
+		}
 		if (parserName == null) {
 			writeLexerTestFile(lexerName, debug);
 		}

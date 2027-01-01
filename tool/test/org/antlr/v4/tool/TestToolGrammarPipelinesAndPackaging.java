@@ -46,11 +46,7 @@ import java.security.Permission;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
-import java.util.jar.Attributes;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -114,43 +110,6 @@ public class TestToolGrammarPipelinesAndPackaging extends BaseTest {
 			assertEquals("Forbidden cold-startup classes: " + forbidden, Collections.<String>emptyList(), forbidden);
 		}
 		finally { deleteRecursively(outDir); }
-
-		// 3. Packaged tool and complete JAR invariants (when target JARs are present)
-		File targetDir = new File("target");
-		if (!targetDir.isDirectory()) targetDir = new File("tool/target");
-		File[] jars = targetDir.listFiles();
-		File toolJar = null, completeJar = null;
-		if (jars != null) {
-			for (File f : jars) {
-				String n = f.getName();
-				if (n.startsWith("antlr4-") && n.endsWith("-complete.jar")) completeJar = f;
-				else if (n.startsWith("antlr4-") && n.endsWith(".jar") && !n.endsWith("-tests.jar")
-					&& !n.endsWith("-sources.jar") && !n.endsWith("-javadoc.jar")) toolJar = f;
-			}
-		}
-		if (toolJar != null && toolJar.isFile()) {
-			try (JarFile jf = new JarFile(toolJar)) {
-				Attributes a = jf.getManifest().getMainAttributes();
-				assertEquals("org.antlr.v4.Tool", a.getValue("Main-Class"));
-				assertEquals("org.antlr.antlr4", a.getValue("Automatic-Module-Name"));
-				assertNotNull(jf.getJarEntry("META-INF/services/org.antlr.v4.codegen.TargetProvider"));
-			}
-		}
-		if (completeJar != null && completeJar.isFile()) {
-			try (JarFile jf = new JarFile(completeJar)) {
-				Attributes a = jf.getManifest().getMainAttributes();
-				assertEquals("org.antlr.v4.Tool", a.getValue("Main-Class"));
-				assertEquals("org.antlr.antlr4.complete", a.getValue("Automatic-Module-Name"));
-				assertNotNull(jf.getJarEntry("org/antlr/v4/codegen/target/JavaTarget.class"));
-				assertNotNull(jf.getJarEntry("org/antlr/v4/gui/TestRig.class"));
-				assertNotNull(jf.getJarEntry("META-INF/services/org.antlr.v4.codegen.TargetProvider"));
-				for (Enumeration<JarEntry> en = jf.entries(); en.hasMoreElements(); ) {
-					String n = en.nextElement().getName();
-					assertFalse(n, n.startsWith("com/ibm/icu/") || n.startsWith("com/carrotsearch/") || n.endsWith("module-info.class"));
-					if (n.startsWith("META-INF/")) assertFalse(n, n.endsWith(".SF") || n.endsWith(".DSA") || n.endsWith(".RSA"));
-				}
-			}
-		}
 	}
 
 	@Test

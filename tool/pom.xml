@@ -4,7 +4,7 @@
   ~ can be found in the LICENSE.txt file in the project root.
   -->
 
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
@@ -18,6 +18,11 @@
     <name>ANTLR 4 Tool</name>
     <description>The ANTLR 4 grammar compiler.</description>
 
+    <properties>
+        <JDK_SOURCE_ROOT>${project.basedir}/../runtime/Java/src</JDK_SOURCE_ROOT>
+        <performance.package/>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>junit</groupId>
@@ -25,33 +30,33 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <groupId>org.hamcrest</groupId>
+            <artifactId>hamcrest-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>me.sunlan</groupId>
             <artifactId>antlr4-runtime</artifactId>
-            <version>${project.version}</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>org.antlr</groupId>
             <artifactId>antlr-runtime</artifactId>
-            <version>3.5.3</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>org.antlr</groupId>
             <artifactId>ST4</artifactId>
-            <version>4.3.4</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>org.abego.treelayout</groupId>
             <artifactId>org.abego.treelayout.core</artifactId>
-            <version>1.0.3</version>
             <scope>compile</scope>
         </dependency>
         <dependency>
             <groupId>com.ibm.icu</groupId>
             <artifactId>icu4j</artifactId>
-            <version>77.1</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
@@ -76,30 +81,46 @@
                                 </goals>
                                 <configuration combine.self="override">
                                     <skip>${maven.test.skip}</skip>
-                                    <target>
-                                        <mkdir dir="${project.build.directory}/testgen-classes"/>
-                                        <javac srcdir="${project.basedir}/../runtime-testsuite/src"
-                                               destdir="${project.build.directory}/testgen-classes"
-                                               classpathref="maven.compile.classpath"
-                                               fork="true"
-                                               includeantruntime="false"
-                                               release="8"
-                                               encoding="UTF-8">
-                                            <compilerarg value="-proc:none"/>
-                                        </javac>
-                                        <java classname="org.antlr.v4.testgen.TestGenerator"
-                                              fork="true"
-                                              failonerror="true">
-                                            <classpath>
-                                                <pathelement location="${project.build.directory}/testgen-classes"/>
-                                                <pathelement location="${project.basedir}/../runtime-testsuite/resources"/>
-                                                <path refid="maven.compile.classpath"/>
-                                            </classpath>
-                                            <arg value="${project.build.sourceEncoding}"/>
-                                            <arg value="${project.basedir}/test/org/antlr/v4/test/runtime/java/Java.test.stg"/>
-                                            <arg value="${project.build.directory}/generated-test-sources/antlr4-tests"/>
-                                            <arg value="false"/>
-                                        </java>
+                                    <target xmlns:unless="ant:unless">
+                                        <condition property="runtime.tests.uptodate">
+                                            <and>
+                                                <available file="${project.build.directory}/generated-test-sources/antlr4-tests/org/antlr/v4/test/runtime/TestParserExec.java"/>
+                                                <uptodate targetfile="${project.build.directory}/runtime-tests.stamp">
+                                                    <srcfiles dir="${project.basedir}/../runtime-testsuite/src" includes="**/*.java"/>
+                                                    <srcfiles dir="${project.basedir}/../runtime-testsuite/resources" includes="**/*"/>
+                                                    <srcfiles dir="${project.basedir}/test/org/antlr/v4/test/runtime/java" includes="Java.test.stg"/>
+                                                    <srcfiles dir="${project.basedir}" includes="pom.xml"/>
+                                                    <srcfiles dir="${project.basedir}/.." includes="pom.xml"/>
+                                                </uptodate>
+                                            </and>
+                                        </condition>
+                                        <sequential unless:set="runtime.tests.uptodate">
+                                            <mkdir dir="${project.build.directory}/testgen-classes"/>
+                                            <javac srcdir="${project.basedir}/../runtime-testsuite/src"
+                                                   destdir="${project.build.directory}/testgen-classes"
+                                                   classpathref="maven.compile.classpath"
+                                                   fork="true"
+                                                   includeantruntime="false"
+                                                   release="8"
+                                                   encoding="UTF-8">
+                                                <compilerarg value="-proc:none"/>
+                                                <compilerarg value="-Xlint:-options"/>
+                                            </javac>
+                                            <java classname="org.antlr.v4.testgen.TestGenerator"
+                                                  fork="true"
+                                                  failonerror="true">
+                                                <classpath>
+                                                    <pathelement location="${project.build.directory}/testgen-classes"/>
+                                                    <pathelement location="${project.basedir}/../runtime-testsuite/resources"/>
+                                                    <path refid="maven.compile.classpath"/>
+                                                </classpath>
+                                                <arg value="${project.build.sourceEncoding}"/>
+                                                <arg value="${project.basedir}/test/org/antlr/v4/test/runtime/java/Java.test.stg"/>
+                                                <arg value="${project.build.directory}/generated-test-sources/antlr4-tests"/>
+                                                <arg value="false"/>
+                                            </java>
+                                            <touch file="${project.build.directory}/runtime-tests.stamp"/>
+                                        </sequential>
                                     </target>
                                 </configuration>
                             </execution>
@@ -132,12 +153,9 @@
                                             <arg value="${project.build.directory}${file.separator}antlr4"/>
                                         </exec>
                                         <exec executable="cmd" osfamily="windows" failonerror="true">
+                                            <arg value="/s"/>
                                             <arg value="/c"/>
-                                            <arg value="native-image"/>
-                                            <arg value="-jar"/>
-                                            <arg value="${project.build.directory}${file.separator}${project.build.finalName}-complete.jar"/>
-                                            <arg value="-o"/>
-                                            <arg value="${project.build.directory}${file.separator}antlr4"/>
+                                            <arg value="&quot;native-image -jar &quot;${project.build.directory}${file.separator}${project.build.finalName}-complete.jar&quot; -o &quot;${project.build.directory}${file.separator}antlr4&quot;&quot;"/>
                                         </exec>
                                     </target>
                                 </configuration>
@@ -173,22 +191,47 @@
         <testResources>
             <testResource>
                 <directory>test</directory>
+                <excludes>
+                    <exclude>**/*.java</exclude>
+                </excludes>
             </testResource>
         </testResources>
 
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <proc>none</proc>
-                </configuration>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <!--
+                      Filter version placeholders strictly in META-INF/THIRD-PARTY-LICENSES.txt
+                      into a staging directory (never target/classes) so it ships exclusively in
+                      antlr4-complete.jar and never enters antlr4.jar.
+                    -->
+                    <execution>
+                        <id>filter-third-party-licenses</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>copy-resources</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/filtered-resources</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>${project.basedir}/resources</directory>
+                                    <filtering>true</filtering>
+                                    <includes>
+                                        <include>META-INF/THIRD-PARTY-LICENSES.txt</include>
+                                    </includes>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
 
             <plugin>
                 <groupId>org.antlr</groupId>
                 <artifactId>antlr3-maven-plugin</artifactId>
-                <version>3.5.3</version>
                 <configuration>
                     <sourceDirectory>src</sourceDirectory>
                     <verbose>true</verbose>
@@ -245,22 +288,53 @@
                             <goal>run</goal>
                         </goals>
                         <configuration>
-                            <target>
-                                <java classname="org.antlr.v4.unicode.UnicodeDataBinaryGenerator"
-                                      classpathref="maven.compile.classpath"
-                                      fork="false"
-                                      failonerror="true">
-                                    <arg value="${project.build.outputDirectory}/org/antlr/v4/unicode/unicodedata.bin"/>
-                                </java>
-                                <java classname="org.antlr.v4.codegen.PrecompiledSTGroupGenerator"
-                                      classpathref="maven.compile.classpath"
-                                      fork="false"
-                                      failonerror="true">
-                                    <arg value="${project.build.outputDirectory}"/>
-                                    <arg value="org/antlr/v4/tool/templates/codegen/Java/Java.stg"/>
-                                    <arg value="org/antlr/v4/tool/templates/codegen/Java/JavaSplitParser.stg"/>
-                                    <arg value="org/antlr/v4/tool/templates/LeftRecursiveRules.stg"/>
-                                </java>
+                            <target xmlns:unless="ant:unless">
+                                <condition property="unicode.data.uptodate">
+                                    <and>
+                                        <available file="${project.build.outputDirectory}/org/antlr/v4/unicode/unicodedata.bin"/>
+                                        <uptodate targetfile="${project.build.directory}/unicode-data.stamp">
+                                            <srcfiles dir="${project.build.outputDirectory}/org/antlr/v4/unicode" includes="*.class"/>
+                                            <srcfiles dir="${project.basedir}/../runtime/Java/target/classes/org/antlr/v4/runtime/misc" includes="Interval*.class" erroronmissingdir="false"/>
+                                            <srcfiles dir="${project.basedir}" includes="pom.xml"/>
+                                            <srcfiles dir="${project.basedir}/.." includes="pom.xml"/>
+                                        </uptodate>
+                                    </and>
+                                </condition>
+                                <sequential unless:set="unicode.data.uptodate">
+                                    <java classname="org.antlr.v4.unicode.UnicodeDataBinaryGenerator"
+                                          classpathref="maven.compile.classpath"
+                                          fork="true"
+                                          failonerror="true">
+                                        <arg value="${project.build.outputDirectory}/org/antlr/v4/unicode/unicodedata.bin"/>
+                                    </java>
+                                    <touch file="${project.build.directory}/unicode-data.stamp"/>
+                                </sequential>
+
+                                <condition property="precompiled.stg.uptodate">
+                                    <and>
+                                        <available file="${project.build.outputDirectory}/org/antlr/v4/tool/templates/codegen/Java/Java.stg.bin"/>
+                                        <available file="${project.build.outputDirectory}/org/antlr/v4/tool/templates/codegen/Java/JavaSplitParser.stg.bin"/>
+                                        <available file="${project.build.outputDirectory}/org/antlr/v4/tool/templates/LeftRecursiveRules.stg.bin"/>
+                                        <uptodate targetfile="${project.build.directory}/precompiled-stg.stamp">
+                                            <srcfiles dir="${project.basedir}/resources" includes="org/antlr/v4/tool/templates/codegen/Java/Java.stg,org/antlr/v4/tool/templates/codegen/Java/JavaSplitParser.stg,org/antlr/v4/tool/templates/LeftRecursiveRules.stg"/>
+                                            <srcfiles dir="${project.build.outputDirectory}/org/antlr/v4/codegen" includes="PrecompiledSTGroup*.class"/>
+                                            <srcfiles dir="${project.basedir}" includes="pom.xml"/>
+                                            <srcfiles dir="${project.basedir}/.." includes="pom.xml"/>
+                                        </uptodate>
+                                    </and>
+                                </condition>
+                                <sequential unless:set="precompiled.stg.uptodate">
+                                    <java classname="org.antlr.v4.codegen.PrecompiledSTGroupGenerator"
+                                          classpathref="maven.compile.classpath"
+                                          fork="true"
+                                          failonerror="true">
+                                        <arg value="${project.build.outputDirectory}"/>
+                                        <arg value="org/antlr/v4/tool/templates/codegen/Java/Java.stg"/>
+                                        <arg value="org/antlr/v4/tool/templates/codegen/Java/JavaSplitParser.stg"/>
+                                        <arg value="org/antlr/v4/tool/templates/LeftRecursiveRules.stg"/>
+                                    </java>
+                                    <touch file="${project.build.directory}/precompiled-stg.stamp"/>
+                                </sequential>
                             </target>
                         </configuration>
                     </execution>
@@ -276,32 +350,47 @@
                         </goals>
                         <configuration>
                             <skip>${maven.test.skip}</skip>
-                            <target>
-                                <mkdir dir="${project.build.directory}/testgen-classes"/>
-                                <javac srcdir="${project.basedir}/../runtime-testsuite/src"
-                                       destdir="${project.build.directory}/testgen-classes"
-                                       classpathref="maven.compile.classpath"
-                                       fork="true"
-                                       includeantruntime="false"
-                                       source="1.8"
-                                       target="1.8"
-                                       encoding="UTF-8">
-                                    <compilerarg value="-proc:none"/>
-                                    <compilerarg value="-Xlint:-options"/>
-                                </javac>
-                                <java classname="org.antlr.v4.testgen.TestGenerator"
-                                      fork="true"
-                                      failonerror="true">
-                                    <classpath>
-                                        <pathelement location="${project.build.directory}/testgen-classes"/>
-                                        <pathelement location="${project.basedir}/../runtime-testsuite/resources"/>
-                                        <path refid="maven.compile.classpath"/>
-                                    </classpath>
-                                    <arg value="${project.build.sourceEncoding}"/>
-                                    <arg value="${project.basedir}/test/org/antlr/v4/test/runtime/java/Java.test.stg"/>
-                                    <arg value="${project.build.directory}/generated-test-sources/antlr4-tests"/>
-                                    <arg value="false"/>
-                                </java>
+                            <target xmlns:unless="ant:unless">
+                                <condition property="runtime.tests.uptodate">
+                                    <and>
+                                        <available file="${project.build.directory}/generated-test-sources/antlr4-tests/org/antlr/v4/test/runtime/TestParserExec.java"/>
+                                        <uptodate targetfile="${project.build.directory}/runtime-tests.stamp">
+                                            <srcfiles dir="${project.basedir}/../runtime-testsuite/src" includes="**/*.java"/>
+                                            <srcfiles dir="${project.basedir}/../runtime-testsuite/resources" includes="**/*"/>
+                                            <srcfiles dir="${project.basedir}/test/org/antlr/v4/test/runtime/java" includes="Java.test.stg"/>
+                                            <srcfiles dir="${project.basedir}" includes="pom.xml"/>
+                                            <srcfiles dir="${project.basedir}/.." includes="pom.xml"/>
+                                        </uptodate>
+                                    </and>
+                                </condition>
+                                <sequential unless:set="runtime.tests.uptodate">
+                                    <mkdir dir="${project.build.directory}/testgen-classes"/>
+                                    <javac srcdir="${project.basedir}/../runtime-testsuite/src"
+                                           destdir="${project.build.directory}/testgen-classes"
+                                           classpathref="maven.compile.classpath"
+                                           fork="true"
+                                           includeantruntime="false"
+                                           source="1.8"
+                                           target="1.8"
+                                           encoding="UTF-8">
+                                        <compilerarg value="-proc:none"/>
+                                        <compilerarg value="-Xlint:-options"/>
+                                    </javac>
+                                    <java classname="org.antlr.v4.testgen.TestGenerator"
+                                          fork="true"
+                                          failonerror="true">
+                                        <classpath>
+                                            <pathelement location="${project.build.directory}/testgen-classes"/>
+                                            <pathelement location="${project.basedir}/../runtime-testsuite/resources"/>
+                                            <path refid="maven.compile.classpath"/>
+                                        </classpath>
+                                        <arg value="${project.build.sourceEncoding}"/>
+                                        <arg value="${project.basedir}/test/org/antlr/v4/test/runtime/java/Java.test.stg"/>
+                                        <arg value="${project.build.directory}/generated-test-sources/antlr4-tests"/>
+                                        <arg value="false"/>
+                                    </java>
+                                    <touch file="${project.build.directory}/runtime-tests.stamp"/>
+                                </sequential>
                             </target>
                         </configuration>
                     </execution>
@@ -323,6 +412,39 @@
                                 <source>${project.build.directory}/generated-test-sources/antlr4-tests</source>
                             </sources>
                         </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <forkCount>${surefire.forkCount}</forkCount>
+                    <reuseForks>true</reuseForks>
+                    <systemPropertyVariables>
+                        <JDK_SOURCE_ROOT>${JDK_SOURCE_ROOT}</JDK_SOURCE_ROOT>
+                        <performance.package>${performance.package}</performance.package>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <antlr4.tool.jar>${project.build.directory}/${project.build.finalName}.jar</antlr4.tool.jar>
+                        <antlr4.complete.jar>${project.build.directory}/${project.build.finalName}-complete.jar</antlr4.complete.jar>
+                        <antlr4.project.version>${project.version}</antlr4.project.version>
+                    </systemPropertyVariables>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
                     </execution>
                 </executions>
             </plugin>
@@ -391,7 +513,7 @@
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
                                     <resource>META-INF/THIRD-PARTY-LICENSES.txt</resource>
-                                    <file>${project.basedir}/resources/META-INF/THIRD-PARTY-LICENSES.txt</file>
+                                    <file>${project.build.directory}/filtered-resources/META-INF/THIRD-PARTY-LICENSES.txt</file>
                                 </transformer>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>org.antlr.v4.Tool</mainClass>

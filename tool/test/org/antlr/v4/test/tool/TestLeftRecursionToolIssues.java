@@ -16,6 +16,11 @@ import static org.junit.Assert.assertTrue;
 public class TestLeftRecursionToolIssues extends BaseTest {
 	protected boolean debug = false;
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	private static final String TREE_S = "s @after {System.out.println($ctx.toStringTree(this));} : ";
 	private static final String ID_WS = "ID : 'a'..'z'+ ;\nWS : (' '|'\\n') -> skip ;\n";
 	private static final String ID_INT_WS = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+ ;\nWS : (' '|'\\n') -> skip ;\n";
@@ -24,7 +29,7 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 		assertTrue(rawGenerateAndBuildRecognizer("T.g4", grammar, "TParser", "TLexer"));
 		writeRecognizerAndCompile("TParser", "TLexer", startRule, debug, false);
 		for (int i = 0; i < tests.length; i += 2) {
-			writeFile(tmpdir, "input", tests[i]);
+			writeInputFile(tests[i]);
 			assertEquals(tests[i + 1] + "\n", execRecognizer());
 		}
 	}
@@ -186,7 +191,7 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 		assertTrue(rawGenerateAndBuildRecognizer("Expr.g4", ambigG, "ExprParser", "ExprLexer"));
 		writeRecognizerAndCompile("ExprParser", "ExprLexer", "prog", true, false);
 		for (String inp : new String[] { "1\n", "a = 5\n", "b = 6\n", "a+b*2\n", "(1+2)*3\n" }) {
-			writeFile(tmpdir, "input", inp);
+			writeInputFile(inp);
 			execRecognizer();
 			assertNull(stderrDuringParse);
 		}
@@ -214,7 +219,7 @@ public class TestLeftRecursionToolIssues extends BaseTest {
 		assertTrue(rawGenerateAndBuildRecognizer("Expr.g4", wsG, "ExprParser", "ExprLexer"));
 		writeRecognizerAndCompile("ExprParser", "ExprLexer", "prog", false, false);
 		for (String inp : new String[] { "Test(1,3)", "Test(1, 3)" }) {
-			writeFile(tmpdir, "input", inp);
+			writeInputFile(inp);
 			assertEquals("", execRecognizer());
 			assertNull(stderrDuringParse);
 		}

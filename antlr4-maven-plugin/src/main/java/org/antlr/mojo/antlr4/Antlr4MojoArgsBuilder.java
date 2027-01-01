@@ -32,7 +32,9 @@ final class Antlr4MojoArgsBuilder {
 			appendOption(args, "-lib", libDir.getAbsolutePath());
 		}
 		if (mojo.inputEncoding != null && !mojo.inputEncoding.isEmpty()) {
-			mojo.outputEncoding = mojo.inputEncoding;
+			if (mojo.outputEncoding == null || mojo.outputEncoding.isEmpty()) {
+				mojo.outputEncoding = mojo.inputEncoding;
+			}
 			appendOption(args, "-encoding", mojo.inputEncoding);
 		}
 		appendFlag(args, mojo.atn, "-atn");

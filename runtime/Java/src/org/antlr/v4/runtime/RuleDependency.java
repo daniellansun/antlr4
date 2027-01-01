@@ -13,7 +13,7 @@ import java.lang.annotation.Target;
 /**
  * Declares a dependency upon a grammar rule, along with a set of zero or more
  * dependent rules.
- * <p/>
+ * <p>
  * Version numbers within a grammar should be assigned on a monotonically
  * increasing basis to allow for accurate tracking of dependent rules.
  *
@@ -49,7 +49,7 @@ public @interface RuleDependency {
 	 * annotated element depends on. Even when absent from this set, the
 	 * annotated element is implicitly dependent upon the explicitly specified
 	 * {@link #rule}, which corresponds to the {@link Dependents#SELF} element.
-	 * <p/>
+	 * <p>
 	 * By default, the annotated element is dependent upon the specified
 	 * {@link #rule} and its {@link Dependents#PARENTS}, i.e. the rule within
 	 * one level of context information. The parents are included since the most

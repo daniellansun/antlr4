@@ -6,7 +6,7 @@
 
 
 
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
 
     <modelVersion>4.0.0</modelVersion>
 
@@ -21,43 +21,26 @@
 
     <name>ANTLR 4 Maven plugin</name>
     <description>Maven plugin for ANTLR 4 grammars</description>
-    <url>https://github.com/daniellansun/antlr4</url>
 
     <prerequisites>
-        <maven>3.6.3</maven>
+        <maven>3.9.2</maven>
     </prerequisites>
 
-    <!-- Ancilliary information for completeness
-      -->
     <inceptionYear>2009</inceptionYear>
 
-    <!-- ============================================================================= -->
-
-    <!--
-
-     What are we depedent on for the Mojos to execute? We need the
-     plugin API itself and of course we need the ANTLR Tool and runtime
-     and any of their dependencies, which we inherit. The Tool itself provides
-     us with all the dependencies, so we need only name it here.
-      -->
     <dependencies>
-
-        <!--
-          The things we need to build the target language recognizer
-          -->
         <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-plugin-api</artifactId>
-            <version>3.10.3</version>
             <scope>provided</scope>
         </dependency>
 
         <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-core</artifactId>
-            <version>3.10.3</version>
             <scope>provided</scope>
             <exclusions>
+                <!-- Avoid SLF4J 2.0 vs. takari-plugin-testing's slf4j-simple:1.7.36 mismatch in unit tests. -->
                 <exclusion>
                     <groupId>org.slf4j</groupId>
                     <artifactId>slf4j-api</artifactId>
@@ -68,53 +51,57 @@
         <dependency>
             <groupId>javax.inject</groupId>
             <artifactId>javax.inject</artifactId>
-            <version>1</version>
             <scope>provided</scope>
         </dependency>
 
         <dependency>
-            <groupId>org.codehaus.plexus</groupId>
-            <artifactId>plexus-compiler-api</artifactId>
-            <version>2.19.0</version>
+            <groupId>org.apache.maven.plugin-tools</groupId>
+            <artifactId>maven-plugin-annotations</artifactId>
+            <scope>provided</scope>
         </dependency>
 
         <dependency>
             <groupId>org.sonatype.plexus</groupId>
             <artifactId>plexus-build-api</artifactId>
-            <version>0.0.7</version>
         </dependency>
 
-        <!--
-         The version of ANTLR tool that this version of the plugin controls.
-         We have decided that this should be in lockstep with ANTLR itself, other
-         than -1 -2 -3 etc patch releases.
-          -->
         <dependency>
             <groupId>me.sunlan</groupId>
             <artifactId>antlr4</artifactId>
-            <version>${project.version}</version>
         </dependency>
 
-        <!--
-          Testing requirements...
-          -->
+        <dependency>
+            <groupId>me.sunlan</groupId>
+            <artifactId>antlr4-runtime</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.antlr</groupId>
+            <artifactId>antlr-runtime</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.antlr</groupId>
+            <artifactId>ST4</artifactId>
+        </dependency>
+
+        <!-- Testing requirements -->
         <dependency>
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>
             <scope>test</scope>
         </dependency>
 
+        <!-- Pins Takari's Plexus/Sisu DI container to 1.1.2 matching Maven 3.10.3. -->
         <dependency>
             <groupId>org.eclipse.sisu</groupId>
             <artifactId>org.eclipse.sisu.inject</artifactId>
-            <version>1.1.2</version>
             <scope>test</scope>
         </dependency>
 
         <dependency>
             <groupId>io.takari.maven.plugins</groupId>
             <artifactId>takari-plugin-testing</artifactId>
-            <version>3.1.1</version>
             <scope>test</scope>
             <exclusions>
                 <exclusion>
@@ -124,34 +111,27 @@
             </exclusions>
         </dependency>
 
-        <dependency>
-            <groupId>org.apache.maven.plugin-tools</groupId>
-            <artifactId>maven-plugin-annotations</artifactId>
-            <version>3.16.0</version>
-            <scope>provided</scope>
-        </dependency>
-
+        <!--
+          Required at test runtime by takari-plugin-testing:3.1.1 (Maven30xRuntime.readPluginXml
+          looks up org.apache.maven.repository.RepositorySystem, bound to LegacyRepositorySystem
+          in maven-compat). Strictly test-scoped (0 compile/runtime/provided impact) until MB-28.
+        -->
         <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-compat</artifactId>
-            <version>3.10.3</version>
             <scope>test</scope>
         </dependency>
 
+        <!--
+          Direct test dependency for org.codehaus.plexus.util.xml.Xpp3Dom used by Takari Mojo tests.
+          3.7.0 matches Maven 3.10.3's plexus-utils (contains Xpp3Dom natively, eliminating the
+          separate plexus-xml:4.0.4 / Maven 4 alpha-9 transitive tree and duplicate Xpp3Dom shadowing).
+        -->
         <dependency>
             <groupId>org.codehaus.plexus</groupId>
             <artifactId>plexus-utils</artifactId>
-            <version>4.3.0</version>
-            <scope>provided</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>org.codehaus.plexus</groupId>
-            <artifactId>plexus-xml</artifactId>
-            <version>4.0.4</version>
             <scope>test</scope>
         </dependency>
-
     </dependencies>
 
     <build>
@@ -179,17 +159,8 @@
 
         <plugins>
             <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <configuration>
-                    <proc>none</proc>
-                </configuration>
-            </plugin>
-
-            <plugin>
                 <groupId>io.takari.maven.plugins</groupId>
                 <artifactId>takari-lifecycle-plugin</artifactId>
-                <version>1.13.10</version>
                 <executions>
                     <execution>
                         <id>testProperties</id>
@@ -216,20 +187,6 @@
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-site-plugin</artifactId>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-project-info-reports-plugin</artifactId>
-                <version>3.9.0</version>
-                <configuration>
-                    <dependencyLocationsEnabled>false</dependencyLocationsEnabled>
-                </configuration>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
                 <executions>
                     <execution>
@@ -245,32 +202,32 @@
                 </executions>
             </plugin>
 
-        </plugins>
-
-    </build>
-
-    <reporting>
-        <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-plugin-plugin</artifactId>
-                <version>3.16.0</version>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-javadoc-plugin</artifactId>
-                <version>3.12.0</version>
+                <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <quiet>true</quiet>
+                    <!--
+                      Must stay forkCount=1: takari-plugin-testing:3.1.1 AbstractTestResources.getBasedir()
+                      performs FileUtils.deleteDirectory(dir); Assert.assertTrue(dir.mkdirs()), which has an
+                      unguarded cross-fork TOCTOU race on target/test-projects.
+                    -->
+                    <forkCount>1</forkCount>
                 </configuration>
             </plugin>
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jxr-plugin</artifactId>
-                <version>3.6.0</version>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <configuration>
+                    <ignoredUnusedDeclaredDependencies>
+                        <!-- Verified test-runtime-only pins for Takari's Plexus/Sisu container. -->
+                        <ignoredUnusedDeclaredDependency>org.eclipse.sisu:org.eclipse.sisu.inject</ignoredUnusedDeclaredDependency>
+                        <ignoredUnusedDeclaredDependency>org.apache.maven:maven-compat</ignoredUnusedDeclaredDependency>
+                    </ignoredUnusedDeclaredDependencies>
+                </configuration>
             </plugin>
         </plugins>
-    </reporting>
+
+    </build>
+
 </project>

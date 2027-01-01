@@ -515,7 +515,7 @@ public class SymbolChecks {
 	}
 
 	/**
-	 * {@return} list of simple string literals for rule {@param rule}
+	 * Returns the list of simple string literals for {@code rule}.
 	 *
 	 * @param rule rule being transformed or checked
 	 * @return the single token values

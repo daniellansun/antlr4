@@ -4,7 +4,7 @@
   ~ can be found in the LICENSE.txt file in the project root.
   -->
 
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd" child.project.url.inherit.append.path="false">
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd" child.project.url.inherit.append.path="false">
 
     <modelVersion>4.0.0</modelVersion>
     <groupId>me.sunlan</groupId>
@@ -74,17 +74,28 @@
         <module>runtime/JavaAnnotations</module>
         <module>tool</module>
         <module>antlr4-maven-plugin</module>
-        <module>antlr4-testgen-maven-plugin</module>
         <module>runtime-testsuite</module>
         <module>perf-testsuite</module>
     </modules>
 
     <properties>
+        <maven.compiler.failOnWarning>true</maven.compiler.failOnWarning>
+        <jdk.xlint.exclusions>-Xlint:-options</jdk.xlint.exclusions>
         <maven.javadoc.failOnError>true</maven.javadoc.failOnError>
+        <maven.javadoc.failOnWarnings>true</maven.javadoc.failOnWarnings>
+        <doclint>html,syntax,reference</doclint>
         <project.build.outputTimestamp>2026-12-23T00:00:00Z</project.build.outputTimestamp>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+        <!-- Surefire/Failsafe defaults and disjoint JaCoCo agent placeholders. -->
+        <jacoco.argLine/>
+        <jacoco.it.argLine/>
+        <antlr.headless>true</antlr.headless>
+        <antlr.defaultArgLine>-ea -Djava.awt.headless=${antlr.headless}</antlr.defaultArgLine>
+        <argLine/>
         <antlr.testinprocess>true</antlr.testinprocess>
+        <surefire.forkCount>1C</surefire.forkCount>
         <maven.test.skip>false</maven.test.skip>
         <release.java.version.range>[1.8,1.9)</release.java.version.range>
         <release.arguments/>
@@ -101,15 +112,133 @@
 
         <project.repository>daniellansun/antlr4</project.repository>
         <repository.url>git@github.com:${project.repository}.git</repository.url>
+
+        <!-- Centralized dependency versions (also referenced in filtered THIRD-PARTY-LICENSES.txt). -->
+        <st4.version>4.3.4</st4.version>
+        <antlr3.runtime.version>3.5.3</antlr3.runtime.version>
+        <treelayout.version>1.0.3</treelayout.version>
+        <icu4j.version>77.1</icu4j.version>
         <junit.version>4.13.2</junit.version>
+        <hamcrest.version>1.3</hamcrest.version>
+        <felix.framework.version>7.0.5</felix.framework.version>
+        <maven.api.version>3.10.3</maven.api.version>
+        <maven.plugin.tools.version>3.16.0</maven.plugin.tools.version>
+        <javax.inject.version>1</javax.inject.version>
+        <plexus.build.api.version>0.0.7</plexus.build.api.version>
+        <plexus.utils.version>3.7.0</plexus.utils.version>
+        <sisu.inject.version>1.1.2</sisu.inject.version>
+        <takari.plugin.testing.version>3.1.1</takari.plugin.testing.version>
+        <jol.version>0.17</jol.version>
+        <hppc.version>0.9.1</hppc.version>
+        <jmh.version>1.37</jmh.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
             <dependency>
+                <groupId>me.sunlan</groupId>
+                <artifactId>antlr4-runtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>me.sunlan</groupId>
+                <artifactId>antlr4</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.antlr</groupId>
+                <artifactId>ST4</artifactId>
+                <version>${st4.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.antlr</groupId>
+                <artifactId>antlr-runtime</artifactId>
+                <version>${antlr3.runtime.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.abego.treelayout</groupId>
+                <artifactId>org.abego.treelayout.core</artifactId>
+                <version>${treelayout.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.ibm.icu</groupId>
+                <artifactId>icu4j</artifactId>
+                <version>${icu4j.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>junit</groupId>
                 <artifactId>junit</artifactId>
                 <version>${junit.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.hamcrest</groupId>
+                <artifactId>hamcrest-core</artifactId>
+                <version>${hamcrest.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.felix</groupId>
+                <artifactId>org.apache.felix.framework</artifactId>
+                <version>${felix.framework.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.maven</groupId>
+                <artifactId>maven-plugin-api</artifactId>
+                <version>${maven.api.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.maven</groupId>
+                <artifactId>maven-core</artifactId>
+                <version>${maven.api.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.maven</groupId>
+                <artifactId>maven-compat</artifactId>
+                <version>${maven.api.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.maven.plugin-tools</groupId>
+                <artifactId>maven-plugin-annotations</artifactId>
+                <version>${maven.plugin.tools.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>javax.inject</groupId>
+                <artifactId>javax.inject</artifactId>
+                <version>${javax.inject.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.sonatype.plexus</groupId>
+                <artifactId>plexus-build-api</artifactId>
+                <version>${plexus.build.api.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.codehaus.plexus</groupId>
+                <artifactId>plexus-utils</artifactId>
+                <version>${plexus.utils.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.sisu</groupId>
+                <artifactId>org.eclipse.sisu.inject</artifactId>
+                <version>${sisu.inject.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.takari.maven.plugins</groupId>
+                <artifactId>takari-plugin-testing</artifactId>
+                <version>${takari.plugin.testing.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.openjdk.jol</groupId>
+                <artifactId>jol-core</artifactId>
+                <version>${jol.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.carrotsearch</groupId>
+                <artifactId>hppc</artifactId>
+                <version>${hppc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.openjdk.jmh</groupId>
+                <artifactId>jmh-core</artifactId>
+                <version>${jmh.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -144,6 +273,57 @@
 
     <profiles>
         <profile>
+            <id>jdk9plus-release</id>
+            <activation>
+                <jdk>[9,)</jdk>
+            </activation>
+            <properties>
+                <maven.compiler.release>8</maven.compiler.release>
+            </properties>
+            <build>
+                <pluginManagement>
+                    <plugins>
+                        <plugin>
+                            <groupId>org.apache.maven.plugins</groupId>
+                            <artifactId>maven-compiler-plugin</artifactId>
+                            <configuration>
+                                <release>${maven.compiler.release}</release>
+                                <compilerArgs combine.children="append">
+                                    <arg>${jdk.xlint.exclusions}</arg>
+                                </compilerArgs>
+                            </configuration>
+                        </plugin>
+                    </plugins>
+                </pluginManagement>
+            </build>
+        </profile>
+
+        <!--
+          Disjoint JDK-band profiles append only the -Xlint:-<cat> flags introduced
+          in newer JDKs (unknown on earlier JDKs) while keeping failOnWarning=true
+          and javac release=8 strictly enforced on every JDK 9+.
+        -->
+        <profile>
+            <id>jdk21-lint</id>
+            <activation>
+                <jdk>[21,23)</jdk>
+            </activation>
+            <properties>
+                <jdk.xlint.exclusions>-Xlint:-options,-this-escape</jdk.xlint.exclusions>
+            </properties>
+        </profile>
+
+        <profile>
+            <id>jdk23plus-lint</id>
+            <activation>
+                <jdk>[23,)</jdk>
+            </activation>
+            <properties>
+                <jdk.xlint.exclusions>-Xlint:-options,-this-escape,-dangling-doc-comments</jdk.xlint.exclusions>
+            </properties>
+        </profile>
+
+        <profile>
             <id>jacoco</id>
             <activation>
                 <property>
@@ -158,17 +338,90 @@
                         <artifactId>jacoco-maven-plugin</artifactId>
                         <executions>
                             <execution>
+                                <id>prepare-agent</id>
+                                <phase>initialize</phase>
                                 <goals>
                                     <goal>prepare-agent</goal>
                                 </goals>
+                                <configuration>
+                                    <propertyName>jacoco.argLine</propertyName>
+                                    <destFile>${project.build.directory}/jacoco-ut-${surefire.forkNumber}.exec</destFile>
+                                    <append>false</append>
+                                </configuration>
                             </execution>
                             <execution>
-                                <id>report</id>
+                                <id>merge-unit</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>merge</goal>
+                                </goals>
+                                <configuration>
+                                    <fileSets>
+                                        <fileSet>
+                                            <directory>${project.build.directory}</directory>
+                                            <includes>
+                                                <include>jacoco-ut-*.exec</include>
+                                            </includes>
+                                        </fileSet>
+                                    </fileSets>
+                                    <destFile>${project.build.directory}/jacoco.exec</destFile>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>report-unit</id>
                                 <phase>test</phase>
                                 <goals>
                                     <goal>report</goal>
                                 </goals>
                                 <configuration>
+                                    <dataFile>${project.build.directory}/jacoco.exec</dataFile>
+                                    <!-- Tests live in the same packages as main (Test*.java). -->
+                                    <excludes>
+                                        <exclude>**/Test*.class</exclude>
+                                        <exclude>**/*Test.class</exclude>
+                                        <exclude>**/*IT.class</exclude>
+                                    </excludes>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>prepare-agent-integration</id>
+                                <phase>pre-integration-test</phase>
+                                <goals>
+                                    <goal>prepare-agent-integration</goal>
+                                </goals>
+                                <configuration>
+                                    <propertyName>jacoco.it.argLine</propertyName>
+                                    <destFile>${project.build.directory}/jacoco-it-${surefire.forkNumber}.exec</destFile>
+                                    <append>false</append>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>merge-all</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>merge</goal>
+                                </goals>
+                                <configuration>
+                                    <fileSets>
+                                        <fileSet>
+                                            <directory>${project.build.directory}</directory>
+                                            <includes>
+                                                <include>jacoco-ut-*.exec</include>
+                                                <include>jacoco-it-*.exec</include>
+                                            </includes>
+                                        </fileSet>
+                                    </fileSets>
+                                    <destFile>${project.build.directory}/jacoco.exec</destFile>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>report</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>report</goal>
+                                </goals>
+                                <configuration>
+                                    <dataFile>${project.build.directory}/jacoco.exec</dataFile>
                                     <!-- Tests live in the same packages as main (Test*.java). -->
                                     <excludes>
                                         <exclude>**/Test*.class</exclude>
@@ -178,21 +431,6 @@
                                 </configuration>
                             </execution>
                         </executions>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-surefire-plugin</artifactId>
-                        <configuration>
-                            <!-- @{argLine} is the JaCoCo agent. -ea executes assert statements. -->
-                            <argLine>@{argLine} -ea</argLine>
-                        </configuration>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.apache.maven.plugins</groupId>
-                        <artifactId>maven-failsafe-plugin</artifactId>
-                        <configuration>
-                            <argLine>@{argLine} -ea</argLine>
-                        </configuration>
                     </plugin>
                 </plugins>
             </build>
@@ -306,8 +544,10 @@
                     <configuration>
                         <showWarnings>true</showWarnings>
                         <showDeprecation>true</showDeprecation>
+                        <failOnWarning>${maven.compiler.failOnWarning}</failOnWarning>
                         <source>1.8</source>
                         <target>1.8</target>
+                        <proc>none</proc>
                         <compilerArgs>
                             <arg>-Xlint</arg>
                             <arg>-Xlint:-serial</arg>
@@ -332,12 +572,26 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.7.0</version>
+                    <configuration>
+                        <argLine>@{jacoco.argLine} ${antlr.defaultArgLine} ${argLine}</argLine>
+                        <forkCount>1</forkCount>
+                        <reuseForks>true</reuseForks>
+                        <systemPropertyVariables>
+                            <antlr.testinprocess>${antlr.testinprocess}</antlr.testinprocess>
+                        </systemPropertyVariables>
+                    </configuration>
                 </plugin>
 
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-failsafe-plugin</artifactId>
                     <version>3.7.0</version>
+                    <configuration>
+                        <argLine>@{jacoco.it.argLine} ${antlr.defaultArgLine} ${argLine}</argLine>
+                        <systemPropertyVariables>
+                            <antlr.testinprocess>${antlr.testinprocess}</antlr.testinprocess>
+                        </systemPropertyVariables>
+                    </configuration>
                 </plugin>
 
                 <plugin>
@@ -355,13 +609,14 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-site-plugin</artifactId>
+                    <!-- Required in pluginManagement for banMavenDefaults=true (Maven's built-in site lifecycle binds maven-site-plugin). -->
                     <version>3.22.0</version>
                 </plugin>
 
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-plugin-plugin</artifactId>
-                    <version>3.16.0</version>
+                    <version>${maven.plugin.tools.version}</version>
                 </plugin>
 
                 <plugin>
@@ -377,9 +632,10 @@
                     <configuration>
                         <quiet>true</quiet>
                         <locale>en_US</locale>
-                        <doclint>none</doclint>
+                        <doclint>${doclint}</doclint>
                         <notimestamp>true</notimestamp>
                         <failOnError>${maven.javadoc.failOnError}</failOnError>
+                        <failOnWarnings>${maven.javadoc.failOnWarnings}</failOnWarnings>
                     </configuration>
                 </plugin>
 
@@ -406,6 +662,7 @@
                 <plugin>
                     <groupId>org.apache.felix</groupId>
                     <artifactId>maven-bundle-plugin</artifactId>
+                    <!-- Pinned at 5.1.9; 6.x pulls Java 17 (major 61) bndlib:7.x. -->
                     <version>5.1.9</version>
                 </plugin>
 
@@ -440,6 +697,37 @@
                 </plugin>
 
                 <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>templating-maven-plugin</artifactId>
+                    <version>3.2.1</version>
+                </plugin>
+
+                <plugin>
+                    <groupId>org.antlr</groupId>
+                    <artifactId>antlr3-maven-plugin</artifactId>
+                    <version>${antlr3.runtime.version}</version>
+                </plugin>
+
+                <plugin>
+                    <groupId>io.takari.maven.plugins</groupId>
+                    <artifactId>takari-lifecycle-plugin</artifactId>
+                    <!-- Pinned at 1.13.10; 2.x requires Java 11 (major 55). -->
+                    <version>1.13.10</version>
+                </plugin>
+
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>exec-maven-plugin</artifactId>
+                    <version>3.8.0</version>
+                </plugin>
+
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-dependency-plugin</artifactId>
+                    <version>3.7.0</version>
+                </plugin>
+
+                <plugin>
                     <groupId>org.jacoco</groupId>
                     <artifactId>jacoco-maven-plugin</artifactId>
                     <version>0.8.16</version>
@@ -466,6 +754,19 @@
                 </dependencies>
                 <executions>
                     <execution>
+                        <id>enforce-reactor-convergence</id>
+                        <phase>validate</phase>
+                        <inherited>false</inherited>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <reactorModuleConvergence/>
+                            </rules>
+                        </configuration>
+                    </execution>
+                    <execution>
                         <id>enforce-build-standards</id>
                         <phase>validate</phase>
                         <goals>
@@ -483,6 +784,24 @@
                                     <banSnapshots>true</banSnapshots>
                                     <banMavenDefaults>true</banMavenDefaults>
                                 </requirePluginVersions>
+                                <banDuplicatePomDependencyVersions/>
+                                <banDynamicVersions>
+                                    <ignores>
+                                        <!-- Allow intra-reactor SNAPSHOT coordinates during development; -Prelease enforces requireReleaseDeps. -->
+                                        <ignore>me.sunlan:*</ignore>
+                                    </ignores>
+                                </banDynamicVersions>
+                                <requireUpperBoundDeps/>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <!-- Concrete coordinate/prefix bans only (never unbracketed version wildcards). -->
+                                        <exclude>me.sunlan:antlr4-annotations</exclude>
+                                        <exclude>org.sonatype.oss:*</exclude>
+                                        <exclude>org.apache.maven:maven-project</exclude>
+                                        <exclude>org.apache.maven:maven-xml-impl</exclude>
+                                        <exclude>org.apache.maven:maven-api-*</exclude>
+                                    </excludes>
+                                </bannedDependencies>
                                 <banDuplicateClasses>
                                     <findAllDuplicates>true</findAllDuplicates>
                                     <ignoreWhenIdentical>false</ignoreWhenIdentical>
@@ -496,27 +815,13 @@
                                     <scopes>
                                         <scope>compile</scope>
                                         <scope>runtime</scope>
+                                        <scope>provided</scope>
                                     </scopes>
                                 </enforceBytecodeVersion>
                             </rules>
                         </configuration>
                     </execution>
                 </executions>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jar-plugin</artifactId>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
             </plugin>
 
             <plugin>

@@ -24,6 +24,15 @@ updates:
       # runtime/Java pins antlr4.bootstrap.version strictly prior to ${project.version}
       # to avoid a Maven reactor cycle; bumping it to the current reactor version breaks CI.
       - dependency-name: "me.sunlan:antlr4-maven-plugin"
+      # Java 8 bytecode ceiling: 6.x pulls Java 17 (major 61) bndlib:7.x.
+      - dependency-name: "org.apache.felix:maven-bundle-plugin"
+        versions: [">= 6.0.0"]
+      # Java 8 bytecode ceiling: 2.x requires Java 11 (major 55).
+      - dependency-name: "io.takari.maven.plugins:takari-lifecycle-plugin"
+        versions: [">= 2.0.0"]
+      # Java 8 bytecode ceiling: 0.10.x requires Java 11 (major 55).
+      - dependency-name: "com.carrotsearch:hppc"
+        versions: [">= 0.10.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

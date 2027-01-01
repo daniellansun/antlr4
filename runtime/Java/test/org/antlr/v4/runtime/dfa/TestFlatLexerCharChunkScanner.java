@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime.dfa;
 
-import org.antlr.v4.runtime.ANTLRInputStream;
 import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
@@ -283,7 +282,7 @@ public class TestFlatLexerCharChunkScanner {
 				scanAllPages(tbl, src, true, true));
 
 			// End-to-end CommonTokenStream parity vs ANTLRInputStream
-			CommonTokenStream ref = new CommonTokenStream(newLexer(atn, new ANTLRInputStream(src)));
+			CommonTokenStream ref = new CommonTokenStream(newLexer(atn, new org.antlr.v4.runtime.ANTLRInputStream(src)));
 			CommonTokenStream actual = new CommonTokenStream(newLexer(atn, CharStreams.fromString(src)));
 			assertEquals("End-to-end parity mismatch on case " + i,
 				snapshotTokens(ref),
@@ -372,7 +371,7 @@ public class TestFlatLexerCharChunkScanner {
 		FlatLexerTable tblLf = buildCompressedTable(atnLf, "if else return == != ; foo /* a\n b\n */ // lc\n ");
 		ATN atnCrlf = buildCompressedLexerAtn();
 		// Warm WS transitions on '\n', '\r', and trailing 'f' via standard ANTLRInputStream so DFA edges populate.
-		Lexer wsWarm = newLexer(atnCrlf, new ANTLRInputStream("\n\r\n \t foo"));
+		Lexer wsWarm = newLexer(atnCrlf, new org.antlr.v4.runtime.ANTLRInputStream("\n\r\n \t foo"));
 		while (wsWarm.nextToken().getType() != Token.EOF) {
 			// drain
 		}
@@ -415,7 +414,7 @@ public class TestFlatLexerCharChunkScanner {
 				scanAllPages(tblCrlf, src, false, false),
 				scanAllPages(tblCrlf, src, true, false));
 
-			CommonTokenStream ref = new CommonTokenStream(newLexer(atnCrlf, new ANTLRInputStream(src)));
+			CommonTokenStream ref = new CommonTokenStream(newLexer(atnCrlf, new org.antlr.v4.runtime.ANTLRInputStream(src)));
 			CommonTokenStream actual = new CommonTokenStream(newLexer(atnCrlf, CharStreams.fromString(src)));
 			assertEquals("End-to-end multiline parity mismatch on case " + i,
 				snapshotTokens(ref),

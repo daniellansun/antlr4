@@ -13,6 +13,11 @@ import static org.junit.Assert.assertEquals;
 /** Data-driven full-context SLL/LL parsing, global context DFA, and ambiguity/context-sensitivity diagnostic tests. */
 public class TestFullContextParsing extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	private static final String ID_INT_WS = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+ ;\nWS : (' '|'\\t'|'\\n')+ -> skip ;\n";
 	private static final String ID_WS = "ID : 'a'..'z'+ ;\nWS : (' '|'\\t'|'\\n')+ -> skip ;\n";
 

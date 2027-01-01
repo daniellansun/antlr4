@@ -15,6 +15,10 @@ import static org.junit.Assert.assertNull;
 /** test runtime parse errors */
 @SuppressWarnings("unused")
 public class TestParseErrors extends BaseTest {
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
 	@Test public void testTokenMismatch() throws Exception {
 		String grammar =
 			"grammar T;\n" +

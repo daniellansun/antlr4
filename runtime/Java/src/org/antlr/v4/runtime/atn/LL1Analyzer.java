@@ -343,7 +343,7 @@ public class LL1Analyzer {
 	/**
 	 * Compute set of tokens that can follow {@code s} in the ATN in the
 	 * specified {@code ctx}.
-	 * <p/>
+	 * <p>
 	 * If {@code ctx} is {@link PredictionContext#EMPTY_LOCAL} and
 	 * {@code stopState} or the end of the rule containing {@code s} is reached,
 	 * {@link Token#EPSILON} is added to the result set. If {@code ctx} is not

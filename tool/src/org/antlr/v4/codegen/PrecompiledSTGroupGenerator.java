@@ -11,12 +11,14 @@ import org.stringtemplate.v4.STGroupFile;
 import org.stringtemplate.v4.compiler.CompiledST;
 import org.stringtemplate.v4.misc.STMessage;
 
-import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -67,9 +69,18 @@ public final class PrecompiledSTGroupGenerator {
 				"Usage: PrecompiledSTGroupGenerator <outputDir> <stgResourcePath>...");
 		}
 		File outDir = new File(args[0]);
-		for (int i = 1; i < args.length; i++) {
-			String resourcePath = args[i];
-			compileOne(outDir, resourcePath);
+		synchronized (org.stringtemplate.v4.compiler.Compiler.subtemplateCount) {
+			int savedSubtemplateCount = org.stringtemplate.v4.compiler.Compiler.subtemplateCount.getAndSet(0);
+			try {
+				for (int i = 1; i < args.length; i++) {
+					String resourcePath = args[i];
+					compileOne(outDir, resourcePath);
+				}
+			}
+			finally {
+				int after = org.stringtemplate.v4.compiler.Compiler.subtemplateCount.get();
+				org.stringtemplate.v4.compiler.Compiler.subtemplateCount.set(Math.max(savedSubtemplateCount, after));
+			}
 		}
 	}
 
@@ -86,13 +97,8 @@ public final class PrecompiledSTGroupGenerator {
 		if (!errors.isEmpty()) {
 			throw new IOException("Errors compiling ST4 template group " + resourcePath + ": " + errors);
 		}
-		File outFile = new File(outDir, resourcePath + ".bin");
-		File parent = outFile.getParentFile();
-		if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()) {
-			throw new IOException("Failed to create output directory: " + parent);
-		}
-		DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(outFile), 8192));
-		try {
+		ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
+		try (DataOutputStream dos = new DataOutputStream(baos)) {
 			PrecompiledSTGroup.writeGroup(
 				group.getName(),
 				group.getFileName(),
@@ -103,8 +109,18 @@ public final class PrecompiledSTGroupGenerator {
 				dos);
 			dos.flush();
 		}
-		finally {
-			dos.close();
+		byte[] bytes = baos.toByteArray();
+		File outFile = new File(outDir, resourcePath + ".bin");
+		Path outPath = outFile.toPath();
+		if (Files.isRegularFile(outPath)
+				&& Files.size(outPath) == bytes.length
+				&& Arrays.equals(Files.readAllBytes(outPath), bytes)) {
+			return;
 		}
+		File parent = outFile.getParentFile();
+		if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+			throw new IOException("Failed to create output directory: " + parent);
+		}
+		Files.write(outPath, bytes);
 	}
 }

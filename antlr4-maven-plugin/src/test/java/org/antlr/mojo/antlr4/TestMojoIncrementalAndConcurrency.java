@@ -61,6 +61,11 @@ public class TestMojoIncrementalAndConcurrency {
 	public void testPluginDescriptorDeclaresThreadSafeAndSplitParser() throws Exception {
 		String xml = new String(readResourceBytes(Antlr4Mojo.class, "/META-INF/maven/plugin.xml"), StandardCharsets.UTF_8);
 		assertTrue(xml.contains("<threadSafe>true</threadSafe>") && xml.contains("<name>splitParser</name>"));
+		assertTrue(xml.contains("${antlr4.inputEncoding}") && xml.contains("${antlr4.outputEncoding}"));
+		assertTrue(xml.contains("${project.basedir}/src/main/antlr4")
+			&& xml.contains("${project.basedir}/src/main/antlr4/imports"));
+		assertTrue(xml.contains("default-value=\"${project}\""));
+		assertFalse(xml.contains("${basedir}"));
 	}
 
 	@Test

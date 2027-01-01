@@ -86,7 +86,7 @@ public class TestIter2CursorAndBackpressure {
 			new String[] { null, "'if'", "'else'", null, "';'" },
 			new String[] { null, "IF", "ELSE", "ID", "SEMI" });
 		Parser p = new Parser(input) {
-			@Override public String[] getTokenNames() { return new String[] { "<INVALID>", "IF", "ELSE", "ID", "SEMI" }; }
+			@Override @SuppressWarnings("deprecation") public String[] getTokenNames() { return new String[] { "<INVALID>", "IF", "ELSE", "ID", "SEMI" }; }
 			@Override public String[] getRuleNames() { return new String[] { "r" }; }
 			@Override public String getGrammarFileName() { return "Test.g4"; }
 			@Override public ATN getATN() { return des; }

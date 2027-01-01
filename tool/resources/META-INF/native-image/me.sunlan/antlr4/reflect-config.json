@@ -51,6 +51,7 @@
   { "name": "org.antlr.v4.codegen.model.DirectLL2Switch", "allPublicFields": true, "allPublicMethods": true },
   { "name": "org.antlr.v4.codegen.model.DirectLL2Switch$CollisionArm", "allPublicFields": true, "allPublicMethods": true },
   { "name": "org.antlr.v4.codegen.model.DirectLL2Switch$DirectCase", "allPublicFields": true, "allPublicMethods": true },
+  { "name": "org.antlr.v4.codegen.model.DirectLL2Switch$MaskCase", "allPublicFields": true, "allPublicMethods": true },
   { "name": "org.antlr.v4.codegen.model.DispatchMethod", "allPublicFields": true, "allPublicMethods": true },
   { "name": "org.antlr.v4.codegen.model.ExceptionClause", "allPublicFields": true, "allPublicMethods": true },
   { "name": "org.antlr.v4.codegen.model.FlatActionCase", "allPublicFields": true, "allPublicMethods": true },

@@ -50,8 +50,9 @@ public interface Tree {
 	int getChildCount();
 
 	/**
-	 * Print out a whole tree, not just a node, in LISP format
-	 * {@code (root child1 .. childN)}. Print just a node if this is a leaf.
+	 * Print out a whole tree, not just a node, in LISP format.
+	 * Uses {@code (root child1 .. childN)} for interior nodes and prints just
+	 * a node if this is a leaf.
 	 *
 	 * @return the LISP-style text of this tree
 	 */

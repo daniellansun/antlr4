@@ -13,6 +13,11 @@ import static org.junit.Assert.assertEquals;
 /** Data-driven lexer execution tests covering greedy/non-greedy, charsets, actions, modes, and large lexers. */
 public class TestLexerExec extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	@Test
 	public void testLexerExecutionMatrix() throws Exception {
 		String cmtStar = "lexer grammar L;\nCMT : '/*' (CMT | .)*? '*/' ;\nWS : (' '|'\\n')+ ;\n";

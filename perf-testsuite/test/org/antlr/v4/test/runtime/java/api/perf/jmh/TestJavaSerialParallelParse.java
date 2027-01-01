@@ -56,11 +56,11 @@ public class TestJavaSerialParallelParse {
 		ParseInfo info = parser.getParseInfo();
 		assertNotNull(info);
 		assertTrue(info.getDecisionInfo().length > 0);
-		int invocations = 0;
+		long invocations = 0L;
 		for (DecisionInfo d : info.getDecisionInfo()) {
 			invocations += d.invocations;
 		}
-		assertTrue(invocations >= 1);
+		assertTrue(invocations >= 1L);
 	}
 
 	@Test

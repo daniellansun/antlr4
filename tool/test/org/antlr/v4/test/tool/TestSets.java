@@ -15,6 +15,11 @@ import static org.junit.Assert.assertEquals;
 public class TestSets extends BaseTest {
 	protected boolean debug = false;
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	/** Public default constructor used by TestRig */
 	public TestSets() {
 	}

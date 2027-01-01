@@ -260,7 +260,7 @@ public abstract class Recognizer extends OutputModelObject {
 
 	/**
 	 * Joins already target-quoted Java string literals (or {@code null} slots)
-	 * into a {@code \u0000}-delimited compile-time constant Java string
+	 * into a NUL ({@code U+0000})-delimited compile-time constant Java string
 	 * expression (wrapped across lines for readability) when safe and within
 	 * JVM constant-pool UTF-8 limits; otherwise returns {@code null} to fall
 	 * back to an array initializer.

@@ -13,8 +13,11 @@ import org.antlr.v4.tool.NioToolFileSystem;
 import org.antlr.v4.tool.OverlayToolFileSystem;
 import org.antlr.v4.tool.ToolFileSystem;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -56,15 +59,36 @@ final class BaseTestInMemorySupport {
 	}
 
 	ErrorQueue runAntlr(String tmpdir, String grammarFileName, boolean defaultListener, String... extraOptions) {
-		List<String> options = new ArrayList<String>();
-		Collections.addAll(options, extraOptions);
-		if (!options.contains("-o")) {
+		List<String> options = new ArrayList<String>(extraOptions.length + 7);
+		boolean hasOut = false;
+		boolean hasLib = false;
+		boolean hasEncoding = false;
+		for (int i = 0; i < extraOptions.length; i++) {
+			String opt = extraOptions[i];
+			if (("-o".equals(opt) || "-lib".equals(opt)) && i + 1 < extraOptions.length) {
+				if ("-o".equals(opt)) {
+					hasOut = true;
+				}
+				else {
+					hasLib = true;
+				}
+				options.add(opt);
+				options.add(mapToVirtualDir(tmpdir, extraOptions[++i]));
+			}
+			else {
+				if ("-encoding".equals(opt)) {
+					hasEncoding = true;
+				}
+				options.add(opt);
+			}
+		}
+		if (!hasOut) {
 			Collections.addAll(options, "-o", "/");
 		}
-		if (!options.contains("-lib")) {
+		if (!hasLib) {
 			Collections.addAll(options, "-lib", "/");
 		}
-		if (!options.contains("-encoding")) {
+		if (!hasEncoding) {
 			Collections.addAll(options, "-encoding", "UTF-8");
 		}
 		options.add("/" + grammarFileName);
@@ -76,6 +100,22 @@ final class BaseTestInMemorySupport {
 		}
 		antlr.processGrammarsOnCommandLine();
 		return equeue;
+	}
+
+	private static String mapToVirtualDir(String tmpdir, String dirArg) {
+		if (dirArg == null || dirArg.isEmpty() || tmpdir == null || tmpdir.isEmpty()) {
+			return dirArg;
+		}
+		Path root = new File(tmpdir).toPath().toAbsolutePath().normalize();
+		Path candidate = new File(dirArg).toPath().toAbsolutePath().normalize();
+		if (candidate.equals(root)) {
+			return "/";
+		}
+		if (candidate.startsWith(root)) {
+			String rel = root.relativize(candidate).toString().replace('\\', '/');
+			return "/" + rel;
+		}
+		return dirArg;
 	}
 
 	boolean compile(String tmpdir, String pathSep, List<String> rawOptions, String... fileNames) {
@@ -109,14 +149,24 @@ final class BaseTestInMemorySupport {
 		return files.toArray(new String[files.size()]);
 	}
 
-	InMemoryJavaCompilerSupport.CapturedOutput execClass(String className) throws Exception {
+	InMemoryJavaCompilerSupport.CapturedOutput execClass(String tmpdir, String className) throws Exception {
 		ClassLoader loader = InMemoryJavaCompilerSupport.newClassLoader(
 			classes, ClassLoader.getSystemClassLoader());
-		String[] args = new String[] { inputText != null ? inputText : "" };
+		String sourceName = tmpdir != null ? new File(tmpdir, "input").getAbsolutePath() : "input";
+		String[] args = new String[] { inputText != null ? inputText : "", sourceName };
 		InMemoryJavaCompilerSupport.CapturedOutput raw =
 			InMemoryJavaCompilerSupport.runMainCaptured(loader, className, args);
 		return new InMemoryJavaCompilerSupport.CapturedOutput(
-			raw.stdout.replace("\r\n", "\n"), raw.stderr.replace("\r\n", "\n"));
+			normalizeStreamOutput(raw.stdout), normalizeStreamOutput(raw.stderr));
+	}
+
+	private static String normalizeStreamOutput(String text) throws IOException {
+		if (text == null || text.isEmpty()) {
+			return "";
+		}
+		StringBuilder buf = new StringBuilder(text.length() + 1);
+		TestOutputReading.append(new BufferedReader(new StringReader(text)), buf);
+		return buf.toString();
 	}
 
 	void putParserTestFile(String parserName, String lexerName, String parserStartRuleName,
@@ -128,7 +178,7 @@ final class BaseTestInMemorySupport {
 		  .append("import java.util.Arrays;\n")
 		  .append("public class Test {\n")
 		  .append("    public static void main(String[] args) throws Exception {\n")
-		  .append("        CharStream input = CharStreams.fromString(args[0], \"input\");\n")
+		  .append("        CharStream input = CharStreams.fromString(args[0], args.length > 1 ? args[1] : \"input\");\n")
 		  .append("        ").append(lexerName).append(" lex = new ").append(lexerName).append("(input);\n")
 		  .append("        CommonTokenStream tokens = new CommonTokenStream(lex);\n")
 		  .append("        ").append(parserName).append(" parser = new ").append(parserName).append("(tokens);\n");
@@ -169,7 +219,7 @@ final class BaseTestInMemorySupport {
 		sb.append("import org.antlr.v4.runtime.*;\n")
 		  .append("public class Test {\n")
 		  .append("    public static void main(String[] args) throws Exception {\n")
-		  .append("        CharStream input = CharStreams.fromString(args[0], \"input\");\n")
+		  .append("        CharStream input = CharStreams.fromString(args[0], args.length > 1 ? args[1] : \"input\");\n")
 		  .append("        ").append(lexerName).append(" lex = new ").append(lexerName).append("(input);\n")
 		  .append("        CommonTokenStream tokens = new CommonTokenStream(lex);\n")
 		  .append("        tokens.fill();\n")

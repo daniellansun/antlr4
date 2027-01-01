@@ -62,7 +62,7 @@ final class FlatParserDfaTable {
 	 * {@link #walkMulti} return code when a {@code k >= 2} SLL-only conflict
 	 * cell is reached in context-sensitive ({@link PredictionMode#LL}) mode,
 	 * allowing callers to dispatch directly to full-context prediction without
-	 * re-walking live {@link DFAState} objects.
+	 * re-walking live {@link org.antlr.v4.runtime.dfa.DFAState} objects.
 	 */
 	static final int WALK_SLL_CONFLICT = -2;
 

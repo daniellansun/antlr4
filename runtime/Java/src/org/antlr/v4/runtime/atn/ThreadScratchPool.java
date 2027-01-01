@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * <ul>
  *   <li>On JDK 8–20 and plain platform {@link Thread} instances on JDK 21+,
  *       {@link #isCurrentThreadVirtual()} returns {@code false} without loading
- *       {@link VirtualThreadDetector} or {@link VirtualPoolHolder}, avoiding
+ *       {@code RuntimeTreeSupport.VirtualThreadDetector} or {@link VirtualPoolHolder}, avoiding
  *       cold {@code LambdaForm} class generation and stripe allocation.</li>
  *   <li>On JDK 21+ virtual threads, {@link #THREAD_SCRATCH} is never touched,
  *       preventing {@code 10k–100k} parked virtual threads from pinning

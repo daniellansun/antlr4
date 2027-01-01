@@ -60,7 +60,7 @@ public class ATNDeserializer {
 	/**
 	 * This UUID indicates the serialized ATN payload starting at index 9 uses
 	 * canonical zero-NUL 31-bit Scheme B-31 varint32 encoding covering
-	 * {@code [-1 .. Integer.MAX_VALUE]} with a single unified {@link IntervalSet}
+	 * {@code [-1, Integer.MAX_VALUE]} with a single unified {@link IntervalSet}
 	 * section.
 	 */
 	static final UUID ADDED_VARINT32_ENCODING;

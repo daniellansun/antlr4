@@ -23,11 +23,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -65,11 +70,101 @@ public final class ToolTestSupport {
 
 	/**
 	 * Snapshots existing {@code antlr-*.log} files in the working directory and
-	 * deletes only newly created {@code antlr-*.log} files on {@link #close()}.
+	 * deletes only newly created {@code antlr-*.log} files on {@link #close()},
+	 * serialized across both threads and parallel Surefire forks via an
+	 * inter-process {@link FileChannel#lock()} lockfile in
+	 * {@code target/antlr-xlog.lock}.
 	 */
 	public static final class AntlrLogGuard implements AutoCloseable {
+		private static final ReentrantLock IN_PROCESS_LOCK = new ReentrantLock();
+		private static FileChannel sharedLockChannel;
+		private static FileLock sharedFileLock;
+		private static int holdDepth;
+
 		private final File dir = new File(".");
-		private final Set<String> preExisting = listLogs(dir);
+		private final Set<String> preExisting;
+		private boolean closed;
+
+		public AntlrLogGuard() {
+			IN_PROCESS_LOCK.lock();
+			boolean acquired = false;
+			try {
+				if (holdDepth == 0) {
+					acquireInterProcessLock();
+				}
+				holdDepth++;
+				acquired = true;
+				this.preExisting = listLogs(dir);
+			}
+			catch (IOException e) {
+				throw new IllegalStateException("Failed to acquire -Xlog inter-process lockfile", e);
+			}
+			finally {
+				if (!acquired) {
+					IN_PROCESS_LOCK.unlock();
+				}
+			}
+		}
+
+		private static void acquireInterProcessLock() throws IOException {
+			File lockDir = new File("target");
+			if (!lockDir.isDirectory() && new File("tool/target").isDirectory()) {
+				lockDir = new File("tool/target");
+			}
+			Files.createDirectories(lockDir.toPath());
+			Path lockPath = new File(lockDir, "antlr-xlog.lock").toPath();
+			FileChannel channel = FileChannel.open(
+				lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+			FileLock lock = null;
+			try {
+				lock = channel.lock();
+			}
+			catch (Throwable t) {
+				try {
+					channel.close();
+				}
+				catch (IOException suppressed) {
+					t.addSuppressed(suppressed);
+				}
+				if (t instanceof IOException) {
+					throw (IOException) t;
+				}
+				if (t instanceof RuntimeException) {
+					throw (RuntimeException) t;
+				}
+				if (t instanceof Error) {
+					throw (Error) t;
+				}
+				throw new IOException(t);
+			}
+			sharedLockChannel = channel;
+			sharedFileLock = lock;
+		}
+
+		private static void releaseInterProcessLock() {
+			FileLock lock = sharedFileLock;
+			FileChannel channel = sharedLockChannel;
+			sharedFileLock = null;
+			sharedLockChannel = null;
+			try {
+				if (lock != null && lock.isValid()) {
+					lock.release();
+				}
+			}
+			catch (IOException ignored) {
+				// Closing the channel below also releases any OS file lock.
+			}
+			finally {
+				if (channel != null) {
+					try {
+						channel.close();
+					}
+					catch (IOException ignored) {
+						// Best-effort cleanup in finally.
+					}
+				}
+			}
+		}
 
 		private static Set<String> listLogs(File directory) {
 			Set<String> names = new HashSet<String>();
@@ -87,13 +182,29 @@ public final class ToolTestSupport {
 
 		@Override
 		public void close() {
-			File[] files = dir.listFiles();
-			if (files != null) {
-				for (File f : files) {
-					String name = f.getName();
-					if (name.startsWith("antlr-") && name.endsWith(".log") && !preExisting.contains(name)) {
-						f.delete();
+			if (closed) {
+				return;
+			}
+			closed = true;
+			try {
+				File[] files = dir.listFiles();
+				if (files != null) {
+					for (File f : files) {
+						String name = f.getName();
+						if (name.startsWith("antlr-") && name.endsWith(".log") && !preExisting.contains(name)) {
+							f.delete();
+						}
 					}
+				}
+			}
+			finally {
+				try {
+					if (--holdDepth == 0) {
+						releaseInterProcessLock();
+					}
+				}
+				finally {
+					IN_PROCESS_LOCK.unlock();
 				}
 			}
 		}

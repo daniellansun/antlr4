@@ -33,7 +33,7 @@ final class DirectJavaStaticDfaEmitter {
 	/**
 	 * Emits the lazily loaded {@code StaticDfaHolder}, zero-lambda
 	 * {@code StaticDfaSource}, and {@code static} registration block indented by
-	 * one tab inside the enclosing recognizer or {@code <P>DFA} class.
+	 * one tab inside the enclosing recognizer or generated {@code *DFA} class.
 	 *
 	 * @param w target direct Java writer
 	 * @param segments non-empty list of 4-aligned Base64 segments

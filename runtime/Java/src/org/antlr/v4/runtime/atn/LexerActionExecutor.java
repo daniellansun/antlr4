@@ -47,7 +47,7 @@ public class LexerActionExecutor {
 	private final LexerAction[] lexerActions;
 	/**
 	 * Caches the result of {@link #hashCode} since the hash code is an element
-	 * of the performance-critical {@link LexerATNConfig#hashCode} operation.
+	 * of the performance-critical {@link ATNConfig#hashCode} operation.
 	 */
 	private final int hashCode;
 

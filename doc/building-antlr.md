@@ -22,7 +22,7 @@ cd antlr4
 
 ## Reactor Modules
 
-Root `pom.xml` (Maven group `me.sunlan`, version **`4.13.2.25-SNAPSHOT`**; latest published tag **`4.13.2.24`**) coordinates **8 Maven projects** (1 parent POM + 7 submodules):
+Root `pom.xml` (Maven group `me.sunlan`, version **`4.13.2.25-SNAPSHOT`**; latest published tag **`4.13.2.24`**) coordinates **7 Maven projects** (1 parent POM + 6 submodules; legacy `antlr4-testgen-maven-plugin` was retired from the reactor in `4.13.2.25-SNAPSHOT` while prior `<= 4.13.2.24` releases remain on Maven Central):
 
 | Module Path | Maven Artifact | Published to Central? | Purpose |
 | --- | --- | :---: | --- |
@@ -31,7 +31,6 @@ Root `pom.xml` (Maven group `me.sunlan`, version **`4.13.2.25-SNAPSHOT`**; lates
 | `runtime/JavaAnnotations` | `me.sunlan:antlr4-annotations` | Yes (POM relocation) | Transitional Maven POM-only `<relocation>` -> `me.sunlan:antlr4-runtime` (zero duplicate classes; retired in `4.14.0`) |
 | `tool` | `me.sunlan:antlr4` | Yes (modular JAR + `:complete` CLI JAR) | Grammar compiler (with direct zero-ANTLR3-parser `.g4` frontend `DirectG4Parser` + `Antlr3GrammarParserFallback`, direct `DirectLeftRecursiveRuleAnalyzer`, zero-ST4 cold startup via `DirectJavaCodeEmitter` / `StGroupDebugState` / `ErrorFormatLoader` / `TargetProviderDiscovery`), `TestRig`, `Interpreter`, zero-reflection `ToolOptionDispatcher` & bundled GraalVM `native-image` metadata (`-Pnative-image`), `ToolFileSystem` VFS SPI, opt-in AOT static DFA builders, `.messages`/AST/CST/incremental codegen, static lints, and `JavaTarget` code generator |
 | `antlr4-maven-plugin` | `me.sunlan:antlr4-maven-plugin` | Yes (JAR) | Parallel-safe (`threadSafe = true`) Maven plugin with SHA-256 incremental builds & spec tracking, opt-in `splitParser`, `flatCst`, `greenCst`, `staticLexerDfa`/`staticParserDfa`, `boundedLl2`, `perfLint`, `diagAmbiguity`, `compileErrorMessages`/`checkErrorMessages`/`requireFullCoverage`, `genAst`/`astSpec`, streaming `preserveUnchangedOutputs`, and automatic stale-output pruning |
-| `antlr4-testgen-maven-plugin` | `me.sunlan:antlr4-testgen-maven-plugin` | No (internal) | Legacy Maven wrapper around `runtime-testsuite`'s `TestGenerator` |
 | `runtime-testsuite` | `me.sunlan:runtime-testsuite` | No (internal) | Language-agnostic `.stg` runtime test templates & `TestGenerator` |
 | `perf-testsuite` | `me.sunlan:antlr4-perf-testsuite` | No (internal) | Serial/parallel Groovy & Java checks and JMH `1.37` benchmarks |
 
@@ -77,7 +76,7 @@ mvn -pl tool -am verify -DskipTests -Pnative-image
 
 ANTLR 4 uses earlier tools or isolated `antrun` passes to compile its own internal grammars, annotation processor, and binary resources without reactor cycles:
 
-* `runtime/Java/pom.xml` generates `RuntimeVersion.java` (`RuntimeMetaData.VERSION`) from `${project.version}` via `templating-maven-plugin:3.2.1`, compiles `XPathLexer.g4` using `me.sunlan:antlr4-maven-plugin:${antlr4.bootstrap.version}` (currently `4.13.2.23`, strictly prior to `${project.version}` to avoid a Maven reactor cycle), compiles `NotNull`/`Nullable`/`NullUsageProcessor` in Pass 1 (`process-sources`, `fork="true"`) into `target/null-processor-classes`, and runs Pass 2 (`default-compile`) with `-processor org.antlr.v4.runtime.misc.NullUsageProcessor`.
+* `runtime/Java/pom.xml` generates `RuntimeVersion.java` (`RuntimeMetaData.VERSION`) from `${project.version}` via `templating-maven-plugin:3.2.1`, compiles `XPathLexer.g4` using `me.sunlan:antlr4-maven-plugin:${antlr4.bootstrap.version}` (currently `4.13.2.24`, strictly prior to `${project.version}` to avoid a Maven reactor cycle), compiles `NotNull`/`Nullable`/`NullUsageProcessor` in Pass 1 (`process-sources`, `fork="true"`) into `target/null-processor-classes`, and runs Pass 2 (`default-compile`) with `-processor org.antlr.v4.runtime.misc.NullUsageProcessor`.
 * `tool/pom.xml` compiles its ANTLR 3 `.g` grammars using `org.antlr:antlr3-maven-plugin:3.5.3`, runs `UnicodeDataBinaryGenerator` (`com.ibm.icu:icu4j:77.1`, Unicode 16.0, `<scope>provided</scope>`) and `PrecompiledSTGroupGenerator` during `process-classes`, and compiles + invokes `runtime-testsuite`'s 5-file `TestGenerator` directly via `maven-antrun-plugin` + `build-helper-maven-plugin` during `generate-test-sources` (zero unpublished `<dependency>` in `me.sunlan:antlr4`'s published POM).
 * `perf-testsuite/pom.xml` invokes freshly built `org.antlr.v4.Tool` directly via `maven-antrun-plugin` (`fork="true"`) + `build-helper-maven-plugin` during `generate-sources`.
 

@@ -15,64 +15,64 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * The following images show the relation of states and
- * {@link ATNState#transitions} for various grammar constructs.
+ * Base class for states in an {@link ATN}.
  *
- * <ul>
- *
- * <li>Solid edges marked with an &#0949; indicate a required
- * {@link EpsilonTransition}.</li>
- *
- * <li>Dashed edges indicate locations where any transition derived from
- * {@link Transition} might appear.</li>
- *
- * <li>Dashed nodes are place holders for either a sequence of linked
- * {@link BasicState} states or the inclusion of a block representing a nested
- * construct in one of the forms below.</li>
- *
- * <li>Nodes showing multiple outgoing alternatives with a {@code ...} support
- * any number of alternatives (one or more). Nodes without the {@code ...} only
- * support the exact number of alternatives shown in the diagram.</li>
- *
- * </ul>
+ * <p>The following summaries describe the relation of states and
+ * {@link ATNState#transitions} for various grammar constructs, where
+ * {@code ->} denotes a required {@link EpsilonTransition} and
+ * {@code ...} denotes a sequence of linked {@link BasicState} states or a
+ * nested construct built from {@link Transition} edges.</p>
  *
  * <h2>Basic Blocks</h2>
  *
  * <h3>Rule</h3>
- *
- * <embed src="images/Rule.svg" type="image/svg+xml"/>
+ * <p>{@link RuleStartState} connects via an {@link EpsilonTransition} to the
+ * rule body, which leads to {@link RuleStopState}.</p>
  *
  * <h3>Block of 1 or more alternatives</h3>
- *
- * <embed src="images/Block.svg" type="image/svg+xml"/>
+ * <p>{@link BasicBlockStartState} has one outgoing {@link EpsilonTransition}
+ * per alternative ({@code alt 1} through {@code alt n}); each alternative body
+ * leads to {@link BlockEndState}, which exits via an
+ * {@link EpsilonTransition}.</p>
  *
  * <h2>Greedy Loops</h2>
  *
  * <h3>Greedy Closure: {@code (...)*}</h3>
- *
- * <embed src="images/ClosureGreedy.svg" type="image/svg+xml"/>
+ * <p>{@link StarLoopEntryState} has two outgoing {@link EpsilonTransition}s:
+ * {@code alt 1} enters {@link StarBlockStartState} (one epsilon branch per
+ * alternative leading to {@link BlockEndState}, which transitions via
+ * {@link StarLoopbackState} back to {@link StarLoopEntryState}), and
+ * {@code alt 2} exits to {@link LoopEndState}.</p>
  *
  * <h3>Greedy Positive Closure: {@code (...)+}</h3>
- *
- * <embed src="images/PositiveClosureGreedy.svg" type="image/svg+xml"/>
+ * <p>{@link PlusBlockStartState} branches via {@link EpsilonTransition}s to
+ * each alternative body leading to {@link BlockEndState} and then
+ * {@link PlusLoopbackState}, whose {@code alt 1} loops back to
+ * {@link PlusBlockStartState} and whose {@code alt 2} exits to
+ * {@link LoopEndState}.</p>
  *
  * <h3>Greedy Optional: {@code (...)?}</h3>
- *
- * <embed src="images/OptionalGreedy.svg" type="image/svg+xml"/>
+ * <p>{@link BasicBlockStartState} has two outgoing {@link EpsilonTransition}s:
+ * {@code alt 1} enters the optional body (leading to {@link BlockEndState})
+ * and {@code alt 2} bypasses directly to {@link BlockEndState}.</p>
  *
  * <h2>Non-Greedy Loops</h2>
  *
  * <h3>Non-Greedy Closure: {@code (...)*?}</h3>
- *
- * <embed src="images/ClosureNonGreedy.svg" type="image/svg+xml"/>
+ * <p>Same state topology as greedy closure, except {@link StarLoopEntryState}
+ * prefers exit on {@code alt 1} (to {@link LoopEndState}) and enters
+ * {@link StarBlockStartState} on {@code alt 2}.</p>
  *
  * <h3>Non-Greedy Positive Closure: {@code (...)+?}</h3>
- *
- * <embed src="images/PositiveClosureNonGreedy.svg" type="image/svg+xml"/>
+ * <p>Same state topology as greedy positive closure, except
+ * {@link PlusLoopbackState} prefers exit on {@code alt 1} (to
+ * {@link LoopEndState}) and loops back to {@link PlusBlockStartState} on
+ * {@code alt 2}.</p>
  *
  * <h3>Non-Greedy Optional: {@code (...)??}</h3>
- *
- * <embed src="images/OptionalNonGreedy.svg" type="image/svg+xml"/>
+ * <p>Same state topology as greedy optional, except
+ * {@link BasicBlockStartState} prefers the bypass to {@link BlockEndState} on
+ * {@code alt 1} and enters the optional body on {@code alt 2}.</p>
  */
 public abstract class ATNState {
 	/**

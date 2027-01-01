@@ -117,7 +117,7 @@ final class TokenListSupport {
 	}
 
 	/**
-	 * Expands {@code count} compact 1-long records in {@code pageA[from .. from + count)}
+	 * Expands {@code count} compact 1-long records in {@code pageA[from, from + count)}
 	 * in-place into wide 2-long records across {@code (pageA, pageB)}, preserving
 	 * bit-63 line-free records without eager {@link LineIndex} materialization
 	 * or coordinate truncation.

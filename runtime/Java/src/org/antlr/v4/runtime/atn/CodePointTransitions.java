@@ -13,9 +13,9 @@ import org.antlr.v4.runtime.misc.IntervalSet;
  * and {@link SetTransition} appropriately based on the range of the input.
  *
  * To keep the serialized ATN size small, we only inline atom and
- * range transitions for Unicode code points <= U+FFFF.
+ * range transitions for Unicode code points {@code <= U+FFFF}.
  *
- * Whenever we encounter a Unicode code point > U+FFFF, we represent that
+ * Whenever we encounter a Unicode code point {@code > U+FFFF}, we represent that
  * as a set transition (even if it is logically an atom or a range).
  */
 public abstract class CodePointTransitions {

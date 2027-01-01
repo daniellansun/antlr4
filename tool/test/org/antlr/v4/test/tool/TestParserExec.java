@@ -19,6 +19,11 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestParserExec extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	private static final String ID_INT_WS = "ID : 'a'..'z'+ ;\nINT : '0'..'9'+;\nWS : (' '|'\\n') -> skip ;\n";
 	private static final String ID_WS = "ID : 'a'..'z'+ ;\nWS : (' '|'\\n') -> skip ;\n";
 	private static final String IF_ELSE_FMT =

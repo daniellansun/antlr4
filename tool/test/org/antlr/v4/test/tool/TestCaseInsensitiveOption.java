@@ -33,6 +33,11 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestCaseInsensitiveOption extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	private static List<String> lexTokenNames(LexerGrammar lg, String input) {
 		LexerInterpreter lexer = lg.createLexerInterpreter(CharStreams.fromString(input));
 		List<String> out = new ArrayList<String>();

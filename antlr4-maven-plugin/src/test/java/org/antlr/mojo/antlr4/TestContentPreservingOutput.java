@@ -507,7 +507,7 @@ public class TestContentPreservingOutput {
 			// 4. Truncating non-empty file to empty must trigger write
 			opens.set(0);
 			try (Writer w = new ContentPreservingOutputWriter(f, cs, ctx, null, null, 64)) {
-				// write nothing -> empty content
+				w.flush(); // write nothing -> empty content
 			}
 			assertEquals("Truncating non-empty file must open stream for " + cs, 1, opens.get());
 			assertEquals(0L, f.length());

@@ -134,7 +134,7 @@ public class AnalysisPipeline {
 	 * Recovers exact ALL(*) LL(1) lookahead for any non-nullable alternative
 	 * whose standard {@link LL1Analyzer#getDecisionLookahead} walk returned
 	 * {@code null} solely because a called sub-rule hit a predicate dropped by
-	 * ALL(*) {@link org.antlr.v4.runtime.atn.EpsilonClosure} at
+	 * ALL(*) {@code org.antlr.v4.runtime.atn.EpsilonClosure} at
 	 * {@code callDepth > 0} ({@link PrecedencePredicateTransition} or
 	 * context-dependent {@link PredicateTransition}).
 	 *

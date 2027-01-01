@@ -326,17 +326,17 @@ public enum PredictionMode {
 	 * but different {@link ATNConfig#getAlt} value, e.g. {@code (s, i, ctx, _)}
 	 * and {@code (s, j, ctx, _)} for {@code i!=j}.
 	 *
-	 * <p/>
+	 * <p>
 	 *
 	 * Reduce these configuration subsets to the set of possible alternatives.
 	 * You can compute the alternative subsets in one pass as follows:
 	 *
-	 * <p/>
+	 * <p>
 	 *
 	 * {@code A_s,ctx = {i | (s, i, ctx, _)}} for each configuration in
 	 * {@code C} holding {@code s} and {@code ctx} fixed.
 	 *
-	 * <p/>
+	 * <p>
 	 *
 	 * Or in pseudo-code, for each configuration {@code c} in {@code C}:
 	 *

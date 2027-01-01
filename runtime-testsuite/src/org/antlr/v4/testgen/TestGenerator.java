@@ -13,13 +13,14 @@ import org.stringtemplate.v4.gui.STViz;
 import org.stringtemplate.v4.misc.ErrorBuffer;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStreamWriter;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.UnsupportedCharsetException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -229,16 +230,19 @@ public class TestGenerator {
 	}
 
 	public void writeFile(File file, String content) throws IOException {
-		File parent = file.getParentFile();
-		if (parent != null) {
-			parent.mkdirs();
-		}
-
 		String charsetName = encoding != null ? encoding : "UTF-8";
-		try (FileOutputStream fos = new FileOutputStream(file);
-			 OutputStreamWriter osw = new OutputStreamWriter(fos, charsetName)) {
-			osw.write(content);
+		byte[] bytes = content.getBytes(charsetName);
+		Path path = file.toPath();
+		if (Files.isRegularFile(path)
+				&& Files.size(path) == bytes.length
+				&& Arrays.equals(Files.readAllBytes(path), bytes)) {
+			return;
 		}
+		File parent = file.getParentFile();
+		if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+			throw new IOException("Failed to create output directory: " + parent);
+		}
+		Files.write(path, bytes);
 	}
 
 	public File getOutputDir(String templateFolder) {

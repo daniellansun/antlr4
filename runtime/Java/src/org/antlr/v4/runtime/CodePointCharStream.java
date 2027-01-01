@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
  * code units.
  *
  * Use this if you need to parse input which potentially contains
- * Unicode values > U+FFFF.
+ * Unicode values {@code > U+FFFF}.
  */
 public abstract class CodePointCharStream implements UnicodeCharStream, CharStream {
 	/**

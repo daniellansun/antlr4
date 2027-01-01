@@ -12,6 +12,11 @@ import static org.junit.Assert.assertEquals;
 
 public class TestSemPredEvalLexer extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	@Test public void testDisableRule() throws Exception {
 		String grammar =
 			"lexer grammar L;\n"+

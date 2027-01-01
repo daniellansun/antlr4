@@ -180,8 +180,7 @@ public interface ATNFactory {
 	 *  it would help much in the ATN-&gt;DFA construction.
 	 *
 	 *  TODO add to codegen: collapse alt blks that are sets into single matchSet
-	 * @param node
-	 *
+	 * @param node rule reference AST node
 	 * @return the resulting {@code Handle}
 	 */
 	@NotNull

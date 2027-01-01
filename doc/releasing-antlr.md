@@ -12,27 +12,24 @@ Before bumping the version on `opt`, verify every quality gate on **OpenJDK 8** 
 
 ```bash
 # Run full unit + Failsafe OSGi/packaging integration test suite with JaCoCo coverage (matching CI)
-MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" mvn verify \
-  -DENABLE_JACOCO=true \
-  -Dantlr.testinprocess=true \
-  -Djava.awt.headless=true \
-  -DJDK_SOURCE_ROOT=../runtime/Java/src \
-  -Dperformance.package=
+mvn verify -DENABLE_JACOCO=true
 
-# Verify release-profile packaging (-sources.jar, strict javadoc:jar failOnError=true, Enforcer)
+# Verify release-profile packaging (-sources.jar, strict javadoc:jar failOnError=true/failOnWarnings=true, Enforcer)
 mvn clean verify -Prelease -Dgpg.skip=true -DskipTests
 
 # Verify reproducible builds across timezones (on -SNAPSHOT before bumping version,
 # or pass -Dmaven.repo.local=/tmp/antlr4-repro-m2 to avoid mutating ~/.m2/repository)
 mvn artifact:check-buildplan
-TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -DskipTests -DskipITs
-TZ=America/Los_Angeles mvn clean package artifact:compare -Prelease -Dgpg.skip=true -DskipTests -Dbuildinfo.ignoreJavadoc=false
+TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -Dmaven.test.skip=true
+TZ=America/Los_Angeles mvn clean verify artifact:compare -Prelease -Dgpg.skip=true \
+  -Dmaven.test.skip=true -Dbuildinfo.ignoreJavadoc=false
+TZ=America/Los_Angeles mvn -pl runtime/Java test-compile failsafe:integration-test failsafe:verify
 ```
 
 Confirm:
-* Zero test failures/errors across all reactor modules on OpenJDK 8 (`2,154` tests across `394` suites: `804` Surefire + `5` Failsafe ITs in `runtime/Java`, `1,289` in `tool`, `46` in `antlr4-maven-plugin`, `10` in `perf-testsuite`), green CI across the 5-JDK matrix (`8, 11, 17, 21, 25`), plus 100% portable `runtime/Java` unit & Failsafe packaging/OSGi test passes (`809 / 809` tests across `197` suites, `0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (with `-Dmaven.compiler.release=8` when compiling directly on JDK 11+).
-* Maven Enforcer (`maven-enforcer-plugin:3.6.2` + `extra-enforcer-rules:1.11.0`) passes `requireMavenVersion [3.9.2,)`, `requireJavaVersion`, `requirePluginVersions` (`banSnapshots=true`), `compile`/`runtime`-scoped `banDuplicateClasses`, `enforceBytecodeVersion 1.8`, and `-Prelease` `requireReleaseDeps` (`onlyWhenRelease=true`).
-* `TestHppcApiBoundary`, `verify-runtime-jar`, `RuntimePackagingManifestIT` (Gate G1), and `RuntimeOsgiResolutionIT` (Gate G2, embedded Apache Felix `7.0.5`) all pass:
+* Zero test failures/errors across all reactor modules on OpenJDK 8, green CI across both Linux (`ubuntu-24.04`) and Windows (`windows-2025`) on the 5-JDK matrix (`8, 11, 17, 21, 25`), green GraalVM Community 25 JVM + Native Image CLI legs (Linux & Windows), green Gate G4 consumer AP/JPMS `--module-path`, Gradle relocation, and JDK 25 build-JDK `--release 8` verification, plus 100% portable `runtime/Java` unit & Failsafe packaging/OSGi test passes (`0` skips, `0` `--add-opens`) across JDK 8, 11, 17, 21, and 25 (`jdk9plus-release` activates `--release 8` automatically when building directly on JDK 9+).
+* Maven Enforcer (`maven-enforcer-plugin:3.6.2` + `extra-enforcer-rules:1.11.0`) passes `requireMavenVersion [3.9.2,)`, `requireJavaVersion`, `requirePluginVersions` (`banSnapshots=true`), `reactorModuleConvergence`, `banDuplicatePomDependencyVersions`, `banDynamicVersions`, `requireUpperBoundDeps`, `bannedDependencies`, `compile`/`runtime`-scoped `banDuplicateClasses`, `compile`/`runtime`/`provided`-scoped `enforceBytecodeVersion 1.8`, and `-Prelease` `requireReleaseDeps` (`onlyWhenRelease=true`).
+* `TestHppcApiBoundary`, `verify-runtime-jar`, `RuntimePackagingManifestIT` (Gate G1), `RuntimeOsgiResolutionIT` (Gate G2, embedded Apache Felix `7.0.5`), and `ToolPackagingIT` (`tool` Failsafe JAR/shade/license verification) all pass:
   * `antlr4-runtime` declares `Automatic-Module-Name: org.antlr.antlr4.runtime`, `Bundle-SymbolicName: me.sunlan.antlr4-runtime`, `Provide-Capability: me.sunlan.antlr4.runtime`, `-noimport:=true` across all 11 exported runtime packages, optional-only `Import-Package` (`org.antlr.v4.gui`, `javax.*`), `META-INF/LICENSE.txt`, and `META-INF/gradle/incremental.annotation.processors`.
   * `NotNull`, `Nullable`, and `NullUsageProcessor` live solely in `antlr4-runtime` with 100% parity across `.jar`, `-sources.jar`, and `-javadoc.jar`; `antlr4-annotations` is a POM-only Maven `<relocation>` (zero duplicate classes, zero JPMS/OSGi split packages).
   * `0` `com/carrotsearch/**`, `org/antlr/v4/runtime/shaded/**`, `it/unimi/dsi/fastutil/**`, or `com/ibm/icu/**` entries in `antlr4-runtime`.
@@ -43,18 +40,19 @@ Confirm:
 
 ## 2. Bump Version, Prepare Release Notes, and Commit
 
-This repository stores the project version solely in its **8 Maven `pom.xml` files** (`RuntimeMetaData.VERSION` is automatically generated as a JLS §4.12.4 compile-time constant from `${project.version}` via `templating-maven-plugin`, and `Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin`, falling back to `RuntimeMetaData.getRuntimeVersion()` when loaded outside a JAR):
+This repository stores the project version solely in its **7 Maven `pom.xml` files** (`RuntimeMetaData.VERSION` is automatically generated as a JLS §4.12.4 compile-time constant from `${project.version}` via `templating-maven-plugin`, and `Tool.VERSION` reads the JAR manifest `Implementation-Version` populated by `maven-jar-plugin`, falling back to `RuntimeMetaData.getRuntimeVersion()` when loaded outside a JAR):
 
 1. `pom.xml` (`<version>`)
 2. `runtime/Java/pom.xml` (`<parent><version>`)
 3. `runtime/JavaAnnotations/pom.xml` (`<parent><version>`)
 4. `tool/pom.xml` (`<parent><version>`)
 5. `antlr4-maven-plugin/pom.xml` (`<parent><version>`)
-6. `antlr4-testgen-maven-plugin/pom.xml` (`<parent><version>`)
-7. `runtime-testsuite/pom.xml` (`<parent><version>`)
-8. `perf-testsuite/pom.xml` (`<parent><version>`)
+6. `runtime-testsuite/pom.xml` (`<parent><version>`)
+7. `perf-testsuite/pom.xml` (`<parent><version>`)
 
-Update `<version>` in the root `pom.xml` and `<parent><version>` in all 7 submodules, add `doc/release-notes/<version>.md`, and synchronize version references in `README.md` and `doc/`. Leave `<antlr4.bootstrap.version>` in `runtime/Java/pom.xml` pinned to an already-published `me.sunlan:antlr4-maven-plugin` release strictly prior to `${project.version}` (matching `${project.version}` would create a Maven reactor cycle `antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime`).
+*(Legacy `antlr4-testgen-maven-plugin` was retired from the reactor in `4.13.2.25-SNAPSHOT`; prior `<= 4.13.2.24` releases remain on Maven Central.)*
+
+Update `<version>` in the root `pom.xml` and `<parent><version>` in all 6 submodules, update `<project.build.outputTimestamp>` in root `pom.xml` to the release's ISO-8601 UTC timestamp (e.g., `2027-01-01T00:00:00Z`—`release.sh` and `release.bat` warn on real releases when it predates `HEAD`), add `doc/release-notes/<version>.md`, and synchronize version references in `README.md` and `doc/`. Leave `<antlr4.bootstrap.version>` in `runtime/Java/pom.xml` pinned to an already-published `me.sunlan:antlr4-maven-plugin` release strictly prior to `${project.version}` (matching `${project.version}` would create a Maven reactor cycle `antlr4-runtime -> antlr4-maven-plugin -> antlr4 -> antlr4-runtime`).
 
 **Zero manual bootstrap install required:** Neither `tool` nor `perf-testsuite` binds a `${project.version}` Maven plugin (avoiding `MNG-1911`). Any freshly bumped release version builds, tests, packages, signs, and stages in **one single reactor invocation**. Commit the release preparation on `opt` before deploying:
 
@@ -99,26 +97,27 @@ Because `-Prelease` configures `maven-gpg-plugin` with `--pinentry-mode loopback
 
 Run the repository release script from the root directory on **OpenJDK 8**:
 
-* **Local dry-run (no upload, optional `-Dgpg.skip=true` for keyless verification):**
+* **Local dry-run (no upload, zero `~/.m2` overwrite, optional `-Dgpg.skip=true` for keyless verification):**
   ```bash
-  ./release.sh --dry-run -Dgpg.skip=true
+  ./release.sh --dry-run -Dgpg.skip=true -Dmaven.install.skip=true
   ```
+  * Always pass `-Dmaven.install.skip=true` when dry-running a non-SNAPSHOT version (`mvn deploy` invokes `install` first, which would otherwise overwrite `~/.m2/repository/me/sunlan/*/<version>`).
   * On `-SNAPSHOT` commits, stages into `target/central-deferred/`.
-  * On a non-SNAPSHOT version (testable inside a disposable workspace copy without `mvn install`), stages `target/central-staging/` and `target/central-publishing/central-bundle.zip` with MD5/SHA-1/SHA-256/SHA-512 checksums.
+  * On a non-SNAPSHOT version (testable inside a disposable workspace copy without polluting `~/.m2`), stages `target/central-staging/` and `target/central-publishing/central-bundle.zip` with MD5/SHA-1/SHA-256/SHA-512 checksums.
 * **Production release upload (validates on Central Portal and pauses for maintainer sign-off):**
   * **Linux / macOS:** `./release.sh`
   * **Windows:** `release.bat`
   * To publish automatically upon validation instead of pausing for manual review, pass `-Dcentral.autoPublish=true -Dcentral.waitUntil=PUBLISHED`.
+  * Both scripts anchor their working directory to the repository root, fail fast if `JAVA_HOME` points to a nonexistent JDK or non-JDK-8 runtime (unless `-Drelease.java.version.range=...` is passed), and on non-dry-run deploys enforce a clean git tree, refuse `-SNAPSHOT` versions (`-Drelease.allowSnapshot=true` overrides) and already-tagged `HEAD` commits (`-Drelease.allowTaggedHead=true` overrides), and warn when `<project.build.outputTimestamp>` predates `HEAD`.
 
-Both `release.sh` and `release.bat` execute the full reactor test suite (never passing `-Dmaven.test.skip=true`) with deterministic UTF-8 / UTC / English locale flags via `TZ=UTC`, `LC_ALL` (`C.UTF-8` / `en_US.UTF-8` / `C`), `MAVEN_OPTS` (`-Dfile.encoding=UTF-8 -Duser.language=en -Duser.timezone=UTC`), and `-Dmaven.build.cache.enabled=false`:
+Both `release.sh` and `release.bat` execute the full reactor test suite (never passing `-Dmaven.test.skip=true`) with deterministic UTF-8 / UTC / English locale flags via `TZ=UTC`, `MAVEN_OPTS` (`-Dfile.encoding=UTF-8 -Duser.language=en -Duser.timezone=UTC -Djava.awt.headless=true`), and `-Dmaven.build.cache.enabled=false` (`release.sh` additionally probes `locale -a` and exports `LC_ALL` to `C.UTF-8` / `en_US.UTF-8` / `C`):
 
 ```bash
 TZ=UTC LC_ALL=C.UTF-8 \
-MAVEN_OPTS="${MAVEN_OPTS:+${MAVEN_OPTS} }-Dfile.encoding=UTF-8 -Duser.language=en -Duser.timezone=UTC" \
+MAVEN_OPTS="${MAVEN_OPTS:+${MAVEN_OPTS} }-Dfile.encoding=UTF-8 -Duser.language=en -Duser.timezone=UTC -Djava.awt.headless=true" \
 mvn clean deploy -Prelease \
   -Dmaven.build.cache.enabled=false \
   -Dantlr.testinprocess=true \
-  -Djava.awt.headless=true \
   -DJDK_SOURCE_ROOT=../runtime/Java/src \
   -Dperformance.package=
 ```
@@ -129,7 +128,7 @@ mvn clean deploy -Prelease \
   3. `me.sunlan:antlr4-runtime` (`.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, `.asc`, checksums)
   4. `me.sunlan:antlr4` (modular `.jar`, classified CLI `-complete.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, `.asc`, checksums; zero `-tests.jar`)
   5. `me.sunlan:antlr4-maven-plugin` (`.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, `.asc`, checksums)
-* **Internal modules excluded from publishing:** `runtime-testsuite`, `antlr4-testgen-maven-plugin`, and `antlr4-perf-testsuite` set `<maven.deploy.skip>true</maven.deploy.skip>`, `<central.skipPublishing>true</central.skipPublishing>`, `<maven.source.skip>true</maven.source.skip>`, `<maven.javadoc.skip>true</maven.javadoc.skip>`, and `<gpg.skip>true</gpg.skip>`, so internal test/benchmark harnesses are never signed or uploaded to Maven Central.
+* **Internal modules excluded from publishing:** `runtime-testsuite` and `antlr4-perf-testsuite` set `<maven.deploy.skip>true</maven.deploy.skip>`, `<central.skipPublishing>true</central.skipPublishing>`, `<maven.source.skip>true</maven.source.skip>`, `<maven.javadoc.skip>true</maven.javadoc.skip>`, and `<gpg.skip>true</gpg.skip>`, so internal test/benchmark harnesses are never signed or uploaded to Maven Central (legacy `antlr4-testgen-maven-plugin` was retired from the reactor in `4.13.2.25-SNAPSHOT`; prior `<= 4.13.2.24` releases remain on Maven Central).
 * **Modular vs. classified `-complete.jar` distribution:** Library and build-tool consumers should depend on the modular JARs (`me.sunlan:antlr4-runtime`, `me.sunlan:antlr4`, `me.sunlan:antlr4-maven-plugin`). Matching upstream `org.antlr:antlr4:<version>:complete`, Maven Central also publishes the standalone zero-ICU CLI classified artifact `me.sunlan:antlr4:<version>:complete` (`Automatic-Module-Name: org.antlr.antlr4.complete`, bundling `META-INF/LICENSE.txt` and `META-INF/THIRD-PARTY-LICENSES.txt`, with `createDependencyReducedPom=false` so modular POM resolution is unaffected).
 
 ---

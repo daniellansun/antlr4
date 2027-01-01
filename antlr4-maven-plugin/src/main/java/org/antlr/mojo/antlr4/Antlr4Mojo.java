@@ -23,10 +23,6 @@ import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 import org.apache.maven.project.MavenProject;
-import org.codehaus.plexus.compiler.util.scan.InclusionScanException;
-import org.codehaus.plexus.compiler.util.scan.SimpleSourceInclusionScanner;
-import org.codehaus.plexus.compiler.util.scan.SourceInclusionScanner;
-import org.codehaus.plexus.compiler.util.scan.mapping.SuffixMapping;
 import org.sonatype.plexus.build.incremental.BuildContext;
 
 import javax.inject.Inject;
@@ -75,15 +71,18 @@ public class Antlr4Mojo extends AbstractMojo {
     protected boolean atn;
 
 	/**
-	 * specify grammar file encoding; e.g., euc-jp
+	 * Specify grammar file encoding (for example, {@code UTF-8} or
+	 * {@code euc-jp}); defaults to {@code ${project.build.sourceEncoding}}.
 	 */
-	@Parameter(property = "project.build.sourceEncoding")
+	@Parameter(property = "antlr4.inputEncoding", defaultValue = "${project.build.sourceEncoding}")
 	protected String inputEncoding;
 
 	/**
-	 * specify output file encoding; defaults to source encoding
+	 * Specify generated output file encoding; defaults to
+	 * {@code ${project.build.sourceEncoding}} (falling back to
+	 * {@link #inputEncoding} when left unset).
 	 */
-	@Parameter(property = "project.build.sourceEncoding")
+	@Parameter(property = "antlr4.outputEncoding", defaultValue = "${project.build.sourceEncoding}")
 	protected String outputEncoding;
 
 	/**
@@ -290,7 +289,7 @@ public class Antlr4Mojo extends AbstractMojo {
     /**
      * The current Maven project.
      */
-    @Parameter(property = "project", required = true, readonly = true)
+    @Parameter(defaultValue = "${project}", required = true, readonly = true)
     protected MavenProject project;
 
 	/**
@@ -302,7 +301,7 @@ public class Antlr4Mojo extends AbstractMojo {
 
 	/**
 	 * When {@code true}, buffers regenerated output files in memory and skips
-	 * writing through {@link BuildContext#newFileOutputStream(File)} whenever
+	 * writing through {@code BuildContext.newFileOutputStream(File)} whenever
 	 * the destination already exists as a regular file with byte-identical
 	 * content, preserving modification timestamps for downstream incremental
 	 * builds.
@@ -315,7 +314,7 @@ public class Antlr4Mojo extends AbstractMojo {
     /**
      * The directory where the ANTLR grammar files ({@code *.g4}) are located.
      */
-	@Parameter(defaultValue = "${basedir}/src/main/antlr4")
+	@Parameter(defaultValue = "${project.basedir}/src/main/antlr4")
     private File sourceDirectory;
 
     /**
@@ -327,7 +326,7 @@ public class Antlr4Mojo extends AbstractMojo {
     /**
      * Specify location of imported grammars and tokens files.
      */
-	@Parameter(defaultValue = "${basedir}/src/main/antlr4/imports")
+	@Parameter(defaultValue = "${project.basedir}/src/main/antlr4/imports")
     private File libDirectory;
 
     /**
@@ -404,9 +403,15 @@ public class Antlr4Mojo extends AbstractMojo {
     @Override
     public void execute() throws MojoExecutionException, MojoFailureException {
         Log log = getLog();
-        outputEncoding = validateEncoding(outputEncoding);
         if (inputEncoding != null && !inputEncoding.isEmpty()) {
             inputEncoding = validateEncoding(inputEncoding);
+        }
+        if ((outputEncoding == null || outputEncoding.isEmpty())
+                && inputEncoding != null && !inputEncoding.isEmpty()) {
+            outputEncoding = inputEncoding;
+        }
+        else {
+            outputEncoding = validateEncoding(outputEncoding);
         }
         logDebugConfiguration(log);
 
@@ -603,23 +608,19 @@ public class Antlr4Mojo extends AbstractMojo {
 		return result;
 	}
 
-	private Set<File> getImportFiles() throws InclusionScanException {
-		if (!libDirectory.exists()) {
+	private Set<File> getImportFiles() throws IOException {
+		if (libDirectory == null || !libDirectory.isDirectory()) {
 			return Collections.emptySet();
 		}
 		Set<String> importIncludes = new HashSet<String>(Arrays.asList("*.g4", "*.tokens"));
-		SourceInclusionScanner scan = new SimpleSourceInclusionScanner(importIncludes, Collections.<String>emptySet());
-		scan.addSourceMapping(new SuffixMapping("G4", "g4"));
-		return scan.getIncludedSources(libDirectory, null);
+		return GrammarFileScanner.scan(libDirectory, importIncludes, Collections.<String>emptySet());
 	}
 
-	private Set<File> getGrammarFiles() throws InclusionScanException {
+	private Set<File> getGrammarFiles() throws IOException {
 		// Copy injected excludes so shared/immutable Maven collections are never mutated.
 		Set<String> effectiveExcludes = excludes != null ? new HashSet<String>(excludes) : new HashSet<String>();
 		effectiveExcludes.add("imports/**");
-		SourceInclusionScanner scan = new SimpleSourceInclusionScanner(getIncludesPatterns(), effectiveExcludes);
-		scan.addSourceMapping(new SuffixMapping("g4", Collections.<String>emptySet()));
-		return scan.getIncludedSources(sourceDirectory, null);
+		return GrammarFileScanner.scan(sourceDirectory, getIncludesPatterns(), effectiveExcludes);
 	}
 
 	private static String getPackageName(String relativeFolderPath) {

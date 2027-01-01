@@ -262,7 +262,7 @@ public final class LexerKeywordTable {
 	}
 
 	/**
-	 * Classifies the matched identifier slice {@code data[start .. end)}
+	 * Classifies the matched identifier slice {@code data[start, end)}
 	 * strictly after maximal munch has completed, returning either the
 	 * matching factored keyword token type or {@link #getIdentifierType()}.
 	 *
@@ -304,7 +304,7 @@ public final class LexerKeywordTable {
 	}
 
 	/**
-	 * Classifies the matched identifier slice {@code data[start .. end)} from
+	 * Classifies the matched identifier slice {@code data[start, end)} from
 	 * an 8-bit Latin-1 {@code byte[]} stream with zero heap allocation.
 	 *
 	 * @param data 8-bit Latin-1 character storage
@@ -345,7 +345,7 @@ public final class LexerKeywordTable {
 	}
 
 	/**
-	 * Classifies the matched identifier slice {@code data[start .. end)} from
+	 * Classifies the matched identifier slice {@code data[start, end)} from
 	 * a 16-bit BMP {@code char[]} stream with zero heap allocation.
 	 *
 	 * @param data 16-bit BMP character storage
@@ -386,7 +386,7 @@ public final class LexerKeywordTable {
 	}
 
 	/**
-	 * Classifies the matched identifier slice {@code data[start .. end)} from
+	 * Classifies the matched identifier slice {@code data[start, end)} from
 	 * a 32-bit Unicode code-point {@code int[]} stream with zero heap
 	 * allocation.
 	 *

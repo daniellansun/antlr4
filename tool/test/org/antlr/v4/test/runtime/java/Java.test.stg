@@ -20,6 +20,11 @@ import org.antlr.v4.tool.Grammar;
 
 public class Test<file.name> extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	<file.tests:{test | <test>}; separator="\n", wrap, anchor>
 
 }<\n>
@@ -28,8 +33,10 @@ public class Test<file.name> extends BaseTest {
 LexerTestMethod(test) ::= <<
 <testAnnotations(test)>
 public void test<test.name>() throws Exception {
+<if(test.SlaveGrammars || test.AfterGrammar)>
 	mkdir(tmpdir);
 
+<endif>
 <test.SlaveGrammars:{grammar |
 	String slave_<grammar> =<writeStringLiteral(test.SlaveGrammars.(grammar))>;
 	writeFile(tmpdir, "<grammar>.g4", slave_<grammar>);
@@ -60,8 +67,10 @@ CompositeLexerTestMethod(test) ::= <<
 ParserTestMethod(test) ::= <<
 <testAnnotations(test)>
 public void test<test.name>() throws Exception {
+<if(test.SlaveGrammars || test.AfterGrammar)>
 	mkdir(tmpdir);
 
+<endif>
 <test.SlaveGrammars:{grammar |
 	String slave_<grammar> =<writeStringLiteral(test.SlaveGrammars.(grammar))>;
 <if(test.Options.("SlaveIsLexer"))>

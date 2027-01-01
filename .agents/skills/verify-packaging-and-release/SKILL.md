@@ -9,9 +9,9 @@ Run this workflow to validate that all published artifacts, POM metadata, OSGi/J
 
 ## Step 1: Authoritative JDK 8 Verification & Zero-Warning Local Install Audit (Gates G1 & G2)
 1. Confirm OpenJDK 8 and Apache Maven `>= 3.9.2` are active, and confirm root `pom.xml` `<version>` is a `-SNAPSHOT` before running any local `install` (never overwrite an already-published version in `~/.m2`).
-2. Run the full reactor verification including Enforcer, Surefire unit tests, and `runtime/Java` Failsafe OSGi/packaging ITs (`PackagingManifestAndMetadataIT`, `OsgiFelixResolutionIT`):
+2. Run the full reactor verification including Enforcer, Surefire unit tests, `runtime/Java` Failsafe OSGi/packaging ITs (`RuntimePackagingManifestIT`, `RuntimeOsgiResolutionIT`), and `tool` Failsafe packaging IT (`ToolPackagingIT`):
    ```sh
-   mvn clean verify -DENABLE_JACOCO=true -Dantlr.testinprocess=true -DJDK_SOURCE_ROOT=../runtime/Java/src -Dperformance.package=
+   mvn clean verify -DENABLE_JACOCO=true
    ```
 3. Audit Maven build logs across default local install (`mvn install -DskipTests -DskipITs`), release packaging (`mvn verify -Prelease -Dgpg.skip=true -DskipTests -DskipITs`), and JMH packaging (`mvn -pl perf-testsuite package -Pjmh -DskipTests`) for:
    - `0` `[WARNING]` lines originating from project POMs, Enforcer, Bnd, Surefire, shade, or Javadoc.
@@ -22,24 +22,24 @@ Run this workflow to validate that all published artifacts, POM metadata, OSGi/J
 1. **Bytecode & ABI:** Verify `100%` classfile major `52` across all published JARs (`antlr4-runtime`, `antlr4`, `antlr4-complete`, `antlr4-maven-plugin`), `0` missing `public`/`protected` types or members vs. the prior baseline JAR, `0` HPPC/ICU4J/shaded classes in `antlr4-runtime`, and `0` duplicate `.class` entries across `antlr4-runtime` and `antlr4`.
 2. **JPMS & OSGi Manifests:** Confirm exact `Automatic-Module-Name` headers across all published JARs, `-noimport:=true` on all 11 exported runtime packages (no self-import of `org.antlr.v4.runtime*`), explicit optional allowlist on `Import-Package`, and `Provide-Capability: me.sunlan.antlr4.runtime;version:Version="..."`.
 3. **Licenses & Shade Hygiene:** Confirm non-duplicated `META-INF/LICENSE.txt` across all 4 published JARs, `META-INF/THIRD-PARTY-LICENSES.txt` present exclusively in `antlr4-complete.jar`, and `0` `META-INF/*.{SF,DSA,RSA,EC}` or `module-info.class` entries in `antlr4-complete.jar`.
-4. **Effective POM (`MNG-6059` & Relocation):** Inspect `mvn help:effective-pom` on all published modules to confirm child `<url>` and `<scm>` URLs do not append module subpaths (no 404 `/runtime/antlr4-runtime`), confirm `antlr4-annotations` is `<packaging>pom</packaging>` with `<relocation>` omitting `<version>`, and confirm internal modules (`runtime-testsuite`, `antlr4-testgen-maven-plugin`, `perf-testsuite`) skip sources, Javadoc, GPG, deploy, and Central publishing.
+4. **Effective POM (`MNG-6059` & Relocation):** Inspect `mvn help:effective-pom` on all published modules to confirm child `<url>` and `<scm>` URLs do not append module subpaths (no 404 `/runtime/antlr4-runtime`), confirm `antlr4-annotations` is `<packaging>pom</packaging>` with `<relocation>` omitting `<version>`, and confirm internal modules (`runtime-testsuite`, `perf-testsuite`) skip sources, Javadoc, GPG, deploy, and Central publishing.
 
 ## Step 3: Cross-JDK `javac -Werror` AP & JPMS `--module-path` Portability (Gate G4)
 Across all installed JDKs (`8`, `11`, `17`, `21`, `25`):
 1. Run portable `runtime/Java` unit & packaging ITs with `-Djvm=<jdk>/bin/java` (`0` `--add-opens`, `0` failures/errors/skips).
-2. Compile a synthetic scratch consumer against `antlr4-runtime.jar` with `-Xlint:all -Werror` (without `-proc:none`) covering both valid `@RuleDependency` sources and intentionally unresolved/broken-type `ErrorType` inputs, verifying `0` `RELEASE_8` warnings, `0` processor crashes, and exact `RuleDependencyProcessor` diagnostics.
+2. Compile a synthetic scratch consumer against `antlr4-runtime.jar` with `-Xlint:all -Werror` (without `-proc:none`, passing `-proc:full` on JDK 21+) covering both valid `@RuleDependency` sources and intentionally unresolved/broken-type `ErrorType` inputs, verifying `0` `RELEASE_8` warnings, `0` processor crashes, and exact `RuleDependencyProcessor` diagnostics.
 3. On JDK 11+, compile and run a named JPMS `module-info.java` (`requires org.antlr.antlr4.runtime;`) with both `antlr4-runtime.jar` and `antlr4.jar` on `--module-path`, verifying `0` split-package or module-resolution errors.
 
 ## Step 4: Reproducible Builds Across Time Zones (Gate G5)
 Using a `-SNAPSHOT` version (or `-Dmaven.repo.local=<scratch>/m2`):
 ```sh
 mvn artifact:check-buildplan
-TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -DskipTests -DskipITs
+TZ=UTC mvn clean install -Prelease -Dgpg.skip=true -Dmaven.test.skip=true
 TZ=America/Los_Angeles mvn clean verify artifact:compare -Prelease -Dgpg.skip=true \
-  -Dtest=NonExistentUnitTest -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dbuildinfo.ignoreJavadoc=false
+  -Dmaven.test.skip=true -Dbuildinfo.ignoreJavadoc=false
+TZ=America/Los_Angeles mvn -pl runtime/Java test-compile failsafe:integration-test failsafe:verify
 ```
-Verify `artifact:compare` reports `0` differences across every published JAR, `-sources.jar`, `-javadoc.jar`, `-complete.jar`, and `.pom`.
+Verify `artifact:compare` reports `0` differences across every published JAR, `-sources.jar`, `-javadoc.jar`, `-complete.jar`, and `.pom`, and `RuntimePackagingManifestIT` passes under `TZ=America/Los_Angeles`.
 
 ## Step 5: Live Gradle Relocation Smoke Test
 In a disposable scratch directory `<scratch>/gradle-reloc/`, run Gradle resolving `me.sunlan:antlr4-annotations:<SNAPSHOT_VERSION>` from `mavenLocal()` (asserting `runtimeClasspath` resolves to `antlr4-runtime-<SNAPSHOT_VERSION>.jar` without requiring an `antlr4-annotations` JAR and compiles a consumer referencing `@NotNull` and `@Nullable` cleanly).
@@ -52,7 +52,7 @@ In a disposable scratch directory `<scratch>/gradle-reloc/`, run Gradle resolvin
    ```
 3. Inside `<scratch>/repo`, bump all reactor POMs to a disposable non-SNAPSHOT version `<TEST_RELEASE_VER>` via `mvn versions:set -DnewVersion=<TEST_RELEASE_VER> -DgenerateBackupPoms=false` (never touching the real workspace), and execute a zero-bootstrap dry-run without polluting `~/.m2`:
    ```sh
-   ./release.sh --dry-run -Dgpg.skip=true -DskipTests -Dmaven.install.skip=true
+   ./release.sh --dry-run -Dgpg.skip=true -Dmaven.test.skip=true -Dmaven.install.skip=true
    ```
 4. Inspect `target/central-staging/` and `target/central-publishing/central-bundle.zip` to confirm:
    - Exact expected count of published modules, artifacts, `.sha1`/`.md5`/`.sha256`/`.sha512` checksums, and zero internal-module files.

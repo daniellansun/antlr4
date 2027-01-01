@@ -13,6 +13,11 @@ import static org.junit.Assert.assertTrue;
 
 public class TestDollarParser extends BaseTest {
 
+	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
 	@Test
 	public void testSimpleCall() throws Exception {
 		String grammar = "grammar T;\n" +

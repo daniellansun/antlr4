@@ -25,6 +25,11 @@ public class TestParserProfiler extends BaseTest {
 	LexerGrammar lg;
 
 	@Override
+	protected boolean useInMemoryPipeline() {
+		return true;
+	}
+
+	@Override
 	public void setUp() throws Exception {
 		super.setUp();
 		lg = new LexerGrammar(

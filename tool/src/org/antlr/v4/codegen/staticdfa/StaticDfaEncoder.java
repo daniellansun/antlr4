@@ -131,7 +131,7 @@ public final class StaticDfaEncoder {
 	}
 
 	/**
-	 * Run-length encodes {@code data[off .. off + len)} matching
+	 * Run-length encodes {@code data[off, off + len)} matching
 	 * {@code StaticParserDfaDecoder.readRleBytes}: header bit 0 = {@code 0} for
 	 * runs of {@code (hdr >>> 1) + 1} identical bytes, or {@code 1} for literal
 	 * slices.
@@ -176,7 +176,7 @@ public final class StaticDfaEncoder {
 	}
 
 	/**
-	 * Run-length encodes {@code data[off .. off + len)} matching
+	 * Run-length encodes {@code data[off, off + len)} matching
 	 * {@code StaticParserDfaDecoder.readRleShortsInto}.
 	 *
 	 * @param data source short array
