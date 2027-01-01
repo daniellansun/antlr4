@@ -13,17 +13,19 @@ gh api repos/daniellansun/antlr4/actions/jobs/<JOB_ID> --jq '{name, conclusion, 
 gh api repos/daniellansun/antlr4/check-runs/<JOB_ID>/annotations
 gh run list --branch opt --limit 10
 ```
-2. If unauthenticated (`gh` unavailable), `/actions/jobs/<id>/logs` returns `403` (never try to bypass that); use public endpoints instead:
+2. If unauthenticated (`gh` unavailable), `/actions/jobs/<id>/logs` returns `403` (never try to bypass that); use public endpoints instead—and always inspect **all** matrix jobs in `/actions/runs/<RUN_ID>/jobs?per_page=50` (not just the single `<JOB_ID>` reported) so simultaneous multi-OS failures (e.g., Linux JDK 8 + JaCoCo vs. Windows `tool`) are caught together:
 ```sh
-curl -fsSL https://api.github.com/repos/daniellansun/antlr4/actions/jobs/<JOB_ID>                 # matrix name, failing step
-curl -fsSL https://api.github.com/repos/daniellansun/antlr4/check-runs/<JOB_ID>/annotations       # exit code, warnings
-curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/runs?branch=opt&per_page=8"  # pass/fail history
+curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/runs/<RUN_ID>/jobs?per_page=50"  # full OS/JDK matrix status
+curl -fsSL https://api.github.com/repos/daniellansun/antlr4/actions/jobs/<JOB_ID>                    # matrix name, failing step & duration
+curl -fsSL https://api.github.com/repos/daniellansun/antlr4/check-runs/<JOB_ID>/annotations          # exit code, log line number, warnings
+curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/runs?branch=opt&per_page=8"     # pass/fail history
 ```
+Compare each failed job's check-run annotation line number (`.github:<line>`) and step duration against a local `mvn verify` log to narrow the exact failing module (e.g., `runtime/Java` vs. `tool` vs. `antlr4-maven-plugin`).
 
 ## Step 2: Classify Before Touching Code
 - **Check the failing step name first:** Separate **infrastructure/setup failures** (e.g., `Install Maven` network/CDN exit code `4`, cache/action download errors) from **unit-test failures** (`Test with Maven`). Do not misdiagnose a network-step failure as a flaky unit test—yet also inspect recent failed runs in `gh run list` to catch any separate latent CI test flakes (e.g., earlier headless Swing EDT or 2-vCPU race failures).
 - Run `git diff --stat <last-green-sha> <failing-sha>`. If only docs/rules changed and the same source tree passed earlier, treat it as a **flaky test**, not a regression.
-- If the failing test name is still unknown after Step 3, ask the user to paste the `<<< FAILURE` / `Tests in error` section of the log.
+- If the failing test name is still unknown after Step 3 (e.g., unauthenticated `403` on `/logs` plus a 1/64 identity-hash flake or Windows-only failure), give the user **direct clickable job URLs** (`https://github.com/daniellansun/antlr4/actions/runs/<RUN_ID>/job/<JOB_ID>`) for each distinct failure class (e.g., 1 Linux job + 1 Windows job) and ask them to paste the `<<< FAILURE` / `Tests in error` section rather than guessing blindly.
 
 ## Step 3: Reproduce Under CI-Like Conditions
 Run the exact `mvn test` command from `build-test.yml` (same `-D` flags and `MAVEN_OPTS`), pinned to 2 CPUs like a GitHub runner, for at least 3 iterations (use `-Dmaven.test.failure.ignore=true` so every module runs; only exclude PostScript/GUI tests locally if the host lacks fontconfig, and stress-test headless `TestGuiAndTestRig` directly under `-Djava.awt.headless=true` when fontconfig is installed):
@@ -46,6 +48,8 @@ Surefire reports are overwritten each iteration, so read the assertion message f
   - Same-frame `local = null; System.gc()` `WeakReference` checks (move allocation into a separate static helper frame under Zulu 8 + JaCoCo).
   - Background stress threads/pools lacking `try/finally` stop flags, bounded `CyclicBarrier.await`/`Future.get`/`join(...)` (`>= 15 s`), `AtomicReference<Throwable>` propagation, or placing `assertTrue(pool.awaitTermination(...))`/`assertFalse(t.isAlive())` inside `finally` (record boolean state in `finally` with `InterruptedException` flag restoration, interrupt hung peers only *after* recording hang state, and assert after `finally` so primary failures are never masked).
   - `System.nanoTime() < deadline` wraparound comparisons (use `System.nanoTime() - deadline < 0L`), non-ASCII default-charset test payloads (`LC_ALL=C` failure), and JVM-order-dependent `getDeclaredFields()[i]`/`getDeclaredMethods()[i]` lookups.
+  - Simultaneous unclaimed `ColdEdgeSingleFlight.InFlight` handles in unit tests (`1/64` direct-mapped hash collision returns `null` bypass and NPEs in `complete`/`completeIfEpoch`): always complete the first `InFlight` before claiming a second (unless explicitly testing collision via `ColdEdgeSingleFlight.slotIndex(...)`) and assert `tok instanceof ColdEdgeSingleFlight.InFlight`.
+  - Windows portability regressions across `tool/test` and `antlr4-maven-plugin/src/test`: hardcoded Unix `'/'` assertions against `java.io.File.getPath()` (compare against `new File(expected).getPath()`), non-absolute `"/abs/..."` passed to `NioSandboxSupport.resolveUnjailed(FileSystems.getDefault(), ...)` (use a real OS-absolute path), unnormalized `'\r'` when asserting ST4-rendered `gnu` single-line `ErrorManager.panic` output (`cap.err().replace("\r", "")`), and unguarded `Files.createSymbolicLink(...)` calls (always wrap in `catch (UnsupportedOperationException | IOException ignored)`).
   - Concurrent Takari `TestMavenRuntime` `lookupConfiguredMojo` calls (configure `Antlr4Mojo` sequentially on the test thread, then run `mojo.execute()` concurrently).
   - `System.currentTimeMillis()`/`System.nanoTime()`-only temp directories (add a monotonic `AtomicLong` suffix) or tight `2–5 s` JUnit `@Test(timeout = ...)` / wall-clock assertions under JaCoCo (widen to `>= 15 s`).
 - Re-run the fixed/hardened test classes on 2 CPUs `>= 20` times (`taskset -c 0-1` via `JUnitCore` under `LC_ALL=C -ea` on OpenJDK 8 and OpenJDK 25), then run the full OpenJDK 8 + JaCoCo reactor suite plus cross-JDK (`11`/`17`/`21`/`25` where installed, `0` `--add-opens`) `runtime/Java` verification.

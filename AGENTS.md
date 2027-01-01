@@ -31,9 +31,14 @@
 - After pushing, do not poll or monitor GitHub Actions unless asked; the user reports CI failures with a run/job link.
 
 ## Detailed Rules & Skills
-- `.agents/rules/runtime-hotspot-invariants.md` — HotSpot C2 budgets, JOL/JMM layouts, and concurrency invariants (auto-loaded for `runtime/Java/**`).
-- `.agents/rules/runtime-soundness-and-gc-invariants.md` — Verified ANTLR 4 runtime soundness traps, `ClassValue`/ClassLoader GC-pinning rules, ABI parity, and deterministic runtime test hygiene (auto-loaded for `runtime/Java/**`).
-- `.agents/rules/codegen-and-tool-invariants.md` — Codegen flags, template soundness, Tool startup, and Maven plugin rules (auto-loaded for `tool/**`, `antlr4-maven-plugin/**`).
+*(Keep every workspace rule file strictly `< 24,000` bytes to prevent silent per-file truncation; extract scoped rules when a file approaches `22 KB`.)*
+- `.agents/rules/runtime-hotspot-invariants.md` — HotSpot C2 bytecode inlining budgets and JOL 0.17 layouts (auto-loaded for `runtime/Java/src/**`).
+- `.agents/rules/runtime-jmm-and-concurrency-invariants.md` — JMM publication, concurrency ordering, Loom pool isolation, `AtnOptRegistry`, `ColdEdgeSingleFlight`, `DfaEvictor`, and disproven micro-opts (auto-loaded for `runtime/Java/src/**`).
+- `.agents/rules/runtime-soundness-and-gc-invariants.md` — Core ATN/DFA/Parser/Lexer soundness traps, `ClassValue`/ClassLoader GC-pinning rules, ABI parity, and JSR 269 processor invariants (auto-loaded for `runtime/Java/src/**`).
+- `.agents/rules/runtime-flat-aot-and-cst-invariants.md` — Flat-lexer scanners, AOT static-DFA hardening, line-free batching, `FlatCst`/`GreenCst`/incremental parity, and resilient error recovery (auto-loaded for matching `runtime/Java/src/**` files).
+- `.agents/rules/codegen-and-tool-invariants.md` — Codegen gating, `DirectG4`/`DirectJava` frontends, template soundness, Tool startup, and Unicode invariants (auto-loaded for `tool/src/**`, `tool/resources/**`).
+- `.agents/rules/tool-vfs-and-maven-plugin-invariants.md` — Tool VFS (`Nio*`/`Memory*`/`Overlay*`), `ContentPreservingOutputWriter`, `StaleOutputPruner`, and Maven plugin production invariants (auto-loaded for Tool VFS & `antlr4-maven-plugin/src/main/**`).
+- `.agents/rules/test-portability-and-determinism-invariants.md` — Cross-OS (Linux/Windows), cross-JDK (8–25), JaCoCo, 2-vCPU concurrency, `ColdEdgeSingleFlight`, headless Swing EDT, and `TestCov*` hygiene invariants (auto-loaded for `runtime/Java/test/**`, `tool/test/**`, `antlr4-maven-plugin/src/test/**`).
 - `.agents/rules/opt-plans-and-benchmarks.md` — Roadmap formatting, clean-room spec boundaries, and benchmark isolation rules (auto-loaded for `doc/opt-plans/**`, `doc/perf-reports/**`, `perf-testsuite/**`).
 - `.agents/rules/living-docs-and-archives.md` — Archival directory boundaries, IEC binary units, version provenance, and source/bytecode fact-checking for living docs (auto-loaded for `README.md`, `CONTRIBUTING.md`, `doc/*.md`, `doc/faq/*.md`).
 - `.agents/rules/ci-workflow-invariants.md` — GitHub Actions Maven multi-CDN/SHA-512 caching, Node 24 action verification, and Surefire flag hygiene (auto-loaded for `.github/workflows/*.yml`).
