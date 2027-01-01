@@ -118,50 +118,35 @@ public class TestCovCodegenDiscoveryLintAndAstEmit {
 	@Test
 	public void testTargetProviderDiscoveryAppLoaderPropertyAndModuleGates() throws Exception {
 		String[] keys = new String[] {
-			"java.ext.dirs",
 			"jdk.module.path",
 			"jdk.module.upgrade.path",
-			"jdk.boot.class.path.append",
-			"java.class.path"
+			"jdk.module.main"
 		};
 		Map<String, String> saved = new LinkedHashMap<String, String>();
 		for (String k : keys) {
 			saved.put(k, System.getProperty(k));
 		}
 
-		Path tmpDir = Files.createTempDirectory("tpd-sysprops");
 		try {
-			Path svcFile = tmpDir.resolve(TargetProviderDiscovery.SERVICE_RESOURCE);
-			Files.createDirectories(svcFile.getParent());
-			Files.write(svcFile,
-				(TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\n").getBytes(StandardCharsets.UTF_8));
-
 			ClassLoader sysCl = ClassLoader.getSystemClassLoader();
-			// Only assert fast-path hit when CodeGenerator was actually loaded by the standard AppClassLoader
 			boolean isStdAppCl = (sysCl == CodeGenerator.class.getClassLoader())
 				&& ("sun.misc.Launcher$AppClassLoader".equals(sysCl.getClass().getName())
 					|| "jdk.internal.loader.ClassLoaders$AppClassLoader".equals(sysCl.getClass().getName()));
 
-			// 1) Each override property forces fail-closed null
-			System.setProperty("java.class.path", tmpDir.toString());
-			for (String guardKey : new String[] {
-				"java.ext.dirs", "jdk.module.path", "jdk.module.upgrade.path", "jdk.boot.class.path.append"
-			}) {
-				System.clearProperty("java.ext.dirs");
-				System.clearProperty("jdk.module.path");
-				System.clearProperty("jdk.module.upgrade.path");
-				System.clearProperty("jdk.boot.class.path.append");
-				System.setProperty(guardKey, "/some/override");
+			// 1) Each JPMS override property forces fail-closed null
+			for (String guardKey : keys) {
+				for (String k : keys) {
+					System.clearProperty(k);
+				}
+				System.setProperty(guardKey, "/some/module");
 				assertNull("Expected fail-closed when " + guardKey + " is set",
 					TargetProviderDiscovery.tryDiscoverBuiltInOnly(sysCl));
 			}
 
-			// 2) Clear all override properties -> hits isNamedModule + fast classpath scan + discover fast return!
-			System.clearProperty("java.ext.dirs");
-			System.clearProperty("jdk.module.path");
-			System.clearProperty("jdk.module.upgrade.path");
-			System.clearProperty("jdk.boot.class.path.append");
-			System.setProperty("java.class.path", tmpDir.toString());
+			// 2) Clear all JPMS properties -> hits cl.getResources fast path & discover()!
+			for (String k : keys) {
+				System.clearProperty(k);
+			}
 			Map<String, WeakReference<Class<? extends TargetProvider>>> fast =
 				TargetProviderDiscovery.discover(sysCl);
 			assertNotNull(fast);
@@ -171,9 +156,9 @@ public class TestCovCodegenDiscoveryLintAndAstEmit {
 			}
 
 			// 3) Empty property value ("") is treated as unset by isSet()
-			System.setProperty("jdk.module.path", "");
-			System.setProperty("jdk.module.upgrade.path", "");
-			System.setProperty("jdk.boot.class.path.append", "");
+			for (String k : keys) {
+				System.setProperty(k, "");
+			}
 			if (isStdAppCl) {
 				assertNotNull(TargetProviderDiscovery.tryDiscoverBuiltInOnly(sysCl));
 			}
@@ -182,7 +167,6 @@ public class TestCovCodegenDiscoveryLintAndAstEmit {
 			for (Map.Entry<String, String> e : saved.entrySet()) {
 				restoreProp(e.getKey(), e.getValue());
 			}
-			deleteTree(tmpDir);
 		}
 	}
 

@@ -323,7 +323,7 @@ public enum CharStreams {
 			if (n == 0) {
 				continue;
 			}
-			int nonAsciiIdx = findFirstNonAscii(buf, pos, pos + n);
+			int nonAsciiIdx = CodePointUtf8ChunkDecoder.findFirstNonAscii(buf, pos, pos + n);
 			if (nonAsciiIdx >= 0) {
 				int tailLen = (pos + n) - nonAsciiIdx;
 				byte[] inBytes = new byte[Math.max(DEFAULT_BUFFER_SIZE, tailLen)];
@@ -338,26 +338,6 @@ public enum CharStreams {
 		}
 	}
 
-	private static int findFirstNonAscii(byte[] buf, int from, int to) {
-		int i = from;
-		int limit8 = to - 7;
-		while (i < limit8) {
-			int or = (buf[i] | buf[i + 1] | buf[i + 2] | buf[i + 3])
-				| (buf[i + 4] | buf[i + 5] | buf[i + 6] | buf[i + 7]);
-			if (or < 0) {
-				break;
-			}
-			i += 8;
-		}
-		while (i < to) {
-			if (buf[i] < 0) {
-				return i;
-			}
-			i++;
-		}
-		return -1;
-	}
-
 	private static CodePointBuffer decodeRemainingStream(
 		InputStream is,
 		Charset charset,
@@ -365,10 +345,7 @@ public enum CharStreams {
 		int initialLen,
 		CodePointBuffer.Builder builder) throws IOException
 	{
-		CharsetDecoder decoder = charset
-			.newDecoder()
-			.onMalformedInput(CodingErrorAction.REPLACE)
-			.onUnmappableCharacter(CodingErrorAction.REPLACE);
+		CharsetDecoder decoder = newReplacingDecoder(charset);
 		ByteBuffer inBuf = ByteBuffer.wrap(inBytes);
 		inBuf.position(initialLen);
 		char[] outChars = new char[DEFAULT_BUFFER_SIZE];
@@ -386,13 +363,7 @@ public enum CharStreams {
 				}
 			}
 			inBuf.flip();
-			CoderResult result;
-			do {
-				result = decoder.decode(inBuf, outBuf, endOfInput);
-				outBuf.flip();
-				builder.appendChunk(outChars, 0, outBuf.remaining());
-				outBuf.clear();
-			} while (result.isOverflow());
+			drainDecoderStep(decoder, inBuf, outBuf, outChars, builder, endOfInput, false);
 			inBuf.compact();
 			if (!endOfInput && !inBuf.hasRemaining()) {
 				// Defensive growth if an incomplete multi-byte sequence somehow filled inBytes.
@@ -403,15 +374,53 @@ public enum CharStreams {
 			}
 		}
 
+		flushDecoder(decoder, outBuf, outChars, builder, false);
+		return builder.build();
+	}
+
+	private static CharsetDecoder newReplacingDecoder(Charset charset) {
+		return charset
+			.newDecoder()
+			.onMalformedInput(CodingErrorAction.REPLACE)
+			.onUnmappableCharacter(CodingErrorAction.REPLACE);
+	}
+
+	private static void drainDecoderStep(CharsetDecoder decoder,
+										 ByteBuffer inBuf,
+										 CharBuffer outBuf,
+										 char[] outChars,
+										 CodePointBuffer.Builder builder,
+										 boolean endOfInput,
+										 boolean reportErrors) throws IOException
+	{
+		CoderResult result;
+		do {
+			result = decoder.decode(inBuf, outBuf, endOfInput);
+			if (reportErrors && result.isError()) {
+				result.throwException();
+			}
+			outBuf.flip();
+			builder.appendChunk(outChars, 0, outBuf.remaining());
+			outBuf.clear();
+		} while (result.isOverflow());
+	}
+
+	private static void flushDecoder(CharsetDecoder decoder,
+									 CharBuffer outBuf,
+									 char[] outChars,
+									 CodePointBuffer.Builder builder,
+									 boolean reportErrors) throws IOException
+	{
 		CoderResult flushResult;
 		do {
 			flushResult = decoder.flush(outBuf);
+			if (reportErrors && flushResult.isError()) {
+				flushResult.throwException();
+			}
 			outBuf.flip();
 			builder.appendChunk(outChars, 0, outBuf.remaining());
 			outBuf.clear();
 		} while (flushResult.isOverflow());
-
-		return builder.build();
 	}
 
 	private static byte[] growByteBuffer(byte[] buf, int minCapacity) {
@@ -586,56 +595,33 @@ public enum CharStreams {
 			buffer.get(copy);
 			return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
 		}
-		if (charset.equals(StandardCharsets.UTF_8)) {
-			if (buffer.hasArray()) {
-				byte[] arr = buffer.array();
-				int off = buffer.arrayOffset() + buffer.position();
-				if (findFirstNonAscii(arr, off, off + remaining) < 0) {
-					byte[] copy = new byte[remaining];
-					System.arraycopy(arr, off, copy, 0, remaining);
-					buffer.position(buffer.limit());
-					return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
-				}
+		boolean isUtf8 = charset.equals(StandardCharsets.UTF_8);
+		if (isUtf8 || charset.equals(StandardCharsets.US_ASCII)) {
+			CodePointBuffer ascii = CodePointUtf8ChunkDecoder.tryCopyHeapAscii(buffer);
+			if (ascii != null) {
+				return CodePointCharStream.fromBuffer(ascii, sourceName);
 			}
-			CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
-			builder.appendUtf8(buffer);
-			return CodePointCharStream.fromBuffer(builder.build(), sourceName);
-		}
-		if (charset.equals(StandardCharsets.US_ASCII) && buffer.hasArray()) {
-			byte[] arr = buffer.array();
-			int off = buffer.arrayOffset() + buffer.position();
-			if (findFirstNonAscii(arr, off, off + remaining) < 0) {
-				byte[] copy = new byte[remaining];
-				System.arraycopy(arr, off, copy, 0, remaining);
-				buffer.position(buffer.limit());
-				return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
+			if (isUtf8) {
+				CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
+				builder.appendUtf8(buffer);
+				return CodePointCharStream.fromBuffer(builder.build(), sourceName);
 			}
 		}
 		return CodePointCharStream.fromBuffer(decodeByteBufferWithCharset(buffer, charset, remaining), sourceName);
 	}
 
 	private static CodePointBuffer decodeByteBufferWithCharset(ByteBuffer buffer, Charset charset, int remaining) {
-		CharsetDecoder decoder = charset
-			.newDecoder()
-			.onMalformedInput(CodingErrorAction.REPLACE)
-			.onUnmappableCharacter(CodingErrorAction.REPLACE);
+		CharsetDecoder decoder = newReplacingDecoder(charset);
 		CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
 		char[] outChars = new char[Math.min(Math.max(remaining, 16), DEFAULT_BUFFER_SIZE)];
 		CharBuffer outBuf = CharBuffer.wrap(outChars);
-		CoderResult result;
-		do {
-			result = decoder.decode(buffer, outBuf, true);
-			outBuf.flip();
-			builder.appendChunk(outChars, 0, outBuf.remaining());
-			outBuf.clear();
-		} while (result.isOverflow());
-		CoderResult flushResult;
-		do {
-			flushResult = decoder.flush(outBuf);
-			outBuf.flip();
-			builder.appendChunk(outChars, 0, outBuf.remaining());
-			outBuf.clear();
-		} while (flushResult.isOverflow());
+		try {
+			drainDecoderStep(decoder, buffer, outBuf, outChars, builder, true, false);
+			flushDecoder(decoder, outBuf, outChars, builder, false);
+		}
+		catch (IOException unreachable) {
+			throw new AssertionError(unreachable);
+		}
 		return builder.build();
 	}
 
@@ -794,7 +780,7 @@ public enum CharStreams {
 				break;
 			}
 			if (!latin1 && n > 0) {
-				int nonAsciiIdx = findFirstNonAscii(buf, pos, pos + n);
+				int nonAsciiIdx = CodePointUtf8ChunkDecoder.findFirstNonAscii(buf, pos, pos + n);
 				if (nonAsciiIdx >= 0) {
 					return decodeChannel(channel, charset,
 						seedDecodeBuffer(bufferSize, buf, nonAsciiIdx, (pos + n) - nonAsciiIdx),
@@ -837,35 +823,19 @@ public enum CharStreams {
 				.onMalformedInput(decodingErrorAction)
 				.onUnmappableCharacter(decodingErrorAction);
 
+		boolean reportErrors = decodingErrorAction.equals(CodingErrorAction.REPORT);
 		boolean endOfInput = false;
 		while (!endOfInput) {
 			int bytesRead = channel.read(utf8BytesIn);
 			endOfInput = (bytesRead == -1);
 			utf8BytesIn.flip();
-			CoderResult result;
-			do {
-				result = decoder.decode(utf8BytesIn, utf16CodeUnitsOut, endOfInput);
-				if (result.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
-					result.throwException();
-				}
-				utf16CodeUnitsOut.flip();
-				codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
-				utf16CodeUnitsOut.clear();
-			} while (result.isOverflow());
+			drainDecoderStep(decoder, utf8BytesIn, utf16CodeUnitsOut, outChars, codePointBufferBuilder,
+				endOfInput, reportErrors);
 			utf8BytesIn.compact();
 		}
 		// Handle any bytes at the end of the file which need to
 		// be represented as errors or substitution characters.
-		CoderResult flushResult;
-		do {
-			flushResult = decoder.flush(utf16CodeUnitsOut);
-			if (flushResult.isError() && decodingErrorAction.equals(CodingErrorAction.REPORT)) {
-				flushResult.throwException();
-			}
-			utf16CodeUnitsOut.flip();
-			codePointBufferBuilder.appendChunk(outChars, 0, utf16CodeUnitsOut.remaining());
-			utf16CodeUnitsOut.clear();
-		} while (flushResult.isOverflow());
+		flushDecoder(decoder, utf16CodeUnitsOut, outChars, codePointBufferBuilder, reportErrors);
 
 		return codePointBufferBuilder.build();
 	}

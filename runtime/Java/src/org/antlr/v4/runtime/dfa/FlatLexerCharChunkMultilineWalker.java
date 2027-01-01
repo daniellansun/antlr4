@@ -77,8 +77,7 @@ final class FlatLexerCharChunkMultilineWalker {
 		boolean refilled = false;
 		if (tokenStart < winBase || tokenStart >= winEnd) {
 			winBase = tokenStart;
-			winEnd = Math.min(tokenStart + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-			data.getChars(winBase, winEnd, buf, 0);
+			winEnd = refillWindow(data, buf, tokenStart, limit);
 			refilled = true;
 		}
 
@@ -122,8 +121,7 @@ final class FlatLexerCharChunkMultilineWalker {
 						}
 						if (pos >= winEnd) {
 							winBase = pos;
-							winEnd = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-							data.getChars(winBase, winEnd, buf, 0);
+							winEnd = refillWindow(data, buf, pos, limit);
 							refilled = true;
 						}
 						int wf = exclFlags | (winEnd == limit ? EXCL_FLAG_LAST_WINDOW : 0);
@@ -148,8 +146,7 @@ final class FlatLexerCharChunkMultilineWalker {
 						// Crossed window end (or stopped before trailing '\r' at buf[localEnd - 1]):
 						// refill from pos so next iteration sees full window starting at pos.
 						winBase = pos;
-						winEnd = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-						data.getChars(winBase, winEnd, buf, 0);
+						winEnd = refillWindow(data, buf, pos, limit);
 						refilled = true;
 					}
 					if (handledExcl) {
@@ -159,8 +156,7 @@ final class FlatLexerCharChunkMultilineWalker {
 						else {
 							if (pos >= winEnd) {
 								winBase = pos;
-								winEnd = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-								data.getChars(winBase, winEnd, buf, 0);
+								winEnd = refillWindow(data, buf, pos, limit);
 								refilled = true;
 							}
 							t = buf[pos - winBase];
@@ -175,49 +171,32 @@ final class FlatLexerCharChunkMultilineWalker {
 						}
 						if (pos >= winEnd) {
 							winBase = pos;
-							winEnd = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-							data.getChars(winBase, winEnd, buf, 0);
+							winEnd = refillWindow(data, buf, pos, limit);
 							refilled = true;
 						}
-						long sl = scanSelfLoopChars(buf, winEnd - winBase, pos - winBase, lo, hi);
+						long sl = FlatLexerCharChunkScanner.scanSelfLoopChars(buf, winEnd - winBase, pos - winBase, lo, hi);
 						pos = winBase + (int) sl;
 						t = (int) (sl >>> 32);
-						if (t >= 0 || pos >= limit) {
-							break;
-						}
-					}
-					if ((m & (FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP)) != 0
-							&& (t == '\n' || t == '\r')) {
-						while (true) {
-							int step = lineSelfLoopStepChars(data, buf, winBase, winEnd, limit, pos, t, m);
-							if (step == 0) {
+						if (t < 0) {
+							if (pos >= limit) {
 								break;
 							}
-							pos += step;
-							lineDelta++;
-							lineStartPos = pos;
-							if (pos >= (1 << 20) || lineDelta >= (1 << 14)) {
-								return FlatLexerTable.WALK_SLOW;
-							}
-							while (true) {
-								if (pos >= limit) {
-									t = IntStream.EOF;
-									break;
+							continue;
+						}
+						if ((m & (FlatLexerTable.FLAG_LF_SELF_LOOP | FlatLexerTable.FLAG_CR_SELF_LOOP)) != 0
+								&& (t == '\n' || t == '\r')) {
+							int step = lineSelfLoopStepChars(data, buf, winBase, winEnd, limit, pos, t, m);
+							if (step != 0) {
+								pos += step;
+								lineDelta++;
+								lineStartPos = pos;
+								if (pos >= (1 << 20) || lineDelta >= (1 << 14)) {
+									return FlatLexerTable.WALK_SLOW;
 								}
-								if (pos >= winEnd) {
-									winBase = pos;
-									winEnd = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-									data.getChars(winBase, winEnd, buf, 0);
-									refilled = true;
-								}
-								long sl = scanSelfLoopChars(buf, winEnd - winBase, pos - winBase, lo, hi);
-								pos = winBase + (int) sl;
-								t = (int) (sl >>> 32);
-								if (t >= 0 || pos >= limit) {
-									break;
-								}
+								continue;
 							}
 						}
+						break;
 					}
 				}
 				if ((m & (FlatLexerTable.META_KIND_MASK << FlatLexerTable.META_KIND_SHIFT)) != 0) {
@@ -243,8 +222,7 @@ final class FlatLexerCharChunkMultilineWalker {
 				else {
 					if (pos >= winEnd) {
 						winBase = pos;
-						winEnd = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
-						data.getChars(winBase, winEnd, buf, 0);
+						winEnd = refillWindow(data, buf, pos, limit);
 						refilled = true;
 					}
 					t = buf[pos - winBase];
@@ -446,18 +424,13 @@ final class FlatLexerCharChunkMultilineWalker {
 	}
 
 	/**
-	 * Leaf ASCII self-loop scanner over {@code char[]} ({@code 64 B <= 325 B},
-	 * 5 GPRs, {@code exc = 0}).
+	 * Refills {@code buf} starting at {@code pos} and returns the exclusive window
+	 * end ({@code <= 35 B}, 4 GPRs, {@code exc = 0}).
 	 */
-	static long scanSelfLoopChars(@NotNull char[] buf, int localEnd, int localPos, long lo, long hi) {
-		while (localPos < localEnd) {
-			int c = buf[localPos];
-			if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
-				return (((long) c) << 32) | localPos;
-			}
-			localPos++;
-		}
-		return (-1L << 32) | localPos;
+	private static int refillWindow(@NotNull String data, @NotNull char[] buf, int pos, int limit) {
+		int end = Math.min(pos + FlatLexerCharChunkScanner.CHUNK_CHARS, limit);
+		data.getChars(pos, end, buf, 0);
+		return end;
 	}
 
 	private static boolean isLineBreakChars(@NotNull String data,

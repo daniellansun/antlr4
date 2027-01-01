@@ -542,4 +542,72 @@ public class TestCovDfaCharChunkScanner {
 		assertEquals(DfaTestHelpers.stopOf(megRef), DfaTestHelpers.stopOf(megRes));
 		assertEquals(DfaTestHelpers.countOf(megRef), DfaTestHelpers.countOf(megRes));
 	}
+
+	@Test
+	public void testSplitStopCodesChannelOverflow13BitPackAndNonAsciiExcl() throws Exception {
+		ATN atn = buildKeywordAtn();
+		DFA dfa = atn.modeToDFA[0];
+		int flags = FlatLexerTable.FLAG_SKIP_ELIGIBLE | FlatLexerTable.FLAG_HIDDEN_ELIGIBLE;
+		long[] out = new long[64];
+		LexerATNSimulator sim = new LexerATNSimulator(atn);
+
+		// 1. Verify DR4 13-bit complexEdge packing supports full MAX_FLAT_STATES (4096 = 0x1000) without truncation!
+		java.lang.reflect.Method packM = FlatLexerCharChunkScanner.class.getDeclaredMethod(
+			"packChunkResult", int.class, int.class, int.class, int.class);
+		packM.setAccessible(true);
+		long packed4096 = (Long) packM.invoke(null, 12345, 4096, 9, 32);
+		assertEquals(12345, (int) (packed4096 >>> 32));
+		assertEquals(4096, (int) ((packed4096 >>> 12) & 0x1FFFL));
+		assertEquals(9, (int) ((packed4096 >>> 8) & 0xFL));
+		assertEquals(32, (int) (packed4096 & 0xFFL));
+
+		// 2. Compressed KIND_CHANNEL with channel 4 (ch >>> 2 != 0) -> STOP_OVERFLOW in both eager and line-free
+		FlatLexerTable ch4Tbl = buildSyntheticCompressedTable(dfa, true, 0L, true, 0L, -1, true);
+		ch4Tbl.stateMeta[6] = DfaTestHelpers.metaChannel(TOK_HID, 4, FlatLexerTable.FLAG_EOF_ERROR);
+		int hCh4E = pageHeader(ch4Tbl, 0, 32, flags, -1, false, false);
+		int hCh4L = pageHeader(ch4Tbl, 0, 32, flags, -1, true, false);
+		assertEquals(FlatLexerTable.STOP_OVERFLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageCompressedExt(ch4Tbl, "#abc;", out, 0, sim, hCh4E)));
+		assertEquals(FlatLexerTable.STOP_OVERFLOW,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(ch4Tbl, "#abc;", out, 0, sim, hCh4L)));
+
+		// 3. p == 0 overlong leading run (> 2048 whitespace chars with newlines so col < 1024) triggers STOP_OVERLONG_TOKEN
+		long wsMask = charMask(' ', '\t', '\r', '\n');
+		FlatLexerTable wsTbl = buildSyntheticCompressedTable(dfa, true, wsMask, true, 0L, -1, true);
+		int hWsE = pageHeader(wsTbl, 0, 32, flags, 0, false, false);
+		int hWsL = pageHeader(wsTbl, 0, 32, flags, 0, true, false);
+		String block500 = DfaTestHelpers.repeatChar(' ', 500) + "\n";
+		String overlongWs = block500 + block500 + block500 + block500 + block500 + ";";
+		sim.syncFastLinePos(1, 0);
+		long ovE = FlatLexerCharChunkScanner.scanPageCompressedExt(wsTbl, overlongWs, out, 0, sim, hWsE);
+		assertEquals(FlatLexerTable.STOP_EOF, DfaTestHelpers.stopOf(ovE));
+		assertEquals(1, DfaTestHelpers.countOf(ovE));
+		long ovL = FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(wsTbl, overlongWs, out, 0, sim, hWsL);
+		assertEquals(FlatLexerTable.STOP_EOF, DfaTestHelpers.stopOf(ovL));
+		assertEquals(1, DfaTestHelpers.countOf(ovL));
+
+		// 4. TFLAG_HAS_NON_ASCII set (without sidecar): STOP_COMPLEX_NON_ASCII routes to handleComplexToken -> STOP_MISS
+		byte[] idClass = new byte[128];
+		for (int c = 0; c < 128; c++) {
+			idClass[c] = (byte) c;
+		}
+		FlatLexerTable nonAsciiTbl = new FlatLexerTable(
+			dfa, dfa.s0.get(), dfa.getClearEpoch(), 15, FlatLexerTable.TFLAG_HAS_NON_ASCII,
+			wsTbl.startTrans, null, idClass, 7, new short[15 * 128], wsTbl.stateMeta, wsTbl.selfMasks,
+			0L, true, false, 0L, -1, true, 0);
+		int hNaE = pageHeader(nonAsciiTbl, 0, 32, flags, 0, false, false);
+		int hNaL = pageHeader(nonAsciiTbl, 0, 32, flags, 0, true, false);
+		assertEquals(FlatLexerTable.STOP_MISS,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageCompressedExt(nonAsciiTbl, "\u00E9;", out, 0, sim, hNaE)));
+		assertEquals(FlatLexerTable.STOP_MISS,
+			DfaTestHelpers.stopOf(FlatLexerCharChunkScanner.scanPageLineFreeCompressedExt(nonAsciiTbl, "alpha\u00E9;", out, 0, sim, hNaL)));
+
+		// 5. walkWithLineBreaksChars when tokenStart < winBase triggers initial refillWindow
+		char[] scratch = new char[FlatLexerCharChunkScanner.CHUNK_CHARS];
+		long ml = FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(
+			wsTbl, "/*xx\nxx/", scratch, (100L << 32) | 200L, 0, wsTbl.startTrans['/']);
+		assertTrue("Expected positive multiline walk after initial refillWindow", ml > 0L);
+		assertTrue("Initial refillWindow must stamp FLAG_BUF_REFILLED",
+			(ml & FlatLexerCharChunkMultilineWalker.FLAG_BUF_REFILLED) != 0L);
+	}
 }

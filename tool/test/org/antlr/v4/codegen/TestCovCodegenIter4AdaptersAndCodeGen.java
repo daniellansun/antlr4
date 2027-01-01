@@ -274,28 +274,14 @@ public class TestCovCodegenIter4AdaptersAndCodeGen {
 			rA.ast = savedAst;
 		}
 
-		// 4) TargetProviderDiscovery.isNamedModule reflection path (lines 153-163 on JDK 8/17/25!)
-		String savedSpec = System.getProperty("java.specification.version");
-		String savedExt = System.getProperty("java.ext.dirs");
-		String savedMp = System.getProperty("jdk.module.path");
-		String savedUp = System.getProperty("jdk.module.upgrade.path");
-		String savedBoot = System.getProperty("jdk.boot.class.path.append");
+		// 4) TargetProviderDiscovery jdk.module.main fail-closed gate
+		String savedMain = System.getProperty("jdk.module.main");
 		try {
-			System.clearProperty("java.ext.dirs");
-			System.clearProperty("jdk.module.path");
-			System.clearProperty("jdk.module.upgrade.path");
-			System.clearProperty("jdk.boot.class.path.append");
-			System.setProperty("java.specification.version", "17");
-			// On JDK 8, getModule() throws NoSuchMethodException -> fail-closed returns null (lines 153, 161-163).
-			// On JDK 17/25, getModule().isNamed() executes cleanly (lines 153-159).
-			TargetProviderDiscovery.tryDiscoverBuiltInOnly(ClassLoader.getSystemClassLoader());
+			System.setProperty("jdk.module.main", "org.antlr.antlr4");
+			assertNull(TargetProviderDiscovery.tryDiscoverBuiltInOnly(ClassLoader.getSystemClassLoader()));
 		}
 		finally {
-			restoreProp("java.specification.version", savedSpec);
-			restoreProp("java.ext.dirs", savedExt);
-			restoreProp("jdk.module.path", savedMp);
-			restoreProp("jdk.module.upgrade.path", savedUp);
-			restoreProp("jdk.boot.class.path.append", savedBoot);
+			restoreProp("jdk.module.main", savedMain);
 		}
 
 		// 5) FlatCstCodeGenSupport null guards & pre-existing flatCstMethods append (lines 59, 128)

@@ -287,7 +287,7 @@ public class TestCovRuntimeCoreTokenBatcherAndMiscBranches {
 			(CodePointCharStream.CodePointStringCharStream) CharStreams.fromString("z");
 		SimpleLexer aotLex = new SimpleLexer(aotIn, aotAtn);
 		// 'z' fails AOT fast path -> scanAotSingleStringToken returns Long.MIN_VALUE -> L144!
-		assertNull(CodePointFrontierScanner.nextStringToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 0, false));
 
 		// 4. CodePointTokenBatcher L238 (lineFreeState reset to -1 when line manually mutated)
 		//    + L312-313 / L370-371 (scanFlatStringPage & scanFlatBytePage returning < 0L on non-ASCII char)!

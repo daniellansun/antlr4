@@ -472,22 +472,6 @@ final class DirectJavaOpEmitter {
 		DirectJavaLl2ChoiceSupport.emitDirectLl2Switch(w, s);
 	}
 
-	/**
-	 * Writes the case labels and return of one LL(2) arm.
-	 *
-	 * @param w destination writer
-	 * @param c case arm
-	 *
-	 * @throws java.io.IOException when the writer cannot append
-	 */
-	static void emitDirectLl2Case(DirectJavaWriter w, DirectLL2Switch.DirectCase c) throws IOException {
-		for (int i = 0; i < c.tokenNames.length; i++) {
-			if (i > 0) w.c(' ');
-			w.s("case ").s(c.tokenNames[i]).c(':');
-		}
-		w.s(" return ").i(c.altNum).c(';');
-	}
-
 	private static void emitLabelAssignments(DirectJavaWriter w, Collection<Decl> labels, String ctxPrefix)
 			throws IOException {
 		if (labels == null || labels.isEmpty()) return;

@@ -27,16 +27,17 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Direct pure-Java AST analyzer and artificial precedence-rule renderer for
  * directly left-recursive parser rules.
  *
  * <p>Replaces ANTLR 3's backtracking {@link org.antlr.v4.parse.LeftRecursiveRuleWalker}
- * tree grammar on the default Java path without loading {@code TreeParser},
+ * tree grammar across all targets without loading {@code TreeParser},
  * {@code CommonTreeNodeStream}, {@code PrecompiledSTGroup}, or
- * {@code java.util.regex.Pattern}. Shared as the single source of truth by
- * {@link LeftRecursiveRuleTransformer} and legacy
+ * {@code java.util.regex.Pattern}. Shared as the single left-recursion
+ * classifier by {@link LeftRecursiveRuleTransformer} and
  * {@link LeftRecursiveRuleAnalyzer}.</p>
  *
  * @since 4.13.2.25
@@ -46,7 +47,6 @@ public final class DirectLeftRecursiveRuleAnalyzer {
 	final String ruleName;
 	final TokenStream tokenStream;
 	final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> binaryAlts;
-	final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> ternaryAlts;
 	final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> suffixAlts;
 	final List<LeftRecursiveRuleAltInfo> prefixAndOtherAlts;
 	final List<Tuple2<GrammarAST, String>> leftRecursiveRuleRefLabels;
@@ -66,7 +66,6 @@ public final class DirectLeftRecursiveRuleAnalyzer {
 		this(ruleAST, tool, ruleName,
 			new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>(),
 			new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>(),
-			new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>(),
 			new ArrayList<LeftRecursiveRuleAltInfo>(),
 			new ArrayList<Tuple2<GrammarAST, String>>());
 	}
@@ -79,19 +78,14 @@ public final class DirectLeftRecursiveRuleAnalyzer {
 									Tool tool,
 									String ruleName,
 									LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> binaryAlts,
-									LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> ternaryAlts,
 									LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> suffixAlts,
 									List<LeftRecursiveRuleAltInfo> prefixAndOtherAlts,
 									List<Tuple2<GrammarAST, String>> leftRecursiveRuleRefLabels)
 	{
 		this.tool = tool;
 		this.ruleName = ruleName;
-		this.tokenStream = ruleAST.g.tokenStream;
-		if (this.tokenStream == null) {
-			throw new NullPointerException("grammar must have a token stream");
-		}
+		this.tokenStream = Objects.requireNonNull(ruleAST.g.tokenStream, "grammar must have a token stream");
 		this.binaryAlts = binaryAlts;
-		this.ternaryAlts = ternaryAlts;
 		this.suffixAlts = suffixAlts;
 		this.prefixAndOtherAlts = prefixAndOtherAlts;
 		this.leftRecursiveRuleRefLabels = leftRecursiveRuleRefLabels;
@@ -179,9 +173,6 @@ public final class DirectLeftRecursiveRuleAnalyzer {
 			GrammarAST child = (GrammarAST) ruleAST.getChild(idx);
 			int t = child.getType();
 			if (t == ANTLRParser.OPTIONS) {
-				if (child.getChildCount() == 0) {
-					return false;
-				}
 				idx++;
 			}
 			else if (t == ANTLRParser.AT) {
@@ -380,9 +371,8 @@ public final class DirectLeftRecursiveRuleAnalyzer {
 		sb.append("\n        )\n        (\n          ");
 		LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> opPrecRuleAlts =
 			new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>(
-				binaryAlts.size() + ternaryAlts.size() + suffixAlts.size() + 4);
+				binaryAlts.size() + suffixAlts.size() + 4);
 		opPrecRuleAlts.putAll(binaryAlts);
-		opPrecRuleAlts.putAll(ternaryAlts);
 		opPrecRuleAlts.putAll(suffixAlts);
 		boolean first = true;
 		for (Map.Entry<Integer, LeftRecursiveRuleAltInfo> entry : opPrecRuleAlts.entrySet()) {
@@ -397,7 +387,7 @@ public final class DirectLeftRecursiveRuleAnalyzer {
 		}
 		sb.append("\n        )*\n    ;");
 		String rendered = sb.toString();
-		if (tool.log) {
+		if (tool != null && tool.log) {
 			tool.log("left-recursion", rendered);
 		}
 		return rendered;

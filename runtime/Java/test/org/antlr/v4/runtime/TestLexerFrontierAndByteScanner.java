@@ -260,30 +260,30 @@ public class TestLexerFrontierAndByteScanner {
 		String bailText = "   // comment\n\u00e9alpha";
 		CodePointCharStream.CodePointStringCharStream in1 = asStr(bailText);
 		LexerInterpreter lex1 = newInterpreter(skipAtn, in1);
-		assertNull(CodePointFrontierScanner.nextStringToken(lex1, in1, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex1, in1, Token.DEFAULT_CHANNEL, false, 0, false));
 		assertEquals(0, in1.position);
 		assertEquals(1, lex1.getInterpreter().getLine());
 		assertEquals(0, lex1.getInterpreter().getCharPositionInLine());
 
 		CodePointCharStream.CodePointStringCharStream in2 = asStr("alpha;");
-		assertNull(CodePointFrontierScanner.nextStringToken(newInterpreter(skipAtn, in2), in2, 2, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(newInterpreter(skipAtn, in2), in2, 2, false, 0, false));
 		assertEquals(0, in2.position);
 
 		CodePointCharStream.CodePointStringCharStream in3 = asStr("   \n  ");
-		assertNull(CodePointFrontierScanner.nextStringToken(newInterpreter(skipAtn, in3), in3, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(newInterpreter(skipAtn, in3), in3, Token.DEFAULT_CHANNEL, false, 0, false));
 		assertEquals(0, in3.position);
 
 		// 3. Final token sets _hitEOF parity (1-char terminal & multi-char sealed) + explicit EOF rule
 		CodePointCharStream.CodePointStringCharStream semiIn = asStr(";");
 		LexerInterpreter semiLex = newInterpreter(skipAtn, semiIn);
-		CommonToken semiTok = CodePointFrontierScanner.nextStringToken(semiLex, semiIn, Token.DEFAULT_CHANNEL, false, 0);
+		CommonToken semiTok = CodePointFrontierScanner.nextStreamToken(semiLex, semiIn, Token.DEFAULT_CHANNEL, false, 0, false);
 		assertEquals(4, semiTok.getType());
 		assertEquals(1, semiIn.position);
 		assertTrue(semiLex._hitEOF);
 
 		CodePointCharStream.CodePointStringCharStream idIn = asStr("alpha");
 		LexerInterpreter idLex = newInterpreter(skipAtn, idIn);
-		CommonToken idTok = CodePointFrontierScanner.nextStringToken(idLex, idIn, Token.DEFAULT_CHANNEL, false, 0);
+		CommonToken idTok = CodePointFrontierScanner.nextStreamToken(idLex, idIn, Token.DEFAULT_CHANNEL, false, 0, false);
 		assertEquals(1, idTok.getType());
 		assertEquals(5, idIn.position);
 		assertTrue(idLex._hitEOF);
@@ -336,23 +336,23 @@ public class TestLexerFrontierAndByteScanner {
 		ATN coldAtn = buildJavaLikeAtn(false);
 		CodePointCharStream.CodePointStringCharStream cs = asStr("alpha;");
 		LexerInterpreter lex = newInterpreter(coldAtn, cs);
-		assertNull(CodePointFrontierScanner.nextStringToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0, false));
 		assertEquals(0, cs.position);
 		assertEquals(1, lex.nextToken().getType());
 		assertNotNull(coldAtn.modeToDFA[0].s0.get());
 
-		assertNull(CodePointFrontierScanner.nextStringToken(lex, cs, 1, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex, cs, 1, false, 0, false));
 		lex._hitEOF = true;
-		assertNull(CodePointFrontierScanner.nextStringToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0, false));
 		lex._hitEOF = false;
 		lex._token = new CommonToken(1);
-		assertNull(CodePointFrontierScanner.nextStringToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0, false));
 		lex._token = null;
 		lex._text = "override";
-		assertNull(CodePointFrontierScanner.nextStringToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0, false));
 		lex._text = null;
 		coldAtn.clearDFA();
-		assertNull(CodePointFrontierScanner.nextStringToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0));
+		assertNull(CodePointFrontierScanner.nextStreamToken(lex, cs, Token.DEFAULT_CHANNEL, false, 0, false));
 
 		// 2. Cold-start streaming & fill() parity for skip and hidden-discard
 		String sample = "alpha beta (gamma); == \"hello\tworld\"\n    delta // line \u00a9\r\n/* multi\n * block */\n  omega";
@@ -431,7 +431,7 @@ public class TestLexerFrontierAndByteScanner {
 		ATN javaAtn = buildJavaLikeAtn(false);
 		warmDfa(javaAtn, "foo \r\n bar\n");
 		CodePointCharStream.CodePointStringCharStream crlfIn = asStr("  \r\n\r\n    foo");
-		CommonToken crlfTok = CodePointFrontierScanner.nextStringToken(newInterpreter(javaAtn, crlfIn), crlfIn, Token.DEFAULT_CHANNEL, false, 0);
+		CommonToken crlfTok = CodePointFrontierScanner.nextStreamToken(newInterpreter(javaAtn, crlfIn), crlfIn, Token.DEFAULT_CHANNEL, false, 0, false);
 		assertEquals(1, crlfTok.getType());
 		assertEquals(10, crlfTok.getStartIndex());
 		assertEquals(3, crlfTok.getLine());
@@ -455,8 +455,8 @@ public class TestLexerFrontierAndByteScanner {
 
 		CodePointCharStream.CodePointStringCharStream strIn = asStr(" a b");
 		TestLexer nstLex = new TestLexer(spTabAtn, strIn);
-		assertEquals(1, CodePointFrontierScanner.nextStringToken(nstLex, strIn, 0, true, 0).getType());
-		assertEquals(6, CodePointFrontierScanner.nextStringToken(nstLex, strIn, 0, false, 1).getType());
+		assertEquals(1, CodePointFrontierScanner.nextStreamToken(nstLex, strIn, 0, true, 0, false).getType());
+		assertEquals(6, CodePointFrontierScanner.nextStreamToken(nstLex, strIn, 0, false, 1, false).getType());
 
 		CodePointCharStream.CodePointStringCharStream fIn = asStr("a b");
 		TestLexer fLex = new TestLexer(spTabAtn, fIn);

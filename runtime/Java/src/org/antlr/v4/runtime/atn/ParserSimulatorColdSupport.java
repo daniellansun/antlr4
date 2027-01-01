@@ -172,6 +172,35 @@ final class ParserSimulatorColdSupport {
 		return ATN.INVALID_ALT_NUMBER;
 	}
 
+	/**
+	 * Resolves a cold full-context escalation from {@link ParserATNSimulator#execATN}
+	 * when no {@code s0full} start state exists yet: first attempts the unified
+	 * {@link #tryFastFullContext} path (post-SLL {@code F07-1Hop} and warm
+	 * {@link ShadowFullDFA}), then falls back to transient full-context LL.
+	 *
+	 * @param sim active parser simulator
+	 * @param dfa decision DFA
+	 * @param input token stream positioned at {@code startIndex}
+	 * @param startIndex token index where prediction began
+	 * @param outerContext caller rule context, or {@code null}
+	 * @param precedence whether {@code dfa} is a precedence decision DFA
+	 * @return final predicted alternative
+	 */
+	static int execFastOrTransientFullContext(@NotNull ParserATNSimulator sim,
+											  @NotNull DFA dfa,
+											  @NotNull TokenStream input,
+											  int startIndex,
+											  @Nullable ParserRuleContext outerContext,
+											  boolean precedence)
+	{
+		ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
+		int fastAlt = tryFastFullContext(sim, dfa, input, startIndex, ctx, precedence);
+		if (fastAlt != ATN.INVALID_ALT_NUMBER) {
+			return fastAlt;
+		}
+		return sim.reachComputation().execTransientFullContextLL(dfa, input, startIndex, ctx, precedence);
+	}
+
 	@NotNull
 	static NoViableAltException createStaticNoViableAlt(@NotNull ParserATNSimulator sim,
 														@NotNull TokenStream input,

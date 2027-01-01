@@ -56,9 +56,16 @@ final class FlatLexerCharChunkScanner {
 	static final int CHUNK_CHARS = 2048;
 
 	private static final int STOP_REFILL = 5;
-	private static final int STOP_FALLBACK_ONE = 6;
-	private static final int STOP_LINE_BREAK = 7;
+	private static final int STOP_LINE_BREAK = 6;
+	private static final int STOP_OVERLONG_TOKEN = 7;
+	private static final int STOP_COMPLEX_NON_ASCII = 8;
+	private static final int STOP_COMPLEX_EXT = 9;
+	private static final int STOP_COMPLEX_TERM = 10;
 	private static final long WALK_CHUNK_BOUNDARY = -6L;
+	private static final long LEAD_NOT_ELIGIBLE = -1L;
+	private static final long LEAD_WINDOW_END = -2L;
+	private static final long LEAD_LF_NOT_ELIGIBLE = Long.MIN_VALUE;
+	private static final long LEAD_LF_WINDOW_END = Long.MIN_VALUE + 1L;
 
 	static boolean isCharChunkPreferred(String specVersion) {
 		return parseJvmFeatureVersion(specVersion) >= MIN_CHAR_CHUNK_JVM_FEATURE;
@@ -104,12 +111,8 @@ final class FlatLexerCharChunkScanner {
 	private FlatLexerCharChunkScanner() {
 	}
 
-	static long scanPageCompressedExt(@NotNull FlatLexerTable tbl,
-									  @NotNull String data,
-									  @NotNull long[] outCompact,
-									  int pos,
-									  @NotNull LexerATNSimulator interp,
-									  int pageHeader)
+	static long scanPageCompressedExt(@NotNull FlatLexerTable tbl, @NotNull String data, @NotNull long[] outCompact,
+									  int pos, @NotNull LexerATNSimulator interp, int pageHeader)
 	{
 		if (RuntimeTreeSupport.isCurrentThreadVirtual()) {
 			return FlatLexerTableSupport.scanPageCompressedExt(tbl, data, outCompact, pos, interp, pageHeader);
@@ -117,12 +120,8 @@ final class FlatLexerCharChunkScanner {
 		return scanPageWithScratch(tbl, data, outCompact, pos, interp, pageHeader, false);
 	}
 
-	static long scanPageLineFreeCompressedExt(@NotNull FlatLexerTable tbl,
-											  @NotNull String data,
-											  @NotNull long[] outCompact,
-											  int pos,
-											  @NotNull LexerATNSimulator interp,
-											  int pageHeader)
+	static long scanPageLineFreeCompressedExt(@NotNull FlatLexerTable tbl, @NotNull String data, @NotNull long[] outCompact,
+											  int pos, @NotNull LexerATNSimulator interp, int pageHeader)
 	{
 		if (RuntimeTreeSupport.isCurrentThreadVirtual()) {
 			return FlatLexerLineFreeScanner.scanPageCompressedExtDirect(tbl, data, outCompact, pos, interp, pageHeader);
@@ -130,13 +129,8 @@ final class FlatLexerCharChunkScanner {
 		return scanPageWithScratch(tbl, data, outCompact, pos, interp, pageHeader, true);
 	}
 
-	private static long scanPageWithScratch(@NotNull FlatLexerTable tbl,
-											@NotNull String data,
-											@NotNull long[] outCompact,
-											int pos,
-											@NotNull LexerATNSimulator interp,
-											int pageHeader,
-											boolean lineFree)
+	private static long scanPageWithScratch(@NotNull FlatLexerTable tbl, @NotNull String data, @NotNull long[] outCompact,
+											int pos, @NotNull LexerATNSimulator interp, int pageHeader, boolean lineFree)
 	{
 		Object[] slot = CHAR_CHUNK_POOL.get();
 		@SuppressWarnings("unchecked")
@@ -155,14 +149,9 @@ final class FlatLexerCharChunkScanner {
 		}
 	}
 
-	private static long scanPageLoop(@NotNull FlatLexerTable tbl,
-									 @NotNull String data,
-									 @NotNull char[] buf,
-									 @NotNull long[] outCompact,
-									 int pos,
-									 @NotNull LexerATNSimulator interp,
-									 int pageHeader,
-									 boolean lineFree)
+	private static long scanPageLoop(@NotNull FlatLexerTable tbl, @NotNull String data, @NotNull char[] buf,
+									 @NotNull long[] outCompact, int pos, @NotNull LexerATNSimulator interp,
+									 int pageHeader, boolean lineFree)
 	{
 		final int limit = data.length();
 		final int startOutOff = (pageHeader >>> 23) & 0xFF;
@@ -194,8 +183,8 @@ final class FlatLexerCharChunkScanner {
 			long res = lineFree
 				? scanChunkLineFree(tbl, buf, outCompact, interp, bufCoords, chunkParams)
 				: scanChunkEager(tbl, buf, outCompact, interp, bufCoords, chunkParams);
-			outOff += (int) (res & 0xFFFFL);
-			stopReason = (int) ((res >>> 16) & 0xFL);
+			outOff += (int) (res & 0xFFL);
+			stopReason = (int) ((res >>> 8) & 0xFL);
 			pos = (int) (res >>> 32);
 			if (stopReason == FlatLexerTable.STOP_FULL) {
 				continue;
@@ -206,32 +195,30 @@ final class FlatLexerCharChunkScanner {
 				stopReason = FlatLexerTable.STOP_FULL;
 				continue;
 			}
-			if (stopReason == STOP_LINE_BREAK) {
-				int complexEdge = (int) ((res >>> 20) & 0xFFFL);
-				long winCoords = (((long) chunkBase) << 32) | (chunkEnd & 0xFFFFFFFFL);
-				long ml = FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(
-					tbl, data, buf, winCoords, pos, complexEdge);
-				if (ml < 0L) {
-					chunkBase = -1;
-					chunkEnd = -1;
-					if (ml == FlatLexerTable.WALK_MISS) {
-						tbl.owner.recordFlatMiss(tbl);
-						stopReason = FlatLexerTable.STOP_MISS;
+			if (stopReason == STOP_LINE_BREAK || stopReason >= STOP_COMPLEX_NON_ASCII) {
+				int complexEdge = (int) ((res >>> 12) & 0x1FFFL);
+				long posAndParams = (((long) pos) << 32) | ((outOff & 0xFF) << 23)
+					| (modeBits & FlatLexerTable.CHUNK_BASE_MASK);
+				long complex;
+				if (stopReason == STOP_LINE_BREAK) {
+					long ml = FlatLexerCharChunkMultilineWalker.walkWithLineBreaksChars(
+						tbl, data, buf, (((long) chunkBase) << 32) | (chunkEnd & 0xFFFFFFFFL), pos, complexEdge);
+					if (ml < 0L) {
+						stopReason = stopForFailedWalk(tbl, ml);
+						break;
 					}
-					else {
-						stopReason = FlatLexerTable.STOP_SLOW;
+					if ((ml & FlatLexerCharChunkMultilineWalker.FLAG_BUF_REFILLED) != 0L) {
+						chunkBase = -1;
+						chunkEnd = -1;
+						ml &= ~FlatLexerCharChunkMultilineWalker.FLAG_BUF_REFILLED;
 					}
-					break;
+					complex = FlatLexerCharChunkMultilineWalker.finishLineBreakToken(
+						tbl, data, outCompact, interp, posAndParams, ml);
 				}
-				if ((ml & FlatLexerCharChunkMultilineWalker.FLAG_BUF_REFILLED) != 0L) {
-					chunkBase = -1;
-					chunkEnd = -1;
-					ml &= ~FlatLexerCharChunkMultilineWalker.FLAG_BUF_REFILLED;
+				else {
+					complex = FlatLexerTableSupport.handleComplexToken(
+						tbl, data, outCompact, interp, posAndParams, decodeComplexWalkArg(stopReason, complexEdge));
 				}
-				long complex = FlatLexerCharChunkMultilineWalker.finishLineBreakToken(
-					tbl, data, outCompact, interp,
-					(((long) pos) << 32) | ((outOff & 0xFF) << 23) | (modeBits & FlatLexerTable.CHUNK_BASE_MASK),
-					ml);
 				int complexStop = (int) ((complex >>> 16) & 0xFL);
 				if (complexStop != FlatLexerTable.STOP_FULL) {
 					stopReason = complexStop;
@@ -242,7 +229,9 @@ final class FlatLexerCharChunkScanner {
 				stopReason = FlatLexerTable.STOP_FULL;
 				continue;
 			}
-			if (stopReason == STOP_FALLBACK_ONE) {
+			if (stopReason == STOP_OVERLONG_TOKEN) {
+				int prevPos = pos;
+				int prevOut = outOff;
 				int oneParams = ((outOff & 0xFF) << 23) | (((outOff + 1) & 0x1FF) << 14) | modeBits;
 				long fb = lineFree
 					? FlatLexerLineFreeScanner.scanChunkCompressedExt(tbl, data, outCompact, pos, interp, oneParams)
@@ -253,6 +242,10 @@ final class FlatLexerCharChunkScanner {
 				if (stopReason != FlatLexerTable.STOP_FULL) {
 					break;
 				}
+				if (pos <= prevPos && outOff <= prevOut) {
+					stopReason = FlatLexerTable.STOP_SLOW;
+					break;
+				}
 				continue;
 			}
 			break;
@@ -260,12 +253,62 @@ final class FlatLexerCharChunkScanner {
 		return (((long) pos) << 32) | (((long) (stopReason & 0xF)) << 16) | ((outOff - startOutOff) & 0xFFFFL);
 	}
 
-	private static long scanChunkEager(@NotNull FlatLexerTable tbl,
-									   @NotNull char[] buf,
-									   @NotNull long[] outCompact,
-									   @NotNull LexerATNSimulator interp,
-									   long bufCoords,
-									   int packedParams)
+	private static long decodeComplexWalkArg(int stopReason, int complexEdge) {
+		if (stopReason == STOP_COMPLEX_NON_ASCII) {
+			return FlatLexerTable.WALK_NON_ASCII_START;
+		}
+		return stopReason == STOP_COMPLEX_EXT
+			? -(complexEdge + FlatLexerTable.COMPLEX_EXT_OFFSET)
+			: -(complexEdge + FlatLexerTable.COMPLEX_NON_PLAIN_TERM_OFFSET);
+	}
+
+	private static int recordMissOrComplexNonAscii(@NotNull FlatLexerTable tbl) {
+		if ((tbl.tableFlags & FlatLexerTable.TFLAG_HAS_NON_ASCII) == 0) {
+			tbl.owner.recordFlatMiss(tbl);
+			return FlatLexerTable.STOP_MISS;
+		}
+		return STOP_COMPLEX_NON_ASCII;
+	}
+
+	private static int stopForFailedWalk(@NotNull FlatLexerTable tbl, long walked) {
+		if (walked == FlatLexerTable.WALK_EXT) {
+			return STOP_COMPLEX_EXT;
+		}
+		if (walked == FlatLexerTable.WALK_MISS) {
+			tbl.owner.recordFlatMiss(tbl);
+			return FlatLexerTable.STOP_MISS;
+		}
+		return FlatLexerTable.STOP_SLOW;
+	}
+
+	private static int resolveNonPlainWalked(int accMeta, int kind, boolean skipEligible, boolean hiddenEligible,
+											 int keepChannel, boolean canDiscard)
+	{
+		if (kind == FlatLexerTable.KIND_SKIP) {
+			return (skipEligible && canDiscard) ? -1 : -FlatLexerTable.STOP_SLOW;
+		}
+		if (kind == FlatLexerTable.KIND_CHANNEL && hiddenEligible) {
+			int ch = (accMeta >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK;
+			if (keepChannel >= 0 && ch != keepChannel) {
+				return canDiscard ? -1 : -FlatLexerTable.STOP_SLOW;
+			}
+			if ((ch >>> 2) != 0) {
+				return -FlatLexerTable.STOP_OVERFLOW;
+			}
+			return (((accMeta & FlatLexerTable.META_TYPE_MASK) + 1) << 2) | ch;
+		}
+		return -FlatLexerTable.STOP_SLOW;
+	}
+
+	private static long packChunkResult(int finalGlobalPos, int complexEdge, int stopReason, int count) {
+		return (((long) finalGlobalPos) << 32)
+			| (((long) (complexEdge & 0x1FFF)) << 12)
+			| (((long) (stopReason & 0xF)) << 8)
+			| (count & 0xFFL);
+	}
+
+	private static long scanChunkEager(@NotNull FlatLexerTable tbl, @NotNull char[] buf, @NotNull long[] outCompact,
+									   @NotNull LexerATNSimulator interp, long bufCoords, int packedParams)
 	{
 		final boolean isFinalChunk = bufCoords < 0L;
 		final int chunkBase = (int) ((bufCoords >>> 32) & 0x7FFFFFFFL);
@@ -287,7 +330,7 @@ final class FlatLexerCharChunkScanner {
 		final long[] sm = tbl.selfMasks;
 		final LexerKeywordTable kwTable = tbl.resolveKeywordTable();
 		if (kwTable == null && tbl.hasKeywords()) {
-			return (((long) (chunkBase + p)) << 32) | (((long) FlatLexerTable.STOP_SLOW) << 16);
+			return packChunkResult(chunkBase + p, 0, FlatLexerTable.STOP_SLOW, 0);
 		}
 
 		int curLine = interp.getLine();
@@ -316,26 +359,18 @@ final class FlatLexerCharChunkScanner {
 					long r = scanLeadingRunChars(buf, chunkLen, p, extMask, extCrFree);
 					if (r >= 0L) {
 						int nextLocal = (int) (r & 0xFFFFFL);
-						int runLd = (int) ((r >>> 40) & 0x3FFFL);
 						if ((chunkBase + nextLocal) < (1 << 20)) {
 							p = nextLocal;
+							int runLd = (int) ((r >>> 40) & 0x3FFFL);
 							if (runLd != 0) {
 								curLine += runLd;
 								lineStartPos = chunkBase + (int) ((r >>> 20) & 0xFFFFFL);
 							}
 							t = (int) (r >>> 54);
 						}
-						else {
-							stopReason = STOP_FALLBACK_ONE;
-							break;
-						}
 					}
-					else if (!isFinalChunk && p > 0) {
-						stopReason = STOP_REFILL;
-						break;
-					}
-					else {
-						stopReason = STOP_FALLBACK_ONE;
+					else if (r == LEAD_WINDOW_END && !isFinalChunk) {
+						stopReason = p > 0 ? STOP_REFILL : STOP_OVERLONG_TOKEN;
 						break;
 					}
 				}
@@ -345,7 +380,7 @@ final class FlatLexerCharChunkScanner {
 			int typePlus1AndCh = 0;
 			int ld = 0;
 			if (t >= 128) {
-				stopReason = STOP_FALLBACK_ONE;
+				stopReason = recordMissOrComplexNonAscii(tbl);
 				break;
 			}
 			int edge = st[t];
@@ -359,7 +394,7 @@ final class FlatLexerCharChunkScanner {
 				long sl = scanSelfLoopChars(buf, chunkLen, p + 1, sm[s << 1], sm[(s << 1) | 1]);
 				int nextC = (int) (sl >>> 32);
 				if (nextC < 0 && !isFinalChunk) {
-					stopReason = p > 0 ? STOP_REFILL : STOP_FALLBACK_ONE;
+					stopReason = p > 0 ? STOP_REFILL : STOP_OVERLONG_TOKEN;
 					break;
 				}
 				if (nextC < 128) {
@@ -375,19 +410,29 @@ final class FlatLexerCharChunkScanner {
 					pendingT = nextC;
 				}
 				else {
-					stopReason = STOP_FALLBACK_ONE;
+					stopReason = recordMissOrComplexNonAscii(tbl);
 					break;
 				}
 			}
+			else if (edge < FlatLexerTable.START_PLAIN_MIN) {
+				stopReason = STOP_COMPLEX_TERM;
+				complexEdge = -edge - FlatLexerTable.TERM_NON_PLAIN_BASE;
+				break;
+			}
+			else if (edge <= 0) {
+				stopReason = stopForFailedWalk(tbl, edge == FlatLexerTable.EDGE_MISS
+					? FlatLexerTable.WALK_MISS : FlatLexerTable.WALK_SLOW);
+				break;
+			}
 			else {
-				long walked = (edge > 0 && t != '\n' && t != '\r')
+				long walked = (t != '\n' && t != '\r')
 					? walkCompressedChars(tbl, buf, chunkLen, p + 1, edge, isFinalChunk)
 					: FlatLexerTable.WALK_LINE_BREAK;
 				if (walked == WALK_CHUNK_BOUNDARY) {
-					stopReason = p > 0 ? STOP_REFILL : STOP_FALLBACK_ONE;
+					stopReason = p > 0 ? STOP_REFILL : STOP_OVERLONG_TOKEN;
 					break;
 				}
-				if (walked == FlatLexerTable.WALK_LINE_BREAK && edge > 0 && edge <= 0xFFF) {
+				if (walked == FlatLexerTable.WALK_LINE_BREAK) {
 					stopReason = STOP_LINE_BREAK;
 					complexEdge = edge;
 					break;
@@ -404,18 +449,26 @@ final class FlatLexerCharChunkScanner {
 						nextLocalPos = acceptLocal;
 						typePlus1AndCh = (kwTable.classify(buf, p, acceptLocal) + 1) << 2;
 					}
-					else if (acceptLocal > p && (!isFinalChunk || acceptLocal < chunkLen)
-							&& ((kind == FlatLexerTable.KIND_SKIP && skipEligible)
-								|| (kind == FlatLexerTable.KIND_CHANNEL && hiddenEligible && keepChannel >= 0
-									&& ((accMeta >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK) != keepChannel))) {
-						p = acceptLocal;
-						continue;
+					else {
+						int np = resolveNonPlainWalked(accMeta, kind, skipEligible, hiddenEligible,
+							keepChannel, acceptLocal > p && (!isFinalChunk || acceptLocal < chunkLen));
+						if (np == -1) {
+							p = acceptLocal;
+							continue;
+						}
+						if (np < 0) {
+							stopReason = -np;
+							break;
+						}
+						nextLocalPos = acceptLocal;
+						typePlus1AndCh = np;
 					}
 				}
-			}
-			if (nextLocalPos < 0) {
-				stopReason = STOP_FALLBACK_ONE;
-				break;
+				else {
+					stopReason = stopForFailedWalk(tbl, walked);
+					complexEdge = edge;
+					break;
+				}
 			}
 
 			int globalPos = chunkBase + p;
@@ -437,18 +490,11 @@ final class FlatLexerCharChunkScanner {
 		if (outOff != startOutOff || p != startLocalPos) {
 			interp.syncFastLinePos(curLine, finalGlobalPos - lineStartPos);
 		}
-		return (((long) finalGlobalPos) << 32)
-			| (((long) (complexEdge & 0xFFF)) << 20)
-			| (((long) (stopReason & 0xF)) << 16)
-			| ((outOff - startOutOff) & 0xFFFFL);
+		return packChunkResult(finalGlobalPos, complexEdge, stopReason, outOff - startOutOff);
 	}
 
-	private static long scanChunkLineFree(@NotNull FlatLexerTable tbl,
-										  @NotNull char[] buf,
-										  @NotNull long[] outCompact,
-										  @NotNull LexerATNSimulator interp,
-										  long bufCoords,
-										  int packedParams)
+	private static long scanChunkLineFree(@NotNull FlatLexerTable tbl, @NotNull char[] buf, @NotNull long[] outCompact,
+										  @NotNull LexerATNSimulator interp, long bufCoords, int packedParams)
 	{
 		final boolean isFinalChunk = bufCoords < 0L;
 		final int chunkBase = (int) ((bufCoords >>> 32) & 0x7FFFFFFFL);
@@ -469,7 +515,7 @@ final class FlatLexerCharChunkScanner {
 		final long[] sm = tbl.selfMasks;
 		final LexerKeywordTable kwTable = tbl.resolveKeywordTable();
 		if (kwTable == null && tbl.hasKeywords()) {
-			return (((long) (chunkBase + p)) << 32) | (((long) FlatLexerTable.STOP_SLOW) << 16);
+			return packChunkResult(chunkBase + p, 0, FlatLexerTable.STOP_SLOW, 0);
 		}
 		final boolean eofErr = (metaArr[1] & FlatLexerTable.FLAG_EOF_ERROR) != 0;
 
@@ -495,7 +541,7 @@ final class FlatLexerCharChunkScanner {
 				}
 				else {
 					long r = scanLeadingRunLineFreeChars(buf, chunkLen, p, extMask, extCrFree, eofErr && isFinalChunk);
-					if (r != Long.MIN_VALUE) {
+					if (r != LEAD_LF_NOT_ELIGIBLE && r != LEAD_LF_WINDOW_END) {
 						p = (int) r;
 						t = (int) (r >>> 32);
 						if (t < 0) {
@@ -503,12 +549,8 @@ final class FlatLexerCharChunkScanner {
 							break;
 						}
 					}
-					else if (!isFinalChunk && p > 0) {
-						stopReason = STOP_REFILL;
-						break;
-					}
-					else {
-						stopReason = STOP_FALLBACK_ONE;
+					else if (r == LEAD_LF_WINDOW_END && !isFinalChunk) {
+						stopReason = p > 0 ? STOP_REFILL : STOP_OVERLONG_TOKEN;
 						break;
 					}
 				}
@@ -517,7 +559,7 @@ final class FlatLexerCharChunkScanner {
 			int nextLocalPos = -1;
 			int typePlus1AndCh = 0;
 			if (t >= 128) {
-				stopReason = STOP_FALLBACK_ONE;
+				stopReason = recordMissOrComplexNonAscii(tbl);
 				break;
 			}
 			int edge = st[t];
@@ -532,7 +574,7 @@ final class FlatLexerCharChunkScanner {
 				long sl = scanSelfLoopChars(buf, chunkLen, p + 1, sm[s << 1], sm[(s << 1) | 1]);
 				int nextC = (int) (sl >>> 32);
 				if (nextC < 0 && !isFinalChunk) {
-					stopReason = p > 0 ? STOP_REFILL : STOP_FALLBACK_ONE;
+					stopReason = p > 0 ? STOP_REFILL : STOP_OVERLONG_TOKEN;
 					break;
 				}
 				if (nextC < 128) {
@@ -548,19 +590,27 @@ final class FlatLexerCharChunkScanner {
 					pendingT = nextC;
 				}
 				else {
-					stopReason = STOP_FALLBACK_ONE;
+					stopReason = recordMissOrComplexNonAscii(tbl);
 					break;
 				}
 			}
+			else if (edge < FlatLexerTable.START_PLAIN_MIN) {
+				stopReason = STOP_COMPLEX_TERM;
+				complexEdge = -edge - FlatLexerTable.TERM_NON_PLAIN_BASE;
+				break;
+			}
+			else if (edge <= 0) {
+				stopReason = stopForFailedWalk(tbl, edge == FlatLexerTable.EDGE_MISS
+					? FlatLexerTable.WALK_MISS : FlatLexerTable.WALK_SLOW);
+				break;
+			}
 			else {
-				long walked = edge > 0
-					? walkCompressedLineFreeChars(tbl, buf, chunkLen, p + 1, edge, isFinalChunk)
-					: FlatLexerTable.WALK_LINE_BREAK;
+				long walked = walkCompressedLineFreeChars(tbl, buf, chunkLen, p + 1, edge, isFinalChunk);
 				if (walked == WALK_CHUNK_BOUNDARY) {
-					stopReason = p > 0 ? STOP_REFILL : STOP_FALLBACK_ONE;
+					stopReason = p > 0 ? STOP_REFILL : STOP_OVERLONG_TOKEN;
 					break;
 				}
-				if (walked == FlatLexerTable.WALK_LINE_BREAK && edge > 0 && edge <= 0xFFF) {
+				if (walked == FlatLexerTable.WALK_LINE_BREAK) {
 					stopReason = STOP_LINE_BREAK;
 					complexEdge = edge;
 					break;
@@ -577,18 +627,26 @@ final class FlatLexerCharChunkScanner {
 						nextLocalPos = acceptLocal;
 						typePlus1AndCh = (kwTable.classify(buf, p, acceptLocal) + 1) << 2;
 					}
-					else if (acceptLocal > p && (!isFinalChunk || acceptLocal < chunkLen || eofErr)
-							&& ((kind == FlatLexerTable.KIND_SKIP && skipEligible)
-								|| (kind == FlatLexerTable.KIND_CHANNEL && hiddenEligible && keepChannel >= 0
-									&& ((accMeta >>> FlatLexerTable.META_CHANNEL_SHIFT) & FlatLexerTable.META_CHANNEL_MASK) != keepChannel))) {
-						p = acceptLocal;
-						continue;
+					else {
+						int np = resolveNonPlainWalked(accMeta, kind, skipEligible, hiddenEligible,
+							keepChannel, acceptLocal > p && (!isFinalChunk || acceptLocal < chunkLen || eofErr));
+						if (np == -1) {
+							p = acceptLocal;
+							continue;
+						}
+						if (np < 0) {
+							stopReason = -np;
+							break;
+						}
+						nextLocalPos = acceptLocal;
+						typePlus1AndCh = np;
 					}
 				}
-			}
-			if (nextLocalPos < 0) {
-				stopReason = STOP_FALLBACK_ONE;
-				break;
+				else {
+					stopReason = stopForFailedWalk(tbl, walked);
+					complexEdge = edge;
+					break;
+				}
 			}
 
 			int globalPos = chunkBase + p;
@@ -600,13 +658,15 @@ final class FlatLexerCharChunkScanner {
 			outCompact[outOff++] = FlatLexerTable.packLineFreeRecord(globalPos, len, typePlus1AndCh);
 			p = nextLocalPos;
 		}
-		return (((long) (chunkBase + p)) << 32)
-			| (((long) (complexEdge & 0xFFF)) << 20)
-			| (((long) (stopReason & 0xF)) << 16)
-			| ((outOff - startOutOff) & 0xFFFFL);
+		return packChunkResult(chunkBase + p, complexEdge, stopReason, outOff - startOutOff);
 	}
 
-	private static long scanSelfLoopChars(@NotNull char[] buf, int chunkLen, int pos, long lo, long hi) {
+	/**
+	 * Package-private leaf ASCII self-loop scanner over {@code char[]}
+	 * ({@code 64 B <= 325 B}, 5 GPRs, {@code exc = 0}), shared with
+	 * {@link FlatLexerCharChunkMultilineWalker}.
+	 */
+	static long scanSelfLoopChars(@NotNull char[] buf, int chunkLen, int pos, long lo, long hi) {
 		while (pos < chunkLen) {
 			int c = buf[pos];
 			if ((c & ~0x7F) != 0 || (((c < 64 ? lo : hi) >>> c) & 1L) == 0L) {
@@ -631,12 +691,15 @@ final class FlatLexerCharChunkScanner {
 		return (-1L << 32) | pos;
 	}
 
-	private static long walkCompressedChars(@NotNull FlatLexerTable tbl,
-											@NotNull char[] buf,
-											int chunkLen,
-											int pos,
-											int s,
-											boolean isFinalChunk)
+	private static long finishWalkChars(@NotNull FlatLexerTable tbl, int s, int t, long accept) {
+		if (t >= 128 && (((int) tbl.selfMasks[s << 1]) & ((int) FlatLexerExclusionScanner.EXCLUSION_TAG_BIT)) != 0) {
+			return FlatLexerTable.WALK_EXT;
+		}
+		return tbl.finishWalkEofOrNonAscii(s, accept, t);
+	}
+
+	private static long walkCompressedChars(@NotNull FlatLexerTable tbl, @NotNull char[] buf, int chunkLen,
+											int pos, int s, boolean isFinalChunk)
 	{
 		final byte[] cc = tbl.charClass;
 		final short[] tr = tbl.trans;
@@ -674,7 +737,7 @@ final class FlatLexerCharChunkScanner {
 				accept = (((long) pos) << 32) | s;
 			}
 			if ((t & ~0x7F) != 0) {
-				return tbl.finishWalkEofOrNonAscii(s, accept, t);
+				return finishWalkChars(tbl, s, t, accept);
 			}
 			int next = tr[(s << sh) | (cc[t] & 0xFF)];
 			if (next == FlatLexerTable.EDGE_ERROR) {
@@ -693,12 +756,8 @@ final class FlatLexerCharChunkScanner {
 		return accept != 0L ? accept : FlatLexerTable.WALK_SLOW;
 	}
 
-	private static long walkCompressedLineFreeChars(@NotNull FlatLexerTable tbl,
-													@NotNull char[] buf,
-													int chunkLen,
-													int pos,
-													int s,
-													boolean isFinalChunk)
+	private static long walkCompressedLineFreeChars(@NotNull FlatLexerTable tbl, @NotNull char[] buf, int chunkLen,
+													int pos, int s, boolean isFinalChunk)
 	{
 		final byte[] cc = tbl.charClass;
 		final short[] tr = tbl.trans;
@@ -737,7 +796,7 @@ final class FlatLexerCharChunkScanner {
 				accept = (((long) pos) << 32) | s;
 			}
 			if ((t & ~0x7F) != 0) {
-				return tbl.finishWalkEofOrNonAscii(s, accept, t);
+				return finishWalkChars(tbl, s, t, accept);
 			}
 			int next = tr[(s << sh) | (cc[t] & 0xFF)];
 			if (next == FlatLexerTable.EDGE_ERROR) {
@@ -778,7 +837,7 @@ final class FlatLexerCharChunkScanner {
 				if (c < 128 && (c != '\r' || crFree) && lineDelta < (1 << 14)) {
 					return (((long) c) << 54) | (((long) lineDelta) << 40) | (((long) lineStartPos) << 20) | p;
 				}
-				return -1L;
+				return LEAD_NOT_ELIGIBLE;
 			}
 			p++;
 			if (c < ' ') {
@@ -796,7 +855,7 @@ final class FlatLexerCharChunkScanner {
 				}
 			}
 		}
-		return -1L;
+		return LEAD_WINDOW_END;
 	}
 
 	private static int crLineBreakStepChars(@NotNull char[] buf, int chunkLen, int nextPos, long maskLo) {
@@ -813,10 +872,10 @@ final class FlatLexerCharChunkScanner {
 		while (p < chunkLen) {
 			int c = buf[p];
 			if (c >= 64 || ((maskLo >>> c) & 1L) == 0L) {
-				return (c < 128 && (c != '\r' || crFree)) ? ((((long) c) << 32) | p) : Long.MIN_VALUE;
+				return (c < 128 && (c != '\r' || crFree)) ? ((((long) c) << 32) | p) : LEAD_LF_NOT_ELIGIBLE;
 			}
 			p++;
 		}
-		return eofError ? ((-1L << 32) | chunkLen) : Long.MIN_VALUE;
+		return eofError ? ((-1L << 32) | chunkLen) : LEAD_LF_WINDOW_END;
 	}
 }

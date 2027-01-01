@@ -131,7 +131,9 @@ final class DirectG4Lexer {
 		if (next == '/') {
 			advanceOne();
 			if (startsWith(" $ANTLR", pos)) {
-				throw DirectG4TokenStream.Fallback.INSTANCE;
+				scanAntlrSrcDirective();
+				emit(ANTLRParser.COMMENT, COMMENTS_CHANNEL, start, pos - 1, startLine, startCol, null);
+				return;
 			}
 			while (pos < len) {
 				char ch = text.charAt(pos);
@@ -189,13 +191,15 @@ final class DirectG4Lexer {
 				else if (esc == 'u') {
 					advanceOne();
 					if (pos < len && text.charAt(pos) == '{') {
-						throw DirectG4TokenStream.Fallback.INSTANCE;
+						scanExtendedUnicodeEscape(start);
 					}
-					for (int i = 0; i < 4; i++) {
-						if (pos >= len || !isHexDigit(text.charAt(pos))) {
-							throw DirectG4TokenStream.Fallback.INSTANCE;
+					else {
+						for (int i = 0; i < 4; i++) {
+							if (pos >= len || !isHexDigit(text.charAt(pos))) {
+								throw DirectG4TokenStream.Fallback.INSTANCE;
+							}
+							advanceOne();
 						}
-						advanceOne();
 					}
 				}
 				else {
@@ -320,10 +324,12 @@ final class DirectG4Lexer {
 				if (pos < len && text.charAt(pos) == '/') {
 					advanceOne();
 					if (startsWith(" $ANTLR", pos)) {
-						throw DirectG4TokenStream.Fallback.INSTANCE;
+						scanAntlrSrcDirective();
 					}
-					while (pos < len && text.charAt(pos) != '\n' && text.charAt(pos) != '\r') {
-						advanceOne();
+					else {
+						while (pos < len && text.charAt(pos) != '\n' && text.charAt(pos) != '\r') {
+							advanceOne();
+						}
 					}
 				}
 				else if (pos < len && text.charAt(pos) == '*') {
@@ -592,8 +598,66 @@ final class DirectG4Lexer {
 		}
 	}
 
+	private void scanAntlrSrcDirective() {
+		if (!startsWith(" $ANTLRsrc", pos)) {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+		for (int i = 0; i < 10; i++) {
+			advanceOne();
+		}
+		if (!consumeInlineWsPlus()) {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+		if (pos >= len || text.charAt(pos) != '"') {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+		scanActionQuoted('"');
+		if (!consumeInlineWsPlus()) {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+		if (pos >= len || !isAsciiDigit(text.charAt(pos))) {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+		while (pos < len && isAsciiDigit(text.charAt(pos))) {
+			advanceOne();
+		}
+	}
+
+	private boolean consumeInlineWsPlus() {
+		int startPos = pos;
+		while (pos < len && isInlineWs(text.charAt(pos))) {
+			advanceOne();
+		}
+		return pos > startPos;
+	}
+
+	private void scanExtendedUnicodeEscape(int tokenStart) {
+		advanceOne(); // '{'
+		int hexCount = 0;
+		while (pos < len && isHexDigit(text.charAt(pos))) {
+			advanceOne();
+			hexCount++;
+		}
+		if (hexCount == 0 || hexCount > 6 || pos >= len || text.charAt(pos) != '}') {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+		advanceOne(); // '}'
+		// Match ANTLRLexer.g:640 (getCharIndex() - state.tokenStartCharIndex - 6 > 6) fail-closed.
+		if (pos - tokenStart - 6 > 6) {
+			throw DirectG4TokenStream.Fallback.INSTANCE;
+		}
+	}
+
 	private boolean startsWith(String prefix, int offset) {
 		return text.regionMatches(offset, prefix, 0, prefix.length());
+	}
+
+	private static boolean isInlineWs(char c) {
+		return c == ' ' || c == '\t' || c == '\f';
+	}
+
+	private static boolean isAsciiDigit(char c) {
+		return c >= '0' && c <= '9';
 	}
 
 	private static boolean isWs(char c) {

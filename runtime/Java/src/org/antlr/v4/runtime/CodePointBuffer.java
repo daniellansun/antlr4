@@ -338,6 +338,11 @@ public class CodePointBuffer {
 			}
 		}
 
+		private void prepareUtf16Append(int remainingNeeded) {
+			finishUtf8();
+			ensureRemaining(remainingNeeded);
+		}
+
 		/**
 		 * Appends UTF-16 code units from {@code utf16In}.
 		 *
@@ -353,9 +358,8 @@ public class CodePointBuffer {
 		 * @param utf16In input buffer containing UTF-16 code units to append
 		 */
 		public void append(CharBuffer utf16In) {
-			finishUtf8();
 			int remaining = utf16In.remaining();
-			ensureRemaining(remaining);
+			prepareUtf16Append(remaining);
 			if (utf16In.hasArray()) {
 				char[] in = utf16In.array();
 				int inOffset = utf16In.arrayOffset() + utf16In.position();
@@ -385,9 +389,8 @@ public class CodePointBuffer {
 		 * @param utf16In input string containing UTF-16 code units to append
 		 */
 		void append(String utf16In) {
-			finishUtf8();
 			int len = utf16In.length();
-			ensureRemaining(len);
+			prepareUtf16Append(len);
 			if (len == 0) {
 				return;
 			}
@@ -409,11 +412,10 @@ public class CodePointBuffer {
 		 * buffers are never corrupted into lone surrogates.
 		 */
 		void appendChunk(char[] in, int offset, int length) {
-			finishUtf8();
+			prepareUtf16Append(length > 0 ? length + (prevHighSurrogate != -1 ? 1 : 0) : 0);
 			if (length <= 0) {
 				return;
 			}
-			ensureRemaining(length + (prevHighSurrogate != -1 ? 1 : 0));
 			appendArray(in, offset, offset + length, false);
 		}
 
@@ -636,10 +638,11 @@ public class CodePointBuffer {
 		// --- Compact Storage Upgrade Buffer Growth Helpers ---
 
 		private void byteToCharBuffer(int toAppend) {
-			byteBuffer.flip();
-			int rem = byteBuffer.remaining();
+			int rem = byteBuffer.position();
 			// CharBuffers hold twice as much per unit as ByteBuffers, so start with half the capacity.
+			// Allocate strictly before flip() so OOM leaves byteBuffer uncorrupted in write mode.
 			CharBuffer newBuffer = CharBuffer.allocate(computeUpgradeCapacity(rem, toAppend, byteBuffer.capacity() >>> 1));
+			byteBuffer.flip();
 			byte[] src = byteBuffer.array();
 			int srcOff = byteBuffer.arrayOffset() + byteBuffer.position();
 			char[] dst = newBuffer.array();
@@ -653,10 +656,11 @@ public class CodePointBuffer {
 		}
 
 		private void byteToIntBuffer(int toAppend) {
-			byteBuffer.flip();
-			int rem = byteBuffer.remaining();
+			int rem = byteBuffer.position();
 			// IntBuffers hold four times as much per unit as ByteBuffers, so start with one quarter the capacity.
+			// Allocate strictly before flip() so OOM leaves byteBuffer uncorrupted in write mode.
 			IntBuffer newBuffer = IntBuffer.allocate(computeUpgradeCapacity(rem, toAppend, byteBuffer.capacity() >>> 2));
+			byteBuffer.flip();
 			byte[] src = byteBuffer.array();
 			int srcOff = byteBuffer.arrayOffset() + byteBuffer.position();
 			int[] dst = newBuffer.array();
@@ -670,10 +674,11 @@ public class CodePointBuffer {
 		}
 
 		private void charToIntBuffer(int toAppend) {
-			charBuffer.flip();
-			int rem = charBuffer.remaining();
+			int rem = charBuffer.position();
 			// IntBuffers hold two times as much per unit as CharBuffers, so start with one half the capacity.
+			// Allocate strictly before flip() so OOM leaves charBuffer uncorrupted in write mode.
 			IntBuffer newBuffer = IntBuffer.allocate(computeUpgradeCapacity(rem, toAppend, charBuffer.capacity() >>> 1));
+			charBuffer.flip();
 			char[] src = charBuffer.array();
 			int srcOff = charBuffer.arrayOffset() + charBuffer.position();
 			int[] dst = newBuffer.array();

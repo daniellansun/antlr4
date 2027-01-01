@@ -307,7 +307,7 @@ public class Tool {
 
 	private ToolFileSystem fileSystem;
 	private volatile File lastVerifiedOutputDir;
-	private boolean assumeUnmodifiedStGroupDefaults;
+	private boolean cliMain;
 
 	/**
 	 * Parses the arguments and compiles every grammar file, then exits with status 1 when the run reported an error.
@@ -316,9 +316,7 @@ public class Tool {
 	 */
 	public static void main(String[] args) {
         Tool antlr = new Tool(args);
-		if (StGroupDebugState.tryClaimDirectCliMain(antlr)) {
-			antlr.assumeUnmodifiedStGroupDefaults = true;
-		}
+        antlr.cliMain = true;
         if ( args.length == 0 ) { antlr.help(); antlr.exit(0); }
 
         try {
@@ -425,7 +423,7 @@ public class Tool {
 		if (launch_ST_inspector || ST_inspector_wait_for_close) {
 			return true;
 		}
-		if (assumeUnmodifiedStGroupDefaults) {
+		if (cliMain) {
 			return false;
 		}
 		return StGroupDebugState.isDebugEnabled();

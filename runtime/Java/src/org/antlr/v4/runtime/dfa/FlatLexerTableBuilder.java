@@ -6,18 +6,14 @@
 
 package org.antlr.v4.runtime.dfa;
 
-import org.antlr.v4.runtime.IntStream;
-import org.antlr.v4.runtime.Lexer;
-import org.antlr.v4.runtime.atn.ATNConfig;
-import org.antlr.v4.runtime.atn.ATNConfigSet;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.LexerAction;
 import org.antlr.v4.runtime.atn.LexerActionExecutor;
 import org.antlr.v4.runtime.atn.LexerChannelAction;
 import org.antlr.v4.runtime.atn.LexerKeywordTable;
+import org.antlr.v4.runtime.atn.LexerMintermEdgeCache;
 import org.antlr.v4.runtime.atn.LexerSkipAction;
-import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
@@ -426,7 +422,7 @@ final class FlatLexerTableBuilder {
 			selfMasks[id << 1] = lo;
 			selfMasks[(id << 1) | 1] = hi;
 			int m = meta[id];
-			if (s.isStaticEofError() || sealed || isStaticEofError(s)) {
+			if (s.isStaticEofError() || sealed || LexerMintermEdgeCache.isStaticEofError(s)) {
 				m |= FlatLexerTable.FLAG_EOF_ERROR;
 			}
 			if ((lo | hi) != 0L || lfLoop || crLoop) {
@@ -591,32 +587,6 @@ final class FlatLexerTableBuilder {
 			int row = id << 7;
 			if (raw[row | c1] != raw[row | c2]) {
 				return false;
-			}
-		}
-		return true;
-	}
-
-	/**
-	 * Statically proves that {@code s} cannot transition on {@link IntStream#EOF}
-	 * by inspecting its already epsilon-closed, read-only {@link ATNConfigSet}.
-	 */
-	private static boolean isStaticEofError(@NotNull DFAState s) {
-		ATNConfigSet configs = s.configs;
-		if (configs == null || !configs.isReadOnly() || configs.isEmpty() || configs.hasSemanticContext()) {
-			return false;
-		}
-		for (int i = 0, n = configs.size(); i < n; i++) {
-			ATNConfig cfg = configs.get(i);
-			if (cfg.getSemanticContext() != org.antlr.v4.runtime.atn.SemanticContext.NONE) {
-				return false;
-			}
-			ATNState st = cfg.getState();
-			for (int j = 0, m = st.getNumberOfOptimizedTransitions(); j < m; j++) {
-				Transition t = st.getOptimizedTransition(j);
-				if (t.getSerializationType() == Transition.PREDICATE
-						|| t.matches(IntStream.EOF, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
-					return false;
-				}
 			}
 		}
 		return true;

@@ -127,16 +127,17 @@ public class TestCovToolCoreDirectG4 {
 		StringBuilder valid = new StringBuilder();
 		valid.append("/** doc */\n");
 		valid.append("/**/ // line comment\n");
+		valid.append("// $ANTLRsrc \"src.g4\" 12\n");
 		valid.append("grammar \u00C0\u00D8\u00F8\u0370\u037F\u200C\u200D\u2070\u2C00\u3001\uF900\uFDF0\uFF00\u00B7\u0300\u203F ;\n");
 		valid.append("options { superClass = Object; }\n");
 		valid.append("tokens { T1, T2, }\n");
 		valid.append("channels { CH1, }\n");
 		valid.append("import A = B, C ;\n");
-		valid.append("@lexer::members { /* blk */ // ln\n \"s\\\"x\" 'c' '\\'' \\x { nested } }\n");
+		valid.append("@lexer::members { /* blk */ // ln\n // $ANTLRsrc \"m.g4\" 3\n \"s\\\"x\" 'c' '\\'' \\x { nested } }\n");
 		valid.append("@parser::header { int x = 1; }\n");
 		valid.append("@custom::members { int y = 2; }\n");
 		valid.append("r[int a[0], String s = \"q\\\"\", char c = '\\''] returns [int z] throws E1, E2 locals [int l]\n");
-		valid.append("options { k = 1; } @init { } : { ok }? a='\\b\\t\\n\\f\\r\\'\\\\\\u0041' b+=ID $ . ; catch [Ex e] {} finally {}\n");
+		valid.append("options { k = 1; } @init { } : { ok }? a='\\b\\t\\n\\f\\r\\'\\\\\\u0041' '\\u{1F600}' b+=ID $ . ; catch [Ex e] {} finally {}\n");
 		for (int i = 0; i < 40; i++) {
 			valid.append("p").append(i).append(" : ID ;\n");
 		}
@@ -151,11 +152,19 @@ public class TestCovToolCoreDirectG4 {
 		String[] fallbackInputs = {
 			"grammar T; /",                          // bare '/' at EOF
 			"grammar T; / x",                        // '/' not followed by '/' or '*'
-			"grammar T; // $ANTLR src\n",            // legacy $ANTLR directive comment
+			"grammar T; // $ANTLR src\n",            // malformed $ANTLR directive (space before src)
+			"grammar T; // $ANTLRsrc\n",             // missing inline ws after $ANTLRsrc
+			"grammar T; // $ANTLRsrc x 1\n",         // missing quoted file in $ANTLRsrc
+			"grammar T; // $ANTLRsrc \"f\"\n",       // missing ws + line in $ANTLRsrc
+			"grammar T; // $ANTLRsrc \"f\" x\n",     // non-digit line in $ANTLRsrc
 			"grammar T; /* unclosed",                // unclosed block comment
 			"grammar T; r : 'a\nb';",                // newline in string literal
 			"grammar T; r : 'abc\\",                 // trailing backslash in string
-			"grammar T; r : '\\u{1F600}';",          // braced unicode escape -> fallback
+			"grammar T; r : '\\u{}';",               // empty extended unicode escape -> fallback
+			"grammar T; r : '\\u{1234567}';",        // > 6 hex digits -> fallback
+			"grammar T; r : 'abcd\\u{1F600}';",      // ANTLRLexer.g:640 pos-start-6 > 6 -> fallback
+			"grammar T; r : '\\u{12G}';",            // unclosed/bad hex in extended escape -> fallback
+			"grammar T; r : '\\u{12",                // EOF in extended unicode escape -> fallback
 			"grammar T; r : '\\u12';",               // truncated unicode escape
 			"grammar T; r : '\\u123G';",             // non-hex unicode escape
 			"grammar T; r : '\\x';",                 // unknown string escape
@@ -338,7 +347,7 @@ public class TestCovToolCoreDirectG4 {
 		//    (and DirectG4Parser.tryParse catches it and rewinds stream cleanly to 0)
 		for (String mustFallback : new String[] {
 			"/**", "/* *", "grammar G; r : 'a\r';", "grammar G; r : '\\u';",
-			"grammar G; r : '\\u{1234}';", "grammar G; r : '\\u12';", "grammar G; r : '\\u123G';",
+			"grammar G; r : '\\u{1234567}';", "grammar G; r : 'abcd\\u{1234}';", "grammar G; r : '\\u12';", "grammar G; r : '\\u123G';",
 			"lexer grammar L; A : [a\r];", "lexer grammar L; A : [a\\\r];",
 			"grammar G; r : { /* *", "grammar G; r : { /", "grammar G; r : { // eof",
 			"grammar G; r : { true }? \f =>", "grammar G; options   ", "grammar G; r : -"

@@ -220,9 +220,9 @@ public class TestCovCodegenIter5DeepBranchSweepA {
 		List<ActionAST> savedActs = rTmp.actions;
 		try {
 			rTmp.actions = Collections.singletonList(new ActionAST(new CommonToken(ANTLRParser.ACTION, null)));
-			assertFalse(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(rTmp));
+			assertFalse(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(rTmp));
 			rTmp.actions = Collections.singletonList(new ActionAST(new CommonToken(ANTLRParser.ACTION, "{ x++; }")));
-			assertFalse(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(rTmp));
+			assertFalse(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(rTmp));
 		}
 		finally {
 			rTmp.actions = savedActs;

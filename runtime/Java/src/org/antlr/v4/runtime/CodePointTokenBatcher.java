@@ -619,50 +619,17 @@ final class CodePointTokenBatcher {
 									   boolean discardOffChannel)
 	{
 		final CharStream rawInput = recog._input;
-		if (targetChannel == Token.DEFAULT_CHANNEL
-				&& rawInput != null
-				&& rawInput.getClass() == CodePointCharStream.CodePointStringCharStream.class) {
-			org.antlr.v4.runtime.dfa.DFAState ds0 = recog._interp.atn.modeToDFA[recog._mode].s0.get();
-			if (ds0 != null) {
-				CommonToken ct = CodePointFrontierScanner.scanAsciiToken(
-					recog, (CodePointCharStream.CodePointStringCharStream) rawInput,
-					ds0, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, true);
-				if (ct != null) {
-					ct.index = sink.size;
-					sink.appendFast(ct);
-					return ct;
-				}
-			}
-		}
-		return nextOnChannelFrontierFallback(recog, rawInput, sink, targetChannel, discardOffChannel);
-	}
-
-	@NotNull
-	private static Token nextOnChannelFrontierFallback(@NotNull Lexer recog,
-													   @Nullable CharStream rawInput,
-													   @NotNull TokenList sink,
-													   int targetChannel,
-													   boolean discardOffChannel)
-	{
-		if (targetChannel == Token.DEFAULT_CHANNEL
-				&& rawInput != null
-				&& rawInput.getClass() == CodePointCharStream.CodePoint8BitCharStream.class) {
-			org.antlr.v4.runtime.dfa.DFAState ds0 = recog._interp.atn.modeToDFA[recog._mode].s0.get();
-			if (ds0 != null) {
-				CommonToken ct = CodePointByteFrontierScanner.scanAsciiBytesToken(
-					recog, (CodePointCharStream.CodePoint8BitCharStream) rawInput,
-					ds0, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, true);
-				if (ct != null) {
-					ct.index = sink.size;
-					sink.appendFast(ct);
-					return ct;
-				}
-			}
-		}
 		if (!(rawInput instanceof CodePointCharStream)) {
 			return nextOnChannelObjectFallback(recog, sink, targetChannel, discardOffChannel);
 		}
-		return finishOnChannelFrontier(recog, (CodePointCharStream) rawInput, sink, targetChannel, discardOffChannel, FRONTIER_START);
+		CodePointCharStream input = (CodePointCharStream) rawInput;
+		CommonToken ct = CodePointFrontierScanner.nextStreamToken(
+			recog, input, targetChannel, discardOffChannel, sink.size, false);
+		if (ct != null) {
+			sink.appendFast(ct);
+			return ct;
+		}
+		return finishOnChannelFrontier(recog, input, sink, targetChannel, discardOffChannel, FRONTIER_START);
 	}
 
 	/**

@@ -8,8 +8,12 @@ package org.antlr.v4.runtime;
 
 import org.junit.Test;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
+import java.nio.ReadOnlyBufferException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,6 +21,8 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -292,6 +298,220 @@ public class TestReactiveByteBufferAndUtf8Chunking {
 			fail("Expected OutOfMemoryError on MAX_ARRAY_SIZE overflow");
 		}
 		catch (OutOfMemoryError expected) {
+		}
+
+		// 5. Interleaved appendUtf8 -> append(CharBuffer) -> appendUtf8 must never splice across UTF-16 boundary
+		CodePointBuffer.Builder b4 = CodePointBuffer.builder(8);
+		b4.appendUtf8(ByteBuffer.wrap(new byte[] { (byte) 0xE2, (byte) 0x82 }));
+		b4.append(CharBuffer.wrap("mid"));
+		b4.appendUtf8(ByteBuffer.wrap(new byte[] { (byte) 0xAC, 'z' }));
+		assertEquals("\uFFFDmid\uFFFDz", CodePointCharStream.fromBuffer(b4.build()).toString());
+	}
+
+	@Test
+	public void testAtomicPositionAndBuilderStrongExceptionSafetyOnOom() throws Exception {
+		// 1. tryCopyHeapAscii: read-only returns null, non-ASCII returns null without advancing, ASCII copies & advances
+		ByteBuffer ro = ByteBuffer.wrap("abc".getBytes(StandardCharsets.US_ASCII)).asReadOnlyBuffer();
+		assertNull(CodePointUtf8ChunkDecoder.tryCopyHeapAscii(ro));
+		assertEquals(0, ro.position());
+		ByteBuffer nonAscii = ByteBuffer.wrap("a\u00E9b".getBytes(StandardCharsets.UTF_8));
+		assertNull(CodePointUtf8ChunkDecoder.tryCopyHeapAscii(nonAscii));
+		assertEquals(0, nonAscii.position());
+		ByteBuffer pure = ByteBuffer.wrap("hello".getBytes(StandardCharsets.US_ASCII));
+		CodePointBuffer copied = CodePointUtf8ChunkDecoder.tryCopyHeapAscii(pure);
+		assertNotNull(copied);
+		assertEquals(pure.limit(), pure.position());
+		assertEquals("hello", CodePointCharStream.fromBuffer(copied).toString());
+
+		// 2. Atomic ByteBuffer.position() + utf8Pending on mid-decode exception (heap & direct):
+		//    install a read-only CharBuffer in Type.CHAR so ensureRemaining succeeds without reallocating
+		//    and the first write throws ReadOnlyBufferException, then swap in a writable buffer and resume!
+		Field charBufField = CodePointBuffer.Builder.class.getDeclaredField("charBuffer");
+		charBufField.setAccessible(true);
+
+		// 2a. Heap ASCII burst fails before writing: position stays at startPos (offset 2 in sliced buffer)
+		byte[] padAscii = new byte[] { 'X', 'X', 'a', 'b', 'c', 'Y' };
+		ByteBuffer heapAscii = ByteBuffer.wrap(padAscii, 2, 3);
+		CodePointBuffer.Builder bAscii = CodePointBuffer.builder(8);
+		bAscii.append(CharBuffer.wrap("\u0100")); // promote to Type.CHAR
+		charBufField.set(bAscii, CharBuffer.wrap(new char[16]).asReadOnlyBuffer());
+		try {
+			bAscii.appendUtf8(heapAscii);
+			fail("Expected ReadOnlyBufferException");
+		}
+		catch (ReadOnlyBufferException expected) {
+		}
+		assertEquals("ASCII failure must not consume source bytes", 2, heapAscii.position());
+		assertEquals(0, bAscii.utf8Pending);
+
+		// 2b. In-chunk 3-byte UTF-8 (E2 82 AC): failure leaves position at 0 and utf8Pending == 0;
+		//     cross-chunk split ([E2, 82] then [AC]): failure on AC leaves position at 0 with E2,82 in utf8Pending;
+		//     resuming on a writable CharBuffer yields exact "\u20AC" with zero lost or duplicated bytes!
+		for (boolean direct : new boolean[] { false, true }) {
+			byte[] euro = new byte[] { (byte) 0xE2, (byte) 0x82, (byte) 0xAC };
+			ByteBuffer src = direct ? ByteBuffer.allocateDirect(3) : ByteBuffer.allocate(3);
+			src.put(euro);
+			src.flip();
+			CodePointBuffer.Builder b = CodePointBuffer.builder(8);
+			b.append(CharBuffer.wrap("\u0100"));
+			charBufField.set(b, CharBuffer.wrap(new char[16]).asReadOnlyBuffer());
+			try {
+				b.appendUtf8(src);
+				fail("Expected ReadOnlyBufferException on in-chunk euro");
+			}
+			catch (ReadOnlyBufferException expected) {
+			}
+			assertEquals("In-chunk failure must leave position at 0 (direct=" + direct + ")", 0, src.position());
+			assertEquals(0, b.utf8Pending);
+			charBufField.set(b, CharBuffer.allocate(16));
+			b.appendUtf8(src);
+			assertEquals(3, src.position());
+			assertEquals("\u20AC", CodePointCharStream.fromBuffer(b.build()).toString());
+
+			// Cross-chunk split: chunk 1 records E2 82 in pending (no write); chunk 2 fails on AC without consuming AC
+			ByteBuffer c1 = direct ? ByteBuffer.allocateDirect(2) : ByteBuffer.allocate(2);
+			c1.put(new byte[] { (byte) 0xE2, (byte) 0x82 }).flip();
+			ByteBuffer c2 = direct ? ByteBuffer.allocateDirect(1) : ByteBuffer.allocate(1);
+			c2.put(new byte[] { (byte) 0xAC }).flip();
+			CodePointBuffer.Builder bSplit = CodePointBuffer.builder(8);
+			bSplit.append(CharBuffer.wrap("\u0100"));
+			charBufField.set(bSplit, CharBuffer.wrap(new char[16]).asReadOnlyBuffer());
+			bSplit.appendUtf8(c1);
+			assertEquals(2, c1.position());
+			assertTrue(bSplit.utf8Pending != 0);
+			try {
+				bSplit.appendUtf8(c2);
+				fail("Expected ReadOnlyBufferException on split euro");
+			}
+			catch (ReadOnlyBufferException expected) {
+			}
+			assertEquals("Split failure on 3rd byte must rewind position to 0 (direct=" + direct + ")", 0, c2.position());
+			assertTrue(bSplit.utf8Pending != 0);
+			charBufField.set(bSplit, CharBuffer.allocate(16));
+			bSplit.appendUtf8(c2);
+			assertEquals(1, c2.position());
+			assertEquals("\u20AC", CodePointCharStream.fromBuffer(bSplit.build()).toString());
+		}
+
+		// 2c. Heap truncated 2-byte prefix (E2) followed by ASCII 'x': failure on U+FFFD keeps E2 in pending & pos at 'x'
+		ByteBuffer truncSrc = ByteBuffer.wrap(new byte[] { (byte) 0xE2, 'x' });
+		CodePointBuffer.Builder bTrunc = CodePointBuffer.builder(8);
+		bTrunc.append(CharBuffer.wrap("\u0100"));
+		charBufField.set(bTrunc, CharBuffer.wrap(new char[16]).asReadOnlyBuffer());
+		try {
+			bTrunc.appendUtf8(truncSrc);
+			fail("Expected ReadOnlyBufferException on U+FFFD");
+		}
+		catch (ReadOnlyBufferException expected) {
+		}
+		assertEquals(1, truncSrc.position());
+		assertTrue(bTrunc.utf8Pending != 0);
+		charBufField.set(bTrunc, CharBuffer.allocate(16));
+		bTrunc.appendUtf8(truncSrc);
+		assertEquals("\uFFFDx", CodePointCharStream.fromBuffer(bTrunc.build()).toString());
+
+		// 2d. Heap invalid lead byte (0xFF) fails without advancing position
+		ByteBuffer badLead = ByteBuffer.wrap(new byte[] { (byte) 0xFF, 'z' });
+		CodePointBuffer.Builder bBad = CodePointBuffer.builder(8);
+		bBad.append(CharBuffer.wrap("\u0100"));
+		charBufField.set(bBad, CharBuffer.wrap(new char[16]).asReadOnlyBuffer());
+		try {
+			bBad.appendUtf8(badLead);
+			fail("Expected ReadOnlyBufferException on invalid lead");
+		}
+		catch (ReadOnlyBufferException expected) {
+		}
+		assertEquals(0, badLead.position());
+
+		// 3. CodePointBuffer.Builder upgrade methods allocate strictly before flip() -> strong exception safety on OOM
+		Method byteToChar = CodePointBuffer.Builder.class.getDeclaredMethod("byteToCharBuffer", int.class);
+		Method byteToInt = CodePointBuffer.Builder.class.getDeclaredMethod("byteToIntBuffer", int.class);
+		Method charToInt = CodePointBuffer.Builder.class.getDeclaredMethod("charToIntBuffer", int.class);
+		byteToChar.setAccessible(true);
+		byteToInt.setAccessible(true);
+		charToInt.setAccessible(true);
+
+		CodePointBuffer.Builder up1 = CodePointBuffer.builder(8);
+		up1.append(CharBuffer.wrap("abc"));
+		try {
+			byteToChar.invoke(up1, Integer.MAX_VALUE);
+			fail("Expected OOM in byteToCharBuffer");
+		}
+		catch (InvocationTargetException e) {
+			assertTrue(e.getCause() instanceof OutOfMemoryError);
+		}
+		assertEquals(CodePointBuffer.Type.BYTE, up1.getType());
+		assertEquals(3, up1.getByteBuffer().position());
+		assertEquals(up1.getByteBuffer().capacity(), up1.getByteBuffer().limit());
+		assertEquals("abc", CodePointCharStream.fromBuffer(up1.build()).toString());
+
+		CodePointBuffer.Builder up2 = CodePointBuffer.builder(8);
+		up2.append(CharBuffer.wrap("xyz"));
+		try {
+			byteToInt.invoke(up2, Integer.MAX_VALUE);
+			fail("Expected OOM in byteToIntBuffer");
+		}
+		catch (InvocationTargetException e) {
+			assertTrue(e.getCause() instanceof OutOfMemoryError);
+		}
+		assertEquals(CodePointBuffer.Type.BYTE, up2.getType());
+		assertEquals(3, up2.getByteBuffer().position());
+		assertEquals("xyz", CodePointCharStream.fromBuffer(up2.build()).toString());
+
+		CodePointBuffer.Builder up3 = CodePointBuffer.builder(8);
+		up3.append(CharBuffer.wrap("a\u20ACb"));
+		try {
+			charToInt.invoke(up3, Integer.MAX_VALUE);
+			fail("Expected OOM in charToIntBuffer");
+		}
+		catch (InvocationTargetException e) {
+			assertTrue(e.getCause() instanceof OutOfMemoryError);
+		}
+		assertEquals(CodePointBuffer.Type.CHAR, up3.getType());
+		assertEquals(3, up3.getCharBuffer().position());
+		assertEquals("a\u20ACb", CodePointCharStream.fromBuffer(up3.build()).toString());
+	}
+
+	@Test
+	public void testDirectCharsetsAndLargeCharsetDecoderOverflowLoops() {
+		// Direct ISO_8859_1
+		ByteBuffer dLat = ByteBuffer.allocateDirect(4);
+		dLat.put(new byte[] { 'a', (byte) 0xE9, (byte) 0xFF, 'z' }).flip();
+		assertEquals("a\u00E9\u00FFz", CharStreams.fromByteBuffer(dLat, StandardCharsets.ISO_8859_1).toString());
+		assertEquals(4, dLat.position());
+
+		// Direct US_ASCII (pure & malformed -> CharsetDecoder)
+		ByteBuffer dAsc = ByteBuffer.allocateDirect(4);
+		dAsc.put("test".getBytes(StandardCharsets.US_ASCII)).flip();
+		assertEquals("test", CharStreams.fromByteBuffer(dAsc, StandardCharsets.US_ASCII).toString());
+		ByteBuffer dBadAsc = ByteBuffer.allocateDirect(3);
+		dBadAsc.put(new byte[] { 'x', (byte) 0x80, 'y' }).flip();
+		assertEquals("x\uFFFDy", CharStreams.fromByteBuffer(dBadAsc, StandardCharsets.US_ASCII).toString());
+
+		// Large > 5,000-char direct UTF-16BE exercising drainDecoderStep overflow loop & flushDecoder
+		StringBuilder sb = new StringBuilder(5200);
+		for (int i = 0; i < 2600; i++) {
+			sb.append("a\u20AC");
+		}
+		String expected = sb.toString();
+		byte[] u16 = expected.getBytes(StandardCharsets.UTF_16BE);
+		ByteBuffer dU16 = ByteBuffer.allocateDirect(u16.length);
+		dU16.put(u16).flip();
+		CodePointCharStream cs = CharStreams.fromByteBuffer(dU16, StandardCharsets.UTF_16BE, "big16");
+		assertEquals(dU16.limit(), dU16.position());
+		assertEquals(expected, cs.toString());
+
+		// REPORT mode via fromChannel exercises drainDecoderStep error throwing
+		try {
+			CharStreams.fromChannel(
+				java.nio.channels.Channels.newChannel(new java.io.ByteArrayInputStream(new byte[] { (byte) 0xFF })),
+				StandardCharsets.UTF_8, 64, java.nio.charset.CodingErrorAction.REPORT, "bad", -1L);
+			fail("Expected CharacterCodingException in REPORT mode");
+		}
+		catch (java.nio.charset.CharacterCodingException expectedEx) {
+		}
+		catch (java.io.IOException unexpected) {
+			fail("Expected CharacterCodingException, got " + unexpected);
 		}
 	}
 }

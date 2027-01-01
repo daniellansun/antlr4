@@ -108,7 +108,7 @@ public class TestCovCodegenPrecedenceAndLl2Deep {
 	public void testBoundedLl2PrecedenceOptimizerTableMaskBudgetAndGuards() {
 		// Null and early guards
 		BoundedLL2PrecedenceOptimizer.optimize(null, null, null, null, null);
-		assertTrue(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(null));
+		assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(null));
 
 		// 1) Left-recursive rule with >24 operators + colliding operators resolved by:
 		//    - small LA(2) switch (<=4 tokens per alt)
@@ -194,8 +194,26 @@ public class TestCovCodegenPrecedenceAndLl2Deep {
 		assertNull(findLrFunc(fa.file, "e").directPrecSwitch);
 
 		BuiltModel actG = buildModel("grammar ActChk; ok : {} A ; bad : { int x = 1; } A ; A : 'a';");
-		assertTrue(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(actG.g.getRule("ok")));
-		assertFalse(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(actG.g.getRule("bad")));
+		assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(actG.g.getRule("ok")));
+		assertFalse(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(actG.g.getRule("bad")));
+
+		// 7) DR3 soundness: 1-token postfix operator colliding with binary operator on same LA(1) token:
+		//    post-t1 computeLook MUST still block depth-0 PrecedencePredicateTransition on loop-back!
+		String postfixCollision =
+			"grammar PostfixPrecSoundness;\n" +
+			"start : e EOF ;\n" +
+			"e : e T0\n" +
+			"  | e T0 T1 e\n" +
+			"  | e (T2 | T3 | T4 | T5 | T6 | T7 | T8 | T9 | T10 | T11 | T12 | T13 | T14 | T15 | T16 | T17 | T18 | T19 | T20 | T21 | T22 | T23 | T24 | T25) e\n" +
+			"  | T31\n" +
+			"  ;\n" +
+			toks;
+		BuiltModel pfM = buildModel(postfixCollision, "-bounded-ll2");
+		LeftRecursiveRuleFunction pfEf = findLrFunc(pfM.file, "e");
+		assertNotNull(pfEf);
+		assertNotNull(pfEf.directPrecSwitch);
+		assertTrue("Postfix alt reaching depth-0 prec pred after t1 must NOT emit unsound LL(2) arm for T0",
+			pfEf.directPrecSwitch.ll2Arms.isEmpty());
 	}
 
 	@Test

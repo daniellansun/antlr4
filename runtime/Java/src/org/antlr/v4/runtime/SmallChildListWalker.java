@@ -16,6 +16,7 @@ import org.antlr.v4.runtime.tree.TerminalNodeImpl;
 import java.lang.ref.SoftReference;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * Package-private direct-slot iterative {@link SmallChildList} parse-tree
@@ -59,6 +60,13 @@ final class SmallChildListWalker {
 	private static final int CACHE_SIZE = 1 << CACHE_BITS;
 	private static final int CACHE_SHIFT = 32 - CACHE_BITS;
 	private static final int FIB_HASH = 0x9E3779B9;
+	private static final int PROBE_LIMIT = 4;
+	private static final int MIN_VIRTUAL_POOL_SIZE = 16;
+	private static final int MAX_VIRTUAL_POOL_SIZE = 128;
+	/** 32 references (128 B COOPS / 256 B non-COOPS) per virtual-thread stripe for 128-byte cache-line isolation. */
+	private static final int VIRTUAL_STRIPE_STRIDE = 32;
+	/** 32 leading reference slots isolating logical slot 0 from the array header's 128-byte cache line. */
+	private static final int LEADING_PAD = 32;
 
 	/**
 	 * Per-thread 1-element bootstrap {@code Object[]} slot holding a
@@ -99,9 +107,28 @@ final class SmallChildListWalker {
 	private SmallChildListWalker() {
 	}
 
+	/** Lazy holder avoiding stripe allocation on JDK 8–20 and platform-thread JVMs. */
+	private static final class VirtualWalkPoolHolder {
+		static final int LOGICAL_SLOTS = computeVirtualPoolSize(Runtime.getRuntime().availableProcessors());
+		static final AtomicReferenceArray<SoftReference<Object[]>> SLOTS =
+			new AtomicReferenceArray<SoftReference<Object[]>>(LEADING_PAD + LOGICAL_SLOTS * VIRTUAL_STRIPE_STRIDE);
+	}
+
+	static int computeVirtualPoolSize(int processors) {
+		if (processors <= (MIN_VIRTUAL_POOL_SIZE >>> 1)) {
+			return MIN_VIRTUAL_POOL_SIZE;
+		}
+		if (processors >= (MAX_VIRTUAL_POOL_SIZE >>> 1)) {
+			return MAX_VIRTUAL_POOL_SIZE;
+		}
+		int doubled = processors << 1;
+		return 1 << (32 - Integer.numberOfLeadingZeros(doubled - 1));
+	}
+
 	static void walkIterative(ParseTreeListener listener, ParserRuleContext root) {
-		Object[] slot = FlatCstTriviaBridge.isCurrentThreadVirtual() ? null : WALK_POOL.get();
-		Object[] bundle = slot != null ? borrowBundle(slot) : newBundle(false);
+		boolean virtual = RuntimeTreeSupport.isCurrentThreadVirtual();
+		Object[] slot = virtual ? null : WALK_POOL.get();
+		Object[] bundle = virtual ? borrowVirtual() : borrowBundle(slot);
 		Class<?>[] cache = (Class<?>[]) bundle[4];
 		int[] dirty = (int[]) bundle[5];
 		dirty[0] = 0;
@@ -109,9 +136,7 @@ final class SmallChildListWalker {
 			runIterative(listener, root, bundle, cache, dirty);
 		}
 		finally {
-			if (slot != null) {
-				clearCacheAndRelease(slot, bundle, cache, dirty);
-			}
+			clearCacheAndRelease(virtual, slot, bundle, cache, dirty);
 		}
 	}
 
@@ -123,10 +148,66 @@ final class SmallChildListWalker {
 			slot[0] = null;
 			return bundle;
 		}
-		return newBundle(true);
+		return newBundle();
 	}
 
-	private static Object[] newBundle(boolean pooled) {
+	private static Object[] borrowVirtual() {
+		return borrowFromStripes(VirtualWalkPoolHolder.SLOTS, VIRTUAL_STRIPE_STRIDE, LEADING_PAD);
+	}
+
+	static Object[] borrowFromStripes(AtomicReferenceArray<SoftReference<Object[]>> pool,
+									  int stride,
+									  int leadingPad)
+	{
+		int logicalSlots = (pool.length() - leadingPad) / stride;
+		int mask = logicalSlots - 1;
+		int start = mixThreadId(Thread.currentThread().getId()) & mask;
+		for (int i = 0; i < PROBE_LIMIT; i++) {
+			int idx = leadingPad + ((start + i) & mask) * stride;
+			SoftReference<Object[]> ref = pool.get(idx);
+			if (ref == null) {
+				continue;
+			}
+			// Capture strong reference strictly before CAS checkout so GC cannot clear it mid-claim.
+			Object[] bundle = ref.get();
+			if (bundle == null) {
+				pool.compareAndSet(idx, ref, null);
+				continue;
+			}
+			if (pool.compareAndSet(idx, ref, null)) {
+				return bundle;
+			}
+		}
+		return newBundle();
+	}
+
+	static void releaseToStripes(AtomicReferenceArray<SoftReference<Object[]>> pool,
+								 Object[] bundle,
+								 int stride,
+								 int leadingPad)
+	{
+		@SuppressWarnings("unchecked")
+		SoftReference<Object[]> selfRef = (SoftReference<Object[]>) bundle[6];
+		int logicalSlots = (pool.length() - leadingPad) / stride;
+		int mask = logicalSlots - 1;
+		int start = mixThreadId(Thread.currentThread().getId()) & mask;
+		for (int i = 0; i < PROBE_LIMIT; i++) {
+			int idx = leadingPad + ((start + i) & mask) * stride;
+			SoftReference<Object[]> existing = pool.get(idx);
+			if (existing == null || existing.get() == null) {
+				if (pool.compareAndSet(idx, existing, selfRef)) {
+					return;
+				}
+			}
+		}
+	}
+
+	private static int mixThreadId(long id) {
+		long z = (id ^ (id >>> 30)) * 0xBF58476D1CE4E5B9L;
+		return (int) (z ^ (z >>> 27));
+	}
+
+	private static Object[] newBundle() {
 		Object[] bundle = new Object[] {
 			new Object[INITIAL_STACK_CAPACITY],
 			new int[INITIAL_STACK_CAPACITY],
@@ -136,13 +217,17 @@ final class SmallChildListWalker {
 			new int[CACHE_SIZE + 1],
 			null
 		};
-		if (pooled) {
-			bundle[6] = new SoftReference<>(bundle);
-		}
+		bundle[6] = new SoftReference<Object[]>(bundle);
 		return bundle;
 	}
 
-	private static void clearCacheAndRelease(Object[] slot, Object[] bundle, Class<?>[] cache, int[] dirty) {
+	private static void clearCacheAndRelease(boolean virtual,
+											 Object[] slot,
+											 Object[] bundle,
+											 Class<?>[] cache,
+											 int[] dirty)
+	{
+		// Clear all Class<?> references strictly before publishing to either pool (JMM happens-before).
 		int n = dirty[0];
 		if (n > 0) {
 			for (int i = 1; i <= n; i++) {
@@ -150,7 +235,13 @@ final class SmallChildListWalker {
 			}
 			dirty[0] = 0;
 		}
-		if (((Object[]) bundle[0]).length <= MAX_POOLED_STACK_CAPACITY && slot[0] == null) {
+		if (((Object[]) bundle[0]).length > MAX_POOLED_STACK_CAPACITY) {
+			return;
+		}
+		if (virtual) {
+			releaseToStripes(VirtualWalkPoolHolder.SLOTS, bundle, VIRTUAL_STRIPE_STRIDE, LEADING_PAD);
+		}
+		else if (slot[0] == null) {
 			slot[0] = bundle[6];
 		}
 	}

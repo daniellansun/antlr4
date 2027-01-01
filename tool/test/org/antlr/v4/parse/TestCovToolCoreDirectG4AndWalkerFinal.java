@@ -109,10 +109,11 @@ public class TestCovToolCoreDirectG4AndWalkerFinal {
 		DirectG4TokenStream ts = DirectG4Lexer.tokenize(new ANTLRStringStream("grammar Z; s : ID ;"));
 		DirectG4Parser parser = new DirectG4Parser(ts);
 		DirectG4RuleParser ruleParser = new DirectG4RuleParser(parser);
-		Method scanBalM = DirectG4RuleParser.class.getDeclaredMethod(
+		DirectG4ElementParser elemParser = new DirectG4ElementParser(parser, ruleParser);
+		Method scanBalM = DirectG4ElementParser.class.getDeclaredMethod(
 			"scanBalanced", int.class, int.class, int.class);
 		scanBalM.setAccessible(true);
-		assertEquals(Integer.valueOf(-1), scanBalM.invoke(ruleParser, 1, ANTLRParser.LPAREN, ANTLRParser.RPAREN));
+		assertEquals(Integer.valueOf(-1), scanBalM.invoke(elemParser, 1, ANTLRParser.LPAREN, ANTLRParser.RPAREN));
 
 		// 4. DirectGrammarAstWalker remaining lines (L218, L417-418 -> 0 L_miss!) + branches:
 		//    - Parser rule carrying RULE_PARAMS hits L417-418 (idx++)
@@ -187,13 +188,15 @@ public class TestCovToolCoreDirectG4AndWalkerFinal {
 			assertTrue(expected.getCause() instanceof DirectG4TokenStream.Fallback);
 		}
 
-		// 7. DirectG4RuleParser parseAtom default fallback (L716 -> 0L!)
+		// 7. DirectG4ElementParser parseAtom default fallback
 		DirectG4TokenStream tsSemi = DirectG4Lexer.tokenize(new ANTLRStringStream(";"));
-		DirectG4RuleParser d4rp = new DirectG4RuleParser(new DirectG4Parser(tsSemi));
-		Method parseAtomM = DirectG4RuleParser.class.getDeclaredMethod("parseAtom");
+		DirectG4Parser d4pSemi = new DirectG4Parser(tsSemi);
+		DirectG4ElementParser d4ep = new DirectG4ElementParser(d4pSemi, new DirectG4RuleParser(d4pSemi));
+		Method parseAtomM = DirectG4ElementParser.class.getDeclaredMethod(
+			"parseAtom", DirectG4ElementParser.ElementSyntax.class);
 		parseAtomM.setAccessible(true);
 		try {
-			parseAtomM.invoke(d4rp);
+			parseAtomM.invoke(d4ep, DirectG4ElementParser.ElementSyntax.PARSER);
 			fail("expected Fallback on ';' in parseAtom");
 		}
 		catch (InvocationTargetException expected) {

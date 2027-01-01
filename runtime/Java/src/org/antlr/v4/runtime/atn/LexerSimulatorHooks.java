@@ -208,6 +208,7 @@ final class LexerSimulatorHooks {
 		}
 		else if (newState.getAcceptKind() == DFAState.ACCEPT_TERMINAL) {
 			newState.markStaticAcyclic();
+			newState.markStaticEofError();
 		}
 
 		return dfa.addState(newState);

@@ -144,30 +144,7 @@ public class TestCovCodegenIter5TargetAndEmitters {
 		assertEquals("\\\\u{1234", enabledTarget.getTargetStringLiteralFromANTLRStringLiteral(m.gen, "'\\u{1234'", false));
 		assertEquals("\\\\u{xyz}", enabledTarget.getTargetStringLiteralFromANTLRStringLiteral(m.gen, "'\\u{xyz}'", false));
 
-		// 2) TargetProviderDiscovery.hasManifestClassPathHeader: mismatch at EVERY position 0..10 of "class-path:"!
-		String[] nearMisses = new String[] {
-			"xlass-path: a.jar\n",
-			"cxass-path: a.jar\n",
-			"clxss-path: a.jar\n",
-			"claxs-path: a.jar\n",
-			"clasx-path: a.jar\n",
-			"classx-path: a.jar\n",
-			"class-xath: a.jar\n",
-			"class-pxth: a.jar\n",
-			"class-paxh: a.jar\n",
-			"class-patx: a.jar\n",
-			"class-pathx a.jar\n",
-			"short\n",
-			"CLASS-PATH: a.jar"
-		};
-		for (int i = 0; i < nearMisses.length - 1; i++) {
-			assertFalse("Should not match near-miss: " + nearMisses[i],
-				TargetProviderDiscovery.hasManifestClassPathHeader(nearMisses[i].getBytes(StandardCharsets.UTF_8)));
-		}
-		assertTrue(TargetProviderDiscovery.hasManifestClassPathHeader(
-			nearMisses[nearMisses.length - 1].getBytes(StandardCharsets.UTF_8)));
-
-		// parseServiceFile without trailing newline and with bare '\r'
+		// 2) TargetProviderDiscovery.parseServiceFile without trailing newline and with bare '\r'
 		assertEquals(1, TargetProviderDiscovery.parseServiceFile(
 			TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS.getBytes(StandardCharsets.UTF_8)));
 		assertEquals(1, TargetProviderDiscovery.parseServiceFile(

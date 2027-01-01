@@ -604,10 +604,11 @@ public class TestLexerATNSimulator {
 			new Class<?>[] { LexerATNSimulator.class, DFA.class, DFAState.class, long[].class }, shSim, shDfa, shS0Dfa, null);
 
 		Class<?> sumCls = Class.forName("org.antlr.v4.runtime.atn.LexerStaticFastPathAnalyzer$ModeStartSummary");
+		DFAState plainDs0 = new DFAState(shDfa, shS0Dfa.configs);
 		Object sumObj = newInstance(sumCls,
-			new Class<?>[] { int.class, ATNState.class, ATNConfigSet.class, boolean.class, long[].class, boolean.class, long[].class },
-			shAtn.structuralEpoch(), shDfa.atnStartState, shS0Dfa.configs,
-			false, null, false, new long[] { 0L, 0L, 1L << '\t', -1L, 0L });
+			new Class<?>[] { int.class, ATNState.class, DFAState.class, long[].class, long[].class },
+			shAtn.structuralEpoch(), shDfa.atnStartState, plainDs0,
+			null, new long[] { 0L, 0L, 1L << '\t', -1L, 0L });
 		Class<?>[] matchSig = { int.class, ATNState.class, ATNConfigSet.class };
 		ATNConfigSet cfgOther = ordOf(new ATNConfig(shR0, 1, EMPTY_LOCAL));
 		assertFalse((Boolean) invoke(sumObj, "matches", matchSig, shAtn.structuralEpoch() + 1, shDfa.atnStartState, shS0Dfa.configs));

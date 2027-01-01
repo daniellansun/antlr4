@@ -757,7 +757,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * @return first matching index in {@code [j, sz)}, or {@code -1}
 	 */
 	int scanPackedOnChannel(int j, int sz, int targetChannel) {
-		long hit = scanPackedInternal(j, sz, targetChannel, false);
+		long hit = TokenListSupport.scanPackedInternal(this, j, sz, targetChannel, false);
 		return hit >= 0L ? (int) (hit >>> 32) : -1;
 	}
 
@@ -865,43 +865,7 @@ final class TokenList extends AbstractList<Token> implements RandomAccess {
 	 * @return packed {@code (index, type)} result, {@code -1L} if none, or {@code -2L} on fallback
 	 */
 	long scanPackedOnChannelIndexAndType(int j, int sz, int targetChannel) {
-		return scanPackedInternal(j, sz, targetChannel, true);
-	}
-
-	private long scanPackedInternal(int j, int sz, int targetChannel, boolean requireCommonToken) {
-		final Token[][] dir = chunks;
-		final int dirLen = dir != null ? dir.length : 0;
-		final int[] bases = chunkPackedBase;
-		final int baseLen = bases != null ? bases.length : 0;
-		final byte[][] deltaDir = packedDeltaChunks;
-		final int deltaLen = deltaDir != null ? deltaDir.length : 0;
-		final long[][] metaA = packedMetaA;
-		final long[][] metaB = packedMetaB;
-		while (j < sz) {
-			int c = j >>> CHUNK_SHIFT;
-			int off = j & CHUNK_MASK;
-			int chunkEnd = Math.min(sz - (c << CHUNK_SHIFT), CHUNK_SIZE);
-			Token[] tokChunk = (c < dirLen) ? dir[c] : null;
-			int base = (c < baseLen) ? bases[c] : NO_PACKED_CHUNK;
-			long hit;
-			if (base < 0) {
-				hit = TokenListSupport.scanObjectChunk(tokChunk, c << CHUNK_SHIFT, off, chunkEnd, targetChannel, requireCommonToken);
-			}
-			else {
-				byte[] deltaChunk = (c < deltaLen) ? deltaDir[c] : null;
-				if (tokChunk == null) {
-					hit = TokenListSupport.scanPurePackedChunk(deltaChunk, base, metaA, metaB, c << CHUNK_SHIFT, off, chunkEnd, targetChannel);
-				}
-				else {
-					hit = TokenListSupport.scanMixedPackedChunk(tokChunk, deltaChunk, base, metaA, metaB, c << CHUNK_SHIFT, off, chunkEnd, targetChannel, requireCommonToken);
-				}
-			}
-			if (hit != -1L) {
-				return hit;
-			}
-			j = (c + 1) << CHUNK_SHIFT;
-		}
-		return -1L;
+		return TokenListSupport.scanPackedInternal(this, j, sz, targetChannel, true);
 	}
 
 	static long packMaterializedToken(Token t, int idx) {

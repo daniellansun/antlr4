@@ -115,29 +115,10 @@ public class TestCovCodegenDiscoveryAndOpt {
 
 	@Test
 	public void testTargetProviderDiscoveryClasspathJarAndFallback() throws Exception {
-		// Null/empty/wildcard/empty-segment/over-cap classpath fail-closed checks
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(null));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(""));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly("a" + File.pathSeparator + File.pathSeparator + "b"));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly("/tmp/*"));
-		StringBuilder overCap = new StringBuilder();
-		for (int i = 0; i <= TargetProviderDiscovery.MAX_FAST_CLASSPATH_ENTRIES; i++) {
-			if (i > 0) overCap.append(File.pathSeparator);
-			overCap.append("/no/entry_").append(i);
-		}
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(overCap.toString()));
-
 		// Non-standard / null classloader
 		assertNull(TargetProviderDiscovery.tryDiscoverBuiltInOnly(null));
 
-		// Manifest Class-Path header detector & service file parser edge cases
-		assertTrue(TargetProviderDiscovery.hasManifestClassPathHeader(
-			"Manifest-Version: 1.0\r\nClass-Path: extra.jar\r\n".getBytes(StandardCharsets.UTF_8)));
-		assertTrue(TargetProviderDiscovery.hasManifestClassPathHeader(
-			"CLASS-PATH: a.jar\n".getBytes(StandardCharsets.UTF_8)));
-		assertFalse(TargetProviderDiscovery.hasManifestClassPathHeader(
-			"Manifest-Version: 1.0\nMain-Class: org.antlr.v4.Tool\n".getBytes(StandardCharsets.UTF_8)));
-
+		// Service file parser edge cases
 		assertEquals(0, TargetProviderDiscovery.parseServiceFile(
 			"   \n# comment only\r\n".getBytes(StandardCharsets.UTF_8)));
 		assertEquals(1, TargetProviderDiscovery.parseServiceFile(
@@ -152,35 +133,38 @@ public class TestCovCodegenDiscoveryAndOpt {
 			// Directory without service file -> foundBuiltIn=false -> null
 			Path emptyDir = tmpDir.resolve("emptyDir");
 			Files.createDirectories(emptyDir);
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(emptyDir.toString()));
+			try (URLClassLoader emptyCl = new URLClassLoader(new URL[] { emptyDir.toUri().toURL() }, null)) {
+				assertNull(TargetProviderDiscovery.inspectServiceResources(emptyCl));
+			}
 
-			// Non-existent entry -> fail-closed null
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(tmpDir.resolve("nope").toString()));
+			// Directory with comment-only service file + directory with built-in-only -> succeeds!
+			Path commentDir = tmpDir.resolve("commentDir");
+			Path commentSvc = commentDir.resolve(TargetProviderDiscovery.SERVICE_RESOURCE);
+			Files.createDirectories(commentSvc.getParent());
+			Files.write(commentSvc, "# comment only\n".getBytes(StandardCharsets.UTF_8));
 
-			// Directory with built-in-only service file -> succeeds with Java singleton!
 			Path goodDir = tmpDir.resolve("goodDir");
 			Path svcFile = goodDir.resolve(TargetProviderDiscovery.SERVICE_RESOURCE);
 			Files.createDirectories(svcFile.getParent());
 			Files.write(svcFile,
 				("# comment\n" + TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\n")
 					.getBytes(StandardCharsets.UTF_8));
-			Map<String, WeakReference<Class<? extends TargetProvider>>> res =
-				TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(
-					emptyDir.toString() + File.pathSeparator + goodDir.toString());
-			assertNotNull(res);
-			assertTrue(res.containsKey(CodeGenerator.DEFAULT_LANGUAGE));
-
-			// Directory where service entry is a directory -> fail-closed
-			Path dirSvc = tmpDir.resolve("dirSvc");
-			Files.createDirectories(dirSvc.resolve(TargetProviderDiscovery.SERVICE_RESOURCE));
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(dirSvc.toString()));
+			try (URLClassLoader goodCl = new URLClassLoader(
+					new URL[] { emptyDir.toUri().toURL(), commentDir.toUri().toURL(), goodDir.toUri().toURL() }, null)) {
+				Map<String, WeakReference<Class<? extends TargetProvider>>> res =
+					TargetProviderDiscovery.inspectServiceResources(goodCl);
+				assertNotNull(res);
+				assertTrue(res.containsKey(CodeGenerator.DEFAULT_LANGUAGE));
+			}
 
 			// Directory with foreign provider -> fail-closed
 			Path foreignDir = tmpDir.resolve("foreignDir");
 			Path foreignSvc = foreignDir.resolve(TargetProviderDiscovery.SERVICE_RESOURCE);
 			Files.createDirectories(foreignSvc.getParent());
 			Files.write(foreignSvc, "com.example.OtherProvider\n".getBytes(StandardCharsets.UTF_8));
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(foreignDir.toString()));
+			try (URLClassLoader foreignCl = new URLClassLoader(new URL[] { foreignDir.toUri().toURL() }, null)) {
+				assertNull(TargetProviderDiscovery.inspectServiceResources(foreignCl));
+			}
 
 			// Directory with oversized service file (>65536 bytes) -> fail-closed
 			Path bigDir = tmpDir.resolve("bigDir");
@@ -189,50 +173,34 @@ public class TestCovCodegenDiscoveryAndOpt {
 			byte[] oversized = new byte[70000];
 			Arrays.fill(oversized, (byte) '#');
 			Files.write(bigSvc, oversized);
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(bigDir.toString()));
+			try (URLClassLoader bigCl = new URLClassLoader(new URL[] { bigDir.toUri().toURL() }, null)) {
+				assertNull(TargetProviderDiscovery.inspectServiceResources(bigCl));
+			}
 
-			// JAR with valid manifest (no Class-Path) + built-in service -> succeeds!
+			// JAR with built-in service -> succeeds!
 			File okJar = tmpDir.resolve("ok.jar").toFile();
 			Map<String, byte[]> okEntries = new java.util.LinkedHashMap<String, byte[]>();
 			okEntries.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n".getBytes(StandardCharsets.UTF_8));
 			okEntries.put(TargetProviderDiscovery.SERVICE_RESOURCE,
 				(TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\n").getBytes(StandardCharsets.UTF_8));
 			writeZip(okJar, okEntries);
-			Map<String, WeakReference<Class<? extends TargetProvider>>> jarRes =
-				TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(okJar.getAbsolutePath());
-			assertNotNull(jarRes);
-			assertTrue(jarRes.containsKey(CodeGenerator.DEFAULT_LANGUAGE));
 
-			// JAR with no service entry alongside okJar -> still succeeds!
 			File plainJar = tmpDir.resolve("plain.jar").toFile();
 			writeZip(plainJar, Collections.singletonMap("a.txt", "hi".getBytes(StandardCharsets.UTF_8)));
-			assertNotNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(
-				plainJar.getAbsolutePath() + File.pathSeparator + okJar.getAbsolutePath()));
-
-			// JAR with Manifest Class-Path -> fail-closed
-			File cpJar = tmpDir.resolve("cp.jar").toFile();
-			Map<String, byte[]> cpEntries = new java.util.LinkedHashMap<String, byte[]>();
-			cpEntries.put("META-INF/MANIFEST.MF",
-				"Manifest-Version: 1.0\r\nClass-Path: other.jar\r\n".getBytes(StandardCharsets.UTF_8));
-			cpEntries.put(TargetProviderDiscovery.SERVICE_RESOURCE,
-				(TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\n").getBytes(StandardCharsets.UTF_8));
-			writeZip(cpJar, cpEntries);
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(cpJar.getAbsolutePath()));
-
-			// JAR with oversized manifest -> fail-closed
-			File bigManifestJar = tmpDir.resolve("bigm.jar").toFile();
-			writeZip(bigManifestJar, Collections.singletonMap("META-INF/MANIFEST.MF", oversized));
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(bigManifestJar.getAbsolutePath()));
+			try (URLClassLoader jarCl = new URLClassLoader(
+					new URL[] { plainJar.toURI().toURL(), okJar.toURI().toURL() }, null)) {
+				Map<String, WeakReference<Class<? extends TargetProvider>>> jarRes =
+					TargetProviderDiscovery.inspectServiceResources(jarCl);
+				assertNotNull(jarRes);
+				assertTrue(jarRes.containsKey(CodeGenerator.DEFAULT_LANGUAGE));
+			}
 
 			// JAR with oversized service file -> fail-closed
 			File bigSvcJar = tmpDir.resolve("bigs.jar").toFile();
 			writeZip(bigSvcJar, Collections.singletonMap(TargetProviderDiscovery.SERVICE_RESOURCE, oversized));
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(bigSvcJar.getAbsolutePath()));
-
-			// Corrupt non-zip file -> IOException fail-closed
-			File corrupt = tmpDir.resolve("corrupt.jar").toFile();
-			Files.write(corrupt.toPath(), "not a zip".getBytes(StandardCharsets.UTF_8));
-			assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(corrupt.getAbsolutePath()));
+			try (URLClassLoader bigJarCl = new URLClassLoader(new URL[] { bigSvcJar.toURI().toURL() }, null)) {
+				assertNull(TargetProviderDiscovery.inspectServiceResources(bigJarCl));
+			}
 
 			// ServiceLoaderFallback via isolated URLClassLoader with broken + valid provider
 			Path badSpiDir = tmpDir.resolve("badSpi");

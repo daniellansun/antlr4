@@ -776,4 +776,44 @@ final class TokenListSupport {
 		list.curChunk = list.chunks[0];
 		list.curOffset = 0;
 	}
+
+	/**
+	 * Cold packed-mode channel scan loop extracted from {@link TokenList} to
+	 * keep {@link TokenList} safely below the 1,000-LOC ceiling.
+	 */
+	static long scanPackedInternal(TokenList list, int j, int sz, int targetChannel, boolean requireCommonToken) {
+		final Token[][] dir = list.chunks;
+		final int dirLen = dir != null ? dir.length : 0;
+		final int[] bases = list.chunkPackedBase;
+		final int baseLen = bases != null ? bases.length : 0;
+		final byte[][] deltaDir = list.packedDeltaChunks;
+		final int deltaLen = deltaDir != null ? deltaDir.length : 0;
+		final long[][] metaA = list.packedMetaA;
+		final long[][] metaB = list.packedMetaB;
+		while (j < sz) {
+			int c = j >>> TokenList.CHUNK_SHIFT;
+			int off = j & TokenList.CHUNK_MASK;
+			int chunkEnd = Math.min(sz - (c << TokenList.CHUNK_SHIFT), TokenList.CHUNK_SIZE);
+			Token[] tokChunk = (c < dirLen) ? dir[c] : null;
+			int base = (c < baseLen) ? bases[c] : TokenList.NO_PACKED_CHUNK;
+			long hit;
+			if (base < 0) {
+				hit = scanObjectChunk(tokChunk, c << TokenList.CHUNK_SHIFT, off, chunkEnd, targetChannel, requireCommonToken);
+			}
+			else {
+				byte[] deltaChunk = (c < deltaLen) ? deltaDir[c] : null;
+				if (tokChunk == null) {
+					hit = scanPurePackedChunk(deltaChunk, base, metaA, metaB, c << TokenList.CHUNK_SHIFT, off, chunkEnd, targetChannel);
+				}
+				else {
+					hit = scanMixedPackedChunk(tokChunk, deltaChunk, base, metaA, metaB, c << TokenList.CHUNK_SHIFT, off, chunkEnd, targetChannel, requireCommonToken);
+				}
+			}
+			if (hit != -1L) {
+				return hit;
+			}
+			j = (c + 1) << TokenList.CHUNK_SHIFT;
+		}
+		return -1L;
+	}
 }

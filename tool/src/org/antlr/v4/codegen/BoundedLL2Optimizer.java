@@ -23,6 +23,7 @@ import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.TestSetInline;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATN;
+import org.antlr.v4.runtime.atn.ATNState;
 import org.antlr.v4.runtime.atn.BasicBlockStartState;
 import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.PredictionContext;
@@ -237,6 +238,7 @@ final class BoundedLL2Optimizer {
 			return null;
 		}
 
+		CollisionArmSpec armSpec = new CollisionArmSpec(factory, g, target, syntheticEmptyActionRules, false);
 		List<CollisionArm> collisionArms = new ArrayList<CollisionArm>(collisions.size());
 		IntervalSet emittedColTokens = new IntervalSet();
 		int totalInnerLabels = 0;
@@ -253,7 +255,7 @@ final class BoundedLL2Optimizer {
 					return null;
 				}
 				CollisionBuild built = buildCollisionArm(
-					factory, g, ds, target, altFirst, nAlts, t1, t1Name, totalInnerLabels, syntheticEmptyActionRules);
+					armSpec, ds, altFirst, t1, t1Name, totalInnerLabels);
 				if (built == null) {
 					return null;
 				}
@@ -368,79 +370,46 @@ final class BoundedLL2Optimizer {
 	 * pure {@code k > 2} ambiguous and cleanly falls through to
 	 * {@code _adaptivePredict(D)}.
 	 */
-	private static CollisionBuild buildCollisionArm(OutputModelFactory factory,
-													Grammar g,
+	private static CollisionBuild buildCollisionArm(CollisionArmSpec spec,
 													DecisionState ds,
-													Target target,
 													IntervalSet[] altFirst,
-													int nAlts,
 													int t1,
 													String t1Name,
-													int existingInnerLabels,
-													BitSet syntheticEmptyActionRules)
+													int existingInnerLabels)
 	{
-		ATN atn = g.atn;
-		List<AltTokens> competing = new ArrayList<AltTokens>(4);
-		IntervalSet seenLa2 = new IntervalSet();
-		IntervalSet collidingLa2 = new IntervalSet();
-		for (int a = 0; a < nAlts; a++) {
-			if (!altFirst[a].contains(t1)) {
-				continue;
-			}
-			List<StepNode> afterT1 = BoundedLL2Lookahead.collectAfterToken(
-				atn, ds.transition(a).target, t1, syntheticEmptyActionRules);
-			if (afterT1 == null || afterT1.isEmpty()) {
-				return null;
-			}
-			IntervalSet altLa2 = new IntervalSet();
-			for (int k = 0, kn = afterT1.size(); k < kn; k++) {
-				StepNode node = afterT1.get(k);
-				IntervalSet look2 = BoundedLL2Lookahead.computeLook(
-					atn, node.state, node.ctx, node.depth, syntheticEmptyActionRules);
-				if (look2 == null) {
-					return null;
-				}
-				altLa2.addAll(look2);
-			}
-			if (altLa2.isNil()) {
-				return null;
-			}
-			collidingLa2.addAll(altLa2.and(seenLa2));
-			seenLa2.addAll(altLa2);
-			competing.add(new AltTokens(a + 1, altLa2));
-		}
-		if (competing.size() < 2) {
+		CompetingLa2 comp = collectCompetingLa2(spec, ds, altFirst, null, t1);
+		if (comp == null) {
 			return null;
 		}
 
 		// Fast path: 100% disjoint LA(2) fitting explicit case cap (exact legacy behavior).
-		if (collidingLa2.isNil()) {
-			int totalTokens = seenLa2.size();
+		if (comp.collidingLa2.isNil()) {
+			int totalTokens = comp.seenLa2.size();
 			if (existingInnerLabels + totalTokens <= MAX_INNER_CASES) {
-				List<DirectCase> innerCases = new ArrayList<DirectCase>(competing.size());
-				for (int i = 0, n = competing.size(); i < n; i++) {
-					AltTokens ct = competing.get(i);
-					String[] tokNames = toTokenNames(g, target, ct.tokens);
+				List<DirectCase> innerCases = new ArrayList<DirectCase>(comp.competing.size());
+				for (int i = 0, n = comp.competing.size(); i < n; i++) {
+					AltTokens ct = comp.competing.get(i);
+					String[] tokNames = toTokenNames(spec.g, spec.target, ct.tokens);
 					if (tokNames == null) {
 						return null;
 					}
 					innerCases.add(new DirectCase(tokNames, ct.altNum));
 				}
-				int est = 14 + estimateSwitchBytes(seenLa2) + innerCases.size() * 3;
+				int est = 14 + estimateSwitchBytes(comp.seenLa2) + innerCases.size() * 3;
 				return new CollisionBuild(new CollisionArm(t1Name, innerCases), totalTokens, est);
 			}
 			// Asymmetric positive _inMask lowering (e.g., JavaParser.statement Identifier: COLON vs statementExpression).
-			return buildMaskAssistedArm(factory, g, target, t1Name, competing, existingInnerLabels, false);
+			return buildMaskAssistedArm(spec, t1Name, comp.competing, existingInnerLabels, false);
 		}
 
 		// Residual k > 2 collision on LA(2): extract strictly positive disjoint LA(2) subsets.
-		List<AltTokens> uniqueCompeting = new ArrayList<AltTokens>(competing.size());
+		List<AltTokens> uniqueCompeting = new ArrayList<AltTokens>(comp.competing.size());
 		int resolvedNonEof = 0;
-		for (int i = 0, n = competing.size(); i < n; i++) {
-			AltTokens ct = competing.get(i);
-			IntervalSet uniq = ct.tokens.subtract(collidingLa2);
+		for (int i = 0, n = comp.competing.size(); i < n; i++) {
+			AltTokens ct = comp.competing.get(i);
+			IntervalSet uniq = ct.tokens.subtract(comp.collidingLa2);
 			if (!uniq.isNil()) {
-				uniqueCompeting.add(new AltTokens(ct.altNum, uniq));
+				uniqueCompeting.add(new AltTokens(ct.altNum, ct.prec, uniq));
 				resolvedNonEof += countNonEof(uniq);
 			}
 		}
@@ -448,79 +417,199 @@ final class BoundedLL2Optimizer {
 			// Pure k > 2 collision (e.g., Groovy statement '{' or postfix '('): leave for _adaptivePredict(D).
 			return CollisionBuild.SKIP;
 		}
-		return buildMaskAssistedArm(factory, g, target, t1Name, uniqueCompeting, existingInnerLabels, true);
+		return buildMaskAssistedArm(spec, t1Name, uniqueCompeting, existingInnerLabels, true);
 	}
 
-	private static CollisionBuild buildMaskAssistedArm(OutputModelFactory factory,
-													   Grammar g,
-													   Target target,
+	/**
+	 * Builds a strictly positive precedence-guarded {@link CollisionArm} for a
+	 * {@code -1} slot in {@link BoundedLL2PrecedenceOptimizer}, reusing the
+	 * shared {@link BoundedLL2Lookahead} engine and {@link #buildMaskAssistedArm}.
+	 */
+	static CollisionBuild buildPrecedenceCollisionArm(CollisionArmSpec spec,
+													  DecisionState innerState,
+													  IntervalSet[] altFirst,
+													  int[] altPrec,
+													  int t1,
+													  String t1Name)
+	{
+		CompetingLa2 comp = collectCompetingLa2(spec, innerState, altFirst, altPrec, t1);
+		if (comp == null) {
+			return null;
+		}
+		List<AltTokens> uniqueArms = new ArrayList<AltTokens>(comp.competing.size());
+		for (int i = 0, n = comp.competing.size(); i < n; i++) {
+			AltTokens ct = comp.competing.get(i);
+			IntervalSet unique = ct.tokens.subtract(comp.collidingLa2);
+			unique.remove(Token.EOF);
+			if (!unique.isNil() && unique.getMinElement() > 0) {
+				uniqueArms.add(new AltTokens(ct.altNum, ct.prec, unique));
+			}
+		}
+		if (uniqueArms.isEmpty()) {
+			return null;
+		}
+		CollisionBuild built = buildMaskAssistedArm(spec, t1Name, uniqueArms, 0, true);
+		return built != null && built.arm != null ? built : null;
+	}
+
+	private static CompetingLa2 collectCompetingLa2(CollisionArmSpec spec,
+													DecisionState ds,
+													IntervalSet[] altFirst,
+													int[] altPrec,
+													int t1)
+	{
+		int nAlts = altFirst.length;
+		List<AltTokens> competing = new ArrayList<AltTokens>(4);
+		IntervalSet seenLa2 = new IntervalSet();
+		IntervalSet collidingLa2 = new IntervalSet();
+		for (int a = 0; a < nAlts; a++) {
+			if (!altFirst[a].contains(t1)) {
+				continue;
+			}
+			IntervalSet altLa2 = collectAltLa2(spec, ds.transition(a).target, t1);
+			if (altLa2 == null) {
+				return null;
+			}
+			collidingLa2.addAll(altLa2.and(seenLa2));
+			seenLa2.addAll(altLa2);
+			competing.add(new AltTokens(a + 1, altPrec != null ? altPrec[a] : 0, altLa2));
+		}
+		return competing.size() >= 2 ? new CompetingLa2(competing, seenLa2, collidingLa2) : null;
+	}
+
+	private static IntervalSet collectAltLa2(CollisionArmSpec spec, ATNState altTarget, int t1) {
+		ATN atn = spec.g.atn;
+		List<StepNode> afterT1 = BoundedLL2Lookahead.collectAfterToken(
+			atn, altTarget, t1, spec.syntheticEmptyActionRules, spec.precedenceMode);
+		if (afterT1 == null || afterT1.isEmpty()) {
+			return null;
+		}
+		IntervalSet altLa2 = new IntervalSet();
+		for (int k = 0, kn = afterT1.size(); k < kn; k++) {
+			StepNode node = afterT1.get(k);
+			IntervalSet look2 = BoundedLL2Lookahead.computeLook(
+				atn, node.state, node.ctx, node.depth, spec.syntheticEmptyActionRules);
+			if (look2 == null) {
+				return null;
+			}
+			altLa2.addAll(look2);
+		}
+		return altLa2.isNil() ? null : altLa2;
+	}
+
+	private static CollisionBuild buildMaskAssistedArm(CollisionArmSpec spec,
 													   String t1Name,
 													   List<AltTokens> uniqueArms,
 													   int existingInnerLabels,
 													   boolean residual)
 	{
-		if (factory == null || uniqueArms.isEmpty()) {
-			return residual ? CollisionBuild.SKIP : null;
+		CollisionBuild miss = residual ? CollisionBuild.SKIP : null;
+		if ((!spec.precedenceMode && spec.factory == null) || uniqueArms.isEmpty()) {
+			return miss;
 		}
-		AltTokens maskCandidate = null;
-		List<AltTokens> smallArms = new ArrayList<AltTokens>(uniqueArms.size());
-		int smallLabels = 0;
+		List<DirectCase> innerCases = new ArrayList<DirectCase>(uniqueArms.size());
+		List<MaskCase> innerMasks = new ArrayList<MaskCase>(1);
+		int[] counters = new int[2]; // [0]=smallLabels, [1]=maskEst
 		IntervalSet smallUnion = new IntervalSet();
 		for (int i = 0, n = uniqueArms.size(); i < n; i++) {
-			AltTokens at = uniqueArms.get(i);
-			if (at.tokens.size() > MAX_SMALL_INNER_ARM_TOKENS) {
-				if (maskCandidate != null) {
-					// More than one large arm (e.g., tooManyInner 13 vs 12): reject cleanly.
-					return residual ? CollisionBuild.SKIP : null;
-				}
-				maskCandidate = at;
+			int status = appendArmPart(spec, uniqueArms.get(i), existingInnerLabels, counters, innerCases, innerMasks, smallUnion);
+			if (status < 0) {
+				return status == -2 ? null : miss;
 			}
-			else {
-				smallArms.add(at);
-				smallLabels += at.tokens.size();
-				smallUnion.addAll(at.tokens);
-			}
-		}
-		if (existingInnerLabels + smallLabels > MAX_INNER_CASES) {
-			return residual ? CollisionBuild.SKIP : null;
-		}
-		List<DirectCase> innerCases = new ArrayList<DirectCase>(smallArms.size());
-		for (int i = 0, n = smallArms.size(); i < n; i++) {
-			AltTokens at = smallArms.get(i);
-			String[] tokNames = toTokenNames(g, target, at.tokens);
-			if (tokNames == null) {
-				return null;
-			}
-			innerCases.add(new DirectCase(tokNames, at.altNum));
-		}
-		List<MaskCase> innerMasks = new ArrayList<MaskCase>(1);
-		int maskEst = 0;
-		if (maskCandidate != null) {
-			MaskCase mc = tryBuildMaskCase(factory, maskCandidate.tokens, maskCandidate.altNum, "_la2");
-			if (mc == null) {
-				return residual ? CollisionBuild.SKIP : null;
-			}
-			innerMasks.add(mc);
-			maskEst = estimateMaskCaseBytes(mc);
 		}
 		if (innerCases.isEmpty() && innerMasks.isEmpty()) {
-			return residual ? CollisionBuild.SKIP : null;
+			return miss;
 		}
+		int est = estimateCollisionArmBytes(spec.precedenceMode, innerCases, smallUnion, counters[1]);
+		return new CollisionBuild(new CollisionArm(t1Name, innerCases, innerMasks), counters[0], est);
+	}
+
+	private static int appendArmPart(CollisionArmSpec spec,
+									 AltTokens at,
+									 int existingInnerLabels,
+									 int[] counters,
+									 List<DirectCase> innerCases,
+									 List<MaskCase> innerMasks,
+									 IntervalSet smallUnion)
+	{
+		if (at.tokens.size() > MAX_SMALL_INNER_ARM_TOKENS) {
+			int addedMask = tryAppendMaskArm(spec, at, innerMasks);
+			if (addedMask < 0) {
+				return -1;
+			}
+			counters[1] += addedMask;
+			return 0;
+		}
+		int status = tryAppendSmallCase(spec, at, existingInnerLabels + counters[0], innerCases, smallUnion);
+		if (status < 0) {
+			return status;
+		}
+		counters[0] += status;
+		return 0;
+	}
+
+	private static int tryAppendSmallCase(CollisionArmSpec spec,
+										  AltTokens at,
+										  int currentLabels,
+										  List<DirectCase> innerCases,
+										  IntervalSet smallUnion)
+	{
+		int count = at.tokens.size();
+		if (!spec.precedenceMode && currentLabels + count > MAX_INNER_CASES) {
+			return -1;
+		}
+		String[] tokNames = toTokenNames(spec.g, spec.target, at.tokens);
+		if (tokNames == null) {
+			return -2;
+		}
+		innerCases.add(new DirectCase(tokNames, at.altNum, at.prec));
+		smallUnion.addAll(at.tokens);
+		return count;
+	}
+
+	private static int tryAppendMaskArm(CollisionArmSpec spec, AltTokens at, List<MaskCase> innerMasks) {
+		if (!innerMasks.isEmpty()) {
+			return spec.precedenceMode ? 0 : -1;
+		}
+		if (spec.factory == null) {
+			return 0; // non-precedence mode already rejected null factory in buildMaskAssistedArm
+		}
+		MaskCase mc = tryBuildMaskCase(spec.factory, at.tokens, at.altNum, at.prec, "_la2");
+		if (mc == null || (spec.precedenceMode && mc.includeEof)) {
+			return spec.precedenceMode ? 0 : -1;
+		}
+		innerMasks.add(mc);
+		return estimateMaskCaseBytes(mc) + (spec.precedenceMode ? 8 : 0);
+	}
+
+	private static int estimateCollisionArmBytes(boolean precedenceMode,
+												 List<DirectCase> innerCases,
+												 IntervalSet smallUnion,
+												 int maskEst)
+	{
 		int smallEst;
 		if (innerCases.isEmpty()) {
 			smallEst = 0;
 		}
 		else if (innerCases.size() == 1 && innerCases.get(0).tokenNames.length <= 2) {
-			smallEst = innerCases.get(0).tokenNames.length * 6 + 4;
+			smallEst = innerCases.get(0).tokenNames.length * 6 + (precedenceMode ? 12 : 4);
 		}
 		else {
-			smallEst = estimateSwitchBytes(smallUnion) + innerCases.size() * 3;
+			smallEst = estimateSwitchBytes(smallUnion) + innerCases.size() * (precedenceMode ? 12 : 3);
 		}
-		int est = 14 + smallEst + maskEst;
-		return new CollisionBuild(new CollisionArm(t1Name, innerCases, innerMasks), smallLabels, est);
+		return (precedenceMode ? 10 : 14) + smallEst + maskEst;
 	}
 
 	static MaskCase tryBuildMaskCase(OutputModelFactory factory, IntervalSet tokens, int altNum, String varName) {
+		return tryBuildMaskCase(factory, tokens, altNum, 0, varName);
+	}
+
+	static MaskCase tryBuildMaskCase(OutputModelFactory factory,
+									 IntervalSet tokens,
+									 int altNum,
+									 int prec,
+									 String varName)
+	{
 		if (!hasValidTokens(tokens)) {
 			return null;
 		}
@@ -534,7 +623,7 @@ final class BoundedLL2Optimizer {
 		if (test.getTermCount() <= 0 || test.getTermCount() > MAX_MASK_TERMS) {
 			return null;
 		}
-		return new MaskCase(test, includeEof, altNum);
+		return new MaskCase(test, includeEof, altNum, prec);
 	}
 
 	static int estimateMaskCaseBytes(MaskCase mc) {
@@ -599,17 +688,56 @@ final class BoundedLL2Optimizer {
 			: 16 + 8 * count;
 	}
 
+	static final class CollisionArmSpec {
+		final OutputModelFactory factory;
+		final Grammar g;
+		final Target target;
+		final BitSet syntheticEmptyActionRules;
+		final boolean precedenceMode;
+
+		CollisionArmSpec(OutputModelFactory factory,
+						 Grammar g,
+						 Target target,
+						 BitSet syntheticEmptyActionRules,
+						 boolean precedenceMode)
+		{
+			this.factory = factory;
+			this.g = g;
+			this.target = target;
+			this.syntheticEmptyActionRules = syntheticEmptyActionRules;
+			this.precedenceMode = precedenceMode;
+		}
+	}
+
+	private static final class CompetingLa2 {
+		final List<AltTokens> competing;
+		final IntervalSet seenLa2;
+		final IntervalSet collidingLa2;
+
+		CompetingLa2(List<AltTokens> competing, IntervalSet seenLa2, IntervalSet collidingLa2) {
+			this.competing = competing;
+			this.seenLa2 = seenLa2;
+			this.collidingLa2 = collidingLa2;
+		}
+	}
+
 	private static final class AltTokens {
 		final int altNum;
+		final int prec;
 		final IntervalSet tokens;
 
 		AltTokens(int altNum, IntervalSet tokens) {
+			this(altNum, 0, tokens);
+		}
+
+		AltTokens(int altNum, int prec, IntervalSet tokens) {
 			this.altNum = altNum;
+			this.prec = prec;
 			this.tokens = tokens;
 		}
 	}
 
-	private static final class CollisionBuild {
+	static final class CollisionBuild {
 		static final CollisionBuild SKIP = new CollisionBuild(null, 0, 0);
 
 		final CollisionArm arm;

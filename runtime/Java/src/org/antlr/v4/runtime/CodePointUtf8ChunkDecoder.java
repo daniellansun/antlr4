@@ -21,6 +21,13 @@ import java.nio.ByteBuffer;
  * {@link CodePointBuffer.Builder} with zero per-chunk heap allocation on the
  * ASCII fast path.</p>
  *
+ * <p><strong>Failure atomicity:</strong> Source bytes are never logically
+ * consumed from {@code utf8In} until either the decoded code point is appended
+ * to {@code builder} or the byte is recorded in {@code builder.utf8Pending}.
+ * On any abnormal exit (such as {@link OutOfMemoryError}), both
+ * {@code builder.utf8Pending} and {@code utf8In.position()} reflect the exact
+ * ownership boundary with zero lost or duplicated bytes.</p>
+ *
  * <p>Malformed and truncated sequences follow Unicode 6.0+ / RFC 3629
  * maximal-subpart {@code U+FFFD} replacement rules: only valid proper prefixes
  * of well-formed UTF-8 sequences are held in pending state; overlong
@@ -38,9 +45,66 @@ final class CodePointUtf8ChunkDecoder {
 	}
 
 	/**
+	 * Returns packed inclusive {@code (min << 8) | max} valid 2nd-byte bounds
+	 * for a 3- or 4-byte RFC 3629 UTF-8 lead byte ({@code <= 35 B} leaf, zero
+	 * memory loads), serving as the single canonical rule for both fast
+	 * in-chunk decoding and cross-chunk {@link #drainPending} continuation.
+	 */
+	private static int secondByteBounds(int b0) {
+		if (b0 == 0xE0) return 0xA0BF;
+		if (b0 == 0xED) return 0x809F;
+		if (b0 == 0xF0) return 0x90BF;
+		if (b0 == 0xF4) return 0x808F;
+		return 0x80BF;
+	}
+
+	private static int boundsSelector(int b0) {
+		if (b0 == 0xE0) return 1;
+		if (b0 == 0xED) return 2;
+		if (b0 == 0xF0) return 3;
+		if (b0 == 0xF4) return 4;
+		return 0;
+	}
+
+	private static int boundsForSelector(int sel) {
+		switch (sel) {
+			case 1: return 0xA0BF;
+			case 2: return 0x809F;
+			case 3: return 0x90BF;
+			case 4: return 0x808F;
+			default: return 0x80BF;
+		}
+	}
+
+	/**
+	 * Shared OOM-atomic pure-ASCII heap {@link ByteBuffer} fast path for
+	 * {@link CharStreams#fromByteBuffer} ({@code UTF-8} and {@code US-ASCII}).
+	 * Allocates and copies strictly before advancing {@code buffer.position()}.
+	 *
+	 * @param buffer non-empty byte buffer
+	 * @return compact {@link CodePointBuffer.Type#BYTE} buffer if {@code buffer}
+	 *         is array-backed and pure ASCII, or {@code null} otherwise
+	 */
+	static CodePointBuffer tryCopyHeapAscii(ByteBuffer buffer) {
+		if (!buffer.hasArray()) {
+			return null;
+		}
+		int remaining = buffer.remaining();
+		byte[] arr = buffer.array();
+		int off = buffer.arrayOffset() + buffer.position();
+		if (findFirstNonAscii(arr, off, off + remaining) >= 0) {
+			return null;
+		}
+		byte[] copy = new byte[remaining];
+		System.arraycopy(arr, off, copy, 0, remaining);
+		buffer.position(buffer.limit());
+		return CodePointBuffer.withBytes(ByteBuffer.wrap(copy));
+	}
+
+	/**
 	 * Appends all remaining UTF-8 bytes from {@code utf8In} into
-	 * {@code builder}, advancing {@code utf8In.position()} to
-	 * {@code utf8In.limit()}.
+	 * {@code builder}, advancing {@code utf8In.position()} strictly as bytes
+	 * become owned by {@code builder} or {@code builder.utf8Pending}.
 	 *
 	 * @param builder destination code-point buffer builder
 	 * @param utf8In source byte buffer (heap, read-only, or direct)
@@ -50,22 +114,31 @@ final class CodePointUtf8ChunkDecoder {
 		if (remaining <= 0) {
 			return;
 		}
+		int startPos = utf8In.position();
 		if (utf8In.hasArray()) {
 			byte[] arr = utf8In.array();
-			int off = utf8In.arrayOffset() + utf8In.position();
-			int lim = off + remaining;
-			utf8In.position(utf8In.limit());
-			decodeArray(builder, arr, off, lim);
+			int off = utf8In.arrayOffset() + startPos;
+			decodeArray(builder, utf8In, arr, off, off + remaining, startPos);
 			return;
 		}
+		appendUtf8Direct(builder, utf8In, remaining, startPos);
+	}
+
+	private static void appendUtf8Direct(CodePointBuffer.Builder builder,
+										 ByteBuffer utf8In,
+										 int remaining,
+										 int startPos)
+	{
 		// Direct or read-only ByteBuffer: fast-copy pure-ASCII chunks straight
-		// into BYTE storage when idle, otherwise drain via a bounded 4 KiB buffer.
+		// into BYTE storage when idle (exc = 0 hot loop), committing exact
+		// positions before delegating any non-ASCII tail so OOM never loses bytes.
 		if (builder.utf8Pending == 0 && builder.getType() == CodePointBuffer.Type.BYTE) {
 			builder.ensureRemaining(remaining);
 			ByteBuffer bb = builder.getByteBuffer();
 			byte[] dst = bb.array();
 			int dstBase = bb.arrayOffset();
 			int dstPos = bb.position();
+			int consumedPos = startPos;
 			int left = remaining;
 			while (left > 0) {
 				int step = Math.min(left, DIRECT_CHUNK_SIZE);
@@ -75,34 +148,51 @@ final class CodePointUtf8ChunkDecoder {
 				int nonAscii = findFirstNonAscii(dst, dstOff, dstOff + step);
 				if (nonAscii < 0) {
 					dstPos += step;
+					consumedPos += step;
 					continue;
 				}
 				int asciiLen = nonAscii - dstOff;
-				bb.position(dstPos + asciiLen);
-				int tailLen = step - asciiLen;
-				byte[] scratch = new byte[Math.max(tailLen, left > 0 ? Math.min(left, DIRECT_CHUNK_SIZE) : 0)];
-				System.arraycopy(dst, nonAscii, scratch, 0, tailLen);
-				decodeArray(builder, scratch, 0, tailLen);
-				drainDirectTail(builder, utf8In, scratch, left);
+				dstPos += asciiLen;
+				consumedPos += asciiLen;
+				bb.position(dstPos);
+				utf8In.position(consumedPos);
+				appendUtf8DirectTail(builder, utf8In, dst, nonAscii, step - asciiLen, left, consumedPos);
 				return;
 			}
 			bb.position(dstPos);
 			return;
 		}
 		byte[] scratch = new byte[Math.min(remaining, DIRECT_CHUNK_SIZE)];
-		drainDirectTail(builder, utf8In, scratch, remaining);
+		drainDirectTail(builder, utf8In, scratch, remaining, startPos);
+	}
+
+	private static void appendUtf8DirectTail(CodePointBuffer.Builder builder,
+											 ByteBuffer utf8In,
+											 byte[] dst,
+											 int nonAsciiOff,
+											 int tailLen,
+											 int left,
+											 int consumedPos)
+	{
+		byte[] scratch = new byte[Math.max(tailLen, left > 0 ? Math.min(left, DIRECT_CHUNK_SIZE) : 0)];
+		System.arraycopy(dst, nonAsciiOff, scratch, 0, tailLen);
+		decodeArray(builder, utf8In, scratch, 0, tailLen, consumedPos);
+		drainDirectTail(builder, utf8In, scratch, left, consumedPos + tailLen);
 	}
 
 	private static void drainDirectTail(CodePointBuffer.Builder builder,
 										ByteBuffer utf8In,
 										byte[] scratch,
-										int left)
+										int left,
+										int chunkStartPos)
 	{
+		int pos = chunkStartPos;
 		while (left > 0) {
 			int step = Math.min(left, scratch.length);
 			utf8In.get(scratch, 0, step);
 			left -= step;
-			decodeArray(builder, scratch, 0, step);
+			decodeArray(builder, utf8In, scratch, 0, step, pos);
+			pos += step;
 		}
 	}
 
@@ -113,8 +203,8 @@ final class CodePointUtf8ChunkDecoder {
 	 */
 	static void finishUtf8(CodePointBuffer.Builder builder) {
 		if (builder.utf8Pending != 0) {
-			builder.utf8Pending = 0;
 			builder.appendCodePoint(REPLACEMENT_CHAR);
+			builder.utf8Pending = 0;
 		}
 	}
 
@@ -138,241 +228,158 @@ final class CodePointUtf8ChunkDecoder {
 		return -1;
 	}
 
-	private static void decodeArray(CodePointBuffer.Builder builder, byte[] in, int off, int lim) {
+	/**
+	 * Unified RFC 3629 maximal-subpart UTF-8 decoder with bulk ASCII and
+	 * single-iteration 2/3/4-byte fast paths. Cross-chunk continuations and
+	 * malformed/truncated sequences delegate to {@link #drainPending} so the
+	 * hot loop keeps zero pending state while maintaining strict byte-exact
+	 * failure atomicity on {@code utf8In.position()} and
+	 * {@code builder.utf8Pending}.
+	 */
+	private static void decodeArray(CodePointBuffer.Builder builder,
+									ByteBuffer utf8In,
+									byte[] in,
+									int off,
+									int lim,
+									int chunkStartPos)
+	{
+		final int basePos = chunkStartPos - off;
 		int i = off;
-		// Complete any pending partial UTF-8 sequence carried over from a previous chunk.
-		if (builder.utf8Pending != 0) {
-			i = completePending(builder, in, i, lim);
-			if (i >= lim) {
-				return;
-			}
-		}
-
-		// Bulk ASCII prefix fast path when still in compact BYTE storage.
-		if (builder.getType() == CodePointBuffer.Type.BYTE) {
-			int nonAscii = findFirstNonAscii(in, i, lim);
-			int asciiEnd = nonAscii < 0 ? lim : nonAscii;
-			int asciiLen = asciiEnd - i;
-			if (asciiLen > 0) {
-				builder.appendAsciiBytes(in, i, asciiLen);
-				i = asciiEnd;
+		boolean commitOnExit = true;
+		try {
+			if (builder.utf8Pending != 0) {
+				commitOnExit = false;
+				i = drainPending(builder, utf8In, in, i, lim, basePos);
+				commitOnExit = true;
 				if (i >= lim) {
 					return;
 				}
 			}
-		}
+			// Bulk ASCII prefix fast path when idle and still in compact BYTE storage.
+			if (builder.getType() == CodePointBuffer.Type.BYTE) {
+				int nonAscii = findFirstNonAscii(in, i, lim);
+				int asciiEnd = nonAscii < 0 ? lim : nonAscii;
+				int asciiLen = asciiEnd - i;
+				if (asciiLen > 0) {
+					builder.appendAsciiBytes(in, i, asciiLen);
+					i = asciiEnd;
+					if (i >= lim) {
+						return;
+					}
+				}
+			}
 
-		// General UTF-8 decoding loop (cap upfront growth hint to avoid false OOM on dense multi-byte chunks).
-		builder.ensureRemaining(Math.min(lim - i, DIRECT_CHUNK_SIZE));
-		while (i < lim) {
-			int b0 = in[i] & 0xFF;
-			if (b0 < 0x80) {
-				// Inner ASCII burst inside mixed UTF-8 chunks.
-				int start = i;
-				i++;
-				while (i < lim && in[i] >= 0) {
-					i++;
+			// Cap upfront growth hint to avoid false OOM on dense multi-byte chunks.
+			builder.ensureRemaining(Math.min(lim - i, DIRECT_CHUNK_SIZE));
+			while (i < lim) {
+				int b0 = in[i] & 0xFF;
+				if (b0 < 0x80) {
+					int start = i;
+					int end = i + 1;
+					while (end < lim && in[end] >= 0) {
+						end++;
+					}
+					builder.appendAsciiBytes(in, start, end - start);
+					i = end;
+					continue;
 				}
-				builder.appendAsciiBytes(in, start, i - start);
-				continue;
-			}
-			if (b0 < 0xC2) {
-				// Stray continuation (0x80..0xBF) or overlong 2-byte lead (0xC0..0xC1).
-				builder.appendCodePoint(REPLACEMENT_CHAR);
-				i++;
-				continue;
-			}
-			if (b0 <= 0xDF) {
-				// 2-byte sequence: b0 in [0xC2..0xDF], b1 in [0x80..0xBF].
-				if (i + 1 >= lim) {
-					builder.utf8Pending = (1 << 24) | b0;
-					return;
-				}
-				int b1 = in[i + 1] & 0xFF;
-				if ((b1 & 0xC0) != 0x80) {
+				if (b0 < 0xC2 || b0 > 0xF4) {
 					builder.appendCodePoint(REPLACEMENT_CHAR);
 					i++;
 					continue;
 				}
-				int cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
-				builder.appendCodePoint(cp);
-				i += 2;
-				continue;
+				if (b0 <= 0xDF) {
+					if (i + 1 < lim) {
+						int b1 = in[i + 1] & 0xFF;
+						if ((b1 & 0xC0) == 0x80) {
+							builder.appendCodePoint(((b0 & 0x1F) << 6) | (b1 & 0x3F));
+							i += 2;
+							continue;
+						}
+					}
+					builder.utf8Pending = (1 << 24) | (b0 & 0x1F);
+					commitOnExit = false;
+					i = drainPending(builder, utf8In, in, i + 1, lim, basePos);
+					commitOnExit = true;
+					continue;
+				}
+				if (b0 <= 0xEF) {
+					int bounds = secondByteBounds(b0);
+					if (i + 2 < lim) {
+						int b1 = in[i + 1] & 0xFF;
+						int b2 = in[i + 2] & 0xFF;
+						if (b1 >= (bounds >>> 8) && b1 <= (bounds & 0xFF) && (b2 & 0xC0) == 0x80) {
+							builder.appendCodePoint(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F));
+							i += 3;
+							continue;
+						}
+					}
+					builder.utf8Pending = (2 << 24) | (boundsSelector(b0) << 21) | (b0 & 0x0F);
+					commitOnExit = false;
+					i = drainPending(builder, utf8In, in, i + 1, lim, basePos);
+					commitOnExit = true;
+					continue;
+				}
+				int bounds = secondByteBounds(b0);
+				if (i + 3 < lim) {
+					int b1 = in[i + 1] & 0xFF;
+					int b2 = in[i + 2] & 0xFF;
+					int b3 = in[i + 3] & 0xFF;
+					if (b1 >= (bounds >>> 8) && b1 <= (bounds & 0xFF)
+							&& (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+						builder.appendCodePoint(((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12)
+							| ((b2 & 0x3F) << 6) | (b3 & 0x3F));
+						i += 4;
+						continue;
+					}
+				}
+				builder.utf8Pending = (3 << 24) | (boundsSelector(b0) << 21) | (b0 & 0x07);
+				commitOnExit = false;
+				i = drainPending(builder, utf8In, in, i + 1, lim, basePos);
+				commitOnExit = true;
 			}
-			if (b0 <= 0xEF) {
-				// 3-byte sequence: b0 in [0xE0..0xEF].
-				if (i + 1 >= lim) {
-					builder.utf8Pending = (1 << 24) | b0;
-					return;
-				}
-				int b1 = in[i + 1] & 0xFF;
-				if (!isValidSecondByte3(b0, b1)) {
-					builder.appendCodePoint(REPLACEMENT_CHAR);
-					i++;
-					continue;
-				}
-				if (i + 2 >= lim) {
-					builder.utf8Pending = (2 << 24) | (b1 << 8) | b0;
-					return;
-				}
-				int b2 = in[i + 2] & 0xFF;
-				if ((b2 & 0xC0) != 0x80) {
-					builder.appendCodePoint(REPLACEMENT_CHAR);
-					i += 2;
-					continue;
-				}
-				int cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
-				builder.appendCodePoint(cp);
-				i += 3;
-				continue;
+		}
+		finally {
+			if (commitOnExit) {
+				utf8In.position(basePos + i);
 			}
-			if (b0 <= 0xF4) {
-				// 4-byte sequence: b0 in [0xF0..0xF4].
-				if (i + 1 >= lim) {
-					builder.utf8Pending = (1 << 24) | b0;
-					return;
-				}
-				int b1 = in[i + 1] & 0xFF;
-				if (!isValidSecondByte4(b0, b1)) {
-					builder.appendCodePoint(REPLACEMENT_CHAR);
-					i++;
-					continue;
-				}
-				if (i + 2 >= lim) {
-					builder.utf8Pending = (2 << 24) | (b1 << 8) | b0;
-					return;
-				}
-				int b2 = in[i + 2] & 0xFF;
-				if ((b2 & 0xC0) != 0x80) {
-					builder.appendCodePoint(REPLACEMENT_CHAR);
-					i += 2;
-					continue;
-				}
-				if (i + 3 >= lim) {
-					builder.utf8Pending = (3 << 24) | (b2 << 16) | (b1 << 8) | b0;
-					return;
-				}
-				int b3 = in[i + 3] & 0xFF;
-				if ((b3 & 0xC0) != 0x80) {
-					builder.appendCodePoint(REPLACEMENT_CHAR);
-					i += 3;
-					continue;
-				}
-				int cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
-				builder.appendCodePoint(cp);
-				i += 4;
-				continue;
-			}
-			// Invalid lead byte 0xF5..0xFF.
-			builder.appendCodePoint(REPLACEMENT_CHAR);
-			i++;
 		}
 	}
 
-	private static int completePending(CodePointBuffer.Builder builder, byte[] in, int i, int lim) {
+	private static int drainPending(CodePointBuffer.Builder builder,
+									ByteBuffer utf8In,
+									byte[] in,
+									int i,
+									int lim,
+									int basePos)
+	{
 		int pending = builder.utf8Pending;
-		int count = (pending >>> 24) & 3;
-		int b0 = pending & 0xFF;
-		int b1 = (pending >>> 8) & 0xFF;
-		int b2 = (pending >>> 16) & 0xFF;
-
-		while (i < lim) {
-			int next = in[i] & 0xFF;
-			if (b0 <= 0xDF) {
-				// Expected 2-byte sequence (count == 1).
-				builder.utf8Pending = 0;
-				if ((next & 0xC0) == 0x80) {
-					builder.appendCodePoint(((b0 & 0x1F) << 6) | (next & 0x3F));
-					return i + 1;
-				}
-				builder.appendCodePoint(REPLACEMENT_CHAR);
-				return i;
-			}
-			if (b0 <= 0xEF) {
-				// Expected 3-byte sequence (count == 1 or 2).
-				if (count == 1) {
-					if (!isValidSecondByte3(b0, next)) {
-						builder.utf8Pending = 0;
-						builder.appendCodePoint(REPLACEMENT_CHAR);
-						return i;
+		try {
+			while (pending != 0 && i < lim) {
+				int b = in[i] & 0xFF;
+				int bounds = boundsForSelector((pending >>> 21) & 7);
+				if (b >= (bounds >>> 8) && b <= (bounds & 0xFF)) {
+					int cp = ((pending & 0x1FFFFF) << 6) | (b & 0x3F);
+					int rem = (pending >>> 24) - 1;
+					if (rem == 0) {
+						builder.appendCodePoint(cp);
+						pending = 0;
 					}
-					b1 = next;
-					count = 2;
+					else {
+						pending = (rem << 24) | cp;
+					}
 					i++;
-					if (i >= lim) {
-						builder.utf8Pending = (2 << 24) | (b1 << 8) | b0;
-						return i;
-					}
-					continue;
 				}
-				builder.utf8Pending = 0;
-				if ((next & 0xC0) == 0x80) {
-					builder.appendCodePoint(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (next & 0x3F));
-					return i + 1;
-				}
-				builder.appendCodePoint(REPLACEMENT_CHAR);
-				return i;
-			}
-			// Expected 4-byte sequence (b0 in [0xF0..0xF4], count == 1, 2, or 3).
-			if (count == 1) {
-				if (!isValidSecondByte4(b0, next)) {
-					builder.utf8Pending = 0;
+				else {
 					builder.appendCodePoint(REPLACEMENT_CHAR);
-					return i;
+					pending = 0;
 				}
-				b1 = next;
-				count = 2;
-				i++;
-				if (i >= lim) {
-					builder.utf8Pending = (2 << 24) | (b1 << 8) | b0;
-					return i;
-				}
-				continue;
 			}
-			if (count == 2) {
-				if ((next & 0xC0) != 0x80) {
-					builder.utf8Pending = 0;
-					builder.appendCodePoint(REPLACEMENT_CHAR);
-					return i;
-				}
-				b2 = next;
-				count = 3;
-				i++;
-				if (i >= lim) {
-					builder.utf8Pending = (3 << 24) | (b2 << 16) | (b1 << 8) | b0;
-					return i;
-				}
-				continue;
-			}
-			builder.utf8Pending = 0;
-			if ((next & 0xC0) == 0x80) {
-				int cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (next & 0x3F);
-				builder.appendCodePoint(cp);
-				return i + 1;
-			}
-			builder.appendCodePoint(REPLACEMENT_CHAR);
 			return i;
 		}
-		return i;
-	}
-
-	private static boolean isValidSecondByte3(int b0, int b1) {
-		if (b0 == 0xE0) {
-			return b1 >= 0xA0 && b1 <= 0xBF;
+		finally {
+			builder.utf8Pending = pending;
+			utf8In.position(basePos + i);
 		}
-		if (b0 == 0xED) {
-			return b1 >= 0x80 && b1 <= 0x9F;
-		}
-		return (b1 & 0xC0) == 0x80;
-	}
-
-	private static boolean isValidSecondByte4(int b0, int b1) {
-		if (b0 == 0xF0) {
-			return b1 >= 0x90 && b1 <= 0xBF;
-		}
-		if (b0 == 0xF4) {
-			return b1 >= 0x80 && b1 <= 0x8F;
-		}
-		return (b1 & 0xC0) == 0x80;
 	}
 }

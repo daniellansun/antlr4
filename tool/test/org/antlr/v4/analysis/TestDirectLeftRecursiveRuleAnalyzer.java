@@ -92,6 +92,49 @@ public class TestDirectLeftRecursiveRuleAnalyzer {
 		assertEquals(legacy.precedence(1) + 1, legacy.nextPrecedence(1));
 		assertTrue(legacy.toString().contains("binaryAlts="));
 		assertEquals("", legacy.text(null));
+
+		// DR2: Empty options {} on left-recursive rule matches LeftRecursiveRuleWalker across all targets
+		String emptyOptLr = "grammar EmptyOptLr;\ne options {} : e '+' e | INT ;\nINT : [0-9]+ ;\n";
+		Tool optTool = new Tool();
+		GrammarRootAST optRoot = optTool.parseGrammarFromString(emptyOptLr);
+		Grammar optG = optTool.createGrammar(optRoot);
+		optTool.process(optG, false);
+		assertEquals(0, optTool.getNumErrors());
+		GrammarAST optRule = findRuleAst(optTool.parseGrammarFromString(emptyOptLr), "e");
+		optRule.g = new Grammar(optTool, optRoot);
+		DirectLeftRecursiveRuleAnalyzer optDirect = new DirectLeftRecursiveRuleAnalyzer(optRule, optTool, "e");
+		assertTrue("Empty options {} must be accepted by DirectLeftRecursiveRuleAnalyzer", optDirect.analyzeRule(optRule));
+
+		// §2: Shared static ST4 render path handles non-Java/ST-debug, tool==null, and legacy ternaryAlts safely
+		String stRendered = LeftRecursiveRuleAnalyzer.renderArtificialOpPrecRule(optDirect, "Java");
+		assertEquals(optDirect.renderJavaArtificialOpPrecRule(), stRendered);
+		DirectLeftRecursiveRuleAnalyzer nullToolDirect = new DirectLeftRecursiveRuleAnalyzer(optRule, null, "e");
+		assertTrue(nullToolDirect.analyzeRule(optRule));
+		assertEquals(optDirect.renderJavaArtificialOpPrecRule(),
+			LeftRecursiveRuleAnalyzer.renderArtificialOpPrecRule(nullToolDirect, "Java"));
+		assertEquals(optDirect.renderJavaArtificialOpPrecRule(), nullToolDirect.renderJavaArtificialOpPrecRule());
+
+		LeftRecursiveRuleAnalyzer legacyAnalyzer = new LeftRecursiveRuleAnalyzer(optRule, optTool, "e", "Java");
+		legacyAnalyzer.rec_rule();
+		AltAST ternAlt = (AltAST) ((GrammarAST) optRule.getFirstChildWithType(ANTLRParser.BLOCK)).getChild(0);
+		legacyAnalyzer.ternaryAlts.put(99, new LeftRecursiveRuleAltInfo(99, "'?' e ':' e", null, null, false, ternAlt));
+		String legacyWithTernary = legacyAnalyzer.getArtificialOpPrecRule();
+		assertTrue("Legacy ternaryAlts field must still be rendered by getArtificialOpPrecRule()",
+			legacyWithTernary.contains("'?' e ':' e"));
+
+		// §2: LeftRecursiveRuleTransformer classifies via DirectLeftRecursiveRuleAnalyzer even when ST debug is active
+		boolean prevVerbose = org.stringtemplate.v4.STGroup.verbose;
+		try {
+			org.stringtemplate.v4.STGroup.verbose = true;
+			Tool dbgTool = new Tool();
+			GrammarRootAST dbgRoot = dbgTool.parseGrammarFromString(emptyOptLr);
+			Grammar dbgG = dbgTool.createGrammar(dbgRoot);
+			dbgTool.process(dbgG, false);
+			assertEquals(0, dbgTool.getNumErrors());
+		}
+		finally {
+			org.stringtemplate.v4.STGroup.verbose = prevVerbose;
+		}
 	}
 
 	@Test

@@ -529,12 +529,20 @@ public class TestFlatLexerTableAndBuilder {
 		assertEquals(0, ((Integer) invokeStatic(FlatLexerTableBuilder.class, "resolveFastHiddenEmitWord", hidSig, raw, meta, 1L << ' ', 1)).intValue());
 
 		Class<?>[] stSig = new Class<?>[] { DFAState.class };
+		Class<?> coldDfaCls;
+		try {
+			coldDfaCls = Class.forName("org.antlr.v4.runtime.atn.ColdDfaSupport");
+		}
+		catch (ClassNotFoundException e) {
+			throw new AssertionError(e);
+		}
+		assertFalse(org.antlr.v4.runtime.atn.LexerMintermEdgeCache.isStaticEofError(null));
 		for (ATNConfigSet cs : new ATNConfigSet[] { null, new ATNConfigSet(), new ATNConfigSet().clone(true) }) {
-			assertFalse((Boolean) invokeStatic(FlatLexerTableBuilder.class, "isStaticEofError", stSig, new DFAState(dfa, cs)));
+			assertFalse((Boolean) invokeStatic(coldDfaCls, "isStaticEofError", stSig, new DFAState(dfa, cs)));
 		}
 		ATNConfigSet semSet = new ATNConfigSet();
 		semSet.add(ATNConfig.create(lexAtn.states.get(0), 1, PredictionContext.EMPTY_LOCAL, new SemanticContext.Predicate(0, 0, false)));
-		assertFalse((Boolean) invokeStatic(FlatLexerTableBuilder.class, "isStaticEofError", stSig, new DFAState(dfa, semSet.clone(true))));
+		assertFalse((Boolean) invokeStatic(coldDfaCls, "isStaticEofError", stSig, new DFAState(dfa, semSet.clone(true))));
 
 		ATNConfigSet okSet = new ATNConfigSet();
 		okSet.add(ATNConfig.create(lexAtn.states.get(0), 1, PredictionContext.EMPTY_LOCAL));

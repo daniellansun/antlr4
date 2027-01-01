@@ -6,7 +6,6 @@
 
 package org.antlr.v4.runtime;
 
-import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNSimulator;
 import org.antlr.v4.runtime.atn.LexerATNSimulator;
 import org.antlr.v4.runtime.atn.LexerAction;
@@ -44,33 +43,55 @@ final class CodePointFrontierScanner {
 	}
 
 	/**
-	 * Convenience entry resolving {@code ds0} before delegating to
-	 * {@link #scanAsciiToken} and stamping {@code tokenIndex} on the returned
-	 * {@link CommonToken}.
+	 * Unified depth-1 streaming frontier entry for both BMP {@link String} and
+	 * 8-bit Latin-1 {@code byte[]} character streams, resolving {@code ds0}
+	 * (with AOT fallback on {@code ds0 == null} for BMP strings) and stamping
+	 * {@code tokenIndex} on the emitted {@link CommonToken}.
 	 *
 	 * @param recog active lexer (caller must verify {@link Lexer#isDirectPackedRuntimeReady()})
-	 * @param input BMP {@link String} character stream
+	 * @param input active {@link CodePointCharStream}
 	 * @param targetChannel requested channel (fast path handles {@link Token#DEFAULT_CHANNEL})
 	 * @param discardOffChannel whether off-channel tokens may be discarded in place
 	 * @param tokenIndex sequential token index to stamp on the emitted {@link CommonToken}
+	 * @param allowOffChannel {@code true} only when the caller buffers and filters off-channel
+	 *                        tokens itself (e.g., {@link SlidingWindowTokenSupport}); {@code false}
+	 *                        for on-channel-only callers ({@link CommonTokenStreamCursor},
+	 *                        {@link CodePointTokenBatcher}) so AOT {@code ds0 == null} never
+	 *                        delivers a hidden-channel token as {@code LT(1)}
 	 * @return the emitted {@link CommonToken}, or {@code null} for fallback
 	 */
 	@Nullable
-	static CommonToken nextStringToken(@NotNull Lexer recog,
-									   @NotNull CodePointCharStream.CodePointStringCharStream input,
+	static CommonToken nextStreamToken(@NotNull Lexer recog,
+									   @NotNull CodePointCharStream input,
 									   int targetChannel,
 									   boolean discardOffChannel,
-									   int tokenIndex)
+									   int tokenIndex,
+									   boolean allowOffChannel)
 	{
 		if (targetChannel != Token.DEFAULT_CHANNEL) {
 			return null;
 		}
 		final DFA dfa = recog._interp.atn.modeToDFA[recog._mode];
 		final DFAState ds0 = dfa.s0.get();
+		final Class<?> inClass = input.getClass();
+		final int keepChannel = discardOffChannel ? Token.DEFAULT_CHANNEL : -1;
 		if (ds0 == null) {
-			return nextAotStringToken(recog, input, dfa, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, tokenIndex);
+			return (allowOffChannel || discardOffChannel)
+					&& inClass == CodePointCharStream.CodePointStringCharStream.class
+				? nextAotStringToken(recog, (CodePointCharStream.CodePointStringCharStream) input, dfa, keepChannel, tokenIndex)
+				: null;
 		}
-		CommonToken ct = scanAsciiToken(recog, input, ds0, discardOffChannel ? Token.DEFAULT_CHANNEL : -1, true);
+		final CommonToken ct;
+		if (inClass == CodePointCharStream.CodePointStringCharStream.class) {
+			ct = scanAsciiToken(recog, (CodePointCharStream.CodePointStringCharStream) input, ds0, keepChannel, true);
+		}
+		else if (inClass == CodePointCharStream.CodePoint8BitCharStream.class) {
+			ct = CodePointByteFrontierScanner.scanAsciiBytesToken(
+				recog, (CodePointCharStream.CodePoint8BitCharStream) input, ds0, keepChannel, true);
+		}
+		else {
+			return null;
+		}
 		if (ct != null) {
 			ct.index = tokenIndex;
 		}
@@ -382,7 +403,10 @@ final class CodePointFrontierScanner {
 				interp.syncFastState(mode, startIndex, acceptLine, acceptIndex - acceptLineStart);
 				int type = acceptState.getPrediction();
 				if (acceptState.isKeywordCheckAccept()) {
-					type = classifyKeyword(interp.atn, mode, data, startIndex, acceptIndex, type);
+					LexerKeywordTable kwTable = LexerKeywordTable.get(interp.atn, mode);
+					if (kwTable != null) {
+						type = kwTable.classify(data, startIndex, acceptIndex);
+					}
 				}
 				int startCol = startIndex - tokenStartLineStart;
 				if (emitToken) {
@@ -497,6 +521,16 @@ final class CodePointFrontierScanner {
 	}
 
 	/**
+	 * Shared {@code <= 35 B} line-break step for {@code '\r'} inside leading
+	 * skip/hidden runs: returns {@code 0} for bare {@code '\r'}, {@code 1} for
+	 * fused {@code "\r\n"} when {@code '\n'} is in {@code maskLo}, or {@code -1}
+	 * when {@code '\r'} is part of an unmasked {@code "\r\n"}.
+	 */
+	static int crLineBreakStep(boolean nextIsLf, long maskLo) {
+		return !nextIsLf ? 0 : (((maskLo >>> '\n') & 1L) != 0L ? 1 : -1);
+	}
+
+	/**
 	 * Unified 5-GPR multi-char/multi-line leading skip &amp; hidden-discard run
 	 * scanner handling {@code ' '}, {@code '\t'}, {@code '\n'}, {@code "\r\n"},
 	 * and bare {@code '\r'} in one loop ({@code <= 325 B}).
@@ -512,19 +546,12 @@ final class CodePointFrontierScanner {
 		while (true) {
 			p++;
 			if (c < ' ') {
-				if (c == '\n') {
+				int step = c == '\n' ? 0
+					: (c == '\r' ? crLineBreakStep(p < limit && data.charAt(p) == '\n', maskLo) : -1);
+				if (step >= 0) {
+					p += step;
 					lineDelta++;
 					lineStartPos = p;
-				}
-				else if (c == '\r') {
-					boolean crlf = p < limit && data.charAt(p) == '\n';
-					if (!crlf || ((maskLo >>> '\n') & 1L) != 0L) {
-						if (crlf) {
-							p++;
-						}
-						lineDelta++;
-						lineStartPos = p;
-					}
 				}
 			}
 			if (p >= limit) {
@@ -603,27 +630,5 @@ final class CodePointFrontierScanner {
 				&& ((LexerChannelAction) actions[0]).getChannel() != keepChannel;
 		}
 		return false;
-	}
-
-	private static int classifyKeyword(@NotNull ATN atn,
-									   int mode,
-									   @NotNull String data,
-									   int startIndex,
-									   int acceptIndex,
-									   int defaultType)
-	{
-		LexerKeywordTable kwTable = LexerKeywordTable.get(atn, mode);
-		return kwTable != null ? kwTable.classify(data, startIndex, acceptIndex) : defaultType;
-	}
-
-	static int classifyKeywordBytes(@NotNull ATN atn,
-									int mode,
-									@NotNull byte[] data,
-									int startIndex,
-									int acceptIndex,
-									int defaultType)
-	{
-		LexerKeywordTable kwTable = LexerKeywordTable.get(atn, mode);
-		return kwTable != null ? kwTable.classify(data, startIndex, acceptIndex) : defaultType;
 	}
 }

@@ -473,17 +473,22 @@ public class TestStaticLl1AndLexerAnalyzers {
 		DFAState ds0 = new DFAState(lexDfa, new ATNConfigSet().clone(true));
 		Class<?> sumCls = Class.forName("org.antlr.v4.runtime.atn.LexerStaticFastPathAnalyzer$ModeStartSummary");
 		Class<?>[] sumSig = new Class<?>[] {
-			int.class, ATNState.class, ATNConfigSet.class, boolean.class, long[].class, boolean.class, long[].class
+			int.class, ATNState.class, DFAState.class, long[].class, long[].class
 		};
-		Object sum1 = newInstance(sumCls, sumSig, lexA.structuralEpoch(), lexDfa.atnStartState, ds0.configs,
-			false, new long[] { 1L << ' ', 0L }, false, new long[] { 1L << ' ', 0L, 1L << '\t', 1L, 0L });
+		DFAState ds0Plain = new DFAState(lexDfa, ds0.configs);
+		Object sum1 = newInstance(sumCls, sumSig, lexA.structuralEpoch(), lexDfa.atnStartState, ds0Plain,
+			new long[] { 1L << ' ', 0L }, new long[] { 1L << ' ', 0L, 1L << '\t', 1L, 0L });
 		invoke(sum1, "applyTo", new Class<?>[] { DFA.class, DFAState.class }, lexDfa, ds0);
 		assertNotNull(ds0.getAsciiSelfLoopSnapshot());
-		Object sumSealed = newInstance(sumCls, sumSig, lexA.structuralEpoch(), lexDfa.atnStartState, ds0.configs,
-			false, null, true, new long[] { 0L, 0L, 0L, -1L, 0L });
+		DFAState ds0Sealed = new DFAState(lexDfa, ds0.configs);
+		ds0Sealed.initStaticAsciiSelfLoop(0L, 0L, true);
+		Object sumSealed = newInstance(sumCls, sumSig, lexA.structuralEpoch(), lexDfa.atnStartState, ds0Sealed,
+			null, new long[] { 0L, 0L, 0L, -1L, 0L });
 		invoke(sumSealed, "applyTo", new Class<?>[] { DFA.class, DFAState.class }, lexDfa, ds0);
-		Object stale = newInstance(sumCls, sumSig, lexA.structuralEpoch() + 99, lexDfa.atnStartState, ds0.configs,
-			true, null, false, new long[] { 0L, 0L, 0L, -1L, 0L });
+		DFAState ds0Acyclic = new DFAState(lexDfa, ds0.configs);
+		ds0Acyclic.markStaticAcyclic();
+		Object stale = newInstance(sumCls, sumSig, lexA.structuralEpoch() + 99, lexDfa.atnStartState, ds0Acyclic,
+			null, new long[] { 0L, 0L, 0L, -1L, 0L });
 		invokeStatic(LexerStaticFastPathAnalyzer.class, "publishModeStartSummary",
 			new Class<?>[] { ATN.class, int.class, sumCls }, lexA, 0, stale);
 		assertNull(lexA.lexerModeStartSummaries);

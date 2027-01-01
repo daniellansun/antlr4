@@ -556,13 +556,28 @@ public class SlidingWindowTokenStream implements TokenStream {
 		}
 	}
 
-	void appendFetched(@NotNull Token t, boolean isEof) {
-		int idx = size;
+	/**
+	 * Ensures room for one newly fetched token under {@link #maxBufferedTokens},
+	 * evicting completed pages first and failing fast strictly before token
+	 * consumption or page allocation ({@code <= 35 B} hot fast path).
+	 */
+	void reserveSlot() {
 		int cap = maxBufferedTokens;
-		if (cap > 0 && (idx - (basePage << PAGE_SHIFT)) >= cap) {
+		if (cap > 0 && (size - (basePage << PAGE_SHIFT)) >= cap) {
+			reserveSlotSlow(cap);
+		}
+	}
+
+	private void reserveSlotSlow(int cap) {
+		evictIfReady();
+		if ((size - (basePage << PAGE_SHIFT)) >= cap) {
 			throw new ParseCancellationException(
 				"SlidingWindowTokenStream exceeded maxBufferedTokens=" + cap);
 		}
+	}
+
+	void appendFetched(@NotNull Token t, boolean isEof) {
+		int idx = size;
 		int pageIdx = idx >>> PAGE_SHIFT;
 		Token[][] dir = ring;
 		if (pageIdx >= headPage) {
@@ -585,7 +600,7 @@ public class SlidingWindowTokenStream implements TokenStream {
 		return dir[(absIndex >>> PAGE_SHIFT) & (dir.length - 1)][absIndex & PAGE_MASK];
 	}
 
-	void evictIfReady() {
+	private void evictIfReady() {
 		if (basePage < headPage && ((long) (basePage + 1) << PAGE_SHIFT) <= currentIndex) {
 			SlidingWindowTokenSupport.evictPagesSlow(this);
 		}

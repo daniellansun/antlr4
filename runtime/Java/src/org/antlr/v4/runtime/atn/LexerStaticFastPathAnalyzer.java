@@ -62,34 +62,31 @@ final class LexerStaticFastPathAnalyzer {
 		final boolean fastHiddenCrSelfLoops;
 
 		/**
-		 * Copies the epoch and closure and unpacks {@code startSelfMasks} and {@code fastMasks}.
+		 * Copies the epoch, start-state flags, and unpacked {@code startSelfMasks}
+		 * and {@code fastMasks} without retaining {@code ds0}.
 		 *
 		 * @param structuralEpoch ATN epoch this snapshot belongs to
 		 * @param atnStartState mode start state, or {@code null}
-		 * @param startConfigs closure that keys the snapshot
-		 * @param startAcyclic whether the start state is statically acyclic
+		 * @param ds0 analyzed start DFA state whose configs and static flags are snapshotted
 		 * @param startSelfMasks two-word ASCII self-loop mask, or {@code null}
-		 * @param startSelfSealed whether that self-loop mask is complete
 		 * @param fastMasks five words: skip mask, skip CR flag, hidden mask, channel, hidden CR flag
 		 */
 		ModeStartSummary(int structuralEpoch,
 						 @Nullable ATNState atnStartState,
-						 @NotNull ATNConfigSet startConfigs,
-						 boolean startAcyclic,
+						 @NotNull DFAState ds0,
 						 @Nullable long[] startSelfMasks,
-						 boolean startSelfSealed,
 						 @NotNull long[] fastMasks)
 		{
 			this.structuralEpoch = structuralEpoch;
 			this.atnStartState = atnStartState;
-			this.startConfigs = startConfigs;
-			this.startAcyclic = startAcyclic;
-			this.startEofError = (fastMasks[1] & 2L) != 0L;
+			this.startConfigs = ds0.configs;
+			this.startAcyclic = ds0.isStaticAcyclic();
+			this.startEofError = ds0.isStaticEofError();
 			this.startSelfLo = startSelfMasks != null ? startSelfMasks[0] : 0L;
 			this.startSelfHi = startSelfMasks != null ? startSelfMasks[1] : 0L;
-			this.startSelfSealed = startSelfSealed;
+			this.startSelfSealed = ds0.isAsciiSelfComplete();
 			this.fastSkipPublishLo = fastMasks[0];
-			this.fastSkipCrSelfLoops = (fastMasks[1] & 1L) != 0L;
+			this.fastSkipCrSelfLoops = fastMasks[1] != 0L;
 			this.fastHiddenPublishLo = fastMasks[2];
 			this.fastHiddenChannel = (int) fastMasks[3];
 			this.fastHiddenCrSelfLoops = fastMasks[4] != 0L;
@@ -196,12 +193,8 @@ final class LexerStaticFastPathAnalyzer {
 		long[] fastMasks = new long[] { 0L, 0L, 0L, -1L, 0L };
 		computeStaticFastSkipAndHidden(sim, dfa, ds0, fastMasks);
 		if (mode >= 0 && mode < atn.modeToStartState.size() && !ds0.configs.isEmpty()) {
-			if (ds0.isStaticEofError()) {
-				fastMasks[1] |= 2L;
-			}
 			publishModeStartSummary(atn, mode, new ModeStartSummary(
-				epoch, dfa.atnStartState, ds0.configs,
-				ds0.isStaticAcyclic(), startSelfMasks, ds0.isAsciiSelfComplete(), fastMasks));
+				epoch, dfa.atnStartState, ds0, startSelfMasks, fastMasks));
 		}
 	}
 

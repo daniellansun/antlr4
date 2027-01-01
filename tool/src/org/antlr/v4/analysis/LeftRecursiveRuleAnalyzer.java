@@ -136,7 +136,7 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		this.language = language;
 		this.core = new DirectLeftRecursiveRuleAnalyzer(
 			ruleAST, tool, ruleName,
-			binaryAlts, ternaryAlts, suffixAlts, prefixAndOtherAlts, leftRecursiveRuleRefLabels);
+			binaryAlts, suffixAlts, prefixAndOtherAlts, leftRecursiveRuleRefLabels);
 		this.tokenStream = this.core.tokenStream;
 
 		if (!deferTemplates) {
@@ -170,11 +170,19 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 	 * Loads prec rule templates.
 	 */
 	public void loadPrecRuleTemplates() {
-		recRuleTemplates = getCachedRecRuleTemplates();
-		if ( !recRuleTemplates.isDefined("recRule") ) {
+		recRuleTemplates = loadRecRuleTemplates(tool);
+		codegenTemplates = loadCodegenTemplates(tool, language);
+	}
+
+	private static STGroup loadRecRuleTemplates(Tool tool) {
+		STGroup group = getCachedRecRuleTemplates();
+		if ( !group.isDefined("recRule") && tool != null ) {
 			tool.errMgr.toolError(ErrorType.MISSING_CODE_GEN_TEMPLATES, "LeftRecursiveRules");
 		}
+		return group;
+	}
 
+	private static STGroup loadCodegenTemplates(Tool tool, String language) {
 		// use codegen to get correct language templates; that's it though
 		CodeGenerator gen = new CodeGenerator(tool, null, language);
 		STGroup templates = gen.getTemplates();
@@ -183,8 +191,7 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 			templates = new CodeGenerator(tool, null, "Java").getTemplates();
 			assert templates != null;
 		}
-
-		codegenTemplates = templates;
+		return templates;
 	}
 
 	/**
@@ -271,36 +278,55 @@ public class LeftRecursiveRuleAnalyzer extends LeftRecursiveRuleWalker {
 		if (recRuleTemplates == null && codegenTemplates == null) {
 			return core.renderJavaArtificialOpPrecRule();
 		}
+		return renderArtificialOpPrecRule(recRuleTemplates, codegenTemplates, core, ternaryAlts);
+	}
+
+	static String renderArtificialOpPrecRule(DirectLeftRecursiveRuleAnalyzer core, String language) {
+		STGroup recTemplates = loadRecRuleTemplates(core.tool);
+		STGroup targetTemplates = loadCodegenTemplates(core.tool, language);
+		return renderArtificialOpPrecRule(recTemplates, targetTemplates, core, null);
+	}
+
+	private static String renderArtificialOpPrecRule(STGroup recRuleTemplates,
+													 STGroup codegenTemplates,
+													 DirectLeftRecursiveRuleAnalyzer core,
+													 LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> extraTernaryAlts)
+	{
 		ST ruleST = recRuleTemplates.getInstanceOf("recRule");
-		ruleST.add("ruleName", ruleName);
+		ruleST.add("ruleName", core.ruleName);
 		ST ruleArgST = codegenTemplates.getInstanceOf("recRuleArg");
 		ruleST.add("argName", ruleArgST);
 		ST setResultST = codegenTemplates.getInstanceOf("recRuleSetResultAction");
 		ruleST.add("setResultAction", setResultST);
-		ruleST.add("userRetvals", retvals);
+		ruleST.add("userRetvals", core.retvals);
 
-		LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> opPrecRuleAlts = new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>();
-		opPrecRuleAlts.putAll(binaryAlts);
-		opPrecRuleAlts.putAll(ternaryAlts);
-		opPrecRuleAlts.putAll(suffixAlts);
-		for (int alt : opPrecRuleAlts.keySet()) {
-			LeftRecursiveRuleAltInfo altInfo = opPrecRuleAlts.get(alt);
+		LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> opPrecRuleAlts =
+			new LinkedHashMap<Integer, LeftRecursiveRuleAltInfo>();
+		opPrecRuleAlts.putAll(core.binaryAlts);
+		if (extraTernaryAlts != null && !extraTernaryAlts.isEmpty()) {
+			opPrecRuleAlts.putAll(extraTernaryAlts);
+		}
+		opPrecRuleAlts.putAll(core.suffixAlts);
+		for (Map.Entry<Integer, LeftRecursiveRuleAltInfo> entry : opPrecRuleAlts.entrySet()) {
+			int alt = entry.getKey().intValue();
+			LeftRecursiveRuleAltInfo altInfo = entry.getValue();
+			int opPrec = core.precedence(alt);
 			ST altST = recRuleTemplates.getInstanceOf("recRuleAlt");
 			ST predST = codegenTemplates.getInstanceOf("recRuleAltPredicate");
-			predST.add("opPrec", precedence(alt));
-			predST.add("ruleName", ruleName);
+			predST.add("opPrec", opPrec);
+			predST.add("ruleName", core.ruleName);
 			altST.add("pred", predST);
 			altST.add("alt", altInfo);
 			altST.add("precOption", LeftRecursiveRuleTransformer.PRECEDENCE_OPTION_NAME);
-			altST.add("opPrec", precedence(alt));
+			altST.add("opPrec", opPrec);
 			ruleST.add("opAlts", altST);
 		}
 
-		ruleST.add("primaryAlts", prefixAndOtherAlts);
+		ruleST.add("primaryAlts", core.prefixAndOtherAlts);
 
 		String rendered = ruleST.render();
-		if (tool.log) {
-			tool.log("left-recursion", rendered);
+		if (core.tool != null && core.tool.log) {
+			core.tool.log("left-recursion", rendered);
 		}
 		return rendered;
 	}

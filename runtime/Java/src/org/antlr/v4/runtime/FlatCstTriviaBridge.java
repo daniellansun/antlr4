@@ -459,47 +459,6 @@ final class FlatCstTriviaBridge {
 		return LineIndex.build(input).lineAndCharPosStateless(clamped);
 	}
 
-	private static final class VirtualThreadDetector {
-		@Nullable
-		static final java.lang.invoke.MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
-
-		@Nullable
-		private static java.lang.invoke.MethodHandle resolveIsVirtualHandle() {
-			try {
-				return java.lang.invoke.MethodHandles.publicLookup().findVirtual(
-					Thread.class, "isVirtual", java.lang.invoke.MethodType.methodType(boolean.class));
-			}
-			catch (NoSuchMethodException | IllegalAccessException e) {
-				return null;
-			}
-		}
-	}
-
-	/**
-	 * Returns whether the current thread is a JDK 21+ virtual thread, keeping
-	 * {@code ThreadLocal} scratch pools safe under Project Loom while rethrowing
-	 * {@link Error}s cleanly.
-	 */
-	static boolean isCurrentThreadVirtual() {
-		Thread current = Thread.currentThread();
-		if (current.getClass() == Thread.class) {
-			return false;
-		}
-		java.lang.invoke.MethodHandle mh = VirtualThreadDetector.IS_VIRTUAL_MH;
-		if (mh == null) {
-			return false;
-		}
-		try {
-			return (boolean) mh.invokeExact(current);
-		}
-		catch (Error err) {
-			throw err;
-		}
-		catch (Throwable t) {
-			return false;
-		}
-	}
-
 	/**
 	 * Invariant {@code L-0} complete lexer purity gate ({@code NG11}): checks
 	 * that {@code lexer} overrides none of the 12 core token/mode/recovery

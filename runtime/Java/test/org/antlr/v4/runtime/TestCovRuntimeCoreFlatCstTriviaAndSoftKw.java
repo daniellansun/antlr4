@@ -303,11 +303,11 @@ public class TestCovRuntimeCoreFlatCstTriviaAndSoftKw {
 		assertEquals(lc0, lc1);
 		assertEquals(2, (int) (lc0 >>> 32));
 		assertEquals(0, (int) lc0);
-		assertFalse(FlatCstTriviaBridge.isCurrentThreadVirtual());
+		assertFalse(RuntimeTreeSupport.isCurrentThreadVirtual());
 		// Subclass of Thread hits non-Thread.class fast branch cleanly
 		final boolean[] subVirt = new boolean[1];
 		Thread sub = new Thread() {
-			@Override public void run() { subVirt[0] = FlatCstTriviaBridge.isCurrentThreadVirtual(); }
+			@Override public void run() { subVirt[0] = RuntimeTreeSupport.isCurrentThreadVirtual(); }
 		};
 		sub.start();
 		try { sub.join(5000L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }

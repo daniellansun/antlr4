@@ -758,4 +758,45 @@ public class TestF07ContextFollowSpecialization {
 			atn.staticSummary = savedSum;
 		}
 	}
+
+	@Test
+	public void testExecAtnUnifiedTryFastFullContextAndNullOuterContext() {
+		// Verify ParserATNSimulator.execATN -> ParserSimulatorColdSupport.execFastOrTransientFullContext
+		// exercises: (1) warm ShadowFullDFA hit inside execATN when s0full == null, (2) outerContext == null
+		// normalization, and (3) reportAmbiguities=true cleanly bypassing tryFastFullContext to transient LL.
+		FollowFixture fx = buildFollowFixture();
+		ATN atn = fx.atn;
+		CommonTokenStream sAA = streamOf(TOK_A, TOK_A);
+		Parser parser = makeParser(atn, sAA);
+		ParserATNSimulator sim = new ParserATNSimulator(parser, atn);
+		sim.setPredictionMode(PredictionMode.LL);
+		parser.setInterpreter(sim);
+
+		ParserRuleContext ctxConf = new ParserRuleContext(ParserRuleContext.EMPTY, fx.invConflict);
+		// Call twice: 1st call builds SLL s0 via execATN; 2nd call hits completeAccept -> ShadowFullDFA!
+		assertEquals(1, sim.adaptivePredict(sAA, 0, ctxConf));
+		sAA.seek(0);
+		assertEquals(1, sim.adaptivePredict(sAA, 0, ctxConf));
+		assertNotNull("Expected ShadowFullDFA to be populated for conflicting caller", atn.shadowFullDfas);
+
+		// Clear ONLY dfa.s0 (not clearDFA) so execATN runs fresh SLL conflict while warm ShadowFullDFA exists!
+		DFA dfa0 = atn.decisionToDFA[0];
+		dfa0.s0.set(null);
+		dfa0.s0full.set(null);
+		sAA.seek(0);
+		assertEquals(1, sim.adaptivePredict(sAA, 0, ctxConf));
+		assertNull("Warm ShadowFullDFA hit via execATN must keep dfa.s0full null", dfa0.s0full.get());
+
+		// outerContext == null in execFastOrTransientFullContext normalizes to EMPTY and resolves alt 1 on [A, B]!
+		CommonTokenStream sAB = streamOf(TOK_A, TOK_B);
+		assertEquals(1, ParserSimulatorColdSupport.execFastOrTransientFullContext(
+			sim, dfa0, sAB, 0, null, false));
+
+		// With reportAmbiguities=true, tryFastFullContext defers cleanly to execTransientFullContextLL!
+		dfa0.s0.set(null);
+		sim.reportAmbiguities = true;
+		sAA.seek(0);
+		assertEquals(1, sim.adaptivePredict(sAA, 0, ctxConf));
+		sim.reportAmbiguities = false;
+	}
 }

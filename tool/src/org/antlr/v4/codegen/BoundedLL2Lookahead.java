@@ -6,6 +6,7 @@
 
 package org.antlr.v4.codegen;
 
+import org.antlr.v4.parse.ANTLRParser;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
@@ -26,6 +27,7 @@ import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.LeftRecursiveRule;
 import org.antlr.v4.tool.Rule;
+import org.antlr.v4.tool.ast.ActionAST;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -71,7 +73,7 @@ final class BoundedLL2Lookahead {
 		for (Rule r : g.rules.values()) {
 			if (r instanceof LeftRecursiveRule
 					&& r.index >= 0
-					&& BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(r)) {
+					&& hasOnlySyntheticEmptyActions(r)) {
 				if (eligible == null) {
 					eligible = new BitSet(g.rules.size());
 				}
@@ -79,6 +81,30 @@ final class BoundedLL2Lookahead {
 			}
 		}
 		return eligible;
+	}
+
+	/**
+	 * Returns {@code true} when {@code rule} has no user-written rule-level
+	 * actions other than synthetic empty {@code {}} preamble anchors.
+	 *
+	 * @param rule rule to inspect, or {@code null}
+	 * @return {@code true} when only synthetic empty actions (or none) exist
+	 */
+	static boolean hasOnlySyntheticEmptyActions(Rule rule) {
+		if (rule == null || rule.actions == null || rule.actions.isEmpty()) {
+			return true;
+		}
+		for (int i = 0, n = rule.actions.size(); i < n; i++) {
+			ActionAST act = rule.actions.get(i);
+			if (act == null || act.getType() != ANTLRParser.ACTION) {
+				continue;
+			}
+			String txt = act.getText();
+			if (txt == null || !"{}".equals(txt.trim())) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -124,13 +150,32 @@ final class BoundedLL2Lookahead {
 	 * @return post-step-1 nodes, or {@code null} if unsafe/inconclusive
 	 */
 	static List<StepNode> collectAfterToken(ATN atn, ATNState start, int tokenType) {
-		return collectAfterToken(atn, start, tokenType, null);
+		return collectAfterToken(atn, start, tokenType, null, false);
 	}
 
 	static List<StepNode> collectAfterToken(ATN atn,
 											ATNState start,
 											int tokenType,
 											BitSet allowedSyntheticActionRules)
+	{
+		return collectAfterToken(atn, start, tokenType, allowedSyntheticActionRules, false);
+	}
+
+	/**
+	 * Collects all {@code (targetState, ctx, depth)} nodes reached immediately
+	 * after consuming {@code tokenType} from {@code start}. When
+	 * {@code allowDepth0PrecedencePred} is {@code true} (strictly for
+	 * precedence operator alternatives already proven by
+	 * {@link JavaPrecedenceSwitchOptimizer#inspectUnambiguousPrefixPrec}),
+	 * depth-0 {@link PrecedencePredicateTransition}s before {@code tokenType}
+	 * are traversed; post-{@code tokenType} {@link #computeLook} always blocks
+	 * all depth-0 predicates.
+	 */
+	static List<StepNode> collectAfterToken(ATN atn,
+											ATNState start,
+											int tokenType,
+											BitSet allowedSyntheticActionRules,
+											boolean allowDepth0PrecedencePred)
 	{
 		Deque<StepNode> stack = new ArrayDeque<StepNode>();
 		Set<StepNode> visited = new HashSet<StepNode>();
@@ -161,7 +206,10 @@ final class BoundedLL2Lookahead {
 			for (int i = 0, n = s.getNumberOfTransitions(); i < n; i++) {
 				Transition t = s.transition(i);
 				if (t instanceof AbstractPredicateTransition) {
-					if (isBlockedPredicate(t, edgeDepth)) {
+					boolean allowedDepth0Prec = allowDepth0PrecedencePred
+						&& edgeDepth == 0
+						&& t instanceof PrecedencePredicateTransition;
+					if (!allowedDepth0Prec && isBlockedPredicate(t, edgeDepth)) {
 						return null;
 					}
 					StepNode next = new StepNode(t.target, cur.ctx, edgeDepth);

@@ -6,12 +6,10 @@
 
 package org.antlr.v4.runtime.atn;
 
+import org.antlr.v4.runtime.RuntimeTreeSupport;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.lang.ref.SoftReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -76,43 +74,8 @@ final class ThreadScratchPool {
 	private ThreadScratchPool() {
 	}
 
-	/**
-	 * Lazy holder isolating {@link MethodHandles} lookup for JDK 21+
-	 * {@code Thread.isVirtual()} so platform-thread workloads running plain
-	 * {@link Thread} instances never trigger {@code LambdaForm} class
-	 * generation during cold startup.
-	 */
-	private static final class VirtualThreadDetector {
-		@Nullable
-		static final MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
-
-		@Nullable
-		private static MethodHandle resolveIsVirtualHandle() {
-			try {
-				return MethodHandles.publicLookup().findVirtual(
-					Thread.class, "isVirtual", MethodType.methodType(boolean.class));
-			}
-			catch (NoSuchMethodException | IllegalAccessException e) {
-				return null;
-			}
-		}
-	}
-
 	static boolean isCurrentThreadVirtual() {
-		Thread current = Thread.currentThread();
-		if (current.getClass() == Thread.class) {
-			return false;
-		}
-		MethodHandle mh = VirtualThreadDetector.IS_VIRTUAL_MH;
-		if (mh == null) {
-			return false;
-		}
-		try {
-			return (boolean) mh.invokeExact(current);
-		}
-		catch (Throwable t) {
-			return false;
-		}
+		return RuntimeTreeSupport.isCurrentThreadVirtual();
 	}
 
 	static int computeVirtualPoolSize(int processors) {

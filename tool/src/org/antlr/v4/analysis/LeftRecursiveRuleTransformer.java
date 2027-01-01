@@ -7,7 +7,6 @@
 package org.antlr.v4.analysis;
 
 import org.antlr.runtime.CommonToken;
-import org.antlr.runtime.RecognitionException;
 import org.antlr.v4.Tool;
 import org.antlr.v4.codegen.CodeGenerator;
 import org.antlr.v4.codegen.Target;
@@ -37,7 +36,6 @@ import org.antlr.v4.tool.ast.RuleAST;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -164,44 +162,14 @@ public class LeftRecursiveRuleTransformer {
 		//tool.log("grammar", ruleAST.toStringTree());
 		GrammarAST prevRuleAST = r.ast;
 		String ruleName = prevRuleAST.getChild(0).getText();
-		boolean deferJava = canDeferJavaTemplates(language);
-		final String newRuleText;
-		final List<LeftRecursiveRuleAltInfo> primaryAlts;
-		final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> binAlts;
-		final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> ternAlts;
-		final LinkedHashMap<Integer, LeftRecursiveRuleAltInfo> sufAlts;
-		final List<Tuple2<GrammarAST, String>> lrLabels;
-		if (deferJava) {
-			DirectLeftRecursiveRuleAnalyzer direct =
-				new DirectLeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName);
-			if (!direct.analyzeRule(prevRuleAST)) {
-				return false;
-			}
-			newRuleText = direct.renderJavaArtificialOpPrecRule();
-			primaryAlts = direct.prefixAndOtherAlts;
-			binAlts = direct.binaryAlts;
-			ternAlts = direct.ternaryAlts;
-			sufAlts = direct.suffixAlts;
-			lrLabels = direct.leftRecursiveRuleRefLabels;
+		DirectLeftRecursiveRuleAnalyzer direct =
+			new DirectLeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName);
+		if (!direct.analyzeRule(prevRuleAST)) {
+			return false;
 		}
-		else {
-			LeftRecursiveRuleAnalyzer leftRecursiveRuleWalker =
-				new LeftRecursiveRuleAnalyzer(prevRuleAST, tool, ruleName, language, false);
-			boolean isLeftRec;
-			try {
-				isLeftRec = leftRecursiveRuleWalker.rec_rule();
-			}
-			catch (RecognitionException re) {
-				isLeftRec = false; // didn't match; oh well
-			}
-			if ( !isLeftRec ) return false;
-			newRuleText = leftRecursiveRuleWalker.getArtificialOpPrecRule();
-			primaryAlts = leftRecursiveRuleWalker.prefixAndOtherAlts;
-			binAlts = leftRecursiveRuleWalker.binaryAlts;
-			ternAlts = leftRecursiveRuleWalker.ternaryAlts;
-			sufAlts = leftRecursiveRuleWalker.suffixAlts;
-			lrLabels = leftRecursiveRuleWalker.leftRecursiveRuleRefLabels;
-		}
+		final String newRuleText = canDeferJavaTemplates(language)
+			? direct.renderJavaArtificialOpPrecRule()
+			: LeftRecursiveRuleAnalyzer.renderArtificialOpPrecRule(direct, language);
 
 		// Before replacing the AST, make sure to preserve the baseContext option
 		r.setBaseContext(r.getBaseContext());
@@ -235,15 +203,14 @@ public class LeftRecursiveRuleTransformer {
 
 		// track recursive alt info for codegen
 		r.recPrimaryAlts = new ArrayList<LeftRecursiveRuleAltInfo>();
-		r.recPrimaryAlts.addAll(primaryAlts);
+		r.recPrimaryAlts.addAll(direct.prefixAndOtherAlts);
 		if (r.recPrimaryAlts.isEmpty()) {
 			tool.errMgr.grammarError(ErrorType.NO_NON_LR_ALTS, g.fileName, ((GrammarAST)r.ast.getChild(0)).getToken(), r.name);
 		}
 
 		r.recOpAlts = new OrderedHashMap<Integer, LeftRecursiveRuleAltInfo>();
-		r.recOpAlts.putAll(binAlts);
-		r.recOpAlts.putAll(ternAlts);
-		r.recOpAlts.putAll(sufAlts);
+		r.recOpAlts.putAll(direct.binaryAlts);
+		r.recOpAlts.putAll(direct.suffixAlts);
 
 		// walk alt info records and set their altAST to point to appropriate ALT subtree
 		// from freshly created AST
@@ -260,15 +227,15 @@ public class LeftRecursiveRuleTransformer {
 
 		// define labels on recursive rule refs we delete; they don't point to nodes of course
 		// these are so $label in action translation works
-		for (Tuple2<GrammarAST,String> pair : lrLabels) {
+		for (Tuple2<GrammarAST,String> pair : direct.leftRecursiveRuleRefLabels) {
 			GrammarAST labelNode = pair.getItem1();
 			GrammarAST labelOpNode = (GrammarAST)labelNode.getParent();
 			GrammarAST elementNode = (GrammarAST)labelOpNode.getChild(1);
 			LabelElementPair lp = new LabelElementPair(g, labelNode, elementNode, labelOpNode.getType());
 			r.alt[1].labelDefs.map(labelNode.getText(), lp);
 		}
-		// copy to rule from walker
-		r.leftRecursiveRuleRefLabels = lrLabels;
+		// copy to rule from analyzer
+		r.leftRecursiveRuleRefLabels = direct.leftRecursiveRuleRefLabels;
 
 		if (tool.log) {
 			tool.log("grammar", "added: "+t.toStringTree());

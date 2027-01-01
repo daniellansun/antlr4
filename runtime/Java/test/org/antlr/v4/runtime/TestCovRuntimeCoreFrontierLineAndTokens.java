@@ -356,22 +356,22 @@ public class TestCovRuntimeCoreFrontierLineAndTokens {
 			}
 			assertEquals(Token.EOF, ctsByte.LA(1));
 
-			// Direct nextByteToken & scanAsciiBytesToken edge guards (non-default channel, _hitEOF, non-ASCII, bare '\r', trailing WS to EOF)
+			// Direct nextStreamToken & scanAsciiBytesToken edge guards (non-default channel, _hitEOF, non-ASCII, bare '\r', trailing WS to EOF)
 			CodePointCharStream.CodePoint8BitCharStream raw8 =
 				(CodePointCharStream.CodePoint8BitCharStream) CodePointCharStream.fromBuffer(
 					CodePointBuffer.withBytes(ByteBuffer.wrap("   if  foo  \r\n  bar   ".getBytes(StandardCharsets.ISO_8859_1))));
 			Lexer lb2 = makeLexer(atn, raw8);
-			assertNull(CodePointByteFrontierScanner.nextByteToken(lb2, raw8, Lexer.HIDDEN, true, 0));
+			assertNull(CodePointFrontierScanner.nextStreamToken(lb2, raw8, Lexer.HIDDEN, true, 0, false));
 			// Warm up DFA start state via one nextToken call so ds0 != null
 			CommonToken first = (CommonToken) lb2.nextToken();
 			assertNotNull(first);
 			// Non-null recog._token guard returns null; clearing _token enables full byte frontier scan!
-			assertNull(CodePointByteFrontierScanner.nextByteToken(lb2, raw8, Token.DEFAULT_CHANNEL, true, 1));
+			assertNull(CodePointFrontierScanner.nextStreamToken(lb2, raw8, Token.DEFAULT_CHANNEL, true, 1, false));
 			lb2._token = null;
 			DFA dfa = atn.modeToDFA[0];
 			DFAState ds0 = dfa.s0.get();
 			assertNotNull(ds0);
-			CommonToken t2 = CodePointByteFrontierScanner.nextByteToken(lb2, raw8, Token.DEFAULT_CHANNEL, true, 1);
+			CommonToken t2 = CodePointFrontierScanner.nextStreamToken(lb2, raw8, Token.DEFAULT_CHANNEL, true, 1, false);
 			assertNotNull(t2);
 			assertEquals(atn == atnHiddenWs ? T_KW : T_ID, t2.getType());
 			// emitToken == false (PACKED_PREPARED) path + trailing-WS-to-EOF bailout
@@ -455,22 +455,109 @@ public class TestCovRuntimeCoreFrontierLineAndTokens {
 			@Override public int getSegmentCount() { return 1; }
 			@Override public String getSegment(int index) { return aotB64; }
 		});
-		// With s0 == null (fresh ATN!), nextStringToken dispatches directly into nextAotStringToken!
+		// With s0 == null (fresh ATN!), nextStreamToken dispatches directly into nextAotStringToken!
 		CodePointCharStream.CodePointStringCharStream aotIn =
 			(CodePointCharStream.CodePointStringCharStream) CharStreams.fromString("aa");
 		Lexer aotLex = makeLexer(aotAtn, aotIn);
-		CommonToken aotTok1 = CodePointFrontierScanner.nextStringToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 7);
+		CommonToken aotTok1 = CodePointFrontierScanner.nextStreamToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 7, false);
 		assertNotNull(aotTok1);
 		assertEquals(T_ID, aotTok1.getType());
 		assertEquals(7, aotTok1.getTokenIndex());
 		assertFalse(aotLex._hitEOF);
-		CommonToken aotTok2 = CodePointFrontierScanner.nextStringToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 8);
+		CommonToken aotTok2 = CodePointFrontierScanner.nextStreamToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 8, false);
 		assertNotNull(aotTok2);
 		assertEquals(T_ID, aotTok2.getType());
 		assertEquals(8, aotTok2.getTokenIndex());
 		assertTrue(aotLex._hitEOF);
 		// Third call with _hitEOF == true returns null cleanly
-		assertNull(CodePointFrontierScanner.nextStringToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 9));
+		assertNull(CodePointFrontierScanner.nextStreamToken(aotLex, aotIn, Token.DEFAULT_CHANNEL, true, 9, false));
+
+		// 6. Regression: AOT clearDFA() (ds0 == null) + CommonTokenStream(discardOffChannel=false) with leading HIDDEN '#'
+		//    must NEVER return the hidden token as LT(1), must buffer it on HIDDEN channel, and must keep
+		//    discardOffChannel=true and SlidingWindowTokenStream(discardOffChannel=false) working via AOT!
+		ATN aotHidAtn = buildFrontierLexerAtn(true, false);
+		final String aotHidB64 = buildMinimalAotV2WithHiddenBase64(T_ID, T_HID);
+		org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.register(aotHidAtn, new org.antlr.v4.runtime.dfa.StaticLexerDfaSupport.BlobSource() {
+			@Override public int getSegmentCount() { return 1; }
+			@Override public String getSegment(int index) { return aotHidB64; }
+		});
+		// 6a. CommonTokenStream (discardOffChannel=false): nextStreamToken(allowOffChannel=false) returns null on ds0==null
+		aotHidAtn.clearDFA();
+		CommonTokenStream aotCts = new CommonTokenStream(makeLexer(aotHidAtn, CharStreams.fromString("#a#a")));
+		assertEquals(T_ID, aotCts.LT(1).getType());
+		assertEquals(Token.DEFAULT_CHANNEL, aotCts.LT(1).getChannel());
+		assertEquals(T_HID, aotCts.get(0).getType());
+		assertEquals(Lexer.HIDDEN, aotCts.get(0).getChannel());
+		aotCts.consume();
+		assertEquals(T_ID, aotCts.LT(1).getType());
+		assertEquals(Lexer.HIDDEN, aotCts.get(2).getChannel());
+		aotCts.consume();
+		assertEquals(Token.EOF, aotCts.LT(1).getType());
+
+		// 6b. CommonTokenStream (discardOffChannel=true): AOT skips leading HIDDEN '#' in place with ds0 still null
+		aotHidAtn.clearDFA();
+		CommonTokenStream aotDiscardCts = new CommonTokenStream(makeLexer(aotHidAtn, CharStreams.fromString("#a#a")));
+		aotDiscardCts.setDiscardOffChannelTokens(true);
+		assertEquals(T_ID, aotDiscardCts.LT(1).getType());
+		assertEquals(Token.DEFAULT_CHANNEL, aotDiscardCts.LT(1).getChannel());
+		assertNull("discardOffChannel=true AOT path must not build live DFA s0", aotHidAtn.modeToDFA[0].s0.get());
+		aotDiscardCts.consume();
+		assertEquals(T_ID, aotDiscardCts.LT(1).getType());
+		aotDiscardCts.consume();
+		assertEquals(Token.EOF, aotDiscardCts.LT(1).getType());
+
+		// 6c. SlidingWindowTokenStream (discardOffChannel=false, allowOffChannel=true): buffers HIDDEN '#' and exposes 'a'
+		aotHidAtn.clearDFA();
+		SlidingWindowTokenStream aotSw = new SlidingWindowTokenStream(
+			makeLexer(aotHidAtn, CharStreams.fromString("#a#a")), Token.DEFAULT_CHANNEL, false);
+		assertEquals(T_ID, aotSw.LT(1).getType());
+		assertEquals(Lexer.HIDDEN, aotSw.get(0).getChannel());
+		aotSw.consume();
+		assertEquals(T_ID, aotSw.LT(1).getType());
+		assertEquals(Lexer.HIDDEN, aotSw.get(2).getChannel());
+		aotSw.consume();
+		assertEquals(Token.EOF, aotSw.LT(1).getType());
+	}
+
+	/**
+	 * Format v2 AOT lexer blob accepting 1-char {@code '#'} on {@link Lexer#HIDDEN}
+	 * ({@code hidType}) and 1-char {@code 'a'} on {@link Token#DEFAULT_CHANNEL} ({@code plainType}).
+	 */
+	private static String buildMinimalAotV2WithHiddenBase64(int plainType, int hidType) {
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+		out.write('A'); out.write('L'); out.write(2);
+		writeVarUInt(out, 1); // numModes = 1
+		out.write(1);         // mode 0 present
+		writeVarUInt(out, 1); // numNonTerminal = 1
+		writeVarUInt(out, 2); // numStates = 2 (state 1 = start, state 2 = '#' HIDDEN terminal)
+		out.write(0);         // flagsRaw = 0
+		writeVarUInt(out, 1); // fastHiddenChannel = -1
+		writeVarUInt(out, 0); // fastHiddenEmitWord = 0
+		writeVarUInt(out, 0); // fastSkipLo = 0
+		writeVarUInt(out, 0); // fastHiddenLo = 0
+		// stateMeta[1]: start state (0); stateMeta[2]: KIND_CHANNEL (3 << 16) | (1 << 20) | hidType
+		writeVarUInt(out, 0);
+		writeVarUInt(out, (3 << 16) | (1 << 20) | hidType);
+		writeVarUInt(out, 0); // ef2Count = 0
+		// startTrans[128]: 35 zeros, '#' (35) = -(2048 + 2) = -2050, 61 zeros (36..96), 'a' (97) = -2 - plainType, 30 zeros
+		int hidEdge = -(2048 + 2);
+		int zzHid = (hidEdge << 1) ^ (hidEdge >> 31);
+		int horizEdge = -2 - plainType;
+		int zzHoriz = (horizEdge << 1) ^ (horizEdge >> 31);
+		writeVarUInt(out, (34 << 1)); writeVarUInt(out, 0);          // 35 zeros (0..34)
+		writeVarUInt(out, (0 << 1) | 1); writeVarUInt(out, zzHid);   // 1 literal: '#' non-plain terminal state 2
+		writeVarUInt(out, (60 << 1)); writeVarUInt(out, 0);          // 61 zeros (36..96)
+		writeVarUInt(out, (0 << 1) | 1); writeVarUInt(out, zzHoriz); // 1 literal: 'a' 1-char plain
+		writeVarUInt(out, (29 << 1)); writeVarUInt(out, 0);          // 30 zeros (98..127)
+		out.write(1);         // useDirect = 1
+		writeVarUInt(out, 0); // classShift = 0
+		writeVarUInt(out, 1); // numClasses = 1
+		writeVarUInt(out, (127 << 1)); out.write(0);
+		writeVarUInt(out, 1); // numUniqueRows = 1
+		writeVarUInt(out, 0); writeVarUInt(out, 0);
+		writeVarUInt(out, 0); writeVarUInt(out, 0);
+		out.write(0);         // hasEf8 = 0
+		return java.util.Base64.getEncoder().encodeToString(out.toByteArray());
 	}
 
 	/**

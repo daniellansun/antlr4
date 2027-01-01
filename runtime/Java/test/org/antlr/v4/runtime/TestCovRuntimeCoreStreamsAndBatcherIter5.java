@@ -363,8 +363,7 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 		assertEquals(1, cleanPacked.typeAtFast(0)); // chunks==null, packedDeltaChunks==null, size!=packedSize (L682)!
 		assertEquals(0, cleanPacked.channelAtFast(0)); // L718!
 
-		// 2. SlidingWindowTokenStream L563 (appendFetched exceeding maxBufferedTokens)
-		//    and SlidingWindowTokenSupport L29, L98, L103!
+		// 2. SlidingWindowTokenStream.reserveSlot() enforcing maxBufferedTokens before token consumption/page alloc
 		ListTokenSource src = new ListTokenSource(Arrays.<Token>asList(
 			new CommonToken(1, "a"), new CommonToken(2, "b"), new CommonToken(Token.EOF, "<EOF>")
 		));
@@ -373,7 +372,7 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 		assertEquals(1, sw.LA(1));
 		assertEquals(2, sw.LA(2));
 		try {
-			sw.appendFetched(new CommonToken(1, "overflow"), false);
+			sw.reserveSlot();
 			fail("expected ParseCancellationException");
 		}
 		catch (ParseCancellationException expected) {
@@ -512,5 +511,57 @@ public class TestCovRuntimeCoreStreamsAndBatcherIter5 {
 		// Unpaired high surrogate at final index (i + 1 == len -> L379!)
 		String san = ErrorMessageContext.sanitize("abc\uD83D", 16);
 		assertTrue(san.contains("\\uD83D") || san.contains("\\ud83d"));
+	}
+
+	@Test
+	public void testSlidingWindowReserveSlotEvictsAndFailsBeforeNextToken() {
+		final int[] nextTokenCalls = { 0 };
+		TokenSource countingSource = new TokenSource() {
+			@Override
+			public Token nextToken() {
+				int id = nextTokenCalls[0]++;
+				CommonToken tok = new CommonToken(1, "t" + id);
+				tok.setTokenIndex(id);
+				return tok;
+			}
+			@Override public int getLine() { return 1; }
+			@Override public int getCharPositionInLine() { return 0; }
+			@Override public CharStream getInputStream() { return null; }
+			@Override public String getSourceName() { return "cnt"; }
+			@Override public void setTokenFactory(TokenFactory factory) { }
+			@Override public TokenFactory getTokenFactory() { return CommonTokenFactory.DEFAULT; }
+		};
+		SlidingWindowTokenStream sw = new SlidingWindowTokenStream(countingSource);
+		sw.setMaxBufferedTokens(256);
+		int pin = sw.mark();
+		// Fill exactly 256 tokens (pinned so none can be evicted)
+		assertEquals(1, sw.LA(256));
+		assertEquals(256, nextTokenCalls[0]);
+		// 257th token MUST fail in reserveSlot() BEFORE calling tokenSource.nextToken()!
+		try {
+			sw.LA(257);
+			fail("Expected IllegalStateException when pinned window hits maxBufferedTokens");
+		}
+		catch (IllegalStateException expected) {
+			assertTrue(expected.getMessage().contains("maxBufferedTokens"));
+		}
+		assertEquals("reserveSlot() must throw strictly before invoking nextToken()", 256, nextTokenCalls[0]);
+
+		// Advance cursor across full page and release pin: reserveSlot() now evicts page 0 before fetching!
+		for (int i = 0; i < 256; i++) {
+			sw.consume();
+		}
+		sw.release(pin);
+		assertEquals(1, sw.LA(1));
+		assertEquals(257, nextTokenCalls[0]);
+		assertEquals(256, sw.getBaseIndex());
+
+		// Also exercise reserveSlotSlow succeeding after evictIfReady() frees a full page!
+		SlidingWindowTokenStream sw2 = new SlidingWindowTokenStream(countingSource);
+		sw2.setMaxBufferedTokens(256);
+		assertEquals(1, sw2.LA(256));
+		sw2.currentIndex = 256;
+		sw2.reserveSlot();
+		assertEquals(256, sw2.getBaseIndex());
 	}
 }

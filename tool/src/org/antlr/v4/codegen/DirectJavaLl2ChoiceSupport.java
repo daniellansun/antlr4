@@ -14,8 +14,6 @@ import org.antlr.v4.codegen.model.Parser;
 import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.StarBlock.DirectPrecSwitch;
 import org.antlr.v4.codegen.model.StarBlock.PrecCase;
-import org.antlr.v4.codegen.model.StarBlock.PrecLl2Arm;
-import org.antlr.v4.codegen.model.StarBlock.PrecMaskCase;
 
 import java.io.IOException;
 import java.util.List;
@@ -167,44 +165,7 @@ final class DirectJavaLl2ChoiceSupport {
 		emitPrecSignature(w, precPrefix, dps.outerDecision, driverTypeName, driverVar, true);
 		w.ln("\tswitch (_la) {");
 		for (int i = 0, n = dps.ll2Arms.size(); i < n; i++) {
-			PrecLl2Arm arm = dps.ll2Arms.get(i);
-			if (arm.innerMaskCases.isEmpty()) {
-				w.s("\tcase ").s(arm.tokenName).ln(":")
-					.s("\t\tswitch (").s(la2Expr).ln(") {");
-				for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
-					w.s("\t\t");
-					emitPrecCaseLabels(w, arm.innerCases.get(j));
-					w.nl();
-				}
-				w.ln("\t\t}")
-					.ln("\t\tbreak;");
-			}
-			else {
-				w.s("\tcase ").s(arm.tokenName).ln(": {")
-					.s("\t\tint _la2 = ").s(la2Expr).ln(";");
-				if (arm.innerCases.size() == 1 && arm.innerCases.get(0).tokenNames.size() <= 2) {
-					w.s("\t\t");
-					emitPrecEqualityReturn(w, "_la2", arm.innerCases.get(0));
-					w.nl();
-				}
-				else if (!arm.innerCases.isEmpty()) {
-					w.ln("\t\tswitch (_la2) {");
-					for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
-						w.s("\t\t");
-						emitPrecCaseLabels(w, arm.innerCases.get(j));
-						w.nl();
-					}
-					w.ln("\t\t}");
-				}
-				for (int j = 0, m = arm.innerMaskCases.size(); j < m; j++) {
-					PrecMaskCase pmc = arm.innerMaskCases.get(j);
-					w.s("\t\tif (");
-					DirectJavaActionEmitter.emitTestSetInline(w, pmc.test);
-					w.s(") return _p <= ").i(pmc.prec).s(" ? ").i(pmc.altNum).ln(" : 0;");
-				}
-				w.ln("\t\tbreak;")
-					.ln("\t}");
-			}
+			emitCollisionArm(w, "\t", dps.ll2Arms.get(i), la2Expr, "break;");
 		}
 		w.ln("\t}")
 			.s("\treturn ").s(fallbackExpr).ln(";")
@@ -218,18 +179,8 @@ final class DirectJavaLl2ChoiceSupport {
 			}
 			w.s("case ").s(c.tokenNames.get(j)).c(':');
 		}
-		w.s(" return _p <= ").i(c.prec).s(" ? ").i(c.altNum).s(" : 0;");
-	}
-
-	private static void emitPrecEqualityReturn(DirectJavaWriter w, String varName, PrecCase c) throws IOException {
-		w.s("if (");
-		for (int i = 0, n = c.tokenNames.size(); i < n; i++) {
-			if (i > 0) {
-				w.s(" || ");
-			}
-			w.s(varName).s("==").s(c.tokenNames.get(i));
-		}
-		w.s(") return _p <= ").i(c.prec).s(" ? ").i(c.altNum).s(" : 0;");
+		w.c(' ');
+		emitReturnExpr(w, c.prec, c.altNum);
 	}
 
 	static void emitDirectLl2Switch(DirectJavaWriter w, DirectLL2Switch s) throws IOException {
@@ -331,50 +282,64 @@ final class DirectJavaLl2ChoiceSupport {
 	{
 		for (int i = 0, n = directCases.size(); i < n; i++) {
 			w.s("\t\t");
-			DirectJavaOpEmitter.emitDirectLl2Case(w, directCases.get(i));
+			emitDirectCase(w, directCases.get(i));
 			w.nl();
 		}
+		String missStmt = directReturnFallback != null ? ("return " + directReturnFallback + ";") : "break;";
 		for (int i = 0, n = collisionArms.size(); i < n; i++) {
-			emitCollisionArm(w, collisionArms.get(i), la2Expr, directReturnFallback);
+			emitCollisionArm(w, "\t\t", collisionArms.get(i), la2Expr, missStmt);
 		}
 	}
 
 	private static void emitCollisionArm(DirectJavaWriter w,
+										 String indent,
 										 CollisionArm arm,
 										 String la2Expr,
-										 String directReturnFallback) throws IOException {
-		String missStmt = directReturnFallback != null ? ("return " + directReturnFallback + ";") : "break;";
+										 String missStmt) throws IOException
+	{
+		String inner = indent + "\t";
 		if (arm.innerMaskCases.isEmpty()) {
-			w.s("\t\tcase ").s(arm.tokenName).ln(":")
-				.s("\t\t\tswitch (").s(la2Expr).ln(") {");
-			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
-				w.s("\t\t\t");
-				DirectJavaOpEmitter.emitDirectLl2Case(w, arm.innerCases.get(j));
-				w.nl();
-			}
-			w.ln("\t\t\t}")
-				.s("\t\t\t").ln(missStmt);
+			w.s(indent).s("case ").s(arm.tokenName).ln(":")
+				.s(inner).s("switch (").s(la2Expr).ln(") {");
+			emitInnerCases(w, inner, arm.innerCases);
+			w.s(inner).ln("}")
+				.s(inner).ln(missStmt);
 			return;
 		}
-		w.s("\t\tcase ").s(arm.tokenName).ln(": {")
-			.s("\t\t\tint _la2 = ").s(la2Expr).ln(";");
+		w.s(indent).s("case ").s(arm.tokenName).ln(": {")
+			.s(inner).s("int _la2 = ").s(la2Expr).ln(";");
 		if (arm.innerCases.size() == 1 && arm.innerCases.get(0).tokenNames.length <= 2) {
-			w.s("\t\t\t");
+			w.s(inner);
 			emitEqualityReturn(w, "_la2", arm.innerCases.get(0));
 			w.nl();
 		}
 		else if (!arm.innerCases.isEmpty()) {
-			w.ln("\t\t\tswitch (_la2) {");
-			for (int j = 0, m = arm.innerCases.size(); j < m; j++) {
-				w.s("\t\t\t");
-				DirectJavaOpEmitter.emitDirectLl2Case(w, arm.innerCases.get(j));
-				w.nl();
-			}
-			w.ln("\t\t\t}");
+			w.s(inner).ln("switch (_la2) {");
+			emitInnerCases(w, inner, arm.innerCases);
+			w.s(inner).ln("}");
 		}
-		emitMaskReturns(w, "\t\t\t", "_la2", arm.innerMaskCases);
-		w.s("\t\t\t").ln(missStmt)
-			.ln("\t\t}");
+		emitMaskReturns(w, inner, "_la2", arm.innerMaskCases);
+		w.s(inner).ln(missStmt)
+			.s(indent).ln("}");
+	}
+
+	private static void emitInnerCases(DirectJavaWriter w, String indent, List<DirectCase> cases) throws IOException {
+		for (int j = 0, m = cases.size(); j < m; j++) {
+			w.s(indent);
+			emitDirectCase(w, cases.get(j));
+			w.nl();
+		}
+	}
+
+	static void emitDirectCase(DirectJavaWriter w, DirectCase c) throws IOException {
+		for (int i = 0; i < c.tokenNames.length; i++) {
+			if (i > 0) {
+				w.c(' ');
+			}
+			w.s("case ").s(c.tokenNames[i]).c(':');
+		}
+		w.c(' ');
+		emitReturnExpr(w, c.prec, c.altNum);
 	}
 
 	private static void emitEqualityReturn(DirectJavaWriter w, String varName, DirectCase c) throws IOException {
@@ -385,7 +350,8 @@ final class DirectJavaLl2ChoiceSupport {
 			}
 			w.s(varName).s("==").s(c.tokenNames[i]);
 		}
-		w.s(") return ").i(c.altNum).c(';');
+		w.s(") ");
+		emitReturnExpr(w, c.prec, c.altNum);
 	}
 
 	private static void emitMaskReturns(DirectJavaWriter w,
@@ -400,7 +366,18 @@ final class DirectJavaLl2ChoiceSupport {
 				w.s(varName).s("==EOF || ");
 			}
 			DirectJavaActionEmitter.emitTestSetInline(w, mc.test);
-			w.s(") return ").i(mc.altNum).ln(";");
+			w.s(") ");
+			emitReturnExpr(w, mc.prec, mc.altNum);
+			w.nl();
+		}
+	}
+
+	private static void emitReturnExpr(DirectJavaWriter w, int prec, int altNum) throws IOException {
+		if (prec > 0) {
+			w.s("return _p <= ").i(prec).s(" ? ").i(altNum).s(" : 0;");
+		}
+		else {
+			w.s("return ").i(altNum).c(';');
 		}
 	}
 }

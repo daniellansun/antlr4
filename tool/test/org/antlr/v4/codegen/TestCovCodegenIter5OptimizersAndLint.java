@@ -302,13 +302,13 @@ public class TestCovCodegenIter5OptimizersAndLint {
 		List<ActionAST> savedRuleActs = rAlt2.actions;
 		try {
 			rAlt2.actions = null;
-			assertTrue(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(rAlt2));
+			assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(rAlt2));
 			rAlt2.actions = Collections.<ActionAST>singletonList(null);
-			assertTrue(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(rAlt2));
+			assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(rAlt2));
 			rAlt2.actions = Collections.<ActionAST>singletonList(
 				new org.antlr.v4.tool.ast.PredAST(
 					new org.antlr.runtime.CommonToken(org.antlr.v4.parse.ANTLRParser.SEMPRED, "true")));
-			assertTrue(BoundedLL2PrecedenceOptimizer.hasOnlySyntheticEmptyActions(rAlt2));
+			assertTrue(BoundedLL2Lookahead.hasOnlySyntheticEmptyActions(rAlt2));
 		}
 		finally {
 			rAlt2.actions = savedRuleActs;

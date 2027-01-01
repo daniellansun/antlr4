@@ -10,35 +10,30 @@ import org.antlr.v4.codegen.target.JavaTargetProvider;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Method;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Fail-closed {@link TargetProvider} SPI discovery helper extracted from
- * {@link CodeGenerator} to avoid loading {@link ServiceLoader}, JDK streams,
- * and {@code jimage} module readers on standard non-modular CLI classpath runs
- * where built-in {@link JavaTargetProvider} is the sole registered provider.
+ * {@link CodeGenerator} to avoid loading {@link ServiceLoader} on standard
+ * non-modular application-classloader runs where built-in
+ * {@link JavaTargetProvider} is the sole registered provider.
  */
 final class TargetProviderDiscovery {
 	static final String SERVICE_RESOURCE = "META-INF/services/org.antlr.v4.codegen.TargetProvider";
 	static final String BUILTIN_PROVIDER_CLASS = "org.antlr.v4.codegen.target.JavaTargetProvider";
-	static final int MAX_FAST_CLASSPATH_ENTRIES = 16;
-	private static final int MAX_SPI_OR_MANIFEST_BYTES = 65536;
+	static final int MAX_SERVICE_RESOURCES = 64;
+	static final int MAX_SPI_BYTES = 65536;
 	private static final int MAX_CONSECUTIVE_SPI_ERRORS = 64;
 
 	private TargetProviderDiscovery() {
@@ -57,43 +52,21 @@ final class TargetProviderDiscovery {
 		if (!isStandardNonModularAppLoader(cl)) {
 			return null;
 		}
-		String classpath = System.getProperty("java.class.path");
-		return tryScanClasspathForBuiltInOnly(classpath);
+		return inspectServiceResources(cl);
 	}
 
 	@Nullable
-	static Map<String, WeakReference<Class<? extends TargetProvider>>> tryScanClasspathForBuiltInOnly(
-			@Nullable String classpath)
-	{
-		if (classpath == null || classpath.isEmpty()) {
-			return null;
-		}
-		List<String> entries = splitClasspath(classpath, File.pathSeparatorChar);
-		if (entries == null || entries.isEmpty()) {
-			return null;
-		}
-		boolean foundBuiltIn = false;
-		byte[] buf = new byte[4096];
-		for (int i = 0, n = entries.size(); i < n; i++) {
-			String entry = entries.get(i);
-			if (entry.indexOf('*') >= 0) {
-				return null;
-			}
-			File f = new File(entry);
-			try {
-				if (!f.exists() || !f.canRead()) {
+	static Map<String, WeakReference<Class<? extends TargetProvider>>> inspectServiceResources(ClassLoader cl) {
+		try {
+			Enumeration<URL> urls = cl.getResources(SERVICE_RESOURCE);
+			boolean foundBuiltIn = false;
+			int resourceCount = 0;
+			byte[] buf = new byte[512];
+			while (urls.hasMoreElements()) {
+				if (++resourceCount > MAX_SERVICE_RESOURCES) {
 					return null;
 				}
-				int status;
-				if (f.isDirectory()) {
-					status = inspectDirectoryEntry(f, buf);
-				}
-				else if (f.isFile()) {
-					status = inspectArchiveEntry(f, buf);
-				}
-				else {
-					return null;
-				}
+				int status = inspectServiceUrl(urls.nextElement(), buf);
 				if (status < 0) {
 					return null;
 				}
@@ -101,16 +74,30 @@ final class TargetProviderDiscovery {
 					foundBuiltIn = true;
 				}
 			}
-			catch (IOException | SecurityException ignored) {
+			if (!foundBuiltIn) {
 				return null;
 			}
+			return Collections.<String, WeakReference<Class<? extends TargetProvider>>>singletonMap(
+				CodeGenerator.DEFAULT_LANGUAGE,
+				new WeakReference<Class<? extends TargetProvider>>(JavaTargetProvider.class));
 		}
-		if (!foundBuiltIn) {
+		catch (IOException | SecurityException ignored) {
 			return null;
 		}
-		return Collections.<String, WeakReference<Class<? extends TargetProvider>>>singletonMap(
-			CodeGenerator.DEFAULT_LANGUAGE,
-			new WeakReference<Class<? extends TargetProvider>>(JavaTargetProvider.class));
+	}
+
+	static int inspectServiceUrl(URL url, byte[] buf) throws IOException {
+		if (url == null) {
+			return -1;
+		}
+		String proto = url.getProtocol();
+		if (!"file".equals(proto) && !"jar".equals(proto)) {
+			return -1;
+		}
+		try (InputStream in = url.openStream()) {
+			byte[] data = readBounded(in, buf);
+			return data == null ? -1 : parseServiceFile(data);
+		}
 	}
 
 	private static boolean isStandardNonModularAppLoader(@Nullable ClassLoader cl) {
@@ -121,23 +108,21 @@ final class TargetProviderDiscovery {
 			if (cl != ClassLoader.getSystemClassLoader() || cl != CodeGenerator.class.getClassLoader()) {
 				return false;
 			}
+			if (!isStandardAppLoaderName(cl.getClass().getName())) {
+				return false;
+			}
+			return !isSet("jdk.module.path")
+				&& !isSet("jdk.module.upgrade.path")
+				&& !isSet("jdk.module.main");
 		}
 		catch (SecurityException ignored) {
 			return false;
 		}
-		String loaderName = cl.getClass().getName();
-		if (!"sun.misc.Launcher$AppClassLoader".equals(loaderName)
-				&& !"jdk.internal.loader.ClassLoaders$AppClassLoader".equals(loaderName)) {
-			return false;
-		}
-		// Reject JDK 8 extension dirs and any module/bootclasspath override so SPI can never be bypassed.
-		if (System.getProperty("java.ext.dirs") != null
-				|| isSet("jdk.module.path")
-				|| isSet("jdk.module.upgrade.path")
-				|| isSet("jdk.boot.class.path.append")) {
-			return false;
-		}
-		return !isNamedModule(CodeGenerator.class);
+	}
+
+	static boolean isStandardAppLoaderName(String loaderName) {
+		return "sun.misc.Launcher$AppClassLoader".equals(loaderName)
+			|| "jdk.internal.loader.ClassLoaders$AppClassLoader".equals(loaderName);
 	}
 
 	private static boolean isSet(String prop) {
@@ -145,145 +130,19 @@ final class TargetProviderDiscovery {
 		return val != null && !val.isEmpty();
 	}
 
-	private static boolean isNamedModule(Class<?> cls) {
-		if ("1.8".equals(System.getProperty("java.specification.version"))) {
-			return false;
-		}
-		try {
-			Method getModule = Class.class.getMethod("getModule");
-			Object module = getModule.invoke(cls);
-			if (module == null) {
-				return false;
-			}
-			Method isNamed = module.getClass().getMethod("isNamed");
-			return Boolean.TRUE.equals(isNamed.invoke(module));
-		}
-		catch (ReflectiveOperationException | RuntimeException ex) {
-			// Fail closed if module state cannot be determined cleanly.
-			return true;
-		}
-	}
-
-	@Nullable
-	private static List<String> splitClasspath(String classpath, char sep) {
-		List<String> out = new ArrayList<String>(4);
-		int len = classpath.length();
-		int start = 0;
-		for (int i = 0; i <= len; i++) {
-			if (i == len || classpath.charAt(i) == sep) {
-				if (i == start) {
-					return null;
-				}
-				if (out.size() >= MAX_FAST_CLASSPATH_ENTRIES) {
-					return null;
-				}
-				out.add(classpath.substring(start, i));
-				start = i + 1;
-			}
-		}
-		return out;
-	}
-
-	/**
-	 * Returns {@code 0} if no service file exists, {@code 1} if only the built-in
-	 * {@link JavaTargetProvider} is listed, or {@code -1} to fail closed.
-	 */
-	private static int inspectDirectoryEntry(File dir, byte[] buf) throws IOException {
-		File svc = new File(dir, SERVICE_RESOURCE);
-		if (!svc.exists()) {
-			return 0;
-		}
-		if (!svc.isFile() || svc.length() > MAX_SPI_OR_MANIFEST_BYTES) {
-			return -1;
-		}
-		try (InputStream in = new FileInputStream(svc)) {
-			byte[] data = readBounded(in, buf);
-			return data == null ? -1 : parseServiceFile(data);
-		}
-	}
-
-	/**
-	 * Returns {@code 0} if no service entry exists and manifest has no
-	 * {@code Class-Path}, {@code 1} if only the built-in provider is listed,
-	 * or {@code -1} to fail closed.
-	 */
-	private static int inspectArchiveEntry(File jarFile, byte[] buf) throws IOException {
-		try (ZipFile zf = new ZipFile(jarFile)) {
-			ZipEntry manifest = zf.getEntry("META-INF/MANIFEST.MF");
-			if (manifest != null) {
-				try (InputStream min = zf.getInputStream(manifest)) {
-					byte[] mdata = readBounded(min, buf);
-					if (mdata == null || hasManifestClassPathHeader(mdata)) {
-						return -1;
-					}
-				}
-			}
-			ZipEntry svc = zf.getEntry(SERVICE_RESOURCE);
-			if (svc == null) {
-				return 0;
-			}
-			try (InputStream sin = zf.getInputStream(svc)) {
-				byte[] sdata = readBounded(sin, buf);
-				return sdata == null ? -1 : parseServiceFile(sdata);
-			}
-		}
-	}
-
 	@Nullable
 	private static byte[] readBounded(InputStream in, byte[] buf) throws IOException {
-		ByteArrayOutputStream out = new ByteArrayOutputStream(256);
+		ByteArrayOutputStream out = new ByteArrayOutputStream(128);
 		int total = 0;
 		int r;
 		while ((r = in.read(buf)) >= 0) {
 			total += r;
-			if (total > MAX_SPI_OR_MANIFEST_BYTES) {
+			if (total > MAX_SPI_BYTES) {
 				return null;
 			}
 			out.write(buf, 0, r);
 		}
 		return out.toByteArray();
-	}
-
-	static boolean hasManifestClassPathHeader(byte[] data) {
-		int len = data.length;
-		int pos = 0;
-		while (pos < len) {
-			int lineStart = pos;
-			while (pos < len && data[pos] != '\n' && data[pos] != '\r') {
-				pos++;
-			}
-			int lineLen = pos - lineStart;
-			if (lineLen >= 11 && matchesClassPathPrefix(data, lineStart)) {
-				return true;
-			}
-			while (pos < len && (data[pos] == '\n' || data[pos] == '\r')) {
-				pos++;
-			}
-		}
-		return false;
-	}
-
-	private static boolean matchesClassPathPrefix(byte[] data, int off) {
-		// Case-insensitive ASCII match for "class-path:"
-		return eqAsciiLower(data[off], 'c')
-			&& eqAsciiLower(data[off + 1], 'l')
-			&& eqAsciiLower(data[off + 2], 'a')
-			&& eqAsciiLower(data[off + 3], 's')
-			&& eqAsciiLower(data[off + 4], 's')
-			&& data[off + 5] == '-'
-			&& eqAsciiLower(data[off + 6], 'p')
-			&& eqAsciiLower(data[off + 7], 'a')
-			&& eqAsciiLower(data[off + 8], 't')
-			&& eqAsciiLower(data[off + 9], 'h')
-			&& data[off + 10] == ':';
-	}
-
-	private static boolean eqAsciiLower(byte b, char lower) {
-		int c = b & 0xFF;
-		if (c >= 'A' && c <= 'Z') {
-			c += ('a' - 'A');
-		}
-		return c == lower;
 	}
 
 	static int parseServiceFile(byte[] data) {
@@ -292,24 +151,9 @@ final class TargetProviderDiscovery {
 		int pos = 0;
 		boolean foundBuiltIn = false;
 		while (pos < len) {
-			int nl = pos;
-			while (nl < len && text.charAt(nl) != '\n' && text.charAt(nl) != '\r') {
-				nl++;
-			}
-			int end = nl;
-			int comment = text.indexOf('#', pos);
-			if (comment >= 0 && comment < end) {
-				end = comment;
-			}
-			int s = pos;
-			while (s < end && text.charAt(s) <= ' ') {
-				s++;
-			}
-			while (end > s && text.charAt(end - 1) <= ' ') {
-				end--;
-			}
-			if (end > s) {
-				String name = text.substring(s, end);
+			int nl = findLineEnd(text, pos, len);
+			String name = extractServiceEntry(text, pos, nl);
+			if (name != null) {
 				if (!BUILTIN_PROVIDER_CLASS.equals(name)) {
 					return -1;
 				}
@@ -318,6 +162,31 @@ final class TargetProviderDiscovery {
 			pos = nl + 1;
 		}
 		return foundBuiltIn ? 1 : 0;
+	}
+
+	private static int findLineEnd(String text, int start, int len) {
+		int nl = start;
+		while (nl < len && text.charAt(nl) != '\n' && text.charAt(nl) != '\r') {
+			nl++;
+		}
+		return nl;
+	}
+
+	@Nullable
+	private static String extractServiceEntry(String text, int start, int lineEnd) {
+		int end = lineEnd;
+		int comment = text.indexOf('#', start);
+		if (comment >= 0 && comment < end) {
+			end = comment;
+		}
+		int s = start;
+		while (s < end && text.charAt(s) <= ' ') {
+			s++;
+		}
+		while (end > s && text.charAt(end - 1) <= ' ') {
+			end--;
+		}
+		return end > s ? text.substring(s, end) : null;
 	}
 
 	/**

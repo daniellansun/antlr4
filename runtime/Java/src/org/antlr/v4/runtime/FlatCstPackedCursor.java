@@ -41,18 +41,25 @@ final class FlatCstPackedCursor {
 		state.curPageLimit = 0;
 	}
 
-	static int fastLa1(@NotNull CommonTokenStream cts, @NotNull FlatCstParserSupport.SessionState state) {
+	@Nullable
+	private static long[] pageOrNull(@NotNull FlatCstParserSupport.SessionState state, int cur, int reqEnd) {
 		long[] pa = state.curPageA;
-		if (pa != null) {
-			int cur = cts.p;
-			int off = cur - state.curPageBase;
+		if (pa != null && cur >= state.curPageBase && reqEnd < state.curPageLimit) {
 			TokenList list = state.cursorList;
-			if (off >= 0 && cur < state.curPageLimit
-					&& list.packedSize == state.curPackedSize
+			if (list.packedSize == state.curPackedSize
 					&& list.modCountFast() == state.curModCount
 					&& list.chunks == null) {
-				return ((int) ((pa[off] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+				return pa;
 			}
+		}
+		return null;
+	}
+
+	static int fastLa1(@NotNull CommonTokenStream cts, @NotNull FlatCstParserSupport.SessionState state) {
+		int cur = cts.p;
+		long[] pa = pageOrNull(state, cur, cur);
+		if (pa != null) {
+			return ((int) ((pa[cur - state.curPageBase] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
 		}
 		return refreshAndLa1(cts, state);
 	}
@@ -65,23 +72,18 @@ final class FlatCstPackedCursor {
 		if (ttype <= 0 || parser._errHandler != parser.fastNoReportMatchHandler || parser.errorRecoveryMode) {
 			return -1;
 		}
-		long[] pa = state.curPageA;
+		int cur = cts.p;
+		long[] pa = (cts.cachedLT1 == null && cts.cachedLTMinus1 == null)
+			? pageOrNull(state, cur, cur + 1)
+			: null;
 		if (pa != null) {
-			int cur = cts.p;
 			int off = cur - state.curPageBase;
-			TokenList list = state.cursorList;
-			if (off >= 0 && cur + 1 < state.curPageLimit
-					&& list.packedSize == state.curPackedSize
-					&& list.modCountFast() == state.curModCount
-					&& list.chunks == null
-					&& cts.cachedLT1 == null && cts.cachedLTMinus1 == null) {
-				if ((((int) ((pa[off] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) != ttype) {
-					return -1;
-				}
-				if (((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel) {
-					cts.p = cur + 1;
-					return cur;
-				}
+			if ((((int) ((pa[off] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) != ttype) {
+				return -1;
+			}
+			if (((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel) {
+				cts.p = cur + 1;
+				return cur;
 			}
 		}
 		return refreshAndTryMatch(cts, state, ttype);
@@ -94,17 +96,13 @@ final class FlatCstPackedCursor {
 		if (parser._errHandler != parser.fastNoReportMatchHandler || parser.errorRecoveryMode) {
 			return -1;
 		}
-		long[] pa = state.curPageA;
+		int cur = cts.p;
+		long[] pa = (cts.cachedLT1 == null && cts.cachedLTMinus1 == null)
+			? pageOrNull(state, cur, cur + 1)
+			: null;
 		if (pa != null) {
-			int cur = cts.p;
 			int off = cur - state.curPageBase;
-			TokenList list = state.cursorList;
-			if (off >= 0 && cur + 1 < state.curPageLimit
-					&& list.packedSize == state.curPackedSize
-					&& list.modCountFast() == state.curModCount
-					&& list.chunks == null
-					&& cts.cachedLT1 == null && cts.cachedLTMinus1 == null
-					&& ((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel) {
+			if (((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel) {
 				cts.p = cur + 1;
 				return cur;
 			}

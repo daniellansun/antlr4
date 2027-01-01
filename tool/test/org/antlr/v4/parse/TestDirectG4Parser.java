@@ -116,6 +116,61 @@ public class TestDirectG4Parser {
 			"parser grammar ParserOnly;\n"
 			+ "r : 'a' | ;\n";
 		assertExactParity("ParserOnly.g4", parserOnly, null);
+
+		// DR1: valid extended Unicode escapes and // $ANTLRsrc "..." INT directives (top-level + inside action)
+		String dr1Valid =
+			"// $ANTLRsrc \"orig.g4\" 42\n"
+			+ "// $ANTLRsrc\t\"tab.g4\"\f99\n"
+			+ "grammar Dr1Valid;\n"
+			+ "@members { // $ANTLRsrc \"inc.g4\" 7\n int x = 1; }\n"
+			+ "r : '\\u{A}' '\\u{1F600}' '\\u{10FFFF}' 'a\\u{10FFFF}' <TokenOpt=1, BareOpt> ;\n"
+			+ "L : '\\u{1F600}' | [a-z]+ ;\n"
+			+ "// $ANTLRsrc \"eof.g4\" 123";
+		assertExactParity("Dr1Valid.g4", dr1Valid, null);
+	}
+
+	@Test
+	public void testAllRepoGrammarFixturesHaveExactDirectParity() throws Exception {
+		File[] roots = new File[] {
+			new File("tool/test"),
+			new File("test"),
+			new File("runtime/Java/src")
+		};
+		int checked = 0;
+		for (File root : roots) {
+			if (!root.isDirectory()) {
+				continue;
+			}
+			List<File> g4Files = new ArrayList<File>();
+			collectG4Files(root, g4Files);
+			for (File f : g4Files) {
+				String src = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+				Tool refTool = new Tool();
+				refTool.removeListeners();
+				GrammarRootAST ref = Antlr3GrammarParserFallback.parse(
+					refTool, f.getName(), new ANTLRStringStream(src));
+				if (ref != null && !ref.hasErrors && refTool.getNumErrors() == 0) {
+					assertExactParity(f.getName(), src, null);
+					checked++;
+				}
+			}
+		}
+		assertTrue("Expected at least one valid repository .g4 fixture to verify", checked > 0);
+	}
+
+	private static void collectG4Files(File dir, List<File> out) {
+		File[] children = dir.listFiles();
+		if (children == null) {
+			return;
+		}
+		for (File c : children) {
+			if (c.isDirectory()) {
+				collectG4Files(c, out);
+			}
+			else if (c.getName().endsWith(".g4")) {
+				out.add(c);
+			}
+		}
 	}
 
 	@Test
@@ -151,8 +206,22 @@ public class TestDirectG4Parser {
 			"grammar Bad8; r : 'a' @ ;",
 			"grammar Bad9; r : 'a' \u0007 ;",
 			"grammar Bad10; options : 'a' ;",
+			"grammar Bad11; r : 'abcd\\u{1F600}' ;",
+			"grammar Bad12; r : '\\u{1234567}' ;",
+			"grammar Bad13; r : '\\u{}' ;",
+			"grammar Bad14; r : ~{a} ;",
+			"grammar Bad15; r : [a-z] ;",
+			"grammar Bad16; // $ANTLRsrc ",
+			"grammar Bad17; // $ANTLRsrc noquote 1\nr : 'a' ;",
+			"grammar Bad18; // $ANTLRsrc \"f.g\" ",
+			"grammar Bad19; // $ANTLRsrc \"f.g\" abc\nr : 'a' ;",
 			buildDeeplyNestedGrammar(70)
 		};
+
+		// Truncated 4-hex unicode escape at EOF also fails closed cleanly in DirectG4Lexer
+		ANTLRStringStream truncUni = new ANTLRStringStream("grammar BadEofUni; r : '\\u12");
+		assertNull(DirectG4Parser.tryParse(new Tool(), truncUni));
+		assertEquals(0, truncUni.index());
 
 		for (int i = 0; i < fallbackInputs.length; i++) {
 			String src = fallbackInputs[i];
@@ -280,8 +349,14 @@ public class TestDirectG4Parser {
 				for (Map.Entry<String, GrammarAST> e : expOpts.entrySet()) {
 					GrammarAST ev = e.getValue();
 					GrammarAST av = actOpts.get(e.getKey());
-					assertEquals(path + " opt[" + e.getKey() + "].type", ev.getType(), av.getType());
-					assertEquals(path + " opt[" + e.getKey() + "].text", ev.getText(), av.getText());
+					if (ev == null) {
+						assertNull(path + " opt[" + e.getKey() + "]", av);
+					}
+					else {
+						assertNotNull(path + " opt[" + e.getKey() + "]", av);
+						assertEquals(path + " opt[" + e.getKey() + "].type", ev.getType(), av.getType());
+						assertEquals(path + " opt[" + e.getKey() + "].text", ev.getText(), av.getText());
+					}
 				}
 			}
 		}

@@ -36,8 +36,6 @@ import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.StarBlock;
 import org.antlr.v4.codegen.model.StarBlock.DirectPrecSwitch;
 import org.antlr.v4.codegen.model.StarBlock.PrecCase;
-import org.antlr.v4.codegen.model.StarBlock.PrecLl2Arm;
-import org.antlr.v4.codegen.model.StarBlock.PrecMaskCase;
 import org.antlr.v4.codegen.model.Sync;
 import org.antlr.v4.codegen.model.TestSetInline;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
@@ -139,7 +137,7 @@ public class TestCovCodegenLl2AndHugeScanner {
 		// 2. emitDirectPrecSwitch with short[] LL(1) table and EMPTY ll2Arms (direct fallback branch)
 		short[] tbl = new short[]{0, (short) ((2 << 8) | 1), -1};
 		DirectPrecSwitch dpsNoLl2 = new DirectPrecSwitch(
-			5, 1, 20, 4, Collections.<PrecCase>emptyList(), tbl, Collections.<PrecLl2Arm>emptyList());
+			5, 1, 20, 4, Collections.<PrecCase>emptyList(), tbl, Collections.<CollisionArm>emptyList());
 		StringWriter swNoLl2 = new StringWriter();
 		DirectJavaLl2ChoiceSupport.emitDirectPrecSwitch(new DirectJavaWriter(swNoLl2, 72), dpsNoLl2);
 		String noLl2Out = swNoLl2.toString();
@@ -147,23 +145,23 @@ public class TestCovCodegenLl2AndHugeScanner {
 		assertTrue(noLl2Out.contains("return _syncPredict(_pstate, 5) == 1 ? -1 : 0;"));
 		assertFalse(noLl2Out.contains("_precSwitchLl2_5"));
 
-		// 3. emitDirectPrecSwitch with LL(2) arms covering:
-		//    (a) innerMaskCases non-empty + 1 innerCase with 2 tokens (emitPrecEqualityReturn with '||'!),
-		//    (b) innerMaskCases non-empty + 2 innerCases (inner switch(_la2) + PrecMaskCase!),
+		// 3. emitDirectPrecSwitch with unified CollisionArm LL(2) arms covering:
+		//    (a) innerMaskCases non-empty + 1 innerCase with 2 tokens (emitEqualityReturn with '||'!),
+		//    (b) innerMaskCases non-empty + 2 innerCases (inner switch(_la2) + MaskCase with prec!),
 		//    (c) innerMaskCases empty (pure switch(_input.LA(2))!).
 		TestSetInline maskLa2 = new TestSetInline(pf, null, IntervalSet.of(3, 6), 64);
 		maskLa2.varName = "_la2";
-		PrecLl2Arm armEqMask = new PrecLl2Arm("A",
-			Collections.singletonList(new PrecCase(Arrays.asList("B", "C"), 3, 1)),
-			Collections.singletonList(new PrecMaskCase(maskLa2, 4, 2)));
-		PrecLl2Arm armSwitchMask = new PrecLl2Arm("D",
+		CollisionArm armEqMask = new CollisionArm("A",
+			Collections.singletonList(new DirectCase(new String[]{"B", "C"}, 1, 3)),
+			Collections.singletonList(new MaskCase(maskLa2, false, 2, 4)));
+		CollisionArm armSwitchMask = new CollisionArm("D",
 			Arrays.asList(
-				new PrecCase(Collections.singletonList("A"), 2, 1),
-				new PrecCase(Collections.singletonList("B"), 5, 2)),
-			Collections.singletonList(new PrecMaskCase(maskLa2, 6, 3)));
-		PrecLl2Arm armPureSwitch = new PrecLl2Arm("E",
-			Collections.singletonList(new PrecCase(Collections.singletonList("F"), 7, 1)),
-			Collections.<PrecMaskCase>emptyList());
+				new DirectCase(new String[]{"A"}, 1, 2),
+				new DirectCase(new String[]{"B"}, 2, 5)),
+			Collections.singletonList(new MaskCase(maskLa2, false, 3, 6)));
+		CollisionArm armPureSwitch = new CollisionArm("E",
+			Collections.singletonList(new DirectCase(new String[]{"F"}, 1, 7)),
+			Collections.<MaskCase>emptyList());
 		DirectPrecSwitch dpsRich = new DirectPrecSwitch(
 			6, 1, 22, 5, Collections.<PrecCase>emptyList(), tbl,
 			Arrays.asList(armEqMask, armSwitchMask, armPureSwitch));
@@ -171,7 +169,9 @@ public class TestCovCodegenLl2AndHugeScanner {
 		DirectJavaLl2ChoiceSupport.emitDirectPrecSwitch(new DirectJavaWriter(swRich, 72), dpsRich);
 		String richOut = swRich.toString();
 		assertTrue("Expected equality || chain", richOut.contains("_la2==B || _la2==C"));
+		assertTrue("Expected precedence guard on equality arm", richOut.contains("return _p <= 3 ? 1 : 0;"));
 		assertTrue("Expected inner switch(_la2) alongside mask", richOut.contains("switch (_la2)"));
+		assertTrue("Expected precedence guard on mask arm", richOut.contains("return _p <= 6 ? 3 : 0;"));
 		assertTrue("Expected pure switch(_input.LA(2))", richOut.contains("switch (_input.LA(2))"));
 
 		// 4. emitDirectLl2Switch collision arm with innerMaskCases AND >= 2 innerCases (switch(_la2) + mask)

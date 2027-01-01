@@ -698,4 +698,18 @@ public final class LexerMintermEdgeCache {
 		AtnOptRegistry reg = atn != null ? atn.optRegistry : null;
 		return reg != null ? AtnAotRegistrySupport.publishAotLexerTableAndSidecar(reg, modeIndex, table, sidecar) : null;
 	}
+
+	/**
+	 * Internal runtime bridge: statically proves whether lexer {@link DFAState}
+	 * {@code state} cannot transition on {@link org.antlr.v4.runtime.IntStream#EOF},
+	 * delegating to the single canonical proof in {@link ColdDfaSupport#isStaticEofError}.
+	 *
+	 * @param state lexer DFA state to inspect
+	 * @return {@code true} iff {@code EOF} is statically guaranteed to reach
+	 *         {@link ATNSimulator#ERROR}
+	 * @since 4.13.2.25
+	 */
+	public static boolean isStaticEofError(@Nullable DFAState state) {
+		return state != null && ColdDfaSupport.isStaticEofError(state);
+	}
 }

@@ -17,13 +17,16 @@ import org.antlr.v4.runtime.tree.ParseTreeListener;
 import org.antlr.v4.runtime.tree.TerminalNode;
 import org.junit.Test;
 
+import java.lang.ref.SoftReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static org.antlr.v4.runtime.LexerTestSupport.AtnBuilder;
 import static org.antlr.v4.runtime.LexerTestSupport.TestLexer;
@@ -113,7 +116,7 @@ public class TestRuntimeIter1HardeningAndFrontier {
 			@Override
 			public void run() {
 				try {
-					assertTrue(FlatCstTriviaBridge.isCurrentThreadVirtual());
+					assertTrue(RuntimeTreeSupport.isCurrentThreadVirtual());
 					ParseTreeListener vListener = new ParseTreeListener() {
 						@Override public void visitTerminal(TerminalNode node) { vTerms.incrementAndGet(); }
 						@Override public void visitErrorNode(ErrorNode node) { }
@@ -137,6 +140,123 @@ public class TestRuntimeIter1HardeningAndFrontier {
 		}
 		assertEquals(2, vEntered.get());
 		assertEquals(3, vTerms.get());
+
+		// Second virtual-thread walk reuses VirtualWalkPoolHolder.SLOTS while leaving WALK_POOL empty.
+		Thread vt2 = (Thread) startVirtual.invoke(null, task);
+		vt2.join(15_000L);
+		assertFalse("Second virtual thread timed out", vt2.isAlive());
+		if (err.get() != null) {
+			throw new AssertionError("Second virtual thread walk failed", err.get());
+		}
+		assertEquals(4, vEntered.get());
+		assertEquals(6, vTerms.get());
+	}
+
+	@Test(timeout = 15000)
+	public void testSmallChildListWalkerVirtualStripesOversizedAndDetector() throws Exception {
+		// 1. computeVirtualPoolSize boundaries
+		assertEquals(16, SmallChildListWalker.computeVirtualPoolSize(1));
+		assertEquals(16, SmallChildListWalker.computeVirtualPoolSize(8));
+		assertEquals(32, SmallChildListWalker.computeVirtualPoolSize(9));
+		assertEquals(32, SmallChildListWalker.computeVirtualPoolSize(12));
+		assertEquals(64, SmallChildListWalker.computeVirtualPoolSize(32));
+		assertEquals(128, SmallChildListWalker.computeVirtualPoolSize(64));
+		assertEquals(128, SmallChildListWalker.computeVirtualPoolSize(256));
+
+		// 2. Deterministic stripe borrow/release: empty miss, reuse hit, cleared SoftReference eviction, full pool drop
+		final int stride = 4;
+		final int pad = 4;
+		final int logical = 4;
+		final AtomicReferenceArray<SoftReference<Object[]>> stripes =
+			new AtomicReferenceArray<SoftReference<Object[]>>(pad + logical * stride);
+		Object[] b1 = SmallChildListWalker.borrowFromStripes(stripes, stride, pad);
+		assertNotNull(b1);
+		SmallChildListWalker.releaseToStripes(stripes, b1, stride, pad);
+		Object[] reused = SmallChildListWalker.borrowFromStripes(stripes, stride, pad);
+		assertSame("Expected stripe reuse hit on same thread", b1, reused);
+
+		// Cleared SoftReference in every stripe is evicted cleanly on borrow and overwritten on release
+		for (int i = 0; i < logical; i++) {
+			stripes.set(pad + i * stride, new SoftReference<Object[]>(null));
+		}
+		Object[] fresh = SmallChildListWalker.borrowFromStripes(stripes, stride, pad);
+		assertNotNull(fresh);
+		for (int i = 0; i < logical; i++) {
+			assertNull("Cleared SoftReference must be evicted during borrow probe", stripes.get(pad + i * stride));
+		}
+		stripes.set(pad, new SoftReference<Object[]>(null));
+		SmallChildListWalker.releaseToStripes(stripes, fresh, stride, pad);
+
+		// Saturated pool (all 4 probe slots occupied with live bundles): release drops cleanly without error
+		Object[] live0 = SmallChildListWalker.borrowFromStripes(stripes, stride, pad);
+		for (int i = 0; i < logical; i++) {
+			stripes.set(pad + i * stride, new SoftReference<Object[]>(live0));
+		}
+		SmallChildListWalker.releaseToStripes(stripes, fresh, stride, pad);
+
+		// 3. Multi-threaded contention across 8 platform threads exercising borrowFromStripes/releaseToStripes
+		final AtomicReferenceArray<SoftReference<Object[]>> sharedStripes =
+			new AtomicReferenceArray<SoftReference<Object[]>>(32 + 16 * 32);
+		final int nThreads = 8;
+		final CyclicBarrier barrier = new CyclicBarrier(nThreads);
+		final AtomicReference<Throwable> threadErr = new AtomicReference<Throwable>();
+		Thread[] workers = new Thread[nThreads];
+		for (int i = 0; i < nThreads; i++) {
+			workers[i] = new Thread("stripe-worker-" + i) {
+				@Override
+				public void run() {
+					try {
+						barrier.await();
+						for (int iter = 0; iter < 50; iter++) {
+							Object[] b = SmallChildListWalker.borrowFromStripes(sharedStripes, 32, 32);
+							assertNotNull(b);
+							SmallChildListWalker.releaseToStripes(sharedStripes, b, 32, 32);
+						}
+					}
+					catch (Throwable t) {
+						threadErr.compareAndSet(null, t);
+					}
+				}
+			};
+			workers[i].start();
+		}
+		for (Thread w : workers) {
+			w.join(15_000L);
+			assertFalse("Worker thread timed out", w.isAlive());
+		}
+		if (threadErr.get() != null) {
+			throw new AssertionError("Concurrent stripe stress failed", threadErr.get());
+		}
+
+		// 4. Oversized stack (> 256 depth) is dropped on release (not retained in WALK_POOL)
+		ParserRuleContext deepRoot = new ParserRuleContext();
+		ParserRuleContext cur = deepRoot;
+		for (int d = 0; d < 270; d++) {
+			ParserRuleContext next = new ParserRuleContext(cur, d);
+			cur.addAnyChild(next);
+			cur = next;
+		}
+		final AtomicInteger deepEntered = new AtomicInteger();
+		SmallChildListWalker.walkIterative(new ParseTreeListener() {
+			@Override public void visitTerminal(TerminalNode node) { }
+			@Override public void visitErrorNode(ErrorNode node) { }
+			@Override public void enterEveryRule(ParserRuleContext ctx) { deepEntered.incrementAndGet(); }
+			@Override public void exitEveryRule(ParserRuleContext ctx) { }
+		}, deepRoot);
+		assertEquals(271, deepEntered.get());
+
+		// 5. RuntimeTreeSupport.isCurrentThreadVirtual() on plain Thread AND custom Thread subclass
+		assertFalse(RuntimeTreeSupport.isCurrentThreadVirtual());
+		final AtomicReference<Boolean> subIsVirtual = new AtomicReference<Boolean>();
+		Thread subThread = new Thread("platform-subclass") {
+			@Override
+			public void run() {
+				subIsVirtual.set(RuntimeTreeSupport.isCurrentThreadVirtual());
+			}
+		};
+		subThread.start();
+		subThread.join(15_000L);
+		assertEquals(Boolean.FALSE, subIsVirtual.get());
 	}
 
 	private static ATN buildKeywordAndSkipAtn() {

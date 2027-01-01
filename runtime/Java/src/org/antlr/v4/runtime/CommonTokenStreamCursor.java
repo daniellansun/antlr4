@@ -221,32 +221,46 @@ final class CommonTokenStreamCursor {
 				Lexer lex = cts.fastPackedLexer;
 				if (lex != null && lex.isDirectPackedRuntimeReady()) {
 					CharStream rawInput = lex._input;
-					if (ch == Token.DEFAULT_CHANNEL && rawInput != null) {
-						Class<?> inClass = rawInput.getClass();
-						if (inClass == CodePointCharStream.CodePointStringCharStream.class) {
-							org.antlr.v4.runtime.dfa.DFAState ds0 = lex._interp.atn.modeToDFA[lex._mode].s0.get();
-							if (ds0 != null) {
-								CommonToken ct = CodePointFrontierScanner.scanAsciiToken(
-									lex, (CodePointCharStream.CodePointStringCharStream) rawInput,
-									ds0, cts.discardOffChannelTokens ? Token.DEFAULT_CHANNEL : -1, true);
-								if (ct != null) {
-									ct.index = sz;
-									list.appendFast(ct);
-									cts.p = sz;
-									cts.cachedLTMinus1 = current;
-									cts.cachedLT1 = ct;
-									return;
-								}
-							}
-						}
-						else if (inClass == CodePointCharStream.CodePoint8BitCharStream.class
-								&& advanceNonEOFByte(cts, current, list, lex,
-									(CodePointCharStream.CodePoint8BitCharStream) rawInput, sz)) {
+					if (rawInput instanceof CodePointCharStream) {
+						CodePointCharStream input = (CodePointCharStream) rawInput;
+						final boolean discardOff = cts.discardOffChannelTokens;
+						CommonToken fast = CodePointFrontierScanner.nextStreamToken(lex, input, ch, discardOff, sz, false);
+						if (fast != null) {
+							list.appendFast(fast);
+							cts.p = sz;
+							cts.cachedLTMinus1 = current;
+							cts.cachedLT1 = fast;
 							return;
 						}
-					}
-					if (rawInput instanceof CodePointCharStream) {
-						advanceNonEOFRunner(cts, current, list, lex, (CodePointCharStream) rawInput, sz);
+						int res = CodePointLexerRunner.matchAndPrepare(lex, input, discardOff ? ch : -1);
+						if (res == CodePointLexerRunner.NEEDS_EMIT) {
+							int type = lex._type;
+							int tokCh = lex._channel;
+							if (tokCh == ch || type == Token.EOF) {
+								CommonToken ct = new CommonToken(lex._tokenFactorySourcePair, type, tokCh,
+									lex._tokenStartCharIndex, input.position - 1,
+									lex._tokenStartLine, lex._tokenStartCharPositionInLine);
+								if (lex._text != null) {
+									ct.text = lex._text;
+								}
+								ct.index = sz;
+								list.appendFast(ct);
+								if (type == Token.EOF) {
+									cts.fetchedEOF = true;
+								}
+								cts.p = sz;
+								cts.cachedLTMinus1 = current;
+								cts.cachedLT1 = ct;
+								return;
+							}
+						}
+						Token targetTok = CodePointTokenBatcher.finishOnChannelFrontier(lex, input, list, ch, discardOff, res);
+						if (targetTok.getType() == Token.EOF) {
+							cts.fetchedEOF = true;
+						}
+						cts.p = list.size - 1;
+						cts.cachedLTMinus1 = current;
+						cts.cachedLT1 = targetTok;
 						return;
 					}
 				}
@@ -275,70 +289,6 @@ final class CommonTokenStreamCursor {
 			}
 		}
 		advanceNonEOFSlow(cts, current, list, next, sz);
-	}
-
-	private static void advanceNonEOFRunner(@NotNull CommonTokenStream cts,
-											@NotNull Token current,
-											@NotNull TokenList list,
-											@NotNull Lexer lex,
-											@NotNull CodePointCharStream input,
-											int sz)
-	{
-		final int ch = cts.channel;
-		final boolean discardOff = cts.discardOffChannelTokens;
-		int res = CodePointLexerRunner.matchAndPrepare(lex, input, discardOff ? ch : -1);
-		if (res == CodePointLexerRunner.NEEDS_EMIT) {
-			int type = lex._type;
-			int tokCh = lex._channel;
-			if (tokCh == ch || type == Token.EOF) {
-				CommonToken ct = new CommonToken(lex._tokenFactorySourcePair, type, tokCh,
-					lex._tokenStartCharIndex, input.position - 1,
-					lex._tokenStartLine, lex._tokenStartCharPositionInLine);
-				if (lex._text != null) {
-					ct.text = lex._text;
-				}
-				ct.index = sz;
-				list.appendFast(ct);
-				if (type == Token.EOF) {
-					cts.fetchedEOF = true;
-				}
-				cts.p = sz;
-				cts.cachedLTMinus1 = current;
-				cts.cachedLT1 = ct;
-				return;
-			}
-		}
-		Token targetTok = CodePointTokenBatcher.finishOnChannelFrontier(lex, input, list, ch, discardOff, res);
-		if (targetTok.getType() == Token.EOF) {
-			cts.fetchedEOF = true;
-		}
-		cts.p = list.size - 1;
-		cts.cachedLTMinus1 = current;
-		cts.cachedLT1 = targetTok;
-	}
-
-	private static boolean advanceNonEOFByte(@NotNull CommonTokenStream cts,
-											 @NotNull Token current,
-											 @NotNull TokenList list,
-											 @NotNull Lexer lex,
-											 @NotNull CodePointCharStream.CodePoint8BitCharStream input,
-											 int sz)
-	{
-		org.antlr.v4.runtime.dfa.DFAState ds0 = lex._interp.atn.modeToDFA[lex._mode].s0.get();
-		if (ds0 == null) {
-			return false;
-		}
-		CommonToken ct = CodePointByteFrontierScanner.scanAsciiBytesToken(
-			lex, input, ds0, cts.discardOffChannelTokens ? Token.DEFAULT_CHANNEL : -1, true);
-		if (ct == null) {
-			return false;
-		}
-		ct.index = sz;
-		list.appendFast(ct);
-		cts.p = sz;
-		cts.cachedLTMinus1 = current;
-		cts.cachedLT1 = ct;
-		return true;
 	}
 
 	/**

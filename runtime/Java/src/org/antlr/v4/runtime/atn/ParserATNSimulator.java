@@ -1906,7 +1906,8 @@ public class ParserATNSimulator extends ATNSimulator {
 					assert isAcceptState(D, false);
 
 					if (!enable_global_context_dfa && isBaseSimulator && !debug && !dfa_debug) {
-						boolean hasExistingFullS0 = dfa.isPrecedenceDfa()
+						final boolean precedence = dfa.isPrecedenceDfa();
+						boolean hasExistingFullS0 = precedence
 							? (parser != null && dfa.getPrecedenceStartState(parser.getPrecedence(), true) != null)
 							: (dfa.s0full.get() != null);
 						if (!hasExistingFullS0) {
@@ -1914,11 +1915,8 @@ public class ParserATNSimulator extends ATNSimulator {
 								reportAttemptingFullContext(dfa, conflictingAlts, nextState, startIndex, input.index());
 							}
 							input.seek(startIndex);
-							if (D.predicates == null) {
-								int ctxAlt = ContextFollowAnalyzer.probeOnFullContext(this, dfa.decision, outerContext, input.LA(1));
-								if (ctxAlt > 0) return ctxAlt;
-							}
-							return reachComputation().execTransientFullContextLL(dfa, input, startIndex, outerContext, dfa.isPrecedenceDfa());
+							return ParserSimulatorColdSupport.execFastOrTransientFullContext(
+								this, dfa, input, startIndex, outerContext, precedence);
 						}
 					}
 

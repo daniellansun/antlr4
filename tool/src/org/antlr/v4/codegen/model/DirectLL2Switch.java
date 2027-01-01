@@ -140,7 +140,8 @@ public class DirectLL2Switch extends OutputModelObject {
 	}
 
 	/**
-	 * One or more token case labels returning a proven alternative number.
+	 * One or more token case labels returning a proven alternative number, or a
+	 * precedence-guarded alternative when {@link #prec} is positive.
 	 *
 	 * @since 4.13.2.25
 	 */
@@ -152,20 +153,42 @@ public class DirectLL2Switch extends OutputModelObject {
 		public final int altNum;
 
 		/**
+		 * Minimum operator precedence required to enter {@link #altNum}, or
+		 * {@code 0} for non-precedence choice switches.
+		 *
+		 * @since 4.13.2.25
+		 */
+		public final int prec;
+
+		/**
 		 * Creates a direct return case arm.
 		 *
 		 * @param tokenNames non-empty target token label names
 		 * @param altNum 1-based alternative number
 		 */
 		public DirectCase(String[] tokenNames, int altNum) {
+			this(tokenNames, altNum, 0);
+		}
+
+		/**
+		 * Creates a direct return case arm with an optional operator precedence guard.
+		 *
+		 * @param tokenNames non-empty target token label names
+		 * @param altNum 1-based alternative number
+		 * @param prec minimum operator precedence required to enter {@code altNum}, or {@code 0}
+		 * @since 4.13.2.25
+		 */
+		public DirectCase(String[] tokenNames, int altNum, int prec) {
 			this.tokenNames = tokenNames;
 			this.altNum = altNum;
+			this.prec = prec;
 		}
 	}
 
 	/**
 	 * Positive bitmask/range membership test returning a proven alternative
-	 * number without any negative-exclusion {@code else} fallback.
+	 * number (optionally guarded by operator precedence {@link #prec}) without
+	 * any negative-exclusion {@code else} fallback.
 	 *
 	 * @since 4.13.2.25
 	 */
@@ -180,6 +203,14 @@ public class DirectLL2Switch extends OutputModelObject {
 		public final int altNum;
 
 		/**
+		 * Minimum operator precedence required to enter {@link #altNum}, or
+		 * {@code 0} for non-precedence choice switches.
+		 *
+		 * @since 4.13.2.25
+		 */
+		public final int prec;
+
+		/**
 		 * Creates a positive bitmask/range return arm.
 		 *
 		 * @param test positive inline token-set test over user tokens ({@code >= 1})
@@ -187,9 +218,24 @@ public class DirectLL2Switch extends OutputModelObject {
 		 * @param altNum 1-based alternative number
 		 */
 		public MaskCase(TestSetInline test, boolean includeEof, int altNum) {
+			this(test, includeEof, altNum, 0);
+		}
+
+		/**
+		 * Creates a positive bitmask/range return arm with an optional operator
+		 * precedence guard.
+		 *
+		 * @param test positive inline token-set test over user tokens ({@code >= 1})
+		 * @param includeEof {@code true} when {@code EOF} also belongs exclusively to {@code altNum}
+		 * @param altNum 1-based alternative number
+		 * @param prec minimum operator precedence required to enter {@code altNum}, or {@code 0}
+		 * @since 4.13.2.25
+		 */
+		public MaskCase(TestSetInline test, boolean includeEof, int altNum, int prec) {
 			this.test = test;
 			this.includeEof = includeEof;
 			this.altNum = altNum;
+			this.prec = prec;
 		}
 	}
 

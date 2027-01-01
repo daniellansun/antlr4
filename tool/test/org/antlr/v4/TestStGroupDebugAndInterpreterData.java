@@ -31,45 +31,22 @@ public class TestStGroupDebugAndInterpreterData {
 	public final TemporaryFolder tmp = new TemporaryFolder();
 
 	@Test
-	public void testDirectMainStackAndProgrammaticStGroupDebugParity() {
-		// 1. Exact 2-frame stack validation
-		StackTraceElement frame0 = new StackTraceElement(
-			StGroupDebugState.class.getName(), "tryClaimDirectCliMain", "StGroupDebugState.java", 30);
-		StackTraceElement mainFrame = new StackTraceElement(
-			Tool.class.getName(), "main", "Tool.java", 315);
-		StackTraceElement junitFrame = new StackTraceElement(
-			getClass().getName(), "testDirectMainStackAndProgrammaticStGroupDebugParity", "Test.java", 40);
-		StackTraceElement otherClassFrame = new StackTraceElement(
-			"com.example.Launcher", "main", "Launcher.java", 10);
-		StackTraceElement otherMethodFrame = new StackTraceElement(
-			Tool.class.getName(), "process", "Tool.java", 500);
-
-		assertTrue(StGroupDebugState.isDirectMainStack(new StackTraceElement[]{frame0, mainFrame}));
-		assertFalse(StGroupDebugState.isDirectMainStack(new StackTraceElement[]{frame0, mainFrame, junitFrame}));
-		assertFalse(StGroupDebugState.isDirectMainStack(new StackTraceElement[]{frame0, otherClassFrame}));
-		assertFalse(StGroupDebugState.isDirectMainStack(new StackTraceElement[]{frame0, otherMethodFrame}));
-		assertFalse(StGroupDebugState.isDirectMainStack(new StackTraceElement[]{frame0}));
-		assertFalse(StGroupDebugState.isDirectMainStack(null));
-
-		// 2. Programmatic Tool never claims CLI main and always reflects STGroup flags
+	public void testCliAndProgrammaticStGroupDebugParity() throws Exception {
 		boolean prevTrack = STGroup.trackCreationEvents;
 		boolean prevVerbose = STGroup.verbose;
 		try {
 			STGroup.trackCreationEvents = false;
 			STGroup.verbose = false;
 
+			// 1. Programmatic Tool reflects both Tool inspector flags and STGroup static flags
 			Tool tool = new Tool();
-			assertFalse(StGroupDebugState.tryClaimDirectCliMain(null));
-			assertFalse(StGroupDebugState.tryClaimDirectCliMain(tool));
 			assertFalse(tool.isStGroupDebugActive());
 
 			tool.launch_ST_inspector = true;
-			assertFalse(StGroupDebugState.tryClaimDirectCliMain(tool));
 			assertTrue(tool.isStGroupDebugActive());
 			tool.launch_ST_inspector = false;
 
 			tool.ST_inspector_wait_for_close = true;
-			assertFalse(StGroupDebugState.tryClaimDirectCliMain(tool));
 			assertTrue(tool.isStGroupDebugActive());
 			tool.ST_inspector_wait_for_close = false;
 
@@ -85,6 +62,19 @@ public class TestStGroupDebugAndInterpreterData {
 			assertTrue(dbgTool.launch_ST_inspector);
 			assertTrue(STGroup.trackCreationEvents);
 			assertTrue(dbgTool.isStGroupDebugActive());
+
+			// 2. CLI-marked Tool (Tool.main specification) checks solely Tool inspector flags without loading STGroup
+			STGroup.verbose = true;
+			Tool cliTool = new Tool();
+			java.lang.reflect.Field cliMainField = Tool.class.getDeclaredField("cliMain");
+			cliMainField.setAccessible(true);
+			cliMainField.setBoolean(cliTool, true);
+			assertFalse("CLI main tool must rely solely on Tool inspector flags", cliTool.isStGroupDebugActive());
+			cliTool.launch_ST_inspector = true;
+			assertTrue("CLI main tool must still honor -XdbgST", cliTool.isStGroupDebugActive());
+			cliTool.launch_ST_inspector = false;
+			cliTool.ST_inspector_wait_for_close = true;
+			assertTrue("CLI main tool must still honor -XdbgSTWait", cliTool.isStGroupDebugActive());
 		}
 		finally {
 			STGroup.trackCreationEvents = prevTrack;

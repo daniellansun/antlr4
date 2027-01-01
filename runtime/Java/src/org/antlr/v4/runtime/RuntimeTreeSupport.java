@@ -279,15 +279,49 @@ public final class RuntimeTreeSupport {
 		return FlatCstTriviaBridge.resolveLineAndCharPos(input, cpIndex);
 	}
 
+	private static final class VirtualThreadDetector {
+		@Nullable
+		private static final java.lang.invoke.MethodHandle IS_VIRTUAL_MH = resolveIsVirtualHandle();
+
+		@Nullable
+		private static java.lang.invoke.MethodHandle resolveIsVirtualHandle() {
+			try {
+				return java.lang.invoke.MethodHandles.publicLookup().findVirtual(
+					Thread.class, "isVirtual", java.lang.invoke.MethodType.methodType(boolean.class));
+			}
+			catch (NoSuchMethodException | IllegalAccessException e) {
+				return null;
+			}
+		}
+
+		static boolean isVirtual(@NotNull Thread current) {
+			java.lang.invoke.MethodHandle mh = IS_VIRTUAL_MH;
+			if (mh == null) {
+				return false;
+			}
+			try {
+				return (boolean) mh.invokeExact(current);
+			}
+			catch (Throwable t) {
+				if (t instanceof Error) {
+					throw (Error) t;
+				}
+				return false;
+			}
+		}
+	}
+
 	/**
 	 * Returns whether the current thread is a JDK 21+ virtual thread, keeping
-	 * scratch pools safe under Project Loom on JDK 8 through JDK 25+.
+	 * scratch pools safe under Project Loom on JDK 8 through JDK 25+ with zero
+	 * extra classloads and zero exception handlers on plain platform threads.
 	 *
 	 * @return {@code true} if the current thread is virtual
 	 * @since 4.13.2.25
 	 */
 	public static boolean isCurrentThreadVirtual() {
-		return FlatCstTriviaBridge.isCurrentThreadVirtual();
+		Thread current = Thread.currentThread();
+		return current.getClass() != Thread.class && VirtualThreadDetector.isVirtual(current);
 	}
 
 	/**

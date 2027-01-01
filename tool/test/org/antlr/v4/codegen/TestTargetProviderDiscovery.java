@@ -17,12 +17,22 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,21 +65,27 @@ public class TestTargetProviderDiscovery {
 		Files.write(new File(svcDir, "org.antlr.v4.codegen.TargetProvider").toPath(),
 			("# built-in provider\n  \n  " + TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "  # trailing\r\n")
 				.getBytes(StandardCharsets.UTF_8));
-		Map<String, WeakReference<Class<? extends TargetProvider>>> res =
-			TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(okDir.getAbsolutePath());
-		assertNotNull("Built-in-only directory classpath should match fast path", res);
-		assertSame(JavaTargetProvider.class, res.get(CodeGenerator.DEFAULT_LANGUAGE).get());
+		try (URLClassLoader okCl = new URLClassLoader(new URL[] { okDir.toURI().toURL() }, null)) {
+			Map<String, WeakReference<Class<? extends TargetProvider>>> res =
+				TargetProviderDiscovery.inspectServiceResources(okCl);
+			assertNotNull("Built-in-only directory loader should match fast path", res);
+			assertSame(JavaTargetProvider.class, res.get(CodeGenerator.DEFAULT_LANGUAGE).get());
+		}
 
 		// 2. Directory without service entry alone fails closed (foundBuiltIn == false)
 		File emptyDir = tmp.newFolder("cp_empty_dir");
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(emptyDir.getAbsolutePath()));
+		try (URLClassLoader emptyCl = new URLClassLoader(new URL[] { emptyDir.toURI().toURL() }, null)) {
+			assertNull(TargetProviderDiscovery.inspectServiceResources(emptyCl));
+		}
 
 		// 3. Combined emptyDir + okDir succeeds
-		String combinedCp = emptyDir.getAbsolutePath() + File.pathSeparator + okDir.getAbsolutePath();
-		Map<String, WeakReference<Class<? extends TargetProvider>>> combined =
-			TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(combinedCp);
-		assertNotNull(combined);
-		assertSame(JavaTargetProvider.class, combined.get(CodeGenerator.DEFAULT_LANGUAGE).get());
+		try (URLClassLoader combCl = new URLClassLoader(
+				new URL[] { emptyDir.toURI().toURL(), okDir.toURI().toURL() }, null)) {
+			Map<String, WeakReference<Class<? extends TargetProvider>>> combined =
+				TargetProviderDiscovery.inspectServiceResources(combCl);
+			assertNotNull(combined);
+			assertSame(JavaTargetProvider.class, combined.get(CodeGenerator.DEFAULT_LANGUAGE).get());
+		}
 
 		// 4. Directory with custom provider fails closed
 		File customDir = tmp.newFolder("cp_custom_dir");
@@ -78,42 +94,74 @@ public class TestTargetProviderDiscovery {
 		Files.write(new File(customSvc, "org.antlr.v4.codegen.TargetProvider").toPath(),
 			(TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\ncom.example.CustomTargetProvider\n")
 				.getBytes(StandardCharsets.UTF_8));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(customDir.getAbsolutePath()));
+		try (URLClassLoader customSpiCl = new URLClassLoader(new URL[] { customDir.toURI().toURL() }, null)) {
+			assertNull(TargetProviderDiscovery.inspectServiceResources(customSpiCl));
+		}
 
-		// 5. JAR with built-in provider and normal manifest matches fast path
+		// 5. JAR with built-in provider matches fast path
 		File okJar = new File(tmp.getRoot(), "builtin.jar");
 		writeJar(okJar, "Manifest-Version: 1.0\r\nMain-Class: org.antlr.v4.Tool\r\n",
 			TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\n");
-		Map<String, WeakReference<Class<? extends TargetProvider>>> jarRes =
-			TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(okJar.getAbsolutePath());
-		assertNotNull(jarRes);
-		assertSame(JavaTargetProvider.class, jarRes.get(CodeGenerator.DEFAULT_LANGUAGE).get());
-
-		// 6. JAR with Class-Path manifest attribute (any case) fails closed
-		File cpJar = new File(tmp.getRoot(), "with-classpath.jar");
-		writeJar(cpJar, "Manifest-Version: 1.0\r\nclass-path: extra.jar\r\n",
-			TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS + "\n");
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(cpJar.getAbsolutePath()));
-		assertTrue(TargetProviderDiscovery.hasManifestClassPathHeader("Class-Path: a.jar\n".getBytes(StandardCharsets.UTF_8)));
-		assertTrue(TargetProviderDiscovery.hasManifestClassPathHeader("Foo: 1\r\nCLASS-PATH: b.jar".getBytes(StandardCharsets.UTF_8)));
-		assertFalse(TargetProviderDiscovery.hasManifestClassPathHeader("Manifest-Version: 1.0\n".getBytes(StandardCharsets.UTF_8)));
-
-		// 7. Wildcards, empty, missing, and > 16 classpath entries fail closed
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(null));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(""));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(okDir.getAbsolutePath() + File.pathSeparator));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(okDir.getAbsolutePath() + "/*"));
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(new File(tmp.getRoot(), "missing.jar").getAbsolutePath()));
-		StringBuilder tooMany = new StringBuilder(okDir.getAbsolutePath());
-		for (int i = 0; i < TargetProviderDiscovery.MAX_FAST_CLASSPATH_ENTRIES; i++) {
-			tooMany.append(File.pathSeparator).append(emptyDir.getAbsolutePath());
+		try (URLClassLoader jarCl = new URLClassLoader(new URL[] { okJar.toURI().toURL() }, null)) {
+			Map<String, WeakReference<Class<? extends TargetProvider>>> jarRes =
+				TargetProviderDiscovery.inspectServiceResources(jarCl);
+			assertNotNull(jarRes);
+			assertSame(JavaTargetProvider.class, jarRes.get(CodeGenerator.DEFAULT_LANGUAGE).get());
 		}
-		assertNull(TargetProviderDiscovery.tryScanClasspathForBuiltInOnly(tooMany.toString()));
 
-		// 8. Custom / null ClassLoader fails closed in tryDiscoverBuiltInOnly and still works via discover()
+		// 6. Non-file/jar protocol URL (e.g., jrt: or custom handler) and null URL fail closed
+		byte[] buf = new byte[128];
+		assertEquals(-1, TargetProviderDiscovery.inspectServiceUrl(null, buf));
+		URL jrtLike = new URL("jrt", "", -1, "/mod/META-INF/services/org.antlr.v4.codegen.TargetProvider",
+			new URLStreamHandler() {
+				@Override
+				protected URLConnection openConnection(URL u) {
+					return new URLConnection(u) {
+						@Override public void connect() { }
+						@Override public InputStream getInputStream() {
+							return new ByteArrayInputStream(
+								TargetProviderDiscovery.BUILTIN_PROVIDER_CLASS.getBytes(StandardCharsets.UTF_8));
+						}
+					};
+				}
+			});
+		assertEquals(-1, TargetProviderDiscovery.inspectServiceUrl(jrtLike, buf));
+
+		// 7. Exceeding MAX_SERVICE_RESOURCES cap fails closed
+		final URL okSvcUrl = new File(svcDir, "org.antlr.v4.codegen.TargetProvider").toURI().toURL();
+		ClassLoader tooManyUrlsCl = new ClassLoader(null) {
+			@Override
+			public Enumeration<URL> getResources(String name) {
+				List<URL> list = Collections.nCopies(TargetProviderDiscovery.MAX_SERVICE_RESOURCES + 1, okSvcUrl);
+				return Collections.enumeration(list);
+			}
+		};
+		assertNull(TargetProviderDiscovery.inspectServiceResources(tooManyUrlsCl));
+
+		// 8. Oversized service resource (> MAX_SPI_BYTES) and IOException fail closed
+		File bigDir = tmp.newFolder("cp_big_dir");
+		File bigSvc = new File(bigDir, TargetProviderDiscovery.SERVICE_RESOURCE);
+		assertTrue(bigSvc.getParentFile().mkdirs());
+		byte[] oversized = new byte[TargetProviderDiscovery.MAX_SPI_BYTES + 16];
+		Arrays.fill(oversized, (byte) '#');
+		Files.write(bigSvc.toPath(), oversized);
+		assertEquals(-1, TargetProviderDiscovery.inspectServiceUrl(bigSvc.toURI().toURL(), new byte[512]));
+
+		ClassLoader ioFailCl = new ClassLoader(null) {
+			@Override
+			public Enumeration<URL> getResources(String name) throws IOException {
+				throw new IOException("simulated resource read failure");
+			}
+		};
+		assertNull(TargetProviderDiscovery.inspectServiceResources(ioFailCl));
+
+		// 9. Custom / null ClassLoader fails closed in tryDiscoverBuiltInOnly and still works via discover()
 		ClassLoader customCl = new ClassLoader(CodeGenerator.class.getClassLoader()) { };
 		assertNull(TargetProviderDiscovery.tryDiscoverBuiltInOnly(null));
 		assertNull(TargetProviderDiscovery.tryDiscoverBuiltInOnly(customCl));
+		assertTrue(TargetProviderDiscovery.isStandardAppLoaderName("sun.misc.Launcher$AppClassLoader"));
+		assertTrue(TargetProviderDiscovery.isStandardAppLoaderName("jdk.internal.loader.ClassLoaders$AppClassLoader"));
+		assertFalse(TargetProviderDiscovery.isStandardAppLoaderName("com.example.CustomClassLoader"));
 		Map<String, WeakReference<Class<? extends TargetProvider>>> viaFallback = TargetProviderDiscovery.discover(customCl);
 		assertSame(JavaTargetProvider.class, viaFallback.get(CodeGenerator.DEFAULT_LANGUAGE).get());
 	}
