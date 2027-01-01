@@ -1,0 +1,94 @@
+name: 'Set up Apache Maven'
+description: 'Install and cache a SHA-512-verified Apache Maven distribution across Linux and Windows runners.'
+inputs:
+  maven-version:
+    description: 'Apache Maven version to install (e.g. 3.9.16)'
+    required: true
+  maven-sha512:
+    description: 'Expected official SHA-512 hex digest for apache-maven-<version>-bin.zip'
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: Cache Maven (${{ inputs.maven-version }})
+      id: cache-maven
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/apache-maven-${{ inputs.maven-version }}
+        key: maven-bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.maven-version }}-${{ inputs.maven-sha512 }}
+    - name: Install Maven (${{ inputs.maven-version }})
+      shell: bash
+      env:
+        MAVEN_VERSION: ${{ inputs.maven-version }}
+        MAVEN_SHA512: ${{ inputs.maven-sha512 }}
+      run: |
+        set -euo pipefail
+        MAVEN_DIR="${HOME}/.cache/apache-maven-${MAVEN_VERSION}"
+        CACHE_VALID=0
+        if [ -x "${MAVEN_DIR}/bin/mvn" ] && "${MAVEN_DIR}/bin/mvn" --version >/dev/null 2>&1; then
+          if [ "${RUNNER_OS:-Linux}" != "Windows" ] || [ -f "${MAVEN_DIR}/bin/mvn.cmd" ]; then
+            CACHE_VALID=1
+          fi
+        fi
+
+        if [ "${CACHE_VALID}" -eq 1 ]; then
+          echo "Using cached Apache Maven ${MAVEN_VERSION} at ${MAVEN_DIR}"
+        else
+          mkdir -p "${HOME}/.cache"
+          TMP_BASE="${RUNNER_TEMP:-/tmp}"
+          if command -v cygpath >/dev/null 2>&1; then
+            TMP_BASE="$(cygpath -u "${TMP_BASE}")"
+          fi
+          TMP_ZIP="$(mktemp "${TMP_BASE}/apache-maven-${MAVEN_VERSION}-bin.zip.XXXXXX")"
+          STAGE_DIR="$(mktemp -d "${HOME}/.cache/.apache-maven-${MAVEN_VERSION}-XXXXXX")"
+          trap 'rm -rf "${TMP_ZIP}" "${STAGE_DIR}"' EXIT
+
+          URLS=(
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.zip"
+            "https://dlcdn.apache.org/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.zip"
+            "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.zip"
+          )
+
+          DOWNLOADED=0
+          for url in "${URLS[@]}"; do
+            echo "Downloading Apache Maven ${MAVEN_VERSION} from ${url}"
+            : > "${TMP_ZIP}"
+            if curl --fail --show-error --silent --location \
+                --proto '=https' --proto-redir '=https' --tlsv1.2 \
+                --retry 3 --retry-delay 2 --retry-all-errors \
+                --connect-timeout 15 --max-time 90 \
+                -o "${TMP_ZIP}" "${url}"; then
+              if printf '%s *%s\n' "${MAVEN_SHA512}" "${TMP_ZIP}" | sha512sum -c -; then
+                DOWNLOADED=1
+                break
+              fi
+              echo "::warning::SHA-512 verification failed for ${url}; trying next mirror" >&2
+            else
+              echo "::warning::Download failed from ${url}; trying next mirror" >&2
+            fi
+          done
+
+          if [ "${DOWNLOADED}" -ne 1 ]; then
+            echo "::error::Failed to download and verify Apache Maven ${MAVEN_VERSION} from all mirrors" >&2
+            exit 1
+          fi
+
+          unzip -qq "${TMP_ZIP}" -d "${STAGE_DIR}"
+          if [ ! -x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn" ]; then
+            echo "::error::Extracted archive missing apache-maven-${MAVEN_VERSION}/bin/mvn" >&2
+            exit 1
+          fi
+          if [ "${RUNNER_OS:-Linux}" = "Windows" ] && [ ! -f "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" ]; then
+            echo "::error::Extracted archive missing apache-maven-${MAVEN_VERSION}/bin/mvn.cmd" >&2
+            exit 1
+          fi
+          rm -rf "${MAVEN_DIR}"
+          mv "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}" "${MAVEN_DIR}"
+        fi
+
+        # Persist across subsequent steps in both POSIX shells and Windows cmd/pwsh
+        MAVEN_BIN_DIR="${MAVEN_DIR}/bin"
+        if command -v cygpath >/dev/null 2>&1; then
+          MAVEN_BIN_DIR="$(cygpath -w "${MAVEN_BIN_DIR}")"
+        fi
+        printf '%s\n' "${MAVEN_BIN_DIR}" >> "${GITHUB_PATH}"

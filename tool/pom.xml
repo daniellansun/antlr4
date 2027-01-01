@@ -125,11 +125,19 @@
                                 </goals>
                                 <configuration>
                                     <target>
-                                        <exec executable="native-image" failonerror="true">
+                                        <exec executable="native-image" osfamily="unix" failonerror="true">
                                             <arg value="-jar"/>
-                                            <arg value="${project.build.directory}/${project.build.finalName}-complete.jar"/>
+                                            <arg value="${project.build.directory}${file.separator}${project.build.finalName}-complete.jar"/>
                                             <arg value="-o"/>
-                                            <arg value="${project.build.directory}/antlr4"/>
+                                            <arg value="${project.build.directory}${file.separator}antlr4"/>
+                                        </exec>
+                                        <exec executable="cmd" osfamily="windows" failonerror="true">
+                                            <arg value="/c"/>
+                                            <arg value="native-image"/>
+                                            <arg value="-jar"/>
+                                            <arg value="${project.build.directory}${file.separator}${project.build.finalName}-complete.jar"/>
+                                            <arg value="-o"/>
+                                            <arg value="${project.build.directory}${file.separator}antlr4"/>
                                         </exec>
                                     </target>
                                 </configuration>

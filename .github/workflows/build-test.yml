@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04]
+        os: [ubuntu-22.04, windows-latest]
         java: ["8", "11", "17", "21", "25"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -57,81 +57,34 @@ jobs:
           distribution: 'zulu'
           java-version: '8'
           cache: 'maven'
-      - name: Cache Maven (${{ env.MAVEN_VERSION }})
-        id: cache-maven
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/apache-maven-${{ env.MAVEN_VERSION }}
-          key: maven-bin-${{ runner.os }}-${{ runner.arch }}-${{ env.MAVEN_VERSION }}-${{ env.MAVEN_SHA512 }}
-      - name: Install Maven (${{ env.MAVEN_VERSION }})
-        # central-publishing-maven-plugin 0.12.0 enforces Maven >= 3.9.2 (via maven-enforcer-plugin);
-        # maven-surefire-plugin 3.7.0 also requires Maven >= 3.9.0.
-        # 3.9.16 is the current 3.9 line and still runs on JDK 8.
-        # Download CDN-first (Maven Central -> Apache CDN -> Archive fallback) with SHA-512 verification.
-        shell: bash
+      - name: Set up Maven (${{ env.MAVEN_VERSION }})
+        uses: ./.github/actions/setup-maven
         timeout-minutes: 10
+        with:
+          maven-version: ${{ env.MAVEN_VERSION }}
+          maven-sha512: ${{ env.MAVEN_SHA512 }}
+      - name: Verify Build and Test JDKs
+        shell: bash
+        env:
+          MATRIX_JAVA: ${{ matrix.java }}
+          TEST_JAVA_HOME: ${{ steps.setup-test-java.outputs.path }}
         run: |
           set -euo pipefail
-          MAVEN_DIR="${HOME}/.cache/apache-maven-${MAVEN_VERSION}"
-          if [ -x "${MAVEN_DIR}/bin/mvn" ] && "${MAVEN_DIR}/bin/mvn" --version >/dev/null 2>&1; then
-            echo "Using cached Apache Maven ${MAVEN_VERSION} at ${MAVEN_DIR}"
-          else
-            mkdir -p "${HOME}/.cache"
-            TMP_ZIP="$(mktemp "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.zip.XXXXXX")"
-            STAGE_DIR="$(mktemp -d "${HOME}/.cache/.apache-maven-${MAVEN_VERSION}-XXXXXX")"
-            trap 'rm -rf "${TMP_ZIP}" "${STAGE_DIR}"' EXIT
-
-            URLS=(
-              "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.zip"
-              "https://dlcdn.apache.org/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.zip"
-              "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.zip"
-            )
-
-            DOWNLOADED=0
-            for url in "${URLS[@]}"; do
-              echo "Downloading Apache Maven ${MAVEN_VERSION} from ${url}"
-              : > "${TMP_ZIP}"
-              if curl --fail --show-error --silent --location \
-                  --proto '=https' --proto-redir '=https' --tlsv1.2 \
-                  --retry 3 --retry-delay 2 --retry-all-errors \
-                  --connect-timeout 15 --max-time 90 \
-                  -o "${TMP_ZIP}" "${url}"; then
-                if printf '%s  %s\n' "${MAVEN_SHA512}" "${TMP_ZIP}" | sha512sum -c -; then
-                  DOWNLOADED=1
-                  break
-                fi
-                echo "::warning::SHA-512 verification failed for ${url}; trying next mirror" >&2
-              else
-                echo "::warning::Download failed from ${url}; trying next mirror" >&2
-              fi
-            done
-
-            if [ "${DOWNLOADED}" -ne 1 ]; then
-              echo "::error::Failed to download and verify Apache Maven ${MAVEN_VERSION} from all mirrors" >&2
-              exit 1
-            fi
-
-            unzip -qq "${TMP_ZIP}" -d "${STAGE_DIR}"
-            if [ ! -x "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}/bin/mvn" ]; then
-              echo "::error::Extracted archive missing apache-maven-${MAVEN_VERSION}/bin/mvn" >&2
-              exit 1
-            fi
-            rm -rf "${MAVEN_DIR}"
-            mv "${STAGE_DIR}/apache-maven-${MAVEN_VERSION}" "${MAVEN_DIR}"
-          fi
-          # Persist across subsequent steps (export in a step does not)
-          echo "${MAVEN_DIR}/bin" >> "${GITHUB_PATH}"
-      - name: Verify Build and Test JDKs
-        run: |
           echo "=== Build JDK (Maven / javac) ==="
           java -version
           mvn -version
-          if [ "${{ matrix.java }}" != "8" ]; then
-            echo "=== Test JDK (Surefire fork) ==="
-            "${{ steps.setup-test-java.outputs.path }}/bin/java" -version
+          if [ "${MATRIX_JAVA}" != "8" ]; then
+            echo "=== Test JDK (Surefire / Failsafe fork) ==="
+            if [ "${RUNNER_OS}" = "Windows" ]; then
+              TEST_JVM="$(cygpath -m "${TEST_JAVA_HOME}")/bin/java.exe"
+            else
+              TEST_JVM="${TEST_JAVA_HOME}/bin/java"
+            fi
+            "${TEST_JVM}" -version
           fi
-      - name: Verify with Maven (JDK 8 + JaCoCo)
-        if: matrix.java == '8'
+      - name: Verify with Maven (Linux JDK 8 + JaCoCo)
+        if: matrix.os == 'ubuntu-22.04' && matrix.java == '8'
+        shell: bash
         env:
           # JVM opts for Maven + surefire/failsafe forks; headless avoids AWT crashes on CI runners
           MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
@@ -146,23 +99,42 @@ jobs:
           -DJDK_SOURCE_ROOT=../runtime/Java/src
           -Dperformance.package=
         timeout-minutes: 60
-      - name: Verify with Maven (Built with JDK 8, Run on JDK ${{ matrix.java }})
-        if: matrix.java != '8'
+      - name: Verify with Maven (Windows JDK 8)
+        if: matrix.os != 'ubuntu-22.04' && matrix.java == '8'
+        shell: bash
         env:
           MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
-          TEST_JVM: ${{ steps.setup-test-java.outputs.path }}/bin/java
-        # Maven compiles and packages with JDK 8 (major 52), while Surefire/Failsafe fork
-        # the target JDK (11/17/21/25) via -Djvm to execute all reactor unit & OSGi/packaging ITs.
         run: >
           mvn verify
-          -Djvm="$TEST_JVM"
           -DargLine="-ea -Djava.awt.headless=true"
           -Dantlr.testinprocess=true
           -DJDK_SOURCE_ROOT=../runtime/Java/src
           -Dperformance.package=
         timeout-minutes: 60
+      - name: Verify with Maven (Built with JDK 8, Run on JDK ${{ matrix.java }})
+        if: matrix.java != '8'
+        shell: bash
+        env:
+          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+          TEST_JAVA_HOME: ${{ steps.setup-test-java.outputs.path }}
+        # Maven compiles and packages with JDK 8 (major 52), while Surefire/Failsafe fork
+        # the target JDK (11/17/21/25) via -Djvm to execute all reactor unit & OSGi/packaging ITs.
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            TEST_JVM="$(cygpath -m "${TEST_JAVA_HOME}")/bin/java.exe"
+          else
+            TEST_JVM="${TEST_JAVA_HOME}/bin/java"
+          fi
+          mvn verify \
+            -Djvm="${TEST_JVM}" \
+            -DargLine="-ea -Djava.awt.headless=true" \
+            -Dantlr.testinprocess=true \
+            -DJDK_SOURCE_ROOT=../runtime/Java/src \
+            -Dperformance.package=
+        timeout-minutes: 60
       - name: Upload coverage to Codecov
-        if: matrix.java == '8'
+        if: matrix.os == 'ubuntu-22.04' && matrix.java == '8'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -174,7 +146,7 @@ jobs:
           fail_ci_if_error: true
           verbose: true
       - name: Verify Reproducible Builds & Release Packaging (Gate G5 / -Prelease)
-        if: matrix.java == '8'
+        if: matrix.os == 'ubuntu-22.04' && matrix.java == '8'
         shell: bash
         env:
           MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
@@ -193,3 +165,96 @@ jobs:
             -Dtest=NonExistentUnitTest -Dsurefire.failIfNoSpecifiedTests=false \
             -Dbuildinfo.ignoreJavadoc=false
         timeout-minutes: 30
+      - name: Verify Windows Release Script (release.bat --dry-run)
+        if: matrix.os != 'ubuntu-22.04' && matrix.java == '8'
+        shell: cmd
+        env:
+          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+        run: |
+          call release.bat --dry-run "-Dquoted=reject" >nul 2>&1
+          if not errorlevel 1 (
+            echo ERROR: release.bat should reject --dry-run combined with quoted arguments 1>&2
+            exit /b 1
+          )
+          call release.bat --dry-run -Dgpg.skip=true -DskipTests -DskipITs -Dmaven.install.skip=true
+        timeout-minutes: 25
+
+  graalvm:
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+        java: ["25"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up GraalVM Community (${{ matrix.java }})
+        uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: 'graalvm-community'
+          java-version: ${{ matrix.java }}
+          set-java-home: 'false'
+          check-for-updates: 'false'
+          native-image-job-reports: 'true'
+          github-token: ${{ github.token }}
+      - name: Set up Build JDK (8)
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'zulu'
+          java-version: '8'
+          cache: 'maven'
+      - name: Set up Maven (${{ env.MAVEN_VERSION }})
+        uses: ./.github/actions/setup-maven
+        timeout-minutes: 10
+        with:
+          maven-version: ${{ env.MAVEN_VERSION }}
+          maven-sha512: ${{ env.MAVEN_SHA512 }}
+      - name: Verify Build JDK, GraalVM & Native Image
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Build JDK (Maven / javac) ==="
+          java -version
+          mvn -version
+          echo "=== GraalVM JVM & Native Image ==="
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            GRAAL_PREFIX="$(cygpath -m "${GRAALVM_HOME}")"
+            "${GRAAL_PREFIX}/bin/java.exe" --version
+            cmd //c native-image --version
+          else
+            "${GRAALVM_HOME}/bin/java" --version
+            native-image --version
+          fi
+      - name: Verify Full Reactor on GraalVM JVM (${{ matrix.java }})
+        shell: bash
+        env:
+          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            GRAALVM_JAVA="$(cygpath -m "${GRAALVM_HOME}")/bin/java.exe"
+          else
+            GRAALVM_JAVA="${GRAALVM_HOME}/bin/java"
+          fi
+          mvn verify \
+            -Djvm="${GRAALVM_JAVA}" \
+            -DargLine="-ea -Djava.awt.headless=true" \
+            -Dantlr.testinprocess=true \
+            -DJDK_SOURCE_ROOT=../runtime/Java/src \
+            -Dperformance.package=
+        timeout-minutes: 45
+      - name: Build GraalVM Native Image CLI (-Pnative-image)
+        shell: bash
+        env:
+          MAVEN_OPTS: -Xmx1g -Djava.awt.headless=true
+        run: |
+          set -euo pipefail
+          mvn -pl tool -am verify -DskipTests -DskipITs -Pnative-image
+        timeout-minutes: 25
+      - name: Verify GraalVM Native Image CLI (Codegen, Parity & Execution)
+        shell: bash
+        run: bash .github/scripts/verify-native-image.sh
+        timeout-minutes: 10
