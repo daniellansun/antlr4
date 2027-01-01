@@ -1,5 +1,29 @@
 # This rule applies to all files which don't match another line below
 * text=auto
+
+# Shell scripts and Unix wrappers
 *.sh text eol=lf
-*.stg text eol=lf
+mvnw text eol=lf
+
+# Windows batch and command scripts
 *.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Packaged source, grammar, template, config, and metadata text files (cross-OS reproducibility)
+*.java text eol=lf
+*.g text eol=lf
+*.g4 text eol=lf
+*.st text eol=lf
+*.stg text eol=lf
+*.tokens text eol=lf
+*.xml text eol=lf
+*.properties text eol=lf
+*.json text eol=lf
+LICENSE.txt text eol=lf
+THIRD-PARTY-LICENSES.txt text eol=lf
+**/META-INF/services/* text eol=lf
+**/META-INF/gradle/* text eol=lf
+
+# Binary assets
+*.png binary
+*.pdf binary
