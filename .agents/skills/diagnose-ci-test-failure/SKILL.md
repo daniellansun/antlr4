@@ -11,39 +11,45 @@ description: Triage and fix a failing GitHub Actions `build` run (.github/workfl
 gh run view <RUN_ID> --job <JOB_ID> --log-failed
 gh api repos/daniellansun/antlr4/actions/jobs/<JOB_ID> --jq '{name, conclusion, steps: [.steps[] | {number, name, conclusion, started_at, completed_at}]}'
 gh api repos/daniellansun/antlr4/check-runs/<JOB_ID>/annotations
-gh run list --branch opt --limit 10
+gh run list --branch <BRANCH> --limit 10
 ```
 2. If unauthenticated (`gh` unavailable), `/actions/jobs/<id>/logs` returns `403` (never try to bypass that); use public endpoints instead—and always inspect **all** matrix jobs in `/actions/runs/<RUN_ID>/jobs?per_page=50` (not just the single `<JOB_ID>` reported) so simultaneous multi-OS failures (e.g., Linux JDK 8 + JaCoCo vs. Windows `tool`) are caught together:
 ```sh
 curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/runs/<RUN_ID>/jobs?per_page=50"  # full OS/JDK matrix status
-curl -fsSL https://api.github.com/repos/daniellansun/antlr4/actions/jobs/<JOB_ID>                    # matrix name, failing step & duration
-curl -fsSL https://api.github.com/repos/daniellansun/antlr4/check-runs/<JOB_ID>/annotations          # exit code, log line number, warnings
-curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/runs?branch=opt&per_page=8"     # pass/fail history
+curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/jobs/<JOB_ID>"                    # matrix name, failing step & duration
+curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/check-runs/<JOB_ID>/annotations"          # exit code, log line number, warnings
+curl -fsSL "https://api.github.com/repos/daniellansun/antlr4/actions/runs?branch=<BRANCH>&per_page=8"  # pass/fail history
 ```
 Compare each failed job's check-run annotation line number (`.github:<line>`) and step duration against a local `mvn verify` log to narrow the exact failing module (e.g., `runtime/Java` vs. `tool` vs. `antlr4-maven-plugin`).
 
 ## Step 2: Classify Before Touching Code
-- **Check the failing step name first:** Separate **infrastructure/setup failures** (e.g., `Install Maven` network/CDN exit code `4`, cache/action download errors) from **unit-test failures** (`Test with Maven`). Do not misdiagnose a network-step failure as a flaky unit test—yet also inspect recent failed runs in `gh run list` to catch any separate latent CI test flakes (e.g., earlier headless Swing EDT or 2-vCPU race failures).
+- **Check the failing step name first:** Separate **infrastructure/setup failures** (e.g., `Set up Maven` CDN/cache errors, post-Codecov dirty working tree before `Verify Linux Release Script` from missing `cleanup: true`), **GraalVM Native Image AOT failures** (`Verify GraalVM Native Image CLI`: closed-world `STNoSuchPropertyException` / `warning(22)` from unregistered concrete subclasses in `reflect-config.json` or MSYS2 `SIGPIPE`), and **unit/IT test failures** (`Verify with Maven`). Do not misdiagnose an infra/AOT step failure as a flaky unit test—yet also inspect recent failed runs in `gh run list` to catch latent CI test flakes.
 - Run `git diff --stat <last-green-sha> <failing-sha>`. If only docs/rules changed and the same source tree passed earlier, treat it as a **flaky test**, not a regression.
 - If the failing test name is still unknown after Step 3 (e.g., unauthenticated `403` on `/logs` plus a 1/64 identity-hash flake or Windows-only failure), give the user **direct clickable job URLs** (`https://github.com/daniellansun/antlr4/actions/runs/<RUN_ID>/job/<JOB_ID>`) for each distinct failure class (e.g., 1 Linux job + 1 Windows job) and ask them to paste the `<<< FAILURE` / `Tests in error` section rather than guessing blindly.
 
 ## Step 3: Reproduce Under CI-Like Conditions
-Run the exact `mvn test` command from `build-test.yml` (same `-D` flags and `MAVEN_OPTS`), pinned to 2 CPUs like a GitHub runner, for at least 3 iterations (use `-Dmaven.test.failure.ignore=true` so every module runs; only exclude PostScript/GUI tests locally if the host lacks fontconfig, and stress-test headless `TestGuiAndTestRig` directly under `-Djava.awt.headless=true` when fontconfig is installed):
+Run the exact `verify` command from `build-test.yml` (`.mvn/jvm.config` and root `pom.xml` supply `-Xmx1g`, `-ea`, `-Djava.awt.headless=true`, `antlr.testinprocess=true`, `JDK_SOURCE_ROOT`, and `performance.package=` automatically—never duplicate `-Djava.awt.headless=true` on the CLI), pinned to 2 CPUs like a GitHub runner, for at least 3 iterations (use `-Dmaven.test.failure.ignore=true` so every module runs; only exclude PostScript/GUI tests locally if the host lacks fontconfig, and stress-test headless `TestGuiAndTestRig` directly when fontconfig is installed):
 ```sh
 for i in 1 2 3; do
-  MAVEN_OPTS="-Xmx1g -Djava.awt.headless=true" taskset -c 0-1 mvn test -DENABLE_JACOCO=true \
-    -Dantlr.testinprocess=true -Djava.awt.headless=true -DJDK_SOURCE_ROOT=../runtime/Java/src \
-    -Dperformance.package= -Dmaven.test.failure.ignore=true -Dsurefire.failIfNoSpecifiedTests=false > /tmp/ci_repro_$i.log 2>&1
-  grep -hE "<<< (FAILURE|ERROR)" */target/surefire-reports/*.txt runtime/Java/target/surefire-reports/*.txt
+  taskset -c 0-1 ./mvnw verify -DENABLE_JACOCO=true \
+    -Dmaven.test.failure.ignore=true -Dsurefire.failIfNoSpecifiedTests=false > /tmp/ci_repro_$i.log 2>&1
+  grep -hE "<<< (FAILURE|ERROR)" */target/surefire-reports/*.txt runtime/Java/target/surefire-reports/*.txt \
+    */target/failsafe-reports/*.txt runtime/Java/target/failsafe-reports/*.txt 2>/dev/null || true
 done
 ```
 Surefire reports are overwritten each iteration, so read the assertion message from `/tmp/ci_repro_<i>.log`.
 
 ### Windows-Only Failure Simulation on Linux
-When all `ubuntu-22.04` matrix jobs pass and `windows-latest` jobs fail:
+When all `ubuntu-24.04` matrix jobs pass and `windows-2025` jobs fail:
 1. **ST4 `AutoIndentWriter` CRLF mismatches:** Reproduce byte-for-byte on Linux by running suspected `tool/test` classes with `java -ea -Dline.separator=$'\r\n' -cp ... org.junit.runner.JUnitCore <TestClass>` (ST4 reads `line.separator` dynamically).
 2. **`JarURLConnection` / `JarFileFactory` handle locks:** Inspect `/proc/self/fd` immediately after closing `InputStream` + `URLClassLoader` on temp JARs across JDK 8/17/25—any remaining open FD to a temp `.jar` guarantees a Windows `FileSystemException` during `Files.deleteIfExists`/`deleteTree`.
 3. **Windows `core.autocrlf` `.g4` fixtures:** Convert repository `.g4` fixtures to `\r\n` in memory and assert `DirectG4Parser` / `Antlr3GrammarParserFallback` AST + token parity.
+4. **Windows `8.3` temp paths (`RUNNER~1`), `Properties` backslashes & MSYS2 scripts:** Audit `toRealPath()` parity, `Properties` `\\` escaping, `MojoTestSupport.containsPath`, `release.bat` System32 `findstr.exe`, and `set -euo pipefail` pipes (no `| head`, use `| sed -n`).
+
+### GraalVM Native Image AOT Failure Triage
+When `graalvm` (`verify-native-image.sh`) fails with `STNoSuchPropertyException`, `warning(22)`, or missing resources:
+1. Run `TestNativeImageReflectConfig` (its live worker-thread ST4 audit catches unregistered concrete subclasses of `GrammarAST`/`OutputModelObject`/`STWriter` without needing a local GraalVM toolchain).
+2. Update `tool/resources/META-INF/native-image/me.sunlan/antlr4/{reflect-config.json,resource-config.json,native-image.properties}` and add a reproducing smoke case to `.github/scripts/verify-native-image.sh`.
 
 ## Step 4: Fix the Root Cause, Then Prove Stability
 - Fix the race or shared-state bug in the test or code itself. Never just add retries or `@Ignore`.

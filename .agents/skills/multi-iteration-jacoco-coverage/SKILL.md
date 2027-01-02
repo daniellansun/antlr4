@@ -8,7 +8,7 @@ description: Run a multi-iteration project-wide JaCoCo line and branch coverage 
 Use this workflow to drive overall repository execution (line) and branch coverage toward 100% through genuine, high-signal, cross-JDK tests while preserving zero performance, C2, JOL, or ABI regressions.
 
 ## Phase 0: Authoritative Baseline & Structural Ceiling Map
-1. Run a clean OpenJDK 8 full-reactor JaCoCo pass (`mvn clean test -DENABLE_JACOCO=true -Dgpg.skip=true -Dantlr.testinprocess=true -DJDK_SOURCE_ROOT=../runtime/Java/src -Dperformance.package=`) and confirm `0` failures and `0` errors across all JaCoCo-enabled modules (`runtime/Java`, `tool`, `antlr4-maven-plugin`).
+1. Run a clean OpenJDK 8 full-reactor JaCoCo pass (`./mvnw clean verify -DENABLE_JACOCO=true`) and confirm `0` failures and `0` errors across all JaCoCo-enabled modules (`runtime/Java`, `tool`, `antlr4-maven-plugin`).
 2. Parse every module's `target/site/jacoco/jacoco.xml` in an out-of-tree scratch directory (`<scratch>/`) to emit exact per-module and project-wide Line, Branch, Instruction, and Method coverage plus exact missed line numbers and partial branch counts.
 3. Stratify all uncovered lines and branches explicitly into:
    - **Hand-written non-GUI** (primary target),

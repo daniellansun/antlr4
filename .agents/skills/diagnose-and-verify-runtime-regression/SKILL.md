@@ -30,9 +30,9 @@ Use this workflow whenever a downstream grammar or user report exhibits a runtim
 ## Step 4: Verify Shaded-JAR Bit-Identity & Re-Benchmark
 1. Package the actual shaded runtime artifact rather than benchmarking unshaded `target/classes` (which requires manual HPPC classpath wiring and can mask shading issues):
    ```sh
-   mvn -pl runtime/Java package -DskipTests -Dgpg.skip=true
+   ./mvnw -pl runtime/Java package -DskipTests -DskipITs
    ```
-   (Add `-Dmaven.compiler.release=8` when building under JDK 21+.)
+   (Root `jdk9plus-release` auto-activates `--release 8` on JDK 9+.)
 2. Run a deterministic parse-tree digest harness (`toStringTree` → SHA-256) comparing the baseline JAR against the fixed shaded JAR in **both** direct mode and `--profile` virtual mode across a matrix of representative and adversarial inputs; require **100% SHA-256 bit-identity**.
 3. Re-run the isolated-JVM scaling matrix and capture a post-fix JFR recording to confirm the original hotspot has dropped out of the profile and scaling is linear (no hidden secondary bottleneck).
 4. When a regression appears only in cumulative runs, bisect across archived per-chunk/per-iteration JARs with the cheapest reproducer and run **single-class ablation** (repacking individual modified `.class` files atop the prior JAR) to isolate the exact offending class(es), then confirm the mechanism with `-XX:+LogCompilation` / `-XX:+PrintCompilation` (`made not entrant`, `<uncommon_trap`) and `-XX:+PrintInlining` (`too big`, `already compiled into a big method`, `inlining prohibited by policy`).

@@ -10,7 +10,7 @@ Verify `me.sunlan:antlr4`, `me.sunlan:antlr4-runtime`, and `me.sunlan:antlr4-ann
 ## Prerequisites
 1. Confirm the local `antlr4` POM version is a `-SNAPSHOT` (never overwrite a published release version in `~/.m2`) and install all modules locally:
    ```sh
-   mvn install -DskipTests -Dgpg.skip=true
+   ./mvnw install -DskipTests -DskipITs
    ```
 2. Verify both `/home/daniel/IdeaProjects/groovy-parser` and `/home/daniel/IdeaProjects/groovy` have clean `git status`.
 
