@@ -198,17 +198,36 @@ public class TestPluginWave1QualityAndPerf {
 			assertTrue(expected.getMessage().contains("Failed to create status directory"));
 		}
 
-		// 2. GrammarDependencies.save fails cleanly when status parent is a regular file
-		File impossibleStatus = new File(blockingFile, "deps.properties");
-		GrammarDependencies deps = new GrammarDependencies(
+		// 2a. GrammarDependencies.save propagates Files.createDirectories failure when a missing
+		//     parent directory lies beneath a regular file (requires a non-empty record so save()
+		//     enters persistence instead of returning early via Files.deleteIfExists, which returns
+		//     false on Windows ERROR_PATH_NOT_FOUND while throwing ENOTDIR on POSIX).
+		File impossibleNestedStatus = new File(new File(blockingFile, "nested_status"), "deps.properties");
+		GrammarDependencies nestedDeps = new GrammarDependencies(
 			srcDir, libDir, tmp.newFolder("out2"), Collections.<String>emptyList(),
-			impossibleStatus, "fp", new QuietLog());
+			impossibleNestedStatus, "fp", new QuietLog());
+		nestedDeps.getGrammarRecords().put("G.g4", new GrammarDependencies.GrammarRecord("deadbeef"));
 		try {
-			deps.save();
-			fail("expected IOException when status file parent is a regular file");
+			nestedDeps.save();
+			fail("expected IOException when status file parent directory cannot be created beneath a regular file");
 		}
 		catch (IOException expected) {
-			assertFalse(impossibleStatus.exists());
+			assertFalse(impossibleNestedStatus.getParentFile().exists());
+			assertFalse(impossibleNestedStatus.exists());
+		}
+
+		// 2b. GrammarDependencies.save also propagates IOException when statusFile's direct parent is a regular file
+		File impossibleDirectStatus = new File(blockingFile, "deps.properties");
+		GrammarDependencies directDeps = new GrammarDependencies(
+			srcDir, libDir, tmp.newFolder("out3"), Collections.<String>emptyList(),
+			impossibleDirectStatus, "fp", new QuietLog());
+		directDeps.getGrammarRecords().put("G.g4", new GrammarDependencies.GrammarRecord("deadbeef"));
+		try {
+			directDeps.save();
+			fail("expected IOException when status file direct parent is a regular file");
+		}
+		catch (IOException expected) {
+			assertFalse(impossibleDirectStatus.exists());
 		}
 	}
 
