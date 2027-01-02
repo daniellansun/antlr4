@@ -38,6 +38,22 @@ public class StarBlock extends Loop {
 	public DirectPrecSwitch directPrecSwitch;
 
 	/**
+	 * Non-null when every arm of {@link #directPrecSwitch} shares an identical
+	 * unlabeled {@code pushNewRecursionContext} prologue hoisted strictly after
+	 * {@code _syncPredict} and before {@code switch (_alt)}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String hoistedRecRuleName;
+
+	/**
+	 * Context struct name paired with {@link #hoistedRecRuleName}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String hoistedRecCtxType;
+
+	/**
 	 * Metadata for a single {@code switch (LA(1))} case arm inside a direct
 	 * precedence switch.
 	 *

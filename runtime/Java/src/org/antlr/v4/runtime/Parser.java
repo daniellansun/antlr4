@@ -851,10 +851,9 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 			int ruleIndex,
 			int decState,
 			int altNum) {
-		if (current == null) {
-			return _enterDeferredAlt(altCtx, startState, ruleIndex, decState, altNum);
-		}
-		return _swapDeferredAltSlow(current, altCtx, altNum);
+		return current == null
+			? _enterDeferredAlt(altCtx, startState, ruleIndex, decState, altNum)
+			: ParserErrorDispatchSupport.swapDeferredAltSlow(this, current, altCtx, altNum);
 	}
 
 	/**
@@ -879,17 +878,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 			altCtx.setAltNumber(altNum);
 			return altCtx;
 		}
-		return _swapDeferredAltSlow(current, altCtx, altNum);
-	}
-
-	@NotNull
-	private <T extends ParserRuleContext> T _swapDeferredAltSlow(
-			@NotNull ParserRuleContext current,
-			@NotNull T altCtx,
-			int altNum) {
-		altCtx.copyFrom(current);
-		enterOuterAlt(altCtx, altNum);
-		return altCtx;
+		return ParserErrorDispatchSupport.swapDeferredAltSlow(this, current, altCtx, altNum);
 	}
 
 	/**
@@ -902,10 +891,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 	@NotNull
 	protected final <T extends ParserRuleContext> T _enterDeferredError(
 			@NotNull T localctx, int startState, int ruleIndex) {
-		int errState = getState();
-		enterRule(localctx, startState, ruleIndex);
-		setState(errState);
-		return localctx;
+		return ParserErrorDispatchSupport.enterDeferredError(this, localctx, startState, ruleIndex);
 	}
 
 	/** Restores {@link #_ctx} to {@code parent}, clearing {@link #lastConsumed} on root exit. */
@@ -963,16 +949,7 @@ public abstract class Parser extends Recognizer<Token, ParserATNSimulator> {
 			_initRecContext(altCtx, decState);
 			return altCtx;
 		}
-		return _swapRecAltSlow(current, altCtx);
-	}
-
-	@NotNull
-	private <T extends ParserRuleContext> T _swapRecAltSlow(
-			@NotNull ParserRuleContext current,
-			@NotNull T altCtx) {
-		altCtx.copyFrom(current);
-		_ctx = altCtx;
-		return altCtx;
+		return ParserErrorDispatchSupport.swapRecAltSlow(this, current, altCtx);
 	}
 
 	/**

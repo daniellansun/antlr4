@@ -683,17 +683,10 @@ public class ParserATNSimulator extends ATNSimulator {
 			ATN.Ll1Table table = atn.ll1Table;
 			if (table != null) {
 				int raw = table.probe(decision, la);
-				if (raw == ATN.LL1_CHECK_PRECEDENCE) {
-					int precAlt = parser != null ? atn.cachedPrecedenceAlt(decision, parser._defaultPrecedence(), la) : 0;
-					if (precAlt > 0) {
-						return precAlt;
-					}
-				}
-				else if (raw != ATN.LL1_CHECK_CTX_FOLLOW) {
-					int decoded = ATN.Ll1Table.decode(raw);
-					if (decoded != 0) {
-						return decoded > 0 ? decoded : 0;
-					}
+				if (raw != 0) {
+					if (raw < 128) return raw;
+					int neg = tryFastSllRawLl1(raw, decision, la);
+					if (neg != 0) return neg > 0 ? neg : 0;
 				}
 			}
 		}
@@ -701,11 +694,50 @@ public class ParserATNSimulator extends ATNSimulator {
 		if (dfa.isPrecedenceDfa() || (optimize_ll1 && atn.ll1Overflow != null)) {
 			return tryFastSllWithOverflowOrPrec(input, decision, dfa, la);
 		}
-		DFAState s0 = dfa.s0.get();
-		if (s0 == null) {
-			return AtnOptRegistry.anyAotParserRegistered ? StaticParserDfaDecoder.tryFastSllCold(this, dfa, input, la) : 0;
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg != null && !enable_global_context_dfa) {
+			FlatParserDfaTable flat = FlatParserDfaTable.lookupCompiled(reg, decision);
+			if (flat != null) {
+				int flatAlt = walkCompiledFlatFastSll(dfa, flat, input, la);
+				if (flatAlt != 0) return flatAlt > 0 ? flatAlt : 0;
+			}
 		}
-		return walkFastSllFromStart(input, dfa, s0, la);
+		DFAState s0 = dfa.s0.get();
+		return s0 != null ? walkFastSllFromStart(input, dfa, s0, la) : tryFastSllCold(dfa, input, la);
+	}
+
+	private int tryFastSllCold(@NotNull DFA dfa, @NotNull TokenStream input, int la) {
+		return AtnOptRegistry.anyAotParserRegistered ? StaticParserDfaDecoder.tryFastSllCold(this, dfa, input, la) : 0;
+	}
+
+	private int tryFastSllRawLl1(int raw, int decision, int la) {
+		if (raw == ATN.LL1_CHECK_PRECEDENCE) {
+			int precAlt = parser != null ? atn.cachedPrecedenceAlt(decision, parser._defaultPrecedence(), la) : 0;
+			return precAlt > 0 ? precAlt : 0;
+		}
+		if (raw == ATN.LL1_CHECK_CTX_FOLLOW) {
+			return 0;
+		}
+		int decoded = ATN.Ll1Table.decode(raw);
+		return decoded != 0 ? (decoded > 0 ? decoded : -1) : 0;
+	}
+
+	private int walkCompiledFlatFastSll(@NotNull DFA dfa,
+										@NotNull FlatParserDfaTable flat,
+										@NotNull TokenStream input,
+										int la)
+	{
+		if (input.getClass() != CommonTokenStream.class) return 0;
+		CommonTokenStream cts = (CommonTokenStream) input;
+		if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
+		boolean allowSllConflict = predictionMode == PredictionMode.SLL || dfa.isSllDecision();
+		int flatAlt = flat.walkMulti(cts, la, cts.index(), allowSllConflict);
+		if (flatAlt > 0) return flatAlt;
+		if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) return -1;
+		if (flatAlt == FlatParserDfaTable.EDGE_MISS || flat.isAot()) {
+			FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
+		}
+		return (flat.isAot() && dfa.s0.get() == null) ? -1 : 0;
 	}
 
 	private int tryFastSllWithOverflowOrPrec(@NotNull TokenStream input, int decision, @NotNull DFA dfa, int la) {
@@ -824,12 +856,9 @@ public class ParserATNSimulator extends ATNSimulator {
 		final ATN atn = this.atn;
 		if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
 		int bufIdx = cts.index();
-		if (!dfa.isPrecedenceDfa()) {
-			FlatParserDfaTable flat = FlatParserDfaTable.lookup(atn, dfa.decision);
-			if (flat != FlatParserDfaTable.SKIP) {
-				int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, ctxSensitive ? (bufIdx | Integer.MIN_VALUE) : bufIdx);
-				if (flatAlt > 0) return flatAlt;
-				if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) return 0;
+		if (!dfa.isPrecedenceDfa() && !enable_global_context_dfa) {
+			if (FlatParserDfaTable.lookup(atn, dfa.decision) == null) {
+				FlatParserDfaTable.warmMultiHit(atn, dfa);
 			}
 		}
 		boolean sawEof = false;
@@ -861,8 +890,9 @@ public class ParserATNSimulator extends ATNSimulator {
 	 * strictly above HotSpot C2's {@code FreqInlineSize} ({@code > 325 B}) so
 	 * {@link #adaptivePredict} stays well below {@code InlineSmallCode} and
 	 * inlines cleanly into generated parsers on both JDK 8 and JDK 25, while
-	 * dispatching warm single-token, multi-token, and cold/conflict paths with
-	 * zero duplicate {@code warmS0.getTarget(la)} lookups.
+	 * dispatching compiled {@link FlatParserDfaTable} hits directly before
+	 * {@code dfa.s0.get()} and warm single-token, multi-token, and cold/conflict
+	 * paths with zero duplicate {@code warmS0.getTarget(la)} lookups.
 	 */
 	private int adaptivePredictAfterLl1(byte b, @NotNull TokenStream input, int decision,
 										@Nullable ParserRuleContext outerContext, int la) {
@@ -882,11 +912,22 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 		DFA dfa = atn.decisionToDFA[decision];
 		final boolean precedence = dfa.isPrecedenceDfa();
+		boolean aotFlatProbed = false;
 		DFAState warmS0;
 		if (!precedence) {
 			if (atn.ll1Overflow != null && la >= 0 && la <= atn.maxTokenType) {
 				int ll1Alt = atn.getLl1Overflow(decision, la);
 				if (ll1Alt > 0) return ll1Alt;
+			}
+			AtnOptRegistry reg = atn.optRegistry;
+			if (reg != null && !enable_global_context_dfa && !reportAmbiguities
+				&& predictionMode != PredictionMode.LL_EXACT_AMBIG_DETECTION) {
+				FlatParserDfaTable flat = FlatParserDfaTable.lookupCompiled(reg, decision);
+				if (flat != null) {
+					int flatAlt = walkCompiledFlatWarm(dfa, flat, input, outerContext, la);
+					if (flatAlt > 0) return flatAlt;
+					aotFlatProbed = flatAlt < 0;
+				}
 			}
 			warmS0 = dfa.s0.get();
 		}
@@ -900,8 +941,8 @@ public class ParserATNSimulator extends ATNSimulator {
 		}
 		if (warmS0 != null) {
 			final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
-			final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 			if (warmS0.isAcceptState()) {
+				ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 				return execDFASllWarmSlow(dfa, input, ctx, warmS0, warmS0, -1, -1, allowConflictMask == 0, 0);
 			}
 			DFAState target = warmS0.getTarget(la);
@@ -912,12 +953,14 @@ public class ParserATNSimulator extends ATNSimulator {
 				int fastAlt = acceptWarmSll(target, allowConflictMask);
 				if (fastAlt > 0) return fastAlt;
 				int idx = input.index();
+				ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 				return completeAccept(dfa, input, ctx, ctx, target, idx, idx, false, allowConflictMask == 0, true);
 			}
 			int idx = input.getClass() == CommonTokenStream.class ? input.index() : -1;
+			ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 			return execDFASllWarmSlow(dfa, input, ctx, warmS0, idx >= 0 ? target : null, idx, idx, allowConflictMask == 0, idx >= 0 ? 2 : 1);
 		}
-		if (AtnOptRegistry.anyAotParserRegistered) {
+		if (!aotFlatProbed && AtnOptRegistry.anyAotParserRegistered) {
 			int aotAlt = StaticParserDfaDecoder.tryPredictCold(this, dfa, input, outerContext, la, prec);
 			if (aotAlt > 0) return aotAlt;
 		}
@@ -933,7 +976,7 @@ public class ParserATNSimulator extends ATNSimulator {
 			: acceptWarmSllPred(s.predicates, needUniqueWarmPred(allowConflictMask));
 	}
 
-	/** Isolated 6-GPR multi-token cursorless warm-SLL walk (flat-table fast path + inline live fallback, {@code <= 325 B}). */
+	/** Isolated 6-GPR multi-token cursorless warm-SLL walk (live DFA + warmup counter when flat table is unbuilt, {@code <= 325 B}). */
 	private int execDFASllWarmMulti(@NotNull DFA dfa, @NotNull TokenStream input, @Nullable ParserRuleContext outerContext,
 									@NotNull DFAState s, int t) {
 		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
@@ -943,13 +986,9 @@ public class ParserATNSimulator extends ATNSimulator {
 			final int startIndex = cts.index();
 			final ATN atn = this.atn;
 			if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
-			if (canUseFlatParserDfa(dfa)) {
-				FlatParserDfaTable flat = FlatParserDfaTable.lookup(atn, dfa.decision);
-				if (flat != FlatParserDfaTable.SKIP) {
-					int flatAlt = FlatParserDfaTable.walkOrWarm(atn, dfa, flat, cts, t, startIndex | (~allowConflictMask & Integer.MIN_VALUE));
-					if (flatAlt > 0) return flatAlt;
-					if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) return ParserSimulatorColdSupport.handleFlatSllConflict(this, dfa, flat, cts, outerContext, flatAlt);
-				}
+			if (canUseFlatParserDfa(dfa) && !enable_global_context_dfa
+				&& FlatParserDfaTable.lookup(atn, dfa.decision) == null) {
+				FlatParserDfaTable.warmMultiHit(atn, dfa);
 			}
 			int bufIdx = startIndex;
 			boolean sawEof = false;
@@ -990,8 +1029,37 @@ public class ParserATNSimulator extends ATNSimulator {
 		return execDFASllWarmSlow(dfa, input, outerContext, s0, null, -1, -1, ctxSensitive, 1);
 	}
 
+	private int walkCompiledFlatWarm(@NotNull DFA dfa,
+									 @NotNull FlatParserDfaTable flat,
+									 @NotNull TokenStream input,
+									 @Nullable ParserRuleContext outerContext,
+									 int la)
+	{
+		if (input.getClass() != CommonTokenStream.class) return 0;
+		CommonTokenStream cts = (CommonTokenStream) input;
+		if (atn.evictorActive) DfaEvictor.touch(atn, dfa);
+		boolean allowSllConflict = outerContext == null || dfa.isSllDecision() || sllAllowConflictMask != 0;
+		int flatAlt = flat.walkMulti(cts, la, cts.index(), allowSllConflict);
+		if (flatAlt > 0) return flatAlt;
+		if (flatAlt <= FlatParserDfaTable.WALK_SLL_CONFLICT) {
+			return ParserSimulatorColdSupport.handleFlatSllConflict(this, dfa, flat, cts, outerContext, flatAlt);
+		}
+		if (flatAlt == FlatParserDfaTable.EDGE_MISS || flat.isAot()) {
+			FlatParserDfaBuilder.onFlatMiss(atn, dfa, flat);
+		}
+		return flat.isAot() ? -1 : 0;
+	}
+
 	private int execDFASllWarm(@NotNull DFA dfa, @NotNull TokenStream input, @Nullable ParserRuleContext outerContext,
 							   @NotNull DFAState warmS0, int la) {
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg != null && canUseFlatParserDfa(dfa) && !enable_global_context_dfa) {
+			FlatParserDfaTable flat = FlatParserDfaTable.lookupCompiled(reg, dfa.decision);
+			if (flat != null) {
+				int flatAlt = walkCompiledFlatWarm(dfa, flat, input, outerContext, la);
+				if (flatAlt > 0) return flatAlt;
+			}
+		}
 		final int allowConflictMask = (outerContext == null || dfa.isSllDecision()) ? -1 : sllAllowConflictMask;
 		final ParserRuleContext ctx = outerContext != null ? outerContext : ParserRuleContext.emptyContext();
 		if (warmS0.isAcceptState()) return execDFASllWarmSlow(dfa, input, ctx, warmS0, warmS0, -1, -1, allowConflictMask == 0, 0);
@@ -1494,59 +1562,7 @@ public class ParserATNSimulator extends ATNSimulator {
 										@NotNull TokenStream input,
 										@NotNull ParserRuleContext outerContext,
 										boolean useContext) {
-
-		if (!useContext) {
-			if (dfa.isPrecedenceDfa()) {
-				// the start state for a precedence DFA depends on the current
-				// parser precedence, and is provided by a DFA method.
-				DFAState state = dfa.getPrecedenceStartState(parser.getPrecedence(), false);
-				if (state == null) {
-					return null;
-				}
-
-				return new SimulatorState(outerContext, state, false, outerContext);
-			}
-			else {
-				// PERF: Single volatile load — s0 is stable for the warm DFA path.
-				DFAState s0State = dfa.s0.get();
-				if (s0State == null) {
-					return null;
-				}
-
-				return new SimulatorState(outerContext, s0State, false, outerContext);
-			}
-		}
-
-		if (!enable_global_context_dfa) {
-			return null;
-		}
-
-		ParserRuleContext remainingContext = outerContext;
-		assert outerContext != null;
-		DFAState s0;
-		if (dfa.isPrecedenceDfa()) {
-			s0 = dfa.getPrecedenceStartState(parser.getPrecedence(), true);
-		}
-		else {
-			s0 = dfa.s0full.get();
-		}
-
-		while (remainingContext != null && s0 != null && s0.isContextSensitive()) {
-			remainingContext = skipTailCalls(remainingContext);
-			s0 = s0.getContextTarget(getReturnState(remainingContext));
-			if (remainingContext.isEmpty()) {
-				assert s0 == null || !s0.isContextSensitive();
-			}
-			else {
-				remainingContext = remainingContext.getParent();
-			}
-		}
-
-		if (s0 == null) {
-			return null;
-		}
-
-		return new SimulatorState(outerContext, s0, useContext, remainingContext);
+		return ColdDfaSupport.getStartState(this, dfa, outerContext, useContext);
 	}
 
 	/**
@@ -2118,21 +2134,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	 */
 	@NotNull
 	protected ATNConfigSet removeAllConfigsNotInRuleStopState(@NotNull ATNConfigSet configs, PredictionContextCache contextCache) {
-		if (PredictionMode.allConfigsInRuleStopStates(configs)) {
-			return configs;
-		}
-
-		ATNConfigSet result = new ATNConfigSet(configs.size());
-		for (int i = 0, n = configs.size(); i < n; i++) {
-			ATNConfig config = configs.get(i);
-			if (!(config.getState() instanceof RuleStopState)) {
-				continue;
-			}
-
-			result.add(config, contextCache);
-		}
-
-		return result;
+		return ParserSimulatorColdSupport.removeAllConfigsNotInRuleStopState(configs, contextCache);
 	}
 
 	@NotNull
@@ -2140,183 +2142,7 @@ public class ParserATNSimulator extends ATNSimulator {
 											ParserRuleContext globalContext,
 											boolean useContext)
 	{
-		final boolean precDfa = dfa.isPrecedenceDfa();
-		final int startEpoch = dfa.getClearEpoch();
-		final DFAState startSynth = precDfa ? (useContext ? dfa.s0full.get() : dfa.s0.get()) : null;
-		final int prec = precDfa ? parser.getPrecedence() : -1;
-		DFAState s0 = precDfa ? (startSynth != null ? startSynth.getTarget(prec) : null)
-			: (useContext ? dfa.s0full.get() : dfa.s0.get());
-
-		if (s0 != null) {
-			if (!useContext) return new SimulatorState(globalContext, s0, useContext, globalContext);
-			s0.setContextSensitive(atn);
-		}
-
-		ColdEdgeSingleFlight sf = null;
-		ColdEdgeSingleFlight.InFlight sfFlight = null;
-		if (s0 == null && !useContext && globalContext != null && ColdDfaSupport.canSingleFlightSll(this)) {
-			sf = atn.getOptRegistry().getOrCreateSingleFlight();
-			Object sfTok = ColdDfaSupport.tryEnterParserStartSingleFlight(this, sf, dfa, precDfa, prec, startEpoch, startSynth);
-			if (sfTok instanceof DFAState) return new SimulatorState(globalContext, (DFAState) sfTok, false, globalContext);
-			sfFlight = (ColdEdgeSingleFlight.InFlight) sfTok;
-		}
-		DFAState sfResult = null;
-		try {
-		final int decision = dfa.decision;
-		@NotNull
-		final ATNState p = dfa.atnStartState;
-
-		int previousContext = 0;
-		ParserRuleContext remainingGlobalContext = globalContext;
-		PredictionContext initialContext = useContext ? PredictionContext.EMPTY_FULL : PredictionContext.EMPTY_LOCAL; // always at least the implicit call to start rule
-		PredictionContextCache contextCache = obtainContextCache();
-		if (useContext) {
-			if (!enable_global_context_dfa) {
-				initialContext = buildFullContextInitial(remainingGlobalContext, contextCache);
-				previousContext = PredictionContext.EMPTY_FULL_STATE_KEY;
-				remainingGlobalContext = null;
-			}
-
-			while (s0 != null && s0.isContextSensitive() && remainingGlobalContext != null) {
-				DFAState next;
-				remainingGlobalContext = skipTailCalls(remainingGlobalContext);
-				if (remainingGlobalContext.isEmpty()) {
-					next = s0.getContextTarget(PredictionContext.EMPTY_FULL_STATE_KEY);
-					previousContext = PredictionContext.EMPTY_FULL_STATE_KEY;
-					remainingGlobalContext = null;
-				}
-				else {
-					previousContext = getReturnState(remainingGlobalContext);
-					next = s0.getContextTarget(previousContext);
-					initialContext = initialContext.appendContext(previousContext, contextCache);
-					remainingGlobalContext = remainingGlobalContext.getParent();
-				}
-
-				if (next == null) {
-					break;
-				}
-
-				s0 = next;
-			}
-		}
-
-		if (s0 != null && !s0.isContextSensitive()) {
-			return new SimulatorState(globalContext, s0, useContext, remainingGlobalContext);
-		}
-
-		final int n = p.getNumberOfTransitions();
-		final SimulatorScratch sc = scratch();
-		final ThreadScratchPool.ThreadScratch pool = sc.activePool;
-		final RetainedConfigSet startHolder;
-		if (pool != null) {
-			if (pool.startConfigs == null) {
-				pool.startConfigs = new RetainedConfigSet(false);
-			}
-			pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_START;
-			startHolder = pool.startConfigs;
-		}
-		else {
-			if (sc.retainedStartConfigs == null) {
-				sc.retainedStartConfigs = new RetainedConfigSet(false);
-			}
-			startHolder = sc.retainedStartConfigs;
-		}
-		final ATNConfigSet startConfigs = startHolder.obtain(n);
-		ATNConfigSet reachIntermediate = null;
-		if (!isBaseSimulator) {
-			if (sc.retainedStartIntermediate == null) {
-				sc.retainedStartIntermediate = new RetainedConfigSet(false);
-			}
-			reachIntermediate = sc.retainedStartIntermediate.obtain(n);
-		}
-		final boolean filterPrec = precDfa && parser != null;
-		try {
-			ATNConfigSet configs = startConfigs;
-			while (true) {
-				boolean hasMoreContext = remainingGlobalContext != null;
-				if (!hasMoreContext) {
-					configs.setOutermostConfigSet(true);
-				}
-
-				if (isBaseSimulator) {
-					epsilonClosure().closeStartTransitions(p, initialContext, configs, hasMoreContext, contextCache, filterPrec, globalContext);
-				}
-				else {
-					reachIntermediate.clear();
-					for (int ti = 0; ti < n; ti++) {
-						ATNState target = p.transition(ti).target;
-						reachIntermediate.add(ATNConfig.create(target, ti + 1, initialContext));
-					}
-					closure(reachIntermediate, configs, true, hasMoreContext, contextCache, false);
-				}
-				boolean stepIntoGlobal = configs.getDipsIntoOuterContext();
-
-				DFAState next;
-				if (useContext && !enable_global_context_dfa) {
-					if (filterPrec) {
-						configs = filterStartPrecedence(configs, globalContext, contextCache);
-					}
-					s0 = addDFAState(dfa, configs, contextCache);
-					break;
-				}
-				else if (s0 == null) {
-					if (!precDfa) {
-						next = ColdDfaSupport.publishStartState(dfa, useContext, addDFAState(dfa, configs, contextCache), startEpoch);
-					}
-					else {
-						configs = filterStartPrecedence(configs, globalContext, contextCache);
-						next = addDFAState(dfa, configs, contextCache);
-						ColdDfaSupport.publishPrecedenceStartState(dfa, useContext, prec, next, startEpoch, startSynth);
-					}
-				}
-				else {
-					if (precDfa) {
-						configs = filterStartPrecedence(configs, globalContext, contextCache);
-					}
-					next = addDFAState(dfa, configs, contextCache);
-					s0.setContextTarget(previousContext, next);
-				}
-
-				s0 = next;
-				if (!useContext || !stepIntoGlobal) {
-					break;
-				}
-				next.setContextSensitive(atn);
-				startConfigs.clear();
-				configs = startConfigs;
-				remainingGlobalContext = skipTailCalls(remainingGlobalContext);
-				int nextContextElement = getReturnState(remainingGlobalContext);
-				if (remainingGlobalContext.isEmpty()) {
-					remainingGlobalContext = null;
-				} else {
-					remainingGlobalContext = remainingGlobalContext.getParent();
-				}
-				if (nextContextElement != PredictionContext.EMPTY_FULL_STATE_KEY) {
-					initialContext = initialContext.appendContext(nextContextElement, contextCache);
-				}
-				previousContext = nextContextElement;
-			}
-			sfResult = s0;
-		}
-		finally {
-			startHolder.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
-			if (sc.retainedStartIntermediate != null) {
-				sc.retainedStartIntermediate.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
-			}
-			if (pool != null && pool.precedenceConfigs != null) {
-				pool.precedenceConfigs.release();
-			}
-			if (sc.retainedPrecedenceConfigs != null) {
-				sc.retainedPrecedenceConfigs.releaseAndTrim(MAX_POOLED_SCRATCH_CAPACITY);
-			}
-		}
-		return new SimulatorState(globalContext, s0, useContext, remainingGlobalContext);
-		}
-		finally {
-			if (sfFlight != null) {
-				ColdDfaSupport.completeIfEpoch(sf, sfFlight, dfa, startEpoch, sfResult);
-			}
-		}
+		return ColdDfaSupport.computeStartState(this, dfa, globalContext, useContext);
 	}
 
 	/**
@@ -2326,53 +2152,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	@NotNull
 	final PredictionContext buildFullContextInitial(@Nullable ParserRuleContext remainingGlobalContext,
 													@NotNull PredictionContextCache contextCache) {
-		PredictionContext initialContext = PredictionContext.EMPTY_FULL;
-		if (remainingGlobalContext == null || remainingGlobalContext.isEmpty()) {
-			return initialContext;
-		}
-		SimulatorScratch sc = scratch();
-		int[] initialStack = obtainStartReturnStack(sc);
-		int[] stack = initialStack != null ? initialStack : new int[32];
-		final boolean skipOptimizedTailCalls = optimize_tail_calls;
-		int depth = 0;
-		while (remainingGlobalContext != null && !remainingGlobalContext.isEmpty()) {
-			RuleTransition transition = (RuleTransition) atn.getCachedState(remainingGlobalContext.invokingState).transition(0);
-			remainingGlobalContext = remainingGlobalContext.getParent();
-			if (skipOptimizedTailCalls && transition.tailCall && transition.optimizedTailCall) {
-				continue;
-			}
-			if (depth == stack.length) {
-				stack = Arrays.copyOf(stack, stack.length << 1);
-			}
-			stack[depth++] = transition.followState.stateNumber;
-		}
-		if (stack != initialStack) {
-			storeStartReturnStack(sc, stack);
-		}
-		for (int i = depth - 1; i >= 0; i--) {
-			initialContext = contextCache.getChild(initialContext, stack[i]);
-		}
-		return initialContext;
-	}
-
-	@Nullable
-	private static int[] obtainStartReturnStack(@NotNull SimulatorScratch sc) {
-		ThreadScratchPool.ThreadScratch pool = sc.activePool;
-		if (pool == null) {
-			return sc.startReturnStates;
-		}
-		pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_START_RET;
-		return pool.startReturnStates;
-	}
-
-	private static void storeStartReturnStack(@NotNull SimulatorScratch sc, @NotNull int[] stack) {
-		ThreadScratchPool.ThreadScratch pool = sc.activePool;
-		if (pool != null) {
-			pool.startReturnStates = stack;
-		}
-		else {
-			sc.startReturnStates = stack;
-		}
+		return ColdDfaSupport.buildFullContextInitial(this, remainingGlobalContext, contextCache);
 	}
 
 	@NotNull
@@ -2473,83 +2253,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	final void applyPrecedenceFilterInto(@NotNull ATNConfigSet configs, ParserRuleContext globalContext, PredictionContextCache contextCache, @NotNull ATNConfigSet configSet) {
-		// Retained primitive map: stateNumber -> alt-1 prediction context.
-		// Empty clear is O(1); no third-party type in this method's signature.
-		final int configCount = configs.size();
-		SimulatorScratch sc = scratch();
-		ThreadScratchPool.ThreadScratch pool = sc.activePool;
-		ClearableIntObjectHashMap<PredictionContext> statesFromAlt1;
-		if (pool != null) {
-			statesFromAlt1 = pool.precedenceAlt1;
-			if (statesFromAlt1 == null) {
-				statesFromAlt1 = new ClearableIntObjectHashMap<>();
-				pool.precedenceAlt1 = statesFromAlt1;
-				pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_PREC_ALT1;
-			}
-			else {
-				pool.dirtyMask |= ThreadScratchPool.ThreadScratch.DIRTY_PREC_ALT1;
-				statesFromAlt1.clear();
-			}
-		}
-		else {
-			statesFromAlt1 = sc.retainedPrecedenceAlt1;
-			if (statesFromAlt1 == null) {
-				statesFromAlt1 = new ClearableIntObjectHashMap<>();
-				sc.retainedPrecedenceAlt1 = statesFromAlt1;
-			}
-			else {
-				statesFromAlt1.clear();
-			}
-		}
-		try {
-			for (int i = 0; i < configCount; i++) {
-				ATNConfig config = configs.get(i);
-				// handle alt 1 first
-				if (config.getAlt() != 1) {
-					continue;
-				}
-
-				SemanticContext updatedContext = ParserPredicateSupport.evalPrecedence(config.getSemanticContext(), parser, globalContext);
-				if (updatedContext == null) {
-					// the configuration was eliminated
-					continue;
-				}
-
-				statesFromAlt1.put(config.getState().stateNumber, config.getContext());
-				if (updatedContext != config.getSemanticContext()) {
-					configSet.add(config.transform(config.getState(), updatedContext, false), contextCache);
-				}
-				else {
-					configSet.add(config, contextCache);
-				}
-			}
-
-			for (int i = 0; i < configCount; i++) {
-				ATNConfig config = configs.get(i);
-				if (config.getAlt() == 1) {
-					// already handled
-					continue;
-				}
-
-				if (!config.isPrecedenceFilterSuppressed()) {
-					/* In the future, this elimination step could be updated to also
-					 * filter the prediction context for alternatives predicting alt>1
-					 * (basically a graph subtraction algorithm).
-					 */
-					PredictionContext context = statesFromAlt1.get(config.getState().stateNumber);
-					if (context != null && context.equals(config.getContext())) {
-						// eliminated
-						continue;
-					}
-				}
-
-				configSet.add(config, contextCache);
-			}
-		}
-		finally {
-			// Drop context references; keep table capacity for the next filter.
-			statesFromAlt1.clear();
-		}
+		ColdDfaSupport.applyPrecedenceFilterInto(this, configs, globalContext, contextCache, configSet);
 	}
 
 	/**
@@ -2627,32 +2331,7 @@ public class ParserATNSimulator extends ATNSimulator {
 										   ParserRuleContext outerContext,
 										   boolean complete)
 	{
-		BitSet predictions = new BitSet();
-		for (DFAState.PredPrediction pair : predPredictions) {
-			if ( pair.pred==SemanticContext.NONE ) {
-				predictions.set(pair.alt);
-				if (!complete) {
-					break;
-				}
-
-				continue;
-			}
-
-			boolean evaluatedResult = evalSemanticContext(pair.pred, outerContext, pair.alt);
-			if ( debug || dfa_debug ) {
-				System.out.println("eval pred "+pair+"="+evaluatedResult);
-			}
-
-			if ( evaluatedResult ) {
-				if ( debug || dfa_debug ) System.out.println("PREDICT "+pair.alt);
-				predictions.set(pair.alt);
-				if (!complete) {
-					break;
-				}
-			}
-		}
-
-		return predictions;
+		return ParserSimulatorColdSupport.evalSemanticContext(this, predPredictions, outerContext, complete);
 	}
 
 	/**
@@ -2956,41 +2635,11 @@ public class ParserATNSimulator extends ATNSimulator {
 	}
 
 	protected int getUniqueAlt(@NotNull Collection<ATNConfig> configs) {
-		if (configs instanceof ATNConfigSet) {
-			ATNConfigSet set = (ATNConfigSet) configs;
-			int n = set.size();
-			if (n == 0) {
-				return ATN.INVALID_ALT_NUMBER;
-			}
-			int alt = set.get(0).getAlt();
-			for (int i = 1; i < n; i++) {
-				if (set.get(i).getAlt() != alt) {
-					return ATN.INVALID_ALT_NUMBER;
-				}
-			}
-			return alt;
-		}
-		int alt = ATN.INVALID_ALT_NUMBER;
-		for (ATNConfig c : configs) {
-			if ( alt == ATN.INVALID_ALT_NUMBER ) {
-				alt = c.getAlt(); // found first alt
-			}
-			else if ( c.getAlt()!=alt ) {
-				return ATN.INVALID_ALT_NUMBER;
-			}
-		}
-		return alt;
+		return ParserSimulatorColdSupport.getUniqueAlt(configs);
 	}
 
 	protected boolean configWithAltAtStopState(@NotNull Collection<ATNConfig> configs, int alt) {
-		for (ATNConfig c : configs) {
-			if ( c.getAlt() == alt ) {
-				if ( c.getState() instanceof RuleStopState ) {
-					return true;
-				}
-			}
-		}
-		return false;
+		return ParserSimulatorColdSupport.configWithAltAtStopState(configs, alt);
 	}
 
 	@NotNull
@@ -3067,60 +2716,7 @@ public class ParserATNSimulator extends ATNSimulator {
 	/** See comment on LexerInterpreter.addDFAState. */
 	@NotNull
 	protected DFAState addDFAState(@NotNull DFA dfa, @NotNull ATNConfigSet configs, PredictionContextCache contextCache) {
-		final boolean enableDfa = enable_global_context_dfa || !configs.isOutermostConfigSet();
-		DFAState proposed = null;
-		if (enableDfa && !dfa.states.isEmpty()) {
-			proposed = createDFAState(dfa, configs);
-			DFAState existing = dfa.states.get(proposed);
-			if ( existing!=null ) return existing;
-		}
-
-		if (!configs.isReadOnly()) {
-			if (configs.getConflictInfo() == null
-				&& configs.getUniqueAlt() == ATN.INVALID_ALT_NUMBER
-				&& configs.size() > 1) {
-				final boolean computeExact = enableDfa || reportAmbiguities
-					|| predictionMode == PredictionMode.LL_EXACT_AMBIG_DETECTION || !isBaseSimulator;
-				ConflictInfo detected = conflictDetector().detect(configs, contextCache, computeExact);
-				if (detected != null) {
-					configs.setConflictInfo(detected);
-					if (enableDfa && !dfa.states.isEmpty()) {
-						if (proposed == null) {
-							proposed = createDFAState(dfa, configs);
-						}
-						DFAState existing = dfa.states.get(proposed);
-						if (existing != null) {
-							return existing;
-						}
-					}
-				}
-			}
-			if (enableDfa) {
-				configs.optimizeConfigs(this);
-			}
-		}
-
-		DFAState newState = (isBaseSimulator && proposed != null && configs.isReadOnly())
-			? proposed : createDFAState(dfa, configs.clone(true));
-		int predictedAlt = isBaseSimulator && !configs.isEmpty() && configs.getUniqueAlt() != ATN.INVALID_ALT_NUMBER
-			? configs.getUniqueAlt() : getUniqueAlt(configs);
-		if ( predictedAlt!=ATN.INVALID_ALT_NUMBER ) {
-			newState.setAcceptState(acceptInfoForAlt(predictedAlt));
-		} else if (configs.getConflictingAlts() != null) {
-			newState.setAcceptState(acceptInfoForAlt(newState.configs.getConflictingAlts().nextSetBit(0)));
-		}
-
-		if (newState.isAcceptState() && configs.hasSemanticContext()) {
-			predicateDFAState(newState, configs, atn.getDecisionState(dfa.decision).getNumberOfTransitions());
-		}
-
-		if (!enableDfa) {
-			return newState;
-		}
-
-		DFAState added = dfa.addState(newState);
-        if ( debug && added == newState ) System.out.println("adding new DFA state: "+newState);
-		return added;
+		return ColdDfaSupport.addDFAState(this, dfa, configs, contextCache);
 	}
 
 	@NotNull
@@ -3128,31 +2724,22 @@ public class ParserATNSimulator extends ATNSimulator {
 		return new DFAState(dfa, configs);
 	}
 
-	private void logReport(@NotNull String prefix, int startIndex, int stopIndex, @Nullable Object detail) {
+	void logReport(@NotNull String prefix, int startIndex, int stopIndex, @Nullable Object detail) {
 		Interval interval = Interval.of(startIndex, stopIndex);
 		System.out.println(prefix + detail + ", input=" + parser.getInputStream().getText(interval));
 	}
 
 	protected void reportAttemptingFullContext(@NotNull DFA dfa, @Nullable BitSet conflictingAlts, @NotNull SimulatorState conflictState, int startIndex, int stopIndex) {
-		if (debug || retry_debug) {
-			logReport("reportAttemptingFullContext decision=" + dfa.decision + ":", startIndex, stopIndex, conflictState.s0.configs);
-		}
-		if (parser != null) parser.getErrorListenerDispatch().reportAttemptingFullContext(parser, dfa, startIndex, stopIndex, conflictingAlts, conflictState);
+		ParserSimulatorColdSupport.reportAttemptingFullContext(this, dfa, conflictingAlts, conflictState, startIndex, stopIndex);
 	}
 
 	protected void reportContextSensitivity(@NotNull DFA dfa, int prediction, @NotNull SimulatorState acceptState, int startIndex, int stopIndex) {
-		if (debug || retry_debug) {
-			logReport("reportContextSensitivity decision=" + dfa.decision + ":", startIndex, stopIndex, acceptState.s0.configs);
-		}
-		if (parser != null) parser.getErrorListenerDispatch().reportContextSensitivity(parser, dfa, startIndex, stopIndex, prediction, acceptState);
+		ParserSimulatorColdSupport.reportContextSensitivity(this, dfa, prediction, acceptState, startIndex, stopIndex);
 	}
 
 	/** If context sensitive parsing, we know it's ambiguity not conflict */
 	protected void reportAmbiguity(@NotNull DFA dfa, DFAState D, int startIndex, int stopIndex, boolean exact, @NotNull BitSet ambigAlts, @NotNull ATNConfigSet configs) {
-		if (debug || retry_debug) {
-			logReport("reportAmbiguity " + ambigAlts + ":", startIndex, stopIndex, configs);
-		}
-		if (parser != null) parser.getErrorListenerDispatch().reportAmbiguity(parser, dfa, startIndex, stopIndex, exact, ambigAlts, configs);
+		ParserSimulatorColdSupport.reportAmbiguity(this, dfa, D, startIndex, stopIndex, exact, ambigAlts, configs);
 	}
 
 	protected final int getReturnState(RuleContext context) {

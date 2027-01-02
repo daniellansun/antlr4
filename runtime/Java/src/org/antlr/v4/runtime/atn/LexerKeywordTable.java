@@ -13,6 +13,7 @@ import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -27,24 +28,32 @@ import java.util.List;
  * mutable state.</p>
  *
  * <p>Every {@code classify} overload checks the 128-bit ASCII first-character
- * bitmask strictly before the keyword-length bitmask and open-addressed hash
- * probe, rejecting non-keyword identifiers in 1–2 cycles with zero heap
- * allocation.</p>
+ * bitmask strictly before the keyword-length bitmask and split-array probe
+ * ({@code int[] sigs} touched alone on non-keyword misses, {@code int[]
+ * metaAndType} loaded only on signature hits with inline {@code len <= 3}
+ * verification and collision-free multiplicative hashing whenever a 0-collision
+ * odd multiplier exists), rejecting non-keyword identifiers in 1–2 cycles with
+ * zero heap allocation.</p>
  *
  * @since 4.13.2.25
  */
 public final class LexerKeywordTable {
 
 	private static final int HASH_MULT = 0x9E3779B9;
+	private static final int MAX_BASE_MULT_TRIALS = 512;
+	private static final int MAX_PROMOTED_MULT_TRIALS = 128;
+	private static final int MAX_KEY_POOL_LEN = 0xFFFF;
 
 	final int identifierType;
 	private final long kwFirstLo;
 	private final long kwFirstHi;
 	private final long kwLenMask;
+	private final int hashMult;
 	private final int hashShift;
+	private final boolean perfect;
 	private final int[] sigs;
-	private final int[] keyOff;
-	private final short[] types;
+	private final int[] metaAndType;
+	private final int[] overflowKeyOff;
 	private final byte[] keyPool;
 	private final long[] suppressedAltBits;
 	private final int keywordCount;
@@ -58,29 +67,18 @@ public final class LexerKeywordTable {
 		this.suppressedAltBits = suppressedAltBits;
 		this.keywordCount = literals.length;
 
-		int cap = 4;
-		int minCap = literals.length <= 512 ? (literals.length << 2) : (literals.length << 1);
-		while (cap < minCap) {
-			cap <<= 1;
-		}
-		int mask = cap - 1;
-		int shift = 32 - Integer.numberOfTrailingZeros(cap);
-		int[] ss = new int[cap];
-		int[] offs = new int[cap];
-		short[] ts = new short[cap];
-
-		int totalChars = 0;
-		for (int i = 0; i < literals.length; i++) {
-			totalChars += literals[i].length();
-		}
-		byte[] pool = new byte[totalChars];
-		int poolPos = 0;
-
+		int[] rawSigs = new int[literals.length];
+		int totalLongChars = 0;
 		long firstLo = 0L;
 		long firstHi = 0L;
 		long lenMask = 0L;
 
 		for (int i = 0; i < literals.length; i++) {
+			int tokenType = tokenTypes[i];
+			if (tokenType < 0 || tokenType > Short.MAX_VALUE) {
+				throw new IllegalArgumentException(
+					"LexerKeywordTable token type out of 15-bit range: " + tokenType);
+			}
 			String w = literals[i];
 			int len = w.length();
 			int first = w.charAt(0);
@@ -93,32 +91,122 @@ public final class LexerKeywordTable {
 				firstHi |= 1L << (first - 64);
 			}
 			lenMask |= 1L << len;
-			int sig = signature(len, first, mid, last);
-			int slot = (sig * HASH_MULT) >>> shift;
+			rawSigs[i] = signature(len, first, mid, last);
+			if (len >= 4) {
+				totalLongChars += len;
+			}
+		}
+		boolean hasOverflowOff = totalLongChars > MAX_KEY_POOL_LEN;
+
+		int baseCap = 4;
+		int minCap = literals.length <= 512 ? (literals.length << 2) : (literals.length << 1);
+		while (baseCap < minCap) {
+			baseCap <<= 1;
+		}
+
+		int cap = baseCap;
+		int chosenMult = 0;
+		boolean isPerfect = false;
+		if (!hasOverflowOff && hasDistinctSignatures(rawSigs)) {
+			chosenMult = findPerfectMultiplier(rawSigs, baseCap, MAX_BASE_MULT_TRIALS);
+			isPerfect = chosenMult != 0;
+			if (!isPerfect && baseCap <= 256) {
+				int promoted = baseCap << 1;
+				chosenMult = findPerfectMultiplier(rawSigs, promoted, MAX_PROMOTED_MULT_TRIALS);
+				if (chosenMult != 0) {
+					cap = promoted;
+					isPerfect = true;
+				}
+			}
+		}
+		if (!isPerfect) {
+			chosenMult = HASH_MULT;
+		}
+
+		int mask = cap - 1;
+		int shift = 32 - Integer.numberOfTrailingZeros(cap);
+		int[] ss = new int[cap];
+		int[] mt = new int[cap];
+		int[] ovOff = hasOverflowOff ? new int[cap] : null;
+		byte[] pool = new byte[totalLongChars];
+		int poolPos = 0;
+
+		for (int i = 0; i < literals.length; i++) {
+			String w = literals[i];
+			int len = w.length();
+			int sig = rawSigs[i];
+			int fullPoolOff = 0;
+			int meta16 = 0;
+			if (len >= 4) {
+				fullPoolOff = poolPos;
+				meta16 = hasOverflowOff ? 0 : poolPos;
+				for (int j = 0; j < len; j++) {
+					pool[poolPos++] = (byte) w.charAt(j);
+				}
+			}
+			int slot = (sig * chosenMult) >>> shift;
 			while (ss[slot] != 0) {
 				slot = (slot + 1) & mask;
 			}
-			int tokenType = tokenTypes[i];
-			if (tokenType < 0 || tokenType > Short.MAX_VALUE) {
-				throw new IllegalArgumentException(
-					"LexerKeywordTable token type out of 15-bit range: " + tokenType);
-			}
 			ss[slot] = sig;
-			offs[slot] = poolPos;
-			ts[slot] = (short) tokenType;
-			for (int j = 0; j < len; j++) {
-				pool[poolPos++] = (byte) w.charAt(j);
+			mt[slot] = (meta16 << 16) | (tokenTypes[i] & 0x7FFF);
+			if (ovOff != null && len >= 4) {
+				ovOff[slot] = fullPoolOff;
 			}
 		}
 
 		this.kwFirstLo = firstLo;
 		this.kwFirstHi = firstHi;
 		this.kwLenMask = lenMask;
+		this.hashMult = chosenMult;
 		this.hashShift = shift;
+		this.perfect = isPerfect;
 		this.sigs = ss;
-		this.keyOff = offs;
-		this.types = ts;
+		this.metaAndType = mt;
+		this.overflowKeyOff = ovOff;
 		this.keyPool = pool;
+	}
+
+	private static boolean hasDistinctSignatures(int[] rawSigs) {
+		int n = rawSigs.length;
+		if (n <= 1) {
+			return true;
+		}
+		int[] sorted = Arrays.copyOf(rawSigs, n);
+		Arrays.sort(sorted);
+		for (int i = 1; i < n; i++) {
+			if (sorted[i] == sorted[i - 1]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static int findPerfectMultiplier(int[] rawSigs, int cap, int maxTrials) {
+		if (rawSigs.length <= 1) {
+			return HASH_MULT;
+		}
+		int shift = 32 - Integer.numberOfTrailingZeros(cap);
+		long[] used = new long[Math.max(1, cap >>> 6)];
+		for (int trial = 1; trial <= maxTrials; trial++) {
+			int mult = (trial * HASH_MULT) | 1;
+			Arrays.fill(used, 0L);
+			boolean collision = false;
+			for (int i = 0; i < rawSigs.length; i++) {
+				int slot = (rawSigs[i] * mult) >>> shift;
+				int word = slot >>> 6;
+				long bit = 1L << slot;
+				if ((used[word] & bit) != 0L) {
+					collision = true;
+					break;
+				}
+				used[word] |= bit;
+			}
+			if (!collision) {
+				return mult;
+			}
+		}
+		return 0;
 	}
 
 	/**
@@ -292,12 +380,29 @@ public final class LexerKeywordTable {
 			return identifierType;
 		}
 		int sig = signature(len, first, mid, last);
+		int slot = (sig * hashMult) >>> hashShift;
+		if (perfect) {
+			return sigs[slot] == sig ? verifyHitString(slot, data, start, len) : identifierType;
+		}
+		return classifyProbeStringLinear(slot, sig, data, start, len);
+	}
+
+	private int verifyHitString(int slot, String data, int start, int len) {
+		int mt = metaAndType[slot];
+		return (len <= 3 || matchesInnerString(keyPool, mt >>> 16, data, start, len))
+			? (mt & 0x7FFF) : identifierType;
+	}
+
+	private int classifyProbeStringLinear(int slot, int sig, String data, int start, int len) {
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
-		int slot = (sig * HASH_MULT) >>> hashShift;
+		int[] ov = this.overflowKeyOff;
 		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
-			if (s == sig && (len <= 3 || matchesInnerString(keyPool, keyOff[slot], data, start, len))) {
-				return types[slot];
+			if (s == sig) {
+				int mt = metaAndType[slot];
+				if (len <= 3 || matchesInnerString(keyPool, ov != null ? ov[slot] : (mt >>> 16), data, start, len)) {
+					return mt & 0x7FFF;
+				}
 			}
 		}
 		return identifierType;
@@ -333,12 +438,29 @@ public final class LexerKeywordTable {
 			return identifierType;
 		}
 		int sig = signature(len, first, mid, last);
+		int slot = (sig * hashMult) >>> hashShift;
+		if (perfect) {
+			return sigs[slot] == sig ? verifyHitBytes(slot, data, start, len) : identifierType;
+		}
+		return classifyProbeBytesLinear(slot, sig, data, start, len);
+	}
+
+	private int verifyHitBytes(int slot, byte[] data, int start, int len) {
+		int mt = metaAndType[slot];
+		return (len <= 3 || matchesInnerBytes(keyPool, mt >>> 16, data, start, len))
+			? (mt & 0x7FFF) : identifierType;
+	}
+
+	private int classifyProbeBytesLinear(int slot, int sig, byte[] data, int start, int len) {
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
-		int slot = (sig * HASH_MULT) >>> hashShift;
+		int[] ov = this.overflowKeyOff;
 		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
-			if (s == sig && (len <= 3 || matchesInnerBytes(keyPool, keyOff[slot], data, start, len))) {
-				return types[slot];
+			if (s == sig) {
+				int mt = metaAndType[slot];
+				if (len <= 3 || matchesInnerBytes(keyPool, ov != null ? ov[slot] : (mt >>> 16), data, start, len)) {
+					return mt & 0x7FFF;
+				}
 			}
 		}
 		return identifierType;
@@ -374,12 +496,29 @@ public final class LexerKeywordTable {
 			return identifierType;
 		}
 		int sig = signature(len, first, mid, last);
+		int slot = (sig * hashMult) >>> hashShift;
+		if (perfect) {
+			return sigs[slot] == sig ? verifyHitChars(slot, data, start, len) : identifierType;
+		}
+		return classifyProbeCharsLinear(slot, sig, data, start, len);
+	}
+
+	private int verifyHitChars(int slot, char[] data, int start, int len) {
+		int mt = metaAndType[slot];
+		return (len <= 3 || matchesInnerChars(keyPool, mt >>> 16, data, start, len))
+			? (mt & 0x7FFF) : identifierType;
+	}
+
+	private int classifyProbeCharsLinear(int slot, int sig, char[] data, int start, int len) {
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
-		int slot = (sig * HASH_MULT) >>> hashShift;
+		int[] ov = this.overflowKeyOff;
 		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
-			if (s == sig && (len <= 3 || matchesInnerChars(keyPool, keyOff[slot], data, start, len))) {
-				return types[slot];
+			if (s == sig) {
+				int mt = metaAndType[slot];
+				if (len <= 3 || matchesInnerChars(keyPool, ov != null ? ov[slot] : (mt >>> 16), data, start, len)) {
+					return mt & 0x7FFF;
+				}
 			}
 		}
 		return identifierType;
@@ -416,12 +555,29 @@ public final class LexerKeywordTable {
 			return identifierType;
 		}
 		int sig = signature(len, first, mid, last);
+		int slot = (sig * hashMult) >>> hashShift;
+		if (perfect) {
+			return sigs[slot] == sig ? verifyHitInts(slot, data, start, len) : identifierType;
+		}
+		return classifyProbeIntsLinear(slot, sig, data, start, len);
+	}
+
+	private int verifyHitInts(int slot, int[] data, int start, int len) {
+		int mt = metaAndType[slot];
+		return (len <= 3 || matchesInnerInts(keyPool, mt >>> 16, data, start, len))
+			? (mt & 0x7FFF) : identifierType;
+	}
+
+	private int classifyProbeIntsLinear(int slot, int sig, int[] data, int start, int len) {
 		int[] ss = this.sigs;
 		int mask = ss.length - 1;
-		int slot = (sig * HASH_MULT) >>> hashShift;
+		int[] ov = this.overflowKeyOff;
 		for (int s; (s = ss[slot]) != 0; slot = (slot + 1) & mask) {
-			if (s == sig && (len <= 3 || matchesInnerInts(keyPool, keyOff[slot], data, start, len))) {
-				return types[slot];
+			if (s == sig) {
+				int mt = metaAndType[slot];
+				if (len <= 3 || matchesInnerInts(keyPool, ov != null ? ov[slot] : (mt >>> 16), data, start, len)) {
+					return mt & 0x7FFF;
+				}
 			}
 		}
 		return identifierType;

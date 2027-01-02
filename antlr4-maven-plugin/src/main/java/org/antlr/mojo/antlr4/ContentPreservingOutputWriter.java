@@ -173,6 +173,33 @@ final class ContentPreservingOutputWriter extends Writer {
 	}
 
 	@Override
+	public Writer append(CharSequence csq) throws IOException {
+		CharSequence s = csq != null ? csq : "null";
+		return append(s, 0, s.length());
+	}
+
+	@Override
+	public Writer append(CharSequence csq, int start, int end) throws IOException {
+		ensureOpen();
+		CharSequence s = csq != null ? csq : "null";
+		if (start < 0 || end < start || end > s.length()) {
+			failed = true;
+			throw new IndexOutOfBoundsException();
+		}
+		int len = end - start;
+		if (len == 0) {
+			return this;
+		}
+		if (s instanceof String && start == 0 && end == s.length() && singleWrite == null && buffer == null) {
+			singleWrite = (String) s;
+		}
+		else {
+			ensureBuffer(len).append(s, start, end);
+		}
+		return this;
+	}
+
+	@Override
 	public void flush() throws IOException {
 		ensureOpen();
 	}

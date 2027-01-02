@@ -206,20 +206,11 @@ public class Utils {
 	 */
 	public static void writeFile(@NotNull String fileName, @NotNull String content, @Nullable String encoding) throws IOException {
 		File f = new File(fileName);
-		FileOutputStream fos = new FileOutputStream(f);
-		OutputStreamWriter osw;
-		if (encoding != null) {
-			osw = new OutputStreamWriter(fos, encoding);
-		}
-		else {
-			osw = new OutputStreamWriter(fos);
-		}
-
-		try {
+		try (FileOutputStream fos = new FileOutputStream(f);
+			 OutputStreamWriter osw = encoding != null
+				 ? new OutputStreamWriter(fos, encoding)
+				 : new OutputStreamWriter(fos)) {
 			osw.write(content);
-		}
-		finally {
-			osw.close();
 		}
 	}
 

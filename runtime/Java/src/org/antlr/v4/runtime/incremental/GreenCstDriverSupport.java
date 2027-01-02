@@ -69,9 +69,14 @@ final class GreenCstDriverSupport {
 			return 64;
 		}
 		int tokCount = tokens.size();
-		return tokCount > 32
-			? Math.min(tokCount << 1, 1 << 20)
-			: FlatCstParserSupport.estimateInitialNodeCap(tokens);
+		if (tokCount <= 32) {
+			return FlatCstParserSupport.estimateInitialNodeCap(tokens);
+		}
+		long est = tokCount * 3L;
+		if (tokCount <= 16_384 && est > 32_768L) {
+			return 32_768;
+		}
+		return (int) Math.min(est, 1L << 20);
 	}
 
 	static void consume(@NotNull GreenCstParserDriver d, int state) {

@@ -625,20 +625,19 @@ public class LexerATNFactory extends ParserATNFactory {
 			if (c == '\\') {
 				EscapeSequenceParsing.Result escapeParseResult =
 					EscapeSequenceParsing.parseEscape(chars, i);
-				switch (escapeParseResult.type) {
-					case INVALID:
-						String invalid = chars.substring(escapeParseResult.startOffset,
-						                                 escapeParseResult.startOffset+escapeParseResult.parseLength);
-						g.tool.errMgr.grammarError(ErrorType.INVALID_ESCAPE_SEQUENCE,
-						                           g.fileName, charSetAST.getToken(), invalid);
-						state = CharSetParseState.ERROR;
-						break;
-					case CODE_POINT:
-						state = applyPrevStateAndMoveToCodePoint(charSetAST, set, state, escapeParseResult.codePoint);
-						break;
-					case PROPERTY:
-						state = applyPrevStateAndMoveToProperty(charSetAST, set, state, escapeParseResult.propertyIntervalSet);
-						break;
+				EscapeSequenceParsing.Result.Type escType = escapeParseResult.type;
+				if (escType == EscapeSequenceParsing.Result.Type.CODE_POINT) {
+					state = applyPrevStateAndMoveToCodePoint(charSetAST, set, state, escapeParseResult.codePoint);
+				}
+				else if (escType == EscapeSequenceParsing.Result.Type.PROPERTY) {
+					state = applyPrevStateAndMoveToProperty(charSetAST, set, state, escapeParseResult.propertyIntervalSet);
+				}
+				else {
+					String invalid = chars.substring(escapeParseResult.startOffset,
+					                                 escapeParseResult.startOffset+escapeParseResult.parseLength);
+					g.tool.errMgr.grammarError(ErrorType.INVALID_ESCAPE_SEQUENCE,
+					                           g.fileName, charSetAST.getToken(), invalid);
+					state = CharSetParseState.ERROR;
 				}
 				offset = escapeParseResult.parseLength;
 			}
@@ -722,16 +721,11 @@ public class LexerATNFactory extends ParserATNFactory {
 	}
 
 	private void applyPrevState(GrammarAST charSetAST, IntervalSet set, CharSetParseState state) {
-		switch (state.mode) {
-			case NONE:
-			case ERROR:
-				break;
-			case PREV_CODE_POINT:
-				addCodePointToSet(charSetAST, set, state.prevCodePoint, isCurrentRuleCaseInsensitive());
-				break;
-			case PREV_PROPERTY:
-				set.addAll(state.prevProperty);
-				break;
+		if (state.mode == CharSetParseState.Mode.PREV_CODE_POINT) {
+			addCodePointToSet(charSetAST, set, state.prevCodePoint, isCurrentRuleCaseInsensitive());
+		}
+		else if (state.mode == CharSetParseState.Mode.PREV_PROPERTY) {
+			set.addAll(state.prevProperty);
 		}
 	}
 

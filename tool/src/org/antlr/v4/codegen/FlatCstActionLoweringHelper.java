@@ -18,7 +18,6 @@ import org.antlr.v4.codegen.model.SrcOp;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
 import org.antlr.v4.codegen.model.chunk.ActionTemplate;
 import org.antlr.v4.codegen.model.chunk.ActionText;
-import org.antlr.v4.codegen.model.chunk.ArgRef;
 import org.antlr.v4.codegen.model.chunk.LocalRef;
 import org.antlr.v4.codegen.model.chunk.SetAttr;
 import org.antlr.v4.codegen.model.chunk.TokenPropertyRef_index;
@@ -163,16 +162,12 @@ final class FlatCstActionLoweringHelper {
 				}
 			}
 			else if (ch instanceof LocalRef) {
+				// Covers both LocalRef and its subclass ArgRef.
 				if (!localAndArgNames.contains(((LocalRef) ch).name)) {
 					return false;
 				}
 			}
-			else if (ch instanceof ArgRef) {
-				if (!localAndArgNames.contains(((ArgRef) ch).name)) {
-					return false;
-				}
-			}
-			else if (ch instanceof SetAttr) {
+			else if (ch.getClass() == SetAttr.class) {
 				SetAttr sa = (SetAttr) ch;
 				if (!localAndArgNames.contains(sa.name)
 						|| !validateChunks(sa.rhsChunks, localAndArgNames, singleTokenLabels, forbiddenLabels, usedRoOut)) {
@@ -224,12 +219,10 @@ final class FlatCstActionLoweringHelper {
 				w.w(((ActionText) ch).text);
 			}
 			else if (ch instanceof LocalRef) {
+				// Covers both LocalRef and its subclass ArgRef.
 				w.s(((LocalRef) ch).name);
 			}
-			else if (ch instanceof ArgRef) {
-				w.s(((ArgRef) ch).name);
-			}
-			else if (ch instanceof SetAttr) {
+			else if (ch.getClass() == SetAttr.class) {
 				SetAttr sa = (SetAttr) ch;
 				w.s(sa.name).s(" = ");
 				emitFlatChunks(w, sa.rhsChunks);

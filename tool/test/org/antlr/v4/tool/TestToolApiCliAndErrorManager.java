@@ -333,8 +333,13 @@ public class TestToolApiCliAndErrorManager extends BaseTest {
 			};
 			try {
 				Thread.currentThread().setContextClassLoader(corruptCl);
-				em.setFormat("corrupt_iter3");
-				assertNotNull(em.getMessageFormat());
+				try {
+					em.setFormat("corrupt_iter3");
+					fail("expected panic on corrupt_iter3.stg");
+				}
+				catch (Error expected) {
+					assertTrue(expected.getMessage().contains("panic"));
+				}
 			}
 			finally { Thread.currentThread().setContextClassLoader(prevCl); }
 

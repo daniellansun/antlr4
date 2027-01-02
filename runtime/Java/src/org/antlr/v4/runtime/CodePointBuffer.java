@@ -197,6 +197,7 @@ public class CodePointBuffer {
 		private IntBuffer intBuffer;
 		private int prevHighSurrogate;
 		int utf8Pending;
+		private byte[] directScratch;
 
 		private Builder(int initialBufferSize) {
 			type = Type.BYTE;
@@ -215,6 +216,22 @@ public class CodePointBuffer {
 			prevHighSurrogate = -1;
 		}
 
+		private Builder(CharBuffer charBuffer) {
+			type = Type.CHAR;
+			this.byteBuffer = null;
+			this.charBuffer = charBuffer;
+			this.intBuffer = null;
+			prevHighSurrogate = -1;
+		}
+
+		private Builder(IntBuffer intBuffer) {
+			type = Type.INT;
+			this.byteBuffer = null;
+			this.charBuffer = null;
+			this.intBuffer = intBuffer;
+			prevHighSurrogate = -1;
+		}
+
 		/**
 		 * Package-private factory adopting an already-populated ASCII prefix
 		 * array ({@code asciiPrefix[0..validLength)}) with zero copy when
@@ -223,6 +240,41 @@ public class CodePointBuffer {
 		 */
 		static Builder fromAsciiPrefix(byte[] asciiPrefix, int validLength) {
 			return new Builder(asciiPrefix, validLength);
+		}
+
+		static Builder fromAsciiPrefixCopy(byte[] src, int srcOff, int asciiLen, int totalCap) {
+			int cap = Math.max(asciiLen, totalCap);
+			byte[] copy = new byte[cap];
+			if (asciiLen > 0) {
+				System.arraycopy(src, srcOff, copy, 0, asciiLen);
+			}
+			return new Builder(copy, asciiLen);
+		}
+
+		static Builder fromAsciiPrefixAsChar(byte[] src, int srcOff, int asciiLen, int totalCap) {
+			int cap = Math.max(asciiLen, totalCap);
+			CharBuffer cb = CharBuffer.allocate(cap);
+			if (asciiLen > 0) {
+				char[] dst = cb.array();
+				for (int i = 0; i < asciiLen; i++) {
+					dst[i] = (char) src[srcOff + i];
+				}
+				cb.position(asciiLen);
+			}
+			return new Builder(cb);
+		}
+
+		static Builder fromAsciiPrefixAsInt(byte[] src, int srcOff, int asciiLen, int totalCap) {
+			int cap = Math.max(asciiLen, totalCap);
+			IntBuffer ib = IntBuffer.allocate(cap);
+			if (asciiLen > 0) {
+				int[] dst = ib.array();
+				for (int i = 0; i < asciiLen; i++) {
+					dst[i] = src[srcOff + i];
+				}
+				ib.position(asciiLen);
+			}
+			return new Builder(ib);
 		}
 
 		Type getType() {
@@ -239,6 +291,17 @@ public class CodePointBuffer {
 
 		IntBuffer getIntBuffer() {
 			return intBuffer;
+		}
+
+		byte[] acquireDirectScratch(int needed) {
+			int want = Math.min(needed, CodePointUtf8ChunkDecoder.DIRECT_CHUNK_SIZE);
+			byte[] s = directScratch;
+			if (s == null || s.length < want) {
+				int grown = s == null ? want : Math.min(CodePointUtf8ChunkDecoder.DIRECT_CHUNK_SIZE, s.length << 1);
+				s = new byte[Math.max(want, grown)];
+				directScratch = s;
+			}
+			return s;
 		}
 
 		/**
@@ -459,6 +522,16 @@ public class CodePointBuffer {
 			CodePointUtf8ChunkDecoder.finishUtf8(this);
 		}
 
+		void appendAsciiToByteBuffer(byte[] src, int off, int len) {
+			ByteBuffer bb = byteBuffer;
+			if (bb.remaining() < len) {
+				ensureRemaining(len);
+				bb = byteBuffer;
+			}
+			System.arraycopy(src, off, bb.array(), bb.arrayOffset() + bb.position(), len);
+			bb.position(bb.position() + len);
+		}
+
 		void appendAsciiBytes(byte[] src, int off, int len) {
 			if (len <= 0) {
 				return;
@@ -636,6 +709,18 @@ public class CodePointBuffer {
 		}
 
 		// --- Compact Storage Upgrade Buffer Growth Helpers ---
+
+		void upgradeByteToChar(int toAppend) {
+			byteToCharBuffer(toAppend);
+		}
+
+		void upgradeByteToInt(int toAppend) {
+			byteToIntBuffer(toAppend);
+		}
+
+		void upgradeCharToInt(int toAppend) {
+			charToIntBuffer(toAppend);
+		}
 
 		private void byteToCharBuffer(int toAppend) {
 			int rem = byteBuffer.position();

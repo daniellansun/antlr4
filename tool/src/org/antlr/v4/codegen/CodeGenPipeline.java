@@ -6,13 +6,13 @@
 package org.antlr.v4.codegen;
 
 import org.antlr.v4.parse.ANTLRParser;
-import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
 import org.antlr.v4.tool.ast.GrammarAST;
 import org.stringtemplate.v4.ST;
 
-import java.util.List;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 /**
  * Generates recognizer, listener, visitor, and vocabulary files for one grammar.
@@ -45,18 +45,7 @@ public class CodeGenPipeline {
 			return;
 		}
 
-		IntervalSet idTypes = new IntervalSet();
-		idTypes.add(ANTLRParser.ID);
-		idTypes.add(ANTLRParser.RULE_REF);
-		idTypes.add(ANTLRParser.TOKEN_REF);
-		List<GrammarAST> idNodes = g.ast.getNodesWithType(idTypes);
-		for (GrammarAST idNode : idNodes) {
-			if ( target.grammarSymbolCausesIssueInGeneratedCode(idNode) ) {
-				g.tool.errMgr.grammarError(ErrorType.USE_OF_BAD_WORD,
-										   g.fileName, idNode.getToken(),
-										   idNode.getText());
-			}
-		}
+		checkBadWords(g.ast, target);
 
 		// all templates are generated in memory to report the most complete
 		// error information possible, but actually writing output files stops
@@ -151,6 +140,31 @@ public class CodeGenPipeline {
 		if (g.tool.errMgr.getNumErrors() == errorCount) {
 			gen.writeVocabFile();
 			runOptInPostCodeGen(target, errorCount);
+		}
+	}
+
+	private void checkBadWords(GrammarAST root, Target target) {
+		if (root == null) {
+			return;
+		}
+		Deque<GrammarAST> work = new ArrayDeque<GrammarAST>(64);
+		work.add(root);
+		while (!work.isEmpty()) {
+			GrammarAST node = work.poll();
+			int t = node.getType();
+			if ((t == ANTLRParser.ID || t == ANTLRParser.RULE_REF || t == ANTLRParser.TOKEN_REF)
+					&& target.grammarSymbolCausesIssueInGeneratedCode(node)) {
+				g.tool.errMgr.grammarError(ErrorType.USE_OF_BAD_WORD,
+										   g.fileName, node.getToken(),
+										   node.getText());
+			}
+			int childCount = node.getChildCount();
+			for (int i = 0; i < childCount; i++) {
+				GrammarAST child = (GrammarAST) node.getChild(i);
+				if (child != null) {
+					work.add(child);
+				}
+			}
 		}
 	}
 

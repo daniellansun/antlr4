@@ -731,6 +731,18 @@ public class JavaTarget extends Target {
 	}
 
 	/**
+	 * Returns whether Java hoists invariant unlabeled left-recursive context
+	 * pushes and non-LL(1) {@code enterOuterAlt(_localctx, _alt)} dispatch.
+	 *
+	 * @return {@code true}
+	 * @since 4.13.2.25
+	 */
+	@Override
+	public boolean supportsCompactRuleDispatch() {
+		return true;
+	}
+
+	/**
 	 * Returns whether opt-in flat CST parse entry is enabled on the tool.
 	 *
 	 * @return {@code true} when the grammar tool has {@code gen_flat_cst} set

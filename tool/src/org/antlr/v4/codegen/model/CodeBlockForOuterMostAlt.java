@@ -71,6 +71,13 @@ public class CodeBlockForOuterMostAlt extends CodeBlockForAlt {
 		 */
 		MERGED_ALT1("outerAltMerged1"),
 		/**
+		 * Enter-outer-alt was hoisted before the enclosing {@code switch (_alt)}.
+		 * Selects template {@code outerAltMerged1}.
+		 *
+		 * @since 4.13.2.25
+		 */
+		HOISTED_ALT("outerAltMerged1"),
+		/**
 		 * Deferred alt-block arm with fused direct entry and context swap. Selects template {@code outerAltDeferredAltFused}.
 		 */
 		DEFERRED_ALT_FUSED("outerAltDeferredAltFused"),

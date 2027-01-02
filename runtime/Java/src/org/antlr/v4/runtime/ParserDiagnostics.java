@@ -42,11 +42,13 @@ import org.antlr.v4.runtime.tree.pattern.ParseTreePattern;
 import org.antlr.v4.runtime.tree.pattern.ParseTreePatternMatcher;
 
 import java.io.PrintStream;
+import java.lang.ref.SoftReference;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.function.Supplier;
 
@@ -58,11 +60,12 @@ import java.util.function.Supplier;
 final class ParserDiagnostics {
 
 	/**
-	 * Maps a serialized ATN string to the lazily deserialized {@link ATN} with
-	 * rule-bypass transitions enabled.
+	 * Maps a serialized ATN string to a softly referenced {@link ATN} with
+	 * rule-bypass transitions enabled, allowing GC reclamation under memory
+	 * pressure without pinning bypass ATNs on {@link ClassValue}.
 	 */
-	private static final Map<String, ATN> bypassAltsAtnCache =
-		new WeakHashMap<String, ATN>();
+	private static final Map<String, SoftReference<ATN>> bypassAltsAtnCache =
+		new WeakHashMap<String, SoftReference<ATN>>();
 
 	private static final ClassValue<Recognizer.IdentityCacheSlot> bypassAltsClassCache =
 		Recognizer.IdentityCacheSlot.newClassCache();
@@ -81,8 +84,11 @@ final class ParserDiagnostics {
 		Object state = slot.state;
 		if (state instanceof Recognizer.IdentityCacheSlot.Entry) {
 			Recognizer.IdentityCacheSlot.Entry entry = (Recognizer.IdentityCacheSlot.Entry) state;
-			if (entry.key == serializedAtn) {
-				return (ATN) entry.value;
+			if (entry.keyRef.get() == serializedAtn) {
+				Object cached = entry.valueRef.get();
+				if (cached != null) {
+					return (ATN) cached;
+				}
 			}
 		}
 		return getATNWithBypassAltsSlow(serializedAtn, slot, state);
@@ -90,23 +96,20 @@ final class ParserDiagnostics {
 
 	@NotNull
 	private static ATN getATNWithBypassAltsSlow(String serializedAtn, Recognizer.IdentityCacheSlot slot, Object state) {
-		if (state instanceof Recognizer.IdentityCacheSlot.Entry) {
-			slot.markDynamic(state);
-		}
+		slot.markDynamicIfDistinctKey(state, serializedAtn);
 
 		ATN result;
 		synchronized (bypassAltsAtnCache) {
-			result = bypassAltsAtnCache.get(serializedAtn);
+			SoftReference<ATN> ref = bypassAltsAtnCache.get(serializedAtn);
+			result = ref != null ? ref.get() : null;
 			if (result == null) {
 				ATNDeserializationOptions deserializationOptions = new ATNDeserializationOptions();
 				deserializationOptions.setGenerateRuleBypassTransitions(true);
 				result = new ATNDeserializer(deserializationOptions).deserialize(serializedAtn);
-				bypassAltsAtnCache.put(serializedAtn, result);
+				bypassAltsAtnCache.put(serializedAtn, new SoftReference<ATN>(result));
 			}
 		}
-		if (state == null) {
-			slot.tryPublish(serializedAtn, result);
-		}
+		slot.publishOrRefresh(state, serializedAtn, result, true);
 		return result;
 	}
 
@@ -241,9 +244,7 @@ final class ParserDiagnostics {
 	}
 
 	static void addParseListener(@NotNull Parser parser, @NotNull ParseTreeListener listener) {
-		if (listener == null) {
-			throw new NullPointerException("listener");
-		}
+		Objects.requireNonNull(listener, "listener");
 		if (parser._parseListeners == null) {
 			parser._parseListeners = new ArrayList<>();
 		}
@@ -903,9 +904,7 @@ final class ParserDiagnostics {
 	}
 
 	static <T> T parseTwoStage(@NotNull Parser parser, @NotNull Supplier<T> entryRule) {
-		if (entryRule == null) {
-			throw new NullPointerException("entryRule");
-		}
+		Objects.requireNonNull(entryRule, "entryRule");
 		ParserATNSimulator interp = parser._interp;
 		if (parser._ctx != null
 			|| parser._input == null

@@ -512,10 +512,15 @@ public class TestCovToolCorePipelineAndNio {
 				}
 			};
 			Thread.currentThread().setContextClassLoader(badStgCl);
-			freshEm.setFormat("corrupt_cov");
-			// Note: ErrorFormatLoader.loadFormatGroup does not attach initSTListener to STGroupFile,
-			// so ST4 reports parse errors to stderr and verifyFormat() falls back to default "antlr".
-			assertEquals("antlr", freshEm.formatName);
+			try {
+				freshEm.setFormat("corrupt_cov");
+				fail("expected ANTLR ErrorManager panic on corrupt_cov.stg");
+			}
+			catch (Error expected) {
+				assertEquals("ANTLR ErrorManager panic", expected.getMessage());
+			}
+			assertTrue(cap.err().contains("ANTLR installation corrupted"));
+			assertTrue(ErrorFormatLoader.hasInitErrors(freshEm));
 
 			// Child-first ClassLoader hiding default antlr.stg hits L187-189
 			Thread.currentThread().setContextClassLoader(null);

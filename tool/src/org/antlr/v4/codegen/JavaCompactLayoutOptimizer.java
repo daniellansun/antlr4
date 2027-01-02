@@ -8,15 +8,17 @@ package org.antlr.v4.codegen;
 
 import org.antlr.v4.codegen.model.Action;
 import org.antlr.v4.codegen.model.AltBlock;
-import org.antlr.v4.codegen.model.ArgAction;
 import org.antlr.v4.codegen.model.Choice;
 import org.antlr.v4.codegen.model.CodeBlockForAlt;
+import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
+import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt.OuterAltEntryKind;
 import org.antlr.v4.codegen.model.InlineOpGroup;
 import org.antlr.v4.codegen.model.InvokeRule;
 import org.antlr.v4.codegen.model.LL1AltBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
+import org.antlr.v4.codegen.model.LeftRecursiveRuleFunction;
 import org.antlr.v4.codegen.model.MatchSet;
 import org.antlr.v4.codegen.model.MatchToken;
 import org.antlr.v4.codegen.model.OptionalBlock;
@@ -29,8 +31,10 @@ import org.antlr.v4.codegen.model.Wildcard;
 import org.antlr.v4.codegen.model.chunk.ActionChunk;
 import org.antlr.v4.codegen.model.chunk.ActionTemplate;
 import org.antlr.v4.codegen.model.chunk.ActionText;
+import org.antlr.v4.analysis.LeftRecursiveRuleAltInfo;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.tool.Grammar;
+import org.antlr.v4.tool.LeftRecursiveRule;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -100,7 +104,8 @@ final class JavaCompactLayoutOptimizer {
 				}
 				if (c.getClass() == AltBlock.class) {
 					AltBlock ab = (AltBlock) c;
-					if (ab.compactTwoAlt && ab.deferredRule == null && ab.deferredLeftRecRule == null) {
+					if ((ab.compactTwoAlt || ab.hoistedOuterAlt || ab.hoistedRecRuleName != null)
+							&& ab.deferredRule == null && ab.deferredLeftRecRule == null) {
 						return true;
 					}
 				}
@@ -486,9 +491,6 @@ final class JavaCompactLayoutOptimizer {
 		else if (op instanceof Action) {
 			budget[0] += 16 + actionChars(((Action) op).chunks) / 2;
 		}
-		else if (op instanceof ArgAction) {
-			budget[0] += 16 + actionChars(((ArgAction) op).chunks) / 2;
-		}
 		else {
 			budget[0] += 24;
 		}
@@ -506,6 +508,183 @@ final class JavaCompactLayoutOptimizer {
 		}
 		if (s.ranges != null) b += s.ranges.length * 16;
 		return b;
+	}
+
+	/**
+	 * Hoists invariant unlabeled left-recursive {@code pushNewRecursionContext}
+	 * prologues and unlabeled non-LL(1) {@code enterOuterAlt(_localctx, _alt)}
+	 * calls out of switch arms when {@link Target#supportsCompactRuleDispatch()}
+	 * is enabled.
+	 *
+	 * @param factory active output-model factory
+	 * @param function rule function whose output model is being optimized
+	 */
+	static void hoistCompactRuleDispatch(OutputModelFactory factory, RuleFunction function) {
+		if (function instanceof LeftRecursiveRuleFunction && function.rule instanceof LeftRecursiveRule) {
+			tryHoistLeftRecPush(factory, (LeftRecursiveRuleFunction) function, (LeftRecursiveRule) function.rule);
+		}
+		hoistOuterAltBlocks(function.code, function);
+	}
+
+	private static void tryHoistLeftRecPush(OutputModelFactory factory,
+											LeftRecursiveRuleFunction function,
+											LeftRecursiveRule lr)
+	{
+		if (lr.recOpAlts == null || lr.recOpAlts.size() < 2 || function.code == null || function.code.isEmpty()) {
+			return;
+		}
+		for (LeftRecursiveRuleAltInfo altInfo : lr.recOpAlts.values()) {
+			if (altInfo == null || altInfo.altLabel != null
+					|| (altInfo.leftRecursiveRuleRefLabel != null && !altInfo.leftRecursiveRuleRefLabel.isEmpty())) {
+				return;
+			}
+		}
+		StarBlock opStar = findLeftRecOpStar(function.code);
+		if (opStar == null || opStar.alts == null) {
+			return;
+		}
+		Target target = factory.getTarget();
+		String ctxName = target.getRuleFunctionContextStructName(function);
+		String ctxPrefix = SplitParserCodeGenSupport.getContextPrefix(factory);
+		String expectedDirect = "_localctx = new " + ctxPrefix + ctxName
+			+ "(_parentctx, _parentState);\npushNewRecursionContext(_localctx, _startState, RULE_" + lr.name + ");";
+		int opCount = lr.recOpAlts.size();
+		if (opStar.directPrecSwitch != null) {
+			if (opStar.alts.size() == opCount && allArmsStartWithRecPush(opStar.alts, expectedDirect, lr.name, ctxName)) {
+				stripFirstOp(opStar.alts);
+				opStar.hoistedRecRuleName = lr.name;
+				opStar.hoistedRecCtxType = ctxName;
+			}
+			return;
+		}
+		if (opStar.alts.size() == 1 && opStar.alts.get(0) != null && opStar.alts.get(0).ops != null
+				&& !opStar.alts.get(0).ops.isEmpty()) {
+			SrcOp inner = opStar.alts.get(0).ops.get(0);
+			if (inner != null && inner.getClass() == AltBlock.class) {
+				AltBlock ab = (AltBlock) inner;
+				if (!ab.compactTwoAlt && ab.deferredRule == null && ab.deferredLeftRecRule == null
+						&& ab.label == null && (ab.preamble == null || ab.preamble.isEmpty())
+						&& ab.alts != null && ab.alts.size() == opCount
+						&& allArmsStartWithRecPush(ab.alts, expectedDirect, lr.name, ctxName)) {
+					stripFirstOp(ab.alts);
+					ab.hoistedRecRuleName = lr.name;
+					ab.hoistedRecCtxType = ctxName;
+					function.hasLookaheadBlock = true;
+				}
+			}
+		}
+	}
+
+	private static StarBlock findLeftRecOpStar(List<SrcOp> code) {
+		if (code.get(0) instanceof CodeBlockForAlt) {
+			List<SrcOp> ops = ((CodeBlockForAlt) code.get(0)).ops;
+			if (ops != null) {
+				for (int i = 0, n = ops.size(); i < n; i++) {
+					if (ops.get(i) instanceof StarBlock) {
+						return (StarBlock) ops.get(i);
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private static boolean allArmsStartWithRecPush(List<CodeBlockForAlt> alts,
+												   String expectedDirect,
+												   String ruleName,
+												   String ctxName)
+	{
+		for (int i = 0, n = alts.size(); i < n; i++) {
+			CodeBlockForAlt arm = alts.get(i);
+			if (arm == null || (arm.locals != null && !arm.locals.isEmpty())
+					|| (arm.preamble != null && !arm.preamble.isEmpty())
+					|| arm.ops == null || arm.ops.isEmpty()) {
+				return false;
+			}
+			if (!isExactUnlabeledRecPush(arm.ops.get(0), expectedDirect, ruleName, ctxName)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean isExactUnlabeledRecPush(SrcOp op, String expectedDirect, String ruleName, String ctxName) {
+		if (op == null || op.getClass() != Action.class) {
+			return false;
+		}
+		Action action = (Action) op;
+		if (action.chunks == null || action.chunks.size() != 1) {
+			return false;
+		}
+		ActionChunk ch = action.chunks.get(0);
+		if (ch instanceof DirectJavaTemplateText) {
+			return expectedDirect.equals(((DirectJavaTemplateText) ch).text);
+		}
+		if (ch instanceof ActionTemplate) {
+			return isUnlabeledRecStartTemplate((ActionTemplate) ch, ruleName, ctxName);
+		}
+		return false;
+	}
+
+	private static boolean isUnlabeledRecStartTemplate(ActionTemplate at, String ruleName, String ctxName) {
+		if (at.st == null) {
+			return false;
+		}
+		String name = at.st.getName();
+		if (name == null || !("recRuleAltStartAction".equals(name) || name.endsWith("/recRuleAltStartAction"))) {
+			return false;
+		}
+		Object lbl = at.st.getAttribute("label");
+		return (lbl == null || "".equals(lbl))
+			&& ruleName.equals(at.st.getAttribute("ruleName"))
+			&& ctxName.equals(at.st.getAttribute("ctxName"));
+	}
+
+	private static void stripFirstOp(List<CodeBlockForAlt> alts) {
+		for (int i = 0, n = alts.size(); i < n; i++) {
+			alts.get(i).ops.remove(0);
+		}
+	}
+
+	private static void hoistOuterAltBlocks(List<SrcOp> ops, RuleFunction function) {
+		if (ops == null) {
+			return;
+		}
+		for (int i = 0, n = ops.size(); i < n; i++) {
+			SrcOp op = ops.get(i);
+			if (op != null && op.getClass() == AltBlock.class) {
+				AltBlock ab = (AltBlock) op;
+				if (isEligibleHoistedOuterAltBlock(ab)) {
+					ab.hoistedOuterAlt = true;
+					function.hasLookaheadBlock = true;
+					for (int a = 0, an = ab.alts.size(); a < an; a++) {
+						((CodeBlockForOuterMostAlt) ab.alts.get(a)).entryKind = OuterAltEntryKind.HOISTED_ALT;
+					}
+				}
+			}
+		}
+	}
+
+	private static boolean isEligibleHoistedOuterAltBlock(AltBlock ab) {
+		if (ab.compactTwoAlt || ab.deferredRule != null || ab.deferredLeftRecRule != null
+				|| ab.label != null || (ab.preamble != null && !ab.preamble.isEmpty())
+				|| ab.alts == null || ab.alts.size() < 3) {
+			return false;
+		}
+		for (int i = 0, n = ab.alts.size(); i < n; i++) {
+			CodeBlockForAlt arm = ab.alts.get(i);
+			if (!(arm instanceof CodeBlockForOuterMostAlt)) {
+				return false;
+			}
+			CodeBlockForOuterMostAlt oa = (CodeBlockForOuterMostAlt) arm;
+			if (oa.altLabel != null || oa.entryKind != OuterAltEntryKind.STANDARD
+					|| oa.alt == null || oa.alt.altNum != i + 1
+					|| (oa.locals != null && !oa.locals.isEmpty())
+					|| (oa.preamble != null && !oa.preamble.isEmpty())) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static int actionChars(List<ActionChunk> chunks) {

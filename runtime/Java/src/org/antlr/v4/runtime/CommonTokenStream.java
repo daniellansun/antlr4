@@ -412,39 +412,65 @@ public class CommonTokenStream extends BufferedTokenStream {
 		final TokenList list = fastTokens;
 		final int next = afterIndex + 1;
 		final int sz = list.size;
-		if (!list.packedMode) {
-			if (next < sz) {
-				Token t = list.getObjectFast(next);
-				if (t != null && t.getClass() == CommonToken.class) {
-					CommonToken ct = (CommonToken) t;
-					if (ct.channel == channel || ct.type == EOF) {
-						return ct.index == next ? ((((long) next) << 32) | (ct.type & 0xFFFFFFFFL)) : -1L;
-					}
+		if (next < sz) {
+			if (list.packedMode) {
+				return nextOnChannelPackedIndexAndType(list, afterIndex, next, sz);
+			}
+			Token t = list.getObjectFast(next);
+			if (t != null && t.getClass() == CommonToken.class) {
+				CommonToken ct = (CommonToken) t;
+				if (ct.channel == channel || ct.type == EOF) {
+					return ct.index == next ? ((((long) next) << 32) | (ct.type & 0xFFFFFFFFL)) : -1L;
 				}
 			}
-			else if (next == sz && !fetchedEOF) {
-				Lexer lex = fastPackedLexer;
-				if (lex != null && lex.isDirectPackedRuntimeReady()) {
-					Token t = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
-					int lastIdx = list.size - 1;
-					if (t.getClass() == CommonToken.class) {
-						CommonToken ct = (CommonToken) t;
-						int type = ct.type;
-						if (type == EOF) {
-							fetchedEOF = true;
-						}
-						return lastIdx > afterIndex && ct.index == lastIdx
-							? ((((long) lastIdx) << 32) | (type & 0xFFFFFFFFL))
-							: -1L;
+		}
+		else if (!list.packedMode && next == sz && !fetchedEOF) {
+			return nextOnChannelFrontierObject(list, afterIndex);
+		}
+		return CommonTokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, next, sz);
+	}
+
+	private long nextOnChannelPackedIndexAndType(@NotNull TokenList list, int afterIndex, int next, int sz) {
+		if (list.chunks == null && list.packedDeltaChunks == null && sz == list.packedSize) {
+			int page = next >>> TokenList.PACKED_SHIFT;
+			if (list.packedMetaB[page] == null) {
+				long[] pa = list.packedMetaA[page];
+				int pageBase = page << TokenList.PACKED_SHIFT;
+				int endOff = Math.min(TokenList.PACKED_SIZE, sz - pageBase);
+				int ch = channel;
+				for (int off = next & TokenList.PACKED_MASK; off < endOff; off++) {
+					long mA = pa[off];
+					int type = ((int) ((mA >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+					if (((int) ((mA >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == ch || type == EOF) {
+						return (((long) (pageBase + off)) << 32) | (type & 0xFFFFFFFFL);
 					}
-					if (t.getType() == EOF) {
-						fetchedEOF = true;
-					}
-					return -1L;
 				}
 			}
 		}
 		return CommonTokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, next, sz);
+	}
+
+	private long nextOnChannelFrontierObject(@NotNull TokenList list, int afterIndex) {
+		Lexer lex = fastPackedLexer;
+		if (lex != null && lex.isDirectPackedRuntimeReady()) {
+			Token t = CodePointTokenBatcher.nextOnChannelFrontier(lex, list, channel, discardOffChannelTokens);
+			int lastIdx = list.size - 1;
+			if (t.getClass() == CommonToken.class) {
+				CommonToken ct = (CommonToken) t;
+				int type = ct.type;
+				if (type == EOF) {
+					fetchedEOF = true;
+				}
+				return lastIdx > afterIndex && ct.index == lastIdx
+					? ((((long) lastIdx) << 32) | (type & 0xFFFFFFFFL))
+					: -1L;
+			}
+			if (t.getType() == EOF) {
+				fetchedEOF = true;
+			}
+			return -1L;
+		}
+		return CommonTokenStreamCursor.nextOnChannelIndexAndTypeCold(this, list, afterIndex, afterIndex + 1, list.size);
 	}
 
 	/**

@@ -11,6 +11,8 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.lang.ref.SoftReference;
+
 /**
  * Mutable scratch builder assembling relative-width {@link GreenSlab} trees
  * with {@code O(1)} left-recursion reparenting, lossless packed trivia,
@@ -60,6 +62,7 @@ public final class GreenCstBuilder {
 	int[] entryPrecedence;
 	int[] reqCtxDepth;
 	int nodeCount;
+	int leftRecCount;
 
 	// Sidecar build buffers (sliceSlabs stored as Object[] so thread-local scratch holds strictly bootstrap JDK types).
 	Token[] syntheticTokens;
@@ -76,6 +79,7 @@ public final class GreenCstBuilder {
 	int[] frameStopTok;
 	int[] framePrevLastChild;
 	@Nullable Object[] poolBundle;
+	@Nullable SoftReference<Object[]> poolRef;
 	private int frameTop = -1;
 	private int rootBuildIdx = GreenSlab.NONE;
 	private int lastReusedStopTokIdx = -1;
@@ -171,6 +175,7 @@ public final class GreenCstBuilder {
 	 */
 	public int enterRecursionRule(int ruleIndex, int altNum, int precedence, int startTokIdx) {
 		int idx = allocNode(GreenSlab.packRule(ruleIndex, altNum), 0, 0, GreenSlab.FLAG_IS_LEFT_REC_ROOT);
+		leftRecCount++;
 		entryPrecedence[idx] = precedence;
 		attachToCurrentParent(idx);
 		pushFrame(idx, startTokIdx - 1, startTokIdx - 1);

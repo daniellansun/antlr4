@@ -59,23 +59,71 @@ final class GreenTriviaPacker {
 		}
 
 		int totalTrivia = Math.max(0, leadEnd - leadStart) + Math.max(0, trailEnd - trailStart);
-		long[] buf = totalTrivia > scratch.length ? new long[totalTrivia] : scratch;
-		int[] state = new int[] { 0, 0, totalTrivia > 0 ? 1 : 0 };
-		packIncrementalRange(stream, leadStart, leadEnd, false, totalTrivia, buf, state);
-		if (syntaxTokIdx >= 0 && syntaxTokIdx < totalRaw) {
-			state[1] += charWidthOf(stream.rawTokenType(syntaxTokIdx),
-				stream.rawTokenStartChar(syntaxTokIdx), stream.rawTokenStopChar(syntaxTokIdx));
-		}
-		packIncrementalRange(stream, trailStart, trailEnd, true, totalTrivia, buf, state);
-
 		int fullTokWidth = Math.max(1, trailEnd - leadStart);
 		int tokType = syntaxTokIdx >= 0 && syntaxTokIdx < totalRaw ? stream.rawTokenType(syntaxTokIdx) : Token.EOF;
 		int tokChan = syntaxTokIdx >= 0 && syntaxTokIdx < totalRaw ? Math.max(0, stream.rawTokenChannel(syntaxTokIdx)) : 0;
-		boolean packOk = state[2] != 0;
-		builder.appendToken(
-			tokType, tokChan, state[1], fullTokWidth, isError,
-			packOk ? buf : null, 0, packOk ? state[0] : 0, Math.max(syntaxTokIdx, trailEnd - 1));
+		int mainCw = syntaxTokIdx >= 0 && syntaxTokIdx < totalRaw
+			? charWidthOf(tokType, stream.rawTokenStartChar(syntaxTokIdx), stream.rawTokenStopChar(syntaxTokIdx))
+			: 0;
+		if (totalTrivia == 0) {
+			builder.appendToken(
+				tokType, tokChan, mainCw, fullTokWidth, isError,
+				null, 0, 0, Math.max(syntaxTokIdx, trailEnd - 1));
+			return Math.max(nextUnattachedRaw, trailEnd);
+		}
+		appendIncrementalWithTrivia(builder, stream, syntaxTokIdx, isError,
+			leadStart, leadEnd, trailStart, trailEnd, totalTrivia, tokType, tokChan, mainCw, fullTokWidth, scratch);
 		return Math.max(nextUnattachedRaw, trailEnd);
+	}
+
+	private static void appendIncrementalWithTrivia(GreenCstBuilder builder,
+													IncrementalTokenStream stream,
+													int syntaxTokIdx,
+													boolean isError,
+													int leadStart,
+													int leadEnd,
+													int trailStart,
+													int trailEnd,
+													int totalTrivia,
+													int tokType,
+													int tokChan,
+													int mainCw,
+													int fullTokWidth,
+													long[] scratch)
+	{
+		long[] buf = totalTrivia > scratch.length ? new long[totalTrivia] : scratch;
+		int pos = 0;
+		int totalCw = mainCw;
+		boolean packOk = true;
+		for (int i = leadStart; i < leadEnd; i++) {
+			int tt = stream.rawTokenType(i);
+			int ch = stream.rawTokenChannel(i);
+			int cw = charWidthOf(tt, stream.rawTokenStartChar(i), stream.rawTokenStopChar(i));
+			totalCw += cw;
+			if (packOk && isPackableTrivia(tt, ch, cw)) {
+				buf[pos] = GreenSlab.packTriviaRecord(tt, ch, cw, false, (pos + 1) == totalTrivia);
+				pos++;
+			}
+			else {
+				packOk = false;
+			}
+		}
+		for (int i = trailStart; i < trailEnd; i++) {
+			int tt = stream.rawTokenType(i);
+			int ch = stream.rawTokenChannel(i);
+			int cw = charWidthOf(tt, stream.rawTokenStartChar(i), stream.rawTokenStopChar(i));
+			totalCw += cw;
+			if (packOk && isPackableTrivia(tt, ch, cw)) {
+				buf[pos] = GreenSlab.packTriviaRecord(tt, ch, cw, true, (pos + 1) == totalTrivia);
+				pos++;
+			}
+			else {
+				packOk = false;
+			}
+		}
+		builder.appendToken(
+			tokType, tokChan, totalCw, fullTokWidth, isError,
+			packOk ? buf : null, 0, packOk ? pos : 0, Math.max(syntaxTokIdx, trailEnd - 1));
 	}
 
 	/**
@@ -127,72 +175,76 @@ final class GreenTriviaPacker {
 		}
 
 		int totalTrivia = Math.max(0, leadEnd - leadStart) + Math.max(0, trailEnd - trailStart);
-		long[] buf = totalTrivia > scratch.length ? new long[totalTrivia] : scratch;
-		int[] state = new int[] { 0, 0, totalTrivia > 0 ? 1 : 0 };
-		packGenericRange(stream, leadStart, leadEnd, false, totalTrivia, buf, meta4, state);
-		state[1] += charWidthOf(mainType, mainStart, mainStop);
-		packGenericRange(stream, trailStart, trailEnd, true, totalTrivia, buf, meta4, state);
-
 		int fullTokWidth = Math.max(1, trailEnd - leadStart);
-		boolean packOk = state[2] != 0;
-		builder.appendToken(
-			mainType, Math.max(0, mainChan), state[1], fullTokWidth, isError,
-			packOk ? buf : null, 0, packOk ? state[0] : 0, Math.max(syntaxTokIdx, trailEnd - 1));
+		int mainCw = charWidthOf(mainType, mainStart, mainStop);
+		if (totalTrivia == 0) {
+			builder.appendToken(
+				mainType, Math.max(0, mainChan), mainCw, fullTokWidth, isError,
+				null, 0, 0, Math.max(syntaxTokIdx, trailEnd - 1));
+			return Math.max(nextUnattachedRaw, trailEnd);
+		}
+		appendGenericWithTrivia(builder, stream, syntaxTokIdx, isError,
+			leadStart, leadEnd, trailStart, trailEnd, totalTrivia,
+			mainType, Math.max(0, mainChan), mainCw, fullTokWidth, scratch, meta4);
 		return Math.max(nextUnattachedRaw, trailEnd);
 	}
 
-	private static void packIncrementalRange(IncrementalTokenStream stream,
-											 int fromIdx,
-											 int toExclIdx,
-											 boolean trailing,
-											 int totalTrivia,
-											 long[] buf,
-											 int[] state)
+	private static void appendGenericWithTrivia(GreenCstBuilder builder,
+												TokenStream stream,
+												int syntaxTokIdx,
+												boolean isError,
+												int leadStart,
+												int leadEnd,
+												int trailStart,
+												int trailEnd,
+												int totalTrivia,
+												int mainType,
+												int mainChan,
+												int mainCw,
+												int fullTokWidth,
+												long[] scratch,
+												int[] meta4)
 	{
-		for (int i = fromIdx; i < toExclIdx; i++) {
-			int tt = stream.rawTokenType(i);
-			int ch = stream.rawTokenChannel(i);
-			int cw = charWidthOf(tt, stream.rawTokenStartChar(i), stream.rawTokenStopChar(i));
-			recordTrivia(tt, ch, cw, trailing, totalTrivia, buf, state);
-		}
-	}
-
-	private static void packGenericRange(TokenStream stream,
-										 int fromIdx,
-										 int toExclIdx,
-										 boolean trailing,
-										 int totalTrivia,
-										 long[] buf,
-										 int[] meta4,
-										 int[] state)
-	{
-		for (int i = fromIdx; i < toExclIdx; i++) {
+		long[] buf = totalTrivia > scratch.length ? new long[totalTrivia] : scratch;
+		int pos = 0;
+		int totalCw = mainCw;
+		boolean packOk = true;
+		for (int i = leadStart; i < leadEnd; i++) {
 			RuntimeTreeSupport.readTokenMeta4(stream, i, meta4);
 			int tt = meta4[0];
 			int ch = meta4[1];
 			int cw = charWidthOf(tt, meta4[2], meta4[3]);
-			recordTrivia(tt, ch, cw, trailing, totalTrivia, buf, state);
+			totalCw += cw;
+			if (packOk && isPackableTrivia(tt, ch, cw)) {
+				buf[pos] = GreenSlab.packTriviaRecord(tt, ch, cw, false, (pos + 1) == totalTrivia);
+				pos++;
+			}
+			else {
+				packOk = false;
+			}
 		}
+		for (int i = trailStart; i < trailEnd; i++) {
+			RuntimeTreeSupport.readTokenMeta4(stream, i, meta4);
+			int tt = meta4[0];
+			int ch = meta4[1];
+			int cw = charWidthOf(tt, meta4[2], meta4[3]);
+			totalCw += cw;
+			if (packOk && isPackableTrivia(tt, ch, cw)) {
+				buf[pos] = GreenSlab.packTriviaRecord(tt, ch, cw, true, (pos + 1) == totalTrivia);
+				pos++;
+			}
+			else {
+				packOk = false;
+			}
+		}
+		builder.appendToken(
+			mainType, mainChan, totalCw, fullTokWidth, isError,
+			packOk ? buf : null, 0, packOk ? pos : 0, Math.max(syntaxTokIdx, trailEnd - 1));
 	}
 
-	private static void recordTrivia(int tt,
-									 int ch,
-									 int cw,
-									 boolean trailing,
-									 int totalTrivia,
-									 long[] buf,
-									 int[] state)
-	{
-		state[1] += cw;
-		if (ch < 0 || ch > 0xFF || cw > 0xFFFFFF
-			|| (tt != Token.EOF && (tt < 0 || tt > GreenSlab.MAX_USER_TOKEN_TYPE))) {
-			state[2] = 0;
-			return;
-		}
-		int pos = state[0];
-		boolean isLast = (pos + 1) == totalTrivia;
-		buf[pos] = GreenSlab.packTriviaRecord(tt, ch, cw, trailing, isLast);
-		state[0] = pos + 1;
+	private static boolean isPackableTrivia(int tt, int ch, int cw) {
+		return ch >= 0 && ch <= 0xFF && cw <= 0xFFFFFF
+			&& (tt == Token.EOF || (tt >= 0 && tt <= GreenSlab.MAX_USER_TOKEN_TYPE));
 	}
 
 	private static int charWidthOf(int tokType, int start, int stop) {

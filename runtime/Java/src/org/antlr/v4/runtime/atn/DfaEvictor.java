@@ -74,8 +74,8 @@ final class DfaEvictor {
 	private volatile long avgStateBytes = INITIAL_AVG_STATE_BYTES;
 	private volatile int[] lastGrowthGen;
 	private volatile int[] modeLastGrowthGen;
-	final int[] lastTouchGen;
-	final int[] modeLastTouchGen;
+	volatile int[] lastTouchGen;
+	volatile int[] modeLastTouchGen;
 
 	DfaEvictor(int maxDfaStates, @NotNull DfaEvictionPolicy policy, int decisionCount) {
 		this(maxDfaStates, 0L, policy, decisionCount, 0);
@@ -308,8 +308,13 @@ final class DfaEvictor {
 	private synchronized void stampGrowthGenSlow(int decision, int gen) {
 		int[] cur = lastGrowthGen;
 		if (decision >= cur.length) {
-			cur = Arrays.copyOf(cur, growLength(cur.length, decision));
+			int newLen = growLength(cur.length, decision);
+			cur = Arrays.copyOf(cur, newLen);
 			lastGrowthGen = cur;
+			int[] curTouch = lastTouchGen;
+			if (curTouch.length < newLen) {
+				lastTouchGen = Arrays.copyOf(curTouch, newLen);
+			}
 		}
 		cur[decision] = gen;
 	}
@@ -317,8 +322,13 @@ final class DfaEvictor {
 	private synchronized void stampModeGrowthGenSlow(int mode, int gen) {
 		int[] cur = modeLastGrowthGen;
 		if (mode >= cur.length) {
-			cur = Arrays.copyOf(cur, growLength(cur.length, mode));
+			int newLen = growLength(cur.length, mode);
+			cur = Arrays.copyOf(cur, newLen);
 			modeLastGrowthGen = cur;
+			int[] curTouch = modeLastTouchGen;
+			if (curTouch.length < newLen) {
+				modeLastTouchGen = Arrays.copyOf(curTouch, newLen);
+			}
 		}
 		cur[mode] = gen;
 	}

@@ -374,10 +374,10 @@ public class TestCodegenCorePipelineAndTargets {
 		//    deferredLeftRec edge cases, custom ST templates missing optional formal args
 		Grammar gFbFail = buildGrammar("grammar FbFail; s : A ; A : 'a' ;", false, false, false);
 		Rule fbFailRule = gFbFail.getRule("s");
-		((AltAST) fbFailRule.ast.getFirstChildWithType(ANTLRParser.BLOCK).getChild(0))
-			.addChild(ast(ANTLRParser.ACTION, "{}"));
 		final OutputModelController fbFailCtrl = createController(new CodeGenerator(gFbFail), false);
 		final RuleFunction fbFailRf = ((ParserFactory) fbFailCtrl.delegate).rule(fbFailRule);
+		((AltAST) fbFailRule.ast.getFirstChildWithType(ANTLRParser.BLOCK).getChild(0))
+			.addChild(ast(ANTLRParser.ACTION, "{}"));
 		fbFailCtrl.currentRule.push(fbFailRf);
 		PrintStream prevErr = System.err;
 		System.setErr(new PrintStream(new ByteArrayOutputStream()));

@@ -22,6 +22,8 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Collection;
 
 /**
  * Package-private cold diagnostics, static no-viable-alt construction, flat
@@ -288,6 +290,141 @@ final class ParserSimulatorColdSupport {
 				}
 			}
 			System.err.println(c.toString(sim.parser, true) + ":" + trans);
+		}
+	}
+
+	@NotNull
+	static ATNConfigSet removeAllConfigsNotInRuleStopState(@NotNull ATNConfigSet configs,
+														   PredictionContextCache contextCache)
+	{
+		if (PredictionMode.allConfigsInRuleStopStates(configs)) {
+			return configs;
+		}
+		ATNConfigSet result = new ATNConfigSet(configs.size());
+		for (int i = 0, n = configs.size(); i < n; i++) {
+			ATNConfig config = configs.get(i);
+			if (!(config.getState() instanceof RuleStopState)) {
+				continue;
+			}
+			result.add(config, contextCache);
+		}
+		return result;
+	}
+
+	@NotNull
+	static BitSet evalSemanticContext(@NotNull ParserATNSimulator sim,
+									  @NotNull DFAState.PredPrediction[] predPredictions,
+									  ParserRuleContext outerContext,
+									  boolean complete)
+	{
+		BitSet predictions = new BitSet();
+		for (DFAState.PredPrediction pair : predPredictions) {
+			if (pair.pred == SemanticContext.NONE) {
+				predictions.set(pair.alt);
+				if (!complete) {
+					break;
+				}
+				continue;
+			}
+
+			boolean evaluatedResult = sim.evalSemanticContext(pair.pred, outerContext, pair.alt);
+			if (ParserATNSimulator.debug || ParserATNSimulator.dfa_debug) {
+				System.out.println("eval pred " + pair + "=" + evaluatedResult);
+			}
+
+			if (evaluatedResult) {
+				if (ParserATNSimulator.debug || ParserATNSimulator.dfa_debug) {
+					System.out.println("PREDICT " + pair.alt);
+				}
+				predictions.set(pair.alt);
+				if (!complete) {
+					break;
+				}
+			}
+		}
+		return predictions;
+	}
+
+	static int getUniqueAlt(@NotNull Collection<ATNConfig> configs) {
+		if (configs instanceof ATNConfigSet) {
+			ATNConfigSet set = (ATNConfigSet) configs;
+			int n = set.size();
+			if (n == 0) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+			int alt = set.get(0).getAlt();
+			for (int i = 1; i < n; i++) {
+				if (set.get(i).getAlt() != alt) {
+					return ATN.INVALID_ALT_NUMBER;
+				}
+			}
+			return alt;
+		}
+		int alt = ATN.INVALID_ALT_NUMBER;
+		for (ATNConfig c : configs) {
+			if (alt == ATN.INVALID_ALT_NUMBER) {
+				alt = c.getAlt();
+			}
+			else if (c.getAlt() != alt) {
+				return ATN.INVALID_ALT_NUMBER;
+			}
+		}
+		return alt;
+	}
+
+	static boolean configWithAltAtStopState(@NotNull Collection<ATNConfig> configs, int alt) {
+		for (ATNConfig c : configs) {
+			if (c.getAlt() == alt && c.getState() instanceof RuleStopState) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static void reportAttemptingFullContext(@NotNull ParserATNSimulator sim,
+											@NotNull DFA dfa,
+											@Nullable BitSet conflictingAlts,
+											@NotNull SimulatorState conflictState,
+											int startIndex,
+											int stopIndex)
+	{
+		if (ParserATNSimulator.debug || ParserATNSimulator.retry_debug) {
+			sim.logReport("reportAttemptingFullContext decision=" + dfa.decision + ":", startIndex, stopIndex, conflictState.s0.configs);
+		}
+		if (sim.parser != null) {
+			sim.parser.getErrorListenerDispatch().reportAttemptingFullContext(sim.parser, dfa, startIndex, stopIndex, conflictingAlts, conflictState);
+		}
+	}
+
+	static void reportContextSensitivity(@NotNull ParserATNSimulator sim,
+										 @NotNull DFA dfa,
+										 int prediction,
+										 @NotNull SimulatorState acceptState,
+										 int startIndex,
+										 int stopIndex)
+	{
+		if (ParserATNSimulator.debug || ParserATNSimulator.retry_debug) {
+			sim.logReport("reportContextSensitivity decision=" + dfa.decision + ":", startIndex, stopIndex, acceptState.s0.configs);
+		}
+		if (sim.parser != null) {
+			sim.parser.getErrorListenerDispatch().reportContextSensitivity(sim.parser, dfa, startIndex, stopIndex, prediction, acceptState);
+		}
+	}
+
+	static void reportAmbiguity(@NotNull ParserATNSimulator sim,
+								@NotNull DFA dfa,
+								DFAState D,
+								int startIndex,
+								int stopIndex,
+								boolean exact,
+								@NotNull BitSet ambigAlts,
+								@NotNull ATNConfigSet configs)
+	{
+		if (ParserATNSimulator.debug || ParserATNSimulator.retry_debug) {
+			sim.logReport("reportAmbiguity " + ambigAlts + ":", startIndex, stopIndex, configs);
+		}
+		if (sim.parser != null) {
+			sim.parser.getErrorListenerDispatch().reportAmbiguity(sim.parser, dfa, startIndex, stopIndex, exact, ambigAlts, configs);
 		}
 	}
 }

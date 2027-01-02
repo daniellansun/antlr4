@@ -295,6 +295,39 @@ final class ParserErrorDispatchSupport {
 	}
 
 	@NotNull
+	static <T extends ParserRuleContext> T swapDeferredAltSlow(@NotNull Parser parser,
+															   @NotNull ParserRuleContext current,
+															   @NotNull T altCtx,
+															   int altNum)
+	{
+		altCtx.copyFrom(current);
+		parser.enterOuterAlt(altCtx, altNum);
+		return altCtx;
+	}
+
+	@NotNull
+	static <T extends ParserRuleContext> T enterDeferredError(@NotNull Parser parser,
+															  @NotNull T localctx,
+															  int startState,
+															  int ruleIndex)
+	{
+		int errState = parser.getState();
+		parser.enterRule(localctx, startState, ruleIndex);
+		parser.setState(errState);
+		return localctx;
+	}
+
+	@NotNull
+	static <T extends ParserRuleContext> T swapRecAltSlow(@NotNull Parser parser,
+														  @NotNull ParserRuleContext current,
+														  @NotNull T altCtx)
+	{
+		altCtx.copyFrom(current);
+		parser._ctx = altCtx;
+		return altCtx;
+	}
+
+	@NotNull
 	private static ErrorDispatchCache resolveErrorDispatchCache(@NotNull Parser parser, @NotNull ANTLRErrorListener<?>[] snap) {
 		ErrorDispatchCache cached = parser.cachedErrorDispatch;
 		if (cached != null && cached.snapshot == snap) {

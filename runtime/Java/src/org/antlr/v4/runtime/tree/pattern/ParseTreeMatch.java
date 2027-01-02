@@ -13,6 +13,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Represents the result of matching a {@link ParseTree} against a tree pattern.
@@ -193,6 +194,7 @@ public class ParseTreeMatch {
 	@Override
 	public String toString() {
 		return String.format(
+			Locale.ROOT,
 			"Match %s; found %d labels",
 			succeeded() ? "succeeded" : "failed",
 			getLabels().size());

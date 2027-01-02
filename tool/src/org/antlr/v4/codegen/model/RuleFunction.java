@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.antlr.v4.parse.ANTLRParser.BLOCK;
 import static org.antlr.v4.parse.ANTLRParser.RULE_REF;
 import static org.antlr.v4.parse.ANTLRParser.STRING_LITERAL;
 import static org.antlr.v4.parse.ANTLRParser.TOKEN_REF;
@@ -404,7 +405,12 @@ public class RuleFunction extends OutputModelObject {
 		List<AltAST> unlabeledAlternatives = new ArrayList<AltAST>();
 		Map<String, List<AltAST>> labeledAlternatives = new LinkedHashMap<String, List<AltAST>>();
 
+		boolean directAltExtract = rule.g.getClass() == Grammar.class;
 		for (RuleAST ast : contextASTs) {
+			if (directAltExtract) {
+				extractRuleAlternativesSinglePass(ast, unlabeledAlternatives, labeledAlternatives);
+				continue;
+			}
 			try {
 				unlabeledAlternatives.addAll(rule.g.getUnlabeledAlternatives(ast));
 				for (Map.Entry<String, List<Tuple2<Integer, AltAST>>> entry : rule.g.getLabeledAlternatives(ast).entrySet()) {
@@ -437,6 +443,32 @@ public class RuleFunction extends OutputModelObject {
 				Set<Decl> decls = getDeclsForAllElements(entry.getValue());
 				for (Decl decl : decls) {
 					labelDecl.addDecl(decl);
+				}
+			}
+		}
+	}
+
+	private static void extractRuleAlternativesSinglePass(RuleAST ast,
+														  List<AltAST> unlabeledOut,
+														  Map<String, List<AltAST>> labeledOut)
+	{
+		if (ast == null) {
+			return;
+		}
+		GrammarAST block = (GrammarAST) ast.getFirstChildWithType(BLOCK);
+		if (block == null) {
+			return;
+		}
+		int n = block.getChildCount();
+		for (int i = 0; i < n; i++) {
+			GrammarAST child = (GrammarAST) block.getChild(i);
+			if (child instanceof AltAST) {
+				AltAST alt = (AltAST) child;
+				if (alt.altLabel == null) {
+					unlabeledOut.add(alt);
+				}
+				else {
+					Utils.getOrCreateList(labeledOut, alt.altLabel.getText()).add(alt);
 				}
 			}
 		}

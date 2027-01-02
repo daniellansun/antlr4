@@ -12,6 +12,7 @@ import org.antlr.v4.runtime.misc.NotNull;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * This implementation of {@link TokenStream} loads tokens from a
@@ -164,10 +165,7 @@ public class BufferedTokenStream implements TokenStream {
 	 * @throws NullPointerException when {@code tokenSource} is {@code null}
 	 */
     public BufferedTokenStream(@NotNull TokenSource tokenSource) {
-		if (tokenSource == null) {
-			throw new NullPointerException("tokenSource cannot be null");
-		}
-        this.tokenSource = tokenSource;
+		this.tokenSource = Objects.requireNonNull(tokenSource, "tokenSource cannot be null");
     }
 
     @Override

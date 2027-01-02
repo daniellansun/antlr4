@@ -234,21 +234,37 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		return super.getErrorRecoverySet(recognizer);
 	}
 
-	@Override
-	protected void reportUnwantedToken(@NotNull Parser recognizer) {
+	final boolean beginReportableError(@NotNull Parser recognizer) {
 		if (inErrorRecoveryMode(recognizer)) {
-			return;
+			return false;
 		}
 		beginErrorCondition(recognizer);
-		if (shouldSuppressByDistance(recognizer)) {
+		return !shouldSuppressByDistance(recognizer);
+	}
+
+	final boolean tryReportCatalog(@NotNull Parser recognizer,
+								   @NotNull ErrorMessageContext.SiteKind siteKind,
+								   int expectedTokenType,
+								   @NotNull Token offending,
+								   @NotNull IntervalSet expecting)
+	{
+		String custom = formatWithCatalog(recognizer, recognizer.getState(),
+			siteKind, expectedTokenType, offending, expecting);
+		if (custom != null) {
+			notifyAndTrack(recognizer, offending, custom, null);
+			return true;
+		}
+		return false;
+	}
+
+	@Override
+	protected void reportUnwantedToken(@NotNull Parser recognizer) {
+		if (!beginReportableError(recognizer)) {
 			return;
 		}
 		Token t = recognizer.getCurrentToken();
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String custom = formatWithCatalog(recognizer, recognizer.getState(),
-			ErrorMessageContext.SiteKind.UNWANTED, firstExpected(expecting), t, expecting);
-		if (custom != null) {
-			notifyAndTrack(recognizer, t, custom, null);
+		if (tryReportCatalog(recognizer, ErrorMessageContext.SiteKind.UNWANTED, firstExpected(expecting), t, expecting)) {
 			return;
 		}
 		String msg = "extraneous input " + getTokenErrorDisplay(t) + " expecting "
@@ -258,19 +274,12 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 
 	@Override
 	protected void reportMissingToken(@NotNull Parser recognizer) {
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
-		beginErrorCondition(recognizer);
-		if (shouldSuppressByDistance(recognizer)) {
+		if (!beginReportableError(recognizer)) {
 			return;
 		}
 		Token t = recognizer.getCurrentToken();
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String custom = formatWithCatalog(recognizer, recognizer.getState(),
-			ErrorMessageContext.SiteKind.MATCH, firstExpected(expecting), t, expecting);
-		if (custom != null) {
-			notifyAndTrack(recognizer, t, custom, null);
+		if (tryReportCatalog(recognizer, ErrorMessageContext.SiteKind.MATCH, firstExpected(expecting), t, expecting)) {
 			return;
 		}
 		String msg = "missing " + formatExpectedTokens(recognizer, expecting)
@@ -344,38 +353,34 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 		}
 	}
 
-	@Override
-	public void sync(Parser recognizer) throws RecognitionException {
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
+	final boolean tryResilientFastSync(@NotNull Parser recognizer) {
 		ATN atn = recognizer.getATN();
 		TokenStream input = recognizer._input;
-		if (atn != null && input != null) {
-			ATNStaticSummary summary = atn.getStaticSummary();
-			if (summary != null) {
-				int state = recognizer.getState();
-				int probe = summary.probeStateSync(state, input.LA(1));
-				if (probe > 0) {
-					clearResilientNextTokensContext();
-					return;
-				}
-				if (probe == 0) {
-					if (nextTokensContext == null) {
-						nextTokensContext = recognizer.getContext();
-						nextTokensState = state;
-						TokenStream in = recognizer.getInputStream();
-						nextTokensInputIndex = in != null ? in.index() : -1;
-					}
-					return;
-				}
+		if (atn == null || input == null) {
+			return false;
+		}
+		ATNStaticSummary summary = atn.getStaticSummary();
+		if (summary == null) {
+			return false;
+		}
+		int state = recognizer.getState();
+		int probe = summary.probeStateSync(state, input.LA(1));
+		if (probe > 0) {
+			clearResilientNextTokensContext();
+			return true;
+		}
+		if (probe == 0) {
+			if (nextTokensContext == null) {
+				nextTokensContext = recognizer.getContext();
+				nextTokensState = state;
+				onLatchNextTokens(recognizer);
 			}
+			return true;
 		}
-		int missingSep = findMissingSeparatorOnSync(recognizer);
-		if (missingSep != Token.INVALID_TYPE) {
-			reportMissingSeparatorAndSync(recognizer, missingSep);
-			return;
-		}
+		return false;
+	}
+
+	final void syncAfterMissingSeparatorCheck(@NotNull Parser recognizer) throws RecognitionException {
 		if (tryStarLoopEntryStay(recognizer)) {
 			return;
 		}
@@ -388,6 +393,19 @@ public class ResilientErrorStrategy extends DefaultErrorStrategy {
 			TokenStream in = recognizer.getInputStream();
 			nextTokensInputIndex = in != null ? in.index() : -1;
 		}
+	}
+
+	@Override
+	public void sync(Parser recognizer) throws RecognitionException {
+		if (inErrorRecoveryMode(recognizer) || tryResilientFastSync(recognizer)) {
+			return;
+		}
+		int missingSep = findMissingSeparatorOnSync(recognizer);
+		if (missingSep != Token.INVALID_TYPE) {
+			reportMissingSeparatorAndSync(recognizer, missingSep);
+			return;
+		}
+		syncAfterMissingSeparatorCheck(recognizer);
 	}
 
 	private boolean tryStarLoopEntryStay(@NotNull Parser recognizer) {

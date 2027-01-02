@@ -10,6 +10,8 @@ import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.misc.MurmurHash;
 import org.antlr.v4.runtime.misc.NotNull;
 
+import java.util.Locale;
+
 /**
  * Implements the {@code pushMode} lexer action by calling
  * {@link Lexer#pushMode} with the assigned mode.
@@ -108,6 +110,6 @@ public final class LexerPushModeAction implements LexerAction {
 	 */
 	@Override
 	public String toString() {
-		return String.format("pushMode(%d)", mode);
+		return String.format(Locale.ROOT, "pushMode(%d)", mode);
 	}
 }

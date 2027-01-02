@@ -99,7 +99,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	 * Keyless {@code ATNConfig[]} merge index keyed by {@code (state, alt)}
 	 * (or subclass {@link #getKey}). {@code null} for read-only DFA sets.
 	 */
-	private final ConfigMergeTable mergedConfigs;
+	final ConfigMergeTable mergedConfigs;
 
 	/**
 	 * Lazily allocated overflow list holding configs that collide in
@@ -108,15 +108,15 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	 * sets without semantic-context collisions.
 	 */
 	@Nullable
-	private ArrayList<ATNConfig> unmerged;
+	ArrayList<ATNConfig> unmerged;
 
 	/** Flat backing array for all configs in this set. */
-	private ATNConfig[] elements;
+	ATNConfig[] elements;
 
 	/** Number of valid configs in {@link #elements}. */
-	private int size;
+	int size;
 
-	private int uniqueAlt;
+	int uniqueAlt;
 	private ConflictInfo conflictInfo;
 	// Used in parser and lexer. In lexer, it indicates we hit a pred
 	// while computing a closure operation.  Don't make a DFA state from this.
@@ -923,80 +923,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	 * their steady-state self-loop DFA states.
 	 */
 	final void pruneShadowedLexerStops() {
-		ensureWritable();
-		final int n = this.size;
-		if (n < 2) {
-			return;
-		}
-		final ATNConfig[] arr = this.elements;
-		int firstStop = -1;
-		int dropIdx = -1;
-		for (int i = 0; i < n; i++) {
-			ATNConfig c = arr[i];
-			ATNState st = c.getState();
-			if (st.stateType == ATNState.RULE_STOP
-				&& c.getContext().isEmpty()
-				&& st.noNonEpsilonOptimizedTransitions
-				&& st.getNumberOfOptimizedTransitions() == 0) {
-				if (firstStop < 0) {
-					firstStop = i;
-				}
-				else {
-					dropIdx = i;
-					break;
-				}
-			}
-		}
-		if (dropIdx < 0) {
-			return;
-		}
-		int write = dropIdx;
-		for (int i = dropIdx + 1; i < n; i++) {
-			ATNConfig c = arr[i];
-			ATNState st = c.getState();
-			if (st.stateType == ATNState.RULE_STOP
-				&& c.getContext().isEmpty()
-				&& st.noNonEpsilonOptimizedTransitions
-				&& st.getNumberOfOptimizedTransitions() == 0) {
-				continue;
-			}
-			arr[write++] = c;
-		}
-		for (int i = write; i < n; i++) {
-			arr[i] = null;
-		}
-		this.size = write;
-		mergedConfigs.clear();
-		if (unmerged != null) {
-			unmerged.clear();
-		}
-		int rebuiltUniqueAlt = ATN.INVALID_ALT_NUMBER;
-		final boolean isBase = getClass() == ATNConfigSet.class;
-		final ATNConfigSet customOwner = isBase ? null : this;
-		for (int i = 0; i < write; i++) {
-			ATNConfig c = arr[i];
-			int alt = c.getAlt();
-			if (i == 0) {
-				rebuiltUniqueAlt = alt;
-			}
-			else if (rebuiltUniqueAlt != alt) {
-				rebuiltUniqueAlt = ATN.INVALID_ALT_NUMBER;
-			}
-			int idx = isBase
-				? mergedConfigs.indexOfStateAlt(c.getState().stateNumber, alt)
-				: mergedConfigs.indexOfCustom(getKey(c), this);
-			if (idx < 0) {
-				mergedConfigs.indexInsert(idx, c, customOwner);
-			}
-			else {
-				if (unmerged == null) {
-					unmerged = new ArrayList<ATNConfig>();
-				}
-				unmerged.add(c);
-			}
-		}
-		this.uniqueAlt = rebuiltUniqueAlt;
-		invalidateHash();
+		ATNConfigSetColdSupport.pruneShadowedLexerStops(this);
 	}
 
 	private void resetWorkingFlags() {
@@ -1009,7 +936,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		invalidateHash();
 	}
 
-	private void invalidateHash() {
+	void invalidateHash() {
 		cachedHashCode = 0;
 	}
 
@@ -1083,38 +1010,8 @@ public class ATNConfigSet implements Set<ATNConfig> {
 		return toString(false);
 	}
 
-	private static final java.util.Comparator<ATNConfig> TO_STRING_COMPARATOR = new java.util.Comparator<ATNConfig>() {
-		@Override public int compare(ATNConfig o1, ATNConfig o2) {
-			if (o1.getAlt() != o2.getAlt()) return o1.getAlt() - o2.getAlt();
-			if (o1.getState().stateNumber != o2.getState().stateNumber) return o1.getState().stateNumber - o2.getState().stateNumber;
-			return o1.getSemanticContext().toString().compareTo(o2.getSemanticContext().toString());
-		}
-	};
-
 	public String toString(boolean showContext) {
-		StringBuilder buf = new StringBuilder();
-		ATNConfig[] sortedConfigs = Arrays.copyOf(elements, size);
-		Arrays.sort(sortedConfigs, TO_STRING_COMPARATOR);
-
-		buf.append("[");
-		for (int i = 0; i < sortedConfigs.length; i++) {
-			if (i > 0) {
-				buf.append(", ");
-			}
-			buf.append(sortedConfigs[i].toString(null, true, showContext));
-		}
-		buf.append("]");
-
-		if ( hasSemanticContext ) buf.append(",hasSemanticContext=").append(hasSemanticContext);
-		if ( uniqueAlt!=ATN.INVALID_ALT_NUMBER ) buf.append(",uniqueAlt=").append(uniqueAlt);
-		if ( conflictInfo!=null ) {
-			buf.append(",conflictingAlts=").append(conflictInfo.getConflictedAlts());
-			if (!conflictInfo.isExact()) {
-				buf.append("*");
-			}
-		}
-		if ( dipsIntoOuterContext ) buf.append(",dipsIntoOuterContext");
-		return buf.toString();
+		return ATNConfigSetColdSupport.formatToString(this, showContext);
 	}
 
 	public int getUniqueAlt() {
@@ -1172,44 +1069,7 @@ public class ATNConfigSet implements Set<ATNConfig> {
 	}
 
 	public void remove(int index) {
-		ensureWritable();
-		if (index < 0 || index >= size) {
-			throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + size);
-		}
-		final ATNConfig[] arr = this.elements;
-		final ATNConfig config = arr[index];
-		int numMoved = this.size - index - 1;
-		if (numMoved > 0) {
-			System.arraycopy(arr, index + 1, arr, index, numMoved);
-		}
-		arr[--this.size] = null;
-		invalidateHash();
-		final boolean isBase = getClass() == ATNConfigSet.class;
-		final ATNConfigSet customOwner = isBase ? null : this;
-		long key = getKey(config);
-		int mapIndex = isBase
-			? mergedConfigs.indexOfStateAlt(config.getState().stateNumber, config.getAlt())
-			: mergedConfigs.indexOfCustom(key, this);
-		if (mapIndex >= 0 && mergedConfigs.indexGet(mapIndex) == config) {
-			if (unmerged != null) {
-				for (int i = 0, n = unmerged.size(); i < n; i++) {
-					ATNConfig candidate = unmerged.get(i);
-					if (getKey(candidate) == key) {
-						mergedConfigs.indexReplace(mapIndex, candidate);
-						unmerged.remove(i);
-						return;
-					}
-				}
-			}
-			mergedConfigs.indexRemove(mapIndex, customOwner);
-		} else if (unmerged != null) {
-			for (int i = 0, n = unmerged.size(); i < n; i++) {
-				if (unmerged.get(i) == config) {
-					unmerged.remove(i);
-					return;
-				}
-			}
-		}
+		ATNConfigSetColdSupport.removeAt(this, index);
 	}
 
 	protected final void ensureWritable() {

@@ -18,6 +18,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Lock-free, zero-exception-probing {@link ModelAdaptor} replacing StringTemplate 4's
@@ -47,9 +48,7 @@ final class FastObjectModelAdaptor implements ModelAdaptor<Object> {
 	public Object getProperty(Interpreter interp, ST self, Object o, Object property, String propertyName)
 		throws STNoSuchPropertyException
 	{
-		if (o == null) {
-			throw new NullPointerException("o");
-		}
+		Objects.requireNonNull(o, "o");
 		Class<?> c = o.getClass();
 		if (property == null) {
 			return throwNoSuchProperty(c, propertyName, null);

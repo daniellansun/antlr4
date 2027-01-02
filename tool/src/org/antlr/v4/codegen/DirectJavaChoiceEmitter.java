@@ -407,9 +407,25 @@ final class DirectJavaChoiceEmitter {
 			emitCompactTwoAltSecondArm(w, parser, "_alt", c.alts, tokenLabelType, children);
 		}
 		else if (c.label == null && !hasPreamble) {
-			w.s("switch ( ");
-			emitChoicePredict(w, c);
-			w.ln(" ) {");
+			if (c.hoistedRecRuleName != null) {
+				w.s("_alt = ");
+				emitChoicePredict(w, c);
+				w.ln(";");
+				emitHoistedRecPush(w, "", ctxPrefix, c.hoistedRecCtxType, c.hoistedRecRuleName);
+				w.ln("switch ( _alt ) {");
+			}
+			else if (c.hoistedOuterAlt) {
+				w.s("_alt = ");
+				emitChoicePredict(w, c);
+				w.ln(";");
+				w.ln("enterOuterAlt(_localctx, _alt);");
+				w.ln("switch ( _alt ) {");
+			}
+			else {
+				w.s("switch ( ");
+				emitChoicePredict(w, c);
+				w.ln(" ) {");
+			}
 			emitNumberedSwitchArms(w, parser, c.alts, true, tokenLabelType, children);
 			w.nl().c('}');
 		}
@@ -535,8 +551,17 @@ final class DirectJavaChoiceEmitter {
 				DirectJavaOpEmitter.emitOpList(w, parser, tokenLabelType, "iteration", c.iteration, false, children);
 				w.pop().nl();
 			}
-			w.s("switch (_alt > 0 ? _alt : _syncPredict(").i(c.directPrecSwitch.innerStateNumber)
-				.s(", ").i(c.directPrecSwitch.innerDecision).ln(")) {").push("\t");
+			if (c.hoistedRecRuleName != null) {
+				String ctxPrefix = DirectJavaRuleEmitter.ctxPrefix(parser);
+				w.s("\tif (_alt < 0) _alt = _syncPredict(").i(c.directPrecSwitch.innerStateNumber)
+					.s(", ").i(c.directPrecSwitch.innerDecision).ln(");");
+				emitHoistedRecPush(w, "\t", ctxPrefix, c.hoistedRecCtxType, c.hoistedRecRuleName);
+				w.ln("\tswitch (_alt) {").push("\t");
+			}
+			else {
+				w.s("switch (_alt > 0 ? _alt : _syncPredict(").i(c.directPrecSwitch.innerStateNumber)
+					.s(", ").i(c.directPrecSwitch.innerDecision).ln(")) {").push("\t");
+			}
 			for (int i = 0, n = c.alts.size(); i < n; i++) {
 				if (i > 0) w.nl();
 				w.s("case ").i(i + 1).ln(":").push("\t\t");
@@ -628,6 +653,12 @@ final class DirectJavaChoiceEmitter {
 	 */
 	static boolean isGreedy(GrammarAST ast) {
 		return !(ast instanceof QuantifierAST) || ((QuantifierAST) ast).isGreedy();
+	}
+
+	private static void emitHoistedRecPush(DirectJavaWriter w, String indent,
+										   String ctxPrefix, String ctxType, String ruleName) throws IOException {
+		w.s(indent).s("_localctx = new ").s(ctxPrefix).s(ctxType).ln("(_parentctx, _parentState);");
+		w.s(indent).s("pushNewRecursionContext(_localctx, _startState, RULE_").s(ruleName).ln(");");
 	}
 
 	private static boolean isCompactSyncLa(Parser parser) {

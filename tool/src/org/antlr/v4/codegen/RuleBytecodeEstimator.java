@@ -162,7 +162,7 @@ final class RuleBytecodeEstimator {
 		}
 		if (op instanceof Choice) return estimateChoice((Choice) op, g);
 		if (op instanceof SemPred) return ((SemPred) op).hasDirectPrecedence ? 20 : 28;
-		if (op instanceof Action || op instanceof ArgAction) return estimateAction(op);
+		if (op instanceof Action) return estimateAction((Action) op);
 		if (op instanceof AddToLabelList) return 14;
 		if (op instanceof CaptureNextToken || op instanceof CaptureNextTokenType || op instanceof ThrowNoViableAlt) return 9;
 		if (op instanceof TestSetInline) return estimateTestSetInline((TestSetInline) op);
@@ -228,6 +228,7 @@ final class RuleBytecodeEstimator {
 			int header = star.directPrecSwitch != null
 				? 38 + star.alts.size() * 7 : 28 + estimateOps(star.iteration, g);
 			if (star.directLl2 != null) header -= 6;
+			if (star.hoistedRecRuleName != null) header += 24;
 			return header + estimateOps(star.alts, g);
 		}
 		if (choice instanceof PlusBlock) {
@@ -238,6 +239,8 @@ final class RuleBytecodeEstimator {
 			AltBlock ab = (AltBlock) choice;
 			int header = ab.compactTwoAlt ? 16 : 20 + (ab.alts != null ? ab.alts.size() * 6 : 0);
 			if (ab.deferredRule != null || ab.deferredLeftRecRule != null) header += 42;
+			if (ab.hoistedOuterAlt) header += 8;
+			if (ab.hoistedRecRuleName != null) header += 24;
 			if (ab.directLl2 != null) header -= 5;
 			return header + estimateOps(ab.preamble, g) + estimateOps(ab.alts, g);
 		}
@@ -293,8 +296,8 @@ final class RuleBytecodeEstimator {
 		return 16 + 6 * caseCount;
 	}
 
-	private static int estimateAction(SrcOp op) {
-		List<ActionChunk> chunks = op instanceof Action ? ((Action) op).chunks : ((ArgAction) op).chunks;
+	private static int estimateAction(Action op) {
+		List<ActionChunk> chunks = op.chunks;
 		if (chunks == null || chunks.isEmpty()) return 0;
 		int chars = 0;
 		for (int i = 0, n = chunks.size(); i < n; i++) {

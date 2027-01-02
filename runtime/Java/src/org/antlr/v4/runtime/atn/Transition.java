@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /** An ATN transition between any two ATN states.  Subclasses define
  *  atom, set, epsilon, action, predicate, rule transitions.
@@ -149,11 +150,7 @@ public abstract class Transition {
 	 * @throws NullPointerException if {@code target} is {@code null}
 	 */
 	protected Transition(@NotNull ATNState target) {
-		if (target == null) {
-			throw new NullPointerException("target cannot be null.");
-		}
-
-		this.target = target;
+		this.target = Objects.requireNonNull(target, "target cannot be null.");
 		this.serializationType = getSerializationType();
 		this.epsilon = isEpsilon();
 	}

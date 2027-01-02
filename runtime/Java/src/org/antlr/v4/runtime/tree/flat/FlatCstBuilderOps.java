@@ -72,6 +72,7 @@ final class FlatCstBuilderOps {
 
 	@SuppressWarnings("unchecked")
 	static void initBuffers(@NotNull FlatCstBuilder b, boolean usePool) {
+		int cap = FlatCstParserSupport.estimateInitialNodeCap(b.tokens);
 		if (usePool && !isCurrentThreadVirtual()) {
 			Object[] slot = SCRATCH_POOL.get();
 			SoftReference<Object[]> ref = (SoftReference<Object[]>) slot[0];
@@ -80,15 +81,23 @@ final class FlatCstBuilderOps {
 				slot[0] = null;
 				b.poolSlot = slot;
 				b.poolBundle = bundle;
-				b.kindAndPayload = (int[]) bundle[0];
-				b.parentIdx = (int[]) bundle[1];
-				b.firstChild = (int[]) bundle[2];
-				b.nextSibling = (int[]) bundle[3];
+				int[] pooledKp = (int[]) bundle[0];
+				if (pooledKp.length >= cap) {
+					b.kindAndPayload = pooledKp;
+					b.parentIdx = (int[]) bundle[1];
+					b.firstChild = (int[]) bundle[2];
+					b.nextSibling = (int[]) bundle[3];
+				}
+				else {
+					b.kindAndPayload = new int[cap];
+					b.parentIdx = new int[cap];
+					b.firstChild = new int[cap];
+					b.nextSibling = new int[cap];
+				}
 				b.frameStack = (int[]) bundle[4];
 				b.deferredFrames = (int[]) bundle[5];
 				return;
 			}
-			int cap = FlatCstParserSupport.estimateInitialNodeCap(b.tokens);
 			int[] kp = new int[cap];
 			int[] par = new int[cap];
 			int[] fc = new int[cap];
@@ -107,7 +116,6 @@ final class FlatCstBuilderOps {
 			}
 			return;
 		}
-		int cap = FlatCstParserSupport.estimateInitialNodeCap(b.tokens);
 		b.kindAndPayload = new int[cap];
 		b.parentIdx = new int[cap];
 		b.firstChild = new int[cap];

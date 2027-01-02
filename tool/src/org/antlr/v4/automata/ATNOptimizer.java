@@ -9,14 +9,19 @@ package org.antlr.v4.automata;
 import org.antlr.v4.misc.CharSupport;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.ATNType;
 import org.antlr.v4.runtime.atn.AtomTransition;
 import org.antlr.v4.runtime.atn.BlockEndState;
 import org.antlr.v4.runtime.atn.CodePointTransitions;
 import org.antlr.v4.runtime.atn.DecisionState;
 import org.antlr.v4.runtime.atn.EpsilonTransition;
+import org.antlr.v4.runtime.atn.LoopEndState;
 import org.antlr.v4.runtime.atn.NotSetTransition;
 import org.antlr.v4.runtime.atn.RangeTransition;
+import org.antlr.v4.runtime.atn.RuleStartState;
+import org.antlr.v4.runtime.atn.RuleStopState;
 import org.antlr.v4.runtime.atn.SetTransition;
+import org.antlr.v4.runtime.atn.StarLoopEntryState;
 import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
@@ -244,6 +249,46 @@ public class ATNOptimizer {
 			}
 		}
 		return lo;
+	}
+
+	/**
+	 * Marks {@link StarLoopEntryState#precedenceRuleDecision} on build-time
+	 * parser ATNs, matching {@code ATNDeserializer.markPrecedenceDecisions} so
+	 * build-time analyzers observe the same flag as deserialized runtime ATNs.
+	 *
+	 * @param atn parser or lexer ATN to mark in place
+	 */
+	static void markPrecedenceDecisions(ATN atn) {
+		if (atn == null || atn.grammarType != ATNType.PARSER || atn.ruleToStartState == null) {
+			return;
+		}
+		int numRules = atn.ruleToStartState.length;
+		for (int i = 0, n = atn.states.size(); i < n; i++) {
+			ATNState state = atn.states.get(i);
+			if (!(state instanceof StarLoopEntryState)) {
+				continue;
+			}
+			StarLoopEntryState loopEntry = (StarLoopEntryState) state;
+			int ruleIdx = loopEntry.ruleIndex;
+			if (ruleIdx < 0 || ruleIdx >= numRules) {
+				continue;
+			}
+			RuleStartState ruleStart = atn.ruleToStartState[ruleIdx];
+			if (ruleStart == null || !ruleStart.isPrecedenceRule) {
+				continue;
+			}
+			int numTransitions = loopEntry.getNumberOfTransitions();
+			if (numTransitions <= 0) {
+				continue;
+			}
+			ATNState maybeLoopEndState = loopEntry.transition(numTransitions - 1).target;
+			if (maybeLoopEndState instanceof LoopEndState
+				&& maybeLoopEndState.epsilonOnlyTransitions
+				&& maybeLoopEndState.getNumberOfTransitions() > 0
+				&& maybeLoopEndState.transition(0).target instanceof RuleStopState) {
+				loopEntry.precedenceRuleDecision = true;
+			}
+		}
 	}
 
 	private ATNOptimizer() {

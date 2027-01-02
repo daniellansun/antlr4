@@ -869,7 +869,7 @@ public class ATNSerializer {
 				}
 				// turn on the bit above max "\uFFFF" value so that we pad with zeros
 				// then only take last 4 digits
-				String hex = Integer.toHexString(t|0x10000).toUpperCase().substring(1,5);
+				String hex = Integer.toHexString(t|0x10000).toUpperCase(Locale.ROOT).substring(1,5);
 				String unicodeStr = "'\\u"+hex+"'";
 				return unicodeStr;
 			}

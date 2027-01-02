@@ -34,6 +34,7 @@ import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -422,7 +423,12 @@ public class Antlr4Mojo extends AbstractMojo {
 
         File outputDir = getOutputDirectory();
         if (!outputDir.exists()) {
-            outputDir.mkdirs();
+            try {
+                Files.createDirectories(outputDir.toPath());
+            }
+            catch (IOException ex) {
+                throw new MojoExecutionException("Failed to create output directory: " + outputDir, ex);
+            }
         }
 
         List<String> commandArgs = getCommandArguments();
@@ -641,9 +647,14 @@ public class Antlr4Mojo extends AbstractMojo {
 		return (includes == null || includes.isEmpty()) ? Collections.singleton("**/*.g4") : includes;
 	}
 
-	private File getDependenciesStatusFile() {
+	private File getDependenciesStatusFile() throws MojoExecutionException {
 		if (!statusDirectory.exists()) {
-			statusDirectory.mkdirs();
+			try {
+				Files.createDirectories(statusDirectory.toPath());
+			}
+			catch (IOException ex) {
+				throw new MojoExecutionException("Failed to create status directory: " + statusDirectory, ex);
+			}
 		}
 		return new File(statusDirectory, StaleOutputPruner.statusFileName(mojoExecution));
 	}
@@ -785,15 +796,16 @@ public class Antlr4Mojo extends AbstractMojo {
 
 			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp")) ? 8192 : 16384;
 			if (preserveUnchangedOutputs) {
+				int initCap = fileName.endsWith(".java") ? 65536 : bufSize;
 				Writer writer = ContentPreservingOutputWriter.open(
-					outputFile, outputEncoding, toolBuildContext, dependencies, parsedAstCache, bufSize);
+					outputFile, outputEncoding, toolBuildContext, dependencies, parsedAstCache, initCap);
 				recordOutputForGrammar(g, outputFile);
 				logWritingFile(outputFile);
 				return writer;
 			}
 
 			if (!outputDir.exists()) {
-				outputDir.mkdirs();
+				Files.createDirectories(outputDir.toPath());
 			}
 
 			if (dependencies != null) {
@@ -806,20 +818,31 @@ public class Antlr4Mojo extends AbstractMojo {
 			logWritingFile(outputFile);
 
 			OutputStream outputStream = toolBuildContext.newFileOutputStream(outputFile);
+			boolean ok = false;
+			Exception primary = null;
 			try {
 				OutputStreamWriter writer = (outputEncoding != null && !outputEncoding.isEmpty())
 					? new OutputStreamWriter(outputStream, outputEncoding)
 					: new OutputStreamWriter(outputStream);
-				return new BufferedWriter(writer, bufSize);
+				Writer buffered = new BufferedWriter(writer, bufSize);
+				ok = true;
+				return buffered;
 			}
-			catch (Throwable t) {
-				try {
-					outputStream.close();
+			catch (IOException | RuntimeException ex) {
+				primary = ex;
+				throw ex;
+			}
+			finally {
+				if (!ok) {
+					try {
+						outputStream.close();
+					}
+					catch (IOException closeEx) {
+						if (primary != null) {
+							primary.addSuppressed(closeEx);
+						}
+					}
 				}
-				catch (Throwable suppressed) {
-					t.addSuppressed(suppressed);
-				}
-				throw t;
 			}
 		}
 

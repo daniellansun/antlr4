@@ -207,8 +207,8 @@ public class TestDirectJavaEmitterEdges {
 			Tool emptyTool = memoryTool(emptyWritten, new ArrayList<ANTLRMessage>());
 			Grammar emptyG = parseAndProcess(emptyTool, "grammar EmptyBuf; s : A ; A : 'a' ;");
 			invokeStatic(DirectJavaCodeEmitter.class, "writeRendered",
-				new Class<?>[]{CodeGenerator.class, String.class, StringBuilder.class, char[].class},
-				new CodeGenerator(emptyG), "Empty.java", new StringBuilder(), new char[64]);
+				new Class<?>[]{CodeGenerator.class, String.class, StringBuilder.class},
+				new CodeGenerator(emptyG), "Empty.java", new StringBuilder());
 			assertEquals("", emptyWritten.get("Empty.java"));
 		});
 	}

@@ -44,7 +44,7 @@ final class GreenCstBuilderScratch {
 
 	static void initBuilder(@NotNull GreenCstBuilder b, int initialNodeCap) {
 		int cap = Math.max(GreenCstBuilder.INITIAL_NODE_CAP, initialNodeCap);
-		Object[] pooled = cap <= MAX_POOLED_NODE_CAP ? borrowScratch() : null;
+		Object[] pooled = cap <= MAX_POOLED_NODE_CAP ? borrowScratch(b) : null;
 		b.poolBundle = pooled;
 		if (pooled != null && ((int[]) pooled[0]).length >= cap) {
 			b.kindAndPayload = (int[]) pooled[0];
@@ -195,21 +195,30 @@ final class GreenCstBuilderScratch {
 	}
 
 	@Nullable
-	private static Object[] borrowScratch() {
+	@SuppressWarnings("unchecked")
+	private static Object[] borrowScratch(@NotNull GreenCstBuilder b) {
 		if (RuntimeTreeSupport.isCurrentThreadVirtual()) {
 			return null;
 		}
 		Object[] holder = SCRATCH_POOL.get();
 		Object ref = holder[0];
 		if (ref instanceof SoftReference) {
-			@SuppressWarnings("unchecked")
-			Object[] arrays = ((SoftReference<Object[]>) ref).get();
+			SoftReference<Object[]> softRef = (SoftReference<Object[]>) ref;
+			Object[] arrays = softRef.get();
 			if (arrays != null && arrays.length >= BUNDLE_LEN) {
 				holder[0] = null;
+				b.poolRef = softRef;
 				return arrays;
 			}
 		}
 		return null;
+	}
+
+	private static void storePoolRef(@NotNull Object[] arrays, @Nullable SoftReference<Object[]> prevRef) {
+		SoftReference<Object[]> ref = (prevRef != null && prevRef.get() == arrays)
+			? prevRef
+			: new SoftReference<Object[]>(arrays);
+		SCRATCH_POOL.get()[0] = ref;
 	}
 
 	static void releaseScratch(@NotNull GreenCstBuilder b) {
@@ -219,7 +228,9 @@ final class GreenCstBuilderScratch {
 			Arrays.fill(slices, 0, clearEnd, null);
 		}
 		Object[] prevBundle = b.poolBundle;
+		SoftReference<Object[]> prevRef = b.poolRef;
 		b.poolBundle = null;
+		b.poolRef = null;
 		if (prevBundle != null && prevBundle.length > 13
 			&& prevBundle[13] instanceof Object[] && prevBundle[13] != slices) {
 			Arrays.fill((Object[]) prevBundle[13], null);
@@ -229,7 +240,7 @@ final class GreenCstBuilderScratch {
 		}
 		if (!hasUniformNodeArrays(b) || b.kindAndPayload.length > MAX_POOLED_NODE_CAP) {
 			if (prevBundle != null && prevBundle.length >= BUNDLE_LEN) {
-				SCRATCH_POOL.get()[0] = new SoftReference<Object[]>(prevBundle);
+				storePoolRef(prevBundle, prevRef);
 			}
 			return;
 		}
@@ -263,7 +274,7 @@ final class GreenCstBuilderScratch {
 		arrays[14] = pooledSliceTargets;
 		arrays[15] = pooledTrivia;
 		arrays[16] = uniformFrames ? b.framePrevLastChild : null;
-		SCRATCH_POOL.get()[0] = new SoftReference<Object[]>(arrays);
+		storePoolRef(arrays, prevRef);
 	}
 
 	private static boolean hasUniformNodeArrays(@NotNull GreenCstBuilder b) {

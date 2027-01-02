@@ -70,6 +70,7 @@ public final class GreenCstParserDriver implements FlatCstParserSupport.LeafSink
 		this.savedState = FlatCstParserSupport.beginSession(parser);
 		this.savedInterp = parser.getInterpreter();
 		boolean[] installedSim = new boolean[1];
+		boolean initialized = false;
 		try {
 			this.incSim = GreenCstDriverSupport.installSimulatorIfNeeded(parser, this.savedInterp, session, installedSim);
 			int initCap = GreenCstDriverSupport.prepareTokensAndInitCap(this.tokens, this.incTokens, session);
@@ -77,13 +78,15 @@ public final class GreenCstParserDriver implements FlatCstParserSupport.LeafSink
 			if (session != null) {
 				this.builder.setReuseHook(session);
 			}
+			initialized = true;
 		}
-		catch (Throwable t) {
-			if (installedSim[0] && this.savedInterp != null) {
-				parser.setInterpreter(this.savedInterp);
+		finally {
+			if (!initialized) {
+				if (installedSim[0] && this.savedInterp != null) {
+					parser.setInterpreter(this.savedInterp);
+				}
+				FlatCstParserSupport.endSession(parser, this.savedState);
 			}
-			FlatCstParserSupport.endSession(parser, this.savedState);
-			throw t;
 		}
 	}
 

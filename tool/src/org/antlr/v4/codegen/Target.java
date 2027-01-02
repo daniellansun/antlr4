@@ -854,6 +854,20 @@ public abstract class Target {
 	}
 
 	/**
+	 * Returns {@code true} if the target supports hoisting invariant dispatch
+	 * prologues out of switch arms: unlabeled left-recursive
+	 * {@code pushNewRecursionContext} creation and unlabeled non-LL(1)
+	 * {@code enterOuterAlt(_localctx, _alt)} calls. Defaults to {@code false}
+	 * so non-Java targets remain bit-identical.
+	 *
+	 * @return {@code true} when compact rule dispatch hoisting is supported
+	 * @since 4.13.2.25
+	 */
+	public boolean supportsCompactRuleDispatch() {
+		return false;
+	}
+
+	/**
 	 * Returns {@code true} if the target supports strictly bounded sparse
 	 * strong-{@code SLL(2)} direct dispatch helpers ({@code BoundedLL2Optimizer})
 	 * for non-LL(1) {@link org.antlr.v4.codegen.model.AltBlock} and

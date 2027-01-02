@@ -13,6 +13,7 @@ import org.antlr.v4.runtime.misc.NotNull;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Root of a parsed grammar, including its token stream and grammar options.
@@ -98,11 +99,7 @@ public class GrammarRootAST extends GrammarASTWithOptions {
 	 */
 	public GrammarRootAST(Token t, TokenStream tokenStream) {
 		super(t);
-		if (tokenStream == null) {
-			throw new NullPointerException("tokenStream");
-		}
-
-		this.tokenStream = tokenStream;
+		this.tokenStream = Objects.requireNonNull(tokenStream, "tokenStream");
 	}
 
 	/**
@@ -114,11 +111,7 @@ public class GrammarRootAST extends GrammarASTWithOptions {
 	 */
 	public GrammarRootAST(int type, Token t, TokenStream tokenStream) {
 		super(type, t);
-		if (tokenStream == null) {
-			throw new NullPointerException("tokenStream");
-		}
-
-		this.tokenStream = tokenStream;
+		this.tokenStream = Objects.requireNonNull(tokenStream, "tokenStream");
 	}
 
 	/**
@@ -131,11 +124,7 @@ public class GrammarRootAST extends GrammarASTWithOptions {
 	 */
 	public GrammarRootAST(int type, Token t, String text, TokenStream tokenStream) {
 		super(type,t,text);
-		if (tokenStream == null) {
-			throw new NullPointerException("tokenStream");
-		}
-
-		this.tokenStream = tokenStream;
+		this.tokenStream = Objects.requireNonNull(tokenStream, "tokenStream");
     }
 
 	/**

@@ -36,13 +36,10 @@ import org.antlr.v4.tool.ast.GrammarAST;
 import org.antlr.v4.tool.ast.GrammarASTErrorNode;
 import org.antlr.v4.tool.ast.GrammarRootAST;
 
-import java.io.BufferedOutputStream;
-import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStreamWriter;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.nio.charset.Charset;
@@ -857,10 +854,7 @@ public class Tool {
 		try {
 			int bufSize = (fileName.endsWith(".tokens") || fileName.endsWith(".interp"))
 				? SMALL_OUTPUT_BUFFER_SIZE : DEFAULT_OUTPUT_BUFFER_SIZE;
-			BufferedOutputStream bos = new BufferedOutputStream(fos, bufSize);
-			OutputStreamWriter osw = (charset != null)
-				? new OutputStreamWriter(bos, charset) : new OutputStreamWriter(bos);
-			return new BufferedWriter(osw, 8192);
+			return DirectUtf8FileWriter.open(fos, charset, bufSize);
 		}
 		catch (RuntimeException ex) {
 			try { fos.close(); } catch (Exception closeEx) { ex.addSuppressed(closeEx); }

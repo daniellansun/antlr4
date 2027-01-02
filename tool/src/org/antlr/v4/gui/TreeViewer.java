@@ -34,12 +34,14 @@ import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -578,7 +580,7 @@ public class TreeViewer extends JComponent {
 			@Override
 			public boolean accept(File pathname) {
 				if (pathname.isFile()) {
-					return pathname.getName().toLowerCase().endsWith(fileEnding);
+					return pathname.getName().toLowerCase(Locale.ROOT).endsWith(fileEnding);
 				}
 
 				return true;
@@ -603,13 +605,13 @@ public class TreeViewer extends JComponent {
 			if (returnValue == JFileChooser.APPROVE_OPTION) {
 				File svgFile = fileChooser.getSelectedFile();
 				// save the new svg file here!
-				BufferedWriter writer = new BufferedWriter(new FileWriter(svgFile));
-				// HACK: multiplying with 1.1 should be replaced wit an accurate number
-				writer.write("<svg width=\"" + viewer.getSize().getWidth() * 1.1 + "\" height=\"" + viewer.getSize().getHeight() * 1.1 + "\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">");
-				viewer.paintSVG(writer);
-				writer.write("</svg>");
-				writer.flush();
-				writer.close();
+				try (BufferedWriter writer = Files.newBufferedWriter(svgFile.toPath(), StandardCharsets.UTF_8)) {
+					// HACK: multiplying with 1.1 should be replaced wit an accurate number
+					writer.write("<svg width=\"" + viewer.getSize().getWidth() * 1.1 + "\" height=\"" + viewer.getSize().getHeight() * 1.1 + "\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">");
+					viewer.paintSVG(writer);
+					writer.write("</svg>");
+					writer.flush();
+				}
 				try {
 					// Try to open the parent folder using the OS' native file manager.
 					Desktop.getDesktop().open(svgFile.getParentFile());

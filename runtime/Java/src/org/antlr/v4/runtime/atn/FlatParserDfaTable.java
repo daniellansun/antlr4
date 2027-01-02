@@ -175,6 +175,39 @@ final class FlatParserDfaTable {
 		return null;
 	}
 
+	/**
+	 * Ultra-compact ({@code <= 35 B MaxInlineSize}) lock-free compiled-table
+	 * lookup returning {@code null} for both unbuilt and {@link #SKIP}
+	 * decisions so hot callers never invoke an out-of-line flat-walk helper
+	 * when no compiled table is published.
+	 */
+	@Nullable
+	static FlatParserDfaTable lookupCompiled(@NotNull AtnOptRegistry reg, int decision) {
+		FlatParserDfaTable[] tables = reg.flatTables;
+		if (tables != null && decision >= 0 && decision < tables.length) {
+			FlatParserDfaTable t = tables[decision];
+			if (t != SKIP) return t;
+		}
+		return null;
+	}
+
+	/**
+	 * Compact ({@code <= 35 B MaxInlineSize}) quiescence-warmup hook invoked
+	 * when {@link #lookup(ATN, int)} returns {@code null} on a warm multi-token
+	 * walk, keeping the {@code flat != null} {@link #walkMulti} code out of
+	 * warmup call sites.
+	 */
+	static void warmMultiHit(@NotNull ATN atn, @NotNull DFA dfa) {
+		AtnOptRegistry reg = atn.optRegistry;
+		if (reg == null || !countColdHit(reg)) {
+			FlatParserDfaBuilder.onWarmMultiHit(atn, dfa);
+		}
+	}
+
+	private static boolean countColdHit(@NotNull AtnOptRegistry reg) {
+		return !reg.flatAtnQuiescent && ++reg.flatGlobalWarmHits < FlatParserDfaBuilder.GLOBAL_QUIESCENCE_HITS;
+	}
+
 	long estimateRetainedBytes() {
 		return 40L
 			+ ((16L + tokenClass.length + 7L) & ~7L)

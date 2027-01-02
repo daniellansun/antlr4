@@ -95,14 +95,14 @@ public class LexerATNSimulator extends ATNSimulator {
 	 * replay and recording, allocated lazily on the first predicated DFA miss.
 	 */
 	@Nullable
-	private LexerPredEdgeTable.PredTrace predTrace;
+	LexerPredEdgeTable.PredTrace predTrace;
 
 	/**
 	 * Whether this concrete simulator class is eligible for the fast
 	 * {@link CodePointCharStream} DFA runner and {@link LexerPredEdgeTable}
 	 * predicate-edge cache.
 	 */
-	private final boolean useFastExec;
+	final boolean useFastExec;
 
 	/** Set while line-free flat scanning deferred {@link #line}/{@link #charPositionInLine} updates ({@code EF3}). */
 	boolean lazyLineDirty;
@@ -604,70 +604,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	 *  parameter.
 	 */
 	protected void getReachableConfigSet(@NotNull CharStream input, @NotNull ATNConfigSet closure, @NotNull ATNConfigSet reach, int t) {
-		// this is used to skip processing for configs which have a lower priority
-		// than a config that already reached an accept state for the same rule
-		int skipAlt = ATN.INVALID_ALT_NUMBER;
-		// Index walk avoids Iterator allocation on the (often retained) closure set.
-		for (int ci = 0, cn = closure.size(); ci < cn; ci++) {
-			ATNConfig c = closure.get(ci);
-			boolean currentAltReachedAcceptState = c.getAlt() == skipAlt;
-			if (currentAltReachedAcceptState && c.hasPassedThroughNonGreedyDecision()) {
-				continue;
-			}
-
-			final ATNState state = c.getState();
-			if (useFastExec) {
-				if (state.noNonEpsilonOptimizedTransitions) {
-					continue;
-				}
-				Transition single = state.singleNonEpsilonTransition;
-				if (single != null) {
-					if (single.matches(t, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
-						if (closeReachTarget(input, c, single.target, reach, currentAltReachedAcceptState, t)) {
-							skipAlt = c.getAlt();
-						}
-					}
-					continue;
-				}
-			}
-			final Transition[] frozen = state.frozenOptimizedTransitions();
-			final int n = frozen != null ? frozen.length : state.getNumberOfOptimizedTransitions();
-			for (int ti = 0; ti < n; ti++) {               // for each optimized transition
-				Transition trans = frozen != null ? frozen[ti] : state.getOptimizedTransition(ti);
-				if (useFastExec && trans.epsilon) {
-					continue;
-				}
-				ATNState target = getReachableTarget(trans, t);
-				if ( target!=null ) {
-					if (closeReachTarget(input, c, target, reach, currentAltReachedAcceptState, t)) {
-						// any remaining configs for this alt have a lower priority than
-						// the one that just reached an accept state.
-						skipAlt = c.getAlt();
-						break;
-					}
-				}
-			}
-		}
-	}
-
-	private boolean closeReachTarget(@NotNull CharStream input,
-									 @NotNull ATNConfig c,
-									 @NotNull ATNState target,
-									 @NotNull ATNConfigSet reach,
-									 boolean currentAltReachedAcceptState,
-									 int t)
-	{
-		LexerActionExecutor lexerActionExecutor = c.getLexerActionExecutor();
-		if (lexerActionExecutor != null) {
-			LexerActionExecutor fixed = lexerActionExecutor.fixOffsetBeforeMatch(input.index() - startIndex);
-			if (fixed != lexerActionExecutor) {
-				if (predTrace != null) {
-					predTrace.recordAbort = true;
-				}
-				lexerActionExecutor = fixed;
-			}
-		}
-		return closure(input, c.transform(target, lexerActionExecutor, true), reach, currentAltReachedAcceptState, true, t == CharStream.EOF);
+		LexerSimulatorHooks.getReachableConfigSet(this, input, closure, reach, t);
 	}
 
 	protected void accept(@NotNull CharStream input, LexerActionExecutor lexerActionExecutor,
@@ -696,20 +633,7 @@ public class LexerATNSimulator extends ATNSimulator {
 	protected ATNConfigSet computeStartState(@NotNull CharStream input,
 											 @NotNull ATNState p)
 	{
-		PredictionContext initialContext = PredictionContext.EMPTY_FULL;
-		// Capacity hint from the mode start state's fan-out (shared scratch policy).
-		int transitionCount = p.getNumberOfTransitions();
-		ATNConfigSet configs = new OrderedATNConfigSet(ATNConfigSet.scratchCapacity(transitionCount));
-		LexerKeywordTable kw = LexerKeywordTable.getForModeStart(atn, mode, p);
-		for (int i=0; i<transitionCount; i++) {
-			if (kw != null && kw.isSuppressedAlt(i)) {
-				continue;
-			}
-			ATNState target = p.transition(i).target;
-			ATNConfig c = ATNConfig.create(target, i+1, initialContext);
-			closure(input, c, configs, false, false, false);
-		}
-		return configs;
+		return LexerSimulatorHooks.computeStartState(this, input, p);
 	}
 
 	/**
@@ -810,72 +734,7 @@ public class LexerATNSimulator extends ATNSimulator {
 									  boolean speculative,
 									  boolean treatEofAsEpsilon)
 	{
-		// PERF: Ordered with the most common epsilon edge types first
-		// (EPSILON, RULE, ACTION) so the interpreter/JIT keeps those paths hot.
-		switch (t.serializationType) {
-		case Transition.EPSILON:
-			return config.transform(t.target, true);
-
-		case Transition.RULE:
-			RuleTransition ruleTransition = (RuleTransition)t;
-			if (optimize_tail_calls && ruleTransition.optimizedTailCall && !config.getContext().hasEmpty()) {
-				return config.transform(t.target, true);
-			}
-			PredictionContext newContext = config.getContext().getChild(ruleTransition.followState.stateNumber);
-			return config.transform(t.target, newContext, true);
-
-		case Transition.ACTION:
-			if (config.getContext().hasEmpty()) {
-				// execute actions anywhere in the start rule for a token.
-				//
-				// TODO: if the entry rule is invoked recursively, some
-				// actions may be executed during the recursive call. The
-				// problem can appear when hasEmpty() is true but
-				// isEmpty() is false. In this case, the config needs to be
-				// split into two contexts - one with just the empty path
-				// and another with everything but the empty path.
-				// Unfortunately, the current algorithm does not allow
-				// getEpsilonTarget to return two configurations, so
-				// additional modifications are needed before we can support
-				// the split operation.
-				LexerActionExecutor lexerActionExecutor = LexerActionExecutor.append(config.getLexerActionExecutor(), atn.lexerActions[((ActionTransition)t).actionIndex]);
-				return config.transform(t.target, lexerActionExecutor, true);
-			}
-			// ignore actions in referenced rules
-			return config.transform(t.target, true);
-
-		case Transition.PREDICATE:
-			PredicateTransition pt = (PredicateTransition)t;
-			configs.markExplicitSemanticContext();
-			boolean predResult;
-			LexerPredEdgeTable.PredTrace trace = predTrace;
-			if (trace != null && trace.captureActive) {
-				predResult = trace.evaluateOrReplay(this, input, pt.ruleIndex, pt.predIndex, speculative);
-			}
-			else {
-				predResult = evaluatePredicate(input, pt.ruleIndex, pt.predIndex, speculative);
-			}
-			if (predResult) {
-				return config.transform(t.target, true);
-			}
-			return null;
-
-		case Transition.ATOM:
-		case Transition.RANGE:
-		case Transition.SET:
-			if (treatEofAsEpsilon) {
-				if (t.matches(CharStream.EOF, Lexer.MIN_CHAR_VALUE, Lexer.MAX_CHAR_VALUE)) {
-					return config.transform(t.target, false);
-				}
-			}
-			return null;
-
-		case Transition.PRECEDENCE:
-			throw new UnsupportedOperationException("Precedence predicates are not supported in lexers.");
-
-		default:
-			return null;
-		}
+		return LexerSimulatorHooks.getEpsilonTarget(this, input, config, t, configs, speculative, treatEofAsEpsilon);
 	}
 
 	/**

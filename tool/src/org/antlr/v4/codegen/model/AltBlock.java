@@ -32,6 +32,31 @@ public class AltBlock extends Choice {
 	public boolean compactTwoAlt;
 
 	/**
+	 * {@code true} when every arm of this non-LL(1) {@link AltBlock} is an
+	 * unlabeled outermost alternative and {@code enterOuterAlt(_localctx, _alt)}
+	 * has been hoisted right before {@code switch (_alt)}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public boolean hoistedOuterAlt;
+
+	/**
+	 * Non-null when every arm of this left-recursive operator {@link AltBlock}
+	 * shares an identical unlabeled {@code pushNewRecursionContext} prologue
+	 * that has been hoisted right after prediction and before {@code switch (_alt)}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String hoistedRecRuleName;
+
+	/**
+	 * Context struct name paired with {@link #hoistedRecRuleName}.
+	 *
+	 * @since 4.13.2.25
+	 */
+	public String hoistedRecCtxType;
+
+	/**
 	 * Creates an alternative choice and stores the ATN decision number of
 	 * {@code blkOrEbnfRootAST}.
 	 *

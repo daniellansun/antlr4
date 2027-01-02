@@ -453,22 +453,52 @@ public class TestCovToolCoreToolAndPipelineTail {
 		catch (NullPointerException expected) {
 			assertNotNull(expected);
 		}
-		// Pre-populate initSTListener.errors to exercise ErrorManager L412-414 & ErrorFormatLoader L37 true
+		// Corrupt .stg populates initSTListener and exercises ErrorManager L412-415 & ErrorFormatLoader.hasInitErrors,
+		// and a subsequent valid setFormat("gnu") resets initSTListener without stale-error poisoning.
 		ErrorManager errFmtEm = new ErrorManager(emTool);
-		errFmtEm.initSTListener = new org.stringtemplate.v4.misc.ErrorBuffer();
-		errFmtEm.initSTListener.compileTimeError(new org.stringtemplate.v4.misc.STMessage(
-			org.stringtemplate.v4.misc.ErrorType.NO_SUCH_TEMPLATE, null, null, "broken"));
-		assertTrue(ErrorFormatLoader.hasInitErrors(errFmtEm));
+		ClassLoader prevFmtCl = Thread.currentThread().getContextClassLoader();
+		final byte[] brokenStg = "location(file) ::= <<unterminated".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		ClassLoader brokenCl = new ClassLoader(prevFmtCl) {
+			@Override
+			public java.net.URL getResource(String name) {
+				if ("org/antlr/v4/tool/templates/messages/formats/broken_tail.stg".equals(name)) {
+					try {
+						return new java.net.URL("memory", "localhost", 0, "/broken_tail.stg", new java.net.URLStreamHandler() {
+							@Override
+							protected java.net.URLConnection openConnection(java.net.URL u) {
+								return new java.net.URLConnection(u) {
+									@Override public void connect() {}
+									@Override public java.io.InputStream getInputStream() {
+										return new java.io.ByteArrayInputStream(brokenStg);
+									}
+								};
+							}
+						});
+					}
+					catch (java.io.IOException e) {
+						throw new RuntimeException(e);
+					}
+				}
+				return super.getResource(name);
+			}
+		};
 		try (ToolTestSupport.StdCapture cap = ToolTestSupport.captureStd()) {
+			Thread.currentThread().setContextClassLoader(brokenCl);
 			try {
-				errFmtEm.setFormat("gnu");
+				errFmtEm.setFormat("broken_tail");
 				fail("expected panic Error on initSTListener errors");
 			}
 			catch (Error expected) {
 				assertTrue(expected.getMessage().contains("panic"));
 			}
+			finally {
+				Thread.currentThread().setContextClassLoader(prevFmtCl);
+			}
+			assertTrue(ErrorFormatLoader.hasInitErrors(errFmtEm));
 			assertTrue(cap.err().contains("ANTLR installation corrupted"));
 		}
+		errFmtEm.setFormat("gnu");
+		assertFalse(ErrorFormatLoader.hasInitErrors(errFmtEm));
 
 		// 4. BuildDependencyGenerator: non-Java target with compile_error_messages (L177) & null outputDir virtual path (L237, L240)
 		ErrorQueue depEq = new ErrorQueue();

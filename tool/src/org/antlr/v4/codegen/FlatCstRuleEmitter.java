@@ -14,7 +14,6 @@ import org.antlr.v4.codegen.model.CodeBlockForOuterMostAlt;
 import org.antlr.v4.codegen.model.DirectLL2Switch;
 import org.antlr.v4.codegen.model.InlineOpGroup;
 import org.antlr.v4.codegen.model.LL1AltBlock;
-import org.antlr.v4.codegen.model.LL1OptionalBlock;
 import org.antlr.v4.codegen.model.LL1OptionalBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1PlusBlockSingleAlt;
 import org.antlr.v4.codegen.model.LL1StarBlockSingleAlt;
@@ -458,12 +457,6 @@ final class FlatCstRuleEmitter {
 	private static boolean scanLl1ChoiceNeeds(Choice c, LocalNeeds needs) {
 		if (c instanceof LL1AltBlock) {
 			scanLl1AltBlockNeeds((LL1AltBlock) c, needs);
-			return true;
-		}
-		if (c instanceof LL1OptionalBlock) {
-			if (hasNonEmpty(((LL1OptionalBlock) c).altTests)) {
-				needs.needsLa = true;
-			}
 			return true;
 		}
 		if (c instanceof LL1OptionalBlockSingleAlt) {

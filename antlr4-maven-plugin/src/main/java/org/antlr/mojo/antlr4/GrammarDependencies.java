@@ -420,7 +420,7 @@ class GrammarDependencies {
         log.debug("Persisting grammars dependency status: " + statusFile);
         File parent = statusFile.getParentFile();
         if (parent != null && !parent.exists()) {
-            parent.mkdirs();
+            Files.createDirectories(parent.toPath());
         }
 
         Properties props = new Properties();

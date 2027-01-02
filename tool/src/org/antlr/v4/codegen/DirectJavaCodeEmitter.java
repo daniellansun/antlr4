@@ -106,13 +106,13 @@ final class DirectJavaCodeEmitter {
 		Grammar g = gen.g;
 		Target target = gen.getTarget();
 		int effectiveWidth = (gen.lineWidth == 72) ? target.getCompactLineWidth() : gen.lineWidth;
-		char[] writeBuf = new char[8192];
 
 		try {
 			if (g.isLexer()) {
 				LexerFile model = (LexerFile) controller.buildLexerOutputModel(false);
 				if (g.tool.errMgr.getNumErrors() == errorCount) {
-					writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE, 8192, writeBuf);
+					int lexerCap = Math.max(16384, g.rules.size() * 512);
+					writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE, lexerCap);
 				}
 			}
 			else {
@@ -123,25 +123,26 @@ final class DirectJavaCodeEmitter {
 
 				if (g.tool.errMgr.getNumErrors() == errorCount) {
 					if (split) {
-						if (!renderSplitParserAndWrite(gen, errorCount, effectiveWidth, model, writeBuf)) {
+						if (!renderSplitParserAndWrite(gen, errorCount, effectiveWidth, model)) {
 							return false;
 						}
 					}
 					else {
-						int parserCap = Math.max(32768, g.rules.size() * 1536);
-						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE, parserCap, writeBuf);
+						int parserCap = Math.max(32768, g.rules.size() * 5120);
+						writeDirect(gen, gen.getRecognizerFileName(SourceType.SOURCE), effectiveWidth, model, SourceType.SOURCE, parserCap);
 					}
 				}
 
+				int listenerCap = Math.max(8192, g.rules.size() * 448);
 				if (g.tool.gen_listener && g.tool.errMgr.getNumErrors() == errorCount) {
 					ListenerFile listener = (ListenerFile) controller.buildListenerOutputModel(false);
 					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getListenerFileName(false), effectiveWidth, listener, SourceType.SOURCE, 8192, writeBuf);
+						writeDirect(gen, gen.getListenerFileName(false), effectiveWidth, listener, SourceType.SOURCE, listenerCap);
 					}
 					if (target.wantsBaseListener() && g.tool.errMgr.getNumErrors() == errorCount) {
 						BaseListenerFile baseListener = (BaseListenerFile) controller.buildBaseListenerOutputModel(false);
 						if (g.tool.errMgr.getNumErrors() == errorCount) {
-							writeDirect(gen, gen.getBaseListenerFileName(false), effectiveWidth, baseListener, SourceType.SOURCE, 8192, writeBuf);
+							writeDirect(gen, gen.getBaseListenerFileName(false), effectiveWidth, baseListener, SourceType.SOURCE, listenerCap);
 						}
 					}
 				}
@@ -149,12 +150,12 @@ final class DirectJavaCodeEmitter {
 				if (g.tool.gen_visitor && g.tool.errMgr.getNumErrors() == errorCount) {
 					VisitorFile visitor = (VisitorFile) controller.buildVisitorOutputModel(false);
 					if (g.tool.errMgr.getNumErrors() == errorCount) {
-						writeDirect(gen, gen.getVisitorFileName(false), effectiveWidth, visitor, SourceType.SOURCE, 8192, writeBuf);
+						writeDirect(gen, gen.getVisitorFileName(false), effectiveWidth, visitor, SourceType.SOURCE, listenerCap);
 					}
 					if (target.wantsBaseVisitor() && g.tool.errMgr.getNumErrors() == errorCount) {
 						BaseVisitorFile baseVisitor = (BaseVisitorFile) controller.buildBaseVisitorOutputModel(false);
 						if (g.tool.errMgr.getNumErrors() == errorCount) {
-							writeDirect(gen, gen.getBaseVisitorFileName(false), effectiveWidth, baseVisitor, SourceType.SOURCE, 8192, writeBuf);
+							writeDirect(gen, gen.getBaseVisitorFileName(false), effectiveWidth, baseVisitor, SourceType.SOURCE, listenerCap);
 						}
 					}
 				}
@@ -183,11 +184,6 @@ final class DirectJavaCodeEmitter {
 	 * @return {@code true} when the views were written or a write error was reported
 	 */
 	static boolean renderSplitParserAndWrite(CodeGenerator gen, int errorCount, int effectiveWidth, ParserFile model) {
-		return renderSplitParserAndWrite(gen, errorCount, effectiveWidth, model, new char[8192]);
-	}
-
-	private static boolean renderSplitParserAndWrite(CodeGenerator gen, int errorCount, int effectiveWidth,
-													 ParserFile model, char[] writeBuf) {
 		final StringBuilder dfaText;
 		final StringBuilder ctxText;
 		final StringBuilder leanText;
@@ -204,12 +200,12 @@ final class DirectJavaCodeEmitter {
 			return true;
 		}
 		Grammar g = gen.g;
-		writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_DFA), dfaText, writeBuf);
+		writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_DFA), dfaText);
 		if (g.tool.errMgr.getNumErrors() == errorCount) {
-			writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_CONTEXTS), ctxText, writeBuf);
+			writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_CONTEXTS), ctxText);
 		}
 		if (g.tool.errMgr.getNumErrors() == errorCount) {
-			writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_LEAN), leanText, writeBuf);
+			writeRendered(gen, gen.getRecognizerFileName(SourceType.SOURCE_LEAN), leanText);
 		}
 		return true;
 	}
@@ -235,8 +231,7 @@ final class DirectJavaCodeEmitter {
 	}
 
 	private static void writeDirect(CodeGenerator gen, String fileName, int effectiveWidth,
-									OutputModelObject model, SourceType sourceType, int initialCap,
-									char[] writeBuf) {
+									OutputModelObject model, SourceType sourceType, int initialCap) {
 		StringBuilder content;
 		try {
 			content = renderToBuffer(model, sourceType, effectiveWidth, initialCap);
@@ -245,20 +240,13 @@ final class DirectJavaCodeEmitter {
 			gen.tool.errMgr.toolError(ErrorType.CANNOT_WRITE_FILE, ex, fileName);
 			return;
 		}
-		writeRendered(gen, fileName, content, writeBuf);
+		writeRendered(gen, fileName, content);
 	}
 
-	private static void writeRendered(CodeGenerator gen, String fileName, StringBuilder content, char[] buf) {
+	private static void writeRendered(CodeGenerator gen, String fileName, StringBuilder content) {
 		try (Writer w = gen.tool.getOutputFileWriter(gen.g, fileName)) {
-			int len = content.length();
-			if (len == 0) {
-				return;
-			}
-			int chunkSize = buf.length;
-			for (int off = 0; off < len; off += chunkSize) {
-				int chunk = Math.min(chunkSize, len - off);
-				content.getChars(off, off + chunk, buf, 0);
-				w.write(buf, 0, chunk);
+			if (content.length() > 0) {
+				w.append(content);
 			}
 		}
 		catch (IOException ioe) {

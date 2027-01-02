@@ -154,7 +154,7 @@ public class CodeGenerator {
 			target = new JavaTarget(this);
 			return;
 		}
-		loadLanguageTargetReflectively(targetName);
+		loadLanguageTargetReflectively(language, targetName);
 	}
 
 	private boolean instantiateTargetFromProvider(Class<? extends TargetProvider> providerClass, String targetName) {
@@ -173,18 +173,60 @@ public class CodeGenerator {
 		}
 	}
 
-	private void loadLanguageTargetReflectively(String targetName) {
+	private static boolean isValidTargetLanguageName(String language) {
+		if (language == null || language.isEmpty() || language.length() > 128) {
+			return false;
+		}
+		char first = language.charAt(0);
+		if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_')) {
+			return false;
+		}
+		for (int i = 1, n = language.length(); i < n; i++) {
+			char ch = language.charAt(i);
+			if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+					|| (ch >= '0' && ch <= '9') || ch == '_')) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private void loadLanguageTargetReflectively(String language, String targetName) {
+		if (!isValidTargetLanguageName(language)) {
+			tool.errMgr.toolError(ErrorType.CANNOT_CREATE_TARGET_GENERATOR,
+						 new IllegalArgumentException("Invalid target language identifier: " + language),
+						 targetName);
+			return;
+		}
 		try {
-			Class<? extends Target> c = Class.forName(targetName).asSubclass(Target.class);
+			Class<?> raw = loadTargetClassUninit(targetName);
+			if (!Target.class.isAssignableFrom(raw)) {
+				throw new ClassCastException(targetName + " does not extend " + Target.class.getName());
+			}
+			Class<? extends Target> c = Class.forName(targetName, true, raw.getClassLoader()).asSubclass(Target.class);
 			Constructor<? extends Target> ctor = c.getConstructor(CodeGenerator.class);
 			target = ctor.newInstance(this);
 		}
 		catch (ClassNotFoundException | IllegalAccessException | InstantiationException | InvocationTargetException |
-			   NoSuchMethodException cnfe) {
+			   NoSuchMethodException | ClassCastException | LinkageError ex) {
 			tool.errMgr.toolError(ErrorType.CANNOT_CREATE_TARGET_GENERATOR,
-						 cnfe,
+						 ex,
 						 targetName);
 		}
+	}
+
+	private static Class<?> loadTargetClassUninit(String targetName) throws ClassNotFoundException {
+		ClassLoader tccl = Thread.currentThread().getContextClassLoader();
+		ClassLoader own = CodeGenerator.class.getClassLoader();
+		if (tccl != null && tccl != own) {
+			try {
+				return Class.forName(targetName, false, tccl);
+			}
+			catch (ClassNotFoundException ignored) {
+				// Fall back to CodeGenerator's defining class loader.
+			}
+		}
+		return Class.forName(targetName, false, own);
 	}
 
 	@Nullable

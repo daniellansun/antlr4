@@ -72,7 +72,7 @@ final class SoftKeywordPostDomAnalyzer {
 			int n = s.getNumberOfTransitions();
 			for (int i = 0; i < n; i++) {
 				Transition t = s.transition(i);
-				int nextDepth = (t.isEpsilon() || t instanceof RuleTransition) ? depth : depth + 1;
+				int nextDepth = t.isEpsilon() ? depth : depth + 1;
 				ATNState target = t.target;
 				Set<ATNState> bucket = nextDepth == 0 ? seenZero : seenPos;
 				if (bucket.add(target)) {

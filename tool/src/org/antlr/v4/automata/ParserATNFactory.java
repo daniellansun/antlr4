@@ -70,6 +70,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 
 /** ATN construction routines triggered by ATNBuilder.g.
  *
@@ -103,11 +104,7 @@ public class ParserATNFactory implements ATNFactory {
 	 * @param g grammar being processed
 	 */
 	public ParserATNFactory(@NotNull Grammar g) {
-		if (g == null) {
-			throw new NullPointerException("g");
-		}
-
-		this.g = g;
+		this.g = Objects.requireNonNull(g, "g");
 
 		ATNType atnType = g instanceof LexerGrammar ? ATNType.LEXER : ATNType.PARSER;
 		int maxTokenType = g.getMaxTokenType();
@@ -164,6 +161,7 @@ public class ParserATNFactory implements ATNFactory {
         addRuleFollowLinks();
 		addEOFTransitionToStartRules();
 		ATNOptimizer.optimize(g, atn);
+		ATNOptimizer.markPrecedenceDecisions(atn);
 
 		if (!preventEpsilonClosureBlocks.isEmpty() || !preventEpsilonOptionalBlocks.isEmpty()) {
 			LL1Analyzer analyzer = LL1Analyzer.createSingleThreaded(atn);

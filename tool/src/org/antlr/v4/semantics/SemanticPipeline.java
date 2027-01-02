@@ -6,6 +6,7 @@
 
 package org.antlr.v4.semantics;
 
+import org.antlr.v4.analysis.DirectLeftRecursiveRuleAnalyzer;
 import org.antlr.v4.analysis.LeftFactoringRuleTransformer;
 import org.antlr.v4.analysis.LeftRecursiveRuleTransformer;
 import org.antlr.v4.automata.LexerATNFactory;
@@ -86,11 +87,17 @@ public class SemanticPipeline {
 		// COLLECT RULE OBJECTS
 		RuleCollectorData ruleCollector = collectRules(g, g.ast);
 
-		// CLONE RULE ASTs FOR CONTEXT REFERENCE (only parser grammars generate rule contexts)
+		// CLONE RULE ASTs FOR CONTEXT REFERENCE (only parser grammars generate rule contexts,
+		// and only left-recursive or left-factored rules mutate rule.ast after this point)
+		boolean anyLeftFactored = hasLeftFactoredRule(ruleCollector.rules.values());
 		if ( !g.isLexer() ) {
 			for (Rule rule : ruleCollector.rules.values()) {
 				List<RuleAST> list = org.antlr.v4.misc.Utils.getOrCreateList(g.contextASTs, rule.getBaseContext());
-				list.add((RuleAST)rule.ast.dupTree());
+				RuleAST ctxAst = (anyLeftFactored
+						|| DirectLeftRecursiveRuleAnalyzer.hasImmediateRecursiveRuleRefs(rule.ast, rule.name))
+					? (RuleAST)rule.ast.dupTree()
+					: rule.ast;
+				list.add(ctxAst);
 			}
 		}
 
@@ -113,7 +120,7 @@ public class SemanticPipeline {
 		}
 
 		// AUTO LEFT FACTORING (skip transformer classload and JUL initialization when unused)
-		if (hasLeftFactoredRule(ruleCollector.rules.values())) {
+		if (anyLeftFactored) {
 			LeftFactoringRuleTransformer lftrans = new LeftFactoringRuleTransformer(g.ast, ruleCollector.rules, g);
 			lftrans.translateLeftFactoredRules();
 		}

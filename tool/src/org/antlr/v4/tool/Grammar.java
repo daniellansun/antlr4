@@ -53,7 +53,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -310,16 +312,12 @@ public class Grammar implements AttributeResolver {
 	public static final String AUTO_GENERATED_TOKEN_NAME_PREFIX = "T__";
 
 	public Grammar(Tool tool, @NotNull GrammarRootAST ast) {
-		if ( ast==null ) {
-			throw new NullPointerException("ast");
-		}
-
+		this.ast = Objects.requireNonNull(ast, "ast");
 		if (ast.tokenStream == null) {
 			throw new IllegalArgumentException("ast must have a token stream");
 		}
 
         this.tool = tool;
-        this.ast = ast;
         this.name = (ast.getChild(0)).getText();
 		this.tokenStream = ast.tokenStream;
 		this.originalTokenStream = this.tokenStream;
@@ -1258,7 +1256,7 @@ public class Grammar implements AttributeResolver {
 
     public String getTypeString() {
         if ( ast==null ) return null;
-        return ANTLRParser.tokenNames[getType()].toLowerCase();
+        return ANTLRParser.tokenNames[getType()].toLowerCase(Locale.ROOT);
     }
 
     public static String getGrammarTypeToFileNameSuffix(int type) {

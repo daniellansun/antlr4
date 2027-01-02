@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
 
 /** This class represents the primary interface for creating {@link CharStream}s
@@ -596,15 +597,19 @@ public enum CharStreams {
 			return CodePointCharStream.fromBuffer(CodePointBuffer.withBytes(ByteBuffer.wrap(copy)), sourceName);
 		}
 		boolean isUtf8 = charset.equals(StandardCharsets.UTF_8);
-		if (isUtf8 || charset.equals(StandardCharsets.US_ASCII)) {
+		if (isUtf8) {
+			if (buffer.hasArray()) {
+				return CodePointCharStream.fromBuffer(
+					CodePointUtf8ChunkDecoder.fromHeapUtf8(buffer, MAX_UNTRUSTED_INITIAL_ALLOC), sourceName);
+			}
+			CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
+			builder.appendUtf8(buffer);
+			return CodePointCharStream.fromBuffer(builder.build(), sourceName);
+		}
+		if (charset.equals(StandardCharsets.US_ASCII)) {
 			CodePointBuffer ascii = CodePointUtf8ChunkDecoder.tryCopyHeapAscii(buffer);
 			if (ascii != null) {
 				return CodePointCharStream.fromBuffer(ascii, sourceName);
-			}
-			if (isUtf8) {
-				CodePointBuffer.Builder builder = CodePointBuffer.builder(Math.min(remaining, MAX_UNTRUSTED_INITIAL_ALLOC));
-				builder.appendUtf8(buffer);
-				return CodePointCharStream.fromBuffer(builder.build(), sourceName);
 			}
 		}
 		return CodePointCharStream.fromBuffer(decodeByteBufferWithCharset(buffer, charset, remaining), sourceName);
@@ -849,7 +854,7 @@ public enum CharStreams {
 		}
 		if (inputSize > MAX_ARRAY_SIZE) {
 			// ByteBuffer et al don't support sizes beyond VM array limit
-			throw new IOException(String.format("inputSize %d larger than max %d", inputSize, MAX_ARRAY_SIZE));
+			throw new IOException(String.format(Locale.ROOT, "inputSize %d larger than max %d", inputSize, MAX_ARRAY_SIZE));
 		}
 		return (int) inputSize;
 	}

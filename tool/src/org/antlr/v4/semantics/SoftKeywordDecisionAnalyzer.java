@@ -313,7 +313,7 @@ final class SoftKeywordDecisionAnalyzer {
 			int n = s.getNumberOfTransitions();
 			for (int i = 0; i < n; i++) {
 				Transition t = s.transition(i);
-				if (t.isEpsilon() || t instanceof RuleTransition) {
+				if (t.isEpsilon()) {
 					continue;
 				}
 				StateFrame dest = new StateFrame(t.target, sf.frame);
@@ -351,7 +351,7 @@ final class SoftKeywordDecisionAnalyzer {
 			int n = s.getNumberOfTransitions();
 			for (int i = 0; i < n; i++) {
 				Transition t = s.transition(i);
-				if (t.isEpsilon() || t instanceof RuleTransition) {
+				if (t.isEpsilon()) {
 					continue;
 				}
 				scratch.clear();

@@ -6,7 +6,6 @@
 
 package org.antlr.v4;
 
-import org.antlr.v4.runtime.misc.IntegerList;
 import org.antlr.v4.tool.ATNSerializationCache;
 import org.antlr.v4.tool.ErrorType;
 import org.antlr.v4.tool.Grammar;
@@ -34,8 +33,12 @@ final class InterpreterDataGenerator {
 	 * @param g grammar being processed
 	 */
 	static void write(Tool tool, Grammar g) {
-		StringBuilder content = buildContent(g);
 		try (Writer fw = tool.getOutputFileWriter(g, g.name + ".interp")) {
+			if (fw instanceof DirectUtf8FileWriter) {
+				writeDirect((DirectUtf8FileWriter) fw, g);
+				return;
+			}
+			StringBuilder content = buildContent(g);
 			int len = content.length();
 			if (len > 0) {
 				char[] buf = new char[Math.min(len, WRITE_CHUNK_CHARS)];
@@ -53,6 +56,44 @@ final class InterpreterDataGenerator {
 		}
 	}
 
+	private static void writeDirect(DirectUtf8FileWriter fw, Grammar g) throws IOException {
+		String[] litNames = g.getTokenLiteralNames();
+		String[] symNames = g.getTokenSymbolicNames();
+		String[] ruleNames = g.getRuleNames();
+		int[] serializedATN = ATNSerializationCache.getSerializedArray(g, g.atn, Arrays.asList(ruleNames));
+
+		fw.write("token literal names:\n");
+		writeLines(fw, litNames);
+		fw.write("\ntoken symbolic names:\n");
+		writeLines(fw, symNames);
+		fw.write("\nrule names:\n");
+		writeLines(fw, ruleNames);
+		fw.write('\n');
+
+		if (g.isLexer()) {
+			fw.write("channel names:\n");
+			for (String channel : g.getInterpreterChannelNames()) {
+				fw.write(Grammar.interpreterChannelLine(channel));
+				fw.write('\n');
+			}
+			fw.write("\nmode names:\n");
+			for (String mode : ((LexerGrammar) g).modes.keySet()) {
+				fw.write(mode);
+				fw.write('\n');
+			}
+		}
+		fw.write("\natn:\n");
+		fw.writeBracketedInts(serializedATN);
+	}
+
+	private static void writeLines(DirectUtf8FileWriter fw, String[] names) throws IOException {
+		for (int i = 0; i < names.length; i++) {
+			String name = names[i];
+			fw.write(name != null ? name : "null");
+			fw.write('\n');
+		}
+	}
+
 	/**
 	 * Returns the {@code .interp} text for {@code g}: token names, rule names, lexer channels and modes, and the serialized ATN.
 	 *
@@ -67,8 +108,8 @@ final class InterpreterDataGenerator {
 		String[] litNames = g.getTokenLiteralNames();
 		String[] symNames = g.getTokenSymbolicNames();
 		String[] ruleNames = g.getRuleNames();
-		IntegerList serializedATN = ATNSerializationCache.getSerialized(g, g.atn, Arrays.asList(ruleNames));
-		int atnSize = serializedATN.size();
+		int[] serializedATN = ATNSerializationCache.getSerializedArray(g, g.atn, Arrays.asList(ruleNames));
+		int atnSize = serializedATN.length;
 		int initCap = 128 + (litNames.length + symNames.length + ruleNames.length) * 16 + atnSize * 5;
 		StringBuilder content = new StringBuilder(initCap);
 
@@ -112,9 +153,9 @@ final class InterpreterDataGenerator {
 			content.append("[]");
 		}
 		else {
-			content.append('[').append(serializedATN.get(0));
+			content.append('[').append(serializedATN[0]);
 			for (int i = 1; i < atnSize; i++) {
-				content.append(", ").append(serializedATN.get(i));
+				content.append(", ").append(serializedATN[i]);
 			}
 			content.append(']');
 		}

@@ -9,6 +9,7 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
 import java.util.Collection;
+import java.util.Objects;
 
 /**
  * This implementation of {@link ANTLRErrorListener} dispatches all calls to a
@@ -27,11 +28,7 @@ public class ProxyErrorListener<Symbol> implements ANTLRErrorListener<Symbol> {
 	 * @throws NullPointerException when {@code delegates} is {@code null}
 	 */
 	public ProxyErrorListener(Collection<? extends ANTLRErrorListener<? super Symbol>> delegates) {
-		if (delegates == null) {
-			throw new NullPointerException("delegates");
-		}
-
-		this.delegates = delegates;
+		this.delegates = Objects.requireNonNull(delegates, "delegates");
 	}
 
 	/**

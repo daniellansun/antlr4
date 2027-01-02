@@ -14,6 +14,9 @@ import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 import org.antlr.v4.runtime.misc.Utils;
 
+import java.lang.ref.Reference;
+import java.lang.ref.SoftReference;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,11 +47,13 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 
 	/**
 	 * Lock-free, ClassLoader-unloadable single-entry per-class cache slot with
-	 * monotonic {@code null -> Entry -> DYNAMIC} transitions. Generated
-	 * recognizers with constant class-level metadata hit lock-free via one
-	 * volatile load and reference-identity check; interpreters and dynamic
-	 * subclasses transition immediately to {@link #DYNAMIC}, dropping all
-	 * strong references so dynamic instances and ClassLoaders never leak.
+	 * weak key references and weak/soft value references. Generated recognizers
+	 * with constant class-level metadata hit lock-free via one volatile load
+	 * and reference-identity check without pinning {@link ATN}, custom
+	 * {@link Vocabulary}, or dynamic {@link ClassLoader} instances
+	 * ({@code JDK-8136353}). Cleared references are CAS-refreshed in place;
+	 * recognizers observing genuinely distinct live keys transition
+	 * monotonically to {@link #DYNAMIC}.
 	 */
 	static final class IdentityCacheSlot {
 		static final Object DYNAMIC = new Object();
@@ -57,12 +62,14 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 			AtomicReferenceFieldUpdater.newUpdater(IdentityCacheSlot.class, Object.class, "state");
 
 		static final class Entry {
-			final Object key;
-			final Object value;
+			final WeakReference<Object> keyRef;
+			final Reference<Object> valueRef;
 
-			Entry(Object key, Object value) {
-				this.key = key;
-				this.value = value;
+			Entry(Object key, Object value, boolean softValue) {
+				this.keyRef = new WeakReference<Object>(key);
+				this.valueRef = softValue
+					? new SoftReference<Object>(value)
+					: new WeakReference<Object>(value);
 			}
 		}
 
@@ -91,12 +98,27 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 			};
 		}
 
-		void tryPublish(Object key, Object value) {
-			STATE_UPDATER.compareAndSet(this, null, new Entry(key, value));
+		void publishOrRefresh(Object expectedState, Object key, Object value, boolean softValue) {
+			if (expectedState == DYNAMIC) {
+				return;
+			}
+			if (expectedState instanceof Entry) {
+				Object prevKey = ((Entry) expectedState).keyRef.get();
+				if (prevKey != null && prevKey != key) {
+					STATE_UPDATER.compareAndSet(this, expectedState, DYNAMIC);
+					return;
+				}
+			}
+			STATE_UPDATER.compareAndSet(this, expectedState, new Entry(key, value, softValue));
 		}
 
-		void markDynamic(Object expectedEntry) {
-			STATE_UPDATER.compareAndSet(this, expectedEntry, DYNAMIC);
+		void markDynamicIfDistinctKey(Object expectedState, Object key) {
+			if (expectedState instanceof Entry) {
+				Object prevKey = ((Entry) expectedState).keyRef.get();
+				if (prevKey != null && prevKey != key) {
+					STATE_UPDATER.compareAndSet(this, expectedState, DYNAMIC);
+				}
+			}
 		}
 	}
 
@@ -174,8 +196,11 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 		Object state = slot.state;
 		if (state instanceof IdentityCacheSlot.Entry) {
 			IdentityCacheSlot.Entry entry = (IdentityCacheSlot.Entry) state;
-			if (entry.key == vocabulary) {
-				return (Map<String, Integer>) entry.value;
+			if (entry.keyRef.get() == vocabulary) {
+				Object cached = entry.valueRef.get();
+				if (cached != null) {
+					return (Map<String, Integer>) cached;
+				}
 			}
 		}
 		return getTokenTypeMapSlow(vocabulary, slot, state);
@@ -183,9 +208,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 
 	@NotNull
 	private Map<String, Integer> getTokenTypeMapSlow(Vocabulary vocabulary, IdentityCacheSlot slot, Object state) {
-		if (state instanceof IdentityCacheSlot.Entry) {
-			slot.markDynamic(state);
-		}
+		slot.markDynamicIfDistinctKey(state, vocabulary);
 		Map<String, Integer> result;
 		synchronized (tokenTypeMapCache) {
 			result = tokenTypeMapCache.get(vocabulary);
@@ -209,9 +232,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 				tokenTypeMapCache.put(vocabulary, result);
 			}
 		}
-		if (state == null) {
-			slot.tryPublish(vocabulary, result);
-		}
+		slot.publishOrRefresh(state, vocabulary, result, false);
 		return result;
 	}
 
@@ -235,8 +256,11 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 		Object state = slot.state;
 		if (state instanceof IdentityCacheSlot.Entry) {
 			IdentityCacheSlot.Entry entry = (IdentityCacheSlot.Entry) state;
-			if (entry.key == ruleNames) {
-				return (Map<String, Integer>) entry.value;
+			if (entry.keyRef.get() == ruleNames) {
+				Object cached = entry.valueRef.get();
+				if (cached != null) {
+					return (Map<String, Integer>) cached;
+				}
 			}
 		}
 		return getRuleIndexMapSlow(ruleNames, slot, state);
@@ -244,9 +268,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 
 	@NotNull
 	private Map<String, Integer> getRuleIndexMapSlow(String[] ruleNames, IdentityCacheSlot slot, Object state) {
-		if (state instanceof IdentityCacheSlot.Entry) {
-			slot.markDynamic(state);
-		}
+		slot.markDynamicIfDistinctKey(state, ruleNames);
 		Map<String, Integer> result;
 		synchronized (ruleIndexMapCache) {
 			result = ruleIndexMapCache.get(ruleNames);
@@ -255,9 +277,7 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 				ruleIndexMapCache.put(ruleNames, result);
 			}
 		}
-		if (state == null) {
-			slot.tryPublish(ruleNames, result);
-		}
+		slot.publishOrRefresh(state, ruleNames, result, false);
 		return result;
 	}
 
@@ -497,13 +517,13 @@ public abstract class Recognizer<Symbol, ATNInterpreter extends ATNSimulator> {
 		return _listeners.length == 0;
 	}
 
-	@SuppressWarnings("unchecked")
 	/**
 	 * Returns a listener that forwards to every registered listener.
 	 * An empty listener is returned when none are registered.
 	 *
 	 * @return that dispatch listener
 	 */
+	@SuppressWarnings("unchecked")
 	public ANTLRErrorListener<? super Symbol> getErrorListenerDispatch() {
 		if (_listeners.length == 0) {
 			return (ANTLRErrorListener<? super Symbol>) EMPTY_ERROR_LISTENER;

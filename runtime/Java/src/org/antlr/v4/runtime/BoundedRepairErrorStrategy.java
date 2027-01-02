@@ -263,29 +263,8 @@ public class BoundedRepairErrorStrategy extends ResilientErrorStrategy {
 
 	@Override
 	public void sync(Parser recognizer) throws RecognitionException {
-		if (inErrorRecoveryMode(recognizer)) {
+		if (inErrorRecoveryMode(recognizer) || tryResilientFastSync(recognizer)) {
 			return;
-		}
-		ATN atn = recognizer.getATN();
-		TokenStream input = recognizer._input;
-		if (atn != null && input != null) {
-			ATNStaticSummary summary = atn.getStaticSummary();
-			if (summary != null) {
-				int state = recognizer.getState();
-				int probe = summary.probeStateSync(state, input.LA(1));
-				if (probe > 0) {
-					clearResilientNextTokensContext();
-					return;
-				}
-				if (probe == 0) {
-					if (nextTokensContext == null) {
-						nextTokensContext = recognizer.getContext();
-						nextTokensState = state;
-						onLatchNextTokens(recognizer);
-					}
-					return;
-				}
-			}
 		}
 
 		clearPendingPlan();
@@ -295,6 +274,7 @@ public class BoundedRepairErrorStrategy extends ResilientErrorStrategy {
 			return;
 		}
 
+		TokenStream input = recognizer._input;
 		int curIdx = input != null ? input.index() : -1;
 		int remainingBudget = maxTotalRepairNodesPerParse - totalNodesExpandedThisParse;
 		if (curIdx >= 0 && canAttemptRepairAt(curIdx) && remainingBudget > 0) {
@@ -317,7 +297,7 @@ public class BoundedRepairErrorStrategy extends ResilientErrorStrategy {
 			}
 		}
 
-		super.sync(recognizer);
+		syncAfterMissingSeparatorCheck(recognizer);
 	}
 
 	@Nullable
@@ -430,19 +410,12 @@ public class BoundedRepairErrorStrategy extends ResilientErrorStrategy {
 	}
 
 	private void reportExtraneousRange(@NotNull Parser recognizer, int deleteCount) {
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
-		beginErrorCondition(recognizer);
-		if (shouldSuppressByDistance(recognizer)) {
+		if (!beginReportableError(recognizer)) {
 			return;
 		}
 		Token first = recognizer.getCurrentToken();
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String custom = formatWithCatalog(recognizer, recognizer.getState(),
-			ErrorMessageContext.SiteKind.UNWANTED, firstExpected(expecting), first, expecting);
-		if (custom != null) {
-			notifyAndTrack(recognizer, first, custom, null);
+		if (tryReportCatalog(recognizer, ErrorMessageContext.SiteKind.UNWANTED, firstExpected(expecting), first, expecting)) {
 			return;
 		}
 		String foundText;
@@ -468,19 +441,12 @@ public class BoundedRepairErrorStrategy extends ResilientErrorStrategy {
 	}
 
 	private void reportSubstitutionError(@NotNull Parser recognizer, int expectedTokenType) {
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
-		beginErrorCondition(recognizer);
-		if (shouldSuppressByDistance(recognizer)) {
+		if (!beginReportableError(recognizer)) {
 			return;
 		}
 		Token offending = recognizer.getCurrentToken();
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String custom = formatWithCatalog(recognizer, recognizer.getState(),
-			ErrorMessageContext.SiteKind.MATCH, expectedTokenType, offending, expecting);
-		if (custom != null) {
-			notifyAndTrack(recognizer, offending, custom, null);
+		if (tryReportCatalog(recognizer, ErrorMessageContext.SiteKind.MATCH, expectedTokenType, offending, expecting)) {
 			return;
 		}
 		String msg = "mismatched input " + getTokenErrorDisplay(offending)
@@ -489,19 +455,12 @@ public class BoundedRepairErrorStrategy extends ResilientErrorStrategy {
 	}
 
 	private void reportPlannedMissingToken(@NotNull Parser recognizer, int expectedTokenType) {
-		if (inErrorRecoveryMode(recognizer)) {
-			return;
-		}
-		beginErrorCondition(recognizer);
-		if (shouldSuppressByDistance(recognizer)) {
+		if (!beginReportableError(recognizer)) {
 			return;
 		}
 		Token offending = recognizer.getCurrentToken();
 		IntervalSet expecting = getExpectedTokens(recognizer);
-		String custom = formatWithCatalog(recognizer, recognizer.getState(),
-			ErrorMessageContext.SiteKind.MATCH, expectedTokenType, offending, expecting);
-		if (custom != null) {
-			notifyAndTrack(recognizer, offending, custom, null);
+		if (tryReportCatalog(recognizer, ErrorMessageContext.SiteKind.MATCH, expectedTokenType, offending, expecting)) {
 			return;
 		}
 		String display = recognizer.getVocabulary().getDisplayName(expectedTokenType);

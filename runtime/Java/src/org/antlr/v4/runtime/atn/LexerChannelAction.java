@@ -11,6 +11,8 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.MurmurHash;
 import org.antlr.v4.runtime.misc.NotNull;
 
+import java.util.Locale;
+
 /**
  * Implements the {@code channel} lexer action by calling
  * {@link Lexer#setChannel} with the assigned channel.
@@ -109,6 +111,6 @@ public final class LexerChannelAction implements LexerAction {
 	 */
 	@Override
 	public String toString() {
-		return String.format("channel(%d)", channel);
+		return String.format(Locale.ROOT, "channel(%d)", channel);
 	}
 }

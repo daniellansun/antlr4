@@ -20,6 +20,7 @@ import org.stringtemplate.v4.misc.MapModelAdaptor;
 import org.stringtemplate.v4.misc.STModelAdaptor;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -65,6 +66,10 @@ public final class PrecompiledSTGroup extends STGroup {
 	private static final int MAX_CODE_SIZE = 1 << 22;
 	private static final int MAX_ENTRIES = 1 << 20;
 	private static final int MAX_UTF_BYTES = 1 << 24;
+	private static final int MAX_CUMULATIVE_BYTES = 32 * 1024 * 1024;
+	private static final int MAX_INITIAL_CAP = 64;
+	private static final int UTF_CHUNK_SIZE = 8192;
+	private static final String[] EMPTY_STRING_ARRAY = new String[0];
 	private static final ST.RegionType[] REGION_TYPES = ST.RegionType.values();
 
 	private static final MapModelAdaptor MAP_ADAPTOR = new MapModelAdaptor();
@@ -271,71 +276,91 @@ public final class PrecompiledSTGroup extends STGroup {
 	}
 
 	private static void populateGroupBody(DataInputStream dis, PrecompiledSTGroup group) throws IOException {
+		int[] budget = new int[] { MAX_CUMULATIVE_BYTES };
 		int maxCodeSize = requireRange(dis.readInt(), 1, MAX_CODE_SIZE, "maxCodeSize");
-		Interval[] sharedSourceMap = new Interval[maxCodeSize];
 
 		int poolSize = requireRange(dis.readInt(), 0, MAX_POOL_SIZE, "poolSize");
-		CompiledST[] pool = new CompiledST[poolSize];
+		consumeBudget(budget, (long) poolSize * 48L, "pool");
+		List<CompiledST> pool = new ArrayList<CompiledST>(Math.min(poolSize, MAX_INITIAL_CAP));
 		List<FormalArgument> pendingDefaultArgs = new ArrayList<FormalArgument>();
 		List<Integer> pendingDefaultPoolIndices = new ArrayList<Integer>();
+		int actualMaxCodeSize = 1;
 		for (int i = 0; i < poolSize; i++) {
-			pool[i] = readCompiledST(dis, group, sharedSourceMap, poolSize,
-				pendingDefaultArgs, pendingDefaultPoolIndices);
+			CompiledST st = readCompiledST(dis, group, maxCodeSize, poolSize,
+				pendingDefaultArgs, pendingDefaultPoolIndices, budget);
+			if (st.codeSize > actualMaxCodeSize) {
+				actualMaxCodeSize = st.codeSize;
+			}
+			pool.add(st);
+		}
+		consumeBudget(budget, (long) actualMaxCodeSize * 4L, "sharedSourceMap");
+		Interval[] sharedSourceMap = new Interval[actualMaxCodeSize];
+		for (int i = 0; i < poolSize; i++) {
+			pool.get(i).sourceMap = sharedSourceMap;
 		}
 		// Wire compiledDefaultValue references now that the pool is fully populated
 		for (int i = 0; i < pendingDefaultArgs.size(); i++) {
-			pendingDefaultArgs.get(i).compiledDefaultValue = pool[pendingDefaultPoolIndices.get(i).intValue()];
+			pendingDefaultArgs.get(i).compiledDefaultValue = pool.get(pendingDefaultPoolIndices.get(i).intValue());
 		}
 		// Wire implicitlyDefinedTemplates references once pool is populated
 		for (int i = 0; i < poolSize; i++) {
 			int impCount = requireRange(dis.readInt(), 0, poolSize, "implicitlyDefinedTemplates");
 			if (impCount > 0) {
-				List<CompiledST> imps = new ArrayList<CompiledST>(impCount);
+				consumeBudget(budget, (long) impCount * 4L, "implicitlyDefinedTemplates");
+				List<CompiledST> imps = new ArrayList<CompiledST>(Math.min(impCount, MAX_INITIAL_CAP));
 				for (int j = 0; j < impCount; j++) {
 					int impIdx = requireRange(dis.readInt(), 0, poolSize - 1, "implicitTemplateIndex");
-					imps.add(pool[impIdx]);
+					imps.add(pool.get(impIdx));
 				}
-				pool[i].implicitlyDefinedTemplates = imps;
+				pool.get(i).implicitlyDefinedTemplates = imps;
 			}
 		}
 
 		int templateEntries = requireRange(dis.readInt(), 0, MAX_ENTRIES, "templateEntries");
-		Map<String, CompiledST> tmap = new LinkedHashMap<String, CompiledST>(Math.max(16, (templateEntries * 4 + 2) / 3));
+		consumeBudget(budget, (long) templateEntries * 32L, "templateEntries");
+		Map<String, CompiledST> tmap = new LinkedHashMap<String, CompiledST>(
+			Math.min(Math.max(16, (templateEntries * 4 + 2) / 3), MAX_INITIAL_CAP));
 		for (int i = 0; i < templateEntries; i++) {
-			String key = dis.readUTF();
+			String key = readBudgetedUTF(dis, budget);
 			int idx = requireRange(dis.readInt(), 0, poolSize - 1, "templatePoolIndex");
-			tmap.put(key, pool[idx]);
+			tmap.put(key, pool.get(idx));
 		}
-		group.templates = tmap;
 
 		int dictCount = requireRange(dis.readInt(), 0, MAX_ENTRIES, "dictCount");
-		Map<String, Map<String, Object>> dmap = new HashMap<String, Map<String, Object>>(Math.max(4, dictCount * 2));
+		consumeBudget(budget, (long) dictCount * 32L, "dictCount");
+		Map<String, Map<String, Object>> dmap = new HashMap<String, Map<String, Object>>(
+			Math.min(Math.max(4, dictCount * 2), MAX_INITIAL_CAP));
 		for (int i = 0; i < dictCount; i++) {
-			String dictName = dis.readUTF();
+			String dictName = readBudgetedUTF(dis, budget);
 			int entryCount = requireRange(dis.readInt(), 0, MAX_ENTRIES, "dictEntryCount");
-			Map<String, Object> dict = new HashMap<String, Object>(Math.max(8, (entryCount * 4 + 2) / 3));
+			consumeBudget(budget, (long) entryCount * 32L, "dictEntryCount");
+			Map<String, Object> dict = new HashMap<String, Object>(
+				Math.min(Math.max(8, (entryCount * 4 + 2) / 3), MAX_INITIAL_CAP));
 			for (int j = 0; j < entryCount; j++) {
-				String k = dis.readUTF();
-				Object v = readValue(dis);
+				String k = readBudgetedUTF(dis, budget);
+				Object v = readValue(dis, budget);
 				dict.put(k, v);
 			}
 			dmap.put(dictName, dict);
 		}
+		// Publish decoded tables atomically so a mid-stream failure never leaves the group half-populated.
+		group.templates = tmap;
 		group.dictionaries = dmap;
 	}
 
 	private static CompiledST readCompiledST(DataInputStream dis,
 											 STGroup group,
-											 Interval[] sharedSourceMap,
+											 int maxCodeSize,
 											 int poolSize,
 											 List<FormalArgument> pendingDefaultArgs,
-											 List<Integer> pendingDefaultPoolIndices)
+											 List<Integer> pendingDefaultPoolIndices,
+											 int[] budget)
 		throws IOException
 	{
 		CompiledST c = new CompiledST();
 		c.nativeGroup = group;
-		c.name = readNullableUTF(dis);
-		c.prefix = readNullableUTF(dis);
+		c.name = readNullableUTF(dis, budget);
+		c.prefix = readNullableUTF(dis, budget);
 		int flags = dis.readByte() & 0xFF;
 		c.hasFormalArgs = (flags & 1) != 0;
 		c.isRegion = (flags & 2) != 0;
@@ -346,19 +371,21 @@ public final class PrecompiledSTGroup extends STGroup {
 
 		int argCount = requireRange(dis.readInt(), -1, MAX_ENTRIES, "argCount");
 		if (argCount >= 0) {
-			Map<String, FormalArgument> args = new LinkedHashMap<String, FormalArgument>(Math.max(4, (argCount * 4 + 2) / 3));
+			consumeBudget(budget, (long) argCount * 48L, "argCount");
+			Map<String, FormalArgument> args = new LinkedHashMap<String, FormalArgument>(
+				Math.min(Math.max(4, (argCount * 4 + 2) / 3), MAX_INITIAL_CAP));
 			for (int i = 0; i < argCount; i++) {
-				String aName = dis.readUTF();
+				String aName = readBudgetedUTF(dis, budget);
 				int aIndex = dis.readInt();
 				Token defTok = null;
 				if (dis.readBoolean()) {
 					int tokType = dis.readInt();
-					String tokText = readNullableUTF(dis);
+					String tokText = readNullableUTF(dis, budget);
 					defTok = new CommonToken(tokType, tokText);
 				}
 				FormalArgument fa = new FormalArgument(aName, defTok);
 				fa.index = aIndex;
-				fa.defaultValue = readValue(dis);
+				fa.defaultValue = readValue(dis, budget);
 				int compiledDefaultIdx = requireRange(dis.readInt(), -1, poolSize - 1, "compiledDefaultValueIndex");
 				if (compiledDefaultIdx >= 0) {
 					pendingDefaultArgs.add(fa);
@@ -371,22 +398,54 @@ public final class PrecompiledSTGroup extends STGroup {
 
 		int strCount = requireRange(dis.readInt(), -1, MAX_ENTRIES, "strCount");
 		if (strCount >= 0) {
-			String[] strs = new String[strCount];
+			consumeBudget(budget, (long) strCount * 4L, "strCount");
+			List<String> strs = new ArrayList<String>(Math.min(strCount, MAX_INITIAL_CAP));
 			for (int i = 0; i < strCount; i++) {
-				strs[i] = readNullableUTF(dis);
+				strs.add(readNullableUTF(dis, budget));
 			}
-			c.strings = strs;
+			c.strings = strs.toArray(EMPTY_STRING_ARRAY);
 		}
 
-		int codeSize = requireRange(dis.readInt(), 0, sharedSourceMap.length, "codeSize");
+		int codeSize = requireRange(dis.readInt(), 0, maxCodeSize, "codeSize");
+		consumeBudget(budget, codeSize, "codeSize");
 		c.codeSize = codeSize;
-		byte[] instrs = new byte[codeSize];
-		if (codeSize > 0) {
-			dis.readFully(instrs);
-		}
+		byte[] instrs = readBytesChunked(dis, codeSize);
 		c.instrs = instrs;
-		c.sourceMap = sharedSourceMap;
 		return c;
+	}
+
+	private static void consumeBudget(int[] budget, long bytes, String label) throws IOException {
+		if (bytes < 0L || bytes > budget[0]) {
+			throw new IOException("ST4 binary payload exceeds cumulative memory budget at " + label);
+		}
+		budget[0] -= (int) bytes;
+	}
+
+	private static String readBudgetedUTF(DataInputStream dis, int[] budget) throws IOException {
+		String s = dis.readUTF();
+		consumeBudget(budget, (long) s.length() * 2L, "utf");
+		return s;
+	}
+
+	private static byte[] readBytesChunked(DataInputStream dis, int len) throws IOException {
+		if (len == 0) {
+			return new byte[0];
+		}
+		if (len <= UTF_CHUNK_SIZE) {
+			byte[] bytes = new byte[len];
+			dis.readFully(bytes);
+			return bytes;
+		}
+		ByteArrayOutputStream out = new ByteArrayOutputStream(UTF_CHUNK_SIZE);
+		byte[] chunk = new byte[UTF_CHUNK_SIZE];
+		int remaining = len;
+		while (remaining > 0) {
+			int step = Math.min(remaining, UTF_CHUNK_SIZE);
+			dis.readFully(chunk, 0, step);
+			out.write(chunk, 0, step);
+			remaining -= step;
+		}
+		return out.toByteArray();
 	}
 
 	private static int requireRange(int value, int min, int max, String label) throws IOException {
@@ -580,7 +639,7 @@ public final class PrecompiledSTGroup extends STGroup {
 		}
 	}
 
-	private static String readNullableUTF(DataInputStream dis) throws IOException {
+	private static String readNullableUTF(DataInputStream dis, int[] budget) throws IOException {
 		int len = requireRange(dis.readInt(), -1, MAX_UTF_BYTES, "utfLength");
 		if (len < 0) {
 			return null;
@@ -588,9 +647,8 @@ public final class PrecompiledSTGroup extends STGroup {
 		if (len == 0) {
 			return "";
 		}
-		byte[] bytes = new byte[len];
-		dis.readFully(bytes);
-		return new String(bytes, StandardCharsets.UTF_8);
+		consumeBudget(budget, len, "utfLength");
+		return new String(readBytesChunked(dis, len), StandardCharsets.UTF_8);
 	}
 
 	private static void writeValue(Object v, DataOutputStream out) throws IOException {
@@ -616,7 +674,7 @@ public final class PrecompiledSTGroup extends STGroup {
 		}
 	}
 
-	private static Object readValue(DataInputStream dis) throws IOException {
+	private static Object readValue(DataInputStream dis, int[] budget) throws IOException {
 		byte tag = dis.readByte();
 		switch (tag) {
 			case VAL_NULL:
@@ -624,7 +682,7 @@ public final class PrecompiledSTGroup extends STGroup {
 			case VAL_BOOLEAN:
 				return Boolean.valueOf(dis.readBoolean());
 			case VAL_STRING:
-				return readNullableUTF(dis);
+				return readNullableUTF(dis, budget);
 			case VAL_EMPTY_LIST:
 				return Collections.emptyList();
 			case VAL_DICT_KEY:

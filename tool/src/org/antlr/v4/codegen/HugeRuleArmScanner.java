@@ -9,7 +9,6 @@ package org.antlr.v4.codegen;
 import org.antlr.v4.codegen.model.Action;
 import org.antlr.v4.codegen.model.AddToLabelList;
 import org.antlr.v4.codegen.model.AltBlock;
-import org.antlr.v4.codegen.model.ArgAction;
 import org.antlr.v4.codegen.model.CaptureNextToken;
 import org.antlr.v4.codegen.model.CaptureNextTokenType;
 import org.antlr.v4.codegen.model.Choice;
@@ -105,14 +104,14 @@ final class HugeRuleArmScanner {
 			LL1AltBlock ll1 = (LL1AltBlock) c;
 			return ll1.altTests == null || ll1.altTests.isEmpty();
 		}
+		if (c instanceof PlusBlock || c instanceof OptionalBlock) {
+			return c.alts != null && c.alts.size() > 1;
+		}
 		if (c instanceof AltBlock) {
 			return !((AltBlock) c).compactTwoAlt;
 		}
 		if (c instanceof StarBlock) {
 			return ((StarBlock) c).directPrecSwitch != null;
-		}
-		if (c instanceof PlusBlock || c instanceof OptionalBlock) {
-			return c.alts != null && c.alts.size() > 1;
 		}
 		return false;
 	}
@@ -202,7 +201,7 @@ final class HugeRuleArmScanner {
 				}
 				info.needsPrecParam = true;
 			}
-			else if (op instanceof Action || op instanceof ArgAction
+			else if (op instanceof Action
 					|| op instanceof CaptureNextToken || op instanceof Sync) {
 				return false;
 			}
@@ -324,15 +323,18 @@ final class HugeRuleArmScanner {
 		}
 		else if (c instanceof AltBlock) {
 			AltBlock ab = (AltBlock) c;
-			if (ab.deferredRule != null || ab.deferredLeftRecRule != null) {
+			if (ab.deferredRule != null || ab.deferredLeftRecRule != null || ab.hoistedRecRuleName != null) {
 				return false;
 			}
-			if (ab.compactTwoAlt) {
+			if (ab.compactTwoAlt || ab.hoistedOuterAlt) {
 				info.needsAltLocal = true;
 			}
 		}
 		else if (c instanceof StarBlock) {
 			StarBlock star = (StarBlock) c;
+			if (star.hoistedRecRuleName != null) {
+				return false;
+			}
 			if (star.getSingleTokenMatch() == null) {
 				info.needsAltLocal = true;
 				if (star.directPrecSwitch != null) {

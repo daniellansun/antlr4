@@ -5,6 +5,8 @@
  */
 package org.antlr.v4.runtime.misc;
 
+import java.util.Objects;
+
 /**
  * Argument checks used by runtime utilities.
  *
@@ -21,7 +23,7 @@ public final class Args {
 	 */
 	public static void notNull(String parameterName, Object value) {
 		if (value == null) {
-			throw new NullPointerException(parameterName + " cannot be null.");
+			Objects.requireNonNull(value, parameterName + " cannot be null.");
 		}
 	}
 

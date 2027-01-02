@@ -39,6 +39,29 @@ final class FlatCstTriviaBridge {
 		"setType", "setText", "recover"
 	};
 
+	private static final ClassValue<Boolean> NO_PURE_LEXER_METHOD_OVERRIDES = new ClassValue<Boolean>() {
+		@Override
+		protected Boolean computeValue(Class<?> cls) {
+			try {
+				for (Class<?> cur = cls; cur != null && cur != Lexer.class; cur = cur.getSuperclass()) {
+					Method[] declared = cur.getDeclaredMethods();
+					for (int i = 0; i < declared.length; i++) {
+						String name = declared[i].getName();
+						for (int j = 0; j < PURE_LEXER_METHODS.length; j++) {
+							if (PURE_LEXER_METHODS[j].equals(name)) {
+								return Boolean.FALSE;
+							}
+						}
+					}
+				}
+				return Boolean.TRUE;
+			}
+			catch (SecurityException | LinkageError ex) {
+				return Boolean.FALSE;
+			}
+		}
+	};
+
 	private FlatCstTriviaBridge() {
 	}
 
@@ -62,8 +85,9 @@ final class FlatCstTriviaBridge {
 
 	static int tokenChannelAt(@NotNull TokenStream tokens, int index) {
 		if (tokens instanceof CommonTokenStream) {
-			TokenList list = ((CommonTokenStream) tokens).fastTokens;
-			if (list != null && index >= 0 && index < list.size) {
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && index >= 0 && index < list.size) {
 				return list.channelAtFast(index);
 			}
 		}
@@ -110,8 +134,9 @@ final class FlatCstTriviaBridge {
 
 	static int tokenStartCharIndex(@NotNull TokenStream tokens, int index) {
 		if (tokens instanceof CommonTokenStream) {
-			TokenList list = ((CommonTokenStream) tokens).fastTokens;
-			if (list != null && index >= 0 && index < list.size && list.packedMode) {
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && index >= 0 && index < list.size && list.packedMode) {
 				Token existing = list.getExistingObject(index);
 				if (existing != null) {
 					return existing.getStartIndex();
@@ -125,8 +150,9 @@ final class FlatCstTriviaBridge {
 
 	static int tokenStopCharIndex(@NotNull TokenStream tokens, int index) {
 		if (tokens instanceof CommonTokenStream) {
-			TokenList list = ((CommonTokenStream) tokens).fastTokens;
-			if (list != null && index >= 0 && index < list.size && list.packedMode) {
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && index >= 0 && index < list.size && list.packedMode) {
 				Token existing = list.getExistingObject(index);
 				if (existing != null) {
 					return existing.getStopIndex();
@@ -150,14 +176,22 @@ final class FlatCstTriviaBridge {
 			return;
 		}
 		if (tokens instanceof CommonTokenStream) {
-			TokenList list = ((CommonTokenStream) tokens).fastTokens;
-			if (list != null && list.packedMode && list.chunks == null
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && list.packedMode
 					&& list.packedDeltaChunks == null && list.size == list.packedSize && hi <= list.size) {
 				long[][] metaA = list.packedMetaA;
 				long[][] metaB = list.packedMetaB;
+				Token[][] dir = list.chunks;
 				for (int i = lo; i < hi; i++) {
 					int page = i >>> TokenList.PACKED_SHIFT;
 					int off = i & TokenList.PACKED_MASK;
+					Token existing = (dir != null && page < dir.length && dir[page] != null) ? dir[page][off] : null;
+					if (existing != null) {
+						visitor.visit(i, existing.getType(), existing.getChannel(),
+							existing.getStartIndex(), existing.getStopIndex());
+						continue;
+					}
 					long mA = metaA[page][off];
 					long[] pageB = metaB[page];
 					if (pageB == null) {
@@ -176,7 +210,7 @@ final class FlatCstTriviaBridge {
 						visitor.visit(i, type, ch, start, stop);
 					}
 					else {
-						int type = list.typeAtFast(i);
+						int type = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
 						int ch = (int) (mA & 0xFFFFL);
 						int start = (int) (mA >>> 32) & 0x7FFFFFFF;
 						int stop = (int) (pageB[off] >>> 32);
@@ -197,10 +231,63 @@ final class FlatCstTriviaBridge {
 
 	static void readTokenMeta4(@NotNull TokenStream tokens, int index, @NotNull int[] out4) {
 		if (tokens instanceof CommonTokenStream) {
-			TokenList list = ((CommonTokenStream) tokens).fastTokens;
-			if (list != null && list.packedMode && list.chunks == null
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && list.packedMode && list.chunks == null
+					&& list.packedDeltaChunks == null) {
+				int sz = list.size;
+				if (sz == list.packedSize && index >= 0 && index < sz) {
+					int page = index >>> TokenList.PACKED_SHIFT;
+					if (list.packedMetaB[page] == null) {
+						unpackCompactMeta4(list.packedMetaA[page][index & TokenList.PACKED_MASK], out4);
+						return;
+					}
+				}
+			}
+		}
+		readTokenMeta4Slow(tokens, index, out4);
+	}
+
+	private static void unpackCompactMeta4(long mA, int[] out4) {
+		out4[0] = ((int) ((mA >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1;
+		out4[1] = (int) ((mA >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L);
+		int start;
+		int len;
+		if (mA < 0L) {
+			start = TokenListSupport.lineFreeStart(mA);
+			len = TokenListSupport.lineFreeLen(mA);
+		}
+		else {
+			start = (int) (mA >>> TokenList.COMPACT_START_SHIFT);
+			len = (int) ((mA >>> TokenList.COMPACT_LEN_SHIFT) & 0xFFL);
+		}
+		out4[2] = start;
+		out4[3] = start + len - 1;
+	}
+
+	/**
+	 * Cold fallback for {@link #readTokenMeta4} handling partially materialized
+	 * packed streams ({@code list.chunks != null}), wide 16-byte pages
+	 * ({@code pageB != null}), and generic {@link TokenStream} implementations.
+	 * Intentionally kept strictly {@code > 325 B} ({@code FreqInlineSize}) so
+	 * HotSpot C2 never force-inlines this slow path into {@link #readTokenMeta4}
+	 * and trips {@code NodeCountInliningCutoff} inside {@code GreenTriviaPacker}.
+	 */
+	private static void readTokenMeta4Slow(@NotNull TokenStream tokens, int index, @NotNull int[] out4) {
+		if (tokens instanceof CommonTokenStream) {
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && list.packedMode
 					&& list.packedDeltaChunks == null && list.size == list.packedSize
 					&& index >= 0 && index < list.size) {
+				Token existing = list.getExistingObject(index);
+				if (existing != null) {
+					out4[0] = existing.getType();
+					out4[1] = existing.getChannel();
+					out4[2] = existing.getStartIndex();
+					out4[3] = existing.getStopIndex();
+					return;
+				}
 				int page = index >>> TokenList.PACKED_SHIFT;
 				int off = index & TokenList.PACKED_MASK;
 				long mA = list.packedMetaA[page][off];
@@ -220,7 +307,7 @@ final class FlatCstTriviaBridge {
 					}
 					return;
 				}
-				out4[0] = list.typeAtFast(index);
+				out4[0] = ((int) ((mA >>> 16) & 0xFFFFL)) - 1;
 				out4[1] = (int) (mA & 0xFFFFL);
 				out4[2] = (int) (mA >>> 32) & 0x7FFFFFFF;
 				out4[3] = (int) (pageB[off] >>> 32);
@@ -235,8 +322,9 @@ final class FlatCstTriviaBridge {
 
 	static boolean tokenContainsNewline(@NotNull TokenStream tokens, int index) {
 		if (tokens instanceof CommonTokenStream) {
-			TokenList list = ((CommonTokenStream) tokens).fastTokens;
-			if (list != null && index >= 0 && index < list.size && list.packedMode
+			CommonTokenStream cts = (CommonTokenStream) tokens;
+			TokenList list = cts.fastTokens;
+			if (list != null && cts.tokens == list && index >= 0 && index < list.size && list.packedMode
 					&& list.getExistingObject(index) == null) {
 				long span = packedStartStop(list, index);
 				int start = (int) (span >>> 32);
@@ -473,17 +561,8 @@ final class FlatCstTriviaBridge {
 		if (interp == null || !interp.isFastDFAEligible()) {
 			return false;
 		}
-		Class<?> cls = lexer.getClass();
-		for (Class<?> cur = cls; cur != null && cur != Lexer.class; cur = cur.getSuperclass()) {
-			Method[] declared = cur.getDeclaredMethods();
-			for (int i = 0; i < declared.length; i++) {
-				String name = declared[i].getName();
-				for (int j = 0; j < PURE_LEXER_METHODS.length; j++) {
-					if (PURE_LEXER_METHODS[j].equals(name)) {
-						return false;
-					}
-				}
-			}
+		if (!NO_PURE_LEXER_METHOD_OVERRIDES.get(lexer.getClass()).booleanValue()) {
+			return false;
 		}
 		ATN atn = lexer.getATN();
 		if (atn == null) {

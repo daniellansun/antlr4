@@ -10,6 +10,8 @@ import org.antlr.v4.runtime.Lexer;
 import org.antlr.v4.runtime.misc.MurmurHash;
 import org.antlr.v4.runtime.misc.NotNull;
 
+import java.util.Locale;
+
 /**
  * Implements the {@code type} lexer action by calling {@link Lexer#setType}
  * with the assigned type.
@@ -106,6 +108,6 @@ public class LexerTypeAction implements LexerAction {
 	 */
 	@Override
 	public String toString() {
-		return String.format("type(%d)", type);
+		return String.format(Locale.ROOT, "type(%d)", type);
 	}
 }

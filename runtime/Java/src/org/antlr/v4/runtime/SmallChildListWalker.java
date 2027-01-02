@@ -194,10 +194,8 @@ final class SmallChildListWalker {
 		for (int i = 0; i < PROBE_LIMIT; i++) {
 			int idx = leadingPad + ((start + i) & mask) * stride;
 			SoftReference<Object[]> existing = pool.get(idx);
-			if (existing == null || existing.get() == null) {
-				if (pool.compareAndSet(idx, existing, selfRef)) {
-					return;
-				}
+			if ((existing == null || existing.get() == null) && pool.compareAndSet(idx, existing, selfRef)) {
+				return;
 			}
 		}
 	}

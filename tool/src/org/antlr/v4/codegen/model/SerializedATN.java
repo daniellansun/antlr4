@@ -7,6 +7,7 @@
 package org.antlr.v4.codegen.model;
 
 import org.antlr.v4.codegen.OutputModelFactory;
+import org.antlr.v4.codegen.target.JavaTarget;
 import org.antlr.v4.runtime.atn.ATN;
 import org.antlr.v4.tool.ATNSerializationCache;
 
@@ -24,6 +25,29 @@ public class SerializedATN extends OutputModelObject {
 	private static final int MAX_MODIFIED_UTF8_BYTES = 65535;
 	/** Target source character width per concatenated string literal line in compact ATN output. */
 	private static final int COMPACT_LINE_CHARS = 4096;
+	private static final char[] LOWER_HEX = "0123456789abcdef".toCharArray();
+	private static final char[][] JAVA_ASCII_ESCAPES = buildJavaAsciiEscapes();
+
+	private static char[][] buildJavaAsciiEscapes() {
+		char[][] table = new char[128][];
+		for (int v = 0; v < 128; v++) {
+			if (v >= 0x20 && v < 127 && (!Character.isDigit(v) || v == '8' || v == '9')) {
+				table[v] = new char[] { (char) v };
+			}
+			else {
+				table[v] = ("\\" + Integer.toOctalString(v)).toCharArray();
+			}
+		}
+		table['\n'] = new char[] { '\\', 'n' };
+		table['\r'] = new char[] { '\\', 'r' };
+		table['\t'] = new char[] { '\\', 't' };
+		table['\b'] = new char[] { '\\', 'b' };
+		table['\f'] = new char[] { '\\', 'f' };
+		table['\\'] = new char[] { '\\', '\\' };
+		table['\''] = new char[] { '\\', '\'' };
+		table['"'] = new char[] { '\\', '"' };
+		return table;
+	}
 
 	// TODO: make this into a kind of decl or multiple?
 	/**
@@ -80,6 +104,9 @@ public class SerializedATN extends OutputModelObject {
 	}
 
 	private static List<String[]> buildExactUtf8Segments(int[] raw, org.antlr.v4.codegen.Target target) {
+		if (target.getClass() == JavaTarget.class) {
+			return buildExactUtf8SegmentsJava(raw);
+		}
 		List<String[]> segments = new ArrayList<String[]>();
 		List<String> lines = new ArrayList<String>();
 		StringBuilder line = new StringBuilder(COMPACT_LINE_CHARS + 16);
@@ -110,6 +137,66 @@ public class SerializedATN extends OutputModelObject {
 		}
 		if (line.length() > 0 || lines.isEmpty()) {
 			lines.add(line.toString());
+		}
+		segments.add(lines.toArray(EMPTY_STRING_ARRAY));
+		return segments;
+	}
+
+	private static List<String[]> buildExactUtf8SegmentsJava(int[] raw) {
+		List<String[]> segments = new ArrayList<String[]>();
+		List<String> lines = new ArrayList<String>();
+		char[] buf = new char[COMPACT_LINE_CHARS + 8];
+		int pos = 0;
+		int utf8Bytes = 0;
+		final char[][] asciiEsc = JAVA_ASCII_ESCAPES;
+		final char[] hex = LOWER_HEX;
+
+		for (int i = 0; i < raw.length; i++) {
+			int v = raw[i] == -1 ? Character.MAX_VALUE : raw[i];
+			if (v < Character.MIN_VALUE || v > Character.MAX_VALUE) {
+				throw new IllegalArgumentException("Cannot encode the specified value: " + v);
+			}
+			int charBytes = v == 0 ? 2 : (v <= 0x7F ? 1 : (v <= 0x7FF ? 2 : 3));
+			if (utf8Bytes + charBytes > MAX_MODIFIED_UTF8_BYTES) {
+				if (pos > 0) {
+					lines.add(new String(buf, 0, pos));
+					pos = 0;
+				}
+				segments.add(lines.toArray(EMPTY_STRING_ARRAY));
+				lines.clear();
+				utf8Bytes = 0;
+			}
+			if (v <= 127) {
+				char[] esc = asciiEsc[v];
+				int escLen = esc.length;
+				if (pos > 0 && pos + escLen > COMPACT_LINE_CHARS) {
+					lines.add(new String(buf, 0, pos));
+					pos = 0;
+				}
+				if (escLen == 1) {
+					buf[pos++] = esc[0];
+				}
+				else {
+					System.arraycopy(esc, 0, buf, pos, escLen);
+					pos += escLen;
+				}
+			}
+			else {
+				if (pos > 0 && pos + 6 > COMPACT_LINE_CHARS) {
+					lines.add(new String(buf, 0, pos));
+					pos = 0;
+				}
+				buf[pos++] = '\\';
+				buf[pos++] = 'u';
+				buf[pos++] = hex[(v >>> 12) & 0xF];
+				buf[pos++] = hex[(v >>> 8) & 0xF];
+				buf[pos++] = hex[(v >>> 4) & 0xF];
+				buf[pos++] = hex[v & 0xF];
+			}
+			utf8Bytes += charBytes;
+		}
+		if (pos > 0 || lines.isEmpty()) {
+			lines.add(new String(buf, 0, pos));
 		}
 		segments.add(lines.toArray(EMPTY_STRING_ARRAY));
 		return segments;

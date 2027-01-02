@@ -299,6 +299,9 @@ final class JavaOutputModelOptimizer {
 				BoundedLL2PrecedenceOptimizer.optimize(lr, controller.delegate, g, t, ll1);
 			}
 		}
+		if (t.supportsCompactRuleDispatch()) {
+			JavaCompactLayoutOptimizer.hoistCompactRuleDispatch(controller.delegate, function);
+		}
 		if (t.supportsCompactAltBlocks()) {
 			markCompactAltBlocks(function);
 		}

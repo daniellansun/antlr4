@@ -77,13 +77,20 @@ final class FlatCstPackedCursor {
 			? pageOrNull(state, cur, cur + 1)
 			: null;
 		if (pa != null) {
-			int off = cur - state.curPageBase;
+			int base = state.curPageBase;
+			int off = cur - base;
 			if ((((int) ((pa[off] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) != ttype) {
 				return -1;
 			}
-			if (((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel) {
-				cts.p = cur + 1;
-				return cur;
+			int ch = cts.channel;
+			int limitOff = state.curPageLimit - base;
+			for (int nextOff = off + 1; nextOff < limitOff; nextOff++) {
+				long m = pa[nextOff];
+				if (((int) ((m >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == ch
+						|| (((int) ((m >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) == Token.EOF) {
+					cts.p = base + nextOff;
+					return cur;
+				}
 			}
 		}
 		return refreshAndTryMatch(cts, state, ttype);
@@ -101,13 +108,35 @@ final class FlatCstPackedCursor {
 			? pageOrNull(state, cur, cur + 1)
 			: null;
 		if (pa != null) {
-			int off = cur - state.curPageBase;
-			if (((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel) {
-				cts.p = cur + 1;
-				return cur;
+			int base = state.curPageBase;
+			int ch = cts.channel;
+			int limitOff = state.curPageLimit - base;
+			for (int nextOff = cur - base + 1; nextOff < limitOff; nextOff++) {
+				long m = pa[nextOff];
+				if (((int) ((m >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == ch
+						|| (((int) ((m >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) == Token.EOF) {
+					cts.p = base + nextOff;
+					return cur;
+				}
 			}
 		}
 		return refreshAndTryConsume(cts, state);
+	}
+
+	private static void bindCompactPage(@NotNull FlatCstParserSupport.SessionState state,
+										@NotNull TokenList list,
+										int page,
+										@NotNull long[] pageA,
+										int sz)
+	{
+		int base = page << TokenList.PACKED_SHIFT;
+		int limit = base + TokenList.PACKED_SIZE;
+		state.cursorList = list;
+		state.curPageA = pageA;
+		state.curPageBase = base;
+		state.curPageLimit = limit < sz ? limit : sz;
+		state.curPackedSize = sz;
+		state.curModCount = list.modCountFast();
 	}
 
 	private static boolean bindPage(@NotNull FlatCstParserSupport.SessionState state,
@@ -120,14 +149,7 @@ final class FlatCstPackedCursor {
 				&& list.packedDeltaChunks == null && sz == list.packedSize) {
 			int page = cur >>> TokenList.PACKED_SHIFT;
 			if (list.packedMetaB[page] == null) {
-				int base = page << TokenList.PACKED_SHIFT;
-				int limit = base + TokenList.PACKED_SIZE;
-				state.cursorList = list;
-				state.curPageA = list.packedMetaA[page];
-				state.curPageBase = base;
-				state.curPageLimit = limit < sz ? limit : sz;
-				state.curPackedSize = sz;
-				state.curModCount = list.modCountFast();
+				bindCompactPage(state, list, page, list.packedMetaA[page], sz);
 				return true;
 			}
 		}
@@ -163,23 +185,33 @@ final class FlatCstPackedCursor {
 			invalidate(state);
 			return -1;
 		}
-		if (bindPage(state, list, cur)) {
-			long[] pa = state.curPageA;
-			int off = cur - state.curPageBase;
-			if ((((int) ((pa[off] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) != ttype) {
-				return -1;
+		int next = cur + 1;
+		if (list.packedMode && list.chunks == null && list.packedDeltaChunks == null && sz == list.packedSize) {
+			int curPage = cur >>> TokenList.PACKED_SHIFT;
+			if (list.packedMetaB[curPage] == null) {
+				long[] curPa = list.packedMetaA[curPage];
+				if ((((int) ((curPa[cur & TokenList.PACKED_MASK] >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) != ttype) {
+					return -1;
+				}
+				if (next < sz && cts.cachedLT1 == null && cts.cachedLTMinus1 == null) {
+					int nextPage = next >>> TokenList.PACKED_SHIFT;
+					if (list.packedMetaB[nextPage] == null) {
+						long[] nextPa = nextPage == curPage ? curPa : list.packedMetaA[nextPage];
+						long nextM = nextPa[next & TokenList.PACKED_MASK];
+						if (((int) ((nextM >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel
+								|| (((int) ((nextM >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) == Token.EOF) {
+							cts.p = next;
+							bindCompactPage(state, list, nextPage, nextPa, sz);
+							return cur;
+						}
+					}
+				}
+				int res = FlatCstRecoverySupport.advancePackedSlow(cts, list, cur, next, cts.channel, 0);
+				bindPage(state, list, cts.p);
+				return res;
 			}
-			if (cur + 1 < state.curPageLimit
-					&& ((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel
-					&& cts.cachedLT1 == null && cts.cachedLTMinus1 == null) {
-				cts.p = cur + 1;
-				return cur;
-			}
-			int res = FlatCstRecoverySupport.advancePackedSlow(cts, list, cur, cur + 1, cts.channel, 0);
-			bindPage(state, list, cts.p);
-			return res;
 		}
-		int res = FlatCstRecoverySupport.advancePackedSlow(cts, list, cur, cur + 1, cts.channel, ttype);
+		int res = FlatCstRecoverySupport.advancePackedSlow(cts, list, cur, next, cts.channel, ttype);
 		bindPage(state, list, cts.p);
 		return res;
 	}
@@ -194,17 +226,22 @@ final class FlatCstPackedCursor {
 			invalidate(state);
 			return -1;
 		}
-		if (bindPage(state, list, cur)) {
-			long[] pa = state.curPageA;
-			int off = cur - state.curPageBase;
-			if (cur + 1 < state.curPageLimit
-					&& ((int) ((pa[off + 1] >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel
-					&& cts.cachedLT1 == null && cts.cachedLTMinus1 == null) {
-				cts.p = cur + 1;
-				return cur;
+		int next = cur + 1;
+		if (next < sz && cts.cachedLT1 == null && cts.cachedLTMinus1 == null
+				&& list.packedMode && list.chunks == null && list.packedDeltaChunks == null && sz == list.packedSize) {
+			int nextPage = next >>> TokenList.PACKED_SHIFT;
+			if (list.packedMetaB[nextPage] == null) {
+				long[] nextPa = list.packedMetaA[nextPage];
+				long nextM = nextPa[next & TokenList.PACKED_MASK];
+				if (((int) ((nextM >>> TokenList.COMPACT_CHANNEL_SHIFT) & 0x3L)) == cts.channel
+						|| (((int) ((nextM >>> TokenList.COMPACT_TYPE_SHIFT) & 0x3FFL)) - 1) == Token.EOF) {
+					cts.p = next;
+					bindCompactPage(state, list, nextPage, nextPa, sz);
+					return cur;
+				}
 			}
 		}
-		int res = FlatCstRecoverySupport.advancePackedSlow(cts, list, cur, cur + 1, cts.channel, 0);
+		int res = FlatCstRecoverySupport.advancePackedSlow(cts, list, cur, next, cts.channel, 0);
 		bindPage(state, list, cts.p);
 		return res;
 	}

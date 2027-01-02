@@ -10,6 +10,8 @@ import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.antlr.v4.runtime.misc.Nullable;
 
+import java.util.Locale;
+
 /**
  * Opt-in cold diagnostic formatters for {@link Lexer} errors and source-line
  * carets (zero happy-path cost; leaves default {@link Lexer#notifyListeners}
@@ -105,7 +107,7 @@ public final class LexerDiagnostics {
 				return "\\uFFFD";
 			}
 			if (Character.isISOControl(codePoint)) {
-				return String.format("\\u%04X", codePoint);
+				return String.format(Locale.ROOT, "\\u%04X", codePoint);
 			}
 			return new String(Character.toChars(codePoint));
 		}
